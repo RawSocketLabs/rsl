@@ -231,6 +231,25 @@ curl() {
         self.assertTrue(any(command[:2] == ["cargo", "clippy"] and command[-2:] == ["-D", "warnings"]
                             for command in sequence))
 
+    def test_bnb_enum_sweep_also_runs_optimized_wherever_bnb_is_tested(self):
+        tests = Path(__file__).resolve().parents[2] / BNB / "tests"
+        for name in ("bitenum_sweep", "bitenum_try_from_sweep"):
+            self.assertTrue((tests / f"{name}.rs").is_file(), name)
+        optimized = [["cargo", "test", "--release", "-p", "bitsandbytes",
+                      "--test", "bitenum_sweep", "--test", "bitenum_try_from_sweep",
+                      "--config", f"profile.release.opt-level={level}",
+                      "--config", 'profile.release.package."*".opt-level=0']
+                     for level in ("1", "3", '"s"')]
+        macro = "codecs/bitsandbytes/bnb-macros/src/bitenum.rs"
+        for profile, plan in (("workspace", planned([macro])),
+                              ("workspace", planned(full=True)), ("bnb", planned(release=True))):
+            with self.subTest(profile=profile, full=plan["full"]):
+                sequence = commands(profile, plan, BNB_CONFIG)
+                for command in optimized:
+                    self.assertIn(command, sequence)
+        elsewhere = commands("workspace", planned(["protocols/session/socks/src/lib.rs"]), BNB_CONFIG)
+        self.assertFalse([command for command in elsewhere if "bitenum_sweep" in command])
+
     def test_every_bnb_example_is_run_after_the_suite_that_builds_it(self):
         examples = Path(__file__).resolve().parents[2] / BNB / "examples"
         names = sorted(path.stem for path in examples.glob("*.rs"))

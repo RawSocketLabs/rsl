@@ -422,6 +422,52 @@ opt-in and the default for untrusted input is `#[catch_all]`.
   `mock` feature covers that; a trybuild test locks the seal in. (`MessageStream` needs no such
   trait — it's generic over std's `Read + Write`, so a `std::io::Cursor` or `MockStream` already
   mocks it.)
+- **A `BitEnum` matches its discriminant over 32-bit limbs, never over the `u128`.** High,
+  pre-existing (found against 0.11.0, fixed after 0.11.1): a three-bit catch-all enum read
+  through a `#[bitfield]` getter decoded `0b111` as the variant numbered 0 in optimized
+  builds, and `TryFrom<u8>` of a closed enum accepted 7 as discriminant 0. The generated
+  Rust and rustc's IR were correct. LLVM's InstCombine shrinks a switch on a non-native
+  integer to the bit count its operand can take (`switch i128` to `switch i3`);
+  SimplifyCFG then builds that switch's lookup table with 2^N - 1 entries and no default,
+  so the all-ones index shifts past the table. LLVM 23.1.5's `opt` reproduces the short
+  table from the `switch i3` alone (`-passes='simplifycfg<switch-to-lookup>'`), and a
+  30-line Rust program without bnb fails on rustc 1.85.0, 1.97.1, 1.100.0 and nightly
+  1.102 (x86_64 Linux, `-C opt-level=1`). What matters is the value reaching the switch,
+  not the enum's width: a 12-bit enum read from a three-bit slot failed the same way.
+  Whether a given shape fails depends on the compiler, profile, opt-level and surrounding
+  code, so a passing probe is weak evidence.
+  - *Fix.* `from_bits_match` (`bitenum.rs`) splits the masked value into four `u32` limbs
+    and matches the tuple. It generates all three discriminant matches: the inherent
+    `const fn`, the no-catch-all trait `from_bits`, and `TryFrom<uN>`. A `u32` switch is
+    native on 32- and 64-bit targets, so LLVM narrows it only to another standard width
+    (observed: `i8`, `i1`), never to the odd width the short table needs. The limbs above
+    the enum's width are constant zero. Two earlier attempts were refuted in review:
+    matching on `u8` when the enum's width was at most 8 bits (the narrow-slot case), and
+    leaving `TryFrom` alone because four probes had passed.
+  - *Regression.* `tests/bitenum_sweep.rs` and `tests/bitenum_try_from_sweep.rs` sweep
+    every value of each shape. They cannot fail at opt-level 0, so CI reruns them under
+    the release profile at opt-levels 1, 3 and `s` (`scripts/ci/run.py`,
+    `BNB_OPTIMIZED_SWEEPS`). On rustc 1.100.0 the parent fails the getter shapes at 1 and
+    `s` and the narrow-slot shape at 3; with only `from_bits` fixed, the `TryFrom` tests
+    fail at 1 and `s`. `tests/edge_cases.rs` pins the limb order with a discriminant in
+    each limb (a swapped pair fails it).
+  - *Cost.* `benches/probe` (release; it decodes a 6-bit and a one-variant 48-bit enum)
+    builds to a byte-identical executable on parent and candidate. A nine-variant 48-bit
+    enum decoded out of line (rustc 1.100.0, x86_64, release, one pinned core, 90M
+    decodes): a known value 35.9 to 35.3 instructions, 7.2-7.8 to 7.5-7.9 cycles (inside
+    run-to-run noise); an unknown value whose upper limb matches a variant, the limb
+    match's worst case, 40.1 to 37.3 instructions and 7.9 to 8.9-9.3 cycles. That miss
+    path is a hot one for a scanner, and the cost is accepted: the parent's code there
+    is the miscompiled one.
+  - *Not changed.* `#[bitfield]` and `#[bitflags]` emit no `match`. `into_bits` matches
+    the enum itself, not an integer. `#[bin]` tag dispatch matches the caller's selector
+    in its own type; a `u128` selector with caller-narrowed values did not fail in two
+    result shapes across six configurations (release 1, 2, 3, `s`; test profile 1, 3),
+    which does not exclude it for `u128`, or `u64` on a 32-bit target.
+  - *Not verified.* Any target other than x86_64 Linux at run time. For
+    `thumbv7em-none-eabi` only the IR of the reduced shapes was inspected (opt-levels 1,
+    2, 3 and `s`): the parent shape built a seven-entry one-bit table there too, the limb
+    shape built full-size tables.
 
 ## 9. Builder enum-alias normalization
 

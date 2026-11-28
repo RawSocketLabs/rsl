@@ -360,6 +360,11 @@ Anchor files (`ls tests/` for the rest; one concern per file):
   `OpCode`/`Flags` positions, SMB `SecurityMode` (LSB) / `Capabilities` (LE). Golden byte vectors.
 - `tests/comprehensive.rs` — the full bitfield matrix: every backing (u8..u128), msb/lsb,
   width forms, nesting, byte order, enum contracts, UInt boundaries.
+- `tests/bitenum_sweep.rs`, `tests/bitenum_try_from_sweep.rs` — every value of each
+  `BitEnum` shape, direct, through `#[bitfield]` getters and through `TryFrom`. They guard
+  an optimizer miscompile, so they prove nothing at opt-level 0: CI reruns them under the
+  release profile at opt-levels 1, 3 and `s` (`scripts/ci/run.py`,
+  `BNB_OPTIMIZED_SWEEPS`).
 - `tests/bin_*.rs` — the `#[bin]` surface, one directive or concern per file.
 - Transport `e2e`: `net.rs` (`--features net`), `net_mock.rs` (`--features mock`),
   `codec_tokio.rs` (`--features tokio`); their one-call `component` tests live inline in

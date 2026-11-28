@@ -37,6 +37,18 @@ def bnb_examples():
             for path in sorted(examples.glob("*.rs"))]
 
 
+# The generated `BitEnum` matches were miscompiled only in optimized builds, so their sweep
+# tests prove nothing at the test profile's opt-level 0 (bnb `DESIGN.md`, section 8). Which
+# test failed depended on the level: on the pinned toolchain the release profile showed the
+# getter and `TryFrom` shapes at 1 and `s`, and the narrow-slot shape at 3. The matches are
+# expanded in the test crates, so packages outside the workspace stay unoptimized.
+BNB_OPTIMIZED_SWEEPS = [["cargo", "test", "--release", "-p", "bitsandbytes",
+                         "--test", "bitenum_sweep", "--test", "bitenum_try_from_sweep",
+                         "--config", f"profile.release.opt-level={level}",
+                         "--config", 'profile.release.package."*".opt-level=0']
+                        for level in ("1", "3", '"s"')]
+
+
 def packages(names):
     return [argument for name in sorted(names) for argument in ("-p", name)]
 
@@ -60,6 +72,7 @@ def workspace_parts(plan):
                  ["cargo", "test", "--doc", *workspace]],
         "extra": [*(["cargo", "test", "-p", name, "--all-features"] for name in adapters),
                   *(bnb_examples() if "bitsandbytes" in adapters else []),  # Built by the line above.
+                  *(BNB_OPTIMIZED_SWEEPS if "bitsandbytes" in adapters else []),
                   [sys.executable, "-m", "unittest", "discover", "-s", "scripts/ci", "-p", "integration_*.py", "-v"]],
     }
 
@@ -80,6 +93,7 @@ def commands(profile, plan, bnb):
                   for feature in ("bytes", "mock", "tokio-io")],
                 ["cargo", "test", "-p", "bitsandbytes", "--all-features"],
                 *bnb_examples(),
+                *BNB_OPTIMIZED_SWEEPS,
                 ["cargo", "doc", "-p", "bitsandbytes", "-p", "bitsandbytes-macros", "--all-features", "--no-deps"],
                 ["cargo", "doc", "-p", "bitsandbytes", "--no-default-features", "--no-deps"]]
     if profile == "socks":

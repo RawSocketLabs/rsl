@@ -30,7 +30,9 @@ full runs perform selected package tests and lint plus relevant feature/FFI smok
 One all-feature lint/test configuration keeps optional codec I/O, SOCKS adapters and USDR
 transports covered even when default features are empty; for the codec it also runs every
 example, each of which checks its own results (three minutes at most per example, so one
-that waits on a peer forever fails by name). They do not run fuzzing,
+that waits on a peer forever fails by name), and reruns the codec's `BitEnum` sweep tests
+under the release profile at opt-levels 1, 3 and `s`, because the miscompile they guard
+cannot appear at the test profile's opt-level 0. They do not run fuzzing,
 packaging, public-API/semver qualification, cross-target/no_std,
 MSRV, or exhaustive feature ladders. Shared files and missing history can widen routine
 scope, but cannot enable these release-only jobs.
@@ -186,7 +188,8 @@ Selected jobs all start once `policy` passes and run concurrently (alongside it 
 runner). The `workspace` profile, the
 critical path, runs as three jobs (`run.py --part`): `lint` (fmt and Clippy), `test` (`cargo
 nextest run`, which runs every test binary at once, plus `cargo test --doc`), and `extra`
-(all-feature adapter tests, the codec's examples and selector integration tests). Together they are exactly the
+(all-feature adapter tests, the codec's examples and optimized enum sweep, and selector
+integration tests). Together they are exactly the
 profile's commands over the same packages and features, so full runs still test workspace
 feature unification. Nextest's `ci` profile reports JUnit to CircleCI's test insights. The other
 profiles share jobs (`circleci.BUCKETS`): each job pays about half a minute of spin-up, checkout

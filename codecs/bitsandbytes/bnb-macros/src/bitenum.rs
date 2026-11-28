@@ -187,39 +187,34 @@ fn expand_inner(input: &DeriveInput) -> syn::Result<TokenStream2> {
     // from_bits: match each discriminant; unknown -> catch-all or a panic (a `const fn`
     // can only panic with a literal message, hence `concat!` and no `{}` for the value).
     let name_str = crate::printed(name);
-    let from_unit: Vec<TokenStream2> = unit
-        .iter()
-        .map(|(id, disc)| quote!(#disc => #name::#id))
-        .collect();
     let from_wild = if let Some(id) = &catch_all {
-        let e = crate::const_from_bits(width, &quote!(other));
-        quote!(other => #name::#id(#e))
+        let e = crate::const_from_bits(width, &quote!(__bnb_masked));
+        quote!(#name::#id(#e))
     } else {
-        quote!(_ => panic!(concat!(
+        quote!(panic!(concat!(
             "non-exhaustive BitEnum ",
             #name_str,
             " has no variant for discriminant (and no #[catch_all])"
         )))
     };
+    let const_from_bits_body = from_bits_match(name, &unit, &from_wild);
 
     // The trait `from_bits` delegates to the inherent const version — except for a
     // no-catch-all enum, where it carries its own match so the *runtime* decode
     // path (a `closed` enum fed hostile input through the codec) keeps the
-    // formatted, value-bearing panic a `const fn` cannot express. The arms are
-    // generated in this same expansion from the same `unit` list, so the two
-    // matches cannot drift.
+    // formatted, value-bearing panic a `const fn` cannot express. Both matches come
+    // from `from_bits_match` over the same `unit` list, so they cannot drift.
     let trait_from_bits_body = if catch_all.is_some() {
         quote!(Self::__bnb_from_bits(raw))
     } else {
-        quote! {
-            match raw & Self::__BNB_MASK {
-                #(#from_unit,)*
-                other => unreachable!(
-                    "non-exhaustive BitEnum {} has no variant for discriminant {} and no #[catch_all]",
-                    #name_str, other
-                ),
-            }
-        }
+        from_bits_match(
+            name,
+            &unit,
+            &quote!(unreachable!(
+                "non-exhaustive BitEnum {} has no variant for discriminant {} and no #[catch_all]",
+                #name_str, __bnb_masked
+            )),
+        )
     };
 
     // `From`/`TryFrom` against the primitive — `num_enum` parity.
@@ -263,10 +258,7 @@ fn expand_inner(input: &DeriveInput) -> syn::Result<TokenStream2> {
             #[doc(hidden)]
             #[inline]
             #vis const fn __bnb_from_bits(raw: u128) -> Self {
-                match raw & Self::__BNB_MASK {
-                    #(#from_unit,)*
-                    #from_wild,
-                }
+                #const_from_bits_body
             }
         }
 
@@ -295,6 +287,41 @@ fn expand_inner(input: &DeriveInput) -> syn::Result<TokenStream2> {
         #conv
         #leaf_codec
     })
+}
+
+/// A generated discriminant match over `raw: u128`: masks to the enum's width, then
+/// yields the variant. `wild` is the expression for a value no unit variant claims; it
+/// may read the masked value as `__bnb_masked`. Used by both `from_bits` bodies and by
+/// `TryFrom<uN>`.
+///
+/// The match is over the value's four 32-bit limbs, never over the `u128` itself. LLVM
+/// shrinks a switch on a non-native integer to the exact bit count its operand can take
+/// (`i128` to `i3`), then sizes that switch's lookup table one entry short, so the
+/// all-ones value decoded as discriminant 0 (`DESIGN.md` §8). It narrows a 32-bit switch
+/// only to another standard width. The limbs above the enum's width are constant zero.
+fn from_bits_match(name: &Ident, unit: &[(Ident, u128)], wild: &TokenStream2) -> TokenStream2 {
+    let arms = unit.iter().map(|(id, disc)| {
+        let [l3, l2, l1, l0] = limbs(*disc);
+        quote!((#l3, #l2, #l1, #l0) => #name::#id)
+    });
+    quote! {
+        let __bnb_masked: u128 = raw & Self::__BNB_MASK;
+        match (
+            (__bnb_masked >> 96) as u32,
+            (__bnb_masked >> 64) as u32,
+            (__bnb_masked >> 32) as u32,
+            __bnb_masked as u32,
+        ) {
+            #(#arms,)*
+            _ => #wild,
+        }
+    }
+}
+
+/// `value` as four 32-bit limbs, most significant first: the pattern [`from_bits_match`]
+/// writes for a discriminant.
+fn limbs(value: u128) -> [u32; 4] {
+    [96, 64, 32, 0].map(|shift| ((value >> shift) & 0xFFFF_FFFF) as u32)
 }
 
 /// Emits primitive interop for a primitive-width enum (`u8`/`u16`/`u32`/`u64`/`u128`) —
@@ -342,23 +369,23 @@ fn conv_impls(
             }
         }
     } else {
-        let arms = unit
-            .iter()
-            .map(|(id, disc)| quote!(#disc => ::core::result::Result::Ok(#name::#id)));
+        // The same limb match as `from_bits`: a `u128` match here was miscompiled too.
+        let found = from_bits_match(
+            name,
+            unit,
+            &quote!(return ::core::result::Result::Err(
+                #bnb::__private::UnknownDiscriminant::new(__bnb_masked, #name_str)
+            )),
+        );
         quote! {
             impl ::core::convert::TryFrom<#width> for #name {
                 type Error = #bnb::__private::UnknownDiscriminant;
                 #[inline]
+                // An enum with no unit variant has only the rejecting arm.
+                #[allow(unreachable_code)]
                 fn try_from(value: #width) -> ::core::result::Result<Self, Self::Error> {
-                    match u128::from(value) {
-                        #(#arms,)*
-                        other => ::core::result::Result::Err(
-                            #bnb::__private::UnknownDiscriminant::new(
-                                other,
-                                #name_str,
-                            ),
-                        ),
-                    }
+                    let raw = u128::from(value);
+                    ::core::result::Result::Ok({ #found })
                 }
             }
         }

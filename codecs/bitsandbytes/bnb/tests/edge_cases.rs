@@ -1,10 +1,13 @@
 //! Edge cases and gaps not covered elsewhere: the `WidthError` → `BitError` bridge,
 //! `restore_position` over a non-slice seekable source, full-width (128-bit) fields
-//! through the codec, and deep nesting.
+//! through the codec, deep nesting, and enum discriminants in every 32-bit limb.
 
 mod macro_ {
 
-    use bnb::{BitError, BufSource, ErrorKind, Source, WidthError, bin, u4, u127};
+    use bnb::{
+        BitEnum, BitError, Bits, BufSource, ErrorKind, Source, UnknownDiscriminant, WidthError,
+        bin, u4, u127,
+    };
 
     // --- the `From<WidthError> for BitError` bridge -------------------------------
 
@@ -132,5 +135,48 @@ mod macro_ {
         let bytes = o.to_bytes().unwrap();
         assert_eq!(bytes, [0x12, 0x03, 0x04]); // (1<<4 | 2), c, d
         assert_eq!(Outer::decode_exact(&bytes).unwrap(), o);
+    }
+
+    // --- a discriminant in each 32-bit limb of the 128-bit carrier -----------------
+
+    /// The derive matches a discriminant limb by limb, so each limb carries one variant.
+    #[derive(BitEnum, Clone, Copy, Debug, Eq, PartialEq)]
+    #[bit_enum(u128)]
+    #[repr(u128)]
+    enum Limbs {
+        First = 0x1,
+        Second = 0x1_0000_0000,
+        Third = 0x1_0000_0000_0000_0000,
+        Fourth = 0x1_0000_0000_0000_0000_0000_0000,
+        #[catch_all]
+        Other(u128),
+    }
+
+    #[test]
+    fn enum_discriminant_in_each_limb_decodes_to_its_own_variant() {
+        assert_eq!(Limbs::from_bits(1), Limbs::First);
+        assert_eq!(Limbs::from_bits(1 << 32), Limbs::Second);
+        assert_eq!(Limbs::from_bits(1 << 64), Limbs::Third);
+        assert_eq!(Limbs::from_bits(1 << 96), Limbs::Fourth);
+        let mixed = (1 << 96) | 1;
+        assert_eq!(Limbs::from_bits(mixed), Limbs::Other(mixed));
+        assert_eq!(Limbs::from(1u128 << 64), Limbs::Third);
+    }
+
+    /// A closed enum with no variants: its `TryFrom` has only the rejecting arm, which
+    /// must not surface as dead code in the consumer's crate.
+    #[deny(unreachable_code)]
+    mod no_variants {
+        use bnb::BitEnum;
+
+        #[derive(BitEnum, Clone, Copy, Debug, Eq, PartialEq)]
+        #[bit_enum(u8, closed)]
+        pub enum Empty {}
+    }
+
+    #[test]
+    fn closed_enum_without_variants_rejects_every_value() {
+        let unknown = UnknownDiscriminant::new(7, "Empty");
+        assert_eq!(no_variants::Empty::try_from(7u8), Err(unknown));
     }
 }
