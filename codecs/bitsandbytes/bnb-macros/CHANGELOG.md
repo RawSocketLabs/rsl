@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 Entries below `0.1.0` are generated from Conventional Commits by release-plz.
 
+## [0.11.3](https://github.com/RawSocketLabs/rsl/compare/bitsandbytes-macros-v0.11.2...bitsandbytes-macros-v0.11.3) - 2026-11-30
+
+### Added
+
+- *(bitsandbytes-macros)* let a named tag leave a context parameter out
+
 ## [0.11.2](https://github.com/RawSocketLabs/rsl/compare/bitsandbytes-macros-v0.11.1...bitsandbytes-macros-v0.11.2) - 2026-11-28
 
 ### Fixed
