@@ -9,7 +9,7 @@
 
 use bnb::{
     BitEnum, BitError, BitOrder, BufSource, ByteOrder, Layout, NormalizeEnumAliases, Source,
-    StreamBitReader, bin, prelude::*, u4, u12,
+    StreamBitReader, bin, prelude::*, u1, u4, u6, u12,
 };
 use libfuzzer_sys::fuzz_target;
 
@@ -134,6 +134,44 @@ struct Varint {
     #[bw(write_with = bnb::codecs::leb128::write)]
     n: u64,
     tail: u8,
+}
+
+/// The channel a [`Wild`] body arrived on.
+#[derive(BitEnum, Clone, Copy, Debug, PartialEq, Eq)]
+#[bit_enum(u1)]
+enum Channel {
+    Traffic,
+    Control,
+}
+
+/// Named tags where some variants leave `channel` out and match any value of it; the most
+/// specific matching variant must win, and `Any` is shadowed on both channels.
+#[bin(ctx(channel: Channel, code: u6))]
+#[derive(Debug, Clone, PartialEq)]
+enum WildBody {
+    #[bin(tag(code = 0x01))]
+    Any(u8),
+    #[bin(tag(channel = Channel::Traffic, code = 0x01))]
+    Traffic(u8),
+    #[bin(tag(channel = Channel::Control, code = 0x01))]
+    Control(u8),
+    #[bin(tag(code = 0x04))]
+    Shared(u8),
+    #[catch_all]
+    Unknown { channel: Channel, code: u6, raw: u8 },
+}
+
+/// A total two-byte parser around [`WildBody`]: the channel is stored, the code derived.
+#[bin(big)]
+#[derive(Debug, Clone, PartialEq)]
+struct Wild {
+    flag: u1,
+    channel: Channel,
+    #[br(temp)]
+    #[bw(calc = self.body.code())]
+    code: u6,
+    #[br(ctx { channel, code })]
+    body: WildBody,
 }
 
 /// A one-byte region length, then a counted message that must fill the region exactly.
@@ -280,5 +318,9 @@ fuzz_target!(|data: &[u8]| {
     }
     if let Ok(t) = Tagged::decode_exact(data) {
         assert_eq!(t.to_bytes().unwrap(), data, "Tagged is not a bijection");
+    }
+    if let Ok(w) = Wild::decode_exact(data) {
+        assert!(!matches!(w.body, WildBody::Any(_)), "a wildcard shadowed a specific tag");
+        assert_eq!(w.to_bytes().unwrap(), data, "Wild is not a bijection");
     }
 });

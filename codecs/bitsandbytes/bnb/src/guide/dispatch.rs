@@ -135,8 +135,10 @@
 //! # Named tags — all context conditions must match
 //!
 //! Use `tag(name = value, ...)` to select on several already-parsed fields.
-//! Every tagged variant names the same set of context parameters (order is free).
-//! Conditions use typed constant equality; the first matching variant wins.
+//! Conditions use typed constant equality, in any order. A variant may leave a
+//! context parameter out, and then matches any value of it (see *Wildcard
+//! conditions* below); when every variant names every parameter, the first
+//! matching variant wins.
 //! Integer literals are converted to their context type at compile time, with
 //! a round-trip assertion rejecting narrowing, including through `uN` aliases.
 //! That conversion needs a `Bits` type named directly (`u8`, `u6`, a `BitEnum`):
@@ -182,6 +184,58 @@
 //! context parameters may serve payload decoding but receive no accessor.
 //! Named tags cannot mix with legacy `tag =` or per-variant `magic`; an enum-level
 //! magic prefix remains supported. A typed fallback has no selector accessors.
+//!
+//! ## Wildcard conditions
+//!
+//! A protocol whose codes mostly mean the same in every context, with a few that
+//! differ, tags the shared variants on the code alone and the colliding ones on
+//! both values. The variant that names more conditions is tested first, so the
+//! specific variants win wherever both match; among variants that name the same
+//! number, source order decides. The sets of parameters the variants name must
+//! nest: `{code}` beside `{channel, code}` is fine, but `{channel}` beside `{code}`
+//! is a compile error, because neither is more specific.
+//!
+//! ```
+//! use bnb::{BitEnum, bin, u1, u6};
+//! #[derive(BitEnum, Clone, Copy, Debug, PartialEq, Eq)]
+//! #[bit_enum(u1)]
+//! enum Channel { Traffic, Control }
+//!
+//! #[bin(ctx(channel: Channel, code: u6))]
+//! #[derive(Debug, PartialEq)]
+//! enum Body {
+//!     #[bin(tag(code = 0x04))] // the same message on either channel
+//!     Assignment(u8),
+//!     #[bin(tag(channel = Channel::Traffic, code = 0x01))]
+//!     Call(u8),
+//!     #[bin(tag(channel = Channel::Control, code = 0x01))]
+//!     CallResponse(u8),
+//!     #[catch_all]
+//!     Unknown { channel: Channel, code: u6, raw: u8 },
+//! }
+//! let ctx = |channel, code| BodyCtx { channel, code: u6::new(code) };
+//! let shared = Body::decode_with_exact(&[7], ctx(Channel::Control, 0x04)).unwrap();
+//! assert_eq!(shared, Body::Assignment(7));
+//! assert_eq!(shared.channel(), None); // matched any channel
+//! assert_eq!(shared.code(), u6::new(0x04));
+//! let response = Body::decode_with_exact(&[7], ctx(Channel::Control, 0x01)).unwrap();
+//! assert_eq!(response, Body::CallResponse(7));
+//! assert_eq!(response.channel(), Some(Channel::Control));
+//! ```
+//!
+//! A parameter that some variant leaves out gets an `Option` accessor: `None` for
+//! the variants that match any value, `Some` for the rest and for the catch-all.
+//! Parameters every variant names keep a plain accessor, so an enum without
+//! wildcards keeps its accessors. Adding the first wildcard variant to an existing
+//! enum turns that parameter's accessor into an `Option`, which breaks a parent
+//! that derives the field from it with `calc`. A parent cannot round-trip a
+//! wildcard variant through a field it derives: whatever value it writes may decode
+//! as a more specific variant. Store such a field in the parent instead, as a
+//! protocol whose channel comes from the carrier already does.
+//!
+//! The macro cannot compare typed values, so two variants with the same
+//! conditions, or a wildcard variant that more specific variants cover entirely,
+//! compile silently and the shadowed one is never decoded.
 //!
 //! Context aliases accept identifiers: `child_name = parent_name`; shorthand
 //! `name` remains supported. Encoding resolves the source against stored parent

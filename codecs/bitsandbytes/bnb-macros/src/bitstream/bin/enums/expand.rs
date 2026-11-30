@@ -528,20 +528,20 @@ pub(in crate::bitstream::bin) fn bin_enum(
 
     let dispatch_decode = if has_named_tags {
         let mut chain = tail_body.clone();
-        for v in dispatch
+        // Most specific first: the chain is built inside out, so wrap the least specific
+        // variants first. The sort is stable, so equally specific variants keep source order.
+        let mut ordered: Vec<_> = dispatch
             .variants
             .iter()
-            .rev()
             .filter(|v| !v.named_tags.is_empty())
-        {
-            let conditions = named_selectors.iter().map(|(name, ty)| {
-                let tag = v
-                    .named_tags
-                    .iter()
-                    .find(|t| &t.name == name)
-                    .expect("validated selector set");
+            .collect();
+        ordered.sort_by_key(|v| ::core::cmp::Reverse(v.named_tags.len()));
+        for v in ordered.into_iter().rev() {
+            // A selector the variant does not name matches any value, so it adds no condition.
+            let conditions = named_selectors.iter().filter_map(|(name, ty)| {
+                let tag = v.named_tags.iter().find(|t| &t.name == name)?;
                 let value = tag.typed_value(ty);
-                quote!(#name == #value)
+                Some(quote!(#name == #value))
             });
             let (reads, ctor, _) = variant_field_codec(name, v.variant, None, &[], dirs)?;
             chain = quote! {
@@ -639,28 +639,47 @@ pub(in crate::bitstream::bin) fn bin_enum(
         let methods = named_selectors
             .iter()
             .map(|(selector, ty)| {
+                // A selector some tagged variant leaves out has no single value for that
+                // variant, so its accessor answers `Option`; otherwise it stays a plain value.
+                let wildcard = dispatch.variants.iter().any(|v| {
+                    !v.named_tags.is_empty() && !v.named_tags.iter().any(|t| &t.name == selector)
+                });
                 let arms = dispatch
                     .variants
                     .iter()
                     .map(|v| {
                         let (_, pat, _) = variant_field_codec(name, v.variant, None, &[], dirs)?;
                         let value = if v.catch_all {
-                            quote!(*#selector)
+                            Some(quote!(*#selector))
                         } else {
                             v.named_tags
                                 .iter()
                                 .find(|t| &t.name == selector)
-                                .expect("validated selector set")
-                                .typed_value(ty)
+                                .map(|t| t.typed_value(ty))
+                        };
+                        let value = match (wildcard, value) {
+                            (false, Some(value)) => value,
+                            (true, Some(value)) => quote!(::core::option::Option::Some(#value)),
+                            (_, None) => quote!(::core::option::Option::None),
                         };
                         Ok(quote!(#pat => #value,))
                     })
                     .collect::<syn::Result<Vec<_>>>()?;
-                let doc = format!("The `{selector}` context value this variant dispatches as.");
+                let (doc, ret) = if wildcard {
+                    (
+                        format!("The `{selector}` context value this variant dispatches as, or `None` for a variant that matches any `{selector}`."),
+                        quote!(::core::option::Option<#ty>),
+                    )
+                } else {
+                    (
+                        format!("The `{selector}` context value this variant dispatches as."),
+                        quote!(#ty),
+                    )
+                };
                 Ok(quote! {
                     #[doc = #doc]
                     #[allow(unused_variables)]
-                    pub fn #selector(&self) -> #ty { match self { #(#arms)* } }
+                    pub fn #selector(&self) -> #ret { match self { #(#arms)* } }
                 })
             })
             .collect::<syn::Result<Vec<_>>>()?;

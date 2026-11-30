@@ -1,8 +1,8 @@
 use bnb::bin;
 
 #[bin(ctx(fid: u8, code: u8))]
-enum MissingCondition {
-    #[bin(tag(fid = 0x00, code = 0x00))]
+enum CrossingConditions {
+    #[bin(tag(fid = 0x00))]
     First(u8),
     #[bin(tag(code = 0x01))]
     Second(u8),
@@ -43,3 +43,19 @@ enum MixedSyntax {
 }
 
 fn main() {}
+
+#[bin(ctx(fid: u8, code: u8))]
+enum LaterDuplicate {
+    #[bin(tag(fid = 0x00, code = 0x00))]
+    First(u8),
+    #[bin(tag(code = 0x01, code = 0x02))]
+    Second(u8),
+}
+
+#[bin(ctx(fid: u8, code: u8))]
+enum LaterUnknownParameter {
+    #[bin(tag(fid = 0x00, code = 0x00))]
+    First(u8),
+    #[bin(tag(other = 0x01))]
+    Second(u8),
+}

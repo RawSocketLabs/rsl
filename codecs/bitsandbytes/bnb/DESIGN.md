@@ -4206,3 +4206,81 @@ between `bitsandbytes-v0.11.0` and `537a6694` (rustc 1.100.0, core 61).
 codegen unit all 67 probe modes now count what 0.11.0 counts. In the default build they
 count what `main` counts, so the gain is for builds that partition the way the one-unit
 build does (LTO or `codegen-units=1` consumers).
+
+## 30. Wildcard named-tag conditions (after 0.11.2)
+
+Baseline: `7f13d421` (v0.11.2); branch `feat/bnb-wildcard-named-tags`. The representative
+consumer is libsdr's NXDN layer-3 dispatch (RAW-57). A message type code means the same on
+the traffic and control channels for most codes, but `0x01`, `0x03` and `0x09` name
+different messages on each. With the named context dispatch trial's rule (every tagged
+variant names the same set of context parameters), a body that both channels carry had to be
+two variants, or the consumer had to map `(channel, code)` to one selector by hand, plus the
+reverse table for encoding.
+
+**Change.** A variant may leave a named-tag parameter out, and then matches any value of it.
+The selectors are the union of the parameters any variant names, in `ctx` order. The sets of
+parameters the variants name must nest; crossing sets (`{a}` beside `{b}`) are a compile error,
+because `(a, b)` would have no more specific variant. Decode tests variants with more
+conditions first and, among equals, in source order. A selector that some variant leaves out
+gets an `Option<T>` accessor (`None` for those variants); every other selector keeps its plain
+accessor. The catch-all still captures every selector. Only `enums/dispatch.rs`
+(`named_selectors`) and `enums/expand.rs` (the named-tag decode chain and the accessors)
+change; no runtime API changes.
+
+**Compatibility.** Every enum that compiled before still compiles, with the same accessor
+types. Expanding `tests/bin_named_tags.rs` with nightly `-Zunpretty=expanded` at the
+baseline and the candidate gives identical code for the existing module; only comments
+and the new module differ. Condition order inside `&&` is now `ctx` order rather than the
+first variant's tag order, which changes nothing observable. The one UI snapshot that pinned
+the old "same set" error now pins the crossing-sets error, and two new cases pin a duplicate
+condition and an unknown parameter in a later variant. Release level: release-plz bumps a
+`feat` to a patch release on 0.x (0.11.2 → 0.11.3); a form that was a compile error now has
+meaning, and nothing that compiled changes.
+
+**Evidence.**
+
+- `tests/bin_named_tags.rs`: six focused tests (specific beats wildcard though declared
+  later, wildcard matches every channel, partial match falls to the catch-all, `Option`
+  accessors, round trip, a shadowed variant still encodes), plus an exhaustive test over all
+  65,536 two-byte inputs of a parent that stores the channel and derives the code, and
+  `wildcard_shapes`: three nested levels declared least specific first with tag order unlike
+  `ctx` order, a wildcard beside an enum-level magic prefix and a typed fallback, and
+  `bits = lsb`. All pass.
+- `fuzz_targets/decode.rs` gains the same shape (`Wild`): never decodes the shadowed variant,
+  and is a bijection. `cargo +nightly-2026-11-26 fuzz run decode` for 180 s: 2,556,264 runs,
+  no crash. The generated corpus was not committed.
+- Mutation: the 20 `cargo-mutants` 27.1.0 mutants inside the diff, run against
+  `bin_named_tags` and `compile_fail` of the `bitsandbytes` package (the macro crate has no
+  tests of its own): 19 caught. The survivor (`tagged[i + 1..]` → `tagged[i * 1..]`) is
+  equivalent: it adds a self-comparison, and a set always nests with itself.
+  `cargo-mutants` does not mutate the specificity sort; removing it by hand fails three tests.
+- libsdr at RAW-57 step 0 (`dc52fb2`) built against this candidate through `--config`
+  patches: 438 decode unit tests pass. libsdr's DMR control dispatch names both selectors
+  everywhere, so its accessors keep their types.
+- Performance: existing enums generate identical code, so their decode cost is unchanged by
+  construction. A wildcard variant only drops conditions from the chain. No benchmark claim
+  is made.
+
+**Gate commands (2026-11-30, host stable toolchain).**
+
+- `cargo fmt --all --check`: clean.
+- `cargo clippy -p bitsandbytes-macros -p bitsandbytes --all-targets -- -D warnings`: no lints.
+- `cargo test -p bitsandbytes --test bin_named_tags --test compile_fail`: 20 and 3 passed.
+- `cargo test -p bitsandbytes --doc dispatch`: 10 passed.
+- `scripts/ci-local.sh pre-push` on `b1e7e98d` (rebased onto `0da95006`): every selected
+  profile passed. Its first run, on the old `main`, failed only `deny`, on RUSTSEC-2026-0620,
+  which `main` already failed and `0da95006` resolves.
+- MSRV 1.85, bare-metal `no_std`, public API, semver and the CI fuzz jobs were not run
+  locally. They run in CircleCI's bnb gate on the branch, and that run is the record.
+
+An independent review approved the change with fixes. Every fix is applied: this command
+block, the release level, the `wildcard_shapes` tests, later-variant UI cases, and the guide's
+wording on `Option` accessors and round trips.
+
+**Findings.**
+
+| Severity | Location / consequence | Disposition and regression evidence |
+| --- | --- | --- |
+| Note | Two variants with the same conditions, or a wildcard variant that specific variants cover entirely, compile silently and one is never decoded (already true of identical sets, a nit recorded in the named context dispatch trial). The macro cannot compare typed values. | Documented in `guide::dispatch`; `the_unreachable_declared_first_variant_is_still_constructible` pins the behaviour |
+| Note | A parent that rebuilds a header field from an `Option` accessor cannot encode a wildcard variant | Documented: store such a field in the parent; the exhaustive test does |
+| Note | `cargo mutants --test-package` 27.1.0 still ran the macro crate's (nonexistent) tests | Mutants applied one at a time by a script instead; not a bnb finding |

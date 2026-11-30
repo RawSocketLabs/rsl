@@ -266,23 +266,65 @@ impl<'a> EnumDispatch<'a> {
     }
 
     /// Validate the conjunctive form separately so legacy tag/magic dispatch is unchanged.
+    ///
+    /// The selectors are every `ctx` parameter some variant's tag names, in `ctx` order. A
+    /// variant that leaves a selector out matches any value of it. Variants' condition sets
+    /// must nest (one contains the other), so a more specific variant always exists to test
+    /// first; crossing sets such as `{a}` and `{b}` would make `(a, b)` ambiguous.
     pub(super) fn named_selectors(&self, ctx: &[(Ident, Type)]) -> syn::Result<Vec<(Ident, Type)>> {
-        let Some(first) = self.variants.iter().find(|v| !v.named_tags.is_empty()) else {
+        let tagged: Vec<&VariantDispatch<'_>> = self
+            .variants
+            .iter()
+            .filter(|v| !v.named_tags.is_empty())
+            .collect();
+        if tagged.is_empty() {
             return Ok(Vec::new());
-        };
-        let mut selectors = Vec::new();
-        for tag in &first.named_tags {
-            if selectors.iter().any(|(n, _)| n == &tag.name) {
-                return Err(syn::Error::new_spanned(
-                    &tag.name,
-                    "duplicate named tag condition",
-                ));
-            }
-            let param = ctx.iter().find(|(n, _)| n == &tag.name).ok_or_else(|| {
-                syn::Error::new_spanned(&tag.name, "a named tag must name a ctx parameter")
-            })?;
-            selectors.push(param.clone());
         }
+        for v in &tagged {
+            for (i, tag) in v.named_tags.iter().enumerate() {
+                if v.named_tags[..i].iter().any(|t| t.name == tag.name) {
+                    return Err(syn::Error::new_spanned(
+                        &tag.name,
+                        "duplicate named tag condition",
+                    ));
+                }
+                if !ctx.iter().any(|(n, _)| n == &tag.name) {
+                    return Err(syn::Error::new_spanned(
+                        &tag.name,
+                        "a named tag must name a ctx parameter",
+                    ));
+                }
+            }
+        }
+        let names = |v: &VariantDispatch<'_>| -> Vec<Ident> {
+            v.named_tags.iter().map(|t| t.name.clone()).collect()
+        };
+        for (i, a) in tagged.iter().enumerate() {
+            let set_a = names(a);
+            for b in &tagged[i + 1..] {
+                let set_b = names(b);
+                let a_in_b = set_a.iter().all(|n| set_b.contains(n));
+                let b_in_a = set_b.iter().all(|n| set_a.contains(n));
+                if !a_in_b && !b_in_a {
+                    return Err(syn::Error::new_spanned(
+                        &b.variant.ident,
+                        format!(
+                            "named tag conditions must nest: `{}` and `{}` name crossing ctx parameter sets, so neither is more specific",
+                            a.variant.ident, b.variant.ident
+                        ),
+                    ));
+                }
+            }
+        }
+        let selectors: Vec<(Ident, Type)> = ctx
+            .iter()
+            .filter(|(n, _)| {
+                tagged
+                    .iter()
+                    .any(|v| v.named_tags.iter().any(|t| &t.name == n))
+            })
+            .cloned()
+            .collect();
         for v in &self.variants {
             if self.selector.is_some() || v.tag.is_some() || v.magic.is_some() {
                 return Err(syn::Error::new_spanned(
@@ -326,16 +368,6 @@ impl<'a> EnumDispatch<'a> {
                         ));
                     }
                 }
-            } else if !v.named_tags.is_empty()
-                && (v.named_tags.len() != selectors.len()
-                    || selectors.iter().any(|(n, _)| {
-                        v.named_tags.iter().filter(|tag| &tag.name == n).count() != 1
-                    }))
-            {
-                return Err(syn::Error::new_spanned(
-                    &v.variant.ident,
-                    "every named tag must match the same set of ctx parameters exactly once",
-                ));
             }
         }
         Ok(selectors)
