@@ -161,7 +161,8 @@ def commands(profile, plan, bnb):
         return [["cargo", "fmt", *manifest, "--all", "--", "--check"],
                 ["cargo", "clippy", *manifest, "--workspace", "--all-targets", "--", "-D", "warnings"],
                 ["cargo", "check", *manifest, "--workspace", "--all-targets"],
-                ["cargo", "test", *manifest, "-p", "bladerf", "--lib", "configure_module_"]]
+                ["cargo", "test", *manifest, "-p", "bladerf", "--lib", "--",
+                 "configure_module_", "rx_gain_"]]
     if profile in {"usdr-ffi", "rust-dsdcc"}:
         directory = {"usdr-ffi": "usdr", "rust-dsdcc": "dsdcc"}[profile]
         return [["cargo", "check", "--manifest-path", f"bindings/{directory}/Cargo.toml"]]

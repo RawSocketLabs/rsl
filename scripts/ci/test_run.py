@@ -316,7 +316,8 @@ curl() {
         self.assertIn(["cargo", "clippy", *manifest, "--workspace", "--all-targets",
                        "--", "-D", "warnings"], sequence)
         tests = [command for command in sequence if command[:2] == ["cargo", "test"]]
-        self.assertEqual(tests, [["cargo", "test", *manifest, "-p", "bladerf", "--lib", "configure_module_"]])
+        self.assertEqual(tests, [["cargo", "test", *manifest, "-p", "bladerf", "--lib", "--",
+                                  "configure_module_", "rx_gain_"]])
 
     def test_one_job_runs_several_profiles_in_order_and_deny_retries_a_failed_fetch(self):
         plan = {"profiles": ["blessed", "deny"]}

@@ -12,8 +12,12 @@ use num_complex::Complex;
 use bladerf_sys::*;
 
 pub mod error;
+mod gain;
 
 pub use error::{BladeRFModuleConfigError, BladeRfError};
+pub use gain::{BladeRFAgc, BladeRFRxGain};
+
+use gain::{GainDriver, RxGainState};
 
 // Macro to simplify integer returns
 macro_rules! handle_res {
@@ -39,9 +43,7 @@ pub struct BladeRFModuleConfig {
     pub frequency: u64,
     pub sample_rate: u32,
     pub bandwidth: u32,
-    pub lna_gain: i32,
-    pub vga1: i32,
-    pub vga2: i32,
+    pub gain: Option<i32>,
 }
 
 /// Device-selected values returned after applying a module configuration.
@@ -62,6 +64,7 @@ pub struct BladeRFConfig {
 // BladeRF device object
 pub struct BladeRF {
     device: *mut bladerf,
+    rx_gain: RxGainState,
 }
 
 #[derive(Copy, Clone, PartialEq, Debug)]
@@ -200,6 +203,7 @@ impl BladeRF {
     pub fn open(identifier: Option<String>) -> Result<Self, isize> {
         let mut bladerf_device = Self {
             device: ptr::null_mut(),
+            rx_gain: RxGainState::default(),
         };
 
         // Safety: This function is responsible for initializing the device pointer.
@@ -222,6 +226,7 @@ impl BladeRF {
 
         let mut bladerf_device = Self {
             device: ptr::null_mut(),
+            rx_gain: RxGainState::default(),
         };
 
         // Safety: This function is responsible for initializing the device pointer.
@@ -402,10 +407,61 @@ impl BladeRF {
         handle_res!(res, gain);
     }
 
+    /// Set the overall gain in dB. On an RX channel libbladeRF switches to
+    /// manual gain control first; the value then counts as the channel's
+    /// manual gain (see [`BladeRF::set_rx_gain`]).
     pub fn set_gain(&self, module: bladerf_module, gain: i32) -> Result<isize, isize> {
         let res = unsafe { bladerf_set_gain(self.device, module, gain) };
+        if res >= 0 {
+            self.rx_gain.record_gain(module, gain);
+        }
 
         handle_res!(res);
+    }
+
+    /// Fetch the overall gain in dB.
+    pub fn get_gain(&self, channel: BladeRFChannel) -> Result<i32, BladeRfError> {
+        let mut gain: bladerf_gain = 0;
+
+        let res = unsafe { bladerf_get_gain(self.device, channel as bladerf_channel, &mut gain) };
+
+        check(res)?;
+        Ok(gain)
+    }
+
+    /// The overall gain range in dB at the channel's current frequency.
+    pub fn get_gain_range(&self, channel: BladeRFChannel) -> Result<bladerf_range, BladeRfError> {
+        let mut range: *const bladerf_range = ptr::null();
+
+        let res =
+            unsafe { bladerf_get_gain_range(self.device, channel as bladerf_channel, &mut range) };
+        check(res)?;
+
+        // Safety: on success libbladeRF points `range` at a static table
+        // entry that lives as long as the library.
+        unsafe { range.as_ref() }
+            .copied()
+            .ok_or(BladeRfError::Unexpected)
+    }
+
+    /// Put an RX channel under automatic or manual gain control.
+    ///
+    /// A manual gain stays in force across later
+    /// [`set_frequency`](BladeRF::set_frequency) calls: it is written again
+    /// after each retune, because the RFIC's dB scale shifts between bands.
+    /// Returns [`BladeRfError::Inval`] for a TX channel.
+    pub fn set_rx_gain(
+        &self,
+        channel: BladeRFChannel,
+        gain: BladeRFRxGain,
+    ) -> Result<(), BladeRfError> {
+        self.rx_gain.apply(self, channel, gain)
+    }
+
+    /// The manual gain set on an RX channel through this handle, in dB;
+    /// `None` while the channel runs AGC or nothing was set.
+    pub fn manual_rx_gain(&self, channel: BladeRFChannel) -> Option<i32> {
+        self.rx_gain.manual_gain(channel)
     }
 
     /// Set the gain control mode on the specified channel
@@ -424,6 +480,9 @@ impl BladeRF {
                 mode as bladerf_gain_mode,
             )
         };
+        if res >= 0 {
+            self.rx_gain.record_mode(channel as bladerf_channel, mode);
+        }
 
         handle_res!(res);
     }
@@ -582,12 +641,24 @@ impl BladeRF {
 
     /// Set frequency
     ///
+    /// On an RX channel with a manual gain (see [`BladeRF::set_rx_gain`]) the
+    /// gain is written again after the tune, so its dB value holds across
+    /// band edges.
+    ///
     /// See: http://www.nuand.com/libbladeRF-doc/v1.7.2/group___f_n___t_u_n_i_n_g.html
     pub fn set_frequency(&self, channel: BladeRFChannel, frequency: u64) -> Result<isize, isize> {
-        let res =
-            unsafe { bladerf_set_frequency(self.device, channel as bladerf_channel, frequency) };
+        let channel = channel as bladerf_channel;
 
-        handle_res!(res);
+        let res = unsafe { bladerf_set_frequency(self.device, channel, frequency) };
+        if res < 0 {
+            return Err(res as isize);
+        }
+
+        self.rx_gain
+            .reapply(self, channel)
+            .map_err(|error| i32::from(error) as isize)?;
+
+        Ok(res as isize)
     }
 
     /// Fetch frequyency
@@ -601,6 +672,12 @@ impl BladeRF {
     }
 
     /// Schedule retuning
+    ///
+    /// Unlike [`BladeRF::set_frequency`], this does not write a manual RX gain
+    /// again after the tune: the tune happens later, at `time`. A scheduled
+    /// retune across a band edge (1.3 GHz, 4 GHz on the bladeRF 2.0) shifts
+    /// the gain's dB value; call [`BladeRF::set_rx_gain`] once it has taken
+    /// effect.
     pub fn schedule_retune(
         &self,
         module: bladerf_module,
@@ -834,7 +911,8 @@ impl BladeRF {
         handle_res!(res)
     }
 
-    /// Apply frequency, sample rate, bandwidth, and aggregate gain in order.
+    /// Apply frequency, sample rate, bandwidth, and (if given) a manual gain
+    /// in order.
     ///
     /// Configuration stops at the first rejected setting. The returned values
     /// are the sample rate and bandwidth actually selected by libbladeRF,
@@ -888,14 +966,39 @@ fn configure_module<C: ModuleConfigurator>(
     let bandwidth = device
         .configure_bandwidth(module, config.bandwidth)
         .map_err(|code| BladeRFModuleConfigError::Bandwidth(driver_error(code)))?;
-    device
-        .configure_gain(module, config.lna_gain)
-        .map_err(|code| BladeRFModuleConfigError::Gain(driver_error(code)))?;
+    if let Some(gain) = config.gain {
+        device
+            .configure_gain(module, gain)
+            .map_err(|code| BladeRFModuleConfigError::Gain(driver_error(code)))?;
+    }
 
     Ok(BladeRFAppliedModuleConfig {
         sample_rate,
         bandwidth,
     })
+}
+
+impl GainDriver for BladeRF {
+    fn driver_gain_mode(
+        &self,
+        channel: bladerf_channel,
+        mode: BladeRFGainMode,
+    ) -> Result<(), BladeRfError> {
+        check(unsafe { bladerf_set_gain_mode(self.device, channel, mode as bladerf_gain_mode) })
+    }
+
+    fn driver_gain(&self, channel: bladerf_channel, gain_db: i32) -> Result<(), BladeRfError> {
+        check(unsafe { bladerf_set_gain(self.device, channel, gain_db) })
+    }
+}
+
+/// A libbladeRF status code as a `Result`.
+fn check(res: ::libc::c_int) -> Result<(), BladeRfError> {
+    if res >= 0 {
+        Ok(())
+    } else {
+        Err(BladeRfError::from_code(res))
+    }
 }
 
 fn driver_error(code: isize) -> BladeRfError {
@@ -1004,9 +1107,7 @@ mod tests {
             frequency: 915_000_000,
             sample_rate: REQUESTED_SAMPLE_RATE,
             bandwidth: REQUESTED_BANDWIDTH,
-            lna_gain: 42,
-            vga1: 0,
-            vga2: 0,
+            gain: Some(42),
         }
     }
 
@@ -1034,6 +1135,19 @@ mod tests {
             }
         );
         assert_eq!(*device.calls.borrow(), expected_calls());
+    }
+
+    #[test]
+    fn configure_module_without_a_gain_leaves_the_gain_alone() {
+        let device = FakeConfigurator::accepting();
+        let config = BladeRFModuleConfig {
+            gain: None,
+            ..module_config()
+        };
+
+        configure_module(&device, BladeRFChannel::Rx1, config).unwrap();
+
+        assert_eq!(*device.calls.borrow(), expected_calls()[..3]);
     }
 
     #[test]

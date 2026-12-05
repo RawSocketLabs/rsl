@@ -11,7 +11,7 @@ for bindgen. From the monorepo root:
 
 ```sh
 cargo check --manifest-path bindings/bladerf/Cargo.toml --workspace --all-targets
-cargo test --manifest-path bindings/bladerf/Cargo.toml -p bladerf --lib configure_module_
+cargo test --manifest-path bindings/bladerf/Cargo.toml -p bladerf --lib -- configure_module_ rx_gain_
 ```
 
 The filtered tests above do not need hardware. The upstream `unimplemented` feature is incomplete: its quick-tune method does
