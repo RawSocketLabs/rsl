@@ -42,6 +42,9 @@ One directory per domain group; each crate's own (or its group's) `AGENTS.md` ho
   `#![forbid(unsafe_code)]` at crate level (bnb); rawsock is `deny` with one `unsafe` block, in the `#[allow(unsafe_code)]` fn `link_addr`.
 - **Formatting / toolchain / MSRV** — root `rustfmt.toml`; `rust-toolchain.toml` pins the stable
   version CI runs (a bump moves the image's `ARG` one change before it and `STABLE`; `docs/CI.md`); MSRV 1.85.
+- **Rustdoc** — document the purpose and relevant semantics of public and private structs,
+  enums, fields and variants. Separate every member of a struct or enum with one blank line
+  when any member has a doc comment or attribute; keep entirely bare types tight.
 - **Parsing performance: optimize the happy path.** When a change trades speed, prefer
   decoding valid input faster over failing faster. A marginal regression on a failure path
   (invalid input, rejected magic, `TrailingBytes`) is acceptable when it buys a happy-path
