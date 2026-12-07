@@ -197,7 +197,7 @@ pub struct DeviceUpdate {
 #[derive(Clone)]
 /// Typed blocking client for the kernel `WireGuard` generic-netlink family.
 pub struct WireGuardClient {
-    /// Transport for requests to the WireGuard generic-netlink family.
+    /// Transport for requests to the `WireGuard` generic-netlink family.
     generic: GenericClient,
 
     /// Kernel-assigned family identifier resolved when opening the client.

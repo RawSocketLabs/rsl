@@ -131,7 +131,7 @@ pub struct Client<'a> {
     /// Authenticated application data waiting for the caller to consume.
     plaintext: ByteQueue,
 
-    /// Extension types sent in ClientHello, used to validate the server response.
+    /// Extension types sent in `ClientHello`, used to validate the server response.
     offered: Vec<ExtensionType>,
 
     /// Version written in outgoing record headers.
@@ -140,13 +140,13 @@ pub struct Client<'a> {
     /// The client random sent in the `ClientHello`.
     random: [u8; 32],
 
-    /// ServerHello random used in key derivation and handshake verification.
+    /// `ServerHello` random used in key derivation and handshake verification.
     server_random: [u8; 32],
 
     /// Ephemeral client key consumed when computing the shared secret.
     private_key: Option<X25519PrivateKey>,
 
-    /// Peer’s ephemeral X25519 key from ServerKeyExchange.
+    /// Peer’s ephemeral X25519 key from `ServerKeyExchange`.
     server_public: Option<X25519PublicKey>,
 
     /// Whether the peer requested a client certificate in this handshake.
@@ -155,13 +155,13 @@ pub struct Client<'a> {
     /// Secret retained until the server Finished message is checked.
     master_secret: Option<MasterSecret>,
 
-    /// Server write keys waiting for the peer’s ChangeCipherSpec.
+    /// Server write keys waiting for the peer’s `ChangeCipherSpec`.
     pending_read: Option<Aes128GcmProtection>,
 
     /// Certificate chain received from the server, in presentation order.
     peer_chain: Option<PeerChain>,
 
-    /// Session identifier returned by ServerHello, which may be empty.
+    /// Session identifier returned by `ServerHello`, which may be empty.
     session_id: Option<Vec<u8>>,
 
     /// The local sending side has begun closing or has failed.
@@ -173,7 +173,7 @@ pub struct Client<'a> {
     /// Consecutive empty application-data records received.
     empty_records: u8,
 
-    /// Total HelloRequest messages received on this connection.
+    /// Total `HelloRequest` messages received on this connection.
     hello_requests: u8,
 }
 

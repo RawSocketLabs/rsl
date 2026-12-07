@@ -21,7 +21,7 @@ fn write_blob<K: Sink>(blob: &[u8], w: &mut K) -> Result<(), BitError> {
 #[bin(big)]
 #[derive(Debug, PartialEq)]
 struct Msg {
-    /// Bytes decoded by the read_blob adapter.
+    /// Bytes decoded by the `read_blob` adapter.
     #[br(parse_with = read_blob)]
     #[bw(write_with = write_blob)]
     data: Vec<u8>,

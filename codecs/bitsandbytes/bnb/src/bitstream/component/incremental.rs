@@ -215,7 +215,7 @@ fn absolute_seek_hint_is_a_tail_lower_bound() {
 #[test]
 fn read_exact_bridge_preserves_shortfall_after_a_partial_read() {
     use std::io::Read;
-    /// Four bytes read through the std I/O read_exact adapter.
+    /// Four bytes read through the std I/O `read_exact` adapter.
     #[derive(Debug)]
     struct Exact([u8; 4]);
     impl DecodeWith<()> for Exact {

@@ -161,13 +161,13 @@ struct RecvNfo {
     /// Number of valid samples placed in the host buffer.
     totsyms: c_uint,
 
-    /// Lost samples in the frame. The reference LimeSDR receiver always writes zero.
+    /// Lost samples in the frame. The reference `LimeSDR` receiver always writes zero.
     totlost: c_uint,
 
     /// Capacity for trailing frame records, zero in this fixed-size request.
     max_parts: c_uint,
 
-    /// Extra metadata word left untouched by the reference LimeSDR receiver.
+    /// Extra metadata word left untouched by the reference `LimeSDR` receiver.
     extra: u64,
 }
 
@@ -190,7 +190,7 @@ pub struct Received {
     /// `fsymtime`: the first sample's time.
     pub time: u64,
 
-    /// Lost samples reported for this frame. The reference LimeSDR receiver returns zero.
+    /// Lost samples reported for this frame. The reference `LimeSDR` receiver returns zero.
     pub lost: u32,
 }
 

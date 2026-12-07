@@ -15,7 +15,7 @@ pub struct ReadState {
     /// Pending bytes for at most one incoming record.
     buffer: Vec<u8>,
 
-    /// Active record protection for this direction after ChangeCipherSpec.
+    /// Active record protection for this direction after `ChangeCipherSpec`.
     protection: Option<Aes128GcmProtection>,
 
     /// Sequence number for the next record under the current protection state.

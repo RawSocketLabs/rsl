@@ -10,7 +10,7 @@ pub(crate) struct KeyGenCase {
     /// Nonce supplied for this invocation.
     pub(crate) nonce: &'static str,
 
-    /// Expected one-time Poly1305 key derived from the ChaCha20 block.
+    /// Expected one-time Poly1305 key derived from the `ChaCha20` block.
     pub(crate) one_time_key: &'static str,
 }
 

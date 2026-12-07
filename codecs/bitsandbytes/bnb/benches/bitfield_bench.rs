@@ -59,6 +59,10 @@ mod bb {
 // declared visibility, so this comparison-only module can't narrow it; allow the
 // `unreachable_pub` it produces here rather than across the whole bench.
 #[allow(unreachable_pub)]
+#[expect(
+    clippy::trivially_copy_pass_by_ref,
+    reason = "modular-bitfield-msb generates the getters with an immutable receiver"
+)]
 mod mb {
     use modular_bitfield_msb::prelude::*;
 

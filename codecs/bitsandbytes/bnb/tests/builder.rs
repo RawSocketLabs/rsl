@@ -25,7 +25,7 @@ mod macro_ {
     }
 
     /// Packed state with required and defaultable setters. The bitfield attribute precedes the
-    /// derive so it can handle BitsBuilder.
+    /// derive so it can handle `BitsBuilder`.
     #[bitfield(u16, bits = msb)]
     #[derive(BitsBuilder, Clone, Copy, Debug, PartialEq, Eq)]
     struct State {

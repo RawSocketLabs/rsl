@@ -161,7 +161,7 @@ fn encode_to_any_write() {
 
 #[test]
 fn encode_io_error_is_reported() {
-    /// Writer that returns a WriteZero error for every write.
+    /// Writer that returns a `WriteZero` error for every write.
     struct Full;
     impl std::io::Write for Full {
         fn write(&mut self, _: &[u8]) -> std::io::Result<usize> {

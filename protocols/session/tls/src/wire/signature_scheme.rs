@@ -45,10 +45,10 @@ pub enum SignatureScheme {
     /// RSASSA-PSS with SHA-512, for an `rsaEncryption` key.
     RsaPssRsaeSha512 = 0x0806,
 
-    /// EdDSA signatures with an Ed25519 key.
+    /// `EdDSA` signatures with an Ed25519 key.
     Ed25519 = 0x0807,
 
-    /// EdDSA signatures with an Ed448 key.
+    /// `EdDSA` signatures with an Ed448 key.
     Ed448 = 0x0808,
 
     /// RSASSA-PSS with SHA-256, for an `id-RSASSA-PSS` key.

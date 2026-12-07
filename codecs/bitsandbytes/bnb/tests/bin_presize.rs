@@ -323,7 +323,7 @@ mod macro_ {
         }
     }
 
-    /// Parent exercising a nested encoder without a FixedBitLen implementation.
+    /// Parent exercising a nested encoder without a `FixedBitLen` implementation.
     #[bin(big, write_only)]
     struct WriteOnly {
         /// Leading fixed word.

@@ -247,7 +247,7 @@ mod macro_ {
         items: Vec<u8>,
     }
 
-    /// Encoder for the wire format accepted by RxOnly.
+    /// Encoder for the wire format accepted by `RxOnly`.
     #[bin(write_only)]
     #[derive(Debug)]
     struct TxOnly {

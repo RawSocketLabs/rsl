@@ -108,7 +108,7 @@ pub enum RType {
     /// Fingerprint of an SSH host key.
     SSHFP = 44,
 
-    /// Keying information for IPsec.
+    /// Keying information for `IPsec`.
     IPSECKEY = 45,
 
     /// DNSSEC signature over a set of records.
@@ -147,7 +147,7 @@ pub enum RType {
     /// Child zone's proposed key for the parent's delegation signer data.
     CDNSKEY = 60,
 
-    /// OpenPGP public key for an email address.
+    /// `OpenPGP` public key for an email address.
     OPENPGPKEY = 61,
 
     /// Child zone's request to synchronize delegation data in its parent.

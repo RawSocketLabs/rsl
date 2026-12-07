@@ -473,7 +473,7 @@ mod macro_ {
         explicit: Explicit,
     }
 
-    /// Newtype opting in through a manual NormalizeEnumAliases implementation.
+    /// Newtype opting in through a manual `NormalizeEnumAliases` implementation.
     struct Explicit(Kind);
 
     impl NormalizeEnumAliases for Explicit {
