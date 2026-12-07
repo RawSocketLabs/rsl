@@ -12,13 +12,28 @@ use super::{
 /// The eight working variables named by FIPS 180-4 §6.4.2.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 struct WorkingVariables {
+    /// First word of the round state, updated from T1 and T2.
     a: u64,
+
+    /// Previous round’s a after the shift.
     b: u64,
+
+    /// Previous round’s b after the shift.
     c: u64,
+
+    /// Previous round’s c after the shift.
     d: u64,
+
+    /// Fifth word of the round state, updated from d and T1.
     e: u64,
+
+    /// Previous round’s e after the shift.
     f: u64,
+
+    /// Previous round’s f after the shift.
     g: u64,
+
+    /// Previous round’s g after the shift.
     h: u64,
 }
 

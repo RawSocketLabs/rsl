@@ -9,13 +9,13 @@ use crate::date;
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 #[non_exhaustive]
 pub struct Cookie {
-    /// The name.
+    /// Case-sensitive name, paired with the path to identify a cookie in the jar.
     pub name: Vec<u8>,
 
-    /// The value.
+    /// Value bytes emitted after the equals sign in the request header.
     pub value: Vec<u8>,
 
-    /// The path prefix of the requests the cookie is sent with.
+    /// Request path scope. A longer request path must match at a slash boundary.
     pub path: Vec<u8>,
 
     /// When the cookie expires, in seconds since the Unix epoch, or `None` for a cookie that

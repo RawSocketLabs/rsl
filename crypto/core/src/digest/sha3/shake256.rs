@@ -25,6 +25,7 @@ const SUFFIX: u8 = 0x1f;
 /// assert_eq!(output, [0x46, 0xb9, 0xdd, 0x2b, 0x0b, 0xa8, 0x8d, 0x13]);
 /// ```
 pub struct Shake256 {
+    /// Keccak sponge configured with this function’s rate and domain suffix.
     sponge: Sponge<RATE>,
 }
 

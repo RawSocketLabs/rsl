@@ -9,10 +9,12 @@ use rawsock::compose::internet_checksum;
 use rawsock::{Context, Protocol, ProtocolExt, Pseudo};
 use std::net::Ipv4Addr;
 
-// A toy L4: two port bytes + payload + a trailing checksum that, when compliant,
-// covers the enclosing pseudo-header (the cross-layer bit). Verbatim leaves it zero.
+/// Test transport packet whose trailing checksum covers the payload and enclosing pseudo-header.
 struct ToyL4 {
+    /// Port value occupying the first two encoded bytes.
     port: u16,
+
+    /// Application bytes covered by the test checksum.
     payload: Vec<u8>,
 }
 
@@ -43,12 +45,18 @@ impl Protocol for ToyL4 {
     }
 }
 
-// A toy L3: [protocol, len_hi, len_lo, ..body]. Auto-sets `protocol` from the payload's
-// demux id (overridable), hands the payload a pseudo-header, and computes the length.
+/// Test network packet that derives its protocol and length and supplies a pseudo-header to the payload.
 struct ToyL3 {
+    /// Source address used in the checksum context.
     src: Ipv4Addr,
+
+    /// Destination address used in the checksum context.
     dst: Ipv4Addr,
+
+    /// Explicit protocol identifier used by demultiplexing tests.
     demux_override: Option<u8>,
+
+    /// Inner transport value encoded as the network payload.
     payload: ToyL4,
 }
 

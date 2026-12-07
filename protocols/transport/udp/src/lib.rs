@@ -4,9 +4,8 @@
 //! fields). `length` and `checksum` are stored **verbatim** — decode never recomputes,
 //! verifies, or rejects them, so a forged length or checksum survives a round-trip.
 //!
-//! This is a **header codec**, not a socket. A checksum-compute helper (over the IPv4/IPv6
-//! pseudo-header) and the `rawsock` injection-`Protocol` impl (which makes UDP the socket
-//! layer's first on-the-wire consumer) arrive with the `rawsock` composition model.
+//! The optional `inject` feature provides `Udp<P>` for composing a header and payload and
+//! `udp_checksum` for computing the checksum with an IPv4 pseudo-header.
 //!
 //! [`bnb`]: https://github.com/RawSocketLabs/bitsandbytes
 //!
@@ -37,7 +36,7 @@ pub use inject::{Udp, udp_checksum};
 #[bin(big)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct UdpHeader {
-    /// Source port (0 means "no reply expected").
+    /// Source port, or zero when the sender does not supply a reply port.
     pub src_port: u16,
 
     /// Destination port.
@@ -57,8 +56,8 @@ impl UdpHeader {
     pub const HEADER_LEN: u16 = 8;
 
     /// A header for a datagram carrying `payload_len` bytes: `length` is `8 + payload_len`
-    /// (saturating), `checksum` is 0. Compute and set the checksum separately (a helper lands
-    /// with `rawsock`'s compose model); to forge a `length`, set the field directly.
+    /// (saturating), and `checksum` starts at zero. The optional `inject` feature provides
+    /// `udp_checksum` for computing the checksum over a pseudo-header and datagram.
     #[must_use]
     pub fn for_payload(src_port: u16, dst_port: u16, payload_len: u16) -> Self {
         Self {

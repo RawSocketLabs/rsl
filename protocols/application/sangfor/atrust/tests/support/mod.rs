@@ -52,6 +52,7 @@ impl crypto::RandomSource for Counting {
 /// fails the test.
 #[derive(Default)]
 pub(crate) struct Script {
+    /// Expected request paths and their results, consumed in insertion order.
     steps: std::collections::VecDeque<(&'static str, std::io::Result<sangfor_atrust::api::Reply>)>,
 
     /// The requests received, in order.

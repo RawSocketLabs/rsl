@@ -15,12 +15,16 @@ use bnb::{BitEnum, bin, u3, u4, u14};
 #[bit_enum(u3)]
 #[repr(u8)]
 enum DriveMode {
+    /// Economy driving mode.
     Eco = 0,
 
+    /// Standard driving mode.
     Normal = 1,
 
+    /// Performance driving mode.
     Sport = 2,
 
+    /// Three-bit mode not named by this model.
     #[catch_all]
     Other(u3),
 }
@@ -29,10 +33,17 @@ enum DriveMode {
 #[bin(little, bits = lsb)]
 #[derive(Debug, PartialEq, Eq, Clone)]
 struct EngineFrame {
-    mode: DriveMode, // lands in the LOW 3 bits of byte 0 (LSB-first)
+    /// Drive mode in the low three bits of the first byte.
+    mode: DriveMode,
+
+    /// Four-bit gear indication.
     gear: u4,
-    rpm: u14,  // 0..=16383
-    mil: bool, // malfunction indicator lamp (one bit)
+
+    /// Engine speed in revolutions per minute, up to 16383.
+    rpm: u14,
+
+    /// Whether the malfunction indicator lamp is lit.
+    mil: bool,
 }
 
 #[allow(clippy::print_stdout)] // This CLI demo intentionally prints its observable results.

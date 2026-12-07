@@ -44,10 +44,14 @@ fn a_typed_read_is_the_read_taken_bit_by_bit_at_any_cursor() {
     }
 }
 
+/// Two-byte frame with fields meeting inside the first byte.
 #[bin]
 #[derive(Debug, PartialEq, Eq, Clone)]
 struct Frame {
+    /// Leading four-bit field.
     a: u4,
+
+    /// Remaining twelve bits of the word.
     b: u12,
 }
 
@@ -75,12 +79,15 @@ fn round_trip_through_bytes() {
 #[test]
 fn bytes_reader_seek_and_bit_pos() {
     use bnb::{Sink, Source};
+    /// Message exercising a restored lookahead with the byte adapter.
     #[bin(big)]
     #[derive(Debug, PartialEq, Eq)]
     struct Peeked {
+        /// Lookahead byte read with position restoration.
         #[br(restore_position)]
         tag: u8,
 
+        /// Complete word read from the original position.
         full: u16,
     }
     let mut w = BytesWriter::new();

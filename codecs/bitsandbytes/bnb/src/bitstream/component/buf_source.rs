@@ -1,8 +1,12 @@
 use bnb::{BufSource, ErrorKind, Source, bin, u4};
 
 // A forward-only reader (a socket-like stream) yielding one byte per `read`.
+/// Reader delivering at most one byte per call.
 struct Chunked {
+    /// Complete scripted input.
     data: Vec<u8>,
+
+    /// Index of the next unread byte.
     pos: usize,
 }
 impl std::io::Read for Chunked {
@@ -16,14 +20,18 @@ impl std::io::Read for Chunked {
     }
 }
 
+/// Frame requiring lookahead over a forward-only transport.
 #[bin]
 #[derive(Debug, PartialEq, Eq, Clone)]
 struct Frame {
+    /// Four flag bits place the following read off a byte boundary.
     flags: u4,
 
+    /// Lookahead byte read without consuming the underlying value.
     #[br(restore_position)]
     peek: u8,
 
+    /// 16-bit value beginning at the restored position.
     value: u16,
 }
 
@@ -102,7 +110,10 @@ fn seeking_before_the_compacted_bytes_is_not_seekable() {
 
 /// A reader that hands out as many bytes as the caller's buffer holds and counts them.
 struct Greedy {
+    /// Complete source buffer.
     data: Vec<u8>,
+
+    /// Index at which the next read starts.
     pos: usize,
 }
 impl std::io::Read for Greedy {
@@ -218,7 +229,10 @@ fn running_out_mid_field_at_eof_is_unexpected_eof() {
 fn an_interrupted_read_is_retried() {
     /// Fails the first read with `Interrupted`, as a signal would, then serves `data`.
     struct InterruptedOnce {
+        /// Whether the single interruption has already been emitted.
         interrupted: bool,
+
+        /// Unread source bytes after the interruption.
         data: &'static [u8],
     }
     impl std::io::Read for InterruptedOnce {
@@ -240,6 +254,7 @@ fn an_interrupted_read_is_retried() {
 
 #[test]
 fn an_io_error_from_the_reader_propagates() {
+    /// Reader that always returns a connection reset.
     struct Failing;
     impl std::io::Read for Failing {
         fn read(&mut self, _buf: &mut [u8]) -> std::io::Result<usize> {
@@ -271,8 +286,12 @@ fn a_full_128_bit_read_is_accepted() {
 
 // Returns one byte on the first call, then as many as the buffer takes: a reader
 // whose short first read leaves the retention buffer partly filled.
+/// Reader that starts with one byte and then fills each requested buffer.
 struct ShortThenGreedy<'a> {
+    /// Unread tail of the input.
     data: &'a [u8],
+
+    /// Whether the next call is the initial one-byte read.
     first: bool,
 }
 impl std::io::Read for ShortThenGreedy<'_> {

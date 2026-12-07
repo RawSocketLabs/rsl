@@ -2,6 +2,7 @@
 //! other direction — a bidirectional newtype with no `write` cannot encode.
 use bnb::bin;
 
+/// Bidirectional integer newtype supplying only its decoding function.
 #[bin(codec(parse = bnb::codecs::leb128::parse))]
 struct Varint(u64);
 

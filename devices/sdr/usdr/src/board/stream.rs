@@ -109,7 +109,7 @@ impl StreamGroup {
 /// A created RX stream's bookkeeping (libusdr's `stream_sfetrx_dma32_t`).
 #[derive(Debug)]
 pub(crate) struct RxStream {
-    /// Samples per packet.
+    /// Samples per channel in the configured receive packet, across all its bursts.
     samples_per_packet: u32,
 
     /// Where the samples sit in a DMA block.

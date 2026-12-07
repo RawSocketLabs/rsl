@@ -10,7 +10,10 @@ use bnb::{BitEnum, bitfield, u2, u4, u6};
 #[bitfield(u8, bits = msb)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct VersionIhl {
+    /// IP version in the first four bits.
     version: u4,
+
+    /// Internet header length in 32-bit words.
     ihl: u4,
 }
 
@@ -18,16 +21,27 @@ struct VersionIhl {
 #[bitfield(u8, bits = msb)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct Tos {
+    /// Differentiated Services Code Point.
     dscp: u6,
+
+    /// Explicit Congestion Notification bits.
     ecn: Ecn,
 }
 
+/// The four possible Explicit Congestion Notification codepoints.
 #[derive(BitEnum, Clone, Copy, Debug, PartialEq, Eq)]
 #[bit_enum(u2)]
 enum Ecn {
+    /// Transport is not ECN-capable.
     NotEct,
+
+    /// ECN-capable transport using codepoint 1.
     Ect1,
+
+    /// ECN-capable transport using codepoint 0.
     Ect0,
+
+    /// Congestion experienced along the path.
     Ce,
 }
 

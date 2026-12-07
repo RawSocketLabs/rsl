@@ -150,7 +150,7 @@ impl From<Mux> for MuxCode {
 #[bit_enum(u6)]
 #[repr(u8)]
 pub enum FormatCode {
-    /// Disabled.
+    /// Turn off the output driver.
     Disabled = 0x00,
 
     /// AC-coupled LVDS.
@@ -177,7 +177,7 @@ pub enum FormatCode {
     /// LVCMOS, high-impedance, in phase.
     LvcmosHizP = 0x33,
 
-    /// LVCMOS, low, low.
+    /// Drive both LVCMOS output pins low.
     LvcmosLowLow = 0x35,
 
     /// LVCMOS, inverted, high-impedance.

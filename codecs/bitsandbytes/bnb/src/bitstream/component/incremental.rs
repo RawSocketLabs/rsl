@@ -1,16 +1,22 @@
 use crate::bitstream::{CountPrefix, decode_attempt, decode_prefix, decode_prefix_with};
 use crate::{BitBuf, BitDecode, BitError, DecodeWith, ErrorKind, Layout, Source, bin};
 
+/// Fixed-length message for incremental retry tests.
 #[bin(big)]
 #[derive(Debug, PartialEq, Eq)]
 struct Packet {
+    /// One-byte header already available during short reads.
     tag: u8,
+
+    /// Following four bytes required to finish the packet.
     value: u32,
 }
 
+/// Length-prefixed message used to verify incremental payload reads.
 #[bin(big)]
 #[derive(Debug, PartialEq, Eq)]
 struct Blob {
+    /// Raw bytes after the 16-bit byte count.
     #[brw(count_prefix = u16)]
     body: Vec<u8>,
 }
@@ -104,6 +110,7 @@ fn byte_blob_waits_for_entire_body_and_keeps_trailing_frame() {
     assert!(buffer.is_empty());
 }
 
+/// Decoder that attempts to read beyond a one-byte logical region.
 #[derive(Debug)]
 struct Region;
 impl DecodeWith<()> for Region {
@@ -114,6 +121,7 @@ impl DecodeWith<()> for Region {
     }
 }
 
+/// Word decoded within a byte limit supplied through context.
 #[derive(Debug)]
 struct WindowValue(u32);
 impl DecodeWith<usize> for WindowValue {
@@ -165,6 +173,7 @@ fn context_window_preserves_physical_hints_but_not_logical_exhaustion() {
     );
 }
 
+/// Decoder that seeks 64 bits beyond the current position.
 #[derive(Debug)]
 struct Seeking;
 impl DecodeWith<()> for Seeking {
@@ -206,6 +215,7 @@ fn absolute_seek_hint_is_a_tail_lower_bound() {
 #[test]
 fn read_exact_bridge_preserves_shortfall_after_a_partial_read() {
     use std::io::Read;
+    /// Four bytes read through the std I/O read_exact adapter.
     #[derive(Debug)]
     struct Exact([u8; 4]);
     impl DecodeWith<()> for Exact {
@@ -263,6 +273,7 @@ fn logical_region_exhaustion_never_becomes_incomplete() {
     assert_eq!(buffer.bit_len(), 24);
 }
 
+/// Decoder that reports its own incomplete-input diagnostic.
 #[derive(Debug)]
 struct CustomIncomplete;
 impl DecodeWith<()> for CustomIncomplete {
@@ -330,6 +341,7 @@ fn prefix_of_empty_input_is_a_shortage_not_a_special_case() {
     ));
 }
 
+/// Handwritten decoder that succeeds without advancing the cursor.
 #[derive(Debug)]
 struct Nothing;
 impl DecodeWith<()> for Nothing {
@@ -381,13 +393,16 @@ fn prefix_custom_incomplete_becomes_terminal_only_at_eof() {
     assert_eq!(error.kind, ErrorKind::IncompleteAtEof { needed: Some(3) });
 }
 
+/// Decode-only fixture with an externally supplied byte count.
 #[bin(read_only, ctx(count: usize))]
 #[derive(Debug, PartialEq, Eq)]
 struct Context {
+    /// Payload of the size specified by the caller.
     #[br(count = count)]
     data: Vec<u8>,
 }
 
+/// Owned decode argument whose vector length determines the read size.
 struct OwnedArg(Vec<u8>); // deliberately neither Copy nor Clone
 impl DecodeWith<OwnedArg> for Context {
     fn decode_with<S: Source>(source: &mut S, arg: OwnedArg) -> Result<Self, BitError> {
@@ -420,6 +435,7 @@ fn explicit_layout_supports_read_only_context_and_consuming_args() {
     );
 }
 
+/// Derived zero-width message used to exercise no-progress rejection.
 #[bin(read_only)]
 #[derive(Debug)]
 struct Empty {}
@@ -523,6 +539,7 @@ fn counts_above_host_width_never_wrap_to_shorter_frames() {
 #[test]
 fn io_view_roundtrip_preserves_shortfall_and_field() {
     use std::io::Read;
+    /// Fixture for checking preservation of an I/O error during incremental decoding.
     #[derive(Debug)]
     struct Io;
     impl DecodeWith<()> for Io {
@@ -561,6 +578,7 @@ fn io_view_roundtrip_preserves_shortfall_and_field() {
 #[cfg(feature = "std")]
 #[test]
 fn stream_reader_keeps_non_eof_io_failures_and_seek_overflow_is_typed() {
+    /// Reader that always returns its stored I/O error kind.
     struct Failure(std::io::ErrorKind);
     impl std::io::Read for Failure {
         fn read(&mut self, _: &mut [u8]) -> std::io::Result<usize> {

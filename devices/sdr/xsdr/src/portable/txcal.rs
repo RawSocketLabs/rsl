@@ -104,10 +104,10 @@ enum RxSource {
 /// One action of the calibration, built when reached.
 #[derive(Clone, Copy, Debug)]
 enum Item {
-    /// A TX PHY write.
+    /// A TX PHY write to the given register with the supplied value.
     Tx(TxPhy, u32),
 
-    /// An RX PHY request (`xsdr_phy_rx_reg`): write flag, address, value.
+    /// An RX PHY request: bank, write flag, register address and value, in order.
     Rx(RxPhyBank, bool, u8, u16),
 
     /// A wait, in microseconds.

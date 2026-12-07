@@ -12,6 +12,7 @@ use crate::{client::Connection, error::Error};
 /// The caller owns its poll, registration, and deadline. Dropping this stage drops
 /// its transport; callers passing a borrowed transport remain responsible for closing it.
 pub struct Handshake<S> {
+    /// Version-specific state machine retaining partial input and output.
     inner: V5Handshake<S>,
 }
 

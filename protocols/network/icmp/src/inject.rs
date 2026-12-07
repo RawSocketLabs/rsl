@@ -1,18 +1,18 @@
 //! The `rawsock` injection layer (the `inject` feature) — compose an ICMP header with its data
 //! and encode the whole, checksummed message.
 //!
-//! [`Icmp`] wraps an [`IcmpHeader`](crate::IcmpHeader) plus a payload and implements
+//! [`Icmp`] wraps an [`IcmpHeader`] plus a payload and implements
 //! [`rawsock::Protocol`]. Encoding is **dual-use**:
 //! - [`encode`](rawsock::ProtocolExt::encode) (compliant) computes the checksum over the whole
 //!   ICMP message. Unlike UDP/TCP this needs **no pseudo-header** — the ICMP checksum is
-//!   self-contained — so the enclosing [`Context`] is ignored for the checksum.
+//!   self-contained — so the enclosing [`rawsock::Context`] is ignored for the checksum.
 //! - [`encode_raw`](rawsock::ProtocolExt::encode_raw) (verbatim) emits `.header.checksum` as
 //!   set — forge it by writing the field.
 
 use crate::IcmpHeader;
 use rawsock::{Context, Layer, Protocol, internet_checksum};
 
-/// An ICMP layer for rawsock composition: an [`IcmpHeader`](crate::IcmpHeader) over its data
+/// An ICMP layer for rawsock composition: an [`IcmpHeader`] over its data
 /// payload `P` (raw `Vec<u8>`, or another [`Protocol`] — e.g. an error message's embedded packet).
 #[derive(Clone, Debug)]
 pub struct Icmp<P> {
@@ -26,7 +26,7 @@ pub struct Icmp<P> {
 
 impl<P> Icmp<P> {
     /// An ICMP layer wrapping `header` over `payload`. Build `header` with
-    /// [`IcmpHeader::echo_request`](crate::IcmpHeader::echo_request) etc.
+    /// [`IcmpHeader::echo_request`] etc.
     pub fn new(header: IcmpHeader, payload: P) -> Self {
         Self { header, payload }
     }

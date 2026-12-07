@@ -23,9 +23,15 @@ pub(super) type Answer = (usize, Result<Vec<SocketAddr>, Error>);
 /// Session id, destination, and a flag the session sets once it no longer needs the answer.
 type Query = (usize, Destination, Arc<AtomicBool>);
 
+/// Bounded worker pool for resolving destinations outside the poll loop.
 pub(super) struct Resolver {
+    /// Submission channel closed during shutdown.
     requests: Option<SyncSender<Query>>,
+
+    /// Completed lookups tagged with their originating session identifier.
     answers: Option<Receiver<Answer>>,
+
+    /// Shared flag telling workers to stop taking queued lookups.
     stopped: Arc<AtomicBool>,
 }
 

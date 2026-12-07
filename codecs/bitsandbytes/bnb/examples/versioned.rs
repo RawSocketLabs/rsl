@@ -11,25 +11,31 @@ use bnb::{ErrorKind, bin};
 #[bin(big)]
 #[derive(Debug, PartialEq, Eq, Clone)]
 struct Label {
+    /// Label bytes with their one-byte length.
     #[brw(count_prefix = u8)] // derived, never stored, checked at encode
     #[try_str]
     text: Vec<u8>,
 }
 
+/// Event with a common prefix and version-specific trailing fields.
 #[bin(big)]
 #[derive(Debug, PartialEq, Eq, Clone)]
 struct Event {
     // The decode-time guard: reject a version this build doesn't speak. Read-only —
     // encode still writes whatever is stored (you can forge what you wouldn't accept).
+    /// Discriminates the two supported layouts during decode.
     #[br(assert((1..=2).contains(&version), "unsupported version {}", version))]
     version: u8,
 
+    /// Event identifier available in both versions.
     id: u32,
 
     // v2 extended the event with a priority and a label; a v1 event stops after `id`.
+    /// Priority byte present in version 2.
     #[br(if(version >= 2))]
     priority: Option<u8>,
 
+    /// Length-prefixed label present in version 2.
     #[br(if(version >= 2))]
     label: Option<Label>,
 }

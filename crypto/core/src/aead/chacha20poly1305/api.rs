@@ -27,6 +27,7 @@ const TAG_BYTES: usize = 16;
 /// Non-`Clone`, redacted, and zeroized on drop. Distinct from [`ChaCha20Key`] so a key used for
 /// the AEAD is never also used for raw keystream under the same nonces.
 pub struct ChaCha20Poly1305Key {
+    /// Secret 32-byte key dedicated to this AEAD.
     bytes: SecretBytes<KEY_BYTES>,
 }
 
@@ -177,6 +178,7 @@ impl TryFrom<&[u8]> for ChaCha20Poly1305Tag {
 /// See the [`chacha20poly1305` teaching page](crate::aead::chacha20poly1305) for the published
 /// example and the primitive/protocol boundary.
 pub struct ChaCha20Poly1305 {
+    /// Keyed stream cipher used for both payload encryption and one-time MAC key derivation.
     cipher: ChaCha20,
 }
 

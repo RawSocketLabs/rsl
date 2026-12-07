@@ -1,6 +1,8 @@
 error: `count_prefix` generates the length field and the element count itself; it can't be combined with `count`, `temp`, `calc`, `ignore`, `if`, `map`/`try_map`, or `parse_with`/`write_with` on this field
-  --> tests/ui/bin_count_prefix_conflict.rs:12:5
+  --> tests/ui/bin_count_prefix_conflict.rs:14:5
    |
-12 | /     #[br(count = n)]
-13 | |     items: Vec<u8>,
+14 | /     /// Collection with both an explicit count and an implicit prefix.
+15 | |     #[brw(count_prefix = u16)]
+16 | |     #[br(count = n)]
+17 | |     items: Vec<u8>,
    | |__________________^

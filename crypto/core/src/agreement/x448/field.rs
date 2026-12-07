@@ -57,6 +57,7 @@ const INVERSE_EXPONENT: [u8; ELEMENT_BYTES] = {
 
 /// One secret-capable field element in little-endian radix-`2^56` form.
 pub(super) struct FieldElement {
+    /// Field coefficients in little-endian radix 2^56 order.
     limbs: [u64; LIMB_COUNT],
 }
 

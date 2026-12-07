@@ -191,8 +191,12 @@ mod unit {
     use alloc::string::ToString;
 
     // Deliberately neither Clone nor Copy: the consuming default must only move.
+    /// Non-Copy discriminator used to test consuming alias normalization.
     enum OwnedKind {
+        /// Canonical representation of wire value 2.
         Named,
+
+        /// Unnormalized raw discriminator.
         Other(u8),
     }
 

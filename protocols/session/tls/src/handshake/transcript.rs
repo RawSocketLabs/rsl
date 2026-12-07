@@ -13,6 +13,7 @@ use super::HandshakeMessage;
 /// neither do `ChangeCipherSpec` or alerts, which are not handshake messages.
 #[derive(Clone)]
 pub struct Transcript {
+    /// Incremental SHA-256 state for the serialized handshake messages so far.
     hash: Sha256,
 }
 

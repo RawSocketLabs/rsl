@@ -8,7 +8,10 @@ use crate::wire::{HandshakeHeader, HandshakeType};
 /// The bytes are kept whole because the transcript hash covers them exactly as sent.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct HandshakeMessage {
+    /// Decoded handshake type from the first header byte.
     msg_type: HandshakeType,
+
+    /// Whole wire message, including the four-byte handshake header.
     bytes: Vec<u8>,
 }
 

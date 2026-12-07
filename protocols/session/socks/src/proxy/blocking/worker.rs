@@ -12,7 +12,10 @@ use crate::{error::Error, server::blocking::Server};
 
 /// Keep a worker's join handle paired with the sockets needed to stop it.
 pub(super) struct Worker {
+    /// Socket handles shared with the worker for shutdown.
     sockets: Arc<Mutex<Sockets>>,
+
+    /// Join handle returning the session result.
     thread: JoinHandle<Result<(), Error>>,
 }
 

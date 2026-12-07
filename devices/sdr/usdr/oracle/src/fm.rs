@@ -6,10 +6,10 @@ use std::ffi::{c_int, c_uint};
 /// `quadfm_decode_state_t`.
 #[repr(C)]
 struct DecodeState {
-    /// `iq_prev`.
+    /// Final I/Q pair from the preceding block, initially zero.
     iq_prev: [i16; 2],
 
-    /// `d_mp`.
+    /// Gain applied to the demodulated output.
     d_mp: f32,
 }
 

@@ -6,10 +6,14 @@ mod macro_ {
     use bnb::bin;
     use std::net::{Ipv4Addr, Ipv6Addr};
 
+    /// Network-order pair containing one address of each IP version.
     #[bin(big)]
     #[derive(Debug, PartialEq)]
     struct Endpoints {
+        /// First four octets, in IPv4 network order.
         v4: Ipv4Addr,
+
+        /// Following sixteen octets, in IPv6 network order.
         v6: Ipv6Addr,
     }
 
@@ -27,10 +31,14 @@ mod macro_ {
         assert_eq!(Endpoints::decode_exact(&bytes).unwrap(), e);
     }
 
+    /// Network-order socket endpoint containing an IPv4 address and port.
     #[bin(big)]
     #[derive(Debug, PartialEq)]
     struct WithHost {
+        /// IPv4 address occupying the first four bytes.
         addr: Ipv4Addr,
+
+        /// Port encoded in the final two bytes, most significant byte first.
         port: u16,
     }
 

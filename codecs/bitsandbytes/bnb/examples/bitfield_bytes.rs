@@ -14,8 +14,13 @@ use bnb::{bitfield, u4};
 #[bitfield(u16, bits = msb, bytes = big)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct TagBe {
+    /// Most significant four bits of the packed word.
     hi: u4,
+
+    /// Eight bits between the two end nibbles.
     mid: u8,
+
+    /// Least significant four bits of the packed word.
     lo: u4,
 }
 
@@ -23,8 +28,13 @@ struct TagBe {
 #[bitfield(u16, bits = msb, bytes = little)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct TagLe {
+    /// Most significant four bits of the packed word.
     hi: u4,
+
+    /// Eight bits between the two end nibbles.
     mid: u8,
+
+    /// Least significant four bits of the packed word.
     lo: u4,
 }
 

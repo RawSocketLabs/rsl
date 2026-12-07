@@ -7,15 +7,19 @@ mod macro_ {
 
     use bnb::{bin, u4};
 
+    /// Frame that looks ahead at the start of a value before reading it in full.
     #[bin]
     #[derive(Debug, PartialEq, Eq, Clone)]
     struct Frame {
+        /// Leading nibble before the peek position.
         flags: u4,
 
+        /// Byte read without advancing the following field.
         #[br(restore_position)]
-        peek: u8, // peek the byte at the value's offset...
+        peek: u8,
 
-        value: u16, // ...then read the full value from the same offset
+        /// Sixteen-bit value beginning at the same offset as the peek.
+        value: u16,
     }
 
     #[test]
@@ -40,10 +44,12 @@ mod macro_ {
     #[bin(big)]
     #[derive(Debug, PartialEq, Eq, Clone)]
     struct CalcPeek {
+        /// Lookahead byte read from the start of the word. Canonicalization refreshes it from the stored value.
         #[br(restore_position)]
         #[bw(calc = self.value.to_be_bytes()[0])]
         peek: u8,
 
+        /// Full sixteen-bit value read at the restored position.
         value: u16,
     }
 

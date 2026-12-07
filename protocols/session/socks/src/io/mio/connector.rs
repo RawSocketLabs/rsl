@@ -12,8 +12,13 @@ use crate::error::Error;
 /// Register `transport_mut()` as writable, then call `advance` on readiness (or
 /// the deadline). No DNS or SOCKS negotiation occurs here.
 pub struct Connector {
+    /// Pending socket, transferred to the caller after connection succeeds.
     stream: Option<TcpStream>,
+
+    /// Absolute deadline for this connection attempt.
     until: Instant,
+
+    /// Whether the connection completed successfully.
     connected: bool,
 }
 

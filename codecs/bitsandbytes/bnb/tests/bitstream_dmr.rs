@@ -25,35 +25,52 @@ mod integration {
     #[bit_enum(u48)]
     #[repr(u64)]
     enum SyncPattern {
+        /// Voice synchronization word sent by a base station.
         BaseStationVoice = 0x755F_D7DF_75F7,
 
+        /// Data synchronization word sent by a base station.
         BaseStationData = 0xDFF5_7D75_DF5D,
 
+        /// Voice synchronization word sent by a mobile station.
         MobileStationVoice = 0x7F7D_5DD5_7DFD,
 
+        /// Data synchronization word sent by a mobile station.
         MobileStationData = 0xD5D7_F77F_D757,
 
+        /// Reverse-channel synchronization word from a mobile station.
         MobileStationReverseChannelSync = 0x77D5_5F7D_FD77,
 
+        /// Direct-mode voice synchronization on slot one.
         DirectVoiceSlotOne = 0x5D57_7F77_57FF,
 
+        /// Direct-mode data synchronization on slot one.
         DirectDataSlotOne = 0xF7FD_D5DD_FD55,
 
+        /// Direct-mode voice synchronization on slot two.
         DirectVoiceSlotTwo = 0x7DFF_D5F5_5D5F,
 
+        /// Direct-mode data synchronization on slot two.
         DirectDataSlotTwo = 0xD755_7F5F_F7F5,
 
+        /// Named reserved synchronization word.
         Reserved = 0xDD7F_F5D7_57DD,
 
+        /// Unrecognized synchronization word retained verbatim.
         #[catch_all]
         Unknown(u48),
     }
 
+    /// 264-bit burst with a 48-bit synchronization word between two payload halves.
     #[derive(BitDecode, BitEncode, Copy, Clone, Eq, PartialEq, Debug)]
     struct GenericBurst {
-        p1: u108,             // bits   0..108
-        pattern: SyncPattern, // bits 108..156
-        p2: u108,             // bits 156..264
+        /// First 108 payload bits.
+        p1: u108,
+
+        /// Synchronization word beginning at bit 108.
+        pattern: SyncPattern,
+
+        /// Final 108 payload bits.
+        p2: u108,
     }
 
     #[test]

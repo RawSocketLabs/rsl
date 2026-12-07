@@ -61,7 +61,7 @@ enum GroupKind {
     /// Create: the first failure ends it.
     Create,
 
-    /// Start.
+    /// Start the configured stream group.
     Start,
 
     /// Tell the RX DMA the host is ready.

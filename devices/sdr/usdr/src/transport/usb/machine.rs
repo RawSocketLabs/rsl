@@ -71,11 +71,20 @@ pub(super) enum Step {
 )]
 pub(super) enum Output {
     /// I²C readback bytes in wire order; only the first `len` are valid.
-    I2c { bytes: [u8; 4], len: usize },
+    I2c {
+        /// I2C response bytes in wire order.
+        bytes: [u8; 4],
+
+        /// Number of valid response bytes, zero for a write-only transaction.
+        len: usize,
+    },
 
     /// Registers read or the SPI reply; only the first `len` are valid (none for a write).
     Words {
+        /// Register readback or a single SPI reply in the valid prefix.
         words: [u32; MAX_READ_WORDS],
+
+        /// Number of valid words, zero after a register write.
         len: usize,
     },
 }

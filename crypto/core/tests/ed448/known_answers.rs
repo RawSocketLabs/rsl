@@ -23,6 +23,7 @@ fn decode<const N: usize>(hex: &str) -> [u8; N] {
         .unwrap_or_else(|_| panic!("fixture has {N} bytes"))
 }
 
+/// Always reports that the random source is unavailable.
 struct NoEntropy;
 
 impl crypto::RandomSource for NoEntropy {
@@ -31,13 +32,27 @@ impl crypto::RandomSource for NoEntropy {
     }
 }
 
+/// Published Ed448 signing example and its expected key and signature.
 struct RfcCase {
+    /// Source label identifying the example.
     name: &'static str,
+
+    /// Whether the example uses Ed448ph.
     prehashed: bool,
+
+    /// Private seed supplied by the vector.
     secret: &'static str,
+
+    /// Expected compressed verifying key.
     public: &'static str,
+
+    /// Message before any required prehashing.
     message: &'static str,
+
+    /// Domain separation string for this example.
     context: &'static str,
+
+    /// Expected signature encoding.
     signature: &'static str,
 }
 

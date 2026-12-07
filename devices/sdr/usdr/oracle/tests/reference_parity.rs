@@ -20,8 +20,10 @@ enum Step {
     /// An external reference at this frequency, or the on-board oscillator.
     Reference(Option<u32>),
 
+    /// Set the sample rate in samples per second.
     Rate(u32),
 
+    /// Tune the receiver to this frequency in hertz.
     Frequency(u32),
 
     /// Start and receive once from a 1024-sample stream, then stop.

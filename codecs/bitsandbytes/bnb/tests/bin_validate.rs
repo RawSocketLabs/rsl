@@ -9,11 +9,17 @@ mod macro_ {
 
     use bnb::{BuilderError, bin, u4};
 
+    /// Two-byte header whose builder validates the length field.
     #[bin(validate = check_header)]
     #[derive(Debug, PartialEq, Eq, Clone)]
     struct Header {
+        /// Leading version nibble.
         version: u4,
+
+        /// Flag bits in the remainder of the first byte.
         flags: u4,
+
+        /// Length checked by the builder, which requires a nonzero value.
         length: u8,
     }
 

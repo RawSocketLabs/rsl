@@ -16,15 +16,16 @@ mod macro_ {
 
     use bnb::{Bitfield, Bits, bin, bitfield, u4, u11, u17};
 
-    // ---------------------------------------------------------------------------
-    // (1a) Auto-layout: WIDTH = 17 + 11 = 28. MSB-first => first field in the high
-    // bits. No need to say "where the bits land" — order + msb does it.
-    // ---------------------------------------------------------------------------
+    /// Contiguous 28-bit value packed MSB-first into a 32-bit backing word, with the first field
+    /// in the high seventeen logical bits.
     #[bitfield(u32, bits = msb, bytes = big)]
     #[derive(Clone, Copy, Debug, PartialEq, Eq)]
     struct AutoWord {
-        hi: u17, // first field -> high 17 bits of the 28
-        lo: u11, // -> low 11 bits
+        /// High 17 bits of the logical 28-bit value.
+        hi: u17,
+
+        /// Low eleven bits of the logical value.
+        lo: u11,
     }
 
     #[test]
@@ -49,18 +50,17 @@ mod macro_ {
         assert_eq!(AutoWord::from_be_bytes(w.to_be_bytes()), w);
     }
 
-    // ---------------------------------------------------------------------------
-    // (1b) Manual ranges: absolute placement, WIDTH = backing = 32. Here we leave an
-    // intentional 4-bit gap (bits 14..=11) — exactly the bitbybit "specify which bits
-    // are filled" use case, including non-contiguous fields.
-    // ---------------------------------------------------------------------------
+    /// Two fields explicitly placed in a 32-bit backing word, leaving bits 11 through 14 unused
+    /// between them.
     #[bitfield(u32, bytes = big)]
     #[derive(Clone, Copy, Debug, PartialEq, Eq)]
     struct PlacedWord {
-        #[bits(15..=31)] // top 17 bits (offset = low end = 15)
+        /// Upper seventeen bits of the backing word.
+        #[bits(15..=31)]
         hi: u17,
 
-        #[bits(0..=10)] // low 11 bits
+        /// Lower eleven bits beneath the gap.
+        #[bits(0..=10)]
         lo: u11,
         // bits 11..=14 are an intentional reserved gap (transmitted as 0).
     }
@@ -86,16 +86,16 @@ mod macro_ {
         assert_eq!(full.lo(), u11::new(0x7FF));
     }
 
-    // ---------------------------------------------------------------------------
-    // (2) The composition that matters for `#[bin]`: a packed word nested in a #[bin]
-    // stream where the *message* is not byte-aligned (a 4-bit tag in front). The
-    // bitfield contributes its WIDTH (28) bits; the cursor straddles bytes for us.
-    // ---------------------------------------------------------------------------
+    /// A 32-bit message with a four-bit tag followed by a packed field contributing its 28
+    /// logical bits at an unaligned offset.
     #[bin]
     #[derive(Debug, PartialEq, Eq, Clone, Copy)]
     struct Msg {
+        /// Four-bit prefix before the embedded word.
         tag: u4,
-        word: AutoWord, // Bits leaf -> 28 bits; 4 + 28 = 32 bits = 4 bytes
+
+        /// Contiguous 28-bit field beginning at bit offset four.
+        word: AutoWord,
     }
 
     #[test]

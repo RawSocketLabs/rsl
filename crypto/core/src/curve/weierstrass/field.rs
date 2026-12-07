@@ -16,7 +16,10 @@ use super::{Curve, arithmetic};
 ///
 /// It is non-`Clone`, non-formattable, and zeroized on drop.
 pub(crate) struct FieldElement<C: Curve<N>, const N: usize> {
+    /// Little-endian words holding the reduced value.
     limbs: [u64; N],
+
+    /// Selects the curve parameters and modulus for arithmetic.
     curve: PhantomData<C>,
 }
 

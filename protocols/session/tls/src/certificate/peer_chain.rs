@@ -13,6 +13,7 @@ use crate::wire;
 /// that does no verification (or pins the raw bytes) can still read a chain [`x509`] rejects.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PeerChain {
+    /// DER bytes in the order presented by the peer, leaf certificate first.
     certificates: Vec<Vec<u8>>,
 }
 

@@ -2,8 +2,10 @@
 
 use bnb::bin;
 
+/// Requests mutually exclusive decode-only and encode-only generation.
 #[bin(big, read_only, write_only)]
 struct X {
+    /// Byte that either codec direction would process.
     a: u8,
 }
 

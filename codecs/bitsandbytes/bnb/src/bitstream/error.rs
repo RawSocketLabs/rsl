@@ -76,9 +76,13 @@ pub enum DispatchValue {
 #[derive(Clone, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct EnumDispatchError {
+    /// Type identity of the enum whose dispatch failed.
     origin: TypeId,
-    // The macro promotes this immutable pair instead of copying it into every error.
+
+    /// Promoted enum name and dispatch strategy shared by its errors.
     metadata: &'static (&'static str, DispatchKind),
+
+    /// Discriminator captured at the failure site, when available.
     observed: Option<DispatchValue>,
 }
 
@@ -135,13 +139,33 @@ pub enum MagicValue {
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub struct MagicMismatch(MagicRepr);
 
-// Three payloads of two words each, so the error stays small with no `Box`. A `u128`
-// field would align the whole error to 16 bytes; halves do not.
+/// Stores a mismatch in at most two payload words without a heap allocation.
+/// Splitting a wide value avoids requiring 16-byte alignment for the error.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum MagicRepr {
-    Int { expected: u64, found: u64 },
-    Wide { found_low: u64, found_high: u64 },
-    Bytes { expected: &'static [u8] },
+    /// Both numeric values fit within 64 bits.
+    Int {
+        /// Required magic value.
+        expected: u64,
+
+        /// Value observed on input.
+        found: u64,
+    },
+
+    /// Either numeric value needs more than 64 bits. Only the observed value is stored.
+    Wide {
+        /// Least significant half of the observed value.
+        found_low: u64,
+
+        /// Most significant half of the observed value.
+        found_high: u64,
+    },
+
+    /// Byte-string mismatch retaining the required prefix.
+    Bytes {
+        /// Static prefix expected by the codec.
+        expected: &'static [u8],
+    },
 }
 
 impl MagicMismatch {
@@ -252,10 +276,13 @@ impl fmt::Debug for MagicMismatch {
 #[derive(Clone, PartialEq, Eq)]
 pub struct Conversion(Box<ConversionDetail>);
 
-// Behind one pointer: the error stays small, and a field added here later changes no size.
+/// Out-of-line diagnostic details shared by all conversion error constructors.
 #[derive(Clone, PartialEq, Eq)]
 struct ConversionDetail {
+    /// Human-readable reason supplied by the failing conversion.
     message: Cow<'static, str>,
+
+    /// Optional stable label identifying the conversion failure.
     tag: Option<&'static str>,
 }
 

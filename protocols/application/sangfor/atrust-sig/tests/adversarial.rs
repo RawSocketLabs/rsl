@@ -5,6 +5,7 @@ mod adversarial {
     use crypto::RandomSource;
     use sangfor_atrust_sig::{Error, NonceGenerator, canonical_string, encrypt_secret};
 
+    /// Deterministic test source that fills every requested byte with one.
     struct Ones;
 
     impl RandomSource for Ones {

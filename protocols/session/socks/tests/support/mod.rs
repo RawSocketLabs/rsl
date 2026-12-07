@@ -48,23 +48,33 @@ pub(crate) fn variable_address_vectors() -> Vec<(socks::v5::Endpoint, Vec<u8>)> 
     ]
 }
 
+/// Scripted handshake transport shared by the backend tests.
 pub(crate) struct Script {
+    /// Input and current read position.
     pub incoming: io::Cursor<Vec<u8>>,
 
+    /// Bytes accepted by writes, in order.
     pub written: Vec<u8>,
 
+    /// Maximum bytes supplied by one fragmented read.
     pub chunk: usize,
 
+    /// Number of read attempts observed.
     pub read_calls: usize,
 
+    /// Largest read buffer requested.
     pub max_read_len: usize,
 
+    /// Scripted error for a read attempt.
     pub read_error: Option<io::ErrorKind>,
 
+    /// Read-position threshold and error kind for a scheduled failure.
     pub read_error_at: Option<(u64, io::ErrorKind)>,
 
+    /// Error to return from a scripted flush.
     pub flush_error: Option<io::ErrorKind>,
 
+    /// Whether to simulate a pending asynchronous read.
     #[cfg(feature = "tokio")]
     pub read_pending: bool,
 }

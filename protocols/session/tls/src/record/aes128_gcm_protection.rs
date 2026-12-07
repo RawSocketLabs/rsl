@@ -18,7 +18,10 @@ use crate::wire::{ContentType, ProtocolVersion};
 //~ models rfc5288#3
 //~ models rfc5246#6.2.3.3
 pub struct Aes128GcmProtection {
+    /// AES-GCM instance keyed for one direction of the connection.
     cipher: Aes128Gcm,
+
+    /// Fixed four-byte part of the nonce for this direction.
     salt: [u8; Self::SALT_LEN],
 }
 

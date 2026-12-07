@@ -25,6 +25,7 @@ fn order_limbs() -> [u64; LIMBS] {
 
 /// One secret-capable residue modulo `L`.
 pub(super) struct Scalar {
+    /// Little-endian words representing the residue modulo the subgroup order.
     limbs: [u64; LIMBS],
 }
 

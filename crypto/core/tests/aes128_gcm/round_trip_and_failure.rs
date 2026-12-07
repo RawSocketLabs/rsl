@@ -150,8 +150,12 @@ fn parsed_wire_nonce_and_tag_open_a_detached_ciphertext() {
 
 #[test]
 fn caller_selected_source_generates_exact_key_and_nonce_widths() {
+    /// Records request lengths while generating a repeatable byte stream.
     struct RecordingSource {
+        /// Byte to return next, incremented modulo 256.
         next: u8,
+
+        /// Sizes of entropy requests in call order.
         requests: Vec<usize>,
     }
 
@@ -189,6 +193,7 @@ fn caller_selected_source_generates_exact_key_and_nonce_widths() {
 
 #[test]
 fn generation_propagates_entropy_failure_without_returning_a_value() {
+    /// Writes part of the requested output before reporting entropy failure.
     struct PartialFailure;
 
     impl RandomSource for PartialFailure {

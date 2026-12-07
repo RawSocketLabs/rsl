@@ -251,8 +251,13 @@ mod tests {
 
     /// Two one-read scripts, the first's failure met with `policy`.
     struct Two {
+        /// Failure policy returned for either script.
         policy: Policy,
+
+        /// Number of requests for the next script, including the terminal request.
         parts: u8,
+
+        /// Failure flag observed when the second script was requested.
         failed_before_second: Option<bool>,
     }
 

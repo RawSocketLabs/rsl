@@ -20,7 +20,10 @@ const HLEN_BYTES: usize = 32;
 
 /// RFC 6979 §3.2 state `(K, V)`; zeroized on drop because it determines `k`.
 pub(super) struct NonceGenerator {
+    /// Current HMAC key in the deterministic nonce generator.
     k: [u8; HLEN_BYTES],
+
+    /// HMAC output fed into the next generator step.
     v: [u8; HLEN_BYTES],
 }
 

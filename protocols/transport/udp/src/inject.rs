@@ -1,19 +1,19 @@
 //! The `rawsock` injection layer (the `inject` feature) — compose a UDP header with a
 //! payload and encode it as a real, checksummed packet.
 //!
-//! [`Udp`] wraps a [`UdpHeader`](crate::UdpHeader) plus a payload and implements
+//! [`Udp`] wraps a [`UdpHeader`] plus a payload and implements
 //! [`rawsock::Protocol`], so it slots into rawsock's layered composition model. Encoding is
 //! **dual-use**:
 //! - [`encode`](rawsock::ProtocolExt::encode) (compliant) recomputes `length` from the
 //!   payload and the checksum from the enclosing IPv4 pseudo-header (handed down in the
-//!   [`Context`]); with no pseudo-header the checksum stays 0 (valid "no checksum" for IPv4).
+//!   [`rawsock::Context`]); with no pseudo-header the checksum stays 0 (valid "no checksum" for IPv4).
 //! - [`encode_raw`](rawsock::ProtocolExt::encode_raw) (verbatim) emits `.header`'s `length`
 //!   and `checksum` exactly as set — forge them by writing the fields directly.
 
 use crate::UdpHeader;
 use rawsock::{Context, Layer, Protocol, Pseudo, internet_checksum};
 
-/// A UDP layer for rawsock composition: a [`UdpHeader`](crate::UdpHeader) over a payload `P`
+/// A UDP layer for rawsock composition: a [`UdpHeader`] over a payload `P`
 /// (another [`Protocol`] or raw `Vec<u8>`).
 #[derive(Clone, Debug)]
 pub struct Udp<P> {

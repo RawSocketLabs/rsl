@@ -72,8 +72,8 @@ impl MasterSecret {
     /// The check value `sender` puts in its `Finished` message, given the SHA-256 hash of
     /// every handshake message before that `Finished` (RFC 5246 §7.4.9).
     ///
-    /// Compare a received value against this in constant time; see the crate's `DESIGN.md`
-    /// §5 for why this type does not yet do that itself.
+    /// The client compares this expected value with the peer’s Finished data using
+    /// `SecretBytes::matches`.
     ///
     /// # Errors
     ///

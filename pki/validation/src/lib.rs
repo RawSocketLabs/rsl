@@ -246,16 +246,37 @@ impl PathValidator {
 /// A path-validation configuration whose required inputs are represented by type parameters.
 #[derive(Clone, Copy)]
 pub struct PathBuilder<'cert, 'der, Leaf, Anchors, AtTime> {
+    /// End-entity input, tracked by the leaf typestate.
     leaf: Leaf,
+
+    /// Caller-trusted termination points, tracked by the anchor typestate.
     anchors: Anchors,
+
+    /// Verification instant, tracked by the time typestate.
     time: AtTime,
+
+    /// Untrusted issuer candidates available during path construction.
     intermediates: &'cert [Certificate<'der>],
+
+    /// Intended use against which the path is checked.
     purpose: Purpose,
+
+    /// Optional leaf key-usage requirement.
     required_key_usage: Option<RequiredKeyUsage>,
+
+    /// Optional DNS identity required of the leaf.
     dns_name: Option<&'cert str>,
+
+    /// Maximum certificates in the path, including the leaf and selected anchor.
     max_depth: usize,
+
+    /// Total issuer candidates the search may inspect.
     max_candidate_checks: usize,
+
+    /// Optional source of certificate revocation status.
     revocation: Option<&'cert dyn RevocationChecker>,
+
+    /// Policy applied when the checker returns an unknown status.
     revocation_mode: RevocationMode,
 }
 
@@ -432,6 +453,7 @@ impl<'cert, 'der> PathBuilder<'cert, 'der, HasLeaf<'cert, 'der>, HasAnchors<'cer
 /// A leaf-to-anchor certificate path that passed the configured checks.
 #[derive(Clone, Debug)]
 pub struct ValidatedPath<'cert, 'der> {
+    /// Validated chain in leaf-to-anchor order, including both endpoints.
     certificates: Vec<&'cert Certificate<'der>>,
 }
 

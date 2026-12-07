@@ -558,14 +558,19 @@ mod client {
     /// A client that has completed its side of the handshake, and a server write state under
     /// the session's keys, with the transcript as it stands before the server's `Finished`.
     struct Session {
+        /// Client under test after sending its second flight.
         client: Client<'static>,
 
+        /// Record writer used to simulate the server under the negotiated keys.
         server: WriteState,
 
+        /// Session key material used to compute the test server’s Finished.
         master_secret: MasterSecret,
 
+        /// Handshake transcript through the client’s Finished.
         transcript: Transcript,
 
+        /// Encoded change of cipher state sent before the server Finished.
         change_cipher_spec: Vec<u8>,
 
         /// The client and server randoms.
@@ -1094,6 +1099,7 @@ mod client {
 
     #[test]
     fn random_source_that_fails_is_reported_before_anything_is_sent() {
+        /// Test entropy source that fails every request.
         struct Empty;
         impl crypto::RandomSource for Empty {
             fn fill_bytes(&mut self, _: &mut [u8]) -> crypto::Result<()> {

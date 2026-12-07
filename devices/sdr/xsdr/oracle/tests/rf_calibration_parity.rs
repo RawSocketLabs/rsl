@@ -79,13 +79,13 @@ enum Call {
     /// `/dm/power/en` = 1.
     PowerUp,
 
-    /// `/dm/rate/master`.
+    /// `/dm/rate/master` sample rate for both directions, in samples per second.
     Rate(u32),
 
-    /// `/dm/sdr/0/rx/frequency`.
+    /// `/dm/sdr/0/rx/frequency` LO frequency in hertz.
     Rx(u32),
 
-    /// `/dm/sdr/0/tx/frequency`.
+    /// `/dm/sdr/0/tx/frequency` LO frequency in hertz.
     Tx(u32),
 
     /// `/dm/sdr/0/tx/path`.

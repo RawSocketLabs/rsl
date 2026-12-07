@@ -9,18 +9,25 @@ mod macro_ {
 
     use bnb::{BitError, BitReader, DecodeWith, Source, bin, u4, u12};
 
+    /// Two packed fields requiring no external decode context.
     #[bin]
     #[derive(Debug, PartialEq, Eq, Clone, Copy)]
     struct Plain {
+        /// Leading nibble of the packed word.
         a: u4,
+
+        /// Remaining twelve bits of the packed word.
         b: u12,
     }
 
+    /// Counted bytes whose length comes from external context.
     #[bin(ctx(n: u8))]
     #[derive(Debug, PartialEq, Eq, Clone)]
     struct WithCtx {
+        /// Four flag bits preceding the data.
         flag: u4,
 
+        /// Bytes selected by the externally supplied count.
         #[br(count = n)]
         data: Vec<u8>,
     }

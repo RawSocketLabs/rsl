@@ -21,43 +21,58 @@ use criterion::{BenchmarkId, Criterion, Throughput, criterion_group, criterion_m
 use std::hint::black_box;
 use std::time::Duration;
 
-// version:ihl — the classic IPv4 first byte (two nibbles, MSB-first).
+/// The first IPv4 header byte, with version in the high nibble and header length in the low
+/// nibble.
 #[bitfield(u8, bits = msb, bytes = big)]
 #[derive(Clone, Copy)]
 struct VersionIhl {
+    /// Four-bit IP version.
     version: u4,
+
+    /// Header length in four-byte words.
     ihl: u4,
 }
 
-// flags (3 bits) + fragment offset (13 bits), packed MSB-first into a u16.
+/// IPv4 fragmentation word, with three flag bits above the 13-bit fragment offset.
 #[bitfield(u16, bits = msb, bytes = big)]
 #[derive(Clone, Copy)]
 struct FlagsFrag {
+    /// Three flag bits in the high end of the word.
     flags: u3,
+
+    /// Thirteen-bit fragment offset in eight-byte units.
     frag_offset: u13,
 }
 
-// DSCP (6 bits) + ECN (2 bits) — the "type of service" byte, as a nested bitfield.
+/// IPv4 traffic class byte containing the six-bit DSCP and two-bit ECN fields.
 #[bitfield(u8, bits = msb, bytes = big)]
 #[derive(Clone, Copy)]
 struct Tos {
+    /// Six-bit service-class selector.
     dscp: DiffServ,
+
+    /// Remaining two congestion-notification bits.
     ecn: u2,
 }
 
-// A sub-byte BitEnum nested inside the ToS bitfield (6-bit DSCP code point). Variants
-// auto-number from 0; a `#[catch_all]` keeps decode total (any of the 64 code points).
+/// Synthetic six-bit DSCP selector for the benchmark. Named classes start at zero and the
+/// catch-all preserves all remaining codepoints.
 #[derive(BitEnum, Clone, Copy, PartialEq, Debug)]
 #[bit_enum(u6)]
 enum DiffServ {
+    /// Default benchmark class (0).
     Default,
 
+    /// Second named benchmark class (1).
     Cs1,
 
+    /// Third named benchmark class (2).
     Af11,
 
+    /// Fourth named benchmark class (3).
     Ef,
 
+    /// Raw selector outside the named cases.
     #[catch_all]
     Other(u6),
 }
@@ -67,27 +82,37 @@ enum DiffServ {
 #[bin(big)]
 #[derive(Clone)]
 struct Ipv4ish {
+    /// Packed version and header-length fields.
     vi: VersionIhl,
 
+    /// Service and congestion fields.
     tos: Tos,
 
+    /// Length word stored in the synthetic header.
     total_len: u16,
 
+    /// Identifier word used for fragmentation.
     ident: u16,
 
+    /// Packed flags and fragment offset.
     flags_frag: FlagsFrag,
 
+    /// Time-to-live byte.
     ttl: u8,
 
+    /// Next-protocol selector.
     protocol: u8,
 
+    /// Header checksum word.
     checksum: u16,
 
+    /// Source address bytes.
     src: u32,
 
+    /// Destination address bytes.
     dst: u32,
 
-    // Variable-length tail: a byte count then that many option/payload bytes.
+    /// Option or payload bytes preceded by a 16-bit byte count.
     #[brw(count_prefix = u16)]
     options: Vec<u8>,
 }
@@ -130,11 +155,14 @@ fn bench_message(c: &mut Criterion) {
 /// 255-byte maximum: the byte-run encode/decode path, not per-field dispatch.
 #[bin(big)]
 struct Credentials {
+    /// Authentication protocol version byte.
     version: u8,
 
+    /// First length-prefixed byte sequence.
     #[brw(count_prefix = u8)]
     username: Vec<u8>,
 
+    /// Second length-prefixed byte sequence.
     #[brw(count_prefix = u8)]
     password: Vec<u8>,
 }
@@ -160,6 +188,7 @@ fn bench_byte_runs(c: &mut Criterion) {
 /// A transport envelope: the body length is independent of its interpretation.
 #[bin(big)]
 struct Envelope {
+    /// Body following the 32-bit byte count.
     #[brw(count_prefix = u32)]
     body: Vec<u8>,
 }
@@ -201,16 +230,19 @@ fn bench_incremental(c: &mut Criterion) {
     group.finish();
 }
 
-// This deliberately does NOT use the byte-blob fast path for the outer collection.
-// It measures the documented replay cost of general variable-element messages.
+/// Variable-size element that forces the outer collection through general decoding, so the
+/// benchmark measures replay without the byte-blob fast path.
 #[bin(big)]
 struct Element {
+    /// Payload with its own one-byte length prefix.
     #[brw(count_prefix = u8)]
     body: Vec<u8>,
 }
 
+/// Counted sequence of elements that themselves have variable wire sizes.
 #[bin(big)]
 struct Collection {
+    /// Elements following the 16-bit element count.
     #[brw(count_prefix = u16)]
     elements: Vec<Element>,
 }
@@ -255,8 +287,12 @@ fn bench_element_replay(c: &mut Criterion) {
 fn bench_stream_reads(c: &mut Criterion) {
     use std::io::{self, Read};
 
+    /// Reader that splits a fixed input into bounded chunks.
     struct Fragments<'a> {
+        /// Unread input suffix.
         bytes: &'a [u8],
+
+        /// Maximum bytes returned by one read.
         chunk: usize,
     }
     impl Read for Fragments<'_> {
@@ -314,12 +350,25 @@ fn bench_stream_reads(_: &mut Criterion) {}
 #[bin(big)]
 #[derive(Clone)]
 struct Fixed44 {
+    /// 16-bit message type at the start of the frame.
     kind: u16,
+
+    /// Flag word immediately after the type.
     flags: u16,
+
+    /// Sequence word in the fixed header.
     seq: u32,
+
+    /// Acknowledgment word in the fixed header.
     ack: u32,
+
+    /// 64-bit source identifier.
     src: u64,
+
+    /// 64-bit destination identifier.
     dst: u64,
+
+    /// Sixteen trailing digest bytes.
     digest: [u8; 16],
 }
 
@@ -353,6 +402,7 @@ fn bench_fixed(c: &mut Criterion) {
 /// the `u8` byte-run path.
 #[bin(big)]
 struct Words {
+    /// Counted 16-bit values, exercising a multi-byte element loop.
     #[brw(count_prefix = u16)]
     words: Vec<u16>,
 }
@@ -360,6 +410,7 @@ struct Words {
 /// As [`Words`], with 32-bit elements.
 #[bin(big)]
 struct Dwords {
+    /// Counted 32-bit values, exercising a wider element loop.
     #[brw(count_prefix = u16)]
     words: Vec<u32>,
 }

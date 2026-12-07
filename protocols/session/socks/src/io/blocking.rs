@@ -15,8 +15,12 @@ pub(crate) fn remaining(deadline: Instant) -> io::Result<Duration> {
     super::deadline::remaining(deadline, Instant::now())
 }
 
+/// Socket wrapper enforcing the remaining setup budget on blocking I/O.
 pub(crate) struct Deadline {
+    /// TCP transport owned during negotiation.
     pub(crate) stream: TcpStream,
+
+    /// Absolute expiry shared by reads and writes.
     pub(crate) deadline: Instant,
 }
 

@@ -34,8 +34,13 @@ use crate::{error::Error, io::deadline::deadline};
 /// let client = Client::configure(Config::no_authentication()).build();
 /// ```
 pub struct Builder<B = Unselected> {
+    /// Protocol and authentication settings moved into the selected client.
     configuration: Configuration,
+
+    /// Combined deadline budget for TCP setup and the SOCKS handshake.
     timeout: Duration,
+
+    /// Type-level backend selection that controls which build methods are available.
     backend: PhantomData<B>,
 }
 

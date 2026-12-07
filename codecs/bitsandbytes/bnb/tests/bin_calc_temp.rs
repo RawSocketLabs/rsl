@@ -14,15 +14,19 @@ mod macro_ {
 
     use bnb::{bin, u4};
 
+    /// Frame whose wire count is derived from its stored payload.
     #[bin]
     #[derive(Debug, PartialEq, Eq, Clone)]
     struct Frame {
+        /// Four-bit prefix before the count.
         tag: u4,
 
+        /// Temporary wire count computed from the payload length when encoding.
         #[br(temp)]
         #[bw(calc = u16::try_from(self.items.len()).unwrap())]
         count: u16,
 
+        /// Exactly the bytes selected by the decoded count.
         #[br(count = count)]
         items: Vec<u8>,
     }
@@ -65,8 +69,13 @@ mod macro_ {
     /// interpret in place.
     #[derive(Debug, PartialEq, Eq, Clone, Copy)]
     enum Kind {
+        /// Outbound interpretation of bit pattern 00.
         A,
+
+        /// Inbound interpretation of bit pattern 01.
         B,
+
+        /// Original two bits for any other direction and pattern.
         Reserved(u2),
     }
 
@@ -88,24 +97,25 @@ mod macro_ {
         }
     }
 
+    /// One-byte fixture whose direction bit determines how to interpret an earlier field.
     #[bin]
     #[derive(Debug, PartialEq, Eq, Clone)]
     struct Tagged {
+        /// Three bits preceding the kind discriminator.
         header: u3,
 
-        // The raw kind bits, read positionally into a local and recomputed from the
-        // typed `kind` on write.
+        /// Temporary wire representation reconstructed from the typed kind on encode.
         #[br(temp)]
         #[bw(calc = self.kind.bits())]
         raw_kind: u2,
 
-        // The context that gives `raw_kind` its meaning — later on the wire.
+        /// Selects how to interpret the preceding two discriminator bits.
         outbound: bool,
 
+        /// Final two bits of the encoded byte.
         trailing: u2,
 
-        // Resolved after the whole byte is read: depends on `outbound`, which was
-        // read after the raw bits. Writes nothing (its bytes are `raw_kind`'s).
+        /// Typed kind derived after reading the direction flag.
         #[br(calc = Kind::interpret(raw_kind, outbound))]
         kind: Kind,
     }

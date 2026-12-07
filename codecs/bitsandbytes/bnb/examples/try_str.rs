@@ -14,8 +14,10 @@ use bnb::bin;
 #[bin(big)]
 #[derive(Debug, PartialEq, Eq, Clone)]
 struct Record {
+    /// Record identifier preceding the name.
     id: u16,
 
+    /// Length-prefixed bytes also exposed through a fallible UTF-8 accessor.
     #[brw(count_prefix = u8)] // derived, never stored, checked at encode
     #[try_str]
     name: Vec<u8>,

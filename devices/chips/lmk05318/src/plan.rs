@@ -28,7 +28,7 @@
 //! C's last bits, not this port's.
 //!
 //! The uSDR oracle's parity tests (`lmk05318_parity.rs`) compare its plans with libusdr's.
-//! `core` has no `ceil` or `abs` for `f64` at this crate's MSRV; [`c_ceil`] and [`abs`] are
+//! `core` has no `ceil` or `abs` for `f64` at this crate's MSRV; `c_ceil` and `abs` are
 //! exact equivalents for the values used here.
 //!
 //! # Not ported
@@ -503,7 +503,7 @@ pub enum Apll2Setting {
 /// A plan: APLL2's settings and every requested output, in output order.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Plan {
-    /// APLL2.
+    /// Power state and divider settings selected for the second analog PLL.
     pub apll2: Apll2Setting,
 
     /// The outputs.

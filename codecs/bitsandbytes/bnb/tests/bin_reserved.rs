@@ -9,14 +9,18 @@ mod macro_ {
 
     use bnb::{bin, u3, u4};
 
+    /// Frame with a reserved nibble whose canonical value is zero.
     #[bin]
     #[derive(Debug, PartialEq, Eq, Clone)]
     struct Frame {
+        /// Version occupying the first nibble.
         version: u4,
 
+        /// Reserved nibble, zero in the canonical representation.
         #[reserved]
         rsv: u4,
 
+        /// Byte following the reserved bits.
         payload: u8,
     }
 
@@ -56,14 +60,18 @@ mod macro_ {
         assert_eq!(actual.to_canonical_bytes().unwrap(), [0x50, 0xAB]);
     }
 
+    /// Frame whose reserved bits have a nonzero canonical pattern.
     #[bin]
     #[derive(Debug, PartialEq, Eq, Clone)]
     struct Frame2 {
+        /// Leading four-bit discriminator.
         tag: u4,
 
+        /// Reserved three-bit pattern, all ones in canonical output.
         #[reserved_with(u3::new(0b111))]
         must_be_one: u3,
 
+        /// Four data bits after the reserved pattern.
         rest: u4,
     }
 
@@ -107,14 +115,17 @@ mod macro_ {
         reason = "decode reads the unstored pad into a local nothing uses"
     )]
     fn unstored_reserved_field_writes_calc_verbatim_and_spec_canonically() {
+        /// Frame with different ordinary and canonical values for an unstored pad.
         #[bin(big)]
         #[derive(Debug, PartialEq, Eq, Clone)]
         struct UnstoredReserved {
+            /// Discarded on decode. Ordinary output writes 7 and canonical output writes 255.
             #[reserved_with(0xFF)]
             #[br(temp)]
             #[bw(calc = 7)]
             pad: u8,
 
+            /// Data byte following the pad.
             value: u8,
         }
 

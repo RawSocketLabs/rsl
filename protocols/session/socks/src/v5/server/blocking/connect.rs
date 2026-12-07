@@ -13,8 +13,13 @@ use crate::{Stream, error::Error, server::policy::ServerAuth};
 /// An authenticated CONNECT request awaiting the caller's authorization and dial.
 /// Dropping it closes an owned transport without acknowledging success.
 pub struct Request<S> {
+    /// Client transport and any prefetched application bytes.
     pub(super) stream: Stream<S>,
+
+    /// Endpoint requested by the client.
     pub(super) destination: Endpoint,
+
+    /// Authentication outcome retained for authorization.
     authentication: crate::server::policy::Authentication,
 }
 

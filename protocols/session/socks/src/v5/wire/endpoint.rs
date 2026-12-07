@@ -108,8 +108,7 @@ impl Endpoint {
 
     /// Check structure and require a nonzero port for a guided CONNECT destination.
     ///
-    /// This check is CONNECT-specific, not a general rule for reply endpoints or
-    /// future BIND and UDP ASSOCIATE destinations.
+    /// BIND uses the structural checks alone so it can accept an unspecified peer port.
     pub(crate) fn validate_destination(&self) -> Result<(), Error> {
         self.validate_structure()?;
 

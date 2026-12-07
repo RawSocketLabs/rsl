@@ -13,7 +13,10 @@ use mio::Waker;
 /// Cross-thread cancellation for an owned proxy poll loop.
 #[derive(Clone)]
 pub struct Shutdown {
+    /// Shared cancellation flag observed by the event loop.
     pub(super) stopped: Arc<AtomicBool>,
+
+    /// Wakes a blocked poll so that shutdown takes effect promptly.
     pub(super) waker: Arc<Waker>,
 }
 

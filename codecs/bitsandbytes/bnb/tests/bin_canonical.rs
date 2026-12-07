@@ -8,18 +8,23 @@ mod macro_ {
 
     use bnb::{EncodeExt, bin, u4};
 
+    /// Message used to compare stored values with their canonical wire representation.
     #[bin(big)]
     #[derive(Debug, Clone, PartialEq, Eq)]
     struct Msg {
+        /// Leading four-bit tag.
         tag: u4,
 
+        /// Four reserved bits with canonical value zero.
         #[reserved]
-        rsv: u4, // spec value: 0
+        rsv: u4,
 
+        /// Check byte recomputed as the payload plus one, wrapping at 256.
         #[bw(calc = self.payload.wrapping_add(1))]
         #[builder(default)]
-        check: u8, // canonical value: payload + 1
+        check: u8,
 
+        /// Byte used to derive the check value.
         payload: u8,
     }
 
@@ -103,13 +108,15 @@ mod macro_ {
         assert_eq!(re, verbatim);
     }
 
-    /// A parent with no `reserved`/`calc` field of its own, wrapping one that has them.
+    /// Tests that canonicalizing this envelope normalizes its reserved byte and preserves the nested message as stored.
     #[bin(big)]
     #[derive(Debug, Clone, PartialEq, Eq)]
     struct Envelope {
+        /// Outer reserved byte with canonical value zero.
         #[reserved]
-        rsv: u8, // spec value: 0
+        rsv: u8,
 
+        /// Nested message with its own reserved and calculated values.
         inner: Msg,
     }
 

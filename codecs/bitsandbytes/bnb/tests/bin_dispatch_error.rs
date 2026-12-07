@@ -16,9 +16,11 @@ mod macro_ {
     fn integer_widths_and_layouts_capture_the_interpreted_value() {
         macro_rules! check {
             ($order:ident, $bits:ident, $magic:tt, $value:expr, $wire:expr) => {{
+                /// Closed union used to check the captured discriminator on a mismatch.
                 #[bin(bytes = $order, bits = $bits)]
                 #[derive(Debug)]
                 enum Closed {
+                    /// The only recognized arm, selected by the integer magic.
                     #[bin(magic = $magic)]
                     Known,
                 }
@@ -69,9 +71,11 @@ mod macro_ {
     fn fixed_bytes_capture_only_the_discriminator() {
         macro_rules! check {
             ($magic:tt, $input:expr, $width:expr) => {{
+                /// Closed union used to check the captured discriminator on a mismatch.
                 #[bin(big)]
                 #[derive(Debug)]
                 enum Closed {
+                    /// The only recognized arm, selected by the fixed byte signature.
                     #[bin(magic = $magic)]
                     Known(u16),
                 }
@@ -100,26 +104,35 @@ mod macro_ {
         );
     }
 
-    // Existing context structs require Clone; diagnostics must add no further bounds.
+    /// Context selector implementing only the required Clone bound, so error reporting cannot
+    /// introduce additional bounds.
     #[derive(Clone, PartialEq, Eq)]
     enum Selector {
+        /// Selects the registered context arm.
         Known,
+
+        /// Exercises the unmatched context case.
         Unknown,
     }
 
+    /// Union selected from context without an on-wire discriminator.
     #[bin(big, ctx(kind: Selector), tag = kind)]
     #[derive(Debug)]
     enum Tagged {
+        /// Only case registered for the known selector.
         #[bin(tag = Selector::Known)]
         Known,
     }
 
+    /// Dispatches first on context and then on the wire signature.
     #[bin(big, ctx(kind: Selector), tag = kind)]
     #[derive(Debug, PartialEq)]
     enum Hybrid {
+        /// Context-selected case requiring the two-byte signature OK.
         #[bin(tag = Selector::Known, magic = b"OK")]
         Known,
 
+        /// Fallback selected by the big-endian discriminator 1.
         #[bin(magic = 1u16)]
         Wire,
     }
@@ -163,12 +176,15 @@ mod macro_ {
         assert!(signature.dispatch_error_for::<Hybrid>().is_none());
     }
 
+    /// Union with byte signatures of different lengths.
     #[bin(big)]
     #[derive(Debug)]
     enum Variable {
+        /// Selected by the five-byte LOGIN signature.
         #[bin(magic = b"LOGIN")]
         Login,
 
+        /// Selected by the three-byte BYE signature.
         #[bin(magic = b"BYE")]
         Bye,
     }
@@ -193,24 +209,30 @@ mod macro_ {
         assert_eq!(buffer.read::<u16>().unwrap(), 0x4c58);
     }
 
+    /// Prefixed wrapper used to check the reported origin of nested errors.
     #[bin(big, magic = b"P")]
     #[derive(Debug)]
     enum Outer {
+        /// Variable-size inner union following the wrapper discriminator.
         #[bin(magic = 1u8)]
         Nested(#[brw(variable)] Closed),
     }
 
+    /// Nested union that reports its own dispatch failure.
     #[bin(big)]
     #[derive(Debug)]
     enum Closed {
+        /// Sixteen-bit payload following discriminator 1.
         #[bin(magic = 1u8)]
         Known(u16),
     }
 
     mod same_name {
+        /// Unrelated type sharing the diagnostic name of the nested union.
         #[bnb::bin(big)]
         #[derive(Debug)]
         pub(super) enum Closed {
+            /// Empty payload following the same discriminator in the unrelated type.
             #[bin(magic = 1u8)]
             Known,
         }
@@ -292,9 +314,11 @@ mod macro_ {
 
     #[test]
     fn fixed_magic_shortfalls_stay_incomplete_until_dispatch_can_decide() {
+        /// Union with a four-byte discriminator.
         #[bin(big)]
         #[derive(Debug)]
         enum Wide {
+            /// Empty payload selected by the four-byte value 1.
             #[bin(magic = 1u32)]
             Known,
         }

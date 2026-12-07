@@ -1,7 +1,8 @@
 error: the `#[catch_all]` first field holds the captured discriminant, so it can't be `#[br(temp)]`
-  --> tests/ui/bin_enum_catch_all_temp_tag.rs:12:9
+  --> tests/ui/bin_enum_catch_all_temp_tag.rs:15:9
    |
-12 | /         #[br(temp)]
-13 | |         #[bw(calc = 0u8)]
-14 | |         magic: u8,
+15 | /         /// Captured discriminant incorrectly marked temporary.
+16 | |         #[br(temp)]
+17 | |         #[bw(calc = 0u8)]
+18 | |         magic: u8,
    | |_________________^

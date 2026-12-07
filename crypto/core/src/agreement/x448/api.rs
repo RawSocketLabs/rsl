@@ -47,6 +47,7 @@ const BASE_COORDINATE: [u8; X448_BYTES] = {
 /// assert_eq!(format!("{private_key:?}"), "X448PrivateKey([REDACTED])");
 /// ```
 pub struct X448PrivateKey {
+    /// Original private bytes before scalar preparation.
     bytes: SecretBytes<X448_BYTES>,
 }
 
@@ -158,6 +159,7 @@ impl TryFrom<&[u8]> for X448PublicKey {
 /// # Ok::<(), crypto::CryptoError>(())
 /// ```
 pub struct X448SharedSecret {
+    /// Shared u-coordinate encoded in little-endian order.
     bytes: SecretBytes<X448_BYTES>,
 }
 

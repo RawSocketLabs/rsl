@@ -11,6 +11,7 @@ const EDE3_KEY_LEN: usize = 24;
 
 /// A two-key Triple-DES bundle encoded as `K1 || K2`; the third operation reuses `K1`.
 pub struct TripleDesEde2Key {
+    /// Concatenated eight-byte K1 and K2 encodings.
     bytes: SecretBytes<EDE2_KEY_LEN>,
 }
 
@@ -32,6 +33,7 @@ impl fmt::Debug for TripleDesEde2Key {
 
 /// A three-key Triple-DES bundle encoded as `K1 || K2 || K3`.
 pub struct TripleDesEde3Key {
+    /// Concatenated eight-byte K1, K2 and K3 encodings.
     bytes: SecretBytes<EDE3_KEY_LEN>,
 }
 
@@ -53,7 +55,10 @@ impl fmt::Debug for TripleDesEde3Key {
 
 /// Two-key Triple-DES in encrypt-decrypt-encrypt order: `E(K1, D(K2, E(K1, block)))`.
 pub struct TripleDesEde2 {
+    /// K1 schedule used for both outer stages.
     first: Des,
+
+    /// K2 schedule used for the middle stage.
     second: Des,
 }
 
@@ -92,8 +97,13 @@ impl TripleDesEde2 {
 
 /// Three-key Triple-DES in encrypt-decrypt-encrypt order: `E(K3, D(K2, E(K1, block)))`.
 pub struct TripleDesEde3 {
+    /// K1 schedule used first during encryption.
     first: Des,
+
+    /// K2 schedule used for the middle stage.
     second: Des,
+
+    /// K3 schedule used last during encryption.
     third: Des,
 }
 

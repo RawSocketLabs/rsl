@@ -1,13 +1,13 @@
 error[E0277]: the trait bound `Msg: FixedBitLen` is not satisfied
-  --> tests/ui/bin_count_not_fixed.rs:16:14
+  --> tests/ui/bin_count_not_fixed.rs:20:14
    |
-16 |     let _ = <Msg as FixedBitLen>::BIT_LEN;
+20 |     let _ = <Msg as FixedBitLen>::BIT_LEN;
    |              ^^^ unsatisfied trait bound
    |
 help: the trait `FixedBitLen` is not implemented for `Msg`
-  --> tests/ui/bin_count_not_fixed.rs:6:1
+  --> tests/ui/bin_count_not_fixed.rs:7:1
    |
- 6 | struct Msg {
+ 7 | struct Msg {
    | ^^^^^^^^^^
    = help: the following other types implement trait `FixedBitLen`:
              Ipv4Addr

@@ -25,12 +25,16 @@ parts! {
     pub(crate) enum StreamPart {
         /// The chain's power.
         Power(Run<ChainPower>),
+
         /// The default RX tuning.
         Tune(Run<Tune>),
+
         /// The RX DC calibration.
         Calibration(RxDcCalibration),
+
         /// The TX PLL's retune.
         Pll(PllTune),
+
         /// A wait.
         Script(Script),
     }

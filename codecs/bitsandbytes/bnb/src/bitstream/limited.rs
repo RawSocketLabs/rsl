@@ -14,8 +14,13 @@ use super::{BitError, ErrorKind, SeekSource, Source, sealed};
 /// location. Dropping a window permits unconsumed input; call [`finish`](Self::finish) when the
 /// nested grammar requires exact consumption.
 pub struct LimitedSource<'a, S: Source> {
+    /// Enclosing source advanced by reads within the region.
     source: &'a mut S,
+
+    /// Absolute starting bit position.
     start: usize,
+
+    /// Exclusive absolute bit limit.
     end: usize,
 }
 

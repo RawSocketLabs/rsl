@@ -3,6 +3,7 @@ use bnb::DatagramSocket;
 use std::io;
 use std::net::SocketAddr;
 
+/// External socket type demonstrating that the datagram trait is sealed.
 struct MySocket;
 
 impl DatagramSocket for MySocket {

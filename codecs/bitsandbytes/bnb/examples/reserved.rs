@@ -9,14 +9,18 @@
 use bnb::prelude::*; // brings `EncodeExt::encode(writer)` into scope
 use bnb::{bin, u4};
 
+/// Frame demonstrating normalization of a stored reserved nibble.
 #[bin(big)]
 #[derive(Debug, PartialEq, Eq, Clone)]
 struct Frame {
+    /// Version in the first four bits.
     version: u4,
 
+    /// Reserved nibble whose canonical value is zero.
     #[reserved]
-    rsv: u4, // spec value is 0
+    rsv: u4,
 
+    /// Data word following the version and reserved field.
     payload: u16,
 }
 

@@ -29,6 +29,7 @@ use crate::{CryptoError, Result, SecretBytes, cipher::StreamCipher, random::Rand
 /// assert_eq!(format!("{key:?}"), "ChaCha20Key([REDACTED])");
 /// ```
 pub struct ChaCha20Key {
+    /// Original 32-byte secret key.
     bytes: SecretBytes<KEY_BYTES>,
 }
 
@@ -123,6 +124,7 @@ impl TryFrom<&[u8]> for ChaCha20Nonce {
 /// encryption. See the [`chacha20` teaching page](crate::cipher::chacha20) for the block
 /// structure and a published example.
 pub struct ChaCha20 {
+    /// Key retained for generating independent counter blocks.
     key: SecretBytes<KEY_BYTES>,
 }
 
@@ -213,10 +215,19 @@ impl fmt::Debug for ChaCha20 {
 /// the previous one stopped. When the counter would wrap, every further call fails with
 /// [`CryptoError::CounterExhausted`].
 pub struct ChaCha20Stream {
+    /// Keyed block generator for this stream.
     cipher: ChaCha20,
+
+    /// Fixed 96-bit nonce for the stream.
     nonce: ChaCha20Nonce,
+
+    /// Counter for the next fresh block, or None after counter exhaustion.
     next_counter: Option<u32>,
+
+    /// Most recently generated keystream block.
     buffered: [u8; BLOCK_BYTES],
+
+    /// Index of the next unused byte, equal to the block length when exhausted.
     buffered_offset: usize,
 }
 

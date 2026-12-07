@@ -53,7 +53,10 @@ pub fn serve(
 
 /// Owned listener and bounded set of active session workers.
 struct Listener {
+    /// Nonblocking listener used to accept new client sockets.
     socket: TcpListener,
+
+    /// Active session threads retained for cancellation and joining.
     workers: Vec<Worker>,
 }
 

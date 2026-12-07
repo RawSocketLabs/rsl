@@ -17,9 +17,11 @@ fn write_blob<K: Sink>(blob: &[u8], w: &mut K) -> Result<(), BitError> {
     Ok(())
 }
 
+/// Message using a custom reader for the byte payload.
 #[bin(big)]
 #[derive(Debug, PartialEq)]
 struct Msg {
+    /// Bytes decoded by the read_blob adapter.
     #[br(parse_with = read_blob)]
     #[bw(write_with = write_blob)]
     data: Vec<u8>,

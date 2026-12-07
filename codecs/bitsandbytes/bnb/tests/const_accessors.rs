@@ -16,13 +16,23 @@ mod macro_ {
     // Odd widths (u1/u2/u7/u20/u24), msb, and const setters.
     // ---------------------------------------------------------------------------
 
+    /// Uneven-width fields read and written during constant evaluation.
     #[bitfield(u32, bits = msb)]
     #[derive(Clone, Copy, PartialEq, Eq, Debug)]
     struct Odd {
+        /// Single most significant bit.
         a: u1,
+
+        /// Seven bits completing the first byte.
         b: u7,
+
+        /// Twenty-bit middle field.
         c: u20,
+
+        /// First trailing pair of bits.
         d: u2,
+
+        /// Least significant pair of bits.
         e: u2,
     }
 
@@ -59,11 +69,17 @@ mod macro_ {
     // u24, lsb order, and manual `#[bits(A..=B)]` ranges.
     // ---------------------------------------------------------------------------
 
+    /// LSB-first word exercising constant field accessors.
     #[bitfield(u32, bits = lsb)]
     #[derive(Clone, Copy)]
     struct Lsb {
+        /// Low 24 bits.
         lo: u24,
+
+        /// Bit immediately above the low field.
         flag: bool,
+
+        /// Remaining seven high bits.
         rest: u7,
     }
 
@@ -74,12 +90,15 @@ mod macro_ {
         assert!(LSB.rest().value() == 0);
     };
 
+    /// Constant accessors generated from explicit nibble ranges.
     #[bitfield(u8)]
     #[derive(Clone, Copy)]
     struct Ranged {
+        /// Bits zero through three.
         #[bits(0..=3)]
         lo: u4,
 
+        /// Bits four through seven.
         #[bits(4..=7)]
         hi: u4,
     }
@@ -100,46 +119,68 @@ mod macro_ {
     // Enum fields: exhaustive, catch-all (materialized in const), and bool.
     // ---------------------------------------------------------------------------
 
+    /// Exhaustive direction code usable in constant expressions.
     #[derive(BitEnum, Clone, Copy, PartialEq, Eq, Debug)]
     #[bit_enum(u2)]
     enum Quad {
+        /// North direction.
         N = 0,
+
+        /// East direction.
         E = 1,
+
+        /// South direction.
         S = 2,
+
+        /// West direction.
         W = 3,
     }
 
+    /// Mode preserving unnamed bit patterns through a catch-all.
     #[derive(BitEnum, Clone, Copy, PartialEq, Eq, Debug)]
     #[bit_enum(u3)]
     enum Mode {
-        // Auto-numbered from 0 (a catch-all forbids explicit discriminants
-        // without a `#[repr]` — the documented gotcha).
+        /// Inactive mode, implicitly assigned zero because this catch-all enum uses automatic
+        /// numbering.
         Idle,
 
+        /// Running mode.
         Run,
 
+        /// Preserve an unrecognized raw discriminant.
         #[catch_all]
         Other(u3),
     }
 
-    // `closed`: no catch-all, variants don't cover the width — the author asserts
-    // the set. Its const getter materializes in-range values like any other enum
-    // (the out-of-range wildcard panics; hitting it in const eval is a compile
-    // error, which is the desired behavior for a bad constant).
+    /// Closed two-bit enum with one unassigned value. Reading that code during constant
+    /// evaluation fails compilation.
     #[derive(BitEnum, Clone, Copy, PartialEq, Eq, Debug)]
     #[bit_enum(u2, closed)]
     enum Tri {
+        /// Low setting.
         Lo = 0,
+
+        /// Intermediate setting.
         Mid = 1,
+
+        /// High setting, the greatest valid code.
         Hi = 2,
     }
 
+    /// Packed control byte combining exhaustive, open and closed enum getters.
     #[bitfield(u8, bits = msb)]
     #[derive(Clone, Copy)]
     struct Ctl {
+        /// Exhaustive direction code.
         quad: Quad,
+
+        /// Single enable bit.
         on: bool,
+
+        /// Mode code including its open fallback.
         mode: Mode,
+
+        /// Closed three-case code.
         tri: Tri,
     }
 
@@ -172,25 +213,39 @@ mod macro_ {
     // Nested bitfield and nested flag-set fields read const through two levels.
     // ---------------------------------------------------------------------------
 
+    /// Byte split into nibbles for nested constant access.
     #[bitfield(u8, bits = msb)]
     #[derive(Clone, Copy)]
     struct Inner {
+        /// High nibble.
         hi: u4,
+
+        /// Low nibble.
         lo: u4,
     }
 
+    /// Nested flag set read during constant evaluation.
     #[bitflags(u8)]
     #[derive(Clone, Copy)]
     struct Fl {
+        /// Readiness bit.
         ready: bool,
+
+        /// Error indicator bit.
         error: bool,
     }
 
+    /// Packed word combining a nested bitfield and flag set.
     #[bitfield(u32, bits = msb)]
     #[derive(Clone, Copy)]
     struct Outer {
+        /// Nested pair of nibbles.
         inner: Inner,
+
+        /// Nested flags stored beside the nibbles.
         flags: Fl,
+
+        /// Remaining sixteen bits.
         tail: u16,
     }
 
@@ -221,16 +276,22 @@ mod macro_ {
     // Full-width and 127-bit fields on a u128 backing (the mask edge cases).
     // ---------------------------------------------------------------------------
 
+    /// Single field spanning the entire 128-bit backing integer.
     #[bitfield(u128)]
     #[derive(Clone, Copy)]
     struct Full {
+        /// All bits of the backing word.
         all: u128,
     }
 
+    /// Boundary case placing one bit beside a 127-bit value.
     #[bitfield(u128, bits = msb)]
     #[derive(Clone, Copy)]
     struct Split {
+        /// Single leading bit.
         head: u1,
+
+        /// Remaining 127 bits.
         rest: u127,
     }
 
@@ -263,17 +324,25 @@ mod macro_ {
     };
 
     // A u16 and a u64 backing, so every backing width is covered.
+    /// Two byte-sized fields in a 16-bit word.
     #[bitfield(u16, bits = msb)]
     #[derive(Clone, Copy)]
     struct Half {
+        /// Upper byte.
         a: u8,
+
+        /// Lower byte.
         b: u8,
     }
 
+    /// Two 32-bit fields in a single 64-bit word.
     #[bitfield(u64, bits = msb)]
     #[derive(Clone, Copy)]
     struct Wide {
+        /// High half of the word.
         a: u32,
+
+        /// Low half of the word.
         b: u32,
     }
 
@@ -285,10 +354,8 @@ mod macro_ {
         assert!(h.a() == 0x12 && h.b() == 0x34);
     };
 
-    // ---------------------------------------------------------------------------
-    // A hand-written field type via `impl_bits!` reads const like any built-in.
-    // ---------------------------------------------------------------------------
-
+    /// Custom seven-bit field using `impl_bits!` for the same constant conversions as built-in
+    /// fields.
     #[derive(Clone, Copy, Debug, PartialEq, Eq)]
     struct Percent(u7);
 
@@ -304,10 +371,14 @@ mod macro_ {
         }
     }
 
+    /// Compose a user-defined field conversion with a boolean getter.
     #[bitfield(u8, bits = msb)]
     #[derive(Clone, Copy)]
     struct Gauge {
+        /// Seven-bit user-defined field.
         pct: Percent,
+
+        /// Remaining enable bit.
         on: bool,
     }
 
@@ -322,13 +393,16 @@ mod macro_ {
         assert_eq!(GAUGE.to_raw(), (42 << 1) | 1);
     }
 
-    // A user-supplied `#[repr(...)]` wins — the macro then emits none of its own
-    // (`repr(C)` and `repr(transparent)` cannot combine).
+    /// Packed byte retaining its explicit C representation. The macro must omit its usual
+    /// transparent representation because Rust cannot combine the two.
     #[bitfield(u8, bits = msb)]
     #[repr(C)]
     #[derive(Clone, Copy)]
     struct UserRepr {
+        /// High nibble.
         hi: u4,
+
+        /// Low nibble.
         lo: u4,
     }
 

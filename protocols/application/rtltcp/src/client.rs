@@ -60,7 +60,10 @@ pub enum ClientError {
 /// A connected `rtl_tcp` client.
 #[derive(Debug)]
 pub struct Client {
+    /// TCP connection carrying outgoing commands and incoming sample bytes.
     stream: TcpStream,
+
+    /// Capabilities reported in the greeting when the connection opened.
     tuner_info: TunerInfo,
 }
 

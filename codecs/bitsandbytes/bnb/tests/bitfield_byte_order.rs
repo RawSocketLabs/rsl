@@ -7,19 +7,31 @@ mod macro_ {
 
     use bnb::{bitfield, u4};
 
+    /// Packs the first nibble at the high end and serializes the word in big-endian order.
     #[bitfield(u16, bits = msb, bytes = big)]
     #[derive(Clone, Copy, PartialEq, Eq, Debug)]
     struct Be {
+        /// First declared nibble, placed in the high four bits.
         hi: u4,
+
+        /// Middle byte spanning the serialized byte boundary.
         mid: u8,
+
+        /// Last declared nibble, placed in the low four bits.
         lo: u4,
     }
 
+    /// Packs the first nibble at the high end and serializes the word in little-endian order.
     #[bitfield(u16, bits = msb, bytes = little)]
     #[derive(Clone, Copy, PartialEq, Eq, Debug)]
     struct Le {
+        /// First declared nibble, placed in the high four bits.
         hi: u4,
+
+        /// Middle byte spanning the serialized byte boundary.
         mid: u8,
+
+        /// Last declared nibble, placed in the low four bits.
         lo: u4,
     }
 
@@ -64,22 +76,31 @@ mod macro_ {
         assert_eq!(Le::from_be_bytes([0xAB, 0xCD]), le());
     }
 
-    // The two bitfield axes — `bits` (packing into the backing integer) and `bytes` (how that
-    // integer serializes) — compose independently. `bits = lsb` puts the first field in the LOW
-    // bits, so the same logical fields pack to a different `raw`; `to_bytes` then serializes that
-    // `raw` in the declared byte order.
+    /// Word packed from the low nibble up, then serialized big-endian. Bit packing and byte
+    /// serialization are independent.
     #[bitfield(u16, bits = lsb, bytes = big)]
     #[derive(Clone, Copy, PartialEq, Eq, Debug)]
     struct LsbBe {
+        /// First declared nibble, placed in the low four bits.
         hi: u4,
+
+        /// Middle byte spanning the serialized byte boundary.
         mid: u8,
+
+        /// Last declared nibble, placed in the high four bits.
         lo: u4,
     }
+    /// Packs the first nibble at the low end and serializes the word in little-endian order.
     #[bitfield(u16, bits = lsb, bytes = little)]
     #[derive(Clone, Copy, PartialEq, Eq, Debug)]
     struct LsbLe {
+        /// First declared nibble, placed in the low four bits.
         hi: u4,
+
+        /// Middle byte spanning the serialized byte boundary.
         mid: u8,
+
+        /// Last declared nibble, placed in the high four bits.
         lo: u4,
     }
 

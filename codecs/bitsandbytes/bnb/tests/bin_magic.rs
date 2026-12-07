@@ -6,11 +6,14 @@ mod macro_ {
 
     use bnb::{ErrorKind, MagicMismatch, MagicValue, bin, u3, u4, u12, u108};
 
-    // A byte-aligned magic in front of a sub-byte message.
+    /// Frame with a fixed sync byte followed by two packed fields.
     #[bin(magic = 0x7Eu8)]
     #[derive(Debug, PartialEq, Eq, Clone, Copy)]
     struct Framed {
+        /// Four-bit version immediately following the sync byte.
         version: u4,
+
+        /// Twelve-bit length packed after the version.
         payload_len: u12,
     }
 
@@ -46,11 +49,11 @@ mod macro_ {
         assert_eq!(err.at, 0);
     }
 
-    // A sub-byte (3-bit) magic. The data field is byte-aligned, so without the magic
-    // the right-tool guard would fire — the sub-byte magic must suppress it.
+    /// Eleven-bit message beginning with a three-bit signature.
     #[bin(magic = u3::new(0b110))]
     #[derive(Debug, PartialEq, Eq, Clone, Copy)]
     struct SubByteMagic {
+        /// Eight data bits that straddle a byte boundary.
         body: u8,
     }
 
@@ -63,10 +66,11 @@ mod macro_ {
         assert_eq!(SubByteMagic::decode_exact(&bytes).unwrap(), s);
     }
 
-    // A magic wider than 64 bits (a long sync word): the error keeps what was read.
+    /// Message used to check how a mismatched 108-bit signature is reported.
     #[bin(big, magic = u108::new(0x0755_FD7D_F75F_7D5F_7D7D_5F7F_75F7))]
     #[derive(Debug, PartialEq, Eq, Clone, Copy)]
     struct WideMagic {
+        /// Four data bits following the sync word.
         tail: u4,
     }
 
@@ -86,18 +90,20 @@ mod macro_ {
         assert_eq!((err.at, err.field), (0, Some("magic")));
     }
 
-    // A variant's own magic, checked after a prefix selected the enum: a byte string and
-    // an integer, each reported as a magic that did not match, never as a text conversion.
+    /// Message with both a shared byte-string prefix and a variant discriminator.
     #[bin(big, magic = b"PK")]
     #[derive(Debug, PartialEq)]
     enum Prefixed {
+        /// A single payload byte following discriminator 1.
         #[bin(magic = 1u8)]
         One(u8),
     }
 
+    /// Message whose variant starts with a big-endian numeric signature.
     #[bin(big)]
     #[derive(Debug, PartialEq)]
     enum Numbered {
+        /// A single payload byte following the signature 0x0102.
         #[bin(magic = 0x0102u16)]
         Known(u8),
     }

@@ -33,11 +33,13 @@ enum Call {
     Rate(u32),
 
     /// libusdr's `/dm/sdr/0/{rx,tx}/frequency[/0|/1]`; usdr's
-    /// `set_{rx,tx}_channel_frequency`.
+    /// `set_{rx,tx}_channel_frequency`. The operands select the chain and NCO channels,
+    /// then specify the LO frequency in hertz.
     Frequency(Chain, NcoChannels, u32),
 
     /// libusdr's `/dm/sdr/0/{rx,tx}/frequency/bb[/0|/1]`; usdr's
-    /// `set_{rx,tx}_baseband_offset`.
+    /// `set_{rx,tx}_baseband_offset`. The operands select the chain and NCO channels,
+    /// then specify the signed baseband offset in hertz.
     Baseband(Chain, NcoChannels, i32),
 }
 

@@ -30,6 +30,7 @@ pub(super) const KEY_LEN: usize = 32;
 
 /// The complete secret AES-256 key schedule: 60 words in Algorithm 2 order.
 pub(super) struct KeySchedule {
+    /// Expanded words in encryption round order, four consecutive words per round key.
     pub(super) words: [Word; EXPANDED_WORDS],
 }
 

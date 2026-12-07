@@ -56,7 +56,13 @@ pub fn samples_to_bytes(samples: &[Complex<i16>]) -> Vec<u8> {
 #[derive(Debug)]
 pub enum UsdrError {
     /// Buffer too small for the requested number of samples
-    BufferTooSmall { required: usize, provided: usize },
+    BufferTooSmall {
+        /// Minimum buffer length in bytes.
+        required: usize,
+
+        /// Available buffer length in bytes.
+        provided: usize,
+    },
 
     /// Device is null
     NullDevice,
@@ -156,6 +162,7 @@ fn map_usdr_result(code: u32) -> Result<(), UsdrError> {
 
 /// Safe wrapper around UsdrDevice
 pub struct Device {
+    /// Owns the initialized native receiver.
     inner: UniquePtr<UsdrDevice>,
 }
 
@@ -218,8 +225,8 @@ impl Device {
     ///
     /// Each sample is 4 bytes (2 bytes I + 2 bytes Q for ci16 format). The
     /// native stream delivers exactly one packet per call, so `samples` must
-    /// hold at least [`rx_packet_samples()`](Self::rx_packet_samples); a
-    /// smaller buffer is rejected before the native call. On success that
+    /// hold at least [`rx_packet_samples()`](Self::rx_packet_samples). The
+    /// native receiver rejects a smaller buffer before writing. On success that
     /// many samples are written to the front of `samples` and the tail is
     /// untouched. Errors and timeouts (bounded by `timeout_ms`) return
     /// [`UsdrError::Receive`].

@@ -18,12 +18,16 @@ mod integration {
     #[bit_enum(u48)]
     #[repr(u64)]
     enum Sync {
+        /// Voice synchronization word sent by a base station.
         BaseStationVoice = 0x755F_D7DF_75F7,
 
+        /// Data synchronization word sent by a base station.
         BaseStationData = 0xDFF5_7D75_DF5D,
 
+        /// Voice synchronization word sent by a mobile station.
         MobileStationVoice = 0x7F7D_5DD5_7DFD,
 
+        /// Unrecognized synchronization word retained verbatim.
         #[catch_all]
         Unknown(u48),
     }
@@ -31,8 +35,13 @@ mod integration {
     /// A 264-bit DMR burst: `108 | 48 (sync) | 108`, none byte-aligned.
     #[derive(BitDecode, BitEncode, Copy, Clone, Eq, PartialEq, Debug)]
     struct Burst {
+        /// Payload preceding the synchronization word.
         payload_1: u108,
+
+        /// 48-bit synchronization word.
         sync: Sync,
+
+        /// Payload following the synchronization word.
         payload_2: u108,
     }
 
@@ -40,13 +49,17 @@ mod integration {
     /// 2-byte CRC. 4 + 4 + 264 + 16 = 288 bits = 36 bytes.
     #[derive(BitDecode, BitEncode, Copy, Clone, Eq, PartialEq, Debug)]
     struct Frame {
+        /// Upper nibble of the slot-type byte.
         color_code: u4,
 
+        /// Lower nibble of the slot-type byte.
         data_type: u4,
 
+        /// 264-bit burst encoded after the slot type.
         #[nested]
         burst: Burst,
 
+        /// Two trailing checksum bytes.
         crc: [u8; 2],
     }
 

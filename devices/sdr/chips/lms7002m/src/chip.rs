@@ -132,7 +132,7 @@ struct RxChannel {
     /// In RF loopback.
     loopback: bool,
 
-    /// Enabled.
+    /// Whether the selected RX mode requires this channel’s receive path.
     enabled: bool,
 }
 
@@ -145,7 +145,7 @@ struct TxChannel {
     /// Pad loopback on.
     loopback: bool,
 
-    /// Enabled.
+    /// Whether the selected TX mode requires this channel’s transmit path.
     enabled: bool,
 
     /// The pad's loss code (`gain`, 5 bits), written to both pad stages.

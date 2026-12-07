@@ -33,6 +33,7 @@ use crate::{Layer, OpenError, Protocol, ProtocolExt, RawIo};
 /// # Ok::<(), Box<dyn std::error::Error>>(())
 /// ```
 pub struct NetworkSocket {
+    /// Owned IPv4 raw socket for the lifetime of this handle.
     fd: OwnedFd,
 }
 

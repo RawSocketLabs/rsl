@@ -8,20 +8,26 @@
 use bnb::prelude::*; // the `4.bits()` / `1.bytes()` amount helpers
 use bnb::{bin, u4};
 
+/// Example header with explicit gaps and byte-boundary alignment.
 #[bin(big)]
 #[derive(Debug, PartialEq, Eq, Clone)]
 struct Header {
+    /// Four-bit tag preceding the first gap.
     kind: u4,
 
+    /// Flag byte following four padding bits.
     #[br(pad_before = 4.bits())] // 4 reserved bits between `kind` and `flags`
     flags: u8,
 
+    /// Big-endian data word preceded by one padding byte.
     #[br(pad_before = 1.bytes())] // a full reserved byte before `value`
     value: u16,
 
+    /// Four-bit trailer padded to a whole byte.
     #[br(align_after)] // pad to the next byte boundary after this 4-bit field
     trailer: u4,
 
+    /// Final byte read after trailer alignment.
     extra: u8,
 }
 

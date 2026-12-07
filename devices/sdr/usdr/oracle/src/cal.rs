@@ -33,7 +33,10 @@ type SearchFn = unsafe extern "C" fn(
 #[repr(C)]
 #[derive(Clone, Copy)]
 struct Limits {
+    /// Lower coordinate bound supplied to the one-dimensional search.
     min: c_int,
+
+    /// Upper coordinate bound supplied to the one-dimensional search.
     max: c_int,
 }
 
@@ -41,9 +44,16 @@ struct Limits {
 #[repr(C)]
 #[derive(Clone, Copy)]
 struct Iteration2d {
+    /// Cost callback for this stage.
     func: EvaluateFnN,
+
+    /// One-dimensional minimizer used on each axis.
     sf: SearchFn,
+
+    /// Search bounds for X and Y, in axis order.
     limit: [Limits; 2],
+
+    /// Stage-specific parameter forwarded to the minimizer.
     exparam: c_int,
 }
 

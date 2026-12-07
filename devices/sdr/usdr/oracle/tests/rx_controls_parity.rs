@@ -49,33 +49,32 @@ const PHGAINCORR: &CStr = c"/dm/sdr/0/rx/phgaincorr";
 /// One call, made the same way on both sides.
 #[derive(Clone, Copy, Debug)]
 enum Call {
-    /// `set_rx_sample_rate`.
+    /// `set_rx_sample_rate` with the requested samples per second.
     Rate(u32),
 
-    /// `set_rx_frequency`.
+    /// `set_rx_frequency` with the requested LO frequency in hertz.
     Frequency(u32),
 
-    /// libusdr's numeric gain control `path` set to `value`; usdr's `set_rx_gain`.
+    /// libusdr control path and numeric value, followed by the equivalent typed gain setting.
     Gain(&'static CStr, u64, RxGain),
 
     /// libusdr's `rx/path` set to a string; usdr's `set_rx_path`.
     Path(&'static CStr, RxPath),
 
-    /// libusdr's numeric correction control `path` set to `value`; usdr's matching
-    /// call.
+    /// libusdr control path and numeric value, followed by the equivalent typed correction.
     Correct(&'static CStr, u64, Correction),
 }
 
 /// usdr's side of a [`Call::Correct`].
 #[derive(Clone, Copy, Debug)]
 enum Correction {
-    /// `set_rx_dc_trim`.
+    /// `set_rx_dc_trim` with the I value followed by the Q value.
     DcTrim(RxTrim, RxTrim),
 
     /// `set_rx_auto_dc_correction`.
     AutoDc(bool),
 
-    /// `set_rx_ip2_trim`.
+    /// `set_rx_ip2_trim` with the I value followed by the Q value.
     Ip2Trim(RxTrim, RxTrim),
 
     /// `set_rx_iq_correction`.

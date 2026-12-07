@@ -64,6 +64,7 @@ const ROUND_CONSTANTS: [u64; ROUNDS] = [
 ///
 /// It is zeroized on drop because a sponge state carries key-derived material in Ed448.
 pub(super) struct State {
+    /// The 25 lanes of the 1600-bit permutation state.
     lanes: [[u64; SIDE]; SIDE],
 }
 

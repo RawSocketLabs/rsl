@@ -21,13 +21,16 @@ mod macro_ {
         w.write(*v)
     }
 
+    /// Two bytes processed by hooks sharing per-message state.
     #[bin(big)]
     #[derive(Debug, PartialEq)]
     struct Pair {
+        /// First byte accounted for by the tally hook.
         #[br(parse_with = tally_read)]
         #[bw(write_with = tally_write)]
         a: u8,
 
+        /// Second byte accounted for using the same scratch state.
         #[br(parse_with = tally_read)]
         #[bw(write_with = tally_write)]
         b: u8,
@@ -56,8 +59,8 @@ mod macro_ {
         assert!(w.scratch().unwrap().downcast_mut::<u32>().is_some());
     }
 
-    // A back-reference codec mirroring the DNS shape: the first time a token is written it
-    // records its byte offset; a repeat emits a 0xFF marker + the prior offset instead.
+    /// Token dictionary recording each byte’s first output offset. A repeat is encoded as a 0xFF
+    /// marker and that offset.
     #[derive(Default)]
     struct BackrefDict(HashMap<u8, u16>);
 
@@ -86,16 +89,20 @@ mod macro_ {
         }
     }
 
+    /// Three tokens encoded against the same back-reference dictionary.
     #[bin(big)]
     struct Tokens {
+        /// First token entered in the dictionary.
         #[bw(write_with = token_write)]
         #[br(parse_with = tally_read)]
         x: u8,
 
+        /// Second token looked up in the same dictionary.
         #[bw(write_with = token_write)]
         #[br(parse_with = tally_read)]
         y: u8,
 
+        /// Third token looked up after the preceding writes.
         #[bw(write_with = token_write)]
         #[br(parse_with = tally_read)]
         z: u8,

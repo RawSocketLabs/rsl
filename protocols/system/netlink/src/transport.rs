@@ -34,12 +34,19 @@ pub enum Protocol {
 #[derive(Clone)]
 /// Serialized request/reply transport over one netlink socket.
 pub struct Client {
+    /// Shared socket and sequence counter locked for a complete request/reply exchange.
     inner: Arc<Mutex<Inner>>,
 }
 
+/// Socket state shared by clones of the request transport.
 struct Inner {
+    /// Bound netlink socket connected to the kernel.
     socket: OwnedFd,
+
+    /// Local port identifier assigned when the socket was bound.
     port: u32,
+
+    /// Last assigned request sequence, or zero before the first request.
     sequence: u32,
 }
 

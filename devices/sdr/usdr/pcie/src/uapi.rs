@@ -34,6 +34,7 @@ pub(crate) const MAX_FIFOS: usize = 4;
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Default)]
 pub(crate) struct Uuid {
+    /// Board identifier returned by the driver for comparison with the expected layout.
     pub(crate) id: [u8; 16],
 }
 
@@ -42,34 +43,91 @@ pub(crate) struct Uuid {
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Default)]
 pub(crate) struct DevLayout {
+    /// Number of populated entries in the SPI arrays.
     pub(crate) spi_cnt: u32,
+
+    /// Number of populated entries in the I2C arrays.
     pub(crate) i2c_cnt: u32,
+
+    /// Number of indexed register windows described below.
     pub(crate) idx_regsp_cnt: u32,
+
+    /// Number of gateware interrupt lines.
     pub(crate) interrupt_count: u32,
+
+    /// Interrupt core type code, left at zero by this transport.
     pub(crate) interrupt_core: u32,
+
+    /// Interrupt routing register address.
     pub(crate) interrupt_base: u32,
+
+    /// Number of DMA streams described below.
     pub(crate) streams_count: u32,
+
+    /// Number of interrupt FIFOs, zero for the supported layout.
     pub(crate) intfifo_count: u32,
+
+    /// Starting register for each SPI core.
     pub(crate) spi_base: [u32; MAX_SPI],
+
+    /// Hardware type code for each SPI core.
     pub(crate) spi_core: [u32; MAX_SPI],
+
+    /// Interrupt line raised by each SPI core.
     pub(crate) spi_int_number: [u32; MAX_SPI],
+
+    /// Starting register for each I2C core.
     pub(crate) i2c_base: [u32; MAX_I2C],
+
+    /// Hardware type code for each I2C core.
     pub(crate) i2c_core: [u32; MAX_I2C],
+
+    /// Interrupt line raised by each I2C core.
     pub(crate) i2c_int_number: [u32; MAX_I2C],
+
+    /// Index register address for each window. The next register carries the data.
     pub(crate) idx_regsp_base: [u32; MAX_INDEXED],
+
+    /// First virtual register address reached through each window.
     pub(crate) idx_regsp_vbase: [u32; MAX_INDEXED],
+
+    /// First configuration register in each stream’s indexed window.
     pub(crate) stream_cfg_base: [u32; MAX_STREAMS],
+
+    /// Register used to acknowledge released buffers for each stream.
     pub(crate) stream_cnf_base: [u32; MAX_STREAMS],
+
+    /// Hardware type code for each DMA stream.
     pub(crate) stream_core: [u32; MAX_STREAMS],
+
+    /// Capability word describing the permitted DMA buffer sizes and counts for each stream.
     pub(crate) stream_cap: [u32; MAX_STREAMS],
+
+    /// Interrupt line raised by each DMA stream.
     pub(crate) stream_int_number: [u32; MAX_STREAMS],
+
+    /// Interrupt FIFO addresses, unused by this transport.
     pub(crate) intfifo_uaddr: [u32; MAX_FIFOS],
+
+    /// Interrupt FIFO lengths, unused by this transport.
     pub(crate) intfifo_length: [u32; MAX_FIFOS],
+
+    /// Interrupt FIFO flags, unused by this transport.
     pub(crate) intfifo_flags: [u32; MAX_FIFOS],
+
+    /// Hardware type code of the event bucket.
     pub(crate) bucket_core: u32,
+
+    /// Event bucket register address.
     pub(crate) bucket_base: u32,
+
+    /// Number of event buckets. This transport supplies one.
     pub(crate) bucket_count: u32,
+
+    /// Event the driver reports as readable to poll callers.
     pub(crate) poll_event_rd: i32,
+
+    /// Event the driver reports as writable to poll callers.
     pub(crate) poll_event_wr: i32,
 }
 
@@ -77,7 +135,10 @@ pub(crate) struct DevLayout {
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Default)]
 pub(crate) struct Spi32 {
+    /// Bus selection passed to the driver.
     pub(crate) buscfg: u32,
+
+    /// Word shifted out, overwritten by the word shifted in.
     pub(crate) dw_io: u32,
 }
 
@@ -86,12 +147,25 @@ pub(crate) struct Spi32 {
 #[repr(C)]
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct Si2c {
+    /// Packed core, bus and device address. This transport uses core zero.
     pub(crate) addr: u32,
+
+    /// Number of bytes to write before reading.
     pub(crate) wcnt: u32,
+
+    /// Number of bytes requested in the read phase.
     pub(crate) rcnt: u32,
+
+    /// Inline bytes sent to the device, starting at index zero.
     pub(crate) wrb: [u8; 8],
+
+    /// Inline bytes received from the device, starting at index zero.
     pub(crate) rdb: [u8; 8],
+
+    /// External write buffer for longer transfers, null for this transport.
     pub(crate) wrb_p: *mut core::ffi::c_void,
+
+    /// External read buffer for longer transfers, null for this transport.
     pub(crate) rdb_p: *mut core::ffi::c_void,
 }
 
@@ -102,11 +176,22 @@ pub(crate) const STREAM_MMAPED: u32 = 0;
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Default)]
 pub(crate) struct SdmaConf {
+    /// Buffer access mode. This transport requests memory-mapped buffers.
     pub(crate) kind: u32,
+
+    /// Driver stream number to configure.
     pub(crate) sno: u32,
+
+    /// Number of DMA buffers requested.
     pub(crate) dma_bufs: u32,
+
+    /// Block size in bytes, read back after configuration.
     pub(crate) dma_buf_sz: u32,
+
+    /// File offset of the first buffer mapping, returned by the driver.
     pub(crate) out_vma_off: i64,
+
+    /// Combined mapping length in bytes, returned by the driver.
     pub(crate) out_vma_length: u64,
 }
 
@@ -121,6 +206,7 @@ pub(crate) struct WaitOob {
     /// The record buffer's length in; the bytes written out.
     pub(crate) ooblength: u32,
 
+    /// Destination for the records returned by the wait.
     pub(crate) oobdata: *mut core::ffi::c_void,
 }
 

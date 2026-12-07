@@ -24,6 +24,7 @@ mod blocking {
     /// that comes before those bytes are on the wire is a deadlock on a real socket, so here
     /// it panics. Once every step has been read, a read returns `end`.
     struct Script {
+        /// Required cumulative write count and response bytes for each scripted read.
         steps: Vec<(usize, Vec<u8>)>,
 
         /// What has reached the wire.
@@ -236,7 +237,7 @@ mod blocking {
         assert_eq!(error.kind(), io::ErrorKind::NotConnected);
     }
 
-    /// Fails every other call with `Interrupted`.
+    /// Wraps the scripted transport and toggles an interruption flag on each call.
     struct Flaky(Script, bool);
     impl Flaky {
         fn interrupt(&mut self) -> io::Result<()> {
@@ -397,10 +398,15 @@ mod blocking {
         assert_eq!(write.kind(), io::ErrorKind::NotConnected);
     }
 
-    /// Fails the write that would cross `fail_at` bytes, once.
+    /// Fails the first write attempted after at least `fail_at` bytes reached the wire.
     struct FailsOnce {
+        /// Transport to resume after the simulated write failure.
         script: Script,
+
+        /// Minimum number of bytes written before the next write fails.
         fail_at: usize,
+
+        /// Whether the one scheduled failure has occurred.
         failed: bool,
     }
     impl Read for FailsOnce {

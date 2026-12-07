@@ -10,9 +10,16 @@ use std::io;
 /// answers, once, when asked for the byte at an offset.
 #[derive(Clone)]
 struct Scripted {
+    /// Complete byte stream supplied to the decoder.
     data: Vec<u8>,
+
+    /// Offset of the next unread byte.
     at: usize,
+
+    /// Maximum bytes delivered per read.
     chunk: usize,
+
+    /// Scripted I/O errors paired with byte offsets.
     events: Vec<(usize, io::ErrorKind)>,
 }
 
@@ -68,21 +75,41 @@ fn pick<T: Copy>(state: &mut u64, from: &[T]) -> T {
     from[below(state, from.len())]
 }
 
+/// Operation applied to each source under comparison.
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Op {
+    /// Read the given number of bits.
     Bits(u32),
+
+    /// Read the given number of bytes into a new buffer.
     Bytes(usize),
+
+    /// Read into caller-provided storage of this length.
     Into(usize),
+
+    /// Seek to the specified bit position.
     Seek(usize),
+
+    /// Discard buffered input eligible for compaction.
     Compact,
 }
 
+/// Observable result compared after a scripted operation.
 #[derive(Debug, PartialEq)]
 enum Outcome {
+    /// Result of reading a bit value.
     Bits(Result<u128, BitError>),
+
+    /// Result of allocating a byte run.
     Bytes(Result<Vec<u8>, BitError>),
+
+    /// Read result and final caller-buffer contents.
     Into(Result<(), BitError>, Vec<u8>),
+
+    /// Result of seeking the cursor.
     Seek(Result<(), BitError>),
+
+    /// Compaction completed without a return value.
     Compact,
 }
 
@@ -337,8 +364,13 @@ fn a_retaining_readers_runs_are_its_byte_by_byte_reads() {
 
 /// A reader that counts what it is asked for.
 struct Asked<'a> {
+    /// Unread input returned to the caller.
     data: &'a [u8],
+
+    /// Total read requests received.
     calls: usize,
+
+    /// Largest requested destination length in bytes.
     largest: usize,
 }
 
@@ -412,7 +444,10 @@ fn a_run_is_asked_of_the_reader_in_as_few_reads_as_it_takes() {
 /// A reader that hands over one byte a call, leaves its mark on everything it was
 /// lent, and counts the bytes it finds cleared.
 struct Trickle {
+    /// Number of bytes still available.
     left: usize,
+
+    /// Number of cleared destination bytes observed across read requests.
     cleared: usize,
 }
 

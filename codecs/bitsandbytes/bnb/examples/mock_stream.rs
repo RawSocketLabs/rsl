@@ -14,17 +14,25 @@
 use bnb::{MessageStream, MockStream, bin};
 use std::io::{Read, Write};
 
+/// Example operation sent to the scripted server.
 #[bin(big)]
 #[derive(Debug, PartialEq, Eq)]
 struct Request {
+    /// Request identifier to echo in the reply.
     id: u16,
+
+    /// Operation code supplied by the client.
     op: u8,
 }
 
+/// Server result associated with the original request.
 #[bin(big)]
 #[derive(Debug, PartialEq, Eq)]
 struct Reply {
+    /// Identifier copied from the request.
     id: u16,
+
+    /// Result code, zero in the example’s successful reply.
     status: u8,
 }
 

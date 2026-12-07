@@ -34,22 +34,38 @@ mod macro_ {
     // knocks both byte runs off the byte boundary.
     macro_rules! pair {
         ($bulk:ident, $each:ident, [$($layout:tt)*] $(, $lead:ident)?) => {
+            /// Message using the specialized bulk codec for primitive elements.
             #[bin($($layout)*)]
             #[derive(Debug, PartialEq)]
             struct $bulk {
-                $($lead: u3,)?
+                $(
+                    /// Three leading bits that shift every following run off byte alignment.
+                    $lead: u3,
+                )?
+
+                /// First byte sequence preceded by a one-byte element count.
                 #[brw(count_prefix = u8)]
                 user: Vec<u8>,
+
+                /// Second byte sequence preceded by a one-byte element count.
                 #[brw(count_prefix = u8)]
                 pass: Vec<Octet>,
             }
 
+            /// Reference message that processes the same elements individually.
             #[bin($($layout)*)]
             #[derive(Debug, PartialEq)]
             struct $each {
-                $($lead: u3,)?
+                $(
+                    /// Three leading bits that shift every following run off byte alignment.
+                    $lead: u3,
+                )?
+
+                /// First byte sequence preceded by a one-byte element count.
                 #[brw(count_prefix = u8)]
                 user: Vec<Each>,
+
+                /// Second byte sequence preceded by a one-byte element count.
                 #[brw(count_prefix = u8)]
                 pass: Vec<Each>,
             }
@@ -148,8 +164,10 @@ mod macro_ {
     #[bin(big)]
     #[derive(Debug, PartialEq)]
     enum Frame {
+        /// Frame carrying a byte run after discriminator 1.
         #[bin(magic = 0x01u8)]
         Data {
+            /// Byte run preceded by its one-byte count.
             #[brw(count_prefix = u8)]
             body: Vec<u8>,
         },
@@ -167,10 +185,13 @@ mod macro_ {
     #[bin(big)]
     #[derive(Debug, PartialEq)]
     struct Fixed {
+        /// Three prefix bits before the byte array.
         lead: u3,
 
+        /// Four consecutive octets beginning at a bit offset.
         tag: [u8; 4],
 
+        /// Variable body preceded by its one-byte count.
         #[brw(count_prefix = u8)]
         body: Vec<u8>,
     }

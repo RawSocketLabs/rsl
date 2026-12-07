@@ -192,8 +192,13 @@ fn one_dimensional_searches_probe_and_answer_identically() {
 
 /// Records a two-dimensional objective's calls: (stage, axis, value, evaluated).
 struct Recorder<'a> {
+    /// Calls in order as stage, axis, value and whether the callback evaluated the cost.
     calls: Vec<(usize, i32, i32, bool)>,
+
+    /// Cost function applied to the stage and current coordinates.
     cost: &'a dyn Fn(usize, i32, i32) -> i32,
+
+    /// Most recently selected X and Y coordinates.
     at: [i32; 2],
 }
 

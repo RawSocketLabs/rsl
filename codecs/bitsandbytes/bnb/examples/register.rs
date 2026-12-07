@@ -1,5 +1,5 @@
 //! **register** — `#[reserved]` / `#[reserved_with]` bits + `pad` positioning in one fixed-layout
-//! record (a hardware-style control register): two reserved fields — a must-be-zero nibble and a
+//! record (a hardware-style control register): two reserved fields — five must-be-zero bits and a
 //! must-be-one nibble — around a padded value word. Combines the verbatim-vs-canonical reserved
 //! model with forward padding — a third example for each of `reserved` and `pad`/`align`.
 //!
@@ -8,21 +8,27 @@
 use bnb::prelude::*; // the `1.bytes()` amount helper
 use bnb::{bin, u3, u4, u5};
 
+/// Control register demonstrating reserved bits and a padding byte.
 #[bin(big)]
 #[derive(Debug, PartialEq, Eq, Clone)]
 struct Register {
+    /// Mode in the first three bits.
     mode: u3,
 
+    /// Five reserved bits that canonical encoding clears.
     #[reserved]
-    rsv: u5, // must-be-zero; fills byte 0 (3 + 5)
+    rsv: u5,
 
+    /// Data word following one padding byte.
     #[br(pad_before = 1.bytes())] // a reserved gap byte before the value word
     value: u16,
 
+    /// Command in the final byte’s first nibble.
     cmd: u4,
 
+    /// Reserved nibble set to all ones by canonical encoding.
     #[reserved_with(u4::new(0xF))]
-    guard: u4, // must-be-one; fills the last byte (4 + 4)
+    guard: u4,
 }
 
 #[allow(clippy::print_stdout)] // This CLI demo intentionally prints its observable results.

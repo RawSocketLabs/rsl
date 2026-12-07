@@ -25,7 +25,10 @@ use super::integer::{BigUint, modpow};
 /// to bound verification work on untrusted keys.
 /// It does not validate primality, provenance, strength, or protocol policy.
 pub struct RsaPublicKey {
+    /// Positive odd modulus n.
     modulus: BigUint,
+
+    /// Public exponent e used for verification.
     exponent: BigUint,
 }
 
@@ -104,7 +107,10 @@ impl fmt::Debug for RsaPublicKey {
 /// side-channel warning; this crate exposes no private-key RSA scheme, and `crypto-legacy`
 /// consumes this owner only for explicitly opt-in historical PKCS #1 v1.5 operations.
 pub struct RsaPrivateKey {
+    /// RSA modulus n shared with the corresponding public key.
     modulus: BigUint,
+
+    /// Private exponent d used for modular exponentiation.
     private_exponent: BigUint,
 }
 

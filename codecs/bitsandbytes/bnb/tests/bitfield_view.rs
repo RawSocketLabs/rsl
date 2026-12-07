@@ -11,8 +11,13 @@ mod macro_ {
     /// A value whose two wire bits are interpreted using a *direction* sibling.
     #[derive(Debug, PartialEq, Eq, Clone, Copy)]
     enum Kind {
+        /// Outbound interpretation of wire bits 00.
         A,
+
+        /// Inbound interpretation of wire bits 01.
         B,
+
+        /// Other direction and bit combinations, retaining the two raw bits.
         Reserved(u2),
     }
 
@@ -37,15 +42,15 @@ mod macro_ {
         }
     }
 
+    /// A stored direction bit controls how to interpret a neighboring two-bit view.
     #[bitfield(u8, bits = msb)]
     #[derive(Clone, Copy, Debug, PartialEq, Eq)]
     struct Lich {
+        /// Three bits before the view.
         header: u3,
 
-        // The raw two bits are stored; `kind()` materializes the typed value using the
-        // `outbound` sibling. The raw type (`u2`) is inferred from the closures.
-        // `const` *asserts* const accessors (the annotations alone already enable
-        // them; the assertion turns any quiet fallback into a compile error).
+        /// The two stored bits are interpreted using the neighboring direction flag.
+        /// The closures supply the raw type, and `const` requires constant accessors.
         #[view(
             bits = 2,
             const,
@@ -54,8 +59,10 @@ mod macro_ {
         )]
         kind: Kind,
 
+        /// Direction consulted when reading the view.
         outbound: bool,
 
+        /// Neighboring bits preserved when the view changes.
         trailing: u2,
     }
 
@@ -132,13 +139,14 @@ mod macro_ {
         bits.value().count_ones() % 2 == 1
     }
 
-    // `dynamic` opts a view out of `const` accessors: the closures are called at
-    // runtime, so they may use non-`const` operations.
+    /// Dynamic view whose getter calls a non-constant parity function at runtime.
     #[bitfield(u8, bits = msb)]
     #[derive(Clone, Copy)]
     struct DynLich {
+        /// Prefix preceding the parity view.
         header: u3,
 
+        /// Boolean projection of the two stored bits.
         #[view(
             bits = 2,
             dynamic,
@@ -147,6 +155,7 @@ mod macro_ {
         )]
         odd: bool,
 
+        /// Suffix outside the view.
         pad: u3,
     }
 
@@ -156,14 +165,15 @@ mod macro_ {
         assert!(d.odd()); // stored 0b01 → one bit set → odd parity
     }
 
-    // No `raw =`, no closure annotations: the raw type is invisible to the const
-    // dispatch, so the accessors quietly keep the closure-calling (non-`const`)
-    // form and the raw type is inferred — the 0.3.1 behavior.
+    /// Unannotated view retaining the 0.3.1 behavior. Without an explicit raw type or closure
+    /// annotations, the macro infers the type through calls to runtime closures.
     #[bitfield(u8, bits = msb)]
     #[derive(Clone, Copy)]
     struct Unannotated {
+        /// Prefix preceding the inferred view.
         header: u3,
 
+        /// Wire code interpreted using the outbound mapping.
         #[view(
             bits = 2,
             read = |raw, _s| Kind::interpret(raw, true),
@@ -171,6 +181,7 @@ mod macro_ {
         )]
         kind: Kind,
 
+        /// Suffix outside the view.
         pad: u3,
     }
 
@@ -192,16 +203,21 @@ mod macro_ {
         v.bits()
     }
 
+    /// A constant view implemented by named read and write functions.
     #[bitfield(u8, bits = msb)]
     #[derive(Clone, Copy)]
     struct PathView {
+        /// Prefix preceding the view.
         header: u3,
 
+        /// Direction-dependent result of the named read function.
         #[view(bits = 2, const, raw = u2, read = path_read, write = path_write)]
         kind: Kind,
 
+        /// Direction passed to the view reader.
         outbound: bool,
 
+        /// Suffix outside the view.
         pad: u2,
     }
 
@@ -217,13 +233,15 @@ mod macro_ {
         assert_eq!(KIND, Kind::B); // inbound && bits 01 → B
     }
 
-    // The `write` closure's *return annotation* as the only raw-type source (the
-    // third resolution rule, after `raw =` and the `read` param annotation).
+    /// Constant view whose raw type is resolved solely from the write closure’s return
+    /// annotation.
     #[bitfield(u8, bits = msb)]
     #[derive(Clone, Copy)]
     struct WriteAnnotated {
+        /// Prefix preceding the view.
         header: u3,
 
+        /// Two-bit value passed through both view functions.
         #[view(
             bits = 2,
             const,
@@ -232,6 +250,7 @@ mod macro_ {
         )]
         val: u2,
 
+        /// Suffix outside the view.
         pad: u3,
     }
 
@@ -242,15 +261,15 @@ mod macro_ {
         assert_eq!(V, u2::new(0b10));
     }
 
-    // A `write` body with an early `return`: inlining it would turn "map the
-    // value" into "skip the store", so the store conservatively keeps the
-    // closure-calling (non-`const`) form — closure semantics preserved. The
-    // getter (no `return` concern) stays const.
+    /// View that clamps a reserved value by returning early from the write closure. The setter
+    /// must store the returned value, while the independent getter remains constant.
     #[bitfield(u8, bits = msb)]
     #[derive(Clone, Copy)]
     struct RetWrite {
+        /// Prefix preceding the view.
         header: u3,
 
+        /// Two-bit value mapping three to zero on write.
         #[view(
             bits = 2,
             read = |raw: u2, _s: &Self| raw,
@@ -258,6 +277,7 @@ mod macro_ {
         )]
         clamped: u2,
 
+        /// Suffix outside the view.
         pad: u3,
     }
 

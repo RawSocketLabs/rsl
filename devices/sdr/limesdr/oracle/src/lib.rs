@@ -155,17 +155,29 @@ pub fn transform_size(from: &CStr, to: &CStr, bytes: u32, reverse: bool) -> Opti
 /// writes.
 #[repr(C)]
 struct RecvNfo {
+    /// Timestamp of the first received sample.
     fsymtime: u64,
+
+    /// Number of valid samples placed in the host buffer.
     totsyms: c_uint,
+
+    /// Lost samples in the frame. The reference LimeSDR receiver always writes zero.
     totlost: c_uint,
+
+    /// Capacity for trailing frame records, zero in this fixed-size request.
     max_parts: c_uint,
+
+    /// Extra metadata word left untouched by the reference LimeSDR receiver.
     extra: u64,
 }
 
 /// A stream libusdr created: its handle and packet size.
 #[derive(Clone, Copy)]
 struct Stream {
+    /// Live stream handle returned by the reference driver.
     handle: NonNull<c_void>,
+
+    /// Configured samples per packet, used to check the host buffer length.
     samples: usize,
 }
 
@@ -178,7 +190,7 @@ pub struct Received {
     /// `fsymtime`: the first sample's time.
     pub time: u64,
 
-    /// `totlost`.
+    /// Lost samples reported for this frame. The reference LimeSDR receiver returns zero.
     pub lost: u32,
 }
 

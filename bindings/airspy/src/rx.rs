@@ -15,9 +15,10 @@ pub const DEFAULT_RX_CAPACITY: usize = 262_144;
 
 /// Samples awaiting delivery, plus the size of a gap not yet reported.
 struct Buffer {
+    /// Unread complex samples in callback arrival order.
     samples: VecDeque<Complex<f32>>,
 
-    /// Most samples ever queued; `push` never grows past it.
+    /// Maximum number of complex samples allowed in the queue.
     capacity: usize,
 
     /// Samples dropped since the queued ones; reported once they are drained.
@@ -83,7 +84,10 @@ impl Buffer {
 /// Stable callback state, owned until libairspy joins its threads, or leaked
 /// when the linked libairspy may not join them.
 pub(crate) struct RxState {
+    /// Queue and gap counter shared by the callback and the reader.
     buffer: Mutex<Buffer>,
+
+    /// Wakes a waiting reader when a batch arrives.
     ready: Condvar,
 }
 

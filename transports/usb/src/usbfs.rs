@@ -21,19 +21,25 @@ use crate::error::Error;
 /// `struct usbdevfs_ctrltransfer`: a synchronous control transfer.
 #[repr(C)]
 struct CtrlTransfer {
+    /// USB setup byte encoding transfer direction, request type and recipient.
     request_type: u8,
 
+    /// Request code interpreted according to the request type.
     request: u8,
 
+    /// Request-specific setup value (wValue).
     value: u16,
 
+    /// Request-specific setup index (wIndex).
     index: u16,
 
+    /// Data-stage buffer length in bytes.
     length: u16,
 
     /// Milliseconds; 0 waits forever.
     timeout: u32,
 
+    /// Buffer read by the kernel for OUT transfers and filled for IN transfers.
     data: *mut c_void,
 }
 
@@ -51,6 +57,7 @@ pub(crate) struct Urb {
     /// Zero, or a negated errno, once reaped.
     pub(crate) status: i32,
 
+    /// Transfer options passed to usbfs, initialized to zero.
     flags: u32,
 
     /// The transfer's memory.
@@ -62,22 +69,32 @@ pub(crate) struct Urb {
     /// Bytes transferred, once reaped.
     pub(crate) actual_length: i32,
 
+    /// Starting frame for scheduled isochronous transfers.
     start_frame: i32,
 
+    /// Isochronous packet count in the usbfs union, zero for this driver’s transfers.
     number_of_packets: i32,
 
+    /// Number of isochronous packet errors reported by usbfs.
     error_count: i32,
 
+    /// Signal number requested for completion, zero here.
     signr: u32,
 
+    /// Optional user cookie returned with a completion, unused here.
     usercontext: *mut c_void,
 }
 
 /// `struct usbdevfs_disconnect_claim`.
 #[repr(C)]
 struct DisconnectClaim {
+    /// Interface number to claim.
     interface: u32,
+
+    /// Driver matching policy applied before disconnection.
     flags: u32,
+
+    /// NUL-terminated kernel driver name used by the matching policy.
     driver: [u8; 256],
 }
 

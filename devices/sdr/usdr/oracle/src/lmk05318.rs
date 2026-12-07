@@ -57,28 +57,28 @@ pub struct PortResult {
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Apll2State {
-    /// `fref_pll2_div_rp`.
+    /// Primary APLL2 reference divider.
     pub rp: u32,
 
-    /// `fref_pll2_div_rs`.
+    /// Secondary APLL2 reference divider.
     pub rs: u32,
 
-    /// `vco2_freq`.
+    /// Planned VCO2 frequency in hertz.
     pub vco2_freq: u64,
 
-    /// `vco2_n`.
+    /// Integer part of the VCO2 feedback divider.
     pub n: u32,
 
-    /// `vco2_num`.
+    /// Numerator of the fractional feedback divider.
     pub num: u32,
 
-    /// `vco2_den`.
+    /// Denominator of the fractional feedback divider.
     pub den: u32,
 
-    /// `pd1`.
+    /// First APLL2 post-divider.
     pub pd1: u32,
 
-    /// `pd2`.
+    /// Second APLL2 post-divider.
     pub pd2: u32,
 }
 
@@ -86,13 +86,28 @@ pub struct Apll2State {
 #[repr(C)]
 #[derive(Clone, Copy, Default)]
 struct RawPort {
+    /// Output index, zero through seven.
     port: u32,
+
+    /// Requested frequency in hertz. Zero disables the output.
     freq: u32,
+
+    /// Whether to invert the output phase.
     revert: i32,
+
+    /// Requested electrical output format code.
     format: i32,
+
+    /// Requested PLL affinity code.
     affinity: i32,
+
+    /// Clock source selected by the solver.
     mux: i32,
+
+    /// Divider selected for this output.
     out_div: u64,
+
+    /// Frequency achieved in hertz.
     freq_out: f64,
 }
 

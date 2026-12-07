@@ -40,10 +40,13 @@ enum State {
 ///   [`receive_eof`](Self::receive_eof) is told the close was clean.
 #[derive(Debug)]
 pub struct ResponseDecoder {
+    /// Method of the originating request, used to determine body framing.
     method: Vec<u8>,
 
+    /// Size limits and close-handling policy for this response.
     limits: Limits,
 
+    /// The next part of the response to decode, or its terminal state.
     state: State,
 
     /// The head's bytes so far.
@@ -52,12 +55,16 @@ pub struct ResponseDecoder {
     /// How much of `buffer` has been searched for the end of the head.
     scanned: usize,
 
+    /// Number of informational heads skipped before the final response.
     interim: u8,
 
+    /// Parsed final response head, retained until the caller takes the response.
     head: Option<ResponseHead>,
 
+    /// Body framing selected after parsing the final head.
     framing: BodyFraming,
 
+    /// Decoded body bytes accumulated for the final response.
     body: Vec<u8>,
 }
 

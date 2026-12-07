@@ -6,16 +6,24 @@ mod macro_ {
 
     use bnb::{BitDecode, BitEncode, u4, u12};
 
+    /// Two fields with the first nibble packed at the high end of the first wire byte.
     #[derive(BitDecode, BitEncode, Debug, PartialEq, Eq, Clone, Copy)]
     struct MsbWord {
+        /// Four-bit prefix in the high nibble.
         a: u4,
+
+        /// Twelve remaining bits spanning both wire bytes.
         b: u12,
     }
 
+    /// Two fields with the first nibble packed at the low end of the first wire byte.
     #[derive(BitDecode, BitEncode, Debug, PartialEq, Eq, Clone, Copy)]
     #[bit_stream(bits = lsb)]
     struct LsbWord {
+        /// Four-bit prefix in the low nibble.
         a: u4,
+
+        /// Twelve remaining bits spanning both wire bytes.
         b: u12,
     }
 

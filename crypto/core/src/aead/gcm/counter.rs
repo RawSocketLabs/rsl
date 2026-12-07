@@ -35,6 +35,7 @@ const COUNTER_START: usize = 12;
 /// This type is semantically distinct from AES keys, plaintext/ciphertext blocks, nonces, and
 /// protocol sequence numbers. It remains private and non-`Clone`; its bytes are cleared on drop.
 pub(super) struct CounterBlock {
+    /// AES input block whose low 32 bits advance for each payload block.
     bytes: [u8; BLOCK_BYTES],
 }
 

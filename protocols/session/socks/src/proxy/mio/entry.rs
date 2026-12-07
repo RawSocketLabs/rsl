@@ -29,49 +29,81 @@ use crate::{
     v5::server::mio::{Exchange, Stage},
 };
 
+/// Progress of one incoming proxy session.
 enum State {
+    /// Reading or writing the client handshake.
     Exchange,
+
+    /// Waiting for destination address resolution.
     Resolving,
+
+    /// Trying resolved destination addresses within the dial deadline.
     Connecting {
+        /// Current nonblocking dial attempt, if one is in flight.
         connector: Option<Connector>,
+
+        /// Remaining candidate addresses in attempt order.
         addresses: VecDeque<SocketAddr>,
+
+        /// Most recent connection failure, retained for exhaustion of the address list.
         last: Option<Error>,
     },
+
+    /// Writing the final SOCKS reply before handoff or closure.
     Reply {
+        /// Prepared relay state for a success reply, absent for a failure reply.
         target: Option<Prepared>,
     },
+
+    /// Forwarding data between client and target.
     Relay(Relay),
+
+    /// Terminal session ready for removal.
     Complete,
 }
 
+/// One client session driven by the proxy poll loop.
 pub(super) struct Entry {
+    /// Handshake state retained until the stream is handed to the relay.
     exchange: Option<Exchange<TcpStream>>,
 
+    /// Remote socket address of the incoming client.
     peer: SocketAddr,
 
+    /// Authenticated request facts retained for authorization.
     request: Option<RequestInfo>,
 
+    /// Current stage of negotiation, dialing or relaying.
     state: State,
 
+    /// Absolute deadline for the current stage.
     pub(super) until: Instant,
 
+    /// Readiness currently registered for the client socket.
     pub(super) client_interest: Option<Interest>,
 
+    /// Readiness currently registered for the target socket.
     pub(super) target_interest: Option<Interest>,
 
+    /// Poll token assigned to the current target.
     pub(super) target_token: Option<Token>,
 
+    /// The previous target registration must be retired.
     pub(super) target_replaced: bool,
 
+    /// A target readiness event is available for this turn.
     pub(super) target_ready: bool,
 
+    /// The session already has an entry in the ready queue.
     pub(super) queued: bool,
 
+    /// Completed lookup awaiting consumption by the session.
     resolved: Option<Result<Vec<SocketAddr>, Error>>,
 
     /// Cancellation flag of a queued lookup, set when the session stops waiting for it.
     lookup: Option<Arc<AtomicBool>>,
 
+    /// Session identifier used to correlate resolver replies.
     id: usize,
 }
 

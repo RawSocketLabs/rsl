@@ -27,8 +27,10 @@ use crate::{Client, ClientConfig, client};
 /// source is the caller's, as everywhere in this crate: pass `os_random::OsRandom` outside
 /// tests.
 pub struct Stream<'a, T> {
+    /// Connection state that processes records and buffers application data.
     client: Client<'a>,
 
+    /// Underlying blocking stream used to exchange the encoded TLS records.
     transport: T,
 
     /// Bytes read from the transport that the client has not taken yet.

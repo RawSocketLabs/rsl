@@ -180,8 +180,13 @@ pub enum Version {
 /// An RFC 5280 `AlgorithmIdentifier` with its exact parameter encoding.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct AlgorithmIdentifier<'a> {
+    /// Object identifier that selects the algorithm.
     oid: ObjectIdentifier,
+
+    /// Optional parameter element, preserving the distinction between absent and explicit NULL.
     parameters: Option<Element<'a>>,
+
+    /// Original DER encoding of the complete identifier sequence.
     encoded: &'a [u8],
 }
 
@@ -373,7 +378,10 @@ fn parse_explicit_integer(field: Element<'_>) -> Result<u64> {
 /// One attribute type and value in a distinguished name.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct AttributeTypeAndValue<'a> {
+    /// Object identifier selecting the attribute syntax.
     oid: ObjectIdentifier,
+
+    /// Borrowed attribute element with its original tag and contents.
     value: Element<'a>,
 }
 
@@ -406,7 +414,10 @@ impl<'a> RelativeDistinguishedName<'a> {
 /// An X.500 distinguished name.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct Name<'a> {
+    /// Complete DER name used for binary comparison.
     encoded: &'a [u8],
+
+    /// Relative distinguished names in their encoded sequence order.
     rdns: Vec<RelativeDistinguishedName<'a>>,
 }
 
@@ -604,7 +615,10 @@ fn decimal(bytes: &[u8]) -> Result<u16> {
 /// A subject public key and its algorithm identifier.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct SubjectPublicKeyInfo<'a> {
+    /// Identifier and parameters for interpreting the key.
     algorithm: AlgorithmIdentifier<'a>,
+
+    /// Public key as a DER bit-string payload.
     subject_public_key: BitString<'a>,
 }
 
@@ -729,8 +743,13 @@ pub enum PublicKey<'a> {
 /// One RFC 5280 certificate extension.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct Extension<'a> {
+    /// Object identifier selecting the extension syntax.
     oid: ObjectIdentifier,
+
+    /// Whether validation requires support for this extension.
     critical: bool,
+
+    /// Contents of extnValue, excluding the outer OCTET STRING header.
     value: &'a [u8],
 }
 
@@ -953,8 +972,13 @@ impl<'a> Extension<'a> {
 /// Issuer selectors carried by an `authorityKeyIdentifier` extension.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct AuthorityKeyIdentifier<'a> {
+    /// Optional identifier for the key that signed this certificate.
     key_identifier: Option<&'a [u8]>,
+
+    /// Issuer names of the authority certificate paired with its serial number.
     authority_cert_issuer: Option<Vec<GeneralName<'a>>>,
+
+    /// Authority certificate serial number paired with its issuer names.
     authority_cert_serial_number: Option<&'a [u8]>,
 }
 
@@ -1031,6 +1055,7 @@ pub struct BasicConstraints {
 /// RFC 5280 key-usage named bits.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct KeyUsage<'a> {
+    /// Decoded permission bits in X.509 bit-number order.
     bits: BitString<'a>,
 }
 
@@ -1072,10 +1097,10 @@ pub enum GeneralName<'a> {
     /// Internet mail address.
     Rfc822Name(&'a str),
 
-    /// DNS name.
+    /// Nonempty ASCII text from a dNSName general name.
     DnsName(&'a str),
 
-    /// URI.
+    /// Nonempty ASCII text from a uniformResourceIdentifier general name.
     Uri(&'a str),
 
     /// Four- or sixteen-byte network address.
@@ -1120,14 +1145,31 @@ fn ascii(bytes: &[u8]) -> Result<&str> {
 /// The signed portion of an X.509 certificate.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct TbsCertificate<'a> {
+    /// Exact DER bytes covered by the issuer signature.
     encoded: &'a [u8],
+
+    /// Certificate syntax version.
     version: Version,
+
+    /// Serial number assigned by the issuer.
     serial_number: &'a [u8],
+
+    /// Signature algorithm declared inside the signed body.
     signature: AlgorithmIdentifier<'a>,
+
+    /// Distinguished name of the issuing authority.
     issuer: Name<'a>,
+
+    /// Interval during which the certificate is valid.
     validity: Validity,
+
+    /// Distinguished name bound to the public key.
     subject: Name<'a>,
+
+    /// Subject key and its algorithm identifier.
     subject_public_key_info: SubjectPublicKeyInfo<'a>,
+
+    /// Extensions in the order they appeared in the certificate.
     extensions: Vec<Extension<'a>>,
 }
 
@@ -1319,9 +1361,16 @@ fn validate_implicit_bit_string(field: Element<'_>) -> Result<()> {
 /// A complete borrowed X.509 certificate.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct Certificate<'a> {
+    /// Original DER of the complete signed certificate.
     encoded: &'a [u8],
+
+    /// Parsed certificate body and its original signed encoding.
     body: TbsCertificate<'a>,
+
+    /// Outer signature identifier checked against the one in the body.
     signature_algorithm: AlgorithmIdentifier<'a>,
+
+    /// Signature octets from the outer BIT STRING.
     signature_value: &'a [u8],
 }
 

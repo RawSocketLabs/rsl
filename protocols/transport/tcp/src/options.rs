@@ -16,7 +16,7 @@ pub enum TcpOption {
     /// A no-op pad byte (kind 1), used to align a following option.
     Nop,
 
-    /// Maximum segment size (kind 2, RFC 9293).
+    /// Maximum segment payload in bytes (kind 2, RFC 9293).
     Mss(u16),
 
     /// Window scale shift count (kind 3, RFC 7323).

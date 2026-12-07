@@ -100,12 +100,16 @@ parts! {
     pub(crate) enum RatePart {
         /// The receiver's power.
         Power(Run<ChainPower>),
+
         /// The sample clocks.
         Clock(ClockSequence<LAYOUT_WRITES>),
+
         /// A FIR load.
         Fir(FirLoad),
+
         /// The mixer band's retune.
         Pll(PllTune),
+
         /// Writes and waits.
         Script(Script),
     }

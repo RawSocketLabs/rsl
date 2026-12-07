@@ -25,11 +25,14 @@ mod macro_ {
         Ok(())
     }
 
+    /// Frame carrying a byte vector encoded by a length-prefixed custom codec.
     #[bin]
     #[derive(Debug, PartialEq, Eq, Clone)]
     struct Frame {
+        /// Leading nibble before the custom payload.
         tag: u4,
 
+        /// Bytes preceded by their one-byte length.
         #[br(parse_with = parse_lp)]
         #[bw(write_with = write_lp)]
         data: Vec<u8>,
@@ -61,10 +64,12 @@ mod macro_ {
     #[bin]
     #[derive(Debug, PartialEq)]
     struct Varints {
+        /// Unsigned length encoded with LEB128.
         #[br(parse_with = bnb::codecs::leb128::parse)]
         #[bw(write_with = bnb::codecs::leb128::write)]
         length: u32,
 
+        /// Unsigned timestamp encoded with LEB128.
         #[br(parse_with = bnb::codecs::leb128::parse)]
         #[bw(write_with = bnb::codecs::leb128::write)]
         timestamp: u64,
@@ -94,11 +99,13 @@ mod macro_ {
     #[bin]
     #[derive(Debug, PartialEq)]
     struct CStrings {
+        /// Raw bytes up to the NUL terminator, including non-UTF-8 input.
         #[br(parse_with = bnb::codecs::cstring::parse)]
         #[bw(write_with = bnb::codecs::cstring::write)]
         #[try_str]
         raw: Vec<u8>,
 
+        /// UTF-8 title stored with a NUL terminator.
         #[br(parse_with = bnb::codecs::cstring::parse_utf8)]
         #[bw(write_with = bnb::codecs::cstring::write_utf8)]
         title: String,
@@ -118,10 +125,12 @@ mod macro_ {
     #[bin]
     #[derive(Debug, PartialEq)]
     struct Prefixed {
+        /// UTF-8 string with a sixteen-bit byte count.
         #[br(parse_with = bnb::codecs::prefixed::parse_string::<_, u16>)]
         #[bw(write_with = bnb::codecs::prefixed::write_string::<_, u16>)]
         wide: String,
 
+        /// UTF-8 string with a twelve-bit byte count.
         #[br(parse_with = bnb::codecs::prefixed::parse_string::<_, bnb::u12>)]
         #[bw(write_with = bnb::codecs::prefixed::write_string::<_, bnb::u12>)]
         packed: String,
@@ -144,15 +153,19 @@ mod macro_ {
     #[bin]
     #[derive(Debug, PartialEq)]
     enum Item {
+        /// UTF-8 name encoded with a terminating zero byte.
         #[bin(magic = 0x01u8)]
         Named {
+            /// Decoded name without its terminator.
             #[br(parse_with = bnb::codecs::cstring::parse_utf8)]
             #[bw(write_with = bnb::codecs::cstring::write_utf8)]
             name: String,
         },
 
+        /// Numeric size encoded with LEB128.
         #[bin(magic = 0x02u8)]
         Sized {
+            /// Decoded unsigned size.
             #[br(parse_with = bnb::codecs::leb128::parse)]
             #[bw(write_with = bnb::codecs::leb128::write)]
             size: u64,

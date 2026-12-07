@@ -21,8 +21,13 @@ mod property {
     #[bin(big)]
     #[derive(Debug, Clone, PartialEq)]
     struct Header {
+        /// Leading sixteen-bit word.
         a: u16,
+
+        /// Second sixteen-bit word.
         b: u16,
+
+        /// Trailing 32-bit word.
         c: u32,
     }
 
@@ -30,7 +35,10 @@ mod property {
     #[bin(big)]
     #[derive(Debug, Clone, PartialEq)]
     struct Frame {
+        /// Four-bit frame discriminator.
         tag: u4,
+
+        /// Twelve-bit length field.
         len: u12,
     }
 
@@ -39,10 +47,13 @@ mod property {
     #[bit_enum(u8)]
     #[repr(u8)]
     enum Kind {
+        /// First explicitly recognized kind.
         A = 1,
 
+        /// Second explicitly recognized kind.
         B = 2,
 
+        /// Preserve an unrecognized raw discriminant.
         #[catch_all]
         Other(u8),
     }
@@ -51,7 +62,10 @@ mod property {
     #[bin(big)]
     #[derive(Debug, Clone, PartialEq)]
     struct Tagged {
+        /// Discriminator whose unknown bytes must survive a round trip.
         kind: Kind,
+
+        /// Value following the discriminator.
         value: u16,
     }
 
@@ -59,10 +73,12 @@ mod property {
     #[bin(big)]
     #[derive(Debug, Clone, PartialEq)]
     struct Counted {
+        /// Temporary element count derived from the vector on write.
         #[br(temp)]
         #[bw(calc = u8::try_from(self.items.len()).unwrap())]
         n: u8,
 
+        /// Words governed by the preceding byte count.
         #[br(count = n)]
         items: Vec<u16>,
     }
@@ -72,6 +88,7 @@ mod property {
     #[bin(big)]
     #[derive(Debug, Clone, PartialEq)]
     struct CountedPrefixed {
+        /// Words preceded by their element count as a single byte.
         #[brw(count_prefix = u8)]
         items: Vec<u16>,
     }
@@ -80,8 +97,10 @@ mod property {
     #[bin(big)]
     #[derive(Debug, Clone, PartialEq)]
     struct Optional {
+        /// Nonzero when the extension is present.
         present: u8,
 
+        /// Conditional sixteen-bit extension.
         #[br(if(present != 0))]
         ext: Option<u16>,
     }
@@ -90,6 +109,7 @@ mod property {
     #[bin(big, magic = 0xABCDu16)]
     #[derive(Debug, Clone, PartialEq)]
     struct Magic {
+        /// Word accepted after the fixed magic prefix.
         body: u16,
     }
 
@@ -102,11 +122,14 @@ mod property {
     #[bin(big)]
     #[derive(Debug, Clone, PartialEq)]
     struct VarFrame {
+        /// Discriminator preceding the variable-length integer.
         kind: u8,
 
+        /// Length encoded as LEB128.
         #[brw(variable)]
         length: VarU64,
 
+        /// Checksum word following the variable-length field.
         crc: u16,
     }
 
@@ -115,18 +138,22 @@ mod property {
     #[bin(big)]
     #[derive(Debug, Clone, PartialEq)]
     struct Coded {
+        /// Unsigned 32-bit integer encoded as LEB128.
         #[br(parse_with = bnb::codecs::leb128::parse)]
         #[bw(write_with = bnb::codecs::leb128::write)]
         small: u32,
 
+        /// Unsigned 64-bit integer encoded as LEB128.
         #[br(parse_with = bnb::codecs::leb128::parse)]
         #[bw(write_with = bnb::codecs::leb128::write)]
         big: u64,
 
+        /// UTF-8 string with a 16-bit length prefix.
         #[br(parse_with = bnb::codecs::prefixed::parse_string::<_, u16>)]
         #[bw(write_with = bnb::codecs::prefixed::write_string::<_, u16>)]
         title: String,
 
+        /// Byte string terminated by NUL.
         #[br(parse_with = bnb::codecs::cstring::parse)]
         #[bw(write_with = bnb::codecs::cstring::write)]
         tail: Vec<u8>,
@@ -157,8 +184,10 @@ mod property {
     #[bin(big, read_only)]
     #[derive(Debug, Clone, PartialEq)]
     struct Jump {
+        /// Absolute byte position selected by the wire input.
         off: u8,
 
+        /// Value read at the selected position.
         #[br(seek = off.bytes(), map = count_jump)]
         target: u8,
     }

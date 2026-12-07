@@ -34,27 +34,43 @@ impl<S: Source> Source for NoLend<S> {
     }
 }
 
+/// Two-bit discriminator spanning all possible wire values.
 #[derive(BitEnum, Debug, PartialEq, Eq, Clone, Copy)]
 #[bit_enum(u2)]
 enum Mode {
+    /// Wire value zero.
     Off,
+
+    /// Wire value one.
     On,
+
+    /// Wire value two.
     Auto,
+
+    /// Wire value three.
     Held,
 }
 
 /// Twelve bits: the window is two bytes and the message stops inside the second.
 #[derive(BitDecode, Debug, PartialEq)]
 struct Odd {
+    /// Leading four bits.
     a: u4,
+
+    /// Unaligned payload byte.
     b: u8,
 }
 
 /// A slice reader that lends, and records each lend's length and how many reads
 /// it served itself.
 struct Counting<'a> {
+    /// Underlying slice reader.
     inner: BitReader<'a>,
+
+    /// Lengths requested through the window interface.
     lends: Vec<usize>,
+
+    /// Number of primitive reads observed outside a lent window.
     reads: usize,
 }
 
@@ -109,9 +125,16 @@ fn a_message_that_suits_a_window_asks_its_source_for_one_lend() {
 #[bin(big)]
 #[derive(Debug, PartialEq)]
 struct Aligned {
+    /// Type code at the start of the window.
     kind: u16,
+
+    /// Sequence word following the type code.
     seq: u32,
+
+    /// Five opaque bytes read inside the window.
     digest: [u8; 5],
+
+    /// Final byte used to check window consumption.
     last: u8,
 }
 
@@ -119,13 +142,17 @@ struct Aligned {
 #[bin(big)]
 #[derive(Debug, PartialEq)]
 struct Narrow {
+    /// Two-bit mode discriminator.
     mode: Mode,
 
+    /// Four-bit value required to be less than 12.
     #[br(assert(level.value() < 12, "level out of range"))]
     level: u4,
 
+    /// Remaining two bits of the header.
     spare: u2,
 
+    /// Byte after the packed fields.
     tail: u8,
 }
 
@@ -133,8 +160,13 @@ struct Narrow {
 #[bin(big, magic = 0xC0DEu16)]
 #[derive(Debug, PartialEq)]
 struct Outer {
+    /// Nested byte-aligned header.
     head: Aligned,
+
+    /// Nested bit-packed flag group.
     flags: Narrow,
+
+    /// Trailing checksum word.
     crc: u16,
 }
 
@@ -142,23 +174,35 @@ struct Outer {
 #[bin(big, magic = u4::new(0xA))]
 #[derive(Debug, PartialEq)]
 struct NibbleMagic {
+    /// Nibble immediately following the magic prefix.
     low: u4,
+
+    /// Word following the nibble.
     word: u16,
 }
 
-/// Twelve bits that end inside a byte: not a window, and so neither is its parent.
+/// A 24-bit message whose unaligned twelve-bit field excludes its parent from window decoding.
 #[bin(big)]
 #[derive(Debug, PartialEq)]
 struct Wide {
+    /// Leading four bits.
     a: u4,
+
+    /// Twelve bits spanning the byte boundary.
     b: u12,
+
+    /// Trailing byte.
     c: u8,
 }
 
+/// Outer fixture whose nested twelve-bit field rules out whole-window decoding.
 #[bin(big)]
 #[derive(Debug, PartialEq)]
 struct HoldsWide {
+    /// Byte preceding the nested value.
     first: u8,
+
+    /// Nested message with a cross-byte field.
     wide: Wide,
 }
 
@@ -178,19 +222,31 @@ impl<const CLAIM: u32> FixedBitLen for Liar<CLAIM> {
     const __BNB_WINDOW: u8 = WINDOW_LEAF;
 }
 
+/// Tests a sixteen-bit decoder claiming an eight-bit width.
 #[derive(BitDecode, Debug, PartialEq)]
 #[bit_stream(allow_byte_aligned)]
 struct TooSmall {
+    /// Byte preceding the inconsistent field.
     head: u8,
+
+    /// Fixture whose declared width differs from the bits it consumes.
     body: Liar<8>,
+
+    /// Byte after the inconsistent field.
     tail: u8,
 }
 
+/// Tests a sixteen-bit decoder claiming a twenty-four-bit width.
 #[derive(BitDecode, Debug, PartialEq)]
 #[bit_stream(allow_byte_aligned)]
 struct TooLarge {
+    /// Byte preceding the inconsistent field.
     head: u8,
+
+    /// Fixture whose declared width differs from the bits it consumes.
     body: Liar<24>,
+
+    /// Byte after the inconsistent field.
     tail: u8,
 }
 
@@ -357,15 +413,24 @@ fn a_wrong_declared_width_only_sizes_the_window() {
 #[bin(big, no_window)]
 #[derive(Debug, PartialEq)]
 struct Piecewise {
+    /// Initial 16-bit discriminator.
     kind: u16,
+
+    /// Following sequence number.
     seq: u32,
+
+    /// Last byte of the piecewise fixture.
     last: u8,
 }
 
+/// Checks how a nested no-window message is read inside its parent.
 #[bin(big)]
 #[derive(Debug, PartialEq)]
 struct HoldsPiecewise {
+    /// Byte preceding the nested piecewise message.
     pre: u8,
+
+    /// Message configured for field-by-field decoding.
     inner: Piecewise,
 }
 
@@ -392,7 +457,10 @@ fn a_message_that_declines_a_window_still_suits_its_parents() {
 #[bin(big)]
 #[derive(Debug, PartialEq)]
 struct Session {
+    /// Nested header used as session data.
     key: Aligned,
+
+    /// Sequence value following the header.
     seq: u16,
 }
 
@@ -420,17 +488,24 @@ fn a_message_with_its_own_drop_is_built_once() {
 #[cfg(feature = "std")]
 #[test]
 fn a_traced_message_is_kept_out_of_every_window() {
+    /// Message requiring a decode trace for one field.
     #[bin(big)]
     struct Traced {
+        /// Field that emits the debug trace.
         #[br(dbg)]
         a: u8,
 
+        /// Following field decoded without tracing.
         b: u8,
     }
 
+    /// Outer fixture nesting a traced message.
     #[bin(big)]
     struct HoldsTraced {
+        /// Prefix byte outside the traced message.
         pre: u8,
+
+        /// Nested message whose trace must still be emitted.
         inner: Traced,
     }
 

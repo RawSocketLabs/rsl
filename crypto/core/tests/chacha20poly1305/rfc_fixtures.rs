@@ -4,8 +4,13 @@
 
 /// One A.4 case: `ChaCha20` key, nonce, and the derived Poly1305 one-time key.
 pub(crate) struct KeyGenCase {
+    /// Key supplied by the test vector.
     pub(crate) key: &'static str,
+
+    /// Nonce supplied for this invocation.
     pub(crate) nonce: &'static str,
+
+    /// Expected one-time Poly1305 key derived from the ChaCha20 block.
     pub(crate) one_time_key: &'static str,
 }
 
@@ -29,11 +34,22 @@ pub(crate) const KEY_GEN_CASES: [KeyGenCase; 3] = [
 
 /// Appendix A.5 decryption case.
 pub(crate) struct AeadCase {
+    /// Key supplied by the test vector.
     pub(crate) key: &'static str,
+
+    /// Nonce supplied for this invocation.
     pub(crate) nonce: &'static str,
+
+    /// Associated data authenticated separately from the payload.
     pub(crate) aad: &'static str,
+
+    /// Unencrypted bytes from the example.
     pub(crate) plaintext: &'static str,
+
+    /// Ciphertext bytes from the example.
     pub(crate) ciphertext: &'static str,
+
+    /// Authentication tag for this case.
     pub(crate) tag: &'static str,
 }
 

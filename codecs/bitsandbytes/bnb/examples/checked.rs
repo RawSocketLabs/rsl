@@ -14,7 +14,10 @@ use bnb::{ErrorKind, bin};
 /// A protocol version this build understands — only 1 and 2 exist.
 #[derive(Debug, PartialEq, Eq, Clone, Copy)]
 enum Version {
+    /// Version represented by the wire byte 1.
     V1,
+
+    /// Version represented by the wire byte 2.
     V2,
 }
 
@@ -27,13 +30,16 @@ fn to_version(raw: u8) -> Result<Version, String> {
     }
 }
 
+/// Header that converts a wire version byte into a checked enum.
 #[bin(big)]
 #[derive(Debug, PartialEq, Eq, Clone)]
 struct Header {
+    /// Validated protocol version.
     #[br(try_map = to_version)]
     #[bw(map = |v: &Version| match v { Version::V1 => 1u8, Version::V2 => 2u8 })]
     version: Version,
 
+    /// Name bytes following their one-byte length.
     #[brw(count_prefix = u8)] // derived, never stored, checked at encode
     #[try_str]
     name: Vec<u8>,

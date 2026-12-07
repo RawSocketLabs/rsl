@@ -9,6 +9,7 @@ use crate::{Destination, Version, error::Error};
 /// Reusable Tokio client with validated version-specific settings.
 /// Connected streams and in-progress handshakes are owned separately from this configuration.
 pub struct Client {
+    /// Validated protocol configuration and timeout shared across connection attempts.
     pub(super) settings: Settings,
 }
 

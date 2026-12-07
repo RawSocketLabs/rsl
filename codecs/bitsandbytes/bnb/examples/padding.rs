@@ -8,16 +8,21 @@
 use bnb::prelude::*; // the `3.bytes()` amount helper
 use bnb::{bin, u3};
 
+/// Fixed-size padded record with an aligned length word.
 #[bin(big)]
 #[derive(Debug, PartialEq, Eq, Clone)]
 struct Record {
-    kind: u3, // 3 bits -> the cursor is now mid-byte
+    /// Three-bit tag before the alignment padding.
+    kind: u3,
 
+    /// Length word beginning at a byte boundary.
     #[br(align_before)] // realign to the next byte boundary before `length`
     length: u16,
 
+    /// Flag byte following the length.
     flags: u8,
 
+    /// Stored check byte preceding three padding bytes.
     #[br(pad_after = 3.bytes())] // 3 reserved trailing bytes -> a fixed 8-byte footprint
     crc: u8,
 }

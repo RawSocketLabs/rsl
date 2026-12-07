@@ -144,7 +144,7 @@ impl Policy {
 
 /// What an address's `host` member turns out to be (spec §6.2).
 enum Host {
-    /// A range of IPv4 addresses: a literal, a CIDR block or `first-last`.
+    /// Inclusive first and last IPv4 addresses, derived from a literal, CIDR block or range.
     Range(Ipv4Addr, Ipv4Addr),
 
     /// A host name, normalised; a leading dot marks a `*.` wildcard's suffix. It may be

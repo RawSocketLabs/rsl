@@ -11,6 +11,7 @@ use crate::{Version, error::Error};
 /// Version-specific wire/authentication behavior lives under each version module.
 #[derive(Clone)]
 pub struct ServerConfig {
+    /// Protocol versions accepted by this configuration.
     protocols: Vec<Version>,
 
     /// One policy applied to every accepted protocol and I/O backend.

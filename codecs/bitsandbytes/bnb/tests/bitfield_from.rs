@@ -4,12 +4,15 @@
 mod macro_ {
     use bnb::{bitfield, u3, u4};
 
+    /// Byte split into nibbles for conversion to and from its backing integer.
     #[bitfield(u8)]
     #[derive(Clone, Copy, PartialEq, Eq, Debug)]
     struct Byte {
+        /// High four bits of the input byte.
         #[bits(4..=7)]
         hi: u4,
 
+        /// Low four bits of the input byte.
         #[bits(0..=3)]
         lo: u4,
     }
@@ -18,6 +21,7 @@ mod macro_ {
     #[bitfield(u16)]
     #[derive(Clone, Copy, PartialEq, Eq, Debug)]
     struct Narrow {
+        /// Three exposed low bits of the 16-bit backing integer.
         #[bits(0..=2)]
         low: u3,
     }

@@ -6,16 +6,32 @@ mod macro_ {
 
     use bnb::{bitfield, bitflags, u4};
 
+    /// Eight TCP control bits used to exercise flag-set algebra.
     #[bitflags(u8)]
     #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
     struct TcpFlags {
+        /// Sender has finished sending data.
         fin: bool,
+
+        /// Synchronize sequence numbers.
         syn: bool,
+
+        /// Reset the connection.
         rst: bool,
+
+        /// Push buffered data to the receiver.
         psh: bool,
+
+        /// Acknowledgment field is significant.
         ack: bool,
+
+        /// Urgent pointer is significant.
         urg: bool,
+
+        /// ECN echo flag.
         ece: bool,
+
+        /// Congestion window reduced flag.
         cwr: bool,
     }
 
@@ -82,16 +98,20 @@ mod macro_ {
         assert_eq!(TcpFlags::empty().iter().count(), 0);
     }
 
-    // A small flag set with undefined high bits, to prove dual-use retain.
+    /// Sparse flag set used to check that retaining unknown bits preserves the gap and
+    /// unassigned high bits.
     #[bitflags(u8)]
     #[derive(Clone, Copy, Debug, PartialEq, Eq)]
     struct Few {
+        /// First implicitly positioned flag.
         a: bool,
 
+        /// Second implicitly positioned flag.
         b: bool,
 
+        /// Flag pinned to bit three, leaving bit two and bits four through seven unnamed.
         #[flag(3)]
-        c: bool, // pinned to bit 3, leaving bits 2/4..7 undefined
+        c: bool,
     }
 
     #[test]
@@ -103,12 +123,17 @@ mod macro_ {
         assert_eq!(Few::C.bits(), 0b0000_1000);
     }
 
-    // Flags compose as a field inside a #[bitfield] (they implement Bits).
+    /// Eight-bit flag set embedded as a Bits field between two nibbles.
     #[bitfield(u16, bits = msb)]
     #[derive(Clone, Copy, Debug, PartialEq, Eq)]
     struct Frame {
+        /// Four-bit discriminator preceding the flags.
         kind: u4,
-        flags: TcpFlags, // an 8-bit flag set
+
+        /// Complete eight-bit flag set.
+        flags: TcpFlags,
+
+        /// Four reserved bits following the flags.
         rsvd: u4,
     }
 
@@ -128,38 +153,50 @@ mod macro_ {
 
     // Every backing width packs and round-trips — exercises the macro's per-backing byte
     // arithmetic (the `u8` cases above only cover the 1-byte path).
+    /// Flag set checking both ends of a 16-bit backing integer.
     #[bitflags(u16)]
     #[derive(Clone, Copy, Debug, PartialEq, Eq)]
     struct W16 {
+        /// Implicit flag at bit zero.
         a: bool,
 
+        /// Explicit flag at bit 15.
         #[flag(15)]
         top: bool,
     }
 
+    /// Flag set checking both ends of a 32-bit backing integer.
     #[bitflags(u32)]
     #[derive(Clone, Copy, Debug, PartialEq, Eq)]
     struct W32 {
+        /// Implicit flag at bit zero.
         a: bool,
 
+        /// Explicit flag at bit 31.
         #[flag(31)]
         top: bool,
     }
 
+    /// Flag set checking both ends of a 64-bit backing integer.
     #[bitflags(u64)]
     #[derive(Clone, Copy, Debug, PartialEq, Eq)]
     struct W64 {
+        /// Implicit flag at bit zero.
         a: bool,
 
+        /// Explicit flag at bit 63.
         #[flag(63)]
         top: bool,
     }
 
+    /// Flag set checking both ends of a 128-bit backing integer.
     #[bitflags(u128)]
     #[derive(Clone, Copy, Debug, PartialEq, Eq)]
     struct W128 {
+        /// Implicit flag at bit zero.
         a: bool,
 
+        /// Explicit flag at bit 127.
         #[flag(127)]
         top: bool,
     }
@@ -176,12 +213,15 @@ mod macro_ {
         assert_eq!((f - W32::A), W32::TOP);
     }
 
-    // A raw identifier is a legal field name: the flag const is the unprefixed name in
-    // upper case (`r#type` -> `TYPE`), and the accessors keep the name.
+    /// Flags with Rust keyword names. Generated constants drop the raw prefix and uppercase the
+    /// name, while accessors retain the identifier.
     #[bitflags(u8)]
     #[derive(Clone, Copy, Debug, PartialEq, Eq)]
     struct RawNames {
+        /// Flag exposed by the type-named accessor.
         r#type: bool,
+
+        /// Flag exposed by the loop-named accessor.
         r#loop: bool,
     }
 

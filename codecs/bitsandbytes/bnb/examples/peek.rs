@@ -9,16 +9,20 @@
 use bnb::{SeekReader, bin};
 use std::io::Cursor;
 
+/// Header that reads its type twice by restoring the input position.
 #[bin(big)]
 #[derive(Debug, PartialEq, Eq, Clone)]
 struct Frame {
     // Peek the leading type byte *without consuming it* (the cursor rewinds after) — useful to
     // branch on before parsing — then read the real header, which re-reads that same byte.
+    /// First byte read without advancing the cursor.
     #[br(restore_position)]
     peeked_type: u8,
 
+    /// Type byte consumed after the peek.
     msg_type: u8,
 
+    /// Big-endian length following the type.
     length: u16,
 }
 

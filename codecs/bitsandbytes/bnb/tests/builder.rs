@@ -5,30 +5,39 @@ mod macro_ {
 
     use bnb::{BitEnum, BitsBuilder, BuilderError, bitfield, u4};
 
+    /// Response code with a named default and a lossless fallback.
     #[derive(BitEnum, Clone, Copy, Debug, PartialEq, Eq, Default)]
     #[bit_enum(u4)]
     enum RCode {
+        /// Successful response and enum default.
         #[default]
         NoError,
 
+        /// Malformed request.
         FormErr,
 
+        /// Server failure.
         ServFail,
 
+        /// Other four-bit response code.
         #[catch_all]
         Other(u4),
     }
 
-    // `#[bitfield]` is above `#[derive]` so it intercepts BitsBuilder.
+    /// Packed state with required and defaultable setters. The bitfield attribute precedes the
+    /// derive so it can handle BitsBuilder.
     #[bitfield(u16, bits = msb)]
     #[derive(BitsBuilder, Clone, Copy, Debug, PartialEq, Eq)]
     struct State {
-        opcode: u4, // required
+        /// Required operation code.
+        opcode: u4,
 
-        #[builder(default)] // optional -> 0
+        /// Flags defaulting to zero when omitted.
+        #[builder(default)]
         flags: u8,
 
-        rcode: RCode, // required
+        /// Required response code.
+        rcode: RCode,
     }
 
     #[test]
@@ -64,13 +73,15 @@ mod macro_ {
         );
     }
 
-    // `#[builder(default = expr)]` for a non-Default value.
+    /// IPv4 header byte whose builder supplies the explicit default header length of five words.
     #[bitfield(u8, bits = msb)]
     #[derive(BitsBuilder, Clone, Copy, Debug, PartialEq, Eq)]
     struct VersionIhl {
+        /// Required version nibble.
         version: u4,
 
-        #[builder(default = u4::new(5))] // default header length 5
+        /// Header length in 32-bit words, defaulting to five.
+        #[builder(default = u4::new(5))]
         ihl: u4,
     }
 
@@ -86,14 +97,18 @@ mod macro_ {
         assert_eq!(v.to_be_bytes(), [0x67]);
     }
 
-    // The same derive works on a plain (non-bitfield) struct.
+    /// Ordinary struct exercising the same builder derive as packed fields, with required,
+    /// explicit-default and type-default setters.
     #[derive(BitsBuilder, Debug, PartialEq, Eq)]
     struct Config {
-        name: String, // required
+        /// Required configuration name.
+        name: String,
 
+        /// Port defaulting to 69.
         #[builder(default = 69)]
         port: u16,
 
+        /// Verbose mode, disabled by default.
         #[builder(default)]
         verbose: bool,
     }
@@ -129,11 +144,14 @@ mod macro_ {
         );
     }
 
-    // A builder setter is named after its field, so only `build` is reserved there: a
-    // field named `default` or `validate` is an ordinary one.
+    /// Fields named `default` and `validate` keep their ordinary setters. Only `build` is
+    /// reserved on the builder.
     #[derive(BitsBuilder, Debug, PartialEq)]
     struct OrdinaryNames {
+        /// Value assigned through the default-named setter.
         default: u8,
+
+        /// Value assigned through the validate-named setter.
         validate: u8,
     }
 

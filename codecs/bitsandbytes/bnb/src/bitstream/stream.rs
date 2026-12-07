@@ -44,6 +44,7 @@ use super::{BitError, ErrorKind, Layout, SeekSource, Source, sealed};
 #[cfg(feature = "std")]
 #[derive(Debug)]
 pub struct StreamBitReader<R> {
+    /// Forward-only byte source.
     pub(super) inner: R,
 
     /// Leftover bits from the last partially-consumed byte, right-aligned in the low
@@ -51,6 +52,7 @@ pub struct StreamBitReader<R> {
     /// under `Lsb`.
     lead: u32,
 
+    /// Number of unread bits remaining in the lead byte.
     lead_bits: u32,
 
     /// Total bits consumed so far (for position-aware errors).
@@ -221,6 +223,7 @@ enum Stopped {
     /// It has no more: a read returned nothing.
     End,
 
+    /// The underlying reader returned this I/O error kind.
     Failed(std::io::ErrorKind),
 }
 
@@ -355,6 +358,7 @@ impl<R: std::io::Read> Source for StreamBitReader<R> {
 #[cfg(feature = "std")]
 #[derive(Clone, Debug)]
 pub struct BufSource<R> {
+    /// Source used to refill the retained input.
     pub(super) inner: R,
 
     /// The retained bytes: stream bytes `base..base + buf.len()`.
@@ -366,10 +370,13 @@ pub struct BufSource<R> {
     /// The cursor, in bits from the start of the stream; never before `base`.
     pub(super) bit_pos: usize,
 
+    /// Maximum retained bytes before compaction is required.
     cap: usize,
 
+    /// Bit and byte order for interpreting buffered data.
     layout: Layout,
 
+    /// Whether the underlying reader has returned end of input.
     eof: bool,
 
     /// Nesting of generated element loops; see [`MAX_DECODE_DEPTH`].

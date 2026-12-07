@@ -10,7 +10,10 @@ use zeroize::Zeroize;
 
 /// A zeroizing buffer that forwards complete blocks and retains one partial block.
 pub(crate) struct BlockBuffer<const BLOCK_LEN: usize> {
+    /// Storage for the unfinished block between updates.
     bytes: [u8; BLOCK_LEN],
+
+    /// Number of valid bytes at the beginning of the block.
     buffered: usize,
 }
 

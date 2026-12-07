@@ -6,18 +6,22 @@ mod macro_ {
 
     use bnb::{ErrorKind, bin, u4};
 
-    // Field type differs from its wire repr (a newtype over a different int).
+    /// Signed temperature represented by an unsigned word on the wire.
     #[derive(Debug, PartialEq, Eq, Clone, Copy)]
     struct Celsius(i16);
 
+    /// Packed reading with a signed temperature mapped from wire bits.
     #[bin]
     #[derive(Debug, PartialEq, Eq, Clone)]
     struct Reading {
+        /// Four-bit tag preceding the unaligned temperature.
         tag: u4,
 
+        /// Signed temperature preserving the bits of a 16-bit unsigned wire word at an unaligned
+        /// offset.
         #[br(map = |raw: u16| Celsius(i16::from_ne_bytes(raw.to_ne_bytes())))]
         #[bw(map = |c: &Celsius| u16::from_ne_bytes(c.0.to_ne_bytes()))]
-        temp: Celsius, // wire repr is u16 (from the map's argument), straddling bytes
+        temp: Celsius,
     }
 
     #[test]
@@ -31,7 +35,8 @@ mod macro_ {
         }
     }
 
-    // A fallible conversion (a fn path, as in the design's `SyncPattern::try_from`).
+    /// Quantity validated in the range zero through one hundred by a fallible function-path
+    /// mapping.
     #[derive(Debug, PartialEq, Eq, Clone, Copy)]
     struct Small(u8);
 
@@ -43,11 +48,14 @@ mod macro_ {
         }
     }
 
+    /// Frame whose value must pass the checked conversion.
     #[bin]
     #[derive(Debug, PartialEq, Eq, Clone)]
     struct Msg {
+        /// Byte preceding the checked value.
         flag: u8,
 
+        /// Value accepted when the wire byte is at most 100.
         #[br(try_map = to_small)]
         #[bw(map = |s: &Small| s.0)]
         value: Small,

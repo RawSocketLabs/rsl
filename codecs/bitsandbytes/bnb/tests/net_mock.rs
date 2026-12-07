@@ -5,9 +5,11 @@
 
 use bnb::{MessageDatagram, MessageStream, MockStream, bin};
 
+/// Message used to exercise network framing through a mock stream.
 #[bin(big)]
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct Msg {
+    /// Sequence number transported across the mock connection.
     seq: u16,
 }
 

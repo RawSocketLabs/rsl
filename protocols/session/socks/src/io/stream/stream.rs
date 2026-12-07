@@ -24,7 +24,10 @@ pub(crate) use crate::v5::sansio::MAX_FRAME_LEN;
 /// Empty reads do not access the transport. A read that returns a buffered prefix
 /// does not also read the transport, even if the caller supplied additional space.
 pub struct Stream<S> {
+    /// Transport supplying bytes after the buffered prefix.
     pub(crate) inner: S,
+
+    /// Prefetched input that must be returned before reading the transport again.
     pub(crate) buffered: BitBuf,
 }
 

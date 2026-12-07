@@ -466,8 +466,10 @@ async fn read_loop_async<T, R: tokio::io::AsyncRead + Unpin + ?Sized>(
 /// [`read_message`]: MessageStream::read_message
 /// [`write_message`]: MessageStream::write_message
 pub struct MessageStream<S> {
+    /// Byte transport used for incoming and outgoing messages.
     inner: S,
 
+    /// Unread bytes retained across partial reads and message boundaries.
     buf: BitBuf,
 
     /// Where [`read_message`](Self::read_message) has the stream put bytes before they are
@@ -748,7 +750,10 @@ impl DatagramSocket for std::os::unix::net::UnixDatagram {
 /// datagram socket talks to *many* peers, so every call carries the peer address.
 #[derive(Debug)]
 pub struct MessageDatagram<D> {
+    /// Datagram transport retaining the sender address with each message.
     sock: D,
+
+    /// Receive storage reused for one datagram at a time.
     buf: Vec<u8>,
 }
 
@@ -846,8 +851,13 @@ impl<D: DatagramSocket> MessageDatagram<D> {
 #[cfg(feature = "mock")]
 #[derive(Debug, Default)]
 pub struct MockDatagramSocket {
+    /// Datagrams and sender addresses queued for receive.
     inbound: RefCell<VecDeque<(Vec<u8>, SocketAddr)>>,
+
+    /// Datagrams captured on send, paired with their destination addresses.
     sent: RefCell<Vec<(Vec<u8>, SocketAddr)>>,
+
+    /// When set, the next receive returns an injected I/O error.
     fail_recv: Cell<bool>,
 }
 
@@ -939,10 +949,19 @@ impl DatagramSocket for MockDatagramSocket {
 #[cfg(feature = "mock")]
 #[derive(Debug, Default, Clone)]
 pub struct MockStream {
+    /// Unread bytes queued for reads.
     inbound: VecDeque<u8>,
+
+    /// Bytes accumulated by writes.
     outbound: Vec<u8>,
+
+    /// Maximum bytes returned per read, or zero for unlimited.
     chunk: usize,
+
+    /// Optional byte offset at which reads start failing.
     fail_after: Option<usize>,
+
+    /// Number of bytes already delivered by reads.
     read_total: usize,
 }
 
@@ -1069,16 +1088,20 @@ mod component {
         sink.write_bits(u128::from(*value), 32)
     }
 
+    /// Custom-codec word used to observe incremental decoding attempts.
     #[bin(codec(parse = probe, write = write_probe))]
     #[derive(Debug, PartialEq, Eq)]
     struct Probe(u32);
 
+    /// Frame whose absolute seek lets tests check retry hints after compaction.
     #[bin(big)]
     #[derive(Debug)]
     struct Absolute {
+        /// Byte at bit offset eight that must equal ASCII A.
         #[br(seek = 8, assert(tag == b'A'))]
         tag: u8,
 
+        /// Word following the checked marker.
         body: u32,
     }
 
@@ -1108,6 +1131,7 @@ mod component {
         assert_eq!(buffer.try_pull::<u16>().unwrap(), 0x4158);
     }
 
+    /// NUL-delimited test string used to check handoff of unread stream data.
     #[bin(codec(parse = crate::codecs::cstring::parse_utf8, write = crate::codecs::cstring::write_utf8))]
     #[derive(Debug, PartialEq, Eq)]
     struct Delimited(String);
@@ -1220,12 +1244,15 @@ mod component {
         assert_eq!(buffer.try_pull::<u8>().unwrap(), 3);
     }
 
+    /// Dispatch fixture with a long magic prefix and a shorter fallback.
     #[bin(big)]
     #[derive(Debug, PartialEq, Eq)]
     enum EofFallback {
+        /// Five-byte ABCDE magic.
         #[bin(magic = b"ABCDE")]
         Long,
 
+        /// Fallback carrying a four-bit value.
         Raw(crate::u4),
     }
 
@@ -1240,12 +1267,15 @@ mod component {
         assert!(buffer.is_empty());
     }
 
+    /// Dispatch fixture with a long magic prefix and a shorter fallback.
     #[bin(little)]
     #[derive(Debug, PartialEq, Eq)]
     enum LittleEofFallback {
+        /// Five-byte ABCDE magic.
         #[bin(magic = b"ABCDE")]
         Long,
 
+        /// Fallback carrying a little-endian word.
         Raw(u16),
     }
 
@@ -1261,12 +1291,14 @@ mod component {
         assert!(buffer.is_empty());
     }
 
+    /// Error payload whose identity must survive a transport failure.
     #[derive(Debug, thiserror::Error)]
     #[error("transport marker {0}")]
     struct Marker(u64);
 
     #[test]
     fn transport_error_retains_its_original_owned_source() {
+        /// Reader that transfers its stored I/O error to the first caller.
         struct Fails(Option<io::Error>);
         impl Read for Fails {
             fn read(&mut self, _: &mut [u8]) -> io::Result<usize> {
@@ -1312,9 +1344,15 @@ mod component {
         use tokio::io::{AsyncRead, ReadBuf};
 
         // A pending read neither touches the destination nor consumes transport bytes.
+        /// Fragmented async reader that can pause at a chosen input position.
         struct Pausable {
+            /// Scripted transport being polled.
             reader: Scripted,
+
+            /// Maximum bytes returned at once.
             chunk: usize,
+
+            /// Byte offset at which polling must return Pending.
             pause_after: Option<u64>,
         }
         impl AsyncRead for Pausable {
@@ -1523,10 +1561,16 @@ mod component {
     use bnb::{MessageDatagram, MessageStream, MockDatagramSocket, MockStream, bin};
     use std::io::{self, Read, Write};
 
+    /// Test byte stream that counts calls and can inject an I/O error.
     #[derive(Debug)]
     struct Scripted {
+        /// Cursor over the input fixture.
         bytes: io::Cursor<Vec<u8>>,
+
+        /// Number of read attempts.
         reads: usize,
+
+        /// Optional error kind to inject on the next read.
         fail: Option<io::ErrorKind>,
     }
     impl Read for Scripted {
@@ -1549,9 +1593,11 @@ mod component {
         use super::*;
         use crate::net::SCRATCH_LEN;
 
+        /// Test message used to compare direct refills with scratch-buffer reads.
         #[bin(big)]
         #[derive(Debug, PartialEq)]
         pub(super) struct Framed {
+            /// Payload following the 32-bit byte count.
             #[brw(count_prefix = u32)]
             body: Vec<u8>,
         }
@@ -1568,16 +1614,22 @@ mod component {
         /// answers, once, when asked for the byte at an offset. It counts what it is asked.
         #[derive(Clone, Debug)]
         pub(super) struct Wire {
+            /// Complete input stream.
             pub data: Vec<u8>,
 
+            /// Offset of the next unread byte.
             pub at: usize,
 
+            /// Maximum read size before trickle mode.
             pub chunk: usize,
 
+            /// One-shot I/O errors paired with stream offsets.
             pub events: Vec<(usize, io::ErrorKind)>,
 
+            /// Read calls attempted.
             pub reads: usize,
 
+            /// Largest read buffer offered, in bytes.
             pub largest: usize,
 
             /// The room it was lent that was not cleared already: what an async transport
@@ -1842,12 +1894,15 @@ mod component {
             assert_eq!(buffer.storage().capacity(), room);
         }
 
+        /// Frame with an absolute marker preceding a length-prefixed payload.
         #[bin(big)]
         #[derive(Debug)]
         struct FarTag {
+            /// ASCII A marker expected at bit offset eight.
             #[br(seek = 8, assert(tag == b'A'))]
             tag: u8,
 
+            /// Payload prefixed by a 32-bit length.
             #[brw(count_prefix = u32)]
             body: Vec<u8>,
         }
@@ -1953,7 +2008,10 @@ mod component {
             /// The scripted transport as an `AsyncRead`, pending for as long as it is
             /// asked for the byte at `pause`.
             struct Pausing {
+                /// Underlying instrumented input stream.
                 wire: Wire,
+
+                /// Optional byte position at which to yield Pending.
                 pause: Option<usize>,
             }
 
@@ -2415,9 +2473,11 @@ mod component {
         );
     }
 
+    /// One-word message for stream and datagram round trips.
     #[bin(big)]
     #[derive(Debug, Clone, PartialEq, Eq)]
     struct Msg {
+        /// Sequence word carried by the message.
         seq: u16,
     }
 
@@ -2447,6 +2507,7 @@ mod component {
     /// A length byte and that many bytes: any size, and too long for its count past 255.
     #[bin(big)]
     struct Run {
+        /// Bytes preceded by their one-byte length.
         #[brw(count_prefix = u8)]
         body: Vec<u8>,
     }
@@ -2487,12 +2548,16 @@ mod component {
     /// after the first four bytes are written.
     #[bin(little, bits = lsb)]
     struct Late {
+        /// Leading four-bit kind.
         kind: crate::u4,
 
+        /// Remaining twelve bits of the first word.
         flags: crate::u12,
 
+        /// Sequence word preceding the variable data.
         seq: u16,
 
+        /// Length-prefixed payload following the fixed fields.
         #[brw(count_prefix = u8)]
         body: Vec<u8>,
     }
@@ -2578,7 +2643,10 @@ mod component {
     /// A writer that fails its first write and takes the rest.
     #[derive(Default)]
     struct Flaky {
+        /// Whether the initial broken-pipe failure has fired.
         failed: bool,
+
+        /// Bytes accepted on subsequent writes.
         sent: Vec<u8>,
     }
 
@@ -2689,9 +2757,11 @@ mod component {
 
     #[test]
     fn datagram_recv_malformed_is_a_codec_error() {
+        /// Magic-prefixed datagram used to check rejection of an incorrect prefix.
         #[bin(big, magic = 0xCAFEu16)]
         #[derive(Debug, PartialEq, Eq)]
         struct M {
+            /// Payload byte following the required prefix.
             v: u8,
         }
         let mut peer = MessageDatagram::new(MockDatagramSocket::new());

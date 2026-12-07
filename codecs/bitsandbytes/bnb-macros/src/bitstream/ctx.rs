@@ -8,7 +8,10 @@ use syn::{Ident, Token, Type, Visibility};
 
 /// A declared context parameter `name: Ty` from `ctx(name: Ty, …)`.
 pub(super) struct CtxParam {
+    /// Parameter name exposed by the generated context.
     pub(super) name: Ident,
+
+    /// Declared type carried by this parameter.
     pub(super) ty: Type,
 }
 
@@ -24,7 +27,10 @@ impl Parse for CtxParam {
 /// A context argument, either shorthand `name` or an alias `name = source`.
 #[derive(Clone)]
 pub(super) struct CtxArg {
+    /// Destination field in the nested context.
     pub(super) name: Ident,
+
+    /// Enclosing binding whose value supplies the argument.
     pub(super) source: Ident,
 }
 

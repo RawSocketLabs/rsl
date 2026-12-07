@@ -27,16 +27,16 @@ use usdr_sim::{BoardRevision, Op, PllLock, SimBoard};
 /// One call, made the same way on both sides.
 #[derive(Clone, Copy, Debug)]
 enum Call {
-    /// `set_rx_sample_rate`.
+    /// `set_rx_sample_rate` with the requested samples per second.
     Rate(u32),
 
-    /// `set_rx_frequency`.
+    /// `set_rx_frequency` with the requested LO frequency in hertz.
     Frequency(u32),
 
     /// `set_tx_frequency`.
     TxFrequency(u32),
 
-    /// libusdr's numeric RX gain control `path` set to `value`; usdr's `set_rx_gain`.
+    /// libusdr control path and numeric value, followed by the equivalent typed gain setting.
     Gain(&'static CStr, u64, RxGain),
 
     /// libusdr's `rx/phgaincorr` set to `value`; usdr's `set_rx_iq_correction`.
@@ -52,7 +52,7 @@ enum Call {
     /// [`without_baseband_loop`]).
     StartWithIdleLoop(u32),
 
-    /// libusdr's `rx/dccorr` set to `value`; usdr's `set_rx_dc_trim`.
+    /// Packed libusdr `rx/dccorr` value followed by the I and Q trims passed to `set_rx_dc_trim`.
     DcTrim(u64, RxTrim, RxTrim),
 
     /// `receive`, with a 100 ms timeout.

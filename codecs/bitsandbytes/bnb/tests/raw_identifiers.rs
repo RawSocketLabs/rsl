@@ -5,29 +5,40 @@
 mod macro_ {
     use bnb::{BuilderError, bin, bitfield, u4};
 
+    /// Byte-aligned fields whose Rust names require raw identifiers.
     #[bin(big)]
     #[derive(Debug, PartialEq, Clone)]
     struct Message {
+        /// Ordinary byte reached through a keyword-named setter.
         r#type: u8,
 
+        /// Reserved byte with a keyword name.
         #[reserved]
         r#loop: u8,
     }
 
+    /// Two keyword-named nibbles reached through generated accessors.
     #[bitfield(u8)]
     #[derive(Clone, Copy, Debug, PartialEq, Eq)]
     struct Packed {
+        /// First four-bit field with a keyword name.
         r#type: u4,
+
+        /// Second four-bit field with a keyword name.
         r#fn: u4,
     }
 
+    /// Keyword-named variant and fields in a tagged message.
     #[bin(big)]
     #[derive(Debug, PartialEq)]
     enum Named {
+        /// Tagged record with raw-identifier field names.
         #[bin(magic = 1u8)]
         r#Type {
+            /// Ordinary byte accessible through the keyword-named field.
             r#match: u8,
 
+            /// Single byte exposed through the generated fallible string accessor.
             #[br(count = 1)]
             #[try_str]
             r#ref: Vec<u8>,

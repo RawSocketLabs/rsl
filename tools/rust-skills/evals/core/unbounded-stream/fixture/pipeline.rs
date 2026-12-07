@@ -1,8 +1,12 @@
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::thread::{self, JoinHandle};
 
+/// Background worker that consumes submitted sample blocks.
 pub struct Pipeline {
+    /// Queues owned sample blocks for the worker.
     sender: Sender<Vec<f32>>,
+
+    /// Handle for the thread that drains the receiver.
     worker: JoinHandle<()>,
 }
 

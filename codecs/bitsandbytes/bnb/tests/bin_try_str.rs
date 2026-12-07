@@ -6,15 +6,19 @@ mod macro_ {
 
     use bnb::{bin, u4};
 
+    /// Counted bytes with a text hint for debug output.
     #[bin(big)]
     #[derive(Debug, PartialEq, Eq, Clone)]
     struct Msg {
+        /// Identifier preceding the name length.
         id: u8,
 
+        /// Byte length recomputed from the name on write.
         #[br(temp)]
         #[bw(calc = u8::try_from(self.name.len()).unwrap())]
         len: u8,
 
+        /// Name bytes displayed as text when suitable.
         #[br(count = len)]
         #[try_str]
         name: Vec<u8>,
@@ -43,19 +47,23 @@ mod macro_ {
         assert_eq!(Msg::decode_exact(&m.to_bytes().unwrap()).unwrap(), m);
     }
 
-    // `#[try_str]` also works inside a canonical (`#[reserved]`-bearing) message.
+    /// Canonical frame combining a reserved nibble with a label exposed through `#[try_str]`.
     #[bin(big)]
     #[derive(Debug, PartialEq, Eq, Clone)]
     struct Frame {
+        /// Leading version nibble.
         version: u4,
 
+        /// Reserved nibble with canonical value zero.
         #[reserved]
         rsv: u4,
 
+        /// Number of label bytes, recomputed when encoding.
         #[br(temp)]
         #[bw(calc = u8::try_from(self.label.len()).unwrap())]
         len: u8,
 
+        /// Label bytes used by the debug formatter.
         #[br(count = len)]
         #[try_str]
         label: Vec<u8>,
@@ -74,22 +82,26 @@ mod macro_ {
         assert!(!dbg.contains("len"), "temp field must stay hidden: {dbg}");
     }
 
-    // `#[try_str]` on an **enum** variant field (the dispatch case): the custom Debug renders the
-    // hinted field adaptively while other variants/fields render as usual.
+    /// Tagged record whose note payload uses adaptive string formatting in Debug. Other fields
+    /// retain their usual formatting.
     #[bin(big)]
     #[derive(Debug, PartialEq, Eq, Clone)]
     enum Packet {
+        /// Counted note body following discriminator 1.
         #[bin(magic = 0x01u8)]
         Note {
+            /// Length computed from the note text.
             #[br(temp)]
             #[bw(calc = u8::try_from(text.len()).unwrap())]
             len: u8,
 
+            /// Note bytes shown as text when suitable.
             #[br(count = len)]
             #[try_str]
             text: Vec<u8>,
         },
 
+        /// Empty payload following discriminator 2.
         #[bin(magic = 0x02u8)]
         Ping,
     }

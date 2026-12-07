@@ -13,14 +13,18 @@ fn overflowing_position_is_rejected_before_io() {
     assert_eq!(reader.bit_pos(), usize::MAX);
 }
 
+/// Frame with a lookahead field that requires seeking.
 #[bin]
 #[derive(Debug, PartialEq, Eq, Clone)]
 struct Frame {
+    /// Four flag bits place the following read off a byte boundary.
     flags: u4,
 
+    /// Lookahead byte read without consuming the underlying value.
     #[br(restore_position)]
     peek: u8,
 
+    /// 16-bit value beginning at the restored position.
     value: u16,
 }
 
@@ -46,9 +50,11 @@ fn over_wide_read_is_rejected() {
 #[test]
 fn reading_past_the_end_is_unexpected_eof() {
     use bnb::ErrorKind;
+    /// Four-byte fixture for the seek adapter.
     #[bin(big)]
     #[derive(Debug)]
     struct Quad {
+        /// 32-bit value in the fixture’s default layout.
         v: u32,
     }
     // Only two of the four needed bytes are present.
@@ -61,9 +67,11 @@ fn reading_past_the_end_is_unexpected_eof() {
 
 #[test]
 fn little_endian_layout_is_honored() {
+    /// Little-endian test message.
     #[bin(little)]
     #[derive(Debug, PartialEq)]
     struct Le {
+        /// 32-bit value decoded least significant byte first.
         v: u32,
     }
     // `with_layout` carries the message's little-endian order onto the reader.

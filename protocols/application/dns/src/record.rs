@@ -7,133 +7,192 @@ use bnb::{BitEnum, WireLen, bin};
 
 /// The DNS resource-record TYPE (the IANA RR-type registry).
 ///
-/// Dual-use: an unregistered type is preserved as [`RType::Custom`], and its RDATA is
-/// kept as raw bytes ([`RData::Custom`](crate::rdata::RData::Custom)) rather than
+/// Dual-use: a type without a named variant is preserved as [`RType::Custom`], and its RDATA is
+/// kept as raw bytes ([`RData::Custom`]) rather than
 /// misparsed.
 //~ models rfc1035#3.2.2 part="TYPE values"
 #[derive(BitEnum, Clone, Copy, Debug, PartialEq, Eq, Hash)]
 #[bit_enum(u16, bytes = big)]
 #[repr(u16)]
-#[allow(missing_docs)] // the variants are the IANA registry names; self-documenting
 pub enum RType {
+    /// IPv4 address of the owner.
     A = 1,
 
+    /// Name of an authoritative server for the zone.
     NS = 2,
 
+    /// Obsolete mail destination, superseded by MX.
     MD = 3,
 
+    /// Obsolete mail forwarding host, superseded by MX.
     MF = 4,
 
+    /// Canonical target of this alias.
     CNAME = 5,
 
+    /// Zone authority information, including its serial number and refresh timers.
     SOA = 6,
 
+    /// Experimental host name for a mailbox.
     MB = 7,
 
+    /// Experimental mailbox belonging to a mail group.
     MG = 8,
 
+    /// Experimental replacement name for a renamed mailbox.
     MR = 9,
 
+    /// Experimental record carrying arbitrary bytes.
     NULL = 10,
 
+    /// Well-known services supported at an address.
     WKS = 11,
 
+    /// Domain name referenced by the owner, commonly used for reverse lookup.
     PTR = 12,
 
+    /// Host CPU and operating system.
     HINFO = 13,
 
+    /// Mailbox information for a mailing list or mailbox.
     MINFO = 14,
 
+    /// Mail exchange host and its preference.
     MX = 15,
 
+    /// One or more character strings.
     TXT = 16,
 
+    /// Contact information for the person responsible for the name.
     RP = 17,
 
+    /// Location of a database server for an AFS cell or related service.
     AFSDB = 18,
 
+    /// Signature in the original DNS security format.
     SIG = 24,
 
+    /// Public key in the original DNS security format.
     KEY = 25,
 
+    /// IPv6 address of the owner.
     AAAA = 28,
 
+    /// Geographic position and precision.
     LOC = 29,
 
+    /// Target host, port, priority and weight for a service.
     SRV = 33,
 
+    /// Rewrite rule for naming authority lookups.
     NAPTR = 35,
 
+    /// Key exchange host and its preference.
     KX = 36,
 
+    /// Certificate associated with the owner.
     CERT = 37,
 
+    /// Redirects names beneath the owner to another subtree.
     DNAME = 39,
 
+    /// EDNS pseudo-record carrying extension parameters and options.
     OPT = 41,
 
+    /// List of address prefixes.
     APL = 42,
 
+    /// Digest identifying a child zone's DNSSEC key.
     DS = 43,
 
+    /// Fingerprint of an SSH host key.
     SSHFP = 44,
 
+    /// Keying information for IPsec.
     IPSECKEY = 45,
 
+    /// DNSSEC signature over a set of records.
     RRSIG = 46,
 
+    /// Next owner name and record-type bitmap for authenticated denial of existence.
     NSEC = 47,
 
+    /// DNSSEC public key.
     DNSKEY = 48,
 
+    /// Identifier used to associate a DNS name with a DHCP client.
     DHCID = 49,
 
+    /// Hashed owner information for authenticated denial of existence.
     NSEC3 = 50,
 
+    /// Parameters for the zone's NSEC3 hash calculation.
     NSEC3PARAM = 51,
 
+    /// Association between a TLS service and its certificate or public key.
     TLSA = 52,
 
+    /// Association between an email address and an S/MIME certificate.
     SMIMEA = 53,
 
+    /// Host Identity Protocol identity information.
     HIP = 55,
 
+    /// Zone status information in the NINFO format.
     NINFO = 56,
 
+    /// Child zone's proposed delegation signer data.
     CDS = 59,
 
+    /// Child zone's proposed key for the parent's delegation signer data.
     CDNSKEY = 60,
 
+    /// OpenPGP public key for an email address.
     OPENPGPKEY = 61,
 
+    /// Child zone's request to synchronize delegation data in its parent.
     CSYNC = 62,
 
+    /// Digest of zone data.
     ZONEMD = 63,
 
+    /// Binding from a service name to an endpoint and connection parameters.
     SVCB = 64,
 
+    /// Service binding for an HTTP origin.
     HTTPS = 65,
 
+    /// Historical record type for Sender Policy Framework policies.
     SPF = 99,
 
+    /// A 48-bit extended unique identifier.
     EUI48 = 108,
 
+    /// A 64-bit extended unique identifier.
     EUI64 = 109,
 
+    /// Transaction key negotiation.
     TKEY = 249,
 
+    /// Signature authenticating a DNS transaction with a shared key.
     TSIG = 250,
 
+    /// Request for the changes needed for an incremental zone transfer.
     IXFR = 251,
 
+    /// Target URI with its priority and weight.
     URI = 256,
 
+    /// Certification authorities permitted by the domain's issuance policy.
     CAA = 257,
 
+    /// Digital Object Architecture data.
     DOA = 259,
 
+    /// DNSSEC trust authority information.
     TA = 32768,
 
+    /// Obsolete lookaside validation data for DNSSEC.
     DLV = 32769,
 
     /// Any TYPE value not named above, preserved verbatim.
@@ -143,7 +202,7 @@ pub enum RType {
 
 /// The DNS resource-record CLASS (RFC 1035 §3.2.4).
 ///
-/// Dual-use: an unregistered class is preserved as [`RClass::Custom`]. For an EDNS(0)
+/// Dual-use: a class without a named variant is preserved as [`RClass::Custom`]. For an EDNS(0)
 /// OPT record this 16-bit field is reinterpreted as the requester's UDP payload size.
 //~ models rfc1035#3.2.4 part="CLASS values"
 #[derive(BitEnum, Clone, Copy, Debug, PartialEq, Eq, Hash)]

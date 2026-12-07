@@ -202,11 +202,22 @@ pub enum Lms7002mCall {
 /// The shim's `struct lms7002m_op`.
 #[repr(C)]
 struct LmsOp {
+    /// Operation selector interpreted by the C shim.
     kind: c_uint,
+
+    /// First argument of the selected call, zero when unused.
     a: c_uint,
+
+    /// Second argument of the selected call, zero when unused.
     b: c_uint,
+
+    /// Third argument of the selected call, zero when unused.
     c: c_uint,
+
+    /// Fourth argument of the selected call, zero when unused.
     d: c_uint,
+
+    /// Result words filled by calls that return status, applied gain or filter settings.
     out: [c_int; 3],
 }
 

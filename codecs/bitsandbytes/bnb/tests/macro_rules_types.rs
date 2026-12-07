@@ -7,11 +7,17 @@ mod macro_ {
 
     macro_rules! packed {
         ($name:ident, $flag:ty, $num:ty) => {
+            /// Packed word composed from forwarded boolean and integer types.
             #[bitfield(u16)]
             #[derive(Clone, Copy, Debug, PartialEq, Eq)]
             struct $name {
+                /// Leading flag supplied as a type fragment.
                 on: $flag,
+
+                /// Byte supplied as a type fragment.
                 value: $num,
+
+                /// Seven trailing bits completing the word.
                 rest: u7,
             }
         };
@@ -20,10 +26,14 @@ mod macro_ {
 
     macro_rules! flag_set {
         ($name:ident, $flag:ty) => {
+            /// Two flags whose boolean type arrives through a macro argument.
             #[bitflags(u8)]
             #[derive(Clone, Copy, Debug, PartialEq, Eq)]
             struct $name {
+                /// First bit in the generated flag mask.
                 first: $flag,
+
+                /// Second bit in the generated flag mask.
                 second: $flag,
             }
         };
@@ -32,11 +42,17 @@ mod macro_ {
 
     macro_rules! code {
         ($name:ident, $width:ty) => {
+            /// Open discriminant whose raw type is forwarded by the outer macro.
             #[derive(BitEnum, Clone, Copy, Debug, PartialEq, Eq)]
             #[bit_enum($width)]
             enum $name {
+                /// Named zero code.
                 Zero,
+
+                /// Named one code.
                 One,
+
+                /// Any remaining value of the supplied backing type.
                 #[catch_all]
                 Other($width),
             }
@@ -46,13 +62,21 @@ mod macro_ {
 
     macro_rules! message {
         ($name:ident, $array:ty, $list:ty, $optional:ty) => {
+            /// Message whose array, vector and optional payload types are forwarded.
             #[bin(big)]
             #[derive(Debug, PartialEq)]
             struct $name {
+                /// Two-byte fixed prefix.
                 head: $array,
+
+                /// Number of following vector elements.
                 n: u8,
+
+                /// Counted bytes in a forwarded vector type.
                 #[br(count = n)]
                 items: $list,
+
+                /// Byte present when the count exceeds one.
                 #[br(if(n > 1))]
                 extra: $optional,
             }
@@ -60,21 +84,29 @@ mod macro_ {
     }
     message!(Message, [u8; 2], Vec<u8>, Option<u8>);
 
+    /// Context-sized child produced for the macro-generated parent message.
     #[bin(big, ctx(n: u8))]
     #[derive(Debug, PartialEq)]
     struct Run {
+        /// Exactly the number of bytes supplied by the parent context.
         #[br(count = n)]
         data: Vec<u8>,
     }
 
     macro_rules! parent {
         ($name:ident, $child:ty) => {
+            /// Message forwarding a child type that requires a decoding context.
             #[bin(big)]
             #[derive(Debug, PartialEq)]
             struct $name {
+                /// Byte width passed to each child.
                 n: u8,
+
+                /// One child decoded with the shared width.
                 #[br(ctx { n })]
                 one: $child,
+
+                /// Two more children using that same width.
                 #[br(count = 2, ctx { n })]
                 many: Vec<$child>,
             }

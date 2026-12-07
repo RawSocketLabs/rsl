@@ -8,7 +8,10 @@ use crate::{error::Error, server::tokio::Server};
 /// An owned listener and server configuration, not yet accepting sessions.
 #[must_use = "call start to begin serving"]
 pub struct Proxy {
+    /// Bound socket transferred to the accept task at startup.
     listener: TcpListener,
+
+    /// Validated policy and limits for accepted connections.
     server: Server,
 }
 

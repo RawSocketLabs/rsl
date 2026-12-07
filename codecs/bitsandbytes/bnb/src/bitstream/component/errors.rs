@@ -1,8 +1,12 @@
 use bnb::{BitDecode, BitEncode, BitError, BitReader, BitWriter, ErrorKind, u4, u12};
 
+/// Two-byte header used to check error locations.
 #[derive(BitDecode, BitEncode, Debug, PartialEq, Eq)]
 struct Header {
+    /// Leading four-bit field.
     a: u4,
+
+    /// Remaining twelve bits of the word.
     b: u12, // a + b = 16 bits
 }
 

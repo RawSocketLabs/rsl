@@ -1,13 +1,9 @@
-//! A synchronous UDP DNS resolver client (the `client` feature).
+//! A synchronous DNS stub resolver (the `client` feature).
 //!
-//! [`Resolver`] sends a query to a configured server over UDP and returns the decoded
-//! response [`Message`], with a timeout, a few retries, and the basic anti-spoofing checks a
-//! stub resolver needs (the response must come from the server, echo the query id, and have
-//! the QR bit set). It's built on bnb's [`MessageDatagram`] socket helper, so it needs no
-//! `rawsock` — a *dual-use* (spoofing) client is a separate, later concern.
-//!
-//! A truncated (TC-bit) response returns [`ResolveError::Truncated`]: DNS-over-TCP fallback
-//! lands once the TCP transport exists. EDNS(0), multiple servers, and caching are follow-ups.
+//! [`Resolver::query`] sends a UDP query to the configured server. It checks the source
+//! address, transaction ID and response bit before accepting a reply. A matching reply
+//! with the truncation bit set triggers a TCP query to the same server.
+//! [`Resolver::query_udp`] and [`Resolver::query_tcp`] select a single transport.
 //!
 //! ```no_run
 //! use dns::{QType, Resolver};
@@ -42,7 +38,7 @@ pub enum ResolveError {
     #[error("invalid query name: {0}")]
     Name(#[from] crate::DnsError),
 
-    /// No valid response arrived within the timeout, across all attempts.
+    /// UDP attempts were exhausted without a matching response. Carries the number of attempts.
     #[error("no response after {0} attempt(s) (timed out)")]
     Timeout(u32),
 
@@ -57,13 +53,17 @@ pub enum ResolveError {
     Mismatch,
 }
 
-/// A synchronous UDP DNS resolver client. Configure a server (and optionally the timeout and
-/// retry count), then [`query`](Self::query) or use the [`resolve_ipv4`](Self::resolve_ipv4)
-/// / [`resolve_ipv6`](Self::resolve_ipv6) convenience helpers.
+/// A synchronous stub resolver that sends queries to one DNS server.
+/// [`query`](Self::query) tries UDP first and retries a truncated response over TCP.
 #[derive(Debug, Clone)]
 pub struct Resolver {
+    /// Destination address and port for both transports.
     server: SocketAddr,
+
+    /// Socket timeout for UDP reads and for TCP reads and writes after connecting.
     timeout: Duration,
+
+    /// Additional UDP attempts after a receive timeout or a mismatched reply.
     retries: u8,
 }
 
@@ -79,14 +79,14 @@ impl Resolver {
         }
     }
 
-    /// Set the per-attempt receive timeout.
+    /// Set the UDP receive timeout and the read and write timeouts on a connected TCP socket.
     #[must_use]
     pub fn with_timeout(mut self, timeout: Duration) -> Self {
         self.timeout = timeout;
         self
     }
 
-    /// Set how many times to re-send after a timeout (total attempts = `retries + 1`).
+    /// Set the number of additional UDP attempts after a timeout or mismatched reply.
     #[must_use]
     pub fn with_retries(mut self, retries: u8) -> Self {
         self.retries = retries;
@@ -131,7 +131,7 @@ impl Resolver {
 
     /// Query over **TCP** (RFC 1035 §4.2.2: the message is framed by a 2-byte big-endian
     /// length prefix). Used automatically by [`query`](Self::query) as the truncation
-    /// fallback, and directly when TCP is required (a large query/response, a zone transfer).
+    /// fallback, and directly when a single query and response should use TCP.
     ///
     /// # Errors
     /// [`ResolveError`] on an invalid name, connection/timeout failure, a decode error, an

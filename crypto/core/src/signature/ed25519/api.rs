@@ -48,6 +48,7 @@ const DOM2_PREFIX: &[u8] = b"SigEd25519 no Ed25519 collisions";
 /// ```
 #[derive(Clone, Debug, Eq, Hash, PartialEq)]
 pub struct Ed25519Context {
+    /// Caller-supplied domain separation string of at most 255 bytes.
     bytes: Vec<u8>,
 }
 
@@ -104,6 +105,7 @@ fn dom2(flag: u8, context: &[u8]) -> Vec<u8> {
 /// is non-`Clone`, redacted, and zeroized on drop. It is a seed, not the expanded scalar and prefix.
 /// See the [`Ed25519` teaching page](crate::signature::ed25519) for a published signing example.
 pub struct Ed25519SigningKey {
+    /// Original private seed expanded for signing and public-key derivation.
     seed: SecretBytes<KEY_LEN>,
 }
 
@@ -238,6 +240,7 @@ impl fmt::Debug for Ed25519SigningKey {
 /// type. See [`Ed25519VerifyingKey::verify`] and the module's published worked example.
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
 pub struct Ed25519VerifyingKey {
+    /// Canonical compressed public point encoding.
     bytes: [u8; KEY_LEN],
 }
 

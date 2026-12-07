@@ -16,8 +16,13 @@ mod macro_ {
     #[bin(big)]
     #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
     struct Heartbeat {
+        /// Identifier of the reporting device.
         device_id: u16,
+
+        /// Elapsed uptime in seconds.
         uptime_s: u32,
+
+        /// Device error count.
         errors: u8,
     }
 
@@ -46,18 +51,25 @@ mod macro_ {
     #[bit_enum(u8)]
     #[repr(u8)]
     enum Kind {
+        /// Request message code.
         Ping = 1,
 
+        /// Reply message code.
         Pong = 2,
 
+        /// Unrecognized message code preserved on round trip.
         #[catch_all]
         Other(u8),
     }
 
+    /// Message combining an enum discriminator with a sequence number for serde and wire round trips.
     #[bin(big)]
     #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
     struct Tagged {
+        /// Message discriminator.
         kind: Kind,
+
+        /// Sequence number following the discriminator.
         seq: u16,
     }
 

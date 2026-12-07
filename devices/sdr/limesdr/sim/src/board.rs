@@ -38,8 +38,8 @@ const FDC_COUNT_HI: u16 = 0x0073;
 const FDC_GATE_CYCLES: u64 = 16_777_210;
 /// The bridge clock the detector's gate runs on, in hertz.
 const FDC_GATE_HZ: u64 = 100_000_000;
-/// How long the detector's gate lasts, in microseconds, rounded up: [`FDC_GATE_CYCLES`] of
-/// [`FDC_GATE_HZ`], about 168 ms.
+/// How long the detector's gate lasts, in microseconds, rounded up: `FDC_GATE_CYCLES` of
+/// `FDC_GATE_HZ`, about 168 ms.
 pub const DETECTOR_GATE_US: u64 = (FDC_GATE_CYCLES * 1_000_000).div_ceil(FDC_GATE_HZ);
 
 /// Stream control (`LIMESDR_REG_000A`): bit 0, `RX_EN`, "controls both receiver and
@@ -185,7 +185,7 @@ impl SimBoard {
 
     /// The same board with a `hz` reference oscillator, which clocks the LMS7002M too.
     ///
-    /// Starting the frequency detector (writing the [`FDC_START`] bit) completes the
+    /// Starting the frequency detector (writing the `FDC_START` bit) completes the
     /// measurement at once: the count of reference cycles in the detector's gate appears
     /// in registers 0x0072/0x0073 and the done bit in 0x0065. Assumption: real gateware
     /// takes the gate time (about 168 ms); completing at once keeps the trace free of

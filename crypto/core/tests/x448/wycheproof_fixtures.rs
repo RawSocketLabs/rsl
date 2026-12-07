@@ -6,12 +6,25 @@
 
 /// One Wycheproof case.
 pub(crate) struct WycheproofCase {
+    /// Stable Wycheproof case identifier.
     pub(crate) tc_id: u32,
+
+    /// Source annotation identifying the purpose of the case.
     pub(crate) comment: &'static str,
+
+    /// Peer public key supplied by the vector.
     pub(crate) public: &'static str,
+
+    /// Private key input supplied by the vector.
     pub(crate) private: &'static str,
+
+    /// Shared secret supplied for comparison.
     pub(crate) shared: &'static str,
+
+    /// Expected outcome assigned by Wycheproof.
     pub(crate) result: &'static str,
+
+    /// Source classifications identifying edge cases and test categories.
     pub(crate) flags: &'static str,
 }
 

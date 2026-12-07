@@ -26,9 +26,11 @@ mod macro_ {
         Ok(u4::try_new(raw)?) // bnb::WidthError -> BitError via `?`
     }
 
+    /// A four-bit field decoded by the custom parser.
     #[bin(big, read_only)]
     #[derive(Debug, PartialEq)]
     struct Small {
+        /// Value produced by the custom parser.
         #[br(parse_with = read_nibble)]
         v: u4,
     }
@@ -40,14 +42,16 @@ mod macro_ {
         assert_eq!(err.kind, ErrorKind::ValueOutOfRange { bits: 4 });
     }
 
-    // --- restore_position over a non-slice seekable source ------------------------
-
+    /// Prefix peek on a seekable non-slice source, followed by a full word read at the restored
+    /// position.
     #[bin(big)]
     #[derive(Debug, PartialEq)]
     struct Peeked {
+        /// Prefix read with cursor restoration.
         #[br(restore_position)]
         tag: u8,
 
+        /// Word read from the same starting position.
         full: u16,
     }
 
@@ -61,19 +65,23 @@ mod macro_ {
         assert_eq!(p.full, 0xABCD); // then re-read as the high byte of the u16
     }
 
-    // --- full-width fields through the codec --------------------------------------
-
+    /// Single field occupying the entire 128-bit read window.
     #[bin(big)]
     #[derive(Debug, PartialEq)]
     struct Wide128 {
+        /// All 128 wire bits.
         a: u128,
     }
 
+    /// A maximum-width stream split one bit before the end.
     #[bin(big)]
     #[derive(Debug, PartialEq)]
     struct Wide127 {
+        /// Leading 127 wire bits.
         a: u127,
-        tail: bool, // 127 + 1 = 128 bits = 16 bytes
+
+        /// Final bit adjacent to the wide field.
+        tail: bool,
     }
 
     #[test]
@@ -96,30 +104,38 @@ mod macro_ {
         assert!(back.tail);
     }
 
-    // --- deep nesting -------------------------------------------------------------
-
+    /// Two nibbles forming the innermost byte of a three-level nested message.
     #[bin(big)]
     #[derive(Debug, PartialEq)]
     struct Inner {
+        /// First nibble in the innermost byte.
         a: u4,
+
+        /// Second nibble in the innermost byte.
         b: u4,
     }
 
+    /// Nest the nibble pair before a full byte.
     #[bin(big)]
     #[derive(Debug, PartialEq)]
     struct Middle {
+        /// Nested pair of nibbles.
         #[nested]
         inner: Inner,
 
+        /// Byte following the inner pair.
         c: u8,
     }
 
+    /// Three-level stream nesting ending in an independent byte.
     #[bin(big)]
     #[derive(Debug, PartialEq)]
     struct Outer {
+        /// Middle record encoded recursively.
         #[nested]
         middle: Middle,
 
+        /// Byte following the complete middle record.
         d: u8,
     }
 
@@ -140,21 +156,25 @@ mod macro_ {
         assert_eq!(Outer::decode_exact(&bytes).unwrap(), o);
     }
 
-    // --- a discriminant in each 32-bit limb of the 128-bit carrier -----------------
-
-    /// The derive matches a discriminant limb by limb, so each limb carries one variant.
+    /// The 128-bit discriminant matcher must examine all four 32-bit limbs. Each named variant
+    /// sets a bit in a different limb.
     #[derive(BitEnum, Clone, Copy, Debug, Eq, PartialEq)]
     #[bit_enum(u128)]
     #[repr(u128)]
     enum Limbs {
+        /// Named value with its set bit in the low 32-bit limb.
         First = 0x1,
 
+        /// Named value with its set bit in the second 32-bit limb.
         Second = 0x1_0000_0000,
 
+        /// Named value with its set bit in the third 32-bit limb.
         Third = 0x1_0000_0000_0000_0000,
 
+        /// Named value with its set bit in the highest 32-bit limb.
         Fourth = 0x1_0000_0000_0000_0000_0000_0000,
 
+        /// Unrecognized value retaining the full discriminant.
         #[catch_all]
         Other(u128),
     }
@@ -176,6 +196,7 @@ mod macro_ {
     mod no_variants {
         use bnb::BitEnum;
 
+        /// Closed enum with no variants, so every discriminant is rejected.
         #[derive(BitEnum, Clone, Copy, Debug, Eq, PartialEq)]
         #[bit_enum(u8, closed)]
         pub enum Empty {}

@@ -9,10 +9,14 @@ mod macro_ {
 
     use bnb::{BitDecode, BitEncode, BitReader, BitWriter};
 
+    /// All-byte-aligned stream explicitly allowed to use the bitstream derives.
     #[derive(BitDecode, BitEncode, Debug, PartialEq, Eq)]
     #[bit_stream(allow_byte_aligned)]
     struct ForcedBytes {
+        /// Leading byte written unchanged.
         a: u8,
+
+        /// Following 16-bit word.
         b: u16,
     }
 

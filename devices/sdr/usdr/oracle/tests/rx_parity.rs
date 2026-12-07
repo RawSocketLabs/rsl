@@ -17,13 +17,13 @@ use usdr_sim::{BoardRevision, Op, PllLock, SimBoard};
 /// One RX call, made the same way on both sides.
 #[derive(Clone, Copy, Debug)]
 enum Call {
-    /// `set_rx_sample_rate`.
+    /// `set_rx_sample_rate` with the requested samples per second.
     Rate(u32),
 
-    /// `set_rx_bandwidth`.
+    /// `set_rx_bandwidth` with the requested bandwidth in hertz.
     Bandwidth(u32),
 
-    /// `set_rx_frequency`.
+    /// `set_rx_frequency` with the requested LO frequency in hertz.
     Frequency(u32),
 }
 

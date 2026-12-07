@@ -13,9 +13,15 @@ use std::{
 use tokio::io::{AsyncRead, ReadBuf};
 use tokio_util::codec::{Decoder, Encoder};
 
+/// Fragmented reader that alternates asynchronous readiness to exercise cancellation.
 struct Input<'a> {
+    /// Unread tail of the fuzz input.
     bytes: &'a [u8],
+
+    /// Maximum bytes returned by one synchronous or asynchronous read.
     chunk: usize,
+
+    /// Whether the last asynchronous poll yielded Pending.
     pending: bool,
 }
 
@@ -178,9 +184,11 @@ fn buffer_frame(held: &[u8]) -> Option<usize> {
     held.first().map(|&length| usize::from(length) + 1)
 }
 
+/// Record with a 16-bit byte count for exercising direct buffer refills.
 #[bin(big)]
 #[derive(Debug)]
 struct Large {
+    /// Payload whose encoded length may exceed the refill scratch space.
     #[brw(count_prefix = u16)]
     bytes: Vec<u8>,
 }
@@ -265,22 +273,28 @@ fn large_message_reads(data: &[u8]) {
     }
 }
 
+/// Byte-counted record compared with an independent incremental parser.
 #[bin(big)]
 #[derive(Debug)]
 struct Frame {
+    /// Payload following the one-byte length prefix.
     #[brw(count_prefix = u8)]
     bytes: Vec<u8>,
 }
 
+/// Overlapping byte prefixes used to exercise dispatch as input arrives.
 #[bin(big)]
 #[derive(Debug)]
 enum Magic {
+    /// Consumes the complete AB prefix.
     #[bin(magic = b"AB")]
     Long,
 
+    /// Matches the shorter A prefix.
     #[bin(magic = b"A")]
     Short,
 
+    /// One-byte fallback for unmatched input.
     Raw(u8),
 }
 

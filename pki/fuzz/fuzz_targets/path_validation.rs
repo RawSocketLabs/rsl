@@ -15,9 +15,15 @@ use pki::{
 };
 use x509::{Certificate, Time, oid};
 
+/// Encoded certificates cloned before each fuzz case mutates them.
 struct ChainDer {
+    /// Trust anchor whose key signed the leaf.
     root: Vec<u8>,
+
+    /// Same-name candidate with a different signing key.
     decoy: Vec<u8>,
+
+    /// End-entity certificate issued for `leaf.test`.
     leaf: Vec<u8>,
 }
 
@@ -53,6 +59,7 @@ static CHAIN: LazyLock<ChainDer> = LazyLock::new(|| {
     }
 });
 
+/// Returns the configured status for every certificate and issuer pair.
 struct FixedRevocation(RevocationStatus);
 
 impl RevocationChecker for FixedRevocation {

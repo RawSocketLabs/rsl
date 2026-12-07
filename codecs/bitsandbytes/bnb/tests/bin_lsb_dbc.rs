@@ -22,21 +22,37 @@ mod macro_ {
         [le[0], le[1], le[2], le[3]]
     }
 
+    /// DBC Intel layout used for known-answer checks.
     #[bin(little, bits = lsb)]
     #[derive(Debug, PartialEq, Clone)]
     struct Intel {
+        /// Three-bit signal starting at bit zero.
         a: u3,
+
+        /// Four-bit signal starting at bit three.
         b: u4,
+
+        /// Sixteen-bit signal starting at bit seven.
         word: u16,
+
+        /// Three-bit signal starting at bit twenty-three.
         tail: u3,
     }
 
+    /// LSB-first bit packing with the multi-byte signal in big-endian order.
     #[bin(big, bits = lsb)]
     #[derive(Debug, PartialEq, Clone)]
     struct LsbSwapped {
+        /// Three-bit signal starting at bit zero.
         a: u3,
+
+        /// Four-bit signal starting at bit three.
         b: u4,
+
+        /// Sixteen-bit signal starting at bit seven.
         word: u16,
+
+        /// Three-bit signal starting at bit twenty-three.
         tail: u3,
     }
 
@@ -110,10 +126,14 @@ mod macro_ {
     /// the degenerate (no sub-byte fields) corner of the same rule.
     #[test]
     fn lsb_little_byte_multiple_is_plain_little_endian() {
+        /// Byte-aligned words used to isolate the endian setting.
         #[bin(little, bits = lsb)]
         #[derive(Debug, PartialEq)]
         struct Words {
+            /// Leading sixteen-bit word written low byte first.
             x: u16,
+
+            /// Following thirty-two-bit word written low byte first.
             y: u32,
         }
         let w = Words {
@@ -128,12 +148,20 @@ mod property {
     use bnb::{bin, u3, u4};
     use proptest::prelude::*;
 
+    /// DBC Intel layout compared with the independent packing formula over generated inputs.
     #[bin(little, bits = lsb)]
     #[derive(Debug, PartialEq, Clone)]
     struct Intel {
+        /// Three-bit signal starting at bit zero.
         a: u3,
+
+        /// Four-bit signal starting at bit three.
         b: u4,
+
+        /// Sixteen-bit signal starting at bit seven.
         word: u16,
+
+        /// Three-bit signal starting at bit twenty-three.
         tail: u3,
     }
 

@@ -254,16 +254,26 @@ mod tests {
     /// What reached the bus, in order.
     #[derive(Debug, PartialEq, Eq)]
     enum Call {
+        /// Starting register passed to a read.
         Read(u32),
+
+        /// Starting register and consecutive words passed to a write.
         Write(u32, Vec<u32>),
+
+        /// SPI target and outgoing word.
         Spi(u32, u32),
+
+        /// Delay requested by the sequence.
         Sleep(Duration),
     }
 
     /// Answers reads with `reg + 100` and SPI with the word inverted; fails reads of `fail`.
     #[derive(Default)]
     struct Recorder {
+        /// Bus operations in invocation order, including failed reads.
         calls: Vec<Call>,
+
+        /// Starting register whose reads return a disconnection error.
         fail: Option<u32>,
     }
 
@@ -300,7 +310,10 @@ mod tests {
     /// waits; keeps every value reported to it.
     #[derive(Default)]
     struct Echo {
+        /// Index of the next operation in the four-step sequence.
         step: usize,
+
+        /// Values reported for completed FPGA operations, in order.
         seen: Vec<u32>,
     }
 
@@ -383,6 +396,7 @@ mod tests {
     /// reporting every failure, as a power-down that tries every write does.
     #[derive(Default)]
     struct EveryRead {
+        /// Number of reads attempted, including failures.
         done: u32,
     }
 

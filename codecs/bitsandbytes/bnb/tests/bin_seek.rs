@@ -10,6 +10,7 @@ mod macro_ {
 
     use bnb::{ErrorKind, bin, prelude::*};
 
+    /// Record that follows an offset and restores the sequential read position.
     #[bin(big)]
     #[derive(Debug, PartialEq)]
     struct Record {
@@ -20,6 +21,7 @@ mod macro_ {
         #[br(seek = ptr.bytes(), restore_position)]
         target: u8,
 
+        /// Byte following the pointer in the original sequence.
         next: u8,
     }
 
@@ -36,13 +38,15 @@ mod macro_ {
 
     #[test]
     fn seek_reads_at_an_offset_without_restore() {
-        // Without restore_position the cursor stays past the seeked read; useful when the
-        // pointee is the tail of the message. Here `target` lands exactly at the end.
+        /// Record whose seeked read ends at the tail. Without cursor restoration, the target
+        /// determines the endpoint.
         #[bin(big)]
         #[derive(Debug, PartialEq)]
         struct Tail {
+            /// Absolute byte offset of the target.
             off: u8,
 
+            /// Byte read there, leaving the cursor after the target.
             #[br(seek = off.bytes())]
             target: u8,
         }
@@ -55,8 +59,10 @@ mod macro_ {
     #[bin(big)]
     #[derive(Debug, PartialEq)]
     struct Jump {
+        /// Absolute byte offset controlling where the record ends.
         off: u8,
 
+        /// Byte consumed at the selected position.
         #[br(seek = off.bytes())]
         target: u8,
     }
@@ -82,13 +88,15 @@ mod macro_ {
         assert_eq!((error.kind, error.at), (ErrorKind::NoProgress, 16));
     }
 
-    // `dbg` is a read-side diagnostic: it emits a `tracing` event but is otherwise inert —
-    // decode and encode are unaffected (enable with `RUST_LOG=bnb::dbg=trace`).
+    /// Frame tracing its second field through `#[br(dbg)]`. Enabling `RUST_LOG=bnb::dbg=trace`
+    /// exposes the read without changing encoded or decoded values.
     #[bin(big)]
     #[derive(Debug, PartialEq)]
     struct Dbg {
+        /// Leading byte read before the traced field.
         a: u8,
 
+        /// Sixteen-bit value reported by the decode trace.
         #[br(dbg)]
         b: u16,
     }

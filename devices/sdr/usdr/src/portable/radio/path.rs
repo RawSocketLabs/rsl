@@ -104,6 +104,7 @@ parts! {
     pub(crate) enum RxPathPart {
         /// The band.
         Band(Run<SelectRxBand>),
+
         /// The loopback's writes.
         Script(Script),
     }

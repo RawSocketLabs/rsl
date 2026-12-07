@@ -60,6 +60,7 @@ impl fmt::Debug for Sha3_256Digest {
 /// # Ok::<(), crypto::CryptoError>(())
 /// ```
 pub struct Sha3_256 {
+    /// Keccak sponge configured with this function’s rate and domain suffix.
     sponge: Sponge<RATE>,
 }
 

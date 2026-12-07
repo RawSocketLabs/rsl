@@ -22,7 +22,7 @@ const LOAD_GAP: Duration = Duration::from_micros(1);
 /// One board action of an update.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Act {
-    /// A GPO bank write.
+    /// The GPO bank and the byte to write.
     Gpo(Gpo, u8),
 
     /// A wait, in microseconds.

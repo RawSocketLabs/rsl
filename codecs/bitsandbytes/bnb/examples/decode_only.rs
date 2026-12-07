@@ -19,8 +19,10 @@ use std::net::SocketAddr;
 #[bin(little, read_only)]
 #[derive(Debug, PartialEq)]
 struct Report {
+    /// Identifier of the reporting sensor.
     sensor: u8,
 
+    /// Measurements following the one-byte sample count.
     #[brw(count_prefix = u8)]
     samples: Vec<u16>,
 }
@@ -29,8 +31,10 @@ struct Report {
 #[bin(big, read_only, ctx(len: u8))]
 #[derive(Debug, PartialEq)]
 struct Record {
+    /// Discriminant preceding the context-sized data.
     kind: u8,
 
+    /// Data bytes whose count is supplied by the caller.
     #[br(count = len)]
     body: Vec<u8>,
 }

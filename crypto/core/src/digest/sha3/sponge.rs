@@ -17,13 +17,16 @@ use super::keccak::State;
 
 /// Absorbing and squeezing over one `State` with a fixed byte rate and domain suffix.
 pub(super) struct Sponge<const RATE: usize> {
+    /// Permutation state shared by absorption and squeezing.
     state: State,
 
     /// Bytes of the current block already `XORed` in (absorbing) or already read (squeezing).
     position: usize,
 
+    /// Delimited domain suffix applied before the final padding bit.
     suffix: u8,
 
+    /// Whether padding is complete and output extraction has begun.
     squeezing: bool,
 }
 

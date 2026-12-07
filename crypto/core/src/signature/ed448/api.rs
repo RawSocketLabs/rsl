@@ -32,6 +32,7 @@ const DOM4_PREFIX: &[u8] = b"SigEd448";
 /// the signing and verification methods.
 #[derive(Clone, Debug, Eq, Hash, PartialEq)]
 pub struct Ed448Context {
+    /// Caller-supplied domain separation string of at most 255 bytes.
     bytes: Vec<u8>,
 }
 
@@ -90,6 +91,7 @@ fn context_bytes(context: Option<&Ed448Context>) -> &[u8] {
 /// RFC 8032 hashes it with `SHAKE256(·, 114)` before every operation. Non-`Clone`, redacted,
 /// and zeroized on drop.
 pub struct Ed448SigningKey {
+    /// Original private seed expanded for signing and public-key derivation.
     seed: SecretBytes<KEY_LEN>,
 }
 
@@ -204,6 +206,7 @@ impl fmt::Debug for Ed448SigningKey {
 /// A validated canonical Ed448 public key.
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
 pub struct Ed448VerifyingKey {
+    /// Canonical compressed public point encoding.
     bytes: [u8; KEY_LEN],
 }
 

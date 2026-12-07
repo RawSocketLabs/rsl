@@ -1,4 +1,4 @@
-//! The `rawsock` injection layer (the `inject` feature) — make an [`ArpPacket`](crate::ArpPacket)
+//! The `rawsock` injection layer (the `inject` feature) — make an [`ArpPacket`]
 //! a `rawsock::Protocol` so it can be framed and injected.
 //!
 //! ARP is a **leaf**: a complete message with no payload, no checksum, and no length field — so

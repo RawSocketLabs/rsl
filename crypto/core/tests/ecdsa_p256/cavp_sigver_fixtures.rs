@@ -5,11 +5,22 @@
 
 /// One published case and NIST's printed verdict.
 pub(crate) struct SigVerCase {
+    /// Message supplied to the signature operation.
     pub(crate) message: &'static str,
+
+    /// Public point x-coordinate under test.
     pub(crate) x: &'static str,
+
+    /// Public point y-coordinate under test.
     pub(crate) y: &'static str,
+
+    /// First signature scalar.
     pub(crate) r: &'static str,
+
+    /// Second signature scalar.
     pub(crate) s: &'static str,
+
+    /// Published pass/fail verdict and diagnostic, when supplied.
     pub(crate) verdict: &'static str,
 }
 

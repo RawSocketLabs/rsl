@@ -1,6 +1,10 @@
+/// Decoded packet with an owned copy of its body.
 #[derive(Debug, PartialEq)]
 pub struct Packet {
+    /// Discriminator from the first input byte.
     pub kind: u8,
+
+    /// Body bytes following the two-byte big-endian length.
     pub payload: Vec<u8>,
 }
 

@@ -45,6 +45,7 @@ const INVERSE_EXPONENT: [u8; 32] = [
 /// Ladder coordinates become private-key dependent, so this type is non-`Copy`, non-`Clone`,
 /// non-formattable, and zeroizing even though the initial input coordinate is public.
 pub(super) struct FieldElement {
+    /// Field coefficients in little-endian radix 2^51 order.
     limbs: [u64; LIMB_COUNT],
 }
 

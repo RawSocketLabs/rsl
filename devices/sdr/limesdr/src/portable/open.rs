@@ -328,11 +328,22 @@ mod tests {
     /// A board that answers as libusdr expects: the detector done at the `done_at`th poll
     /// (`None`: never), a 40 MHz count, version 0x3841, stream control `stream`.
     struct Board {
+        /// Zero-based poll that reports detector completion, or None to time out.
         done_at: Option<u8>,
+
+        /// Number of detector status reads answered.
         polls: u8,
+
+        /// LMS7002M version word returned during probing.
         version: u32,
+
+        /// Initial stream control register value.
         stream: u16,
+
+        /// Number of delay requests observed.
         sleeps: u32,
+
+        /// Last value written to the stream control register.
         stream_written: Option<u16>,
     }
 

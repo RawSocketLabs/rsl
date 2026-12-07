@@ -33,8 +33,12 @@ fn hint() -> Endpoint {
 
 #[test]
 fn second_reply_partial_write_does_not_attempt_a_failure_reply() {
+    /// Test writer that fails after a specified number of bytes.
     struct Limited {
+        /// Underlying scripted exchange.
         script: Script,
+
+        /// Bytes the writer can still accept.
         remaining: usize,
     }
     impl Read for Limited {

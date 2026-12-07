@@ -1,48 +1,49 @@
 error: named tag conditions must nest: `First` and `Second` name crossing ctx parameter sets, so neither is more specific
- --> tests/ui/bin_named_tag_shape.rs:9:5
-  |
-9 |     Second(u8),
-  |     ^^^^^^
+  --> tests/ui/bin_named_tag_shape.rs:12:5
+   |
+12 |     Second(u8),
+   |     ^^^^^^
 
 error: duplicate named tag condition
-  --> tests/ui/bin_named_tag_shape.rs:14:27
+  --> tests/ui/bin_named_tag_shape.rs:19:27
    |
-14 |     #[bin(tag(fid = 0x00, fid = 0x01))]
+19 |     #[bin(tag(fid = 0x00, fid = 0x01))]
    |                           ^^^
 
 error: catch-all is missing selector field `fid`
-  --> tests/ui/bin_named_tag_shape.rs:24:5
+  --> tests/ui/bin_named_tag_shape.rs:32:5
    |
-24 |     Unknown { code: u8, raw: u8 },
+32 |     Unknown {
    |     ^^^^^^^
 
 error: captured selector fields consume no wire bits and cannot have codec directives
-  --> tests/ui/bin_named_tag_shape.rs:34:9
+  --> tests/ui/bin_named_tag_shape.rs:51:9
    |
-34 | /         #[br(temp)]
-35 | |         fid: u8,
+51 | /         /// Captured selector incorrectly marked temporary.
+52 | |         #[br(temp)]
+53 | |         fid: u8,
    | |_______________^
 
 error: a named tag must name a ctx parameter
-  --> tests/ui/bin_named_tag_shape.rs:45:15
+  --> tests/ui/bin_named_tag_shape.rs:67:15
    |
-45 |     #[bin(tag(other = 0x00, code = 0x00))]
+67 |     #[bin(tag(other = 0x00, code = 0x00))]
    |               ^^^^^
 
 error: named tags cannot be mixed with tag = or variant magic dispatch
-  --> tests/ui/bin_named_tag_shape.rs:52:5
+  --> tests/ui/bin_named_tag_shape.rs:76:5
    |
-52 |     First(u8),
+76 |     First(u8),
    |     ^^^^^
 
 error: duplicate named tag condition
-  --> tests/ui/bin_named_tag_shape.rs:62:28
+  --> tests/ui/bin_named_tag_shape.rs:89:28
    |
-62 |     #[bin(tag(code = 0x01, code = 0x02))]
+89 |     #[bin(tag(code = 0x01, code = 0x02))]
    |                            ^^^^
 
 error: a named tag must name a ctx parameter
-  --> tests/ui/bin_named_tag_shape.rs:71:15
-   |
-71 |     #[bin(tag(other = 0x01))]
-   |               ^^^^^
+   --> tests/ui/bin_named_tag_shape.rs:101:15
+    |
+101 |     #[bin(tag(other = 0x01))]
+    |               ^^^^^

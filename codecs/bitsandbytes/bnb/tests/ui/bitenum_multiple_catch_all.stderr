@@ -1,5 +1,5 @@
 error: only one #[catch_all] variant is allowed
-  --> tests/ui/bitenum_multiple_catch_all.rs:14:5
+  --> tests/ui/bitenum_multiple_catch_all.rs:18:5
    |
-14 |     Y(u4),
+18 |     Y(u4),
    |     ^

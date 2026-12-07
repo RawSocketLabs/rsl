@@ -16,8 +16,13 @@ use crate::{
 
 /// Facts and retained input established before an embedded command's reply.
 pub(super) struct AuthenticatedRequest<S> {
+    /// Control stream with any prefetched bytes.
     pub(super) stream: Stream<S>,
+
+    /// Original endpoint from the accepted command.
     pub(super) destination: Endpoint,
+
+    /// Negotiated authentication outcome exposed to policy.
     pub(super) authentication: Authentication,
 }
 

@@ -585,7 +585,7 @@ enum Stage {
     /// Lock poll `poll`.
     Lock(u8),
 
-    /// 10 µs between lock polls.
+    /// Wait 10 µs after the indexed unsuccessful lock poll.
     LockWait(u8),
 
     /// Finished.

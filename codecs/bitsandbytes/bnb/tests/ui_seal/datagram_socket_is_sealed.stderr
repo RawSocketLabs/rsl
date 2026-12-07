@@ -1,13 +1,13 @@
 error[E0277]: the trait bound `MySocket: bnb::net::sealed::Sealed` is not satisfied
- --> tests/ui_seal/datagram_socket_is_sealed.rs:8:25
+ --> tests/ui_seal/datagram_socket_is_sealed.rs:9:25
   |
-8 | impl DatagramSocket for MySocket {
+9 | impl DatagramSocket for MySocket {
   |                         ^^^^^^^^ unsatisfied trait bound
   |
 help: the trait `bnb::net::sealed::Sealed` is not implemented for `MySocket`
- --> tests/ui_seal/datagram_socket_is_sealed.rs:6:1
+ --> tests/ui_seal/datagram_socket_is_sealed.rs:7:1
   |
-6 | struct MySocket;
+7 | struct MySocket;
   | ^^^^^^^^^^^^^^^
 help: the following other types implement trait `bnb::net::sealed::Sealed`
  --> src/net.rs

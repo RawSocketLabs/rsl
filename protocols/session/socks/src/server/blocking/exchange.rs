@@ -108,9 +108,16 @@ impl Server {
 /// ```
 #[must_use = "authorize the exchange or take the request for manual handling"]
 pub struct Exchange<'a> {
+    /// Authenticated client request awaiting authorization.
     request: Request<TcpStream>,
+
+    /// Facts passed to the destination policy.
     info: RequestInfo,
+
+    /// Address of the incoming TCP peer.
     peer: SocketAddr,
+
+    /// Shared server policy and limits applied to this exchange.
     config: &'a ServerConfig,
 }
 
@@ -198,8 +205,13 @@ impl<'a> Exchange<'a> {
 /// ```
 #[must_use = "connect the authorized request or drop it to close the client"]
 pub struct Authorized<'a> {
+    /// Client exchange retained until the outbound result is known.
     exchange: Exchange<'a>,
+
+    /// Permitted numeric destinations in dial order.
     addresses: Vec<SocketAddr>,
+
+    /// Absolute deadline for dialing those destinations.
     until: Instant,
 }
 

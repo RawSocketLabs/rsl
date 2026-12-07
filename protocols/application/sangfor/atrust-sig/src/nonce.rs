@@ -12,6 +12,7 @@ use crate::hex;
 /// so that a client looks like the vendor's.
 #[derive(Clone, Debug)]
 pub struct NonceGenerator {
+    /// Current nonzero residue of the Park–Miller recurrence.
     state: u64,
 }
 

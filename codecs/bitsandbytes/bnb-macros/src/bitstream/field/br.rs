@@ -52,6 +52,7 @@ pub(in crate::bitstream) struct FieldBr {
     /// `Result`); they are mutually exclusive.
     pub(in crate::bitstream) map: Option<syn::Expr>,
 
+    /// Fallible conversion applied to a decoded wire value.
     pub(in crate::bitstream) try_map: Option<syn::Expr>,
 
     /// `#[br(parse_with = <f>)]` — the escape hatch: `f(r) -> Result<T, BitError>`
@@ -85,10 +86,13 @@ pub(in crate::bitstream) struct FieldBr {
     /// skip to the next byte boundary.
     pub(in crate::bitstream) pad_before: Option<syn::Expr>,
 
+    /// Padding amount skipped after decoding the field.
     pub(in crate::bitstream) pad_after: Option<syn::Expr>,
 
+    /// Align to a byte boundary before reading the field.
     pub(in crate::bitstream) align_before: bool,
 
+    /// Align to a byte boundary after reading the field.
     pub(in crate::bitstream) align_after: bool,
 
     /// `#[br(restore_position)]` — read the field (a peek), then rewind the cursor so

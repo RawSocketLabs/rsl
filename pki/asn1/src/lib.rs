@@ -61,7 +61,7 @@ pub struct Tag {
     /// Whether the contents contain nested ASN.1 values.
     pub constructed: bool,
 
-    /// Tag number.
+    /// Numeric identifier within the tag class, including high-tag-number values.
     pub number: u32,
 }
 
@@ -223,8 +223,13 @@ fn source_error(error: BitError) -> Error {
 /// One borrowed DER tag-length-value element.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct Element<'a> {
+    /// Identifier decoded from this element’s leading octets.
     tag: Tag,
+
+    /// Borrowed value octets after the DER length.
     contents: &'a [u8],
+
+    /// Complete input slice, including the identifier and length.
     encoded: &'a [u8],
 }
 
@@ -374,7 +379,10 @@ impl<'a> Element<'a> {
 /// A borrowed ASN.1 bit string.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct BitString<'a> {
+    /// Number of low padding bits in the last payload octet (0–7).
     unused_bits: u8,
+
+    /// Payload octets after the unused-bit count.
     bytes: &'a [u8],
 }
 
@@ -449,8 +457,13 @@ impl fmt::Display for ObjectIdentifier {
 /// A borrowed, forward-only decoder over one DER region.
 #[derive(Debug)]
 pub struct Decoder<'a> {
+    /// DER region from which decoded elements borrow their original encodings.
     input: &'a [u8],
+
+    /// Read position within this region.
     reader: BitReader<'a>,
+
+    /// Number of enclosing regions, starting at zero for the outer input.
     depth: usize,
 }
 
@@ -756,6 +769,7 @@ fn decode_oid(contents: &[u8]) -> Result<ObjectIdentifier> {
 /// Canonical DER encoder backed by `bitsandbytes`' byte sink.
 #[derive(Debug, Default)]
 pub struct Encoder {
+    /// Accumulates the identifier, length and contents of each encoded element.
     writer: BitWriter,
 }
 
@@ -975,9 +989,11 @@ mod tests {
 
     #[test]
     fn standard_derived_sequence_round_trip_and_exact_span() {
+        /// Test frame carrying DER inside a length-prefixed binary message.
         #[bnb::bin(big)]
         #[derive(Debug)]
         struct Envelope {
+            /// DER payload preceded by its 16-bit byte count.
             #[brw(count_prefix = u16)]
             bytes: Vec<u8>,
         }

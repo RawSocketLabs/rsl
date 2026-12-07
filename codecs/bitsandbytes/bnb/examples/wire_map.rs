@@ -14,8 +14,13 @@ use bnb::bin;
 #[bin(big)]
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct WireColor {
+    /// Red intensity byte.
     r: u8,
+
+    /// Green intensity byte.
     g: u8,
+
+    /// Blue intensity byte.
     b: u8,
 }
 
@@ -47,7 +52,10 @@ impl bnb::FixedBitLen for Rgb {
 #[bin(big)]
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct Pixel {
+    /// Logical color encoded as three channel bytes.
     color: Rgb,
+
+    /// Opacity byte following the color channels.
     alpha: u8,
 }
 

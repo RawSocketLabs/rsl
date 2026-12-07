@@ -14,7 +14,13 @@ pub(super) enum Magic {
     /// A byte-aligned unsigned integer literal — the expression and its byte width.
     /// `value` is boxed: `syn::Expr` is large (~240 bytes), so an unboxed variant would
     /// dominate the enum's size (`clippy::large_enum_variant`).
-    Int { value: Box<syn::Expr>, width: usize },
+    Int {
+        /// Unsigned literal used in generated comparisons and writes.
+        value: Box<syn::Expr>,
+
+        /// Width of the discriminator in bytes.
+        width: usize,
+    },
 }
 
 /// The unsigned integer type token for a byte width (1/2/4/8/16).

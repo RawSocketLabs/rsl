@@ -14,9 +14,15 @@ use std::{
     net::SocketAddr,
 };
 
+/// Simulates short nonblocking I/O with reproducible interruptions.
 struct Fragmented<'a> {
+    /// Bytes available to successful reads and the current cursor position.
     input: Cursor<&'a [u8]>,
+
+    /// Maximum bytes transferred by a successful read or write.
     chunk: usize,
+
+    /// Count of attempted operations used to schedule blocking and interruptions.
     operations: usize,
 }
 impl Fragmented<'_> {

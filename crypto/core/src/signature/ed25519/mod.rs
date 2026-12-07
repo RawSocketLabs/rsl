@@ -28,7 +28,7 @@
 //! | `B`, `A`, `R` | [`point::EdwardsPoint`] | Extended-coordinate points with canonical encoding. |
 //! | `L`, `r`, `k`, `S` | [`scalar::Scalar`] | Prime-order scalar residues and canonical `S`. |
 //! | private seed | [`Ed25519SigningKey`] | The original 32 random bytes, not an X25519 scalar. |
-//! | `ENC(R) || ENC(S)` | [`Ed25519Signature`] | Detached 64-byte signature. |
+//! | `ENC(R) \|\| ENC(S)` | [`Ed25519Signature`] | Detached 64-byte signature. |
 //! | `dom2(F, C)` | private `api::dom2` | `"SigEd25519 no Ed25519 collisions" \|\| F \|\| len(C) \|\| C`; empty for pure Ed25519. |
 //! | `C` | [`Ed25519Context`] | A 1–255 byte public context string. |
 //! | `PH(M)` | [`Sha512Digest`](crate::digest::sha2::sha512::Sha512Digest) | The Ed25519ph prehash `SHA-512(M)`. |

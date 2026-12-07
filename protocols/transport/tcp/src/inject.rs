@@ -1,10 +1,10 @@
 //! The `rawsock` injection layer (the `inject` feature) — compose a TCP header with a payload
 //! and encode it as a real, checksummed segment.
 //!
-//! [`Tcp`] wraps a [`TcpHeader`](crate::TcpHeader) plus a payload and implements
+//! [`Tcp`] wraps a [`TcpHeader`] plus a payload and implements
 //! [`rawsock::Protocol`]. Encoding is **dual-use**:
 //! - [`encode`](rawsock::ProtocolExt::encode) (compliant) computes the checksum from the
-//!   enclosing IPv4 pseudo-header (handed down in the [`Context`]); with no pseudo-header it
+//!   enclosing IPv4 pseudo-header (handed down in the [`rawsock::Context`]); with no pseudo-header it
 //!   stays as built. TCP has no length field of its own (the IP layer carries it).
 //! - [`encode_raw`](rawsock::ProtocolExt::encode_raw) (verbatim) emits `.header`'s `checksum`
 //!   exactly as set — forge it by writing the field.
@@ -12,7 +12,7 @@
 use crate::TcpHeader;
 use rawsock::{Context, Layer, Protocol, Pseudo, internet_checksum};
 
-/// A TCP layer for rawsock composition: a [`TcpHeader`](crate::TcpHeader) over a payload `P`
+/// A TCP layer for rawsock composition: a [`TcpHeader`] over a payload `P`
 /// (another [`Protocol`] or raw `Vec<u8>`).
 #[derive(Clone, Debug)]
 pub struct Tcp<P> {
@@ -26,7 +26,7 @@ pub struct Tcp<P> {
 
 impl<P> Tcp<P> {
     /// A TCP layer wrapping `header` over `payload`. Build `header` with
-    /// [`TcpHeader::segment`](crate::TcpHeader::segment) (or the struct literal to forge).
+    /// [`TcpHeader::segment`] (or the struct literal to forge).
     pub fn new(header: TcpHeader, payload: P) -> Self {
         Self { header, payload }
     }

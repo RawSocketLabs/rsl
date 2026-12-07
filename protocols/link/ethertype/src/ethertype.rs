@@ -34,7 +34,7 @@ pub enum EtherType {
     /// Address Resolution Protocol.
     ARP = 0x0806,
 
-    /// Wake-on-LAN.
+    /// Identifies a Wake-on-LAN payload carried directly in an Ethernet frame.
     WakeOnLAN = 0x0842,
 
     /// Internet Protocol version 6.

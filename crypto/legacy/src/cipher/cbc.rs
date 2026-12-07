@@ -59,6 +59,7 @@ use crypto::cipher::BlockCipher;
 /// At construction this contains the profile-supplied IV. After processing a block it contains
 /// that block's ciphertext. Encryption and decryption directions need independent states.
 pub struct CbcState<B> {
+    /// IV before the first block, then the ciphertext block from the preceding step.
     block: B,
 }
 

@@ -71,6 +71,7 @@ const RX_CHANNELS: usize = 2;
 /// (or before anything was set).
 #[derive(Debug, Default)]
 pub(crate) struct RxGainState {
+    /// Last requested manual gain in dB per RX channel, cleared when AGC takes over.
     manual_db: [Cell<Option<i32>>; RX_CHANNELS],
 }
 
@@ -153,15 +154,23 @@ mod tests {
     use super::*;
     use std::cell::RefCell;
 
+    /// Gain-setting operation recorded by the test driver.
     #[derive(Clone, Copy, Debug, PartialEq)]
     enum Call {
+        /// Channel and gain-control mode requested.
         Mode(bladerf_channel, BladeRFGainMode),
+
+        /// Channel and overall gain requested in dB.
         Gain(bladerf_channel, i32),
     }
 
+    /// Test driver that captures the order of gain changes.
     #[derive(Default)]
     struct Recorder {
+        /// Gain operations in invocation order, including rejected writes.
         calls: RefCell<Vec<Call>>,
+
+        /// Makes gain writes return a range error.
         reject_gain: bool,
     }
 

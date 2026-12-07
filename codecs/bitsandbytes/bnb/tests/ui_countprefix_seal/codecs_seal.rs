@@ -4,6 +4,7 @@
 use bnb::bitstream::CountPrefix;
 use bnb::codecs::leb128::Varint;
 
+/// External byte wrapper attempting to implement the sealed count-prefix and varint traits.
 #[derive(Clone, Copy)]
 struct MyPrefix(u8);
 

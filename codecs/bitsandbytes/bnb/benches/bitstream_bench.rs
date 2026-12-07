@@ -7,32 +7,46 @@ use bnb::{BitDecode, BitEncode, BitEnum, u1, u2, u3, u4, u5, u6, u7, u48, u108};
 use criterion::{Criterion, criterion_group};
 use std::hint::black_box;
 
+/// 48-bit sync marker nested between the two wide burst fields.
 #[derive(BitEnum, Copy, Clone, Eq, PartialEq, Debug)]
 #[bit_enum(u48)]
 #[repr(u64)]
 enum Sync {
+    /// Recognized base-station voice sync pattern.
     BaseVoice = 0x755F_D7DF_75F7,
 
+    /// Carries any other 48-bit pattern verbatim.
     #[catch_all]
     Unknown(u48),
 }
 
+/// Two 108-bit payload halves separated by a 48-bit sync marker.
 #[derive(BitDecode, BitEncode, Copy, Clone)]
 struct Burst {
+    /// Payload bits preceding the marker.
     p1: u108,
+
+    /// Sync pattern identifying the burst.
     sync: Sync,
+
+    /// Payload bits following the marker.
     p2: u108,
 }
 
+/// DMR-shaped fixture for unaligned wide-field reads and writes.
 #[derive(BitDecode, BitEncode, Copy, Clone)]
 struct Frame {
+    /// Four-bit color code.
     cc: u4,
 
+    /// Four-bit data type.
     dt: u4,
 
+    /// Nested payload halves and sync marker.
     #[nested]
     burst: Burst,
 
+    /// Two trailing checksum bytes.
     crc: [u8; 2],
 }
 
@@ -65,10 +79,19 @@ fn bench_codec(c: &mut Criterion) {
 #[derive(BitDecode, BitEncode, Clone)]
 #[bit_stream(allow_byte_aligned)]
 struct Packet {
+    /// Leading 16-bit version word.
     version: u16,
+
+    /// Flag word following the version.
     flags: u16,
+
+    /// 32-bit length field in the benchmark header.
     length: u32,
+
+    /// 32-bit sequence number.
     seq: u32,
+
+    /// Fixed 32-byte payload.
     payload: [u8; 32],
 }
 
@@ -98,24 +121,60 @@ macro_rules! sub_byte_run {
     ($name:ident $(, $order:meta)?) => {
         #[derive(BitDecode, BitEncode, Copy, Clone)]
         $(#[$order])?
+        /// Packed 72-bit fixture for comparing sub-byte operations across bit orders.
         struct $name {
+            /// 1-bit slice starting at bit offset 0 in the packed input.
             a: u1,
+
+            /// 7-bit slice starting at bit offset 1 in the packed input.
             b: u7,
+
+            /// 3-bit slice starting at bit offset 8 in the packed input.
             c: u3,
+
+            /// 5-bit slice starting at bit offset 11 in the packed input.
             d: u5,
+
+            /// 2-bit slice starting at bit offset 16 in the packed input.
             e: u2,
+
+            /// 6-bit slice starting at bit offset 18 in the packed input.
             f: u6,
+
+            /// 4-bit slice starting at bit offset 24 in the packed input.
             g: u4,
+
+            /// 4-bit slice starting at bit offset 28 in the packed input.
             h: u4,
+
+            /// 5-bit slice starting at bit offset 32 in the packed input.
             i: u5,
+
+            /// 3-bit slice starting at bit offset 37 in the packed input.
             j: u3,
+
+            /// 7-bit slice starting at bit offset 40 in the packed input.
             k: u7,
+
+            /// 1-bit slice starting at bit offset 47 in the packed input.
             l: u1,
+
+            /// 6-bit slice starting at bit offset 48 in the packed input.
             m: u6,
+
+            /// 2-bit slice starting at bit offset 54 in the packed input.
             n: u2,
+
+            /// 3-bit slice starting at bit offset 56 in the packed input.
             o: u3,
+
+            /// 3-bit slice starting at bit offset 59 in the packed input.
             p: u3,
+
+            /// 6-bit slice starting at bit offset 62 in the packed input.
             q: u6,
+
+            /// 4-bit slice starting at bit offset 68 in the packed input.
             r: u4,
         }
     };
@@ -146,9 +205,11 @@ fn bench_sub_byte(c: &mut Criterion) {
 /// Numeric dispatch isolated from allocations owned by decoded payloads.
 #[bnb::bin(big)]
 enum NumericDispatch {
+    /// Word payload selected by tag 1.
     #[bin(magic = 1u8)]
     Value(u32),
 
+    /// No payload after tag 2.
     #[bin(magic = 2u8)]
     Empty,
 }
@@ -156,9 +217,11 @@ enum NumericDispatch {
 /// Fixed-byte dispatch with allocation-free successful payloads.
 #[bnb::bin(big)]
 enum BytesDispatch {
+    /// Word payload selected by DATA.
     #[bin(magic = b"DATA")]
     Value(u32),
 
+    /// No payload after STOP.
     #[bin(magic = b"STOP")]
     Empty,
 }
@@ -260,27 +323,35 @@ fn probe_bytes(valid: bool) {
 /// dispatch tries them in declaration order, so the last variant pays for seven misses.
 #[bnb::bin(big)]
 enum MixedMagic {
+    /// Word payload selected by the AB prefix.
     #[bin(magic = b"AB")]
     First(u32),
 
+    /// Word payload selected by the CDE prefix.
     #[bin(magic = b"CDE")]
     Second(u32),
 
+    /// Word payload selected by the FGHI prefix.
     #[bin(magic = b"FGHI")]
     Third(u32),
 
+    /// Word payload selected by the JK prefix.
     #[bin(magic = b"JK")]
     Fourth(u32),
 
+    /// Word payload selected by the LMNOP prefix.
     #[bin(magic = b"LMNOP")]
     Fifth(u32),
 
+    /// Word payload selected by the QRS prefix.
     #[bin(magic = b"QRS")]
     Sixth(u32),
 
+    /// Word payload selected by the TUVWXY prefix.
     #[bin(magic = b"TUVWXY")]
     Seventh(u32),
 
+    /// Word payload selected by the Z0 prefix.
     #[bin(magic = b"Z0")]
     Eighth(u32),
 }

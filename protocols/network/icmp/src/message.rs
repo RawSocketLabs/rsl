@@ -1,4 +1,4 @@
-//! A typed **view** over an ICMP message — the flat [`IcmpHeader`](crate::IcmpHeader) plus its
+//! A typed **view** over an ICMP message — the flat [`IcmpHeader`] plus its
 //! data, classified into the common message kinds.
 //!
 //! Like the `tcp` crate's `TcpOption`, this is a lens, not the codec: [`IcmpHeader`] stays the

@@ -37,21 +37,41 @@ const REGISTER_SPACE: usize = 0x1_0000;
 pub(crate) enum Action {
     /// Send one command frame on endpoint 0x01, keeping its identity until it completes.
     Write {
+        /// Operation identifier echoed by the executor on completion.
         id: u64,
+
+        /// Prepared register command to submit to the OUT endpoint.
         frame: Frame,
+
+        /// Remaining duration allowed for this transfer.
         timeout: Duration,
     },
 
     /// Receive one whole register readback transfer on endpoint 0x81.
-    Readback { id: u64, timeout: Duration },
+    Readback {
+        /// Operation identifier echoed by the executor on completion.
+        id: u64,
+
+        /// Remaining duration allowed for this transfer.
+        timeout: Duration,
+    },
 
     /// Receive one whole IRQ transfer on 0x82 without restarting the completion deadline.
-    Notification { id: u64, timeout: Duration },
+    Notification {
+        /// Operation identifier echoed by the executor on completion.
+        id: u64,
+
+        /// Remaining duration allowed for this transfer.
+        timeout: Duration,
+    },
 
     /// The words read, or the SPI reply as the single word; only the first `len` are valid.
     /// A register write completes with none.
     Complete {
+        /// Register readback or a single SPI reply in the valid prefix.
         words: [u32; MAX_READ_WORDS],
+
+        /// Number of valid words, zero after a register write.
         len: usize,
     },
 }
@@ -63,10 +83,16 @@ enum Reply {
     None,
 
     /// `count` raw words on 0x81.
-    Readback { count: usize },
+    Readback {
+        /// Expected number of 32-bit register values.
+        count: usize,
+    },
 
     /// The scalar IRQ `event` on 0x82, among any unrelated records.
-    Notification { event: u8 },
+    Notification {
+        /// IRQ number identifying the expected SPI result.
+        event: u8,
+    },
 }
 
 /// Only one command and its reply can be in flight for this transaction.
@@ -79,10 +105,16 @@ enum Phase {
     Writing,
 
     /// Waiting for `count` raw readback words.
-    Readback { count: usize },
+    Readback {
+        /// Expected number of 32-bit register values.
+        count: usize,
+    },
 
     /// Waiting for the scalar IRQ `event`, possibly among unrelated notifications.
-    Notification { event: u8 },
+    Notification {
+        /// IRQ number identifying the expected SPI result.
+        event: u8,
+    },
 
     /// The terminal result was delivered exactly once.
     Complete,

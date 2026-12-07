@@ -22,10 +22,13 @@ use super::{BitError, BitReader, BitWriter, Layout, SeekSource, Sink, Source};
 /// bump (zero copy).
 #[derive(Clone, Debug)]
 pub struct BytesReader {
+    /// Shared input allocation used when slicing byte-aligned fields.
     data: bytes::Bytes,
 
+    /// Offset of the next input bit from the start of the buffer.
     bit_pos: usize,
 
+    /// Bit and byte ordering used when decoding values.
     layout: Layout,
 
     /// Nesting of generated element loops; see [`MAX_DECODE_DEPTH`](super::MAX_DECODE_DEPTH).
@@ -121,6 +124,7 @@ impl SeekSource for BytesReader {}
 /// [`freeze`]: BytesWriter::freeze
 #[derive(Clone, Debug, Default)]
 pub struct BytesWriter {
+    /// Bit-oriented writer whose completed allocation becomes the output Bytes.
     inner: BitWriter,
 }
 
@@ -179,7 +183,10 @@ impl Sink for BytesWriter {
 /// from `start`, where the message begins.
 #[cfg(feature = "tokio")]
 struct Appended<'a> {
+    /// Destination buffer including bytes from previous frames.
     dst: &'a mut bytes::BytesMut,
+
+    /// Destination length in bytes before this frame was started.
     start: usize,
 }
 
@@ -209,9 +216,16 @@ impl Appendable for Appended<'_> {
 /// whatever it appended, so the buffer never holds part of a message.
 #[cfg(feature = "tokio")]
 pub(crate) struct FrameWriter<'a> {
+    /// Writable suffix belonging to this frame.
     out: Appended<'a>,
+
+    /// Cursor offset in bits from the start of the frame.
     bit_pos: usize,
+
+    /// Bit and byte order for encoding this frame.
     layout: Layout,
+
+    /// Set on commit so dropping the writer preserves appended bytes.
     kept: bool,
 }
 

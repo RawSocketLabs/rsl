@@ -43,22 +43,22 @@ const GENERATOR: &CStr = c"/dm/sdr/0/tfe/generator/const";
 /// One call, made the same way on both sides.
 #[derive(Clone, Copy, Debug)]
 enum Call {
-    /// `set_rx_sample_rate`.
+    /// `set_rx_sample_rate` with the requested samples per second.
     Rate(u32),
 
     /// `set_rx_frequency`.
     RxFrequency(u32),
 
-    /// `set_tx_frequency`.
+    /// `set_tx_frequency` with the requested LO frequency in hertz.
     Frequency(u32),
 
-    /// `set_tx_bandwidth`.
+    /// `set_tx_bandwidth` with the requested bandwidth in hertz.
     Bandwidth(u32),
 
     /// libusdr's `tx/path` set to a string; usdr's `set_tx_path`.
     Path(&'static CStr, TxPath),
 
-    /// libusdr's numeric control `path` set to `value`; usdr's matching call.
+    /// libusdr control path and numeric value, followed by the equivalent typed TX control.
     Set(&'static CStr, u64, Typed),
 }
 
@@ -68,7 +68,7 @@ enum Typed {
     /// `set_tx_gain`.
     Gain(TxGain),
 
-    /// `set_tx_dc_offset`.
+    /// `set_tx_dc_offset` with the I value followed by the Q value.
     DcOffset(TxDcOffset, TxDcOffset),
 
     /// `set_tx_iq_correction`.

@@ -9,20 +9,25 @@
 
 use bnb::bin;
 
+/// Entry containing two differently validated NUL-terminated strings.
 #[bin(big)]
 #[derive(Debug, PartialEq, Eq, Clone)]
 struct Entry {
+    /// Entry identifier preceding both strings.
     id: u16,
 
+    /// Raw name bytes before the NUL terminator.
     #[br(parse_with = bnb::codecs::cstring::parse)]
     #[bw(write_with = bnb::codecs::cstring::write)]
     #[try_str]
-    name: Vec<u8>, // raw bytes: any non-NUL content, dual-use permissive
+    name: Vec<u8>,
 
+    /// Title decoded from UTF-8 before its NUL terminator.
     #[br(parse_with = bnb::codecs::cstring::parse_utf8)]
     #[bw(write_with = bnb::codecs::cstring::write_utf8)]
-    title: String, // UTF-8: decode validates (a String can't hold invalid bytes)
+    title: String,
 
+    /// Flag byte following both terminators.
     flags: u8,
 }
 

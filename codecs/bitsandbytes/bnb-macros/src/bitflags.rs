@@ -14,8 +14,12 @@ use syn::ext::IdentExt;
 use syn::parse::{Parse, ParseStream};
 use syn::{Attribute, Ident, ItemStruct, LitInt, Token, Type, parse_macro_input};
 
+/// Storage and serialization options parsed from the bitflags attribute.
 struct Args {
+    /// Integer type holding the flag mask.
     backing: Ident,
+
+    /// Use big-endian byte order when serializing the backing integer.
     big: bool,
 }
 
@@ -46,7 +50,9 @@ impl Parse for Args {
     }
 }
 
+/// One named bit and the attributes retained during expansion.
 struct Flag {
+    /// Field name used for the generated flag accessors.
     ident: Ident,
 
     /// Const name (upper-cased field name): `fin` -> `FIN`.
@@ -55,6 +61,7 @@ struct Flag {
     /// Bit position.
     bit: u32,
 
+    /// Field attributes forwarded to the generated flag constant.
     forward: Vec<Attribute>,
 }
 
@@ -115,6 +122,7 @@ fn expand_inner(args: &Args, item: &ItemStruct) -> syn::Result<TokenStream2> {
         #(#outer)*
         #repr_attr
         #vis struct #name {
+            /// Raw flag mask, including any retained unknown bits.
             value: #backing,
         }
 

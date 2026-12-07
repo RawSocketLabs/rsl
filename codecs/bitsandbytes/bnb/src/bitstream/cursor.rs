@@ -32,12 +32,16 @@ use super::{BitError, ErrorKind, Layout, Sink, Source, sealed};
 /// ```
 #[derive(Clone, Debug)]
 pub struct BitReader<'a> {
+    /// Borrowed source bytes.
     pub(super) bytes: &'a [u8],
 
+    /// Offset of the next bit from the start of the source.
     pub(super) bit_pos: usize,
 
+    /// Order of bits within each byte.
     pub(super) order: BitOrder,
 
+    /// Order of bytes in multibyte values.
     pub(super) byte: ByteOrder,
 
     /// Nesting of generated element loops; see [`MAX_DECODE_DEPTH`].
@@ -210,12 +214,16 @@ impl<'a> BitReader<'a> {
 /// ```
 #[derive(Default)]
 pub struct BitWriter {
+    /// Written bytes, including a possible partial final byte.
     pub(super) bytes: Vec<u8>,
 
+    /// Position of the next bit write in the output.
     pub(super) bit_pos: usize,
 
+    /// Order of bits within each byte.
     pub(super) order: BitOrder,
 
+    /// Order of bytes in multibyte values.
     pub(super) byte: ByteOrder,
 
     /// Optional per-encode scratch (see [`Sink::scratch`]); not part of the written bytes.
@@ -690,6 +698,7 @@ mod unit {
 
     #[test]
     fn oversized_custom_bits_reports_width_error_before_byte_swap() {
+        /// Test implementation claiming 136 bits to exercise cursor width checks.
         #[derive(Clone, Copy)]
         struct InvalidWidth;
         impl Bits for InvalidWidth {

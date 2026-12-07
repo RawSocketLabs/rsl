@@ -14,12 +14,21 @@ mod e2e {
     #[bin(big, magic = b"RPC")]
     #[derive(Debug, Clone, PartialEq, Eq)]
     enum Rpc {
+        /// Request carrying a sequence number.
         #[bin(magic = 0x01u8)]
-        Ping { seq: u32 },
+        Ping {
+            /// Sequence number attached to the request.
+            seq: u32,
+        },
 
+        /// Reply carrying a sequence number.
         #[bin(magic = 0x02u8)]
-        Pong { seq: u32 },
+        Pong {
+            /// Sequence number returned in the reply.
+            seq: u32,
+        },
 
+        /// Terminal message without a payload.
         #[bin(magic = 0x03u8)]
         Bye,
     }

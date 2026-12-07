@@ -6,19 +6,30 @@ use thiserror::Error;
 pub const USERNAME_PASSWORD_VERSION: u8 = 1;
 const MAX_LEN: usize = u8::MAX as usize;
 
+/// Length violations in a username/password negotiation request.
 #[derive(Clone, Copy, Debug, Error, PartialEq, Eq)]
 enum ValidationError {
+    /// The username field is empty.
     #[error("username must contain at least one byte")]
     EmptyUsername,
 
+    /// The username exceeds the one-byte length limit.
     #[error("username length {user} exceeds {MAX_LEN}")]
-    UsernameTooLong { user: usize },
+    UsernameTooLong {
+        /// Number of bytes in the supplied username.
+        user: usize,
+    },
 
+    /// The password field is empty.
     #[error("password must contain at least one byte")]
     EmptyPassword,
 
+    /// The password exceeds the one-byte length limit.
     #[error("password length {pass} exceeds {MAX_LEN}")]
-    PasswordTooLong { pass: usize },
+    PasswordTooLong {
+        /// Number of bytes in the supplied password.
+        pass: usize,
+    },
 }
 
 /// A username/password authentication request: `VER`, `ULEN`, `UNAME`, `PLEN`, `PASSWD`

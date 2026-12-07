@@ -282,7 +282,10 @@ mod tests {
     /// What a sequence did: GPO writes as `(bank, data)` and sleeps in microseconds.
     #[derive(Debug, PartialEq, Eq)]
     enum Done {
+        /// Bank selected by the GPO write and data written to that bank.
         Gpo(u32, u32),
+
+        /// Requested wait duration in microseconds.
         Sleep(u128),
     }
 

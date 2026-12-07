@@ -4,57 +4,137 @@ use crate::ffi::{DSDStationType, DSDSyncType};
 
 #[cxx::bridge()]
 pub mod ffi {
+    /// Station role reported for the current signal.
     #[repr(u32)]
     #[derive(Debug)]
     pub enum DSDStationType {
+        /// The current signal has no applicable station role.
         DSDStationTypeNotApplicable,
+
+        /// Transmission identified as coming from a base station.
         DSDBaseStation,
+
+        /// Transmission identified as coming from a mobile station.
         DSDMobileStation,
     }
 
+    /// Frame decoder selection passed to DSDcc.
     #[repr(u32)]
     pub enum DSDDecodeMode {
+        /// Select the frame formats supported at the current symbol rate.
         DSDDecodeAuto,
+
+        /// Clear the enabled frame decoders when this mode is selected.
         DSDDecodeNone,
+
+        /// Decode APCO Project 25 Phase 1 frames.
         DSDDecodeP25P1,
+
+        /// Decode D-STAR frames.
         DSDDecodeDStar,
+
+        /// Decode the 4.8 kbit/s NXDN format.
         DSDDecodeNXDN48,
+
+        /// Decode the 9.6 kbit/s NXDN format.
         DSDDecodeNXDN96,
+
+        /// Decode ProVoice frames.
         DSDDecodeProVoice,
+
+        /// Decode Digital Mobile Radio frames.
         DSDDecodeDMR,
+
+        /// Decode X2-TDMA frames.
         DSDDecodeX2TDMA,
+
+        /// Decode digital Private Mobile Radio frames.
         DSDDecodeDPMR,
+
+        /// Decode Yaesu System Fusion frames.
         DSDDecodeYSF,
     }
 
+    /// Frame synchronization pattern reported by DSDcc.
     #[repr(u32)]
     #[derive(Debug)]
     pub enum DSDSyncType {
+        /// Positive-polarity P25 Phase 1 sync.
         DSDSyncP25p1P,
+
+        /// Inverted P25 Phase 1 sync.
         DSDSyncP25p1N,
+
+        /// Positive-polarity X2-TDMA data sync.
         DSDSyncX2TDMADataP,
+
+        /// Inverted X2-TDMA voice sync.
         DSDSyncX2TDMAVoiceN,
+
+        /// Positive-polarity X2-TDMA voice sync.
         DSDSyncX2TDMAVoiceP,
+
+        /// Inverted X2-TDMA data sync.
         DSDSyncX2TDMADataN,
+
+        /// Positive-polarity D-STAR sync.
         DSDSyncDStarP,
+
+        /// Inverted D-STAR sync.
         DSDSyncDStarN,
+
+        /// Positive-polarity NXDN sync.
         DSDSyncNXDNP,
+
+        /// Inverted NXDN sync.
         DSDSyncNXDNN,
+
+        /// Base-station DMR data burst.
         DSDSyncDMRDataP,
+
+        /// Mobile-station DMR data burst.
         DSDSyncDMRDataMS,
+
+        /// Base-station DMR voice burst.
         DSDSyncDMRVoiceP,
+
+        /// Mobile-station DMR voice burst.
         DSDSyncDMRVoiceMS,
+
+        /// Positive-polarity ProVoice sync.
         DSDSyncProVoiceP,
+
+        /// Inverted ProVoice sync.
         DSDSyncProVoiceN,
+
+        /// Positive-polarity NXDN data sync.
         DSDSyncNXDNDataP,
+
+        /// Inverted NXDN data sync.
         DSDSyncNXDNDataN,
+
+        /// Positive-polarity D-STAR header sync.
         DSDSyncDStarHeaderP,
+
+        /// Inverted D-STAR header sync.
         DSDSyncDStarHeaderN,
+
+        /// dPMR frame sync.
         DSDSyncDPMR,
+
+        /// dPMR packet sync.
         DSDSyncDPMRPacket,
+
+        /// dPMR payload sync.
         DSDSyncDPMRPayload,
+
+        /// dPMR end-of-transmission sync.
         DSDSyncDPMREnd,
+
+        /// Yaesu System Fusion frame sync.
         DSDSyncYSF,
+
+        /// No frame sync identified.
         DSDSyncNone,
     }
 
@@ -80,7 +160,9 @@ pub mod ffi {
     }
 }
 
+/// Stateful digital-speech decoder fed one signed sample at a time.
 pub struct DSDDecoder {
+    /// Owns the native decoder and its accumulated state.
     internal: cxx::UniquePtr<ffi::DSDDecoder>,
 }
 

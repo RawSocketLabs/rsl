@@ -18,11 +18,14 @@ use bnb::{ErrorKind, WireLen, bin};
 #[bin(big)]
 #[derive(Debug, PartialEq)]
 struct Batch {
+    /// Number of items, derived from the vector in automatic mode.
     #[bw(auto_len = count(items))]
     len: WireLen<u8>,
 
+    /// Flag byte between the count and its collection.
     flags: u8,
 
+    /// Big-endian words sized by the preceding count.
     #[br(count = len.to_count())]
     items: Vec<u16>,
 }
@@ -31,19 +34,28 @@ struct Batch {
 #[bin(big)]
 #[derive(Debug, Clone, PartialEq)]
 struct Header {
+    /// Transaction identifier preceding the section counts.
     id: u16,
+
+    /// Number of entries expected in the question section.
     questions: WireLen<u16>,
+
+    /// Number of entries expected in the answer section.
     answers: WireLen<u16>,
 }
 
+/// Message whose nested header sizes two following sections.
 #[bin(big, auto_len(header.questions = count(questions), header.answers = count(answers)))]
 #[derive(Debug, PartialEq)]
 struct Message {
+    /// Identifier and section counts stored before the collections.
     header: Header,
 
+    /// One byte per question in this example.
     #[br(count = header.questions.to_count())]
     questions: Vec<u8>,
 
+    /// One word per answer in this example.
     #[br(count = header.answers.to_count())]
     answers: Vec<u16>,
 }

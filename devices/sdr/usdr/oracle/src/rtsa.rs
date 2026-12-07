@@ -1,9 +1,8 @@
 //! libusdr's RTSA histogram (`xdsp/rtsa_functions.c`), called through its own dispatchers,
 //! which return the generic (scalar) kernels in the vendored build.
 //!
-//! `rtsa_calc_depth` and `rtsa_fill_hwi16_consts` are `static inline` in the header, not
-//! compiled symbols; calling them needs a C shim this crate does not have yet, so callers
-//! supply the settings `rtsa_calc_depth` would complete.
+//! The depth calculation calls the header's inline `rtsa_calc_depth` through a C shim.
+//! The generic integer kernel ignores the hardware-specific constants.
 
 use std::ffi::{c_char, c_uint};
 use std::ptr;
@@ -21,19 +20,19 @@ pub struct Settings {
     /// `lower_pwr_bound`, dB.
     pub lower_pwr_bound: i16,
 
-    /// `divs_for_dB`.
+    /// Power steps per decibel in a histogram column.
     pub divs_for_db: c_uint,
 
-    /// `rtsa_depth`.
+    /// Number of cells in each FFT bin’s histogram column.
     pub rtsa_depth: c_uint,
 
-    /// `charging_frame`.
+    /// FFT frames for one full charge or discharge before applying the speed coefficients.
     pub charging_frame: c_uint,
 
-    /// `raise_coef`.
+    /// Multiplier for the histogram charge rate.
     pub raise_coef: c_uint,
 
-    /// `decay_coef`.
+    /// Factor extending the histogram discharge period.
     pub decay_coef: c_uint,
 }
 
@@ -62,7 +61,7 @@ struct Diap {
 #[repr(C)]
 #[derive(Default)]
 struct HwConsts {
-    /// `org_scale`.
+    /// Original input scaling factor, unused by the generic kernel.
     org_scale: f32,
 
     /// `nfft`, `c0`, `c1`, `ndivs_for_dB`, `shr0`, `shr1`.

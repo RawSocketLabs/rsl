@@ -10,8 +10,12 @@ use std::task::{Context, Poll};
 use std::time::{Duration, Instant};
 use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
 
+/// Read-only handshake input for measuring fragmented reads.
 struct Input<'a> {
+    /// Unread suffix of the benchmark input.
     bytes: &'a [u8],
+
+    /// Maximum bytes returned by one read.
     chunk: usize,
 }
 

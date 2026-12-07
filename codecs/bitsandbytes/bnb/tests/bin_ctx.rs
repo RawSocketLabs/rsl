@@ -8,23 +8,28 @@ mod macro_ {
 
     use bnb::{ErrorKind, bin, u4};
 
-    // --- A child whose length depends on context passed by the parent (a TLV-ish
-    // shape: the parent reads a length/tag, the child is parsed accordingly). ---
+    /// Child payload whose parent supplies its byte count.
     #[bin(ctx(n: u8))]
     #[derive(Debug, PartialEq, Eq, Clone)]
     struct Value {
+        /// Four flag bits preceding the byte sequence.
         flag: u4,
 
-        #[br(count = n)] // uses the ctx param
+        /// Data selected by the length in the parent context.
+        #[br(count = n)]
         data: Vec<u8>,
     }
 
+    /// Frame forwarding its decoded length to a nested value.
     #[bin]
     #[derive(Debug, PartialEq, Eq, Clone)]
     struct Tlv {
+        /// Byte count forwarded to the child.
         n: u8,
 
-        #[br(ctx { n })] // `n` is a parent FIELD -> resolves to self.n on encode
+        /// Nested payload receiving its length from the stored parent field, including during
+        /// encoding.
+        #[br(ctx { n })]
         value: Value,
     }
 
@@ -55,24 +60,32 @@ mod macro_ {
         );
     }
 
-    // --- A SEQUENCE-OF whose elements each need the parent's own context. ---
+    /// Sequence element whose byte count comes from the version context shared by the parent’s
+    /// collection.
     #[bin(ctx(version: u8))]
     #[derive(Debug, PartialEq, Eq, Clone)]
     struct Item {
+        /// Four-bit element discriminator.
         kind: u4,
 
+        /// Element bytes whose count is taken from the version context.
         #[br(count = version)]
         data: Vec<u8>,
     }
 
+    /// Counted sequence whose elements share the container version.
     #[bin(ctx(version: u8))]
     #[derive(Debug, PartialEq, Eq, Clone)]
     struct Container {
+        /// Four-bit prefix before the element count.
         flags: u4,
 
+        /// Number of elements in the sequence.
         n: u16,
 
-        #[br(count = n, ctx { version })] // `version` is a parent CTX PARAM -> stays a local
+        /// Elements sharing the parent’s external version parameter. Encoding forwards the
+        /// parameter directly.
+        #[br(count = n, ctx { version })]
         items: Vec<Item>,
     }
 

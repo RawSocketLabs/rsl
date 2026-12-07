@@ -39,8 +39,13 @@ mod interop {
 
     /// A socket that keeps a copy of everything sent and received.
     struct Recorder {
+        /// Live test connection to the reference peer.
         socket: TcpStream,
+
+        /// Copy of all bytes written on the socket.
         sent: Vec<u8>,
+
+        /// Copy of all bytes read from the socket.
         received: Vec<u8>,
     }
 

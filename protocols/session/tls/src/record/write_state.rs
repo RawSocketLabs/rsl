@@ -10,7 +10,10 @@ use crate::wire::{ContentType, ProtocolVersion, RecordHeader};
 /// This is the guided way to produce records. It owns the sequence number, so one is never
 /// sealed twice under a key, which [`Aes128GcmProtection::seal`] alone cannot promise.
 pub struct WriteState {
+    /// Active record protection for this direction after ChangeCipherSpec.
     protection: Option<Aes128GcmProtection>,
+
+    /// Sequence number for the next record under the current protection state.
     sequence_number: u64,
 }
 

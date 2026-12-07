@@ -1,6 +1,7 @@
 error: `#[br(restore_position)]` needs to seek, but the struct is `#[bin(forward_only)]`
-  --> tests/ui/bin_forward_only_no_seek.rs:9:5
+  --> tests/ui/bin_forward_only_no_seek.rs:11:5
    |
- 9 | /     #[br(restore_position)]
-10 | |     peek: u8,
+11 | /     /// Peek that would require restoring an earlier position.
+12 | |     #[br(restore_position)]
+13 | |     peek: u8,
    | |____________^

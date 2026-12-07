@@ -33,7 +33,10 @@ thread_local! {
 
 /// A callback thread and the flag that ends it.
 struct Session {
+    /// Cleared to request that the callback loop exit.
     running: Arc<AtomicBool>,
+
+    /// Joined during shutdown before the simulated session is released.
     thread: JoinHandle<()>,
 }
 
@@ -47,6 +50,7 @@ impl Session {
 
 /// One open fake device.
 struct Device {
+    /// Callback worker retained until shutdown.
     session: Option<Session>,
 
     /// Cleared by start, set by a simulated USB failure.

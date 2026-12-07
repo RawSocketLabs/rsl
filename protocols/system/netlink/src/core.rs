@@ -3,37 +3,65 @@
 use crate::{Error, Result};
 use bnb::bin;
 
+/// Native-endian netlink message header as stored in a datagram.
 #[cfg(target_endian = "little")]
 #[bin(little, bits = lsb, no_builder)]
 struct HeaderWire {
+    /// Bytes from the start of this header to the end of its payload, before alignment.
     length: u32,
+
+    /// Kernel control message or protocol-specific operation number.
     message_type: u16,
+
+    /// Request or response flags associated with the message type.
     flags: u16,
+
+    /// Sequence number associating a response with its request.
     sequence: u32,
+
+    /// Netlink port identifier carried in the header.
     port: u32,
 }
 
+/// Native-endian netlink message header as stored in a datagram.
 #[cfg(target_endian = "big")]
 #[bin(big, bits = msb, no_builder)]
 struct HeaderWire {
+    /// Bytes from the start of this header to the end of its payload, before alignment.
     length: u32,
+
+    /// Kernel control message or protocol-specific operation number.
     message_type: u16,
+
+    /// Request or response flags associated with the message type.
     flags: u16,
+
+    /// Sequence number associating a response with its request.
     sequence: u32,
+
+    /// Netlink port identifier carried in the header.
     port: u32,
 }
 
+/// Native-endian prefix of a netlink attribute.
 #[cfg(target_endian = "little")]
 #[bin(little, bits = lsb, no_builder)]
 struct AttributeHeaderWire {
+    /// Byte count including this header and its payload, excluding alignment padding.
     length: u16,
+
+    /// Attribute type number and the nested and network-byte-order flags.
     kind: u16,
 }
 
+/// Native-endian prefix of a netlink attribute.
 #[cfg(target_endian = "big")]
 #[bin(big, bits = msb, no_builder)]
 struct AttributeHeaderWire {
+    /// Byte count including this header and its payload, excluding alignment padding.
     length: u16,
+
+    /// Attribute type number and the nested and network-byte-order flags.
     kind: u16,
 }
 

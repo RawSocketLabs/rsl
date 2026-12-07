@@ -48,7 +48,7 @@ pub(super) struct RxStream {
     /// The block in hand, which the deframer may have partly consumed.
     block: Vec<u8>,
 
-    /// Samples per packet.
+    /// Complex samples the caller must provide space for in one receive call.
     samples_per_packet: usize,
 }
 

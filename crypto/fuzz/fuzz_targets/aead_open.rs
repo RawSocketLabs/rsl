@@ -23,9 +23,13 @@ use crypto::{
 };
 use libfuzzer_sys::fuzz_target;
 
+/// Retains sealed records for subsequent opening and mutation checks.
 #[derive(Default)]
 struct CollectingSink {
+    /// Non-final records in write order.
     data: Vec<DataRecord<Aes256GcmTag>>,
+
+    /// Terminal record, once the sealer supplies it.
     final_record: Option<FinalRecord<Aes256GcmTag>>,
 }
 
@@ -49,8 +53,12 @@ impl RecordSink<Aes256GcmTag> for CollectingSink {
     }
 }
 
+/// Injects a sink failure at a selected sealed record data write.
 struct RejectingSink {
+    /// Number of data writes attempted, including the rejected one.
     calls: usize,
+
+    /// Zero-based data-write index to reject.
     reject_on: usize,
 }
 
@@ -78,8 +86,10 @@ impl RecordSink<Aes256GcmTag> for RejectingSink {
     }
 }
 
+/// Retains plaintext delivered by the record opener.
 #[derive(Default)]
 struct CollectingPlaintextSink {
+    /// Plaintext chunks in delivery order, including the final chunk.
     chunks: Vec<Vec<u8>>,
 }
 
@@ -97,8 +107,12 @@ impl RecordPlaintextSink for CollectingPlaintextSink {
     }
 }
 
+/// Injects a sink failure at a selected plaintext data write.
 struct RejectingPlaintextSink {
+    /// Number of data writes attempted, including the rejected one.
     calls: usize,
+
+    /// Zero-based data-write index to reject.
     reject_on: usize,
 }
 

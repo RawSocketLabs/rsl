@@ -37,6 +37,7 @@ const ETH_P_ALL: u16 = 0x0003; // every protocol, in host order (network order a
 /// # Ok::<(), Box<dyn std::error::Error>>(())
 /// ```
 pub struct LinkSocket {
+    /// Owned packet socket bound to the selected interface.
     fd: OwnedFd,
 }
 
@@ -79,18 +80,32 @@ impl LinkSocket {
 fn link_addr(ifindex: u32) -> SocketAddrAny {
     // The Linux `sockaddr_ll` (20 bytes, `#[repr(C)]`). Only `sll_family`/`sll_protocol`/
     // `sll_ifindex` matter for a bind; the hardware-address fields are zero.
+    /// Linux link-layer socket address used by the bind operation.
     #[repr(C)]
     #[expect(
         clippy::struct_field_names,
         reason = "mirrors the kernel's sockaddr_ll field names"
     )]
     struct SockaddrLl {
+        /// Address family identifying the link-layer socket layout.
         sll_family: u16,
+
+        /// Ethernet protocol identifier in network byte order.
         sll_protocol: u16,
+
+        /// Kernel interface index for the bound socket.
         sll_ifindex: i32,
+
+        /// Hardware type, unused in this bind request.
         sll_hatype: u16,
+
+        /// Packet classification, unused in this bind request.
         sll_pkttype: u8,
+
+        /// Number of valid hardware address bytes, zero for this bind.
         sll_halen: u8,
+
+        /// Hardware address storage, unused in this bind request.
         sll_addr: [u8; 8],
     }
     let sll = SockaddrLl {

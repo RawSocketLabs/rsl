@@ -11,19 +11,24 @@
 use bnb::{BufSource, bin};
 use std::io::Read;
 
+/// Header that peeks at the data word before consuming it.
 #[bin(big)]
 #[derive(Debug, PartialEq, Eq, Clone)]
 struct Frame {
+    /// First byte of the sample frame.
     flags: u8,
 
+    /// High byte of the following word, observed without advancing.
     #[br(restore_position)] // peek the next byte, then rewind so `value` re-reads it
     peek: u8,
 
+    /// Big-endian word read from the restored cursor.
     value: u16,
 }
 
 /// A forward-only `Read` (no `Seek`) that hands out one byte per call — like a socket.
 struct Trickle<'a> {
+    /// Unread input returned in fragments by the forward-only reader.
     data: &'a [u8],
 }
 

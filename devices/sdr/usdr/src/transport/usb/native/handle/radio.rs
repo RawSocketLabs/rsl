@@ -30,7 +30,7 @@ use crate::thermal::ThermalPolicy;
 
 /// A portable RF machine the handle runs.
 pub(super) enum RadioOp {
-    /// Power-up.
+    /// Advance the board’s RF power-up sequence.
     PowerUp(Run<PowerUp>),
 
     /// A sample rate.

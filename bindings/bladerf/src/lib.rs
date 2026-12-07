@@ -40,9 +40,16 @@ macro_rules! handle_res {
 /// Requested settings for one bladeRF channel.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct BladeRFModuleConfig {
+    /// Requested center frequency in hertz.
     pub frequency: u64,
+
+    /// Requested sample rate in samples per second.
     pub sample_rate: u32,
+
+    /// Requested filter bandwidth in hertz.
     pub bandwidth: u32,
+
+    /// Overall gain in dB. With `None`, configuration skips the gain write.
     pub gain: Option<i32>,
 }
 
@@ -56,24 +63,38 @@ pub struct BladeRFAppliedModuleConfig {
     pub bandwidth: u32,
 }
 
-// BladeRF overall config object
+/// Requested settings for both signal directions.
 pub struct BladeRFConfig {
+    /// Settings for the transmit path.
     pub tx: BladeRFModuleConfig,
+
+    /// Settings for the receive path.
     pub rx: BladeRFModuleConfig,
 }
 
-// BladeRF device object
+/// Open libbladeRF handle and its per-channel gain state.
 pub struct BladeRF {
+    /// Native handle closed on drop.
     device: *mut bladerf,
+
+    /// Manual RX gain to restore after retuning.
     rx_gain: RxGainState,
 }
 
+/// Channel selected for tuning or gain control.
 #[derive(Copy, Clone, PartialEq, Debug)]
 #[repr(u32)]
 pub enum BladeRFChannel {
+    /// First receive channel.
     Rx1 = bladerf_channel_layout_BLADERF_RX_X1,
+
+    /// Second receive channel.
     Rx2 = bladerf_channel_layout_BLADERF_RX_X2,
+
+    /// First transmit channel.
     Tx1 = bladerf_channel_layout_BLADERF_TX_X1,
+
+    /// Second transmit channel.
     Tx2 = bladerf_channel_layout_BLADERF_TX_X2,
 }
 
@@ -83,15 +104,34 @@ pub enum BladeRFChannel {
 #[derive(Copy, Clone, PartialEq, Debug)]
 #[repr(u32)]
 pub enum BladeRFLoopback {
+    /// Disable the internal loopback path.
     None = bladerf_loopback_BLADERF_LB_NONE,
+
+    /// Route RF loopback through LNA 1.
     RfLna1 = bladerf_loopback_BLADERF_LB_RF_LNA1,
+
+    /// Route RF loopback through LNA 2.
     RfLna2 = bladerf_loopback_BLADERF_LB_RF_LNA2,
+
+    /// Route RF loopback through LNA 3.
     RfLna3 = bladerf_loopback_BLADERF_LB_RF_LNA3,
+
+    /// Loop samples through device firmware.
     Firmware = bladerf_loopback_BLADERF_LB_FIRMWARE,
+
+    /// Select the RFIC built-in self-test path.
     RficBist = bladerf_loopback_BLADERF_LB_RFIC_BIST,
+
+    /// Connect the TX low-pass filter to the RX low-pass filter.
     BbTxlpfRxlpf = bladerf_loopback_BLADERF_LB_BB_TXLPF_RXLPF,
+
+    /// Connect the TX low-pass filter to RX gain stage 2.
     BbTxlpfRxvga2 = bladerf_loopback_BLADERF_LB_BB_TXLPF_RXVGA2,
+
+    /// Connect TX gain stage 1 to the RX low-pass filter.
     BbTxvga1Rxlpf = bladerf_loopback_BLADERF_LB_BB_TXVGA1_RXLPF,
+
+    /// Connect TX gain stage 1 to RX gain stage 2.
     BbTxvga1Rxvga2 = bladerf_loopback_BLADERF_LB_BB_TXVGA1_RXVGA2,
 }
 
@@ -107,13 +147,13 @@ pub enum BladeRFGainMode {
     /// Manual Gain Control
     Mgc = bladerf_gain_mode_BLADERF_GAIN_MGC,
 
-    /// Fast Attack AGC
+    /// Automatic loop for signals with rapid level changes.
     FastAttackAgc = bladerf_gain_mode_BLADERF_GAIN_FASTATTACK_AGC,
 
-    /// Slow Attack AGC
+    /// Automatic loop for continuous signals.
     SlowAttackAgc = bladerf_gain_mode_BLADERF_GAIN_SLOWATTACK_AGC,
 
-    /// Hybrid AGC
+    /// Automatic control combining fast and slow attack.
     HybridAgc = bladerf_gain_mode_BLADERF_GAIN_HYBRID_AGC,
 }
 
@@ -1022,24 +1062,44 @@ mod tests {
     const REQUESTED_BANDWIDTH: u32 = 8_000_000;
     const ACTUAL_BANDWIDTH: u32 = 7_999_999;
 
+    /// Configuration operation at which the fake device can reject a request.
     #[derive(Clone, Copy, Debug, PartialEq, Eq)]
     enum ConfigurationStep {
+        /// Reject center-frequency tuning.
         Frequency,
+
+        /// Reject the sample-rate request.
         SampleRate,
+
+        /// Reject the bandwidth request.
         Bandwidth,
+
+        /// Reject the gain write.
         Gain,
     }
 
+    /// One configuration request recorded by the fake device.
     #[derive(Clone, Copy, Debug, PartialEq)]
     enum ConfigurationCall {
+        /// Selected channel and frequency in hertz.
         Frequency(BladeRFChannel, u64),
+
+        /// Module and requested samples per second.
         SampleRate(bladerf_module, u32),
+
+        /// Module and requested bandwidth in hertz.
         Bandwidth(bladerf_module, u32),
+
+        /// Module and requested gain in dB.
         Gain(bladerf_module, i32),
     }
 
+    /// Records applied settings and optionally rejects one step.
     struct FakeConfigurator {
+        /// Requests in invocation order.
         calls: RefCell<Vec<ConfigurationCall>>,
+
+        /// Step that returns the simulated device error, if any.
         rejected_step: Option<ConfigurationStep>,
     }
 

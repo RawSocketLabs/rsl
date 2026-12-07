@@ -7,12 +7,20 @@
 
 use bnb::{bin, bitflags};
 
+/// Device state flags packed into one byte.
 #[bitflags(u8)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
 struct Status {
+    /// Device reports it is online.
     online: bool,
+
+    /// Battery is charging.
     charging: bool,
+
+    /// A fault code is present in this heartbeat.
     fault: bool,
+
+    /// Device reports a low battery.
     low_battery: bool,
 }
 
@@ -20,18 +28,23 @@ struct Status {
 #[derive(Debug, PartialEq, Clone, Copy)]
 struct DeciVolts(f32);
 
+/// Device status report with a flag-selected fault code.
 #[bin(big)]
 #[derive(Debug, PartialEq, Clone)]
 struct Heartbeat {
+    /// Identifier of the reporting device.
     device_id: u16,
 
+    /// Device state at the time of the report.
     status: Status,
 
+    /// Supply voltage in volts, encoded in tenths of a volt.
     #[br(map = |raw: u16| DeciVolts(f32::from(raw) / 10.0))]
     #[bw(map = encode_voltage)]
     voltage: DeciVolts,
 
     // Present only when the FAULT flag is set — `if` reads the decoded `status` local.
+    /// Diagnostic value included when the fault flag is set.
     #[br(if(status.contains(Status::FAULT)))]
     fault_code: Option<u16>,
 }

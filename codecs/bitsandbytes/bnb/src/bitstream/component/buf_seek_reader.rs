@@ -8,10 +8,13 @@ fn byte_at(i: usize) -> u8 {
 
 /// Counts the calls that reach the underlying reader.
 struct Counting {
+    /// Seekable fixture supplying deterministic bytes.
     inner: Cursor<Vec<u8>>,
 
+    /// Number of underlying seek calls.
     seeks: usize,
 
+    /// Number of underlying read calls.
     reads: usize,
 
     /// The largest buffer a `read` asked to fill (the `BufReader` capacity).
@@ -98,8 +101,13 @@ fn a_read_beyond_the_buffer_seeks_and_stays_correct() {
 
 /// Fails its first `read` or `seek` call (per flag), then behaves.
 struct FailOnce {
+    /// Seekable input used after the injected failure.
     inner: Cursor<Vec<u8>>,
+
+    /// Whether the next read should return an error.
     fail_read: bool,
+
+    /// Whether the next seek should return an error.
     fail_seek: bool,
 }
 

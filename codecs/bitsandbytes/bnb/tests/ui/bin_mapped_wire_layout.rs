@@ -3,6 +3,7 @@
 //! `BitEncode::LAYOUT`. One error, at the wire type, in those terms.
 use bnb::{BitDecode, BitError, Source, bin};
 
+/// Handwritten decoder that declares no wire layout for a derived wrapper.
 struct Handwritten(u16);
 
 impl BitDecode for Handwritten {
@@ -11,6 +12,7 @@ impl BitDecode for Handwritten {
     }
 }
 
+/// Decode-only wrapper relying on the handwritten wire representation’s layout.
 #[bin(read_only, wire = Handwritten)]
 struct Mapped(u16);
 

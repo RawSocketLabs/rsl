@@ -4,9 +4,16 @@
 
 /// One A.1 case: key, nonce, block counter, and the 64-byte keystream block.
 pub(crate) struct BlockCase {
+    /// Key supplied by the test vector.
     pub(crate) key: &'static str,
+
+    /// Nonce supplied for this invocation.
     pub(crate) nonce: &'static str,
+
+    /// Starting block counter.
     pub(crate) counter: u32,
+
+    /// Expected output bytes from the block function.
     pub(crate) keystream: &'static str,
 }
 
@@ -45,10 +52,19 @@ pub(crate) const BLOCK_CASES: [BlockCase; 5] = [
 
 /// One A.2 case: key, nonce, initial counter, plaintext, and ciphertext.
 pub(crate) struct EncryptionCase {
+    /// Key supplied by the test vector.
     pub(crate) key: &'static str,
+
+    /// Nonce supplied for this invocation.
     pub(crate) nonce: &'static str,
+
+    /// Starting block counter.
     pub(crate) counter: u32,
+
+    /// Unencrypted bytes from the example.
     pub(crate) plaintext: &'static str,
+
+    /// Ciphertext bytes from the example.
     pub(crate) ciphertext: &'static str,
 }
 

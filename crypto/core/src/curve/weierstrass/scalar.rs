@@ -18,7 +18,10 @@ use crate::{CryptoError, Result, random::RandomSource};
 ///
 /// It is non-`Clone`, non-formattable, and zeroized on drop.
 pub(crate) struct Scalar<C: Curve<N>, const N: usize> {
+    /// Little-endian words holding the reduced value.
     limbs: [u64; N],
+
+    /// Selects the curve parameters and modulus for arithmetic.
     curve: PhantomData<C>,
 }
 

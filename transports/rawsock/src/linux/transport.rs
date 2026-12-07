@@ -30,6 +30,7 @@ use crate::{Layer, OpenError, Protocol, ProtocolExt, RawIo};
 /// # Ok::<(), Box<dyn std::error::Error>>(())
 /// ```
 pub struct TransportSocket {
+    /// Owned IPv4 UDP socket used for payload I/O.
     fd: OwnedFd,
 }
 

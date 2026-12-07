@@ -44,6 +44,7 @@ use crate::{SecretBytes, cipher::BlockCipher};
 /// assert_eq!(format!("{cipher:?}"), "Aes128([REDACTED KEY SCHEDULE])");
 /// ```
 pub struct Aes128Key {
+    /// Original 128-bit AES key material.
     bytes: SecretBytes<BLOCK_LEN>,
 }
 
@@ -79,6 +80,7 @@ impl fmt::Debug for Aes128Key {
 /// assert_eq!(block.into_bytes(), bytes);
 /// ```
 pub struct Aes128Block {
+    /// Sixteen block bytes in external AES order.
     bytes: [u8; BLOCK_LEN],
 }
 
@@ -148,6 +150,7 @@ impl Drop for Aes128Block {
 /// assert_eq!(block.into_bytes(), plaintext);
 /// ```
 pub struct Aes128 {
+    /// Expanded round keys for block encryption and decryption.
     schedule: KeySchedule,
 }
 

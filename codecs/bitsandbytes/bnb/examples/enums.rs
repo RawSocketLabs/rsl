@@ -7,12 +7,20 @@
 use bnb::{BitEnum, Bits, bitfield, u2, u4};
 
 // An exhaustive 2-bit enum: all four values named, so no catch-all is needed.
+/// The four possible Explicit Congestion Notification codepoints.
 #[derive(BitEnum, Clone, Copy, Debug, PartialEq, Eq)]
 #[bit_enum(u2)]
 enum Ecn {
+    /// Transport is not ECN-capable.
     NotEct,
+
+    /// ECN-capable transport using codepoint 1.
     Ect1,
+
+    /// ECN-capable transport using codepoint 0.
     Ect0,
+
+    /// Congestion experienced along the path.
     Ce,
 }
 
@@ -22,18 +30,24 @@ enum Ecn {
 // thanks to the catch-all, an infallible `From<u16> for HardwareType` — so this
 // one derive replaces a hand-written magic-byte enum *and* its
 // `impl From<…> for u16` *and* the round-trips-every-discriminant test.
+/// Hardware-type registry with a catch-all for unlisted codes.
 #[derive(BitEnum, Clone, Copy, Debug, PartialEq, Eq)]
 #[bit_enum(u16, bytes = big)]
 #[repr(u16)]
 enum HardwareType {
+    /// Ethernet hardware type.
     Ethernet = 1,
 
+    /// IEEE 802 network hardware type.
     Ieee802 = 6,
 
+    /// Frame Relay hardware type.
     FrameRelay = 15,
 
+    /// InfiniBand hardware type.
     InfiniBand = 32,
 
+    /// Unlisted hardware type preserved as a 16-bit number.
     #[catch_all]
     Other(u16),
 }
@@ -43,30 +57,42 @@ enum HardwareType {
 // `TryFrom<u8>` that rejects unknowns with a `bnb::UnknownDiscriminant`. (Without
 // `closed` this is a compile error, because the infallible codec path would panic on
 // an unknown discriminant — `closed` is the explicit acknowledgement of that.)
+/// Closed wire discriminant accepting requests or replies.
 #[derive(BitEnum, Clone, Copy, Debug, PartialEq, Eq)]
 #[bit_enum(u8, closed)]
 #[repr(u8)]
 enum Direction {
+    /// Message sent by the requester.
     Request = 1,
+
+    /// Message returned by the responder.
     Reply = 2,
 }
 
 // A 4-bit catch-all enum nested in an 8-bit bitfield.
+/// Four-bit operation code embedded in the command byte.
 #[derive(BitEnum, Clone, Copy, Debug, PartialEq, Eq)]
 #[bit_enum(u4)]
 enum Op {
+    /// Read operation.
     Read,
 
+    /// Write operation.
     Write,
 
+    /// Unlisted operation represented by its original nibble.
     #[catch_all]
     Vendor(u4),
 }
 
+/// One byte combining an operation and four flag bits.
 #[bitfield(u8, bits = msb)]
 #[derive(Clone, Copy, Debug)]
 struct Command {
+    /// Operation in the first four bits.
     op: Op,
+
+    /// Remaining four command flag bits.
     flags: u4,
 }
 

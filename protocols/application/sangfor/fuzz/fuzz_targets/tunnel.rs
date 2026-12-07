@@ -50,8 +50,13 @@ static CLIENT: LazyLock<(Identity, Destination)> = LazyLock::new(|| {
 
 /// A node that sends `input`, at most `chunk` bytes a read, and keeps what it is sent.
 struct Node<'a> {
+    /// Unread bytes the simulated node will return.
     input: &'a [u8],
+
+    /// Maximum bytes returned by one read.
     chunk: usize,
+
+    /// All bytes sent to the simulated node in order.
     written: Vec<u8>,
 }
 
@@ -85,9 +90,16 @@ impl Transport for Node<'_> {
 /// Everything a caller can observe of one tunnel.
 #[derive(Debug, PartialEq)]
 struct Outcome {
+    /// Negotiated mode or the kind of handshake error.
     opened: Result<Mode, Discriminant<Error>>,
+
+    /// Application bytes returned before EOF or a read error.
     delivered: Vec<u8>,
+
+    /// Error that ended reading, if any.
     ended: Option<io::ErrorKind>,
+
+    /// Bytes written to the simulated node for an established tunnel.
     sent: Vec<u8>,
 }
 

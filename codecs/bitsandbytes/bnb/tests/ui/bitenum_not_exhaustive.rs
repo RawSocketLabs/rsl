@@ -6,10 +6,14 @@
 
 use bnb::BitEnum;
 
+/// Byte-wide status enum that leaves unnamed values without a decoding policy.
 #[derive(BitEnum, Clone, Copy)]
 #[bit_enum(u8)]
 enum Status {
+    /// Success code zero.
     Ok = 0,
+
+    /// Error code one.
     Err = 1,
 }
 

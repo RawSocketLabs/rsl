@@ -456,7 +456,7 @@ struct StreamScript {
     /// TX transfers the device may finish before the next wait.
     tx_finished: usize,
 
-    /// TX cancellations.
+    /// Number of times the TX queue was cancelled.
     tx_cancellations: usize,
 
     /// Fail this post-allocation control command; true means apply it before timing out.

@@ -5,15 +5,34 @@
 
 /// One Wycheproof case.
 pub(crate) struct WycheproofCase {
+    /// Stable Wycheproof case identifier.
     pub(crate) tc_id: u32,
+
+    /// Source annotation identifying the purpose of the case.
     pub(crate) comment: &'static str,
+
+    /// Key supplied by the test vector.
     pub(crate) key: &'static str,
+
+    /// Initialization vector for this case.
     pub(crate) iv: &'static str,
+
+    /// Associated data authenticated separately from the payload.
     pub(crate) aad: &'static str,
+
+    /// Message bytes supplied by the test vector.
     pub(crate) msg: &'static str,
+
+    /// Ciphertext supplied by the test vector.
     pub(crate) ct: &'static str,
+
+    /// Authentication tag for this case.
     pub(crate) tag: &'static str,
+
+    /// Expected outcome assigned by Wycheproof.
     pub(crate) result: &'static str,
+
+    /// Source classifications identifying edge cases and test categories.
     pub(crate) flags: &'static str,
 }
 

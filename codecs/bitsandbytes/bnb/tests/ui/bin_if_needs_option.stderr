@@ -1,6 +1,7 @@
 error: `#[br(if(...))]` requires an `Option<_>` field
- --> tests/ui/bin_if_needs_option.rs:8:5
-  |
-8 | /     #[br(if(flag != bnb::u4::new(0)))]
-9 | |     value: u16,
-  | |______________^
+  --> tests/ui/bin_if_needs_option.rs:10:5
+   |
+10 | /     /// Required scalar incorrectly marked conditional.
+11 | |     #[br(if(flag != bnb::u4::new(0)))]
+12 | |     value: u16,
+   | |______________^

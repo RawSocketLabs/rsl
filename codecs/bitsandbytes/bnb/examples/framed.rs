@@ -22,11 +22,15 @@ use tracing::info;
 enum Message {
     /// Handshake: the protocol version the peer speaks.
     #[bin(magic = 0x01u8)]
-    Hello { proto: u8 },
+    Hello {
+        /// Protocol identifier in the greeting.
+        proto: u8,
+    },
 
     /// A text line — a `u8` length prefix (derived, never stored) then that many bytes.
     #[bin(magic = 0x02u8)]
     Say {
+        /// Text bytes with a one-byte length prefix.
         #[brw(count_prefix = u8)] // derived, never stored, checked at encode
         #[try_str]
         text: Vec<u8>,

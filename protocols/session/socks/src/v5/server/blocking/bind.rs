@@ -18,6 +18,7 @@ use crate::{
 /// The caller must authorize the original hint and authentication before creating
 /// a listener. No DNS matching or wildcard policy is implied.
 pub struct BindRequest<S> {
+    /// Authenticated request preserved for the first BIND reply.
     pub(super) request: AuthenticatedRequest<S>,
 }
 
@@ -25,6 +26,7 @@ pub struct BindRequest<S> {
 /// This owns the same buffered stream as the first stage and cannot expose it as
 /// an application stream before the second success reply.
 pub struct AwaitingPeer<S> {
+    /// Original request and control stream retained for the second BIND reply.
     pub(super) request: AuthenticatedRequest<S>,
 }
 

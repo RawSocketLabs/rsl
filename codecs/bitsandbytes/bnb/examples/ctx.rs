@@ -12,31 +12,42 @@ use bnb::bin;
 #[bin(big, ctx(kind: u8), tag = kind)]
 #[derive(Debug, PartialEq, Clone)]
 enum Body {
+    /// Login body selected by tag 1.
     #[bin(tag = 1)]
-    Login { user_id: u32 },
+    Login {
+        /// Identifier of the user logging in.
+        user_id: u32,
+    },
 
+    /// Chat body selected by tag 2.
     #[bin(tag = 2)]
     Chat {
+        /// Message bytes with a one-byte length.
         #[brw(count_prefix = u8)] // derived, never stored, checked at encode
         #[try_str]
         text: Vec<u8>,
     },
 
+    /// Empty body selected by tag 3.
     #[bin(tag = 3)]
     Ping,
 }
 
+/// Envelope passing its discriminant to the nested body decoder.
 #[bin(big)]
 #[derive(Debug, PartialEq, Clone)]
 struct Packet {
     // `kind` is written from the body (so it can't drift) and read as a throwaway local that
     // selects the variant — it's on the wire once, but isn't a stored field.
+    /// Wire tag selecting the body variant.
     #[br(temp)]
     #[bw(calc = self.body.tag())]
     kind: u8,
 
+    /// Sequence number between the tag and the body.
     seq: u16,
 
+    /// Payload interpreted using the envelope’s tag.
     #[br(ctx { kind })]
     body: Body,
 }

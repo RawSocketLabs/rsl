@@ -30,7 +30,10 @@ use crate::{Destination, Stream};
 /// ```
 #[must_use = "use the connection or transfer its buffered stream with into_parts"]
 pub struct Connection<S> {
+    /// Negotiated stream, including application bytes received during the handshake.
     pub(super) stream: Stream<S>,
+
+    /// Bound address reported by the proxy in its success reply.
     bound: Destination,
 }
 

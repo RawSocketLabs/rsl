@@ -43,7 +43,10 @@ fn variant_path_fields(
 /// of the fields (no write inverse on a read-only type, no `count` on a write-only one).
 #[derive(Clone, Copy)]
 pub(super) struct Directions {
+    /// Generate the field reads and variant construction.
     pub(super) decode: bool,
+
+    /// Generate the pattern and field writes.
     pub(super) encode: bool,
 }
 

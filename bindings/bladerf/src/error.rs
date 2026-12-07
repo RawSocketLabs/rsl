@@ -4,64 +4,83 @@ use thiserror::Error;
 #[repr(i32)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Error)]
 pub enum BladeRfError {
+    /// Unexpected failure.
     #[error("unexpected failure")]
     Unexpected = -1,
 
+    /// Value is outside the supported range.
     #[error("value is outside the supported range")]
     Range = -2,
 
+    /// Invalid parameter.
     #[error("invalid parameter")]
     Inval = -3,
 
+    /// Memory allocation failed.
     #[error("memory allocation failed")]
     Mem = -4,
 
+    /// I/O failure.
     #[error("I/O failure")]
     Io = -5,
 
+    /// Operation timed out.
     #[error("operation timed out")]
     Timeout = -6,
 
+    /// Device is not present.
     #[error("device is not present")]
     Nodev = -7,
 
+    /// Operation is unsupported.
     #[error("operation is unsupported")]
     Unsupported = -8,
 
+    /// Buffer is misaligned.
     #[error("buffer is misaligned")]
     Misaligned = -9,
 
+    /// Checksum validation failed.
     #[error("checksum validation failed")]
     Checksum = -10,
 
+    /// File was not found.
     #[error("file was not found")]
     NoFile = -11,
 
+    /// FPGA update is required.
     #[error("FPGA update is required")]
     UpdateFpga = -12,
 
+    /// Firmware update is required.
     #[error("firmware update is required")]
     UpdateFw = -13,
 
+    /// Requested timestamp is in the past.
     #[error("requested timestamp is in the past")]
     TimePast = -14,
 
+    /// Queue is full.
     #[error("queue is full")]
     QueueFull = -15,
 
+    /// FPGA operation failed.
     #[error("FPGA operation failed")]
     FpgaOp = -16,
 
+    /// Permission denied.
     #[error("permission denied")]
     Permission = -17,
 
+    /// Operation would block.
     #[error("operation would block")]
     WouldBlock = -18,
 
+    /// Device is not initialized.
     #[error("device is not initialized")]
     NotInit = -19,
 
-    /// Arbitrarily chosen discriminant
+    /// Unrecognized native status, preserved verbatim for conversion back to an integer.
     #[error("unknown libbladeRF error code {0}")]
     Unknown(i32) = i32::MIN,
 }

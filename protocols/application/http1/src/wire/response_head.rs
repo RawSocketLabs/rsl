@@ -12,6 +12,7 @@ use crate::Error;
 /// lets two parsers disagree about where a field or the head ends.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ResponseHead {
+    /// Original bytes from the status line through the terminating blank line.
     raw: Vec<u8>,
 
     /// The protocol version as `(major, minor)`.
@@ -85,8 +86,13 @@ impl ResponseHead {
 
 /// The parts of a status line.
 struct StatusLine<'a> {
+    /// Major and minor version digits in wire order.
     version: (u8, u8),
+
+    /// Numeric value of the three status digits.
     status: u16,
+
+    /// Reason phrase borrowed from the input line, possibly empty.
     reason: &'a [u8],
 }
 

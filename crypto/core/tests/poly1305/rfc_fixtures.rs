@@ -5,9 +5,16 @@
 
 /// One A.3 case: one-time key, text, tag, and the RFC's edge-case description if any.
 pub(crate) struct MacCase {
+    /// Key supplied by the test vector.
     pub(crate) key: &'static str,
+
+    /// Message bytes supplied to the authenticator.
     pub(crate) text: &'static str,
+
+    /// Authentication tag for this case.
     pub(crate) tag: &'static str,
+
+    /// Source annotation identifying the purpose of the case.
     pub(crate) comment: &'static str,
 }
 

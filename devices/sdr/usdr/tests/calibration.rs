@@ -106,7 +106,7 @@ fn a_saved_rx_iq_result_reapplies_the_calibrated_correction() {
 /// accesses by kind.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Access {
-    /// A register write.
+    /// Register address and word written.
     Write(u32, u32),
 
     /// A register read.

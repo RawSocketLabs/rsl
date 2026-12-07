@@ -34,17 +34,39 @@ pub enum Stage {
     Rejected,
 }
 
+/// Internal progress of a nonblocking server handshake.
 enum Phase {
+    /// Reading the offered authentication methods.
     Greeting,
+
+    /// Sending the selected method.
     Selection,
+
+    /// Receiving username/password credentials.
     Credentials,
+
+    /// Sending the authentication result.
     Authentication,
+
+    /// Receiving the SOCKS command and destination.
     Request,
+
+    /// Waiting for the caller to authorize and connect.
     Requested,
+
+    /// Flushing a successful command reply.
     Success,
+
+    /// Flushing a failure reply.
     Failure,
+
+    /// Completed exchange ready for stream handoff.
     Established,
+
+    /// Failure reply delivered and transport closed.
     Rejected,
+
+    /// Terminal error prevents further progress.
     Failed,
 }
 
@@ -54,10 +76,19 @@ enum Phase {
 /// immediate continuation after a fairness yield. Authentication executes once.
 /// Caller-managed deadlines must also cover queued replies and policy/dial work.
 pub struct Exchange<S> {
+    /// Buffered transport and readiness requirements.
     io: Io<S>,
+
+    /// Authentication policy enforced during this exchange.
     auth: ServerAuth,
+
+    /// Next protocol action or terminal state.
     phase: Phase,
+
+    /// Validated requested endpoint available after authentication.
     destination: Option<Endpoint>,
+
+    /// Retained error to return after sending a failure response.
     failure: Option<Error>,
 }
 

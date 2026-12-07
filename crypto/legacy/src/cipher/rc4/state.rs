@@ -18,6 +18,7 @@ pub const MAX_KEY_LEN: usize = 256;
 /// The type is deliberately non-`Clone`, redacts formatting, and zeroizes its allocation on drop.
 /// It owns the bytes so an [`Rc4`] constructor can consume the only library-managed key owner.
 pub struct Rc4Key {
+    /// Owned key material validated to contain 1–256 bytes.
     bytes: SecretVec,
 }
 
@@ -68,9 +69,16 @@ impl fmt::Debug for Rc4Key {
 /// when they use identical key bytes. Cloning is intentionally unavailable because it would
 /// silently duplicate both secret state and a keystream position.
 pub struct Rc4 {
+    /// Keyed permutation updated for each output byte.
     state: [u8; STATE_LEN],
+
+    /// First swap index, incremented for each keystream byte.
     i: u8,
+
+    /// Second swap index, accumulated from entries of the permutation.
     j: u8,
+
+    /// Number of keystream bytes consumed since key setup.
     position: u64,
 }
 

@@ -1,8 +1,8 @@
 //! The `rawsock` injection layer (the `inject` feature) — frame an L3 payload in Ethernet for
 //! L2 injection.
 //!
-//! [`Ethernet`] wraps an [`EthernetHeader`](crate::EthernetHeader) plus a payload and
-//! implements [`rawsock::Protocol`] at [`Layer::Link`] — the **top** of the stack (it presents
+//! [`Ethernet`] wraps an [`EthernetHeader`] plus a payload and
+//! implements [`rawsock::Protocol`] at [`rawsock::Layer::Link`] — the **top** of the stack (it presents
 //! no demux id upward). On [`encode`](rawsock::ProtocolExt::encode) it sets the frame's
 //! EtherType from the payload's demux id (IPv4 → `0x0800`, ARP → `0x0806`). There is no
 //! checksum here: the 4-byte FCS is computed by the NIC on transmit.
@@ -11,7 +11,7 @@ use crate::EthernetHeader;
 use ethertype::EtherType;
 use rawsock::{Context, Layer, Protocol};
 
-/// An Ethernet layer for rawsock composition: an [`EthernetHeader`](crate::EthernetHeader) over
+/// An Ethernet layer for rawsock composition: an [`EthernetHeader`] over
 /// an L3 payload `P` (an IP datagram, an ARP message, or raw bytes).
 #[derive(Clone, Debug)]
 pub struct Ethernet<P> {

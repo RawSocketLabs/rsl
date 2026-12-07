@@ -37,12 +37,25 @@ use std::hint::black_box;
 #[bin(big)]
 #[derive(Clone)]
 struct Fixed44 {
+    /// 16-bit message type at the start of the frame.
     kind: u16,
+
+    /// Flag word immediately after the type.
     flags: u16,
+
+    /// Sequence word in the fixed header.
     seq: u32,
+
+    /// Acknowledgment word in the fixed header.
     ack: u32,
+
+    /// 64-bit source identifier.
     src: u64,
+
+    /// 64-bit destination identifier.
     dst: u64,
+
+    /// Sixteen trailing digest bytes.
     digest: [u8; 16],
 }
 
@@ -50,12 +63,25 @@ struct Fixed44 {
 #[bin(big, no_window)]
 #[derive(Clone)]
 struct Pieces44 {
+    /// 16-bit message type at the start of the frame.
     kind: u16,
+
+    /// Flag word immediately after the type.
     flags: u16,
+
+    /// Sequence word in the fixed header.
     seq: u32,
+
+    /// Acknowledgment word in the fixed header.
     ack: u32,
+
+    /// 64-bit source identifier.
     src: u64,
+
+    /// 64-bit destination identifier.
     dst: u64,
+
+    /// Sixteen trailing digest bytes.
     digest: [u8; 16],
 }
 
@@ -63,19 +89,26 @@ struct Pieces44 {
 #[bin(big)]
 #[derive(Clone)]
 struct Guarded44 {
+    /// 16-bit message type at the start of the frame.
     kind: u16,
 
+    /// Flag word immediately after the type.
     flags: u16,
 
+    /// Sequence word in the fixed header.
     seq: u32,
 
+    /// Acknowledgment word in the fixed header.
     ack: u32,
 
+    /// 64-bit source identifier.
     src: u64,
 
+    /// Destination identifier checked for a nonzero value late in decoding.
     #[br(assert(dst != 0))]
     dst: u64,
 
+    /// Sixteen trailing digest bytes.
     digest: [u8; 16],
 }
 
@@ -83,33 +116,77 @@ struct Guarded44 {
 #[derive(BitDecode, BitEncode, Clone)]
 #[bit_stream(allow_byte_aligned)]
 struct Packet {
+    /// Leading 16-bit version word.
     version: u16,
+
+    /// Flag word following the version.
     flags: u16,
+
+    /// 32-bit length field in the benchmark header.
     length: u32,
+
+    /// 32-bit sequence number.
     seq: u32,
+
+    /// Fixed 32-byte payload.
     payload: [u8; 32],
 }
 
 /// Eighteen fields of one to seven bits (`bitstream_bench`'s `sub_byte`, MSB first).
 #[derive(BitDecode, BitEncode, Copy, Clone)]
 struct SubByte {
+    /// 1-bit slice starting at bit offset 0 in the packed input.
     a: u1,
+
+    /// 7-bit slice starting at bit offset 1 in the packed input.
     b: u7,
+
+    /// 3-bit slice starting at bit offset 8 in the packed input.
     c: u3,
+
+    /// 5-bit slice starting at bit offset 11 in the packed input.
     d: u5,
+
+    /// 2-bit slice starting at bit offset 16 in the packed input.
     e: u2,
+
+    /// 6-bit slice starting at bit offset 18 in the packed input.
     f: u6,
+
+    /// 4-bit slice starting at bit offset 24 in the packed input.
     g: u4,
+
+    /// 4-bit slice starting at bit offset 28 in the packed input.
     h: u4,
+
+    /// 5-bit slice starting at bit offset 32 in the packed input.
     i: u5,
+
+    /// 3-bit slice starting at bit offset 37 in the packed input.
     j: u3,
+
+    /// 7-bit slice starting at bit offset 40 in the packed input.
     k: u7,
+
+    /// 1-bit slice starting at bit offset 47 in the packed input.
     l: u1,
+
+    /// 6-bit slice starting at bit offset 48 in the packed input.
     m: u6,
+
+    /// 2-bit slice starting at bit offset 54 in the packed input.
     n: u2,
+
+    /// 3-bit slice starting at bit offset 56 in the packed input.
     o: u3,
+
+    /// 3-bit slice starting at bit offset 59 in the packed input.
     p: u3,
+
+    /// 6-bit slice starting at bit offset 62 in the packed input.
     q: u6,
+
+    /// 4-bit slice starting at bit offset 68 in the packed input.
     r: u4,
 }
 
@@ -117,50 +194,77 @@ struct SubByte {
 #[bin(big)]
 #[derive(Clone)]
 struct Record {
+    /// 16-bit selector at the start of each record.
     kind: u16,
+
+    /// 16-bit packed flags.
     flags: u16,
+
+    /// Sequence word in this record.
     seq: u32,
+
+    /// 32-bit payload completing the record.
     value: u32,
 }
 
+/// Fixture for measuring a counted run of fixed twelve-byte records.
 #[bin(big)]
 struct Records {
+    /// Records preceded by their 16-bit count.
     #[brw(count_prefix = u16)]
     items: Vec<Record>,
 }
 
+/// Packed version and header-length nibbles.
 #[bitfield(u8, bits = msb, bytes = big)]
 #[derive(Clone, Copy)]
 struct VersionIhl {
+    /// Four-bit IP version.
     version: u4,
+
+    /// Header length in four-byte words.
     ihl: u4,
 }
 
+/// Packed fragmentation flags and offset.
 #[bitfield(u16, bits = msb, bytes = big)]
 #[derive(Clone, Copy)]
 struct FlagsFrag {
+    /// Three flag bits in the high end of the word.
     flags: u3,
+
+    /// Thirteen-bit fragment offset in eight-byte units.
     frag_offset: u13,
 }
 
+/// Packed differentiated-services and congestion bits.
 #[bitfield(u8, bits = msb, bytes = big)]
 #[derive(Clone, Copy)]
 struct Tos {
+    /// Six-bit service-class selector.
     dscp: DiffServ,
+
+    /// Remaining two congestion-notification bits.
     ecn: u2,
 }
 
+/// Synthetic six-bit service selector with sequential benchmark values.
 #[derive(BitEnum, Clone, Copy, PartialEq, Debug)]
 #[bit_enum(u6)]
 enum DiffServ {
+    /// Default benchmark class (0).
     Default,
 
+    /// Second named benchmark class (1).
     Cs1,
 
+    /// Third named benchmark class (2).
     Af11,
 
+    /// Fourth named benchmark class (3).
     Ef,
 
+    /// Raw selector outside the named cases.
     #[catch_all]
     Other(u6),
 }
@@ -170,44 +274,64 @@ enum DiffServ {
 #[bin(big)]
 #[derive(Clone)]
 struct Ipv4ish {
+    /// Packed version and header-length fields.
     vi: VersionIhl,
 
+    /// Service and congestion fields.
     tos: Tos,
 
+    /// Length word stored in the synthetic header.
     total_len: u16,
 
+    /// Identifier word used for fragmentation.
     ident: u16,
 
+    /// Packed flags and fragment offset.
     flags_frag: FlagsFrag,
 
+    /// Time-to-live byte.
     ttl: u8,
 
+    /// Next-protocol selector.
     protocol: u8,
 
+    /// Header checksum word.
     checksum: u16,
 
+    /// Source address bytes.
     src: u32,
 
+    /// Destination address bytes.
     dst: u32,
 
+    /// Counted tail representing variable options or payload.
     #[brw(count_prefix = u16)]
     options: Vec<u8>,
 }
 
+/// 48-bit sync marker nested between the two wide burst fields.
 #[derive(BitEnum, Copy, Clone, Eq, PartialEq, Debug)]
 #[bit_enum(u48)]
 #[repr(u64)]
 enum Sync {
+    /// Recognized base-station voice sync pattern.
     BaseVoice = 0x755F_D7DF_75F7,
 
+    /// Carries any other 48-bit pattern verbatim.
     #[catch_all]
     Unknown(u48),
 }
 
+/// Two 108-bit payload halves separated by a 48-bit sync marker.
 #[derive(BitDecode, BitEncode, Copy, Clone)]
 struct Burst {
+    /// Payload bits preceding the marker.
     p1: u108,
+
+    /// Sync pattern identifying the burst.
     sync: Sync,
+
+    /// Payload bits following the marker.
     p2: u108,
 }
 
@@ -215,13 +339,17 @@ struct Burst {
 /// `dmr_frame`).
 #[derive(BitDecode, BitEncode, Copy, Clone)]
 struct Frame {
+    /// Four-bit color code.
     cc: u4,
 
+    /// Four-bit data type.
     dt: u4,
 
+    /// Nested payload halves and sync marker.
     #[nested]
     burst: Burst,
 
+    /// Two trailing checksum bytes.
     crc: [u8; 2],
 }
 
@@ -229,9 +357,16 @@ struct Frame {
 /// well under a `u128`.
 #[derive(BitDecode, BitEncode, Copy, Clone)]
 struct Unaligned {
+    /// 4-bit slice starting at bit offset 0 in the packed input.
     a: u4,
+
+    /// 20-bit slice starting at bit offset 4 in the packed input.
     b: u20,
+
+    /// 12-bit slice starting at bit offset 24 in the packed input.
     c: u12,
+
+    /// 28-bit slice starting at bit offset 36 in the packed input.
     d: u28,
 }
 
@@ -240,26 +375,34 @@ struct Unaligned {
 #[derive(BitDecode, BitEncode, Copy, Clone)]
 #[bit_stream(allow_byte_aligned)]
 struct UnalignedPadded {
+    /// Nested sequence of unaligned-width values.
     #[nested]
     head: Unaligned,
 
+    /// Sixteen trailing bytes that keep a full read window available.
     pad: [u8; 16],
 }
 
+/// Measures dispatch on a single byte before an optional word payload.
 #[bin(big)]
 enum NumericDispatch {
+    /// Word payload selected by tag 1.
     #[bin(magic = 1u8)]
     Value(u32),
 
+    /// No payload after tag 2.
     #[bin(magic = 2u8)]
     Empty,
 }
 
+/// Measures dispatch on fixed byte strings with a small payload.
 #[bin(big)]
 enum BytesDispatch {
+    /// Word payload selected by DATA.
     #[bin(magic = b"DATA")]
     Value(u32),
 
+    /// No payload after STOP.
     #[bin(magic = b"STOP")]
     Empty,
 }
@@ -267,27 +410,35 @@ enum BytesDispatch {
 /// Byte-string magics of mixed length: dispatch tries them in declaration order.
 #[bin(big)]
 enum MixedMagic {
+    /// Word payload selected by the AB prefix.
     #[bin(magic = b"AB")]
     First(u32),
 
+    /// Word payload selected by the CDE prefix.
     #[bin(magic = b"CDE")]
     Second(u32),
 
+    /// Word payload selected by the FGHI prefix.
     #[bin(magic = b"FGHI")]
     Third(u32),
 
+    /// Word payload selected by the JK prefix.
     #[bin(magic = b"JK")]
     Fourth(u32),
 
+    /// Word payload selected by the LMNOP prefix.
     #[bin(magic = b"LMNOP")]
     Fifth(u32),
 
+    /// Word payload selected by the QRS prefix.
     #[bin(magic = b"QRS")]
     Sixth(u32),
 
+    /// Word payload selected by the TUVWXY prefix.
     #[bin(magic = b"TUVWXY")]
     Seventh(u32),
 
+    /// Word payload selected by the Z0 prefix.
     #[bin(magic = b"Z0")]
     Eighth(u32),
 }
@@ -296,12 +447,15 @@ enum MixedMagic {
 /// dispatch that looks at the longest magic's worth of input cannot.
 #[bin(big)]
 enum ShortMagic {
+    /// One-byte payload after OK.
     #[bin(magic = b"OK")]
     Ack(u8),
 
+    /// One-byte payload after the longer ERROR: prefix.
     #[bin(magic = b"ERROR:")]
     Fail(u8),
 
+    /// One-byte payload after NO.
     #[bin(magic = b"NO")]
     Nak(u8),
 }
@@ -309,6 +463,7 @@ enum ShortMagic {
 /// A transport envelope: a length, then that many bytes.
 #[bin(big)]
 struct Envelope {
+    /// Body following the 32-bit byte count.
     #[brw(count_prefix = u32)]
     body: Vec<u8>,
 }
@@ -327,6 +482,7 @@ fn in_region<T: BitDecode, S: Source>(r: &mut S) -> Result<T, BitError> {
 #[bin(big, read_only)]
 #[allow(dead_code)]
 struct Limited44 {
+    /// Fixed-width record decoded through the bounded source.
     #[br(parse_with = in_region)]
     inner: Fixed44,
 }
@@ -335,6 +491,7 @@ struct Limited44 {
 #[bin(big, read_only)]
 #[allow(dead_code)]
 struct LimitedEnvelope {
+    /// Counted byte payload decoded through the bounded source.
     #[br(parse_with = in_region)]
     inner: Envelope,
 }
@@ -551,7 +708,10 @@ fn backlog(n: u64, backlog: usize, bounded: bool) {
 /// A reader that serves `wire` over and over, never more than the rest of one copy per
 /// call: a peer sending the same message without end.
 struct Repeating<'a> {
+    /// Encoded record supplied repeatedly.
     wire: &'a [u8],
+
+    /// Next byte position within the current copy.
     at: usize,
 }
 
@@ -598,8 +758,12 @@ fn payload(len: usize) -> Vec<u8> {
 fn stream(n: u64, chunk: usize) {
     use std::io::{self, Read};
 
+    /// Reader that splits a fixed input into bounded chunks.
     struct Fragments<'a> {
+        /// Unread input suffix.
         bytes: &'a [u8],
+
+        /// Maximum bytes returned by one read.
         chunk: usize,
     }
     impl Read for Fragments<'_> {
@@ -632,8 +796,12 @@ fn stream(n: u64, chunk: usize) {
 fn stream_payload(n: u64, len: usize, chunk: usize) {
     use std::io::{self, Read};
 
+    /// Reader that splits a fixed input into bounded chunks.
     struct Fragments<'a> {
+        /// Unread input suffix.
         bytes: &'a [u8],
+
+        /// Maximum bytes returned by one read.
         chunk: usize,
     }
     impl Read for Fragments<'_> {
@@ -659,6 +827,7 @@ fn stream_payload(n: u64, len: usize, chunk: usize) {
 fn stream_write(n: u64) {
     use std::io::{self, Write};
 
+    /// Write sink counting accepted bytes without storing them.
     struct Discard(u64);
     impl Write for Discard {
         fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
@@ -719,9 +888,12 @@ fn codec_encode(n: u64) {
     }
 }
 
+/// Named benchmark operation and its measurement parameters.
 struct Mode {
+    /// Selector used to run this operation individually.
     name: &'static str,
 
+    /// Performance tier used for reporting thresholds.
     tier: &'static str,
 
     /// Repetitions in a measured run.
@@ -730,6 +902,7 @@ struct Mode {
     /// Units of work per repetition (messages, for the buffered modes).
     units: u64,
 
+    /// Benchmark callback receiving the repetition count.
     run: fn(u64),
 }
 

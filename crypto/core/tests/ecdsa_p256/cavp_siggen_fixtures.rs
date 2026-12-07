@@ -6,11 +6,22 @@
 
 /// One published case: private key, public point, message, and signature.
 pub(crate) struct SigGenCase {
+    /// Message supplied to the signature operation.
     pub(crate) message: &'static str,
+
+    /// Private signing scalar.
     pub(crate) d: &'static str,
+
+    /// Public key x-coordinate.
     pub(crate) qx: &'static str,
+
+    /// Public key y-coordinate.
     pub(crate) qy: &'static str,
+
+    /// First signature scalar.
     pub(crate) r: &'static str,
+
+    /// Second signature scalar.
     pub(crate) s: &'static str,
 }
 

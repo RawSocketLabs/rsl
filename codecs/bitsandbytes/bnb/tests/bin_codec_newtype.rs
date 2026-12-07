@@ -9,9 +9,8 @@ mod macro_ {
     use bnb::bin;
     use bnb::bitstream::ErrorKind;
 
-    // ——— the module-shorthand form: `codec = <module>` → module::parse / module::write ———
-
-    /// A LEB128-encoded u64 — the codec travels with the type.
+    /// LEB128 integer using module shorthand to select its codec’s `parse` and `write`
+    /// functions.
     #[bin(codec = bnb::codecs::leb128)]
     #[derive(Debug, Clone, Copy, PartialEq)]
     pub struct Varint(pub u64);
@@ -37,9 +36,7 @@ mod macro_ {
         assert_eq!(Varint::from(7u64), Varint(7));
     }
 
-    // ——— the general form: `codec(parse = <f>, write = <f>)` — any fn names ———
-
-    /// A NUL-terminated UTF-8 string via the non-default fn names.
+    /// NUL-terminated UTF-8 string using explicitly named parse and write functions.
     #[bin(codec(parse = bnb::codecs::cstring::parse_utf8, write = bnb::codecs::cstring::write_utf8))]
     #[derive(Debug, Clone, PartialEq)]
     pub struct CName(pub String);
@@ -69,18 +66,19 @@ mod macro_ {
         assert_eq!(Prefixed::decode_exact(&bytes).unwrap(), p);
     }
 
-    // ——— the flagship: a codec newtype as a plain field, via #[brw(variable)] ———
-
     /// `kind` and `crc` are fixed-width; `length` is a variable-length codec newtype —
     /// `#[brw(variable)]` keeps the parent compilable by suppressing its `FixedBitLen`.
     #[bin(big)]
     #[derive(Debug, PartialEq)]
     struct Frame {
+        /// One-byte discriminator before the encoded length.
         kind: u8,
 
+        /// Unsigned LEB128 length with variable byte width.
         #[brw(variable)]
         length: Varint,
 
+        /// Sixteen-bit check field after the length.
         crc: u16,
     }
 
@@ -107,12 +105,12 @@ mod macro_ {
         assert_eq!(err.kind, ErrorKind::VarintOverflow { bits: 64 });
     }
 
-    // ——— directional narrowing: the paren form may omit the unneeded fn ———
-
+    /// Decode-only unsigned LEB128 integer supplying just the parse function.
     #[bin(read_only, codec(parse = bnb::codecs::leb128::parse))]
     #[derive(Debug, PartialEq)]
     pub struct RxVarint(pub u32);
 
+    /// Encode-only unsigned LEB128 integer.
     #[bin(write_only, codec(write = bnb::codecs::leb128::write))]
     #[derive(Debug)]
     pub struct TxVarint(pub u32);
@@ -123,8 +121,8 @@ mod macro_ {
         assert_eq!(RxVarint::decode_exact(&bytes).unwrap(), RxVarint(300));
     }
 
-    // ——— layout options: they back the newtype's own slice entry points ———
-
+    /// Variable-width integer whose own slice entry points use an LSB-first, little-endian
+    /// layout.
     #[bin(codec = bnb::codecs::leb128, little, bits = lsb)]
     #[derive(Debug, PartialEq)]
     pub struct LsbVarint(pub u32);
@@ -140,11 +138,11 @@ mod macro_ {
         assert_eq!(LsbVarint::decode_exact(&bytes).unwrap(), LsbVarint(300));
     }
 
-    // ——— composition: Vec<newtype> under the count_prefix sugar ———
-
+    /// Sequence of variable-length integers with an element-count prefix.
     #[bin(big)]
     #[derive(Debug, PartialEq)]
     struct Batch {
+        /// Variable-width integers preceded by their one-byte element count.
         #[brw(count_prefix = u8)]
         items: Vec<Varint>,
     }
@@ -159,19 +157,24 @@ mod macro_ {
         assert_eq!(Batch::decode_exact(&bytes).unwrap(), b);
     }
 
-    // ——— a codec newtype in a tagged-union variant field ———
-
+    /// Tagged payload with either a variable-length size or a fixed-width sequence.
     #[bin]
     #[derive(Debug, PartialEq)]
     enum Item {
+        /// Payload carrying an unsigned LEB128 size.
         #[bin(magic = 0x01u8)]
         Sized {
+            /// Size encoded with variable width.
             #[brw(variable)]
             size: Varint,
         },
 
+        /// Payload carrying a single sequence byte.
         #[bin(magic = 0x02u8)]
-        Ping { seq: u8 },
+        Ping {
+            /// Sequence byte following the ping discriminator.
+            seq: u8,
+        },
     }
 
     #[test]

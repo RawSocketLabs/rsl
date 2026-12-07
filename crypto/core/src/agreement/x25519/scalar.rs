@@ -13,6 +13,7 @@ use crate::SecretBytes;
 
 /// One RFC 7748-prepared X25519 scalar.
 pub(super) struct PreparedScalar {
+    /// Little-endian private scalar after the RFC 7748 bit adjustments.
     bytes: SecretBytes<32>,
 }
 

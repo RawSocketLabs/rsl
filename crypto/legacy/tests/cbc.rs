@@ -155,6 +155,7 @@ const fn generated<const N: usize>(seed: u8, step: u8) -> [u8; N] {
     output
 }
 
+/// Runtime-sized test block for checking CBC length mismatches.
 struct VariableBlock(Vec<u8>);
 
 impl AsRef<[u8]> for VariableBlock {
@@ -169,6 +170,7 @@ impl AsMut<[u8]> for VariableBlock {
     }
 }
 
+/// Leaves each block unchanged so tests isolate the CBC chaining operation.
 struct IdentityCipher;
 
 impl BlockCipher for IdentityCipher {

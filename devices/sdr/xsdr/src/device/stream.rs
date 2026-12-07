@@ -88,7 +88,7 @@ pub struct RxPacket {
 /// A created RX stream's bookkeeping (libusdr's `stream_sfetrx_dma32_t`).
 #[derive(Debug)]
 pub(super) struct RxStream {
-    /// Samples per packet.
+    /// Samples delivered to each selected channel in one receive packet.
     samples_per_packet: usize,
 
     /// The channels, one host buffer each.

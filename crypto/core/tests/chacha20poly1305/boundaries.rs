@@ -10,6 +10,7 @@ use crypto::{
     },
 };
 
+/// Fills test entropy requests with the stored byte.
 struct FixedSource(u8);
 
 impl RandomSource for FixedSource {

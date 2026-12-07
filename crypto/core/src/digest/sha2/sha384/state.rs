@@ -79,8 +79,13 @@ impl fmt::Debug for Sha384Digest {
 /// # Ok::<(), crypto::CryptoError>(())
 /// ```
 pub struct Sha384 {
+    /// Eight 64-bit chaining words after complete blocks.
     chaining_value: [u64; 8],
+
+    /// Retains an unfinished input block between updates.
     blocks: BlockBuffer<BLOCK_LEN>,
+
+    /// Total message bytes supplied before final padding.
     message_len_bytes: u128,
 }
 

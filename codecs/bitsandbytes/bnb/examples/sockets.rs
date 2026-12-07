@@ -14,15 +14,25 @@ use std::thread;
 use std::time::Duration;
 use tracing::info;
 
+/// Tagged messages exchanged by the example endpoints.
 #[bin(big, magic = b"RPC")]
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum Message {
+    /// Request carrying a sequence number.
     #[bin(magic = 0x01u8)]
-    Ping { seq: u32 },
+    Ping {
+        /// Sequence number to echo in the reply.
+        seq: u32,
+    },
 
+    /// Reply carrying the request sequence number.
     #[bin(magic = 0x02u8)]
-    Pong { seq: u32 },
+    Pong {
+        /// Sequence number identifying the matching request.
+        seq: u32,
+    },
 
+    /// Marks the end of the message exchange.
     #[bin(magic = 0x03u8)]
     Bye,
 }

@@ -1,8 +1,12 @@
 use bnb::{BitDecode, BitEncode, BitReader, BitWriter, StreamBitReader, u4, u12};
 
+/// Bit-packed reference message used across input adapters.
 #[derive(BitDecode, BitEncode, Debug, PartialEq, Eq)]
 struct Word {
+    /// Leading four-bit field.
     a: u4,
+
+    /// Remaining twelve bits of the word.
     b: u12, // 16 bits; all <= 64 so the streaming reader handles it too
 }
 
@@ -30,9 +34,11 @@ fn decodes_over_slice_and_stream_identically() {
 #[test]
 fn stream_reader_honors_a_little_endian_layout() {
     use bnb::{Layout, bin};
+    /// Little-endian comparison fixture.
     #[bin(little)]
     #[derive(Debug, PartialEq)]
     struct Le {
+        /// 32-bit value with little-endian byte order.
         v: u32,
     }
     let bytes = Le { v: 0x1122_3344 }.to_bytes().unwrap();

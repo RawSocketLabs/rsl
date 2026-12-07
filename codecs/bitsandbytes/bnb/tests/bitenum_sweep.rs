@@ -28,29 +28,45 @@ mod macro_ {
     #[bit_enum(u3)]
     #[repr(u8)]
     enum Mode {
+        /// Zero input, also the value returned by the historical misdecode.
         Zero = 0b000,
 
+        /// First named code above the gap at one.
         Two = 0b010,
 
+        /// Highest named code in the three-bit sweep.
         Three = 0b011,
 
+        /// Preserve an unrecognized raw discriminant.
         #[catch_all]
         Reserved(u3),
     }
 
+    /// Embedded five-bit field used to decode a sparse enum at a nested offset.
     #[bitfield(u8, bits = msb)]
     #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
     struct Inner {
+        /// Leading flag sharing the packed value with the enum.
         flag: bool,
+
+        /// Single intervening bit.
         spare: u1,
+
+        /// Three-bit code decoded by the nested getter.
         mode: Mode,
     }
 
+    /// Encloses the five-bit test field between an octet and a three-bit trailer.
     #[bitfield(u16, bits = msb)]
     #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
     struct Outer {
+        /// Leading byte before the nested field.
         head: u8,
+
+        /// Packed enum and its neighboring bits.
         inner: Inner,
+
+        /// Three bits following the nested field.
         tail: u3,
     }
 
@@ -66,24 +82,33 @@ mod macro_ {
     /// The width is an alias, which the macro cannot read by name.
     type Three = u3;
 
+    /// Sparse discriminants whose three-bit width comes through a type alias.
     #[derive(BitEnum, Clone, Copy, Debug, Eq, PartialEq)]
     #[bit_enum(Three)]
     #[repr(u8)]
     enum Aliased {
+        /// Zero input, also the value returned by the historical misdecode.
         Zero = 0,
 
+        /// First named code above the gap at one.
         Two = 2,
 
+        /// Highest named code in the three-bit sweep.
         Three = 3,
 
+        /// Preserve an unrecognized raw discriminant.
         #[catch_all]
         Other(Three),
     }
 
+    /// LSB-first field whose enum width is supplied through an alias.
     #[bitfield(u8, bits = lsb)]
     #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
     struct AliasedField {
+        /// Enum code decoded at the low end.
         kind: Aliased,
+
+        /// Neighbor bits outside the enum slot.
         rest: u2,
     }
 
@@ -91,37 +116,57 @@ mod macro_ {
     #[derive(BitEnum, Clone, Copy, Debug, Eq, PartialEq)]
     #[bit_enum(u2)]
     enum Quad {
+        /// Neither input bit set.
         A,
+
+        /// Only the low input bit set.
         B,
+
+        /// Only the high input bit set.
         C,
+
+        /// Both input bits set.
         D,
     }
 
+    /// Field containing an exhaustive two-bit enum.
     #[bitfield(u8, bits = msb)]
     #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
     struct QuadField {
+        /// Padding before the enum.
         pad: u2,
+
+        /// Two-bit value with a named case for every pattern.
         quad: Quad,
     }
 
+    /// Sparse six-bit codes including a named value immediately below the largest code.
     #[derive(BitEnum, Clone, Copy, Debug, Eq, PartialEq)]
     #[bit_enum(u6)]
     #[repr(u8)]
     enum Six {
+        /// Idle discriminator at the bottom of the range.
         Idle = 0,
 
+        /// Data discriminator immediately above idle.
         Data = 1,
 
+        /// Highest named code, one below the all-ones fallback.
         Last = 0x3E,
 
+        /// Preserve an unrecognized raw discriminant.
         #[catch_all]
         Other(u6),
     }
 
+    /// Byte containing a sparse six-bit code.
     #[bitfield(u8, bits = msb)]
     #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
     struct SixField {
+        /// Two high bits outside the enum.
         pad: u2,
+
+        /// Low six bits supplied to the enum decoder.
         six: Six,
     }
 
@@ -139,20 +184,28 @@ mod macro_ {
     #[bit_enum(u12)]
     #[repr(u16)]
     enum Twelve {
+        /// Lowest twelve-bit code.
         Low = 0,
 
+        /// Named code requiring a ninth bit.
         Mid = 0x100,
 
+        /// Named code directly below the all-ones fallback.
         High = 0xFFE,
 
+        /// Preserve an unrecognized raw discriminant.
         #[catch_all]
         Other(u12),
     }
 
+    /// Word containing a twelve-bit code with named and unknown values.
     #[bitfield(u16, bits = msb)]
     #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
     struct TwelveField {
+        /// High four bits outside the enum.
         pad: u4,
+
+        /// Low twelve bits supplied to the enum decoder.
         twelve: Twelve,
     }
 
@@ -161,12 +214,16 @@ mod macro_ {
     #[bit_enum(u12)]
     #[repr(u16)]
     enum Small12 {
+        /// Zero input, also the value returned by the historical misdecode.
         Zero = 0,
 
+        /// First named code above the gap at one.
         Two = 2,
 
+        /// Highest named code in the three-bit sweep.
         Three = 3,
 
+        /// Preserve an unrecognized raw discriminant.
         #[catch_all]
         Other(u12),
     }
@@ -175,11 +232,14 @@ mod macro_ {
     #[bitfield(u16, bits = msb)]
     #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
     struct NarrowSlot {
+        /// Leading nibble above the narrowed slot.
         pad: u4,
 
+        /// Three-bit slot decoded as the wider enum.
         #[bits(3)]
         kind: Small12,
 
+        /// Remaining nine bits outside the slot.
         rest: u9,
     }
 
@@ -207,8 +267,13 @@ mod macro_ {
     #[bit_enum(u8, closed)]
     #[repr(u8)]
     enum Op {
+        /// One-byte ping request.
         Ping = 1,
+
+        /// One-byte pong reply.
         Pong = 2,
+
+        /// Close operation at the upper byte boundary.
         Close = 0xFF,
     }
 

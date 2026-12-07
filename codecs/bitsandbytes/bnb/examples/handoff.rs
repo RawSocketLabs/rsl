@@ -16,11 +16,14 @@
 use bnb::{MessageStream, MockStream, bin};
 use std::io::Read;
 
+/// Handshake message that precedes switching to raw stream data.
 #[bin(big, magic = 0x5550u16)] // "UP"
 #[derive(Debug, PartialEq)]
 struct Upgrade {
+    /// Version carried by the upgrade request.
     version: u8,
 
+    /// Length-prefixed upgrade token.
     #[brw(count_prefix = u8)]
     token: Vec<u8>,
 }

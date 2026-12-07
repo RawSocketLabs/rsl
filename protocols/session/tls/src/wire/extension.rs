@@ -55,8 +55,10 @@ pub struct Extension {
 /// One entry of a `server_name` list: a name type and a name (RFC 6066 §3).
 #[bin(big)]
 struct ServerName {
+    /// Name form carried in the extension, zero for a DNS hostname.
     name_type: u8,
 
+    /// Hostname bytes preceded on the wire by their two-byte length.
     #[brw(count_prefix = u16)]
     name: Vec<u8>,
 }

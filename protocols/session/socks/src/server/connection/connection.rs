@@ -10,7 +10,10 @@ use crate::Stream;
 /// application I/O. Dropping it closes owned transports; no relay starts implicitly.
 #[must_use = "relay the connection or transfer both streams to the application"]
 pub struct Connection<S> {
+    /// Incoming stream, including prefetched application bytes.
     pub(crate) client: Stream<S>,
+
+    /// Outbound transport connected to the authorized destination.
     pub(crate) target: S,
 }
 

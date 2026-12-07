@@ -17,7 +17,10 @@ use super::{Certificate, Error, ErrorKind, Time, oid, parse_algorithm, parse_nam
 /// Owned canonical DER for an X.500 distinguished name.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct NameDer {
+    /// Complete DER-encoded Name.
     bytes: Vec<u8>,
+
+    /// Whether the Name contains zero relative distinguished names.
     empty: bool,
 }
 
@@ -76,6 +79,7 @@ impl NameDer {
 /// already encoded multi-valued RDN.
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub struct NameBuilder {
+    /// Encoded name components accumulated in insertion order.
     attributes: Vec<Vec<u8>>,
 }
 
@@ -449,8 +453,13 @@ impl ExtendedKeyPurpose {
 /// One canonical extension ready for insertion in a certificate.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct ExtensionDer {
+    /// Object identifier selecting the extension syntax.
     oid: ObjectIdentifier,
+
+    /// Whether verifiers must understand this extension.
     critical: bool,
+
+    /// Encoded extension value to wrap in the extnValue OCTET STRING.
     value: Vec<u8>,
 }
 
@@ -652,10 +661,16 @@ pub struct NeedsPublicKey;
 #[derive(Debug)]
 pub struct ReadyToSign;
 
+/// Selects initial extensions and profile-specific issuance checks.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum Profile {
+    /// Starts with end-entity basic constraints and digital-signature usage.
     EndEntity,
+
+    /// Starts with CA basic constraints and certificate-signing usage.
     CertificateAuthority,
+
+    /// Starts with an empty extension set.
     Custom,
 }
 
@@ -666,14 +681,31 @@ enum Profile {
 /// [`ReadyToSign`] builder. Only that final state exposes extension and signing operations.
 #[derive(Debug)]
 pub struct CertificateBuilder<State> {
+    /// Issuance profile controlling extension defaults and validation.
     profile: Profile,
+
+    /// Issuer-assigned certificate serial number as unsigned bytes.
     serial: Vec<u8>,
+
+    /// Name of the signing authority.
     issuer: NameDer,
+
+    /// Name to bind to the certified key.
     subject: NameDer,
+
+    /// Inclusive start of validity, once supplied.
     not_before: Option<Time>,
+
+    /// Inclusive end of validity, once supplied.
     not_after: Option<Time>,
+
+    /// Encoded subject key and algorithm, once supplied.
     subject_public_key_info: Option<SubjectPublicKeyInfoDer>,
+
+    /// Extensions to include in the certificate body.
     extensions: Vec<ExtensionDer>,
+
+    /// Tracks which required inputs have been supplied.
     state: PhantomData<State>,
 }
 
@@ -1073,7 +1105,10 @@ impl<E: core::error::Error + 'static> core::error::Error for CertificateSignErro
 /// Owned exact `TBSCertificate` bytes awaiting an externally produced signature.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct TbsCertificateDer {
+    /// Complete DER certificate body passed to the signer.
     bytes: Vec<u8>,
+
+    /// Algorithm identifier to emit alongside the resulting signature.
     signature_algorithm: SignatureAlgorithmDer,
 }
 

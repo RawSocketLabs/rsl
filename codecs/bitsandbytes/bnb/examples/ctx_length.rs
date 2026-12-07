@@ -12,8 +12,10 @@ use bnb::{BitReader, bin};
 #[bin(big, ctx(columns: u8))]
 #[derive(Debug, PartialEq, Eq, Clone)]
 struct Row {
+    /// Identifier preceding this row’s column values.
     id: u16,
 
+    /// One byte per column declared by the enclosing table.
     #[br(count = columns)] // uses the ctx param
     values: Vec<u8>,
 }
@@ -30,8 +32,10 @@ struct Row {
 #[bin(big, validate = table_is_sound)]
 #[derive(Debug, PartialEq, Eq, Clone)]
 struct Table {
+    /// Number of value bytes expected in each row.
     columns: u8,
 
+    /// Rows preceded by their one-byte count.
     #[brw(count_prefix = u8)] // the row count — sizes `rows`, recomputed on write
     #[br(ctx { columns })] // …and composes with threading `columns` into each Row
     rows: Vec<Row>,

@@ -23,6 +23,7 @@ const LIMB_MASK: u128 = u32::MAX as u128;
 
 /// A normalized, unsigned, little-endian base-`2^32` integer.
 pub(crate) struct BigUint {
+    /// Base-2^32 digits starting with the least significant.
     limbs: Vec<u32>,
 }
 
@@ -160,9 +161,16 @@ impl Drop for BigUint {
 
 /// Montgomery context for one odd modulus.
 struct Montgomery<'a> {
+    /// Odd modulus used for every operation in this context.
     modulus: &'a BigUint,
+
+    /// Number of 32-bit limbs in the modulus.
     limb_len: usize,
+
+    /// Negated modular inverse of the low modulus word modulo 2^32.
     negative_inverse: u32,
+
+    /// Square of the Montgomery radix reduced modulo the modulus.
     r_squared: BigUint,
 }
 

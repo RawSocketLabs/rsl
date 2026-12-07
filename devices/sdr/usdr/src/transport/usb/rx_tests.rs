@@ -7,26 +7,47 @@ use super::*;
 
 /// Owned buffer with a stable identity, independent of its received length.
 struct TestBuffer {
+    /// Allocation index used to detect buffer reuse.
     id: usize,
+
+    /// Bytes returned on completion.
     bytes: Vec<u8>,
 }
 
 /// The endpoint's pending buffers, scripted completions and fault injection.
 #[derive(Default)]
 struct State {
+    /// Buffers owned by the endpoint, oldest submission first.
     pending: VecDeque<TestBuffer>,
+
+    /// Scripted wait results in delivery order.
     incoming: VecDeque<Result<Option<Vec<u8>>, BusError>>,
+
+    /// Capacities accepted by the allocator, in bytes.
     capacities: Vec<usize>,
+
+    /// Buffer IDs in successful submission order.
     submissions: Vec<usize>,
+
+    /// Number of cancellation attempts.
     cancels: usize,
+
+    /// Zero-based allocation index at which the fake returns a disconnection.
     fail_alloc: Option<usize>,
+
+    /// Zero-based submission index at which the fake returns a disconnection.
     fail_submit: Option<usize>,
+
+    /// Whether cancellation returns an error.
     fail_cancel: bool,
 }
 
 /// Fake only at the owned transfer boundary; production RX owns its real lifecycle.
 struct Queue {
+    /// Endpoint state shared with the test harness.
     state: Arc<Mutex<State>>,
+
+    /// Endpoint packet size in bytes.
     packet: usize,
 }
 

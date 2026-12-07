@@ -13,8 +13,10 @@ mod macro_ {
     #[bin]
     #[derive(Debug, PartialEq)]
     struct Msg {
+        /// Four-bit header preceding the length prefix.
         tag: u4,
 
+        /// Payload preceded by a sixteen-bit element count.
         #[brw(count_prefix = u16)]
         items: Vec<u8>,
     }
@@ -23,12 +25,15 @@ mod macro_ {
     #[bin]
     #[derive(Debug, PartialEq)]
     struct Manual {
+        /// Four-bit header preceding the length prefix.
         tag: u4,
 
+        /// Count copied from the wire on read and computed from the payload on write.
         #[br(temp)]
         #[bw(calc = u16::try_from(self.items.len()).expect("test lengths fit"))]
         n: u16,
 
+        /// Exactly the number of bytes selected by the count.
         #[br(count = n)]
         items: Vec<u8>,
     }
@@ -83,8 +88,10 @@ mod macro_ {
     #[bin]
     #[derive(Debug, PartialEq)]
     struct Packed {
+        /// Four-bit header preceding the length prefix.
         tag: u4,
 
+        /// Payload preceded by a twelve-bit element count.
         #[brw(count_prefix = u12)]
         items: Vec<u8>,
     }
@@ -103,11 +110,14 @@ mod macro_ {
 
     #[test]
     fn encode_overflow_is_checked_not_truncated() {
+        /// Frame with a one-byte count used to check the maximum encodable length.
         #[bin]
         #[derive(Debug, PartialEq)]
         struct Tiny {
+            /// Four-bit header preceding the length prefix.
             tag: u4,
 
+            /// Payload whose length must fit in one byte.
             #[brw(count_prefix = u8)]
             items: Vec<u8>,
         }
@@ -131,14 +141,20 @@ mod macro_ {
     #[bin(little)]
     #[derive(Debug, PartialEq)]
     enum Field {
+        /// Name field containing a counted byte string.
         #[bin(magic = 0x01u8)]
         Name {
+            /// Name bytes following the one-byte length.
             #[brw(count_prefix = u8)]
             text: Vec<u8>,
         },
 
+        /// Age field with a single numeric payload.
         #[bin(magic = 0x02u8)]
-        Age { age: u8 },
+        Age {
+            /// Numeric value following the age discriminator.
+            age: u8,
+        },
     }
 
     #[test]
@@ -155,15 +171,21 @@ mod macro_ {
     #[bin]
     #[derive(Debug, PartialEq, Clone)]
     struct Record {
+        /// First byte of the nested record.
         a: u8,
+
+        /// Second byte of the nested record.
         b: u8,
     }
 
+    /// Table of nested records with an on-wire row count.
     #[bin]
     #[derive(Debug, PartialEq)]
     struct Table {
+        /// Four-bit header preceding the length prefix.
         tag: u4,
 
+        /// Two-byte records preceded by their count.
         #[brw(count_prefix = u8)]
         #[nested]
         rows: Vec<Record>,
@@ -183,17 +205,19 @@ mod macro_ {
     #[bin(read_only, ctx(columns: u8))]
     #[derive(Debug, PartialEq)]
     struct Row {
+        /// One byte per column, with width supplied by the enclosing grid.
         #[br(count = columns)]
         values: Vec<u8>,
     }
 
-    // `Row` decodes `columns` values per row; the ctx-driven count is *not* the sugar's
-    // business — this proves a count_prefix Vec forwards ctx to its elements.
+    /// Rectangular byte grid with independently encoded row and column counts.
     #[bin(read_only)]
     #[derive(Debug, PartialEq)]
     struct Grid {
+        /// Number of bytes per row.
         columns: u8,
 
+        /// Rows preceded by their count, each decoded with the column count as context.
         #[brw(count_prefix = u8)]
         #[br(ctx { columns })]
         #[nested]
@@ -215,17 +239,22 @@ mod macro_ {
     #[bin(read_only)]
     #[derive(Debug, PartialEq)]
     struct RxOnly {
+        /// Four-bit header preceding the length prefix.
         tag: u4,
 
+        /// Bytes read according to the one-byte count.
         #[brw(count_prefix = u8)]
         items: Vec<u8>,
     }
 
+    /// Encoder for the wire format accepted by RxOnly.
     #[bin(write_only)]
     #[derive(Debug)]
     struct TxOnly {
+        /// Four-bit header preceding the length prefix.
         tag: u4,
 
+        /// Payload emitted after its one-byte count.
         #[brw(count_prefix = u8)]
         items: Vec<u8>,
     }

@@ -11,32 +11,50 @@ mod macro_ {
     // Every backing width packs/unpacks correctly.
     // ---------------------------------------------------------------------------
 
+    /// Two nibbles covering the smallest tested backing integer.
     #[bitfield(u8, bits = msb)]
     #[derive(Clone, Copy, PartialEq, Eq, Debug)]
     struct B8 {
+        /// High nibble of the raw byte.
         hi: u4,
+
+        /// Low nibble of the raw byte.
         lo: u4,
     }
 
+    /// Mixed-width fields covering one big-endian word.
     #[bitfield(u32, bits = msb, bytes = big)]
     #[derive(Clone, Copy, PartialEq, Eq, Debug)]
     struct B32 {
+        /// Top byte in bits 24 through 31.
         a: u8,
+
+        /// Middle twelve bits starting at bit 12.
         b: u12,
+
+        /// Low twelve bits.
         c: u12,
     }
 
+    /// Four-bit discriminator followed by a 60-bit payload.
     #[bitfield(u64, bits = msb)]
     #[derive(Clone, Copy, PartialEq, Eq, Debug)]
     struct B64 {
+        /// Top nibble of the backing integer.
         tag: u4,
+
+        /// Low sixty bits retained by the payload getter.
         payload: bnb::u60,
     }
 
+    /// Four-bit prefix and a 124-bit field exercising the widest backing integer.
     #[bitfield(u128, bits = msb)]
     #[derive(Clone, Copy, PartialEq, Eq, Debug)]
     struct B128 {
+        /// Version stored in bits 124 through 127.
         version: u4,
+
+        /// Remaining 124 bits.
         rest: bnb::u124,
     }
 
@@ -69,17 +87,25 @@ mod macro_ {
     // MSB vs LSB are mirror images of each other.
     // ---------------------------------------------------------------------------
 
+    /// Three-bit first field packed toward the most significant end.
     #[bitfield(u8, bits = msb)]
     #[derive(Clone, Copy)]
     struct Msb {
+        /// High three bits.
         first: u3,
+
+        /// Low five bits.
         second: u5,
     }
 
+    /// Three-bit first field packed toward the least significant end.
     #[bitfield(u8, bits = lsb)]
     #[derive(Clone, Copy)]
     struct Lsb {
+        /// Low three bits.
         first: u3,
+
+        /// High five bits.
         second: u5,
     }
 
@@ -98,36 +124,50 @@ mod macro_ {
     // The three width forms agree on the same layout.
     // ---------------------------------------------------------------------------
 
+    /// Field widths inferred from narrow integer types.
     #[bitfield(u16, bits = msb)]
     #[derive(Clone, Copy)]
     struct Inferred {
+        /// High five bits.
         a: u5,
+
+        /// Middle seven bits.
         b: bnb::u7,
+
+        /// Low four bits.
         c: u4,
     }
 
+    /// Explicit widths equivalent to the inferred 5/7/4 layout.
     #[bitfield(u16, bits = msb)]
     #[derive(Clone, Copy)]
     struct Widths {
+        /// Five-bit slot in the upper part of the word.
         #[bits(5)]
         a: u8,
 
+        /// Seven-bit slot whose setter masks oversized bytes.
         #[bits(7)]
         b: u8,
 
+        /// Four-bit slot at the low end.
         #[bits(4)]
         c: u8,
     }
 
+    /// Absolute bit ranges equivalent to the consecutive 5/7/4 layout.
     #[bitfield(u16)]
     #[derive(Clone, Copy)]
     struct Ranges {
+        /// Bits 11 through 15.
         #[bits(11..=15)]
         a: u8,
 
+        /// Bits 4 through 10.
         #[bits(4..=10)]
         b: u8,
 
+        /// Bits zero through three.
         #[bits(0..=3)]
         c: u8,
     }
@@ -166,15 +206,19 @@ mod macro_ {
     // low bits are stored and nothing spills into the neighbouring fields. Every neighbour
     // starts at zero below, so a single spilled bit shows up in `to_raw` and in its getter.
 
+    /// Explicit 5/7/4 widths packed from the least significant end.
     #[bitfield(u16, bits = lsb)]
     #[derive(Clone, Copy)]
     struct WidthsLsb {
+        /// Low five bits.
         #[bits(5)]
         a: u8,
 
+        /// Seven-bit slot starting at bit five.
         #[bits(7)]
         b: u8,
 
+        /// Four-bit slot at the high end.
         #[bits(4)]
         c: u8,
     }
@@ -215,9 +259,8 @@ mod macro_ {
         assert_eq!((r.a(), r.b(), r.c()), (0, 0, 0x0F));
     }
 
-    // The same holds for field types that go through the const `Bits` pair rather than a
-    // primitive cast: a `UInt`, and a hand-written `impl_bits!` type.
-
+    /// Hand-written eight-bit Bits implementation used to test that a narrower slot masks its
+    /// value just as it masks a built-in narrow integer.
     #[derive(Clone, Copy, Debug, PartialEq, Eq)]
     struct Octet(u8);
 
@@ -233,17 +276,22 @@ mod macro_ {
         }
     }
 
+    /// Over-wide field values must be masked without altering their neighbors.
     #[bitfield(u16, bits = msb)]
     #[derive(Clone, Copy)]
     struct NarrowSlots {
+        /// High nibble bordering the narrow slots.
         head: u4,
 
+        /// Five-bit integer narrowed to bits 9 through 11.
         #[bits(3)]
-        small: u5, // a 5-bit `UInt` in a 3-bit slot (bits 9..=11)
+        small: u5,
 
+        /// Eight-bit custom value narrowed to bits 5 through 8.
         #[bits(4)]
-        octet: Octet, // an 8-bit custom type in a 4-bit slot (bits 5..=8)
+        octet: Octet,
 
+        /// Low five bits bordering the narrow slots.
         tail: u5,
     }
 
@@ -264,14 +312,15 @@ mod macro_ {
         assert_eq!((n.head(), n.tail()), (u4::new(0), u5::new(0)));
     }
 
-    // ---------------------------------------------------------------------------
-    // Reserved / padding: declared width may be < backing width.
-    // ---------------------------------------------------------------------------
-
+    /// Five logical bits occupy an eight-bit backing integer, leaving the high three bits
+    /// unused.
     #[bitfield(u8, bits = msb)]
     #[derive(Clone, Copy)]
     struct Partial {
+        /// High bit of the five-bit logical value.
         flag: bool,
+
+        /// Low nibble beneath the flag.
         value: u4,
     } // 5 of 8 bits used
 
@@ -287,24 +336,36 @@ mod macro_ {
     // Deep nesting: bitfield in bitfield in bitfield.
     // ---------------------------------------------------------------------------
 
+    /// Four-bit leaf nested twice in the outer word.
     #[bitfield(u8, bits = msb)]
     #[derive(Clone, Copy, PartialEq, Eq, Debug)]
     struct Inner {
+        /// First pair of bits.
         x: u2,
+
+        /// Second pair of bits.
         y: u2,
     } // 4 bits
 
+    /// Nested leaf and an independent nibble sharing a byte.
     #[bitfield(u8, bits = msb)]
     #[derive(Clone, Copy, PartialEq, Eq, Debug)]
     struct Middle {
+        /// Four-bit leaf occupying the upper nibble.
         inner: Inner,
+
+        /// Low nibble alongside the nested leaf.
         z: u4,
     } // 8 bits
 
+    /// Sixteen-bit record embedding the entire middle byte.
     #[bitfield(u16, bits = msb)]
     #[derive(Clone, Copy, PartialEq, Eq, Debug)]
     struct Outer {
+        /// Byte containing the nested leaf.
         middle: Middle,
+
+        /// Independent byte following the nested value.
         w: u8,
     } // 16 bits
 
@@ -328,16 +389,20 @@ mod macro_ {
     // Byte order matrix.
     // ---------------------------------------------------------------------------
 
+    /// Full-width field with a big-endian default byte layout.
     #[bitfield(u32, bytes = big)]
     #[derive(Clone, Copy)]
     struct BeWord {
+        /// Complete raw word used for byte conversion.
         #[bits(0..=31)]
         v: u32,
     }
 
+    /// Full-width field with a little-endian default byte layout.
     #[bitfield(u32, bytes = little)]
     #[derive(Clone, Copy)]
     struct LeWord {
+        /// Complete raw word used for byte conversion.
         #[bits(0..=31)]
         v: u32,
     }
@@ -359,30 +424,46 @@ mod macro_ {
     // Enums: exhaustive, catch-all, and the contract for neither.
     // ---------------------------------------------------------------------------
 
+    /// Every two-bit discriminant has a named variant.
     #[derive(BitEnum, Clone, Copy, PartialEq, Eq, Debug)]
     #[bit_enum(u2)]
     enum Exhaustive {
+        /// Lowest two-bit pattern.
         Zero,
+
+        /// Only the low bit set.
         One,
+
+        /// Only the high bit set.
         Two,
+
+        /// Highest two-bit pattern.
         Three,
     } // all 4 values of a 2-bit field
 
+    /// Unassigned two-bit discriminants round-trip through a catch-all.
     #[derive(BitEnum, Clone, Copy, PartialEq, Eq, Debug)]
     #[bit_enum(u2)]
     enum WithCatch {
+        /// Lowest named pattern.
         Zero,
 
+        /// Last named pattern before the catch-all range.
         One,
 
+        /// Preserve an unrecognized raw discriminant.
         #[catch_all]
         Rest(u2),
     }
 
+    /// Closed two-bit enum with unassigned discriminants.
     #[derive(BitEnum, Clone, Copy, PartialEq, Eq, Debug)]
     #[bit_enum(u2, closed)]
     enum Incomplete {
+        /// First valid code in a partially populated closed enum.
         Zero,
+
+        /// Last valid code before the rejected range.
         One,
     } // 2 of 4 named, `closed`: an out-of-set discriminant is a contract violation
 
@@ -422,30 +503,39 @@ mod macro_ {
     // Byte-aligned enums additionally get `From`/`TryFrom` against the primitive
     // (the `num_enum` parity).
 
-    // Non-contiguous, with a catch-all: the `num_enum(catch_all)` shape — both
-    // directions are infallible `From`.
+    /// Sparse vendor codes with a catch-all, allowing infallible conversion in both directions
+    /// for every byte.
     #[derive(BitEnum, Clone, Copy, PartialEq, Eq, Debug)]
     #[bit_enum(u8)]
     #[repr(u8)]
     enum VendorId {
+        /// First named vendor in the sparse byte space.
         Acme = 1,
 
+        /// Named vendor separated from its predecessor by unknown codes.
         Globex = 7,
 
+        /// Named vendor above the signed-byte boundary.
         Initech = 200,
 
+        /// Preserve an unrecognized raw discriminant.
         #[catch_all]
         Unknown(u8),
     }
 
-    // A closed set (`closed`): named values with gaps, no catch-all, so primitive ->
-    // enum is a checked `TryFrom`.
+    /// Closed sixteen-bit enum with gaps. Conversion from the raw integer uses `TryFrom` to
+    /// report unknown codes.
     #[derive(BitEnum, Clone, Copy, PartialEq, Eq, Debug)]
     #[bit_enum(u16, bytes = big, closed)]
     #[repr(u16)]
     enum Sparse16 {
+        /// Lowest accepted vendor code.
         A = 0,
+
+        /// Nonconsecutive accepted code within one byte.
         B = 9,
+
+        /// Accepted code requiring both bytes.
         C = 600,
     }
 

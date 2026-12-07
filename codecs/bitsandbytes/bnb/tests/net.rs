@@ -9,12 +9,18 @@ mod e2e {
     use std::net::UdpSocket;
     use std::time::Duration;
 
+    /// Tagged message used to check incremental reads from a stream.
     #[bin(big, magic = b"M")]
     #[derive(Debug, Clone, PartialEq, Eq)]
     enum Msg {
+        /// Greeting carrying a numeric payload.
         #[bin(magic = 0x01u8)]
-        Hi { n: u16 },
+        Hi {
+            /// Numeric payload of the greeting.
+            n: u16,
+        },
 
+        /// End-of-conversation message.
         #[bin(magic = 0x02u8)]
         Bye,
     }
@@ -64,7 +70,10 @@ mod e2e {
 
     /// A `Read` that yields at most `chunk` bytes per call — to exercise partial-frame buffering.
     struct Trickle<'a> {
+        /// Unread input bytes remaining in the simulated stream.
         data: &'a [u8],
+
+        /// Maximum bytes returned by one read.
         chunk: usize,
     }
     impl Read for Trickle<'_> {

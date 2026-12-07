@@ -3,14 +3,18 @@
 mod macro_ {
     use bnb::{BitEnum, Bits, BitsBuilder, BuilderError, NormalizeEnumAliases, bin, bitfield, u4};
 
+    /// Byte-wide enum for testing canonicalization of catch-all aliases.
     #[derive(BitEnum, Clone, Copy, Debug, PartialEq, Eq)]
     #[bit_enum(u8)]
     #[repr(u8)]
     enum Kind {
+        /// Canonical representation of code two.
         Named = 2,
 
+        /// Named high code at the end of the byte range.
         Sentinel = 255,
 
+        /// Raw byte that may alias a named variant.
         #[catch_all]
         Other(u8) = 3,
     }
@@ -21,28 +25,36 @@ mod macro_ {
         }
     }
 
+    /// Tests normalization of the enum supplied by its Default implementation.
     #[derive(BitsBuilder)]
     struct Defaulted {
+        /// Default initially produces an alias for the named case.
         #[builder(default)]
         kind: Kind,
     }
 
+    /// Normalization with a narrow integer as the catch-all payload.
     #[derive(BitEnum, Clone, Copy, Debug, PartialEq, Eq)]
     #[bit_enum(u4)]
     #[repr(u8)]
     enum Nibble {
+        /// Canonical representation of code two.
         Named = 2,
 
+        /// Four-bit code retained by the fallback.
         #[catch_all]
         Other(u4),
     }
 
+    /// Normalization with a full-width u128 catch-all payload.
     #[derive(BitEnum, Clone, Copy, Debug, PartialEq, Eq)]
     #[bit_enum(u128)]
     #[repr(u8)]
     enum Wide {
+        /// Canonical representation of code two.
         Named = 2,
 
+        /// Raw 128-bit code retained by the fallback.
         #[catch_all]
         Other(u128),
     }
@@ -84,12 +96,15 @@ mod macro_ {
         }
     }
 
+    /// Message whose validation sees normalized defaults and explicit builder inputs.
     #[bin(validate = require_named)]
     #[derive(Debug)]
     struct Checked {
+        /// Default alias that must be normalized before validation.
         #[builder(default = Kind::Other(2))]
         kind: Kind,
 
+        /// Required byte used to exercise missing-field and validation order.
         required: u8,
     }
 
@@ -128,19 +143,26 @@ mod macro_ {
         assert_eq!(Checked::decode_exact(&[2, 7]).unwrap().kind, Kind::Named);
     }
 
+    /// Owned string wrapper with no enum normalization behavior.
     #[derive(Debug)]
     struct Opaque(String);
 
     type Aliased = Option<Vec<[Kind; 2]>>;
 
+    /// Builder traversing aliased containers while retaining an unrelated opaque field.
     #[derive(BitsBuilder)]
     struct Plain {
+        /// Optional vector of two-element enum arrays.
         values: Aliased,
+
+        /// Unrelated owned wrapper transferred through the builder.
         opaque: Opaque,
     }
 
+    /// Collection of builder-produced children traversed for nested aliases.
     #[derive(BitsBuilder)]
     struct Outer {
+        /// Children whose nested enum values participate in normalization.
         children: Vec<Plain>,
     }
 
@@ -216,9 +238,11 @@ mod macro_ {
         assert_eq!(value.to_bytes().unwrap(), [99, 7]);
     }
 
+    /// Packed field exercising the builder’s enum canonicalization.
     #[bitfield(u8)]
     #[derive(BitsBuilder, Clone, Copy)]
     struct Packed {
+        /// Enum converted to its canonical bit representation.
         kind: Kind,
     }
 
@@ -229,30 +253,39 @@ mod macro_ {
         assert_eq!(value.to_be_bytes(), [2]);
     }
 
+    /// Nested binary message participating in normalization without a generated builder.
     #[bin(no_builder)]
     #[derive(Debug, PartialEq, Eq)]
     struct Nested {
+        /// Enum inside the child message.
         kind: Kind,
     }
 
+    /// Tagged alternatives exercise normalization through tuple, named and empty variants.
     #[bin]
     #[derive(Debug, PartialEq, Eq)]
     enum Payload {
+        /// Positional payload containing the nested message.
         #[bin(magic = 1u8)]
         Tuple(Nested),
 
+        /// Named payload holding a counted collection.
         #[bin(magic = 2u8)]
         Named {
+            /// Enum values following their one-byte count.
             #[brw(count_prefix = u8)]
             kinds: Vec<Kind>,
         },
 
+        /// Variant without data to normalize.
         #[bin(magic = 3u8)]
         Unit,
     }
 
+    /// Outer builder normalizing its variable-size tagged payload.
     #[bin]
     struct Packet {
+        /// Selected alternative in the nested message.
         #[brw(variable)]
         payload: Payload,
     }
@@ -299,27 +332,35 @@ mod macro_ {
         sink.write(variant_byte(kind))
     }
 
+    /// Message verifying where builder normalization yields to custom field handling.
     #[bin]
     struct Boundaries {
+        /// Ordinary enum normalized by the builder.
         ordinary: Kind,
 
+        /// Mapped wire field retaining its own conversion behavior.
         #[br(map = |raw: u8| Kind::Other(raw))]
         #[bw(map = variant_byte)]
         mapped: Kind,
 
+        /// Enum decoded by a supplied parser.
         #[br(parse_with = read_kind)]
         #[bw(write_with = write_kind)]
         custom: Kind,
 
+        /// Logical field omitted from the wire.
         #[brw(ignore)]
         ignored: Kind,
 
+        /// Field calculated during decoding.
         #[br(calc = Kind::Other(2))]
         logical: Kind,
 
+        /// Field whose encoded value is calculated.
         #[bw(calc = Kind::Named)]
         calculated: Kind,
 
+        /// Field governed by its reserved-value rule.
         #[reserved_with(Kind::Named)]
         reserved: Kind,
     }
@@ -355,22 +396,28 @@ mod macro_ {
         assert_eq!(decoded.to_bytes().unwrap(), [2, 7, 7, 99, 99]);
     }
 
+    /// Direct derive fixture exercising normalization boundaries without the bin attribute.
     #[derive(bnb::BitDecode, bnb::BitEncode, BitsBuilder)]
     #[bit_stream(allow_byte_aligned)]
     struct Bare {
+        /// Ordinary enum normalized by the builder.
         ordinary: Kind,
 
+        /// Wire field decoded by a fallible mapping.
         #[br(try_map = |raw: u8| Ok::<_, &'static str>(Kind::Other(raw)))]
         #[bw(map = variant_byte)]
         mapped: Kind,
 
+        /// Field handled by a custom parser.
         #[br(parse_with = read_kind)]
         #[bw(write_with = write_kind)]
         custom: Kind,
 
+        /// Field excluded from the wire.
         #[brw(ignore)]
         ignored: Kind,
 
+        /// Field whose encoded value is calculated.
         #[bw(calc = Kind::Named)]
         calculated: Kind,
     }
@@ -393,6 +440,7 @@ mod macro_ {
         assert_eq!(value.to_bytes().unwrap(), [2, 7, 7, 2]);
     }
 
+    /// Newtype whose conversion to a wire byte controls enum representation.
     #[bin(wire = u8)]
     struct Mapped(Kind);
 
@@ -408,16 +456,24 @@ mod macro_ {
         }
     }
 
+    /// Newtype whose custom codec controls enum representation.
     #[bin(codec(parse = read_kind, write = write_kind))]
     struct Custom(Kind);
 
+    /// Outer builder distinguishing custom encoding from explicit normalization.
     #[derive(BitsBuilder)]
     struct Wrappers {
+        /// Wrapper with a wire conversion.
         mapped: Mapped,
+
+        /// Wrapper handled by a custom codec.
         custom: Custom,
+
+        /// Wrapper implementing normalization explicitly.
         explicit: Explicit,
     }
 
+    /// Newtype opting in through a manual NormalizeEnumAliases implementation.
     struct Explicit(Kind);
 
     impl NormalizeEnumAliases for Explicit {

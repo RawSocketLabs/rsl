@@ -1,7 +1,7 @@
 error: mixing `#[bits(A..=B)]` ranges with inferred/`#[bits(N)]` widths is not allowed; use one style for the whole struct
- --> tests/ui/bitfield_mixed_widths.rs:8:8
+ --> tests/ui/bitfield_mixed_widths.rs:9:8
   |
-8 | struct Mixed {
+9 | struct Mixed {
   |        ^^^^^
 
 warning: unused import: `u4`

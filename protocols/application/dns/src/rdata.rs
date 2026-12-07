@@ -1,4 +1,4 @@
-//! Typed record data (RDATA), dispatched by [`RType`](crate::record::RType).
+//! Typed record data (RDATA), dispatched by [`RType`].
 //!
 //! The common record types get structured variants; every other type — including the
 //! DNSSEC family and anything unregistered — is preserved as [`RData::Custom`] raw bytes

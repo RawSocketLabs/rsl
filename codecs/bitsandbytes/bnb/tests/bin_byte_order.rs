@@ -6,17 +6,25 @@ mod macro_ {
 
     use bnb::{bin, bitfield, bitflags, u4, u12};
 
+    /// Big-endian reference for two consecutive integer widths.
     #[bin(big)]
     #[derive(Debug, PartialEq, Eq, Clone)]
     struct BeWord {
+        /// Sixteen-bit leading word, high byte first.
         value: u16,
+
+        /// Thirty-two-bit trailing word, high byte first.
         big: u32,
     }
 
+    /// Little-endian counterpart used for byte-for-byte comparison.
     #[bin(little)]
     #[derive(Debug, PartialEq, Eq, Clone)]
     struct LeWord {
+        /// Sixteen-bit leading word, low byte first.
         value: u16,
+
+        /// Thirty-two-bit trailing word, low byte first.
         big: u32,
     }
 
@@ -38,12 +46,17 @@ mod macro_ {
         assert_eq!(LeWord::decode_exact(&le.to_bytes().unwrap()).unwrap(), le);
     }
 
-    // Little-endian with a sub-byte lead field (so multi-byte values straddle bytes).
+    /// Little-endian words starting four bits past the byte boundary.
     #[bin(little)]
     #[derive(Debug, PartialEq, Eq, Clone)]
     struct LeStraddle {
+        /// Four bits that shift both following words off the byte boundary.
         tag: u4,
+
+        /// First unaligned little-endian word.
         value: u16,
+
+        /// Second unaligned little-endian word.
         word: u32,
     }
 
@@ -57,59 +70,87 @@ mod macro_ {
         assert_eq!(LeStraddle::decode_exact(&f.to_bytes().unwrap()).unwrap(), f);
     }
 
-    // Sub-byte (non-byte-multiple) widths are not byte-swapped, regardless of order.
+    /// Sub-byte fields whose packing stays the same under little-endian byte order.
     #[bin(little)]
     #[derive(Debug, PartialEq, Eq, Clone)]
     struct SubByte {
+        /// Leading four bits of the packed value.
         a: u4,
+
+        /// Following twelve bits, spanning two bytes.
         b: u12,
     }
 
-    // A nested `#[bitfield]`/`#[bitflags]` keeps its own declared byte order, so its bytes
-    // inside a message are the same as its standalone `to_*_bytes`.
+    /// Register whose little-endian bytes must match when serialized alone or inside a message.
     #[bitfield(u16, bytes = little)]
     #[derive(Clone, Copy, Debug, PartialEq, Eq)]
     struct LeReg {
+        /// High byte of the register value.
         hi: u8,
+
+        /// Low byte of the register value.
         lo: u8,
     }
 
+    /// Sixteen-bit register serialized high byte first.
     #[bitfield(u16, bytes = big)]
     #[derive(Clone, Copy, Debug, PartialEq, Eq)]
     struct BeReg {
+        /// High byte of the register value.
         hi: u8,
+
+        /// Low byte of the register value.
         lo: u8,
     }
 
+    /// Two flags in different octets of a little-endian register.
     #[bitflags(u16, bytes = little)]
     #[derive(Clone, Copy, Debug, PartialEq, Eq)]
     struct LeFlags {
+        /// First flag, assigned bit zero.
         a: bool,
 
+        /// Second flag, explicitly assigned bit nine.
         #[flag(9)]
         b: bool,
     }
 
+    /// Big-endian outer message carrying little-endian register types.
     #[bin(big)]
     #[derive(Debug, PartialEq, Eq, Clone)]
     struct BigCarriesLittle {
+        /// One-byte header before the registers.
         tag: u8,
+
+        /// Register serialized in its own little-endian order.
         reg: LeReg,
+
+        /// Flag mask serialized in its own little-endian order.
         flags: LeFlags,
     }
 
+    /// Little-endian message carrying a big-endian register.
     #[bin(little)]
     #[derive(Debug, PartialEq, Eq, Clone)]
     struct LittleCarriesBig {
+        /// Register serialized in its own big-endian order.
         reg: BeReg,
+
+        /// Scalar serialized in the outer little-endian order.
         word: u16,
     }
 
+    /// Little-endian register at a four-bit offset in a big-endian message.
     #[bin(big)]
     #[derive(Debug, PartialEq, Eq, Clone)]
     struct StraddledLittle {
+        /// Leading nibble that shifts the register off byte alignment.
         tag: u4,
+
+        /// Register whose little-endian representation crosses byte boundaries.
         reg: LeReg,
+
+        /// Final four bits completing the last byte.
         pad: u4,
     }
 
@@ -146,21 +187,25 @@ mod macro_ {
         assert_eq!(StraddledLittle::decode_exact(&wire).unwrap(), m);
     }
 
-    // The declared order holds however the message reaches the value, not only as a plain
-    // field: a `map` reads the bitfield through the same cursor.
+    /// Big-endian message reading a little-endian register through a field mapping. The register
+    /// retains its declared byte order.
     #[bin(big)]
     #[derive(Debug, PartialEq, Eq, Clone)]
     struct MappedLittle {
+        /// Register value stored as an integer and converted through the little-endian register codec.
         #[br(map = |r: LeReg| r.to_raw())]
         #[bw(map = |v: &u16| LeReg::from_raw(*v))]
         raw: u16,
     }
 
-    // An LSB-first little-endian message carrying a big-endian register.
+    /// LSB-first little-endian message containing a big-endian register.
     #[bin(little, bits = lsb)]
     #[derive(Debug, PartialEq, Eq, Clone)]
     struct LsbCarriesBig {
+        /// Nested register with its own byte order.
         reg: BeReg,
+
+        /// Scalar that follows the layout of the outer message.
         word: u16,
     }
 

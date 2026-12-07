@@ -191,7 +191,10 @@ pub trait NonceSequence<N> {
 /// number encoded as an unsigned big-endian integer, so this sequence accepts record numbers
 /// `0..=u32::MAX` and rejects the next value.
 pub struct CounterNonceSequence<N> {
+    /// Stream-unique eight-byte prefix shared by all record nonces.
     fixed: [u8; 8],
+
+    /// Type of nonce constructed from the prefix and counter.
     nonce: PhantomData<fn() -> N>,
 }
 
@@ -244,6 +247,7 @@ impl<N: Nonce96> NonceSequence<N> for CounterNonceSequence<N> {
 /// Call [`nonce_sequence`](Self::nonce_sequence) to advance to the next configuration stage.
 /// This type has no `build_sealer` or `build_opener` method.
 pub struct RecordBuilder<A> {
+    /// Keyed AEAD instance used for this stream.
     algorithm: A,
 }
 
@@ -268,7 +272,10 @@ impl<A> RecordBuilder<A> {
 ///
 /// Call [`record_size`](Self::record_size) to advance to [`ReadyRecordBuilder`].
 pub struct RecordBuilderWithSequence<A, S> {
+    /// Keyed AEAD instance used for this stream.
     algorithm: A,
+
+    /// Maps each record number to its nonce.
     nonces: S,
 }
 
@@ -289,9 +296,16 @@ impl<A, S> RecordBuilderWithSequence<A, S> {
 
 /// A complete record builder that can produce either a sealer or an opener.
 pub struct ReadyRecordBuilder<A, S> {
+    /// Keyed AEAD instance used for this stream.
     algorithm: A,
+
+    /// Maps each record number to its nonce.
     nonces: S,
+
+    /// Maximum plaintext size per record, in bytes.
     record_size: usize,
+
+    /// Public stream context included in each record’s associated data.
     context: Vec<u8>,
 }
 
@@ -364,9 +378,16 @@ where
 /// to encode its number, plaintext length, ciphertext, and detached tag.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct DataRecord<Tag> {
+    /// Sequence number included in the authenticated metadata.
     record_number: u64,
+
+    /// Declared plaintext length in bytes, authenticated when opened.
     plaintext_len: usize,
+
+    /// Encrypted contents of this record.
     ciphertext: Vec<u8>,
+
+    /// Detached tag covering the ciphertext and record metadata.
     tag: Tag,
 }
 
@@ -430,9 +451,16 @@ impl<Tag> DataRecord<Tag> {
 /// value of this type.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct FinalRecord<Tag> {
+    /// Sequence number included in the authenticated metadata.
     record_number: u64,
+
+    /// Declared plaintext length in bytes, authenticated when opened.
     plaintext_len: usize,
+
+    /// Encrypted contents of this record.
     ciphertext: Vec<u8>,
+
+    /// Detached tag covering the ciphertext and record metadata.
     tag: Tag,
 }
 
@@ -613,7 +641,9 @@ where
     }
 }
 
+/// Sink used by the collecting API to return all completed non-final records.
 struct DataRecordCollector<Tag> {
+    /// Completed data records in their delivery order.
     records: Vec<DataRecord<Tag>>,
 }
 
@@ -630,7 +660,9 @@ impl<Tag> RecordSink<Tag> for DataRecordCollector<Tag> {
     }
 }
 
+/// Sink used to return the plaintext of a single opened record.
 struct PlaintextCollector {
+    /// Plaintext received by the most recent data or final callback.
     plaintext: Vec<u8>,
 }
 
@@ -655,12 +687,25 @@ impl RecordPlaintextSink for PlaintextCollector {
 /// [`finish`](Self::finish) are collecting conveniences. The object owns an AEAD key and is
 /// therefore non-`Clone`; its diagnostic formatting redacts the algorithm.
 pub struct RecordSealer<A, S> {
+    /// Keyed AEAD instance used for this stream.
     algorithm: A,
+
+    /// Maps each record number to its nonce.
     nonces: S,
+
+    /// Maximum plaintext size per record, in bytes.
     record_size: usize,
+
+    /// Public stream context included in each record’s associated data.
     context: Vec<u8>,
+
+    /// Plaintext buffered until a full record is ready or the stream finishes.
     pending: Vec<u8>,
+
+    /// Sequence number of the next record in this stream.
     next_record: u64,
+
+    /// Terminal error retained to prevent further processing after failure.
     failure: Option<CryptoError>,
 }
 
@@ -934,11 +979,22 @@ impl<A, S> Drop for RecordSealer<A, S> {
 /// [`open_data`](Self::open_data) and [`open_final`](Self::open_final) are collecting conveniences.
 /// Final opening consumes the opener whether authentication or output succeeds or fails.
 pub struct RecordOpener<A, S> {
+    /// Keyed AEAD instance used for this stream.
     algorithm: A,
+
+    /// Maps each record number to its nonce.
     nonces: S,
+
+    /// Maximum plaintext size per record, in bytes.
     record_size: usize,
+
+    /// Public stream context included in each record’s associated data.
     context: Vec<u8>,
+
+    /// Sequence number of the next record in this stream.
     next_record: u64,
+
+    /// Terminal error retained to prevent further processing after failure.
     failure: Option<CryptoError>,
 }
 

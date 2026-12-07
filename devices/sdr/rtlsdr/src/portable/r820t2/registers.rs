@@ -43,7 +43,7 @@ pub enum RegisterError {
         count: usize,
     },
 
-    /// A read longer than the register file.
+    /// A read longer than the register file, carrying the requested byte count.
     TooLong(usize),
 
     /// A page write covering a register whose contents were never read from the chip:

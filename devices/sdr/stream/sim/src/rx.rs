@@ -163,7 +163,7 @@ pub struct RxEngine {
     /// The front end runs.
     front_end_running: bool,
 
-    /// Samples per burst.
+    /// Samples generated before burst padding, decoded from the programmed count plus one.
     samples_per_burst: usize,
 
     /// Words per burst, padding included.

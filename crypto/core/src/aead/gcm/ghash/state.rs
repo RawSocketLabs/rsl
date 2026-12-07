@@ -7,10 +7,8 @@
 //! `Y_i = (Y_(i-1) XOR X_i) • H` in order. The final `Y_m` is the GHASH result. This module maps
 //! one call to [`Ghash::update_block`] to exactly one Algorithm 2 step 3 iteration.
 //!
-//! This layer accepts complete blocks only. The zero padding and two 64-bit length fields used to
-//! form GCM's GHASH input belong to SP 800-38D Algorithms 4 and 5, not Algorithm 2, and will be
-//! implemented by the later GCM composition layer. The field product remains isolated in
-//! `field.rs` under §6.3.
+//! The authentication layer pads the associated data and ciphertext independently and feeds
+//! their two 64-bit lengths as a final block. This layer processes the resulting complete blocks.
 //!
 //! ## Secret lifetime and API boundary
 //!
@@ -36,12 +34,13 @@ const BLOCK_BYTES: usize = 16;
 
 /// The secret field element `H` that parameterizes one GHASH computation.
 ///
-/// GCM will derive this value as `CIPH_K(0^128)` according to SP 800-38D Algorithms 4 and 5
-/// step 1. This constructor currently accepts that already-derived block so Algorithm 2 remains
-/// independent from the choice of block cipher.
+/// GCM derives this value as `CIPH_K(0^128)`. The constructor accepts the resulting block
+/// so the recurrence can use either AES key size.
 pub(in crate::aead::gcm) struct HashSubkey {
+    /// GHASH multiplier derived by encrypting an all-zero block.
     field: FieldElement,
 
+    /// Detected carry-less multiplication capability, when available.
     #[cfg(feature = "aes-gcm-accel")]
     cpu: Option<rsl_aes_gcm_accel::AesGcmCpu>,
 }
@@ -77,7 +76,10 @@ impl HashSubkey {
 
 /// Incremental execution of SP 800-38D §6.4, Algorithm 2.
 pub(in crate::aead::gcm) struct Ghash {
+    /// Multiplier shared across blocks.
     hash_subkey: HashSubkey,
+
+    /// Running GHASH value after all blocks processed so far.
     accumulator: FieldElement,
 }
 
@@ -131,9 +133,8 @@ impl Ghash {
 
     /// Consume the recurrence state and retain the final `Y_m` in a zeroizing result owner.
     ///
-    /// Algorithm 2 requires a positive block count. This private type does not yet track a count
-    /// because GCM's Algorithms 4 and 5 always construct at least their final length block. The
-    /// future composition boundary owns and tests that precondition before this becomes reachable.
+    /// The authentication layer always supplies the final length block, including when the
+    /// associated data and ciphertext are both empty.
     #[must_use]
     pub(in crate::aead::gcm) fn finalize(self) -> GhashResult {
         GhashResult(self.accumulator)

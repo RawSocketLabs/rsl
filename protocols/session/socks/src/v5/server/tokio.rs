@@ -10,8 +10,13 @@ use crate::v5::{
 use crate::{Stream, error::Error, server::policy::ServerAuth, v5::auth};
 /// An authenticated CONNECT request awaiting authorization and a target connection.
 pub struct Request<S> {
+    /// Client transport and any prefetched application bytes.
     stream: Stream<S>,
+
+    /// Endpoint requested by the client.
     destination: Endpoint,
+
+    /// Authentication outcome retained for authorization.
     authentication: crate::server::policy::Authentication,
 }
 

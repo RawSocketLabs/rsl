@@ -183,6 +183,7 @@ pub struct Rule {
 #[derive(Clone)]
 /// Typed blocking client for `NETLINK_ROUTE`.
 pub struct RouteClient {
+    /// Netlink socket used for route-family requests and replies.
     transport: Client,
 }
 

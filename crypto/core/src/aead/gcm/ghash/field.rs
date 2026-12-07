@@ -41,6 +41,7 @@ const REDUCTION_FIRST_BYTE: u8 = 0xe1;
 /// The block remains byte-oriented to preserve §6.3's unusual mapping between displayed bits and
 /// polynomial coefficients. It is non-`Clone` and non-`Copy`; dropping it clears its byte array.
 pub(super) struct FieldElement {
+    /// Polynomial coefficients in GCM block order.
     bytes: [u8; BLOCK_BYTES],
 }
 

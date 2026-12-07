@@ -37,7 +37,7 @@ const SAMPLES: u32 = 256;
 /// One step of a session.
 #[derive(Clone, Copy, Debug)]
 enum Call {
-    /// `/dm/rate/master`.
+    /// `/dm/rate/master` sample rate for both directions, in samples per second.
     Rate(u32),
 
     /// Create the TX stream on channel A.

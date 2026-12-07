@@ -11,10 +11,19 @@ use bnb::{bin, bitflags};
 #[bitflags(u8)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
 struct Caps {
+    /// Supports payload compression.
     compress: bool,
+
+    /// Supports payload encryption.
     encrypt: bool,
+
+    /// Supports resuming a session.
     resume: bool,
+
+    /// Supports authentication.
     auth: bool,
+
+    /// Supports keepalive messages.
     keepalive: bool,
 }
 
@@ -27,8 +36,13 @@ impl Caps {
 #[bin(big)]
 #[derive(Debug, PartialEq, Eq, Clone)]
 struct Handshake {
+    /// Version advertised in the handshake.
     version: u8,
+
+    /// Capability bits advertised for this session.
     caps: Caps,
+
+    /// Session identifier following the capability byte.
     session: u16,
 }
 

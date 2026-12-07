@@ -6,11 +6,17 @@ mod macro_ {
 
     use bnb::{BitDecode, BitEncode, BitReader, BitWriter, ErrorKind, FixedBitLen, u4, u12};
 
+    /// Four-byte payload starting halfway through the first byte of a 48-bit frame.
     #[derive(BitDecode, BitEncode, Debug, PartialEq, Eq, Clone, Copy)]
     struct Frame {
+        /// Four-bit prefix before the payload.
         tag: u4,
-        payload: [u8; 4], // a fixed 32-bit payload, starting at bit 4 (straddles bytes)
-        crc: u12,         // 4 + 32 + 12 = 48 bits
+
+        /// Four payload bytes packed at bit offset four.
+        payload: [u8; 4],
+
+        /// Trailing twelve-bit checksum value.
+        crc: u12,
     }
 
     fn sample() -> Frame {

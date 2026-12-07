@@ -19,15 +19,20 @@ use crate::{Version, error::Error};
 /// let server = Server::configure().build();
 /// ```
 pub struct Builder<B = Unselected> {
+    /// Protocol versions enabled for incoming sessions.
     protocols: Vec<Version>,
 
+    /// Caller-supplied authorization and authentication policy.
     policy: Option<Policy>,
 
+    /// Connection, time and relay resource limits.
     limits: Limits,
 
+    /// Thread allowance for the blocking backend.
     #[cfg(feature = "blocking")]
     pub(super) blocking_thread_budget: Option<usize>,
 
+    /// Type-level selection controlling backend-specific build methods.
     backend: PhantomData<B>,
 }
 

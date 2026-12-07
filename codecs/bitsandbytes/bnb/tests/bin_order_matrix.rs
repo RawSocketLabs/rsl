@@ -15,35 +15,59 @@ mod macro_ {
     use bnb::{bin, u4};
 
     // Four identical shapes, one per (endian, bit-order) corner. Defaults are big + msb.
+    /// Big-endian words with most-significant-bit-first packing.
     #[bin(big, bits = msb)]
     #[derive(Debug, PartialEq, Clone)]
     struct BeMsb {
+        /// First nibble presented to the bit writer.
         hi: u4,
+
+        /// Second nibble, completing the first byte.
         lo: u4,
+
+        /// Two-byte integer used to observe the declared byte order.
         word: u16,
     }
 
+    /// Big-endian words with least-significant-bit-first packing.
     #[bin(big, bits = lsb)]
     #[derive(Debug, PartialEq, Clone)]
     struct BeLsb {
+        /// First nibble presented to the bit writer.
         hi: u4,
+
+        /// Second nibble, completing the first byte.
         lo: u4,
+
+        /// Two-byte integer used to observe the declared byte order.
         word: u16,
     }
 
+    /// Little-endian words with most-significant-bit-first packing.
     #[bin(little, bits = msb)]
     #[derive(Debug, PartialEq, Clone)]
     struct LeMsb {
+        /// First nibble presented to the bit writer.
         hi: u4,
+
+        /// Second nibble, completing the first byte.
         lo: u4,
+
+        /// Two-byte integer used to observe the declared byte order.
         word: u16,
     }
 
+    /// Little-endian words with least-significant-bit-first packing.
     #[bin(little, bits = lsb)]
     #[derive(Debug, PartialEq, Clone)]
     struct LeLsb {
+        /// First nibble presented to the bit writer.
         hi: u4,
+
+        /// Second nibble, completing the first byte.
         lo: u4,
+
+        /// Two-byte integer used to observe the declared byte order.
         word: u16,
     }
 

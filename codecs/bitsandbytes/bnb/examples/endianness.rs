@@ -10,59 +10,95 @@
 use bnb::{BitOrder, BitReader, BitWriter, ByteOrder, Layout, bin, u4};
 
 // --- byte order: how a multi-byte value serializes ------------------------------
+/// One 32-bit word with big-endian byte order.
 #[bin(big)]
 #[derive(Debug, PartialEq)]
 struct WordBe {
+    /// Word whose bytes demonstrate the selected byte order.
     v: u32,
 }
+/// One 32-bit word with little-endian byte order.
 #[bin(little)]
 #[derive(Debug, PartialEq)]
 struct WordLe {
+    /// Word whose bytes demonstrate the selected byte order.
     v: u32,
 }
 
 // --- bit order: how a sub-byte field packs --------------------------------------
+/// Two nibbles packed from the high end of a byte.
 #[bin(big, bits = msb)]
 #[derive(Debug, PartialEq)]
 struct NibblesMsb {
+    /// First field, occupying the high nibble.
     a: u4,
+
+    /// Second field, occupying the low nibble.
     b: u4,
 }
+/// Two nibbles packed from the low end of a byte.
 #[bin(big, bits = lsb)]
 #[derive(Debug, PartialEq)]
 struct NibblesLsb {
+    /// First field, occupying the low nibble.
     a: u4,
+
+    /// Second field, occupying the high nibble.
     b: u4,
 }
 
 // --- both axes on one shape: a nibble pair (bit-order sensitive) + a u16 word
 //     (byte-order sensitive), one struct per (bit × byte) corner --------------------
+/// Example combining big-endian words with packing from the high end of a byte.
 #[bin(big, bits = msb)]
 #[derive(Debug, PartialEq)]
 struct BeMsb {
+    /// First four-bit field in the high half of the packed byte.
     hi: u4,
+
+    /// Second four-bit field in the low half of the packed byte.
     lo: u4,
+
+    /// Following word serialized in big-endian order.
     word: u16,
 }
+/// Example combining little-endian words with packing from the high end of a byte.
 #[bin(little, bits = msb)]
 #[derive(Debug, PartialEq)]
 struct LeMsb {
+    /// First four-bit field in the high half of the packed byte.
     hi: u4,
+
+    /// Second four-bit field in the low half of the packed byte.
     lo: u4,
+
+    /// Following word serialized in little-endian order.
     word: u16,
 }
+/// Example combining big-endian words with packing from the low end of a byte.
 #[bin(big, bits = lsb)]
 #[derive(Debug, PartialEq)]
 struct BeLsb {
+    /// First four-bit field in the low half of the packed byte.
     hi: u4,
+
+    /// Second four-bit field in the high half of the packed byte.
     lo: u4,
+
+    /// Following word serialized in big-endian order.
     word: u16,
 }
+/// Example combining little-endian words with packing from the low end of a byte.
 #[bin(little, bits = lsb)]
 #[derive(Debug, PartialEq)]
 struct LeLsb {
+    /// First four-bit field in the low half of the packed byte.
     hi: u4,
+
+    /// Second four-bit field in the high half of the packed byte.
     lo: u4,
+
+    /// Following word serialized in little-endian order.
     word: u16,
 }
 

@@ -72,21 +72,52 @@ pub(super) const D_RESERVED: &str = "#[reserved]";
 /// One `#[br(...)]` directive. A hand-rolled parser (not `parse_nested_meta`)
 /// because `if` is a keyword and can't be read as a meta path ident.
 pub(super) enum BrDirective {
+    /// Expression specifying how many elements to decode.
     Count(syn::Expr),
+
+    /// Arguments passed to the nested decoder.
     Ctx(Vec<CtxArg>),
+
+    /// Retain the decoded value as a local binding only.
     Temp,
+
+    /// Expression deciding whether an optional field appears.
     If(syn::Expr),
+
+    /// Infallible conversion from the wire representation.
     Map(syn::Expr),
+
+    /// Fallible conversion from the wire representation.
     TryMap(syn::Expr),
+
+    /// Custom function that reads the field.
     ParseWith(syn::Expr),
+
+    /// Padding to consume before the field.
     PadBefore(syn::Expr),
+
+    /// Padding to consume after the field.
     PadAfter(syn::Expr),
+
+    /// Advance to a byte boundary before reading.
     AlignBefore,
+
+    /// Advance to a byte boundary after reading.
     AlignAfter,
+
+    /// Return the reader to its prior position after decoding.
     RestorePosition,
+
+    /// Move the reader to the specified position.
     Seek(syn::Expr),
+
+    /// Emit a debugging trace while decoding the field.
     Dbg,
+
+    /// Predicate and optional diagnostic arguments checked during decoding.
     Assert(Box<syn::Expr>, Option<Punctuated<syn::Expr, Token![,]>>),
+
+    /// Compute a field value without consuming input.
     Calc(syn::Expr),
 }
 

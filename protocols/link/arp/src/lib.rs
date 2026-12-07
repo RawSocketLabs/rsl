@@ -7,7 +7,7 @@
 //! `0x0806`); it has no checksum or length field, so nothing is derived on encode.
 //!
 //! Reuses the [`ethertype`] crate for the protocol-type field and `bnb`'s native
-//! [`Ipv4Addr`](std::net::Ipv4Addr) codec for the sender/target IPs.
+//! [`Ipv4Addr`] codec for the sender/target IPs.
 //!
 //! [`bnb`]: https://github.com/RawSocketLabs/bitsandbytes
 //!
@@ -52,10 +52,8 @@ pub enum Operation {
 
 /// An ARP packet (RFC 826), IPv4-over-Ethernet: the 28-byte fixed layout.
 ///
-/// This models the ubiquitous Ethernet/IPv4 case (hardware addresses `[u8; 6]`, protocol
-/// addresses [`Ipv4Addr`]); the general variable-length form (arbitrary `hlen`/`plen`) is a
-/// later refinement. All fields are stored verbatim — a packet whose `hlen`/`plen` disagree
-/// with the address widths still round-trips.
+/// Each hardware address occupies six bytes and each protocol address four bytes. The codec
+/// preserves the declared `hlen` and `plen` fields independently of these fixed widths.
 //~ models rfc826 part="ARP packet format (IPv4 over Ethernet)"
 #[bin(big)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

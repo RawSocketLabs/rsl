@@ -28,12 +28,16 @@ use tracing::info;
 #[derive(BitEnum, Clone, Copy, Debug, PartialEq, Eq)]
 #[bit_enum(u4)]
 enum OpCode {
+    /// Standard DNS query.
     Query,
 
+    /// Inverse DNS query.
     IQuery,
 
+    /// Server status request.
     Status,
 
+    /// Opcode outside this example’s named set.
     #[catch_all]
     Other(u4),
 }
@@ -42,14 +46,19 @@ enum OpCode {
 #[derive(BitEnum, Clone, Copy, Debug, PartialEq, Eq)]
 #[bit_enum(u4)]
 enum RCode {
+    /// Query processed without an error.
     NoError,
 
+    /// Server could not interpret the query.
     FormErr,
 
+    /// Server failed to process the query.
     ServFail,
 
+    /// Queried domain name does not exist.
     NxDomain,
 
+    /// Four-bit response code without a named variant.
     #[catch_all]
     Other(u4),
 }
@@ -58,14 +67,29 @@ enum RCode {
 #[bitfield(u16, bits = msb, bytes = big)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct Flags {
-    qr: bool,       // 0 = query, 1 = response
-    opcode: OpCode, // 4
-    aa: bool,       // authoritative answer
-    tc: bool,       // truncated
-    rd: bool,       // recursion desired
-    ra: bool,       // recursion available
-    z: u3,          // reserved (must be 0)
-    rcode: RCode,   // 4  → 1+4+1+1+1+1+3+4 = 16
+    /// Set for a response and clear for a query.
+    qr: bool,
+
+    /// Operation requested by the client.
+    opcode: OpCode,
+
+    /// Responder is authoritative for the queried name.
+    aa: bool,
+
+    /// Message was truncated to fit the transport.
+    tc: bool,
+
+    /// Requester asks for recursive resolution.
+    rd: bool,
+
+    /// Responder supports recursive resolution.
+    ra: bool,
+
+    /// Three reserved bits, zero for a standard header in this example.
+    z: u3,
+
+    /// Result code returned by the server.
+    rcode: RCode,
 }
 
 // --- domain names: a custom codec (and the compression-pointer chase) ----------
@@ -152,11 +176,14 @@ fn dotted(labels: &[String]) -> String {
 struct Question {
     // A codec newtype is variable-length; `variable` tells the otherwise-fixed parent
     // (two u16s) not to claim `FixedBitLen`.
+    /// Domain name the question concerns.
     #[brw(variable)]
     name: DnsName,
 
+    /// Requested DNS record type.
     qtype: u16,
 
+    /// Requested DNS class.
     qclass: u16,
 }
 
@@ -166,18 +193,24 @@ struct Question {
 struct Record {
     // No `variable` marker needed here: the `count`-driven `rdata` Vec already makes
     // this struct variable-length, so it claims no `FixedBitLen` to suppress.
+    /// Owner name of the resource record.
     name: DnsName,
 
+    /// DNS record type identifying the data format.
     rtype: u16,
 
+    /// Class of the resource record.
     rclass: u16,
 
+    /// Cache lifetime in seconds.
     ttl: u32,
 
+    /// Wire length of the record data in bytes.
     #[br(temp)]
     #[bw(calc = u16::try_from(self.rdata.len()).expect("example rdata fits a u16 length"))]
     rdlength: u16,
 
+    /// Record data retained as bytes.
     #[br(count = rdlength)]
     rdata: Vec<u8>,
 }
@@ -192,37 +225,47 @@ struct Record {
 #[bin(big)]
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct Message {
+    /// Transaction identifier echoed by the responder.
     id: u16,
 
+    /// Packed operation, response code and control bits.
     flags: Flags,
 
+    /// Number of question entries.
     #[br(temp)]
     #[bw(calc = u16::try_from(self.questions.len()).expect("example question count fits u16"))]
     qdcount: u16,
 
+    /// Number of answer records.
     #[br(temp)]
     #[bw(calc = u16::try_from(self.answers.len()).expect("example answer count fits u16"))]
     ancount: u16,
 
+    /// Number of authority records.
     #[br(temp)]
     #[bw(calc = u16::try_from(self.authority.len()).expect("example authority count fits u16"))]
     nscount: u16,
 
+    /// Number of additional records.
     #[br(temp)]
     #[bw(calc = u16::try_from(self.additional.len()).expect("example additional count fits u16"))]
     arcount: u16,
 
+    /// Questions in wire order.
     #[br(count = qdcount)]
     questions: Vec<Question>,
 
+    /// Records answering the questions.
     #[builder(default)]
     #[br(count = ancount)]
     answers: Vec<Record>,
 
+    /// Records in the authority section.
     #[builder(default)]
     #[br(count = nscount)]
     authority: Vec<Record>,
 
+    /// Supplementary records in the additional section.
     #[builder(default)]
     #[br(count = arcount)]
     additional: Vec<Record>,

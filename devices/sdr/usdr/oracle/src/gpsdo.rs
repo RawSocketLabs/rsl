@@ -19,13 +19,28 @@ static SCRIPT: Mutex<VecDeque<u32>> = Mutex::new(VecDeque::new());
 #[repr(C)]
 #[derive(Clone, Copy, Default)]
 struct RawEvent {
+    /// Record discriminator used to decode the remaining payload.
     kind: i32,
+
+    /// Pulse count, DAC code, write result or setup selector, depending on the record.
     i0: i32,
+
+    /// DAC resolution in bits for a DAC record.
     i1: i32,
+
+    /// DAC offset for a DAC record.
     i2: i32,
+
+    /// Trace length, PPS register word, DAC write code or setup argument.
     word: u64,
+
+    /// First floating-point result, such as the frequency measured for a PPS record.
     a: f64,
+
+    /// PPS error in ppm or requested correction in hertz, depending on the record.
     b: f64,
+
+    /// Number of DAC correction steps for a controller output record.
     c: f64,
 }
 
@@ -87,7 +102,7 @@ pub enum Event {
     /// `"Error more than 2%, skip iteration"`.
     Skip,
 
-    /// `"POUT=..."`.
+    /// PID output and the resulting frequency and DAC corrections.
     Pout {
         /// The PID output.
         output: f64,

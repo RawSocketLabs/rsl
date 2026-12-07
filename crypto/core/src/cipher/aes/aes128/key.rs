@@ -47,7 +47,9 @@ pub(in crate::cipher::aes) trait RoundKeySource {
     fn round_key(&self, round: usize) -> RoundKey;
 }
 
+/// Four words XORed into the AES state in a single AddRoundKey step.
 pub(in crate::cipher::aes) struct RoundKey {
+    /// One four-byte word per state column.
     words: [[u8; WORD_BYTES]; WORDS_PER_ROUND_KEY],
 }
 

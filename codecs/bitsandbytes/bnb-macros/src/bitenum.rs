@@ -20,6 +20,7 @@ use syn::{Data, DeriveInput, Fields, Ident, Token, Type, parse_macro_input};
 /// `BitEnum` is a discriminant value, so it is ignored here. `closed` asserts the
 /// enum is a closed set (see the exhaustiveness check in [`expand_inner`]).
 struct Args {
+    /// Declared integer type or bit width of the discriminator.
     width: Type,
 
     /// `closed` — the author asserts no `#[catch_all]` is wanted even though the

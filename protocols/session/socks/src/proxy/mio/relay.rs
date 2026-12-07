@@ -12,11 +12,21 @@ use crate::Stream;
 
 const CAPACITY: usize = 16 * 1024;
 
+/// Buffer and half-close state for one direction of a bidirectional relay.
 struct Direction {
+    /// Fixed-capacity circular storage for data awaiting delivery.
     bytes: Vec<u8>,
+
+    /// Index of the first byte waiting to be written.
     start: usize,
+
+    /// Number of queued bytes.
     len: usize,
+
+    /// The source reached end of input.
     eof: bool,
+
+    /// The destination write half has been shut down after draining.
     closed: bool,
 }
 
@@ -96,17 +106,30 @@ impl Direction {
     }
 }
 
+/// Connected streams and independent buffers for both traffic directions.
 pub(super) struct Relay {
+    /// Client stream with any prefetched bytes.
     pub(super) client: Stream<TcpStream>,
+
+    /// Connected destination socket.
     pub(super) target: TcpStream,
+
+    /// Pending data from client to target.
     outbound: Direction,
+
+    /// Pending data from target to client.
     inbound: Direction,
 }
 
-// Reserve before writing success. The post-reply transition must not allocate.
+/// Relay resources reserved before acknowledging the connection so handoff needs no allocation.
 pub(super) struct Prepared {
+    /// Connected destination awaiting client handoff.
     pub(super) target: TcpStream,
+
+    /// Preallocated client-to-target buffer.
     outbound: Direction,
+
+    /// Preallocated target-to-client buffer.
     inbound: Direction,
 }
 
@@ -179,9 +202,15 @@ mod unit {
     use super::Direction;
 
     // Test at the Read/Write boundary, without inspecting queue indices/storage.
+    /// Test adapter that limits each I/O operation to a small fragment.
     struct Chunked<T> {
+        /// Wrapped reader or writer.
         inner: T,
+
+        /// Maximum bytes per operation.
         chunk: usize,
+
+        /// Number of I/O calls observed.
         calls: usize,
     }
     impl<T: Read> Read for Chunked<T> {

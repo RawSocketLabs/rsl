@@ -5,10 +5,19 @@
 
 /// One published case: message, private key, per-message secret, and signature.
 pub(super) struct SigGenCase {
+    /// Published message to sign (hex).
     pub(super) message: &'static str,
+
+    /// Published private scalar (hex).
     pub(super) d: &'static str,
+
+    /// Per-message scalar supplied by the test vector (hex).
     pub(super) k: &'static str,
+
+    /// Expected first signature component (hex).
     pub(super) r: &'static str,
+
+    /// Expected second signature component (hex).
     pub(super) s: &'static str,
 }
 

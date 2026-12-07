@@ -3,14 +3,27 @@
 //! Example 6 publishes a 96-bit tag and is outside the full-tag profile. Provenance:
 //! `tests/vectors/gcm/README.md`.
 
-/// One published example.
+/// Published AES-256-GCM example with binary inputs and outputs encoded in hexadecimal.
 pub(crate) struct NistCase {
+    /// Number assigned to the example by NIST.
     pub(crate) example: u8,
+
+    /// Key supplied by the test vector.
     pub(crate) key: &'static str,
+
+    /// Initialization vector for this case.
     pub(crate) iv: &'static str,
+
+    /// Associated data authenticated separately from the payload.
     pub(crate) aad: &'static str,
+
+    /// Unencrypted bytes from the example.
     pub(crate) plaintext: &'static str,
+
+    /// Ciphertext bytes from the example.
     pub(crate) ciphertext: &'static str,
+
+    /// Authentication tag for this case.
     pub(crate) tag: &'static str,
 }
 

@@ -39,16 +39,28 @@ pub(super) enum Send {
     /// Waiting for a free transfer until `until`; `tried` once an attempt found every
     /// transfer in flight, so the deadline applies.
     Acquire {
+        /// Requested sample timestamp, if the send is timed.
         time: Option<u64>,
+
+        /// Sample payload retained until the worker can submit it.
         block: Vec<u8>,
+
+        /// Deadline for acquiring a free transfer.
         until: Instant,
+
+        /// Whether an acquisition attempt found all transfers in flight.
         tried: bool,
     },
 
     /// Reading the TX core's status words over the control plane.
     Status {
+        /// Requested sample timestamp, if the send is timed.
         time: Option<u64>,
+
+        /// Sample payload retained until the worker can submit it.
         block: Vec<u8>,
+
+        /// Control transaction reading the TX status before commit.
         machine: Machine,
     },
 

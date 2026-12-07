@@ -6,24 +6,30 @@
 mod macro_ {
     use bnb::{BitEncode, BitError, BitOrder, ByteOrder, Layout, Sink, bin};
 
-    // ── A read-only enum: read-side directives with no write inverse. ──
+    /// Decode-only union covering payload directives with no inverse writer.
     #[bin(big, read_only)]
     #[derive(Debug, PartialEq)]
     enum Incoming {
+        /// Wire byte doubled to produce the stored value.
         #[bin(magic = 1u8)]
         Mapped(#[br(map = |raw: u8| u16::from(raw) * 2)] u16),
 
+        /// Payload containing a LEB128 size.
         #[bin(magic = 2u8)]
         Parsed {
+            /// Decoded variable-width integer.
             #[br(parse_with = bnb::codecs::leb128::parse)]
             size: u64,
         },
 
+        /// Body with a temporary one-byte length.
         #[bin(magic = 3u8)]
         Counted {
+            /// Wire byte count discarded after decoding.
             #[br(temp)]
             len: u8,
 
+            /// Bytes selected by the preceding length.
             #[br(count = len)]
             body: Vec<u8>,
         },
@@ -51,13 +57,17 @@ mod macro_ {
         );
     }
 
-    // ── A write-only enum: a `Vec` with no `count`, a write-side directive with no read
-    // inverse. ──
+    /// Encode-only union covering payload writers and a vector with no read count.
     #[bin(big, write_only)]
     enum Outgoing {
+        /// Byte sequence emitted after discriminator 1.
         #[bin(magic = 1u8)]
-        Run { body: Vec<u8> },
+        Run {
+            /// Bytes emitted in sequence order.
+            body: Vec<u8>,
+        },
 
+        /// Unsigned LEB128 payload emitted after discriminator 2.
         #[bin(magic = 2u8)]
         Varint(#[bw(write_with = bnb::codecs::leb128::write)] u64),
     }
@@ -71,13 +81,15 @@ mod macro_ {
         assert_eq!(Outgoing::Varint(128).to_bytes().unwrap(), [2, 0x80, 0x01]);
     }
 
-    // ── A read-only mapped struct over a read-only wire type (little-endian, so a wrong
-    // layout would show), and the write-only dual. ──
+    /// Little-endian wire representation for a decode-only mapped value. A default-order read
+    /// would swap the result.
     #[bin(little, read_only)]
     struct WireIn {
+        /// Word read in little-endian order.
         raw: u16,
     }
 
+    /// Logical value decoded through the little-endian wire type.
     #[bin(read_only, wire = WireIn)]
     #[derive(Debug, PartialEq)]
     struct Reading(u16);
@@ -88,11 +100,14 @@ mod macro_ {
         }
     }
 
+    /// Little-endian representation produced from a logical write value.
     #[bin(little, write_only)]
     struct WireOut {
+        /// Word written in little-endian order.
         raw: u16,
     }
 
+    /// Logical value encoded through the little-endian wire type.
     #[bin(write_only, wire = WireOut)]
     struct Writing(u16);
 
@@ -119,8 +134,8 @@ mod macro_ {
         assert_eq!(Writing(0x1234).to_bytes().unwrap(), [0x34, 0x12]);
     }
 
-    // ── A read-only mapped struct is itself a read-only wire type: a second mapped struct
-    // over it decodes in the innermost wire type's order. ──
+    /// Decode-only value mapped through an intermediate reading. Both conversions retain the
+    /// innermost wire type’s byte order.
     #[bin(read_only, wire = Reading)]
     #[derive(Debug, PartialEq)]
     struct Chained(u16);
@@ -139,15 +154,15 @@ mod macro_ {
         );
     }
 
-    // ── The other two sources of a decode-only mapped struct's layout: a wire type that
-    // also encodes (its `BitEncode::LAYOUT`), and the closure form, which is decode-only
-    // for want of a `bw_map` rather than by `read_only`. Little-endian, so a default
-    // layout would show. ──
+    /// Little-endian wire type that also implements encoding. A decode-only mapped wrapper can
+    /// obtain its layout from the wire type’s `BitEncode::LAYOUT`.
     #[bin(little)]
     struct WireBoth {
+        /// Word shared by the reader and writer implementations.
         raw: u16,
     }
 
+    /// Decode-only value that inherits the bidirectional wire layout.
     #[bin(read_only, wire = WireBoth)]
     #[derive(Debug, PartialEq)]
     struct ReadingBoth(u16);
@@ -158,6 +173,7 @@ mod macro_ {
         }
     }
 
+    /// Value constructed by mapping a decoded wire word.
     #[bin(map = |wire: WireIn| ReadingClosure(wire.raw))]
     #[derive(Debug, PartialEq)]
     struct ReadingClosure(u16);
@@ -181,30 +197,42 @@ mod macro_ {
     // ── A read-only tag enum (selector, catch-all, read-side directives with no inverse)
     // and a write-only enum with a catch-all (a `Vec` with no `count`, a write-side
     // directive with no inverse). ──
+    /// Decode-only union selected by a caller-supplied tag.
     #[bin(big, read_only, ctx(kind: u8), tag = kind)]
     #[derive(Debug, PartialEq)]
     enum TaggedIn {
+        /// Context tag 1 selects a doubled wire byte.
         #[bin(tag = 1)]
         Mapped(#[br(map = |raw: u8| u16::from(raw) * 2)] u16),
 
+        /// Context tag 2 selects a counted byte sequence.
         #[bin(tag = 2)]
         Counted {
+            /// Temporary length used to read the body.
             #[br(temp)]
             len: u8,
 
+            /// Body bytes selected by the length.
             #[br(count = len)]
             body: Vec<u8>,
         },
 
+        /// Unrecognized selector and the following payload byte.
         #[catch_all]
         Other(u8, u8),
     }
 
+    /// Encode-only union with an explicit fallback discriminator and payload.
     #[bin(big, write_only)]
     enum CatchAllOut {
+        /// Byte sequence following discriminator 1.
         #[bin(magic = 1u8)]
-        Run { body: Vec<u8> },
+        Run {
+            /// Bytes written after the discriminator.
+            body: Vec<u8>,
+        },
 
+        /// Explicit discriminator followed by an unsigned LEB128 value.
         #[catch_all]
         Other(u8, #[bw(write_with = bnb::codecs::leb128::write)] u64),
     }
@@ -235,11 +263,12 @@ mod macro_ {
         );
     }
 
-    // ── A read-only wire type's own order is the one it is decoded in, whatever a
-    // hand-written `BitEncode` beside it declares. ──
+    /// Wire type whose little-endian read layout takes precedence over the layout of its
+    /// hand-written encoder.
     #[bin(little, read_only)]
     #[derive(Debug, PartialEq)]
     struct OwnOrder {
+        /// Word decoded in the little-endian wire layout.
         raw: u16,
     }
 
@@ -254,6 +283,7 @@ mod macro_ {
         }
     }
 
+    /// Logical value obtained through the wire reader’s layout.
     #[bin(read_only, wire = OwnOrder)]
     #[derive(Debug, PartialEq)]
     struct ViaOwnOrder(u16);

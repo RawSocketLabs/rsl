@@ -30,9 +30,10 @@ mod property {
         /// A raw read of any width, including the rejected `> 128`.
         Bits(u32),
 
-        /// Byte-order-applied reads, the container-format case.
+        /// Read a 16-bit integer in the selected byte order.
         U16,
 
+        /// Read a 32-bit integer in the selected byte order.
         U32,
     }
 

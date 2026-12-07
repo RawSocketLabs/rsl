@@ -19,85 +19,124 @@ mod integration {
     // 4-bit catch-all enum.
     // ---------------------------------------------------------------------------
 
+    /// Every four-bit operation is represented to exercise exhaustive decoding.
     #[derive(BitEnum, Clone, Copy, Debug, PartialEq, Eq, Default)]
     #[bit_enum(u4)]
     enum Op {
+        /// Standard query.
         #[default]
         Query = 0,
 
+        /// Inverse query.
         Inverse = 1,
 
+        /// Server status request.
         Status = 2,
 
+        /// Dynamic update.
         Update = 5,
 
-        // Exhaustive: every other 4-bit value is named (so no #[catch_all]).
+        /// Placeholder preserving operation code 3.
         R3 = 3,
 
+        /// Placeholder preserving operation code 4.
         R4 = 4,
 
+        /// Placeholder preserving operation code 6.
         R6 = 6,
 
+        /// Placeholder preserving operation code 7.
         R7 = 7,
 
+        /// Placeholder preserving operation code 8.
         R8 = 8,
 
+        /// Placeholder preserving operation code 9.
         R9 = 9,
 
+        /// Placeholder preserving operation code 10.
         R10 = 10,
 
+        /// Placeholder preserving operation code 11.
         R11 = 11,
 
+        /// Placeholder preserving operation code 12.
         R12 = 12,
 
+        /// Placeholder preserving operation code 13.
         R13 = 13,
 
+        /// Placeholder preserving operation code 14.
         R14 = 14,
 
+        /// Placeholder preserving operation code 15.
         R15 = 15,
     }
 
-    #[bitfield(u8, bits = msb)] // 5 used bits: response in the high bit, op in the low 4
+    /// Five-bit field with the response indicator above the four-bit operation.
+    #[bitfield(u8, bits = msb)]
     #[derive(Clone, Copy, Debug, PartialEq, Eq)]
     struct OpCode {
+        /// Set for a response and clear for a query.
         response: bool,
+
+        /// Operation encoded in the low four bits.
         op: Op,
     }
 
-    #[bitfield(u8, bits = msb)] // 7 used bits
+    /// Seven packed bits for reply flags and the reserved portion of the header.
+    #[bitfield(u8, bits = msb)]
     #[derive(Clone, Copy, Debug, PartialEq, Eq)]
     struct Flags {
+        /// Reply is authoritative.
         authoritative: bool,
+
+        /// Message was truncated.
         truncated: bool,
+
+        /// Requester asks for recursion.
         recursion_desired: bool,
+
+        /// Responder offers recursion.
         recursion_available: bool,
+
+        /// Three bits kept for the reserved portion.
         reserved: u3,
     }
 
-    // With a catch-all (tuple) variant, Rust forbids explicit discriminants unless
-    // the enum is `#[repr(..)]`. For contiguous-from-0 values the derive's
-    // auto-numbering (matching Rust's own) gives NoError=0, FormErr=1, …; only a
-    // non-contiguous catch-all enum needs `#[repr(u8)]` + explicit discriminants.
+    /// Four-bit response code with a catch-all for unnamed values. Its named variants number
+    /// consecutively from zero, so no explicit discriminants or enum representation are needed.
     #[derive(BitEnum, Clone, Copy, Debug, PartialEq, Eq)]
     #[bit_enum(u4)]
     enum RCode {
+        /// Successful response.
         NoError,
 
+        /// Malformed request.
         FormErr,
 
+        /// Server failure.
         ServFail,
 
+        /// Nonexistent domain.
         NxDomain,
 
+        /// Unrecognized four-bit response code.
         #[catch_all]
-        Other(u4), // dual-use: unknown rcodes preserved
+        Other(u4),
     }
 
+    /// Sixteen-bit header assembled from three nested logical fields.
     #[bitfield(u16, bits = msb, bytes = big)]
     #[derive(Clone, Copy, Debug, PartialEq, Eq)]
     struct State {
+        /// Five-bit request or response indicator and operation.
         opcode: OpCode,
+
+        /// Seven-bit flags and reserved field.
         flags: Flags,
+
+        /// Four-bit response result.
         rcode: RCode,
     }
 
@@ -159,23 +198,43 @@ mod integration {
     // prove byte order is honored.
     // ---------------------------------------------------------------------------
 
-    #[bitfield(u8, bits = lsb)] // SMB packs LSB-first
+    /// Negotiated SMB security flags packed LSB-first into one byte.
+    #[bitfield(u8, bits = lsb)]
     #[derive(Clone, Copy, Debug, PartialEq, Eq)]
     struct SecurityMode {
+        /// Use user-level security.
         user_mode: bool,
+
+        /// Passwords use encrypted form.
         encrypt_passwords: bool,
+
+        /// Peer supports message signing.
         signing_enabled: bool,
+
+        /// Peer requires message signing.
         signing_required: bool,
+
+        /// Remaining four bits of the mode byte.
         reserved: u4,
     }
 
+    /// Four capability indicators within a 32-bit capability word.
     #[bitfield(u32, bits = lsb, bytes = little)]
     #[derive(Clone, Copy, Debug, PartialEq, Eq)]
     struct Capabilities {
+        /// Peer advertises raw mode.
         raw_mode: bool,
+
+        /// Peer advertises multiplexed mode.
         mpx_mode: bool,
+
+        /// Peer supports Unicode strings.
         unicode: bool,
+
+        /// Peer supports large files.
         large_files: bool,
+
+        /// Other 28 capability bits.
         rest: bnb::u28,
     }
 
@@ -200,20 +259,19 @@ mod integration {
         assert_eq!(caps.to_be_bytes(), [0x00, 0x00, 0x00, 0x04]);
     }
 
-    // ---------------------------------------------------------------------------
-    // Manual (range) layout — the bitbybit `#[bits(11..=15)]` style, an escape
-    // hatch for absolute control.
-    // ---------------------------------------------------------------------------
-
+    /// Explicit absolute bit ranges reproducing the automatically packed layout for comparison.
     #[bitfield(u16, bytes = big)]
     #[derive(Clone, Copy, Debug, PartialEq, Eq)]
     struct ManualState {
+        /// Operation and response bit in bits 11 through 15.
         #[bits(11..=15)]
         opcode: u5,
 
+        /// Flags in bits 4 through 10.
         #[bits(4..=10)]
         flags: bnb::u7,
 
+        /// Response code in bits zero through three.
         #[bits(0..=3)]
         rcode: u4,
     }

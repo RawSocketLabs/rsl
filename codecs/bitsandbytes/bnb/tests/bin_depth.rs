@@ -6,70 +6,88 @@ mod macro_ {
 
     use bnb::{BitBuf, BitError, ErrorKind, MAX_DECODE_DEPTH, Source, StreamBitReader, bin};
 
+    /// Recursive message used to exercise the decode depth limit.
     #[bin]
     #[derive(Debug, PartialEq, Eq)]
     struct Node {
+        /// Number of children encoded at this level.
         n: u8,
 
+        /// Child messages in wire order.
         #[br(count = n)]
         kids: Vec<Node>,
     }
 
-    // The same shape through the context-taking element loop.
+    /// Recursive message that forwards context at each level.
     #[bin(ctx(tag: u8))]
     #[derive(Debug, PartialEq, Eq)]
     struct CtxNode {
+        /// Number of child messages at this level.
         n: u8,
 
+        /// Children decoded with the same tag context as the parent.
         #[br(count = n, ctx { tag })]
         kids: Vec<CtxNode>,
     }
 
-    // Indirect recursion, A -> B -> A, which the macro cannot see.
+    /// First half of a mutually recursive message pair.
     #[bin]
     #[derive(Debug, PartialEq, Eq)]
     struct A {
+        /// Number of nested B messages.
         n: u8,
 
+        /// Children that can recurse back into A.
         #[br(count = n)]
         b: Vec<B>,
     }
 
+    /// Second half of the pair, which can nest another A.
     #[bin]
     #[derive(Debug, PartialEq, Eq)]
     struct B {
+        /// Number of nested A messages.
         n: u8,
 
+        /// Children that can recurse back into B.
         #[br(count = n)]
         a: Vec<A>,
     }
 
-    // A recursive node that also carries a run of leaves, which the budget does not charge.
+    /// Recursive node with a separate run of scalar values.
     #[bin]
     #[derive(Debug, PartialEq, Eq)]
     struct Leafy {
+        /// Number of recursive children.
         n: u8,
 
+        /// Child nodes charged against nesting depth.
         #[br(count = n)]
         kids: Vec<Leafy>,
 
+        /// Number of scalar words following the children.
         m: u8,
 
+        /// Scalar leaves decoded without another nesting charge.
         #[br(count = m)]
         words: Vec<u16>,
     }
 
-    // Recursion through an enum variant's payload.
+    /// Recursive message whose discriminator selects the terminal or nested form.
     #[bin]
     #[derive(Debug, PartialEq, Eq)]
     enum Tree {
+        /// Terminal node selected by discriminator zero.
         #[bin(magic = 0u8)]
         Leaf,
 
+        /// Node with children, selected by discriminator one.
         #[bin(magic = 1u8)]
         Branch {
+            /// Number of encoded children.
             n: u8,
 
+            /// Nested trees decoded after the count.
             #[br(count = n)]
             kids: Vec<Tree>,
         },

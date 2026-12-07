@@ -87,6 +87,7 @@ impl NamedTag {
 
 /// One variant's dispatch directives.
 pub(super) struct VariantDispatch<'a> {
+    /// Source declaration for the variant being expanded.
     pub(super) variant: &'a syn::Variant,
 
     /// `#[bin(tag = V)]` — the selector value to match against.
@@ -101,6 +102,7 @@ pub(super) struct VariantDispatch<'a> {
     /// The `magic` literal's span (the call site when there is none), for diagnostics.
     magic_span: proc_macro2::Span,
 
+    /// Whether this variant captures unknown discriminators.
     pub(super) catch_all: bool,
 }
 
@@ -179,6 +181,7 @@ pub(super) struct EnumDispatch<'a> {
     /// `#[bin(magic = <const>)]` — an optional leading prefix.
     pub(super) prefix: Option<Magic>,
 
+    /// Variant plans retained in declaration order.
     pub(super) variants: Vec<VariantDispatch<'a>>,
 }
 

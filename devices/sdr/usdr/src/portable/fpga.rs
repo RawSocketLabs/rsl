@@ -194,10 +194,10 @@ enum GeneratorReg {
 /// One of a chain's two numerically controlled oscillators.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Nco {
-    /// NCO 0.
+    /// Select the first oscillator’s frequency-word registers.
     Nco0,
 
-    /// NCO 1.
+    /// Select the second oscillator’s frequency-word registers.
     Nco1,
 }
 

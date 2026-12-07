@@ -53,8 +53,10 @@ use tokio_util::codec::{Decoder, Encoder};
 /// A [`tokio_util::codec`] codec that frames any bnb `#[bin]` message `T`. Construct with
 /// [`BinCodec::new`] and hand it to [`Framed`](tokio_util::codec::Framed).
 pub struct BinCodec<T> {
-    // `usize::MAX` is no cap: no buffer reaches it.
+    /// Maximum encoded frame size in bytes. The default is `usize::MAX`.
     max_frame: usize,
+
+    /// Message type that the codec frames.
     message: PhantomData<T>,
 }
 
@@ -214,6 +216,7 @@ mod component {
     #[test]
     fn the_codec_is_copy_and_debug_whatever_the_message_type_is() {
         // A message type with none of these traits must not take them away from its codec.
+        /// Message marker with no codec bounds, for testing BinCodec’s handle traits.
         struct Opaque;
         let codec = BinCodec::<Opaque>::new();
         let copy = codec;
@@ -288,7 +291,10 @@ mod component {
     #[bin(big)]
     #[derive(Debug, Clone, PartialEq, Eq)]
     struct Msg {
+        /// First big-endian word of a fixed-size frame.
         a: u16,
+
+        /// Second word needed to complete the frame.
         b: u16,
     }
 
@@ -296,6 +302,7 @@ mod component {
     #[bin(big, magic = 0xCAFEu16)]
     #[derive(Debug, Clone, PartialEq, Eq)]
     struct Magic {
+        /// Data byte after the required magic prefix.
         v: u8,
     }
 
@@ -304,7 +311,10 @@ mod component {
     #[bin(little)]
     #[derive(Debug, Clone, PartialEq, Eq)]
     struct LeMsg {
+        /// First little-endian 16-bit value.
         a: u16,
+
+        /// Little-endian 32-bit value completing the frame.
         b: u32,
     }
 
@@ -345,13 +355,17 @@ mod component {
     #[bin(big)]
     #[derive(Clone)]
     struct Varied {
+        /// Leading four-bit frame kind.
         kind: bnb::u4,
 
+        /// Remaining twelve header bits.
         flags: bnb::u12,
 
+        /// Word sequence prefixed by its element count.
         #[brw(count_prefix = u8)]
         words: Vec<u16>,
 
+        /// Byte payload prefixed by its length.
         #[brw(count_prefix = u8)]
         body: Vec<u8>,
     }
@@ -418,16 +432,21 @@ mod component {
     }
 
     // Bit-packed LSB-first and little-endian, ending inside a byte.
+    /// Partially written frame whose custom field encoder deliberately fails.
     #[bin(little, bits = lsb)]
     #[derive(Clone)]
     struct Fragile {
+        /// Whole word written before the failing field.
         head: u32,
 
+        /// Nibble leaving the writer on a half-byte boundary.
         flag: bnb::u4,
 
+        /// Value passed to the custom encoder that writes and then fails.
         #[bw(write_with = write_then_give_up)]
         last: u8,
 
+        /// Final nibble beyond the failing field.
         tail: bnb::u4,
     }
 
@@ -533,8 +552,10 @@ mod component {
     #[bin(big)]
     #[derive(Debug, Clone, PartialEq, Eq)]
     struct Var {
+        /// Number of body bytes expected by the decoder.
         n: u8,
 
+        /// Body bytes governed by the prefix.
         #[br(count = n)]
         data: Vec<u8>,
     }

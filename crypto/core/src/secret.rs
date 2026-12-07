@@ -56,6 +56,7 @@ use zeroize::Zeroize;
 ///
 /// See the [`secret` module](crate::secret) for ownership-transfer examples and limitations.
 pub struct Secret<T: Zeroize> {
+    /// Owned value exposed only by explicit access and zeroized on drop.
     value: T,
 }
 

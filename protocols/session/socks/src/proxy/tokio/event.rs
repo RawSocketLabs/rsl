@@ -12,7 +12,10 @@ use crate::error::Error;
 
 /// Bounded session errors and an independently sampled loss counter.
 pub(super) struct Events {
+    /// Receives session errors retained by the bounded queue.
     receiver: Receiver<Error>,
+
+    /// Session errors dropped because the queue was full since the last count was taken.
     dropped: Arc<AtomicUsize>,
 }
 
@@ -41,7 +44,10 @@ impl Events {
 
 /// Nonblocking producer used directly by the listener for session errors.
 pub(super) struct Reporter {
+    /// Nonblocking sender for session errors.
     sender: Sender<Error>,
+
+    /// Saturating counter incremented when the diagnostic queue is full.
     dropped: Arc<AtomicUsize>,
 }
 

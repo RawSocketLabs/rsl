@@ -9,28 +9,38 @@ use bnb::{BitEnum, bin};
 #[derive(BitEnum, Clone, Copy, Debug, PartialEq, Eq, Hash)]
 #[bit_enum(u16, bytes = big)]
 #[repr(u16)]
-#[allow(missing_docs)] // registry names, self-documenting
 pub enum QType {
+    /// IPv4 address of the owner.
     A = 1,
 
+    /// Name of an authoritative server for the zone.
     NS = 2,
 
+    /// Canonical target of this alias.
     CNAME = 5,
 
+    /// Zone authority information, including its serial number and refresh timers.
     SOA = 6,
 
+    /// Domain name referenced by the owner, commonly used for reverse lookup.
     PTR = 12,
 
+    /// Mail exchange host and its preference.
     MX = 15,
 
+    /// One or more character strings.
     TXT = 16,
 
+    /// IPv6 address of the owner.
     AAAA = 28,
 
+    /// Target host, port, priority and weight for a service.
     SRV = 33,
 
+    /// EDNS pseudo-record carrying extension parameters and options.
     OPT = 41,
 
+    /// Certification authorities permitted by the domain's issuance policy.
     CAA = 257,
 
     /// A request for a zone transfer (AXFR).
@@ -42,7 +52,7 @@ pub enum QType {
     /// A request for mail-agent records (MAILA, obsolete).
     MAILA = 254,
 
-    /// A request for all records (`*` / ANY).
+    /// A request for records of any type. The server may return a subset.
     ANY = 255,
 
     /// Any other QTYPE value, preserved verbatim.

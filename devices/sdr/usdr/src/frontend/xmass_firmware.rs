@@ -279,7 +279,10 @@ mod tests {
     /// A switch whose requests all succeed, and whose read hands back what was last
     /// written (as a stale staging buffer would), returning `read_returns`.
     struct EchoingSwitch {
+        /// Most recently written flash image returned by the next read.
         written: Box<[u8; FIRMWARE_BYTES]>,
+
+        /// Status code returned alongside the echoed image.
         read_returns: i32,
     }
 

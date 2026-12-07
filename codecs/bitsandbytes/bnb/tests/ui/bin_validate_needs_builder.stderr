@@ -1,5 +1,5 @@
 error: `validate` needs the builder; it is incompatible with `read_only`/`no_builder`
- --> tests/ui/bin_validate_needs_builder.rs:6:8
+ --> tests/ui/bin_validate_needs_builder.rs:7:8
   |
-6 | struct Frame {
+7 | struct Frame {
   |        ^^^^^

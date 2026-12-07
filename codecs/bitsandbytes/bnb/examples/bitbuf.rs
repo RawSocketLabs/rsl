@@ -12,10 +12,14 @@
 
 use bnb::{BitBuf, BitReader, BufSource, bin};
 
+/// Three-byte sensor reading shared by the framing examples.
 #[bin(big)]
 #[derive(Debug, PartialEq, Eq, Clone)]
 struct Reading {
+    /// Identifier of the reporting sensor.
     sensor: u8,
+
+    /// Unsigned measurement encoded in network byte order.
     value: u16,
 } // 3 bytes each
 

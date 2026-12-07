@@ -26,6 +26,7 @@ pub struct MessageTooLong {
 /// buffered.
 #[derive(Debug, Default)]
 pub struct HandshakeJoiner {
+    /// Unconsumed handshake bytes waiting for a complete message.
     buffer: Vec<u8>,
 }
 

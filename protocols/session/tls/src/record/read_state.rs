@@ -12,8 +12,13 @@ use crate::wire::RecordHeader;
 /// [`next_record`](Self::next_record) before offering what follows. Bytes of later records
 /// therefore stay with the caller, where a paused connection cannot lose track of them.
 pub struct ReadState {
+    /// Pending bytes for at most one incoming record.
     buffer: Vec<u8>,
+
+    /// Active record protection for this direction after ChangeCipherSpec.
     protection: Option<Aes128GcmProtection>,
+
+    /// Sequence number for the next record under the current protection state.
     sequence_number: u64,
 }
 

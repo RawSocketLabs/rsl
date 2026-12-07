@@ -20,6 +20,7 @@ use crate::builder::{self, BField, BuildKind, FieldDefault};
 
 /// Parsed `#[bitfield(backing, bits = …, bytes = …)]` arguments.
 struct Args {
+    /// Integer type into which the fields are packed.
     backing: Ident,
 
     /// `true` = MSB-first (first field in the high bits). Default.
@@ -79,7 +80,7 @@ enum Spec {
     /// `#[bits(N)]` — explicit width, automatic offset.
     Width(u32),
 
-    /// `#[bits(A..=B)]` — absolute offset and width (manual layout).
+    /// Inclusive low and high bit indices for an explicit `#[bits(A..=B)]` range.
     Range(u32, u32),
 }
 
@@ -98,11 +99,15 @@ impl Parse for Spec {
     }
 }
 
+/// Parsed logical field used to generate bit accessors and builder inputs.
 struct Field {
+    /// Source field name used to derive accessor names.
     ident: Ident,
 
+    /// Declared logical type exposed by its getter.
     ty: Type,
 
+    /// Bit width and placement, inferred or supplied by the bits attribute.
     spec: Spec,
 
     /// `#[view(...)]` — a contextual typed view over the field's raw bits (the
@@ -124,10 +129,13 @@ struct Field {
 /// `write` closure maps the typed value back to raw bits (context-free). Both bridge
 /// through [`Bits`](bnb::Bits), so their raw type is whatever the closures annotate.
 struct View {
+    /// Number of raw bits occupied in the backing integer.
     bits: u32,
 
+    /// Expression converting raw bits and the enclosing value into a typed view.
     read: syn::Expr,
 
+    /// Expression converting the typed view back into stored bits.
     write: syn::Expr,
 
     /// Explicit `raw = <ty>` — the stored raw type, for the const dispatch. Usually
@@ -646,6 +654,7 @@ fn expand_inner(args: &Args, item: &ItemStruct) -> syn::Result<TokenStream2> {
         #derive_attr
         #repr_attr
         #vis struct #name {
+            /// Packed bits backing all generated field accessors.
             value: #backing,
         }
 

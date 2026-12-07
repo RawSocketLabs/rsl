@@ -21,13 +21,16 @@ use crate::{
 /// after `WouldBlock` never resends accepted output. The caller supplies deadlines
 /// and readiness scheduling. Credentials and buffers are not zeroized on drop.
 pub struct Client<S> {
+    /// Buffered nonblocking transport and pending writes.
     io: Io<S>,
 
+    /// Protocol state machine that produces requests and consumes replies.
     machine: sansio::Client,
 
     /// The current message is fully written but the transport has not been flushed.
     unflushed: bool,
 
+    /// Whether the proxy has acknowledged a successful connection.
     established: bool,
 }
 

@@ -1,5 +1,7 @@
 error: `#[brw(count_prefix = …)]` applies only to a `Vec<_>` field
-  --> tests/ui/bin_count_prefix_not_vec.rs:10:5
+  --> tests/ui/bin_count_prefix_not_vec.rs:11:5
    |
-10 |     value: u32,
-   |     ^^^^^^^^^^
+11 | /     /// Scalar given the collection-only count prefix.
+12 | |     #[brw(count_prefix = u16)]
+13 | |     value: u32,
+   | |______________^

@@ -103,6 +103,7 @@ struct Members<'a>(Vec<(String, &'a RawValue)>);
 
 impl<'de: 'a, 'a> serde::Deserialize<'de> for Members<'a> {
     fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        /// Collects each member in source order while borrowing its raw JSON value.
         struct Visitor<'a>(core::marker::PhantomData<&'a ()>);
 
         impl<'de: 'a, 'a> serde::de::Visitor<'de> for Visitor<'a> {

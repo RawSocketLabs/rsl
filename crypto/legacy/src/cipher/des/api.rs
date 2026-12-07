@@ -14,6 +14,7 @@ pub(super) const BLOCK_LEN: usize = 8;
 /// Construction accepts every bit pattern, including incorrect parity and known weak keys, to
 /// preserve exact historical behavior. This owner is non-`Clone`, redacted, and zeroizing.
 pub struct DesKey {
+    /// Eight encoded key bytes, preserving the supplied parity bits.
     bytes: SecretBytes<BLOCK_LEN>,
 }
 
@@ -47,6 +48,7 @@ impl fmt::Debug for DesKey {
 
 /// One owned eight-byte DES-family input or output block.
 pub struct DesBlock {
+    /// Block contents in wire order.
     bytes: [u8; BLOCK_LEN],
 }
 
@@ -90,6 +92,7 @@ impl Drop for DesBlock {
 
 /// DES with sixteen expanded 48-bit round subkeys.
 pub struct Des {
+    /// Expanded 48-bit subkeys in encryption round order.
     subkeys: [u64; 16],
 }
 

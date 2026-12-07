@@ -11,12 +11,24 @@ use mio::Interest;
 // --- Internal modules ---
 use crate::{Stream, error::Error, io::stream::MAX_FRAME_LEN};
 
+/// Partial handshake I/O retained between readiness notifications.
 pub(crate) struct Io<S> {
+    /// Transport and prefetched input until handoff or closure.
     stream: Option<Stream<S>>,
+
+    /// Encoded message awaiting transmission.
     output: Vec<u8>,
+
+    /// Prefix of the queued message already accepted by the transport.
     written: usize,
+
+    /// Readiness needed for the next operation.
     pub(crate) interest: Interest,
+
+    /// Remaining I/O operations allowed in the current turn.
     budget: usize,
+
+    /// Whether a fairness yield requires immediate continuation.
     pub(crate) again: bool,
 }
 
@@ -158,9 +170,15 @@ impl<S: Read + Write> Io<S> {
 }
 
 // A budget yield must schedule an immediate continuation, unlike real WouldBlock.
+/// Borrowed reader that charges transport operations against the current turn.
 struct Budget<'a, S> {
+    /// Underlying reader used while budget remains.
     reader: &'a mut S,
+
+    /// Shared count of operations still permitted.
     remaining: &'a mut usize,
+
+    /// Flag requesting another turn when the budget is exhausted.
     again: &'a mut bool,
 }
 impl<S: Read> Read for Budget<'_, S> {

@@ -30,7 +30,10 @@ use crate::bitstream::field::AutoLenSpec;
 /// swallows a full turbofish path (`prefixed::parse_string::<_, u16>` is one expression),
 /// so the comma-separated entries split correctly.
 struct CodecFn {
+    /// Direction named in the codec attribute (parse or write).
     name: Ident,
+
+    /// Expression invoked for that direction.
     expr: syn::Expr,
 }
 

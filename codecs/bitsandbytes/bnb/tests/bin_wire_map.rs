@@ -11,20 +11,28 @@ mod macro_ {
     // Closure form — map / try_map / bw_map
     // ===================================================================================
 
+    /// Two biased bytes used as the wire representation for a mapped point.
     #[bin(big)]
     #[derive(Debug, Clone, PartialEq)]
     struct WirePoint {
+        /// Horizontal coordinate plus 128.
         x_biased: u8,
+
+        /// Vertical coordinate plus 128.
         y_biased: u8,
     }
 
+    /// Signed coordinates converted through the wire-mapping closures.
     #[bin(
         map = |w: WirePoint| Point { x: i16::from(w.x_biased) - 128, y: i16::from(w.y_biased) - 128 },
         bw_map = |p: &Point| WirePoint { x_biased: (p.x + 128).to_le_bytes()[0], y_biased: (p.y + 128).to_le_bytes()[0] }
     )]
     #[derive(Debug, Clone, PartialEq)]
     struct Point {
+        /// Horizontal displacement from the wire bias.
         x: i16,
+
+        /// Vertical displacement from the wire bias.
         y: i16,
     }
     // The mapping doesn't auto-emit FixedBitLen; this one-liner lets a fixed-wire mapped type
@@ -51,10 +59,14 @@ mod macro_ {
 
     #[test]
     fn a_mapped_type_nests_via_a_manual_fixed_bit_len() {
+        /// Tagged fixture embedding a mapped coordinate with a declared fixed width.
         #[bin(big)]
         #[derive(Debug, PartialEq)]
         struct Frame {
+            /// Byte preceding the mapped point.
             tag: u8,
+
+            /// Point using closure-based mapping.
             p: Point,
         }
         let f = Frame {
@@ -65,7 +77,7 @@ mod macro_ {
         assert_eq!(Frame::decode_exact(&[7, 129, 130]).unwrap(), f);
     }
 
-    // A fallible closure mapping with try_map (the wire type here is a bare `u8`).
+    /// Byte validated by a fallible closure mapping that accepts values below 100.
     #[bin(
         try_map = |w: u8| if w < 100 { Ok(Pct(w)) } else { Err("percent over 100") },
         bw_map = |p: &Pct| p.0
@@ -97,7 +109,7 @@ mod macro_ {
         );
     }
 
-    // Read-only mapped: only `map` (no bw_map) generates the decode side alone.
+    /// Decode-only mapped value reading a wire word through `map` without a write mapping.
     #[bin(map = |w: u16| Tick(w))]
     #[derive(Debug, PartialEq)]
     struct Tick(u16);
@@ -107,7 +119,8 @@ mod macro_ {
         assert_eq!(Tick::decode_exact(&[0x12, 0x34]).unwrap(), Tick(0x1234));
     }
 
-    // Write-only mapped: only `bw_map`, with the wire type from the annotated return.
+    /// Encode-only value whose `bw_map` closure’s return annotation selects the 16-bit wire
+    /// word.
     #[bin(bw_map = |s: &Token| -> u16 { s.0 })]
     #[derive(Debug, PartialEq)]
     struct Token(u16);
@@ -121,17 +134,26 @@ mod macro_ {
     // Conversion-trait form — wire / try_wire (From<Wire> / TryFrom<Wire> + From<&Self>)
     // ===================================================================================
 
+    /// Coordinate pair converted by the From implementations.
     #[bin(big)]
     #[derive(Debug, Clone, PartialEq)]
     struct WireCoord {
+        /// Wire byte for the horizontal coordinate, biased by 128.
         x: u8,
+
+        /// Wire byte for the vertical coordinate, biased by 128.
         y: u8,
     }
 
-    #[bin(wire = WireCoord)] // needs From<WireCoord> for Coord + From<&Coord> for WireCoord
+    /// Signed point decoded with `From<WireCoord>` and encoded through `From<&Coord>` on the
+    /// wire type.
+    #[bin(wire = WireCoord)]
     #[derive(Debug, Clone, PartialEq)]
     struct Coord {
+        /// Horizontal coordinate after subtracting the wire bias.
         x: i16,
+
+        /// Vertical coordinate after subtracting the wire bias.
         y: i16,
     }
     impl From<WireCoord> for Coord {
@@ -170,10 +192,14 @@ mod macro_ {
 
     #[test]
     fn wire_form_nests_via_a_manual_fixed_bit_len() {
+        /// Tagged fixture embedding a mapped coordinate with a declared fixed width.
         #[bin(big)]
         #[derive(Debug, PartialEq)]
         struct Frame {
+            /// Byte preceding the mapped point.
             tag: u8,
+
+            /// Coordinate using conversion-trait mapping.
             c: Coord,
         }
         let f = Frame {
@@ -184,17 +210,20 @@ mod macro_ {
         assert_eq!(Frame::decode_exact(&[9, 128, 129]).unwrap(), f);
     }
 
-    // A VARIABLE-length wire form (count-driven Vec) — has no FixedBitLen, yet the mapped
-    // logical type works as a standalone message. This is what the conversion-trait form unlocks.
+    /// Count-prefixed wire bytes converted to an owned string, exercising standalone conversion
+    /// of a variable-size message without `FixedBitLen`.
     #[bin(big)]
     #[derive(Debug, Clone, PartialEq)]
     struct WireText {
+        /// Number of encoded string bytes.
         n: u8,
 
+        /// Bytes read according to the prefix.
         #[br(count = n)]
         data: Vec<u8>,
     }
 
+    /// Owned string mapped through a variable-size wire representation.
     #[bin(wire = WireText)]
     #[derive(Debug, Clone, PartialEq)]
     struct Text(String);
@@ -226,14 +255,17 @@ mod macro_ {
         );
     }
 
-    // Fallible conversion-trait form: try_wire uses TryFrom<Wire>.
+    /// Raw byte validated through the ratio type’s `TryFrom` implementation.
     #[bin(big)]
     #[derive(Debug, Clone, PartialEq)]
     struct WirePct {
+        /// Unchecked input accepted as a ratio only through 100 inclusive.
         raw: u8,
     }
 
-    #[bin(try_wire = WirePct)] // needs TryFrom<WirePct> for Ratio + From<&Ratio> for WirePct
+    /// Percentage validated by `TryFrom<WirePct>` on decode. The reverse `From<&Ratio>`
+    /// conversion supplies its wire value.
+    #[bin(try_wire = WirePct)]
     #[derive(Debug, PartialEq)]
     struct Ratio(u8);
     impl TryFrom<WirePct> for Ratio {

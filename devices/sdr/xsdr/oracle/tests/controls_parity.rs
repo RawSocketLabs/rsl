@@ -41,16 +41,16 @@ enum Call {
     /// `/dm/power/en` = 1.
     PowerUp,
 
-    /// `/dm/rate/master`.
+    /// `/dm/rate/master` sample rate for both directions, in samples per second.
     Rate(u32),
 
-    /// `/dm/sdr/0/rx/frequency`.
+    /// `/dm/sdr/0/rx/frequency` LO frequency in hertz.
     Rx(u32),
 
-    /// `/dm/sdr/0/tx/frequency`.
+    /// `/dm/sdr/0/tx/frequency` LO frequency in hertz.
     Tx(u32),
 
-    /// A gain.
+    /// Gain stage and requested gain in decibels.
     Gain(Gain, i32),
 
     /// `/dm/sdr/0/rx/path`.
@@ -62,25 +62,25 @@ enum Call {
     /// `/dm/sdr/0/rx/rfic_path`.
     RfPath(RfPath),
 
-    /// `/dm/sdr/0/{rx,tx}/frequency/bb`.
+    /// `/dm/sdr/0/{rx,tx}/frequency/bb`: direction and signed baseband offset in hertz.
     Nco(Direction, i32),
 
     /// `/dm/sdr/0/tdd/frequency`.
     Tdd(u32),
 
-    /// `/dm/sdr/0/tfe/nco/frequency`.
+    /// `/dm/sdr/0/tfe/nco/frequency`: selected channels and signed NCO tuning word.
     TxNcoWord(Mac, i32),
 
-    /// `/dm/sdr/0/{rx,tx}/dccorr`.
+    /// `/dm/sdr/0/{rx,tx}/dccorr`: direction, selected channels, then I and Q correction codes.
     DcOffset(Direction, Mac, i16, i16),
 
     /// `/dm/sdr/0/rx/dccorrmode`.
     DcCorrectorOff(Mac),
 
-    /// `/dm/sdr/0/{rx,tx}/phgaincorr`.
+    /// `/dm/sdr/0/{rx,tx}/phgaincorr`: direction, selected channels and IQ correction.
     Iq(Direction, Mac, IqCorrection),
 
-    /// `/dm/sdr/0/tfe/generator/{enable,const}`.
+    /// `/dm/sdr/0/tfe/generator/{enable,const}`: selected channels and TX generator settings.
     Generator(Mac, TxGenerator),
 
     /// `/dm/sdr/0/tfe/generator/tone` with its two low bits; xsdr's

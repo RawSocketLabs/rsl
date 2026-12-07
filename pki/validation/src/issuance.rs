@@ -56,6 +56,7 @@ impl From<x509::Error> for IssuanceError {
 /// Pure Ed25519 certificate signer.
 #[derive(Debug)]
 pub struct Ed25519CertificateSigner<'a> {
+    /// Borrowed issuer key used to sign the DER certificate body.
     key: &'a Ed25519SigningKey,
 }
 
@@ -91,6 +92,7 @@ impl CertificateSigner for Ed25519CertificateSigner<'_> {
 /// Pure Ed448 certificate signer using RFC 8410's empty context.
 #[derive(Debug)]
 pub struct Ed448CertificateSigner<'a> {
+    /// Borrowed issuer key used to sign the DER certificate body.
     key: &'a Ed448SigningKey,
 }
 
@@ -126,6 +128,7 @@ impl CertificateSigner for Ed448CertificateSigner<'_> {
 /// ECDSA P-256/SHA-256 certificate signer with deterministic RFC 6979 nonces.
 #[derive(Debug)]
 pub struct EcdsaP256CertificateSigner<'a> {
+    /// Borrowed issuer key used to sign the DER certificate body.
     key: &'a EcdsaP256SigningKey,
 }
 
@@ -162,6 +165,7 @@ impl CertificateSigner for EcdsaP256CertificateSigner<'_> {
 /// ECDSA P-384/SHA-384 certificate signer with deterministic RFC 6979 nonces.
 #[derive(Debug)]
 pub struct EcdsaP384CertificateSigner<'a> {
+    /// Borrowed issuer key used to sign the DER certificate body.
     key: &'a EcdsaP384SigningKey,
 }
 

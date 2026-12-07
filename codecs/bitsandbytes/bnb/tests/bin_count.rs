@@ -1,18 +1,20 @@
 //! `count`: a `#[br(count = <expr>)]` `Vec<T>` field reads
 //! `expr` elements (the expr may name an earlier field); encode writes them all.
 //! A count-bearing message is variable-length, so it implements `BitDecode`/
-//! `BitEncode` but **not** `FixedBitLen`. Pairing count with `temp`/`calc` (so the
-//! length field isn't stored) is a later chunk.
+//! `BitEncode` but **not** `FixedBitLen`. Here the count is stored explicitly.
 
 mod macro_ {
 
     use bnb::{FixedBitLen, bin, u4, u12};
 
+    /// Packed four-bit elements with a count measured in elements.
     #[bin(big)]
     #[derive(Debug, PartialEq, Eq)]
     struct Nibbles {
+        /// Number of four-bit values to decode.
         n: u8,
 
+        /// Nibbles in wire order, packed two per byte.
         #[br(count = n)]
         items: Vec<u4>,
     }
@@ -34,15 +36,17 @@ mod macro_ {
         assert!(matches!(run[..], [WireLen::Set(1), WireLen::Set(2)]));
     }
 
-    // Leaf-element Vec: a sub-byte tag (so the right-tool guard passes), a count
-    // field, then a byte payload that straddles byte boundaries (starts at bit 12).
+    /// Counted byte payload starting twelve bits into the message.
     #[bin]
     #[derive(Debug, PartialEq, Eq, Clone)]
     struct Msg {
+        /// Four-bit tag preceding the count.
         tag: u4,
 
+        /// Declared number of data bytes.
         n: u8,
 
+        /// Payload bytes beginning at bit offset twelve.
         #[br(count = n)]
         data: Vec<u8>,
     }
@@ -71,21 +75,28 @@ mod macro_ {
         assert_eq!(Msg::decode_exact(&bytes).unwrap(), m);
     }
 
-    // Nested-element Vec: each element is itself a `#[bin]` message.
+    /// Fixed-width element of a counted table.
     #[bin]
     #[derive(Debug, PartialEq, Eq, Clone, Copy)]
     struct Record {
+        /// Leading four bits of the record.
         a: u4,
-        b: u12, // 16 bits, fixed
+
+        /// Remaining twelve bits of the record.
+        b: u12,
     }
 
+    /// Counted records beginning at a non-byte-aligned offset.
     #[bin]
     #[derive(Debug, PartialEq, Eq, Clone)]
     struct Table {
-        flags: u4, // sub-byte: guard passes, and records start at a non-byte offset
+        /// Four-bit header before the record count.
+        flags: u4,
 
+        /// Number of records to decode.
         count: u8,
 
+        /// Consecutive sixteen-bit records.
         #[br(count = count)]
         #[nested]
         records: Vec<Record>,

@@ -1,13 +1,23 @@
+/// Upload submitted for admission to the pending queue.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct Upload {
+    /// Media type supplied by the caller, if present.
     pub content_type: Option<String>,
+
+    /// Bytes to queue for processing.
     pub payload: Vec<u8>,
 }
 
+/// Reason the queue declined an upload.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum AdmitError {
+    /// The submitted body contains zero bytes.
     EmptyPayload,
+
+    /// The caller omitted the media type.
     MissingContentType,
+
+    /// The queue has reached the supplied pending-item limit.
     QueueFull,
 }
 

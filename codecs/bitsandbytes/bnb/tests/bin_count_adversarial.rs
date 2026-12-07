@@ -15,15 +15,18 @@ mod macro_ {
 
     use bnb::{ErrorKind, bin, u4, u12};
 
-    // Leaf-element Vec: sub-byte `tag` (so the message isn't trivially byte-aligned), a
-    // `u8` count, then a `u8` payload.
+    /// Byte vector with an eight-bit count after a sub-byte tag, exercising input boundaries at
+    /// an unaligned cursor.
     #[bin]
     #[derive(Debug, PartialEq, Eq, Clone)]
     struct Msg {
+        /// Four-bit prefix placing the count off byte alignment.
         tag: u4,
 
+        /// Number of payload bytes declared in the input.
         n: u8,
 
+        /// Payload consumed according to the declared count.
         #[br(count = n)]
         data: Vec<u8>,
     }
@@ -84,16 +87,18 @@ mod macro_ {
         );
     }
 
-    // A *wide* count type: the value can dwarf any real buffer. If the decoder
-    // pre-allocated `Vec::with_capacity(n)` this test would try to reserve ~4 GiB and
-    // abort; it passing is the proof that the push-based guard holds.
+    /// Byte payload with a four-byte count. A very large count in a short input must fail
+    /// without preallocating the advertised capacity.
     #[bin]
     #[derive(Debug, PartialEq, Eq, Clone)]
     struct WideCount {
+        /// Four-bit prefix before the count.
         tag: u4,
 
+        /// Thirty-two-bit element count read from the input.
         n: u32,
 
+        /// Bytes consumed while satisfying the declared count.
         #[br(count = n)]
         data: Vec<u8>,
     }
@@ -114,22 +119,29 @@ mod macro_ {
         );
     }
 
-    // Nested-element Vec: each element is itself a `#[bin]` message, so the over-read
-    // happens inside the element decode.
+    /// Sixteen-bit child in a counted vector. A short input runs out of bits inside a child’s
+    /// decoder.
     #[bin]
     #[derive(Debug, PartialEq, Eq, Clone, Copy)]
     struct Record {
+        /// High four bits of the record.
         a: u4,
-        b: u12, // 16 bits, fixed
+
+        /// Low twelve bits completing the fixed 16-bit record.
+        b: u12,
     }
 
+    /// Counted collection of nested records.
     #[bin]
     #[derive(Debug, PartialEq, Eq, Clone)]
     struct Table {
+        /// Four flag bits before the record count.
         flags: u4,
 
+        /// Declared number of sixteen-bit records.
         count: u8,
 
+        /// Nested records returned on a successful decode.
         #[br(count = count)]
         #[nested]
         records: Vec<Record>,

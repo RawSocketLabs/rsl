@@ -5,11 +5,17 @@
 
 use bnb::{bitfield, u4};
 
+/// Packs twelve inferred bits into an eight-bit backing integer.
 #[bitfield(u8, bits = msb)]
 #[derive(Clone, Copy)]
 struct TooWide {
+    /// First four bits in the requested layout.
     a: u4,
+
+    /// Second nibble filling the available backing.
     b: u4,
+
+    /// Additional nibble that exceeds the backing width.
     c: u4, // 4 + 4 + 4 = 12 bits do not fit in a u8 backing
 }
 

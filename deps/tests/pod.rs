@@ -1,8 +1,12 @@
+/// Two adjacent scalars used to test the facade-qualified Pod derive.
 #[repr(C)]
 #[derive(Clone, Copy, deps::bytemuck::Pod, deps::bytemuck::Zeroable)]
 #[bytemuck(crate = "deps::bytemuck")]
 struct Pair {
+    /// First element of the cast slice.
     first: i16,
+
+    /// Second element of the cast slice.
     second: i16,
 }
 

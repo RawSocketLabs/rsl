@@ -4,9 +4,9 @@
 //! ciphertext; additional authenticated data (AAD) remains visible but is bound to the same tag.
 //! Record headers, packet sequence fields, or routing metadata are common AAD examples.
 //!
-//! # Implemented algorithm
+//! # Implemented algorithms
 //!
-//! [`gcm`] provides the readable AES-128-GCM profile and [`chacha20poly1305`] the RFC 8439
+//! [`gcm`] provides AES-128-GCM and AES-256-GCM, and [`chacha20poly1305`] the RFC 8439
 //! `AEAD_CHACHA20_POLY1305` profile; both satisfy [`Aead`]. [`record`] adds bounded incremental
 //! protection when a complete value should not be held in memory.
 //!
@@ -72,7 +72,10 @@ use crate::Result;
 /// ```
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Sealed<Tag> {
+    /// Encrypted payload bytes, stored separately from the tag.
     ciphertext: Vec<u8>,
+
+    /// Detached authenticator for the associated data and ciphertext.
     tag: Tag,
 }
 

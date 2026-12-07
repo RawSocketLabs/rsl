@@ -21,8 +21,13 @@ pub(crate) const UNCOMPRESSED_PREFIX: u8 = 0x04;
 
 /// A point in homogeneous projective coordinates `(X : Y : Z)` with `x = X/Z`, `y = Y/Z`.
 pub(crate) struct ProjectivePoint<C: Curve<N>, const N: usize> {
+    /// Numerator of affine x.
     x: FieldElement<C, N>,
+
+    /// Numerator of affine y.
     y: FieldElement<C, N>,
+
+    /// Common denominator, zero at infinity.
     z: FieldElement<C, N>,
 }
 
@@ -156,7 +161,10 @@ impl<C: Curve<N>, const N: usize> ProjectivePoint<C, N> {
 
 /// A validated finite point `(x, y)` on the curve.
 pub(crate) struct AffinePoint<C: Curve<N>, const N: usize> {
+    /// Field coordinate used as the ECDH shared secret.
     x: FieldElement<C, N>,
+
+    /// Second field coordinate of the point on the curve.
     y: FieldElement<C, N>,
 }
 

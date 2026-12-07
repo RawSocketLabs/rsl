@@ -20,8 +20,13 @@ mod blocking {
     /// deadlock on a real connection, so here it panics.
     #[derive(Default)]
     struct Script {
+        /// Unread response fragments or errors, consumed from the front.
         reads: VecDeque<io::Result<Vec<u8>>>,
+
+        /// Bytes accepted by write since the most recent flush.
         unflushed: Vec<u8>,
+
+        /// Request bytes made visible by completed flushes.
         written: Vec<u8>,
     }
 

@@ -44,6 +44,7 @@ pub(in crate::cipher::aes) const BLOCK_LEN: usize = 16;
 /// The type remains private so the public API cannot bypass the exact-size block boundary or
 /// couple callers to this explanatory storage layout.
 pub(in crate::cipher::aes) struct State {
+    /// State bytes indexed first by row and then by column.
     rows: [[u8; STATE_COLUMNS]; STATE_ROWS],
 }
 

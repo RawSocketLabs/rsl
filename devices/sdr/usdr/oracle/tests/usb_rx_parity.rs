@@ -33,10 +33,19 @@ unsafe extern "C" {
 /// Observable endpoint lifecycle, scripted only at the owned buffer boundary.
 #[derive(Default)]
 struct State {
+    /// Submitted buffers held by the fake endpoint in FIFO order.
     pending: VecDeque<Vec<u8>>,
+
+    /// Scripted results delivered by the fake endpoint.
     incoming: VecDeque<Option<Vec<u8>>>,
+
+    /// Requested buffer capacities, in allocation order.
     capacities: Vec<usize>,
+
+    /// Count of submissions to the endpoint.
     submissions: usize,
+
+    /// Count of cancellation requests.
     cancellations: usize,
 }
 

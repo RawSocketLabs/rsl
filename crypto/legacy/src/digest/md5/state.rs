@@ -46,9 +46,16 @@ impl fmt::Debug for Md5Digest {
 /// Incremental MD5 state for explicit historical use.
 #[derive(Clone)]
 pub struct Md5 {
+    /// Chaining words after the last compressed block.
     state: [u32; 4],
+
+    /// Storage for the trailing partial input block.
     buffer: [u8; BLOCK_LEN],
+
+    /// Number of occupied bytes in the partial block.
     buffer_len: usize,
+
+    /// Total message length in bytes before padding.
     message_len: u64,
 }
 

@@ -299,7 +299,7 @@ enum SxxStage {
     /// Reprogramming the best candidate's divider, as another was tried last.
     Restore,
 
-    /// The 1 ms between passes.
+    /// Wait 1 ms after the indexed tuning pass before deciding whether to retry.
     Retry(u32),
 
     /// Writing the LO divider, the chosen VCO and code, and restoring the bank selection.

@@ -303,6 +303,7 @@ mod unit {
         assert_eq!(u128::from_bits(v.into_bits()), v);
     }
 
+    /// Four-bit test value used to exercise a custom Bits implementation.
     #[derive(Clone, Copy, Debug, PartialEq, Eq)]
     struct Nibble(u8);
 

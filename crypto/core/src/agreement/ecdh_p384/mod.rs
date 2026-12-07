@@ -27,7 +27,7 @@
 //! | SP 800-56A / SEC 1 name | Rust representation | Meaning |
 //! | --- | --- | --- |
 //! | `d` | [`EcdhP384PrivateKey`] | The private scalar. |
-//! | `Q = [d]G` | [`EcdhP384PublicKey`] | The public point, `04 || x || y`. |
+//! | `Q = [d]G` | [`EcdhP384PublicKey`] | The public point, `04 \|\| x \|\| y`. |
 //! | `P = [h d]Q_peer`, `h = 1` | `ProjectivePoint::multiply` | The ECC CDH primitive. |
 //! | `Z = x_P` | [`EcdhP384SharedSecret`] | Field element to 48-byte octet string. |
 //!

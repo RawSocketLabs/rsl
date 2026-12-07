@@ -92,19 +92,19 @@ impl FrontEndWrite {
 #[bit_enum(u3, closed)]
 #[repr(u8)]
 enum RunCommand {
-    /// Idle.
+    /// Issue no run transition to the RX front end.
     Idle = 0,
 
     /// Start at a time.
     StartAt = 1,
 
-    /// Start now.
+    /// Begin reception without waiting for a scheduled timestamp.
     StartNow = 2,
 
     /// Stop at a time.
     StopAt = 3,
 
-    /// Stop now.
+    /// End reception without waiting for a scheduled timestamp.
     StopNow = 4,
 }
 
@@ -151,7 +151,7 @@ struct DmaControl {
 }
 
 /// One part of a stream group's start: `USDR_DMS_START` of one stream, or `usdr_dms_sync`.
-/// A device runs a group's parts as one sequence ([`EngineSequence::start`]); libusdr's
+/// A device runs a group's parts as one sequence ([`EngineSequence::start_lanes`]); libusdr's
 /// multi-device aggregate runs each part on every device before the next.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum StartPart {
@@ -224,7 +224,7 @@ pub enum SyncTrigger {
 #[bit_enum(u2, closed)]
 #[repr(u8)]
 enum TxCommand {
-    /// Stop.
+    /// Halt the TX core.
     Stop = 0,
 
     /// Take the mute and swap flags, nothing else.
@@ -643,8 +643,10 @@ impl EngineSequence {
     }
 
     /// Writes `words` to `reg` in order: a register port that takes a run of words, such as
-    /// the DSP chains' configuration ports a stream create writes. At most
-    /// [`MAX_STEPS`] words.
+    /// the DSP chains' configuration ports.
+    ///
+    /// # Panics
+    /// Panics if more than seven words are supplied.
     pub fn port_writes(reg: u32, words: &[u32]) -> Self {
         words
             .iter()

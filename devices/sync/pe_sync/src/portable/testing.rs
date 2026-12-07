@@ -17,7 +17,7 @@ pub(crate) enum Exchange {
     /// A gateware register read.
     Read(u32),
 
-    /// A gateware register write.
+    /// Gateware register address and word written.
     Write(u32, u32),
 
     /// An I²C register read: the device's 7-bit address and the register.

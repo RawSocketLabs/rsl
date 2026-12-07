@@ -32,7 +32,13 @@ pub(in super::super) enum Work {
     /// Drive bounded reaping after an edge or an exhausted budget, then take up to `rx`
     /// filed RX blocks and, for the send of generation `acquire`, try for a free TX
     /// transfer.
-    Turn { rx: usize, acquire: Option<u64> },
+    Turn {
+        /// Maximum number of completed RX blocks to deliver this turn.
+        rx: usize,
+
+        /// Generation of the send requesting a free TX transfer, if any.
+        acquire: Option<u64>,
+    },
 
     /// Open, close or send on a stream; may block (cancellation) on the worker.
     Stream(StreamCommand),
@@ -47,12 +53,23 @@ pub(in super::super) enum StreamCommand {
     RxClose,
 
     /// Opens TX for blocks of up to `block_bytes`, samples of `sample_bytes`.
-    TxOpen { block_bytes: u32, sample_bytes: u32 },
+    TxOpen {
+        /// Maximum sample payload size per block, in bytes.
+        block_bytes: u32,
+
+        /// Width of one sample in bytes.
+        sample_bytes: u32,
+    },
 
     /// Frames `block` with `time` into the acquired transfer and queues it.
     TxCommit {
+        /// Requested sample timestamp, if the send is timed.
         time: Option<u64>,
+
+        /// TX status words obtained before submitting the block.
         status: [u32; 4],
+
+        /// Sample bytes to place in the acquired transfer.
         block: Vec<u8>,
     },
 
@@ -92,13 +109,22 @@ pub(in super::super) struct Harvest {
 /// An admitted worker response; no blocking publication on the reactor.
 pub(in super::super) enum Report {
     /// Submission succeeded; always request an initial reap to cover an earlier edge.
-    Submitted { id: u64 },
+    Submitted {
+        /// Identifier of the request accepted by the worker.
+        id: u64,
+    },
 
     /// Bounded completion work or its original native error.
     Turn(Result<Harvest, BusError>),
 
     /// Submission failed before or at the kernel boundary.
-    Failed { id: u64, error: BusError },
+    Failed {
+        /// Identifier of the request whose submission failed.
+        id: u64,
+
+        /// Submission error reported to the reactor.
+        error: BusError,
+    },
 
     /// A stream command's result.
     Stream(Result<(), BusError>),

@@ -16,10 +16,8 @@
 //! is copied or transformed, so an invalid invocation cannot return a partial result. The caller
 //! remains responsible for the critical §8 requirement that a key/IV pair is never reused.
 //!
-//! This is deliberately still a private composition layer. Its result keeps ciphertext and tag
-//! semantically distinct, cannot be cloned, and transfers ownership explicitly. A later public
-//! AES-128-GCM type will provide the stable nonce, tag, and detached-output API only after the
-//! matching verify-before-decrypt path has been validated.
+//! The AES-128-GCM and AES-256-GCM APIs consume this private result to return the
+//! ciphertext and its detached tag. The encrypted payload allocation moves into the public result.
 //!
 //! ## Evidence
 //!
@@ -52,7 +50,10 @@ use alloc::vec::Vec;
 
 /// Ciphertext and a detached full tag produced by the private GCM composition.
 pub(super) struct EncryptionResult {
+    /// Encrypted payload without a tag suffix.
     ciphertext: Vec<u8>,
+
+    /// Full authenticator returned alongside the ciphertext.
     tag: FullTag,
 }
 
@@ -206,7 +207,7 @@ mod unit {
         );
     }
 
-    /// Ownership evidence for the later public detached-result boundary.
+    /// The public adapter can take ownership of the ciphertext and tag together.
     #[test]
     fn result_transfers_ciphertext_and_tag_without_a_second_owner() {
         let (cipher, iv) = nist_cipher_and_iv();

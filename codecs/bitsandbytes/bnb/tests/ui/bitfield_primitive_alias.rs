@@ -6,10 +6,14 @@ use bnb::bitfield;
 
 type Byte = u8;
 
+/// Checks the diagnostic for a primitive alias in an inferred bitfield slot.
 #[bitfield(u16, bits = msb)]
 #[derive(Clone, Copy)]
 struct Framed {
+    /// Byte alias that lacks the expected inherent conversion helpers.
     tag: Byte,
+
+    /// Ordinary primitive byte used for comparison.
     len: u8,
 }
 

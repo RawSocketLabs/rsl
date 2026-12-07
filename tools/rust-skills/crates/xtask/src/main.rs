@@ -61,6 +61,7 @@ const SKILLS: &[&str] = &[
 ];
 const DOMAINS: &[&str] = &["protocol", "dsp", "systems"];
 
+/// Message displayed when a task fails.
 #[derive(Debug)]
 struct TaskError(String);
 
@@ -72,49 +73,101 @@ impl fmt::Display for TaskError {
 
 impl Error for TaskError {}
 
+/// Profile and domain choices for a component in an adopting repository.
 #[derive(Debug, Default)]
 struct ComponentAdoption {
+    /// Profile selected for this component.
     profile: String,
+
+    /// Domain guidance enabled for this component.
     domains: Vec<String>,
 }
 
+/// Repository selection parsed from the adoption manifest.
 #[derive(Debug, Default)]
 struct Adoption {
+    /// Format version of the adoption manifest.
     schema: u32,
+
+    /// Version of the standards package the repository selected.
     standards: String,
+
+    /// Repository-wide profile.
     profile: String,
+
+    /// Skills requested by the repository.
     skills: Vec<String>,
+
+    /// Component-specific selections keyed by repository-relative path.
     components: BTreeMap<String, ComponentAdoption>,
 }
 
+/// Inputs and acceptance criteria for one skill evaluation.
 #[derive(Debug, Default)]
 struct EvalCase {
+    /// Version of the evaluation case format.
     schema: u32,
+
+    /// Identifier used to locate and report the case.
     id: String,
+
+    /// Behavior assessed, such as discovery or review.
     class: String,
+
+    /// Primary skill under evaluation.
     skill: String,
+
+    /// Profile under which the case runs.
     profile: String,
+
+    /// Skills the case expects to activate.
     expected_skills: Vec<String>,
+
+    /// Commands required as evidence for the case.
     required_commands: Vec<String>,
+
+    /// Criteria that must all pass.
     hard_gates: Vec<String>,
+
+    /// Behaviors the evaluation must reject.
     forbidden_regressions: Vec<String>,
+
+    /// Availability of separately maintained tests.
     hidden_tests: String,
+
+    /// Location or availability of baseline evidence.
     baseline_results: String,
+
+    /// Location or availability of evidence from the current run.
     current_results: String,
+
+    /// Path to the instructions presented to the participant.
     prompt: String,
+
+    /// Path to the starting files for the case.
     fixture: String,
+
+    /// Path to the grading instructions.
     grader: String,
 }
 
+/// Adapter layout to install for the target agent.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum InstallAgent {
+    /// Install the common adapter under `.agents/skills`.
     Common,
+
+    /// Install the Claude adapter under `.claude/skills`.
     Claude,
 }
 
+/// Root against which installation paths are resolved.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum InstallScope {
+    /// Use the repository as the default installation root.
     Repo,
+
+    /// Use the user home directory as the default installation root.
     User,
 }
 

@@ -161,10 +161,10 @@ pub enum RxLanes {
     /// Lanes 1 and 0: channel 0's I and Q.
     Lanes10,
 
-    /// Lane 0.
+    /// Capture only the in-phase component of channel 0.
     Lane0,
 
-    /// Lane 1.
+    /// Capture only the quadrature component of channel 0.
     Lane1,
 
     /// Lanes 2 and 0.
@@ -173,10 +173,10 @@ pub enum RxLanes {
     /// Lanes 3 and 2.
     Lanes32,
 
-    /// Lane 2.
+    /// Capture only the in-phase component of channel 1.
     Lane2,
 
-    /// Lane 3.
+    /// Capture only the quadrature component of channel 1.
     Lane3,
 }
 

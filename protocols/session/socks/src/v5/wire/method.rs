@@ -7,14 +7,21 @@ use super::{AuthMethod, VERSION};
 
 const MAX_METHODS: usize = u8::MAX as usize;
 
+/// Reasons a method offer cannot be used for negotiation.
 #[derive(Clone, Copy, Debug, Error, PartialEq, Eq)]
 enum ValidationError {
+    /// The client offered zero methods.
     #[error("at least one authentication method is required")]
     EmptyMethods,
 
+    /// The count exceeds the one-byte wire limit.
     #[error("authentication method count {count} exceeds {MAX_METHODS}")]
-    TooManyMethods { count: usize },
+    TooManyMethods {
+        /// Number of methods in the proposed offer.
+        count: usize,
+    },
 
+    /// The offer contains the server-only rejection marker.
     #[error("no-acceptable-methods cannot be offered by a client")]
     NoAcceptableMethod,
 }

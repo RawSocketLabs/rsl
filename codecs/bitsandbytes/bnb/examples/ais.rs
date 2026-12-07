@@ -1,10 +1,10 @@
-//! **ais** — a real bit-packed wire format: an AIS (marine traffic) position report.
+//! **ais** — bit packing with selected fields from an AIS position report.
 //!
 //! AIS packs fields at arbitrary bit widths with no byte alignment — a textbook motivator for a
-//! bit-level codec. This models the head of a Type 1 Position Report: `msg_type` (6 bits),
+//! bit-level codec. The example packs five fields from a Type 1 Position Report: `msg_type` (6 bits),
 //! `repeat` (2), `mmsi` (30 — the vessel id), `nav_status` (4), and `sog` (10 — speed over ground
-//! in 0.1-knot units). That is 52 bits: 6.5 bytes, not byte-aligned. MSB-first / big-endian, the
-//! AIS convention. (`arbitrary_width` shows the other shape — one *very wide* enum field.)
+//! in 0.1-knot units). It omits rate of turn between navigation status and speed. The example’s
+//! 52 bits occupy six and a half bytes, packed MSB-first in big-endian order. (`arbitrary_width` shows the other shape — one *very wide* enum field.)
 //!
 //! Run with: `cargo run -p bitsandbytes --example ais`
 
@@ -15,27 +15,41 @@ use bnb::{BitEnum, bin, u2, u4, u6, u10, u30};
 #[bit_enum(u4)]
 #[repr(u8)]
 enum NavStatus {
+    /// Vessel underway under engine power.
     UnderWayUsingEngine = 0,
 
+    /// Vessel riding at anchor.
     AtAnchor = 1,
 
+    /// Vessel secured to a mooring.
     Moored = 5,
 
+    /// Navigational status unavailable.
     Undefined = 15,
 
+    /// Navigation status code without a named variant in this example.
     #[catch_all]
     Other(u4),
 }
 
-/// The head of an AIS Type 1 Position Report — 52 bits, MSB-first, big-endian.
+/// A 52-bit teaching layout containing five AIS position fields, packed MSB-first.
 #[bin(big)]
 #[derive(Debug, PartialEq, Eq, Clone)]
 struct PositionReport {
-    msg_type: u6, // 1 for a position report
+    /// AIS message identifier, set to 1 in this example.
+    msg_type: u6,
+
+    /// Repeat indicator carried in two bits.
     repeat: u2,
-    mmsi: u30, // the vessel's Maritime Mobile Service Identity
+
+    /// Maritime Mobile Service Identity of the reporting vessel.
+    mmsi: u30,
+
+    /// Navigation state reported by the vessel.
     nav_status: NavStatus,
-    sog: u10, // speed over ground, units of 0.1 knot (1023 = not available)
+
+    /// Speed over ground in tenths of a knot, with 1023 denoting unavailable.
+    sog: u10,
 }
 
 #[allow(clippy::print_stdout)] // This CLI demo intentionally prints its observable results.

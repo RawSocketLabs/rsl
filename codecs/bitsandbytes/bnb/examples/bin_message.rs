@@ -18,12 +18,16 @@ use bnb::{BitEnum, bin, bitfield, u3, u4};
 #[derive(BitEnum, Clone, Copy, Debug, PartialEq, Eq)]
 #[bit_enum(u4)]
 enum OpCode {
+    /// Standard DNS query.
     Query,
 
+    /// Inverse DNS query.
     IQuery,
 
+    /// Server status request.
     Status,
 
+    /// Opcode outside this example’s named set.
     #[catch_all]
     Other(u4),
 }
@@ -32,14 +36,19 @@ enum OpCode {
 #[derive(BitEnum, Clone, Copy, Debug, PartialEq, Eq)]
 #[bit_enum(u4)]
 enum RCode {
+    /// Query processed without an error.
     NoError,
 
+    /// Server could not interpret the query.
     FormErr,
 
+    /// Server failed to process the query.
     ServFail,
 
+    /// Queried domain name does not exist.
     NxDomain,
 
+    /// Four-bit response code without a named variant.
     #[catch_all]
     Other(u4),
 }
@@ -48,14 +57,29 @@ enum RCode {
 #[bitfield(u16, bits = msb, bytes = big)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct Flags {
-    qr: bool,       // query (0) / response (1)
-    opcode: OpCode, // 4 bits
-    aa: bool,       // authoritative answer
-    tc: bool,       // truncated
-    rd: bool,       // recursion desired
-    ra: bool,       // recursion available
-    z: u3,          // reserved, must be zero
-    rcode: RCode,   // 4 bits
+    /// Set for a response and clear for a query.
+    qr: bool,
+
+    /// Operation requested by the client.
+    opcode: OpCode,
+
+    /// Responder is authoritative for the queried name.
+    aa: bool,
+
+    /// Message was truncated to fit the transport.
+    tc: bool,
+
+    /// Requester asks for recursive resolution.
+    rd: bool,
+
+    /// Responder supports recursive resolution.
+    ra: bool,
+
+    /// Three reserved bits, zero for a standard header in this example.
+    z: u3,
+
+    /// Result code returned by the server.
+    rcode: RCode,
 }
 
 /// The DNS message header. `#[bin(big)]` makes the whole 12-byte, byte-aligned
@@ -64,11 +88,22 @@ struct Flags {
 #[bin(big, validate = header_soundness)]
 #[derive(Debug, Clone, PartialEq)]
 struct Header {
+    /// Transaction identifier echoed by the responder.
     id: u16,
+
+    /// Packed operation, response code and control bits.
     flags: Flags,
+
+    /// Number of question entries.
     qdcount: u16,
+
+    /// Number of answer records.
     ancount: u16,
+
+    /// Number of authority records.
     nscount: u16,
+
+    /// Number of additional records.
     arcount: u16,
 }
 
@@ -91,6 +126,7 @@ fn header_soundness(h: &Header) -> Result<(), String> {
 #[bin(big, magic = 0xCAFEu16)]
 #[derive(Debug, Clone, PartialEq)]
 struct Frame {
+    /// Payload bytes following the magic and one-byte length.
     #[brw(count_prefix = u8)]
     payload: Vec<u8>,
 }

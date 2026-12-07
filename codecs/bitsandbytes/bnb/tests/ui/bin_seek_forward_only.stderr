@@ -1,6 +1,7 @@
 error: `#[br(seek = …)]` needs to seek, but the struct is `#[bin(forward_only)]`
-  --> tests/ui/bin_seek_forward_only.rs:9:5
+  --> tests/ui/bin_seek_forward_only.rs:11:5
    |
- 9 | /     #[br(seek = 16u32)]
-10 | |     target: u8,
+11 | /     /// Byte to be read at the requested offset.
+12 | |     #[br(seek = 16u32)]
+13 | |     target: u8,
    | |______________^

@@ -6,13 +6,15 @@ mod macro_ {
     use bnb::prelude::*; // `.bytes()` positioning helper for the `pad_before` test
     use bnb::{BitError, Sink, Source, WireLen, bin};
 
-    // Element-count prefix: `len` auto-derives from `items.len()`.
+    /// Message with an element count derived from its payload on encode.
     #[bin(big)]
     #[derive(Debug, PartialEq)]
     struct Counted {
+        /// Stored or automatically computed 16-bit element count.
         #[bw(auto_len = count(items))]
         len: WireLen<u16>,
 
+        /// Bytes read according to the count.
         #[br(count = len.to_count())]
         items: Vec<u8>,
     }
@@ -57,22 +59,25 @@ mod macro_ {
         assert_eq!(c.to_bytes().unwrap(), [0x00, 0x04, 1, 2, 3, 4]);
     }
 
-    // Byte-length prefix: `nbytes` auto-derives from the *encoded byte length* of a nested
-    // variable-length message (its own `count_prefix` makes its size vary) — the real
-    // `bytes(x)` case (DNS `rdlength` over `RData`).
+    /// Variable-size nested value whose own count prefix contributes to the outer byte-length
+    /// field, like DNS RDLENGTH.
     #[bin(big)]
     #[derive(Debug, PartialEq)]
     struct Inner {
+        /// Bytes preceded by a one-byte count.
         #[brw(count_prefix = u8)]
         data: Vec<u8>,
     }
 
+    /// Message whose outer length includes the nested collection prefix.
     #[bin(big)]
     #[derive(Debug, PartialEq)]
     struct SizedBytes {
+        /// Stored or derived byte length of the complete inner encoding.
         #[bw(auto_len = bytes(inner))]
         nbytes: WireLen<u16>,
 
+        /// Variable-length value measured for the outer length.
         #[brw(variable)]
         inner: Inner,
     }
@@ -94,12 +99,15 @@ mod macro_ {
         assert_eq!(back.to_bytes().unwrap(), [0x00, 0x03, 0x02, 0x09, 0x09]);
     }
 
-    // Checked derivation: a `u8` count can't hold 300 elements — an error, not `44`.
+    /// Message whose one-byte length cannot represent a count of 300. Derivation must report
+    /// overflow before truncation to 44.
     #[bin(big)]
     struct TinyCount {
+        /// Eight-bit wire count.
         #[bw(auto_len = count(items))]
         len: WireLen<u8>,
 
+        /// Elements whose count must fit the wire field.
         #[br(count = len.to_count())]
         items: Vec<u8>,
     }
@@ -119,24 +127,33 @@ mod macro_ {
         );
     }
 
-    // Cross-struct `auto_len`: the DNS shape — a count nested in a `Header` sub-struct
-    // that sizes a `Vec` in the enclosing `Message`.
+    /// DNS-shaped message with section counts in a nested header and their vectors in the
+    /// parent.
     #[bin(big)]
     #[derive(Clone, Debug, PartialEq)]
     struct Hdr {
+        /// Stored header identifier.
         id: u16,
+
+        /// Count derived from the enclosing questions.
         qdcount: WireLen<u16>,
+
+        /// Count derived from the enclosing answers.
         ancount: WireLen<u16>,
     }
 
+    /// Section vectors supplying counts to their nested header.
     #[bin(big, auto_len(header.qdcount = count(questions), header.ancount = count(answers)))]
     #[derive(Debug, PartialEq)]
     struct Msg {
+        /// Header containing the section length fields.
         header: Hdr,
 
+        /// Elements counted by qdcount.
         #[br(count = header.qdcount.to_count())]
         questions: Vec<u8>,
 
+        /// Elements counted by ancount.
         #[br(count = header.ancount.to_count())]
         answers: Vec<u16>,
     }
@@ -168,21 +185,24 @@ mod macro_ {
         assert_eq!(back.to_bytes().unwrap(), wire);
     }
 
-    // An `auto_len` target that also carries positioning must keep it on BOTH sides —
-    // encode used to drop it (clone-and-fill bypassed the positioning wrapper), desyncing
-    // the streams.
+    /// Nested count field positioned by its parent. Deriving the count must preserve the
+    /// positioning wrapper during encoding as well as decoding.
     #[bin(big)]
     #[derive(Clone, Debug, PartialEq)]
     struct Sub {
+        /// Count derived from the enclosing list.
         n: WireLen<u8>,
     }
 
+    /// Fixture checking that padding is preserved when resolving a nested count.
     #[bin(big, auto_len(hdr.n = count(items)))]
     #[derive(Debug, PartialEq)]
     struct Padded {
+        /// Nested count preceded by one padding byte.
         #[br(pad_before = 1.bytes())]
         hdr: Sub,
 
+        /// Bytes counted by the nested header.
         #[br(count = hdr.n.to_count())]
         items: Vec<u8>,
     }
@@ -233,12 +253,15 @@ mod macro_ {
         w.write(*v)
     }
 
+    /// Checks byte length against the actual output of a custom writer.
     #[bin(big)]
     #[derive(Debug, PartialEq)]
     struct CustomBody {
+        /// Byte length including the marker emitted by the writer.
         #[bw(auto_len = bytes(body))]
         len: WireLen<u8>,
 
+        /// Word encoded after the writer’s 16-bit marker.
         #[br(parse_with = parse_marked)]
         #[bw(write_with = write_marked)]
         body: u32,
@@ -259,13 +282,15 @@ mod macro_ {
         assert_eq!(back.to_bytes().unwrap(), wire);
     }
 
-    // The shipped varint codec: one byte on the wire for a small `u32`, not four.
+    /// Payload using LEB128 so the measured byte length of a small `u32` is one.
     #[bin(big)]
     #[derive(Debug, PartialEq)]
     struct VarintBody {
+        /// Number of bytes occupied by the encoded integer.
         #[bw(auto_len = bytes(size))]
         len: WireLen<u8>,
 
+        /// Value measured after LEB128 encoding.
         #[br(parse_with = bnb::codecs::leb128::parse)]
         #[bw(write_with = bnb::codecs::leb128::write)]
         size: u32,
@@ -288,13 +313,15 @@ mod macro_ {
         }
     }
 
-    // `bw(map)`: the wire repr (`u16`) is narrower than the field type (`u32`).
+    /// Message measuring the two-byte wire representation of a logical `u32` mapped on write.
     #[bin(big)]
     #[derive(Debug, PartialEq)]
     struct MappedBody {
+        /// Byte length of the mapped wire form.
         #[bw(auto_len = bytes(value))]
         len: WireLen<u8>,
 
+        /// Logical 32-bit value written as a 16-bit integer.
         #[br(map = |raw: u16| u32::from(raw))]
         #[bw(map = |v: &u32| u16::try_from(*v).unwrap())]
         value: u32,
@@ -314,25 +341,30 @@ mod macro_ {
         assert_eq!(back.to_bytes().unwrap(), wire);
     }
 
-    // A `ctx` source is measured through its `ctx { … }` pass (here a `temp` computed
-    // before the length is written).
+    /// Payload measured with the same parent-supplied context as the encoder, including a
+    /// temporary bound before the length is written.
     #[bin(big, ctx(n: u8))]
     #[derive(Debug, PartialEq)]
     struct Blob {
+        /// Exactly the number of bytes selected by the context.
         #[br(count = n)]
         bytes: Vec<u8>,
     }
 
+    /// Checks the encoded byte length of a context-dependent child.
     #[bin(big)]
     #[derive(Debug, PartialEq)]
     struct CtxBody {
+        /// Temporary byte count regenerated from the child payload.
         #[br(temp)]
         #[bw(calc = u8::try_from(self.body.bytes.len()).unwrap())]
         n: u8,
 
+        /// Byte length measured using the child’s context.
         #[bw(auto_len = bytes(body))]
         len: WireLen<u8>,
 
+        /// Child whose decoder needs the byte count.
         #[br(ctx { n })]
         body: Blob,
     }
@@ -353,18 +385,23 @@ mod macro_ {
         assert_eq!(back.to_bytes().unwrap(), wire);
     }
 
-    // The cross-struct rule probes the same way.
+    /// Header holding the byte count of a sibling in the parent, derived through the same
+    /// encoding probe.
     #[bin(big)]
     #[derive(Clone, Debug, PartialEq)]
     struct LenHdr {
+        /// Byte length of the enclosing custom-encoded payload.
         len: WireLen<u8>,
     }
 
+    /// Derives a nested header field through a custom payload writer.
     #[bin(big, auto_len(hdr.len = bytes(body)))]
     #[derive(Debug, PartialEq)]
     struct CrossCustom {
+        /// Header receiving the measured byte length.
         hdr: LenHdr,
 
+        /// Word serialized through the marker-writing codec.
         #[br(parse_with = parse_marked)]
         #[bw(write_with = write_marked)]
         body: u32,
@@ -386,17 +423,20 @@ mod macro_ {
         assert_eq!(back.to_bytes().unwrap(), wire);
     }
 
-    // A chained rule — the measured sibling is itself an `auto_len` length — is probed as
-    // stored: an unresolved `Auto` there is an error, never a guessed length.
+    /// Chained length rule measuring another derived length as stored. An unresolved `Auto` is
+    /// an error at probe time.
     #[bin(big)]
     #[derive(Debug, PartialEq)]
     struct Chained {
+        /// Byte length of the encoded inner count.
         #[bw(auto_len = bytes(inner))]
         outer: WireLen<u8>,
 
+        /// Count of the trailing items.
         #[bw(auto_len = count(items))]
         inner: WireLen<u16>,
 
+        /// Bytes sized by the inner count.
         #[br(count = inner.to_count())]
         items: Vec<u8>,
     }
@@ -421,41 +461,51 @@ mod macro_ {
         assert_eq!(resolved.to_bytes().unwrap(), [2, 0x00, 0x01, 9]);
     }
 
-    // Length, type, value: the tag is a `temp` computed *after* the length it sits behind,
-    // and the body's `ctx` reads it. The probe binds the tag itself, as the real encode will.
+    /// Length-prefixed payload selected by a temporary tag. Although the tag follows the length
+    /// on the wire, the probe must bind it before measuring the body.
     #[bin(big, ctx(kind: u8))]
     #[derive(Debug, PartialEq)]
     struct TaggedBody {
+        /// Bytes selected by the kind context.
         #[br(count = kind)]
         data: Vec<u8>,
     }
 
+    /// Fixture where size probing requires a temporary selector.
     #[bin(big)]
     #[derive(Debug, PartialEq)]
     struct LengthTypeValue {
+        /// Measured encoded body length.
         #[bw(auto_len = bytes(body))]
         len: WireLen<u8>,
 
+        /// Temporary selector regenerated from the body length.
         #[br(temp)]
         #[bw(calc = u8::try_from(self.body.data.len()).unwrap())]
         kind: u8,
 
+        /// Child decoded with the temporary kind as context.
         #[br(ctx { kind })]
         body: TaggedBody,
     }
 
+    /// Exercises the temporary-selector size probe in an enum variant.
     #[bin(big)]
     #[derive(Debug, PartialEq)]
     enum TaggedLengthTypeValue {
+        /// Magic-tagged variant containing a measured body.
         #[bin(magic = 1u8)]
         Only {
+            /// Measured encoded body length.
             #[bw(auto_len = bytes(body))]
             len: WireLen<u8>,
 
+            /// Temporary selector derived from the payload.
             #[br(temp)]
             #[bw(calc = u8::try_from(body.data.len()).unwrap())]
             kind: u8,
 
+            /// Child receiving the selector as decode context.
             #[br(ctx { kind })]
             body: TaggedBody,
         },
@@ -481,14 +531,16 @@ mod macro_ {
         assert_eq!(variant.to_bytes().unwrap(), [1, 2, 2, 7, 8]);
     }
 
-    // A `count_prefix` field is its prefix plus its elements on the wire; `bytes` of it
-    // covers both.
+    /// Collection whose measured byte length includes both its element-count prefix and its
+    /// encoded elements.
     #[bin(big)]
     #[derive(Debug, PartialEq)]
     struct PrefixedBody {
+        /// Encoded byte length including the 16-bit count prefix.
         #[bw(auto_len = bytes(items))]
         len: WireLen<u8>,
 
+        /// Collection whose encoding supplies the outer length.
         #[brw(count_prefix = u16)]
         items: Vec<u8>,
     }
@@ -507,16 +559,19 @@ mod macro_ {
         );
     }
 
-    // The probe's own locals live under the reserved `__bnb_` prefix, so a field with an
-    // ordinary dunder name is still measured (it used to be shadowed by the probe writer).
+    /// Message with an ordinary double-underscore field name. The size probe’s reserved `__bnb_`
+    /// locals must leave that field visible.
     #[bin(big)]
     #[derive(Debug, PartialEq)]
     enum ProbeNamed {
+        /// Tagged variant measuring a collision-prone field.
         #[bin(magic = 1u8)]
         Only {
+            /// Encoded length of the user-named probe field.
             #[bw(auto_len = bytes(__probe))]
             len: WireLen<u8>,
 
+            /// User payload word used as the measurement target.
             __probe: u16,
         },
     }

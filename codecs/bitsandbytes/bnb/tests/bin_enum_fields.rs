@@ -8,73 +8,96 @@ mod macro_ {
     use bnb::prelude::*;
     use bnb::{WireLen, bin, u4};
 
+    /// Signed temperature carried as a sixteen-bit wire pattern.
     #[derive(Debug, PartialEq, Eq, Clone, Copy)]
     struct Celsius(i16);
 
-    // A variable-length nested message, for the `bytes(..)` probe.
+    /// Nested message whose one-byte count and payload both contribute to its encoded size.
     #[bin(big)]
     #[derive(Debug, PartialEq)]
     struct Inner {
+        /// Data bytes preceded by a one-byte count.
         #[brw(count_prefix = u8)]
         data: Vec<u8>,
     }
 
+    /// Tagged payloads exercising field directives within enum variants.
     #[bin(big)]
     #[derive(Debug, PartialEq)]
     enum Field {
+        /// Payload with a conditional word.
         #[bin(magic = 0x01u8)]
         If {
+            /// Nonzero when the extra word follows.
             flag: u8,
 
+            /// Word present only when the flag is set.
             #[br(if(flag != 0))]
             extra: Option<u16>,
         },
 
+        /// Body whose byte count is computed on write.
         #[bin(magic = 0x03u8)]
         TempCalc {
+            /// Temporary byte count derived from the body when writing.
             #[br(temp)]
             #[bw(calc = u8::try_from(body.len()).unwrap())]
             len: u8,
 
+            /// Exactly the bytes selected by the temporary length.
             #[br(count = len)]
             body: Vec<u8>,
         },
 
+        /// Payload with a value derived during decode.
         #[bin(magic = 0x04u8)]
         BrCalc {
+            /// Source byte for the derived value.
             raw: u8,
 
+            /// Value computed as the source byte plus one.
             #[br(calc = raw + 1)]
             next: u8,
         },
 
+        /// Payload containing both padding and alignment.
         #[bin(magic = 0x05u8)]
         Positioned {
+            /// Leading nibble before the padded byte.
             tag: u4,
 
+            /// Byte preceded by four skipped bits.
             #[br(pad_before = 4.bits())]
             value: u8,
 
+            /// Nibble followed by byte alignment.
             #[br(align_after)]
             trailer: u4,
 
+            /// Final byte followed by one padding byte.
             #[br(pad_after = 1.bytes())]
             last: u8,
         },
 
+        /// Payload following an offset while retaining the sequential cursor.
         #[bin(magic = 0x06u8)]
         Seek {
+            /// Absolute byte offset of the target.
             ptr: u8,
 
+            /// Byte at that offset, read with cursor restoration.
             #[br(seek = ptr.bytes(), restore_position)]
             target: u8,
 
+            /// Next byte at the sequential position.
             next: u8,
         },
 
+        /// Three payload bytes of fixed length.
         #[bin(magic = 0x07u8)]
         Array([u8; 3]),
 
+        /// Signed Celsius value mapped from the wire word.
         #[bin(magic = 0x08u8)]
         Mapped(
             #[br(map = |raw: u16| Celsius(i16::from_ne_bytes(raw.to_ne_bytes())))]
@@ -82,51 +105,68 @@ mod macro_ {
             Celsius,
         ),
 
+        /// Sequence of sixteen-bit values with a stored count.
         #[bin(magic = 0x09u8)]
         Counted {
+            /// Number of sixteen-bit items.
             n: u8,
 
+            /// Items in wire order.
             #[br(count = n)]
             items: Vec<u16>,
         },
 
+        /// Payload containing a stored reserved byte.
         #[bin(magic = 0x0Au8)]
         Reserved {
+            /// Reserved byte preserved by the ordinary enum encoder.
             #[reserved]
             rsv: u8,
 
+            /// Data after the reserved byte.
             value: u8,
         },
 
+        /// Sequence with an automatically derived element count.
         #[bin(magic = 0x0Bu8)]
         AutoCount {
+            /// Element count derived from the sequence when automatic.
             #[bw(auto_len = count(items))]
             len: WireLen<u16>,
 
+            /// Sequence selected by the encoded count.
             #[br(count = len.to_count())]
             items: Vec<u8>,
         },
 
+        /// Child message with a derived encoded byte length.
         #[bin(magic = 0x0Cu8)]
         AutoBytes {
+            /// Byte length of the complete encoded child.
             #[bw(auto_len = bytes(inner))]
             nbytes: WireLen<u16>,
 
+            /// Variable-width child whose encoded size supplies the length.
             #[brw(variable)]
             inner: Inner,
         },
 
+        /// Size encoded with a custom integer codec.
         #[bin(magic = 0x0Du8)]
         Codec {
+            /// Unsigned size encoded using LEB128.
             #[br(parse_with = bnb::codecs::leb128::parse)]
             #[bw(write_with = bnb::codecs::leb128::write)]
             size: u64,
         },
 
+        /// Payload with additional in-memory state.
         #[bin(magic = 0x0Eu8)]
         Ignored {
+            /// Stored and transmitted data byte.
             value: u8,
 
+            /// Metadata omitted from both wire directions.
             #[brw(ignore)]
             note: u8,
         },

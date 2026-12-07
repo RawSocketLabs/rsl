@@ -391,8 +391,13 @@ mod unit {
     /// A forward-only `Source` that overrides only the two required methods, so calling
     /// the rest exercises the trait's default `byte_order`/`seek_to_bit`/`read`.
     struct TinySource<'a> {
+        /// Borrowed bytes used by the minimal source.
         bytes: &'a [u8],
+
+        /// Offset of the next bit to read.
         pos: usize,
+
+        /// Current recursive decode depth.
         depth: u16,
     }
     impl sealed::Sealed for TinySource<'_> {}

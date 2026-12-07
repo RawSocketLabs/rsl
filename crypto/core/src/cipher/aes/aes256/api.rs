@@ -15,6 +15,7 @@ use crate::{
 ///
 /// Non-`Clone`, redacted, and zeroized on drop; consumed by [`Aes256::new`].
 pub struct Aes256Key {
+    /// Original 256-bit AES key material.
     bytes: SecretBytes<KEY_LEN>,
 }
 
@@ -44,6 +45,7 @@ pub type Aes256Block = Aes128Block;
 ///
 /// See the [`aes256` teaching page](crate::cipher::aes::aes256) for the published example.
 pub struct Aes256 {
+    /// Expanded round keys for block encryption and decryption.
     schedule: KeySchedule,
 }
 

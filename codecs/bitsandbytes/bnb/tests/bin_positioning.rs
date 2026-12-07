@@ -7,15 +7,19 @@ mod macro_ {
     use bnb::prelude::*;
     use bnb::{BitReader, bin, u4};
 
+    /// Frame with explicit padding between a nibble and a byte.
     #[bin]
     #[derive(Debug, PartialEq, Eq, Clone)]
     struct Frame {
+        /// Four-bit prefix before the reserved space.
         tag: u4,
 
-        #[br(pad_before = 4.bits())] // 4 reserved bits between tag and value
+        /// Byte following four bits of padding.
+        #[br(pad_before = 4.bits())]
         value: u8,
 
-        #[br(align_after)] // pad to a byte boundary after the (here already-aligned) field
+        /// Four-bit trailer ending on a byte boundary, so the requested alignment adds no bits.
+        #[br(align_after)]
         trailer: u4,
     }
 
@@ -32,13 +36,15 @@ mod macro_ {
         assert_eq!(Frame::decode_exact(&bytes).unwrap(), f);
     }
 
-    // A whole-byte pad expressed in bytes.
+    /// Two nibbles with exactly eight skipped bits between them.
     #[bin]
     #[derive(Debug, PartialEq, Eq, Clone)]
     struct Spaced {
+        /// Nibble before the gap.
         a: u4,
 
-        #[br(pad_before = 1.bytes())] // skip a full byte
+        /// Nibble following eight skipped bits.
+        #[br(pad_before = 1.bytes())]
         b: u4,
     }
 
@@ -55,13 +61,15 @@ mod macro_ {
         assert_eq!(Spaced::decode_exact(&bytes).unwrap(), f);
     }
 
-    // A pad wider than one 128-bit read: skipped and written in several steps.
+    /// Padded frame whose gap exceeds 128 bits and requires multiple skips or writes.
     #[bin]
     #[derive(Debug, PartialEq, Eq, Clone)]
     struct WidePad {
+        /// Initial nibble before the wide padding region.
         a: u4,
 
-        #[br(pad_before = 33.bytes())] // 264 bits: three steps of at most 128
+        /// Nibble after 264 padding bits, requiring three steps of at most 128 bits.
+        #[br(pad_before = 33.bytes())]
         b: u4,
     }
 
@@ -90,12 +98,15 @@ mod macro_ {
     // directive would read them as the next field (or stop short of them), so the following
     // field's value and the final cursor position are what prove the skip happened.
 
+    /// Frame with a twelve-bit gap following its tag.
     #[bin]
     #[derive(Debug, PartialEq, Eq, Clone)]
     struct PadAfter {
-        #[br(pad_after = 12.bits())] // 12 reserved bits between tag and value
+        /// Four-bit tag followed by twelve reserved bits.
+        #[br(pad_after = 12.bits())]
         tag: u4,
 
+        /// Value beginning two bytes into the frame.
         value: u8,
     }
 
@@ -116,12 +127,15 @@ mod macro_ {
         assert_eq!(f.value, 0xAB, "value must come from after the 12 pad bits");
     }
 
+    /// Frame aligned immediately after its tag.
     #[bin]
     #[derive(Debug, PartialEq, Eq, Clone)]
     struct AlignAfter {
-        #[br(align_after)] // pad the 4-bit tag out to the byte boundary
+        /// Leading nibble padded to the next byte.
+        #[br(align_after)]
         tag: u4,
 
+        /// Byte following the aligned tag.
         value: u8,
     }
 
@@ -142,12 +156,15 @@ mod macro_ {
         assert_eq!(f.value, 0xAB, "value must start at the byte boundary");
     }
 
+    /// Frame aligned immediately before its value.
     #[bin]
     #[derive(Debug, PartialEq, Eq, Clone)]
     struct AlignBefore {
+        /// Nibble preceding the alignment boundary.
         tag: u4,
 
-        #[br(align_before)] // realign before the byte-wide value
+        /// Value starting at the next byte boundary.
+        #[br(align_before)]
         value: u8,
     }
 
@@ -176,15 +193,16 @@ mod macro_ {
         assert_eq!(f.value, 0xAB, "value must come from after the 4 pad bits");
     }
 
-    // A directive on the *last* field has no following field to misread, so the cursor is
-    // the only witness: the decoder must leave it past the padding.
-
+    /// Four-byte frame ending in two padding bytes. With no following field to inspect, the
+    /// final cursor proves the decoder skipped them.
     #[bin]
     #[derive(Debug, PartialEq, Eq, Clone)]
     struct TrailingPad {
+        /// First data byte.
         value: u8,
 
-        #[br(pad_after = 2.bytes())] // a fixed 4-byte footprint
+        /// Check byte followed by two padding bytes.
+        #[br(pad_after = 2.bytes())]
         crc: u8,
     }
 
@@ -228,18 +246,23 @@ mod macro_ {
         assert_eq!(r.read::<u8>().unwrap(), 0x77);
     }
 
-    // Enum variant fields go through their own encode path; the directive must hold there too.
+    /// Variant payload with padding and alignment directives applied by the enum’s field
+    /// encoder.
     #[bin]
     #[derive(Debug, PartialEq, Eq, Clone)]
     enum Tagged {
+        /// Payload with both byte padding and sub-byte alignment.
         #[bin(magic = 1u8)]
         Padded {
+            /// Payload kind followed by one padding byte.
             #[br(pad_after = 1.bytes())]
             kind: u8,
 
+            /// Four-bit value followed by byte alignment.
             #[br(align_after)]
             nibble: u4,
 
+            /// Final byte after alignment.
             value: u8,
         },
     }
@@ -265,6 +288,7 @@ mod macro_ {
     #[bin(big)]
     #[derive(Debug, PartialEq, Eq)]
     struct Restated {
+        /// Value preceded by one byte of padding despite the repeated directive.
         #[br(pad_before = 1.bytes())]
         #[br(pad_before = 1.bytes())]
         value: u8,

@@ -6,13 +6,17 @@ mod macro_ {
 
     use bnb::{bin, u4, u12};
 
+    /// Frame with an optional scalar controlled by a presence nibble.
     #[bin]
     #[derive(Debug, PartialEq, Eq, Clone)]
     struct Frame {
+        /// Leading four flag bits.
         flags: u4,
 
+        /// Presence nibble, zero when the extra value is absent.
         has_extra: u4,
 
+        /// Sixteen-bit value included when the presence nibble is nonzero.
         #[br(if(has_extra != u4::new(0)))]
         extra: Option<u16>,
     }
@@ -41,21 +45,28 @@ mod macro_ {
         assert_eq!(Frame::decode_exact(&bytes).unwrap(), f);
     }
 
-    // A conditional **nested message** field.
+    /// Sixteen-bit payload read when the containing frame’s presence nibble is nonzero.
     #[bin]
     #[derive(Debug, PartialEq, Eq, Clone, Copy)]
     struct Sub {
+        /// Leading nibble of the optional payload.
         a: u4,
+
+        /// Remaining twelve bits of the optional payload.
         b: u12,
     }
 
+    /// Frame with a conditionally present nested payload.
     #[bin]
     #[derive(Debug, PartialEq, Eq, Clone)]
     struct Frame2 {
+        /// Leading four-bit tag.
         tag: u4,
 
+        /// Nonzero values indicate a nested payload follows.
         present: u4,
 
+        /// Optional nested message selected by the presence nibble.
         #[br(if(present != u4::new(0)))]
         #[nested]
         sub: Option<Sub>,

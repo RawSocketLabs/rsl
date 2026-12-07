@@ -8,11 +8,22 @@
 ///
 /// The `[mod = 2048]` section rotates through several moduli, so each case records its own `n`.
 pub(crate) struct SigVerCase {
+    /// RSA modulus used for verification.
     pub(crate) n: &'static str,
+
+    /// Public verification exponent.
     pub(crate) e: &'static str,
+
+    /// Message supplied to the signature operation.
     pub(crate) message: &'static str,
+
+    /// Signature encoding supplied by the vector.
     pub(crate) signature: &'static str,
+
+    /// Salt supplied by the test case.
     pub(crate) salt: &'static str,
+
+    /// Published pass/fail verdict and diagnostic, when supplied.
     pub(crate) verdict: &'static str,
 }
 
@@ -169,8 +180,13 @@ pub(crate) const SIGGEN_EXPONENT: &str = "00000000000000000000000000000000000000
 
 /// One `SigGenPSS` case: message, signature, and the 20-byte salt NIST used.
 pub(crate) struct SigGenCase {
+    /// Message supplied to the signature operation.
     pub(crate) message: &'static str,
+
+    /// Signature encoding supplied by the vector.
     pub(crate) signature: &'static str,
+
+    /// Salt supplied by the test case.
     pub(crate) salt: &'static str,
 }
 

@@ -8,12 +8,16 @@
 
 use bnb::{BitEncode, BytesReader, BytesWriter, bin};
 
+/// Length-prefixed payload used to demonstrate encoding to a shared byte buffer.
 #[bin(big)]
 #[derive(Debug, PartialEq, Eq, Clone)]
 struct Packet {
+    /// Identifier in the first four wire bytes.
     id: u32,
 
-    #[brw(count_prefix = u16)] // the u16 length prefix — derived, never stored, checked at encode
+    /// Payload following its two-byte length.
+    #[brw(count_prefix = u16)]
+    // the u16 length prefix — derived, never stored, checked at encode
     payload: Vec<u8>,
 }
 

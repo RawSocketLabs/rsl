@@ -19,8 +19,11 @@ use tracing::info;
 #[bitfield(u8, bits = lsb)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct Quality {
-    snr: u5,        // signal-to-noise ratio (5 bits)
-    confidence: u3, // 0..7 (3 bits)
+    /// Five-bit signal-to-noise reading.
+    snr: u5,
+
+    /// Confidence rating in the range zero through seven.
+    confidence: u3,
 }
 
 /// 2-bit message priority — all four values are named, so it needs neither `catch_all`
@@ -28,9 +31,16 @@ struct Quality {
 #[derive(BitEnum, Clone, Copy, Debug, PartialEq, Eq)]
 #[bit_enum(u2)]
 enum Priority {
+    /// Lowest urgency level.
     Low,
+
+    /// Routine delivery priority.
     Normal,
+
+    /// Elevated delivery priority.
     High,
+
+    /// Highest urgency level.
     Critical,
 }
 
@@ -39,14 +49,19 @@ enum Priority {
 #[derive(BitEnum, Clone, Copy, Debug, PartialEq, Eq)]
 #[bit_enum(u4)]
 enum SensorKind {
+    /// Temperature measurement.
     Temperature,
 
+    /// Pressure measurement.
     Pressure,
 
+    /// Humidity measurement.
     Humidity,
 
+    /// Electrical potential measurement.
     Voltage,
 
+    /// Unlisted sensor kind retained as its four-bit value.
     #[catch_all]
     Unknown(u4),
 }
@@ -56,21 +71,39 @@ enum SensorKind {
 #[bitfield(u32, bits = msb)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct Header {
-    version: u3,        // 3
-    priority: Priority, // 2 (enum)
-    kind: SensorKind,   // 4 (enum, catch_all)
-    quality: Quality,   // 8 (nested bitfield — level 2)
-    channels: u7,       // 7
-    seq: u8,            // 8  → 3+2+4+8+7+8 = 32
+    /// Frame format version.
+    version: u3,
+
+    /// Delivery priority encoded in two bits.
+    priority: Priority,
+
+    /// Kind of measurement reported.
+    kind: SensorKind,
+
+    /// Packed signal-to-noise and confidence readings.
+    quality: Quality,
+
+    /// Channel information reported by the sensor, stored in seven bits.
+    channels: u7,
+
+    /// Sequence number carried in the header.
+    seq: u8,
 }
 
 /// Per-frame status flags (a `#[bitflags]` set over one byte).
 #[bitflags(u8)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct Status {
+    /// Sensor reports it is calibrated.
     calibrated: bool,
+
+    /// Sensor reports a fault.
     fault: bool,
+
+    /// Device reports a low battery.
     low_battery: bool,
+
+    /// Frame is a retransmission.
     retransmit: bool,
 }
 
@@ -83,16 +116,21 @@ struct Status {
 #[bin(big, validate = frame_is_sound)]
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct TelemetryFrame {
+    /// Packed metadata describing the measurements.
     header: Header,
 
+    /// Device flags accompanying the measurements.
     status: Status,
 
+    /// Reserved byte normalized to zero by canonical encoding.
     #[reserved]
-    rsv: u8, // must-be-zero padding byte (spec value 0)
+    rsv: u8,
 
+    /// Measurement words following the one-byte sample count.
     #[brw(count_prefix = u8)] // a u8 count on the wire — derived, never stored
     samples: Vec<u16>,
 
+    /// Check value recomputed from the status byte and samples by canonical encoding.
     #[bw(calc = self.crc())]
     #[builder(default)]
     crc: u16,

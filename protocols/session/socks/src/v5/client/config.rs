@@ -7,6 +7,7 @@ use crate::{
 /// Owned SOCKS5 client authentication configuration, reusable across connections.
 /// Offers exactly one method. Credentials have no `Debug` and are not zeroized.
 pub struct Config {
+    /// Owned authentication request when username/password negotiation is selected.
     credentials: Option<UsernamePasswordRequest>,
 }
 

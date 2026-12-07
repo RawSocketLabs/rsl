@@ -7,14 +7,18 @@ mod macro_ {
 
     use bnb::{BitDecode, BitEncode, BitsBuilder, BuilderError, u4, u12};
 
+    /// Twenty-bit stream header constructed through generated builder setters.
     #[derive(BitDecode, BitEncode, BitsBuilder, Debug, PartialEq, Eq, Clone, Copy)]
     struct Header {
+        /// Required four-bit version.
         version: u4,
 
-        #[builder(default)] // optional -> 0 if unset
+        /// Optional flags defaulting to zero.
+        #[builder(default)]
         flags: u4,
 
-        payload_len: u12, // 4 + 4 + 12 = 20 bits
+        /// Required twelve-bit payload length.
+        payload_len: u12,
     }
 
     #[test]

@@ -15,15 +15,19 @@
 use bnb::bin;
 use bnb::bitstream::ErrorKind;
 
+/// Record demonstrating LEB128 fields of different integer widths.
 #[bin(big)]
 #[derive(Debug, PartialEq, Eq, Clone)]
 struct Record {
+    /// Fixed-width tag before the variable-length fields.
     kind: u8,
 
+    /// Unsigned 32-bit value encoded as LEB128.
     #[br(parse_with = bnb::codecs::leb128::parse)]
     #[bw(write_with = bnb::codecs::leb128::write)]
-    length: u32, // one codec, two widths — the field type decides
+    length: u32,
 
+    /// Unsigned 64-bit timestamp encoded as LEB128.
     #[br(parse_with = bnb::codecs::leb128::parse)]
     #[bw(write_with = bnb::codecs::leb128::write)]
     timestamp: u64,
@@ -41,11 +45,14 @@ struct Varint(u64);
 #[bin(big)]
 #[derive(Debug, PartialEq, Eq, Clone)]
 struct Frame {
+    /// One-byte frame tag.
     kind: u8,
 
+    /// Length encoded through the variable-width integer wrapper.
     #[brw(variable)]
-    length: Varint, // no codec attributes — the type owns them
+    length: Varint,
 
+    /// Fixed-width check word following the variable-length field.
     crc: u16,
 }
 

@@ -18,13 +18,17 @@ use crate::{
 /// An authenticated TCP BIND request under its original handshake deadline.
 /// Authorize the request before creating the listener passed to `listen`.
 pub struct TcpBindRequest {
+    /// Validated BIND request carrying its original handshake deadline.
     request: BindRequest<Deadline>,
 }
 
 /// A listening TCP BIND exchange with a running absolute peer-wait deadline.
 /// Owns and closes both listener and control socket on failure or abandonment.
 pub struct TcpAwaitingPeer {
+    /// Control exchange retained for the second BIND reply.
     waiting: AwaitingPeer<Deadline>,
+
+    /// Listener owned until an authorized peer is accepted or the wait ends.
     listener: BindListener,
 }
 

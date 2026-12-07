@@ -195,7 +195,7 @@ struct State {
     /// Every frame sent.
     frames: Vec<Vec<u8>>,
 
-    /// Cancellations.
+    /// Number of times the fake endpoint cleared its pending transfers.
     cancellations: usize,
 }
 

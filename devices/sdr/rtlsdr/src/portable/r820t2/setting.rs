@@ -48,6 +48,7 @@ setting! {
     LnaGainMode in field::LNA_GAIN_MODE {
         /// The LNA's AGC sets its gain.
         Auto = 0,
+
         /// `LNA_GAIN` sets it.
         Manual = 1,
     }
@@ -59,6 +60,7 @@ setting! {
     MixerGainMode in field::MIXGAIN_MODE {
         /// `MIX_GAIN` sets the gain.
         Manual = 0,
+
         /// The mixer's AGC sets it.
         Auto = 1,
     }
@@ -69,13 +71,16 @@ setting! {
     /// kept: the document gives them one meaning but does not say they are equal.
     /// prov: R820-DS-16
     FilterBandwidth in field::FILT_BW {
-        /// `00`.
+        /// Select the widest coarse channel filter.
         Widest = 0b00,
-        /// `01`.
+
+        /// Select the middle bandwidth encoded by bit 5.
         Middle01 = 0b01,
-        /// `10`.
+
+        /// Select the middle bandwidth encoded by bit 6.
         Middle10 = 0b10,
-        /// `11`.
+
+        /// Select the narrowest coarse channel filter.
         Narrowest = 0b11,
     }
 }
@@ -85,6 +90,7 @@ setting! {
     VgaMode in field::VGA_MODE {
         /// `VGA_CODE`.
         Code = 0,
+
         /// The `vagc` pin.
         Pin = 1,
     }
@@ -96,10 +102,13 @@ setting! {
     MixerDivider in field::SEL_DIV {
         /// `000`: VCO / 2.
         Div2 = 0b000,
+
         /// `001`: VCO / 4.
         Div4 = 0b001,
+
         /// `010`: VCO / 8.
         Div8 = 0b010,
+
         /// `011`: VCO / 1.
         Div1 = 0b011,
     }
@@ -123,6 +132,7 @@ setting! {
     RefDivider in field::REF_DIV2 {
         /// `fref = xtal`.
         Xtal = 0,
+
         /// `fref = xtal / 2`, which the document advises above 24 MHz.
         XtalHalf = 1,
     }
@@ -157,10 +167,13 @@ setting! {
     XtalCap in field::CAPX {
         /// No capacitor.
         NoCap = 0b00,
+
         /// 10 pF.
         Pf10 = 0b01,
+
         /// 20 pF.
         Pf20 = 0b10,
+
         /// 30 pF.
         Pf30 = 0b11,
     }
@@ -171,10 +184,13 @@ setting! {
     AnalogLdo in field::PW_LDO_A {
         /// Off.
         Off = 0b00,
+
         /// 2.1 V.
         V2_1 = 0b01,
+
         /// 2.0 V.
         V2_0 = 0b10,
+
         /// 1.9 V.
         V1_9 = 0b11,
     }
@@ -185,10 +201,13 @@ setting! {
     DigitalLdo in field::PW_LDO_D {
         /// 1.8 V, 8 mA.
         V1_8Ma8 = 0b00,
+
         /// 1.8 V, 4 mA.
         V1_8Ma4 = 0b01,
+
         /// 2.0 V, 8 mA.
         V2_0Ma8 = 0b10,
+
         /// Off.
         Off = 0b11,
     }
@@ -200,6 +219,7 @@ setting! {
     RfMux in field::RFMUX {
         /// Tracking filter on.
         TrackingFilter = 0b00,
+
         /// Bypassed.
         Bypass = 0b01,
     }
@@ -211,8 +231,10 @@ setting! {
     PllAutoClock in field::PLL_AUTO_CLK {
         /// 128 kHz.
         Khz128 = 0b00,
+
         /// 32 kHz.
         Khz32 = 0b01,
+
         /// 8 kHz.
         Khz8 = 0b10,
     }
@@ -236,8 +258,10 @@ setting! {
     RfFilterBand in field::RFFILT {
         /// The highest band.
         High = 0b00,
+
         /// The middle band.
         Medium = 0b01,
+
         /// The low band.
         Low = 0b10,
     }

@@ -10,32 +10,48 @@ mod macro_ {
 
     use bnb::{ErrorKind, bin};
 
+    /// Nested word used as a variant payload.
     #[bin(big)]
     #[derive(Debug, PartialEq)]
     struct Inner {
+        /// Big-endian payload word.
         x: u16,
     }
 
-    // ── Integer magic dispatch: read a u16, match, dispatch. Every variant shape. ──
+    /// Payload shapes selected by a 16-bit magic discriminator, covering each supported variant
+    /// form.
     #[bin(big)]
     #[derive(Debug, PartialEq)]
     enum Rdata {
+        /// Tuple newtype holding the 32-bit payload after discriminator 1.
         #[bin(magic = 1u16)]
-        A(u32), // tuple newtype
+        A(u32),
 
+        /// Two separately stored port bytes after discriminator 2.
         #[bin(magic = 2u16)]
-        Port { lo: u8, hi: u8 }, // struct variant
+        Port {
+            /// First stored port byte.
+            lo: u8,
 
+            /// Second stored port byte.
+            hi: u8,
+        }, // struct variant
+
+        /// Nested message containing the word after discriminator 3.
         #[bin(magic = 3u16)]
-        Nested(#[nested] Inner), // a nested #[bin] message
+        Nested(#[nested] Inner),
 
+        /// Discriminator zero without a payload.
         #[bin(magic = 0u16)]
-        Ping, // unit variant: magic only
+        Ping,
 
+        /// Unregistered discriminator followed by two raw bytes.
         #[catch_all]
         Other {
-            magic: u16, // first field captures the unmatched discriminant
+            /// Original unmatched sixteen-bit discriminator.
+            magic: u16,
 
+            /// Two payload bytes following the discriminator.
             #[br(count = 2)]
             raw: Vec<u8>,
         },
@@ -93,20 +109,31 @@ mod macro_ {
         );
     }
 
-    // ── Byte-string magic dispatch (PNG/RIFF-style signatures). ──
+    /// Chunk selected by a four-byte signature.
     #[bin(big)]
     #[derive(Debug, PartialEq)]
     enum Chunk {
+        /// Dimensions after the IHDR signature.
         #[bin(magic = b"IHDR")]
-        Header { width: u16, height: u16 },
+        Header {
+            /// Width carried in the first header word.
+            width: u16,
 
+            /// Height carried in the second header word.
+            height: u16,
+        },
+
+        /// One data byte after the IDAT signature.
         #[bin(magic = b"IDAT")]
         Data(u8),
 
+        /// Unregistered four-byte signature and its payload.
         #[catch_all]
         Other {
+            /// Original four-byte signature.
             magic: [u8; 4],
 
+            /// Single payload byte after the signature.
             #[br(count = 1)]
             rest: Vec<u8>,
         },
@@ -154,13 +181,15 @@ mod macro_ {
         );
     }
 
-    // ── A closed magic set (no catch-all): an unknown magic is a decode error. ──
+    /// Closed set of one-byte discriminators. Decoding an unknown magic value fails.
     #[bin(big)]
     #[derive(Debug, PartialEq)]
     enum Closed {
+        /// One payload byte tagged with 1.
         #[bin(magic = 1u8)]
         One(u8),
 
+        /// One payload byte tagged with 2.
         #[bin(magic = 2u8)]
         Two(u8),
     }
@@ -172,13 +201,15 @@ mod macro_ {
         assert!(Closed::decode_exact(&[9, 0x00]).is_err());
     }
 
-    // ── A leading magic prefix (verified + written once) before dispatch. ──
+    /// Union that reads or writes its shared BNB prefix once before dispatching to a variant.
     #[bin(big, magic = b"BNB")]
     #[derive(Debug, PartialEq)]
     enum Pre {
+        /// Sixteen-bit value after the shared prefix and tag 1.
         #[bin(magic = 1u8)]
         A(u16),
 
+        /// Empty payload after the shared prefix and tag 2.
         #[bin(magic = 2u8)]
         B,
     }
@@ -192,22 +223,30 @@ mod macro_ {
         assert!(Pre::decode_exact(&[b'X', b'N', b'B', 0x01, 0x00, 0x00]).is_err());
     }
 
-    // ── Tag dispatch: a ctx selector picks the variant; nothing on the wire is the tag. ──
+    /// Body selected by a caller-supplied tag that consumes no wire bytes.
     #[bin(big, ctx(kind: u16), tag = kind)]
     #[derive(Debug, PartialEq)]
     enum Body {
+        /// Four-byte value selected by context tag 1.
         #[bin(tag = 1)]
         Login(u32),
 
+        /// Single data byte selected by context tag 2.
         #[bin(tag = 2)]
-        Data { n: u8 },
+        Data {
+            /// Data byte following the externally supplied selection.
+            n: u8,
+        },
     }
 
+    /// Frame storing the selector alongside its body.
     #[bin(big)]
     #[derive(Debug, PartialEq)]
     struct Packet {
+        /// Stored selector forwarded to the body decoder.
         kind: u16,
 
+        /// Payload interpreted with the stored selector.
         #[br(ctx { kind })]
         body: Body,
     }
@@ -228,14 +267,17 @@ mod macro_ {
         assert_eq!(b.tag(), 2);
     }
 
-    // The no-drift pattern: the tag isn't stored — it's a temp recomputed from `body.tag()`.
+    /// Frame storing the body and recomputing its temporary wire selector from `body.tag()`
+    /// during encoding.
     #[bin(big)]
     #[derive(Debug, PartialEq)]
     struct Packet2 {
+        /// Wire-only selector computed from the variant on write.
         #[br(temp)]
         #[bw(calc = self.body.tag())]
         kind: u16,
 
+        /// Stored payload that determines the outgoing selector.
         #[br(ctx { kind })]
         body: Body,
     }
@@ -336,20 +378,28 @@ mod macro_ {
         );
     }
 
-    // ── Hybrid: tag dispatch takes priority; an unmatched selector falls to magic. ──
+    /// Hybrid dispatch tries the context tag first and then the wire signature on a miss.
     #[bin(big, ctx(kind: u8), tag = kind)]
     #[derive(Debug, PartialEq)]
     enum Hybrid {
+        /// Sixteen-bit payload selected by context tag 1.
         #[bin(tag = 1)]
         Known(u16),
 
+        /// Extension selected by its three-byte signature.
         #[bin(magic = b"EXT")]
-        Extended { sub: u8 },
+        Extended {
+            /// Subtype byte after the EXT signature.
+            sub: u8,
+        },
 
+        /// Fallback retaining an unmatched signature and one byte.
         #[catch_all]
         Unknown {
+            /// Original unmatched three-byte signature.
             magic: [u8; 3],
 
+            /// Payload byte following the signature.
             #[br(count = 1)]
             rest: Vec<u8>,
         },
@@ -379,19 +429,26 @@ mod macro_ {
         assert_eq!(unk.to_bytes().unwrap(), b"ZZZ\xFF");
     }
 
-    // ── Variable-width magic: byte-string signatures of differing lengths, peeked and
-    //    matched by prefix; the catch-all reads from the unconsumed position. ──
+    /// Variable-length signatures matched by prefix. The raw fallback reads from the original
+    /// cursor.
     #[bin(big)]
     #[derive(Debug, PartialEq)]
     enum Frame {
+        /// User identifier following the LOGIN signature.
         #[bin(magic = b"LOGIN")]
-        Login { user: u32 },
+        Login {
+            /// Four-byte user identifier.
+            user: u32,
+        },
 
+        /// BYE signature with no payload.
         #[bin(magic = b"BYE")]
         Bye,
 
+        /// Two raw bytes starting at the unmatched position.
         #[catch_all]
         Unknown {
+            /// First two bytes at the unconsumed position.
             #[br(count = 2)]
             raw: Vec<u8>,
         },
@@ -432,19 +489,23 @@ mod macro_ {
         assert_eq!(Frame::peek_variant(&unk).unwrap(), FrameKind::Unknown);
     }
 
-    // ── A short tail at finite EOF is a mismatch for every source, not a "need more" that
-    //    would stop dispatch on a reader at EOF while a slice falls through. ──
+    /// Variable-length signatures at finite EOF. A short tail is a mismatch on both stream and
+    /// slice sources, allowing fallback dispatch.
     #[bin(big)]
     #[derive(Debug, PartialEq)]
     enum Probe {
+        /// PING signature without a payload.
         #[bin(magic = b"PING")]
         Ping,
 
+        /// BYE signature without a payload.
         #[bin(magic = b"BYE")]
         Bye,
 
+        /// Two-byte fallback when neither signature matches.
         #[catch_all]
         Unknown {
+            /// Bytes consumed by the fallback, including the unmatched prefix.
             #[br(count = 2)]
             raw: Vec<u8>,
         },
@@ -480,20 +541,25 @@ mod macro_ {
         assert_eq!(buf.pull_eof::<Probe>().unwrap(), Some(unknown), "BitBuf");
     }
 
-    // ── A typed fallback: magic variants, then a no-magic/no-tag variant parsed when none
-    //    matches (parsing from the unconsumed position). ──
+    /// Signature dispatch with a length-prefixed fallback decoded from the original cursor when
+    /// no signature matches.
     #[bin(big)]
     #[derive(Debug, PartialEq)]
     enum Wire {
+        /// PING signature without a payload.
         #[bin(magic = b"PING")]
         Ping,
 
+        /// PONG signature without a payload.
         #[bin(magic = b"PONG")]
         Pong,
 
+        /// Length-prefixed body starting at the unmatched position.
         Raw {
+            /// Number of payload bytes to consume.
             len: u8,
 
+            /// Raw payload selected by the length.
             #[br(count = len)]
             body: Vec<u8>,
         },
@@ -525,16 +591,18 @@ mod macro_ {
         assert_eq!(Wire::peek_variant(&raw).unwrap(), WireKind::Raw);
     }
 
-    // ── `tag` + `magic` compose: the selector picks the variant, then its signature is
-    //    verified on read and written on encode (it IS on the wire; the tag is not). ──
+    /// Context-selected payloads whose signatures are verified during decoding and emitted
+    /// during encoding. The selector itself consumes no wire bytes.
     #[bin(big, ctx(kind: u8), tag = kind)]
     #[derive(Debug, PartialEq)]
     enum Msg {
+        /// Context tag 1 selects a four-byte value after the LI signature.
         #[bin(tag = 1, magic = b"LI")]
         Login(u32),
 
+        /// Context tag 2 selects an empty payload without a wire signature.
         #[bin(tag = 2)]
-        Ping, // no signature
+        Ping,
     }
 
     #[test]
@@ -556,24 +624,29 @@ mod macro_ {
         assert_eq!(Msg::Ping.to_bytes().unwrap(), Vec::<u8>::new());
     }
 
-    // Two tag variants may carry the same signature (the selector tells them apart), and a
-    // mixed-width magic may be a prefix of another (first match wins).
+    /// Context tags distinguish identical wire signatures. Overlapping signatures of different
+    /// widths use declaration order.
     #[bin(big, ctx(kind: u8), tag = kind)]
     #[derive(Debug, PartialEq)]
     enum SharedSignature {
+        /// Context tag 1 selects the one-byte form after OK.
         #[bin(tag = 1, magic = b"OK")]
         Short(u8),
 
+        /// Context tag 2 selects the two-byte form after OK.
         #[bin(tag = 2, magic = b"OK")]
         Long(u16),
     }
 
+    /// Overlapping byte signatures checked in declaration order.
     #[bin(big)]
     #[derive(Debug, PartialEq)]
     enum PrefixMagic {
+        /// Two-byte signature tried before its one-byte prefix.
         #[bin(magic = b"AB")]
         Long,
 
+        /// Single-byte A signature tried after AB.
         #[bin(magic = b"A")]
         Short,
     }
@@ -588,18 +661,20 @@ mod macro_ {
         assert_eq!(PrefixMagic::decode_exact(b"A").unwrap(), PrefixMagic::Short);
     }
 
-    // A hybrid enum: the tag variant's magic is a signature, so a magic-dispatched variant
-    // may carry the same constant, even over the same fields (the selector is tried first,
-    // then the magics, so the context tells the two apart).
+    /// Tagged and magic-selected cases sharing both signature and layout. The context selector
+    /// takes priority.
     #[bin(big, ctx(kind: u8), tag = kind)]
     #[derive(Debug, PartialEq)]
     enum HybridSignature {
+        /// Context tag 1 selects the OK signature and a word.
         #[bin(tag = 1, magic = b"OK")]
         Tagged(u16),
 
+        /// The same signature and word selected by wire dispatch.
         #[bin(magic = b"OK")]
         ByMagic(u16),
 
+        /// NO signature with no payload.
         #[bin(magic = b"NO")]
         Refused,
     }
@@ -622,16 +697,27 @@ mod macro_ {
         );
     }
 
-    // Two layouts behind one magic are told apart out of band: `decode` picks the first,
-    // `decode_as_<variant>` reaches the second, and each encodes its own bytes.
+    /// Two layouts sharing one wire signature. Ordinary dispatch chooses the first, while their
+    /// named decoders select either layout directly.
     #[bin(big)]
     #[derive(Debug, PartialEq)]
     enum SharedMagic {
+        /// Default one-byte interpretation of discriminator 1.
         #[bin(magic = 1u8)]
-        Short { a: u8 },
+        Short {
+            /// Single byte of the short form.
+            a: u8,
+        },
 
+        /// Alternative three-byte interpretation selected by its named decoder.
         #[bin(magic = 1u8)]
-        Long { a: u8, b: u16 },
+        Long {
+            /// Leading byte shared with the short form.
+            a: u8,
+
+            /// Additional sixteen-bit word of the long form.
+            b: u16,
+        },
     }
 
     #[test]
@@ -650,23 +736,34 @@ mod macro_ {
         );
     }
 
-    // The same holds over the same fields: a request/response pair with one wire form, told
-    // apart by direction. The macro does not forbid it; the caller picks the entry point.
+    /// Request and reply sharing the same wire form. The caller selects the named decoder for
+    /// the expected direction.
     #[bin(big)]
     #[derive(Debug, PartialEq)]
     enum Exchange {
+        /// Request interpretation of the shared frame.
         #[bin(magic = 1u8)]
-        Req { id: u16 },
+        Req {
+            /// Identifier sent with the request.
+            id: u16,
+        },
 
+        /// Response interpretation of the shared frame.
         #[bin(magic = 1u8)]
-        Resp { id: u16 },
+        Resp {
+            /// Identifier returned with the response.
+            id: u16,
+        },
     }
 
+    /// Write-only counterpart for the two identical exchange frames.
     #[bin(big, write_only)]
     enum ExchangeOut {
+        /// Request identifier preceded by discriminator 1.
         #[bin(magic = 1u8)]
         Req(u16),
 
+        /// Response identifier preceded by the same discriminator.
         #[bin(magic = 0x01u8)]
         Resp(u16),
     }
@@ -692,21 +789,27 @@ mod macro_ {
 
     // ── Variant-field directives still work under the new dispatch. ──
 
-    // `temp` + `calc` on a catch-all field: read its own length, recompute on encode.
+    /// Union whose catch-all reads its own length and recomputes it from the payload during
+    /// encoding.
     #[bin(big)]
     #[derive(Debug, PartialEq)]
     enum Tlv {
+        /// Empty payload following tag 1.
         #[bin(magic = 1u8)]
         Ping,
 
+        /// Unknown tag with a counted byte payload.
         #[catch_all]
         Unknown {
+            /// Original tag byte.
             magic: u8,
 
+            /// Byte count recomputed from the body on write.
             #[br(temp)]
             #[bw(calc = u8::try_from(body.len()).unwrap())]
             len: u8,
 
+            /// Raw bytes selected by the count.
             #[br(count = len)]
             body: Vec<u8>,
         },
@@ -726,21 +829,26 @@ mod macro_ {
         assert_eq!(v.to_bytes().unwrap(), bytes);
     }
 
-    // `ctx` on a variant field: the payload is itself a ctx-message taking a sibling length.
+    /// Child whose byte count comes from a sibling in the enclosing variant.
     #[bin(big, ctx(n: u8))]
     #[derive(Debug, PartialEq)]
     struct SizedBlob {
+        /// Payload bytes selected by the external count.
         #[br(count = n)]
         bytes: Vec<u8>,
     }
 
+    /// Union forwarding a sibling length to its child.
     #[bin(big)]
     #[derive(Debug, PartialEq)]
     enum Framed {
+        /// Nested payload preceded by an explicit byte count.
         #[bin(magic = 1u8)]
         Blob {
+            /// Count forwarded to the child decoder.
             n: u8,
 
+            /// Child decoded with the preceding count.
             #[br(ctx { n })]
             data: SizedBlob,
         },
@@ -762,10 +870,11 @@ mod macro_ {
         assert_eq!(f.to_bytes().unwrap(), bytes);
     }
 
-    // A raw-identifier variant: `decode_as_<variant>` is named from the unprefixed name.
+    /// Raw-identifier variant whose named decoder uses the identifier without its raw prefix.
     #[bin(big)]
     #[derive(Debug, PartialEq)]
     enum RawVariant {
+        /// One-byte payload after discriminator 1, decoded by the generated type-named method.
         #[bin(magic = 1u8)]
         r#Type(u8),
     }
@@ -779,27 +888,33 @@ mod macro_ {
         assert_eq!(RawVariant::r#Type(7).to_bytes().unwrap(), [1, 7]);
     }
 
-    // ── Mixed-width magics with a typed fallback: the variant, and where decoding stops,
-    //    are the first magic in declaration order that the input starts with, through
-    //    every reader, whether or not the longest magic's worth of input is in memory. ──
+    /// Overlapping signatures with a two-byte fallback. All readers choose the first matching
+    /// prefix in declaration order, including when less than the longest signature is buffered.
     #[bin(big)]
     #[derive(Debug, PartialEq)]
     enum Mixed {
+        /// One payload byte after the AB signature.
         #[bin(magic = b"AB")]
         Short(u8),
 
-        // Never chosen: `AB` is tried first and is its prefix.
+        /// Six-byte signature shadowed in ordinary dispatch by its earlier two-byte prefix.
         #[bin(magic = b"ABCDEF")]
         Shadowed(u8),
 
+        /// One byte following the CDEFGH signature.
         #[bin(magic = b"CDEFGH")]
         Long(u8),
 
+        /// Shorter CD signature tried after CDEFGH.
         #[bin(magic = b"CD")]
         Prefix(u8),
 
+        /// Two raw bytes when none of the signatures match.
         Other {
+            /// First byte at the unmatched position.
             tag: u8,
+
+            /// Second byte at the unmatched position.
             value: u8,
         },
     }

@@ -14,8 +14,13 @@ use crate::io::blocking::remaining;
 
 /// Owns one nonblocking listener and its original poll until acceptance or failure.
 pub(super) struct BindListener {
+    /// Listening socket awaiting the incoming peer.
     listener: mio::net::TcpListener,
+
+    /// Readiness poll used for deadline-bounded acceptance.
     poll: Poll,
+
+    /// Reusable buffer for listener readiness.
     events: Events,
 }
 impl BindListener {

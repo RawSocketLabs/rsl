@@ -24,7 +24,8 @@ pub(in crate::digest::sha2) enum FinalBlocks {
     /// Marker and length fit in one block.
     One([u8; BLOCK_LEN]),
 
-    /// The length needs a second block.
+    /// The first block holds the message tail and padding marker. The second ends with the
+    /// big-endian bit length.
     Two([u8; BLOCK_LEN], [u8; BLOCK_LEN]),
 }
 
@@ -92,9 +93,16 @@ impl fmt::Debug for Sha512Digest {
 /// See the [`SHA-512 teaching page`](crate::digest::sha2::sha512) for one-shot use.
 #[derive(Clone)]
 pub struct Sha512 {
+    /// Eight 64-bit chaining words after complete blocks.
     chaining_value: [u64; 8],
+
+    /// Partial message block awaiting compression.
     buffer: [u8; BLOCK_LEN],
+
+    /// Valid bytes in the partial block.
     buffer_len: usize,
+
+    /// Total message bytes supplied before final padding.
     message_len_bytes: u128,
 }
 

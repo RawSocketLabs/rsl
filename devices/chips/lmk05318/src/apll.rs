@@ -195,13 +195,13 @@ pub enum Dither {
     /// Weak (`SDM_DITHER_MODE_WEAK`); what libusdr uses.
     Weak = 0,
 
-    /// Medium.
+    /// Apply medium-strength sigma-delta dithering.
     Medium = 1,
 
-    /// Strong.
+    /// Apply strong sigma-delta dithering.
     Strong = 2,
 
-    /// Off.
+    /// Disable sigma-delta dithering.
     Off = 3,
 }
 

@@ -12,19 +12,24 @@ use bnb::bin;
 #[bin(big)]
 #[derive(Debug, PartialEq, Eq, Clone)]
 enum Field {
+    /// Format version carried as a 16-bit value.
     #[bin(magic = 0x01u8)]
     Version(u16),
 
+    /// Length-prefixed name record.
     #[bin(magic = 0x02u8)]
     Name {
+        /// Name bytes following the one-byte length.
         #[brw(count_prefix = u8)] // the length-prefixed value — works in a variant too
         #[try_str]
         text: Vec<u8>,
     },
 
+    /// Time-to-live value carried in four bytes.
     #[bin(magic = 0x03u8)]
     Ttl(u32),
 
+    /// Compression selector carried in one byte.
     #[bin(magic = 0x04u8)]
     Compression(u8),
 }
@@ -33,6 +38,7 @@ enum Field {
 #[bin(big)]
 #[derive(Debug, PartialEq, Eq, Clone)]
 struct Document {
+    /// Records in wire order following the one-byte record count.
     #[brw(count_prefix = u8)]
     fields: Vec<Field>,
 }

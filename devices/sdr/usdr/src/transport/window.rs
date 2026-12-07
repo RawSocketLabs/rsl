@@ -110,8 +110,13 @@ mod tests {
     /// The accesses a transport would make.
     #[derive(Debug, PartialEq, Eq)]
     enum Access {
+        /// Address of a single-word read.
         Read(u32),
+
+        /// Address and value of a single-word write.
         Write(u32, u32),
+
+        /// Starting address and both values of a paired write.
         Pair(u32, u32, u32),
     }
 

@@ -81,7 +81,7 @@ pub enum VipAddresses {
         trailer: [u8; 2],
     },
 
-    /// Both.
+    /// The reply assigns both an IPv4 and an IPv6 virtual address.
     #[bin(magic = 0x05u8)]
     Both {
         /// The IPv4 address.

@@ -24,6 +24,7 @@ const SCALAR_BYTES: usize = 48;
 /// The owner is non-`Clone`, redacted, and zeroized on drop. See the
 /// [`ecdh_p384` teaching page](crate::agreement::ecdh_p384) for a published example.
 pub struct EcdhP384PrivateKey {
+    /// Validated private scalar in fixed-width big-endian encoding.
     bytes: SecretBytes<SCALAR_BYTES>,
 }
 
@@ -104,6 +105,7 @@ impl fmt::Debug for EcdhP384PrivateKey {
 /// ```
 #[derive(Clone, Copy, Eq, Hash, PartialEq)]
 pub struct EcdhP384PublicKey {
+    /// Validated public point in uncompressed SEC 1 encoding.
     bytes: [u8; ENCODED_LEN],
 }
 
@@ -180,6 +182,7 @@ impl TryFrom<&[u8]> for EcdhP384PublicKey {
 /// This owner is non-`Clone`, redacted, and zeroized on drop. It has no `AsRef` implementation
 /// so exposure is visible at the KDF boundary.
 pub struct EcdhP384SharedSecret {
+    /// Fixed-width big-endian x-coordinate of the shared point.
     bytes: SecretBytes<SCALAR_BYTES>,
 }
 
@@ -265,6 +268,7 @@ mod unit {
     use super::*;
     use alloc::format;
 
+    /// Test entropy source that fills every requested byte with the stored value.
     struct FixedSource(u8);
 
     impl RandomSource for FixedSource {

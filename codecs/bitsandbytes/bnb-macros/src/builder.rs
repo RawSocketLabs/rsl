@@ -34,8 +34,13 @@ pub(crate) enum FieldDefault {
 
 /// A field the builder exposes.
 pub(crate) struct BField {
+    /// Name used for the generated setter and construction expression.
     pub ident: Ident,
+
+    /// Logical value type accepted by the setter.
     pub ty: Type,
+
+    /// How build resolves an omitted value.
     pub default: FieldDefault,
 }
 
@@ -171,7 +176,10 @@ pub(crate) fn generate(
         )]
         #[derive(Default)]
         #vis struct #builder_name {
-            #( #idents: ::core::option::Option<#tys>, )*
+            #(
+                #[doc = concat!("Value supplied for `", stringify!(#idents), "`; unset until its setter is called.")]
+                #idents: ::core::option::Option<#tys>,
+            )*
         }
 
         impl #builder_name {

@@ -516,8 +516,13 @@ mod tests {
     /// What a run did: its reads of `USYS_STAT`, waits and writes.
     #[derive(Debug, Default, PartialEq, Eq)]
     struct Counts {
+        /// Number of reads of the current-state register.
         polls: usize,
+
+        /// Number of poll-interval sleeps.
         waits: usize,
+
+        /// Number of register writes issued.
         writes: usize,
     }
 

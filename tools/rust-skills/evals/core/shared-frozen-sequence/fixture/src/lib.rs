@@ -1,5 +1,7 @@
+/// Filter coefficients made available to processing workers.
 #[derive(Clone)]
 pub struct FilterPlan {
+    /// Ordered coefficients exposed to readers as a slice.
     coefficients: Vec<f32>,
 }
 

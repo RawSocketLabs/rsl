@@ -134,12 +134,16 @@ parts! {
     pub(crate) enum PowerUpPart {
         /// The PMIC and boost converter.
         Rails(PowerRails),
+
         /// The clock generator's identification and programming.
         Program(ClockSequence<POWER_UP_WRITES>),
+
         /// Its state wait.
         Active(ClockSequence<0>),
+
         /// The LMS6002D's power-up configuration.
         Create(Create),
+
         /// GPO writes, reads and waits.
         Script(Script),
     }

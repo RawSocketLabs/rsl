@@ -38,9 +38,11 @@ mod integration {
     /// Decode must resolve every name inline; re-encode is uncompressed (not byte-equal).
     #[test]
     fn compressed_response_resolves_names_inline() {
+        /// DNS-over-TCP frame used to test the codec inside a length-delimited message.
         #[bnb::bin(big)]
         #[derive(Debug)]
         struct TcpEnvelope {
+            /// Encoded DNS message following its two-byte length.
             #[brw(count_prefix = u16)]
             body: Vec<u8>,
         }

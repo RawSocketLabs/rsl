@@ -74,16 +74,20 @@ mod integration {
         }
     }
 
+    /// Counted decoder that must wait until eight bytes are available.
     #[bin(big)]
     #[derive(Debug)]
     struct EightBytes {
+        /// Fixed run of eight wire bytes.
         #[br(count = 8)]
         bytes: Vec<u8>,
     }
 
+    /// Raw length-prefixed bytes consumed before UTF-8 conversion.
     #[bin(big)]
     #[derive(Debug)]
     struct TextWire {
+        /// Payload with a 16-bit byte count.
         #[brw(count_prefix = u16)]
         bytes: Vec<u8>,
     }
@@ -96,9 +100,11 @@ mod integration {
         }
     }
 
+    /// Validated string converted from a complete raw message.
     #[bin(try_wire = TextWire)]
     #[derive(Debug)]
     struct Utf8Body {
+        /// UTF-8 text accepted by the wire conversion.
         text: String,
     }
 
@@ -111,19 +117,24 @@ mod integration {
         }
     }
 
+    /// Payload-free record requiring a complete four-byte magic prefix.
     #[bin(big, magic = 0x4142_4344u32)]
     #[derive(Debug)]
     struct WideMagic {}
 
+    /// Different-length signatures sharing an initial byte, followed by a raw fallback.
     #[bin(big)]
     #[derive(Debug, PartialEq, Eq)]
     enum AlternativeMagic {
+        /// Five-byte ABCDE signature.
         #[bin(magic = b"ABCDE")]
         Long,
 
+        /// Two-byte AX signature.
         #[bin(magic = b"AX")]
         Short,
 
+        /// Single unmatched byte.
         Raw(u8),
     }
 
@@ -171,12 +182,15 @@ mod integration {
         ));
     }
 
+    /// Peek at a word and then decode the tag at the restored cursor.
     #[bin(big)]
     #[derive(Debug)]
     struct Restored {
+        /// Value read without consuming its input position.
         #[br(restore_position)]
         value: u32,
 
+        /// Tag consumed after the peek.
         tag: u8,
     }
 
@@ -195,24 +209,31 @@ mod integration {
         assert_eq!(buffer.bit_len(), 24);
     }
 
+    /// Long signature preceding a shorter overlapping alternative.
     #[bin(big)]
     #[derive(Debug, PartialEq, Eq)]
     enum LongFirst {
+        /// Two-byte AB signature.
         #[bin(magic = b"AB")]
         Long,
 
+        /// Single-byte A signature.
         #[bin(magic = b"A")]
         Short,
 
+        /// Byte accepted after both signatures fail.
         Raw(u8),
     }
 
+    /// Short signature preceding a longer overlapping alternative.
     #[bin(big)]
     #[derive(Debug, PartialEq, Eq)]
     enum ShortFirst {
+        /// Single-byte A signature with first-match priority.
         #[bin(magic = b"A")]
         Short,
 
+        /// Two-byte AB signature declared second.
         #[bin(magic = b"AB")]
         Long,
     }
@@ -241,12 +262,15 @@ mod integration {
         assert_eq!(LongFirst::peek_variant(b"A").unwrap(), LongFirstKind::Short);
     }
 
+    /// Four-byte signature followed by a one-byte fallback.
     #[bin(big)]
     #[derive(Debug, PartialEq, Eq)]
     enum Signature {
+        /// Word following the four-byte HEAD signature.
         #[bin(magic = b"HEAD")]
         Head(u16),
 
+        /// Byte accepted when the signature fails.
         Raw(u8),
     }
 
@@ -276,12 +300,15 @@ mod integration {
         );
     }
 
+    /// Context-dependent message whose size changes with the caller’s version.
     #[bin(read_only, ctx(version: u8))]
     #[derive(Debug, PartialEq, Eq)]
     struct Versioned {
+        /// Additional field present from version two onward.
         #[br(if(version >= 2))]
         extra: Option<u16>,
 
+        /// Tag following the optional field.
         tag: u8,
     }
 
@@ -320,12 +347,15 @@ mod integration {
         );
     }
 
+    /// Element decoder that succeeds without advancing the cursor.
     #[bin(read_only)]
     #[derive(Debug)]
     struct Zero {}
+    /// Count prefix applied to zero-width elements to exercise the progress guard.
     #[bin(read_only)]
     #[derive(Debug)]
     struct CountedZero {
+        /// Requested elements that consume no wire bits.
         #[brw(count_prefix = u128)]
         values: Vec<Zero>,
     }
@@ -343,17 +373,22 @@ mod integration {
         );
     }
 
+    /// Element sized by a width supplied through the decode context.
     #[bin(read_only, ctx(width: u8))]
     #[derive(Debug)]
     struct ContextElement {
+        /// Exactly the number of bytes requested by the context.
         #[br(count = width)]
         bytes: Vec<u8>,
     }
+    /// A counted sequence whose elements share a width from the wire.
     #[bin(read_only)]
     #[derive(Debug)]
     struct ContextCollection {
+        /// Byte length supplied to each child decoder.
         width: u8,
 
+        /// Length-prefixed children decoded with that width.
         #[brw(count_prefix = u8)]
         #[br(ctx { width })]
         values: Vec<ContextElement>,
@@ -368,30 +403,39 @@ mod integration {
         assert_eq!(collection.values[0].bytes, [42]);
     }
 
+    /// Count too wide for the host must be rejected before reading elements.
     #[bin(read_only)]
     #[derive(Debug)]
     struct WideCount {
+        /// Number of following bytes as a 128-bit value.
         count: u128,
 
+        /// Payload governed by the checked count.
         #[br(count = count)]
         bytes: Vec<u8>,
     }
 
+    /// Wide count applied to elements that also require a context.
     #[bin(read_only)]
     #[derive(Debug)]
     struct WideContextCount {
+        /// Number of following context-sized elements.
         count: u128,
 
+        /// Calculated byte width supplied to each element.
         #[br(calc = 1)]
         width: u8,
 
+        /// Elements decoded after count conversion.
         #[br(count = count, ctx { width })]
         values: Vec<ContextElement>,
     }
 
+    /// Decode a byte vector using a signed count supplied by the caller.
     #[bin(read_only, ctx(count: i64))]
     #[derive(Debug)]
     struct SignedCount {
+        /// Bytes decoded only after checking the context count.
         #[br(count = count)]
         bytes: Vec<u8>,
     }
@@ -458,18 +502,23 @@ mod integration {
         );
     }
 
+    /// Seek target supplied by a potentially oversized wire offset.
     #[bin(read_only)]
     #[derive(Debug)]
     struct WidePointer {
+        /// Raw 128-bit seek position.
         offset: u128,
 
+        /// Byte read at the checked offset.
         #[br(seek = offset)]
         target: u8,
     }
 
+    /// Seek target supplied by a signed context offset.
     #[bin(read_only, ctx(offset: i64))]
     #[derive(Debug)]
     struct SignedPointer {
+        /// Byte read after validating the caller’s offset.
         #[br(seek = offset)]
         target: u8,
     }
@@ -507,8 +556,8 @@ mod integration {
         );
     }
 
-    // A downstream element can specialize bulk decode without changing its wire
-    // semantics. The generated collection must call that override, not guess its type.
+    /// Single-byte element whose specialized bulk decoder must be called by the generated
+    /// collection decoder.
     #[derive(Debug, PartialEq, Eq)]
     struct CustomByte(u8);
 
@@ -527,9 +576,11 @@ mod integration {
         }
     }
 
+    /// Counted collection required to use its element’s bulk decoder.
     #[bin(read_only)]
     #[derive(Debug)]
     struct CustomCollection {
+        /// Elements decoded through the custom vector override.
         #[brw(count_prefix = u8)]
         values: Vec<CustomByte>,
     }
@@ -566,11 +617,14 @@ mod integration {
     #[test]
     fn byte_vectors_at_unaligned_cursors_preserve_both_bit_orders() {
         use bnb::{BitEncode, BitOrder, BitWriter, ByteOrder, Layout};
+        /// Length-prefixed bytes beginning at an unaligned cursor.
         #[bin(big)]
         #[derive(Debug, PartialEq, Eq)]
         struct PackedBlob {
+            /// Four-bit prefix that offsets the length field.
             tag: bnb::u4,
 
+            /// Bytes whose count follows the tag.
             #[brw(count_prefix = u8)]
             body: Vec<u8>,
         }
@@ -619,11 +673,14 @@ mod integration {
     fn explicit_lsb_layout_reaches_scalars_and_subbyte_starting_payloads() {
         use bnb::{BitOrder, ByteOrder, Layout};
 
+        /// Fixed-size byte run beginning after an unaligned prefix.
         #[bin(read_only)]
         #[derive(Debug, PartialEq, Eq)]
         struct EarlyPayload {
+            /// Four-bit prefix before the payload.
             tag: bnb::u4,
 
+            /// Two payload bytes read from the unaligned cursor.
             #[br(count = 2)]
             body: Vec<u8>,
         }
@@ -668,9 +725,11 @@ mod integration {
         )
         .in_field("bounded"))
     }
+    /// Decoder whose custom parser reports a terminal error that resembles EOF.
     #[bin(read_only)]
     #[derive(Debug)]
     struct Hard {
+        /// Field on which the parser deliberately fails.
         #[allow(dead_code)] // This test decoder deliberately always returns an error.
         #[br(parse_with = logical_error)]
         value: u8,
@@ -693,11 +752,14 @@ mod property {
     use bnb::{BitBuf, BitEncode, BitOrder, BitWriter, ByteOrder, Layout, bin};
     use proptest::prelude::*;
 
+    /// Tagged byte run whose completeness depends on its length prefix.
     #[bin(big)]
     #[derive(Debug, PartialEq, Eq)]
     struct Tlv {
+        /// Type byte preceding the length.
         tag: u8,
 
+        /// Length-prefixed bytes remaining in this record.
         #[brw(count_prefix = u8)]
         body: Vec<u8>,
     }

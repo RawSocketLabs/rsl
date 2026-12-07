@@ -42,6 +42,7 @@ const TAG_BYTES: usize = 16;
 /// assert_eq!(format!("{algorithm:?}"), "Aes256Gcm([REDACTED KEY SCHEDULE])");
 /// ```
 pub struct Aes256GcmKey {
+    /// 256-bit AES key dedicated to GCM.
     bytes: SecretBytes<KEY_BYTES>,
 }
 
@@ -260,6 +261,7 @@ impl TryFrom<&[u8]> for Aes256GcmTag {
 /// # Ok::<(), crypto::CryptoError>(())
 /// ```
 pub struct Aes256Gcm {
+    /// Expanded AES key and block-encryption backend used for this instance.
     cipher: super::block_cipher::Selected<Aes256>,
 }
 

@@ -1,23 +1,23 @@
 error: `little` would be ignored on a mapped `#[bin]` struct, which is read and written in its wire type's own byte and bit order — put it on the wire type instead
-  --> tests/ui/bin_option_ignored.rs:24:7
+  --> tests/ui/bin_option_ignored.rs:28:7
    |
-24 | #[bin(little, wire = Wire)]
+28 | #[bin(little, wire = Wire)]
    |       ^^^^^^
 
 error: `forward_only` is not supported on a mapped `#[bin]` struct — put it on the wire type instead (the wire type owns the fields and the cursor)
-  --> tests/ui/bin_option_ignored.rs:28:7
+  --> tests/ui/bin_option_ignored.rs:33:7
    |
-28 | #[bin(forward_only, try_wire = Wire)]
+33 | #[bin(forward_only, try_wire = Wire)]
    |       ^^^^^^^^^^^^
 
 error: `auto_len` is not supported on a `#[bin(codec = …)]` newtype — the codec functions own the wire form and the cursor bound; use it on a field-coded `#[bin]` struct
-  --> tests/ui/bin_option_ignored.rs:32:36
+  --> tests/ui/bin_option_ignored.rs:38:36
    |
-32 | #[bin(codec = bnb::codecs::leb128, auto_len(a.b = count(c)))]
+38 | #[bin(codec = bnb::codecs::leb128, auto_len(a.b = count(c)))]
    |                                    ^^^^^^^^
 
 error: `auto_len` is a `#[bin]` struct option and would be ignored on an enum — put `#[bw(auto_len = count(<field>)|bytes(<field>))]` on the variant's own `WireLen` field, or move the variant's fields into a `#[bin(auto_len(...))]` struct
-  --> tests/ui/bin_option_ignored.rs:36:12
+  --> tests/ui/bin_option_ignored.rs:43:12
    |
-36 | #[bin(big, auto_len(header.len = count(items)))]
+43 | #[bin(big, auto_len(header.len = count(items)))]
    |            ^^^^^^^^

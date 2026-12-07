@@ -2,30 +2,44 @@
 mod macro_ {
     use bnb::{bin, u2, u6};
 
+    /// Namespace context used alongside a six-bit opcode.
     #[derive(Clone, Copy, Debug, PartialEq, Eq)]
     enum Namespace {
+        /// Selects the standard interpretation of a code.
         Standard,
+
+        /// Selects the vendor interpretation of that same code.
         Vendor,
     }
 
     type Opcode = u6;
 
+    /// Payload selected by a combination of context values.
     #[bin(ctx(fid: Namespace, code: Opcode))]
     #[derive(Debug, PartialEq, Eq)]
     enum Body {
+        /// Standard-namespace payload for code zero.
         #[bin(tag(fid = Namespace::Standard, code = 0x00))]
         Standard(u8),
 
+        /// Vendor-namespace payload for code zero.
         #[bin(tag(code = 0x00, fid = Namespace::Vendor))]
         Vendor(u8),
 
+        /// Standard-namespace case using the largest six-bit code.
         #[bin(tag(fid = Namespace::Standard, code = 0x3fu8))]
         Maximum(u8),
 
+        /// Unmatched selector values with their original payload byte.
         #[catch_all]
         Unknown {
+            /// Original unmatched payload byte.
             raw: u8,
+
+            /// Namespace supplied by the caller.
             fid: Namespace,
+
+            /// Unmatched opcode supplied through context.
             code: Opcode,
         },
     }
@@ -61,21 +75,27 @@ mod macro_ {
         }
     }
 
+    /// Variable-size child whose byte count is supplied as context.
     #[bin(ctx(code: u8))]
     #[derive(Debug, PartialEq, Eq)]
     struct Child {
+        /// Payload containing the number of bytes specified by code.
         #[br(count = code)]
         bytes: Vec<u8>,
     }
 
+    /// Uses context and an on-wire field as independent lengths for two children.
     #[bin(ctx(length: u8))]
     #[derive(Debug, PartialEq, Eq)]
     struct Parent {
+        /// Wire byte selecting the size of the second child.
         code: u8,
 
+        /// Child sized by the parent’s length context.
         #[br(ctx { code = length })]
         from_context: Child,
 
+        /// Child sized by the preceding code byte.
         #[br(ctx { code })]
         from_field: Child,
     }
@@ -92,19 +112,22 @@ mod macro_ {
         );
     }
 
-    // Variant-arm aliases: one source is the enum's ctx param (passed by value), the other a
-    // stored sibling (a match-bound reference). Forwarding the ctx param reads context on
-    // encode, so this enum keeps `to_bytes_with`.
+    /// Variant forwarding child sizes from a by-value context parameter and a stored sibling
+    /// borrowed by the match arm. Reading the context during encoding requires `to_bytes_with`.
     #[bin(ctx(length: u8))]
     #[derive(Debug, PartialEq, Eq)]
     enum Framed {
+        /// Tag 1 followed by both child payloads.
         #[bin(magic = 0x01u8)]
         Pair {
+            /// On-wire byte count of the second child.
             n: u8,
 
+            /// Child sized by the external length argument.
             #[br(ctx { code = length })]
             head: Child,
 
+            /// Child sized by the stored sibling field n.
             #[br(ctx { code = n })]
             tail: Child,
         },
@@ -122,13 +145,15 @@ mod macro_ {
         assert_eq!(value.to_bytes_with(FramedCtx { length: 1 }).unwrap(), bytes);
     }
 
-    // A `temp` field is not bound by the arm's pattern, so its `calc` reading the ctx param
-    // of the same name is a real context read: the enum keeps `to_bytes_with`.
+    /// Variant with a temporary byte named after a context parameter. The match arm has no
+    /// stored field of that name, so its calculation reads context and requires `to_bytes_with`.
     #[bin(ctx(code: u8))]
     #[derive(Debug, PartialEq, Eq)]
     enum Echo {
+        /// Tagged variant that regenerates the temporary byte from context.
         #[bin(magic = 0x01u8)]
         Code {
+            /// Byte discarded during decode and regenerated from the external code.
             #[br(temp)]
             #[bw(calc = code)]
             code: u8,
@@ -148,14 +173,23 @@ mod macro_ {
     // A primitive behind a `type` alias takes a parenthesized, type-checked constant.
     type Code = u8;
 
+    /// Dispatch using a selector declared through a type alias.
     #[bin(ctx(code: Code))]
     #[derive(Debug, PartialEq, Eq)]
     enum AliasedBody {
+        /// Case matching selector 7.
         #[bin(tag(code = (7)))]
         Known(u8),
 
+        /// Unmatched selector with its payload.
         #[catch_all]
-        Unknown { code: Code, raw: u8 },
+        Unknown {
+            /// Original selector, captured from external context.
+            code: Code,
+
+            /// Payload byte retained for round-trip encoding.
+            raw: u8,
+        },
     }
 
     #[test]
@@ -167,29 +201,46 @@ mod macro_ {
         assert_eq!(other.to_bytes().unwrap(), [0x55]);
     }
 
+    /// Payload selected by a numeric namespace and a six-bit opcode.
     #[bin(ctx(fid: u8, code: u6))]
     #[derive(Debug, PartialEq, Eq)]
     enum NumericBody {
+        /// Namespace zero and opcode 7.
         #[bin(tag(fid = 0x00, code = 0x07))]
         Known(u8),
 
+        /// Retains both selectors when their combination is unrecognized.
         #[catch_all]
-        Unknown { fid: u8, code: u6, raw: u8 },
+        Unknown {
+            /// Original feature-set identifier.
+            fid: u8,
+
+            /// Original six-bit opcode.
+            code: u6,
+
+            /// Payload byte carried on the wire.
+            raw: u8,
+        },
     }
 
+    /// Parent that reconstructs wire discriminators from the selected child.
     #[bin]
     #[derive(Debug, PartialEq, Eq)]
     struct Message {
+        /// Two bits preceding the opcode.
         flags: u2,
 
+        /// Six-bit selector computed from the body when encoding.
         #[br(temp)]
         #[bw(calc = self.body.code())]
         opcode: u6,
 
+        /// Namespace byte computed from the body when encoding.
         #[br(temp)]
         #[bw(calc = self.body.fid())]
         feature_set_id: u8,
 
+        /// Child selected using both wire discriminators.
         #[br(ctx { fid = feature_set_id, code = opcode })]
         body: NumericBody,
     }
@@ -201,19 +252,28 @@ mod macro_ {
             assert_eq!(message.to_bytes().unwrap(), bytes);
         }
     }
+    /// Prefix-checked dispatch with an independent typed fallback layout.
     #[bin(ctx(fid: u8, code: u6, length: u8), magic = b"P")]
     #[derive(Debug, PartialEq, Eq)]
     enum WithFallback {
+        /// Context values select a counted byte payload.
         #[bin(tag(fid = 0x00, code = 0x07))]
         Known {
+            /// Exactly the number of bytes supplied by the length context.
             #[br(count = length)]
             bytes: Vec<u8>,
         },
 
-        // These are payload fields, not captured context, in a typed fallback.
+        /// Fallback whose named fields decode from the wire even when their names also occur in
+        /// context.
         Other {
+            /// Namespace byte read from the payload.
             fid: u8,
+
+            /// Six-bit opcode read from the payload.
             code: u6,
+
+            /// Two remaining bits completing the payload.
             flags: u2,
         },
     }
@@ -247,8 +307,10 @@ mod macro_ {
         assert_eq!(known, WithFallback::Known { bytes: vec![0xab] });
     }
 
+    /// Decode-only discriminator without a fallback variant.
     #[bin(ctx(code: u6), read_only)]
     enum Closed {
+        /// Byte payload accepted for selector 7.
         #[bin(tag(code = 0x07))]
         Known(u8),
     }
@@ -279,10 +341,13 @@ mod macro_ {
             Ok(Closed::Known(0xab))
         ));
     }
+    /// Checks that receive-side context forwarding allows context-free encoding.
     #[bin(ctx(code: u8))]
     struct DecodeOnlyParent {
+        /// On-wire byte count passed to the nested child.
         length: u8,
 
+        /// Child sized by the preceding length.
         #[br(ctx { code = length })]
         body: Child,
     }
@@ -300,8 +365,10 @@ mod macro_ {
         };
     }
 
+    /// Checks context references inside macro invocation arguments.
     #[bin(ctx(n: u8))]
     struct MacroContext {
+        /// Temporary byte calculated from the externally supplied n.
         #[br(temp)]
         #[bw(calc = ctx_value!((n: u8)))]
         value: u8,
@@ -321,35 +388,54 @@ mod macro_ {
 mod wildcard {
     use bnb::{bin, u6};
 
+    /// Source of the channel discriminator used in body dispatch.
     #[derive(Clone, Copy, Debug, PartialEq, Eq)]
     enum Channel {
+        /// Traffic-channel interpretation of the opcode.
         Traffic,
+
+        /// Control-channel interpretation of the opcode.
         Control,
     }
 
-    // Shaped like NXDN layer 3: most codes mean the same on both channels, a few collide.
+    /// Payload selected by opcode and channel, as in NXDN layer 3. Most opcodes are shared and a
+    /// few have channel-specific meanings.
     #[bin(ctx(channel: Channel, code: u6))]
     #[derive(Debug, PartialEq, Eq)]
     enum Body {
-        // Declared before the more specific variants on purpose: specificity, not source
-        // order, decides which is tested first.
+        /// Code 1 default declared first. The two channel-specific variants take priority
+        /// through their more specific tags.
         #[bin(tag(code = 0x01))]
         AnyChannel(u8),
 
+        /// Code 1 on the traffic channel.
         #[bin(tag(channel = Channel::Traffic, code = 0x01))]
         TrafficOnly(u8),
 
+        /// Code 1 on the control channel.
         #[bin(tag(channel = Channel::Control, code = 0x01))]
         ControlOnly(u8),
 
+        /// Code 4 on either channel.
         #[bin(tag(code = 0x04))]
         Shared(u8),
 
+        /// Code 24 on the control channel.
         #[bin(tag(channel = Channel::Control, code = 0x18))]
         ControlSite(u8),
 
+        /// Unmatched selector values with their original payload byte.
         #[catch_all]
-        Unknown { raw: u8, channel: Channel, code: u6 },
+        Unknown {
+            /// Original unmatched payload byte.
+            raw: u8,
+
+            /// Channel value captured from context.
+            channel: Channel,
+
+            /// Unmatched opcode supplied through context.
+            code: u6,
+        },
     }
 
     fn decode(channel: Channel, code: u8) -> Body {
@@ -428,43 +514,67 @@ mod wildcard {
 mod wildcard_exhaustive {
     use bnb::{BitEnum, bin, u1, u6};
 
+    /// Source of the channel discriminator used in body dispatch.
     #[derive(BitEnum, Clone, Copy, Debug, PartialEq, Eq)]
     #[bit_enum(u1)]
     enum Channel {
+        /// Traffic-channel interpretation of the opcode.
         Traffic,
+
+        /// Control-channel interpretation of the opcode.
         Control,
     }
 
+    /// Payload selected by a combination of context values.
     #[bin(ctx(channel: Channel, code: u6))]
     #[derive(Debug, Clone, PartialEq, Eq)]
     enum Body {
+        /// Code 1 wildcard shadowed by the channel-specific cases.
         #[bin(tag(code = 0x01))]
         Any(u8),
 
+        /// Code 1 payload on the traffic channel.
         #[bin(tag(channel = Channel::Traffic, code = 0x01))]
         Traffic(u8),
 
+        /// Code 1 payload on the control channel.
         #[bin(tag(channel = Channel::Control, code = 0x01))]
         Control(u8),
 
+        /// Code 4 on either channel.
         #[bin(tag(code = 0x04))]
         Shared(u8),
 
+        /// Unmatched selector values with their original payload byte.
         #[catch_all]
-        Unknown { channel: Channel, code: u6, raw: u8 },
+        Unknown {
+            /// Channel value captured from context.
+            channel: Channel,
+
+            /// Unmatched opcode supplied through context.
+            code: u6,
+
+            /// Original unmatched payload byte.
+            raw: u8,
+        },
     }
 
+    /// Two-byte message passing its channel and opcode into body dispatch.
     #[bin(big)]
     #[derive(Debug, Clone, PartialEq, Eq)]
     struct Packet {
+        /// Leading flag independent of the dispatch choice.
         flag: u1,
 
+        /// Stored channel supplied as context.
         channel: Channel,
 
+        /// Six-bit selector derived from the body when encoding.
         #[br(temp)]
         #[bw(calc = self.body.code())]
         code: u6,
 
+        /// Byte payload selected by both context values.
         #[br(ctx { channel, code })]
         body: Body,
     }
@@ -503,21 +613,38 @@ mod wildcard_exhaustive {
 mod wildcard_shapes {
     use bnb::{bin, u2, u4};
 
-    // Declared least specific first, with tag order different from `ctx` order.
+    /// Conjunctions of one, two or three conditions, declared least specific first and in a
+    /// different order from the context parameters.
     #[bin(ctx(a: u2, b: u2, c: u4))]
     #[derive(Debug, PartialEq)]
     enum Three {
+        /// Least-specific match requiring c = 1.
         #[bin(tag(c = 1))]
         C(u8),
 
+        /// Match requiring b = c = 1.
         #[bin(tag(c = 1, b = 1))]
         Bc(u8),
 
+        /// Most-specific match requiring a = b = c = 1.
         #[bin(tag(b = 1, a = 1, c = 1))]
         Abc(u8),
 
+        /// Unmatched context combination preserved with the payload.
         #[catch_all]
-        Other { a: u2, b: u2, c: u4, raw: u8 },
+        Other {
+            /// First two-bit context value.
+            a: u2,
+
+            /// Second two-bit context value.
+            b: u2,
+
+            /// Four-bit context value.
+            c: u4,
+
+            /// Unmatched payload byte.
+            raw: u8,
+        },
     }
 
     #[test]
@@ -546,15 +673,19 @@ mod wildcard_shapes {
         );
     }
 
+    /// Checks context dispatch after the mandatory AA prefix.
     #[bin(magic = b"\xAA", ctx(a: u2, c: u4))]
     #[derive(Debug, PartialEq)]
     enum Prefixed {
+        /// Matches c = 2 across values of a.
         #[bin(tag(c = 2))]
         Any(u8),
 
+        /// More-specific case matching a = 3 and c = 2.
         #[bin(tag(a = 3, c = 2))]
         Specific(u8),
 
+        /// Byte payload used when both predicates miss.
         Fallback(u8),
     }
 
@@ -576,12 +707,15 @@ mod wildcard_shapes {
         assert_eq!(Prefixed::Any(5).to_bytes().unwrap(), [0xAA, 5]);
     }
 
+    /// Least-significant-bit-first payload used to check wildcard dispatch.
     #[bin(bits = lsb, ctx(a: u2, c: u4))]
     #[derive(Debug, PartialEq)]
     enum Lsb {
+        /// Four-bit payload for c = 2.
         #[bin(tag(c = 2))]
         Any(u4),
 
+        /// More-specific four-bit payload for a = 3 and c = 2.
         #[bin(tag(a = 3, c = 2))]
         Specific(u4),
     }

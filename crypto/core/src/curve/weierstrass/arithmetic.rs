@@ -135,7 +135,10 @@ impl<const N: usize> Modulus<N> {
 
 /// A `2B`-bit product as low and high halves.
 pub(crate) struct Wide<const N: usize> {
+    /// Least significant N limbs of the double-width value.
     low: [u64; N],
+
+    /// Most significant N limbs of the double-width value.
     high: [u64; N],
 }
 

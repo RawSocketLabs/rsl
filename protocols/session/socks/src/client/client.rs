@@ -9,8 +9,10 @@ use crate::Version;
 /// Select a backend on the builder to obtain a client with connection methods.
 /// Shared settings are retained internally; no backend-free client can be built publicly.
 pub struct Client {
+    /// Authentication configuration for the selected protocol version.
     pub(super) configuration: Configuration,
 
+    /// Shared time budget for connection setup and negotiation.
     #[cfg_attr(
         not(any(feature = "blocking", feature = "tokio", feature = "mio")),
         expect(

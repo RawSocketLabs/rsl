@@ -16,10 +16,14 @@ fn ports_sane(c: &Config) -> Result<(), String> {
     }
 }
 
+/// Port range with a construction-time ordering check.
 #[bin(big, validate = ports_sane)]
 #[derive(Debug, PartialEq, Eq, Clone)]
 struct Config {
+    /// Lower endpoint of the configured range.
     min_port: u16,
+
+    /// Upper endpoint of the configured range.
     max_port: u16,
 }
 

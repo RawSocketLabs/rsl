@@ -32,7 +32,7 @@ impl BlockReg for Reg {}
 #[derive(BitEnum, Clone, Copy, Debug, PartialEq, Eq)]
 #[bit_enum(u2)]
 pub(super) enum ClockNonOverlap {
-    /// Nominal.
+    /// Use the nominal non-overlap interval without a timing adjustment.
     Nominal,
 
     /// +450 ps.

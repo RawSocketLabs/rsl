@@ -4,7 +4,7 @@ use bnb::{BitEnum, WireLen, bin, bitfield, u3, u4};
 
 /// The DNS operation code (RFC 1035 §4.1.1 OPCODE).
 ///
-/// Dual-use: an unregistered opcode (e.g. NOTIFY=4, UPDATE=5) is preserved as
+/// Dual-use: an opcode without a named variant (e.g. NOTIFY=4, UPDATE=5) is preserved as
 /// [`Op::Other`] rather than rejected.
 //~ models rfc1035#4.1.1 part="OPCODE"
 #[derive(BitEnum, Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -27,12 +27,12 @@ pub enum Op {
 
 /// The 4-bit response code (RFC 1035 §4.1.1 RCODE).
 ///
-/// Dual-use: an unregistered rcode is preserved as [`RCode::Other`].
+/// Dual-use: an RCODE without a named variant is preserved as [`RCode::Other`].
 //~ models rfc1035#4.1.1 part="RCODE"
 #[derive(BitEnum, Clone, Copy, Debug, Default, PartialEq, Eq)]
 #[bit_enum(u4)]
 pub enum RCode {
-    /// No error.
+    /// The server completed the query without reporting an error.
     #[default]
     NoError,
 
@@ -68,16 +68,16 @@ pub struct State {
     /// The 4-bit operation code.
     pub op: Op,
 
-    /// Authoritative Answer.
+    /// The responder is authoritative for the queried name.
     pub authoritative: bool,
 
-    /// `TrunCation`.
+    /// The message was truncated to fit the transport.
     pub truncated: bool,
 
-    /// Recursion Desired.
+    /// The requester asks the server to resolve the query recursively.
     pub recursion_desired: bool,
 
-    /// Recursion Available.
+    /// The responder supports recursive resolution.
     pub recursion_available: bool,
 
     /// The reserved Z bits (must be zero per the RFC; retained verbatim — dual-use).

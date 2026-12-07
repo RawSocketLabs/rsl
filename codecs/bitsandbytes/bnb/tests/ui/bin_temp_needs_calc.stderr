@@ -1,6 +1,7 @@
 error: a `#[br(temp)]` field is not stored, so it needs `#[bw(calc = <expr>)]` to encode
-  --> tests/ui/bin_temp_needs_calc.rs:9:5
+  --> tests/ui/bin_temp_needs_calc.rs:11:5
    |
- 9 | /     #[br(temp)]
-10 | |     count: u16,
+11 | /     /// Read-only local used to size the payload.
+12 | |     #[br(temp)]
+13 | |     count: u16,
    | |______________^

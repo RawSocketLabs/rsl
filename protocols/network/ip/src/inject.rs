@@ -3,7 +3,7 @@
 //!
 //! [`Ip`] is the piece that makes a whole stack correct: on the compliant
 //! [`encode`](rawsock::ProtocolExt::encode) it hands its payload the IPv4 **pseudo-header**
-//! (source/destination/protocol) in a child [`Context`], so the L4 layer (UDP/TCP) can compute
+//! (source/destination/protocol) in a child [`rawsock::Context`], so the L4 layer (UDP/TCP) can compute
 //! its checksum — then it fills its own `total_length` and `protocol` from the payload and
 //! computes the IPv4 **header checksum**. [`encode_raw`](rawsock::ProtocolExt::encode_raw)
 //! emits everything verbatim (dual-use).
@@ -11,7 +11,7 @@
 use crate::Ipv4Header;
 use rawsock::{Context, Layer, Protocol, Pseudo, internet_checksum};
 
-/// An IPv4 layer for rawsock composition: an [`Ipv4Header`](crate::Ipv4Header) over an L4
+/// An IPv4 layer for rawsock composition: an [`Ipv4Header`] over an L4
 /// payload `P`.
 #[derive(Clone, Debug)]
 pub struct Ip<P> {

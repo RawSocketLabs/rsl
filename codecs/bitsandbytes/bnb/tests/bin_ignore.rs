@@ -6,15 +6,19 @@ mod macro_ {
 
     use bnb::{bin, u4, u12};
 
+    /// Message with metadata stored only in memory.
     #[bin]
     #[derive(Debug, PartialEq, Eq, Clone)]
     struct Frame {
+        /// Leading four bits of the wire image.
         tag: u4,
 
+        /// Twelve data bits following the tag.
         payload: u12,
 
+        /// In-memory metadata omitted from the wire.
         #[brw(ignore)]
-        note: u32, // in-memory metadata, never serialized
+        note: u32,
     }
 
     #[test]
@@ -48,13 +52,15 @@ mod macro_ {
         assert_eq!(f.note, 7);
     }
 
-    // A memoised field: never on the wire, but its `calc` names the value it should hold, so
-    // the canonical helpers compare and recompute it.
+    /// Message with an in-memory cache derived from the transmitted byte. Canonical comparison
+    /// and repair use the calculation to check or refresh it.
     #[bin]
     #[derive(Debug, PartialEq, Eq, Clone)]
     struct Cached {
+        /// Byte used to derive the cached value.
         raw: u8,
 
+        /// In-memory cache whose canonical value is twice the input byte.
         #[brw(ignore)]
         #[bw(calc = u16::from(self.raw) * 2)]
         doubled: u16,

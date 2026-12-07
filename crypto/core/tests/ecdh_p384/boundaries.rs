@@ -109,7 +109,9 @@ fn negated_generator_has_the_generator_x_coordinate() {
     );
 }
 
+/// Scripted entropy source supplying one repeated byte per fill.
 struct CountingSource {
+    /// Remaining fill values, consumed from the end of the vector.
     fills: Vec<u8>,
 }
 

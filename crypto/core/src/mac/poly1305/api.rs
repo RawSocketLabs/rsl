@@ -19,6 +19,7 @@ use crate::{CryptoError, Result, SecretBytes, block_buffer::BlockBuffer, mac::Ma
 ///
 /// Non-`Clone`, redacted, and zeroized on drop. Consumed by [`Poly1305::new`].
 pub struct Poly1305Key {
+    /// One-time key containing the r and s halves.
     bytes: SecretBytes<KEY_BYTES>,
 }
 
@@ -94,8 +95,13 @@ impl TryFrom<&[u8]> for Poly1305Tag {
 /// Input may arrive in any fragmentation; the state buffers a partial 16-byte block. See the
 /// [`poly1305` teaching page](crate::mac::poly1305) for the published example.
 pub struct Poly1305 {
+    /// Prepared one-time authentication key.
     key: OneTimeKey,
+
+    /// Polynomial evaluation after complete input blocks.
     accumulator: Accumulator,
+
+    /// Partial message block retained between updates.
     pending: BlockBuffer<BLOCK_BYTES>,
 }
 

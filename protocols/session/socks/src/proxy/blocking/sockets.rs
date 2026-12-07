@@ -10,8 +10,13 @@ use crate::error::Error;
 
 /// Cancellation closes both sockets, including a target registered after shutdown starts.
 pub(super) struct Sockets {
+    /// Client socket handle kept to interrupt session I/O.
     client: TcpStream,
+
+    /// Outbound socket handle, once registered by the session worker.
     target: Option<TcpStream>,
+
+    /// Whether shutdown was requested, including before the target was registered.
     cancelled: bool,
 }
 

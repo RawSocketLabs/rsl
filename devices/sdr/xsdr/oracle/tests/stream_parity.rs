@@ -38,7 +38,7 @@ const TIMEOUT: Duration = Duration::from_millis(100);
 /// One step of a session, as libusdr's calls and xsdr's method.
 #[derive(Clone, Copy, Debug)]
 enum Call {
-    /// `/dm/rate/master`: both directions at one rate.
+    /// `/dm/rate/master` sample rate for both directions, in samples per second.
     Rate(u32),
 
     /// Create the RX stream on these channels with this many samples per packet.
@@ -56,7 +56,8 @@ enum Call {
     /// Sync with this type, then start.
     StartWith(StreamSync),
 
-    /// `/dm/sdr/0/rfe/throttle`.
+    /// `/dm/sdr/0/rfe/throttle`: optional send and skip counts, each encoded as its burst count
+    /// minus one.
     Throttle(Option<(u8, u8)>),
 
     /// The stream's `"ready"` option.

@@ -34,10 +34,13 @@ use super::{BufSource, MAX_DECODE_DEPTH};
 #[cfg(feature = "std")]
 #[derive(Clone, Debug)]
 pub struct SeekReader<R> {
+    /// Seekable byte source backing the bit cursor.
     inner: R,
 
+    /// Absolute bit offset of the next read.
     bit_pos: usize,
 
+    /// Bit and byte ordering used to interpret values.
     layout: Layout,
 
     /// Nesting of generated element loops; see [`MAX_DECODE_DEPTH`].

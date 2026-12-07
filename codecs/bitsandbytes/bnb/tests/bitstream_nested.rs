@@ -6,20 +6,28 @@ mod macro_ {
 
     use bnb::{BitDecode, BitEncode, BitReader, BitWriter, ErrorKind, FixedBitLen, u4, u12};
 
+    /// Sixteen-bit child written into its parent’s bit stream.
     #[derive(BitDecode, BitEncode, Debug, PartialEq, Eq, Clone, Copy)]
     struct Inner {
+        /// Child’s first four bits.
         a: u4,
-        b: u12, // 16 bits
+
+        /// Remaining twelve bits of the child.
+        b: u12,
     }
 
+    /// Unaligned nested child followed by a trailer in the same 32-bit stream.
     #[derive(BitDecode, BitEncode, Debug, PartialEq, Eq, Clone, Copy)]
     struct Outer {
+        /// Four bits preceding the child.
         tag: u4,
 
+        /// Child beginning inside the first wire byte.
         #[nested]
-        inner: Inner, // 16 bits, recursed into
+        inner: Inner,
 
-        trailer: u12, // 4 + 16 + 12 = 32 bits
+        /// Twelve bits immediately following the child.
+        trailer: u12,
     }
 
     fn sample() -> Outer {

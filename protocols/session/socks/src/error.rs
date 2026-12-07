@@ -52,7 +52,7 @@ pub enum Error {
     #[error("SOCKS request failed: {0:?}")]
     Reply(ReplyCode),
 
-    /// Only CONNECT is supported by this session layer.
+    /// The peer requested a command the selected server entry point does not handle.
     #[error("unsupported SOCKS command: {0:?}")]
     UnsupportedCommand(Command),
 
@@ -102,7 +102,7 @@ pub enum Error {
     #[error("no SOCKS server policy configured")]
     MissingPolicy,
 
-    /// The peer's version is not accepted by this server.
+    /// The version byte received from the peer that this server rejected.
     #[error("SOCKS version {0} is not accepted")]
     VersionNotAccepted(u8),
 }
@@ -236,9 +236,11 @@ mod unit {
     #[test]
     fn unrelated_dispatch_errors_retain_all_details() {
         // Deliberately shares the diagnostic name; only type identity may match.
+        /// Test-only codec whose diagnostic name matches the production endpoint type.
         #[bnb::bin(big)]
         #[derive(Debug)]
         enum Endpoint {
+            /// The sole recognized tag in the test codec.
             #[bin(magic = 1u8)]
             Known,
         }
@@ -297,6 +299,7 @@ mod unit {
 
     #[test]
     fn reader_io_error_preserves_owned_source() {
+        /// Test error carrying a numeric marker to verify preservation of the owned source.
         #[derive(Debug, thiserror::Error)]
         #[error("scripted transport failure")]
         struct TransportFault(u32);

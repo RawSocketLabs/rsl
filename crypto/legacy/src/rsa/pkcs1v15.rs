@@ -8,8 +8,8 @@
 //!
 //! | Operation | Encoded message `EM`, exactly `k` bytes |
 //! | --- | --- |
-//! | encryption | `00 || 02 || PS(nonzero random bytes) || 00 || M` |
-//! | signature | `00 || 01 || PS(FF bytes) || 00 || DigestInfo` |
+//! | encryption | `00 \|\| 02 \|\| PS(nonzero random bytes) \|\| 00 \|\| M` |
+//! | signature | `00 \|\| 01 \|\| PS(FF bytes) \|\| 00 \|\| DigestInfo` |
 //!
 //! Here `k` is the modulus length in bytes and every padding string is at least eight bytes.
 //! Encryption therefore accepts at most `k - 11` message bytes. Signature encoding includes the
@@ -481,6 +481,7 @@ fn bytes_equal(left: &[u8], right: &[u8]) -> bool {
 mod unit {
     use super::*;
 
+    /// Test random source that returns only zeros to exercise padding failure.
     struct ZeroSource;
 
     impl RandomSource for ZeroSource {
@@ -492,6 +493,7 @@ mod unit {
 
     #[test]
     fn encryption_encoding_places_nonzero_padding_and_delimiter() {
+        /// Deterministic source whose next output byte advances modulo 256.
         struct Incrementing(u8);
         impl RandomSource for Incrementing {
             fn fill_bytes(&mut self, output: &mut [u8]) -> Result<()> {

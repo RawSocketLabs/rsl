@@ -16,7 +16,10 @@ struct Celsius(f32);
 #[bin(big)]
 #[derive(Debug, PartialEq, Eq, Clone)]
 struct Battery {
+    /// Reported charge level as a percentage.
     percent: u8,
+
+    /// Reported battery voltage in millivolts.
     millivolts: u16,
 }
 
@@ -25,26 +28,35 @@ struct Battery {
 #[bitflags(u8)]
 #[derive(Debug, PartialEq, Eq, Clone, Copy)]
 struct Presence {
+    /// An authentication token follows the temperature.
     has_auth: bool,
+
+    /// The reading includes a battery report.
     has_battery: bool,
 }
 
+/// Sensor reading with flag-selected optional fields.
 #[bin(big)]
 #[derive(Debug, PartialEq, Clone)]
 struct Reading {
+    /// Identifier of the reporting sensor.
     sensor_id: u8,
 
+    /// Declares which optional fields follow.
     flags: Presence,
 
+    /// Temperature in degrees Celsius, encoded in signed hundredths.
     #[br(map = |raw: u16| Celsius(f32::from(i16::from_ne_bytes(raw.to_ne_bytes())) / 100.0))]
     #[bw(map = encode_temperature)]
     temp: Celsius,
 
+    /// Token present when the authentication flag is set.
     #[br(if(flags.has_auth()))]
-    auth_token: Option<u32>, // an optional scalar
+    auth_token: Option<u32>,
 
+    /// Power measurements present when the battery flag is set.
     #[br(if(flags.has_battery()))]
-    battery: Option<Battery>, // an optional nested message
+    battery: Option<Battery>,
 }
 
 #[allow(clippy::cast_possible_truncation)] // Quantize hundredths of a degree to signed 16-bit storage.

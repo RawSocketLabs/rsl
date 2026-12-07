@@ -22,16 +22,21 @@ use bnb::{BitDecode, BitError, ErrorKind, Source, StreamBitReader, bin};
 #[bin(big, read_only)]
 #[derive(Debug, PartialEq)]
 struct Route {
+    /// Route metric preceding the hop list.
     metric: u8,
 
+    /// Hop identifiers following a one-byte count.
     #[brw(count_prefix = u8)]
     hops: Vec<u16>,
 }
 
+/// Record payload decoded within the declared byte region.
 #[derive(Debug, PartialEq)]
 enum Body {
+    /// Route metric and hop sequence.
     Route(Route),
 
+    /// Name bytes occupying the record body.
     Name(Vec<u8>),
 
     /// A kind this version does not know, kept as its number: the body was stepped over.
@@ -58,9 +63,11 @@ fn record<S: Source>(r: &mut S) -> Result<Body, BitError> {
     Ok(body)
 }
 
+/// Length-delimited input record decoded according to its kind.
 #[bin(big, read_only)]
 #[derive(Debug, PartialEq)]
 struct Record {
+    /// Decoded payload restricted to this record’s declared length.
     #[br(parse_with = record)]
     body: Body,
 }

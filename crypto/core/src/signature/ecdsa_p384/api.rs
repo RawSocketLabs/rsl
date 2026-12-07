@@ -29,6 +29,7 @@ const SIGNATURE_LEN: usize = 96;
 /// randomness enters a signature. See the [`ecdsa_p384` teaching
 /// page](crate::signature::ecdsa_p384) for a published example.
 pub struct EcdsaP384SigningKey {
+    /// Validated private scalar in fixed-width big-endian encoding.
     bytes: SecretBytes<SCALAR_LEN>,
 }
 
@@ -113,6 +114,7 @@ impl fmt::Debug for EcdsaP384SigningKey {
 /// See the [`ecdsa_p384` teaching page](crate::signature::ecdsa_p384) for a published example.
 #[derive(Clone, Copy, Eq, Hash, PartialEq)]
 pub struct EcdsaP384VerifyingKey {
+    /// Validated public point in uncompressed SEC 1 encoding.
     bytes: [u8; ENCODED_LEN],
 }
 

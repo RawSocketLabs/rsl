@@ -67,89 +67,205 @@ const REFERENCE_TIERS: &[&str] = &[
     "historical",
 ];
 
+/// Catalog entry describing a skill and its relationships.
 #[derive(Debug)]
 struct SkillManifest {
+    /// Location used to validate package layout and report errors.
     path: PathBuf,
+
+    /// Canonical identifier used by catalog relationships.
     id: String,
+
+    /// Installable directory under `skills`, empty for planned entries.
     package: String,
+
+    /// Publication state within the skill catalog.
     status: String,
+
+    /// Role in the catalog, such as a task or domain.
     kind: String,
+
+    /// Short description used in the catalog.
     summary: String,
+
+    /// Prerequisite skill identifiers, checked for dependency cycles.
     requires: Vec<String>,
+
+    /// Skills this entry directs work to.
     routes_to: Vec<String>,
+
+    /// Other relevant skills linked from this entry.
     related: Vec<String>,
+
+    /// Profiles this guidance applies to.
     profiles: Vec<String>,
+
+    /// Packs containing this skill.
     packs: Vec<String>,
+
+    /// Source records supporting the guidance.
     references: Vec<String>,
+
+    /// Checks used to validate the skill.
     validation: Vec<String>,
+
+    /// Deliverables expected when the skill runs.
     outputs: Vec<String>,
+
+    /// Older identifiers recognized for compatibility.
     legacy_ids: Vec<String>,
 }
 
+/// Base, capability, or preset used to select guidance.
 #[derive(Debug)]
 struct ProfileManifest {
+    /// Location used to check the profile directory and report errors.
     path: PathBuf,
+
+    /// Profile identifier used in catalog references.
     id: String,
+
+    /// Selects base, capability, or preset validation rules.
     kind: String,
+
+    /// Description of where this profile applies.
     summary: String,
+
+    /// Base profile selected by a preset.
     base: String,
+
+    /// Capabilities enabled by a preset.
     capabilities: Vec<String>,
+
+    /// Skills associated with this profile.
     skills: Vec<String>,
+
+    /// Additional capabilities implied by this capability.
     implies: Vec<String>,
 }
 
+/// Named group of skills distributed together.
 #[derive(Debug)]
 struct PackManifest {
+    /// Pack identifier referenced by skill entries.
     id: String,
+
+    /// Purpose of the grouping.
     summary: String,
+
+    /// Skill identifiers included in the pack.
     skills: Vec<String>,
 }
 
+/// Source record supporting guidance in the catalog.
 #[derive(Debug)]
 struct ReferenceManifest {
+    /// Location used to validate the source tier directory.
     path: PathBuf,
+
+    /// Identifier that skills use to cite this source.
     id: String,
+
+    /// Source category used to organize references.
     tier: String,
+
+    /// Human-readable source title.
     title: String,
+
+    /// Address or location of the source.
     locator: String,
+
+    /// Version or snapshot reviewed.
     revision: String,
+
+    /// Terms governing use of the source.
     license: String,
+
+    /// What the source establishes for the guidance.
     use_description: String,
+
+    /// Limits on applying its evidence.
     limitations: String,
+
+    /// Recorded review date.
     reviewed: String,
+
+    /// When to revisit the source.
     refresh: String,
 }
 
+/// Transition between catalog entries and its effect on existing installations.
 #[derive(Debug)]
 struct MigrationManifest {
+    /// Identifier of the transition record.
     id: String,
+
+    /// Identifier before migration.
     from: String,
+
+    /// Replacement identifier.
     to: String,
+
+    /// Availability of the migration.
     status: String,
+
+    /// Version or point where the change was introduced.
     introduced: String,
+
+    /// Observable effect of the transition.
     behavior_change: String,
+
+    /// Action adopters should take for an existing installation.
     install_action: String,
+
+    /// Behavior or content preserved across the transition.
     retained: Vec<String>,
+
+    /// Behavior or content affected by the transition.
     changed: Vec<String>,
 }
 
+/// Catalog record for a worked example and its supporting evidence.
 #[derive(Debug)]
 struct ExampleManifest {
+    /// Manifest location used to resolve the example document.
     path: PathBuf,
+
+    /// Identifier used in the example catalog.
     id: String,
+
+    /// Title presented to readers.
     title: String,
+
+    /// Skills illustrated by the example.
     skills: Vec<String>,
+
+    /// Profiles for which the example is relevant.
     profiles: Vec<String>,
+
+    /// Source used to derive the example.
     source: String,
+
+    /// Revision used for the recorded source.
     revision: String,
+
+    /// How the example was derived.
     provenance: String,
+
+    /// Checks supporting the example.
     validation: Vec<String>,
+
+    /// Path to the worked example relative to this manifest.
     document: String,
 }
 
+/// Manifest fields awaiting consumption by the typed parser.
 #[derive(Debug)]
 struct Document {
+    /// Source location included in parse errors.
     path: PathBuf,
+
+    /// Raw values keyed by field name, removed as fields are consumed.
     values: BTreeMap<String, String>,
 }
 

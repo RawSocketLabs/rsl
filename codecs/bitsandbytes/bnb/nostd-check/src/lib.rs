@@ -22,33 +22,46 @@ use alloc::vec::Vec;
 // the macro-generated `::renamed_bnb::…` paths resolve via `proc-macro-crate`.
 use renamed_bnb::{BitEnum, BitError, NormalizeEnumAliases, bin, bitfield, u4};
 
+/// Packed byte used to exercise generated bitfield accessors without std.
 #[bitfield(u8, bits = msb)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Nibbles {
+    /// Most significant four bits of the packed byte.
     hi: u4,
+
+    /// Least significant four bits of the packed byte.
     lo: u4,
 }
 
+/// Closed discriminator used to exercise checked integer conversion.
 #[derive(BitEnum, Clone, Copy, Debug, PartialEq, Eq)]
 #[bit_enum(u8, closed)]
 #[repr(u8)]
 pub enum Kind {
+    /// Request discriminator with wire value 1.
     Ping = 1,
+
+    /// Reply discriminator with wire value 2.
     Pong = 2,
 }
 
 // magic + reserved + a sub-byte run (so the right-tool guard passes) + a
 // count-driven Vec payload.
+/// Magic-prefixed frame exercising generated decoding and canonical reserved bits.
 #[bin(magic = 0x7Eu8)]
 #[derive(Debug, PartialEq, Eq, Clone)]
 pub struct Frame {
+    /// Four-bit tag in the header.
     tag: u4,
 
+    /// Reserved low nibble emitted canonically by the spec-value encoder.
     #[reserved]
     rsv: u4,
 
+    /// Number of payload bytes the decoder must read.
     n: u8,
 
+    /// Counted payload following the header.
     #[br(count = n)]
     data: Vec<u8>,
 }
@@ -62,12 +75,15 @@ pub fn parse(bytes: &[u8]) -> Option<Frame> {
 #[bin(big)]
 #[derive(Debug)]
 pub enum Incremental {
+    /// Two-byte magic AB.
     #[bin(magic = b"AB")]
     Long,
 
+    /// Single-byte magic A, also a prefix of the longer match.
     #[bin(magic = b"A")]
     Short,
 
+    /// Fallback retaining the unmatched byte.
     Raw(u8),
 }
 
@@ -82,8 +98,10 @@ pub fn pull_incremental(
     }
 }
 
+/// Decode-only frame with a payload length supplied by the caller.
 #[bin(read_only, ctx(count: usize))]
 pub struct Directional {
+    /// Payload read using the external byte count.
     #[br(count = count)]
     bytes: Vec<u8>,
 }
@@ -99,13 +117,16 @@ pub fn pull_directional(
 #[bin(big)]
 #[derive(Debug)]
 pub enum ClosedInteger {
+    /// Only accepted integer discriminator (1).
     #[bin(magic = 1u8)]
     Known,
 }
 
+/// Closed byte-string discriminator used to exercise dispatch diagnostics.
 #[bin(big)]
 #[derive(Debug)]
 pub enum ClosedBytes {
+    /// Only accepted byte-string discriminator (OK).
     #[bin(magic = b"OK")]
     Known,
 }
@@ -129,6 +150,7 @@ fn observed<T: 'static>(error: Option<BitError>) -> Option<renamed_bnb::Dispatch
 #[bin(big, validate = Checked::check)]
 #[derive(Debug)]
 pub struct Checked {
+    /// Builder input accepted in the inclusive range 0–3.
     level: u8,
 }
 
@@ -165,19 +187,26 @@ pub fn pack(hi: u4, lo: u4) -> u8 {
     Nibbles::new().with_hi(hi).with_lo(lo).to_be_bytes()[0]
 }
 
+/// Open discriminator used to check normalization through nested containers.
 #[derive(BitEnum, Clone, Copy)]
 #[bit_enum(u8)]
 #[repr(u8)]
 pub enum OpenKind {
+    /// Named representation of wire value 2.
     Named = 2,
 
+    /// Carries a raw discriminator, including aliases supplied by a caller.
     #[catch_all]
     Other(u8),
 }
 
+/// Builder fixture with nested enum aliases and an independent byte payload.
 #[derive(renamed_bnb::BitsBuilder)]
 pub struct Aliases {
+    /// Optional pairs traversed during alias normalization.
     values: Option<Vec<[OpenKind; 2]>>,
+
+    /// Raw bytes preserved during enum normalization.
     opaque: Vec<u8>,
 }
 

@@ -37,9 +37,13 @@ fn seal_fragments(
     (records, sealer.finish().unwrap())
 }
 
+/// Stores emitted records so tests can inspect order and termination.
 #[derive(Default)]
 struct RecordingSink {
+    /// Non-final records in write order.
     data: Vec<DataRecord<Aes256GcmTag>>,
+
+    /// Terminal record, once written.
     final_record: Option<FinalRecord<Aes256GcmTag>>,
 }
 
@@ -63,9 +67,13 @@ impl RecordSink<Aes256GcmTag> for RecordingSink {
     }
 }
 
+/// Stores opened plaintext separately for data and final records.
 #[derive(Default)]
 struct RecordingPlaintextSink {
+    /// Non-final plaintext chunks in delivery order.
     data: Vec<Vec<u8>>,
+
+    /// Plaintext delivered by the final callback.
     final_plaintext: Option<Vec<u8>>,
 }
 
@@ -302,6 +310,7 @@ fn zero_record_size_is_rejected_at_build_time() {
     ));
 }
 
+/// Accepts only record numbers zero and one to exercise nonce exhaustion.
 struct TwoNonceSequence;
 
 impl NonceSequence<Aes256GcmNonce> for TwoNonceSequence {
@@ -332,9 +341,15 @@ fn write_reserves_a_nonce_for_the_final_record_before_consuming_input() {
     assert_eq!(final_record.plaintext_len(), 0);
 }
 
+/// Rejects a selected non-final record write.
 struct FailingSink {
+    /// Outputs accepted before failure, in callback order.
     accepted: Vec<DataRecord<Aes256GcmTag>>,
+
+    /// Number of data callbacks attempted.
     calls: usize,
+
+    /// Zero-based index of the callback that returns an error.
     fail_on: usize,
 }
 
@@ -392,6 +407,7 @@ fn every_sink_failure_boundary_invalidates_the_sealer() {
     }
 }
 
+/// Panics during record delivery to exercise unwinding after a sink failure.
 struct PanickingSink;
 
 impl RecordSink<Aes256GcmTag> for PanickingSink {
@@ -426,6 +442,7 @@ fn a_caught_sink_panic_cannot_leave_reusable_nonce_state() {
     assert_eq!(sealer.write(b"later"), Err(CryptoError::StateInvalidated));
 }
 
+/// Accepts data callbacks and rejects the terminal record callback.
 struct FinalFailingSink;
 
 impl RecordSink<Aes256GcmTag> for FinalFailingSink {
@@ -458,9 +475,15 @@ fn finish_to_reports_final_sink_failure_after_consuming_the_sealer() {
     );
 }
 
+/// Rejects a selected non-final plaintext write.
 struct FailingPlaintextSink {
+    /// Outputs accepted before failure, in callback order.
     accepted: Vec<Vec<u8>>,
+
+    /// Number of data callbacks attempted.
     calls: usize,
+
+    /// Zero-based index of the callback that returns an error.
     fail_on: usize,
 }
 
@@ -527,6 +550,7 @@ fn every_plaintext_sink_failure_boundary_invalidates_the_opener() {
     }
 }
 
+/// Panics during plaintext delivery to exercise unwinding after a sink failure.
 struct PanickingPlaintextSink;
 
 impl RecordPlaintextSink for PanickingPlaintextSink {
@@ -559,6 +583,7 @@ fn a_caught_plaintext_sink_panic_cannot_redeliver_a_record() {
     );
 }
 
+/// Accepts data callbacks and rejects the terminal plaintext callback.
 struct FinalFailingPlaintextSink;
 
 impl RecordPlaintextSink for FinalFailingPlaintextSink {

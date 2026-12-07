@@ -25,7 +25,10 @@ use tracing::info;
 #[bitfield(u8, bits = msb)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct VersionIhl {
+    /// IP version in the first four bits.
     version: u4,
+
+    /// Internet header length in 32-bit words.
     ihl: u4,
 }
 
@@ -33,7 +36,10 @@ struct VersionIhl {
 #[bitfield(u8, bits = msb)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct Tos {
+    /// Differentiated Services Code Point.
     dscp: u6,
+
+    /// Explicit Congestion Notification bits.
     ecn: Ecn,
 }
 
@@ -41,9 +47,16 @@ struct Tos {
 #[derive(BitEnum, Clone, Copy, Debug, PartialEq, Eq)]
 #[bit_enum(u2)]
 enum Ecn {
+    /// Transport is not ECN-capable.
     NotEct,
+
+    /// ECN-capable transport using codepoint 1.
     Ect1,
+
+    /// ECN-capable transport using codepoint 0.
     Ect0,
+
+    /// Congestion experienced along the path.
     Ce,
 }
 
@@ -51,9 +64,16 @@ enum Ecn {
 #[bitfield(u16, bits = msb)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct FlagsFrag {
-    reserved: bool, // the "evil bit" (RFC 3514), always 0
+    /// Reserved flag, zero in a standard header.
+    reserved: bool,
+
+    /// Requests forwarding without fragmentation.
     dont_fragment: bool,
+
+    /// Another fragment follows this one.
     more_fragments: bool,
+
+    /// Fragment offset in eight-byte units.
     fragment_offset: u13,
 }
 
@@ -63,12 +83,16 @@ struct FlagsFrag {
 #[bit_enum(u8)]
 #[repr(u8)]
 enum Protocol {
+    /// IPv4 payload carrying an ICMP message.
     Icmp = 1,
 
+    /// IPv4 payload carrying a TCP segment.
     Tcp = 6,
 
+    /// IPv4 payload carrying a UDP datagram.
     Udp = 17,
 
+    /// Other protocol number retained verbatim.
     #[catch_all]
     Other(u8),
 }
@@ -79,33 +103,43 @@ enum Protocol {
 #[bin(big)]
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct Ipv4Header {
+    /// Packed IP version and header length.
     ver_ihl: VersionIhl,
 
+    /// Service codepoint and congestion notification bits.
     tos: Tos,
 
+    /// Byte length of the header plus payload.
     total_length: u16,
 
+    /// Identifier used to associate fragments for reassembly.
     identification: u16,
 
+    /// Fragmentation flags and offset.
     flags_frag: FlagsFrag,
 
+    /// Time to live, decremented during forwarding.
     ttl: u8,
 
+    /// Protocol carried after the header.
     protocol: Protocol,
 
     // A `calc` field: `to_bytes` writes the stored value verbatim, `to_canonical_bytes`
     // recomputes it. `#[builder(default)]` means the builder never asks for it (canonicalize
     // to fill it in). Having a non-`temp` `calc` field is what makes bnb generate
     // `to_canonical_bytes` / `is_canonical` / `canonical_diff` / `to_canonical` for this type.
+    /// Checksum over the IPv4 header.
     #[bw(calc = self.header_checksum())]
     #[builder(default)]
     checksum: u16,
 
     // The wire repr is a big-endian `u32`; `map` turns it into a real `Ipv4Addr`.
+    /// Source IPv4 address in network byte order.
     #[br(map = |raw: u32| Ipv4Addr::from(raw))]
     #[bw(map = |ip: &Ipv4Addr| u32::from(*ip))]
     src: Ipv4Addr,
 
+    /// Destination IPv4 address in network byte order.
     #[br(map = |raw: u32| Ipv4Addr::from(raw))]
     #[bw(map = |ip: &Ipv4Addr| u32::from(*ip))]
     dst: Ipv4Addr,

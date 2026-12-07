@@ -1,9 +1,13 @@
 use bnb::{BitDecode, BitEncode, BitReader, EncodeExt, ErrorKind, StreamBitReader, u4, u12};
 use std::io::Cursor;
 
+/// Two-byte fixture for the codec entry points.
 #[derive(BitDecode, BitEncode, Debug, PartialEq, Eq, Clone, Copy)]
 struct Word {
+    /// Leading four-bit field.
     a: u4,
+
+    /// Remaining twelve bits of the word.
     b: u12,
 }
 
@@ -60,13 +64,17 @@ fn decode_all_and_iter_of_empty_input_are_empty_not_an_error() {
     assert_eq!(Word::decode_iter(&[]).count(), 0);
 }
 
+/// Twelve-bit message used to exercise a partial trailing byte.
 #[derive(BitDecode, BitEncode, Debug, PartialEq, Eq, Clone, Copy)]
 struct Twelve {
+    /// Payload occupying one and a half bytes.
     v: u12,
 }
 
+/// Half-byte message used for sub-byte accounting.
 #[derive(BitDecode, BitEncode, Debug, PartialEq, Eq, Clone, Copy)]
 struct Nibble {
+    /// Four-bit payload.
     v: u4,
 }
 
@@ -106,6 +114,7 @@ fn decode_all_keeps_a_sub_byte_message_in_the_final_byte() {
 #[test]
 fn decode_all_and_iter_of_a_zero_width_type_are_no_progress() {
     use bnb::{BitDecode, BitError, Layout, Source};
+    /// Decoder that succeeds without consuming input.
     #[derive(Debug, PartialEq)]
     struct Zero;
     impl BitDecode for Zero {
@@ -152,6 +161,7 @@ fn encode_to_any_write() {
 
 #[test]
 fn encode_io_error_is_reported() {
+    /// Writer that returns a WriteZero error for every write.
     struct Full;
     impl std::io::Write for Full {
         fn write(&mut self, _: &[u8]) -> std::io::Result<usize> {

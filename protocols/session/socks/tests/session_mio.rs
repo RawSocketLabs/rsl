@@ -150,10 +150,18 @@ fn complete_backends_share_one_policy_and_verified_neutral_context() {
     }
 }
 
+/// Test transport exercising partial progress and temporary blocking.
 struct Fragmented {
+    /// Unread input bytes in wire order.
     input: VecDeque<u8>,
+
+    /// Shared capture of accepted output.
     output: Arc<Mutex<Vec<u8>>>,
+
+    /// Maximum bytes per successful operation.
     chunk: usize,
+
+    /// Operation count used to schedule simulated readiness failures.
     operations: usize,
 }
 
@@ -473,10 +481,18 @@ use std::{
     time::Duration,
 };
 
+/// Owned proxy thread and shutdown controls for integration tests.
 struct Running {
+    /// Bound address clients connect to.
     address: SocketAddr,
+
+    /// Handle used to request shutdown.
     stop: socks::proxy::mio::Shutdown,
+
+    /// Worker thread retained until joined.
     thread: Option<thread::JoinHandle<()>>,
+
+    /// Session failures captured by the worker.
     errors: Arc<Mutex<Vec<Error>>>,
 }
 impl Running {
@@ -855,6 +871,7 @@ fn maximum_credentials_survive_fairness_yields_and_fragmentation() {
     assert_eq!(exchange_stage(&mut server).unwrap(), Stage::Requested);
 }
 
+/// Test transport that counts repeated interruptions to check per-turn fairness.
 struct Interrupted(Arc<AtomicUsize>);
 impl Read for Interrupted {
     fn read(&mut self, _: &mut [u8]) -> io::Result<usize> {

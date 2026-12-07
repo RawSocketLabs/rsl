@@ -37,8 +37,13 @@ pub(super) const BASE_Y: [u64; 8] = [
 
 /// A point in RFC 8032 §5.2.4 projective coordinates `(X, Y, Z)`.
 pub(super) struct EdwardsPoint {
+    /// Numerator of the affine x-coordinate.
     x: FieldElement,
+
+    /// Numerator of the affine y-coordinate.
     y: FieldElement,
+
+    /// Common projective denominator.
     z: FieldElement,
 }
 

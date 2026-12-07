@@ -43,6 +43,7 @@ const BLOCK_BYTES: usize = 16;
 
 /// A distinct, owned 96-bit GCM initialization vector.
 pub(super) struct GcmIv96 {
+    /// Twelve IV bytes used to construct the initial counter.
     bytes: [u8; IV_BYTES],
 }
 
@@ -65,6 +66,7 @@ impl Drop for GcmIv96 {
 /// This remains distinct from [`CounterBlock`]: GCTR for the payload starts at `inc32(J_0)`, while
 /// tag masking applies GCTR with `J_0` itself.
 pub(super) struct PreCounterBlock {
+    /// Initial counter block formed by appending big-endian 1 to the IV.
     bytes: [u8; BLOCK_BYTES],
 }
 

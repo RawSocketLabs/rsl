@@ -17,8 +17,10 @@ use bnb::bin;
 #[bin(big)]
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct WireText {
+    /// Wire byte length of the text.
     n: u8,
 
+    /// Text bytes sized by the preceding length.
     #[br(count = n)]
     data: Vec<u8>,
 }
@@ -53,9 +55,11 @@ struct Celsius(i16);
 
 // --- (C) fallible conversion-trait form, via try_wire ---------------------------
 
+/// Unchecked wire representation converted to a validated percentage.
 #[bin(big)]
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct WirePercent {
+    /// Percentage byte checked against the upper bound of 100 during conversion.
     raw: u8,
 }
 

@@ -1,4 +1,6 @@
+/// Sample storage reused across processing blocks.
 pub struct ScratchBuffer {
+    /// Samples appended since the last block reset.
     samples: Vec<f32>,
 }
 

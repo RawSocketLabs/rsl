@@ -58,6 +58,7 @@ pub(super) const EDWARDS_D: [u64; LIMB_COUNT] = [
 
 /// A field element capable of containing secret-derived Edwards coordinates.
 pub(super) struct FieldElement {
+    /// Field coefficients in little-endian radix 2^56 order.
     limbs: [u64; LIMB_COUNT],
 }
 

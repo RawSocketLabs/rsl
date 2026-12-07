@@ -17,6 +17,7 @@ use crate::{
 /// A TCP BIND listener reply with an already-running peer-wait budget.
 /// Delaying `wait_for_peer` does not reset or postpone this budget.
 pub struct TcpBinding {
+    /// First-stage BIND result carrying the peer-wait deadline on its TCP stream.
     binding: Binding<Deadline>,
 }
 

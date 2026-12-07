@@ -7,16 +7,22 @@ mod macro_ {
 
     use bnb::{BitDecode, BitReader, bin, bitfield, u4, u12};
 
+    /// Sixteen-bit bitfield exercised as a single field codec.
     #[bitfield(u16, bits = msb)]
     #[derive(Clone, Copy, Debug, PartialEq, Eq)]
     struct Flags {
+        /// Four high-order bits.
         hi: u4,
+
+        /// Twelve low-order bits.
         lo: u12,
     }
 
+    /// Single-word message exercised as an embedded field codec.
     #[bin(big)]
     #[derive(Debug, PartialEq)]
     struct Msg {
+        /// Word passed through the nested codec.
         a: u16,
     }
 
@@ -42,19 +48,22 @@ mod macro_ {
         assert_eq!(f.to_be_bytes(), [0xAB, 0xCD]);
     }
 
-    // Backward compatibility: `#[nested]` is obsolete but still **accepted** (a no-op), so existing
-    // code keeps compiling. The same message decodes whether the marker is present or not.
+    /// Counted collection of nested messages after a leading tag. Its obsolete `#[nested]`
+    /// marker remains accepted as a no-op.
     #[bin(big)]
     #[derive(Debug, PartialEq)]
     struct Outer {
+        /// Tag preceding the collection count.
         tag: u8,
 
+        /// Temporary element count read from the wire.
         #[br(temp)]
         #[bw(calc = u8::try_from(self.items.len()).unwrap())]
         count: u8,
 
+        /// Collection decoded using the preceding count.
         #[br(count = count)]
-        #[nested] // tolerated, ignored
+        #[nested]
         items: Vec<Msg>,
     }
 

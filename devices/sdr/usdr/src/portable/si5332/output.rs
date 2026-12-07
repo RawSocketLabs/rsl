@@ -124,7 +124,7 @@ per_output!(
 #[bit_enum(u8)]
 #[repr(u8)]
 pub(super) enum DriverMode {
-    /// Off.
+    /// Disable the clock output driver.
     Off = 0,
 
     /// CMOS on the positive pin only.
@@ -160,7 +160,7 @@ pub(super) enum DriverMode {
     /// HCSL, 42.5 Ω internal termination.
     Hcsl42Internal = 11,
 
-    /// LVPECL.
+    /// Drive the clock pair with LVPECL levels.
     Lvpecl = 12,
 
     /// Any other value.

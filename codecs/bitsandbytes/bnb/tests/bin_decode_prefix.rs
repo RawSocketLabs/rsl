@@ -9,34 +9,48 @@ mod macro_ {
 
     use bnb::{BitDecode, BitError, ErrorKind, MagicMismatch, Source, bin, u4};
 
-    // The bare derive shares `gen_decode` with `#[bin]` structs: 4 + 4 + 4 = 12 bits.
+    /// Twelve-bit prefix using the bare derive, which shares decode generation with `#[bin]`
+    /// structs.
     #[derive(BitDecode, Debug, PartialEq, Eq)]
     struct Nibbles {
+        /// First four-bit value.
         a: u4,
+
+        /// Second four-bit value.
         b: u4,
+
+        /// Final nibble before padding.
         c: u4,
     }
 
+    /// Record whose two-byte count determines its encoded extent.
     #[bin(big)]
     #[derive(Debug, PartialEq, Eq)]
     struct Record {
+        /// One-byte discriminator before the length.
         tag: u8,
 
+        /// Payload preceded by its sixteen-bit byte count.
         #[brw(count_prefix = u16)]
         body: Vec<u8>,
     }
 
+    /// Single data byte following a two-byte sync word.
     #[bin(big, magic = 0xCAFEu16)]
     #[derive(Debug, PartialEq, Eq)]
     struct Framed {
+        /// Byte following the fixed sync word.
         v: u8,
     }
 
-    // 12 bits: the second byte's low nibble is padding.
+    /// Twelve-bit frame whose final low nibble is padding.
     #[bin(big)]
     #[derive(Debug, PartialEq, Eq)]
     struct Twelve {
+        /// Leading four bits.
         a: u4,
+
+        /// Eight data bits spanning the byte boundary.
         b: u8,
     }
 
@@ -49,27 +63,34 @@ mod macro_ {
         (0..count).map(|_| region.read::<u8>()).collect()
     }
 
+    /// Frame whose payload parser runs inside a byte-limited region.
     #[bin(big, read_only)]
     #[derive(Debug, PartialEq, Eq)]
     struct Enveloped {
+        /// Bytes read using the count inside the length-limited region.
         #[br(parse_with = parse_region)]
         inner: Vec<u8>,
     }
 
+    /// Address selected by a one-byte family discriminator.
     #[bin(big)]
     #[derive(Debug, PartialEq, Eq)]
     enum Address {
+        /// Four address octets following family tag 1.
         #[bin(magic = 1u8)]
         V4([u8; 4]),
 
+        /// Sixteen address octets following family tag 4.
         #[bin(magic = 4u8)]
         V6([u8; 16]),
     }
 
+    /// Unsigned value decoded only for percentages below 100.
     #[bin(try_map = |w: u8| if w < 100 { Ok(Pct(w)) } else { Err("percent over 100") })]
     #[derive(Debug, PartialEq, Eq)]
     struct Pct(u8);
 
+    /// Unsigned LEB128 value with a variable encoded length.
     #[bin(codec = bnb::codecs::leb128)]
     #[derive(Debug, PartialEq, Eq)]
     struct Varint(u64);

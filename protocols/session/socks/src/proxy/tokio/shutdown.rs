@@ -4,6 +4,7 @@ use tokio::sync::watch;
 /// Cloneable, idempotent shutdown request for an owned Tokio proxy.
 #[derive(Clone)]
 pub struct Shutdown {
+    /// Publishes the shutdown flag to the running listener.
     sender: watch::Sender<bool>,
 }
 

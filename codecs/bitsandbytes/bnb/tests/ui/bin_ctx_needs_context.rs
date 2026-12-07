@@ -3,9 +3,13 @@
 //! context via `decode_with`. Calling the plain entry point is a compile error.
 use bnb::bin;
 
+/// Context-dependent type used to check that context-free decoding is unavailable.
 #[bin(ctx(tag: u8))]
 struct Value {
+    /// First half of the data byte.
     a: bnb::u4,
+
+    /// Second half of the data byte.
     b: bnb::u4,
 }
 

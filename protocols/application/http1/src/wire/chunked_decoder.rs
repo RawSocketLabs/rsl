@@ -6,21 +6,41 @@ use crate::Error;
 /// Where the decoder is in the chunked grammar.
 #[derive(Clone, Copy, Debug)]
 enum State {
-    /// In a chunk's hexadecimal size: its value so far, how many significant digits that
-    /// took, and whether any digit has been read.
-    Size { value: u64, digits: u8, any: bool },
+    /// Reading the hexadecimal chunk size.
+    Size {
+        /// Accumulated chunk size in bytes.
+        value: u64,
+
+        /// Significant hexadecimal digits consumed, excluding leading zeros.
+        digits: u8,
+
+        /// Whether any size digit, including zero, has been read.
+        any: bool,
+    },
 
     /// In whitespace after a size, which may only lead to an extension or the line's end.
-    SizeWhitespace { value: u64 },
+    SizeWhitespace {
+        /// Parsed byte count retained while consuming trailing whitespace.
+        value: u64,
+    },
 
     /// In a chunk extension, which is skipped.
-    Extension { value: u64 },
+    Extension {
+        /// Parsed byte count retained while skipping the extension.
+        value: u64,
+    },
 
     /// After the CR that ends a size line.
-    SizeLf { value: u64 },
+    SizeLf {
+        /// Data byte count to use once the size line is complete.
+        value: u64,
+    },
 
     /// In a chunk's data.
-    Data { remaining: usize },
+    Data {
+        /// Chunk payload bytes still to be copied.
+        remaining: usize,
+    },
 
     /// After a chunk's data, before its CR.
     DataCr,
@@ -29,15 +49,21 @@ enum State {
     DataLf,
 
     /// In a trailer line.
-    Trailer { line_len: usize },
+    Trailer {
+        /// Bytes already read on the current trailer line.
+        line_len: usize,
+    },
 
     /// After the CR that ends a trailer line.
-    TrailerLf { line_len: usize },
+    TrailerLf {
+        /// Length of the trailer line before its terminating CR.
+        line_len: usize,
+    },
 
     /// The last chunk and the trailer section have been read.
     Done,
 
-    /// The input was not a chunked body.
+    /// Terminal state after a framing error or size-limit violation.
     Failed,
 }
 
@@ -48,6 +74,7 @@ enum State {
 /// must end in CRLF.
 #[derive(Clone, Debug)]
 pub struct ChunkedDecoder {
+    /// Grammar position to resume at the next input byte.
     state: State,
 
     /// The most decoded bytes the body may have.

@@ -18,16 +18,33 @@ const IRQ_TIMEOUT: Duration = Duration::from_secs(1);
 pub(crate) enum Action {
     /// Submit one register command, retaining its identity until write completion.
     Write {
+        /// Operation identifier echoed by the executor on completion.
         id: u64,
+
+        /// Encoded register command with the I2C address table and control word.
         packet: [u8; 12],
+
+        /// Remaining duration allowed for this transfer.
         timeout: Duration,
     },
 
     /// Receive one complete IRQ packet without restarting the completion deadline.
-    Notification { id: u64, timeout: Duration },
+    Notification {
+        /// Operation identifier echoed by the executor on completion.
+        id: u64,
+
+        /// Remaining duration allowed for this transfer.
+        timeout: Duration,
+    },
 
     /// Readback bytes in I²C wire order; only the first `len` bytes are valid.
-    Complete { bytes: [u8; 4], len: usize },
+    Complete {
+        /// I2C response bytes in wire order.
+        bytes: [u8; 4],
+
+        /// Number of valid response bytes, zero for a write-only transaction.
+        len: usize,
+    },
 }
 
 /// Only one command and one scalar completion can be in flight for this transaction.

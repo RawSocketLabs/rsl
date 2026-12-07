@@ -13,6 +13,7 @@ use crate::{Version, error::Error};
 /// listener. Building a server does not create a poll or launch an event loop.
 #[derive(Clone)]
 pub struct Server {
+    /// Protocol selection, authorization policy and limits for accepted sessions.
     pub(crate) config: ServerConfig,
 }
 

@@ -16,7 +16,7 @@ mod component {
             .collect()
     }
 
-    /// A reader that gives at most `chunk` bytes a call, as a socket does.
+    /// Reader over the remaining bytes (first field), capped per call by the second field.
     struct Dribble<'a>(&'a [u8], usize);
 
     impl Read for Dribble<'_> {
@@ -159,18 +159,23 @@ mod component {
     #[bin(big, read_only)]
     #[derive(Debug, PartialEq)]
     struct Skipped {
+        /// Length in bytes of the body skipped by the custom parser.
         #[br(parse_with = skips_a_body)]
         len: u16,
 
+        /// First byte after the body, used to check cursor placement.
         after: u8,
     }
 
+    /// Control decoder consuming the body by reading its bytes.
     #[bin(big, read_only)]
     #[derive(Debug, PartialEq)]
     struct Kept {
+        /// Length in bytes of the body read by the custom parser.
         #[br(parse_with = reads_a_body)]
         len: u16,
 
+        /// First byte after the body, used to check cursor placement.
         after: u8,
     }
 
@@ -194,30 +199,39 @@ mod component {
         Ok(len)
     }
 
+    /// Body skipped from a cursor four bits into the wire input.
     #[bin(big, read_only)]
     #[derive(Debug, PartialEq)]
     struct SkippedUnaligned {
+        /// Length in bytes of the body skipped by the custom parser.
         #[br(parse_with = skips_from_inside_a_byte)]
         len: u16,
 
+        /// First nibble after the body, used to check cursor placement.
         after: u4,
     }
 
+    /// Control decoder reading the unaligned body to compare cursor positions.
     #[bin(big, read_only)]
     #[derive(Debug, PartialEq)]
     struct KeptUnaligned {
+        /// Length in bytes of the body read by the custom parser.
         #[br(parse_with = reads_from_inside_a_byte)]
         len: u16,
 
+        /// First nibble after the body, used to check cursor placement.
         after: u4,
     }
 
+    /// Decoder exercising a skip within an explicitly bounded body region.
     #[bin(big, read_only)]
     #[derive(Debug, PartialEq)]
     struct SkippedRegion {
+        /// Length in bytes of the body skipped by the custom parser.
         #[br(parse_with = skips_a_region)]
         len: u16,
 
+        /// First byte after the body, used to check cursor placement.
         after: u8,
     }
 

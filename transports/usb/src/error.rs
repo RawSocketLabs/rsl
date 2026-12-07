@@ -13,7 +13,7 @@ pub enum Error {
     #[error("no matching USB device")]
     NotFound,
 
-    /// The device node is not writable by this process.
+    /// Path of the device node the process lacked permission to open.
     #[error("permission denied opening {}: grant access with a udev rule", .0.display())]
     Access(PathBuf),
 
@@ -33,7 +33,7 @@ pub enum Error {
     )]
     NoMemory,
 
-    /// The endpoint is not on this interface, or not in that direction.
+    /// The endpoint address, including its direction bit, that is unavailable on this interface.
     #[error("endpoint {0:#04x} is not on this interface in that direction")]
     InvalidEndpoint(u8),
 

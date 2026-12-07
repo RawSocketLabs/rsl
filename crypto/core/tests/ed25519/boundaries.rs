@@ -72,6 +72,7 @@ fn noncanonical_s_is_rejected() {
 
 #[test]
 fn signing_is_deterministic_and_generic_contracts_dispatch() {
+    /// Panics if deterministic signing asks for external randomness.
     struct IgnoredRandom;
     impl RandomSource for IgnoredRandom {
         fn fill_bytes(&mut self, _: &mut [u8]) -> Result<()> {
@@ -89,6 +90,7 @@ fn signing_is_deterministic_and_generic_contracts_dispatch() {
 
 #[test]
 fn caller_entropy_source_generates_the_seed() {
+    /// Generates increasing bytes from the supplied initial value, wrapping at 256.
     struct Fixed(u8);
     impl RandomSource for Fixed {
         fn fill_bytes(&mut self, output: &mut [u8]) -> Result<()> {

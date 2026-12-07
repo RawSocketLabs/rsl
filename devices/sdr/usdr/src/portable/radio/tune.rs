@@ -185,10 +185,13 @@ parts! {
     pub(crate) enum TunePart {
         /// The chain's power.
         Power(Run<ChainPower>),
+
         /// The RX band.
         RxBand(Run<SelectRxBand>),
+
         /// A synthesizer tuning.
         Pll(PllTune),
+
         /// Writes and waits.
         Script(Script),
     }

@@ -508,10 +508,10 @@ pub(crate) enum LockDetect {
     /// Unlocked (`Unlocked1`).
     UnlockedToo = 1,
 
-    /// Locked.
+    /// The PLL reports lock and lock polling can finish.
     Locked = 2,
 
-    /// Invalid.
+    /// Reserved status code, treated as a failed lock observation.
     Invalid = 3,
 }
 

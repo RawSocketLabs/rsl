@@ -7,10 +7,15 @@ use socks::{server::policy::ServerAuth, v5::auth::ClientAuth};
 use std::io::{self, Cursor, Read, Write};
 use std::net::SocketAddr;
 
-// Input and output are separate so server replies cannot overwrite hostile input.
+/// Fragmented input stream that discards writes and records the largest read request.
 struct Stream<'a> {
+    /// Unread test input and its current cursor position.
     input: Cursor<&'a [u8]>,
+
+    /// Maximum bytes returned by one successful read.
     chunk: usize,
+
+    /// Largest read buffer requested by the code under test.
     max_read: usize,
 }
 

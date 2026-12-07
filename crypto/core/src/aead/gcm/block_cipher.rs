@@ -41,7 +41,10 @@ impl GcmBlockCipher for Aes256 {
 /// Key schedule plus the capability selected once for this GCM key.
 #[cfg(feature = "aes-gcm-accel")]
 pub(super) struct Selected<C> {
+    /// Expanded AES key used by either implementation.
     cipher: C,
+
+    /// Capability detected once when selecting this key’s implementation.
     cpu: Option<rsl_aes_gcm_accel::AesGcmCpu>,
 }
 

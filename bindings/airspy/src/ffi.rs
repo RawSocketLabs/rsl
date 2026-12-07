@@ -20,22 +20,33 @@ use std::marker::{PhantomData, PhantomPinned};
 /// `!Sync` and `!Unpin`.
 #[repr(C)]
 pub(crate) struct AirspyDevice {
+    /// Zero-sized stand-in for storage owned by libairspy.
     _data: [u8; 0],
+
+    /// Marks the opaque handle as `!Send`, `!Sync`, and `!Unpin`.
     _marker: PhantomData<(*mut u8, PhantomPinned)>,
 }
 
 /// `airspy_lib_version_t`: the linked library's version.
 #[repr(C)]
 pub(crate) struct airspy_lib_version_t {
+    /// Major version of the linked library.
     pub(crate) major_version: u32,
+
+    /// Minor version within the major release.
     pub(crate) minor_version: u32,
+
+    /// Revision used when checking callback shutdown behavior.
     pub(crate) revision: u32,
 }
 
 /// `airspy_read_partid_serialno_t`: the board's part ID and serial words.
 #[repr(C)]
 pub(crate) struct airspy_read_partid_serialno_t {
+    /// Two board part identifier words in library order.
     pub(crate) part_id: [u32; 2],
+
+    /// Four serial words. Words 2 and 3 hold the high and low halves of the board serial.
     pub(crate) serial_no: [u32; 4],
 }
 
@@ -43,9 +54,16 @@ pub(crate) struct airspy_read_partid_serialno_t {
 /// passed by value. The version-dependent tail is deliberately inaccessible.
 #[repr(C)]
 pub(crate) struct airspy_transfer_t {
+    /// Device delivering this batch.
     pub(crate) device: *mut AirspyDevice,
+
+    /// Callback context registered when starting reception.
     pub(crate) ctx: *mut c_void,
+
+    /// Borrowed sample storage valid during the callback.
     pub(crate) samples: *const c_void,
+
+    /// Number of complex samples in the batch.
     pub(crate) sample_count: c_int,
 }
 

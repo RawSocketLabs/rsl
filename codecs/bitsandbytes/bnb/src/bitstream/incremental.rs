@@ -8,8 +8,8 @@ use super::layout::bits_in;
 use super::source::{read_by_bits, read_into_per_byte, skip_bytes_in_steps};
 use super::{BitError, BitReader, DecodeWith, ErrorKind, Layout, SeekSource, Source, sealed};
 
-// Only this backing reader turns physical exhaustion into a retry signal. In particular,
-// an enclosing LimitedSource's logical boundary errors must remain definitive.
+/// Converts exhaustion of buffered input into a retry signal while preserving
+/// definitive errors from an enclosing limited region.
 pub(super) struct IncrementalReader<'a>(pub(super) BitReader<'a>);
 
 impl sealed::Sealed for IncrementalReader<'_> {}

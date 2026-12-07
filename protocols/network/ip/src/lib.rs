@@ -52,10 +52,10 @@ pub struct FlagsFragment {
     /// Reserved (must be zero).
     pub reserved: bool,
 
-    /// Don't Fragment.
+    /// Requests that routers forward the datagram without fragmenting it.
     pub dont_fragment: bool,
 
-    /// More Fragments.
+    /// Set on each fragment that precedes the last fragment of a datagram.
     pub more_fragments: bool,
 
     /// Fragment offset, in 8-byte units.
@@ -67,7 +67,7 @@ pub struct FlagsFragment {
 #[bin(big)]
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Ipv4Header {
-    /// Version + IHL.
+    /// IP version and header length in 32-bit words, including options.
     pub version_ihl: VersionIhl,
 
     /// Differentiated services + ECN (the former Type of Service byte).

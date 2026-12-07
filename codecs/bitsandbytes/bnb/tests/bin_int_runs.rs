@@ -12,6 +12,7 @@ mod macro_ {
     // An integer that keeps the per-element `decode_vec`/`encode_slice` defaults: the reference.
     macro_rules! each {
         ($name:ident, $int:ty) => {
+            /// Integer wrapper that uses the default per-element reader and writer.
             #[derive(Clone, Copy, Debug, PartialEq, Eq)]
             struct $name($int);
 
@@ -43,30 +44,54 @@ mod macro_ {
     // knocks every run off the byte boundary.
     macro_rules! pair {
         ($bulk:ident, $each:ident, [$($layout:tt)*] $(, $lead:ident)?) => {
+            /// Message using the specialized bulk codec for primitive elements.
             #[bin($($layout)*)]
             #[derive(Debug, PartialEq)]
             struct $bulk {
-                $($lead: u3,)?
+                $(
+                    /// Three leading bits that shift every following run off byte alignment.
+                    $lead: u3,
+                )?
+
+                /// Sixteen-bit words preceded by a one-byte element count.
                 #[brw(count_prefix = u8)]
                 words: Vec<Word>,
+
+                /// Thirty-two-bit words preceded by a one-byte element count.
                 #[brw(count_prefix = u8)]
                 dwords: Vec<u32>,
+
+                /// Sixty-four-bit words preceded by a one-byte element count.
                 #[brw(count_prefix = u8)]
                 qwords: Vec<u64>,
+
+                /// One-hundred-twenty-eight-bit words preceded by a one-byte element count.
                 #[brw(count_prefix = u8)]
                 owords: Vec<u128>,
             }
 
+            /// Reference message that processes the same elements individually.
             #[bin($($layout)*)]
             #[derive(Debug, PartialEq)]
             struct $each {
-                $($lead: u3,)?
+                $(
+                    /// Three leading bits that shift every following run off byte alignment.
+                    $lead: u3,
+                )?
+
+                /// Sixteen-bit words preceded by a one-byte element count.
                 #[brw(count_prefix = u8)]
                 words: Vec<Each16>,
+
+                /// Thirty-two-bit words preceded by a one-byte element count.
                 #[brw(count_prefix = u8)]
                 dwords: Vec<Each32>,
+
+                /// Sixty-four-bit words preceded by a one-byte element count.
                 #[brw(count_prefix = u8)]
                 qwords: Vec<Each64>,
+
+                /// One-hundred-twenty-eight-bit words preceded by a one-byte element count.
                 #[brw(count_prefix = u8)]
                 owords: Vec<Each128>,
             }

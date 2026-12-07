@@ -19,8 +19,13 @@ use libfuzzer_sys::fuzz_target;
 #[bin(big)]
 #[derive(Debug, Clone, PartialEq)]
 struct Header {
+    /// First 16-bit word of the round-trip fixture.
     a: u16,
+
+    /// Adjacent 16-bit word used to check ordering across fields.
     b: u16,
+
+    /// Final 32-bit word used to check multibyte ordering.
     c: u32,
 }
 
@@ -28,7 +33,10 @@ struct Header {
 #[bin(big)]
 #[derive(Debug, Clone, PartialEq)]
 struct Frame {
+    /// Four-bit discriminator at the start of the frame.
     tag: u4,
+
+    /// Twelve-bit value that spans the byte boundary.
     len: u12,
 }
 
@@ -37,10 +45,13 @@ struct Frame {
 #[bit_enum(u8)]
 #[repr(u8)]
 enum Kind {
+    /// First named discriminator, encoded as 1.
     A = 1,
 
+    /// Second named discriminator, encoded as 2.
     B = 2,
 
+    /// Preserves the remaining discriminator values.
     #[catch_all]
     Other(u8),
 }
@@ -49,7 +60,10 @@ enum Kind {
 #[bin(big)]
 #[derive(Debug, Clone, PartialEq)]
 struct Tagged {
+    /// Open discriminator decoded before the scalar.
     kind: Kind,
+
+    /// 16-bit payload following the discriminator.
     value: u16,
 }
 
@@ -58,10 +72,12 @@ struct Tagged {
 #[bin(big)]
 #[derive(Debug, Clone, PartialEq)]
 struct Counted {
+    /// Wire element count recomputed from the payload on encode.
     #[br(temp)]
     #[bw(calc = self.items.len() as u8)]
     n: u8,
 
+    /// Sequence of 16-bit elements governed by the prefix.
     #[br(count = n)]
     items: Vec<u16>,
 }
@@ -70,8 +86,10 @@ struct Counted {
 #[bin(big)]
 #[derive(Debug, Clone, PartialEq)]
 struct Optional {
+    /// A nonzero marker enables the optional payload.
     present: u8,
 
+    /// 16-bit extension decoded when the marker is set.
     #[br(if(present != 0))]
     ext: Option<u16>,
 }
@@ -80,6 +98,7 @@ struct Optional {
 #[bin(big, magic = 0xABCDu16)]
 #[derive(Debug, Clone, PartialEq)]
 struct Magic {
+    /// Word read after the required magic prefix.
     body: u16,
 }
 
@@ -88,8 +107,10 @@ struct Magic {
 #[bin(big)]
 #[derive(Debug, Clone, PartialEq)]
 struct Jump {
+    /// Absolute byte offset of the target.
     off: u8,
 
+    /// Byte at the requested position.
     #[br(seek = off.bytes())]
     target: u8,
 }
@@ -98,8 +119,10 @@ struct Jump {
 #[bin]
 #[derive(Debug)]
 struct Node {
+    /// Number of child nodes immediately following this node.
     n: u8,
 
+    /// Recursively decoded child nodes.
     #[br(count = n)]
     kids: Vec<Node>,
 }
@@ -108,8 +131,13 @@ struct Node {
 #[bin(little)]
 #[derive(Debug, Clone, PartialEq)]
 struct HeaderLe {
+    /// First 16-bit word of the round-trip fixture.
     a: u16,
+
+    /// Adjacent 16-bit word used to check ordering across fields.
     b: u16,
+
+    /// Final 32-bit word used to check multibyte ordering.
     c: u32,
 }
 
@@ -117,7 +145,10 @@ struct HeaderLe {
 #[bin(bits = lsb, bytes = little)]
 #[derive(Debug, Clone, PartialEq)]
 struct FrameLsb {
+    /// Four-bit discriminator at the start of the frame.
     tag: u4,
+
+    /// Twelve-bit value that spans the byte boundary.
     len: u12,
 }
 
@@ -126,9 +157,16 @@ struct FrameLsb {
 #[bin(big)]
 #[derive(Debug, Clone, PartialEq)]
 struct Windowed {
+    /// Upper half of the first byte.
     high: u4,
+
+    /// Lower half of the first byte.
     low: u4,
+
+    /// Aligned 16-bit value in the same read window.
     word: u16,
+
+    /// Three trailing whole bytes.
     tail: [u8; 3],
 }
 
@@ -136,10 +174,12 @@ struct Windowed {
 #[bin(big)]
 #[derive(Debug, Clone, PartialEq)]
 struct Varint {
+    /// Unsigned value encoded with the LEB128 field codec.
     #[br(parse_with = bnb::codecs::leb128::parse)]
     #[bw(write_with = bnb::codecs::leb128::write)]
     n: u64,
 
+    /// Byte following the variable-length integer.
     tail: u8,
 }
 
@@ -147,7 +187,10 @@ struct Varint {
 #[derive(BitEnum, Clone, Copy, Debug, PartialEq, Eq)]
 #[bit_enum(u1)]
 enum Channel {
+    /// Selects traffic-specific body dispatch.
     Traffic,
+
+    /// Selects control-specific body dispatch.
     Control,
 }
 
@@ -156,34 +199,52 @@ enum Channel {
 #[bin(ctx(channel: Channel, code: u6))]
 #[derive(Debug, Clone, PartialEq)]
 enum WildBody {
+    /// Code 1 wildcard shadowed by both channel-specific cases.
     #[bin(tag(code = 0x01))]
     Any(u8),
 
+    /// Code 1 payload on the traffic channel.
     #[bin(tag(channel = Channel::Traffic, code = 0x01))]
     Traffic(u8),
 
+    /// Code 1 payload on the control channel.
     #[bin(tag(channel = Channel::Control, code = 0x01))]
     Control(u8),
 
+    /// Code 4 payload shared by both channels.
     #[bin(tag(code = 0x04))]
     Shared(u8),
 
+    /// Fallback retaining the unrecognized selector and payload.
     #[catch_all]
-    Unknown { channel: Channel, code: u6, raw: u8 },
+    Unknown {
+        /// Original channel supplied by the outer frame.
+        channel: Channel,
+
+        /// Unmatched six-bit selector.
+        code: u6,
+
+        /// Payload byte preserved for round-trip encoding.
+        raw: u8,
+    },
 }
 
 /// A total two-byte parser around [`WildBody`]: the channel is stored, the code derived.
 #[bin(big)]
 #[derive(Debug, Clone, PartialEq)]
 struct Wild {
+    /// Leading bit independent of body selection.
     flag: u1,
 
+    /// Channel supplied to the body decoder.
     channel: Channel,
 
+    /// Wire selector regenerated from the selected body when encoding.
     #[br(temp)]
     #[bw(calc = self.body.code())]
     code: u6,
 
+    /// Payload dispatched using both channel and code.
     #[br(ctx { channel, code })]
     body: WildBody,
 }
@@ -201,6 +262,7 @@ fn in_region<S: Source>(r: &mut S) -> Result<Counted, BitError> {
 #[bin(big, read_only)]
 #[derive(Debug, PartialEq)]
 struct Region {
+    /// Counted payload required to consume its declared byte region.
     #[br(parse_with = in_region)]
     inner: Counted,
 }

@@ -28,9 +28,16 @@ pub(super) const BASE_Y: [u64; 5] = [
 
 /// A point represented as RFC 8032 §5.1.4 extended coordinates `(X,Y,Z,T)`.
 pub(super) struct EdwardsPoint {
+    /// Numerator of the affine x-coordinate.
     x: FieldElement,
+
+    /// Numerator of the affine y-coordinate.
     y: FieldElement,
+
+    /// Common projective denominator.
     z: FieldElement,
+
+    /// Extended coordinate satisfying X × Y = Z × T.
     t: FieldElement,
 }
 

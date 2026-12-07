@@ -7,15 +7,19 @@ mod macro_ {
 
     use bnb::bin;
 
+    /// Counted fixed-width records following a constant sync byte.
     #[bin(magic = 0x7Fu8)]
     #[derive(Debug, PartialEq, Eq, Clone)]
     struct Header {
+        /// Version byte immediately after the sync byte.
         version: u8,
 
+        /// Wire count recomputed from the record vector.
         #[br(temp)]
         #[bw(calc = u16::try_from(self.records.len()).unwrap())]
         count: u16,
 
+        /// Thirty-two-bit records read according to the decoded count.
         #[br(count = count)]
         records: Vec<u32>,
     }

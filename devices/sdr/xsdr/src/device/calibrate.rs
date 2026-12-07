@@ -150,7 +150,7 @@ pub struct RfCalibration {
 /// One of `lms7002m_set_corr_param`'s settings, in a direction.
 #[derive(Clone, Copy, Debug)]
 enum Corr {
-    /// A DC DAC, I or Q (`CORR_PARAM_I`, `CORR_PARAM_Q`).
+    /// The I or Q axis and its signed DC DAC correction code.
     Dc(Axis, i32),
 
     /// The processor's phase code (`CORR_PARAM_A`).

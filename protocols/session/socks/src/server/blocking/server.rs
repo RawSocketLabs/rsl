@@ -14,7 +14,10 @@ pub(super) const DEFAULT_THREAD_BUDGET: usize = 128;
 /// Construction performs no I/O; use the matching proxy driver for listener management.
 #[derive(Clone)]
 pub struct Server {
+    /// Protocol selection, authorization policy and limits for accepted sessions.
     pub(crate) config: ServerConfig,
+
+    /// Configured thread allowance for the blocking proxy.
     thread_budget: usize,
 }
 

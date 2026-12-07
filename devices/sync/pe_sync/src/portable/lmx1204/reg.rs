@@ -275,13 +275,13 @@ impl Register for LogicClock {
 #[derive(BitEnum, Clone, Copy, Debug, PartialEq, Eq)]
 #[bit_enum(u2, closed)]
 pub(crate) enum Format {
-    /// LVDS.
+    /// Select low-voltage differential signaling for the logic output.
     Lvds = 0,
 
-    /// LVPECL.
+    /// Select low-voltage PECL levels for the logic output.
     Lvpecl = 1,
 
-    /// CML.
+    /// Select current-mode logic levels for the logic output.
     Cml = 2,
 }
 
@@ -406,7 +406,7 @@ pub(crate) enum SysrefModeCode {
     /// Pulser (generator mode).
     Pulser = 1,
 
-    /// Repeater.
+    /// Repeat the incoming SYSREF request on the outputs.
     Repeater = 2,
 }
 

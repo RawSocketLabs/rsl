@@ -34,22 +34,22 @@ enum Call {
     /// `/dm/power/en` = 1.
     PowerUp,
 
-    /// `/dm/rate/master`: both directions at one rate.
+    /// `/dm/rate/master` sample rate for both directions, in samples per second.
     Rate(u32),
 
-    /// `/dm/rate/rxtxadcdac`: RX and TX rates.
+    /// `/dm/rate/rxtxadcdac`: RX rate followed by TX rate, in samples per second.
     Rates(u32, u32),
 
-    /// `/dm/sdr/0/rx/frequency`.
+    /// `/dm/sdr/0/rx/frequency` LO frequency in hertz.
     Rx(u32),
 
-    /// `/dm/sdr/0/tx/frequency`.
+    /// `/dm/sdr/0/tx/frequency` LO frequency in hertz.
     Tx(u32),
 
-    /// A gain path and value.
+    /// Gain stage and requested gain in decibels.
     Gain(Gain, i32),
 
-    /// A bandwidth path and value.
+    /// Signal direction and requested bandwidth in hertz.
     Bandwidth(Direction, u32),
 }
 

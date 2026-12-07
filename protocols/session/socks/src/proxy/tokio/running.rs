@@ -10,8 +10,13 @@ use crate::error::Error;
 /// call `join` when completion matters. Shutdown aborts sessions rather than draining traffic.
 #[must_use = "retain the running service; dropping it requests shutdown"]
 pub struct Running {
+    /// Listener task retained until joined.
     task: Option<JoinHandle<Result<(), Error>>>,
+
+    /// Cancellation handle for the listener and active sessions.
     shutdown: Shutdown,
+
+    /// Bounded diagnostic receiver for completed sessions.
     events: Events,
 }
 

@@ -5,12 +5,25 @@
 
 /// One published case: peer point, local private scalar, local point, and shared `Z`.
 pub(crate) struct CdhCase {
+    /// Case index assigned by NIST.
     pub(crate) count: u8,
+
+    /// Peer public point x-coordinate.
     pub(crate) peer_x: &'static str,
+
+    /// Peer public point y-coordinate.
     pub(crate) peer_y: &'static str,
+
+    /// Private key input supplied by the vector.
     pub(crate) private: &'static str,
+
+    /// Local public point x-coordinate.
     pub(crate) public_x: &'static str,
+
+    /// Local public point y-coordinate.
     pub(crate) public_y: &'static str,
+
+    /// Shared secret supplied for comparison.
     pub(crate) shared: &'static str,
 }
 

@@ -34,12 +34,22 @@ mod macro_ {
         w.into_bytes()
     }
 
+    /// Fixed-size record used to check the initial allocation.
     #[bin(big)]
     struct Fixed {
+        /// Leading type word.
         kind: u16,
+
+        /// Sequence number following the type.
         seq: u32,
+
+        /// 64-bit source identifier.
         src: u64,
+
+        /// 64-bit destination identifier.
         dst: u64,
+
+        /// Fixed array completing the record.
         digest: [u8; 22],
     }
 
@@ -59,15 +69,20 @@ mod macro_ {
         assert_eq!(bytes.capacity(), bytes.len(), "allocated once, exactly");
     }
 
+    /// Little-endian packed record used to compare canonical and verbatim sizing.
     #[bin(little, bits = lsb)]
     struct Canon {
+        /// Leading four bits.
         tag: u4,
 
+        /// Twelve reserved bits with a canonical value of zero.
         #[reserved]
         spare: u12,
 
+        /// 32-bit length word.
         len: u32,
 
+        /// Reserved 64-bit field whose canonical value is all ones.
         #[reserved_with(0xFFFF_FFFF_FFFF_FFFF_u64)]
         ones: u64,
     }
@@ -89,11 +104,17 @@ mod macro_ {
         assert_eq!(canonical.capacity(), 14);
     }
 
-    // 12 bits: the size rounds up to the two bytes the padded output holds.
+    /// Twelve-bit message whose size hint rounds up to the two bytes occupied by the padded
+    /// output.
     #[bin(big)]
     struct Sub {
+        /// Leading nibble.
         a: u4,
+
+        /// Nibble completing the first byte.
         b: u4,
+
+        /// Trailing nibble requiring a second byte.
         c: u4,
     }
 
@@ -110,11 +131,14 @@ mod macro_ {
         assert_eq!(bytes.capacity(), 2);
     }
 
+    /// Message whose counted payload contributes to the size hint.
     #[bin(big)]
     struct Variable {
+        /// Bytes following the one-byte count.
         #[brw(count_prefix = u8)]
         body: Vec<u16>,
 
+        /// Fixed-width value following the variable payload.
         tail: u32,
     }
 
@@ -132,24 +156,32 @@ mod macro_ {
         assert_eq!(bytes.capacity(), 85, "allocated once, exactly");
     }
 
+    /// Fixed-width element used in the counted record run.
     #[bin(big)]
     #[derive(Clone)]
     struct Record {
+        /// Element discriminator.
         kind: u16,
+
+        /// Sequence value following the discriminator.
         seq: u32,
     }
 
+    /// Message combining byte runs, fixed fields, repeated records and ignored state.
     #[bin(big, magic = 0x4844u16)]
     struct Mixed {
+        /// Raw bytes following their 32-bit count.
         #[brw(count_prefix = u32)]
         blob: Vec<u8>,
 
+        /// Fixed-size digest array.
         digest: [u8; 5],
 
+        /// Records following their 16-bit element count.
         #[brw(count_prefix = u16)]
         records: Vec<Record>,
 
-        // Not on the wire, so not in the size.
+        /// In-memory scratch excluded from the wire-size hint.
         #[brw(ignore)]
         #[expect(dead_code, reason = "present on the struct, never encoded")]
         scratch: u64,
@@ -174,11 +206,17 @@ mod macro_ {
         }
     }
 
-    // Twenty bits and a byte run: no `FixedBitLen`, and a partial byte before the run.
+    /// Bare bitstream derive with twenty fixed bits before a byte run. The unaligned
+    /// variable-size message has no fixed bit length.
     #[derive(BitEncode)]
     struct Bare {
+        /// Initial nibble.
         a: u4,
+
+        /// 16-bit field starting mid-byte.
         b: u16,
+
+        /// Bytes appended after the twenty header bits.
         run: Vec<u8>,
     }
 
@@ -199,27 +237,34 @@ mod macro_ {
         use bnb::bin;
         use bnb::prelude::*;
 
+        /// Message whose decode-only computed field contributes zero wire bytes.
         #[bin(big)]
         struct Derived {
+            /// Wire selector used by the calculation.
             kind: u8,
 
-            // Resolved on decode from `kind`; writes nothing.
+            /// Twice the selector, calculated on decode and omitted from the wire on encode.
             #[br(calc = u32::from(kind) * 2)]
             #[expect(dead_code, reason = "decode-side only")]
             doubled: u32,
 
+            /// Length-prefixed payload contributing to the size hint.
             #[brw(count_prefix = u8)]
             body: Vec<u8>,
         }
 
+        /// Message with a second view of bytes already counted in the size hint.
         #[bin(big)]
         struct Peeked {
+            /// Initial wire value.
             kind: u8,
 
-            // Read from the start again and the cursor restored; writes nothing.
+            /// Value reread at bit zero with cursor restoration and omitted from the wire on
+            /// encode.
             #[br(seek = 0usize.bytes(), restore_position)]
             again: u32,
 
+            /// Length-prefixed payload following the header.
             #[brw(count_prefix = u8)]
             body: Vec<u8>,
         }
@@ -246,10 +291,13 @@ mod macro_ {
         }
     }
 
+    /// Write-only parent containing a nested variable-length record.
     #[bin(big, write_only)]
     struct Outer {
+        /// Fixed word preceding the nested value.
         head: u16,
-        // A variable-length message has no width for the hint: it counts as nothing.
+
+        /// Variable-length message contributing zero bytes to the initial size hint.
         inner: Variable,
     }
 
@@ -275,9 +323,13 @@ mod macro_ {
         }
     }
 
+    /// Parent exercising a nested encoder without a FixedBitLen implementation.
     #[bin(big, write_only)]
     struct WriteOnly {
+        /// Leading fixed word.
         head: u16,
+
+        /// Nested encode-only value.
         inner: EncodeOnly,
     }
 

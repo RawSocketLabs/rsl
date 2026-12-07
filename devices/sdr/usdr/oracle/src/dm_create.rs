@@ -52,14 +52,31 @@ pub struct ThreadInput {
 /// `struct rsl_gen` in the shim.
 #[repr(C)]
 struct RslGen {
+    /// Producer format code, zero for ci16 and one for cf32.
     kind: c_int,
+
+    /// Sample rate in samples per second used by the chirp generator.
     samplerate: c_uint,
+
+    /// Number of samples generated for one packet.
     samples_count: c_uint,
+
+    /// Gain in dBFS for ci16, linear amplitude for cf32.
     gain: f32,
+
+    /// Initial phase in turns.
     start_phase: f64,
+
+    /// Phase advance in turns per sample.
     delta_phase: f64,
+
+    /// Lower chirp frequency in hertz.
     chirp_freq0: f64,
+
+    /// Upper chirp frequency in hertz.
     chirp_freq1: f64,
+
+    /// Number of chirp steps. Zero selects a tone.
     chirp_steps: i32,
 }
 

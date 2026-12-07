@@ -7,11 +7,13 @@ mod macro_ {
 
     use bnb::{BitError, Sink, Source, bin};
 
-    // ── A ctx type whose encode does NOT read ctx → plain encode (no `to_bytes_with`). ──
+    /// Byte sequence requiring an external length only for decoding. Its encoder takes no
+    /// context.
     #[bin(big, ctx(len: u8))]
     #[derive(Debug, PartialEq)]
     struct Sized {
-        #[br(count = len)] // decode-only: encode iterates `data`
+        /// Bytes counted by the decode context and encoded directly from the stored vector.
+        #[br(count = len)]
         data: Vec<u8>,
     }
 
@@ -29,11 +31,13 @@ mod macro_ {
         );
     }
 
-    // ── A ctx type whose encode DOES read ctx (a keyed transform) keeps `encode_with`. ──
+    /// One-byte value masked using the context key in both directions, so encoding requires
+    /// `encode_with`.
     #[bin(big, ctx(key: u8))]
     #[derive(Debug, PartialEq)]
     struct Masked {
-        #[br(map = |raw: u8| raw ^ key)] // decode: unmask with the session key
+        /// Unmasked value stored after applying the context key.
+        #[br(map = |raw: u8| raw ^ key)]
         #[bw(map = |v: &u8| *v ^ key)] // encode: mask — the wire value depends on `key`
         value: u8,
     }
@@ -55,9 +59,11 @@ mod macro_ {
         Ok(r.read::<u8>()? ^ key)
     }
 
+    /// Equivalent masked value handled by custom reader and writer functions.
     #[bin(big, ctx(key: u8))]
     #[derive(Debug, PartialEq)]
     struct Custom {
+        /// Unmasked value returned by the custom reader.
         #[br(parse_with = |r| unmask(r, key))]
         #[bw(write_with = |v: &u8, w: &mut _| Sink::write(w, *v ^ key))]
         value: u8,
@@ -73,26 +79,33 @@ mod macro_ {
         );
     }
 
-    // ── Per-variant `ctx` on a `Vec` field: each element is a ctx-message taking a sibling. ──
+    /// Grid cell sized by its parent and decoded as an element of a variant’s context-dependent
+    /// vector.
     #[bin(big, ctx(width: u8))]
     #[derive(Debug, PartialEq)]
     struct Cell {
+        /// Exactly the number of bytes specified by the width context.
         #[br(count = width)]
         bytes: Vec<u8>,
     }
 
+    /// Frame that forwards the same width to every cell.
     #[bin(big)]
     #[derive(Debug, PartialEq)]
     enum Grid {
+        /// Sequence of equal-width cells.
         #[bin(magic = 1u8)]
         Rows {
+            /// Number of bytes per cell.
             width: u8,
 
+            /// Temporary wire count recomputed from the number of cells.
             #[br(temp)]
             #[bw(calc = u8::try_from(cells.len()).unwrap())]
             count: u8,
 
-            #[br(count = count, ctx { width })] // hand `width` to every Cell
+            /// Cells decoded using the same width.
+            #[br(count = count, ctx { width })]
             cells: Vec<Cell>,
         },
     }

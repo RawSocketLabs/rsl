@@ -25,6 +25,7 @@ pub(super) const BLOCK_BYTES: usize = 64;
 
 /// One sixteen-word `ChaCha` state.
 pub(super) struct State {
+    /// Sixteen working words in ChaCha’s four-by-four state order.
     words: [u32; STATE_WORDS],
 }
 

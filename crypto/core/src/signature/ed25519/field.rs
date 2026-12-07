@@ -49,6 +49,7 @@ const SQRT_MINUS_ONE: [u64; 5] = [
 ///
 /// It is intentionally non-`Copy`, non-`Clone`, non-formattable, and zeroizing.
 pub(super) struct FieldElement {
+    /// Field coefficients in little-endian radix 2^51 order.
     limbs: [u64; 5],
 }
 

@@ -42,8 +42,10 @@ impl crypto::RandomSource for CountingRandom {
 /// What a test playing the server needs to continue a recorded session: its master secret,
 /// both hello randoms, and the transcript up to and including the client's `Finished`.
 pub(crate) struct ReplaySession {
+    /// Derived master secret of the replayed handshake.
     pub(crate) master_secret: tls::schedule::MasterSecret,
 
+    /// Running transcript through the client Finished message.
     pub(crate) transcript: tls::handshake::Transcript,
 
     /// The client random, then the server random.

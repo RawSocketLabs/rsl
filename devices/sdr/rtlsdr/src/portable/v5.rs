@@ -286,8 +286,9 @@ pub struct TunePlan {
 }
 
 impl TunePlan {
-    /// The plan for `frequency_hz` with an IF of `if_hz`, if the LO is in range: its kHz,
-    /// rounded, times some divider reaching [`VCO_MIN_KHZ`] and itself below [`LO_MAX_KHZ`].
+    /// Plan for `frequency_hz` at the given intermediate frequency. The local oscillator
+    /// must stay below 1.77 GHz after rounding to kHz, and at least one supported
+    /// divider must bring the VCO to 1.77 GHz or higher.
     #[must_use]
     pub fn new(frequency_hz: u32, if_hz: u32) -> Option<Self> {
         let lo = frequency_hz.checked_add(if_hz)?;
@@ -388,7 +389,7 @@ pub enum Gain {
     Manual(GainStep),
 }
 
-/// A manual gain step, 0 to 28 ([`GAIN_CODES`]).
+/// A manual gain step, indexed from 0 to 28 in the tuner's gain table.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct GainStep(u8);
 

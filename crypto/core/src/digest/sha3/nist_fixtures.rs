@@ -4,11 +4,22 @@
 
 /// Round 0 step-mapping outputs and the final permutation state for the empty message.
 pub(super) struct Msg0Fixture {
+    /// Published state after column parity mixing.
     pub(super) after_theta: &'static str,
+
+    /// Published state after lane rotation.
     pub(super) after_rho: &'static str,
+
+    /// Published state after lane permutation.
     pub(super) after_pi: &'static str,
+
+    /// Published state after the nonlinear row step.
     pub(super) after_chi: &'static str,
+
+    /// Published state after adding the round constant.
     pub(super) after_iota: &'static str,
+
+    /// Published state after the complete permutation.
     pub(super) final_state: &'static str,
 }
 

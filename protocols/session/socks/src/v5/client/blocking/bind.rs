@@ -14,7 +14,10 @@ use crate::{
 /// This stage does not implement application I/O. Generic transports require
 /// caller-managed deadlines; use `bind_tcp` for bounded TCP operation.
 pub struct Binding<S> {
+    /// Control stream retained until the proxy reports the incoming peer.
     pub(super) stream: Stream<S>,
+
+    /// Proxy listening endpoint returned by the first BIND reply.
     pub(super) bound: Endpoint,
 }
 

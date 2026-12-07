@@ -836,7 +836,12 @@ pub(in crate::bitstream::bin) fn bin_enum(
         quote! {
             #[doc = "The variant kind of a value, from `peek_variant` (the dispatch decision only)."]
             #[derive(::core::clone::Clone, ::core::marker::Copy, ::core::fmt::Debug, ::core::cmp::PartialEq, ::core::cmp::Eq)]
-            #vis enum #kind_name { #(#kvars),* }
+            #vis enum #kind_name {
+                #(
+                    #[doc = concat!("The wire prefix selects `", stringify!(#name), "::", stringify!(#kvars), "`.")]
+                    #kvars
+                ),*
+            }
         }
     } else {
         quote!()

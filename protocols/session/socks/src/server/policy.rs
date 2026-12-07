@@ -15,6 +15,7 @@ type CredentialCheck = dyn Fn(&[u8], &[u8]) -> bool + Send + Sync;
 /// Explicit authentication requirement, without an unauthenticated fallback.
 #[derive(Clone)]
 pub struct ServerAuth {
+    /// Credential verifier for username/password authentication, absent for unauthenticated sessions.
     check: Option<Arc<CredentialCheck>>,
 }
 
@@ -110,7 +111,10 @@ type DestinationCheck = dyn Fn(Context<'_>) -> bool + Send + Sync;
 /// There is no permissive default. Clones share the same callback objects.
 #[derive(Clone)]
 pub struct Policy {
+    /// Authentication required before evaluating a request.
     auth: ServerAuth,
+
+    /// Policy callback evaluating each candidate destination.
     authorize: Arc<DestinationCheck>,
 }
 

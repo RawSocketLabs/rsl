@@ -25,6 +25,7 @@ fn wrong_driver(server: &Server, stream: std::net::TcpStream) -> Result<(), Erro
 )]
 #[derive(Clone)]
 pub struct Server {
+    /// Protocol selection, authorization policy and limits for accepted sessions.
     pub(crate) config: ServerConfig,
 }
 

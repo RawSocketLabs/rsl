@@ -10,9 +10,13 @@ const CTRL_CMD_GETFAMILY: u8 = 3;
 const CTRL_ATTR_FAMILY_ID: u16 = 1;
 const CTRL_ATTR_FAMILY_NAME: u16 = 2;
 
+/// Family-specific prefix that precedes the attribute list in a generic-netlink message.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct Header {
+    /// Operation number within the addressed family.
     pub(crate) command: u8,
+
+    /// Family protocol version carried in the second header byte.
     pub(crate) version: u8,
 }
 
@@ -40,6 +44,7 @@ impl Header {
 #[derive(Clone)]
 /// Generic-netlink client and controller-family resolver.
 pub struct GenericClient {
+    /// Request transport used to communicate with generic-netlink families.
     transport: Client,
 }
 

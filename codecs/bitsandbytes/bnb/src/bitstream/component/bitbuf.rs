@@ -1,16 +1,24 @@
 use bnb::{BitBuf, BitDecode, BitEncode, BitWriter, bin, u4};
 
+/// Twelve-bit frame for checking bit-buffer consumption.
 #[bin(big)]
 #[derive(Debug, PartialEq, Eq, Clone, Copy)]
 struct Frame {
+    /// First four bits of the frame.
     tag: u4,
+
+    /// Payload byte following the unaligned tag.
     val: u8,
 } // 12 bits — a non-byte-aligned boundary
 
+/// Little-endian fixture with consecutive multibyte fields.
 #[bin(little)]
 #[derive(Debug, PartialEq, Eq, Clone, Copy)]
 struct LeMsg {
+    /// First 16-bit value.
     a: u16,
+
+    /// Following 32-bit value.
     b: u32,
 } // little-endian, byte-aligned (6 bytes)
 
@@ -245,12 +253,15 @@ fn a_refused_bit_read_leaves_the_cursor_where_it_was() {
 // `decode` cursor path — exercising BitBuf's `seek_to_bit` (the rewind).
 #[test]
 fn as_a_seek_source_a_restore_position_message_decodes() {
+    /// Frame that reads the same prefix twice through a restored cursor.
     #[bin(big)]
     #[derive(Debug, PartialEq, Eq)]
     struct Peeked {
+        /// Lookahead byte read with position restoration.
         #[br(restore_position)]
         tag: u8,
 
+        /// Complete word read from the original position.
         full: u16,
     }
     let mut bb = BitBuf::new();
@@ -261,9 +272,11 @@ fn as_a_seek_source_a_restore_position_message_decodes() {
 
 // --- bounded (alloc-once) mode -----------------------------------------------------
 
+/// Two-byte message used to test partial input.
 #[bin(big)]
 #[derive(Debug, PartialEq, Eq)]
 struct Two {
+    /// Word decoded only when both bytes are available.
     v: u16,
 }
 

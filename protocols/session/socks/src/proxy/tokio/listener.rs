@@ -31,7 +31,10 @@ pub async fn serve_connection(stream: TcpStream, server: &Server) -> Result<(), 
 
 /// Owned listening socket and bounded set of active session tasks.
 pub(super) struct Listener {
+    /// Bound listener accepting incoming connections.
     socket: TcpListener,
+
+    /// Active tasks retained for reaping or cancellation.
     workers: JoinSet<Result<(), Error>>,
 }
 

@@ -29,7 +29,7 @@ pub enum TunerRefusal {
         count: usize,
     },
 
-    /// A read past the last register.
+    /// A read past the last register, carrying the requested byte count.
     TooLong(usize),
 }
 

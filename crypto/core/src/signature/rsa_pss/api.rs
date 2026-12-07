@@ -65,6 +65,7 @@ impl From<&[u8]> for RsaPssSignature {
 ///
 /// See the [`rsa_pss` teaching page](crate::signature::rsa_pss) for a published example.
 pub struct RsaPssSha256VerifyingKey {
+    /// RSA public key checked against this PSS profile at construction.
     key: RsaPublicKey,
 }
 

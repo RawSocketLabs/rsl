@@ -4,21 +4,32 @@
 
 use bnb::{bitfield, u2, BitEnum};
 
+/// Two-bit enum used to check the maximum width of its bitfield slot.
 #[derive(BitEnum, Clone, Copy, Debug)]
 #[bit_enum(u2)]
 enum Mode {
+    /// Mode code zero.
     A,
+
+    /// Mode code one.
     B,
+
+    /// Mode code two.
     C,
+
+    /// Mode code three.
     D,
 }
 
+/// Assigns a two-bit enum to a three-bit slot.
 #[bitfield(u8, bits = msb)]
 #[derive(Clone, Copy)]
 struct Header {
+    /// Value that cannot occupy all declared slot bits.
     #[bits(3)]
     mode: Mode, // a 2-bit enum in a 3-bit slot
 
+    /// Following two-bit field.
     rest: u2,
 }
 

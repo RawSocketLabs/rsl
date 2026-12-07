@@ -49,10 +49,10 @@ const TIMEOUT: Duration = Duration::from_millis(100);
 /// One step of a session.
 #[derive(Clone, Copy, Debug)]
 enum Call {
-    /// `/dm/rate/master`: both directions at one rate.
+    /// `/dm/rate/master` sample rate for both directions, in samples per second.
     Rate(u32),
 
-    /// Create the RX stream.
+    /// Create an RX stream for these channels with this many samples per packet.
     CreateRx(RxChannels, u32),
 
     /// Sync free-running, then start RX.
@@ -64,7 +64,7 @@ enum Call {
     /// Stop and destroy RX.
     StopRx,
 
-    /// Create the TX stream.
+    /// Create a TX stream for these channels with this many samples per packet.
     CreateTx(TxChannels, u32),
 
     /// Start TX, then sync free-running.

@@ -186,16 +186,16 @@ enum Probe {
     /// The checkers' enable writes, 0 to 2.
     Checker(u8),
 
-    /// Check `check`: its 100 µs.
+    /// Wait 100 µs for the indexed error check before selecting its first counter.
     CheckWait(u8),
 
     /// Check `check`, counter `counter`: the selection write.
     Select(u8, u8),
 
-    /// Its 1 µs.
+    /// Wait 1 µs after selecting this check’s counter. Payload order is check, counter.
     SelectWait(u8, u8),
 
-    /// Its read.
+    /// Read the selected counter and record its error count. Payload order is check, counter.
     Read(u8, u8),
 }
 

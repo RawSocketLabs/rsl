@@ -351,7 +351,10 @@ mod unit {
     /// A `Sink` that overrides only the required methods, exercising the default
     /// `byte_order`/`write`.
     struct TinySink {
+        /// Encoded bytes accumulated by the minimal sink.
         out: Vec<u8>,
+
+        /// Next output bit position.
         bit: usize,
     }
     impl sealed::Sealed for TinySink {}

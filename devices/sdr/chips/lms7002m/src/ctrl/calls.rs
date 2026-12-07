@@ -24,19 +24,19 @@ pub enum ChipCall {
     /// [`Lms7002m::mac_set`].
     MacSet(Mac),
 
-    /// [`Lms7002m::afe_enable`].
+    /// Pass the RX enable flags for A and B, followed by TX enable flags in the same order to [`Lms7002m::afe_enable`].
     AfeEnable([bool; 2], [bool; 2]),
 
-    /// [`Lms7002m::tsp_enable`].
+    /// [`Lms7002m::tsp_enable`] with the target TSP and whether to enable it.
     TspEnable(Tsp, bool),
 
-    /// [`Lms7002m::tsp_int_dec`].
+    /// Pass the processor and requested interpolation or decimation order to [`Lms7002m::tsp_int_dec`].
     TspIntDec(Tsp, u32),
 
-    /// [`Lms7002m::rxtsp_dc_corr`].
+    /// Pass the bypass flag and DC correction window code to [`Lms7002m::rxtsp_dc_corr`].
     RxtspDcCorr(bool, u3),
 
-    /// [`Lms7002m::tsp_cmix`].
+    /// [`Lms7002m::tsp_cmix`]. The signed tuning word expresses a fraction of the converter clock. Zero bypasses the mixer.
     TspCmix(Tsp, i32),
 
     /// [`Lms7002m::limelight_configure`].
@@ -45,61 +45,61 @@ pub enum ChipCall {
     /// [`Lms7002m::limelight_switch_rx_mode`].
     LimelightSwitchRxMode(LmlConfig),
 
-    /// [`Lms7002m::limelight_map`].
+    /// Pass the SISO flags and lane maps, each ordered by port 1 then port 2 to [`Lms7002m::limelight_map`].
     LimelightMap([bool; 2], [LmlMap; 2]),
 
-    /// [`Lms7002m::limelight_tsp_clock`].
+    /// [`Lms7002m::limelight_tsp_clock`]. The flag selects inverted transmit processor clocks.
     LimelightTspClock(LmlConfig, bool),
 
     /// [`Lms7002m::limelight_delays`].
     LimelightDelays(LmlConfig),
 
-    /// [`Lms7002m::rfe_path`].
+    /// [`Lms7002m::rfe_path`] with the selected path and its operating mode.
     RfePath(RxPath, RxMode),
 
-    /// [`Lms7002m::trf_path`].
+    /// [`Lms7002m::trf_path`] with the selected path and its operating mode.
     TrfPath(TxPath, TxMode),
 
-    /// [`Lms7002m::rfe_gain`].
+    /// [`Lms7002m::rfe_gain`]. The second operand is the requested gain in tenths of a decibel.
     RfeGain(RxGainStage, i32),
 
-    /// [`Lms7002m::trf_gain`].
+    /// [`Lms7002m::trf_gain`]. The second operand is the requested gain in tenths of a decibel.
     TrfGain(TxGainStage, i32),
 
     /// [`Lms7002m::rfe_gains`] (`lms7002m_rfe_gain` with `RFE_GAIN_NONE`).
     RfeGains,
 
-    /// [`Lms7002m::rbb_path`].
+    /// [`Lms7002m::rbb_path`] with the selected path and its operating mode.
     RbbPath(RbbPath, RbbMode),
 
     /// [`Lms7002m::rbb_lpf`].
     RbbLpf(LpfParams),
 
-    /// [`Lms7002m::rbb_pga`].
+    /// Pass the requested receive PGA gain in tenths of a decibel to [`Lms7002m::rbb_pga`].
     RbbPga(i32),
 
-    /// [`Lms7002m::tbb_path`].
+    /// [`Lms7002m::tbb_path`] with the selected path and its operating mode.
     TbbPath(TbbPath, TbbMode),
 
     /// [`Lms7002m::tbb_lpf`].
     TbbLpf(LpfParams),
 
-    /// [`Lms7002m::tbb_gain`].
+    /// Pass the signed correction added to the cached transmit gain code to [`Lms7002m::tbb_gain`].
     TbbGain(i8),
 
     /// [`Lms7002m::sxx_disable`].
     SxxDisable(Synthesizer),
 
-    /// [`Lms7002m::dc_dac`].
+    /// [`Lms7002m::dc_dac`]. The selected DAC takes the low eleven bits of the supplied code.
     DcDac(DcDac, i16),
 
     /// [`Lms7002m::tsp_gain_correction`]: I, then Q.
     TspGainCorrection(Tsp, u16, u16),
 
-    /// [`Lms7002m::tsp_phase_correction`].
+    /// [`Lms7002m::tsp_phase_correction`]. The selected TSP takes the low twelve bits of the correction code.
     TspPhaseCorrection(Tsp, i32),
 
-    /// [`Lms7002m::tsp_generator`]: the generator, then the I and Q DC levels.
+    /// [`Lms7002m::tsp_generator`] with the target TSP, generator, and I and Q DC levels, in order.
     TspGenerator(Tsp, TspGenerator, i16, i16),
 }
 

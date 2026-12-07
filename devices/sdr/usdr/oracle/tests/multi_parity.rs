@@ -218,7 +218,7 @@ fn ranges(before: &[usize], after: &[usize]) -> Vec<Range<usize>> {
     before.iter().zip(after).map(|(&b, &a)| b..a).collect()
 }
 
-/// usdr's sims, their trace lengths and the order of their operations.
+/// The simulated buses in board order and a shared log of the board index for each operation.
 struct Sims(Vec<SimBus>, Arc<Mutex<Vec<usize>>>);
 
 impl Sims {

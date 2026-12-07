@@ -8,12 +8,16 @@ use crate::bitstream::field::AutoLenSpec;
 #[derive(Default)]
 #[allow(clippy::struct_excessive_bools)] // Independent syntax options, not a runtime state machine.
 pub(super) struct BinArgs {
+    /// Generate decoding methods only.
     pub(super) read_only: bool,
 
+    /// Generate encoding methods only.
     pub(super) write_only: bool,
 
+    /// Suppress generation of the message builder.
     pub(super) no_builder: bool,
 
+    /// Require the generated decoder to work with a forward-only source.
     pub(super) forward_only: bool,
 
     /// `no_window` — decode field by field only: skip the attempt from one window of a
@@ -21,12 +25,16 @@ pub(super) struct BinArgs {
     /// so it is accepted on them all.
     pub(super) no_window: bool,
 
+    /// Use least-significant-bit-first order within bytes.
     pub(super) lsb: bool,
 
+    /// Use little-endian order across bytes.
     pub(super) little: bool,
 
+    /// Optional wire prefix checked on read and emitted on write.
     pub(super) magic: Option<syn::Expr>,
 
+    /// Context parameters supplied externally to the codec, in declaration order.
     pub(super) ctx: Vec<(Ident, Type)>,
 
     /// `auto_len(<field>.<nested> = count|bytes(<source>), …)` — cross-struct
@@ -73,6 +81,7 @@ pub(super) struct BinArgs {
     /// the paren form when `read_only`/`write_only` narrows the direction.
     pub(super) codec_parse: Option<syn::Expr>,
 
+    /// Optional writer expression for a newtype with a custom codec.
     pub(super) codec_write: Option<syn::Expr>,
 
     /// Every option as written, with its span: what [`BinArgs::reject`] reads to error at

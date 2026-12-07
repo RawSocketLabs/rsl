@@ -13,28 +13,38 @@ mod behaviour {
     #[bin(little, read_only)]
     #[derive(Debug, PartialEq)]
     struct Reading {
+        /// Identifier of the sending sensor.
         sensor: u8,
 
+        /// Reading decoded using the selected byte order.
         value: u16,
 
+        /// Length-prefixed note bytes.
         #[brw(count_prefix = u8)]
         note: Vec<u8>,
     }
 
+    /// Two magic-tagged cases decoded through the layout-aware reader.
     #[bin(little, read_only)]
     #[derive(Debug, PartialEq)]
     enum Event {
+        /// Tagged event carrying a 16-bit value.
         #[bin(magic = 1u8)]
         Up(u16),
 
+        /// Tagged event carrying no payload.
         #[bin(magic = 2u8)]
         Down,
     }
 
+    /// Byte decoded as two LSB-first four-bit fields.
     #[bin(bits = lsb, bytes = little, read_only)]
     #[derive(Debug, PartialEq)]
     struct Packed {
+        /// Nibble read first under the selected bit order.
         low: bnb::u4,
+
+        /// Nibble read second.
         high: bnb::u4,
     }
 
@@ -43,8 +53,10 @@ mod behaviour {
     #[bin(big, ctx(len: u8))]
     #[derive(Debug, PartialEq)]
     struct Body {
+        /// Type word before the variable body.
         kind: u16,
 
+        /// Bytes whose count is supplied through the context.
         #[br(count = len)]
         bytes: Vec<u8>,
     }
@@ -110,8 +122,7 @@ mod behaviour {
 
     #[test]
     fn a_message_with_context_is_read_with_it_on_every_attempt() {
-        // Three bytes at a time: the body is decoded again as it arrives, each time with
-        // the context.
+        /// Remaining input, delivered at most three bytes at a time to force decode retries.
         struct Pieces<'a>(&'a [u8]);
         impl std::io::Read for Pieces<'_> {
             fn read(&mut self, out: &mut [u8]) -> std::io::Result<usize> {
@@ -168,9 +179,11 @@ mod behaviour {
     #[bin(little, read_only)]
     #[derive(Debug, PartialEq)]
     enum Tail {
+        /// Five-byte signature that may require additional input.
         #[bin(magic = b"ABCDE")]
         Long,
 
+        /// Fallback 16-bit word accepted when the signature fails.
         Raw(u16),
     }
 

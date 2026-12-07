@@ -42,6 +42,7 @@ const TAG_BYTES: usize = 16;
 
 /// One complete 128-bit GCM authentication tag.
 pub(super) struct FullTag {
+    /// Complete 16-byte authentication tag in transmission order.
     bytes: [u8; TAG_BYTES],
 }
 

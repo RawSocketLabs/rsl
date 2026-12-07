@@ -4,13 +4,28 @@
 
 /// One Wycheproof case.
 pub(crate) struct WycheproofCase {
+    /// Stable Wycheproof case identifier.
     pub(crate) tc_id: u32,
+
+    /// Source annotation identifying the purpose of the case.
     pub(crate) comment: &'static str,
+
+    /// Input keying material for HKDF extraction.
     pub(crate) ikm: &'static str,
+
+    /// Salt supplied by the test case.
     pub(crate) salt: &'static str,
+
+    /// Application context for HKDF expansion.
     pub(crate) info: &'static str,
+
+    /// Requested output keying material length in bytes.
     pub(crate) size: usize,
+
+    /// Output keying material supplied for comparison.
     pub(crate) okm: &'static str,
+
+    /// Expected outcome assigned by Wycheproof.
     pub(crate) result: &'static str,
 }
 

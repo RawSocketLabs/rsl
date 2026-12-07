@@ -13,21 +13,29 @@ use bnb::bin;
 #[bin(little)]
 #[derive(Debug, PartialEq, Eq, Clone)]
 struct WavFmt {
+    /// Four-byte chunk identifier, `fmt ` for this chunk.
     #[try_str] // render the 4-byte tag as "fmt " rather than raw decimals
     id: [u8; 4],
 
-    size: u32, // 16 for PCM
+    /// Payload size in bytes, 16 for the PCM header shown.
+    size: u32,
 
-    audio_format: u16, // 1 = PCM
+    /// Encoding identifier, 1 for PCM.
+    audio_format: u16,
 
+    /// Number of audio channels.
     channels: u16,
 
-    sample_rate: u32, // Hz
+    /// Samples per second per channel.
+    sample_rate: u32,
 
-    byte_rate: u32, // sample_rate * block_align
+    /// Audio bytes per second, equal to sample rate times block alignment.
+    byte_rate: u32,
 
-    block_align: u16, // channels * bits_per_sample / 8
+    /// Bytes per sample frame, equal to channels times bits per sample divided by eight.
+    block_align: u16,
 
+    /// Number of bits per sample per channel.
     bits_per_sample: u16,
 }
 

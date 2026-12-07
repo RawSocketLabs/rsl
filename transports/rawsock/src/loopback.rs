@@ -13,8 +13,13 @@ use crate::{Layer, RawIo};
 /// An in-memory sink + source implementing [`RawIo`].
 #[derive(Debug, Clone)]
 pub struct Loopback {
+    /// Layer reported to callers of this in-memory transport.
     layer: Layer,
+
+    /// Sent packets awaiting receipt, oldest first.
     queue: VecDeque<Vec<u8>>,
+
+    /// All sends in order, including packets already received.
     log: Vec<Vec<u8>>,
 }
 

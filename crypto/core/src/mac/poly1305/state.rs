@@ -27,6 +27,7 @@ pub(super) const BLOCK_BYTES: usize = 16;
 
 /// The running value `Acc` of §2.5.1.
 pub(super) struct Accumulator {
+    /// Limbs of the running polynomial accumulator.
     h: [u64; 3],
 }
 

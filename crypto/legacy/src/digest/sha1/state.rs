@@ -48,9 +48,16 @@ impl fmt::Debug for Sha1Digest {
 /// Incremental SHA-1 state retained only for historical interoperability.
 #[derive(Clone)]
 pub struct Sha1 {
+    /// Chaining words after the last compressed block.
     state: [u32; 5],
+
+    /// Storage for the trailing partial input block.
     buffer: [u8; BLOCK_LEN],
+
+    /// Number of occupied bytes in the partial block.
     buffer_len: usize,
+
+    /// Total message length in bytes before padding.
     message_len: u64,
 }
 

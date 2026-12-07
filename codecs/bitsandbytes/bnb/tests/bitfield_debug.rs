@@ -6,26 +6,42 @@ mod macro_ {
 
     use bnb::{BitEnum, bin, bitfield, u2, u4, u6};
 
+    /// ECN codepoints rendered by their variant names in nested debug output.
     #[derive(BitEnum, Clone, Copy, Debug, PartialEq, Eq)]
     #[bit_enum(u2)]
     enum Ecn {
+        /// Transport does not support ECN.
         NotEct,
+
+        /// ECN-capable transport using codepoint 1.
         Ect1,
+
+        /// ECN-capable transport using codepoint 0.
         Ect0,
+
+        /// Congestion experienced.
         Ce,
     }
 
+    /// Traffic class byte whose debug output combines a number and an ECN variant.
     #[bitfield(u8, bits = msb)]
     #[derive(Clone, Copy, Debug, PartialEq, Eq)]
     struct Tos {
+        /// Differentiated services codepoint.
         dscp: u6,
+
+        /// Congestion notification codepoint.
         ecn: Ecn,
     }
 
+    /// First IPv4 header byte with independently displayed nibbles.
     #[bitfield(u8, bits = msb)]
     #[derive(Clone, Copy, Debug, PartialEq, Eq)]
     struct VersionIhl {
+        /// IP version number.
         version: u4,
+
+        /// Header length in 32-bit words.
         ihl: u4,
     }
 
@@ -55,12 +71,15 @@ mod macro_ {
         );
     }
 
-    // A bitfield nested in a `#[bin]` message: the message's std-derived `Debug` calls the
-    // bitfield's custom `Debug`, so the logical fields show through.
+    /// Message whose derived Debug traverses both IPv4 header bytes and calls each nested
+    /// bitfield’s structural formatter.
     #[bin(big)]
     #[derive(Debug, Clone, PartialEq, Eq)]
     struct Header {
+        /// Version and header length byte.
         ver_ihl: VersionIhl,
+
+        /// Traffic class byte.
         tos: Tos,
     }
 

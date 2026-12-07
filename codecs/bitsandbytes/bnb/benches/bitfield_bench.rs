@@ -17,11 +17,17 @@ use std::hint::black_box;
 // --- `bnb` ----------------------------------------------------------------
 use bnb::{BitEnum, bitfield, u4, u5, u7};
 
+/// Packed reference layout used for comparing bitfield access and construction.
 #[bitfield(u16, bits = msb, bytes = big)]
 #[derive(Clone, Copy)]
 struct BitsState {
+    /// Upper five bits of the packed state.
     a: u5,
+
+    /// Middle seven bits.
     b: u7,
+
+    /// Low four bits.
     c: u4,
 }
 
@@ -31,14 +37,18 @@ mod bb {
     pub(crate) use arbitrary_int::{u4, u5, u7};
     use bitbybit::bitfield;
 
+    /// Equivalent comparison-crate layout for the five-, seven- and four-bit benchmark fields.
     #[bitfield(u16, default = 0)] // bitbybit already generates Clone/Copy
     pub(crate) struct State {
+        /// Upper five bits of the packed state.
         #[bits(11..=15, rw)]
         pub a: u5,
 
+        /// Middle seven bits.
         #[bits(4..=10, rw)]
         pub b: u7,
 
+        /// Low four bits.
         #[bits(0..=3, rw)]
         pub c: u4,
     }
@@ -52,11 +62,17 @@ mod bb {
 mod mb {
     use modular_bitfield_msb::prelude::*;
 
+    /// Equivalent comparison-crate layout for the five-, seven- and four-bit benchmark fields.
     #[bitfield]
     #[derive(Clone, Copy)]
     pub struct State {
+        /// Upper five bits of the packed state.
         pub a: B5,
+
+        /// Middle seven bits.
         pub b: B7,
+
+        /// Low four bits.
         pub c: B4,
     }
 }
@@ -155,15 +171,20 @@ fn bench_bytes_roundtrip(c: &mut Criterion) {
     g.finish();
 }
 
+/// Open four-bit discriminator for comparing enum conversion with integer access.
 #[derive(BitEnum, Clone, Copy)]
 #[bit_enum(u4)]
 enum Code {
+    /// Named representation of raw 0.
     A,
 
+    /// Named representation of raw 1.
     B,
 
+    /// Named representation of raw 2.
     C,
 
+    /// Preserves remaining four-bit discriminator values.
     #[catch_all]
     Other(u4),
 }

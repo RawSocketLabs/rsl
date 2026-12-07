@@ -12,20 +12,32 @@ mod macro_ {
 
     use bnb::BitEnum;
 
+    /// Sparse closed enum for checking fallible conversion from an 8-bit raw value.
     #[derive(BitEnum, Clone, Copy, Debug, Eq, PartialEq)]
     #[bit_enum(u8, closed)]
     #[repr(u8)]
     enum Small8 {
+        /// Zero input, which must remain distinct from a rejected high code.
         Zero = 0,
+
+        /// First accepted value after the hole at one.
         Two = 2,
+
+        /// Largest accepted value in the masked input range.
         Three = 3,
     }
 
+    /// Sparse closed enum for checking fallible conversion from a 128-bit raw value.
     #[derive(BitEnum, Clone, Copy, Debug, Eq, PartialEq)]
     #[bit_enum(u128, closed)]
     enum Small128 {
+        /// Zero input, which must remain distinct from a rejected high code.
         Zero = 0,
+
+        /// First accepted value after the hole at one.
         Two = 2,
+
+        /// Largest accepted value in the masked input range.
         Three = 3,
     }
 

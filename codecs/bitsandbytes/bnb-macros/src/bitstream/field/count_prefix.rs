@@ -13,8 +13,13 @@ use super::shape::vec_elem;
 /// One `#[brw(...)]` directive — the bidirectional attr carries only the directives
 /// that genuinely act on both sides (`ignore`, `variable`, `count_prefix`).
 enum BrwDirective {
+    /// Omit the field from the wire representation.
     Ignore,
+
+    /// Mark the field as having a variable wire size.
     Variable,
+
+    /// Integer type encoding the collection count before its elements.
     CountPrefix(Box<syn::Type>),
 }
 
@@ -40,7 +45,10 @@ impl Parse for BrwDirective {
 /// `self.<id>` (a struct field) or the match-bound local `<id>` (an enum-variant field).
 #[derive(Clone, Copy)]
 pub(in crate::bitstream) enum CountPrefixSite {
+    /// Expand the length prefix on a struct field.
     Struct,
+
+    /// Expand the length prefix on an enum variant field.
     Variant,
 }
 

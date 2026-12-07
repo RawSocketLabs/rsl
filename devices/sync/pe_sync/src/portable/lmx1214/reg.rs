@@ -125,10 +125,10 @@ impl Register for AuxOutput {
 #[derive(BitEnum, Clone, Copy, Debug, PartialEq, Eq)]
 #[bit_enum(u2, closed)]
 pub(crate) enum AuxFormat {
-    /// LVDS.
+    /// Select low-voltage differential signaling for the auxiliary clock output.
     Lvds = 0,
 
-    /// CML.
+    /// Select current-mode logic levels for the auxiliary clock output.
     Cml = 2,
 }
 

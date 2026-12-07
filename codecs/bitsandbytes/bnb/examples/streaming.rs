@@ -19,11 +19,14 @@
 
 use bnb::{BitReader, ErrorKind, StreamBitReader, bin};
 
+/// Variable-size event read incrementally from a stream.
 #[bin(big)]
 #[derive(Debug, PartialEq, Eq, Clone)]
 struct Event {
+    /// Event identifier preceding the payload.
     code: u16,
 
+    /// Event data preceded by its one-byte length.
     #[brw(count_prefix = u8)] // derived, never stored, checked at encode
     #[try_str]
     detail: Vec<u8>,

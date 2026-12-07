@@ -108,7 +108,7 @@ pub struct TcpHeader {
 
     /// The options, as raw bytes: `(data_offset - 5) * 4` bytes. `saturating_sub` keeps a
     /// malformed `data_offset < 5` from underflow-panicking on untrusted input (it reads zero
-    /// option bytes). A structured TLV view is a later refinement.
+    /// option bytes). The `options_parsed` method decodes these bytes on demand.
     #[br(count = usize::from(u8::from(control.data_offset()).saturating_sub(5)) * 4)]
     pub options: Vec<u8>,
 }

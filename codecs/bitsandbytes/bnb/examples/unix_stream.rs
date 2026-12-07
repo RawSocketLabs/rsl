@@ -13,13 +13,16 @@ use bnb::bin;
 #[bin(big, magic = b"RPC")]
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum Message {
+    /// Message carrying text to echo.
     #[bin(magic = 0x01u8)]
     Echo {
+        /// Text bytes with a one-byte length prefix.
         #[brw(count_prefix = u8)] // derived, never stored, checked at encode
         #[try_str]
         text: Vec<u8>,
     },
 
+    /// Marks the end of the message exchange.
     #[bin(magic = 0x02u8)]
     Bye,
 }

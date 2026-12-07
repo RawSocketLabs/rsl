@@ -12,7 +12,10 @@ use std::io::Cursor;
 #[bin(big)]
 #[derive(Debug, PartialEq, Eq, Clone)]
 struct Entry {
+    /// Blob start in bytes from the beginning of the archive.
     offset: u32,
+
+    /// Blob size in bytes.
     len: u16,
 }
 
@@ -21,6 +24,7 @@ struct Entry {
 #[bin(big)]
 #[derive(Debug, PartialEq, Eq, Clone)]
 struct Index {
+    /// Blob locations in index order, preceded by a one-byte count.
     #[brw(count_prefix = u8)] // the entry count — derived, never stored, checked at encode
     entries: Vec<Entry>,
 }

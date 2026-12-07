@@ -27,19 +27,30 @@ use tracing::info;
 #[bin(big, magic = b"RPC")]
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum Message {
+    /// Request carrying a sequence number.
     #[bin(magic = 0x01u8)]
-    Ping { seq: u32 },
+    Ping {
+        /// Sequence number to echo in the reply.
+        seq: u32,
+    },
 
+    /// Reply carrying the request sequence number.
     #[bin(magic = 0x02u8)]
-    Pong { seq: u32 },
+    Pong {
+        /// Sequence number identifying the matching request.
+        seq: u32,
+    },
 
+    /// Message carrying text to echo.
     #[bin(magic = 0x03u8)]
     Echo {
+        /// Text bytes with a one-byte length prefix.
         #[brw(count_prefix = u8)] // derived, never stored, checked at encode
         #[try_str]
         text: Vec<u8>,
     },
 
+    /// Marks the end of the message exchange.
     #[bin(magic = 0x04u8)]
     Bye,
 }

@@ -8,11 +8,22 @@ pub(crate) const SALT_LEN: usize = 32;
 
 /// One Wycheproof case with its identifier, comment, and expected result.
 pub(crate) struct WycheproofCase {
+    /// Stable Wycheproof case identifier.
     pub(crate) tc_id: u32,
+
+    /// Source annotation identifying the purpose of the case.
     pub(crate) comment: &'static str,
+
+    /// Message supplied to the signature operation.
     pub(crate) message: &'static str,
+
+    /// Signature encoding supplied by the vector.
     pub(crate) signature: &'static str,
+
+    /// Expected outcome assigned by Wycheproof.
     pub(crate) result: &'static str,
+
+    /// Source classifications identifying edge cases and test categories.
     pub(crate) flags: &'static str,
 }
 

@@ -214,13 +214,14 @@ fn decode_labels<S: Source>(r: &mut S) -> Result<Vec<Vec<u8>>, BitError> {
 /// the labels.
 ///
 /// Seed one into the sink's scratch (via `BitWriter::with_scratch`) to make
-/// [`encode_labels`] compress — that's what [`Message::to_compressed_bytes`] does. Without
+/// `encode_labels` compress — that's what [`Message::to_compressed_bytes`] does. Without
 /// it, encoding stays uncompressed. Matching is exact (case-sensitive) for now — always
 /// valid, if occasionally less compact than the RFC's case-insensitive comparison.
 ///
 /// [`Message::to_compressed_bytes`]: crate::Message::to_compressed_bytes
 #[derive(Debug, Default)]
 pub struct CompressionDict {
+    /// First encodable byte offset in this message for each exact label suffix.
     offsets: HashMap<Vec<Vec<u8>>, u16>,
 }
 

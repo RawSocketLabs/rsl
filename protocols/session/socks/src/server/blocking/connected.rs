@@ -37,8 +37,13 @@ use crate::{Connection, error::Error, v5::Endpoint};
 /// ```
 #[must_use = "acknowledge the connection, fail it, or drop it to close owned sockets"]
 pub struct Connected<'a> {
+    /// Client exchange awaiting its success reply.
     pub(super) exchange: Exchange<'a>,
+
+    /// Established outbound connection.
     pub(super) target: TcpStream,
+
+    /// Local endpoint of the outbound connection to report to the client.
     pub(super) bound: Endpoint,
 }
 

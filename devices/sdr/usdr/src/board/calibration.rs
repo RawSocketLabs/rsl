@@ -252,12 +252,16 @@ parts! {
         /// Straight-line register work: corrections, gains, filters, NCOs, the test tone,
         /// loopback and input switches, and the waits.
         Script(Script),
+
         /// A chain powered on or off (`_usdr_pwr_state`).
         Power(Run<ChainPower>),
+
         /// A synthesizer tuned (`lms6002d_tune_pll`).
         Tune(PllTune),
+
         /// The receiver's DC calibration (`usdr_calib_dc`).
         RxDc(RxDcCalibration),
+
         /// One power measurement (`phy_do_meas_nco_avg`).
         Measure(DcMeasure),
     }

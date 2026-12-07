@@ -96,16 +96,16 @@ pub struct Lmx2820Session {
     /// SYSREF on (`enabled`).
     pub sysref_enabled: c_uint,
 
-    /// `master_mode`.
+    /// Select SYSREF master mode when nonzero.
     pub master_mode: c_uint,
 
-    /// `cont_pulse`.
+    /// Generate continuous SYSREF pulses when nonzero.
     pub cont_pulse: c_uint,
 
-    /// `pulse_cnt`.
+    /// Number of pulses for a finite SYSREF pulse train.
     pub pulse_cnt: c_uint,
 
-    /// `delay_ctrl`.
+    /// Index selecting the SYSREF delay setting.
     pub delay_ctrl: c_uint,
 
     /// `srreq_fmt`: `SRREQ_CMOS` 0 to `SRREQ_LVDS_DC` 3.
@@ -134,13 +134,13 @@ pub struct Lmx1214Request {
     /// `out_en[n]` in bit n.
     pub outputs: c_uint,
 
-    /// `aux->enable`.
+    /// Enable the auxiliary clock output when nonzero.
     pub aux_enable: c_uint,
 
     /// `aux->fmt`: `LMX1214_FMT_LVDS` 0, `LMX1214_FMT_CML` 2.
     pub aux_format: c_uint,
 
-    /// `prec_mode`.
+    /// Require exact clock division when nonzero.
     pub prec_mode: c_uint,
 
     /// The windowing steps after the solver ([`BEFORE_SYNC`], [`CAPTURE`], [`AFTER_SYNC`]).
@@ -155,13 +155,13 @@ pub struct Lmx1214Request {
 #[repr(C)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Lmx1204Delay {
-    /// `phase`.
+    /// Interpolator phase selected for this SYSREF output.
     pub phase: c_uint,
 
-    /// `i`.
+    /// Seven-bit in-phase delay step.
     pub i: c_uint,
 
-    /// `q`.
+    /// Seven-bit quadrature delay step.
     pub q: c_uint,
 }
 
@@ -185,22 +185,22 @@ pub struct Lmx1204Request {
     /// `sysrefreq`, in Hz.
     pub sysrefreq: u64,
 
-    /// `filter_mode`.
+    /// Route equal input and output frequencies through the multiplier when nonzero.
     pub filter_mode: c_uint,
 
     /// `sysref_mode`: `LMX1204_CONTINUOUS` 0, `LMX1204_PULSER` 1, `LMX1204_REPEATER` 2.
     pub sysref_mode: c_uint,
 
-    /// `sysref_en`.
+    /// Enable SYSREF generation when nonzero.
     pub sysref_en: c_uint,
 
-    /// `ch_en`.
+    /// Bit mask of enabled channels.
     pub ch_en: c_uint,
 
-    /// `clkout_en`.
+    /// Bit mask of channels driving their clock outputs.
     pub clkout_en: c_uint,
 
-    /// `sysrefout_en`.
+    /// Bit mask of channels driving their SYSREF outputs.
     pub sysrefout_en: c_uint,
 
     /// `logiclkout_fmt`: `LMX1204_FMT_LVDS` 0, `_LVPECL` 1, `_CML` 2.
@@ -209,7 +209,7 @@ pub struct Lmx1204Request {
     /// `logisysrefout_fmt`, as `logiclkout_fmt`.
     pub logisysrefout_fmt: c_uint,
 
-    /// `prec_mode`.
+    /// Require exact division for the output and logic clocks when nonzero.
     pub prec_mode: c_uint,
 
     /// The steps after the lock wait ([`RELOAD_DELAYS`], [`BEFORE_SYNC`], [`CAPTURE`],

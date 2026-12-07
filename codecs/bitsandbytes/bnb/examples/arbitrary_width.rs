@@ -17,8 +17,10 @@ use bnb::{BitEnum, bin, u3, u48};
 #[bit_enum(u48)]
 #[repr(u64)] // a catch_all (tuple) variant alongside an explicit discriminant needs an explicit repr
 enum SyncPat {
+    /// Recognized 48-bit synchronization pattern.
     T1 = 0xF234_5678_9ABC,
 
+    /// Unrecognized synchronization word retained in full.
     #[catch_all]
     Custom(u48),
 }
@@ -27,8 +29,13 @@ enum SyncPat {
 #[bin(big)]
 #[derive(Debug, PartialEq, Eq, Clone)]
 struct Frame {
+    /// Three bits preceding the synchronization word.
     lead: u3,
+
+    /// Synchronization word starting partway through the first byte.
     sync: SyncPat,
+
+    /// Three bits following the synchronization word.
     trail: u3,
 }
 

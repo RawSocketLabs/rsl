@@ -41,19 +41,46 @@ const BATCH: usize = 64;
 /// current calls return. Queued queries do not run after shutdown. This is not a
 /// general executor; use `Client`/`Exchange`/`Connector` in an existing Mio loop.
 pub struct Proxy {
+    /// Readiness poll shared by the listener and active sessions.
     poll: Poll,
+
+    /// Reusable buffer for readiness notifications.
     events: Events,
+
+    /// Bound socket retained while the proxy accepts new connections.
     listener: Option<TcpListener>,
+
+    /// Actual listening address including the assigned port.
     local: SocketAddr,
+
+    /// Shared authorization policy and resource limits.
     config: ServerConfig,
+
+    /// Cancellation flag and wake handle for this loop.
     shutdown: Shutdown,
+
+    /// Background name-resolution workers.
     resolver: Resolver,
+
+    /// Active sessions indexed by identifier.
     sessions: HashMap<usize, Entry>,
+
+    /// Maps readiness tokens to owning sessions.
     tokens: HashMap<Token, usize>,
+
+    /// Sessions scheduled for another turn.
     ready: VecDeque<usize>,
+
+    /// Next unused readiness token.
     next_token: usize,
+
+    /// Whether acceptance should be retried before waiting for another readiness event.
     accepting: bool,
+
+    /// Whether the listener currently has a poll registration.
     listener_registered: bool,
+
+    /// Whether work should continue without blocking for an event.
     again: bool,
 }
 

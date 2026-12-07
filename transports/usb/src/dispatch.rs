@@ -408,10 +408,14 @@ pub(crate) mod fake {
     /// Submitted transfers and those the test has completed.
     #[derive(Debug, Default)]
     pub(crate) struct Fake {
+        /// Simulated kernel queues and scheduled outcomes shared by test threads.
         state: Mutex<FakeState>,
+
+        /// Wakes readiness waiters when simulated kernel state changes.
         changed: Condvar,
     }
 
+    /// Mutable state of the simulated usbfs device, protected by the fake’s mutex.
     #[derive(Debug, Default)]
     struct FakeState {
         /// Submitted, not yet completed, in submission order.
@@ -448,7 +452,10 @@ pub(crate) mod fake {
     /// A deterministic boundary pause: no sleeps or scheduler assumptions.
     #[derive(Debug)]
     pub(crate) struct Pause {
+        /// Rendezvous reporting that the backend reached the paused operation.
         entered: Barrier,
+
+        /// Rendezvous allowing that operation to continue.
         released: Barrier,
     }
 

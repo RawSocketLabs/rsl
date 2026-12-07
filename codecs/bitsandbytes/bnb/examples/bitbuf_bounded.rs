@@ -10,9 +10,11 @@
 
 use bnb::{BitBuf, bin};
 
+/// Two-byte message used to exercise buffer capacity and reclamation.
 #[bin(big)]
 #[derive(Debug, PartialEq, Eq)]
 struct Tick {
+    /// Sequence number used to check delivery order.
     seq: u16,
 } // 2 bytes each
 
@@ -68,9 +70,11 @@ fn allocation_end(phase: usize) {
     std::hint::black_box(phase);
 }
 
+/// Variable-length message used to profile bounded framing.
 #[bin(big)]
 #[derive(Debug)]
 struct Blob {
+    /// Payload preceded by its two-byte length.
     #[brw(count_prefix = u16)]
     bytes: Vec<u8>,
 }
@@ -143,6 +147,7 @@ fn profile_allocations() {
 
 #[cfg(feature = "net")]
 fn profile_message_reads() {
+    /// Reader that supplies at most one byte of the remaining slice per call.
     struct OneByte<'a>(&'a [u8]);
     impl std::io::Read for OneByte<'_> {
         fn read(&mut self, out: &mut [u8]) -> std::io::Result<usize> {

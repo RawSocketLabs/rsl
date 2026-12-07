@@ -93,6 +93,7 @@ use crate::field::Bits;
 /// ```
 #[derive(Copy, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct UInt<T, const N: usize> {
+    /// Backing integer constrained to the low N bits.
     value: T,
 }
 

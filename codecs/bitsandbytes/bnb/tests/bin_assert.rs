@@ -12,9 +12,11 @@ mod macro_ {
     #[bin(big)]
     #[derive(Debug, PartialEq)]
     struct Event {
+        /// Version accepted by the decoder, either 1 or 2.
         #[br(assert((1..=2).contains(&version)))]
         version: u8,
 
+        /// Sixteen-bit event data following the version.
         payload: u16,
     }
 
@@ -62,6 +64,7 @@ mod macro_ {
     #[bin(big)]
     #[derive(Debug, PartialEq)]
     struct Msg {
+        /// Decode accepts values up to 2 and includes rejected values in its diagnostic.
         #[br(assert(version <= 2, "unsupported version {}", version))]
         version: u8,
     }
@@ -79,8 +82,10 @@ mod macro_ {
     #[bin(big)]
     #[derive(Debug, PartialEq)]
     struct Ordered {
+        /// Lower bound for the next field.
         min: u8,
 
+        /// Decoded value checked against the preceding minimum.
         #[br(assert(value >= min, "value {} below the declared minimum {}", value, min))]
         value: u8,
     }
@@ -99,6 +104,7 @@ mod macro_ {
     #[bin(big)]
     #[derive(Debug, PartialEq)]
     struct Multi {
+        /// Accepted range is 1 through 4, tested lower bound first.
         #[br(assert(n >= 1, "first"))]
         #[br(assert(n <= 4, "second"))]
         n: u8,
@@ -117,6 +123,7 @@ mod macro_ {
     #[bin(big)]
     #[derive(Debug, PartialEq)]
     struct Mapped {
+        /// Temperature in degrees Celsius after removing the wire offset of 40.
         #[br(map = |raw: u8| i16::from(raw) - 40)]
         #[bw(map = |c: &i16| (*c + 40).to_le_bytes()[0])]
         #[br(assert(celsius > -40, "sensor floor breached: {}", celsius))]
@@ -137,11 +144,13 @@ mod macro_ {
     #[bin(big)]
     #[derive(Debug, PartialEq)]
     struct Framed {
+        /// Temporary byte count limited to four on read.
         #[br(temp)]
         #[br(assert(len <= 4, "frame too long: {}", len))]
         #[bw(calc = u8::try_from(self.data.len()).unwrap())]
         len: u8,
 
+        /// Body bytes selected by the checked length.
         #[br(count = len)]
         data: Vec<u8>,
     }
@@ -153,18 +162,24 @@ mod macro_ {
         assert_eq!(err.field, Some("len"));
     }
 
-    /// In a tagged-union enum variant field.
+    /// Tagged commands used to check that the range guard applies only to the Set payload.
     #[bin]
     #[derive(Debug, PartialEq)]
     enum Cmd {
+        /// Set the level carried after discriminator 1.
         #[bin(magic = 0x01u8)]
         Set {
+            /// Requested level, at most 10.
             #[br(assert(level <= 10))]
             level: u8,
         },
 
+        /// Fetch the key carried after discriminator 2.
         #[bin(magic = 0x02u8)]
-        Get { key: u8 },
+        Get {
+            /// Identifier to look up.
+            key: u8,
+        },
     }
 
     #[test]
@@ -177,8 +192,10 @@ mod macro_ {
     /// Through the bare derives (shared read path — no `#[bin]` needed).
     #[derive(BitDecode, BitEncode, Debug, PartialEq)]
     struct Raw {
+        /// Leading nibble preceding the checked body.
         tag: u4,
 
+        /// Four-bit body that must be nonzero on read.
         #[br(assert(body.value() != 0))]
         body: u4,
     }
@@ -195,11 +212,12 @@ mod macro_ {
         assert_eq!(err.field, Some("body"));
     }
 
-    // `decode_all`/`decode_iter` treat only a run-out or all-zero sub-byte tail as padding: a
-    // nonzero tail that a guard rejects is reported, and the iterator stays stopped.
+    /// Two-bit element used to check trailing padding. A guard failure on a nonzero tail is
+    /// reported by both slice walkers and stops the iterator.
     #[bin]
     #[derive(Debug, PartialEq)]
     struct Two {
+        /// Nonzero two-bit element decoded most-significant bit first.
         #[br(assert(v != u2::new(0)))]
         v: u2,
     }
@@ -218,10 +236,11 @@ mod macro_ {
         assert!(it.next().is_none(), "stays stopped after the padding");
     }
 
-    // LSB-first, the unread tail is the final byte's high bits.
+    /// LSB-first counterpart whose unread tail occupies the high bits.
     #[bin(little, bits = lsb)]
     #[derive(Debug, PartialEq)]
     struct TwoLsb {
+        /// Nonzero two-bit element decoded least-significant bit first.
         #[br(assert(v != u2::new(0)))]
         v: u2,
     }

@@ -58,7 +58,10 @@ enum State {
 /// Contiguous bytes exposed by the sans-I/O API. Short reads and writes advance the head.
 #[derive(Default)]
 struct ByteQueue {
+    /// Backing buffer containing both consumed and pending bytes.
     bytes: Vec<u8>,
+
+    /// Index of the first byte still pending.
     head: usize,
 }
 
@@ -104,51 +107,73 @@ impl ByteQueue {
 /// `sent`, `plaintext`, `consume` and the accessors still work: the alert for the peer is in
 /// `transmit`, and plaintext that was authenticated before the end can still be read.
 pub struct Client<'a> {
+    /// Handshake step or terminal state for this connection.
     state: State,
 
+    /// Policy used when checking the server certificate chain.
     verification: ServerVerification<'a>,
 
+    /// Inbound record assembly, active protection and receive sequence number.
     read: ReadState,
 
+    /// Outbound record protection and send sequence number.
     write: WriteState,
 
+    /// Reassembles handshake messages split across records.
     joiner: HandshakeJoiner,
 
+    /// Running digest of the handshake messages covered by Finished.
     transcript: Transcript,
 
+    /// Encoded records queued for the caller to transmit.
     outgoing: ByteQueue,
 
+    /// Authenticated application data waiting for the caller to consume.
     plaintext: ByteQueue,
 
+    /// Extension types sent in ClientHello, used to validate the server response.
     offered: Vec<ExtensionType>,
 
+    /// Version written in outgoing record headers.
     record_version: ProtocolVersion,
 
     /// The client random sent in the `ClientHello`.
     random: [u8; 32],
 
+    /// ServerHello random used in key derivation and handshake verification.
     server_random: [u8; 32],
 
+    /// Ephemeral client key consumed when computing the shared secret.
     private_key: Option<X25519PrivateKey>,
 
+    /// Peer’s ephemeral X25519 key from ServerKeyExchange.
     server_public: Option<X25519PublicKey>,
 
+    /// Whether the peer requested a client certificate in this handshake.
     certificate_requested: bool,
 
+    /// Secret retained until the server Finished message is checked.
     master_secret: Option<MasterSecret>,
 
+    /// Server write keys waiting for the peer’s ChangeCipherSpec.
     pending_read: Option<Aes128GcmProtection>,
 
+    /// Certificate chain received from the server, in presentation order.
     peer_chain: Option<PeerChain>,
 
+    /// Session identifier returned by ServerHello, which may be empty.
     session_id: Option<Vec<u8>>,
 
+    /// The local sending side has begun closing or has failed.
     close_sent: bool,
 
+    /// The peer has sent a close-notify alert.
     peer_closed: bool,
 
+    /// Consecutive empty application-data records received.
     empty_records: u8,
 
+    /// Total HelloRequest messages received on this connection.
     hello_requests: u8,
 }
 
@@ -806,6 +831,7 @@ mod unit {
 
     #[test]
     fn last_application_record_is_followed_by_authenticated_close_and_a_reconnect_error() {
+        /// Deterministic test source filling all requested bytes with seven.
         struct TestRandom;
         impl RandomSource for TestRandom {
             fn fill_bytes(&mut self, buf: &mut [u8]) -> crypto::Result<()> {

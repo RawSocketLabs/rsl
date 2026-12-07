@@ -47,16 +47,37 @@ impl From<[u8; 12]> for Frame {
 /// A correlated executor result; the machine never owns transport buffers.
 pub(crate) enum Event<'a, E> {
     /// The command transfer completed successfully.
-    Written { id: u64 },
+    Written {
+        /// Identifier supplied when the operation was submitted.
+        id: u64,
+    },
 
     /// One complete register readback transfer (endpoint 0x81), borrowed for this transition.
-    Readback { id: u64, packet: &'a [u8] },
+    Readback {
+        /// Identifier supplied when the operation was submitted.
+        id: u64,
+
+        /// Complete payload returned by the register readback endpoint.
+        packet: &'a [u8],
+    },
 
     /// One complete notification transfer (endpoint 0x82), borrowed only for this transition.
-    Notification { id: u64, packet: &'a [u8] },
+    Notification {
+        /// Identifier supplied when the operation was submitted.
+        id: u64,
+
+        /// Complete payload returned by the IRQ endpoint.
+        packet: &'a [u8],
+    },
 
     /// The identified transfer failed; hardware state may be uncertain.
-    Failed { id: u64, error: E },
+    Failed {
+        /// Identifier supplied when the operation was submitted.
+        id: u64,
+
+        /// Transport error reported for this operation.
+        error: E,
+    },
 }
 
 impl<E> Event<'_, E> {
