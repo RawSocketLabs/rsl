@@ -29,7 +29,10 @@ pub enum Correction {
 /// Recovered data together with its correction status.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Decoded {
+    /// Recovered information bytes, without the codeword redundancy.
     bytes: Vec<u8>,
+
+    /// Whether the decoder recovered the data by correcting the input.
     correction: Correction,
 }
 

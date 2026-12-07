@@ -115,6 +115,7 @@ The mechanical pass fixed 4,585 missing separators and two inline named-variant 
 ## Semantic review status
 
 - `types/rfus` and `types/uri`: reviewed type and member documentation; improved parser, serialization, test helper and byte-set descriptions. Bare tuple positions in these crates are covered by their enclosing type or variant documentation.
+- `codecs/compression` and `codecs/error-correction`: reviewed the contract types, progress and correction reporting; documented the private `Decoded` fields.
 - Remaining packages: inventoried; semantic review pending. Prioritize production/public types, then private state and configuration types, then test and fixture types. Use crate-level guidance and actual implementation semantics rather than generated prose.
 
 Keep semantic changes separate from mechanical formatting and verify each affected crate with appropriate documentation checks.
