@@ -1,7 +1,7 @@
 //! A synchronous DNS stub resolver (the `client` feature).
 //!
 //! [`Resolver::query`] sends a UDP query to the configured server. It checks the source
-//! address, transaction ID and response bit before accepting a reply. A matching reply
+//! address, transaction ID, response bit and question before accepting a reply. A matching reply
 //! with the truncation bit set triggers a TCP query to the same server.
 //! [`Resolver::query_udp`] and [`Resolver::query_tcp`] select a single transport.
 //!
@@ -48,8 +48,8 @@ pub enum ResolveError {
     #[error("response truncated (TC bit); retry over TCP")]
     Truncated,
 
-    /// A TCP response didn't echo the query id, or wasn't a response (QR unset).
-    #[error("TCP response did not match the query (id or QR mismatch)")]
+    /// The TCP reply had an unexpected ID, an unset response bit, or a different question.
+    #[error("TCP response did not match the query (id, QR, or question mismatch)")]
     Mismatch,
 }
 
@@ -114,7 +114,7 @@ impl Resolver {
     /// [`ResolveError`] on an invalid name, socket failure, timeout across all attempts, or a
     /// truncated response.
     pub fn query_udp(&self, name: &str, qtype: QType) -> Result<Message, ResolveError> {
-        let query = self.build_query(name, qtype)?;
+        let query = Self::build_query(name, qtype)?;
 
         // Bind an ephemeral local port in the server's address family.
         let bind: SocketAddr = if self.server.is_ipv6() {
@@ -137,7 +137,7 @@ impl Resolver {
     /// [`ResolveError`] on an invalid name, connection/timeout failure, a decode error, an
     /// oversized query (over 65535 bytes), or a response that doesn't match the query.
     pub fn query_tcp(&self, name: &str, qtype: QType) -> Result<Message, ResolveError> {
-        let query = self.build_query(name, qtype)?;
+        let query = Self::build_query(name, qtype)?;
         let query_bytes = query.to_bytes()?;
         let len = u16::try_from(query_bytes.len()).map_err(|_| {
             ResolveError::Codec(
@@ -162,14 +162,18 @@ impl Resolver {
         stream.read_exact(&mut resp_buf)?;
 
         let resp = Message::decode_exact(&resp_buf)?;
-        if resp.header.id != query.header.id || !resp.header.is_response() {
+        // RFC 7766 §7 requires question matching when the TCP reply includes one.
+        if resp.header.id != query.header.id
+            || !resp.header.is_response()
+            || (!resp.questions.is_empty() && !questions_match(&query, &resp))
+        {
             return Err(ResolveError::Mismatch);
         }
         Ok(resp)
     }
 
     /// Build a recursive query message (random id, RD set) for `name`/`qtype`.
-    fn build_query(&self, name: &str, qtype: QType) -> Result<Message, ResolveError> {
+    fn build_query(name: &str, qtype: QType) -> Result<Message, ResolveError> {
         let question = Question {
             name: name.parse()?,
             qtype,
@@ -195,7 +199,8 @@ impl Resolver {
                     // basic anti-spoofing — and re-send on the next attempt.
                     let valid = from == self.server
                         && resp.header.id == query.header.id
-                        && resp.header.is_response();
+                        && resp.header.is_response()
+                        && questions_match(query, &resp);
                     if valid {
                         if resp.header.state.truncated() {
                             return Err(ResolveError::Truncated);
@@ -242,6 +247,27 @@ impl Resolver {
             })
             .collect())
     }
+}
+
+/// Match questions without changing the case preserved by the wire codec
+/// ([RFC 4343 §2](https://www.rfc-editor.org/rfc/rfc4343.html#section-2)).
+fn questions_match(query: &Message, response: &Message) -> bool {
+    query.questions.len() == response.questions.len()
+        && query
+            .questions
+            .iter()
+            .zip(&response.questions)
+            .all(|(sent, received)| {
+                let sent_labels = sent.name.labels();
+                let received_labels = received.name.labels();
+                u16::from(sent.qtype) == u16::from(received.qtype)
+                    && u16::from(sent.qclass) == u16::from(received.qclass)
+                    && sent_labels.len() == received_labels.len()
+                    && sent_labels
+                        .iter()
+                        .zip(received_labels)
+                        .all(|(a, b)| a.eq_ignore_ascii_case(b))
+            })
 }
 
 /// Whether a receive error is a timeout (a UDP read timeout surfaces as `WouldBlock` on Unix,
@@ -328,6 +354,34 @@ mod component {
         );
         let got = drive(&Resolver::new(server()), &query(0x1234), sock).unwrap();
         assert_eq!(got.answers[0].data, RData::A(Ipv4Addr::new(1, 2, 3, 4)));
+    }
+
+    #[test]
+    fn questions_match_by_wire_code_and_case_insensitive_labels() {
+        let mut sent = query(1);
+        sent.questions[0].qtype = QType::Custom(1);
+        sent.questions[0].qclass = QClass::Custom(1);
+        let mut reply = response(1, Ipv4Addr::LOCALHOST, false);
+        reply.questions[0].name = "EXAMPLE.com".parse().unwrap();
+        assert!(questions_match(&sent, &reply));
+        reply.questions[0].name = "example.net".parse().unwrap();
+        assert!(!questions_match(&sent, &reply));
+    }
+
+    #[test]
+    fn a_response_to_a_different_question_is_ignored() {
+        let sock = MockDatagramSocket::new();
+        let mut reply = response(0x1234, Ipv4Addr::LOCALHOST, false);
+        reply.questions[0].qtype = QType::AAAA;
+        sock.push_inbound(&reply.to_bytes().unwrap(), server());
+        assert!(matches!(
+            drive(
+                &Resolver::new(server()).with_retries(0),
+                &query(0x1234),
+                sock
+            ),
+            Err(ResolveError::Timeout(1))
+        ));
     }
 
     #[test]
