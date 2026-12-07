@@ -27,9 +27,13 @@ enum Ecn {
 #[repr(u16)]
 enum HardwareType {
     Ethernet = 1,
+
     Ieee802 = 6,
+
     FrameRelay = 15,
+
     InfiniBand = 32,
+
     #[catch_all]
     Other(u16),
 }
@@ -52,7 +56,9 @@ enum Direction {
 #[bit_enum(u4)]
 enum Op {
     Read,
+
     Write,
+
     #[catch_all]
     Vendor(u4),
 }

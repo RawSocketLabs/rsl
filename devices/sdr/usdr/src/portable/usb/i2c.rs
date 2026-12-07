@@ -22,8 +22,10 @@ pub(crate) enum Action {
         packet: [u8; 12],
         timeout: Duration,
     },
+
     /// Receive one complete IRQ packet without restarting the completion deadline.
     Notification { id: u64, timeout: Duration },
+
     /// Readback bytes in I²C wire order; only the first `len` bytes are valid.
     Complete { bytes: [u8; 4], len: usize },
 }
@@ -33,12 +35,16 @@ pub(crate) enum Action {
 enum Phase {
     /// The packet is prepared, but no executor owns a transfer yet.
     Queued,
+
     /// The command has been handed to the executor.
     Writing,
+
     /// Waiting for the scalar I²C IRQ, possibly among unrelated notifications.
     Notification,
+
     /// The terminal result was delivered exactly once.
     Complete,
+
     /// Cancellation, invalid events or an ambiguous transport failure forbid reuse.
     Failed,
 }
@@ -47,16 +53,22 @@ enum Phase {
 pub(crate) struct I2cTransaction<E> {
     /// Executor correlation identity, never derived from the FPGA IRQ number.
     id: u64,
+
     /// Command header plus the address table and core control word.
     packet: [u8; 12],
+
     /// Number of requested readback bytes.
     read_len: usize,
+
     /// The next valid executor transition.
     phase: Phase,
+
     /// Most recent caller-supplied elapsed time.
     last: Duration,
+
     /// Deadline for the current phase.
     deadline: Duration,
+
     /// Errors arrive from the executor and are never stored or given an OS trait bound.
     error: PhantomData<fn() -> E>,
 }

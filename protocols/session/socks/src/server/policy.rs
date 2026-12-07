@@ -59,6 +59,7 @@ impl ServerAuth {
 pub enum Authentication {
     /// The exchange deliberately used no authentication.
     Unauthenticated,
+
     /// The shared credential verifier accepted a username/password exchange.
     UsernamePassword,
 }
@@ -77,10 +78,13 @@ pub enum Operation {
 pub struct RequestInfo {
     /// The protocol actually used, not just a configured preference.
     pub version: Version,
+
     /// Authentication completed before the request was accepted.
     pub authentication: Authentication,
+
     /// Requested application operation.
     pub operation: Operation,
+
     /// Original destination, before DNS, retaining opaque domain bytes.
     pub destination: Destination,
 }
@@ -92,8 +96,10 @@ pub struct RequestInfo {
 pub struct Context<'a> {
     /// The connected client's peer address.
     pub peer: SocketAddr,
+
     /// Protocol-neutral request and authentication facts.
     pub request: &'a RequestInfo,
+
     /// Exact resolved address that would be dialed if approved.
     pub target: SocketAddr,
 }

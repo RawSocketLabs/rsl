@@ -20,6 +20,7 @@ mod macro_ {
     #[derive(Debug, PartialEq, Eq, Clone)]
     struct WithCtx {
         flag: u4,
+
         #[br(count = n)]
         data: Vec<u8>,
     }

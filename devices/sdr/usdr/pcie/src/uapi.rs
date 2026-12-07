@@ -117,8 +117,10 @@ pub(crate) struct SdmaConf {
 pub(crate) struct WaitOob {
     /// `(timeout_ms << 8) | stream`.
     pub(crate) streamnoto: u32,
+
     /// The record buffer's length in; the bytes written out.
     pub(crate) ooblength: u32,
+
     pub(crate) oobdata: *mut core::ffi::c_void,
 }
 

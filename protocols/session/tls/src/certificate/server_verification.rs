@@ -18,12 +18,15 @@ pub enum ServerVerification<'a> {
     Path {
         /// Certificates the caller trusts as roots.
         trust_anchors: &'a [Certificate<'a>],
+
         /// The instant validity periods are checked against. The caller supplies it because
         /// this crate reads no clock.
         time: Time,
+
         /// The server name the leaf must be valid for, in ASCII or IDNA A-label form.
         dns_name: &'a str,
     },
+
     /// Accept the chain without validating it against any trust anchor, name or time.
     ///
     /// The connection is then open to an active attacker who presents a certificate of their

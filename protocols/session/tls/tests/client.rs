@@ -559,12 +559,18 @@ mod client {
     /// the session's keys, with the transcript as it stands before the server's `Finished`.
     struct Session {
         client: Client<'static>,
+
         server: WriteState,
+
         master_secret: MasterSecret,
+
         transcript: Transcript,
+
         change_cipher_spec: Vec<u8>,
+
         /// The client and server randoms.
         randoms: ([u8; 32], [u8; 32]),
+
         /// The records of the client's second flight.
         flight: Vec<Vec<u8>>,
     }

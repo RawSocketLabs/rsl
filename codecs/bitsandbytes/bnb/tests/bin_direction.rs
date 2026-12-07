@@ -12,15 +12,18 @@ mod macro_ {
     enum Incoming {
         #[bin(magic = 1u8)]
         Mapped(#[br(map = |raw: u8| u16::from(raw) * 2)] u16),
+
         #[bin(magic = 2u8)]
         Parsed {
             #[br(parse_with = bnb::codecs::leb128::parse)]
             size: u64,
         },
+
         #[bin(magic = 3u8)]
         Counted {
             #[br(temp)]
             len: u8,
+
             #[br(count = len)]
             body: Vec<u8>,
         },
@@ -54,6 +57,7 @@ mod macro_ {
     enum Outgoing {
         #[bin(magic = 1u8)]
         Run { body: Vec<u8> },
+
         #[bin(magic = 2u8)]
         Varint(#[bw(write_with = bnb::codecs::leb128::write)] u64),
     }
@@ -182,13 +186,16 @@ mod macro_ {
     enum TaggedIn {
         #[bin(tag = 1)]
         Mapped(#[br(map = |raw: u8| u16::from(raw) * 2)] u16),
+
         #[bin(tag = 2)]
         Counted {
             #[br(temp)]
             len: u8,
+
             #[br(count = len)]
             body: Vec<u8>,
         },
+
         #[catch_all]
         Other(u8, u8),
     }
@@ -197,6 +204,7 @@ mod macro_ {
     enum CatchAllOut {
         #[bin(magic = 1u8)]
         Run { body: Vec<u8> },
+
         #[catch_all]
         Other(u8, #[bw(write_with = bnb::codecs::leb128::write)] u64),
     }

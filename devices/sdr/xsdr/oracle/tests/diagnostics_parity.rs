@@ -24,8 +24,10 @@ type XsdrCall = Box<dyn Fn(&mut Device, &SimBus) -> Result<Option<u64>, Error>>;
 struct Step {
     /// What the step does, for failure messages.
     name: &'static str,
+
     /// The libusdr call.
     libusdr: LibusdrCall,
+
     /// The xsdr call.
     xsdr: XsdrCall,
 }

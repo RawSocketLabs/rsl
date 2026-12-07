@@ -47,6 +47,7 @@ mod macro_ {
     struct Peeked {
         #[br(restore_position)]
         tag: u8,
+
         full: u16,
     }
 
@@ -109,6 +110,7 @@ mod macro_ {
     struct Middle {
         #[nested]
         inner: Inner,
+
         c: u8,
     }
 
@@ -117,6 +119,7 @@ mod macro_ {
     struct Outer {
         #[nested]
         middle: Middle,
+
         d: u8,
     }
 
@@ -145,9 +148,13 @@ mod macro_ {
     #[repr(u128)]
     enum Limbs {
         First = 0x1,
+
         Second = 0x1_0000_0000,
+
         Third = 0x1_0000_0000_0000_0000,
+
         Fourth = 0x1_0000_0000_0000_0000_0000_0000,
+
         #[catch_all]
         Other(u128),
     }

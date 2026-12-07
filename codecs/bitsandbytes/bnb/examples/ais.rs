@@ -16,9 +16,13 @@ use bnb::{BitEnum, bin, u2, u4, u6, u10, u30};
 #[repr(u8)]
 enum NavStatus {
     UnderWayUsingEngine = 0,
+
     AtAnchor = 1,
+
     Moored = 5,
+
     Undefined = 15,
+
     #[catch_all]
     Other(u4),
 }

@@ -28,12 +28,16 @@ const PHASE_SYNC: u16 = 1 << 15;
 pub(crate) struct InstantTune {
     /// The chip.
     target: SpiAddr,
+
     /// The writes before R0.
     registers: [(u8, u16); 10],
+
     /// Instant calibration's wait.
     delay: Duration,
+
     /// Everything after the R0 read, once it is done.
     rest: Option<Script>,
+
     /// The R0 read failed.
     failed: bool,
 }

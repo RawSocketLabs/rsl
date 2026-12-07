@@ -13,6 +13,7 @@ use bnb::{BitReader, bin};
 #[derive(Debug, PartialEq, Eq, Clone)]
 struct Row {
     id: u16,
+
     #[br(count = columns)] // uses the ctx param
     values: Vec<u8>,
 }
@@ -30,6 +31,7 @@ struct Row {
 #[derive(Debug, PartialEq, Eq, Clone)]
 struct Table {
     columns: u8,
+
     #[brw(count_prefix = u8)] // the row count — sizes `rows`, recomputed on write
     #[br(ctx { columns })] // …and composes with threading `columns` into each Row
     rows: Vec<Row>,

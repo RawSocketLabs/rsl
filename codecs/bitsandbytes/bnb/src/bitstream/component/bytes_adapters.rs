@@ -80,6 +80,7 @@ fn bytes_reader_seek_and_bit_pos() {
     struct Peeked {
         #[br(restore_position)]
         tag: u8,
+
         full: u16,
     }
     let mut w = BytesWriter::new();

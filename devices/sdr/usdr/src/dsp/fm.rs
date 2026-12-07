@@ -56,6 +56,7 @@ fn carrier(x: f32) -> i16 {
 pub struct Demodulator {
     /// The last sample of the previous block (`iq_prev`).
     previous: Complex<i16>,
+
     /// Output units per radian of phase step (`d_mp`).
     gain: f32,
 }
@@ -65,6 +66,7 @@ pub struct Demodulator {
 pub struct BlockPower {
     /// The largest sample power `i² + q²`, at least 0 (`omaxp`).
     pub peak: i32,
+
     /// The sum of the sample powers (`opwr`).
     pub total: i64,
 }

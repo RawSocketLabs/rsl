@@ -14,7 +14,9 @@ mod behaviour {
     #[derive(Debug, PartialEq)]
     struct Reading {
         sensor: u8,
+
         value: u16,
+
         #[brw(count_prefix = u8)]
         note: Vec<u8>,
     }
@@ -24,6 +26,7 @@ mod behaviour {
     enum Event {
         #[bin(magic = 1u8)]
         Up(u16),
+
         #[bin(magic = 2u8)]
         Down,
     }
@@ -41,6 +44,7 @@ mod behaviour {
     #[derive(Debug, PartialEq)]
     struct Body {
         kind: u16,
+
         #[br(count = len)]
         bytes: Vec<u8>,
     }
@@ -166,6 +170,7 @@ mod behaviour {
     enum Tail {
         #[bin(magic = b"ABCDE")]
         Long,
+
         Raw(u16),
     }
 

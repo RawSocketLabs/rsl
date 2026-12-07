@@ -14,18 +14,25 @@ use crate::regs::{DcCalibration, DcClockDivider, DcDacWord, DcPowerDown};
 pub enum DcDac {
     /// TX channel A, I (`P_TXA_I`).
     TxAI,
+
     /// TX A, Q (`P_TXA_Q`).
     TxAQ,
+
     /// TX B, I (`P_TXB_I`).
     TxBI,
+
     /// TX B, Q (`P_TXB_Q`).
     TxBQ,
+
     /// RX A, I (`P_RXA_I`).
     RxAI,
+
     /// RX A, Q (`P_RXA_Q`).
     RxAQ,
+
     /// RX B, I (`P_RXB_I`).
     RxBI,
+
     /// RX B, Q (`P_RXB_Q`).
     RxBQ,
 }

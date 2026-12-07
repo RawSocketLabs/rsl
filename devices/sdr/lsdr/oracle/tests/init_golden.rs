@@ -24,10 +24,13 @@ const CAPTURED: &str = "2026-10-12";
 struct Scenario {
     /// The board fitted.
     variant: Variant,
+
     /// The connection string passed to `usdr_dmd_create_string`.
     connection: &'static CStr,
+
     /// The fit, as the fixture header names it.
     label: &'static str,
+
     /// The fixture file under `tests/golden/`.
     file: &'static str,
 }

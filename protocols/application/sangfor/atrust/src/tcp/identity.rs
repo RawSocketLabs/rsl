@@ -15,12 +15,16 @@ use super::Error;
 pub struct Identity {
     /// The session identifier.
     sid: String,
+
     /// The user's name as the gateway gave it. It may be empty.
     user_name: String,
+
     /// The device id.
     device_id: String,
+
     /// The connection id, computed once from the device id and the time of setup.
     connection_id: String,
+
     /// The key that signs tunnel requests. It never leaves the client.
     sign_key: SignKey,
 }

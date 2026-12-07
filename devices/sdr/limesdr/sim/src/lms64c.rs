@@ -34,10 +34,13 @@ pub(crate) const RST_PULSE: u8 = 2;
 pub(crate) enum Status {
     /// `STATUS_COMPLETED_CMD`.
     Completed = 1,
+
     /// `STATUS_UNKNOWN_CMD`: a command the sim does not model.
     Unknown = 2,
+
     /// `STATUS_MANY_BLOCKS_CMD`: more blocks than the payload or its reply can hold.
     ManyBlocks = 4,
+
     /// `STATUS_ERROR_CMD`: a modelled command with an argument the board cannot honour.
     Error = 5,
 }
@@ -47,14 +50,19 @@ pub(crate) enum Status {
 pub struct Frame {
     /// The command (`CMD_*`); a reply echoes its request's.
     pub cmd: u8,
+
     /// 0 in a request; the outcome (`STATUS_*`) in a reply.
     pub status: u8,
+
     /// How many records the payload carries (`blockCount`).
     pub block_count: u8,
+
     /// The peripheral addressed, such as the LMS7002M's index (`periphID`).
     pub periph: u8,
+
     /// Reserved; libusdr zeroes them.
     pub reserved: [u8; 4],
+
     /// The payload.
     pub data: [u8; DATA_LEN],
 }

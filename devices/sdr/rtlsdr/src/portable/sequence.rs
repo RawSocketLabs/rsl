@@ -18,8 +18,10 @@ pub enum Step {
     Paged {
         /// The page.
         page: Page,
+
         /// The first register.
         register: u8,
+
         /// The bytes.
         data: &'static [u8],
     },
@@ -28,8 +30,10 @@ pub enum Step {
     Block {
         /// The block.
         block: Block,
+
         /// The address.
         address: u16,
+
         /// The bytes.
         data: &'static [u8],
     },
@@ -46,6 +50,7 @@ pub enum Step {
     Probe {
         /// The 7-bit address.
         address: u8,
+
         /// The byte written.
         byte: u8,
     },
@@ -61,6 +66,7 @@ pub enum Step {
     I2cWrite {
         /// The 7-bit address.
         address: u8,
+
         /// The bytes: a register, then its values.
         data: &'static [u8],
     },
@@ -69,6 +75,7 @@ pub enum Step {
     I2cRead {
         /// The 7-bit address.
         address: u8,
+
         /// How many bytes.
         len: usize,
     },

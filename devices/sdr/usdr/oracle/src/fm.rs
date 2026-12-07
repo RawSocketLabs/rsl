@@ -8,6 +8,7 @@ use std::ffi::{c_int, c_uint};
 struct DecodeState {
     /// `iq_prev`.
     iq_prev: [i16; 2],
+
     /// `d_mp`.
     d_mp: f32,
 }

@@ -15,6 +15,7 @@ use bnb::bin;
 #[derive(Debug, PartialEq, Eq, Clone)]
 struct Record {
     id: u16,
+
     #[brw(count_prefix = u8)] // derived, never stored, checked at encode
     #[try_str]
     name: Vec<u8>,

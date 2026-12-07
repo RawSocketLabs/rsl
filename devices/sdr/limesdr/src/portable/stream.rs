@@ -19,6 +19,7 @@ pub(crate) const DEFAULT_RATE: u32 = 1_000_000;
 enum Stage {
     /// Setting the default rate.
     Rate(SetSampleRate),
+
     /// Streaming up.
     Up(Operation<LimeFrontend>),
 }
@@ -28,6 +29,7 @@ enum Stage {
 pub(crate) struct PrepareStreaming {
     /// Where it is.
     stage: Stage,
+
     /// An access failed, which ends it.
     failed: bool,
 }

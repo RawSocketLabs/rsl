@@ -8,6 +8,7 @@ struct Wrapped(u16);
 #[bin]
 struct Frame {
     tag: bnb::u4,
+
     #[br(map = |raw: u16| Wrapped(raw))]
     value: Wrapped,
 }

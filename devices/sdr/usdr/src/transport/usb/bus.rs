@@ -85,6 +85,7 @@ const NOTIFICATION_CONFIG: [u32; 8] = [
 pub(super) enum Reply {
     /// Raw register values, bulk endpoint 0x81.
     Registers,
+
     /// IRQ completion records, interrupt endpoint 0x82.
     Notification,
 }
@@ -151,14 +152,19 @@ pub(super) trait UsbIo: Send {
 struct Queues {
     /// Retains the claim so RX can be opened lazily.
     interface: Interface,
+
     /// Bulk sample endpoint 0x83, including failed streams awaiting cleanup.
     rx: Option<Rx<InQueue>>,
+
     /// Bulk sample endpoint 0x03 (`EP_OUT_DEFSTREAM`), likewise.
     tx: Option<Tx<OutQueue>>,
+
     /// Register command endpoint 0x01.
     commands: OutQueue,
+
     /// Raw register response endpoint 0x81.
     registers: InQueue,
+
     /// Notification endpoint 0x82 (an interrupt endpoint, not bulk).
     notifications: InQueue,
 }
@@ -264,6 +270,7 @@ impl UsbIo for Queues {
 pub(crate) struct UsbHandOver {
     /// The session and board state the handle continues.
     pub(super) session: Session,
+
     /// The transport, its queues still open.
     pub(super) io: Box<dyn UsbIo>,
 }
@@ -352,15 +359,20 @@ impl UsbIo for Released {
 pub struct UsbBus {
     /// Real queues, or the hardware-free transfer boundary.
     io: Box<dyn UsbIo>,
+
     /// False once the command/response association may have been lost.
     healthy: bool,
+
     /// Expected next global notification number; the first record establishes the baseline.
     next_sequence: Option<u16>,
+
     /// The simple I²C core's address table.
     i2c: I2cCache,
+
     /// Never-reused identity for each I²C, register or SPI operation in this session;
     /// carried over to a native handle.
     next_id: u64,
+
     /// The TX core's throttled status words, per device as in libusdr.
     tx_status: TxStatus,
 }

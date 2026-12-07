@@ -114,10 +114,13 @@ unsafe extern "C" {
 pub struct StreamParams {
     /// `streamno`: 0 for RX, 1 for TX (`LIMESDR_RX`, `LIMESDR_TX`).
     pub stream_number: u32,
+
     /// `block_size`: bytes per transport buffer, headers included.
     pub block_bytes: u32,
+
     /// `buffer_count`.
     pub buffers: u32,
+
     /// `flags`: `LLSF_NEED_FDPOLL` or 0.
     pub flags: u32,
 }
@@ -128,6 +131,7 @@ pub struct StreamParams {
 struct TransformInfo {
     /// `cfunc`, null for no converter.
     convert: *const c_void,
+
     /// `sfunc`, null for no converter.
     size: Option<unsafe extern "C" fn(c_uint, bool) -> c_uint>,
 }
@@ -170,8 +174,10 @@ struct Stream {
 pub struct Received {
     /// `totsyms`: the samples written.
     pub samples: u32,
+
     /// `fsymtime`: the first sample's time.
     pub time: u64,
+
     /// `totlost`.
     pub lost: u32,
 }
@@ -244,10 +250,13 @@ pub fn lms64c_read_values(cmd: u8, reply: &[u8; FRAME_LEN], count: usize) -> Vec
 pub struct Oracle {
     /// The open libusdr device; `None` once closed.
     dev: Option<NonNull<c_void>>,
+
     /// The last RX stream created, until destroyed.
     rx: Option<Stream>,
+
     /// The last TX stream created, until destroyed.
     tx: Option<Stream>,
+
     /// Held for the oracle's lifetime; see [`SESSION`].
     _session: MutexGuard<'static, ()>,
 }
@@ -260,9 +269,11 @@ pub struct OpenError {
     /// fails this is `-ENODEV`: `lowlevel_create` tries every transport plugin and returns
     /// the last one's result, and the `PCIe` plugin, tried after the FT601 one, finds nothing.
     pub errno: i32,
+
     /// The negative errno the `u3_limesdr` device's create and init returned, which
     /// libusdr's API masks (see [`OpenError::errno`]).
     pub device_errno: i32,
+
     /// The board, with the trace of everything libusdr did before failing.
     pub board: Box<SimBoard>,
 }

@@ -20,6 +20,7 @@ use std::io::Read;
 #[derive(Debug, PartialEq)]
 struct Upgrade {
     version: u8,
+
     #[brw(count_prefix = u8)]
     token: Vec<u8>,
 }

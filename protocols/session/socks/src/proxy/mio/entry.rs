@@ -46,19 +46,32 @@ enum State {
 
 pub(super) struct Entry {
     exchange: Option<Exchange<TcpStream>>,
+
     peer: SocketAddr,
+
     request: Option<RequestInfo>,
+
     state: State,
+
     pub(super) until: Instant,
+
     pub(super) client_interest: Option<Interest>,
+
     pub(super) target_interest: Option<Interest>,
+
     pub(super) target_token: Option<Token>,
+
     pub(super) target_replaced: bool,
+
     pub(super) target_ready: bool,
+
     pub(super) queued: bool,
+
     resolved: Option<Result<Vec<SocketAddr>, Error>>,
+
     /// Cancellation flag of a queued lookup, set when the session stops waiting for it.
     lookup: Option<Arc<AtomicBool>>,
+
     id: usize,
 }
 

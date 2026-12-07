@@ -20,6 +20,7 @@ pub enum ByteOrder {
     /// Most-significant byte first (network order). The default.
     #[default]
     Big,
+
     /// Least-significant byte first.
     Little,
 }
@@ -41,6 +42,7 @@ pub enum BitOrder {
     /// First field in the high bits (network / RFC-diagram order). The default.
     #[default]
     Msb,
+
     /// First field in the low bits.
     Lsb,
 }

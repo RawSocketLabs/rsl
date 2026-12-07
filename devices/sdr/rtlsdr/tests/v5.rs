@@ -24,12 +24,16 @@ use rtlsdr_sim::Trace;
 struct Seen {
     /// Tuner registers by address.
     tuner: HashMap<u8, u8>,
+
     /// Paged-block page 1 registers by address.
     page1: HashMap<u8, u8>,
+
     /// Whether the gate is open.
     gate: bool,
+
     /// Every tuner write, register then values.
     writes: Vec<Vec<u8>>,
+
     /// Every page 1 write: register, values.
     page1_writes: Vec<(u8, Vec<u8>)>,
 }
@@ -40,6 +44,7 @@ struct Seen {
 struct Board {
     /// What it has been sent.
     seen: Arc<Mutex<Seen>>,
+
     /// Whether R2 reports lock.
     locked: bool,
 }
@@ -339,8 +344,10 @@ fn gain_steps_follow_librtlsdrs_ladder() {
 struct Switch {
     /// Before the switch.
     board: Board,
+
     /// After it.
     replay: ReplayPort,
+
     /// Whether it has switched.
     replaying: Arc<Mutex<bool>>,
 }

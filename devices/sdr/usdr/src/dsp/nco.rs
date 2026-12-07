@@ -36,6 +36,7 @@ use super::trig::{self, mul_round};
 pub struct Nco {
     /// The next sample's phase.
     phase: i32,
+
     /// The phase step per sample.
     delta: i32,
 }

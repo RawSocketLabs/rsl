@@ -32,12 +32,16 @@ const MAX_BODY: usize = 8 * 1024 * 1024;
 pub struct HttpsPortal<'a, R> {
     /// The TLS policy applied before every HTTP request.
     verification: ServerVerification<'a>,
+
     /// The gateway to which requests must be addressed.
     gateway: Gateway,
+
     /// The time allowed for the connect and for each read or write.
     timeout: Duration,
+
     /// The limits on a response.
     limits: Limits,
+
     /// The randomness TLS handshakes draw on.
     random: R,
 }

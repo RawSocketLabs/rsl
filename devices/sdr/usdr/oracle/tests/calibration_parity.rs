@@ -43,18 +43,25 @@ const RATE: u32 = 10_000_000;
 enum Setup {
     /// `set_rx_sample_rate`.
     Rate(u32),
+
     /// `set_rx_frequency`.
     RxFrequency(u32),
+
     /// `set_tx_frequency`.
     TxFrequency(u32),
+
     /// `set_rx_gain(RxGain::Vga1)`, libusdr's `rx/gain/vga`.
     RxVga1(i32),
+
     /// `set_rx_gain(RxGain::Auto)`, libusdr's `rx/gain/auto`.
     RxAuto(i32),
+
     /// `set_tx_gain(TxGain::Vga1)`, libusdr's `tx/gain/vga1`.
     TxVga1(i32),
+
     /// `set_rx_bandwidth`.
     RxBandwidth(u32),
+
     /// `set_tx_bandwidth`.
     TxBandwidth(u32),
 }
@@ -142,10 +149,13 @@ const BOTH_TUNED: [Setup; 3] = [
 struct Outcome {
     /// libusdr's `cal_data`.
     expected: [i32; 8],
+
     /// usdr's report.
     report: CalibrationReport,
+
     /// The board libusdr drove.
     libusdr: SimBoard,
+
     /// The board usdr drove.
     rsl: SimBus,
 }

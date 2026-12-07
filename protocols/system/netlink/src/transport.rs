@@ -26,6 +26,7 @@ pub const REPLY_TIMEOUT: Duration = Duration::from_secs(5);
 pub enum Protocol {
     /// Route, link, address, and rule operations.
     Route,
+
     /// Generic-netlink controller and families.
     Generic,
 }

@@ -164,26 +164,37 @@ pub(crate) enum RateError {
 enum Probe {
     /// The 10 µs before a swept phase.
     Lead,
+
     /// With TX running, the TX MMCM at the phase.
     Mmcm,
+
     /// The FIFO reset pulse.
     FifoReset,
+
     /// The deserializer held in reset.
     DeserReset,
+
     /// 10 µs.
     DeserWait,
+
     /// The deserializer released.
     DeserRun,
+
     /// 10 µs.
     Settle,
+
     /// The checkers' enable writes, 0 to 2.
     Checker(u8),
+
     /// Check `check`: its 100 µs.
     CheckWait(u8),
+
     /// Check `check`, counter `counter`: the selection write.
     Select(u8, u8),
+
     /// Its 1 µs.
     SelectWait(u8, u8),
+
     /// Its read.
     Read(u8, u8),
 }
@@ -230,50 +241,73 @@ struct Sweep {
 enum Stage {
     /// The AFE on for reference clocking (`afe_active` was false); failures ignored.
     Afe,
+
     /// 10 ms for the clocks.
     AfeSettle,
+
     /// The LMS7002M's rate.
     Rate,
+
     /// The I/O supply boost.
     VioBoost,
+
     /// The core supply boost.
     VddBoost,
+
     /// The core supply's fix-up for 53 to 60 MS/s TX.
     VddFixup,
+
     /// The XTRX's I/O supply boost, its only one.
     XtrxVioBoost,
+
     /// With TX running, the TX MMCM at the default phases.
     Mmcm,
+
     /// With TX running, the TX phase calibration.
     TxCalibration,
+
     /// Without a TX MMCM: the fixed delay.
     TxDelay,
+
     /// The LMS7002M's RX and TX pins on, before streaming RX up.
     RxPower,
+
     /// 1 ms.
     RxPowerSettle,
+
     /// RX streamed up on both channels.
     StreamUp,
+
     /// The `LimeLight` reset pulse.
     LimelightReset,
+
     /// The deserializer reset: 0 hold, 1 wait, 2 release.
     Deser(u8),
+
     /// A retry's switch of the RX FIFO to the LFSR pattern.
     LfsrMode,
+
     /// A phase probe.
     Probe,
+
     /// The RX FIFO back to the processor (RX was running before).
     NormalMode,
+
     /// On DUC/DDC gateware, the FPGA's DSP chains updated.
     FeDsp,
+
     /// Bank A selected.
     SelectA,
+
     /// 25 ms before each self-test check.
     BistWait,
+
     /// The RX processor's self-test status.
     BistRx,
+
     /// The TX processor's.
     BistTx,
+
     /// Finished.
     Done(Result<(), RateError>),
 }
@@ -287,18 +321,25 @@ enum Stage {
 enum Part {
     /// Chip writes.
     Chip(Batch),
+
     /// A control-code operation without board hooks.
     Control(Operation),
+
     /// RX streaming up, which switches the antenna.
     StreamUp(Operation<XsdrFrontend>),
+
     /// One board action.
     Step(Step),
+
     /// A self-test check.
     Bist(BistCheck),
+
     /// The TX MMCM's configuration.
     Mmcm(ConfigureMmcm),
+
     /// The TX phase calibration.
     TxCalibration(TxCalibration),
+
     /// The DSP chains' update.
     FeDsp(UpdateFeDsp),
 }

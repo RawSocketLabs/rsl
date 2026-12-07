@@ -139,9 +139,11 @@ type Packet = (Vec<Vec<u8>>, (u64, usize, u64, u64));
 struct Run {
     /// The board's trace after the run.
     trace: Vec<Op>,
+
     /// Each step's name and trace range: create, start (sync then start), each receive,
     /// stop.
     windows: Vec<(&'static str, Range<usize>)>,
+
     /// Each received packet.
     packets: Vec<Packet>,
 }

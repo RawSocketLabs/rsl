@@ -35,14 +35,19 @@ unsafe extern "C" {
 pub struct SendStat {
     /// The core's sample clock, low 32 bits (`lhwtime`).
     pub lhwtime: u64,
+
     /// Always 0 in libusdr (`opkttime`).
     pub opkttime: u64,
+
     /// The fourth status word (`ktime`).
     pub ktime: c_uint,
+
     /// Front-end and DMA drops (`underruns`).
     pub underruns: c_uint,
+
     /// FIFO fill (`fifo_used`).
     pub fifo_used: u8,
+
     /// Zeroed by libusdr when it fills the rest; the oracle presets it to tell a filled
     /// record from one libusdr left alone.
     reserved: [u8; 3],

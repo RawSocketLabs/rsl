@@ -28,16 +28,22 @@ const ETIMEDOUT: i32 = 110;
 enum Call {
     /// `usdr_dms_create` of `/ll/srx/0` with this many samples per packet.
     CreateRx(u32),
+
     /// `usdr_dms_create` of `/ll/stx/0`.
     CreateTx(u32),
+
     /// `usdr_dms_sync` with a sync type other than `"off"`.
     Start,
+
     /// `usdr_dms_sync(.., "off", ..)`.
     Stop,
+
     /// `usdr_dms_recv` of one packet.
     Receive,
+
     /// `usdr_dms_send` of this many samples, at this time or none.
     Send(usize, Option<u64>),
+
     /// `usdr_dms_destroy` of the RX stream.
     DestroyRx,
 }
@@ -47,6 +53,7 @@ enum Call {
 enum Outcome {
     /// It failed with this negative errno, or succeeded with 0.
     Errno(i32),
+
     /// A receive delivered these samples, the first at this time.
     Packet(Vec<[i16; 2]>, u64),
 }

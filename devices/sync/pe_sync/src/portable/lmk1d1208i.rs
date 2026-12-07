@@ -22,10 +22,13 @@ pub(crate) const NAME: &str = "LMK1D1208I";
 pub(crate) enum Reg {
     /// See [`OutputEnables`]. `R0`.
     OutputEnables = 0x00,
+
     /// See [`OutputSwings`]. `R1`.
     OutputSwings = 0x01,
+
     /// See [`Inputs`]. `R2`.
     Inputs = 0x02,
+
     /// See [`Identity`]. `R5`.
     Identity = 0x05,
 }
@@ -71,21 +74,27 @@ pub(crate) struct Inputs {
     /// different value than 1 will affect device functionality".
     #[bits(6..=7)]
     reserved: u2,
+
     /// Bank 1 takes IN0 rather than IN1. `BANK1_IN_SEL`, bit 5.
     #[bits(5..=5)]
     bank1_from_in0: bool,
+
     /// Bank 0 takes IN0 rather than IN1. `BANK0_IN_SEL`, bit 4.
     #[bits(4..=4)]
     bank0_from_in0: bool,
+
     /// Bank 1's outputs held low. `BANK1_MUTE`, bit 3.
     #[bits(3..=3)]
     bank1_muted: bool,
+
     /// Bank 0's outputs held low. `BANK0_MUTE`, bit 2.
     #[bits(2..=2)]
     bank0_muted: bool,
+
     /// IN1 on. `IN1_EN`, bit 1.
     #[bits(1..=1)]
     in1: bool,
+
     /// IN0 on. `IN0_EN`, bit 0.
     #[bits(0..=0)]
     in0: bool,
@@ -102,6 +111,7 @@ pub(crate) struct Identity {
     /// The silicon revision; 2 at reset. `REV_ID`, bits 7:4.
     #[bits(4..=7)]
     revision: u4,
+
     /// The device; 0 at reset. `DEV_ID`, bits 3:0.
     #[bits(0..=3)]
     device: u4,
@@ -123,6 +133,7 @@ impl Identity {
 pub(crate) struct Bank {
     /// It takes IN0 (`LMK1D1208I_IN0`) rather than IN1.
     pub(crate) from_in0: bool,
+
     /// Its outputs held low.
     pub(crate) muted: bool,
 }
@@ -132,10 +143,13 @@ pub(crate) struct Bank {
 pub(crate) struct Config {
     /// Which inputs are on, IN0 first.
     pub(crate) inputs: [bool; 2],
+
     /// Banks 0 and 1.
     pub(crate) banks: [Bank; 2],
+
     /// Which outputs are on: bit n for output n.
     pub(crate) outputs: u8,
+
     /// Which outputs have the boosted swing: bit n for output n.
     pub(crate) boosted: u8,
 }
@@ -167,10 +181,13 @@ impl Config {
 pub(crate) struct Create {
     /// Where the chip answers.
     dev: I2cAddr,
+
     /// The writes.
     writes: [(Reg, u8); 3],
+
     /// Actions completed: the read, then each write.
     done: usize,
+
     /// An action failed or the identity was refused.
     failed: bool,
 }

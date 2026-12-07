@@ -75,31 +75,44 @@ const REFERENCE_HZ: u32 = 40_000_000;
 pub struct SimBoard {
     /// Gateware registers, by address; unwritten registers read zero.
     fpga: BTreeMap<u16, u16>,
+
     /// The RF transceiver.
     lms: Lms7002m,
+
     /// Its metal-mask revision.
     lms7_mask: u8,
+
     /// A cap code at which its VCO comparators are forced to read "fail".
     lms7_failing_cap: Option<u8>,
+
     /// The reference oscillator's frequency, in hertz.
     reference_hz: u32,
+
     /// How long a frequency measurement takes, in virtual microseconds.
     detector_delay_us: u64,
+
     /// When the measurement in progress completes, if one is.
     detector_due_us: Option<u64>,
+
     /// Virtual time, advanced only by [`SimBoard::sleep_us`].
     now_us: u64,
+
     /// The RX stream's block, once the transport set it up.
     rx_block_bytes: Option<u32>,
+
     /// The TX stream's largest block, once the transport set it up.
     tx_block_bytes: Option<u32>,
+
     /// The sample counter: the next RX burst's first sample time.
     rx_time: u64,
+
     /// RX bursts delivered since the counter was last cleared.
     rx_bursts: u64,
+
     /// A gap in the RX samples: after this many bursts since the counter was cleared, the
     /// counter skips this many samples.
     rx_gap: Option<(u64, u64)>,
+
     /// Every operation performed, in order.
     trace: Vec<Op>,
 }

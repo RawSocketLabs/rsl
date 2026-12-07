@@ -35,8 +35,11 @@ use super::{BufSource, MAX_DECODE_DEPTH};
 #[derive(Clone, Debug)]
 pub struct SeekReader<R> {
     inner: R,
+
     bit_pos: usize,
+
     layout: Layout,
+
     /// Nesting of generated element loops; see [`MAX_DECODE_DEPTH`].
     depth: u16,
 }
@@ -100,14 +103,19 @@ impl<R: std::io::Read + std::io::Seek> Source for SeekReader<R> {
 struct ByteSpan {
     /// The read's starting bit offset (the position every error reports).
     at: usize,
+
     /// The read's width in bits (`<= 128`).
     width: u32,
+
     /// Absolute byte offset of the first touched byte.
     start: u64,
+
     /// Number of touched bytes (`<= 17`: 7 leading bits plus 128).
     len: usize,
+
     /// Bit offset of the read within the first byte.
     bit_off: usize,
+
     /// The bit offset just past the read.
     end: usize,
 }
@@ -218,13 +226,17 @@ impl<R: std::io::Read + std::io::Seek> SeekSource for SeekReader<R> {}
 pub struct BufSeekReader<R> {
     /// The owned reader and its buffer.
     inner: std::io::BufReader<R>,
+
     /// The byte offset the buffered stream is logically at, or `None` when unknown (before
     /// the first read and after any I/O error), which forces an absolute seek.
     stream_pos: Option<u64>,
+
     /// The bit cursor; reads start here.
     bit_pos: usize,
+
     /// The bit and byte order values are read in.
     layout: Layout,
+
     /// Nesting of generated element loops; see [`MAX_DECODE_DEPTH`].
     depth: u16,
 }

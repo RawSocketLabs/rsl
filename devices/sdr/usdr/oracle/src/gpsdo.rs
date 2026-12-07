@@ -45,14 +45,19 @@ unsafe extern "C" {
 pub enum Setup {
     /// `/dm/sdr/refclk/frequency`, in Hz.
     ReferenceFrequency(u64),
+
     /// `/dm/sdr/refclk/path`: whether it named `"external"`.
     ExternalReference(bool),
+
     /// `usdr_dmr_rate_set`, in samples per second.
     Rate(u64),
+
     /// `usdr_dms_create` of the RX stream, with its samples per packet.
     RxStream(u64),
+
     /// `usdr_dms_sync` `"any"` of this many streams (0 for another type).
     SyncAny(u64),
+
     /// `usdr_dms_op` with this command (`USDR_DMS_START` is 0).
     Op(u64),
 }
@@ -62,53 +67,71 @@ pub enum Setup {
 pub enum Event {
     /// A measurement read began, at this length of the board's trace.
     Read(usize),
+
     /// `"PPS=..."`: the word read, its pulse count, the measured frequency in Hz and the
     /// error in ppm.
     Pps {
         /// The word.
         word: u64,
+
         /// Its pulse count.
         count: i32,
+
         /// Its frequency in Hz.
         measured: f64,
+
         /// `error * 1e6`.
         error_ppm: f64,
     },
+
     /// `"Error more than 2%, skip iteration"`.
     Skip,
+
     /// `"POUT=..."`.
     Pout {
         /// The PID output.
         output: f64,
+
         /// The correction in Hz.
         correction_hz: f64,
+
         /// The DAC steps asked for, before their limit.
         steps: f64,
     },
+
     /// `"DAC value: ..."`, printed before a write.
     Dac {
         /// The new code.
         code: u32,
+
         /// The DAC's bits.
         bits: u32,
+
         /// The code it steps from.
         offset: u32,
+
         /// The limited step.
         step: f64,
     },
+
     /// The DAC write and libusdr's result.
     DacWrite {
         /// The code written.
         code: u64,
+
         /// libusdr's result (0 for success).
         result: i32,
     },
+
     /// `"No PPS trigger for more than ... seconds - entering holdover mode"`.
     Holdover(f64),
+
     /// `"Found PPS trigger"`.
     Found,
+
     /// A set-up call.
     Setup(Setup),
+
     /// A line on stderr.
     Stderr,
 }
@@ -165,10 +188,13 @@ impl Event {
 pub struct GpsdoRun {
     /// The tool's exit status.
     pub status: i32,
+
     /// What it did.
     pub events: Vec<Event>,
+
     /// The board after the tool closed it, with its trace.
     pub board: SimBoard,
+
     /// The code `set_dac_value`'s function `static` held when the run began: the code the
     /// tool last wrote in this process (nothing resets it), or 0. A first write of it is
     /// skipped.

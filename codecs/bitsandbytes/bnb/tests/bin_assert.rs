@@ -14,6 +14,7 @@ mod macro_ {
     struct Event {
         #[br(assert((1..=2).contains(&version)))]
         version: u8,
+
         payload: u16,
     }
 
@@ -79,6 +80,7 @@ mod macro_ {
     #[derive(Debug, PartialEq)]
     struct Ordered {
         min: u8,
+
         #[br(assert(value >= min, "value {} below the declared minimum {}", value, min))]
         value: u8,
     }
@@ -139,6 +141,7 @@ mod macro_ {
         #[br(assert(len <= 4, "frame too long: {}", len))]
         #[bw(calc = u8::try_from(self.data.len()).unwrap())]
         len: u8,
+
         #[br(count = len)]
         data: Vec<u8>,
     }
@@ -159,6 +162,7 @@ mod macro_ {
             #[br(assert(level <= 10))]
             level: u8,
         },
+
         #[bin(magic = 0x02u8)]
         Get { key: u8 },
     }
@@ -174,6 +178,7 @@ mod macro_ {
     #[derive(BitDecode, BitEncode, Debug, PartialEq)]
     struct Raw {
         tag: u4,
+
         #[br(assert(body.value() != 0))]
         body: u4,
     }

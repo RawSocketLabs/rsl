@@ -18,6 +18,7 @@ pub(crate) type Reset = (u16, u8, u8);
 pub(crate) struct I2cRegisters {
     /// Register pointer width in bytes.
     pointer_len: usize,
+
     /// Register contents and read-only masks, by address; absent registers read 0.
     regs: BTreeMap<u16, (u8, u8)>,
 }

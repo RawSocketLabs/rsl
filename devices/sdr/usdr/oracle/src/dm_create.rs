@@ -16,6 +16,7 @@ static TOOL: Mutex<()> = Mutex::new(());
 pub enum Producer {
     /// `freq_gen_thread_ci16`: the `ci16` tone, or the chirp when `chirp_steps` is nonzero.
     Ci16(ThreadInput),
+
     /// `freq_gen_thread_cf32`: the `cf32` tone, whose amplitude is `gain` as it stands.
     Cf32(ThreadInput),
 }
@@ -25,18 +26,25 @@ pub enum Producer {
 pub struct ThreadInput {
     /// Sample rate, for the chirp's steps (`samplerate`).
     pub samplerate: u32,
+
     /// Samples a packet (`samples_count`).
     pub samples: u32,
+
     /// dBFS for the `ci16` generators, the amplitude itself for `cf32` (`gain`).
     pub gain: f32,
+
     /// Start phase in turns (`start_phase`).
     pub start_phase: f64,
+
     /// Phase step per sample in turns (`delta_phase`).
     pub delta_phase: f64,
+
     /// Chirp lower frequency in Hz (`chirp_freq0`).
     pub chirp_freq0: f64,
+
     /// Chirp upper frequency in Hz (`chirp_freq1`).
     pub chirp_freq1: f64,
+
     /// Chirp steps; 0 for a tone (`chirp_steps`).
     pub chirp_steps: i32,
 }
@@ -158,6 +166,7 @@ pub fn generate(producer: &Producer, payload: usize, packets: usize) -> Vec<Vec<
 pub struct Transmitted {
     /// The samples each iteration sent (`do_transmit`'s `olen`; 0 sends nothing).
     pub samples: Vec<u32>,
+
     /// Whether the last iteration's `do_transmit` ended the loop (a failed send).
     pub stopped: bool,
 }

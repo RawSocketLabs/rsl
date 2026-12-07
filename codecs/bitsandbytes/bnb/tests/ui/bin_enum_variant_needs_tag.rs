@@ -6,7 +6,9 @@ use bnb::bin;
 enum E {
     #[bin(magic = 1u8)]
     A(u8),
+
     B(u8), // a typed fallback...
+
     #[catch_all]
     C { x: u8 }, // ...and a catch_all — at most one tail
 }

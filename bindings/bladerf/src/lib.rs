@@ -51,6 +51,7 @@ pub struct BladeRFModuleConfig {
 pub struct BladeRFAppliedModuleConfig {
     /// Sample rate accepted by libbladeRF, in samples per second.
     pub sample_rate: u32,
+
     /// Bandwidth accepted by libbladeRF, in hertz.
     pub bandwidth: u32,
 }
@@ -102,12 +103,16 @@ pub enum BladeRFLoopback {
 pub enum BladeRFGainMode {
     /// Device default (automatic selection)
     Default = bladerf_gain_mode_BLADERF_GAIN_DEFAULT,
+
     /// Manual Gain Control
     Mgc = bladerf_gain_mode_BLADERF_GAIN_MGC,
+
     /// Fast Attack AGC
     FastAttackAgc = bladerf_gain_mode_BLADERF_GAIN_FASTATTACK_AGC,
+
     /// Slow Attack AGC
     SlowAttackAgc = bladerf_gain_mode_BLADERF_GAIN_SLOWATTACK_AGC,
+
     /// Hybrid AGC
     HybridAgc = bladerf_gain_mode_BLADERF_GAIN_HYBRID_AGC,
 }

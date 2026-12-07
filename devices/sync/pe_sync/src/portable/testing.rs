@@ -10,14 +10,19 @@ use hal::{FpgaAccess, RegisterAccess, Sequence, SequenceAction, SequenceFailure}
 pub(crate) enum Exchange {
     /// An SPI word shifted out.
     Spi(u32),
+
     /// A wait, in microseconds.
     Sleep(u128),
+
     /// A gateware register read.
     Read(u32),
+
     /// A gateware register write.
     Write(u32, u32),
+
     /// An I²C register read: the device's 7-bit address and the register.
     I2cRead(u8, u8),
+
     /// An I²C register write: the device, the register and the byte.
     I2cWrite(u8, u8, u8),
 }

@@ -18,9 +18,12 @@ use super::keccak::State;
 /// Absorbing and squeezing over one `State` with a fixed byte rate and domain suffix.
 pub(super) struct Sponge<const RATE: usize> {
     state: State,
+
     /// Bytes of the current block already `XORed` in (absorbing) or already read (squeezing).
     position: usize,
+
     suffix: u8,
+
     squeezing: bool,
 }
 

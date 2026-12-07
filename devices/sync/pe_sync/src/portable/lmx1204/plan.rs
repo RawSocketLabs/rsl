@@ -48,20 +48,27 @@ const TOLERANCE_HZ: f64 = 1.0;
 pub(crate) enum PlanError {
     /// CLKIN is outside 300 MHz to 12.8 GHz.
     ClockInOutOfRange,
+
     /// CLKOUT is outside its mode's range.
     ClockOutOutOfRange,
+
     /// The logic clock is outside 1 to 800 MHz.
     LogicOutOfRange,
+
     /// SYSREFOUT is above its mode's limit.
     SysrefOutOfRange,
+
     /// With SYSREF on, an enabled channel's delay steps do not pair up (`I + Q != 0x7F`).
     UnpairedDelay,
+
     /// No divider or multiplier reaches CLKOUT within 1 Hz (or, in precision mode, CLKIN is
     /// not CLKOUT times it: libusdr's check, which only the 1:1 filter passes in multiplier
     /// mode), or the state machine clock cannot be divided down to 30 MHz.
     Unreachable,
+
     /// No logic pre-divider and divider reach the logic clock.
     LogicUnreachable,
+
     /// The SYSREF output does not divide the delay generator's clock, needs a divider below
     /// 2, is not a whole division of CLKIN, or (repeater mode) differs from SYSREFREQ.
     SysrefUnreachable,
@@ -94,8 +101,10 @@ impl fmt::Display for PlanError {
 pub(crate) struct Channel {
     /// The channel on.
     pub(crate) enabled: bool,
+
     /// Its clock output on.
     pub(crate) clock: bool,
+
     /// Its SYSREF output on.
     pub(crate) sysref: bool,
 }
@@ -106,8 +115,10 @@ pub(crate) struct Channel {
 pub(crate) struct Delay {
     /// The interpolator phase (`SYSREFOUTn_DELAY_PHASE`).
     pub(crate) phase: u2,
+
     /// The I step (`SYSREFOUTn_DELAY_I`).
     pub(crate) i: u7,
+
     /// The Q step (`SYSREFOUTn_DELAY_Q`); TI pairs it with I to sum to 0x7F.
     pub(crate) q: u7,
 }
@@ -136,30 +147,42 @@ impl Delay {
 pub(crate) struct Request {
     /// CLKIN, in Hz (`clkin`).
     pub(crate) clkin_hz: u64,
+
     /// The SYSREF request input, in Hz (`sysrefreq`); repeater mode must repeat it.
     pub(crate) sysref_request_hz: u64,
+
     /// With CLKIN = CLKOUT, filter through the multiplier rather than buffer
     /// (`filter_mode`).
     pub(crate) filter: bool,
+
     /// The SYSREF mode (`sysref_mode`).
     pub(crate) sysref_mode: SysrefModeCode,
+
     /// SYSREF on (`sysref_en`).
     pub(crate) sysref: bool,
+
     /// Channels 0 to 3, then the logic channel (`LMX1204_CH_LOGIC`).
     pub(crate) channels: [Channel; 5],
+
     /// CLKOUT, in Hz (`clkout`).
     pub(crate) clkout_hz: u64,
+
     /// SYSREFOUT, in Hz (`sysrefout`).
     pub(crate) sysref_out_hz: u64,
+
     /// The logic clock, in Hz (`logiclkout`).
     pub(crate) logic_hz: u64,
+
     /// LOGICLKOUT's format (`logiclkout_fmt`).
     pub(crate) logic_clock_format: Format,
+
     /// LOGISYSREFOUT's format (`logisysrefout_fmt`).
     pub(crate) logic_sysref_format: Format,
+
     /// Each SYSREF output's delay, channels 0 to 3, then the logic channel
     /// (`sysref_indiv_ch_delay`).
     pub(crate) delays: [Delay; 5],
+
     /// Precision mode (`prec_mode`): CLKOUT and the logic clock must divide CLKIN exactly,
     /// not within 1 Hz.
     pub(crate) precision: bool,
@@ -170,24 +193,34 @@ pub(crate) struct Request {
 pub(crate) struct Plan {
     /// The request.
     request: Request,
+
     /// Buffer, divider or multiplier.
     mode: Mode,
+
     /// The divider or multiplier; 1 in buffer mode.
     ratio: u32,
+
     /// The state machine clock's pre-divider (multiplier mode; else 0).
     state_machine_pre: u8,
+
     /// Its divider as a power of two (multiplier mode; else 0).
     state_machine_log2: u8,
+
     /// The logic pre-divider (logic clock on; else 0).
     logic_pre: u8,
+
     /// The logic divider; 0 when bypassed or off.
     logic_divider: u32,
+
     /// The delay generators' clock division code (SYSREF on; else 0).
     delay_divider: u8,
+
     /// The delay generators' scale (SYSREF on; else 0).
     delay_scale: u8,
+
     /// The SYSREF pre-divider as a power of two (SYSREF on; else 0).
     sysref_pre_log2: u32,
+
     /// The SYSREF divider (SYSREF on; else 0).
     sysref_divider: u32,
 }

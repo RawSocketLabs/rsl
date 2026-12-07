@@ -30,10 +30,13 @@ const ERANGE: i32 = 34;
 enum Step {
     /// `/dm/power/en`.
     Power(bool),
+
     /// `/dm/rate/master`.
     Rate(u32),
+
     /// `/dm/sdr/0/rx/frequency`.
     Frequency(u64),
+
     /// `/dm/sensor/temp`.
     Temperature,
 }
@@ -47,12 +50,16 @@ type Outcome = Result<Option<i64>, i32>;
 struct Fit {
     /// The board.
     variant: Variant,
+
     /// fe1005000 on its connector.
     front_end: bool,
+
     /// A TMP108 word, if not the sim's default.
     temperature: Option<i16>,
+
     /// libusdr's connection string.
     connection: &'static CStr,
+
     /// lsdr's equivalent.
     options: OpenOptions,
 }
@@ -96,6 +103,7 @@ impl Fit {
 struct Session {
     /// Each step's operations and outcome.
     steps: Vec<(Vec<Op>, Outcome)>,
+
     /// The close's operations.
     close: Vec<Op>,
 }

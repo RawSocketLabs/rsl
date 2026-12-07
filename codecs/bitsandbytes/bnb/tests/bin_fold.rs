@@ -11,9 +11,11 @@ mod macro_ {
     #[derive(Debug, PartialEq, Eq, Clone)]
     struct Header {
         version: u8,
+
         #[br(temp)]
         #[bw(calc = u16::try_from(self.records.len()).unwrap())]
         count: u16,
+
         #[br(count = count)]
         records: Vec<u32>,
     }

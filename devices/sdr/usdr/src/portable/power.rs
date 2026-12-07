@@ -17,18 +17,25 @@ use super::tps6381x::{self, Control, DeviceId, OutputVoltage, Vsel};
 pub(crate) struct RailPlan {
     /// Where the LP8758 answers.
     pub(crate) pmic: I2cAddr,
+
     /// The PMIC's chip-wide configuration.
     pub(crate) config: Config,
+
     /// Channel 1, the FPGA GPIO bank rail.
     pub(crate) gpio: BuckVoltage,
+
     /// Channel 3, the LMS6002D I/O rail.
     pub(crate) lms_io: BuckVoltage,
+
     /// Written to all four channels' controls.
     pub(crate) control: BuckControl,
+
     /// Where the `TPS6381x` answers.
     pub(crate) boost: I2cAddr,
+
     /// Run the boost converter in forced PWM, ramping in PWM too.
     pub(crate) boost_forced_pwm: bool,
+
     /// The boost output, whichever level its VSEL pin is at.
     pub(crate) boost_voltage: OutputVoltage,
 }
@@ -38,29 +45,40 @@ pub(crate) struct RailPlan {
 enum Step {
     /// Reading the PMIC's device revision (libusdr reads it first).
     PmicDevice,
+
     /// Reading its OTP revision, with the device revision already read.
     PmicOtp {
         /// The device revision byte.
         device: u8,
     },
+
     /// Writing its configuration.
     PmicConfig,
+
     /// Setting channel 1.
     PmicGpio,
+
     /// Setting channel 3.
     PmicLmsIo,
+
     /// Writing this channel's control, channels in order.
     PmicControl(Buck),
+
     /// Reading the boost converter's device ID.
     BoostId,
+
     /// Writing its control.
     BoostControl,
+
     /// Setting its VSEL-low output.
     BoostLow,
+
     /// Setting its VSEL-high output.
     BoostHigh,
+
     /// The rails are up.
     Done,
+
     /// A step failed; nothing more is issued.
     Failed,
 }
@@ -70,6 +88,7 @@ enum Step {
 pub(crate) struct PowerRails {
     /// The board's setpoints.
     plan: RailPlan,
+
     /// The access [`Self::next`] returns.
     step: Step,
 }
@@ -219,6 +238,7 @@ mod tests {
     struct Log {
         /// Room for the whole 13-access sequence.
         accesses: [Option<RegisterAccess>; 16],
+
         /// How many were made.
         len: usize,
     }

@@ -23,56 +23,82 @@ const CAPACITY: usize = 32;
 pub enum ChipCall {
     /// [`Lms7002m::mac_set`].
     MacSet(Mac),
+
     /// [`Lms7002m::afe_enable`].
     AfeEnable([bool; 2], [bool; 2]),
+
     /// [`Lms7002m::tsp_enable`].
     TspEnable(Tsp, bool),
+
     /// [`Lms7002m::tsp_int_dec`].
     TspIntDec(Tsp, u32),
+
     /// [`Lms7002m::rxtsp_dc_corr`].
     RxtspDcCorr(bool, u3),
+
     /// [`Lms7002m::tsp_cmix`].
     TspCmix(Tsp, i32),
+
     /// [`Lms7002m::limelight_configure`].
     LimelightConfigure(LmlConfig),
+
     /// [`Lms7002m::limelight_switch_rx_mode`].
     LimelightSwitchRxMode(LmlConfig),
+
     /// [`Lms7002m::limelight_map`].
     LimelightMap([bool; 2], [LmlMap; 2]),
+
     /// [`Lms7002m::limelight_tsp_clock`].
     LimelightTspClock(LmlConfig, bool),
+
     /// [`Lms7002m::limelight_delays`].
     LimelightDelays(LmlConfig),
+
     /// [`Lms7002m::rfe_path`].
     RfePath(RxPath, RxMode),
+
     /// [`Lms7002m::trf_path`].
     TrfPath(TxPath, TxMode),
+
     /// [`Lms7002m::rfe_gain`].
     RfeGain(RxGainStage, i32),
+
     /// [`Lms7002m::trf_gain`].
     TrfGain(TxGainStage, i32),
+
     /// [`Lms7002m::rfe_gains`] (`lms7002m_rfe_gain` with `RFE_GAIN_NONE`).
     RfeGains,
+
     /// [`Lms7002m::rbb_path`].
     RbbPath(RbbPath, RbbMode),
+
     /// [`Lms7002m::rbb_lpf`].
     RbbLpf(LpfParams),
+
     /// [`Lms7002m::rbb_pga`].
     RbbPga(i32),
+
     /// [`Lms7002m::tbb_path`].
     TbbPath(TbbPath, TbbMode),
+
     /// [`Lms7002m::tbb_lpf`].
     TbbLpf(LpfParams),
+
     /// [`Lms7002m::tbb_gain`].
     TbbGain(i8),
+
     /// [`Lms7002m::sxx_disable`].
     SxxDisable(Synthesizer),
+
     /// [`Lms7002m::dc_dac`].
     DcDac(DcDac, i16),
+
     /// [`Lms7002m::tsp_gain_correction`]: I, then Q.
     TspGainCorrection(Tsp, u16, u16),
+
     /// [`Lms7002m::tsp_phase_correction`].
     TspPhaseCorrection(Tsp, i32),
+
     /// [`Lms7002m::tsp_generator`]: the generator, then the I and Q DC levels.
     TspGenerator(Tsp, TspGenerator, i16, i16),
 }

@@ -25,10 +25,13 @@ mod native;
 struct Script {
     /// Packets in send order.
     writes: Vec<Vec<u8>>,
+
     /// Endpoint-specific replies, including failures.
     replies: VecDeque<(Reply, Result<Vec<u8>, BusError>)>,
+
     /// Inject an ambiguous send failure.
     fail_write: bool,
+
     /// RX cleanup is independent of failed control transactions.
     rx_closes: usize,
 }
@@ -358,20 +361,28 @@ fn initialization_matches_pinned_router_sequence() {
 struct BoardUsb {
     /// Faults shared by the control and streaming endpoints.
     script: Arc<Mutex<StreamScript>>,
+
     /// The production RX adapter, backed by completed simulator frames.
     rx: Option<Rx<BoardQueue>>,
+
     /// The production TX adapter, over an endpoint that records what it sends.
     tx: Option<Tx<SentQueue>>,
+
     /// Shared board for final chip-state assertions.
     board: Arc<Mutex<SimBoard>>,
+
     /// Complete endpoint readbacks.
     registers: VecDeque<Vec<u8>>,
+
     /// IRQ records.
     notifications: VecDeque<Vec<u8>>,
+
     /// Global IRQ counter.
     sequence: u16,
+
     /// Simple I²C lookup-table image.
     lut: u32,
+
     /// Current virtual register.
     index: u32,
 }
@@ -380,8 +391,10 @@ struct BoardUsb {
 struct BoardQueue {
     /// The same board the control endpoint configures.
     board: Arc<Mutex<SimBoard>>,
+
     /// Owned pending transfer buffers.
     pending: VecDeque<Vec<u8>>,
+
     /// Scripted endpoint faults and observable transfer ownership.
     script: Arc<Mutex<StreamScript>>,
 }
@@ -391,6 +404,7 @@ struct BoardQueue {
 struct SentQueue {
     /// Sent transfers the device has not finished, oldest first.
     in_flight: VecDeque<Vec<u8>>,
+
     /// Shared with the test.
     script: Arc<Mutex<StreamScript>>,
 }
@@ -438,30 +452,43 @@ impl TxQueue for SentQueue {
 struct StreamScript {
     /// Every TX frame sent, header included.
     tx_frames: Vec<Vec<u8>>,
+
     /// TX transfers the device may finish before the next wait.
     tx_finished: usize,
+
     /// TX cancellations.
     tx_cancellations: usize,
+
     /// Fail this post-allocation control command; true means apply it before timing out.
     fail_control: Option<(usize, bool)>,
+
     /// Complete attempted control packets while RX buffers are owned by the endpoint.
     control_after_rx: Vec<Vec<u8>>,
+
     /// Overrides one receive completion; absent entries use the board's next block.
     waits: VecDeque<Result<Option<Vec<u8>>, BusError>>,
+
     /// The wire's first trailer word, including reserved high bits, for normal blocks.
     losses: VecDeque<u32>,
+
     /// Reject this submission number, including initial priming and later requeues.
     fail_submit: Option<usize>,
+
     /// Simulate a cancellation that has not returned every transfer.
     fail_cancel: bool,
+
     /// Device removal affects both the control and streaming endpoints.
     unplugged: bool,
+
     /// Successfully posted transfer count.
     submitted: usize,
+
     /// Buffers still owned by the endpoint.
     pending: usize,
+
     /// Cancellation attempts, including setup error cleanup.
     cancellations: usize,
+
     /// Endpoint destruction observed after `Device` close/drop.
     dropped: bool,
 }

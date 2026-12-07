@@ -23,10 +23,13 @@ struct Event {
     // encode still writes whatever is stored (you can forge what you wouldn't accept).
     #[br(assert((1..=2).contains(&version), "unsupported version {}", version))]
     version: u8,
+
     id: u32,
+
     // v2 extended the event with a priority and a label; a v1 event stops after `id`.
     #[br(if(version >= 2))]
     priority: Option<u8>,
+
     #[br(if(version >= 2))]
     label: Option<Label>,
 }

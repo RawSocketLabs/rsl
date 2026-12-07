@@ -250,6 +250,7 @@ fn as_a_seek_source_a_restore_position_message_decodes() {
     struct Peeked {
         #[br(restore_position)]
         tag: u8,
+
         full: u16,
     }
     let mut bb = BitBuf::new();

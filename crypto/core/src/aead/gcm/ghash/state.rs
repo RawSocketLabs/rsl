@@ -41,6 +41,7 @@ const BLOCK_BYTES: usize = 16;
 /// independent from the choice of block cipher.
 pub(in crate::aead::gcm) struct HashSubkey {
     field: FieldElement,
+
     #[cfg(feature = "aes-gcm-accel")]
     cpu: Option<rsl_aes_gcm_accel::AesGcmCpu>,
 }

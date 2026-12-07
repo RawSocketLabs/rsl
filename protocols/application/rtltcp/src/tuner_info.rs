@@ -13,6 +13,7 @@ use bnb::bin;
 pub struct TunerInfo {
     /// The dongle's tuner type, as the server reports it.
     pub tuner_type: u32,
+
     /// Number of entries in the tuner's gain table, which is the range
     /// [`Opcode::SetTunerGainByIndex`](crate::Opcode::SetTunerGainByIndex) indexes.
     pub gain_count: u32,

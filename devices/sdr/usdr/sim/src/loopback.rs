@@ -116,6 +116,7 @@ pub struct Loopback {
 pub(crate) struct PhyPort {
     /// By sub-register.
     subs: BTreeMap<u8, u32>,
+
     /// The constant generator's registers, by address (`CFG_REG_DC_GEN_*`).
     generator: BTreeMap<u8, u16>,
 }
@@ -166,8 +167,10 @@ impl PhyPort {
 pub(crate) struct DcEstimator {
     /// When it last started running, in virtual microseconds; `None` while held.
     started_us: Option<u64>,
+
     /// The generation it had when it last started or was held.
     base_generation: u32,
+
     /// The word the next read of [`REG_PHY_RX`] returns, once one was selected.
     selected: Option<u8>,
 }
@@ -188,10 +191,13 @@ impl DcEstimator {
 pub(crate) struct Chains {
     /// The RX port.
     rx: PhyPort,
+
     /// The TX port.
     tx: PhyPort,
+
     /// The estimator.
     estimator: DcEstimator,
+
     /// The loopback, if the board has one.
     pub(crate) loopback: Option<Loopback>,
 }
@@ -322,6 +328,7 @@ impl Imbalance {
 struct Complex {
     /// I.
     re: f64,
+
     /// Q.
     im: f64,
 }

@@ -20,8 +20,10 @@ use crate::portable::usb::register::MAX_READ_WORDS;
 pub(in super::super) struct Request {
     /// Session operation identity, also retained on its completion.
     pub id: u64,
+
     /// Last instant at which submission is still permitted.
     pub expires: Instant,
+
     /// The single endpoint transfer to submit.
     pub transfer: Transfer,
 }
@@ -30,6 +32,7 @@ pub(in super::super) struct Request {
 pub(in super::super) struct Completion {
     /// Correlates with exactly one issued request.
     pub id: u64,
+
     /// Native failures are preserved, not stringified.
     pub result: Result<Reply, BusError>,
 }
@@ -38,8 +41,10 @@ pub(in super::super) struct Completion {
 pub(in super::super) enum Reply {
     /// The kernel completed the command transfer, not just its submission.
     Written,
+
     /// Complete register readback copied after reap; malformed lengths reach the machine.
     Readback(Vec<u8>),
+
     /// Complete IRQ packet copied after reap; malformed packets reach the real parser.
     Notification(Vec<u8>),
 }
@@ -73,8 +78,10 @@ impl Completion {
 enum Endpoint {
     /// Command endpoint 0x01.
     Commands,
+
     /// Register readback endpoint 0x81.
     Registers,
+
     /// Notification endpoint 0x82.
     Notifications,
 }
@@ -83,6 +90,7 @@ enum Endpoint {
 pub(in super::super) struct Turn {
     /// At most one endpoint request can complete in this pilot.
     pub completion: Option<Completion>,
+
     /// The backend may still contain completions without another readiness edge.
     pub exhausted: bool,
 }
@@ -100,8 +108,10 @@ impl Turn {
 pub(in super::super) enum Filing {
     /// It took what it was after: an RX block, or a free TX transfer.
     Taken,
+
     /// Nothing is filed for it; the next readiness edge may bring something.
     Empty,
+
     /// The dispatcher was busy; take another turn rather than wait for an edge.
     Again,
 }
@@ -156,6 +166,7 @@ pub(in super::super) trait Backend: Send + 'static {
 pub(in super::super) struct Filed<Q> {
     /// The endpoint's queue, owned by the worker.
     queue: Q,
+
     /// Set when the dispatcher was busy at a take, so the worker turns again; shared with
     /// the owning [`Queues`], which cannot reach the queue inside the adapter.
     contended: Arc<AtomicBool>,
@@ -244,22 +255,31 @@ impl TxQueue for Filed<OutQueue> {
 pub(in super::super) struct Queues {
     /// Drives bounded reaping; outlives the reactor's readiness, so the claim is released here.
     interface: Interface,
+
     /// Endpoint 0x01; never shared with the blocking control-plane pump.
     commands: OutQueue,
+
     /// Endpoint 0x81; never shared with another readback consumer.
     registers: InQueue,
+
     /// Endpoint 0x82; never shared with another notification consumer.
     notifications: InQueue,
+
     /// Receive capacity: whole packets holding the largest (256-byte) readback.
     readback_capacity: usize,
+
     /// Receive capacity: whole packets holding the largest (64-byte) notification.
     notification_capacity: usize,
+
     /// Correlation and endpoint selection for the single submitted request.
     pending: Option<(u64, Endpoint)>,
+
     /// RX endpoint 0x83, including a failed stream awaiting cleanup.
     rx: Option<Rx<Filed<InQueue>>>,
+
     /// TX endpoint 0x03, likewise.
     tx: Option<Tx<Filed<OutQueue>>>,
+
     /// A stream queue found the dispatcher busy since the last stream step.
     contended: Arc<AtomicBool>,
 }

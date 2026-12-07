@@ -25,12 +25,16 @@ use super::magic::{Magic, parse_magic};
 pub(super) enum VariantRole {
     /// `#[bin(tag = V)]` — chosen by the selector; no wire signature.
     TagOnly,
+
     /// `#[bin(tag = V, magic = M)]` — chosen by the selector, then verify `M`.
     TagAndMagic,
+
     /// `#[bin(magic = M)]` — chosen by matching `M` on the wire.
     MagicOnly,
+
     /// neither tag nor magic — the typed fallback (at most one).
     Fallback,
+
     /// `#[catch_all]` — the raw capture (at most one).
     CatchAll,
 }
@@ -39,6 +43,7 @@ pub(super) enum VariantRole {
 pub(super) struct NamedTag {
     /// The `ctx` parameter this condition compares.
     pub(super) name: Ident,
+
     /// The constant it must equal: an integer literal (range-checked) or a typed expression.
     value: syn::Expr,
 }
@@ -83,14 +88,19 @@ impl NamedTag {
 /// One variant's dispatch directives.
 pub(super) struct VariantDispatch<'a> {
     pub(super) variant: &'a syn::Variant,
+
     /// `#[bin(tag = V)]` — the selector value to match against.
     pub(super) tag: Option<syn::Expr>,
+
     /// `#[bin(tag(name = V, ...))]` — conjunctive conditions over named `ctx` parameters.
     pub(super) named_tags: Vec<NamedTag>,
+
     /// `#[bin(magic = M)]` — the wire signature.
     pub(super) magic: Option<Magic>,
+
     /// The `magic` literal's span (the call site when there is none), for diagnostics.
     magic_span: proc_macro2::Span,
+
     pub(super) catch_all: bool,
 }
 
@@ -153,8 +163,10 @@ fn check_dispatch_magic(
 pub(super) enum MagicWidth {
     /// No variant carries a magic.
     None,
+
     /// Every magic-bearing variant has this same byte width (single-read dispatch).
     Uniform(usize),
+
     /// Magics differ in width (peek-and-match dispatch — a later step).
     Mixed,
 }
@@ -163,8 +175,10 @@ pub(super) enum MagicWidth {
 pub(super) struct EnumDispatch<'a> {
     /// `#[bin(tag = <ctx-param>)]` — the selector for tag-variants, if any.
     pub(super) selector: Option<Ident>,
+
     /// `#[bin(magic = <const>)]` — an optional leading prefix.
     pub(super) prefix: Option<Magic>,
+
     pub(super) variants: Vec<VariantDispatch<'a>>,
 }
 

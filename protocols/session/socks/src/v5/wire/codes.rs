@@ -9,12 +9,16 @@ use bnb::BitEnum;
 pub enum AuthMethod {
     /// No authentication required (`0x00`).
     NoAuthentication = 0x00,
+
     /// GSS-API (`0x01`, RFC 1961).
     GssApi = 0x01,
+
     /// Username/password (`0x02`, RFC 1929).
     UsernamePassword = 0x02,
+
     /// The server found no acceptable offered method (`0xff`).
     NoAcceptable = 0xff,
+
     /// Any other IANA-assigned or private-use method number, preserved verbatim.
     #[catch_all]
     Other(u8) = 0x03,
@@ -28,10 +32,13 @@ pub enum AuthMethod {
 pub enum Command {
     /// Establish an outbound TCP connection (`0x01`).
     Connect = 0x01,
+
     /// Listen for an inbound TCP connection (`0x02`).
     Bind = 0x02,
+
     /// Establish a UDP relay association (`0x03`).
     UdpAssociate = 0x03,
+
     /// Any unassigned command code, preserved verbatim.
     #[catch_all]
     Other(u8),
@@ -45,22 +52,31 @@ pub enum Command {
 pub enum ReplyCode {
     /// Request succeeded (`0x00`).
     Succeeded = 0x00,
+
     /// General SOCKS server failure (`0x01`).
     GeneralFailure = 0x01,
+
     /// Connection not allowed by the ruleset (`0x02`).
     ConnectionNotAllowed = 0x02,
+
     /// Network unreachable (`0x03`).
     NetworkUnreachable = 0x03,
+
     /// Host unreachable (`0x04`).
     HostUnreachable = 0x04,
+
     /// Connection refused (`0x05`).
     ConnectionRefused = 0x05,
+
     /// TTL expired (`0x06`).
     TtlExpired = 0x06,
+
     /// Command not supported (`0x07`).
     CommandNotSupported = 0x07,
+
     /// Address type not supported (`0x08`).
     AddressTypeNotSupported = 0x08,
+
     /// Any unassigned reply code, preserved verbatim.
     #[catch_all]
     Other(u8),
@@ -74,10 +90,13 @@ pub enum ReplyCode {
 pub enum AddressType {
     /// An IPv4 address (`0x01`).
     Ipv4 = 0x01,
+
     /// A length-prefixed domain name (`0x03`).
     Domain = 0x03,
+
     /// An IPv6 address (`0x04`).
     Ipv6 = 0x04,
+
     /// Any unassigned address type, preserved as a standalone code.
     #[catch_all]
     Other(u8),

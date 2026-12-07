@@ -10,8 +10,11 @@ mod macro_ {
     enum RCode {
         #[default]
         NoError,
+
         FormErr,
+
         ServFail,
+
         #[catch_all]
         Other(u4),
     }
@@ -21,8 +24,10 @@ mod macro_ {
     #[derive(BitsBuilder, Clone, Copy, Debug, PartialEq, Eq)]
     struct State {
         opcode: u4, // required
+
         #[builder(default)] // optional -> 0
         flags: u8,
+
         rcode: RCode, // required
     }
 
@@ -64,6 +69,7 @@ mod macro_ {
     #[derive(BitsBuilder, Clone, Copy, Debug, PartialEq, Eq)]
     struct VersionIhl {
         version: u4,
+
         #[builder(default = u4::new(5))] // default header length 5
         ihl: u4,
     }
@@ -84,8 +90,10 @@ mod macro_ {
     #[derive(BitsBuilder, Debug, PartialEq, Eq)]
     struct Config {
         name: String, // required
+
         #[builder(default = 69)]
         port: u16,
+
         #[builder(default)]
         verbose: bool,
     }

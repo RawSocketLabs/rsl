@@ -50,6 +50,7 @@ fn diagnostic_registers_match_libusdr() {
 struct ChipAccesses {
     /// The values read, in order.
     values: Vec<u64>,
+
     /// The operations.
     ops: Vec<Op>,
 }

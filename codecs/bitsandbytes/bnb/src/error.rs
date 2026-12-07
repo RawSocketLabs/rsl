@@ -37,13 +37,16 @@ pub enum WidthError {
     ValueTooLarge {
         /// The offending value.
         value: u128,
+
         /// The maximum number of bits available.
         bits: u32,
     },
+
     /// A negative value was converted into an unsigned integer, which holds none.
     Negative {
         /// The offending value.
         value: i128,
+
         /// The width of the unsigned target, in bits.
         bits: u32,
     },
@@ -95,6 +98,7 @@ impl core::error::Error for WidthError {}
 pub struct UnknownDiscriminant {
     /// The unrecognized value.
     pub value: u128,
+
     /// The name of the enum that rejected it.
     pub type_name: &'static str,
 }

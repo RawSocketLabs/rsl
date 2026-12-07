@@ -5,7 +5,9 @@ use bnb::bin;
 #[bin]
 struct Frame {
     tag: bnb::u4,
+
     n: u8,
+
     #[brw(count_prefix = u16)]
     #[br(count = n)]
     items: Vec<u8>,

@@ -46,12 +46,16 @@ pub(crate) enum TuneFault {
 struct Search {
     /// The binary phase's step exponent; below 0 the linear phase begins.
     step: i32,
+
     /// The code being probed.
     code: i32,
+
     /// The window's bottom.
     low: i32,
+
     /// The window's top, -1 until found.
     high: i32,
+
     /// Still in the binary phase.
     binary: bool,
 }
@@ -121,6 +125,7 @@ impl Search {
 enum Probe {
     /// The search goes on.
     Next(Search),
+
     /// It ended with this window.
     Done(CapacitorWindow),
 }
@@ -130,27 +135,34 @@ enum Probe {
 enum Stage {
     /// The divider and loop setup, then the comparator on and a wait.
     Setup(Script),
+
     /// Reading the divider back, byte `index` next.
     Readback {
         /// The byte read next.
         index: usize,
+
         /// The bytes read so far.
         bytes: [u8; 4],
     },
+
     /// Probing a capacitor code: write it, wait, read the comparator.
     Probe {
         /// The search.
         search: Search,
+
         /// Accesses of this probe done: 0 to 2.
         done: u8,
     },
+
     /// Settling mid-window and turning the comparator off.
     Finish {
         /// The window found.
         window: CapacitorWindow,
+
         /// The writes.
         script: Script,
     },
+
     /// Finished: the window, a fault, or `None` after a bus failure.
     Done(Option<Result<CapacitorWindow, TuneFault>>),
 }
@@ -162,14 +174,19 @@ enum Stage {
 pub(crate) struct PllTune {
     /// The chip.
     lms: Lms6002d,
+
     /// Which synthesizer.
     pll: Pll,
+
     /// The LO asked, in Hz.
     lo_hz: u32,
+
     /// The divider written, most significant byte first.
     divider: [u8; 4],
+
     /// The VCO selection the tuning ends with.
     tuned: VcoSelect,
+
     /// Where it is.
     stage: Stage,
 }

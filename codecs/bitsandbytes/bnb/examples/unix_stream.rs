@@ -19,6 +19,7 @@ enum Message {
         #[try_str]
         text: Vec<u8>,
     },
+
     #[bin(magic = 0x02u8)]
     Bye,
 }

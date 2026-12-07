@@ -10,8 +10,10 @@ use bnb::{BitEnum, bin};
 pub enum FrameKind {
     /// Stream data follows.
     Data = 0x00,
+
     /// The sender has finished writing. The length field carries no meaning.
     Close = 0x01,
+
     /// Any other kind, preserved verbatim.
     #[catch_all]
     Other(u8),
@@ -26,8 +28,10 @@ pub enum FrameKind {
 pub struct FrameHeader {
     /// The marker, 1.
     pub marker: u8,
+
     /// What the frame is.
     pub kind: FrameKind,
+
     /// How many bytes of data follow a data frame.
     pub length: u16,
 }

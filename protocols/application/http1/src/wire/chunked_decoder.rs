@@ -9,24 +9,34 @@ enum State {
     /// In a chunk's hexadecimal size: its value so far, how many significant digits that
     /// took, and whether any digit has been read.
     Size { value: u64, digits: u8, any: bool },
+
     /// In whitespace after a size, which may only lead to an extension or the line's end.
     SizeWhitespace { value: u64 },
+
     /// In a chunk extension, which is skipped.
     Extension { value: u64 },
+
     /// After the CR that ends a size line.
     SizeLf { value: u64 },
+
     /// In a chunk's data.
     Data { remaining: usize },
+
     /// After a chunk's data, before its CR.
     DataCr,
+
     /// After that CR, before its LF.
     DataLf,
+
     /// In a trailer line.
     Trailer { line_len: usize },
+
     /// After the CR that ends a trailer line.
     TrailerLf { line_len: usize },
+
     /// The last chunk and the trailer section have been read.
     Done,
+
     /// The input was not a chunked body.
     Failed,
 }
@@ -39,10 +49,13 @@ enum State {
 #[derive(Clone, Debug)]
 pub struct ChunkedDecoder {
     state: State,
+
     /// The most decoded bytes the body may have.
     max_output: usize,
+
     /// Total data bytes declared by accepted chunks, independent of the caller's buffer.
     declared: usize,
+
     /// Bytes of size padding, chunk extension or trailer skipped so far.
     skipped: usize,
 }

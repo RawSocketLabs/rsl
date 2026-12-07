@@ -26,15 +26,25 @@ mod integration {
     #[repr(u64)]
     enum SyncPattern {
         BaseStationVoice = 0x755F_D7DF_75F7,
+
         BaseStationData = 0xDFF5_7D75_DF5D,
+
         MobileStationVoice = 0x7F7D_5DD5_7DFD,
+
         MobileStationData = 0xD5D7_F77F_D757,
+
         MobileStationReverseChannelSync = 0x77D5_5F7D_FD77,
+
         DirectVoiceSlotOne = 0x5D57_7F77_57FF,
+
         DirectDataSlotOne = 0xF7FD_D5DD_FD55,
+
         DirectVoiceSlotTwo = 0x7DFF_D5F5_5D5F,
+
         DirectDataSlotTwo = 0xD755_7F5F_F7F5,
+
         Reserved = 0xDD7F_F5D7_57DD,
+
         #[catch_all]
         Unknown(u48),
     }

@@ -11,6 +11,7 @@ use bnb::bin;
 pub struct ProtocolVersion {
     /// Major version; 3 for every SSL 3.0 and TLS version.
     pub major: u8,
+
     /// Minor version.
     pub minor: u8,
 }

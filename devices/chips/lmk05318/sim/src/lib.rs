@@ -43,6 +43,7 @@ const VM_INSIDE: u8 = 1 << 5;
 pub enum Apll {
     /// APLL1 (`PLL1_CALSTAT1`).
     Apll1,
+
     /// APLL2 (`PLL2_CALSTAT1`).
     Apll2,
 }
@@ -53,8 +54,10 @@ pub enum Lock {
     /// Locked from the first read: a healthy chip.
     #[default]
     Immediate,
+
     /// The first `n` reads report unlocked, every later one locked: a slow lock.
     AfterReads(u32),
+
     /// Every read reports unlocked: a PLL that never locks.
     Never,
 }
@@ -65,8 +68,10 @@ pub struct Lmk05318 {
     /// Every register's contents, indexed by address; the identity and VCO status
     /// registers are answered without it.
     regs: Vec<u8>,
+
     /// How each APLL's VCO status reports lock, by [`VCO_STATUS`] index.
     locks: [Lock; 2],
+
     /// Unlocked reads of each VCO status so far.
     unlocked_reads: [u32; 2],
 }

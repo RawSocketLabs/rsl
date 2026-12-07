@@ -10,8 +10,10 @@ mod macro_ {
     #[derive(BitDecode, BitEncode, BitsBuilder, Debug, PartialEq, Eq, Clone, Copy)]
     struct Header {
         version: u4,
+
         #[builder(default)] // optional -> 0 if unset
         flags: u4,
+
         payload_len: u12, // 4 + 4 + 12 = 20 bits
     }
 

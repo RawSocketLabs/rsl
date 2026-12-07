@@ -78,12 +78,16 @@ const FILTER_AUTO: u8 = 8;
 struct Channel {
     /// The RX filter bank, `RX_FB_AUTO` possibly set (`rx_fb_sel`).
     filter: u8,
+
     /// The RX attenuator's code, 0 to 15 (`rx_dsa`).
     attenuation: u8,
+
     /// The TX amplifier's second stage bypassed (`tx_ss`).
     pa_bypass: bool,
+
     /// The TX path enabled on the device side (`tx_en`).
     tx: bool,
+
     /// The RX path enabled on the device side (`rx_en`).
     rx: bool,
 }
@@ -133,14 +137,19 @@ impl Channel {
 struct Switches {
     /// The two-bit TDD/FDD switch (`exp_tddfdd`).
     tdd_fdd: u32,
+
     /// The RX/TX switch (`exp_rxtx`).
     rx_tx: u32,
+
     /// The TX on/off switch (`exp_tx_onoff`).
     tx_on_off: u32,
+
     /// The two-bit TRX LED (`exp_led_trx`).
     trx_led: u32,
+
     /// The RX LED off (`exp_led_rx`, active low).
     rx_led: bool,
+
     /// The TX amplifier enabled (`act_tx`).
     tx_amp: bool,
 }
@@ -157,10 +166,13 @@ const fn scatter(value: u32, bits: [u32; 3]) -> u32 {
 pub struct Fe4ch4007200 {
     /// The GPS module enabled (`ref_gps`).
     gps: bool,
+
     /// The IF bypass enabled (`if_vbyp`).
     if_bypass: bool,
+
     /// Channels A to D (`ucfg`).
     channels: [Channel; 4],
+
     /// The sensor's unique ID, read at bring-up (libusdr logs it as the board ID).
     board_id: u64,
 }

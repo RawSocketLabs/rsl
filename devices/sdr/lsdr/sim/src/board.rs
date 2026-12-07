@@ -58,6 +58,7 @@ const SI549_ODC: u8 = 17;
 pub enum Variant {
     /// One `ADS42LBx9` (on SPI 0), clocked by the Si549; the registered board.
     SingleAdc,
+
     /// Two `ADS42LBx9` (SPI 0 and 1) and an LMK04832 clock generator (SPI 2).
     DualAdcClockGen,
 }
@@ -70,8 +71,10 @@ pub struct I2cAddress {
     /// (`DNLL_I2C_COUNT` 1), but the front-end probe's fe4ch4007200 addresses core 1, and the
     /// oracle shim passes that through to the board, so the trace keeps it.
     pub core: u8,
+
     /// The FPGA I2C bus the device sits on.
     pub bus: u8,
+
     /// The 7-bit device address.
     pub addr: u16,
 }
@@ -120,26 +123,36 @@ pub struct SimBoard {
     /// FPGA registers, by address; unwritten registers read zero (assumption: the
     /// gateware's reset values are not in the source).
     regs: BTreeMap<u32, u32>,
+
     /// Last data written to each general-purpose output bank.
     gpo: BTreeMap<u8, u32>,
+
     /// The ADCs on SPI 0 and 1, where fitted.
     adcs: [Option<Ads42lbx9>; 2],
+
     /// The clock generator on SPI 2, where fitted.
     lmk: Option<Lmk04832>,
+
     /// The PMIC.
     pmic: Tps6594,
+
     /// The ADC clock oscillator.
     oscillator: Si549,
+
     /// The temperature sensor.
     sensor: Tmp108,
+
     /// fe1005000 on the front-end connector, if attached; see
     /// [`SimBoard::with_fe1005000`].
     fe1005000: Option<Fe1005000>,
+
     /// fe4ch4007200 on the front-end connector's I2C core 1, if attached; see
     /// [`SimBoard::with_fe4ch4007200`].
     fe4ch4007200: Option<Fe4ch4007200>,
+
     /// Virtual time, advanced only by [`SimBoard::sleep_us`].
     now_us: u64,
+
     /// Every operation performed, in order.
     trace: Vec<Op>,
 }

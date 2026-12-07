@@ -56,8 +56,10 @@ const I2C_LP87524: I2cAddress = I2cAddress {
 pub struct I2cAddress {
     /// The FPGA I2C core (`ls_op` instance). `PE_SYNC` has two (`/ll/i2c/0`, `/ll/i2c/1`).
     pub core: u8,
+
     /// The bus on that core.
     pub bus: u8,
+
     /// The 7-bit device address.
     pub addr: u16,
 }
@@ -87,12 +89,16 @@ impl fmt::Display for I2cAddress {
 pub enum Pll {
     /// The LMK05318B's APLL1 (`PLL1_VM_INSIDE`).
     Apll1,
+
     /// The LMK05318B's APLL2 (`PLL2_VM_INSIDE`).
     Apll2,
+
     /// `LMXGen0`'s PLL (`R74` `RB_LD`).
     Lmx2820_0,
+
     /// `LMXGen1`'s PLL.
     Lmx2820_1,
+
     /// The LMX1204's multiplier PLL (`R75` `RB_LD`).
     Lmx1204,
 }
@@ -120,24 +126,34 @@ pub enum SimError {
 pub struct SimBoard {
     /// FPGA registers, by address; unwritten registers read zero.
     regs: BTreeMap<u32, u32>,
+
     /// Last data written to each general-purpose output bank.
     gpo: BTreeMap<u8, u32>,
+
     /// `LMXGen0` and `LMXGen1`.
     lmx2820: [SpiRegisters; 2],
+
     /// The clock distribution buffer.
     lmx1204: SpiRegisters,
+
     /// The LO distribution buffer.
     lmx1214: SpiRegisters,
+
     /// The network synchronizer.
     lmk05318: Lmk05318,
+
     /// The `LCK` and `LRF` fan-out buffers.
     lmk1d1208i: [I2cRegisters; 2],
+
     /// The PMIC.
     lp87524: I2cRegisters,
+
     /// I2C devices removed with [`SimBoard::without`].
     absent: BTreeSet<I2cAddress>,
+
     /// Virtual time, advanced only by [`SimBoard::sleep_us`].
     now_us: u64,
+
     /// Every operation performed, in order.
     trace: Vec<Op>,
 }

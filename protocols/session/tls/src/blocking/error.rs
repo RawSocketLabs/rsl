@@ -16,6 +16,7 @@ pub enum Error {
     /// The transport failed.
     #[error("transport failed")]
     Io(#[from] io::Error),
+
     /// The TLS connection failed or refused the call.
     #[error("TLS connection failed")]
     Tls(#[from] client::Error),

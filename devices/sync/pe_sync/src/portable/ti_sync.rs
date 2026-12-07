@@ -50,16 +50,22 @@ pub(crate) fn delay_step(clkin_hz: u64) -> u16 {
 pub(crate) struct Capture {
     /// The chip, for failure reports.
     chip: &'static str,
+
     /// Where it answers.
     target: SpiAddr,
+
     /// R15 as the chip's plan sets it, with no delay.
     base: u16,
+
     /// The lower half, once read.
     low: Option<u16>,
+
     /// Both halves are read.
     read: bool,
+
     /// The delay, once both halves are read and libusdr accepts them.
     delay: Option<u8>,
+
     /// R15 written, or an access failed.
     done: bool,
 }

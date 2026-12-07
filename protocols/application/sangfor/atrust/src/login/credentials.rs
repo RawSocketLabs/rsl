@@ -8,8 +8,10 @@ use std::fmt;
 pub struct Credentials<'a> {
     /// The user name, without a domain.
     pub username: &'a str,
+
     /// The password.
     pub password: &'a str,
+
     /// The login domain, exactly as one of the gateway's password methods names it. There is
     /// no default: the gateway's list says which domains exist.
     pub domain: &'a str,

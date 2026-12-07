@@ -19,6 +19,7 @@ pub struct Tcp<P> {
     /// The TCP header. `checksum` is recomputed by the compliant `encode` and emitted verbatim
     /// by `encode_raw` — set it here to forge.
     pub header: TcpHeader,
+
     /// The encapsulated payload (segment data).
     pub payload: P,
 }

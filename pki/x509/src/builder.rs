@@ -408,10 +408,13 @@ impl KeyUsages {
 pub enum SubjectAltName<'a> {
     /// Internet mail address.
     Rfc822Name(&'a str),
+
     /// DNS identity.
     DnsName(&'a str),
+
     /// URI identity.
     Uri(&'a str),
+
     /// Four-byte IPv4 or sixteen-byte IPv6 address.
     IpAddress(&'a [u8]),
 }
@@ -421,10 +424,13 @@ pub enum SubjectAltName<'a> {
 pub enum ExtendedKeyPurpose {
     /// TLS server authentication.
     ServerAuth,
+
     /// TLS client authentication.
     ClientAuth,
+
     /// Any extended key usage.
     Any,
+
     /// Caller-selected purpose for an external or experimental profile.
     Other(ObjectIdentifier),
 }
@@ -1048,6 +1054,7 @@ pub trait CertificateSigner {
 pub enum CertificateSignError<E> {
     /// Canonical certificate construction failed.
     Build(Error),
+
     /// The caller-selected signer failed.
     Signer(E),
 }

@@ -13,8 +13,10 @@ pub enum CipherSuite {
     /// `TLS_EMPTY_RENEGOTIATION_INFO_SCSV` (RFC 5746 §3.3): not a suite, but a signal that the
     /// client supports secure renegotiation.
     EmptyRenegotiationInfoScsv = 0x00ff,
+
     /// `TLS_ECDHE_RSA_WITH_AES_128_GCM_SHA256` (RFC 5289 §3.2).
     EcdheRsaWithAes128GcmSha256 = 0xc02f,
+
     /// Any other suite, preserved verbatim.
     #[catch_all]
     Other(u16),

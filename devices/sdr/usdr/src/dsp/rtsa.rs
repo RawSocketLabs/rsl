@@ -61,31 +61,39 @@ pub enum RtsaError {
     Bounds {
         /// Upper bound, dB.
         upper: i16,
+
         /// Lower bound, dB.
         lower: i16,
     },
+
     /// A count C divides by, or that yields a zero decay period, is zero.
     #[error("{0} must be at least 1")]
     Zero(&'static str),
+
     /// The column depth or decay period overflows libusdr's 32-bit arithmetic, or the
     /// adjusted lower bound its 16 bits.
     #[error("{0} overflows 32 bits")]
     Overflow(&'static str),
+
     /// The histogram has more cells than memory can address.
     #[error("{bins} bins of depth {depth} do not fit in memory")]
     Size {
         /// FFT bins.
         bins: usize,
+
         /// Cells per bin.
         depth: u32,
     },
+
     /// An update's bins reach past the histogram.
     #[error("bins {first}..{end} reach past the {bins}-bin histogram")]
     BinRange {
         /// First bin updated.
         first: usize,
+
         /// One past the last bin updated.
         end: usize,
+
         /// Bins in the histogram.
         bins: usize,
     },
@@ -97,16 +105,22 @@ pub enum RtsaError {
 pub struct RtsaSettings {
     /// Top of the display, dB (`upper_pwr_bound`).
     upper: i16,
+
     /// Bottom of the display after rounding the depth up, dB (`lower_pwr_bound`).
     lower: i16,
+
     /// Cells per dB (`divs_for_dB`).
     divs_per_db: u32,
+
     /// Cells per bin (`rtsa_depth`).
     depth: u32,
+
     /// FFTs for one full charge or discharge (`charging_frame`).
     charging_frame: u32,
+
     /// Charge speed multiplier (`raise_coef`).
     raise: u32,
+
     /// Discharge speed divider (`decay_coef`).
     decay: u32,
 }
@@ -257,8 +271,10 @@ fn aligned_depth(depth: u32) -> Option<u32> {
 pub struct Rtsa {
     /// The display settings.
     settings: RtsaSettings,
+
     /// FFT bins (`fft_size`).
     bins: usize,
+
     /// `depth` cells per bin, bin-major (`pwr`).
     cells: Vec<u16>,
 }

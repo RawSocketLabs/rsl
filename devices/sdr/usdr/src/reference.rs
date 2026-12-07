@@ -11,10 +11,12 @@ pub enum ReferenceClock {
     /// 26 MHz on revisions 1 and 2.
     #[default]
     Board,
+
     /// The on-board 26 MHz oscillator (`extclk=0`, `/dm/sdr/refclk/path` "internal").
     /// Inferred from libusdr, not checked on hardware: revisions 1 and 2 carry none, so their
     /// Si5332 would then report no input clock.
     Oscillator,
+
     /// Clock input 2, received differentially, at `hz` (`extclk=1` with `extref`;
     /// "external"): between [`Self::MIN_EXTERNAL_HZ`] and [`Self::MAX_EXTERNAL_HZ`]; libusdr
     /// suggests 23 to 41 MHz for the LMS6002D.

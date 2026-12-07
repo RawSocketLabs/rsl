@@ -14,12 +14,16 @@ use super::{Ports, Protocol, Target, Transport};
 pub struct IpRule {
     /// The first address covered.
     pub min: Ipv4Addr,
+
     /// The last address covered.
     pub max: Ipv4Addr,
+
     /// The ports covered.
     pub ports: Ports,
+
     /// The protocol covered.
     pub protocol: Protocol,
+
     /// The application the rule belongs to, shared by all of its rules.
     pub target: Arc<Target>,
 }

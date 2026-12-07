@@ -11,8 +11,10 @@ mod macro_ {
     #[derive(Debug, PartialEq, Eq, Clone)]
     struct Frame {
         tag: u4,
+
         #[br(pad_before = 4.bits())] // 4 reserved bits between tag and value
         value: u8,
+
         #[br(align_after)] // pad to a byte boundary after the (here already-aligned) field
         trailer: u4,
     }
@@ -35,6 +37,7 @@ mod macro_ {
     #[derive(Debug, PartialEq, Eq, Clone)]
     struct Spaced {
         a: u4,
+
         #[br(pad_before = 1.bytes())] // skip a full byte
         b: u4,
     }
@@ -57,6 +60,7 @@ mod macro_ {
     #[derive(Debug, PartialEq, Eq, Clone)]
     struct WidePad {
         a: u4,
+
         #[br(pad_before = 33.bytes())] // 264 bits: three steps of at most 128
         b: u4,
     }
@@ -91,6 +95,7 @@ mod macro_ {
     struct PadAfter {
         #[br(pad_after = 12.bits())] // 12 reserved bits between tag and value
         tag: u4,
+
         value: u8,
     }
 
@@ -116,6 +121,7 @@ mod macro_ {
     struct AlignAfter {
         #[br(align_after)] // pad the 4-bit tag out to the byte boundary
         tag: u4,
+
         value: u8,
     }
 
@@ -140,6 +146,7 @@ mod macro_ {
     #[derive(Debug, PartialEq, Eq, Clone)]
     struct AlignBefore {
         tag: u4,
+
         #[br(align_before)] // realign before the byte-wide value
         value: u8,
     }
@@ -176,6 +183,7 @@ mod macro_ {
     #[derive(Debug, PartialEq, Eq, Clone)]
     struct TrailingPad {
         value: u8,
+
         #[br(pad_after = 2.bytes())] // a fixed 4-byte footprint
         crc: u8,
     }
@@ -228,8 +236,10 @@ mod macro_ {
         Padded {
             #[br(pad_after = 1.bytes())]
             kind: u8,
+
             #[br(align_after)]
             nibble: u4,
+
             value: u8,
         },
     }

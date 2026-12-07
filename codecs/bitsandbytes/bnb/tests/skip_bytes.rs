@@ -161,6 +161,7 @@ mod component {
     struct Skipped {
         #[br(parse_with = skips_a_body)]
         len: u16,
+
         after: u8,
     }
 
@@ -169,6 +170,7 @@ mod component {
     struct Kept {
         #[br(parse_with = reads_a_body)]
         len: u16,
+
         after: u8,
     }
 
@@ -197,6 +199,7 @@ mod component {
     struct SkippedUnaligned {
         #[br(parse_with = skips_from_inside_a_byte)]
         len: u16,
+
         after: u4,
     }
 
@@ -205,6 +208,7 @@ mod component {
     struct KeptUnaligned {
         #[br(parse_with = reads_from_inside_a_byte)]
         len: u16,
+
         after: u4,
     }
 
@@ -213,6 +217,7 @@ mod component {
     struct SkippedRegion {
         #[br(parse_with = skips_a_region)]
         len: u16,
+
         after: u8,
     }
 

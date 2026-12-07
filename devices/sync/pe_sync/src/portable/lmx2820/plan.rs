@@ -99,21 +99,28 @@ const VCO_CORES: [(u64, [u16; 4]); 7] = [
 pub(crate) enum PlanError {
     /// The reference is outside 5 MHz to 1.4 GHz.
     ReferenceOutOfRange,
+
     /// An output is outside 45 MHz to 22.6 GHz.
     OutputOutOfRange,
+
     /// The outputs' ratio is not a power of two, or too wide for the channel dividers.
     OutputRatio,
+
     /// The VCO falls outside 5.65–11.3 GHz.
     VcoOutOfRange,
+
     /// The reference path cannot reach the phase detector's range: the multiplier's input
     /// is too low, no multiplier setting lands in its output range, or a divider is out of
     /// range.
     ReferencePath,
+
     /// The feedback divider is out of range, fractional in integer mode, or its fraction
     /// does not fit 32 bits.
     Feedback,
+
     /// The VCO or an output misses its frequency.
     Inexact,
+
     /// SYSREF cannot be made: the reference is above 200 MHz, the pulse count or delay
     /// step is out of range, no pre-divider brings the VCO to the interpolator's range, or
     /// no divider from 2 to 2049 reaches SROUT.
@@ -147,12 +154,15 @@ impl fmt::Display for PlanError {
 pub(crate) struct SysrefRequest {
     /// SROUT, in Hz (`srout`).
     pub(crate) out_hz: u64,
+
     /// Master mode, or repeater mode with SRREQ's input format (`master_mode`,
     /// `srreq_fmt`).
     pub(crate) source: SysrefSource,
+
     /// `None` for continuous SYSREF (`cont_pulse`), or the pulses per request, 1 to 15
     /// (`pulse_cnt`).
     pub(crate) pulses: Option<u8>,
+
     /// The delay, 0 to 251 steps of the interpolator (`delay_ctrl`).
     pub(crate) delay_step: u8,
 }
@@ -166,6 +176,7 @@ pub(crate) struct SysrefRequest {
 pub(crate) enum SysrefSource {
     /// Generated here.
     Master,
+
     /// Repeated from SRREQ, in this format.
     Repeater(RequestFormat),
 }
@@ -179,10 +190,13 @@ pub(crate) enum SysrefSource {
 pub(crate) enum RequestFormat {
     /// CMOS at `SRREQ_P`, 1.8 to 3.3 V (`SRREQ_CMOS`).
     Cmos = 0,
+
     /// AC-coupled CMOS at `SRREQ_P` (`SRREQ_CMOS_AC`).
     CmosAc = 1,
+
     /// AC-coupled LVDS (`SRREQ_LVDS_AC`).
     LvdsAc = 2,
+
     /// DC-coupled LVDS (`SRREQ_LVDS_DC`).
     LvdsDc = 3,
 }
@@ -192,8 +206,10 @@ pub(crate) enum RequestFormat {
 struct SysrefPlan {
     /// The request.
     request: SysrefRequest,
+
     /// The pre-divider from the VCO: 2, 4 or 8.
     pre_divider: u8,
+
     /// The divider, 2 to 2049.
     divider: u16,
 }
@@ -203,15 +219,20 @@ struct SysrefPlan {
 pub(crate) struct Request {
     /// The reference, in Hz (`osc_in`).
     pub(crate) reference_hz: u64,
+
     /// The modulator order (`mash_order`).
     pub(crate) mash: MashOrder,
+
     /// A forced reference multiplier, 3 to 7 (clamped there, as the C does); `None` lets
     /// the solver decide (`force_mult` = 0).
     pub(crate) multiplier: Option<u8>,
+
     /// RFOUTA, in Hz.
     pub(crate) out_a_hz: u64,
+
     /// RFOUTB, in Hz.
     pub(crate) out_b_hz: u64,
+
     /// SYSREF, or `None` for off (`lmx2820_sysref_chain_t`'s `enabled`).
     pub(crate) sysref: Option<SysrefRequest>,
 }
@@ -221,12 +242,16 @@ pub(crate) struct Request {
 struct Outputs {
     /// The VCO frequency, in Hz.
     vco_hz: u64,
+
     /// RFOUTA's channel divider as a power of two, 1 to 7.
     a_log2: u8,
+
     /// RFOUTB's.
     b_log2: u8,
+
     /// RFOUTA's source.
     a_source: OutputSource,
+
     /// RFOUTB's.
     b_source: OutputSource,
 }
@@ -237,30 +262,43 @@ struct Outputs {
 pub(crate) struct Plan {
     /// The reference, in Hz.
     reference_hz: u64,
+
     /// The reference doubler is on.
     doubled: bool,
+
     /// The pre-R divider, 1 to 4095.
     pre_divider: u16,
+
     /// The multiplier: 1 (bypassed) or 3 to 7.
     multiplier: u8,
+
     /// The post-R divider, 1 to 255.
     divider: u8,
+
     /// The phase-detector frequency, in Hz.
     pfd_hz: f64,
+
     /// The modulator order.
     mash: MashOrder,
+
     /// The VCO core calibration starts from, 1 to 7.
     vco_core: u8,
+
     /// The feedback divider's integer part.
     n: u16,
+
     /// Its fraction's numerator.
     num: u32,
+
     /// Its fraction's denominator.
     den: u32,
+
     /// The outputs.
     outputs: Outputs,
+
     /// SYSREF, when on.
     sysref: Option<SysrefPlan>,
+
     /// Instant calibration's wait, in µs, when the plan is for it
     /// ([`Plan::for_instant_calibration`]).
     instant_delay: Option<u16>,

@@ -18,6 +18,7 @@ enum Mode {
 struct Header {
     #[bits(3)]
     mode: Mode, // a 2-bit enum in a 3-bit slot
+
     rest: u2,
 }
 

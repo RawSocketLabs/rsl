@@ -5,8 +5,10 @@
 pub enum Protocol {
     /// TCP only.
     Tcp,
+
     /// UDP only.
     Udp,
+
     /// Every protocol, ICMP included.
     All,
 }
@@ -37,8 +39,10 @@ impl Protocol {
 pub enum Transport {
     /// A TCP connection.
     Tcp,
+
     /// A UDP datagram.
     Udp,
+
     /// ICMP, which has no ports: a rule's port range is not consulted.
     Icmp,
 }

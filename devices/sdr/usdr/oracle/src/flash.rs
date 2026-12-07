@@ -53,8 +53,10 @@ unsafe extern "C" {
 pub struct FlashOracle {
     /// The controller's command/status register (`/ll/qspi_flash/base`).
     base: u32,
+
     /// The controller's transfer buffer (`cfg_mmap_base`).
     mmap_base: u32,
+
     /// Held for the oracle's lifetime; see [`SESSION`].
     _session: MutexGuard<'static, ()>,
 }
@@ -64,8 +66,10 @@ pub struct FlashOracle {
 pub struct IdReply {
     /// Its return value: 0, `-ENODATA` for a part it does not know, or a bus errno.
     pub errno: i32,
+
     /// The ID word.
     pub id: u32,
+
     /// The part's description.
     pub description: String,
 }
@@ -210,8 +214,10 @@ const TOOL_SETUP_FAILED: c_int = -1;
 pub struct ToolRun {
     /// The tool's exit status: 0, or the code its failure path returns.
     pub status: i32,
+
     /// What it wrote to stderr: its messages and libusdr's log.
     pub log: String,
+
     /// The board, with the tool's operations in its trace.
     pub board: SimBoard,
 }

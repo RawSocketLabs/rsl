@@ -13,10 +13,12 @@ use crate::server::policy::ServerAuth;
 pub enum ClientAuth<'a> {
     /// Explicitly permit an unauthenticated proxy connection.
     NoAuthentication,
+
     /// Require RFC 1929 username/password authentication.
     UsernamePassword {
         /// Username bytes (1–255 bytes).
         user: &'a [u8],
+
         /// Password bytes (1–255 bytes).
         pass: &'a [u8],
     },

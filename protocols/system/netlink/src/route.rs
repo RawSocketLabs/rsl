@@ -63,12 +63,16 @@ const FR_ACT_TO_TBL: u8 = 1;
 pub struct Link {
     /// Interface index in the socket's network namespace.
     pub index: u32,
+
     /// Kernel interface name.
     pub name: String,
+
     /// Configured MTU when reported.
     pub mtu: Option<u32>,
+
     /// Raw `IFF_*` flags.
     pub flags: u32,
+
     /// Kernel link kind, such as `wireguard`, when reported.
     pub kind: Option<String>,
 }
@@ -78,14 +82,19 @@ pub struct Link {
 pub struct Address {
     /// Owning interface index.
     pub interface: u32,
+
     /// Prefix or peer address from `IFA_ADDRESS`.
     pub address: IpAddr,
+
     /// Local address for point-to-point configurations.
     pub local: Option<IpAddr>,
+
     /// CIDR prefix length.
     pub prefix_len: u8,
+
     /// Raw address flags.
     pub flags: u8,
+
     /// Kernel address scope.
     pub scope: u8,
 }
@@ -95,26 +104,37 @@ pub struct Address {
 pub struct Route {
     /// Linux address-family number.
     pub family: u8,
+
     /// Optional destination; `None` denotes the default prefix.
     pub destination: Option<IpAddr>,
+
     /// Destination CIDR length.
     pub destination_prefix: u8,
+
     /// Optional source selector.
     pub source: Option<IpAddr>,
+
     /// Source CIDR length.
     pub source_prefix: u8,
+
     /// Optional next-hop address.
     pub gateway: Option<IpAddr>,
+
     /// Optional output interface index.
     pub output_interface: Option<u32>,
+
     /// Routing-table number.
     pub table: u32,
+
     /// Optional route priority/metric.
     pub priority: Option<u32>,
+
     /// Kernel route protocol.
     pub protocol: u8,
+
     /// Kernel route scope.
     pub scope: u8,
+
     /// Kernel route type.
     pub route_type: u8,
 }
@@ -124,26 +144,37 @@ pub struct Route {
 pub struct Rule {
     /// Linux address-family number.
     pub family: u8,
+
     /// Optional destination selector.
     pub destination: Option<IpAddr>,
+
     /// Destination CIDR length.
     pub destination_prefix: u8,
+
     /// Optional source selector.
     pub source: Option<IpAddr>,
+
     /// Source CIDR length.
     pub source_prefix: u8,
+
     /// Target routing-table number.
     pub table: u32,
+
     /// Optional rule priority.
     pub priority: Option<u32>,
+
     /// Optional packet-mark selector.
     pub fwmark: Option<u32>,
+
     /// Optional mark mask.
     pub fwmask: Option<u32>,
+
     /// Kernel rule action.
     pub action: u8,
+
     /// Negate the selectors (`ip rule add not ...`).
     pub invert: bool,
+
     /// Reject lookups whose result prefix is at most this long
     /// (`suppress_prefixlength N`).
     pub suppress_prefix_length: Option<u32>,

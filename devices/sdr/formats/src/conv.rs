@@ -21,8 +21,10 @@ const GROUP_VALUES: usize = 16;
 pub struct Converter {
     /// Input channel count.
     inputs: usize,
+
     /// Output channel count.
     outputs: usize,
+
     /// How the bytes move.
     plan: Plan,
 }
@@ -32,14 +34,18 @@ pub struct Converter {
 enum Plan {
     /// libusdr's `tr_dummy`: copy as many bytes as both buffers hold.
     Copy,
+
     /// Whole groups of samples, each decoded to `i16` and encoded again, then a `tail`.
     Groups {
         /// Input value encoding.
         from: Element,
+
         /// Output value encoding.
         to: Element,
+
         /// Values per channel per group.
         values: usize,
+
         /// What the kernel does with input left after the last whole group.
         tail: Tail,
     },
@@ -50,8 +56,10 @@ enum Plan {
 enum Tail {
     /// Left unconverted ("do nothing with leftover").
     Ignored,
+
     /// One-to-one 12-bit kernels convert a lone last value (`pack_lone`/`unpack_lone`).
     Lone,
+
     /// `ci12` to two `cf32`: a last whole pair goes to channel 0, then a lone value to
     /// the other channel, or to channel 0 if no pair preceded it.
     Ci12Split,
@@ -196,8 +204,10 @@ impl Converter {
 struct Kernel {
     /// Input value encoding.
     from: Element,
+
     /// Output value encoding.
     to: Element,
+
     /// Values per group over all channels.
     values: usize,
 }
@@ -286,8 +296,10 @@ impl Kernel {
 struct Rest {
     /// Offset into the input buffer.
     input_at: usize,
+
     /// Offset into each output buffer.
     output_at: usize,
+
     /// Budgeted input bytes not yet converted.
     bytes: usize,
 }
@@ -326,20 +338,26 @@ pub enum ConversionError {
     Unsupported {
         /// Input format.
         from: SampleFormat,
+
         /// Output format.
         to: SampleFormat,
+
         /// Input channel count.
         inputs: usize,
+
         /// Output channel count.
         outputs: usize,
     },
+
     /// The buffers do not match the converter's channel counts.
     ChannelCount {
         /// Input and output channels the converter takes.
         expected: (usize, usize),
+
         /// Input and output buffers passed.
         actual: (usize, usize),
     },
+
     /// The buffers on one side differ in length.
     UnequalLengths,
 }

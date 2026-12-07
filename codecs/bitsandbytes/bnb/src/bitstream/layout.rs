@@ -27,6 +27,7 @@ use crate::field::{BitOrder, Bits, ByteOrder};
 pub struct Layout {
     /// Bit packing order — does the first bit land in the high or low bit.
     pub bit: BitOrder,
+
     /// Byte order, applied to byte-multiple values.
     pub byte: ByteOrder,
 }

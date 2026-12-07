@@ -11,10 +11,13 @@ use crate::date;
 pub struct Cookie {
     /// The name.
     pub name: Vec<u8>,
+
     /// The value.
     pub value: Vec<u8>,
+
     /// The path prefix of the requests the cookie is sent with.
     pub path: Vec<u8>,
+
     /// When the cookie expires, in seconds since the Unix epoch, or `None` for a cookie that
     /// lasts until the caller discards the jar.
     pub expires: Option<i64>,

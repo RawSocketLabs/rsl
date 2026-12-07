@@ -8,9 +8,11 @@ use super::DomainRule;
 pub enum NameRoute<'a> {
     /// This rule carries the connection through a TCP tunnel.
     Rule(&'a DomainRule),
+
     /// A rule covers the name but gives its TCP to the L3 tunnel. The connection is not for
     /// a TCP tunnel, and the address rules are not consulted.
     PrefersL3,
+
     /// No domain rule covers the name and port. The address rules decide, once the name is
     /// resolved.
     Unmatched,

@@ -519,6 +519,7 @@ pub trait RecordSink<Tag> {
 pub enum RecordWriteError<E> {
     /// Record protection failed.
     Crypto(CryptoError),
+
     /// The destination rejected a protected record.
     Sink(E),
 }
@@ -580,6 +581,7 @@ pub trait RecordPlaintextSink {
 pub enum RecordOpenError<E> {
     /// Record authentication or opening failed.
     Crypto(CryptoError),
+
     /// The destination rejected authenticated plaintext.
     Sink(E),
 }

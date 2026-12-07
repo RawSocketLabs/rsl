@@ -10,28 +10,40 @@ use bnb::{BitEnum, bin};
 pub enum Opcode {
     /// Tune to a center frequency, in Hz.
     SetCenterFrequency = 0x01,
+
     /// Set the sample rate, in complex samples per second.
     SetSampleRate = 0x02,
+
     /// Tuner gain mode: `0` automatic, `1` manual.
     SetGainMode = 0x03,
+
     /// Manual tuner gain, in tenths of a dB.
     SetGain = 0x04,
+
     /// Frequency correction, in PPM.
     SetFrequencyCorrection = 0x05,
+
     /// IF gain: stage in the high 16 bits, tenths of a dB in the low 16 bits.
     SetIfGain = 0x06,
+
     /// Test mode: `1` on, `0` off.
     SetTestMode = 0x07,
+
     /// Automatic gain correction: `1` on, `0` off. Independent of the tuner gain mode.
     SetAgcMode = 0x08,
+
     /// Direct sampling: `0` off, `1` I-ADC, `2` Q-ADC.
     SetDirectSampling = 0x09,
+
     /// Offset tuning: `1` on, `0` off.
     SetOffsetTuning = 0x0a,
+
     /// Tuner gain by index into the tuner's sorted gain table.
     SetTunerGainByIndex = 0x0d,
+
     /// Bias tee on GPIO pin 0: `1` on, `0` off.
     SetBiasTee = 0x0e,
+
     /// Any other opcode, preserved verbatim.
     #[catch_all]
     Other(u8),
@@ -46,6 +58,7 @@ pub enum Opcode {
 pub struct Command {
     /// What the command does.
     pub opcode: Opcode,
+
     /// The opcode's parameter.
     pub param: u32,
 }

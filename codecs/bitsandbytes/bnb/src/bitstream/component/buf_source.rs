@@ -20,8 +20,10 @@ impl std::io::Read for Chunked {
 #[derive(Debug, PartialEq, Eq, Clone)]
 struct Frame {
     flags: u4,
+
     #[br(restore_position)]
     peek: u8,
+
     value: u16,
 }
 

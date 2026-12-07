@@ -5,6 +5,7 @@ use bnb::{WireLen, bin};
 struct Msg {
     #[bw(auto_len = size(items))]
     n: WireLen<u16>,
+
     #[br(count = n.to_count())]
     items: Vec<u8>,
 }

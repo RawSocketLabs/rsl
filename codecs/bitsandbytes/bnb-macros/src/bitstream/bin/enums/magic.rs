@@ -10,6 +10,7 @@ use syn::Ident;
 pub(super) enum Magic {
     /// A byte-string/byte literal — its raw bytes.
     Bytes(Vec<u8>),
+
     /// A byte-aligned unsigned integer literal — the expression and its byte width.
     /// `value` is boxed: `syn::Expr` is large (~240 bytes), so an unboxed variant would
     /// dominate the enum's size (`clippy::large_enum_variant`).

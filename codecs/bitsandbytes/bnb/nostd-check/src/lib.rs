@@ -43,9 +43,12 @@ pub enum Kind {
 #[derive(Debug, PartialEq, Eq, Clone)]
 pub struct Frame {
     tag: u4,
+
     #[reserved]
     rsv: u4,
+
     n: u8,
+
     #[br(count = n)]
     data: Vec<u8>,
 }
@@ -61,8 +64,10 @@ pub fn parse(bytes: &[u8]) -> Option<Frame> {
 pub enum Incremental {
     #[bin(magic = b"AB")]
     Long,
+
     #[bin(magic = b"A")]
     Short,
+
     Raw(u8),
 }
 
@@ -165,6 +170,7 @@ pub fn pack(hi: u4, lo: u4) -> u8 {
 #[repr(u8)]
 pub enum OpenKind {
     Named = 2,
+
     #[catch_all]
     Other(u8),
 }

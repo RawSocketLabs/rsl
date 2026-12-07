@@ -12,12 +12,16 @@ use bnb::BitEnum;
 pub enum ContentType {
     /// The single-byte message that switches to the pending cipher state.
     ChangeCipherSpec = 20,
+
     /// A warning or fatal alert.
     Alert = 21,
+
     /// Handshake messages.
     Handshake = 22,
+
     /// Application bytes.
     ApplicationData = 23,
+
     /// Any other content type, preserved verbatim.
     #[catch_all]
     Other(u8),

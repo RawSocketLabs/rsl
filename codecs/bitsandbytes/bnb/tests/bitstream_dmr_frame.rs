@@ -19,8 +19,11 @@ mod integration {
     #[repr(u64)]
     enum Sync {
         BaseStationVoice = 0x755F_D7DF_75F7,
+
         BaseStationData = 0xDFF5_7D75_DF5D,
+
         MobileStationVoice = 0x7F7D_5DD5_7DFD,
+
         #[catch_all]
         Unknown(u48),
     }
@@ -38,9 +41,12 @@ mod integration {
     #[derive(BitDecode, BitEncode, Copy, Clone, Eq, PartialEq, Debug)]
     struct Frame {
         color_code: u4,
+
         data_type: u4,
+
         #[nested]
         burst: Burst,
+
         crc: [u8; 2],
     }
 

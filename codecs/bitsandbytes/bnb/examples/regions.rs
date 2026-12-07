@@ -23,6 +23,7 @@ use bnb::{BitDecode, BitError, ErrorKind, Source, StreamBitReader, bin};
 #[derive(Debug, PartialEq)]
 struct Route {
     metric: u8,
+
     #[brw(count_prefix = u8)]
     hops: Vec<u16>,
 }
@@ -30,7 +31,9 @@ struct Route {
 #[derive(Debug, PartialEq)]
 enum Body {
     Route(Route),
+
     Name(Vec<u8>),
+
     /// A kind this version does not know, kept as its number: the body was stepped over.
     Unknown(u8),
 }

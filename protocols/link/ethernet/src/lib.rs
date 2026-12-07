@@ -44,8 +44,10 @@ pub const BROADCAST: [u8; 6] = [0xff; 6];
 pub struct EthernetHeader {
     /// Destination MAC address.
     pub dst: [u8; 6],
+
     /// Source MAC address.
     pub src: [u8; 6],
+
     /// The `EtherType` — the encapsulated protocol (`0x0800` IPv4, `0x0806` ARP, `0x86DD` IPv6, …).
     pub ethertype: EtherType,
 }

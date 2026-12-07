@@ -19,6 +19,7 @@ pub(crate) trait I2cChip {
 pub(crate) struct ByteRegisters {
     /// Register contents, indexed by address.
     regs: [u8; 256],
+
     /// Addresses whose contents writes leave alone.
     read_only: &'static [u8],
 }

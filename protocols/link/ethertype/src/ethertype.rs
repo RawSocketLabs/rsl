@@ -30,18 +30,25 @@ pub enum EtherType {
     /// Internet Protocol version 4.
     #[default]
     IPv4 = 0x0800,
+
     /// Address Resolution Protocol.
     ARP = 0x0806,
+
     /// Wake-on-LAN.
     WakeOnLAN = 0x0842,
+
     /// Internet Protocol version 6.
     IPv6 = 0x86DD,
+
     /// IEEE 802.1Q VLAN-tagged frame.
     VlanTaggedFrame = 0x8100,
+
     /// MPLS unicast.
     Mpls = 0x8847,
+
     /// MPLS multicast (with upstream-assigned label).
     MplsWithControl = 0x8848,
+
     /// Any value not named above — preserved verbatim (dual-use: never rejected).
     #[catch_all]
     Custom(u16),

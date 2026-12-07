@@ -35,11 +35,14 @@ const EXPANDERS: [(u8, u16); 4] = [(0, 0x22), (0, 0x23), (1, 0x22), (1, 0x23)];
 pub enum Fe4ch4007200Fit {
     /// Every chip answers as libusdr expects.
     Whole,
+
     /// U301 is off the bus, so its test vector reads back all ones.
     DeadExpander,
+
     /// The DAC is off the bus (its ID reads 0xFFFF, which libusdr takes for an unknown
     /// DAC).
     WithoutDac,
+
     /// The DAC reads ID 0x0000, which libusdr takes for no DAC.
     SilentDac,
 }
@@ -109,8 +112,10 @@ impl I2cChip for Expander {
 pub(crate) struct Fe4ch4007200 {
     /// The TMP114.
     sensor: WordRegisters,
+
     /// The DAC, unless off the bus.
     dac: Option<WordRegisters>,
+
     /// U114, U110, U300 and U301, unless off the bus.
     expanders: [Option<Expander>; 4],
 }

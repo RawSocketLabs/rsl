@@ -96,32 +96,40 @@ enum Chips {
     Pciefe {
         /// RF-path expander.
         fe: Expander,
+
         /// Power and LED expander.
         gpio: Expander,
+
         /// Oscillator DAC.
         dac: Dac80501,
     },
+
     /// See [`FrontEnd::Exm2pe`].
     Exm2pe {
         /// Oscillator DAC.
         dac: Dac80501,
     },
+
     /// See [`FrontEnd::SuperSync`].
     SuperSync {
         /// The clock synchronizer.
         lmk: Reg16File,
     },
+
     /// See [`FrontEnd::SimpleSync`].
     SimpleSync {
         /// The clock synchronizer, unless taken off the bus.
         lmk: Option<Lmk05318>,
     },
+
     /// See [`FrontEnd::Xmass`] and [`FrontEnd::XmassRev1a`].
     Xmass {
         /// The control expander.
         expander: Expander,
+
         /// The clock synchronizer, unless taken off the bus.
         lmk: Option<Lmk05318>,
+
         /// Revision 1a's sensors and EEPROM.
         rev1a: Option<Box<XmassRev1a>>,
     },
@@ -132,8 +140,10 @@ enum Chips {
 struct XmassRev1a {
     /// The TMP114NA.
     sensor_a: Tmp114,
+
     /// The TMP114NB.
     sensor_b: Tmp114,
+
     /// The AT24's security registers: a byte file with an auto-incrementing pointer, so a
     /// read continues from the address written, as AT24 sequential reads do (assumption;
     /// no AT24 data sheet is vendored).

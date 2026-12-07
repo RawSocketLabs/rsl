@@ -23,23 +23,29 @@ pub enum Error {
     /// Socket or readiness failure.
     #[error("netlink I/O: {0}")]
     Io(#[from] std::io::Error),
+
     /// A value could not be represented on the wire.
     #[error("netlink encode error: {0}")]
     Encode(String),
+
     /// Input did not contain a structurally valid message.
     #[error("netlink decode error: {0}")]
     Decode(String),
+
     /// A response violated the request/reply contract.
     #[error("netlink protocol error: {0}")]
     Protocol(String),
+
     /// The kernel returned `NLMSG_ERROR` with a nonzero errno.
     #[error("kernel rejected netlink request: errno {errno}{suffix}", suffix = extack.as_deref().map(|s| format!(": {s}")).unwrap_or_default())]
     Kernel {
         /// Positive Linux errno value.
         errno: i32,
+
         /// Optional extended acknowledgement text from the kernel.
         extack: Option<String>,
     },
+
     /// The running kernel does not expose a requested facility.
     #[error("netlink operation is not supported: {0}")]
     Unsupported(String),

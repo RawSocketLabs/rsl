@@ -216,6 +216,7 @@ enum Target {
 struct Stages {
     /// The stages, the first `len` used.
     list: [Stage; 4],
+
     /// How many are used.
     len: usize,
 }
@@ -267,8 +268,10 @@ parts! {
 enum Ended {
     /// It wrote what it had to, or nothing has run yet.
     Done,
+
     /// A measurement, in thousandths of a dB.
     Measured(i32),
+
     /// A tuning's outcome.
     Tuned(Result<(), TuneFault>),
 }
@@ -281,8 +284,10 @@ enum Ended {
 enum Flow<T> {
     /// Run this part, then call the flow again with what it found.
     Part(Part),
+
     /// The flow finished with this.
     Done(T),
+
     /// A fault ends the calibration.
     Fault(CalibrationFault),
 }
@@ -293,8 +298,10 @@ enum Flow<T> {
 struct Context {
     /// The board's RF state.
     radio: Radio,
+
     /// The DSP chains' corrections.
     corrections: Corrections,
+
     /// The calibration's frequencies.
     plan: Plan,
 }
@@ -408,10 +415,13 @@ impl Context {
 enum Awaiting {
     /// Nothing: the search has not begun.
     Start,
+
     /// A set's writes.
     Set,
+
     /// An evaluation's writes, before its measurement.
     EvaluateSet,
+
     /// An evaluation's measurement.
     Measure,
 }
@@ -422,8 +432,10 @@ enum Awaiting {
 struct SearchFlow {
     /// The search.
     search: Search2d<Stages>,
+
     /// What it moves.
     target: Target,
+
     /// What it waits for.
     awaiting: Awaiting,
 }
@@ -470,10 +482,13 @@ impl SearchFlow {
 enum Level {
     /// The tone at the current amplitude is being set.
     ToneSet,
+
     /// It is being measured.
     ToneMeasure,
+
     /// The other chain's gain is being raised by `step`.
     GainSet(u8),
+
     /// It is being measured.
     GainMeasure(u8),
 }
@@ -486,12 +501,16 @@ enum Level {
 struct LevelFlow {
     /// The tone's offset, in Hz.
     tone_hz: i32,
+
     /// The chain whose gain makes up a weak loop.
     boost: Chain,
+
     /// The last level measured.
     level: i32,
+
     /// The tone's amplitude, plus one.
     amplitude: u32,
+
     /// Where it is.
     at: Level,
 }
@@ -573,18 +592,25 @@ impl LevelFlow {
 enum Iq {
     /// The other chain is being tuned.
     Tune,
+
     /// The RX filter is being opened.
     RxBandwidth,
+
     /// The TX filter is being opened.
     TxBandwidth,
+
     /// The RX NCO is being pointed at the tone.
     SignalNco,
+
     /// The tone is being levelled.
     Level(LevelFlow),
+
     /// The RX NCO is being pointed at the image.
     ImageNco,
+
     /// The image is being measured.
     Image,
+
     /// The correction is being searched.
     Search(SearchFlow),
 }
@@ -596,14 +622,19 @@ enum Iq {
 struct IqFlow {
     /// What it corrects.
     target: Target,
+
     /// The test tone's offset, in Hz.
     tone_hz: i32,
+
     /// The image's offset, in Hz.
     image_hz: i32,
+
     /// The tone's offset at the receiver, in Hz.
     signal_hz: i32,
+
     /// The tone's level.
     signal: i32,
+
     /// Where it is.
     at: Iq,
 }
@@ -749,12 +780,16 @@ impl IqFlow {
 enum Lo {
     /// The test tone is being set.
     Tone,
+
     /// The receiver is being tuned below the transmitter.
     Tune,
+
     /// The RX filter is being opened.
     Bandwidth,
+
     /// The RX NCO is being pointed at the leakage.
     Nco,
+
     /// The offset is being searched.
     Search(SearchFlow),
 }
@@ -766,8 +801,10 @@ enum Lo {
 struct LoFlow {
     /// The search's absolute limits.
     limit: Limits,
+
     /// The FPGA's offset rather than TXVGA1's shift.
     digital: bool,
+
     /// Where it is.
     at: Lo,
 }
@@ -840,74 +877,109 @@ impl LoFlow {
 enum Phase {
     /// Nothing has run.
     Start,
+
     /// RX IQ: the transmitter powered for the tone.
     RxIqTxPower,
+
     /// RX IQ: the transmitter's wake-up wait.
     RxIqTxWake,
+
     /// RX IQ: the TX IQ correction written again.
     RxIqTxCorrection,
+
     /// RX IQ: the RF loopback on.
     RxIqLoopback,
+
     /// RX IQ: the search.
     RxIq(IqFlow),
+
     /// RX IQ: the TX PLL tuned back.
     RxIqTxRetune,
+
     /// RX IQ: the TX PLL turned off.
     RxIqTxPllOff,
+
     /// RX IQ: the RF loopback off.
     RxIqLoopbackOff,
+
     /// TX: the receiver powered.
     TxRxPower,
+
     /// TX: the receiver's wake-up wait.
     TxRxWake,
+
     /// TX: the receiver tuned to [`RX_WAKE_LO_HZ`].
     TxRxTune,
+
     /// TX: the receiver's DC calibration.
     TxRxDc,
+
     /// TX: the RX IQ correction written again.
     TxRxCorrection,
+
     /// TX: the TX PLL tuned to the calibration's LO.
     TxRetune,
+
     /// TX: the receiver's input set to LNA1.
     TxLna,
+
     /// TX: the RF loopback on.
     TxLoopback,
+
     /// TX LO leakage: the analog search, if asked for, then the digital one.
     TxLo(LoFlow),
+
     /// TX LO leakage: done, or not asked for.
     TxLoDone,
+
     /// TX IQ: TXVGA1 at the search's gain.
     TxIqGain,
+
     /// TX IQ: the search.
     TxIq(IqFlow),
+
     /// TX IQ: TXVGA1 back at its code.
     TxIqGainBack,
+
     /// TX finish: the TX PLL tuned back from its NCO offset.
     FinishTxRetune,
+
     /// TX finish: the RX PLL tuned back.
     FinishRxRetune,
+
     /// TX finish: the RX PLL turned off.
     FinishRxPllOff,
+
     /// TX finish: the receiver's input restored.
     FinishLna,
+
     /// TX finish: the RF loopback off.
     FinishLoopbackOff,
+
     /// TX finish: RXVGA1 back at the caller's gain.
     FinishRxGain,
+
     /// Restore: the constant generator off.
     RestoreGenerator,
+
     /// Restore: the TX NCOs.
     RestoreTxNcos,
+
     /// Restore: the RX NCOs.
     RestoreRxNcos,
+
     /// Restore: the RX filter.
     RestoreRxBandwidth,
+
     /// Restore: the TX filter.
     RestoreTxBandwidth,
+
     /// The receiver powered down again, as it was.
     RxPowerDown,
+
     /// The transmitter powered down again, as it was.
     TxPowerDown,
+
     /// Finished.
     Done,
 }
@@ -926,30 +998,43 @@ enum Phase {
 pub(crate) struct Calibrate {
     /// The state the flows read and change.
     ctx: Context,
+
     /// What to run.
     request: Calibration,
+
     /// The TX LO the caller set, less any NCO offset; 0 untuned.
     tx_lo: u32,
+
     /// The RX LO the caller set, less any NCO offset; 0 untuned.
     rx_lo: u32,
+
     /// The receiver's input before the calibration.
     rx_input: Lna,
+
     /// The TX PLL is retuned for the TX calibrations.
     retune_tx: bool,
+
     /// TXVGA1's code before the TX IQ search.
     tx_vga1: u5,
+
     /// The TX finish's PLL outcome, which decides its next step.
     restored: Result<(), TuneFault>,
+
     /// What it found.
     report: CalibrationReport,
+
     /// Where it is.
     phase: Phase,
+
     /// The part running.
     part: Option<Part>,
+
     /// The running part reported a bus failure.
     failed: bool,
+
     /// A bus failure has been reported.
     reported: bool,
+
     /// The fault that ended it.
     fault: Option<CalibrationFault>,
 }
@@ -961,6 +1046,7 @@ pub(crate) struct Calibrate {
 enum CalibrationFault {
     /// A tuning's.
     Tune(TuneFault),
+
     /// No measurement finished in time.
     Timeout,
 }

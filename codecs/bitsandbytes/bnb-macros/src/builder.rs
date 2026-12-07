@@ -24,8 +24,10 @@ use syn::{Attribute, Data, DeriveInput, Expr, Fields, Ident, Type, Visibility};
 pub(crate) enum FieldDefault {
     /// No `#[builder]`: required — `build()` errors if unset.
     Required,
+
     /// `#[builder(default)]`: `Default::default()` if unset.
     DefaultTrait,
+
     /// `#[builder(default = expr)]`: `expr` if unset.
     DefaultExpr(Expr),
 }
@@ -42,6 +44,7 @@ pub(crate) struct BField {
 pub(crate) enum BuildKind {
     /// A `#[bitfield]` type: `Foo::new().with_field(v)…`.
     Bitfield,
+
     /// A plain struct: `Foo { field: v, … }`.
     Plain,
 }

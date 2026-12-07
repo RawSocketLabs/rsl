@@ -57,32 +57,46 @@ pub fn samples_to_bytes(samples: &[Complex<i16>]) -> Vec<u8> {
 pub enum UsdrError {
     /// Buffer too small for the requested number of samples
     BufferTooSmall { required: usize, provided: usize },
+
     /// Device is null
     NullDevice,
+
     /// Device is too hot!
     TooHot,
+
     /// Failed to create device
     CreateDevice,
+
     /// Failed to power on device
     PowerOn,
+
     /// Failed to set sample rate
     SetSampleRate,
+
     /// Failed to create RX stream
     CreateRxStream,
+
     /// Failed to get RX stream info
     GetRxStreamInfo,
+
     /// Failed to sync RX stream
     SyncOff,
+
     /// Failed to pre-charge RX stream
     RxStreamPreCharge,
+
     /// Failed to set frequency
     SetFreq,
+
     /// Failed to set bandwidth
     SetBandwidth,
+
     /// Failed to sync RX stream to off
     SyncNone,
+
     /// Failed to get temperature
     GetTemperature,
+
     /// Receive failed: native error, timeout, stopped stream, or a buffer
     /// smaller than one stream packet
     Receive(String),

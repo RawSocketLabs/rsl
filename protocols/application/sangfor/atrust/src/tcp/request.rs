@@ -21,36 +21,48 @@ const CLOSED: &str = "TrustAppClosed";
 struct AuthRequest<'a> {
     /// The session identifier.
     sid: &'a str,
+
     /// The application of the chosen rule.
     #[serde(rename = "appId")]
     app_id: &'a str,
+
     /// `tcp://` and the destination.
     url: String,
+
     /// The device id.
     #[serde(rename = "deviceId")]
     device_id: &'a str,
+
     /// The connection id.
     #[serde(rename = "connectionId")]
     connection_id: &'a str,
+
     /// The fingerprint of the process the stream is reported for.
     #[serde(rename = "procHash")]
     proc_hash: &'a str,
+
     /// The user's name. Always present, empty or not.
     #[serde(rename = "userName")]
     user_name: &'a str,
+
     /// Always zero.
     #[serde(rename = "rcAppliedInfo")]
     rc_applied_info: u8,
+
     /// Always `en-US`.
     lang: &'a str,
+
     /// The destination, `host:port`.
     #[serde(rename = "destAddr")]
     dest_addr: &'a str,
+
     /// The address the client resolved the destination to, when it did.
     #[serde(rename = "destIP", skip_serializing_if = "Option::is_none")]
     dest_ip: Option<Ipv4Addr>,
+
     /// What the client says about where the stream comes from.
     env: Env<'a>,
+
     /// The signature, empty while the document is being signed.
     #[serde(rename = "xRequestSig")]
     x_request_sig: &'a str,
@@ -75,6 +87,7 @@ struct Application<'a> {
 struct Runtime<'a> {
     /// The process.
     process: Process<'a>,
+
     /// Always `TRUSTED`.
     process_trusted: &'a str,
 }
@@ -84,18 +97,25 @@ struct Runtime<'a> {
 struct Process<'a> {
     /// The program's name.
     name: &'a str,
+
     /// Not filled in.
     digital_signature: &'a str,
+
     /// The operating system.
     platform: &'a str,
+
     /// The fingerprint, again.
     fingerprint: &'a str,
+
     /// Not filled in.
     description: &'a str,
+
     /// The program's path.
     path: &'a str,
+
     /// Not filled in.
     version: &'a str,
+
     /// Always `normal`.
     security_env: &'a str,
 }

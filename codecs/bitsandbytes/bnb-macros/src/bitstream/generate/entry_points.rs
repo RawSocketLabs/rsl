@@ -21,21 +21,29 @@ pub(in crate::bitstream) const PEEK_DOC: &str = "Decode one message from `bytes`
 pub(in crate::bitstream) struct DecodeEntryPoints<'a> {
     /// The type the methods are generated on.
     pub(in crate::bitstream) name: &'a Ident,
+
     /// The methods' visibility.
     pub(in crate::bitstream) vis: &'a TokenStream2,
+
     /// The `Layout` expression the slice entry points decode in.
     pub(in crate::bitstream) layout: &'a TokenStream2,
+
     /// The bound on `decode`'s cursor: `Source`, or `SeekSource` for a type that seeks.
     pub(in crate::bitstream) cursor: &'a TokenStream2,
+
     /// `decode`'s doc. Like the four below, in the front-end's own words: what a "message"
     /// is and which layout is baked in differ between them.
     pub(in crate::bitstream) decode_doc: &'a str,
+
     /// `decode_all`'s doc.
     pub(in crate::bitstream) decode_all_doc: &'a str,
+
     /// `decode_iter`'s doc.
     pub(in crate::bitstream) decode_iter_doc: &'a str,
+
     /// `peek`'s doc.
     pub(in crate::bitstream) peek_doc: &'a str,
+
     /// `decode_exact`'s doc.
     pub(in crate::bitstream) decode_exact_doc: &'a str,
 }

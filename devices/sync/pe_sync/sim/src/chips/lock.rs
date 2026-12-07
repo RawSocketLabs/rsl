@@ -14,12 +14,16 @@ pub use lmk05318_sim::Lock;
 pub(crate) struct LockDetect {
     /// The status register.
     pub(crate) addr: u16,
+
     /// Its lock detect bits.
     mask: u16,
+
     /// Those bits when locked; when unlocked they read their reset value.
     locked: u16,
+
     /// How the lock reports.
     lock: Lock,
+
     /// Unlocked reads so far.
     reads: u32,
 }

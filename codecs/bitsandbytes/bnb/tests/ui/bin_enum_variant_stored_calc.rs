@@ -8,6 +8,7 @@ enum Message {
     Data {
         #[bw(calc = this_is_never_compiled())]
         len: u8,
+
         body: u8,
     },
 }

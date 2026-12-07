@@ -9,10 +9,13 @@ use crate::Error;
 pub enum BodyFraming {
     /// There is no body: the message ends with its head.
     None,
+
     /// The body is exactly this many bytes.
     Length(u64),
+
     /// The body is chunked (§7.1).
     Chunked,
+
     /// The body runs until the server closes the connection.
     UntilClose,
 }

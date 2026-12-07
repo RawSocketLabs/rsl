@@ -12,24 +12,39 @@ use bnb::{BitEnum, bin};
 #[allow(missing_docs)] // registry names, self-documenting
 pub enum QType {
     A = 1,
+
     NS = 2,
+
     CNAME = 5,
+
     SOA = 6,
+
     PTR = 12,
+
     MX = 15,
+
     TXT = 16,
+
     AAAA = 28,
+
     SRV = 33,
+
     OPT = 41,
+
     CAA = 257,
+
     /// A request for a zone transfer (AXFR).
     AXFR = 252,
+
     /// A request for mailbox-related records (MAILB).
     MAILB = 253,
+
     /// A request for mail-agent records (MAILA, obsolete).
     MAILA = 254,
+
     /// A request for all records (`*` / ANY).
     ANY = 255,
+
     /// Any other QTYPE value, preserved verbatim.
     #[catch_all]
     Custom(u16),
@@ -43,12 +58,16 @@ pub enum QType {
 pub enum QClass {
     /// The Internet class (IN).
     Internet = 1,
+
     /// The CHAOS class.
     Chaos = 3,
+
     /// The Hesiod class.
     Hesiod = 4,
+
     /// Any class (`*`).
     Any = 255,
+
     /// Any other QCLASS value, preserved verbatim.
     #[catch_all]
     Custom(u16),
@@ -62,8 +81,10 @@ pub struct Question {
     /// The queried domain name.
     #[brw(variable)]
     pub name: Name,
+
     /// The type of records requested.
     pub qtype: QType,
+
     /// The class of records requested.
     pub qclass: QClass,
 }

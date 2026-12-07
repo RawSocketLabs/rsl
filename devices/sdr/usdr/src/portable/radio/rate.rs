@@ -116,30 +116,43 @@ parts! {
 enum Stage {
     /// Not started.
     Start,
+
     /// The I/O rail.
     Rail,
+
     /// The receiver's power.
     Power,
+
     /// The clocks.
     Clock,
+
     /// The RX chain's resets before its FIR.
     RxReset,
+
     /// The RX FIR.
     RxFir,
+
     /// The TX chain's resets before its FIR.
     TxReset,
+
     /// The TX FIR.
     TxFir,
+
     /// The front-end resets.
     FrontEnd,
+
     /// Both chains' NCOs.
     Ncos,
+
     /// The mixer band's retune.
     Retune,
+
     /// The RX filter.
     RxBandwidth,
+
     /// The TX filter.
     TxBandwidth,
+
     /// Finished.
     Done,
 }
@@ -160,18 +173,25 @@ enum Stage {
 pub(crate) struct SampleRate {
     /// The state.
     pub(crate) radio: Radio,
+
     /// The chains the rate is for.
     chains: RateChains,
+
     /// The rate factor.
     factor: Decimation,
+
     /// The ADC rate, in S/s.
     adc_rate_hz: u32,
+
     /// The sample-clock plan.
     layout: Layout,
+
     /// The ADC rate needs the boosted I/O rail.
     boost: bool,
+
     /// Where it is.
     stage: Stage,
+
     /// The retune's fault.
     fault: Option<TuneFault>,
 }

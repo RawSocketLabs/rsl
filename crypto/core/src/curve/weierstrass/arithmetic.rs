@@ -19,8 +19,10 @@ use zeroize::Zeroize;
 pub(crate) struct Modulus<const N: usize> {
     /// `m` itself.
     pub(crate) value: [u64; N],
+
     /// `2^B - m`, the fold multiplier.
     pub(crate) complement: [u64; N],
+
     /// Folds that bring any `2B`-bit product below `2m`.
     fold_passes: usize,
 }

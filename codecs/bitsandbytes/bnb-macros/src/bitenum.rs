@@ -21,6 +21,7 @@ use syn::{Data, DeriveInput, Fields, Ident, Token, Type, parse_macro_input};
 /// enum is a closed set (see the exhaustiveness check in [`expand_inner`]).
 struct Args {
     width: Type,
+
     /// `closed` — the author asserts no `#[catch_all]` is wanted even though the
     /// variants do not cover the whole width: an unknown discriminant is a contract
     /// violation (the checked `TryFrom` rejects it; the infallible path panics).

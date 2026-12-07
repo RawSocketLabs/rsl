@@ -12,6 +12,7 @@ use super::reg::{IndexedLmk05318Register, Lmk05318Register, Reg};
 pub enum Apll {
     /// APLL1, the BAW VCO.
     Apll1,
+
     /// APLL2, cascaded from APLL1.
     Apll2,
 }
@@ -193,10 +194,13 @@ impl Pll2PostDividers {
 pub enum Dither {
     /// Weak (`SDM_DITHER_MODE_WEAK`); what libusdr uses.
     Weak = 0,
+
     /// Medium.
     Medium = 1,
+
     /// Strong.
     Strong = 2,
+
     /// Off.
     Off = 3,
 }
@@ -208,14 +212,19 @@ pub enum Dither {
 pub enum OrderCode {
     /// Integer mode.
     Integer = 0,
+
     /// First order.
     First = 1,
+
     /// Second order.
     Second = 2,
+
     /// Third order.
     Third = 3,
+
     /// Fourth order.
     Fourth = 4,
+
     /// Codes the YAML does not list.
     #[catch_all]
     Other(u3),

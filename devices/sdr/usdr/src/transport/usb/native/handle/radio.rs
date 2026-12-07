@@ -32,16 +32,22 @@ use crate::thermal::ThermalPolicy;
 pub(super) enum RadioOp {
     /// Power-up.
     PowerUp(Run<PowerUp>),
+
     /// A sample rate.
     Rate(Run<SampleRate>),
+
     /// A tuning.
     Tune(Run<Tune>),
+
     /// An RX path.
     RxPath(Run<SetRxPath>),
+
     /// A chain's power: a stream's RF part on stop.
     Power(Run<ChainPower>),
+
     /// A stream's RF part on create.
     Up(Run<StreamUp>),
+
     /// Straight-line writes whose state the handle recorded when it began them.
     Script(Script),
 }
@@ -104,20 +110,28 @@ impl RadioOp {
 pub(super) enum RadioKind {
     /// [`NativeEvent::PoweredUp`].
     PowerUp,
+
     /// [`NativeEvent::PoweredDown`].
     PowerDown,
+
     /// [`NativeEvent::SampleRateSet`].
     SampleRate,
+
     /// [`NativeEvent::Tuned`].
     Tune,
+
     /// [`NativeEvent::BandwidthSet`].
     Bandwidth,
+
     /// [`NativeEvent::GainSet`].
     Gain,
+
     /// [`NativeEvent::PathSet`].
     Path,
+
     /// [`NativeEvent::CorrectionSet`].
     Correction,
+
     /// A step of a stream group's create or stop.
     GroupStep,
 }
@@ -126,8 +140,10 @@ pub(super) enum RadioKind {
 pub(super) struct RadioRun {
     /// The machine.
     op: RadioOp,
+
     /// How it reports.
     kind: RadioKind,
+
     /// A failure the machine reported and went on past (its remaining steps are attempted,
     /// as on the blocking board); the run fails with it once they ran.
     first: Option<Error>,

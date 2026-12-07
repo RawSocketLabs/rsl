@@ -48,10 +48,13 @@ impl Parse for Args {
 
 struct Flag {
     ident: Ident,
+
     /// Const name (upper-cased field name): `fin` -> `FIN`.
     konst: Ident,
+
     /// Bit position.
     bit: u32,
+
     forward: Vec<Attribute>,
 }
 

@@ -25,8 +25,10 @@ use crate::bitstream::field::{
 pub(in crate::bitstream) struct WriteSite<'a> {
     /// Whether this is an enum variant's match arm (else a struct's `self`).
     pub(in crate::bitstream) variant: bool,
+
     /// The stored (non-`temp`) fields, for resolving a `ctx { … }` pass.
     pub(in crate::bitstream) stored: &'a [&'a Ident],
+
     /// Every field with its directives, in declaration order — for a `bytes(<sibling>)`
     /// probe, which replays the sibling's own write.
     pub(in crate::bitstream) fields: &'a [(&'a syn::Field, &'a FieldBr)],

@@ -15,69 +15,99 @@ pub(crate) enum Reg {
     /// Soft reset (`RESET`, bit 0, self-clearing) and power-down (`POWERDOWN`, bit 2);
     /// writing it with both clear starts a multiplier calibration. `R0`.
     Control = 0x00,
+
     /// See [`StateMachineClock`]. `R2`.
     StateMachineClock = 0x02,
+
     /// See [`Channels`]. `R3`.
     Channels = 0x03,
+
     /// See [`Outputs`]. `R4`.
     Outputs = 0x04,
+
     /// See [`SysrefDrive`]. `R6`.
     SysrefDrive = 0x06,
+
     /// See [`LogicSysrefOutput`]. `R7`.
     LogicSysrefOutput = 0x07,
+
     /// See [`LogicClock`]. `R8`.
     LogicClock = 0x08,
+
     /// See [`LogicDivider`]. `R9`.
     LogicDivider = 0x09,
+
     /// The SYSREFREQ delay step size (`SYSREFREQ_DELAY_STEPSIZE`, bits 1:0): 0 for 28 ps
     /// (1.4–2.7 GHz), 1 for 15 ps (2.4–4.7 GHz), 2 for 11 ps (3.1–5.7 GHz), 3 for 8 ps
     /// (4.5–12.8 GHz). `R13`.
     DelayStepSize = 0x0d,
+
     /// See [`Capture`]. `R14`.
     Capture = 0x0e,
+
     /// See [`Sysref`]. `R15`.
     Sysref = 0x0f,
+
     /// See [`SysrefDivider`]. `R16`.
     SysrefDivider = 0x10,
+
     /// See [`SysrefMode`]. `R17`.
     SysrefMode = 0x11,
+
     /// See [`SysrefDelay`], SYSREFOUT1 (and SYSREFOUT0's Q). `R18`.
     SysrefDelay1 = 0x12,
+
     /// SYSREFOUT2 (and SYSREFOUT1's Q). `R19`.
     SysrefDelay2 = 0x13,
+
     /// SYSREFOUT3 (and SYSREFOUT2's Q). `R20`.
     SysrefDelay3 = 0x14,
+
     /// LOGISYSREFOUT (and SYSREFOUT3's Q). `R21`.
     LogicSysrefDelay = 0x15,
+
     /// See [`DelayScale`]. `R22`.
     DelayScale = 0x16,
+
     /// See [`MuxOut`]. `R23`.
     MuxOut = 0x17,
+
     /// See [`Temperature`]. `R24`.
     Temperature = 0x18,
+
     /// See [`ClockMux`]. `R25`.
     ClockMux = 0x19,
+
     /// Reserved; set before a multiplier calibration (`R33_RESERVED_0`). `R33`.
     MultiplierTrim33 = 0x21,
+
     /// Reserved; set before a multiplier calibration (`R34_RESERVED_1`). `R34`.
     MultiplierTrim34 = 0x22,
+
     /// The multiplier VCO core calibration chose (`RB_VCO_SEL`, bits 8:4); read only.
     /// `R65`.
     VcoSelect = 0x41,
+
     /// Reserved; set before a multiplier calibration (`R67_RESERVED_0`). `R67`.
     MultiplierTrim67 = 0x43,
+
     /// SYSREF delay generator retiming (`SYSREF_DELAY_BYPASS`, bits 1:0), the SYSREFREQ
     /// SPI trigger and the pulser latch. `R72`.
     SysrefRetime = 0x48,
+
     /// See [`LockStatus`]. `R75`.
     LockStatus = 0x4b,
+
     /// Not in the pinned YAML; libusdr writes it 0 ("R76==0"). `R76`.
     Undocumented76 = 0x4c,
+
     /// Reserved; 0x104 right after the logic divider's bypass is set, 5 otherwise
     /// (libusdr; the YAML says the register can be skipped then). `R79`.
     LogicBypass79 = 0x4f,
+
     /// Reserved; 0x60 right after R79 when the logic divider is bypassed, else 0. `R90`.
     LogicBypass90 = 0x5a,
+
     /// Reserved; 4 lets `MUXOUT_EN` tri-state the MUXOUT pin after SPI readback. `R86`.
     MuxOutOverride = 0x56,
 }
@@ -99,9 +129,11 @@ pub(crate) struct StateMachineClock {
     /// `SMCLK_DIV_PRE`, bits 9:6.
     #[bits(6..=9)]
     pre_divider: u4,
+
     /// The clock on. `SMCLK_EN`, bit 5.
     #[bits(5..=5)]
     enabled: bool,
+
     /// Reserved, programmed 3. `R2_RESERVED_2`, bits 4:0.
     #[bits(0..=4)]
     reserved: u5,
@@ -118,19 +150,24 @@ pub(crate) struct Channels {
     /// CH3 (CLKOUT3, SYSREFOUT3) on. `CH3_EN`, bit 15.
     #[bits(15..=15)]
     ch3: bool,
+
     /// CH2 on. `CH2_EN`, bit 14.
     #[bits(14..=14)]
     ch2: bool,
+
     /// CH1 on. `CH1_EN`, bit 13.
     #[bits(13..=13)]
     ch1: bool,
+
     /// CH0 on. `CH0_EN`, bit 12.
     #[bits(12..=12)]
     ch0: bool,
+
     /// Every channel and the logic outputs muted during multiplier calibration
     /// (`LOGIC_MUTE_CAL`, `CH3_MUTE_CAL` .. `CH0_MUTE_CAL`, bits 11:7).
     #[bits(7..=11)]
     mute_during_calibration: u5,
+
     /// The state machine clock's divider, 2^this, its output at most 30 MHz. `SMCLK_DIV`,
     /// bits 2:0.
     #[bits(0..=2)]
@@ -148,12 +185,15 @@ pub(crate) struct Outputs {
     /// CLKOUT1's power; larger is more. `CLKOUT1_PWR`, bits 13:11.
     #[bits(11..=13)]
     clock1_power: u3,
+
     /// CLKOUT0's power. `CLKOUT0_PWR`, bits 10:8.
     #[bits(8..=10)]
     clock0_power: u3,
+
     /// SYSREFOUT3 to SYSREFOUT0 on, bit n + 4 for output n (`SYSREFOUTn_EN`).
     #[bits(4..=7)]
     sysref: u4,
+
     /// CLKOUT3 to CLKOUT0 on, bit n for output n (`CLKOUTn_EN`).
     #[bits(0..=3)]
     clock: u4,
@@ -170,10 +210,12 @@ pub(crate) struct SysrefDrive {
     /// LOGICLKOUT's buffer on. `LOGICLKOUT_EN`, bit 15.
     #[bits(15..=15)]
     logic_clock: bool,
+
     /// SYSREFOUT3 to SYSREFOUT0's output common modes, three bits each from bit 12 down
     /// (`SYSREFOUTn_VCM`).
     #[bits(3..=14)]
     common_modes: u12,
+
     /// SYSREFOUT3's power. `SYSREFOUT3_PWR`, bits 2:0.
     #[bits(0..=2)]
     sysref3_power: u3,
@@ -207,15 +249,19 @@ pub(crate) struct LogicClock {
     /// 8:6.
     #[bits(6..=8)]
     pre_divider: u3,
+
     /// Reserved, programmed 1. `R8_RESERVED_1`, bit 5.
     #[bits(5..=5)]
     reserved: bool,
+
     /// The logic subsystem on. `LOGIC_EN`, bit 4.
     #[bits(4..=4)]
     enabled: bool,
+
     /// LOGISYSREFOUT's format. `LOGISYSREFOUT_FMT`, bits 3:2.
     #[bits(2..=3)]
     sysref_format: Format,
+
     /// LOGICLKOUT's format. `LOGICLKOUT_FMT`, bits 1:0.
     #[bits(0..=1)]
     clock_format: Format,
@@ -231,8 +277,10 @@ impl Register for LogicClock {
 pub(crate) enum Format {
     /// LVDS.
     Lvds = 0,
+
     /// LVPECL.
     Lvpecl = 1,
+
     /// CML.
     Cml = 2,
 }
@@ -244,10 +292,12 @@ pub(crate) struct LogicDivider {
     /// The dividers' synchronization path. `SYNC_EN`, bit 13.
     #[bits(13..=13)]
     sync: bool,
+
     /// The divider bypassed, for divide-by-1 with a pre-divider of 1.
     /// `LOGICLK_DIV_BYPASS`, bit 11.
     #[bits(11..=11)]
     bypass: bool,
+
     /// The divider, 2 to 1023. `LOGICLK_DIV`, bits 9:0.
     #[bits(0..=9)]
     divider: u10,
@@ -266,6 +316,7 @@ pub(crate) struct Capture {
     /// `CLKPOS_CAPTURE_EN`, bit 2.
     #[bits(2..=2)]
     enabled: bool,
+
     /// SYSREFREQ comes from the SYSREFREQ pins rather than SYNC (`SYSREFREQ_MODE`, bit 1).
     #[bits(1..=1)]
     request_pins: bool,
@@ -285,15 +336,19 @@ pub(crate) struct Sysref {
     /// `SYSREF_DIV_PRE`, bits 11:10.
     #[bits(10..=11)]
     pre_divider_log2: u2,
+
     /// Reserved: libusdr writes 3. `R15_RESERVED_1`, bits 9:8.
     #[bits(8..=9)]
     reserved: u2,
+
     /// The SYSREF (and SYNC) subsystem on. `SYSREF_EN`, bit 7.
     #[bits(7..=7)]
     enabled: bool,
+
     /// The SYSREFREQ delay line step. `SYSREFREQ_DELAY_STEP`, bits 6:1.
     #[bits(1..=6)]
     request_delay: u6,
+
     /// Holds SYSREFREQ cleared while set. `SYSREFREQ_CLR`, bit 0.
     #[bits(0..=0)]
     clear: bool,
@@ -310,6 +365,7 @@ pub(crate) struct SysrefDivider {
     /// Pulses per request in pulser mode. `SYSREF_PULSE_COUNT`, bits 15:12.
     #[bits(12..=15)]
     pulses: u4,
+
     /// The divider, 2 to 4095. `SYSREF_DIV`, bits 11:0.
     #[bits(0..=11)]
     divider: u12,
@@ -326,9 +382,11 @@ pub(crate) struct SysrefMode {
     /// SYSREFOUT0's delay step; with its Q, sums to 0x7F. `SYSREFOUT0_DELAY_I`, bits 10:4.
     #[bits(4..=10)]
     delay_i: u7,
+
     /// SYSREFOUT0's interpolator phase. `SYSREFOUT0_DELAY_PHASE`, bits 3:2.
     #[bits(2..=3)]
     delay_phase: u2,
+
     /// How SYSREF is made. `SYSREF_MODE`, bits 1:0.
     #[bits(0..=1)]
     mode: SysrefModeCode,
@@ -344,8 +402,10 @@ impl Register for SysrefMode {
 pub(crate) enum SysrefModeCode {
     /// Continuous (generator mode).
     Continuous = 0,
+
     /// Pulser (generator mode).
     Pulser = 1,
+
     /// Repeater.
     Repeater = 2,
 }
@@ -358,9 +418,11 @@ pub(crate) struct SysrefDelay {
     /// This output's delay step, bits 15:9.
     #[bits(9..=15)]
     delay_i: u7,
+
     /// This output's interpolator phase, bits 8:7.
     #[bits(7..=8)]
     delay_phase: u2,
+
     /// The previous output's Q, bits 6:0.
     #[bits(0..=6)]
     previous_q: u7,
@@ -373,12 +435,15 @@ pub(crate) struct DelayScale {
     /// SYSREFOUT1's delay scale. `SYSREFOUT1_DELAY_SCALE`, bits 15:14.
     #[bits(14..=15)]
     scale1: u2,
+
     /// SYSREFOUT0's delay scale. `SYSREFOUT0_DELAY_SCALE`, bits 13:12.
     #[bits(12..=13)]
     scale0: u2,
+
     /// The delay generator clock's division from CLKIN. `SYSREF_DELAY_DIV`, bits 11:9.
     #[bits(9..=11)]
     delay_divider: u3,
+
     /// LOGISYSREFOUT's delay Q. `LOGISYSREFOUT_DELAY_Q`, bits 6:0.
     #[bits(0..=6)]
     logic_q: u7,
@@ -397,21 +462,27 @@ pub(crate) struct MuxOut {
     /// The temperature sensor on. `EN_TEMPSENSE`, bit 15.
     #[bits(15..=15)]
     temperature_sensor: bool,
+
     /// Reserved, programmed 1. `R23_RESERVED_0`, bit 14.
     #[bits(14..=14)]
     reserved: bool,
+
     /// The MUXOUT pin driven push-pull rather than tri-stated. `MUXOUT_EN`, bit 13.
     #[bits(13..=13)]
     driven: bool,
+
     /// MUXOUT carries SPI readback (SDO) rather than lock detect. `MUXOUT_SEL`, bit 6.
     #[bits(6..=6)]
     sdo: bool,
+
     /// LOGISYSREFOUT's delay scale. `LOGISYSREFOUT_DELAY_SCALE`, bits 5:4.
     #[bits(4..=5)]
     logic_scale: u2,
+
     /// SYSREFOUT3's delay scale. `SYSREFOUT3_DELAY_SCALE`, bits 3:2.
     #[bits(2..=3)]
     scale3: u2,
+
     /// SYSREFOUT2's delay scale. `SYSREFOUT2_DELAY_SCALE`, bits 1:0.
     #[bits(0..=1)]
     scale2: u2,
@@ -428,6 +499,7 @@ pub(crate) struct Temperature {
     /// The reading: 0.65 °C per code, less 351 °C. `RB_TEMPSENSE`, bits 11:1; read only.
     #[bits(1..=11)]
     code: u11,
+
     /// The counter on; the sensor must be too. `EN_TS_COUNT`, bit 0.
     #[bits(0..=0)]
     counting: bool,
@@ -446,13 +518,16 @@ pub(crate) struct ClockMux {
     /// Reserved, programmed 4. `R25_RESERVED_0`, bits 15:7.
     #[bits(7..=15)]
     reserved: u9,
+
     /// Resets the main divider while set. `CLK_DIV_RST`, bit 6.
     #[bits(6..=6)]
     divider_reset: bool,
+
     /// The divider less one (1 to 7) in divider mode, the multiplier (1 to 4) in
     /// multiplier mode. `CLK_DIVCLK_MULT`, bits 5:3.
     #[bits(3..=5)]
     ratio: u3,
+
     /// The function. `CLK_MUX`, bits 2:0.
     #[bits(0..=2)]
     mode: Mode,
@@ -468,8 +543,10 @@ impl Register for ClockMux {
 pub(crate) enum Mode {
     /// CLKIN buffered.
     Buffer = 1,
+
     /// CLKIN divided.
     Divider = 2,
+
     /// CLKIN multiplied.
     Multiplier = 3,
 }

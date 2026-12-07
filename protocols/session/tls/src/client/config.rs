@@ -10,6 +10,7 @@ pub struct ClientConfig<'a> {
     /// extension. It is what the server uses to pick a certificate; the name the certificate
     /// is checked against is the one inside [`ServerVerification::Path`].
     pub server_name: Option<&'a str>,
+
     /// How the server's certificate chain is judged. There is no default.
     pub verification: ServerVerification<'a>,
 }

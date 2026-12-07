@@ -10,6 +10,7 @@ use crate::Version;
 /// Shared settings are retained internally; no backend-free client can be built publicly.
 pub struct Client {
     pub(super) configuration: Configuration,
+
     #[cfg_attr(
         not(any(feature = "blocking", feature = "tokio", feature = "mio")),
         expect(

@@ -33,9 +33,13 @@ use super::{BitError, ErrorKind, Layout, Sink, Source, sealed};
 #[derive(Clone, Debug)]
 pub struct BitReader<'a> {
     pub(super) bytes: &'a [u8],
+
     pub(super) bit_pos: usize,
+
     pub(super) order: BitOrder,
+
     pub(super) byte: ByteOrder,
+
     /// Nesting of generated element loops; see [`MAX_DECODE_DEPTH`].
     pub(super) depth: u16,
 }
@@ -207,9 +211,13 @@ impl<'a> BitReader<'a> {
 #[derive(Default)]
 pub struct BitWriter {
     pub(super) bytes: Vec<u8>,
+
     pub(super) bit_pos: usize,
+
     pub(super) order: BitOrder,
+
     pub(super) byte: ByteOrder,
+
     /// Optional per-encode scratch (see [`Sink::scratch`]); not part of the written bytes.
     pub(super) scratch: Option<Box<dyn Any + Send>>,
 }

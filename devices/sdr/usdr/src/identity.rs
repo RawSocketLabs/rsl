@@ -8,13 +8,17 @@ use crate::fpga::Hwid;
 pub struct Identity {
     /// The board revision, hardware ID bits 15:8; this driver supports 1 to 3.
     pub revision: u8,
+
     /// The gateware has an RX chain (hardware ID bit 25).
     pub has_rx: bool,
+
     /// The gateware has a TX chain (hardware ID bit 24).
     pub has_tx: bool,
+
     /// The gateware build identifier (the FPGA's `USR_ACCESS2`), which libusdr reports and
     /// checks before TX streaming.
     pub gateware_build: u32,
+
     /// The whole hardware ID word (FPGA GPI 12).
     pub hwid: u32,
 }

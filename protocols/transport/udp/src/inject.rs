@@ -20,6 +20,7 @@ pub struct Udp<P> {
     /// The UDP header. `length`/`checksum` are recomputed by the compliant `encode` and
     /// emitted verbatim by `encode_raw` — set them here to forge.
     pub header: UdpHeader,
+
     /// The encapsulated payload.
     pub payload: P,
 }

@@ -37,15 +37,20 @@ const TOLERANCE_HZ: f64 = 1.0;
 pub(crate) enum PlanError {
     /// The input is outside 300 MHz to 18 GHz, or above 12.8 GHz for the divider.
     InputOutOfRange,
+
     /// The output is outside its mode's range.
     OutputOutOfRange,
+
     /// The auxiliary output is outside 1 to 800 MHz.
     AuxOutOfRange,
+
     /// Outputs 2 and 3 differ in being on (`OUT_EN2 != OUT_EN3`).
     UnevenOutputs,
+
     /// No divider from 2 to 8 reaches the output within 1 Hz, or (precision mode) none
     /// divides the input exactly.
     Unreachable,
+
     /// No auxiliary pre-divider and divider reach the auxiliary output within 1 Hz (in
     /// precision mode, exactly).
     AuxUnreachable,
@@ -76,8 +81,10 @@ impl fmt::Display for PlanError {
 pub(crate) struct Aux {
     /// On (`enable`).
     pub(crate) enabled: bool,
+
     /// Its frequency, in Hz (`freq`; a `double` in libusdr, whole here).
     pub(crate) hz: u64,
+
     /// Its format (`fmt`).
     pub(crate) format: AuxFormat,
 }
@@ -87,12 +94,16 @@ pub(crate) struct Aux {
 pub(crate) struct Request {
     /// The input, in Hz (`in`).
     pub(crate) input_hz: u64,
+
     /// The four main outputs' frequency, in Hz (`out`); equal to the input for buffer mode.
     pub(crate) output_hz: u64,
+
     /// Which main outputs are on (`out_en`).
     pub(crate) outputs: [bool; 4],
+
     /// The auxiliary output.
     pub(crate) aux: Aux,
+
     /// Precision mode (`prec_mode`): every divider must divide exactly, not within 1 Hz.
     pub(crate) precision: bool,
 }
@@ -102,18 +113,25 @@ pub(crate) struct Request {
 pub(crate) struct Plan {
     /// The input, in Hz.
     input_hz: u64,
+
     /// Buffer or divider.
     mode: MainMode,
+
     /// The main divider; 1 in buffer mode.
     divider: u8,
+
     /// Which main outputs are on.
     outputs: [bool; 4],
+
     /// The auxiliary pre-divider: 1, 2 or 4.
     aux_pre_divider: u8,
+
     /// The auxiliary divider is bypassed.
     aux_bypass: bool,
+
     /// The auxiliary divider.
     aux_divider: u16,
+
     /// The auxiliary output.
     aux: Aux,
 }

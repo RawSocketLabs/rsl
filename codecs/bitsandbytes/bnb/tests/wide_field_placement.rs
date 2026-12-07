@@ -59,6 +59,7 @@ mod macro_ {
     struct PlacedWord {
         #[bits(15..=31)] // top 17 bits (offset = low end = 15)
         hi: u17,
+
         #[bits(0..=10)] // low 11 bits
         lo: u11,
         // bits 11..=14 are an intentional reserved gap (transmitted as 0).

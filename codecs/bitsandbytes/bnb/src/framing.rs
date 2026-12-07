@@ -346,9 +346,12 @@ mod component {
     #[derive(Clone)]
     struct Varied {
         kind: bnb::u4,
+
         flags: bnb::u12,
+
         #[brw(count_prefix = u8)]
         words: Vec<u16>,
+
         #[brw(count_prefix = u8)]
         body: Vec<u8>,
     }
@@ -419,9 +422,12 @@ mod component {
     #[derive(Clone)]
     struct Fragile {
         head: u32,
+
         flag: bnb::u4,
+
         #[bw(write_with = write_then_give_up)]
         last: u8,
+
         tail: bnb::u4,
     }
 
@@ -528,6 +534,7 @@ mod component {
     #[derive(Debug, Clone, PartialEq, Eq)]
     struct Var {
         n: u8,
+
         #[br(count = n)]
         data: Vec<u8>,
     }

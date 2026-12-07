@@ -14,9 +14,11 @@ pub struct Airspy {
     /// Live libairspy handle: set only by a successful open, closed (or,
     /// with orphaned threads, leaked) only in `Drop`.
     ptr: NonNull<ffi::AirspyDevice>,
+
     /// The running session's callback state, while libairspy may call back
     /// into it. Only `end_session` takes it.
     pub(crate) session: Option<Arc<RxState>>,
+
     /// Set when a stop may have left libairspy's threads running (see
     /// `ffi::airspy_stop_rx`), so `start_rx` refuses and `Drop` leaks the
     /// handle.
@@ -58,6 +60,7 @@ impl Drop for Airspy {
 pub struct Identity {
     /// The two part ID words, as libairspy reports them.
     pub part_id: [u32; 2],
+
     /// The 64-bit serial number `open_serial` accepts.
     pub serial: u64,
 }

@@ -100,16 +100,22 @@ pub(crate) const LOAD_Q: u16 = 1 << 6;
 struct Processor {
     /// `GCORRQ`.
     gain_q: u16,
+
     /// `GCORRI`.
     gain_i: u16,
+
     /// `IQCORR` (bits 11:0).
     phase: u16,
+
     /// The bypass word.
     config: u16,
+
     /// `CMIX_BYP`'s bit in the bypass word.
     mixer_bypass: u16,
+
     /// `DC_BYP`'s bit in the bypass word.
     dc_bypass: u16,
+
     /// `FCW0_HI`, then `FCW0_LO`.
     fcw: [u16; 2],
 }
@@ -193,6 +199,7 @@ pub struct Loopback {
 pub(crate) struct Banks {
     /// Bank A's then B's registers.
     regs: [BTreeMap<u16, u16>; 2],
+
     /// Each bank's TX generator DC levels, I then Q.
     levels: [[u16; 2]; 2],
 }
@@ -235,8 +242,10 @@ impl Banks {
 pub(crate) struct View<'a> {
     /// The flat file, for the pages that are not banked.
     pub(crate) flat: &'a dyn Fn(u16) -> u16,
+
     /// The banks.
     pub(crate) banks: &'a Banks,
+
     /// The reference clock in hertz.
     pub(crate) reference: f64,
 }
@@ -392,6 +401,7 @@ fn matrix(imbalance: Imbalance) -> Matrix {
 struct Complex {
     /// I.
     re: f64,
+
     /// Q.
     im: f64,
 }

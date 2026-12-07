@@ -22,10 +22,12 @@ pub struct CertificateRequest {
     /// The `ClientCertificateType` codes the server accepts.
     #[brw(count_prefix = u8)]
     pub certificate_types: Vec<u8>,
+
     /// The signature algorithms the server accepts, most preferred first.
     #[br(parse_with = read_list16)]
     #[bw(write_with = write_list16)]
     pub supported_signature_algorithms: Vec<SignatureScheme>,
+
     /// The acceptable certificate authorities, uninterpreted.
     #[brw(count_prefix = u16)]
     pub certificate_authorities: Vec<u8>,

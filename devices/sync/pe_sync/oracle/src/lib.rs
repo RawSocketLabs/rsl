@@ -68,38 +68,55 @@ pub const AFTER_SYNC: c_uint = 8;
 pub struct Lmx2820Session {
     /// `osc_in`, in Hz.
     pub osc_in: u64,
+
     /// `rfouta`, in Hz (ignored by instant calibration's set-up).
     pub rfouta: u64,
+
     /// `rfoutb`, in Hz.
     pub rfoutb: u64,
+
     /// `srout`, in Hz.
     pub srout: u64,
+
     /// `lmx2820_tune_instcal`'s `rfouta`, in Hz.
     pub retune_a: u64,
+
     /// Its `rfoutb`.
     pub retune_b: u64,
+
     /// The SPI bus the chip answers on (`lsaddr`): 2 or 3 on `PE_SYNC`.
     pub bus: c_uint,
+
     /// `mash_order`, 0 to 3 (`MASH_ORDER_*`).
     pub mash_order: c_uint,
+
     /// `force_mult`; 0 lets the solver choose.
     pub force_mult: c_uint,
+
     /// SYSREF on (`enabled`).
     pub sysref_enabled: c_uint,
+
     /// `master_mode`.
     pub master_mode: c_uint,
+
     /// `cont_pulse`.
     pub cont_pulse: c_uint,
+
     /// `pulse_cnt`.
     pub pulse_cnt: c_uint,
+
     /// `delay_ctrl`.
     pub delay_ctrl: c_uint,
+
     /// `srreq_fmt`: `SRREQ_CMOS` 0 to `SRREQ_LVDS_DC` 3.
     pub srreq_fmt: c_uint,
+
     /// `lmx2820_instant_calibration_init` instead of `lmx2820_tune`.
     pub instant: c_uint,
+
     /// Then `lmx2820_tune_instcal`.
     pub retune: c_uint,
+
     /// Then `lmx2820_sync`.
     pub sync: c_uint,
 }
@@ -110,18 +127,25 @@ pub struct Lmx2820Session {
 pub struct Lmx1214Request {
     /// `in`, in Hz.
     pub input: u64,
+
     /// `out`, in Hz.
     pub output: u64,
+
     /// `out_en[n]` in bit n.
     pub outputs: c_uint,
+
     /// `aux->enable`.
     pub aux_enable: c_uint,
+
     /// `aux->fmt`: `LMX1214_FMT_LVDS` 0, `LMX1214_FMT_CML` 2.
     pub aux_format: c_uint,
+
     /// `prec_mode`.
     pub prec_mode: c_uint,
+
     /// The windowing steps after the solver ([`BEFORE_SYNC`], [`CAPTURE`], [`AFTER_SYNC`]).
     pub windowing: c_uint,
+
     /// `aux->freq`, in Hz.
     pub aux_freq: f64,
 }
@@ -133,8 +157,10 @@ pub struct Lmx1214Request {
 pub struct Lmx1204Delay {
     /// `phase`.
     pub phase: c_uint,
+
     /// `i`.
     pub i: c_uint,
+
     /// `q`.
     pub q: c_uint,
 }
@@ -155,37 +181,53 @@ impl Lmx1204Delay {
 pub struct Lmx1204Request {
     /// `clkin`, in Hz.
     pub clkin: u64,
+
     /// `sysrefreq`, in Hz.
     pub sysrefreq: u64,
+
     /// `filter_mode`.
     pub filter_mode: c_uint,
+
     /// `sysref_mode`: `LMX1204_CONTINUOUS` 0, `LMX1204_PULSER` 1, `LMX1204_REPEATER` 2.
     pub sysref_mode: c_uint,
+
     /// `sysref_en`.
     pub sysref_en: c_uint,
+
     /// `ch_en`.
     pub ch_en: c_uint,
+
     /// `clkout_en`.
     pub clkout_en: c_uint,
+
     /// `sysrefout_en`.
     pub sysrefout_en: c_uint,
+
     /// `logiclkout_fmt`: `LMX1204_FMT_LVDS` 0, `_LVPECL` 1, `_CML` 2.
     pub logiclkout_fmt: c_uint,
+
     /// `logisysrefout_fmt`, as `logiclkout_fmt`.
     pub logisysrefout_fmt: c_uint,
+
     /// `prec_mode`.
     pub prec_mode: c_uint,
+
     /// The steps after the lock wait ([`RELOAD_DELAYS`], [`BEFORE_SYNC`], [`CAPTURE`],
     /// [`AFTER_SYNC`]).
     pub windowing: c_uint,
+
     /// `clkout`, in Hz.
     pub clkout: f64,
+
     /// `sysrefout`, in Hz.
     pub sysrefout: f64,
+
     /// `logiclkout`, in Hz.
     pub logiclkout: f64,
+
     /// Each output's SYSREF delay before the solver, channels 0 to 3 then the logic one.
     pub delays: [Lmx1204Delay; 5],
+
     /// The delays [`RELOAD_DELAYS`] sets and reloads.
     pub reload: [Lmx1204Delay; 5],
 }
@@ -257,6 +299,7 @@ unsafe extern "C" {
 pub struct Oracle {
     /// The open libusdr device; `None` once closed.
     dev: Option<NonNull<c_void>>,
+
     /// Held for the oracle's lifetime; see [`SESSION`].
     _session: MutexGuard<'static, ()>,
 }
@@ -267,6 +310,7 @@ pub struct Oracle {
 pub struct OpenError {
     /// The negative errno libusdr returned.
     pub errno: i32,
+
     /// The board, with the trace of everything libusdr did before failing.
     pub board: Box<SimBoard>,
 }

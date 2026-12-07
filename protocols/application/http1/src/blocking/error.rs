@@ -12,6 +12,7 @@ pub enum Error {
     /// The transport failed.
     #[error("transport failed")]
     Io(#[from] io::Error),
+
     /// The response could not be decoded.
     #[error("unusable response")]
     Http(#[from] crate::Error),

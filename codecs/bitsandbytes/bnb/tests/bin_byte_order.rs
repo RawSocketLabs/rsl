@@ -85,6 +85,7 @@ mod macro_ {
     #[derive(Clone, Copy, Debug, PartialEq, Eq)]
     struct LeFlags {
         a: bool,
+
         #[flag(9)]
         b: bool,
     }

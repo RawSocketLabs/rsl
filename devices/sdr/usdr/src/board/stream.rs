@@ -47,6 +47,7 @@ pub(super) const MAX_CHANNELS: usize = 2;
 pub struct RxThrottle {
     /// Bursts delivered per cycle, less one.
     pub send: u8,
+
     /// Bursts dropped per cycle, less one.
     pub skip: u8,
 }

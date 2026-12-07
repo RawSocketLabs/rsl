@@ -39,6 +39,7 @@ pub use inject::Ip;
 pub struct VersionIhl {
     /// IP version (4 for IPv4).
     pub version: u4,
+
     /// Internet Header Length in 32-bit words (5 = a 20-byte header, no options).
     pub ihl: u4,
 }
@@ -50,10 +51,13 @@ pub struct VersionIhl {
 pub struct FlagsFragment {
     /// Reserved (must be zero).
     pub reserved: bool,
+
     /// Don't Fragment.
     pub dont_fragment: bool,
+
     /// More Fragments.
     pub more_fragments: bool,
+
     /// Fragment offset, in 8-byte units.
     pub fragment_offset: u13,
 }
@@ -65,24 +69,34 @@ pub struct FlagsFragment {
 pub struct Ipv4Header {
     /// Version + IHL.
     pub version_ihl: VersionIhl,
+
     /// Differentiated services + ECN (the former Type of Service byte).
     pub dscp_ecn: u8,
+
     /// Total datagram length in bytes (header + data). Stored verbatim.
     pub total_length: u16,
+
     /// Identification (for fragment reassembly).
     pub identification: u16,
+
     /// Flags + fragment offset.
     pub flags_fragment: FlagsFragment,
+
     /// Time to live.
     pub ttl: u8,
+
     /// The encapsulated protocol (17 = UDP, 6 = TCP, 1 = ICMP).
     pub protocol: u8,
+
     /// The header checksum (stored verbatim — not recomputed or verified on decode).
     pub header_checksum: u16,
+
     /// Source address (serialized as its 4 octets in network order).
     pub src: Ipv4Addr,
+
     /// Destination address.
     pub dst: Ipv4Addr,
+
     /// Options, as raw bytes: `(ihl - 5) * 4`. `saturating_sub` keeps a malformed `ihl < 5`
     /// from underflow-panicking on untrusted input (it reads zero option bytes).
     #[br(count = usize::from(u8::from(version_ihl.ihl()).saturating_sub(5)) * 4)]

@@ -10,61 +10,78 @@ use crate::Frame;
 pub enum Op {
     /// An LMS64C request frame, as received.
     Request(Frame),
+
     /// The LMS64C reply frame, as sent.
     Reply(Frame),
+
     /// A gateware register write.
     FpgaWrite {
         /// Register address.
         addr: u16,
+
         /// Value written.
         value: u16,
     },
+
     /// A gateware register read.
     FpgaRead {
         /// Register address.
         addr: u16,
+
         /// Value returned.
         value: u16,
     },
+
     /// An LMS7002M register write.
     Lms7Write {
         /// The address field as sent; bit 15 is the SPI write flag, not address.
         addr: u16,
+
         /// Value written.
         value: u16,
     },
+
     /// An LMS7002M register read.
     Lms7Read {
         /// The address field as sent.
         addr: u16,
+
         /// Value returned.
         value: u16,
     },
+
     /// The LMS7002M's reset pin was pulsed.
     Lms7Reset,
+
     /// The driver slept.
     Sleep {
         /// Virtual microseconds slept.
         us: u64,
     },
+
     /// The transport set a stream up (`stream_initialize`).
     StreamOpen {
         /// Whether it is the TX stream (stream 1); else RX (stream 0).
         tx: bool,
+
         /// Bytes per transport block.
         block_bytes: u32,
     },
+
     /// The board delivered an RX block.
     RxBlock {
         /// Its bytes.
         len: usize,
+
         /// Its first burst's time.
         time: u64,
     },
+
     /// The board took a TX block.
     TxBlock {
         /// The block, as committed.
         bytes: Vec<u8>,
+
         /// The commit's out-of-band time, `None` for as soon as possible.
         time: Option<u64>,
     },

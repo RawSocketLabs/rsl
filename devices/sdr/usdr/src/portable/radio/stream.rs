@@ -41,16 +41,22 @@ parts! {
 enum Stage {
     /// Not started.
     Start,
+
     /// The chain powered.
     Power,
+
     /// The wake-up wait.
     Wake,
+
     /// RX: the default tuning.
     Tune,
+
     /// RX: the DC calibration.
     Calibration,
+
     /// RX: the TX PLL tuned back to its LO.
     Retune,
+
     /// Finished.
     Done,
 }
@@ -66,12 +72,16 @@ enum Stage {
 pub(crate) struct StreamUp {
     /// The state.
     pub(crate) radio: Radio,
+
     /// Which chain's stream.
     chain: Chain,
+
     /// The chain was not running: the wake-up wait follows its power.
     waking: bool,
+
     /// Where it is.
     stage: Stage,
+
     /// The fault that ended it.
     fault: Option<TuneFault>,
 }

@@ -25,6 +25,7 @@ pub(in super::super) const RX_BACKLOG: usize = 8;
 pub(in super::super) enum StreamOutcome {
     /// A TX acquisition attempt: whether a free transfer is now held for the next commit.
     Acquired(Result<bool, BusError>),
+
     /// A stream command's result.
     Command(Result<(), BusError>),
 }
@@ -38,55 +39,77 @@ pub(in super::super) enum StreamOutcome {
 pub(in super::super) struct Adapter {
     /// Cloned registration control, not an internally owned event loop.
     registry: Registry,
+
     /// The device's readiness until explicit successful deregistration; errors remain
     /// retryable. Dropped before the worker retires, so the worker releases the device.
     source: Option<Box<dyn Source + Send>>,
+
     /// Caller-owned session token; do not reuse until this registration is retired.
     token: Token,
+
     /// Failure/explicit close stops admission even if deregistration needs retry.
     stopped: bool,
+
     /// Automatic retirement failure, separate from the original operation result.
     retirement_error: Option<io::Error>,
+
     /// Backend owner and bounded mailboxes; Drop never joins it.
     worker: Worker,
+
     /// The shared Waker, kept open for the worker's final publication: closing its last
     /// descriptor would discard a wake the reactor has not yet polled.
     _wake: Arc<Waker>,
+
     /// The one active control transfer and absolute deadline; no observer owns transport
     /// memory.
     pending: Option<(u64, Instant)>,
+
     /// Previous operation identity; write IDs are never reused in this session.
     last_id: Option<u64>,
+
     /// An operation's command (a control submission or a stream command) awaits its report.
     commanding: bool,
+
     /// When the outstanding stream command's report is due: past it, the worker is taken
     /// for stuck in the kernel and the session ends.
     command_due: Option<Instant>,
+
     /// A reap turn awaits its report.
     turning: bool,
+
     /// Coalesces edges received while a worker turn is in flight or nothing wanted a turn.
     dirty: bool,
+
     /// Turns take RX blocks, up to the room left in `blocks`.
     rx_wanted: bool,
+
     /// A turn ran while RX was wanted but `blocks` was full: it may have filed RX
     /// completions that no later edge announces, so freeing room calls for a turn.
     rx_starved: bool,
+
     /// Turns try for a free TX transfer.
     tx_wanted: bool,
+
     /// Counts the sends that wanted a free TX transfer; a turn carries the current one, so
     /// an older turn's "every transfer in flight" is not taken for a newer send's attempt.
     tx_generation: u64,
+
     /// A control completion drained from the worker, for the next `try_event`.
     completed: Option<Completion>,
+
     /// RX blocks drained from the worker, oldest first; at most [`RX_BACKLOG`].
     blocks: VecDeque<Result<RxBlock, BusError>>,
+
     /// Acquisitions and stream-command results drained from the worker, oldest first.
     outcomes: VecDeque<StreamOutcome>,
+
     /// Why the adapter stopped by failure, for the streams; the control request, if one was
     /// pending, carries the original.
     fault: Option<BusError>,
+
     /// The failure that stopped the adapter came with no control request to carry it.
     unclaimed: bool,
+
     /// Cleanup publication is consumed once, even after a worker disconnect.
     cleanup_observed: bool,
 }

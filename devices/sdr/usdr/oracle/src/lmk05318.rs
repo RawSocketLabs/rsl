@@ -20,12 +20,16 @@ pub type Staged = Vec<Option<u8>>;
 pub struct PortRequest {
     /// The output, 0 to 7.
     pub port: u32,
+
     /// Its frequency in Hz; 0 turns it off.
     pub freq: u32,
+
     /// Inverted (`revert_phase`).
     pub revert: bool,
+
     /// `enum lmk05318_type`'s value.
     pub format: i32,
+
     /// `enum lmk05318_port_affinity`'s value.
     pub affinity: i32,
 }
@@ -35,12 +39,16 @@ pub struct PortRequest {
 pub struct PortResult {
     /// The output.
     pub port: u32,
+
     /// Its requested frequency, in Hz.
     pub freq: u32,
+
     /// `enum lmk05318_out_pll_sel_t`'s value.
     pub mux: i32,
+
     /// The output divider.
     pub out_div: u64,
+
     /// The frequency reached, in Hz.
     pub freq_out: f64,
 }
@@ -51,18 +59,25 @@ pub struct PortResult {
 pub struct Apll2State {
     /// `fref_pll2_div_rp`.
     pub rp: u32,
+
     /// `fref_pll2_div_rs`.
     pub rs: u32,
+
     /// `vco2_freq`.
     pub vco2_freq: u64,
+
     /// `vco2_n`.
     pub n: u32,
+
     /// `vco2_num`.
     pub num: u32,
+
     /// `vco2_den`.
     pub den: u32,
+
     /// `pd1`.
     pub pd1: u32,
+
     /// `pd2`.
     pub pd2: u32,
 }
@@ -105,13 +120,17 @@ unsafe extern "C" {
 pub struct XoApll1 {
     /// `lmk05318_set_xo_fref`'s result.
     pub xo_res: c_int,
+
     /// `lmk05318_tune_apll1`'s result, run whenever the XO setup chose a path (`-EINVAL`
     /// otherwise).
     pub apll1_res: c_int,
+
     /// The doubler is on.
     pub doubler: bool,
+
     /// The reference divider; 0 when no path was chosen.
     pub rdiv: u32,
+
     /// The registers both staged.
     pub regs: Staged,
 }

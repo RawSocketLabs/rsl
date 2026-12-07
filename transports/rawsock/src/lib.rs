@@ -67,8 +67,10 @@ struct ReadmeDoctests;
 pub enum Layer {
     /// L2: the caller supplies a full Ethernet frame; the kernel does nothing.
     Link,
+
     /// L3: the caller supplies a full IP header + payload; the kernel does L2.
     Network,
+
     /// L4: the caller supplies a transport payload; the kernel does IP + L2.
     Transport,
 }
@@ -112,11 +114,14 @@ pub trait RawIo {
 pub enum OpenError {
     /// The layer needs `CAP_NET_RAW`/root that the process doesn't have.
     PermissionDenied,
+
     /// This OS/build cannot offer the layer (e.g. the feature is off, or a platform
     /// without a native backend).
     LayerUnavailable,
+
     /// A required injection driver is absent (reserved for the Windows backends).
     DriverMissing,
+
     /// Any other I/O failure.
     Io(io::Error),
 }

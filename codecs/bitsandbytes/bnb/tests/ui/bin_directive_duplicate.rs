@@ -6,7 +6,9 @@ use bnb::bin;
 #[bin]
 struct SameAttr {
     n: u8,
+
     m: u8,
+
     #[br(count = n, count = m)]
     items: Vec<u8>,
 }

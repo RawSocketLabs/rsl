@@ -10,7 +10,9 @@ mod macro_ {
     #[derive(Debug, PartialEq, Eq, Clone)]
     struct Frame {
         flags: u4,
+
         has_extra: u4,
+
         #[br(if(has_extra != u4::new(0)))]
         extra: Option<u16>,
     }
@@ -51,7 +53,9 @@ mod macro_ {
     #[derive(Debug, PartialEq, Eq, Clone)]
     struct Frame2 {
         tag: u4,
+
         present: u4,
+
         #[br(if(present != u4::new(0)))]
         #[nested]
         sub: Option<Sub>,

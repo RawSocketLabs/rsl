@@ -10,10 +10,13 @@ use super::fpga;
 enum Step {
     /// Reading the register.
     Read,
+
     /// Writing the new value.
     Write(u16),
+
     /// Finished.
     Done,
+
     /// Stopped by a failure.
     Failed,
 }
@@ -23,10 +26,13 @@ enum Step {
 pub(crate) struct Modify {
     /// The register.
     reg: u16,
+
     /// The bits cleared.
     clear: u16,
+
     /// The bits set.
     set: u16,
+
     /// Where it is.
     step: Step,
 }

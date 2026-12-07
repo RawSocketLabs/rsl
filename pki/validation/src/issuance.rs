@@ -23,6 +23,7 @@ use x509::builder::{
 pub enum IssuanceError {
     /// The cryptographic signing operation failed.
     Crypto(CryptoError),
+
     /// The algorithm-specific signature could not be framed as canonical X.509 syntax.
     Encoding(x509::Error),
 }

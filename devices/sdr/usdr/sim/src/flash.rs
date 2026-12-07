@@ -76,16 +76,21 @@ mod opcode {
 struct Command {
     /// Bits 31:24, the JEDEC opcode.
     opcode: u8,
+
     /// Bits 23:16, bytes moved.
     len: u8,
+
     /// Bits 15:4, the buffer offset in 16-byte units. libusdr always sends 0.
     buffer_offset: u16,
+
     /// Bit 3: data moves through the buffer rather than the data register. Assumption, from
     /// libusdr setting it exactly for buffer transfers (`espi_flash.c`:144, 312).
     via_buffer: bool,
+
     /// Bits 2:1. Assumption: 2 sends the address register as the address phase; 0 sends
     /// none. libusdr uses only these (`espi_flash.c`:144, 202, 211, 312).
     address_phase: u8,
+
     /// Bit 0: data moves from the buffer to the flash. Assumption, from libusdr setting it
     /// only for page programs (`espi_flash.c`:312).
     to_flash: bool,
@@ -151,12 +156,16 @@ pub struct SimFlash {
     /// manufacturer from bits 7:0, the memory type from 15:8 and the capacity code from
     /// 23:16 (`espi_flash.c`:100-102).
     id: u32,
+
     /// The memory array; addresses wrap at its size.
     memory: Vec<u8>,
+
     /// The write enable latch.
     write_enabled: bool,
+
     /// Virtual time at which the running erase or program finishes.
     busy_until_us: u64,
+
     /// Erases and programs never finish.
     stuck: bool,
 }
@@ -265,12 +274,16 @@ impl SimFlash {
 pub(crate) struct FlashController {
     /// The flash chip.
     pub(crate) chip: SimFlash,
+
     /// The last flash address written.
     address: u32,
+
     /// The bytes the last data-register command received.
     data: u32,
+
     /// The transfer buffer.
     buffer: [u8; BUFFER_BYTES],
+
     /// The status register reports busy forever.
     pub(crate) stuck: bool,
 }

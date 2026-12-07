@@ -89,26 +89,37 @@ pub enum ClockPlanError {
     /// The XO frequency is outside 10–100 MHz, or its phase-detector frequency outside
     /// APLL1's 1–80 MHz.
     XoOutOfRange,
+
     /// No BAW lock-detection settings exist for this XO (12.8, 25, 26 or 52 MHz only).
     UnsupportedXo,
+
     /// APLL1's fraction does not fit 24 bits or misses the VCO by more than 0.1 mHz.
     Apll1Inexact,
+
     /// No requests, more than eight, or an output number past 7.
     BadRequest,
+
     /// An LVCMOS format on outputs 0 to 3, which only drive differential formats.
     LvcmosOnLowOutput,
+
     /// Two requests for one divider (the same output, or 0 and 1, or 2 and 3) differ.
     ConflictingRequests,
+
     /// An inverted output that APLL1 cannot reach; only APLL1 inverts.
     InversionNeedsApll1,
+
     /// A frequency no APLL2 post-divider and output divider can reach.
     OutOfRange,
+
     /// No APLL2 VCO frequency serves every output the solver routed to it.
     NoSolution,
+
     /// A solved output misses its frequency by more than its tolerance.
     Inexact,
+
     /// APLL2's phase-detector frequency is outside 10–150 MHz.
     Apll2PhaseDetector,
+
     /// An output divider beyond its output's range.
     BadDivider,
 }
@@ -139,14 +150,19 @@ impl error::Error for ClockPlanError {}
 pub enum XoInput {
     /// DC-coupled differential, external termination (`XO_DC_DIFF_EXT`).
     DcDifferentialExternal,
+
     /// AC-coupled differential, external termination (`XO_AC_DIFF_EXT`).
     AcDifferentialExternal,
+
     /// AC-coupled differential, internal 100 Ω termination (`XO_AC_DIFF_INT_100`).
     AcDifferentialInternal100,
+
     /// HCSL, internal 50 Ω termination (`XO_HCSL_INT_50`).
     HcslInternal50,
+
     /// LVCMOS (`XO_CMOS`).
     Cmos,
+
     /// Single-ended, internal 50 Ω termination (`XO_SE_INT_50`).
     SingleEndedInternal50,
 }
@@ -156,8 +172,10 @@ pub enum XoInput {
 pub struct Xo {
     /// Its frequency, in Hz.
     pub hz: u32,
+
     /// Its input buffer.
     pub input: XoInput,
+
     /// Ignore the XO frequency detector (`xo_fdet_bypass`).
     pub detector_bypass: bool,
 }
@@ -168,6 +186,7 @@ pub struct Xo {
 pub struct XoPath {
     /// The doubler is on.
     pub doubler: bool,
+
     /// The reference divider, 1 to 32.
     pub divider: u32,
 }
@@ -177,6 +196,7 @@ pub struct XoPath {
 pub enum SdmOrder {
     /// Integer division: no fraction.
     Integer = 0,
+
     /// Third order, for a fractional divider.
     Third = 3,
 }
@@ -194,10 +214,13 @@ impl SdmOrder {
 pub struct Apll1Plan {
     /// Integer part, at most 65535.
     pub n: u32,
+
     /// Fraction numerator, 24 bits.
     pub num: u64,
+
     /// Fraction denominator, 24 bits.
     pub den: u64,
+
     /// The modulator order.
     pub order: SdmOrder,
 }
@@ -280,35 +303,50 @@ impl Xo {
 pub enum OutputFormat {
     /// Off (`OUT_OFF`).
     Off,
+
     /// AC-coupled LVDS (`LVDS`).
     Lvds,
+
     /// AC-coupled CML (`CML`).
     Cml,
+
     /// AC-coupled LVPECL (`LVPECL`).
     Lvpecl,
+
     /// HCSL, external 50 Ω termination (`HCSL_EXT_50`).
     HcslExternal50,
+
     /// HCSL, internal 50 Ω termination (`HCSL_INT_50`).
     HcslInternal50,
+
     /// LVCMOS, both pins high-impedance (`LVCMOS_HIZ_HIZ`); this and the LVCMOS formats
     /// below need outputs 4 to 7.
     LvcmosHizHiz,
+
     /// LVCMOS: P high-impedance, N inverted (`LVCMOS_HIZ_N`).
     LvcmosHizN,
+
     /// LVCMOS: P high-impedance, N in phase (`LVCMOS_HIZ_P`).
     LvcmosHizP,
+
     /// LVCMOS, both pins low (`LVCMOS_LOW_LOW`).
     LvcmosLowLow,
+
     /// LVCMOS: P inverted, N high-impedance (`LVCMOS_N_HIZ`).
     LvcmosNHiz,
+
     /// LVCMOS: both inverted (`LVCMOS_N_N`).
     LvcmosNN,
+
     /// LVCMOS: P inverted, N in phase (`LVCMOS_N_P`).
     LvcmosNP,
+
     /// LVCMOS: P in phase, N high-impedance (`LVCMOS_P_HIZ`).
     LvcmosPHiz,
+
     /// LVCMOS: P in phase, N inverted (`LVCMOS_P_N`).
     LvcmosPN,
+
     /// LVCMOS: both in phase (`LVCMOS_P_P`).
     LvcmosPP,
 }
@@ -326,8 +364,10 @@ pub enum Affinity {
     /// APLL1 when it reaches the frequency exactly, otherwise APLL2 (`AFF_ANY`).
     #[default]
     Any,
+
     /// APLL1 only (`AFF_APLL1`).
     Apll1,
+
     /// APLL2 only (`AFF_APLL2`).
     Apll2,
 }
@@ -338,10 +378,13 @@ pub enum Mux {
     /// APLL1 (`OUT_PLL_SEL_APLL1_P1`).
     #[default]
     Apll1 = 0,
+
     /// APLL1, inverted (`OUT_PLL_SEL_APLL1_P1_INV`).
     Apll1Inverted = 1,
+
     /// APLL2 through post-divider 1 (`OUT_PLL_SEL_APLL2_P1`).
     Apll2Post1 = 2,
+
     /// APLL2 through post-divider 2 (`OUT_PLL_SEL_APLL2_P2`).
     Apll2Post2 = 3,
 }
@@ -351,16 +394,22 @@ pub enum Mux {
 pub struct OutputRequest {
     /// The output, 0 to 7.
     pub port: u8,
+
     /// Its frequency in Hz; 0 turns it off.
     pub hz: u32,
+
     /// How far above `hz` it may land, in Hz.
     pub above_hz: u32,
+
     /// How far below `hz` it may land, in Hz.
     pub below_hz: u32,
+
     /// Invert it; only APLL1 can.
     pub inverted: bool,
+
     /// Its driver format.
     pub format: OutputFormat,
+
     /// Which APLL may drive it.
     pub affinity: Affinity,
 }
@@ -405,8 +454,10 @@ impl OutputRequest {
 pub struct Route {
     /// The clock the output's mux selects.
     pub mux: Mux,
+
     /// The output divider.
     pub divider: u64,
+
     /// The frequency that results, in Hz.
     pub hz: f64,
 }
@@ -416,6 +467,7 @@ pub struct Route {
 pub struct OutputPlan {
     /// The request.
     pub request: OutputRequest,
+
     /// How it is reached; `None` for an output turned off.
     pub route: Option<Route>,
 }
@@ -425,18 +477,24 @@ pub struct OutputPlan {
 pub enum Apll2Setting {
     /// Powered down: no output uses it, or its last plan is out of range.
     Off,
+
     /// Running.
     On {
         /// Feedback divider integer part.
         n: u32,
+
         /// Feedback fraction numerator, 24 bits.
         num: u32,
+
         /// Feedback fraction denominator, 24 bits.
         den: u32,
+
         /// Post-divider 1, 2 to 7.
         pd1: u32,
+
         /// Post-divider 2, 2 to 7.
         pd2: u32,
+
         /// The modulator order.
         order: SdmOrder,
     },
@@ -447,6 +505,7 @@ pub enum Apll2Setting {
 pub struct Plan {
     /// APLL2.
     pub apll2: Apll2Setting,
+
     /// The outputs.
     pub outputs: Vec<OutputPlan>,
 }
@@ -458,18 +517,25 @@ pub struct Plan {
 pub struct Apll2 {
     /// Primary reference divider, 3 to 6 (`fref_pll2_div_rp`).
     pub(crate) primary_divider: u32,
+
     /// Secondary reference divider, 1 to 32 (`fref_pll2_div_rs`).
     pub(crate) secondary_divider: u32,
+
     /// The VCO frequency, in Hz; 0 until a plan uses APLL2 (`vco2_freq`).
     pub(crate) vco_hz: u64,
+
     /// Feedback divider integer part (`vco2_n`).
     pub(crate) n: u32,
+
     /// Feedback fraction numerator (`vco2_num`).
     pub(crate) num: u32,
+
     /// Feedback fraction denominator (`vco2_den`).
     pub(crate) den: u32,
+
     /// Post-divider 1; 0 when unused (`pd1`).
     pub(crate) pd1: u32,
+
     /// Post-divider 2; 0 when unused (`pd2`).
     pub(crate) pd2: u32,
 }
@@ -479,8 +545,10 @@ pub struct Apll2 {
 struct Fraction {
     /// Integer part.
     n: u32,
+
     /// Numerator.
     num: u32,
+
     /// Denominator, at most 24 bits.
     den: u32,
 }
@@ -743,18 +811,25 @@ impl Apll2 {
 struct Slot {
     /// The request last placed here; a zero frequency marks an unused slot.
     request: OutputRequest,
+
     /// Reached, or unused.
     solved: bool,
+
     /// The largest output divider (`max_odiv`).
     max_divider: u64,
+
     /// The lowest acceptable frequency, in Hz (`freq_min`).
     low_hz: u32,
+
     /// The highest acceptable frequency, in Hz (`freq_max`).
     high_hz: u32,
+
     /// The smallest APLL2 post-divider worth trying (`pd_min`).
     pd_min: u32,
+
     /// The largest (`pd_max`).
     pd_max: u32,
+
     /// How it is reached, once solved.
     route: Route,
 }
@@ -870,12 +945,16 @@ fn limit_post_dividers(slots: &mut [Slot; SLOTS]) -> Result<(), ClockPlanError> 
 struct Band {
     /// The slot.
     slot: usize,
+
     /// The post-divider.
     pd: u32,
+
     /// The output divider.
     divider: u64,
+
     /// The lowest VCO frequency, in Hz.
     low: u64,
+
     /// The highest.
     high: u64,
 }
@@ -920,10 +999,13 @@ fn bands(slots: &[Slot; SLOTS], centre: u64) -> Vec<Band> {
 struct Intersection {
     /// The band it starts from.
     primary: usize,
+
     /// The lowest VCO frequency left, in Hz.
     low: u64,
+
     /// The highest.
     high: u64,
+
     /// The later bands that overlapped it, in order.
     others: Vec<usize>,
 }
@@ -964,6 +1046,7 @@ fn intersections(slots: &[Slot; SLOTS], bands: &[Band], to_solve: usize) -> Vec<
 struct Variant {
     /// The slot.
     slot: usize,
+
     /// Its options, at most one per post-divider, in the order met.
     dividers: Vec<(u32, u64)>,
 }
@@ -973,10 +1056,13 @@ struct Variant {
 struct Solution {
     /// The lowest VCO frequency, in Hz.
     low: u64,
+
     /// The highest.
     high: u64,
+
     /// The slots, the primary band's first.
     variants: Vec<Variant>,
+
     /// Every unsolved slot appears.
     valid: bool,
 }
@@ -1062,10 +1148,13 @@ impl Solution {
 struct Binding {
     /// Post-divider 1.
     pd1: u32,
+
     /// The slots it drives (the bound output dividers are recomputed per VCO frequency).
     post1: Vec<(usize, u64)>,
+
     /// Post-divider 2; 0 when unused.
     pd2: u32,
+
     /// The slots it drives.
     post2: Vec<(usize, u64)>,
 }

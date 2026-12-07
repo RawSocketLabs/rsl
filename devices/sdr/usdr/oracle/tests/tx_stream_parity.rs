@@ -102,10 +102,13 @@ type Send = (Option<u64>, u32);
 struct Run {
     /// The board's trace after the run.
     trace: Vec<Op>,
+
     /// Each step's name and trace range.
     windows: Vec<(&'static str, Range<usize>)>,
+
     /// Each send's statistics, as (lhwtime, ktime, underruns, fifo).
     stats: Vec<Option<(u64, u32, u64, u8)>>,
+
     /// The packets the sim's TX core played.
     played: Vec<TxPacket>,
 }
@@ -119,24 +122,34 @@ struct Run {
 struct Scenario {
     /// libusdr's data format.
     dformat: &'static CStr,
+
     /// The host format, usdr's side of `dformat`.
     host: HostFormat,
+
     /// Samples per packet.
     samples: u32,
+
     /// libusdr's sync type and usdr's mode.
     sync: (&'static CStr, SyncMode),
+
     /// With an RX stream in the group too.
     with_rx: bool,
+
     /// Tune the transmitter before creating, which powers it.
     tune_tx: bool,
+
     /// Mute both lanes between create and start, which the start then applies.
     mute_before_start: bool,
+
     /// The wire format, usdr's side of `dformat`.
     wire: WireFormat,
+
     /// libusdr's channel mask and usdr's channels.
     channels: (u64, TxChannels),
+
     /// The board's gateware has the extended TX core.
     extended: bool,
+
     /// After the start, remap the stream: libusdr's `"chmap"` entries and usdr's
     /// channels.
     remap: Option<(&'static [u8], TxChannels)>,

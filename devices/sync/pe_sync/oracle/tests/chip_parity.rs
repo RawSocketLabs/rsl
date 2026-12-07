@@ -171,8 +171,10 @@ fn lmx2820_tunes_match_libusdr_across_references_orders_and_outputs() {
 struct Lmx2820Then {
     /// Instant calibration's set-up instead of a tune.
     instant: bool,
+
     /// Then an instant retune to these outputs.
     retune: Option<(u64, u64)>,
+
     /// Then a phase-sync pulse.
     sync: bool,
 }
@@ -182,8 +184,10 @@ struct Lmx2820Then {
 enum Reached {
     /// The tune (or set-up) was refused.
     Refused,
+
     /// The tune locked, but a later step was refused.
     Tuned,
+
     /// Every step succeeded.
     Done,
 }

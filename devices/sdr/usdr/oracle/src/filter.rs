@@ -40,10 +40,13 @@ unsafe extern "C" {
 pub struct Filter {
     /// The C object.
     raw: NonNull<c_void>,
+
     /// Its block length, in values.
     block: usize,
+
     /// `decim_inter`: the interpolation factor, or the decimation exponent.
     decim_inter: usize,
+
     /// The allocation flags.
     flags: u32,
 }
@@ -53,6 +56,7 @@ pub struct Run {
     /// The values the C kernel's loop stores to ([`Filter::writes`]), [`GUARD`]-filled
     /// where it did not.
     pub outputs: Vec<i16>,
+
     /// Whether the C wrote past them.
     pub overran: bool,
 }

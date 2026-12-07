@@ -31,12 +31,15 @@ const STALE_40_MHZ: [(u16, u16); 2] = [(0x0072, 0x6664), (0x0073, 0x0066)];
 struct Session {
     /// The open's operations.
     open: Vec<Op>,
+
     /// The open's outcome: the nominal reference recognised (limesdr; libusdr does
     /// not expose its own, so `None`), or the device's own errno (libusdr) or 0
     /// (limesdr).
     outcome: Result<Option<u32>, i32>,
+
     /// The power-up's operations.
     power_up: Vec<Op>,
+
     /// The close's operations.
     close: Vec<Op>,
 }

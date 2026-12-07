@@ -199,24 +199,34 @@ const I2C_TIMEOUT: Duration = Duration::from_secs(1);
 pub struct VerilatorBus {
     /// The model's socket.
     socket: UnixStream,
+
     /// The file the host shares with the model.
     memory: File,
+
     /// Interrupts noted but not yet waited for, per event (the bridge's semaphores).
     pending: [u32; INTERRUPTS],
+
     /// The reply word of each event's last notification.
     replies: [u32; INTERRUPTS],
+
     /// The notification ring entry to look at next.
     next_entry: u32,
+
     /// The RX DMA engine's three status words per block, in arrival order.
     dma_status: [[u32; 3]; DMA_STATUS_SLOTS],
+
     /// Where the next block's status words go.
     next_status: usize,
+
     /// The open RX stream's block length in bytes.
     rx_block: Option<u32>,
+
     /// The number of the next RX block, counted across streams as libusdr does.
     rx_next: u32,
+
     /// The buffer RX blocks are copied into, kept between receives.
     rx_buffer: Vec<u8>,
+
     /// Whether the stream lost its framing, so nothing more can be trusted.
     broken: bool,
 }
@@ -651,10 +661,13 @@ fn slice_of(value: &mut u32) -> &mut [u32] {
 struct Packet {
     /// Its type.
     kind: u8,
+
     /// Its tag.
     tag: u8,
+
     /// The bytes after the header.
     len: usize,
+
     /// Those bytes, from the start.
     payload: [u8; MAX_PAYLOAD],
 }

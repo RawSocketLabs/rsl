@@ -16,44 +16,57 @@ pub enum IcmpMessage {
     EchoRequest {
         /// Echo identifier.
         identifier: u16,
+
         /// Sequence number.
         sequence: u16,
+
         /// The ping payload.
         data: Vec<u8>,
     },
+
     /// Echo Reply (type 0) — a pong.
     EchoReply {
         /// Echo identifier (matches the request).
         identifier: u16,
+
         /// Sequence number (matches the request).
         sequence: u16,
+
         /// The echoed payload.
         data: Vec<u8>,
     },
+
     /// Destination Unreachable (type 3) — `code` gives the reason (net/host/port/…); `data` is
     /// the start of the original datagram that couldn't be delivered.
     DestinationUnreachable {
         /// The unreachable reason code.
         code: u8,
+
         /// The original datagram (IP header + first 8 bytes), as far as it fits.
         data: Vec<u8>,
     },
+
     /// Time Exceeded (type 11) — TTL hit 0 in transit or fragment reassembly timed out; `data`
     /// is the original datagram.
     TimeExceeded {
         /// 0 = TTL exceeded in transit, 1 = fragment reassembly time exceeded.
         code: u8,
+
         /// The original datagram.
         data: Vec<u8>,
     },
+
     /// Any other message — the raw type/code/rest-of-header + data, preserved (dual-use).
     Other {
         /// The ICMP type.
         icmp_type: u8,
+
         /// The code.
         code: u8,
+
         /// The 4-byte rest-of-header.
         rest_of_header: u32,
+
         /// The message body.
         data: Vec<u8>,
     },

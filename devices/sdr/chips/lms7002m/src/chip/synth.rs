@@ -135,14 +135,19 @@ impl Sequence for Part {
 enum CgenStage {
     /// Writing the dividers.
     Program,
+
     /// The 20 µs settle.
     Settle,
+
     /// Searching with the fast trims (0) or the slow ones (1).
     Search(u8),
+
     /// Probing the chosen code.
     Check,
+
     /// Disabling the generator after finding no code.
     Disable,
+
     /// Finished, with this outcome.
     Done(Result<(), TuneError>),
 }
@@ -268,29 +273,38 @@ fn cgen_disable(target: SpiAddr) -> Batch {
 enum SxxStage {
     /// Selecting the bank and, on a first start, powering the synthesizer up.
     Start,
+
     /// The 10 ms settle after a first start; for a running synthesizer, its bank
     /// selection.
     Settle,
+
     /// In pass `pass`, programming candidate `candidate`'s divider.
     Divider {
         /// The pass.
         pass: u32,
+
         /// The candidate VCO, 0–3.
         candidate: usize,
     },
+
     /// In pass `pass`, searching candidate `candidate`.
     Search {
         /// The pass.
         pass: u32,
+
         /// The candidate VCO, 0–3.
         candidate: usize,
     },
+
     /// Reprogramming the best candidate's divider, as another was tried last.
     Restore,
+
     /// The 1 ms between passes.
     Retry(u32),
+
     /// Writing the LO divider, the chosen VCO and code, and restoring the bank selection.
     Finish,
+
     /// Finished, with this outcome.
     Done(Result<(), TuneError>),
 }

@@ -5,6 +5,7 @@
 #[derive(Clone, Copy)]
 struct Lich {
     header: bnb::u3,
+
     #[view(
         bits = 2,
         const,
@@ -13,6 +14,7 @@ struct Lich {
         write = |v: bnb::u2| v
     )]
     kind: bnb::u2,
+
     pad: bnb::u3,
 }
 

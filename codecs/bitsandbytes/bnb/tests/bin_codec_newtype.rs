@@ -77,8 +77,10 @@ mod macro_ {
     #[derive(Debug, PartialEq)]
     struct Frame {
         kind: u8,
+
         #[brw(variable)]
         length: Varint,
+
         crc: u16,
     }
 
@@ -167,6 +169,7 @@ mod macro_ {
             #[brw(variable)]
             size: Varint,
         },
+
         #[bin(magic = 0x02u8)]
         Ping { seq: u8 },
     }

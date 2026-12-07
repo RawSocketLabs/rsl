@@ -28,8 +28,10 @@ pub struct Context {
 pub struct Pseudo {
     /// Source address that will appear in the IP header.
     pub src: std::net::Ipv4Addr,
+
     /// Destination address.
     pub dst: std::net::Ipv4Addr,
+
     /// IP protocol number (17 = UDP, 6 = TCP).
     pub protocol: u8,
 }

@@ -302,10 +302,13 @@ enum Family {
         /// `3.3V` or `1.8V`.
         volts: &'static str,
     },
+
     /// Any Macronix part.
     Macronix,
+
     /// Adesto SPI/QPI series.
     Adesto,
+
     /// Anything else.
     Unknown,
 }

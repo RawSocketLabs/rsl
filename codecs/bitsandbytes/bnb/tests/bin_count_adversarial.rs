@@ -21,7 +21,9 @@ mod macro_ {
     #[derive(Debug, PartialEq, Eq, Clone)]
     struct Msg {
         tag: u4,
+
         n: u8,
+
         #[br(count = n)]
         data: Vec<u8>,
     }
@@ -89,7 +91,9 @@ mod macro_ {
     #[derive(Debug, PartialEq, Eq, Clone)]
     struct WideCount {
         tag: u4,
+
         n: u32,
+
         #[br(count = n)]
         data: Vec<u8>,
     }
@@ -123,7 +127,9 @@ mod macro_ {
     #[derive(Debug, PartialEq, Eq, Clone)]
     struct Table {
         flags: u4,
+
         count: u8,
+
         #[br(count = count)]
         #[nested]
         records: Vec<Record>,

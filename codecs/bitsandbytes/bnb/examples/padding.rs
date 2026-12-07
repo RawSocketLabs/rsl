@@ -12,9 +12,12 @@ use bnb::{bin, u3};
 #[derive(Debug, PartialEq, Eq, Clone)]
 struct Record {
     kind: u3, // 3 bits -> the cursor is now mid-byte
+
     #[br(align_before)] // realign to the next byte boundary before `length`
     length: u16,
+
     flags: u8,
+
     #[br(pad_after = 3.bytes())] // 3 reserved trailing bytes -> a fixed 8-byte footprint
     crc: u8,
 }

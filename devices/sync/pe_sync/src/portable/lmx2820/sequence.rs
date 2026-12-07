@@ -42,8 +42,10 @@ pub(crate) const fn status(target: SpiAddr) -> Script {
 pub(crate) struct Create {
     /// The chip.
     target: SpiAddr,
+
     /// Everything after the R0 read, once it is done.
     rest: Option<Script>,
+
     /// The R0 read failed.
     failed: bool,
 }
@@ -118,6 +120,7 @@ const FCAL_EN: u16 = 1 << 4;
 pub(crate) struct Tune {
     /// The registers and the lock wait.
     tune: Then<Script, LockPoll>,
+
     /// The calibration's switch-off after lock, for instant calibration.
     finish: Option<Modify>,
 }

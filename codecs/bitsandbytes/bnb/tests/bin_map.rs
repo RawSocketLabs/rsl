@@ -14,6 +14,7 @@ mod macro_ {
     #[derive(Debug, PartialEq, Eq, Clone)]
     struct Reading {
         tag: u4,
+
         #[br(map = |raw: u16| Celsius(i16::from_ne_bytes(raw.to_ne_bytes())))]
         #[bw(map = |c: &Celsius| u16::from_ne_bytes(c.0.to_ne_bytes()))]
         temp: Celsius, // wire repr is u16 (from the map's argument), straddling bytes
@@ -46,6 +47,7 @@ mod macro_ {
     #[derive(Debug, PartialEq, Eq, Clone)]
     struct Msg {
         flag: u8,
+
         #[br(try_map = to_small)]
         #[bw(map = |s: &Small| s.0)]
         value: Small,

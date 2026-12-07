@@ -29,8 +29,11 @@ mod macro_ {
     #[repr(u8)]
     enum Mode {
         Zero = 0b000,
+
         Two = 0b010,
+
         Three = 0b011,
+
         #[catch_all]
         Reserved(u3),
     }
@@ -68,8 +71,11 @@ mod macro_ {
     #[repr(u8)]
     enum Aliased {
         Zero = 0,
+
         Two = 2,
+
         Three = 3,
+
         #[catch_all]
         Other(Three),
     }
@@ -103,8 +109,11 @@ mod macro_ {
     #[repr(u8)]
     enum Six {
         Idle = 0,
+
         Data = 1,
+
         Last = 0x3E,
+
         #[catch_all]
         Other(u6),
     }
@@ -131,8 +140,11 @@ mod macro_ {
     #[repr(u16)]
     enum Twelve {
         Low = 0,
+
         Mid = 0x100,
+
         High = 0xFFE,
+
         #[catch_all]
         Other(u12),
     }
@@ -150,8 +162,11 @@ mod macro_ {
     #[repr(u16)]
     enum Small12 {
         Zero = 0,
+
         Two = 2,
+
         Three = 3,
+
         #[catch_all]
         Other(u12),
     }
@@ -161,8 +176,10 @@ mod macro_ {
     #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
     struct NarrowSlot {
         pad: u4,
+
         #[bits(3)]
         kind: Small12,
+
         rest: u9,
     }
 

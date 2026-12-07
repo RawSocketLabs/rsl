@@ -18,6 +18,7 @@ use bnb::{BitEnum, bin, u3, u48};
 #[repr(u64)] // a catch_all (tuple) variant alongside an explicit discriminant needs an explicit repr
 enum SyncPat {
     T1 = 0xF234_5678_9ABC,
+
     #[catch_all]
     Custom(u48),
 }

@@ -33,8 +33,10 @@ fn clamp(r: &mut [u8; 16]) {
 pub(super) struct OneTimeKey {
     /// `r` as `r[0] + r[1] * 2^44 + r[2] * 2^88`; `r[2]` has at most 40 bits.
     pub(super) r: [u64; 3],
+
     /// `20 * r[1]` and `20 * r[2]`, the wrapped weights used when a product crosses `2^130`.
     pub(super) r_times_20: [u64; 2],
+
     /// `s` as a little-endian 128-bit integer.
     pub(super) s: u128,
 }

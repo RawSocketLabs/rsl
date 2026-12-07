@@ -1,17 +1,17 @@
 error: `#[br(count = …)]` is given twice on this field with different values, and only the last would be used; keep one
-  --> tests/ui/bin_directive_duplicate.rs:10:21
+  --> tests/ui/bin_directive_duplicate.rs:12:21
    |
-10 |     #[br(count = n, count = m)]
+12 |     #[br(count = n, count = m)]
    |                     ^^^^^
 
 error: `#[bw(calc = …)]` is given twice on this field with different values, and only the last would be used; keep one
-  --> tests/ui/bin_directive_duplicate.rs:18:10
+  --> tests/ui/bin_directive_duplicate.rs:20:10
    |
-18 |     #[bw(calc = 2)]
+20 |     #[bw(calc = 2)]
    |          ^^^^
 
 error: `#[reserved]` and `#[reserved_with(…)]` both set this field's spec value, and only the first would be used; keep one
-  --> tests/ui/bin_directive_duplicate.rs:25:7
+  --> tests/ui/bin_directive_duplicate.rs:27:7
    |
-25 |     #[reserved_with(0xFFu8)]
+27 |     #[reserved_with(0xFFu8)]
    |       ^^^^^^^^^^^^^

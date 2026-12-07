@@ -99,26 +99,37 @@ impl Error {
 pub enum ErrorKind {
     /// The underlying input is not strict DER.
     Der,
+
     /// A required field was absent, duplicated, out of order, or had the wrong tag.
     InvalidStructure,
+
     /// The certificate version is unsupported or inconsistent with optional fields.
     InvalidVersion,
+
     /// The serial number violates the RFC 5280 profile.
     InvalidSerialNumber,
+
     /// An algorithm identifier or its parameters are malformed.
     InvalidAlgorithmIdentifier,
+
     /// The algorithm is well-formed but outside the supported profile.
     UnsupportedAlgorithm,
+
     /// A validity time is malformed or names an impossible calendar date.
     InvalidTime,
+
     /// A distinguished name is malformed.
     InvalidName,
+
     /// A public key encoding is malformed.
     InvalidPublicKey,
+
     /// An extension is duplicated or malformed.
     InvalidExtension,
+
     /// The outer and `TBSCertificate` signature identifiers differ.
     SignatureAlgorithmMismatch,
+
     /// A signature bit string or ECDSA signature value is malformed.
     InvalidSignature,
 }
@@ -158,8 +169,10 @@ fn collect<'a>(decoder: &mut Decoder<'a>) -> Result<Vec<Element<'a>>> {
 pub enum Version {
     /// Version 1, encoded by an absent default field.
     V1,
+
     /// Version 2.
     V2,
+
     /// Version 3.
     V3,
 }
@@ -267,12 +280,16 @@ fn require_null_or_absent(parameters: Option<Element<'_>>) -> Result<()> {
 pub enum SignatureAlgorithm {
     /// ECDSA P-256 with SHA-256.
     EcdsaP256Sha256,
+
     /// ECDSA P-384 with SHA-384.
     EcdsaP384Sha384,
+
     /// Pure Ed25519.
     Ed25519,
+
     /// Pure Ed448.
     Ed448,
+
     /// RSASSA-PSS with SHA-256, MGF1-SHA-256, trailer field 1, and an explicit salt length.
     RsaPssSha256 {
         /// Verifier input `sLen`.
@@ -464,14 +481,19 @@ fn parse_name(element: Element<'_>) -> Result<Name<'_>> {
 pub struct Time {
     /// Four-digit year.
     pub year: u16,
+
     /// Month, 1 through 12.
     pub month: u8,
+
     /// Day of month.
     pub day: u8,
+
     /// Hour, 0 through 23.
     pub hour: u8,
+
     /// Minute, 0 through 59.
     pub minute: u8,
+
     /// Second, 0 through 59.
     pub second: u8,
 }
@@ -516,6 +538,7 @@ impl Time {
 pub struct Validity {
     /// First valid instant.
     pub not_before: Time,
+
     /// Last valid instant.
     pub not_after: Time,
 }
@@ -683,16 +706,21 @@ fn parse_rsa_public_key(input: &[u8]) -> Result<(&[u8], &[u8])> {
 pub enum PublicKey<'a> {
     /// SEC 1 uncompressed P-256 point.
     EcdsaP256(&'a [u8]),
+
     /// SEC 1 uncompressed P-384 point.
     EcdsaP384(&'a [u8]),
+
     /// RFC 8410 Ed25519 bytes.
     Ed25519(&'a [u8]),
+
     /// RFC 8410 Ed448 bytes.
     Ed448(&'a [u8]),
+
     /// Unsigned RSA modulus and public exponent.
     Rsa {
         /// Modulus magnitude.
         modulus: &'a [u8],
+
         /// Public-exponent magnitude.
         exponent: &'a [u8],
     },
@@ -995,6 +1023,7 @@ fn parse_extension(element: Element<'_>) -> Result<Extension<'_>> {
 pub struct BasicConstraints {
     /// Whether the certificate may issue certificates.
     pub ca: bool,
+
     /// Maximum number of non-self-issued intermediate CA certificates below this certificate.
     pub path_len: Option<u32>,
 }
@@ -1042,14 +1071,19 @@ impl KeyUsage<'_> {
 pub enum GeneralName<'a> {
     /// Internet mail address.
     Rfc822Name(&'a str),
+
     /// DNS name.
     DnsName(&'a str),
+
     /// URI.
     Uri(&'a str),
+
     /// Four- or sixteen-byte network address.
     IpAddress(&'a [u8]),
+
     /// X.500 directory name.
     DirectoryName(Name<'a>),
+
     /// A syntactically valid but uninterpreted alternative.
     Other(Element<'a>),
 }

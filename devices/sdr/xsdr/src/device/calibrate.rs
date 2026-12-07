@@ -152,12 +152,16 @@ pub struct RfCalibration {
 enum Corr {
     /// A DC DAC, I or Q (`CORR_PARAM_I`, `CORR_PARAM_Q`).
     Dc(Axis, i32),
+
     /// The processor's phase code (`CORR_PARAM_A`).
     Phase(i32),
+
     /// The processor's gain balance (`CORR_PARAM_GIQ`).
     GainBalance(i32),
+
     /// The direction's synthesizer (`CORR_OP_SET_FREQ`).
     Frequency(i32),
+
     /// The direction's baseband filter (`CORR_OP_SET_BW`).
     Bandwidth(i32),
 }
@@ -167,10 +171,13 @@ enum Corr {
 enum Kind {
     /// The RX DC DACs.
     RxLo,
+
     /// The TX DC DACs.
     TxLo,
+
     /// The RX processor's phase and gain.
     RxIq,
+
     /// The TX processor's.
     TxIq,
 }
@@ -180,18 +187,25 @@ enum Kind {
 struct Saved {
     /// The TX mutes (`dsp_txcfg`).
     mute: u8,
+
     /// The RX and TX paths (`rx_rfic_path`, `tx_rfic_path`).
     routes: (RxRoute, TxRoute),
+
     /// Each channel's TX pad loss.
     tx_loss: [u8; 2],
+
     /// The channel's TX gain correction (`reg_tbb_gc_corr`).
     gain_correction: i8,
+
     /// The channel's LNA (`rfe[ch].path`).
     lna: RxPath,
+
     /// The channel's TX band (`trf[ch].path`).
     band: TxPath,
+
     /// The RX and TX LOs.
     lo: (u32, u32),
+
     /// A TX channel runs.
     tx_running: bool,
 }
@@ -202,10 +216,13 @@ struct Saved {
 struct Plan {
     /// The RX rate after the chip's decimation (`rxsamplerate`).
     rx_rate: i32,
+
     /// The RX LO (`rxfrequency`, libusdr's `int`).
     rx_lo: i32,
+
     /// The TX LO (`txfrequency`).
     tx_lo: i32,
+
     /// The measurements' log duration (`deflogdur`).
     log_duration: u32,
 }
@@ -840,10 +857,13 @@ impl Device {
 struct Objective<'a> {
     /// The device.
     device: &'a mut Device,
+
     /// The search.
     kind: Kind,
+
     /// The channel.
     channel: Mac,
+
     /// The measurements' log duration (`deflogdur`).
     log_duration: u32,
 }

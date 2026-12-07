@@ -67,13 +67,17 @@ pub struct BitBuf {
     /// reclaimed lazily (on a [`push`](Self::push) that would otherwise grow, or [`compact`](Self::compact)),
     /// not on every [`pull`](Self::pull), so a push/pull loop doesn't churn memory.
     pub(super) buf: Vec<u8>,
+
     /// Live read position, in bits, into `buf` (`0..=buf.len() * 8`).
     pub(super) cursor: usize,
+
     /// `Some(cap)` for a **bounded** buffer (alloc-once: [`push`](Self::push) never grows
     /// past `cap`, [`grow`](Self::grow) raises it explicitly); `None` for an auto-growing buffer.
     cap: Option<usize>,
+
     /// Byte/bit order for the [`Source`] impl (the `decode(&mut bitbuf)` path); default msb/big.
     layout: Layout,
+
     /// Nesting of generated element loops; see [`MAX_DECODE_DEPTH`].
     depth: u16,
 }
@@ -382,6 +386,7 @@ impl BitBuf {
 pub struct CapacityError {
     /// The buffer's fixed capacity, in bytes.
     pub cap: usize,
+
     /// The bytes that were needed (live bytes + the rejected push).
     pub requested: usize,
 }

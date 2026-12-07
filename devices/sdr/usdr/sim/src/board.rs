@@ -61,8 +61,10 @@ const FRONT_END_BUS: u8 = 1;
 pub enum BoardRevision {
     /// Revision 1.
     Rev1 = 1,
+
     /// Revision 2.
     Rev2 = 2,
+
     /// Revision 3: adds the TMP114 check and the oscillator-enable output.
     Rev3 = 3,
 }
@@ -72,6 +74,7 @@ pub enum BoardRevision {
 pub struct I2cAddress {
     /// The FPGA I2C bus the device sits on.
     pub bus: u8,
+
     /// The 7-bit device address.
     pub addr: u16,
 }
@@ -108,41 +111,59 @@ pub enum SimError {
 pub struct SimBoard {
     /// FPGA registers, by address; unwritten registers read zero.
     regs: BTreeMap<u32, u32>,
+
     /// Last value written to each general-purpose output bank.
     gpo: BTreeMap<u8, u32>,
+
     /// The RF transceiver on SPI bus 0.
     lms: Lms6002d,
+
     /// The LP8758 PMIC.
     pmic: Reg8File,
+
     /// The `TPS6381x` boost converter.
     boost: Reg8File,
+
     /// The Si5332 clock generator.
     clock: Si5332,
+
     /// The Si5332's reference stays off until [`GPO_ENABLE_OSC`] is set.
     oscillator_gated: bool,
+
     /// The TMP114 temperature sensor.
     temp: Tmp114,
+
     /// Whether the TMP114 is fitted; see [`SimBoard::without_temperature_sensor`].
     temp_fitted: bool,
+
     /// Board temperature, in millidegrees Celsius.
     temperature_mc: i32,
+
     /// How fast the board cools towards [`AMBIENT_MC`] while time passes.
     cooling_mc_per_s: i32,
+
     /// Virtual time, advanced only by [`SimBoard::sleep_us`].
     now_us: u64,
+
     /// Every operation performed, in order.
     trace: Vec<Op>,
+
     /// The FPGA's RX stream engine.
     rx: RxEngine,
+
     /// The FPGA's TX stream core and its DMA buffers.
     tx: TxEngine,
+
     /// The FPGA's stream sync unit.
     sync: SyncUnit,
+
     /// The FPGA's QSPI flash controller and its flash, when the test fits one; without it,
     /// the controller's registers are plain storage as before.
     flash: Option<FlashController>,
+
     /// The front end on the M.2 connector, if any; see [`SimBoard::with_front_end`].
     front_end: Option<Model>,
+
     /// The DSP chains' configuration ports, the RX DC estimator and the loopback.
     chains: Chains,
 }

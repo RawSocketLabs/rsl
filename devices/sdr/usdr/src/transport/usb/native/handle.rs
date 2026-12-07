@@ -57,14 +57,19 @@ const BUDGET: NonZeroUsize = NonZeroUsize::MIN.saturating_add(7);
 pub(in super::super) struct Session {
     /// The simple I²C core's address table.
     pub i2c: I2cCache,
+
     /// Expected next global notification number.
     pub next_sequence: Option<u16>,
+
     /// Never-reused identity for the next native operation, I²C or register/SPI.
     pub next_id: u64,
+
     /// The board state carried on.
     pub board: BoardState,
+
     /// The TX core's throttled status words, per device as in libusdr.
     pub tx_status: TxStatus,
+
     /// The thermal policy the handle enforces: the handing-over device's, or the one its
     /// power-up was given; `None` before either.
     pub thermal: Option<ThermalPolicy>,
@@ -78,12 +83,15 @@ pub(in super::super) struct Session {
 pub(crate) struct BoardState {
     /// Revision 3: decides which Si5332 input [`ReferenceClock::Board`] selects.
     pub(crate) rev3: bool,
+
     /// The gateware's chains; on the extended TX core a stream group refuses TX before any
     /// I/O, as the blocking device does.
     pub(crate) chains: Chains,
+
     /// The powered board's RF state: a handed-over device's, or the handle's own after its
     /// power-up; `None` on an unpowered board.
     pub(crate) radio: Option<Radio>,
+
     /// The DSP chains' corrections (libusdr's `rx_corr` and `tx_corr`), which a stream
     /// create writes again and the calibration moves, as the blocking device's: a
     /// handed-over device's, else a fresh board's.
@@ -99,33 +107,42 @@ pub enum NativeEvent {
     /// device's, or the power-up's) at or above the policy's stop limit; stop streaming and
     /// power the board down.
     Temperature(Result<f32, Error>),
+
     /// A gateware identity read finished. A failure also closes the handle.
     Identity(Result<Identity, Error>),
+
     /// A reference-clock switch finished. A transport or protocol failure also closes the
     /// handle; [`Error::ClockInputMissing`] does not.
     ReferenceClock(Result<(), Error>),
+
     /// RX opened and primed its transfers, or failed to; after a failure, close RX before
     /// opening it again.
     RxOpened(Result<(), Error>),
+
     /// One RX block arrived, or RX failed ([`Error::Stream`]). A failed stream delivers
     /// nothing more until it is closed and opened again; the handle stays open, unless the
     /// failure was the session's own end (a transport failure that closed the handle),
     /// which an open stream reports here once.
     Received(Result<RxBlock, Error>),
+
     /// RX closed: every transfer was cancelled and came back, and the endpoint is free. On
     /// failure the endpoint stays held; close again.
     RxClosed(Result<(), Error>),
+
     /// TX opened, or failed to; after a failure, close TX before opening it again.
     TxOpened(Result<(), Error>),
+
     /// A send queued its block, reporting the TX core's four status words as libusdr
     /// reports them with it: read afresh on the device's first counted send and every 64th
     /// after, else the last reading. [`Error::Timeout`] if no transfer freed in time (the
     /// send is then not counted); [`Error::Stream`] if the stream refused or failed it. A
     /// failed status read closes the handle.
     Sent(Result<[u32; 4], Error>),
+
     /// TX closed: every transfer, sent or not, was cancelled and came back. On failure the
     /// endpoint stays held; close again.
     TxClosed(Result<(), Error>),
+
     /// The stream group's create finished: each stream's engine is configured and its
     /// transport open, or the first failure. As on the blocking device, a stream whose
     /// transport opened stays in the group after a later failure, until the group stops.
@@ -133,46 +150,62 @@ pub enum NativeEvent {
     /// close it with [`NativeUsb::start_rx_close`] or [`NativeUsb::start_tx_close`] before
     /// creating a group again.
     StreamsCreated(Result<(), Error>),
+
     /// The stream group started, or failed to.
     StreamsStarted(Result<(), Error>),
+
     /// The RX DMA engine was told the host is ready, or the write failed.
     RxReady(Result<(), Error>),
+
     /// The TX core's lanes were muted as asked, or the write failed; the group keeps the
     /// setting for its start either way.
     TxMuted(Result<(), Error>),
+
     /// The TX stream moved to the channels asked for, or the write failed; the group keeps
     /// the new lane use for its start either way, as the blocking stream does.
     TxChannelsSet(Result<(), Error>),
+
     /// The RX front end's bursts were throttled as asked, or the write failed.
     RxThrottled(Result<(), Error>),
+
     /// The board powered up, or failed to: refused as too hot before anything powered, or
     /// failed partway, with the RF section turned back off as libusdr's `fail:` path does
     /// unless a transfer failure ended the session first, which leaves the rest undone.
     PoweredUp(Result<(), Error>),
+
     /// The board powered down: every write was attempted, unless a transfer failure ended
     /// the session first; the first failure, if any.
     PoweredDown(Result<(), Error>),
+
     /// A sample rate was set, or failed.
     SampleRateSet(Result<(), Error>),
+
     /// A chain was tuned, or failed.
     Tuned(Result<(), Error>),
+
     /// A filter bandwidth was set, or failed.
     BandwidthSet(Result<(), Error>),
+
     /// A gain was set, or failed.
     GainSet(Result<(), Error>),
+
     /// A path was selected, or failed.
     PathSet(Result<(), Error>),
+
     /// The LO-leakage and IQ-imbalance calibration finished, with what it found, or
     /// failed.
     Calibrated(Result<CalibrationReport, Error>),
+
     /// A correction (a trim, the RX DC correction's switch, a DC offset, an IQ
     /// correction) or the TX constant generator was set, or failed.
     CorrectionSet(Result<(), Error>),
+
     /// The session ended through a failure no operation or stream reported: the worker
     /// panicked or stopped answering, or the device hung up or failed while idle. The
     /// handle is closed; its worker cleans up and reports through
     /// [`try_cleanup`](NativeUsb::try_cleanup).
     SessionEnded(BusError),
+
     /// The stream group stopped: every step was attempted and the group is gone; the first
     /// failure, if any. A stream whose transport failed to close stays held; close it
     /// with [`NativeUsb::start_rx_close`] or [`NativeUsb::start_tx_close`]. A register
@@ -190,6 +223,7 @@ pub struct RxBlock {
     /// The block's sample bytes in the stream's wire format, without the transport's
     /// 16-byte trailer.
     pub payload: Vec<u8>,
+
     /// The trailer's first two words, as libusdr's `usb_uram_recv_dma_wait` passes them on
     /// as its out-of-band data: in the first, bits 23:0 count the packets the gateware
     /// dropped before this one and the high 32 bits are the burst mask.
@@ -200,14 +234,19 @@ pub struct RxBlock {
 enum Pending {
     /// A TMP114 read: one two-byte I²C transaction, then decoding.
     Temperature(TemperatureRead, Machine),
+
     /// A portable sequence, one action at a time.
     Sequence(SequenceOperation, Wait),
+
     /// A stream command, awaiting the worker's answer.
     Stream(StreamOperation),
+
     /// A TX send.
     Send(Send),
+
     /// A stream-group operation's steps.
     Group(GroupRun),
+
     /// A power-up's temperature check, then its plan.
     Thermal(TemperatureRead, Machine, PowerUpPlan),
 }
@@ -216,16 +255,21 @@ enum Pending {
 enum SequenceOperation {
     /// The gateware build and hardware ID reads.
     Identity(IdentityRead),
+
     /// The Si5332 reference switch: state waits, polls and writes; and the reference it
     /// switches to.
     ReferenceClock(ClockSequence<SWITCH_WRITES>, ReferenceClock),
+
     /// A board RF operation.
     Radio(RadioRun),
+
     /// A stream group's engine registers, through the index window. A group step.
     /// Also a stream create's DSP-port writes, which need no window.
     Engine(Windowed<EngineSequence>),
+
     /// A TX create's gateware read, then its minimum-build check. A group step.
     TxGate(IdentityRead),
+
     /// The LO-leakage and IQ-imbalance calibration.
     Calibrate(Calibrate),
 }
@@ -238,6 +282,7 @@ enum SequenceOperation {
 enum Progress {
     /// It waits for its current action.
     Running(SequenceOperation, Wait),
+
     /// It ended with this result.
     Finished(SequenceOperation, Result<(), Error>),
 }
@@ -330,6 +375,7 @@ impl SequenceOperation {
 enum Wait {
     /// The worker's next result for this machine's transfer.
     Transfer(Machine),
+
     /// A sequence's wait, over at this instant; no I/O.
     Sleep(Instant),
 }
@@ -339,8 +385,10 @@ enum Wait {
 enum StreamState {
     /// Not open; it may open.
     Closed,
+
     /// Open: RX delivers blocks, TX takes sends.
     Open,
+
     /// An open or close failed, or RX failed: it must close before it opens again.
     Failed,
 }
@@ -395,18 +443,25 @@ enum StreamState {
 pub struct NativeUsb {
     /// Registration, deadlines and the worker's mailboxes.
     adapter: Adapter,
+
     /// Carried over from the blocking bus.
     session: Session,
+
     /// Origin of the machines' caller-supplied time.
     epoch: Instant,
+
     /// The operation in flight.
     pending: Option<Pending>,
+
     /// The RX stream.
     rx: StreamState,
+
     /// The TX stream.
     tx: StreamState,
+
     /// The stream group, from its first stream's transport open until it stops.
     group: Option<NativeGroup>,
+
     /// A test's hook between [`poll`](Self::poll)'s steps.
     #[cfg(test)]
     stepped: Option<StepHook>,
@@ -422,6 +477,7 @@ type StepHook = Box<dyn FnMut(PollStep, &NativeUsb) + marker::Send>;
 pub(in super::super) enum PollStep {
     /// The operation step found no event.
     Operation,
+
     /// The RX step found no event either; only the session's end is left to report.
     Rx,
 }

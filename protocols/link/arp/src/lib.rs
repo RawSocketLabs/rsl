@@ -41,8 +41,10 @@ pub mod inject;
 pub enum Operation {
     /// Request (1) — "who has `tpa`? tell `spa`".
     Request = 1,
+
     /// Reply (2) — "`tpa` is at `sha`".
     Reply = 2,
+
     /// Any other operation (RARP, `InARP`, …), preserved verbatim (dual-use).
     #[catch_all]
     Other(u16),
@@ -60,20 +62,28 @@ pub enum Operation {
 pub struct ArpPacket {
     /// Hardware type (1 = Ethernet).
     pub htype: u16,
+
     /// Protocol type — an `EtherType` (`0x0800` = IPv4).
     pub ptype: EtherType,
+
     /// Hardware address length (6 for a MAC).
     pub hlen: u8,
+
     /// Protocol address length (4 for IPv4).
     pub plen: u8,
+
     /// The operation (request / reply).
     pub oper: Operation,
+
     /// Sender hardware (MAC) address.
     pub sha: [u8; 6],
+
     /// Sender protocol (IPv4) address.
     pub spa: Ipv4Addr,
+
     /// Target hardware (MAC) address.
     pub tha: [u8; 6],
+
     /// Target protocol (IPv4) address.
     pub tpa: Ipv4Addr,
 }

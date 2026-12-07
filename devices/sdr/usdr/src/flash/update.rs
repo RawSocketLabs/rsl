@@ -167,6 +167,7 @@ pub enum UpdateError {
     AlreadyFlashed {
         /// The slot.
         slot: Slot,
+
         /// The build.
         build: u32,
     },
@@ -193,6 +194,7 @@ pub enum UpdateError {
     VerifyFailed {
         /// Blocks of 256 bytes that differ.
         blocks: usize,
+
         /// The first differing block's flash address.
         first: u32,
     },

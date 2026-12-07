@@ -22,15 +22,20 @@ mod macro_ {
     enum Rdata {
         #[bin(magic = 1u16)]
         A(u32), // tuple newtype
+
         #[bin(magic = 2u16)]
         Port { lo: u8, hi: u8 }, // struct variant
+
         #[bin(magic = 3u16)]
         Nested(#[nested] Inner), // a nested #[bin] message
+
         #[bin(magic = 0u16)]
         Ping, // unit variant: magic only
+
         #[catch_all]
         Other {
             magic: u16, // first field captures the unmatched discriminant
+
             #[br(count = 2)]
             raw: Vec<u8>,
         },
@@ -94,11 +99,14 @@ mod macro_ {
     enum Chunk {
         #[bin(magic = b"IHDR")]
         Header { width: u16, height: u16 },
+
         #[bin(magic = b"IDAT")]
         Data(u8),
+
         #[catch_all]
         Other {
             magic: [u8; 4],
+
             #[br(count = 1)]
             rest: Vec<u8>,
         },
@@ -152,6 +160,7 @@ mod macro_ {
     enum Closed {
         #[bin(magic = 1u8)]
         One(u8),
+
         #[bin(magic = 2u8)]
         Two(u8),
     }
@@ -169,6 +178,7 @@ mod macro_ {
     enum Pre {
         #[bin(magic = 1u8)]
         A(u16),
+
         #[bin(magic = 2u8)]
         B,
     }
@@ -188,6 +198,7 @@ mod macro_ {
     enum Body {
         #[bin(tag = 1)]
         Login(u32),
+
         #[bin(tag = 2)]
         Data { n: u8 },
     }
@@ -196,6 +207,7 @@ mod macro_ {
     #[derive(Debug, PartialEq)]
     struct Packet {
         kind: u16,
+
         #[br(ctx { kind })]
         body: Body,
     }
@@ -223,6 +235,7 @@ mod macro_ {
         #[br(temp)]
         #[bw(calc = self.body.tag())]
         kind: u16,
+
         #[br(ctx { kind })]
         body: Body,
     }
@@ -329,11 +342,14 @@ mod macro_ {
     enum Hybrid {
         #[bin(tag = 1)]
         Known(u16),
+
         #[bin(magic = b"EXT")]
         Extended { sub: u8 },
+
         #[catch_all]
         Unknown {
             magic: [u8; 3],
+
             #[br(count = 1)]
             rest: Vec<u8>,
         },
@@ -370,8 +386,10 @@ mod macro_ {
     enum Frame {
         #[bin(magic = b"LOGIN")]
         Login { user: u32 },
+
         #[bin(magic = b"BYE")]
         Bye,
+
         #[catch_all]
         Unknown {
             #[br(count = 2)]
@@ -421,8 +439,10 @@ mod macro_ {
     enum Probe {
         #[bin(magic = b"PING")]
         Ping,
+
         #[bin(magic = b"BYE")]
         Bye,
+
         #[catch_all]
         Unknown {
             #[br(count = 2)]
@@ -467,10 +487,13 @@ mod macro_ {
     enum Wire {
         #[bin(magic = b"PING")]
         Ping,
+
         #[bin(magic = b"PONG")]
         Pong,
+
         Raw {
             len: u8,
+
             #[br(count = len)]
             body: Vec<u8>,
         },
@@ -509,6 +532,7 @@ mod macro_ {
     enum Msg {
         #[bin(tag = 1, magic = b"LI")]
         Login(u32),
+
         #[bin(tag = 2)]
         Ping, // no signature
     }
@@ -539,6 +563,7 @@ mod macro_ {
     enum SharedSignature {
         #[bin(tag = 1, magic = b"OK")]
         Short(u8),
+
         #[bin(tag = 2, magic = b"OK")]
         Long(u16),
     }
@@ -548,6 +573,7 @@ mod macro_ {
     enum PrefixMagic {
         #[bin(magic = b"AB")]
         Long,
+
         #[bin(magic = b"A")]
         Short,
     }
@@ -570,8 +596,10 @@ mod macro_ {
     enum HybridSignature {
         #[bin(tag = 1, magic = b"OK")]
         Tagged(u16),
+
         #[bin(magic = b"OK")]
         ByMagic(u16),
+
         #[bin(magic = b"NO")]
         Refused,
     }
@@ -601,6 +629,7 @@ mod macro_ {
     enum SharedMagic {
         #[bin(magic = 1u8)]
         Short { a: u8 },
+
         #[bin(magic = 1u8)]
         Long { a: u8, b: u16 },
     }
@@ -628,6 +657,7 @@ mod macro_ {
     enum Exchange {
         #[bin(magic = 1u8)]
         Req { id: u16 },
+
         #[bin(magic = 1u8)]
         Resp { id: u16 },
     }
@@ -636,6 +666,7 @@ mod macro_ {
     enum ExchangeOut {
         #[bin(magic = 1u8)]
         Req(u16),
+
         #[bin(magic = 0x01u8)]
         Resp(u16),
     }
@@ -667,12 +698,15 @@ mod macro_ {
     enum Tlv {
         #[bin(magic = 1u8)]
         Ping,
+
         #[catch_all]
         Unknown {
             magic: u8,
+
             #[br(temp)]
             #[bw(calc = u8::try_from(body.len()).unwrap())]
             len: u8,
+
             #[br(count = len)]
             body: Vec<u8>,
         },
@@ -706,6 +740,7 @@ mod macro_ {
         #[bin(magic = 1u8)]
         Blob {
             n: u8,
+
             #[br(ctx { n })]
             data: SizedBlob,
         },
@@ -752,13 +787,17 @@ mod macro_ {
     enum Mixed {
         #[bin(magic = b"AB")]
         Short(u8),
+
         // Never chosen: `AB` is tried first and is its prefix.
         #[bin(magic = b"ABCDEF")]
         Shadowed(u8),
+
         #[bin(magic = b"CDEFGH")]
         Long(u8),
+
         #[bin(magic = b"CD")]
         Prefix(u8),
+
         Other {
             tag: u8,
             value: u8,

@@ -64,8 +64,10 @@ pub(crate) const fn type2(op: u32, count: u32) -> u32 {
 pub(crate) struct Bitstream {
     /// The words so far.
     words: Vec<u32>,
+
     /// The CRC since the last CRC word or reset.
     crc: u32,
+
     /// The register a type 2 packet continues.
     last_register: u16,
 }
@@ -151,12 +153,16 @@ fn fold(crc: u32, register: u16, value: u32) -> u32 {
 pub(crate) struct Facts {
     /// Its FPGA's JTAG ID code.
     pub(crate) device_id: u32,
+
     /// Its warm-boot address: the master offset for a golden image, 0 for a master image.
     pub(crate) warm_boot_start: u32,
+
     /// Its build stamp.
     pub(crate) build: u32,
+
     /// Whether it ends with IPROG, as a golden image does.
     pub(crate) reprograms: bool,
+
     /// Frame data words: the image's bulk.
     pub(crate) frames: u32,
 }

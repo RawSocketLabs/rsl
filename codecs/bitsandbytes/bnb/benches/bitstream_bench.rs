@@ -12,6 +12,7 @@ use std::hint::black_box;
 #[repr(u64)]
 enum Sync {
     BaseVoice = 0x755F_D7DF_75F7,
+
     #[catch_all]
     Unknown(u48),
 }
@@ -26,9 +27,12 @@ struct Burst {
 #[derive(BitDecode, BitEncode, Copy, Clone)]
 struct Frame {
     cc: u4,
+
     dt: u4,
+
     #[nested]
     burst: Burst,
+
     crc: [u8; 2],
 }
 
@@ -144,6 +148,7 @@ fn bench_sub_byte(c: &mut Criterion) {
 enum NumericDispatch {
     #[bin(magic = 1u8)]
     Value(u32),
+
     #[bin(magic = 2u8)]
     Empty,
 }
@@ -153,6 +158,7 @@ enum NumericDispatch {
 enum BytesDispatch {
     #[bin(magic = b"DATA")]
     Value(u32),
+
     #[bin(magic = b"STOP")]
     Empty,
 }
@@ -256,18 +262,25 @@ fn probe_bytes(valid: bool) {
 enum MixedMagic {
     #[bin(magic = b"AB")]
     First(u32),
+
     #[bin(magic = b"CDE")]
     Second(u32),
+
     #[bin(magic = b"FGHI")]
     Third(u32),
+
     #[bin(magic = b"JK")]
     Fourth(u32),
+
     #[bin(magic = b"LMNOP")]
     Fifth(u32),
+
     #[bin(magic = b"QRS")]
     Sixth(u32),
+
     #[bin(magic = b"TUVWXY")]
     Seventh(u32),
+
     #[bin(magic = b"Z0")]
     Eighth(u32),
 }

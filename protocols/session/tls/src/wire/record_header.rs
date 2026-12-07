@@ -17,8 +17,10 @@ use super::{ContentType, ProtocolVersion};
 pub struct RecordHeader {
     /// The protocol the fragment belongs to.
     pub content_type: ContentType,
+
     /// The record-layer version.
     pub version: ProtocolVersion,
+
     /// Length in bytes of the fragment that follows.
     pub length: u16,
 }

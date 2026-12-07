@@ -18,6 +18,7 @@ pub struct Ip<P> {
     /// The IPv4 header. `total_length`, `protocol`, and `header_checksum` are recomputed by the
     /// compliant `encode` and emitted verbatim by `encode_raw` — set them to forge.
     pub header: Ipv4Header,
+
     /// The encapsulated payload (a transport layer, or raw bytes).
     pub payload: P,
 }

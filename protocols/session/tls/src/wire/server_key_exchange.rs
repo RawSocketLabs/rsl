@@ -15,6 +15,7 @@ use super::{NamedGroup, SignatureScheme};
 pub enum EcCurveType {
     /// The curve is identified by a [`NamedGroup`].
     NamedCurve = 3,
+
     /// Any other curve type, preserved verbatim.
     #[catch_all]
     Other(u8),
@@ -35,8 +36,10 @@ pub enum EcCurveType {
 pub struct ServerEcdhParams {
     /// How the curve is described.
     pub curve_type: EcCurveType,
+
     /// The group the key is on.
     pub named_group: NamedGroup,
+
     /// The public key: an uncompressed point for the NIST curves, the 32- or 56-byte
     /// u-coordinate for X25519 and X448.
     #[brw(count_prefix = u8)]
@@ -54,8 +57,10 @@ pub struct ServerEcdhParams {
 pub struct ServerKeyExchange {
     /// The server's ephemeral key and group.
     pub params: ServerEcdhParams,
+
     /// The algorithm the signature was made with.
     pub algorithm: SignatureScheme,
+
     /// The signature over the client random, the server random and `params`.
     #[brw(count_prefix = u16)]
     pub signature: Vec<u8>,

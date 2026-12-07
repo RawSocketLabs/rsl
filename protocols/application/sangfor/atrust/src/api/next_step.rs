@@ -17,6 +17,7 @@ pub struct NextStep {
     /// The next service, possibly empty.
     #[serde(deserialize_with = "or_default")]
     pub next_service: String,
+
     /// The candidates for the next step.
     #[serde(deserialize_with = "objects")]
     pub next_service_list: Vec<NextEntry>,
@@ -30,9 +31,11 @@ pub struct NextEntry {
     /// The id of the step.
     #[serde(deserialize_with = "or_default")]
     pub auth_id: String,
+
     /// The step's service.
     #[serde(deserialize_with = "or_default")]
     pub auth_type: String,
+
     /// A refinement of the service.
     #[serde(deserialize_with = "or_default")]
     pub sub_type: String,

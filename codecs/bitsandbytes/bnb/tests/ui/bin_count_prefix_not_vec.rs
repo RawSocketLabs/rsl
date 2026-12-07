@@ -5,6 +5,7 @@ use bnb::bin;
 #[bin]
 struct Frame {
     tag: bnb::u4,
+
     #[brw(count_prefix = u16)]
     value: u32,
 }

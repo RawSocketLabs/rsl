@@ -53,6 +53,7 @@ impl crypto::RandomSource for Counting {
 #[derive(Default)]
 pub(crate) struct Script {
     steps: std::collections::VecDeque<(&'static str, std::io::Result<sangfor_atrust::api::Reply>)>,
+
     /// The requests received, in order.
     pub(crate) seen: Vec<http1::Request>,
 }
@@ -153,19 +154,26 @@ pub(crate) fn header<'a>(request: &'a http1::Request, name: &str) -> Option<&'a 
 pub(crate) struct Node {
     /// What the node sends, one piece per read. When they run out the connection has ended.
     incoming: std::collections::VecDeque<Vec<u8>>,
+
     /// Everything written to the node.
     pub(crate) written: Vec<u8>,
+
     /// How much had been written at the last flush.
     pub(crate) flushed: usize,
+
     /// How many writes were made.
     pub(crate) writes: usize,
+
     /// How many times the write side was closed, successfully.
     pub(crate) write_closes: usize,
+
     /// How many reads are interrupted before one succeeds.
     pub(crate) interruptions: usize,
+
     /// When set, the write that would pass this many bytes in all stops there and the next
     /// one times out, once.
     pub(crate) write_limit: Option<usize>,
+
     /// How many closes of the write side time out before one succeeds.
     pub(crate) failing_closes: usize,
 }

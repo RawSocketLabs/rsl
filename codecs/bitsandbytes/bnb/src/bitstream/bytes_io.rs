@@ -23,8 +23,11 @@ use super::{BitError, BitReader, BitWriter, Layout, SeekSource, Sink, Source};
 #[derive(Clone, Debug)]
 pub struct BytesReader {
     data: bytes::Bytes,
+
     bit_pos: usize,
+
     layout: Layout,
+
     /// Nesting of generated element loops; see [`MAX_DECODE_DEPTH`](super::MAX_DECODE_DEPTH).
     depth: u16,
 }

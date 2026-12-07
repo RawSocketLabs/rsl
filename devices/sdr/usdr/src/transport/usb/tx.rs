@@ -76,6 +76,7 @@ impl TxQueue for OutQueue {
 struct Shape {
     /// The most sample bytes one block takes, excluding the header.
     block_bytes: usize,
+
     /// Bytes per sample across all channels (libusdr's `bits_per_all_chs` / 8).
     sample_bytes: usize,
 }
@@ -84,12 +85,16 @@ struct Shape {
 pub(super) struct Tx<Q: TxQueue> {
     /// Owns in-flight transfers even after a failure.
     queue: Q,
+
     /// The block sizes.
     shape: Shape,
+
     /// Transfers submitted and not yet waited for.
     in_flight: usize,
+
     /// The buffer the next commit fills, taken by [`Tx::acquire`].
     ready: Option<Q::Buffer>,
+
     /// Failed transfer or incomplete cancellation.
     failed: bool,
 }
@@ -298,6 +303,7 @@ fn header(time: Option<u64>, len: usize, sample_bytes: usize) -> [u8; HEADER] {
 pub(super) struct TxStatus {
     /// Sends counted so far, wrapping as libusdr's `unsigned` does.
     sends: u32,
+
     /// The last reading; zeros before the first.
     words: [u32; 4],
 }

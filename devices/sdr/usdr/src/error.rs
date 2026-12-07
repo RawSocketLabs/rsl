@@ -31,9 +31,11 @@ pub enum Error {
         #[source]
         source: BusError,
     },
+
     /// The board revision (HWID bits 15:8) is not one this driver supports.
     #[error("unsupported uSDR board revision {0}")]
     UnsupportedRevision(u8),
+
     /// A chip identified itself with an unexpected ID.
     #[error("{chip} reports ID {found:#x}, expected {expected:#x}")]
     #[non_exhaustive]
@@ -47,9 +49,11 @@ pub enum Error {
         /// The ID read.
         found: u32,
     },
+
     /// No chip answered where one must be.
     #[error("{0} not found")]
     ChipMissing(&'static str),
+
     /// The board is too hot for the thermal policy.
     #[error("board at {celsius:.1} °C, limit {limit:.1} °C")]
     #[non_exhaustive]
@@ -60,6 +64,7 @@ pub enum Error {
         /// The limit it was compared with.
         limit: f32,
     },
+
     /// Custom thermal limits out of order or past the hard stop.
     #[error("invalid thermal limits: start {start}, stop {stop}, resume {resume}")]
     #[non_exhaustive]
@@ -73,6 +78,7 @@ pub enum Error {
         /// Requested resume limit.
         resume: f32,
     },
+
     /// A sample rate the board cannot run at.
     #[error("unsupported sample rate {0} S/s")]
     UnsupportedSampleRate(u32),

@@ -12,14 +12,19 @@ use bnb::BitEnum;
 pub enum NamedGroup {
     /// NIST P-256.
     Secp256r1 = 23,
+
     /// NIST P-384.
     Secp384r1 = 24,
+
     /// NIST P-521.
     Secp521r1 = 25,
+
     /// Curve25519.
     X25519 = 29,
+
     /// Curve448.
     X448 = 30,
+
     /// Any other group, preserved verbatim.
     #[catch_all]
     Other(u16),

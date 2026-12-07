@@ -14,16 +14,22 @@ use super::{NamedGroup, SignatureScheme, list::write_list16};
 pub enum ExtensionType {
     /// `server_name` (RFC 6066 §3).
     ServerName = 0,
+
     /// `supported_groups`, originally `elliptic_curves` (RFC 8422 §5.1.1).
     SupportedGroups = 10,
+
     /// `ec_point_formats` (RFC 8422 §5.1.2).
     EcPointFormats = 11,
+
     /// `signature_algorithms` (RFC 5246 §7.4.1.4.1).
     SignatureAlgorithms = 13,
+
     /// `extended_master_secret` (RFC 7627 §5.1).
     ExtendedMasterSecret = 0x0017,
+
     /// `renegotiation_info` (RFC 5746 §3.2).
     RenegotiationInfo = 0xff01,
+
     /// Any other extension, preserved verbatim.
     #[catch_all]
     Other(u16),
@@ -40,6 +46,7 @@ pub enum ExtensionType {
 pub struct Extension {
     /// Which extension this is.
     pub extension_type: ExtensionType,
+
     /// The extension's data, uninterpreted.
     #[brw(count_prefix = u16)]
     pub data: Vec<u8>,
@@ -49,6 +56,7 @@ pub struct Extension {
 #[bin(big)]
 struct ServerName {
     name_type: u8,
+
     #[brw(count_prefix = u16)]
     name: Vec<u8>,
 }

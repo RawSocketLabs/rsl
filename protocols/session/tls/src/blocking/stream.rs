@@ -28,7 +28,9 @@ use crate::{Client, ClientConfig, client};
 /// tests.
 pub struct Stream<'a, T> {
     client: Client<'a>,
+
     transport: T,
+
     /// Bytes read from the transport that the client has not taken yet.
     pending: Vec<u8>,
 }

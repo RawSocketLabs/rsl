@@ -16,8 +16,11 @@ use bnb::{BitEnum, bin, u3, u4, u14};
 #[repr(u8)]
 enum DriveMode {
     Eco = 0,
+
     Normal = 1,
+
     Sport = 2,
+
     #[catch_all]
     Other(u3),
 }

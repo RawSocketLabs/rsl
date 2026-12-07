@@ -74,8 +74,10 @@ pub(crate) fn configure(target: SpiAddr, plan: &Plan) -> Script {
 pub(crate) struct WaitLock {
     /// The plan uses the multiplier, so there is a lock to wait for.
     multiplies: bool,
+
     /// The wait.
     poll: LockPoll,
+
     /// The state machine clock's switch-off, once locked.
     switch_off: Lenient<Script>,
 }

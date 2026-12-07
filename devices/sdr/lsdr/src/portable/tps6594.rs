@@ -51,10 +51,13 @@ pub(crate) const IDENTIFICATION: [Reg; 3] = [Reg::DeviceRevision, Reg::NvmCode1,
 pub(crate) enum Buck {
     /// Buck 1.
     B1,
+
     /// Buck 2.
     B2,
+
     /// Buck 3.
     B3,
+
     /// Buck 4.
     B4,
 }

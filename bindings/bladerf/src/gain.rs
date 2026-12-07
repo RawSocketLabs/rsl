@@ -19,6 +19,7 @@ use crate::{BladeRFChannel, BladeRFGainMode, BladeRfError};
 pub enum BladeRFRxGain {
     /// The RFIC's automatic gain control, with the given loop.
     Agc(BladeRFAgc),
+
     /// Manual gain: the overall system gain in dB. libbladeRF clamps it into
     /// the range valid at the current frequency (see
     /// [`BladeRF::get_gain_range`](crate::BladeRF::get_gain_range)).
@@ -30,10 +31,13 @@ pub enum BladeRFRxGain {
 pub enum BladeRFAgc {
     /// The device's default AGC loop.
     Default,
+
     /// Fast attack: reacts to bursts within the packet.
     FastAttack,
+
     /// Slow attack: for continuous signals.
     SlowAttack,
+
     /// Hybrid of the slow and fast loops.
     Hybrid,
 }

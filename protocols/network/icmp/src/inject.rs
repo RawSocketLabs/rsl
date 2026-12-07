@@ -19,6 +19,7 @@ pub struct Icmp<P> {
     /// The ICMP header. `checksum` is recomputed by the compliant `encode` (over header + data)
     /// and emitted verbatim by `encode_raw` — set it here to forge.
     pub header: IcmpHeader,
+
     /// The message data (the Echo payload, or an error's embedded packet).
     pub payload: P,
 }

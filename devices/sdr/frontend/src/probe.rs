@@ -209,6 +209,7 @@ mod tests {
     struct EmptyConnector {
         /// I2C devices addressed, in order.
         i2c: Vec<I2cAddr>,
+
         /// Register writes and SPI exchanges.
         other: usize,
     }

@@ -11,8 +11,10 @@ mod macro_ {
     #[derive(Debug, PartialEq, Eq, Clone)]
     struct Frame {
         flags: u4,
+
         #[br(restore_position)]
         peek: u8, // peek the byte at the value's offset...
+
         value: u16, // ...then read the full value from the same offset
     }
 
@@ -41,6 +43,7 @@ mod macro_ {
         #[br(restore_position)]
         #[bw(calc = self.value.to_be_bytes()[0])]
         peek: u8,
+
         value: u16,
     }
 

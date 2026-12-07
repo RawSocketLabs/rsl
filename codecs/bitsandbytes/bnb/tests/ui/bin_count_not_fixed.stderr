@@ -1,7 +1,7 @@
 error[E0277]: the trait bound `Msg: FixedBitLen` is not satisfied
-  --> tests/ui/bin_count_not_fixed.rs:14:14
+  --> tests/ui/bin_count_not_fixed.rs:16:14
    |
-14 |     let _ = <Msg as FixedBitLen>::BIT_LEN;
+16 |     let _ = <Msg as FixedBitLen>::BIT_LEN;
    |              ^^^ unsatisfied trait bound
    |
 help: the trait `FixedBitLen` is not implemented for `Msg`

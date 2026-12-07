@@ -146,6 +146,7 @@ pub(crate) mod normalization {
 pub enum BuilderError {
     /// A required field was not set; carries the field name.
     MissingField(&'static str),
+
     /// A soundness validator rejected the value; carries its message.
     Invalid(String),
 }

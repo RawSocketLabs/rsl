@@ -62,9 +62,12 @@ mod macro_ {
     #[bin(little, bits = lsb)]
     struct Canon {
         tag: u4,
+
         #[reserved]
         spare: u12,
+
         len: u32,
+
         #[reserved_with(0xFFFF_FFFF_FFFF_FFFF_u64)]
         ones: u64,
     }
@@ -111,6 +114,7 @@ mod macro_ {
     struct Variable {
         #[brw(count_prefix = u8)]
         body: Vec<u16>,
+
         tail: u32,
     }
 
@@ -139,9 +143,12 @@ mod macro_ {
     struct Mixed {
         #[brw(count_prefix = u32)]
         blob: Vec<u8>,
+
         digest: [u8; 5],
+
         #[brw(count_prefix = u16)]
         records: Vec<Record>,
+
         // Not on the wire, so not in the size.
         #[brw(ignore)]
         #[expect(dead_code, reason = "present on the struct, never encoded")]
@@ -195,10 +202,12 @@ mod macro_ {
         #[bin(big)]
         struct Derived {
             kind: u8,
+
             // Resolved on decode from `kind`; writes nothing.
             #[br(calc = u32::from(kind) * 2)]
             #[expect(dead_code, reason = "decode-side only")]
             doubled: u32,
+
             #[brw(count_prefix = u8)]
             body: Vec<u8>,
         }
@@ -206,9 +215,11 @@ mod macro_ {
         #[bin(big)]
         struct Peeked {
             kind: u8,
+
             // Read from the start again and the cursor restored; writes nothing.
             #[br(seek = 0usize.bytes(), restore_position)]
             again: u32,
+
             #[brw(count_prefix = u8)]
             body: Vec<u8>,
         }

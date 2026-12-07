@@ -10,6 +10,7 @@ pub(crate) const MAX_FRAME_BYTES: usize = 256;
 pub(crate) struct Frame {
     /// Command bytes, little-endian words.
     bytes: [u8; MAX_FRAME_BYTES],
+
     /// Bytes in use: a whole number of words, at least the header.
     len: usize,
 }
@@ -47,10 +48,13 @@ impl From<[u8; 12]> for Frame {
 pub(crate) enum Event<'a, E> {
     /// The command transfer completed successfully.
     Written { id: u64 },
+
     /// One complete register readback transfer (endpoint 0x81), borrowed for this transition.
     Readback { id: u64, packet: &'a [u8] },
+
     /// One complete notification transfer (endpoint 0x82), borrowed only for this transition.
     Notification { id: u64, packet: &'a [u8] },
+
     /// The identified transfer failed; hardware state may be uncertain.
     Failed { id: u64, error: E },
 }

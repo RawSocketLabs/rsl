@@ -22,12 +22,18 @@ use crate::error::Error;
 #[repr(C)]
 struct CtrlTransfer {
     request_type: u8,
+
     request: u8,
+
     value: u16,
+
     index: u16,
+
     length: u16,
+
     /// Milliseconds; 0 waits forever.
     timeout: u32,
+
     data: *mut c_void,
 }
 
@@ -38,21 +44,32 @@ struct CtrlTransfer {
 pub(crate) struct Urb {
     /// `USBDEVFS_URB_TYPE_*`.
     pub(crate) kind: u8,
+
     /// The endpoint address, direction bit included.
     pub(crate) endpoint: u8,
+
     /// Zero, or a negated errno, once reaped.
     pub(crate) status: i32,
+
     flags: u32,
+
     /// The transfer's memory.
     pub(crate) buffer: *mut c_void,
+
     /// Its length.
     pub(crate) buffer_length: i32,
+
     /// Bytes transferred, once reaped.
     pub(crate) actual_length: i32,
+
     start_frame: i32,
+
     number_of_packets: i32,
+
     error_count: i32,
+
     signr: u32,
+
     usercontext: *mut c_void,
 }
 

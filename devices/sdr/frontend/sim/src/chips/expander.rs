@@ -31,6 +31,7 @@ const CONFIG: usize = 6;
 pub(crate) struct Expander {
     /// Register contents, by command byte; the input registers are computed on read.
     regs: [u8; 8],
+
     /// A failed part whose input registers read all zeros, whatever the pins do.
     inputs_stuck_low: bool,
 }

@@ -60,18 +60,25 @@ pub(crate) const fn read(target: SpiAddr, reg: u8) -> SequenceAction {
 pub(crate) struct Modify {
     /// The chip, for failure reports.
     chip: &'static str,
+
     /// Where it answers.
     target: SpiAddr,
+
     /// The register.
     reg: u8,
+
     /// Each write's bits to set and to clear; the first `len` are used.
     steps: [(u16, u16); 3],
+
     /// How many writes follow the read.
     len: usize,
+
     /// The value read, once read.
     read: Option<u16>,
+
     /// Writes done.
     written: usize,
+
     /// An access failed.
     failed: bool,
 }

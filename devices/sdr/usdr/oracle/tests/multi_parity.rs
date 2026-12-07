@@ -79,14 +79,19 @@ fn plain(_: usize, board: SimBoard) -> SimBoard {
 struct Run {
     /// Each board's trace at the end.
     traces: Vec<Vec<Op>>,
+
     /// Each step's name and range on each board.
     windows: Vec<(&'static str, Vec<Range<usize>>)>,
+
     /// The board of every operation, in the order they were performed across boards.
     order: Vec<usize>,
+
     /// Each step's range in `order`.
     order_windows: Vec<Range<usize>>,
+
     /// Each receive's bytes, per device.
     received: Vec<Vec<Vec<u8>>>,
+
     /// The packets each board's TX core played.
     played: Vec<Vec<TxPacket>>,
 }
@@ -131,8 +136,10 @@ impl Run {
 struct Ordered {
     /// The board.
     sim: SimBus,
+
     /// Its index in the aggregate.
     index: usize,
+
     /// The shared order.
     order: Arc<Mutex<Vec<usize>>>,
 }
@@ -292,10 +299,13 @@ fn le_bytes(samples: &[Complex<i16>]) -> Vec<u8> {
 struct Scenario {
     /// libusdr's aggregate sync type and usdr's mode.
     sync: (&'static CStr, SyncMode),
+
     /// With a TX stream beside the RX one.
     with_tx: bool,
+
     /// Receives after the start (the sync must release the streams).
     receives: usize,
+
     /// Sends after the start, each with its time.
     sends: usize,
 }

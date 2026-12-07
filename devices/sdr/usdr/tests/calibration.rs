@@ -108,10 +108,13 @@ fn a_saved_rx_iq_result_reapplies_the_calibrated_correction() {
 enum Access {
     /// A register write.
     Write(u32, u32),
+
     /// A register read.
     Read(u32),
+
     /// An SPI exchange.
     Spi(u32),
+
     /// An I2C transfer.
     I2c,
 }
@@ -121,6 +124,7 @@ enum Access {
 struct Log {
     /// Every access, in order, the failed one included.
     accesses: Vec<Access>,
+
     /// The index of the access to fail, which never reaches the board.
     fail_at: Option<usize>,
 }
@@ -130,6 +134,7 @@ struct Log {
 struct Failing {
     /// The board.
     sim: SimBus,
+
     /// What it saw and what it fails.
     log: Arc<Mutex<Log>>,
 }

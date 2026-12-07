@@ -8,7 +8,9 @@ mod macro_ {
     #[repr(u8)]
     enum Kind {
         Named = 2,
+
         Sentinel = 255,
+
         #[catch_all]
         Other(u8) = 3,
     }
@@ -30,6 +32,7 @@ mod macro_ {
     #[repr(u8)]
     enum Nibble {
         Named = 2,
+
         #[catch_all]
         Other(u4),
     }
@@ -39,6 +42,7 @@ mod macro_ {
     #[repr(u8)]
     enum Wide {
         Named = 2,
+
         #[catch_all]
         Other(u128),
     }
@@ -85,6 +89,7 @@ mod macro_ {
     struct Checked {
         #[builder(default = Kind::Other(2))]
         kind: Kind,
+
         required: u8,
     }
 
@@ -235,11 +240,13 @@ mod macro_ {
     enum Payload {
         #[bin(magic = 1u8)]
         Tuple(Nested),
+
         #[bin(magic = 2u8)]
         Named {
             #[brw(count_prefix = u8)]
             kinds: Vec<Kind>,
         },
+
         #[bin(magic = 3u8)]
         Unit,
     }
@@ -295,18 +302,24 @@ mod macro_ {
     #[bin]
     struct Boundaries {
         ordinary: Kind,
+
         #[br(map = |raw: u8| Kind::Other(raw))]
         #[bw(map = variant_byte)]
         mapped: Kind,
+
         #[br(parse_with = read_kind)]
         #[bw(write_with = write_kind)]
         custom: Kind,
+
         #[brw(ignore)]
         ignored: Kind,
+
         #[br(calc = Kind::Other(2))]
         logical: Kind,
+
         #[bw(calc = Kind::Named)]
         calculated: Kind,
+
         #[reserved_with(Kind::Named)]
         reserved: Kind,
     }
@@ -346,14 +359,18 @@ mod macro_ {
     #[bit_stream(allow_byte_aligned)]
     struct Bare {
         ordinary: Kind,
+
         #[br(try_map = |raw: u8| Ok::<_, &'static str>(Kind::Other(raw)))]
         #[bw(map = variant_byte)]
         mapped: Kind,
+
         #[br(parse_with = read_kind)]
         #[bw(write_with = write_kind)]
         custom: Kind,
+
         #[brw(ignore)]
         ignored: Kind,
+
         #[bw(calc = Kind::Named)]
         calculated: Kind,
     }

@@ -5,8 +5,10 @@ use bnb::bin;
 #[bin(forward_only)]
 struct Frame {
     a: bnb::u4,
+
     #[br(restore_position)]
     peek: u8,
+
     value: u16,
 }
 

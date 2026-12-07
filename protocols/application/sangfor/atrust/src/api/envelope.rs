@@ -25,8 +25,10 @@ const SESSION_INVALID: [i64; 2] = [10_000_004, 75_500_002];
 pub struct Envelope<'a> {
     /// The result code: zero for success. Absent when the answer has none.
     pub code: Option<i64>,
+
     /// The gateway's message. Empty when the answer has none.
     pub message: String,
+
     /// The answer's payload, unparsed.
     data: Option<&'a RawValue>,
 }
@@ -37,9 +39,11 @@ struct Wire<'a> {
     /// The result code.
     #[serde(default)]
     code: Option<i64>,
+
     /// The message.
     #[serde(default, deserialize_with = "or_default")]
     message: String,
+
     /// The payload.
     #[serde(default, borrow)]
     data: Option<&'a RawValue>,

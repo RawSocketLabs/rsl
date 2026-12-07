@@ -107,6 +107,7 @@ impl fmt::Debug for HmacSha384Tag {
 pub struct HmacSha384 {
     /// SHA-384 state after `K0 XOR ipad`, followed by message bytes accepted so far.
     inner: Sha384,
+
     /// SHA-384 state after the complete `K0 XOR opad` block.
     outer: Sha384,
 }

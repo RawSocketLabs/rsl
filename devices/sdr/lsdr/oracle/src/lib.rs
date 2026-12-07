@@ -71,6 +71,7 @@ unsafe extern "C" {
 pub struct Oracle {
     /// The open libusdr device; `None` once closed.
     dev: Option<NonNull<c_void>>,
+
     /// Held for the oracle's lifetime; see [`SESSION`].
     _session: MutexGuard<'static, ()>,
 }
@@ -81,6 +82,7 @@ pub struct Oracle {
 pub struct OpenError {
     /// The negative errno libusdr returned.
     pub errno: i32,
+
     /// The board, with the trace of everything libusdr did before failing.
     pub board: Box<SimBoard>,
 }

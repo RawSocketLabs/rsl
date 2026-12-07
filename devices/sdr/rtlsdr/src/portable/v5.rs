@@ -61,10 +61,13 @@ pub const GAIN_REGISTERS: [u8; 3] = [0x05, 0x07, 0x0c];
 struct RateRow {
     /// The row's highest rate.
     max_rate: u32,
+
     /// The IF, in hertz: the LO sits this far above the tuned frequency.
     if_hz: u32,
+
     /// Tuner R10.
     r10: u8,
+
     /// Tuner R11.
     r11: u8,
 }
@@ -174,10 +177,13 @@ const RATE_TABLE: [RateRow; 16] = [
 pub struct RatePlan {
     /// The resampler ratio, as sent.
     pub ratio: u32,
+
     /// The IF, in hertz.
     pub if_hz: u32,
+
     /// The three IF bytes from page 1 [`IF_REGISTER`] on.
     pub if_bytes: [u8; 3],
+
     /// Tuner R10 and R11.
     pub filter: [u8; 2],
 }
@@ -271,8 +277,10 @@ fn band(table: &[(u32, u8)], lo_hz: u32) -> u8 {
 pub struct TunePlan {
     /// R23, R26 (auto-tune clock bits clear) and R27, written before the PLL.
     pub bands: [u8; 3],
+
     /// R16 to R22.
     pub pll: [u8; 7],
+
     /// R26 after the PLL.
     pub r26_after: u8,
 }
@@ -375,6 +383,7 @@ const AUTO: [u8; 3] = [0x03, 0x75, 0x6b];
 pub enum Gain {
     /// The tuner's own gain control.
     Auto,
+
     /// A manual step.
     Manual(GainStep),
 }

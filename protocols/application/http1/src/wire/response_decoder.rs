@@ -9,14 +9,19 @@ use crate::{Error, Limits};
 enum State {
     /// The status line and header fields.
     Head,
+
     /// A body of known length, with this many bytes still to come.
     Length(u64),
+
     /// A chunked body.
     Chunked(ChunkedDecoder),
+
     /// A body that ends when the connection does.
     UntilClose,
+
     /// The whole response has been read.
     Done,
+
     /// Decoding failed.
     Failed,
 }
@@ -36,15 +41,23 @@ enum State {
 #[derive(Debug)]
 pub struct ResponseDecoder {
     method: Vec<u8>,
+
     limits: Limits,
+
     state: State,
+
     /// The head's bytes so far.
     buffer: Vec<u8>,
+
     /// How much of `buffer` has been searched for the end of the head.
     scanned: usize,
+
     interim: u8,
+
     head: Option<ResponseHead>,
+
     framing: BodyFraming,
+
     body: Vec<u8>,
 }
 

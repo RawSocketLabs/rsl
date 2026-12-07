@@ -168,7 +168,9 @@ mod macro_ {
     #[derive(Debug, PartialEq)]
     struct Fixed {
         lead: u3,
+
         tag: [u8; 4],
+
         #[brw(count_prefix = u8)]
         body: Vec<u8>,
     }

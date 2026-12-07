@@ -6,6 +6,7 @@ use bnb::bitfield;
 struct Reversed {
     #[bits(15..=11)] // reversed: ranges are written low..=high (i.e. 11..=15)
     opcode: bnb::u5,
+
     #[bits(0..=10)]
     rest: bnb::u11,
 }

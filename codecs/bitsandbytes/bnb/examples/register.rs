@@ -12,11 +12,15 @@ use bnb::{bin, u3, u4, u5};
 #[derive(Debug, PartialEq, Eq, Clone)]
 struct Register {
     mode: u3,
+
     #[reserved]
     rsv: u5, // must-be-zero; fills byte 0 (3 + 5)
+
     #[br(pad_before = 1.bytes())] // a reserved gap byte before the value word
     value: u16,
+
     cmd: u4,
+
     #[reserved_with(u4::new(0xF))]
     guard: u4, // must-be-one; fills the last byte (4 + 4)
 }

@@ -9,8 +9,10 @@ use super::ResponseHead;
 pub struct Response {
     /// The status line and header fields.
     pub head: ResponseHead,
+
     /// The body with any transfer coding removed. Empty when there is none.
     pub body: Vec<u8>,
+
     /// Whether the server left the connection usable for another request: an HTTP/1.1
     /// response, with no `Connection: close`, whose body ended on its own (RFC 9112 §9.3).
     /// A caller that asked for the connection to be closed should ignore this.

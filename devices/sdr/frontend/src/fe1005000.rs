@@ -196,6 +196,7 @@ const ACTIONS: usize = SETUP.len() + 2 * CHECK.len();
 pub struct Fe1005000Probe {
     /// Actions completed; past [`ACTIONS`] once one failed.
     done: usize,
+
     /// The last two registers read back: `GCR1`, then `GCR2`.
     read_back: [u8; 2],
 }
@@ -274,10 +275,13 @@ const BATCH: usize = 14;
 struct Batch {
     /// The exchanges, the first `len` of them used.
     exchanges: [Exchange; BATCH],
+
     /// How many are used.
     len: usize,
+
     /// Actions completed; past the batch's once one failed.
     done: usize,
+
     /// The byte the last expander read returned.
     read: u8,
 }
@@ -346,6 +350,7 @@ impl Sequence for Batch {
 pub struct Fe1005000Control {
     /// The exchanges, up to the refusal.
     batch: Batch,
+
     /// Why the control was refused.
     refused: Option<&'static str>,
 }
@@ -525,12 +530,16 @@ pub enum Fe1005000Setting {
 pub struct Fe1005000 {
     /// The band switched in.
     band: Fe1005000Band,
+
     /// The first IF filter.
     if_filter: Fe1005000IfFilter,
+
     /// The LNA preselector (`gain`), of which two bits are used.
     preselector: u8,
+
     /// The attenuation, in 0.25 dB steps (`atten`).
     attenuation: u8,
+
     /// The frequency last asked for, in kHz (`lofreq_khz`).
     frequency_khz: u32,
 }
@@ -1015,6 +1024,7 @@ mod tests {
     struct FailingLo {
         /// The SPI-extension configuration last written.
         config: u32,
+
         /// The SPI words shifted out, with the configuration selected for each.
         words: Vec<(u32, u32)>,
     }

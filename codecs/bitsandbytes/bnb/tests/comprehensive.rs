@@ -111,8 +111,10 @@ mod macro_ {
     struct Widths {
         #[bits(5)]
         a: u8,
+
         #[bits(7)]
         b: u8,
+
         #[bits(4)]
         c: u8,
     }
@@ -122,8 +124,10 @@ mod macro_ {
     struct Ranges {
         #[bits(11..=15)]
         a: u8,
+
         #[bits(4..=10)]
         b: u8,
+
         #[bits(0..=3)]
         c: u8,
     }
@@ -167,8 +171,10 @@ mod macro_ {
     struct WidthsLsb {
         #[bits(5)]
         a: u8,
+
         #[bits(7)]
         b: u8,
+
         #[bits(4)]
         c: u8,
     }
@@ -231,10 +237,13 @@ mod macro_ {
     #[derive(Clone, Copy)]
     struct NarrowSlots {
         head: u4,
+
         #[bits(3)]
         small: u5, // a 5-bit `UInt` in a 3-bit slot (bits 9..=11)
+
         #[bits(4)]
         octet: Octet, // an 8-bit custom type in a 4-bit slot (bits 5..=8)
+
         tail: u5,
     }
 
@@ -363,7 +372,9 @@ mod macro_ {
     #[bit_enum(u2)]
     enum WithCatch {
         Zero,
+
         One,
+
         #[catch_all]
         Rest(u2),
     }
@@ -418,8 +429,11 @@ mod macro_ {
     #[repr(u8)]
     enum VendorId {
         Acme = 1,
+
         Globex = 7,
+
         Initech = 200,
+
         #[catch_all]
         Unknown(u8),
     }

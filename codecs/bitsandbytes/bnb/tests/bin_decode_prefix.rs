@@ -21,6 +21,7 @@ mod macro_ {
     #[derive(Debug, PartialEq, Eq)]
     struct Record {
         tag: u8,
+
         #[brw(count_prefix = u16)]
         body: Vec<u8>,
     }
@@ -60,6 +61,7 @@ mod macro_ {
     enum Address {
         #[bin(magic = 1u8)]
         V4([u8; 4]),
+
         #[bin(magic = 4u8)]
         V6([u8; 16]),
     }

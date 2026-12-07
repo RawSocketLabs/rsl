@@ -11,8 +11,10 @@ struct Hdr {
 #[bin(big, auto_len(hdr.n = count(a), hdr.n = count(b)))]
 struct Msg {
     hdr: Hdr,
+
     #[br(count = hdr.n.to_count())]
     a: Vec<u8>,
+
     #[br(count = hdr.n.to_count())]
     b: Vec<u8>,
 }

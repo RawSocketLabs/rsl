@@ -8,6 +8,7 @@ use super::Aes128GcmProtection;
 pub struct TrafficKeys {
     /// Protects records the client sends.
     pub client_write: Aes128GcmProtection,
+
     /// Protects records the server sends.
     pub server_write: Aes128GcmProtection,
 }

@@ -13,6 +13,7 @@ use super::error::Failure;
 pub(crate) enum Reg {
     /// Latest signed result, 1/128 °C per bit; `Temp_Result`, SNIS214E §8.6.1.
     Temperature = 0x00,
+
     /// Part and revision; `Device_ID`, SNIS214E §8.6.12.
     DeviceId = 0x0b,
 }
@@ -24,6 +25,7 @@ pub(crate) struct DeviceId {
     /// Device revision, `Rev`, bits 15:12; 1 on the TMP114.
     #[bits(12..=15)]
     pub(crate) revision: u4,
+
     /// Device ID, `ID`, bits 11:0; 0x114 on the TMP114.
     #[bits(0..=11)]
     pub(crate) device: u12,
@@ -37,6 +39,7 @@ const COUNTS_PER_CELSIUS: f32 = 128.0;
 pub(crate) struct TemperatureRequest {
     /// Where the TMP114 answers.
     pub(crate) dev: I2cAddr,
+
     /// Selects `Temp_Result`, SNIS214E §8.6.1.
     pub(crate) register: [u8; 1],
 }

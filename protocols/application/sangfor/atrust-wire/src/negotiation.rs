@@ -15,14 +15,18 @@ use bnb::bin;
 pub struct Negotiation {
     /// The protocol version, 5.
     pub version: u8,
+
     /// The methods offered: one, in every opening a client sends. Their count goes in front
     /// as one byte.
     #[brw(count_prefix = u8)]
     pub methods: Vec<u8>,
+
     /// The sub-negotiation marker, `'S'`.
     pub marker: u8,
+
     /// The sub-negotiation status byte.
     pub status: u8,
+
     /// The JSON document, uninterpreted. Its length goes in front as 16 bits.
     #[brw(count_prefix = u16)]
     pub json: Vec<u8>,

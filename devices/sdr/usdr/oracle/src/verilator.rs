@@ -34,9 +34,11 @@ unsafe extern "C" {
 pub struct Bridge {
     /// The bridge's device.
     dev: NonNull<c_void>,
+
     /// The open RX stream's block length, which the bridge's mapping of each buffer
     /// covers.
     rx_block: Option<u32>,
+
     /// libusdr's device registry and logging are process-global.
     _session: MutexGuard<'static, ()>,
 }

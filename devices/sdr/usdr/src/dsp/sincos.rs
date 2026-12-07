@@ -109,8 +109,10 @@ pub fn sin_cos_i16(phase: &[i16], sin: &mut [i16], cos: &mut [i16]) {
 pub struct Amplitude {
     /// The peak output value.
     pub gain: i16,
+
     /// Negate the sine.
     pub invert_sin: bool,
+
     /// Negate the cosine.
     pub invert_cos: bool,
 }
@@ -136,8 +138,10 @@ impl Amplitude {
 pub struct Tone {
     /// The next pair's phase.
     phase: i32,
+
     /// The phase step per pair.
     delta: i32,
+
     /// Output scaling.
     amplitude: Amplitude,
 }
@@ -193,14 +197,19 @@ impl Tone {
 pub struct Chirp {
     /// The phase before the next pair's step.
     phase: i32,
+
     /// The next phase step.
     delta: i32,
+
     /// The step below which the sweep restarts at `high` (`delta_phase[0]`).
     low: i32,
+
     /// The step above which the sweep restarts at `low` (`delta_phase[1]`).
     high: i32,
+
     /// The change in step per pair: `(high - low) / steps`.
     sweep: i32,
+
     /// Output scaling.
     amplitude: Amplitude,
 }
@@ -323,8 +332,10 @@ impl Chirp {
 pub struct ToneF32 {
     /// The next sample's phase, in turns.
     phase: f64,
+
     /// The phase step per sample, in turns.
     step: f64,
+
     /// The peak output value.
     amplitude: f32,
 }

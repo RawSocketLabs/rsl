@@ -23,6 +23,7 @@ use bnb::{BitReader, ErrorKind, StreamBitReader, bin};
 #[derive(Debug, PartialEq, Eq, Clone)]
 struct Event {
     code: u16,
+
     #[brw(count_prefix = u8)] // derived, never stored, checked at encode
     #[try_str]
     detail: Vec<u8>,

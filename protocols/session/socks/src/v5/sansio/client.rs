@@ -21,18 +21,25 @@ pub(crate) const MAX_FRAME_LEN: usize = 513;
 enum Phase {
     /// Sending the method offer.
     Greeting,
+
     /// Awaiting the server's method selection.
     Selection,
+
     /// Sending RFC 1929 credentials.
     Credentials,
+
     /// Awaiting the RFC 1929 status.
     Authentication,
+
     /// Sending the command request.
     Request,
+
     /// Awaiting the command reply.
     Reply,
+
     /// The reply succeeded; the bound endpoint and unread input await handoff.
     Established,
+
     /// A terminal error occurred or the result was taken.
     Closed,
 }
@@ -43,9 +50,11 @@ pub enum Step {
     /// Write [`Client::transmit`] and report accepted bytes with [`Client::sent`].
     /// Flush buffering transports before waiting for the reply.
     Transmit,
+
     /// Read at most [`Client::receive_limit`] bytes into [`Client::receive`], or
     /// report end of stream with [`Client::receive_eof`].
     Receive,
+
     /// The handshake succeeded; take the result with [`Client::finish`].
     Established,
 }
@@ -83,22 +92,31 @@ pub enum Step {
 pub struct Client {
     /// The message being sent or awaited.
     phase: Phase,
+
     /// The single authentication method offered.
     method: AuthMethod,
+
     /// Encoded RFC 1929 credentials, sent once the proxy selects them.
     credentials: Option<Vec<u8>>,
+
     /// The encoded command request, sent once authentication completes.
     request: Vec<u8>,
+
     /// The proxy's bound endpoint from a successful reply.
     bound: Option<Endpoint>,
+
     /// Encoded bytes of the message being sent.
     output: Vec<u8>,
+
     /// How many `output` bytes the driver has written.
     written: usize,
+
     /// Accepted input not yet decoded, including bytes after the reply.
     input: BitBuf,
+
     /// Additional bytes bnb needs before another decode attempt can succeed.
     missing: usize,
+
     /// Whether the proxy closed its side; the next decode treats input as finite.
     eof: bool,
 }

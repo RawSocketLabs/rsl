@@ -31,18 +31,25 @@ const SUITE: CipherSuite = CipherSuite::EcdheRsaWithAes128GcmSha256;
 enum State {
     /// The server's reply to the `ClientHello`.
     ServerHello,
+
     /// The server's certificate chain.
     Certificate,
+
     /// The server's signed ephemeral key.
     ServerKeyExchange,
+
     /// The end of the server's first flight, or a certificate request before it.
     ServerHelloDone,
+
     /// The server's switch to the new keys.
     ChangeCipherSpec,
+
     /// The server's `Finished`, under the new keys.
     Finished,
+
     /// The handshake is done; application data flows.
     Established,
+
     /// The connection is over: it failed, or was closed before it was established. Only
     /// buffered output and input can still be taken.
     Failed,
@@ -98,28 +105,50 @@ impl ByteQueue {
 /// `transmit`, and plaintext that was authenticated before the end can still be read.
 pub struct Client<'a> {
     state: State,
+
     verification: ServerVerification<'a>,
+
     read: ReadState,
+
     write: WriteState,
+
     joiner: HandshakeJoiner,
+
     transcript: Transcript,
+
     outgoing: ByteQueue,
+
     plaintext: ByteQueue,
+
     offered: Vec<ExtensionType>,
+
     record_version: ProtocolVersion,
+
     /// The client random sent in the `ClientHello`.
     random: [u8; 32],
+
     server_random: [u8; 32],
+
     private_key: Option<X25519PrivateKey>,
+
     server_public: Option<X25519PublicKey>,
+
     certificate_requested: bool,
+
     master_secret: Option<MasterSecret>,
+
     pending_read: Option<Aes128GcmProtection>,
+
     peer_chain: Option<PeerChain>,
+
     session_id: Option<Vec<u8>>,
+
     close_sent: bool,
+
     peer_closed: bool,
+
     empty_records: u8,
+
     hello_requests: u8,
 }
 

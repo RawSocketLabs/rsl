@@ -51,32 +51,46 @@ const TIMEOUT: Duration = Duration::from_millis(100);
 enum Call {
     /// `/dm/rate/master`: both directions at one rate.
     Rate(u32),
+
     /// Create the RX stream.
     CreateRx(RxChannels, u32),
+
     /// Sync free-running, then start RX.
     StartRx,
+
     /// Receive one RX packet.
     Receive,
+
     /// Stop and destroy RX.
     StopRx,
+
     /// Create the TX stream.
     CreateTx(TxChannels, u32),
+
     /// Start TX, then sync free-running.
     StartTx,
+
     /// Send this many samples per channel, at this time or now.
     Send(u32, Option<u64>),
+
     /// Stop and destroy TX.
     StopTx,
+
     /// Inject a TX MMCM fault into the board from now on (no libusdr or xsdr call).
     Fault(MmcmFault),
+
     /// A `LimeLight` phase override.
     Override(Phase, u16),
+
     /// The TX stream's `"mute"` option.
     Mute(TxMute),
+
     /// The TX stream's `"chmap"` option.
     Chmap(TxChannels),
+
     /// Start TX, then sync with this type.
     StartTxWith(StreamSync),
+
     /// Sync RX with this type, then start it.
     StartRxWith(StreamSync),
 }
@@ -119,10 +133,13 @@ const fn chmap(channels: TxChannels) -> &'static [u8] {
 enum Phase {
     /// `tx/phase_ovr`.
     Tx,
+
     /// `tx/phase_ovr_iq`.
     TxIq,
+
     /// `rx/phase_ovr`.
     Rx,
+
     /// `tx/phase_ovr_rc`: both TX phases, applied at once.
     ApplyTx,
 }

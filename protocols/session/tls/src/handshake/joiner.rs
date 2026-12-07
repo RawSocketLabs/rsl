@@ -13,6 +13,7 @@ use crate::wire::{HandshakeHeader, HandshakeType};
 pub struct MessageTooLong {
     /// The message's type.
     pub msg_type: HandshakeType,
+
     /// The body length its header announced.
     pub length: usize,
 }

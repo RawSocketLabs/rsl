@@ -28,6 +28,7 @@ pub enum WireLen<T> {
     /// Derive this length from its declared target when the message is encoded.
     #[default]
     Auto,
+
     /// Write exactly this value — a deliberate override, or the value read on decode.
     Set(T),
 }

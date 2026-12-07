@@ -426,10 +426,12 @@ const MAX_STEPS: usize = 7;
 enum Step {
     /// Read the RX DMA status: an engine reading dead fails the sequence (`dma_rx32_reset`).
     CheckRxDma,
+
     /// Write one register.
     Write {
         /// The register.
         reg: u32,
+
         /// The word written.
         value: u32,
     },
@@ -454,10 +456,13 @@ impl Step {
 pub struct EngineSequence {
     /// The steps, the first `len` in use.
     steps: [Step; MAX_STEPS],
+
     /// Steps in use.
     len: usize,
+
     /// Steps completed.
     done: usize,
+
     /// A step failed; nothing follows.
     failed: bool,
 }
@@ -731,8 +736,10 @@ mod tests {
     struct Run {
         /// The accesses, the first `len` made.
         accesses: [FpgaAccess; MAX_STEPS],
+
         /// Accesses made.
         len: usize,
+
         /// The sequence's end.
         outcome: Result<(), SequenceFailure<()>>,
     }

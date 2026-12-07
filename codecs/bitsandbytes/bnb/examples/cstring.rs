@@ -13,13 +13,16 @@ use bnb::bin;
 #[derive(Debug, PartialEq, Eq, Clone)]
 struct Entry {
     id: u16,
+
     #[br(parse_with = bnb::codecs::cstring::parse)]
     #[bw(write_with = bnb::codecs::cstring::write)]
     #[try_str]
     name: Vec<u8>, // raw bytes: any non-NUL content, dual-use permissive
+
     #[br(parse_with = bnb::codecs::cstring::parse_utf8)]
     #[bw(write_with = bnb::codecs::cstring::write_utf8)]
     title: String, // UTF-8: decode validates (a String can't hold invalid bytes)
+
     flags: u8,
 }
 

@@ -9,8 +9,11 @@ fn byte_at(i: usize) -> u8 {
 /// Counts the calls that reach the underlying reader.
 struct Counting {
     inner: Cursor<Vec<u8>>,
+
     seeks: usize,
+
     reads: usize,
+
     /// The largest buffer a `read` asked to fill (the `BufReader` capacity).
     widest_read: usize,
 }

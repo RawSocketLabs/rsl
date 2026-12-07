@@ -120,9 +120,12 @@ struct Aligned {
 #[derive(Debug, PartialEq)]
 struct Narrow {
     mode: Mode,
+
     #[br(assert(level.value() < 12, "level out of range"))]
     level: u4,
+
     spare: u2,
+
     tail: u8,
 }
 
@@ -421,6 +424,7 @@ fn a_traced_message_is_kept_out_of_every_window() {
     struct Traced {
         #[br(dbg)]
         a: u8,
+
         b: u8,
     }
 

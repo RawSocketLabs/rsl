@@ -25,18 +25,23 @@ use super::{
 pub struct ClientHello {
     /// The highest version the client supports.
     pub client_version: ProtocolVersion,
+
     /// The client's 32 random bytes.
     pub random: [u8; 32],
+
     /// The session to resume, or empty.
     #[brw(count_prefix = u8)]
     pub session_id: Vec<u8>,
+
     /// The suites the client offers, most preferred first.
     #[br(parse_with = read_list16)]
     #[bw(write_with = write_list16)]
     pub cipher_suites: Vec<CipherSuite>,
+
     /// The compression methods the client offers.
     #[brw(count_prefix = u8)]
     pub compression_methods: Vec<u8>,
+
     /// The extension block, when present.
     #[br(parse_with = read_trailing_list16)]
     #[bw(write_with = write_trailing_list16)]

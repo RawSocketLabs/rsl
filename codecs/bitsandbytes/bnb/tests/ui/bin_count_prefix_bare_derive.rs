@@ -5,6 +5,7 @@ use bnb::{BitDecode, BitEncode};
 #[derive(BitDecode, BitEncode)]
 struct Frame {
     tag: bnb::u4,
+
     #[brw(count_prefix = u16)]
     items: Vec<u8>,
 }

@@ -20,8 +20,10 @@ use super::outcome::outcome;
 pub(crate) struct Fade {
     /// The whole fade, in microseconds (`delay_us`).
     duration_us: u32,
+
     /// The LEDs it starts from (`from_mask`).
     from: u8,
+
     /// The LEDs it ends at (`to_mask`).
     to: u8,
 }
@@ -80,12 +82,16 @@ const POWER_OFF_FADES: [Fade; 1] = [Fade {
 enum FadeStep {
     /// Showing `to`.
     To,
+
     /// Holding `to` for the period's lit share.
     ToWait,
+
     /// Showing `from`.
     From,
+
     /// Holding `from` for the rest of the period.
     FromWait,
+
     /// Leaving the LEDs at `to`.
     Last,
 }
@@ -95,10 +101,13 @@ enum FadeStep {
 struct Fading {
     /// The fade.
     fade: Fade,
+
     /// The period, 0 to 99.
     period: u32,
+
     /// The step within it.
     step: FadeStep,
+
     /// The lit share of this period: libusdr's `brightness`, a `float` that grows by
     /// `1.0f / 100` each period, so its rounding is kept.
     brightness: f32,
@@ -170,8 +179,10 @@ impl Fading {
 enum Stage {
     /// Writing GPO bank `n` of the plan.
     Write(usize),
+
     /// Fading the LEDs, fade `n` of the plan.
     Fade(usize, Fading),
+
     /// Finished or failed.
     Done,
 }
@@ -183,8 +194,10 @@ enum Stage {
 pub(crate) struct Power {
     /// The GPO writes, in order.
     writes: &'static [(Gpo, u8)],
+
     /// The fades after them, in order.
     fades: &'static [Fade],
+
     /// Where the sequence is.
     stage: Stage,
 }

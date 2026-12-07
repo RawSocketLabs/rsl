@@ -17,8 +17,10 @@ const SERVER_PLACEHOLDER: &str = "{{sdpcHost}}";
 pub struct NodeGroup {
     /// The group's id, which rules refer to.
     pub id: String,
+
     /// The nodes reachable from outside, in document order.
     pub wan: Vec<String>,
+
     /// The nodes reachable from the gateway's own network, in document order.
     pub lan: Vec<String>,
 }

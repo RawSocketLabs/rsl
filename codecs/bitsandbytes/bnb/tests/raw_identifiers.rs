@@ -9,6 +9,7 @@ mod macro_ {
     #[derive(Debug, PartialEq, Clone)]
     struct Message {
         r#type: u8,
+
         #[reserved]
         r#loop: u8,
     }
@@ -26,6 +27,7 @@ mod macro_ {
         #[bin(magic = 1u8)]
         r#Type {
             r#match: u8,
+
             #[br(count = 1)]
             #[try_str]
             r#ref: Vec<u8>,

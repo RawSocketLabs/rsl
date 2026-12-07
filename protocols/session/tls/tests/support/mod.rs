@@ -43,7 +43,9 @@ impl crypto::RandomSource for CountingRandom {
 /// both hello randoms, and the transcript up to and including the client's `Finished`.
 pub(crate) struct ReplaySession {
     pub(crate) master_secret: tls::schedule::MasterSecret,
+
     pub(crate) transcript: tls::handshake::Transcript,
+
     /// The client random, then the server random.
     pub(crate) randoms: ([u8; 32], [u8; 32]),
 }

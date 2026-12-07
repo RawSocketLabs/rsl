@@ -34,6 +34,7 @@ pub trait Portal {
 pub struct Reply {
     /// The HTTP response.
     pub response: Response,
+
     /// The certificates the server presented on this connection, each in DER, leaf first.
     /// The anti-MITM certificate check reads them (spec §3.5).
     pub peer_chain: Vec<Vec<u8>>,

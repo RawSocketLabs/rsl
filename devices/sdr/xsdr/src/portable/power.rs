@@ -19,22 +19,31 @@ use super::outcome::outcome;
 enum Step {
     /// Holding the LMS7002M in reset with its LDOs off ("Disable, put into reset").
     Reset,
+
     /// libusdr's 5 ms after that.
     ResetWait,
+
     /// Enabling the external LDOs (`_xsdr_pwren_revx`).
     ExternalLdo,
+
     /// `_xsdr_pwren_revx`'s 1 ms.
     ExternalLdoWait,
+
     /// `xsdr_pwren`'s 5 ms after it.
     SupplyWait,
+
     /// Enabling the chip's LDOs, still in reset ("Enable LDO, put into reset").
     ChipLdo,
+
     /// 1 ms.
     ChipLdoWait,
+
     /// Releasing the reset ("Enable LDO, reset release").
     Release,
+
     /// 2.5 ms.
     ReleaseWait,
+
     /// Loading the reset programme and checking the version.
     Create,
 }

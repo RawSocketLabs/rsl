@@ -21,6 +21,7 @@ pub struct Mode {
     /// Whether stream data travels in frames. Otherwise the connection's bytes are the
     /// stream's.
     pub framed: bool,
+
     /// Whether the node agreed that the stream ends with a close frame, which leaves the
     /// connection itself open. Only ever true in framed mode.
     pub reusable: bool,
@@ -31,10 +32,12 @@ pub struct Mode {
 pub enum Progress {
     /// The answer is not complete. Read more from the node and pass it on.
     NeedMore,
+
     /// The tunnel is open.
     Open {
         /// How its data phase works.
         mode: Mode,
+
         /// Bytes that arrived after the answer. They are the start of the data phase and
         /// must be read before anything further from the node.
         early: Vec<u8>,
@@ -46,12 +49,16 @@ pub enum Progress {
 enum Step {
     /// The method the node accepts.
     Method,
+
     /// The node's verdict on the signed request.
     Auth,
+
     /// Whether the node connected to the destination.
     Result,
+
     /// The address the node bound, which ends the answer.
     Bound,
+
     /// Nothing: the handshake is over, one way or the other.
     Over,
 }
@@ -64,8 +71,10 @@ enum Step {
 pub struct Handshake {
     /// Whether the framed data phase was asked for.
     framed: bool,
+
     /// What is being waited for.
     step: Step,
+
     /// Bytes received and not yet consumed by a step.
     buffer: Vec<u8>,
 }
@@ -215,6 +224,7 @@ fn authorised(json: &[u8]) -> Result<(), Error> {
         /// null is present.
         #[serde(default, deserialize_with = "present")]
         code: Option<Value>,
+
         /// The node's message, used only to say why it refused.
         #[serde(default)]
         message: Option<Value>,

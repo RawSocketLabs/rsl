@@ -8,6 +8,7 @@ use bnb::{bitfield, u4};
 struct Mixed {
     #[bits(0..=7)]
     a: u8, // a manual range...
+
     b: u4, // ...mixed with an inferred width
 }
 

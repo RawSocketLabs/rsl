@@ -6,6 +6,7 @@ use bnb::bin;
 #[bin]
 struct IfMap {
     flag: u8,
+
     #[br(if(flag != 0), map = |x: u8| u16::from(x))]
     #[bw(map = |v: &u16| *v as u8)]
     value: Option<u16>,
@@ -31,6 +32,7 @@ struct TempReserved {
 #[bin]
 struct IgnoreCount {
     n: u8,
+
     #[brw(ignore)]
     #[br(count = n)]
     cache: Vec<u8>,
@@ -40,6 +42,7 @@ struct IgnoreCount {
 #[bin]
 struct CountMap {
     n: u8,
+
     #[br(count = n, map = |x: [u8; 2]| x.to_vec())]
     #[bw(map = |v: &Vec<u8>| [v[0], v[1]])]
     items: Vec<u8>,
@@ -52,6 +55,7 @@ struct PeekWrite {
     #[br(restore_position)]
     #[bw(write_with = bnb::codecs::leb128::write)]
     peeked: u64,
+
     body: u8,
 }
 
@@ -69,6 +73,7 @@ struct ReservedCalc {
 #[bin]
 struct CalcRead {
     raw: u8,
+
     #[br(calc = raw, map = |x: u8| x)]
     derived: u8,
 }
@@ -78,6 +83,7 @@ struct CalcRead {
 #[bin]
 struct CalcIgnore {
     raw: u8,
+
     #[br(calc = raw & 1)]
     #[brw(ignore)]
     derived: u8,
@@ -90,6 +96,7 @@ struct TempPeekCalc {
     #[br(temp, restore_position)]
     #[bw(calc = self.body)]
     tag: u8,
+
     body: u8,
 }
 
@@ -113,7 +120,9 @@ struct Child {
 #[bin]
 struct IfCtx {
     flag: u8,
+
     wide: u8,
+
     #[br(if(flag != 0), ctx { wide })]
     child: Option<Child>,
 }

@@ -25,16 +25,22 @@ mod blocking {
     /// it panics. Once every step has been read, a read returns `end`.
     struct Script {
         steps: Vec<(usize, Vec<u8>)>,
+
         /// What has reached the wire.
         written: Vec<u8>,
+
         /// What has been written but, when `buffers` is set, not flushed yet.
         unflushed: Vec<u8>,
+
         /// The most bytes one read returns.
         chunk: usize,
+
         /// The most bytes one write accepts.
         write_chunk: usize,
+
         /// Whether written bytes reach the wire only on `flush`, like a `BufWriter`.
         buffers: bool,
+
         /// What a read returns once the script is exhausted.
         end: fn() -> io::Result<usize>,
     }

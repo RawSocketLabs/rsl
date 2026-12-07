@@ -120,14 +120,19 @@ unsafe extern "C" {
 struct StreamInfo {
     /// `USDR_DMS_RX` or `USDR_DMS_TX`.
     kind: c_uint,
+
     /// Logical channels.
     channels: c_uint,
+
     /// Host bytes per packet, per channel (`pktbszie`).
     packet_bytes: c_uint,
+
     /// Samples per packet, per channel.
     packet_samples: c_uint,
+
     /// Samples per time tick over all channels; not set for this stream type.
     tick_samples: c_uint,
+
     /// Bursts per packet.
     bursts: c_uint,
 }
@@ -139,12 +144,16 @@ pub struct RecvInfo {
     /// The packet's first sample, counted on the host from the stream's start, lost packets
     /// included (`fsymtime`).
     pub fsymtime: u64,
+
     /// Samples in the packet (`totsyms`).
     pub totsyms: c_uint,
+
     /// Packets lost since the stream started (`totlost`).
     pub totlost: c_uint,
+
     /// Unused by this stream type (`max_parts`).
     pub max_parts: c_uint,
+
     /// The transport's second out-of-band word (`extra`): the DMA status over `PCIe`.
     pub extra: u64,
 }
@@ -155,6 +164,7 @@ pub struct RecvInfo {
 struct AbiFact {
     /// The expression, NUL-terminated, static.
     name: *const c_char,
+
     /// Its value.
     value: u64,
 }
@@ -171,10 +181,13 @@ const DMS_STOP: c_uint = 1;
 pub struct Oracle {
     /// The open libusdr device; `None` once closed.
     dev: Option<NonNull<c_void>>,
+
     /// The RX stream, while one exists.
     stream: Option<NonNull<c_void>>,
+
     /// The TX stream, while one exists.
     tx: Option<NonNull<c_void>>,
+
     /// Held for the oracle's lifetime; see [`SESSION`].
     _session: MutexGuard<'static, ()>,
 }
@@ -185,6 +198,7 @@ pub struct Oracle {
 pub struct OpenError {
     /// The negative errno libusdr returned.
     pub errno: i32,
+
     /// The board, with the trace of everything libusdr did before failing.
     pub board: Box<SimBoard>,
 }
@@ -195,6 +209,7 @@ pub struct OpenError {
 pub struct MultiOpenError {
     /// The negative errno libusdr returned.
     pub errno: i32,
+
     /// The boards, in device order, with the traces of everything libusdr did before
     /// failing.
     pub boards: Vec<SimBoard>,

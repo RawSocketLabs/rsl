@@ -47,29 +47,40 @@ pub type Result<T> = core::result::Result<T, CryptoError>;
 pub enum CryptoError {
     /// An authentication tag did not verify.
     AuthenticationFailed,
+
     /// A named input had the wrong byte length.
     InvalidLength {
         /// The input being measured.
         name: &'static str,
+
         /// The required byte length.
         expected: usize,
+
         /// The supplied byte length.
         actual: usize,
     },
+
     /// A key was the correct length but not a valid key for the algorithm.
     InvalidKey,
+
     /// A public key was malformed, disallowed, or produced a rejected agreement result.
     InvalidPublicKey,
+
     /// A signature was malformed or did not verify.
     InvalidSignature,
+
     /// A derivation was asked to produce more output than its construction permits.
     OutputTooLong,
+
     /// A message exceeded the length representable by its cryptographic construction.
     MessageTooLong,
+
     /// A nonce, block, or record counter would repeat or wrap.
     CounterExhausted,
+
     /// An incremental state was invalidated by an earlier output or processing failure.
     StateInvalidated,
+
     /// The configured randomness source could not fill the requested output.
     EntropyUnavailable,
 }

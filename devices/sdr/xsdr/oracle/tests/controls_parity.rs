@@ -40,41 +40,59 @@ const TX_MMCM: u32 = 0x0030_0020;
 enum Call {
     /// `/dm/power/en` = 1.
     PowerUp,
+
     /// `/dm/rate/master`.
     Rate(u32),
+
     /// `/dm/sdr/0/rx/frequency`.
     Rx(u32),
+
     /// `/dm/sdr/0/tx/frequency`.
     Tx(u32),
+
     /// A gain.
     Gain(Gain, i32),
+
     /// `/dm/sdr/0/rx/path`.
     RxPath(RxRoute),
+
     /// `/dm/sdr/0/tx/path`.
     TxPath(TxRoute),
+
     /// `/dm/sdr/0/rx/rfic_path`.
     RfPath(RfPath),
+
     /// `/dm/sdr/0/{rx,tx}/frequency/bb`.
     Nco(Direction, i32),
+
     /// `/dm/sdr/0/tdd/frequency`.
     Tdd(u32),
+
     /// `/dm/sdr/0/tfe/nco/frequency`.
     TxNcoWord(Mac, i32),
+
     /// `/dm/sdr/0/{rx,tx}/dccorr`.
     DcOffset(Direction, Mac, i16, i16),
+
     /// `/dm/sdr/0/rx/dccorrmode`.
     DcCorrectorOff(Mac),
+
     /// `/dm/sdr/0/{rx,tx}/phgaincorr`.
     Iq(Direction, Mac, IqCorrection),
+
     /// `/dm/sdr/0/tfe/generator/{enable,const}`.
     Generator(Mac, TxGenerator),
+
     /// `/dm/sdr/0/tfe/generator/tone` with its two low bits; xsdr's
     /// [`TxGenerator::Dc`] with I `value & 2` and Q `value & 1`, the levels libusdr passes.
     Tone(Mac, u8),
+
     /// `/dm/sdr/0/bb/loopback`.
     BasebandLoopback,
+
     /// `/dm/sdr/0/tfe/antcfg`.
     MuteTx(Mac),
+
     /// `/debug/hw/lms7002m/0/rxlml`.
     LmlRx(LmlRxMode),
 }

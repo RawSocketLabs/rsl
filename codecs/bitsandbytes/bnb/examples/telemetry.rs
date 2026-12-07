@@ -40,9 +40,13 @@ enum Priority {
 #[bit_enum(u4)]
 enum SensorKind {
     Temperature,
+
     Pressure,
+
     Humidity,
+
     Voltage,
+
     #[catch_all]
     Unknown(u4),
 }
@@ -80,11 +84,15 @@ struct Status {
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct TelemetryFrame {
     header: Header,
+
     status: Status,
+
     #[reserved]
     rsv: u8, // must-be-zero padding byte (spec value 0)
+
     #[brw(count_prefix = u8)] // a u8 count on the wire — derived, never stored
     samples: Vec<u16>,
+
     #[bw(calc = self.crc())]
     #[builder(default)]
     crc: u16,

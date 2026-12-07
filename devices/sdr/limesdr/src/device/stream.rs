@@ -44,8 +44,10 @@ pub struct RxPacket {
 pub(super) struct RxStream {
     /// The deframing state.
     deframer: RxDeframer,
+
     /// The block in hand, which the deframer may have partly consumed.
     block: Vec<u8>,
+
     /// Samples per packet.
     samples_per_packet: usize,
 }

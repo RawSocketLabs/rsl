@@ -71,6 +71,7 @@ type RegWrite = (Reg, u8);
 enum AfterSettle {
     /// The plan's writes; any settled state is accepted first, as in libusdr.
     Writes,
+
     /// The end; a missing input clock is an error, a state that never settles is not.
     Check,
 }
@@ -80,26 +81,34 @@ enum AfterSettle {
 enum Phase {
     /// Reading identification register `ID_REGS[index]`.
     Identify(usize),
+
     /// Reading the supply status, which libusdr reads and ignores.
     Supply,
+
     /// Waiting before a state poll, with `left` polls remaining.
     Wait {
         /// Polls remaining, this one included.
         left: u8,
+
         /// What the settled state leads to.
         then: AfterSettle,
     },
+
     /// Reading the state, with `left` polls remaining.
     Poll {
         /// Polls remaining, this one included.
         left: u8,
+
         /// What the settled state leads to.
         then: AfterSettle,
     },
+
     /// Writing plan entry `index`.
     Write(usize),
+
     /// Finished.
     Done,
+
     /// A step failed; nothing more is issued.
     Failed,
 }
@@ -109,12 +118,16 @@ enum Phase {
 pub(crate) struct ClockSequence<const N: usize> {
     /// Where the chip answers.
     dev: I2cAddr,
+
     /// The writes, in order.
     plan: [RegWrite; N],
+
     /// After the writes, wait for the state and require an input clock.
     check_after: bool,
+
     /// The identification bytes read so far.
     id: [u8; ID_REGS.len()],
+
     /// The action [`Sequence::next`] returns.
     phase: Phase,
 }

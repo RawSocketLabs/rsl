@@ -49,22 +49,31 @@ pub(super) const GOLDEN_BOOT_BYTES: u32 = 4096;
 enum ConfigReg {
     /// A write holds the CRC of every register write since the last reset (`XLNX_REG_CRC`).
     Crc = 0x00,
+
     /// Commands such as IPROG and RCRC (`XLNX_REG_CMD`).
     Command = 0x04,
+
     /// The FPGA's JTAG ID code the image is built for (`XLNX_REG_IDCODE`).
     IdCode = 0x0c,
+
     /// The `USR_ACCESS2` build stamp the gateware reports (`XLNX_REG_AXSS`).
     UserAccess = 0x0d,
+
     /// Left out of libusdr's CRC (`XLNX_REG_CSOB`).
     Csob = 0x0f,
+
     /// The warm-boot start address IPROG reloads from (`XLNX_REG_WBSTAR`).
     WarmBootStart = 0x10,
+
     /// Left out of libusdr's CRC (`XLNX_REG_UNK12`).
     Unknown12 = 0x12,
+
     /// Left out of libusdr's CRC (`XLNX_REG_UNK14`).
     Unknown14 = 0x14,
+
     /// Left out of libusdr's CRC (`XLNX_REG_UNK15`).
     Unknown15 = 0x15,
+
     /// Left out of libusdr's CRC (`XLNX_REG_BOOTSTS`).
     BootStatus = 0x16,
 }
@@ -187,6 +196,7 @@ pub enum HeaderFault {
     UnexpectedWord {
         /// The word's position.
         index: usize,
+
         /// The word.
         word: u32,
     },
@@ -202,6 +212,7 @@ pub enum HeaderFault {
     UnknownPacket {
         /// The header's position.
         index: usize,
+
         /// The header.
         word: u32,
     },
@@ -221,8 +232,10 @@ pub enum HeaderFault {
     CrcMismatch {
         /// Which CRC word, from 1.
         block: u32,
+
         /// The CRC libusdr computes.
         computed: u32,
+
         /// The CRC the image holds.
         stored: u32,
     },
@@ -237,6 +250,7 @@ pub enum HeaderFault {
     MissingFields {
         /// No `IDCODE` write was found.
         device_id: bool,
+
         /// No `WBSTAR` write was found.
         warm_boot_start: bool,
     },
@@ -257,6 +271,7 @@ const fn missing_fields(device_id: bool, warm_boot_start: bool) -> &'static str 
 pub struct HeaderError {
     /// Why.
     fault: HeaderFault,
+
     /// The fields read so far.
     partial: ImageHeader,
 }
@@ -330,6 +345,7 @@ pub enum Slot {
     /// The golden image at [`GOLDEN_IMAGE_OFFSET`](super::GOLDEN_IMAGE_OFFSET), which the
     /// FPGA loads at power-up and which warm-boots the master image.
     Golden,
+
     /// The master image at [`MASTER_IMAGE_OFFSET`].
     Master,
 }
@@ -365,6 +381,7 @@ pub enum ImageMismatch {
     DeviceId {
         /// The golden image's [`ImageHeader::device_id`].
         flash: u32,
+
         /// The image's.
         image: u32,
     },
@@ -403,6 +420,7 @@ pub enum ImageMismatch {
 pub struct Image {
     /// The file, padded with `0xff` to whole 64 KiB sectors (`usdr_flash.c`:255-259).
     bytes: Vec<u8>,
+
     /// Its header.
     header: ImageHeader,
 }
@@ -487,16 +505,22 @@ impl Image {
 struct Parser<'a> {
     /// The image's whole words, big-endian.
     words: &'a [u8],
+
     /// How to read it.
     options: ParseOptions,
+
     /// The fields read so far.
     header: ImageHeader,
+
     /// An `IDCODE` write was seen (`devid_found`).
     has_device_id: bool,
+
     /// A `WBSTAR` write was seen (`wbstar_found`).
     has_warm_boot_start: bool,
+
     /// The CRC of the register writes since the last CRC word or reset (`stream_crc`).
     crc: u32,
+
     /// CRC words checked (`crc_word_cnt`).
     crc_words: u32,
 }

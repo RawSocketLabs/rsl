@@ -12,13 +12,16 @@ pub enum Destination {
     Ip {
         /// IPv4 or IPv6 address.
         address: IpAddr,
+
         /// Network port.
         port: u16,
     },
+
     /// An unresolved domain; no normalization or UTF-8 conversion is performed.
     Domain {
         /// Original domain bytes.
         name: Vec<u8>,
+
         /// Network port.
         port: u16,
     },

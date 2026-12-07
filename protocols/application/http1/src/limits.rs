@@ -8,10 +8,13 @@
 pub struct Limits {
     /// The longest head (status line and header fields) accepted.
     pub head: usize,
+
     /// The most header fields accepted.
     pub headers: usize,
+
     /// The longest body accepted. A `Content-Length` above it fails when the head arrives.
     pub body: usize,
+
     /// Whether a body that runs to the end of the connection is accepted when the transport
     /// could not confirm a clean close. Off by default: such a body cannot be told from a
     /// truncated one. Turn it on only for a server known to end connections that way.

@@ -9,6 +9,7 @@ mod macro_ {
     struct Byte {
         #[bits(4..=7)]
         hi: u4,
+
         #[bits(0..=3)]
         lo: u4,
     }

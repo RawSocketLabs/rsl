@@ -20,10 +20,13 @@ pub enum SecurityStatus {
     ///
     /// This label does not override `crypto`'s unaudited-library warning.
     Recommended,
+
     /// Retained only to interoperate with historical systems; prohibited from default negotiation.
     Legacy,
+
     /// Known practical attacks invalidate an intended security property.
     Broken,
+
     /// Exposed to teach mechanics or failures, not to protect real data.
     EducationalOnly,
 }

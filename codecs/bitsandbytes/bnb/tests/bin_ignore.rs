@@ -10,7 +10,9 @@ mod macro_ {
     #[derive(Debug, PartialEq, Eq, Clone)]
     struct Frame {
         tag: u4,
+
         payload: u12,
+
         #[brw(ignore)]
         note: u32, // in-memory metadata, never serialized
     }
@@ -52,6 +54,7 @@ mod macro_ {
     #[derive(Debug, PartialEq, Eq, Clone)]
     struct Cached {
         raw: u8,
+
         #[brw(ignore)]
         #[bw(calc = u16::from(self.raw) * 2)]
         doubled: u16,

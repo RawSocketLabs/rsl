@@ -13,8 +13,10 @@ use bnb::{bin, u4};
 #[derive(Debug, PartialEq, Eq, Clone)]
 struct Frame {
     version: u4,
+
     #[reserved]
     rsv: u4, // spec value is 0
+
     payload: u16,
 }
 

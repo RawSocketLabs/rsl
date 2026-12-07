@@ -23,15 +23,20 @@ use super::{
 pub struct ServerHello {
     /// The version the server chose.
     pub server_version: ProtocolVersion,
+
     /// The server's 32 random bytes.
     pub random: [u8; 32],
+
     /// The session id the server assigned, or empty.
     #[brw(count_prefix = u8)]
     pub session_id: Vec<u8>,
+
     /// The suite the server chose.
     pub cipher_suite: CipherSuite,
+
     /// The compression method the server chose.
     pub compression_method: u8,
+
     /// The extension block, when present.
     #[br(parse_with = read_trailing_list16)]
     #[bw(write_with = write_trailing_list16)]

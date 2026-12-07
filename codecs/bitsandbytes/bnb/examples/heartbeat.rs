@@ -24,10 +24,13 @@ struct DeciVolts(f32);
 #[derive(Debug, PartialEq, Clone)]
 struct Heartbeat {
     device_id: u16,
+
     status: Status,
+
     #[br(map = |raw: u16| DeciVolts(f32::from(raw) / 10.0))]
     #[bw(map = encode_voltage)]
     voltage: DeciVolts,
+
     // Present only when the FAULT flag is set — `if` reads the decoded `status` local.
     #[br(if(status.contains(Status::FAULT)))]
     fault_code: Option<u16>,

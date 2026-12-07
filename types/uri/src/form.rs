@@ -59,6 +59,7 @@ impl ByteSet {
 pub enum Space {
     /// As `+`, the form-data convention.
     Plus,
+
     /// As `%20`, like any other encoded byte.
     Percent,
 }
@@ -69,6 +70,7 @@ pub enum Space {
 pub struct Encoding {
     /// The bytes written as they are.
     pub keep: ByteSet,
+
     /// How a space is written when `keep` does not contain it.
     pub space: Space,
 }

@@ -10,6 +10,7 @@ use quote::quote;
 enum Reserved {
     /// `#[reserved]` — spec value is the type's zero.
     Zero,
+
     /// `#[reserved_with(<expr>)]` — spec value is `<expr>` (e.g. a must-be-one pattern).
     With(Box<syn::Expr>),
 }

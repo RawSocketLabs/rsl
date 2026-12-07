@@ -5,6 +5,7 @@
 pub struct Gateway {
     /// The host: a name or an address literal.
     host: String,
+
     /// The HTTPS port.
     port: u16,
 }

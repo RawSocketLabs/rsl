@@ -29,6 +29,7 @@ mod macro_ {
     #[derive(Debug, PartialEq, Eq, Clone)]
     struct Frame {
         tag: u4,
+
         #[br(parse_with = parse_lp)]
         #[bw(write_with = write_lp)]
         data: Vec<u8>,
@@ -63,6 +64,7 @@ mod macro_ {
         #[br(parse_with = bnb::codecs::leb128::parse)]
         #[bw(write_with = bnb::codecs::leb128::write)]
         length: u32,
+
         #[br(parse_with = bnb::codecs::leb128::parse)]
         #[bw(write_with = bnb::codecs::leb128::write)]
         timestamp: u64,
@@ -96,6 +98,7 @@ mod macro_ {
         #[bw(write_with = bnb::codecs::cstring::write)]
         #[try_str]
         raw: Vec<u8>,
+
         #[br(parse_with = bnb::codecs::cstring::parse_utf8)]
         #[bw(write_with = bnb::codecs::cstring::write_utf8)]
         title: String,
@@ -118,6 +121,7 @@ mod macro_ {
         #[br(parse_with = bnb::codecs::prefixed::parse_string::<_, u16>)]
         #[bw(write_with = bnb::codecs::prefixed::write_string::<_, u16>)]
         wide: String,
+
         #[br(parse_with = bnb::codecs::prefixed::parse_string::<_, bnb::u12>)]
         #[bw(write_with = bnb::codecs::prefixed::write_string::<_, bnb::u12>)]
         packed: String,
@@ -146,6 +150,7 @@ mod macro_ {
             #[bw(write_with = bnb::codecs::cstring::write_utf8)]
             name: String,
         },
+
         #[bin(magic = 0x02u8)]
         Sized {
             #[br(parse_with = bnb::codecs::leb128::parse)]

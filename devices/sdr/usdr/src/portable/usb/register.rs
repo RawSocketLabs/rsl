@@ -41,10 +41,13 @@ pub(crate) enum Action {
         frame: Frame,
         timeout: Duration,
     },
+
     /// Receive one whole register readback transfer on endpoint 0x81.
     Readback { id: u64, timeout: Duration },
+
     /// Receive one whole IRQ transfer on 0x82 without restarting the completion deadline.
     Notification { id: u64, timeout: Duration },
+
     /// The words read, or the SPI reply as the single word; only the first `len` are valid.
     /// A register write completes with none.
     Complete {
@@ -58,8 +61,10 @@ pub(crate) enum Action {
 enum Reply {
     /// Nothing: a register write.
     None,
+
     /// `count` raw words on 0x81.
     Readback { count: usize },
+
     /// The scalar IRQ `event` on 0x82, among any unrelated records.
     Notification { event: u8 },
 }
@@ -69,14 +74,19 @@ enum Reply {
 enum Phase {
     /// The frame is prepared, but no executor owns a transfer yet.
     Queued,
+
     /// The command has been handed to the executor.
     Writing,
+
     /// Waiting for `count` raw readback words.
     Readback { count: usize },
+
     /// Waiting for the scalar IRQ `event`, possibly among unrelated notifications.
     Notification { event: u8 },
+
     /// The terminal result was delivered exactly once.
     Complete,
+
     /// Cancellation, invalid events or an ambiguous transport failure forbid reuse.
     Failed,
 }
@@ -86,16 +96,22 @@ enum Phase {
 pub(crate) struct RegisterTransaction<E> {
     /// Executor correlation identity, never derived from the FPGA IRQ number.
     id: u64,
+
     /// The command transfer.
     frame: Frame,
+
     /// What the command's completion waits for next.
     reply: Reply,
+
     /// The next valid executor transition.
     phase: Phase,
+
     /// Most recent caller-supplied elapsed time.
     last: Duration,
+
     /// Deadline for the current phase.
     deadline: Duration,
+
     /// Errors arrive from the executor and are never stored or given an OS trait bound.
     error: PhantomData<fn() -> E>,
 }

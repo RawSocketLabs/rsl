@@ -1,7 +1,7 @@
 error[E0277]: the trait bound `StreamBitReader<&[u8]>: SeekSource` is not satisfied
-  --> tests/ui_seek/restore_position_needs_seek.rs:19:28
+  --> tests/ui_seek/restore_position_needs_seek.rs:20:28
    |
-19 |     let _ = Peeked::decode(&mut r);
+20 |     let _ = Peeked::decode(&mut r);
    |             -------------- ^^^^^^ the trait `SeekSource` is not implemented for `StreamBitReader<&[u8]>`
    |             |
    |             required by a bound introduced by this call

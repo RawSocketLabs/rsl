@@ -36,8 +36,10 @@ const READ: u32 = 0x8000;
 enum Select {
     /// `CS_IDX_EXPANDER`, 7.
     Expander,
+
     /// `CS_IDX_LO1` (0) or `CS_IDX_LO2` (3): which LO.
     Synthesizer(usize),
+
     /// `CS_IDX_ATTN`, 2.
     Attenuator,
 }
@@ -60,8 +62,10 @@ impl Select {
 pub(crate) struct Fe1005000 {
     /// The expander's registers, by address (bits 14:8 of its frame).
     expander: [u8; 128],
+
     /// Each MAX2871's registers, by address; `None` until written.
     synthesizers: [[Option<u32>; 8]; 2],
+
     /// The attenuator's code, once written.
     attenuation: Option<u8>,
 }

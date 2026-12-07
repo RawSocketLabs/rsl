@@ -31,6 +31,7 @@ impl Manifest {
             /// What the gateway can do.
             #[serde(deserialize_with = "object")]
             capacities: Capacities,
+
             /// What the gateway has switched on.
             #[serde(deserialize_with = "object")]
             options: Options,

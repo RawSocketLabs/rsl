@@ -37,6 +37,7 @@ const POLLS_PER_PULSE: usize = 10;
 struct Side {
     /// Each read's operations, up to the next read.
     windows: Vec<Vec<Op>>,
+
     /// The loop's events after the set-up.
     events: Vec<Event>,
 }

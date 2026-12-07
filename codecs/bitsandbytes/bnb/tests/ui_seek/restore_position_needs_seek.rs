@@ -10,6 +10,7 @@ use bnb::{bin, StreamBitReader};
 struct Peeked {
     #[br(restore_position)]
     tag: u8,
+
     body: u8,
 }
 

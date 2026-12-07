@@ -35,12 +35,16 @@ type SyncLog = Arc<Mutex<Vec<(usize, u32)>>>;
 struct Probe {
     /// The board.
     sim: SimBus,
+
     /// Its index in the aggregate.
     index: usize,
+
     /// The shared log.
     log: SyncLog,
+
     /// Register writes fail.
     broken: Arc<AtomicBool>,
+
     /// The write that starts the SYSREF generator fails.
     sysref_broken: Arc<AtomicBool>,
 }
@@ -119,10 +123,13 @@ impl Bus for Probe {
 struct Rig {
     /// The boards.
     sims: Vec<SimBus>,
+
     /// Each board's switch.
     broken: Vec<Arc<AtomicBool>>,
+
     /// Each board's switch for the SYSREF generator's write.
     sysref_broken: Vec<Arc<AtomicBool>>,
+
     /// The shared sync log.
     log: SyncLog,
 }

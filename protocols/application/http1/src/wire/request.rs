@@ -15,12 +15,16 @@ use crate::Error;
 pub struct Request {
     /// The method, such as `GET`. Case matters: `get` is a different method.
     pub method: Vec<u8>,
+
     /// The request target, such as `/path?query`.
     pub target: Vec<u8>,
+
     /// The protocol version on the request line. The constructors set `HTTP/1.1`.
     pub version: Vec<u8>,
+
     /// The header fields, in the order they are sent.
     pub headers: Headers,
+
     /// The body. Nothing describes its length to the server but the header fields.
     pub body: Vec<u8>,
 }

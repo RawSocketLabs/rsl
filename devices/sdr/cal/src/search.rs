@@ -17,6 +17,7 @@ const GOLDEN: f32 = 0.618_033_988_75;
 pub struct Minimum {
     /// The parameter.
     pub x: i32,
+
     /// Its cost.
     pub cost: i32,
 }
@@ -82,12 +83,16 @@ pub fn iterate_min<E>(
 pub enum Golden {
     /// The first left probe, `x1`.
     FirstLeft,
+
     /// The first right probe, `x2`.
     FirstRight,
+
     /// A new left probe, after the interval moved right.
     Left,
+
     /// A new right probe, after the interval moved left.
     Right,
+
     /// Finished.
     Done,
 }
@@ -105,29 +110,40 @@ pub enum Line {
     Golden {
         /// The interval's lower end.
         a: i32,
+
         /// The interval's upper end.
         b: i32,
+
         /// The truncated golden step.
         d: i32,
+
         /// The left probe.
         x1: i32,
+
         /// The right probe.
         x2: i32,
+
         /// The left probe's cost.
         f1: i32,
+
         /// The right probe's cost.
         f2: i32,
+
         /// The probe awaited.
         at: Golden,
     },
+
     /// [`iterate_min`]'s state: the next parameter, the step, the end and the best so far.
     Iterate {
         /// The next parameter.
         i: i32,
+
         /// The step.
         delta: i32,
+
         /// The end, excluded.
         stop: i32,
+
         /// The best found so far.
         best: Minimum,
     },
@@ -262,6 +278,7 @@ impl Line {
 pub enum Search {
     /// [`iterate_min`], with the stage's `extra_step`.
     Iterate,
+
     /// [`golden_min`].
     Golden,
 }
@@ -272,6 +289,7 @@ pub enum Search {
 pub struct Limits {
     /// Lower bound.
     pub min: i32,
+
     /// Upper bound.
     pub max: i32,
 }
@@ -283,9 +301,11 @@ pub struct Limits {
 pub struct Stage {
     /// The search along each axis.
     pub search: Search,
+
     /// Bounds for X then Y. The first stage's are absolute; every stage's are also
     /// offsets from the current best, clamped to the first stage's.
     pub limits: [Limits; 2],
+
     /// [`iterate_min`]'s extra step.
     pub extra_step: u16,
 }
@@ -295,6 +315,7 @@ pub struct Stage {
 pub enum Axis {
     /// The first coordinate.
     X,
+
     /// The second coordinate.
     Y,
 }
@@ -327,8 +348,10 @@ pub trait Objective2d {
 pub struct Best2d {
     /// The first coordinate.
     pub x: i32,
+
     /// The second coordinate.
     pub y: i32,
+
     /// The cost there.
     pub cost: i32,
 }
@@ -373,17 +396,22 @@ pub enum Probe2d {
     Set {
         /// The stage whose evaluator libusdr would call.
         stage: usize,
+
         /// The coordinate.
         axis: Axis,
+
         /// Its value.
         value: i32,
     },
+
     /// [`Objective2d::evaluate`]; report the cost.
     Evaluate {
         /// The stage whose evaluator libusdr would call.
         stage: usize,
+
         /// The coordinate.
         axis: Axis,
+
         /// Its value.
         value: i32,
     },
@@ -394,10 +422,13 @@ pub enum Probe2d {
 enum Step2d {
     /// Setting the starting Y.
     Start,
+
     /// Searching `axis` along this line.
     Searching(Axis, Line),
+
     /// Setting `axis` to its best.
     Setting(Axis),
+
     /// Finished.
     Done,
 }
@@ -411,16 +442,22 @@ enum Step2d {
 pub struct Search2d<S> {
     /// The stages.
     stages: S,
+
     /// The cost below which the search stops after a stage.
     stop_when: i32,
+
     /// The stage running.
     stage: usize,
+
     /// The current X and Y.
     at: (i32, i32),
+
     /// The best X, Y and cost so far.
     best: Best2d,
+
     /// The last line search's cost, which decides the early stop.
     found_cost: i32,
+
     /// Where it is.
     step: Step2d,
 }

@@ -13,6 +13,7 @@ use bnb::bin;
 pub struct MethodReply {
     /// The protocol version, 5.
     pub version: u8,
+
     /// The method accepted.
     pub method: u8,
 }
@@ -27,8 +28,10 @@ pub struct MethodReply {
 pub struct AuthReply {
     /// The sub-negotiation marker, `'S'`.
     pub marker: u8,
+
     /// The status: zero for success.
     pub status: u8,
+
     /// The JSON document, uninterpreted.
     #[brw(count_prefix = u16)]
     pub json: Vec<u8>,
@@ -43,8 +46,10 @@ pub struct AuthReply {
 pub struct VipHead {
     /// The protocol version, 5.
     pub version: u8,
+
     /// The status: zero for success.
     pub status: u8,
+
     /// A byte whose value varies between nodes and carries no known meaning.
     pub unused: u8,
 }
@@ -61,24 +66,30 @@ pub enum VipAddresses {
     V4 {
         /// The address.
         address: Ipv4Addr,
+
         /// Two trailing bytes of unknown meaning.
         trailer: [u8; 2],
     },
+
     /// An IPv6 virtual address.
     #[bin(magic = 0x04u8)]
     V6 {
         /// The address.
         address: Ipv6Addr,
+
         /// Two trailing bytes of unknown meaning.
         trailer: [u8; 2],
     },
+
     /// Both.
     #[bin(magic = 0x05u8)]
     Both {
         /// The IPv4 address.
         v4: Ipv4Addr,
+
         /// The IPv6 address.
         v6: Ipv6Addr,
+
         /// Two trailing bytes of unknown meaning.
         trailer: [u8; 2],
     },

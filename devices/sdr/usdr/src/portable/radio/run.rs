@@ -12,8 +12,10 @@ use super::state::Radio;
 pub(crate) enum Policy {
     /// Report it and stop once the part has ended.
     Stop,
+
     /// Report it, then go on to the next part.
     Continue,
+
     /// Discard it and go on, as libusdr discards the result.
     Ignore,
 }
@@ -73,14 +75,19 @@ pub(crate) use owns_radio;
 pub(crate) struct Run<S: Steps> {
     /// The steps.
     steps: S,
+
     /// The part running, `None` once finished.
     part: Option<S::Part>,
+
     /// The running part reported a failure.
     failed: bool,
+
     /// The running part's failure stops the operation once it ends.
     stopping: bool,
+
     /// A failure has been reported.
     reported: bool,
+
     /// The steps' fault came before any reported failure.
     fault_first: bool,
 }

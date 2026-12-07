@@ -11,8 +11,10 @@ const MAX_METHODS: usize = u8::MAX as usize;
 enum ValidationError {
     #[error("at least one authentication method is required")]
     EmptyMethods,
+
     #[error("authentication method count {count} exceeds {MAX_METHODS}")]
     TooManyMethods { count: usize },
+
     #[error("no-acceptable-methods cannot be offered by a client")]
     NoAcceptableMethod,
 }
@@ -28,6 +30,7 @@ pub struct MethodRequest {
     /// The protocol version. The builder defaults to [`VERSION`].
     #[reserved_with(VERSION)]
     pub version: u8,
+
     /// Authentication methods offered by the client, in wire order.
     #[brw(count_prefix = u8)]
     pub methods: Vec<AuthMethod>,
@@ -61,6 +64,7 @@ pub struct MethodSelection {
     /// The protocol version. The builder defaults to [`VERSION`].
     #[reserved_with(VERSION)]
     pub version: u8,
+
     /// The selected method, or [`AuthMethod::NoAcceptable`].
     pub method: AuthMethod,
 }

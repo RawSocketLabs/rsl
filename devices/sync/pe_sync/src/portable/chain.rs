@@ -7,8 +7,10 @@ use hal::{Sequence, SequenceAction, SequenceFailure};
 pub(crate) struct Then<A, B> {
     /// Runs first.
     pub(crate) first: A,
+
     /// Runs once `first` has finished without failing.
     pub(crate) second: B,
+
     /// `first` failed.
     failed: bool,
 }

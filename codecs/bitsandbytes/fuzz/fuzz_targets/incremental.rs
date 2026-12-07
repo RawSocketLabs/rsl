@@ -277,8 +277,10 @@ struct Frame {
 enum Magic {
     #[bin(magic = b"AB")]
     Long,
+
     #[bin(magic = b"A")]
     Short,
+
     Raw(u8),
 }
 

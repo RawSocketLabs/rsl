@@ -146,38 +146,55 @@ pub enum PciefeAttenuation {
 pub enum PciefePath {
     /// Band 2 duplexer, LNA and PA (`band2`, `pcs`, `gsm1900`).
     Band2,
+
     /// Band 3 duplexer, LNA and PA (`band3`, `dcs`, `gsm1800`).
     Band3,
+
     /// Band 5 duplexer, LNA and PA (`band5`, `gsm850`).
     Band5,
+
     /// Band 7 duplexer, LNA and PA (`band7`, `imte`).
     Band7,
+
     /// Band 8 duplexer, LNA and PA (`band8`, `gsm900`).
     Band8,
+
     /// TX only through the 400 MHz low-pass, PA on (`txlpf400`).
     TxLpf400,
+
     /// TX only through the 1.2 GHz low-pass, PA on (`txlpf1200`).
     TxLpf1200,
+
     /// TX only through the 2.1 GHz low-pass, PA on (`txlpf2100`).
     TxLpf2100,
+
     /// TX only, filter bypassed, PA on (`txlpf4200`).
     TxLpf4200,
+
     /// RX only through the 1.2 GHz low-pass, LNA on (`rxlpf1200`).
     RxLpf1200,
+
     /// RX only through the 2.1 GHz low-pass, LNA on (`rxlpf2100`).
     RxLpf2100,
+
     /// RX only through the 2.1–3 GHz band-pass, LNA on (`rxbpf2100_3000`).
     RxBpf2100To3000,
+
     /// RX only through the 3–4.2 GHz band-pass, LNA on (`rxbpf3000_4200`).
     RxBpf3000To4200,
+
     /// Half duplex up to 400 MHz (`trx0_400`).
     Trx0To400,
+
     /// Half duplex 400 MHz to 1.2 GHz (`trx400_1200`).
     Trx400To1200,
+
     /// Half duplex 1.2 to 2.1 GHz (`trx1200_2100`).
     Trx1200To2100,
+
     /// Half duplex 2.1 to 3 GHz (`trx2100_3000`).
     Trx2100To3000,
+
     /// Half duplex 3 to 4.2 GHz (`trx3000_4200`).
     Trx3000To4200,
 }
@@ -299,24 +316,34 @@ pub enum PciefeSetting {
 pub struct Pciefe {
     /// Board version.
     revision: PciefeRevision,
+
     /// RX filter.
     rx: PciefeRxFilter,
+
     /// TX filter.
     tx: PciefeTxFilter,
+
     /// Duplexer path.
     duplexer: PciefeDuplexer,
+
     /// TX-to-RX loopback.
     loopback: bool,
+
     /// Reference oscillator on.
     oscillator: bool,
+
     /// GPS module on.
     gps: bool,
+
     /// RX LNA on.
     lna: bool,
+
     /// TX PA on.
     pa: bool,
+
     /// LED controls, LED 1 first.
     leds: [bool; 4],
+
     /// RX attenuation.
     attenuation: PciefeAttenuation,
 }

@@ -108,6 +108,7 @@ pub enum GpioCommand {
     Drive {
         /// Which pins change.
         mask: u16,
+
         /// Their new levels.
         levels: u16,
     },
@@ -147,6 +148,7 @@ impl GpioCommand {
 pub struct GpioSetup<'a> {
     /// The commands.
     commands: &'a [GpioCommand],
+
     /// How many have been written.
     done: usize,
 }

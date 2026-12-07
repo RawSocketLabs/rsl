@@ -19,11 +19,14 @@ use crate::Negotiation;
 pub struct TunnelRequest {
     /// The protocol version, 5.
     pub version: u8,
+
     /// The command.
     pub command: u8,
+
     /// On a TCP tunnel, 1 to ask for the framed data phase and 0 for the raw one. Zero on a
     /// virtual-address query.
     pub flag: u8,
+
     /// The destination, or the unspecified address on a virtual-address query.
     #[brw(variable)]
     pub endpoint: Endpoint,

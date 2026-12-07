@@ -13,8 +13,10 @@ mod macro_ {
     #[derive(Debug, PartialEq, Eq, Clone)]
     struct Frame {
         version: u4,
+
         #[reserved]
         rsv: u4,
+
         payload: u8,
     }
 
@@ -58,8 +60,10 @@ mod macro_ {
     #[derive(Debug, PartialEq, Eq, Clone)]
     struct Frame2 {
         tag: u4,
+
         #[reserved_with(u3::new(0b111))]
         must_be_one: u3,
+
         rest: u4,
     }
 
@@ -110,6 +114,7 @@ mod macro_ {
             #[br(temp)]
             #[bw(calc = 7)]
             pad: u8,
+
             value: u8,
         }
 

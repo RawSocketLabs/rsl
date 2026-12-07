@@ -12,6 +12,7 @@ mod macro_ {
     struct Counted {
         #[bw(auto_len = count(items))]
         len: WireLen<u16>,
+
         #[br(count = len.to_count())]
         items: Vec<u8>,
     }
@@ -71,6 +72,7 @@ mod macro_ {
     struct SizedBytes {
         #[bw(auto_len = bytes(inner))]
         nbytes: WireLen<u16>,
+
         #[brw(variable)]
         inner: Inner,
     }
@@ -97,6 +99,7 @@ mod macro_ {
     struct TinyCount {
         #[bw(auto_len = count(items))]
         len: WireLen<u8>,
+
         #[br(count = len.to_count())]
         items: Vec<u8>,
     }
@@ -130,8 +133,10 @@ mod macro_ {
     #[derive(Debug, PartialEq)]
     struct Msg {
         header: Hdr,
+
         #[br(count = header.qdcount.to_count())]
         questions: Vec<u8>,
+
         #[br(count = header.ancount.to_count())]
         answers: Vec<u16>,
     }
@@ -177,6 +182,7 @@ mod macro_ {
     struct Padded {
         #[br(pad_before = 1.bytes())]
         hdr: Sub,
+
         #[br(count = hdr.n.to_count())]
         items: Vec<u8>,
     }
@@ -232,6 +238,7 @@ mod macro_ {
     struct CustomBody {
         #[bw(auto_len = bytes(body))]
         len: WireLen<u8>,
+
         #[br(parse_with = parse_marked)]
         #[bw(write_with = write_marked)]
         body: u32,
@@ -258,6 +265,7 @@ mod macro_ {
     struct VarintBody {
         #[bw(auto_len = bytes(size))]
         len: WireLen<u8>,
+
         #[br(parse_with = bnb::codecs::leb128::parse)]
         #[bw(write_with = bnb::codecs::leb128::write)]
         size: u32,
@@ -286,6 +294,7 @@ mod macro_ {
     struct MappedBody {
         #[bw(auto_len = bytes(value))]
         len: WireLen<u8>,
+
         #[br(map = |raw: u16| u32::from(raw))]
         #[bw(map = |v: &u32| u16::try_from(*v).unwrap())]
         value: u32,
@@ -320,8 +329,10 @@ mod macro_ {
         #[br(temp)]
         #[bw(calc = u8::try_from(self.body.bytes.len()).unwrap())]
         n: u8,
+
         #[bw(auto_len = bytes(body))]
         len: WireLen<u8>,
+
         #[br(ctx { n })]
         body: Blob,
     }
@@ -353,6 +364,7 @@ mod macro_ {
     #[derive(Debug, PartialEq)]
     struct CrossCustom {
         hdr: LenHdr,
+
         #[br(parse_with = parse_marked)]
         #[bw(write_with = write_marked)]
         body: u32,
@@ -381,8 +393,10 @@ mod macro_ {
     struct Chained {
         #[bw(auto_len = bytes(inner))]
         outer: WireLen<u8>,
+
         #[bw(auto_len = count(items))]
         inner: WireLen<u16>,
+
         #[br(count = inner.to_count())]
         items: Vec<u8>,
     }
@@ -421,9 +435,11 @@ mod macro_ {
     struct LengthTypeValue {
         #[bw(auto_len = bytes(body))]
         len: WireLen<u8>,
+
         #[br(temp)]
         #[bw(calc = u8::try_from(self.body.data.len()).unwrap())]
         kind: u8,
+
         #[br(ctx { kind })]
         body: TaggedBody,
     }
@@ -435,9 +451,11 @@ mod macro_ {
         Only {
             #[bw(auto_len = bytes(body))]
             len: WireLen<u8>,
+
             #[br(temp)]
             #[bw(calc = u8::try_from(body.data.len()).unwrap())]
             kind: u8,
+
             #[br(ctx { kind })]
             body: TaggedBody,
         },
@@ -470,6 +488,7 @@ mod macro_ {
     struct PrefixedBody {
         #[bw(auto_len = bytes(items))]
         len: WireLen<u8>,
+
         #[brw(count_prefix = u16)]
         items: Vec<u8>,
     }
@@ -497,6 +516,7 @@ mod macro_ {
         Only {
             #[bw(auto_len = bytes(__probe))]
             len: WireLen<u8>,
+
             __probe: u16,
         },
     }

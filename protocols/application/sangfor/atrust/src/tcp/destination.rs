@@ -16,13 +16,17 @@ use crate::policy::{DomainRule, NameRoute, Policy, Target};
 pub struct Destination {
     /// What the node is asked to connect to: an IPv4 address, or a name it resolves itself.
     pub wire: Endpoint,
+
     /// The destination as the request names it: `host:port`.
     pub dest_addr: String,
+
     /// The address the client resolved the name to, when the rule leaves resolving to the
     /// client. It is sent beside the name.
     pub dest_ip: Option<Ipv4Addr>,
+
     /// The application the chosen rule belongs to.
     pub app_id: String,
+
     /// The node group that serves it. Empty when the rule names none.
     pub node_group_id: String,
 }

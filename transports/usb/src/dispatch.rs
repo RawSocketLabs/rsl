@@ -416,22 +416,31 @@ pub(crate) mod fake {
     struct FakeState {
         /// Submitted, not yet completed, in submission order.
         pending: Vec<Reaped>,
+
         /// Completed, not yet reaped.
         completed: VecDeque<Reaped>,
+
         /// The device has gone.
         unplugged: bool,
+
         /// Discard requests, by transfer.
         discarded: usize,
+
         /// Reap and readiness-wait calls, for their bounded/non-waiting contracts.
         calls: (usize, usize),
+
         /// A single reap error after the given number of calls.
         reap_error: Option<(usize, Errno)>,
+
         /// A single discard error after the given number of calls.
         discard_error: Option<(usize, Errno)>,
+
         /// Pauses the next reap after ownership leaves the fake kernel.
         reap_pause: Option<Arc<Pause>>,
+
         /// Pauses the next discard before cancellation finishes.
         discard_pause: Option<Arc<Pause>>,
+
         /// Pauses the next readiness wait after the dispatcher takes the reaper role.
         wait_pause: Option<Arc<Pause>>,
     }

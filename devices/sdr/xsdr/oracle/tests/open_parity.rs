@@ -31,8 +31,10 @@ const REG_FRONT_END_GPIO: u32 = 3;
 struct Reference {
     /// The open.
     open: Vec<Op>,
+
     /// The power-up's operations and outcome; empty and `Ok` when not powered up.
     power_up: (Vec<Op>, Result<(), i32>),
+
     /// The close's operations.
     close: Vec<Op>,
 }

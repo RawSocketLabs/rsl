@@ -24,21 +24,29 @@ const SID: &[u8] = b"sid";
 pub struct Session {
     /// The gateway.
     gateway: Gateway,
+
     /// The device this client reports.
     device: Device,
+
     /// The session's cookies. One gateway is one host, so one jar.
     pub(super) jar: Jar,
+
     /// The latest CSRF token. Empty before the first `authConfig` answer.
     csrf_token: String,
+
     /// The sign key of the latest `authConfig` answer.
     sign_key: Option<SignKey>,
+
     /// The modulus of the key secrets are encrypted under, as received.
     pub(super) pub_key: String,
+
     /// That key's exponent, as received.
     pub(super) pub_key_exp: String,
+
     /// The value mixed into the next encrypted secret. A password answer may carry a fresher
     /// one; it is not kept until a later step encrypts with it.
     pub(super) anti_replay_rand: String,
+
     /// The generator of anti-MITM nonces, started at the first one.
     nonces: Option<NonceGenerator>,
 }

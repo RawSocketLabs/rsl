@@ -14,6 +14,7 @@ mod macro_ {
     #[derive(Debug, PartialEq)]
     struct Msg {
         tag: u4,
+
         #[brw(count_prefix = u16)]
         items: Vec<u8>,
     }
@@ -23,9 +24,11 @@ mod macro_ {
     #[derive(Debug, PartialEq)]
     struct Manual {
         tag: u4,
+
         #[br(temp)]
         #[bw(calc = u16::try_from(self.items.len()).expect("test lengths fit"))]
         n: u16,
+
         #[br(count = n)]
         items: Vec<u8>,
     }
@@ -81,6 +84,7 @@ mod macro_ {
     #[derive(Debug, PartialEq)]
     struct Packed {
         tag: u4,
+
         #[brw(count_prefix = u12)]
         items: Vec<u8>,
     }
@@ -103,6 +107,7 @@ mod macro_ {
         #[derive(Debug, PartialEq)]
         struct Tiny {
             tag: u4,
+
             #[brw(count_prefix = u8)]
             items: Vec<u8>,
         }
@@ -131,6 +136,7 @@ mod macro_ {
             #[brw(count_prefix = u8)]
             text: Vec<u8>,
         },
+
         #[bin(magic = 0x02u8)]
         Age { age: u8 },
     }
@@ -157,6 +163,7 @@ mod macro_ {
     #[derive(Debug, PartialEq)]
     struct Table {
         tag: u4,
+
         #[brw(count_prefix = u8)]
         #[nested]
         rows: Vec<Record>,
@@ -186,6 +193,7 @@ mod macro_ {
     #[derive(Debug, PartialEq)]
     struct Grid {
         columns: u8,
+
         #[brw(count_prefix = u8)]
         #[br(ctx { columns })]
         #[nested]
@@ -208,6 +216,7 @@ mod macro_ {
     #[derive(Debug, PartialEq)]
     struct RxOnly {
         tag: u4,
+
         #[brw(count_prefix = u8)]
         items: Vec<u8>,
     }
@@ -216,6 +225,7 @@ mod macro_ {
     #[derive(Debug)]
     struct TxOnly {
         tag: u4,
+
         #[brw(count_prefix = u8)]
         items: Vec<u8>,
     }

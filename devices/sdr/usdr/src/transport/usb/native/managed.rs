@@ -31,8 +31,10 @@ const WAKE: Token = Token(1);
 pub struct ManagedUsb {
     /// The handle; declared first, so it deregisters before its reactor is dropped.
     native: NativeUsb,
+
     /// The reactor only this runner drives.
     poll: Poll,
+
     /// The reactor's event buffer.
     events: Events,
 }

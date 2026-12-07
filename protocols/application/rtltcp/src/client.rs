@@ -20,30 +20,38 @@ pub enum ClientError {
     /// The address could not be resolved.
     #[error("could not resolve address: {0}")]
     Resolve(#[source] io::Error),
+
     /// The address resolved to no socket addresses.
     #[error("address resolved to no socket addresses")]
     NoAddress,
+
     /// The TCP connection could not be opened or configured.
     #[error("could not connect: {0}")]
     Connect(#[source] io::Error),
+
     /// The server's greeting was incomplete or its magic was not `RTL0`.
     #[error("not an rtl_tcp greeting: {0}")]
     Handshake(#[from] BitError),
+
     /// A command could not be sent.
     #[error("command {opcode:?} failed: {source}")]
     Command {
         /// The opcode being sent.
         opcode: Opcode,
+
         /// The encode or transport error.
         #[source]
         source: BitError,
     },
+
     /// Discarding stream bytes failed.
     #[error("drain failed: {0}")]
     Drain(#[source] io::Error),
+
     /// Reading stream bytes failed.
     #[error("read failed: {0}")]
     Read(#[source] io::Error),
+
     /// The server closed the connection.
     #[error("server closed the connection")]
     Closed,

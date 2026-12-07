@@ -44,10 +44,12 @@ const MAX_MESSAGE_LEN_BYTES: u64 = u64::MAX / 8;
 enum FinalBlocks {
     /// The partial message, padding marker, and length all fit in one block.
     One([u8; BLOCK_LEN]),
+
     /// The length field requires a second block.
     Two {
         /// The partial message followed by the padding marker and zeroes.
         first: [u8; BLOCK_LEN],
+
         /// Zeroes followed by the message length in the last eight bytes.
         second: [u8; BLOCK_LEN],
     },
@@ -174,10 +176,13 @@ impl fmt::Debug for Sha256Digest {
 pub struct Sha256 {
     /// The eight hash words carried between compressed blocks.
     chaining_value: [u32; 8],
+
     /// Bytes received but not yet forming a complete block.
     buffer: [u8; BLOCK_LEN],
+
     /// Number of meaningful bytes currently stored in `buffer`.
     buffer_len: usize,
+
     /// Total original message length accepted so far, in bytes.
     message_len_bytes: u64,
 }

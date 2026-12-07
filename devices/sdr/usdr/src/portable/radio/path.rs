@@ -120,8 +120,10 @@ parts! {
 pub(crate) struct SetRxPath {
     /// The state.
     pub(crate) radio: Radio,
+
     /// The band, and whether the transmitter loops back into it.
     band: (RxBand, bool),
+
     /// Parts begun.
     stage: u8,
 }

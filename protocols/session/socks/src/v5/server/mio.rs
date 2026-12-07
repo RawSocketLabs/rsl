@@ -23,10 +23,13 @@ use crate::{
 pub enum Stage {
     /// Negotiation or a reply is awaiting transport readiness/continuation.
     Exchanging,
+
     /// Authentication and CONNECT parsing succeeded; authorize and dial externally.
     Requested,
+
     /// The success reply is fully flushed; lossless handoff is available.
     Established,
+
     /// The explicitly requested failure reply was flushed and the socket closed.
     Rejected,
 }

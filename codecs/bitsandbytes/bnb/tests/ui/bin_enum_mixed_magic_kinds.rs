@@ -6,6 +6,7 @@ use bnb::bin;
 enum Mixed {
     #[bin(magic = 1u8)]
     Int(u8),
+
     #[bin(magic = b"B")]
     Bytes(u8),
 }

@@ -20,10 +20,14 @@ use crate::{Version, error::Error};
 /// ```
 pub struct Builder<B = Unselected> {
     protocols: Vec<Version>,
+
     policy: Option<Policy>,
+
     limits: Limits,
+
     #[cfg(feature = "blocking")]
     pub(super) blocking_thread_budget: Option<usize>,
+
     backend: PhantomData<B>,
 }
 

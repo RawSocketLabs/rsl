@@ -50,13 +50,21 @@ pub(crate) fn variable_address_vectors() -> Vec<(socks::v5::Endpoint, Vec<u8>)> 
 
 pub(crate) struct Script {
     pub incoming: io::Cursor<Vec<u8>>,
+
     pub written: Vec<u8>,
+
     pub chunk: usize,
+
     pub read_calls: usize,
+
     pub max_read_len: usize,
+
     pub read_error: Option<io::ErrorKind>,
+
     pub read_error_at: Option<(u64, io::ErrorKind)>,
+
     pub flush_error: Option<io::ErrorKind>,
+
     #[cfg(feature = "tokio")]
     pub read_pending: bool,
 }

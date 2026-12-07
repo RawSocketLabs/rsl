@@ -29,8 +29,11 @@ use tracing::info;
 #[bit_enum(u4)]
 enum OpCode {
     Query,
+
     IQuery,
+
     Status,
+
     #[catch_all]
     Other(u4),
 }
@@ -40,9 +43,13 @@ enum OpCode {
 #[bit_enum(u4)]
 enum RCode {
     NoError,
+
     FormErr,
+
     ServFail,
+
     NxDomain,
+
     #[catch_all]
     Other(u4),
 }
@@ -147,7 +154,9 @@ struct Question {
     // (two u16s) not to claim `FixedBitLen`.
     #[brw(variable)]
     name: DnsName,
+
     qtype: u16,
+
     qclass: u16,
 }
 
@@ -158,12 +167,17 @@ struct Record {
     // No `variable` marker needed here: the `count`-driven `rdata` Vec already makes
     // this struct variable-length, so it claims no `FixedBitLen` to suppress.
     name: DnsName,
+
     rtype: u16,
+
     rclass: u16,
+
     ttl: u32,
+
     #[br(temp)]
     #[bw(calc = u16::try_from(self.rdata.len()).expect("example rdata fits a u16 length"))]
     rdlength: u16,
+
     #[br(count = rdlength)]
     rdata: Vec<u8>,
 }
@@ -179,27 +193,36 @@ struct Record {
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct Message {
     id: u16,
+
     flags: Flags,
+
     #[br(temp)]
     #[bw(calc = u16::try_from(self.questions.len()).expect("example question count fits u16"))]
     qdcount: u16,
+
     #[br(temp)]
     #[bw(calc = u16::try_from(self.answers.len()).expect("example answer count fits u16"))]
     ancount: u16,
+
     #[br(temp)]
     #[bw(calc = u16::try_from(self.authority.len()).expect("example authority count fits u16"))]
     nscount: u16,
+
     #[br(temp)]
     #[bw(calc = u16::try_from(self.additional.len()).expect("example additional count fits u16"))]
     arcount: u16,
+
     #[br(count = qdcount)]
     questions: Vec<Question>,
+
     #[builder(default)]
     #[br(count = ancount)]
     answers: Vec<Record>,
+
     #[builder(default)]
     #[br(count = nscount)]
     authority: Vec<Record>,
+
     #[builder(default)]
     #[br(count = arcount)]
     additional: Vec<Record>,

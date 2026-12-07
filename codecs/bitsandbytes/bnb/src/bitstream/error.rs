@@ -33,8 +33,10 @@ use core::fmt;
 pub struct BitError {
     /// The cause.
     pub kind: ErrorKind,
+
     /// Absolute bit offset where the error occurred.
     pub at: usize,
+
     /// The field being decoded/encoded when it occurred, if recorded by the
     /// derive (the innermost field — the "span"). `None` for low-level reader
     /// errors with no field context.
@@ -47,8 +49,10 @@ pub struct BitError {
 pub enum DispatchKind {
     /// Selection by a wire magic value.
     Magic,
+
     /// Selection by an external context tag.
     Tag,
+
     /// Selection by a context tag first, then wire magic if no tag matched.
     TagOrMagic,
 }
@@ -59,6 +63,7 @@ pub enum DispatchKind {
 pub enum DispatchValue {
     /// An unsigned magic integer, interpreted using the decoder's wire layout.
     Integer(u128),
+
     /// A fixed-width byte-string magic, copied only on terminal failure.
     Bytes(Vec<u8>),
 }
@@ -107,6 +112,7 @@ impl EnumDispatchError {
 pub enum MagicValue {
     /// A numeric magic, as its type-erased low bits ([`Bits::into_bits`]).
     Int(u128),
+
     /// A byte-string magic.
     Bytes(&'static [u8]),
 }
@@ -321,9 +327,11 @@ pub enum ErrorKind {
     UnexpectedEof {
         /// Bits requested.
         needed: usize,
+
         /// Bits still available.
         remaining: usize,
     },
+
     /// More backing input is required. Buffered callers can append bytes and retry.
     /// `needed` describes the next blocked operation, **not** the full frame length or
     /// a promise that a transport will not read ahead. See [`BitBuf::try_pull`].
@@ -344,51 +352,62 @@ pub enum ErrorKind {
         /// source transactional; safe whole-message retry needs retained input.
         needed: Option<usize>,
     },
+
     /// A custom codec requested more input after the caller declared finite EOF.
     /// Ordinary finite-source exhaustion uses [`UnexpectedEof`](Self::UnexpectedEof).
     IncompleteAtEof {
         /// The custom codec's additional-byte hint, if known; informational at finite EOF.
         needed: Option<usize>,
     },
+
     /// A streamed message, counted element, or message in a `decode_all`/`decode_iter` slice
     /// walk succeeded without ending past where it started (zero-width, or a backward
     /// `seek`). Rejecting it prevents a drain loop from emitting unlimited values from no input.
     NoProgress,
+
     /// `decode_exact` left whole bytes unconsumed after the message.
     TrailingBytes {
         /// Number of trailing bytes.
         remaining: usize,
     },
+
     /// A single field exceeded the 128-bit carrier width.
     TooWide {
         /// The offending width.
         width: usize,
     },
+
     /// An I/O error while encoding to a [`std::io::Write`] sink (the `std` feature).
     #[cfg(feature = "std")]
     Io(std::io::ErrorKind),
+
     /// A `magic` constant read off the wire did not match: a numeric magic or a byte
     /// string. Never allocates.
     BadMagic(MagicMismatch),
+
     /// No variant of a closed `#[bin]` enum matched. Details are allocated only on
     /// failure and boxed so they do not enlarge the inline error representation.
     /// Signature, prefix, and selected-payload failures keep their original kinds.
     NoMatchingVariant(Box<EnumDispatchError>),
+
     /// A conversion of the caller's own failed: a `try_map` or `try_wire` that returned
     /// an error, or a `parse_with`/`write_with` function or codec that raised one with
     /// [`BitError::convert`]. The crate's own failures have variants of their own.
     Convert(Conversion),
+
     /// A `#[br(assert(...))]` rejected the decoded value. `message` is the directive's
     /// message, or the condition in backticks when it gave none.
     AssertFailed {
         /// The assertion's message.
         message: Cow<'static, str>,
     },
+
     /// A string codec read bytes that are not UTF-8.
     InvalidUtf8 {
         /// How many bytes from the start of the string were valid.
         valid_up_to: usize,
     },
+
     /// A value does not fit an integer of `bits` bits: what a failed
     /// [`UInt::try_new`](crate::UInt::try_new) (a [`WidthError`](crate::WidthError))
     /// becomes when it is propagated with `?`. The value itself is not kept.
@@ -396,6 +415,7 @@ pub enum ErrorKind {
         /// The width of the target, in bits.
         bits: u32,
     },
+
     /// A collection is too long for the count or length that describes it on the wire
     /// (a `count_prefix`, a [`WireLen`](crate::WireLen), a string's length prefix), or a
     /// `count` expression does not fit a `usize` (then `count` is `usize::MAX` and `bits`
@@ -403,30 +423,36 @@ pub enum ErrorKind {
     CountOutOfRange {
         /// The number of elements or bytes.
         count: usize,
+
         /// The width of the count on the wire, in bits.
         bits: u32,
     },
+
     /// A variable-length integer (LEB128) overflows its `bits`-bit type, or has no final
     /// byte within the bytes that type can take.
     VarintOverflow {
         /// The width of the target type, in bits.
         bits: u32,
     },
+
     /// A NUL-terminated string to be written contains a NUL at byte `index`: the decoded
     /// value would stop there.
     EmbeddedNul {
         /// The offset of the first NUL in the value.
         index: usize,
     },
+
     /// A [`WireLen::Auto`](crate::WireLen) reached encode with no `auto_len` directive to
     /// derive it and no explicit value.
     UnresolvedWireLen,
+
     /// A position directive (`restore_position`/seek) ran on a non-seekable
     /// [`Source`] (a forward-only stream). Decode from a slice ([`BitReader`]) or a
     /// seekable source instead. Also a seek on a `BufSource` (with `std`) to a position
     /// before the bytes it still retains: `BufSource::compact` discarded them, and the
     /// reader underneath cannot go back.
     NotSeekable,
+
     /// A `BufSource` (with `std`) would have to retain more than its cap to finish the read —
     /// the bytes held since the start, or since the last `BufSource::compact`, plus the
     /// message in progress exceed the configured bound (never unbounded). Also a message
@@ -435,15 +461,19 @@ pub enum ErrorKind {
         /// The cap, in bytes.
         cap: usize,
     },
+
     /// A byte-only operation was attempted while the cursor was between bytes.
     NotByteAligned,
+
     /// Computing a wire cursor or bounded region's end position overflowed `usize`.
     PositionOverflow,
+
     /// A bounded region was not consumed exactly.
     TrailingBits {
         /// Number of bits left inside the region.
         remaining: usize,
     },
+
     /// Decoding would nest more than [`MAX_DECODE_DEPTH`] non-empty `Vec`s of messages (a
     /// message that contains itself, directly or through another). Reported where the
     /// over-limit `Vec`'s first element would start, with that field's name.

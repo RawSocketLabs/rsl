@@ -7,11 +7,14 @@ pub(crate) enum Failure<E> {
     /// The caller-supplied elapsed time reached the operation deadline.
     #[cfg(feature = "usb")]
     Timeout,
+
     /// The request or cleanup mode is outside the machine's supported capabilities.
     #[cfg(feature = "usb")]
     Unsupported(&'static str),
+
     /// Malformed data or an invalid operation/event/clock transition.
     InvalidData(&'static str),
+
     /// A correlated transport failure, retained without allocation or error erasure.
     Transport(E),
 }

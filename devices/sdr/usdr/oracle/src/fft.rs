@@ -16,8 +16,10 @@ const OPT_GENERIC: c_uint = 0;
 struct FftAcc {
     /// Per-bin mantissas or sums.
     f_mant: *mut f32,
+
     /// Per-bin exponents.
     f_pwr: *mut i32,
+
     /// Power floor.
     mine: f32,
 }
@@ -107,10 +109,13 @@ pub fn window_ci16(input: &[[i16; 2]], window: &[f32]) -> Vec<[f32; 2]> {
 pub struct Accumulator {
     /// `f_mant`.
     mantissas: Vec<f32>,
+
     /// `f_pwr`.
     exponents: Vec<i32>,
+
     /// `mine`.
     floor: f32,
+
     /// Whether this runs the `_hwi16` kernels.
     hardware: bool,
 }

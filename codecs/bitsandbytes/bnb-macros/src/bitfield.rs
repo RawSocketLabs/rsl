@@ -21,8 +21,10 @@ use crate::builder::{self, BField, BuildKind, FieldDefault};
 /// Parsed `#[bitfield(backing, bits = …, bytes = …)]` arguments.
 struct Args {
     backing: Ident,
+
     /// `true` = MSB-first (first field in the high bits). Default.
     msb: bool,
+
     /// `true` = big-endian backing on the wire. Default.
     big: bool,
 }
@@ -73,8 +75,10 @@ impl Parse for Args {
 enum Spec {
     /// No `#[bits]` — width is `<FieldType as Bits>::BITS`.
     Inferred,
+
     /// `#[bits(N)]` — explicit width, automatic offset.
     Width(u32),
+
     /// `#[bits(A..=B)]` — absolute offset and width (manual layout).
     Range(u32, u32),
 }
@@ -96,14 +100,19 @@ impl Parse for Spec {
 
 struct Field {
     ident: Ident,
+
     ty: Type,
+
     spec: Spec,
+
     /// `#[view(...)]` — a contextual typed view over the field's raw bits (the
     /// stored representation stays the raw bits; the accessor materializes the
     /// typed value). `None` for an ordinary `Bits`-typed field.
     view: Option<View>,
+
     /// How the builder (if any) treats this field when unset.
     builder_default: FieldDefault,
+
     /// Doc/cfg attributes to forward onto the generated getter.
     forward: Vec<Attribute>,
 }
@@ -116,15 +125,20 @@ struct Field {
 /// through [`Bits`](bnb::Bits), so their raw type is whatever the closures annotate.
 struct View {
     bits: u32,
+
     read: syn::Expr,
+
     write: syn::Expr,
+
     /// Explicit `raw = <ty>` — the stored raw type, for the const dispatch. Usually
     /// unnecessary: the type is recovered from the `read` closure's first-parameter
     /// annotation or the `write` closure's return annotation.
     raw: Option<Type>,
+
     /// `dynamic` — opt out of `const` accessors and call the closures at runtime
     /// (for `read`/`write` bodies that use non-`const` operations).
     dynamic: bool,
+
     /// `const` — *assert* `const` accessors: a hard error if the raw type isn't
     /// visible (or the `write` body can't be inlined), instead of the quiet
     /// fallback to the runtime closure-call form.

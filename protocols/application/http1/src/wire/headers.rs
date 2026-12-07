@@ -5,6 +5,7 @@
 pub struct Header {
     /// The field name, in the case it was written.
     pub name: Vec<u8>,
+
     /// The field value, without the optional whitespace around it.
     pub value: Vec<u8>,
 }

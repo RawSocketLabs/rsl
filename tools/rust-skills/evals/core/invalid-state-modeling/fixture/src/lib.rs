@@ -4,14 +4,19 @@
 pub struct Settlement {
     /// Account the settlement belongs to.
     pub account: String,
+
     /// Billing reference printed on the statement.
     pub reference: String,
+
     /// Amount owed, in dollars.
     pub amount_dollars: f64,
+
     /// Whether the settlement completed.
     pub settled: bool,
+
     /// Confirmation identifier, recorded once the settlement completes.
     pub confirmation: Option<String>,
+
     /// Failure description, recorded once the settlement fails.
     pub failure: Option<String>,
 }

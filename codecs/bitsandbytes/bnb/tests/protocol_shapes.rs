@@ -24,21 +24,36 @@ mod integration {
     enum Op {
         #[default]
         Query = 0,
+
         Inverse = 1,
+
         Status = 2,
+
         Update = 5,
+
         // Exhaustive: every other 4-bit value is named (so no #[catch_all]).
         R3 = 3,
+
         R4 = 4,
+
         R6 = 6,
+
         R7 = 7,
+
         R8 = 8,
+
         R9 = 9,
+
         R10 = 10,
+
         R11 = 11,
+
         R12 = 12,
+
         R13 = 13,
+
         R14 = 14,
+
         R15 = 15,
     }
 
@@ -67,9 +82,13 @@ mod integration {
     #[bit_enum(u4)]
     enum RCode {
         NoError,
+
         FormErr,
+
         ServFail,
+
         NxDomain,
+
         #[catch_all]
         Other(u4), // dual-use: unknown rcodes preserved
     }
@@ -191,8 +210,10 @@ mod integration {
     struct ManualState {
         #[bits(11..=15)]
         opcode: u5,
+
         #[bits(4..=10)]
         flags: bnb::u7,
+
         #[bits(0..=3)]
         rcode: u4,
     }

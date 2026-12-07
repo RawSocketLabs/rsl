@@ -5,6 +5,7 @@
 pub enum ConnectionEnd {
     /// The end that sent the `ClientHello`.
     Client,
+
     /// The end that answered it.
     Server,
 }

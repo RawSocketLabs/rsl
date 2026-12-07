@@ -23,6 +23,7 @@ pub(crate) enum LsOp {
     Write {
         /// The register.
         reg: u16,
+
         /// The value written.
         value: u16,
     },

@@ -15,12 +15,19 @@ use bnb::bin;
 struct WavFmt {
     #[try_str] // render the 4-byte tag as "fmt " rather than raw decimals
     id: [u8; 4],
-    size: u32,         // 16 for PCM
+
+    size: u32, // 16 for PCM
+
     audio_format: u16, // 1 = PCM
+
     channels: u16,
+
     sample_rate: u32, // Hz
-    byte_rate: u32,   // sample_rate * block_align
+
+    byte_rate: u32, // sample_rate * block_align
+
     block_align: u16, // channels * bits_per_sample / 8
+
     bits_per_sample: u16,
 }
 

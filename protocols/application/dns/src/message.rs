@@ -28,15 +28,19 @@ use std::net::{Ipv4Addr, Ipv6Addr};
 pub struct Message {
     /// The 12-byte header.
     pub header: Header,
+
     /// The question section.
     #[br(count = header.qdcount.to_count())]
     pub questions: Vec<Question>,
+
     /// The answer section.
     #[br(count = header.ancount.to_count())]
     pub answers: Vec<Record>,
+
     /// The authority (name-server) section.
     #[br(count = header.nscount.to_count())]
     pub authorities: Vec<Record>,
+
     /// The additional section.
     #[br(count = header.arcount.to_count())]
     pub additional: Vec<Record>,

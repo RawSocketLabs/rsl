@@ -8,8 +8,10 @@ use crate::Layer;
 pub struct Capabilities {
     /// L2 (`AF_PACKET`) is openable.
     pub link: bool,
+
     /// L3 (`SOCK_RAW`) is openable.
     pub network: bool,
+
     /// L4 (ordinary sockets) is openable.
     pub transport: bool,
 }

@@ -64,8 +64,11 @@ struct FlagsFrag {
 #[repr(u8)]
 enum Protocol {
     Icmp = 1,
+
     Tcp = 6,
+
     Udp = 17,
+
     #[catch_all]
     Other(u8),
 }
@@ -77,12 +80,19 @@ enum Protocol {
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct Ipv4Header {
     ver_ihl: VersionIhl,
+
     tos: Tos,
+
     total_length: u16,
+
     identification: u16,
+
     flags_frag: FlagsFrag,
+
     ttl: u8,
+
     protocol: Protocol,
+
     // A `calc` field: `to_bytes` writes the stored value verbatim, `to_canonical_bytes`
     // recomputes it. `#[builder(default)]` means the builder never asks for it (canonicalize
     // to fill it in). Having a non-`temp` `calc` field is what makes bnb generate
@@ -90,10 +100,12 @@ struct Ipv4Header {
     #[bw(calc = self.header_checksum())]
     #[builder(default)]
     checksum: u16,
+
     // The wire repr is a big-endian `u32`; `map` turns it into a real `Ipv4Addr`.
     #[br(map = |raw: u32| Ipv4Addr::from(raw))]
     #[bw(map = |ip: &Ipv4Addr| u32::from(*ip))]
     src: Ipv4Addr,
+
     #[br(map = |raw: u32| Ipv4Addr::from(raw))]
     #[bw(map = |ip: &Ipv4Addr| u32::from(*ip))]
     dst: Ipv4Addr,

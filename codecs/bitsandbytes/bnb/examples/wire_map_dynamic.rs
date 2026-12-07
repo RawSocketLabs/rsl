@@ -18,6 +18,7 @@ use bnb::bin;
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct WireText {
     n: u8,
+
     #[br(count = n)]
     data: Vec<u8>,
 }

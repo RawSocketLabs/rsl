@@ -16,10 +16,13 @@ pub const ALLOW_CROP: u32 = 2;
 pub struct ImageParams {
     /// `devid`: the last `IDCODE` write.
     pub devid: u32,
+
     /// `wbstar`: the last `WBSTAR` write.
     pub wbstar: u32,
+
     /// `usr_access2`: the last `AXSS` write.
     pub usr_access2: u32,
+
     /// `iprog`: an IPROG command was seen.
     pub iprog: bool,
 }

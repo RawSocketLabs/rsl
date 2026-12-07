@@ -27,6 +27,7 @@ const LMS_REGS: usize = 0x0800;
 struct Board {
     /// The LMS7002M's version word.
     version: u16,
+
     /// The LMS7002M's registers.
     lms: [u16; LMS_REGS],
 }

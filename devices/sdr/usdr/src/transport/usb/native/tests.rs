@@ -64,6 +64,7 @@ const GUARD: Duration = Duration::from_secs(5);
 struct Pause {
     /// Reports entry before blocking the worker.
     entered: mpsc::SyncSender<()>,
+
     /// Holds only the fake kernel boundary, never a reactor lock.
     release: mpsc::Receiver<()>,
 }
@@ -72,6 +73,7 @@ struct Pause {
 struct Gate {
     /// Waits for the worker's explicit admission.
     entered: mpsc::Receiver<()>,
+
     /// Releases its syscall or cleanup.
     release: mpsc::SyncSender<()>,
 }
@@ -116,6 +118,7 @@ impl Gate {
 enum HoldAt {
     /// The publication right after an injected failure (a turn's panic or error).
     Failure,
+
     /// The first report filing a control completion after an earlier turn took an RX
     /// block.
     CompletionAfterBlocks,
@@ -126,8 +129,10 @@ enum HoldAt {
 struct Hold {
     /// Reports that the worker reached the publication.
     entered: mpsc::SyncSender<()>,
+
     /// Lets the publication through.
     release: mpsc::Receiver<()>,
+
     /// Reports that the report is visible to the reactor.
     landed: mpsc::SyncSender<()>,
 }
@@ -136,8 +141,10 @@ struct Hold {
 struct Landing {
     /// The worker reached the held publication.
     entered: mpsc::Receiver<()>,
+
     /// Lets it through.
     release: mpsc::SyncSender<()>,
+
     /// It is visible to the reactor.
     landed: mpsc::Receiver<()>,
 }
@@ -210,10 +217,13 @@ fn landing_at(at: PollStep, landing: Landing) -> impl FnMut(PollStep, &NativeUsb
 struct Record {
     /// Work labels and their actual executing threads.
     calls: Vec<(&'static str, ThreadId)>,
+
     /// The next reap turn panics on the worker.
     panic_turn: bool,
+
     /// The next submission fails at the kernel boundary.
     fail_submit: bool,
+
     /// The first command transfer of exactly these bytes fails at the kernel boundary.
     fail_frame: Option<Frame>,
 }
@@ -223,47 +233,67 @@ struct Record {
 struct Fake<I = BoardUsb> {
     /// Real OS descriptor, registered as the fake's readiness; not a fake Waker source.
     fd: UnixStream,
+
     /// Retains its peer so readiness is writable rather than peer-closed.
     _peer: UnixStream,
+
     /// Existing independently modeled board at the whole-transfer boundary.
     io: I,
+
     /// One completion, never an unbounded synthetic transfer queue.
     completion: Option<Completion>,
+
     /// Optional empty/exhausted turns before taking that completion.
     turns: VecDeque<bool>,
+
     /// Blocks exactly the next submit.
     submit_pause: Option<Pause>,
+
     /// Blocks exactly the next reap turn.
     turn_pause: Option<Pause>,
+
     /// Blocks cleanup after registration retirement.
     cleanup_pause: Option<Pause>,
+
     /// Blocks the stream command after this many have passed, as a worker stuck in the
     /// kernel would be.
     stream_pause: Option<(u32, Pause)>,
+
     /// Injects a worker panic while retaining backend ownership outside unwind.
     panic_submit: bool,
+
     /// Injects an original OS failure at the submission boundary.
     submit_error: Option<BusError>,
+
     /// Injects a failure at the next reap turn, such as the device hanging up.
     turn_error: Option<BusError>,
+
     /// Native error from cleanup, observed separately from operation completion.
     cleanup_error: Option<BusError>,
+
     /// When set, RX blocks the worker may take: as on usbfs, only a reap turn files them,
     /// a whole ring's worth each turn. Unset, every block is filed at once.
     rx_filed: Option<usize>,
+
     /// Holds one publication of the worker for the test to land, and which.
     hold: Option<(HoldAt, Hold)>,
+
     /// The reactor's Waker, woken when the worker reaches the held publication.
     wake: Option<Arc<Waker>>,
+
     /// When set, each control completion is reaped one turn late, as one the kernel has
     /// not yet returned when a turn reaps; `true` once the pending one had its empty turn.
     lag: Option<bool>,
+
     /// A turn took an RX block since the last control completion was filed.
     took_block: bool,
+
     /// The next publication is the one [`Self::hold`] holds.
     hold_due: bool,
+
     /// Shared boundary log; no adapter state is inspected.
     record: Arc<Mutex<Record>>,
+
     /// Signals backend Drop without joining the worker.
     dropped: mpsc::SyncSender<ThreadId>,
 }
@@ -2776,40 +2806,58 @@ fn unpowered_native(
 enum Setting {
     /// Both chains' sample rate.
     Rate(u32),
+
     /// The RX sample rate alone.
     RxRate(u32),
+
     /// The RX frequency.
     RxHz(u32),
+
     /// The TX frequency.
     TxHz(u32),
+
     /// An RX gain.
     RxGain(RxGain),
+
     /// A TX gain.
     TxGain(TxGain),
+
     /// The RX path.
     RxPath(RxPath),
+
     /// The TX path.
     TxPath(TxPath),
+
     /// The RX bandwidth.
     RxBandwidth(u32),
+
     /// The TX bandwidth.
     TxBandwidth(u32),
+
     /// The RX front end's DC trims, I then Q.
     RxDcTrim(u8, u8),
+
     /// The RX front end's IP2 trims, I then Q.
     RxIp2Trim(u8, u8),
+
     /// The RX chain's automatic DC correction.
     RxAutoDc(bool),
+
     /// The RX IQ correction.
     RxIq(RxIqCorrection),
+
     /// The RX IQ correction in the calibration's terms.
     RxIqImbalance(IqImbalance),
+
     /// The TX DC offsets, I then Q.
     TxDcOffset(i16, i16),
+
     /// The TX IQ correction.
     TxIq(TxIqCorrection),
+
     /// The TX IQ correction in the calibration's terms.
     TxIqImbalance(IqImbalance),
+
     /// The TX constant generator.
     TxConstant(Option<Complex<i16>>),
 }
@@ -3375,6 +3423,7 @@ fn a_worker_panic_while_streaming_fails_the_stream_once_and_releases_it() {
 struct ThreadWake {
     /// The thread polling the future.
     thread: thread::Thread,
+
     /// Wakes so far.
     wakes: AtomicUsize,
 }
@@ -3923,12 +3972,16 @@ fn set_up(bus: UsbBus) -> Device {
 enum GroupCall {
     /// Create the group.
     Create(StreamsConfig),
+
     /// Start it.
     Start,
+
     /// Mute the TX core's lanes.
     Mute(TxMute),
+
     /// Move the TX stream to other channels.
     Channels(TxChannels),
+
     /// Stop it.
     Stop,
 }

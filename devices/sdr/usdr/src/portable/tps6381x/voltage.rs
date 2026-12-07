@@ -8,6 +8,7 @@ use super::reg::Reg;
 pub(crate) enum Vsel {
     /// VSEL low: `VOUT1`.
     Low,
+
     /// VSEL high: `VOUT2`.
     High,
 }

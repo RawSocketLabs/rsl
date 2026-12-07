@@ -79,6 +79,7 @@ mod macro_ {
     struct Ranged {
         #[bits(0..=3)]
         lo: u4,
+
         #[bits(4..=7)]
         hi: u4,
     }
@@ -114,7 +115,9 @@ mod macro_ {
         // Auto-numbered from 0 (a catch-all forbids explicit discriminants
         // without a `#[repr]` — the documented gotcha).
         Idle,
+
         Run,
+
         #[catch_all]
         Other(u3),
     }

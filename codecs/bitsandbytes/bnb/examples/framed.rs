@@ -23,6 +23,7 @@ enum Message {
     /// Handshake: the protocol version the peer speaks.
     #[bin(magic = 0x01u8)]
     Hello { proto: u8 },
+
     /// A text line — a `u8` length prefix (derived, never stored) then that many bytes.
     #[bin(magic = 0x02u8)]
     Say {
@@ -30,6 +31,7 @@ enum Message {
         #[try_str]
         text: Vec<u8>,
     },
+
     /// End of conversation.
     #[bin(magic = 0x03u8)]
     Bye,

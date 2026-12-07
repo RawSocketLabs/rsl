@@ -11,6 +11,7 @@ pub enum DomainError {
     /// The domain name contains no bytes.
     #[error("domain name must contain at least one byte")]
     Empty,
+
     /// The domain name does not fit the one-octet length prefix.
     #[error("domain name length {length} exceeds {MAX_LEN}")]
     TooLong {
@@ -46,6 +47,7 @@ pub struct Domain {
     /// The domain name bytes, without an added terminator or normalization.
     #[brw(count_prefix = u8)]
     pub name: Vec<u8>,
+
     /// The network port.
     pub port: u16,
 }

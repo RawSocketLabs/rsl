@@ -43,10 +43,13 @@ const MEASUREMENT_US: u64 = 1000;
 pub(crate) struct DcEstimator {
     /// When it last started running, in virtual microseconds; `None` while held.
     started_us: Option<u64>,
+
     /// The generation it had when it last started or was held.
     base_generation: u32,
+
     /// The accumulation last written.
     accumulation: u16,
+
     /// The word the next read of the port returns, once one was selected.
     selected: Option<u8>,
 }

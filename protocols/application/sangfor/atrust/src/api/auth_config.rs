@@ -17,16 +17,22 @@ pub struct AuthConfig {
     /// The CSRF token for the requests that follow: `data.csrfToken`, or
     /// `data.security.csrfToken` when that is empty.
     pub csrf_token: String,
+
     /// The modulus of the RSA key secrets are encrypted under, in hex.
     pub pub_key: String,
+
     /// That key's exponent, in decimal.
     pub pub_key_exp: String,
+
     /// The value mixed into the next encrypted secret.
     pub anti_replay_rand: String,
+
     /// Whether the cookies sent already belong to a logged-in session.
     pub is_login: bool,
+
     /// The ways to log in that the gateway offers.
     pub servers: Vec<AuthServer>,
+
     /// The anti-MITM object, with its text exactly as received, when the answer has one that
     /// is not empty.
     pub anti_mitm: Option<AntiMitmData>,
@@ -40,18 +46,23 @@ pub struct AuthServer {
     /// The login domain the entry serves.
     #[serde(deserialize_with = "or_default")]
     pub login_domain: String,
+
     /// The entry's id.
     #[serde(deserialize_with = "or_default")]
     pub auth_id: String,
+
     /// The method, such as `auth/psw`.
     #[serde(deserialize_with = "or_default")]
     pub auth_type: String,
+
     /// The name shown to a user.
     #[serde(deserialize_with = "or_default")]
     pub auth_name: String,
+
     /// A refinement of the method.
     #[serde(deserialize_with = "or_default")]
     pub sub_type: String,
+
     /// Where an external login starts.
     #[serde(deserialize_with = "or_default")]
     pub login_url: String,
@@ -65,21 +76,27 @@ struct Data {
     /// The CSRF token, in its first place.
     #[serde(deserialize_with = "or_default")]
     csrf_token: String,
+
     /// The object holding the CSRF token's second place.
     #[serde(deserialize_with = "object")]
     security: Security,
+
     /// The RSA modulus.
     #[serde(deserialize_with = "or_default")]
     pub_key: String,
+
     /// The RSA exponent.
     #[serde(deserialize_with = "or_default")]
     pub_key_exp: String,
+
     /// The anti-replay value.
     #[serde(deserialize_with = "or_default")]
     anti_replay_rand: String,
+
     /// One when a session already exists.
     #[serde(deserialize_with = "or_default")]
     is_login: i64,
+
     /// The login methods.
     #[serde(deserialize_with = "objects")]
     auth_server_info_list: Vec<AuthServer>,

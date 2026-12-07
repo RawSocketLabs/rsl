@@ -67,36 +67,52 @@ impl Error {
 pub enum ErrorKind {
     /// A certificate's typed X.509 fields or extension value are invalid.
     InvalidCertificate,
+
     /// No supplied intermediate/anchor sequence forms a valid issuer path.
     PathNotFound,
+
     /// The configured maximum path depth was exceeded.
     PathTooDeep,
+
     /// Path construction exhausted its configured issuer-candidate work budget.
     PathSearchLimitExceeded,
+
     /// The issuer public key or certificate signature is malformed or does not verify.
     InvalidSignature,
+
     /// A well-formed signature or key algorithm is unsupported.
     UnsupportedAlgorithm,
+
     /// Validation time precedes `notBefore`.
     NotYetValid,
+
     /// Validation time follows `notAfter`.
     Expired,
+
     /// A non-anchor issuer lacks an affirmative CA basic constraint.
     NotCertificateAuthority,
+
     /// A CA key-usage extension does not permit certificate signing.
     KeyUsageViolation,
+
     /// A CA path-length constraint was exceeded.
     PathLengthExceeded,
+
     /// A critical extension is not implemented by this validation profile.
     UnsupportedCriticalExtension,
+
     /// Extended key usage excludes the requested purpose.
     PurposeMismatch,
+
     /// The requested leaf key usage is absent from an existing key-usage extension.
     RequiredKeyUsageMissing,
+
     /// No subject alternative name matched the requested service identity.
     ServiceIdentityMismatch,
+
     /// The revocation source reported the certificate revoked.
     Revoked,
+
     /// Policy required a definitive revocation status but none was available.
     RevocationUnknown,
 }
@@ -126,8 +142,10 @@ pub enum Purpose {
     /// Do not require a particular extended-key purpose.
     #[default]
     Any,
+
     /// TLS server authentication.
     ServerAuth,
+
     /// TLS client authentication.
     ClientAuth,
 }
@@ -137,8 +155,10 @@ pub enum Purpose {
 pub enum RequiredKeyUsage {
     /// The key may authenticate a digital signature.
     DigitalSignature,
+
     /// The key may encipher another key.
     KeyEncipherment,
+
     /// The key may perform key agreement.
     KeyAgreement,
 }
@@ -148,8 +168,10 @@ pub enum RequiredKeyUsage {
 pub enum RevocationStatus {
     /// The source has affirmative current evidence that the certificate is not revoked.
     Good,
+
     /// The source reports the certificate revoked.
     Revoked,
+
     /// No definitive status is available.
     Unknown,
 }
@@ -166,6 +188,7 @@ pub enum RevocationMode {
     /// Reject only an affirmative revoked status.
     #[default]
     SoftFail,
+
     /// Require a definitive good status for every non-anchor certificate.
     RequireKnown,
 }

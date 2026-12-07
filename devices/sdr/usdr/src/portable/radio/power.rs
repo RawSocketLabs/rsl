@@ -27,10 +27,13 @@ const CHAIN_SETTLE: Duration = Duration::from_millis(25);
 pub(crate) struct ChainPower {
     /// The state.
     pub(crate) radio: Radio,
+
     /// Which chain.
     chain: Chain,
+
     /// On or off.
     on: bool,
+
     /// Parts begun.
     stage: u8,
 }
@@ -101,19 +104,26 @@ pub(crate) fn power_down() -> Script {
 pub(crate) struct PowerUpPlan {
     /// The rails' setpoints.
     pub(crate) rails: RailPlan,
+
     /// Where the Si5332 answers.
     pub(crate) clock: I2cAddr,
+
     /// The Si5332 input the reference arrives on.
     pub(crate) reference: Reference,
+
     /// The Si5332 output carrying the LMS6002D's PLL reference.
     pub(crate) lvpecl: LvpeclOutput,
+
     /// Revision 3: the on-board oscillator is started after the clocks are programmed.
     pub(crate) rev3: bool,
+
     /// On revision 3, the on-board oscillator runs (it stays off for an external
     /// reference).
     pub(crate) oscillator: bool,
+
     /// The gateware's chains.
     pub(crate) chains: Chains,
+
     /// The reference's frequency, in Hz.
     pub(crate) reference_hz: u32,
 }
@@ -140,32 +150,46 @@ parts! {
 enum Stage {
     /// Not started.
     Start,
+
     /// The rails.
     Rails,
+
     /// The wait after them.
     RailsSettle,
+
     /// The clock generator programmed.
     Program,
+
     /// libusdr's discarded read of FPGA register 0xC, kept so traces line up.
     Probe,
+
     /// The clock generator's state wait.
     Active,
+
     /// Revision 3: the oscillator started.
     Oscillator,
+
     /// The wait after the clocks.
     ClocksSettle,
+
     /// The RF section powered and the LMS6002D released from reset.
     Release,
+
     /// Its ID read, for libusdr's log.
     Identify,
+
     /// The wait before its configuration.
     IdentifySettle,
+
     /// Its power-up configuration.
     Create,
+
     /// The idle configuration.
     Configure,
+
     /// After a failure: the LED, reset and booster turned back off.
     Cleanup,
+
     /// Finished.
     Done,
 }
@@ -183,12 +207,16 @@ enum Stage {
 pub(crate) struct PowerUp {
     /// The plan.
     plan: PowerUpPlan,
+
     /// Where it is.
     stage: Stage,
+
     /// The clocks failed.
     clocks_failed: bool,
+
     /// The LMS6002D's cache, once created.
     lms: Option<Lms6002d>,
+
     /// The powered board's state, once configured.
     radio: Option<Radio>,
 }

@@ -13,6 +13,7 @@ use super::Error;
 pub struct Device {
     /// The device id: 32 lowercase hex digits.
     pub id: String,
+
     /// The device's MAC addresses, lowercase with colons. A login reports them, and needs at
     /// least one.
     pub mac_addresses: Vec<String>,

@@ -16,8 +16,10 @@ pub const DEFAULT_RX_CAPACITY: usize = 262_144;
 /// Samples awaiting delivery, plus the size of a gap not yet reported.
 struct Buffer {
     samples: VecDeque<Complex<f32>>,
+
     /// Most samples ever queued; `push` never grows past it.
     capacity: usize,
+
     /// Samples dropped since the queued ones; reported once they are drained.
     dropped: u64,
 }
@@ -197,6 +199,7 @@ pub struct Receiver {
 pub struct StartError {
     /// The device, still open and not streaming.
     pub device: Airspy,
+
     /// Why no session started.
     #[source]
     pub error: Error,

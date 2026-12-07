@@ -18,14 +18,19 @@ use super::{Envelope, Error};
 pub struct PswReply {
     /// The gateway's code: zero when it accepted the password, and when it gave none.
     pub code: i64,
+
     /// The gateway's message.
     pub message: String,
+
     /// The ticket of the login. Empty on a refusal.
     pub ticket: String,
+
     /// Whether the gateway wants a click captcha solved before it acts on the request.
     pub wants_captcha: bool,
+
     /// The service the secondary chain starts with, taken literally; empty for the default.
     pub next_service: String,
+
     /// A fresh anti-replay value, when the gateway issued one.
     pub anti_replay_rand: String,
 }
@@ -53,12 +58,15 @@ impl PswReply {
             /// The ticket.
             #[serde(deserialize_with = "or_default")]
             ticket: String,
+
             /// One when a captcha is demanded.
             #[serde(deserialize_with = "or_default")]
             graph_check_code_enable: i64,
+
             /// The first service of the secondary chain.
             #[serde(deserialize_with = "or_default")]
             next_service: String,
+
             /// A fresh anti-replay value.
             #[serde(deserialize_with = "or_default")]
             anti_replay_rand: String,

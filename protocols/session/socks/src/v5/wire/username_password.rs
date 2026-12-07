@@ -10,10 +10,13 @@ const MAX_LEN: usize = u8::MAX as usize;
 enum ValidationError {
     #[error("username must contain at least one byte")]
     EmptyUsername,
+
     #[error("username length {user} exceeds {MAX_LEN}")]
     UsernameTooLong { user: usize },
+
     #[error("password must contain at least one byte")]
     EmptyPassword,
+
     #[error("password length {pass} exceeds {MAX_LEN}")]
     PasswordTooLong { pass: usize },
 }
@@ -31,9 +34,11 @@ pub struct UsernamePasswordRequest {
     /// The subnegotiation version. The builder defaults to [`USERNAME_PASSWORD_VERSION`].
     #[reserved_with(USERNAME_PASSWORD_VERSION)]
     pub version: u8,
+
     /// The username bytes.
     #[brw(count_prefix = u8)]
     pub username: Vec<u8>,
+
     /// The password bytes.
     #[brw(count_prefix = u8)]
     pub password: Vec<u8>,
@@ -114,6 +119,7 @@ pub struct UsernamePasswordResponse {
     /// The subnegotiation version. The builder defaults to [`USERNAME_PASSWORD_VERSION`].
     #[reserved_with(USERNAME_PASSWORD_VERSION)]
     pub version: u8,
+
     /// Zero for success; any nonzero value indicates failure.
     pub status: UsernamePasswordStatus,
 }

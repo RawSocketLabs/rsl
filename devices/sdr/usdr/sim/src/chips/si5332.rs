@@ -14,6 +14,7 @@ const NO_INPUT_CLOCK: u8 = 0x89;
 pub(crate) struct Si5332 {
     /// Underlying register contents.
     pub(crate) file: Reg8File,
+
     /// Whether the reference input is running; set by the board before each transfer.
     pub(crate) input_clock: bool,
 }

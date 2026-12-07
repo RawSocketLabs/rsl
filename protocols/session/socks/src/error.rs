@@ -13,73 +13,95 @@ pub enum Error {
     /// The transport, resolver, or target connection failed.
     #[error("SOCKS I/O failed: {0}")]
     Io(#[from] std::io::Error),
+
     /// A codec, finite-EOF truncation, or receive-capacity check failed.
     #[error("SOCKS codec failed: {0}")]
     Codec(#[source] bnb::BitError),
+
     /// Locally supplied credentials or a message failed construction validation.
     #[error("invalid SOCKS construction: {0}")]
     Construction(#[from] bnb::BuilderError),
+
     /// The peer used the wrong protocol or subnegotiation version.
     #[error("expected version {expected}, received {actual}")]
     Version {
         /// Required version for this phase.
         expected: u8,
+
         /// Peer-supplied version.
         actual: u8,
     },
+
     /// A session header carried a nonzero reserved byte.
     #[error("nonzero SOCKS reserved byte: {0}")]
     Reserved(u8),
+
     /// The peer and local policy have no acceptable method in common.
     #[error("no acceptable authentication method")]
     NoAcceptableMethod,
+
     /// The server selected a method the client did not offer.
     #[error("server selected an unoffered method: {0:?}")]
     UnexpectedMethod(AuthMethod),
+
     /// Credentials were rejected; no credentials are retained in the error.
     #[error("username/password authentication rejected")]
     AuthenticationRejected,
+
     /// The proxy returned a failing reply, including an unknown wire code.
     #[error("SOCKS request failed: {0:?}")]
     Reply(ReplyCode),
+
     /// Only CONNECT is supported by this session layer.
     #[error("unsupported SOCKS command: {0:?}")]
     UnsupportedCommand(Command),
+
     /// The address payload cannot be framed without knowing its type.
     #[error("unsupported SOCKS address type: {0:#04x}")]
     UnsupportedAddressType(u8),
+
     /// A guided endpoint violates the domain-length construction constraints.
     #[error("invalid SOCKS domain: {0}")]
     InvalidDomain(#[from] DomainError),
+
     /// The resolver input is unusable or resolution supplied no candidate addresses.
     #[error("invalid destination domain")]
     InvalidEndpoint,
+
     /// Guided CONNECT requires a nonzero destination port; raw endpoints do not.
     /// Servers report this as a general failure, not a destination dial failure.
     #[error("CONNECT destination port must be nonzero")]
     ZeroDestinationPort,
+
     /// No resolved target was permitted by the caller's destination policy.
     #[error("destination denied by policy")]
     PermissionDenied,
+
     /// Timeouts must be nonzero, concurrency at least one, and blocking thread budgets at least two.
     #[error("invalid proxy limits")]
     InvalidLimits,
+
     /// A proxy worker thread or task panicked.
     #[error("proxy worker panicked")]
     WorkerPanicked,
+
     /// Starting an owned Tokio proxy requires a current runtime.
     #[cfg(feature = "tokio")]
     #[error("starting a Tokio proxy requires a current Tokio runtime")]
     TokioRuntimeUnavailable,
+
     /// A resumable session or owned handle was used after failure, handoff, or completion.
     #[error("operation is not valid in the current SOCKS session phase")]
     InvalidState,
+
     /// Server construction requires at least one explicitly accepted protocol.
     #[error("no accepted SOCKS protocols configured")]
     NoProtocols,
+
     /// Guided construction requires an explicit security policy.
     #[error("no SOCKS server policy configured")]
     MissingPolicy,
+
     /// The peer's version is not accepted by this server.
     #[error("SOCKS version {0} is not accepted")]
     VersionNotAccepted(u8),

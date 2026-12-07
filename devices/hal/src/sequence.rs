@@ -36,15 +36,19 @@ pub enum RegisterAccess {
     Read {
         /// Where the chip answers.
         dev: I2cAddr,
+
         /// The register.
         reg: u8,
     },
+
     /// Write the register address and one byte.
     Write {
         /// Where the chip answers.
         dev: I2cAddr,
+
         /// The register.
         reg: u8,
+
         /// The byte written.
         value: u8,
     },
@@ -92,22 +96,28 @@ pub enum FpgaAccess {
         /// The register.
         reg: u32,
     },
+
     /// Write one gateware register.
     Write {
         /// The register.
         reg: u32,
+
         /// The word written.
         value: u32,
     },
+
     /// Shift `word` through `target` and report the word read back.
     Spi {
         /// The SPI target.
         target: SpiAddr,
+
         /// The word shifted out.
         word: u32,
+
         /// The target chip's register the word addresses (up to the LMS7002M's 15 bits),
         /// for error context only.
         reg: u32,
+
         /// Whether the word writes that register, for error context only.
         write: bool,
     },
@@ -133,34 +143,44 @@ pub enum SequenceFailure<E> {
     Transport {
         /// The chip's name.
         chip: &'static str,
+
         /// The access that failed.
         access: RegisterAccess,
+
         /// The executor's error.
         source: E,
     },
+
     /// An FPGA register access or SPI exchange failed in the executor's transport.
     FpgaTransport {
         /// The chip's name: `"FPGA"` for gateware registers, the SPI target otherwise.
         chip: &'static str,
+
         /// The access that failed.
         access: FpgaAccess,
+
         /// The executor's error.
         source: E,
     },
+
     /// A chip identified itself with an unexpected ID.
     ChipId {
         /// The chip's name.
         chip: &'static str,
+
         /// The ID the sequence requires.
         expected: u32,
+
         /// The ID read.
         found: u32,
     },
+
     /// No chip answered where one must be.
     ChipMissing {
         /// The chip's name.
         chip: &'static str,
     },
+
     /// A chip reported no input signal it needs to run, such as a clock generator without
     /// its input clock.
     InputMissing {
@@ -190,9 +210,11 @@ impl<E> SequenceFailure<E> {
 pub enum SequenceAction {
     /// An I²C register access: report the byte read, or any value for a write.
     Access(RegisterAccess),
+
     /// An FPGA register access or SPI exchange: report the word read, or any value for a
     /// register write.
     Fpga(FpgaAccess),
+
     /// Wait at least this long, then report any value.
     Sleep(Duration),
 }

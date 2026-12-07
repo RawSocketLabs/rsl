@@ -25,6 +25,7 @@ const TX_DC: i16 = 127;
 enum Slot {
     /// Stream control (0x000A).
     Control,
+
     /// The timestamp and packet-loss clears (0x0009).
     Clears,
 }
@@ -34,21 +35,28 @@ enum Slot {
 enum Step {
     /// A gateware register written with a value.
     Write(u16, u16),
+
     /// A gateware register read into a slot.
     Read(u16, Slot),
+
     /// A gateware register written with a slot's value, `(value & !clear) | set`.
     WriteBack {
         /// The register.
         reg: u16,
+
         /// The slot.
         slot: Slot,
+
         /// Bits cleared.
         clear: u16,
+
         /// Bits set.
         set: u16,
     },
+
     /// Refuses, issuing nothing more, when a slot has any of these bits set.
     Refuse(Slot, u16),
+
     /// LMS7002M writes.
     Lms(Batch),
 }
@@ -61,14 +69,19 @@ const MAX_STEPS: usize = 19;
 pub(crate) struct StreamSync {
     /// The steps; the first `len` are used.
     steps: [Option<Step>; MAX_STEPS],
+
     /// How many there are.
     len: usize,
+
     /// The step in progress.
     at: usize,
+
     /// The values read: stream control, then the clears.
     saved: [u16; 2],
+
     /// A refusal step refused.
     refused: bool,
+
     /// An access failed, which ends the sync.
     failed: bool,
 }

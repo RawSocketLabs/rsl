@@ -1,71 +1,71 @@
 error: `#[br(if(…))]` and `#[br(map = …)]` cannot be combined on one field: `if` reads the `Option`'s inner type with that type's own codec, so the conversion would be silently dropped; put the conversion on the inner type (a `#[bin(map = …)]` or `#[bin(codec = …)]` type) and keep `if` on the `Option<Inner>` field
- --> tests/ui/bin_directive_conflict.rs:9:25
-  |
-9 |     #[br(if(flag != 0), map = |x: u8| u16::from(x))]
-  |                         ^^^
+  --> tests/ui/bin_directive_conflict.rs:10:25
+   |
+10 |     #[br(if(flag != 0), map = |x: u8| u16::from(x))]
+   |                         ^^^
 
 error: `#[bw(calc = …)]` and `#[bw(map = …)]` cannot be combined on one field: `calc` writes its value with the field type's own codec, so the custom writer would be silently dropped; give the field a type whose codec is the custom one (a `#[bin(codec = …)]` newtype) and compute that type in `calc`
-  --> tests/ui/bin_directive_conflict.rs:17:20
+  --> tests/ui/bin_directive_conflict.rs:18:20
    |
-17 |     #[bw(calc = 1, map = |v: &u8| *v + 1)]
+18 |     #[bw(calc = 1, map = |v: &u8| *v + 1)]
    |                    ^^^
 
 error: `#[reserved]` is ignored on a `#[br(temp)]` field that has no `#[bw(calc = …)]`: the field is not stored, so there is no value for the reserved spec value to stand in for. Remove `reserved`, or add `#[bw(calc = …)]` for the value `to_bytes` writes (`to_canonical_bytes` then writes the reserved one)
-  --> tests/ui/bin_directive_conflict.rs:26:10
+  --> tests/ui/bin_directive_conflict.rs:27:10
    |
-26 |     #[br(temp)]
+27 |     #[br(temp)]
    |          ^^^^
 
 error: `#[brw(ignore)]` and `#[br(count = …)]` cannot be combined on one field: `#[br(count = …)]` would be ignored, because a `#[brw(ignore)]` field is neither read nor written (decode leaves it at `Default::default()`). Remove `#[br(count = …)]`, or remove `ignore`
-  --> tests/ui/bin_directive_conflict.rs:35:10
+  --> tests/ui/bin_directive_conflict.rs:37:10
    |
-35 |     #[br(count = n)]
+37 |     #[br(count = n)]
    |          ^^^^^
 
 error: `#[br(count = …)]` and `#[br(map = …)]` cannot be combined on one field: `#[br(count = …)]` would be ignored, because `#[br(map = …)]` reads the whole field itself (a `map` closure's argument type or the `parse_with` function decides how much). Remove `count`; to size the read by an earlier field, name that field inside a `parse_with` closure
-  --> tests/ui/bin_directive_conflict.rs:43:21
+  --> tests/ui/bin_directive_conflict.rs:46:21
    |
-43 |     #[br(count = n, map = |x: [u8; 2]| x.to_vec())]
+46 |     #[br(count = n, map = |x: [u8; 2]| x.to_vec())]
    |                     ^^^
 
 error: `#[br(restore_position)]` and `#[bw(write_with = …)]` cannot be combined on one field: `#[bw(write_with = …)]` would be ignored, because a `restore_position` field is a read-side peek and is never written (the field it overlaps writes those bytes). Remove `#[bw(write_with = …)]`; a peek needs no write-side inverse, even when it is read with `map` or `parse_with`
-  --> tests/ui/bin_directive_conflict.rs:53:10
+  --> tests/ui/bin_directive_conflict.rs:56:10
    |
-53 |     #[bw(write_with = bnb::codecs::leb128::write)]
+56 |     #[bw(write_with = bnb::codecs::leb128::write)]
    |          ^^^^^^^^^^
 
 error: `#[reserved]` and `#[bw(calc = …)]` give a stored field two canonical values: `to_canonical_bytes()` writes the reserved spec value, but `to_canonical()` stores the `calc`. Keep `reserved` for a fixed value or `calc` for a computed one, or add `#[br(temp)]` so the field is not stored
-  --> tests/ui/bin_directive_conflict.rs:63:10
+  --> tests/ui/bin_directive_conflict.rs:67:10
    |
-63 |     #[bw(calc = 7)]
+67 |     #[bw(calc = 7)]
    |          ^^^^
 
 error: `#[br(calc = …)]` and `#[br(map = …)]` cannot be combined on one field: `#[br(map = …)]` would have nothing to act on, because `#[br(calc = …)]` computes the field from earlier fields on decode and puts no bits on the wire in either direction. Remove `#[br(map = …)]` (padding and alignment may stay)
-  --> tests/ui/bin_directive_conflict.rs:72:22
+  --> tests/ui/bin_directive_conflict.rs:77:22
    |
-72 |     #[br(calc = raw, map = |x: u8| x)]
+77 |     #[br(calc = raw, map = |x: u8| x)]
    |                      ^^^
 
 error: `#[br(calc = …)]` and `#[brw(ignore)]` cannot be combined on one field: `#[br(calc = …)]` would be ignored, because a `#[brw(ignore)]` field is neither read nor written (decode leaves it at `Default::default()`). Remove `#[br(calc = …)]`, or remove `ignore`
-  --> tests/ui/bin_directive_conflict.rs:82:11
+  --> tests/ui/bin_directive_conflict.rs:88:11
    |
-82 |     #[brw(ignore)]
+88 |     #[brw(ignore)]
    |           ^^^^^^
 
 error: `#[bw(calc = …)]` would never run on a field that is both `#[br(temp)]` and `#[br(restore_position)]`: a peek is never written and a `temp` one is not stored, so nothing uses the value. Remove the `calc` (a `temp` peek needs none), or remove `temp` to store the peek and let `to_canonical()` recompute it
-  --> tests/ui/bin_directive_conflict.rs:91:10
+  --> tests/ui/bin_directive_conflict.rs:97:10
    |
-91 |     #[bw(calc = self.body)]
+97 |     #[bw(calc = self.body)]
    |          ^^^^
 
 error: `#[reserved]` and `#[br(map = …)]` cannot be combined on one field: `to_canonical_bytes()` writes a reserved field's spec value with the field type's own plain codec, bypassing `#[br(map = …)]`, so the canonical encoding would not be the field's wire form. Remove `reserved` (a `#[builder(default = …)]` still gives the field a default), or remove `#[br(map = …)]`
-   --> tests/ui/bin_directive_conflict.rs:101:10
+   --> tests/ui/bin_directive_conflict.rs:108:10
     |
-101 |     #[br(map = |x: u8| u16::from(x))]
+108 |     #[br(map = |x: u8| u16::from(x))]
     |          ^^^
 
 error: `#[br(if(…))]` and `#[br(ctx { … })]` cannot be combined on one field: `#[br(ctx { … })]` would be ignored, because `if` reads the `Option`'s inner type with that type's own codec and passes it no context. Decide inside a `parse_with` closure instead, which can name the earlier fields: `#[br(parse_with = |r| if <cond> { <Child>::decode_with(r, <Child>Ctx { … }).map(Some) } else { Ok(None) })]`, with the matching `#[bw(write_with = …)]`
-   --> tests/ui/bin_directive_conflict.rs:117:25
+   --> tests/ui/bin_directive_conflict.rs:126:25
     |
-117 |     #[br(if(flag != 0), ctx { wide })]
+126 |     #[br(if(flag != 0), ctx { wide })]
     |                         ^^^

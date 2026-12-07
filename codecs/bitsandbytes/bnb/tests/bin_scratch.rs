@@ -27,6 +27,7 @@ mod macro_ {
         #[br(parse_with = tally_read)]
         #[bw(write_with = tally_write)]
         a: u8,
+
         #[br(parse_with = tally_read)]
         #[bw(write_with = tally_write)]
         b: u8,
@@ -90,9 +91,11 @@ mod macro_ {
         #[bw(write_with = token_write)]
         #[br(parse_with = tally_read)]
         x: u8,
+
         #[bw(write_with = token_write)]
         #[br(parse_with = tally_read)]
         y: u8,
+
         #[bw(write_with = token_write)]
         #[br(parse_with = tally_read)]
         z: u8,

@@ -15,10 +15,13 @@ mod macro_ {
     enum Body {
         #[bin(tag(fid = Namespace::Standard, code = 0x00))]
         Standard(u8),
+
         #[bin(tag(code = 0x00, fid = Namespace::Vendor))]
         Vendor(u8),
+
         #[bin(tag(fid = Namespace::Standard, code = 0x3fu8))]
         Maximum(u8),
+
         #[catch_all]
         Unknown {
             raw: u8,
@@ -69,8 +72,10 @@ mod macro_ {
     #[derive(Debug, PartialEq, Eq)]
     struct Parent {
         code: u8,
+
         #[br(ctx { code = length })]
         from_context: Child,
+
         #[br(ctx { code })]
         from_field: Child,
     }
@@ -96,8 +101,10 @@ mod macro_ {
         #[bin(magic = 0x01u8)]
         Pair {
             n: u8,
+
             #[br(ctx { code = length })]
             head: Child,
+
             #[br(ctx { code = n })]
             tail: Child,
         },
@@ -146,6 +153,7 @@ mod macro_ {
     enum AliasedBody {
         #[bin(tag(code = (7)))]
         Known(u8),
+
         #[catch_all]
         Unknown { code: Code, raw: u8 },
     }
@@ -164,6 +172,7 @@ mod macro_ {
     enum NumericBody {
         #[bin(tag(fid = 0x00, code = 0x07))]
         Known(u8),
+
         #[catch_all]
         Unknown { fid: u8, code: u6, raw: u8 },
     }
@@ -172,12 +181,15 @@ mod macro_ {
     #[derive(Debug, PartialEq, Eq)]
     struct Message {
         flags: u2,
+
         #[br(temp)]
         #[bw(calc = self.body.code())]
         opcode: u6,
+
         #[br(temp)]
         #[bw(calc = self.body.fid())]
         feature_set_id: u8,
+
         #[br(ctx { fid = feature_set_id, code = opcode })]
         body: NumericBody,
     }
@@ -197,6 +209,7 @@ mod macro_ {
             #[br(count = length)]
             bytes: Vec<u8>,
         },
+
         // These are payload fields, not captured context, in a typed fallback.
         Other {
             fid: u8,
@@ -269,6 +282,7 @@ mod macro_ {
     #[bin(ctx(code: u8))]
     struct DecodeOnlyParent {
         length: u8,
+
         #[br(ctx { code = length })]
         body: Child,
     }
@@ -321,14 +335,19 @@ mod wildcard {
         // order, decides which is tested first.
         #[bin(tag(code = 0x01))]
         AnyChannel(u8),
+
         #[bin(tag(channel = Channel::Traffic, code = 0x01))]
         TrafficOnly(u8),
+
         #[bin(tag(channel = Channel::Control, code = 0x01))]
         ControlOnly(u8),
+
         #[bin(tag(code = 0x04))]
         Shared(u8),
+
         #[bin(tag(channel = Channel::Control, code = 0x18))]
         ControlSite(u8),
+
         #[catch_all]
         Unknown { raw: u8, channel: Channel, code: u6 },
     }
@@ -421,12 +440,16 @@ mod wildcard_exhaustive {
     enum Body {
         #[bin(tag(code = 0x01))]
         Any(u8),
+
         #[bin(tag(channel = Channel::Traffic, code = 0x01))]
         Traffic(u8),
+
         #[bin(tag(channel = Channel::Control, code = 0x01))]
         Control(u8),
+
         #[bin(tag(code = 0x04))]
         Shared(u8),
+
         #[catch_all]
         Unknown { channel: Channel, code: u6, raw: u8 },
     }
@@ -435,10 +458,13 @@ mod wildcard_exhaustive {
     #[derive(Debug, Clone, PartialEq, Eq)]
     struct Packet {
         flag: u1,
+
         channel: Channel,
+
         #[br(temp)]
         #[bw(calc = self.body.code())]
         code: u6,
+
         #[br(ctx { channel, code })]
         body: Body,
     }
@@ -483,10 +509,13 @@ mod wildcard_shapes {
     enum Three {
         #[bin(tag(c = 1))]
         C(u8),
+
         #[bin(tag(c = 1, b = 1))]
         Bc(u8),
+
         #[bin(tag(b = 1, a = 1, c = 1))]
         Abc(u8),
+
         #[catch_all]
         Other { a: u2, b: u2, c: u4, raw: u8 },
     }
@@ -522,8 +551,10 @@ mod wildcard_shapes {
     enum Prefixed {
         #[bin(tag(c = 2))]
         Any(u8),
+
         #[bin(tag(a = 3, c = 2))]
         Specific(u8),
+
         Fallback(u8),
     }
 
@@ -550,6 +581,7 @@ mod wildcard_shapes {
     enum Lsb {
         #[bin(tag(c = 2))]
         Any(u4),
+
         #[bin(tag(a = 3, c = 2))]
         Specific(u4),
     }

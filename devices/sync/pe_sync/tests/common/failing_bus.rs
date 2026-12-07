@@ -13,6 +13,7 @@ use super::sim_bus::SimBus;
 pub(crate) enum Access {
     /// A gateware register write: address and value.
     Write(u32, u32),
+
     /// An SPI word: bus and word.
     Spi(u8, u32),
 }
@@ -22,10 +23,13 @@ pub(crate) enum Access {
 pub(crate) struct FailingBus {
     /// The board.
     inner: SimBus,
+
     /// Which operations count.
     matches: fn(Access) -> bool,
+
     /// How many matching operations still pass before the failure.
     skip: usize,
+
     /// The failure happened.
     failed: bool,
 }

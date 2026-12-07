@@ -111,6 +111,7 @@ pub(crate) enum Search {
     Range {
         /// Its highest code.
         hi: u8,
+
         /// Its lowest code.
         lo: u8,
     },
@@ -127,6 +128,7 @@ enum Phase {
     Binary {
         /// The code probed.
         cap: i32,
+
         /// The step's exponent, 6 down to 0.
         step: i32,
     },
@@ -135,10 +137,13 @@ enum Phase {
     Linear {
         /// The code probed.
         cap: i32,
+
         /// The ranges, `(lo, hi)`; open ones have `lo > hi`.
         ranges: [(i32, i32); 4],
+
         /// The range being filled.
         range: usize,
+
         /// High readings in a row.
         highs: u32,
     },

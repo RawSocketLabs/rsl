@@ -38,21 +38,27 @@ pub enum Error {
     Bus {
         /// Whether it was a read or a write.
         access: Access,
+
         /// The register address.
         reg: u16,
+
         /// The bus failure.
         source: BusError,
     },
+
     /// Another chip answered (libusdr's `-ENODEV`): the identity bytes as one big-endian
     /// word.
     ChipId {
         /// [`ID`].
         expected: u32,
+
         /// What was read.
         found: u32,
     },
+
     /// No plan exists for the request (libusdr's `-EINVAL`).
     ClockPlan(ClockPlanError),
+
     /// An APLL did not lock in time (libusdr's `-ETIMEDOUT`): `"LMK05318 APLL1"` or
     /// `"LMK05318 APLL2"`.
     Unlocked(&'static str),
@@ -96,8 +102,10 @@ impl From<ClockPlanError> for Error {
 pub struct Lmk05318 {
     /// Where the chip answers.
     dev: I2cAddr,
+
     /// APLL2's dividers and last plan.
     apll2: Apll2,
+
     /// Registers staged for the next write.
     map: RegisterMap,
 }
@@ -107,8 +115,10 @@ pub struct Lmk05318 {
 pub struct LockStatus {
     /// XO and APLL losses (`INT_FLAG0`).
     pub loss: LossFlags,
+
     /// DPLL events (`INT_FLAG1`); read, not judged without a DPLL.
     pub dpll: DpllFlags,
+
     /// BAW lock.
     pub baw: BawLock,
 }

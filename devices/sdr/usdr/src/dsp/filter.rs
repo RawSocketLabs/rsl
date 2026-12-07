@@ -46,6 +46,7 @@ pub const MAX_DECIMATION_LOG2: u32 = 30;
 pub enum Layout {
     /// Real values.
     Real,
+
     /// Complex values, I and Q interleaved (`FDAF_INTERLEAVE`); both are filtered with the
     /// same real taps.
     Interleaved,
@@ -57,6 +58,7 @@ pub enum Rate {
     /// Keep one output in `2^log2`, `log2` at most [`MAX_DECIMATION_LOG2`]
     /// (`decim_inter = log2`). `Decimate(0)` filters at the input rate.
     Decimate(u32),
+
     /// `factor` outputs per input from a polyphase split of the taps (`FDAF_INTERPOLATE`,
     /// `decim_inter = factor`).
     Interpolate(NonZeroU32),
@@ -67,17 +69,23 @@ pub enum Rate {
 pub struct Fir {
     /// Sample arrangement.
     layout: Layout,
+
     /// Rate change.
     rate: Rate,
+
     /// Taps in kernel order: as given when decimating, polyphase rows of `len` when
     /// interpolating (`filter_data`).
     taps: Vec<i16>,
+
     /// Taps per output sum (`ftaps`).
     len: usize,
+
     /// History, then the current block (`history_data`).
     window: Vec<i16>,
+
     /// Values of history at the window's start.
     history: usize,
+
     /// Values written per block.
     outputs: usize,
 }
@@ -237,20 +245,25 @@ impl Fir {
 pub enum FirError {
     /// A [`Rate::Decimate`] exponent above [`MAX_DECIMATION_LOG2`].
     Decimation(u32),
+
     /// The input is not one block.
     BlockLength {
         /// The filter's block length.
         expected: usize,
+
         /// The input's length.
         actual: usize,
     },
+
     /// The output buffer is shorter than one block's outputs.
     OutputTooShort {
         /// [`Fir::output_len`].
         needed: usize,
+
         /// The buffer's length.
         actual: usize,
     },
+
     /// The window, polyphase taps or outputs would not fit `usize`.
     TooLarge,
 }

@@ -27,6 +27,7 @@ const REG_FRONT_END_GPIO: u32 = 3;
 enum Step {
     /// `/dm/power/en`.
     Power(bool),
+
     /// `/dm/sdr/0/rx/gain/pga`, as libusdr receives it.
     Pga(u8),
 }
@@ -37,8 +38,10 @@ enum Step {
 struct Session {
     /// The open's operations.
     open: Vec<Op>,
+
     /// Each step's operations.
     steps: Vec<Vec<Op>>,
+
     /// The close's operations.
     close: Vec<Op>,
 }

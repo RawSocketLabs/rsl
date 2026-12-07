@@ -159,6 +159,7 @@ pub struct SwitchIds {
 pub struct UnexpectedReturn {
     /// What the driver returned.
     pub returned: i32,
+
     /// What it returns on success.
     pub success: i32,
 }
@@ -193,6 +194,7 @@ pub enum UpdateError {
     VerifyFailed {
         /// The first differing byte's address.
         first: usize,
+
         /// How many bytes differ.
         bytes: usize,
     },

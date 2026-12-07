@@ -64,12 +64,18 @@ struct Pieces44 {
 #[derive(Clone)]
 struct Guarded44 {
     kind: u16,
+
     flags: u16,
+
     seq: u32,
+
     ack: u32,
+
     src: u64,
+
     #[br(assert(dst != 0))]
     dst: u64,
+
     digest: [u8; 16],
 }
 
@@ -148,9 +154,13 @@ struct Tos {
 #[bit_enum(u6)]
 enum DiffServ {
     Default,
+
     Cs1,
+
     Af11,
+
     Ef,
+
     #[catch_all]
     Other(u6),
 }
@@ -161,15 +171,25 @@ enum DiffServ {
 #[derive(Clone)]
 struct Ipv4ish {
     vi: VersionIhl,
+
     tos: Tos,
+
     total_len: u16,
+
     ident: u16,
+
     flags_frag: FlagsFrag,
+
     ttl: u8,
+
     protocol: u8,
+
     checksum: u16,
+
     src: u32,
+
     dst: u32,
+
     #[brw(count_prefix = u16)]
     options: Vec<u8>,
 }
@@ -179,6 +199,7 @@ struct Ipv4ish {
 #[repr(u64)]
 enum Sync {
     BaseVoice = 0x755F_D7DF_75F7,
+
     #[catch_all]
     Unknown(u48),
 }
@@ -195,9 +216,12 @@ struct Burst {
 #[derive(BitDecode, BitEncode, Copy, Clone)]
 struct Frame {
     cc: u4,
+
     dt: u4,
+
     #[nested]
     burst: Burst,
+
     crc: [u8; 2],
 }
 
@@ -218,6 +242,7 @@ struct Unaligned {
 struct UnalignedPadded {
     #[nested]
     head: Unaligned,
+
     pad: [u8; 16],
 }
 
@@ -225,6 +250,7 @@ struct UnalignedPadded {
 enum NumericDispatch {
     #[bin(magic = 1u8)]
     Value(u32),
+
     #[bin(magic = 2u8)]
     Empty,
 }
@@ -233,6 +259,7 @@ enum NumericDispatch {
 enum BytesDispatch {
     #[bin(magic = b"DATA")]
     Value(u32),
+
     #[bin(magic = b"STOP")]
     Empty,
 }
@@ -242,18 +269,25 @@ enum BytesDispatch {
 enum MixedMagic {
     #[bin(magic = b"AB")]
     First(u32),
+
     #[bin(magic = b"CDE")]
     Second(u32),
+
     #[bin(magic = b"FGHI")]
     Third(u32),
+
     #[bin(magic = b"JK")]
     Fourth(u32),
+
     #[bin(magic = b"LMNOP")]
     Fifth(u32),
+
     #[bin(magic = b"QRS")]
     Sixth(u32),
+
     #[bin(magic = b"TUVWXY")]
     Seventh(u32),
+
     #[bin(magic = b"Z0")]
     Eighth(u32),
 }
@@ -264,8 +298,10 @@ enum MixedMagic {
 enum ShortMagic {
     #[bin(magic = b"OK")]
     Ack(u8),
+
     #[bin(magic = b"ERROR:")]
     Fail(u8),
+
     #[bin(magic = b"NO")]
     Nak(u8),
 }
@@ -685,11 +721,15 @@ fn codec_encode(n: u64) {
 
 struct Mode {
     name: &'static str,
+
     tier: &'static str,
+
     /// Repetitions in a measured run.
     runs: u64,
+
     /// Units of work per repetition (messages, for the buffered modes).
     units: u64,
+
     run: fn(u64),
 }
 

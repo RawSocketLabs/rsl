@@ -12,6 +12,7 @@ use bnb::{ErrorKind, bin};
 #[derive(Debug, PartialEq, Eq, Clone)]
 struct Cell {
     tag: u8,
+
     // `version` sizes `data` on DECODE only; encode writes whatever `data` holds (there
     // is no ctx at encode). Keeping `data.len() == version` is the constructor's job —
     // see `ctx_length` for the `validate`-enforced version of this obligation.
@@ -26,6 +27,7 @@ struct Table {
     // no write inverse needed; encode still emits whatever is stored).
     #[br(assert((1..=2).contains(&version), "unsupported version {}", version))]
     version: u8,
+
     #[brw(count_prefix = u8)] // the u8 count prefix — derived, never stored, checked at encode
     #[br(ctx { version })] // thread the validated version into each cell
     cells: Vec<Cell>,

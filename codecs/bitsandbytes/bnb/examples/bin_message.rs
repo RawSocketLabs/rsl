@@ -19,8 +19,11 @@ use bnb::{BitEnum, bin, bitfield, u3, u4};
 #[bit_enum(u4)]
 enum OpCode {
     Query,
+
     IQuery,
+
     Status,
+
     #[catch_all]
     Other(u4),
 }
@@ -30,9 +33,13 @@ enum OpCode {
 #[bit_enum(u4)]
 enum RCode {
     NoError,
+
     FormErr,
+
     ServFail,
+
     NxDomain,
+
     #[catch_all]
     Other(u4),
 }

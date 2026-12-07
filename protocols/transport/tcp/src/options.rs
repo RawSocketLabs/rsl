@@ -12,27 +12,36 @@
 pub enum TcpOption {
     /// End of the option list (kind 0) — the scan stops after it.
     EndOfList,
+
     /// A no-op pad byte (kind 1), used to align a following option.
     Nop,
+
     /// Maximum segment size (kind 2, RFC 9293).
     Mss(u16),
+
     /// Window scale shift count (kind 3, RFC 7323).
     WindowScale(u8),
+
     /// SACK permitted (kind 4, RFC 2018).
     SackPermitted,
+
     /// Selective-ACK blocks (kind 5, RFC 2018): `(left_edge, right_edge)` pairs.
     Sack(Vec<(u32, u32)>),
+
     /// Timestamps (kind 8, RFC 7323): `TSval` and `TSecr`.
     Timestamps {
         /// The sender's timestamp value.
         tsval: u32,
+
         /// The echoed timestamp.
         tsecr: u32,
     },
+
     /// Any other (or malformed) option — its kind and raw value bytes, preserved.
     Unknown {
         /// The option kind byte.
         kind: u8,
+
         /// The value bytes (everything after the kind/length octets).
         value: Vec<u8>,
     },

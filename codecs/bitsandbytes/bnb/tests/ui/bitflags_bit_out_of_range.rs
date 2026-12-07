@@ -5,6 +5,7 @@ use bnb::bitflags;
 #[bitflags(u8)]
 struct Flags {
     a: bool,
+
     #[flag(200)]
     too_high: bool,
 }

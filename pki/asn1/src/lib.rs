@@ -41,10 +41,13 @@ pub type Result<T> = core::result::Result<T, Error>;
 pub enum Class {
     /// Universal ASN.1 type.
     Universal,
+
     /// Application-defined type.
     Application,
+
     /// Context-specific schema field.
     ContextSpecific,
+
     /// Private schema field.
     Private,
 }
@@ -54,8 +57,10 @@ pub enum Class {
 pub struct Tag {
     /// Identifier class.
     pub class: Class,
+
     /// Whether the contents contain nested ASN.1 values.
     pub constructed: bool,
+
     /// Tag number.
     pub number: u32,
 }
@@ -122,6 +127,7 @@ impl Tag {
 pub struct Error {
     /// Failure category.
     pub kind: ErrorKind,
+
     /// Byte offset at which the failure was detected.
     pub offset: usize,
 }
@@ -138,43 +144,61 @@ impl Error {
 pub enum ErrorKind {
     /// The underlying byte source ended early or rejected the operation.
     Source,
+
     /// Bytes remained after an exact decode.
     TrailingData,
+
     /// ASN.1 nesting exceeded the implementation's defensive bound.
     NestingTooDeep,
+
     /// An identifier used a non-minimal or unterminated high-tag-number form.
     InvalidIdentifier,
+
     /// A tag number exceeded the supported `u32` representation.
     TagOverflow,
+
     /// DER forbids the BER indefinite-length form.
     IndefiniteLength,
+
     /// A length used a non-minimal or invalid encoding.
     NonCanonicalLength,
+
     /// A length or end offset exceeded the target's address space.
     LengthOverflow,
+
     /// A value had a different tag than its schema requires.
     UnexpectedTag {
         /// Required identifier.
         expected: Tag,
+
         /// Received identifier.
         actual: Tag,
     },
+
     /// A universal primitive/constructed bit did not match its ASN.1 type.
     InvalidConstruction,
+
     /// `BOOLEAN` contents were not the one-byte DER form.
     InvalidBoolean,
+
     /// `INTEGER` was empty or not minimally encoded.
     InvalidInteger,
+
     /// `BIT STRING` had an invalid unused-bit count or nonzero padding.
     InvalidBitString,
+
     /// `NULL` carried contents.
     InvalidNull,
+
     /// `OBJECT IDENTIFIER` was malformed, non-minimal, or too large.
     InvalidObjectIdentifier,
+
     /// A text value was not valid for its ASN.1 string type.
     InvalidString,
+
     /// `SET OF` members were not ordered by their complete DER encodings.
     UnsortedSet,
+
     /// An encoder received an invalid semantic value.
     InvalidValue,
 }

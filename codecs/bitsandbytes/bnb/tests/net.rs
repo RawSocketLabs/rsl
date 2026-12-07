@@ -14,6 +14,7 @@ mod e2e {
     enum Msg {
         #[bin(magic = 0x01u8)]
         Hi { n: u16 },
+
         #[bin(magic = 0x02u8)]
         Bye,
     }

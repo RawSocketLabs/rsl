@@ -11,8 +11,10 @@ mod macro_ {
     #[derive(Debug, PartialEq, Eq, Clone, Copy)]
     struct Frame {
         version: u4,
+
         #[builder(default)]
         flags: u4,
+
         payload_len: u12,
     }
 
@@ -122,7 +124,9 @@ mod macro_ {
     #[derive(Debug, PartialEq, Eq)]
     struct Rw {
         r: u8,
+
         w: u8,
+
         #[br(count = r as usize)]
         tail: Vec<u8>,
     }

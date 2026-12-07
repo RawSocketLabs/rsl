@@ -12,6 +12,7 @@ struct Hdr {
 struct Msg {
     #[bw(map = |h: &Hdr| h.clone())]
     hdr: Hdr,
+
     #[br(count = hdr.n.to_count())]
     items: Vec<u8>,
 }

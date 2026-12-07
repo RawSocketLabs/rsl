@@ -33,20 +33,25 @@ pub enum ResolveError {
     /// The socket failed (bind, send, or receive).
     #[error("resolver I/O error: {0}")]
     Io(#[from] std::io::Error),
+
     /// The response could not be decoded, or another codec error occurred.
     #[error("resolver codec error: {0}")]
     Codec(#[from] BitError),
+
     /// The query name is not a valid domain name.
     #[error("invalid query name: {0}")]
     Name(#[from] crate::DnsError),
+
     /// No valid response arrived within the timeout, across all attempts.
     #[error("no response after {0} attempt(s) (timed out)")]
     Timeout(u32),
+
     /// The response set the TC (truncated) bit — the answer didn't fit a UDP datagram.
     /// [`query`](Resolver::query) retries such a response over TCP automatically; this
     /// surfaces only from [`query_udp`](Resolver::query_udp).
     #[error("response truncated (TC bit); retry over TCP")]
     Truncated,
+
     /// A TCP response didn't echo the query id, or wasn't a response (QR unset).
     #[error("TCP response did not match the query (id or QR mismatch)")]
     Mismatch,

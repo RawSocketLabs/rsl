@@ -35,12 +35,16 @@ const CLIENT_RESOURCE_BODY: &str = r#"{"resourceType":{"appList":{},"favoriteApp
 pub struct Call {
     /// The path, without a query.
     path: &'static str,
+
     /// The endpoint's own query parameters.
     query: Vec<(&'static str, String)>,
+
     /// Whether the common query parameters are added.
     common_query: bool,
+
     /// The content type and bytes of a `POST` body. Without one the request is a `GET`.
     body: Option<(&'static str, Vec<u8>)>,
+
     /// Which optional headers the request carries.
     headers: Headers,
 }
@@ -50,12 +54,16 @@ pub struct Call {
 enum Headers {
     /// None: the request carries nothing of the session.
     Bare,
+
     /// `x-csrf-token` and `x-sdp-traceid`, which every other kind carries too.
     Session,
+
     /// Those and `x-sdp-rid`.
     Rid,
+
     /// Those and `x-sdp-env`, with this value.
     Env(String),
+
     /// Those and `X-Request-Sig`.
     Signed,
 }
@@ -117,9 +125,11 @@ impl Call {
         struct Body<'a> {
             /// The encrypted password, lowercase hex.
             password: &'a str,
+
             /// Always `"0"`.
             #[serde(rename = "rememberPwd")]
             remember_pwd: &'a str,
+
             /// The qualified user name.
             username: &'a str,
         }
@@ -144,8 +154,10 @@ impl Call {
             /// The device id.
             #[serde(rename = "deviceId")]
             device_id: &'a str,
+
             /// The environment report.
             env: Env<'a>,
+
             /// The ticket of the primary login.
             ticket: &'a str,
         }
@@ -160,8 +172,10 @@ impl Call {
         struct Endpoint<'a> {
             /// The kind of device: always a browser.
             device: Device,
+
             /// The device id, again.
             device_id: &'a str,
+
             /// The device's MAC addresses.
             mac_addresses: &'a [String],
         }

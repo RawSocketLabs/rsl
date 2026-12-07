@@ -69,8 +69,10 @@ impl RxQueue for InQueue {
 pub(super) struct Rx<Q> {
     /// Owns pending transfers even after a failure.
     queue: Q,
+
     /// Exact sample-block length while open, excluding the USB trailer.
     block_bytes: Option<usize>,
+
     /// Failed transfer, malformed frame, or incomplete cancellation.
     failed: bool,
 }

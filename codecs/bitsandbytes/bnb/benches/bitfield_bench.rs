@@ -35,8 +35,10 @@ mod bb {
     pub(crate) struct State {
         #[bits(11..=15, rw)]
         pub a: u5,
+
         #[bits(4..=10, rw)]
         pub b: u7,
+
         #[bits(0..=3, rw)]
         pub c: u4,
     }
@@ -157,8 +159,11 @@ fn bench_bytes_roundtrip(c: &mut Criterion) {
 #[bit_enum(u4)]
 enum Code {
     A,
+
     B,
+
     C,
+
     #[catch_all]
     Other(u4),
 }

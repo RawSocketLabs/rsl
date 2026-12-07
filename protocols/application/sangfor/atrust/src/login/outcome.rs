@@ -15,12 +15,16 @@ use crate::policy::Policy;
 pub struct Login {
     /// The session identifier: the one value of the session a tunnel sends.
     pub sid: String,
+
     /// The user's name as the gateway knows it. It may be empty.
     pub user_name: String,
+
     /// The access policy.
     pub policy: Policy,
+
     /// Whether TCP tunnels use the framed, zero-RTT data phase.
     pub zero_rtt: bool,
+
     /// What the anti-MITM checks on the login configuration found. Unless the login was
     /// told to stop on a failure, a failure is reported here and nowhere else: the caller
     /// decides whether to use a session with a gateway that failed them.

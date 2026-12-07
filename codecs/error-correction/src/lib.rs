@@ -18,6 +18,7 @@ pub enum Correction {
     /// The input was already a valid codeword.
     #[default]
     Clean,
+
     /// The decoder corrected one or more symbols.
     Corrected {
         /// Number of corrected symbols in the code's native symbol width.

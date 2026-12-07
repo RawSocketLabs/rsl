@@ -13,10 +13,13 @@ pub enum Op {
     /// A standard query (QUERY).
     #[default]
     Query,
+
     /// An inverse query (IQUERY, obsolete).
     IQuery,
+
     /// A server status request (STATUS).
     Status,
+
     /// Any other opcode value, preserved verbatim.
     #[catch_all]
     Other(u4),
@@ -32,16 +35,22 @@ pub enum RCode {
     /// No error.
     #[default]
     NoError,
+
     /// Format error — the server could not interpret the query.
     FormErr,
+
     /// Server failure.
     ServFail,
+
     /// Name error — the domain does not exist (NXDOMAIN).
     NxDomain,
+
     /// The requested query kind is not implemented.
     NotImp,
+
     /// The server refuses to perform the operation.
     Refused,
+
     /// Any other rcode value, preserved verbatim.
     #[catch_all]
     Other(u4),
@@ -55,18 +64,25 @@ pub enum RCode {
 pub struct State {
     /// QR: `false` = query, `true` = response.
     pub response: bool,
+
     /// The 4-bit operation code.
     pub op: Op,
+
     /// Authoritative Answer.
     pub authoritative: bool,
+
     /// `TrunCation`.
     pub truncated: bool,
+
     /// Recursion Desired.
     pub recursion_desired: bool,
+
     /// Recursion Available.
     pub recursion_available: bool,
+
     /// The reserved Z bits (must be zero per the RFC; retained verbatim — dual-use).
     pub reserved: u3,
+
     /// The 4-bit response code.
     pub rcode: RCode,
 }
@@ -85,14 +101,19 @@ pub struct State {
 pub struct Header {
     /// A 16-bit identifier assigned by the requester.
     pub id: u16,
+
     /// The packed QR/OPCODE/flags/RCODE word.
     pub state: State,
+
     /// Number of entries in the question section (auto-derives from `Message::questions`).
     pub qdcount: WireLen<u16>,
+
     /// Number of resource records in the answer section (auto-derives from `answers`).
     pub ancount: WireLen<u16>,
+
     /// Number of name-server records in the authority section (auto-derives from `authorities`).
     pub nscount: WireLen<u16>,
+
     /// Number of resource records in the additional section (auto-derives from `additional`).
     pub arcount: WireLen<u16>,
 }

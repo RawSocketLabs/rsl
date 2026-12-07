@@ -18,6 +18,7 @@ use crate::portable::usb::transfer::Frame;
 pub(super) enum Machine {
     /// A simple-I²C command and its optional IRQ 6 readback.
     I2c(I2cTransaction),
+
     /// A register read, register write or SPI exchange.
     Register(RegisterTransaction<BusError>),
 }
@@ -27,8 +28,10 @@ pub(super) enum Machine {
 pub(super) struct Submission {
     /// The operation identity its completion must carry.
     pub id: u64,
+
     /// The transfer.
     pub transfer: Transfer,
+
     /// At most this long; the machine's phase deadline is never restarted.
     pub timeout: Duration,
 }
@@ -42,8 +45,10 @@ pub(super) struct Submission {
 pub(super) enum Transfer {
     /// Send a command frame on endpoint 0x01.
     Write(Frame),
+
     /// Receive one whole register readback on endpoint 0x81.
     Readback,
+
     /// Receive one whole notification transfer on endpoint 0x82.
     Notification,
 }
@@ -53,6 +58,7 @@ pub(super) enum Transfer {
 pub(super) enum Step {
     /// Perform this transfer and report its completion.
     Submit(Submission),
+
     /// The operation finished.
     Done(Output),
 }
@@ -66,6 +72,7 @@ pub(super) enum Step {
 pub(super) enum Output {
     /// I²C readback bytes in wire order; only the first `len` are valid.
     I2c { bytes: [u8; 4], len: usize },
+
     /// Registers read or the SPI reply; only the first `len` are valid (none for a write).
     Words {
         words: [u32; MAX_READ_WORDS],

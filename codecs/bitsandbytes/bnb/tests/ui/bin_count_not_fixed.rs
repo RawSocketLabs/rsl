@@ -5,7 +5,9 @@ use bnb::{FixedBitLen, bin};
 #[bin]
 struct Msg {
     tag: bnb::u4,
+
     n: u8,
+
     #[br(count = n)]
     data: Vec<u8>,
 }

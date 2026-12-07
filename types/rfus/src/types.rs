@@ -169,6 +169,7 @@ impl FromStr for SampleRateSps {
 pub struct FrequencyRange {
     /// Lower bound in Hz; always below `upper`.
     lower: FrequencyHz,
+
     /// Upper bound in Hz; always above `lower`.
     upper: FrequencyHz,
 }
@@ -299,6 +300,7 @@ impl<'a> IntoIterator for &'a FrequencyRanges {
 pub enum ScanTarget {
     /// A single static frequency in Hz.
     Static(FrequencyHz),
+
     /// One or more frequency ranges.
     Ranges(FrequencyRanges),
 }

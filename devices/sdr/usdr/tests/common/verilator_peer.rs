@@ -108,33 +108,43 @@ pub(crate) enum Op {
     Write {
         /// The first register.
         reg: u32,
+
         /// The words.
         words: Vec<u32>,
     },
+
     /// `count` registers asked for from `reg`.
     Read {
         /// The first register.
         reg: u32,
+
         /// The words asked for.
         count: u32,
+
         /// The request's tag.
         tag: u8,
     },
+
     /// A region of the shared file to map for DMA.
     Map {
         /// Its address.
         addr: u32,
+
         /// Its length.
         len: u32,
+
         /// Its flags.
         flags: u32,
     },
+
     /// Anything else.
     Other {
         /// The packet type.
         kind: u8,
+
         /// Its tag.
         tag: u8,
+
         /// Its words.
         words: Vec<u32>,
     },
@@ -145,6 +155,7 @@ pub(crate) enum Op {
 pub(crate) struct Trace {
     /// Every byte, in order.
     pub(crate) bytes: Vec<u8>,
+
     /// The packets they decode to.
     pub(crate) ops: Vec<Op>,
 }
@@ -154,20 +165,28 @@ pub(crate) struct Trace {
 struct State {
     /// The connection, for answers; `None` until the host connects.
     writer: Option<UnixStream>,
+
     /// Every byte received.
     bytes: Vec<u8>,
+
     /// The packets received.
     ops: Vec<Op>,
+
     /// Registers written.
     registers: BTreeMap<u32, u32>,
+
     /// The window's index.
     window_index: u32,
+
     /// The next ring entry to write, modulo 512.
     next_entry: u32,
+
     /// Acknowledgements the entries written so far call for.
     acks_due: usize,
+
     /// Acknowledgements received.
     acks_seen: usize,
+
     /// The number of the next RX block.
     next_block: u32,
 }
@@ -179,10 +198,13 @@ type Shared = Arc<(Mutex<State>, Condvar)>;
 pub(crate) struct Peer {
     /// The directory of its socket and shared file.
     dir: PathBuf,
+
     /// The shared file.
     memory: File,
+
     /// Its state.
     shared: Shared,
+
     /// Its thread, until it is stopped.
     thread: Option<JoinHandle<()>>,
 }

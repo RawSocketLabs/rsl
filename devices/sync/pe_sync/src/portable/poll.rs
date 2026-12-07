@@ -17,10 +17,13 @@ use super::ti_spi;
 pub(crate) enum Wait {
     /// Still reading.
     Pending,
+
     /// The chip reported lock.
     Locked,
+
     /// It did not within the timeout.
     TimedOut,
+
     /// A read failed; the sequence reported the failure.
     Failed,
 }
@@ -31,18 +34,25 @@ pub(crate) enum Wait {
 pub(crate) struct LockPoll {
     /// The chip, for failure reports.
     chip: &'static str,
+
     /// The status read.
     read: SequenceAction,
+
     /// Whether a status value reports lock.
     locked: fn(u16) -> bool,
+
     /// The sleep after an unlocked read.
     interval: Duration,
+
     /// How many unlocked reads end the wait: the timeout over the interval.
     max_reads: u32,
+
     /// Unlocked reads so far.
     reads: u32,
+
     /// Sleeping after an unlocked read, rather than reading.
     sleeping: bool,
+
     /// How the wait ended, if it has.
     outcome: Wait,
 }

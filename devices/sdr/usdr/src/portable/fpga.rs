@@ -398,12 +398,16 @@ impl Decimation {
 pub(crate) struct FirLoad {
     /// The chain's port.
     phy: Phy,
+
     /// The microcode.
     table: &'static [u8; UCODE_BYTES],
+
     /// The wait after each write.
     gap: Duration,
+
     /// Actions done: a write and a wait per byte.
     done: usize,
+
     /// A write failed.
     failed: bool,
 }

@@ -59,16 +59,21 @@ const MASK_FIELD: u8 = 0x3f;
 pub struct Lms7002m {
     /// Registers written since power-on or the last reset, by address.
     regs: BTreeMap<u16, u16>,
+
     /// What [`VERSION`] reads.
     version: u16,
+
     /// The reference clock in hertz, which the VCO comparators need; `None` reads them as
     /// stored.
     reference: Option<u64>,
+
     /// A cap code at which both comparators read "fail"
     /// ([`Lms7002m::with_comparator_failure`]).
     failing_cap: Option<u8>,
+
     /// The per-channel pages as each bank holds them, for the RF model.
     banks: rf::Banks,
+
     /// The RF loop, if the board has one.
     loopback: Option<Loopback>,
 }

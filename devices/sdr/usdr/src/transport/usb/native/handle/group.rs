@@ -27,14 +27,18 @@ use crate::stream::{StreamsConfig, SyncMode, TxChannels, TxMute, WireFormat};
 pub(super) struct NativeGroup {
     /// The RX stream's transport opened.
     rx: bool,
+
     /// The TX stream's transport opened.
     tx: bool,
+
     /// How the group starts.
     mode: SyncMode,
+
     /// How the TX stream uses the TX core's lanes, which starting the group applies: as
     /// the blocking stream is created for its channels, until a mute changes it (on the
     /// original core).
     tx_lanes: TxLaneUse,
+
     /// The group has started.
     started: bool,
 }
@@ -56,16 +60,22 @@ impl NativeGroup {
 enum GroupKind {
     /// Create: the first failure ends it.
     Create,
+
     /// Start.
     Start,
+
     /// Tell the RX DMA the host is ready.
     RxReady,
+
     /// Mute the TX core's lanes.
     TxMute,
+
     /// Move the TX stream to other channels.
     TxChannels,
+
     /// Throttle the RX front end's bursts.
     RxThrottle,
+
     /// Stop: every step is attempted; the first failure is reported.
     Stop,
 }
@@ -78,11 +88,14 @@ enum GroupKind {
 enum GroupStep {
     /// Run a portable sequence.
     Sequence(SequenceOperation),
+
     /// Hand a stream command to the worker.
     Stream(StreamOperation, StreamCommand),
+
     /// Fail here, where the blocking device refuses (a packet size its checks reach only
     /// after some I/O).
     Fail(Error),
+
     /// The RF chains' part of a stream's create (`true`) or stop, built from the handle's
     /// RF state when it begins; skipped on a handle without one.
     Radio(Chain, bool),
@@ -96,8 +109,10 @@ enum GroupStep {
 enum Current {
     /// None yet: the next poll from this instant starts the next step.
     Idle(Instant),
+
     /// A sequence, at its current action.
     Sequence(SequenceOperation, Wait),
+
     /// A stream command, awaiting the worker.
     Stream(StreamOperation),
 }
@@ -106,14 +121,19 @@ enum Current {
 pub(super) struct GroupRun {
     /// What it does.
     kind: GroupKind,
+
     /// How a group it creates starts.
     mode: SyncMode,
+
     /// How the TX stream it creates uses the TX core's lanes.
     tx_lanes: TxLaneUse,
+
     /// The steps not yet begun.
     steps: VecDeque<GroupStep>,
+
     /// The step in flight.
     current: Current,
+
     /// The first failure.
     error: Option<Error>,
 }

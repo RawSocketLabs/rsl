@@ -40,20 +40,28 @@ const TIMEOUT: Duration = Duration::from_millis(100);
 enum Call {
     /// `/dm/rate/master`: both directions at one rate.
     Rate(u32),
+
     /// Create the RX stream on these channels with this many samples per packet.
     Create(RxChannels, u32),
+
     /// Sync free-running, then start.
     Start,
+
     /// Receive one packet.
     Receive,
+
     /// Stop, then destroy.
     Stop,
+
     /// Sync with this type, then start.
     StartWith(StreamSync),
+
     /// `/dm/sdr/0/rfe/throttle`.
     Throttle(Option<(u8, u8)>),
+
     /// The stream's `"ready"` option.
     Ready,
+
     /// `/dm/sdr/0/rxdsp/swapab`.
     SwapAb(bool),
 }

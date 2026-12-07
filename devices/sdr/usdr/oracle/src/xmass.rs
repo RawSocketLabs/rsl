@@ -51,12 +51,16 @@ const FAKE_FD: c_int = 1000;
 pub enum Request {
     /// `PCIE_GETIDS`.
     Ids,
+
     /// `PCIE_FLASH_ERASE`.
     Erase,
+
     /// `PCIE_FLASH_WRITE`, with the image it carried.
     Write(Box<[u8; FLASH_BYTES]>),
+
     /// `PCIE_FLASH_READ`.
     Read,
+
     /// A request code the driver does not know.
     Unknown(u64),
 }
@@ -86,14 +90,19 @@ impl fmt::Debug for Request {
 pub struct FakeXmass {
     /// What `PCIE_GETIDS` returns.
     ids: [u8; IDS_BYTES],
+
     /// The flash's first 64 KiB.
     flash: Box<[u8; FLASH_BYTES]>,
+
     /// The request, counted from 0, that fails instead of acting, and how.
     failure: Option<(usize, Failure)>,
+
     /// The last image written: what a read that fails without an errno hands back.
     staged: Option<Box<[u8; FLASH_BYTES]>>,
+
     /// A byte that reads back with its low bit flipped.
     misread: Option<usize>,
+
     /// Every request so far, the failed one included.
     requests: Vec<Request>,
 }
@@ -232,6 +241,7 @@ impl FakeXmass {
 enum Failure {
     /// With this errno.
     Errno(c_int),
+
     /// By returning this positive code without acting.
     Returns(c_int),
 }
@@ -240,12 +250,16 @@ enum Failure {
 struct Node {
     /// The device.
     device: FakeXmass,
+
     /// Its path.
     path: CString,
+
     /// How the tool opened it: path and flags, in order.
     opens: Vec<(String, c_int)>,
+
     /// Whether it is open now.
     open: bool,
+
     /// How many times the tool closed it.
     closes: usize,
 }
@@ -378,12 +392,16 @@ const TOOL_SETUP_FAILED: c_int = -1;
 pub struct XmassRun {
     /// Its exit status.
     pub status: i32,
+
     /// What it printed, stdout and stderr interleaved.
     pub log: String,
+
     /// Each `open` it made: path and flags.
     pub opens: Vec<(String, i32)>,
+
     /// How many times it closed the device.
     pub closes: usize,
+
     /// The device afterwards, with the requests it received.
     pub device: FakeXmass,
 }

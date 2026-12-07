@@ -17,16 +17,22 @@ const OPT_GENERIC: c_uint = 0;
 pub struct Settings {
     /// `upper_pwr_bound`, dB.
     pub upper_pwr_bound: i16,
+
     /// `lower_pwr_bound`, dB.
     pub lower_pwr_bound: i16,
+
     /// `divs_for_dB`.
     pub divs_for_db: c_uint,
+
     /// `rtsa_depth`.
     pub rtsa_depth: c_uint,
+
     /// `charging_frame`.
     pub charging_frame: c_uint,
+
     /// `raise_coef`.
     pub raise_coef: c_uint,
+
     /// `decay_coef`.
     pub decay_coef: c_uint,
 }
@@ -36,6 +42,7 @@ pub struct Settings {
 struct RtsaData {
     /// The settings.
     settings: Settings,
+
     /// `rtsa_depth * fft_size` cells.
     pwr: *mut u16,
 }
@@ -46,6 +53,7 @@ struct RtsaData {
 struct Diap {
     /// First bin.
     from: c_uint,
+
     /// One past the last bin.
     to: c_uint,
 }
@@ -56,6 +64,7 @@ struct Diap {
 struct HwConsts {
     /// `org_scale`.
     org_scale: f32,
+
     /// `nfft`, `c0`, `c1`, `ndivs_for_dB`, `shr0`, `shr1`.
     fields: [u16; 6],
 }
@@ -77,8 +86,10 @@ unsafe extern "C" {
 pub struct Rtsa {
     /// The settings, depth included.
     settings: Settings,
+
     /// FFT bins.
     bins: usize,
+
     /// The cells.
     cells: Vec<u16>,
 }

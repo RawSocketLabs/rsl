@@ -146,9 +146,11 @@ impl Policy {
 enum Host {
     /// A range of IPv4 addresses: a literal, a CIDR block or `first-last`.
     Range(Ipv4Addr, Ipv4Addr),
+
     /// A host name, normalised; a leading dot marks a `*.` wildcard's suffix. It may be
     /// empty: such a host makes no name rule, but its pinned addresses still count.
     Name(String),
+
     /// Nothing usable: an IPv6 host, or a name with a `*` in an unsupported place.
     Nothing,
 }

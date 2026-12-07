@@ -88,11 +88,14 @@ const FRONT_END_BUS: u8 = 1;
 pub enum Variant {
     /// XSDR (`XSDR_DEV` 0x30): libusdr's `new_rev` path with one PMIC and a front-end probe.
     Xsdr,
+
     /// XTRX (`XTRX_DEV` 0x2e): the older `revo` path with a second, LMS-side PMIC and a
     /// reference-trim DAC. Modelled as revision 5 (DAC80501 fitted).
     Xtrx,
+
     /// sSDR (`SSDR_DEV` 0x31). Identified only: the sim has no LMS8001.
     Ssdr,
+
     /// sSDR Pro (`SSDRPRO_DEV` 0x33). Identified only: the sim has no LMS8001.
     SsdrPro,
 }
@@ -124,6 +127,7 @@ impl Variant {
 pub struct I2cAddress {
     /// The FPGA I2C bus the device sits on.
     pub bus: u8,
+
     /// The 7-bit device address.
     pub addr: u16,
 }
@@ -161,46 +165,63 @@ pub enum SimError {
 pub struct SimBoard {
     /// FPGA registers, by address; unwritten registers read zero.
     regs: BTreeMap<u32, u32>,
+
     /// Last data written to each general-purpose output bank.
     gpo: BTreeMap<u8, u32>,
+
     /// The RF transceiver on SPI bus 0.
     lms: Lms7002m,
+
     /// The FPGA-side LP8758 on bus 0.
     fpga_pmic: Lp8758,
+
     /// The XTRX's LMS-side LP8758 on bus 1.
     lms_pmic: Option<Lp8758>,
+
     /// The XTRX's reference-trim DAC.
     dac: Option<Dac80501>,
+
     /// The front end on the M.2 connector, if any; see [`SimBoard::with_front_end`].
     front_end: Option<Model>,
+
     /// Values the RX PHY port returns, in order, before [`Self::rx_phy_after`].
     rx_phy_script: VecDeque<u32>,
+
     /// What the RX PHY port returns once the script is spent.
     rx_phy_after: u32,
+
     /// The RX PHY port's last write.
     rx_phy_request: u32,
+
     /// The capture reads the generator's table oldest first ([`SimBoard::with_reversed_capture`]).
     capture_reversed: bool,
+
     /// The RX PHY's DC estimator (`dc_estimator.rs`).
     dc_estimator: DcEstimator,
+
     /// The RX stream engine (`sdr-stream-sim`'s, the uSDR sim's model): the same
     /// `ipblks/streams` cores at the same registers (`m2_lm7_1.c`'s `/ll/srx/0`,
     /// `/ll/rfe/0` and `/ll/sync/0` match `m2_lm6_1.c`'s), so the same assumptions hold,
     /// channel B on lanes 2 and 3 as libusdr's `sfe_rx4_configure` puts it.
     rx: RxEngine,
+
     /// The TX stream core and its transport buffers (`sdr-stream-sim`'s, the uSDR sim's
     /// model): the original core at the same registers (`m2_lm7_1.c` passes
     /// `M2PCI_REG_WR_TXDMA_CNF_L`, `M2PCI_REG_WR_SYNC_CTRL` and `M2PCI_REG_RD_TXDMA_STAT`,
     /// as `m2_lm6_1.c` does), or with HWID PHY bit 0x08 the extended one at
     /// `M2PCI_REG_WR_TXDMA_CFG0` and `CSR_TFE4_BASE` ([`SimBoard::with_hwid`]).
     tx: TxEngine,
+
     /// The TX PHY port and its MMCM (`tx_phy.rs`).
     tx_phy: TxPhy,
+
     /// The stream sync unit, which releases the RX engine's blocks and the TX core's
     /// packets.
     sync: SyncUnit,
+
     /// Virtual time, advanced only by [`SimBoard::sleep_us`].
     now_us: u64,
+
     /// Every operation performed, in order.
     trace: Vec<Op>,
 }

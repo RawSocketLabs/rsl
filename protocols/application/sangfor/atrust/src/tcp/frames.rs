@@ -44,10 +44,13 @@ pub(super) fn close_frame() -> Vec<u8> {
 pub struct FrameReader {
     /// The header being collected.
     header: [u8; FrameHeader::LEN],
+
     /// How many bytes of it are in.
     collected: usize,
+
     /// How many bytes of the current frame's data are still to come.
     remaining: usize,
+
     /// How the stream ended, once it has.
     ended: Option<End>,
 }
@@ -57,6 +60,7 @@ pub struct FrameReader {
 enum End {
     /// A close frame arrived.
     Closed,
+
     /// Something that is not a frame arrived.
     Broken,
 }

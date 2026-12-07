@@ -10,8 +10,10 @@ pub const I2C_MAX_READ: usize = 4;
 pub struct I2cAddr {
     /// FPGA I2C core (controller instance); boards with one core use 0.
     core: u8,
+
     /// FPGA I2C bus number on that core.
     bus: u8,
+
     /// 7-bit device address.
     addr: u8,
 }

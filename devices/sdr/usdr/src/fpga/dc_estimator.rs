@@ -70,12 +70,16 @@ const POLLS: u32 = 8000;
 enum Word {
     /// The generation at the start.
     Start,
+
     /// The generation at a poll's start.
     Generation,
+
     /// The channel's I mean.
     I,
+
     /// The channel's Q mean.
     Q,
+
     /// The generation again, to confirm the means are of one measurement.
     Confirm,
 }
@@ -85,18 +89,25 @@ enum Word {
 enum Step {
     /// Setting the accumulation.
     Accumulate,
+
     /// Holding the estimator.
     Hold,
+
     /// Waiting a microsecond in hold.
     Settle,
+
     /// Running it.
     Release,
+
     /// Selecting a word for the next read.
     Select(Word),
+
     /// Reading the selected word.
     Read(Word),
+
     /// Waiting a millisecond between polls.
     Wait,
+
     /// Finished.
     Done,
 }
@@ -113,18 +124,25 @@ enum Step {
 pub(crate) struct DcMeasure {
     /// The channel's I mean's read address.
     i_addr: u8,
+
     /// Where it is.
     step: Step,
+
     /// The generation at the start.
     start: u32,
+
     /// The generation the current poll read.
     generation: u32,
+
     /// The I mean read.
     i: u32,
+
     /// The Q mean read.
     q: u32,
+
     /// Polls that found no new measurement.
     polls: u32,
+
     /// The power, or `Err(())` for no measurement in time; `None` until finished, and after
     /// a bus failure.
     value: Option<Result<i32, ()>>,

@@ -39,10 +39,13 @@ type Start = Box<dyn FnOnce(&mut NativeUsb, Instant) -> Result<(), Error> + Send
 enum Slot {
     /// None in flight, or the last one's end was taken or abandoned.
     Idle,
+
     /// Its start awaits the reactor thread.
     Queued(Start),
+
     /// Started; its event is awaited.
     Running,
+
     /// Ended: its event, or the refusal of its start; its live future has not taken it.
     Done(Result<NativeEvent, Error>),
 }
@@ -51,22 +54,31 @@ enum Slot {
 struct State {
     /// The operation.
     slot: Slot,
+
     /// Counts the operations started, so a future takes only its own operation's end.
     generation: u64,
+
     /// The current operation's future was dropped: its end is discarded.
     abandoned: bool,
+
     /// The operation's future, to wake once it ends.
     operation: Option<TaskWaker>,
+
     /// RX blocks received, oldest first; at most [`BLOCKS`].
     blocks: VecDeque<Result<RxBlock, Error>>,
+
     /// The block futures waiting, to wake once a block arrives or the session ends.
     block: Vec<TaskWaker>,
+
     /// Closing was asked for.
     closing: bool,
+
     /// The session ended: by failure, or once closed.
     ended: bool,
+
     /// The worker's cleanup result, once known.
     cleanup: Option<Result<(), BusError>>,
+
     /// The close future, to wake once cleanup is known.
     close: Option<TaskWaker>,
 }
@@ -99,6 +111,7 @@ impl State {
 struct Shared {
     /// The state.
     state: Mutex<State>,
+
     /// Wakes the reactor thread for a new command or freed room.
     reactor: Arc<Waker>,
 }
@@ -273,10 +286,13 @@ impl Drop for AsyncUsb {
 pub struct Operation {
     /// What the reactor thread fills in.
     shared: Arc<Shared>,
+
     /// The operation this future observes.
     generation: u64,
+
     /// The refusal before the operation started, taken once.
     refused: Option<Result<NativeEvent, Error>>,
+
     /// The future has resolved.
     settled: bool,
 }
@@ -414,10 +430,13 @@ impl Drop for Ending {
 struct Reactor {
     /// The handle; declared first, so it deregisters before its reactor is dropped.
     native: NativeUsb,
+
     /// The reactor.
     poll: Poll,
+
     /// Its event buffer.
     events: Events,
+
     /// What the caller's futures observe.
     shared: Arc<Shared>,
 }

@@ -17,18 +17,24 @@ pub struct Soa {
     #[brw(variable)]
     #[bw(write_with = crate::name::write_name_uncompressed)]
     pub mname: Name,
+
     /// The mailbox of the zone administrator.
     #[brw(variable)]
     #[bw(write_with = crate::name::write_name_uncompressed)]
     pub rname: Name,
+
     /// The zone serial number.
     pub serial: u32,
+
     /// Refresh interval (seconds).
     pub refresh: u32,
+
     /// Retry interval (seconds).
     pub retry: u32,
+
     /// Expire interval (seconds).
     pub expire: u32,
+
     /// Minimum / negative-caching TTL (seconds).
     pub minimum: u32,
 }
@@ -39,6 +45,7 @@ pub struct Soa {
 pub struct Mx {
     /// Preference (lower is preferred).
     pub preference: u16,
+
     /// The mail-exchange host.
     #[brw(variable)]
     #[bw(write_with = crate::name::write_name_uncompressed)]
@@ -60,6 +67,7 @@ pub enum RData {
         #[bw(map = |a: &Ipv4Addr| u32::from(*a))]
         Ipv4Addr,
     ),
+
     /// An IPv6 host address (AAAA).
     #[bin(tag = RType::AAAA)]
     Aaaa(
@@ -67,6 +75,7 @@ pub enum RData {
         #[bw(map = |a: &Ipv6Addr| u128::from(*a))]
         Ipv6Addr,
     ),
+
     /// An authoritative name server (NS).
     #[bin(tag = RType::NS)]
     Ns(
@@ -74,6 +83,7 @@ pub enum RData {
         #[bw(write_with = crate::name::write_name_uncompressed)]
         Name,
     ),
+
     /// The canonical name for an alias (CNAME).
     #[bin(tag = RType::CNAME)]
     Cname(
@@ -81,6 +91,7 @@ pub enum RData {
         #[bw(write_with = crate::name::write_name_uncompressed)]
         Name,
     ),
+
     /// A domain-name pointer (PTR).
     #[bin(tag = RType::PTR)]
     Ptr(
@@ -88,12 +99,15 @@ pub enum RData {
         #[bw(write_with = crate::name::write_name_uncompressed)]
         Name,
     ),
+
     /// Start of a zone of authority (SOA).
     #[bin(tag = RType::SOA)]
     Soa(#[brw(variable)] Soa),
+
     /// A mail exchange (MX).
     #[bin(tag = RType::MX)]
     Mx(#[brw(variable)] Mx),
+
     /// Text strings (TXT) — kept as raw RDATA bytes (one or more length-prefixed
     /// character-strings; split with [`RData::txt_strings`]).
     #[bin(tag = RType::TXT)]
@@ -102,6 +116,7 @@ pub enum RData {
         #[br(count = rdlength.to_count())]
         bytes: Vec<u8>,
     },
+
     /// A service locator (SRV, RFC 2782): priority, weight, port, then the target host
     /// as raw bytes (a domain name that may itself be compressed — kept raw here).
     //~ models rfc2782 part="SRV RR — priority/weight/port/target"
@@ -109,27 +124,34 @@ pub enum RData {
     Srv {
         /// Priority (lower is preferred).
         priority: u16,
+
         /// Weight for records of equal priority.
         weight: u16,
+
         /// The service port.
         port: u16,
+
         /// The target host, as raw RDATA bytes (`rdlength - 6`). `saturating_sub` keeps a
         /// malformed `rdlength < 6` from underflow-panicking on untrusted input (it reads
         /// zero target bytes and the trailing-bytes check flags the inconsistency).
         #[br(count = rdlength.to_count().saturating_sub(6))]
         target: Vec<u8>,
     },
+
     /// A Certification Authority Authorization record (CAA, RFC 8659).
     //~ models rfc8659#4.1 part="CAA RR — flags/tag/value"
     #[bin(tag = RType::CAA)]
     Caa {
         /// The flags byte (bit 7 = issuer-critical).
         flags: u8,
+
         /// The length of the `tag` field.
         tag_length: u8,
+
         /// The property tag (ASCII), `tag_length` bytes.
         #[br(count = tag_length)]
         tag: Vec<u8>,
+
         /// The property value, `rdlength - tag_length - 2` bytes. `saturating_sub` keeps a
         /// malformed `tag_length`/`rdlength` (attacker-controlled) from underflow-panicking.
         #[br(count = rdlength
@@ -138,6 +160,7 @@ pub enum RData {
             .saturating_sub(2))]
         value: Vec<u8>,
     },
+
     /// EDNS(0) OPT pseudo-record RDATA — raw option bytes (RFC 6891). The OPT record's
     /// header fields live in the enclosing record's CLASS/TTL; see the EDNS view.
     //~ models rfc6891#6.1 part="OPT pseudo-RR RDATA"
@@ -147,12 +170,14 @@ pub enum RData {
         #[br(count = rdlength.to_count())]
         bytes: Vec<u8>,
     },
+
     /// Any other record type — the raw RDATA bytes, tagged with the type. The dual-use
     /// fallback: unknown/DNSSEC/exotic records are preserved exactly, never misparsed.
     #[catch_all]
     Custom {
         /// The record type that was not structurally decoded.
         rtype: RType,
+
         /// The raw RDATA bytes.
         #[br(count = rdlength.to_count())]
         bytes: Vec<u8>,

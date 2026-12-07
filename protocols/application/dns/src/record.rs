@@ -17,65 +17,125 @@ use bnb::{BitEnum, WireLen, bin};
 #[allow(missing_docs)] // the variants are the IANA registry names; self-documenting
 pub enum RType {
     A = 1,
+
     NS = 2,
+
     MD = 3,
+
     MF = 4,
+
     CNAME = 5,
+
     SOA = 6,
+
     MB = 7,
+
     MG = 8,
+
     MR = 9,
+
     NULL = 10,
+
     WKS = 11,
+
     PTR = 12,
+
     HINFO = 13,
+
     MINFO = 14,
+
     MX = 15,
+
     TXT = 16,
+
     RP = 17,
+
     AFSDB = 18,
+
     SIG = 24,
+
     KEY = 25,
+
     AAAA = 28,
+
     LOC = 29,
+
     SRV = 33,
+
     NAPTR = 35,
+
     KX = 36,
+
     CERT = 37,
+
     DNAME = 39,
+
     OPT = 41,
+
     APL = 42,
+
     DS = 43,
+
     SSHFP = 44,
+
     IPSECKEY = 45,
+
     RRSIG = 46,
+
     NSEC = 47,
+
     DNSKEY = 48,
+
     DHCID = 49,
+
     NSEC3 = 50,
+
     NSEC3PARAM = 51,
+
     TLSA = 52,
+
     SMIMEA = 53,
+
     HIP = 55,
+
     NINFO = 56,
+
     CDS = 59,
+
     CDNSKEY = 60,
+
     OPENPGPKEY = 61,
+
     CSYNC = 62,
+
     ZONEMD = 63,
+
     SVCB = 64,
+
     HTTPS = 65,
+
     SPF = 99,
+
     EUI48 = 108,
+
     EUI64 = 109,
+
     TKEY = 249,
+
     TSIG = 250,
+
     IXFR = 251,
+
     URI = 256,
+
     CAA = 257,
+
     DOA = 259,
+
     TA = 32768,
+
     DLV = 32769,
+
     /// Any TYPE value not named above, preserved verbatim.
     #[catch_all]
     Custom(u16),
@@ -92,14 +152,19 @@ pub enum RType {
 pub enum RClass {
     /// The Internet class (IN).
     Internet = 1,
+
     /// The CSNET class (obsolete).
     Csnet = 2,
+
     /// The CHAOS class.
     Chaos = 3,
+
     /// The Hesiod class.
     Hesiod = 4,
+
     /// NONE (RFC 2136).
     None = 254,
+
     /// Any class value not named above, preserved verbatim.
     #[catch_all]
     Custom(u16),
@@ -116,17 +181,22 @@ pub struct Record {
     /// The owner domain name (compression pointers are followed on decode).
     #[brw(variable)]
     pub name: Name,
+
     /// The record type.
     pub rtype: RType,
+
     /// The record class.
     pub class: RClass,
+
     /// Time-to-live, in seconds.
     pub ttl: u32,
+
     /// The RDATA length in bytes. Left [`auto()`](WireLen::auto) (the default) it derives
     /// from the encoded size of `data`; [`set`](WireLen::set) it to forge a length that
     /// disagrees (dual-use). Passed to `data`'s decode as its byte budget.
     #[bw(auto_len = bytes(data))]
     pub rdlength: WireLen<u16>,
+
     /// The typed record data, dispatched by `rtype`.
     #[br(ctx { rtype, rdlength })]
     pub data: RData,

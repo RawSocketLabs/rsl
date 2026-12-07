@@ -20,6 +20,7 @@ use std::net::SocketAddr;
 #[derive(Debug, PartialEq)]
 struct Report {
     sensor: u8,
+
     #[brw(count_prefix = u8)]
     samples: Vec<u16>,
 }
@@ -29,6 +30,7 @@ struct Report {
 #[derive(Debug, PartialEq)]
 struct Record {
     kind: u8,
+
     #[br(count = len)]
     body: Vec<u8>,
 }

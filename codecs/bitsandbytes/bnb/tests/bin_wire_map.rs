@@ -190,6 +190,7 @@ mod macro_ {
     #[derive(Debug, Clone, PartialEq)]
     struct WireText {
         n: u8,
+
         #[br(count = n)]
         data: Vec<u8>,
     }

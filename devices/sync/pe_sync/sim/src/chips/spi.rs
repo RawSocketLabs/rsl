@@ -27,8 +27,10 @@ pub(crate) type Reset = (u8, u16, u16);
 pub(crate) struct SpiRegisters {
     /// Register contents, indexed by address.
     regs: [u16; 128],
+
     /// Bits writes cannot change, indexed by address.
     read_only: [u16; 128],
+
     /// The PLL's lock detect, on chips that report one.
     lock: Option<LockDetect>,
 }

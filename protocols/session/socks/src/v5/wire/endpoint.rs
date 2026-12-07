@@ -21,17 +21,21 @@ pub enum Endpoint {
     Ipv4 {
         /// The IPv4 address.
         address: Ipv4Addr,
+
         /// The network port.
         port: u16,
     },
+
     /// A length-prefixed domain name and port.
     #[bin(magic = 0x03u8)]
     Domain(#[brw(variable)] Domain),
+
     /// An IPv6 address and port.
     #[bin(magic = 0x04u8)]
     Ipv6 {
         /// The IPv6 address.
         address: Ipv6Addr,
+
         /// The network port.
         port: u16,
     },

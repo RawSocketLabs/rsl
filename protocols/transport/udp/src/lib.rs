@@ -39,11 +39,14 @@ pub use inject::{Udp, udp_checksum};
 pub struct UdpHeader {
     /// Source port (0 means "no reply expected").
     pub src_port: u16,
+
     /// Destination port.
     pub dst_port: u16,
+
     /// Length in bytes of the header **plus** data (minimum 8). Stored verbatim — a datagram
     /// with a `length` that disagrees with its actual size round-trips unchanged (dual-use).
     pub length: u16,
+
     /// The checksum (stored verbatim — not recomputed or verified on decode; 0 means "none"
     /// for IPv4).
     pub checksum: u16,

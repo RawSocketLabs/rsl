@@ -96,24 +96,34 @@ impl<E> From<SequenceFailure<E>> for Failure<E> {
 enum Step {
     /// Writing [`START`]'s entry.
     Start(usize),
+
     /// Reading the detector's status, the poll numbered from 0.
     Poll(u8),
+
     /// Waiting after the poll numbered.
     PollWait(u8),
+
     /// Reading the count.
     Count,
+
     /// Pulsing the LMS7002M's reset.
     Reset,
+
     /// Reading the LMS7002M's version.
     Version,
+
     /// Running `lms7002m_create`.
     Create,
+
     /// Reading stream control.
     StreamRead,
+
     /// Writing stream control back with streaming off.
     StreamWrite(u16),
+
     /// Finished.
     Done,
+
     /// Stopped by a failure; nothing more is issued.
     Failed,
 }

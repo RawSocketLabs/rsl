@@ -7,8 +7,10 @@ use crate::ffi;
 pub struct LibVersion {
     /// Major version; this crate supports 1.
     pub major: u32,
+
     /// Minor version.
     pub minor: u32,
+
     /// Revision; 1.0.6 is the oldest supported release.
     pub revision: u32,
 }

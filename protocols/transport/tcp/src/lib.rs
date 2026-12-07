@@ -48,22 +48,31 @@ pub use inject::{Tcp, tcp_checksum};
 pub struct Control {
     /// Data offset — the header length in 32-bit words (5 = a 20-byte header, no options).
     pub data_offset: u4,
+
     /// Reserved (must be zero; preserved verbatim — dual-use).
     pub reserved: u4,
+
     /// CWR — Congestion Window Reduced (RFC 3168).
     pub cwr: bool,
+
     /// ECE — ECN-Echo (RFC 3168).
     pub ece: bool,
+
     /// URG — the urgent-pointer field is significant.
     pub urg: bool,
+
     /// ACK — the acknowledgment field is significant.
     pub ack: bool,
+
     /// PSH — push buffered data to the receiving application.
     pub psh: bool,
+
     /// RST — reset the connection.
     pub rst: bool,
+
     /// SYN — synchronize sequence numbers.
     pub syn: bool,
+
     /// FIN — no more data from the sender.
     pub fin: bool,
 }
@@ -75,20 +84,28 @@ pub struct Control {
 pub struct TcpHeader {
     /// Source port.
     pub src_port: u16,
+
     /// Destination port.
     pub dst_port: u16,
+
     /// Sequence number.
     pub seq: u32,
+
     /// Acknowledgment number (significant when `ack` is set).
     pub ack: u32,
+
     /// Data offset, reserved bits, and the control (flag) bits.
     pub control: Control,
+
     /// The receive-window size.
     pub window: u16,
+
     /// The checksum (stored verbatim — not recomputed or verified on decode).
     pub checksum: u16,
+
     /// The urgent pointer (significant when `urg` is set).
     pub urgent: u16,
+
     /// The options, as raw bytes: `(data_offset - 5) * 4` bytes. `saturating_sub` keeps a
     /// malformed `data_offset < 5` from underflow-panicking on untrusted input (it reads zero
     /// option bytes). A structured TLV view is a later refinement.

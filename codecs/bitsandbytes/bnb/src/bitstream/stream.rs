@@ -45,17 +45,22 @@ use super::{BitError, ErrorKind, Layout, SeekSource, Source, sealed};
 #[derive(Debug)]
 pub struct StreamBitReader<R> {
     pub(super) inner: R,
+
     /// Leftover bits from the last partially-consumed byte, right-aligned in the low
     /// `lead_bits` bits. Always fewer than 8. Consumed high-first under `Msb`, low-first
     /// under `Lsb`.
     lead: u32,
+
     lead_bits: u32,
+
     /// Total bits consumed so far (for position-aware errors).
     pub(super) pos: usize,
+
     /// The bit/byte order this source decodes in. `read_bits` honors the **bit** order
     /// (like every other `Source`); **byte** order is applied to whole values by
     /// [`read`](Self::read) / `Source::read`.
     layout: Layout,
+
     /// Nesting of generated element loops; see [`MAX_DECODE_DEPTH`].
     depth: u16,
 }
@@ -215,6 +220,7 @@ impl<R: std::io::Read> StreamBitReader<R> {
 enum Stopped {
     /// It has no more: a read returned nothing.
     End,
+
     Failed(std::io::ErrorKind),
 }
 
@@ -350,15 +356,22 @@ impl<R: std::io::Read> Source for StreamBitReader<R> {
 #[derive(Clone, Debug)]
 pub struct BufSource<R> {
     pub(super) inner: R,
+
     /// The retained bytes: stream bytes `base..base + buf.len()`.
     pub(super) buf: Vec<u8>,
+
     /// Stream offset, in bytes, of `buf[0]`: how much [`compact`](Self::compact) has discarded.
     pub(super) base: usize,
+
     /// The cursor, in bits from the start of the stream; never before `base`.
     pub(super) bit_pos: usize,
+
     cap: usize,
+
     layout: Layout,
+
     eof: bool,
+
     /// Nesting of generated element loops; see [`MAX_DECODE_DEPTH`].
     depth: u16,
 }

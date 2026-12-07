@@ -24,6 +24,7 @@ const LOAD_GAP: Duration = Duration::from_micros(1);
 enum Act {
     /// A GPO bank write.
     Gpo(Gpo, u8),
+
     /// A wait, in microseconds.
     Wait(u64),
 }
@@ -36,8 +37,10 @@ const ACTS: usize = 5;
 struct ChainUpdate {
     /// Actions before the load, the first `before.1`.
     before: ([Act; ACTS], usize),
+
     /// The microcode and the bank that takes it, when reloading.
     load: Option<(&'static [u8; UCODE_BYTES], Gpo)>,
+
     /// Actions after the load, the first `after.1`.
     after: ([Act; ACTS], usize),
 }
@@ -167,8 +170,10 @@ impl ChainUpdate {
 pub(crate) struct ChainState {
     /// The chain's sample rate; 0 leaves it alone.
     pub(crate) rate: u32,
+
     /// The factor it holds.
     pub(crate) held: u32,
+
     /// The factor the rate asks.
     pub(crate) wanted: u32,
 }
@@ -192,10 +197,13 @@ impl ChainState {
 pub(crate) struct UpdateFeDsp {
     /// The RX chain's update, then the TX chain's.
     updates: [Option<ChainUpdate>; 2],
+
     /// The update running.
     chain: usize,
+
     /// Its next action.
     at: usize,
+
     /// A write failed.
     failed: bool,
 }

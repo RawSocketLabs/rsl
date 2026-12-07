@@ -23,6 +23,7 @@ const MAX_MESSAGE_LEN_BYTES: u128 = u128::MAX / 8;
 pub(in crate::digest::sha2) enum FinalBlocks {
     /// Marker and length fit in one block.
     One([u8; BLOCK_LEN]),
+
     /// The length needs a second block.
     Two([u8; BLOCK_LEN], [u8; BLOCK_LEN]),
 }

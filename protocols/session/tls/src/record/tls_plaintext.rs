@@ -9,8 +9,10 @@ use crate::wire::{ContentType, ProtocolVersion};
 pub struct TlsPlaintext {
     /// The protocol the fragment belongs to.
     pub content_type: ContentType,
+
     /// The version the record's header carried.
     pub version: ProtocolVersion,
+
     /// The unprotected fragment.
     pub fragment: Vec<u8>,
 }

@@ -16,6 +16,7 @@ type SizeFn = unsafe extern "C" fn(c_uint, bool) -> c_uint;
 struct TransformInfo {
     /// The kernel.
     cfunc: Option<ConvFn>,
+
     /// Its size rule.
     sfunc: Option<SizeFn>,
 }
@@ -40,10 +41,13 @@ const GUARD: u8 = 0x5a;
 pub struct Transform {
     /// The kernel.
     cfunc: ConvFn,
+
     /// Its size rule.
     sfunc: SizeFn,
+
     /// Input channel count.
     inputs: usize,
+
     /// Output channel count.
     outputs: usize,
 }
@@ -79,6 +83,7 @@ pub fn transform(from: &str, to: &str, inputs: usize, outputs: usize) -> Option<
 pub struct Run {
     /// Each output buffer after the call, at its declared length.
     pub outputs: Vec<Vec<u8>>,
+
     /// Whether the kernel wrote past any output buffer's declared length.
     pub overran: bool,
 }

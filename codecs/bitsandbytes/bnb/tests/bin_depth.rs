@@ -10,6 +10,7 @@ mod macro_ {
     #[derive(Debug, PartialEq, Eq)]
     struct Node {
         n: u8,
+
         #[br(count = n)]
         kids: Vec<Node>,
     }
@@ -19,6 +20,7 @@ mod macro_ {
     #[derive(Debug, PartialEq, Eq)]
     struct CtxNode {
         n: u8,
+
         #[br(count = n, ctx { tag })]
         kids: Vec<CtxNode>,
     }
@@ -28,6 +30,7 @@ mod macro_ {
     #[derive(Debug, PartialEq, Eq)]
     struct A {
         n: u8,
+
         #[br(count = n)]
         b: Vec<B>,
     }
@@ -36,6 +39,7 @@ mod macro_ {
     #[derive(Debug, PartialEq, Eq)]
     struct B {
         n: u8,
+
         #[br(count = n)]
         a: Vec<A>,
     }
@@ -45,9 +49,12 @@ mod macro_ {
     #[derive(Debug, PartialEq, Eq)]
     struct Leafy {
         n: u8,
+
         #[br(count = n)]
         kids: Vec<Leafy>,
+
         m: u8,
+
         #[br(count = m)]
         words: Vec<u16>,
     }
@@ -58,9 +65,11 @@ mod macro_ {
     enum Tree {
         #[bin(magic = 0u8)]
         Leaf,
+
         #[bin(magic = 1u8)]
         Branch {
             n: u8,
+
             #[br(count = n)]
             kids: Vec<Tree>,
         },

@@ -12,6 +12,7 @@ mod macro_ {
     #[derive(Debug, PartialEq, Eq)]
     struct Nibbles {
         n: u8,
+
         #[br(count = n)]
         items: Vec<u4>,
     }
@@ -39,7 +40,9 @@ mod macro_ {
     #[derive(Debug, PartialEq, Eq, Clone)]
     struct Msg {
         tag: u4,
+
         n: u8,
+
         #[br(count = n)]
         data: Vec<u8>,
     }
@@ -80,7 +83,9 @@ mod macro_ {
     #[derive(Debug, PartialEq, Eq, Clone)]
     struct Table {
         flags: u4, // sub-byte: guard passes, and records start at a non-byte offset
+
         count: u8,
+
         #[br(count = count)]
         #[nested]
         records: Vec<Record>,

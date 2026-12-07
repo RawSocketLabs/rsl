@@ -61,10 +61,13 @@ fn changed_flash(sim: &SimBus) -> bool {
 struct Faulty {
     /// The board.
     sim: SimBus,
+
     /// Page program commands sent so far.
     programs: usize,
+
     /// Which one to interfere with.
     at: usize,
+
     /// Fail it rather than drop it.
     fail: bool,
 }

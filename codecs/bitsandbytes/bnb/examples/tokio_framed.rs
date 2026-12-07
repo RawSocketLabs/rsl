@@ -19,8 +19,10 @@ use tracing::info;
 enum Message {
     #[bin(magic = 0x01u8)]
     Ping { seq: u32 },
+
     #[bin(magic = 0x02u8)]
     Pong { seq: u32 },
+
     #[bin(magic = 0x03u8)]
     Bye,
 }

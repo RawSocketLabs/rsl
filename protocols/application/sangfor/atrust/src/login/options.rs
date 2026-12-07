@@ -14,6 +14,7 @@ pub struct Options {
     /// not made: an answer with no anti-MITM object, or one that does not enable the
     /// certificate check, still gets the password. Both are in `Login::anti_mitm` to act on.
     pub strict_anti_mitm: bool,
+
     /// How many requests of the secondary chain are made before giving up. A login needs at
     /// least one, so zero fails every login after its password is accepted.
     pub max_steps: usize,

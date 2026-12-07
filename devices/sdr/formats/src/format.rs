@@ -15,14 +15,19 @@ const SCALE: f32 = 1.0 / 32767.0;
 pub enum SampleFormat {
     /// Real signed 16-bit values (`i16`).
     I16,
+
     /// Real signed 12-bit values, packed (`i12`).
     I12,
+
     /// Real 32-bit floats (`f32`).
     F32,
+
     /// Complex signed 16-bit I/Q pairs (`ci16`).
     Ci16,
+
     /// Complex signed 12-bit I/Q pairs, packed (`ci12`).
     Ci12,
+
     /// Complex 32-bit float I/Q pairs (`cf32`).
     Cf32,
 }
@@ -44,8 +49,10 @@ impl SampleFormat {
 pub(super) enum Element {
     /// Packed 12-bit, two values per three bytes.
     I12,
+
     /// Little-endian `i16`.
     I16,
+
     /// Little-endian `f32`.
     F32,
 }

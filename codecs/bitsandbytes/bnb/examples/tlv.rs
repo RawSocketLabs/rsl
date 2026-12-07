@@ -14,14 +14,17 @@ use bnb::bin;
 enum Field {
     #[bin(magic = 0x01u8)]
     Version(u16),
+
     #[bin(magic = 0x02u8)]
     Name {
         #[brw(count_prefix = u8)] // the length-prefixed value — works in a variant too
         #[try_str]
         text: Vec<u8>,
     },
+
     #[bin(magic = 0x03u8)]
     Ttl(u32),
+
     #[bin(magic = 0x04u8)]
     Compression(u8),
 }

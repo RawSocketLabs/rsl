@@ -168,10 +168,13 @@ enum Stage {
     Rate {
         /// The request.
         request: RateRequest,
+
         /// The ceiling pass.
         pass: u8,
+
         /// The tuning attempt.
         attempt: u8,
+
         /// The candidate being tuned.
         candidate: Candidate,
     },
@@ -180,6 +183,7 @@ enum Stage {
     UpPrepare {
         /// The receive direction.
         rx: Up,
+
         /// The transmit direction, when it streams up too.
         tx: Option<Up>,
     },
@@ -188,6 +192,7 @@ enum Stage {
     UpBand {
         /// The receive direction.
         rx: Up,
+
         /// The transmit direction, when it streams up too.
         tx: Option<Up>,
     },
@@ -196,6 +201,7 @@ enum Stage {
     UpSwitch {
         /// The receive direction.
         rx: Up,
+
         /// The transmit direction, when it streams up too.
         tx: Option<Up>,
     },
@@ -231,8 +237,10 @@ enum Stage {
     TuneLock {
         /// The synthesizer.
         synthesizer: Synthesizer,
+
         /// The LO asked.
         hertz: u32,
+
         /// TDD: both LOs follow the TX synthesizer.
         tdd: bool,
     },
@@ -241,6 +249,7 @@ enum Stage {
     Script {
         /// The pieces.
         pieces: Pieces,
+
         /// The next piece.
         at: usize,
     },
@@ -254,8 +263,10 @@ enum Stage {
 struct Up {
     /// The banks streamed (`rx_chs`, `tx_chs`), SISO's correction applied.
     channels: Mac,
+
     /// The channels that will run (`rxafen_*`, `txafen_*`).
     running: [bool; 2],
+
     /// Each streamed channel's bandwidth: the one set, or the sample rate's.
     bandwidths: [Option<NonZeroU32>; 2],
 }

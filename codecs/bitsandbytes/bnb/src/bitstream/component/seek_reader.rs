@@ -17,8 +17,10 @@ fn overflowing_position_is_rejected_before_io() {
 #[derive(Debug, PartialEq, Eq, Clone)]
 struct Frame {
     flags: u4,
+
     #[br(restore_position)]
     peek: u8,
+
     value: u16,
 }
 

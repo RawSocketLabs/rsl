@@ -6,6 +6,7 @@
 pub struct Ports {
     /// The lowest port covered.
     min: u16,
+
     /// The highest port covered. Below `min` when the range is empty.
     max: u16,
 }

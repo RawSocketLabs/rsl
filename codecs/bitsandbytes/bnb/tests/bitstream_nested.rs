@@ -15,8 +15,10 @@ mod macro_ {
     #[derive(BitDecode, BitEncode, Debug, PartialEq, Eq, Clone, Copy)]
     struct Outer {
         tag: u4,
+
         #[nested]
         inner: Inner, // 16 bits, recursed into
+
         trailer: u12, // 4 + 16 + 12 = 32 bits
     }
 

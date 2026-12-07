@@ -5,8 +5,10 @@ use bnb::bin;
 #[bin]
 struct Frame {
     tag: bnb::u4,
+
     #[br(temp)]
     count: u16,
+
     #[br(count = count)]
     data: Vec<u8>,
 }

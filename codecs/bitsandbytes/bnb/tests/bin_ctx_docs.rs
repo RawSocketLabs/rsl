@@ -16,6 +16,7 @@ mod macro_ {
         /// `width` payload bytes.
         #[br(count = width)]
         pub data: Vec<u8>,
+
         /// A checksum stored biased by `base`.
         #[br(map = |x: u16| x + base)]
         #[bw(map = |x: &u16| x - base)]

@@ -46,6 +46,7 @@ pub(crate) struct XtrxSupplyPlan {
 enum Pmic {
     /// The LMS-side one, on the handed-over bus.
     Lms,
+
     /// The FPGA-side one.
     Fpga,
 }
@@ -55,28 +56,40 @@ enum Pmic {
 enum Step {
     /// The LMS7002M held in reset ([`LMS_PULSE`], as on the XSDR).
     Reset,
+
     /// The external GPIOs at 3.3 V.
     IoVoltage,
+
     /// The second I2C bus to the FPGA.
     Handover,
+
     /// Reading a PMIC's device revision.
     Device(Pmic),
+
     /// Reading its OTP revision, the device revision already read.
     Otp(Pmic, u8),
+
     /// Setting the LMS PMIC's rail on this channel.
     LmsRail(Buck),
+
     /// Writing this channel's control.
     Control(Pmic, Buck),
+
     /// Reading the LMS PMIC's channels 0 and 1 status.
     Status01,
+
     /// Channels 2 and 3.
     Status23,
+
     /// The second I2C bus back to GPIO control.
     Release,
+
     /// Setting the FPGA PMIC's rail.
     FpgaRail,
+
     /// The supplies are up.
     Done,
+
     /// A step failed; nothing more is issued.
     Failed,
 }

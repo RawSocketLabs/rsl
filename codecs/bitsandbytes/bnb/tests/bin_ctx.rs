@@ -14,6 +14,7 @@ mod macro_ {
     #[derive(Debug, PartialEq, Eq, Clone)]
     struct Value {
         flag: u4,
+
         #[br(count = n)] // uses the ctx param
         data: Vec<u8>,
     }
@@ -22,6 +23,7 @@ mod macro_ {
     #[derive(Debug, PartialEq, Eq, Clone)]
     struct Tlv {
         n: u8,
+
         #[br(ctx { n })] // `n` is a parent FIELD -> resolves to self.n on encode
         value: Value,
     }
@@ -58,6 +60,7 @@ mod macro_ {
     #[derive(Debug, PartialEq, Eq, Clone)]
     struct Item {
         kind: u4,
+
         #[br(count = version)]
         data: Vec<u8>,
     }
@@ -66,7 +69,9 @@ mod macro_ {
     #[derive(Debug, PartialEq, Eq, Clone)]
     struct Container {
         flags: u4,
+
         n: u16,
+
         #[br(count = n, ctx { version })] // `version` is a parent CTX PARAM -> stays a local
         items: Vec<Item>,
     }

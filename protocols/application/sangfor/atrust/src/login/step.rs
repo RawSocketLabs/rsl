@@ -12,6 +12,7 @@ const TOKEN_KINDS: [&str; 3] = ["auth/totp", "auth/radius", "auth/challenge"];
 pub struct Step {
     /// The step's service, such as `auth/sms`.
     pub service: String,
+
     /// The id the step's requests carry. Empty when the answer gave none.
     pub auth_id: String,
 }

@@ -203,10 +203,13 @@ pub(crate) struct MmcmLink {
 struct Port {
     /// Low count (`period_l`).
     low: u32,
+
     /// High count (`period_h`).
     high: u32,
+
     /// VCO phase, eighths of a cycle (`phase`).
     phase: u32,
+
     /// Delay in whole cycles (`delay`).
     delay: u32,
 }
@@ -488,15 +491,19 @@ enum DrpOp {
     Write {
         /// The DRP register.
         addr: u8,
+
         /// The value.
         value: u16,
     },
+
     /// A read, then a write of the bits read in `keep` with `set`.
     Update {
         /// The DRP register.
         addr: u8,
+
         /// The bits kept.
         keep: u16,
+
         /// The bits set.
         set: u16,
     },
@@ -529,43 +536,58 @@ pub(crate) struct MmcmUnlocked;
 enum Stage {
     /// The MMCM held in reset.
     Reset,
+
     /// 10 µs.
     ResetWait,
+
     /// DRP operation `op`: its command write (`read` for an update's read).
     Command {
         /// The operation.
         op: usize,
+
         /// An update's read, before its write.
         read: bool,
     },
+
     /// DRP operation `op`: busy poll `poll`.
     Poll {
         /// The operation.
         op: usize,
+
         /// An update's read.
         read: bool,
+
         /// The poll.
         poll: u16,
     },
+
     /// 10 µs between busy polls.
     PollWait {
         /// The operation.
         op: usize,
+
         /// An update's read.
         read: bool,
+
         /// The poll just made.
         poll: u16,
     },
+
     /// The I/Q lane selection.
     IqSelect,
+
     /// 10 µs.
     ReleaseWait,
+
     /// The reset released.
     Release,
+
     /// Lock poll `poll`.
     Lock(u8),
+
     /// 10 µs between lock polls.
     LockWait(u8),
+
     /// Finished.
     Done(Result<(), MmcmUnlocked>),
 }
@@ -726,12 +748,16 @@ impl Sequence for ConfigureMmcm {
 enum OverrideStage {
     /// The TX MMCM's configuration.
     Mmcm,
+
     /// The TX serializer held in reset.
     SerdesReset,
+
     /// 1 µs.
     SerdesWait,
+
     /// The serializer running.
     SerdesRun,
+
     /// Finished.
     Done(Result<(), MmcmUnlocked>),
 }
@@ -962,6 +988,7 @@ mod tests {
     struct Writes {
         /// The writes.
         values: [u32; 64],
+
         /// Writes made.
         len: usize,
     }

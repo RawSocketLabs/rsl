@@ -140,6 +140,7 @@ impl XmassCalibrationPath {
 pub struct Xmass {
     /// The clock synchronizer.
     lmk: Lmk05318,
+
     /// The calibration LO last requested, in Hz (`calfreq`).
     calibration_hz: u32,
 }

@@ -19,8 +19,11 @@ use usdr_sim::{BoardRevision, Op, SimBoard};
 enum Step {
     /// An external reference at this frequency, or the on-board oscillator.
     Reference(Option<u32>),
+
     Rate(u32),
+
     Frequency(u32),
+
     /// Start and receive once from a 1024-sample stream, then stop.
     Stream,
 }

@@ -25,83 +25,108 @@ mod macro_ {
         #[bin(magic = 0x01u8)]
         If {
             flag: u8,
+
             #[br(if(flag != 0))]
             extra: Option<u16>,
         },
+
         #[bin(magic = 0x03u8)]
         TempCalc {
             #[br(temp)]
             #[bw(calc = u8::try_from(body.len()).unwrap())]
             len: u8,
+
             #[br(count = len)]
             body: Vec<u8>,
         },
+
         #[bin(magic = 0x04u8)]
         BrCalc {
             raw: u8,
+
             #[br(calc = raw + 1)]
             next: u8,
         },
+
         #[bin(magic = 0x05u8)]
         Positioned {
             tag: u4,
+
             #[br(pad_before = 4.bits())]
             value: u8,
+
             #[br(align_after)]
             trailer: u4,
+
             #[br(pad_after = 1.bytes())]
             last: u8,
         },
+
         #[bin(magic = 0x06u8)]
         Seek {
             ptr: u8,
+
             #[br(seek = ptr.bytes(), restore_position)]
             target: u8,
+
             next: u8,
         },
+
         #[bin(magic = 0x07u8)]
         Array([u8; 3]),
+
         #[bin(magic = 0x08u8)]
         Mapped(
             #[br(map = |raw: u16| Celsius(i16::from_ne_bytes(raw.to_ne_bytes())))]
             #[bw(map = |c: &Celsius| u16::from_ne_bytes(c.0.to_ne_bytes()))]
             Celsius,
         ),
+
         #[bin(magic = 0x09u8)]
         Counted {
             n: u8,
+
             #[br(count = n)]
             items: Vec<u16>,
         },
+
         #[bin(magic = 0x0Au8)]
         Reserved {
             #[reserved]
             rsv: u8,
+
             value: u8,
         },
+
         #[bin(magic = 0x0Bu8)]
         AutoCount {
             #[bw(auto_len = count(items))]
             len: WireLen<u16>,
+
             #[br(count = len.to_count())]
             items: Vec<u8>,
         },
+
         #[bin(magic = 0x0Cu8)]
         AutoBytes {
             #[bw(auto_len = bytes(inner))]
             nbytes: WireLen<u16>,
+
             #[brw(variable)]
             inner: Inner,
         },
+
         #[bin(magic = 0x0Du8)]
         Codec {
             #[br(parse_with = bnb::codecs::leb128::parse)]
             #[bw(write_with = bnb::codecs::leb128::write)]
             size: u64,
         },
+
         #[bin(magic = 0x0Eu8)]
         Ignored {
             value: u8,
+
             #[brw(ignore)]
             note: u8,
         },

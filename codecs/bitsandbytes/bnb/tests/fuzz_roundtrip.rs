@@ -40,7 +40,9 @@ mod property {
     #[repr(u8)]
     enum Kind {
         A = 1,
+
         B = 2,
+
         #[catch_all]
         Other(u8),
     }
@@ -60,6 +62,7 @@ mod property {
         #[br(temp)]
         #[bw(calc = u8::try_from(self.items.len()).unwrap())]
         n: u8,
+
         #[br(count = n)]
         items: Vec<u16>,
     }
@@ -78,6 +81,7 @@ mod property {
     #[derive(Debug, Clone, PartialEq)]
     struct Optional {
         present: u8,
+
         #[br(if(present != 0))]
         ext: Option<u16>,
     }
@@ -99,8 +103,10 @@ mod property {
     #[derive(Debug, Clone, PartialEq)]
     struct VarFrame {
         kind: u8,
+
         #[brw(variable)]
         length: VarU64,
+
         crc: u16,
     }
 
@@ -112,12 +118,15 @@ mod property {
         #[br(parse_with = bnb::codecs::leb128::parse)]
         #[bw(write_with = bnb::codecs::leb128::write)]
         small: u32,
+
         #[br(parse_with = bnb::codecs::leb128::parse)]
         #[bw(write_with = bnb::codecs::leb128::write)]
         big: u64,
+
         #[br(parse_with = bnb::codecs::prefixed::parse_string::<_, u16>)]
         #[bw(write_with = bnb::codecs::prefixed::write_string::<_, u16>)]
         title: String,
+
         #[br(parse_with = bnb::codecs::cstring::parse)]
         #[bw(write_with = bnb::codecs::cstring::write)]
         tail: Vec<u8>,
@@ -149,6 +158,7 @@ mod property {
     #[derive(Debug, Clone, PartialEq)]
     struct Jump {
         off: u8,
+
         #[br(seek = off.bytes(), map = count_jump)]
         target: u8,
     }

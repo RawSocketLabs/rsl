@@ -11,39 +11,50 @@ pub enum Error {
     /// frequency above `u32::MAX` Hz.
     #[error("invalid parameter")]
     InvalidParameter,
+
     /// Device not found.
     #[error("device not found")]
     NotFound,
+
     /// Device is busy.
     #[error("device is busy")]
     Busy,
+
     /// Memory allocation failed.
     #[error("memory allocation failed")]
     NoMemory,
+
     /// Operation is unsupported.
     #[error("operation is unsupported")]
     Unsupported,
+
     /// A USB operation failed.
     #[error("USB operation failed")]
     LibUsb,
+
     /// libairspy failed a thread operation, or the receive buffer's lock was
     /// poisoned.
     #[error("thread operation failed")]
     Thread,
+
     /// Streaming thread failed.
     #[error("streaming thread failed")]
     StreamingThread,
+
     /// Streaming has stopped: libairspy ended the stream, or on libairspy
     /// before 1.0.11 a USB failure left the device unable to start again.
     #[error("streaming has stopped")]
     StreamingStopped,
+
     /// An unspecified libairspy failure, or a malformed reply: a null handle
     /// from a successful open, or a firmware string without a NUL.
     #[error("unspecified libairspy failure")]
     Other,
+
     /// No samples arrived within the receive deadline.
     #[error("receive timed out")]
     Timeout,
+
     /// The receive buffer filled and `dropped` samples were lost at this
     /// point in the stream; reception continues.
     #[error("receive buffer overflowed; {dropped} samples dropped")]
@@ -51,6 +62,7 @@ pub enum Error {
         /// Number of IQ samples lost in this gap.
         dropped: u64,
     },
+
     /// A status not recognized by this wrapper.
     #[error("unknown libairspy error code {0}")]
     Unknown(c_int),

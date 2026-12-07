@@ -12,11 +12,14 @@ mod macro_ {
     #[derive(Debug, Clone, PartialEq, Eq)]
     struct Msg {
         tag: u4,
+
         #[reserved]
         rsv: u4, // spec value: 0
+
         #[bw(calc = self.payload.wrapping_add(1))]
         #[builder(default)]
         check: u8, // canonical value: payload + 1
+
         payload: u8,
     }
 
@@ -106,6 +109,7 @@ mod macro_ {
     struct Envelope {
         #[reserved]
         rsv: u8, // spec value: 0
+
         inner: Msg,
     }
 

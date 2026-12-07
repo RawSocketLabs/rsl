@@ -76,86 +76,125 @@ type DmDev = *mut c_void;
 pub enum Lms7002mCall {
     /// `lms7002m_mac_set(mac)`: `LMS7_CH_*`, 0 to 3.
     MacSet(u32),
+
     /// `lms7002m_rfe_path(path, mode)`: `RFE_NONE`.. `RFE_LNAW`, `RFE_MODE_*`.
     RfePath(u32, u32),
+
     /// `lms7002m_trf_path(path, mode)`: `TRF_MUTE`.. `TRF_B2`, `TRF_MODE_*`.
     TrfPath(u32, u32),
+
     /// `lms7002m_afe_enable(rxa, rxb, txa, txb)`.
     AfeEnable([bool; 4]),
+
     /// `lms7002m_xxtsp_enable(tsp, enable)`: `LMS_TXTSP` 0, `LMS_RXTSP` 1.
     TspEnable(u32, bool),
+
     /// `lms7002m_destroy`.
     Destroy,
+
     /// `lms7002m_limelight_configure(conf)`, the configuration packed as the shim's
     /// `unpack_conf` reads it: flags, then the divider and delay bytes.
     LimelightConfigure(u32, u32),
+
     /// `lms7002m_limelight_reset`.
     LimelightReset,
+
     /// `lms7002m_limelight_fifo_reset(rx, tx)`.
     LimelightFifoReset(bool, bool),
+
     /// `lms7002m_limelight_map(siso1, siso2, map1, map2)`: SISO flags in bits 0 and 1,
     /// each map as four 2-bit slots, slot 0 lowest.
     LimelightMap(u32, u32, u32),
+
     /// `lms7002m_limelight_switch_rx_mode(conf)`, packed as for [`Self::LimelightConfigure`].
     LimelightSwitchRxMode(u32, u32),
+
     /// `lms7002m_xxtsp_int_dec(tsp, order)`.
     TspIntDec(u32, u32),
+
     /// `lms7002m_rxtsp_dc_corr(bypass, window)`.
     RxtspDcCorr(bool, u32),
+
     /// `lms7002m_xxtsp_cmix(tsp, freq)`.
     TspCmix(u32, i32),
+
     /// `lms7002m_xxtsp_bst(tsp)`.
     TspBist(u32),
+
     /// `lms7002m_xxtsp_reset(tsp)`.
     TspReset(u32),
+
     /// `lms7002m_xxtsp_bst_isdone(tsp, &done)`; `out[0]` is `done`.
     TspBistDone(u32),
+
     /// `lms7002m_rbb_path(path, mode)`: `RBB_*` paths and modes.
     RbbPath(u32, u32),
+
     /// `lms7002m_rbb_pga(gainx10)`.
     RbbPga(i32),
+
     /// `lms7002m_rbb_lpf_raw({ rcc, r, c })`.
     RbbLpfRaw(u32, u32, u32),
+
     /// `lms7002m_tbb_path(path, mode)`: `TBB_*` paths and modes.
     TbbPath(u32, u32),
+
     /// `lms7002m_tbb_lpf_raw({ rcc, r, c })`.
     TbbLpfRaw(u32, u32, u32),
+
     /// `lms7002m_tbb_gain(gain)`.
     TbbGain(i8),
+
     /// `lms7002m_rfe_gain(stage, gainx10, &gout)`; `out[0]` is `gout`.
     RfeGain(u32, i32),
+
     /// `lms7002m_trf_gain(stage, gainx10, &gout)`; `out[0]` is `gout` (0 when unset).
     TrfGain(u32, i32),
+
     /// `lms7002m_cgen_tune(fref, outfreq, txdiv_ord)`.
     CgenTune(u32, u32, u32),
+
     /// `lms7002m_cgen_disable`.
     CgenDisable,
+
     /// `lms7002m_sxx_tune(path, fref, lofreq, lochen)`: `SXX_RX` 0, `SXX_TX` 1.
     SxxTune(u32, u32, u32, bool),
+
     /// `lms7002m_sxx_disable(path)`.
     SxxDisable(u32),
+
     /// `lms7002m_rbb_lpf_def(bw, lpf_l, &p)`, which touches no register; `out` is
     /// `rcc`, `r`, `c`.
     RbbLpfDef(u32, bool),
+
     /// `lms7002m_tbb_lpf_def(bw, lpf_l, &p)`, likewise.
     TbbLpfDef(u32, bool),
+
     /// `lms7002m_create(.., lsaddr 0, ldo_mask, txrx_clk, ..)` on the same state.
     Create(u32, bool),
+
     /// `lms7002m_dc_corr(p, v)`: `P_TXA_I` 0 to `P_RXB_Q` 7, the value's low 16 bits.
     DcCorr(u32, i16),
+
     /// `lms7002m_dc_corr_en(rxa, rxb, txa, txb)`.
     DcCorrEnable([bool; 4]),
+
     /// `lms7002m_xxtsp_iq_gcorr(tsp, ig, qg)`.
     TspGainCorrection(u32, u32, u32),
+
     /// `lms7002m_xxtsp_iq_phcorr(tsp, acorr)`.
     TspPhaseCorrection(u32, i32),
+
     /// `lms7002m_xxtsp_gen(tsp, gen, dci, dcq)`: `XXTSP_NORMAL` 0, `_DC` 1, `_TONE` 2.
     TspGenerator(u32, u32, i16, i16),
+
     /// `lms7002m_limelight_toggle_ntx`.
     LimelightToggleNtx,
+
     /// `lms7002m_limelight_toggle_tsp_clk(conf, set)`, packed as for
     /// [`Self::LimelightConfigure`].
     LimelightToggleTspClk(u32, u32, bool),
+
     /// `lms7002m_limelight_upd_delay(conf)`, likewise.
     LimelightUpdDelay(u32, u32),
 }
@@ -238,6 +277,7 @@ impl From<Lms7002mCall> for LmsOp {
 pub struct Lms7002mResult {
     /// The call's result: 0 or a negative errno.
     pub status: i32,
+
     /// Values the call reports beside it (see [`Lms7002mCall`]); zero otherwise.
     pub out: [i32; 3],
 }
@@ -326,14 +366,19 @@ const DMS_STOP: c_uint = 1;
 struct StreamInfo {
     /// `USDR_DMS_RX` or `USDR_DMS_TX`.
     kind: c_uint,
+
     /// Logical channels.
     channels: c_uint,
+
     /// Host bytes per packet, per channel (`pktbszie`).
     packet_bytes: c_uint,
+
     /// Samples per packet, per channel.
     packet_samples: c_uint,
+
     /// Samples per time tick over all channels; not set for this stream type.
     tick_samples: c_uint,
+
     /// Bursts per packet.
     bursts: c_uint,
 }
@@ -345,12 +390,16 @@ pub struct RecvInfo {
     /// The packet's first sample, counted on the host from the stream's start, lost packets
     /// included (`fsymtime`).
     pub fsymtime: u64,
+
     /// Samples in the packet (`totsyms`).
     pub totsyms: c_uint,
+
     /// Packets lost since the stream started (`totlost`).
     pub totlost: c_uint,
+
     /// Unused by this stream type (`max_parts`).
     pub max_parts: c_uint,
+
     /// The transport's second out-of-band word (`extra`): the DMA status over `PCIe`.
     pub extra: u64,
 }
@@ -359,10 +408,13 @@ pub struct RecvInfo {
 pub struct Oracle {
     /// The open libusdr device; `None` once closed.
     dev: Option<NonNull<c_void>>,
+
     /// The RX stream, while one exists; libusdr's close destroys it with the device.
     stream: Option<NonNull<c_void>>,
+
     /// The TX stream, likewise.
     tx: Option<NonNull<c_void>>,
+
     /// Held for the oracle's lifetime; see [`SESSION`].
     _session: MutexGuard<'static, ()>,
 }
@@ -373,6 +425,7 @@ pub struct Oracle {
 pub struct OpenError {
     /// The negative errno libusdr returned.
     pub errno: i32,
+
     /// The board, with the trace of everything libusdr did before failing.
     pub board: Box<SimBoard>,
 }

@@ -16,7 +16,9 @@ struct Frame {
     // branch on before parsing — then read the real header, which re-reads that same byte.
     #[br(restore_position)]
     peeked_type: u8,
+
     msg_type: u8,
+
     length: u16,
 }
 

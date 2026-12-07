@@ -6,6 +6,7 @@ use bnb::bin;
 #[bin(big)]
 struct X {
     a: u8,
+
     #[br(ignore)]
     note: u32,
 }

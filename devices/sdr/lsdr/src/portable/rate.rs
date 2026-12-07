@@ -37,22 +37,31 @@ const DSP_RESET_PULSE: Duration = Duration::from_micros(10);
 pub(crate) enum Decimation {
     /// ×2.
     X2,
+
     /// ×3.
     X3,
+
     /// ×4.
     X4,
+
     /// ×5.
     X5,
+
     /// ×6.
     X6,
+
     /// ×8.
     X8,
+
     /// ×16.
     X16,
+
     /// ×32.
     X32,
+
     /// ×64.
     X64,
+
     /// ×128.
     X128,
 }

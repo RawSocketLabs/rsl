@@ -196,8 +196,10 @@ type RslUsdrCall = Box<dyn Fn(&mut Device) -> Result<(), Error>>;
 struct Step {
     /// What the step does, for failure messages.
     name: String,
+
     /// The libusdr call.
     libusdr: LibusdrCall,
+
     /// The usdr call.
     usdr: RslUsdrCall,
 }

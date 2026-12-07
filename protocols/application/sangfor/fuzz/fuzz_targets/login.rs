@@ -75,8 +75,10 @@ static ANTI_MITM: LazyLock<String> = LazyLock::new(|| {
 /// A gateway that answers each request with the next answer of the input.
 struct Scripted<'a> {
     answers: std::slice::Split<'a, u8, fn(&u8) -> bool>,
+
     /// What the valid `authConfig` answer carries besides a password login.
     config_extra: &'a str,
+
     /// The path of each request that came, in order.
     paths: Vec<Vec<u8>>,
 }

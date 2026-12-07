@@ -65,6 +65,7 @@ pub(crate) const fn tx_plan(samples: u32) -> Option<u32> {
 struct Held {
     /// Samples taken from it (`wire_cons_smpl`).
     samples: u32,
+
     /// Bytes taken from it, headers included (`wire_cons_bytes`).
     bytes: u32,
 }
@@ -74,14 +75,19 @@ struct Held {
 pub(crate) struct RxDeframer {
     /// Host samples per packet (`host_pkt_symbs`).
     packet: u32,
+
     /// Bursts per block (`burst_count`).
     bursts: u32,
+
     /// The last burst's time, `u64::MAX` before the first (`blk_time_prev`).
     last_burst: u64,
+
     /// Samples lost before the current burst still to be zero-filled (`lag_remaining`).
     lag: u64,
+
     /// The block the caller holds, partly consumed (`outst`), if any.
     held: Option<Held>,
+
     /// Whole packets lost (`overruns`).
     overruns: u64,
 }

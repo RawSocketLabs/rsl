@@ -51,9 +51,13 @@ struct Tos {
 #[bit_enum(u6)]
 enum DiffServ {
     Default,
+
     Cs1,
+
     Af11,
+
     Ef,
+
     #[catch_all]
     Other(u6),
 }
@@ -64,15 +68,25 @@ enum DiffServ {
 #[derive(Clone)]
 struct Ipv4ish {
     vi: VersionIhl,
+
     tos: Tos,
+
     total_len: u16,
+
     ident: u16,
+
     flags_frag: FlagsFrag,
+
     ttl: u8,
+
     protocol: u8,
+
     checksum: u16,
+
     src: u32,
+
     dst: u32,
+
     // Variable-length tail: a byte count then that many option/payload bytes.
     #[brw(count_prefix = u16)]
     options: Vec<u8>,
@@ -117,8 +131,10 @@ fn bench_message(c: &mut Criterion) {
 #[bin(big)]
 struct Credentials {
     version: u8,
+
     #[brw(count_prefix = u8)]
     username: Vec<u8>,
+
     #[brw(count_prefix = u8)]
     password: Vec<u8>,
 }

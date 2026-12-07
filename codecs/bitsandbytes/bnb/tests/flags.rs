@@ -87,7 +87,9 @@ mod macro_ {
     #[derive(Clone, Copy, Debug, PartialEq, Eq)]
     struct Few {
         a: bool,
+
         b: bool,
+
         #[flag(3)]
         c: bool, // pinned to bit 3, leaving bits 2/4..7 undefined
     }
@@ -130,6 +132,7 @@ mod macro_ {
     #[derive(Clone, Copy, Debug, PartialEq, Eq)]
     struct W16 {
         a: bool,
+
         #[flag(15)]
         top: bool,
     }
@@ -138,6 +141,7 @@ mod macro_ {
     #[derive(Clone, Copy, Debug, PartialEq, Eq)]
     struct W32 {
         a: bool,
+
         #[flag(31)]
         top: bool,
     }
@@ -146,6 +150,7 @@ mod macro_ {
     #[derive(Clone, Copy, Debug, PartialEq, Eq)]
     struct W64 {
         a: bool,
+
         #[flag(63)]
         top: bool,
     }
@@ -154,6 +159,7 @@ mod macro_ {
     #[derive(Clone, Copy, Debug, PartialEq, Eq)]
     struct W128 {
         a: bool,
+
         #[flag(127)]
         top: bool,
     }

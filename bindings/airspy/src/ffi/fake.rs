@@ -48,8 +48,10 @@ impl Session {
 /// One open fake device.
 struct Device {
     session: Option<Session>,
+
     /// Cleared by start, set by a simulated USB failure.
     usb_failed: bool,
+
     /// The handle's allocation, with the provenance that frees it.
     alloc: *mut u8,
 }

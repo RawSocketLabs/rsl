@@ -47,7 +47,9 @@ mod macro_ {
     #[repr(u8)]
     enum Kind {
         Ping = 1,
+
         Pong = 2,
+
         #[catch_all]
         Other(u8),
     }

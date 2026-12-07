@@ -93,8 +93,10 @@ pub(crate) enum TxCalError {
 enum RxSource {
     /// The RX processor.
     Normal,
+
     /// The LFSR pattern.
     Lfsr,
+
     /// The TX FIFO, the digital loopback.
     Loopback,
 }
@@ -104,33 +106,46 @@ enum RxSource {
 enum Item {
     /// A TX PHY write.
     Tx(TxPhy, u32),
+
     /// An RX PHY request (`xsdr_phy_rx_reg`): write flag, address, value.
     Rx(RxPhyBank, bool, u8, u16),
+
     /// A wait, in microseconds.
     Wait(u64),
+
     /// A read of the RX PHY port: counter 0 to 3, or 4 for the I/Q swaps.
     Read(u8),
+
     /// The A/B-I/Q check pattern.
     Pattern,
+
     /// Both `LimeLight` FIFOs reset.
     FifoReset,
+
     /// The `LimeLight` reset.
     LimelightReset,
+
     /// The TX FIFO clocks' inversion toggled.
     ToggleTxClocks,
+
     /// The RX FIFO's source.
     Source(RxSource),
+
     /// The TX MMCM at this TX phase and offset, the RX phase kept.
     Mmcm {
         /// The TX phase.
         tx_phase: u16,
+
         /// The offset.
         offset: u8,
     },
+
     /// Both banks selected.
     BothBanks,
+
     /// A processor reset.
     TspReset(Tsp),
+
     /// A processor's self-test started.
     Bist(Tsp),
 }
@@ -140,34 +155,46 @@ enum Item {
 enum Resume {
     /// The sweep's next phase.
     Phase,
+
     /// The phase's MMCM is set: recheck RX, or check TX.
     PhaseSet,
+
     /// RX recheck `check` read.
     RxCheck(u8),
+
     /// TX check `check` read; the restore's when `restore`.
     TxCheck {
         /// The check.
         check: u8,
+
         /// The restored phase's check.
         restore: bool,
     },
+
     /// The TX check's I/Q-swap count read.
     TxSwaps {
         /// The restored phase's check.
         restore: bool,
     },
+
     /// Alignment attempt `align`'s I/Q-swap count read.
     Aligned(u8),
+
     /// Alignment attempt `align`'s lane rotation done.
     Rotated(u8),
+
     /// Alignment attempt `align`'s LFSR recheck read.
     Rechecked(u8),
+
     /// The generator back on the LFSR after a phase whose alignment failed.
     Misaligned,
+
     /// The TX FIFO clocks toggled: the next sweep.
     Toggled,
+
     /// The restored phase's I/Q-swap count read.
     Restored,
+
     /// The generators, checkers and processors done.
     Finished,
 }
@@ -185,14 +212,19 @@ const QUEUE: usize = 32;
 enum Part {
     /// Nothing yet.
     Idle,
+
     /// One board action.
     Step(Step),
+
     /// Chip writes.
     Chip(Batch),
+
     /// A control-code operation.
     Control(Operation),
+
     /// The TX MMCM's configuration.
     Mmcm(ConfigureMmcm),
+
     /// The pattern: round and word next.
     Pattern(u8, u8),
 }

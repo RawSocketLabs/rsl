@@ -6,11 +6,13 @@ use bnb::bin;
 enum E {
     #[bin(magic = 1u8)]
     A(u8),
+
     #[catch_all]
     Other {
         #[br(temp)]
         #[bw(calc = 0u8)]
         magic: u8,
+
         rest: u8,
     },
 }

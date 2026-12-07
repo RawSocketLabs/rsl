@@ -12,6 +12,7 @@ use socks::v5::{Endpoint, ReplyCode};
 pub struct ReplyHead {
     /// The protocol version, 5.
     pub version: u8,
+
     /// The result.
     pub code: ReplyCode,
 }
@@ -23,6 +24,7 @@ pub struct ReplyHead {
 pub struct ConnectReply {
     /// 1 when the node agrees to end the stream with a close frame and keep the connection.
     pub flag: u8,
+
     /// The address the node bound, which a client reads and discards. A compliant node sends
     /// an IPv4 or IPv6 address; a name has the SOCKS5 layout, so it decodes, and refusing it
     /// is the client's job.

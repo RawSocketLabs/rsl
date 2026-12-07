@@ -12,14 +12,19 @@ use crate::lowlevel::BusError;
 struct Endpoint {
     /// Buffers allocated.
     allocations: usize,
+
     /// Sent transfers, oldest first, with their lengths; each owns its buffer.
     in_flight: VecDeque<(Vec<u8>, usize)>,
+
     /// Transfers the device has finished, ready for `wait`; `Err` fails the oldest.
     completions: VecDeque<Result<(), BusError>>,
+
     /// Every frame sent, as the endpoint saw it.
     sent: Vec<Vec<u8>>,
+
     /// Cancellations, successful or not.
     cancellations: usize,
+
     /// Refuse the next cancellation.
     fail_cancel: bool,
 }

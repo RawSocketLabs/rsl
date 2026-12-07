@@ -38,6 +38,7 @@ pub enum MessageReadError {
     /// Decoding, finite truncation, or retained-buffer capacity failure.
     #[error("message decode failed: {0}")]
     Codec(#[from] BitError),
+
     /// Transport failure, clean EOF before a message, or invalid scratch space.
     #[error("message read failed: {0}")]
     Io(#[from] io::Error),
@@ -466,12 +467,15 @@ async fn read_loop_async<T, R: tokio::io::AsyncRead + Unpin + ?Sized>(
 /// [`write_message`]: MessageStream::write_message
 pub struct MessageStream<S> {
     inner: S,
+
     buf: BitBuf,
+
     /// Where [`read_message`](Self::read_message) has the stream put bytes before they are
     /// appended to `buf`: [`SCRATCH_LEN`] bytes unless set, allocated with the wrapper, so
     /// a read never allocates it. Nothing unread ever stays in it, so the parts are still
     /// `inner` and `buf` alone.
     scratch: Vec<u8>,
+
     /// Where [`write_message`](Self::write_message) encodes before it hands the bytes to
     /// the stream, kept between messages so writing does not allocate per message. Empty
     /// until the first write, and holding nothing unsent after one, so it is no part of
@@ -1074,6 +1078,7 @@ mod component {
     struct Absolute {
         #[br(seek = 8, assert(tag == b'A'))]
         tag: u8,
+
         body: u32,
     }
 
@@ -1220,6 +1225,7 @@ mod component {
     enum EofFallback {
         #[bin(magic = b"ABCDE")]
         Long,
+
         Raw(crate::u4),
     }
 
@@ -1239,6 +1245,7 @@ mod component {
     enum LittleEofFallback {
         #[bin(magic = b"ABCDE")]
         Long,
+
         Raw(u16),
     }
 
@@ -1562,17 +1569,25 @@ mod component {
         #[derive(Clone, Debug)]
         pub(super) struct Wire {
             pub data: Vec<u8>,
+
             pub at: usize,
+
             pub chunk: usize,
+
             pub events: Vec<(usize, io::ErrorKind)>,
+
             pub reads: usize,
+
             pub largest: usize,
+
             /// The room it was lent that was not cleared already: what an async transport
             /// that clears its buffer before filling it (as `Pausing` does) had to clear.
             #[cfg(feature = "tokio-io")]
             pub cleared: usize,
+
             /// From this offset on it gives one byte a read, whatever `chunk` says.
             pub trickles_from: usize,
+
             /// What its last read gave.
             pub gave: usize,
         }
@@ -1832,6 +1847,7 @@ mod component {
         struct FarTag {
             #[br(seek = 8, assert(tag == b'A'))]
             tag: u8,
+
             #[brw(count_prefix = u32)]
             body: Vec<u8>,
         }
@@ -2472,8 +2488,11 @@ mod component {
     #[bin(little, bits = lsb)]
     struct Late {
         kind: crate::u4,
+
         flags: crate::u12,
+
         seq: u16,
+
         #[brw(count_prefix = u8)]
         body: Vec<u8>,
     }

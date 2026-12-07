@@ -44,14 +44,19 @@ pub trait Transport: Read + Write {
 pub struct Stream<T> {
     /// The connection to the node.
     transport: T,
+
     /// How the data phase works.
     mode: Mode,
+
     /// The state of the framed data phase. Unused in raw mode.
     frames: FrameReader,
+
     /// Bytes received from the node and not yet delivered.
     received: Vec<u8>,
+
     /// How much of `received` has been delivered.
     delivered: usize,
+
     /// Where this end's half of the stream stands.
     write_side: WriteSide,
 }
@@ -61,8 +66,10 @@ pub struct Stream<T> {
 enum WriteSide {
     /// Data can be written.
     Open,
+
     /// This end has finished, and said so.
     Closed,
+
     /// A frame went out in part. What the node reads from here on is not what was meant, so
     /// nothing more is sent.
     Broken,

@@ -39,16 +39,22 @@ const RF_SWITCHES: u16 = 0x0017;
 enum Call {
     /// `/dm/rate/master`: both directions at one rate.
     Rate(u32),
+
     /// `/dm/rate/rxtxadcdac`: RX and TX rates.
     Rates(u32, u32),
+
     /// `/dm/sdr/0/rx/frequency`.
     Rx(u32),
+
     /// `/dm/sdr/0/tx/frequency`.
     Tx(u32),
+
     /// A gain path and value.
     Gain(Gain, i32),
+
     /// A bandwidth path and value.
     Bandwidth(Direction, u32),
+
     /// An RX stream's creation, which prepares streaming.
     Stream,
 }

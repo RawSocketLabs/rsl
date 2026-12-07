@@ -45,11 +45,14 @@ pub use inject::Icmp;
 pub struct IcmpHeader {
     /// The message type (8 = Echo Request, 0 = Echo Reply, 3 = Destination Unreachable, …).
     pub icmp_type: u8,
+
     /// The code — a type-specific subtype (e.g. the Destination Unreachable reason).
     pub code: u8,
+
     /// The checksum over the whole ICMP message (header + data). Stored verbatim — not
     /// recomputed or verified on decode.
     pub checksum: u16,
+
     /// The rest-of-header (bytes 4–7); type-specific. For Echo it is
     /// `identifier << 16 | sequence` — see [`identifier`](Self::identifier)/[`sequence`](Self::sequence).
     pub rest_of_header: u32,

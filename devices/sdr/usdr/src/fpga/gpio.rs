@@ -39,6 +39,7 @@ pub(crate) enum Gpi {
 
     /// Hardware ID; see [`Hwid`].
     Hwid = 12,
+
     /// The word libusdr's `/dm/sdr/0/clkmeas` reads back as the clock measurement. Its
     /// header names offset 24 `IGPI_USBC`; the vendored source does not document what the
     /// gateware reports there.
@@ -89,6 +90,7 @@ pub(crate) struct Hwid {
 pub(crate) struct IdentityRead {
     /// The gateware build word, once read.
     build: Option<u32>,
+
     /// The hardware ID word, once read.
     hwid: Option<u32>,
 }

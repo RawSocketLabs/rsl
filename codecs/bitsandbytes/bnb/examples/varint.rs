@@ -19,9 +19,11 @@ use bnb::bitstream::ErrorKind;
 #[derive(Debug, PartialEq, Eq, Clone)]
 struct Record {
     kind: u8,
+
     #[br(parse_with = bnb::codecs::leb128::parse)]
     #[bw(write_with = bnb::codecs::leb128::write)]
     length: u32, // one codec, two widths — the field type decides
+
     #[br(parse_with = bnb::codecs::leb128::parse)]
     #[bw(write_with = bnb::codecs::leb128::write)]
     timestamp: u64,
@@ -40,8 +42,10 @@ struct Varint(u64);
 #[derive(Debug, PartialEq, Eq, Clone)]
 struct Frame {
     kind: u8,
+
     #[brw(variable)]
     length: Varint, // no codec attributes — the type owns them
+
     crc: u16,
 }
 

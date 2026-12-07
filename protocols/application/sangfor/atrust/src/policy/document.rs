@@ -15,15 +15,20 @@ use super::{DomainRule, IpRule, NameRoute, NodeGroup, Transport};
 pub struct Policy {
     /// The address rules, in document order. Order decides first and last matches.
     pub ip_rules: Vec<IpRule>,
+
     /// The name rules, in document order.
     pub domain_rules: Vec<DomainRule>,
+
     /// Addresses the policy pins to host names, in document order: normalised name, address.
     /// The pins of one address-list entry share their name.
     pub pins: Vec<(Arc<str>, Ipv4Addr)>,
+
     /// The DNS servers the policy names, primary first. Text as received.
     pub dns_servers: Vec<String>,
+
     /// The node groups.
     pub node_groups: Vec<NodeGroup>,
+
     /// The id of the group that serves a rule whose own group is unknown. May be empty.
     pub major_group: String,
 }

@@ -25,8 +25,10 @@ pub struct Fit {
     /// The fit's error: the summed distance between samples and tone, as found by the
     /// integer search (so quantized to its scale).
     pub error: f32,
+
     /// The tone's starting phase, in radians.
     pub phase: f32,
+
     /// The tone's period, in samples.
     pub period: f32,
 }
@@ -232,16 +234,22 @@ pub fn best_phase_and_period(samples: &[Complex32], amp: f32) -> Fit {
 struct ToneObjective<'a> {
     /// The captured samples.
     samples: &'a [Complex32],
+
     /// The tone's amplitude.
     amp: f32,
+
     /// The current phase, in radians.
     phase: f32,
+
     /// The current period, in samples.
     period: f32,
+
     /// Radians per phase step.
     phase_scale: f32,
+
     /// Period steps per sample.
     period_scale: f32,
+
     /// Cost per unit of fit error.
     scale: f32,
 }

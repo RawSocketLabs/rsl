@@ -9,6 +9,7 @@ use std::ffi::{c_int, c_uint, c_void};
 pub struct CFloat {
     /// In-phase.
     pub i: f32,
+
     /// Quadrature.
     pub q: f32,
 }
@@ -284,8 +285,10 @@ unsafe extern "C" fn evaluate_2d<const STAGE: usize>(
 pub struct Stage {
     /// Use `find_golden_min`, else `find_iterate_min`.
     pub golden: bool,
+
     /// X then Y limits, `(min, max)`.
     pub limits: [(i32, i32); 2],
+
     /// `exparam`.
     pub extra: i32,
 }

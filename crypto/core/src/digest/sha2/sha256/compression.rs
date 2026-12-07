@@ -41,18 +41,25 @@ use super::{
 struct WorkingVariables {
     /// Working variable `a`.
     a: u32,
+
     /// Working variable `b`.
     b: u32,
+
     /// Working variable `c`.
     c: u32,
+
     /// Working variable `d`.
     d: u32,
+
     /// Working variable `e`.
     e: u32,
+
     /// Working variable `f`.
     f: u32,
+
     /// Working variable `g`.
     g: u32,
+
     /// Working variable `h`.
     h: u32,
 }
@@ -86,6 +93,7 @@ impl WorkingVariables {
 struct RoundTemporaries {
     /// The `T_1` result for this round.
     t1: u32,
+
     /// The `T_2` result for this round.
     t2: u32,
 }
@@ -95,6 +103,7 @@ struct RoundTemporaries {
 struct RoundComputation {
     /// The equation results calculated before the state transition.
     temporaries: RoundTemporaries,
+
     /// Working variables at the boundary immediately after this round.
     next: WorkingVariables,
 }

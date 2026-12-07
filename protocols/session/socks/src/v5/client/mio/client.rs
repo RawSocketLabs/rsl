@@ -22,9 +22,12 @@ use crate::{
 /// and readiness scheduling. Credentials and buffers are not zeroized on drop.
 pub struct Client<S> {
     io: Io<S>,
+
     machine: sansio::Client,
+
     /// The current message is fully written but the transport has not been flushed.
     unflushed: bool,
+
     established: bool,
 }
 

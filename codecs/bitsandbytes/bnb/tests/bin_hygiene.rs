@@ -24,7 +24,9 @@ mod macro_ {
     #[derive(Debug, PartialEq)]
     struct UsesBoth {
         s: S,
+
         k: K,
+
         // A user expression naming the type, inside the generated function body.
         #[br(map = |raw: u8| S { a: raw }.a)]
         #[bw(map = |value: &u8| K { b: *value }.b)]
@@ -36,6 +38,7 @@ mod macro_ {
     enum Either {
         #[bin(magic = 1u8)]
         One(S),
+
         #[bin(magic = 2u8)]
         Two { k: K },
     }
@@ -44,6 +47,7 @@ mod macro_ {
     #[derive(Debug, PartialEq)]
     struct Counted {
         s: S,
+
         #[br(count = n)]
         items: Vec<K>,
     }
@@ -88,6 +92,7 @@ mod macro_ {
     #[derive(Debug, PartialEq)]
     struct UsesDunderBoth {
         s: __S,
+
         #[br(count = 1)]
         ks: Vec<__K>,
     }
@@ -136,8 +141,10 @@ mod macro_ {
             write = |value: u8| u2::new(value - 10)
         )]
         inlined: u8,
+
         #[view(bits = 2, raw = u2, read = __raw, write = |value: u8| u2::new(value - 20))]
         by_path: u8,
+
         rest: u4,
     }
 
@@ -160,9 +167,13 @@ mod macro_ {
     #[derive(Debug, PartialEq)]
     struct OldLocals {
         __n: u8,
+
         __v: u8,
+
         __start: u8,
+
         __e: u8,
+
         #[br(count = __n, ctx { scale = __v })]
         items: Vec<Elem>,
     }
@@ -171,9 +182,12 @@ mod macro_ {
     #[derive(Debug, PartialEq)]
     struct OldPeekLocals {
         __pos: u8,
+
         __seek: u8,
+
         #[br(seek = 1usize.bytes(), restore_position)]
         peeked: u8,
+
         #[br(count = __pos)]
         items: Vec<u8>,
     }
@@ -184,13 +198,17 @@ mod macro_ {
         #[bin(magic = 1u8)]
         Scaled {
             __e: u8,
+
             __m: u8,
+
             #[br(count = __m, ctx { scale = __e })]
             items: Vec<Elem>,
         },
+
         #[bin(magic = 2u8)]
         Named {
             __f: u8,
+
             #[br(count = __f)]
             #[try_str]
             name: Vec<u8>,
@@ -252,8 +270,10 @@ mod macro_ {
         #[bin(big)]
         struct Outer {
             head: u16,
+
             #[brw(count_prefix = u8)]
             body: Vec<u8>,
+
             // An element with no fixed width: the probe's fallback tier.
             #[brw(count_prefix = u8)]
             inners: Vec<Inner>,

@@ -68,6 +68,7 @@ pub enum MmcmFault {
     Busy {
         /// DRP commands that stay busy, from the first.
         commands: u32,
+
         /// Status reads each stays busy for.
         polls: u32,
     },

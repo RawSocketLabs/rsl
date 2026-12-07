@@ -16,8 +16,10 @@ use crate::transport::window::Window;
 pub(super) struct Windowed<S> {
     /// The sequence, naming registers as the bus numbers them.
     inner: S,
+
     /// The transport's window.
     window: Window,
+
     /// The current access's index is written; its data access is next.
     indexed: bool,
 }

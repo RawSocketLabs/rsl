@@ -26,10 +26,13 @@ mod property {
     enum Op {
         /// Seek to a bit offset, taken modulo the file's bit length plus a tail past the end.
         Seek(usize),
+
         /// A raw read of any width, including the rejected `> 128`.
         Bits(u32),
+
         /// Byte-order-applied reads, the container-format case.
         U16,
+
         U32,
     }
 

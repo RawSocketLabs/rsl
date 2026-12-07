@@ -9,6 +9,7 @@ use syn::{Ident, Token};
 pub(in crate::bitstream) enum AutoTarget {
     /// `count(<field>)` — the sibling's `.len()` (element count).
     Count(Ident),
+
     /// `bytes(<field>)` — the sibling's encoded byte length (measured by a probe encode).
     Bytes(Ident),
 }
@@ -51,10 +52,13 @@ pub(super) fn parse_auto_target(expr: &syn::Expr) -> syn::Result<AutoTarget> {
 pub(in crate::bitstream) struct AutoLenSpec {
     /// The immediate field holding the nested length (e.g. `header`).
     pub(in crate::bitstream) field: Ident,
+
     /// The nested `WireLen` field within it (e.g. `qdcount`).
     pub(in crate::bitstream) nested: Ident,
+
     /// `count` or `bytes`.
     pub(in crate::bitstream) kind: Ident,
+
     /// The sibling field measured (e.g. `questions`).
     pub(in crate::bitstream) source: Ident,
 }

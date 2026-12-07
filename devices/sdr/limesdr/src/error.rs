@@ -161,6 +161,7 @@ pub enum Error {
     ShortRxBlock {
         /// The stream's block, in bytes.
         expected: usize,
+
         /// The block delivered, in bytes.
         got: usize,
     },
@@ -171,6 +172,7 @@ pub enum Error {
     BufferTooSmall {
         /// The packet, in samples.
         needed: usize,
+
         /// The buffer, in samples.
         got: usize,
     },
@@ -182,8 +184,10 @@ pub enum Error {
     SendSize {
         /// The most samples a send takes.
         max: usize,
+
         /// What a send's samples must be a multiple of.
         multiple: usize,
+
         /// The samples given.
         got: usize,
     },

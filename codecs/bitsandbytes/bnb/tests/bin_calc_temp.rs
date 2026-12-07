@@ -18,9 +18,11 @@ mod macro_ {
     #[derive(Debug, PartialEq, Eq, Clone)]
     struct Frame {
         tag: u4,
+
         #[br(temp)]
         #[bw(calc = u16::try_from(self.items.len()).unwrap())]
         count: u16,
+
         #[br(count = count)]
         items: Vec<u8>,
     }
@@ -90,14 +92,18 @@ mod macro_ {
     #[derive(Debug, PartialEq, Eq, Clone)]
     struct Tagged {
         header: u3,
+
         // The raw kind bits, read positionally into a local and recomputed from the
         // typed `kind` on write.
         #[br(temp)]
         #[bw(calc = self.kind.bits())]
         raw_kind: u2,
+
         // The context that gives `raw_kind` its meaning — later on the wire.
         outbound: bool,
+
         trailing: u2,
+
         // Resolved after the whole byte is read: depends on `outbound`, which was
         // read after the raw bits. Writes nothing (its bytes are `raw_kind`'s).
         #[br(calc = Kind::interpret(raw_kind, outbound))]

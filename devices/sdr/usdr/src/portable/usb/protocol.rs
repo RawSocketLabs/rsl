@@ -14,9 +14,11 @@ pub(crate) struct Command {
     /// First physical register.
     #[bits(0..=15)]
     address: u16,
+
     /// Number of words minus one, `usb_async_reg{read,write}32`.
     #[bits(16..=21)]
     count_minus_one: u6,
+
     /// Zero for write, three for read.
     #[bits(30..=31)]
     operation: u2,
@@ -41,9 +43,11 @@ pub(crate) struct Notification {
     /// IRQ number; scalar SPI and I²C replies use 2 and 6 respectively.
     #[bits(0..=5)]
     pub(crate) event: u6,
+
     /// Additional words after the first payload word; zero for scalar completions.
     #[bits(12..=15)]
     pub(crate) extra_words: u4,
+
     /// Global wrapping notification sequence.
     #[bits(16..=31)]
     pub(crate) sequence: u16,
@@ -105,15 +109,19 @@ struct I2cCommand {
     /// Up to three outgoing bytes, first byte in bits 7:0.
     #[bits(0..=23)]
     data: u24,
+
     /// Address lookup-table slot.
     #[bits(24..=25)]
     slot: u2,
+
     /// Number of outgoing bytes.
     #[bits(26..=27)]
     write_count: u2,
+
     /// Incoming length minus one; seven for a write-only operation, as in C.
     #[bits(28..=30)]
     read_count_minus_one: u3,
+
     /// Whether incoming bytes are requested.
     #[bits(31..=31)]
     read: bool,
@@ -124,6 +132,7 @@ struct I2cCommand {
 struct Entry {
     /// I²C address with the bus number in bit 7.
     address: u8,
+
     /// The C core's 8-bit LRU rank.
     rank: u8,
 }

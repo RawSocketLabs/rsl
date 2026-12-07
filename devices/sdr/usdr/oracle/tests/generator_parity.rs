@@ -296,6 +296,7 @@ fn tx_input(chirp: bool) -> ThreadInput {
 enum Signal {
     /// A tone.
     Tone(Tone),
+
     /// A chirp.
     Chirp(Chirp),
 }

@@ -38,8 +38,10 @@ const fn request(rx: u32, tx: u32) -> RateRequest {
 pub(crate) struct SetSampleRate {
     /// The control code's rate, holding the state.
     rate: Operation,
+
     /// The direct-clocking writes, clock 0 then 1.
     clocks: [Modify; 2],
+
     /// A direct-clocking access failed, which ends the rate.
     failed: bool,
 }

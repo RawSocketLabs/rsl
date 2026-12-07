@@ -6,6 +6,7 @@ use bnb::bin;
 enum Message {
     #[bin(magic = 0x01u8)]
     Data(#[brw(count_prefix = u8)] Vec<u8>),
+
     #[bin(magic = 0x02u8)]
     Ping { seq: u8 },
 }

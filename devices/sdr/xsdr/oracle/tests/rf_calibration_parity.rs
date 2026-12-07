@@ -78,20 +78,28 @@ const LOOP: Loopback = Loopback {
 enum Call {
     /// `/dm/power/en` = 1.
     PowerUp,
+
     /// `/dm/rate/master`.
     Rate(u32),
+
     /// `/dm/sdr/0/rx/frequency`.
     Rx(u32),
+
     /// `/dm/sdr/0/tx/frequency`.
     Tx(u32),
+
     /// `/dm/sdr/0/tx/path`.
     TxPath(TxRoute),
+
     /// `/dm/sdr/0/tx/gain/vga1`.
     TxPga(i32),
+
     /// A TX stream on channel A, 64 samples per packet.
     CreateTx,
+
     /// `/dm/sdr/0/calibrate` with libusdr's flags.
     Calibrate(u64),
+
     /// `/dm/sdr/0/rx/dccorr` read.
     DcLevel,
 }
@@ -101,8 +109,10 @@ enum Call {
 enum Outcome {
     /// A failure's errno, or 0.
     Errno(i32),
+
     /// A calibration's RX LO and TX LO codes.
     Lo([i32; 4]),
+
     /// A DC level, in millidB.
     Level(i32),
 }

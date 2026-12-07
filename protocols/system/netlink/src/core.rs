@@ -83,12 +83,16 @@ pub const NLM_F_CREATE: u16 = 0x0400;
 pub struct Header {
     /// Unaligned message length including the header.
     pub length: u32,
+
     /// Protocol-specific message type.
     pub message_type: u16,
+
     /// `NLM_F_*` flags.
     pub flags: u16,
+
     /// Request/reply correlation sequence.
     pub sequence: u32,
+
     /// Netlink port identifier.
     pub port: u32,
 }
@@ -98,6 +102,7 @@ pub struct Header {
 pub struct Message {
     /// Decoded header.
     pub header: Header,
+
     /// Bytes following the header and preceding alignment padding.
     pub payload: Vec<u8>,
 }
@@ -193,6 +198,7 @@ impl Message {
 pub struct Attribute {
     /// Numeric type combined with `NLA_F_*` flag bits.
     pub kind: u16,
+
     /// Attribute payload without header or alignment padding.
     pub value: Vec<u8>,
 }

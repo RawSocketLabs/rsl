@@ -71,6 +71,7 @@ const HOLDOVER: Duration = Duration::from_secs(2);
 pub struct PpsMeasurement {
     /// Pulses seen, modulo 16 (bits 31:28).
     pulses: u8,
+
     /// Clock cycles counted over the last second (bits 27:0).
     count: u32,
 }
@@ -104,6 +105,7 @@ impl PpsMeasurement {
 struct Pid {
     /// The error summed over time, bounded (`integral`).
     integral: f64,
+
     /// The last error (`prev_error`).
     previous: f64,
 }
@@ -126,19 +128,26 @@ impl Pid {
 pub struct OscillatorDiscipline {
     /// The frequency a measurement counts when the oscillator is exact, in Hz.
     expected: f64,
+
     /// Hz the counted clock moves per DAC code (`hz_per_step`).
     hz_per_code: f64,
+
     /// The controller.
     pid: Pid,
+
     /// The pulse counter of the last measurement acted on (`prev_pps_count`).
     pulses: u8,
+
     /// The code corrections step from: the last confirmed write, or mid-scale
     /// (`dac_offset`).
     code: u16,
+
     /// The code last confirmed written (`old_dac_value`); none yet.
     written: Option<u16>,
+
     /// When the last correction was made, or the loop started (`start_time`).
     last_correction: Duration,
+
     /// Whether holdover has been reported and not yet left.
     holdover: bool,
 }
@@ -149,6 +158,7 @@ pub struct OscillatorDiscipline {
 pub struct DisciplineStep {
     /// What became of the measurement.
     pub outcome: Outcome,
+
     /// Whether holdover began or ended with this measurement. Not checked after a
     /// rejection, as in the tool.
     pub holdover: Option<Holdover>,
@@ -172,12 +182,14 @@ impl DisciplineStep {
 pub enum Outcome {
     /// The pulse counter has not moved since the last correction: nothing to do.
     NoPulse,
+
     /// A new count more than 2% from the frequency expected, ignored; `error` is the
     /// fractional frequency error. The pulse stays unconsumed.
     Rejected {
         /// `(count - expected) / expected`.
         error: f64,
     },
+
     /// A new count, acted on.
     Corrected(Correction),
 }
@@ -188,17 +200,23 @@ pub enum Outcome {
 pub struct Correction {
     /// The fractional frequency error, `(count - expected) / expected`.
     pub error: f64,
+
     /// The controller's output, a fractional frequency correction within ±10⁻³.
     pub output: f64,
+
     /// The correction in Hz of the counted clock: `-output × expected`.
     pub correction_hz: f64,
+
     /// DAC codes the correction asks for, before the ±2000 limit.
     pub steps: f64,
+
     /// `steps` within ±2000: the step taken.
     pub step: f64,
+
     /// The new DAC code: the code stepped from plus `step`, rounded half away from zero,
     /// within 0 to 65535.
     pub dac: u16,
+
     /// Whether the code differs from the last one written, so needs writing.
     pub write: bool,
 }
@@ -208,6 +226,7 @@ pub struct Correction {
 pub enum Holdover {
     /// More than 2 s since the last correction: the oscillator runs on its last code.
     Entered,
+
     /// A correction after holdover.
     Left,
 }

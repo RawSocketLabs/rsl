@@ -70,6 +70,7 @@ const MAX_FRAME: usize = 126_976 + 16;
 struct Reference {
     /// The shim's device.
     handle: *mut c_void,
+
     /// Serialises the C calls across tests.
     _guard: MutexGuard<'static, ()>,
 }
@@ -79,6 +80,7 @@ struct Reference {
 struct Sent {
     /// The whole transfer, header included.
     frame: Vec<u8>,
+
     /// The status words reported with the buffer.
     status: [u32; 4],
 }
@@ -186,10 +188,13 @@ impl Drop for Reference {
 struct State {
     /// Sent transfers the device has not finished, oldest first.
     in_flight: VecDeque<Vec<u8>>,
+
     /// Transfers the device may finish before the next wait.
     finished: usize,
+
     /// Every frame sent.
     frames: Vec<Vec<u8>>,
+
     /// Cancellations.
     cancellations: usize,
 }
@@ -237,12 +242,16 @@ impl tx::TxQueue for Endpoint {
 struct Rsl {
     /// The endpoint slot, as `UsbBus` keeps it.
     slot: Option<tx::Tx<Endpoint>>,
+
     /// Per device, as in libusdr.
     status: tx::TxStatus,
+
     /// What the status registers read.
     register: [u32; 4],
+
     /// Status reads so far.
     reads: u32,
+
     /// The endpoint's record.
     state: Arc<Mutex<State>>,
 }

@@ -38,7 +38,9 @@ struct Frame {
 #[repr(u8)]
 enum Kind {
     A = 1,
+
     B = 2,
+
     #[catch_all]
     Other(u8),
 }
@@ -59,6 +61,7 @@ struct Counted {
     #[br(temp)]
     #[bw(calc = self.items.len() as u8)]
     n: u8,
+
     #[br(count = n)]
     items: Vec<u16>,
 }
@@ -68,6 +71,7 @@ struct Counted {
 #[derive(Debug, Clone, PartialEq)]
 struct Optional {
     present: u8,
+
     #[br(if(present != 0))]
     ext: Option<u16>,
 }
@@ -85,6 +89,7 @@ struct Magic {
 #[derive(Debug, Clone, PartialEq)]
 struct Jump {
     off: u8,
+
     #[br(seek = off.bytes())]
     target: u8,
 }
@@ -94,6 +99,7 @@ struct Jump {
 #[derive(Debug)]
 struct Node {
     n: u8,
+
     #[br(count = n)]
     kids: Vec<Node>,
 }
@@ -133,6 +139,7 @@ struct Varint {
     #[br(parse_with = bnb::codecs::leb128::parse)]
     #[bw(write_with = bnb::codecs::leb128::write)]
     n: u64,
+
     tail: u8,
 }
 
@@ -151,12 +158,16 @@ enum Channel {
 enum WildBody {
     #[bin(tag(code = 0x01))]
     Any(u8),
+
     #[bin(tag(channel = Channel::Traffic, code = 0x01))]
     Traffic(u8),
+
     #[bin(tag(channel = Channel::Control, code = 0x01))]
     Control(u8),
+
     #[bin(tag(code = 0x04))]
     Shared(u8),
+
     #[catch_all]
     Unknown { channel: Channel, code: u6, raw: u8 },
 }
@@ -166,10 +177,13 @@ enum WildBody {
 #[derive(Debug, Clone, PartialEq)]
 struct Wild {
     flag: u1,
+
     channel: Channel,
+
     #[br(temp)]
     #[bw(calc = self.body.code())]
     code: u6,
+
     #[br(ctx { channel, code })]
     body: WildBody,
 }

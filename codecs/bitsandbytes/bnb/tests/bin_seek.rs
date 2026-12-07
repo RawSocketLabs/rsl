@@ -15,9 +15,11 @@ mod macro_ {
     struct Record {
         /// Byte offset of `target` within the buffer.
         ptr: u8,
+
         /// Read the byte at `ptr`, then rewind so `next` reads right after `ptr`.
         #[br(seek = ptr.bytes(), restore_position)]
         target: u8,
+
         next: u8,
     }
 
@@ -40,6 +42,7 @@ mod macro_ {
         #[derive(Debug, PartialEq)]
         struct Tail {
             off: u8,
+
             #[br(seek = off.bytes())]
             target: u8,
         }
@@ -53,6 +56,7 @@ mod macro_ {
     #[derive(Debug, PartialEq)]
     struct Jump {
         off: u8,
+
         #[br(seek = off.bytes())]
         target: u8,
     }
@@ -84,6 +88,7 @@ mod macro_ {
     #[derive(Debug, PartialEq)]
     struct Dbg {
         a: u8,
+
         #[br(dbg)]
         b: u16,
     }

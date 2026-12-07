@@ -16,6 +16,7 @@ use super::HandshakeType;
 pub struct HandshakeHeader {
     /// The message that follows.
     pub msg_type: HandshakeType,
+
     /// Length in bytes of the body that follows.
     pub length: u24,
 }

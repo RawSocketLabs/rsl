@@ -32,6 +32,7 @@ const LPF_TUNING_TX_LO_HZ: u32 = 320_000_000;
 pub(super) enum LoopEnd {
     /// The engine finished with this unsaturated value.
     Converged(u8),
+
     /// It did not within its polls.
     Unconverged,
 }
@@ -45,12 +46,16 @@ pub(super) enum LoopEnd {
 enum LoopStage {
     /// Starting the engine from a value.
     Start(Script),
+
     /// Waiting 7 µs before a poll.
     Wait,
+
     /// Reading the status.
     Status,
+
     /// Reading the value of a finished run.
     Value,
+
     /// Finished, or `None` after a bus failure.
     Done(Option<LoopEnd>),
 }
@@ -62,12 +67,16 @@ enum LoopStage {
 pub(crate) struct DcLoop {
     /// The chip, for its SPI target.
     lms: Lms6002d,
+
     /// The engine.
     block: DcBlock,
+
     /// Its channel.
     channel: u8,
+
     /// Polls begun.
     polls: u8,
+
     /// Where it is.
     stage: LoopStage,
 }
@@ -174,8 +183,10 @@ impl Sequence for DcLoop {
 enum Part {
     /// Register writes or a read.
     Script(Script),
+
     /// An engine's loop.
     Loop(DcLoop),
+
     /// The TX PLL's tuning.
     Tune(PllTune),
 }
@@ -205,14 +216,19 @@ impl Part {
 enum LpfStep {
     /// The transmitter's enables on.
     Enables,
+
     /// The TX PLL to 320 MHz (code 0 only).
     Tune,
+
     /// The tuning engine's control writes.
     Engine,
+
     /// The 10 µs wait, taken even after a failure.
     Wait,
+
     /// The engine's status read; libusdr keeps the RC value only for its log.
     Status,
+
     /// The clock off and the enables back.
     Close,
 }
@@ -222,43 +238,61 @@ enum LpfStep {
 enum Stage {
     /// The DC DAC calibration's setup.
     DacSetup,
+
     /// Its engine loop, whose failures libusdr discards.
     DacLoop,
+
     /// Its result written to both filters.
     DacBypass,
+
     /// Its cleanup.
     DacCleanup,
+
     /// The LPF tuning for a bandwidth code.
     Lpf {
         /// The code.
         code: u8,
+
         /// The step.
         step: LpfStep,
+
         /// The transmitter was on before.
         tx_was_on: bool,
     },
+
     /// A filter's DC offsets: the setup's clock enables.
     FilterSetup(Lpf),
+
     /// The I channel's loop.
     FilterI(Lpf),
+
     /// The Q channel's loop, once I converged.
     FilterQ(Lpf),
+
     /// The cleanup's clock enables.
     FilterCleanup(Lpf),
+
     /// The mixer's external input terminated.
     TerminationOn,
+
     /// RXVGA2's calibration setup.
     Vga2Setup,
+
     /// RXVGA2's channel loops: 0 the reference, 1 and 2 stage A, 3 and 4 stage B.
     Vga2Loop(u8),
+
     /// Stage B at 10 before its channels.
     Vga2StageB,
+
     /// RXVGA2's cleanup.
     Vga2Cleanup,
+
     /// The termination undone.
     TerminationOff,
+
     /// RXVGA2's gain back.
     Gain,
+
     /// Finished, or stopped at a failure or fault.
     Done,
 }
@@ -274,16 +308,22 @@ enum Stage {
 pub(crate) struct RxDcCalibration {
     /// The chip.
     lms: Lms6002d,
+
     /// The reference, in Hz, for the TX PLL's tuning.
     reference_hz: u32,
+
     /// RXVGA2's stage A and B steps to restore.
     vga2: (u8, u8),
+
     /// Where it is.
     stage: Stage,
+
     /// The part running.
     part: Part,
+
     /// The current LPF tuning failed; its wait still runs.
     lpf_failed: bool,
+
     /// A tuning fault ended it.
     fault: Option<TuneFault>,
 }

@@ -12,8 +12,10 @@ use crate::{Version, error::Error};
 #[derive(Clone)]
 pub struct ServerConfig {
     protocols: Vec<Version>,
+
     /// One policy applied to every accepted protocol and I/O backend.
     pub policy: Policy,
+
     /// Resource bounds validated before accepting work.
     pub limits: Limits,
 }
@@ -62,11 +64,14 @@ impl ServerConfig {
 pub struct Limits {
     /// Absolute deadline for negotiation, authentication, and receiving CONNECT.
     pub handshake: Duration,
+
     /// Budget shared by outbound connection attempts. Blocking and Tokio exclude system
     /// DNS; the Mio proxy resolves on worker threads and counts DNS against this budget.
     pub connect: Duration,
+
     /// Total relay lifetime in every driver, not an idle timeout.
     pub relay: Duration,
+
     /// Maximum simultaneous sessions accepted by a listening proxy.
     pub connections: usize,
 }

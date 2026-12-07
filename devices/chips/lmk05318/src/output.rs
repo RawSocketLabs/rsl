@@ -14,14 +14,19 @@ use super::reg::{IndexedLmk05318Register, Lmk05318Register, Reg};
 pub enum MuxedOutput {
     /// Outputs 0 and 1.
     Out0,
+
     /// Outputs 2 and 3.
     Out2,
+
     /// Output 4.
     Out4,
+
     /// Output 5.
     Out5,
+
     /// Output 6.
     Out6,
+
     /// Output 7.
     Out7,
 }
@@ -31,6 +36,7 @@ pub enum MuxedOutput {
 pub enum PairedOutput {
     /// Output 1, paired with 0.
     Out1,
+
     /// Output 3, paired with 2.
     Out3,
 }
@@ -40,14 +46,19 @@ pub enum PairedOutput {
 pub enum DividedOutput {
     /// Outputs 0 and 1.
     Out01,
+
     /// Outputs 2 and 3.
     Out23,
+
     /// Output 4.
     Out4,
+
     /// Output 5.
     Out5,
+
     /// Output 6.
     Out6,
+
     /// Output 7, first stage.
     Out7,
 }
@@ -58,6 +69,7 @@ pub enum DividedOutput {
 pub enum OutputControlReg {
     /// A mux and format register.
     Muxed(MuxedOutput),
+
     /// A format-only register.
     Paired(PairedOutput),
 }
@@ -110,10 +122,13 @@ impl DividedOutput {
 pub enum MuxCode {
     /// APLL1 (`APLL1_P1`).
     Apll1 = 0,
+
     /// APLL1, inverted (`APLL1 P1_INV`).
     Apll1Inverted = 1,
+
     /// APLL2 through post-divider 1 (`APLL2_P1`).
     Apll2Post1 = 2,
+
     /// APLL2 through post-divider 2 (`APLL2_P2`).
     Apll2Post2 = 3,
 }
@@ -137,36 +152,52 @@ impl From<Mux> for MuxCode {
 pub enum FormatCode {
     /// Disabled.
     Disabled = 0x00,
+
     /// AC-coupled LVDS.
     Lvds = 0x10,
+
     /// AC-coupled CML.
     Cml = 0x14,
+
     /// AC-coupled LVPECL.
     Lvpecl = 0x18,
+
     /// HCSL, external 50 Ω termination.
     HcslExternal50 = 0x2c,
+
     /// HCSL, internal 50 Ω termination.
     HcslInternal50 = 0x2d,
+
     /// LVCMOS, high-impedance, high-impedance.
     LvcmosHizHiz = 0x30,
+
     /// LVCMOS, high-impedance, inverted.
     LvcmosHizN = 0x32,
+
     /// LVCMOS, high-impedance, in phase.
     LvcmosHizP = 0x33,
+
     /// LVCMOS, low, low.
     LvcmosLowLow = 0x35,
+
     /// LVCMOS, inverted, high-impedance.
     LvcmosNHiz = 0x38,
+
     /// LVCMOS, inverted, inverted.
     LvcmosNN = 0x3a,
+
     /// LVCMOS, inverted, in phase.
     LvcmosNP = 0x3b,
+
     /// LVCMOS, in phase, high-impedance.
     LvcmosPHiz = 0x3c,
+
     /// LVCMOS, in phase, inverted.
     LvcmosPN = 0x3e,
+
     /// LVCMOS, in phase, in phase.
     LvcmosPP = 0x3f,
+
     /// Reserved codes.
     #[catch_all]
     Other(u6),
@@ -397,10 +428,13 @@ impl Lmk05318Register for LockMute {
 pub enum MuteLevel {
     /// Muting bypassed: normal operation.
     Bypass = 0,
+
     /// Differential: P at the common-mode voltage, N low.
     DifferentialVocmPNLow = 1,
+
     /// Differential: P high, N low.
     DifferentialHighPLowN = 2,
+
     /// Differential: both low.
     DifferentialLow = 3,
 }
@@ -432,6 +466,7 @@ pub struct MuteLevels {
 pub enum MuteGroup {
     /// Outputs 0 to 3.
     Low,
+
     /// Outputs 4 to 7.
     High,
 }

@@ -21,38 +21,48 @@ use crate::bitstream::ctx::CtxArg;
 pub(in crate::bitstream) struct FieldBr {
     /// `count = <expr>` — element count for a `Vec<T>` (may name an earlier field).
     pub(in crate::bitstream) count: Option<syn::Expr>,
+
     /// `ctx { a, b }` — pass context to a nested `ctx` message's `decode_with`/
     /// `encode_with`. Each name is a parent field or the parent's own ctx param.
     pub(in crate::bitstream) ctx: Option<Vec<CtxArg>>,
+
     /// `#[br(temp)]` — read into a local (usable by a later `count`/`ctx`) but do
     /// **not** store the field; `#[bin]` strips it from the struct. Pairs with
     /// `#[bw(calc = …)]` for the write side.
     pub(in crate::bitstream) temp: bool,
+
     /// `#[br(if(<expr>))]` — a conditional `Option<T>` field: read `Some` when the
     /// condition (over earlier fields, as locals) holds, else `None`; on encode the
     /// `Option`'s presence drives whether it is written.
     pub(in crate::bitstream) cond: Option<syn::Expr>,
+
     /// `#[brw(ignore)]` — a field that is **neither read nor written**: in-memory
     /// only, `Default::default()` on read (no input consumed) and skipped on write.
     /// Spelled with `brw` because it applies to both directions.
     pub(in crate::bitstream) ignore: bool,
+
     /// `#[brw(variable)]` — the field's type has a **variable-length** custom
     /// `BitDecode`/`BitEncode` (e.g. a `#[bin(codec = …)]` newtype): marks the parent's
     /// width indeterminate, so it never claims `FixedBitLen`. Redundant (and harmless)
     /// on a field that is already indeterminate (a `Vec`, a directive-bearing field).
     pub(in crate::bitstream) variable: bool,
+
     /// `#[br(map = <f>)]` — read the wire value `f`'s argument types, then `f(raw)`
     /// gives the field. `#[br(try_map = <f>)]` is the fallible form (`f` returns a
     /// `Result`); they are mutually exclusive.
     pub(in crate::bitstream) map: Option<syn::Expr>,
+
     pub(in crate::bitstream) try_map: Option<syn::Expr>,
+
     /// `#[br(parse_with = <f>)]` — the escape hatch: `f(r) -> Result<T, BitError>`
     /// reads the field with a custom function (`f: fn<S: Source>(&mut S) -> …`).
     pub(in crate::bitstream) parse_with: Option<syn::Expr>,
+
     /// `#[bw(calc = <expr>)]` — on encode, write `expr` (computed from the other
     /// fields) instead of `self.field`. The matched read/write pair is generated
     /// together so the directions can't drift.
     pub(in crate::bitstream) calc: Option<syn::Expr>,
+
     /// `#[br(calc = <expr>)]` — the read-side dual of `#[bw(calc)]`: on **decode**,
     /// bind the field to `expr` (computed from earlier fields, as locals) instead of
     /// reading wire bits, and on **encode** write nothing. The field is stored (so it
@@ -62,34 +72,44 @@ pub(in crate::bitstream) struct FieldBr {
     /// stored typed field without a look-ahead: read the raw layout into temps in
     /// wire order, then `calc` the typed fields from the full set.
     pub(in crate::bitstream) br_calc: Option<syn::Expr>,
+
     /// `#[bw(map = <f>)]` — on encode, write `f(&self.field)` (the wire value).
     pub(in crate::bitstream) bw_map: Option<syn::Expr>,
+
     /// `#[bw(write_with = <f>)]` — the escape hatch: `f(&self.field, w) -> Result<(),
     /// BitError>` writes the field with a custom function.
     pub(in crate::bitstream) write_with: Option<syn::Expr>,
+
     /// `#[br(pad_before/pad_after = <bits>)]` — skip a bit count around the field
     /// (`4.bits()` / `3.bytes()` via `bnb::prelude`). `align_before/align_after`
     /// skip to the next byte boundary.
     pub(in crate::bitstream) pad_before: Option<syn::Expr>,
+
     pub(in crate::bitstream) pad_after: Option<syn::Expr>,
+
     pub(in crate::bitstream) align_before: bool,
+
     pub(in crate::bitstream) align_after: bool,
+
     /// `#[br(restore_position)]` — read the field (a peek), then rewind the cursor so
     /// later fields re-read from the same offset; skipped on write. Seeks, so the
     /// generated `decode` is bound on [`SeekSource`](bnb::SeekSource): a
     /// forward-only stream is a compile error (the slice entry points
     /// `decode`/`peek`/`decode_exact` always qualify).
     pub(in crate::bitstream) restore_position: bool,
+
     /// `#[br(seek = <bits>)]` — before reading, jump the cursor to that **absolute**
     /// bit offset (e.g. following a pointer). A read-side primitive (the writer is
     /// append-only); pair with `restore_position` to read at an offset and return.
     /// Like `restore_position` it seeks, so `decode` is bound on
     /// [`SeekSource`](bnb::SeekSource). On encode the seek is a no-op — see the guide.
     pub(in crate::bitstream) seek: Option<syn::Expr>,
+
     /// `#[br(dbg)]` — emit a `tracing` event (TRACE level, target `bnb::dbg`) carrying
     /// the field's start offset and decoded value as it is read (the field type must be
     /// `Debug`). A read-only diagnostic: it consumes no extra bits and is inert on encode.
     pub(in crate::bitstream) dbg: bool,
+
     /// `#[br(assert(<expr>))]` / `#[br(assert(<expr>, "fmt", args…))]` — a **decode-time
     /// guard**: after the field is read (and mapped), the expression (over this and
     /// earlier fields) must hold, else decode fails with `ErrorKind::AssertFailed`. The
@@ -98,6 +118,7 @@ pub(in crate::bitstream) struct FieldBr {
     /// stays permissive. Read-only: no `bw` inverse is needed, and encode is untouched.
     /// Multiple asserts run in order.
     pub(in crate::bitstream) asserts: Vec<(syn::Expr, Option<Punctuated<syn::Expr, Token![,]>>)>,
+
     /// `#[bw(auto_len = count(<field>))]` / `#[bw(auto_len = bytes(<field>))]` — the field is a
     /// [`WireLen<T>`](bnb::WireLen): on encode, an `Auto` value derives its length from the
     /// named sibling (element count, or encoded byte length), while a `Set(n)` writes `n`
@@ -105,6 +126,7 @@ pub(in crate::bitstream) struct FieldBr {
     /// `BitDecode`), so no `br` side is needed here. The same-struct counterpart to the
     /// struct-level `#[bin(auto_len(...))]` (which targets a *nested* field); same keyword.
     pub(in crate::bitstream) auto_len: Option<AutoTarget>,
+
     /// Every directive as written (`#[reserved]` included), in source order: what
     /// [`check_field_directives`] reads to reject a conflicting pair or a second, different
     /// value at the directive itself.

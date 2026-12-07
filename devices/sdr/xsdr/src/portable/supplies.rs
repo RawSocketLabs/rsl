@@ -34,29 +34,40 @@ pub(crate) struct SupplyPlan {
 enum Step {
     /// Setting [`LMS_PULSE`] in the LMS7002M power control.
     PulseHigh,
+
     /// Clearing the power control again.
     PulseLow,
+
     /// Reading the PMIC's device revision (libusdr reads it first).
     PmicDevice,
+
     /// Reading its OTP revision, with the device revision already read.
     PmicOtp {
         /// The device revision byte.
         device: u8,
     },
+
     /// Setting the plan's rail at this index.
     Rail(usize),
+
     /// Writing this channel's control.
     Control(Buck),
+
     /// Waiting before the power-good poll.
     Settle,
+
     /// Reading channels 0 and 1's status.
     Status01,
+
     /// Reading channels 2 and 3's status.
     Status23,
+
     /// Selecting the internal reference clock.
     Clock,
+
     /// The supplies are up.
     Done,
+
     /// A step failed; nothing more is issued.
     Failed,
 }

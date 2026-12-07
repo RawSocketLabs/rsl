@@ -41,6 +41,7 @@ mod macro_ {
     #[derive(Clone, Copy, Debug, PartialEq, Eq)]
     struct Lich {
         header: u3,
+
         // The raw two bits are stored; `kind()` materializes the typed value using the
         // `outbound` sibling. The raw type (`u2`) is inferred from the closures.
         // `const` *asserts* const accessors (the annotations alone already enable
@@ -52,7 +53,9 @@ mod macro_ {
             write = |v: Kind| v.bits()
         )]
         kind: Kind,
+
         outbound: bool,
+
         trailing: u2,
     }
 
@@ -135,6 +138,7 @@ mod macro_ {
     #[derive(Clone, Copy)]
     struct DynLich {
         header: u3,
+
         #[view(
             bits = 2,
             dynamic,
@@ -142,6 +146,7 @@ mod macro_ {
             write = |v: bool| u2::new(u8::from(v))
         )]
         odd: bool,
+
         pad: u3,
     }
 
@@ -158,12 +163,14 @@ mod macro_ {
     #[derive(Clone, Copy)]
     struct Unannotated {
         header: u3,
+
         #[view(
             bits = 2,
             read = |raw, _s| Kind::interpret(raw, true),
             write = |v: Kind| v.bits()
         )]
         kind: Kind,
+
         pad: u3,
     }
 
@@ -189,9 +196,12 @@ mod macro_ {
     #[derive(Clone, Copy)]
     struct PathView {
         header: u3,
+
         #[view(bits = 2, const, raw = u2, read = path_read, write = path_write)]
         kind: Kind,
+
         outbound: bool,
+
         pad: u2,
     }
 
@@ -213,6 +223,7 @@ mod macro_ {
     #[derive(Clone, Copy)]
     struct WriteAnnotated {
         header: u3,
+
         #[view(
             bits = 2,
             const,
@@ -220,6 +231,7 @@ mod macro_ {
             write = |v: u2| -> u2 { v }
         )]
         val: u2,
+
         pad: u3,
     }
 
@@ -238,12 +250,14 @@ mod macro_ {
     #[derive(Clone, Copy)]
     struct RetWrite {
         header: u3,
+
         #[view(
             bits = 2,
             read = |raw: u2, _s: &Self| raw,
             write = |v: u2| { if v.value() == 3 { return u2::new(0); } v }
         )]
         clamped: u2,
+
         pad: u3,
     }
 

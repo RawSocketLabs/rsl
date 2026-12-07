@@ -107,8 +107,10 @@ impl Radio {
 pub(crate) struct SelectRxBand {
     /// The state.
     pub(crate) radio: Radio,
+
     /// The band.
     band: RxBand,
+
     /// Parts begun.
     stage: u8,
 }
@@ -197,26 +199,37 @@ parts! {
 enum Stage {
     /// Not started.
     Start,
+
     /// Powering the chain, any failure discarded.
     Power,
+
     /// Routing the band, any failure discarded.
     Band,
+
     /// The first tuning.
     First,
+
     /// The TX quirk: the RX PLL tuned to the same LO, its result discarded.
     RxFirst,
+
     /// The wait before the second tuning.
     Retry,
+
     /// The second tuning.
     Second,
+
     /// Sweeping up for the lowest LO that locks.
     Sweep,
+
     /// Tuning the lowest LO found before.
     Minimal,
+
     /// The NCOs.
     Ncos,
+
     /// The filter.
     Bandwidth,
+
     /// Finished.
     Done,
 }
@@ -241,20 +254,28 @@ enum Stage {
 pub(crate) struct Tune {
     /// The state.
     pub(crate) radio: Radio,
+
     /// Which chain.
     chain: Chain,
+
     /// The frequency asked, in Hz.
     hz: u32,
+
     /// The LO the PLL tunes, in Hz.
     lo_hz: u32,
+
     /// TX: the chain's first tuning.
     first: bool,
+
     /// The sweep's LO.
     sweep_hz: u32,
+
     /// The last tuning's outcome, until acted on.
     tuned: Option<Result<CapacitorWindow, TuneFault>>,
+
     /// Where it is.
     stage: Stage,
+
     /// The fault that ended it.
     fault: Option<TuneFault>,
 }

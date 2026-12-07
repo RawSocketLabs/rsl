@@ -30,6 +30,7 @@ use crate::transport::usb::rx::Rx;
 struct Completion {
     /// Registration and result publication use the same lock to prevent lost wakes.
     state: Mutex<CompletionState>,
+
     /// Only the blocking observer uses this condition variable.
     changed: Condvar,
 }
@@ -39,8 +40,10 @@ struct Completion {
 struct CompletionState {
     /// The single observer's value, retained until observed.
     result: Option<Result<f32, Error>>,
+
     /// A terminal result was published, independently of whether it was consumed.
     finished: bool,
+
     /// The async observer's latest wake registration.
     wake: Option<TaskWaker>,
 }
@@ -99,14 +102,19 @@ impl Future for Observer {
 struct Pilot {
     /// Temperature interpretation used by `Device::temperature`, not duplicated in runners.
     temperature: TemperatureRead,
+
     /// Register-command and scalar-IRQ machine used by `UsbBus::i2c`.
     transaction: I2cTransaction,
+
     /// Next executor action; at most one control transfer is outstanding.
     action: Option<Action>,
+
     /// Session-owned notification sequence, shared across operation phases.
     sequence: Option<u16>,
+
     /// Whole-transfer emulator; owns any production RX adapter opened by the test.
     io: BoardUsb,
+
     /// Observers own only the result, not the machines or OS buffers.
     completion: Arc<Completion>,
 }

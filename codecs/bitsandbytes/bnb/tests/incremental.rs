@@ -120,8 +120,10 @@ mod integration {
     enum AlternativeMagic {
         #[bin(magic = b"ABCDE")]
         Long,
+
         #[bin(magic = b"AX")]
         Short,
+
         Raw(u8),
     }
 
@@ -174,6 +176,7 @@ mod integration {
     struct Restored {
         #[br(restore_position)]
         value: u32,
+
         tag: u8,
     }
 
@@ -197,8 +200,10 @@ mod integration {
     enum LongFirst {
         #[bin(magic = b"AB")]
         Long,
+
         #[bin(magic = b"A")]
         Short,
+
         Raw(u8),
     }
 
@@ -207,6 +212,7 @@ mod integration {
     enum ShortFirst {
         #[bin(magic = b"A")]
         Short,
+
         #[bin(magic = b"AB")]
         Long,
     }
@@ -240,6 +246,7 @@ mod integration {
     enum Signature {
         #[bin(magic = b"HEAD")]
         Head(u16),
+
         Raw(u8),
     }
 
@@ -274,6 +281,7 @@ mod integration {
     struct Versioned {
         #[br(if(version >= 2))]
         extra: Option<u16>,
+
         tag: u8,
     }
 
@@ -345,6 +353,7 @@ mod integration {
     #[derive(Debug)]
     struct ContextCollection {
         width: u8,
+
         #[brw(count_prefix = u8)]
         #[br(ctx { width })]
         values: Vec<ContextElement>,
@@ -363,6 +372,7 @@ mod integration {
     #[derive(Debug)]
     struct WideCount {
         count: u128,
+
         #[br(count = count)]
         bytes: Vec<u8>,
     }
@@ -371,8 +381,10 @@ mod integration {
     #[derive(Debug)]
     struct WideContextCount {
         count: u128,
+
         #[br(calc = 1)]
         width: u8,
+
         #[br(count = count, ctx { width })]
         values: Vec<ContextElement>,
     }
@@ -450,6 +462,7 @@ mod integration {
     #[derive(Debug)]
     struct WidePointer {
         offset: u128,
+
         #[br(seek = offset)]
         target: u8,
     }
@@ -557,6 +570,7 @@ mod integration {
         #[derive(Debug, PartialEq, Eq)]
         struct PackedBlob {
             tag: bnb::u4,
+
             #[brw(count_prefix = u8)]
             body: Vec<u8>,
         }
@@ -609,6 +623,7 @@ mod integration {
         #[derive(Debug, PartialEq, Eq)]
         struct EarlyPayload {
             tag: bnb::u4,
+
             #[br(count = 2)]
             body: Vec<u8>,
         }
@@ -682,6 +697,7 @@ mod property {
     #[derive(Debug, PartialEq, Eq)]
     struct Tlv {
         tag: u8,
+
         #[brw(count_prefix = u8)]
         body: Vec<u8>,
     }

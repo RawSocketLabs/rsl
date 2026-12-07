@@ -16,6 +16,7 @@ use limesdr_sim::SimBoard;
 pub(crate) struct SimPort {
     /// The board.
     board: Arc<Mutex<SimBoard>>,
+
     /// The TX buffers' size, if not the stream's block.
     tx_buffer: Option<usize>,
 }

@@ -13,10 +13,13 @@ use super::{Ports, Protocol, Target, Transport};
 pub struct DomainRule {
     /// The normalised name. A leading dot marks a wildcard-derived suffix.
     pub name: String,
+
     /// The ports covered.
     pub ports: Ports,
+
     /// The protocol covered.
     pub protocol: Protocol,
+
     /// The application the rule belongs to, shared by all of its rules.
     pub target: Arc<Target>,
 }

@@ -15,6 +15,7 @@ pub(crate) const SCRIPT_CAPACITY: usize = 24;
 struct Step {
     /// What to do.
     action: SequenceAction,
+
     /// The chip behind it, for failure reports.
     chip: &'static str,
 }
@@ -26,14 +27,19 @@ struct Step {
 pub(crate) struct Script {
     /// The actions; the first `len` are used.
     steps: [Step; SCRIPT_CAPACITY],
+
     /// How many actions the script holds.
     len: usize,
+
     /// Actions completed, failed ones included.
     done: usize,
+
     /// Actions that failed.
     failures: usize,
+
     /// Attempt every action, whatever the others did.
     every: bool,
+
     /// The word the last read reported.
     read: Option<u32>,
 }

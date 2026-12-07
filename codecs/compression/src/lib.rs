@@ -18,8 +18,10 @@ pub enum Flush {
     /// Retain all state and emit only output naturally made available by the input.
     #[default]
     None,
+
     /// Make all input supplied so far available to the decoder while retaining stream state.
     Sync,
+
     /// Finish the stream and emit its terminal representation.
     Finish,
 }
@@ -29,6 +31,7 @@ pub enum Flush {
 pub struct Progress {
     /// Number of input bytes consumed.
     pub consumed: usize,
+
     /// Number of bytes appended to the output.
     pub produced: usize,
 }

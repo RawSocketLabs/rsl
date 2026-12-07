@@ -39,14 +39,19 @@ const SAMPLES: u32 = 256;
 enum Call {
     /// `/dm/rate/master`.
     Rate(u32),
+
     /// Create the TX stream on channel A.
     CreateTx,
+
     /// Start TX, then sync free-running.
     StartTx,
+
     /// Send one packet now.
     Send,
+
     /// Stop and destroy TX.
     StopTx,
+
     /// `/dm/sdr/0/checkrxtx`, fixing the clock or not.
     Check(bool),
 }
@@ -56,8 +61,10 @@ enum Call {
 struct Session {
     /// Each call's operations, then the close's last.
     slices: Vec<Vec<Op>>,
+
     /// Each call's outcome: 0 or a negative errno.
     outcomes: Vec<i32>,
+
     /// Calls libusdr abandoned at its division by zero.
     trapped: Vec<bool>,
 }

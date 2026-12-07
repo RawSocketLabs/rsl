@@ -28,10 +28,12 @@ pub(in super::super) const MAILBOX: usize = 2;
 pub(in super::super) enum Work {
     /// Submit without waiting for its USB completion.
     Submit(Request),
+
     /// Drive bounded reaping after an edge or an exhausted budget, then take up to `rx`
     /// filed RX blocks and, for the send of generation `acquire`, try for a free TX
     /// transfer.
     Turn { rx: usize, acquire: Option<u64> },
+
     /// Open, close or send on a stream; may block (cancellation) on the worker.
     Stream(StreamCommand),
 }
@@ -40,16 +42,20 @@ pub(in super::super) enum Work {
 pub(in super::super) enum StreamCommand {
     /// Opens RX for blocks of this many bytes and primes its ring.
     RxOpen(u32),
+
     /// Cancels RX and releases its endpoint.
     RxClose,
+
     /// Opens TX for blocks of up to `block_bytes`, samples of `sample_bytes`.
     TxOpen { block_bytes: u32, sample_bytes: u32 },
+
     /// Frames `block` with `time` into the acquired transfer and queues it.
     TxCommit {
         time: Option<u64>,
         status: [u32; 4],
         block: Vec<u8>,
     },
+
     /// Cancels TX and releases its endpoint.
     TxClose,
 }
@@ -71,11 +77,14 @@ impl StreamCommand {
 pub(in super::super) struct Harvest {
     /// The control request's completion, if it finished.
     pub completion: Option<Completion>,
+
     /// RX blocks taken, oldest first; an error ends the list and the stream.
     pub rx: Vec<Result<RxBlock, BusError>>,
+
     /// The TX acquisition attempt, if asked for, with the send generation it was for:
     /// whether a free transfer is now held.
     pub acquired: Option<(u64, Result<bool, BusError>)>,
+
     /// Another turn is due without a new readiness edge.
     pub exhausted: bool,
 }
@@ -84,10 +93,13 @@ pub(in super::super) struct Harvest {
 pub(in super::super) enum Report {
     /// Submission succeeded; always request an initial reap to cover an earlier edge.
     Submitted { id: u64 },
+
     /// Bounded completion work or its original native error.
     Turn(Result<Harvest, BusError>),
+
     /// Submission failed before or at the kernel boundary.
     Failed { id: u64, error: BusError },
+
     /// A stream command's result.
     Stream(Result<(), BusError>),
 }
@@ -97,8 +109,10 @@ pub(in super::super) enum Report {
 struct Signals {
     /// Set once the reactor has retired the registration and handed over its source.
     retired: AtomicBool,
+
     /// The retired readiness, dropped on the worker before cleanup releases the device.
     source: Mutex<Option<Box<dyn Source + Send>>>,
+
     /// A panic or broken report channel has stopped normal worker service.
     failed: AtomicBool,
 }
@@ -107,12 +121,16 @@ struct Signals {
 pub(in super::super) struct Worker {
     /// At most [`MAILBOX`] admitted commands, in order.
     commands: mpsc::SyncSender<Work>,
+
     /// At most [`MAILBOX`] reports await the reactor, one per command.
     reports: mpsc::Receiver<Report>,
+
     /// Cleanup outcome is not competing with ordinary reports for capacity.
     cleanup: mpsc::Receiver<Result<(), BusError>>,
+
     /// Unparks the worker on command admission or registration retirement.
     thread: Thread,
+
     /// Shutdown and failure state remain independent of all mailbox occupancy.
     signals: Arc<Signals>,
 }

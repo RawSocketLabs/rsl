@@ -29,8 +29,10 @@ const EXPONENT_ZERO: u32 = 127 << 23;
 pub struct LogPowerAccumulator {
     /// Each bin's product mantissa (`f_mant`).
     mantissas: Vec<f32>,
+
     /// Each bin's product exponent (`f_pwr`).
     exponents: Vec<i32>,
+
     /// Power added to every bin before it is multiplied in, keeping silent bins away from
     /// a zero product (`mine`).
     floor: f32,

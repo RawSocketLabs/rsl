@@ -67,8 +67,10 @@ fn tags(code: &str) -> BTreeSet<String> {
 struct Row {
     /// `R820-DS-01` and the like.
     id: String,
+
     /// The Rust-item column.
     item: String,
+
     /// DS, GAP, …
     class: String,
 }

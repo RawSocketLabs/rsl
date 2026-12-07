@@ -119,6 +119,7 @@ mod macro_ {
     enum Hybrid {
         #[bin(tag = Selector::Known, magic = b"OK")]
         Known,
+
         #[bin(magic = 1u16)]
         Wire,
     }
@@ -167,6 +168,7 @@ mod macro_ {
     enum Variable {
         #[bin(magic = b"LOGIN")]
         Login,
+
         #[bin(magic = b"BYE")]
         Bye,
     }

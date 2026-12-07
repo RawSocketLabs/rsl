@@ -83,6 +83,7 @@ pub struct PublicKey(pub [u8; 32]);
 pub struct AllowedIp {
     /// IPv4 or IPv6 network address.
     pub address: IpAddr,
+
     /// CIDR prefix length.
     pub cidr: u8,
 }
@@ -92,20 +93,28 @@ pub struct AllowedIp {
 pub struct Peer {
     /// Peer public key and identity.
     pub public_key: PublicKey,
+
     /// Preshared key when the caller may read it and it is nonzero.
     pub preshared_key: Option<SecretKey>,
+
     /// Current IPv4 or IPv6 endpoint, including IPv6 scope.
     pub endpoint: Option<SocketAddr>,
+
     /// Persistent keepalive interval in seconds.
     pub persistent_keepalive: Option<u16>,
+
     /// Allowed source/destination prefixes.
     pub allowed_ips: Vec<AllowedIp>,
+
     /// Kernel `timespec64` `(seconds, nanoseconds)` for the last handshake.
     pub last_handshake: Option<(i64, i64)>,
+
     /// Received byte counter.
     pub received_bytes: u64,
+
     /// Transmitted byte counter.
     pub transmitted_bytes: u64,
+
     /// Optional protocol version reported by the kernel.
     pub protocol_version: Option<u32>,
 }
@@ -115,16 +124,22 @@ pub struct Peer {
 pub struct Device {
     /// Interface index.
     pub index: u32,
+
     /// Interface name.
     pub name: String,
+
     /// Private key when readable and nonzero.
     pub private_key: Option<SecretKey>,
+
     /// Derived device public key.
     pub public_key: Option<PublicKey>,
+
     /// UDP listen port, or zero for automatic selection.
     pub listen_port: u16,
+
     /// Packet fwmark.
     pub fwmark: u32,
+
     /// Complete peer list, merged across multipart responses.
     pub peers: Vec<Peer>,
 }
@@ -134,18 +149,25 @@ pub struct Device {
 pub struct PeerUpdate {
     /// Peer identity.
     pub public_key: PublicKey,
+
     /// New preshared key when supplied.
     pub preshared_key: Option<SecretKey>,
+
     /// New endpoint when supplied.
     pub endpoint: Option<SocketAddr>,
+
     /// New persistent keepalive when supplied.
     pub persistent_keepalive: Option<u16>,
+
     /// Allowed IPs supplied by this update.
     pub allowed_ips: Vec<AllowedIp>,
+
     /// Replace the peer's entire allowed-IP list.
     pub replace_allowed_ips: bool,
+
     /// Require the peer to exist rather than creating it.
     pub update_only: bool,
+
     /// Remove the peer.
     pub remove: bool,
 }
@@ -155,14 +177,19 @@ pub struct PeerUpdate {
 pub struct DeviceUpdate {
     /// Target interface name.
     pub name: String,
+
     /// New private key when supplied.
     pub private_key: Option<SecretKey>,
+
     /// New listen port when supplied.
     pub listen_port: Option<u16>,
+
     /// New fwmark when supplied.
     pub fwmark: Option<u32>,
+
     /// Replace all peers instead of updating the named peers.
     pub replace_peers: bool,
+
     /// Peer updates.
     pub peers: Vec<PeerUpdate>,
 }

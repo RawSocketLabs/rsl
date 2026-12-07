@@ -19,10 +19,13 @@ use crate::portable::usb::register::RegisterTransaction;
 pub(super) enum StreamOperation {
     /// RX opens and primes its ring.
     RxOpen,
+
     /// RX cancels and releases its endpoint.
     RxClose,
+
     /// TX opens.
     TxOpen,
+
     /// TX cancels and releases its endpoint.
     TxClose,
 }
@@ -41,12 +44,14 @@ pub(super) enum Send {
         until: Instant,
         tried: bool,
     },
+
     /// Reading the TX core's status words over the control plane.
     Status {
         time: Option<u64>,
         block: Vec<u8>,
         machine: Machine,
     },
+
     /// The worker frames and queues the block, which reports these status words.
     Commit([u32; 4]),
 }

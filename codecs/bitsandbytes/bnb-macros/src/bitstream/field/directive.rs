@@ -14,8 +14,10 @@ use crate::bitstream::ctx::CtxArg;
 pub(super) struct Written {
     /// Which directive: one of the `D_*` names.
     pub(super) name: &'static str,
+
     /// The directive's keyword, where a diagnostic about it points.
     pub(super) span: proc_macro2::Span,
+
     /// The value's tokens (empty for a flag), to tell a restatement from a different value.
     pub(super) value: String,
 }

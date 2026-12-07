@@ -20,7 +20,9 @@ use bnb::{ErrorKind, WireLen, bin};
 struct Batch {
     #[bw(auto_len = count(items))]
     len: WireLen<u8>,
+
     flags: u8,
+
     #[br(count = len.to_count())]
     items: Vec<u16>,
 }
@@ -38,8 +40,10 @@ struct Header {
 #[derive(Debug, PartialEq)]
 struct Message {
     header: Header,
+
     #[br(count = header.questions.to_count())]
     questions: Vec<u8>,
+
     #[br(count = header.answers.to_count())]
     answers: Vec<u16>,
 }

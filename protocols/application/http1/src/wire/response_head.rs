@@ -13,12 +13,16 @@ use crate::Error;
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ResponseHead {
     raw: Vec<u8>,
+
     /// The protocol version as `(major, minor)`.
     pub version: (u8, u8),
+
     /// The status code.
     pub status: u16,
+
     /// The reason phrase, which may be empty.
     pub reason: Vec<u8>,
+
     /// The header fields.
     pub headers: Headers,
 }

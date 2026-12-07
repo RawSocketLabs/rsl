@@ -18,6 +18,7 @@ pub struct Ethernet<P> {
     /// The frame header. `ethertype` is set from the payload's demux id by the compliant
     /// `encode` and emitted verbatim by `encode_raw` — set it to forge.
     pub header: EthernetHeader,
+
     /// The framed payload.
     pub payload: P,
 }

@@ -10,9 +10,11 @@ mod macro_ {
     #[derive(Debug, PartialEq, Eq, Clone)]
     struct Msg {
         id: u8,
+
         #[br(temp)]
         #[bw(calc = u8::try_from(self.name.len()).unwrap())]
         len: u8,
+
         #[br(count = len)]
         #[try_str]
         name: Vec<u8>,
@@ -46,11 +48,14 @@ mod macro_ {
     #[derive(Debug, PartialEq, Eq, Clone)]
     struct Frame {
         version: u4,
+
         #[reserved]
         rsv: u4,
+
         #[br(temp)]
         #[bw(calc = u8::try_from(self.label.len()).unwrap())]
         len: u8,
+
         #[br(count = len)]
         #[try_str]
         label: Vec<u8>,
@@ -79,10 +84,12 @@ mod macro_ {
             #[br(temp)]
             #[bw(calc = u8::try_from(text.len()).unwrap())]
             len: u8,
+
             #[br(count = len)]
             #[try_str]
             text: Vec<u8>,
         },
+
         #[bin(magic = 0x02u8)]
         Ping,
     }

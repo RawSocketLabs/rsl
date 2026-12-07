@@ -29,14 +29,17 @@ use tracing::info;
 enum Message {
     #[bin(magic = 0x01u8)]
     Ping { seq: u32 },
+
     #[bin(magic = 0x02u8)]
     Pong { seq: u32 },
+
     #[bin(magic = 0x03u8)]
     Echo {
         #[brw(count_prefix = u8)] // derived, never stored, checked at encode
         #[try_str]
         text: Vec<u8>,
     },
+
     #[bin(magic = 0x04u8)]
     Bye,
 }
