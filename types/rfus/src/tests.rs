@@ -366,7 +366,10 @@ mod serde_formats {
     /// One fixed-width integer as a binary format would encode it.
     #[derive(Clone, Copy)]
     enum Word {
+        /// A word readable only by `deserialize_u32`.
         U32(u32),
+
+        /// A word readable only by `deserialize_u64`.
         U64(u64),
     }
 

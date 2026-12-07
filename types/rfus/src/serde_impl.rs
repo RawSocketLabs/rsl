@@ -49,9 +49,13 @@ impl Serialize for FrequencyRange {
     where
         S: Serializer,
     {
+        /// Serialized range endpoints in whole hertz.
         #[derive(Serialize)]
         struct Range {
+            /// Validated lower endpoint.
             lower: u64,
+
+            /// Validated upper endpoint.
             upper: u64,
         }
 
@@ -71,7 +75,10 @@ impl<'de> Deserialize<'de> for FrequencyRange {
         /// Binary-format form: the `{ lower, upper }` struct as serialized.
         #[derive(Deserialize)]
         struct Endpoints {
+            /// Lower endpoint before checking the range ordering.
             lower: FrequencyHz,
+
+            /// Upper endpoint before checking the range ordering.
             upper: FrequencyHz,
         }
 
@@ -80,9 +87,15 @@ impl<'de> Deserialize<'de> for FrequencyRange {
         #[derive(Deserialize)]
         #[serde(untagged)]
         enum Repr {
+            /// Range written using the ordinary range-string grammar.
             String(String),
+
+            /// Map with separately deserialized endpoints.
             Object {
+                /// Lower endpoint before range validation.
                 lower: FrequencyHz,
+
+                /// Upper endpoint before range validation.
                 upper: FrequencyHz,
             },
         }
@@ -311,8 +324,10 @@ impl Serialize for ScanTarget {
     {
         match self {
             ScanTarget::Static(freq) => {
+                /// Map representation of a single-frequency target.
                 #[derive(Serialize)]
                 struct Static {
+                    /// Target frequency in whole hertz.
                     static_frequency: u64,
                 }
                 Static {
@@ -321,8 +336,10 @@ impl Serialize for ScanTarget {
                 .serialize(serializer)
             }
             ScanTarget::Ranges(ranges) => {
+                /// Map representation of a ranged target.
                 #[derive(Serialize)]
                 struct Ranges<'a> {
+                    /// Nonempty slice of validated ranges in input order.
                     ranges: &'a [FrequencyRange],
                 }
                 Ranges {
@@ -343,12 +360,24 @@ impl<'de> Deserialize<'de> for ScanTarget {
     where
         D: Deserializer<'de>,
     {
+        /// Untagged input representations recognized for scan targets.
         #[derive(Deserialize)]
         #[serde(untagged)]
         enum Repr {
+            /// Scalar or range list written using the ordinary string grammar.
             String(String),
-            Static { static_frequency: FrequencyHz },
-            Ranges { ranges: FrequencyRanges },
+
+            /// Map containing a single tuning frequency.
+            Static {
+                /// Frequency parsed from an integer or a unit-bearing string.
+                static_frequency: FrequencyHz,
+            },
+
+            /// Map containing a nonempty list of ranges.
+            Ranges {
+                /// Ranges validated individually and as a nonempty list.
+                ranges: FrequencyRanges,
+            },
         }
 
         match Repr::deserialize(deserializer)? {

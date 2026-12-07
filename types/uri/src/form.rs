@@ -7,7 +7,9 @@
 
 use alloc::vec::Vec;
 
-/// A set of byte values.
+/// A set of byte values covering the complete `u8` range.
+///
+/// The representation uses 256 membership bits, stored in four 64-bit words.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct ByteSet([u64; 4]);
 

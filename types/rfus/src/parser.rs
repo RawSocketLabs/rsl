@@ -138,7 +138,10 @@ pub(crate) fn parse_unit_value(input: &str, unit_set: UnitSet) -> Result<u64, Pa
 /// Unscaled scalar as written: the numeric literal and its (possibly empty) unit suffix.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct ScalarToken<'a> {
+    /// Numeric literal before scaling, including any fractional part.
     number: &'a str,
+
+    /// Unit suffix from the input; empty when the base unit is implicit.
     unit: &'a str,
 }
 
@@ -153,7 +156,10 @@ impl ScalarToken<'_> {
 /// Unresolved endpoints of one `lower-upper` or `lower,upper` range.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct FrequencyRangeTokens<'a> {
+    /// First endpoint, not yet checked against the upper endpoint.
     lower: ScalarToken<'a>,
+
+    /// Second endpoint, with its own independently parsed unit.
     upper: ScalarToken<'a>,
 }
 
@@ -169,7 +175,10 @@ impl FrequencyRangeTokens<'_> {
 /// Unresolved scan target: one scalar or one or more ranges.
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum ScanTargetTokens<'a> {
+    /// One unresolved tuning frequency.
     Static(ScalarToken<'a>),
+
+    /// Unresolved range endpoints in input order.
     Ranges(Vec<FrequencyRangeTokens<'a>>),
 }
 
@@ -262,7 +271,10 @@ fn unit_literal<'a>(input: &mut &'a str) -> winnow::ModalResult<&'a str> {
 /// Unit family a scalar is parsed against; selects the accepted suffixes and the base-unit label.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum UnitSet {
+    /// Frequency suffixes scaled to whole hertz.
     Frequency,
+
+    /// Sample-rate and frequency-style suffixes scaled to whole samples per second.
     SampleRate,
 }
 
