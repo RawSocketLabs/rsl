@@ -7,15 +7,15 @@
 
 use dns::{Message, QClass, QType, Question};
 
-fn main() {
-    let question = Question {
-        name: "www.example.com".parse().expect("valid name"),
-        qtype: QType::A,
-        qclass: QClass::Internet,
-    };
+fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let question = Question::builder()
+        .name_str("www.example.com")?
+        .qtype(QType::A)
+        .qclass(QClass::Internet)
+        .build()?;
     let msg = Message::query(0x1234, question);
 
-    let wire = msg.to_bytes().expect("encodes");
+    let wire = msg.to_bytes()?;
     println!("query for www.example.com A IN ({} bytes):", wire.len());
     println!("{wire:02x?}");
 
@@ -25,9 +25,7 @@ fn main() {
 
     // Round-trips. (A decoded message carries `Set` counts while `msg` built them `Auto`,
     // so compare the round-tripped bytes — bnb's real round-trip contract.)
-    assert_eq!(
-        Message::decode_exact(&wire).unwrap().to_bytes().unwrap(),
-        wire
-    );
+    assert_eq!(Message::decode_exact(&wire)?.to_bytes()?, wire);
     println!("\nround-trips ✓");
+    Ok(())
 }

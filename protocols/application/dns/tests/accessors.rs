@@ -1,37 +1,34 @@
 //! The typed read accessors on `Message` — extract answer records by `RData` variant.
 
 mod integration {
-    use dns::{
-        Header, Message, QClass, QType, Question, RClass, RData, RType, Record, State, WireLen,
-    };
+    use dns::{Header, Message, QClass, QType, Question, RData, RType, Record, State};
     use std::net::{Ipv4Addr, Ipv6Addr};
 
     fn record(name: &str, rtype: RType, data: RData) -> Record {
-        Record {
-            name: name.parse().unwrap(),
-            rtype,
-            class: RClass::Internet,
-            ttl: 60,
-            rdlength: WireLen::auto(),
-            data,
-        }
+        let record = Record::builder_for(name, data).ttl(60).build().unwrap();
+        assert_eq!(record.rtype, rtype);
+        record
     }
 
     fn response(answers: Vec<Record>) -> Message {
-        let header = Header {
-            id: 0x1234,
-            state: State::new().with_response(true),
-            qdcount: WireLen::auto(),
-            ancount: WireLen::auto(),
-            nscount: WireLen::auto(),
-            arcount: WireLen::auto(),
-        };
-        let q = Question {
-            name: "example.com".parse().unwrap(),
-            qtype: QType::A,
-            qclass: QClass::Internet,
-        };
-        Message::assemble(header, vec![q], answers, vec![], vec![])
+        let header = Header::builder()
+            .id(0x1234)
+            .state(State::new().with_response(true))
+            .build()
+            .unwrap();
+        let q = Question::builder()
+            .name_str("example.com")
+            .unwrap()
+            .qtype(QType::A)
+            .qclass(QClass::Internet)
+            .build()
+            .unwrap();
+        Message::builder()
+            .header(header)
+            .questions(vec![q])
+            .answers(answers)
+            .build()
+            .unwrap()
     }
 
     #[test]

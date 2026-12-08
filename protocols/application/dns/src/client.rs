@@ -34,6 +34,11 @@ pub enum ResolveError {
     #[error("resolver codec error: {0}")]
     Codec(#[from] BitError),
 
+    /// The encoded query exceeds the TCP frame's 16-bit byte-length limit.
+    /// The source error carries the actual byte count and field width.
+    #[error("DNS query exceeds the TCP frame length limit: {0}")]
+    QueryTooLong(#[source] BitError),
+
     /// The query name is not a valid domain name.
     #[error("invalid query name: {0}")]
     Name(#[from] crate::DnsError),
@@ -134,21 +139,20 @@ impl Resolver {
     /// fallback, and directly when a single query and response should use TCP.
     ///
     /// # Errors
-    /// [`ResolveError`] on an invalid name, connection/timeout failure, a decode error, an
-    /// oversized query (over 65535 bytes), or a response that doesn't match the query.
+    /// [`ResolveError`] on an invalid name, connection/timeout failure, a decode error, or a
+    /// response that doesn't match the query. An oversized query (over 65535 bytes)
+    /// returns [`ResolveError::QueryTooLong`].
     pub fn query_tcp(&self, name: &str, qtype: QType) -> Result<Message, ResolveError> {
         let query = self.build_query(name, qtype)?;
         let query_bytes = query.to_bytes()?;
         let len = u16::try_from(query_bytes.len()).map_err(|_| {
-            ResolveError::Codec(
-                BitError::convert("DNS query exceeds the 65535-byte TCP frame limit", 0)
-                    .with_tag(crate::name::error_tag::QUERY_TOO_LONG),
-            )
+            ResolveError::QueryTooLong(BitError::count_out_of_range(query_bytes.len(), 16, 0))
         })?;
 
         let mut stream = TcpStream::connect(self.server)?;
         stream.set_read_timeout(Some(self.timeout))?;
         stream.set_write_timeout(Some(self.timeout))?;
+
         // Send: 2-byte length prefix, then the message.
         stream.write_all(&len.to_be_bytes())?;
         stream.write_all(&query_bytes)?;
@@ -187,28 +191,32 @@ impl Resolver {
         query: &Message,
     ) -> Result<Message, ResolveError> {
         let attempts = u32::from(self.retries) + 1;
+        let mut reply = None;
+
         for _ in 0..attempts {
             datagram.send_message(query, &self.server)?;
-            match datagram.recv_message::<Message>() {
-                Ok((resp, from)) => {
-                    // Reject an off-path source, a mismatched id, or a query (QR unset) —
-                    // basic anti-spoofing — and re-send on the next attempt.
-                    let valid = from == self.server
-                        && resp.header.id == query.header.id
-                        && resp.header.is_response();
-                    if valid {
-                        if resp.header.state.truncated() {
-                            return Err(ResolveError::Truncated);
-                        }
-                        return Ok(resp);
-                    }
-                }
-                // A receive timeout — try again.
-                Err(e) if is_timeout(&e) => {}
+            let (resp, from) = match datagram.recv_message::<Message>() {
+                Ok(reply) => reply,
+                Err(e) if is_timeout(&e) => continue,
                 Err(e) => return Err(ResolveError::Codec(e)),
+            };
+
+            let matches_query = from == self.server
+                && resp.header.id == query.header.id
+                && resp.header.is_response();
+
+            if matches_query {
+                reply = Some(resp);
+                break;
             }
         }
-        Err(ResolveError::Timeout(attempts))
+
+        let resp = reply.ok_or(ResolveError::Timeout(attempts))?;
+        if resp.header.state.truncated() {
+            Err(ResolveError::Truncated)
+        } else {
+            Ok(resp)
+        }
     }
 
     /// Resolve `name` to its IPv4 (A-record) addresses.
@@ -259,7 +267,7 @@ fn is_timeout(e: &BitError) -> bool {
 #[cfg(test)]
 mod component {
     use super::*;
-    use crate::{Header, RClass, RType, Record, State, WireLen};
+    use crate::{Header, Record, State};
     use bnb::MockDatagramSocket;
 
     fn server() -> SocketAddr {
@@ -269,43 +277,41 @@ mod component {
     fn query(id: u16) -> Message {
         Message::query(
             id,
-            Question {
-                name: "example.com".parse().unwrap(),
-                qtype: QType::A,
-                qclass: QClass::Internet,
-            },
+            Question::builder()
+                .name_str("example.com")
+                .unwrap()
+                .qtype(QType::A)
+                .qclass(QClass::Internet)
+                .build()
+                .unwrap(),
         )
     }
 
     /// A response `Message` echoing `id`, with one A answer, optionally truncated.
     fn response(id: u16, ip: Ipv4Addr, truncated: bool) -> Message {
-        let answer = Record {
-            name: "example.com".parse().unwrap(),
-            rtype: RType::A,
-            class: RClass::Internet,
-            ttl: 60,
-            rdlength: WireLen::auto(),
-            data: RData::A(ip),
-        };
-        let header = Header {
-            id,
-            state: State::new().with_response(true).with_truncated(truncated),
-            qdcount: WireLen::auto(),
-            ancount: WireLen::auto(),
-            nscount: WireLen::auto(),
-            arcount: WireLen::auto(),
-        };
-        Message::assemble(
-            header,
-            vec![Question {
-                name: "example.com".parse().unwrap(),
-                qtype: QType::A,
-                qclass: QClass::Internet,
-            }],
-            vec![answer],
-            vec![],
-            vec![],
-        )
+        let answer = Record::builder_for("example.com", RData::A(ip))
+            .ttl(60)
+            .build()
+            .unwrap();
+        let header = Header::builder()
+            .id(id)
+            .state(State::new().with_response(true).with_truncated(truncated))
+            .build()
+            .unwrap();
+        Message::builder()
+            .header(header)
+            .questions(vec![
+                Question::builder()
+                    .name_str("example.com")
+                    .unwrap()
+                    .qtype(QType::A)
+                    .qclass(QClass::Internet)
+                    .build()
+                    .unwrap(),
+            ])
+            .answers(vec![answer])
+            .build()
+            .unwrap()
     }
 
     fn drive(

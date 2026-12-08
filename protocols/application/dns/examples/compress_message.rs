@@ -6,37 +6,32 @@
 
 #![allow(clippy::print_stdout)]
 
-use dns::{Header, Message, QClass, QType, Question, RClass, RData, RType, Record, State, WireLen};
+use dns::{Header, Message, QClass, QType, Question, RData, Record, State};
 use std::net::Ipv4Addr;
 
-fn main() {
+fn main() -> Result<(), Box<dyn std::error::Error>> {
     // A response where the question and answer share the name `www.example.com`.
     let name = "www.example.com";
-    let question = Question {
-        name: name.parse().unwrap(),
-        qtype: QType::A,
-        qclass: QClass::Internet,
-    };
-    let answer = Record {
-        name: name.parse().unwrap(),
-        rtype: RType::A,
-        class: RClass::Internet,
-        ttl: 60,
-        rdlength: WireLen::auto(),
-        data: RData::A(Ipv4Addr::new(1, 2, 3, 4)),
-    };
-    let header = Header {
-        id: 0x1234,
-        state: State::new().with_response(true),
-        qdcount: WireLen::auto(),
-        ancount: WireLen::auto(),
-        nscount: WireLen::auto(),
-        arcount: WireLen::auto(),
-    };
-    let msg = Message::assemble(header, vec![question], vec![answer], vec![], vec![]);
+    let question = Question::builder()
+        .name_str(name)?
+        .qtype(QType::A)
+        .qclass(QClass::Internet)
+        .build()?;
+    let answer = Record::builder_for(name, RData::A(Ipv4Addr::new(1, 2, 3, 4)))
+        .ttl(60)
+        .build()?;
+    let header = Header::builder()
+        .id(0x1234)
+        .state(State::new().with_response(true))
+        .build()?;
+    let msg = Message::builder()
+        .header(header)
+        .questions(vec![question])
+        .answers(vec![answer])
+        .build()?;
 
-    let plain = msg.to_bytes().unwrap();
-    let compressed = msg.to_compressed_bytes().unwrap();
+    let plain = msg.to_bytes()?;
+    let compressed = msg.to_compressed_bytes()?;
 
     println!("uncompressed: {} bytes", plain.len());
     println!("compressed:   {} bytes", compressed.len());
@@ -50,16 +45,8 @@ fn main() {
     // Both forms decode to the same message — decode follows the pointer inline. (A
     // decoded message carries `Set` counts while `msg` built them `Auto`, so compare the
     // round-tripped bytes.)
-    assert_eq!(
-        Message::decode_exact(&compressed)
-            .unwrap()
-            .to_bytes()
-            .unwrap(),
-        plain
-    );
-    assert_eq!(
-        Message::decode_exact(&plain).unwrap().to_bytes().unwrap(),
-        plain
-    );
+    assert_eq!(Message::decode_exact(&compressed)?.to_bytes()?, plain);
+    assert_eq!(Message::decode_exact(&plain)?.to_bytes()?, plain);
     println!("both forms round-trip to the same Message ✓");
+    Ok(())
 }

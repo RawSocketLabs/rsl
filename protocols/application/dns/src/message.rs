@@ -31,18 +31,22 @@ pub struct Message {
 
     /// The question section.
     #[br(count = header.qdcount.to_count())]
+    #[builder(default)]
     pub questions: Vec<Question>,
 
     /// The answer section.
     #[br(count = header.ancount.to_count())]
+    #[builder(default)]
     pub answers: Vec<Record>,
 
     /// The authority (name-server) section.
     #[br(count = header.nscount.to_count())]
+    #[builder(default)]
     pub authorities: Vec<Record>,
 
     /// The additional section.
     #[br(count = header.arcount.to_count())]
+    #[builder(default)]
     pub additional: Vec<Record>,
 }
 

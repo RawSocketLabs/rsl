@@ -157,29 +157,30 @@ mod integration {
     // A `www.example.com` A response whose question and answer names are identical, so
     // encode-side compression can point the answer's name at the question's.
     fn repeated_name_response() -> Message {
-        use dns::{Header, QClass, QType, Question, RClass, Record, State, WireLen};
-        let q = Question {
-            name: "www.example.com".parse().unwrap(),
-            qtype: QType::A,
-            qclass: QClass::Internet,
-        };
-        let a = Record {
-            name: "www.example.com".parse().unwrap(),
-            rtype: RType::A,
-            class: RClass::Internet,
-            ttl: 60,
-            rdlength: WireLen::auto(), // derives to 4 from the A record data
-            data: RData::A(Ipv4Addr::new(1, 2, 3, 4)),
-        };
-        let header = Header {
-            id: 0x1234,
-            state: State::new().with_response(true),
-            qdcount: WireLen::auto(),
-            ancount: WireLen::auto(),
-            nscount: WireLen::auto(),
-            arcount: WireLen::auto(),
-        };
-        Message::assemble(header, vec![q], vec![a], vec![], vec![])
+        use dns::{Header, QClass, QType, Question, RClass, Record, State};
+        let q = Question::builder()
+            .name_str("www.example.com")
+            .unwrap()
+            .qtype(QType::A)
+            .qclass(QClass::Internet)
+            .build()
+            .unwrap();
+        let a = Record::builder_for("www.example.com", RData::A(Ipv4Addr::new(1, 2, 3, 4)))
+            .class(RClass::Internet)
+            .ttl(60)
+            .build()
+            .unwrap();
+        let header = Header::builder()
+            .id(0x1234)
+            .state(State::new().with_response(true))
+            .build()
+            .unwrap();
+        Message::builder()
+            .header(header)
+            .questions(vec![q])
+            .answers(vec![a])
+            .build()
+            .unwrap()
     }
 
     #[test]
@@ -216,34 +217,34 @@ mod integration {
         // A CNAME whose target (`example.com`) already appears as the question name, so the
         // owner name compresses — but the RDATA name must NOT (RFC 3597), or `rdlength`
         // (derived from the uncompressed size) would disagree with the written bytes.
-        use dns::{Header, QClass, QType, Question, RClass, Record, State, WireLen};
-        let q = Question {
-            name: "example.com".parse().unwrap(),
-            qtype: QType::A,
-            qclass: QClass::Internet,
-        };
-        let cname = Record {
-            name: "www.example.com".parse().unwrap(),
-            rtype: RType::CNAME,
-            class: RClass::Internet,
-            ttl: 60,
-            rdlength: WireLen::auto(),
-            data: RData::Cname("example.com".parse().unwrap()),
-        };
-        let msg = Message::assemble(
-            Header {
-                id: 1,
-                state: State::new().with_response(true),
-                qdcount: WireLen::auto(),
-                ancount: WireLen::auto(),
-                nscount: WireLen::auto(),
-                arcount: WireLen::auto(),
-            },
-            vec![q],
-            vec![cname],
-            vec![],
-            vec![],
-        );
+        use dns::{Header, QClass, QType, Question, RClass, Record, State};
+        let q = Question::builder()
+            .name_str("example.com")
+            .unwrap()
+            .qtype(QType::A)
+            .qclass(QClass::Internet)
+            .build()
+            .unwrap();
+        let cname = Record::builder_for(
+            "www.example.com",
+            RData::Cname("example.com".parse().unwrap()),
+        )
+        .class(RClass::Internet)
+        .ttl(60)
+        .build()
+        .unwrap();
+        let msg = Message::builder()
+            .header(
+                Header::builder()
+                    .id(1)
+                    .state(State::new().with_response(true))
+                    .build()
+                    .unwrap(),
+            )
+            .questions(vec![q])
+            .answers(vec![cname])
+            .build()
+            .unwrap();
         let compressed = msg.to_compressed_bytes().unwrap();
         let back = Message::decode_exact(&compressed).unwrap();
         // `example.com` uncompressed = 07 e x a m p l e 03 c o m 00 = 13 bytes.

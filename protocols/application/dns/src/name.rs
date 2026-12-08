@@ -22,7 +22,8 @@ pub mod error_tag {
     pub const RESERVED_LABEL: &str = "dns.reserved_label";
     /// A label longer than 63 bytes, at encode.
     pub const LABEL_TOO_LONG: &str = "dns.label_too_long";
-    /// A query that does not fit a TCP frame's 16-bit length (raised by the client).
+    /// Legacy tag for a query exceeding a TCP frame's 16-bit length.
+    /// The resolver now reports [`bnb::ErrorKind::CountOutOfRange`].
     pub const QUERY_TOO_LONG: &str = "dns.query_too_long";
 }
 

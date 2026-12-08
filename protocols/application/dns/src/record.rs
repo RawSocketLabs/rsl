@@ -261,10 +261,123 @@ pub struct Record {
     pub data: RData,
 }
 
+/// Builds a record with Internet class, zero TTL, and automatic RDATA length.
+///
+/// Only the owner name is validated during construction. RDATA-specific fields remain
+/// caller-supplied. For OPT pseudo-records, set the class and TTL to their EDNS values.
+#[derive(Debug)]
+pub struct RecordDataBuilder {
+    /// The owner name, or its parsing error.
+    name: Result<Name, crate::DnsError>,
+
+    /// The data, which determines the record type.
+    data: RData,
+
+    /// The record class.
+    class: RClass,
+
+    /// Time-to-live in seconds.
+    ttl: u32,
+}
+
+impl Record {
+    /// Start a record builder from an owner name in presentation format.
+    ///
+    /// Invalid names are reported by [`RecordDataBuilder::build`].
+    #[must_use]
+    pub fn builder_for(name: &str, data: RData) -> RecordDataBuilder {
+        RecordDataBuilder::new(name.parse(), data)
+    }
+
+    /// Start a record builder from a validated owner name.
+    #[must_use]
+    pub fn builder_with_name(name: Name, data: RData) -> RecordDataBuilder {
+        RecordDataBuilder::new(Ok(name), data)
+    }
+}
+
+impl RecordDataBuilder {
+    fn new(name: Result<Name, crate::DnsError>, data: RData) -> Self {
+        Self {
+            name,
+            data,
+            class: RClass::Internet,
+            ttl: 0,
+        }
+    }
+
+    /// Set the time-to-live in seconds, or the TTL field's EDNS value for OPT.
+    #[must_use]
+    pub fn ttl(mut self, ttl: u32) -> Self {
+        self.ttl = ttl;
+        self
+    }
+
+    /// Set the record class, or the advertised UDP payload size for OPT.
+    #[must_use]
+    pub fn class(mut self, class: RClass) -> Self {
+        self.class = class;
+        self
+    }
+
+    /// Construct the record with its type derived from the data.
+    ///
+    /// # Errors
+    /// Returns the parsing error if the owner name is invalid.
+    pub fn build(self) -> Result<Record, crate::DnsError> {
+        Ok(Record {
+            name: self.name?,
+            rtype: self.data.record_type(),
+            class: self.class,
+            ttl: self.ttl,
+            rdlength: WireLen::auto(),
+            data: self.data,
+        })
+    }
+}
+
 /// Pure registry logic — the type/class enum ⇄ integer round-trips.
 #[cfg(test)]
 mod unit {
     use super::*;
+
+    #[test]
+    fn builder_uses_internet_class_and_zero_ttl() {
+        let ip = core::net::Ipv4Addr::new(1, 2, 3, 4);
+        let record = Record::builder_for(".", RData::A(ip)).build().unwrap();
+        assert_eq!(
+            record.to_bytes().unwrap(),
+            [0, 0, 1, 0, 1, 0, 0, 0, 0, 0, 4, 1, 2, 3, 4]
+        );
+    }
+
+    #[test]
+    fn builder_rejects_an_invalid_owner_name() {
+        let record = Record::builder_for("bad..example", RData::Txt { bytes: vec![] }).build();
+        assert!(matches!(record, Err(crate::DnsError::NotRepresentable(_))));
+    }
+
+    #[test]
+    fn builder_preserves_custom_data_and_overrides() {
+        let name: Name = "example.com".parse().unwrap();
+        let data = RData::Custom {
+            rtype: RType::Custom(65000),
+            bytes: vec![1, 2, 3],
+        };
+        let record = Record::builder_with_name(name.clone(), data.clone())
+            .class(RClass::Custom(42))
+            .ttl(60)
+            .build()
+            .unwrap();
+        assert_eq!(record.name, name);
+        assert_eq!(record.rtype, RType::Custom(65000));
+        assert_eq!(record.class, RClass::Custom(42));
+        assert_eq!(record.ttl, 60);
+        assert_eq!(record.data, data);
+        let decoded = Record::decode_exact(&record.to_bytes().unwrap()).unwrap();
+        assert_eq!(decoded.rtype, record.rtype);
+        assert_eq!(decoded.data, record.data);
+    }
 
     #[test]
     fn rtype_int_round_trips_and_preserves_unknown() {

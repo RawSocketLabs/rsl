@@ -52,6 +52,34 @@ pub struct Mx {
     pub exchange: Name,
 }
 
+impl MxBuilder {
+    /// Parse and set the mail-exchange host.
+    ///
+    /// # Errors
+    /// Returns an error if the name is invalid.
+    pub fn exchange_str(self, name: &str) -> Result<Self, crate::DnsError> {
+        Ok(self.exchange(name.parse()?))
+    }
+}
+
+impl SoaBuilder {
+    /// Parse and set the primary name server.
+    ///
+    /// # Errors
+    /// Returns an error if the name is invalid.
+    pub fn mname_str(self, name: &str) -> Result<Self, crate::DnsError> {
+        Ok(self.mname(name.parse()?))
+    }
+
+    /// Parse and set the administrator mailbox name.
+    ///
+    /// # Errors
+    /// Returns an error if the name is invalid.
+    pub fn rname_str(self, name: &str) -> Result<Self, crate::DnsError> {
+        Ok(self.rname(name.parse()?))
+    }
+}
+
 /// Typed record data, selected by the owning record's [`RType`].
 ///
 /// Length-driven and unknown variants use `rdlength` (passed as context). Unmatched
@@ -185,6 +213,25 @@ pub enum RData {
 }
 
 impl RData {
+    /// The record type corresponding to this data, preserving a custom type verbatim.
+    #[must_use]
+    pub fn record_type(&self) -> RType {
+        match self {
+            Self::A(_) => RType::A,
+            Self::Aaaa(_) => RType::AAAA,
+            Self::Ns(_) => RType::NS,
+            Self::Cname(_) => RType::CNAME,
+            Self::Ptr(_) => RType::PTR,
+            Self::Soa(_) => RType::SOA,
+            Self::Mx(_) => RType::MX,
+            Self::Txt { .. } => RType::TXT,
+            Self::Srv { .. } => RType::SRV,
+            Self::Caa { .. } => RType::CAA,
+            Self::Opt { .. } => RType::OPT,
+            Self::Custom { rtype, .. } => *rtype,
+        }
+    }
+
     /// For a [`RData::Txt`], split the raw bytes into their length-prefixed
     /// character-strings; `None` for any other variant.
     #[must_use]
@@ -228,7 +275,9 @@ mod component {
 
     fn decode(rtype: RType, bytes: &[u8]) -> RData {
         let rdlength = WireLen::set(bytes.len() as u16);
-        RData::decode_with_exact(bytes, RDataCtx::new(rtype, rdlength)).unwrap()
+        let data = RData::decode_with_exact(bytes, RDataCtx::new(rtype, rdlength)).unwrap();
+        assert_eq!(data.record_type(), rtype);
+        data
     }
 
     #[test]

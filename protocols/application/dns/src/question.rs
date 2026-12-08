@@ -96,7 +96,18 @@ pub struct Question {
     pub qtype: QType,
 
     /// The class of records requested.
+    #[builder(default = QClass::Internet)]
     pub qclass: QClass,
+}
+
+impl QuestionBuilder {
+    /// Parse and set the queried domain name.
+    ///
+    /// # Errors
+    /// Returns an error if the name is invalid.
+    pub fn name_str(self, name: &str) -> Result<Self, crate::DnsError> {
+        Ok(self.name(name.parse()?))
+    }
 }
 
 /// Pure QTYPE/QCLASS enum ⇄ integer logic.

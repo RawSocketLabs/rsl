@@ -106,15 +106,19 @@ pub struct Header {
     pub state: State,
 
     /// Number of entries in the question section (auto-derives from `Message::questions`).
+    #[builder(default = WireLen::auto())]
     pub qdcount: WireLen<u16>,
 
     /// Number of resource records in the answer section (auto-derives from `answers`).
+    #[builder(default = WireLen::auto())]
     pub ancount: WireLen<u16>,
 
     /// Number of name-server records in the authority section (auto-derives from `authorities`).
+    #[builder(default = WireLen::auto())]
     pub nscount: WireLen<u16>,
 
     /// Number of resource records in the additional section (auto-derives from `additional`).
+    #[builder(default = WireLen::auto())]
     pub arcount: WireLen<u16>,
 }
 

@@ -45,9 +45,9 @@ pub use bnb::WireLen;
 #[cfg(feature = "client")]
 pub use client::{ResolveError, Resolver};
 pub use error::{DnsError, Result};
-pub use header::{Header, Op, RCode, State};
-pub use message::Message;
+pub use header::{Header, HeaderBuilder, Op, RCode, State};
+pub use message::{Message, MessageBuilder};
 pub use name::{CompressionDict, Name};
-pub use question::{QClass, QType, Question};
-pub use rdata::{Mx, RData, Soa};
-pub use record::{RClass, RType, Record};
+pub use question::{QClass, QType, Question, QuestionBuilder};
+pub use rdata::{Mx, MxBuilder, RData, Soa, SoaBuilder};
+pub use record::{RClass, RType, Record, RecordBuilder, RecordDataBuilder};

@@ -3,43 +3,36 @@
 #![cfg(feature = "client")]
 
 mod e2e {
-    use dns::{
-        Header, Message, QClass, QType, Question, RClass, RData, RType, Record, Resolver, State,
-        WireLen,
-    };
+    use dns::{Header, Message, QClass, QType, Question, RData, Record, Resolver, State};
     use std::io::{Read, Write};
     use std::net::{Ipv4Addr, TcpListener, UdpSocket};
 
     /// A response `Message` echoing `id` with one A record for `example.com`, optionally
     /// with the TC (truncated) bit set.
     fn a_response(id: u16, ip: Ipv4Addr, truncated: bool) -> Message {
-        let answer = Record {
-            name: "example.com".parse().unwrap(),
-            rtype: RType::A,
-            class: RClass::Internet,
-            ttl: 60,
-            rdlength: WireLen::auto(),
-            data: RData::A(ip),
-        };
-        let header = Header {
-            id,
-            state: State::new().with_response(true).with_truncated(truncated),
-            qdcount: WireLen::auto(),
-            ancount: WireLen::auto(),
-            nscount: WireLen::auto(),
-            arcount: WireLen::auto(),
-        };
-        Message::assemble(
-            header,
-            vec![Question {
-                name: "example.com".parse().unwrap(),
-                qtype: QType::A,
-                qclass: QClass::Internet,
-            }],
-            vec![answer],
-            vec![],
-            vec![],
-        )
+        let answer = Record::builder_for("example.com", RData::A(ip))
+            .ttl(60)
+            .build()
+            .unwrap();
+        let header = Header::builder()
+            .id(id)
+            .state(State::new().with_response(true).with_truncated(truncated))
+            .build()
+            .unwrap();
+        Message::builder()
+            .header(header)
+            .questions(vec![
+                Question::builder()
+                    .name_str("example.com")
+                    .unwrap()
+                    .qtype(QType::A)
+                    .qclass(QClass::Internet)
+                    .build()
+                    .unwrap(),
+            ])
+            .answers(vec![answer])
+            .build()
+            .unwrap()
     }
 
     #[test]
@@ -54,33 +47,30 @@ mod e2e {
             let query = Message::decode_exact(&buf[..n]).unwrap();
             assert_eq!(query.questions[0].name.to_string(), "example.com");
 
-            let answer = Record {
-                name: "example.com".parse().unwrap(),
-                rtype: RType::A,
-                class: RClass::Internet,
-                ttl: 60,
-                rdlength: WireLen::auto(),
-                data: RData::A(Ipv4Addr::new(93, 184, 216, 34)),
-            };
-            let header = Header {
-                id: query.header.id, // echo the query id
-                state: State::new().with_response(true),
-                qdcount: WireLen::auto(),
-                ancount: WireLen::auto(),
-                nscount: WireLen::auto(),
-                arcount: WireLen::auto(),
-            };
-            let resp = Message::assemble(
-                header,
-                vec![Question {
-                    name: "example.com".parse().unwrap(),
-                    qtype: QType::A,
-                    qclass: QClass::Internet,
-                }],
-                vec![answer],
-                vec![],
-                vec![],
-            );
+            let answer =
+                Record::builder_for("example.com", RData::A(Ipv4Addr::new(93, 184, 216, 34)))
+                    .ttl(60)
+                    .build()
+                    .unwrap();
+            let header = Header::builder()
+                .id(query.header.id)
+                .state(State::new().with_response(true))
+                .build()
+                .unwrap();
+            let resp = Message::builder()
+                .header(header)
+                .questions(vec![
+                    Question::builder()
+                        .name_str("example.com")
+                        .unwrap()
+                        .qtype(QType::A)
+                        .qclass(QClass::Internet)
+                        .build()
+                        .unwrap(),
+                ])
+                .answers(vec![answer])
+                .build()
+                .unwrap();
             server.send_to(&resp.to_bytes().unwrap(), from).unwrap();
         });
 
