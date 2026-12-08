@@ -99,7 +99,8 @@ mod e2e {
             let resp = a_response(query.header.id, Ipv4Addr::new(10, 0, 0, 1), false)
                 .to_bytes()
                 .unwrap();
-            conn.write_all(&(resp.len() as u16).to_be_bytes()).unwrap();
+            conn.write_all(&u16::try_from(resp.len()).unwrap().to_be_bytes())
+                .unwrap();
             conn.write_all(&resp).unwrap();
         });
 
@@ -139,7 +140,8 @@ mod e2e {
             let resp = a_response(query.header.id, Ipv4Addr::new(8, 8, 8, 8), false)
                 .to_bytes()
                 .unwrap();
-            conn.write_all(&(resp.len() as u16).to_be_bytes()).unwrap();
+            conn.write_all(&u16::try_from(resp.len()).unwrap().to_be_bytes())
+                .unwrap();
             conn.write_all(&resp).unwrap();
         });
 

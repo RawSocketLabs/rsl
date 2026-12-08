@@ -119,7 +119,7 @@ impl Resolver {
     /// [`ResolveError`] on an invalid name, socket failure, timeout across all attempts, or a
     /// truncated response.
     pub fn query_udp(&self, name: &str, qtype: QType) -> Result<Message, ResolveError> {
-        let query = self.build_query(name, qtype)?;
+        let query = Self::build_query(name, qtype)?;
 
         // Bind an ephemeral local port in the server's address family.
         let bind: SocketAddr = if self.server.is_ipv6() {
@@ -143,7 +143,7 @@ impl Resolver {
     /// response that doesn't match the query. An oversized query (over 65535 bytes)
     /// returns [`ResolveError::QueryTooLong`].
     pub fn query_tcp(&self, name: &str, qtype: QType) -> Result<Message, ResolveError> {
-        let query = self.build_query(name, qtype)?;
+        let query = Self::build_query(name, qtype)?;
         let query_bytes = query.to_bytes()?;
         let len = u16::try_from(query_bytes.len()).map_err(|_| {
             ResolveError::QueryTooLong(BitError::count_out_of_range(query_bytes.len(), 16, 0))
@@ -173,7 +173,7 @@ impl Resolver {
     }
 
     /// Build a recursive query message (random id, RD set) for `name`/`qtype`.
-    fn build_query(&self, name: &str, qtype: QType) -> Result<Message, ResolveError> {
+    fn build_query(name: &str, qtype: QType) -> Result<Message, ResolveError> {
         let question = Question {
             name: name.parse()?,
             qtype,

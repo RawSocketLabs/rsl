@@ -274,7 +274,7 @@ mod component {
     use super::*;
 
     fn decode(rtype: RType, bytes: &[u8]) -> RData {
-        let rdlength = WireLen::set(bytes.len() as u16);
+        let rdlength = WireLen::set(u16::try_from(bytes.len()).unwrap());
         let data = RData::decode_with_exact(bytes, RDataCtx::new(rtype, rdlength)).unwrap();
         assert_eq!(data.record_type(), rtype);
         data

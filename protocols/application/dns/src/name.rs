@@ -243,9 +243,24 @@ impl CompressionDict {
     /// (it still encodes, just uncompressed, and earlier pointers remain valid).
     fn record(&mut self, suffix: Vec<Vec<u8>>, offset: usize) {
         if offset < 0x4000 {
-            self.offsets.entry(suffix).or_insert(offset as u16);
+            self.offsets
+                .entry(suffix)
+                .or_insert(u16::try_from(offset).expect("14-bit offset fits u16"));
         }
     }
+}
+
+fn label_length(label: &[u8], bit_pos: usize) -> Result<u8, BitError> {
+    u8::try_from(label.len())
+        .ok()
+        .filter(|&len| len <= 63)
+        .ok_or_else(|| {
+            BitError::convert(
+                format!("DNS label is {} bytes; the maximum is 63", label.len()),
+                bit_pos,
+            )
+            .with_tag(error_tag::LABEL_TOO_LONG)
+        })
 }
 
 /// The label-list encoder. **Uncompressed** by default; if the sink carries a
@@ -256,13 +271,7 @@ impl CompressionDict {
 //~ implements rfc1035#4.1.4 part="Message compression — pointer emission"
 fn encode_labels<K: Sink>(labels: &[Vec<u8>], w: &mut K) -> Result<(), BitError> {
     for (i, label) in labels.iter().enumerate() {
-        if label.len() > 63 {
-            return Err(BitError::convert(
-                format!("DNS label is {} bytes; the maximum is 63", label.len()),
-                w.bit_pos(),
-            )
-            .with_tag(error_tag::LABEL_TOO_LONG));
-        }
+        let len = label_length(label, w.bit_pos())?;
         let offset = w.bit_pos() / 8;
         // Consult/extend the compression dictionary if the sink carries one. The scratch
         // borrow is scoped (the pointer copied out) so it's dropped before writing to `w`.
@@ -282,7 +291,7 @@ fn encode_labels<K: Sink>(labels: &[Vec<u8>], w: &mut K) -> Result<(), BitError>
             // A pointer both replaces this suffix and terminates the name.
             return w.write(0xC000u16 | off);
         }
-        w.write(label.len() as u8)?;
+        w.write(len)?;
         w.write_bytes(label)?;
     }
     w.write(0u8) // root terminator (no pointer taken)
@@ -301,14 +310,8 @@ fn encode_labels<K: Sink>(labels: &[Vec<u8>], w: &mut K) -> Result<(), BitError>
 /// [`BitError`] on a label over 63 bytes, or a sink write failure.
 pub fn write_name_uncompressed<K: Sink>(name: &Name, w: &mut K) -> Result<(), BitError> {
     for label in name.labels() {
-        if label.len() > 63 {
-            return Err(BitError::convert(
-                format!("DNS label is {} bytes; the maximum is 63", label.len()),
-                w.bit_pos(),
-            )
-            .with_tag(error_tag::LABEL_TOO_LONG));
-        }
-        w.write(label.len() as u8)?;
+        let len = label_length(label, w.bit_pos())?;
+        w.write(len)?;
         w.write_bytes(label)?;
     }
     w.write(0u8) // root terminator
