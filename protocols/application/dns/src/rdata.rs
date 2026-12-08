@@ -4,6 +4,7 @@
 //! DNSSEC family and anything unregistered — is preserved as [`RData::Custom`] raw bytes
 //! rather than misparsed (the dual-use rule: never reject or corrupt representable input).
 
+use crate::error::DnsError;
 use crate::name::Name;
 use crate::record::RType;
 use bnb::{WireLen, bin};
@@ -213,6 +214,29 @@ pub enum RData {
 }
 
 impl RData {
+    /// Check the wire widths of payloads with caller-sized byte fields.
+    pub(crate) fn check_wire_limits(&self) -> Result<(), DnsError> {
+        let len = match self {
+            Self::Txt { bytes } | Self::Opt { bytes } | Self::Custom { bytes, .. } => bytes.len(),
+            Self::Srv { target, .. } => 6 + target.len(),
+            Self::Caa { tag, value, .. } => {
+                WireLen::<u8>::auto().resolve_count(tag.len())?;
+                2 + tag.len() + value.len()
+            }
+
+            // Addresses, integers, and validated names fit within the 16-bit RDATA length.
+            Self::A(_)
+            | Self::Aaaa(_)
+            | Self::Ns(_)
+            | Self::Cname(_)
+            | Self::Ptr(_)
+            | Self::Soa(_)
+            | Self::Mx(_) => return Ok(()),
+        };
+        WireLen::<u16>::auto().resolve_count(len)?;
+        Ok(())
+    }
+
     /// The record type corresponding to this data, preserving a custom type verbatim.
     #[must_use]
     pub fn record_type(&self) -> RType {

@@ -1,8 +1,8 @@
 //! Construction through the public DNS builders.
 
 use dns::{
-    Header, Message, Mx, Name, QClass, QType, Question, RClass, RData, RType, Record, Soa, State,
-    WireLen,
+    DnsError, Header, Message, Mx, Name, QClass, QType, Question, RClass, RData, RType, Record,
+    RecordBuilder, Soa, State, WireLen,
 };
 
 #[test]
@@ -130,7 +130,7 @@ fn string_name_setters_reject_invalid_names() {
 }
 
 #[test]
-fn generated_builders_preserve_explicit_wire_overrides() {
+fn builders_preserve_explicit_wire_overrides() {
     let question = Question::builder()
         .name_str("example.com")
         .unwrap()
@@ -160,9 +160,101 @@ fn generated_builders_preserve_explicit_wire_overrides() {
         .ttl(60)
         .rdlength(WireLen::set(8))
         .data(RData::A(core::net::Ipv4Addr::LOCALHOST))
-        .build()
+        .build_as_specified()
         .unwrap();
     let wire = record.to_bytes().unwrap();
     assert_eq!(&wire[9..11], &[0, 8]);
     assert_eq!(wire.len(), 15);
+}
+
+fn address_record(rtype: RType) -> RecordBuilder {
+    Record::builder()
+        .name(Name::root())
+        .rtype(rtype)
+        .class(RClass::Internet)
+        .ttl(0)
+        .data(RData::A(core::net::Ipv4Addr::LOCALHOST))
+}
+
+#[test]
+fn checked_build_and_revalidation_report_the_same_type_mismatch() {
+    let mismatch = |result| {
+        matches!(
+            result,
+            Err(DnsError::RecordTypeMismatch {
+                declared: RType::AAAA,
+                actual: RType::A
+            })
+        )
+    };
+    assert!(mismatch(address_record(RType::AAAA).build().map(|_| ())));
+    let record = address_record(RType::AAAA).build_as_specified().unwrap();
+    assert_eq!(record.rtype, RType::AAAA);
+    assert!(matches!(record.data, RData::A(_)));
+    assert!(mismatch(record.validate()));
+
+    let mut record = address_record(RType::Custom(1)).build().unwrap();
+    assert_eq!(record.rtype, RType::A);
+    record.rtype = RType::Custom(1);
+    record.validate().unwrap();
+}
+
+#[test]
+fn both_build_paths_require_fields_and_a_valid_owner() {
+    for result in [
+        Record::builder().build(),
+        Record::builder().build_as_specified(),
+    ] {
+        assert!(matches!(
+            result,
+            Err(DnsError::Builder(bnb::BuilderError::MissingField("name")))
+        ));
+    }
+    let invalid_owner =
+        || Record::builder_for("bad..example", RData::A(core::net::Ipv4Addr::LOCALHOST));
+    for result in [
+        invalid_owner().build(),
+        invalid_owner().build_as_specified(),
+    ] {
+        assert!(matches!(result, Err(DnsError::NotRepresentable(_))));
+    }
+}
+
+#[test]
+fn both_build_paths_enforce_wire_widths() {
+    let opt = |len| {
+        Record::builder_for(
+            ".",
+            RData::Opt {
+                bytes: vec![0; len],
+            },
+        )
+    };
+    let max = usize::from(u16::MAX);
+    assert_eq!(
+        opt(max).build().unwrap(),
+        opt(max).build_as_specified().unwrap()
+    );
+    for result in [opt(max + 1).build(), opt(max + 1).build_as_specified()] {
+        assert!(matches!(result, Err(DnsError::Codec(_))));
+    }
+
+    let srv = RData::Srv {
+        priority: 0,
+        weight: 0,
+        port: 0,
+        target: vec![0; max - 5],
+    };
+    let caa = RData::Caa {
+        flags: 0,
+        tag_length: 0,
+        tag: vec![0; 256],
+        value: vec![],
+    };
+    for data in [srv, caa] {
+        assert!(matches!(
+            Record::builder_for(".", data).build_as_specified(),
+            Err(DnsError::Codec(_))
+        ));
+    }
 }

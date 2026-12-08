@@ -1,9 +1,10 @@
 //! Resource-record framing: the [`RType`]/[`RClass`] registries and the [`Record`]
 //! wrapper (RFC 1035 §4.1.3).
 
+use crate::error::DnsError;
 use crate::name::Name;
 use crate::rdata::{RData, RDataCtx};
-use bnb::{BitEnum, WireLen, bin};
+use bnb::{BitEnum, BuilderError, NormalizeEnumAliases, WireLen, bin};
 
 /// The DNS resource-record TYPE (the IANA RR-type registry).
 ///
@@ -234,7 +235,7 @@ pub enum RClass {
 /// The RDATA is dispatched by `rtype`, with `rdlength` passed down so length-driven and
 /// unknown records size correctly (unknown types keep their raw bytes — dual-use).
 //~ models rfc1035#4.1.3 part="Resource record format"
-#[bin(big)]
+#[bin(big, no_builder)]
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Record {
     /// The owner domain name (compression pointers are followed on decode).
@@ -261,14 +262,115 @@ pub struct Record {
     pub data: RData,
 }
 
+/// Builds a resource record from its individual wire fields.
+///
+/// Missing fields produce [`DnsError::Builder`] with the original [`BuilderError`].
+/// Both build methods normalize enum aliases to their named wire equivalents.
+#[derive(Debug, Default)]
+pub struct RecordBuilder {
+    /// The owner domain name.
+    name: Option<Name>,
+
+    /// The declared record type.
+    rtype: Option<RType>,
+
+    /// The record class.
+    class: Option<RClass>,
+
+    /// Time-to-live in seconds.
+    ttl: Option<u32>,
+
+    /// The supplied length or an automatically derived length.
+    rdlength: WireLen<u16>,
+
+    /// The record payload.
+    data: Option<RData>,
+}
+
+impl RecordBuilder {
+    /// Set the owner domain name.
+    #[must_use]
+    pub fn name(mut self, name: Name) -> Self {
+        self.name = Some(name);
+        self
+    }
+
+    /// Set the declared record type.
+    #[must_use]
+    pub fn rtype(mut self, rtype: RType) -> Self {
+        self.rtype = Some(rtype);
+        self
+    }
+
+    /// Set the record class.
+    #[must_use]
+    pub fn class(mut self, class: RClass) -> Self {
+        self.class = Some(class);
+        self
+    }
+
+    /// Set the time-to-live in seconds.
+    #[must_use]
+    pub fn ttl(mut self, ttl: u32) -> Self {
+        self.ttl = Some(ttl);
+        self
+    }
+
+    /// Set the RDATA length field.
+    #[must_use]
+    pub fn rdlength(mut self, rdlength: WireLen<u16>) -> Self {
+        self.rdlength = rdlength;
+        self
+    }
+
+    /// Set the record payload.
+    #[must_use]
+    pub fn data(mut self, data: RData) -> Self {
+        self.data = Some(data);
+        self
+    }
+
+    /// Build the record and validate its declared type against its RDATA.
+    ///
+    /// # Errors
+    /// Returns a required-field, wire-size or record-type error.
+    pub fn build(self) -> Result<Record, DnsError> {
+        let record = self.into_record()?;
+        record.validate()?;
+        Ok(record)
+    }
+
+    /// Honor explicit field choices, including a type that disagrees with the RDATA.
+    ///
+    /// # Errors
+    /// Returns a required-field or wire-size error.
+    pub fn build_as_specified(self) -> Result<Record, DnsError> {
+        let record = self.into_record()?;
+        record.data.check_wire_limits()?;
+        Ok(record)
+    }
+
+    fn into_record(self) -> Result<Record, DnsError> {
+        Ok(Record {
+            name: self.name.ok_or(BuilderError::MissingField("name"))?,
+            rtype: self.rtype.ok_or(BuilderError::MissingField("rtype"))?,
+            class: self.class.ok_or(BuilderError::MissingField("class"))?,
+            ttl: self.ttl.ok_or(BuilderError::MissingField("ttl"))?,
+            rdlength: self.rdlength,
+            data: self.data.ok_or(BuilderError::MissingField("data"))?,
+        }
+        .into_normalized_enum_aliases())
+    }
+}
+
 /// Builds a record with Internet class, zero TTL, and automatic RDATA length.
 ///
-/// Only the owner name is validated during construction. RDATA-specific fields remain
-/// caller-supplied. For OPT pseudo-records, set the class and TTL to their EDNS values.
+/// The record type is derived from its RDATA. For OPT pseudo-records, set the
+/// class and TTL to their EDNS values. Both build methods normalize enum aliases.
 #[derive(Debug)]
 pub struct RecordDataBuilder {
     /// The owner name, or its parsing error.
-    name: Result<Name, crate::DnsError>,
+    name: Result<Name, DnsError>,
 
     /// The data, which determines the record type.
     data: RData,
@@ -281,6 +383,29 @@ pub struct RecordDataBuilder {
 }
 
 impl Record {
+    /// Start a builder that accepts each wire field individually.
+    #[must_use]
+    pub fn builder() -> RecordBuilder {
+        RecordBuilder::default()
+    }
+
+    /// Check RDATA size limits and compare the declared and payload type by wire code.
+    ///
+    /// # Errors
+    /// Returns a wire-size error or [`DnsError::RecordTypeMismatch`].
+    pub fn validate(&self) -> Result<(), DnsError> {
+        self.data.check_wire_limits()?;
+        let actual = self.data.record_type();
+        if u16::from(self.rtype) == u16::from(actual) {
+            Ok(())
+        } else {
+            Err(DnsError::RecordTypeMismatch {
+                declared: self.rtype,
+                actual,
+            })
+        }
+    }
+
     /// Start a record builder from an owner name in presentation format.
     ///
     /// Invalid names are reported by [`RecordDataBuilder::build`].
@@ -297,7 +422,7 @@ impl Record {
 }
 
 impl RecordDataBuilder {
-    fn new(name: Result<Name, crate::DnsError>, data: RData) -> Self {
+    fn new(name: Result<Name, DnsError>, data: RData) -> Self {
         Self {
             name,
             data,
@@ -320,19 +445,29 @@ impl RecordDataBuilder {
         self
     }
 
-    /// Construct the record with its type derived from the data.
+    /// Derive the record type from the data and validate the record.
     ///
     /// # Errors
-    /// Returns the parsing error if the owner name is invalid.
-    pub fn build(self) -> Result<Record, crate::DnsError> {
-        Ok(Record {
-            name: self.name?,
-            rtype: self.data.record_type(),
-            class: self.class,
-            ttl: self.ttl,
-            rdlength: WireLen::auto(),
-            data: self.data,
-        })
+    /// Returns an error for an invalid owner name or an oversized payload.
+    pub fn build(self) -> Result<Record, DnsError> {
+        self.into_builder()?.build()
+    }
+
+    /// Build using the derived type and the supplied class and TTL.
+    ///
+    /// # Errors
+    /// Returns an error for an invalid owner name or an oversized payload.
+    pub fn build_as_specified(self) -> Result<Record, DnsError> {
+        self.into_builder()?.build_as_specified()
+    }
+
+    fn into_builder(self) -> Result<RecordBuilder, DnsError> {
+        Ok(Record::builder()
+            .name(self.name?)
+            .rtype(self.data.record_type())
+            .class(self.class)
+            .ttl(self.ttl)
+            .data(self.data))
     }
 }
 

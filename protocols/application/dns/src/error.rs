@@ -1,5 +1,7 @@
 //! The crate error type.
 
+use crate::record::RType;
+use bnb::BuilderError;
 use thiserror::Error;
 
 /// An error decoding or constructing a DNS message.
@@ -22,6 +24,20 @@ pub enum DnsError {
     /// character-string over 255). Construction-side only — the parser stays permissive.
     #[error("not representable on the wire: {0}")]
     NotRepresentable(String),
+
+    /// A required builder field was omitted.
+    #[error(transparent)]
+    Builder(#[from] BuilderError),
+
+    /// The record's declared TYPE and its RDATA identify different wire types.
+    #[error("declared record type {declared:?} differs from RDATA type {actual:?}")]
+    RecordTypeMismatch {
+        /// The type supplied in the resource-record header.
+        declared: RType,
+
+        /// The type identified by the RDATA.
+        actual: RType,
+    },
 
     /// A semantic validation failure (construction-side; never raised by the parser).
     #[error("validation error: {0}")]
