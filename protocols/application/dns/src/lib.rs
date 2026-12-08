@@ -29,6 +29,7 @@
 
 pub mod error;
 pub mod header;
+pub mod label;
 pub mod message;
 pub mod name;
 pub mod question;
@@ -46,8 +47,9 @@ pub use bnb::WireLen;
 pub use client::{ResolveError, Resolver};
 pub use error::{DnsError, Result};
 pub use header::{Header, HeaderBuilder, Op, RCode, State};
+pub use label::{CompressionPointer, CompressionPointerBuilder, Label, LabelBuilder};
 pub use message::{Message, MessageBuilder};
-pub use name::{CompressionDict, Name};
+pub use name::{CompressionDict, EncodedName, Name, NameBuilder};
 pub use question::{QClass, QType, Question, QuestionBuilder};
 pub use rdata::{Mx, MxBuilder, RData, Soa, SoaBuilder};
 pub use record::{RClass, RType, Record, RecordBuilder, RecordDataBuilder};

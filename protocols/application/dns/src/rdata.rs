@@ -224,14 +224,13 @@ impl RData {
                 2 + tag.len() + value.len()
             }
 
-            // Addresses, integers, and validated names fit within the 16-bit RDATA length.
-            Self::A(_)
-            | Self::Aaaa(_)
-            | Self::Ns(_)
-            | Self::Cname(_)
-            | Self::Ptr(_)
-            | Self::Soa(_)
-            | Self::Mx(_) => return Ok(()),
+            Self::A(_) | Self::Aaaa(_) => return Ok(()),
+            Self::Ns(name) | Self::Cname(name) | Self::Ptr(name) => return name.validate(),
+            Self::Mx(mx) => return mx.exchange.validate(),
+            Self::Soa(soa) => {
+                soa.mname.validate()?;
+                return soa.rname.validate();
+            }
         };
         WireLen::<u16>::auto().resolve_count(len)?;
         Ok(())

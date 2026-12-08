@@ -1,9 +1,12 @@
 //! Domain names and label parsing, including compression-pointer following on decode
 //! (RFC 1035 §3.1, §4.1.4).
 
+use crate::error::DnsError;
+use crate::label::{CompressionPointer, Label};
 use bnb::bin;
 use bnb::bitstream::{BitError, Sink, Source};
 use std::collections::HashMap;
+use std::hash::{Hash, Hasher};
 
 /// The RFC 1035 §3.1 hard cap on a domain name's total on-wire length (the label bytes plus
 /// their length octets plus the root terminator). Enforcing it on decode bounds the
@@ -32,14 +35,9 @@ pub mod error_tag {
 /// fewer hops than this; the bound turns a malicious pointer cycle into a clean error.
 const MAX_POINTER_HOPS: u32 = 128;
 
-/// A domain name: a sequence of labels (each up to 63 bytes), stored as raw bytes.
-///
-/// Labels are kept as raw `Vec<u8>` (not `String`) — dual-use: a non-UTF-8 label is
-/// preserved rather than rejected. On decode, compression pointers (RFC 1035 §4.1.4) are
-/// followed inline, so a decoded `Name` is always fully resolved. On encode, names are
-/// written **uncompressed** by default ([`to_bytes`](crate::Message::to_bytes)); the
-/// [`to_compressed_bytes`](crate::Message::to_compressed_bytes) path emits suffix pointers
-/// via a shared [`CompressionDict`] carried in the sink's scratch.
+/// A resolved DNS name. Display, equality and hashing use the expanded label octets.
+/// [`Self::encoded_name`] also exposes the literal prefix and terminal pointer from decode.
+/// `to_bytes()` writes the full name. Message compression chooses offsets in the new layout.
 ///
 /// Modeled as a `#[bin(codec = …)]` newtype: the label codec travels with the type, so a
 /// `Name` is a plain field anywhere (mark it `#[brw(variable)]` in a fixed parent).
@@ -55,44 +53,230 @@ const MAX_POINTER_HOPS: u32 = 128;
 /// assert!(Name::root().is_root());
 /// ```
 //~ models rfc1035#3.1 part="Name space definitions"
-#[bin(codec(parse = decode_labels, write = encode_labels))]
-#[derive(Clone, Debug, Default, PartialEq, Eq, Hash)]
-pub struct Name(Vec<Vec<u8>>);
+#[bin(codec(parse = decode_labels, write = encode_name))]
+#[derive(Clone, Debug, Default)]
+pub struct Name(NameParts);
+
+/// Resolved octets plus the position and target of the first pointer in the source spelling.
+#[derive(Clone, Debug, Default)]
+struct NameParts {
+    /// All expanded labels, including the suffix reached by a pointer.
+    labels: Vec<Vec<u8>>,
+
+    /// Count of literal prefix labels and the pointer immediately following them.
+    pointer: Option<(u8, CompressionPointer)>,
+}
+
+impl PartialEq for Name {
+    fn eq(&self, other: &Self) -> bool {
+        self.labels() == other.labels()
+    }
+}
+
+impl Eq for Name {}
+
+impl Hash for Name {
+    fn hash<H: Hasher>(&self, state: &mut H) {
+        self.labels().hash(state);
+    }
+}
+
+/// Preserve raw label octets. Call [`Name::validate`] to check their wire representation.
+impl From<Vec<Vec<u8>>> for Name {
+    fn from(labels: Vec<Vec<u8>>) -> Self {
+        Self(NameParts {
+            labels,
+            pointer: None,
+        })
+    }
+}
+
+impl From<Name> for Vec<Vec<u8>> {
+    fn from(name: Name) -> Self {
+        name.0.labels
+    }
+}
+
+/// A name's literal labels and optional terminal pointer in their original order.
+/// An empty sequence denotes root. A pointer's target belongs to the original message.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct EncodedName(Vec<Label>);
+
+impl EncodedName {
+    /// Check literal lengths, the minimum expanded size and terminal pointer placement.
+    ///
+    /// # Errors
+    /// Returns a representation error for a spelling that cannot form a DNS name.
+    pub fn validate(&self) -> Result<(), DnsError> {
+        let mut expanded_len = 1;
+        for (index, label) in self.0.iter().enumerate() {
+            match label {
+                Label::Literal(bytes) => count_literal(bytes, &mut expanded_len)?,
+                Label::Pointer(_) if index + 1 != self.0.len() => {
+                    return Err(DnsError::NotRepresentable(
+                        "DNS pointer must end the name".into(),
+                    ));
+                }
+                Label::Pointer(_) => {}
+            }
+        }
+        Ok(())
+    }
+
+    /// The encoded labels in wire order, excluding the implicit root terminator.
+    #[must_use]
+    pub fn labels(&self) -> &[Label] {
+        &self.0
+    }
+
+    /// Byte length of this spelling, including its terminal pointer or root octet.
+    #[must_use]
+    pub fn byte_len(&self) -> usize {
+        let mut len = 0;
+        for label in &self.0 {
+            match label {
+                Label::Literal(bytes) => len += 1 + bytes.len(),
+                Label::Pointer(_) => return len + 2,
+            }
+        }
+        len + 1
+    }
+}
+
+impl TryFrom<EncodedName> for Name {
+    type Error = DnsError;
+
+    fn try_from(encoded: EncodedName) -> Result<Self, Self::Error> {
+        encoded.validate()?;
+        let mut labels = Vec::with_capacity(encoded.0.len());
+        for label in encoded.0 {
+            match label {
+                Label::Literal(bytes) => labels.push(bytes),
+                Label::Pointer(pointer) => return Err(DnsError::PointerNeedsMessage(pointer)),
+            }
+        }
+        Ok(labels.into())
+    }
+}
+
+/// Constructs a resolved name or its explicitly specified wire spelling.
+#[derive(Debug, Default)]
+pub struct NameBuilder {
+    /// Labels in the order supplied by the caller.
+    labels: Vec<Label>,
+}
+
+impl NameBuilder {
+    /// Append one literal label or terminal pointer.
+    #[must_use]
+    pub fn label(mut self, label: Label) -> Self {
+        self.labels.push(label);
+        self
+    }
+
+    /// Validate the spelling and return its resolved name.
+    ///
+    /// # Errors
+    /// Reports invalid labels, an oversized name or a nonterminal pointer. A terminal
+    /// pointer needs its original message and returns [`DnsError::PointerNeedsMessage`].
+    pub fn build(self) -> Result<Name, DnsError> {
+        EncodedName(self.labels).try_into()
+    }
+
+    /// Build the encoded spelling, preserving an explicit terminal pointer.
+    ///
+    /// # Errors
+    /// Reports invalid literals, a literal prefix too long for a resolved name, or a
+    /// pointer followed by another label.
+    pub fn build_as_specified(self) -> Result<EncodedName, DnsError> {
+        let encoded = EncodedName(self.labels);
+        encoded.validate()?;
+        Ok(encoded)
+    }
+}
+
+/// Account for one literal in an expanded name whose initial byte is the root terminator.
+fn count_literal(bytes: &[u8], expanded_len: &mut usize) -> Result<(), DnsError> {
+    Label::check_literal(bytes)?;
+    *expanded_len += 1 + bytes.len();
+    if *expanded_len > MAX_NAME_LEN {
+        return Err(DnsError::NotRepresentable(format!(
+            "name exceeds the {MAX_NAME_LEN}-byte limit"
+        )));
+    }
+    Ok(())
+}
 
 impl Name {
+    /// Start a name with an empty sequence of labels (root).
+    #[must_use]
+    pub fn builder() -> NameBuilder {
+        NameBuilder::default()
+    }
+
+    /// Check the expanded labels, including values produced by the raw byte-vector conversion.
+    ///
+    /// # Errors
+    /// Reports an invalid literal length or a name longer than 255 octets.
+    pub fn validate(&self) -> Result<(), DnsError> {
+        let mut expanded_len = 1;
+        for label in self.labels() {
+            count_literal(label, &mut expanded_len)?;
+        }
+        Ok(())
+    }
+
+    /// Copy the source spelling, including the first pointer encountered during decode.
+    #[must_use]
+    pub fn encoded_name(&self) -> EncodedName {
+        let prefix_len = self
+            .0
+            .pointer
+            .map_or(self.labels().len(), |(len, _)| usize::from(len));
+        let mut labels: Vec<_> = self.labels()[..prefix_len]
+            .iter()
+            .cloned()
+            .map(Label::Literal)
+            .collect();
+        if let Some((_, pointer)) = self.0.pointer {
+            labels.push(Label::Pointer(pointer));
+        }
+        EncodedName(labels)
+    }
+
     /// The root name (a single empty label — the DNS zero-length terminator).
     #[must_use]
     pub fn root() -> Self {
-        Name(Vec::new())
+        Self::default()
     }
 
     /// Whether this is the root name (no labels).
     #[must_use]
     pub fn is_root(&self) -> bool {
-        self.0.is_empty()
+        self.labels().is_empty()
     }
 
     /// The labels, each as raw bytes.
     #[must_use]
     pub fn labels(&self) -> &[Vec<u8>] {
-        &self.0
+        &self.0.labels
     }
 
     /// The name's on-wire length **uncompressed** (each label = 1 length byte + its
     /// bytes, plus the 1-byte root terminator).
     #[must_use]
     pub fn byte_len(&self) -> usize {
-        self.0.iter().map(|l| l.len() + 1).sum::<usize>() + 1
+        self.labels().iter().map(|l| l.len() + 1).sum::<usize>() + 1
     }
 
     /// Render as a dotted string, lossily decoding each label as UTF-8 (for display).
     /// The root name renders as `"."`.
     #[must_use]
     pub fn to_dotted(&self) -> String {
-        if self.0.is_empty() {
+        if self.labels().is_empty() {
             return ".".to_string();
         }
-        self.0
+        self.labels()
             .iter()
             .map(|l| String::from_utf8_lossy(l))
             .collect::<Vec<_>>()
@@ -107,7 +291,7 @@ impl core::fmt::Display for Name {
 }
 
 impl core::str::FromStr for Name {
-    type Err = crate::DnsError;
+    type Err = DnsError;
 
     /// Parse a dotted name (`"www.example.com"`). A trailing dot / the empty string is the
     /// root. Errors ([`NotRepresentable`](crate::DnsError::NotRepresentable)) on a label over
@@ -122,26 +306,10 @@ impl core::str::FromStr for Name {
         let mut name_len = 1usize; // the root terminator
         for part in s.split('.') {
             let bytes = part.as_bytes();
-            if bytes.is_empty() {
-                return Err(crate::DnsError::NotRepresentable(format!(
-                    "empty label in {s:?}: a name may not contain an empty interior label"
-                )));
-            }
-            if bytes.len() > 63 {
-                return Err(crate::DnsError::NotRepresentable(format!(
-                    "label {part:?} is {} bytes; the maximum is 63",
-                    bytes.len()
-                )));
-            }
-            name_len += 1 + bytes.len();
-            if name_len > MAX_NAME_LEN {
-                return Err(crate::DnsError::NotRepresentable(format!(
-                    "name {s:?} exceeds the {MAX_NAME_LEN}-byte limit"
-                )));
-            }
+            count_literal(bytes, &mut name_len)?;
             labels.push(bytes.to_vec());
         }
-        Ok(Name(labels))
+        Ok(labels.into())
     }
 }
 
@@ -151,7 +319,8 @@ impl core::str::FromStr for Name {
 /// the message** — so this assumes the `Source`'s bit position is message-relative, which
 /// holds when decoding a whole message from a slice (`decode_exact`).
 //~ implements rfc1035#4.1.4 part="Message compression — pointer following"
-fn decode_labels<S: Source>(r: &mut S) -> Result<Vec<Vec<u8>>, BitError> {
+fn decode_labels<S: Source>(r: &mut S) -> Result<NameParts, BitError> {
+    let mut pointer = None;
     let mut labels = Vec::new();
     let mut return_pos: Option<usize> = None;
     let mut hops = 0u32;
@@ -162,10 +331,14 @@ fn decode_labels<S: Source>(r: &mut S) -> Result<Vec<Vec<u8>>, BitError> {
             0b11 => {
                 // Compression pointer: this byte's low 6 bits + the next byte = 14-bit offset.
                 let second = r.read::<u8>()?;
-                let offset = ((usize::from(first & 0x3F)) << 8) | usize::from(second);
+                let target = CompressionPointer::from_wire(first, second);
+
                 // Remember where to resume once (right after the first pointer we take).
                 if return_pos.is_none() {
                     return_pos = Some(r.bit_pos());
+                    let count =
+                        u8::try_from(labels.len()).expect("a 255-byte name has at most 127 labels");
+                    pointer = Some((count, target));
                 }
                 hops += 1;
                 if hops > MAX_POINTER_HOPS {
@@ -175,7 +348,7 @@ fn decode_labels<S: Source>(r: &mut S) -> Result<Vec<Vec<u8>>, BitError> {
                     )
                     .with_tag(error_tag::POINTER_LOOP));
                 }
-                r.seek_to_bit(offset * 8)?;
+                r.seek_to_bit(usize::from(target.offset()) * 8)?;
             }
             0b00 => {
                 if first == 0 {
@@ -206,7 +379,7 @@ fn decode_labels<S: Source>(r: &mut S) -> Result<Vec<Vec<u8>>, BitError> {
     if let Some(pos) = return_pos {
         r.seek_to_bit(pos)?;
     }
-    Ok(labels)
+    Ok(NameParts { labels, pointer })
 }
 
 /// A message-scoped **name-compression dictionary** (RFC 1035 §4.1.4): every label-suffix
@@ -261,6 +434,11 @@ fn label_length(label: &[u8], bit_pos: usize) -> Result<u8, BitError> {
             )
             .with_tag(error_tag::LABEL_TOO_LONG)
         })
+}
+
+/// Encode resolved labels against the layout of the destination message.
+fn encode_name<K: Sink>(parts: &NameParts, w: &mut K) -> Result<(), BitError> {
+    encode_labels(&parts.labels, w)
 }
 
 /// The label-list encoder. **Uncompressed** by default; if the sink carries a
@@ -419,7 +597,7 @@ mod component {
 
     #[test]
     fn oversized_label_is_refused_on_encode() {
-        let n = Name(vec![vec![b'a'; 64]]);
+        let n = Name::from(vec![vec![b'a'; 64]]);
         let mut w = BitWriter::new();
         let err = encode_labels(n.labels(), &mut w).unwrap_err();
         assert_eq!(err.tag(), Some(error_tag::LABEL_TOO_LONG), "got {err:?}");

@@ -346,7 +346,7 @@ impl RecordBuilder {
     /// Returns a required-field or wire-size error.
     pub fn build_as_specified(self) -> Result<Record, DnsError> {
         let record = self.into_record()?;
-        record.data.check_wire_limits()?;
+        record.check_wire_limits()?;
         Ok(record)
     }
 
@@ -389,12 +389,18 @@ impl Record {
         RecordBuilder::default()
     }
 
-    /// Check RDATA size limits and compare the declared and payload type by wire code.
+    /// Verify owner and payload representability on both construction paths.
+    fn check_wire_limits(&self) -> Result<(), DnsError> {
+        self.name.validate()?;
+        self.data.check_wire_limits()
+    }
+
+    /// Check owner and RDATA wire limits and compare the declared and payload type by wire code.
     ///
     /// # Errors
     /// Returns a wire-size error or [`DnsError::RecordTypeMismatch`].
     pub fn validate(&self) -> Result<(), DnsError> {
-        self.data.check_wire_limits()?;
+        self.check_wire_limits()?;
         let actual = self.data.record_type();
         if u16::from(self.rtype) == u16::from(actual) {
             Ok(())

@@ -1,8 +1,8 @@
 //! Construction through the public DNS builders.
 
 use dns::{
-    DnsError, Header, Message, Mx, Name, QClass, QType, Question, RClass, RData, RType, Record,
-    RecordBuilder, Soa, State, WireLen,
+    CompressionPointer, DnsError, Header, Label, Message, Mx, Name, QClass, QType, Question,
+    RClass, RData, RType, Record, RecordBuilder, Soa, State, WireLen,
 };
 
 #[test]
@@ -256,5 +256,84 @@ fn both_build_paths_enforce_wire_widths() {
             Record::builder_for(".", data).build_as_specified(),
             Err(DnsError::Codec(_))
         ));
+    }
+}
+
+#[test]
+fn label_builders_check_octets_and_pointer_width() {
+    for len in [0, 1, 63, 64] {
+        let literal = || Label::builder().literal(vec![0xff; len]);
+        for built in [literal().build(), literal().build_as_specified()] {
+            assert_eq!(built.is_ok(), (1..=63).contains(&len));
+        }
+    }
+    assert!(Label::builder().build().is_err());
+    for offset in [0, 0x3fff, 0x4000, usize::MAX] {
+        let pointer = CompressionPointer::builder(offset);
+        for built in [pointer.build(), pointer.build_as_specified()] {
+            assert_eq!(built.is_ok(), offset <= 0x3fff);
+            if let Ok(pointer) = built {
+                assert_eq!(usize::from(pointer.offset()), offset);
+            }
+        }
+    }
+}
+
+#[test]
+fn name_builder_checks_spelling_and_preserves_unresolved_pointers() {
+    let pointer = CompressionPointer::builder(12).build().unwrap();
+    let label = Label::builder().pointer(pointer).build().unwrap();
+    let name = || {
+        Name::builder()
+            .label(Label::Literal(vec![0xff]))
+            .label(label.clone())
+    };
+    assert!(matches!(name().build(), Err(DnsError::PointerNeedsMessage(p)) if p == pointer));
+    let encoded = name().build_as_specified().unwrap();
+    assert_eq!(
+        encoded.labels(),
+        &[Label::Literal(vec![0xff]), label.clone()]
+    );
+    assert_eq!(encoded.byte_len(), 4);
+    let nonterminal = || name().label(Label::Literal(vec![1]));
+    assert!(nonterminal().build().is_err());
+    assert!(nonterminal().build_as_specified().is_err());
+
+    let literal = Name::builder()
+        .label(Label::Literal(vec![0xff]))
+        .build()
+        .unwrap();
+    assert_eq!(literal.to_bytes().unwrap(), [1, 0xff, 0]);
+    assert!(Name::builder().build().unwrap().is_root());
+    assert_eq!(Name::builder().build_as_specified().unwrap().byte_len(), 1);
+}
+
+#[test]
+fn name_builder_enforces_the_expanded_length_boundary() {
+    let name = |last| {
+        let mut name = Name::builder();
+        for len in [63, 63, 63, last] {
+            name = name.label(Label::Literal(vec![b'x'; len]));
+        }
+        name
+    };
+    assert_eq!(name(61).build().unwrap().byte_len(), 255);
+    assert!(name(62).build().is_err());
+    assert!(name(62).build_as_specified().is_err());
+}
+
+#[test]
+fn raw_name_conversions_can_be_revalidated() {
+    for bytes in [vec![], vec![0; 64]] {
+        let name = Name::from(vec![bytes]);
+        assert!(name.validate().is_err());
+        assert!(Name::try_from(name.encoded_name()).is_err());
+        assert!(
+            address_record(RType::A)
+                .name(name.clone())
+                .build_as_specified()
+                .is_err()
+        );
+        assert!(Record::builder_for(".", RData::Ns(name)).build().is_err());
     }
 }

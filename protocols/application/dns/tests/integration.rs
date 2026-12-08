@@ -3,7 +3,8 @@
 //! structure; uncompressed messages must round-trip byte-identically.
 
 mod integration {
-    use dns::{Message, RData, RType};
+    use dns::{Label, Message, Name, RData, RType};
+    use std::collections::HashSet;
     use std::net::Ipv4Addr;
 
     /// An `example.com`/`www.example.com` A response, **uncompressed** on the wire.
@@ -67,6 +68,18 @@ mod integration {
             panic!("expected CNAME, got {:?}", msg.answers[0].data);
         };
         assert_eq!(target.to_string(), "www.example.com");
+
+        let owner = &msg.answers[0].name;
+        let spelling = owner.encoded_name();
+        assert!(
+            matches!(spelling.labels(), [Label::Literal(www), Label::Pointer(p)]
+            if www == b"www" && p.offset() == 12)
+        );
+        assert_eq!(spelling.byte_len(), 6);
+        assert_eq!(owner.byte_len(), 17);
+        assert!(matches!(target.encoded_name().labels(), [Label::Pointer(p)] if p.offset() == 29));
+        let literal: Name = "www.example.com".parse().unwrap();
+        assert_eq!(HashSet::from([owner, target, &literal]).len(), 1);
 
         // RFC 1035 §4.2.2 TCP framing: own the u16-length envelope first, then decode
         // the compressed DNS message at offset zero (compression pointers are relative

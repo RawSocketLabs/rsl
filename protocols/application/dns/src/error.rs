@@ -1,5 +1,6 @@
 //! The crate error type.
 
+use crate::label::CompressionPointer;
 use crate::record::RType;
 use bnb::BuilderError;
 use thiserror::Error;
@@ -19,6 +20,10 @@ pub enum DnsError {
     /// A compression pointer that could not be followed (loop, or out of range).
     #[error("bad compression pointer: {0}")]
     BadPointer(String),
+
+    /// Resolving the terminal pointer in a standalone name requires its original message.
+    #[error("DNS name needs message context for pointer {0:?}")]
+    PointerNeedsMessage(CompressionPointer),
 
     /// A value that cannot be represented on the wire (e.g. a label over 63 bytes, a
     /// character-string over 255). Construction-side only — the parser stays permissive.
