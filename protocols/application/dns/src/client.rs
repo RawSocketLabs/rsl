@@ -14,7 +14,7 @@
 //! }
 //! ```
 
-use crate::{Message, QClass, QType, Question, RData};
+use crate::{Message, QType, Question, RData};
 use bnb::bitstream::{BitError, ErrorKind};
 use bnb::{DatagramSocket, MessageDatagram};
 use deps::rand::RngExt;
@@ -174,11 +174,7 @@ impl Resolver {
 
     /// Build a recursive query message (random id, RD set) for `name`/`qtype`.
     fn build_query(name: &str, qtype: QType) -> Result<Message, ResolveError> {
-        let question = Question {
-            name: name.parse()?,
-            qtype,
-            qclass: QClass::Internet,
-        };
+        let question = Question::builder().name_str(name)?.qtype(qtype).build()?;
         Ok(Message::query(deps::rand::rng().random::<u16>(), question))
     }
 
@@ -267,6 +263,7 @@ fn is_timeout(e: &BitError) -> bool {
 #[cfg(test)]
 mod component {
     use super::*;
+    use crate::QClass;
     use crate::{Header, Record, State};
     use bnb::MockDatagramSocket;
 

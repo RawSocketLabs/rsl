@@ -12,21 +12,21 @@ use dns::{Header, Message, State, WireLen};
 fn main() {
     // A header claiming FIVE answers while carrying none: `ancount` is pinned to the lie,
     // the other three counts auto-derive (to 0) from their empty sections.
-    let header = Header {
-        id: 0x0001,
-        state: State::new().with_response(true),
-        qdcount: WireLen::auto(),
-        ancount: WireLen::set(5), // ← the lie
-        nscount: WireLen::auto(),
-        arcount: WireLen::auto(),
-    };
-    let forged = Message {
-        header,
-        questions: vec![],
-        answers: vec![], // reality: empty
-        authorities: vec![],
-        additional: vec![],
-    };
+    let header = Header::builder()
+        .id(1)
+        .state(
+            State::builder()
+                .response(true)
+                .build()
+                .expect("valid response flags"),
+        )
+        .ancount(WireLen::set(5))
+        .build()
+        .expect("representable header");
+    let forged = Message::builder()
+        .header(header)
+        .build_as_specified()
+        .expect("valid wire fields");
 
     let wire = forged.to_bytes().expect("encodes");
     println!("forged header claims ancount=5 with an empty answer section:");

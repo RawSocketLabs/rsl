@@ -4,6 +4,7 @@
 //! DNSSEC family and anything unregistered — is preserved as [`RData::Custom`] raw bytes
 //! rather than misparsed (the dual-use rule: never reject or corrupt representable input).
 
+use crate::builder::field_builder;
 use crate::error::DnsError;
 use crate::name::Name;
 use crate::record::RType;
@@ -11,7 +12,7 @@ use bnb::{WireLen, bin};
 use std::net::{Ipv4Addr, Ipv6Addr};
 
 /// The SOA (Start Of Authority) record data (RFC 1035 §3.3.13).
-#[bin(big)]
+#[bin(big, no_builder)]
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Soa {
     /// The primary name server for the zone.
@@ -41,7 +42,7 @@ pub struct Soa {
 }
 
 /// The MX (mail exchange) record data (RFC 1035 §3.3.9).
-#[bin(big)]
+#[bin(big, no_builder)]
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Mx {
     /// Preference (lower is preferred).
@@ -51,6 +52,60 @@ pub struct Mx {
     #[brw(variable)]
     #[bw(write_with = crate::name::write_name_uncompressed)]
     pub exchange: Name,
+}
+
+field_builder!(
+    Mx,
+    MxBuilder,
+    required {
+        preference: u16,
+        exchange: Name
+    },
+    defaults {}
+);
+field_builder!(
+    Soa,
+    SoaBuilder,
+    required {
+        mname: Name,
+        rname: Name,
+        serial: u32,
+        refresh: u32,
+        retry: u32,
+        expire: u32,
+        minimum: u32
+    },
+    defaults {}
+);
+
+impl Mx {
+    fn check_structure(&self) -> crate::Result<()> {
+        self.exchange.check_structure()
+    }
+
+    /// Validate the mail exchange name.
+    ///
+    /// # Errors
+    /// Returns the exchange name's validation error.
+    pub fn validate(&self) -> crate::Result<()> {
+        self.exchange.validate()
+    }
+}
+
+impl Soa {
+    fn check_structure(&self) -> crate::Result<()> {
+        self.mname.check_structure()?;
+        self.rname.check_structure()
+    }
+
+    /// Validate the primary server and responsible mailbox names.
+    ///
+    /// # Errors
+    /// Returns the first name validation error.
+    pub fn validate(&self) -> crate::Result<()> {
+        self.mname.validate()?;
+        self.rname.validate()
+    }
 }
 
 impl MxBuilder {
@@ -225,15 +280,51 @@ impl RData {
             }
 
             Self::A(_) | Self::Aaaa(_) => return Ok(()),
-            Self::Ns(name) | Self::Cname(name) | Self::Ptr(name) => return name.validate(),
-            Self::Mx(mx) => return mx.exchange.validate(),
+            Self::Ns(name) | Self::Cname(name) | Self::Ptr(name) => return name.check_structure(),
+            Self::Mx(mx) => return mx.exchange.check_structure(),
             Self::Soa(soa) => {
-                soa.mname.validate()?;
-                return soa.rname.validate();
+                soa.mname.check_structure()?;
+                return soa.rname.check_structure();
             }
         };
         WireLen::<u16>::auto().resolve_count(len)?;
         Ok(())
+    }
+
+    /// Typed names in their wire order; opaque payloads never supply pointer targets.
+    pub(crate) fn names(&self) -> impl Iterator<Item = &Name> {
+        let names = match self {
+            Self::Ns(n) | Self::Cname(n) | Self::Ptr(n) => [Some(n), None],
+            Self::Mx(mx) => [Some(&mx.exchange), None],
+            Self::Soa(soa) => [Some(&soa.mname), Some(&soa.rname)],
+            _ => [None, None],
+        };
+        names.into_iter().flatten()
+    }
+
+    /// Typed names in their wire order; opaque payloads never supply pointer targets.
+    pub(crate) fn names_mut(&mut self) -> impl Iterator<Item = &mut Name> {
+        let names = match self {
+            Self::Ns(n) | Self::Cname(n) | Self::Ptr(n) => [Some(n), None],
+            Self::Mx(mx) => [Some(&mut mx.exchange), None],
+            Self::Soa(soa) => [Some(&mut soa.mname), Some(&mut soa.rname)],
+            _ => [None, None],
+        };
+        names.into_iter().flatten()
+    }
+
+    /// RDATA length using the supplied measurement for each name field.
+    pub(crate) fn len_with(&self, measure: fn(&Name) -> usize) -> usize {
+        match self {
+            Self::A(_) => 4,
+            Self::Aaaa(_) => 16,
+            Self::Ns(n) | Self::Cname(n) | Self::Ptr(n) => measure(n),
+            Self::Mx(mx) => 2 + measure(&mx.exchange),
+            Self::Soa(soa) => 20 + measure(&soa.mname) + measure(&soa.rname),
+            Self::Txt { bytes } | Self::Opt { bytes } | Self::Custom { bytes, .. } => bytes.len(),
+            Self::Srv { target, .. } => 6 + target.len(),
+            Self::Caa { tag, value, .. } => 2 + tag.len() + value.len(),
+        }
     }
 
     /// The record type corresponding to this data, preserving a custom type verbatim.

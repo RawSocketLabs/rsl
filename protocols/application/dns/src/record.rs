@@ -1,10 +1,11 @@
 //! Resource-record framing: the [`RType`]/[`RClass`] registries and the [`Record`]
 //! wrapper (RFC 1035 §4.1.3).
 
+use crate::builder::field_builder;
 use crate::error::DnsError;
 use crate::name::Name;
 use crate::rdata::{RData, RDataCtx};
-use bnb::{BitEnum, BuilderError, NormalizeEnumAliases, WireLen, bin};
+use bnb::{BitEnum, WireLen, bin};
 
 /// The DNS resource-record TYPE (the IANA RR-type registry).
 ///
@@ -235,7 +236,7 @@ pub enum RClass {
 /// The RDATA is dispatched by `rtype`, with `rdlength` passed down so length-driven and
 /// unknown records size correctly (unknown types keep their raw bytes — dual-use).
 //~ models rfc1035#4.1.3 part="Resource record format"
-#[bin(big, no_builder)]
+#[bin(big, read_only)]
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Record {
     /// The owner domain name (compression pointers are followed on decode).
@@ -254,7 +255,6 @@ pub struct Record {
     /// The RDATA length in bytes. Left [`auto()`](WireLen::auto) (the default) it derives
     /// from the encoded size of `data`; [`set`](WireLen::set) it to forge a length that
     /// disagrees (dual-use). Passed to `data`'s decode as its byte budget.
-    #[bw(auto_len = bytes(data))]
     pub rdlength: WireLen<u16>,
 
     /// The typed record data, dispatched by `rtype`.
@@ -262,106 +262,7 @@ pub struct Record {
     pub data: RData,
 }
 
-/// Builds a resource record from its individual wire fields.
-///
-/// Missing fields produce [`DnsError::Builder`] with the original [`BuilderError`].
-/// Both build methods normalize enum aliases to their named wire equivalents.
-#[derive(Debug, Default)]
-pub struct RecordBuilder {
-    /// The owner domain name.
-    name: Option<Name>,
-
-    /// The declared record type.
-    rtype: Option<RType>,
-
-    /// The record class.
-    class: Option<RClass>,
-
-    /// Time-to-live in seconds.
-    ttl: Option<u32>,
-
-    /// The supplied length or an automatically derived length.
-    rdlength: WireLen<u16>,
-
-    /// The record payload.
-    data: Option<RData>,
-}
-
-impl RecordBuilder {
-    /// Set the owner domain name.
-    #[must_use]
-    pub fn name(mut self, name: Name) -> Self {
-        self.name = Some(name);
-        self
-    }
-
-    /// Set the declared record type.
-    #[must_use]
-    pub fn rtype(mut self, rtype: RType) -> Self {
-        self.rtype = Some(rtype);
-        self
-    }
-
-    /// Set the record class.
-    #[must_use]
-    pub fn class(mut self, class: RClass) -> Self {
-        self.class = Some(class);
-        self
-    }
-
-    /// Set the time-to-live in seconds.
-    #[must_use]
-    pub fn ttl(mut self, ttl: u32) -> Self {
-        self.ttl = Some(ttl);
-        self
-    }
-
-    /// Set the RDATA length field.
-    #[must_use]
-    pub fn rdlength(mut self, rdlength: WireLen<u16>) -> Self {
-        self.rdlength = rdlength;
-        self
-    }
-
-    /// Set the record payload.
-    #[must_use]
-    pub fn data(mut self, data: RData) -> Self {
-        self.data = Some(data);
-        self
-    }
-
-    /// Build the record and validate its declared type against its RDATA.
-    ///
-    /// # Errors
-    /// Returns a required-field, wire-size or record-type error.
-    pub fn build(self) -> Result<Record, DnsError> {
-        let record = self.into_record()?;
-        record.validate()?;
-        Ok(record)
-    }
-
-    /// Honor explicit field choices, including a type that disagrees with the RDATA.
-    ///
-    /// # Errors
-    /// Returns a required-field or wire-size error.
-    pub fn build_as_specified(self) -> Result<Record, DnsError> {
-        let record = self.into_record()?;
-        record.check_wire_limits()?;
-        Ok(record)
-    }
-
-    fn into_record(self) -> Result<Record, DnsError> {
-        Ok(Record {
-            name: self.name.ok_or(BuilderError::MissingField("name"))?,
-            rtype: self.rtype.ok_or(BuilderError::MissingField("rtype"))?,
-            class: self.class.ok_or(BuilderError::MissingField("class"))?,
-            ttl: self.ttl.ok_or(BuilderError::MissingField("ttl"))?,
-            rdlength: self.rdlength,
-            data: self.data.ok_or(BuilderError::MissingField("data"))?,
-        }
-        .into_normalized_enum_aliases())
-    }
-}
+field_builder!(Record, RecordBuilder, required { name:Name, rtype:RType, class:RClass, ttl:u32, data:RData }, defaults { rdlength:WireLen<u16> = WireLen::auto() });
 
 /// Builds a record with Internet class, zero TTL, and automatic RDATA length.
 ///
@@ -383,24 +284,52 @@ pub struct RecordDataBuilder {
 }
 
 impl Record {
-    /// Start a builder that accepts each wire field individually.
-    #[must_use]
-    pub fn builder() -> RecordBuilder {
-        RecordBuilder::default()
+    /// Verify owner and payload representability on both construction paths.
+    pub(crate) fn check_structure(&self) -> Result<(), DnsError> {
+        self.name.check_structure()?;
+        self.data.check_wire_limits()
     }
 
-    /// Verify owner and payload representability on both construction paths.
-    fn check_wire_limits(&self) -> Result<(), DnsError> {
-        self.name.validate()?;
-        self.data.check_wire_limits()
+    /// A matching source or requested length follows the RDATA when its spelling changes.
+    pub(crate) fn length_matches(&self, declared: u16) -> bool {
+        let len = usize::from(declared);
+        len == self.data.len_with(Name::requested_len)
+            || (self.data.names().any(Name::observed_pointer)
+                && len == self.data.len_with(Name::spelling_len))
     }
 
     /// Check owner and RDATA wire limits and compare the declared and payload type by wire code.
     ///
     /// # Errors
-    /// Returns a wire-size error or [`DnsError::RecordTypeMismatch`].
+    /// Reports invalid names, inconsistent lengths, and mismatched record types.
     pub fn validate(&self) -> Result<(), DnsError> {
-        self.check_wire_limits()?;
+        self.check_structure()?;
+        self.name.check_policy(crate::CompressionPolicy::Allow)?;
+        for name in self.data.names() {
+            name.check_policy(crate::CompressionPolicy::Allow)?;
+        }
+        if let RData::Caa {
+            tag_length, tag, ..
+        } = &self.data
+        {
+            if usize::from(*tag_length) != tag.len() {
+                return Err(DnsError::LengthMismatch {
+                    field: "tag_length",
+                    declared: u16::from(*tag_length),
+                    actual: tag.len(),
+                });
+            }
+        }
+        if let WireLen::Set(declared) = self.rdlength {
+            if !self.length_matches(declared) {
+                let actual = self.data.len_with(Name::requested_len);
+                return Err(DnsError::LengthMismatch {
+                    field: "rdlength",
+                    declared,
+                    actual,
+                });
+            }
+        }
         let actual = self.data.record_type();
         if u16::from(self.rtype) == u16::from(actual) {
             Ok(())

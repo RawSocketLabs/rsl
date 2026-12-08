@@ -1,12 +1,18 @@
 //! Domain names and label parsing, including compression-pointer following on decode
 //! (RFC 1035 §3.1, §4.1.4).
 
+use crate::Message;
+use crate::compression::{
+    Compatible, CompressionPolicy, Flexible, LiteralOutput, NoPointer, WithPointer,
+};
 use crate::error::DnsError;
 use crate::label::{CompressionPointer, Label};
 use bnb::bin;
 use bnb::bitstream::{BitError, Sink, Source};
 use std::collections::HashMap;
 use std::hash::{Hash, Hasher};
+use std::marker::PhantomData;
+use std::sync::Arc;
 
 /// The RFC 1035 §3.1 hard cap on a domain name's total on-wire length (the label bytes plus
 /// their length octets plus the root terminator). Enforcing it on decode bounds the
@@ -65,6 +71,15 @@ struct NameParts {
 
     /// Count of literal prefix labels and the pointer immediately following them.
     pointer: Option<(u8, CompressionPointer)>,
+
+    /// A caller-requested pointer must match its original suffix in the output layout.
+    pinned: bool,
+
+    /// Permission for the whole name.
+    policy: CompressionPolicy,
+
+    /// Per-label overrides, empty when every label permits compression.
+    policies: Vec<CompressionPolicy>,
 }
 
 impl PartialEq for Name {
@@ -86,7 +101,7 @@ impl From<Vec<Vec<u8>>> for Name {
     fn from(labels: Vec<Vec<u8>>) -> Self {
         Self(NameParts {
             labels,
-            pointer: None,
+            ..NameParts::default()
         })
     }
 }
@@ -100,7 +115,13 @@ impl From<Name> for Vec<Vec<u8>> {
 /// A name's literal labels and optional terminal pointer in their original order.
 /// An empty sequence denotes root. A pointer's target belongs to the original message.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
-pub struct EncodedName(Vec<Label>);
+pub struct EncodedName {
+    /// Labels as supplied by the caller or observed on the wire.
+    labels: Vec<Label>,
+
+    /// Permission inherited by each label.
+    policy: CompressionPolicy,
+}
 
 impl EncodedName {
     /// Check literal lengths, the minimum expanded size and terminal pointer placement.
@@ -108,38 +129,124 @@ impl EncodedName {
     /// # Errors
     /// Returns a representation error for a spelling that cannot form a DNS name.
     pub fn validate(&self) -> Result<(), DnsError> {
-        let mut expanded_len = 1;
-        for (index, label) in self.0.iter().enumerate() {
-            match label {
-                Label::Literal(bytes) => count_literal(bytes, &mut expanded_len)?,
-                Label::Pointer(_) if index + 1 != self.0.len() => {
-                    return Err(DnsError::NotRepresentable(
-                        "DNS pointer must end the name".into(),
-                    ));
-                }
-                Label::Pointer(_) => {}
+        self.check_structure()?;
+        self.check_policy(CompressionPolicy::Allow)
+    }
+
+    fn check_policy(&self, outer: CompressionPolicy) -> Result<(), DnsError> {
+        if let Some(Label::Pointer { target, policy }) = self.labels.last() {
+            let policy = outer.max(self.policy).max(*policy);
+            if policy != CompressionPolicy::Allow {
+                return Err(DnsError::PointerForbidden {
+                    slot: None,
+                    pointer: *target,
+                    label_index: self.labels.len() - 1,
+                    policy,
+                });
             }
         }
         Ok(())
     }
 
+    fn check_structure(&self) -> Result<(), DnsError> {
+        let mut expanded_len = 1;
+        for (index, label) in self.labels.iter().enumerate() {
+            match label {
+                Label::Literal { bytes, .. } => count_literal(bytes, &mut expanded_len)?,
+                Label::Pointer { .. } if index + 1 != self.labels.len() => {
+                    return Err(DnsError::NotRepresentable(
+                        "DNS pointer must end the name".into(),
+                    ));
+                }
+                Label::Pointer { .. } => {}
+            }
+        }
+        Ok(())
+    }
+
+    /// Permission inherited by the encoded labels.
+    #[must_use]
+    pub fn compression_policy(&self) -> CompressionPolicy {
+        self.policy
+    }
+
     /// The encoded labels in wire order, excluding the implicit root terminator.
     #[must_use]
     pub fn labels(&self) -> &[Label] {
-        &self.0
+        &self.labels
     }
 
     /// Byte length of this spelling, including its terminal pointer or root octet.
     #[must_use]
     pub fn byte_len(&self) -> usize {
         let mut len = 0;
-        for label in &self.0 {
+        for label in &self.labels {
             match label {
-                Label::Literal(bytes) => len += 1 + bytes.len(),
-                Label::Pointer(_) => return len + 2,
+                Label::Literal { bytes, .. } => len += 1 + bytes.len(),
+                Label::Pointer { .. } => return len + 2,
             }
         }
         len + 1
+    }
+}
+
+impl EncodedName {
+    /// Resolve a name against the eligible boundaries in a message's compressed layout.
+    ///
+    /// # Errors
+    /// Returns a policy, target or length error if the requested name cannot be resolved.
+    pub fn resolve_in(self, message: &Message) -> Result<Name, DnsError> {
+        let layout = message.compression_layout()?;
+        self.resolve(Some(&layout), message.compression, true)
+    }
+
+    pub(crate) fn resolve(
+        self,
+        layout: Option<&CompressionDict>,
+        outer: CompressionPolicy,
+        checked: bool,
+    ) -> Result<Name, DnsError> {
+        self.check_structure()?;
+        if checked {
+            self.check_policy(outer)?;
+        }
+        let mut parts = NameParts {
+            policy: self.policy,
+            ..NameParts::default()
+        };
+        if self
+            .labels
+            .iter()
+            .any(|label| label.compression_policy() != CompressionPolicy::Allow)
+        {
+            parts.policies = self.labels.iter().map(Label::compression_policy).collect();
+        }
+        for label in self.labels {
+            match label {
+                Label::Literal { bytes, .. } => parts.labels.push(bytes),
+                Label::Pointer { target, .. } => {
+                    let layout = layout.ok_or(DnsError::PointerNeedsMessage(target))?;
+                    let suffix = if checked {
+                        layout.target(target)?
+                    } else {
+                        layout
+                            .structural_targets
+                            .as_ref()
+                            .and_then(|all| all.get(&target.offset()))
+                            .map(AsRef::as_ref)
+                            .map_or_else(|| layout.target(target), Ok)?
+                    };
+                    let index = u8::try_from(parts.labels.len())
+                        .expect("bounded name has at most 127 labels");
+                    parts.pointer = Some((index, target));
+                    parts.pinned = true;
+                    parts.labels.extend(suffix.iter().cloned());
+                }
+            }
+        }
+        let name = Name(parts);
+        name.check_structure()?;
+        Ok(name)
     }
 }
 
@@ -147,51 +254,97 @@ impl TryFrom<EncodedName> for Name {
     type Error = DnsError;
 
     fn try_from(encoded: EncodedName) -> Result<Self, Self::Error> {
-        encoded.validate()?;
-        let mut labels = Vec::with_capacity(encoded.0.len());
-        for label in encoded.0 {
-            match label {
-                Label::Literal(bytes) => labels.push(bytes),
-                Label::Pointer(pointer) => return Err(DnsError::PointerNeedsMessage(pointer)),
-            }
-        }
-        Ok(labels.into())
+        encoded.resolve(None, CompressionPolicy::Allow, true)
     }
 }
 
 /// Constructs a resolved name or its explicitly specified wire spelling.
 #[derive(Debug, Default)]
-pub struct NameBuilder {
+pub struct NameBuilder<P = Flexible, T = NoPointer> {
     /// Labels in the order supplied by the caller.
     labels: Vec<Label>,
+
+    /// Permission inherited by the labels.
+    policy: CompressionPolicy,
+
+    /// Static permission and pointer choices.
+    state: PhantomData<(P, T)>,
 }
 
-impl NameBuilder {
-    /// Append one literal label or terminal pointer.
+impl<P, T> NameBuilder<P, T> {
+    fn state<A, B>(self, policy: CompressionPolicy) -> NameBuilder<A, B> {
+        NameBuilder {
+            labels: self.labels,
+            policy,
+            state: PhantomData,
+        }
+    }
+
+    /// Append a label selected at runtime.
     #[must_use]
     pub fn label(mut self, label: Label) -> Self {
         self.labels.push(label);
         self
     }
 
-    /// Validate the spelling and return its resolved name.
-    ///
-    /// # Errors
-    /// Reports invalid labels, an oversized name or a nonterminal pointer. A terminal
-    /// pointer needs its original message and returns [`DnsError::PointerNeedsMessage`].
-    pub fn build(self) -> Result<Name, DnsError> {
-        EncodedName(self.labels).try_into()
+    /// Set a runtime permission for this name.
+    #[must_use]
+    pub fn compression_policy(self, policy: CompressionPolicy) -> NameBuilder<Flexible, T> {
+        self.state(policy)
     }
 
-    /// Build the encoded spelling, preserving an explicit terminal pointer.
+    /// Statically require literal output.
+    #[must_use]
+    pub fn literal_only(self) -> NameBuilder<LiteralOutput, T> {
+        self.state(CompressionPolicy::LiteralOnly)
+    }
+
+    /// Statically exclude this name from compression and future references.
+    #[must_use]
+    pub fn never_compress(self) -> NameBuilder<LiteralOutput, T> {
+        self.state(CompressionPolicy::Never)
+    }
+
+    /// Append a statically known terminal pointer.
+    #[must_use]
+    pub fn pointer(mut self, pointer: CompressionPointer) -> NameBuilder<P, WithPointer> {
+        self.labels.push(Label::pointer(pointer));
+        let policy = self.policy;
+        self.state(policy)
+    }
+
+    /// Preserve the requested spelling and check its representation.
     ///
     /// # Errors
-    /// Reports invalid literals, a literal prefix too long for a resolved name, or a
-    /// pointer followed by another label.
+    /// Rejects invalid literal lengths and nonterminal pointers.
     pub fn build_as_specified(self) -> Result<EncodedName, DnsError> {
-        let encoded = EncodedName(self.labels);
-        encoded.validate()?;
+        let encoded = EncodedName {
+            labels: self.labels,
+            policy: self.policy,
+        };
+        encoded.check_structure()?;
         Ok(encoded)
+    }
+}
+
+impl<P, T> NameBuilder<P, T>
+where
+    (P, T): Compatible,
+{
+    /// Validate and build a standalone name.
+    ///
+    /// # Errors
+    /// A pointer requires message context; use [`Self::build_in`] to resolve it.
+    pub fn build(self) -> Result<Name, DnsError> {
+        self.build_as_specified()?.try_into()
+    }
+
+    /// Validate and resolve against the compressed layout of an existing message.
+    ///
+    /// # Errors
+    /// Reports invalid labels, prohibited pointers, or an ineligible target offset.
+    pub fn build_in(self, message: &Message) -> Result<Name, DnsError> {
+        self.build_as_specified()?.resolve_in(message)
     }
 }
 
@@ -219,6 +372,45 @@ impl Name {
     /// # Errors
     /// Reports an invalid literal length or a name longer than 255 octets.
     pub fn validate(&self) -> Result<(), DnsError> {
+        self.check_structure()?;
+        self.check_policy(CompressionPolicy::Allow)
+    }
+
+    pub(crate) fn check_policy(&self, outer: CompressionPolicy) -> Result<(), DnsError> {
+        if let Some((index, pointer)) = self.pin() {
+            let policy = self.label_policy(index).max(outer);
+            if policy != CompressionPolicy::Allow {
+                return Err(DnsError::PointerForbidden {
+                    slot: None,
+                    pointer,
+                    label_index: index,
+                    policy,
+                });
+            }
+        }
+        Ok(())
+    }
+
+    /// The permission applied to the whole name.
+    #[must_use]
+    pub fn compression_policy(&self) -> CompressionPolicy {
+        self.0.policy
+    }
+
+    pub(crate) fn label_policy(&self, index: usize) -> CompressionPolicy {
+        self.0
+            .policy
+            .max(self.0.policies.get(index).copied().unwrap_or_default())
+    }
+
+    pub(crate) fn pin(&self) -> Option<(usize, CompressionPointer)> {
+        self.0
+            .pointer
+            .filter(|_| self.0.pinned)
+            .map(|(i, p)| (usize::from(i), p))
+    }
+
+    pub(crate) fn check_structure(&self) -> Result<(), DnsError> {
         let mut expanded_len = 1;
         for label in self.labels() {
             count_literal(label, &mut expanded_len)?;
@@ -236,12 +428,43 @@ impl Name {
         let mut labels: Vec<_> = self.labels()[..prefix_len]
             .iter()
             .cloned()
-            .map(Label::Literal)
+            .map(Label::literal)
             .collect();
         if let Some((_, pointer)) = self.0.pointer {
-            labels.push(Label::Pointer(pointer));
+            labels.push(Label::pointer(pointer));
         }
-        EncodedName(labels)
+        for (label, policy) in labels.iter_mut().zip(&self.0.policies) {
+            label.set_policy(*policy);
+        }
+        EncodedName {
+            labels,
+            policy: self.0.policy,
+        }
+    }
+
+    pub(crate) fn requested_len(&self) -> usize {
+        if self.pin().is_some() {
+            self.spelling_len()
+        } else {
+            self.byte_len()
+        }
+    }
+
+    pub(crate) fn observed_pointer(&self) -> bool {
+        self.0.pointer.is_some() && !self.0.pinned
+    }
+
+    /// Length of the source spelling before a decoded pointer was expanded.
+    pub(crate) fn spelling_len(&self) -> usize {
+        self.0.pointer.map_or_else(
+            || self.byte_len(),
+            |(index, _)| {
+                2 + self.labels()[..usize::from(index)]
+                    .iter()
+                    .map(|l| 1 + l.len())
+                    .sum::<usize>()
+            },
+        )
     }
 
     /// The root name (a single empty label — the DNS zero-length terminator).
@@ -379,8 +602,15 @@ fn decode_labels<S: Source>(r: &mut S) -> Result<NameParts, BitError> {
     if let Some(pos) = return_pos {
         r.seek_to_bit(pos)?;
     }
-    Ok(NameParts { labels, pointer })
+    Ok(NameParts {
+        labels,
+        pointer,
+        ..NameParts::default()
+    })
 }
+
+/// Shared expanded suffix stored once for all equivalent target boundaries.
+type Suffix = Arc<[Vec<u8>]>;
 
 /// A message-scoped **name-compression dictionary** (RFC 1035 §4.1.4): every label-suffix
 /// written during an encode is recorded at its byte offset, so a later name ending in the
@@ -395,8 +625,20 @@ fn decode_labels<S: Source>(r: &mut S) -> Result<NameParts, BitError> {
 /// [`Message::to_compressed_bytes`]: crate::Message::to_compressed_bytes
 #[derive(Debug, Default)]
 pub struct CompressionDict {
-    /// First encodable byte offset in this message for each exact label suffix.
-    offsets: HashMap<Vec<Vec<u8>>, u16>,
+    /// Earliest eligible boundary for an automatically substituted suffix.
+    offsets: HashMap<Suffix, u16>,
+
+    /// Eligible emitted boundaries, their expanded suffixes and pointer depths.
+    targets: HashMap<u16, (Suffix, u32)>,
+
+    /// Ineligible literal boundaries retained only while assembling a structural value.
+    structural_targets: Option<HashMap<u16, Suffix>>,
+
+    /// Effective message permission.
+    pub(crate) policy: CompressionPolicy,
+
+    /// Next byte offset used when reporting a lookup failure.
+    pub(crate) position: usize,
 }
 
 impl CompressionDict {
@@ -406,20 +648,159 @@ impl CompressionDict {
         Self::default()
     }
 
-    /// The byte offset of a prior occurrence of exactly this label-suffix, if recorded.
+    /// Private candidate dictionary for an atomic write to an existing sink.
+    pub(crate) fn snapshot(&self) -> Self {
+        Self {
+            offsets: self.offsets.clone(),
+            targets: self.targets.clone(),
+            structural_targets: self.structural_targets.clone(),
+            policy: self.policy,
+            position: self.position,
+        }
+    }
+
+    pub(crate) fn stage_structural_names(&mut self) {
+        self.structural_targets = Some(HashMap::new());
+    }
+
     fn lookup(&self, suffix: &[Vec<u8>]) -> Option<u16> {
         self.offsets.get(suffix).copied()
     }
 
-    /// Record this suffix at `offset` (keeping the first occurrence), but only when the
-    /// offset fits the 14-bit pointer field — a name past `0x3FFF` can't be pointed to
-    /// (it still encodes, just uncompressed, and earlier pointers remain valid).
-    fn record(&mut self, suffix: Vec<Vec<u8>>, offset: usize) {
-        if offset < 0x4000 {
-            self.offsets
-                .entry(suffix)
-                .or_insert(u16::try_from(offset).expect("14-bit offset fits u16"));
+    fn register(&mut self, suffix: &[Vec<u8>], offset: usize, depth: u32, eligible: bool) {
+        if offset > 0x3fff || depth >= MAX_POINTER_HOPS {
+            return;
         }
+        let offset = u16::try_from(offset).expect("14-bit offset fits u16");
+        if !eligible {
+            if let Some(targets) = &mut self.structural_targets {
+                targets.insert(offset, Arc::from(suffix));
+            }
+            return;
+        }
+        let suffix: Suffix = self
+            .offsets
+            .get_key_value(suffix)
+            .map_or_else(|| Arc::from(suffix), |(known, _)| Arc::clone(known));
+        self.offsets.entry(Arc::clone(&suffix)).or_insert(offset);
+        self.targets.insert(offset, (suffix, depth));
+    }
+
+    fn target(&self, pointer: CompressionPointer) -> Result<&[Vec<u8>], DnsError> {
+        self.targets
+            .get(&pointer.offset())
+            .map(|(suffix, _)| suffix.as_ref())
+            .ok_or(DnsError::PointerTarget {
+                slot: None,
+                pointer,
+                position: self.position,
+            })
+    }
+
+    /// Check both the output boundary and the suffix expected by the caller.
+    fn explicit_reference(
+        &self,
+        parts: &NameParts,
+        index: usize,
+        pointer: CompressionPointer,
+    ) -> Result<(usize, u16), DnsError> {
+        let effective = self
+            .policy
+            .max(parts.policy)
+            .max(parts.policies.get(index).copied().unwrap_or_default());
+        if effective != CompressionPolicy::Allow {
+            return Err(DnsError::PointerForbidden {
+                slot: None,
+                pointer,
+                label_index: index,
+                policy: effective,
+            });
+        }
+        if usize::from(pointer.offset()) >= self.position
+            || self.target(pointer)? != &parts.labels[index..]
+        {
+            return Err(DnsError::PointerTarget {
+                slot: None,
+                pointer,
+                position: self.position,
+            });
+        }
+        Ok((index, pointer.offset()))
+    }
+
+    /// Plan the suffix substitution before registering any boundary in the current name.
+    fn emit(
+        &mut self,
+        parts: &NameParts,
+        base: usize,
+        auto: bool,
+        out: &mut Vec<u8>,
+    ) -> Result<(), DnsError> {
+        self.position = base;
+        let labels = &parts.labels;
+        let policy = self.policy.max(parts.policy);
+        let pin = parts.pointer.filter(|_| parts.pinned);
+        let after_restriction = |threshold| {
+            parts
+                .policies
+                .iter()
+                .rposition(|&p| p >= threshold)
+                .map_or(0, |i| i + 1)
+        };
+        let first_allowed = after_restriction(CompressionPolicy::LiteralOnly);
+        let first_target = after_restriction(CompressionPolicy::Never);
+        let replacement = if let Some((index, pointer)) = pin {
+            let result = self.explicit_reference(parts, usize::from(index), pointer);
+            match result {
+                Ok(reference) => Some(reference),
+                Err(_) if self.structural_targets.is_some() => None,
+                Err(error) => return Err(error),
+            }
+        } else if auto && policy == CompressionPolicy::Allow {
+            (first_allowed..labels.len()).find_map(|i| self.lookup(&labels[i..]).map(|p| (i, p)))
+        } else {
+            None
+        };
+        let end = replacement.map_or(labels.len(), |(i, _)| i);
+        let depth = replacement.map_or(0, |(_, offset)| self.targets[&offset].1 + 1);
+        let start = out.len();
+        for (i, label) in labels[..end].iter().enumerate() {
+            let offset = base + (out.len() - start);
+            let len = label_length(label, offset * 8)?;
+            self.register(
+                &labels[i..],
+                offset,
+                depth,
+                policy != CompressionPolicy::Never && i >= first_target,
+            );
+            out.push(len);
+            out.extend_from_slice(label);
+        }
+        let offset = base + (out.len() - start);
+        self.register(
+            &labels[end..],
+            offset,
+            depth,
+            policy != CompressionPolicy::Never && end >= first_target,
+        );
+        if let Some((_, target)) = replacement {
+            out.extend_from_slice(&(0xc000 | target).to_be_bytes());
+        } else {
+            out.push(0);
+        }
+        self.position = base + (out.len() - start);
+        Ok(())
+    }
+
+    pub(crate) fn write_name(
+        &mut self,
+        name: &Name,
+        base: usize,
+        auto: bool,
+        out: &mut Vec<u8>,
+    ) -> Result<(), DnsError> {
+        name.check_structure()?;
+        self.emit(&name.0, base, auto, out)
     }
 }
 
@@ -438,51 +819,32 @@ fn label_length(label: &[u8], bit_pos: usize) -> Result<u8, BitError> {
 
 /// Encode resolved labels against the layout of the destination message.
 fn encode_name<K: Sink>(parts: &NameParts, w: &mut K) -> Result<(), BitError> {
-    encode_labels(&parts.labels, w)
-}
-
-/// The label-list encoder. **Uncompressed** by default; if the sink carries a
-/// [`CompressionDict`] scratch, a label-suffix that was written earlier in the message is
-/// emitted as a 14-bit compression pointer instead (RFC 1035 §4.1.4). A label over 63
-/// bytes cannot be represented and is refused (its length byte would collide with the
-/// pointer/marker bit space).
-//~ implements rfc1035#4.1.4 part="Message compression — pointer emission"
-fn encode_labels<K: Sink>(labels: &[Vec<u8>], w: &mut K) -> Result<(), BitError> {
-    for (i, label) in labels.iter().enumerate() {
-        let len = label_length(label, w.bit_pos())?;
-        let offset = w.bit_pos() / 8;
-        // Consult/extend the compression dictionary if the sink carries one. The scratch
-        // borrow is scoped (the pointer copied out) so it's dropped before writing to `w`.
-        let pointer = if let Some(dict) = w
-            .scratch()
-            .and_then(|s| s.downcast_mut::<CompressionDict>())
-        {
-            let found = dict.lookup(&labels[i..]);
-            if found.is_none() {
-                dict.record(labels[i..].to_vec(), offset);
-            }
-            found
-        } else {
-            None
-        };
-        if let Some(off) = pointer {
-            // A pointer both replaces this suffix and terminates the name.
-            return w.write(0xC000u16 | off);
+    let at = w.bit_pos();
+    if let Some(dict) = w
+        .scratch()
+        .and_then(|s| s.downcast_mut::<CompressionDict>())
+    {
+        // Verify the entire raw spelling before registering any suffix in a shared sink.
+        let mut expanded_len = 1;
+        for label in &parts.labels {
+            label_length(label, at)?;
+            count_literal(label, &mut expanded_len).map_err(|e| e.into_codec(at))?;
         }
-        w.write(len)?;
+        let mut bytes = Vec::new();
+        dict.emit(parts, at / 8, true, &mut bytes)
+            .map_err(|e| e.into_codec(at))?;
+        return w.write_bytes(&bytes);
+    }
+    for label in &parts.labels {
+        w.write(label_length(label, w.bit_pos())?)?;
         w.write_bytes(label)?;
     }
-    w.write(0u8) // root terminator (no pointer taken)
+    w.write(0u8)
 }
 
-/// Write a [`Name`] **uncompressed**, ignoring any compression dictionary in the sink.
-///
-/// Names *inside RDATA* (a CNAME/NS/PTR target, an MX exchange, the SOA MNAME/RNAME) are
-/// written uncompressed even in [`Message::to_compressed_bytes`](crate::Message::to_compressed_bytes)
-/// — RFC 3597 §4: only the **owner** name (and the question name) are compression-eligible.
-/// If an RDATA name compressed, its `rdlength` (derived from the *uncompressed* size via
-/// `#[bw(auto_len = bytes(data))]`) would no longer match the bytes written, producing a frame
-/// that an RFC-compliant peer misparses. Writing them uncompressed keeps `rdlength` honest.
+/// Write a resolved name literally for standalone structured RDATA codecs.
+/// Message encoding also tracks these literal boundaries and honors checked explicit
+/// pointers in the RFC 1035 name-bearing RDATA formats.
 ///
 /// # Errors
 /// [`BitError`] on a label over 63 bytes, or a sink write failure.
@@ -599,7 +961,7 @@ mod component {
     fn oversized_label_is_refused_on_encode() {
         let n = Name::from(vec![vec![b'a'; 64]]);
         let mut w = BitWriter::new();
-        let err = encode_labels(n.labels(), &mut w).unwrap_err();
+        let err = encode_name(&n.0, &mut w).unwrap_err();
         assert_eq!(err.tag(), Some(error_tag::LABEL_TOO_LONG), "got {err:?}");
         let err = write_name_uncompressed(&n, &mut BitWriter::new()).unwrap_err();
         assert_eq!(err.tag(), Some(error_tag::LABEL_TOO_LONG), "got {err:?}");
@@ -618,8 +980,8 @@ mod component {
         // Write "example.com" at offset 0, then "www.example.com": the shared
         // "example.com" suffix must compress to a pointer back to offset 0.
         let mut w = BitWriter::new().with_scratch(Box::new(CompressionDict::new()));
-        encode_labels("example.com".parse::<Name>().unwrap().labels(), &mut w).unwrap();
-        encode_labels("www.example.com".parse::<Name>().unwrap().labels(), &mut w).unwrap();
+        encode_name(&"example.com".parse::<Name>().unwrap().0, &mut w).unwrap();
+        encode_name(&"www.example.com".parse::<Name>().unwrap().0, &mut w).unwrap();
         let bytes = w.into_bytes();
         assert_eq!(
             &bytes[..13],
@@ -635,7 +997,7 @@ mod component {
     fn with_scratch_but_no_repeat_matches_the_uncompressed_form() {
         let name: Name = "example.com".parse().unwrap();
         let mut compressed = BitWriter::new().with_scratch(Box::new(CompressionDict::new()));
-        encode_labels(name.labels(), &mut compressed).unwrap();
+        encode_name(&name.0, &mut compressed).unwrap();
         // A first, unique occurrence is written in full (nothing to point at yet).
         assert_eq!(compressed.into_bytes(), name.to_bytes().unwrap());
     }
@@ -643,9 +1005,9 @@ mod component {
     #[test]
     fn offsets_past_the_14_bit_limit_are_not_recorded() {
         let mut dict = CompressionDict::new();
-        dict.record(vec![b"com".to_vec()], 0x4000); // just past the limit
+        dict.register(&[b"com".to_vec()], 0x4000, 0, true); // just past the limit
         assert_eq!(dict.lookup(&[b"com".to_vec()]), None);
-        dict.record(vec![b"net".to_vec()], 0x3FFF); // the last valid offset
+        dict.register(&[b"net".to_vec()], 0x3FFF, 0, true); // the last valid offset
         assert_eq!(dict.lookup(&[b"net".to_vec()]), Some(0x3FFF));
     }
 }

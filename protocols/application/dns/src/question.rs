@@ -1,5 +1,6 @@
 //! The question section (RFC 1035 §4.1.2).
 
+use crate::builder::field_builder;
 use crate::name::Name;
 use bnb::{BitEnum, bin};
 
@@ -85,7 +86,7 @@ pub enum QClass {
 
 /// A single entry in the question section: a name, a QTYPE, and a QCLASS.
 //~ models rfc1035#4.1.2 part="Question section format"
-#[bin(big)]
+#[bin(big, no_builder)]
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Question {
     /// The queried domain name.
@@ -96,8 +97,33 @@ pub struct Question {
     pub qtype: QType,
 
     /// The class of records requested.
-    #[builder(default = QClass::Internet)]
     pub qclass: QClass,
+}
+
+field_builder!(
+    Question,
+    QuestionBuilder,
+    required {
+        name: Name,
+        qtype: QType
+    },
+    defaults {
+        qclass: QClass = QClass::Internet
+    }
+);
+
+impl Question {
+    pub(crate) fn check_structure(&self) -> crate::Result<()> {
+        self.name.check_structure()
+    }
+
+    /// Check the queried name's wire representation and policy.
+    ///
+    /// # Errors
+    /// Returns the name validation error.
+    pub fn validate(&self) -> crate::Result<()> {
+        self.name.validate()
+    }
 }
 
 impl QuestionBuilder {

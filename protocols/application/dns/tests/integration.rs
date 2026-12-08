@@ -72,12 +72,14 @@ mod integration {
         let owner = &msg.answers[0].name;
         let spelling = owner.encoded_name();
         assert!(
-            matches!(spelling.labels(), [Label::Literal(www), Label::Pointer(p)]
+            matches!(spelling.labels(), [Label::Literal {bytes:www,..}, Label::Pointer {target:p,..}]
             if www == b"www" && p.offset() == 12)
         );
         assert_eq!(spelling.byte_len(), 6);
         assert_eq!(owner.byte_len(), 17);
-        assert!(matches!(target.encoded_name().labels(), [Label::Pointer(p)] if p.offset() == 29));
+        assert!(
+            matches!(target.encoded_name().labels(), [Label::Pointer {target:p,..}] if p.offset() == 29)
+        );
         let literal: Name = "www.example.com".parse().unwrap();
         assert_eq!(HashSet::from([owner, target, &literal]).len(), 1);
 
@@ -140,7 +142,10 @@ mod integration {
         // A decoded compressed message re-encodes uncompressed — and that uncompressed
         // form itself round-trips.
         let reencoded = msg.to_bytes().unwrap();
-        assert_eq!(Message::decode_exact(&reencoded).unwrap(), msg);
+        assert_eq!(&reencoded[54..56], &[0, 17]);
+        let mut expanded = msg.clone();
+        expanded.answers[0].rdlength = dns::WireLen::set(17);
+        assert_eq!(Message::decode_exact(&reencoded).unwrap(), expanded);
     }
 
     /// An unknown record type keeps its raw RDATA (dual-use: never misparsed).

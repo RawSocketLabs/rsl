@@ -6,7 +6,10 @@
 
 #![allow(clippy::print_stdout)]
 
-use dns::{Header, Message, QClass, QType, Question, RData, Record, State};
+use dns::{
+    CompressionPointer, Header, Message, Name, NameSlot, QClass, QType, Question, RData, Record,
+    State,
+};
 use std::net::Ipv4Addr;
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
@@ -22,12 +25,16 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         .build()?;
     let header = Header::builder()
         .id(0x1234)
-        .state(State::new().with_response(true))
+        .state(State::builder().response(true).build()?)
         .build()?;
     let msg = Message::builder()
         .header(header)
         .questions(vec![question])
         .answers(vec![answer])
+        .pointer_name(
+            NameSlot::Answer(0),
+            Name::builder().pointer(CompressionPointer::builder(12).build()?),
+        )?
         .build()?;
 
     let plain = msg.to_bytes()?;

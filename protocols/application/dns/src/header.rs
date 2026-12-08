@@ -1,5 +1,7 @@
 //! The 12-byte DNS message header (RFC 1035 §4.1.1).
 
+use crate::DnsError;
+use crate::builder::field_builder;
 use bnb::{BitEnum, WireLen, bin, bitfield, u3, u4};
 
 /// The DNS operation code (RFC 1035 §4.1.1 OPCODE).
@@ -96,7 +98,7 @@ pub struct State {
 /// decoded header carries each count as [`Set`](WireLen::Set), so `decode → to_bytes`
 /// round-trips byte-for-byte (a forged count survives).
 //~ models rfc1035#4.1.1 part="Header section format"
-#[bin(big)]
+#[bin(big, no_builder)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Header {
     /// A 16-bit identifier assigned by the requester.
@@ -106,23 +108,131 @@ pub struct Header {
     pub state: State,
 
     /// Number of entries in the question section (auto-derives from `Message::questions`).
-    #[builder(default = WireLen::auto())]
     pub qdcount: WireLen<u16>,
 
     /// Number of resource records in the answer section (auto-derives from `answers`).
-    #[builder(default = WireLen::auto())]
     pub ancount: WireLen<u16>,
 
     /// Number of name-server records in the authority section (auto-derives from `authorities`).
-    #[builder(default = WireLen::auto())]
     pub nscount: WireLen<u16>,
 
     /// Number of resource records in the additional section (auto-derives from `additional`).
-    #[builder(default = WireLen::auto())]
     pub arcount: WireLen<u16>,
 }
 
+/// Builds a packed header state, defaulting all flags to zero.
+#[derive(Clone, Copy, Debug)]
+pub struct StateBuilder(State);
+
+impl StateBuilder {
+    /// Set the `response` field.
+    #[must_use]
+    pub fn response(self, value: bool) -> Self {
+        Self(self.0.with_response(value))
+    }
+
+    /// Set the `op` field.
+    #[must_use]
+    pub fn op(self, value: Op) -> Self {
+        Self(self.0.with_op(value))
+    }
+
+    /// Set the `authoritative` field.
+    #[must_use]
+    pub fn authoritative(self, value: bool) -> Self {
+        Self(self.0.with_authoritative(value))
+    }
+
+    /// Set the `truncated` field.
+    #[must_use]
+    pub fn truncated(self, value: bool) -> Self {
+        Self(self.0.with_truncated(value))
+    }
+
+    /// Set the `recursion_desired` field.
+    #[must_use]
+    pub fn recursion_desired(self, value: bool) -> Self {
+        Self(self.0.with_recursion_desired(value))
+    }
+
+    /// Set the `recursion_available` field.
+    #[must_use]
+    pub fn recursion_available(self, value: bool) -> Self {
+        Self(self.0.with_recursion_available(value))
+    }
+
+    /// Set the `reserved` field.
+    #[must_use]
+    pub fn reserved(self, value: u3) -> Self {
+        Self(self.0.with_reserved(value))
+    }
+
+    /// Set the `rcode` field.
+    #[must_use]
+    pub fn rcode(self, value: RCode) -> Self {
+        Self(self.0.with_rcode(value))
+    }
+
+    /// Validate the header flags.
+    ///
+    /// # Errors
+    /// Returns an error when the reserved Z bit is set.
+    pub fn build(self) -> crate::Result<State> {
+        self.0.validate()?;
+        Ok(self.0)
+    }
+
+    /// Preserve all caller-supplied flag bits, whose widths are enforced by their types.
+    ///
+    /// # Errors
+    /// Every representable state fits the header word.
+    pub fn build_as_specified(self) -> crate::Result<State> {
+        Ok(self.0)
+    }
+}
+
+impl State {
+    /// Build a header state from named flag values.
+    #[must_use]
+    pub fn builder() -> StateBuilder {
+        StateBuilder(Self::new())
+    }
+
+    /// Check the remaining reserved Z bit. AD and CD are valid DNSSEC flags.
+    ///
+    /// # Errors
+    /// Returns a validation error when Z is set.
+    pub fn validate(&self) -> crate::Result<()> {
+        if self.reserved().value() & 4 != 0 {
+            Err(DnsError::Validation(
+                "reserved DNS header Z bit is set".into(),
+            ))
+        } else {
+            Ok(())
+        }
+    }
+}
+
+field_builder!(Header,HeaderBuilder,required {id:u16,state:State},defaults {qdcount:WireLen<u16> =WireLen::auto(),ancount:WireLen<u16> =WireLen::auto(),nscount:WireLen<u16> =WireLen::auto(),arcount:WireLen<u16> =WireLen::auto()});
 impl Header {
+    /// Header field types enforce all wire widths.
+    #[expect(
+        clippy::unnecessary_wraps,
+        clippy::unused_self,
+        reason = "shared structural builder contract"
+    )]
+    fn check_structure(&self) -> crate::Result<()> {
+        Ok(())
+    }
+
+    /// Validate header flags. The message validates section counts.
+    ///
+    /// # Errors
+    /// Returns a flag validation error.
+    pub fn validate(&self) -> crate::Result<()> {
+        self.state.validate()
+    }
+
     /// The operation code.
     #[must_use]
     pub fn op(&self) -> Op {

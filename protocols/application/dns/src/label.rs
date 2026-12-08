@@ -1,19 +1,65 @@
 //! Literal labels and message-relative compression pointers (RFC 1035 §3.1 and §4.1.4).
 
-use crate::{DnsError, Result};
+use crate::compression::{Compatible, Flexible, LiteralOutput, NoPointer, WithPointer};
+use crate::{CompressionPolicy, DnsError, Result};
 use bnb::BuilderError;
+use std::marker::PhantomData;
 
 /// One part of a name's encoded spelling. The root terminator is implicit.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub enum Label {
     /// The literal octets, including any non-UTF-8 data.
-    Literal(Vec<u8>),
+    Literal {
+        /// Literal octets carried by this label.
+        bytes: Vec<u8>,
+
+        /// Compression permission for this occurrence.
+        policy: CompressionPolicy,
+    },
 
     /// The offset of the suffix that completes this name.
-    Pointer(CompressionPointer),
+    Pointer {
+        /// Message-relative suffix reference.
+        target: CompressionPointer,
+
+        /// Compression permission for this occurrence.
+        policy: CompressionPolicy,
+    },
 }
 
 impl Label {
+    /// A literal with default compression permission.
+    #[must_use]
+    pub fn literal(bytes: impl Into<Vec<u8>>) -> Self {
+        Self::Literal {
+            bytes: bytes.into(),
+            policy: CompressionPolicy::Allow,
+        }
+    }
+
+    /// A pointer with default compression permission.
+    #[must_use]
+    pub fn pointer(target: CompressionPointer) -> Self {
+        Self::Pointer {
+            target,
+            policy: CompressionPolicy::Allow,
+        }
+    }
+
+    /// The compression permission attached to this label.
+    #[must_use]
+    pub fn compression_policy(&self) -> CompressionPolicy {
+        match self {
+            Self::Literal { policy, .. } | Self::Pointer { policy, .. } => *policy,
+        }
+    }
+
+    pub(crate) fn set_policy(&mut self, permission: CompressionPolicy) {
+        match self {
+            Self::Literal { policy, .. } | Self::Pointer { policy, .. } => *policy = permission,
+        }
+    }
+
     /// Start a builder for a literal or pointer label.
     #[must_use]
     pub fn builder() -> LabelBuilder {
@@ -25,7 +71,22 @@ impl Label {
     /// # Errors
     /// A literal must contain 1–63 octets.
     pub fn validate(&self) -> Result<()> {
-        if let Self::Literal(bytes) = self {
+        self.check_structure()?;
+        if let Self::Pointer { target, policy } = self {
+            if *policy != CompressionPolicy::Allow {
+                return Err(DnsError::PointerForbidden {
+                    slot: None,
+                    pointer: *target,
+                    label_index: 0,
+                    policy: *policy,
+                });
+            }
+        }
+        Ok(())
+    }
+
+    pub(crate) fn check_structure(&self) -> Result<()> {
+        if let Self::Literal { bytes, .. } = self {
             Self::check_literal(bytes)?;
         }
         Ok(())
@@ -46,44 +107,84 @@ impl Label {
 
 /// Selects the literal or pointer representation for one label.
 #[derive(Debug, Default)]
-pub struct LabelBuilder {
+pub struct LabelBuilder<P = Flexible, T = NoPointer> {
     /// The representation selected by the caller.
     label: Option<Label>,
+
+    /// Permission applied when the label is built.
+    policy: CompressionPolicy,
+
+    /// Compression and representation choices known to the type checker.
+    state: PhantomData<(P, T)>,
 }
 
-impl LabelBuilder {
+impl<P, T> LabelBuilder<P, T> {
+    fn state<A, B>(self, policy: CompressionPolicy) -> LabelBuilder<A, B> {
+        LabelBuilder {
+            label: self.label,
+            policy,
+            state: PhantomData,
+        }
+    }
+
+    /// Statically require literal output.
+    #[must_use]
+    pub fn literal_only(self) -> LabelBuilder<LiteralOutput, T> {
+        self.state(CompressionPolicy::LiteralOnly)
+    }
+
+    /// Exclude this label from compression and suffix targets.
+    #[must_use]
+    pub fn never_compress(self) -> LabelBuilder<LiteralOutput, T> {
+        self.state(CompressionPolicy::Never)
+    }
+
     /// Use the supplied octets verbatim as a single literal label.
     #[must_use]
-    pub fn literal(self, bytes: impl Into<Vec<u8>>) -> Self {
-        Self {
-            label: Some(Label::Literal(bytes.into())),
-        }
+    pub fn literal(mut self, bytes: impl Into<Vec<u8>>) -> LabelBuilder<P, NoPointer> {
+        self.label = Some(Label::literal(bytes));
+        let policy = self.policy;
+        self.state(policy)
     }
 
-    /// Use a terminal pointer to a message-relative byte offset.
+    /// Select an explicit terminal pointer.
     #[must_use]
-    pub fn pointer(self, pointer: CompressionPointer) -> Self {
-        Self {
-            label: Some(Label::Pointer(pointer)),
-        }
+    pub fn pointer(mut self, pointer: CompressionPointer) -> LabelBuilder<P, WithPointer> {
+        self.label = Some(Label::pointer(pointer));
+        let policy = self.policy;
+        self.state(policy)
     }
 
-    /// Construct and validate the selected label.
-    ///
-    /// # Errors
-    /// Returns an error for an omitted representation or an invalid literal length.
-    pub fn build(self) -> Result<Label> {
-        let label = self.label.ok_or(BuilderError::MissingField("label"))?;
-        label.validate()?;
-        Ok(label)
+    /// Apply a runtime-selected compression permission.
+    #[must_use]
+    pub fn compression_policy(self, policy: CompressionPolicy) -> LabelBuilder<Flexible, T> {
+        self.state(policy)
     }
 
     /// Preserve the selected representation and enforce its wire limits.
     ///
     /// # Errors
-    /// Returns the same local construction errors as [`Self::build`].
+    /// Reports a missing representation or invalid literal length.
     pub fn build_as_specified(self) -> Result<Label> {
-        self.build()
+        let mut label = self.label.ok_or(BuilderError::MissingField("label"))?;
+        label.set_policy(self.policy);
+        label.check_structure()?;
+        Ok(label)
+    }
+}
+
+impl<P, T> LabelBuilder<P, T>
+where
+    (P, T): Compatible,
+{
+    /// Construct and validate the selected label.
+    ///
+    /// # Errors
+    /// Reports a missing representation, an invalid length or a forbidden pointer.
+    pub fn build(self) -> Result<Label> {
+        let label = self.build_as_specified()?;
+        label.validate()?;
+        Ok(label)
     }
 }
 

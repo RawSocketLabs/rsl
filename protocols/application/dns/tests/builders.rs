@@ -147,7 +147,7 @@ fn builders_preserve_explicit_wire_overrides() {
     let message = Message::builder()
         .header(header)
         .questions(vec![question])
-        .build()
+        .build_as_specified()
         .unwrap();
     let wire = message.to_bytes().unwrap();
     assert_eq!(&wire[4..6], &[0, 7]);
@@ -285,22 +285,22 @@ fn name_builder_checks_spelling_and_preserves_unresolved_pointers() {
     let label = Label::builder().pointer(pointer).build().unwrap();
     let name = || {
         Name::builder()
-            .label(Label::Literal(vec![0xff]))
+            .label(Label::literal(vec![0xff]))
             .label(label.clone())
     };
     assert!(matches!(name().build(), Err(DnsError::PointerNeedsMessage(p)) if p == pointer));
     let encoded = name().build_as_specified().unwrap();
     assert_eq!(
         encoded.labels(),
-        &[Label::Literal(vec![0xff]), label.clone()]
+        &[Label::literal(vec![0xff]), label.clone()]
     );
     assert_eq!(encoded.byte_len(), 4);
-    let nonterminal = || name().label(Label::Literal(vec![1]));
+    let nonterminal = || name().label(Label::literal(vec![1]));
     assert!(nonterminal().build().is_err());
     assert!(nonterminal().build_as_specified().is_err());
 
     let literal = Name::builder()
-        .label(Label::Literal(vec![0xff]))
+        .label(Label::literal(vec![0xff]))
         .build()
         .unwrap();
     assert_eq!(literal.to_bytes().unwrap(), [1, 0xff, 0]);
@@ -313,7 +313,7 @@ fn name_builder_enforces_the_expanded_length_boundary() {
     let name = |last| {
         let mut name = Name::builder();
         for len in [63, 63, 63, last] {
-            name = name.label(Label::Literal(vec![b'x'; len]));
+            name = name.label(Label::literal(vec![b'x'; len]));
         }
         name
     };
@@ -336,4 +336,85 @@ fn raw_name_conversions_can_be_revalidated() {
         );
         assert!(Record::builder_for(".", RData::Ns(name)).build().is_err());
     }
+}
+
+#[test]
+fn flag_validation_allows_dnssec_and_preserves_explicit_reserved_bits() {
+    for bits in [0, 1, 2, 3] {
+        State::builder()
+            .reserved(bnb::u3::new(bits))
+            .build()
+            .unwrap();
+    }
+    let flags = || State::builder().reserved(bnb::u3::new(4));
+    assert!(flags().build().is_err());
+    let header = || {
+        Header::builder()
+            .id(1)
+            .state(flags().build_as_specified().unwrap())
+    };
+    assert!(header().build().is_err());
+    let header = header().build_as_specified().unwrap();
+    assert_eq!(header.state.reserved().value(), 4);
+    assert!(Message::builder().header(header).build().is_err());
+}
+
+#[test]
+fn section_counts_are_checked_at_message_scope() {
+    for field in ["qdcount", "ancount", "nscount", "arcount"] {
+        let mut header = Header::builder().id(0).state(State::new()).build().unwrap();
+        *match field {
+            "qdcount" => &mut header.qdcount,
+            "ancount" => &mut header.ancount,
+            "nscount" => &mut header.nscount,
+            _ => &mut header.arcount,
+        } = WireLen::set(1);
+        let msg = || Message::builder().header(header);
+        assert!(
+            matches!(msg().build(),Err(DnsError::LengthMismatch{field:seen,declared:1,actual:0}) if seen==field)
+        );
+        assert!(msg().build_as_specified().unwrap().validate().is_err());
+    }
+}
+
+#[test]
+fn nested_builders_check_wire_representation_on_both_paths() {
+    let bad = || Name::from(vec![vec![0; 64]]);
+    let q = || Question::builder().name(bad()).qtype(QType::A);
+    assert!(q().build().is_err());
+    assert!(q().build_as_specified().is_err());
+    let mx = || Mx::builder().exchange(bad()).preference(0);
+    assert!(mx().build().is_err());
+    assert!(mx().build_as_specified().is_err());
+    let soa = || {
+        Soa::builder()
+            .mname(Name::root())
+            .rname(bad())
+            .serial(0)
+            .refresh(0)
+            .retry(0)
+            .expire(0)
+            .minimum(0)
+    };
+    assert!(soa().build().is_err());
+    assert!(soa().build_as_specified().is_err());
+    let record = || {
+        Record::builder_for(
+            ".",
+            RData::Caa {
+                flags: 0,
+                tag_length: 0,
+                tag: b"issue".to_vec(),
+                value: vec![],
+            },
+        )
+    };
+    assert!(matches!(
+        record().build(),
+        Err(DnsError::LengthMismatch {
+            field: "tag_length",
+            ..
+        })
+    ));
+    assert!(record().build_as_specified().unwrap().validate().is_err());
 }

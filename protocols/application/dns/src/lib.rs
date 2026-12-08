@@ -7,7 +7,7 @@
 //! The **pure codec**: decode (following compression pointers inline), plus both encode
 //! forms — [`to_bytes`](Message::to_bytes) (uncompressed) and
 //! [`to_compressed_bytes`](Message::to_compressed_bytes) (RFC 1035 §4.1.4 name compression).
-//! A network client (a resolver) is the remaining piece, pending the external `rawsock`.
+//! The optional `client` feature adds a UDP resolver with TCP fallback.
 //!
 //! ```
 //! use dns::Message;
@@ -27,14 +27,18 @@
 #![forbid(unsafe_code)]
 #![deny(missing_docs)]
 
+mod builder;
+pub mod compression;
 pub mod error;
 pub mod header;
 pub mod label;
 pub mod message;
+mod message_builder;
 pub mod name;
 pub mod question;
 pub mod rdata;
 pub mod record;
+mod wire;
 
 /// A synchronous UDP resolver client — the `client` feature.
 #[cfg(feature = "client")]
@@ -45,10 +49,12 @@ pub mod client;
 pub use bnb::WireLen;
 #[cfg(feature = "client")]
 pub use client::{ResolveError, Resolver};
+pub use compression::CompressionPolicy;
 pub use error::{DnsError, Result};
-pub use header::{Header, HeaderBuilder, Op, RCode, State};
+pub use header::{Header, HeaderBuilder, Op, RCode, State, StateBuilder};
 pub use label::{CompressionPointer, CompressionPointerBuilder, Label, LabelBuilder};
-pub use message::{Message, MessageBuilder};
+pub use message::Message;
+pub use message_builder::{MessageBuilder, NameSlot, RecordSection};
 pub use name::{CompressionDict, EncodedName, Name, NameBuilder};
 pub use question::{QClass, QType, Question, QuestionBuilder};
 pub use rdata::{Mx, MxBuilder, RData, Soa, SoaBuilder};

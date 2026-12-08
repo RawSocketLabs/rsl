@@ -10,8 +10,7 @@ DNS message codec (RFC 1034/1035) on `bnb`. refcheck protocol name: **`dns`**.
 
 **Decode** (following name-compression pointers inline) plus **both encode forms**:
 `to_bytes` (uncompressed) and `to_compressed_bytes` (RFC 1035 §4.1.4 suffix compression).
-Compression rides on the `bnb` `Sink::scratch` feature (a message-scoped [`CompressionDict`]
-in the sink's scratch) that this port drove upstream. The optional **`client` feature** adds
+The encoder tracks eligible label boundaries in a message-scoped `CompressionDict`. The optional **`client` feature** adds
 a synchronous resolver ([`Resolver`], `src/client.rs`) built on bnb's `net`
 `MessageDatagram` — **not** `rawsock` (a normal resolver needs no raw sockets; a dual-use
 spoofing client is a later, `rawsock`-based concern). `query` sends over **UDP** and
@@ -28,18 +27,19 @@ wire concept, all `#[bin]`-based:
   into leaf fields to match the RFC diagram. bnb can nest them as partial-width bitfields
   (`codecs/bitsandbytes/bnb/tests/protocol_shapes.rs`); flat is a choice, not a workaround.
   `Op`/`RCode` are `#[derive(BitEnum)]` with `Other` catch-alls.
-- `name.rs` — `Name`, a **`#[bin(codec = …)]` newtype** whose label codec follows
-  compression pointers inline on decode (via `seek`, bounded against loops). On encode it
-  emits a suffix pointer when the sink carries a `CompressionDict` scratch, else writes
-  uncompressed — so the same codec serves both `to_bytes` and `to_compressed_bytes`. Used
-  as a plain field everywhere via `#[brw(variable)]`.
+- `name.rs` and `label.rs` — `Name` exposes expanded label octets and retains the original
+  wire spelling for inspection. Use `EncodedName` when a pointer still needs message context.
+- `compression.rs` and `wire.rs` — shared policies, eligible suffix boundaries, and the
+  layout used by both validation and encoding. RDATA name fields stay literal by default.
+  Explicit pointers in NS, CNAME, PTR, MX and SOA are checked at their actual positions.
 - `question.rs` — `Question` + `QType`/`QClass` (BitEnum + catch-all).
 - `record.rs` — `Record` + the `RType`/`RClass` registries (BitEnum + catch-all).
 - `rdata.rs` — `RData`, a `tag`-dispatched (by `rtype`, with `rdlength` as aux ctx) union:
   structured variants for the common types (A/AAAA/NS/CNAME/PTR/SOA/MX/TXT/SRV/CAA/OPT),
   and a `Custom { rtype, bytes }` **catch-all that preserves any other type's raw RDATA**.
-- `message.rs` — `Message`, the top-level `#[bin]`; each section `Vec` sized by the
-  header's count.
+- `message.rs` and `message_builder.rs` — section decoding, nested validation and binding
+  caller-supplied name spellings to fields. Use `build()` for validated construction and
+  `build_as_specified()` to retain explicit field choices subject to representation limits.
 
 ## The dual-use rule here
 
@@ -49,8 +49,8 @@ Never reject or corrupt representable input. Unknown record types / classes / op
 fallback). The header section counts and `rdlength` are **`WireLen<u16>`** (bnb): left
 `auto()` they derive from their sections/data on encode (so a freshly-built message is
 correct with no sync step), but `WireLen::set(n)` pins a count that *disagrees* on purpose
-(a forged/malformed frame). A decoded message carries `Set` counts, so `decode → to_bytes`
-is byte-identical and a forged count survives. The parser never enforces policy.
+(a forged/malformed frame). A decoded message carries `Set` counts. Expanding a compressed RDATA name recomputes
+a length that matched its source spelling. Other explicit lengths remain caller-controlled. The parser never enforces policy.
 
 ## Entry points
 
@@ -97,5 +97,4 @@ Run everything: `cargo test -p dns` (add `--features client` for the resolver).
 - Structured RDATA is the **common set** only; DNSSEC/exotic types are `Custom` (raw bytes)
   by design — add structured variants as demand warrants. TXT/OPT keep raw bytes with view
   helpers rather than a full character-string type (a later refinement).
-- SRV/CAA targets are kept as raw bytes (they can embed compression the enclosing record
-  can't cleanly resolve at the field level yet).
+- SRV target bytes, CAA tag/value bytes and opaque RDATA never populate the pointer dictionary.
