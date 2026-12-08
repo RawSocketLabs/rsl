@@ -144,6 +144,86 @@ mod macro_ {
         );
     }
 
+    /// A consumer supplies its own finish for this decode-only wire type.
+    #[bnb::bin(big, read_only)]
+    #[builder_assemble]
+    #[derive(Debug, PartialEq)]
+    struct ReadHeader {
+        /// Required byte from the input.
+        tag: u8,
+    }
+
+    impl ReadHeaderBuilder {
+        fn finish(self) -> Result<ReadHeader, BuilderError> {
+            self.assemble()
+        }
+    }
+
+    /// Packed fields keep their defaults and public builder derives under private assembly.
+    #[bitfield(u8, bits = msb)]
+    #[derive(BitsBuilder, Clone, Copy, Debug, PartialEq)]
+    #[builder_assemble(derive(Debug, Clone, Copy))]
+    struct Nibbles {
+        /// Required high half.
+        high: u4,
+
+        /// Low half defaults to zero.
+        #[builder(default)]
+        low: u4,
+    }
+
+    #[test]
+    fn private_assembly_works_for_read_only_headers_and_packed_fields() {
+        assert_eq!(
+            ReadHeader::builder().finish(),
+            Err(BuilderError::missing_field("tag"))
+        );
+        assert_eq!(
+            ReadHeader::builder().tag(9).finish().unwrap(),
+            ReadHeader::decode_exact(&[9]).unwrap()
+        );
+
+        let builder = Nibbles::builder().high(u4::new(3));
+        assert_eq!(builder.assemble().unwrap().to_be_bytes(), [0x30]);
+        assert_eq!(
+            builder.low(u4::new(5)).assemble().unwrap().to_be_bytes(),
+            [0x35]
+        );
+    }
+
+    /// A field named by a consumer convention remains an ordinary bnb setter.
+    #[derive(BitsBuilder, Debug)]
+    #[builder_assemble(error = BuilderError)]
+    struct Setting {
+        /// Whether the application preserves its input.
+        build_as_specified: bool,
+    }
+
+    impl Setting {
+        fn validate(&self) -> Result<(), BuilderError> {
+            self.build_as_specified
+                .then_some(())
+                .ok_or_else(|| BuilderError::invalid("input must be preserved"))
+        }
+    }
+
+    #[test]
+    fn typed_builder_reserves_only_its_own_methods() {
+        assert!(
+            Setting::builder()
+                .build_as_specified(true)
+                .build()
+                .unwrap()
+                .build_as_specified
+        );
+        assert!(
+            Setting::builder()
+                .build_as_specified(false)
+                .build()
+                .is_err()
+        );
+    }
+
     /// Fields named `default` and `validate` keep their ordinary setters. Only `build` is
     /// reserved on the builder.
     #[derive(BitsBuilder, Debug, PartialEq)]
@@ -153,6 +233,9 @@ mod macro_ {
 
         /// Value assigned through the validate-named setter.
         validate: u8,
+
+        /// The private assembly name is available as a setter on ordinary builders.
+        assemble: u8,
     }
 
     #[test]
@@ -160,13 +243,15 @@ mod macro_ {
         let built = OrdinaryNames::builder()
             .default(1)
             .validate(2)
+            .assemble(3)
             .build()
             .unwrap();
         assert_eq!(
             built,
             OrdinaryNames {
                 default: 1,
-                validate: 2
+                validate: 2,
+                assemble: 3,
             }
         );
     }

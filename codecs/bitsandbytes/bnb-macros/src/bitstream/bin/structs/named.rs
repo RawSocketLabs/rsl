@@ -141,6 +141,13 @@ pub(in crate::bitstream::bin) fn bin_struct(
     // generated directly, not via the derives). A `#[reserved]` field is kept (it is a
     // normal stored field now), with its `#[reserved]`/`#[reserved_with]` attr stripped.
     let mut clean = s.clone();
+    let assembly = crate::builder::Assembly::take(&mut clean.attrs)?;
+    if assembly.is_some() && (args.no_builder || args.validate.is_some()) {
+        return Err(syn::Error::new_spanned(
+            &s.ident,
+            "`builder_assemble` is incompatible with `no_builder` and `validate`",
+        ));
+    }
     if let Fields::Named(named) = &mut clean.fields {
         named.named = named
             .named
@@ -187,7 +194,7 @@ pub(in crate::bitstream::bin) fn bin_struct(
     // The builder is generated directly from the stored fields (so it can run the
     // `validate` hook via `builder::generate`'s post_build). `temp` fields are absent;
     // a reserved field is present but optional, defaulting to its spec value.
-    let builder = if args.read_only || args.no_builder {
+    let builder = if (args.read_only && assembly.is_none()) || args.no_builder {
         if args.validate.is_some() {
             return Err(syn::Error::new_spanned(
                 &s.ident,
@@ -242,6 +249,7 @@ pub(in crate::bitstream::bin) fn bin_struct(
             &bfields,
             crate::builder::BuildKind::Plain,
             post_build.as_ref(),
+            assembly.as_ref(),
         )?
     };
 

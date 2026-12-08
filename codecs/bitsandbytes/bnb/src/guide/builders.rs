@@ -84,6 +84,41 @@
 //! [`validate`](super::directives) soundness hook runs — see
 //! [`bin_codec`](super::bin_codec).
 //!
+//! # Domain-specific validation errors
+//!
+//! With `#[builder_assemble(error = Error)]`, `build()` assembles the fields and
+//! calls the value's `validate()`. Missing fields and validation failures use the domain error.
+//!
+//! ```
+//! use bnb::{BitsBuilder, BuilderError};
+//!
+//! #[derive(BitsBuilder, Debug)]
+//! #[builder_assemble(error = Error)]
+//! struct Interval { start: u16, end: u16 }
+//!
+//! #[derive(Debug, PartialEq)]
+//! enum Error { Field(BuilderError), Reversed }
+//!
+//! impl From<BuilderError> for Error {
+//!     fn from(err: BuilderError) -> Self { Self::Field(err) }
+//! }
+//!
+//! impl Interval {
+//!     fn validate(&self) -> Result<(), Error> {
+//!         if self.start > self.end { Err(Error::Reversed) } else { Ok(()) }
+//!     }
+//! }
+//!
+//! let reversed = || Interval::builder().start(4).end(2);
+//! assert_eq!(reversed().build().unwrap_err(), Error::Reversed);
+//! assert_eq!(Interval::builder().start(4).build().unwrap_err(),
+//!            Error::Field(BuilderError::missing_field("end")));
+//! ```
+//!
+//! Use bare `#[builder_assemble]` to supply custom build methods around private
+//! `assemble()`. Both forms work on plain structs, packed bitfields and named
+//! `#[bin]` structs, including `read_only`.
+//!
 //! # Alias normalization boundaries
 //!
 //! [`NormalizeEnumAliases`](crate::NormalizeEnumAliases) traverses ordinary stored

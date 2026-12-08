@@ -282,7 +282,14 @@ fn expand_inner(args: &Args, item: &ItemStruct) -> syn::Result<TokenStream2> {
     // Outer attributes minus our own `#[bitfield]` (consumed as `attr`), with the
     // `BitsBuilder` and `Debug` derive markers intercepted (we build the builder, and a
     // logical-field `Debug`, from the fields the std derives can't see post-collapse).
-    let (derive_paths, other_attrs, has_builder, has_debug) = split_outer_attrs(&item.attrs)?;
+    let (derive_paths, mut other_attrs, has_builder, has_debug) = split_outer_attrs(&item.attrs)?;
+    let assembly = builder::Assembly::take(&mut other_attrs)?;
+    if assembly.is_some() && !has_builder {
+        return Err(syn::Error::new_spanned(
+            name,
+            "`builder_assemble` needs the `BitsBuilder` derive",
+        ));
+    }
     let derive_attr = if derive_paths.is_empty() {
         quote!()
     } else {
@@ -612,7 +619,14 @@ fn expand_inner(args: &Args, item: &ItemStruct) -> syn::Result<TokenStream2> {
                 default: f.builder_default.clone(),
             })
             .collect();
-        builder::generate(name, vis, &bfields, BuildKind::Bitfield, None)?
+        builder::generate(
+            name,
+            vis,
+            &bfields,
+            BuildKind::Bitfield,
+            None,
+            assembly.as_ref(),
+        )?
     } else {
         quote!()
     };
