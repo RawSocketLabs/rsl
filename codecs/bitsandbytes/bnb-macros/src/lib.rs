@@ -550,6 +550,16 @@ pub fn bin(attr: TokenStream, item: TokenStream) -> TokenStream {
 /// immutable validation are unchanged. See `bnb::NormalizeEnumAliases` and the
 /// builder guide for compatibility and traversal boundaries.
 ///
+/// Add `#[builder_assemble]` to the struct to generate a private
+/// `assemble(self) -> Result<Foo, bnb::BuilderError>` in place of `build()`.
+/// Implement domain-specific build methods in the same module. Assembly retains
+/// field defaults, required-field errors and alias normalization. To derive
+/// additional traits on the builder, use e.g. `#[builder_assemble(derive(Debug))]`.
+/// Supply `error = YourError` to also generate a public `build()` that converts
+/// missing fields through `From<bnb::BuilderError>` and calls the value's `validate()`.
+/// Named-field `#[bin]` structs also accept this option, including `read_only`.
+/// It is incompatible with `#[bin(no_builder)]` and `#[bin(validate = ...)]`.
+///
 /// On a `#[bitfield]` struct, list `#[bitfield(...)]` **above** the `#[derive]`
 /// so it intercepts this marker.
 ///
@@ -558,12 +568,12 @@ pub fn bin(attr: TokenStream, item: TokenStream) -> TokenStream {
 /// The builder type is named `<Name>Builder`, so no other item in the module may have that
 /// name (the macro cannot see the module, so that one surfaces as rustc's own
 /// duplicate-definition error). Each setter is named after its field, so a field cannot be
-/// named `build` (a compile error at the field); every other field name is fine, `default`
-/// and `validate` included.
+/// named after its generated finish method (`build` or `assemble`). Fields named `default`
+/// and `validate` remain available. The typed form reserves both `assemble` and `build`.
 ///
 /// See the `bnb::guide::builders` page for runnable examples (required-field errors,
 /// `default`/`default = expr`, the `#[bitfield]` intercept).
-#[proc_macro_derive(BitsBuilder, attributes(builder))]
+#[proc_macro_derive(BitsBuilder, attributes(builder, builder_assemble))]
 pub fn bits_builder(item: TokenStream) -> TokenStream {
     builder::expand_derive(item)
 }

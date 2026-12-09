@@ -4284,3 +4284,32 @@ wording on `Option` accessors and round trips.
 | Note | Two variants with the same conditions, or a wildcard variant that specific variants cover entirely, compile silently and one is never decoded (already true of identical sets, a nit recorded in the named context dispatch trial). The macro cannot compare typed values. | Documented in `guide::dispatch`; `the_unreachable_declared_first_variant_is_still_constructible` pins the behaviour |
 | Note | A parent that rebuilds a header field from an `Option` accessor cannot encode a wildcard variant | Documented: store such a field in the parent; the exhaustive test does |
 | Note | `cargo mutants --test-package` 27.1.0 still ran the macro crate's (nonexistent) tests | Mutants applied one at a time by a script instead; not a bnb finding |
+
+### Builder assembly and typed validation (0.11.4 candidate)
+
+The opt-in `builder_assemble` attribute gives the consumer a private field-assembly
+method. A specified error type enables a validated `build()`. Ordinary builders and
+their field-name rules retain their existing API. The derive, packed bitfield and
+named-field codec use the same generator. Decode and encode use their original paths.
+
+The candidate was tested against published 0.11.3 from a worktree based on
+`12c1da09`. On rustc 1.100.0, x86_64 Linux, AMD Threadripper 7970X, a release-mode
+consumer importing the crate as `wire` built a two-u16 ordinary struct, sometimes
+defaulting its second field. Baseline and candidate emitted identical 19-byte
+instructions with no allocations or I/O. Both matched an independent packed-u32
+oracle for all 65,536 first-field values with both default and explicit setters.
+Nine interleaved runs of five million builds yielded median 1.267 ns/build
+(baseline range 1.216–1.318) and 1.261 ns/build (candidate range 1.232–1.297).
+The acceptance check was instruction identity for this unchanged path.
+
+All-feature Cargo tests passed (996 tests, five ignored), as did strict Clippy,
+denied-warning docs, Rust 1.85 checks, the thumbv7em-none-eabi consumer, and joint
+archive verification. The published API matched the pinned nightly-2026-06-17
+snapshot. Each of the three 0.11.3 patch compatibility modes passed 223 checks.
+A scratch sweep compared 4,096 builder-option combinations with the expected parse
+result. Removing the generated validation call caused the typed-builder test to fail.
+
+Independent review identified one coverage gap in the new interface: standalone
+tests alone missed the packed and read-only frontends. A focused regression now
+checks missing fields, private assembly, packed defaults and explicit values, and
+decode agreement. All seven builder tests and strict test-target Clippy passed.

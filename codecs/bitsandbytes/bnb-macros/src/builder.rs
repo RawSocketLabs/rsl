@@ -103,6 +103,67 @@ pub(crate) fn parse_builder_attr(attr: &Attribute) -> syn::Result<Option<FieldDe
     Ok(Some(result))
 }
 
+/// An opt-in private assembly method and the extra derives requested for its builder.
+#[derive(Default)]
+pub(crate) struct Assembly {
+    /// Error returned by the optional validated build method.
+    error: Option<syn::Path>,
+
+    /// Traits derived alongside `Default` on the generated field storage.
+    derives: Vec<syn::Path>,
+}
+
+impl Assembly {
+    /// Consume the container attribute so attribute macros can emit a clean struct.
+    pub(crate) fn take(attrs: &mut Vec<Attribute>) -> syn::Result<Option<Self>> {
+        let is_assembly = |attr: &Attribute| attr.path().is_ident("builder_assemble");
+        let Some(index) = attrs.iter().position(is_assembly) else {
+            return Ok(None);
+        };
+        let attr = attrs.remove(index);
+        if let Some(duplicate) = attrs.iter().find(|attr| is_assembly(attr)) {
+            return Err(syn::Error::new_spanned(
+                duplicate,
+                "duplicate `builder_assemble`",
+            ));
+        }
+        let mut options = Self::default();
+        if !matches!(attr.meta, syn::Meta::Path(_)) {
+            attr.parse_nested_meta(|meta| {
+                if meta.path.is_ident("derive") {
+                    meta.parse_nested_meta(|item| {
+                        options.derives.push(item.path);
+                        Ok(())
+                    })
+                } else if meta.path.is_ident("error") && options.error.is_none() {
+                    options.error = Some(meta.value()?.parse()?);
+                    Ok(())
+                } else {
+                    Err(meta.error("expected `error = Type` or `derive(...)`"))
+                }
+            })?;
+        }
+        Ok(Some(options))
+    }
+
+    /// Generate the validated build method when the caller supplies its error type.
+    fn build_method(&self, name: &Ident, vis: &Visibility) -> Option<TokenStream2> {
+        let error = self.error.as_ref()?;
+        Some(quote! {
+            /// Assemble the fields and validate the value.
+            ///
+            /// # Errors
+            /// Returns a missing-field or validation error.
+            #vis fn build(self) -> ::core::result::Result<#name, #error> {
+                let value = self.assemble()?;
+                value.validate()?;
+                ::core::result::Result::Ok(value)
+            }
+
+        })
+    }
+}
+
 /// Generates the builder type, `Foo::builder()`, the setters, and `build()`.
 ///
 /// `post_build`, when present, is spliced into `build()` after the value is
@@ -112,18 +173,33 @@ pub(crate) fn parse_builder_attr(attr: &Attribute) -> syn::Result<Option<FieldDe
 /// [`bnb::BuilderError`](::bnb::BuilderError).
 ///
 /// # Errors
-/// At a field named `build`: its setter would be the builder's own `build()`.
+/// A setter collides with the generated finish method (`build` or `assemble`).
 pub(crate) fn generate(
     name: &Ident,
     vis: &Visibility,
     fields: &[BField],
     kind: BuildKind,
     post_build: Option<&TokenStream2>,
+    assembly: Option<&Assembly>,
 ) -> syn::Result<TokenStream2> {
     let bnb = crate::bnb_path();
-    // A setter is named after its field, so the only name the builder holds back is its own
-    // `build` (two fields cannot share a name, so setters never collide with each other).
-    let mut names = crate::GeneratedNames::new(&["build"], "the builder's own `build()`");
+    let (finish, visibility, derives) = if let Some(assembly) = assembly {
+        (
+            "assemble",
+            Visibility::Inherited,
+            assembly.derives.as_slice(),
+        )
+    } else {
+        ("build", vis.clone(), &[][..])
+    };
+    let build_method = assembly.and_then(|options| options.build_method(name, vis));
+    let mut names = if build_method.is_some() {
+        crate::GeneratedNames::new(&["assemble", "build"], "a generated builder method")
+    } else {
+        crate::GeneratedNames::new(&[finish], &format!("the builder's own `{finish}()`"))
+    };
+    let finish = format_ident!("{finish}");
+    let must_use = assembly.map(|_| quote!(#[must_use]));
     for f in fields {
         names.claim(&f.ident, &f.ident.unraw().to_string(), "its builder setter")?;
     }
@@ -172,9 +248,10 @@ pub(crate) fn generate(
 
         #[doc = concat!(
             "Builder for [`", stringify!(#name),
-            "`]; `build` errors on any unset required field."
+            "`]. Required fields must be set before construction."
         )]
-        #[derive(Default)]
+        #must_use
+        #[derive(Default #(, #derives)*)]
         #vis struct #builder_name {
             #(
                 #[doc = concat!("Value supplied for `", stringify!(#idents), "`; unset until its setter is called.")]
@@ -191,9 +268,11 @@ pub(crate) fn generate(
                 }
             )*
 
-            /// Resolves fields, normalizes enum aliases, then validates the value.
+            #build_method
+
+            /// Resolves required fields and defaults, normalizes enum aliases and runs any configured validator.
             /// Returns the first unset required field before normalization or validation.
-            #vis fn build(self) -> ::core::result::Result<#name, #bnb::BuilderError> {
+            #visibility fn #finish(self) -> ::core::result::Result<#name, #bnb::BuilderError> {
                 #(#resolve)*
                 let __bnb_value = #construct;
                 #post_build
@@ -206,14 +285,14 @@ pub(crate) fn generate(
 /// The standalone `#[derive(BitsBuilder)]` entry, for plain (non-`#[bitfield]`)
 /// structs.
 pub(crate) fn expand_derive(item: TokenStream) -> TokenStream {
-    let input = parse_macro_input!(item as DeriveInput);
-    match expand_derive_inner(&input) {
+    let mut input = parse_macro_input!(item as DeriveInput);
+    match expand_derive_inner(&mut input) {
         Ok(ts) => ts.into(),
         Err(e) => e.to_compile_error().into(),
     }
 }
 
-fn expand_derive_inner(input: &DeriveInput) -> syn::Result<TokenStream2> {
+fn expand_derive_inner(input: &mut DeriveInput) -> syn::Result<TokenStream2> {
     let named = match &input.data {
         Data::Struct(s) => match &s.fields {
             Fields::Named(n) => n,
@@ -253,6 +332,14 @@ fn expand_derive_inner(input: &DeriveInput) -> syn::Result<TokenStream2> {
         }
     }
     let normalizer = normalizer_impl(&input.ident, &quote!(#(#normalize)*));
-    let builder = generate(&input.ident, &input.vis, &fields, BuildKind::Plain, None)?;
+    let assembly = Assembly::take(&mut input.attrs)?;
+    let builder = generate(
+        &input.ident,
+        &input.vis,
+        &fields,
+        BuildKind::Plain,
+        None,
+        assembly.as_ref(),
+    )?;
     Ok(quote!(#normalizer #builder))
 }
