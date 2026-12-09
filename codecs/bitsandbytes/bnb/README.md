@@ -31,7 +31,7 @@ codec — into one crate that is:
 | `#[bitfield]` | `modular-bitfield(-msb)`, `bitbybit`, `bitfield-struct` | pack typed fields into one integer |
 | `#[derive(BitEnum)]` | `num_enum`, `bitbybit::bitenum` | enum ⇄ integer with an optional catch-all |
 | `#[bitflags]` | `bitflags` | named single-bit flag sets with set algebra |
-| `#[derive(BitsBuilder)]` | `derive_builder` (for bit/byte structs) | required-by-default builder |
+| `#[derive(bnb::Builder)]` | `derive_builder` (for bit/byte structs) | required-by-default builder |
 | **`#[bin]`** | a hand-written codec | **whole-message codec**: magic/count/ctx/map/if/calc/reserved/positioning/validate |
 
 ## Example

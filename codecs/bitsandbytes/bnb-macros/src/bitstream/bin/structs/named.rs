@@ -142,10 +142,12 @@ pub(in crate::bitstream::bin) fn bin_struct(
     // normal stored field now), with its `#[reserved]`/`#[reserved_with]` attr stripped.
     let mut clean = s.clone();
     let assembly = crate::builder::Assembly::take(&mut clean.attrs)?;
-    if assembly.is_some() && (args.no_builder || args.validate.is_some()) {
+    if assembly.as_ref().is_some_and(|options| {
+        args.no_builder || (args.validate.is_some() && options.private_finish())
+    }) {
         return Err(syn::Error::new_spanned(
             &s.ident,
-            "`builder_assemble` is incompatible with `no_builder` and `validate`",
+            "a requested builder conflicts with `no_builder`, and a custom finish conflicts with `validate`",
         ));
     }
     if let Fields::Named(named) = &mut clean.fields {
@@ -236,12 +238,16 @@ pub(in crate::bitstream::bin) fn bin_struct(
                     syn::parse_quote!(#bnb::__private::WireLen::auto()),
                 );
             }
+            let mut private = false;
             for attr in &f.attrs {
-                if let Some(d) = crate::builder::parse_builder_attr(attr)? {
-                    default = d;
-                }
+                crate::builder::parse_builder_attr(attr, &mut default, &mut private)?;
             }
-            bfields.push(crate::builder::BField { ident, ty, default });
+            bfields.push(crate::builder::BField {
+                ident,
+                ty,
+                default,
+                private,
+            });
         }
         crate::builder::generate(
             &s.ident,

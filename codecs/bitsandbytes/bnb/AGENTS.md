@@ -28,8 +28,8 @@ is entirely in-house — `binrw` is an inspiration, not a dependency (see
   the crate root (re-exports + the `BitEnum` marker trait + `__private` for
   generated code).
 - `bnb-macros/` — proc-macro crate: `#[bitfield]`, `#[derive(BitEnum)]`,
-  `#[bitflags]`, `#[derive(BitsBuilder)]` (the `builder` module is shared by the
-  standalone derive and the `#[bitfield]` intercept), the low-level
+  `#[bitflags]`, `#[derive(bnb::Builder)]` (the `builder` module is shared by the
+  standalone derive and the `#[bitfield]` marker), the low-level
   `#[derive(BitDecode)]`/`#[derive(BitEncode)]` codec derives, and `#[bin]` (the
   unified codec attribute that folds those derives + the builder).
 
@@ -74,7 +74,7 @@ the proc-macro.
 - A `#[bitfield]` emits `Bits` + `Bitfield` impls (so it nests in another
   bitfield and in a `#[bin]` message) using its **declared** byte order, plus
   inherent `to_be_bytes`/`to_le_bytes`/`from_be_bytes`/`from_le_bytes`.
-- `#[bitfield]` **intercepts `#[derive(Debug)]`** (like `BitsBuilder`, via
+- `#[bitfield]` **intercepts `#[derive(Debug)]`** (via
   `split_outer_attrs`) and emits a custom `Debug` over the *logical* getters
   (`version: u4(4), ihl: u4(5)`) instead of letting std derive the opaque
   `{ value: 69 }` on the collapsed backing int. A `#[bin]` struct's std `Debug`
@@ -88,7 +88,7 @@ the proc-macro.
   sub-byte enum (`u4`) gets none of these — it is meaningful only nested in a
   `#[bitfield]`.
 
-## `#[bitflags]` and `#[derive(BitsBuilder)]`
+## `#[bitflags]` and `#[derive(bnb::Builder)]`
 
 - **`#[bitflags(uN)]`** takes `bool` fields (an attribute macro needs a valid
   struct, and a `bool` *is* a 1-bit flag); each auto-assigns a bit by position
@@ -96,14 +96,11 @@ the proc-macro.
   operators, `contains`/`iter`, per-flag `fin()`/`with_fin`/`set_fin`, and
   `Bits`/`Bitfield` impls — so a flag set nests in a `#[bitfield]`. `from_bits`
   **retains** unknown bits (dual-use); `from_bits_truncate` drops them.
-- **`#[derive(BitsBuilder)]`** — required-by-default; `build() -> Result<_, BuilderError>`
+- **`#[derive(bnb::Builder)]`** — required-by-default; `build() -> Result<_, BuilderError>`
   errors on the first unset field; `#[builder(default)]` / `#[builder(default = expr)]`
-  opts a field out. **Intercept mechanism (load-bearing):** because `#[bitfield]`
-  collapses the struct to one integer *before* derives run, a real derive can't
-  see the logical fields — so `#[bitfield]` itself scans its derive list for
-  `BitsBuilder` (`split_outer_attrs`), generates the builder from the fields, and
-  strips the marker. A real `BitsBuilder` derive also exists for **plain**
-  structs. So: put `#[bitfield(...)]` **above** `#[derive(BitsBuilder, ...)]`.
+  opts a field out. On packed values, use `#[builder]` after `#[bitfield(...)]`.
+  The outer macro generates setters from logical fields before packing them.
+  Plain structs use `#[derive(bnb::Builder)]`.
 
 ## `#[bin]` — the unified whole-message codec
 
@@ -317,7 +314,7 @@ in the layer that matches its subject:
   for the `tokio` `BinCodec`. (`#[bin]` works inside the crate's own test mods via
   `extern crate self as bnb`.)
 - **`macro_`** — `tests/`, `mod macro_`. One generated surface over a slice (`#[bitfield]` /
-  `BitEnum` / `bitflags` / `BitsBuilder` / bare derives / each `#[bin]` directive). `macro` is
+  `BitEnum` / `bitflags` / `Builder` / bare derives / each `#[bin]` directive). `macro` is
   a keyword, hence `macro_`.
 - **`integration`** — `tests/`, `mod integration`. Composed protocol shapes over slices
   (DNS/SMB in `protocol_shapes`, the DMR burst).

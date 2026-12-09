@@ -4313,3 +4313,38 @@ Independent review identified one coverage gap in the new interface: standalone
 tests alone missed the packed and read-only frontends. A focused regression now
 checks missing fields, private assembly, packed defaults and explicit values, and
 decode agreement. All seven builder tests and strict test-target Clippy passed.
+
+### Stateful field builders (0.12.0)
+
+Plain Rust types opt in with `#[derive(bnb::Builder)]`. Codec attributes consume
+`#[builder]` while their logical fields are visible. The 0.11 spellings are removed.
+A stateful builder exposes field setters in every state, preserves their values
+across transitions, and implements `Default` only for the initial state. Private
+assembly moves out both the value and the consumer-owned state. DNS can keep
+pending names there without cloning records or adding construction state to a message.
+
+The baseline is published 0.11.4 (commit `892ddd2d`). The pinned all-features public
+API diff changes one derive re-export. Cargo's SemVer checker does not detect this
+macro break. The migration guide and compiler fixtures cover the declaration change.
+On rustc 1.100.0, x86_64 Linux, Threadripper 7970X, a release-mode, renamed consumer
+of both versions matched the packed-u32 oracle for all 65,536 u16 inputs using
+explicit and defaulted fields. The acceptance condition was identical instructions
+for ordinary builders. Both emitted the same 19 bytes with no allocation or I/O.
+Five interleaved runs of five million builds gave medians of 1.263 ns/build
+at baseline and 1.285 ns/build in the candidate.
+
+Independent review found a caller type could shadow the generated state parameter
+and an ordinary builder marker could reject an existing codec validator. Regression
+tests exercise the initial state and payload sharing the would-be parameter name,
+and the codec validator rejecting bad input. Compiler tests enforce transition,
+assembly, setter, and initial-state construction privacy. Dropping supplied fields
+in a scratch transition mutant made the field-preservation test fail on its required
+tag. The actual DNS consumer passed 83 default and 92 resolver-enabled tests,
+including fixed-policy setter order and the existing compile-fail checks.
+
+All three cargo-semver-checks feature modes passed 223 checks against 0.11.4.
+On the development manifests Cargo resolved the published 0.11.4 macros while verifying
+the runtime archive, exposing the expected missing derive. A disposable 0.12.0 version
+preview (source `fa89e511`, package tree `96b9de29`) passed the full pinned release
+gate, including verification of both candidate archives, MSRV, no_std, public API
+and downstream fuzzing. Release-plz owns the final version PR.

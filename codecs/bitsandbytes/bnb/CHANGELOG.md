@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 Entries below `0.1.0` are generated from Conventional Commits by release-plz.
 
+## [0.12.0](https://github.com/RawSocketLabs/rsl/compare/bitsandbytes-v0.11.4...bitsandbytes-v0.12.0) - 2026-12-09
+
+### Added
+
+- *(bitsandbytes-macros)* [**breaking**] support state-preserving builders
+
 ## [0.11.4](https://github.com/RawSocketLabs/rsl/compare/bitsandbytes-v0.11.3...bitsandbytes-v0.11.4) - 2026-12-09
 
 ### Added

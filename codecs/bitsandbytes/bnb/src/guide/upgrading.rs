@@ -4,6 +4,20 @@
 //! what to write instead. Additions that need no action are at the end of the section.
 //! The reasons and measurements behind each change are in the crate's `DESIGN.md`.
 //!
+//! # 0.11 → 0.12
+//!
+//! | 0.11 builder declaration | 0.12 builder declaration |
+//! |---|---|
+//! | Plain struct with `#[derive(BitsBuilder)]` | `#[derive(bnb::Builder)]` |
+//! | Packed bitfield with `BitsBuilder` in its derives | Put `#[builder]` below `#[bitfield(...)]` and remove the builder derive |
+//! | `#[builder_assemble]` | `#[builder(custom_build)]` |
+//! | `#[builder_assemble(derive(Debug))]` | `#[builder(custom_build, derive(Debug))]` |
+//! | `#[builder_assemble(error = E)]` | `#[builder(error = E)]` |
+//!
+//! Named `#[bin]` structs still generate ordinary builders automatically. Consumers
+//! that rename the dependency can import `Builder` from their crate alias.
+//! See the [builder guide](super::builders) for stateful builders and custom finishes.
+//!
 //! # 0.10 → 0.11
 //!
 //! One thing changes: the error types. A failure the crate raises itself now has a variant

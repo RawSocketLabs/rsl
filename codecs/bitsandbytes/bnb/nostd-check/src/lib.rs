@@ -201,7 +201,7 @@ pub enum OpenKind {
 }
 
 /// Builder fixture with nested enum aliases and an independent byte payload.
-#[derive(renamed_bnb::BitsBuilder)]
+#[derive(renamed_bnb::Builder)]
 pub struct Aliases {
     /// Optional pairs traversed during alias normalization.
     values: Option<Vec<[OpenKind; 2]>>,

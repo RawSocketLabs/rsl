@@ -1,4 +1,4 @@
-//! Shared builder generation for `#[derive(BitsBuilder)]`.
+//! Shared builder generation for `#[derive(Builder)]`.
 //!
 //! The same generator serves two entry points:
 //! - the standalone derive on a **plain** struct (fields visible to the derive);
@@ -12,7 +12,7 @@
 
 use proc_macro::TokenStream;
 use proc_macro2::TokenStream as TokenStream2;
-use quote::{format_ident, quote};
+use quote::{ToTokens, format_ident, quote};
 use syn::ext::IdentExt;
 use syn::parse_macro_input;
 use syn::{Attribute, Data, DeriveInput, Expr, Fields, Ident, Type, Visibility};
@@ -42,6 +42,9 @@ pub(crate) struct BField {
 
     /// How build resolves an omitted value.
     pub default: FieldDefault,
+
+    /// Keep state-sensitive setters within the defining module.
+    pub private: bool,
 }
 
 /// How `build()` constructs the value from the resolved fields.
@@ -80,27 +83,32 @@ pub(crate) fn normalizer_impl(name: &Ident, body: &TokenStream2) -> TokenStream2
     }
 }
 
-/// Parses a `#[builder(...)]` field attribute into a default policy, or `None`
-/// if it isn't a builder attribute.
-pub(crate) fn parse_builder_attr(attr: &Attribute) -> syn::Result<Option<FieldDefault>> {
+/// Apply field defaults and setter visibility; return whether this attribute was consumed.
+pub(crate) fn parse_builder_attr(
+    attr: &Attribute,
+    default: &mut FieldDefault,
+    private: &mut bool,
+) -> syn::Result<bool> {
     if !attr.path().is_ident("builder") {
-        return Ok(None);
+        return Ok(false);
     }
-    let mut result = FieldDefault::DefaultTrait;
     attr.parse_nested_meta(|meta| {
         if meta.path.is_ident("default") {
             if meta.input.peek(syn::Token![=]) {
                 let expr: Expr = meta.value()?.parse()?;
-                result = FieldDefault::DefaultExpr(expr);
+                *default = FieldDefault::DefaultExpr(expr);
             } else {
-                result = FieldDefault::DefaultTrait;
+                *default = FieldDefault::DefaultTrait;
             }
             Ok(())
+        } else if meta.path.is_ident("private") {
+            *private = true;
+            Ok(())
         } else {
-            Err(meta.error("expected `default` or `default = <expr>`"))
+            Err(meta.error("expected `default`, `default = <expr>` or `private`"))
         }
     })?;
-    Ok(Some(result))
+    Ok(true)
 }
 
 /// An opt-in private assembly method and the extra derives requested for its builder.
@@ -111,21 +119,24 @@ pub(crate) struct Assembly {
 
     /// Traits derived alongside `Default` on the generated field storage.
     derives: Vec<syn::Path>,
+
+    /// Consumer provides the finish method around private assembly.
+    custom_build: bool,
+
+    /// Initial consumer-owned state for a state-preserving builder.
+    state: Option<Type>,
 }
 
 impl Assembly {
     /// Consume the container attribute so attribute macros can emit a clean struct.
     pub(crate) fn take(attrs: &mut Vec<Attribute>) -> syn::Result<Option<Self>> {
-        let is_assembly = |attr: &Attribute| attr.path().is_ident("builder_assemble");
+        let is_assembly = |attr: &Attribute| attr.path().is_ident("builder");
         let Some(index) = attrs.iter().position(is_assembly) else {
             return Ok(None);
         };
         let attr = attrs.remove(index);
         if let Some(duplicate) = attrs.iter().find(|attr| is_assembly(attr)) {
-            return Err(syn::Error::new_spanned(
-                duplicate,
-                "duplicate `builder_assemble`",
-            ));
+            return Err(syn::Error::new_spanned(duplicate, "duplicate `builder`"));
         }
         let mut options = Self::default();
         if !matches!(attr.meta, syn::Meta::Path(_)) {
@@ -135,15 +146,34 @@ impl Assembly {
                         options.derives.push(item.path);
                         Ok(())
                     })
+                } else if meta.path.is_ident("custom_build") && !options.custom_build {
+                    options.custom_build = true;
+                    Ok(())
+                } else if meta.path.is_ident("state") && options.state.is_none() {
+                    options.state = Some(meta.value()?.parse()?);
+                    Ok(())
                 } else if meta.path.is_ident("error") && options.error.is_none() {
                     options.error = Some(meta.value()?.parse()?);
                     Ok(())
                 } else {
-                    Err(meta.error("expected `error = Type` or `derive(...)`"))
+                    Err(meta.error(
+                        "expected `error = Type`, `derive(...)`, `custom_build` or `state = Type`",
+                    ))
                 }
             })?;
         }
+        if options.error.is_some() && (options.custom_build || options.state.is_some()) {
+            return Err(syn::Error::new_spanned(
+                attr,
+                "a custom or stateful finish cannot also generate a validated build",
+            ));
+        }
         Ok(Some(options))
+    }
+
+    /// A custom, typed, or stateful finish owns validation itself.
+    pub(crate) fn private_finish(&self) -> bool {
+        self.custom_build || self.error.is_some() || self.state.is_some()
     }
 
     /// Generate the validated build method when the caller supplies its error type.
@@ -162,6 +192,32 @@ impl Assembly {
 
         })
     }
+}
+
+/// Report collisions only with methods or storage generated in the selected mode.
+fn check_names(
+    fields: &[BField],
+    finish: &str,
+    validated: bool,
+    stateful: bool,
+) -> syn::Result<()> {
+    let mut reserved = vec![finish];
+    if validated {
+        reserved.push("build");
+    }
+    if stateful {
+        reserved.extend(["map_state", "builder_state"]);
+    }
+    let description = if reserved.len() == 1 {
+        format!("the builder's own `{finish}()`")
+    } else {
+        "a generated builder method or state field".to_owned()
+    };
+    let mut names = crate::GeneratedNames::new(&reserved, &description);
+    for f in fields {
+        names.claim(&f.ident, &f.ident.unraw().to_string(), "its builder setter")?;
+    }
+    Ok(())
 }
 
 /// Generates the builder type, `Foo::builder()`, the setters, and `build()`.
@@ -183,30 +239,20 @@ pub(crate) fn generate(
     assembly: Option<&Assembly>,
 ) -> syn::Result<TokenStream2> {
     let bnb = crate::bnb_path();
-    let (finish, visibility, derives) = if let Some(assembly) = assembly {
-        (
-            "assemble",
-            Visibility::Inherited,
-            assembly.derives.as_slice(),
-        )
+    let state = assembly.and_then(|options| options.state.as_ref());
+    let private_finish = assembly.is_some_and(Assembly::private_finish);
+    let (finish, visibility) = if private_finish {
+        ("assemble", Visibility::Inherited)
     } else {
-        ("build", vis.clone(), &[][..])
+        ("build", vis.clone())
     };
+    let derives = assembly.map_or(&[][..], |options| options.derives.as_slice());
     let build_method = assembly.and_then(|options| options.build_method(name, vis));
-    let mut names = if build_method.is_some() {
-        crate::GeneratedNames::new(&["assemble", "build"], "a generated builder method")
-    } else {
-        crate::GeneratedNames::new(&[finish], &format!("the builder's own `{finish}()`"))
-    };
+    check_names(fields, finish, build_method.is_some(), state.is_some())?;
     let finish = format_ident!("{finish}");
     let must_use = assembly.map(|_| quote!(#[must_use]));
-    for f in fields {
-        names.claim(&f.ident, &f.ident.unraw().to_string(), "its builder setter")?;
-    }
     let builder_name = format_ident!("{}Builder", name);
     let idents: Vec<&Ident> = fields.iter().map(|f| &f.ident).collect();
-    let tys: Vec<&Type> = fields.iter().map(|f| &f.ty).collect();
-
     let resolve = fields.iter().map(|f| {
         let id = &f.ident;
         let id_str = crate::printed(id);
@@ -237,6 +283,28 @@ pub(crate) fn generate(
         }),
     };
 
+    let tys = fields.iter().map(|field| &field.ty);
+    let setter_vis = fields
+        .iter()
+        .map(|field| if field.private { None } else { Some(vis) });
+    let state = state.map(|initial| (initial, fresh_state_ident(name, fields, initial)));
+    let storage = builder_storage(
+        &builder_name,
+        vis,
+        fields,
+        derives,
+        state.as_ref(),
+        must_use.as_ref(),
+    );
+    let state_param = state.as_ref().map(|(_, param)| quote!(<#param>));
+    let (output, value) = if let Some((_, param)) = &state {
+        (
+            quote!((#name, #param)),
+            quote!((__bnb_value, self.builder_state)),
+        )
+    } else {
+        (quote!(#name), quote!(__bnb_value))
+    };
     Ok(quote! {
         impl #name {
             #[doc = concat!("Returns a builder for [`", stringify!(#name), "`].")]
@@ -246,23 +314,11 @@ pub(crate) fn generate(
             }
         }
 
-        #[doc = concat!(
-            "Builder for [`", stringify!(#name),
-            "`]. Required fields must be set before construction."
-        )]
-        #must_use
-        #[derive(Default #(, #derives)*)]
-        #vis struct #builder_name {
-            #(
-                #[doc = concat!("Value supplied for `", stringify!(#idents), "`; unset until its setter is called.")]
-                #idents: ::core::option::Option<#tys>,
-            )*
-        }
-
-        impl #builder_name {
+        #storage
+        impl #state_param #builder_name #state_param {
             #(
                 #[doc = concat!("Sets `", stringify!(#idents), "`.")]
-                #vis fn #idents(mut self, value: #tys) -> Self {
+                #setter_vis fn #idents(mut self, value: #tys) -> Self {
                     self.#idents = ::core::option::Option::Some(value);
                     self
                 }
@@ -272,17 +328,84 @@ pub(crate) fn generate(
 
             /// Resolves required fields and defaults, normalizes enum aliases and runs any configured validator.
             /// Returns the first unset required field before normalization or validation.
-            #visibility fn #finish(self) -> ::core::result::Result<#name, #bnb::BuilderError> {
+            #visibility fn #finish(self) -> ::core::result::Result<#output, #bnb::BuilderError> {
                 #(#resolve)*
                 let __bnb_value = #construct;
                 #post_build
-                ::core::result::Result::Ok(__bnb_value)
+                ::core::result::Result::Ok(#value)
             }
         }
     })
 }
 
-/// The standalone `#[derive(BitsBuilder)]` entry, for plain (non-`#[bitfield]`)
+/// Choose a generic name outside the caller's types and default expressions.
+fn fresh_state_ident(name: &Ident, fields: &[BField], initial: &Type) -> Ident {
+    let mut input = quote!(#name #initial);
+    for field in fields {
+        field.ty.to_tokens(&mut input);
+        if let FieldDefault::DefaultExpr(expr) = &field.default {
+            expr.to_tokens(&mut input);
+        }
+    }
+    let input = input.to_string();
+    let mut candidate = String::from("__BnbState");
+    while input.contains(&candidate) {
+        candidate.push('_');
+    }
+    format_ident!("{candidate}")
+}
+
+/// Declare field storage, construct the initial builder, and move fields through state transitions.
+fn builder_storage(
+    builder: &Ident,
+    vis: &Visibility,
+    fields: &[BField],
+    derives: &[syn::Path],
+    state: Option<&(&Type, Ident)>,
+    must_use: Option<&TokenStream2>,
+) -> TokenStream2 {
+    let ids: Vec<_> = fields.iter().map(|field| &field.ident).collect();
+    let types = fields.iter().map(|field| &field.ty);
+    let param = state.map(|(initial, param)| quote!(<#param = #initial>));
+    let state_field = state.map(|(_, param)| quote!(builder_state: #param,));
+    let default_derive = state.is_none().then(|| quote!(Default,));
+    let state_impl = state.map(|(_, param)| quote! {
+        impl ::core::default::Default for #builder {
+            fn default() -> Self {
+                Self {
+                    builder_state: ::core::default::Default::default(),
+                    #(#ids: ::core::option::Option::None,)*
+                }
+            }
+        }
+
+        impl<#param> #builder<#param> {
+            /// Move to the next builder state, preserving all supplied fields.
+            fn map_state<__BnbNext>(self, transition: impl ::core::ops::FnOnce(#param) -> __BnbNext) -> #builder<__BnbNext> {
+                #builder {
+                    builder_state: transition(self.builder_state),
+                    #(#ids: self.#ids,)*
+                }
+            }
+        }
+    });
+
+    quote! {
+        /// Required-by-default field builder.
+        #must_use
+        #[derive(#default_derive #(#derives),*)]
+        #vis struct #builder #param {
+            #state_field
+            #(
+                #[doc = concat!("Value supplied for `", stringify!(#ids), "`; unset until its setter is called.")]
+                #ids: ::core::option::Option<#types>,
+            )*
+        }
+        #state_impl
+    }
+}
+
+/// The standalone `#[derive(Builder)]` entry, for plain (non-`#[bitfield]`)
 /// structs.
 pub(crate) fn expand_derive(item: TokenStream) -> TokenStream {
     let mut input = parse_macro_input!(item as DeriveInput);
@@ -299,14 +422,14 @@ fn expand_derive_inner(input: &mut DeriveInput) -> syn::Result<TokenStream2> {
             _ => {
                 return Err(syn::Error::new_spanned(
                     &input.ident,
-                    "BitsBuilder requires a struct with named fields",
+                    "Builder requires a struct with named fields",
                 ));
             }
         },
         _ => {
             return Err(syn::Error::new_spanned(
                 &input.ident,
-                "BitsBuilder can only derive for structs",
+                "Builder can only derive for structs",
             ));
         }
     };
@@ -316,12 +439,16 @@ fn expand_derive_inner(input: &mut DeriveInput) -> syn::Result<TokenStream2> {
         let ident = f.ident.clone().expect("named field");
         let ty = f.ty.clone();
         let mut default = FieldDefault::Required;
+        let mut private = false;
         for attr in &f.attrs {
-            if let Some(d) = parse_builder_attr(attr)? {
-                default = d;
-            }
+            parse_builder_attr(attr, &mut default, &mut private)?;
         }
-        fields.push(BField { ident, ty, default });
+        fields.push(BField {
+            ident,
+            ty,
+            default,
+            private,
+        });
     }
 
     let mut normalize = Vec::new();

@@ -2,7 +2,7 @@ pub mod bnb
 pub use bnb::BitDecode
 pub use bnb::BitEncode
 pub use bnb::BitEnum
-pub use bnb::BitsBuilder
+pub use bnb::Builder
 pub use bnb::bin
 pub use bnb::bitfield
 pub use bnb::bitflags

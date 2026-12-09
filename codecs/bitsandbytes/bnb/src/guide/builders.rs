@@ -1,4 +1,4 @@
-//! `#[derive(BitsBuilder)]` — a required-by-default builder.
+//! `#[derive(bnb::Builder)]` — a required-by-default builder.
 //!
 //! The infix `with_*` setters are infallible and start from an all-zero value, so a
 //! field you forget is silently zero. The builder closes that gap: every field is
@@ -11,10 +11,11 @@
 //! only store their arguments; missing-field precedence is unchanged.
 //!
 //! ```
-//! use bnb::{bitfield, u4, BitsBuilder};
+//! use bnb::{bitfield, u4};
 //!
 //! #[bitfield(u16, bits = msb)]
-//! #[derive(BitsBuilder, Clone, Copy)]
+//! #[builder]
+//! #[derive(Clone, Copy)]
 //! struct State {
 //!     opcode: u4,
 //!     flags: u8,
@@ -33,8 +34,8 @@
 //! Forget a required field and `build()` tells you which — at run time, by name:
 //!
 //! ```
-//! # use bnb::{bitfield, u4, BitsBuilder, BuilderError};
-//! # #[bitfield(u16, bits = msb)] #[derive(BitsBuilder, Clone, Copy, Debug)]
+//! # use bnb::{bitfield, u4, BuilderError};
+//! # #[bitfield(u16, bits = msb)] #[builder] #[derive(Clone, Copy, Debug)]
 //! # struct State { opcode: u4, flags: u8, rcode: u4 }
 //! let err = State::builder().opcode(u4::new(2)).rcode(u4::new(3)).build().unwrap_err();
 //! assert_eq!(err, BuilderError::MissingField("flags"));
@@ -47,10 +48,11 @@
 //! unset) or `#[builder(default = expr)]` (uses `expr`):
 //!
 //! ```
-//! use bnb::{bitfield, u4, BitsBuilder};
+//! use bnb::{bitfield, u4};
 //!
 //! #[bitfield(u16, bits = msb)]
-//! #[derive(BitsBuilder, Clone, Copy)]
+//! #[builder]
+//! #[derive(Clone, Copy)]
 //! struct State {
 //!     opcode: u4,
 //!     #[builder(default)]            // 0 if unset
@@ -64,18 +66,17 @@
 //! assert_eq!(s.rcode().value(), 1);
 //! ```
 //!
-//! # On plain structs and the `#[bitfield]` intercept
+//! # Choosing a builder entry point
 //!
-//! `#[derive(BitsBuilder)]` also works on a plain struct, and `#[bin]` generates the
-//! same builder automatically (you don't write the derive there). On a `#[bitfield]`,
-//! the attribute collapses the struct to one integer *before* a normal derive could
-//! see the fields, so `#[bitfield]` itself intercepts the `BitsBuilder` marker — which
-//! is why it must sit **above** the `#[derive(...)]`:
+//! Use `#[derive(bnb::Builder)]` for a plain struct. A named `#[bin]` struct
+//! already generates a builder. For a packed bitfield, place `#[builder]` following
+//! `#[bitfield(...)]` so the macro sees the logical fields before packing them.
 //!
 //! ```
-//! use bnb::{bitfield, u4, BitsBuilder};
-//! #[bitfield(u8, bits = msb)]   // must be above the derive
-//! #[derive(BitsBuilder, Clone, Copy)]
+//! use bnb::{bitfield, u4};
+//! #[bitfield(u8, bits = msb)]   // consumes the builder marker
+//! #[builder]
+//! #[derive(Clone, Copy)]
 //! struct Nibble { hi: u4, lo: u4 }
 //! assert_eq!(Nibble::builder().hi(u4::new(0xA)).lo(u4::new(0xB)).build().unwrap().hi().value(), 0xA);
 //! ```
@@ -86,14 +87,14 @@
 //!
 //! # Domain-specific validation errors
 //!
-//! With `#[builder_assemble(error = Error)]`, `build()` assembles the fields and
+//! With `#[builder(error = Error)]`, `build()` assembles the fields and
 //! calls the value's `validate()`. Missing fields and validation failures use the domain error.
 //!
 //! ```
-//! use bnb::{BitsBuilder, BuilderError};
+//! use bnb::BuilderError;
 //!
-//! #[derive(BitsBuilder, Debug)]
-//! #[builder_assemble(error = Error)]
+//! #[derive(bnb::Builder, Debug)]
+//! #[builder(error = Error)]
 //! struct Interval { start: u16, end: u16 }
 //!
 //! #[derive(Debug, PartialEq)]
@@ -115,14 +116,54 @@
 //!            Error::Field(BuilderError::missing_field("end")));
 //! ```
 //!
-//! Use bare `#[builder_assemble]` to supply custom build methods around private
+//! Use `#[builder(custom_build)]` to supply custom build methods around private
 //! `assemble()`. Both forms work on plain structs, packed bitfields and named
 //! `#[bin]` structs, including `read_only`.
+//!
+//! Use `#[builder(private)]` on a field when only code in its defining module
+//! may call its setter. Required-field and default rules still apply.
+//!
+//! # Stateful domain builders
+//!
+//! Use `#[builder(state = Initial)]` when the state of construction controls
+//! which methods a caller can use. `builder()` and `Default` create the initial
+//! state. Field setters work in every state and preserve its value. Define transitions
+//! around the private `map_state` helper and expose a finish for each permitted state.
+//! The private `assemble()` resolves fields and returns the value with its state.
+//!
+//! ```
+//! use bnb::BuilderError;
+//!
+//! #[derive(Default)]
+//! struct Unnamed;
+//! struct Named(String);
+//!
+//! #[derive(bnb::Builder)]
+//! #[builder(state = Unnamed)]
+//! struct Channel { number: u8 }
+//!
+//! impl ChannelBuilder<Unnamed> {
+//!     fn named(self, name: String) -> ChannelBuilder<Named> {
+//!         self.map_state(|_| Named(name))
+//!     }
+//! }
+//!
+//! impl ChannelBuilder<Named> {
+//!     fn build(self) -> Result<(Channel, String), BuilderError> {
+//!         let (channel, Named(name)) = self.assemble()?;
+//!         Ok((channel, name))
+//!     }
+//! }
+//!
+//! let (channel, name) = Channel::builder().named("local".into()).number(3).build()?;
+//! assert_eq!((channel.number, name.as_str()), (3, "local"));
+//! # Ok::<(), BuilderError>(())
+//! ```
 //!
 //! # Alias normalization boundaries
 //!
 //! [`NormalizeEnumAliases`](crate::NormalizeEnumAliases) traverses ordinary stored
-//! fields in `#[bin]` structs/enums and plain `BitsBuilder` structs, recursively
+//! fields in `#[bin]` structs/enums and plain `Builder` structs, recursively
 //! through `Vec<T>`, `Option<T>`, and `[T; N]` when their elements support it.
 //! Type aliases work. Packed bitfields already retain only bits, so their getters
 //! already reconstruct named variants. No field annotation or opt-out is needed.
@@ -135,7 +176,7 @@
 //! field, not behind a field-level callback. Shared references, arbitrary wrappers,
 //! and containers other than those listed are not automatically traversed.
 //!
-//! This is a construction behavior change, including for standalone `BitsBuilder`:
+//! This is a construction behavior change, including for standalone `Builder`:
 //! Rust variant equality may change, but enum discriminants do not. Ordinary codecs
 //! preserve wire bytes; arbitrary user calculations or mappings referring to a
 //! normalized sibling can observe its new variant. Audit such callbacks when upgrading.
