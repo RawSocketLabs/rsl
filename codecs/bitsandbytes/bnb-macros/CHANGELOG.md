@@ -7,6 +7,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 Entries below `0.1.0` are generated from Conventional Commits by release-plz.
 
+## [0.11.4](https://github.com/RawSocketLabs/rsl/compare/bitsandbytes-macros-v0.11.3...bitsandbytes-macros-v0.11.4) - 2026-12-09
+
+### Added
+
+- *(bitsandbytes-macros)* support private builder assembly and typed validation
+
+### Other
+
+- review struct and enum semantics across RSL
+- group decorated Rust members with blank lines
+
 ## [0.11.3](https://github.com/RawSocketLabs/rsl/compare/bitsandbytes-macros-v0.11.2...bitsandbytes-macros-v0.11.3) - 2026-11-30
 
 ### Added
