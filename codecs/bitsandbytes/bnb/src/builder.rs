@@ -1,4 +1,4 @@
-//! Support types for `#[derive(BitsBuilder)]` and `#[bin]`.
+//! Support types for `#[derive(bnb::Builder)]` and `#[bin]`.
 
 use alloc::string::String;
 use core::fmt;
@@ -6,7 +6,7 @@ use core::fmt;
 /// Replaces enum catch-all aliases with their named variants, preserving discriminants.
 ///
 /// Generated builders run this after resolving fields and before semantic validation.
-/// `BitEnum`, ordinary field-based `#[bin]` types, and plain `BitsBuilder` structs
+/// `BitEnum`, ordinary field-based `#[bin]` types, and plain `Builder` structs
 /// implement it automatically. `Vec`, `Option`, and arrays recurse into implementing
 /// elements. Opaque types without an implementation are left alone by generated code.
 ///
@@ -130,10 +130,11 @@ pub(crate) mod normalization {
 /// # Examples
 ///
 /// ```
-/// use bnb::{bitfield, u4, BitsBuilder, BuilderError};
+/// use bnb::{bitfield, u4, BuilderError};
 ///
 /// #[bitfield(u8, bits = msb)]
-/// #[derive(BitsBuilder, Clone, Copy, Debug)]
+/// #[builder]
+/// #[derive(Clone, Copy, Debug)]
 /// struct Nibbles { hi: u4, lo: u4 }
 ///
 /// let err = Nibbles::builder().hi(u4::new(0xA)).build().unwrap_err();

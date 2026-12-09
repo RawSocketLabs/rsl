@@ -79,7 +79,7 @@ reserved bits, alignment, positioning, and validation.
 |---|---|---|
 | **Values** | `u1`…`u127`, `UInt<T, N>` | Exact-width unsigned integers |
 | **Layouts** | `#[bitfield]`, `#[derive(BitEnum)]`, `#[bitflags]` | Packed fields, integer-backed enums, and flag sets |
-| **Construction** | `#[derive(BitsBuilder)]` | Required-by-default, named-field builders |
+| **Construction** | `#[derive(bnb::Builder)]` | Required-by-default, named-field builders |
 | **Messages** | `#[bin]` | Declarative, bidirectional whole-message codecs |
 | **I/O** | slices, streams, seekable readers, `BitBuf`, `bytes`, Tokio, sockets | The same message model across memory and transport boundaries |
 

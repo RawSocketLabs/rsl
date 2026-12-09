@@ -1,7 +1,7 @@
 //! Builder alias normalization: generated surfaces and their opaque boundaries.
 
 mod macro_ {
-    use bnb::{BitEnum, Bits, BitsBuilder, BuilderError, NormalizeEnumAliases, bin, bitfield, u4};
+    use bnb::{BitEnum, Bits, BuilderError, NormalizeEnumAliases, bin, bitfield, u4};
 
     /// Byte-wide enum for testing canonicalization of catch-all aliases.
     #[derive(BitEnum, Clone, Copy, Debug, PartialEq, Eq)]
@@ -26,7 +26,7 @@ mod macro_ {
     }
 
     /// Tests normalization of the enum supplied by its Default implementation.
-    #[derive(BitsBuilder)]
+    #[derive(bnb::Builder)]
     struct Defaulted {
         /// Default initially produces an alias for the named case.
         #[builder(default)]
@@ -150,7 +150,7 @@ mod macro_ {
     type Aliased = Option<Vec<[Kind; 2]>>;
 
     /// Builder traversing aliased containers while retaining an unrelated opaque field.
-    #[derive(BitsBuilder)]
+    #[derive(bnb::Builder)]
     struct Plain {
         /// Optional vector of two-element enum arrays.
         values: Aliased,
@@ -160,7 +160,7 @@ mod macro_ {
     }
 
     /// Collection of builder-produced children traversed for nested aliases.
-    #[derive(BitsBuilder)]
+    #[derive(bnb::Builder)]
     struct Outer {
         /// Children whose nested enum values participate in normalization.
         children: Vec<Plain>,
@@ -240,7 +240,8 @@ mod macro_ {
 
     /// Packed field exercising the builder’s enum canonicalization.
     #[bitfield(u8)]
-    #[derive(BitsBuilder, Clone, Copy)]
+    #[builder]
+    #[derive(Clone, Copy)]
     struct Packed {
         /// Enum converted to its canonical bit representation.
         kind: Kind,
@@ -397,7 +398,7 @@ mod macro_ {
     }
 
     /// Direct derive fixture exercising normalization boundaries without the bin attribute.
-    #[derive(bnb::BitDecode, bnb::BitEncode, BitsBuilder)]
+    #[derive(bnb::BitDecode, bnb::BitEncode, bnb::Builder)]
     #[bit_stream(allow_byte_aligned)]
     struct Bare {
         /// Ordinary enum normalized by the builder.
@@ -461,7 +462,7 @@ mod macro_ {
     struct Custom(Kind);
 
     /// Outer builder distinguishing custom encoding from explicit normalization.
-    #[derive(BitsBuilder)]
+    #[derive(bnb::Builder)]
     struct Wrappers {
         /// Wrapper with a wire conversion.
         mapped: Mapped,

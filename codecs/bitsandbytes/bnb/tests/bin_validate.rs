@@ -11,6 +11,7 @@ mod macro_ {
 
     /// Two-byte header whose builder validates the length field.
     #[bin(validate = check_header)]
+    #[builder]
     #[derive(Debug, PartialEq, Eq, Clone)]
     struct Header {
         /// Leading version nibble.
@@ -43,7 +44,7 @@ mod macro_ {
     }
 
     #[test]
-    fn validate_rejects_an_unsound_value_at_build() {
+    fn explicit_builder_marker_preserves_the_codec_validator() {
         let err = Header::builder()
             .version(u4::new(1))
             .flags(u4::new(0))

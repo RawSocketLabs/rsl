@@ -9,7 +9,7 @@
 //! 3. [`bitfields`] — `#[bitfield]`: bit/byte order, widths, ranges, nesting.
 //! 4. [`enums`] — `#[derive(BitEnum)]`: catch-all, closed, `num_enum` parity.
 //! 5. [`flags`] — `#[bitflags]`: single-bit flag sets with set algebra.
-//! 6. [`builders`] — `#[derive(BitsBuilder)]`: the required-by-default builder.
+//! 6. [`builders`] — `#[derive(bnb::Builder)]`: the required-by-default builder.
 //! 7. [`bin_codec`] — `#[bin]`: a whole protocol header, end to end.
 //! 8. [`directives`] — the field-directive reference, one example each.
 //! 9. [`mapping`] — `#[bin(map/bw_map = …)]`: a whole struct mapped to/from a wire type.
@@ -33,7 +33,7 @@
 //! - `#[bitflags]` makes a flag set a `Bits` value.
 //! - `#[bin]` reads/writes a whole message of `Bits` fields at arbitrary bit offsets,
 //!   and a `#[bitfield]`/`BitEnum`/`#[bitflags]` drops in as one field.
-//! - `#[derive(BitsBuilder)]` adds a required-by-default builder to any of the above.
+//! - `#[derive(bnb::Builder)]` builds plain structs; `#[builder]` requests a builder on packed bitfields.
 //!
 //! Because the unit of composition is "a value of N bits", a 5-bit enum nests in a
 //! 16-bit bitfield which nests in a byte-aligned message — all checked at compile

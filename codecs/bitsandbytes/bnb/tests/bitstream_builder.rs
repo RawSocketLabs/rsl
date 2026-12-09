@@ -1,14 +1,14 @@
 //! Builder composition: a codec struct derives
-//! `BitsBuilder` alongside `BitDecode`/`BitEncode` — required-by-default
+//! `Builder` alongside `BitDecode`/`BitEncode` — required-by-default
 //! construction that round-trips through the codec. (`#[bin]` folds the builder in;
 //! with the bare derives it composes as a separate derive.)
 
 mod macro_ {
 
-    use bnb::{BitDecode, BitEncode, BitsBuilder, BuilderError, u4, u12};
+    use bnb::{BitDecode, BitEncode, BuilderError, u4, u12};
 
     /// Twenty-bit stream header constructed through generated builder setters.
-    #[derive(BitDecode, BitEncode, BitsBuilder, Debug, PartialEq, Eq, Clone, Copy)]
+    #[derive(BitDecode, BitEncode, bnb::Builder, Debug, PartialEq, Eq, Clone, Copy)]
     struct Header {
         /// Required four-bit version.
         version: u4,

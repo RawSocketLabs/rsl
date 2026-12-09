@@ -141,7 +141,7 @@ tour of the crate and the rationale behind each piece. Reading order:
    nesting.
 4. [`guide::enums`] — `#[derive(BitEnum)]`: catch-all vs. closed, `num_enum` parity.
 5. [`guide::flags`] — `#[bitflags]`: single-bit flag sets with set algebra.
-6. [`guide::builders`] — `#[derive(BitsBuilder)]`: the required-by-default builder.
+6. [`guide::builders`] — `#[derive(bnb::Builder)]`: the required-by-default builder.
 7. [`guide::bin_codec`] — `#[bin]`: a whole protocol header, end to end.
 8. [`guide::directives`] — the field-directive reference, one example each.
 9. [`guide::mapping`] — `#[bin(map/bw_map = …)]`: a whole struct mapped to/from a wire type.
@@ -235,7 +235,7 @@ pub use int::{UInt, *};
 // Re-export the macros so users depend only on `bnb`. A derive macro and a
 // trait may share a name (like `Debug`) — they live in different namespaces —
 // so `BitEnum`/`BitDecode`/`BitEncode` are each both a derive and a trait.
-pub use bnb_macros::{BitDecode, BitEncode, BitEnum, BitsBuilder, bin, bitfield, bitflags};
+pub use bnb_macros::{BitDecode, BitEncode, BitEnum, Builder, bin, bitfield, bitflags};
 
 /// Marker trait implemented by `#[derive(BitEnum)]` enums: a [`Bits`] value
 /// whose representation is an integer discriminant of a fixed width.

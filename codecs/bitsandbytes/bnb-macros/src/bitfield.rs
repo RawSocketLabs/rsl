@@ -118,6 +118,9 @@ struct Field {
     /// How the builder (if any) treats this field when unset.
     builder_default: FieldDefault,
 
+    /// Whether the field setter is private to this module.
+    private_setter: bool,
+
     /// Doc/cfg attributes to forward onto the generated getter.
     forward: Vec<Attribute>,
 }
@@ -279,17 +282,10 @@ fn expand_inner(args: &Args, item: &ItemStruct) -> syn::Result<TokenStream2> {
     let backing = &args.backing;
     let backing_bytes = crate::backing_byte_count(backing)?;
 
-    // Outer attributes minus our own `#[bitfield]` (consumed as `attr`), with the
-    // `BitsBuilder` and `Debug` derive markers intercepted (we build the builder, and a
-    // logical-field `Debug`, from the fields the std derives can't see post-collapse).
-    let (derive_paths, mut other_attrs, has_builder, has_debug) = split_outer_attrs(&item.attrs)?;
+    // Generate accessors and the optional builder before packing erases the logical fields.
+    let (derive_paths, mut other_attrs, has_debug) = split_outer_attrs(&item.attrs)?;
     let assembly = builder::Assembly::take(&mut other_attrs)?;
-    if assembly.is_some() && !has_builder {
-        return Err(syn::Error::new_spanned(
-            name,
-            "`builder_assemble` needs the `BitsBuilder` derive",
-        ));
-    }
+    let has_builder = assembly.is_some();
     let derive_attr = if derive_paths.is_empty() {
         quote!()
     } else {
@@ -617,6 +613,7 @@ fn expand_inner(args: &Args, item: &ItemStruct) -> syn::Result<TokenStream2> {
                 ident: f.ident.clone(),
                 ty: f.ty.clone(),
                 default: f.builder_default.clone(),
+                private: f.private_setter,
             })
             .collect();
         builder::generate(
@@ -874,6 +871,7 @@ fn collect_fields(item: &ItemStruct) -> syn::Result<Vec<Field>> {
             let mut spec = Spec::Inferred;
             let mut view: Option<View> = None;
             let mut has_bits = false;
+            let mut private_setter = false;
             let mut builder_default = FieldDefault::Required;
             let mut forward = Vec::new();
             for attr in &f.attrs {
@@ -882,9 +880,7 @@ fn collect_fields(item: &ItemStruct) -> syn::Result<Vec<Field>> {
                     has_bits = true;
                 } else if attr.path().is_ident("view") {
                     view = Some(parse_view(attr)?);
-                } else if let Some(d) = builder::parse_builder_attr(attr)? {
-                    builder_default = d;
-                } else {
+                } else if !builder::parse_builder_attr(attr, &mut builder_default, &mut private_setter)? {
                     forward.push(attr.clone());
                 }
             }
@@ -905,30 +901,23 @@ fn collect_fields(item: &ItemStruct) -> syn::Result<Vec<Field>> {
                 spec,
                 view,
                 builder_default,
+                private_setter,
                 forward,
             })
         })
         .collect()
 }
 
-/// Splits the struct's outer attributes into the kept `#[derive(...)]` paths and the
-/// other attributes, intercepting two derives: `BitsBuilder` (so `#[bitfield]` can build
-/// the builder from the fields the derive can't see after the struct is collapsed) and
-/// `Debug` (so `#[bitfield]` can emit a custom `Debug` that decomposes the *logical*
-/// fields, e.g. `version=4, ihl=5`, instead of the std derive's opaque `{ value: 69 }`).
-/// Reports whether each marker was present.
-fn split_outer_attrs(attrs: &[Attribute]) -> syn::Result<(Vec<Path>, Vec<Attribute>, bool, bool)> {
+/// Extract the logical Debug derive and preserve other attributes for expansion.
+fn split_outer_attrs(attrs: &[Attribute]) -> syn::Result<(Vec<Path>, Vec<Attribute>, bool)> {
     let mut derive_paths = Vec::new();
     let mut others = Vec::new();
-    let mut has_builder = false;
     let mut has_debug = false;
     for attr in attrs {
         if attr.path().is_ident("derive") {
             let paths = attr.parse_args_with(Punctuated::<Path, Token![,]>::parse_terminated)?;
             for p in paths {
-                if p.is_ident("BitsBuilder") {
-                    has_builder = true;
-                } else if p.is_ident("Debug") {
+                if p.is_ident("Debug") {
                     has_debug = true;
                 } else {
                     derive_paths.push(p);
@@ -938,5 +927,5 @@ fn split_outer_attrs(attrs: &[Attribute]) -> syn::Result<(Vec<Path>, Vec<Attribu
             others.push(attr.clone());
         }
     }
-    Ok((derive_paths, others, has_builder, has_debug))
+    Ok((derive_paths, others, has_debug))
 }

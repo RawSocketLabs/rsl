@@ -9,7 +9,7 @@
 //!   derives (fields at arbitrary bit offsets).
 //! - [`macro@bin`] — the unified whole-message codec attribute, folding the codec
 //!   derives plus a builder (also dispatches tagged-union enums).
-//! - [`macro@BitsBuilder`] — a required-by-default builder.
+//! - [`macro@Builder`] — a required-by-default builder.
 //!
 //! These are re-exported from `bnb`; depend on that crate, not this one.
 
@@ -281,7 +281,7 @@ pub(crate) fn const_into_bits(
 /// namespace. A field whose generated names would repeat one of them is a compile error at
 /// the field. So a field cannot be named `new`, `to_raw`, `from_raw`, `to_bytes`,
 /// `from_bytes`, `to_be_bytes`, `to_le_bytes`, `from_be_bytes`, `from_le_bytes`, `WIDTH`
-/// (nor `builder` when `BitsBuilder` is derived), and a field `x` cannot sit beside a field
+/// (nor `builder` when `#[builder]` is present), and a field `x` cannot sit beside a field
 /// `with_x` or `set_x`. Treat the `__bnb_`, `__bits_` and `__BITS_` prefixes as the macro's.
 ///
 /// See the `bnb::guide::bitfields` page for runnable examples (bit/byte order,
@@ -440,7 +440,7 @@ pub fn bit_encode(item: TokenStream) -> TokenStream {
 /// `#[bin]` — the unified whole-message bit codec. One attribute that folds the read
 /// codec ([`BitDecode`](macro@BitDecode)), the write codec
 /// ([`BitEncode`](macro@BitEncode)), and a required-by-default builder
-/// ([`BitsBuilder`](macro@BitsBuilder)) over a struct of `bnb::Bits` fields, read and
+/// ([`Builder`](macro@Builder)) over a struct of `bnb::Bits` fields, read and
 /// written at arbitrary bit offsets.
 ///
 /// ```ignore
@@ -522,12 +522,13 @@ pub fn bin(attr: TokenStream, item: TokenStream) -> TokenStream {
     bitstream::expand_bin(attr, item)
 }
 
-/// Generates a `derive_builder`-style builder for a struct (or, when listed in a
-/// `#[bitfield]`'s derives, for the bitfield — intercepted by `#[bitfield]`).
+/// Generates a required-by-default builder for a plain struct. A packed
+/// `#[bitfield]` generates the same builder from its logical fields when marked `#[builder]`.
 ///
 /// ```ignore
 /// #[bitfield(u16, bits = msb)]
-/// #[derive(BitsBuilder, Clone, Copy)]
+/// #[builder]
+/// #[derive(Clone, Copy)]
 /// struct State {
 ///     opcode: u4,            // required
 ///     #[builder(default)]    // optional; 0 if unset
@@ -550,18 +551,17 @@ pub fn bin(attr: TokenStream, item: TokenStream) -> TokenStream {
 /// immutable validation are unchanged. See `bnb::NormalizeEnumAliases` and the
 /// builder guide for compatibility and traversal boundaries.
 ///
-/// Add `#[builder_assemble]` to the struct to generate a private
-/// `assemble(self) -> Result<Foo, bnb::BuilderError>` in place of `build()`.
-/// Implement domain-specific build methods in the same module. Assembly retains
-/// field defaults, required-field errors and alias normalization. To derive
-/// additional traits on the builder, use e.g. `#[builder_assemble(derive(Debug))]`.
-/// Supply `error = YourError` to also generate a public `build()` that converts
-/// missing fields through `From<bnb::BuilderError>` and calls the value's `validate()`.
-/// Named-field `#[bin]` structs also accept this option, including `read_only`.
-/// It is incompatible with `#[bin(no_builder)]` and `#[bin(validate = ...)]`.
+/// Use `#[builder(custom_build)]` to supply your own finish around a private
+/// `assemble(self) -> Result<Foo, bnb::BuilderError>`. With
+/// `#[builder(error = YourError)]`, the generated `build()` converts missing-field
+/// errors and runs the value's `validate()`. Use `derive(Debug)` to derive additional
+/// traits on the builder itself.
 ///
-/// On a `#[bitfield]` struct, list `#[bitfield(...)]` **above** the `#[derive]`
-/// so it intercepts this marker.
+/// With `#[builder(state = Initial)]`, the builder starts in `Initial: Default`.
+/// Ordinary setters preserve its state. A domain method can change state using
+/// private `map_state`. Private `assemble()` returns the value and its current state.
+/// Implement public finishes on the states that permit them. A field marked
+/// `#[builder(private)]` has a setter private to the domain module.
 ///
 /// ## Reserved names
 ///
@@ -569,11 +569,11 @@ pub fn bin(attr: TokenStream, item: TokenStream) -> TokenStream {
 /// name (the macro cannot see the module, so that one surfaces as rustc's own
 /// duplicate-definition error). Each setter is named after its field, so a field cannot be
 /// named after its generated finish method (`build` or `assemble`). Fields named `default`
-/// and `validate` remain available. The typed form reserves both `assemble` and `build`.
+/// and `validate` remain available. Stateful builders also reserve `map_state` and `builder_state`.
 ///
 /// See the `bnb::guide::builders` page for runnable examples (required-field errors,
-/// `default`/`default = expr`, the `#[bitfield]` intercept).
-#[proc_macro_derive(BitsBuilder, attributes(builder, builder_assemble))]
-pub fn bits_builder(item: TokenStream) -> TokenStream {
+/// `default`/`default = expr`, the packed-field builder marker).
+#[proc_macro_derive(Builder, attributes(builder))]
+pub fn derive_builder(item: TokenStream) -> TokenStream {
     builder::expand_derive(item)
 }

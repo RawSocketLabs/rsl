@@ -282,7 +282,7 @@ Audit follow-ups (not silently waived or bundled into this feature):
       `iter`, retain-vs-truncate.
 - [ ] **`#[bitflags]` `From` parity** — it wraps a backing integer like `#[bitfield]` but has no
       `From<uN>`/`From<Self> for uN` pair. Adding one is breaking for the same reason (DESIGN §17).
-- [x] **`#[derive(BitsBuilder)]`** — required-by-default builder; `build()` names the
+- [x] **`#[derive(bnb::Builder)]`** — required-by-default builder; `build()` names the
       first unset field; `#[builder(default)]` / `#[builder(default = expr)]`.
 - [x] **Automatic enum-alias normalization** — generated builders resolve fields, then
       normalize named-discriminant aliases before validation. `NormalizeEnumAliases`
@@ -328,7 +328,7 @@ Audit follow-ups (not silently waived or bundled into this feature):
       named `impl` blocks, reusable in-program). Bypasses the field codec; handles a
       **variable-length** wire form; emits no `FixedBitLen` (a fixed-wire mapped type nests as a
       plain field via a one-line manual impl). See [`bnb::guide::mapping`].
-- [x] Shares generators with `#[derive(BitDecode, BitEncode, BitsBuilder)]`; the bare derives carry
+- [x] Shares generators with `#[derive(BitDecode, BitEncode, Builder)]`; the bare derives carry
       the all-byte-aligned right-tool guard (escape hatch
       `#[bit_stream(allow_byte_aligned)]`).
 - [x] **Tagged-union enums** (`#[bin]` on an enum) — dispatch by per-variant `magic` (a
