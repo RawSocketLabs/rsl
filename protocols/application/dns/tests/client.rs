@@ -92,7 +92,23 @@ mod e2e {
     }
 
     #[test]
-    fn resolver_queries_over_loopback_tcp() {
+    fn tcp_matches_the_question_when_present() {
+        for response_question in [Some(QType::A), Some(QType::AAAA), None] {
+            let result = query_tcp_with_response_question(response_question);
+            if response_question == Some(QType::AAAA) {
+                assert!(matches!(result, Err(dns::ResolveError::Mismatch)));
+            } else {
+                assert_eq!(
+                    result.unwrap().answers[0].data,
+                    RData::A(Ipv4Addr::new(10, 0, 0, 1))
+                );
+            }
+        }
+    }
+
+    fn query_tcp_with_response_question(
+        response_question: Option<QType>,
+    ) -> Result<Message, dns::ResolveError> {
         // A fake DNS-over-TCP server: accept one connection, read the 2-byte length prefix +
         // query, and reply with a length-prefixed response echoing the query id.
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
@@ -106,18 +122,22 @@ mod e2e {
             conn.read_exact(&mut query_buf).unwrap();
             let query = Message::decode_exact(&query_buf).unwrap();
 
-            let resp = a_response(query.header.id, Ipv4Addr::new(10, 0, 0, 1), false)
-                .to_bytes()
+            let mut resp = a_response(query.header.id, Ipv4Addr::new(10, 0, 0, 1), false);
+            if let Some(qtype) = response_question {
+                resp.questions[0].qtype = qtype;
+            } else {
+                resp.questions.clear();
+            }
+            let resp = resp.to_bytes().unwrap();
+            conn.write_all(&u16::try_from(resp.len()).unwrap().to_be_bytes())
                 .unwrap();
-            conn.write_all(&(resp.len() as u16).to_be_bytes()).unwrap();
             conn.write_all(&resp).unwrap();
         });
 
         let resolver = Resolver::new(server_addr);
-        let resp = resolver.query_tcp("example.com", QType::A).unwrap();
-        assert_eq!(resp.answers[0].data, RData::A(Ipv4Addr::new(10, 0, 0, 1)));
-
+        let result = resolver.query_tcp("example.com", QType::A);
         handle.join().unwrap();
+        result
     }
 
     #[test]
@@ -149,7 +169,8 @@ mod e2e {
             let resp = a_response(query.header.id, Ipv4Addr::new(8, 8, 8, 8), false)
                 .to_bytes()
                 .unwrap();
-            conn.write_all(&(resp.len() as u16).to_be_bytes()).unwrap();
+            conn.write_all(&u16::try_from(resp.len()).unwrap().to_be_bytes())
+                .unwrap();
             conn.write_all(&resp).unwrap();
         });
 
