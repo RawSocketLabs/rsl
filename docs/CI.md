@@ -153,7 +153,10 @@ scripts/ci-local.sh pre-push --full
 scripts/ci-local.sh release --product bitsandbytes
 ```
 
-Fast policy tests use only Python's standard library and Git. Full-tier selector integration
+Fast policy tests use only Python's standard library and Git. They include `scripts/ci/rfc_links.py`,
+which fails an RFC citation link whose text and URL name different sections
+(`[RFC 1035 §4.2.2](https://www.rfc-editor.org/rfc/rfc1035.html#section-4.2.2)`); run it with
+`--online` to also confirm each anchor exists on rfc-editor.org. Full-tier selector integration
 tests exercise actual Cargo metadata without compilation/network, including other-platform
 and optional dependency declarations. The fixed profile adapter is `scripts/ci/run.py`;
 it consumes the plan through `CI_PLAN`, not arbitrary shell commands from changed filenames.
