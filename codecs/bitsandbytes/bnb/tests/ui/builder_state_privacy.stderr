@@ -9,14 +9,14 @@ error[E0599]: no method named `build` found for struct `ItemBuilder` in the curr
    |
    = note: the method was found for `ItemBuilder<domain::Ready>`
 
-error[E0624]: method `kind` is private
+error[E0624]: method `raw_kind` is private
   --> tests/ui/builder_state_privacy.rs:33:37
    |
 12 |     #[derive(bnb::Builder)]
    |              ------------ private method defined here
 ...
-33 |     let _ = domain::Item::builder().kind(1);
-   |                                     ^^^^ private method
+33 |     let _ = domain::Item::builder().raw_kind(1);
+   |                                     ^^^^^^^^ private method
 
 error[E0624]: method `assemble` is private
   --> tests/ui/builder_state_privacy.rs:34:37

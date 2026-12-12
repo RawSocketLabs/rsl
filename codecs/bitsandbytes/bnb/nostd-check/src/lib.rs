@@ -204,16 +204,17 @@ pub enum OpenKind {
 #[derive(renamed_bnb::Builder)]
 pub struct Aliases {
     /// Optional pairs traversed during alias normalization.
+    #[builder(setter = "pairs")]
     values: Option<Vec<[OpenKind; 2]>>,
 
     /// Raw bytes preserved during enum normalization.
+    #[builder(default = alloc::vec![1, 2], skip_setter)]
     opaque: Vec<u8>,
 }
 
 pub fn normalize_aliases() -> Result<Aliases, renamed_bnb::BuilderError> {
     Aliases::builder()
-        .values(Some(alloc::vec![[OpenKind::Other(2), OpenKind::Other(99)]]))
-        .opaque(alloc::vec![1, 2])
+        .pairs(Some(alloc::vec![[OpenKind::Other(2), OpenKind::Other(99)]]))
         .build()
 }
 

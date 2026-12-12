@@ -238,15 +238,15 @@ pub(in crate::bitstream::bin) fn bin_struct(
                     syn::parse_quote!(#bnb::__private::WireLen::auto()),
                 );
             }
-            let mut private = false;
+            let mut setter = crate::builder::Setter::default();
             for attr in &f.attrs {
-                crate::builder::parse_builder_attr(attr, &mut default, &mut private)?;
+                crate::builder::parse_builder_attr(attr, &mut default, &mut setter)?;
             }
             bfields.push(crate::builder::BField {
                 ident,
                 ty,
                 default,
-                private,
+                setter,
             });
         }
         crate::builder::generate(

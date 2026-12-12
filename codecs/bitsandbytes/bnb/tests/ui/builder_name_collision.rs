@@ -20,3 +20,31 @@ struct Message {
 }
 
 fn main() {}
+
+#[derive(bnb::Builder)]
+struct Duplicate {
+    first: u8,
+    #[builder(setter = "r#first")]
+    second: u8,
+}
+
+#[derive(bnb::Builder)]
+#[builder(state = ())]
+struct Transition {
+    #[builder(setter = "map_state")]
+    tag: u8,
+}
+
+#[derive(bnb::Builder)]
+#[builder(state = ())]
+struct Storage {
+    #[builder(skip_setter)]
+    builder_state: u8,
+}
+
+#[derive(bnb::Builder)]
+#[builder(error = bnb::BuilderError)]
+struct Validated {
+    #[builder(setter = "build")]
+    tag: u8,
+}

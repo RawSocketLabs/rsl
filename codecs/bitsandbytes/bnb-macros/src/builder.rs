@@ -1,21 +1,21 @@
-//! Shared builder generation for `#[derive(Builder)]`.
+//! Shared builder generation for plain structs, named messages and packed bitfields.
 //!
-//! The same generator serves two entry points:
+//! The same generator serves three entry points:
 //! - the standalone derive on a **plain** struct (fields visible to the derive);
+//! - named `#[bin]` structs (stored fields only);
 //! - the `#[bitfield]` **intercept** (the attribute macro generates the builder
 //!   from the logical fields, *before* it collapses the struct to one integer,
 //!   since a real derive could no longer see them).
 //!
-//! Both produce a `FooBuilder` with `Option`-tracked fields, fluent setters, and
+//! All produce a `FooBuilder` with `Option`-tracked fields, fluent setters, and
 //! a `build()` that returns `Err(BuilderError)` for the first unset **required**
 //! field (every field is required unless it carries `#[builder(default)]`).
 
 use proc_macro::TokenStream;
 use proc_macro2::TokenStream as TokenStream2;
 use quote::{ToTokens, format_ident, quote};
-use syn::ext::IdentExt;
 use syn::parse_macro_input;
-use syn::{Attribute, Data, DeriveInput, Expr, Fields, Ident, Type, Visibility};
+use syn::{Attribute, Data, DeriveInput, Expr, Fields, Ident, LitStr, Type, Visibility};
 
 /// How an unset field is resolved in `build()`.
 // A few short-lived values at macro-expansion time; size is irrelevant.
@@ -32,9 +32,22 @@ pub(crate) enum FieldDefault {
     DefaultExpr(Expr),
 }
 
-/// A field the builder exposes.
+/// Controls the generated method independently of the field's storage and default.
+#[derive(Clone, Default)]
+pub(crate) struct Setter {
+    /// An explicit method name, otherwise the field name.
+    name: Option<Ident>,
+
+    /// Limit the setter to the defining module.
+    private: bool,
+
+    /// Leave the method to the consumer.
+    skip: bool,
+}
+
+/// A field the builder stores.
 pub(crate) struct BField {
-    /// Name used for the generated setter and construction expression.
+    /// Original field name used for storage, construction and missing-field errors.
     pub ident: Ident,
 
     /// Logical value type accepted by the setter.
@@ -43,8 +56,15 @@ pub(crate) struct BField {
     /// How build resolves an omitted value.
     pub default: FieldDefault,
 
-    /// Keep state-sensitive setters within the defining module.
-    pub private: bool,
+    /// How to expose this field on the builder.
+    pub setter: Setter,
+}
+
+impl BField {
+    /// Resolve the same method name for collision checks and emission.
+    fn setter_name(&self) -> Option<&Ident> {
+        (!self.setter.skip).then(|| self.setter.name.as_ref().unwrap_or(&self.ident))
+    }
 }
 
 /// How `build()` constructs the value from the resolved fields.
@@ -83,11 +103,11 @@ pub(crate) fn normalizer_impl(name: &Ident, body: &TokenStream2) -> TokenStream2
     }
 }
 
-/// Apply field defaults and setter visibility; return whether this attribute was consumed.
+/// Apply field defaults and setter options; return whether this attribute was consumed.
 pub(crate) fn parse_builder_attr(
     attr: &Attribute,
     default: &mut FieldDefault,
-    private: &mut bool,
+    setter: &mut Setter,
 ) -> syn::Result<bool> {
     if !attr.path().is_ident("builder") {
         return Ok(false);
@@ -100,13 +120,30 @@ pub(crate) fn parse_builder_attr(
             } else {
                 *default = FieldDefault::DefaultTrait;
             }
-            Ok(())
+        } else if meta.path.is_ident("skip_setter") {
+            if setter.skip {
+                return Err(meta.error("duplicate `skip_setter`"));
+            }
+            setter.skip = true;
         } else if meta.path.is_ident("private") {
-            *private = true;
-            Ok(())
+            setter.private = true;
+        } else if meta.path.is_ident("setter") {
+            if setter.name.is_some() {
+                return Err(meta.error("duplicate `setter`"));
+            }
+            let name: LitStr = meta.value()?.parse()?;
+            setter.name = Some(name.parse::<Ident>().map_err(|_| {
+                syn::Error::new(name.span(), "expected a single Rust identifier for `setter`")
+            })?);
         } else {
-            Err(meta.error("expected `default`, `default = <expr>` or `private`"))
+            return Err(meta.error(
+                "expected `default`, `default = <expr>`, `private`, `setter = \"name\"` or `skip_setter`",
+            ));
         }
+        if setter.skip && (setter.private || setter.name.is_some()) {
+            return Err(meta.error("`skip_setter` cannot be combined with `private` or `setter`"));
+        }
+        Ok(())
     })?;
     Ok(true)
 }
@@ -215,7 +252,21 @@ fn check_names(
     };
     let mut names = crate::GeneratedNames::new(&reserved, &description);
     for f in fields {
-        names.claim(&f.ident, &f.ident.unraw().to_string(), "its builder setter")?;
+        if stateful && crate::printed(&f.ident) == "builder_state" {
+            return Err(syn::Error::new_spanned(
+                &f.ident,
+                "`builder_state` is reserved for stateful builder storage",
+            ));
+        }
+        if let Some(name) = f.setter_name() {
+            names.claim_at(
+                &f.ident,
+                &crate::printed(name),
+                "the builder setter",
+                name.span(),
+                "rename or skip the setter",
+            )?;
+        }
     }
     Ok(())
 }
@@ -283,10 +334,19 @@ pub(crate) fn generate(
         }),
     };
 
-    let tys = fields.iter().map(|field| &field.ty);
-    let setter_vis = fields
-        .iter()
-        .map(|field| if field.private { None } else { Some(vis) });
+    let setters = fields.iter().filter_map(|field| {
+        let method = field.setter_name()?;
+        let id = &field.ident;
+        let ty = &field.ty;
+        let setter_vis = (!field.setter.private).then_some(vis);
+        Some(quote! {
+            #[doc = concat!("Sets `", stringify!(#id), "`.")]
+            #setter_vis fn #method(mut self, value: #ty) -> Self {
+                self.#id = ::core::option::Option::Some(value);
+                self
+            }
+        })
+    });
     let state = state.map(|initial| (initial, fresh_state_ident(name, fields, initial)));
     let storage = builder_storage(
         &builder_name,
@@ -316,13 +376,7 @@ pub(crate) fn generate(
 
         #storage
         impl #state_param #builder_name #state_param {
-            #(
-                #[doc = concat!("Sets `", stringify!(#idents), "`.")]
-                #setter_vis fn #idents(mut self, value: #tys) -> Self {
-                    self.#idents = ::core::option::Option::Some(value);
-                    self
-                }
-            )*
+            #(#setters)*
 
             #build_method
 
@@ -397,7 +451,7 @@ fn builder_storage(
         #vis struct #builder #param {
             #state_field
             #(
-                #[doc = concat!("Value supplied for `", stringify!(#ids), "`; unset until its setter is called.")]
+                #[doc = concat!("Value supplied for `", stringify!(#ids), "`; unset until supplied.")]
                 #ids: ::core::option::Option<#types>,
             )*
         }
@@ -439,15 +493,15 @@ fn expand_derive_inner(input: &mut DeriveInput) -> syn::Result<TokenStream2> {
         let ident = f.ident.clone().expect("named field");
         let ty = f.ty.clone();
         let mut default = FieldDefault::Required;
-        let mut private = false;
+        let mut setter = Setter::default();
         for attr in &f.attrs {
-            parse_builder_attr(attr, &mut default, &mut private)?;
+            parse_builder_attr(attr, &mut default, &mut setter)?;
         }
         fields.push(BField {
             ident,
             ty,
             default,
-            private,
+            setter,
         });
     }
 

@@ -1,11 +1,35 @@
-error: field `build` needs the generated name `build` for its builder setter, but that name is the builder's own `build()`; rename the field
+error: field `build` needs the generated name `build` for the builder setter, but that name is the builder's own `build()`; rename or skip the setter
  --> tests/ui/builder_name_collision.rs:9:5
   |
 9 |     build: u8,
   |     ^^^^^
 
-error: field `build` needs the generated name `build` for its builder setter, but that name is the builder's own `build()`; rename the field
+error: field `build` needs the generated name `build` for the builder setter, but that name is the builder's own `build()`; rename or skip the setter
   --> tests/ui/builder_name_collision.rs:19:5
    |
 19 |     build: u8,
    |     ^^^^^
+
+error: field `second` needs the generated name `first` for the builder setter, but that name is the builder setter of field `first`; rename or skip the setter
+  --> tests/ui/builder_name_collision.rs:27:24
+   |
+27 |     #[builder(setter = "r#first")]
+   |                        ^^^^^^^^^
+
+error: field `tag` needs the generated name `map_state` for the builder setter, but that name is a generated builder method or state field; rename or skip the setter
+  --> tests/ui/builder_name_collision.rs:34:24
+   |
+34 |     #[builder(setter = "map_state")]
+   |                        ^^^^^^^^^^^
+
+error: `builder_state` is reserved for stateful builder storage
+  --> tests/ui/builder_name_collision.rs:42:5
+   |
+42 |     builder_state: u8,
+   |     ^^^^^^^^^^^^^
+
+error: field `tag` needs the generated name `build` for the builder setter, but that name is a generated builder method or state field; rename or skip the setter
+  --> tests/ui/builder_name_collision.rs:48:24
+   |
+48 |     #[builder(setter = "build")]
+   |                        ^^^^^^^

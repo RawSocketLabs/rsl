@@ -148,14 +148,25 @@ impl GeneratedNames {
     /// Claims `name` for `field`'s generated item `what`, or errors at the field when the
     /// name is already held (a raw identifier is the same name as its unprefixed form).
     pub(crate) fn claim(&mut self, field: &syn::Ident, name: &str, what: &str) -> syn::Result<()> {
-        use syn::ext::IdentExt;
-        let shown = field.unraw();
+        self.claim_at(field, name, what, field.span(), "rename the field")
+    }
+
+    /// Point at the option that chose a name when it differs from the storage field.
+    fn claim_at(
+        &mut self,
+        field: &syn::Ident,
+        name: &str,
+        what: &str,
+        span: proc_macro2::Span,
+        remedy: &str,
+    ) -> syn::Result<()> {
+        let shown = printed(field);
         if let Some((_, holder)) = self.taken.iter().find(|(taken, _)| taken == name) {
             return Err(syn::Error::new(
-                field.span(),
+                span,
                 format!(
                     "field `{shown}` needs the generated name `{name}` for {what}, but that \
-                     name is {holder}; rename the field"
+                     name is {holder}; {remedy}"
                 ),
             ));
         }
@@ -539,7 +550,7 @@ pub fn bin(attr: TokenStream, item: TokenStream) -> TokenStream {
 /// let s = State::builder().opcode(u4::new(2)).rcode(RCode::ServFail).build()?;
 /// ```
 ///
-/// Generates `Foo::builder() -> FooBuilder`, an `Option`-tracked setter per
+/// Generates `Foo::builder() -> FooBuilder`, an `Option`-tracked slot per
 /// field, and `build() -> Result<Foo, bnb::BuilderError>` that errors on the
 /// first unset **required** field. A field is optional only with
 /// `#[builder(default)]` (`Default::default()` if unset) or
@@ -562,14 +573,17 @@ pub fn bin(attr: TokenStream, item: TokenStream) -> TokenStream {
 /// private `map_state`. Private `assemble()` returns the value and its current state.
 /// Implement public finishes on the states that permit them. A field marked
 /// `#[builder(private)]` has a setter private to the domain module.
+/// Use `#[builder(setter = "name")]` to rename the generated method, optionally with
+/// `private`. Use `#[builder(skip_setter)]` alone or with a default to omit the method.
+/// Both keep the original field name for storage and missing-field diagnostics.
 ///
 /// ## Reserved names
 ///
 /// The builder type is named `<Name>Builder`, so no other item in the module may have that
 /// name (the macro cannot see the module, so that one surfaces as rustc's own
-/// duplicate-definition error). Each setter is named after its field, so a field cannot be
-/// named after its generated finish method (`build` or `assemble`). Fields named `default`
-/// and `validate` remain available. Stateful builders also reserve `map_state` and `builder_state`.
+/// duplicate-definition error). Setter names must be unique and cannot
+/// conflict with a generated finish (`build` or `assemble`). Stateful builders also reserve
+/// `map_state` and `builder_state`. Their storage always reserves the field `builder_state`.
 ///
 /// See the `bnb::guide::builders` page for runnable examples (required-field errors,
 /// `default`/`default = expr`, the packed-field builder marker).

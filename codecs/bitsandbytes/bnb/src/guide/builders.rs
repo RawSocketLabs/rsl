@@ -120,8 +120,40 @@
 //! `assemble()`. Both forms work on plain structs, packed bitfields and named
 //! `#[bin]` structs, including `read_only`.
 //!
-//! Use `#[builder(private)]` on a field when only code in its defining module
-//! may call its setter. Required-field and default rules still apply.
+//! # Customizing setters
+//!
+//! A generated setter normally uses the field name and the type's visibility.
+//! Use `#[builder(setter = "name")]` to rename it. Add `private` to keep the
+//! method in the defining module, where a public wrapper can delegate to it.
+//! Use `#[builder(skip_setter)]` to omit the method entirely. The builder still
+//! stores the field and resolves its default or reports it missing by its field name.
+//!
+//! ```
+//! #[derive(bnb::Builder)]
+//! struct Frame {
+//!     #[builder(private, setter = "raw_payload")]
+//!     payload: Vec<u8>,
+//!     #[builder(default = 1, skip_setter)]
+//!     version: u8,
+//! }
+//!
+//! impl FrameBuilder {
+//!     pub fn payload(self, bytes: &[u8]) -> Self {
+//!         self.raw_payload(bytes.to_vec())
+//!     }
+//! }
+//!
+//! let frame = Frame::builder().payload(b"abc").build()?;
+//! assert_eq!(frame.payload, b"abc");
+//! assert_eq!(frame.version, 1);
+//! # Ok::<(), bnb::BuilderError>(())
+//! ```
+//!
+//! These options work on plain structs, named `#[bin]` messages and packed
+//! bitfields. A setter name must be a single Rust identifier, such as `"r#type"`,
+//! distinct from the builder's other generated methods. `skip_setter` conflicts
+//! with both `private` and `setter`. Supply a default or set the builder's
+//! `Option` field in a custom method when omitting a required setter.
 //!
 //! # Stateful domain builders
 //!

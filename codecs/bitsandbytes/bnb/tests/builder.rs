@@ -210,11 +210,18 @@ mod macro_ {
     #[derive(Debug, PartialEq)]
     struct StatefulHeader {
         /// Required wire field supplied either side of a state transition.
+        #[builder(private, setter = "raw_tag")]
         tag: u16,
 
         /// Optional wire field that exercises the default and repeated setters.
         #[builder(default)]
         count: u8,
+    }
+
+    impl<S> StatefulHeaderBuilder<S> {
+        fn tag(self, value: u16) -> Self {
+            self.raw_tag(value)
+        }
     }
 
     impl StatefulHeaderBuilder<Start> {
@@ -306,6 +313,66 @@ mod macro_ {
                 .build()
                 .is_err()
         );
+    }
+
+    /// Setter names may differ from storage, including a field named after the finish.
+    #[derive(bnb::Builder, Debug, PartialEq)]
+    struct Job {
+        /// The required number still appears as `build` in errors.
+        #[builder(setter = "number")]
+        build: u16,
+
+        /// The domain supplies a setter taking a borrowed label.
+        #[builder(skip_setter)]
+        label: String,
+    }
+
+    impl JobBuilder {
+        fn label(mut self, value: &str) -> Self {
+            self.label = Some(value.to_owned());
+            self
+        }
+    }
+
+    #[test]
+    fn custom_setters_preserve_required_storage_and_error_names() {
+        assert_eq!(
+            Job::builder().build(),
+            Err(BuilderError::missing_field("build"))
+        );
+        assert_eq!(
+            Job::builder().number(7).build(),
+            Err(BuilderError::missing_field("label"))
+        );
+        let job = Job::builder().number(7).label("nightly").build().unwrap();
+        assert_eq!(
+            job,
+            Job {
+                build: 7,
+                label: "nightly".to_owned()
+            }
+        );
+    }
+
+    /// Changing setter names leaves the packed accessors intact.
+    #[bitfield(u8, bits = msb)]
+    #[builder]
+    #[derive(Clone, Copy)]
+    struct Version {
+        /// Permit a raw Rust identifier as a setter name.
+        #[builder(setter = "r#type")]
+        major: u4,
+
+        /// No builder setter, but the ordinary bitfield accessors still exist.
+        #[builder(skip_setter, default = u4::new(1))]
+        minor: u4,
+    }
+
+    #[test]
+    fn setter_customization_preserves_packed_defaults_and_accessors() {
+        let version = Version::builder().r#type(u4::new(4)).build().unwrap();
+        assert_eq!(version.to_be_bytes(), [0x41]);
+        assert_eq!(version.with_minor(u4::new(5)).to_be_bytes(), [0x45]);
     }
 
     /// Fields named `default` and `validate` keep their ordinary setters. Only `build` is

@@ -16,7 +16,7 @@ mod domain {
         pub byte: u8,
 
         /// Set by the protocol's transition methods.
-        #[builder(private, default)]
+        #[builder(private, default, setter = "raw_kind")]
         pub kind: u8,
     }
 
@@ -30,7 +30,7 @@ mod domain {
 
 fn main() {
     let _ = domain::Item::builder().byte(1).build();
-    let _ = domain::Item::builder().kind(1);
+    let _ = domain::Item::builder().raw_kind(1);
     let _ = domain::Item::builder().assemble();
     let _ = domain::Item::builder().map_state(|_| domain::Ready);
     let _: domain::ItemBuilder<domain::Ready> = Default::default();

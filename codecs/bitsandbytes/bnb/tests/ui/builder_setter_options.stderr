@@ -1,0 +1,35 @@
+error: `skip_setter` cannot be combined with `private` or `setter`
+ --> tests/ui/builder_setter_options.rs:5:15
+  |
+5 |     #[builder(setter = "value")]
+  |               ^^^^^^^^^^^^^^^^
+
+error: `skip_setter` cannot be combined with `private` or `setter`
+  --> tests/ui/builder_setter_options.rs:11:33
+   |
+11 |     #[builder(setter = "value", skip_setter)]
+   |                                 ^^^^^^^^^^^
+
+error: `skip_setter` cannot be combined with `private` or `setter`
+  --> tests/ui/builder_setter_options.rs:17:24
+   |
+17 |     #[builder(private, skip_setter)]
+   |                        ^^^^^^^^^^^
+
+error: duplicate `setter`
+  --> tests/ui/builder_setter_options.rs:23:33
+   |
+23 |     #[builder(setter = "first", setter = "second")]
+   |                                 ^^^^^^
+
+error: duplicate `skip_setter`
+  --> tests/ui/builder_setter_options.rs:29:28
+   |
+29 |     #[builder(skip_setter, skip_setter)]
+   |                            ^^^^^^^^^^^
+
+error: expected a single Rust identifier for `setter`
+  --> tests/ui/builder_setter_options.rs:35:24
+   |
+35 |     #[builder(setter = "not::a_method")]
+   |                        ^^^^^^^^^^^^^^^

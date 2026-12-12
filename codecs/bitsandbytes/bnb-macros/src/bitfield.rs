@@ -118,8 +118,8 @@ struct Field {
     /// How the builder (if any) treats this field when unset.
     builder_default: FieldDefault,
 
-    /// Whether the field setter is private to this module.
-    private_setter: bool,
+    /// Method name, visibility and omission for this logical field.
+    setter: builder::Setter,
 
     /// Doc/cfg attributes to forward onto the generated getter.
     forward: Vec<Attribute>,
@@ -613,7 +613,7 @@ fn expand_inner(args: &Args, item: &ItemStruct) -> syn::Result<TokenStream2> {
                 ident: f.ident.clone(),
                 ty: f.ty.clone(),
                 default: f.builder_default.clone(),
-                private: f.private_setter,
+                setter: f.setter.clone(),
             })
             .collect();
         builder::generate(
@@ -871,7 +871,7 @@ fn collect_fields(item: &ItemStruct) -> syn::Result<Vec<Field>> {
             let mut spec = Spec::Inferred;
             let mut view: Option<View> = None;
             let mut has_bits = false;
-            let mut private_setter = false;
+            let mut setter = builder::Setter::default();
             let mut builder_default = FieldDefault::Required;
             let mut forward = Vec::new();
             for attr in &f.attrs {
@@ -880,7 +880,7 @@ fn collect_fields(item: &ItemStruct) -> syn::Result<Vec<Field>> {
                     has_bits = true;
                 } else if attr.path().is_ident("view") {
                     view = Some(parse_view(attr)?);
-                } else if !builder::parse_builder_attr(attr, &mut builder_default, &mut private_setter)? {
+                } else if !builder::parse_builder_attr(attr, &mut builder_default, &mut setter)? {
                     forward.push(attr.clone());
                 }
             }
@@ -901,7 +901,7 @@ fn collect_fields(item: &ItemStruct) -> syn::Result<Vec<Field>> {
                 spec,
                 view,
                 builder_default,
-                private_setter,
+                setter,
                 forward,
             })
         })

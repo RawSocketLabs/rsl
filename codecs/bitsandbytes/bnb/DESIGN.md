@@ -4348,3 +4348,69 @@ the runtime archive, exposing the expected missing derive. A disposable 0.12.0 v
 preview (source `fa89e511`, package tree `96b9de29`) passed the full pinned release
 gate, including verification of both candidate archives, MSRV, no_std, public API
 and downstream fuzzing. Release-plz owns the final version PR.
+
+### Custom builder setters (after 0.12.0)
+
+Plain structs, named messages and packed bitfields share the setter parser and
+generator in `bnb-macros/src/builder.rs`. `setter = "name"` changes the method
+name and composes with `private`. `skip_setter` omits the method. Both retain
+the slot, default, original missing-field name and assembly behavior. Domain
+code can wrap the private method directly. This keeps replacement policy in DNS
+and avoids adding callbacks to every builder. No wire codec changed.
+
+Two correctness findings were resolved before integration.
+
+- **New, blocking if missed.** Checking only emitted method names could allow
+  a renamed or skipped `builder_state` field to duplicate stateful storage.
+  `check_names` reserves the storage independently. The `builder_name_collision`
+  UI fixture also checks raw identifiers, renamed finishes and transitions.
+- **Pre-existing DNS bug, medium.** Deferred replacement in `MessageBuilder`
+  used an empty vector to infer that questions had never been set. A binding
+  could leak from an explicitly empty section into the next one. The public
+  wrapper checks the generated slot before calling `raw_questions`.
+  `replacing_questions_clears_only_bindings_for_the_previous_section` covers
+  initial bindings, empty replacement and preservation of answer bindings.
+
+Against `5f5023cdfd7505db53b65a1a4fb05fa0c47b7124`, the acceptance criterion
+for an ordinary builder was identical instructions. On x86_64 Linux, Ryzen
+Threadripper 7970X, rustc 1.100.0, a renamed dependency without default features
+built with `cargo build --release --offline --locked`. For every u16 high word,
+the low word was either its complement or a default of 42. All three variants
+(baseline, ordinary candidate, candidate with a private renamed setter) matched
+the packed u32 oracle. `objdump -Cd` and `nm -S -C` showed the same 53 bytes
+for the packing function, with no allocation or I/O. This measures generated
+code only. It makes no claim about proc-macro build time or DNS throughput.
+
+A scratch rustc sweep compiled four successive field attributes drawn from
+`private`, `skip_setter`, `default` and setters named `custom`, `build`,
+`bad.path` and `r#type`. All 2,401 sequences matched the expected acceptance
+set (84 accepted, 2,317 rejected). Suppressing assignment in renamed setters in
+a disposable copy failed three of eleven tests in `cargo test --locked -p
+bitsandbytes --test builder`, one per entry point.
+
+Local checks used the workspace root and the following package selection.
+
+```bash
+set -euo pipefail
+packages=(-p bitsandbytes -p bitsandbytes-macros -p dns)
+cargo fmt --all --check
+cargo clippy --locked "${packages[@]}" --all-targets --all-features -- -D warnings
+cargo test --locked -p bitsandbytes -p dns
+cargo test --locked "${packages[@]}" --all-features
+cargo +1.85.0 check --locked "${packages[@]}"
+cargo build --offline --manifest-path codecs/bitsandbytes/bnb/nostd-check/Cargo.toml --target thumbv7em-none-eabi
+RUSTDOCFLAGS='-D warnings' cargo doc --locked "${packages[@]}" --all-features --no-deps
+RUSTUP_TOOLCHAIN=nightly-2026-06-17 cargo public-api -p bitsandbytes --all-features | cmp codecs/bitsandbytes/bnb/public-api.txt -
+```
+
+The all-features run passed the macro/UI suites, then a DNS loopback test hit
+`AddrInUse` binding TCP on a UDP-selected port. The client suite passed with
+`--test client -- --test-threads=1`. The remaining DNS compression and integration
+suites and all three packages' doctests passed separately with all features.
+The other checks above passed. In a disposable source snapshot, `cargo package
+--locked -p bitsandbytes -p bitsandbytes-macros --all-features` verified both
+archives. Against the baseline's runtime directory, `cargo semver-checks -p
+bitsandbytes --baseline-root "$baseline" --release-type patch` passed 223 checks
+each with `--all-features`, `--default-features` and `--only-explicit-features`.
+The public API snapshot is unchanged. Compiler tests cover the attribute contract
+that these compatibility tools cannot inspect.
