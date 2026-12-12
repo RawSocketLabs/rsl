@@ -40,17 +40,17 @@ pub struct Message {
     pub questions: Vec<Question>,
 
     /// The answer section.
-    #[builder(default)]
+    #[builder(default, private, setter = "raw_answers")]
     #[br(count = header.ancount.to_count())]
     pub answers: Vec<Record>,
 
     /// The authority (name-server) section.
-    #[builder(default)]
+    #[builder(default, private, setter = "raw_authorities")]
     #[br(count = header.nscount.to_count())]
     pub authorities: Vec<Record>,
 
     /// The additional section.
-    #[builder(default)]
+    #[builder(default, private, setter = "raw_additional")]
     #[br(count = header.arcount.to_count())]
     pub additional: Vec<Record>,
 }

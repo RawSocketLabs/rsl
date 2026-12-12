@@ -474,3 +474,44 @@ fn replacing_questions_clears_only_bindings_for_the_previous_section() {
     assert_eq!(msg.questions, [replacement]);
     assert_eq!(msg.answers[0].name.to_dotted(), "updated");
 }
+
+#[test]
+fn replacing_records_clears_only_that_sections_owner_and_rdata_bindings() {
+    let record = Record::builder_for("owner", RData::Ns("target".parse().unwrap()))
+        .build()
+        .unwrap();
+    let old = "old".parse::<Name>().unwrap().encoded_name();
+    let mut builder = Message::builder()
+        .header(header())
+        .answers(vec![record.clone()])
+        .authorities(vec![record.clone()])
+        .additional(vec![record.clone()]);
+    for (owner, section) in [
+        (NameSlot::Answer(0), RecordSection::Answer),
+        (NameSlot::Authority(0), RecordSection::Authority),
+        (NameSlot::Additional(0), RecordSection::Additional),
+    ] {
+        builder = builder.encoded_name(owner, old.clone()).encoded_name(
+            NameSlot::Rdata {
+                section,
+                record: 0,
+                name: 0,
+            },
+            old.clone(),
+        );
+    }
+    let msg = builder
+        .answers(vec![record.clone(), record.clone()])
+        .encoded_name(
+            NameSlot::Answer(1),
+            "fresh".parse::<Name>().unwrap().encoded_name(),
+        )
+        .authorities(vec![record.clone()])
+        .additional(vec![record.clone()])
+        .build()
+        .unwrap();
+    assert_eq!(msg.answers[0], record);
+    assert_eq!(msg.answers[1].name.to_dotted(), "fresh");
+    assert_eq!(msg.authorities, std::slice::from_ref(&record));
+    assert_eq!(msg.additional, [record]);
+}

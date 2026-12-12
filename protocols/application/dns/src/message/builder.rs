@@ -3,7 +3,7 @@ use super::super::wire::Wire;
 use crate::compression::{Compatible, Flexible, LiteralOutput, NoPointer, WithPointer};
 use crate::{
     CompressionPolicy, DnsError, EncodedName, Message, Name, NameBuilder, QClass, QType, Question,
-    Result, WireLen,
+    Record, Result, WireLen,
 };
 use std::collections::BTreeMap;
 use std::marker::PhantomData;
@@ -116,6 +116,41 @@ impl<P, T> MessageBuilder<P, T> {
                 .retain(|slot, _| !matches!(slot, NameSlot::Question(_)));
         }
         self.raw_questions(questions)
+    }
+
+    /// Replace the answers and discard any bindings for the previous answers.
+    pub fn answers(mut self, records: Vec<Record>) -> Self {
+        if self.answers.is_some() {
+            self.clear_bindings(RecordSection::Answer);
+        }
+        self.raw_answers(records)
+    }
+
+    /// Replace the authorities and discard bindings for the previous authorities.
+    pub fn authorities(mut self, records: Vec<Record>) -> Self {
+        if self.authorities.is_some() {
+            self.clear_bindings(RecordSection::Authority);
+        }
+        self.raw_authorities(records)
+    }
+
+    /// Replace the additional records and discard their previous bindings.
+    pub fn additional(mut self, records: Vec<Record>) -> Self {
+        if self.additional.is_some() {
+            self.clear_bindings(RecordSection::Additional);
+        }
+        self.raw_additional(records)
+    }
+
+    /// Both the owner and structured RDATA names belong to the discarded record.
+    fn clear_bindings(&mut self, section: RecordSection) {
+        self.builder_state.pending.retain(|slot, _| match slot {
+            NameSlot::Question(_) => true,
+            NameSlot::Answer(_) => section != RecordSection::Answer,
+            NameSlot::Authority(_) => section != RecordSection::Authority,
+            NameSlot::Additional(_) => section != RecordSection::Additional,
+            NameSlot::Rdata { section: bound, .. } => section != *bound,
+        });
     }
 
     /// Append a question whose name is supplied in wire form.
