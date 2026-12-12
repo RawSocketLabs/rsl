@@ -4,7 +4,6 @@
 //! DNSSEC family and anything unregistered — is preserved as [`RData::Custom`] raw bytes
 //! rather than misparsed (the dual-use rule: never reject or corrupt representable input).
 
-use crate::builder::field_builder;
 use crate::error::DnsError;
 use crate::name::Name;
 use crate::record::RType;
@@ -12,7 +11,8 @@ use bnb::{WireLen, bin};
 use std::net::{Ipv4Addr, Ipv6Addr};
 
 /// The SOA (Start Of Authority) record data (RFC 1035 §3.3.13).
-#[bin(big, no_builder)]
+#[bin(big)]
+#[builder(error = DnsError, derive(Debug))]
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Soa {
     /// The primary name server for the zone.
@@ -41,8 +41,11 @@ pub struct Soa {
     pub minimum: u32,
 }
 
+protocol_wire_builders::wire_builder!(SoaBuilder => Soa, crate::DnsError, assemble, check_structure);
+
 /// The MX (mail exchange) record data (RFC 1035 §3.3.9).
-#[bin(big, no_builder)]
+#[bin(big)]
+#[builder(error = DnsError, derive(Debug))]
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Mx {
     /// Preference (lower is preferred).
@@ -54,29 +57,7 @@ pub struct Mx {
     pub exchange: Name,
 }
 
-field_builder!(
-    Mx,
-    MxBuilder,
-    required {
-        preference: u16,
-        exchange: Name
-    },
-    defaults {}
-);
-field_builder!(
-    Soa,
-    SoaBuilder,
-    required {
-        mname: Name,
-        rname: Name,
-        serial: u32,
-        refresh: u32,
-        retry: u32,
-        expire: u32,
-        minimum: u32
-    },
-    defaults {}
-);
+protocol_wire_builders::wire_builder!(MxBuilder => Mx, crate::DnsError, assemble, check_structure);
 
 impl Mx {
     fn check_structure(&self) -> crate::Result<()> {

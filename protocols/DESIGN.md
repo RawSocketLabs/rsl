@@ -16,6 +16,21 @@ sibling workspace crate in `transports/rawsock`). Not a compliance *enforcer* (c
 invariant). Not a serde data model (the wire format is bit-exact; serde has no bit widths or byte
 order — same conclusion bnb reached).
 
+## Wire builders
+
+Protocol wire builders expose `build()` for checked construction and
+`build_as_specified()` to preserve supplied wire fields. Both resolve missing fields
+and enforce the constraints of their output type, including length-prefix limits.
+Checks that need an enclosing message or a live connection belong at that boundary.
+When the same checks apply, both methods use the same implementation.
+
+The `protocol-wire-builders` crate provides the inherent method for field builders.
+DNS supplies its own method for names because preserving the spelling produces an
+`EncodedName` that can still need message context. bitsandbytes owns field assembly
+and typed validation. Binary and text wire builders follow the same contract.
+Client and server configuration builders and incremental decoders have their own
+completion semantics.
+
 ## §2 Why per-protocol crates
 
 Each protocol is independently versioned and independently useful: a consumer wanting only DNS

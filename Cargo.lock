@@ -1279,6 +1279,7 @@ version = "0.1.0"
 dependencies = [
  "bitsandbytes",
  "deps",
+ "protocol-wire-builders",
  "thiserror 2.0.21",
 ]
 
@@ -3035,6 +3036,10 @@ dependencies = [
  "rawsock",
  "udp",
 ]
+
+[[package]]
+name = "protocol-wire-builders"
+version = "0.1.0"
 
 [[package]]
 name = "psm"

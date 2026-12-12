@@ -1,10 +1,9 @@
 //! Resource-record framing: the [`RType`]/[`RClass`] registries and the [`Record`]
 //! wrapper (RFC 1035 §4.1.3).
 
-use crate::builder::field_builder;
+use super::rdata::{RData, RDataCtx};
 use crate::error::DnsError;
 use crate::name::Name;
-use crate::rdata::{RData, RDataCtx};
 use bnb::{BitEnum, WireLen, bin};
 
 /// The DNS resource-record TYPE (the IANA RR-type registry).
@@ -237,6 +236,7 @@ pub enum RClass {
 /// unknown records size correctly (unknown types keep their raw bytes — dual-use).
 //~ models rfc1035#4.1.3 part="Resource record format"
 #[bin(big, read_only)]
+#[builder(error = DnsError, derive(Debug))]
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Record {
     /// The owner domain name (compression pointers are followed on decode).
@@ -255,6 +255,7 @@ pub struct Record {
     /// The RDATA length in bytes. Left [`auto()`](WireLen::auto) (the default) it derives
     /// from the encoded size of `data`; [`set`](WireLen::set) it to forge a length that
     /// disagrees (dual-use). Passed to `data`'s decode as its byte budget.
+    #[builder(default)]
     pub rdlength: WireLen<u16>,
 
     /// The typed record data, dispatched by `rtype`.
@@ -262,7 +263,7 @@ pub struct Record {
     pub data: RData,
 }
 
-field_builder!(Record, RecordBuilder, required { name:Name, rtype:RType, class:RClass, ttl:u32, data:RData }, defaults { rdlength:WireLen<u16> = WireLen::auto() });
+protocol_wire_builders::wire_builder!(RecordBuilder => Record, crate::DnsError, assemble, check_structure);
 
 /// Builds a record with Internet class, zero TTL, and automatic RDATA length.
 ///

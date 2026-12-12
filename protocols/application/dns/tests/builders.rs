@@ -6,6 +6,34 @@ use dns::{
 };
 
 #[test]
+fn both_message_build_paths_require_a_header() {
+    let builder: dns::MessageBuilder = Message::builder();
+    for result in [builder.build(), Message::builder().build_as_specified()] {
+        assert!(matches!(
+            result,
+            Err(DnsError::Builder(bnb::BuilderError::MissingField("header")))
+        ));
+    }
+}
+
+#[test]
+fn setting_message_fields_preserves_the_selected_compression_policy() {
+    let header = Header::builder()
+        .id(19)
+        .state(State::new())
+        .build()
+        .unwrap();
+    let builder: dns::MessageBuilder<dns::compression::LiteralOutput> =
+        Message::builder().literal_only().header(header);
+    let message = builder.build().unwrap();
+    assert_eq!(message.header.id, 19);
+    assert_eq!(
+        message.compression_policy(),
+        dns::CompressionPolicy::LiteralOnly
+    );
+}
+
+#[test]
 fn message_builder_defaults_empty_sections_and_derives_counts() {
     let header = Header::builder()
         .id(0x1234)

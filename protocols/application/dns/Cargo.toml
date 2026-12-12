@@ -8,6 +8,7 @@ repository.workspace = true
 rust-version.workspace = true
 
 [dependencies]
+protocol-wire-builders.workspace = true
 bnb.workspace = true
 # thiserror stays a DIRECT dep, not via deps: its `#[derive(Error)]` emits code that
 # references `thiserror::__private` by hardcoded crate name, so it can't be used through a

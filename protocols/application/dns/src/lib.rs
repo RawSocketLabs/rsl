@@ -27,18 +27,10 @@
 #![forbid(unsafe_code)]
 #![deny(missing_docs)]
 
-mod builder;
-pub mod compression;
 pub mod error;
-pub mod header;
-pub mod label;
 pub mod message;
-mod message_builder;
 pub mod name;
-pub mod question;
-pub mod rdata;
 pub mod record;
-mod wire;
 
 /// A synchronous UDP resolver client — the `client` feature.
 #[cfg(feature = "client")]
@@ -53,9 +45,8 @@ pub use compression::CompressionPolicy;
 pub use error::{DnsError, Result};
 pub use header::{Header, HeaderBuilder, Op, RCode, State, StateBuilder};
 pub use label::{CompressionPointer, CompressionPointerBuilder, Label, LabelBuilder};
-pub use message::Message;
-pub use message_builder::{MessageBuilder, NameSlot, RecordSection};
-pub use name::{CompressionDict, EncodedName, Name, NameBuilder};
+pub use message::{Message, MessageBuilder, NameSlot, RecordSection, header, question};
+pub use name::{CompressionDict, EncodedName, Name, NameBuilder, compression, label};
 pub use question::{QClass, QType, Question, QuestionBuilder};
 pub use rdata::{Mx, MxBuilder, RData, Soa, SoaBuilder};
-pub use record::{RClass, RType, Record, RecordBuilder, RecordDataBuilder};
+pub use record::{RClass, RType, Record, RecordBuilder, RecordDataBuilder, rdata};

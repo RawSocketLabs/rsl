@@ -1,12 +1,12 @@
 //! Domain names and label parsing, including compression-pointer following on decode
 //! (RFC 1035 §3.1, §4.1.4).
 
-use crate::Message;
-use crate::compression::{
+use super::compression::{
     Compatible, CompressionPolicy, Flexible, LiteralOutput, NoPointer, WithPointer,
 };
+use super::label::{CompressionPointer, Label};
+use crate::Message;
 use crate::error::DnsError;
-use crate::label::{CompressionPointer, Label};
 use bnb::bin;
 use bnb::bitstream::{BitError, Sink, Source};
 use std::collections::HashMap;

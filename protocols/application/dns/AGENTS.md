@@ -22,22 +22,22 @@ length prefix); `query_udp`/`query_tcp` force a single transport. Deferred: EDNS
 The wire codec (no I/O); the `client` feature adds `Resolver` in `client.rs`. One module per
 wire concept, all `#[bin]`-based:
 
-- `header.rs` — the 12-byte header. `State` is a flat `#[bitfield(u16)]` (QR/OPCODE/AA/TC/
+- `message/header.rs` — the 12-byte header. `State` is a flat `#[bitfield(u16)]` (QR/OPCODE/AA/TC/
   RD/RA/Z/RCODE): the reference crate's sub-byte `OpCode`/`Flags` groupings are **flattened**
   into leaf fields to match the RFC diagram. bnb can nest them as partial-width bitfields
   (`codecs/bitsandbytes/bnb/tests/protocol_shapes.rs`); flat is a choice, not a workaround.
   `Op`/`RCode` are `#[derive(BitEnum)]` with `Other` catch-alls.
-- `name.rs` and `label.rs` — `Name` exposes expanded label octets and retains the original
+- `name/name.rs` and `name/label.rs` — `Name` exposes expanded label octets and retains the original
   wire spelling for inspection. Use `EncodedName` when a pointer still needs message context.
-- `compression.rs` and `wire.rs` — shared policies, eligible suffix boundaries, and the
+- `name/compression.rs` and `message/wire.rs` — shared policies, eligible suffix boundaries, and the
   layout used by both validation and encoding. RDATA name fields stay literal by default.
   Explicit pointers in NS, CNAME, PTR, MX and SOA are checked at their actual positions.
-- `question.rs` — `Question` + `QType`/`QClass` (BitEnum + catch-all).
-- `record.rs` — `Record` + the `RType`/`RClass` registries (BitEnum + catch-all).
-- `rdata.rs` — `RData`, a `tag`-dispatched (by `rtype`, with `rdlength` as aux ctx) union:
+- `message/question.rs` — `Question` + `QType`/`QClass` (BitEnum + catch-all).
+- `record/record.rs` — `Record` + the `RType`/`RClass` registries (BitEnum + catch-all).
+- `record/rdata.rs` — `RData`, a `tag`-dispatched (by `rtype`, with `rdlength` as aux ctx) union:
   structured variants for the common types (A/AAAA/NS/CNAME/PTR/SOA/MX/TXT/SRV/CAA/OPT),
   and a `Custom { rtype, bytes }` **catch-all that preserves any other type's raw RDATA**.
-- `message.rs` and `message_builder.rs` — section decoding, nested validation and binding
+- `message/message.rs` and `message/builder.rs` — section decoding, nested validation and binding
   caller-supplied name spellings to fields. Use `build()` for validated construction and
   `build_as_specified()` to retain explicit field choices subject to representation limits.
 
@@ -62,9 +62,9 @@ With `--features client`: `Resolver` (`query` / `query_udp` / `query_tcp`) and `
 
 Four layers, each runnable on its own (`cargo test -p dns <layer>`):
 
-- **`unit`** — inline `mod unit` in each `src/*.rs`: pure type logic, no wire codec (State bit
+- **`unit`** — inline `mod unit` alongside the implementation: pure type logic, no wire codec (State bit
   packing, enum ⇄ int round-trips, `Name::from_str`/`byte_len`, `RData::txt_strings`).
-- **`component`** — inline `mod component` in each `src/*.rs`: a *single* wire type through the
+- **`component`** — inline `mod component` alongside the implementation: a *single* wire type through the
   bnb `Source`/`Sink` seam (`Header`/`Name`/`Record`/`Question` round-trips, `Name` compression
   following, each `RData` variant via `RDataCtx`).
 - **`integration`** — `tests/integration.rs`: whole-`Message` **golden wire vectors** carried from

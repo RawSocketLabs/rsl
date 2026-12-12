@@ -70,6 +70,7 @@ members = [
     "devices/sdr/rtlsdr",
     "devices/sdr/rtlsdr/sim",
     # protocol implementations (by OSI layer)
+    "protocols/wire-builders",
     "protocols/link/ethertype",
     "protocols/link/ethernet",
     "protocols/link/arp",
@@ -124,6 +125,7 @@ rust-version = "1.85"
 [workspace.dependencies]
 # --- owned, in-workspace (path + version) ---
 bnb = { package = "bitsandbytes", path = "codecs/bitsandbytes/bnb", version = "0.12.0", default-features = false }
+protocol-wire-builders = { path = "protocols/wire-builders", version = "0.1.0" }
 bnb-macros = { package = "bitsandbytes-macros", path = "codecs/bitsandbytes/bnb-macros", version = "=0.12.0" }
 rawsock = { path = "transports/rawsock", version = "0.1.2", default-features = false }
 deps = { path = "deps", version = "0.1.0", default-features = false }

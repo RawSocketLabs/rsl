@@ -1,11 +1,10 @@
 //! Message assembly, nested validation and resolution of caller-supplied names.
+use super::super::wire::Wire;
 use crate::compression::{Compatible, Flexible, LiteralOutput, NoPointer, WithPointer};
-use crate::wire::Wire;
 use crate::{
-    CompressionPolicy, DnsError, EncodedName, Header, Message, Name, NameBuilder, QClass, QType,
-    Question, Record, Result, WireLen,
+    CompressionPolicy, DnsError, EncodedName, Message, Name, NameBuilder, QClass, QType, Question,
+    Result, WireLen,
 };
-use bnb::{BuilderError, NormalizeEnumAliases};
 use std::collections::BTreeMap;
 use std::marker::PhantomData;
 
@@ -66,115 +65,53 @@ impl NameSlot {
     }
 }
 
-/// The four DNS sections and their pending wire spellings.
+/// DNS-specific state carried alongside the generated message fields.
 #[derive(Debug, Default)]
-struct Fields {
-    /// Required DNS header.
-    header: Option<Header>,
-
-    /// Questions in wire order.
-    questions: Vec<Question>,
-
-    /// Records in the answer section.
-    answers: Vec<Record>,
-
-    /// Records in the authority section.
-    authorities: Vec<Record>,
-
-    /// Records in the additional section.
-    additional: Vec<Record>,
-
-    /// Wire spellings waiting for their destination position.
+pub struct Construction<P = Flexible, T = NoPointer> {
+    /// Names waiting for their final position within the message.
     pending: BTreeMap<NameSlot, EncodedName>,
-}
-
-/// Assemble DNS sections and resolve explicit targets in output order.
-#[derive(Debug, Default)]
-pub struct MessageBuilder<P = Flexible, T = NoPointer> {
-    /// Values supplied by the caller.
-    fields: Fields,
-
-    /// Permission inherited by all sections.
-    policy: CompressionPolicy,
 
     /// Static compression permission and pointer selection.
     state: PhantomData<(P, T)>,
 }
 
+/// Generated message field setters with DNS compression and pointer state.
+pub type MessageBuilder<P = Flexible, T = NoPointer> = super::MessageBuilder<Construction<P, T>>;
+
 impl<P, T> MessageBuilder<P, T> {
-    fn state<A, B>(self, policy: CompressionPolicy) -> MessageBuilder<A, B> {
-        MessageBuilder {
-            fields: self.fields,
-            policy,
+    fn state<A, B>(self) -> MessageBuilder<A, B> {
+        self.map_state(|previous| Construction {
+            pending: previous.pending,
             state: PhantomData,
-        }
-    }
-
-    /// Set the message header.
-    #[must_use]
-    pub fn header(mut self, value: Header) -> Self {
-        self.fields.header = Some(value);
-        self
-    }
-
-    /// Set the questions in wire order.
-    #[must_use]
-    pub fn questions(mut self, value: Vec<Question>) -> Self {
-        self.fields.questions = value;
-        self
-    }
-
-    /// Set the answer records.
-    #[must_use]
-    pub fn answers(mut self, value: Vec<Record>) -> Self {
-        self.fields.answers = value;
-        self
-    }
-
-    /// Set the authority records.
-    #[must_use]
-    pub fn authorities(mut self, value: Vec<Record>) -> Self {
-        self.fields.authorities = value;
-        self
-    }
-
-    /// Set the additional records.
-    #[must_use]
-    pub fn additional(mut self, value: Vec<Record>) -> Self {
-        self.fields.additional = value;
-        self
+        })
     }
 
     /// Set a runtime compression policy.
-    #[must_use]
     pub fn compression_policy(self, policy: CompressionPolicy) -> MessageBuilder<Flexible, T> {
-        self.state(policy)
+        self.compression(policy).state()
     }
 
     /// Statically require literal output.
-    #[must_use]
     pub fn literal_only(self) -> MessageBuilder<LiteralOutput, T> {
-        self.state(CompressionPolicy::LiteralOnly)
+        self.compression(CompressionPolicy::LiteralOnly).state()
     }
 
     /// Statically exclude every name from compression and from use as a target.
-    #[must_use]
     pub fn never_compress(self) -> MessageBuilder<LiteralOutput, T> {
-        self.state(CompressionPolicy::Never)
+        self.compression(CompressionPolicy::Never).state()
     }
 
     /// Resolve a question, record owner or structured RDATA name when its position is known.
-    #[must_use]
     pub fn encoded_name(mut self, slot: NameSlot, name: EncodedName) -> Self {
-        self.fields.pending.insert(slot, name);
+        self.builder_state.pending.insert(slot, name);
         self
     }
 
     /// Append a question whose name is supplied in wire form.
-    #[must_use]
     pub fn encoded_question(mut self, name: EncodedName, qtype: QType, qclass: QClass) -> Self {
-        let index = self.fields.questions.len();
-        self.fields.questions.push(Question {
+        let questions = self.questions.get_or_insert_with(Vec::new);
+        let index = questions.len();
+        questions.push(Question {
             name: Name::root(),
             qtype,
             qclass,
@@ -191,10 +128,7 @@ impl<P, T> MessageBuilder<P, T> {
         slot: NameSlot,
         name: NameBuilder<Flexible, WithPointer>,
     ) -> Result<MessageBuilder<P, WithPointer>> {
-        let policy = self.policy;
-        Ok(self
-            .encoded_name(slot, name.build_as_specified()?)
-            .state(policy))
+        Ok(self.encoded_name(slot, name.build_as_specified()?).state())
     }
 
     /// Build representable fields and preserve explicit counts and policy choices.
@@ -203,29 +137,14 @@ impl<P, T> MessageBuilder<P, T> {
     /// # Errors
     /// Reports missing fields, wire limits and targets without a usable message context.
     pub fn build_as_specified(self) -> Result<Message> {
-        self.assemble(false)
+        self.finish(false)
     }
 
-    fn assemble(self, checked: bool) -> Result<Message> {
-        let Fields {
-            header,
-            questions,
-            answers,
-            authorities,
-            additional,
-            mut pending,
-        } = self.fields;
-        let mut msg = Message {
-            compression: self.policy,
-            header: header.ok_or(BuilderError::MissingField("header"))?,
-            questions,
-            answers,
-            authorities,
-            additional,
-        }
-        .into_normalized_enum_aliases();
+    fn finish(self, checked: bool) -> Result<Message> {
+        let (mut msg, Construction { mut pending, .. }) = self.assemble()?;
+        let policy = msg.compression;
         if !pending.is_empty() {
-            let mut wire = Wire::new(self.policy, true);
+            let mut wire = Wire::new(policy, true);
             wire.bytes.resize(12, 0);
             if !checked {
                 wire.dict.stage_structural_names();
@@ -235,7 +154,7 @@ impl<P, T> MessageBuilder<P, T> {
                 wire.at_field(slot);
                 if let Some(encoded) = pending.remove(&slot) {
                     q.name = encoded
-                        .resolve(Some(&wire.dict), self.policy, checked)
+                        .resolve(Some(&wire.dict), policy, checked)
                         .map_err(|e| e.at_name(slot))?;
                 }
                 wire.question(q)?;
@@ -262,7 +181,7 @@ impl<P, T> MessageBuilder<P, T> {
                     wire.at_field(owner);
                     if let Some(encoded) = pending.remove(&owner) {
                         r.name = encoded
-                            .resolve(Some(&wire.dict), self.policy, checked)
+                            .resolve(Some(&wire.dict), policy, checked)
                             .map_err(|e| e.at_name(owner))?;
                     }
                     let mut resolved = [None, None];
@@ -275,7 +194,7 @@ impl<P, T> MessageBuilder<P, T> {
                             })
                             .map(|encoded| {
                                 encoded
-                                    .resolve(Some(dict), self.policy, checked)
+                                    .resolve(Some(dict), policy, checked)
                                     .map_err(|e| e.at_name(owner.rdata(index)))
                             })
                             .transpose()?;
@@ -313,7 +232,7 @@ where
     /// # Errors
     /// Reports representation, policy, target, section-count and record validation failures.
     pub fn build(self) -> Result<Message> {
-        self.assemble(true)
+        self.finish(true)
     }
 }
 
@@ -322,12 +241,6 @@ impl Message {
     #[must_use]
     pub fn compression_policy(&self) -> CompressionPolicy {
         self.compression
-    }
-
-    /// Start a message builder with automatic compression permitted.
-    #[must_use]
-    pub fn builder() -> MessageBuilder {
-        MessageBuilder::default()
     }
 
     fn counts(&self) -> [(&'static str, WireLen<u16>, usize); 4] {

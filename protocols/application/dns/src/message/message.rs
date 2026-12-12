@@ -1,13 +1,16 @@
 //! The whole DNS message (RFC 1035 §4.1).
 
+#[path = "builder.rs"]
+pub(super) mod builder;
+
+use super::header::{Header, State};
+use super::question::Question;
 use crate::CompressionPolicy;
-use crate::header::{Header, State};
-pub use crate::message_builder::MessageBuilder;
 use crate::name::Name;
-use crate::question::Question;
 use crate::rdata::{Mx, RData};
 use crate::record::{RType, Record};
 use bnb::bin;
+use builder::Construction;
 use std::net::{Ipv4Addr, Ipv6Addr};
 
 /// A complete DNS message: a header followed by the four sections, each sized by the
@@ -20,28 +23,34 @@ use std::net::{Ipv4Addr, Ipv6Addr};
 /// [`set`](bnb::WireLen::set) count is honored verbatim (dual-use forging).
 //~ models rfc1035#4.1 part="Message format"
 #[bin(big, read_only)]
+#[builder(state = Construction, derive(Debug))]
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Message {
     /// Default compression permission inherited by every name in this message.
     #[brw(ignore)]
+    #[builder(default, private)]
     pub compression: CompressionPolicy,
 
     /// The 12-byte header.
     pub header: Header,
 
     /// The question section.
+    #[builder(default)]
     #[br(count = header.qdcount.to_count())]
     pub questions: Vec<Question>,
 
     /// The answer section.
+    #[builder(default)]
     #[br(count = header.ancount.to_count())]
     pub answers: Vec<Record>,
 
     /// The authority (name-server) section.
+    #[builder(default)]
     #[br(count = header.nscount.to_count())]
     pub authorities: Vec<Record>,
 
     /// The additional section.
+    #[builder(default)]
     #[br(count = header.arcount.to_count())]
     pub additional: Vec<Record>,
 }
