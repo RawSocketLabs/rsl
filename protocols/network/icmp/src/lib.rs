@@ -58,6 +58,8 @@ pub struct IcmpHeader {
     pub rest_of_header: u32,
 }
 
+protocol_wire_builders::wire_builder!(IcmpHeaderBuilder => IcmpHeader, bnb::BuilderError, build);
+
 impl IcmpHeader {
     /// Echo Reply (type 0).
     pub const ECHO_REPLY: u8 = 0;
@@ -99,7 +101,8 @@ impl IcmpHeader {
     /// The Echo `sequence` number — the low half of the rest-of-header.
     #[must_use]
     pub fn sequence(&self) -> u16 {
-        self.rest_of_header as u16
+        let [_, _, high, low] = self.rest_of_header.to_be_bytes();
+        u16::from_be_bytes([high, low])
     }
 }
 

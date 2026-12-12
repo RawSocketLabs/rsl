@@ -51,6 +51,8 @@ pub struct UdpHeader {
     pub checksum: u16,
 }
 
+protocol_wire_builders::wire_builder!(UdpHeaderBuilder => UdpHeader, bnb::BuilderError, build);
+
 impl UdpHeader {
     /// The fixed UDP header length in bytes.
     pub const HEADER_LEN: u16 = 8;

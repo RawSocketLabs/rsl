@@ -169,6 +169,7 @@ dependencies = [
  "bitsandbytes",
  "ethernet",
  "ethertype",
+ "protocol-wire-builders",
  "rawsock",
 ]
 
@@ -1404,6 +1405,7 @@ dependencies = [
  "ethertype",
  "icmp",
  "ip",
+ "protocol-wire-builders",
  "rawsock",
 ]
 
@@ -1840,6 +1842,7 @@ version = "0.1.4"
 dependencies = [
  "bitsandbytes",
  "ip",
+ "protocol-wire-builders",
  "rawsock",
 ]
 
@@ -2007,6 +2010,7 @@ name = "ip"
 version = "0.2.2"
 dependencies = [
  "bitsandbytes",
+ "protocol-wire-builders",
  "rawsock",
  "udp",
 ]
@@ -3447,6 +3451,7 @@ name = "rtltcp"
 version = "0.1.0"
 dependencies = [
  "bitsandbytes",
+ "protocol-wire-builders",
  "thiserror 2.0.21",
 ]
 
@@ -3618,6 +3623,7 @@ name = "sangfor-atrust-wire"
 version = "0.1.0"
 dependencies = [
  "bitsandbytes",
+ "protocol-wire-builders",
  "socks",
 ]
 
@@ -4154,6 +4160,7 @@ name = "tcp"
 version = "0.1.0"
 dependencies = [
  "bitsandbytes",
+ "protocol-wire-builders",
  "rawsock",
 ]
 
@@ -4363,6 +4370,7 @@ dependencies = [
  "bitsandbytes",
  "crypto",
  "pki",
+ "protocol-wire-builders",
  "thiserror 2.0.21",
  "x509",
 ]
@@ -4727,6 +4735,7 @@ name = "udp"
 version = "0.1.4"
 dependencies = [
  "bitsandbytes",
+ "protocol-wire-builders",
  "rawsock",
 ]
 

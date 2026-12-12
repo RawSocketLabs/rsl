@@ -65,6 +65,7 @@ pub struct FlagsFragment {
 /// An IPv4 header (RFC 791 §3.1): the 20-byte fixed header plus any options.
 //~ models rfc791#3.1 part="Internet Header Format"
 #[bin(big)]
+#[builder(error = bnb::BuilderError)]
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Ipv4Header {
     /// IP version and header length in 32-bit words, including options.
@@ -103,6 +104,31 @@ pub struct Ipv4Header {
     pub options: Vec<u8>,
 }
 
+protocol_wire_builders::wire_builder!(Ipv4HeaderBuilder => Ipv4Header, bnb::BuilderError, assemble, check_wire_size);
+
+impl Ipv4Header {
+    /// Check the option width and the length declared by the header.
+    fn validate(&self) -> Result<(), bnb::BuilderError> {
+        self.check_wire_size()?;
+        if self.header_len() != 20 + self.options.len() {
+            return Err(bnb::BuilderError::invalid(
+                "declared header length differs from option bytes",
+            ));
+        }
+        Ok(())
+    }
+
+    /// Check that the stored fields fit the wire layout.
+    fn check_wire_size(&self) -> Result<(), bnb::BuilderError> {
+        if self.options.len() > 40 || self.options.len() % 4 != 0 {
+            return Err(bnb::BuilderError::invalid(
+                "options must fit ten four-byte words",
+            ));
+        }
+        Ok(())
+    }
+}
+
 impl Ipv4Header {
     /// A standard datagram header (version 4, IHL 5, TTL 64, DF set, no options) carrying
     /// `payload_len` bytes of `protocol` from `src` to `dst`. `total_length` is `20 +
@@ -137,6 +163,29 @@ impl Ipv4Header {
 #[cfg(test)]
 mod unit {
     use super::*;
+
+    #[test]
+    fn builders_distinguish_declared_header_size_from_option_capacity() {
+        let header = Ipv4Header::datagram(Ipv4Addr::LOCALHOST, Ipv4Addr::LOCALHOST, 17, 4);
+        let builder = |n| {
+            Ipv4Header::builder()
+                .version_ihl(header.version_ihl)
+                .dscp_ecn(header.dscp_ecn)
+                .total_length(header.total_length)
+                .identification(header.identification)
+                .flags_fragment(header.flags_fragment)
+                .ttl(header.ttl)
+                .protocol(header.protocol)
+                .header_checksum(header.header_checksum)
+                .src(header.src)
+                .dst(header.dst)
+                .options(vec![0; n])
+        };
+        assert_eq!(builder(0).build().unwrap(), header);
+        assert!(builder(4).build().is_err());
+        assert_eq!(builder(4).build_as_specified().unwrap().options.len(), 4);
+        assert!(builder(41).build_as_specified().is_err());
+    }
 
     #[test]
     fn datagram_sets_standard_fields() {

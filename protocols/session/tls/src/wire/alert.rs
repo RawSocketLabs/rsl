@@ -118,6 +118,8 @@ pub struct Alert {
     pub description: AlertDescription,
 }
 
+protocol_wire_builders::wire_builder!(AlertBuilder => Alert, bnb::BuilderError, build);
+
 impl Alert {
     /// An alert with exactly these fields (no validation).
     #[must_use]

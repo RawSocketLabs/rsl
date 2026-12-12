@@ -21,6 +21,38 @@ mod contract {
 
     use super::support::{self, hex};
 
+    #[test]
+    fn wire_builders_check_length_prefixes_before_encoding() {
+        let key = |len| ClientKeyExchange::builder().public(vec![0; len]);
+        assert_eq!(
+            key(255).build_as_specified().unwrap().to_bytes().unwrap()[0],
+            255
+        );
+        assert!(key(256).build_as_specified().is_err());
+        assert!(key(256).build().is_err());
+        assert!(ClientKeyExchange::builder().build_as_specified().is_err());
+
+        // The extension fits by itself, but its four-byte header also counts in a hello.
+        let hello = |len| {
+            let extension = Extension::builder()
+                .extension_type(ExtensionType::ServerName)
+                .data(vec![0; len])
+                .build_as_specified()
+                .unwrap();
+            let hello = ServerHello::decode_exact(&hex(support::SERVER_HELLO)[4..]).unwrap();
+            ServerHello::builder()
+                .server_version(hello.server_version)
+                .random(hello.random)
+                .session_id(hello.session_id)
+                .cipher_suite(hello.cipher_suite)
+                .compression_method(hello.compression_method)
+                .extensions(Some(vec![extension]))
+                .build_as_specified()
+        };
+        assert!(hello(65_531).is_ok());
+        assert!(hello(65_532).is_err());
+    }
+
     /// Splits a captured handshake message into its header and body, checking that the
     /// header's length is the body's length.
     fn split(message: &str, expected: HandshakeType) -> Vec<u8> {

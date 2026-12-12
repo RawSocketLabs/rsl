@@ -8,6 +8,7 @@ repository.workspace = true
 rust-version.workspace = true
 
 [dependencies]
+protocol-wire-builders.workspace = true
 bnb.workspace = true
 ethertype = { path = "../ethertype", version = "0.2.2" }
 rawsock = { workspace = true, optional = true }

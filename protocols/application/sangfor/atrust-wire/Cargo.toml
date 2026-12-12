@@ -8,6 +8,7 @@ repository.workspace = true
 rust-version.workspace = true
 
 [dependencies]
+protocol-wire-builders.workspace = true
 bnb = { workspace = true, features = ["std"] }
 # The tunnel messages carry addresses in the SOCKS5 layout.
 socks.workspace = true

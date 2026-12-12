@@ -14,7 +14,7 @@ use crate::Negotiation;
 /// layout of a SOCKS5 request (spec §7.1 and §9.1).
 ///
 /// Dual-use: every byte is stored. The third byte, reserved in SOCKS5, is a flag here.
-#[bin(big)]
+#[bin(big, validate = TunnelRequest::check_wire_size)]
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct TunnelRequest {
     /// The protocol version, 5.
@@ -30,6 +30,17 @@ pub struct TunnelRequest {
     /// The destination, or the unspecified address on a virtual-address query.
     #[brw(variable)]
     pub endpoint: Endpoint,
+}
+
+protocol_wire_builders::wire_builder!(TunnelRequestBuilder => TunnelRequest, bnb::BuilderError, build);
+
+impl TunnelRequest {
+    /// Check that the stored fields fit the wire layout.
+    fn check_wire_size(&self) -> Result<(), &'static str> {
+        self.endpoint
+            .validate_structure()
+            .map_err(|_| "endpoint domain length is invalid")
+    }
 }
 
 impl TunnelRequest {

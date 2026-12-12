@@ -25,6 +25,8 @@ pub struct RecordHeader {
     pub length: u16,
 }
 
+protocol_wire_builders::wire_builder!(RecordHeaderBuilder => RecordHeader, bnb::BuilderError, build);
+
 impl RecordHeader {
     /// The header's encoded length in bytes.
     pub const LEN: usize = 5;

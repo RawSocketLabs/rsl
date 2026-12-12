@@ -8,6 +8,7 @@ repository.workspace = true
 rust-version.workspace = true
 
 [dependencies]
+protocol-wire-builders.workspace = true
 bnb = { workspace = true, features = ["std"] }
 # thiserror stays a DIRECT dep: its derive references `thiserror::__private` by name.
 thiserror = { workspace = true, optional = true }

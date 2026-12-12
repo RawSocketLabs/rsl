@@ -63,6 +63,8 @@ pub struct Command {
     pub param: u32,
 }
 
+protocol_wire_builders::wire_builder!(CommandBuilder => Command, bnb::BuilderError, build);
+
 impl Command {
     /// Any opcode with any parameter (no validation).
     #[must_use]

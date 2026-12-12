@@ -41,7 +41,7 @@ pub enum ExtensionType {
 /// caller wants to malform, round-trips unchanged. The constructors build the compliant
 /// encodings of the extensions a client sends.
 //~ models rfc5246#7.4.1.4
-#[bin(big)]
+#[bin(big, validate = Extension::check_wire_size)]
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct Extension {
     /// Which extension this is.
@@ -50,6 +50,16 @@ pub struct Extension {
     /// The extension's data, uninterpreted.
     #[brw(count_prefix = u16)]
     pub data: Vec<u8>,
+}
+
+protocol_wire_builders::wire_builder!(ExtensionBuilder => Extension, bnb::BuilderError, build);
+
+impl Extension {
+    /// Check that the stored fields fit the wire layout.
+    fn check_wire_size(&self) -> Result<(), &'static str> {
+        u16::try_from(self.data.len()).map_err(|_| "data exceeds its wire length")?;
+        Ok(())
+    }
 }
 
 /// One entry of a `server_name` list: a name type and a name (RFC 6066 §3).

@@ -118,16 +118,23 @@ fn parse_one(kind: u8, value: &[u8]) -> TcpOption {
                 })
                 .collect(),
         ),
-        (KIND_TIMESTAMPS, [a, b, c, d, e, f, g, h]) => TcpOption::Timestamps {
-            tsval: u32::from_be_bytes([*a, *b, *c, *d]),
-            tsecr: u32::from_be_bytes([*e, *f, *g, *h]),
-        },
+        (KIND_TIMESTAMPS, [ts0, ts1, ts2, ts3, echo0, echo1, echo2, echo3]) => {
+            TcpOption::Timestamps {
+                tsval: u32::from_be_bytes([*ts0, *ts1, *ts2, *ts3]),
+                tsecr: u32::from_be_bytes([*echo0, *echo1, *echo2, *echo3]),
+            }
+        }
         // Right kind but wrong length, or an unregistered kind — keep it verbatim.
         (kind, value) => TcpOption::Unknown {
             kind,
             value: value.to_vec(),
         },
     }
+}
+
+/// The raw option encoder retains the low length octet for every caller-supplied body.
+fn length_octet(payload_len: usize) -> u8 {
+    (payload_len + 2).to_le_bytes()[0]
 }
 
 /// Encode a typed option list back to raw bytes (the inverse of [`parse`] for the structured
@@ -146,7 +153,7 @@ pub fn encode(options: &[TcpOption]) -> Vec<u8> {
             TcpOption::WindowScale(s) => out.extend_from_slice(&[KIND_WSCALE, 3, *s]),
             TcpOption::SackPermitted => out.extend_from_slice(&[KIND_SACK_PERM, 2]),
             TcpOption::Sack(blocks) => {
-                out.extend_from_slice(&[KIND_SACK, (2 + blocks.len() * 8) as u8]);
+                out.extend_from_slice(&[KIND_SACK, length_octet(blocks.len() * 8)]);
                 for (l, r) in blocks {
                     out.extend_from_slice(&l.to_be_bytes());
                     out.extend_from_slice(&r.to_be_bytes());
@@ -159,7 +166,7 @@ pub fn encode(options: &[TcpOption]) -> Vec<u8> {
             }
             TcpOption::Unknown { kind, value } => {
                 out.push(*kind);
-                out.push((value.len() + 2) as u8);
+                out.push(length_octet(value.len()));
                 out.extend_from_slice(value);
             }
         }

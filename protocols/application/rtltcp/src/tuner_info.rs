@@ -19,6 +19,8 @@ pub struct TunerInfo {
     pub gain_count: u32,
 }
 
+protocol_wire_builders::wire_builder!(TunerInfoBuilder => TunerInfo, bnb::BuilderError, build);
+
 impl TunerInfo {
     /// Tuner information reporting `tuner_type` and `gain_count`.
     #[must_use]

@@ -52,6 +52,8 @@ pub struct EthernetHeader {
     pub ethertype: EtherType,
 }
 
+protocol_wire_builders::wire_builder!(EthernetHeaderBuilder => EthernetHeader, bnb::BuilderError, build);
+
 impl EthernetHeader {
     /// The fixed Ethernet II header length in bytes (no 802.1Q VLAN tag).
     pub const HEADER_LEN: usize = 14;

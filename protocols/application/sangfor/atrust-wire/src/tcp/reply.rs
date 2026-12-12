@@ -17,9 +17,11 @@ pub struct ReplyHead {
     pub code: ReplyCode,
 }
 
+protocol_wire_builders::wire_builder!(ReplyHeadBuilder => ReplyHead, bnb::BuilderError, build);
+
 /// The rest of a successful answer to a connect request, after its [`ReplyHead`]
 /// (spec §9.1).
-#[bin(big)]
+#[bin(big, validate = ConnectReply::check_wire_size)]
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ConnectReply {
     /// 1 when the node agrees to end the stream with a close frame and keep the connection.
@@ -30,6 +32,17 @@ pub struct ConnectReply {
     /// is the client's job.
     #[brw(variable)]
     pub bound: Endpoint,
+}
+
+protocol_wire_builders::wire_builder!(ConnectReplyBuilder => ConnectReply, bnb::BuilderError, build);
+
+impl ConnectReply {
+    /// Check that the stored fields fit the wire layout.
+    fn check_wire_size(&self) -> Result<(), &'static str> {
+        self.bound
+            .validate_structure()
+            .map_err(|_| "endpoint domain length is invalid")
+    }
 }
 
 impl ConnectReply {

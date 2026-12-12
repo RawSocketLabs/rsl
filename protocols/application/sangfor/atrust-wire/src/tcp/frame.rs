@@ -36,6 +36,8 @@ pub struct FrameHeader {
     pub length: u16,
 }
 
+protocol_wire_builders::wire_builder!(FrameHeaderBuilder => FrameHeader, bnb::BuilderError, build);
+
 impl FrameHeader {
     /// The header's encoded length in bytes.
     pub const LEN: usize = 4;

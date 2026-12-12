@@ -16,7 +16,7 @@ use super::{
 /// their list, a sequence of DER distinguished names each behind a 16-bit length, because
 /// nothing here interprets them.
 //~ models rfc5246#7.4.4
-#[bin(big)]
+#[bin(big, validate = CertificateRequest::check_wire_size)]
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct CertificateRequest {
     /// The `ClientCertificateType` codes the server accepts.
@@ -31,4 +31,17 @@ pub struct CertificateRequest {
     /// The acceptable certificate authorities, uninterpreted.
     #[brw(count_prefix = u16)]
     pub certificate_authorities: Vec<u8>,
+}
+
+protocol_wire_builders::wire_builder!(CertificateRequestBuilder => CertificateRequest, bnb::BuilderError, build);
+
+impl CertificateRequest {
+    /// Check that the stored fields fit the wire layout.
+    fn check_wire_size(&self) -> Result<(), &'static str> {
+        u8::try_from(self.certificate_types.len())
+            .map_err(|_| "certificate_types exceeds its wire length")?;
+        u16::try_from(self.certificate_authorities.len())
+            .map_err(|_| "certificate_authorities exceeds its wire length")?;
+        super::list::check_pairs(self.supported_signature_algorithms.len())
+    }
 }

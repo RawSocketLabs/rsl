@@ -80,6 +80,7 @@ pub struct Control {
 /// A TCP segment header (RFC 9293 §3.1): the 20-byte fixed header plus any options.
 //~ models rfc9293#3.1 part="TCP header format"
 #[bin(big)]
+#[builder(error = bnb::BuilderError)]
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct TcpHeader {
     /// Source port.
@@ -113,10 +114,32 @@ pub struct TcpHeader {
     pub options: Vec<u8>,
 }
 
-impl TcpHeader {
-    /// The maximum data-offset value (15 words = a 60-byte header, 40 bytes of options).
-    const MAX_DATA_OFFSET: usize = 15;
+protocol_wire_builders::wire_builder!(TcpHeaderBuilder => TcpHeader, bnb::BuilderError, assemble, check_wire_size);
 
+impl TcpHeader {
+    /// Check the option width and the length declared by the header.
+    fn validate(&self) -> Result<(), bnb::BuilderError> {
+        self.check_wire_size()?;
+        if self.header_len() != 20 + self.options.len() {
+            return Err(bnb::BuilderError::invalid(
+                "declared header length differs from option bytes",
+            ));
+        }
+        Ok(())
+    }
+
+    /// Check that the stored fields fit the wire layout.
+    fn check_wire_size(&self) -> Result<(), bnb::BuilderError> {
+        if self.options.len() > 40 || self.options.len() % 4 != 0 {
+            return Err(bnb::BuilderError::invalid(
+                "options must fit ten four-byte words",
+            ));
+        }
+        Ok(())
+    }
+}
+
+impl TcpHeader {
     /// Build a segment, computing `data_offset` from the options length (options are padded
     /// to a 4-byte boundary per the wire format). `flags` supplies the control bits; its own
     /// `data_offset` is overwritten. `checksum` and `urgent` default to zero — set them (or
@@ -132,8 +155,8 @@ impl TcpHeader {
         window: u16,
         options: Vec<u8>,
     ) -> Self {
-        let words = (5 + options.len().div_ceil(4)).min(Self::MAX_DATA_OFFSET);
-        let control = flags.with_data_offset(u4::new(words as u8));
+        let words = u4::try_from(5 + options.len().div_ceil(4)).unwrap_or(u4::MAX);
+        let control = flags.with_data_offset(words);
         Self {
             src_port,
             dst_port,
@@ -190,6 +213,27 @@ impl TcpHeader {
 #[cfg(test)]
 mod unit {
     use super::*;
+
+    #[test]
+    fn builders_distinguish_declared_header_size_from_option_capacity() {
+        let header = TcpHeader::segment(1000, 80, 1, 0, Control::new(), 1024, Vec::new());
+        let builder = |n| {
+            TcpHeader::builder()
+                .src_port(header.src_port)
+                .dst_port(header.dst_port)
+                .seq(header.seq)
+                .ack(header.ack)
+                .control(header.control)
+                .window(header.window)
+                .checksum(header.checksum)
+                .urgent(header.urgent)
+                .options(vec![0; n])
+        };
+        assert_eq!(builder(0).build().unwrap(), header);
+        assert!(builder(4).build().is_err());
+        assert_eq!(builder(4).build_as_specified().unwrap().options.len(), 4);
+        assert!(builder(41).build_as_specified().is_err());
+    }
 
     #[test]
     fn control_packs_offset_and_flags_msb_first() {

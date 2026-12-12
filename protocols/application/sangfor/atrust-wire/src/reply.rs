@@ -18,12 +18,14 @@ pub struct MethodReply {
     pub method: u8,
 }
 
+protocol_wire_builders::wire_builder!(MethodReplyBuilder => MethodReply, bnb::BuilderError, build);
+
 /// The node's answer to the sub-negotiation: a marker, a status, and a JSON document that
 /// may be empty (spec §7.2 and §9.1).
 ///
 /// The whole document must be read before acting on the status, or the stream loses its
 /// framing; decoding this type does that.
-#[bin(big)]
+#[bin(big, validate = AuthReply::check_wire_size)]
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct AuthReply {
     /// The sub-negotiation marker, `'S'`.
@@ -35,6 +37,16 @@ pub struct AuthReply {
     /// The JSON document, uninterpreted.
     #[brw(count_prefix = u16)]
     pub json: Vec<u8>,
+}
+
+protocol_wire_builders::wire_builder!(AuthReplyBuilder => AuthReply, bnb::BuilderError, build);
+
+impl AuthReply {
+    /// Check that the stored fields fit the wire layout.
+    fn check_wire_size(&self) -> Result<(), &'static str> {
+        u16::try_from(self.json.len()).map_err(|_| "json exceeds its wire length")?;
+        Ok(())
+    }
 }
 
 /// The first three bytes of the node's answer to a virtual-address query (spec §7.2).
@@ -53,6 +65,8 @@ pub struct VipHead {
     /// A byte whose value varies between nodes and carries no known meaning.
     pub unused: u8,
 }
+
+protocol_wire_builders::wire_builder!(VipHeadBuilder => VipHead, bnb::BuilderError, build);
 
 /// The addresses a node assigns, after a successful [`VipHead`]: an address-type byte, then
 /// the form it selects (spec §7.2). Each form ends in two bytes whose meaning is not known;

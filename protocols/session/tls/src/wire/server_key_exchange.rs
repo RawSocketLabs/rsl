@@ -31,7 +31,7 @@ pub enum EcCurveType {
 /// [`to_bytes`](Self::to_bytes) of a decoded value must reproduce the received bytes; it does,
 /// because every field is stored verbatim.
 //~ models rfc8422#5.4
-#[bin(big)]
+#[bin(big, validate = ServerEcdhParams::check_wire_size)]
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct ServerEcdhParams {
     /// How the curve is described.
@@ -46,13 +46,23 @@ pub struct ServerEcdhParams {
     pub public: Vec<u8>,
 }
 
+protocol_wire_builders::wire_builder!(ServerEcdhParamsBuilder => ServerEcdhParams, bnb::BuilderError, build);
+
+impl ServerEcdhParams {
+    /// Check that the stored fields fit the wire layout.
+    fn check_wire_size(&self) -> Result<(), &'static str> {
+        u8::try_from(self.public.len()).map_err(|_| "public exceeds its wire length")?;
+        Ok(())
+    }
+}
+
 /// The body of a `ServerKeyExchange` for an ECDHE suite (RFC 8422 §5.4): the parameters and
 /// the server's signature over them (RFC 5246 §4.7, `DigitallySigned`).
 ///
 /// A body for another key exchange does not have this layout; decode this type only after the
 /// negotiated suite says the exchange is ECDHE.
 //~ models rfc8422#5.4
-#[bin(big)]
+#[bin(big, validate = ServerKeyExchange::check_wire_size)]
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct ServerKeyExchange {
     /// The server's ephemeral key and group.
@@ -64,4 +74,15 @@ pub struct ServerKeyExchange {
     /// The signature over the client random, the server random and `params`.
     #[brw(count_prefix = u16)]
     pub signature: Vec<u8>,
+}
+
+protocol_wire_builders::wire_builder!(ServerKeyExchangeBuilder => ServerKeyExchange, bnb::BuilderError, build);
+
+impl ServerKeyExchange {
+    /// Check that the stored fields fit the wire layout.
+    fn check_wire_size(&self) -> Result<(), &'static str> {
+        self.params.check_wire_size()?;
+        u16::try_from(self.signature.len()).map_err(|_| "signature exceeds its wire length")?;
+        Ok(())
+    }
 }

@@ -199,6 +199,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "protocol-wire-builders"
+version = "0.1.0"
+
+[[package]]
 name = "quote"
 version = "1.0.47"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -246,6 +250,7 @@ name = "sangfor-atrust-wire"
 version = "0.1.0"
 dependencies = [
  "bitsandbytes",
+ "protocol-wire-builders",
  "socks",
 ]
 
@@ -316,6 +321,7 @@ name = "socks"
 version = "0.1.0"
 dependencies = [
  "bitsandbytes",
+ "protocol-wire-builders",
  "thiserror",
 ]
 
@@ -368,6 +374,7 @@ dependencies = [
  "bitsandbytes",
  "crypto",
  "pki",
+ "protocol-wire-builders",
  "thiserror",
  "x509",
 ]

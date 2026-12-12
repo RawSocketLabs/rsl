@@ -86,6 +86,8 @@ pub struct ArpPacket {
     pub tpa: Ipv4Addr,
 }
 
+protocol_wire_builders::wire_builder!(ArpPacketBuilder => ArpPacket, bnb::BuilderError, build);
+
 impl ArpPacket {
     /// The Ethernet hardware type.
     pub const HTYPE_ETHERNET: u16 = 1;

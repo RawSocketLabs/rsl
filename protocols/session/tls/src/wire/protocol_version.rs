@@ -16,6 +16,8 @@ pub struct ProtocolVersion {
     pub minor: u8,
 }
 
+protocol_wire_builders::wire_builder!(ProtocolVersionBuilder => ProtocolVersion, bnb::BuilderError, build);
+
 impl ProtocolVersion {
     /// TLS 1.0, `{ 3, 1 }`.
     pub const TLS_1_0: Self = Self::new(3, 1);

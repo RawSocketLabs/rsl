@@ -21,6 +21,8 @@ pub struct HandshakeHeader {
     pub length: u24,
 }
 
+protocol_wire_builders::wire_builder!(HandshakeHeaderBuilder => HandshakeHeader, bnb::BuilderError, build);
+
 impl HandshakeHeader {
     /// The header's encoded length in bytes.
     pub const LEN: usize = 4;

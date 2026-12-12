@@ -8,6 +8,7 @@ repository.workspace = true
 rust-version.workspace = true
 
 [dependencies]
+protocol-wire-builders.workspace = true
 bnb = { workspace = true, features = ["std"] }
 # Primitives only: HMAC-SHA-256 for the PRF, AES-128-GCM for records. Nothing is implemented here.
 crypto.workspace = true

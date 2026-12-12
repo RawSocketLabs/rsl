@@ -8,6 +8,7 @@ repository.workspace = true
 rust-version.workspace = true
 
 [dependencies]
+protocol-wire-builders.workspace = true
 bnb.workspace = true
 # Only for the `inject` feature (the rawsock composition/injection layer); off by default.
 rawsock = { workspace = true, optional = true }

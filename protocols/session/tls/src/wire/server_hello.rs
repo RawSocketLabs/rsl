@@ -18,7 +18,7 @@ use super::{
 /// the extension block is present is decided by whether bytes remain, so a longer buffer or
 /// a streaming source would give the wrong answer or an error.
 //~ models rfc5246#7.4.1.3
-#[bin(big)]
+#[bin(big, validate = ServerHello::check_wire_size)]
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct ServerHello {
     /// The version the server chose.
@@ -41,6 +41,16 @@ pub struct ServerHello {
     #[br(parse_with = read_trailing_list16)]
     #[bw(write_with = write_trailing_list16)]
     pub extensions: Option<Vec<Extension>>,
+}
+
+protocol_wire_builders::wire_builder!(ServerHelloBuilder => ServerHello, bnb::BuilderError, build);
+
+impl ServerHello {
+    /// Check that the stored fields fit the wire layout.
+    fn check_wire_size(&self) -> Result<(), &'static str> {
+        u8::try_from(self.session_id.len()).map_err(|_| "session_id exceeds its wire length")?;
+        super::list::check_extensions(self.extensions.as_deref())
+    }
 }
 
 impl ServerHello {

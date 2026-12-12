@@ -13,6 +13,37 @@
 // --- Workspace dependencies ---
 use bnb::{BitDecode, BitEncode, BitError, BitWriter, ErrorKind, Sink, Source, u24};
 
+/// Check the combined byte length without encoding or allocating the list.
+pub(super) fn check_list_length(
+    limit: usize,
+    mut lengths: impl Iterator<Item = usize>,
+) -> Result<(), &'static str> {
+    lengths
+        .try_fold(limit, usize::checked_sub)
+        .map(|_| ())
+        .ok_or("list exceeds its wire length")
+}
+
+/// Each cipher suite or signature scheme occupies two bytes behind a 16-bit byte count.
+pub(super) fn check_pairs(count: usize) -> Result<(), &'static str> {
+    u16::try_from(count.saturating_mul(2))
+        .map(|_| ())
+        .map_err(|_| "list exceeds its wire length")
+}
+
+/// Each extension contributes its type, length, and data to the enclosing vector.
+pub(super) fn check_extensions(
+    extensions: Option<&[super::Extension]>,
+) -> Result<(), &'static str> {
+    check_list_length(
+        usize::from(u16::MAX),
+        extensions
+            .unwrap_or_default()
+            .iter()
+            .map(|ext| ext.data.len().saturating_add(4)),
+    )
+}
+
 /// Decodes items until a region of exactly `len` bytes is used up.
 fn read_region<T: BitDecode, S: Source>(r: &mut S, len: usize) -> Result<Vec<T>, BitError> {
     let mut region = r.limit_bytes(len)?;

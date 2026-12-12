@@ -22,6 +22,8 @@ pub struct Finished {
     pub verify_data: Vec<u8>,
 }
 
+protocol_wire_builders::wire_builder!(FinishedBuilder => Finished, bnb::BuilderError, build);
+
 impl Finished {
     /// The check value's length in bytes for every suite that does not define its own.
     pub const VERIFY_DATA_LEN: usize = 12;
