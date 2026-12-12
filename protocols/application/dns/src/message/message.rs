@@ -35,7 +35,7 @@ pub struct Message {
     pub header: Header,
 
     /// The question section.
-    #[builder(default)]
+    #[builder(default, private, setter = "raw_questions")]
     #[br(count = header.qdcount.to_count())]
     pub questions: Vec<Question>,
 

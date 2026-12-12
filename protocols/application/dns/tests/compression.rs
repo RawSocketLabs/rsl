@@ -445,3 +445,32 @@ fn pinned_names_do_not_shift_literal_error_offsets() {
     assert_eq!(msg.to_compressed_bytes().unwrap_err().at, 25 * 8);
     assert_eq!(msg.to_bytes().unwrap_err().at, 26 * 8);
 }
+
+#[test]
+fn replacing_questions_clears_only_bindings_for_the_previous_section() {
+    let pending = "pending".parse::<Name>().unwrap().encoded_name();
+    let first = Message::builder()
+        .header(header())
+        .encoded_name(NameSlot::Question(0), pending.clone())
+        .questions(vec![question(Name::root())])
+        .build()
+        .unwrap();
+    assert_eq!(first.questions[0].name.to_dotted(), "pending");
+
+    let updated = "updated".parse::<Name>().unwrap().encoded_name();
+    let replacement = question("replacement".parse().unwrap());
+    let answer = Record::builder_for(".", RData::Ns(Name::root()))
+        .build()
+        .unwrap();
+    let msg = Message::builder()
+        .header(header())
+        .questions(vec![])
+        .encoded_name(NameSlot::Question(0), pending)
+        .encoded_name(NameSlot::Answer(0), updated)
+        .questions(vec![replacement.clone()])
+        .answers(vec![answer])
+        .build()
+        .unwrap();
+    assert_eq!(msg.questions, [replacement]);
+    assert_eq!(msg.answers[0].name.to_dotted(), "updated");
+}
