@@ -50,12 +50,26 @@ pub enum NameSlot {
 }
 
 impl NameSlot {
+    /// The record containing this owner or RDATA name, if any.
+    fn record(self) -> Option<(RecordSection, usize)> {
+        match self {
+            Self::Question(_) => None,
+            Self::Answer(i) => Some((RecordSection::Answer, i)),
+            Self::Authority(i) => Some((RecordSection::Authority, i)),
+            Self::Additional(i) => Some((RecordSection::Additional, i)),
+            Self::Rdata {
+                section, record, ..
+            } => Some((section, record)),
+        }
+    }
+
+    /// Select a structured name within an owner's RDATA.
     pub(crate) fn rdata(self, name: usize) -> Self {
-        let (section, record) = match self {
-            Self::Answer(i) => (RecordSection::Answer, i),
-            Self::Authority(i) => (RecordSection::Authority, i),
-            Self::Additional(i) => (RecordSection::Additional, i),
-            slot => return slot,
+        if matches!(self, Self::Rdata { .. }) {
+            return self;
+        }
+        let Some((section, record)) = self.record() else {
+            return self;
         };
         Self::Rdata {
             section,
@@ -144,13 +158,9 @@ impl<P, T> MessageBuilder<P, T> {
 
     /// Both the owner and structured RDATA names belong to the discarded record.
     fn clear_bindings(&mut self, section: RecordSection) {
-        self.builder_state.pending.retain(|slot, _| match slot {
-            NameSlot::Question(_) => true,
-            NameSlot::Answer(_) => section != RecordSection::Answer,
-            NameSlot::Authority(_) => section != RecordSection::Authority,
-            NameSlot::Additional(_) => section != RecordSection::Additional,
-            NameSlot::Rdata { section: bound, .. } => section != *bound,
-        });
+        self.builder_state
+            .pending
+            .retain(|slot, _| slot.record().is_none_or(|(bound, _)| bound != section));
     }
 
     /// Append a question whose name is supplied in wire form.
@@ -205,22 +215,10 @@ impl<P, T> MessageBuilder<P, T> {
                 }
                 wire.question(q)?;
             }
-            for (records, slot, section) in [
-                (
-                    &mut msg.answers,
-                    NameSlot::Answer as fn(usize) -> NameSlot,
-                    RecordSection::Answer,
-                ),
-                (
-                    &mut msg.authorities,
-                    NameSlot::Authority,
-                    RecordSection::Authority,
-                ),
-                (
-                    &mut msg.additional,
-                    NameSlot::Additional,
-                    RecordSection::Additional,
-                ),
+            for (records, slot) in [
+                (&mut msg.answers, NameSlot::Answer as fn(usize) -> NameSlot),
+                (&mut msg.authorities, NameSlot::Authority),
+                (&mut msg.additional, NameSlot::Additional),
             ] {
                 for (i, r) in records.iter_mut().enumerate() {
                     let owner = slot(i);
@@ -232,16 +230,13 @@ impl<P, T> MessageBuilder<P, T> {
                     }
                     let mut resolved = [None, None];
                     wire.record_with(r, |dict, index| {
+                        let target = owner.rdata(index);
                         let name = pending
-                            .remove(&NameSlot::Rdata {
-                                section,
-                                record: i,
-                                name: index,
-                            })
+                            .remove(&target)
                             .map(|encoded| {
                                 encoded
                                     .resolve(Some(dict), policy, checked)
-                                    .map_err(|e| e.at_name(owner.rdata(index)))
+                                    .map_err(|e| e.at_name(target))
                             })
                             .transpose()?;
                         resolved[index].clone_from(&name);
