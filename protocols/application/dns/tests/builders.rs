@@ -446,3 +446,25 @@ fn nested_builders_check_wire_representation_on_both_paths() {
     ));
     assert!(record().build_as_specified().unwrap().validate().is_err());
 }
+
+#[test]
+fn opaque_data_cannot_impersonate_a_structured_record_on_the_checked_path() {
+    for rtype in [RType::A, RType::Custom(1)] {
+        let builder = || {
+            Record::builder_for(
+                ".",
+                RData::Custom {
+                    rtype,
+                    bytes: vec![1],
+                },
+            )
+        };
+        assert!(builder().build().is_err());
+        let raw = builder().build_as_specified().unwrap();
+        assert!(raw.validate().is_err());
+        assert_eq!(
+            raw.to_bytes().unwrap(),
+            [0, 0, 1, 0, 1, 0, 0, 0, 0, 0, 1, 1]
+        );
+    }
+}

@@ -332,6 +332,27 @@ impl Record {
             }
         }
         let actual = self.data.record_type();
+        if matches!(self.data, RData::Custom { .. })
+            && matches!(
+                RType::from(u16::from(actual)),
+                RType::A
+                    | RType::AAAA
+                    | RType::NS
+                    | RType::CNAME
+                    | RType::PTR
+                    | RType::SOA
+                    | RType::MX
+                    | RType::TXT
+                    | RType::SRV
+                    | RType::CAA
+                    | RType::OPT
+            )
+        {
+            return Err(DnsError::Validation(format!(
+                "use structured RDATA for {actual:?} or build_as_specified() for opaque bytes"
+            )));
+        }
+
         if u16::from(self.rtype) == u16::from(actual) {
             Ok(())
         } else {

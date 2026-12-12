@@ -340,3 +340,90 @@ fn failed_record_write_preserves_sink_and_registered_boundaries() {
         &[5, b'f', b'r', b'e', b's', b'h', 0]
     );
 }
+
+#[test]
+fn replacing_questions_discards_appended_spellings() {
+    let mut replacement = question("new".parse().unwrap());
+    replacement.qtype = QType::AAAA;
+    let old = "old".parse::<Name>().unwrap().encoded_name();
+    let msg = Message::builder()
+        .header(header())
+        .encoded_question(old.clone(), QType::A, QClass::Internet)
+        .questions(vec![replacement.clone()])
+        .encoded_question(old, QType::A, QClass::Internet)
+        .build()
+        .unwrap();
+    assert_eq!(
+        msg.questions,
+        [replacement, question("old".parse().unwrap())]
+    );
+}
+
+#[test]
+fn structural_build_rechecks_previously_resolved_targets() {
+    let context = message(["a".parse().unwrap()]);
+    let pinned = Name::builder()
+        .pointer(pointer(12))
+        .build_in(&context)
+        .unwrap();
+    let result = Message::builder()
+        .header(header())
+        .questions(vec![question(pinned)])
+        .build_as_specified();
+    assert!(matches!(
+        result,
+        Err(DnsError::PointerTarget { position: 12, .. })
+    ));
+}
+
+#[test]
+fn structural_layout_keeps_the_width_of_forbidden_pointers() {
+    let mut builder = Message::builder().header(header()).never_compress();
+
+    // Question starts: 12 + (3 + 4) = 19, then 19 + (2 + 4) = 25.
+    for spelling in [
+        "a".parse::<Name>().unwrap().encoded_name(),
+        Name::builder()
+            .pointer(pointer(12))
+            .build_as_specified()
+            .unwrap(),
+        "b".parse::<Name>().unwrap().encoded_name(),
+        Name::builder()
+            .pointer(pointer(25))
+            .build_as_specified()
+            .unwrap(),
+    ] {
+        builder = builder.encoded_question(spelling, QType::A, QClass::Internet);
+    }
+    let msg = builder.build_as_specified().unwrap();
+    assert_eq!(msg.questions[3].name, msg.questions[2].name);
+    assert!(matches!(
+        msg.validate(),
+        Err(DnsError::PointerForbidden { .. })
+    ));
+}
+
+#[test]
+fn message_encoders_report_the_oversized_label_at_its_wire_position() {
+    let bad = Name::from(vec![vec![b'a'; 64]]);
+    let mut msg = message([Name::root()]);
+    msg.questions[0].name = bad.clone();
+    for result in [msg.to_bytes(), msg.to_compressed_bytes()] {
+        let err = result.unwrap_err();
+        assert_eq!(err.tag(), Some(dns::name::error_tag::LABEL_TOO_LONG));
+        assert_eq!(err.at, 12 * 8);
+    }
+
+    // A compressed owner occupies two bytes, followed by ten bytes of framing.
+    msg.questions[0].name = "a".parse().unwrap();
+    let mut answer = Record::builder_for("a", RData::Ns(Name::root()))
+        .build()
+        .unwrap();
+    answer.data = RData::Ns(bad);
+    msg.answers.push(answer);
+    for (result, offset) in [(msg.to_bytes(), 32), (msg.to_compressed_bytes(), 31)] {
+        let err = result.unwrap_err();
+        assert_eq!(err.tag(), Some(dns::name::error_tag::LABEL_TOO_LONG));
+        assert_eq!(err.at, offset * 8);
+    }
+}

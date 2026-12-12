@@ -46,14 +46,7 @@ impl Wire {
             self.dict
                 .write_name(name, self.base + self.bytes.len(), auto, &mut self.bytes)
         } else {
-            name.check_structure()?;
-            for label in name.labels() {
-                self.bytes
-                    .push(u8::try_from(label.len()).expect("validated literal length"));
-                self.bytes.extend_from_slice(label);
-            }
-            self.bytes.push(0);
-            Ok(())
+            name.write_literal(&mut self.bytes)
         }
     }
 
@@ -94,7 +87,6 @@ impl Wire {
         record: &Record,
         mut resolve: impl FnMut(&CompressionDict, usize) -> Result<Option<Name>>,
     ) -> Result<()> {
-        record.check_structure()?;
         self.name(&record.name, true)
             .map_err(|e| match self.field {
                 Some(f) => e.at_name(f),
@@ -122,7 +114,10 @@ impl Wire {
                     self.bytes.extend_from_slice(&value.to_be_bytes());
                 }
             }
-            data => self.bytes.extend_from_slice(&data.to_bytes()?),
+            data => {
+                data.check_wire_limits()?;
+                self.bytes.extend_from_slice(&data.to_bytes()?);
+            }
         }
         let actual = self.bytes.len() - length_at - 2;
         let length = match record.rdlength {

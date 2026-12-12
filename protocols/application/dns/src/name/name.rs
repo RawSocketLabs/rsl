@@ -226,16 +226,7 @@ impl EncodedName {
                 Label::Literal { bytes, .. } => parts.labels.push(bytes),
                 Label::Pointer { target, .. } => {
                     let layout = layout.ok_or(DnsError::PointerNeedsMessage(target))?;
-                    let suffix = if checked {
-                        layout.target(target)?
-                    } else {
-                        layout
-                            .structural_targets
-                            .as_ref()
-                            .and_then(|all| all.get(&target.offset()))
-                            .map(AsRef::as_ref)
-                            .map_or_else(|| layout.target(target), Ok)?
-                    };
+                    let suffix = layout.target(target)?;
                     let index = u8::try_from(parts.labels.len())
                         .expect("bounded name has at most 127 labels");
                     parts.pointer = Some((index, target));
@@ -415,6 +406,17 @@ impl Name {
         for label in self.labels() {
             count_literal(label, &mut expanded_len)?;
         }
+        Ok(())
+    }
+
+    /// Emit expanded labels at the current message offset.
+    pub(crate) fn write_literal(&self, bytes: &mut Vec<u8>) -> Result<(), DnsError> {
+        self.0.check_encoding(bytes.len() * 8)?;
+        for label in self.labels() {
+            bytes.push(u8::try_from(label.len()).expect("validated literal length"));
+            bytes.extend_from_slice(label);
+        }
+        bytes.push(0);
         Ok(())
     }
 
@@ -631,8 +633,8 @@ pub struct CompressionDict {
     /// Eligible emitted boundaries, their expanded suffixes and pointer depths.
     targets: HashMap<u16, (Suffix, u32)>,
 
-    /// Ineligible literal boundaries retained only while assembling a structural value.
-    structural_targets: Option<HashMap<u16, Suffix>>,
+    /// Accept explicit references to protected boundaries during structural assembly only.
+    structural: bool,
 
     /// Effective message permission.
     pub(crate) policy: CompressionPolicy,
@@ -653,14 +655,14 @@ impl CompressionDict {
         Self {
             offsets: self.offsets.clone(),
             targets: self.targets.clone(),
-            structural_targets: self.structural_targets.clone(),
+            structural: self.structural,
             policy: self.policy,
             position: self.position,
         }
     }
 
     pub(crate) fn stage_structural_names(&mut self) {
-        self.structural_targets = Some(HashMap::new());
+        self.structural = true;
     }
 
     fn lookup(&self, suffix: &[Vec<u8>]) -> Option<u16> {
@@ -673,8 +675,8 @@ impl CompressionDict {
         }
         let offset = u16::try_from(offset).expect("14-bit offset fits u16");
         if !eligible {
-            if let Some(targets) = &mut self.structural_targets {
-                targets.insert(offset, Arc::from(suffix));
+            if self.structural {
+                self.targets.insert(offset, (Arc::from(suffix), depth));
             }
             return;
         }
@@ -708,7 +710,7 @@ impl CompressionDict {
             .policy
             .max(parts.policy)
             .max(parts.policies.get(index).copied().unwrap_or_default());
-        if effective != CompressionPolicy::Allow {
+        if !self.structural && effective != CompressionPolicy::Allow {
             return Err(DnsError::PointerForbidden {
                 slot: None,
                 pointer,
@@ -750,12 +752,7 @@ impl CompressionDict {
         let first_allowed = after_restriction(CompressionPolicy::LiteralOnly);
         let first_target = after_restriction(CompressionPolicy::Never);
         let replacement = if let Some((index, pointer)) = pin {
-            let result = self.explicit_reference(parts, usize::from(index), pointer);
-            match result {
-                Ok(reference) => Some(reference),
-                Err(_) if self.structural_targets.is_some() => None,
-                Err(error) => return Err(error),
-            }
+            Some(self.explicit_reference(parts, usize::from(index), pointer)?)
         } else if auto && policy == CompressionPolicy::Allow {
             (first_allowed..labels.len()).find_map(|i| self.lookup(&labels[i..]).map(|p| (i, p)))
         } else {
@@ -799,7 +796,7 @@ impl CompressionDict {
         auto: bool,
         out: &mut Vec<u8>,
     ) -> Result<(), DnsError> {
-        name.check_structure()?;
+        name.0.check_encoding(base * 8)?;
         self.emit(&name.0, base, auto, out)
     }
 }
@@ -817,6 +814,18 @@ fn label_length(label: &[u8], bit_pos: usize) -> Result<u8, BitError> {
         })
 }
 
+impl NameParts {
+    /// Check all raw labels before updating the dictionary, retaining their wire positions.
+    fn check_encoding(&self, at: usize) -> Result<(), DnsError> {
+        let mut expanded_len = 1;
+        for label in &self.labels {
+            label_length(label, at + (expanded_len - 1) * 8)?;
+            count_literal(label, &mut expanded_len)?;
+        }
+        Ok(())
+    }
+}
+
 /// Encode resolved labels against the layout of the destination message.
 fn encode_name<K: Sink>(parts: &NameParts, w: &mut K) -> Result<(), BitError> {
     let at = w.bit_pos();
@@ -824,12 +833,7 @@ fn encode_name<K: Sink>(parts: &NameParts, w: &mut K) -> Result<(), BitError> {
         .scratch()
         .and_then(|s| s.downcast_mut::<CompressionDict>())
     {
-        // Verify the entire raw spelling before registering any suffix in a shared sink.
-        let mut expanded_len = 1;
-        for label in &parts.labels {
-            label_length(label, at)?;
-            count_literal(label, &mut expanded_len).map_err(|e| e.into_codec(at))?;
-        }
+        parts.check_encoding(at).map_err(|e| e.into_codec(at))?;
         let mut bytes = Vec::new();
         dict.emit(parts, at / 8, true, &mut bytes)
             .map_err(|e| e.into_codec(at))?;

@@ -71,6 +71,9 @@ pub struct Construction<P = Flexible, T = NoPointer> {
     /// Names waiting for their final position within the message.
     pending: BTreeMap<NameSlot, EncodedName>,
 
+    /// Section with appended questions. A subsequent questions setter replaces it.
+    questions: Vec<Question>,
+
     /// Static compression permission and pointer selection.
     state: PhantomData<(P, T)>,
 }
@@ -82,6 +85,7 @@ impl<P, T> MessageBuilder<P, T> {
     fn state<A, B>(self) -> MessageBuilder<A, B> {
         self.map_state(|previous| Construction {
             pending: previous.pending,
+            questions: previous.questions,
             state: PhantomData,
         })
     }
@@ -103,20 +107,37 @@ impl<P, T> MessageBuilder<P, T> {
 
     /// Resolve a question, record owner or structured RDATA name when its position is known.
     pub fn encoded_name(mut self, slot: NameSlot, name: EncodedName) -> Self {
+        self.apply_questions();
         self.builder_state.pending.insert(slot, name);
         self
     }
 
+    /// A fresh section supplied through the generated setter supersedes appended questions.
+    fn apply_questions(&mut self) {
+        if let Some(questions) = self.questions.take() {
+            if !self.builder_state.questions.is_empty() {
+                self.builder_state
+                    .pending
+                    .retain(|slot, _| !matches!(slot, NameSlot::Question(_)));
+            }
+            self.builder_state.questions = questions;
+        }
+    }
+
     /// Append a question whose name is supplied in wire form.
     pub fn encoded_question(mut self, name: EncodedName, qtype: QType, qclass: QClass) -> Self {
-        let questions = self.questions.get_or_insert_with(Vec::new);
+        self.apply_questions();
+        let questions = &mut self.builder_state.questions;
         let index = questions.len();
         questions.push(Question {
             name: Name::root(),
             qtype,
             qclass,
         });
-        self.encoded_name(NameSlot::Question(index), name)
+        self.builder_state
+            .pending
+            .insert(NameSlot::Question(index), name);
+        self
     }
 
     /// Bind a statically pointer-bearing name to its field in the final message.
@@ -140,10 +161,12 @@ impl<P, T> MessageBuilder<P, T> {
         self.finish(false)
     }
 
-    fn finish(self, checked: bool) -> Result<Message> {
+    fn finish(mut self, checked: bool) -> Result<Message> {
+        self.apply_questions();
+        self.questions = Some(std::mem::take(&mut self.builder_state.questions));
         let (mut msg, Construction { mut pending, .. }) = self.assemble()?;
         let policy = msg.compression;
-        if !pending.is_empty() {
+        if !pending.is_empty() || (!checked && msg.has_pins()) {
             let mut wire = Wire::new(policy, true);
             wire.bytes.resize(12, 0);
             if !checked {
