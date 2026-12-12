@@ -134,7 +134,7 @@ This is the crate's standing rule. TLS carries certificates; it does not interpr
 - **`support`** — `tests/support/mod.rs`: one real TLS 1.2 connection captured from OpenSSL
   (handshake messages, protected records and the key-log master secret), with the commands
   that produced it. Golden data: replace it only with a fresh capture.
-- **`unit`** — inline: the PRF against `openssl kdf TLS1-PRF`, and the list helpers.
+- **`unit`** — inline: the PRF against `openssl kdf TLS1-PRF`. bnb covers the shared list codecs.
 - **`contract`** — `tests/contract.rs`: bytes laid out by hand from the RFC structure
   definitions, and the captured handshake, which each message type must decode and re-encode
   byte for byte. The extension constructors are checked against the extensions OpenSSL sent.
