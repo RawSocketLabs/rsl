@@ -1,12 +1,44 @@
 //! `ctx` ("Layer 1"): thread context from a parent into a
-//! child's parse/serialize. A `#[bin(ctx(...))]` type gets inherent
-//! `decode_with`/`encode_with` + a generated `…Ctx` struct, and does **not**
-//! implement `BitDecode`/`BitEncode` (the core traits take no context). A
+//! child's parse/serialize. A `#[bin(ctx(...))]` type gets `decode_with`
+//! and a generated `…Ctx` struct. Only writes that use context require
+//! `encode_with`. Decode-only context keeps a plain `BitEncode` impl. A
 //! `#[br(ctx { … })]` field passes the context in.
 
 mod macro_ {
 
     use bnb::{ErrorKind, bin, u4};
+
+    /// The parent supplies only a read-side count, named like a sink method.
+    #[bin(big, ctx(bit_pos: u8))]
+    struct Header {
+        /// Bytes preceding the framed payload.
+        #[br(count = bit_pos)]
+        head: Vec<u8>,
+
+        /// The generated length calculation asks the sink for its position.
+        #[brw(count_prefix = u8)]
+        data: Vec<u8>,
+    }
+
+    /// A selector that shares a name with the generated list writer.
+    #[bin(big, ctx(write_list: u8), tag = write_list)]
+    enum Message {
+        /// A byte-framed list.
+        #[bin(tag = 1)]
+        Body {
+            /// Bytes following the length.
+            #[brw(size_prefix = u8)]
+            data: Vec<u8>,
+        },
+    }
+
+    #[test]
+    fn generated_helpers_do_not_turn_decode_context_into_encode_context() {
+        let header = Header::decode_with_exact(&[7, 1, 4], HeaderCtx::new(1)).unwrap();
+        assert_eq!(header.to_bytes().unwrap(), [7, 1, 4]);
+        let msg = Message::decode_with_exact(&[1, 4], MessageCtx::new(1)).unwrap();
+        assert_eq!(msg.to_bytes().unwrap(), [1, 4]);
+    }
 
     /// Child payload whose parent supplies its byte count.
     #[bin(ctx(n: u8))]

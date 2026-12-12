@@ -270,7 +270,6 @@ mod directive_tests {
 
     use super::FIELD_CONFLICTS;
     use crate::bitstream::field::br::parse_field_br;
-    use crate::bitstream::field::count_prefix::extract_count_prefix;
     use crate::bitstream::field::directive::{
         D_ALIGN_AFTER, D_ALIGN_BEFORE, D_ASSERT, D_AUTO_LEN, D_BR_CALC, D_BW_CALC, D_BW_MAP,
         D_COUNT, D_CTX, D_DBG, D_IF, D_IGNORE, D_MAP, D_PAD_AFTER, D_PAD_BEFORE, D_PARSE_WITH,
@@ -414,16 +413,14 @@ mod directive_tests {
     }
 
     /// Whether a field carrying `attrs`, in that order, gets through the checks `#[bin]`
-    /// runs on a field's directives: the `count_prefix` scan, then the parser.
+    /// runs on a field's directives.
     fn accepted(attrs: &[&str]) -> bool {
         let attrs = attrs.iter().map(|attr| {
             attr.parse::<TokenStream2>()
                 .expect("a sample attribute is valid tokens")
         });
-        let mut field: syn::Field = syn::parse_quote!(#(#attrs)* field: u8);
-        extract_count_prefix(&mut field)
-            .and_then(|_| parse_field_br(&field))
-            .is_ok()
+        let field: syn::Field = syn::parse_quote!(#(#attrs)* field: u8);
+        parse_field_br(&field).is_ok()
     }
 
     fn listed(a: &str, b: &str) -> bool {

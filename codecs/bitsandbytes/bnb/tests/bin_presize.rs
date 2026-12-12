@@ -156,6 +156,28 @@ mod macro_ {
         assert_eq!(bytes.capacity(), 85, "allocated once, exactly");
     }
 
+    /// A byte-framed integer list plus a trailing byte.
+    #[bin(little)]
+    struct Words {
+        /// Five words need ten body bytes.
+        #[brw(size_prefix = u16)]
+        items: Vec<u16>,
+
+        /// A field outside the region.
+        tail: u8,
+    }
+
+    #[test]
+    fn byte_framed_integers_reserve_prefix_body_and_tail() {
+        let msg = Words {
+            items: (1..=5).collect(),
+            tail: 9,
+        };
+        let bytes = msg.to_bytes().unwrap();
+        assert_eq!(bytes, [10, 0, 1, 0, 2, 0, 3, 0, 4, 0, 5, 0, 9]);
+        assert_eq!(bytes.capacity(), 13);
+    }
+
     /// Fixed-width element used in the counted record run.
     #[bin(big)]
     #[derive(Clone)]

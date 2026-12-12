@@ -74,6 +74,21 @@ impl Source for IncrementalReader<'_> {
     fn __bnb_depth(&mut self) -> &mut u16 {
         self.0.__bnb_depth()
     }
+
+    // A complete list needs every declared byte. Wait once at the boundary
+    // instead of rebuilding all prior elements on each fragmented retry.
+    fn __bnb_read_list_body<T: super::BitDecode>(
+        &mut self,
+        len: usize,
+    ) -> Result<Vec<T>, BitError> {
+        let available = self.0.remaining_bits() / 8;
+        let region = self.limit_bytes(len)?;
+        if len > available {
+            return Err(self.incomplete_bytes(len - available));
+        }
+        super::sized_list::decode_region(region)
+    }
+
     // Inline, so a generated decoder's constant width reaches the reader's fast paths. The
     // shortfall is built directly rather than converted from the reader's end-of-input
     // error: one out-of-line construction instead of a build, a move and a rewrite.

@@ -83,6 +83,19 @@ mod macro_ {
     }
 
     #[test]
+    fn nested_measurement_failure_reports_the_outer_check_position() {
+        let msg = SizedBytes {
+            nbytes: WireLen::auto(),
+            inner: Inner { data: vec![0; 256] },
+        };
+        let mut writer = bnb::BitWriter::new();
+        writer.write(7u16).unwrap();
+        let err = bnb::BitEncode::bit_encode(&msg, &mut writer).unwrap_err();
+        assert_eq!((err.at, err.field), (16, Some("data")));
+        assert_eq!(writer.bit_len(), 16);
+    }
+
+    #[test]
     fn bytes_auto_derives_encoded_length() {
         let s = SizedBytes {
             nbytes: WireLen::auto(),

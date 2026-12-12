@@ -1,6 +1,44 @@
 use crate::bitstream::{CountPrefix, decode_attempt, decode_prefix, decode_prefix_with};
 use crate::{BitBuf, BitDecode, BitError, DecodeWith, ErrorKind, Layout, Source, bin};
 
+/// A byte-framed region of variable-width elements.
+#[bin(big)]
+#[derive(Debug, PartialEq, Eq)]
+struct List {
+    /// Each element has its own count.
+    #[brw(size_prefix = u16)]
+    items: Vec<Blob>,
+}
+
+#[test]
+fn fragmented_list_waits_for_the_region_before_decoding_elements() {
+    let mut buf = BitBuf::new();
+    buf.push(&[0, 6]).unwrap();
+    for (i, byte) in [0, 1, 7, 0, 1, 8].into_iter().enumerate() {
+        let err = buf.try_pull::<List>().unwrap_err();
+        assert_eq!(
+            err.kind,
+            ErrorKind::Incomplete {
+                needed: Some(6 - i)
+            }
+        );
+        assert_eq!((err.at, err.field), (16, Some("items")));
+        buf.push(&[byte]).unwrap();
+    }
+    let list = buf.try_pull::<List>().unwrap();
+    assert_eq!(list.items, [Blob { body: vec![7] }, Blob { body: vec![8] }]);
+    assert!(buf.is_empty());
+}
+
+#[test]
+fn complete_list_rejects_an_element_that_spills_into_the_tail() {
+    let mut buf = BitBuf::new();
+    buf.push(&[0, 2, 0, 1, 9]).unwrap();
+    let err = buf.try_pull::<List>().unwrap_err();
+    assert!(matches!(err.kind, ErrorKind::UnexpectedEof { .. }));
+    assert_eq!(buf.bit_len(), 40);
+}
+
 /// Fixed-length message for incremental retry tests.
 #[bin(big)]
 #[derive(Debug, PartialEq, Eq)]

@@ -97,10 +97,11 @@
 //!
 //! # `count_prefix` — the length-prefixed count, in one line
 //!
-//! A count immediately followed by the elements it counts is the most common shape of
-//! the `temp`+`calc`+`count` triad above — so `#[brw(count_prefix = <Ty>)]` on the `Vec`
-//! generates the whole triad. The prefix is read into a hidden local, sizes the `Vec`,
-//! and is recomputed from `len()` on write: derived, never stored, can never drift.
+//! `#[brw(count_prefix = <Ty>)]` on a `Vec` reads its element count before
+//! the payload and recomputes that count from `len()` on write. The prefix
+//! precedes any `align_before`, `pad_before` or `seek` applied to the elements.
+//! With `restore_position`, the peek reads the count and payload at the peek
+//! location, rewinds both and writes neither.
 //!
 //! ```
 //! use bnb::bin;
@@ -168,9 +169,12 @@
 //! assert_eq!(packet.to_bytes().unwrap(), [0, 4, 0, 1, 0, 2]);
 //! ```
 //!
-//! The [list writer](crate::codecs::prefixed::write_list) stages the body once
-//! using the enclosing layout, position and scratch state. Length is checked
-//! during encoding. `validate_counts` only checks element counts. Use a custom
+//! Incremental decoding waits for the declared region before attempting any
+//! element. An invalid element can therefore be reported later than on a
+//! finite source. The [list writer](crate::codecs::prefixed::write_list)
+//! writes primitive unsigned integer runs directly after checking their size.
+//! Other elements are staged once using the enclosing layout, position and
+//! scratch state. `validate_counts` only checks element counts. Use a custom
 //! validator when a builder also needs to check encoded byte sizes.
 //!
 //! # `WireLen` — an auto-deriving, overridable length/count
@@ -214,7 +218,8 @@
 //!
 //! `auto_len = bytes(field)` currently measures by encoding the field into a temporary
 //! default-layout writer at offset zero, without the outer writer's scratch state, then
-//! encodes it again into the message. Use it only when the encoded **length** is independent
+//! encodes it again into the message. Measurement errors identify the failing
+//! field at the outer check position. Use it only when the encoded **length** is independent
 //! of layout, position, and scratch state, and the encoder is safe to invoke twice. For
 //! compression or state-dependent lengths, encode the payload once into an owned envelope
 //! and prefix its byte length, or supply an explicit `WireLen::set` from that encoding.

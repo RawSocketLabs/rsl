@@ -1,5 +1,4 @@
-//! `count_prefix` injects a hidden length field, which needs `#[bin]`'s struct
-//! ownership — the bare derives can't re-emit the item, so they reject the directive.
+//! The count prefix is available on `#[bin]` only.
 use bnb::{BitDecode, BitEncode};
 
 /// Uses a count-prefix directive outside the attribute macro that introduces the count.

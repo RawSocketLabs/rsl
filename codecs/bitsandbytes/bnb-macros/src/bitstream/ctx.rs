@@ -145,20 +145,44 @@ pub(super) fn ctx_literal_variant(
     quote!(#ctx_ty { #(#inits),* })
 }
 
-/// Whether a token stream mentions any of `names` (recursing into groups). Decides whether
-/// a type's generated **encode** body reads a `ctx` parameter — and so whether `ctx` is
-/// decode-only for it (plain encode) or it needs `encode_with`. Scanning the emitted tokens
-/// catches *every* write-side reference (`calc`/`bw(map)`/`write_with`/`reserved_with`/
-/// positioning, or a `ctx { … }` forward passing a param down) with no false negatives;
-/// over-detection is harmless (it would merely keep `encode_with`).
-pub(super) fn tokens_mention(ts: TokenStream2, names: &[&Ident]) -> bool {
+/// Look only at user-supplied expressions and forwarded arguments. Generated
+/// sink methods and codec names cannot read a caller's context.
+pub(super) fn write_reads_ctx(
+    br: &super::field::FieldBr,
+    names: &[&Ident],
+    stored: &[&Ident],
+) -> bool {
+    let mentions = |expr: &syn::Expr| tokens_mention(quote!(#expr), names);
+    if br.pad_before.iter().chain(&br.pad_after).any(mentions) {
+        return true;
+    }
+    if br.restore_position || br.ignore || br.br_calc.is_some() {
+        return false;
+    }
+    br.calc
+        .iter()
+        .filter(|_| br.temp)
+        .chain(&br.bw_map)
+        .chain(&br.write_with)
+        .any(mentions)
+        || br
+            .ctx
+            .iter()
+            .flatten()
+            .any(|arg| names.contains(&&arg.source) && !stored.contains(&&arg.source))
+}
+
+/// Scan a user expression, keeping opaque macro arguments conservative.
+fn tokens_mention(ts: TokenStream2, names: &[&Ident]) -> bool {
     let tokens: Vec<_> = ts.into_iter().collect();
-    let colon = |index| matches!(tokens.get(index), Some(proc_macro2::TokenTree::Punct(p)) if p.as_char() == ':');
+    let punct = |index, ch| matches!(tokens.get(index), Some(proc_macro2::TokenTree::Punct(p)) if p.as_char() == ch);
     tokens.iter().enumerate().any(|(index, tt)| match tt {
         // In `ChildCtx { target: source }`, only the source can read parent context.
         // Keep path prefixes (`name::...`) and shorthand fields as references.
         proc_macro2::TokenTree::Ident(id) => {
-            (!colon(index + 1) || colon(index + 2)) && names.contains(&id)
+            // A single dot selects a member. The upper bound of `..n` can read n.
+            let member = index > 0 && punct(index - 1, '.') && !(index > 1 && punct(index - 2, '.'));
+            !member && (!punct(index + 1, ':') || punct(index + 2, ':')) && names.contains(&id)
         }
         proc_macro2::TokenTree::Group(g) => {
             if index > 0 && matches!(&tokens[index - 1], proc_macro2::TokenTree::Punct(p) if p.as_char() == '!') {

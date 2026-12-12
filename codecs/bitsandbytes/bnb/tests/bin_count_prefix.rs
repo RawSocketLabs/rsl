@@ -1,7 +1,6 @@
 //! `#[brw(count_prefix = <Ty>)]` — the length-prefixed count sugar (ROADMAP: findings
-//! from the examples review, item 1). One directive on the `Vec` desugars to the
-//! `#[br(temp)]` / `#[bw(calc = …)]` / `#[br(count = …)]` triad: the prefix is read into
-//! a hidden local, sizes the `Vec`, and is recomputed from `len()` on write — derived,
+//! from the examples review, item 1). The count and payload are one field.
+//! The prefix sizes the `Vec` on read and is recomputed from `len()` on write — derived,
 //! never stored, can never drift. Encode is **checked**: an oversized collection is a
 //! `BitError`, never a silently wrapped prefix.
 
@@ -80,7 +79,7 @@ mod macro_ {
         items: Vec<u8>,
     }
 
-    /// The same wire shape, hand-written — the desugar target.
+    /// The same wire shape, hand-written with a separate count.
     #[bin]
     #[derive(Debug, PartialEq)]
     struct Manual {
@@ -256,6 +255,82 @@ mod macro_ {
         assert_eq!((err.at, err.field), (4, Some("items")));
         let err = Field::Name { text: vec![0; 256] }.to_bytes().unwrap_err();
         assert_eq!((err.at, err.field), (8, Some("text")));
+    }
+
+    /// Positioning for an ordinary counted field applies to its elements.
+    #[bin(big)]
+    struct PaddedCount {
+        /// A nibble count, alignment and an extra byte before the first item.
+        #[br(align_before, pad_before = 8)]
+        #[brw(count_prefix = u4)]
+        items: Vec<u8>,
+    }
+
+    #[test]
+    fn an_ordinary_count_precedes_element_alignment_and_padding() {
+        let message = PaddedCount { items: vec![42] };
+        assert_eq!(message.to_bytes().unwrap(), [0x10, 0, 42]);
+        assert_eq!(
+            PaddedCount::decode_exact(&[0x10, 0, 42]).unwrap().items,
+            [42]
+        );
+    }
+
+    /// A seek applies to the elements after reading the count in place.
+    #[bin(big, read_only)]
+    struct RemoteBody {
+        /// Bytes at absolute bit 16.
+        #[br(seek = 16)]
+        #[brw(count_prefix = u8)]
+        items: Vec<u8>,
+    }
+
+    #[test]
+    fn an_ordinary_count_precedes_the_element_seek() {
+        assert_eq!(RemoteBody::decode_exact(&[1, 0, 42]).unwrap().items, [42]);
+    }
+
+    /// A peek overlaps the complete following word, including its first byte.
+    #[bin(big)]
+    struct PeekedWord {
+        /// A counted view of the word.
+        #[br(restore_position)]
+        #[brw(count_prefix = u8)]
+        view: Vec<u8>,
+
+        /// The field that owns the bytes.
+        word: u16,
+    }
+
+    #[test]
+    fn peek_rewinds_the_count_and_omits_it_on_write() {
+        let peek = PeekedWord::decode_exact(&[1, 42]).unwrap();
+        assert_eq!(peek.view, [42]);
+        assert_eq!(peek.word, 0x012a);
+        assert_eq!(peek.to_bytes().unwrap(), [1, 42]);
+    }
+
+    /// A nested count whose write would spill out of the enclosing list.
+    #[bin(big)]
+    struct Full {
+        /// Fill the entire one-byte length budget.
+        header: [u8; 255],
+
+        /// Even an empty payload needs its count.
+        #[brw(count_prefix = u8)]
+        payload: Vec<u8>,
+    }
+
+    #[test]
+    fn a_rejected_count_write_names_the_collection() {
+        let item = Full {
+            header: [0; 255],
+            payload: vec![],
+        };
+        let mut w = bnb::BitWriter::new();
+        let err = bnb::codecs::prefixed::write_list::<_, u8, _>(&[item], &mut w).unwrap_err();
+        assert_eq!((err.at, err.field), (0, Some("payload")));
+        assert_eq!(w.bit_len(), 0);
     }
 
     /// The sugar in a tagged-union enum variant (the `tlv.rs` shape).
@@ -438,45 +513,6 @@ mod macro_ {
             "got {err:?}"
         );
     }
-}
-
-mod sized_lists {
-    use bnb::{BitEncode, BitError, BitReader, BitWriter, ErrorKind, Sink, bin, u24};
-
-    use bnb::codecs::prefixed::{read_list, write_list};
-
-    /// Encode the absolute offset and increment a shared call counter.
-    struct At;
-
-    impl BitEncode for At {
-        fn bit_encode<K: Sink>(&self, writer: &mut K) -> Result<(), BitError> {
-            let calls = writer.scratch().unwrap().downcast_mut::<usize>().unwrap();
-            *calls += 1;
-            writer.write(u8::try_from(writer.bit_pos()).unwrap())
-        }
-    }
-
-    #[test]
-    fn list_body_observes_absolute_offsets_and_shared_state_once() {
-        let mut writer = BitWriter::new().with_scratch(Box::new(0usize));
-        writer.write(0xabu8).unwrap();
-        write_list::<_, u16, _>(&[At, At], &mut writer).unwrap();
-        assert_eq!(writer.scratch().unwrap().downcast_ref::<usize>(), Some(&2));
-        assert_eq!(writer.into_bytes(), [0xab, 0, 2, 24, 32]);
-    }
-
-    #[test]
-    fn invalid_list_never_commits_a_prefix() {
-        let mut writer = BitWriter::new();
-        let err = write_list::<_, u8, _>(&[Empty {}], &mut writer).unwrap_err();
-        assert!(matches!(err.kind, ErrorKind::NoProgress));
-        let err = write_list::<_, u8, _>(&[true], &mut writer).unwrap_err();
-        assert!(matches!(err.kind, ErrorKind::NotByteAligned));
-        assert_eq!(writer.bit_len(), 0);
-        writer.write_bits(0, 1).unwrap();
-        assert!(write_list::<_, u8, _>(&[1u8], &mut writer).is_err());
-        assert_eq!(writer.bit_len(), 1);
-    }
 
     /// Recursion must reuse a bounded cursor type at every list boundary.
     #[bin(big)]
@@ -498,43 +534,5 @@ mod sized_lists {
             ErrorKind::TooDeep
         ));
         assert!(Node::decode_exact(&[1, 1, 0]).is_err());
-    }
-
-    /// An item that decodes from no bits.
-    #[bin(big)]
-    #[derive(Debug, PartialEq)]
-    struct Empty {}
-
-    #[test]
-    fn item_that_consumes_nothing_is_an_error_not_an_endless_list() {
-        let mut reader = BitReader::new(&[0, 2, 0xaa, 0xbb]);
-        let error = read_list::<_, u16, Empty>(&mut reader).unwrap_err();
-        assert!(matches!(error.kind, ErrorKind::NoProgress), "{error}");
-    }
-
-    #[test]
-    fn list_is_read_up_to_its_byte_length_and_no_further() {
-        let mut reader = BitReader::new(&[0, 4, 0, 1, 0, 2, 0xff]);
-        assert_eq!(read_list::<_, u16, u16>(&mut reader).unwrap(), [1, 2]);
-        assert_eq!(reader.read::<u8>().unwrap(), 0xff);
-    }
-
-    #[test]
-    fn uint24_length_is_three_big_endian_bytes() {
-        let mut written = BitWriter::new();
-        write_list::<_, u24, _>(&[0x0102_u16, 0x0304], &mut written).unwrap();
-        let wire = written.into_bytes();
-        assert_eq!(wire, [0, 0, 4, 1, 2, 3, 4]);
-        let mut reader = BitReader::new(&wire);
-        assert_eq!(
-            read_list::<_, u24, u16>(&mut reader).unwrap(),
-            [0x0102, 0x0304]
-        );
-    }
-
-    #[test]
-    fn list_too_long_for_its_prefix_is_refused_not_truncated() {
-        let items = vec![0_u16; 0x8000];
-        assert!(write_list::<_, u16, _>(&items, &mut BitWriter::new()).is_err());
     }
 }

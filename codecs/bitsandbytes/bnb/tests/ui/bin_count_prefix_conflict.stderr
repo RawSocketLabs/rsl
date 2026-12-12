@@ -1,8 +1,5 @@
-error: `count_prefix` generates the length field and the element count itself; it can't be combined with `count`, `temp`, `calc`, `ignore`, `if`, `map`/`try_map`, or `parse_with`/`write_with` on this field
-  --> tests/ui/bin_count_prefix_conflict.rs:14:5
+error: `count_prefix` owns the field codec and length
+  --> tests/ui/bin_count_prefix_conflict.rs:15:26
    |
-14 | /     /// Collection with both an explicit count and an implicit prefix.
-15 | |     #[brw(count_prefix = u16)]
-16 | |     #[br(count = n)]
-17 | |     items: Vec<u8>,
-   | |__________________^
+15 |     #[brw(count_prefix = u16)]
+   |                          ^^^

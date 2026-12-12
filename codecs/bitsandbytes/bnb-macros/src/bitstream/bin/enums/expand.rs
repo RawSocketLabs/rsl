@@ -14,10 +14,8 @@ use crate::bitstream::bin::item::{
     enum_try_str_debug, intercept_debug_derive, is_codec_field_attr,
 };
 use crate::bitstream::bin::structs::field_normalizes_aliases;
-use crate::bitstream::ctx::{ctx_struct_def, ctx_struct_ident, tokens_mention};
-use crate::bitstream::field::{
-    CountPrefixSite, desugar_count_prefix, extract_count_prefix, field_is_temp, parse_field_br,
-};
+use crate::bitstream::ctx::{ctx_struct_def, ctx_struct_ident, write_reads_ctx};
+use crate::bitstream::field::{field_is_temp, parse_field_br};
 use crate::bitstream::generate::{
     BitStreamAttrs, DECODE_ALL_DOC, DECODE_ITER_DOC, DecodeEntryPoints, PEEK_DOC,
     decode_layout_impl, layout_token,
@@ -79,34 +77,6 @@ fn reject_unsupported(args: &BinArgs, e: &syn::ItemEnum) -> syn::Result<()> {
          `#[bw(auto_len = count(<field>)|bytes(<field>))]` on the variant's own `WireLen` \
          field, or move the variant's fields into a `#[bin(auto_len(...))]` struct",
     )
-}
-
-/// The enum with `#[brw(count_prefix = <Ty>)]` desugared in each struct-style variant, for
-/// dispatch parsing and codegen to see. Tuple variants are rejected: the injected length
-/// field must be nameable, and inserting into positional binds would renumber them.
-fn desugar_count_prefixes(e: &syn::ItemEnum) -> syn::Result<syn::ItemEnum> {
-    let bnb = crate::bnb_path();
-    let mut e_desugared = e.clone();
-    for v in &mut e_desugared.variants {
-        match &mut v.fields {
-            Fields::Named(named) => {
-                desugar_count_prefix(&bnb, &mut named.named, CountPrefixSite::Variant, None)?;
-            }
-            Fields::Unnamed(unnamed) => {
-                for f in &mut unnamed.unnamed {
-                    if extract_count_prefix(f)?.is_some() {
-                        return Err(syn::Error::new_spanned(
-                            &*f,
-                            "`count_prefix` needs a named field (the injected length field \
-                             must be nameable); use a struct-style variant",
-                        ));
-                    }
-                }
-            }
-            Fields::Unit => {}
-        }
-    }
-    Ok(e_desugared)
 }
 
 /// The bound on the explicit cursor of `decode` / `decode_with`: `SeekSource` when a variant
@@ -231,9 +201,6 @@ pub(in crate::bitstream::bin) fn bin_enum(
         decode: !args.write_only,
         encode: !args.read_only,
     };
-
-    let e_desugared = desugar_count_prefixes(e)?;
-    let e = &e_desugared;
 
     // Enum-level `magic` is a leading prefix constant, verified on read / written on
     // encode before dispatch. Then parse + validate the per-variant dispatch model.
@@ -392,7 +359,14 @@ pub(in crate::bitstream::bin) fn bin_enum(
             .copied()
             .filter(|n| !bound.contains(n))
             .collect();
-        arms_read_ctx |= tokens_mention(arm.clone(), &read_names);
+        if !read_names.is_empty() && !arms_read_ctx {
+            for field in &v.variant.fields {
+                if write_reads_ctx(&parse_field_br(field)?, &read_names, &[]) {
+                    arms_read_ctx = true;
+                    break;
+                }
+            }
+        }
         encode_arms.push(arm);
 
         if gen_accessor && !has_named_tags {
@@ -862,8 +836,7 @@ pub(in crate::bitstream::bin) fn bin_enum(
     // actually reads a ctx param (a `calc`/`bw(map)`/`ctx`-forward naming one) — then it
     // gets `encode_with`/`to_bytes_with` instead. Either way it impls `EncodeWith` so a
     // parent can forward to it.
-    let enum_encode_uses_ctx =
-        is_ctx_type && (arms_read_ctx || tokens_mention(quote!(#prefix_write), &ctx_param_names));
+    let enum_encode_uses_ctx = is_ctx_type && arms_read_ctx;
 
     let decode = if !want_decode {
         quote!()

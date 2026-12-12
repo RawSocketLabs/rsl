@@ -1,8 +1,7 @@
-//! `count_prefix` injects a *named* length field; a tuple variant's fields are
-//! positional, so there is nowhere to put it — use a struct-style variant.
+//! A count prefix needs a named collection field.
 use bnb::bin;
 
-/// Checks that an injected length prefix needs a named variant field.
+/// Checks that an adjacent count prefix needs a named variant field.
 #[bin]
 enum Message {
     /// Tuple alternative with a count-prefixed byte vector.

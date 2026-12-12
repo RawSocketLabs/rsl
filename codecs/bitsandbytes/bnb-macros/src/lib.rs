@@ -517,8 +517,7 @@ pub fn bit_encode(item: TokenStream) -> TokenStream {
 /// (neither read nor written); `#[brw(variable)]` (the
 /// field's type is a variable-length custom codec — suppresses the parent's
 /// `FixedBitLen`); `#[brw(count_prefix = <Ty>)]`
-/// on a `Vec<_>` (the length-prefixed count sugar — generates the `temp`+`calc`+`count`
-/// triad: the prefix sizes the `Vec` on read and is recomputed, **checked**, from
+/// on a `Vec<_>` (the prefix sizes the `Vec` on read and is recomputed, **checked**, from
 /// `len()` on write, using a `CountPrefix` type including `uN`). Use
 /// `#[bin(validate_counts)]` to check those counts on build and revalidation.
 /// `#[brw(size_prefix = <Ty>)]` measures a list in encoded bytes.

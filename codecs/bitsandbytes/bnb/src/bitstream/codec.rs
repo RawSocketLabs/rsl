@@ -33,6 +33,11 @@ use super::{BitError, BitReader, ErrorKind, Layout, MAX_DECODE_DEPTH, Sink, Sour
 /// assert_eq!(f.to_bytes().unwrap(), [0xAB, 0xCD]); // round-trips
 /// ```
 pub trait BitDecode: Sized {
+    /// Whole-byte width of a built-in unsigned integer run. Other codecs
+    /// use the bounded, progress-checked loop even if their size is fixed.
+    #[doc(hidden)]
+    const __BNB_DECODE_BYTES: usize = 0;
+
     /// Decodes `Self` from any [`Source`], advancing its cursor.
     ///
     /// # Errors
@@ -272,6 +277,11 @@ pub const fn window_kind(fields: &[(u32, u8)]) -> u8 {
 /// impl just calls `bit_encode`, so the two are identical unless a `#[bin]` message has a
 /// `reserved` or non-`temp` `calc` field — in which case the derive overrides it.
 pub trait BitEncode {
+    /// Whole-byte width for built-in integer runs that can write directly
+    /// after checking their total size. Custom writers always stage once.
+    #[doc(hidden)]
+    const __BNB_ENCODE_BYTES: usize = 0;
+
     /// The message's bit/byte order, used to size a fresh [`BitWriter`] when
     /// encoding to a `Vec`/writer. The derive sets it from the struct's declared
     /// `bit_order`/`bytes`; a hand-written impl that only ever encodes into a
@@ -324,6 +334,8 @@ pub trait BitEncode {
 macro_rules! bits_leaf_codec {
     ($($t:ident),* $(,)?) => {$(
         impl BitDecode for $t {
+            const __BNB_DECODE_BYTES: usize = <$t as Bits>::BITS as usize / 8;
+
             #[inline]
             fn bit_decode<S: Source>(r: &mut S) -> Result<Self, BitError> {
                 r.read::<$t>()
@@ -331,6 +343,8 @@ macro_rules! bits_leaf_codec {
             bits_leaf_codec!(@decode_bytes $t);
         }
         impl BitEncode for $t {
+            const __BNB_ENCODE_BYTES: usize = <$t as Bits>::BITS as usize / 8;
+
             #[inline]
             fn bit_encode<K: Sink>(&self, w: &mut K) -> Result<(), BitError> {
                 w.write(*self)

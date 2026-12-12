@@ -113,7 +113,7 @@ impl<S: Source> Source for LimitedSource<'_, S> {
         if len > remaining / 8 {
             return Err(self.past_end(len.saturating_mul(8), remaining));
         }
-        super::sized_list::decode_region(self.source.limit_bytes(len)?)
+        self.source.__bnb_read_list_body(len)
     }
 
     // Inline, so a generated decoder's constant width reaches the wrapped reader's fast

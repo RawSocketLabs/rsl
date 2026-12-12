@@ -11,9 +11,7 @@ use crate::bitstream::bin::item::{
     debug_field_calls, field_is_try_str, intercept_debug_derive, is_codec_field_attr,
 };
 use crate::bitstream::ctx::ctx_struct_def;
-use crate::bitstream::field::{
-    CountPrefixSite, desugar_count_prefix, field_is_temp, parse_field_br, reserved_spec_value,
-};
+use crate::bitstream::field::{count_checks, field_is_temp, parse_field_br, reserved_spec_value};
 use crate::bitstream::generate::{
     BitStreamAttrs, decode_layout_impl, gen_decode, gen_encode, layout_token,
 };
@@ -59,31 +57,17 @@ pub(in crate::bitstream::bin) fn bin_struct(
             "#[bin] does not support generic parameters yet",
         ));
     }
-    // Desugar `#[brw(count_prefix = <Ty>)]` into the temp+calc+count triad before any
-    // generator sees the fields (a tuple struct no-ops here and errors just below).
-    let mut s_desugared = s.clone();
-    let mut checks = TokenStream2::new();
-    if let Fields::Named(named) = &mut s_desugared.fields {
-        desugar_count_prefix(
-            &bnb,
-            &mut named.named,
-            CountPrefixSite::Struct,
-            args.validate_counts.then_some(&mut checks),
-        )?;
-        if args.validate_counts && checks.is_empty() {
-            return Err(syn::Error::new_spanned(
-                &s.ident,
-                "`validate_counts` needs at least one `count_prefix` field",
-            ));
-        }
-    }
-    let s = &s_desugared;
     let Fields::Named(full_fields) = &s.fields else {
         return Err(syn::Error::new_spanned(
             &s.ident,
             "#[bin] requires a struct with named fields",
         ));
     };
+    let checks = args
+        .validate_counts
+        .then(|| count_checks(&s.ident, full_fields))
+        .transpose()?;
+
     // `forward_only` pins a `Source`-only bound: a seek directive is then a compile
     // error (it would need a `SeekSource`).
     if args.forward_only {

@@ -38,6 +38,12 @@ pub(super) fn decode_region<S: Source, T: BitDecode>(
 ) -> Result<Vec<T>, BitError> {
     let len = region.remaining_bits() / 8;
     nested_vec(&mut region, len, |region| {
+        // Keep the scalar path for a partial last element so it fails at
+        // the same position with the same shortfall as an ordinary read.
+        let width = T::__BNB_DECODE_BYTES;
+        if width != 0 && len % width == 0 {
+            return T::decode_vec(region, len / width);
+        }
         let mut items = Vec::new();
         while region.bit_pos() < region.end_bit() {
             let before = region.bit_pos();
@@ -53,7 +59,8 @@ pub(super) fn decode_region<S: Source, T: BitDecode>(
 
 /// Write a checked byte length of type `P` and the encoded elements.
 ///
-/// The body is buffered once, with the destination's layout, absolute bit
+/// Unsigned integer runs write directly after checking the length. Other
+/// bodies are buffered once, with the destination's layout, absolute bit
 /// position and shared scratch state. Scratch changes are retained on error.
 ///
 /// # Errors
@@ -69,6 +76,17 @@ pub fn write_list<K: Sink, P: CountPrefix, T: BitEncode>(
         .ok_or_else(|| BitError::new(ErrorKind::PositionOverflow, at))?;
     if start % 8 != 0 {
         return Err(BitError::new(ErrorKind::NotByteAligned, start));
+    }
+
+    // Only integer runs have a known, position-independent byte width and
+    // no fallible element conversion. Check both limits before the prefix.
+    let width = T::__BNB_ENCODE_BYTES;
+    if let Some(limit) = ((usize::MAX - start) / 8).checked_div(width) {
+        if items.len() > limit {
+            return Err(BitError::new(ErrorKind::PositionOverflow, at));
+        }
+        w.write(prefix_for_count::<P>(items.len() * width, at)?)?;
+        return T::encode_slice(items, w);
     }
     let mut body = ListWriter::<P> {
         bytes: BitWriter::with_layout(Layout {

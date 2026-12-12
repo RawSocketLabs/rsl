@@ -1,5 +1,5 @@
-error: `count_prefix` needs a named field (the injected length field must be nameable); use a struct-style variant
-  --> tests/ui/bin_count_prefix_tuple_variant.rs:10:36
-   |
-10 |     Data(#[brw(count_prefix = u8)] Vec<u8>),
-   |                                    ^^^^^^^
+error: `count_prefix` needs a named `Vec<_>` field
+ --> tests/ui/bin_count_prefix_tuple_variant.rs:9:31
+  |
+9 |     Data(#[brw(count_prefix = u8)] Vec<u8>),
+  |                               ^^

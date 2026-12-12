@@ -11,7 +11,7 @@ use super::options::BitStreamAttrs;
 use super::positioning::pad_write_tokens;
 use super::width::{alignment_guard, br_indeterminate, fixed_len};
 use crate::bitstream::ctx::{
-    CtxArg, ctx_literal, ctx_literal_variant, ctx_struct_ident, ctx_struct_ty, tokens_mention,
+    CtxArg, ctx_literal, ctx_literal_variant, ctx_struct_ident, ctx_struct_ty, write_reads_ctx,
 };
 use crate::bitstream::field::{
     AutoLenSpec, AutoTarget, FieldBr, byte_array_len, field_is_reserved, option_elem,
@@ -85,8 +85,24 @@ pub(in crate::bitstream) fn field_write_stmt(
 ) -> syn::Result<TokenStream2> {
     let pre = pad_write_tokens(br.align_before, br.pad_before.as_ref());
     let post = pad_write_tokens(br.align_after, br.pad_after.as_ref());
+    let prefix = count_write(f, br, site);
     let core = field_write_core(f, br, site, spec)?;
-    Ok(quote!(#pre #core #post))
+    Ok(quote!(#prefix #pre #core #post))
+}
+
+/// The count precedes any element padding. A peek owns no wire bytes.
+fn count_write(f: &syn::Field, br: &FieldBr, site: WriteSite<'_>) -> Option<TokenStream2> {
+    let ty = br.count_prefix.as_ref().filter(|_| !br.restore_position)?;
+    let bnb = crate::bnb_path();
+    let id = f.ident.as_ref().expect("named field");
+    let field = crate::printed(id);
+    let place = site.place(id);
+    Some(quote! {{
+        let __bnb_prefix = #bnb::__private::prefix_for_count::<#ty>(
+            #place.len(), #bnb::__private::Sink::bit_pos(__bnb_w),
+        ).map_err(|e| e.in_field(#field))?;
+        #bnb::__private::Sink::write(__bnb_w, __bnb_prefix).map_err(|e| e.in_field(#field))?;
+    }})
 }
 
 /// The encoded byte length of the sibling `source`, measured where the field `at` (the
@@ -116,42 +132,36 @@ fn bytes_probe(
         ));
     };
     let (f, br) = site.fields[index];
-    // A `count_prefix` source is two wire fields, the injected count and the elements; the
-    // measure covers both, so the count's own write is replayed too.
-    let prefix_id = format_ident!("__bnb_count_{}", source);
-    let prefix_write = match position(&prefix_id) {
-        Some(prefix) => {
-            let (f, br) = site.fields[prefix];
-            field_write_core(f, br, site, spec)?
-        }
-        None => quote!(),
-    };
     let between = site
         .fields
         .get(position(at).map_or(index, |at| at + 1)..index)
         .unwrap_or(&[]);
-    let temps = between
-        .iter()
-        .filter(|(f, _)| f.ident.as_ref() != Some(&prefix_id))
-        .filter_map(|(f, br)| {
-            let calc = br.calc.as_ref().filter(|_| br.temp)?;
-            let (id, ty) = (f.ident.as_ref()?, &f.ty);
-            Some(quote!(let #id: #ty = #calc;))
-        });
+    let temps = between.iter().filter_map(|(f, br)| {
+        let calc = br.calc.as_ref().filter(|_| br.temp)?;
+        let (id, ty) = (f.ident.as_ref()?, &f.ty);
+        Some(quote!(let #id: #ty = #calc;))
+    });
     // A source that is itself an `auto_len` length is probed as stored, so a chained rule
     // keeps failing loudly on an unresolved `Auto` (and two lengths cannot recurse).
     let mut stored = br.clone();
     stored.auto_len = None;
+    let prefix = count_write(f, &stored, site);
     let write = field_write_core(f, &stored, site, spec)?;
+
+    // A measurement is made at the outer length field. The probe's local
+    // offsets have no wire meaning, but its innermost field name still does.
+    let source_name = crate::printed(source);
     Ok(quote! {{
-        // A probe encode: the byte length is independent of the writer's order.
         let mut __bnb_probe = #bnb::__private::BitWriter::new();
-        {
+        (|| -> ::core::result::Result<(), #bnb::__private::BitError> {
             let __bnb_w = &mut __bnb_probe;
             #(#temps)*
-            #prefix_write
-            #write
-        }
+            #prefix #write
+            ::core::result::Result::Ok(())
+        })().map_err(|mut e| {
+            e.at = #bnb::__private::Sink::bit_pos(__bnb_w);
+            e.in_field(#source_name)
+        })?;
         __bnb_probe.bit_len().div_ceil(8)
     }})
 }
@@ -379,6 +389,8 @@ fn field_write_stmt_auto(
         || br.auto_len.is_some()
         || br.cond.is_some()
         || br.count.is_some()
+        || br.count_prefix.is_some()
+        || br.size_prefix.is_some()
         || br.ctx.is_some()
         || br.temp
         || br.ignore
@@ -440,10 +452,22 @@ fn field_write_stmt_auto(
 fn field_bits_hint(f: &syn::Field, br: &FieldBr) -> Option<TokenStream2> {
     let bnb = crate::bnb_path();
 
-    // A calculated prefix always writes one scalar. Its custom read diagnostic
-    // must not hide those bits from the output allocation hint.
-    let calculated = br.temp && br.calc.is_some() && !br.restore_position;
-    if br.ignore || br.br_calc.is_some() || (!calculated && br_indeterminate(br)) {
+    if let Some(prefix) = &br.size_prefix {
+        if br.restore_position {
+            return None;
+        }
+        let id = f.ident.as_ref()?;
+        let elem = vec_elem(f)?;
+        return Some(quote!({
+            let __bnb_bytes = self.#id.len().saturating_mul(<#elem as #bnb::__private::BitEncode>::__BNB_ENCODE_BYTES);
+            if <#prefix as #bnb::__private::CountPrefix>::try_from_count(__bnb_bytes).is_ok() {
+                __bnb_bytes.saturating_mul(8).saturating_add(<#prefix as #bnb::__private::Bits>::BITS as usize)
+            } else {
+                0usize
+            }
+        }));
+    }
+    if br.ignore || br.br_calc.is_some() || br_indeterminate(br) {
         return None;
     }
     let width = |ty: &syn::Type| quote!(#bnb::__private::BitLenHint::<#ty>(::core::marker::PhantomData).__bnb_bits());
@@ -451,7 +475,11 @@ fn field_bits_hint(f: &syn::Field, br: &FieldBr) -> Option<TokenStream2> {
         // A `temp` `Vec` is not on `self`; its length is not known here.
         let id = f.ident.as_ref().filter(|_| !br.temp)?;
         let elem = width(elem);
-        Some(quote!(self.#id.len().saturating_mul(#elem)))
+        let prefix = br
+            .count_prefix
+            .as_ref()
+            .map(|ty| quote!(.saturating_add(<#ty as #bnb::__private::Bits>::BITS as usize)));
+        Some(quote!(self.#id.len().saturating_mul(#elem) #prefix))
     } else if let Some(len) = byte_array_len(f) {
         Some(quote!(usize::saturating_mul(#len, 8)))
     } else {
@@ -546,13 +574,15 @@ pub(in crate::bitstream) fn gen_encode(
         .map(|(f, br)| field_write_stmt_auto(f, br, site, false, &attrs.auto_len))
         .collect::<syn::Result<Vec<_>>>()?;
 
-    // `ctx` is **decode-only** by default: if the generated encode body references a ctx
-    // param — a `calc`/`bw(map)`/`write_with`/`reserved_with`/positioning expr, or a
+    // `ctx` is decode-only unless the write side references a parameter
+    // through a calculation, map, custom writer, padding expression, or a
     // `ctx { … }` forward passing one down — the type gets `encode_with`/`to_bytes_with`;
     // otherwise a plain `BitEncode`/`to_bytes` (below), so encode needs no context.
     let ctx_names: Vec<&Ident> = attrs.ctx.iter().map(|(n, _)| n).collect();
-    let encode_uses_ctx =
-        !ctx_names.is_empty() && writes.iter().any(|w| tokens_mention(w.clone(), &ctx_names));
+    let encode_uses_ctx = !ctx_names.is_empty()
+        && brs
+            .iter()
+            .any(|br| write_reads_ctx(br, &ctx_names, &field_set));
     if encode_uses_ctx {
         let ctx_name = ctx_struct_ident(name);
         let ctx_binds = attrs

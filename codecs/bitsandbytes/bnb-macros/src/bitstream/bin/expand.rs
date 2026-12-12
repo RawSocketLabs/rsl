@@ -20,9 +20,7 @@ use crate::bitstream::field::AutoLenSpec;
 // the full field list (shared generators: `gen_decode`/`gen_encode`, the same
 // functions the bare derives call) — it does *not* lower to the derives, because
 // it needs the full list (`temp` fields included) while emitting a struct without
-// them. That struct ownership is also what enables field *injection*: the
-// `count_prefix` desugar into the temp+calc+count triad — not possible from a
-// derive, which cannot re-emit the item.
+// them.
 // Field directives (`#[br]`/`#[bw]`/`#[brw]`) are stripped from the emitted struct.
 // ---------------------------------------------------------------------------
 

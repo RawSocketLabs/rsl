@@ -38,6 +38,11 @@ fn checked_usize(expr: &syn::Expr, field: &Ident, on_overflow: &TokenStream2) ->
     }
 }
 
+/// A block-local count binding that cannot shadow a caller's field.
+fn count_binding() -> Ident {
+    Ident::new("__bnb_count", proc_macro2::Span::mixed_site())
+}
+
 /// The decode statement for one field — a `let #id = …;` binding, wrapped with any
 /// `pad_*`/`align_*` positioning. A later `count` can name an earlier field.
 pub(in crate::bitstream) fn field_read_stmt(
@@ -114,17 +119,29 @@ pub(in crate::bitstream) fn field_read_stmt(
         });
         core = quote!(#core #(#checks)*);
     }
-    let mut body = quote!(#seek #core);
+    // Ordinary counts precede element padding and seeks, as in the original
+    // temp + count expansion. A peek reads the count inside the rewind.
+    let prefix = br.count_prefix.as_ref().map(|ty| {
+        let field = crate::printed(f.ident.as_ref().expect("named field"));
+        let count = count_binding();
+        quote! {
+            let #count = <#ty as #bnb::__private::CountPrefix>::to_count(
+                <#ty as #bnb::__private::BitDecode>::bit_decode(__bnb_r)
+                    .map_err(|e| e.in_field(#field))?
+            );
+        }
+    });
     if br.restore_position {
-        // Peek: save the offset (before any seek), read the field, rewind so later
-        // fields re-read from where they were.
-        body = quote! {
+        Ok(quote! {
+            #pre
             let __bnb_pos = #bnb::__private::Source::bit_pos(__bnb_r);
-            #body
+            #seek #prefix #core
             #bnb::__private::Source::seek_to_bit(__bnb_r, __bnb_pos)?;
-        };
+            #post
+        })
+    } else {
+        Ok(quote!(#prefix #pre #seek #core #post))
     }
-    Ok(quote!(#pre #body #post))
 }
 
 /// Decode a byte-delimited region or a counted sequence of elements.
@@ -139,12 +156,15 @@ fn read_collection(f: &syn::Field, br: &FieldBr, elem: &syn::Type) -> syn::Resul
             .map_err(|e| e.in_field(#id_str))?;),
         );
     }
-    let count = br.count.as_ref().ok_or_else(|| {
-        syn::Error::new_spanned(f, "a `Vec<_>` field needs `#[br(count = <expr>)]`")
-    })?;
-    // Explicit expressions need the same host-width protection as CountPrefix.
-    // Evaluate once; reject negative/oversized counts before touching the payload.
-    let checked_count = checked_usize(count, id, &count_not_a_usize());
+    let checked_count = if br.count_prefix.is_some() {
+        let count = count_binding();
+        quote!(#count)
+    } else {
+        let count = br.count.as_ref().ok_or_else(|| {
+            syn::Error::new_spanned(f, "a `Vec<_>` field needs `#[br(count = <expr>)]`")
+        })?;
+        checked_usize(count, id, &count_not_a_usize())
+    };
     let Some(names) = &br.ctx else {
         return Ok(quote! {
             let #id = {

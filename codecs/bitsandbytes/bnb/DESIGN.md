@@ -4532,3 +4532,80 @@ mutations under `cargo test --locked --no-fail-fast -p bitsandbytes --test
 builder --test bin_count_prefix --test seek_reader_parity`. This is focused
 evidence. The container pre-push gate runs on committed changes. Full
 release qualification remains separate.
+
+## 32. Prefix positioning and incremental list cost (after 0.12.0)
+
+Baseline `fc12ac711e004318a5d6c6ad046b8e0fd866fbf7`. This follow-up changes
+the list staging and incremental behavior described in §31. The two prefix
+directives now belong to their collection in the field model. Counted
+fields keep their existing wire layout, with the exception of a peek that
+used to consume and emit a count despite `restore_position`.
+
+### Findings and regression evidence
+
+| Area | Origin and severity | Consequence and disposition |
+|---|---|---|
+| Incremental source | Existing, high | A fragmented byte-length list repeatedly decoded the growing body. Validate the window and wait for all its bytes before decoding. The incremental component tests check exact shortfalls, retained input and rejection at a complete region boundary. |
+| Context selection | Existing, high | A parameter named `bit_pos` or `write_list` conflated a generated helper with a context read, removing `to_bytes`. Scan caller expressions and forwarded sources. The struct and enum in `bin_ctx` failed to compile before the fix. |
+| Bulk lists | Existing, medium | Integer lists paid for scalar reads and writes and a temporary body. Built-in unsigned integers reuse `decode_vec` and `encode_slice` after bounds checks. Partial final words keep the scalar error. `bin_presize` checks the exact allocation hint. Component tests compare four layouts and check overflow before writing. |
+| Count positioning | Existing, medium | Peeking at a counted field consumed and wrote its count. A peek now reads the count at the peek location and rewinds both. Review caught a new compatibility regression in the first revision. Ordinary counts again precede element alignment, padding and seeks, covered by fixed vectors in `bin_count_prefix`. |
+| Diagnostics | Existing, medium | A failed count write leaked a synthetic identifier. A failed sizing probe leaked its local offset. The generator uses the collection name and reports probe failures at the outer check, keeping the innermost name. See `bin_count_prefix` and `bin_wire_len`. |
+| DNS construction | Existing, low | Parallel section mappings could diverge. Binding removal and resolution share the record identity on `NameSlot`. DNS compression tests pin replacement and retention. |
+| Test selection | Existing, low | Layer filters skipped seven tests. Six runtime cases now live under `component::sized_list` and the recursive case under `macro_`. The TLS testing guide identifies the shared coverage. |
+
+An incremental reader can now report an invalid element later, when its
+declared region is present or physical EOF triggers a finite attempt. A
+short region never allocates from the declared size. Larger messages still
+replay earlier fields if a later field blocks. The TLS client decodes whole
+handshake bodies. Custom writers still use a single staged body so their
+position, progress and scratch behavior remain observable.
+
+### Measurements
+
+Same toolchain, CPU, allocator, commands and 8% investigation threshold as
+§31. The nine baseline runs ranged from 20.35–21.18 ns and 10.86–11.48 ns
+for count encode and decode, 4.40–4.41 for seek and 108.55–118.17 and
+100.35–110.68 for TLS. Nine alternating runs gave these medians.
+
+| Operation | Baseline ns | Candidate ns |
+|---|---:|---:|
+| Counted 64-byte payload, encode | 20.75 | 20.68 |
+| Same, decode | 11.17 | 11.17 |
+| SeekReader u32 | 4.41 | 4.31 |
+| ClientHello, 16 suites, encode | 110.88 | 107.87 |
+| Same, decode | 100.27 | 99.59 |
+
+A separate default-feature probe used a big-endian u16 length and 4096
+bytes, checked against the equivalent counted encoding. Nine samples of
+4000 black-boxed release operations including drops gave medians of
+4379 → 51 ns for encode and 4449 → 53 ns for decode. Separate
+`allocation-counter` measurements gave 3 → 1 allocations (8202 → 4098
+total bytes) for encode and 10 → 1 (8184 → 4096) for decode. The one
+remaining allocation holds the result. The direct path avoids a body copy.
+
+For one-byte elements that count successful decodes, `BitBuf::try_pull_with`
+after each byte and `net::read_message_with` with a one-byte scratch both
+gave 32896, 131328, 524800, 2098176 and 8390656 successes for 256, 512,
+1024, 2048 and 4096 elements respectively on the baseline. Both now
+decode each element once. Transport reads remain fragmented. Probe text
+decreased from 401243 to 401003 bytes and expanded source from 14699 to
+14071 bytes. Warm consumer rebuilds took 229.9 → 229.0 ms median.
+
+### Focused verification
+
+The §31 verification commands passed for the same five packages against
+the new baseline. Default and all features ran 1246 and 1312 passing tests
+with 12 and 13 ignored respectively. The public API snapshot is unchanged.
+Both package archives verified in a disposable snapshot and all three
+compatibility checks passed 223 rules with 31 skipped each. The §31
+decode fuzz command completed 20000 runs. The container selector still
+runs separately on the committed tree before push.
+
+In an isolated copy, disabling the incremental wait, allowing a partial
+integer run, moving counts behind positioning, zeroing the probe error
+offset and reversing the DNS retention predicate caused six failures
+covering all five changes. The focused commands were
+`cargo test --locked --no-fail-fast -p bitsandbytes --lib --test bin_wire_len
+--test bin_count_prefix -- an_ordinary_count fragmented_list size_prefix_counts
+nested_measurement` and `cargo test --locked -p dns --test compression
+replacing_records`.

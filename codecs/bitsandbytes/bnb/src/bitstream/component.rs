@@ -8,6 +8,8 @@ mod stream_runs;
 
 mod int_runs;
 
+mod sized_list;
+
 mod window;
 
 mod incremental;

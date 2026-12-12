@@ -19,7 +19,19 @@ fn named_struct(input: &DeriveInput) -> syn::Result<&FieldsNamed> {
     }
     match &input.data {
         Data::Struct(s) => match &s.fields {
-            Fields::Named(f) => Ok(f),
+            Fields::Named(fields) => {
+                for field in &fields.named {
+                    if field.attrs.iter().any(|a| a.path().is_ident("brw")) {
+                        if let Some(prefix) = super::field::parse_field_br(field)?.count_prefix {
+                            return Err(syn::Error::new_spanned(
+                                prefix,
+                                "`count_prefix` requires `#[bin]`",
+                            ));
+                        }
+                    }
+                }
+                Ok(fields)
+            }
             _ => Err(syn::Error::new_spanned(
                 &input.ident,
                 "BitDecode/BitEncode require a struct with named fields",

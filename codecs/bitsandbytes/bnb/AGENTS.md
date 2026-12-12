@@ -115,7 +115,7 @@ attribute handles byte-aligned headers and sub-byte frames alike.
 - **Codegen model.** `#[bin]` generates the codec **directly** from the full field
   list via the shared generators (`gen_decode`/`gen_encode` — the same functions
   the bare derives call); it does *not* lower to the derives, because it owns the
-  emitted struct (drops `temp` fields, strips codec attrs, desugars `count_prefix`)
+  emitted struct (drops `temp` fields and strips codec attrs)
   — a derive cannot re-emit the item. The bare derives
   stay usable directly for read/write without the `#[bin]` sugar.
 - **Struct-level options:** `read_only` / `write_only` (directional codecs),
@@ -153,7 +153,7 @@ attribute handles byte-aligned headers and sub-byte frames alike.
   `tests/bin_codec_newtype.rs`.
 - **Field directives** (the inherited grammar): `#[br]`/`#[bw]`/`#[brw]` with
   `magic`, `count`, `count_prefix` (the length-prefixed count sugar: `#[brw(count_prefix
-  = u16)]` on a `Vec` desugars to the temp+calc+count triad; any `Bits` prefix type incl.
+  = u16)]` on a `Vec` counts elements in the same field with any `CountPrefix` type incl.
   `uN`; checked at encode — an oversized `len()` is a `BitError`, never a wrapped
   prefix; `#[bin]`-only), `ctx`/`args`, `map`/`try_map`, `if`, `calc`/`temp`,
   `reserved`/`reserved_with`, `parse_with`/`write_with`, `variable` (`#[brw(variable)]` —
