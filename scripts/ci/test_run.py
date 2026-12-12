@@ -293,9 +293,18 @@ curl() {
                          {"--all-features", "--default-features", "--only-explicit-features"})
         self.assertTrue(all(command[command.index("--baseline-version") + 1] == "0.6.0" for command in sequence))
 
-    def test_compression_only_builds_its_affected_facade(self):
+    def test_compression_only_checks_its_affected_facade(self):
         sequence = commands("facades", planned(["codecs/compression/src/lib.rs"]), BNB_CONFIG)
-        self.assertEqual(sequence, [["cargo", "build", "-p", "rsl", "--features", "full"]])
+        self.assertEqual(sequence, [
+            ["cargo", "build", "-p", "rsl", "--features", "full"],
+            ["cargo", "test", "-p", "rsl", "--features", "full,legacy-crypto"],
+        ])
+
+    def test_codec_changes_exercise_facade_namespaces(self):
+        plan = planned([f"{BNB}/src/lib.rs"])
+        self.assertIn("facades", plan["profiles"])
+        self.assertIn(["cargo", "test", "-p", "rsl", "--features", "full,legacy-crypto"],
+                      commands("facades", plan, BNB_CONFIG))
 
     def test_package_verification_never_uploads_or_disables_verification(self):
         sequence = commands("package", planned(release=True), BNB_CONFIG)

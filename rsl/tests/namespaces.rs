@@ -6,7 +6,7 @@ fn owned_paths_resolve() {
     // owned: codec is bnb
     #[cfg(feature = "codec")]
     fn _codec_is_bnb() {
-        let _ = core::any::type_name::<rsl::codec::Error>();
+        let _ = core::any::type_name::<rsl::codec::BitError>();
     }
 
     #[cfg(feature = "crypto")]

@@ -102,7 +102,7 @@ pub use rust_dsdcc as dsdcc;
     feature = "proto-dns",
 ))]
 pub mod proto {
-    /// EtherType link-layer definitions.
+    /// `EtherType` link-layer definitions.
     #[cfg(feature = "proto-ethertype")]
     #[doc(inline)]
     pub use ::ethertype;

@@ -116,6 +116,9 @@ def commands(profile, plan, bnb):
     if profile == "facades":
         result = [["cargo", "build", "-p", name, "--features", "full"]
                   for name in sorted(selected & {"rsl", "deps"})]
+        if "rsl" in selected:
+            # Enable every namespace in the smoke test without linking native FFI libraries.
+            result.append(["cargo", "test", "-p", "rsl", "--features", "full,legacy-crypto"])
         if "protocol-examples" in selected:
             result.append(["cargo", "build", "-p", "protocol-examples", "--examples"])
         return result
