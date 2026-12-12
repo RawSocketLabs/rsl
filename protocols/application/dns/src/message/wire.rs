@@ -189,17 +189,17 @@ impl Message {
                 .any(|r| r.name.pin().is_some() || r.data.names().any(|n| n.pin().is_some()))
     }
 
-    /// Encode every resolved name literally. Recheck explicitly requested targets first.
+    /// Encode every resolved name literally and recheck explicitly requested targets.
     ///
     /// # Errors
     /// Reports invalid fields and pointers invalidated by changes to the message.
     pub fn to_bytes(&self) -> std::result::Result<Vec<u8>, BitError> {
+        // Report invalid labels in the requested layout, even when a pinned name precedes them.
+        let bytes = self.wire(false).map_err(|e| e.into_codec(0))?.bytes;
         if self.has_pins() {
             self.compression_layout().map_err(|e| e.into_codec(0))?;
         }
-        self.wire(false)
-            .map(|w| w.bytes)
-            .map_err(|e| e.into_codec(0))
+        Ok(bytes)
     }
 }
 

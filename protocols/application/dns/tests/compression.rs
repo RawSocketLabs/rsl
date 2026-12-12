@@ -427,3 +427,21 @@ fn message_encoders_report_the_oversized_label_at_its_wire_position() {
         assert_eq!(err.at, offset * 8);
     }
 }
+
+#[test]
+fn pinned_names_do_not_shift_literal_error_offsets() {
+    let mut msg = Message::builder()
+        .header(header())
+        .questions(vec![
+            question("a".parse().unwrap()),
+            question(Name::root()),
+            question(Name::root()),
+        ])
+        .pointer_name(NameSlot::Question(1), Name::builder().pointer(pointer(12)))
+        .unwrap()
+        .build()
+        .unwrap();
+    msg.questions[2].name = Name::from(vec![vec![b'a'; 64]]);
+    assert_eq!(msg.to_compressed_bytes().unwrap_err().at, 25 * 8);
+    assert_eq!(msg.to_bytes().unwrap_err().at, 26 * 8);
+}
