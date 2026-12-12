@@ -172,6 +172,15 @@ fn decode_int_run<T: BitDecode, S: Source, const N: usize>(
 ) -> Result<Vec<T>, BitError> {
     let big = r.byte_order() == ByteOrder::Big;
     let Some(run) = count.checked_mul(N).and_then(|bytes| r.aligned_run(bytes)) else {
+        // Integer reads cannot fail before the first short element. Skip
+        // complete words on retries, then let the scalar read report the
+        // exact position, window error or retry hint, even between bytes.
+        if let Some(bits) = r.__bnb_incremental_bits() {
+            let complete = bits / (8 * N);
+            if complete < count {
+                r.seek_to_bit(r.bit_pos() + complete * (8 * N))?;
+            }
+        }
         return decode_vec_each(r, count);
     };
     let wire = run
@@ -533,6 +542,29 @@ mod unit {
     use crate::bitstream::BitWriter;
 
     use super::*;
+
+    /// An integer whose scalar fallback must see only the incomplete word.
+    #[derive(Debug)]
+    struct ShortWord;
+
+    impl BitDecode for ShortWord {
+        fn bit_decode<S: Source>(r: &mut S) -> Result<Self, BitError> {
+            r.read::<u16>()
+                .map(|_| panic!("replayed a complete word on retry"))
+        }
+    }
+
+    #[test]
+    fn short_incremental_run_skips_complete_words() {
+        use crate::bitstream::incremental::IncrementalReader;
+
+        let mut reader = IncrementalReader(BitReader::new(&[0; 4095]));
+        let error =
+            decode_int_run::<ShortWord, _, 2>(&mut reader, 2048, |_| ShortWord, |_| ShortWord)
+                .unwrap_err();
+        assert_eq!(error.at, 4094 * 8);
+        assert_eq!(error.kind, ErrorKind::Incomplete { needed: Some(1) });
+    }
 
     #[test]
     fn leaf_canonical_encode_defaults_to_verbatim() {

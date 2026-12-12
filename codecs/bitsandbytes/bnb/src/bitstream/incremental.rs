@@ -75,6 +75,10 @@ impl Source for IncrementalReader<'_> {
         self.0.__bnb_depth()
     }
 
+    fn __bnb_incremental_bits(&self) -> Option<usize> {
+        Some(self.0.remaining_bits())
+    }
+
     // A complete list needs every declared byte. Wait once at the boundary
     // instead of rebuilding all prior elements on each fragmented retry.
     fn __bnb_read_list_body<T: super::BitDecode>(

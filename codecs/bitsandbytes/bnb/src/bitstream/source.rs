@@ -154,6 +154,13 @@ pub trait Source: sealed::Sealed {
         None
     }
 
+    /// Bits left in a seekable incremental attempt. A short integer run
+    /// can jump straight to its first incomplete element.
+    #[doc(hidden)]
+    fn __bnb_incremental_bits(&self) -> Option<usize> {
+        None
+    }
+
     /// Decode a list in a fresh window. A window overrides this to narrow
     /// its bounds without recursively wrapping the source type.
     #[doc(hidden)]

@@ -217,7 +217,8 @@
 //! `auto()`), so you never mention it unless forging.
 //!
 //! `auto_len = bytes(field)` currently measures by encoding the field into a temporary
-//! default-layout writer at offset zero, without the outer writer's scratch state, then
+//! default-layout writer at offset zero, including prefixes and fixed padding,
+//! without the outer writer's scratch state, then
 //! encodes it again into the message. Measurement errors identify the failing
 //! field at the outer check position. Use it only when the encoded **length** is independent
 //! of layout, position, and scratch state, and the encoder is safe to invoke twice. For

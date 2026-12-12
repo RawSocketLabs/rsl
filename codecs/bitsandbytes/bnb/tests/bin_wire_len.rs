@@ -6,6 +6,30 @@ mod macro_ {
     use bnb::prelude::*; // `.bytes()` positioning helper for the `pad_before` test
     use bnb::{BitError, Sink, Source, WireLen, bin};
 
+    /// A byte length enclosing a count and padding on both sides of the payload.
+    #[bin(big)]
+    struct PaddedRun {
+        /// Includes the count and both padding bytes.
+        #[bw(auto_len = bytes(items))]
+        len: WireLen<u8>,
+
+        /// The count precedes the first pad.
+        #[brw(count_prefix = u8)]
+        #[br(pad_before = 8, pad_after = 8)]
+        items: Vec<u8>,
+    }
+
+    #[test]
+    fn measured_bytes_include_count_and_padding() {
+        let run = PaddedRun {
+            len: WireLen::auto(),
+            items: vec![0xaa],
+        };
+        let wire = run.to_bytes().unwrap();
+        assert_eq!(wire, [4, 1, 0, 0xaa, 0]);
+        assert_eq!(PaddedRun::decode_exact(&wire).unwrap().items, run.items);
+    }
+
     /// Message with an element count derived from its payload on encode.
     #[bin(big)]
     #[derive(Debug, PartialEq)]

@@ -391,6 +391,20 @@ fn asked(data: &[u8]) -> Asked<'_> {
 }
 
 #[test]
+fn bounded_runs_keep_bulk_reads_and_leave_the_tail() {
+    let data = [0x5a; RUN_STEP + 9];
+    let mut stream = StreamBitReader::new(asked(&data));
+    let mut window = stream.limit_bytes(RUN_STEP + 8).unwrap();
+    assert_eq!(window.read_bytes(RUN_STEP).unwrap(), [0x5a; RUN_STEP]);
+    let mut tail = [0; 8];
+    window.read_into(&mut tail).unwrap();
+    window.finish().unwrap();
+    assert_eq!(tail, [0x5a; 8]);
+    assert_eq!(stream.inner.calls, 2);
+    assert_eq!(stream.inner.data, &[0x5a]);
+}
+
+#[test]
 fn a_run_is_asked_of_the_reader_in_as_few_reads_as_it_takes() {
     let data = vec![0x5A; 30_000];
 

@@ -145,8 +145,7 @@ fn bytes_probe(
     // keeps failing loudly on an unresolved `Auto` (and two lengths cannot recurse).
     let mut stored = br.clone();
     stored.auto_len = None;
-    let prefix = count_write(f, &stored, site);
-    let write = field_write_core(f, &stored, site, spec)?;
+    let write = field_write_stmt(f, &stored, site, spec)?;
 
     // A measurement is made at the outer length field. The probe's local
     // offsets have no wire meaning, but its innermost field name still does.
@@ -156,7 +155,7 @@ fn bytes_probe(
         (|| -> ::core::result::Result<(), #bnb::__private::BitError> {
             let __bnb_w = &mut __bnb_probe;
             #(#temps)*
-            #prefix #write
+            #write
             ::core::result::Result::Ok(())
         })().map_err(|mut e| {
             e.at = #bnb::__private::Sink::bit_pos(__bnb_w);

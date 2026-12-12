@@ -103,6 +103,13 @@ impl<S: Source> Source for LimitedSource<'_, S> {
     fn __bnb_depth(&mut self) -> &mut u16 {
         self.source.__bnb_depth()
     }
+
+    fn __bnb_incremental_bits(&self) -> Option<usize> {
+        self.source
+            .__bnb_incremental_bits()
+            .map(|bits| bits.min(self.remaining_bits()))
+    }
+
     // Reborrow the same source with a tighter window. Reject a length that
     // would let a child read or seek outside its parent's declared bounds.
     fn __bnb_read_list_body<T: super::BitDecode>(
@@ -177,24 +184,26 @@ impl<S: Source> Source for LimitedSource<'_, S> {
         }
     }
 
-    // As `BitReader`: a run the window lends is copied whole, and any other runs the
-    // per-byte loop through this window, so errors, positions and hints are that loop's.
-    // Not the wrapped source's `read_bytes`: over the incremental reader that reports the
-    // whole shortfall, where the loop reports the first missing byte.
+    // Delegate runs that fit. A short incremental read_bytes reports the
+    // entire deficit, so keep the window's first-missing-byte hint there.
     fn read_bytes(&mut self, n: usize) -> Result<Vec<u8>, BitError> {
-        match self.aligned_run(n) {
-            Some(run) => Ok(run.to_vec()),
-            None => read_bytes_per_byte(self, n),
+        if n > self.remaining_bits() / 8
+            || self
+                .source
+                .__bnb_incremental_bits()
+                .is_some_and(|bits| n > bits / 8)
+        {
+            read_bytes_per_byte(self, n)
+        } else {
+            self.source.read_bytes(n)
         }
     }
 
     fn read_into(&mut self, buf: &mut [u8]) -> Result<(), BitError> {
-        match self.aligned_run(buf.len()) {
-            Some(run) => {
-                buf.copy_from_slice(run);
-                Ok(())
-            }
-            None => read_into_per_byte(self, buf),
+        if buf.len() > self.remaining_bits() / 8 {
+            read_into_per_byte(self, buf)
+        } else {
+            self.source.read_into(buf)
         }
     }
 

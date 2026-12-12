@@ -316,6 +316,31 @@ struct ByteRegion {
 }
 
 fuzz_target!(|data: &[u8]| {
+    // A failed incremental word run retains the complete input. A success
+    // consumes exactly the count and its words, leaving any following frame.
+    let mut buffer = bnb::BitBuf::new();
+    buffer.push(data).unwrap();
+    match buffer.try_pull::<Counted>() {
+        Ok(value) => {
+            let used = 1 + 2 * usize::from(data[0]);
+            assert_eq!(value.to_bytes().unwrap(), &data[..used]);
+            assert_eq!(buffer.bit_len(), (data.len() - used) * 8);
+        }
+        Err(error) => {
+            assert!(error.is_incomplete());
+            assert!(data.is_empty() || data.len() < 1 + 2 * usize::from(data[0]));
+            assert_eq!(buffer.bit_len(), data.len() * 8);
+        }
+    }
+
+    // A bounded stream reads exactly its declared body on success.
+    if let Some((&n, body)) = data.split_first() {
+        let mut stream = StreamBitReader::new(body);
+        let bytes = bnb::codecs::prefixed::read_list_body::<_, u8>(&mut stream, usize::from(n));
+        assert_eq!(bytes.as_deref().ok(), body.get(..usize::from(n)));
+        assert_eq!(stream.bit_pos(), body.len().min(usize::from(n)) * 8);
+    }
+
     let region = ByteRegion::decode_exact(data);
     let complete = data
         .split_first()

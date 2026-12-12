@@ -4609,3 +4609,76 @@ covering all five changes. The focused commands were
 --test bin_count_prefix -- an_ordinary_count fragmented_list size_prefix_counts
 nested_measurement` and `cargo test --locked -p dns --test compression
 replacing_records`.
+
+## 33. Padded lengths, incremental integer runs and bounded I/O
+
+Baseline `a4aaf709b9c9e5b6d9ff20c91050c1c3cf7297c8`. All findings predate
+this change. The public API snapshot stays unchanged.
+
+| Location and severity | Consequence and fix | Regression evidence |
+|---|---|---|
+| Macro `bytes_probe`, high | An inner count and one byte between two fixed pads advertised two bytes instead of four. Replay the complete field statement, retaining the stored-length recursion guard. The position and scratch restrictions in the guide still apply. | `measured_bytes_include_count_and_padding` |
+| `decode_int_run`, high | One retry per input byte rebuilt every previous word. On a short incremental attempt seek past whole words and use the scalar error at the first missing one. The sealed source hook also respects nested limits. | `short_incremental_run_skips_complete_words`, scalar parity in four layouts and the counted-word fuzz oracle |
+| `LimitedSource`, medium | A bounded stream requested single bytes even when the entire read fit the window. Delegate runs inside the limit, keeping per-byte errors at a boundary and the first-missing-byte hint for short incremental byte vectors. | `bounded_runs_keep_bulk_reads_and_leave_the_tail`, window parity and the stream fuzz oracle |
+| DNS consumer, high | Standalone names and structured RDATA could encode an empty label or 257-byte name that failed exact decode. Both now check representation before writing. RDATA validation uses the existing name traversal and length calculation. | `standalone_names_and_rdata_enforce_the_same_literal_limits` |
+| DNS compression, medium | Per-record snapshots copied both maps and each new suffix copied all its labels. Stage additions against prior boundaries and commit after writing. Store offsets into shared expanded wire bytes. | `streaming_records_share_prior_and_staged_suffixes`, rollback, binary-label and 14-bit boundary cases |
+
+### Measurements
+
+Same host, compiler, allocator, affinity and 8% investigation threshold as
+§31. Nine preliminary baseline runs ranged from 85.7–90.5 ns for counted
+slice decode, 49.5–53.1 for sized slice decode, 111.8–116.5 for the length
+probe and 1728–1814 for a short retry. The per-byte stream baseline varied
+more (28.8–35.9 µs). Medians in ns from nine alternating release runs,
+black-boxed values including drops. Both list prefixes are big-endian u16.
+
+| Operation | Iterations | Baseline | Candidate |
+|---|---:|---:|---:|
+| Decode 2048 counted u16s from a slice | 100000 | 88.6 | 87.6 |
+| Decode 4096 sized bytes from a slice | 50000 | 50.8 | 50.9 |
+| Decode those bytes through StreamBitReader | 5000 | 34237.3 | 95.1 |
+| Encode 64 bytes with u8 outer length, u8 count and one pad | 100000 | 112.5 | 113.5 |
+| Retry the counted words one byte short | 5000 | 1734.4 | 27.0 |
+| Compress one DNS A record | 60000 | 582.6 | 450.5 |
+| Compress 256 DNS A records | 234 | 113775.6 | 77030.2 |
+
+A filling counting reader took 4096 → 1 body reads for the sized bytes
+and for a 4096-byte opaque TLS certificate inside its chain. A standalone
+certificate took one both times. This counts reader calls, not system calls.
+With a separate allocation-counter 0.8.1 probe, pushing one byte at a time
+and attempting a pull after each, 256/512/1024/2048 counted words allocated
+345984/1390976/5578112/22340992 cumulative bytes before and
+2544/5104/10224/20464 after. The last case used 36863 → 11 allocations
+including buffer growth and the result. Variable-width items and complete
+runs followed by an incomplete field can still replay.
+
+For 16/32/64/128/256 distinct owners under example.org, streaming records
+with shared scratch allocated 31077/100885/356949/1334993/5154801 bytes
+before and 13276/26252/52172/104008/207720 after. A first version sharing
+vectors of labels increased whole-message allocations from 133683 to
+158062 bytes for 256 records. Compact wire keys reduced this to 122286.
+They temporarily append the expanded spelling before replacing a suffix.
+One 127-label owner used 8277 → 23 allocations and 221887 → 19799 peak
+bytes. Comparing and hashing suffixes still visits overlapping bytes,
+bounded by the 255-byte expanded name limit.
+
+The combined probe's text grew 476979 → 482545 bytes (`size`), expanded
+Rust 34795 → 34902 bytes (nightly-2026-11-26 `-Zunpretty=expanded`).
+Seven alternating warm release rebuilds of the consumer alone took
+355.3 → 363.1 ms median.
+
+### Verification
+
+The §31 five-package commands passed, including 1252 default and 1318
+all-feature tests (12 and 13 ignored). Strict Clippy also passed with
+default features. Each patch compatibility run passed 223 checks and
+skipped 31. The §31 decode fuzz command completed 20000 inputs with the
+new incremental consumption and bounded stream checks. In a disposable
+copy, dropping the trailing pad, replaying words, forcing per-byte reads,
+skipping standalone validation, rejecting offset 0x3fff and ignoring prior
+record boundaries triggered six failures under the following command.
+
+```bash
+set -euo pipefail
+cargo test --locked --no-fail-fast -p bitsandbytes -p dns --lib --test bin_wire_len --test compression -- measured_bytes_include bounded_runs_keep short_incremental_run standalone_names_and offsets_past streaming_records
+```
