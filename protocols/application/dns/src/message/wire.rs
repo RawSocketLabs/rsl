@@ -6,7 +6,10 @@ use crate::{
 use bnb::{BitEncode, BitError, Sink};
 
 /// Bytes and label boundaries for one encoding pass.
-pub(crate) struct Wire {
+pub(crate) struct Wire<'a> {
+    /// Boundaries already in the sink when staging one streaming record.
+    prior: Option<&'a CompressionDict>,
+
     /// Complete fields written in message order.
     pub(crate) bytes: Vec<u8>,
 
@@ -23,11 +26,12 @@ pub(crate) struct Wire {
     base: usize,
 }
 
-impl Wire {
+impl Wire<'_> {
     pub(crate) fn new(policy: CompressionPolicy, compressed: bool) -> Self {
         let mut dict = CompressionDict::new();
         dict.policy = policy;
         Self {
+            prior: None,
             bytes: Vec::new(),
             dict,
             compressed,
@@ -43,8 +47,13 @@ impl Wire {
 
     fn name(&mut self, name: &Name, auto: bool) -> Result<()> {
         if self.compressed {
-            self.dict
-                .write_name(name, self.base + self.bytes.len(), auto, &mut self.bytes)
+            self.dict.write_name(
+                name,
+                self.base + self.bytes.len(),
+                auto,
+                self.prior,
+                &mut self.bytes,
+            )
         } else {
             name.write_literal(&mut self.bytes)
         }
@@ -131,7 +140,7 @@ impl Wire {
 }
 
 impl Message {
-    pub(crate) fn wire(&self, compressed: bool) -> Result<Wire> {
+    pub(crate) fn wire(&self, compressed: bool) -> Result<Wire<'static>> {
         let mut wire = Wire::new(self.compression, compressed);
         let mut header = self.header;
         for (field, len) in [
@@ -238,14 +247,19 @@ impl BitEncode for Record {
         };
         let mut wire = Wire::new(dict.policy, true);
         wire.base = at / 8;
-        wire.dict = dict.snapshot();
+        wire.prior = Some(dict);
         wire.record(self).map_err(|e| e.into_codec(at))?;
-        w.write_bytes(&wire.bytes)?;
+        let Wire {
+            bytes,
+            dict: additions,
+            ..
+        } = wire;
+        w.write_bytes(&bytes)?;
         if let Some(dict) = w
             .scratch()
             .and_then(|s| s.downcast_mut::<CompressionDict>())
         {
-            *dict = wire.dict;
+            dict.commit(additions);
         }
         Ok(())
     }

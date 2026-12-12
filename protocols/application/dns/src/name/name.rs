@@ -9,6 +9,7 @@ use crate::Message;
 use crate::error::DnsError;
 use bnb::bin;
 use bnb::bitstream::{BitError, Sink, Source};
+use std::borrow::Borrow;
 use std::collections::HashMap;
 use std::hash::{Hash, Hasher};
 use std::marker::PhantomData;
@@ -226,12 +227,12 @@ impl EncodedName {
                 Label::Literal { bytes, .. } => parts.labels.push(bytes),
                 Label::Pointer { target, .. } => {
                     let layout = layout.ok_or(DnsError::PointerNeedsMessage(target))?;
-                    let suffix = layout.target(target)?;
+                    let suffix = Name::decode_exact(layout.target(target, None)?)?;
                     let index = u8::try_from(parts.labels.len())
                         .expect("bounded name has at most 127 labels");
                     parts.pointer = Some((index, target));
                     parts.pinned = true;
-                    parts.labels.extend(suffix.iter().cloned());
+                    parts.labels.extend(suffix.0.labels);
                 }
             }
         }
@@ -412,11 +413,7 @@ impl Name {
     /// Emit expanded labels at the current message offset.
     pub(crate) fn write_literal(&self, bytes: &mut Vec<u8>) -> Result<(), DnsError> {
         self.0.check_encoding(bytes.len() * 8)?;
-        for label in self.labels() {
-            bytes.push(u8::try_from(label.len()).expect("validated literal length"));
-            bytes.extend_from_slice(label);
-        }
-        bytes.push(0);
+        self.0.append_literal(bytes);
         Ok(())
     }
 
@@ -611,18 +608,47 @@ fn decode_labels<S: Source>(r: &mut S) -> Result<NameParts, BitError> {
     })
 }
 
-/// Shared expanded suffix stored once for all equivalent target boundaries.
-type Suffix = Arc<[Vec<u8>]>;
+/// A byte range in a shared, uncompressed name. Length octets preserve
+/// label boundaries even for raw labels containing dots or zero bytes.
+#[derive(Clone, Debug)]
+struct Suffix {
+    /// Fully expanded wire bytes including the root terminator. A thin
+    /// Arc keeps each map key to two words including the offset.
+    wire: Arc<Vec<u8>>,
+
+    /// Starting byte of the first label or the terminator.
+    first: usize,
+}
+
+impl Borrow<[u8]> for Suffix {
+    fn borrow(&self) -> &[u8] {
+        &self.wire[self.first..]
+    }
+}
+
+impl PartialEq for Suffix {
+    fn eq(&self, other: &Self) -> bool {
+        self.wire[self.first..] == other.wire[other.first..]
+    }
+}
+
+impl Eq for Suffix {}
+
+impl Hash for Suffix {
+    fn hash<H: Hasher>(&self, state: &mut H) {
+        self.wire[self.first..].hash(state);
+    }
+}
 
 /// A message-scoped **name-compression dictionary** (RFC 1035 §4.1.4): every label-suffix
 /// written during an encode is recorded at its byte offset, so a later name ending in the
 /// same suffix is emitted as a 14-bit pointer to the first occurrence instead of repeating
 /// the labels.
 ///
-/// Seed one into the sink's scratch (via `BitWriter::with_scratch`) to make
-/// `encode_labels` compress — that's what [`Message::to_compressed_bytes`] does. Without
-/// it, encoding stays uncompressed. Matching is exact (case-sensitive) for now — always
-/// valid, if occasionally less compact than the RFC's case-insensitive comparison.
+/// Seed one into the sink's scratch (via `BitWriter::with_scratch`) to share
+/// compression across names and records. [`Message::to_compressed_bytes`] owns
+/// a fresh dictionary for its complete layout. Matching is case-sensitive
+/// and preserves all label octets.
 ///
 /// [`Message::to_compressed_bytes`]: crate::Message::to_compressed_bytes
 #[derive(Debug, Default)]
@@ -650,48 +676,33 @@ impl CompressionDict {
         Self::default()
     }
 
-    /// Private candidate dictionary for an atomic write to an existing sink.
-    pub(crate) fn snapshot(&self) -> Self {
-        Self {
-            offsets: self.offsets.clone(),
-            targets: self.targets.clone(),
-            structural: self.structural,
-            policy: self.policy,
-            position: self.position,
+    /// Commit a successfully written record, preserving the earliest spelling.
+    pub(crate) fn commit(&mut self, additions: Self) {
+        for (suffix, offset) in additions.offsets {
+            self.offsets.entry(suffix).or_insert(offset);
         }
+        self.targets.extend(additions.targets);
+        self.position = additions.position;
     }
 
     pub(crate) fn stage_structural_names(&mut self) {
         self.structural = true;
     }
 
-    fn lookup(&self, suffix: &[Vec<u8>]) -> Option<u16> {
-        self.offsets.get(suffix).copied()
-    }
-
-    fn register(&mut self, suffix: &[Vec<u8>], offset: usize, depth: u32, eligible: bool) {
-        if offset > 0x3fff || depth >= MAX_POINTER_HOPS {
-            return;
-        }
-        let offset = u16::try_from(offset).expect("14-bit offset fits u16");
-        if !eligible {
-            if self.structural {
-                self.targets.insert(offset, (Arc::from(suffix), depth));
-            }
-            return;
-        }
-        let suffix: Suffix = self
-            .offsets
-            .get_key_value(suffix)
-            .map_or_else(|| Arc::from(suffix), |(known, _)| Arc::clone(known));
-        self.offsets.entry(Arc::clone(&suffix)).or_insert(offset);
-        self.targets.insert(offset, (suffix, depth));
-    }
-
-    fn target(&self, pointer: CompressionPointer) -> Result<&[Vec<u8>], DnsError> {
+    /// A staged record can refer to its own boundaries or to an earlier write.
+    fn boundary<'a>(&'a self, offset: u16, prior: Option<&'a Self>) -> Option<&'a (Suffix, u32)> {
         self.targets
-            .get(&pointer.offset())
-            .map(|(suffix, _)| suffix.as_ref())
+            .get(&offset)
+            .or_else(|| prior?.targets.get(&offset))
+    }
+
+    fn target<'a>(
+        &'a self,
+        pointer: CompressionPointer,
+        prior: Option<&'a Self>,
+    ) -> Result<&'a [u8], DnsError> {
+        self.boundary(pointer.offset(), prior)
+            .map(|(suffix, _)| suffix.borrow())
             .ok_or(DnsError::PointerTarget {
                 slot: None,
                 pointer,
@@ -705,6 +716,8 @@ impl CompressionDict {
         parts: &NameParts,
         index: usize,
         pointer: CompressionPointer,
+        prior: Option<&Self>,
+        wire: &[u8],
     ) -> Result<(usize, u16), DnsError> {
         let effective = self
             .policy
@@ -718,8 +731,12 @@ impl CompressionDict {
                 policy: effective,
             });
         }
+        let first = parts
+            .boundaries()
+            .nth(index)
+            .expect("pinned label boundary");
         if usize::from(pointer.offset()) >= self.position
-            || self.target(pointer)? != &parts.labels[index..]
+            || self.target(pointer, prior)? != &wire[first..]
         {
             return Err(DnsError::PointerTarget {
                 slot: None,
@@ -727,7 +744,34 @@ impl CompressionDict {
                 position: self.position,
             });
         }
-        Ok((index, pointer.offset()))
+        Ok((first, pointer.offset()))
+    }
+
+    /// Reuse an existing key or copy the expanded name once, on its first
+    /// new boundary. Structural-only targets stay out of automatic lookup.
+    fn intern_suffix(
+        &mut self,
+        prior: Option<&Self>,
+        wire: &[u8],
+        first: usize,
+        shared: &mut Option<Arc<Vec<u8>>>,
+        offset: Option<u16>,
+    ) -> Suffix {
+        let key = &wire[first..];
+        if let Some((known, _)) = prior
+            .and_then(|dict| dict.offsets.get_key_value(key))
+            .or_else(|| self.offsets.get_key_value(key))
+        {
+            return known.clone();
+        }
+        let suffix = Suffix {
+            wire: Arc::clone(shared.get_or_insert_with(|| Arc::new(wire.to_vec()))),
+            first,
+        };
+        if let Some(offset) = offset {
+            self.offsets.insert(suffix.clone(), offset);
+        }
+        suffix
     }
 
     /// Plan the suffix substitution before registering any boundary in the current name.
@@ -736,10 +780,13 @@ impl CompressionDict {
         parts: &NameParts,
         base: usize,
         auto: bool,
+        prior: Option<&Self>,
         out: &mut Vec<u8>,
     ) -> Result<(), DnsError> {
         self.position = base;
-        let labels = &parts.labels;
+        let start = out.len();
+        parts.append_literal(out);
+        let wire = &out[start..];
         let policy = self.policy.max(parts.policy);
         let pin = parts.pointer.filter(|_| parts.pinned);
         let after_restriction = |threshold| {
@@ -752,38 +799,46 @@ impl CompressionDict {
         let first_allowed = after_restriction(CompressionPolicy::LiteralOnly);
         let first_target = after_restriction(CompressionPolicy::Never);
         let replacement = if let Some((index, pointer)) = pin {
-            Some(self.explicit_reference(parts, usize::from(index), pointer)?)
+            Some(self.explicit_reference(parts, usize::from(index), pointer, prior, wire)?)
         } else if auto && policy == CompressionPolicy::Allow {
-            (first_allowed..labels.len()).find_map(|i| self.lookup(&labels[i..]).map(|p| (i, p)))
+            parts
+                .boundaries()
+                .take(parts.labels.len())
+                .skip(first_allowed)
+                .find_map(|i| {
+                    let suffix = &wire[i..];
+                    prior
+                        .and_then(|dict| dict.offsets.get(suffix))
+                        .or_else(|| self.offsets.get(suffix))
+                        .map(|&offset| (i, offset))
+                })
         } else {
             None
         };
-        let end = replacement.map_or(labels.len(), |(i, _)| i);
-        let depth = replacement.map_or(0, |(_, offset)| self.targets[&offset].1 + 1);
-        let start = out.len();
-        for (i, label) in labels[..end].iter().enumerate() {
-            let offset = base + (out.len() - start);
-            let len = label_length(label, offset * 8)?;
-            self.register(
-                &labels[i..],
-                offset,
-                depth,
-                policy != CompressionPolicy::Never && i >= first_target,
-            );
-            out.push(len);
-            out.extend_from_slice(label);
+        let end = replacement.map_or(wire.len() - 1, |(i, _)| i);
+        let depth = replacement.map_or(0, |(_, offset)| {
+            self.boundary(offset, prior)
+                .expect("selected a registered target")
+                .1
+                + 1
+        });
+        let mut shared = None;
+        for (i, first) in parts.boundaries().enumerate() {
+            let offset = base + first;
+            if first > end || offset > 0x3fff || depth >= MAX_POINTER_HOPS {
+                break;
+            }
+            let eligible = policy != CompressionPolicy::Never && i >= first_target;
+            if eligible || self.structural {
+                let offset = u16::try_from(offset).expect("14-bit offset fits u16");
+                let suffix =
+                    self.intern_suffix(prior, wire, first, &mut shared, eligible.then_some(offset));
+                self.targets.insert(offset, (suffix, depth));
+            }
         }
-        let offset = base + (out.len() - start);
-        self.register(
-            &labels[end..],
-            offset,
-            depth,
-            policy != CompressionPolicy::Never && end >= first_target,
-        );
-        if let Some((_, target)) = replacement {
+        if let Some((first, target)) = replacement {
+            out.truncate(start + first);
             out.extend_from_slice(&(0xc000 | target).to_be_bytes());
-        } else {
-            out.push(0);
         }
         self.position = base + (out.len() - start);
         Ok(())
@@ -794,10 +849,11 @@ impl CompressionDict {
         name: &Name,
         base: usize,
         auto: bool,
+        prior: Option<&Self>,
         out: &mut Vec<u8>,
     ) -> Result<(), DnsError> {
         name.0.check_encoding(base * 8)?;
-        self.emit(&name.0, base, auto, out)
+        self.emit(&name.0, base, auto, prior, out)
     }
 }
 
@@ -815,6 +871,23 @@ fn label_length(label: &[u8], bit_pos: usize) -> Result<u8, BitError> {
 }
 
 impl NameParts {
+    /// Expanded byte offsets of the labels followed by the root.
+    fn boundaries(&self) -> impl Iterator<Item = usize> {
+        std::iter::once(0).chain(self.labels.iter().scan(0, |pos, label| {
+            *pos += 1 + label.len();
+            Some(*pos)
+        }))
+    }
+
+    /// Append an already checked name, also used as the compression lookup key.
+    fn append_literal(&self, out: &mut Vec<u8>) {
+        for label in &self.labels {
+            out.push(u8::try_from(label.len()).expect("validated literal length"));
+            out.extend_from_slice(label);
+        }
+        out.push(0);
+    }
+
     /// Check all raw labels before updating the dictionary, retaining their wire positions.
     fn check_encoding(&self, at: usize) -> Result<(), DnsError> {
         let mut expanded_len = 1;
@@ -835,12 +908,19 @@ fn encode_name<K: Sink>(parts: &NameParts, w: &mut K) -> Result<(), BitError> {
     {
         parts.check_encoding(at).map_err(|e| e.into_codec(at))?;
         let mut bytes = Vec::new();
-        dict.emit(parts, at / 8, true, &mut bytes)
+        dict.emit(parts, at / 8, true, None, &mut bytes)
             .map_err(|e| e.into_codec(at))?;
         return w.write_bytes(&bytes);
     }
+    write_literals(parts, w)
+}
+
+/// Check the entire name before writing any part of a literal spelling.
+fn write_literals<K: Sink>(parts: &NameParts, w: &mut K) -> Result<(), BitError> {
+    let at = w.bit_pos();
+    parts.check_encoding(at).map_err(|e| e.into_codec(at))?;
     for label in &parts.labels {
-        w.write(label_length(label, w.bit_pos())?)?;
+        w.write(u8::try_from(label.len()).expect("validated literal length"))?;
         w.write_bytes(label)?;
     }
     w.write(0u8)
@@ -851,14 +931,9 @@ fn encode_name<K: Sink>(parts: &NameParts, w: &mut K) -> Result<(), BitError> {
 /// pointers in the RFC 1035 name-bearing RDATA formats.
 ///
 /// # Errors
-/// [`BitError`] on a label over 63 bytes, or a sink write failure.
+/// [`BitError`] on an unrepresentable name or a sink write failure.
 pub fn write_name_uncompressed<K: Sink>(name: &Name, w: &mut K) -> Result<(), BitError> {
-    for label in name.labels() {
-        let len = label_length(label, w.bit_pos())?;
-        w.write(len)?;
-        w.write_bytes(label)?;
-    }
-    w.write(0u8) // root terminator
+    write_literals(&name.0, w)
 }
 
 /// Pure name logic — parsing/rendering dotted strings, no wire codec.
@@ -922,6 +997,19 @@ mod unit {
 mod component {
     use super::*;
     use bnb::bitstream::{BitReader, BitWriter};
+
+    #[test]
+    fn standalone_names_and_rdata_enforce_the_same_literal_limits() {
+        for labels in [vec![vec![]], vec![vec![1; 63]; 4]] {
+            let name = Name::from(labels);
+            assert!(name.to_bytes().is_err());
+            assert!(crate::RData::Cname(name).to_bytes().is_err());
+        }
+        let longest = Name::from(vec![vec![1]; 127]);
+        let bytes = crate::RData::Cname(longest.clone()).to_bytes().unwrap();
+        assert_eq!(bytes.len(), 255);
+        assert_eq!(Name::decode_exact(&bytes).unwrap(), longest);
+    }
 
     #[test]
     fn simple_name_round_trips() {
@@ -1008,10 +1096,14 @@ mod component {
 
     #[test]
     fn offsets_past_the_14_bit_limit_are_not_recorded() {
-        let mut dict = CompressionDict::new();
-        dict.register(&[b"com".to_vec()], 0x4000, 0, true); // just past the limit
-        assert_eq!(dict.lookup(&[b"com".to_vec()]), None);
-        dict.register(&[b"net".to_vec()], 0x3FFF, 0, true); // the last valid offset
-        assert_eq!(dict.lookup(&[b"net".to_vec()]), Some(0x3FFF));
+        let name: Name = "com".parse().unwrap();
+        let literal = name.to_bytes().unwrap();
+        for (offset, repeated) in [(0x3fff, &[0xff, 0xff][..]), (0x4000, &literal[..])] {
+            let mut sink = BitWriter::new().with_scratch(Box::new(CompressionDict::new()));
+            sink.write_bytes(&vec![0; offset]).unwrap();
+            encode_name(&name.0, &mut sink).unwrap();
+            encode_name(&name.0, &mut sink).unwrap();
+            assert_eq!(&sink.into_bytes()[offset + literal.len()..], repeated);
+        }
     }
 }

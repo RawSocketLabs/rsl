@@ -252,23 +252,13 @@ pub enum RData {
 impl RData {
     /// Check the wire widths of payloads with caller-sized byte fields.
     pub(crate) fn check_wire_limits(&self) -> Result<(), DnsError> {
-        let len = match self {
-            Self::Txt { bytes } | Self::Opt { bytes } | Self::Custom { bytes, .. } => bytes.len(),
-            Self::Srv { target, .. } => 6 + target.len(),
-            Self::Caa { tag, value, .. } => {
-                WireLen::<u8>::auto().resolve_count(tag.len())?;
-                2 + tag.len() + value.len()
-            }
-
-            Self::A(_) | Self::Aaaa(_) => return Ok(()),
-            Self::Ns(name) | Self::Cname(name) | Self::Ptr(name) => return name.check_structure(),
-            Self::Mx(mx) => return mx.exchange.check_structure(),
-            Self::Soa(soa) => {
-                soa.mname.check_structure()?;
-                return soa.rname.check_structure();
-            }
-        };
-        WireLen::<u16>::auto().resolve_count(len)?;
+        if let Self::Caa { tag, .. } = self {
+            WireLen::<u8>::auto().resolve_count(tag.len())?;
+        }
+        for name in self.names() {
+            name.check_structure()?;
+        }
+        WireLen::<u16>::auto().resolve_count(self.len_with(Name::byte_len))?;
         Ok(())
     }
 

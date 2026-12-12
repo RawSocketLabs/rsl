@@ -313,6 +313,61 @@ fn mixed_observed_and_requested_soa_pointers_have_layout_specific_lengths() {
 }
 
 #[test]
+fn suffix_keys_preserve_binary_labels_and_exact_boundaries() {
+    let raw = Name::from(vec![b"a.b".to_vec(), vec![0, 0xc0, 0xff]]);
+    let split = Name::from(vec![b"a".to_vec(), b"b".to_vec(), vec![0, 0xc0, 0xff]]);
+    let msg = message([raw.clone(), split, raw]);
+    let wire = msg.to_compressed_bytes().unwrap();
+
+    // The split spelling shares only the binary label at byte 16.
+    assert_eq!(&wire[25..31], &[1, b'a', 1, b'b', 0xc0, 16]);
+    assert_eq!(&wire[35..37], &[0xc0, 12]);
+    assert_eq!(
+        Message::decode_exact(&wire).unwrap().questions,
+        msg.questions
+    );
+}
+
+#[test]
+fn streaming_records_share_prior_and_staged_suffixes() {
+    use bnb::{BitEncode, BitWriter, Sink};
+    use dns::CompressionDict;
+
+    let owner = "www.example";
+    let context = message(["example".parse().unwrap()]);
+    let record = Record::builder_for(owner, RData::Ns(Name::root()))
+        .build()
+        .unwrap();
+
+    // The question occupies nine name bytes and four fixed bytes after the header.
+    let msg = Message::builder()
+        .header(header())
+        .questions(context.questions)
+        .answers(vec![record])
+        .pointer_name(
+            NameSlot::Rdata {
+                section: RecordSection::Answer,
+                record: 0,
+                name: 0,
+            },
+            Name::builder().pointer(pointer(25)),
+        )
+        .unwrap()
+        .build()
+        .unwrap();
+    let expected = msg.to_compressed_bytes().unwrap();
+    let mut sink = BitWriter::new().with_scratch(Box::new(CompressionDict::new()));
+    sink.write_bytes(&expected[..12]).unwrap();
+    msg.questions[0].bit_encode(&mut sink).unwrap();
+    msg.answers[0].bit_encode(&mut sink).unwrap();
+    msg.answers[0].name.bit_encode(&mut sink).unwrap();
+    msg.questions[0].name.bit_encode(&mut sink).unwrap();
+    let bytes = sink.into_bytes();
+    assert_eq!(&bytes[..expected.len()], expected);
+    assert_eq!(&bytes[expected.len()..], &[0xc0, 25, 0xc0, 12]);
+}
+
+#[test]
 fn failed_record_write_preserves_sink_and_registered_boundaries() {
     use bnb::{BitEncode, BitWriter, Sink};
     use dns::CompressionDict;
