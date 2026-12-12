@@ -4,7 +4,7 @@
 use bnb::{BitEncode, BitEnum, BitError, BitWriter, bin};
 
 // --- Internal modules ---
-use super::{NamedGroup, SignatureScheme, list::write_list16};
+use super::{NamedGroup, SignatureScheme};
 
 /// Which extension an [`Extension`] carries. Only the extensions this crate builds or acts on
 /// are named; any other value is preserved as [`ExtensionType::Other`].
@@ -41,7 +41,7 @@ pub enum ExtensionType {
 /// caller wants to malform, round-trips unchanged. The constructors build the compliant
 /// encodings of the extensions a client sends.
 //~ models rfc5246#7.4.1.4
-#[bin(big, validate = Extension::check_wire_size)]
+#[bin(big, validate_counts)]
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct Extension {
     /// Which extension this is.
@@ -53,14 +53,6 @@ pub struct Extension {
 }
 
 protocol_wire_builders::wire_builder!(ExtensionBuilder => Extension, bnb::BuilderError, build);
-
-impl Extension {
-    /// Check that the stored fields fit the wire layout.
-    fn check_wire_size(&self) -> Result<(), &'static str> {
-        u16::try_from(self.data.len()).map_err(|_| "data exceeds its wire length")?;
-        Ok(())
-    }
-}
 
 /// One entry of a `server_name` list: a name type and a name (RFC 6066 §3).
 #[bin(big)]
@@ -142,6 +134,6 @@ impl Extension {
 /// An extension whose data is one list behind a 16-bit byte length.
 fn list16<T: BitEncode>(extension_type: ExtensionType, items: &[T]) -> Result<Extension, BitError> {
     let mut data = BitWriter::new();
-    write_list16(items, &mut data)?;
+    bnb::codecs::prefixed::write_list::<_, u16, _>(items, &mut data)?;
     Ok(Extension::new(extension_type, data.into_bytes()))
 }

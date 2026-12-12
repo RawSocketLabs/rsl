@@ -25,7 +25,7 @@ protocol_wire_builders::wire_builder!(MethodReplyBuilder => MethodReply, bnb::Bu
 ///
 /// The whole document must be read before acting on the status, or the stream loses its
 /// framing; decoding this type does that.
-#[bin(big, validate = AuthReply::check_wire_size)]
+#[bin(big, validate_counts)]
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct AuthReply {
     /// The sub-negotiation marker, `'S'`.
@@ -40,14 +40,6 @@ pub struct AuthReply {
 }
 
 protocol_wire_builders::wire_builder!(AuthReplyBuilder => AuthReply, bnb::BuilderError, build);
-
-impl AuthReply {
-    /// Check that the stored fields fit the wire layout.
-    fn check_wire_size(&self) -> Result<(), &'static str> {
-        u16::try_from(self.json.len()).map_err(|_| "json exceeds its wire length")?;
-        Ok(())
-    }
-}
 
 /// The first three bytes of the node's answer to a virtual-address query (spec §7.2).
 ///

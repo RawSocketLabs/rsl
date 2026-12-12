@@ -63,12 +63,10 @@ decisions and the lower-layer gaps.
     name only what the crate acts on; everything else round-trips as `Other`.
   - `Extension` keeps its data as raw bytes. Its constructors build the compliant encodings a
     client sends; there are no typed decoders for extension data yet.
-  - `list.rs` holds the `parse_with`/`write_with` pairs for vectors whose prefix counts bytes,
-    for the hello's optional trailing extension block, and for a body that is all remaining
-    bytes (`Finished`). The last two are sound only under `decode_exact` on one whole body;
-    the file's module documentation says why. Both stand in for bnb features
-    that do not exist yet (see `../../ROADMAP.md`, bnb co-evolution); use them, do not copy
-    them, and delete them when bnb grows the directives.
+  - Use `#[brw(size_prefix = u16)]` or `u24` for lists whose prefix counts
+    bytes. `list.rs` keeps the optional trailing extension block and the remaining
+    bytes of `Finished`. These require `decode_exact` on a complete body. Reuse
+    them until bnb supports fields relative to a known message end.
 - `src/schedule/` — `prf_sha256` (the TLS 1.2 PRF on HMAC-SHA-256) and `MasterSecret`, which
   owns everything derived from it: `derive` and `derive_extended` (RFC 7627), the `Finished`
   check value for either `ConnectionEnd`, and the AES-128-GCM `TrafficKeys`.

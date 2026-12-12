@@ -347,16 +347,12 @@ Developing bnb in-workspace (a workspace path dependency) exists to feed these b
 - [x] **Overridable stored-length field** — **fixed upstream** (`bitsandbytes` #83):
       `WireLen<T>`, either `auto()` (derive at encode) or `set(n)` (explicit override). Decode
       yields `Set`, so `to_bytes()` is correct-by-default *and* round-trips byte-identically while
-      a forged length survives. `#[bw(auto = count(x)|bytes(x))]` (same-struct) +
-      `#[bin(auto_len(field.nested = count(source), …))]` (cross-struct). DNS now uses it for the
-      four header counts (cross-struct, element) and `rdlength` (same-struct, byte length),
-      deleting the manual `as u16` sync in `Message::assemble`.
-- [ ] **A `ctx`-dispatched type has no plain `BitEncode`** — surfaced by the `rdlength` migration:
-      `RData` is `#[bin(ctx(...))]` so bnb emits only `encode_with`, but `#[bw(auto = bytes(x))]`
-      probes a target's size via plain `bit_encode`. DNS works around it with a one-line local
-      `impl BitEncode for RData` (delegating to `encode_with` through a throwaway ctx, since
-      RData's *encode* ignores the ctx). bnb could emit a plain `BitEncode` for a ctx type whose
-      encode is context-free (or `bytes(x)` could probe via `encode_with`). Minor; low priority.
+      a forged length survives. Use `#[bw(auto_len = count(x)|bytes(x))]` for a sibling
+      and `#[bin(auto_len(field.nested = count(source), …))]` for a nested destination.
+      DNS resolves counts and compressed RDATA lengths in its layout-aware writer.
+- [x] **Context-free encoding on a context-dispatched type.** bnb emits plain
+      `BitEncode` when only decoding uses the context. A byte-length probe also
+      replays the field's own writer, including context forwarding.
 - [x] **`#[bin(ctx(...))]` generates undocumented `…Ctx` fields** — **fixed upstream**
       (`bitsandbytes` #81): each generated field now carries a `/// The `<name>` context
       parameter.` doc. The DNS crate runs `#![deny(missing_docs)]` again. The first bnb finding
@@ -370,22 +366,20 @@ Developing bnb in-workspace (a workspace path dependency) exists to feed these b
       `socks::v5::sansio` re-implements them over `BitBuf::try_pull`/`pull_eof`. The slice-level
       `T::decode_prefix`/`decode_prefix_eof` (`bitsandbytes` #108) serves caller-owned buffers;
       a buffer-owning framer is not yet justified by a second consumer.
-- [ ] **No byte-length-prefixed list** — surfaced by `tls`: nearly every TLS vector
-      (`T items<a..b>`) is a list whose prefix counts bytes, and `count_prefix` counts elements.
-      `tls` uses the `limit_bytes` region loop from bnb's `examples/regions.rs` as a
-      `parse_with`/`write_with` pair (`session/tls/src/wire/list.rs`). This is the port that
-      bnb's ROADMAP deferred `size_prefix` for; with it, that file and every `parse_with` on a
-      TLS list go away.
+- [x] **Byte-length-prefixed lists.** TLS uses `#[brw(size_prefix = u16)]` and
+      `u24` for lists of whole elements. For optional trailing extensions it reads
+      the prefix separately, then calls `bnb::codecs::prefixed::read_list_body`.
+- [x] **Count validation.** TLS and aTrust derive collection checks with
+      `#[bin(validate_counts)]` and retain validators for aggregate sizes.
 - [ ] **No "present only if bytes remain" field, and no "rest of the input" field** — surfaced
       by `tls`: a hello's extension block is absent, not empty, when the message ends early
       (RFC 5246 §7.4.1.2), and a `Finished` body is all of its bytes. `Source` cannot report
       whether input remains, so `tls` reads and treats `UnexpectedEof { remaining: 0, .. }` as
       the end. That is sound only on a slice holding exactly one message (`decode_exact`),
-      which `tls` guarantees by decoding whole bodies. It is not sound in general:
-      `SeekReader` hard-codes `remaining: 0` on every short read
-      (`bnb/src/bitstream/seek.rs`), and a `limit_bytes` window wider than its data reports
-      zero remaining with window bytes unread. A `Source::is_empty`, or `#[br(if_remaining)]`
-      and `#[br(rest)]` directives, would replace matching on an error.
+      which `tls` guarantees by decoding whole bodies. Both seek readers now
+      report partial reads accurately, but a `limit_bytes` window can still
+      have bytes outstanding at physical EOF. Any future `if_remaining` or
+      `rest` directive needs to distinguish those two boundaries.
 - [ ] **No fit for delimiter-terminated text** — surfaced by `http1`: a head is lines ended by
       CRLF with token grammars and optional whitespace. bnb's one delimiter codec reads a byte
       at a time to a one-byte terminator, refuses to write a value containing it (which the

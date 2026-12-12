@@ -6,7 +6,7 @@ use bnb::bin;
 // --- Internal modules ---
 use super::{
     CipherSuite, Extension, ProtocolVersion,
-    list::{read_list16, read_trailing_list16, write_list16, write_trailing_list16},
+    list::{read_trailing_list16, write_trailing_list16},
 };
 
 /// The body of a `ClientHello` (RFC 5246 §7.4.1.2).
@@ -20,7 +20,7 @@ use super::{
 /// the extension block is present is decided by whether bytes remain, so a longer buffer or
 /// a streaming source would give the wrong answer or an error.
 //~ models rfc5246#7.4.1.2
-#[bin(big, validate = ClientHello::check_wire_size)]
+#[bin(big, validate_counts, validate = ClientHello::check_wire_size)]
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct ClientHello {
     /// The highest version the client supports.
@@ -34,8 +34,7 @@ pub struct ClientHello {
     pub session_id: Vec<u8>,
 
     /// The suites the client offers, most preferred first.
-    #[br(parse_with = read_list16)]
-    #[bw(write_with = write_list16)]
+    #[brw(size_prefix = u16)]
     pub cipher_suites: Vec<CipherSuite>,
 
     /// The compression methods the client offers.
@@ -53,9 +52,6 @@ protocol_wire_builders::wire_builder!(ClientHelloBuilder => ClientHello, bnb::Bu
 impl ClientHello {
     /// Check that the stored fields fit the wire layout.
     fn check_wire_size(&self) -> Result<(), &'static str> {
-        u8::try_from(self.session_id.len()).map_err(|_| "session_id exceeds its wire length")?;
-        u8::try_from(self.compression_methods.len())
-            .map_err(|_| "compression_methods exceeds its wire length")?;
         super::list::check_pairs(self.cipher_suites.len())?;
         super::list::check_extensions(self.extensions.as_deref())
     }

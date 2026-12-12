@@ -10,7 +10,7 @@ use bnb::bin;
 /// The same layout opens both kinds of connection; the method and status bytes say which.
 /// Dual-use: every byte is stored, so any greeting can be sent or decoded. More than 255
 /// methods do not encode.
-#[bin(big, validate = Negotiation::check_wire_size)]
+#[bin(big, validate_counts)]
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct Negotiation {
     /// The protocol version, 5.
@@ -33,15 +33,6 @@ pub struct Negotiation {
 }
 
 protocol_wire_builders::wire_builder!(NegotiationBuilder => Negotiation, bnb::BuilderError, build);
-
-impl Negotiation {
-    /// Check that the stored fields fit the wire layout.
-    fn check_wire_size(&self) -> Result<(), &'static str> {
-        u8::try_from(self.methods.len()).map_err(|_| "methods exceeds its wire length")?;
-        u16::try_from(self.json.len()).map_err(|_| "json exceeds its wire length")?;
-        Ok(())
-    }
-}
 
 impl Negotiation {
     /// The protocol version byte.
