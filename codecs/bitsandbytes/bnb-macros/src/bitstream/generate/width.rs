@@ -27,6 +27,7 @@ magic/count/ctx/map/if/validate). The bare derive is for fields that straddle by
 /// (`pad_*`/`align_*`/`seek`/`restore_position`, which shifts the cursor).
 pub(super) fn br_indeterminate(br: &FieldBr) -> bool {
     br.ctx.is_some()
+        || br.size_prefix.is_some()
         || br.cond.is_some()
         || br.map.is_some()
         || br.try_map.is_some()

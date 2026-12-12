@@ -1,35 +1,35 @@
 error: `skip_setter` cannot be combined with `private` or `setter`
- --> tests/ui/builder_setter_options.rs:5:15
+ --> tests/ui/builder_setter_options.rs:7:15
   |
-5 |     #[builder(setter = "value")]
+7 |     #[builder(setter = "value")]
   |               ^^^^^^^^^^^^^^^^
 
 error: `skip_setter` cannot be combined with `private` or `setter`
-  --> tests/ui/builder_setter_options.rs:11:33
+  --> tests/ui/builder_setter_options.rs:15:33
    |
-11 |     #[builder(setter = "value", skip_setter)]
+15 |     #[builder(setter = "value", skip_setter)]
    |                                 ^^^^^^^^^^^
 
 error: `skip_setter` cannot be combined with `private` or `setter`
-  --> tests/ui/builder_setter_options.rs:17:24
+  --> tests/ui/builder_setter_options.rs:23:24
    |
-17 |     #[builder(private, skip_setter)]
+23 |     #[builder(private, skip_setter)]
    |                        ^^^^^^^^^^^
 
 error: duplicate `setter`
-  --> tests/ui/builder_setter_options.rs:23:33
+  --> tests/ui/builder_setter_options.rs:31:33
    |
-23 |     #[builder(setter = "first", setter = "second")]
+31 |     #[builder(setter = "first", setter = "second")]
    |                                 ^^^^^^
 
 error: duplicate `skip_setter`
-  --> tests/ui/builder_setter_options.rs:29:28
+  --> tests/ui/builder_setter_options.rs:39:28
    |
-29 |     #[builder(skip_setter, skip_setter)]
+39 |     #[builder(skip_setter, skip_setter)]
    |                            ^^^^^^^^^^^
 
 error: expected a single Rust identifier for `setter`
-  --> tests/ui/builder_setter_options.rs:35:24
+  --> tests/ui/builder_setter_options.rs:47:24
    |
-35 |     #[builder(setter = "not::a_method")]
+47 |     #[builder(setter = "not::a_method")]
    |                        ^^^^^^^^^^^^^^^

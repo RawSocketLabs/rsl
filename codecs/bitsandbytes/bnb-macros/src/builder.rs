@@ -68,10 +68,9 @@ impl BField {
 }
 
 /// How `build()` constructs the value from the resolved fields.
-#[derive(Clone, Copy)]
 pub(crate) enum BuildKind {
     /// A `#[bitfield]` type: `Foo::new().with_field(v)…`.
-    Bitfield,
+    Bitfield(TokenStream2),
 
     /// A plain struct: `Foo { field: v, … }`.
     Plain,
@@ -160,6 +159,9 @@ pub(crate) struct Assembly {
     /// Consumer provides the finish method around private assembly.
     custom_build: bool,
 
+    /// Reject values that the packed setters would truncate.
+    pub(crate) validate_widths: bool,
+
     /// Initial consumer-owned state for a state-preserving builder.
     state: Option<Type>,
 }
@@ -183,6 +185,9 @@ impl Assembly {
                         options.derives.push(item.path);
                         Ok(())
                     })
+                } else if meta.path.is_ident("validate_widths") && !options.validate_widths {
+                    options.validate_widths = true;
+                    Ok(())
                 } else if meta.path.is_ident("custom_build") && !options.custom_build {
                     options.custom_build = true;
                     Ok(())
@@ -194,7 +199,7 @@ impl Assembly {
                     Ok(())
                 } else {
                     Err(meta.error(
-                        "expected `error = Type`, `derive(...)`, `custom_build` or `state = Type`",
+                        "expected `error = Type`, `derive(...)`, `custom_build`, `validate_widths` or `state = Type`",
                     ))
                 }
             })?;
@@ -319,13 +324,19 @@ pub(crate) fn generate(
     });
 
     let construct = match kind {
-        BuildKind::Bitfield => {
+        BuildKind::Bitfield(checks) => {
             let withs = fields.iter().map(|f| {
                 let id = &f.ident;
                 let with = format_ident!("with_{}", id);
                 quote!(.#with(#id))
             });
-            quote!(#name::new() #(#withs)*)
+            quote!({ #checks #name::new() #(#withs)* })
+        }
+        BuildKind::Plain if assembly.is_some_and(|options| options.validate_widths) => {
+            return Err(syn::Error::new_spanned(
+                name,
+                "`validate_widths` requires a packed bitfield",
+            ));
         }
         BuildKind::Plain => quote!({
             let mut __bnb_value = #name { #( #idents ),* };

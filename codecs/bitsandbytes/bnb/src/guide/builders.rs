@@ -118,7 +118,26 @@
 //!
 //! Use `#[builder(custom_build)]` to supply custom build methods around private
 //! `assemble()`. Both forms work on plain structs, packed bitfields and named
-//! `#[bin]` structs, including `read_only`.
+//! `#[bin]` structs. A `read_only` struct needs an explicit container
+//! `#[builder]` marker to generate a builder and apply field setter options.
+//!
+//! # Packed widths
+//!
+//! Ordinary packed setters mask values to their slot. Use
+//! `#[builder(validate_widths)]` on a `#[bitfield]` to reject a value that
+//! would lose bits in an explicit width or range. Validation runs after
+//! resolving missing fields and defaults, before packing. Raw `with_*` and
+//! `set_*` retain their masking behavior. A custom `#[view]` conversion owns
+//! its own range policy and cannot be combined with this option.
+//!
+//! ```
+//! #[bnb::bitfield(u8)]
+//! #[builder(validate_widths)]
+//! #[derive(Clone, Copy)]
+//! struct Level { #[bits(3)] value: u8 }
+//! assert!(Level::builder().value(7).build().is_ok());
+//! assert!(Level::builder().value(8).build().is_err());
+//! ```
 //!
 //! # Customizing setters
 //!

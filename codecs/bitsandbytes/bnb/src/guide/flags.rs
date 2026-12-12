@@ -1,7 +1,10 @@
 //! `#[bitflags]` — a named set of single-bit flags with set algebra.
 //!
 //! Each `bool` field is one flag, assigned a bit by declaration order (LSB-first: the
-//! first field is `1 << 0`), or pinned with `#[flag(N)]`.
+//! first field is `1 << 0`), or pinned with `#[flag(N)]`. Names at the same
+//! position are aliases. Setting either changes the same bit. `iter()` visits
+//! each declaration in order, including aliases, so use `bits().count_ones()`
+//! to count distinct set bits (including unnamed ones).
 //!
 //! ```
 //! use bnb::bitflags;

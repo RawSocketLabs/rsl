@@ -21,30 +21,40 @@ struct Message {
 
 fn main() {}
 
+/// Raw names still occupy the same namespace.
 #[derive(bnb::Builder)]
 struct Duplicate {
+    /// First claim on the method name.
     first: u8,
+
+    /// Field that collides with a generated name.
     #[builder(setter = "r#first")]
     second: u8,
 }
 
+/// A setter cannot replace a state transition.
 #[derive(bnb::Builder)]
 #[builder(state = ())]
 struct Transition {
+    /// Field that collides with a generated name.
     #[builder(setter = "map_state")]
     tag: u8,
 }
 
+/// A skipped setter still needs storage.
 #[derive(bnb::Builder)]
 #[builder(state = ())]
 struct Storage {
+    /// Field that collides with a generated name.
     #[builder(skip_setter)]
     builder_state: u8,
 }
 
+/// A typed finish still reserves build.
 #[derive(bnb::Builder)]
 #[builder(error = bnb::BuilderError)]
 struct Validated {
+    /// Field that collides with a generated name.
     #[builder(setter = "build")]
     tag: u8,
 }

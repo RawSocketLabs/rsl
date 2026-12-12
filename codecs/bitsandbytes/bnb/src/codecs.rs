@@ -227,8 +227,9 @@ pub mod cstring {
     }
 }
 
-/// Length-prefixed UTF-8 strings — a [`CountPrefix`](crate::bitstream::CountPrefix) integer
-/// counting the **bytes**, then that many bytes of UTF-8.
+/// Byte-length-prefixed UTF-8 strings and lists. A [`CountPrefix`](crate::bitstream::CountPrefix)
+/// integer gives the body length in bytes. Use [`read_list`](prefixed::read_list) and
+/// [`write_list`](prefixed::write_list) for collections of encoded items.
 ///
 /// Generic over the prefix type: any type the
 /// [`#[brw(count_prefix = …)]`](macro@crate::bin) directive accepts, including the
@@ -259,6 +260,7 @@ pub mod cstring {
 /// `u128` prefix narrows through `usize` on read — see
 /// [`CountPrefix::to_count`](crate::bitstream::CountPrefix::to_count).)
 pub mod prefixed {
+    pub use crate::bitstream::sized_list::{read_list, read_list_body, write_list};
     use crate::bitstream::{BitError, CountPrefix, Sink, Source};
     use alloc::string::String;
 

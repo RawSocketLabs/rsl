@@ -37,6 +37,7 @@ pub(super) fn bin_struct_codec(args: &BinArgs, s: &ItemStruct) -> syn::Result<To
         ("magic", args.magic.is_some()),
         ("ctx", !args.ctx.is_empty()),
         ("validate", args.validate.is_some()),
+        ("validate_counts", args.validate_counts),
         ("tag", args.tag.is_some()),
     ] {
         if set {

@@ -49,6 +49,7 @@ mod limited;
 #[cfg(feature = "std")]
 mod seek;
 mod sink;
+pub(crate) mod sized_list;
 mod source;
 #[cfg(feature = "std")]
 mod stream;

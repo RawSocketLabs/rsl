@@ -2,7 +2,7 @@
 //! of seeks and reads (any width, any bit offset, past the end, after an error) returns the
 //! same values, the same errors, and the same cursor. `SeekReader` is the reference — it
 //! re-seeks absolutely before every read, so it cannot be fooled by stale position state.
-//! Every successful value is also checked against the in-memory `BitReader`, which shares
+//! Every read starting within the input is also checked against the in-memory `BitReader`, which shares
 //! neither reader's I/O path, so a bug common to both seek readers still fails.
 //!
 //! The second property widens that to the whole ladder for the operations every `Source`
@@ -20,6 +20,28 @@ mod property {
     use proptest::prelude::*;
     use proptest::test_runner::RngSeed;
     use std::io::Cursor;
+
+    #[test]
+    fn short_reads_report_the_available_bits_and_do_not_advance() {
+        fn check(mut reader: impl Source) {
+            reader.seek_to_bit(3).unwrap();
+            let err = reader.read_bits(16).unwrap_err();
+            assert_eq!(
+                err.kind,
+                bnb::ErrorKind::UnexpectedEof {
+                    needed: 16,
+                    remaining: 5
+                }
+            );
+            assert_eq!(reader.bit_pos(), 3);
+            assert_eq!(reader.read_bits(5).unwrap(), 31);
+            reader.seek_to_bit(9).unwrap();
+            assert_eq!(reader.read_bits(0).unwrap(), 0);
+            assert_eq!(reader.bit_pos(), 9);
+        }
+        check(SeekReader::new(Cursor::new([0xff])));
+        check(BufSeekReader::new(Cursor::new([0xff])));
+    }
 
     /// One step against both readers.
     #[derive(Clone, Debug)]
@@ -95,12 +117,11 @@ mod property {
             for (i, op) in ops.iter().enumerate() {
                 let at = reference.bit_pos();
                 let expected = apply(&mut reference, op, len * 8);
-                // `BitReader` bounds-checks seeks, so a seek (or zero-width read) past the end
-                // succeeds only on the seek readers; any bit-consuming success must agree.
-                let consumes = !matches!(op, Op::Seek(_) | Op::Bits(0));
-                if consumes && expected.is_ok() {
+                // Only seek readers can begin past the end. In bounds, compare
+                // all reads against the independent slice oracle, including EOF.
+                if !matches!(op, Op::Seek(_)) && at <= len * 8 {
                     let mut oracle = BitReader::with_layout(&data_ref, layout);
-                    oracle.seek_to_bit(at).expect("a successful read started in bounds");
+                    oracle.seek_to_bit(at).expect("the read started in bounds");
                     let independent = apply(&mut oracle, op, len * 8);
                     prop_assert_eq!(&expected, &independent, "step {} ({:?}) disagrees with BitReader", i, op);
                 }

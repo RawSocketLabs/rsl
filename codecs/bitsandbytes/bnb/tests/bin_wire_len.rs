@@ -118,8 +118,12 @@ mod macro_ {
             len: WireLen::auto(),
             items: vec![0u8; 300],
         };
+        let mut writer = bnb::BitWriter::new();
+        writer.write(1u16).unwrap();
+        let error = bnb::BitEncode::bit_encode(&c, &mut writer).unwrap_err();
+        assert_eq!((error.at, error.field), (16, Some("len")));
         assert_eq!(
-            c.to_bytes().unwrap_err().kind,
+            error.kind,
             bnb::ErrorKind::CountOutOfRange {
                 count: 300,
                 bits: 8
@@ -183,6 +187,24 @@ mod macro_ {
         assert_eq!(back.header.qdcount, WireLen::set(3));
         assert_eq!(back.header.ancount, WireLen::set(1));
         assert_eq!(back.to_bytes().unwrap(), wire);
+    }
+
+    #[test]
+    fn nested_overflow_names_the_count_at_the_enclosing_write() {
+        let msg = Msg {
+            header: Hdr {
+                id: 0,
+                qdcount: WireLen::auto(),
+                ancount: WireLen::auto(),
+            },
+            questions: Vec::new(),
+            answers: vec![0; 65536],
+        };
+        let mut writer = bnb::BitWriter::new();
+        writer.write(0u8).unwrap();
+        let err = bnb::BitEncode::bit_encode(&msg, &mut writer).unwrap_err();
+        assert_eq!((err.at, err.field), (8, Some("ancount")));
+        assert_eq!(writer.bit_len(), 8);
     }
 
     /// Nested count field positioned by its parent. Deriving the count must preserve the

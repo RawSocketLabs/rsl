@@ -1,0 +1,11 @@
+error: packed types do not support generic parameters
+ --> tests/ui/packed_generics.rs:6:16
+  |
+6 | struct Register<T> {
+  |                ^^^
+
+error: packed types do not support where clauses
+  --> tests/ui/packed_generics.rs:14:14
+   |
+14 | struct Flags where u8: Copy {
+   |              ^^^^^^^^^^^^^^

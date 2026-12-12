@@ -8,4 +8,4 @@ error[E0080]: evaluation panicked: tag literal does not fit its context type
  --> tests/ui/bin_named_tag_overflow.rs:6:1
   |
 6 | #[bin(ctx(fid: u8, code: Opcode))]
-  | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ evaluation of `Message::decode_with::_` failed here
+  | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ evaluation of `<Message as bnb::DecodeWith<MessageCtx>>::decode_with::_` failed here

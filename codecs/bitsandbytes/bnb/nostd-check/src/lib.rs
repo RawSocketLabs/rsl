@@ -22,6 +22,18 @@ use alloc::vec::Vec;
 // the macro-generated `::renamed_bnb::…` paths resolve via `proc-macro-crate`.
 use renamed_bnb::{BitEnum, BitError, NormalizeEnumAliases, bin, bitfield, u4};
 
+/// Both collection prefixes must work with a renamed no_std dependency.
+#[bin(big, validate_counts)]
+pub struct Lists {
+    /// Prefix counts elements.
+    #[brw(count_prefix = u8)]
+    bytes: Vec<u8>,
+
+    /// Prefix counts encoded bytes.
+    #[brw(size_prefix = u16)]
+    words: Vec<u16>,
+}
+
 /// Packed byte used to exercise generated bitfield accessors without std.
 #[bitfield(u8, bits = msb)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

@@ -10,6 +10,16 @@ bit/int/enum crates that inspired this one) [`ACKNOWLEDGMENTS.md`](ACKNOWLEDGMEN
 
 [`bnb::guide`]: https://docs.rs/bitsandbytes/latest/bnb/guide/
 
+## After 0.12.0
+
+- [x] `setter = "name"` and `skip_setter` customize generated field methods.
+- [x] `#[bin(validate_counts)]` reuses the declared prefix widths during
+      construction and explicit revalidation, including in TLS and aTrust.
+- [x] `#[brw(size_prefix = P)]` frames a list by encoded byte length. The TLS
+      certificate chain and cipher-suite and signature-scheme lists use it.
+- [ ] General trailing fields need a reliable end-of-message contract. A
+      short physical source can end inside an unfinished logical region.
+
 ## 0.10.0 — whole-crate review (release candidate)
 
 - [x] The fixes, measurements and owner decisions of the 2026-11-10 review
@@ -251,12 +261,14 @@ match sites; a 0.10 → 0.11 section in `guide::upgrading`; the libsdr check rep
 
 Audit follow-ups (not silently waived or bundled into this feature):
 
-- [ ] Define explicit field-width versus logical/raw-type truncation policy before 1.0.
-- [ ] Define duplicate bitflag-position aliases and iteration semantics.
+- [x] Explicit packed slots keep masking on raw accessors. Opt into
+      `#[builder(validate_widths)]` for checked construction. Custom views retain
+      their own conversion policy and cannot request this check.
+- [x] Duplicate flag positions are aliases. Iteration visits every declared name.
 - [ ] General encode-once sizing for position/layout/scratch-dependent `auto_len(bytes)`;
       current support requires retry-safe, state-independent encoded length.
-- [ ] Replace `SeekReader`'s tiny per-scalar heap scratch after focused evidence; clarify
-      zero-width I/O behavior. Measure cumulative macro-offset expansion before optimizing it.
+- [x] Both seek readers use stack scratch and zero-width reads do no I/O.
+- [ ] Measure cumulative macro-offset expansion before optimizing it.
 - [ ] Improve diagnostics for fixed-array widths exceeding the `u32` bit-length domain.
 - [ ] Normalize custom incomplete errors across other finite entry points; the new
       `IncompleteAtEof` contract currently covers `BitBuf`/`BinCodec` finite attempts only.
@@ -272,8 +284,8 @@ Audit follow-ups (not silently waived or bundled into this feature):
       `with_*`/`set_*`, order-respecting `to_bytes`/`from_bytes` (the declared `bytes`) plus the
       endianness-explicit `to_be_bytes`/`to_le_bytes` override; nests in other bitfields and in `#[bin]`;
       `From` both ways over the backing integer.
-- [ ] **`#[bitfield]` on a generic struct** — generics and `where` clauses are silently dropped
-      (`struct Reg<T>` expands non-generic). Reject them with a spanned error.
+- [x] `#[bitfield]` and `#[bitflags]` reject unsupported generics and where clauses
+      before replacing the declared type.
 - [x] **`#[derive(BitEnum)]`** — enum ⇄ integer at a chosen width; `#[catch_all]`
       (lossless, dual-use) or `closed` (asserted closed set); a non-exhaustive enum
       with neither is a compile error; `num_enum`-parity `From`/`TryFrom` for
@@ -368,10 +380,8 @@ Audit follow-ups (not silently waived or bundled into this feature):
       correct over shared cursors (`&File`).
 - [x] `BufSeekReader<R: Read + Seek>` — owned, buffered counterpart: tracks the offset and seeks
       (relative, buffer-preserving) only on a jump. Same values and errors as `SeekReader`.
-- [ ] Seek-reader EOF detail (pre-existing, kept for parity; DESIGN §14): both seek readers
-      report `UnexpectedEof { remaining: 0 }` whatever remains, and a zero-width read at a sub-byte
-      offset touches (and can fail on) the next byte, unlike `BitReader`. Aligning them changes
-      observable errors: decide before 1.0.
+- [x] Seek readers report the same available bit count as a slice at EOF.
+      A short multi-byte read can replay the span to establish the shortfall.
 - [x] `BytesReader`/`BytesWriter` — zero-copy `bytes`-crate framing (opt-in `bytes`
       feature).
 - [x] `BinCodec<T>` — a `tokio_util::codec` `Decoder`/`Encoder` for any `#[bin]` message: drives
@@ -536,20 +546,12 @@ blocks 1.0.
       rustdoc comparison cannot detect macro-expansion or behavioral changes.
       Advance the explicit baseline deliberately after release.
 - [ ] Lock the MSRV (1.85) and feature-flag set as part of the contract.
-- [ ] **Decode depth budget.** A self-containing message type recurses natively to an
-      input-chosen depth and can overflow the stack (an uncatchable abort; DESIGN §11.4).
-      Design a depth limit that returns a `BitError` instead — a counter on the `Source` or
-      in generated code — and measure it against the §13 instruction-count gate before
-      adopting, since it sits on every nested decode.
-- [ ] **`BitError` size, decided with the error-type review above.** `ErrorKind::BadMagic
-      { expected: u128, found: u128 }` holds `BitError` at 80 bytes, align 16. Boxing the pair
-      measured (0.9.0 review, rustc 1.99.1, scratch tree): 48 bytes, a generated enum
-      `decode_with` frame 1784 → 1128 B and code 5856 → 4847 B, truncated-input error path
-      25.1 → 20.5 ns, no success-path gain above noise. Not taken on its own: it breaks a
-      public variant for no hot-path win, so it rides with the `Convert` typing change.
+- [x] `MAX_DECODE_DEPTH` bounds generated element loops, including byte-length
+      lists. Non-empty nested lists charge one level and release it on return.
+- [x] The 0.11 error review reduced `BitError` to 56 bytes on x86_64 (DESIGN §27).
 - [ ] A ready-made `internet_checksum` (RFC 1071) helper, surfaced by dogfooding (§A).
-- [ ] Plain `BitEncode` for `ctx` types whose encode needs no context (surfaced by
-      `protocols/ROADMAP.md`).
+- [x] Context-only decoding retains plain `BitEncode` when encoding does not
+      use context. See the dispatch tests for mixed tag and signature selection.
 - [ ] A buffer-owning, transport-free framer (surfaced by `protocols/ROADMAP.md`).
 
 ### D. Docs & migration
@@ -626,10 +628,9 @@ The examples suite exercises the public API on real formats (DNS, IPv4, AIS, CAN
       whole triad — the prefix sizes the `Vec` on read and is recomputed from `len()` on write
       (derived, never stored). Scope notes: **adjacent-prefix only** (DNS's grouped header counts
       keep the triad — the counts aren't adjacent to their `Vec`s); **element-count semantics**
-      (a byte-length prefix — DNS `rdlength` — is a different read loop; a `size_prefix` sibling
-      is deferred until a port demands it). Bonuses over the hand-written triad: encode is
-      **checked** (`len() > prefix::MAX` is a `BitError::Convert`, where `as u8` silently
-      truncated) and **any `Bits` prefix type** works, incl. `uN` (a `u12` prefix is 12 bits on
+      (use `size_prefix` for a byte length). Counts are checked on encode
+      with `CountOutOfRange` and optionally on build with `validate_counts`.
+      All `CountPrefix` types are supported, including `uN` (a `u12` prefix is 12 bits on
       the wire — the raw triad's `count = n` can't even compile for a `uN`). Pure desugar, so the
       adversarial-count protections inherit; property-tested byte-identical to the triad
       (`fuzz_roundtrip.rs`), full matrix in `tests/bin_count_prefix.rs`. Adopted by the
@@ -794,12 +795,9 @@ The examples suite exercises the public API on real formats (DNS, IPv4, AIS, CAN
       std, since the default carries a value; (3) per-field `#[default(<expr>)]` composing into a
       real `Default` impl for `#[bin]`/`#[bitfield]` structs (today only the builder-only
       `#[builder(default = expr)]` exists, and bitfields get an all-zero `Default`).
-- [ ] **[correctness] `ctx` enum with tag plus variable-width/fallback magic does not compile.**
-      The generated `impl DecodeWith … fn decode_with<S: Source>` calls the inherent
-      `decode_with<S: SeekSource>` the probe path requires (E0277). Repro: `#[bin(big, ctx(sel:
-      u8), tag = sel)] enum E { #[bin(tag = 1)] T(u8), #[bin(magic = b"A")] M(u8), #[bin(magic =
-      b"CDE")] N }`. Pre-existing; found in the `DESIGN.md` §13 review. Until fixed, a hybrid
-      dispatch miss with `observed() == None` is unreachable.
+- [x] Context enums with mixed-width signatures share dispatch through
+      `DecodeWith`. Direct calls retain the seekable bound and nested context
+      fields use the trait. See `bin_enum` for both paths.
 - [x] **[perf] Context-free enum `decode_exact` specialization** *(closed 2026-11-12, not built)*. Emitting the decode body
       through `decode_exact_with` cut slice-path rejection ~28% and four-byte success ~23%
       (`DESIGN.md` §13) but duplicates every enum's decode body. Needs its own gate and an enum

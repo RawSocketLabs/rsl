@@ -1507,6 +1507,9 @@ pub fn bnb::codecs::leb128::parse<S: bnb::Source, T: bnb::codecs::leb128::Varint
 pub fn bnb::codecs::leb128::write<K: bnb::Sink, T: bnb::codecs::leb128::Varint>(&T, &mut K) -> core::result::Result<(), bnb::BitError>
 pub mod bnb::codecs::prefixed
 pub fn bnb::codecs::prefixed::parse_string<S: bnb::Source, P: bnb::bitstream::CountPrefix>(&mut S) -> core::result::Result<alloc::string::String, bnb::BitError>
+pub fn bnb::codecs::prefixed::read_list<S: bnb::Source, P: bnb::bitstream::CountPrefix, T: bnb::BitDecode>(&mut S) -> core::result::Result<alloc::vec::Vec<T>, bnb::BitError>
+pub fn bnb::codecs::prefixed::read_list_body<S: bnb::Source, T: bnb::BitDecode>(&mut S, usize) -> core::result::Result<alloc::vec::Vec<T>, bnb::BitError>
+pub fn bnb::codecs::prefixed::write_list<K: bnb::Sink, P: bnb::bitstream::CountPrefix, T: bnb::BitEncode>(&[T], &mut K) -> core::result::Result<(), bnb::BitError>
 pub fn bnb::codecs::prefixed::write_string<K: bnb::Sink, P: bnb::bitstream::CountPrefix>(&str, &mut K) -> core::result::Result<(), bnb::BitError>
 pub mod bnb::error
 #[non_exhaustive] pub enum bnb::error::WidthError

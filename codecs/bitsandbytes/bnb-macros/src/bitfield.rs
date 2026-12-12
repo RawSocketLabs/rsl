@@ -277,6 +277,7 @@ pub(crate) fn expand(attr: TokenStream, item: TokenStream) -> TokenStream {
 #[allow(clippy::too_many_lines)]
 fn expand_inner(args: &Args, item: &ItemStruct) -> syn::Result<TokenStream2> {
     let bnb = crate::bnb_path();
+    crate::check_packed_generics(&item.generics)?;
     let name = &item.ident;
     let vis = &item.vis;
     let backing = &args.backing;
@@ -285,7 +286,6 @@ fn expand_inner(args: &Args, item: &ItemStruct) -> syn::Result<TokenStream2> {
     // Generate accessors and the optional builder before packing erases the logical fields.
     let (derive_paths, mut other_attrs, has_debug) = split_outer_attrs(&item.attrs)?;
     let assembly = builder::Assembly::take(&mut other_attrs)?;
-    let has_builder = assembly.is_some();
     let derive_attr = if derive_paths.is_empty() {
         quote!()
     } else {
@@ -293,7 +293,7 @@ fn expand_inner(args: &Args, item: &ItemStruct) -> syn::Result<TokenStream2> {
     };
 
     let fields = collect_fields(item)?;
-    reject_name_collisions(&fields, has_builder)?;
+    reject_name_collisions(&fields, assembly.is_some())?;
     let manual = fields.iter().any(|f| matches!(f.spec, Spec::Range(..)));
     if manual && !fields.iter().all(|f| matches!(f.spec, Spec::Range(..))) {
         return Err(syn::Error::new_spanned(
@@ -606,7 +606,29 @@ fn expand_inner(args: &Args, item: &ItemStruct) -> syn::Result<TokenStream2> {
         (quote!(to_le_bytes), quote!(from_le_bytes), "le")
     };
 
-    let builder_ts = if has_builder {
+    let builder_ts = if let Some(options) = &assembly {
+        let mut checks = TokenStream2::new();
+        if options.validate_widths {
+            for f in &fields {
+                if f.view.is_some() {
+                    return Err(syn::Error::new_spanned(
+                        &f.ident,
+                        "`validate_widths` cannot validate a `view` conversion; validate the logical value in a custom builder",
+                    ));
+                }
+                if matches!(f.spec, Spec::Inferred) {
+                    continue;
+                }
+                let id = &f.ident;
+                let mask = mask_ident(f);
+                let message = format!("{} exceeds its bit width", crate::printed(id));
+                checks.extend(quote! {
+                    if #bnb::__private::Bits::into_bits(#id) > #name::#mask {
+                        return ::core::result::Result::Err(#bnb::BuilderError::invalid(#message));
+                    }
+                });
+            }
+        }
         let bfields: Vec<BField> = fields
             .iter()
             .map(|f| BField {
@@ -620,7 +642,7 @@ fn expand_inner(args: &Args, item: &ItemStruct) -> syn::Result<TokenStream2> {
             name,
             vis,
             &bfields,
-            BuildKind::Bitfield,
+            BuildKind::Bitfield(checks),
             None,
             assembly.as_ref(),
         )?

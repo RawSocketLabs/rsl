@@ -116,7 +116,7 @@
 //! assert_eq!(Msg::decode_exact(&[0x02, 5, 6]).unwrap().items, vec![5, 6]);
 //! ```
 //!
-//! Any [`Bits`](crate::Bits) type works as the prefix — a `uN` occupies its declared
+//! Any [`CountPrefix`](crate::bitstream::CountPrefix) type works as the prefix — a `uN` occupies its declared
 //! width, so a `count_prefix = u12` puts a true 12-bit count on the wire. Encode is
 //! **checked**: a collection too long for the prefix is a [`BitError`](crate::BitError)
 //! (`CountOutOfRange`), never a silently wrapped count (which is what a hand-written
@@ -137,6 +137,42 @@
 //! `rdlength`), or when you want to *forge* a disagreeing length — reach for [`WireLen`](crate::WireLen),
 //! below.
 //!
+//! # Validating counts
+//!
+//! Add `#[bin(validate_counts)]` on a named struct with `count_prefix` fields
+//! to check their lengths at build time and through `validate()` and
+//! `is_valid()`. Checks run in declaration order before any `validate = path`
+//! hook. This requires a generated builder with its ordinary finish. Decode
+//! stays permissive and encoding always checks the emitted counts.
+//!
+//! ```
+//! #[bnb::bin(big, validate_counts)]
+//! struct Payload { #[brw(count_prefix = u8)] data: Vec<u8> }
+//! let mut p = Payload::builder().data(vec![0; 255]).build().unwrap();
+//! p.data.push(0);
+//! assert!(!p.is_valid());
+//! assert!(p.to_bytes().is_err());
+//! ```
+//!
+//! # `size_prefix` — a list measured in bytes
+//!
+//! Use `#[brw(size_prefix = P)]` for an adjacent prefix counting the encoded
+//! bytes of the entire list. The first element must start on a byte boundary.
+//! Elements must make progress and collectively fill a whole number of bytes.
+//! A truncated element cannot read into the field that follows the list.
+//!
+//! ```
+//! #[bnb::bin(big)]
+//! struct Words { #[brw(size_prefix = u16)] words: Vec<u16> }
+//! let packet = Words { words: vec![1, 2] };
+//! assert_eq!(packet.to_bytes().unwrap(), [0, 4, 0, 1, 0, 2]);
+//! ```
+//!
+//! The [list writer](crate::codecs::prefixed::write_list) stages the body once
+//! using the enclosing layout, position and scratch state. Length is checked
+//! during encoding. `validate_counts` only checks element counts. Use a custom
+//! validator when a builder also needs to check encoded byte sizes.
+//!
 //! # `WireLen` — an auto-deriving, overridable length/count
 //!
 //! [`WireLen<T>`](crate::WireLen) is a length field that is either `auto()` (derive at
@@ -151,6 +187,8 @@
 //!   enclosing struct — a count nested in a sub-struct that sizes a sibling collection. The
 //!   targeted sub-struct must be `Clone` (it is filled through a clone at encode), and an
 //!   `auto_len` target may carry only positioning directives, no other codec directive.
+//!   Overflow names the nested count and reports the enclosing field's start,
+//!   where the check runs before any part of that field is written.
 //!
 //! ```
 //! use bnb::{bin, WireLen};

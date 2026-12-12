@@ -103,6 +103,19 @@ impl<S: Source> Source for LimitedSource<'_, S> {
     fn __bnb_depth(&mut self) -> &mut u16 {
         self.source.__bnb_depth()
     }
+    // Reborrow the same source with a tighter window. Reject a length that
+    // would let a child read or seek outside its parent's declared bounds.
+    fn __bnb_read_list_body<T: super::BitDecode>(
+        &mut self,
+        len: usize,
+    ) -> Result<Vec<T>, BitError> {
+        let remaining = self.remaining_bits();
+        if len > remaining / 8 {
+            return Err(self.past_end(len.saturating_mul(8), remaining));
+        }
+        super::sized_list::decode_region(self.source.limit_bytes(len)?)
+    }
+
     // Inline, so a generated decoder's constant width reaches the wrapped reader's fast
     // paths through the window check; the boundary error is built out of line.
     #[inline]

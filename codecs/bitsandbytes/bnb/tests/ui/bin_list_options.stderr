@@ -1,0 +1,37 @@
+error: `validate_counts` needs at least one `count_prefix` field
+ --> tests/ui/bin_list_options.rs:5:8
+  |
+5 | struct NoCounts {
+  |        ^^^^^^^^
+
+error: `size_prefix` and `count_prefix` are mutually exclusive
+  --> tests/ui/bin_list_options.rs:13:5
+   |
+13 | /     /// Two prefix directives on a single field.
+14 | |     #[brw(size_prefix = u8, count_prefix = u16)]
+15 | |     values: Vec<u16>,
+   | |____________________^
+
+error: `size_prefix` owns the field codec and length
+  --> tests/ui/bin_list_options.rs:23:25
+   |
+23 |     #[brw(size_prefix = u8)]
+   |                         ^^
+
+error: `size_prefix` needs a named `Vec<_>` field
+  --> tests/ui/bin_list_options.rs:31:25
+   |
+31 |     #[brw(size_prefix = u8)]
+   |                         ^^
+
+error: `validate_widths` requires a packed bitfield
+  --> tests/ui/bin_list_options.rs:38:8
+   |
+38 | struct Unpacked {
+   |        ^^^^^^^^
+
+error: `validate_widths` cannot validate a `view` conversion; validate the logical value in a custom builder
+  --> tests/ui/bin_list_options.rs:50:5
+   |
+50 |     projected: u8,
+   |     ^^^^^^^^^

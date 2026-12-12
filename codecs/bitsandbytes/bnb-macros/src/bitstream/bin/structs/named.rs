@@ -62,8 +62,20 @@ pub(in crate::bitstream::bin) fn bin_struct(
     // Desugar `#[brw(count_prefix = <Ty>)]` into the temp+calc+count triad before any
     // generator sees the fields (a tuple struct no-ops here and errors just below).
     let mut s_desugared = s.clone();
+    let mut checks = TokenStream2::new();
     if let Fields::Named(named) = &mut s_desugared.fields {
-        desugar_count_prefix(&bnb, &mut named.named, CountPrefixSite::Struct)?;
+        desugar_count_prefix(
+            &bnb,
+            &mut named.named,
+            CountPrefixSite::Struct,
+            args.validate_counts.then_some(&mut checks),
+        )?;
+        if args.validate_counts && checks.is_empty() {
+            return Err(syn::Error::new_spanned(
+                &s.ident,
+                "`validate_counts` needs at least one `count_prefix` field",
+            ));
+        }
     }
     let s = &s_desugared;
     let Fields::Named(full_fields) = &s.fields else {
@@ -142,9 +154,11 @@ pub(in crate::bitstream::bin) fn bin_struct(
     // normal stored field now), with its `#[reserved]`/`#[reserved_with]` attr stripped.
     let mut clean = s.clone();
     let assembly = crate::builder::Assembly::take(&mut clean.attrs)?;
-    if assembly.as_ref().is_some_and(|options| {
-        args.no_builder || (args.validate.is_some() && options.private_finish())
-    }) {
+    let validates = args.validate.is_some() || args.validate_counts;
+    if assembly
+        .as_ref()
+        .is_some_and(|options| args.no_builder || (validates && options.private_finish()))
+    {
         return Err(syn::Error::new_spanned(
             &s.ident,
             "a requested builder conflicts with `no_builder`, and a custom finish conflicts with `validate`",
@@ -197,7 +211,7 @@ pub(in crate::bitstream::bin) fn bin_struct(
     // `validate` hook via `builder::generate`'s post_build). `temp` fields are absent;
     // a reserved field is present but optional, defaulting to its spec value.
     let builder = if (args.read_only && assembly.is_none()) || args.no_builder {
-        if args.validate.is_some() {
+        if validates {
             return Err(syn::Error::new_spanned(
                 &s.ident,
                 "`validate` needs the builder; it is incompatible with `read_only`/`no_builder`",
@@ -207,11 +221,11 @@ pub(in crate::bitstream::bin) fn bin_struct(
     } else {
         // `validate`: run the soundness check on the built value; a failure is a
         // `BuilderError::Invalid`. The parser stays permissive (decode never runs it).
-        let post_build = args.validate.as_ref().map(|path| {
+        let post_build = validates.then(|| {
             quote! {
                 // `format!` through the runtime's re-export: `.to_string()` needs the
                 // `ToString` prelude, which a `#![no_std]` consumer does not have.
-                (#path)(&__bnb_value).map_err(|__bnb_e| {
+                __bnb_value.validate().map_err(|__bnb_e| {
                     #bnb::BuilderError::invalid(#bnb::__private::format!("{}", __bnb_e))
                 })?;
             }
@@ -265,12 +279,27 @@ pub(in crate::bitstream::bin) fn bin_struct(
     // `validate = path` is also exposed as re-runnable methods: `build()` checks once at
     // construction, but the value can be mutated before sending — `validate()`/`is_valid()`
     // re-check on demand (always current, never a stale flag).
-    let validate_methods = if let Some(path) = &args.validate {
+    let validate_methods = if validates {
+        let validation = if args.validate_counts {
+            let custom = args.validate.as_ref().map(|path| {
+                quote! {
+                    (#path)(self).map_err(|e| #bnb::__private::format!("{}", e))?;
+                }
+            });
+            quote! {
+                #checks
+                #custom
+                ::core::result::Result::<(), #bnb::__private::String>::Ok(())
+            }
+        } else {
+            let path = &args.validate;
+            quote!((#path)(self))
+        };
         let vis = &s.vis;
         let name = &s.ident;
         quote! {
             impl #name {
-                #[doc = "Re-run the `#[bin(validate = …)]` soundness check against the current value."]
+                #[doc = "Re-run the declared count and validation checks against the current value."]
                 #[doc = "`build()` runs it once at construction; call this before sending if the value"]
                 #[doc = "may have been mutated since. It checks **semantic** soundness — by convention"]
                 #[doc = "not `calc`/`reserved` fields, which are representational (normalized by"]
@@ -279,9 +308,9 @@ pub(in crate::bitstream::bin) fn bin_struct(
                 #[doc = "# Errors"]
                 #[doc = "The validator's error when the value is unsound."]
                 #vis fn validate(&self) -> ::core::result::Result<(), impl ::core::fmt::Display> {
-                    (#path)(self)
+                    #validation
                 }
-                #[doc = "Whether the `#[bin(validate = …)]` check passes for the current value —"]
+                #[doc = "Whether validation passes for the current value —"]
                 #[doc = "computed on demand, so it never goes stale after a mutation."]
                 #[must_use]
                 #vis fn is_valid(&self) -> bool {

@@ -127,6 +127,64 @@ pub(in crate::bitstream) fn field_read_stmt(
     Ok(quote!(#pre #body #post))
 }
 
+/// Decode a byte-delimited region or a counted sequence of elements.
+fn read_collection(f: &syn::Field, br: &FieldBr, elem: &syn::Type) -> syn::Result<TokenStream2> {
+    let bnb = crate::bnb_path();
+    let id = f.ident.as_ref().expect("named field");
+    let id_str = crate::printed(id);
+    let ty = &f.ty;
+    if let Some(prefix) = &br.size_prefix {
+        return Ok(
+            quote!(let #id: #ty = #bnb::codecs::prefixed::read_list::<_, #prefix, _>(__bnb_r)
+            .map_err(|e| e.in_field(#id_str))?;),
+        );
+    }
+    let count = br.count.as_ref().ok_or_else(|| {
+        syn::Error::new_spanned(f, "a `Vec<_>` field needs `#[br(count = <expr>)]`")
+    })?;
+    // Explicit expressions need the same host-width protection as CountPrefix.
+    // Evaluate once; reject negative/oversized counts before touching the payload.
+    let checked_count = checked_usize(count, id, &count_not_a_usize());
+    let Some(names) = &br.ctx else {
+        return Ok(quote! {
+            let #id = {
+                let __bnb_n = #checked_count;
+                <#elem as #bnb::__private::BitDecode>::decode_vec(__bnb_r, __bnb_n)
+                    .map_err(|e| e.in_field(#id_str))?
+            };
+        });
+    };
+    // Read one element into `__bnb_e`, pinning its type so inference can't drift.
+    let lit = ctx_literal(&ctx_struct_ty(elem)?, names, None);
+    let read_elem = quote! {
+        let __bnb_e = <#elem as #bnb::DecodeWith<_>>::decode_with(__bnb_r, #lit)
+            .map_err(|e| e.in_field(#id_str))?;
+    };
+    // No untrusted pre-allocation: `count` is attacker-controlled, so grow the
+    // Vec by pushing. Require progress: zero-width/custom codecs need not consume input.
+    Ok(quote! {
+        let #id = {
+            let __bnb_n = #checked_count;
+            // One level deeper for the depth budget; the closure returns this loop's errors.
+            #bnb::__private::nested_vec(__bnb_r, __bnb_n, |__bnb_r| {
+                    let mut __bnb_v: #bnb::__private::Vec<#elem> = #bnb::__private::Vec::new();
+                    for _ in 0..__bnb_n {
+                        let __bnb_start = #bnb::__private::Source::bit_pos(__bnb_r);
+                        #read_elem
+                        if #bnb::__private::Source::bit_pos(__bnb_r) <= __bnb_start {
+                            return ::core::result::Result::Err(#bnb::__private::BitError::new(
+                                #bnb::__private::ErrorKind::NoProgress, __bnb_start,
+                            ).in_field(#id_str));
+                        }
+                        __bnb_v.push(__bnb_e);
+                    }
+                    ::core::result::Result::Ok(__bnb_v)
+                })
+                .map_err(|e| e.in_field(#id_str))?
+        };
+    })
+}
+
 /// The core decode statement (without positioning).
 fn field_read_core(f: &syn::Field, br: &FieldBr) -> syn::Result<TokenStream2> {
     let bnb = crate::bnb_path();
@@ -182,50 +240,7 @@ fn field_read_core(f: &syn::Field, br: &FieldBr) -> syn::Result<TokenStream2> {
             .map_err(|e| e.in_field(#id_str))?;));
     }
     if let Some(elem) = vec_elem(f) {
-        let count = br.count.as_ref().ok_or_else(|| {
-            syn::Error::new_spanned(f, "a `Vec<_>` field needs `#[br(count = <expr>)]`")
-        })?;
-        // Explicit expressions need the same host-width protection as CountPrefix.
-        // Evaluate once; reject negative/oversized counts before touching the payload.
-        let checked_count = checked_usize(count, id, &count_not_a_usize());
-        let Some(names) = &br.ctx else {
-            return Ok(quote! {
-                let #id = {
-                    let __bnb_n = #checked_count;
-                    <#elem as #bnb::__private::BitDecode>::decode_vec(__bnb_r, __bnb_n)
-                        .map_err(|e| e.in_field(#id_str))?
-                };
-            });
-        };
-        // Read one element into `__bnb_e`, pinning its type so inference can't drift.
-        let lit = ctx_literal(&ctx_struct_ty(elem)?, names, None);
-        let read_elem = quote! {
-            let __bnb_e = <#elem>::decode_with(__bnb_r, #lit)
-                .map_err(|e| e.in_field(#id_str))?;
-        };
-        // No untrusted pre-allocation: `count` is attacker-controlled, so grow the
-        // Vec by pushing. Require progress: zero-width/custom codecs need not consume input.
-        Ok(quote! {
-            let #id = {
-                let __bnb_n = #checked_count;
-                // One level deeper for the depth budget; the closure returns this loop's errors.
-                #bnb::__private::nested_vec(__bnb_r, __bnb_n, |__bnb_r| {
-                        let mut __bnb_v: #bnb::__private::Vec<#elem> = #bnb::__private::Vec::new();
-                        for _ in 0..__bnb_n {
-                            let __bnb_start = #bnb::__private::Source::bit_pos(__bnb_r);
-                            #read_elem
-                            if #bnb::__private::Source::bit_pos(__bnb_r) <= __bnb_start {
-                                return ::core::result::Result::Err(#bnb::__private::BitError::new(
-                                    #bnb::__private::ErrorKind::NoProgress, __bnb_start,
-                                ).in_field(#id_str));
-                            }
-                            __bnb_v.push(__bnb_e);
-                        }
-                        ::core::result::Result::Ok(__bnb_v)
-                    })
-                    .map_err(|e| e.in_field(#id_str))?
-            };
-        })
+        read_collection(f, br, elem)
     } else {
         if br.count.is_some() {
             return Err(syn::Error::new_spanned(
@@ -235,8 +250,10 @@ fn field_read_core(f: &syn::Field, br: &FieldBr) -> syn::Result<TokenStream2> {
         }
         if let Some(names) = &br.ctx {
             let lit = ctx_literal(&ctx_struct_ty(ty)?, names, None);
-            Ok(quote!(let #id = <#ty>::decode_with(__bnb_r, #lit)
-                .map_err(|e| e.in_field(#id_str))?;))
+            Ok(
+                quote!(let #id = <#ty as #bnb::DecodeWith<_>>::decode_with(__bnb_r, #lit)
+                .map_err(|e| e.in_field(#id_str))?;),
+            )
         } else if byte_array_len(f).is_some() {
             Ok(quote!(let #id = #bnb::__private::read_byte_array(__bnb_r)
                 .map_err(|e| e.in_field(#id_str))?;))

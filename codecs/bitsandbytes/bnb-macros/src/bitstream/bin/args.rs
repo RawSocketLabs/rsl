@@ -48,6 +48,9 @@ pub(super) struct BinArgs {
     /// function, not a method, so it isn't mistaken for protocol-context validity.
     pub(super) validate: Option<syn::Path>,
 
+    /// Check lengths against their declared element counts during construction and validation.
+    pub(super) validate_counts: bool,
+
     /// `tag = <ctx-param>` (enum only) — the **selector**: dispatch each `#[bin(tag =
     /// <value>)]` variant on this `ctx(...)` parameter (read-only, never on the wire).
     pub(super) tag: Option<Ident>,

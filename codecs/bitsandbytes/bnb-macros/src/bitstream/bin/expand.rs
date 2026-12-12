@@ -104,6 +104,11 @@ fn bin_inner(attr: TokenStream, item: TokenStream) -> syn::Result<TokenStream2> 
             syn::parenthesized!(content in meta.input);
             let specs = Punctuated::<AutoLenSpec, Token![,]>::parse_terminated(&content)?;
             args.auto_len = specs.into_iter().collect();
+        } else if meta.path.is_ident("validate_counts") {
+            if args.validate_counts {
+                return Err(meta.error("duplicate `validate_counts`"));
+            }
+            args.validate_counts = true;
         } else if meta.path.is_ident("validate") {
             args.validate = Some(meta.value()?.parse()?);
         } else if meta.path.is_ident("tag") {
@@ -167,7 +172,7 @@ fn bin_inner(attr: TokenStream, item: TokenStream) -> syn::Result<TokenStream2> 
                 "unknown `#[bin(...)]` option; expected one of: read_only, write_only, \
                  no_builder, forward_only, no_window, big, little, bytes = big|little, bits = msb|lsb, magic = <expr>, \
                  ctx(name: Ty, …), auto_len(<field>.<nested> = count|bytes(<source>), …), \
-                 validate = <path>, tag = <ctx-param>, \
+                 validate = <path>, validate_counts, tag = <ctx-param>, \
                  map/try_map = |w: Wire| …, bw_map = |s: &Self| Wire, wire/try_wire = WireType, \
                  codec = <module>, or codec(parse = <f>, write = <f>)",
             ));

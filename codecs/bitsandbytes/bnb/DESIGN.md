@@ -4414,3 +4414,121 @@ bitsandbytes --baseline-root "$baseline" --release-type patch` passed 223 checks
 each with `--all-features`, `--default-features` and `--only-explicit-features`.
 The public API snapshot is unchanged. Compiler tests cover the attribute contract
 that these compatibility tools cannot inspect.
+
+## 31. Checked construction and byte-length lists (after 0.12.0)
+
+Baseline `654f423ab03c6929b598782f84b62e31a31f5184`. The runtime owns framing
+and prefix conversion. Macros select the codec and generate construction
+checks. Protocols retain aggregate limits and optional trailing-field policy.
+
+### Findings and regression evidence
+
+| Area | Origin and severity | Consequence, disposition and evidence |
+|---|---|---|
+| Count prefixes and `WireLen` | Existing, medium | Overflow pointed to bit zero or an internal name. Report the sink position and field. A nested count computed ahead of an enclosing field reports that field's start and the nested name. See `bin_count_prefix` and `bin_wire_len`. |
+| Builders | Existing, medium | TLS and aTrust repeated 13 checked conversions. `validate_counts` applies the declared prefix before the custom validator on construction and revalidation. The signature check can now precede an invalid nested public key. See `bin_count_prefix` and TLS contracts. |
+| Packed fields | Existing, high | Passing 8 to a three-bit slot silently stored zero. `validate_widths` checks resolved builder inputs before masking. Raw setters and default builders keep masking. The new check cannot inspect custom views, so the UI suite rejects that combination. See `builder`. |
+| Packed declarations | Existing, medium | Generics and where clauses disappeared. Both macros now reject these declarations, a source compatibility change covered by `packed_generics`. Alias iteration visits each declared name, pinned by `flags`. |
+| Enum dispatch | Existing, high | Context tags combined with mixed-width signatures failed trait resolution. The trait owns dispatch and the inherent method delegates. Review also caught nested callers selecting the wrong entry point. `bin_enum` covers standalone, single and vector children. |
+| Byte regions | New, high | Review reproduced unbounded reader type expansion for recursive lists. A nested window reborrows the same source after checking the parent bound. `bin_count_prefix` covers recursion, depth, escape, stalled elements, split input with a tail, u24, absolute offsets and scratch. |
+| Seek cursors | Existing, high | A partial optional prefix could look absent. Both readers now report the available bits and skip zero-width I/O. `seek_reader_parity` compares short reads and positions. A physical EOF can still occur inside a declared window, so general trailing fields remain deferred. |
+| DNS record replacement | Existing, high | Replacing a section could reuse old owner or RDATA name bindings. Section setters invalidate only that section on replacement. DNS compression tests check both replaced answers and untouched sections. |
+
+The writer stages each list body once and copies it once into its parent.
+It checks capacity before growth and preserves layout, absolute offsets and
+shared scratch. Failure can leave scratch changes in place. Decoding grows
+the result as elements arrive, without reserving from the declared length.
+Every nonempty list charges one nesting level. Incremental transport state
+and compaction are unchanged.
+
+### Measurements
+
+Linux x86_64, Ryzen Threadripper 7970X, system allocator, default features,
+`cargo +1.100.0 build --release --offline`, `taskset -c 14`. Nine baseline runs
+gave 20.85–21.73 and 10.65–11.44 ns for count encode and decode, 4.18–4.44
+for seek, 114.58–123.40 and 93.20–100.20 for TLS. The largest span was about
+8%, chosen as the investigation threshold before comparing candidates.
+Medians in ns from nine alternating runs, black-boxed inputs and results
+including drops, with other builds idle.
+
+| Probe | Iterations per run | Baseline | Candidate |
+|---|---:|---:|---:|
+| Big-endian u16 tag, u8 count, 64 bytes, encode | 800000 | 21.49 | 20.84 |
+| Same, exact decode | 800000 | 11.18 | 11.35 |
+| SeekReader over Cursor, first u32 | 1500000 | 4.39 | 4.41 |
+| TLS ClientHello, 16 copies of 0xc02f, empty extensions, encode | 250000 | 123.59 | 109.90 |
+| Same, exact decode | 250000 | 96.98 | 100.79 |
+
+The initial count regression disappeared after preserving the allocation hint
+for a derived prefix. Restoring `read_exact` kept successful seeks fast.
+A separate scaling probe used the same TLS shape, varying the suite count
+and running `2_000_000 / (16 + count)` iterations per sample.
+
+| Suites | Encode ns, before → after | Decode ns, before → after |
+|---:|---:|---:|
+| 1 | 69.71 → 69.60 | 50.79 → 51.40 |
+| 16 | 124.65 → 117.08 | 103.62 → 107.26 |
+| 256 | 499.56 → 472.36 | 511.47 → 541.04 |
+| 4096 | 5283.07 → 5883.75 | 6144.27 → 6629.69 |
+
+The last encode initially cost 7758 ns against 5303. Forwarding typed
+writes, checking one capacity bound on the hot path and reserving up to
+4096 bytes from caller-owned item counts reduced the penalty to 11.4%.
+We accept the remaining 0.15 ns/item here for checking each write before
+growth, even inside a custom element. The 4096-suite decode costs 7.9%
+more. Both paths scale linearly in this probe. Separately instrumented with
+`allocation-counter 0.8.1`, encode allocation counts changed from 3/5/10/14
+to 3/4/5/5. Peak bytes stayed 119/143/1647/24687. Decode counts stayed
+2/4/8/12 with peaks 17/96/1536/24576. All returned to zero after drop.
+
+Truncating TLS immediately after the suite length used zero allocations
+at all four sizes (80000 iterations, 28.55–29.42 → 30.64–31.15 ns).
+Reading u32 from two bytes through SeekReader cost 1.60 → 7.35 ns
+(400000 iterations). This buys an accurate shortfall on seekable inputs
+without seeking to the end. Only a multi-byte EOF requires another
+absolute seek and a replay of at most 17 bytes. Zero-width reads do no I/O.
+
+Probe text grew 398767 → 401255 bytes (`size`). Expanded consumer source
+grew 14503 → 14699 bytes (`cargo +nightly-2026-11-26 rustc --offline --locked
+-- -Zunpretty=expanded`). Seven alternating release rebuilds touching only
+the consumer source with warm dependencies took 221.6 → 230.0 ms median.
+
+### Focused verification
+
+From the workspace root, with `baseline` pointing to the baseline runtime
+directory. Package and compatibility checks used a disposable source copy.
+
+```bash
+set -euo pipefail
+packages=(-p bitsandbytes -p bitsandbytes-macros -p tls -p sangfor-atrust-wire -p dns)
+cargo fmt --all --check
+cargo clippy --locked "${packages[@]}" --all-features --all-targets -- -D warnings
+RUST_TEST_THREADS=2 cargo test --locked "${packages[@]}"
+RUST_TEST_THREADS=2 cargo test --locked "${packages[@]}" --all-features
+RUSTDOCFLAGS='-D warnings' cargo doc --locked "${packages[@]}" --all-features --no-deps
+cargo +1.85.0 check --locked "${packages[@]}"
+cargo build --offline --manifest-path codecs/bitsandbytes/bnb/nostd-check/Cargo.toml --target thumbv7em-none-eabi
+RUSTUP_TOOLCHAIN=nightly-2026-06-17 cargo public-api -p bitsandbytes --all-features | cmp codecs/bitsandbytes/bnb/public-api.txt -
+cargo package --locked -p bitsandbytes -p bitsandbytes-macros --all-features
+for features in --all-features --default-features --only-explicit-features; do
+  cargo semver-checks -p bitsandbytes --baseline-root "$baseline" --release-type patch "$features"
+done
+```
+
+These checks passed. Default features ran 1236 tests with 12 ignored,
+all features ran 1302 with 13 ignored, including UI and doctest coverage.
+The bare-metal consumer renames the dependency. Both archives verified.
+Each compatibility check passed 223 rules with 31 skipped. The snapshot
+adds `read_list`, `read_list_body` and `write_list`. Rustdoc comparison
+cannot see macro acceptance or changed error details.
+
+From the codec group, `cargo +nightly-2026-11-26 fuzz run --target
+x86_64-unknown-linux-gnu --fuzz-dir "$PWD/fuzz" decode "$corpus" --
+-runs=20000 -max_len=512 -artifact_prefix="$artifacts/"` passed including
+the new byte-region oracle. In a disposable copy, replacing the absolute
+list offset with zero, disabling count and slot checks and forcing zero
+remaining bits on seek EOF together caused six failures covering all four
+mutations under `cargo test --locked --no-fail-fast -p bitsandbytes --test
+builder --test bin_count_prefix --test seek_reader_parity`. This is focused
+evidence. The container pre-push gate runs on committed changes. Full
+release qualification remains separate.

@@ -21,6 +21,9 @@ enum BrwDirective {
 
     /// Integer type encoding the collection count before its elements.
     CountPrefix(Box<syn::Type>),
+
+    /// A byte length stays on the field for the region codec.
+    SizePrefix(Box<syn::Type>),
 }
 
 impl Parse for BrwDirective {
@@ -29,13 +32,17 @@ impl Parse for BrwDirective {
         match kw.to_string().as_str() {
             "ignore" => Ok(BrwDirective::Ignore),
             "variable" => Ok(BrwDirective::Variable),
+            "size_prefix" => {
+                input.parse::<Token![=]>()?;
+                Ok(BrwDirective::SizePrefix(Box::new(input.parse()?)))
+            }
             "count_prefix" => {
                 input.parse::<Token![=]>()?;
                 Ok(BrwDirective::CountPrefix(Box::new(input.parse()?)))
             }
             _ => Err(syn::Error::new_spanned(
                 kw,
-                "unknown `#[brw(...)]` directive; expected `ignore`, `variable`, or `count_prefix = <Ty>`",
+                "unknown `#[brw(...)]` directive; expected `ignore`, `variable`, `count_prefix = <Ty>`, or `size_prefix = <Ty>`",
             )),
         }
     }
@@ -78,6 +85,9 @@ pub(in crate::bitstream) fn extract_count_prefix(
             match d {
                 BrwDirective::Ignore => rebuilt.push(syn::parse_quote!(#[brw(ignore)])),
                 BrwDirective::Variable => rebuilt.push(syn::parse_quote!(#[brw(variable)])),
+                BrwDirective::SizePrefix(ty) => {
+                    rebuilt.push(syn::parse_quote!(#[brw(size_prefix = #ty)]));
+                }
                 BrwDirective::CountPrefix(ty) => {
                     if found.is_some() {
                         return Err(syn::Error::new_spanned(&attr, "duplicate `count_prefix`"));
@@ -110,6 +120,7 @@ pub(in crate::bitstream) fn desugar_count_prefix(
     bnb: &TokenStream2,
     fields: &mut Punctuated<syn::Field, Token![,]>,
     site: CountPrefixSite,
+    mut checks: Option<&mut TokenStream2>,
 ) -> syn::Result<()> {
     let existing: Vec<String> = fields
         .iter()
@@ -130,18 +141,13 @@ pub(in crate::bitstream) fn desugar_count_prefix(
         // The directive *generates* the length field and the count expression; a
         // directive that reads, stores, or replaces the same machinery conflicts.
         let br = parse_field_br(&f)?;
-        if br.count.is_some()
-            || br.temp
-            || br.calc.is_some()
-            || br.br_calc.is_some()
-            || br.ignore
-            || br.cond.is_some()
-            || br.map.is_some()
-            || br.try_map.is_some()
-            || br.bw_map.is_some()
-            || br.parse_with.is_some()
-            || br.write_with.is_some()
-        {
+        if br.size_prefix.is_some() {
+            return Err(syn::Error::new_spanned(
+                &f,
+                "`size_prefix` and `count_prefix` are mutually exclusive",
+            ));
+        }
+        if br.conflicts_with_prefix() {
             return Err(syn::Error::new_spanned(
                 &f,
                 "`count_prefix` generates the length field and the element count itself; it \
@@ -151,6 +157,14 @@ pub(in crate::bitstream) fn desugar_count_prefix(
         }
         let id = f.ident.clone().expect("checked: named fields only");
         let id_str = crate::printed(&id);
+        if let Some(body) = checks.as_deref_mut() {
+            let error = format!("{id_str} exceeds its wire length");
+            body.extend(quote! {
+                if <#pty as #bnb::__private::CountPrefix>::try_from_count(self.#id.len()).is_err() {
+                    return ::core::result::Result::Err(#bnb::__private::String::from(#error));
+                }
+            });
+        }
         let count_id = format_ident!("__bnb_count_{}", id, span = id.span());
         let count_name = count_id.to_string();
         if existing.contains(&count_name) {
@@ -169,11 +183,12 @@ pub(in crate::bitstream) fn desugar_count_prefix(
             CountPrefixSite::Variant => quote!(#id.len()),
         };
         let calc_expr = quote! {
-            #bnb::__private::prefix_for_count::<#pty>(#len_expr, 0)
+            #bnb::__private::prefix_for_count::<#pty>(#len_expr, #bnb::__private::Sink::bit_pos(__bnb_w))
                 .map_err(|__bnb_e| __bnb_e.in_field(#id_str))?
         };
         out.push(syn::Field::parse_named.parse2(quote! {
-            #[br(temp)]
+            #[br(temp, parse_with = |r| <#pty as #bnb::__private::BitDecode>::bit_decode(r)
+                .map_err(|e| e.in_field(#id_str)))]
             #[bw(calc = #calc_expr)]
             #count_id: #pty
         })?);

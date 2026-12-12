@@ -245,6 +245,12 @@ fn field_write_core(
         return Ok(quote!((#f)(#by_ref, __bnb_w)
             .map_err(|e| e.in_field(#id_str))?;));
     }
+    if let Some(prefix) = &br.size_prefix {
+        return Ok(
+            quote!(#bnb::codecs::prefixed::write_list::<_, #prefix, _>(#by_ref, __bnb_w)
+            .map_err(|e| e.in_field(#id_str))?;),
+        );
+    }
     // `auto_len = count(x)|bytes(x)`: a `WireLen<T>` field. `Set(n)` writes `n` verbatim
     // (dual-use); `Auto` derives its length from the named sibling — the element count
     // (`count`) or the encoded byte length (`bytes`, a probe encode) — checked via
@@ -268,7 +274,10 @@ fn field_write_core(
                 let __bnb_resolved = match #by_ref {
                     #bnb::__private::WireLen::Set(_) => ::core::clone::Clone::clone(#by_ref),
                     #bnb::__private::WireLen::Auto => #place.resolve_count(#measure)
-                        .map_err(|e| e.in_field(#id_str))?,
+                        .map_err(|mut e| {
+                            e.at = #bnb::__private::Sink::bit_pos(__bnb_w);
+                            e.in_field(#id_str)
+                        })?,
                 };
                 <#ty as #bnb::__private::BitEncode>::bit_encode(&__bnb_resolved, __bnb_w)
                     .map_err(|e| e.in_field(#id_str))?;
@@ -400,7 +409,10 @@ fn field_write_stmt_auto(
         fills.push(quote! {
             if #bnb::__private::WireLen::is_auto(&__bnb_auto.#nested) {
                 __bnb_auto.#nested = __bnb_auto.#nested.resolve_count(#measure)
-                    .map_err(|e| e.in_field(#nested_str))?;
+                        .map_err(|mut e| {
+                            e.at = #bnb::__private::Sink::bit_pos(__bnb_w);
+                            e.in_field(#nested_str)
+                        })?;
             }
         });
     }
@@ -426,10 +438,14 @@ fn field_write_stmt_auto(
 /// zero for a type with no `FixedBitLen`, so the hint requires nothing new of a field.
 /// `None` for a field whose size the macro cannot see or that writes nothing.
 fn field_bits_hint(f: &syn::Field, br: &FieldBr) -> Option<TokenStream2> {
-    if br.ignore || br.br_calc.is_some() || br_indeterminate(br) {
+    let bnb = crate::bnb_path();
+
+    // A calculated prefix always writes one scalar. Its custom read diagnostic
+    // must not hide those bits from the output allocation hint.
+    let calculated = br.temp && br.calc.is_some() && !br.restore_position;
+    if br.ignore || br.br_calc.is_some() || (!calculated && br_indeterminate(br)) {
         return None;
     }
-    let bnb = crate::bnb_path();
     let width = |ty: &syn::Type| quote!(#bnb::__private::BitLenHint::<#ty>(::core::marker::PhantomData).__bnb_bits());
     if let Some(elem) = vec_elem(f) {
         // A `temp` `Vec` is not on `self`; its length is not known here.

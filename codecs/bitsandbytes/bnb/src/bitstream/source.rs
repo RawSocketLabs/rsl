@@ -154,6 +154,17 @@ pub trait Source: sealed::Sealed {
         None
     }
 
+    /// Decode a list in a fresh window. A window overrides this to narrow
+    /// its bounds without recursively wrapping the source type.
+    #[doc(hidden)]
+    #[inline]
+    fn __bnb_read_list_body<T: super::BitDecode>(&mut self, len: usize) -> Result<Vec<T>, BitError>
+    where
+        Self: Sized,
+    {
+        super::sized_list::decode_region(self.limit_bytes(len)?)
+    }
+
     /// Lends this source through a window of exactly `n` bytes.
     ///
     /// Reads and seeks through the returned [`LimitedSource`] cannot cross the declared region.

@@ -22,6 +22,9 @@ pub(in crate::bitstream) struct FieldBr {
     /// `count = <expr>` — element count for a `Vec<T>` (may name an earlier field).
     pub(in crate::bitstream) count: Option<syn::Expr>,
 
+    /// Prefix type for a collection whose length counts encoded bytes.
+    pub(in crate::bitstream) size_prefix: Option<syn::Type>,
+
     /// `ctx { a, b }` — pass context to a nested `ctx` message's `decode_with`/
     /// `encode_with`. Each name is a parent field or the parent's own ctx param.
     pub(in crate::bitstream) ctx: Option<Vec<CtxArg>>,
@@ -138,6 +141,21 @@ pub(in crate::bitstream) struct FieldBr {
 }
 
 impl FieldBr {
+    /// An adjacent prefix already defines the field codec and length.
+    pub(super) fn conflicts_with_prefix(&self) -> bool {
+        self.count.is_some()
+            || self.temp
+            || self.calc.is_some()
+            || self.br_calc.is_some()
+            || self.ignore
+            || self.cond.is_some()
+            || self.map.is_some()
+            || self.try_map.is_some()
+            || self.bw_map.is_some()
+            || self.parse_with.is_some()
+            || self.write_with.is_some()
+    }
+
     /// The span of the directive `name` (a `D_*` constant) where the field carries it.
     pub(in crate::bitstream) fn span_of(&self, name: &str) -> proc_macro2::Span {
         self.seen
@@ -227,6 +245,12 @@ pub(in crate::bitstream) fn parse_field_br(f: &syn::Field) -> syn::Result<FieldB
                         .push(Written::new(D_VARIABLE, meta.path.span(), &quote!()));
                     br.variable = true;
                     Ok(())
+                } else if meta.path.is_ident("size_prefix") {
+                    if br.size_prefix.is_some() {
+                        return Err(meta.error("duplicate `size_prefix`"));
+                    }
+                    br.size_prefix = Some(meta.value()?.parse()?);
+                    Ok(())
                 } else if meta.path.is_ident("count_prefix") {
                     // Under `#[bin]` the desugar strips this directive before the field
                     // ever reaches this parser — so reaching it means a bare derive.
@@ -238,7 +262,7 @@ pub(in crate::bitstream) fn parse_field_br(f: &syn::Field) -> syn::Result<FieldB
                     ))
                 } else {
                     Err(meta.error(
-                        "unknown `#[brw(...)]` directive; expected `ignore`, `variable`, or `count_prefix = <Ty>`",
+                        "unknown `#[brw(...)]` directive; expected `ignore`, `variable`, `count_prefix = <Ty>`, or `size_prefix = <Ty>`",
                     ))
                 }
             })?;
@@ -248,7 +272,31 @@ pub(in crate::bitstream) fn parse_field_br(f: &syn::Field) -> syn::Result<FieldB
         }
     }
     check_field_directives(&br.seen)?;
+    check_size_prefix(f, &br)?;
     Ok(br)
+}
+
+/// Byte-length framing owns both directions and cannot forward element context.
+fn check_size_prefix(f: &syn::Field, br: &FieldBr) -> syn::Result<()> {
+    if let Some(prefix) = &br.size_prefix {
+        if super::shape::vec_elem(f).is_none() || f.ident.is_none() {
+            return Err(syn::Error::new_spanned(
+                prefix,
+                "`size_prefix` needs a named `Vec<_>` field",
+            ));
+        }
+        if br.conflicts_with_prefix()
+            || br.ctx.is_some()
+            || br.auto_len.is_some()
+            || br.seen.iter().any(|d| d.name == D_RESERVED)
+        {
+            return Err(syn::Error::new_spanned(
+                prefix,
+                "`size_prefix` owns the field codec and length",
+            ));
+        }
+    }
+    Ok(())
 }
 
 /// Whether a field is `#[br(temp)]` (read into a local, not stored). Used by the

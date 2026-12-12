@@ -5,6 +5,35 @@ mod macro_ {
 
     use bnb::{BitEnum, BuilderError, bitfield, u4};
 
+    /// A builder may check a raw value before the packed setter masks it.
+    #[bitfield(u8)]
+    #[builder(validate_widths)]
+    #[derive(Clone, Copy, Debug)]
+    struct Narrow {
+        /// Narrow integer with an explicit slot.
+        #[bits(3)]
+        value3: u8,
+
+        /// Required sibling takes precedence over width validation.
+        #[bits(5)]
+        rest: u8,
+    }
+
+    #[test]
+    fn checked_widths_run_after_resolution_before_masking() {
+        assert_eq!(
+            Narrow::builder().value3(8).build().unwrap_err(),
+            BuilderError::missing_field("rest")
+        );
+        let build = |v| Narrow::builder().value3(v).rest(0).build();
+        assert_eq!(build(7).unwrap().value3(), 7);
+        assert_eq!(
+            build(8).unwrap_err(),
+            BuilderError::invalid("value3 exceeds its bit width")
+        );
+        assert_eq!(Narrow::new().with_value3(8).value3(), 0);
+    }
+
     /// Response code with a named default and a lossless fallback.
     #[derive(BitEnum, Clone, Copy, Debug, PartialEq, Eq, Default)]
     #[bit_enum(u4)]

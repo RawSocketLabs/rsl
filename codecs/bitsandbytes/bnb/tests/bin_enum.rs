@@ -10,6 +10,63 @@ mod macro_ {
 
     use bnb::{ErrorKind, bin};
 
+    /// Context dispatch with a seekable fallback that probes different lengths.
+    #[bin(big, ctx(sel: u8), tag = sel)]
+    #[derive(Debug, PartialEq)]
+    enum HybridProbe {
+        /// Context wins over matching bytes.
+        #[bin(tag = 1)]
+        Tagged(u8),
+
+        /// Short prefix.
+        #[bin(magic = b"A")]
+        Short(u8),
+
+        /// Longer prefix.
+        #[bin(magic = b"CDE")]
+        Long,
+    }
+
+    #[test]
+    fn context_dispatch_can_probe_mixed_width_signatures() {
+        let decode =
+            |bytes: &[u8], sel| HybridProbe::decode_with_exact(bytes, HybridProbeCtx { sel });
+        assert_eq!(decode(b"A", 1).unwrap(), HybridProbe::Tagged(b'A'));
+        assert_eq!(decode(b"A2", 2).unwrap(), HybridProbe::Short(b'2'));
+        assert_eq!(decode(b"CDE", 2).unwrap(), HybridProbe::Long);
+        let mut reader = bnb::BitReader::new(b"XYZ");
+        let err = <HybridProbe as bnb::DecodeWith<_>>::decode_with(
+            &mut reader,
+            HybridProbeCtx { sel: 2 },
+        )
+        .unwrap_err();
+        assert!(err.dispatch_error_for::<HybridProbe>().is_some());
+        assert_eq!(reader.bit_pos(), 0);
+    }
+
+    /// The same probe nested as a single value and a counted sequence.
+    #[bin(big)]
+    #[derive(Debug, PartialEq)]
+    struct ProbeEnvelope {
+        /// Selector shared by the children.
+        sel: u8,
+
+        /// A single dispatched value.
+        #[br(ctx { sel })]
+        first: HybridProbe,
+
+        /// Counted children use the same context.
+        #[br(count = 1, ctx { sel })]
+        rest: Vec<HybridProbe>,
+    }
+
+    #[test]
+    fn nested_probe_uses_the_context_trait() {
+        let packet = ProbeEnvelope::decode_exact(b"\x02CDEA1").unwrap();
+        assert_eq!(packet.first, HybridProbe::Long);
+        assert_eq!(packet.rest, [HybridProbe::Short(b'1')]);
+    }
+
     /// Nested word used as a variant payload.
     #[bin(big)]
     #[derive(Debug, PartialEq)]

@@ -9,6 +9,65 @@ mod macro_ {
     use bnb::bitstream::ErrorKind;
     use bnb::{bin, u4, u12};
 
+    /// A collection measured in bytes, followed by a field outside the region.
+    #[bin(little, bits = lsb)]
+    #[derive(Debug, PartialEq)]
+    struct Words {
+        /// Each word contributes two bytes to the length.
+        #[brw(size_prefix = u8)]
+        values: Vec<u16>,
+
+        /// Must never be borrowed by the list decoder.
+        tail: u8,
+    }
+
+    #[test]
+    fn size_prefix_counts_bytes_and_bounds_the_reader() {
+        let words = Words {
+            values: vec![0x1234, 0x5678],
+            tail: 9,
+        };
+        let bytes = [4, 0x34, 0x12, 0x78, 0x56, 9];
+        assert_eq!(words.to_bytes().unwrap(), bytes);
+        assert_eq!(Words::decode_exact(&bytes).unwrap(), words);
+        assert_eq!(Words::decode_exact(&[0, 9]).unwrap().tail, 9);
+        let err = Words::decode_exact(&[1, 2, 3]).unwrap_err();
+        assert_eq!((err.at, err.field), (8, Some("values")));
+        assert!(matches!(
+            err.kind,
+            ErrorKind::UnexpectedEof { remaining: 8, .. }
+        ));
+        let too_long = Words {
+            values: vec![0; 128],
+            tail: 9,
+        };
+        assert!(matches!(
+            too_long.to_bytes().unwrap_err().kind,
+            ErrorKind::CountOutOfRange {
+                count: 256,
+                bits: 8
+            }
+        ));
+    }
+
+    #[test]
+    fn partial_list_can_retry_without_losing_the_next_message() {
+        let bytes = [4u8, 1, 0, 2, 0, 7];
+        for split in 1..bytes.len() {
+            let mut buffer = bnb::BitBuf::new();
+            buffer.push(&bytes[..split]).unwrap();
+            assert!(matches!(
+                buffer.try_pull::<Words>().unwrap_err().kind,
+                ErrorKind::Incomplete { .. }
+            ));
+            buffer.push(&bytes[split..]).unwrap();
+            buffer.push(&[0, 9]).unwrap();
+            let message = buffer.try_pull::<Words>().unwrap();
+            assert_eq!((message.values, message.tail), (vec![1, 2], 7));
+            assert_eq!(buffer.try_pull::<Words>().unwrap().tail, 9);
+        }
+    }
+
     /// The sugar on a leaf `Vec<u8>` (sub-byte `tag` keeps the layout bit-aware).
     #[bin]
     #[derive(Debug, PartialEq)]
@@ -96,6 +155,59 @@ mod macro_ {
         items: Vec<u8>,
     }
 
+    /// A checked message with independent count and application constraints.
+    #[bin(big, validate_counts, validate = Checked::check)]
+    #[derive(Debug, PartialEq)]
+    struct Checked {
+        /// Payload with a byte-wide count.
+        #[brw(count_prefix = u8)]
+        data: Vec<u8>,
+
+        /// Separate sub-byte count.
+        #[brw(count_prefix = u4)]
+        tags: Vec<u8>,
+    }
+
+    impl Checked {
+        fn check(&self) -> Result<(), &'static str> {
+            if self.data.is_empty() {
+                Err("empty")
+            } else {
+                Ok(())
+            }
+        }
+    }
+
+    #[test]
+    fn count_validation_is_opt_in_and_composes_with_the_custom_check() {
+        let build = |len| {
+            Checked::builder()
+                .data(vec![0; len])
+                .tags(vec![0; 15])
+                .build()
+        };
+        assert_eq!(
+            build(256).unwrap_err(),
+            bnb::BuilderError::invalid("data exceeds its wire length")
+        );
+        let mut valid = build(255).unwrap();
+        assert!(valid.is_valid());
+        valid.tags.push(0);
+        assert_eq!(
+            valid.validate().unwrap_err().to_string(),
+            "tags exceeds its wire length"
+        );
+        assert_eq!(build(0).unwrap_err(), bnb::BuilderError::invalid("empty"));
+        assert!(!Checked::decode_exact(&[0, 0]).unwrap().is_valid());
+        assert!(
+            Packed::builder()
+                .tag(u4::new(1))
+                .items(vec![1; 4096])
+                .build()
+                .is_ok()
+        );
+    }
+
     #[test]
     fn uint_prefix_is_bit_native() {
         let m = Packed {
@@ -135,6 +247,15 @@ mod macro_ {
             }
         );
         assert_eq!(err.field, Some("items"), "error names the user's field");
+        assert_eq!(err.at, 4);
+    }
+
+    #[test]
+    fn prefix_errors_name_the_collection() {
+        let err = Msg::decode_exact(&[0]).unwrap_err();
+        assert_eq!((err.at, err.field), (4, Some("items")));
+        let err = Field::Name { text: vec![0; 256] }.to_bytes().unwrap_err();
+        assert_eq!((err.at, err.field), (8, Some("text")));
     }
 
     /// The sugar in a tagged-union enum variant (the `tlv.rs` shape).
@@ -316,5 +437,104 @@ mod macro_ {
             matches!(err.kind, ErrorKind::TrailingBytes { .. }),
             "got {err:?}"
         );
+    }
+}
+
+mod sized_lists {
+    use bnb::{BitEncode, BitError, BitReader, BitWriter, ErrorKind, Sink, bin, u24};
+
+    use bnb::codecs::prefixed::{read_list, write_list};
+
+    /// Encode the absolute offset and increment a shared call counter.
+    struct At;
+
+    impl BitEncode for At {
+        fn bit_encode<K: Sink>(&self, writer: &mut K) -> Result<(), BitError> {
+            let calls = writer.scratch().unwrap().downcast_mut::<usize>().unwrap();
+            *calls += 1;
+            writer.write(u8::try_from(writer.bit_pos()).unwrap())
+        }
+    }
+
+    #[test]
+    fn list_body_observes_absolute_offsets_and_shared_state_once() {
+        let mut writer = BitWriter::new().with_scratch(Box::new(0usize));
+        writer.write(0xabu8).unwrap();
+        write_list::<_, u16, _>(&[At, At], &mut writer).unwrap();
+        assert_eq!(writer.scratch().unwrap().downcast_ref::<usize>(), Some(&2));
+        assert_eq!(writer.into_bytes(), [0xab, 0, 2, 24, 32]);
+    }
+
+    #[test]
+    fn invalid_list_never_commits_a_prefix() {
+        let mut writer = BitWriter::new();
+        let err = write_list::<_, u8, _>(&[Empty {}], &mut writer).unwrap_err();
+        assert!(matches!(err.kind, ErrorKind::NoProgress));
+        let err = write_list::<_, u8, _>(&[true], &mut writer).unwrap_err();
+        assert!(matches!(err.kind, ErrorKind::NotByteAligned));
+        assert_eq!(writer.bit_len(), 0);
+        writer.write_bits(0, 1).unwrap();
+        assert!(write_list::<_, u8, _>(&[1u8], &mut writer).is_err());
+        assert_eq!(writer.bit_len(), 1);
+    }
+
+    /// Recursion must reuse a bounded cursor type at every list boundary.
+    #[bin(big)]
+    #[derive(Debug, PartialEq)]
+    struct Node {
+        /// Children occupying the next region.
+        #[brw(size_prefix = u8)]
+        children: Vec<Node>,
+    }
+
+    #[test]
+    fn recursive_lists_are_bounded_by_the_decode_budget() {
+        let bytes = [2, 1, 0];
+        let root = Node::decode_exact(&bytes).unwrap();
+        assert_eq!(root.to_bytes().unwrap(), bytes);
+        let deep: Vec<u8> = (0..=129).rev().collect();
+        assert!(matches!(
+            Node::decode_exact(&deep).unwrap_err().kind,
+            ErrorKind::TooDeep
+        ));
+        assert!(Node::decode_exact(&[1, 1, 0]).is_err());
+    }
+
+    /// An item that decodes from no bits.
+    #[bin(big)]
+    #[derive(Debug, PartialEq)]
+    struct Empty {}
+
+    #[test]
+    fn item_that_consumes_nothing_is_an_error_not_an_endless_list() {
+        let mut reader = BitReader::new(&[0, 2, 0xaa, 0xbb]);
+        let error = read_list::<_, u16, Empty>(&mut reader).unwrap_err();
+        assert!(matches!(error.kind, ErrorKind::NoProgress), "{error}");
+    }
+
+    #[test]
+    fn list_is_read_up_to_its_byte_length_and_no_further() {
+        let mut reader = BitReader::new(&[0, 4, 0, 1, 0, 2, 0xff]);
+        assert_eq!(read_list::<_, u16, u16>(&mut reader).unwrap(), [1, 2]);
+        assert_eq!(reader.read::<u8>().unwrap(), 0xff);
+    }
+
+    #[test]
+    fn uint24_length_is_three_big_endian_bytes() {
+        let mut written = BitWriter::new();
+        write_list::<_, u24, _>(&[0x0102_u16, 0x0304], &mut written).unwrap();
+        let wire = written.into_bytes();
+        assert_eq!(wire, [0, 0, 4, 1, 2, 3, 4]);
+        let mut reader = BitReader::new(&wire);
+        assert_eq!(
+            read_list::<_, u24, u16>(&mut reader).unwrap(),
+            [0x0102, 0x0304]
+        );
+    }
+
+    #[test]
+    fn list_too_long_for_its_prefix_is_refused_not_truncated() {
+        let items = vec![0_u16; 0x8000];
+        assert!(write_list::<_, u16, _>(&items, &mut BitWriter::new()).is_err());
     }
 }

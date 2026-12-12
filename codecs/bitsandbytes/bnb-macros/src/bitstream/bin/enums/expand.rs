@@ -62,6 +62,10 @@ fn reject_unsupported(args: &BinArgs, e: &syn::ItemEnum) -> syn::Result<()> {
             "#[bin] does not support generic parameters yet",
         ));
     }
+    args.reject(
+        &["validate_counts"],
+        "requires a named struct with a builder",
+    )?;
     if args.validate.is_some() {
         return Err(syn::Error::new_spanned(
             &e.ident,
@@ -86,7 +90,7 @@ fn desugar_count_prefixes(e: &syn::ItemEnum) -> syn::Result<syn::ItemEnum> {
     for v in &mut e_desugared.variants {
         match &mut v.fields {
             Fields::Named(named) => {
-                desugar_count_prefix(&bnb, &mut named.named, CountPrefixSite::Variant)?;
+                desugar_count_prefix(&bnb, &mut named.named, CountPrefixSite::Variant, None)?;
             }
             Fields::Unnamed(unnamed) => {
                 for f in &mut unnamed.unnamed {
@@ -867,13 +871,11 @@ pub(in crate::bitstream::bin) fn bin_enum(
         quote! {
             impl #name {
                 #[doc = "Decode from a bit source, given the context this type declares via `ctx(...)`."]
-                #[allow(unused_variables)]
                 pub fn decode_with<__BnbS: #from_bound>(
                     __bnb_r: &mut __BnbS,
                     __bnb_ctx: #ctx_name,
                 ) -> ::core::result::Result<Self, #bnb::__private::BitError> {
-                    #(#ctx_binds)*
-                    #decode_body
+                    <Self as #bnb::DecodeWith<#ctx_name>>::decode_with(__bnb_r, __bnb_ctx)
                 }
                 #[doc = "Decode from bytes with context, requiring every whole byte consumed."]
                 pub fn decode_with_exact(
@@ -883,12 +885,17 @@ pub(in crate::bitstream::bin) fn bin_enum(
                     #bnb::__private::decode_exact_with(bytes, #layout, |__bnb_r| Self::decode_with(__bnb_r, __bnb_ctx.clone()))
                 }
             }
+
+            // The inherent entry point enforces seekability statically. Generic callers
+            // can supply any Source, where an unsupported rewind returns NotSeekable.
             impl #bnb::DecodeWith<#ctx_name> for #name {
+                #[allow(unused_variables)]
                 fn decode_with<__BnbS: #bnb::__private::Source>(
                     __bnb_r: &mut __BnbS,
-                    args: #ctx_name,
+                    __bnb_ctx: #ctx_name,
                 ) -> ::core::result::Result<Self, #bnb::__private::BitError> {
-                    <#name>::decode_with(__bnb_r, args)
+                    #(#ctx_binds)*
+                    #decode_body
                 }
             }
         }

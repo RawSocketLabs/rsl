@@ -100,6 +100,7 @@ pub(super) fn bin_struct_mapped(args: &BinArgs, s: &ItemStruct) -> syn::Result<T
         ("magic", args.magic.is_some()),
         ("ctx", !args.ctx.is_empty()),
         ("validate", args.validate.is_some()),
+        ("validate_counts", args.validate_counts),
         ("tag", args.tag.is_some()),
     ] {
         if present {

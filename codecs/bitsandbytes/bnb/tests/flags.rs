@@ -6,6 +6,31 @@ mod macro_ {
 
     use bnb::{bitfield, bitflags, u4};
 
+    /// Two names intentionally refer to the same wire bit.
+    #[bitflags(u8)]
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    struct Aliases {
+        /// Current spelling.
+        #[flag(2)]
+        current: bool,
+
+        /// Earlier spelling.
+        #[flag(2)]
+        legacy: bool,
+    }
+
+    #[test]
+    fn flag_aliases_iterate_per_name_but_share_one_bit() {
+        let flags = Aliases::CURRENT;
+        assert!(flags.legacy());
+        assert_eq!(flags.bits(), 4);
+        assert_eq!(
+            flags.iter().collect::<Vec<_>>(),
+            [Aliases::CURRENT, Aliases::LEGACY]
+        );
+        assert!(!flags.with_legacy(false).current());
+    }
+
     /// Eight TCP control bits used to exercise flag-set algebra.
     #[bitflags(u8)]
     #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]

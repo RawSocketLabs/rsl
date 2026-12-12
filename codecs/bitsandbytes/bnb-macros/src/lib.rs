@@ -176,6 +176,23 @@ impl GeneratedNames {
     }
 }
 
+/// A packed type has no generic storage. Reject bounds before replacing the struct.
+fn check_packed_generics(generics: &syn::Generics) -> syn::Result<()> {
+    if !generics.params.is_empty() {
+        return Err(syn::Error::new_spanned(
+            generics,
+            "packed types do not support generic parameters",
+        ));
+    }
+    if let Some(clause) = &generics.where_clause {
+        return Err(syn::Error::new_spanned(
+            clause,
+            "packed types do not support where clauses",
+        ));
+    }
+    Ok(())
+}
+
 /// The byte size of a `#[bitfield]`/`#[bitflags]` backing integer (`u8`…`u128`).
 pub(crate) fn backing_byte_count(backing: &syn::Ident) -> syn::Result<usize> {
     match backing.to_string().as_str() {
@@ -502,7 +519,10 @@ pub fn bit_encode(item: TokenStream) -> TokenStream {
 /// `FixedBitLen`); `#[brw(count_prefix = <Ty>)]`
 /// on a `Vec<_>` (the length-prefixed count sugar — generates the `temp`+`calc`+`count`
 /// triad: the prefix sizes the `Vec` on read and is recomputed, **checked**, from
-/// `len()` on write; any `Bits` prefix type incl. `uN`); `#[try_str]` (render a
+/// `len()` on write, using a `CountPrefix` type including `uN`). Use
+/// `#[bin(validate_counts)]` to check those counts on build and revalidation.
+/// `#[brw(size_prefix = <Ty>)]` measures a list in encoded bytes.
+/// `#[try_str]` (render a
 /// byte-buffer field as text in `Debug`); plus `#[reserved]` / `#[reserved_with(…)]`.
 ///
 /// ## On an enum — tagged-union dispatch
@@ -561,6 +581,9 @@ pub fn bin(attr: TokenStream, item: TokenStream) -> TokenStream {
 /// directives and logical/calculated fields stay opaque. Direct construction and
 /// immutable validation are unchanged. See `bnb::NormalizeEnumAliases` and the
 /// builder guide for compatibility and traversal boundaries.
+///
+/// On a packed bitfield, `#[builder(validate_widths)]` checks explicit slot
+/// widths before masking. Custom views cannot use this check.
 ///
 /// Use `#[builder(custom_build)]` to supply your own finish around a private
 /// `assemble(self) -> Result<Foo, bnb::BuilderError>`. With

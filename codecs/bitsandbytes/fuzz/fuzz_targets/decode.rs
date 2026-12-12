@@ -306,7 +306,25 @@ macro_rules! one_message_whichever_reader {
     )*};
 }
 
+/// An exact byte region containing two-byte elements.
+#[bin(big)]
+#[derive(Debug, PartialEq)]
+struct ByteRegion {
+    /// A partial final word must fail at the region boundary.
+    #[brw(size_prefix = u8)]
+    words: Vec<u16>,
+}
+
 fuzz_target!(|data: &[u8]| {
+    let region = ByteRegion::decode_exact(data);
+    let complete = data
+        .split_first()
+        .is_some_and(|(&n, body)| body.len() == usize::from(n) && n % 2 == 0);
+    assert_eq!(region.is_ok(), complete);
+    if let Ok(region) = region {
+        assert_eq!(region.to_bytes().unwrap(), data);
+    }
+
     if let Some(&raw) = data.first() {
         let mut built = Tagged::builder()
             .kind(Kind::Other(raw))
@@ -363,6 +381,7 @@ fuzz_target!(|data: &[u8]| {
         Magic => BIG,
         Varint => BIG,
         Region => BIG,
+        ByteRegion => BIG,
     );
     for (bijection, bytes) in [
         (
@@ -396,7 +415,10 @@ fuzz_target!(|data: &[u8]| {
         assert_eq!(t.to_bytes().unwrap(), data, "Tagged is not a bijection");
     }
     if let Ok(w) = Wild::decode_exact(data) {
-        assert!(!matches!(w.body, WildBody::Any(_)), "a wildcard shadowed a specific tag");
+        assert!(
+            !matches!(w.body, WildBody::Any(_)),
+            "a wildcard shadowed a specific tag"
+        );
         assert_eq!(w.to_bytes().unwrap(), data, "Wild is not a bijection");
     }
 });

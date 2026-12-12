@@ -76,7 +76,11 @@ impl<R: std::io::Read + std::io::Seek> Source for SeekReader<R> {
     fn __bnb_depth(&mut self) -> &mut u16 {
         &mut self.depth
     }
+    #[inline]
     fn read_bits(&mut self, n: u32) -> Result<u128, BitError> {
+        if n == 0 {
+            return Ok(0);
+        }
         let span = ByteSpan::new(self.bit_pos, n)?;
         self.inner
             .seek(std::io::SeekFrom::Start(span.start))
@@ -151,6 +155,42 @@ impl ByteSpan {
         })
     }
 
+    /// `read_exact` does not expose how many bytes were available. Only on
+    /// EOF, replay this span (at most 17 bytes) from the same absolute offset.
+    /// A seekable stream need not support seeking relative to its end.
+    #[cold]
+    fn retry_short_read(
+        &self,
+        inner: &mut (impl std::io::Read + std::io::Seek),
+        bytes: &mut [u8],
+    ) -> Result<(), BitError> {
+        let mut filled = 0;
+        if bytes.len() > 1 {
+            if let Err(e) = inner.seek(std::io::SeekFrom::Start(self.start)) {
+                return Err(self.io_error(&e));
+            }
+            while filled < bytes.len() {
+                match inner.read(&mut bytes[filled..]) {
+                    Ok(0) => break,
+                    Ok(n) => filled += n,
+                    Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
+                    Err(e) if e.kind() == std::io::ErrorKind::UnexpectedEof => break,
+                    Err(e) => return Err(self.io_error(&e)),
+                }
+            }
+        }
+        if filled == bytes.len() {
+            return Ok(());
+        }
+        Err(BitError::new(
+            ErrorKind::UnexpectedEof {
+                needed: self.width as usize,
+                remaining: (filled * 8).saturating_sub(self.bit_off),
+            },
+            self.at,
+        ))
+    }
+
     /// Maps a positioning (seek) failure to [`ErrorKind::Io`] at the read's offset.
     fn io_error(&self, e: &std::io::Error) -> BitError {
         BitError::new(ErrorKind::Io(e.kind()), self.at)
@@ -162,20 +202,20 @@ impl ByteSpan {
     /// # Errors
     /// End of input is [`ErrorKind::UnexpectedEof`]; any other failure is
     /// [`ErrorKind::Io`].
-    fn read(&self, inner: &mut impl std::io::Read, order: BitOrder) -> Result<u128, BitError> {
+    #[inline]
+    fn read(
+        &self,
+        inner: &mut (impl std::io::Read + std::io::Seek),
+        order: BitOrder,
+    ) -> Result<u128, BitError> {
         let mut buf = [0u8; Self::MAX_LEN];
         let bytes = &mut buf[..self.len];
-        inner.read_exact(bytes).map_err(|e| {
-            let kind = if e.kind() == std::io::ErrorKind::UnexpectedEof {
-                ErrorKind::UnexpectedEof {
-                    needed: self.width as usize,
-                    remaining: 0,
-                }
-            } else {
-                ErrorKind::Io(e.kind())
-            };
-            BitError::new(kind, self.at)
-        })?;
+        if let Err(e) = inner.read_exact(bytes) {
+            if e.kind() != std::io::ErrorKind::UnexpectedEof {
+                return Err(self.io_error(&e));
+            }
+            self.retry_short_read(inner, bytes)?;
+        }
         Ok(extract_bits(
             bytes,
             self.bit_off,
@@ -305,10 +345,14 @@ impl<R: std::io::Read + std::io::Seek> Source for BufSeekReader<R> {
     fn __bnb_depth(&mut self) -> &mut u16 {
         &mut self.depth
     }
+    #[inline]
     fn read_bits(&mut self, n: u32) -> Result<u128, BitError> {
+        if n == 0 {
+            return Ok(0);
+        }
         let span = ByteSpan::new(self.bit_pos, n)?;
         let positioned = self.position(span.start);
-        // Unknown until the read succeeds: a failed seek or `read_exact` leaves the offset
+        // Unknown until the read succeeds: a failed seek or read leaves the offset
         // unspecified, so the next read re-seeks absolutely.
         self.stream_pos = None;
         positioned.map_err(|e| span.io_error(&e))?;

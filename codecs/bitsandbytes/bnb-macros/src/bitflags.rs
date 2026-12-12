@@ -78,6 +78,7 @@ pub(crate) fn expand(attr: TokenStream, item: TokenStream) -> TokenStream {
 #[allow(clippy::too_many_lines)]
 fn expand_inner(args: &Args, item: &ItemStruct) -> syn::Result<TokenStream2> {
     let bnb = crate::bnb_path();
+    crate::check_packed_generics(&item.generics)?;
     let name = &item.ident;
     let vis = &item.vis;
     let backing = &args.backing;
@@ -217,7 +218,7 @@ fn expand_inner(args: &Args, item: &ItemStruct) -> syn::Result<TokenStream2> {
             /// The list of every defined single-bit flag (used by `iter`).
             const __ALL_FLAGS: &'static [Self] = &[ #( Self::#consts ),* ];
 
-            /// Iterates the single-bit flags that are set, in declaration order.
+            /// Visits set flags in declaration order, once per name including aliases.
             #vis fn iter(&self) -> impl Iterator<Item = Self> + '_ {
                 let value = self.value;
                 Self::__ALL_FLAGS.iter().copied().filter(move |f| (value & f.value) != 0)
