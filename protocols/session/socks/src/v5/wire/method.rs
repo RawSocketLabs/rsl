@@ -1,5 +1,8 @@
+// --- Standard library ---
+use std::fmt::Display;
+
 // --- Workspace dependencies ---
-use bnb::{NormalizeEnumAliases, bin};
+use bnb::{BuilderError, NormalizeEnumAliases, bin};
 use thiserror::Error;
 
 // --- Internal modules ---
@@ -28,10 +31,11 @@ enum ValidationError {
 
 /// A client method-negotiation request: `VER`, `NMETHODS`, `METHODS` (RFC 1928 §3).
 ///
-/// The builder requires at least one selectable method. Decoding remains permissive, while the
+/// The checked builder requires at least one selectable method. Decoding remains permissive, while the
 /// encoded method count is always derived and overflow-checked.
 //~ models rfc1928#3 part="client method negotiation request"
-#[bin(big, validate = MethodRequest::check_methods)]
+#[bin(big)]
+#[builder(custom_build)]
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct MethodRequest {
     /// The protocol version. The builder defaults to [`VERSION`].
@@ -43,18 +47,55 @@ pub struct MethodRequest {
     pub methods: Vec<AuthMethod>,
 }
 
+protocol_wire_builders::wire_builder!(MethodRequestBuilder => MethodRequest, BuilderError, assemble, check_width);
+
+impl From<ValidationError> for BuilderError {
+    fn from(error: ValidationError) -> Self {
+        Self::invalid(error.to_string())
+    }
+}
+
+impl MethodRequestBuilder {
+    /// Build a compliant method offer.
+    ///
+    /// # Errors
+    /// Returns an error for missing fields or invalid method offer.
+    pub fn build(self) -> Result<MethodRequest, BuilderError> {
+        let value = self.assemble()?;
+        value.check_methods()?;
+        Ok(value)
+    }
+}
+
 impl MethodRequest {
-    /// Check method count and client-selectable offers for builders and explicit validation.
+    /// Recheck the method offer after construction or mutation.
+    ///
+    /// # Errors
+    /// Returns the first violation of the negotiation requirements.
+    pub fn validate(&self) -> Result<(), impl Display> {
+        self.check_methods()
+    }
+
+    /// Whether the current method offer meets negotiation requirements.
+    #[must_use]
+    pub fn is_valid(&self) -> bool {
+        self.validate().is_ok()
+    }
+
+    fn check_width(&self) -> Result<(), ValidationError> {
+        let count = self.methods.len();
+        if count > MAX_METHODS {
+            return Err(ValidationError::TooManyMethods { count });
+        }
+        Ok(())
+    }
+
     fn check_methods(&self) -> Result<(), ValidationError> {
-        let methods = &self.methods;
-
-        match methods.len() {
-            0 => Err(ValidationError::EmptyMethods),
-            count if count > MAX_METHODS => Err(ValidationError::TooManyMethods { count }),
-            _ => Ok(()),
-        }?;
-
-        methods
+        self.check_width()?;
+        if self.methods.is_empty() {
+            return Err(ValidationError::EmptyMethods);
+        }
+        self.methods
             .iter()
             .copied()
             .all(|method| method.into_normalized_enum_aliases() != AuthMethod::NoAcceptable)
@@ -75,6 +116,8 @@ pub struct MethodSelection {
     /// The selected method, or [`AuthMethod::NoAcceptable`].
     pub method: AuthMethod,
 }
+
+protocol_wire_builders::wire_builder!(MethodSelectionBuilder => MethodSelection, bnb::BuilderError, build);
 
 impl MethodSelection {
     /// Check the response version and the client's single explicitly offered method.

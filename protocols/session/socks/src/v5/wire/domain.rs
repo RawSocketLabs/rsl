@@ -52,6 +52,8 @@ pub struct Domain {
     pub port: u16,
 }
 
+protocol_wire_builders::wire_builder!(DomainBuilder => Domain, bnb::BuilderError, build);
+
 impl Domain {
     /// Construct a domain payload with a 1–255-byte name.
     ///

@@ -1,5 +1,8 @@
+// --- Standard library ---
+use std::fmt::Display;
+
 // --- Workspace dependencies ---
-use bnb::bin;
+use bnb::{BuilderError, bin};
 use thiserror::Error;
 
 /// The subnegotiation version byte used by RFC 1929 username/password messages.
@@ -35,11 +38,12 @@ enum ValidationError {
 /// A username/password authentication request: `VER`, `ULEN`, `UNAME`, `PLEN`, `PASSWD`
 /// (RFC 1929 §2).
 ///
-/// Credentials remain raw bytes so decoding never loses non-UTF-8 input. The builder requires
+/// Credentials remain raw bytes so decoding never loses non-UTF-8 input. The checked builder requires
 /// both fields to contain between 1 and 255 bytes; decoding remains permissive, while both
 /// encoded lengths are derived and overflow-checked.
 //~ models rfc1929#2 part="username/password request"
-#[bin(big, validate = UsernamePasswordRequest::check_credentials)]
+#[bin(big)]
+#[builder(custom_build)]
 #[derive(Clone, PartialEq, Eq)]
 pub struct UsernamePasswordRequest {
     /// The subnegotiation version. The builder defaults to [`USERNAME_PASSWORD_VERSION`].
@@ -55,15 +59,54 @@ pub struct UsernamePasswordRequest {
     pub password: Vec<u8>,
 }
 
+protocol_wire_builders::wire_builder!(UsernamePasswordRequestBuilder => UsernamePasswordRequest, BuilderError, assemble, check_width);
+
+impl From<ValidationError> for BuilderError {
+    fn from(error: ValidationError) -> Self {
+        Self::invalid(error.to_string())
+    }
+}
+
+impl UsernamePasswordRequestBuilder {
+    /// Build a compliant credential request.
+    ///
+    /// # Errors
+    /// Returns an error for missing fields or invalid credential lengths.
+    pub fn build(self) -> Result<UsernamePasswordRequest, BuilderError> {
+        let value = self.assemble()?;
+        value.check_credentials()?;
+        Ok(value)
+    }
+}
+
 impl UsernamePasswordRequest {
-    /// Check credential lengths for builders and explicit validation, not authentication.
+    /// Recheck the credential lengths after construction or mutation.
+    ///
+    /// # Errors
+    /// Returns the first violation of the negotiation requirements.
+    pub fn validate(&self) -> Result<(), impl Display> {
+        self.check_credentials()
+    }
+
+    /// Whether the current credential lengths meet negotiation requirements.
+    #[must_use]
+    pub fn is_valid(&self) -> bool {
+        self.validate().is_ok()
+    }
+
+    fn check_width(&self) -> Result<(), ValidationError> {
+        match (self.username.len(), self.password.len()) {
+            (user, _) if user > MAX_LEN => Err(ValidationError::UsernameTooLong { user }),
+            (_, pass) if pass > MAX_LEN => Err(ValidationError::PasswordTooLong { pass }),
+            _ => Ok(()),
+        }
+    }
+
     fn check_credentials(&self) -> Result<(), ValidationError> {
         match (self.username.len(), self.password.len()) {
             (0, _) => Err(ValidationError::EmptyUsername),
             (_, 0) => Err(ValidationError::EmptyPassword),
-            (user, _) if user > MAX_LEN => Err(ValidationError::UsernameTooLong { user }),
-            (_, pass) if pass > MAX_LEN => Err(ValidationError::PasswordTooLong { pass }),
-            _ => Ok(()),
+            _ => self.check_width(),
         }
     }
 }
@@ -134,6 +177,8 @@ pub struct UsernamePasswordResponse {
     /// Zero for success; any nonzero value indicates failure.
     pub status: UsernamePasswordStatus,
 }
+
+protocol_wire_builders::wire_builder!(UsernamePasswordResponseBuilder => UsernamePasswordResponse, bnb::BuilderError, build);
 
 impl UsernamePasswordResponse {
     /// Require the expected version and a successful authentication outcome.

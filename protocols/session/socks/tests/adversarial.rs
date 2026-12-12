@@ -478,3 +478,38 @@ fn bounded_uniform_byte_inputs_do_not_panic() {
     };
     assert!(valid.to_bytes().is_ok());
 }
+
+#[test]
+fn structural_method_offers_only_enforce_the_count_width() {
+    let offer = |methods| {
+        MethodRequest::builder()
+            .methods(methods)
+            .build_as_specified()
+    };
+    for methods in [vec![], vec![AuthMethod::NoAcceptable]] {
+        let msg = offer(methods).unwrap();
+        assert!(!msg.is_valid());
+        assert_eq!(
+            MethodRequest::decode_exact(&msg.to_bytes().unwrap()).unwrap(),
+            msg
+        );
+    }
+    assert!(offer(vec![AuthMethod::NoAcceptable; 255]).is_ok());
+    assert!(offer(vec![AuthMethod::NoAcceptable; 256]).is_err());
+}
+
+#[test]
+fn structural_credentials_allow_empty_values_and_check_both_widths() {
+    let credentials = |user, pass| {
+        UsernamePasswordRequest::builder()
+            .username(vec![1; user])
+            .password(vec![2; pass])
+            .build_as_specified()
+    };
+    let msg = credentials(0, 0).unwrap();
+    assert!(!msg.is_valid());
+    assert_eq!(msg.to_bytes().unwrap(), [1, 0, 0]);
+    assert!(credentials(255, 255).is_ok());
+    assert!(credentials(256, 0).is_err());
+    assert!(credentials(0, 256).is_err());
+}

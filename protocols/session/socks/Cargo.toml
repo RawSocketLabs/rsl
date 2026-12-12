@@ -8,6 +8,7 @@ repository.workspace = true
 rust-version.workspace = true
 
 [dependencies]
+protocol-wire-builders.workspace = true
 # The SOCKS5 wire format includes std::net address types, whose bnb codecs are std-gated.
 bnb = { workspace = true, features = ["std"] }
 thiserror.workspace = true

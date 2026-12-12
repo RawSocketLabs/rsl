@@ -29,6 +29,8 @@ pub struct Request {
     pub destination: Endpoint,
 }
 
+protocol_wire_builders::wire_builder!(RequestBuilder => Request, bnb::BuilderError, build);
+
 impl Request {
     fn check_destination(&self) -> Result<(), DomainError> {
         self.destination.validate_structure()
@@ -65,6 +67,8 @@ pub struct Reply {
     #[brw(variable)]
     pub bound: Endpoint,
 }
+
+protocol_wire_builders::wire_builder!(ReplyBuilder => Reply, bnb::BuilderError, build);
 
 impl Reply {
     fn check_bound(&self) -> Result<(), DomainError> {
