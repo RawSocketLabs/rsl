@@ -337,6 +337,40 @@ impl syn::visit_mut::VisitMut for FreeNames<'_> {
     }
 
     fn visit_block_mut(&mut self, block: &mut syn::Block) {
+        let glob = block.stmts.iter().any(|statement| {
+            matches!(
+                statement, syn::Stmt::Item(syn::Item::Use(item)) if has_glob(&item.tree)
+            )
+        });
+        if glob {
+            let candidates: Vec<_> = self
+                .replacements
+                .iter()
+                .filter(|(name, replacement)| {
+                    !matches!(replacement, syn::Expr::Path(path) if path.path.get_ident().is_some())
+                        && !self.shadowed.contains(name)
+                        && tokens_mention_any(quote!(#block), &[name])
+                })
+                .collect();
+            if !candidates.is_empty() {
+                let aliases: Vec<_> = candidates
+                    .iter()
+                    .map(|(name, replacement)| {
+                        let value = macro_alias_value(replacement);
+                        quote!(let #name = #value; let _ = &#name;)
+                    })
+                    .collect();
+                let saved = self.shadowed.len();
+                self.shadowed
+                    .extend(candidates.iter().map(|(name, _)| name.clone()));
+                let mut inner = block.clone();
+                self.visit_block_mut(&mut inner);
+                self.shadowed.truncate(saved);
+                self.found = true;
+                *block = syn::parse_quote!({ #(#aliases)* #inner });
+                return;
+            }
+        }
         let saved = self.shadowed.len();
         // Item bindings are visible throughout the block, including before their declaration.
         for statement in &block.stmts {
@@ -443,6 +477,16 @@ impl syn::visit_mut::VisitMut for FreeNames<'_> {
         if let Some(rest) = &mut expr.rest {
             self.visit_expr_mut(rest);
         }
+    }
+}
+
+/// A grouped import can contain a glob at any depth.
+fn has_glob(tree: &syn::UseTree) -> bool {
+    match tree {
+        syn::UseTree::Glob(_) => true,
+        syn::UseTree::Group(group) => group.items.iter().any(has_glob),
+        syn::UseTree::Path(path) => has_glob(&path.tree),
+        syn::UseTree::Name(_) | syn::UseTree::Rename(_) => false,
     }
 }
 

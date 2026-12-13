@@ -698,4 +698,74 @@ mod macro_ {
         assert_eq!(canonical.key, [] as [u8; 0]);
         assert_eq!(canonical.to_bytes().unwrap(), [42]);
     }
+    /// Names imported by a glob belong to the compiler's lexical scope.
+    mod glob_values {
+        /// The deliberately lowercase name collides with context.
+        #[allow(non_upper_case_globals)]
+        pub(super) const key: u8 = 7;
+
+        /// A grouped explicit import alongside the glob.
+        pub(super) fn marker() -> u8 {
+            0
+        }
+    }
+
+    /// A glob can import other names while retaining the enclosing key.
+    mod other_glob_values {
+        /// Extra zero leaves the independent XOR oracle unchanged.
+        pub(super) const EXTRA: u8 = 0;
+    }
+
+    /// An imported key overrides the earlier stored key in both directions.
+    #[bin(big, ctx(key: u8))]
+    struct GlobKey {
+        /// This field remains the enclosing key when the glob is unrelated.
+        key: u8,
+
+        /// The grouped glob imports a different key.
+        #[br(map = |raw: u8| { #[allow(clippy::wildcard_imports)] use glob_values::{marker, *}; raw ^ key ^ marker() })]
+        #[bw(map = |value: &u8| { #[allow(clippy::wildcard_imports)] use glob_values::{marker, *}; *value ^ key ^ marker() })]
+        imported: u8,
+
+        /// This glob does not replace the stored key.
+        #[br(map = |raw: u8| { #[allow(clippy::wildcard_imports)] use other_glob_values::*; raw ^ key ^ EXTRA })]
+        #[bw(map = |value: &u8| { #[allow(clippy::wildcard_imports)] use other_glob_values::*; *value ^ key ^ EXTRA })]
+        retained: u8,
+    }
+
+    #[test]
+    fn glob_imports_resolve_inside_their_original_block() {
+        let value = GlobKey::decode_with_exact(&[1, 0xaa, 0xbb], GlobKeyCtx::new(0)).unwrap();
+        assert_eq!((value.imported, value.retained), (0xad, 0xba));
+        assert_eq!(value.to_bytes().unwrap(), [1, 0xaa, 0xbb]);
+    }
+
+    /// Stored enum keys retain the same borrowed form in expressions and macros.
+    #[bin(big, ctx(key: u8))]
+    enum ScalarVariantKey {
+        /// A stored key shadows external context for both following fields.
+        #[bin(magic = 1u8)]
+        Value {
+            /// Key already read before the mappings.
+            key: u8,
+
+            /// A conversion explicitly dereferences the borrowed match binding.
+            #[br(map = |raw: u16| raw ^ u16::from(key))]
+            #[bw(map = |value: &u16| *value ^ u16::from(*key))]
+            typed: u16,
+
+            /// Existing writers may explicitly dereference the match binding.
+            #[br(map = |raw: u16| raw ^ u16::from(key))]
+            #[bw(map = |value: &u16| { assert!(*key != 0); *value ^ u16::from(*(key)) })]
+            legacy: u16,
+        },
+    }
+
+    #[test]
+    fn stored_enum_context_fields_keep_scalar_and_legacy_mapping_forms() {
+        let bytes = [1, 1, 0, 0xaa, 0, 0xbb];
+        let value =
+            ScalarVariantKey::decode_with_exact(&bytes, ScalarVariantKeyCtx::new(0)).unwrap();
+        assert_eq!(value.to_bytes().unwrap(), bytes);
+    }
 }

@@ -7,7 +7,9 @@ use syn::{Fields, Ident, Type};
 
 use crate::bitstream::ctx::field_binding_ident;
 use crate::bitstream::field::{D_BW_CALC, FieldBr, field_is_temp, parse_field_br};
-use crate::bitstream::generate::{WriteSite, field_read_stmt, field_write_stmt};
+use crate::bitstream::generate::{
+    WriteSite, field_read_stmt, field_write_stmt, record_field_length,
+};
 
 /// The bind idents for a variant's fields — the field's own ident (named) or a
 /// synthesized `__bnb_f{i}` (tuple). Empty for a unit variant.
@@ -164,10 +166,24 @@ pub(super) fn variant_field_codec(
         named.push((nf, parse_field_br(f)?));
     }
     let all: Vec<(&syn::Field, &FieldBr)> = named.iter().map(|(f, br)| (f, br)).collect();
+    let skipped: Vec<_> = v
+        .fields
+        .iter()
+        .enumerate()
+        .filter(|(i, field)| {
+            (is_catch && *i == 0)
+                || named_capture
+                    .iter()
+                    .any(|(n, _)| field.ident.as_ref() == Some(n))
+        })
+        .map(|(i, _)| idents[i].clone())
+        .collect();
     let site = WriteSite {
         variant: true,
         canonical: false,
         context,
+        auto_len: &[],
+        skipped: &skipped,
         fields: &all,
     };
     let mut writes = Vec::new();
@@ -181,7 +197,11 @@ pub(super) fn variant_field_codec(
         }
         let (nf, br) = all[i];
         if dirs.encode {
-            writes.push(field_write_stmt(nf, br, site, false)?);
+            writes.push(record_field_length(
+                nf,
+                field_write_stmt(nf, br, site, false)?,
+                site,
+            ));
         }
     }
 

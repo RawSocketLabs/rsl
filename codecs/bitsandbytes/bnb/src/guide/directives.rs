@@ -216,14 +216,21 @@
 //! a truncation), and a `WireLen`-auto field is optional in the builder (defaults to
 //! `auto()`), so you never mention it unless forging.
 //!
-//! `auto_len = bytes(field)` currently measures by encoding the field into a temporary
-//! default-layout writer at offset zero, including prefixes and fixed padding,
-//! without the outer writer's scratch state, then
-//! encodes it again into the message. Measurement errors identify the failing
-//! field at the outer check position. Use it only when the encoded **length** is independent
-//! of layout, position, and scratch state, and the encoder is safe to invoke twice. For
-//! compression or state-dependent lengths, encode the payload once into an owned envelope
-//! and prefix its byte length, or supply an explicit `WireLen::set` from that encoding.
+//! When `auto_len = bytes(field)` refers to an earlier ordinary field, it uses that
+//! field's actual emitted span, including prefixes and positioning, rounded up to bytes.
+//! Its writer runs once, with the message's layout, position and scratch state.
+//!
+//! Forward references still encode the field into a temporary default-layout writer at
+//! offset zero, without the outer writer's scratch state, then encode it into the message.
+//! Such a source must have a **length** independent of layout, position and scratch state,
+//! and its encoder must be safe to invoke twice. Captured enum discriminants and fields
+//! that themselves carry derived-length rules retain this stored-value probe behavior;
+//! probing a stored unresolved `WireLen::Auto` still fails.
+//!
+//! Probe errors identify the failing field at the outer check position. Checked length
+//! overflow is reported at the length field. For a forward compression or state-dependent
+//! length, encode the payload into an owned envelope and prefix its byte length, or supply
+//! an explicit `WireLen::set` from that encoding.
 //!
 //! Explicit `#[br(count = expression)]` counts are evaluated once and must convert to
 //! `usize` through `TryInto`. Negative or oversized values are field-positioned conversion

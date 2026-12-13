@@ -32,6 +32,12 @@ pub(in crate::bitstream) struct WriteSite<'a> {
     /// Declared external parameters, before wire fields shadow them.
     pub(in crate::bitstream) context: &'a [(Ident, syn::Type)],
 
+    /// Aggregate rules whose nested lengths are filled before their field is written.
+    pub(in crate::bitstream) auto_len: &'a [AutoLenSpec],
+
+    /// Discriminants written by enum dispatch rather than the ordinary field writer.
+    pub(in crate::bitstream) skipped: &'a [Ident],
+
     /// Every field with its directives, in declaration order — for a `bytes(<sibling>)`
     /// probe, which replays the sibling's own write.
     pub(in crate::bitstream) fields: &'a [(&'a syn::Field, &'a FieldBr)],
@@ -127,6 +133,23 @@ impl<'a> WriteSite<'a> {
         }
     }
 
+    /// Whether an earlier source can be measured during its actual write.
+    fn records_source(self, at: &Ident, source: &Ident) -> bool {
+        let position = |id| {
+            self.fields
+                .iter()
+                .position(|(f, _)| f.ident.as_ref() == Some(id))
+        };
+        match (position(at), position(source)) {
+            (Some(at), Some(source_index)) if source_index < at => {
+                self.fields[source_index].1.auto_len.is_none()
+                    && !self.skipped.contains(source)
+                    && !self.auto_len.iter().any(|rule| rule.field == *source)
+            }
+            _ => false,
+        }
+    }
+
     /// Bindings visible on the read side at this field's wire position.
     fn bound(self, id: &Ident, after: bool) -> Vec<&'a Ident> {
         let index = self
@@ -155,8 +178,16 @@ impl<'a> WriteSite<'a> {
                     if br.temp {
                         return None;
                     }
-                    let place = self.place(name);
-                    Some((name.clone(), syn::parse_quote!(#place)))
+                    let value = self.value(name);
+                    let value = if self.canonical_context(name) {
+                        syn::parse_quote!(*(&#value))
+                    } else if self.variant {
+                        // Enum mapping expressions retain borrowed match-binding semantics.
+                        syn::parse_quote!(&#value)
+                    } else {
+                        syn::parse_quote!(#value)
+                    };
+                    Some((name.clone(), value))
                 } else {
                     Some((name.clone(), syn::parse_quote!(#name)))
                 }
@@ -259,14 +290,12 @@ fn count_write(f: &syn::Field, br: &FieldBr, site: WriteSite<'_>) -> Option<Toke
     }})
 }
 
-/// The encoded byte length of the sibling `source`, measured where the field `at` (the
-/// `auto_len` length, or the field holding it) is written: `source`'s **own** write statement
-/// run against a scratch sink, so whatever shapes its bytes (`write_with`, `bw(map)`, `ctx`,
-/// `if`, a `Vec`, a `count_prefix`) shapes the measure identically.
+/// The sibling's encoded byte length: an earlier eligible source's actual retained span,
+/// or its own write statement replayed against a scratch sink for a forward/fallback probe.
+/// Both paths include the source's prefixes and positioning.
 ///
-/// The probe runs before the fields after `at` are written, so it first binds the `temp`
-/// values declared between `at` and `source` (a tag in a length-type-value layout, say) for
-/// the source's write to read, exactly as the real encode will have by then.
+/// A forward probe first binds temporary values declared between the length field `at`
+/// and `source`, preserving the source's declaration-order context.
 fn bytes_probe(
     at: &Ident,
     source: &Ident,
@@ -285,6 +314,10 @@ fn bytes_probe(
             format!("`auto_len` measures `{source}`, which is not a field of this message"),
         ));
     };
+    if site.records_source(at, source) {
+        let recorded = recorded_length_ident(source, site);
+        return Ok(quote!(#recorded));
+    }
     let (f, br) = site.fields[index];
     let between = site
         .fields
@@ -334,6 +367,58 @@ fn bytes_probe(
         })?;
         __bnb_probe.bit_len().div_ceil(8)
     }})
+}
+
+/// Hygienic local holding an earlier source's emitted byte length.
+fn recorded_length_ident(source: &Ident, site: WriteSite<'_>) -> Ident {
+    let index = site
+        .fields
+        .iter()
+        .position(|(field, _)| field.ident.as_ref() == Some(source))
+        .expect("recorded source is a field");
+    let mut name = format!("__bnb_encoded_len_{index}");
+    while site.fields.iter().any(|(field, _)| {
+        field
+            .ident
+            .as_ref()
+            .is_some_and(|id| crate::printed(id) == name)
+    }) || site
+        .context
+        .iter()
+        .any(|(id, _)| crate::printed(id) == name)
+    {
+        name.push('_');
+    }
+    Ident::new(&name, proc_macro2::Span::mixed_site())
+}
+
+/// Record only real field writes that a later byte-length rule measures.
+pub(in crate::bitstream) fn record_field_length(
+    field: &syn::Field,
+    write: TokenStream2,
+    site: WriteSite<'_>,
+) -> TokenStream2 {
+    let source = field.ident.as_ref().expect("named field");
+    let needed = site.fields.iter().any(|(field, br)| {
+        matches!(&br.auto_len, Some(AutoTarget::Bytes(target)) if target == source
+            && site.records_source(field.ident.as_ref().expect("named field"), source))
+    }) || site.auto_len.iter().any(|rule| {
+        rule.kind == "bytes" && rule.source == *source && site.records_source(&rule.field, source)
+    });
+    if !needed {
+        return write;
+    }
+    let bnb = crate::bnb_path();
+    let length = recorded_length_ident(source, site);
+    let name = crate::printed(source);
+    quote! {
+        let #length = #bnb::__private::Sink::bit_pos(__bnb_w);
+        #write
+        let #length = #bnb::__private::Sink::bit_pos(__bnb_w).checked_sub(#length)
+            .ok_or_else(|| #bnb::__private::BitError::new(
+                #bnb::__private::ErrorKind::NoProgress, #length,
+            ).in_field(#name))?.div_ceil(8);
+    }
 }
 
 /// The core encode statement (without positioning) — the single write generator for struct
@@ -755,13 +840,18 @@ pub(in crate::bitstream) fn gen_encode(
         variant: false,
         canonical: false,
         context: &attrs.ctx,
+        auto_len: &attrs.auto_len,
+        skipped: &[],
         fields: &all,
     };
     let writes = fields
         .named
         .iter()
         .zip(&brs)
-        .map(|(f, br)| field_write_stmt_auto(f, br, site, false, &attrs.auto_len))
+        .map(|(f, br)| {
+            field_write_stmt_auto(f, br, site, false, &attrs.auto_len)
+                .map(|write| record_field_length(f, write, site))
+        })
         .collect::<syn::Result<Vec<_>>>()?;
 
     // `ctx` is decode-only unless the write side references a parameter
@@ -830,7 +920,10 @@ pub(in crate::bitstream) fn gen_encode(
             .named
             .iter()
             .zip(&brs)
-            .map(|(f, br)| field_write_stmt_auto(f, br, site, true, &attrs.auto_len))
+            .map(|(f, br)| {
+                field_write_stmt_auto(f, br, site, true, &attrs.auto_len)
+                    .map(|write| record_field_length(f, write, site))
+            })
             .collect::<syn::Result<Vec<_>>>()?;
 
         // In-memory canonicalization helpers (`to_canonical`/`canonical_diff`/

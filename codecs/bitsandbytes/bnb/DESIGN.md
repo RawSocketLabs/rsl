@@ -4822,3 +4822,104 @@ fixes after the owned-memo regression passed. The findings ledger and final
 measurement evidence receive another independent review before committing.
 The root container gate runs from the committed tree using
 `scripts/ci-local.sh pre-push`, before any push.
+
+## 35. Native glob scope and earlier byte-length sources
+
+Baseline `c70b8e950b894f4a7c97f423162cd9a9a850c09f`. Further audit
+found two cases outside §34's original fixture set. The changes remain in the
+shared macro generator; runtime APIs, dependencies and decoder behavior are
+unchanged.
+
+### Findings
+
+| Location | Origin and severity | Evidence and disposition |
+|---|---|---|
+| `ctx.rs::FreeNames::visit_block_mut` | Existing after §34, high | A local `use imported::*` supplied key 7, but the encoder replaced it with stored key 1. Decoding `[1, 0xaa]` produced value 0xad, then encoding emitted `[1, 0xac]`. Surround wildcard-import blocks with Copy/borrow aliases for the projected names they mention, leaving native Rust to resolve imports inside the original block. Grouped globs and unrelated imports are covered by `bin_phase2::glob_imports_resolve_inside_their_original_block`. |
+| `generate/encode.rs::bytes_probe` | Existing after §34, high | An earlier contextual list was replayed after a later stored key shadowed its external context, causing a type error or a different representation. Measure eligible earlier sources during their actual write and retain only the rounded byte span. `bin_wire_len` checks contextual sources, aggregate nested rules, variants, actual alignment, canonical padding and a custom writer invoked once. |
+| Enum mapping compatibility | Candidate, medium, fixed before commit | Treating an enum's stored key as a scalar broke existing explicit dereferences inside expressions and macros. Preserve the existing borrowed match-binding contract, including `u16::from(*key)`, statement assertions and parenthesized `*(key)`. See `ScalarVariantKey` in `bin_phase2`. |
+| Generated measurement locals | Candidate, high, fixed before commit | A canonical field/context binding could share the generated length local's mixed-site name. Fresh locals use distinct source ordinals and avoid every field/context name after removing raw-identifier spelling. `recorded_length_locals_avoid_context_and_field_names` forces two freshness attempts and covers the canonical path. |
+| Fuzz fixture composition | Candidate, medium, fixed before commit | A new bounded slice accidentally shadowed the original enum oracle's full input. Keep the new trailer fixture's `row_body` separate, so pre-existing 62–255-element enum coverage remains available. Fuzz lint and the smoke were rerun after the correction. |
+
+Actual earlier-source measurement includes the entire source statement's
+prefixes and positioning, with its real layout, position and scratch state.
+It does not replay custom writers or clone external contexts. Sub-byte spans
+round up to bytes. Width overflow still points at the length trailer:
+256 source bytes followed by an Auto u8 length fail at bit 2048; Set(9) still
+emits the caller's override.
+
+Forward references retain their default-layout, offset-zero scratch probe.
+Skipped enum discriminants and sources carrying their own derived-length rules
+retain the stored-value probe too, preserving unresolved-Auto errors.
+`captured_sources_keep_the_probe_fallback` and
+`backward_derived_length_sources_keep_unresolved_auto_errors` cover those
+exceptions. The directive guide now distinguishes these paths.
+
+### Measurements
+
+The §34 host, CPU pin, system allocator, Rust 1.100.0 and default release
+configuration were reused. Nine preliminary baseline runs preceded candidate
+measurement; the existing 8% median investigation budget was retained. Most
+middle-seven baseline ranges were within 6%; the 4096-word encoder's first
+cold samples and one decoder sample were higher. Nine paired trials alternated
+old/new order. Each list case ran 2000000 / element-count operations, and the
+three-byte unrelated-glob fixture ran 1000000 encodes.
+
+| Operation | Baseline median ns | Candidate median ns |
+|---|---:|---:|
+| Encode 16 words, count prefix and trailing byte length | 50.30 | 20.11 |
+| Decode 16 words | 13.48 | 12.93 |
+| Encode 256 words | 80.41 | 28.23 |
+| Decode 256 words | 19.28 | 19.42 |
+| Encode 4096 words | 445.81 | 213.25 |
+| Decode 4096 words | 140.74 | 141.50 |
+| Encode a stored key with an unrelated glob | 23.16 | 18.88 |
+
+No measured median slowdown exceeded 0.8%. A separate allocation-counter
+0.8.1 executable measured the following counts / cumulative bytes / peak bytes:
+
+| Encode case | Baseline | Candidate |
+|---|---|---|
+| 16 words | 3 / 78 / 78 | 1 / 36 / 36 |
+| 256 words | 3 / 1038 / 1038 | 1 / 516 / 516 |
+| 4096 words | 3 / 16398 / 16398 | 1 / 8196 / 8196 |
+| Unrelated glob | 1 / 8 / 8 | 1 / 8 / 8 |
+
+Decode allocation counts and bytes were unchanged: one allocation of
+32/512/8192 bytes respectively. Earlier sources no longer write a temporary
+body or copy that probe's bytes. Length recording retains two cursor readings
+and one usize byte count per measured source; it adds no I/O.
+
+The combined executable's text changed 373688 → 373313 bytes, data stayed
+16080 bytes and BSS changed 1354 → 1738 (`size`). Expanded consumer Rust
+changed 23227 → 22692 bytes with nightly-2026-11-26 `-Zunpretty=expanded`.
+Seven alternating warm consumer-only release rebuilds took
+295.84 → 295.65 ms median; ranges were 271.03–316.23 and 287.86–312.80 ms.
+
+### Verification
+
+The §34 five-package default and all-feature commands passed 1298 and 1364
+tests, with 12 and 13 ignored. Strict all-target/all-feature Clippy, formatting,
+denied-warning docs, all-feature Rust 1.85 checks and the renamed bare-metal
+consumer passed. The pinned public API snapshot still matched, and all three
+published-0.11.0 patch compatibility modes passed 223 checks with 31 skipped.
+The actual macro/runtime archive pair is verified together from a refreshed
+disposable source snapshot using the same package command as §34.
+
+The decode fuzz target adds independent byte oracles for imported key 7 and
+contextual lists with a later shadow and trailing length. It also feeds an
+arbitrary split, checks incomplete-input retention, completes the frame with a
+0xbeef tail, and verifies exact consumption and handoff. The §34 seed-42,
+100000-input, max-length-512 GNU AddressSanitizer smoke passed after fixing the
+fixture's input shadowing. Strict fuzz-target Clippy passed.
+
+Three focused mutations in a disposable snapshot were caught. Disabling glob
+scope preservation fails the independent encoded-byte assertion. Disabling
+earlier-source capture breaks the contextual-source compile contract. Reducing
+the retained span by eight bits fails eight `bin_wire_len` assertions,
+including alignment, canonical padding, overflow, writer count and name
+collision. No mutation survived or timed out.
+
+Independent review found the candidate compatibility, naming and fuzz-input
+issues above. Their regressions passed. Final post-fix source, ledger and
+qualification evidence receive review before committing; the committed tree
+then runs the root `scripts/ci-local.sh pre-push` gate.

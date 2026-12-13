@@ -398,6 +398,42 @@ struct CanonicalContext {
     check: u8,
 }
 
+/// A trailer measures keyed elements before a later key shadows their context.
+#[bin(big, ctx(key: u8))]
+#[derive(Debug)]
+struct TrailedContextRows {
+    /// The source includes its own count prefix.
+    #[brw(count_prefix = u8)]
+    #[br(ctx { key })]
+    items: Vec<KeyedByte>,
+
+    /// Written after the source, without affecting its retained measurement.
+    key: u8,
+
+    /// Exact emitted source bytes.
+    #[bw(auto_len = bytes(items))]
+    len: bnb::WireLen<u16>,
+}
+
+/// A glob imports a key different from the preceding context-shadowing field.
+mod glob_key {
+    /// Lowercase is deliberate so the imported binding shadows key.
+    #[allow(non_upper_case_globals)]
+    pub(super) const key: u8 = 7;
+}
+
+/// Native import resolution must survive encode expression rewriting.
+#[bin(big, ctx(key: u8))]
+struct GlobMapped {
+    /// The glob overrides this stored key only inside its callback.
+    key: u8,
+
+    /// Independent XOR with the imported constant.
+    #[br(map = |raw: u8| { #[allow(clippy::wildcard_imports)] use glob_key::*; raw ^ key })]
+    #[bw(map = |value: &u8| { #[allow(clippy::wildcard_imports)] use glob_key::*; *value ^ key })]
+    value: u8,
+}
+
 /// A counted encoder must reject an element that emits no bits.
 #[bin(big)]
 struct ZeroWidth {}
@@ -423,6 +459,47 @@ fuzz_target!(|data: &[u8]| {
         let canonical = canonical.to_canonical();
         assert!(canonical.is_canonical());
         assert_eq!(canonical.to_bytes().unwrap(), [0, 0, value, 0]);
+
+        let glob = GlobMapped::decode_with_exact(&[key, value], GlobMappedCtx::new(0)).unwrap();
+        assert_eq!(glob.value, value ^ 7);
+        assert_eq!(glob.to_bytes().unwrap(), [key, value]);
+
+        let row_body = &body[..body.len().min(64)];
+        let row = TrailedContextRows {
+            items: row_body.iter().map(|&value| KeyedByte { value }).collect(),
+            key: key.wrapping_add(1),
+            len: bnb::WireLen::auto(),
+        };
+        let wire = row.to_bytes_with(TrailedContextRowsCtx::new(key)).unwrap();
+        let mut expected = vec![u8::try_from(row_body.len()).unwrap()];
+        expected.extend(row_body.iter().map(|value| value ^ key));
+        expected.push(key.wrapping_add(1));
+        expected.extend(u16::try_from(row_body.len() + 1).unwrap().to_be_bytes());
+        assert_eq!(wire, expected);
+
+        let split = usize::from(key) % wire.len();
+        let mut buffer = bnb::BitBuf::new();
+        buffer.push(&wire[..split]).unwrap();
+        assert!(
+            buffer
+                .try_pull_with::<TrailedContextRows, _>(BIG, TrailedContextRowsCtx::new(key))
+                .unwrap_err()
+                .is_incomplete()
+        );
+        assert_eq!(buffer.bit_len(), split * 8);
+        buffer.push(&wire[split..]).unwrap();
+        buffer.push(&[0xbe, 0xef]).unwrap();
+        let decoded = buffer
+            .try_pull_with::<TrailedContextRows, _>(BIG, TrailedContextRowsCtx::new(key))
+            .unwrap();
+        assert_eq!(
+            decoded
+                .to_bytes_with(TrailedContextRowsCtx::new(key))
+                .unwrap(),
+            wire
+        );
+        assert_eq!(buffer.bit_len(), 16);
+        assert_eq!(buffer.try_pull::<u16>().unwrap(), 0xbeef);
 
         if let Ok(value) = LaterContextKey::decode_with_exact(body, LaterContextKeyCtx::new(key)) {
             assert_eq!(value.child.value, body[0] ^ key);

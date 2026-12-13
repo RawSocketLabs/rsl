@@ -693,4 +693,316 @@ mod macro_ {
         assert_eq!(value.to_bytes().unwrap(), [2, 1, 0, 42]);
         assert_eq!(value.to_canonical_bytes().unwrap(), [1, 0, 42]);
     }
+    /// Keyed items whose source appears before a later shadow and length.
+    #[bin(big, ctx(key: u8))]
+    struct BackwardKeyByte {
+        /// A reversible byte mapping gives an independent wire oracle.
+        #[br(map = |raw: u8| raw ^ key)]
+        #[bw(map = |value: &u8| *value ^ key)]
+        value: u8,
+    }
+
+    /// Measure the emitted count prefix and elements before the key changes.
+    #[bin(big, ctx(key: u8))]
+    struct BackwardContext {
+        /// Uses external context and emits its own count prefix.
+        #[brw(count_prefix = u8)]
+        #[br(ctx { key })]
+        items: Vec<BackwardKeyByte>,
+
+        /// Shadows context only after the source has been emitted.
+        key: u8,
+
+        /// Must measure the original emitted source.
+        #[bw(auto_len = bytes(items))]
+        len: WireLen<u8>,
+    }
+
+    #[test]
+    fn backward_measurement_retains_the_context_used_by_the_source() {
+        let value = BackwardContext {
+            items: vec![BackwardKeyByte { value: 0xaa }],
+            key: 1,
+            len: WireLen::auto(),
+        };
+        assert_eq!(
+            value.to_bytes_with(BackwardContextCtx::new(0)).unwrap(),
+            [1, 0xaa, 1, 2]
+        );
+    }
+
+    /// Position-dependent padding is part of a source's actual emitted span.
+    #[bin(big)]
+    struct BackwardPadded {
+        /// Offsets the aligned source by one byte.
+        lead: bnb::u4,
+
+        /// Includes its alignment byte in the measured source.
+        #[br(align_before)]
+        body: u8,
+
+        /// Actual body span is two bytes rather than a zero-offset probe's one.
+        #[bw(auto_len = bytes(body))]
+        len: WireLen<u8>,
+    }
+
+    #[test]
+    fn backward_measurement_includes_actual_alignment_padding() {
+        let value = BackwardPadded {
+            lead: bnb::u4::new(1),
+            body: 42,
+            len: WireLen::auto(),
+        };
+        assert_eq!(value.to_bytes().unwrap(), [0x10, 42, 2]);
+    }
+
+    /// Measuring an already-written source does not call its writer again.
+    #[bin(big)]
+    struct BackwardWriter {
+        /// A local observation of actual writes.
+        #[brw(ignore)]
+        calls: std::cell::Cell<u8>,
+
+        /// Count actual custom writer invocations.
+        #[bw(write_with = |value: &u8, writer: &mut _| {
+            self.calls.set(self.calls.get() + 1);
+            Sink::write(writer, *value)
+        })]
+        body: u8,
+
+        /// A zero-offset replay would invoke the callback twice.
+        #[bw(auto_len = bytes(body))]
+        len: WireLen<u8>,
+    }
+
+    #[test]
+    fn backward_measurement_does_not_replay_the_custom_writer() {
+        let value = BackwardWriter {
+            calls: std::cell::Cell::new(0),
+            body: 42,
+            len: WireLen::auto(),
+        };
+        assert_eq!(value.to_bytes().unwrap(), [42, 1]);
+        assert_eq!(value.calls.get(), 1);
+    }
+    /// Nested length filled after its source has already been written.
+    #[bin(big)]
+    #[derive(Clone)]
+    struct TailLength {
+        /// Actual earlier source span.
+        len: WireLen<u8>,
+    }
+
+    /// Aggregate rules use the same retained earlier measurement.
+    #[bin(big, ctx(key: u8), auto_len(meta.len = bytes(items)))]
+    struct BackwardAggregate {
+        /// This source owns its count and uses the original external key.
+        #[brw(count_prefix = u8)]
+        #[br(ctx { key })]
+        items: Vec<BackwardKeyByte>,
+
+        /// Cannot change the source's already-written representation.
+        key: u8,
+
+        /// Clone-and-fill must use the retained source span.
+        meta: TailLength,
+    }
+
+    #[test]
+    fn aggregate_lengths_can_measure_an_earlier_contextual_source() {
+        let value = BackwardAggregate {
+            items: vec![BackwardKeyByte { value: 0xaa }],
+            key: 1,
+            meta: TailLength {
+                len: WireLen::auto(),
+            },
+        };
+        assert_eq!(
+            value.to_bytes_with(BackwardAggregateCtx::new(0)).unwrap(),
+            [1, 0xaa, 1, 2]
+        );
+    }
+
+    /// Enum writes share the earlier-source measurement path.
+    #[bin(big, ctx(key: u8))]
+    enum BackwardVariant {
+        /// Contextual source before the shadow and trailer length.
+        #[bin(magic = 1u8)]
+        Value {
+            /// Uses the still-visible external key.
+            #[brw(count_prefix = u8)]
+            #[br(ctx { key })]
+            items: Vec<BackwardKeyByte>,
+
+            /// Later key whose match binding must remain separate.
+            key: u8,
+
+            /// Length of the emitted count and items.
+            #[bw(auto_len = bytes(items))]
+            len: WireLen<u8>,
+        },
+    }
+
+    #[test]
+    fn variant_lengths_retain_the_original_contextual_source_span() {
+        let value = BackwardVariant::Value {
+            items: vec![BackwardKeyByte { value: 0xaa }],
+            key: 1,
+            len: WireLen::auto(),
+        };
+        assert_eq!(
+            value.to_bytes_with(BackwardVariantCtx::new(0)).unwrap(),
+            [1, 1, 0xaa, 1, 2]
+        );
+    }
+
+    /// A captured discriminator has no ordinary source write to record.
+    #[bin(big)]
+    enum CapturedSource {
+        /// Named signature establishes the discriminator width.
+        #[bin(magic = 1u8)]
+        Known,
+
+        /// Unknown signatures are emitted by dispatch.
+        #[catch_all]
+        Other {
+            /// The already-captured signature still uses the stored probe fallback.
+            magic: u8,
+
+            /// Must not refer to an undeclared measurement local.
+            #[bw(auto_len = bytes(magic))]
+            len: WireLen<u8>,
+        },
+    }
+
+    #[test]
+    fn captured_sources_keep_the_probe_fallback() {
+        let value = CapturedSource::Other {
+            magic: 9,
+            len: WireLen::auto(),
+        };
+        assert_eq!(value.to_bytes().unwrap(), [9, 1]);
+    }
+
+    /// Derived lengths still fail loudly if another rule probes their stored Auto.
+    #[bin(big)]
+    struct BackwardChained {
+        /// Resolves during its actual write without changing the stored Auto.
+        #[bw(auto_len = count(items))]
+        inner: WireLen<u8>,
+
+        /// The elements counted by the earlier length.
+        #[br(count = inner.to_count())]
+        items: Vec<u8>,
+
+        /// This continues to measure the stored unresolved value.
+        #[bw(auto_len = bytes(inner))]
+        outer: WireLen<u8>,
+    }
+
+    #[test]
+    fn backward_derived_length_sources_keep_unresolved_auto_errors() {
+        let value = BackwardChained {
+            inner: WireLen::auto(),
+            items: vec![42],
+            outer: WireLen::auto(),
+        };
+        assert_eq!(
+            value.to_bytes().unwrap_err().kind,
+            bnb::ErrorKind::UnresolvedWireLen
+        );
+    }
+    /// Generated measurement names must avoid both field and context bindings.
+    #[bin(big, ctx(r#__bnb_encoded_len_0: u8, __bnb_encoded_len_0_: u8))]
+    struct RecordedNameCollision {
+        /// Its length is recorded under a fresh generated local.
+        body: u8,
+
+        /// First candidate collides with a canonical private binding.
+        #[reserved]
+        r#__bnb_encoded_len_0: u8,
+
+        /// Forces more than one freshness attempt.
+        #[reserved]
+        __bnb_encoded_len_0_: u8,
+
+        /// Uses the fresh usize length rather than either u8 binding.
+        #[bw(auto_len = bytes(body))]
+        len: WireLen<u8>,
+    }
+
+    #[test]
+    fn recorded_length_locals_avoid_context_and_field_names() {
+        let value = RecordedNameCollision {
+            body: 42,
+            r#__bnb_encoded_len_0: 5,
+            __bnb_encoded_len_0_: 6,
+            len: WireLen::auto(),
+        };
+        assert_eq!(value.to_bytes().unwrap(), [42, 5, 6, 1]);
+        assert_eq!(value.to_canonical_bytes().unwrap(), [42, 0, 0, 1]);
+    }
+
+    /// Oversized earlier bodies retain checked lengths and explicit overrides.
+    #[bin(big)]
+    struct BackwardOverflow {
+        /// Raw payload is written before checking the trailer's width.
+        #[br(count = 256)]
+        body: Vec<u8>,
+
+        /// An explicit value remains a dual-use escape hatch.
+        #[bw(auto_len = bytes(body))]
+        len: WireLen<u8>,
+    }
+
+    #[test]
+    fn backward_lengths_check_width_at_the_trailer_and_keep_overrides() {
+        let mut value = BackwardOverflow {
+            body: vec![42; 256],
+            len: WireLen::auto(),
+        };
+        let error = value.to_bytes().unwrap_err();
+        assert_eq!(
+            (error.kind, error.at, error.field),
+            (
+                bnb::ErrorKind::CountOutOfRange {
+                    count: 256,
+                    bits: 8
+                },
+                2048,
+                Some("len")
+            )
+        );
+        value.len = WireLen::set(9);
+        let bytes = value.to_bytes().unwrap();
+        assert_eq!(&bytes[..256], value.body.as_slice());
+        assert_eq!(bytes[256], 9);
+    }
+
+    /// Actual canonical padding can differ from the verbatim source span.
+    #[bin(big, ctx(key: u8))]
+    struct BackwardCanonicalPadding {
+        /// Zero on the canonical path.
+        #[reserved]
+        key: u8,
+
+        /// Padding uses the effective emitted key.
+        #[br(pad_before = u32::from(key) * 8)]
+        body: u8,
+
+        /// Must match the span emitted on the selected path.
+        #[bw(auto_len = bytes(body))]
+        len: WireLen<u8>,
+    }
+
+    #[test]
+    fn backward_lengths_measure_canonical_padding_on_the_canonical_path() {
+        let value = BackwardCanonicalPadding {
+            key: 1,
+            body: 42,
+            len: WireLen::auto(),
+        };
+        assert_eq!(value.to_bytes().unwrap(), [1, 0, 42, 2]);
+        assert_eq!(value.to_canonical_bytes().unwrap(), [0, 42, 1]);
+    }
 }
