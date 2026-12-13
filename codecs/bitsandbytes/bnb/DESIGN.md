@@ -4923,3 +4923,111 @@ Independent review found the candidate compatibility, naming and fuzz-input
 issues above. Their regressions passed. Final post-fix source, ledger and
 qualification evidence receive review before committing; the committed tree
 then runs the root `scripts/ci-local.sh pre-push` gate.
+
+## 36. Logical identifier names and conservative context detection
+
+Baseline `bb5c92e607d30d316daa8648ec7c6edf0fee14d9`. Rust resolves
+`key` and `r#key` as one name, while proc-macro identifier comparisons
+can distinguish their token spelling. Further compiler probes exposed the
+same context-classification problem for type-only and conditional bindings.
+
+### Findings and closure
+
+| Location | Origin and severity | Consequence and regression evidence |
+|---|---|---|
+| `ctx.rs`, `generate/encode.rs` | Existing, high | Mixed raw/plain names could omit required encode context, use external context instead of an earlier stored field, or lose canonical temporary dependencies. Shared `same_name`, `has_name` and `field_named` normalize only lookup identity. `bin_phase2` checks both spelling directions, genuine keyword names, local shadows, earlier/later struct and vector-variant forwarding, and canonical helper/wire agreement. |
+| Enum selector validation and generation | Existing, high | Mixed spelling could reject a valid selector or accept it during validation but omit its generated condition/accessor/capture. Apply the same logical comparison to every related lookup. `RawSelector` independently checks kind 1, kind 2 and catch-all kind 9, accessors and bytes. A UI fixture rejects duplicate `kind`/`r#kind` conditions. |
+| Length rules and target validation | Existing, high | Valid raw/plain byte sources or aggregate targets appeared missing; duplicate logical target paths could escape validation. `bin_wire_len` checks forward and recorded backward sources, aggregate nested fields and an overflow's logical field label. A second UI fixture rejects duplicate `header.len`/`r#header.r#len`. |
+| Macro token rewriting | Candidate, high, fixed before commit | Replacing a token with the declaration's raw spelling changed `stringify!` output. Change only token resolution spans, retaining original spelling. Raw/plain declarations and uses assert both `"key"` and `"r#key"` results; genuine `r#type` still compiles. Struct shorthand likewise retains its original spelling and correct resolution. |
+| Context-use scanner | Existing, high | A record struct or imported primitive named key occupied the type namespace, yet the scanner treated it as hiding value context. Cfg could remove an item, local, parameter or struct-pattern field after the scan. Separate conservative external-context detection from actual expression rewriting and canonical dependency scanning. Independent single-field fixtures prove each required `to_bytes_with` method, including raw `cfg`/`cfg_attr`, untyped reference patterns and `FieldPat` attributes. |
+| Ambiguous inner scopes | Existing, medium | Stored scalar conversion through a type import or removed local saw a borrowed field instead of its value. Extend native aliases only to the names affected by imports or conditional bindings. `StoredNamespaceContext` checks typed conversions. Preserve ordinary projected places elsewhere, as `OwnedNamespaceContext` proves with Vec equality and an unrelated import. |
+| Conditional local fallback | Candidate, high, fixed before commit | Hoisting a conditional local's fallback to the beginning of its block changed earlier non-Copy comparisons to reference comparisons. Resolve the initializer with the preceding scope, then insert the fallback at the declaration. A Vec comparison before a false-cfg local pins this ordering. |
+
+A trial replacement of all projections with native aliases was rejected
+before adoption: it would change valid non-Copy operand types and miss
+bindings at length probes and skipped selector fields. Ordinary projections
+remain. The existing borrowed enum contract and canonical retained locals
+also remain.
+
+External-context detection is deliberately conservative around imports,
+opaque macros and cfg-dependent bindings. A type-only or removed declaration
+cannot prove that value context is hidden. This can require encoding context
+when an imported value ultimately hides it; qualified value paths avoid that
+ambiguity. Actual expression rewriting and canonical temporary dependency
+analysis retain their existing import policy. A regression ensures a value
+import still avoids replaying an unrelated fallible temporary.
+
+The change can correct generated `to_bytes` versus `to_bytes_with`
+availability. The upgrading and context guides document that source change;
+the commit carries a breaking-change marker. Runtime API snapshots cannot
+inspect expansion methods.
+
+### Measurements
+
+The §35 host, Rust 1.100.0, CPU 14 pin, system allocator, default features and
+release profile were reused. Nine preliminary baseline trials preceded
+candidate measurement, retaining the established 8% median investigation
+budget. Nine paired trials alternated old/new order, using the same
+2000000 / list-size and 1000000 glob-encode workloads as §35.
+
+| Operation | Baseline median ns | Candidate median ns |
+|---|---:|---:|
+| Encode 16 words with trailing byte length | 20.14 | 20.06 |
+| Decode 16 words | 13.50 | 13.57 |
+| Encode 256 words | 27.44 | 27.73 |
+| Decode 256 words | 19.62 | 19.63 |
+| Encode 4096 words | 216.39 | 224.93 |
+| Decode 4096 words | 145.52 | 145.75 |
+| Encode a stored key with unrelated glob | 19.18 | 19.27 |
+
+The largest measured slowdown was 4.0%, below the investigation budget.
+A separate allocation-counter 0.8.1 probe measured identical counts,
+cumulative bytes and peak bytes: one encode allocation of 36/516/8196 bytes
+for 16/256/4096 words, one decode allocation of 32/512/8192 bytes, and one
+8-byte glob encode allocation.
+
+The representative consumer's expanded Rust is byte-identical on both
+revisions, 22692 bytes under nightly-2026-11-26 `-Zunpretty=expanded`.
+It adds no runtime copies, retained state or I/O on those measured paths.
+Executable text changed 373250 → 373313 bytes, data stayed 16080 and BSS
+changed 1802 → 1738 (`size`). Seven alternating warm consumer-only release
+rebuilds took 272.56 → 271.25 ms median, with ranges 264.21–283.64 and
+261.60–278.22 ms. Previously uncompilable mixed-spelling declarations have no
+valid baseline throughput comparison; their byte contracts are checked directly.
+
+### Verification
+
+The §34 five-package default and all-feature commands passed 1312 and 1378
+tests, with 12 and 13 ignored. Final raw-cfg test strengthening then passed
+the complete 37-test `bin_phase2` binary separately. The focused directive
+set passed 92 tests. Strict all-target/all-feature Clippy, denied-warning docs,
+all-feature Rust 1.85 and renamed bare-metal checks passed. Common UI tests
+passed after generating the two new diagnostic snapshots; existing snapshots
+were unchanged.
+
+The pinned runtime public API matched, and all three published-0.11.0 patch
+compatibility modes passed 223 checks with 31 skipped each. The unchanged
+manifest/lockfile dependency policy reuses the preceding cargo-deny evidence.
+The final actual archive pair is verified from a refreshed disposable source
+snapshot using the §34 package command.
+
+The decode fuzz target uses mixed raw spelling in keyed bytes, struct/variant
+context, canonical temporaries and recorded length sources, with independent
+XOR and byte-length oracles. It adds a named-selector oracle for two distinct
+variants and a catch-all, and exercises required context through a type import
+and removed local. The §34 GNU AddressSanitizer seed-42 smoke completed
+100000 inputs, max length 512, without failure after the final source fixes.
+Its incremental split and 0xbeef-tail accounting checks remain active.
+
+Seven focused mutations in a disposable snapshot were caught. Restoring raw
+token equality breaks generated API contracts. Changing macro token spelling
+fails its independent runtime assertion. Dropping logical selector matching
+produces an invalid generated condition caught by the compile test. Disabling
+conservative context detection, ignoring conditional pattern-field attributes,
+or ignoring raw cfg spelling breaks the corresponding method-availability
+contracts. Hoisting a conditional local's fallback reproduces the forbidden
+`&Vec == Vec` operand change. No mutation survived or timed out.
+
+Independent review checked each source fix before qualification. Final
+post-fix ledger, measurements and test evidence receive another review before
+committing, followed by the root committed-tree pre-push gate.

@@ -12,6 +12,13 @@
 //! context-free `to_bytes()`. Conversely, a closure parameter or local binding that
 //! merely shares a context name no longer forces `to_bytes_with`; call `to_bytes()`.
 //!
+//! Context, selector and length-source lookups also treat raw and plain spellings as
+//! one Rust name. A raw local that previously forced encoding context now correctly
+//! keeps a plain `to_bytes()`. Genuine keyword identifiers still use raw syntax.
+//! Imports and conditional bindings are checked conservatively for external context.
+//! Qualified value paths avoid unnecessary encoding context when an import only hides
+//! a decode-context name.
+//!
 //! This can change the generated encode methods even though the runtime API snapshot
 //! remains unchanged. Decode and re-encode with the same external context to preserve
 //! the original bytes. See the [context guide](super::bin_codec).

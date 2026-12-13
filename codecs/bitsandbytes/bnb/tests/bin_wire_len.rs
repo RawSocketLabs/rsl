@@ -1005,4 +1005,87 @@ mod macro_ {
         assert_eq!(value.to_bytes().unwrap(), [1, 0, 42, 2]);
         assert_eq!(value.to_canonical_bytes().unwrap(), [0, 42, 1]);
     }
+    /// Forward source lookup accepts the same raw/plain spelling variants as Rust.
+    #[bin(big)]
+    struct RawForwardLength {
+        /// Length references the raw field using its ordinary spelling.
+        #[bw(auto_len = bytes(body))]
+        len: WireLen<u8>,
+
+        /// A raw field is still named body.
+        #[brw(count_prefix = u8)]
+        r#body: Vec<u8>,
+    }
+
+    /// Recorded source lookup accepts the inverse spelling too.
+    #[bin(big)]
+    struct RawBackwardLength {
+        /// Ordinary declaration measured through a raw reference.
+        #[brw(count_prefix = u8)]
+        body: Vec<u8>,
+
+        /// Same logical source as body.
+        #[bw(auto_len = bytes(r#body))]
+        r#len: WireLen<u8>,
+    }
+
+    /// Header paths are resolved by logical field names.
+    #[bin(big)]
+    #[derive(Clone)]
+    struct RawLengthHeader {
+        /// Nested target can use an ordinary alias.
+        r#len: WireLen<u8>,
+    }
+
+    /// Raw aggregate source/target spellings must not disable clone-and-fill.
+    #[bin(big, auto_len(header.len = bytes(body)))]
+    struct RawAggregateLength {
+        /// Raw outer target.
+        r#header: RawLengthHeader,
+
+        /// Raw source declaration.
+        #[brw(count_prefix = u8)]
+        r#body: Vec<u8>,
+    }
+
+    #[test]
+    fn raw_length_sources_and_nested_targets_keep_byte_identity() {
+        let forward = RawForwardLength {
+            len: WireLen::auto(),
+            r#body: vec![42, 43],
+        };
+        assert_eq!(forward.to_bytes().unwrap(), [3, 2, 42, 43]);
+        let backward = RawBackwardLength {
+            body: vec![42, 43],
+            r#len: WireLen::auto(),
+        };
+        assert_eq!(backward.to_bytes().unwrap(), [2, 42, 43, 3]);
+        let aggregate = RawAggregateLength {
+            r#header: RawLengthHeader {
+                r#len: WireLen::auto(),
+            },
+            r#body: vec![42, 43],
+        };
+        assert_eq!(aggregate.to_bytes().unwrap(), [3, 2, 42, 43]);
+    }
+
+    #[test]
+    fn raw_length_overflow_reports_the_logical_field_label() {
+        let value = RawBackwardLength {
+            body: vec![42; 255],
+            r#len: WireLen::auto(),
+        };
+        let error = value.to_bytes().unwrap_err();
+        assert_eq!(
+            (error.kind, error.at, error.field),
+            (
+                bnb::ErrorKind::CountOutOfRange {
+                    count: 256,
+                    bits: 8
+                },
+                2048,
+                Some("len")
+            )
+        );
+    }
 }

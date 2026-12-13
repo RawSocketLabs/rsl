@@ -1,6 +1,7 @@
 //! One enum variant as a mini-struct: its bindings, its pattern, and its field reads and
 //! writes.
 
+use crate::{field_named, same_name};
 use proc_macro2::TokenStream as TokenStream2;
 use quote::{format_ident, quote};
 use syn::{Fields, Ident, Type};
@@ -58,7 +59,7 @@ pub(super) fn variant_encode_pattern(
     let bound: Vec<_> = stored
         .iter()
         .map(|name| {
-            if context.iter().any(|(param, _)| param == name) {
+            if context.iter().any(|(param, _)| same_name(param, name)) {
                 field_binding_ident(name)
             } else {
                 name.clone()
@@ -131,10 +132,7 @@ pub(super) fn variant_field_codec(
                  recomputes a stored `calc`",
             ));
         }
-        if let Some((name, ty)) = named_capture
-            .iter()
-            .find(|(n, _)| f.ident.as_ref() == Some(n))
-        {
+        if let Some((name, ty)) = named_capture.iter().find(|(n, _)| field_named(f, n)) {
             let field_ty = &f.ty;
             reads.push(
                 quote!(let #id: #field_ty = { let __bnb_captured: #ty = #name; __bnb_captured };),
@@ -171,10 +169,7 @@ pub(super) fn variant_field_codec(
         .iter()
         .enumerate()
         .filter(|(i, field)| {
-            (is_catch && *i == 0)
-                || named_capture
-                    .iter()
-                    .any(|(n, _)| field.ident.as_ref() == Some(n))
+            (is_catch && *i == 0) || named_capture.iter().any(|(n, _)| field_named(field, n))
         })
         .map(|(i, _)| idents[i].clone())
         .collect();
@@ -188,11 +183,7 @@ pub(super) fn variant_field_codec(
     };
     let mut writes = Vec::new();
     for (i, f) in v.fields.iter().enumerate() {
-        if (is_catch && i == 0)
-            || named_capture
-                .iter()
-                .any(|(n, _)| f.ident.as_ref() == Some(n))
-        {
+        if (is_catch && i == 0) || named_capture.iter().any(|(n, _)| field_named(f, n)) {
             continue; // the captured discriminant — the dispatch emits it
         }
         let (nf, br) = all[i];

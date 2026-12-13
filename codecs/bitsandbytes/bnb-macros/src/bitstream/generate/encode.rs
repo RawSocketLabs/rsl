@@ -2,6 +2,7 @@
 //! probe), and `gen_encode` (the `BitEncode` impl or `encode_with`, plus `to_bytes` and the
 //! canonical form) over a field list.
 
+use crate::{field_named, has_name, same_name};
 use proc_macro2::TokenStream as TokenStream2;
 use quote::{format_ident, quote};
 use syn::{FieldsNamed, Ident};
@@ -52,9 +53,9 @@ impl<'a> WriteSite<'a> {
     /// A colliding context field whose canonical value must be retained for later children.
     fn canonical_context(self, id: &Ident) -> bool {
         self.canonical
-            && self.context.iter().any(|(name, _)| name == id)
+            && self.context.iter().any(|(name, _)| same_name(name, id))
             && self.fields.iter().any(|(field, br)| {
-                field.ident.as_ref() == Some(id)
+                field_named(field, id)
                     && !br.temp
                     && (field_is_reserved(field) || br.calc.is_some())
             })
@@ -77,7 +78,7 @@ impl<'a> WriteSite<'a> {
 
     /// A match-bound field can share its spelling with external context.
     fn variant_binding(self, id: &Ident) -> Ident {
-        if self.context.iter().any(|(name, _)| name == id) {
+        if self.context.iter().any(|(name, _)| same_name(name, id)) {
             field_binding_ident(id)
         } else {
             id.clone()
@@ -87,7 +88,7 @@ impl<'a> WriteSite<'a> {
     /// Introduce the stored field only when decode would have bound it.
     fn stored_binding(self, field: &syn::Field, br: &FieldBr) -> TokenStream2 {
         let id = field.ident.as_ref().expect("named field");
-        if br.temp || !self.context.iter().any(|(name, _)| name == id) {
+        if br.temp || !self.context.iter().any(|(name, _)| same_name(name, id)) {
             return quote!();
         }
         let place = self.by_ref(id);
@@ -135,16 +136,15 @@ impl<'a> WriteSite<'a> {
 
     /// Whether an earlier source can be measured during its actual write.
     fn records_source(self, at: &Ident, source: &Ident) -> bool {
-        let position = |id| {
-            self.fields
-                .iter()
-                .position(|(f, _)| f.ident.as_ref() == Some(id))
-        };
+        let position = |id| self.fields.iter().position(|(f, _)| field_named(f, id));
         match (position(at), position(source)) {
             (Some(at), Some(source_index)) if source_index < at => {
                 self.fields[source_index].1.auto_len.is_none()
-                    && !self.skipped.contains(source)
-                    && !self.auto_len.iter().any(|rule| rule.field == *source)
+                    && !has_name(self.skipped, source)
+                    && !self
+                        .auto_len
+                        .iter()
+                        .any(|rule| same_name(&rule.field, source))
             }
             _ => false,
         }
@@ -155,7 +155,7 @@ impl<'a> WriteSite<'a> {
         let index = self
             .fields
             .iter()
-            .position(|(f, _)| f.ident.as_ref() == Some(id))
+            .position(|(f, _)| field_named(f, id))
             .expect("field is in its write site");
         self.fields[..index + usize::from(after)]
             .iter()
@@ -169,11 +169,11 @@ impl<'a> WriteSite<'a> {
         self.context
             .iter()
             .filter_map(|(name, _)| {
-                if bound.contains(&name) {
+                if has_name(&bound, name) {
                     let (_, br) = self
                         .fields
                         .iter()
-                        .find(|(f, _)| f.ident.as_ref() == Some(name))
+                        .find(|(f, _)| field_named(f, name))
                         .expect("bound field exists");
                     if br.temp {
                         return None;
@@ -227,11 +227,11 @@ impl<'a> WriteSite<'a> {
         let inits = names.iter().map(|arg| {
             let name = &arg.name;
             let source = &arg.source;
-            let value = if bound.contains(&source) {
+            let value = if has_name(&bound, source) {
                 let (_, br) = self
                     .fields
                     .iter()
-                    .find(|(f, _)| f.ident.as_ref() == Some(source))
+                    .find(|(f, _)| field_named(f, source))
                     .expect("bound field exists");
                 if br.temp {
                     quote!(#source)
@@ -242,7 +242,7 @@ impl<'a> WriteSite<'a> {
                 quote!(#source)
             };
             match syn::parse2::<Ident>(value.clone()) {
-                Ok(local) if local == *name => quote!(#local),
+                Ok(local) if same_name(&local, name) => quote!(#local),
                 _ => quote!(#name: #value),
             }
         });
@@ -303,11 +303,7 @@ fn bytes_probe(
     spec: bool,
 ) -> syn::Result<TokenStream2> {
     let bnb = crate::bnb_path();
-    let position = |id: &Ident| {
-        site.fields
-            .iter()
-            .position(|(f, _)| f.ident.as_ref() == Some(id))
-    };
+    let position = |id: &Ident| site.fields.iter().position(|(f, _)| field_named(f, id));
     let Some(index) = position(source) else {
         return Err(syn::Error::new_spanned(
             source,
@@ -374,7 +370,7 @@ fn recorded_length_ident(source: &Ident, site: WriteSite<'_>) -> Ident {
     let index = site
         .fields
         .iter()
-        .position(|(field, _)| field.ident.as_ref() == Some(source))
+        .position(|(field, _)| field_named(field, source))
         .expect("recorded source is a field");
     let mut name = format!("__bnb_encoded_len_{index}");
     while site.fields.iter().any(|(field, _)| {
@@ -400,10 +396,12 @@ pub(in crate::bitstream) fn record_field_length(
 ) -> TokenStream2 {
     let source = field.ident.as_ref().expect("named field");
     let needed = site.fields.iter().any(|(field, br)| {
-        matches!(&br.auto_len, Some(AutoTarget::Bytes(target)) if target == source
+        matches!(&br.auto_len, Some(AutoTarget::Bytes(target)) if same_name(target, source)
             && site.records_source(field.ident.as_ref().expect("named field"), source))
     }) || site.auto_len.iter().any(|rule| {
-        rule.kind == "bytes" && rule.source == *source && site.records_source(&rule.field, source)
+        rule.kind == "bytes"
+            && same_name(&rule.source, source)
+            && site.records_source(&rule.field, source)
     });
     if !needed {
         return write;
@@ -653,7 +651,10 @@ fn field_write_stmt_auto(
         ..site
     };
     let id = f.ident.as_ref().expect("named field");
-    let targeting: Vec<&AutoLenSpec> = auto_len.iter().filter(|s| &s.field == id).collect();
+    let targeting: Vec<&AutoLenSpec> = auto_len
+        .iter()
+        .filter(|s| same_name(&s.field, id))
+        .collect();
     if targeting.is_empty() {
         return field_write_stmt(f, br, site, spec);
     }
@@ -794,7 +795,7 @@ pub(in crate::bitstream) fn gen_encode(
             .named
             .iter()
             .zip(&brs)
-            .any(|(f, br)| !br.temp && f.ident.as_ref() == Some(&spec.field));
+            .any(|(f, br)| !br.temp && field_named(f, &spec.field));
         if !exists {
             return Err(syn::Error::new_spanned(
                 &spec.field,
@@ -804,10 +805,9 @@ pub(in crate::bitstream) fn gen_encode(
                 ),
             ));
         }
-        if attrs.auto_len[..i]
-            .iter()
-            .any(|prev| prev.field == spec.field && prev.nested == spec.nested)
-        {
+        if attrs.auto_len[..i].iter().any(|prev| {
+            same_name(&prev.field, &spec.field) && same_name(&prev.nested, &spec.nested)
+        }) {
             return Err(syn::Error::new_spanned(
                 &spec.nested,
                 format!(
@@ -932,7 +932,7 @@ pub(in crate::bitstream) fn gen_encode(
         // Replay only temporary calculations needed by a stored canonical value.
         let mut needed_temps = Vec::new();
         for (index, (field, br)) in site.fields.iter().enumerate().rev() {
-            if br.temp && !needed_temps.contains(&field.ident.as_ref().expect("named field")) {
+            if br.temp && !has_name(&needed_temps, field.ident.as_ref().expect("named field")) {
                 continue;
             }
             let calc = reserved_spec_value(field)?
@@ -943,7 +943,7 @@ pub(in crate::bitstream) fn gen_encode(
                     let name = candidate.ident.as_ref().expect("named field");
                     if candidate_br.temp
                         && resolve_expr(calc, &[(name.clone(), syn::parse_quote!(#name))]).1
-                        && !needed_temps.contains(&name)
+                        && !has_name(&needed_temps, name)
                     {
                         needed_temps.push(name);
                     }
@@ -960,7 +960,7 @@ pub(in crate::bitstream) fn gen_encode(
         for (f, br) in fields.named.iter().zip(&brs) {
             if br.temp {
                 let id = f.ident.as_ref().expect("named field");
-                if needed_temps.contains(&id) {
+                if has_name(&needed_temps, id) {
                     let resolved = canonical_site.resolve(f, br);
                     if let Some(calc) = reserved_spec_value(f)?
                         .or_else(|| resolved.calc.as_ref().map(|expr| quote!(#expr)))

@@ -260,7 +260,11 @@
 //! A stored field shadows a same-named context parameter only after its wire declaration.
 //! Earlier children still receive external context. Closure parameters, local bindings,
 //! and qualified paths follow Rust scope rules when determining whether encoding needs
-//! context. Macro bodies are opaque, so mentioning a context name in macro tokens can
+//! context. Optional raw spelling (`key` versus `r#key`) names the same binding, including
+//! selector conditions and length sources. Macro tokens keep their original spelling.
+//! Imported and conditionally compiled names are checked conservatively when deciding
+//! whether external context is needed: a type-only or removed binding cannot hide it.
+//! Macro bodies are opaque, so mentioning a context name in macro tokens can
 //! conservatively require encoding context, including implicit format captures.
 //!
 //! Stored canonical calculations must derive from stored data or preceding temporary

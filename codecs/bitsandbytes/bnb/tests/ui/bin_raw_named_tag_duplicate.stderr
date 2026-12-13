@@ -1,0 +1,5 @@
+error: duplicate named tag condition
+ --> tests/ui/bin_raw_named_tag_duplicate.rs:5:27
+  |
+5 |     #[bin(tag(kind = 1u8, r#kind = 2u8))]
+  |                           ^^^^^^

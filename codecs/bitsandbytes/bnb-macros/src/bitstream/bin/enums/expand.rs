@@ -1,6 +1,7 @@
 //! `#[bin]` on an enum: the dispatched decode and encode, the accessors and helpers, and
 //! the emitted enum.
 
+use crate::same_name;
 use proc_macro2::TokenStream as TokenStream2;
 use quote::{format_ident, quote};
 use syn::ext::IdentExt;
@@ -271,7 +272,7 @@ pub(in crate::bitstream::bin) fn bin_enum(
         .map(|sel| {
             args.ctx
                 .iter()
-                .find(|(n, _)| n == sel)
+                .find(|(n, _)| same_name(n, sel))
                 .map(|(_, t)| t.clone())
                 .ok_or_else(|| {
                     syn::Error::new_spanned(
@@ -337,7 +338,7 @@ pub(in crate::bitstream::bin) fn bin_enum(
 
         let pat = variant_encode_pattern(name, v.variant, &args.ctx);
         let first_binding = |id: &Ident| {
-            if args.ctx.iter().any(|(name, _)| name == id) {
+            if args.ctx.iter().any(|(name, _)| same_name(name, id)) {
                 field_binding_ident(id)
             } else {
                 id.clone()
@@ -527,7 +528,7 @@ pub(in crate::bitstream::bin) fn bin_enum(
         for v in ordered.into_iter().rev() {
             // A selector the variant does not name matches any value, so it adds no condition.
             let conditions = named_selectors.iter().filter_map(|(name, ty)| {
-                let tag = v.named_tags.iter().find(|t| &t.name == name)?;
+                let tag = v.named_tags.iter().find(|t| same_name(&t.name, name))?;
                 let value = tag.typed_value(ty);
                 Some(quote!(#name == #value))
             });
@@ -632,7 +633,7 @@ pub(in crate::bitstream::bin) fn bin_enum(
                 // A selector some tagged variant leaves out has no single value for that
                 // variant, so its accessor answers `Option`; otherwise it stays a plain value.
                 let wildcard = dispatch.variants.iter().any(|v| {
-                    !v.named_tags.is_empty() && !v.named_tags.iter().any(|t| &t.name == selector)
+                    !v.named_tags.is_empty() && !v.named_tags.iter().any(|t| same_name(&t.name, selector))
                 });
                 let arms = dispatch
                     .variants
@@ -644,7 +645,7 @@ pub(in crate::bitstream::bin) fn bin_enum(
                         } else {
                             v.named_tags
                                 .iter()
-                                .find(|t| &t.name == selector)
+                                .find(|t| same_name(&t.name, selector))
                                 .map(|t| t.typed_value(ty))
                         };
                         let value = match (wildcard, value) {

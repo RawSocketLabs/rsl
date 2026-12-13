@@ -1,6 +1,7 @@
 //! The `ctx` grammar: declared parameters, passed arguments, the `…Ctx` struct's name and
 //! literals, and the scan that tells whether an encode body reads a parameter.
 
+use crate::{has_name, same_name};
 use proc_macro2::TokenStream as TokenStream2;
 use quote::{format_ident, quote};
 use syn::parse::{Parse, ParseStream};
@@ -121,8 +122,8 @@ pub(super) fn ctx_literal(
         let n = &arg.name;
         let source = &arg.source;
         match field_set {
-            Some(fields) if fields.contains(&source) => quote!(#n: self.#source),
-            _ if n == source => quote!(#n),
+            Some(fields) if has_name(fields, source) => quote!(#n: self.#source),
+            _ if same_name(n, source) => quote!(#source),
             _ => quote!(#n: #source),
         }
     });
@@ -135,6 +136,15 @@ pub(super) fn resolve_expr(
     expr: &syn::Expr,
     replacements: &[(Ident, syn::Expr)],
 ) -> (syn::Expr, bool) {
+    resolve_expr_mode(expr, replacements, false)
+}
+
+/// Context detection cannot assume an imported name occupies the value namespace.
+fn resolve_expr_mode(
+    expr: &syn::Expr,
+    replacements: &[(Ident, syn::Expr)],
+    context_detection: bool,
+) -> (syn::Expr, bool) {
     use syn::visit_mut::VisitMut;
     if replacements.is_empty() {
         return (expr.clone(), false);
@@ -142,6 +152,7 @@ pub(super) fn resolve_expr(
     let mut expr = expr.clone();
     let mut visitor = FreeNames {
         replacements,
+        context_detection,
         shadowed: Vec::new(),
         found: false,
     };
@@ -159,10 +170,12 @@ pub(super) fn write_reads_ctx(
     let mentions = |expr: &syn::Expr, after: bool| {
         let replacements: Vec<_> = names
             .iter()
-            .filter(|name| !(bound.contains(name) || after && current == Some(**name)))
+            .filter(|name| {
+                !(has_name(bound, name) || after && current.is_some_and(|id| same_name(id, name)))
+            })
             .map(|name| ((**name).clone(), syn::parse_quote!(#name)))
             .collect();
-        resolve_expr(expr, &replacements).1
+        resolve_expr_mode(expr, &replacements, true).1
     };
     if br.pad_before.iter().any(|expr| mentions(expr, false))
         || br.pad_after.iter().any(|expr| mentions(expr, true))
@@ -184,7 +197,7 @@ pub(super) fn write_reads_ctx(
     br.ctx
         .iter()
         .flatten()
-        .any(|arg| names.contains(&&arg.source) && !bound.contains(&&arg.source))
+        .any(|arg| has_name(names, &arg.source) && !has_name(bound, &arg.source))
 }
 
 /// Preserve Copy values, including aliases, while borrowing non-Copy macro operands.
@@ -212,6 +225,9 @@ struct FreeNames<'a> {
     /// Original names and their encode-side places.
     replacements: &'a [(Ident, syn::Expr)],
 
+    /// Imported names may be type-only when deciding whether external context is read.
+    context_detection: bool,
+
     /// Bindings introduced by enclosing Rust expressions and statements.
     shadowed: Vec<Ident>,
 
@@ -220,16 +236,58 @@ struct FreeNames<'a> {
 }
 
 /// Pattern bindings, including destructuring and or-patterns.
-#[derive(Default)]
-struct PatternNames(Vec<Ident>);
+struct PatternNames {
+    /// Names that are certainly introduced by the pattern.
+    names: Vec<Ident>,
+
+    /// Conditional parameters may be absent in the consumer's configuration.
+    context_detection: bool,
+
+    /// At least one binding may be absent in the consumer's configuration.
+    conditional: bool,
+}
+
+impl PatternNames {
+    /// Collect names and conditionality without modifying the original pattern.
+    fn collect(pattern: &syn::Pat, context_detection: bool) -> Self {
+        use syn::visit_mut::VisitMut;
+        let mut names = Self {
+            names: Vec::new(),
+            context_detection,
+            conditional: false,
+        };
+        names.visit_pat_mut(&mut pattern.clone());
+        names
+    }
+}
 
 impl syn::visit_mut::VisitMut for PatternNames {
     fn visit_expr_mut(&mut self, _expr: &mut syn::Expr) {
         // Expressions in guards do not add bindings to the pattern.
     }
 
+    fn visit_pat_mut(&mut self, pattern: &mut syn::Pat) {
+        if conditional_pattern(pattern) {
+            self.conditional = true;
+            if self.context_detection {
+                return;
+            }
+        }
+        syn::visit_mut::visit_pat_mut(self, pattern);
+    }
+
+    fn visit_field_pat_mut(&mut self, field: &mut syn::FieldPat) {
+        if cfg_dependent(&field.attrs) {
+            self.conditional = true;
+            if self.context_detection {
+                return;
+            }
+        }
+        syn::visit_mut::visit_field_pat_mut(self, field);
+    }
+
     fn visit_pat_ident_mut(&mut self, pattern: &mut syn::PatIdent) {
-        self.0.push(pattern.ident.clone());
+        self.names.push(pattern.ident.clone());
         syn::visit_mut::visit_pat_ident_mut(self, pattern);
     }
 }
@@ -237,10 +295,28 @@ impl syn::visit_mut::VisitMut for PatternNames {
 impl FreeNames<'_> {
     /// Record bindings after their initializer or matching expression is visited.
     fn bind(&mut self, pattern: &syn::Pat) {
-        use syn::visit_mut::VisitMut;
-        let mut names = PatternNames::default();
-        names.visit_pat_mut(&mut pattern.clone());
-        self.shadowed.extend(names.0);
+        let names = PatternNames::collect(pattern, self.context_detection);
+        self.shadowed.extend(names.names);
+    }
+
+    /// Add fallbacks at a conditional local's declaration, preserving earlier expressions.
+    fn conditional_local_aliases(&self, local: &syn::Local) -> Vec<syn::Stmt> {
+        let names = PatternNames::collect(&local.pat, false);
+        if !names.conditional && !cfg_dependent(&local.attrs) {
+            return Vec::new();
+        }
+        let mut aliases = Vec::new();
+        for (name, replacement) in self.replacements {
+            if !matches!(replacement, syn::Expr::Path(path) if path.path.get_ident().is_some())
+                && !has_name(&self.shadowed, name)
+                && has_name(&names.names, name)
+            {
+                let value = macro_alias_value(replacement);
+                aliases.push(syn::parse_quote!(let #name = #value;));
+                aliases.push(syn::parse_quote!(let _ = &#name;));
+            }
+        }
+        aliases
     }
 }
 
@@ -249,9 +325,9 @@ impl syn::visit_mut::VisitMut for FreeNames<'_> {
         if let syn::Expr::Path(path) = expr {
             if path.qself.is_none() {
                 if let Some(name) = path.path.get_ident() {
-                    if !self.shadowed.contains(name) {
+                    if !has_name(&self.shadowed, name) {
                         if let Some((_, replacement)) =
-                            self.replacements.iter().find(|(id, _)| id == name)
+                            self.replacements.iter().find(|(id, _)| same_name(id, name))
                         {
                             self.found = true;
                             *expr = replacement.clone();
@@ -267,7 +343,7 @@ impl syn::visit_mut::VisitMut for FreeNames<'_> {
                 .iter()
                 .filter(|(name, replacement)| {
                     !matches!(replacement, syn::Expr::Path(path) if path.path.get_ident().is_some())
-                        && !self.shadowed.contains(name)
+                        && !has_name(&self.shadowed, name)
                         && tokens_mention_any(invocation.mac.tokens.clone(), &[name])
                 })
                 .map(|(name, replacement)| {
@@ -290,15 +366,18 @@ impl syn::visit_mut::VisitMut for FreeNames<'_> {
             tokens
                 .into_iter()
                 .map(|token| match token {
-                    proc_macro2::TokenTree::Ident(name) if !visitor.shadowed.contains(&name) => {
+                    proc_macro2::TokenTree::Ident(mut name)
+                        if !has_name(&visitor.shadowed, &name) =>
+                    {
                         if let Some((_, syn::Expr::Path(path))) = visitor
                             .replacements
                             .iter()
-                            .find(|(candidate, _)| candidate == &name)
+                            .find(|(candidate, _)| same_name(candidate, &name))
                         {
                             if let Some(local) = path.path.get_ident() {
                                 visitor.found = true;
-                                return proc_macro2::TokenTree::Ident(local.clone());
+                                name.set_span(name.span().resolved_at(local.span()));
+                                return proc_macro2::TokenTree::Ident(name);
                             }
                         }
                         proc_macro2::TokenTree::Ident(name)
@@ -318,7 +397,7 @@ impl syn::visit_mut::VisitMut for FreeNames<'_> {
         let names: Vec<_> = self
             .replacements
             .iter()
-            .filter(|(name, _)| !self.shadowed.contains(name))
+            .filter(|(name, _)| !has_name(&self.shadowed, name))
             .map(|(name, _)| name)
             .collect();
         if tokens_capture_name(invocation.tokens.clone(), &names) {
@@ -337,18 +416,28 @@ impl syn::visit_mut::VisitMut for FreeNames<'_> {
     }
 
     fn visit_block_mut(&mut self, block: &mut syn::Block) {
-        let glob = block.stmts.iter().any(|statement| {
-            matches!(
-                statement, syn::Stmt::Item(syn::Item::Use(item)) if has_glob(&item.tree)
-            )
-        });
-        if glob {
+        let mut glob = false;
+        let mut ambiguous = Vec::new();
+        for statement in &block.stmts {
+            match statement {
+                syn::Stmt::Item(item @ syn::Item::Use(import)) => {
+                    glob |= has_glob(&import.tree);
+                    ambiguous.extend(item_names(item, false));
+                }
+                syn::Stmt::Item(item) if conditional_item(item) => {
+                    ambiguous.extend(item_names(item, false));
+                }
+                _ => {}
+            }
+        }
+        if glob || !ambiguous.is_empty() {
             let candidates: Vec<_> = self
                 .replacements
                 .iter()
                 .filter(|(name, replacement)| {
                     !matches!(replacement, syn::Expr::Path(path) if path.path.get_ident().is_some())
-                        && !self.shadowed.contains(name)
+                        && !has_name(&self.shadowed, name)
+                        && (glob || has_name(&ambiguous, name))
                         && tokens_mention_any(quote!(#block), &[name])
                 })
                 .collect();
@@ -375,7 +464,8 @@ impl syn::visit_mut::VisitMut for FreeNames<'_> {
         // Item bindings are visible throughout the block, including before their declaration.
         for statement in &block.stmts {
             if let syn::Stmt::Item(item) = statement {
-                self.shadowed.extend(item_names(item));
+                self.shadowed
+                    .extend(item_names(item, self.context_detection));
             }
         }
         let mut statements = Vec::with_capacity(block.stmts.len());
@@ -385,7 +475,7 @@ impl syn::visit_mut::VisitMut for FreeNames<'_> {
                 // macro can introduce bindings used by later statements.
                 for (name, replacement) in self.replacements {
                     if !matches!(replacement, syn::Expr::Path(path) if path.path.get_ident().is_some())
-                        && !self.shadowed.contains(name)
+                        && !has_name(&self.shadowed, name)
                         && tokens_mention_any(invocation.mac.tokens.clone(), &[name])
                     {
                         self.found = true;
@@ -397,7 +487,17 @@ impl syn::visit_mut::VisitMut for FreeNames<'_> {
                 }
                 self.visit_macro_mut(&mut invocation.mac);
             } else {
+                let aliases = if let syn::Stmt::Local(local) = &statement {
+                    self.conditional_local_aliases(local)
+                } else {
+                    Vec::new()
+                };
+                // Resolve the initializer before the conditional local enters scope.
                 self.visit_stmt_mut(&mut statement);
+                if !aliases.is_empty() {
+                    self.found = true;
+                }
+                statements.extend(aliases);
             }
             statements.push(statement);
         }
@@ -412,7 +512,9 @@ impl syn::visit_mut::VisitMut for FreeNames<'_> {
                 self.visit_expr_mut(diverge);
             }
         }
-        self.bind(&local.pat);
+        if !self.context_detection || !cfg_dependent(&local.attrs) {
+            self.bind(&local.pat);
+        }
     }
 
     fn visit_item_mut(&mut self, _item: &mut syn::Item) {
@@ -466,8 +568,12 @@ impl syn::visit_mut::VisitMut for FreeNames<'_> {
                 if let (syn::Member::Named(member), syn::Expr::Path(path)) =
                     (&mut field.member, &field.expr)
                 {
-                    if let Some(local) = path.path.get_ident().filter(|local| **local == *member) {
-                        *member = local.clone();
+                    if let Some(local) = path
+                        .path
+                        .get_ident()
+                        .filter(|local| same_name(local, member))
+                    {
+                        member.set_span(member.span().resolved_at(local.span()));
                         continue;
                     }
                 }
@@ -490,8 +596,54 @@ fn has_glob(tree: &syn::UseTree) -> bool {
     }
 }
 
+/// These attributes can remove a binding in the consumer's configuration.
+fn cfg_dependent(attrs: &[syn::Attribute]) -> bool {
+    attrs.iter().any(|attr| {
+        attr.path()
+            .get_ident()
+            .is_some_and(|id| matches!(crate::printed(id).as_str(), "cfg" | "cfg_attr"))
+    })
+}
+
+/// Pattern attributes belong to their outer node, including untyped destructuring.
+fn conditional_pattern(pattern: &syn::Pat) -> bool {
+    let attrs = match pattern {
+        syn::Pat::Const(pat) => &pat.attrs,
+        syn::Pat::Guard(pat) => &pat.attrs,
+        syn::Pat::Ident(pat) => &pat.attrs,
+        syn::Pat::Lit(pat) => &pat.attrs,
+        syn::Pat::Macro(pat) => &pat.attrs,
+        syn::Pat::Or(pat) => &pat.attrs,
+        syn::Pat::Paren(pat) => &pat.attrs,
+        syn::Pat::Path(pat) => &pat.attrs,
+        syn::Pat::Range(pat) => &pat.attrs,
+        syn::Pat::Reference(pat) => &pat.attrs,
+        syn::Pat::Rest(pat) => &pat.attrs,
+        syn::Pat::Slice(pat) => &pat.attrs,
+        syn::Pat::Struct(pat) => &pat.attrs,
+        syn::Pat::Tuple(pat) => &pat.attrs,
+        syn::Pat::TupleStruct(pat) => &pat.attrs,
+        syn::Pat::Type(pat) => &pat.attrs,
+        syn::Pat::Wild(pat) => &pat.attrs,
+        _ => return true,
+    };
+    cfg_dependent(attrs)
+}
+
+/// Local value items may be absent after the consumer evaluates cfg attributes.
+fn conditional_item(item: &syn::Item) -> bool {
+    let attrs: &[syn::Attribute] = match item {
+        syn::Item::Const(item) => &item.attrs,
+        syn::Item::Static(item) => &item.attrs,
+        syn::Item::Fn(item) => &item.attrs,
+        syn::Item::Struct(item) => &item.attrs,
+        _ => &[],
+    };
+    cfg_dependent(attrs)
+}
+
 /// Explicit local items can shadow runtime context without capturing it.
-fn item_names(item: &syn::Item) -> Vec<Ident> {
+fn item_names(item: &syn::Item, context_detection: bool) -> Vec<Ident> {
     fn imported(tree: &syn::UseTree, parent: Option<&Ident>, names: &mut Vec<Ident>) {
         match tree {
             syn::UseTree::Name(name) => {
@@ -511,11 +663,17 @@ fn item_names(item: &syn::Item) -> Vec<Ident> {
             syn::UseTree::Glob(_) => {}
         }
     }
+    if context_detection && conditional_item(item) {
+        return Vec::new();
+    }
     let name = match item {
         syn::Item::Const(item) => Some(&item.ident),
         syn::Item::Static(item) => Some(&item.ident),
         syn::Item::Fn(item) => Some(&item.sig.ident),
-        syn::Item::Struct(item) => Some(&item.ident),
+        syn::Item::Struct(item) if !matches!(item.fields, syn::Fields::Named(_)) => {
+            Some(&item.ident)
+        }
+        syn::Item::Use(_) if context_detection => return Vec::new(),
         syn::Item::Use(item) => {
             let mut names = Vec::new();
             imported(&item.tree, None, &mut names);
@@ -569,7 +727,7 @@ fn tokens_capture_name(tokens: TokenStream2, names: &[&Ident]) -> bool {
 /// Conservative reference scan for opaque macro arguments, including nested groups.
 fn tokens_mention_any(ts: TokenStream2, names: &[&Ident]) -> bool {
     ts.into_iter().any(|tt| match tt {
-        proc_macro2::TokenTree::Ident(id) => names.contains(&&id),
+        proc_macro2::TokenTree::Ident(id) => has_name(names, &id),
         proc_macro2::TokenTree::Literal(literal) => syn::parse2::<syn::LitStr>(quote!(#literal))
             .is_ok_and(|literal| captures_name(&literal.value(), names)),
         proc_macro2::TokenTree::Group(g) => tokens_mention_any(g.stream(), names),

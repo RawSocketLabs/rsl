@@ -520,6 +520,7 @@ mod macro_ {
         assert_eq!(g.to_bytes().unwrap(), bytes);
         assert_eq!(Grid::decode_exact(&bytes).unwrap(), g);
     }
+
     /// A Copy alias must behave exactly like its primitive representation.
     type ScalarKey = u8;
 
@@ -592,6 +593,7 @@ mod macro_ {
         let value = CanonicalMacroProjection { key: 5, value: 10 };
         assert_eq!(value.to_canonical_bytes().unwrap(), [0, 10]);
     }
+
     /// A canonical reserved temporary remains visible to later callbacks.
     #[bin(big, ctx(key: u8))]
     struct ReservedTempContext {
@@ -613,6 +615,7 @@ mod macro_ {
         assert_eq!(value.to_bytes().unwrap(), [5, 15]);
         assert_eq!(value.to_canonical_bytes().unwrap(), [0, 10]);
     }
+
     /// Stored calculations see normalized preceding context fields.
     #[bin(big, ctx(key: u8))]
     struct CanonicalDirect {
@@ -656,6 +659,7 @@ mod macro_ {
         assert_eq!(value.canonical_diff(), ["check"]);
         assert_eq!(value.to_canonical().to_bytes().unwrap(), [1, 1, 0]);
     }
+
     /// Implicit captures see the canonical binding under the caller's hygiene.
     #[bin(big, ctx(key: u8))]
     struct CanonicalFormatCapture {
@@ -675,6 +679,7 @@ mod macro_ {
         assert_eq!(value.canonical_diff(), ["key", "check"]);
         assert_eq!(value.to_canonical().to_bytes().unwrap(), [0, 0]);
     }
+
     /// A memoized non-Copy field can shadow decode-only context.
     #[bin(big, ctx(key: u8))]
     struct CanonicalOwnedMemo {
@@ -698,6 +703,7 @@ mod macro_ {
         assert_eq!(canonical.key, [] as [u8; 0]);
         assert_eq!(canonical.to_bytes().unwrap(), [42]);
     }
+
     /// Names imported by a glob belong to the compiler's lexical scope.
     mod glob_values {
         /// The deliberately lowercase name collides with context.
@@ -767,5 +773,402 @@ mod macro_ {
         let value =
             ScalarVariantKey::decode_with_exact(&bytes, ScalarVariantKeyCtx::new(0)).unwrap();
         assert_eq!(value.to_bytes().unwrap(), bytes);
+    }
+
+    /// Raw declaration and plain references name the same external context.
+    #[bin(big, ctx(r#key: u8))]
+    struct RawDeclaredContext {
+        /// Macro spelling must remain exactly the caller's spelling.
+        #[br(map = |raw: u8| raw ^ key)]
+        #[bw(map = |value: &u8| { assert_eq!(stringify!(key), "key"); *value ^ key })]
+        value: u8,
+    }
+
+    /// Plain declaration and raw references also name the same context.
+    #[bin(big, ctx(key: u8))]
+    struct RawUsedContext {
+        /// Reverse spelling must not change opaque macro tokens either.
+        #[br(map = |raw: u8| raw ^ r#key)]
+        #[bw(map = |value: &u8| { assert_eq!(stringify!(r#key), "r#key"); *value ^ r#key })]
+        value: u8,
+    }
+
+    /// Genuine keyword names must stay raw in emitted Rust.
+    #[bin(big, ctx(r#type: u8))]
+    struct KeywordContext {
+        /// A keyword cannot be emitted as an ordinary identifier.
+        #[br(map = |raw: u8| raw ^ r#type)]
+        #[bw(map = |value: &u8| *value ^ r#type)]
+        value: u8,
+    }
+
+    #[test]
+    fn raw_and_plain_context_names_select_the_same_encode_api() {
+        let bytes = [0xaa];
+        let value =
+            RawDeclaredContext::decode_with_exact(&bytes, RawDeclaredContextCtx::new(1)).unwrap();
+        assert_eq!(
+            value.to_bytes_with(RawDeclaredContextCtx::new(1)).unwrap(),
+            bytes
+        );
+        let value = RawUsedContext::decode_with_exact(&bytes, RawUsedContextCtx::new(1)).unwrap();
+        assert_eq!(
+            value.to_bytes_with(RawUsedContextCtx::new(1)).unwrap(),
+            bytes
+        );
+        let value = KeywordContext::decode_with_exact(&bytes, KeywordContextCtx::new(1)).unwrap();
+        assert_eq!(
+            value.to_bytes_with(KeywordContextCtx::new(1)).unwrap(),
+            bytes
+        );
+    }
+
+    /// Local bindings shadow the same name regardless of raw token spelling.
+    #[bin(big, ctx(key: u8))]
+    struct RawLocalShadow {
+        /// Only decode needs the external count.
+        #[br(count = key)]
+        bytes: Vec<u8>,
+
+        /// Raw use of a plain closure parameter is not a context read.
+        #[bw(map = |key: &u8| *r#key)]
+        closure: u8,
+
+        /// A raw local also shadows plain references inside opaque macros.
+        #[bw(map = |value: &u8| { let r#key = *value; identity!(key) })]
+        local: u8,
+    }
+
+    #[test]
+    fn raw_local_shadowing_keeps_encoding_context_free() {
+        let value =
+            RawLocalShadow::decode_with_exact(&[42, 43], RawLocalShadowCtx::new(0)).unwrap();
+        assert_eq!(value.to_bytes().unwrap(), [42, 43]);
+    }
+
+    /// An earlier stored raw key supersedes plain external context.
+    #[bin(big, ctx(key: u8))]
+    struct RawStoredContext {
+        /// Same Rust binding as the context parameter.
+        r#key: u8,
+
+        /// Source lookup uses the plain spelling.
+        #[br(ctx { key })]
+        value: Masked,
+    }
+
+    /// A later raw field cannot shadow an earlier external reference.
+    #[bin(big, ctx(r#key: u8))]
+    struct RawLaterContext {
+        /// Raw/plain aliasing must still honor declaration order.
+        #[br(ctx { key = key })]
+        value: Masked,
+
+        /// The field and context parameter are one logical name.
+        key: u8,
+    }
+
+    #[test]
+    fn raw_stored_context_names_obey_wire_declaration_order() {
+        let earlier =
+            RawStoredContext::decode_with_exact(&[1, 0xaa], RawStoredContextCtx::new(0)).unwrap();
+        assert_eq!(earlier.to_bytes().unwrap(), [1, 0xaa]);
+        let later =
+            RawLaterContext::decode_with_exact(&[0xaa, 1], RawLaterContextCtx::new(0)).unwrap();
+        assert_eq!(
+            later.to_bytes_with(RawLaterContextCtx::new(0)).unwrap(),
+            [0xaa, 1]
+        );
+    }
+
+    /// Variant patterns and vector forwarding use the same logical name lookup.
+    #[bin(big, ctx(key: u8))]
+    enum RawVariantContext {
+        /// Raw earlier field supplies each child's key.
+        #[bin(magic = 1u8)]
+        Earlier {
+            /// Shadows the plain external declaration.
+            r#key: u8,
+
+            /// Plain source names the raw stored field.
+            #[brw(count_prefix = u8)]
+            #[br(ctx { key })]
+            items: Vec<Masked>,
+        },
+
+        /// A raw external reference precedes the later plain stored field.
+        #[bin(magic = 2u8)]
+        Later {
+            /// Alias spelling must not select the future stored key.
+            #[brw(count_prefix = u8)]
+            #[br(ctx { key = r#key })]
+            items: Vec<Masked>,
+
+            /// Does not affect the already-decoded items.
+            key: u8,
+        },
+    }
+
+    #[test]
+    fn raw_variant_vector_forwarding_obeys_field_order() {
+        for wire in [&[1, 1, 1, 0xaa][..], &[2, 1, 0xaa, 1][..]] {
+            let value =
+                RawVariantContext::decode_with_exact(wire, RawVariantContextCtx::new(0)).unwrap();
+            assert_eq!(
+                value.to_bytes_with(RawVariantContextCtx::new(0)).unwrap(),
+                wire
+            );
+        }
+    }
+
+    /// Canonical temporary dependency discovery ignores optional raw spelling.
+    #[bin(big, ctx(r#key: u8))]
+    struct RawCanonicalTemp {
+        /// Normalized before the temporary is calculated.
+        #[reserved]
+        key: u8,
+
+        /// Raw name is referenced plainly by the stored calculation.
+        #[br(temp)]
+        #[bw(calc = r#key)]
+        r#tag: u8,
+
+        /// Both canonical paths must replay the temporary.
+        #[bw(calc = tag)]
+        check: u8,
+    }
+
+    #[test]
+    fn raw_canonical_temporaries_keep_helper_and_wire_results_equal() {
+        let value = RawCanonicalTemp { key: 5, check: 9 };
+        assert_eq!(value.to_canonical_bytes().unwrap(), [0, 0, 0]);
+        assert_eq!(value.canonical_diff(), ["key", "check"]);
+        assert_eq!(value.to_canonical().to_bytes().unwrap(), [0, 0, 0]);
+    }
+
+    /// Type-only local names do not shadow value-namespace context.
+    #[bin(big, ctx(key: u8))]
+    struct TypeNamespaceContext {
+        /// A record struct has no bare value constructor.
+        #[br(map = |raw: u8| raw ^ key)]
+        #[bw(map = |value: &u8| {
+            /// A record declaration occupies only the type namespace.
+            #[allow(non_camel_case_types, dead_code)]
+            struct key {
+                /// A field distinguishes this from a value constructor.
+                value: u8,
+            }
+            *value ^ key
+        })]
+        record: u8,
+    }
+
+    /// An import cannot prove that the external value name is hidden.
+    #[bin(big, ctx(key: u8))]
+    struct ImportedTypeContext {
+        /// An imported primitive occupies only the type namespace.
+        #[br(map = |raw: u8| raw ^ key)]
+        #[bw(map = |value: &u8| {
+            use core::primitive::u8 as key;
+            let _: key = 0;
+            *value ^ key
+        })]
+        imported: u8,
+    }
+
+    #[test]
+    fn type_namespace_items_do_not_hide_value_context() {
+        let bytes = [0xaa];
+        let record =
+            TypeNamespaceContext::decode_with_exact(&bytes, TypeNamespaceContextCtx::new(1))
+                .unwrap();
+        assert_eq!(record.record, 0xab);
+        assert_eq!(
+            record
+                .to_bytes_with(TypeNamespaceContextCtx::new(1))
+                .unwrap(),
+            bytes
+        );
+        let imported =
+            ImportedTypeContext::decode_with_exact(&bytes, ImportedTypeContextCtx::new(1)).unwrap();
+        assert_eq!(imported.imported, 0xab);
+        assert_eq!(
+            imported
+                .to_bytes_with(ImportedTypeContextCtx::new(1))
+                .unwrap(),
+            bytes
+        );
+    }
+
+    /// Configuration may remove items, locals or closure parameters.
+    #[bin(big, ctx(key: u8))]
+    struct ConditionalBindings {
+        /// The false cfg leaves the outer value key visible.
+        #[br(map = |raw: u8| raw ^ key)]
+        #[bw(map = |value: &u8| { #[r#cfg(any())] const key: u8 = 7; *value ^ key })]
+        item: u8,
+    }
+
+    /// Conditional locals may disappear independently of conditional items.
+    #[bin(big, ctx(key: u8))]
+    struct ConditionalLocalBinding {
+        /// A conditional local cannot prove that context is hidden.
+        #[br(map = |raw: u8| raw ^ key)]
+        #[bw(map = |value: &u8| { #[r#cfg_attr(all(), cfg(any()))] let key = 7u8; *value ^ key })]
+        local: u8,
+    }
+
+    /// Conditional closure parameters may not bind the candidate name.
+    #[bin(big, ctx(key: u8))]
+    struct ConditionalClosureBinding {
+        /// Exactly one closure parameter exists in this configuration.
+        #[br(map = |raw: u8| raw ^ key)]
+        #[bw(map = |#[cfg(any())] &key, #[cfg(all())] value: &u8| *value ^ key)]
+        closure: u8,
+    }
+
+    #[test]
+    fn conditional_bindings_cannot_hide_required_external_context() {
+        let bytes = [0xaa];
+        let item =
+            ConditionalBindings::decode_with_exact(&bytes, ConditionalBindingsCtx::new(1)).unwrap();
+        assert_eq!(
+            item.to_bytes_with(ConditionalBindingsCtx::new(1)).unwrap(),
+            bytes
+        );
+        let local =
+            ConditionalLocalBinding::decode_with_exact(&bytes, ConditionalLocalBindingCtx::new(1))
+                .unwrap();
+        assert_eq!(
+            local
+                .to_bytes_with(ConditionalLocalBindingCtx::new(1))
+                .unwrap(),
+            bytes
+        );
+        let closure = ConditionalClosureBinding::decode_with_exact(
+            &bytes,
+            ConditionalClosureBindingCtx::new(1),
+        )
+        .unwrap();
+        assert_eq!(
+            closure
+                .to_bytes_with(ConditionalClosureBindingCtx::new(1))
+                .unwrap(),
+            bytes
+        );
+    }
+
+    /// A known value import can make a fallible temporary unnecessary.
+    mod canonical_values {
+        /// Same spelling as the unrelated encoder temporary.
+        #[allow(non_upper_case_globals)]
+        pub(super) const tag: u8 = 7;
+    }
+
+    /// Context-use conservatism must not change canonical temporary dependencies.
+    #[bin(big)]
+    struct ImportedCanonicalValue {
+        /// Needed only by the actual encoder.
+        #[br(temp)]
+        #[bw(calc = Ok::<u8, BitError>(1)?)]
+        tag: u8,
+
+        /// The imported value hides the temporary on the canonical helper path.
+        #[br(assert(tag == 1))]
+        #[bw(calc = { use canonical_values::tag; tag })]
+        check: u8,
+    }
+
+    #[test]
+    fn canonical_value_imports_do_not_replay_unneeded_fallible_temporaries() {
+        let value = ImportedCanonicalValue { check: 9 };
+        assert_eq!(value.to_canonical_bytes().unwrap(), [1, 7]);
+        assert_eq!(value.canonical_diff(), ["check"]);
+        assert_eq!(value.to_canonical().to_bytes().unwrap(), [1, 7]);
+    }
+    /// Ambiguous inner scopes still fall back to the preceding stored value.
+    #[bin(big, ctx(key: u8))]
+    struct StoredNamespaceContext {
+        /// Supplies a scalar value before the mappings.
+        key: u8,
+
+        /// The type import does not hide the value namespace.
+        #[br(map = |raw: u16| raw ^ u16::from(key))]
+        #[bw(map = |value: &u16| {
+            use core::primitive::u8 as key;
+            let _: key = 0;
+            *value ^ u16::from(key)
+        })]
+        imported: u16,
+
+        /// A removed local leaves the preceding stored field visible.
+        #[br(map = |raw: u16| raw ^ u16::from(key))]
+        #[bw(map = |value: &u16| {
+            #[cfg(any())] let key = 7u8;
+            *value ^ u16::from(key)
+        })]
+        conditional: u16,
+    }
+
+    #[test]
+    fn stored_values_keep_their_type_across_ambiguous_inner_scopes() {
+        let bytes = [1, 0, 0xaa, 0, 0xbb];
+        let value =
+            StoredNamespaceContext::decode_with_exact(&bytes, StoredNamespaceContextCtx::new(0))
+                .unwrap();
+        assert_eq!(value.to_bytes().unwrap(), bytes);
+    }
+
+    /// Unrelated imports must not replace an ordinary non-Copy projection.
+    #[bin(big, ctx(key: u8))]
+    struct OwnedNamespaceContext {
+        /// Equality can borrow this owned place without changing its operand type.
+        #[brw(count_prefix = u8)]
+        key: Vec<u8>,
+
+        /// Only Ordering is imported; key must remain the ordinary field projection.
+        #[br(map = |raw: u8| raw ^ u8::from(key == vec![7]))]
+        #[bw(map = |value: &u8| {
+            use core::cmp::Ordering;
+            let _ = Ordering::Equal;
+            let equal = key == vec![7];
+            #[cfg(any())] let key = 7u8;
+            *value ^ u8::from(equal)
+        })]
+        value: u8,
+    }
+
+    #[test]
+    fn unrelated_imports_preserve_non_copy_operand_places() {
+        let bytes = [1, 7, 0xaa];
+        let value =
+            OwnedNamespaceContext::decode_with_exact(&bytes, OwnedNamespaceContextCtx::new(0))
+                .unwrap();
+        assert_eq!(value.to_bytes().unwrap(), bytes);
+    }
+    /// Conditional attributes may belong to a struct-pattern field.
+    #[bin(big, ctx(key: u8))]
+    struct ConditionalPatternField {
+        /// Removing the pattern field leaves the outer value context visible.
+        #[br(map = |raw: u8| raw ^ key)]
+        #[bw(map = |value: &u8| {
+            let KeyValue { #[cfg(any())] key, .. } = KeyValue { key: 7 };
+            *value ^ key
+        })]
+        value: u8,
+    }
+
+    #[test]
+    fn conditional_struct_pattern_fields_cannot_hide_required_context() {
+        let bytes = [0xaa];
+        let value =
+            ConditionalPatternField::decode_with_exact(&bytes, ConditionalPatternFieldCtx::new(1))
+                .unwrap();
+        assert_eq!(
+            value
+                .to_bytes_with(ConditionalPatternFieldCtx::new(1))
+                .unwrap(),
+            bytes
+        );
     }
 }

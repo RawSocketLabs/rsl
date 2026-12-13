@@ -735,4 +735,46 @@ mod wildcard_shapes {
         assert_eq!(decode(3, 2), Lsb::Specific(u4::new(7)));
         assert_eq!(decode(1, 2), Lsb::Any(u4::new(7)));
     }
+    /// Selectors use Rust name identity rather than raw token spelling.
+    #[bin(big, ctx(r#kind: u8))]
+    #[derive(Debug, PartialEq)]
+    enum RawSelector {
+        /// Plain spelling refers to the raw context declaration.
+        #[bin(tag(kind = 1u8))]
+        First(u8),
+
+        /// Raw spelling refers to the same selector.
+        #[bin(tag(r#kind = 2u8))]
+        Second(u8),
+
+        /// The plain capture field still represents the raw selector.
+        #[catch_all]
+        Other {
+            /// Captured without consuming wire bits.
+            kind: u8,
+
+            /// Actual wire payload.
+            body: u8,
+        },
+    }
+
+    #[test]
+    fn raw_named_selectors_match_conditions_accessors_and_captures() {
+        for (kind, expected) in [
+            (1, RawSelector::First(0xaa)),
+            (2, RawSelector::Second(0xaa)),
+            (
+                9,
+                RawSelector::Other {
+                    kind: 9,
+                    body: 0xaa,
+                },
+            ),
+        ] {
+            let value = RawSelector::decode_with_exact(&[0xaa], RawSelectorCtx::new(kind)).unwrap();
+            assert_eq!(value, expected);
+            assert_eq!(value.kind(), kind);
+            assert_eq!(value.to_bytes().unwrap(), [0xaa]);
+        }
+    }
 }

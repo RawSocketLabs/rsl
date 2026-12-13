@@ -316,12 +316,18 @@ struct ByteRegion {
 }
 
 /// A byte codec whose wire value depends on external context.
-#[bin(big, ctx(key: u8))]
+#[bin(big, ctx(r#key: u8))]
 #[derive(Debug, PartialEq)]
 struct KeyedByte {
     /// XOR is an independent, reversible reference mapping.
     #[br(map = |raw: u8| raw ^ key)]
-    #[bw(map = |value: &u8| *value ^ key)]
+    #[bw(map = |value: &u8| {
+        use core::primitive::u8 as key;
+        let _: key = 0;
+        #[cfg(any())]
+        let key = 7u8;
+        *value ^ key
+    })]
     value: u8,
 }
 
@@ -349,7 +355,7 @@ struct EarlierContextKey {
 }
 
 /// Both enum-arm binding and per-element context follow declaration order.
-#[bin(big, ctx(key: u8))]
+#[bin(big, ctx(r#key: u8))]
 enum ContextRows {
     /// The stored key follows the keyed elements.
     #[bin(magic = 1u8)]
@@ -386,7 +392,7 @@ struct CanonicalContext {
     /// Both canonical writers must bind the normalized predecessor.
     #[br(temp)]
     #[bw(calc = key)]
-    tag: u8,
+    r#tag: u8,
 
     /// Mapping uses the same effective tag as the decoder.
     #[br(map = |raw: u8| raw ^ tag)]
@@ -411,8 +417,30 @@ struct TrailedContextRows {
     key: u8,
 
     /// Exact emitted source bytes.
-    #[bw(auto_len = bytes(items))]
+    #[bw(auto_len = bytes(r#items))]
     len: bnb::WireLen<u16>,
+}
+
+/// Named selector conditions, accessors and capture fields share logical names.
+#[bin(big, ctx(r#kind: u8))]
+enum RawChoice {
+    /// Plain spelling selects the first case.
+    #[bin(tag(kind = 1u8))]
+    First(u8),
+
+    /// Raw spelling selects a distinct case.
+    #[bin(tag(r#kind = 2u8))]
+    Second(u8),
+
+    /// Plain capture field corresponds to the raw selector declaration.
+    #[catch_all]
+    Other {
+        /// Captured without consuming bytes.
+        kind: u8,
+
+        /// Only wire byte.
+        value: u8,
+    },
 }
 
 /// A glob imports a key different from the preceding context-shadowing field.
@@ -450,6 +478,24 @@ fuzz_target!(|data: &[u8]| {
     if let Some((&key, body)) = data.split_first() {
         let value = body.first().copied().unwrap_or(0);
         let check = body.get(1).copied().unwrap_or(0);
+        let choice = RawChoice::decode_with_exact(&[value], RawChoiceCtx::new(key)).unwrap();
+        match (&choice, key) {
+            (RawChoice::First(actual), 1) | (RawChoice::Second(actual), 2) => {
+                assert_eq!(*actual, value)
+            }
+            (
+                RawChoice::Other {
+                    kind,
+                    value: actual,
+                },
+                key,
+            ) if key != 1 && key != 2 => {
+                assert_eq!((*kind, *actual), (key, value));
+            }
+            _ => panic!("named selector chose a different logical condition"),
+        }
+        assert_eq!(choice.kind(), key);
+        assert_eq!(choice.to_bytes().unwrap(), [value]);
         let canonical = CanonicalContext { key, value, check };
         assert_eq!(
             canonical.to_bytes().unwrap(),

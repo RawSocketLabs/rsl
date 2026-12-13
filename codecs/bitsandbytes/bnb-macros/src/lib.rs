@@ -23,6 +23,7 @@ mod bitstream;
 mod builder;
 
 use proc_macro::TokenStream;
+use std::borrow::Borrow;
 
 /// The path to the runtime crate as the crate currently being compiled refers to
 /// it, for generated code to reference.
@@ -98,6 +99,23 @@ pub(crate) fn bits_leaf_codec_impl(
 pub(crate) fn printed(ident: &syn::Ident) -> String {
     use syn::ext::IdentExt;
     ident.unraw().to_string()
+}
+
+/// Rust binding identity ignores optional raw-identifier spelling.
+pub(crate) fn same_name(left: &syn::Ident, right: &syn::Ident) -> bool {
+    left == right || printed(left) == printed(right)
+}
+
+/// Find a logical binding name in either owned identifiers or references.
+pub(crate) fn has_name<T: Borrow<syn::Ident>>(names: &[T], name: &syn::Ident) -> bool {
+    names
+        .iter()
+        .any(|candidate| same_name(candidate.borrow(), name))
+}
+
+/// Match a named field without treating raw spelling as a different field.
+pub(crate) fn field_named(field: &syn::Field, name: &syn::Ident) -> bool {
+    field.ident.as_ref().is_some_and(|id| same_name(id, name))
 }
 
 /// `ty` without the invisible group a `macro_rules!` `$t:ty` fragment wraps it in (or

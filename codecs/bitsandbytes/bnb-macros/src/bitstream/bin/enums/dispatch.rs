@@ -1,6 +1,7 @@
 //! The parsed and validated dispatch model of a `#[bin]` enum: each variant's role, its
 //! tags and magic, and the enum-wide plan.
 
+use crate::{field_named, has_name, same_name};
 use proc_macro2::TokenStream as TokenStream2;
 use quote::quote;
 use syn::parse::{Parse, ParseStream};
@@ -288,6 +289,10 @@ impl<'a> EnumDispatch<'a> {
     /// variant that leaves a selector out matches any value of it. Variants' condition sets
     /// must nest (one contains the other), so a more specific variant always exists to test
     /// first; crossing sets such as `{a}` and `{b}` would make `(a, b)` ambiguous.
+    #[expect(
+        clippy::too_many_lines,
+        reason = "selector-set and catch-all checks form one ordered validation pass"
+    )]
     pub(super) fn named_selectors(&self, ctx: &[(Ident, Type)]) -> syn::Result<Vec<(Ident, Type)>> {
         let tagged: Vec<&VariantDispatch<'_>> = self
             .variants
@@ -299,13 +304,16 @@ impl<'a> EnumDispatch<'a> {
         }
         for v in &tagged {
             for (i, tag) in v.named_tags.iter().enumerate() {
-                if v.named_tags[..i].iter().any(|t| t.name == tag.name) {
+                if v.named_tags[..i]
+                    .iter()
+                    .any(|t| same_name(&t.name, &tag.name))
+                {
                     return Err(syn::Error::new_spanned(
                         &tag.name,
                         "duplicate named tag condition",
                     ));
                 }
-                if !ctx.iter().any(|(n, _)| n == &tag.name) {
+                if !ctx.iter().any(|(n, _)| same_name(n, &tag.name)) {
                     return Err(syn::Error::new_spanned(
                         &tag.name,
                         "a named tag must name a ctx parameter",
@@ -320,8 +328,8 @@ impl<'a> EnumDispatch<'a> {
             let set_a = names(a);
             for b in &tagged[i + 1..] {
                 let set_b = names(b);
-                let a_in_b = set_a.iter().all(|n| set_b.contains(n));
-                let b_in_a = set_b.iter().all(|n| set_a.contains(n));
+                let a_in_b = set_a.iter().all(|n| has_name(&set_b, n));
+                let b_in_a = set_b.iter().all(|n| has_name(&set_a, n));
                 if !a_in_b && !b_in_a {
                     return Err(syn::Error::new_spanned(
                         &b.variant.ident,
@@ -338,7 +346,7 @@ impl<'a> EnumDispatch<'a> {
             .filter(|(n, _)| {
                 tagged
                     .iter()
-                    .any(|v| v.named_tags.iter().any(|t| &t.name == n))
+                    .any(|v| v.named_tags.iter().any(|t| same_name(&t.name, n)))
             })
             .cloned()
             .collect();
@@ -367,7 +375,7 @@ impl<'a> EnumDispatch<'a> {
                         .variant
                         .fields
                         .iter()
-                        .find(|f| f.ident.as_ref() == Some(name))
+                        .find(|f| field_named(f, name))
                         .ok_or_else(|| {
                             syn::Error::new_spanned(
                                 &v.variant.ident,

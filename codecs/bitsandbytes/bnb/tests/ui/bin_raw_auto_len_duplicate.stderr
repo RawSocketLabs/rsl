@@ -1,0 +1,5 @@
+error: `auto_len` targets `r#header.r#len` more than once
+ --> tests/ui/bin_raw_auto_len_duplicate.rs:9:56
+  |
+9 | #[bin(big, auto_len(header.len = bytes(body), r#header.r#len = bytes(body)))]
+  |                                                        ^^^^^
