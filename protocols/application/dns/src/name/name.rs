@@ -648,7 +648,10 @@ impl Hash for Suffix {
 /// Seed one into the sink's scratch (via `BitWriter::with_scratch`) to share
 /// compression across names and records. [`Message::to_compressed_bytes`] owns
 /// a fresh dictionary for its complete layout. Matching is case-sensitive
-/// and preserves all label octets.
+/// and preserves all label octets. Names, records and messages encoded with this
+/// scratch require byte alignment. After a failed enclosing encode that staged
+/// multiple fields, discard the sink or replace its dictionary before retrying.
+/// bnb list staging retains scratch changes from items that already succeeded.
 ///
 /// [`Message::to_compressed_bytes`]: crate::Message::to_compressed_bytes
 #[derive(Debug, Default)]
@@ -892,8 +895,11 @@ impl NameParts {
     fn check_encoding(&self, at: usize) -> Result<(), DnsError> {
         let mut expanded_len = 1;
         for label in &self.labels {
-            label_length(label, at + (expanded_len - 1) * 8)?;
-            count_literal(label, &mut expanded_len)?;
+            let label_at = at
+                .checked_add((expanded_len - 1) * 8)
+                .ok_or_else(|| BitError::new(bnb::ErrorKind::PositionOverflow, at))?;
+            label_length(label, label_at)?;
+            count_literal(label, &mut expanded_len).map_err(|e| e.into_codec(label_at))?;
         }
         Ok(())
     }
@@ -906,11 +912,24 @@ fn encode_name<K: Sink>(parts: &NameParts, w: &mut K) -> Result<(), BitError> {
         .scratch()
         .and_then(|s| s.downcast_mut::<CompressionDict>())
     {
+        if at % 8 != 0 {
+            return Err(BitError::new(bnb::ErrorKind::NotByteAligned, at));
+        }
         parts.check_encoding(at).map_err(|e| e.into_codec(at))?;
+        let mut additions = CompressionDict::new();
+        additions.policy = dict.policy;
         let mut bytes = Vec::new();
-        dict.emit(parts, at / 8, true, None, &mut bytes)
+        additions
+            .emit(parts, at / 8, true, Some(dict), &mut bytes)
             .map_err(|e| e.into_codec(at))?;
-        return w.write_bytes(&bytes);
+        w.write_bytes(&bytes)?;
+        if let Some(dict) = w
+            .scratch()
+            .and_then(|s| s.downcast_mut::<CompressionDict>())
+        {
+            dict.commit(additions);
+        }
+        return Ok(());
     }
     write_literals(parts, w)
 }

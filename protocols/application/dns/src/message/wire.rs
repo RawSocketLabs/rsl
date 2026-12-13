@@ -3,7 +3,25 @@ use crate::{
     CompressionDict, CompressionPolicy, Message, Name, NameSlot, Question, RData, Record, Result,
     WireLen,
 };
-use bnb::{BitEncode, BitError, Sink};
+use bnb::{BitEncode, BitError, ErrorKind, Sink};
+
+/// Translate a staged encoding error to its absolute position without wrapping.
+fn at_offset(mut error: BitError, base: usize) -> BitError {
+    match error.at.checked_add(base) {
+        Some(at) => {
+            error.at = at;
+            error
+        }
+        None => BitError::new(ErrorKind::PositionOverflow, base),
+    }
+}
+
+/// Translate a staged byte position to bits without overflowing on narrow targets.
+fn bit_offset(base: usize, local: usize) -> std::result::Result<usize, BitError> {
+    base.checked_add(local)
+        .and_then(|bytes| bytes.checked_mul(8))
+        .ok_or_else(|| BitError::new(ErrorKind::PositionOverflow, base.saturating_mul(8)))
+}
 
 /// Bytes and label boundaries for one encoding pass.
 pub(crate) struct Wire<'a> {
@@ -46,6 +64,7 @@ impl Wire<'_> {
     }
 
     fn name(&mut self, name: &Name, auto: bool) -> Result<()> {
+        bit_offset(self.base, self.bytes.len())?;
         if self.compressed {
             self.dict.write_name(
                 name,
@@ -124,15 +143,33 @@ impl Wire<'_> {
                 }
             }
             data => {
-                data.check_wire_limits()?;
-                self.bytes.extend_from_slice(&data.to_bytes()?);
+                data.check_wire_limits().map_err(|e| {
+                    let error = e.into_codec(0);
+                    // CAA has its own one-byte tag count after the flags.
+                    // Other payload limits belong to the record's RDLENGTH.
+                    let offset = if matches!(error.kind, ErrorKind::CountOutOfRange { bits: 8, .. })
+                    {
+                        length_at + 3
+                    } else {
+                        length_at
+                    };
+                    match bit_offset(self.base, offset) {
+                        Ok(at) => at_offset(error, at),
+                        Err(error) => error,
+                    }
+                })?;
+                let payload_at = bit_offset(self.base, self.bytes.len())?;
+                let bytes = data.to_bytes().map_err(|e| at_offset(e, payload_at))?;
+                self.bytes.extend_from_slice(&bytes);
             }
         }
         let actual = self.bytes.len() - length_at - 2;
         let length = match record.rdlength {
             WireLen::Set(n) if !record.length_matches(n) => n,
-            _ => u16::try_from(actual)
-                .map_err(|_| BitError::count_out_of_range(actual, 16, length_at * 8))?,
+            _ => u16::try_from(actual).map_err(|_| match bit_offset(self.base, length_at) {
+                Ok(at) => BitError::count_out_of_range(actual, 16, at),
+                Err(error) => error,
+            })?,
         };
         self.bytes[length_at..length_at + 2].copy_from_slice(&length.to_be_bytes());
         Ok(())
@@ -143,13 +180,15 @@ impl Message {
     pub(crate) fn wire(&self, compressed: bool) -> Result<Wire<'static>> {
         let mut wire = Wire::new(self.compression, compressed);
         let mut header = self.header;
-        for (field, len) in [
-            (&mut header.qdcount, self.questions.len()),
-            (&mut header.ancount, self.answers.len()),
-            (&mut header.nscount, self.authorities.len()),
-            (&mut header.arcount, self.additional.len()),
+        for (field, len, name, at) in [
+            (&mut header.qdcount, self.questions.len(), "qdcount", 32),
+            (&mut header.ancount, self.answers.len(), "ancount", 48),
+            (&mut header.nscount, self.authorities.len(), "nscount", 64),
+            (&mut header.arcount, self.additional.len(), "arcount", 80),
         ] {
-            *field = field.resolve_count(len)?;
+            *field = field
+                .resolve_count(len)
+                .map_err(|e| at_offset(e, at).in_field(name))?;
         }
         wire.bytes = header.to_bytes()?;
         for (i, q) in self.questions.iter().enumerate() {
@@ -214,12 +253,17 @@ impl Message {
 
 impl BitEncode for Message {
     fn bit_encode<K: Sink>(&self, w: &mut K) -> std::result::Result<(), BitError> {
+        let at = w.bit_pos();
         let compressed = w.scratch().is_some_and(|s| s.is::<CompressionDict>());
+        if compressed && at % 8 != 0 {
+            return Err(BitError::new(ErrorKind::NotByteAligned, at));
+        }
         let bytes = if compressed {
-            self.to_compressed_bytes()?
+            self.to_compressed_bytes()
         } else {
-            self.to_bytes()?
-        };
+            self.to_bytes()
+        }
+        .map_err(|e| at_offset(e, at))?;
         w.write_bytes(&bytes)
     }
 }
@@ -243,8 +287,12 @@ impl BitEncode for Record {
             .scratch()
             .and_then(|s| s.downcast_mut::<CompressionDict>())
         else {
-            return w.write_bytes(&self.to_bytes()?);
+            let bytes = self.to_bytes().map_err(|e| at_offset(e, at))?;
+            return w.write_bytes(&bytes);
         };
+        if at % 8 != 0 {
+            return Err(BitError::new(ErrorKind::NotByteAligned, at));
+        }
         let mut wire = Wire::new(dict.policy, true);
         wire.base = at / 8;
         wire.prior = Some(dict);
@@ -262,5 +310,25 @@ impl BitEncode for Record {
             dict.commit(additions);
         }
         Ok(())
+    }
+}
+
+/// Arithmetic at the wire-position boundary needs no large sink allocation.
+#[cfg(test)]
+mod unit {
+    use super::*;
+
+    #[test]
+    fn staged_positions_cannot_wrap_the_bit_counter() {
+        let last = usize::MAX / 8;
+        assert_eq!(bit_offset(last, 0).unwrap(), last * 8);
+        assert_eq!(
+            bit_offset(last, 1).unwrap_err().kind,
+            ErrorKind::PositionOverflow
+        );
+        assert_eq!(
+            bit_offset(usize::MAX, 1).unwrap_err().kind,
+            ErrorKind::PositionOverflow
+        );
     }
 }

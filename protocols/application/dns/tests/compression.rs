@@ -570,3 +570,254 @@ fn replacing_records_clears_only_that_sections_owner_and_rdata_bindings() {
     assert_eq!(msg.authorities, std::slice::from_ref(&record));
     assert_eq!(msg.additional, [record]);
 }
+
+#[test]
+fn compressed_streaming_fields_require_byte_alignment() {
+    use bnb::{BitEncode, BitWriter, ErrorKind};
+    use dns::CompressionDict;
+    let name: Name = "x".parse().unwrap();
+    let record = Record::builder_for("x", RData::Ns(name.clone()))
+        .build()
+        .unwrap();
+    for bits in 1..8 {
+        for record_field in [false, true] {
+            let mut sink = BitWriter::new().with_scratch(Box::new(CompressionDict::new()));
+            sink.write_bits(0, bits).unwrap();
+            let error = if record_field {
+                record.bit_encode(&mut sink)
+            } else {
+                name.bit_encode(&mut sink)
+            }
+            .unwrap_err();
+            assert_eq!(error.kind, ErrorKind::NotByteAligned);
+            assert_eq!(error.at, bits as usize);
+            assert_eq!(sink.bit_len(), bits as usize);
+        }
+    }
+}
+
+#[test]
+fn literal_record_errors_retain_the_enclosing_sink_offset() {
+    use bnb::{BitEncode, BitWriter, Sink};
+    let mut record = Record::builder_for("x", RData::Ns(Name::root()))
+        .build()
+        .unwrap();
+    record.name = Name::from(vec![vec![0; 64]]);
+    let mut sink = BitWriter::new();
+    sink.write_bytes(&[0; 12]).unwrap();
+    assert_eq!(record.bit_encode(&mut sink).unwrap_err().at, 96);
+    assert_eq!(sink.bit_len(), 96);
+}
+
+#[test]
+fn message_errors_and_compressed_alignment_follow_the_enclosing_sink() {
+    use bnb::{BitEncode, BitWriter, ErrorKind};
+    use dns::CompressionDict;
+    let mut msg = message([Name::root()]);
+    for bits in [0, 1, 7, 8, 16] {
+        for compressed in [false, true] {
+            msg.questions[0].name = Name::root();
+            let mut sink = BitWriter::new();
+            if compressed {
+                sink = sink.with_scratch(Box::new(CompressionDict::new()));
+            }
+            sink.write_bits(0, bits).unwrap();
+            if compressed && bits % 8 != 0 {
+                let error = msg.bit_encode(&mut sink).unwrap_err();
+                assert_eq!(error.kind, ErrorKind::NotByteAligned);
+                assert_eq!(error.at, bits as usize);
+                assert_eq!(sink.bit_len(), bits as usize);
+                continue;
+            }
+            msg.questions[0].name = Name::from(vec![vec![0; 64]]);
+            let error = msg.bit_encode(&mut sink).unwrap_err();
+            assert_eq!(error.at, bits as usize + 96);
+            assert_eq!(sink.bit_len(), bits as usize);
+        }
+    }
+}
+
+#[test]
+fn oversized_record_payload_errors_follow_the_enclosing_sink() {
+    use bnb::{BitEncode, BitWriter, ErrorKind, Sink};
+    use dns::CompressionDict;
+    let record = Record::builder_for(
+        ".",
+        RData::Txt {
+            bytes: vec![0; 65536],
+        },
+    )
+    .build_as_specified();
+    assert!(record.is_err());
+    let mut record = Record::builder_for(".", RData::Txt { bytes: vec![] })
+        .build()
+        .unwrap();
+    record.data = RData::Txt {
+        bytes: vec![0; 65536],
+    };
+    for base in [0, 12, 24] {
+        for compressed in [false, true] {
+            let mut sink = BitWriter::new();
+            if compressed {
+                sink = sink.with_scratch(Box::new(CompressionDict::new()));
+            }
+            sink.write_bytes(&vec![0; base]).unwrap();
+            let error = record.bit_encode(&mut sink).unwrap_err();
+            assert!(matches!(
+                error.kind,
+                ErrorKind::CountOutOfRange {
+                    count: 65536,
+                    bits: 16
+                }
+            ));
+            // Root, type, class and TTL precede RDLENGTH.
+            assert_eq!(error.at, (base + 9) * 8);
+            assert_eq!(sink.bit_len(), base * 8);
+        }
+    }
+}
+
+#[test]
+fn rejected_name_write_does_not_register_an_unwritten_target() {
+    use bnb::{BitEncode, BitWriter};
+    use dns::CompressionDict;
+    let name: Name = "abcdefghijklmnop".parse().unwrap();
+    let mut sink = BitWriter::new().with_scratch(Box::new(CompressionDict::new()));
+    sink.write_bits(0, 4).unwrap();
+    assert!(
+        bnb::codecs::prefixed::write_list::<_, bnb::u4, _>(std::slice::from_ref(&name), &mut sink)
+            .is_err()
+    );
+    assert_eq!(sink.bit_len(), 4);
+    sink.write_bits(0, 4).unwrap();
+    name.bit_encode(&mut sink).unwrap();
+    assert_eq!(&sink.into_bytes()[1..], &name.to_bytes().unwrap());
+}
+
+#[test]
+fn compression_round_trips_binary_names_across_the_pointer_offset_limit() {
+    let suffix = vec![0, 0xff, 0xc0, b'.'];
+    let names = (0u16..700)
+        .map(|index| {
+            let mut label = vec![b'x'; 31];
+            label[..2].copy_from_slice(&index.to_be_bytes());
+            Name::from(vec![label, suffix.clone()])
+        })
+        .collect::<Vec<_>>();
+    let mut msg = message(names.clone());
+    msg.questions.extend(names.iter().cloned().map(question));
+    for policy in [Policy::Allow, Policy::LiteralOnly, Policy::Never] {
+        msg.compression = policy;
+        let wire = msg.to_compressed_bytes().unwrap();
+        assert!(wire.len() > 0x4000);
+        let mut decoded = Message::decode_exact(&wire).unwrap();
+        assert_eq!(decoded.questions, msg.questions);
+        // Encoding policies are caller metadata and are absent from the wire.
+        decoded.compression = policy;
+        let again = decoded.to_compressed_bytes().unwrap();
+        assert!(
+            again == wire,
+            "policy {policy:?} changed the repeated encoding"
+        );
+    }
+}
+
+#[test]
+fn caa_tag_count_errors_identify_the_tag_length_octet() {
+    use bnb::{BitEncode, BitWriter, ErrorKind, Sink};
+    use dns::CompressionDict;
+    let mut record = Record::builder_for(".", RData::Txt { bytes: vec![] })
+        .build()
+        .unwrap();
+    record.data = RData::Caa {
+        flags: 0,
+        tag_length: 0,
+        tag: vec![0; 256],
+        value: vec![],
+    };
+    for base in [0, 12] {
+        for compressed in [false, true] {
+            let mut sink = BitWriter::new();
+            if compressed {
+                sink = sink.with_scratch(Box::new(CompressionDict::new()));
+            }
+            sink.write_bytes(&vec![0; base]).unwrap();
+            let error = record.bit_encode(&mut sink).unwrap_err();
+            assert!(matches!(
+                error.kind,
+                ErrorKind::CountOutOfRange {
+                    count: 256,
+                    bits: 8
+                }
+            ));
+            assert_eq!(error.at, (base + 12) * 8);
+            assert_eq!(sink.bit_len(), base * 8);
+        }
+    }
+}
+
+#[test]
+fn invalid_literal_labels_report_their_own_position() {
+    use bnb::{BitEncode, BitWriter};
+    use dns::CompressionDict;
+    for (labels, label_at) in [
+        (vec![vec![b'x'], vec![]], 2),
+        (vec![vec![b'x'; 63]; 4], 192),
+    ] {
+        let name = Name::from(labels);
+        for compressed in [false, true] {
+            let mut sink = BitWriter::new();
+            if compressed {
+                sink = sink.with_scratch(Box::new(CompressionDict::new()));
+            }
+            sink.write_bits(0, 8).unwrap();
+            assert_eq!(
+                name.bit_encode(&mut sink).unwrap_err().at,
+                (1 + label_at) * 8
+            );
+            assert_eq!(sink.bit_len(), 8);
+        }
+        let mut msg = message([Name::root()]);
+        msg.questions[0].name = name;
+        assert_eq!(msg.to_bytes().unwrap_err().at, (12 + label_at) * 8);
+        assert_eq!(
+            msg.to_compressed_bytes().unwrap_err().at,
+            (12 + label_at) * 8
+        );
+    }
+}
+
+#[test]
+fn automatic_header_count_overflow_identifies_the_correct_field() {
+    let mut msg = message([]);
+    let q = question(Name::root());
+    let r = Record::builder_for(".", RData::Ns(Name::root()))
+        .build()
+        .unwrap();
+    for (index, field, at) in [
+        (0, "qdcount", 32),
+        (1, "ancount", 48),
+        (2, "nscount", 64),
+        (3, "arcount", 80),
+    ] {
+        if index == 0 {
+            msg.questions = vec![q.clone(); 65536];
+        } else {
+            let records = match index {
+                1 => &mut msg.answers,
+                2 => &mut msg.authorities,
+                _ => &mut msg.additional,
+            };
+            *records = vec![r.clone(); 65536];
+        }
+        for result in [msg.to_bytes(), msg.to_compressed_bytes()] {
+            let error = result.unwrap_err();
+            assert_eq!(error.at, at);
+            assert_eq!(error.field, Some(field));
+        }
+        msg.questions.clear();
+        msg.answers.clear();
+        msg.authorities.clear();
+        msg.additional.clear();
+    }
+}
