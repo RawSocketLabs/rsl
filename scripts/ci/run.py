@@ -62,7 +62,7 @@ def workspace_parts(plan):
     workspace = ["--workspace"] if plan["full"] else packages(selected)
     # One representative configuration keeps optional adapters/transport code in
     # the routine gate; independent feature ladders and docs stay release-only.
-    adapters = sorted(selected & {"bitsandbytes", "crypto", "sangfor-atrust", "socks", "usdr"})
+    adapters = sorted(selected & {"bitsandbytes", "crypto", "rtltcp", "sangfor-atrust", "socks", "usdr"})
     return {
         "lint": [["cargo", "fmt", "--all", "--check"],
                  ["cargo", "clippy", *workspace, "--all-targets"],
@@ -71,6 +71,8 @@ def workspace_parts(plan):
         "test": [["cargo", "nextest", "run", "--profile", "ci", "--locked", "--no-tests=warn", *workspace],
                  ["cargo", "test", "--doc", *workspace]],
         "extra": [*(["cargo", "test", "-p", name, "--all-features"] for name in adapters),
+                  *([["cargo", "test", "-p", "bitsandbytes", "--test",
+                      "compile_fail", "ui_countprefix_seal"]] if "bitsandbytes" in adapters else []),
                   *(bnb_examples() if "bitsandbytes" in adapters else []),  # Built by the line above.
                   *(BNB_OPTIMIZED_SWEEPS if "bitsandbytes" in adapters else []),
                   [sys.executable, "-m", "unittest", "discover", "-s", "scripts/ci", "-p", "integration_*.py", "-v"]],

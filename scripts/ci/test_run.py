@@ -56,6 +56,17 @@ class ProfileTests(unittest.TestCase):
                 self.assertNotIn("socks" if name == "socks" else "bnb", plan["profiles"])
                 self.assertEqual(plan["fuzz"], [])
 
+    def test_rtltcp_client_is_in_routine_coverage(self):
+        parts = workspace_parts({"packages": ["rtltcp"], "full": False})
+        self.assertIn(["cargo", "test", "-p", "rtltcp", "--all-features"], parts["extra"])
+        self.assertIn(["cargo", "clippy", "-p", "rtltcp", "--all-targets",
+                       "--all-features", "--", "-D", "warnings"], parts["lint"])
+
+    def test_codec_sealing_runs_in_an_isolated_default_feature_build(self):
+        parts = workspace_parts({"packages": ["bitsandbytes", "dns"], "full": False})
+        self.assertIn(["cargo", "test", "-p", "bitsandbytes", "--test",
+                       "compile_fail", "ui_countprefix_seal"], parts["extra"])
+
     def test_accelerated_crypto_and_its_tunnel_adapter_run_with_their_features(self):
         names = ["crypto", "sangfor-atrust"]
         parts = workspace_parts({"packages": names, "full": False})
