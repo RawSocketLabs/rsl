@@ -184,15 +184,18 @@ impl<S: Source> Source for LimitedSource<'_, S> {
         }
     }
 
-    // Delegate runs that fit. A short incremental read_bytes reports the
-    // entire deficit, so keep the window's first-missing-byte hint there.
+    // Complete bytes cannot fail in a native incremental memory attempt.
+    // Skip them on short attempts, then reproduce the first missing byte's
+    // exact error without building a Vec that would immediately be discarded.
     fn read_bytes(&mut self, n: usize) -> Result<Vec<u8>, BitError> {
-        if n > self.remaining_bits() / 8
-            || self
-                .source
-                .__bnb_incremental_bits()
-                .is_some_and(|bits| n > bits / 8)
-        {
+        if let Some(bits) = self.__bnb_incremental_bits() {
+            let complete = bits / 8;
+            if complete < n {
+                self.seek_to_bit(self.bit_pos() + complete * 8)?;
+                return read_bytes_per_byte(self, 1);
+            }
+        }
+        if n > self.remaining_bits() / 8 {
             read_bytes_per_byte(self, n)
         } else {
             self.source.read_bytes(n)
@@ -548,5 +551,107 @@ mod unit {
         assert_eq!(child.bit_order(), BitOrder::Lsb);
         assert_eq!(child.byte_order(), ByteOrder::Little);
         assert_eq!(child.read::<u16>().unwrap(), 0x1234);
+    }
+    /// Counts primitive work while preserving the native incremental reader's behavior.
+    struct CountedIncremental<'a> {
+        /// Memory-only source whose availability hint is exact.
+        inner: IncrementalReader<'a>,
+
+        /// Primitive reads performed by an attempt.
+        reads: usize,
+    }
+
+    impl sealed::Sealed for CountedIncremental<'_> {}
+
+    impl Source for CountedIncremental<'_> {
+        fn __bnb_depth(&mut self) -> &mut u16 {
+            self.inner.__bnb_depth()
+        }
+        fn __bnb_incremental_bits(&self) -> Option<usize> {
+            self.inner.__bnb_incremental_bits()
+        }
+        fn read_bits(&mut self, bits: u32) -> Result<u128, BitError> {
+            self.reads += 1;
+            self.inner.read_bits(bits)
+        }
+        fn bit_pos(&self) -> usize {
+            self.inner.bit_pos()
+        }
+        fn seek_to_bit(&mut self, pos: usize) -> Result<(), BitError> {
+            self.inner.seek_to_bit(pos)
+        }
+    }
+
+    #[test]
+    fn short_window_attempt_reads_only_the_first_missing_byte() {
+        let bytes = [0xa5; 4095];
+        let mut source = CountedIncremental {
+            inner: IncrementalReader(BitReader::new(&bytes)),
+            reads: 0,
+        };
+        let mut window = source.limit_bytes(4096).unwrap();
+        let error = window.read_bytes(4096).unwrap_err();
+        assert_eq!(
+            (error.kind, error.at),
+            (ErrorKind::Incomplete { needed: Some(1) }, 4095 * 8)
+        );
+        assert_eq!(window.bit_pos(), 4095 * 8);
+        assert_eq!(
+            source.reads, 1,
+            "short retries must not replay complete bytes"
+        );
+    }
+
+    #[test]
+    fn nested_incremental_windows_preserve_boundary_priority_and_hints() {
+        /// Compare the full error contract without requiring a `BitError` equality impl.
+        fn flat<T>(value: Result<T, BitError>) -> Result<T, (ErrorKind, usize)> {
+            value.map_err(|error| (error.kind, error.at))
+        }
+        let bytes = [0x11, 0x22, 0x33, 0x44, 0x55];
+        for bit in [BitOrder::Msb, BitOrder::Lsb] {
+            for byte in [ByteOrder::Big, ByteOrder::Little] {
+                let layout = Layout { bit, byte };
+                for physical in [1, 2, 3, 5] {
+                    for parent_len in [0, 1, 2, 4] {
+                        for child_len in [0, 1, 2, 4] {
+                            let end = physical.min(parent_len + 1).min(child_len + 1) * 8;
+                            for pos in 8..=end {
+                                for count in [0, 1, 2, 3, 5, usize::MAX] {
+                                    let mut fast = IncrementalReader(BitReader::with_layout(
+                                        &bytes[..physical],
+                                        layout,
+                                    ));
+                                    let mut plain = IncrementalReader(BitReader::with_layout(
+                                        &bytes[..physical],
+                                        layout,
+                                    ));
+                                    fast.seek_to_bit(8).unwrap();
+                                    plain.seek_to_bit(8).unwrap();
+                                    let mut fast_parent = fast.limit_bytes(parent_len).unwrap();
+                                    let mut plain_parent = plain.limit_bytes(parent_len).unwrap();
+                                    let mut fast_child =
+                                        fast_parent.limit_bytes(child_len).unwrap();
+                                    let mut plain_child =
+                                        PlainWindow(plain_parent.limit_bytes(child_len).unwrap());
+                                    fast_child.seek_to_bit(pos).unwrap();
+                                    plain_child.seek_to_bit(pos).unwrap();
+                                    let got =
+                                        (flat(fast_child.read_bytes(count)), fast_child.bit_pos());
+                                    let expected = (
+                                        flat(plain_child.read_bytes(count)),
+                                        plain_child.bit_pos(),
+                                    );
+                                    assert_eq!(
+                                        got, expected,
+                                        "{layout:?} input={physical} parent={parent_len} child={child_len} pos={pos} count={count}"
+                                    );
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
     }
 }

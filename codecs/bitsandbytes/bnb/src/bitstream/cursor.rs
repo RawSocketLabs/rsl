@@ -285,6 +285,29 @@ impl BitWriter {
         }
     }
 
+    /// Continue writing after an existing whole-byte prefix without copying it.
+    ///
+    /// The prefix is preserved verbatim, including its allocation and spare capacity.
+    /// The layout applies to subsequent writes; the initial bit position includes
+    /// every byte in the prefix.
+    ///
+    /// # Errors
+    /// Returns [`ErrorKind::PositionOverflow`] if the prefix length in bits
+    /// cannot be represented by `usize`.
+    pub fn from_bytes(bytes: Vec<u8>, layout: Layout) -> Result<Self, BitError> {
+        let bit_pos = bytes
+            .len()
+            .checked_mul(8)
+            .ok_or_else(|| position_overflow(0))?;
+        Ok(Self {
+            bytes,
+            bit_pos,
+            order: layout.bit,
+            byte: layout.byte,
+            scratch: None,
+        })
+    }
+
     /// Attach a type-erased **scratch** value, reachable from any codec during the encode
     /// via [`Sink::scratch`] and recovered by `Any::downcast_mut`.
     ///
@@ -557,6 +580,36 @@ mod unit {
     use crate::{u4, u12};
 
     use super::*;
+
+    #[test]
+    fn continuing_a_prefix_preserves_its_allocation_and_layout() {
+        for bit in [BitOrder::Msb, BitOrder::Lsb] {
+            for byte in [ByteOrder::Big, ByteOrder::Little] {
+                let layout = Layout { bit, byte };
+                let mut prefix = Vec::with_capacity(64);
+                prefix.extend_from_slice(&[0x81, 0x42]);
+                let pointer = prefix.as_ptr();
+                let capacity = prefix.capacity();
+                let mut actual = BitWriter::from_bytes(prefix, layout).unwrap();
+                assert_eq!(actual.bit_len(), 16);
+                actual.write_bits(0b101, 3).unwrap();
+                actual.write::<u16>(0x1234).unwrap();
+
+                let mut expected = BitWriter::with_layout(layout);
+                expected.write_bytes(&[0x81, 0x42]).unwrap();
+                expected.write_bits(0b101, 3).unwrap();
+                expected.write::<u16>(0x1234).unwrap();
+                assert_eq!(actual.bit_len(), expected.bit_len());
+                let bytes = actual.into_bytes();
+                assert_eq!(bytes, expected.into_bytes());
+                assert_eq!(bytes.as_ptr(), pointer);
+                assert_eq!(bytes.capacity(), capacity);
+            }
+        }
+        let empty = BitWriter::from_bytes(Vec::new(), Layout::default()).unwrap();
+        assert_eq!(empty.bit_len(), 0);
+        assert_eq!(empty.into_bytes(), [] as [u8; 0]);
+    }
 
     #[test]
     fn writers_stay_send_so_an_encode_can_move_across_threads() {

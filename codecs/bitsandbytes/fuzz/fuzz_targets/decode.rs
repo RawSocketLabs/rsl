@@ -258,6 +258,21 @@ fn in_region<S: Source>(r: &mut S) -> Result<Counted, BitError> {
     Ok(value)
 }
 
+/// A bounded byte payload exercising partial incremental bulk reads.
+fn bytes_in_region<S: Source>(r: &mut S) -> Result<Vec<u8>, BitError> {
+    let len = usize::from(r.read::<u8>()?);
+    r.limit_bytes(len)?.read_bytes(len)
+}
+
+/// An incremental window with a custom bulk byte parser.
+#[bin(big, read_only)]
+#[derive(Debug, PartialEq)]
+struct BulkRegion {
+    /// Bytes returned only once the complete declared body arrives.
+    #[br(parse_with = bytes_in_region)]
+    bytes: Vec<u8>,
+}
+
 /// A message behind a window that its reads cannot cross.
 #[bin(big, read_only)]
 #[derive(Debug, PartialEq)]
@@ -603,6 +618,22 @@ fuzz_target!(|data: &[u8]| {
         let bytes = bnb::codecs::prefixed::read_list_body::<_, u8>(&mut stream, usize::from(n));
         assert_eq!(bytes.as_deref().ok(), body.get(..usize::from(n)));
         assert_eq!(stream.bit_pos(), body.len().min(usize::from(n)) * 8);
+    }
+
+    let mut bulk = bnb::BitBuf::new();
+    for chunk in data.chunks(1) {
+        bulk.push(chunk).unwrap();
+        match bulk.try_pull_with::<BulkRegion, _>(BIG, ()) {
+            Ok(value) => {
+                assert_eq!(value.bytes.len(), usize::from(data[0]));
+                assert_eq!(value.bytes, data[1..=usize::from(data[0])]);
+                break;
+            }
+            Err(error) => {
+                assert!(error.is_incomplete());
+                assert!(bulk.bit_len() < (1 + usize::from(data[0])) * 8);
+            }
+        }
     }
 
     let region = ByteRegion::decode_exact(data);

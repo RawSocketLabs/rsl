@@ -84,8 +84,10 @@ pub trait Source: sealed::Sealed {
     /// short source is a fast [`UnexpectedEof`](ErrorKind::UnexpectedEof), not an
     /// allocation. The default is the correct-first per-byte loop; the slice-backed sources
     /// ([`BitReader`], `BitBuf`, `BytesReader`, and a [`LimitedSource`] window over one of
-    /// them) copy a byte-aligned, fully available run in one step and otherwise run that
-    /// same loop, so values, errors, and the cursor match. The readers over `std::io::Read`
+    /// them) copy a byte-aligned, fully available run in one step. A short incremental
+    /// window skips the complete bytes before reproducing the first missing byte's
+    /// error without allocating; other partial runs use the loop. Values, errors, and
+    /// the cursor match in each case. The readers over `std::io::Read`
     /// (`StreamBitReader`, `BufSource`) ask their reader for a byte-aligned run in steps: at
     /// most 4 KiB before any of it has arrived, then as much again as has, with the values,
     /// errors and cursor of the loop.

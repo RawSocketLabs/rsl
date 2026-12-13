@@ -408,6 +408,7 @@ impl<T> tracing::instrument::WithSubscriber for bnb::BitReader<'a>
 pub struct bnb::bitstream::BitWriter
 impl bnb::BitWriter
 pub fn bnb::BitWriter::bit_len(&self) -> usize
+pub fn bnb::BitWriter::from_bytes(alloc::vec::Vec<u8>, bnb::Layout) -> core::result::Result<Self, bnb::BitError>
 pub fn bnb::BitWriter::into_bytes(self) -> alloc::vec::Vec<u8>
 pub fn bnb::BitWriter::new() -> Self
 pub fn bnb::BitWriter::with_layout(bnb::Layout) -> Self
@@ -3195,6 +3196,7 @@ impl<T> tracing::instrument::WithSubscriber for bnb::BitReader<'a>
 pub struct bnb::BitWriter
 impl bnb::BitWriter
 pub fn bnb::BitWriter::bit_len(&self) -> usize
+pub fn bnb::BitWriter::from_bytes(alloc::vec::Vec<u8>, bnb::Layout) -> core::result::Result<Self, bnb::BitError>
 pub fn bnb::BitWriter::into_bytes(self) -> alloc::vec::Vec<u8>
 pub fn bnb::BitWriter::new() -> Self
 pub fn bnb::BitWriter::with_layout(bnb::Layout) -> Self

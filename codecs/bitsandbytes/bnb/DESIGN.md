@@ -5031,3 +5031,76 @@ contracts. Hoisting a conditional local's fallback reproduces the forbidden
 Independent review checked each source fix before qualification. Final
 post-fix ledger, measurements and test evidence receive another review before
 committing, followed by the root committed-tree pre-push gate.
+
+## 37. Short incremental windows and DNS output-buffer reuse
+
+### Findings and disposition
+
+Two pre-existing performance findings remained after §36. A failed bounded
+`Source::read_bytes` attempt allocated and copied every complete byte before
+discarding the result. One-byte feeds therefore caused quadratic copying and
+allocation churn despite bounded retained input. The sealed incremental-memory
+hint now permits seeking past complete bytes, followed by the same first
+failing byte read. Nested limits participate in the hint; window exhaustion
+still takes priority over physical exhaustion at a shared boundary. Successful
+bulk reads and non-incremental sources retain their existing paths.
+
+DNS's non-name RDATA branch encoded into a fresh vector for every record.
+`BitWriter::from_bytes(Vec<u8>, Layout)` now adopts an existing whole-byte prefix,
+checks its bit length, and continues writing without copying the prefix or
+discarding capacity. DNS checks absolute offset arithmetic before transferring
+its buffer, restores the writer's buffer after encoding, and truncates an
+unsuccessful payload. Existing representation checks, compression dictionaries,
+and explicit malformed RDLENGTH overrides remain in place. Errors already
+include the local prefix position, so only the enclosing offset is added.
+
+### Correctness evidence
+
+The twelve bounded-source tests pass, including the existing per-bit reference
+comparison and a new nested-window comparison across both bit and byte orders,
+unaligned positions, physical/window boundary ties, and hostile counts through
+`usize::MAX`. A deterministic 4095-of-4096-byte retry reads only the missing byte;
+before the fix the same assertion reported 4096 byte reads. Constructor tests
+check allocation identity, capacity, prefix contents and partial-bit appends
+in all four layouts, plus an empty prefix.
+
+The decode fuzzer adds a custom bounded bulk parser fed one byte at a time.
+GNU AddressSanitizer, nightly-2026-11-26, seed 42, max length 512 completed
+100000 runs without failure. Two mutations in a disposable snapshot, disabling
+the skip position and resetting the adopted prefix position, were both caught
+by test failures; neither survived or timed out.
+
+### Performance and compatibility evidence
+
+Baseline: immutable `3daaec72c2e594024c2417963d1195ed7ed5918e`, Rust 1.100.0,
+release builds, default features, the system allocator, CPU 14. Origin was
+fetched before comparison; remote main remained `3486f1a5`. Allocation-counter
+0.8.1 ran separately from throughput. Five baseline samples preceded nine
+paired old/new samples, under the existing 8% investigation budget. Baseline
+spread was 1.9% for the largest retry and 4.9–10.8% for DNS; the tiny 64-byte
+retry spread was 52.1%, so its precise percentage is not a stable estimate.
+
+For a 4096-byte payload fed one byte at a time, allocations fell from 36874 to
+12, cumulative allocated bytes from 22349184 to 20472, and the median time for
+ten complete feeds from 91.85 ms to 1.00 ms (98.9% lower). The 512-byte case
+fell from 3082 allocations to 9 and 1.82 ms to 0.129 ms per ten feeds.
+These figures include the final successful value and input-buffer growth.
+
+For 256 DNS A records, uncompressed encoding fell from 267 allocations to 11;
+compressed encoding fell from 795 to 539, exactly removing one allocation per
+record. For 2000 encodes, median elapsed time changed by -3.60% uncompressed
+and -1.47% compressed. Sixteen-record cases changed by -0.11% and +1.19%.
+No material regression was observed. Representative executable text grew
+464824 to 473883 bytes (1.95%); warm builds remained 0.05 s median.
+
+Strict all-target/all-feature Clippy for bitsandbytes, bitsandbytes-macros,
+DNS, TLS and sangfor-atrust-wire passed, as did formatting, denied-warning
+rustdocs, all-feature MSRV 1.85 checks for those five packages, and the renamed
+bare-metal consumer. Default tests passed 1315 cases, with 12 ignored; all-feature tests passed
+1381 cases, with 13 ignored.
+The public API snapshot was regenerated for the additive constructor.
+All three patch-compatibility feature modes against published 0.11.0 passed
+223 checks, with 31 skipped. Both actual all-feature crate packages verified.
+Dependencies and lockfiles are unchanged; previous dependency audit evidence
+is retained. Final independent review and the committed-tree root pre-push
+gate follow before publication.

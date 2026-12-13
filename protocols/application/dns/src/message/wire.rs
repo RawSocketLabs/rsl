@@ -3,7 +3,7 @@ use crate::{
     CompressionDict, CompressionPolicy, Message, Name, NameSlot, Question, RData, Record, Result,
     WireLen,
 };
-use bnb::{BitEncode, BitError, ErrorKind, Sink};
+use bnb::{BitEncode, BitError, BitWriter, ErrorKind, Layout, Sink};
 
 /// Translate a staged encoding error to its absolute position without wrapping.
 fn at_offset(mut error: BitError, base: usize) -> BitError {
@@ -158,9 +158,17 @@ impl Wire<'_> {
                         Err(error) => error,
                     }
                 })?;
-                let payload_at = bit_offset(self.base, self.bytes.len())?;
-                let bytes = data.to_bytes().map_err(|e| at_offset(e, payload_at))?;
-                self.bytes.extend_from_slice(&bytes);
+                let payload_start = self.bytes.len();
+                bit_offset(self.base, payload_start)?;
+                let base = bit_offset(self.base, 0)?;
+                let mut writer =
+                    BitWriter::from_bytes(core::mem::take(&mut self.bytes), Layout::default())?;
+                let result = data.bit_encode(&mut writer);
+                self.bytes = writer.into_bytes();
+                if let Err(error) = result {
+                    self.bytes.truncate(payload_start);
+                    return Err(at_offset(error, base).into());
+                }
             }
         }
         let actual = self.bytes.len() - length_at - 2;
