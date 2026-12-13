@@ -14,7 +14,7 @@ proc-macro = true
 name = "bnb_macros"
 
 [dependencies]
-syn = { workspace = true, features = ["full", "extra-traits"] }
+syn = { workspace = true, features = ["full", "extra-traits", "visit-mut"] }
 quote.workspace = true
 proc-macro2.workspace = true
 # Resolves the dependent's import name for the `bnb` runtime crate, so generated

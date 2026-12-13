@@ -153,7 +153,11 @@ pub(super) fn encode_slice_each<T: BitEncode, K: Sink>(
     w: &mut K,
 ) -> Result<(), BitError> {
     for item in items {
+        let start = w.bit_pos();
         item.bit_encode(w)?;
+        if w.bit_pos() <= start {
+            return Err(BitError::new(ErrorKind::NoProgress, start));
+        }
     }
     Ok(())
 }
@@ -324,7 +328,8 @@ pub trait BitEncode {
     /// the bits, and fail with exactly the error, of that per-element loop.
     ///
     /// # Errors
-    /// The first element's or sink's [`BitError`].
+    /// The first element's or sink's [`BitError`], or [`ErrorKind::NoProgress`]
+    /// when an element emits no bits and could not be decoded by a counted loop.
     fn encode_slice<K: Sink>(items: &[Self], w: &mut K) -> Result<(), BitError>
     where
         Self: Sized,

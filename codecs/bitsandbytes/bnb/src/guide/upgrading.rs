@@ -4,6 +4,22 @@
 //! what to write instead. Additions that need no action are at the end of the section.
 //! The reasons and measurements behind each change are in the crate's `DESIGN.md`.
 //!
+//! # Unreleased context-resolution fixes
+//!
+//! Encoding now resolves context in wire declaration order. A later stored field no
+//! longer replaces external context used by an earlier child. Such a type now requires
+//! `to_bytes_with(TypeCtx::new(...))` where it previously generated an incorrect
+//! context-free `to_bytes()`. Conversely, a closure parameter or local binding that
+//! merely shares a context name no longer forces `to_bytes_with`; call `to_bytes()`.
+//!
+//! This can change the generated encode methods even though the runtime API snapshot
+//! remains unchanged. Decode and re-encode with the same external context to preserve
+//! the original bytes. See the [context guide](super::bin_codec).
+//!
+//! Nonempty counted collections whose elements emit no bits now fail with
+//! [`NoProgress`](crate::ErrorKind::NoProgress), matching the counted decoder. Empty
+//! collections still encode normally.
+//!
 //! # 0.11 → 0.12
 //!
 //! | 0.11 builder declaration | 0.12 builder declaration |

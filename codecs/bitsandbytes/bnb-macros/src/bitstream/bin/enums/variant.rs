@@ -5,6 +5,7 @@ use proc_macro2::TokenStream as TokenStream2;
 use quote::{format_ident, quote};
 use syn::{Fields, Ident, Type};
 
+use crate::bitstream::ctx::field_binding_ident;
 use crate::bitstream::field::{D_BW_CALC, FieldBr, field_is_temp, parse_field_br};
 use crate::bitstream::generate::{WriteSite, field_read_stmt, field_write_stmt};
 
@@ -38,6 +39,37 @@ fn variant_path_fields(
     }
 }
 
+/// An encode pattern keeps external context visible until a colliding field's turn.
+pub(super) fn variant_encode_pattern(
+    name: &Ident,
+    variant: &syn::Variant,
+    context: &[(Ident, Type)],
+) -> TokenStream2 {
+    let vid = &variant.ident;
+    let stored: Vec<_> = variant
+        .fields
+        .iter()
+        .zip(variant_bind_idents(&variant.fields))
+        .filter(|(field, _)| !field_is_temp(field))
+        .map(|(_, name)| name)
+        .collect();
+    let bound: Vec<_> = stored
+        .iter()
+        .map(|name| {
+            if context.iter().any(|(param, _)| param == name) {
+                field_binding_ident(name)
+            } else {
+                name.clone()
+            }
+        })
+        .collect();
+    match &variant.fields {
+        Fields::Named(_) => quote!(#name::#vid { #(#bound),* }),
+        Fields::Unnamed(_) => quote!(#name::#vid( #(#bound),* )),
+        Fields::Unit => quote!(#name::#vid),
+    }
+}
+
 /// The codec directions an item generates: `read_only` drops `encode`, `write_only` drops
 /// `decode`. A dropped direction's statements are not generated at all, so it asks nothing
 /// of the fields (no write inverse on a read-only type, no `count` on a write-only one).
@@ -62,6 +94,7 @@ pub(super) fn variant_field_codec(
     catch_capture: Option<&TokenStream2>,
     named_capture: &[(Ident, Type)],
     dirs: Directions,
+    context: &[(Ident, Type)],
 ) -> syn::Result<(Vec<TokenStream2>, TokenStream2, Vec<TokenStream2>)> {
     let vid = &v.ident;
     let idents = variant_bind_idents(&v.fields);
@@ -131,10 +164,10 @@ pub(super) fn variant_field_codec(
         named.push((nf, parse_field_br(f)?));
     }
     let all: Vec<(&syn::Field, &FieldBr)> = named.iter().map(|(f, br)| (f, br)).collect();
-    let stored: Vec<&Ident> = stored_idents.iter().collect();
     let site = WriteSite {
         variant: true,
-        stored: &stored,
+        canonical: false,
+        context,
         fields: &all,
     };
     let mut writes = Vec::new();

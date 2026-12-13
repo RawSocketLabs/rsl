@@ -315,7 +315,148 @@ struct ByteRegion {
     words: Vec<u16>,
 }
 
+/// A byte codec whose wire value depends on external context.
+#[bin(big, ctx(key: u8))]
+#[derive(Debug, PartialEq)]
+struct KeyedByte {
+    /// XOR is an independent, reversible reference mapping.
+    #[br(map = |raw: u8| raw ^ key)]
+    #[bw(map = |value: &u8| *value ^ key)]
+    value: u8,
+}
+
+/// A later key must not replace external context for the preceding child.
+#[bin(big, ctx(key: u8))]
+struct LaterContextKey {
+    /// Uses the externally supplied key.
+    #[br(ctx { key })]
+    child: KeyedByte,
+
+    /// Becomes visible only after the child.
+    key: u8,
+}
+
+/// An earlier key supplies the following little-endian mapped word.
+#[bin(little, ctx(key: u8))]
+struct EarlierContextKey {
+    /// Shadows external context on both codec paths.
+    key: u8,
+
+    /// Written using the same earlier field as the decoder.
+    #[br(map = |raw: u16| raw ^ u16::from(key))]
+    #[bw(map = |value: &u16| *value ^ u16::from(key))]
+    value: u16,
+}
+
+/// Both enum-arm binding and per-element context follow declaration order.
+#[bin(big, ctx(key: u8))]
+enum ContextRows {
+    /// The stored key follows the keyed elements.
+    #[bin(magic = 1u8)]
+    Later {
+        /// Every element uses external context.
+        #[brw(count_prefix = u8)]
+        #[br(ctx { key })]
+        items: Vec<KeyedByte>,
+
+        /// This key cannot affect the preceding items.
+        key: u8,
+    },
+
+    /// The stored key precedes the keyed elements.
+    #[bin(magic = 2u8)]
+    Earlier {
+        /// This key shadows the external value.
+        key: u8,
+
+        /// Every element receives the earlier stored key.
+        #[brw(count_prefix = u8)]
+        #[br(ctx { key })]
+        items: Vec<KeyedByte>,
+    },
+}
+
+/// Canonical context is propagated through a temporary to mapping and calculation.
+#[bin(big, ctx(key: u8))]
+struct CanonicalContext {
+    /// Normalization supplies zero to the rest of the wire fields.
+    #[reserved]
+    key: u8,
+
+    /// Both canonical writers must bind the normalized predecessor.
+    #[br(temp)]
+    #[bw(calc = key)]
+    tag: u8,
+
+    /// Mapping uses the same effective tag as the decoder.
+    #[br(map = |raw: u8| raw ^ tag)]
+    #[bw(map = |value: &u8| *value ^ tag)]
+    value: u8,
+
+    /// Stored checks normalize using the same temporary binding.
+    #[bw(calc = tag)]
+    check: u8,
+}
+
+/// A counted encoder must reject an element that emits no bits.
+#[bin(big)]
+struct ZeroWidth {}
+
+/// The encode progress rule must agree with the counted decoder.
+#[bin(big)]
+struct ZeroWidthRun {
+    /// Nonempty lists are physically ambiguous without element progress.
+    #[brw(count_prefix = u8)]
+    items: Vec<ZeroWidth>,
+}
+
 fuzz_target!(|data: &[u8]| {
+    if let Some((&key, body)) = data.split_first() {
+        let value = body.first().copied().unwrap_or(0);
+        let check = body.get(1).copied().unwrap_or(0);
+        let canonical = CanonicalContext { key, value, check };
+        assert_eq!(
+            canonical.to_bytes().unwrap(),
+            [key, key, value ^ key, check]
+        );
+        assert_eq!(canonical.to_canonical_bytes().unwrap(), [0, 0, value, 0]);
+        let canonical = canonical.to_canonical();
+        assert!(canonical.is_canonical());
+        assert_eq!(canonical.to_bytes().unwrap(), [0, 0, value, 0]);
+
+        if let Ok(value) = LaterContextKey::decode_with_exact(body, LaterContextKeyCtx::new(key)) {
+            assert_eq!(value.child.value, body[0] ^ key);
+            assert_eq!(
+                value.to_bytes_with(LaterContextKeyCtx::new(key)).unwrap(),
+                body
+            );
+        }
+        if let Ok(value) =
+            EarlierContextKey::decode_with_exact(body, EarlierContextKeyCtx::new(key))
+        {
+            let expected = u16::from_le_bytes([body[1], body[2]]) ^ u16::from(body[0]);
+            assert_eq!(value.value, expected);
+            assert_eq!(value.to_bytes().unwrap(), body);
+        }
+        if let Ok(value) = ContextRows::decode_with_exact(body, ContextRowsCtx::new(key)) {
+            let (items, mask, start) = match &value {
+                ContextRows::Later { items, .. } => (items, key, 2),
+                ContextRows::Earlier { items, key } => (items, *key, 3),
+            };
+            for (item, raw) in items.iter().zip(&body[start..start + items.len()]) {
+                assert_eq!(item.value, raw ^ mask);
+            }
+            assert_eq!(value.to_bytes_with(ContextRowsCtx::new(key)).unwrap(), body);
+        }
+        let items = (0..key).map(|_| ZeroWidth {}).collect();
+        let encoded = ZeroWidthRun { items }.to_bytes();
+        if key == 0 {
+            assert_eq!(encoded.unwrap(), [0]);
+        } else {
+            assert_eq!(encoded.unwrap_err().kind, bnb::ErrorKind::NoProgress);
+        }
+    }
+
     // A failed incremental word run retains the complete input. A success
     // consumes exactly the count and its words, leaving any following frame.
     let mut buffer = bnb::BitBuf::new();

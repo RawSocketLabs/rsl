@@ -7,6 +7,399 @@ mod macro_ {
 
     use bnb::{BitError, Sink, Source, bin};
 
+    /// A later wire field cannot shadow context used by the preceding child.
+    #[bin(big, ctx(key: u8))]
+    #[derive(Debug, PartialEq)]
+    struct LaterKey {
+        /// Child uses the external key before the stored key has been read.
+        #[br(ctx { key })]
+        child: Masked,
+
+        /// This key only affects fields declared after it.
+        key: u8,
+    }
+
+    /// A previous wire field supplies the key for both codec directions.
+    #[bin(big, ctx(key: u8))]
+    #[derive(Debug, PartialEq)]
+    struct EarlierKey {
+        /// Shadows the external context for the next field.
+        key: u8,
+
+        /// Its write expression must resolve the same key as its read expression.
+        #[br(map = |raw: u8| raw ^ key)]
+        #[bw(map = |v: &u8| *v ^ key)]
+        value: u8,
+    }
+
+    #[test]
+    fn stored_context_names_shadow_only_after_their_declaration() {
+        let later = LaterKey::decode_with_exact(&[0xaa, 1], LaterKeyCtx::new(0)).unwrap();
+        assert_eq!(later.to_bytes_with(LaterKeyCtx::new(0)).unwrap(), [0xaa, 1]);
+        let earlier = EarlierKey::decode_with_exact(&[1, 0xaa], EarlierKeyCtx::new(0)).unwrap();
+        assert_eq!(earlier.to_bytes().unwrap(), [1, 0xaa]);
+    }
+
+    /// The local closure parameter is unrelated to the external decode count.
+    #[bin(big, ctx(v: u8))]
+    struct ClosureLocal {
+        /// External context is used only for the read count.
+        #[br(count = v)]
+        data: Vec<u8>,
+
+        /// A local parameter called v does not require encoding context.
+        #[br(map = |x: u8| x)]
+        #[bw(map = |v: &u8| *v)]
+        tail: u8,
+    }
+
+    #[test]
+    fn closure_locals_do_not_force_encode_context() {
+        let value = ClosureLocal::decode_with_exact(&[42], ClosureLocalCtx::new(0)).unwrap();
+        assert_eq!(value.to_bytes().unwrap(), [42]);
+    }
+
+    /// Matching a variant binds all stored fields, regardless of wire order.
+    #[bin(big, ctx(key: u8))]
+    #[derive(Debug, PartialEq)]
+    enum VariantKeys {
+        /// Context stays external until the later key is decoded.
+        #[bin(magic = 1u8)]
+        Later {
+            /// Keyed elements all precede the stored key.
+            #[brw(count_prefix = u8)]
+            #[br(ctx { key })]
+            values: Vec<Masked>,
+
+            /// Must not supply context to earlier fields.
+            key: u8,
+        },
+
+        /// An earlier field supplies its value through the match binding.
+        #[bin(magic = 2u8)]
+        Earlier {
+            /// This value supersedes the external context.
+            key: u8,
+
+            /// The alias uses the child context's parameter name.
+            #[br(ctx { key })]
+            value: Masked,
+        },
+    }
+
+    #[test]
+    fn variant_and_vector_context_resolve_in_wire_order() {
+        for bytes in [&[1, 2, 0xaa, 0xbb, 1][..], &[2, 1, 0xaa][..]] {
+            let value = VariantKeys::decode_with_exact(bytes, VariantKeysCtx::new(0)).unwrap();
+            assert_eq!(value.to_bytes_with(VariantKeysCtx::new(0)).unwrap(), bytes);
+        }
+    }
+
+    macro_rules! identity {
+        ($name:ident) => {
+            $name
+        };
+    }
+
+    /// Namespaced function names are not free context variables.
+    mod functions {
+        /// Return the wire value without borrowing external state.
+        #[expect(
+            clippy::trivially_copy_pass_by_ref,
+            reason = "a bw(map) callback takes a field reference"
+        )]
+        pub(super) fn key(value: &u8) -> u8 {
+            *value
+        }
+    }
+
+    /// Local bindings and path tails cannot add a context requirement.
+    #[bin(big, ctx(key: u8))]
+    struct LocalScopes {
+        /// Only the decoder uses the external key.
+        #[br(count = key)]
+        bytes: Vec<u8>,
+
+        /// The local shadows context only after its initializer.
+        #[bw(map = |value: &u8| { let key = *value; identity!(key) })]
+        block: u8,
+
+        /// Match guards see the pattern binding.
+        #[bw(map = |value: &u8| match Some(*value) {
+            Some(key) if key != 0 => key,
+            _ => 0,
+        })]
+        matching: u8,
+
+        /// The then branch sees the conditional pattern binding.
+        #[bw(map = |value: &u8| { let mut out = 0; if let Some(key) = Some(*value) { out = key; } out })]
+        conditional: u8,
+
+        /// Loop patterns are scoped to their body.
+        #[bw(map = |value: &u8| { let mut out = 0; for key in [*value, 0] { out ^= key; } out })]
+        looping: u8,
+
+        /// A module member called key does not read external key.
+        #[bw(map = functions::key)]
+        qualified: u8,
+    }
+
+    #[test]
+    fn local_patterns_and_qualified_paths_leave_encoding_context_free() {
+        let value =
+            LocalScopes::decode_with_exact(&[3, 3, 3, 3, 3], LocalScopesCtx::new(0)).unwrap();
+        assert_eq!(value.to_bytes().unwrap(), [3, 3, 3, 3, 3]);
+    }
+
+    /// The key on the right of the initializer still names external context.
+    #[bin(big, ctx(key: u8))]
+    struct InitializerScope {
+        /// Decode and encode use the incremented external key.
+        #[br(map = |raw: u8| raw ^ key.wrapping_add(1))]
+        #[bw(map = |value: &u8| { let key = key.wrapping_add(1); *value ^ identity!(key) })]
+        value: u8,
+    }
+
+    #[test]
+    fn a_shadowing_initializer_can_read_external_context() {
+        let value =
+            InitializerScope::decode_with_exact(&[0xaa], InitializerScopeCtx::new(4)).unwrap();
+        assert_eq!(
+            value.to_bytes_with(InitializerScopeCtx::new(4)).unwrap(),
+            [0xaa]
+        );
+    }
+
+    /// A child's read-side context is bypassed by its custom writer.
+    #[bin(big, ctx(key: u8))]
+    struct CustomForward {
+        /// This override only writes the stored bytes.
+        #[br(ctx { len = key })]
+        #[bw(write_with = |value: &Sized, writer: &mut _| Sink::write_bytes(writer, &value.data))]
+        child: Sized,
+    }
+
+    #[test]
+    fn custom_writers_do_not_forward_read_only_context() {
+        let value = CustomForward::decode_with_exact(&[42], CustomForwardCtx::new(1)).unwrap();
+        assert_eq!(value.to_bytes().unwrap(), [42]);
+    }
+
+    /// An identifier-only macro needs the same external binding as an ordinary expression.
+    #[bin(big, ctx(key: u8))]
+    struct MacroContext {
+        /// Opaque macro syntax is preserved using a local alias.
+        #[br(map = |raw: u8| raw ^ key)]
+        #[bw(map = |value: &u8| *value ^ identity!(key))]
+        value: u8,
+    }
+
+    #[test]
+    fn opaque_macro_context_is_bound_without_rewriting_its_tokens() {
+        let value = MacroContext::decode_with_exact(&[0xaa], MacroContextCtx::new(4)).unwrap();
+        assert_eq!(
+            value.to_bytes_with(MacroContextCtx::new(4)).unwrap(),
+            [0xaa]
+        );
+    }
+
+    /// Borrowed macro reads must share an owned external value across fields.
+    #[bin(big, ctx(key: Vec<u8>))]
+    struct BorrowedMacros {
+        /// The macro observes the same key without consuming it.
+        #[br(map = |raw: u8| raw ^ u8::try_from(key.len()).unwrap())]
+        #[bw(map = |v: &u8| *v ^ u8::try_from(identity!(key).len()).unwrap())]
+        first: u8,
+
+        /// Statement macros must resolve to the same hygienic context local.
+        #[br(map = |raw: u8| raw ^ u8::try_from(key.len()).unwrap())]
+        #[bw(map = |v: &u8| {
+            assert_ne!(key.as_slice(), [] as [u8; 0]);
+            *v ^ u8::try_from(identity!(key).len()).unwrap()
+        })]
+        second: u8,
+    }
+
+    #[test]
+    fn repeated_macro_reads_can_borrow_non_copy_context() {
+        let value =
+            BorrowedMacros::decode_with_exact(&[0xaa, 0xbb], BorrowedMacrosCtx::new(vec![7]))
+                .unwrap();
+        assert_eq!(
+            value
+                .to_bytes_with(BorrowedMacrosCtx::new(vec![7]))
+                .unwrap(),
+            [0xaa, 0xbb]
+        );
+    }
+
+    /// Explicit local function bindings take precedence over external parameters.
+    #[bin(big, ctx(key: u8))]
+    struct LocalFunction {
+        /// External key is only a decode count.
+        #[br(count = key)]
+        bytes: Vec<u8>,
+
+        /// The function is visible even before its declaration.
+        #[bw(map = |v: &u8| { fn key(v: u8) -> u8 { v } key(*v) })]
+        value: u8,
+    }
+
+    #[test]
+    fn local_function_bindings_do_not_capture_context() {
+        let value = LocalFunction::decode_with_exact(&[42], LocalFunctionCtx::new(0)).unwrap();
+        assert_eq!(value.to_bytes().unwrap(), [42]);
+    }
+
+    /// Struct shorthand must retain both field spelling and resolved value.
+    struct KeyValue {
+        key: u8,
+    }
+
+    /// A shorthand literal captures external context.
+    #[bin(big, ctx(key: u8))]
+    struct LiteralContext {
+        /// Literal construction is part of the wire conversion.
+        #[br(map = |raw: u8| raw ^ key)]
+        #[bw(map = |v: &u8| *v ^ KeyValue { key }.key)]
+        value: u8,
+    }
+
+    #[test]
+    fn struct_shorthand_preserves_the_resolved_context_binding() {
+        let value = LiteralContext::decode_with_exact(&[0xaa], LiteralContextCtx::new(4)).unwrap();
+        assert_eq!(
+            value.to_bytes_with(LiteralContextCtx::new(4)).unwrap(),
+            [0xaa]
+        );
+    }
+
+    /// A stored owned key must be borrowed by opaque macro aliases.
+    #[bin(big, ctx(key: Vec<u8>))]
+    struct StoredMacroKey {
+        /// Stored key supersedes context for the following value.
+        #[brw(count_prefix = u8)]
+        key: Vec<u8>,
+
+        /// Indexing works through either a Vec or a borrowed Vec.
+        #[br(map = |raw: u8| raw ^ key[0])]
+        #[bw(map = |value: &u8| *value ^ identity!(key)[0])]
+        value: u8,
+    }
+
+    #[test]
+    fn opaque_macros_borrow_owned_stored_fields() {
+        let value =
+            StoredMacroKey::decode_with_exact(&[1, 7, 0xaa], StoredMacroKeyCtx::new(vec![]))
+                .unwrap();
+        assert_eq!(value.to_bytes().unwrap(), [1, 7, 0xaa]);
+    }
+
+    macro_rules! bind_key {
+        ($name:ident) => {
+            let $name = 7u8;
+        };
+    }
+
+    /// A macro may introduce a new local that shadows an earlier field.
+    #[bin(big, ctx(key: u8))]
+    struct MacroRebinding {
+        /// The macro's local value supersedes this stored value.
+        key: u8,
+
+        /// Both callbacks use the macro-defined local.
+        #[br(map = |raw: u8| { bind_key!(key); raw ^ key })]
+        #[bw(map = |value: &u8| { bind_key!(key); *value ^ key })]
+        value: u8,
+    }
+
+    #[test]
+    fn statement_macro_rebindings_are_visible_to_following_expressions() {
+        let value =
+            MacroRebinding::decode_with_exact(&[1, 0xaa], MacroRebindingCtx::new(0)).unwrap();
+        assert_eq!(value.to_bytes().unwrap(), [1, 0xaa]);
+    }
+
+    /// Canonical encoding uses the preceding reserved key's canonical value.
+    #[bin(big, ctx(key: u8))]
+    #[derive(Clone)]
+    struct CanonicalKey {
+        /// The canonical key is zero.
+        #[reserved]
+        key: u8,
+
+        /// Both directions use the preceding key field.
+        #[br(map = |raw: u8| raw ^ key)]
+        #[bw(map = |value: &u8| *value ^ key)]
+        value: u8,
+    }
+
+    #[test]
+    fn canonical_context_uses_the_value_written_to_the_wire() {
+        let value = CanonicalKey::decode_with_exact(&[5, 15], CanonicalKeyCtx::new(0)).unwrap();
+        assert_eq!(value.to_bytes().unwrap(), [5, 15]);
+        assert_eq!(value.to_canonical_bytes().unwrap(), [0, 10]);
+        assert_eq!(
+            value.clone().to_canonical().to_bytes().unwrap(),
+            value.to_canonical_bytes().unwrap()
+        );
+    }
+
+    /// Canonical helpers need temporary bindings used by stored calculations.
+    #[bin(big, ctx(key: u8))]
+    struct CanonicalTemp {
+        /// Temporary key supersedes the unused external parameter.
+        #[br(temp)]
+        #[bw(calc = 1u8)]
+        key: u8,
+
+        /// Its wire conversion uses the temporary key.
+        #[br(map = |raw: u8| raw ^ key)]
+        #[bw(map = |value: &u8| *value ^ key)]
+        value: u8,
+
+        /// Canonical helpers recompute this from the same temporary.
+        #[bw(calc = key)]
+        check: u8,
+    }
+
+    #[test]
+    fn canonical_helpers_replay_intervening_temporaries() {
+        let value =
+            CanonicalTemp::decode_with_exact(&[1, 0xaa, 3], CanonicalTempCtx::new(0)).unwrap();
+        assert_eq!(value.canonical_diff(), ["check"]);
+        assert_eq!(value.to_canonical_bytes().unwrap(), [1, 0xaa, 1]);
+        assert_eq!(value.to_canonical().to_bytes().unwrap(), [1, 0xaa, 1]);
+    }
+
+    /// Implicit captures inside a format literal still read external context.
+    #[bin(big, ctx(key: u8))]
+    struct FormatCapture {
+        /// The assertion's diagnostic names a context value.
+        #[bw(map = |value: &u8| { assert!(key != 0, "bad key {key}"); *value })]
+        value: u8,
+    }
+
+    /// A format-only use also requires context.
+    #[bin(big, ctx(key: u8))]
+    struct FormatOnlyCapture {
+        /// Context is used exclusively by an implicitly captured formatting argument.
+        #[bw(map = |value: &u8| { let text = format!("{key}"); assert_ne!(text, ""); *value })]
+        value: u8,
+    }
+
+    #[test]
+    fn implicit_format_captures_retain_normal_rust_bindings() {
+        let value = FormatCapture::decode_with_exact(&[42], FormatCaptureCtx::new(1)).unwrap();
+        assert_eq!(value.to_bytes_with(FormatCaptureCtx::new(1)).unwrap(), [42]);
+        let value =
+            FormatOnlyCapture::decode_with_exact(&[42], FormatOnlyCaptureCtx::new(1)).unwrap();
+        assert_eq!(
+            value.to_bytes_with(FormatOnlyCaptureCtx::new(1)).unwrap(),
+            [42]
+        );
+    }
+
     /// Byte sequence requiring an external length only for decoding. Its encoder takes no
     /// context.
     #[bin(big, ctx(len: u8))]
@@ -126,5 +519,183 @@ mod macro_ {
         let bytes = [0x01, 0x02, 0x02, 0xAA, 0xBB, 0xCC, 0xDD]; // magic, width, count, 2 cells
         assert_eq!(g.to_bytes().unwrap(), bytes);
         assert_eq!(Grid::decode_exact(&bytes).unwrap(), g);
+    }
+    /// A Copy alias must behave exactly like its primitive representation.
+    type ScalarKey = u8;
+
+    /// Scalar aliases inside opaque macros retain their value type.
+    #[bin(big, ctx(key: u8))]
+    struct ScalarMacro {
+        /// Earlier key shadows external context.
+        key: ScalarKey,
+
+        /// The macro result must be a scalar, rather than a reference.
+        #[br(map = |raw: u8| raw ^ key)]
+        #[bw(map = |value: &u8| { let mask: u8 = identity!(key); *value ^ mask })]
+        value: u8,
+    }
+
+    /// A temporary value carries normalized context to a stored calculation.
+    #[bin(big, ctx(key: u8))]
+    struct CanonicalThroughTemp {
+        /// Normalized before computing the temporary.
+        #[reserved]
+        key: u8,
+
+        /// The canonical key must be used by both helper paths.
+        #[br(temp)]
+        #[bw(calc = key)]
+        tag: u8,
+
+        /// Canonical value depends transitively on the normalized key.
+        #[bw(calc = tag)]
+        check: u8,
+    }
+
+    /// Unrelated fallible encoder calculations stay out of infallible helpers.
+    #[bin(big)]
+    struct FallibleTemp {
+        /// This encoder-only expression may propagate an error.
+        #[br(temp)]
+        #[bw(calc = Ok::<u8, BitError>(1)?)]
+        tag: u8,
+
+        /// This alone gives the type a canonical representation.
+        #[reserved]
+        #[br(assert(tag == 1))]
+        pad: u8,
+    }
+
+    /// Opaque macro projections keep their original field spelling.
+    #[bin(big, ctx(key: u8))]
+    struct CanonicalMacroProjection {
+        /// Canonicalized independently of the raw field projection.
+        #[reserved]
+        key: u8,
+
+        /// The projection in the macro still addresses the actual field.
+        #[br(map = |raw: u8| raw ^ key)]
+        #[bw(map = |value: &u8| { let _ = format!("{}", self.key); *value ^ key })]
+        value: u8,
+    }
+
+    #[test]
+    fn scalar_macros_and_canonical_temporaries_keep_wire_semantics() {
+        let value = ScalarMacro::decode_with_exact(&[1, 0xaa], ScalarMacroCtx::new(0)).unwrap();
+        assert_eq!(value.to_bytes().unwrap(), [1, 0xaa]);
+        let value = CanonicalThroughTemp { key: 5, check: 9 };
+        assert_eq!(value.to_canonical_bytes().unwrap(), [0, 0, 0]);
+        assert_eq!(value.to_canonical().to_bytes().unwrap(), [0, 0, 0]);
+        let value = FallibleTemp { pad: 5 };
+        assert_eq!(value.canonical_diff(), ["pad"]);
+        assert_eq!(value.to_canonical().to_bytes().unwrap(), [1, 0]);
+        let value = CanonicalMacroProjection { key: 5, value: 10 };
+        assert_eq!(value.to_canonical_bytes().unwrap(), [0, 10]);
+    }
+    /// A canonical reserved temporary remains visible to later callbacks.
+    #[bin(big, ctx(key: u8))]
+    struct ReservedTempContext {
+        /// The canonical path both writes and binds zero.
+        #[reserved]
+        #[br(temp)]
+        #[bw(calc = 5u8)]
+        key: u8,
+
+        /// Uses the temporary rather than external context.
+        #[br(map = |raw: u8| raw ^ key)]
+        #[bw(map = |value: &u8| *value ^ key)]
+        value: u8,
+    }
+
+    #[test]
+    fn reserved_temporary_context_is_bound_on_the_canonical_path() {
+        let value = ReservedTempContext { value: 10 };
+        assert_eq!(value.to_bytes().unwrap(), [5, 15]);
+        assert_eq!(value.to_canonical_bytes().unwrap(), [0, 10]);
+    }
+    /// Stored calculations see normalized preceding context fields.
+    #[bin(big, ctx(key: u8))]
+    struct CanonicalDirect {
+        /// Canonicalized before the check is computed.
+        #[reserved]
+        key: u8,
+
+        /// The bare name denotes the normalized earlier key.
+        #[bw(calc = key)]
+        check: u8,
+    }
+
+    /// A reserved temporary cuts off dependencies on its verbatim calculation.
+    #[bin(big)]
+    struct ReservedCutsDependency {
+        /// The fallible calculation is unnecessary for canonical memory helpers.
+        #[br(temp)]
+        #[bw(calc = Ok::<u8, BitError>(1)?)]
+        tag: u8,
+
+        /// Its canonical constant does not depend on tag.
+        #[reserved]
+        #[br(temp)]
+        #[bw(calc = tag)]
+        key: u8,
+
+        /// Depends only on the canonical zero.
+        #[bw(calc = key)]
+        #[br(assert(tag == 1 && key == 1))]
+        check: u8,
+    }
+
+    #[test]
+    fn canonical_calculations_use_only_effective_dependencies() {
+        let value = CanonicalDirect { key: 5, check: 9 };
+        assert_eq!(value.to_canonical_bytes().unwrap(), [0, 0]);
+        let canonical = value.to_canonical();
+        assert!(canonical.is_canonical());
+        assert_eq!(canonical.to_bytes().unwrap(), [0, 0]);
+        let value = ReservedCutsDependency { check: 9 };
+        assert_eq!(value.canonical_diff(), ["check"]);
+        assert_eq!(value.to_canonical().to_bytes().unwrap(), [1, 1, 0]);
+    }
+    /// Implicit captures see the canonical binding under the caller's hygiene.
+    #[bin(big, ctx(key: u8))]
+    struct CanonicalFormatCapture {
+        /// Written and normalized before the check calculation.
+        #[reserved]
+        key: u8,
+
+        /// Format capture resolves through the original field spelling.
+        #[bw(calc = format!("{key}").parse::<u8>().unwrap())]
+        check: u8,
+    }
+
+    #[test]
+    fn canonical_memory_helpers_support_implicit_format_captures() {
+        let value = CanonicalFormatCapture { key: 5, check: 9 };
+        assert_eq!(value.to_canonical_bytes().unwrap(), [0, 0]);
+        assert_eq!(value.canonical_diff(), ["key", "check"]);
+        assert_eq!(value.to_canonical().to_bytes().unwrap(), [0, 0]);
+    }
+    /// A memoized non-Copy field can shadow decode-only context.
+    #[bin(big, ctx(key: u8))]
+    struct CanonicalOwnedMemo {
+        /// The canonical value is retained until final construction.
+        #[brw(ignore)]
+        #[bw(calc = Vec::<u8>::new())]
+        key: Vec<u8>,
+
+        /// The sole wire field is independent of context.
+        value: u8,
+    }
+
+    #[test]
+    fn canonical_helpers_do_not_move_owned_memoized_bindings_early() {
+        let value = CanonicalOwnedMemo {
+            key: vec![1],
+            value: 42,
+        };
+        assert_eq!(value.canonical_diff(), ["key"]);
+        let canonical = value.to_canonical();
+        assert_eq!(canonical.key, [] as [u8; 0]);
+        assert_eq!(canonical.to_bytes().unwrap(), [42]);
     }
 }

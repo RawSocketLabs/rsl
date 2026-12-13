@@ -4682,3 +4682,143 @@ record boundaries triggered six failures under the following command.
 set -euo pipefail
 cargo test --locked --no-fail-fast -p bitsandbytes -p dns --lib --test bin_wire_len --test compression -- measured_bytes_include bounded_runs_keep short_incremental_run standalone_names_and offsets_past streaming_records
 ```
+
+## 34. Context binding scope and counted encoder progress
+
+The immutable baseline is `996e4bcba538a6b4181c53a419f9658bd0650a89`.
+The runtime change is confined to the generic counted encoder. Macro changes
+resolve actual write expressions in Rust binding scope and wire declaration
+order. The existing syn dependency gains `visit-mut`; no package version or
+runtime dependency changes.
+
+### Findings and closure
+
+| Location | Origin and severity | Consequence, disposition and regression |
+|---|---|---|
+| `bitstream/codec.rs::encode_slice_each` and the contextual vector writer | Existing, high | A nonempty run of zero-width elements encoded successfully but its counted decoder returned `NoProgress`. Both write loops now require forward progress. Empty runs and standalone zero-width values remain supported. `bin_count_prefix` checks both loops, positions and fields. |
+| `bitstream/ctx.rs` and `generate/encode.rs::WriteSite` | Existing, high | A later stored key replaced external context for an earlier child, changing bytes after decode/re-encode. An earlier key could instead be ignored by mapped writers. Resolve each field at its declaration point. `bin_phase2` checks both orders, aliases, vectors and enum variants with independent XOR byte expectations. |
+| `ctx.rs::write_reads_ctx` | Existing, medium | Closure parameters, local patterns and qualified names falsely required external encode context. Read-only forwarding could survive a custom writer override. Inspect only the active write branch and free names. `bin_phase2` pins the resulting plain versus contextual encode methods. |
+| Macro expressions and enum patterns | Candidate, high, fixed before commit | Initial rewrites moved owned values, borrowed Copy aliases, renamed projections, or missed implicit format captures and macro-introduced locals. Keep external parameter spelling, separate colliding variant bindings by hygiene, and use expression-local Copy/borrow method resolution for opaque macro operands. Regression fixtures cover Vecs, scalar type aliases, statement macros, projections, local functions and implicit captures. Macro token analysis remains conservative; arbitrary macro DSLs can request context unnecessarily. |
+| Canonical context bindings and memory helpers | Candidate, high, fixed before commit | Normalized earlier keys were not consistently visible through stored calculations, temporary chains or format captures. Unneeded fallible temporary calculations leaked into infallible helpers, and an owned memoized value moved before a later borrow. Replay only effective transitive dependencies, bind normalized predecessors, and retain owned values until final construction. `bin_phase2` checks exact canonical bytes, helper agreement, idempotence for bare-name dependencies, unrelated fallible temps, reserved dependency cutoffs, format captures and owned memos. Explicit `self.field` continues to read the original stored value. |
+| `generate/encode.rs::bytes_probe` | Candidate, high, fixed before commit | Replaying a read-only peek panicked during expansion. Replaying a reserved temporary's verbatim value measured padding absent from canonical output. Skip peeks and replay the effective canonical calculation. `bin_wire_len` pins `[1, 42]` for the peek case and `[1, 0, 42]` for the reserved temporary case. |
+
+This corrects generated API selection. A type using external context before a
+later same-named field can gain `to_bytes_with` in place of `to_bytes`; a type
+with only a same-named local can change the other way. The upgrading guide
+documents both. Runtime API and semver snapshots cannot inspect expansion
+methods, so the commit carries a breaking-change marker.
+
+Canonical memory helpers remain context-free. Their stored calculations must
+derive from stored state or suitable preceding temporary calculations, rather
+than require unretained external decode context. This work does not introduce
+a contextual canonicalization API.
+
+### Measurements
+
+Linux x86_64, Threadripper 7970X, system allocator, Rust 1.100.0, default
+features, release profile, CPU 14. A preliminary nine-run baseline recorded
+ordinary and contextual codec variance before candidate measurement. The
+existing 8% median investigation budget was retained; the main outlier was
+TLS decode, 94.39–105.75 ns with median 95.73 ns. Nine paired trials alternated
+baseline/candidate ordering. Each ordinary trial used 800000 encodes and
+decodes, 1500000 seeks, and 250000 TLS operations. Contextual list trials used
+1000000 / element-count repetitions and 100000 short retries.
+
+| Operation | Baseline median ns | Candidate median ns |
+|---|---:|---:|
+| Encode a counted 64-byte payload | 19.89 | 20.07 |
+| Decode that payload | 10.73 | 10.90 |
+| SeekReader u32 | 4.22 | 4.21 |
+| TLS ClientHello, 16 suites, encode | 107.12 | 106.49 |
+| TLS ClientHello decode | 97.22 | 95.38 |
+| Contextual 16-word list encode | 59.27 | 61.04 |
+| Contextual 16-word list decode | 79.35 | 78.74 |
+| Contextual 256-word list encode | 331.51 | 324.79 |
+| Contextual 256-word list decode | 712.76 | 708.40 |
+| Contextual 4096-word list encode | 3784.57 | 3535.02 |
+| Contextual 4096-word list decode | 10082.59 | 10113.50 |
+| Contextual three-word run, one word short | 43.23 | 42.51 |
+
+The largest median slowdown was 3.0%; none crossed the investigation budget.
+A separate allocation-counter 0.8.1 executable measured identical allocation
+counts, cumulative bytes and peak bytes on both revisions:
+
+| Contextual operation | Allocations | Total bytes | Peak bytes |
+|---|---:|---:|---:|
+| Encode 16 words | 4 | 120 | 96 |
+| Decode 16 words | 3 | 56 | 48 |
+| Encode 256 words | 8 | 2040 | 1536 |
+| Decode 256 words | 7 | 1016 | 768 |
+| Encode 4096 words | 12 | 32760 | 24576 |
+| Decode 4096 words | 11 | 16376 | 12288 |
+| Short retry | 1 | 8 | 8 |
+
+The measured context paths added no allocations or I/O. Opaque macro aliases
+copy Copy values and borrow other operands. No retained state is added.
+The generic progress guard reads the existing sink cursor per element.
+The contextual probe's executable text grew 368890 → 368910 bytes; the
+ordinary/TLS probe grew 401003 → 401023 bytes (`size`). Expanded contextual
+consumer Rust grew 13606 → 13955 bytes under nightly-2026-11-26
+`-Zunpretty=expanded`. Seven alternating warm consumer-only release rebuilds
+took 223.52 → 228.02 ms median; ranges were 217.11–253.58 and 222.00–231.71 ms.
+
+### Verification
+
+The five-package default and all-feature suites passed during qualification.
+The final owned-memo regression was added after the default suite compiled,
+then its 24-test `bin_phase2` suite passed separately. The all-feature run
+includes it and passed 1352 tests, with 13 ignored. Formatting and strict
+all-target/all-feature Clippy passed. The commands were:
+
+```bash
+set -euo pipefail
+cargo fmt --all --check
+cargo clippy --locked -p bitsandbytes -p bitsandbytes-macros -p dns -p tls -p sangfor-atrust-wire --all-features --all-targets -- -D warnings
+cargo test --locked -p bitsandbytes -p bitsandbytes-macros -p dns -p tls -p sangfor-atrust-wire
+cargo test --locked -p bitsandbytes -p bitsandbytes-macros -p dns -p tls -p sangfor-atrust-wire --all-features
+cargo test --locked -p bitsandbytes --test bin_phase2
+RUSTDOCFLAGS='-D warnings' cargo doc --locked --no-deps -p bitsandbytes -p bitsandbytes-macros --all-features
+cargo +1.85.0 check --locked -p bitsandbytes -p bitsandbytes-macros -p dns -p tls -p sangfor-atrust-wire --all-features
+cargo build --offline --locked --manifest-path codecs/bitsandbytes/bnb/nostd-check/Cargo.toml --target thumbv7em-none-eabi
+RUSTUP_TOOLCHAIN=nightly-2026-06-17 cargo public-api -p bitsandbytes --all-features
+cargo deny --offline --all-features check
+```
+
+The public API output matched `public-api.txt`. Published-baseline
+compatibility passed all 223 checks in each of the following modes, with
+31 checks skipped per run:
+
+```bash
+set -euo pipefail
+for feature in --all-features --default-features --only-explicit-features; do
+    cargo semver-checks -p bitsandbytes --baseline-version 0.11.0 --release-type patch "$feature"
+done
+```
+
+Both actual archives built together in a refreshed disposable source snapshot
+using `cargo package --offline --locked -p bitsandbytes -p bitsandbytes-macros
+--all-features`. This uploads nothing.
+
+The decode fuzz target now exercises independent keyed byte/word oracles,
+wire-order context in structs and enum vectors, and counted zero-width encode
+rejection. The following smoke completed 100000 inputs without failure.
+GNU is explicit because the local nightly's default musl target cannot use
+AddressSanitizer.
+
+```bash
+set -euo pipefail
+cargo +nightly-2026-11-26 fuzz run --target x86_64-unknown-linux-gnu --fuzz-dir codecs/bitsandbytes/fuzz decode "$corpus" -- -runs=100000 -max_len=512 -seed=42 -artifact_prefix="$artifacts/"
+```
+
+Four focused mutations in a disposable source copy were caught. Removing
+either encoder progress guard fails the corresponding `bin_count_prefix`
+assertion. Resolving all fields as already bound, or failing to bind closure
+parameters, breaks the `bin_phase2` compile-time contract for the generated
+encode method. These are observed compile-contract failures, rather than
+runtime assertion failures. No mutation survived or timed out.
+
+Independent review found the candidate issues above and approved their final
+fixes after the owned-memo regression passed. The findings ledger and final
+measurement evidence receive another independent review before committing.
+The root container gate runs from the committed tree using
+`scripts/ci-local.sh pre-push`, before any push.

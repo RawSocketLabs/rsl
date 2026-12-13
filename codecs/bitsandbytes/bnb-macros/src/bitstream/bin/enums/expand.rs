@@ -8,13 +8,17 @@ use syn::{Fields, Ident};
 
 use super::dispatch::{EnumDispatch, MagicWidth, VariantRole};
 use super::magic::{Magic, parse_magic};
-use super::variant::{Directions, variant_bind_idents, variant_field_codec};
+use super::variant::{
+    Directions, variant_bind_idents, variant_encode_pattern, variant_field_codec,
+};
 use crate::bitstream::bin::args::BinArgs;
 use crate::bitstream::bin::item::{
     enum_try_str_debug, intercept_debug_derive, is_codec_field_attr,
 };
 use crate::bitstream::bin::structs::field_normalizes_aliases;
-use crate::bitstream::ctx::{ctx_struct_def, ctx_struct_ident, write_reads_ctx};
+use crate::bitstream::ctx::{
+    ctx_struct_def, ctx_struct_ident, field_binding_ident, write_reads_ctx,
+};
 use crate::bitstream::field::{field_is_temp, parse_field_br};
 use crate::bitstream::generate::{
     BitStreamAttrs, DECODE_ALL_DOC, DECODE_ITER_DOC, DecodeEntryPoints, PEEK_DOC,
@@ -322,16 +326,25 @@ pub(in crate::bitstream::bin) fn bin_enum(
     for v in &dispatch.variants {
         let is_tail = matches!(v.role(), VariantRole::Fallback | VariantRole::CatchAll);
         let cap = if is_tail { tail_capture.clone() } else { None };
-        let (_, pat, writes) = variant_field_codec(
+        let (_, _, writes) = variant_field_codec(
             name,
             v.variant,
             cap.as_ref(),
             if v.catch_all { &named_selectors } else { &[] },
             dirs,
+            &args.ctx,
         )?;
 
+        let pat = variant_encode_pattern(name, v.variant, &args.ctx);
+        let first_binding = |id: &Ident| {
+            if args.ctx.iter().any(|(name, _)| name == id) {
+                field_binding_ident(id)
+            } else {
+                id.clone()
+            }
+        };
         let write_disc = if v.role() == VariantRole::CatchAll && cap.is_some() && magic_dispatch {
-            let first = &variant_bind_idents(&v.variant.fields)[0];
+            let first = first_binding(&variant_bind_idents(&v.variant.fields)[0]);
             match rep_magic.expect("magic dispatch").kind() {
                 0 => {
                     quote!(#bnb::__private::write_byte_array(#first, __bnb_w).map_err(|e| e.in_field("magic"))?;)
@@ -346,22 +359,16 @@ pub(in crate::bitstream::bin) fn bin_enum(
             quote!()
         };
         let arm = quote!(#pat => { #write_disc #(#writes)* });
-        let bound: Vec<Ident> = v
-            .variant
-            .fields
-            .iter()
-            .zip(variant_bind_idents(&v.variant.fields))
-            .filter(|(f, _)| !field_is_temp(f))
-            .map(|(_, id)| id)
-            .collect();
-        let read_names: Vec<&Ident> = ctx_param_names
-            .iter()
-            .copied()
-            .filter(|n| !bound.contains(n))
-            .collect();
-        if !read_names.is_empty() && !arms_read_ctx {
-            for field in &v.variant.fields {
-                if write_reads_ctx(&parse_field_br(field)?, &read_names, &[]) {
+        if !arms_read_ctx {
+            let ids = variant_bind_idents(&v.variant.fields);
+            for (index, field) in v.variant.fields.iter().enumerate() {
+                let bound: Vec<_> = ids[..index].iter().collect();
+                if write_reads_ctx(
+                    &parse_field_br(field)?,
+                    &ctx_param_names,
+                    &bound,
+                    Some(&ids[index]),
+                ) {
                     arms_read_ctx = true;
                     break;
                 }
@@ -371,7 +378,7 @@ pub(in crate::bitstream::bin) fn bin_enum(
 
         if gen_accessor && !has_named_tags {
             let acc = if is_tail {
-                let first = &variant_bind_idents(&v.variant.fields)[0];
+                let first = first_binding(&variant_bind_idents(&v.variant.fields)[0]);
                 quote!(*#first)
             } else if magic_dispatch {
                 v.magic.as_ref().expect("magic variant").const_expr()
@@ -417,6 +424,7 @@ pub(in crate::bitstream::bin) fn bin_enum(
             tail_capture.as_ref(),
             if tv.catch_all { &named_selectors } else { &[] },
             dirs,
+            &args.ctx,
         )?;
         quote! {{
             #(#reads)*
@@ -453,7 +461,8 @@ pub(in crate::bitstream::bin) fn bin_enum(
                 let bytes = bytes.iter();
                 let index = magics.len();
                 magics.push(quote!(&[#(#bytes),*]));
-                let (reads, ctor, _) = variant_field_codec(name, v.variant, None, &[], dirs)?;
+                let (reads, ctor, _) =
+                    variant_field_codec(name, v.variant, None, &[], dirs, &args.ctx)?;
                 arms.push(quote! {
                     #index => {
                         #(#reads)*
@@ -492,7 +501,8 @@ pub(in crate::bitstream::bin) fn bin_enum(
                     .as_ref()
                     .expect("invariant: MagicOnly has a magic")
                     .const_expr();
-                let (reads, ctor, _) = variant_field_codec(name, v.variant, None, &[], dirs)?;
+                let (reads, ctor, _) =
+                    variant_field_codec(name, v.variant, None, &[], dirs, &args.ctx)?;
                 chain = quote! {
                     if __bnb_m == #c {
                         #(#reads)*
@@ -521,7 +531,8 @@ pub(in crate::bitstream::bin) fn bin_enum(
                 let value = tag.typed_value(ty);
                 Some(quote!(#name == #value))
             });
-            let (reads, ctor, _) = variant_field_codec(name, v.variant, None, &[], dirs)?;
+            let (reads, ctor, _) =
+                variant_field_codec(name, v.variant, None, &[], dirs, &args.ctx)?;
             chain = quote! {
                 if #(#conditions)&&* {
                     #(#reads)*
@@ -545,7 +556,8 @@ pub(in crate::bitstream::bin) fn bin_enum(
                     .as_ref()
                     .expect("invariant: a tag variant outside named-tag dispatch has `tag = V`");
                 let verify = v.magic.as_ref().map(Magic::verify);
-                let (reads, ctor, _) = variant_field_codec(name, v.variant, None, &[], dirs)?;
+                let (reads, ctor, _) =
+                    variant_field_codec(name, v.variant, None, &[], dirs, &args.ctx)?;
                 arms.push(quote! {
                     #tagval => {
                         #verify
@@ -626,7 +638,7 @@ pub(in crate::bitstream::bin) fn bin_enum(
                     .variants
                     .iter()
                     .map(|v| {
-                        let (_, pat, _) = variant_field_codec(name, v.variant, None, &[], dirs)?;
+                        let (_, pat, _) = variant_field_codec(name, v.variant, None, &[], dirs, &args.ctx)?;
                         let value = if v.catch_all {
                             Some(quote!(*#selector))
                         } else {
@@ -707,7 +719,7 @@ pub(in crate::bitstream::bin) fn bin_enum(
             continue;
         }
         let mname = format_ident!("decode_as_{}", snake_case(&v.variant.ident));
-        let (reads, ctor, _) = variant_field_codec(name, v.variant, None, &[], dirs)?;
+        let (reads, ctor, _) = variant_field_codec(name, v.variant, None, &[], dirs, &args.ctx)?;
         let magic_verify = v.magic.as_ref().map(Magic::verify);
         let doc = format!(
             "Decode `bytes` as the `{}` variant — its `magic` (if any) then its payload, requiring every whole byte consumed.",
@@ -897,6 +909,10 @@ pub(in crate::bitstream::bin) fn bin_enum(
         }
     };
 
+    let encode_ctx_binds = args
+        .ctx
+        .iter()
+        .map(|(name, _)| quote!(let #name = __bnb_ctx.#name;));
     let encode = if !want_encode {
         quote!()
     } else if enum_encode_uses_ctx {
@@ -909,7 +925,7 @@ pub(in crate::bitstream::bin) fn bin_enum(
                     __bnb_w: &mut __BnbK,
                     __bnb_ctx: #ctx_name,
                 ) -> ::core::result::Result<(), #bnb::__private::BitError> {
-                    #(#ctx_binds)*
+                    #(#encode_ctx_binds)*
                     #encode_body
                 }
                 #[doc = "Encode to a `Vec<u8>` with context."]

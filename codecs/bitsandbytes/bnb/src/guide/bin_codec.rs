@@ -256,9 +256,20 @@
 //! with `#[br(ctx { … })]`; standalone, `decode_with`/`decode_with_exact` take a `…Ctx`
 //! (built positionally with `…Ctx::new`). `ctx` is **decode-only**: encode stays a plain
 //! `to_bytes()` unless the *write* side actually reads a ctx param (a keyed `bw(map)`,
-//! `calc`, or `write_with`), in which case the type gets `to_bytes_with`/`encode_with`.
-//! A stored field with the same name as a ctx param shadows it, so naming that field is
-//! not a context read:
+//! temporary `calc`, or `write_with`), in which case the type gets `to_bytes_with`/`encode_with`.
+//! A stored field shadows a same-named context parameter only after its wire declaration.
+//! Earlier children still receive external context. Closure parameters, local bindings,
+//! and qualified paths follow Rust scope rules when determining whether encoding needs
+//! context. Macro bodies are opaque, so mentioning a context name in macro tokens can
+//! conservatively require encoding context, including implicit format captures.
+//!
+//! Stored canonical calculations must derive from stored data or preceding temporary
+//! calculations. External decode context is not retained for the context-free in-memory
+//! canonicalization helpers. On a canonical pass, bare names of earlier fields that
+//! shadow context use their normalized values; an explicit `self.field` still reads
+//! the original stored value.
+//!
+//! For example, this body's write side does not read its decode count:
 //!
 //! ```
 //! use bnb::bin;

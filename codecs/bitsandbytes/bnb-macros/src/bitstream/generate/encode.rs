@@ -11,7 +11,7 @@ use super::options::BitStreamAttrs;
 use super::positioning::pad_write_tokens;
 use super::width::{alignment_guard, br_indeterminate, fixed_len};
 use crate::bitstream::ctx::{
-    CtxArg, ctx_literal, ctx_literal_variant, ctx_struct_ident, ctx_struct_ty, write_reads_ctx,
+    CtxArg, ctx_struct_ident, ctx_struct_ty, field_binding_ident, resolve_expr, write_reads_ctx,
 };
 use crate::bitstream::field::{
     AutoLenSpec, AutoTarget, FieldBr, byte_array_len, field_is_reserved, option_elem,
@@ -26,19 +26,76 @@ pub(in crate::bitstream) struct WriteSite<'a> {
     /// Whether this is an enum variant's match arm (else a struct's `self`).
     pub(in crate::bitstream) variant: bool,
 
-    /// The stored (non-`temp`) fields, for resolving a `ctx { … }` pass.
-    pub(in crate::bitstream) stored: &'a [&'a Ident],
+    /// Whether preceding context fields have already been normalized on this pass.
+    pub(in crate::bitstream) canonical: bool,
+
+    /// Declared external parameters, before wire fields shadow them.
+    pub(in crate::bitstream) context: &'a [(Ident, syn::Type)],
 
     /// Every field with its directives, in declaration order — for a `bytes(<sibling>)`
     /// probe, which replays the sibling's own write.
     pub(in crate::bitstream) fields: &'a [(&'a syn::Field, &'a FieldBr)],
 }
 
-impl WriteSite<'_> {
+/// One normalized scalar retained while a canonical pass writes later fields.
+fn canonical_context_ident(id: &Ident) -> Ident {
+    field_binding_ident(id)
+}
+
+impl<'a> WriteSite<'a> {
+    /// A colliding context field whose canonical value must be retained for later children.
+    fn canonical_context(self, id: &Ident) -> bool {
+        self.canonical
+            && self.context.iter().any(|(name, _)| name == id)
+            && self.fields.iter().any(|(field, br)| {
+                field.ident.as_ref() == Some(id)
+                    && !br.temp
+                    && (field_is_reserved(field) || br.calc.is_some())
+            })
+    }
+
+    /// Keep a normalized context field available after writing its bits.
+    fn canonical_binding(self, field: &syn::Field, br: &FieldBr) -> syn::Result<TokenStream2> {
+        let id = field.ident.as_ref().expect("named field");
+        if !self.canonical_context(id) {
+            return Ok(quote!());
+        }
+        let ty = &field.ty;
+        let local = canonical_context_ident(id);
+        let raw = self.resolve(field, br);
+        let value = reserved_spec_value(field)?
+            .or_else(|| raw.calc.as_ref().map(|expr| quote!(#expr)))
+            .expect("canonical context has a reserved value or calculation");
+        Ok(quote!(let #local: #ty = #value;))
+    }
+
+    /// A match-bound field can share its spelling with external context.
+    fn variant_binding(self, id: &Ident) -> Ident {
+        if self.context.iter().any(|(name, _)| name == id) {
+            field_binding_ident(id)
+        } else {
+            id.clone()
+        }
+    }
+
+    /// Introduce the stored field only when decode would have bound it.
+    fn stored_binding(self, field: &syn::Field, br: &FieldBr) -> TokenStream2 {
+        let id = field.ident.as_ref().expect("named field");
+        if br.temp || !self.context.iter().any(|(name, _)| name == id) {
+            return quote!();
+        }
+        let place = self.by_ref(id);
+        quote!(let #id = #place; let _ = &#id;)
+    }
+
     /// The field as a method receiver: `self.f`, or the bound `f` (auto-deref'd).
     fn place(self, id: &Ident) -> TokenStream2 {
-        if self.variant {
-            quote!(#id)
+        if self.canonical_context(id) {
+            let local = canonical_context_ident(id);
+            quote!(#local)
+        } else if self.variant {
+            let binding = self.variant_binding(id);
+            quote!(#binding)
         } else {
             quote!(self.#id)
         }
@@ -46,8 +103,12 @@ impl WriteSite<'_> {
 
     /// The field as a `&FieldTy`: `&self.f`, or the bound `f`.
     fn by_ref(self, id: &Ident) -> TokenStream2 {
-        if self.variant {
-            quote!(#id)
+        if self.canonical_context(id) {
+            let local = canonical_context_ident(id);
+            quote!(&#local)
+        } else if self.variant {
+            let binding = self.variant_binding(id);
+            quote!(#binding)
         } else {
             quote!(&self.#id)
         }
@@ -55,21 +116,106 @@ impl WriteSite<'_> {
 
     /// The (`Copy`) field by value: `self.f`, or `*f`.
     fn value(self, id: &Ident) -> TokenStream2 {
-        if self.variant {
-            quote!(*#id)
+        if self.canonical_context(id) {
+            let local = canonical_context_ident(id);
+            quote!(#local)
+        } else if self.variant {
+            let binding = self.variant_binding(id);
+            quote!(*#binding)
         } else {
             quote!(self.#id)
         }
     }
 
-    /// The `ctx { … }` literal for a field of this message ([`ctx_literal`] or its
-    /// variant dual).
-    fn ctx_literal(self, ctx_ty: &TokenStream2, names: &[CtxArg]) -> TokenStream2 {
-        if self.variant {
-            ctx_literal_variant(ctx_ty, names, self.stored)
-        } else {
-            ctx_literal(ctx_ty, names, Some(self.stored))
+    /// Bindings visible on the read side at this field's wire position.
+    fn bound(self, id: &Ident, after: bool) -> Vec<&'a Ident> {
+        let index = self
+            .fields
+            .iter()
+            .position(|(f, _)| f.ident.as_ref() == Some(id))
+            .expect("field is in its write site");
+        self.fields[..index + usize::from(after)]
+            .iter()
+            .filter_map(|(field, _)| field.ident.as_ref())
+            .collect()
+    }
+
+    /// Encode-side places for external parameters and preceding stored fields.
+    fn replacements(self, id: &Ident, after: bool) -> Vec<(Ident, syn::Expr)> {
+        let bound = self.bound(id, after);
+        self.context
+            .iter()
+            .filter_map(|(name, _)| {
+                if bound.contains(&name) {
+                    let (_, br) = self
+                        .fields
+                        .iter()
+                        .find(|(f, _)| f.ident.as_ref() == Some(name))
+                        .expect("bound field exists");
+                    if br.temp {
+                        return None;
+                    }
+                    let place = self.place(name);
+                    Some((name.clone(), syn::parse_quote!(#place)))
+                } else {
+                    Some((name.clone(), syn::parse_quote!(#name)))
+                }
+            })
+            .collect()
+    }
+
+    /// Resolve only the expressions that own the encode side, using wire-order scope.
+    fn resolve<'b>(self, field: &syn::Field, br: &'b FieldBr) -> std::borrow::Cow<'b, FieldBr> {
+        if self.context.is_empty() {
+            return std::borrow::Cow::Borrowed(br);
         }
+        let id = field.ident.as_ref().expect("named field");
+        let before = self.replacements(id, false);
+        let after = self.replacements(id, true);
+        let mut resolved = br.clone();
+        for expr in [
+            &mut resolved.calc,
+            &mut resolved.bw_map,
+            &mut resolved.write_with,
+            &mut resolved.pad_before,
+        ]
+        .into_iter()
+        .flatten()
+        {
+            *expr = resolve_expr(expr, &before).0;
+        }
+        if let Some(expr) = &mut resolved.pad_after {
+            *expr = resolve_expr(expr, &after).0;
+        }
+        std::borrow::Cow::Owned(resolved)
+    }
+
+    /// Forward exactly the binding the decoder sees before this child.
+    fn ctx_literal(self, id: &Ident, ctx_ty: &TokenStream2, names: &[CtxArg]) -> TokenStream2 {
+        let bound = self.bound(id, false);
+        let inits = names.iter().map(|arg| {
+            let name = &arg.name;
+            let source = &arg.source;
+            let value = if bound.contains(&source) {
+                let (_, br) = self
+                    .fields
+                    .iter()
+                    .find(|(f, _)| f.ident.as_ref() == Some(source))
+                    .expect("bound field exists");
+                if br.temp {
+                    quote!(#source)
+                } else {
+                    self.value(source)
+                }
+            } else {
+                quote!(#source)
+            };
+            match syn::parse2::<Ident>(value.clone()) {
+                Ok(local) if local == *name => quote!(#local),
+                _ => quote!(#name: #value),
+            }
+        });
+        quote!(#ctx_ty { #(#inits),* })
     }
 }
 
@@ -83,11 +229,19 @@ pub(in crate::bitstream) fn field_write_stmt(
     site: WriteSite<'_>,
     spec: bool,
 ) -> syn::Result<TokenStream2> {
+    let site = WriteSite {
+        canonical: spec,
+        ..site
+    };
+    let binding = site.canonical_binding(f, br)?;
+    let resolved = site.resolve(f, br);
+    let br = &resolved;
     let pre = pad_write_tokens(br.align_before, br.pad_before.as_ref());
     let post = pad_write_tokens(br.align_after, br.pad_after.as_ref());
     let prefix = count_write(f, br, site);
     let core = field_write_core(f, br, site, spec)?;
-    Ok(quote!(#prefix #pre #core #post))
+    let stored_binding = site.stored_binding(f, br);
+    Ok(quote!(#prefix #pre #binding #core #stored_binding #post))
 }
 
 /// The count precedes any element padding. A peek owns no wire bytes.
@@ -136,11 +290,28 @@ fn bytes_probe(
         .fields
         .get(position(at).map_or(index, |at| at + 1)..index)
         .unwrap_or(&[]);
-    let temps = between.iter().filter_map(|(f, br)| {
-        let calc = br.calc.as_ref().filter(|_| br.temp)?;
-        let (id, ty) = (f.ident.as_ref()?, &f.ty);
-        Some(quote!(let #id: #ty = #calc;))
-    });
+    let temps = between
+        .iter()
+        .map(|(f, br)| {
+            if br.temp && !br.restore_position {
+                let resolved = site.resolve(f, br);
+                let calc = if spec { reserved_spec_value(f)? } else { None }
+                    .or_else(|| resolved.calc.as_ref().map(|expr| quote!(#expr)))
+                    .ok_or_else(|| {
+                        syn::Error::new_spanned(
+                            f,
+                            "an encoded temporary requires a write calculation",
+                        )
+                    })?;
+                let (id, ty) = (f.ident.as_ref().expect("named field"), &f.ty);
+                Ok(quote!(let #id: #ty = #calc;))
+            } else {
+                let canonical = site.canonical_binding(f, br)?;
+                let stored = site.stored_binding(f, br);
+                Ok(quote!(#canonical #stored))
+            }
+        })
+        .collect::<syn::Result<Vec<_>>>()?;
     // A source that is itself an `auto_len` length is probed as stored, so a chained rule
     // keeps failing loudly on an unresolved `Auto` (and two lengths cannot recurse).
     let mut stored = br.clone();
@@ -190,8 +361,19 @@ fn field_write_core(
     // through and writes its stored value like any field.
     if spec {
         if let Some(value) = reserved_spec_value(f)? {
-            return Ok(quote!(#bnb::__private::Sink::write(__bnb_w, #value)
-                .map_err(|e| e.in_field(#id_str))?;));
+            let value = if site.canonical_context(id) {
+                site.value(id)
+            } else {
+                quote!(#value)
+            };
+            return Ok(if br.temp {
+                quote!(let #id: #ty = #value;
+                    #bnb::__private::Sink::write(__bnb_w, #id)
+                        .map_err(|e| e.in_field(#id_str))?;)
+            } else {
+                quote!(#bnb::__private::Sink::write(__bnb_w, #value)
+                    .map_err(|e| e.in_field(#id_str))?;)
+            });
         }
     }
     // `ignore`: in-memory only — emit nothing.
@@ -221,6 +403,10 @@ fn field_write_core(
             });
         }
         if spec {
+            if site.canonical_context(id) {
+                return Ok(quote!(#bnb::__private::Sink::write(__bnb_w, #value)
+                    .map_err(|e| e.in_field(#id_str))?;));
+            }
             // Canonical: recompute from the other fields, pinned to the declared type.
             return Ok(quote! {
                 {
@@ -329,16 +515,22 @@ fn field_write_core(
             );
         };
         let elem_ctx = ctx_struct_ty(elem)?;
-        let lit = site.ctx_literal(&elem_ctx, names);
+        let lit = site.ctx_literal(id, &elem_ctx, names);
         Ok(quote! {
             for __bnb_e in #by_ref {
+                let __bnb_start = #bnb::__private::Sink::bit_pos(__bnb_w);
                 <#elem as #bnb::EncodeWith<#elem_ctx>>::encode_with(__bnb_e, __bnb_w, #lit)
                     .map_err(|e| e.in_field(#id_str))?;
+                if #bnb::__private::Sink::bit_pos(__bnb_w) <= __bnb_start {
+                    return ::core::result::Result::Err(#bnb::__private::BitError::new(
+                        #bnb::__private::ErrorKind::NoProgress, __bnb_start,
+                    ).in_field(#id_str));
+                }
             }
         })
     } else if let Some(names) = &br.ctx {
         let child_ctx = ctx_struct_ty(ty)?;
-        let lit = site.ctx_literal(&child_ctx, names);
+        let lit = site.ctx_literal(id, &child_ctx, names);
         Ok(
             quote!(<#ty as #bnb::EncodeWith<#child_ctx>>::encode_with(#by_ref, __bnb_w, #lit)
             .map_err(|e| e.in_field(#id_str))?;),
@@ -371,11 +563,17 @@ fn field_write_stmt_auto(
     spec: bool,
     auto_len: &[AutoLenSpec],
 ) -> syn::Result<TokenStream2> {
+    let site = WriteSite {
+        canonical: spec,
+        ..site
+    };
     let id = f.ident.as_ref().expect("named field");
     let targeting: Vec<&AutoLenSpec> = auto_len.iter().filter(|s| &s.field == id).collect();
     if targeting.is_empty() {
         return field_write_stmt(f, br, site, spec);
     }
+    let resolved = site.resolve(f, br);
+    let br = &resolved;
     // An `auto_len` target is written via a clone-and-fill, which can't compose with a
     // codec-overriding directive on the same field (they'd be silently dropped, breaking the
     // encode/decode symmetry). Positioning (`pad_*`/`align_*`) is fine — it wraps the write.
@@ -552,18 +750,11 @@ pub(in crate::bitstream) fn gen_encode(
         },
         None => quote!(),
     };
-    // Only stored (non-`temp`) fields exist on `self`, for `ctx { … }` resolution.
-    let field_set: Vec<&Ident> = fields
-        .named
-        .iter()
-        .zip(&brs)
-        .filter(|(_, br)| !br.temp)
-        .map(|(f, _)| f.ident.as_ref().expect("named field"))
-        .collect();
     let all: Vec<(&syn::Field, &FieldBr)> = fields.named.iter().zip(&brs).collect();
     let site = WriteSite {
         variant: false,
-        stored: &field_set,
+        canonical: false,
+        context: &attrs.ctx,
         fields: &all,
     };
     let writes = fields
@@ -579,15 +770,16 @@ pub(in crate::bitstream) fn gen_encode(
     // otherwise a plain `BitEncode`/`to_bytes` (below), so encode needs no context.
     let ctx_names: Vec<&Ident> = attrs.ctx.iter().map(|(n, _)| n).collect();
     let encode_uses_ctx = !ctx_names.is_empty()
-        && brs
-            .iter()
-            .any(|br| write_reads_ctx(br, &ctx_names, &field_set));
+        && fields.named.iter().zip(&brs).any(|(f, br)| {
+            let id = f.ident.as_ref().expect("named field");
+            write_reads_ctx(br, &ctx_names, &site.bound(id, false), Some(id))
+        });
     if encode_uses_ctx {
         let ctx_name = ctx_struct_ident(name);
         let ctx_binds = attrs
             .ctx
             .iter()
-            .map(|(n, _)| quote!(let #n = __bnb_ctx.#n;));
+            .map(|(name, _)| quote!(let #name = __bnb_ctx.#name;));
         return Ok(quote! {
             #guard
             impl #name {
@@ -644,30 +836,88 @@ pub(in crate::bitstream) fn gen_encode(
         // In-memory canonicalization helpers (`to_canonical`/`canonical_diff`/
         // `is_canonical`). For each *stored* (non-`temp`) field the canonical value is: the
         // recomputed `calc` expr, the reserved spec value, or the field itself unchanged.
+        // Replay only temporary calculations needed by a stored canonical value.
+        let mut needed_temps = Vec::new();
+        for (index, (field, br)) in site.fields.iter().enumerate().rev() {
+            if br.temp && !needed_temps.contains(&field.ident.as_ref().expect("named field")) {
+                continue;
+            }
+            let calc = reserved_spec_value(field)?
+                .and_then(|tokens| syn::parse2::<syn::Expr>(tokens).ok())
+                .or_else(|| br.calc.clone());
+            if let Some(calc) = &calc {
+                for (candidate, candidate_br) in &site.fields[..index] {
+                    let name = candidate.ident.as_ref().expect("named field");
+                    if candidate_br.temp
+                        && resolve_expr(calc, &[(name.clone(), syn::parse_quote!(#name))]).1
+                        && !needed_temps.contains(&name)
+                    {
+                        needed_temps.push(name);
+                    }
+                }
+            }
+        }
+        let canonical_site = WriteSite {
+            canonical: true,
+            ..site
+        };
         let mut calc_precompute = Vec::new();
         let mut field_inits = Vec::new();
         let mut diff_checks = Vec::new();
         for (f, br) in fields.named.iter().zip(&brs) {
             if br.temp {
-                continue; // not stored — absent from the struct
+                let id = f.ident.as_ref().expect("named field");
+                if needed_temps.contains(&id) {
+                    let resolved = canonical_site.resolve(f, br);
+                    if let Some(calc) = reserved_spec_value(f)?
+                        .or_else(|| resolved.calc.as_ref().map(|expr| quote!(#expr)))
+                    {
+                        let ty = &f.ty;
+                        calc_precompute.push(quote!(let #id: #ty = #calc; let _ = &#id;));
+                        diff_checks.push(quote!(let #id: #ty = #calc; let _ = &#id;));
+                    }
+                }
+                continue;
             }
+            let binding = canonical_site.canonical_binding(f, br)?;
+            calc_precompute.push(binding.clone());
+            diff_checks.push(binding);
+            let resolved = canonical_site.resolve(f, br);
+            let br = &resolved;
             let id = f.ident.as_ref().expect("named field");
             let id_str = crate::printed(id);
             let ty = &f.ty;
             if let Some(calc) = &br.calc {
                 // Non-`temp` `calc` (temp filtered above): canonical value = recompute.
                 let local = format_ident!("__bnb_canon_{}", id);
-                calc_precompute.push(quote!(let #local: #ty = #calc;));
-                field_inits.push(quote!(#id: #local));
-                diff_checks.push(quote!(if self.#id != (#calc) { __bnb_diff.push(#id_str); }));
+                let value = if canonical_site.canonical_context(id) {
+                    canonical_site.value(id)
+                } else {
+                    quote!(#calc)
+                };
+                if canonical_site.canonical_context(id) {
+                    field_inits.push(quote!(#id: #value));
+                } else {
+                    calc_precompute.push(quote!(let #local: #ty = #value;));
+                    field_inits.push(quote!(#id: #local));
+                }
+                diff_checks.push(quote!(if self.#id != (#value) { __bnb_diff.push(#id_str); }));
             } else if let Some(spec) = reserved_spec_value(f)? {
                 // Reserved: canonical value = spec value.
-                field_inits.push(quote!(#id: #spec));
-                diff_checks.push(quote!(if self.#id != (#spec) { __bnb_diff.push(#id_str); }));
+                let value = if canonical_site.canonical_context(id) {
+                    canonical_site.value(id)
+                } else {
+                    spec
+                };
+                field_inits.push(quote!(#id: #value));
+                diff_checks.push(quote!(if self.#id != (#value) { __bnb_diff.push(#id_str); }));
             } else {
                 // Ordinary stored field: moved unchanged.
                 field_inits.push(quote!(#id: self.#id));
             }
+            let binding = canonical_site.stored_binding(f, br);
+            calc_precompute.push(binding.clone());
+            diff_checks.push(binding);
         }
 
         let encode =

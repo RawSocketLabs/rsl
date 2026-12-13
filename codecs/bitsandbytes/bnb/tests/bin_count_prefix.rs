@@ -5,6 +5,71 @@
 //! `BitError`, never a silently wrapped prefix.
 
 mod macro_ {
+    /// An empty wire value remains useful alone, but cannot be a counted element.
+    #[bnb::bin(big)]
+    #[derive(Debug)]
+    struct ZeroWidth {}
+
+    /// The item count cannot distinguish any bytes for a zero-width element.
+    #[bnb::bin(big)]
+    #[derive(Debug)]
+    struct ZeroWidthList {
+        /// Encoded elements must make progress just as their decoders must.
+        #[brw(count_prefix = u8)]
+        values: Vec<ZeroWidth>,
+    }
+
+    #[test]
+    fn counted_elements_must_make_progress_on_encode_and_decode() {
+        let empty = ZeroWidthList { values: vec![] };
+        assert_eq!(empty.to_bytes().unwrap(), [0]);
+        let populated = ZeroWidthList {
+            values: vec![ZeroWidth {}],
+        };
+        let error = populated.to_bytes().unwrap_err();
+        assert_eq!(error.kind, bnb::ErrorKind::NoProgress);
+        assert_eq!(error.at, 8);
+        assert_eq!(error.field, Some("values"));
+        let error = ZeroWidthList::decode_exact(&[1]).unwrap_err();
+        assert_eq!(error.kind, bnb::ErrorKind::NoProgress);
+    }
+
+    /// A context-dependent value may also occupy no bytes.
+    #[bnb::bin(big, ctx(tag: u8))]
+    #[derive(Debug)]
+    struct ContextWidth {
+        /// The external tag is used only when decoding.
+        #[br(count = tag)]
+        values: Vec<u8>,
+    }
+
+    /// Context-driven elements use a separate generated loop.
+    #[bnb::bin(big)]
+    #[derive(Debug)]
+    struct ContextWidthList {
+        /// Zero tells each child to decode an empty vector.
+        tag: u8,
+
+        /// Both codec directions must reject the empty child.
+        #[brw(count_prefix = u8)]
+        #[br(ctx { tag })]
+        values: Vec<ContextWidth>,
+    }
+
+    #[test]
+    fn contextual_counted_elements_must_make_progress() {
+        let message = ContextWidthList {
+            tag: 0,
+            values: vec![ContextWidth { values: vec![] }],
+        };
+        let error = message.to_bytes().unwrap_err();
+        assert_eq!(error.kind, bnb::ErrorKind::NoProgress);
+        assert_eq!(error.at, 16);
+        assert_eq!(error.field, Some("values"));
+        let error = ContextWidthList::decode_exact(&[0, 1]).unwrap_err();
+        assert_eq!(error.kind, bnb::ErrorKind::NoProgress);
+    }
+
     use bnb::bitstream::ErrorKind;
     use bnb::{bin, u4, u12};
 

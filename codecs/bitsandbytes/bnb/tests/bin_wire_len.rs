@@ -643,4 +643,54 @@ mod macro_ {
         };
         assert_eq!(message.to_bytes().unwrap(), [1, 2, 0, 7]);
     }
+    /// A read-only peek between a length and its measured source emits no bytes.
+    #[bin(big)]
+    struct PeekBeforeMeasuredBody {
+        /// Only the body contributes to this length.
+        #[bw(auto_len = bytes(body))]
+        len: WireLen<u8>,
+
+        /// This overlaps the body and has no encoder calculation.
+        #[br(temp, restore_position)]
+        _peek: u8,
+
+        /// The sole byte measured by len.
+        body: u8,
+    }
+
+    #[test]
+    fn measured_bytes_skip_temporary_peeks() {
+        let value = PeekBeforeMeasuredBody {
+            len: WireLen::auto(),
+            body: 42,
+        };
+        assert_eq!(value.to_bytes().unwrap(), [1, 42]);
+    }
+    /// The measurement and actual canonical writer share normalized temporary values.
+    #[bin(big)]
+    struct ReservedTempMeasuredBody {
+        /// Measures only the body and its own padding.
+        #[bw(auto_len = bytes(body))]
+        len: WireLen<u8>,
+
+        /// Zero on the canonical path, one on the verbatim path.
+        #[reserved]
+        #[br(temp)]
+        #[bw(calc = 1u8)]
+        tag: u8,
+
+        /// Padding depends on the emitted temporary.
+        #[br(pad_before = u32::from(tag) * 8)]
+        body: u8,
+    }
+
+    #[test]
+    fn canonical_measurement_replays_reserved_temporary_values() {
+        let value = ReservedTempMeasuredBody {
+            len: WireLen::auto(),
+            body: 42,
+        };
+        assert_eq!(value.to_bytes().unwrap(), [2, 1, 0, 42]);
+        assert_eq!(value.to_canonical_bytes().unwrap(), [1, 0, 42]);
+    }
 }
