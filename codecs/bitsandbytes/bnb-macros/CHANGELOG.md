@@ -7,6 +7,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 Entries below `0.1.0` are generated from Conventional Commits by release-plz.
 
+## [0.13.0](https://github.com/RawSocketLabs/rsl/compare/bitsandbytes-macros-v0.12.0...bitsandbytes-macros-v0.13.0) - 2026-12-14
+
+### Added
+
+- *(bitsandbytes)* [**breaking**] validate counts and widths and frame byte-length lists
+- *(bitsandbytes-macros)* support renamed and omitted builder setters
+
+### Fixed
+
+- *(bitsandbytes)* isolate generated bindings and enforce frame boundaries
+- *(bitsandbytes)* [**breaking**] match Rust names across raw spelling and namespaces
+- *(bitsandbytes)* preserve glob scope and measure emitted source lengths
+- *(bitsandbytes)* [**breaking**] resolve encode context in declaration order
+- *(bitsandbytes)* measure padded fields and avoid repeated reads in integer and byte runs
+- *(bitsandbytes)* preserve prefix positions and avoid fragmented list replay
+
 ## [0.12.0](https://github.com/RawSocketLabs/rsl/compare/bitsandbytes-macros-v0.11.4...bitsandbytes-macros-v0.12.0) - 2026-12-09
 
 ### Added
