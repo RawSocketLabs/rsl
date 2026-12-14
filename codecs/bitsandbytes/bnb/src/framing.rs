@@ -34,7 +34,7 @@
 //! peer that announces a huge `count` makes `Framed` keep buffering. When the peer is
 //! untrusted, use [`BinCodec::with_max_frame`]: a message longer than the cap fails with
 //! [`ErrorKind::BufferFull`], as soon as that many bytes are buffered without completing it,
-//! or when it decodes whole from one larger read. The cap bounds each message's bytes, not
+//! even when a read supplies additional bytes. The cap bounds each message's bytes, not
 //! what decoding allocates; `Framed`'s buffer can pass it by one read before `decode` runs.
 //!
 //! The same `BinCodec` drives **datagrams**, too: `tokio_util::udp::UdpFramed::new(udp_socket,
@@ -71,9 +71,10 @@ impl<T> BinCodec<T> {
     ///
     /// `decode` and `decode_eof` fail with [`ErrorKind::BufferFull`] (`cap` is `bytes`) when a
     /// message spans more than `bytes`: once `bytes` are buffered and it has not ended (still
-    /// incomplete, or truncated at EOF, as for a `UdpFramed` datagram), or when it decodes
-    /// whole from a larger read. So the answer does not depend on how the input was split
-    /// into reads. Errors the message raises inside the cap keep their own kind. The buffer
+    /// incomplete, or truncated at EOF, as for a `UdpFramed` datagram). A larger read
+    /// exposes only the first `bytes` to the decoder. At EOF exactly at the cap, a
+    /// truncation may be retried to distinguish a short input from a malformed nested
+    /// region. Custom decoders must be retry-safe. Errors inside the cap keep their kind. The buffer
     /// is left unchanged, and bytes after the message do not count. A cap of 0 rejects every
     /// message.
     ///
@@ -151,18 +152,41 @@ impl<T: BitDecode + BitEncode> BinCodec<T> {
         if src.is_empty() {
             return Ok(None);
         }
-        let result = crate::bitstream::decode_attempt(&src[..], 0, T::LAYOUT, (), eof);
-        match result {
-            Ok((item, end)) if end.div_ceil(8) <= self.max_frame => {
+        if self.max_frame == 0 {
+            return Err(self.frame_too_long());
+        }
+
+        // A real EOF can select a shorter magic. A cap inside a larger
+        // read is an artificial boundary and must not expose the tail.
+        let capped = src.len() >= self.max_frame;
+        let finite = eof && src.len() <= self.max_frame;
+        let input = &src[..src.len().min(self.max_frame)];
+        let decode =
+            |finite| crate::bitstream::decode_attempt::<T, _>(input, 0, T::LAYOUT, (), finite);
+        match decode(finite) {
+            Ok((item, end)) => {
                 src.advance(end.div_ceil(8));
                 Ok(Some(item))
             }
-            Ok(_) => Err(self.frame_too_long()),
-            // The cap is buffered and the message has not ended: it is longer than the cap.
-            Err(e) if src.len() >= self.max_frame && ran_out(&e, eof) => Err(self.frame_too_long()),
-            // Only a partial frame is buffered — ask `Framed` to read more (don't consume).
-            // A genuine framing error otherwise.
+            // At exactly the cap, finite exhaustion can mean either the
+            // physical input or an inner window. Only physical exhaustion
+            // asks for more input on an incremental retry.
+            Err(e) if capped && finite => {
+                let exhausted = match e.kind {
+                    ErrorKind::IncompleteAtEof { .. } => true,
+                    ErrorKind::UnexpectedEof { .. } => {
+                        decode(false).is_err_and(|e| e.is_incomplete())
+                    }
+                    _ => false,
+                };
+                if exhausted {
+                    Err(self.frame_too_long())
+                } else {
+                    Err(io::Error::new(io::ErrorKind::InvalidData, e))
+                }
+            }
             Err(e) => match e.into_retry() {
+                Ok(_) if capped => Err(self.frame_too_long()),
                 Ok(_) => Ok(None),
                 Err(e) => Err(io::Error::new(io::ErrorKind::InvalidData, e)),
             },
@@ -176,17 +200,6 @@ impl<T: BitDecode + BitEncode> BinCodec<T> {
         let err = BitError::new(ErrorKind::BufferFull { cap }, cap.saturating_mul(8));
         io::Error::new(io::ErrorKind::InvalidData, err)
     }
-}
-
-/// Whether an attempt stopped for want of input: `Incomplete`, or truncation at a finite EOF
-/// (`UdpFramed` calls only `decode_eof`).
-fn ran_out(e: &BitError, eof: bool) -> bool {
-    e.is_incomplete()
-        || eof
-            && matches!(
-                e.kind,
-                ErrorKind::UnexpectedEof { .. } | ErrorKind::IncompleteAtEof { .. }
-            )
 }
 
 impl<T: BitEncode> Encoder<T> for BinCodec<T> {
@@ -641,6 +654,79 @@ mod component {
         let (kind, _) = buffer_full(codec.decode_eof(&mut wire).unwrap_err());
         assert_eq!(kind, bnb::ErrorKind::BufferFull { cap: 5 });
         assert_eq!(wire.len(), 6);
+    }
+
+    /// EOF can resolve an otherwise ambiguous shorter magic.
+    #[bin(big)]
+    #[derive(Debug, PartialEq)]
+    enum Prefix {
+        /// First choice while both bytes are available.
+        #[bin(magic = b"AB")]
+        Long,
+
+        /// A complete single-byte message at EOF.
+        #[bin(magic = b"A")]
+        Short,
+    }
+
+    #[test]
+    fn finite_magic_fallback_still_works_at_the_cap() {
+        let mut codec = BinCodec::<Prefix>::with_max_frame(1);
+        let mut wire = BytesMut::from(&b"A"[..]);
+        assert_eq!(codec.decode_eof(&mut wire).unwrap(), Some(Prefix::Short));
+        assert_eq!(wire.len(), 0);
+    }
+
+    /// An odd body length cannot contain a whole number of words.
+    #[bin(big)]
+    #[derive(Debug)]
+    struct Words {
+        /// Byte length followed by whole words.
+        #[brw(size_prefix = u8)]
+        words: Vec<u16>,
+    }
+
+    #[test]
+    fn a_short_logical_region_is_not_transport_exhaustion_at_the_cap() {
+        let mut codec = BinCodec::<Words>::with_max_frame(2);
+        for eof in [false, true] {
+            let mut wire = BytesMut::from(&[1, 0][..]);
+            let result = if eof {
+                codec.decode_eof(&mut wire)
+            } else {
+                codec.decode(&mut wire)
+            };
+            let (kind, at) = buffer_full(result.unwrap_err());
+            assert_eq!(
+                kind,
+                bnb::ErrorKind::UnexpectedEof {
+                    needed: 16,
+                    remaining: 8
+                }
+            );
+            assert_eq!(at, 8);
+            assert_eq!(&wire[..], &[1, 0]);
+        }
+    }
+
+    #[test]
+    fn bytes_after_the_limit_cannot_change_a_frame_error() {
+        let mut codec = BinCodec::<Magic>::with_max_frame(1);
+        for eof in [false, true] {
+            for bytes in [&[0u8][..], &[0, 0, 7][..]] {
+                let mut wire = BytesMut::from(bytes);
+                let result = if eof {
+                    codec.decode_eof(&mut wire)
+                } else {
+                    codec.decode(&mut wire)
+                };
+                assert_eq!(
+                    buffer_full(result.unwrap_err()),
+                    (bnb::ErrorKind::BufferFull { cap: 1 }, 8)
+                );
+                assert_eq!(&wire[..], bytes);
+            }
+        }
     }
 
     #[test]

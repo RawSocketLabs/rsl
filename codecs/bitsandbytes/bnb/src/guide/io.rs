@@ -211,7 +211,8 @@
 //! **Recursive message types are depth-limited, by levels.** A type that contains itself,
 //! directly or through another message, can only do so through a counted `Vec`, and a decode
 //! nests at most [`MAX_DECODE_DEPTH`](crate::MAX_DECODE_DEPTH) (128) non-empty `Vec`s of
-//! messages before failing with [`ErrorKind::TooDeep`](crate::ErrorKind::TooDeep). The limit
+//! messages before failing with [`ErrorKind::TooDeep`](crate::ErrorKind::TooDeep). A nonempty
+//! byte-length list counts as a level even when its elements are integers. The limit
 //! counts levels, not stack bytes: 128 levels of a small message fit a 2 MiB thread stack in a
 //! debug build, but a message with a large decoder frame (say, a 4 KiB array held inline) can
 //! overflow it first, which aborts the process. For such types, decode on a thread whose stack

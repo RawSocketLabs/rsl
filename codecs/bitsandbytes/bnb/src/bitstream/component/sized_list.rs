@@ -4,6 +4,18 @@ use crate::codecs::prefixed::{read_list, write_list};
 use crate::{BitEncode, BitError, BitReader, BitWriter, ErrorKind, Sink, bin, u24};
 
 #[test]
+fn only_nonempty_byte_regions_charge_depth_for_integer_runs() {
+    use crate::{BitDecode, MAX_DECODE_DEPTH, Source};
+
+    let mut reader = BitReader::new(&[0, 1, 42]);
+    *reader.__bnb_depth() = u16::try_from(MAX_DECODE_DEPTH).unwrap();
+    assert_eq!(read_list::<_, u8, u8>(&mut reader).unwrap(), [] as [u8; 0]);
+    let error = read_list::<_, u8, u8>(&mut reader).unwrap_err();
+    assert_eq!((error.kind, error.at), (ErrorKind::TooDeep, 16));
+    assert_eq!(u8::decode_vec(&mut reader, 1).unwrap(), [42]);
+}
+
+#[test]
 fn integer_lists_match_scalar_layouts() {
     for layout in LAYOUTS {
         let values = [0x0123_4567u32, 0x89ab_cdef];

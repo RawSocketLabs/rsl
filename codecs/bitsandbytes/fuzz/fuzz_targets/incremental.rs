@@ -114,6 +114,57 @@ fn message_reads(data: &[u8]) {
     }
 }
 
+/// A byte-length region whose last word may be incomplete.
+#[bin(big)]
+#[derive(Debug)]
+struct Words {
+    /// The length must allow an integral number of words.
+    #[brw(size_prefix = u8)]
+    words: Vec<u16>,
+}
+
+/// Check the distinction between a transport cap and a complete malformed region.
+fn capped_words(data: &[u8]) {
+    let [limit, len, body @ ..] = data else {
+        return;
+    };
+    let cap = usize::from(*limit);
+    let needed = 1 + usize::from(*len);
+    if body.len() + 1 < cap {
+        return;
+    }
+    for eof in [false, true] {
+        let mut input = BytesMut::from(&data[1..]);
+        let mut codec = BinCodec::<Words>::with_max_frame(cap);
+        let result = if eof {
+            codec.decode_eof(&mut input)
+        } else {
+            codec.decode(&mut input)
+        };
+        if needed > cap || len % 2 != 0 {
+            let error = BitError::from(result.unwrap_err());
+            if needed > cap {
+                assert_eq!(error.kind, ErrorKind::BufferFull { cap });
+            } else {
+                assert_eq!(
+                    error.kind,
+                    ErrorKind::UnexpectedEof {
+                        needed: 16,
+                        remaining: 8
+                    }
+                );
+            }
+            assert_eq!(&input[..], &data[1..]);
+        } else {
+            assert_eq!(
+                result.unwrap().unwrap().to_bytes().unwrap(),
+                &data[1..=needed]
+            );
+            assert_eq!(&input[..], &data[1 + needed..]);
+        }
+    }
+}
+
 // `BinCodec` as `Framed` drives it, against the same length-prefixed model: bytes arrive in
 // pieces, every whole frame within the cap comes out once and in order, a frame longer
 // than the cap is refused as soon as the cap is buffered or the frame is whole (so the
@@ -202,7 +253,12 @@ fn large_message_reads(data: &[u8]) {
         return;
     };
     let mut wire = Vec::new();
-    for record in rest.chunks_exact(3).take(4) {
+    let mut records = rest;
+    for _ in 0..4 {
+        let Some((record, tail)) = records.split_first_chunk::<3>() else {
+            break;
+        };
+        records = tail;
         let length = u16::from_be_bytes([record[0], record[1]]) % 12_289;
         wire.extend(length.to_be_bytes());
         wire.extend((0..length).map(|at| at.to_le_bytes()[0].wrapping_add(record[2])));
@@ -302,6 +358,7 @@ fuzz_target!(|data: &[u8]| {
     message_reads(data);
     large_message_reads(data);
     codec_reads(data);
+    capped_words(data);
     let mut buffer = BitBuf::bounded(64);
     let mut model = Vec::new();
     // Fixed-size operations keep the harness's own resource use bounded as well.

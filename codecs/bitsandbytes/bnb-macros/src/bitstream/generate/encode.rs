@@ -4,7 +4,7 @@
 
 use crate::{field_named, has_name, same_name};
 use proc_macro2::TokenStream as TokenStream2;
-use quote::{format_ident, quote};
+use quote::quote;
 use syn::{FieldsNamed, Ident};
 
 use super::layout::layout_token;
@@ -12,7 +12,8 @@ use super::options::BitStreamAttrs;
 use super::positioning::pad_write_tokens;
 use super::width::{alignment_guard, br_indeterminate, fixed_len};
 use crate::bitstream::ctx::{
-    CtxArg, ctx_struct_ident, ctx_struct_ty, field_binding_ident, resolve_expr, write_reads_ctx,
+    CtxArg, canonical_reads_temp, ctx_struct_ident, ctx_struct_ty, field_binding_ident,
+    resolve_expr, write_reads_ctx,
 };
 use crate::bitstream::field::{
     AutoLenSpec, AutoTarget, FieldBr, byte_array_len, field_is_reserved, option_elem,
@@ -372,7 +373,11 @@ fn recorded_length_ident(source: &Ident, site: WriteSite<'_>) -> Ident {
         .iter()
         .position(|(field, _)| field_named(field, source))
         .expect("recorded source is a field");
-    let mut name = format!("__bnb_encoded_len_{index}");
+    private_name(format!("__bnb_encoded_len_{index}"), site)
+}
+
+/// Mixed-site field bindings can themselves have internal-looking names.
+fn private_name(mut name: String, site: WriteSite<'_>) -> Ident {
     while site.fields.iter().any(|(field, _)| {
         field
             .ident
@@ -599,14 +604,16 @@ fn field_write_core(
         };
         let elem_ctx = ctx_struct_ty(elem)?;
         let lit = site.ctx_literal(id, &elem_ctx, names);
+        let start = private_name("__bnb_start".into(), site);
+        let item = private_name("__bnb_e".into(), site);
         Ok(quote! {
-            for __bnb_e in #by_ref {
-                let __bnb_start = #bnb::__private::Sink::bit_pos(__bnb_w);
-                <#elem as #bnb::EncodeWith<#elem_ctx>>::encode_with(__bnb_e, __bnb_w, #lit)
+            for #item in #by_ref {
+                let #start = #bnb::__private::Sink::bit_pos(__bnb_w);
+                <#elem as #bnb::EncodeWith<#elem_ctx>>::encode_with(#item, __bnb_w, #lit)
                     .map_err(|e| e.in_field(#id_str))?;
-                if #bnb::__private::Sink::bit_pos(__bnb_w) <= __bnb_start {
+                if #bnb::__private::Sink::bit_pos(__bnb_w) <= #start {
                     return ::core::result::Result::Err(#bnb::__private::BitError::new(
-                        #bnb::__private::ErrorKind::NoProgress, __bnb_start,
+                        #bnb::__private::ErrorKind::NoProgress, #start,
                     ).in_field(#id_str));
                 }
             }
@@ -942,7 +949,7 @@ pub(in crate::bitstream) fn gen_encode(
                 for (candidate, candidate_br) in &site.fields[..index] {
                     let name = candidate.ident.as_ref().expect("named field");
                     if candidate_br.temp
-                        && resolve_expr(calc, &[(name.clone(), syn::parse_quote!(#name))]).1
+                        && canonical_reads_temp(calc, name)
                         && !has_name(&needed_temps, name)
                     {
                         needed_temps.push(name);
@@ -957,7 +964,8 @@ pub(in crate::bitstream) fn gen_encode(
         let mut calc_precompute = Vec::new();
         let mut field_inits = Vec::new();
         let mut diff_checks = Vec::new();
-        for (f, br) in fields.named.iter().zip(&brs) {
+        let diff = private_name("__bnb_diff".into(), site);
+        for (index, (f, br)) in fields.named.iter().zip(&brs).enumerate() {
             if br.temp {
                 let id = f.ident.as_ref().expect("named field");
                 if has_name(&needed_temps, id) {
@@ -982,7 +990,7 @@ pub(in crate::bitstream) fn gen_encode(
             let ty = &f.ty;
             if let Some(calc) = &br.calc {
                 // Non-`temp` `calc` (temp filtered above): canonical value = recompute.
-                let local = format_ident!("__bnb_canon_{}", id);
+                let local = private_name(format!("__bnb_canon_{index}"), site);
                 let value = if canonical_site.canonical_context(id) {
                     canonical_site.value(id)
                 } else {
@@ -994,7 +1002,7 @@ pub(in crate::bitstream) fn gen_encode(
                     calc_precompute.push(quote!(let #local: #ty = #value;));
                     field_inits.push(quote!(#id: #local));
                 }
-                diff_checks.push(quote!(if self.#id != (#value) { __bnb_diff.push(#id_str); }));
+                diff_checks.push(quote!(if self.#id != (#value) { #diff.push(#id_str); }));
             } else if let Some(spec) = reserved_spec_value(f)? {
                 // Reserved: canonical value = spec value.
                 let value = if canonical_site.canonical_context(id) {
@@ -1003,7 +1011,7 @@ pub(in crate::bitstream) fn gen_encode(
                     spec
                 };
                 field_inits.push(quote!(#id: #value));
-                diff_checks.push(quote!(if self.#id != (#value) { __bnb_diff.push(#id_str); }));
+                diff_checks.push(quote!(if self.#id != (#value) { #diff.push(#id_str); }));
             } else {
                 // Ordinary stored field: moved unchanged.
                 field_inits.push(quote!(#id: self.#id));
@@ -1039,15 +1047,15 @@ pub(in crate::bitstream) fn gen_encode(
                 #[doc = "result is spec-compliant for this message's own fields. (`to_bytes` is verbatim"]
                 #[doc = "— it writes exactly what is stored.) Nested messages and `Vec` elements are"]
                 #[doc = "written as stored: canonicalize them first if they carry `reserved`/`calc`"]
-                #[doc = "fields of their own. To emit this form over a `std::io::Write`, encode the"]
-                #[doc = "canonical copy: `value.to_canonical().encode(&mut w)`."]
+                #[doc = "fields of their own. To emit this form over a `std::io::Write`, use"]
+                #[doc = "`w.write_all(&value.to_canonical_bytes()?)?` with `std::io::Write` in scope."]
                 pub fn to_canonical_bytes(&self) -> ::core::result::Result<#bnb::__private::Vec<u8>, #bnb::__private::BitError> {
                     #canonical_to_vec
                 }
 
                 #[doc = "The **canonical form in memory**: a copy with reserved fields set to their"]
-                #[doc = "spec value and `calc` fields recomputed. `value.to_canonical().to_bytes()`"]
-                #[doc = "equals `value.to_canonical_bytes()`."]
+                #[doc = "spec value and stored `calc` fields recomputed. Temporaries are not stored."]
+                #[doc = "Use `to_canonical_bytes()` for canonical wire output, including temporaries."]
                 pub fn to_canonical(self) -> Self {
                     #(#calc_precompute)*
                     Self { #(#field_inits),* }
@@ -1057,9 +1065,9 @@ pub(in crate::bitstream) fn gen_encode(
                 #[doc = "reserved fields not at their spec value, or `calc` fields not equal to their"]
                 #[doc = "recomputed value. Empty iff `self` is already canonical."]
                 pub fn canonical_diff(&self) -> #bnb::__private::Vec<&'static str> {
-                    let mut __bnb_diff = #bnb::__private::Vec::new();
+                    let mut #diff = #bnb::__private::Vec::new();
                     #(#diff_checks)*
-                    __bnb_diff
+                    #diff
                 }
 
                 #[doc = "Whether `self` is already in canonical form (none of its own reserved/`calc`"]

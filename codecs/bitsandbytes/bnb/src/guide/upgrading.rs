@@ -4,7 +4,14 @@
 //! what to write instead. Additions that need no action are at the end of the section.
 //! The reasons and measurements behind each change are in the crate's `DESIGN.md`.
 //!
-//! # Unreleased context-resolution fixes
+//! # 0.12 → 0.13
+//!
+//! `#[bitfield]` and `#[bitflags]` now reject generic parameters and `where`
+//! clauses. Earlier versions discarded them when replacing the declaration
+//! with integer storage. Remove unused parameters and bounds from the packed
+//! declaration. Put any generic behavior on an enclosing type or function.
+//!
+//! ## Generated methods and wire behavior
 //!
 //! Encoding now resolves context in wire declaration order. A later stored field no
 //! longer replaces external context used by an earlier child. Such a type now requires
@@ -17,7 +24,9 @@
 //! keeps a plain `to_bytes()`. Genuine keyword identifiers still use raw syntax.
 //! Imports and conditional bindings are checked conservatively for external context.
 //! Qualified value paths avoid unnecessary encoding context when an import only hides
-//! a decode-context name.
+//! a decode-context name. Keep names of temporary fields distinct from local
+//! imports and conditionally compiled bindings in canonical calculations.
+//! The macro cannot inspect arbitrary imports or evaluate consumer features.
 //!
 //! This can change the generated encode methods even though the runtime API snapshot
 //! remains unchanged. Decode and re-encode with the same external context to preserve
@@ -26,6 +35,21 @@
 //! Nonempty counted collections whose elements emit no bits now fail with
 //! [`NoProgress`](crate::ErrorKind::NoProgress), matching the counted decoder. Empty
 //! collections still encode normally.
+//!
+//! `BinCodec::with_max_frame` restricts decoding to the first frame's byte
+//! budget even if a read includes more data. An incomplete frame at the cap
+//! reports `BufferFull`. A malformed region fully inside the cap keeps its
+//! codec error, including at EOF.
+//!
+//! ## Additions
+//!
+//! - Rename or omit [builder setters](super::builders) with `setter = "name"`
+//!   or `skip_setter`. Use `validate_counts` for checked construction.
+//! - Use `#[brw(size_prefix = P)]` for byte lengths and `count_prefix` for
+//!   element counts. Handwritten codecs can use [prefixed](crate::codecs::prefixed)
+//!   list helpers.
+//! - [`BitWriter::from_bytes`](crate::BitWriter::from_bytes) continues after a
+//!   whole-byte prefix and reuses its allocation.
 //!
 //! # 0.11 → 0.12
 //!

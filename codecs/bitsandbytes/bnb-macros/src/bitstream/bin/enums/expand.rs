@@ -761,8 +761,8 @@ pub(in crate::bitstream::bin) fn bin_enum(
             .expect("tag dispatch has a selector type");
         helper_methods.push(quote! {
             #[doc = "Decode `bytes` with the given selector (tag), then dispatch — sugar for `decode_with_exact`."]
-            pub fn decode_tagged(#sel: #sel_ty, bytes: &[u8]) -> ::core::result::Result<Self, #bnb::__private::BitError> {
-                Self::decode_with_exact(bytes, #ctx_name { #sel })
+            pub fn decode_tagged(selector: #sel_ty, bytes: &[u8]) -> ::core::result::Result<Self, #bnb::__private::BitError> {
+                Self::decode_with_exact(bytes, #ctx_name { #sel: selector })
             }
         });
     }

@@ -491,8 +491,8 @@ where
 #[cfg(feature = "std")]
 pub trait EncodeExt: BitEncode {
     /// Encodes `self` **verbatim** to any [`std::io::Write`] (socket, file, `Vec`) — exactly
-    /// what's stored. For the canonical form, encode `self.to_canonical().encode(&mut w)`, or
-    /// use the inherent `to_bytes` (verbatim) / `to_canonical_bytes` (canonical) instead.
+    /// what's stored. For canonical wire output, write the bytes returned by
+    /// `to_canonical_bytes()` to the writer, including any canonical temporary fields.
     ///
     /// # Errors
     /// [`ErrorKind::Io`] on a write failure, else the encode error.

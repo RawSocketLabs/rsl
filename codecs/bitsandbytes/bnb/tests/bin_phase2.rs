@@ -372,6 +372,117 @@ mod macro_ {
         assert_eq!(value.to_canonical().to_bytes().unwrap(), [1, 0xaa, 1]);
     }
 
+    /// A stored calculation must survive replay of a similarly named temporary.
+    #[bin(big, no_builder)]
+    struct CanonicalCollision {
+        /// Memorized before the temporary.
+        #[bw(calc = 1u8)]
+        x: u8,
+
+        /// Adding underscores to x alone must not alias this field.
+        #[bw(calc = 4u8)]
+        x_: u8,
+
+        /// Same spelling as the generator's old local for x.
+        #[br(temp)]
+        #[bw(calc = 2u8)]
+        __bnb_canon_x: u8,
+
+        /// Forces replay of the temporary.
+        #[bw(calc = __bnb_canon_x)]
+        y: u8,
+    }
+
+    #[test]
+    fn canonical_replay_keeps_each_stored_calculation() {
+        let value = CanonicalCollision { x: 0, x_: 0, y: 0 };
+        assert_eq!(value.to_canonical_bytes().unwrap(), [1, 4, 2, 2]);
+        assert_eq!(value.to_canonical().to_bytes().unwrap(), [1, 4, 2, 2]);
+    }
+
+    /// Use a machine-sized key so a substituted cursor would also type-check.
+    #[bin(big, ctx(key: usize))]
+    #[derive(Debug, PartialEq)]
+    struct Keyed {
+        /// Only the low byte of the key masks this value.
+        #[br(map = |raw: u8| raw ^ key.to_le_bytes()[0])]
+        #[bw(map = |value: &u8| *value ^ key.to_le_bytes()[0])]
+        value: u8,
+    }
+
+    /// The progress check must not capture the caller's key.
+    #[bin(big, ctx(__bnb_start: usize))]
+    #[derive(Debug, PartialEq)]
+    struct Forwarded {
+        /// Two distinct cursor positions, one constant key.
+        #[br(count = 2, ctx { key = __bnb_start })]
+        rows: Vec<Keyed>,
+    }
+
+    #[test]
+    fn counted_children_keep_external_context_in_both_directions() {
+        let value = Forwarded {
+            rows: vec![Keyed { value: 42 }, Keyed { value: 8 }],
+        };
+        assert_eq!(value.to_bytes_with(ForwardedCtx::new(7)).unwrap(), [45, 15]);
+        assert_eq!(
+            Forwarded::decode_with_exact(&[45, 15], ForwardedCtx::new(7)).unwrap(),
+            value
+        );
+    }
+
+    /// The local can be absent and a type import need not bind a value.
+    #[bin(big)]
+    struct CanonicalFallback {
+        /// Only the conditional expression needs this temporary.
+        #[br(temp)]
+        #[bw(calc = 3u8)]
+        tag: u8,
+
+        /// Only the renamed type expression needs this temporary.
+        #[br(temp)]
+        #[bw(calc = 5u8)]
+        code: u8,
+
+        /// The conditional binding is compiled out.
+        #[br(assert(tag == 3))]
+        #[bw(calc = { #[r#cfg(any())] let tag = 7u8; tag })]
+        first: u8,
+
+        /// The renamed primitive is in a different namespace.
+        #[br(assert(code == 5))]
+        #[bw(calc = { use core::primitive::u8 as code; let n: code = 1; n + code })]
+        second: u8,
+    }
+
+    #[test]
+    fn canonical_replay_keeps_value_bindings_across_conditional_and_type_names() {
+        let value = CanonicalFallback {
+            first: 0,
+            second: 0,
+        };
+        assert_eq!(value.to_canonical_bytes().unwrap(), [3, 5, 3, 6]);
+        assert_eq!(value.canonical_diff(), ["first", "second"]);
+        assert_eq!(value.to_canonical().to_bytes().unwrap(), [3, 5, 3, 6]);
+    }
+
+    /// The selector name must not become a second input slice parameter.
+    #[bin(big, ctx(bytes: u8), tag = bytes)]
+    #[derive(Debug, PartialEq)]
+    enum ByteSelector {
+        /// The payload is separate from the tag.
+        #[bin(tag = 1)]
+        Value(u8),
+    }
+
+    #[test]
+    fn selector_and_input_bytes_have_distinct_bindings() {
+        assert_eq!(
+            ByteSelector::decode_tagged(1, &[42]).unwrap(),
+            ByteSelector::Value(42)
+        );
+    }
+
     /// Implicit captures inside a format literal still read external context.
     #[bin(big, ctx(key: u8))]
     struct FormatCapture {
@@ -614,6 +725,8 @@ mod macro_ {
         let value = ReservedTempContext { value: 10 };
         assert_eq!(value.to_bytes().unwrap(), [5, 15]);
         assert_eq!(value.to_canonical_bytes().unwrap(), [0, 10]);
+        assert!(value.is_canonical());
+        assert_eq!(value.to_canonical().to_bytes().unwrap(), [5, 15]);
     }
 
     /// Stored calculations see normalized preceding context fields.
@@ -1071,20 +1184,26 @@ mod macro_ {
         /// Needed only by the actual encoder.
         #[br(temp)]
         #[bw(calc = Ok::<u8, BitError>(1)?)]
+        raw: u8,
+
+        /// A dependency can be fallible even without a local question mark.
+        #[br(temp)]
+        #[br(assert(raw == 1))]
+        #[bw(calc = raw)]
         tag: u8,
 
         /// The imported value hides the temporary on the canonical helper path.
         #[br(assert(tag == 1))]
-        #[bw(calc = { use canonical_values::tag; tag })]
+        #[bw(calc = { #[cfg(all())] use canonical_values::tag; tag })]
         check: u8,
     }
 
     #[test]
     fn canonical_value_imports_do_not_replay_unneeded_fallible_temporaries() {
         let value = ImportedCanonicalValue { check: 9 };
-        assert_eq!(value.to_canonical_bytes().unwrap(), [1, 7]);
+        assert_eq!(value.to_canonical_bytes().unwrap(), [1, 1, 7]);
         assert_eq!(value.canonical_diff(), ["check"]);
-        assert_eq!(value.to_canonical().to_bytes().unwrap(), [1, 7]);
+        assert_eq!(value.to_canonical().to_bytes().unwrap(), [1, 1, 7]);
     }
     /// Ambiguous inner scopes still fall back to the preceding stored value.
     #[bin(big, ctx(key: u8))]

@@ -315,7 +315,7 @@ Audit follow-ups (not silently waived or bundled into this feature):
       `calc` recomputed). Generated for a `reserved`/`calc` message, alongside the in-memory
       helpers `to_canonical`/`canonical_diff`/`is_canonical`. The form is chosen **per call** —
       there is no carried mode (the `std`-writer `encode(w)` is always verbatim; stream canonical
-      via `value.to_canonical().encode(w)`). A `reserved`/`calc` message is an ordinary struct
+      via `w.write_all(&value.to_canonical_bytes()?)?`). A `reserved`/`calc` message is an ordinary struct
       (struct literals, serde-compatible). **Struct-only** — a tagged-union enum encodes verbatim
       (no canonical/`validate`).
 - [x] **Struct options:** `big`/`little`, `bits = msb|lsb`, `magic = <expr>`
@@ -775,7 +775,7 @@ The examples suite exercises the public API on real formats (DNS, IPv4, AIS, CAN
         `Debug`/`PartialEq`/`Hash` it forced) wasn't earned; removing it also unblocked serde derives
         and struct literals on `reserved`/`calc` types. **Now:** the verbatim/canonical choice is
         purely **per call** — `to_bytes` vs `to_canonical_bytes` for a `Vec`, and over a writer
-        `encode(w)` is always verbatim (stream canonical via `value.to_canonical().encode(w)`).
+        `encode(w)` is always verbatim (stream canonical via `w.write_all(&value.to_canonical_bytes()?)?`).
         `canonical_bit_encode` stays the defaulted `BitEncode` method.
       - **No `encode_mixed`** — per-field selection is covered by the value-level `#[brw(ignore)]` idiom.
       - **No `decode_canonical`** — one permissive `decode()` (verbatim) stays; normalize-on-read loses

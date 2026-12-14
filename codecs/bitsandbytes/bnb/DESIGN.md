@@ -5104,3 +5104,93 @@ All three patch-compatibility feature modes against published 0.11.0 passed
 Dependencies and lockfiles are unchanged; previous dependency audit evidence
 is retained. Final independent review and the committed-tree root pre-push
 gate follow before publication.
+
+## 38. Review for 0.13.0
+
+### Scope and findings
+
+The review covered both crates, including code unchanged since the two
+0.12.0 tags at `3486f1a5`. The spec and standards passes independently
+compared the candidate with documented contracts and the previous release.
+The runtime API delta adds `BitWriter::from_bytes` and three byte-list
+helpers. The runtime snapshot cannot detect generated method changes or
+new compile errors in consumer code. Keep the runtime compatibility check
+at patch strictness against published 0.12.0 and use the 0.13.0 migration
+guide for the source breaks. Both crates must advance together.
+
+- High, introduced in the candidate. Canonical temporary replay could
+  replace an earlier memo with the same spelling, changing a stored byte
+  from 1 to 2. The encode generator now uses distinct ordinal names and
+  checks them against the surrounding bindings. The regression covers
+  both the temporary collision and two stored names differing by a suffix.
+- High, existing on decode and new on encode. Counted context forwarding
+  substituted a cursor position for a same-named key. Both directions
+  agreed on the wrong bytes. The two generators isolate loop bindings.
+  The independent XOR vector for key 7 is [45, 15], previously [42, 0].
+- Medium, generated interfaces. A selector named `bytes` collided with
+  the input in `decode_tagged`. The helper now binds the selector separately.
+  Canonical helper dependency analysis now distinguishes disabled
+  `cfg(any())` locals and standard primitive imports from value bindings.
+  It preserves active value imports even when a hidden temporary depends
+  transitively on a fallible calculation. The macro cannot resolve arbitrary
+  imports or consumer feature flags. The migration guide advises distinct
+  local names in those cases. These compiler and wire cases live in
+  `bin_phase2`.
+- Medium, existing framing behavior. A large read exposed bytes past the
+  cap and could change an error compared with fragmented reads. The decoder
+  now sees at most the cap. At genuine EOF exactly at the cap a finite
+  decode still recognizes a complete shorter magic. Only ambiguous finite
+  exhaustion needs a second, incremental attempt to distinguish missing
+  transport bytes from an exhausted logical window. This closes the
+  imprecision accepted in §21. The buffer remains unchanged on rejection.
+  Framing component tests exercise all three cases.
+- Documentation and diagnostics. In-memory normalization operates on
+  stored fields. It cannot change a reserved temporary from its verbatim
+  calculation to its canonical value. The writer example now uses canonical
+  bytes directly. The depth documentation and component regression reflect
+  §31's byte-region rule, and the no-progress diagnostic covers both
+  directions. Packed declarations must drop formerly discarded generic
+  parameters and where clauses.
+
+### Measurements
+
+Baseline `e95eb981650b721875b622b087c555ada1489113`, Rust 1.100.0, release,
+Tokio feature, system allocator, CPU 14. Five baseline runs gave median
+absolute deviations of 0.58–4.97%. The existing 8% investigation budget
+applied before the nine alternating paired samples of 100000 operations.
+Allocation-counter 0.8.1 ran separately.
+
+A 258-byte cap on a 4098-byte frame cut elapsed time by 42.64% and allocated
+bytes from 8290 to 4194 including input construction. The extra payload
+allocation disappeared. Exact, tailed, below-cap and incomplete reads changed
+by +2.43%, −0.87%, +0.45% and −2.82%. Context encoding changed by −0.55%.
+All other allocation counts and sizes were unchanged. Canonical encoding
+in the combined executable rose 13.06%, above budget. Eleven isolated pairs
+of three million encodes measured 61.35 vs 60.99 ms. Disassembly of the
+isolated benchmark differed only in a symbol label, with identical machine
+instructions. The combined result is sensitive to the surrounding binary.
+Representative text fell from 357108 to 354538 bytes. Median warm builds
+were 45.1 vs 44.8 ms.
+
+### Verification
+
+The focused regressions reproduced four incorrect runtime results and the
+two compilation failures before fixes. Additional review caught a shorter
+magic at finite EOF, a possible generated suffix collision, and transitive
+fallibility through an imported name. Six isolated source mutations failed
+their runtime tests (cap visibility, finite fallback, logical region,
+decode context, encode context and canonical memo). None survived.
+
+The §37 five-package commands passed with default features (1320 passed,
+12 ignored) and all features (1389 passed, 13 ignored). Strict all-target
+Clippy, formatting including the detached fuzz workspace, denied-warning
+rustdoc, MSRV 1.85, the renamed bare-metal build and the public API snapshot
+comparison passed. Both fuzz targets ran with GNU AddressSanitizer on
+nightly-2026-11-26, seed 42, 100000 inputs each, maximum length 512. The
+new oracles exercise canonical memo replay and capped byte-length lists.
+All three `cargo semver-checks` feature modes against 0.12.0 passed 223
+checks and skipped 31 each. The runtime and macro archives are checked
+together with `cargo package --locked --all-features` before commit.
+The committed-tree gates are `scripts/ci-local.sh pre-push` and
+`scripts/ci-local.sh release --product bitsandbytes`. The latter selects the
+product and downstream qualification without publishing.

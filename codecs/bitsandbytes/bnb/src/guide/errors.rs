@@ -61,7 +61,7 @@
 //!   their own definitive errors.
 //! - `NoProgress` — a streamed message, a counted element, or a message in a
 //!   `decode_all`/`decode_iter` slice walk decoded without ending past its start (zero-width,
-//!   or a backward `seek`).
+//!   or a backward `seek`), or an encoded collection element emitted no bits.
 //! - `NotSeekable` / `BufferFull` / `TooWide` / `Io` — seek-on-a-stream, buffer cap,
 //!   over-128-bit field, and an I/O failure (carrying just the `std::io::ErrorKind`, not
 //!   the full `io::Error`). `NotSeekable`/`BufferFull` are exactly what you hit moving from

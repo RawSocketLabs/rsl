@@ -419,6 +419,26 @@ struct CanonicalContext {
     check: u8,
 }
 
+/// A replayed wire temporary shares a spelling with an old canonical memo.
+#[bin(big, no_builder)]
+struct Replay {
+    /// Value used to vary both computations independently of the stale fields.
+    value: u8,
+
+    /// A stored calculation must survive the subsequent temporary.
+    #[bw(calc = self.value)]
+    check: u8,
+
+    /// This temporary used to replace the memo for check.
+    #[br(temp)]
+    #[bw(calc = !self.value)]
+    __bnb_canon_check: u8,
+
+    /// Forces the memory helpers to replay the temporary.
+    #[bw(calc = __bnb_canon_check)]
+    inverse: u8,
+}
+
 /// A trailer measures keyed elements before a later key shadows their context.
 #[bin(big, ctx(key: u8))]
 #[derive(Debug)]
@@ -511,6 +531,15 @@ fuzz_target!(|data: &[u8]| {
         }
         assert_eq!(choice.kind(), key);
         assert_eq!(choice.to_bytes().unwrap(), [value]);
+        let replay = Replay {
+            value,
+            check,
+            inverse: key,
+        };
+        let expected = [value, value, !value, !value];
+        assert_eq!(replay.to_canonical_bytes().unwrap(), expected);
+        assert_eq!(replay.to_canonical().to_bytes().unwrap(), expected);
+
         let canonical = CanonicalContext { key, value, check };
         assert_eq!(
             canonical.to_bytes().unwrap(),

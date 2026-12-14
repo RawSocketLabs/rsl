@@ -399,8 +399,8 @@
 //!
 //! The two differ only when a message has a `reserved` or non-`temp` `calc` field — so
 //! `to_canonical_bytes` (and the three helpers below) are generated **only then**; otherwise
-//! verbatim *is* canonical and only `to_bytes` exists. (`temp` + `calc` fields are never
-//! stored, so they always recompute — they don't create a verbatim/canonical gap.)
+//! verbatim *is* canonical and only `to_bytes` exists. A temporary calculation
+//! always recomputes. A reserved temporary uses its spec value on canonical writes.
 //!
 //! Three helpers inspect or normalize the value **in memory**, without encoding:
 //! `is_canonical()`, `canonical_diff()` (the names of the fields that differ from canonical),
@@ -411,14 +411,19 @@
 //! Every encoder is **explicit** — nothing silently rewrites your data. `to_bytes` /
 //! `bit_encode` / the std-writer `EncodeExt::encode` are always **verbatim**;
 //! `to_canonical_bytes` / `canonical_bit_encode` are always **canonical**. To stream the
-//! canonical form over a `std::io::Write`, encode the canonical copy:
-//! `value.to_canonical().encode(&mut w)`. A `reserved`/`calc` field is an ordinary stored field,
+//! canonical form over a `std::io::Write`, use `w.write_all(&value.to_canonical_bytes()?)?`.
+//! In-memory normalization only changes stored fields. For instance, a temporary
+//! reserved byte with a verbatim calculation of 5 still emits 5 on a subsequent
+//! verbatim write even when its canonical byte is 0.
+//!
+//! A non-temporary `reserved`/`calc` field is an ordinary stored field,
 //! so these messages construct via a struct literal, the builder, or `decode`, and coexist with
 //! serde derives fine — one type can carry both codecs (see `tests/serde_compat.rs`; bnb is
 //! deliberately *not* a serde data format, whose model has no bit widths or byte order).
 //!
 //! ```
-//! use bnb::{bin, EncodeExt};
+//! use bnb::bin;
+//! use std::io::Write;
 //!
 //! #[bin(big)]
 //! #[derive(Debug, Clone, PartialEq)]
@@ -444,9 +449,9 @@
 //! assert!(!p.is_canonical());
 //! assert_eq!(p.canonical_diff(), ["rsv", "check"]);
 //!
-//! // Stream the canonical form over a writer: encode the canonical copy.
+//! // Write the canonical wire representation.
 //! let mut out: Vec<u8> = Vec::new();
-//! p.clone().to_canonical().encode(&mut out).unwrap();
+//! out.write_all(&p.to_canonical_bytes().unwrap()).unwrap();
 //! assert_eq!(out, [0x10, 0x00, 0x4A]);
 //! ```
 //!

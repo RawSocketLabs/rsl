@@ -387,7 +387,8 @@ pub enum ErrorKind {
         needed: Option<usize>,
     },
 
-    /// A streamed message, counted element, or message in a `decode_all`/`decode_iter` slice
+    /// A counted element emitted no bits, or a streamed message, counted element, or
+    /// message in a `decode_all`/`decode_iter` slice
     /// walk succeeded without ending past where it started (zero-width, or a backward
     /// `seek`). Rejecting it prevents a drain loop from emitting unlimited values from no input.
     NoProgress,
@@ -501,17 +502,16 @@ pub enum ErrorKind {
         remaining: usize,
     },
 
-    /// Decoding would nest more than [`MAX_DECODE_DEPTH`] non-empty `Vec`s of messages (a
-    /// message that contains itself, directly or through another). Reported where the
-    /// over-limit `Vec`'s first element would start, with that field's name.
+    /// A nonempty message collection or byte-length list would exceed
+    /// [`MAX_DECODE_DEPTH`]. Reported at the start of its first element.
     TooDeep,
 }
 
-/// How many non-empty `Vec`s of messages a decode nests before failing with
-/// [`ErrorKind::TooDeep`]. A message can contain itself only through such a `Vec`, so the
-/// element loops are what count (one level per non-empty `Vec`, not per element); a run of
-/// leaves (integers, `bool`, `uN`, bitfields, enums, flags) is never charged, so the result does
-/// not depend on the source. Recursion inside a `parse_with` codec or a hand-written
+/// Maximum nesting of nonempty collections before [`ErrorKind::TooDeep`].
+/// Each byte-length region (`size_prefix`) costs one level, including a list of
+/// integers. Element-counted runs of leaves (integers, `bool`, `uN`, bitfields,
+/// enums and flags) cost none. A counted run of messages costs one level,
+/// regardless of element count. Recursion inside a `parse_with` codec or a hand-written
 /// [`BitDecode::bit_decode`] is that code's own to bound.
 ///
 /// The limit counts levels, not bytes of stack: 128 levels of a small message fit a 2 MiB
@@ -712,7 +712,7 @@ impl fmt::Display for BitError {
                     "codec requested more input at EOF ({needed:?} additional bytes)"
                 )?;
             }
-            ErrorKind::NoProgress => f.write_str("decoder made no forward progress")?,
+            ErrorKind::NoProgress => f.write_str("codec made no forward progress")?,
             ErrorKind::TooDeep => write!(f, "messages nested deeper than {MAX_DECODE_DEPTH}")?,
             ErrorKind::TrailingBytes { remaining } => {
                 write!(f, "{remaining} trailing bytes after the message")?;

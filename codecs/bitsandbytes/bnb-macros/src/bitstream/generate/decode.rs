@@ -66,9 +66,10 @@ pub(in crate::bitstream) fn field_read_stmt(
                 __bnb_at,
             )),
         );
+        let target = Ident::new("__bnb_seek", proc_macro2::Span::mixed_site());
         quote! {
-            let __bnb_seek = #offset;
-            #bnb::__private::Source::seek_to_bit(__bnb_r, __bnb_seek)?;
+            let #target = #offset;
+            #bnb::__private::Source::seek_to_bit(__bnb_r, #target)?;
         }
     });
     let mut core = field_read_core(f, br)?;
@@ -78,13 +79,14 @@ pub(in crate::bitstream) fn field_read_stmt(
     if br.dbg {
         let id = f.ident.as_ref().expect("named field");
         let id_str = crate::printed(id);
+        let debug_position = Ident::new("__bnb_dbg_at", proc_macro2::Span::mixed_site());
         core = quote! {
-            let __bnb_dbg_at = #bnb::__private::Source::bit_pos(__bnb_r);
+            let #debug_position = #bnb::__private::Source::bit_pos(__bnb_r);
             #core
             #bnb::__private::tracing::trace!(
                 target: "bnb::dbg",
                 field = #id_str,
-                at_bit = __bnb_dbg_at,
+                at_bit = #debug_position,
                 value = ?#id,
             );
         };
@@ -132,11 +134,12 @@ pub(in crate::bitstream) fn field_read_stmt(
         }
     });
     if br.restore_position {
+        let position = Ident::new("__bnb_pos", proc_macro2::Span::mixed_site());
         Ok(quote! {
             #pre
-            let __bnb_pos = #bnb::__private::Source::bit_pos(__bnb_r);
+            let #position = #bnb::__private::Source::bit_pos(__bnb_r);
             #seek #prefix #core
-            #bnb::__private::Source::seek_to_bit(__bnb_r, __bnb_pos)?;
+            #bnb::__private::Source::seek_to_bit(__bnb_r, #position)?;
             #post
         })
     } else {
@@ -174,6 +177,10 @@ fn read_collection(f: &syn::Field, br: &FieldBr, elem: &syn::Type) -> syn::Resul
             };
         });
     };
+    // The caller's context can use any of the loop's internal names.
+    let count = Ident::new("__bnb_n", proc_macro2::Span::mixed_site());
+    let values = Ident::new("__bnb_v", proc_macro2::Span::mixed_site());
+    let start = Ident::new("__bnb_start", proc_macro2::Span::mixed_site());
     // Read one element into `__bnb_e`, pinning its type so inference can't drift.
     let lit = ctx_literal(&ctx_struct_ty(elem)?, names, None);
     let read_elem = quote! {
@@ -184,21 +191,21 @@ fn read_collection(f: &syn::Field, br: &FieldBr, elem: &syn::Type) -> syn::Resul
     // Vec by pushing. Require progress: zero-width/custom codecs need not consume input.
     Ok(quote! {
         let #id = {
-            let __bnb_n = #checked_count;
+            let #count = #checked_count;
             // One level deeper for the depth budget; the closure returns this loop's errors.
-            #bnb::__private::nested_vec(__bnb_r, __bnb_n, |__bnb_r| {
-                    let mut __bnb_v: #bnb::__private::Vec<#elem> = #bnb::__private::Vec::new();
-                    for _ in 0..__bnb_n {
-                        let __bnb_start = #bnb::__private::Source::bit_pos(__bnb_r);
+            #bnb::__private::nested_vec(__bnb_r, #count, |__bnb_r| {
+                    let mut #values: #bnb::__private::Vec<#elem> = #bnb::__private::Vec::new();
+                    for _ in 0..#count {
+                        let #start = #bnb::__private::Source::bit_pos(__bnb_r);
                         #read_elem
-                        if #bnb::__private::Source::bit_pos(__bnb_r) <= __bnb_start {
+                        if #bnb::__private::Source::bit_pos(__bnb_r) <= #start {
                             return ::core::result::Result::Err(#bnb::__private::BitError::new(
-                                #bnb::__private::ErrorKind::NoProgress, __bnb_start,
+                                #bnb::__private::ErrorKind::NoProgress, #start,
                             ).in_field(#id_str));
                         }
-                        __bnb_v.push(__bnb_e);
+                        #values.push(__bnb_e);
                     }
-                    ::core::result::Result::Ok(__bnb_v)
+                    ::core::result::Result::Ok(#values)
                 })
                 .map_err(|e| e.in_field(#id_str))?
         };

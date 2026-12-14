@@ -237,7 +237,8 @@ attribute handles byte-aligned headers and sub-byte frames alike.
   cut as redundant.)
 - **The form is chosen per call — there is no carried mode.** The `std`-gated blanket
   `EncodeExt::encode(&self, w)` is **unconditionally verbatim** (== `to_bytes`); to write the
-  canonical form over a writer, normalize first: `value.to_canonical().encode(&mut w)`. `EncodeExt`
+  canonical form over a writer, use `w.write_all(&value.to_canonical_bytes()?)?`.
+  In-memory normalization cannot store temporary fields. `EncodeExt`
   is an ext trait — **not** a generated inherent method — because a proc-macro can't see the
   consumer's features, so a generated `#[cfg(feature="std")]` would key off the *wrong* crate's flag
   (bring it in with `use bnb::prelude::*`). A `reserved`/`calc` message is now an **ordinary

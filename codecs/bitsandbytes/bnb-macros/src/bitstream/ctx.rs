@@ -136,14 +136,38 @@ pub(super) fn resolve_expr(
     expr: &syn::Expr,
     replacements: &[(Ident, syn::Expr)],
 ) -> (syn::Expr, bool) {
-    resolve_expr_mode(expr, replacements, false)
+    resolve_expr_mode(expr, replacements, NameUse::Projection)
 }
 
-/// Context detection cannot assume an imported name occupies the value namespace.
+/// For canonical helpers, a conditional binding can disappear. An explicit
+/// import normally hides a temporary (which might be fallible to compute),
+/// but importing a primitive type never binds a value.
+pub(super) fn canonical_reads_temp(expr: &syn::Expr, name: &Ident) -> bool {
+    resolve_expr_mode(
+        expr,
+        &[(name.clone(), syn::parse_quote!(#name))],
+        NameUse::Canonical,
+    )
+    .1
+}
+
+/// Which binding decisions the caller needs from a shared scope traversal.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum NameUse {
+    /// Rewrite references to preceding wire fields.
+    Projection,
+
+    /// Conservatively detect any use of external context.
+    Context,
+
+    /// Replay only temporaries needed by stored calculations.
+    Canonical,
+}
+
 fn resolve_expr_mode(
     expr: &syn::Expr,
     replacements: &[(Ident, syn::Expr)],
-    context_detection: bool,
+    mode: NameUse,
 ) -> (syn::Expr, bool) {
     use syn::visit_mut::VisitMut;
     if replacements.is_empty() {
@@ -152,7 +176,7 @@ fn resolve_expr_mode(
     let mut expr = expr.clone();
     let mut visitor = FreeNames {
         replacements,
-        context_detection,
+        mode,
         shadowed: Vec::new(),
         found: false,
     };
@@ -175,7 +199,7 @@ pub(super) fn write_reads_ctx(
             })
             .map(|name| ((**name).clone(), syn::parse_quote!(#name)))
             .collect();
-        resolve_expr_mode(expr, &replacements, true).1
+        resolve_expr_mode(expr, &replacements, NameUse::Context).1
     };
     if br.pad_before.iter().any(|expr| mentions(expr, false))
         || br.pad_after.iter().any(|expr| mentions(expr, true))
@@ -225,8 +249,8 @@ struct FreeNames<'a> {
     /// Original names and their encode-side places.
     replacements: &'a [(Ident, syn::Expr)],
 
-    /// Imported names may be type-only when deciding whether external context is read.
-    context_detection: bool,
+    /// Scope rules for the current traversal.
+    mode: NameUse,
 
     /// Bindings introduced by enclosing Rust expressions and statements.
     shadowed: Vec<Ident>,
@@ -295,7 +319,7 @@ impl syn::visit_mut::VisitMut for PatternNames {
 impl FreeNames<'_> {
     /// Record bindings after their initializer or matching expression is visited.
     fn bind(&mut self, pattern: &syn::Pat) {
-        let names = PatternNames::collect(pattern, self.context_detection);
+        let names = PatternNames::collect(pattern, self.mode == NameUse::Context);
         self.shadowed.extend(names.names);
     }
 
@@ -424,7 +448,7 @@ impl syn::visit_mut::VisitMut for FreeNames<'_> {
                     glob |= has_glob(&import.tree);
                     ambiguous.extend(item_names(item, false));
                 }
-                syn::Stmt::Item(item) if conditional_item(item) => {
+                syn::Stmt::Item(item) if cfg_dependent(item_attrs(item)) => {
                     ambiguous.extend(item_names(item, false));
                 }
                 _ => {}
@@ -464,8 +488,14 @@ impl syn::visit_mut::VisitMut for FreeNames<'_> {
         // Item bindings are visible throughout the block, including before their declaration.
         for statement in &block.stmts {
             if let syn::Stmt::Item(item) = statement {
+                if self.mode == NameUse::Canonical
+                    && (cfg_disabled(item_attrs(item))
+                        || matches!(item, syn::Item::Use(import) if primitive_import(&import.tree)))
+                {
+                    continue;
+                }
                 self.shadowed
-                    .extend(item_names(item, self.context_detection));
+                    .extend(item_names(item, self.mode == NameUse::Context));
             }
         }
         let mut statements = Vec::with_capacity(block.stmts.len());
@@ -512,7 +542,12 @@ impl syn::visit_mut::VisitMut for FreeNames<'_> {
                 self.visit_expr_mut(diverge);
             }
         }
-        if !self.context_detection || !cfg_dependent(&local.attrs) {
+        let absent = match self.mode {
+            NameUse::Projection => false,
+            NameUse::Context => cfg_dependent(&local.attrs),
+            NameUse::Canonical => cfg_disabled(&local.attrs),
+        };
+        if !absent {
             self.bind(&local.pat);
         }
     }
@@ -596,6 +631,19 @@ fn has_glob(tree: &syn::UseTree) -> bool {
     }
 }
 
+/// Only discard locals whose guard is unconditionally false. The macro
+/// cannot evaluate consumer features and must not speculate by replaying
+/// potentially fallible initializers hidden behind active locals.
+fn cfg_disabled(attrs: &[syn::Attribute]) -> bool {
+    attrs.iter().any(|attr| {
+        attr.path()
+            .get_ident()
+            .is_some_and(|id| crate::printed(id) == "cfg")
+            && matches!(attr.parse_args::<syn::Meta>(), Ok(syn::Meta::List(list))
+                if list.path.is_ident("any") && list.tokens.is_empty())
+    })
+}
+
 /// These attributes can remove a binding in the consumer's configuration.
 fn cfg_dependent(attrs: &[syn::Attribute]) -> bool {
     attrs.iter().any(|attr| {
@@ -630,16 +678,23 @@ fn conditional_pattern(pattern: &syn::Pat) -> bool {
     cfg_dependent(attrs)
 }
 
-/// Local value items may be absent after the consumer evaluates cfg attributes.
-fn conditional_item(item: &syn::Item) -> bool {
-    let attrs: &[syn::Attribute] = match item {
+/// Attributes of local items that can introduce a value binding.
+fn item_attrs(item: &syn::Item) -> &[syn::Attribute] {
+    match item {
+        syn::Item::Use(item) => &item.attrs,
         syn::Item::Const(item) => &item.attrs,
         syn::Item::Static(item) => &item.attrs,
         syn::Item::Fn(item) => &item.attrs,
         syn::Item::Struct(item) => &item.attrs,
         _ => &[],
-    };
-    cfg_dependent(attrs)
+    }
+}
+
+/// Imports from the standard primitive modules occupy only the type namespace.
+fn primitive_import(tree: &syn::UseTree) -> bool {
+    matches!(tree, syn::UseTree::Path(root)
+        if (root.ident == "core" || root.ident == "std")
+            && matches!(&*root.tree, syn::UseTree::Path(path) if path.ident == "primitive"))
 }
 
 /// Explicit local items can shadow runtime context without capturing it.
@@ -663,7 +718,7 @@ fn item_names(item: &syn::Item, context_detection: bool) -> Vec<Ident> {
             syn::UseTree::Glob(_) => {}
         }
     }
-    if context_detection && conditional_item(item) {
+    if context_detection && cfg_dependent(item_attrs(item)) {
         return Vec::new();
     }
     let name = match item {
