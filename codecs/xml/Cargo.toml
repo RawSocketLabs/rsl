@@ -18,3 +18,8 @@ xml-macros = { workspace = true, optional = true }
 [features]
 default = ["derive"]
 derive = ["dep:xml-macros", "dep:base64"]
+
+[[bench]]
+name = "soap"
+harness = false
+required-features = ["derive"]

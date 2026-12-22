@@ -1,0 +1,163 @@
+//! Run with `cargo bench -p xml --bench soap`. Times are per complete operation.
+//! Fixed input isolates reader changes. Generated input tracks wire size too.
+//! Validate measures UTF-8 and XML character checks only. Scan walks all events.
+#![allow(
+    clippy::print_stdout,
+    reason = "Benchmark results are the executable output"
+)]
+use std::{hint::black_box as bb, time::Instant};
+use xml::{Decoder, Fidelity, Reader, Writer, xml};
+const SOAP: &str = "http://www.w3.org/2003/05/soap-envelope";
+const DEVICE: &str = "http://www.onvif.org/ver10/device/wsdl";
+#[xml(ns=SOAP)]
+#[derive(PartialEq, Debug)]
+struct Envelope {
+    #[xml(name = "Body")]
+    body: Body,
+}
+#[xml(ns=SOAP)]
+#[derive(PartialEq, Debug)]
+struct Body {
+    #[xml(ns=DEVICE,name="Device")]
+    devices: Vec<Device>,
+}
+#[xml(ns=DEVICE,rename_all=xml::Case::Pascal)]
+#[derive(PartialEq, Debug)]
+struct Device {
+    manufacturer: String,
+    model: String,
+    serial_number: u32,
+    enabled: bool,
+}
+/// Calibrate once, then time seven batches including result destruction.
+fn bench<T>(name: &str, bytes: usize, mut f: impl FnMut() -> T) {
+    let run = |f: &mut dyn FnMut() -> T, n| {
+        let t = Instant::now();
+        for _ in 0..n {
+            bb(f());
+        }
+        t.elapsed().as_nanos() / n
+    };
+    let trial = run(&mut f, 64).max(1);
+    let n = 20_000_000 / trial + 1;
+    let mut v = [0; 7];
+    for a in &mut v {
+        *a = run(&mut f, n);
+    }
+    v.sort_unstable();
+    println!("{name} {bytes} {} {} {}", v[3], v[0], v[6]);
+}
+fn scan(b: &[u8]) {
+    let mut r = Reader::new(bb(b));
+    while let Some(e) = r.next_event().unwrap() {
+        bb(e);
+    }
+}
+fn main() {
+    if cfg!(debug_assertions) {
+        return;
+    }
+    println!("case bytes median_ns min_ns max_ns");
+    messages();
+    primitives();
+}
+fn messages() {
+    for n in [1, 128] {
+        let device = concat!(
+            "<d:Device><d:Manufacturer>Camera</d:Manufacturer><d:Model>Radio</d:Model>",
+            "<d:SerialNumber>12345</d:SerialNumber><d:Enabled>true</d:Enabled></d:Device>"
+        );
+        let x = format!(
+            "<s:Envelope xmlns:s='{SOAP}' xmlns:d='{DEVICE}'><s:Body>{}</s:Body></s:Envelope>",
+            device.repeat(n)
+        );
+        let b = x.as_bytes();
+        let msg = Envelope::decode_exact(b).unwrap();
+        assert_eq!(msg.body.devices.len(), n);
+        let wire = msg.to_bytes().unwrap();
+        assert_eq!(Envelope::decode_exact(&wire).unwrap(), msg);
+        let mut out = Vec::with_capacity(wire.len());
+        let mut write = || {
+            out.clear();
+            bb(&msg).encode_into(&mut out).unwrap();
+            bb(&out);
+        };
+        write();
+        bench(&format!("encode{n}"), wire.len(), write);
+        assert_eq!(out, wire);
+        bench(&format!("streamwhole{n}"), b.len(), || {
+            let mut s = Decoder::default().stream();
+            s.receive(bb(b)).unwrap();
+            s.next_owned::<Envelope>().unwrap().unwrap()
+        });
+        bench(&format!("prefix{n}"), b.len(), || {
+            xml::decode_prefix::<Envelope>(bb(b)).unwrap()
+        });
+        bench(&format!("scan{n}"), b.len(), || scan(b));
+        bench(&format!("validate{n}"), b.len(), || Reader::new(bb(b)));
+        bench(&format!("decode{n}"), b.len(), || {
+            Envelope::decode_exact(bb(b)).unwrap()
+        });
+        bench(&format!("generated{n}"), wire.len(), || {
+            Envelope::decode_exact(bb(&wire)).unwrap()
+        });
+        bench(&format!("stream{n}"), b.len(), || {
+            let mut s = Decoder::default().stream();
+            for c in bb(b).chunks(256) {
+                s.receive(c).unwrap();
+                if let Some(m) = s.next_owned::<Envelope>().unwrap() {
+                    return m;
+                }
+            }
+            panic!()
+        });
+        for mode in [Fidelity::Semantic, Fidelity::Preserved, Fidelity::Exact] {
+            let d = Envelope::decoder().fidelity(mode).build().unwrap();
+            bench(&format!("capture{mode:?}{n}"), b.len(), || {
+                d.capture_exact(bb(b)).unwrap()
+            });
+            let v = d.capture_exact(b).unwrap();
+            let replay = v.to_bytes().unwrap();
+            assert_eq!(Envelope::decode_exact(&replay).unwrap(), msg);
+            bench(&format!("replay{mode:?}{n}"), replay.len(), || {
+                bb(&v).to_bytes().unwrap()
+            });
+        }
+    }
+}
+fn primitives() {
+    for n in [8, 32, 64, 128] {
+        let attrs = (0..n).map(|i| format!("a{i:03}")).collect::<Vec<_>>();
+        let mut out = Vec::new();
+        let mut wr = || {
+            out.clear();
+            let mut w = Writer::new(&mut out);
+            w.start("R").unwrap();
+            for k in bb(&attrs) {
+                w.attribute(k.as_str(), "1").unwrap();
+            }
+            w.end().unwrap();
+            w.finish().unwrap();
+            bb(&out);
+        };
+        wr();
+        bench(&format!("attrwrite{n}"), n * 9 + 4, wr);
+        bench(&format!("attrread{n}"), out.len(), || scan(&out));
+    }
+    let invalid = format!("<X>{}\u{ffff}</X>", "x".repeat(262_144));
+    bench("invalid_tail", invalid.len(), || {
+        Reader::new(bb(invalid.as_bytes()))
+            .next_event()
+            .unwrap_err()
+    });
+    let bom = format!("\u{feff}<X>{}</X>", "x".repeat(262_144));
+    bench("bomvalidate", bom.len(), || Reader::new(bb(bom.as_bytes())));
+    let non_ascii = format!("<X>{}</X>", "Δabc".repeat(52_428));
+    bench("utf8validate", non_ascii.len(), || {
+        Reader::new(bb(non_ascii.as_bytes()))
+    });
+    bench("utf8text", non_ascii.len(), || scan(non_ascii.as_bytes()));
+    let x = format!("<X>{}</X>", "x".repeat(262_144));
+    bench("text", x.len(), || scan(x.as_bytes()));
+    bench("textvalidate", x.len(), || Reader::new(bb(x.as_bytes())));
+}
