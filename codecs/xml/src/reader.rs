@@ -137,6 +137,9 @@ pub struct Reader<'a> {
     /// Input length for offsets.
     size: usize,
 
+    /// Shared by unqualified elements, attributes and namespace resets.
+    empty_uri: Option<Rc<str>>,
+
     /// Stack of active namespace declarations.
     bindings: Vec<(&'a str, Rc<str>)>,
 
@@ -160,6 +163,12 @@ pub struct Reader<'a> {
 }
 
 type Result<T> = core::result::Result<T, K>;
+
+/// Allocate only on first use. Tags can outlive their reader, so they
+/// retain the same shared representation as nonempty namespace bindings.
+fn empty_namespace(slot: &mut Option<Rc<str>>) -> Rc<str> {
+    Rc::clone(slot.get_or_insert_with(|| Rc::from("")))
+}
 
 fn parts(s: &str) -> Result<(&str, &str)> {
     match s.split_once(':') {
@@ -311,6 +320,7 @@ impl<'a> Reader<'a> {
         Self {
             rest: input.unwrap_or(""),
             size: bytes.len(),
+            empty_uri: None,
             bindings: Vec::new(),
             detached: limits.bytes,
             stack: Vec::new(),
@@ -435,15 +445,15 @@ impl<'a> Reader<'a> {
         Ok(Event::End(frame.tag))
     }
 
-    fn resolve(&self, qualified: &'a str, prefix: &str, attr: bool) -> Result<Tag<'a>> {
+    fn resolve(&mut self, qualified: &'a str, prefix: &str, attr: bool) -> Result<Tag<'a>> {
         let uri = if prefix == "xml" {
             Rc::from(XML)
         } else if attr && prefix.is_empty() {
-            Rc::from("")
+            empty_namespace(&mut self.empty_uri)
         } else if let Some((_, uri)) = self.bindings.iter().rev().find(|(p, _)| *p == prefix) {
             Rc::clone(uri)
         } else if prefix.is_empty() {
-            Rc::from("")
+            empty_namespace(&mut self.empty_uri)
         } else {
             return Err(K::Namespace);
         };
@@ -502,7 +512,12 @@ impl<'a> Reader<'a> {
                 if self.bindings[base..].iter().any(|(k, _)| *k == prefix) {
                     return Err(K::Duplicate);
                 }
-                self.bindings.push((prefix, Rc::from(value.as_ref())));
+                let uri = if value.is_empty() {
+                    empty_namespace(&mut self.empty_uri)
+                } else {
+                    Rc::from(value.as_ref())
+                };
+                self.bindings.push((prefix, uri));
             } else {
                 // Both names borrow the assignment. Store offsets until all
                 // declarations are known instead of retaining three slices.
@@ -535,5 +550,27 @@ impl<'a> Reader<'a> {
             base,
         });
         Ok(Event::Start(Element { tag, attributes }))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn empty_namespace_is_lazy_and_shared_across_scopes() {
+        let mut reader = Reader::new(br#"<r xmlns="outer"><a id="1"/><b xmlns=""><c/></b></r>"#);
+        reader.next_event().unwrap();
+        assert!(reader.empty_uri.is_none());
+
+        let Some(Event::Start(a)) = reader.next_event().unwrap() else {
+            panic!()
+        };
+        let empty = &a.attributes[0].tag.uri;
+        while let Some(event) = reader.next_event().unwrap() {
+            if let Event::Start(element) = event {
+                assert!(Rc::ptr_eq(empty, &element.tag.uri));
+            }
+        }
     }
 }

@@ -418,3 +418,21 @@ fn replay_expands_empty_children_and_keeps_source_prefixes() {
         r#"<s:Reading xmlns:s="urn:s" id='001'><s:b></s:b><vendor/><s:a>02</s:a></s:Reading>"#
     ));
 }
+
+#[test]
+fn captured_extensions_distinguish_absent_and_reset_default_namespaces() {
+    let absent = Reply::capture_exact(b"<Reply><vendor/></Reply>").unwrap();
+    assert_eq!(absent.extensions()[0].namespace(""), None);
+
+    let input = br#"<Reply xmlns=""><item id="1"><label>x</label><vendor/></item></Reply>"#;
+    let reply = Reply::capture_exact(input).unwrap();
+    let vendor = &reply.extensions()[0];
+    assert_eq!(vendor.namespace(""), Some(""));
+    assert_eq!(
+        vendor.element_xml().as_deref(),
+        Some(r#"<vendor xmlns=""/>"#)
+    );
+    let encoded = reply.to_bytes().unwrap();
+    let again = Reply::capture_exact(&encoded).unwrap();
+    assert_eq!(again.extensions()[0].namespace(""), Some(""));
+}

@@ -264,3 +264,28 @@ fn unicode_tokens_resolve_late_declarations_and_reject_bad_names() {
         assert_eq!(drain(Reader::new(invalid.as_bytes())), Err(K::Name));
     }
 }
+
+#[test]
+fn empty_namespace_resets_shadow_the_default_until_the_end_tag() {
+    let input =
+        br#"<r xmlns="outer" xmlns:p="outer"><a xmlns="" id="1" p:id="2"><b/></a><c id="3"/></r>"#;
+    let mut reader = Reader::new(input);
+    let mut starts = Vec::new();
+    while let Some(event) = reader.next_event().unwrap() {
+        if let Event::Start(element) = event {
+            starts.push(element);
+        }
+    }
+    drop(reader);
+    assert_eq!(starts[1].name(), Name::new("", "a"));
+    assert_eq!(starts[1].attribute("id"), Some("1"));
+    assert_eq!(starts[1].attribute(("outer", "id")), Some("2"));
+    assert_eq!(starts[2].name(), Name::new("", "b"));
+    assert_eq!(starts[3].name(), Name::new("outer", "c"));
+    assert_eq!(starts[3].attribute("id"), Some("3"));
+    assert_eq!(
+        drain(Reader::new(br#"<r xmlns="" id="a" id="b"/>"#)),
+        Err(K::Duplicate)
+    );
+    assert_eq!(drain(Reader::new(br#"<r xmlns:p=""/>"#)), Err(K::Namespace));
+}

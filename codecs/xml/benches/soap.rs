@@ -60,6 +60,7 @@ fn main() {
     println!("case bytes median_ns min_ns max_ns");
     messages();
     scalar_fields();
+    namespaces();
     primitives();
 }
 /// Exercise full-width integer formatting and strings larger than the inline buffer.
@@ -201,4 +202,28 @@ fn primitives() {
         panic!()
     });
     bench("textvalidate", x.len(), || Reader::new(bb(x.as_bytes())));
+}
+
+/// Compare implicit empty names with an inherited default and explicit resets.
+fn namespaces() {
+    for (name, root, record) in [
+        (
+            "unqualified",
+            "<root>",
+            r#"<item id="1"><value>42</value></item>"#,
+        ),
+        (
+            "default",
+            "<root xmlns='urn:test'>",
+            r#"<item id="1"><value>42</value></item>"#,
+        ),
+        (
+            "reset",
+            "<root xmlns='urn:test'>",
+            r#"<item xmlns="" id="1"><value>42</value></item>"#,
+        ),
+    ] {
+        let input = format!("{root}{}</root>", record.repeat(256));
+        bench(name, input.len(), || scan(input.as_bytes()));
+    }
 }
