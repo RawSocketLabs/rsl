@@ -1,11 +1,12 @@
 //! Generates XML codecs for protocol data types.
 #![forbid(unsafe_code)]
 mod builder;
+mod choice;
 mod collection;
 mod fields;
 mod options;
 
-use options::{Container, Kind, Options};
+use options::{Container, Kind};
 use proc_macro::TokenStream;
 use proc_macro_crate::{FoundCrate, crate_name};
 use proc_macro2::TokenStream as Tokens;
@@ -35,6 +36,8 @@ fn expand(args: Tokens, item: Tokens) -> Result<Tokens> {
     let mut build = Tokens::new();
     let mut write = Vec::new();
     let mut flat = None;
+    let scalar = opts.kind != Kind::Child;
+    let root = root_name(&opts, &input, &x)?;
     let (identity, rank, decode) = match &mut input.data {
         Data::Struct(s) => {
             let fields = fields::parse(&mut s.fields)?;
@@ -48,13 +51,6 @@ fn expand(args: Tokens, item: Tokens) -> Result<Tokens> {
             if matches!(s.fields, Fields::Named(_)) && !opts.no_builder {
                 build = builder::generate(&input, &fields, &x)?;
             }
-            let original = name.unraw().to_string();
-            let local = opts
-                .naming
-                .name
-                .as_ref()
-                .map_or_else(|| quote!(#original), |expr| quote!(#expr));
-            let root = quote!(#x::Name::new(__xml_config.ns,#local));
             (
                 root.clone(),
                 quote!(if __xml_name==#root{#x::Match::Exact}else{#x::Match::None}),
@@ -62,20 +58,27 @@ fn expand(args: Tokens, item: Tokens) -> Result<Tokens> {
             )
         }
         Data::Enum(e) => {
-            if e.variants.is_empty() || opts.naming.name.is_some() {
-                return Err(syn::Error::new_spanned(
-                    name,
-                    "XML choices require named variants and no root name",
-                ));
+            let arms = choice::generate(e, &opts, &x, &mut enc, &mut dec)?;
+            write = arms.write;
+            if opts.kind == Kind::Text {
+                build = arms.scalar.implement(&input, &opts, &x, &enc, &dec);
             }
-            choice(e, &x, &mut enc, &mut dec, &mut write)?
+            if scalar {
+                (
+                    root.clone(),
+                    quote!(if __xml_name==#root{#x::Match::Exact}else{#x::Match::None}),
+                    arms.decode,
+                )
+            } else {
+                (arms.identity, arms.rank, arms.decode)
+            }
         }
         Data::Union(_) => return Err(syn::Error::new_spanned(name, "XML does not support unions")),
     };
     let (ig, tg, wc) = input.generics.split_for_impl();
     let (eg, _, ew) = enc.split_for_impl();
     let (dg, _, dw) = dec.split_for_impl();
-    let check = choice_check(&input, &x);
+    let check = (!scalar).then(|| choice_check(&input, &x));
     let vis = &input.vis;
     let mut output = quote! {
         #input
@@ -117,58 +120,6 @@ fn expand(args: Tokens, item: Tokens) -> Result<Tokens> {
         output.extend(flat.implement(&x, &input, &enc, &dec, &opts));
     }
     Ok(output)
-}
-
-fn choice(
-    e: &mut syn::DataEnum,
-    x: &Tokens,
-    enc: &mut syn::Generics,
-    dec: &mut syn::Generics,
-    write: &mut Vec<Tokens>,
-) -> Result<(Tokens, Tokens, Tokens)> {
-    let mut names = Vec::new();
-    let mut identities = Vec::new();
-    let mut reads = Vec::new();
-    for (idx, v) in e.variants.iter_mut().enumerate() {
-        let variant = Options::take(&mut v.attrs)?;
-        let id = &v.ident;
-        if variant.sequence.active()
-            || variant.kind != Kind::Child
-            || variant.skip_read
-            || variant.skip_write
-            || variant.default.is_some()
-            || variant.skip_if.is_some()
-        {
-            return Err(syn::Error::new_spanned(
-                id,
-                "expected variant name or namespace",
-            ));
-        }
-        let fields = fields::parse(&mut v.fields)?;
-        for f in &fields {
-            f.bounds(x, enc, dec);
-        }
-        let fields::Arms {
-            encode: arm,
-            decode: read,
-            ..
-        } = fields::arms(x, Some(id), &v.fields, &fields);
-        let ident = variant.name(x, id, false);
-        let pattern = match v.fields {
-            Fields::Unit => quote!(Self::#id),
-            Fields::Named(_) => quote!(Self::#id{..}),
-            Fields::Unnamed(_) => quote!(Self::#id(..)),
-        };
-        identities.push(quote!(#pattern=>#ident));
-        names.push(variant.name(x, id, true));
-        write.push(arm);
-        reads.push(quote!(Some(#idx)=>#read));
-    }
-    Ok((
-        quote!(match self{#(#identities),*}),
-        quote!(if [#(#names),*].contains(&__xml_name){#x::Match::Exact}else{#x::Match::None}),
-        quote!(match #x::Match::select([#(if __xml_in.name()==#names{#x::Match::Exact}else{#x::Match::None}),*])?{#(#reads,)* _=>Err(#x::DecodeError::Unexpected)}),
-    ))
 }
 
 impl fields::Flat {
@@ -257,4 +208,25 @@ fn decode_methods(vis: &syn::Visibility, x: &Tokens) -> Tokens {
                 #vis fn decode_exact<'__xml_de>(input:&'__xml_de [u8])->::core::result::Result<Self,#x::DecodeError>
                 where Self:#x::XmlDecode<'__xml_de>{#x::from_slice(input)}
     }
+}
+
+fn root_name(opts: &Container, input: &DeriveInput, x: &Tokens) -> Result<Tokens> {
+    let name = &input.ident;
+    if opts.tag.is_some() != (opts.kind == Kind::Attribute)
+        || (opts.kind != Kind::Child && !matches!(input.data, Data::Enum(_)))
+    {
+        return Err(syn::Error::new_spanned(
+            name,
+            "use text or tag = \"type\", attribute on an enum",
+        ));
+    }
+    let original = name.unraw().to_string();
+    let local = opts
+        .naming
+        .name
+        .as_ref()
+        .map_or_else(|| quote!(#original), |expr| quote!(#expr));
+    let root = quote!(#x::Name::new(__xml_config.ns,#local));
+
+    Ok(root)
 }

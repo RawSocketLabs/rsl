@@ -16,6 +16,9 @@ type Part = (usize, Vec<u8>);
 
 /// One level of buffered output, allowing lexical order to differ from field order.
 struct Merge<'a> {
+    /// Opaque choice payload, mutually exclusive with modeled content.
+    raw: Option<(Vec<u8>, Vec<u8>)>,
+
     /// Source owner.
     node: &'a Node<'a>,
 
@@ -81,6 +84,7 @@ pub(crate) fn contents(
         return Err(E::UnmatchedOwner);
     }
     let mut merge = Merge {
+        raw: None,
         node,
         children: BTreeMap::new(),
         unknown: BTreeMap::new(),
@@ -120,6 +124,12 @@ pub(crate) fn contents(
         .any(|n| n.retained)
     {
         return Err(E::UnmatchedOwner);
+    }
+    if let Some((attrs, body)) = merge.raw {
+        if node.retained || !merge.attrs.is_empty() || !merge.body.is_empty() {
+            return Err(E::UnmatchedOwner);
+        }
+        return out.writer.restore(node.tag.qualified, &attrs, &body);
     }
     let mut attrs = Vec::new();
     if node.declares {
@@ -180,6 +190,13 @@ impl Merge<'_> {
 }
 
 impl Contents for Merge<'_> {
+    fn restore(&mut self, tag: &str, attrs: &[u8], body: &[u8]) -> Result<(), E> {
+        if tag != self.node.tag.qualified || self.raw.is_some() {
+            return Err(E::UnmatchedOwner);
+        }
+        self.raw = Some((attrs.to_vec(), body.to_vec()));
+        Ok(())
+    }
     fn attr(&mut self, n: Name<'_>, text: &str) -> Result<(), E> {
         if !self.body.is_empty() || !text.chars().all(crate::character) {
             return Err(E::InvalidValue);

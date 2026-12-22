@@ -136,6 +136,9 @@ pub struct Reader<'a> {
     /// Stack of active namespace declarations.
     bindings: Vec<(&'a str, Rc<str>)>,
 
+    /// Aggregate allowance for namespace data copied into detached elements.
+    detached: usize,
+
     /// Open elements.
     stack: Vec<Frame<'a>>,
 
@@ -225,6 +228,39 @@ impl<'a> Reader<'a> {
     pub(super) fn remaining(&self) -> &'a str {
         self.rest
     }
+    pub(super) fn inherited(
+        &mut self,
+        out: &mut Vec<u8>,
+        attributes: usize,
+    ) -> core::result::Result<(), Error> {
+        let base = self
+            .stack
+            .last()
+            .ok_or(Error {
+                kind: K::State,
+                offset: self.size - self.rest.len(),
+            })?
+            .base;
+        let mut seen = alloc::collections::BTreeSet::new();
+        for (i, (prefix, uri)) in self.bindings.iter().enumerate().rev() {
+            if seen.insert(*prefix) && i < base {
+                if seen.len() > self.limits.attributes - attributes {
+                    return Err(Error {
+                        kind: K::Limit,
+                        offset: self.size - self.rest.len(),
+                    });
+                }
+                let size = prefix.len() + uri.len() + 10;
+                self.detached = self.detached.checked_sub(size).ok_or(Error {
+                    kind: K::Limit,
+                    offset: self.size - self.rest.len(),
+                })?;
+                crate::replay::binding(out, prefix, uri);
+            }
+        }
+        Ok(())
+    }
+
     pub(super) fn local(&self) -> &[(&'a str, Rc<str>)] {
         &self.bindings[self.stack.last().unwrap().base..]
     }
@@ -265,6 +301,7 @@ impl<'a> Reader<'a> {
             rest: input.unwrap_or(""),
             size: bytes.len(),
             bindings: Vec::new(),
+            detached: limits.bytes,
             stack: Vec::new(),
             empty: false,
             limits,

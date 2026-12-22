@@ -78,6 +78,12 @@ pub(super) fn parse(fields: &mut Fields) -> Result<Vec<Field>> {
     let mut text = false;
     for field in fields {
         let mut opts = Options::take(&mut field.attrs)?;
+        if opts.other.is_some() {
+            return Err(syn::Error::new_spanned(
+                field,
+                "other requires an enum variant",
+            ));
+        }
         let (count, mut item) = occurrence(&field.ty);
         let outer = if count == Count::Optional {
             &item

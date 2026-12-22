@@ -37,6 +37,12 @@ pub(super) struct Container {
     /// Root overrides.
     pub naming: Naming,
 
+    /// Element, text or attribute dispatch.
+    pub kind: Kind,
+
+    /// Attribute selecting a variant.
+    pub tag: Option<Expr>,
+
     /// Shared config expression.
     config: Option<Expr>,
 
@@ -61,7 +67,13 @@ pub(super) struct Container {
 
 impl Container {
     pub(super) fn parse(&mut self, m: &ParseNestedMeta<'_>) -> Result<()> {
-        if m.path.is_ident("read_only") {
+        if m.path.is_ident("text") && self.kind == Kind::Child {
+            self.kind = Kind::Text;
+        } else if m.path.is_ident("tag") {
+            set(&mut self.tag, m)?;
+        } else if m.path.is_ident("attribute") && self.kind == Kind::Child {
+            self.kind = Kind::Attribute;
+        } else if m.path.is_ident("read_only") {
             self.read_only = true;
         } else if m.path.is_ident("write_only") {
             self.write_only = true;
@@ -150,6 +162,9 @@ pub(super) enum Kind {
 /// Direction and name overrides on one field.
 #[derive(Default)]
 pub(super) struct Options {
+    /// Explicit fallback variant.
+    pub other: Option<Ident>,
+
     /// Collection shape and occurrence constraints.
     pub sequence: crate::collection::Sequence,
 
@@ -183,6 +198,10 @@ pub(super) struct Options {
 
 impl Options {
     fn parse(&mut self, m: &ParseNestedMeta<'_>) -> Result<()> {
+        if m.path.is_ident("other") && self.other.is_none() {
+            self.other = m.path.get_ident().cloned();
+            return Ok(());
+        }
         let kind = if m.path.is_ident("attribute") {
             Kind::Attribute
         } else if m.path.is_ident("text") {
@@ -239,6 +258,12 @@ impl Options {
             }
         }
         Ok(opts)
+    }
+
+    pub(super) fn has_namespace(&self) -> bool {
+        [&self.read, &self.write, &self.both]
+            .iter()
+            .any(|n| n.ns.is_some())
     }
 
     pub(super) fn has_name(&self) -> bool {

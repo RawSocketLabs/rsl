@@ -61,6 +61,8 @@ mod decode;
 mod encode;
 #[cfg(feature = "derive")]
 mod flatten;
+mod raw;
+pub use raw::RawElement;
 mod reader;
 mod scalar;
 mod value;
@@ -277,6 +279,66 @@ pub use mapping::{BuilderError, Case, Config};
 /// ```compile_fail
 /// #[xml::xml]
 /// struct Invalid { #[xml(flatten)] rows: Vec<u8> }
+/// ```
+///
+/// **Enum discriminators.** Element choices use each variant's expanded name.
+/// Use `text` for scalar values in attributes, lists, text or named children.
+/// Use `tag = "type", attribute` for a shared element with a required selector.
+/// An unqualified selector stays unqualified under a default namespace. A
+/// namespace and local name pair selects a qualified attribute.
+///
+/// ```
+/// use xml::{xml, RawElement};
+/// #[xml(text)]
+/// enum Mode {
+///     #[xml(name = "on-air")]
+///     Active,
+///     #[xml(other)]
+///     Other(String),
+/// }
+/// #[xml(tag = "type", attribute)]
+/// enum Request {
+///     Ping,
+///     Set { mode: Mode },
+///     #[xml(other)]
+///     Other(String),
+/// }
+/// #[xml]
+/// enum Operation {
+///     Reboot,
+///     #[xml(other)]
+///     Vendor(RawElement),
+/// }
+/// let r = Request::Set { mode: Mode::Active };
+/// assert_eq!(r.to_xml()?, r#"<Request type="Set"><mode>on-air</mode></Request>"#);
+/// let op = Operation::decode_exact(b"<Vendor><Setting/></Vendor>")?;
+/// assert_eq!(op.to_xml()?, "<Vendor><Setting/></Vendor>");
+/// # Ok::<(), Box<dyn std::error::Error>>(())
+/// ```
+///
+/// A single `other` variant accepts unmatched discriminators. Exact matches
+/// always win. Missing selectors and invalid known payloads still fail.
+/// A unit fallback loses the unknown name and writes its own variant name.
+/// A string fallback retains the scalar or selector only. For tagged choices
+/// unmatched children and attributes follow extension policy, and unmodeled
+/// text is discarded. Use exact capture to replay the entire original input.
+/// A raw element fallback retains the validated subtree with inherited bindings.
+/// Detached declarations count toward the attribute limit and their aggregate
+/// copying budget is the configured document byte limit.
+///
+/// ```compile_fail
+/// #[xml::xml(text)]
+/// enum Invalid { Payload(u8) }
+/// ```
+///
+/// ```compile_fail
+/// #[xml::xml]
+/// enum Invalid { #[xml(other)] A, #[xml(other)] B }
+/// ```
+///
+/// ```compile_fail
+/// #[xml::xml(text, tag = "kind", attribute)]
+/// enum Invalid { Ping }
 /// ```
 ///
 /// Vectors repeat the field by default. Arrays enforce an exact item count.

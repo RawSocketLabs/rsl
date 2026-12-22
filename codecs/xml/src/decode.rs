@@ -116,6 +116,12 @@ pub struct ElementReader<'de, 'r> {
     /// Current policy and capture state.
     context: Context<'de, 'r>,
 
+    /// Input remaining just after the opening tag.
+    initial: usize,
+
+    /// Reserved discriminator assignment.
+    discriminator: Option<usize>,
+
     /// Ordinary attributes read by the model.
     claimed: RefCell<Vec<usize>>,
 
@@ -153,6 +159,8 @@ fn scope<'de, T>(
     }
     let mut element = ElementReader {
         context,
+        initial: reader.remaining().len(),
+        discriminator: None,
         claimed: RefCell::default(),
         children: 0,
         position,
@@ -324,10 +332,68 @@ impl<'de> ElementReader<'de, '_> {
             .enumerate()
             .find(|(_, a)| a.tag.name() == name)
             .ok_or(E::Missing)?;
+        if self.discriminator == Some(index) {
+            return Err(E::Ambiguous);
+        }
         if self.context.capture.is_some() || self.context.policy.attributes == Some(P::Deny) {
             self.claimed.borrow_mut().push(index);
         }
         Ok(T::decode_value(a.value.clone())?)
+    }
+
+    #[doc(hidden)]
+    pub fn discriminator<'n>(&mut self, name: impl Into<Name<'n>>) -> Result<Cow<'de, str>, E> {
+        let name = name.into();
+        let value = self.attribute(name)?;
+        self.discriminator = self
+            .start
+            .attributes
+            .iter()
+            .position(|a| a.tag.name() == name);
+        Ok(value)
+    }
+
+    #[doc(hidden)]
+    pub fn discard_variant(&mut self) -> Result<(), E> {
+        self.claimed
+            .get_mut()
+            .extend(0..self.start.attributes.len());
+        self.skip()
+    }
+
+    /// Consume an untouched element as a validated, self-contained subtree.
+    /// # Errors
+    /// Rejects partial reads, malformed markup or exhausted parser limits.
+    pub fn raw_element(&mut self) -> Result<crate::RawElement, E> {
+        if self.ended || self.initial != self.reader.remaining().len() {
+            return Err(E::Unexpected);
+        }
+        let input = self.context.input;
+        let end = input.len() - self.initial;
+        let start = self.offset(self.start.tag.qualified) + self.start.tag.qualified.len();
+        let empty = input[..end].ends_with("/>");
+        let mut attributes = input.as_bytes()[start..end - 1 - usize::from(empty)].to_vec();
+        self.reader
+            .inherited(&mut attributes, self.start.attributes.len())?;
+        self.discard_variant()?;
+        let content = &input[end..input.len() - self.reader.remaining().len()];
+        let body = if empty {
+            Vec::new()
+        } else {
+            // The validated closing tag is necessarily the final markup.
+            content
+                .rsplit_once("</")
+                .ok_or(E::Unexpected)?
+                .0
+                .as_bytes()
+                .to_vec()
+        };
+        Ok(crate::RawElement {
+            qualified: self.start.tag.qualified.into(),
+            namespace: self.name().namespace.into(),
+            attributes,
+            body,
+        })
     }
 
     /// Decode by the value's own identity. For a field rename, call `T::xml_decode` directly.
@@ -384,6 +450,24 @@ impl<'de> ElementReader<'de, '_> {
         let Some(start) = self.next_start()? else {
             return Ok(None);
         };
+        self.visit(start, read).map(Some)
+    }
+
+    #[doc(hidden)]
+    pub fn unknown_variant(&mut self) -> Result<(), E> {
+        while let Some(event) = self.event()? {
+            if let Event::Start(child) = event {
+                self.visit(child, decode_unknown)?;
+            }
+        }
+        Ok(())
+    }
+
+    fn visit<T>(
+        &mut self,
+        start: Element<'de>,
+        read: impl FnOnce(&mut ElementReader<'de, '_>) -> Result<T, E>,
+    ) -> Result<T, E> {
         let position = self.children;
         self.children += 1;
         let context = Context {
@@ -392,9 +476,7 @@ impl<'de> ElementReader<'de, '_> {
             overrides: self.context.overrides,
             capture: self.context.capture.as_deref_mut(),
         };
-        let value = scope(self.reader, start, context, position, read)
-            .inspect_err(|&e| self.failure = Some(e))?;
-        Ok(Some(value))
+        scope(self.reader, start, context, position, read).inspect_err(|&e| self.failure = Some(e))
     }
 
     /// Consume the next required child using its own expanded name.
@@ -485,4 +567,8 @@ fn decode_named<'de, T: XmlDecode<'de> + XmlElement>(
     element: &mut ElementReader<'de, '_>,
 ) -> Result<T, E> {
     element.decode()
+}
+
+fn decode_unknown(element: &mut ElementReader<'_, '_>) -> Result<(), E> {
+    element.unknown()
 }
