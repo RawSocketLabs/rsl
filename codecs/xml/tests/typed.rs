@@ -1,0 +1,295 @@
+//! Handwritten codecs exercise the same boundaries as generated implementations.
+use std::borrow::Cow;
+use xml::{
+    DecodeError, ElementReader, ElementWriter, EncodeError, ErrorKind, Limits, Match, Name, Reader,
+    ValueError, ValueWriter, Writer, XmlDecode, XmlDecodeValue, XmlElement, XmlEncode,
+    XmlEncodeValue,
+};
+
+const SOAP: &str = "http://www.w3.org/2003/05/soap-envelope";
+const DEVICE: &str = "urn:device";
+
+#[derive(Debug, PartialEq)]
+enum Command<'a> {
+    SetChannel(u16),
+    SetName(Cow<'a, str>),
+    Reboot,
+}
+
+impl XmlElement for Command<'_> {
+    fn element_name(&self) -> Name<'_> {
+        Name::new(
+            DEVICE,
+            match self {
+                Self::SetChannel(_) => "SetChannel",
+                Self::SetName(_) => "SetName",
+                Self::Reboot => "Reboot",
+            },
+        )
+    }
+    fn match_name(n: Name<'_>) -> Match {
+        if n.namespace == DEVICE && matches!(n.local, "SetChannel" | "SetName" | "Reboot") {
+            Match::Exact
+        } else {
+            Match::None
+        }
+    }
+}
+impl XmlEncode for Command<'_> {
+    fn xml_encode(&self, e: &mut ElementWriter<'_>) -> Result<(), EncodeError> {
+        match self {
+            Self::SetChannel(x) => e.text(x),
+            Self::SetName(s) => e.text(s),
+            Self::Reboot => Ok(()),
+        }
+    }
+}
+impl<'de> XmlDecode<'de> for Command<'de> {
+    fn xml_decode(e: &mut ElementReader<'de, '_>) -> Result<Self, DecodeError> {
+        match e.name().local {
+            "SetChannel" => Ok(Self::SetChannel(e.text()?)),
+            "SetName" => Ok(Self::SetName(e.text()?)),
+            "Reboot" => Ok(Self::Reboot),
+            _ => Err(DecodeError::Unexpected),
+        }
+    }
+}
+
+#[derive(Debug, PartialEq)]
+struct Envelope<'a> {
+    id: &'a str,
+    body: Command<'a>,
+}
+
+impl XmlElement for Envelope<'_> {
+    fn element_name(&self) -> Name<'_> {
+        Name::new(SOAP, "Envelope")
+    }
+    fn match_name(n: Name<'_>) -> Match {
+        if n == Name::new(SOAP, "Envelope") {
+            Match::Exact
+        } else {
+            Match::None
+        }
+    }
+}
+
+struct Body<'a>(&'a Command<'a>);
+impl XmlEncode for Body<'_> {
+    fn xml_encode(&self, e: &mut ElementWriter<'_>) -> Result<(), EncodeError> {
+        e.child(self.0)
+    }
+}
+impl XmlEncode for Envelope<'_> {
+    fn xml_encode(&self, e: &mut ElementWriter<'_>) -> Result<(), EncodeError> {
+        e.attribute("id", self.id)?;
+        e.element((SOAP, "Body"), &Body(&self.body))
+    }
+}
+impl<'de> XmlDecode<'de> for Envelope<'de> {
+    fn xml_decode(e: &mut ElementReader<'de, '_>) -> Result<Self, DecodeError> {
+        let id = e.attribute("id")?;
+        let body = e
+            .next_child(|b| {
+                if b.name() != Name::new(SOAP, "Body") {
+                    return Err(DecodeError::Unexpected);
+                }
+                b.child()
+            })?
+            .ok_or(DecodeError::Missing)?;
+        Ok(Self { id, body })
+    }
+}
+
+#[test]
+fn typed_envelope_and_choice() {
+    let bytes=br#"<?xml version="1.0"?><s:Envelope xmlns:s="http://www.w3.org/2003/05/soap-envelope" id="a">
+<s:Body><SetChannel xmlns="urn:device"> 42 </SetChannel></s:Body></s:Envelope><!--end-->"#;
+    let env = Envelope::decode_exact(bytes).unwrap();
+    assert_eq!(
+        env,
+        Envelope {
+            id: "a",
+            body: Command::SetChannel(42)
+        }
+    );
+    assert!(bytes.as_ptr_range().contains(&env.id.as_ptr()));
+    let output = env.to_bytes().unwrap();
+    assert_eq!(xml::from_slice::<Envelope>(&output).unwrap(), env);
+    assert_eq!(
+        Command::Reboot.to_xml().unwrap(),
+        r#"<n:Reboot xmlns:n="urn:device"/>"#
+    );
+    assert_eq!(
+        Command::SetName(Cow::Borrowed("A&B")).to_xml().unwrap(),
+        r#"<n:SetName xmlns:n="urn:device">A&amp;B</n:SetName>"#
+    );
+}
+
+#[test]
+fn borrowing_and_transformed_text() {
+    let a = xml::from_str::<Command>("<SetName xmlns='urn:device'>abc</SetName>").unwrap();
+    assert!(matches!(a, Command::SetName(Cow::Borrowed("abc"))));
+    let b = xml::from_str::<Command>(
+        "<SetName xmlns='urn:device'>a&amp;<!--x--><![CDATA[b]]></SetName>",
+    )
+    .unwrap();
+    assert!(matches!(b,Command::SetName(Cow::Owned(s)) if s=="a&b"));
+    let bad = br#"<Envelope xmlns="http://www.w3.org/2003/05/soap-envelope" id="a&amp;b"/>"#;
+    assert_eq!(
+        Envelope::decode_exact(bad),
+        Err(DecodeError::Value(ValueError::BorrowRequired))
+    );
+}
+
+#[test]
+fn strict_boundaries_and_limits() {
+    for input in [
+        "<Reboot xmlns='urn:other'/>",
+        "<Reboot xmlns='urn:device'><extra/></Reboot>",
+        "<Reboot xmlns='urn:device'>data</Reboot>",
+        "<SetName xmlns='urn:device'><x/></SetName>",
+        "<Reboot xmlns='urn:device'/>garbage",
+        "<Reboot xmlns='urn:device'/><extra/>",
+    ] {
+        assert!(xml::from_str::<Command>(input).is_err(), "{input}");
+    }
+    let r = Reader::with_limits(
+        b"<Reboot xmlns='urn:device'/>",
+        Limits {
+            depth: 0,
+            ..Limits::default()
+        },
+    );
+    assert!(
+        matches!(r.decode_exact::<Command>(),Err(DecodeError::Xml(e)) if e.kind==ErrorKind::Limit)
+    );
+    assert!(
+        matches!(Command::decode_exact(b"\xff"),Err(DecodeError::Xml(e)) if e.kind==ErrorKind::Character)
+    );
+}
+
+#[test]
+fn ranked_dispatch() {
+    use Match::{Exact, Fallback, None as Miss};
+    assert_eq!(Match::select([Fallback, Fallback, Exact]), Ok(Some(2)));
+    assert_eq!(Match::select([Exact, Fallback]), Ok(Some(0)));
+    assert_eq!(Match::select([Miss, Fallback]), Ok(Some(1)));
+    assert_eq!(Match::select([Miss]), Ok(None));
+    assert_eq!(Match::select([Exact, Exact]), Err(DecodeError::Ambiguous));
+    assert_eq!(
+        Match::select([Fallback, Fallback]),
+        Err(DecodeError::Ambiguous)
+    );
+}
+
+#[test]
+fn scalar_domains() {
+    assert_eq!(u16::decode_value("65536".into()), Err(ValueError::Invalid));
+    assert_eq!(i32::decode_value(" -12 ".into()), Ok(-12));
+    assert_eq!(bool::decode_value(" 1 ".into()), Ok(true));
+    assert_eq!(bool::decode_value("TRUE".into()), Err(ValueError::Invalid));
+    assert_eq!(String::decode_value(" 1 ".into()).unwrap(), " 1 ");
+    assert_eq!(
+        xml::from_str::<Command>("<SetChannel xmlns='urn:device'>-1</SetChannel>"),
+        Err(DecodeError::Value(ValueError::Invalid))
+    );
+}
+
+#[derive(Debug, PartialEq)]
+struct Hertz(u32);
+
+impl XmlEncodeValue for Hertz {
+    fn encode_value(&self, w: &mut ValueWriter<'_>) -> Result<(), EncodeError> {
+        self.0.encode_value(w)
+    }
+}
+impl XmlDecodeValue<'_> for Hertz {
+    fn decode_value(s: Cow<'_, str>) -> Result<Self, ValueError> {
+        u32::decode_value(s).map(Self)
+    }
+}
+impl XmlElement for Hertz {
+    fn element_name(&self) -> Name<'_> {
+        "Frequency".into()
+    }
+    fn match_name(n: Name<'_>) -> Match {
+        if n == "Frequency".into() {
+            Match::Exact
+        } else {
+            Match::None
+        }
+    }
+}
+impl XmlEncode for Hertz {
+    fn xml_encode(&self, e: &mut ElementWriter<'_>) -> Result<(), EncodeError> {
+        e.value("Hz", self)
+    }
+    fn encode_document(&self, w: &mut Writer<'_>) -> Result<(), EncodeError> {
+        w.start(self.element_name())?;
+        w.attribute("unit", "Hz")?;
+        w.element("Value", self)?;
+        w.end()?;
+        Ok(())
+    }
+}
+impl<'de> XmlDecode<'de> for Hertz {
+    fn xml_decode(e: &mut ElementReader<'de, '_>) -> Result<Self, DecodeError> {
+        while let Some(hz) = e.next_child(|c| {
+            if c.name() == "Value".into() {
+                c.value("Hz").map(Some)
+            } else {
+                c.skip()?;
+                Ok(None)
+            }
+        })? {
+            if let Some(hz) = hz {
+                return Ok(hz);
+            }
+        }
+        Err(DecodeError::Missing)
+    }
+}
+
+#[test]
+fn scalar_and_element_implementations_coexist() {
+    let bytes = xml::to_vec(&Hertz(123)).unwrap();
+    assert_eq!(
+        bytes,
+        br#"<Frequency unit="Hz"><Value><Hz>123</Hz></Value></Frequency>"#
+    );
+    assert_eq!(Hertz::decode_exact(&bytes), Ok(Hertz(123)));
+    let input = "<Frequency><Unknown><a/><b/></Unknown><Value><Hz>9</Hz></Value></Frequency>";
+    assert_eq!(xml::from_str::<Hertz>(input), Ok(Hertz(9)));
+    for input in [
+        "<Frequency><Value><Hz>1</Hz><Hz>2</Hz></Value></Frequency>",
+        "<Frequency><Value/><Hz>2</Hz></Frequency>",
+        "<Frequency><Unknown><oops></Unknown></Frequency>",
+    ] {
+        assert!(xml::from_str::<Hertz>(input).is_err());
+    }
+}
+
+#[test]
+fn malformed_content_cannot_fall_back_after_consumption() {
+    #[derive(Debug)]
+    struct Lenient;
+    impl XmlElement for Lenient {
+        fn element_name(&self) -> Name<'_> {
+            "Root".into()
+        }
+        fn match_name(_: Name<'_>) -> Match {
+            Match::Fallback
+        }
+    }
+    impl<'de> XmlDecode<'de> for Lenient {
+        fn xml_decode(e: &mut ElementReader<'de, '_>) -> Result<Self, DecodeError> {
+            let _ignored = e.text::<u16>().unwrap_or_default();
+            Ok(Self)
+        }
+    }
+    assert!(matches!(
+        xml::from_str::<Lenient>("<Root>bad</Root>"),
+        Err(DecodeError::Value(ValueError::Invalid))
+    ));
+}

@@ -17,13 +17,51 @@
 //! while reader.next_event()?.is_some() {}
 //! # Ok::<(), xml::Error>(())
 //! ```
+//!
+//! Handwritten codecs choose the root name separately from its contents.
+//!
+//! ```
+//! use xml::{DecodeError, ElementReader, ElementWriter, EncodeError, Match, Name,
+//!           XmlDecode, XmlElement, XmlEncode};
+//!
+//! struct Channel(u16);
+//!
+//! impl XmlElement for Channel {
+//!     fn element_name(&self) -> Name<'_> { "Channel".into() }
+//!     fn match_name(name: Name<'_>) -> Match {
+//!         if name == "Channel".into() { Match::Exact } else { Match::None }
+//!     }
+//! }
+//! impl XmlEncode for Channel {
+//!     fn xml_encode(&self, e: &mut ElementWriter<'_>) -> Result<(), EncodeError> {
+//!         e.text(&self.0)
+//!     }
+//! }
+//! impl<'de> XmlDecode<'de> for Channel {
+//!     fn xml_decode(e: &mut ElementReader<'de, '_>) -> Result<Self, DecodeError> {
+//!         Ok(Self(e.text()?))
+//!     }
+//! }
+//! let channel = Channel::decode_exact(b"<Channel>42</Channel>")?;
+//! assert_eq!(channel.to_xml()?, "<Channel>42</Channel>");
+//! # Ok::<(), Box<dyn std::error::Error>>(())
+//! ```
 #![no_std]
 #![forbid(unsafe_code)]
 extern crate alloc;
+mod codec;
+mod decode;
+mod encode;
 mod reader;
+mod scalar;
 mod value;
 mod writer;
+
+pub use codec::{DecodeError, EncodeError, Match, XmlElement};
+pub use decode::{ElementReader, XmlDecode, from_slice, from_str};
+pub use encode::{ElementWriter, XmlEncode, to_vec};
 pub use reader::{Attribute, Element, Event, Limits, Reader, Tag};
+pub use scalar::{ValueError, ValueWriter, XmlDecodeValue, XmlEncodeValue};
 pub use writer::Writer;
 
 const XML: &str = "http://www.w3.org/XML/1998/namespace";

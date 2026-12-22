@@ -219,6 +219,9 @@ fn declaration(mut data: &str) -> Result<()> {
 }
 
 impl<'a> Reader<'a> {
+    pub(super) fn at_start(&self) -> bool {
+        self.failure.is_some() || self.rest.len() == self.size
+    }
     /// Use default resource bounds.
     #[must_use]
     pub fn new(bytes: &'a [u8]) -> Self {
