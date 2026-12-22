@@ -401,3 +401,20 @@ fn new_attribute_does_not_shadow_retained_prefix() {
     };
     assert_eq!(child.name(), Name::new("urn:old", "child"));
 }
+
+#[test]
+fn replay_expands_empty_children_and_keeps_source_prefixes() {
+    let input = br#"<s:Reading xmlns:s="urn:s" id='001'><s:b/><vendor/><s:a>02</s:a></s:Reading>"#;
+    let reading = Reading::capture_exact(input).unwrap();
+    assert_eq!(reading.to_bytes().unwrap(), input);
+    let encoder = xml::Encoder::new()
+        .prefix("urn:s", "different")
+        .unwrap()
+        .expand_empty(true)
+        .declaration(true);
+    let output = encoder.to_xml(&reading).unwrap();
+    assert_eq!(output.matches("<?xml").count(), 1);
+    assert!(output.ends_with(
+        r#"<s:Reading xmlns:s="urn:s" id='001'><s:b></s:b><vendor/><s:a>02</s:a></s:Reading>"#
+    ));
+}
