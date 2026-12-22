@@ -213,3 +213,56 @@ fn malformed_completed_tokens_before_truncation() {
         assert!(stream.receive(b"more").is_ok());
     }
 }
+
+#[test]
+fn split_names_and_checked_offsets_survive_compaction() {
+    #[xml(ns = "u", name = "項")]
+    struct Entry(String);
+    let input = "<前:項 xmlns:前='u'>測</前:項 >";
+    for split in 1..input.len() {
+        let mut stream = Decoder::default().stream();
+        stream
+            .receive(b"<Label>some preceding data for compaction</Label>")
+            .unwrap();
+        stream.receive(&input.as_bytes()[..split]).unwrap();
+        stream.next_borrowed::<Label>().unwrap().unwrap();
+        assert!(stream.peek::<Entry>().unwrap().is_none());
+        stream.receive(&input.as_bytes()[split..]).unwrap();
+        assert_eq!(stream.next_owned::<Entry>().unwrap().unwrap().0, "測");
+        stream.finish().unwrap();
+    }
+    let mut stream = Decoder::default().stream();
+    let first = b"<Label>abc\xe6";
+    stream.receive(first).unwrap();
+    assert!(stream.peek::<Label>().unwrap().is_none());
+    stream.receive(b"\xb8\xac\0</Label>").unwrap();
+    assert!(
+        matches!(stream.peek::<Label>(),Err(DecodeError::Xml(e)) if e.kind==ErrorKind::Character && e.offset==first.len()+2)
+    );
+}
+
+#[test]
+fn bulk_scans_respect_byte_limits_and_leave_the_suffix_unread() {
+    let text = "x".repeat(16384);
+    let input = format!("<Label>{text}</Label>");
+    let decoder = Decoder::builder()
+        .limits(Limits {
+            bytes: input.len(),
+            ..Limits::default()
+        })
+        .build()
+        .unwrap();
+    let mut batch = input.as_bytes().to_vec();
+    batch.push(0xff);
+    let (label, tail) = decoder.decode_prefix::<Label>(&batch).unwrap();
+    assert_eq!(label.0, text);
+    assert_eq!(tail, [0xff]);
+    for oversized in [
+        format!("<Label>{text}more than the limit</Label>"),
+        format!("<{text}more_than_the_limit/>"),
+    ] {
+        assert!(
+            matches!(decoder.decode_prefix::<Label>(oversized.as_bytes()),Err(DecodeError::Xml(e)) if e.kind==ErrorKind::Limit && e.offset==input.len())
+        );
+    }
+}

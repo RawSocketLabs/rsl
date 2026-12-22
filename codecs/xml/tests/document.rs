@@ -242,3 +242,25 @@ fn character_validation_preserves_byte_offsets_at_block_edges() {
         drain(Reader::new(input.as_bytes())).unwrap();
     }
 }
+
+#[test]
+fn unicode_tokens_resolve_late_declarations_and_reject_bad_names() {
+    let xml = "<前:項\t前:値 = '測'\r\n値='x' xmlns:前='u'></前:項 >";
+    let mut reader = Reader::new(xml.as_bytes());
+    let Some(Event::Start(e)) = reader.next_event().unwrap() else {
+        panic!()
+    };
+    assert_eq!(e.name(), Name::new("u", "項"));
+    assert_eq!(e.attribute(("u", "値")), Some("測"));
+    assert_eq!(e.attribute("値"), Some("x"));
+    drain(reader).unwrap();
+    for invalid in [
+        "<:項/>",
+        "<前:/>",
+        "<前:項:次/>",
+        "<項 前:='x'/>",
+        "<項 :値='x'/>",
+    ] {
+        assert_eq!(drain(Reader::new(invalid.as_bytes())), Err(K::Name));
+    }
+}

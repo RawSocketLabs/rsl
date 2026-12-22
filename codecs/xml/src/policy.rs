@@ -133,7 +133,16 @@ impl Decoder {
         &self,
         input: &'a [u8],
     ) -> Result<T, DecodeError> {
-        Reader::with_limits(input, self.limits).document(self.policy, None, None)
+        self.decode_frame(input, 0)
+    }
+
+    /// Decode a frame whose prefix has already passed XML character validation.
+    pub(crate) fn decode_frame<'a, T: XmlDecode<'a> + XmlElement>(
+        &self,
+        input: &'a [u8],
+        checked: usize,
+    ) -> Result<T, DecodeError> {
+        Reader::with_checked_prefix(input, self.limits, checked).document(self.policy, None, None)
     }
 
     /// Decode with path and byte offset diagnostics on failure.

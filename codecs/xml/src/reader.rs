@@ -162,11 +162,11 @@ pub struct Reader<'a> {
 type Result<T> = core::result::Result<T, K>;
 
 fn parts(s: &str) -> Result<(&str, &str)> {
-    let (p, l) = s.split_once(':').unwrap_or(("", s));
-    if !ncname(l) || (s.contains(':') && !ncname(p)) {
-        return Err(K::Name);
+    match s.split_once(':') {
+        Some((p, l)) if ncname(p) && ncname(l) => Ok((p, l)),
+        None if ncname(s) => Ok(("", s)),
+        _ => Err(K::Name),
     }
-    Ok((p, l))
 }
 
 fn take<'a>(s: &mut &'a str, end: &str) -> Result<&'a str> {
@@ -177,7 +177,8 @@ fn take<'a>(s: &mut &'a str, end: &str) -> Result<&'a str> {
 
 fn token<'a>(s: &mut &'a str) -> &'a str {
     let n = s
-        .find(|c| space(c) || matches!(c, '/' | '>' | '='))
+        .bytes()
+        .position(|b| matches!(b, b' ' | b'\t' | b'\r' | b'\n' | b'/' | b'>' | b'='))
         .unwrap_or(s.len());
     let (t, rest) = s.split_at(n);
     *s = rest;
@@ -279,6 +280,12 @@ impl<'a> Reader<'a> {
     /// Validate input size and encoding before parsing. Errors surface on the first read.
     #[must_use]
     pub fn with_limits(bytes: &'a [u8], limits: Limits) -> Self {
+        Self::with_checked_prefix(bytes, limits, 0)
+    }
+
+    /// Streaming has already checked XML characters through a UTF-8 boundary.
+    /// Reborrow the complete buffer as UTF-8 after any stream reallocations.
+    pub(crate) fn with_checked_prefix(bytes: &'a [u8], limits: Limits, checked: usize) -> Self {
         let input = if bytes.len() > limits.bytes {
             Err(Error {
                 kind: K::Limit,
@@ -291,10 +298,10 @@ impl<'a> Reader<'a> {
                     offset: e.valid_up_to(),
                 })
                 .and_then(|s| {
-                    if let Some(offset) = invalid_character(s) {
+                    if let Some(offset) = invalid_character(&s[checked..]) {
                         Err(Error {
                             kind: K::Character,
-                            offset,
+                            offset: checked + offset,
                         })
                     } else {
                         Ok(s)
@@ -428,8 +435,7 @@ impl<'a> Reader<'a> {
         Ok(Event::End(frame.tag))
     }
 
-    fn resolve(&self, qualified: &'a str, attr: bool) -> Result<Tag<'a>> {
-        let (prefix, _) = parts(qualified)?;
+    fn resolve(&self, qualified: &'a str, prefix: &str, attr: bool) -> Result<Tag<'a>> {
         let uri = if prefix == "xml" {
             Rc::from(XML)
         } else if attr && prefix.is_empty() {
@@ -456,7 +462,7 @@ impl<'a> Reader<'a> {
         let base = self.bindings.len();
         let s = &mut self.rest;
         let q = token(s);
-        parts(q)?;
+        let (prefix, _) = parts(q)?;
         let mut raw = Vec::new();
         loop {
             let separated = s.starts_with(space);
@@ -498,18 +504,24 @@ impl<'a> Reader<'a> {
                 }
                 self.bindings.push((prefix, Rc::from(value.as_ref())));
             } else {
-                raw.push((key, value, assignment));
+                // Both names borrow the assignment. Store offsets until all
+                // declarations are known instead of retaining three slices.
+                raw.push((key.len(), p.len(), value, assignment));
             }
         }
 
         // Declarations apply to the entire tag, including earlier attributes.
-        let tag = self.resolve(q, false)?;
+        let tag = self.resolve(q, prefix, false)?;
         let mut attributes = Vec::with_capacity(raw.len());
-        for (key, value, raw) in raw {
-            let attr = self.resolve(key, true)?;
-            if attributes.iter().any(|a: &Attribute| {
-                a.tag.name().local == attr.name().local && a.tag.uri == attr.uri
-            }) {
+        for (key_len, prefix_len, value, raw) in raw {
+            let key = &raw[..key_len];
+            let prefix = &key[..prefix_len];
+            let local = &key[prefix_len + usize::from(prefix_len != 0)..];
+            let attr = self.resolve(key, prefix, true)?;
+            if attributes
+                .iter()
+                .any(|a: &Attribute| a.tag.name().local == local && a.tag.uri == attr.uri)
+            {
                 return Err(K::Duplicate);
             }
             attributes.push(Attribute {

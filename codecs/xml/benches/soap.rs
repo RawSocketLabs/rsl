@@ -125,6 +125,9 @@ fn messages() {
         }
     }
 }
+#[xml(read_only)]
+struct X(String);
+
 fn primitives() {
     for n in [8, 32, 64, 128] {
         let attrs = (0..n).map(|i| format!("a{i:03}")).collect::<Vec<_>>();
@@ -159,5 +162,15 @@ fn primitives() {
     bench("utf8text", non_ascii.len(), || scan(non_ascii.as_bytes()));
     let x = format!("<X>{}</X>", "x".repeat(262_144));
     bench("text", x.len(), || scan(x.as_bytes()));
+    bench("streamtext", x.len(), || {
+        let mut stream = Decoder::default().stream();
+        for chunk in bb(x.as_bytes()).chunks(4096) {
+            stream.receive(chunk).unwrap();
+            if let Some(value) = stream.next_owned::<X>().unwrap() {
+                return value.0;
+            }
+        }
+        panic!()
+    });
     bench("textvalidate", x.len(), || Reader::new(bb(x.as_bytes())));
 }

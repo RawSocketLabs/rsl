@@ -5,8 +5,8 @@ use crate::{
 };
 use alloc::vec::Vec;
 
-fn validate_frame(input: &[u8], limits: Limits) -> Result<(), E> {
-    let mut reader = Reader::with_limits(input, limits);
+fn validate_frame(input: &[u8], limits: Limits, checked: usize) -> Result<(), E> {
+    let mut reader = Reader::with_checked_prefix(input, limits, checked);
     while reader.next_event()?.is_some() {}
     Ok(())
 }
@@ -24,6 +24,9 @@ enum State {
 
     /// Recognizing a markup introducer.
     Open,
+
+    /// Qualified name, possibly split across receives.
+    Name,
 
     /// Start or end tag, possibly inside a quoted value.
     Tag(u8),
@@ -44,6 +47,9 @@ struct Frame {
     /// Start of the current markup.
     start: usize,
 
+    /// End of the qualified name once the first delimiter arrives.
+    name_end: usize,
+
     /// Incomplete token.
     state: State,
 
@@ -62,10 +68,9 @@ impl Frame {
         if self.complete {
             return Ok(Some(self.pos));
         }
-        while let Some(&b) = input.get(self.pos) {
-            if self.pos >= limits.bytes {
-                return Err(error(K::Limit, self.pos));
-            }
+        let bounded = &input[..input.len().min(limits.bytes)];
+        while self.pos < bounded.len() {
+            let b = input[self.pos];
             self.pos += 1;
             let token = &input[self.start..self.pos];
             match self.state {
@@ -80,6 +85,11 @@ impl Frame {
                         return Err(error(K::Syntax, self.pos - 1));
                     }
                 }
+                State::Content if !self.stack.is_empty() => {
+                    // Text has no framing significance until the next markup.
+                    let rest = &bounded[self.pos..];
+                    self.pos += rest.iter().position(|&b| b == b'<').unwrap_or(rest.len());
+                }
                 State::Content => {}
                 State::Open => {
                     self.state = match token {
@@ -91,8 +101,24 @@ impl Frame {
                         _ if matches!(b, b'>' | b'<' | b' ' | b'\n' | b'\t' | b'\r') => {
                             return Err(error(K::Syntax, self.start));
                         }
-                        _ => State::Tag(0),
+                        _ => State::Name,
                     }
+                }
+                State::Name => {
+                    self.pos -= 1;
+                    let rest = &bounded[self.pos..];
+                    let Some(len) = rest.iter().position(|b| {
+                        matches!(
+                            b,
+                            b' ' | b'\t' | b'\r' | b'\n' | b'/' | b'>' | b'<' | b'\'' | b'"'
+                        )
+                    }) else {
+                        self.pos = bounded.len();
+                        break;
+                    };
+                    self.pos += len;
+                    self.name_end = self.pos;
+                    self.state = State::Tag(0);
                 }
                 State::Until(end) => {
                     if token.ends_with(end) && token.len() >= 2 * end.len() {
@@ -113,6 +139,13 @@ impl Frame {
                 State::Tag(_) => (),
             }
         }
+        if input.len() > limits.bytes {
+            return Err(error(K::Limit, self.pos));
+        }
+        self.check_tail(input, limits)
+    }
+
+    fn check_tail(&mut self, input: &[u8], limits: Limits) -> Result<Option<usize>, E> {
         let tail = &input[self.checked..];
         let valid = match core::str::from_utf8(tail) {
             Ok(s) => s,
@@ -147,7 +180,7 @@ impl Frame {
                 end = i;
             }
         }
-        let mut reader = Reader::with_limits(&input[..end], limits);
+        let mut reader = Reader::with_checked_prefix(&input[..end], limits, end);
         loop {
             match reader.next_event() {
                 Ok(Some(_)) => (),
@@ -160,11 +193,7 @@ impl Frame {
     fn close_tag(&mut self, input: &[u8], limits: Limits) -> Result<(), E> {
         let closing = input[self.start + 1] == b'/';
         let begin = self.start + 1 + usize::from(closing);
-        let len = input[begin..self.pos]
-            .iter()
-            .position(|b| b.is_ascii_whitespace() || matches!(b, b'/' | b'>'))
-            .ok_or(E::Unexpected)?;
-        let name = begin..begin + len;
+        let name = begin..self.name_end;
         if closing {
             if self
                 .stack
@@ -283,14 +312,17 @@ impl Stream {
             return Ok(None);
         };
         let input = &self.bytes[self.head..self.head + len];
-        self.decoder.decode_exact(input).map(Some).map_err(|err| {
-            // Dispatch may have stopped at the root before reaching malformed content.
-            if let Err(xml) = validate_frame(input, self.decoder.limits) {
-                self.failure = Some(xml);
-                return xml;
-            }
-            err
-        })
+        self.decoder
+            .decode_frame(input, self.frame.checked)
+            .map(Some)
+            .map_err(|err| {
+                // Dispatch may have stopped at the root before reaching malformed content.
+                if let Err(xml) = validate_frame(input, self.decoder.limits, self.frame.checked) {
+                    self.failure = Some(xml);
+                    return xml;
+                }
+                err
+            })
     }
     /// Borrow a complete message until the next stream mutation.
     /// # Errors
@@ -301,7 +333,7 @@ impl Stream {
         };
         let value = self
             .decoder
-            .decode_exact(&self.bytes[self.head..self.head + len])
+            .decode_frame(&self.bytes[self.head..self.head + len], self.frame.checked)
             .inspect_err(|&e| self.failure = Some(e))?;
         self.head += len;
         self.frame = Frame::default();
@@ -344,7 +376,7 @@ impl Stream {
         let len = self.boundary()?;
         let input = self.remaining();
         if let Some(end) = len {
-            validate_frame(&input[..end], self.decoder.limits)?;
+            validate_frame(&input[..end], self.decoder.limits, self.frame.checked)?;
             return Err(E::Undrained);
         }
         Err(self.frame.unfinished(input, self.decoder.limits))
