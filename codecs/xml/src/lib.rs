@@ -1,4 +1,7 @@
-//! Namespace-aware XML 1.0 primitives for complete UTF-8 documents.
+//! Namespace-aware XML 1.0 for complete documents and bounded UTF-8 streams.
+//! Use [`Document`] for indexed lookup, [`Reader`] for pull parsing or [`XmlDecode`]
+//! and [`XmlEncode`] for typed messages. [`Decoder`] controls retention and limits.
+//! [`Encoder`] configures output spelling and formatting.
 //! DTDs and external entities are unsupported.
 //!
 //! ```
@@ -58,18 +61,26 @@ pub use policy::{Decoder, DecoderBuilder, ExtensionPolicy, Fidelity};
 #[cfg(feature = "derive")]
 mod collection;
 mod decode;
+mod document;
+mod lexical;
+pub use document::{Document, NodeRef};
+pub use lexical::{Nullable, Preserved, RawText, XSI};
 mod encode;
+mod encoder;
+pub use encoder::Encoder;
 #[cfg(feature = "derive")]
 mod flatten;
 mod raw;
 pub use raw::RawElement;
 mod reader;
 mod scalar;
+mod stream;
+pub use stream::{Stream, decode_prefix};
 mod value;
 mod writer;
 
 pub use codec::{DecodeError, EncodeError, Match, XmlElement};
-pub use decode::{ElementReader, XmlDecode, from_slice, from_str};
+pub use decode::{ElementReader, LocatedError, XmlDecode, from_slice, from_str};
 pub use encode::{ElementWriter, XmlEncode, to_vec};
 pub use reader::{Attribute, Element, Event, Limits, Reader, Tag};
 pub use scalar::{ValueError, ValueWriter, XmlDecodeValue, XmlEncodeValue};
@@ -205,6 +216,64 @@ pub use mapping::{BuilderError, Case, Config};
 /// let bytes = device.to_bytes()?;
 /// assert_eq!(Device::decode_exact(&bytes)?.serial_number, "rx");
 /// # Ok::<(), Box<dyn std::error::Error>>(())
+/// ```
+///
+/// `from` generates conversions for single-field structs and enum variants
+/// with a unique input type. Repeated input types still use explicit variants.
+///
+/// ```
+/// use xml::{Case, Decoder, Document, xml};
+/// const SOAP: &str = "http://www.w3.org/2003/05/soap-envelope";
+/// #[xml(from, ns = "urn:radio")]
+/// #[derive(Debug, PartialEq)]
+/// enum Command { Reboot, SetChannel(u16) }
+/// #[xml(from, ns = SOAP, rename_all = Case::Pascal)]
+/// struct Envelope<T> {
+///     #[xml(wrapped)]
+///     body: T,
+/// }
+/// let command: Command = 42_u16.into();
+/// let request: Envelope<_> = command.into();
+/// let bytes = request.to_bytes()?;
+/// let doc = Document::parse(&bytes)?;
+/// let body = doc.root().child((SOAP, "Body"))?;
+/// assert_eq!(body.child(("urn:radio", "SetChannel"))?.text()?, "42");
+/// let mut stream = Decoder::default().stream();
+/// for chunk in bytes.chunks(5) { stream.receive(chunk)?; }
+/// let message = stream.next_owned::<Envelope<Command>>()?.unwrap();
+/// assert_eq!(message.body, Command::SetChannel(42));
+/// stream.finish()?;
+/// # Ok::<(), Box<dyn std::error::Error>>(())
+/// ```
+///
+/// A borrowed result keeps the stream buffer borrowed until its last use.
+///
+/// ```compile_fail
+/// #[xml::xml]
+/// struct Label<'a>(&'a str);
+/// let mut stream = xml::Decoder::default().stream();
+/// let label = stream.next_borrowed::<Label>().unwrap().unwrap();
+/// stream.receive(b"<Label/>").unwrap();
+/// println!("{}", label.0);
+/// ```
+///
+/// ```compile_fail
+/// #[xml::xml]
+/// struct Label<'a>(&'a str);
+/// let mut stream = xml::Decoder::default().stream();
+/// let _ = stream.next_owned::<Label<'static>>();
+/// ```
+///
+/// `Option<Nullable<T>>` distinguishes absence, explicit XML Schema nil and
+/// a present value. [`RawText`] and [`Preserved`] retain source spelling on child
+/// elements. Use `cdata` on a text or scalar child field for CDATA output.
+/// A scalar field with `with = module` calls `module::encode(&T)` for logical
+/// text and `module::decode(Cow<'de, str>)` to parse it. The functions return
+/// results with [`EncodeError`] and [`ValueError`] respectively.
+///
+/// ```compile_fail
+/// #[xml::xml]
+/// struct Invalid { #[xml(attribute, cdata)] value: String }
 /// ```
 ///
 /// Plain children use the field name. Use `element` for the nested type's identity or
@@ -404,6 +473,7 @@ pub use xml_macros::xml;
 pub mod __private {
     #[cfg(feature = "derive")]
     pub use crate::collection::*;
+    pub use crate::encode::CData;
     #[cfg(feature = "derive")]
     pub use crate::flatten::*;
     use crate::{ElementWriter, EncodeError, XmlElement, XmlEncode};

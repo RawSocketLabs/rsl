@@ -117,6 +117,7 @@ pub enum Event<'a> {
 }
 
 /// Open tag and scope restoration point.
+#[derive(Clone)]
 struct Frame<'a> {
     /// Original start tag.
     tag: Tag<'a>,
@@ -126,6 +127,7 @@ struct Frame<'a> {
 }
 
 /// Pull parser for a complete document. Drain to None to validate the suffix.
+#[derive(Clone)]
 pub struct Reader<'a> {
     /// Unconsumed document suffix.
     rest: &'a str,
@@ -309,6 +311,13 @@ impl<'a> Reader<'a> {
             failure: input.err(),
         }
     }
+    /// Inspect the next event without consuming input or changing budgets.
+    /// # Errors
+    /// Reports the same error as advancing the reader.
+    pub fn peek(&self) -> core::result::Result<Option<Event<'a>>, Error> {
+        self.clone().next_event()
+    }
+
     /// Advance one event.
     /// # Errors
     /// Malformed input and resource errors are terminal.

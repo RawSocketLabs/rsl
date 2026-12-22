@@ -18,6 +18,40 @@ pub trait XmlEncode {
         writer.element(self.element_name(), self)
     }
 
+    /// Write one document through the document hook.
+    /// # Errors
+    /// Propagates writer and model failures.
+    fn encode(&self, out: &mut Writer<'_>) -> Result<(), EncodeError>
+    where
+        Self: XmlElement + Sized,
+    {
+        self.encode_document(out)
+    }
+
+    /// Append one complete document, rolling back on error.
+    /// # Errors
+    /// Propagates encoding failures.
+    fn encode_into(&self, out: &mut Vec<u8>) -> Result<(), EncodeError>
+    where
+        Self: XmlElement + Sized,
+    {
+        crate::Encoder::new().encode_into(self, out)
+    }
+
+    /// Write a complete document to a slice without partial writes.
+    /// # Errors
+    /// Reports insufficient capacity or encoding failure.
+    fn encode_slice(&self, out: &mut [u8]) -> Result<usize, EncodeError>
+    where
+        Self: XmlElement + Sized,
+    {
+        let bytes = to_vec(self)?;
+        out.get_mut(..bytes.len())
+            .ok_or(EncodeError::InsufficientCapacity)?
+            .copy_from_slice(&bytes);
+        Ok(bytes.len())
+    }
+
     /// Encode a complete document to UTF-8 bytes.
     /// # Errors
     /// Propagates document encoding failures.
@@ -52,6 +86,8 @@ pub fn to_vec<T: XmlEncode + XmlElement>(value: &T) -> Result<Vec<u8>, EncodeErr
 
 /// Hide the output buffer lifetime and expose only balanced operations.
 pub(crate) trait Contents {
+    fn options(&self) -> &crate::Encoder;
+    fn lexical(&mut self, text: &str) -> Result<(), EncodeError>;
     fn restore(&mut self, _tag: &str, _attrs: &[u8], _body: &[u8]) -> Result<(), EncodeError> {
         Err(EncodeError::UnmatchedOwner)
     }
@@ -60,6 +96,12 @@ pub(crate) trait Contents {
     fn child(&mut self, n: Name<'_>, value: &dyn XmlEncode) -> Result<(), EncodeError>;
 }
 impl Contents for Writer<'_> {
+    fn options(&self) -> &crate::Encoder {
+        &self.options
+    }
+    fn lexical(&mut self, text: &str) -> Result<(), EncodeError> {
+        Ok(self.validated_text(text)?)
+    }
     fn restore(&mut self, tag: &str, attrs: &[u8], body: &[u8]) -> Result<(), EncodeError> {
         Ok(self.restore_tag(tag, attrs, body)?)
     }
@@ -99,13 +141,21 @@ pub struct ElementWriter<'a> {
     pub(crate) writer: &'a mut dyn Contents,
 }
 
-fn scalar<T: XmlEncodeValue + ?Sized>(value: &T) -> Result<String, EncodeError> {
+fn scalar<T: XmlEncodeValue + ?Sized>(value: &T, numeric: bool) -> Result<String, EncodeError> {
     let mut text = String::new();
-    value.encode_value(&mut ValueWriter::new(&mut text))?;
+    let mut out = ValueWriter::new(&mut text);
+    out.numeric = numeric;
+    value.encode_value(&mut out)?;
     Ok(text)
 }
 
 impl ElementWriter<'_> {
+    #[doc(hidden)]
+    #[must_use]
+    pub fn numeric_booleans(&self) -> bool {
+        self.writer.options().numeric
+    }
+
     /// Expanded name selected by the enclosing codec.
     #[must_use]
     pub fn name(&self) -> Name<'_> {
@@ -120,14 +170,25 @@ impl ElementWriter<'_> {
         name: impl Into<Name<'n>>,
         value: &T,
     ) -> Result<(), EncodeError> {
-        self.writer.attr(name.into(), &scalar(value)?)
+        self.writer
+            .attr(name.into(), &scalar(value, self.numeric_booleans())?)
     }
 
     /// Escape and write a scalar as text.
     /// # Errors
     /// Returns scalar errors or invalid content.
     pub fn text<T: XmlEncodeValue + ?Sized>(&mut self, value: &T) -> Result<(), EncodeError> {
-        self.writer.text(&scalar(value)?)
+        self.writer.text(&scalar(value, self.numeric_booleans())?)
+    }
+
+    /// Emit a scalar as CDATA, splitting delimiters and preserving carriage returns.
+    /// # Errors
+    /// Reports invalid values and XML characters.
+    pub fn cdata<T: XmlEncodeValue + ?Sized>(&mut self, value: &T) -> Result<(), EncodeError> {
+        self.writer.lexical(&crate::lexical::cdata(&scalar(
+            value,
+            self.numeric_booleans(),
+        )?)?)
     }
 
     /// Write a nested value using the field's name.
@@ -165,5 +226,14 @@ struct Scalar<'a, T: ?Sized>(&'a T);
 impl<T: XmlEncodeValue + ?Sized> XmlEncode for Scalar<'_, T> {
     fn xml_encode(&self, e: &mut ElementWriter<'_>) -> Result<(), EncodeError> {
         e.text(self.0)
+    }
+}
+
+/// Adapter for named CDATA fields.
+#[doc(hidden)]
+pub struct CData<'a, T: ?Sized>(pub &'a T);
+impl<T: XmlEncodeValue + ?Sized> XmlEncode for CData<'_, T> {
+    fn xml_encode(&self, e: &mut ElementWriter<'_>) -> Result<(), EncodeError> {
+        e.cdata(self.0)
     }
 }

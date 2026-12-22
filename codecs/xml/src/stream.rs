@@ -1,0 +1,341 @@
+//! Bounded incremental message framing. Only a complete prefix goes to the
+//! namespace-aware reader, so an incomplete UTF-8 suffix cannot poison it.
+use crate::{
+    DecodeError as E, Decoder, Error, ErrorKind as K, Limits, Reader, XmlDecode, XmlElement,
+};
+use alloc::vec::Vec;
+
+fn error(kind: K, offset: usize) -> E {
+    Error { kind, offset }.into()
+}
+
+/// Lexical state at the next byte to inspect.
+#[derive(Default, Clone, Copy)]
+enum State {
+    /// Between markup tokens.
+    #[default]
+    Content,
+
+    /// Recognizing a markup introducer.
+    Open,
+
+    /// Start or end tag, possibly inside a quoted value.
+    Tag(u8),
+
+    /// Processing instruction, CDATA or comment.
+    Until(&'static [u8]),
+}
+
+/// Offsets are relative to the unread slice, including after compaction.
+#[derive(Default)]
+struct Frame {
+    /// First unexamined byte.
+    pos: usize,
+
+    /// UTF-8 prefix already checked while awaiting more input.
+    checked: usize,
+
+    /// Start of the current markup.
+    start: usize,
+
+    /// Incomplete token.
+    state: State,
+
+    /// Byte ranges of open qualified names.
+    stack: Vec<core::ops::Range<usize>>,
+
+    /// Total element starts.
+    count: usize,
+
+    /// Completed boundary, retained until successful consumption.
+    complete: bool,
+}
+
+impl Frame {
+    fn scan(&mut self, input: &[u8], limits: Limits) -> Result<Option<usize>, E> {
+        if self.complete {
+            return Ok(Some(self.pos));
+        }
+        while let Some(&b) = input.get(self.pos) {
+            if self.pos >= limits.bytes {
+                return Err(error(K::Limit, self.pos));
+            }
+            self.pos += 1;
+            let token = &input[self.start..self.pos];
+            match self.state {
+                State::Content if b == b'<' => {
+                    self.start = self.pos - 1;
+                    self.state = State::Open;
+                }
+                State::Content
+                    if self.stack.is_empty() && !matches!(b, b' ' | b'\t' | b'\n' | b'\r') =>
+                {
+                    if self.pos > 3 || !b"\xef\xbb\xbf".starts_with(&input[..self.pos]) {
+                        return Err(error(K::Syntax, self.pos - 1));
+                    }
+                }
+                State::Content => {}
+                State::Open => {
+                    self.state = match token {
+                        b"<?" => State::Until(b"?>"),
+                        b"<!--" => State::Until(b"-->"),
+                        b"<![CDATA[" => State::Until(b"]]>"),
+                        s if b"<!--".starts_with(s) || b"<![CDATA[".starts_with(s) => State::Open,
+                        s if s.starts_with(b"<!") => return Err(error(K::Unsupported, self.start)),
+                        _ if matches!(b, b'>' | b'<' | b' ' | b'\n' | b'\t' | b'\r') => {
+                            return Err(error(K::Syntax, self.start));
+                        }
+                        _ => State::Tag(0),
+                    }
+                }
+                State::Until(end) => {
+                    if token.ends_with(end) && token.len() >= 2 * end.len() {
+                        self.state = State::Content;
+                    }
+                }
+                State::Tag(_) if b == b'<' => return Err(error(K::Syntax, self.pos - 1)),
+                State::Tag(0) if matches!(b, b'\'' | b'"') => self.state = State::Tag(b),
+                State::Tag(0) if b == b'>' => {
+                    self.close_tag(input, limits)?;
+                    self.state = State::Content;
+                    if self.stack.is_empty() {
+                        self.complete = true;
+                        return Ok(Some(self.pos));
+                    }
+                }
+                State::Tag(q) if q == b => self.state = State::Tag(0),
+                State::Tag(_) => (),
+            }
+        }
+        let tail = &input[self.checked..];
+        let valid = match core::str::from_utf8(tail) {
+            Ok(s) => s,
+            Err(e) if e.error_len().is_none() => {
+                core::str::from_utf8(&tail[..e.valid_up_to()]).map_err(|_| E::Unexpected)?
+            }
+            Err(e) => return Err(error(K::Character, self.checked + e.valid_up_to())),
+        };
+        if let Some(i) = valid.find(|c| !crate::character(c)) {
+            return Err(error(K::Character, self.checked + i));
+        }
+        self.checked += valid.len();
+        if self.pos == limits.bytes {
+            return Err(error(K::Limit, self.pos));
+        }
+        Ok(None)
+    }
+
+    // At EOF, validate all complete tokens without misclassifying a split
+    // start tag, reference or UTF-8 character as permanently malformed.
+    fn unfinished(&self, input: &[u8], limits: Limits) -> E {
+        let mut end = if matches!(self.state, State::Content) {
+            self.checked
+        } else {
+            self.start
+        };
+        if let Some(i) = input[..end]
+            .iter()
+            .rposition(|b| matches!(b, b'&' | b';' | b'>' | b'<'))
+        {
+            if input[i] == b'&' {
+                end = i;
+            }
+        }
+        let mut reader = Reader::with_limits(&input[..end], limits);
+        loop {
+            match reader.next_event() {
+                Ok(Some(_)) => (),
+                Err(e) if e.kind != K::Incomplete => return e.into(),
+                _ => return error(K::Incomplete, input.len()),
+            }
+        }
+    }
+
+    fn close_tag(&mut self, input: &[u8], limits: Limits) -> Result<(), E> {
+        let closing = input[self.start + 1] == b'/';
+        let begin = self.start + 1 + usize::from(closing);
+        let len = input[begin..self.pos]
+            .iter()
+            .position(|b| b.is_ascii_whitespace() || matches!(b, b'/' | b'>'))
+            .ok_or(E::Unexpected)?;
+        let name = begin..begin + len;
+        if closing {
+            if self
+                .stack
+                .pop()
+                .is_none_or(|open| input[open] != input[name])
+            {
+                return Err(error(K::Mismatch, self.start));
+            }
+        } else {
+            self.count += 1;
+            if self.stack.len() >= limits.depth || self.count > limits.elements {
+                return Err(error(K::Limit, self.start));
+            }
+            if input[self.pos - 2] != b'/' {
+                self.stack.push(name);
+            }
+        }
+        Ok(())
+    }
+}
+
+/// Consume a single XML element with its prolog, leaving every subsequent byte untouched.
+/// # Errors
+/// Reports incomplete input or decoding failure.
+pub fn decode_prefix<'a, T: XmlElement + XmlDecode<'a>>(
+    input: &'a [u8],
+) -> Result<(T, &'a [u8]), E> {
+    Decoder::default().decode_prefix(input)
+}
+impl Decoder {
+    /// Start an independent incremental decoder with these limits and policies.
+    #[must_use]
+    pub fn stream(&self) -> Stream {
+        Stream {
+            decoder: *self,
+            bytes: Vec::new(),
+            head: 0,
+            frame: Frame::default(),
+            failure: None,
+        }
+    }
+    /// Decode a single message and return its unread suffix.
+    /// # Errors
+    /// Reports incomplete input or decoding failure.
+    pub fn decode_prefix<'a, T: XmlElement + XmlDecode<'a>>(
+        &self,
+        input: &'a [u8],
+    ) -> Result<(T, &'a [u8]), E> {
+        let mut frame = Frame::default();
+        let end = frame
+            .scan(input, self.limits)?
+            .ok_or_else(|| frame.unfinished(input, self.limits))?;
+        Ok((self.decode_exact(&input[..end])?, &input[end..]))
+    }
+}
+
+/// A bounded sans-I/O stream. A decoding failure is terminal. Buffer-limit
+/// rejection by `receive` leaves all state intact so callers can drain first.
+pub struct Stream {
+    /// Reusable configuration.
+    decoder: Decoder,
+
+    /// Accumulated bytes.
+    bytes: Vec<u8>,
+
+    /// Start of unread input.
+    head: usize,
+
+    /// Progress through the current message.
+    frame: Frame,
+
+    /// Sticky parser or model failure.
+    failure: Option<E>,
+}
+impl Stream {
+    /// Append all bytes or none.
+    /// # Errors
+    /// Reports a previous failure or exhausted byte budget.
+    pub fn receive(&mut self, chunk: &[u8]) -> Result<(), E> {
+        if let Some(e) = self.failure {
+            return Err(e);
+        }
+        let pending = self.remaining().len();
+        if chunk.len() > self.decoder.limits.bytes - pending {
+            return Err(error(K::Limit, pending));
+        }
+        if self.head > 0
+            && (self.head >= pending || chunk.len() > self.decoder.limits.bytes - self.bytes.len())
+        {
+            self.bytes.copy_within(self.head.., 0);
+            self.bytes.truncate(pending);
+            self.head = 0;
+        }
+        self.bytes.extend_from_slice(chunk);
+        Ok(())
+    }
+    /// Unconsumed bytes including an incomplete message.
+    #[must_use]
+    pub fn remaining(&self) -> &[u8] {
+        &self.bytes[self.head..]
+    }
+    fn boundary(&mut self) -> Result<Option<usize>, E> {
+        if let Some(e) = self.failure {
+            return Err(e);
+        }
+        self.frame
+            .scan(&self.bytes[self.head..], self.decoder.limits)
+            .inspect_err(|&e| self.failure = Some(e))
+    }
+    /// Decode without consuming a complete message.
+    /// # Errors
+    /// Reports malformed or invalid input.
+    pub fn peek<'a, T: XmlElement + XmlDecode<'a>>(&'a mut self) -> Result<Option<T>, E> {
+        let Some(len) = self.boundary()? else {
+            return Ok(None);
+        };
+        self.decoder
+            .decode_exact(&self.bytes[self.head..self.head + len])
+            .map(Some)
+            .inspect_err(|&e| self.failure = Some(e))
+    }
+    /// Borrow a complete message until the next stream mutation.
+    /// # Errors
+    /// Reports malformed input or a type or policy mismatch.
+    pub fn next_borrowed<'a, T: XmlElement + XmlDecode<'a>>(&'a mut self) -> Result<Option<T>, E> {
+        let Some(len) = self.boundary()? else {
+            return Ok(None);
+        };
+        let value = self
+            .decoder
+            .decode_exact(&self.bytes[self.head..self.head + len])
+            .inspect_err(|&e| self.failure = Some(e))?;
+        self.head += len;
+        self.frame = Frame::default();
+        Ok(Some(value))
+    }
+    /// Return a message independent of the receive buffer.
+    /// # Errors
+    /// Reports malformed input or a type or policy mismatch.
+    pub fn next_owned<T: XmlElement + for<'de> XmlDecode<'de>>(&mut self) -> Result<Option<T>, E> {
+        self.next_borrowed()
+    }
+    /// Check for a clean end after draining messages. Trailing XML whitespace is accepted.
+    /// # Errors
+    /// Distinguishes malformed XML, a truncated frame and undrained messages.
+    pub fn finish(&mut self) -> Result<(), E> {
+        self.check_end().inspect_err(|&e| {
+            if !matches!(
+                e,
+                E::Undrained
+                    | E::Xml(Error {
+                        kind: K::Incomplete,
+                        ..
+                    })
+            ) {
+                self.failure = Some(e);
+            }
+        })
+    }
+    fn check_end(&mut self) -> Result<(), E> {
+        if let Some(e) = self.failure {
+            return Err(e);
+        }
+        if self
+            .remaining()
+            .iter()
+            .all(|b| matches!(b, b' ' | b'\t' | b'\r' | b'\n'))
+        {
+            return Ok(());
+        }
+        let len = self.boundary()?;
+        let input = self.remaining();
+        if let Some(end) = len {
+            let mut r = Reader::with_limits(&input[..end], self.decoder.limits);
+            while r.next_event()?.is_some() {}
+            return Err(E::Undrained);
+        }
+        Err(self.frame.unfinished(input, self.decoder.limits))
+    }
+}

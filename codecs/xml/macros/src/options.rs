@@ -34,6 +34,9 @@ impl Naming {
 /// Type-level mapping defaults.
 #[derive(Default)]
 pub(super) struct Container {
+    /// Opt into single-field conversions.
+    pub from: Option<Ident>,
+
     /// Root overrides.
     pub naming: Naming,
 
@@ -67,7 +70,9 @@ pub(super) struct Container {
 
 impl Container {
     pub(super) fn parse(&mut self, m: &ParseNestedMeta<'_>) -> Result<()> {
-        if m.path.is_ident("text") && self.kind == Kind::Child {
+        if m.path.is_ident("from") && self.from.is_none() {
+            self.from = m.path.get_ident().cloned();
+        } else if m.path.is_ident("text") && self.kind == Kind::Child {
             self.kind = Kind::Text;
         } else if m.path.is_ident("tag") {
             set(&mut self.tag, m)?;
@@ -162,6 +167,12 @@ pub(super) enum Kind {
 /// Direction and name overrides on one field.
 #[derive(Default)]
 pub(super) struct Options {
+    /// Request a CDATA section.
+    pub cdata: Option<Ident>,
+
+    /// Custom scalar conversion module.
+    pub with: Option<syn::Path>,
+
     /// Explicit fallback variant.
     pub other: Option<Ident>,
 
@@ -198,6 +209,14 @@ pub(super) struct Options {
 
 impl Options {
     fn parse(&mut self, m: &ParseNestedMeta<'_>) -> Result<()> {
+        if m.path.is_ident("with") && self.with.is_none() {
+            self.with = Some(m.value()?.parse()?);
+            return Ok(());
+        }
+        if m.path.is_ident("cdata") && self.cdata.is_none() {
+            self.cdata = m.path.get_ident().cloned();
+            return Ok(());
+        }
         if m.path.is_ident("other") && self.other.is_none() {
             self.other = m.path.get_ident().cloned();
             return Ok(());

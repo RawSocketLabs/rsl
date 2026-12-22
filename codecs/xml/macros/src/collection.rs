@@ -256,7 +256,7 @@ impl Field {
             };
             if seq.format == Format::List {
                 let sep = seq.separator();
-                quote!(#x::__private::write_list(items,#sep,limits.groups,|text|#emit)?;)
+                quote!(#x::__private::write_list(items,#sep,limits.groups,__xml_out.numeric_booleans(),|text|#emit)?;)
             } else {
                 let bin = seq.binary(x);
                 quote!(let text=&#bin.encode(items);#emit?;)

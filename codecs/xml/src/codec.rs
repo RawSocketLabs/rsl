@@ -83,6 +83,12 @@ pub enum DecodeError {
     /// Unexpected name or unconsumed content.
     Unexpected,
 
+    /// A complete message remains at end of stream.
+    Undrained,
+
+    /// A singleton field appeared more than once.
+    Duplicate,
+
     /// Required attribute or element absent.
     Missing,
 

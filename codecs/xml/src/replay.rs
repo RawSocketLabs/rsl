@@ -19,6 +19,9 @@ struct Merge<'a> {
     /// Opaque choice payload, mutually exclusive with modeled content.
     raw: Option<(Vec<u8>, Vec<u8>)>,
 
+    /// Inherited formatting for regenerated scalar values and new fields.
+    options: crate::Encoder,
+
     /// Source owner.
     node: &'a Node<'a>,
 
@@ -84,6 +87,7 @@ pub(crate) fn contents(
         return Err(E::UnmatchedOwner);
     }
     let mut merge = Merge {
+        options: out.writer.options().clone().declaration(false),
         raw: None,
         node,
         children: BTreeMap::new(),
@@ -190,6 +194,22 @@ impl Merge<'_> {
 }
 
 impl Contents for Merge<'_> {
+    fn options(&self) -> &crate::Encoder {
+        &self.options
+    }
+    fn lexical(&mut self, text: &str) -> Result<(), E> {
+        if self.text && self.node.text.is_some() {
+            return Ok(());
+        }
+        let raw = self.node.text.unwrap_or(text);
+        if let Some((usize::MAX, bytes)) = self.body.last_mut() {
+            crate::writer::append_lexical(bytes, raw);
+        } else {
+            self.body.push((usize::MAX, raw.as_bytes().to_vec()));
+        }
+        self.text = true;
+        Ok(())
+    }
     fn restore(&mut self, tag: &str, attrs: &[u8], body: &[u8]) -> Result<(), E> {
         if tag != self.node.tag.qualified || self.raw.is_some() {
             return Err(E::UnmatchedOwner);
@@ -257,7 +277,14 @@ impl Contents for Merge<'_> {
             escape(&mut bytes, text, false);
         }
         self.text = true;
-        self.body.push((usize::MAX, bytes));
+        if let Some((usize::MAX, prev)) = self.body.last_mut() {
+            crate::writer::append_lexical(
+                prev,
+                core::str::from_utf8(&bytes).map_err(|_| E::InvalidValue)?,
+            );
+        } else {
+            self.body.push((usize::MAX, bytes));
+        }
         Ok(())
     }
     fn child(&mut self, n: Name<'_>, value: &dyn XmlEncode) -> Result<(), E> {
@@ -269,7 +296,7 @@ impl Contents for Merge<'_> {
         {
             return Err(E::UnmatchedOwner);
         }
-        let mut writer = Writer::new(&mut bytes);
+        let mut writer = Writer::configured(&mut bytes, self.options.clone());
         let child = self
             .children
             .get_mut(n.namespace)

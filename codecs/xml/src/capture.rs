@@ -364,9 +364,7 @@ impl<T: XmlElement + XmlEncode> Decoded<'_, T> {
     /// # Errors
     /// Propagates document errors.
     pub fn encode_into(&self, out: &mut Vec<u8>) -> Result<(), EncodeError> {
-        let mut writer = Writer::new(out);
-        self.encode(&mut writer)?;
-        Ok(writer.finish()?)
+        XmlEncode::encode_into(self, out)
     }
     /// Write to a fixed buffer without changing it on insufficient capacity.
     /// # Errors

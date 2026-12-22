@@ -108,6 +108,16 @@ pub(super) fn parse(fields: &mut Fields) -> Result<Vec<Field>> {
             }
             opts.kind = Kind::Text;
         }
+        if (opts.with.is_some() || opts.cdata.is_some())
+            && (collection
+                || !matches!(opts.kind, Kind::Text | Kind::Child | Kind::Attribute)
+                || opts.kind == Kind::Attribute && opts.cdata.is_some())
+        {
+            return Err(syn::Error::new_spanned(
+                field,
+                "with requires a scalar, cdata requires text or a scalar child",
+            ));
+        }
         if opts.kind == Kind::Flatten
             && (count != Count::One
                 || opts.skip_if.is_some()
@@ -159,6 +169,14 @@ pub(super) fn parse(fields: &mut Fields) -> Result<Vec<Field>> {
 }
 
 impl Field {
+    fn scalar_read(&self, x: &Tokens, read: &Tokens) -> Tokens {
+        if let Some(m) = &self.opts.with {
+            quote!({let raw:#x::__private::Cow<'__xml_de,str>=#read?; #m::decode(raw)?})
+        } else {
+            quote!(#read?)
+        }
+    }
+
     pub(super) fn default(&self) -> Option<Tokens> {
         if let Some(expr) = &self.opts.default {
             Some(quote!(#expr))
@@ -179,11 +197,12 @@ impl Field {
 
     pub(super) fn bounds(&self, x: &Tokens, enc: &mut Generics, dec: &mut Generics) {
         let ty = &self.item;
-        let scalar = self.opts.sequence.format == Format::List
+        let scalar = self.opts.cdata.is_some()
+            || self.opts.sequence.format == Format::List
             || matches!(self.opts.kind, Kind::Attribute | Kind::Text);
         let named = self.opts.sequence.item.is_none()
             && matches!(self.opts.kind, Kind::Element | Kind::Wrapped);
-        if !self.opts.skip_write {
+        if !self.opts.skip_write && self.opts.with.is_none() {
             let pred = if self.opts.kind == Kind::Flatten {
                 parse_quote!(#ty:#x::__private::FlatEncode)
             } else if scalar {
@@ -198,7 +217,7 @@ impl Field {
                     .push(parse_quote!(#ty:#x::XmlElement));
             }
         }
-        if !self.opts.skip_read {
+        if !self.opts.skip_read && self.opts.with.is_none() {
             let pred = if self.opts.kind == Kind::Flatten {
                 parse_quote!(#ty:#x::__private::FlatDecode<'__xml_de>)
             } else if scalar {
@@ -237,6 +256,11 @@ impl Field {
         } else {
             let call = match self.opts.kind {
                 Kind::Flatten => quote!(#x::__private::FlatEncode::children(__xml_v,__xml_out)?;),
+                Kind::Child if self.opts.cdata.is_some() => {
+                    quote!(__xml_out.element(#name,&#x::__private::CData(__xml_v))?;)
+                }
+                Kind::Text if self.opts.cdata.is_some() => quote!(__xml_out.cdata(__xml_v)?;),
+                Kind::Child if self.opts.with.is_some() => quote!(__xml_out.value(#name,__xml_v)?;),
                 Kind::Child => quote!(__xml_out.element(#name,__xml_v)?;),
                 Kind::Attribute => quote!(__xml_out.attribute(#name,__xml_v)?;),
                 Kind::Text => quote!(__xml_out.text(__xml_v)?;),
@@ -245,6 +269,12 @@ impl Field {
                     quote!(__xml_out.element(#name,&#x::__private::Wrapped(::core::slice::from_ref(__xml_v)))?;)
                 }
             };
+            let convert = self
+                .opts
+                .with
+                .as_ref()
+                .map(|m| quote!(let __xml_v=&#m::encode(__xml_v)?;));
+            let call = quote!(#convert #call);
             match self.count {
                 Count::One => quote!({let __xml_v=#var;#call}),
                 Count::Optional => quote!(if let ::core::option::Option::Some(__xml_v)=#var{#call}),
@@ -314,12 +344,13 @@ impl Decode {
             return;
         }
         if f.opts.kind == Kind::Text {
-            self.values.push(quote!(__xml_in.text::<#ty>()?));
+            self.values.push(f.scalar_read(x, &quote!(__xml_in.text())));
             return;
         }
         if f.opts.kind == Kind::Attribute {
+            let read=f.opts.with.as_ref().map_or_else(||quote!(__xml_in.attribute::<#ty>(#name)),|m|quote!(__xml_in.attribute::<#x::__private::Cow<'__xml_de,str>>(#name).and_then(|v|#m::decode(v).map_err(#x::DecodeError::from))));
             self.late.extend(quote! {
-                let #var=match __xml_in.attribute::<#ty>(#name){
+                let #var=match #read{
                     Ok(v)=>Some(v),
                     Err(#x::DecodeError::Missing)=>None,
                     Err(err)=>return Err(err),
@@ -333,12 +364,14 @@ impl Decode {
                 quote!(if __xml_name==#name{#x::Match::Exact}else{#x::Match::None})
             };
             self.ranks.push(rank);
-            let read = if f.opts.kind == Kind::Wrapped {
+            let read = if f.opts.with.is_some() || f.opts.cdata.is_some() {
+                f.scalar_read(x, &quote!(__xml_child.text()))
+            } else if f.opts.kind == Kind::Wrapped {
                 quote!({
                     let mut item=None;
                     while __xml_child.next_child(|e|{
                         if <#ty as #x::XmlElement>::match_name(e.name())==#x::Match::None{return e.unknown();}
-                        if item.is_some(){return Err(#x::DecodeError::Unexpected);}
+                        if item.is_some(){return Err(#x::DecodeError::Duplicate);}
                         item=Some(e.decode::<#ty>()?);
                         Ok(())
                     })?.is_some(){}
@@ -350,7 +383,7 @@ impl Decode {
             self.init
                 .extend(quote!(let mut #var=::core::option::Option::<#ty>::None;));
             self.arms.push(quote!(Some(#index)=>{
-                    if #var.is_some(){return Err(#x::DecodeError::Unexpected);}
+                    if #var.is_some(){return Err(#x::DecodeError::Duplicate);}
                     #var=Some(#read);
                 },));
         }
@@ -596,7 +629,7 @@ impl Decode {
                 (
                     quote!(let mut #var=None;),
                     quote! {
-                        if #var.is_some(){return Err(#x::DecodeError::Unexpected);}
+                        if #var.is_some(){return Err(#x::DecodeError::Duplicate);}
                         let raw:#x::__private::Cow<'__xml_de,str>=#read?;
                         #var=Some(#bin.decode(&raw,(#limits).max)?);
                     },
@@ -611,7 +644,7 @@ impl Decode {
                         quote!(<#ty as #x::XmlElement>::match_name(e.name())!=#x::Match::None)
                     };
                     quote! {
-                        if #var.is_some(){return Err(#x::DecodeError::Unexpected);}
+                        if #var.is_some(){return Err(#x::DecodeError::Duplicate);}
                         let mut values=#x::__private::Vec::new();
                         while __xml_child.next_child(|e|{
                             if !(#matches){return e.unknown();}

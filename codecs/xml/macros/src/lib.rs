@@ -79,6 +79,9 @@ fn expand(args: Tokens, item: Tokens) -> Result<Tokens> {
     let (eg, _, ew) = enc.split_for_impl();
     let (dg, _, dw) = dec.split_for_impl();
     let check = (!scalar).then(|| choice_check(&input, &x));
+    if opts.from.is_some() {
+        build.extend(conversions(&input)?);
+    }
     let vis = &input.vis;
     let mut output = quote! {
         #input
@@ -89,6 +92,7 @@ fn expand(args: Tokens, item: Tokens) -> Result<Tokens> {
         }
     };
     if !opts.read_only {
+        let methods = encode_methods(vis, &x);
         output.extend(quote!{
         impl #eg #x::XmlEncode for #name #tg #ew{
             fn xml_encode(&self,__xml_out:&mut #x::ElementWriter<'_>)->::core::result::Result<(),#x::EncodeError>{
@@ -96,10 +100,7 @@ fn expand(args: Tokens, item: Tokens) -> Result<Tokens> {
             }
         }
         impl #eg #name #tg #ew{
-            #[doc="Encode a UTF-8 document.\n\n# Errors\nPropagates XML encoding failures."]
-            #vis fn to_bytes(&self)->::core::result::Result<#x::__private::Vec<u8>,#x::EncodeError>{#x::to_vec(self)}
-            #[doc="Encode an XML string.\n\n# Errors\nPropagates XML encoding failures."]
-            #vis fn to_xml(&self)->::core::result::Result<#x::__private::String,#x::EncodeError>{#x::XmlEncode::to_xml(self)}
+            #methods
         }
     });
     }
@@ -204,6 +205,9 @@ fn decode_methods(vis: &syn::Visibility, x: &Tokens) -> Tokens {
                 #[doc="Decode with document metadata.\n\n# Errors\nReports invalid XML and mapping errors."]
                 #vis fn capture_exact<'__xml_de>(input:&'__xml_de [u8])->::core::result::Result<#x::Decoded<'__xml_de,Self>,#x::DecodeError>
                 where Self:#x::XmlDecode<'__xml_de>{Self::decoder().capture_exact(input)}
+                #[doc="Decode the first complete element and return the unread suffix.\n\n# Errors\nReports incomplete XML and mapping failures."]
+                #vis fn decode_prefix<'__xml_de>(input:&'__xml_de [u8])->::core::result::Result<(Self,&'__xml_de [u8]),#x::DecodeError>
+                where Self:#x::XmlDecode<'__xml_de>{#x::decode_prefix(input)}
                 #[doc="Decode a complete document.\n\n# Errors\nReports malformed XML and mapping failures."]
                 #vis fn decode_exact<'__xml_de>(input:&'__xml_de [u8])->::core::result::Result<Self,#x::DecodeError>
                 where Self:#x::XmlDecode<'__xml_de>{#x::from_slice(input)}
@@ -229,4 +233,65 @@ fn root_name(opts: &Container, input: &DeriveInput, x: &Tokens) -> Result<Tokens
     let root = quote!(#x::Name::new(__xml_config.ns,#local));
 
     Ok(root)
+}
+
+// Identical input types cannot select a variant. Rust coherence also rejects
+// overlapping generic instantiations or aliases that syntax cannot resolve.
+fn conversions(input: &DeriveInput) -> Result<Tokens> {
+    let name = &input.ident;
+    let (ig, tg, wc) = input.generics.split_for_impl();
+    let mut candidates = Vec::new();
+    match &input.data {
+        Data::Enum(e) => {
+            for v in &e.variants {
+                let id = &v.ident;
+                candidates.push((quote!(Self::#id), &v.fields));
+            }
+        }
+        Data::Struct(s) if s.fields.len() == 1 => candidates.push((quote!(Self), &s.fields)),
+        _ => {
+            return Err(syn::Error::new_spanned(
+                name,
+                "from requires an enum or a single-field struct",
+            ));
+        }
+    }
+    let mut unique = std::collections::BTreeMap::new();
+    for (ctor, fields) in candidates {
+        if fields.len() != 1 {
+            continue;
+        }
+        let field = fields.iter().next().unwrap();
+        let ty = &field.ty;
+        let expr = field
+            .ident
+            .as_ref()
+            .map_or_else(|| quote!(#ctor(value)), |id| quote!(#ctor{#id:value}));
+        unique
+            .entry(quote!(#ty).to_string())
+            .and_modify(|arm| *arm = Tokens::new())
+            .or_insert_with(|| {
+                quote! {
+                    impl #ig ::core::convert::From<#ty> for #name #tg #wc{
+                        fn from(value:#ty)->Self{#expr}
+                    }
+                }
+            });
+    }
+    Ok(unique.into_values().collect())
+}
+
+fn encode_methods(vis: &syn::Visibility, x: &Tokens) -> Tokens {
+    quote! {
+                #[doc="Write a document.\n\n# Errors\nPropagates encoder failures."]
+                #vis fn encode(&self,out:&mut #x::Writer<'_>)->::core::result::Result<(),#x::EncodeError>{#x::XmlEncode::encode(self,out)}
+                #[doc="Append a document.\n\n# Errors\nPropagates encoder failures."]
+                #vis fn encode_into(&self,out:&mut #x::__private::Vec<u8>)->::core::result::Result<(),#x::EncodeError>{#x::XmlEncode::encode_into(self,out)}
+                #[doc="Write a document to a slice.\n\n# Errors\nReports capacity and encoder failures."]
+                #vis fn encode_slice(&self,out:&mut [u8])->::core::result::Result<usize,#x::EncodeError>{#x::XmlEncode::encode_slice(self,out)}
+                #[doc="Encode a UTF-8 document.\n\n# Errors\nPropagates XML encoding failures."]
+                #vis fn to_bytes(&self)->::core::result::Result<#x::__private::Vec<u8>,#x::EncodeError>{#x::to_vec(self)}
+                #[doc="Encode an XML string.\n\n# Errors\nPropagates XML encoding failures."]
+                #vis fn to_xml(&self)->::core::result::Result<#x::__private::String,#x::EncodeError>{#x::XmlEncode::to_xml(self)}
+    }
 }

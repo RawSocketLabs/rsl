@@ -44,7 +44,11 @@ impl Bounds {
     }
 }
 
-fn join<T: XmlEncodeValue>(items: &[T], sep: Option<&str>) -> Result<String, EncodeError> {
+fn join<T: XmlEncodeValue>(
+    items: &[T],
+    sep: Option<&str>,
+    numeric: bool,
+) -> Result<String, EncodeError> {
     let mut text = String::new();
     let delimiter = sep.unwrap_or(" ");
     if delimiter.is_empty() {
@@ -52,7 +56,9 @@ fn join<T: XmlEncodeValue>(items: &[T], sep: Option<&str>) -> Result<String, Enc
     }
     for (i, item) in items.iter().enumerate() {
         let start = text.len();
-        item.encode_value(&mut ValueWriter::new(&mut text))?;
+        let mut out = ValueWriter::new(&mut text);
+        out.numeric = numeric;
+        item.encode_value(&mut out)?;
         let end = text.len();
         if start == end || (sep.is_none() && text[start..].contains(space)) {
             return Err(EncodeError::InvalidValue);
@@ -77,16 +83,17 @@ pub fn write_list<T: XmlEncodeValue>(
     items: &[T],
     sep: Option<&str>,
     groups: Groups,
+    numeric: bool,
     mut emit: impl FnMut(&str) -> Result<(), EncodeError>,
 ) -> Result<(), EncodeError> {
     match groups {
-        Groups::Single => emit(&join(items, sep)?)?,
+        Groups::Single => emit(&join(items, sep, numeric)?)?,
         Groups::Size(n) => {
             if n == 0 {
                 return Err(EncodeError::InvalidValue);
             }
             for group in items.chunks(n) {
-                emit(&join(group, sep)?)?;
+                emit(&join(group, sep, numeric)?)?;
             }
         }
         Groups::Count(n) => {
@@ -97,7 +104,7 @@ pub fn write_list<T: XmlEncodeValue>(
             for i in 0..n {
                 let size = items.len() / n + usize::from(i < items.len() % n);
                 let (group, tail) = rest.split_at(size);
-                emit(&join(group, sep)?)?;
+                emit(&join(group, sep, numeric)?)?;
                 rest = tail;
             }
         }

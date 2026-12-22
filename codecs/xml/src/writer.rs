@@ -1,10 +1,16 @@
-use crate::{Error, ErrorKind as K, Name, XML, XMLNS, character, ncname};
+use crate::{Encoder, Error, ErrorKind as K, Name, XML, XMLNS, character, ncname};
 use alloc::{format, string::String, vec::Vec};
 
 /// One open output element.
 struct Frame {
     /// Buffer position before the opening delimiter.
     offset: usize,
+
+    /// Pending indentation points, discarded for mixed content.
+    children: Vec<usize>,
+
+    /// Character data forbids whitespace insertion.
+    mixed: bool,
 
     /// Serialized name for the end tag.
     name: String,
@@ -22,6 +28,12 @@ struct Frame {
 /// Writes a single document to a caller-owned buffer, appending to existing bytes.
 /// Generated prefixes are scoped to their declaring tag.
 pub struct Writer<'a> {
+    /// Output settings.
+    pub(crate) options: Encoder,
+
+    /// Whitespace insertions deferred until mixed content is known.
+    breaks: Vec<(usize, usize)>,
+
     /// Output storage.
     out: &'a mut Vec<u8>,
 
@@ -51,14 +63,25 @@ impl<'a> Writer<'a> {
     /// Append a new document.
     #[must_use]
     pub fn new(out: &'a mut Vec<u8>) -> Self {
+        Self::configured(out, Encoder::default())
+    }
+    pub(crate) fn configured(out: &'a mut Vec<u8>, options: Encoder) -> Self {
+        if options.declaration {
+            out.extend_from_slice(br#"<?xml version="1.0" encoding="UTF-8"?>"#);
+            if options.indent > 0 {
+                out.push(b'\n');
+            }
+        }
         Self {
+            options,
+            breaks: Vec::new(),
             out,
             stack: Vec::new(),
             root: false,
         }
     }
     pub(crate) fn replay(&mut self, bytes: &[u8]) -> Result<(), Error> {
-        if self.root {
+        if self.root || self.options != Encoder::default() {
             return Err(self.error(K::State));
         }
         self.root = true;
@@ -132,19 +155,44 @@ impl<'a> Writer<'a> {
         }
         self.root = true;
         self.seal();
+        if self.options.indent > 0 {
+            if let Some(parent) = self.stack.last_mut() {
+                parent.children.push(self.out.len());
+            }
+        }
         let name = match n.namespace {
             "" => String::from(n.local),
             XML => format!("xml:{}", n.local),
-            _ => format!("n:{}", n.local),
+            _ => {
+                let mut name = if let Some((_, p)) = self
+                    .options
+                    .prefixes
+                    .iter()
+                    .find(|(uri, _)| uri == n.namespace)
+                {
+                    p.clone()
+                } else {
+                    let mut prefix = String::from("n");
+                    while self.options.prefixes.iter().any(|p| p.1 == prefix) {
+                        prefix.push('_');
+                    }
+                    prefix
+                };
+                name.push(':');
+                name.push_str(n.local);
+                name
+            }
         };
         let offset = self.out.len();
         self.out.push(b'<');
         self.out.extend_from_slice(name.as_bytes());
         if !matches!(n.namespace, "" | XML) {
-            self.binding("n", n.namespace);
+            self.binding(name.split_once(':').unwrap_or_default().0, n.namespace);
         }
         self.stack.push(Frame {
             offset,
+            children: Vec::new(),
+            mixed: false,
             name,
             attributes: Vec::new(),
             restored: false,
@@ -180,8 +228,22 @@ impl<'a> Writer<'a> {
             "" => self.out.push(b' '),
             XML => self.out.extend_from_slice(b" xml:"),
             ns => {
-                let prefix = format!("a{index}");
-                self.binding(&prefix, ns);
+                let mut prefix = format!("a{index}");
+                if let Some((_, preferred)) =
+                    self.options.prefixes.iter().find(|(uri, _)| uri == ns)
+                {
+                    prefix.clone_from(preferred);
+                    if !f.name.starts_with(&format!("{prefix}:"))
+                        && !f.attributes[..index - 1].iter().any(|a| a.0 == ns)
+                    {
+                        self.binding(&prefix, ns);
+                    }
+                } else {
+                    while self.options.prefixes.iter().any(|p| p.1 == prefix) {
+                        prefix.push('_');
+                    }
+                    self.binding(&prefix, ns);
+                }
                 self.out.extend_from_slice(format!(" {prefix}:").as_bytes());
             }
         }
@@ -189,6 +251,18 @@ impl<'a> Writer<'a> {
         self.out.extend_from_slice(b"=\"");
         escape(self.out, value, true);
         self.out.push(b'"');
+        Ok(())
+    }
+
+    pub(crate) fn validated_text(&mut self, text: &str) -> Result<(), Error> {
+        if self.stack.is_empty() {
+            return Err(self.error(K::State));
+        }
+        if let Some(frame) = self.stack.last_mut() {
+            frame.mixed = true;
+        }
+        self.seal();
+        append_lexical(self.out, text);
         Ok(())
     }
 
@@ -202,8 +276,16 @@ impl<'a> Writer<'a> {
         if !text.chars().all(character) {
             return Err(self.error(K::Character));
         }
+        if let Some(frame) = self.stack.last_mut() {
+            frame.mixed = true;
+        }
         self.seal();
-        escape(self.out, text, false);
+        if self.out.ends_with(b"\r") && text.starts_with('\n') {
+            self.out.extend_from_slice(b"&#10;");
+            escape(self.out, &text[1..], false);
+        } else {
+            escape(self.out, text, false);
+        }
         Ok(())
     }
 
@@ -212,9 +294,18 @@ impl<'a> Writer<'a> {
     /// Rejects an unmatched end.
     pub fn end(&mut self) -> Result<(), Error> {
         let f = self.stack.pop().ok_or_else(|| self.error(K::State))?;
-        if f.pending {
+        if !f.mixed && !f.children.is_empty() {
+            let depth = self.stack.len();
+            self.breaks
+                .extend(f.children.into_iter().map(|i| (i, depth + 1)));
+            self.breaks.push((self.out.len(), depth));
+        }
+        if f.pending && !self.options.expand {
             self.out.extend_from_slice(b"/>");
         } else {
+            if f.pending {
+                self.out.push(b'>');
+            }
             self.out.extend_from_slice(b"</");
             self.out.extend_from_slice(f.name.as_bytes());
             self.out.push(b'>');
@@ -225,11 +316,44 @@ impl<'a> Writer<'a> {
     /// Release the output buffer after checking document completeness.
     /// # Errors
     /// Requires one closed root.
-    pub fn finish(self) -> Result<(), Error> {
+    pub fn finish(mut self) -> Result<(), Error> {
         if self.root && self.stack.is_empty() {
+            if !self.breaks.is_empty() {
+                self.breaks.sort_unstable();
+                let start = self.breaks[0].0;
+                let tail = self.out.split_off(start);
+                let mut prev = start;
+                for (at, depth) in self.breaks {
+                    self.out.extend_from_slice(&tail[prev - start..at - start]);
+                    self.out.push(b'\n');
+                    self.out.extend(core::iter::repeat_n(
+                        b' ',
+                        depth * usize::from(self.options.indent),
+                    ));
+                    prev = at;
+                }
+                self.out.extend_from_slice(&tail[prev - start..]);
+            }
             Ok(())
         } else {
             Err(self.error(K::Incomplete))
         }
+    }
+}
+
+// Escaping a leading greater-than sign keeps adjacent character data from
+// spelling the forbidden CDATA terminator across separate writer calls.
+pub(crate) fn append_lexical(out: &mut Vec<u8>, text: &str) {
+    if out.ends_with(b"\r") && text.starts_with('\n') {
+        out.extend_from_slice(b"&#10;");
+        out.extend_from_slice(&text.as_bytes()[1..]);
+    } else if out.ends_with(b"]]") && text.starts_with('>') {
+        out.extend_from_slice(b"&gt;");
+        out.extend_from_slice(&text.as_bytes()[1..]);
+    } else if out.ends_with(b"]") && text.starts_with("]>") {
+        out.extend_from_slice(b"]&gt;");
+        out.extend_from_slice(&text.as_bytes()[2..]);
+    } else {
+        out.extend_from_slice(text.as_bytes());
     }
 }

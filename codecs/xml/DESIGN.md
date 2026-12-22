@@ -1,6 +1,6 @@
 # XML public API design
 
-Draft for review · 2026-12-21 · proposed Rust API, no implementation yet
+Implementation review · UTF-8 XML 1.0 · Rust 1.85 · `no_std` + `alloc`
 
 ```rust
 let request: Envelope<_> = Command::SetChannel(42).into();
@@ -10,6 +10,13 @@ assert_eq!(received.body, Command::SetChannel(42));
 ```
 
 A protocol author defines a message once. The same definition works as a document root, a named field or an operation inside a generic envelope. The XML runtime owns names, text, structure and storage. A separate SOAP crate owns envelope rules, faults, headers and HTTP binding. Service crates own operations and response types.
+
+## Review guide
+
+- [End-to-end tests](tests/stream.rs) exercise the same message through conversion, typed decoding, document navigation and incremental input. The framing tests split a SOAP envelope at every byte and feed it one byte at a time.
+- [Field tests](tests/values.rs) cover explicit nil, empty values, original spelling, custom scalar codecs and CDATA. [Collection tests](tests/collections.rs) and [flatten tests](tests/flatten.rs) cover representation rules.
+- [Choice tests](tests/choice.rs) cover enum dispatch, including raw vendor commands. [Policy tests](tests/policy.rs) cover unknown attributes and subtrees, immutable replay, namespace restoration and runtime overrides.
+- [Crate documentation](src/lib.rs) includes executable examples and rejected declarations. Run `cargo test -p xml -p xml-macros` from the workspace. The default `derive` feature enables the macro. Handwritten codecs and document access also work without it.
 
 ## One message at three levels
 
@@ -24,7 +31,7 @@ const SERVICE: Config = Config::new()
     .namespace(DEVICE)
     .rename_all(Case::Pascal);
 
-#[xml(config = SERVICE)]
+#[xml(from, config = SERVICE)]
 #[derive(Debug, PartialEq)]
 enum Command {
     GetDeviceInformation,
@@ -34,17 +41,14 @@ enum Command {
 }
 
 // Minimal body-only example. The SOAP implementation also handles headers.
-#[xml(ns = SOAP, rename_all = Case::Pascal)]
+#[xml(from, ns = SOAP, rename_all = Case::Pascal)]
 struct Envelope<T> {
     #[xml(wrapped)]
     body: T,
 }
 
-impl<T> From<T> for Envelope<T> {
-    fn from(body: T) -> Self {
-        Self { body }
-    }
-}
+let command: Command = 42_u16.into();
+let request: Envelope<_> = command.into();
 ```
 
 One possible encoding of the opening example is
@@ -143,7 +147,11 @@ Chunk sizes are positive and mutually exclusive. Reject incompatible directives 
 
 `text` maps element content, `cdata` requests CDATA output, `with` selects a custom codec. `#[xr(...)]` and `#[xw(...)]` override shared directives in one direction. Field `read_only` omits output, `write_only` omits input, `skip` omits both and `skip_if` conditionally omits output. Fields excluded from decoding use `Default` or an explicit `default` expression. Generate trait bounds only for directions and fields that use them.
 
-Enums default to element choices. `#[xml(text)]` maps variant names to text. `#[xml(tag = "type", attribute)]` selects an attribute discriminator. Unknown discriminators fail unless an explicit `#[xml(other)]` variant accepts them. Ignoring unrelated extensions cannot invent an enum value. Opt-in `from` generates infallible conversions for unambiguous single-field variants.
+Enums default to element choices. `#[xml(text)]` maps variant names to text. `#[xml(tag = "type", attribute)]` selects an attribute discriminator. Unknown discriminators fail unless an explicit `#[xml(other)]` variant accepts them. Ignoring unrelated extensions cannot invent an enum value. Opt-in `from` generates conversions for single-field structs and unambiguous single-field variants. Repeated identical input types have no generated conversion. Rust coherence checks aliases and generic overlaps. A conversion constructs the value. Representation constraints are checked on encoding.
+
+A unit fallback discards the unknown discriminator and emits its own name. Use `Unknown(String)` to keep an unfamiliar text value or selector and `Unknown(RawElement)` for an owned, validated element subtree. A tagged string fallback keeps its selector, applies extension policy to child elements and attributes and discards unmodeled text. Missing selectors and failed known payloads remain errors.
+
+`#[xml(with = hex)]` invokes `hex::encode(&T) -> Result<String, EncodeError>` and `hex::decode(Cow<'de, str>) -> Result<T, ValueError>` for scalar attributes, text and named children. The writer escapes the returned text. `#[xml(cdata)]` applies to a scalar child or a text field. CDATA output splits embedded terminators and preserves carriage returns.
 
 ## Runtime and policy
 
@@ -203,7 +211,7 @@ let semantic = reply.into_inner().to_bytes()?;
 
 At the document boundary, Exact replays the input, Preserved applies retained spelling and order, and Semantic emits modeled values. All three honor preserved extensions. `as_bytes()` reports unavailable input unless the original bytes were retained. Reject incompatible formatting or embedding requests when exact replay is required. A complete captured document cannot be inserted verbatim as element contents.
 
-Resolve structural settings from field, type, shared constant and crate defaults in that order. Runtime configuration takes only the policy portion of a shared constant. Explicit runtime overrides take priority across the document. Otherwise each type uses its own declared settings, inheriting unspecified policy from the parent. A nested exact requirement retains the whole input. Local extension rules stay local.
+Resolve structural settings from field, type, shared constant and crate defaults in that order. Runtime configuration takes only the policy portion of a shared constant. Explicit runtime overrides take priority across the document. Otherwise each type uses its own declared settings, inheriting unspecified policy from the parent. A nested exact requirement retains the whole input. Local extension rules stay local. Flattened records share a tag and combine requirements using Deny before Preserve before Ignore and Exact before Preserved before Semantic. Decoder overrides still win. The index budget defaults to 100,000 entries and is configurable with `max_extensions`.
 
 - `decode_exact` always returns T and requires one complete document. Report a policy conflict if a visited type requires metadata that would be lost. Suggest `capture_exact` in that diagnostic.
 - `capture_exact` always returns `Decoded`. The suffix describes input consumption. Use `Fidelity::Exact` to guarantee original bytes.
@@ -288,18 +296,18 @@ for chunk in chunks {
 stream.finish()?;
 ```
 
-Proposed methods on the stream, with bodies omitted.
+The stream borrows its own internal buffer. Its main entry points are shown below with bodies omitted.
 
 ```rust
 pub fn receive(&mut self, chunk: &[u8]) -> Result<(), DecodeError>;
 
 pub fn next_borrowed<'de, T>(&'de mut self) -> Result<Option<T>, DecodeError>
 where
-    T: XmlDecode<'de>;
+    T: XmlElement + XmlDecode<'de>;
 
 pub fn next_owned<T>(&mut self) -> Result<Option<T>, DecodeError>
 where
-    T: for<'de> XmlDecode<'de>;
+    T: XmlElement + for<'de> XmlDecode<'de>;
 
 pub fn remaining(&self) -> &[u8];
 pub fn finish(&mut self) -> Result<(), DecodeError>;
@@ -309,9 +317,13 @@ A result borrowing input prevents buffer mutation until its last use. The higher
 
 `receive` accepts the whole chunk or reports an error before exceeding the buffer limit. Keep parsing progress across splits within UTF-8, entities and closing tags. Return `Ok(None)` for insufficient input and an error for malformed input. Consume one complete element at a time and expose unread bytes through `remaining`. After draining messages, `finish` accepts a clean boundary and reports truncated input separately from an undrained complete message. A complete HTTP body can go straight to `decode_exact` or `capture_exact`.
 
-Start with UTF-8, no_std plus alloc, no unsafe code, no DTD processing or external resolution. Bound bytes, depth, attributes, elements and text. Keep syntax and namespace checks active under every extension policy. Decode errors carry a structured kind, byte offset and path such as `/Envelope/Body/SetChannel`. Distinguish incomplete input, malformed XML, invalid scalar, duplicate or missing field, unknown name, policy conflict and exceeded limit. Keep encode and scalar errors distinguishable. Macro errors should point to the conflicting declaration.
+A frame ends at the closing delimiter of the root. Bytes after it belong to the next frame, including inter-message whitespace. `finish()` accepts trailing XML whitespace. For documents with epilog comments or processing instructions, use complete-document decoding. A failed receive leaves pending bytes unchanged. A malformed message or model error latches the failure. Framing advances incrementally and the typed reader validates each complete message.
 
-## First implementation checks
+`Decoder::decode_located` and `capture_located` add a byte offset and local-name path such as `/Envelope/Body/SetChannel` to the regular error kind. Syntax failures use the parser token offset. Model errors point to the innermost failing element. Regular decoding keeps the compact, matchable `DecodeError`.
+
+`Encoder::new().declaration(true).indent(2).prefix(SOAP, "s")?` configures document output. `expand_empty(true)` selects paired tags and `numeric_booleans(true)` emits 1 and 0. Indentation is deferred until element-only content is known. Restored fragments keep source namespace bindings and layout. Exact replay rejects nondefault formatting. Slice output uses a temporary buffer to avoid partial writes on capacity failure.
+
+## Review checklist
 
 1. Decode the example at every split. Change prefixes and confirm identical dispatch. Change the operation URI and expect failure.
 2. Map one Endpoint under Source and Destination. Check an unqualified attribute and a child with a reset default namespace.
@@ -323,4 +335,4 @@ Start with UTF-8, no_std plus alloc, no unsafe code, no DTD processing or extern
 8. Place a fallback before and after a known field. Reject ties and malformed known content. Exercise separate scalar and element implementations on one type.
 9. Compile a borrowed message used before the next receive. Reject use across a buffer mutation and borrowed output from `next_owned`. Drain two messages from one chunk and finish with a truncated third.
 
-Build reader and writer primitives first, then manual typed mappings, then macro generation against the same fixtures. Keep SOAP, WSDL, schema generation and signature processing outside the XML crate.
+SOAP envelope validation, HTTP binding, WSDL, schema generation and signature processing remain outside the XML crate.

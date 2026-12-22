@@ -97,7 +97,7 @@ pub struct Decoder {
     policy: Policy,
 
     /// Parser resource bounds.
-    limits: Limits,
+    pub(crate) limits: Limits,
 
     /// Optional limit on captured entries.
     max_extensions: Option<usize>,
@@ -133,7 +133,35 @@ impl Decoder {
         &self,
         input: &'a [u8],
     ) -> Result<T, DecodeError> {
-        Reader::with_limits(input, self.limits).document(self.policy, None)
+        Reader::with_limits(input, self.limits).document(self.policy, None, None)
+    }
+
+    /// Decode with path and byte offset diagnostics on failure.
+    /// # Errors
+    /// Reports the same errors as `decode_exact` with their source location.
+    pub fn decode_located<'a, T: XmlDecode<'a> + XmlElement>(
+        &self,
+        input: &'a [u8],
+    ) -> Result<T, crate::LocatedError> {
+        let mut trace = crate::decode::Trace::default();
+        Reader::with_limits(input, self.limits)
+            .document(self.policy, None, Some(&mut trace))
+            .map_err(|e| trace.error(e))
+    }
+
+    /// Capture with path and byte offset diagnostics on failure.
+    /// # Errors
+    /// Reports the same errors as `capture_exact` with their source location.
+    pub fn capture_located<'a, T: XmlDecode<'a> + XmlElement>(
+        &self,
+        input: &'a [u8],
+    ) -> Result<Decoded<'a, T>, crate::LocatedError> {
+        let mut trace = crate::decode::Trace::default();
+        let mut capture = crate::capture::Capture::new(self.max_extensions.unwrap_or(100_000));
+        let value = Reader::with_limits(input, self.limits)
+            .document(self.policy, Some(&mut capture), Some(&mut trace))
+            .map_err(|e| trace.error(e))?;
+        Ok(capture.finish(value, input))
     }
 
     /// Decode one complete document with metadata.
@@ -144,8 +172,11 @@ impl Decoder {
         input: &'a [u8],
     ) -> Result<Decoded<'a, T>, DecodeError> {
         let mut capture = crate::capture::Capture::new(self.max_extensions.unwrap_or(100_000));
-        let value =
-            Reader::with_limits(input, self.limits).document(self.policy, Some(&mut capture))?;
+        let value = Reader::with_limits(input, self.limits).document(
+            self.policy,
+            Some(&mut capture),
+            None,
+        )?;
         Ok(capture.finish(value, input))
     }
 }

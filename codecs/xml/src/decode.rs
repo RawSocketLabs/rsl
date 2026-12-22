@@ -60,13 +60,14 @@ impl<'de> Reader<'de> {
     /// # Errors
     /// Requires exactly one matching root and a valid document suffix.
     pub fn decode_exact<T: XmlDecode<'de> + XmlElement>(self) -> Result<T, E> {
-        self.document(Policy::default(), None)
+        self.document(Policy::default(), None, None)
     }
 
     pub(crate) fn document<T: XmlDecode<'de> + XmlElement>(
         mut self,
         overrides: Policy,
         capture: Option<&mut Capture<'de>>,
+        trace: Option<&mut Trace>,
     ) -> Result<T, E> {
         if !self.at_start() {
             return Err(E::Unexpected);
@@ -84,6 +85,7 @@ impl<'de> Reader<'de> {
                 input,
                 overrides,
                 capture,
+                trace,
                 policy: overrides,
             },
             0,
@@ -98,6 +100,9 @@ impl<'de> Reader<'de> {
 
 /// Document state shared by nested element scopes.
 struct Context<'de, 'r> {
+    /// Optional diagnostic stack populated only on errors.
+    trace: Option<&'r mut Trace>,
+
     /// Original input for source offsets.
     input: &'de str,
 
@@ -170,12 +175,23 @@ fn scope<'de, T>(
         ended: false,
         failure: None,
     };
-    let value = read(&mut element)?;
-    if element.next_start()?.is_some() {
-        return Err(E::Unexpected);
+    let result = read(&mut element).and_then(|value| {
+        if element.next_start()?.is_some() {
+            return Err(E::Unexpected);
+        }
+        element.finish()?;
+        Ok(value)
+    });
+    if result.is_err() {
+        let offset = element.offset(element.start.tag.qualified) - 1;
+        if let Some(trace) = element.context.trace {
+            if trace.names.is_empty() {
+                trace.offset = offset;
+            }
+            trace.names.push(element.start.name().local.into());
+        }
     }
-    element.finish()?;
-    Ok(value)
+    result
 }
 
 impl<'de> ElementReader<'de, '_> {
@@ -475,6 +491,7 @@ impl<'de> ElementReader<'de, '_> {
             policy: self.context.policy,
             overrides: self.context.overrides,
             capture: self.context.capture.as_deref_mut(),
+            trace: self.context.trace.as_deref_mut(),
         };
         scope(self.reader, start, context, position, read).inspect_err(|&e| self.failure = Some(e))
     }
@@ -505,14 +522,31 @@ impl<'de> ElementReader<'de, '_> {
     /// # Errors
     /// Rejects nested markup and invalid scalar values.
     pub fn text<T: XmlDecodeValue<'de>>(&mut self) -> Result<T, E> {
+        Ok(self.lexical()?.0)
+    }
+
+    pub(crate) fn require_empty(&mut self) -> Result<(), E> {
+        while let Some(event) = self.event()? {
+            if !matches!(event, Event::Comment(_) | Event::ProcessingInstruction(_)) {
+                return Err(E::Unexpected);
+            }
+        }
+        Ok(())
+    }
+
+    pub(crate) fn lexical<T: XmlDecodeValue<'de>>(
+        &mut self,
+    ) -> Result<(T, crate::RawText<'de>), E> {
         if self.ended {
             return Err(E::Unexpected);
         }
+        let raw;
         let source = self.reader.remaining();
         let mut text: Option<Cow<'de, str>> = None;
         loop {
             let before = self.reader.remaining().len();
             let Some(event) = self.event()? else {
+                raw = crate::RawText(&source[..source.len() - before]);
                 if self.context.policy.fidelity == Some(Fidelity::Preserved) {
                     if let Some(c) = self.context.capture.as_mut() {
                         c.stack.last_mut().ok_or(E::Unexpected)?.text =
@@ -537,6 +571,7 @@ impl<'de> ElementReader<'de, '_> {
             }
         }
         T::decode_value(text.unwrap_or(Cow::Borrowed("")))
+            .map(|v| (v, raw))
             .map_err(E::Value)
             .inspect_err(|&e| self.failure = Some(e))
     }
@@ -571,4 +606,48 @@ fn decode_named<'de, T: XmlDecode<'de> + XmlElement>(
 
 fn decode_unknown(element: &mut ElementReader<'_, '_>) -> Result<(), E> {
     element.unknown()
+}
+
+/// Inverted path accumulated while a decode error unwinds.
+#[derive(Default)]
+pub(crate) struct Trace {
+    /// Local names from leaf to root.
+    names: Vec<alloc::string::String>,
+
+    /// Byte position of the innermost failing element.
+    offset: usize,
+}
+
+/// Detailed error for callers needing a source location.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LocatedError {
+    /// Original matchable decoder failure.
+    pub kind: E,
+
+    /// Zero-based byte position of the token or failing modeled element.
+    pub offset: usize,
+
+    /// Slash-separated local names from the root to the failing scope.
+    pub path: alloc::string::String,
+}
+impl core::fmt::Display for LocatedError {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        write!(f, "{} at {} (byte {})", self.kind, self.path, self.offset)
+    }
+}
+impl core::error::Error for LocatedError {}
+impl Trace {
+    pub(crate) fn error(mut self, kind: E) -> LocatedError {
+        self.names.reverse();
+        let offset = match kind {
+            E::Xml(e) => e.offset,
+            E::Unknown { offset, .. } => offset,
+            _ => self.offset,
+        };
+        LocatedError {
+            kind,
+            offset,
+            path: alloc::format!("/{}", self.names.join("/")),
+        }
+    }
 }

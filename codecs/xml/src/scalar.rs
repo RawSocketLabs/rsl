@@ -26,13 +26,19 @@ impl core::error::Error for ValueError {}
 
 /// Destination for unescaped scalar text.
 pub struct ValueWriter<'a> {
+    /// Prefer numeric boolean spelling.
+    pub(crate) numeric: bool,
+
     /// Accumulate a single value before quoting it in context.
     text: &'a mut String,
 }
 impl<'a> ValueWriter<'a> {
     /// Append to caller-owned storage.
     pub fn new(text: &'a mut String) -> Self {
-        Self { text }
+        Self {
+            text,
+            numeric: false,
+        }
     }
 
     /// Append unescaped text.
@@ -105,7 +111,12 @@ impl XmlDecodeValue<'_> for String {
 }
 impl XmlEncodeValue for bool {
     fn encode_value(&self, out: &mut ValueWriter<'_>) -> Result<(), EncodeError> {
-        out.push_str(if *self { "true" } else { "false" });
+        out.push_str(match (*self, out.numeric) {
+            (true, false) => "true",
+            (false, false) => "false",
+            (true, true) => "1",
+            (false, true) => "0",
+        });
         Ok(())
     }
 }

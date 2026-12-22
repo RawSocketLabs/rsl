@@ -88,7 +88,9 @@ impl Scalar {
 }
 
 fn validate(v: &syn::Variant, o: &Options, opts: &Container) -> Result<()> {
-    if o.sequence.active()
+    if o.with.is_some()
+        || o.cdata.is_some()
+        || o.sequence.active()
         || o.kind != Kind::Child
         || o.skip_read
         || o.skip_write
