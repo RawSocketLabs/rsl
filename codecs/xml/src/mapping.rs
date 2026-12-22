@@ -62,12 +62,12 @@ impl Config {
     }
 }
 
-/// A missing required field in a generated builder.
+/// A missing or out-of-bounds field in a generated builder.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct BuilderError(pub &'static str);
 impl core::fmt::Display for BuilderError {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
-        write!(f, "missing field {}", self.0)
+        write!(f, "missing or invalid field {}", self.0)
     }
 }
 impl core::error::Error for BuilderError {}

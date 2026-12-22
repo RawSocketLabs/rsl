@@ -1,6 +1,7 @@
 //! Generates XML codecs for protocol data types.
 #![forbid(unsafe_code)]
 mod builder;
+mod collection;
 mod fields;
 mod options;
 
@@ -133,7 +134,8 @@ fn choice(
     for (idx, v) in e.variants.iter_mut().enumerate() {
         let variant = Options::take(&mut v.attrs)?;
         let id = &v.ident;
-        if variant.kind != Kind::Child
+        if variant.sequence.active()
+            || variant.kind != Kind::Child
             || variant.skip_read
             || variant.skip_write
             || variant.default.is_some()

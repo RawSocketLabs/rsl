@@ -11,6 +11,7 @@ pub(super) fn generate(input: &DeriveInput, fields: &[Field], x: &Tokens) -> Res
     let generics = &input.generics;
     let (ig, tg, wc) = generics.split_for_impl();
     let mut defaults = Vec::new();
+    let mut checks = Tokens::new();
     let mut setters = Tokens::new();
     let mut values = Tokens::new();
     let ids: Vec<_> = fields.iter().map(|f| &f.id).collect();
@@ -26,6 +27,10 @@ pub(super) fn generate(input: &DeriveInput, fields: &[Field], x: &Tokens) -> Res
                 id,
                 "builder setter conflicts with build; use no_builder",
             ));
+        }
+        if f.collection {
+            let valid = f.valid(x, &quote!(result.#id));
+            checks.extend(quote!(if !(#valid){return Err(#x::BuilderError(stringify!(#id)));}));
         }
         let missing = f
             .default()
@@ -47,9 +52,9 @@ pub(super) fn generate(input: &DeriveInput, fields: &[Field], x: &Tokens) -> Res
         }
         impl #ig #builder #tg #wc{
             #setters
-            #[doc="Build the value.\n\n# Errors\nReports the first missing required field."]
+            #[doc="Build the value.\n\n# Errors\nReports the first missing or out-of-bounds field."]
             #vis fn build(self)->::core::result::Result<#name #tg,#x::BuilderError> where #(#defaults,)* {
-                Ok(#name{#values})
+                let result=#name{#values}; #checks Ok(result)
             }
         }
     })

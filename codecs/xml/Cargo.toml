@@ -12,8 +12,9 @@ publish = false
 workspace = true
 
 [dependencies]
+base64 = { workspace = true, features = ["alloc"], optional = true }
 xml-macros = { workspace = true, optional = true }
 
 [features]
 default = ["derive"]
-derive = ["dep:xml-macros"]
+derive = ["dep:xml-macros", "dep:base64"]

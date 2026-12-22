@@ -120,6 +120,9 @@ pub(super) enum Kind {
 /// Direction and name overrides on one field.
 #[derive(Default)]
 pub(super) struct Options {
+    /// Collection shape and occurrence constraints.
+    pub sequence: crate::collection::Sequence,
+
     /// Field location.
     pub kind: Kind,
 
@@ -178,6 +181,9 @@ impl Options {
         } else if m.path.is_ident("skip_if") {
             return set(&mut self.skip_if, m);
         } else {
+            if self.sequence.parse(m)? {
+                return Ok(());
+            }
             return self.both.parse(m);
         };
         if self.kind != Kind::Child {

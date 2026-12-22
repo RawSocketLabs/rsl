@@ -1,3 +1,4 @@
+use crate::collection::Format;
 use crate::options::{Kind, Options};
 use proc_macro2::TokenStream as Tokens;
 use quote::{format_ident, quote};
@@ -27,6 +28,12 @@ pub(super) struct Field {
     /// Type for a single occurrence.
     item: Type,
 
+    /// Fixed-size array capacity, when present.
+    pub array: Option<syn::Expr>,
+
+    /// Whether this field has a collection payload.
+    pub collection: bool,
+
     /// Collection semantics.
     pub count: Count,
 
@@ -35,6 +42,9 @@ pub(super) struct Field {
 }
 
 fn occurrence(ty: &Type) -> (Count, Type) {
+    if let Type::Array(a) = ty {
+        return (Count::Many, (*a.elem).clone());
+    }
     let single = || (Count::One, ty.clone());
     let Type::Path(p) = ty else { return single() };
     let Some(seg) = p.path.segments.last() else {
@@ -68,7 +78,21 @@ pub(super) fn parse(fields: &mut Fields) -> Result<Vec<Field>> {
     let mut text = false;
     for field in fields {
         let mut opts = Options::take(&mut field.attrs)?;
-        let (count, item) = occurrence(&field.ty);
+        let (count, mut item) = occurrence(&field.ty);
+        let outer = if count == Count::Optional {
+            &item
+        } else {
+            &field.ty
+        };
+        let array = if let Type::Array(a) = outer {
+            Some(a.len.clone())
+        } else {
+            None
+        };
+        let collection = occurrence(outer).0 == Count::Many;
+        if collection && count == Count::Optional {
+            item = occurrence(&item).1;
+        }
         if tuple {
             if opts.kind != Kind::Child {
                 return Err(syn::Error::new_spanned(
@@ -84,12 +108,12 @@ pub(super) fn parse(fields: &mut Fields) -> Result<Vec<Field>> {
                 "this field does not supply an XML name",
             ));
         }
-        if (count == Count::Many && opts.kind == Kind::Attribute)
-            || (count != Count::One && opts.kind == Kind::Text)
-        {
+        opts.sequence
+            .validate(&field.ty, opts.kind, collection, count == Count::Optional)?;
+        if !collection && count == Count::Optional && opts.kind == Kind::Text {
             return Err(syn::Error::new_spanned(
                 field,
-                "unsupported collection mapping",
+                "optional text cannot distinguish absence",
             ));
         }
         if opts.kind != Kind::Attribute && !(opts.skip_read && opts.skip_write) {
@@ -109,6 +133,8 @@ pub(super) fn parse(fields: &mut Fields) -> Result<Vec<Field>> {
                 .unwrap_or_else(|| format_ident!("value")),
             ty: field.ty.clone(),
             item,
+            array,
+            collection,
             count,
             opts,
         });
@@ -120,7 +146,10 @@ impl Field {
     pub(super) fn default(&self) -> Option<Tokens> {
         if let Some(expr) = &self.opts.default {
             Some(quote!(#expr))
-        } else if self.count != Count::One || self.opts.skip_read {
+        } else if self.count == Count::Optional
+            || (self.count == Count::Many && self.array.is_none())
+            || self.opts.skip_read
+        {
             Some(quote!(::core::default::Default::default()))
         } else {
             None
@@ -128,14 +157,16 @@ impl Field {
     }
 
     pub(super) fn needs_default(&self) -> bool {
-        self.count == Count::One
+        (self.count == Count::One || (self.array.is_some() && self.count == Count::Many))
             && (self.opts.implicit_default || (self.opts.skip_read && self.opts.default.is_none()))
     }
 
     pub(super) fn bounds(&self, x: &Tokens, enc: &mut Generics, dec: &mut Generics) {
         let ty = &self.item;
-        let scalar = matches!(self.opts.kind, Kind::Attribute | Kind::Text);
-        let named = matches!(self.opts.kind, Kind::Element | Kind::Wrapped);
+        let scalar = self.opts.sequence.format == Format::List
+            || matches!(self.opts.kind, Kind::Attribute | Kind::Text);
+        let named = self.opts.sequence.item.is_none()
+            && matches!(self.opts.kind, Kind::Element | Kind::Wrapped);
         if !self.opts.skip_write {
             let pred = if scalar {
                 parse_quote!(#ty:#x::XmlEncodeValue)
@@ -163,6 +194,7 @@ impl Field {
             }
         }
         if self.needs_default() {
+            let ty = &self.ty;
             dec.make_where_clause()
                 .predicates
                 .push(parse_quote!(#ty: ::core::default::Default));
@@ -170,29 +202,36 @@ impl Field {
     }
 
     fn encode(&self, x: &Tokens, var: &Ident) -> Tokens {
+        let check = if self.collection && (self.opts.skip_write || self.opts.skip_if.is_some()) {
+            let valid = self.valid(x, &quote!(#var));
+            quote!(if !(#valid){return Err(#x::EncodeError::InvalidValue);})
+        } else {
+            Tokens::new()
+        };
         if self.opts.skip_write {
-            return Tokens::new();
+            return check;
         }
         let name = self.opts.name(x, &self.id, false);
-        let call = match self.opts.kind {
-            Kind::Child => quote!(__xml_out.element(#name,__xml_v)?;),
-            Kind::Attribute => quote!(__xml_out.attribute(#name,__xml_v)?;),
-            Kind::Text => quote!(__xml_out.text(__xml_v)?;),
-            Kind::Element => quote!(__xml_out.child(__xml_v)?;),
-            Kind::Wrapped => {
-                quote!(__xml_out.element(#name,&#x::__private::Wrapped(::core::slice::from_ref(__xml_v)))?;)
+        let write = if self.collection {
+            self.write_collection(x, var)
+        } else {
+            let call = match self.opts.kind {
+                Kind::Child => quote!(__xml_out.element(#name,__xml_v)?;),
+                Kind::Attribute => quote!(__xml_out.attribute(#name,__xml_v)?;),
+                Kind::Text => quote!(__xml_out.text(__xml_v)?;),
+                Kind::Element => quote!(__xml_out.child(__xml_v)?;),
+                Kind::Wrapped => {
+                    quote!(__xml_out.element(#name,&#x::__private::Wrapped(::core::slice::from_ref(__xml_v)))?;)
+                }
+            };
+            match self.count {
+                Count::One => quote!({let __xml_v=#var;#call}),
+                Count::Optional => quote!(if let ::core::option::Option::Some(__xml_v)=#var{#call}),
+                Count::Many => unreachable!(),
             }
-        };
-        let write = match self.count {
-            Count::One => quote!({let __xml_v=#var;#call}),
-            Count::Optional => quote!(if let ::core::option::Option::Some(__xml_v)=#var{#call}),
-            Count::Many if self.opts.kind == Kind::Wrapped => {
-                quote!(__xml_out.element(#name,&#x::__private::Wrapped(#var))?;)
-            }
-            Count::Many => quote!(for __xml_v in #var{#call}),
         };
         if let Some(test) = &self.opts.skip_if {
-            quote!(if !(#test)(#var){#write})
+            quote!(#check if !(#test)(#var){#write})
         } else {
             write
         }
@@ -221,8 +260,22 @@ impl Decode {
         let name = f.opts.name(x, &f.id, true);
         let fallback = f.default();
         if f.opts.skip_read {
-            self.values
-                .push(fallback.expect("skipped fields have defaults"));
+            let default = fallback.expect("skipped fields have defaults");
+            if f.collection {
+                let full = &f.ty;
+                let valid = f.valid(x, &quote!(value));
+                self.values.push(quote!({
+                    let value:#full=#default;
+                    if !(#valid){return Err(#x::DecodeError::Unexpected);}
+                    value
+                }));
+            } else {
+                self.values.push(default);
+            }
+            return;
+        }
+        if f.collection {
+            self.collection(x, f, var);
             return;
         }
         if f.opts.kind == Kind::Text {
@@ -245,48 +298,24 @@ impl Decode {
                 quote!(if __xml_child.name()==#name{#x::Match::Exact}else{#x::Match::None})
             };
             self.ranks.push(rank);
-            if f.opts.kind == Kind::Wrapped && f.count == Count::Many {
-                self.init.extend(
-                    quote!(let mut #var=::core::option::Option::<#x::__private::Vec<#ty>>::None;),
-                );
-                self.arms.push(quote!(Some(#index)=>{
-                    if #var.is_some(){return Err(#x::DecodeError::Unexpected);}
-                    let mut items=#x::__private::Vec::new();
-                    while let Some(item)=__xml_child.next_child(|item|item.decode::<#ty>())?{
-                        items.push(item);
-                    }
-                    #var=Some(items);
-                },));
-                self.values
-                    .push(quote!(match #var{Some(v)=>v,None=>#fallback}));
-                return;
-            }
             let read = if f.opts.kind == Kind::Wrapped {
                 quote!(__xml_child.child::<#ty>()?)
             } else {
                 quote!(<#ty as #x::XmlDecode>::xml_decode(__xml_child)?)
             };
-            if f.count == Count::Many {
-                self.init
-                    .extend(quote!(let mut #var=#x::__private::Vec::<#ty>::new();));
-                self.arms.push(quote!(Some(#index)=>#var.push(#read),));
-            } else {
-                self.init
-                    .extend(quote!(let mut #var=::core::option::Option::<#ty>::None;));
-                self.arms.push(quote!(Some(#index)=>{
+            self.init
+                .extend(quote!(let mut #var=::core::option::Option::<#ty>::None;));
+            self.arms.push(quote!(Some(#index)=>{
                     if #var.is_some(){return Err(#x::DecodeError::Unexpected);}
                     #var=Some(#read);
                 },));
-            }
         }
         self.values.push(match f.count {
             Count::Optional if f.opts.default.is_some() => {
                 quote!(if #var.is_some(){#var}else{#fallback})
             }
-            Count::Many if f.opts.default.is_some() => {
-                quote!(if #var.is_empty(){#fallback}else{#var})
-            }
-            Count::Optional | Count::Many => quote!(#var),
+            Count::Many => unreachable!(),
+            Count::Optional => quote!(#var),
             Count::One => {
                 if let Some(d) = fallback {
                     quote!(match #var{Some(v)=>v,None=>#d})
@@ -369,4 +398,116 @@ pub(super) fn arms(
         quote!(#pat=>{#attr #content Ok(())}),
         quote!({#check #init #children Ok(#value)}),
     )
+}
+
+impl Decode {
+    fn collection(&mut self, x: &Tokens, f: &Field, var: &Ident) {
+        let seq = &f.opts.sequence;
+        let ty = &f.item;
+        let name = f.opts.name(x, &f.id, true);
+        let limits = f.limits(x);
+        let kind = f.opts.kind;
+        let index = self.arms.len();
+        let read = if kind == Kind::Attribute {
+            quote!(__xml_in.attribute(#name))
+        } else if kind == Kind::Text {
+            quote!(__xml_in.text())
+        } else {
+            quote!(__xml_child.text())
+        };
+        let (init, consume, finish) = match seq.format {
+            Format::List => {
+                let sep = seq.separator();
+                (
+                    quote!(let mut #var=#x::__private::List::<#ty>::new(#limits);),
+                    quote!(#var.read(#read?,#sep)?;),
+                    quote!(#var.finish()?),
+                )
+            }
+            Format::Base64 | Format::Hex => {
+                let bin = seq.binary(x);
+                (
+                    quote!(let mut #var=None;),
+                    quote! {
+                        if #var.is_some(){return Err(#x::DecodeError::Unexpected);}
+                        let raw:#x::__private::Cow<'__xml_de,str>=#read?;
+                        #var=Some(#bin.decode(&raw,(#limits).max)?);
+                    },
+                    quote!(#var),
+                )
+            }
+            Format::Children => {
+                let consume = if kind == Kind::Wrapped {
+                    let next = if let Some(local) = &seq.item {
+                        quote! {
+                            if e.name()!=#x::Name::new((#name).namespace,#local){return Err(#x::DecodeError::Unexpected);}
+                            <#ty as #x::XmlDecode>::xml_decode(e)
+                        }
+                    } else {
+                        quote!(e.decode::<#ty>())
+                    };
+                    quote! {
+                        if #var.is_some(){return Err(#x::DecodeError::Unexpected);}
+                        let mut values=#x::__private::Vec::new();
+                        while let Some(item)=__xml_child.next_child(|e|{
+                            if values.len()>=(#limits).max{return Err(#x::DecodeError::Unexpected);}
+                            #next
+                        })?{values.push(item);}
+                        #var=Some(values);
+                    }
+                } else {
+                    quote! {
+                        let items=#var.get_or_insert_with(#x::__private::Vec::new);
+                        if items.len()>=(#limits).max{return Err(#x::DecodeError::Unexpected);}
+                        items.push(<#ty as #x::XmlDecode>::xml_decode(__xml_child)?);
+                    }
+                };
+                (
+                    quote!(let mut #var=::core::option::Option::<#x::__private::Vec<#ty>>::None;),
+                    consume,
+                    quote!(#var),
+                )
+            }
+        };
+        self.init.extend(init);
+        match kind {
+            Kind::Text => self.init.extend(consume),
+            Kind::Attribute => self.init.extend(quote! {
+                if __xml_in.attributes().iter().any(|attr|attr.tag.name()==#name){#consume}
+            }),
+            _ => {
+                self.ranks.push(if kind == Kind::Element {
+                    quote!(<#ty as #x::XmlElement>::match_name(__xml_child.name()))
+                } else {
+                    quote!(if __xml_child.name()==#name{#x::Match::Exact}else{#x::Match::None})
+                });
+                self.arms.push(quote!(Some(#index)=>{#consume},));
+            }
+        }
+        self.finish_collection(x, f, &finish);
+    }
+
+    fn finish_collection(&mut self, x: &Tokens, f: &Field, finish: &Tokens) {
+        let convert = if f.array.is_some() {
+            quote!(items.try_into().map_err(|_|#x::DecodeError::Unexpected)?)
+        } else {
+            quote!(items)
+        };
+        let present = if f.count == Count::Optional {
+            quote!(Some(#convert))
+        } else {
+            convert
+        };
+        let absent = f.default().unwrap_or_else(||{
+            let ty=&f.item;
+            quote!(#x::__private::Vec::<#ty>::new().try_into().map_err(|_|#x::DecodeError::Missing)?)
+        });
+        let valid = f.valid(x, &quote!(value));
+        let full = &f.ty;
+        self.values.push(quote!({
+            let value:#full=match #finish{Some(items)=>#present,None=>#absent};
+            if !(#valid){return Err(#x::DecodeError::Unexpected);}
+            value
+        }));
+    }
 }

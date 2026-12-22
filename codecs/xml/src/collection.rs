@@ -1,0 +1,295 @@
+//! Helpers shared by generated collection mappings.
+use crate::{
+    DecodeError, EncodeError, ValueError, ValueWriter, XmlDecodeValue, XmlEncodeValue, space,
+};
+use alloc::{borrow::Cow, string::String, vec::Vec};
+use base64::{Engine, engine::general_purpose::STANDARD};
+
+/// Layout of sibling list elements.
+#[derive(Clone, Copy)]
+pub enum Groups {
+    /// One lexical value.
+    Single,
+
+    /// Up to this many items per group.
+    Size(usize),
+
+    /// Exactly this many balanced groups.
+    Count(usize),
+}
+
+/// Resolved limits for one field.
+#[derive(Clone, Copy)]
+pub struct Bounds {
+    /// Inclusive minimum.
+    pub min: usize,
+
+    /// Inclusive maximum.
+    pub max: usize,
+
+    /// Grouping of lexical lists.
+    pub groups: Groups,
+}
+
+impl Bounds {
+    /// Check total item count, including defaults.
+    #[must_use]
+    pub fn accepts(self, len: usize) -> bool {
+        (self.min..=self.max).contains(&len)
+            && match self.groups {
+                Groups::Single => true,
+                Groups::Size(n) => n != 0,
+                Groups::Count(n) => n != 0 && len >= n,
+            }
+    }
+}
+
+fn join<T: XmlEncodeValue>(items: &[T], sep: Option<&str>) -> Result<String, EncodeError> {
+    let mut text = String::new();
+    let delimiter = sep.unwrap_or(" ");
+    if delimiter.is_empty() {
+        return Err(EncodeError::InvalidValue);
+    }
+    for (i, item) in items.iter().enumerate() {
+        let start = text.len();
+        item.encode_value(&mut ValueWriter::new(&mut text))?;
+        let end = text.len();
+        if start == end || (sep.is_none() && text[start..].contains(space)) {
+            return Err(EncodeError::InvalidValue);
+        }
+
+        // Include the boundary to detect overlapping multicharacter delimiters.
+        let more = i + 1 < items.len();
+        if more {
+            text.push_str(delimiter);
+        }
+        if text[start..].find(delimiter) != more.then_some(end - start) {
+            return Err(EncodeError::InvalidValue);
+        }
+    }
+    Ok(text)
+}
+
+/// Emit groups separately without storing a collection of groups.
+/// # Errors
+/// Rejects ambiguous items, invalid groups and failed writes.
+pub fn write_list<T: XmlEncodeValue>(
+    items: &[T],
+    sep: Option<&str>,
+    groups: Groups,
+    mut emit: impl FnMut(&str) -> Result<(), EncodeError>,
+) -> Result<(), EncodeError> {
+    match groups {
+        Groups::Single => emit(&join(items, sep)?)?,
+        Groups::Size(n) => {
+            if n == 0 {
+                return Err(EncodeError::InvalidValue);
+            }
+            for group in items.chunks(n) {
+                emit(&join(group, sep)?)?;
+            }
+        }
+        Groups::Count(n) => {
+            if n == 0 || items.len() < n {
+                return Err(EncodeError::InvalidValue);
+            }
+            let mut rest = items;
+            for i in 0..n {
+                let size = items.len() / n + usize::from(i < items.len() % n);
+                let (group, tail) = rest.split_at(size);
+                emit(&join(group, sep)?)?;
+                rest = tail;
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Binary spelling.
+#[derive(Clone, Copy)]
+pub enum Binary {
+    /// Standard alphabet with padding.
+    Base64,
+
+    /// Two uppercase digits per byte.
+    Hex,
+}
+impl Binary {
+    /// Encode bytes into one logical value.
+    #[must_use]
+    pub fn encode(self, bytes: &[u8]) -> String {
+        match self {
+            Self::Base64 => STANDARD.encode(bytes),
+            Self::Hex => {
+                const DIGITS: &[u8] = b"0123456789ABCDEF";
+                let mut result = String::with_capacity(bytes.len() * 2);
+                for b in bytes {
+                    result.push(DIGITS[(b >> 4) as usize] as char);
+                    result.push(DIGITS[(b & 15) as usize] as char);
+                }
+                result
+            }
+        }
+    }
+
+    /// Check decoded length before allocating the output.
+    /// # Errors
+    /// Rejects malformed binary text or too many decoded bytes.
+    pub fn decode(self, text: &str, max: usize) -> Result<Vec<u8>, DecodeError> {
+        let text = text.trim_matches(space);
+        match self {
+            Self::Base64 => {
+                let n = text.bytes().filter(|b| !space(char::from(*b))).count();
+                if n % 4 != 0 || n / 4 > max.div_ceil(3) {
+                    return Err(ValueError::Invalid.into());
+                }
+                let compact = if n == text.len() {
+                    Cow::Borrowed(text)
+                } else {
+                    Cow::Owned(text.chars().filter(|c| !space(*c)).collect::<String>())
+                };
+                let padding = compact.len() - compact.trim_end_matches('=').len();
+                if padding > 2 || n / 4 * 3 - padding > max {
+                    return Err(ValueError::Invalid.into());
+                }
+                Ok(STANDARD
+                    .decode(compact.as_bytes())
+                    .map_err(|_| ValueError::Invalid)?)
+            }
+            Self::Hex => {
+                if !text.bytes().all(|b| b.is_ascii_hexdigit())
+                    || text.len() % 2 != 0
+                    || text.len() / 2 > max
+                {
+                    return Err(ValueError::Invalid.into());
+                }
+                (0..text.len())
+                    .step_by(2)
+                    .map(|i| {
+                        u8::from_str_radix(&text[i..i + 2], 16)
+                            .map_err(|_| ValueError::Invalid.into())
+                    })
+                    .collect()
+            }
+        }
+    }
+}
+
+/// Validate groups incrementally, keeping only the first and previous lengths.
+pub struct List<T> {
+    /// Flattened items.
+    items: Vec<T>,
+
+    /// Total and grouping limits.
+    bounds: Bounds,
+
+    /// Completed groups.
+    seen: usize,
+
+    /// Largest permitted balanced group.
+    first: usize,
+
+    /// Previous group size.
+    last: usize,
+}
+
+impl<T> List<T> {
+    /// Begin a list field.
+    #[must_use]
+    pub fn new(bounds: Bounds) -> Self {
+        Self {
+            items: Vec::new(),
+            bounds,
+            seen: 0,
+            first: 0,
+            last: 0,
+        }
+    }
+
+    /// Parse one group, borrowing unchanged input.
+    /// # Errors
+    /// Rejects malformed tokens, excess items or invalid group sizes.
+    pub fn read<'de>(&mut self, text: Cow<'de, str>, sep: Option<&str>) -> Result<(), DecodeError>
+    where
+        T: XmlDecodeValue<'de>,
+    {
+        let before = self.items.len();
+        let limit = match self.bounds.groups {
+            Groups::Single if self.seen == 0 => self.bounds.max,
+            Groups::Size(n) if self.seen == 0 || self.last == n => n,
+            Groups::Count(n) if self.seen < n => {
+                if self.seen == 0 {
+                    self.bounds.max
+                } else {
+                    self.last
+                }
+            }
+            _ => return Err(DecodeError::Unexpected),
+        };
+        let mut push = |token: Cow<'de, str>| {
+            if token.is_empty()
+                || self.items.len() >= self.bounds.max
+                || self.items.len() - before >= limit
+            {
+                return Err(ValueError::Invalid);
+            }
+            self.items.push(T::decode_value(token)?);
+            Ok(())
+        };
+        match text {
+            Cow::Borrowed(raw) => split(raw, sep, |s| push(Cow::Borrowed(s)))?,
+            Cow::Owned(raw) => split(&raw, sep, |s| push(Cow::Owned(s.into())))?,
+        }
+        self.last = self.items.len() - before;
+        if self.seen == 0 {
+            self.first = self.last;
+        }
+        if (!matches!(self.bounds.groups, Groups::Single) && self.last == 0)
+            || (matches!(self.bounds.groups, Groups::Count(_)) && self.first - self.last > 1)
+        {
+            return Err(ValueError::Invalid.into());
+        }
+        self.seen += 1;
+        Ok(())
+    }
+
+    /// Return None only for an absent field.
+    /// # Errors
+    /// Rejects an incomplete set of balanced groups.
+    pub fn finish(self) -> Result<Option<Vec<T>>, DecodeError> {
+        if self.seen == 0 {
+            return Ok(None);
+        }
+        if matches!(self.bounds.groups,Groups::Count(n) if self.seen!=n) {
+            return Err(DecodeError::Unexpected);
+        }
+        Ok(Some(self.items))
+    }
+}
+
+fn split<'a>(
+    text: &'a str,
+    sep: Option<&str>,
+    push: impl FnMut(&'a str) -> Result<(), ValueError>,
+) -> Result<(), ValueError> {
+    match sep {
+        Some("") => Err(ValueError::Invalid),
+        Some(s) if !text.is_empty() => text.split(s).try_for_each(push),
+        Some(_) => Ok(()),
+        None => text
+            .split(space)
+            .filter(|s| !s.is_empty())
+            .try_for_each(push),
+    }
+}
+
+/// Named children inside a collection wrapper.
+pub struct NamedItems<'a, T>(pub crate::Name<'a>, pub &'a [T]);
+impl<T: crate::XmlEncode> crate::XmlEncode for NamedItems<'_, T> {
+    fn xml_encode(&self, e: &mut crate::ElementWriter<'_>) -> Result<(), EncodeError> {
+        for item in self.1 {
+            e.element(self.0, item)?;
+        }
+        Ok(())
+    }
+}

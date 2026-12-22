@@ -8,7 +8,7 @@ repository.workspace = true
 rust-version.workspace = true
 
 [dependencies]
-base64.workspace = true
+base64 = { workspace = true, features = ["std"] }
 # SHA-256, HMAC-SHA-256 and the AES-128 block cipher.
 crypto.workspace = true
 # What the vendor protocol needs that is no longer recommended: CBC, MD5, RSA PKCS #1 v1.5.

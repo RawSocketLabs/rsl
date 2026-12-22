@@ -50,6 +50,8 @@
 #![forbid(unsafe_code)]
 extern crate alloc;
 mod codec;
+#[cfg(feature = "derive")]
+mod collection;
 mod decode;
 mod encode;
 mod reader;
@@ -201,6 +203,44 @@ pub use mapping::{BuilderError, Case, Config};
 /// `#[xr(name = "Input")]` and `#[xw(name = "Output")]` override field names by direction.
 /// Unknown child elements are skipped. Duplicate singleton fields fail.
 ///
+/// Vectors repeat the field by default. Arrays enforce an exact item count.
+/// Use `list` for XML whitespace, `list(separator = ",")` for a literal separator,
+/// or `base64` and `hex` for bytes. Empty lexical values mean empty collections.
+/// Empty or delimiter-containing list items are rejected. `min`, `max` and `len`
+/// constrain the total item count. `chunk_size` permits a short final group.
+/// `chunks` balances nonempty groups, assigning the remainder to earlier groups.
+///
+/// ```
+/// use xml::xml;
+/// #[xml]
+/// struct Sample {
+///     #[xml(attribute, list(separator = ","))]
+///     ports: Vec<u16>,
+///     #[xml(name = "Block", list, chunk_size = 2)]
+///     samples: Vec<i16>,
+///     #[xml(base64)]
+///     data: Vec<u8>,
+/// }
+/// let sample = Sample { ports: vec![80, 443], samples: vec![1, 2, 3], data: vec![255] };
+/// assert_eq!(sample.to_xml()?, r#"<Sample ports="80,443"><Block>1 2</Block><Block>3</Block><data>/w==</data></Sample>"#);
+/// # Ok::<(), xml::EncodeError>(())
+/// ```
+///
+/// ```compile_fail
+/// #[xml::xml]
+/// struct Invalid { #[xml(list, chunks = 2, chunk_size = 3)] data: Vec<u8> }
+/// ```
+///
+/// ```compile_fail
+/// #[xml::xml]
+/// struct Invalid { #[xml(list, chunk_size = 0)] data: Vec<u8> }
+/// ```
+///
+/// ```compile_fail
+/// #[xml::xml]
+/// struct Invalid { #[xml(base64, hex)] data: Vec<u8> }
+/// ```
+///
 /// ```compile_fail
 /// #[xml::xml(read_only, write_only)]
 /// struct Conflict;
@@ -224,8 +264,10 @@ pub use xml_macros::xml;
 
 #[doc(hidden)]
 pub mod __private {
+    #[cfg(feature = "derive")]
+    pub use crate::collection::*;
     use crate::{ElementWriter, EncodeError, XmlElement, XmlEncode};
-    pub use alloc::{string::String, vec::Vec};
+    pub use alloc::{borrow::Cow, string::String, vec::Vec};
 
     /// Content adapter for a field-named wrapper around self-named values.
     pub struct Wrapped<'a, T>(pub &'a [T]);
