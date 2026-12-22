@@ -1,7 +1,12 @@
 use crate::{
+    Config, Decoded, Decoder, ExtensionKind, ExtensionPolicy as P, Fidelity, capture::Capture,
+    policy::Policy,
+};
+use crate::{
     DecodeError as E, Element, Event, Match, Name, Reader, XmlDecodeValue, XmlElement, space,
 };
-use alloc::borrow::Cow;
+use alloc::{borrow::Cow, vec::Vec};
+use core::cell::RefCell;
 
 /// Decode contents from one bounded element scope.
 pub trait XmlDecode<'de>: Sized {
@@ -9,6 +14,21 @@ pub trait XmlDecode<'de>: Sized {
     /// # Errors
     /// Return a decoding error for invalid fields.
     fn xml_decode(element: &mut ElementReader<'de, '_>) -> Result<Self, E>;
+
+    /// Bind a decoder to this type.
+    fn decoder() -> crate::DecoderBuilder<Self> {
+        crate::DecoderBuilder::new()
+    }
+
+    /// Capture one complete document with its requested metadata.
+    /// # Errors
+    /// Reports malformed XML and mapping errors.
+    fn capture_exact(bytes: &'de [u8]) -> Result<Decoded<'de, Self>, E>
+    where
+        Self: XmlElement,
+    {
+        Decoder::default().capture_exact(bytes)
+    }
 
     /// Decode a complete UTF-8 document with default limits.
     /// # Errors
@@ -39,16 +59,36 @@ impl<'de> Reader<'de> {
     /// Consume a fresh reader, using its configured limits.
     /// # Errors
     /// Requires exactly one matching root and a valid document suffix.
-    pub fn decode_exact<T: XmlDecode<'de> + XmlElement>(mut self) -> Result<T, E> {
+    pub fn decode_exact<T: XmlDecode<'de> + XmlElement>(self) -> Result<T, E> {
+        self.document(Policy::default(), None)
+    }
+
+    pub(crate) fn document<T: XmlDecode<'de> + XmlElement>(
+        mut self,
+        overrides: Policy,
+        capture: Option<&mut Capture<'de>>,
+    ) -> Result<T, E> {
         if !self.at_start() {
             return Err(E::Unexpected);
         }
+        let input = self.remaining();
         let root = loop {
             if let Event::Start(element) = self.next_event()?.ok_or(E::Missing)? {
                 break element;
             }
         };
-        let result = scope(&mut self, root, decode_named::<T>)?;
+        let result = scope(
+            &mut self,
+            root,
+            Context {
+                input,
+                overrides,
+                capture,
+                policy: overrides,
+            },
+            0,
+            decode_named::<T>,
+        )?;
 
         // The low-level reader validates the prolog and everything after the root.
         while self.next_event()?.is_some() {}
@@ -56,8 +96,38 @@ impl<'de> Reader<'de> {
     }
 }
 
+/// Document state shared by nested element scopes.
+struct Context<'de, 'r> {
+    /// Original input for source offsets.
+    input: &'de str,
+
+    /// Explicit document-wide settings.
+    overrides: Policy,
+
+    /// Optional metadata collector.
+    capture: Option<&'r mut Capture<'de>>,
+
+    /// Resolved settings for this scope.
+    policy: Policy,
+}
+
 /// A cursor restricted to one element. Input borrows can outlive the cursor.
 pub struct ElementReader<'de, 'r> {
+    /// Current policy and capture state.
+    context: Context<'de, 'r>,
+
+    /// Ordinary attributes read by the model.
+    claimed: RefCell<Vec<usize>>,
+
+    /// Number of child elements visited.
+    children: usize,
+
+    /// Position among sibling elements.
+    position: usize,
+
+    /// The caller classified this subtree as unknown.
+    unmatched: bool,
+
     /// Selected start tag and normalized attributes.
     start: Element<'de>,
 
@@ -74,9 +144,19 @@ pub struct ElementReader<'de, 'r> {
 fn scope<'de, T>(
     reader: &mut Reader<'de>,
     start: Element<'de>,
+    mut context: Context<'de, '_>,
+    position: usize,
     read: impl FnOnce(&mut ElementReader<'de, '_>) -> Result<T, E>,
 ) -> Result<T, E> {
+    if let Some(c) = context.capture.as_mut() {
+        c.open(&start, position, reader.local());
+    }
     let mut element = ElementReader {
+        context,
+        claimed: RefCell::default(),
+        children: 0,
+        position,
+        unmatched: false,
         start,
         reader,
         ended: false,
@@ -86,17 +166,147 @@ fn scope<'de, T>(
     if element.next_start()?.is_some() {
         return Err(E::Unexpected);
     }
+    element.finish()?;
     Ok(value)
 }
 
 impl<'de> ElementReader<'de, '_> {
+    /// Apply local defaults before reading fields. Explicit decoder settings win.
+    /// # Errors
+    /// A plain decode cannot satisfy a retention request.
+    pub fn configure(&mut self, config: Config) -> Result<(), E> {
+        let p = self
+            .context
+            .policy
+            .overlay(config.policy)
+            .overlay(self.context.overrides);
+        self.context.policy = p;
+        if p.retains() && self.context.capture.is_none() {
+            self.failure = Some(E::PolicyConflict);
+            return Err(E::PolicyConflict);
+        }
+        Ok(())
+    }
+
+    // Flattened records have no independent start tag. Combine requirements
+    // without letting field declaration order decide which policy wins.
+    #[doc(hidden)]
+    pub fn flatten_policy(&mut self, mut config: Config) -> Result<(), E> {
+        let p = self.context.policy;
+        config.policy.attributes = p.attributes.max(config.policy.attributes);
+        config.policy.elements = p.elements.max(config.policy.elements);
+        config.policy.fidelity = p.fidelity.max(config.policy.fidelity);
+        self.configure(config)
+    }
+
+    fn offset(&self, part: &str) -> usize {
+        part.as_ptr() as usize - self.context.input.as_ptr() as usize
+    }
+
+    fn finish(&mut self) -> Result<(), E> {
+        let policy = self.context.policy;
+        if policy.retains() && self.context.capture.is_none() {
+            return Err(E::PolicyConflict);
+        }
+        let mut attrs = Vec::new();
+        if !self.unmatched && (self.context.capture.is_some() || policy.attributes == Some(P::Deny))
+        {
+            for (position, a) in core::mem::take(&mut self.start.attributes)
+                .into_iter()
+                .enumerate()
+            {
+                let known = self.claimed.get_mut().contains(&position);
+                if !known {
+                    match policy.attributes.unwrap_or_default() {
+                        P::Ignore => continue,
+                        P::Deny => {
+                            return Err(E::Unknown {
+                                attribute: true,
+                                offset: self.offset(a.raw),
+                                length: a.tag.qualified.len(),
+                            });
+                        }
+                        P::Preserve => {
+                            let offset = self.offset(a.raw);
+                            if let Some(c) = self.context.capture.as_mut() {
+                                c.record(
+                                    a.tag.clone(),
+                                    position,
+                                    a.raw,
+                                    ExtensionKind::Attribute,
+                                    offset,
+                                )?;
+                            }
+                        }
+                    }
+                }
+                if self.context.capture.is_some() {
+                    attrs.push((position, a, known));
+                }
+            }
+        }
+        if let Some(c) = self.context.capture.as_mut() {
+            c.close(
+                attrs,
+                policy.fidelity.unwrap_or_default(),
+                self.unmatched && policy.elements != Some(P::Preserve),
+            );
+        }
+        Ok(())
+    }
+
+    /// Apply the enclosing owner's policy to this unclaimed child.
+    /// # Errors
+    /// Reports denied names, invalid subtrees and exhausted limits.
+    pub fn unknown(&mut self) -> Result<(), E> {
+        if self
+            .context
+            .capture
+            .as_ref()
+            .is_some_and(|c| c.stack.len() < 2)
+            || self.unmatched
+            || self.ended
+        {
+            return Err(E::Unexpected);
+        }
+        let start = self.offset(self.start.tag.qualified) - 1;
+        let policy = self.context.policy.elements.unwrap_or_default();
+        if policy == P::Deny {
+            let error = E::Unknown {
+                attribute: false,
+                offset: start,
+                length: self.start.tag.qualified.len(),
+            };
+            self.failure = Some(error);
+            return Err(error);
+        }
+        self.unmatched = true;
+        self.skip()?;
+        if policy == P::Preserve {
+            let raw = &self.context.input
+                [start..self.context.input.len() - self.reader.remaining().len()];
+            let c = self.context.capture.as_mut().ok_or(E::PolicyConflict)?;
+            c.record(
+                self.start.tag.clone(),
+                self.position,
+                raw,
+                ExtensionKind::Element,
+                start,
+            )
+            .inspect_err(|&err| self.failure = Some(err))?;
+            c.stack.last_mut().ok_or(E::Unexpected)?.unknown = Some(raw);
+        }
+        Ok(())
+    }
+
     /// Name selected by the enclosing codec.
     #[must_use]
     pub fn name(&self) -> Name<'_> {
         self.start.name()
     }
 
-    /// Access attributes in document order.
+    /// Inspect attributes in document order. Use `attribute` to claim a value
+    /// for the model before the owner applies its unknown-attribute policy.
     #[must_use]
     pub fn attributes(&self) -> &[crate::Attribute<'de>] {
         &self.start.attributes
@@ -107,12 +317,16 @@ impl<'de> ElementReader<'de, '_> {
     /// Rejects absent attributes and invalid scalar values.
     pub fn attribute<'n, T: XmlDecodeValue<'de>>(&self, name: impl Into<Name<'n>>) -> Result<T, E> {
         let name = name.into();
-        let a = self
+        let (index, a) = self
             .start
             .attributes
             .iter()
-            .find(|a| a.tag.name() == name)
+            .enumerate()
+            .find(|(_, a)| a.tag.name() == name)
             .ok_or(E::Missing)?;
+        if self.context.capture.is_some() || self.context.policy.attributes == Some(P::Deny) {
+            self.claimed.borrow_mut().push(index);
+        }
         Ok(T::decode_value(a.value.clone())?)
     }
 
@@ -170,7 +384,16 @@ impl<'de> ElementReader<'de, '_> {
         let Some(start) = self.next_start()? else {
             return Ok(None);
         };
-        let value = scope(self.reader, start, read).inspect_err(|&e| self.failure = Some(e))?;
+        let position = self.children;
+        self.children += 1;
+        let context = Context {
+            input: self.context.input,
+            policy: self.context.policy,
+            overrides: self.context.overrides,
+            capture: self.context.capture.as_deref_mut(),
+        };
+        let value = scope(self.reader, start, context, position, read)
+            .inspect_err(|&e| self.failure = Some(e))?;
         Ok(Some(value))
     }
 
@@ -203,8 +426,19 @@ impl<'de> ElementReader<'de, '_> {
         if self.ended {
             return Err(E::Unexpected);
         }
+        let source = self.reader.remaining();
         let mut text: Option<Cow<'de, str>> = None;
-        while let Some(event) = self.event()? {
+        loop {
+            let before = self.reader.remaining().len();
+            let Some(event) = self.event()? else {
+                if self.context.policy.fidelity == Some(Fidelity::Preserved) {
+                    if let Some(c) = self.context.capture.as_mut() {
+                        c.stack.last_mut().ok_or(E::Unexpected)?.text =
+                            Some(&source[..source.len() - before]);
+                    }
+                }
+                break;
+            };
             match event {
                 Event::Text(t) | Event::CData(t) => {
                     if let Some(s) = &mut text {
@@ -225,7 +459,8 @@ impl<'de> ElementReader<'de, '_> {
             .inspect_err(|&e| self.failure = Some(e))
     }
 
-    /// Discard the remainder of this subtree while still validating XML.
+    /// Explicitly discard the remainder of a known subtree while validating XML.
+    /// Use `unknown` for unmatched children to respect the active policy.
     /// # Errors
     /// Reports malformed XML and exhausted limits.
     pub fn skip(&mut self) -> Result<(), E> {

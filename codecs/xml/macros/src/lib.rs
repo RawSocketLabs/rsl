@@ -75,9 +75,7 @@ fn expand(args: Tokens, item: Tokens) -> Result<Tokens> {
     let (ig, tg, wc) = input.generics.split_for_impl();
     let (eg, _, ew) = enc.split_for_impl();
     let (dg, _, dw) = dec.split_for_impl();
-    let check=matches!(input.data,Data::Enum(_)).then(||quote!{
-        if __xml_out.name()!=#x::XmlElement::element_name(self){return Err(#x::EncodeError::InvalidValue);}
-    });
+    let check = choice_check(&input, &x);
     let vis = &input.vis;
     let mut output = quote! {
         #input
@@ -103,16 +101,15 @@ fn expand(args: Tokens, item: Tokens) -> Result<Tokens> {
     });
     }
     if !opts.write_only {
+        let methods = decode_methods(vis, &x);
         output.extend(quote!{
         impl #dg #x::XmlDecode<'__xml_de> for #name #tg #dw{
             fn xml_decode(__xml_in:&mut #x::ElementReader<'__xml_de,'_>)->::core::result::Result<Self,#x::DecodeError>{
-                #cfg #decode
+                #cfg __xml_in.configure(__xml_config)?; #decode
             }
         }
         impl #ig #name #tg #wc{
-            #[doc="Decode a complete document.\n\n# Errors\nReports malformed XML and mapping failures."]
-            #vis fn decode_exact<'__xml_de>(input:&'__xml_de [u8])->::core::result::Result<Self,#x::DecodeError>
-            where Self:#x::XmlDecode<'__xml_de>{#x::from_slice(input)}
+            #methods
         }
     });
     }
@@ -216,8 +213,10 @@ impl fields::Flat {
         if !opts.write_only {
             output.extend(quote!{
                 impl #dg #x::__private::FlatDecode<'__xml_de> for #name #tg #dw{
-                    fn attributes(__xml_names:&mut #x::__private::Vec<#x::Name<'static>>){
-                        #cfg #collect
+                    fn claims(__xml_names:&mut #x::__private::Vec<#x::Name<'static>>,__xml_in:&mut #x::ElementReader<'__xml_de,'_>)->::core::result::Result<(),#x::DecodeError>{
+                        #cfg __xml_in.flatten_policy(__xml_config)?;
+                        #collect
+                        Ok(())
                     }
                     fn rank(__xml_name:#x::Name<'_>)->#x::Match{
                         #cfg #rank
@@ -238,5 +237,24 @@ fn runtime() -> Tokens {
         quote!(::#id)
     } else {
         quote!(::xml)
+    }
+}
+
+fn choice_check(input: &DeriveInput, x: &Tokens) -> Option<Tokens> {
+    matches!(input.data,Data::Enum(_)).then(||quote!{
+        if __xml_out.name()!=#x::XmlElement::element_name(self){return Err(#x::EncodeError::InvalidValue);}
+    })
+}
+
+fn decode_methods(vis: &syn::Visibility, x: &Tokens) -> Tokens {
+    quote! {
+                #[doc="Override policies for this type."]
+                #vis fn decoder()->#x::DecoderBuilder<Self>{#x::DecoderBuilder::new()}
+                #[doc="Decode with document metadata.\n\n# Errors\nReports invalid XML and mapping errors."]
+                #vis fn capture_exact<'__xml_de>(input:&'__xml_de [u8])->::core::result::Result<#x::Decoded<'__xml_de,Self>,#x::DecodeError>
+                where Self:#x::XmlDecode<'__xml_de>{Self::decoder().capture_exact(input)}
+                #[doc="Decode a complete document.\n\n# Errors\nReports malformed XML and mapping failures."]
+                #vis fn decode_exact<'__xml_de>(input:&'__xml_de [u8])->::core::result::Result<Self,#x::DecodeError>
+                where Self:#x::XmlDecode<'__xml_de>{#x::from_slice(input)}
     }
 }

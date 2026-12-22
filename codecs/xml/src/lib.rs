@@ -49,7 +49,12 @@
 #![no_std]
 #![forbid(unsafe_code)]
 extern crate alloc;
+mod capture;
 mod codec;
+mod policy;
+mod replay;
+pub use capture::{Decoded, Extension, ExtensionKind, Extensions, PathStep};
+pub use policy::{Decoder, DecoderBuilder, ExtensionPolicy, Fidelity};
 #[cfg(feature = "derive")]
 mod collection;
 mod decode;
@@ -203,7 +208,39 @@ pub use mapping::{BuilderError, Case, Config};
 /// Plain children use the field name. Use `element` for the nested type's identity or
 /// `wrapped` for a named container around it. Choice enums use variant names.
 /// `#[xr(name = "Input")]` and `#[xw(name = "Output")]` override field names by direction.
-/// Unknown child elements are skipped. Duplicate singleton fields fail.
+/// Unknown attributes and children default to `ExtensionPolicy::Ignore`.
+/// Duplicate singletons and invalid known fields always fail. Use
+/// `unknown_attributes` or `unknown_elements` to override one channel.
+/// A shared flattened tag combines its strongest requirements (Deny before
+/// Preserve before Ignore, Exact before Preserved before Semantic).
+/// Nested tags inherit unset options. Explicit decoder overrides win everywhere.
+///
+/// ```
+/// use xml::{xml, ExtensionPolicy, Fidelity};
+/// #[xml(extensions = ExtensionPolicy::Preserve, fidelity = Fidelity::Preserved)]
+/// struct Reply {
+///     id: u32,
+/// }
+/// let input = b"<Reply vendor='rx'><id>007</id><extra/></Reply>";
+/// let reply = Reply::capture_exact(input)?;
+/// assert_eq!(reply.id, 7);
+/// assert_eq!(reply.extensions().len(), 2);
+/// assert_eq!(reply.to_bytes()?, input);
+/// let exact = Reply::decoder().fidelity(Fidelity::Exact).capture_exact(input)?;
+/// assert_eq!(exact.as_bytes()?, input);
+/// let value = Reply::decoder().extensions(ExtensionPolicy::Ignore)
+///     .fidelity(Fidelity::Semantic).decode_exact(input)?;
+/// assert_eq!(value.to_xml()?, "<Reply><id>7</id></Reply>");
+/// # Ok::<(), Box<dyn std::error::Error>>(())
+/// ```
+///
+/// Plain `decode_exact` rejects metadata requirements even if no extension
+/// occurs. `capture_exact` always consumes the entire input. Only exact
+/// fidelity retains the entire document for byte replay, including ignored
+/// content. `into_inner()` drops all metadata. Preserved fidelity keeps modeled
+/// spelling and order but may change formatting. Repeated elements are matched
+/// by expanded name and occurrence, so custom encoders must keep their order.
+/// A retained owner that cannot be matched causes an encoding error.
 ///
 /// `flatten` shares the containing element with a required named record. Its
 /// attributes are emitted before any children, even when the record is last.

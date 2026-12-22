@@ -3,11 +3,17 @@ use alloc::{format, string::String, vec::Vec};
 
 /// One open output element.
 struct Frame {
+    /// Buffer position before the opening delimiter.
+    offset: usize,
+
     /// Serialized name for the end tag.
     name: String,
 
     /// Expanded attribute names, retained until the start tag closes.
     attributes: Vec<(String, String)>,
+
+    /// A restored start tag already contains its complete attribute set.
+    restored: bool,
 
     /// Start tag can still accept attributes.
     pending: bool,
@@ -26,7 +32,7 @@ pub struct Writer<'a> {
     root: bool,
 }
 
-fn escape(out: &mut Vec<u8>, s: &str, attr: bool) {
+pub(crate) fn escape(out: &mut Vec<u8>, s: &str, attr: bool) {
     for b in s.bytes() {
         match b {
             b'&' => out.extend_from_slice(b"&amp;"),
@@ -50,6 +56,39 @@ impl<'a> Writer<'a> {
             stack: Vec::new(),
             root: false,
         }
+    }
+    pub(crate) fn replay(&mut self, bytes: &[u8]) -> Result<(), Error> {
+        if self.root {
+            return Err(self.error(K::State));
+        }
+        self.root = true;
+        self.out.extend_from_slice(bytes);
+        Ok(())
+    }
+    // Only the capture adapter supplies validated XML fragments.
+    pub(crate) fn restore_tag(
+        &mut self,
+        tag: &str,
+        attrs: &[u8],
+        body: &[u8],
+    ) -> Result<(), Error> {
+        let Some(f) = self
+            .stack
+            .last_mut()
+            .filter(|f| !f.restored && f.pending && f.attributes.is_empty())
+        else {
+            return Err(self.error(K::State));
+        };
+        self.out.truncate(f.offset + 1);
+        f.restored = true;
+        f.name = tag.into();
+        self.out.extend_from_slice(tag.as_bytes());
+        self.out.extend_from_slice(attrs);
+        if !body.is_empty() {
+            self.seal();
+            self.out.extend_from_slice(body);
+        }
+        Ok(())
     }
     fn error(&self, kind: K) -> Error {
         Error {
@@ -98,14 +137,17 @@ impl<'a> Writer<'a> {
             XML => format!("xml:{}", n.local),
             _ => format!("n:{}", n.local),
         };
+        let offset = self.out.len();
         self.out.push(b'<');
         self.out.extend_from_slice(name.as_bytes());
         if !matches!(n.namespace, "" | XML) {
             self.binding("n", n.namespace);
         }
         self.stack.push(Frame {
+            offset,
             name,
             attributes: Vec::new(),
+            restored: false,
             pending: true,
         });
         Ok(())
@@ -123,7 +165,7 @@ impl<'a> Writer<'a> {
         if !value.chars().all(character) {
             return Err(self.error(K::Character));
         }
-        let Some(f) = self.stack.last_mut().filter(|f| f.pending) else {
+        let Some(f) = self.stack.last_mut().filter(|f| f.pending && !f.restored) else {
             return Err(self.error(K::State));
         };
         if f.attributes

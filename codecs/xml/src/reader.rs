@@ -61,6 +61,9 @@ pub struct Attribute<'a> {
 
     /// Normalized value.
     pub value: Cow<'a, str>,
+
+    /// Original assignment, excluding leading whitespace.
+    pub raw: &'a str,
 }
 
 /// Start tag and its ordinary attributes in document order.
@@ -219,6 +222,12 @@ fn declaration(mut data: &str) -> Result<()> {
 }
 
 impl<'a> Reader<'a> {
+    pub(super) fn remaining(&self) -> &'a str {
+        self.rest
+    }
+    pub(super) fn local(&self) -> &[(&'a str, Rc<str>)] {
+        &self.bindings[self.stack.last().unwrap().base..]
+    }
     pub(super) fn at_start(&self) -> bool {
         self.failure.is_some() || self.rest.len() == self.size
     }
@@ -422,7 +431,9 @@ impl<'a> Reader<'a> {
             if raw.len() + self.bindings.len() - base >= self.limits.attributes {
                 return Err(K::Limit);
             }
+            let before = *s;
             let (key, value) = assignment(s)?;
+            let assignment = &before[..before.len() - s.len()];
             let (p, l) = parts(key)?;
             let value = decode(value, true)?;
             if key == "xmlns" || p == "xmlns" {
@@ -439,21 +450,25 @@ impl<'a> Reader<'a> {
                 }
                 self.bindings.push((prefix, Rc::from(value.as_ref())));
             } else {
-                raw.push((key, value));
+                raw.push((key, value, assignment));
             }
         }
 
         // Declarations apply to the entire tag, including earlier attributes.
         let tag = self.resolve(q, false)?;
         let mut attributes = Vec::with_capacity(raw.len());
-        for (key, value) in raw {
+        for (key, value, raw) in raw {
             let attr = self.resolve(key, true)?;
             if attributes.iter().any(|a: &Attribute| {
                 a.tag.name().local == attr.name().local && a.tag.uri == attr.uri
             }) {
                 return Err(K::Duplicate);
             }
-            attributes.push(Attribute { tag: attr, value });
+            attributes.push(Attribute {
+                tag: attr,
+                value,
+                raw,
+            });
         }
         self.stack.push(Frame {
             tag: tag.clone(),

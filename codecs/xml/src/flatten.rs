@@ -31,8 +31,13 @@ pub enum FieldEvent<'a, 'de, 'r> {
 
 /// Generated record decoder. The opaque closure keeps private field types private.
 pub trait FlatDecode<'de>: Sized {
-    /// Enumerate attribute names recursively for collision checks.
-    fn attributes(names: &mut Vec<Name<'static>>);
+    /// Collect attribute claims and retention requirements for the shared tag.
+    /// # Errors
+    /// Reject retention requests during a plain decode.
+    fn claims(
+        names: &mut Vec<Name<'static>>,
+        owner: &mut ElementReader<'de, '_>,
+    ) -> Result<(), DecodeError>;
 
     /// Report the highest rank without resolving ties until this subtree wins.
     fn rank(name: Name<'_>) -> Match;

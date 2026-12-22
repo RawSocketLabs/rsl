@@ -40,6 +40,9 @@ pub(super) struct Container {
     /// Shared config expression.
     config: Option<Expr>,
 
+    /// Retention and unknown-name policy expressions.
+    policies: Vec<(Ident, Expr)>,
+
     /// Child case.
     case: Option<Expr>,
 
@@ -66,6 +69,20 @@ impl Container {
             self.no_builder = true;
         } else if m.path.is_ident("config") {
             set(&mut self.config, m)?;
+        } else if [
+            "extensions",
+            "unknown_attributes",
+            "unknown_elements",
+            "fidelity",
+        ]
+        .iter()
+        .any(|key| m.path.is_ident(key))
+        {
+            let key = m.path.get_ident().unwrap().clone();
+            if self.policies.iter().any(|(k, _)| *k == key) {
+                return Err(m.error("duplicate XML policy"));
+            }
+            self.policies.push((key, m.value()?.parse()?));
         } else if m.path.is_ident("rename_all") {
             set(&mut self.case, m)?;
         } else if m.path.is_ident("rename_all_attributes") {
@@ -92,6 +109,16 @@ impl Container {
         }
         if let Some(case) = &self.attr_case {
             cfg = quote!(#cfg.rename_all_attributes(#case));
+        }
+        for (key, value) in &self.policies {
+            if key == "extensions" {
+                cfg = quote!(#cfg.extensions(#value));
+            }
+        }
+        for (key, value) in &self.policies {
+            if key != "extensions" {
+                cfg = quote!(#cfg.#key(#value));
+            }
         }
         cfg
     }

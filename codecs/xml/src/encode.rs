@@ -51,12 +51,18 @@ pub fn to_vec<T: XmlEncode + XmlElement>(value: &T) -> Result<Vec<u8>, EncodeErr
 }
 
 /// Hide the output buffer lifetime and expose only balanced operations.
-trait Contents {
+pub(crate) trait Contents {
+    fn restore(&mut self, _tag: &str, _attrs: &[u8], _body: &[u8]) -> Result<(), EncodeError> {
+        Err(EncodeError::UnmatchedOwner)
+    }
     fn attr(&mut self, n: Name<'_>, text: &str) -> Result<(), EncodeError>;
     fn text(&mut self, text: &str) -> Result<(), EncodeError>;
     fn child(&mut self, n: Name<'_>, value: &dyn XmlEncode) -> Result<(), EncodeError>;
 }
 impl Contents for Writer<'_> {
+    fn restore(&mut self, tag: &str, attrs: &[u8], body: &[u8]) -> Result<(), EncodeError> {
+        Ok(self.restore_tag(tag, attrs, body)?)
+    }
     fn attr(&mut self, n: Name<'_>, text: &str) -> Result<(), EncodeError> {
         Ok(self.attribute(n, text)?)
     }
@@ -87,10 +93,10 @@ impl Writer<'_> {
 /// A balanced encoding scope. Only the parent can close this element.
 pub struct ElementWriter<'a> {
     /// Name selected by the parent.
-    name: Name<'a>,
+    pub(crate) name: Name<'a>,
 
     /// Restricted view of the document writer.
-    writer: &'a mut dyn Contents,
+    pub(crate) writer: &'a mut dyn Contents,
 }
 
 fn scalar<T: XmlEncodeValue + ?Sized>(value: &T) -> Result<String, EncodeError> {

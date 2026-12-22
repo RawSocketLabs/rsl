@@ -56,6 +56,18 @@ pub enum EncodeError {
 
     /// A scalar cannot be represented.
     InvalidValue,
+
+    /// Exact documents cannot be embedded in another element.
+    ExactEmbedding,
+
+    /// Original document bytes were not retained.
+    Unavailable,
+
+    /// Destination is too small for this document.
+    InsufficientCapacity,
+
+    /// A retained owner cannot be matched to the encoded model.
+    UnmatchedOwner,
 }
 
 /// Error decoding a typed XML value.
@@ -76,6 +88,41 @@ pub enum DecodeError {
 
     /// More than one candidate at the highest rank.
     Ambiguous,
+
+    /// Retention requires `capture_exact`.
+    PolicyConflict,
+
+    /// Configured limits cannot admit a root.
+    InvalidLimits,
+
+    /// An unrecognized attribute or child at the given UTF-8 byte offset.
+    Unknown {
+        /// True for an attribute, false for a child.
+        attribute: bool,
+
+        /// First byte of the assignment or opening delimiter.
+        offset: usize,
+
+        /// Byte length of the original qualified name.
+        length: usize,
+    },
+}
+
+impl DecodeError {
+    /// Recover the offending qualified name from the same input document.
+    #[must_use]
+    pub fn unknown_name(self, input: &[u8]) -> Option<&str> {
+        let Self::Unknown {
+            attribute,
+            offset,
+            length,
+        } = self
+        else {
+            return None;
+        };
+        let start = offset.checked_add(usize::from(!attribute))?;
+        core::str::from_utf8(input.get(start..start.checked_add(length)?)?).ok()
+    }
 }
 
 impl From<ValueError> for DecodeError {
@@ -84,7 +131,7 @@ impl From<ValueError> for DecodeError {
     }
 }
 macro_rules! xml_error {
-    ($ty:ty) => {
+    ($ty:ty $(, $variant:ident, $message:literal)?) => {
         impl From<Error> for $ty {
             fn from(e: Error) -> Self {
                 Self::Xml(e)
@@ -94,6 +141,7 @@ macro_rules! xml_error {
             fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
                 match self {
                     Self::Xml(e) => e.fmt(f),
+                    $(Self::$variant => f.write_str($message),)?
                     _ => write!(f, "XML {}: {self:?}", stringify!($ty)),
                 }
             }
@@ -101,5 +149,9 @@ macro_rules! xml_error {
         impl core::error::Error for $ty {}
     };
 }
-xml_error!(DecodeError);
+xml_error!(
+    DecodeError,
+    PolicyConflict,
+    "XML policy requires metadata, use capture_exact"
+);
 xml_error!(EncodeError);

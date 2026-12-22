@@ -27,6 +27,9 @@ impl Case {
 #[derive(Clone, Copy, Debug, Default)]
 #[must_use]
 pub struct Config {
+    /// Unspecified settings inherit from the enclosing codec.
+    pub(crate) policy: crate::policy::Policy,
+
     /// Namespace for the root and its named children.
     pub ns: &'static str,
 
@@ -40,6 +43,7 @@ impl Config {
     /// Start with exact spelling and unqualified names.
     pub const fn new() -> Self {
         Self {
+            policy: crate::policy::Policy::EMPTY,
             ns: "",
             children: Case::Original,
             attributes: Case::Original,

@@ -328,7 +328,16 @@ impl Decode {
             };
             self.ranks.push(rank);
             let read = if f.opts.kind == Kind::Wrapped {
-                quote!(__xml_child.child::<#ty>()?)
+                quote!({
+                    let mut item=None;
+                    while __xml_child.next_child(|e|{
+                        if <#ty as #x::XmlElement>::match_name(e.name())==#x::Match::None{return e.unknown();}
+                        if item.is_some(){return Err(#x::DecodeError::Unexpected);}
+                        item=Some(e.decode::<#ty>()?);
+                        Ok(())
+                    })?.is_some(){}
+                    item.ok_or(#x::DecodeError::Missing)?
+                })
             } else {
                 quote!(<#ty as #x::XmlDecode>::xml_decode(__xml_child)?)
             };
@@ -405,7 +414,7 @@ fn attribute_checks(x: &Tokens, fields: &[Field]) -> (Tokens, Tokens) {
         .collect();
     let collect = quote! {
         #(__xml_names.push(#attributes);)*
-        #(<#nested as #x::__private::FlatDecode<'__xml_de>>::attributes(__xml_names);)*
+        #(<#nested as #x::__private::FlatDecode<'__xml_de>>::claims(__xml_names,__xml_in)?;)*
     };
     let check = if !nested.is_empty() {
         quote! {
@@ -502,13 +511,13 @@ pub(super) fn arms(x: &Tokens, variant: Option<&Ident>, shape: &Fields, fields: 
         .iter()
         .any(|f| f.opts.kind == Kind::Text && !(f.opts.skip_read && f.opts.skip_write));
     let dispatch = if ranks.is_empty() {
-        quote!(__xml_child.skip()?;)
+        quote!(__xml_child.unknown()?;)
     } else {
         quote! {
             let __xml_name=__xml_child.name();
             match #x::Match::select([#(#ranks),*])?{
                 #(#arms)*
-                _=>__xml_child.skip()?,
+                _=>__xml_child.unknown()?,
             }
         }
     };
@@ -590,21 +599,20 @@ impl Decode {
             }
             Format::Children => {
                 let consume = if kind == Kind::Wrapped {
-                    let next = if let Some(local) = &seq.item {
-                        quote! {
-                            if e.name()!=#x::Name::new((#name).namespace,#local){return Err(#x::DecodeError::Unexpected);}
-                            <#ty as #x::XmlDecode>::xml_decode(e)
-                        }
+                    let matches = if let Some(local) = &seq.item {
+                        quote!(e.name()==#x::Name::new((#name).namespace,#local))
                     } else {
-                        quote!(e.decode::<#ty>())
+                        quote!(<#ty as #x::XmlElement>::match_name(e.name())!=#x::Match::None)
                     };
                     quote! {
                         if #var.is_some(){return Err(#x::DecodeError::Unexpected);}
                         let mut values=#x::__private::Vec::new();
-                        while let Some(item)=__xml_child.next_child(|e|{
+                        while __xml_child.next_child(|e|{
+                            if !(#matches){return e.unknown();}
                             if values.len()>=(#limits).max{return Err(#x::DecodeError::Unexpected);}
-                            #next
-                        })?{values.push(item);}
+                            values.push(<#ty as #x::XmlDecode>::xml_decode(e)?);
+                            Ok(())
+                        })?.is_some(){}
                         #var=Some(values);
                     }
                 } else {

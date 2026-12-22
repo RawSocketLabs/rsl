@@ -1,0 +1,289 @@
+//! Merge retained source fragments with the model's actual encode operations.
+//! The parent selects child names. Only repeated occurrences of the same
+//! expanded name share a queue, so reordering fields cannot move an extension.
+use crate::{
+    ElementWriter, EncodeError as E, Fidelity, Name, Writer, XmlEncode, capture::Node,
+    encode::Contents, writer::escape,
+};
+use alloc::{
+    collections::{BTreeMap, BTreeSet, VecDeque},
+    string::String,
+    vec::Vec,
+};
+
+/// Output fragment and its original position when available.
+type Part = (usize, Vec<u8>);
+
+/// One level of buffered output, allowing lexical order to differ from field order.
+struct Merge<'a> {
+    /// Source owner.
+    node: &'a Node<'a>,
+
+    /// Modeled children by namespace, local name and occurrence.
+    children: BTreeMap<&'a str, BTreeMap<&'a str, VecDeque<&'a Node<'a>>>>,
+
+    /// Unmatched names reserved for retained subtrees.
+    unknown: BTreeMap<&'a str, BTreeSet<&'a str>>,
+
+    /// New attribute names already emitted.
+    added: BTreeSet<(String, String)>,
+
+    /// Last generated namespace prefix number.
+    prefix: usize,
+
+    /// Serialized attribute fragments.
+    attrs: Vec<Part>,
+
+    /// Serialized child and text fragments.
+    body: Vec<Part>,
+
+    /// Whether retained text has been emitted.
+    text: bool,
+}
+
+fn ordered(
+    mut parts: Vec<Part>,
+    extensions: impl Iterator<Item = Part>,
+    preserved: bool,
+) -> Vec<u8> {
+    if preserved {
+        parts.sort_by_key(|p| p.0);
+    }
+    let mut out = Vec::new();
+    let mut parts = parts.into_iter().peekable();
+    let mut count = 0;
+    for (position, raw) in extensions {
+        while parts.peek().is_some_and(|p| {
+            if preserved {
+                p.0 < position
+            } else {
+                count < position
+            }
+        }) {
+            out.extend(parts.next().unwrap().1);
+            count += 1;
+        }
+        out.extend(raw);
+        count += 1;
+    }
+    for (_, part) in parts {
+        out.extend(part);
+    }
+    out
+}
+
+pub(crate) fn contents(
+    node: &Node<'_>,
+    value: &dyn XmlEncode,
+    out: &mut ElementWriter<'_>,
+) -> Result<(), E> {
+    if out.name() != node.tag.name() {
+        return Err(E::UnmatchedOwner);
+    }
+    let mut merge = Merge {
+        node,
+        children: BTreeMap::new(),
+        unknown: BTreeMap::new(),
+        added: BTreeSet::new(),
+        prefix: 0,
+        attrs: Vec::new(),
+        body: Vec::new(),
+        text: false,
+    };
+    for child in &node.children {
+        let n = child.tag.name();
+        if child.unknown.is_some() {
+            merge
+                .unknown
+                .entry(n.namespace)
+                .or_default()
+                .insert(n.local);
+        } else {
+            merge
+                .children
+                .entry(n.namespace)
+                .or_default()
+                .entry(n.local)
+                .or_default()
+                .push_back(child);
+        }
+    }
+    value.xml_encode(&mut ElementWriter {
+        name: out.name(),
+        writer: &mut merge,
+    })?;
+    if merge
+        .children
+        .values()
+        .flat_map(BTreeMap::values)
+        .flatten()
+        .any(|n| n.retained)
+    {
+        return Err(E::UnmatchedOwner);
+    }
+    let mut attrs = Vec::new();
+    if node.declares {
+        for (p, uri) in &node.context.as_ref().unwrap().local {
+            binding(&mut attrs, p, uri);
+        }
+    }
+    let preserved = node.fidelity == Fidelity::Preserved;
+    attrs.extend(ordered(
+        merge.attrs,
+        node.attributes.iter().filter(|a| !a.2).map(|(i, a, _)| {
+            let mut raw = alloc::vec![b' '];
+            raw.extend_from_slice(a.raw.as_bytes());
+            (*i, raw)
+        }),
+        preserved,
+    ));
+    let body = ordered(
+        merge.body,
+        node.children
+            .iter()
+            .filter_map(|c| Some((c.position, c.unknown?.as_bytes().to_vec()))),
+        preserved,
+    );
+    out.writer.restore(node.tag.qualified, &attrs, &body)
+}
+
+pub(crate) fn binding(attrs: &mut Vec<u8>, p: &str, uri: &str) {
+    attrs.extend_from_slice(b" xmlns");
+    if !p.is_empty() {
+        attrs.push(b':');
+        attrs.extend_from_slice(p.as_bytes());
+    }
+    assignment(attrs, uri);
+}
+
+fn assignment(out: &mut Vec<u8>, text: &str) {
+    out.extend_from_slice(b"=\"");
+    escape(out, text, true);
+    out.push(b'"');
+}
+
+impl Merge<'_> {
+    fn fresh_prefix(&mut self) -> String {
+        'candidate: loop {
+            self.prefix += 1;
+            let prefix = alloc::format!("a{}", self.prefix);
+            let mut scope = self.node.context.as_deref();
+            while let Some(current) = scope {
+                if current.local.iter().any(|(p, _)| *p == prefix) {
+                    continue 'candidate;
+                }
+                scope = current.parent.as_deref();
+            }
+            return prefix;
+        }
+    }
+}
+
+impl Contents for Merge<'_> {
+    fn attr(&mut self, n: Name<'_>, text: &str) -> Result<(), E> {
+        if !self.body.is_empty() || !text.chars().all(crate::character) {
+            return Err(E::InvalidValue);
+        }
+        let mut bytes = alloc::vec![b' '];
+        let position = if let Some((i, a, known)) =
+            self.node.attributes.iter().find(|a| a.1.tag.name() == n)
+        {
+            if !known || self.attrs.iter().any(|p| p.0 == *i) {
+                return Err(E::InvalidValue);
+            }
+            if self.node.fidelity == Fidelity::Preserved {
+                bytes.extend_from_slice(a.raw.as_bytes());
+            } else {
+                bytes.extend_from_slice(a.tag.qualified.as_bytes());
+                assignment(&mut bytes, text);
+            }
+            *i
+        } else {
+            if !crate::ncname(n.local)
+                || (n.local == "xmlns" && n.namespace.is_empty())
+                || n.namespace == crate::XMLNS
+                || !n.namespace.chars().all(crate::character)
+                || !self.added.insert((n.namespace.into(), n.local.into()))
+            {
+                return Err(E::InvalidValue);
+            }
+            match n.namespace {
+                "" => (),
+                crate::XML => bytes.extend_from_slice(b"xml:"),
+                uri => {
+                    let prefix = self.fresh_prefix();
+                    bytes.clear();
+                    binding(&mut bytes, &prefix, uri);
+                    bytes.push(b' ');
+                    bytes.extend_from_slice(prefix.as_bytes());
+                    bytes.push(b':');
+                }
+            }
+            bytes.extend_from_slice(n.local.as_bytes());
+            assignment(&mut bytes, text);
+            usize::MAX
+        };
+        self.attrs.push((position, bytes));
+        Ok(())
+    }
+    fn text(&mut self, text: &str) -> Result<(), E> {
+        if !text.chars().all(crate::character) {
+            return Err(E::InvalidValue);
+        }
+        let mut bytes = Vec::new();
+        if let Some(raw) = self.node.text {
+            if self.text {
+                return Ok(());
+            }
+            bytes.extend_from_slice(raw.as_bytes());
+        } else {
+            escape(&mut bytes, text, false);
+        }
+        self.text = true;
+        self.body.push((usize::MAX, bytes));
+        Ok(())
+    }
+    fn child(&mut self, n: Name<'_>, value: &dyn XmlEncode) -> Result<(), E> {
+        let mut bytes = Vec::new();
+        if self
+            .unknown
+            .get(n.namespace)
+            .is_some_and(|names| names.contains(n.local))
+        {
+            return Err(E::UnmatchedOwner);
+        }
+        let mut writer = Writer::new(&mut bytes);
+        let child = self
+            .children
+            .get_mut(n.namespace)
+            .and_then(|m| m.get_mut(n.local))
+            .and_then(VecDeque::pop_front);
+        let position = if let Some(child) = child {
+            writer.start(n)?;
+            contents(
+                child,
+                value,
+                &mut ElementWriter {
+                    name: n,
+                    writer: &mut writer,
+                },
+            )?;
+            writer.end()?;
+            child.position
+        } else {
+            writer.element(n, value)?;
+            usize::MAX
+        };
+        writer.finish()?;
+        if child.is_none() {
+            // Newly emitted subtrees must not inherit an input default namespace.
+            let end = bytes
+                .iter()
+                .position(|b| matches!(b, b' ' | b'/' | b'>'))
+                .ok_or(E::InvalidValue)?;
+            bytes.splice(end..end, b" xmlns=\"\"".iter().copied());
+        }
+        self.body.push((position, bytes));
+        Ok(())
+    }
+}
