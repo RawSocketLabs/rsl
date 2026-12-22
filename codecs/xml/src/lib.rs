@@ -177,6 +177,32 @@ fn character(c: char) -> bool {
     matches!(c,'\t'|'\n'|'\r'|' '..='\u{d7ff}'|'\u{e000}'..='\u{fffd}'|'\u{10000}'..='\u{10ffff}')
 }
 
+/// UTF-8 excludes surrogates. The only forbidden non-ASCII scalars,
+/// U+FFFE and U+FFFF, both start with EF. Reduce whole blocks so the
+/// compiler can vectorize the common case without losing error offsets.
+fn invalid_character(s: &str) -> Option<usize> {
+    const BLOCK: usize = 256;
+    let bytes = s.as_bytes();
+    for (index, block) in bytes.chunks(BLOCK).enumerate() {
+        let suspect = block.iter().fold(0u8, |mask, &b| {
+            mask | u8::from(matches!(b,0..=8|11|12|14..=31|0xef))
+        });
+        if suspect == 0 {
+            continue;
+        }
+        for (position, &b) in block.iter().enumerate() {
+            let offset = index * BLOCK + position;
+            // Read from the whole string for a scalar spanning two blocks.
+            if matches!(b,0..=8|11|12|14..=31)
+                || (b == 0xef && matches!(bytes[offset + 1..], [0xbf, 0xbe | 0xbf, ..]))
+            {
+                return Some(offset);
+            }
+        }
+    }
+    None
+}
+
 // XML 1.0 productions 4 and 4a, excluding the QName separator.
 fn initial(c: char) -> bool {
     matches!(c,'_'|'a'..='z'|'A'..='Z')

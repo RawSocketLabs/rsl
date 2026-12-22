@@ -306,20 +306,7 @@ impl Options {
         );
         let local = dir.name.as_ref().or(self.both.name.as_ref()).map_or_else(
             || {
-                let original = id.unraw().to_string();
-                let pascal: String = original
-                    .split('_')
-                    .filter_map(|word| {
-                        let mut chars = word.chars();
-                        Some(
-                            chars
-                                .next()?
-                                .to_uppercase()
-                                .chain(chars)
-                                .collect::<String>(),
-                        )
-                    })
-                    .collect();
+                let (original, pascal) = inferred_names(id);
                 let case = if attr {
                     quote!(__xml_config.attributes)
                 } else {
@@ -331,4 +318,23 @@ impl Options {
         );
         quote!(#x::Name::new(#ns,#local))
     }
+}
+
+/// Both spellings available to a shared configuration.
+pub(super) fn inferred_names(id: &Ident) -> (String, String) {
+    let original = id.unraw().to_string();
+    let pascal: String = original
+        .split('_')
+        .filter_map(|word| {
+            let mut chars = word.chars();
+            Some(
+                chars
+                    .next()?
+                    .to_uppercase()
+                    .chain(chars)
+                    .collect::<String>(),
+            )
+        })
+        .collect();
+    (original, pascal)
 }

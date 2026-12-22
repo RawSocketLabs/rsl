@@ -534,6 +534,20 @@ fn output_claims(x: &Tokens, fields: &[Field], bindings: &[Ident]) -> Tokens {
 }
 
 fn needs_preflight(fields: &[Field]) -> bool {
+    // Distinct inferred names in both conventions cannot collide, even if
+    // the caller selects the convention through a shared runtime config.
+    let mut spellings = std::collections::BTreeSet::new();
+    if fields.iter().all(|f| {
+        !matches!(f.opts.kind, Kind::Flatten | Kind::Element)
+            && !f.opts.has_name()
+            && spellings.insert((
+                f.opts.kind == Kind::Attribute,
+                crate::options::inferred_names(&f.id).1,
+            ))
+    }) {
+        return false;
+    }
+
     fields
         .iter()
         .any(|f| f.opts.kind == Kind::Flatten && !f.opts.skip_write)

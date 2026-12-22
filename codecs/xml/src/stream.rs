@@ -121,7 +121,7 @@ impl Frame {
             }
             Err(e) => return Err(error(K::Character, self.checked + e.valid_up_to())),
         };
-        if let Some(i) = valid.find(|c| !crate::character(c)) {
+        if let Some(i) = crate::invalid_character(valid) {
             return Err(error(K::Character, self.checked + i));
         }
         self.checked += valid.len();

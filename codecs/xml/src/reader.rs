@@ -1,4 +1,6 @@
-use crate::{Error, ErrorKind as K, Name, XML, XMLNS, character, ncname, space, value::decode};
+use crate::{
+    Error, ErrorKind as K, Name, XML, XMLNS, invalid_character, ncname, space, value::decode,
+};
 use alloc::{borrow::Cow, rc::Rc, vec::Vec};
 
 /// Hard bounds on a single input document.
@@ -289,7 +291,7 @@ impl<'a> Reader<'a> {
                     offset: e.valid_up_to(),
                 })
                 .and_then(|s| {
-                    if let Some(offset) = s.find(|c| !character(c)) {
+                    if let Some(offset) = invalid_character(s) {
                         Err(Error {
                             kind: K::Character,
                             offset,
