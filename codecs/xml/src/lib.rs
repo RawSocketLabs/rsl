@@ -54,6 +54,8 @@ mod codec;
 mod collection;
 mod decode;
 mod encode;
+#[cfg(feature = "derive")]
+mod flatten;
 mod reader;
 mod scalar;
 mod value;
@@ -203,6 +205,43 @@ pub use mapping::{BuilderError, Case, Config};
 /// `#[xr(name = "Input")]` and `#[xw(name = "Output")]` override field names by direction.
 /// Unknown child elements are skipped. Duplicate singleton fields fail.
 ///
+/// `flatten` shares the containing element with a required named record. Its
+/// attributes are emitted before any children, even when the record is last.
+/// Nested fields retain their own namespaces, spelling and cardinality. Siblings
+/// can interleave on input. Competing names at the same rank are ambiguous.
+/// Use `element` or `wrapped` for a choice, optional group or repeated records.
+///
+/// ```
+/// use xml::xml;
+/// #[xml]
+/// struct Meta {
+///     #[xml(attribute)]
+///     id: u32,
+///     label: String,
+/// }
+/// #[xml]
+/// struct Request {
+///     action: String,
+///     #[xml(flatten)]
+///     meta: Meta,
+/// }
+/// let input = br#"<Request id="7"><label>rx</label><action>start</action></Request>"#;
+/// let request = Request::decode_exact(input)?;
+/// assert_eq!(request.meta.id, 7);
+/// assert_eq!(request.to_xml()?, r#"<Request id="7"><action>start</action><label>rx</label></Request>"#);
+/// # Ok::<(), Box<dyn std::error::Error>>(())
+/// ```
+///
+/// ```compile_fail
+/// #[xml::xml]
+/// struct Invalid { #[xml(flatten, name = "Wrapper")] data: u8 }
+/// ```
+///
+/// ```compile_fail
+/// #[xml::xml]
+/// struct Invalid { #[xml(flatten)] rows: Vec<u8> }
+/// ```
+///
 /// Vectors repeat the field by default. Arrays enforce an exact item count.
 /// Use `list` for XML whitespace, `list(separator = ",")` for a literal separator,
 /// or `base64` and `hex` for bytes. Empty lexical values mean empty collections.
@@ -266,6 +305,8 @@ pub use xml_macros::xml;
 pub mod __private {
     #[cfg(feature = "derive")]
     pub use crate::collection::*;
+    #[cfg(feature = "derive")]
+    pub use crate::flatten::*;
     use crate::{ElementWriter, EncodeError, XmlElement, XmlEncode};
     pub use alloc::{borrow::Cow, string::String, vec::Vec};
 

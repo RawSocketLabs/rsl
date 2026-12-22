@@ -115,6 +115,9 @@ pub(super) enum Kind {
 
     /// Field-named wrapper around a self-named child.
     Wrapped,
+
+    /// Inline the attributes and children of a named record.
+    Flatten,
 }
 
 /// Direction and name overrides on one field.
@@ -161,6 +164,8 @@ impl Options {
             Kind::Element
         } else if m.path.is_ident("wrapped") {
             Kind::Wrapped
+        } else if m.path.is_ident("flatten") {
+            Kind::Flatten
         } else if m.path.is_ident("skip")
             || m.path.is_ident("read_only")
             || m.path.is_ident("write_only")

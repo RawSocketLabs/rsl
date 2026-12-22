@@ -102,7 +102,17 @@ pub(super) fn parse(fields: &mut Fields) -> Result<Vec<Field>> {
             }
             opts.kind = Kind::Text;
         }
-        if matches!(opts.kind, Kind::Text | Kind::Element) && opts.has_name() {
+        if opts.kind == Kind::Flatten
+            && (count != Count::One
+                || opts.skip_if.is_some()
+                || (opts.default.is_some() && !opts.skip_read))
+        {
+            return Err(syn::Error::new_spanned(
+                field,
+                "flatten requires one named record without skip_if or an input default",
+            ));
+        }
+        if matches!(opts.kind, Kind::Text | Kind::Element | Kind::Flatten) && opts.has_name() {
             return Err(syn::Error::new_spanned(
                 field,
                 "this field does not supply an XML name",
@@ -168,7 +178,9 @@ impl Field {
         let named = self.opts.sequence.item.is_none()
             && matches!(self.opts.kind, Kind::Element | Kind::Wrapped);
         if !self.opts.skip_write {
-            let pred = if scalar {
+            let pred = if self.opts.kind == Kind::Flatten {
+                parse_quote!(#ty:#x::__private::FlatEncode)
+            } else if scalar {
                 parse_quote!(#ty:#x::XmlEncodeValue)
             } else {
                 parse_quote!(#ty:#x::XmlEncode)
@@ -181,7 +193,9 @@ impl Field {
             }
         }
         if !self.opts.skip_read {
-            let pred = if scalar {
+            let pred = if self.opts.kind == Kind::Flatten {
+                parse_quote!(#ty:#x::__private::FlatDecode<'__xml_de>)
+            } else if scalar {
                 parse_quote!(#ty:#x::XmlDecodeValue<'__xml_de>)
             } else {
                 parse_quote!(#ty:#x::XmlDecode<'__xml_de>)
@@ -216,6 +230,7 @@ impl Field {
             self.write_collection(x, var)
         } else {
             let call = match self.opts.kind {
+                Kind::Flatten => quote!(#x::__private::FlatEncode::children(__xml_v,__xml_out)?;),
                 Kind::Child => quote!(__xml_out.element(#name,__xml_v)?;),
                 Kind::Attribute => quote!(__xml_out.attribute(#name,__xml_v)?;),
                 Kind::Text => quote!(__xml_out.text(__xml_v)?;),
@@ -243,6 +258,9 @@ impl Field {
 struct Decode {
     /// Locals available before reading child elements.
     init: Tokens,
+
+    /// Attributes are available on the containing reader at completion.
+    late: Tokens,
 
     /// Per-field name match ranks.
     ranks: Vec<Tokens>,
@@ -274,6 +292,17 @@ impl Decode {
             }
             return;
         }
+        if f.opts.kind == Kind::Flatten {
+            let index = self.arms.len();
+            let decoder = quote!(<#ty as #x::__private::FlatDecode<'__xml_de>>);
+            self.init.extend(quote!(let mut #var=#decoder::decoder();));
+            self.ranks.push(quote!(#decoder::rank(__xml_name)));
+            self.arms.push(
+                quote!(Some(#index)=>{#var(#x::__private::FieldEvent::Child(__xml_child))?;},),
+            );
+            self.values.push(quote!(#var(#x::__private::FieldEvent::Finish(__xml_in))?.ok_or(#x::DecodeError::Missing)?));
+            return;
+        }
         if f.collection {
             self.collection(x, f, var);
             return;
@@ -283,7 +312,7 @@ impl Decode {
             return;
         }
         if f.opts.kind == Kind::Attribute {
-            self.init.extend(quote! {
+            self.late.extend(quote! {
                 let #var=match __xml_in.attribute::<#ty>(#name){
                     Ok(v)=>Some(v),
                     Err(#x::DecodeError::Missing)=>None,
@@ -293,9 +322,9 @@ impl Decode {
         } else {
             let index = self.arms.len();
             let rank = if f.opts.kind == Kind::Element {
-                quote!(<#ty as #x::XmlElement>::match_name(__xml_child.name()))
+                quote!(<#ty as #x::XmlElement>::match_name(__xml_name))
             } else {
-                quote!(if __xml_child.name()==#name{#x::Match::Exact}else{#x::Match::None})
+                quote!(if __xml_name==#name{#x::Match::Exact}else{#x::Match::None})
             };
             self.ranks.push(rank);
             let read = if f.opts.kind == Kind::Wrapped {
@@ -309,6 +338,9 @@ impl Decode {
                     if #var.is_some(){return Err(#x::DecodeError::Unexpected);}
                     #var=Some(#read);
                 },));
+        }
+        if f.opts.kind != Kind::Attribute {
+            self.late.extend(quote!(let #var=#var.take();));
         }
         self.values.push(match f.count {
             Count::Optional if f.opts.default.is_some() => {
@@ -327,13 +359,101 @@ impl Decode {
     }
 }
 
+/// Codec bodies for one struct or choice variant.
+pub(super) struct Arms {
+    /// Pattern and serialization body.
+    pub encode: Tokens,
+
+    /// Construction expression.
+    pub decode: Tokens,
+
+    /// Named records can also share their parent's tag.
+    pub flat: Option<Flat>,
+}
+
+/// Independent phases of a named record.
+pub(super) struct Flat {
+    /// Register output field names in the shared scope.
+    pub claims: Tokens,
+
+    /// Write attributes while the tag is open.
+    pub attributes: Tokens,
+
+    /// Write children in field order.
+    pub children: Tokens,
+
+    /// Enumerate attribute claims.
+    pub collect: Tokens,
+
+    /// Rank a child without consuming it.
+    pub rank: Tokens,
+
+    /// Accumulate interleaved children.
+    pub decoder: Tokens,
+}
+
+fn attribute_checks(x: &Tokens, fields: &[Field]) -> (Tokens, Tokens) {
+    let attributes: Vec<_> = fields
+        .iter()
+        .filter(|f| f.opts.kind == Kind::Attribute && !f.opts.skip_read)
+        .map(|f| f.opts.name(x, &f.id, true))
+        .collect();
+    let nested: Vec<_> = fields
+        .iter()
+        .filter(|f| f.opts.kind == Kind::Flatten && !f.opts.skip_read)
+        .map(|f| &f.ty)
+        .collect();
+    let collect = quote! {
+        #(__xml_names.push(#attributes);)*
+        #(<#nested as #x::__private::FlatDecode<'__xml_de>>::attributes(__xml_names);)*
+    };
+    let check = if !nested.is_empty() {
+        quote! {
+            let __xml_names=&mut #x::__private::Vec::new();
+            #collect
+            #x::__private::unique(__xml_names)?;
+        }
+    } else if attributes.len() > 1 {
+        quote!(#x::__private::unique(&[#(#attributes),*])?;)
+    } else {
+        Tokens::new()
+    };
+    (collect, check)
+}
+
+fn output_claims(x: &Tokens, fields: &[Field], bindings: &[Ident]) -> Tokens {
+    let mut claims = Tokens::new();
+    for (f, var) in fields.iter().zip(bindings) {
+        if f.opts.skip_write {
+            continue;
+        }
+        match f.opts.kind {
+            Kind::Flatten => {
+                claims.extend(quote!(#x::__private::FlatEncode::claims(#var,__xml_claims)?;));
+            }
+            Kind::Text => (),
+            Kind::Element => {
+                let claim = quote!(__xml_claims.claim(false,#x::XmlElement::element_name(item))?;);
+                claims.extend(quote!(__xml_claims.next_field();));
+                claims.extend(match f.count {
+                    Count::One => quote!({let item=#var;#claim}),
+                    Count::Optional => quote!(if let Some(item)=#var{#claim}),
+                    Count::Many => quote!(for item in #var{#claim}),
+                });
+            }
+            _ => {
+                let name = f.opts.name(x, &f.id, false);
+                let attr = f.opts.kind == Kind::Attribute;
+                claims.extend(quote!(__xml_claims.next_field();__xml_claims.claim(#attr,#name)?;));
+            }
+        }
+    }
+    claims
+}
+
 /// Generate matching encode and decode arms for a struct or a single enum variant.
-pub(super) fn arms(
-    x: &Tokens,
-    ctor: &Tokens,
-    shape: &Fields,
-    fields: &[Field],
-) -> (Tokens, Tokens) {
+pub(super) fn arms(x: &Tokens, variant: Option<&Ident>, shape: &Fields, fields: &[Field]) -> Arms {
+    let ctor = variant.map_or_else(|| quote!(Self), |id| quote!(Self::#id));
     let mut attr = Tokens::new();
     let mut content = Tokens::new();
     let mut decode = Decode::default();
@@ -341,6 +461,9 @@ pub(super) fn arms(
     let ids: Vec<_> = fields.iter().map(|f| &f.id).collect();
     for (i, f) in fields.iter().enumerate() {
         let var = format_ident!("__xml_field_{i}");
+        if f.opts.kind == Kind::Flatten && !f.opts.skip_write {
+            attr.extend(quote!(#x::__private::FlatEncode::attributes(#var,__xml_out)?;));
+        }
         let target = if f.opts.kind == Kind::Attribute {
             &mut attr
         } else {
@@ -352,6 +475,7 @@ pub(super) fn arms(
     }
     let Decode {
         init,
+        late,
         ranks,
         arms,
         values,
@@ -363,41 +487,69 @@ pub(super) fn arms(
     };
     let pat = build(&bindings.iter().map(|v| quote!(#v)).collect::<Vec<_>>());
     let value = build(&values);
-    let attributes: Vec<_> = fields
+    let (collect, check) = attribute_checks(x, fields);
+    let claims = output_claims(x, fields, &bindings);
+    let preflight = fields
         .iter()
-        .filter(|f| f.opts.kind == Kind::Attribute && !f.opts.skip_read)
-        .map(|f| f.opts.name(x, &f.id, true))
-        .collect();
-    let check = (attributes.len() > 1).then(|| {
-        quote! {
-            let __xml_attrs=[#(#attributes),*];
-            for (i,attr) in __xml_attrs.iter().enumerate(){
-                if __xml_attrs[..i].contains(attr){return Err(#x::DecodeError::Ambiguous);}
+        .any(|f| f.opts.kind == Kind::Flatten && !f.opts.skip_write)
+        .then(|| {
+            quote! {
+                let __xml_claims=&mut #x::__private::Claims::default();
+                #claims
             }
-        }
-    });
-    let children = if fields
+        });
+    let text = fields
         .iter()
-        .any(|f| f.opts.kind == Kind::Text && !f.opts.skip_read)
-    {
-        Tokens::new()
-    } else if ranks.is_empty() {
-        quote!(while __xml_in.next_child(|child| child.skip())?.is_some() {})
+        .any(|f| f.opts.kind == Kind::Text && !(f.opts.skip_read && f.opts.skip_write));
+    let dispatch = if ranks.is_empty() {
+        quote!(__xml_child.skip()?;)
     } else {
         quote! {
-            while __xml_in.next_child(|__xml_child|{
-                match #x::Match::select([#(#ranks),*])?{
-                    #(#arms)*
-                    _=>__xml_child.skip()?,
-                }
-                Ok(())
-            })?.is_some(){}
+            let __xml_name=__xml_child.name();
+            match #x::Match::select([#(#ranks),*])?{
+                #(#arms)*
+                _=>__xml_child.skip()?,
+            }
         }
     };
-    (
-        quote!(#pat=>{#attr #content Ok(())}),
-        quote!({#check #init #children Ok(#value)}),
-    )
+    let encode = quote!(#pat=>{#preflight #attr #content Ok(())});
+    if !text && matches!(shape, Fields::Named(_)) && variant.is_none() {
+        let flat = Flat {
+            claims: quote!(match self{#pat=>{#claims Ok(())}}),
+            attributes: quote!(match self{#pat=>{#attr Ok(())}}),
+            children: quote!(match self{#pat=>{#content Ok(())}}),
+            collect,
+            rank: quote!(#x::__private::best(&[#(#ranks),*])),
+            decoder: quote! {
+                #init
+                move |event|match event{
+                    #x::__private::FieldEvent::Child(__xml_child)=>{#dispatch Ok(None)}
+                    #x::__private::FieldEvent::Finish(__xml_in)=>{#late Ok(Some(#value))}
+                }
+            },
+        };
+        let decode = quote!({
+            #check
+            let mut decoder=<Self as #x::__private::FlatDecode<'__xml_de>>::decoder();
+            while __xml_in.next_child(|child|decoder(#x::__private::FieldEvent::Child(child)))?.is_some(){}
+            decoder(#x::__private::FieldEvent::Finish(__xml_in))?.ok_or(#x::DecodeError::Missing)
+        });
+        return Arms {
+            encode,
+            decode,
+            flat: Some(flat),
+        };
+    }
+    let children = (!text).then(|| {
+        quote! {
+            while __xml_in.next_child(|__xml_child|{#dispatch Ok(())})?.is_some(){}
+        }
+    });
+    Arms {
+        encode,
+        decode: quote!({#check #init #children #late Ok(#value)}),
+        flat: None,
+    }
 }
 
 impl Decode {
@@ -433,7 +585,7 @@ impl Decode {
                         let raw:#x::__private::Cow<'__xml_de,str>=#read?;
                         #var=Some(#bin.decode(&raw,(#limits).max)?);
                     },
-                    quote!(#var),
+                    quote!(#var.take()),
                 )
             }
             Format::Children => {
@@ -465,21 +617,21 @@ impl Decode {
                 (
                     quote!(let mut #var=::core::option::Option::<#x::__private::Vec<#ty>>::None;),
                     consume,
-                    quote!(#var),
+                    quote!(#var.take()),
                 )
             }
         };
         self.init.extend(init);
         match kind {
             Kind::Text => self.init.extend(consume),
-            Kind::Attribute => self.init.extend(quote! {
+            Kind::Attribute => self.late.extend(quote! {
                 if __xml_in.attributes().iter().any(|attr|attr.tag.name()==#name){#consume}
             }),
             _ => {
                 self.ranks.push(if kind == Kind::Element {
-                    quote!(<#ty as #x::XmlElement>::match_name(__xml_child.name()))
+                    quote!(<#ty as #x::XmlElement>::match_name(__xml_name))
                 } else {
-                    quote!(if __xml_child.name()==#name{#x::Match::Exact}else{#x::Match::None})
+                    quote!(if __xml_name==#name{#x::Match::Exact}else{#x::Match::None})
                 });
                 self.arms.push(quote!(Some(#index)=>{#consume},));
             }

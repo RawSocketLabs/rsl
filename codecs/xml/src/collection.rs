@@ -256,14 +256,14 @@ impl<T> List<T> {
     /// Return None only for an absent field.
     /// # Errors
     /// Rejects an incomplete set of balanced groups.
-    pub fn finish(self) -> Result<Option<Vec<T>>, DecodeError> {
+    pub fn finish(&mut self) -> Result<Option<Vec<T>>, DecodeError> {
         if self.seen == 0 {
             return Ok(None);
         }
         if matches!(self.bounds.groups,Groups::Count(n) if self.seen!=n) {
             return Err(DecodeError::Unexpected);
         }
-        Ok(Some(self.items))
+        Ok(Some(core::mem::take(&mut self.items)))
     }
 }
 

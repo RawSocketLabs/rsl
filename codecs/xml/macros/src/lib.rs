@@ -25,12 +25,7 @@ fn expand(args: Tokens, item: Tokens) -> Result<Tokens> {
     let mut opts = Container::default();
     syn::meta::parser(|m| opts.parse(&m)).parse2(args)?;
     let mut input: DeriveInput = syn::parse2(item)?;
-    let x = if let Ok(FoundCrate::Name(n)) = crate_name("xml") {
-        let id = format_ident!("{n}");
-        quote!(::#id)
-    } else {
-        quote!(::xml)
-    };
+    let x = runtime();
     let name = &input.ident;
     let mut enc = input.generics.clone();
     let mut dec = input.generics.clone();
@@ -39,14 +34,17 @@ fn expand(args: Tokens, item: Tokens) -> Result<Tokens> {
     let cfg = quote!(let __xml_config:#x::Config=#config;);
     let mut build = Tokens::new();
     let mut write = Vec::new();
+    let mut flat = None;
     let (identity, rank, decode) = match &mut input.data {
         Data::Struct(s) => {
             let fields = fields::parse(&mut s.fields)?;
             for f in &fields {
                 f.bounds(&x, &mut enc, &mut dec);
             }
-            let (arm, read) = fields::arms(&x, &quote!(Self), &s.fields, &fields);
-            write.push(arm);
+            let arms = fields::arms(&x, None, &s.fields, &fields);
+            flat = arms.flat;
+            let read = arms.decode;
+            write.push(arms.encode);
             if matches!(s.fields, Fields::Named(_)) && !opts.no_builder {
                 build = builder::generate(&input, &fields, &x)?;
             }
@@ -118,6 +116,9 @@ fn expand(args: Tokens, item: Tokens) -> Result<Tokens> {
         }
     });
     }
+    if let Some(flat) = flat {
+        output.extend(flat.implement(&x, &input, &enc, &dec, &opts));
+    }
     Ok(output)
 }
 
@@ -150,7 +151,11 @@ fn choice(
         for f in &fields {
             f.bounds(x, enc, dec);
         }
-        let (arm, read) = fields::arms(x, &quote!(Self::#id), &v.fields, &fields);
+        let fields::Arms {
+            encode: arm,
+            decode: read,
+            ..
+        } = fields::arms(x, Some(id), &v.fields, &fields);
         let ident = variant.name(x, id, false);
         let pattern = match v.fields {
             Fields::Unit => quote!(Self::#id),
@@ -167,4 +172,71 @@ fn choice(
         quote!(if [#(#names),*].contains(&__xml_name){#x::Match::Exact}else{#x::Match::None}),
         quote!(match #x::Match::select([#(if __xml_in.name()==#names{#x::Match::Exact}else{#x::Match::None}),*])?{#(#reads,)* _=>Err(#x::DecodeError::Unexpected)}),
     ))
+}
+
+impl fields::Flat {
+    fn implement(
+        &self,
+        x: &Tokens,
+        input: &DeriveInput,
+        enc: &syn::Generics,
+        dec: &syn::Generics,
+        opts: &Container,
+    ) -> Tokens {
+        let name = &input.ident;
+        let (_, tg, _) = input.generics.split_for_impl();
+        let (eg, _, ew) = enc.split_for_impl();
+        let (dg, _, dw) = dec.split_for_impl();
+        let config = opts.config(x);
+        let cfg = quote!(let __xml_config:#x::Config=#config;);
+        let Self {
+            claims,
+            attributes,
+            children,
+            rank,
+            collect,
+            decoder,
+        } = self;
+        let mut output = Tokens::new();
+        if !opts.read_only {
+            output.extend(quote!{
+                impl #eg #x::__private::FlatEncode for #name #tg #ew {
+                    fn claims<'__xml_borrow>(&'__xml_borrow self,__xml_claims:&mut #x::__private::Claims<'__xml_borrow>)->::core::result::Result<(),#x::EncodeError>{
+                        #cfg #claims
+                    }
+                    fn attributes(&self,__xml_out:&mut #x::ElementWriter<'_>)->::core::result::Result<(),#x::EncodeError>{
+                        #cfg #attributes
+                    }
+                    fn children(&self,__xml_out:&mut #x::ElementWriter<'_>)->::core::result::Result<(),#x::EncodeError>{
+                        #cfg #children
+                    }
+                }
+            });
+        }
+        if !opts.write_only {
+            output.extend(quote!{
+                impl #dg #x::__private::FlatDecode<'__xml_de> for #name #tg #dw{
+                    fn attributes(__xml_names:&mut #x::__private::Vec<#x::Name<'static>>){
+                        #cfg #collect
+                    }
+                    fn rank(__xml_name:#x::Name<'_>)->#x::Match{
+                        #cfg #rank
+                    }
+                    fn decoder()->impl ::core::ops::FnMut(#x::__private::FieldEvent<'_,'__xml_de,'_>)->::core::result::Result<Option<Self>,#x::DecodeError>{
+                        #cfg #decoder
+                    }
+                }
+            });
+        }
+        output
+    }
+}
+
+fn runtime() -> Tokens {
+    if let Ok(FoundCrate::Name(n)) = crate_name("xml") {
+        let id = format_ident!("{n}");
+        quote!(::#id)
+    } else {
+        quote!(::xml)
+    }
 }
