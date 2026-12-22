@@ -43,7 +43,7 @@ fn recursive_interleaved() {
     let output = r.to_xml().unwrap();
     assert_eq!(
         output,
-        r#"<n:Request xmlns:n="urn:service" id="rx" flags="1 2" sequence="3"><n:Action xmlns:n="urn:service">start</n:Action><Tag>1</Tag><Tag>2</Tag><samples>11 12</samples><samples>13</samples><n:Payload xmlns:n="urn:service">a&amp;b</n:Payload></n:Request>"#
+        r#"<n:Request xmlns:n="urn:service" id="rx" flags="1 2" sequence="3"><n:Action>start</n:Action><Tag>1</Tag><Tag>2</Tag><samples>11 12</samples><samples>13</samples><n:Payload>a&amp;b</n:Payload></n:Request>"#
     );
     assert_eq!(
         Request::<Metadata>::decode_exact(output.as_bytes()).unwrap(),
@@ -203,7 +203,7 @@ fn expanded_names_and_directional_fields() {
     assert_eq!(p.key, 1);
     assert_eq!(
         p.to_xml().unwrap(),
-        r#"<n:Pair xmlns:n="urn:root"><n:key xmlns:n="urn:right">0</n:key><n:key xmlns:n="urn:root">1</n:key></n:Pair>"#
+        r#"<n:Pair xmlns:n="urn:root"><n:key xmlns:n="urn:right">0</n:key><n:key>1</n:key></n:Pair>"#
     );
 }
 

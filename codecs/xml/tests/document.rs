@@ -206,3 +206,39 @@ fn cdata_normalizes_line_endings_without_expanding_references() {
     assert!(matches!(r.next_event(), Ok(Some(Event::CData(t))) if t == "a\nb\n&amp;"));
     drain(r).unwrap();
 }
+
+#[test]
+fn writer_inherits_only_the_nearest_prefix_binding() {
+    let mut bytes = Vec::new();
+    let mut writer = Writer::new(&mut bytes);
+    writer.start(("a&b", "root")).unwrap();
+    writer.start("plain").unwrap();
+    writer.start(("a&b", "same")).unwrap();
+    writer.end().unwrap();
+    writer.start(("other", "shadow")).unwrap();
+    writer.start(("a&b", "inner")).unwrap();
+    writer.end().unwrap();
+    writer.end().unwrap();
+    writer.end().unwrap();
+    writer.start(("a&b", "last")).unwrap();
+    writer.end().unwrap();
+    writer.end().unwrap();
+    writer.finish().unwrap();
+    assert_eq!(bytes,br#"<n:root xmlns:n="a&amp;b"><plain><n:same/><n:shadow xmlns:n="other"><n:inner xmlns:n="a&amp;b"/></n:shadow></plain><n:last/></n:root>"#);
+    drain(Reader::new(&bytes)).unwrap();
+}
+
+#[test]
+fn character_validation_preserves_byte_offsets_at_block_edges() {
+    for length in 251..=257 {
+        let prefix = format!("<x>{}", "a".repeat(length));
+        for c in ['\0', '\u{b}', '\u{1f}', '\u{fffe}', '\u{ffff}'] {
+            let input = format!("{prefix}{c}</x>");
+            let error = Reader::new(input.as_bytes()).next_event().unwrap_err();
+            assert_eq!(error.kind, K::Character);
+            assert_eq!(error.offset, prefix.len());
+        }
+        let input = format!("{prefix}\t\r\nΔ\u{feff}\u{fffd}\u{10000}</x>");
+        drain(Reader::new(input.as_bytes())).unwrap();
+    }
+}

@@ -1,5 +1,5 @@
 use crate::{Encoder, Error, ErrorKind as K, Name, XML, XMLNS, character, ncname};
-use alloc::{format, string::String, vec::Vec};
+use alloc::{borrow::Cow, format, string::String, vec::Vec};
 
 /// One open output element.
 struct Frame {
@@ -12,8 +12,14 @@ struct Frame {
     /// Character data forbids whitespace insertion.
     mixed: bool,
 
-    /// Serialized name for the end tag.
-    name: String,
+    /// Exclusive end of the qualified name in the output buffer.
+    name_end: usize,
+
+    /// Namespace declared by this element, empty when inherited or implicit.
+    binding: String,
+
+    /// Most recent element declaration in scope, skipping inheriting frames.
+    scope: Option<usize>,
 
     /// Expanded attribute names, retained until the start tag closes.
     attributes: Vec<(String, String)>,
@@ -104,7 +110,9 @@ impl<'a> Writer<'a> {
         };
         self.out.truncate(f.offset + 1);
         f.restored = true;
-        f.name = tag.into();
+        f.name_end = f.offset + 1 + tag.len();
+        f.binding.clear();
+        f.scope = None;
         self.out.extend_from_slice(tag.as_bytes());
         self.out.extend_from_slice(attrs);
         if !body.is_empty() {
@@ -144,6 +152,31 @@ impl<'a> Writer<'a> {
         self.out.push(b'"');
     }
 
+    fn element_prefix(&self, ns: &str) -> Cow<'static, str> {
+        if let Some((_, prefix)) = self.options.prefixes.iter().find(|(uri, _)| uri == ns) {
+            return Cow::Owned(prefix.clone());
+        }
+        let mut prefix = Cow::Borrowed("n");
+        while self.options.prefixes.iter().any(|p| p.1 == prefix) {
+            prefix.to_mut().push('_');
+        }
+        prefix
+    }
+
+    fn inherits(&self, mut scope: Option<usize>, prefix: &str, ns: &str) -> bool {
+        while let Some(index) = scope {
+            let frame = &self.stack[index];
+            if self.out[frame.offset + 1..frame.name_end]
+                .strip_prefix(prefix.as_bytes())
+                .is_some_and(|tail| tail.starts_with(b":"))
+            {
+                return frame.binding == ns;
+            }
+            scope = index.checked_sub(1).and_then(|i| self.stack[i].scope);
+        }
+        false
+    }
+
     /// Open a child or the document root.
     /// # Errors
     /// Rejects invalid names and multiple roots.
@@ -160,40 +193,33 @@ impl<'a> Writer<'a> {
                 parent.children.push(self.out.len());
             }
         }
-        let name = match n.namespace {
-            "" => String::from(n.local),
-            XML => format!("xml:{}", n.local),
-            _ => {
-                let mut name = if let Some((_, p)) = self
-                    .options
-                    .prefixes
-                    .iter()
-                    .find(|(uri, _)| uri == n.namespace)
-                {
-                    p.clone()
-                } else {
-                    let mut prefix = String::from("n");
-                    while self.options.prefixes.iter().any(|p| p.1 == prefix) {
-                        prefix.push('_');
-                    }
-                    prefix
-                };
-                name.push(':');
-                name.push_str(n.local);
-                name
-            }
-        };
         let offset = self.out.len();
         self.out.push(b'<');
-        self.out.extend_from_slice(name.as_bytes());
-        if !matches!(n.namespace, "" | XML) {
-            self.binding(name.split_once(':').unwrap_or_default().0, n.namespace);
+        let mut binding = String::new();
+        let mut scope = self.stack.last().and_then(|f| f.scope);
+        let prefix = match n.namespace {
+            "" => Cow::Borrowed(""),
+            XML => Cow::Borrowed("xml"),
+            ns => self.element_prefix(ns),
+        };
+        if !prefix.is_empty() {
+            self.out.extend_from_slice(prefix.as_bytes());
+            self.out.push(b':');
+        }
+        self.out.extend_from_slice(n.local.as_bytes());
+        let name_end = self.out.len();
+        if !matches!(n.namespace, "" | XML) && !self.inherits(scope, &prefix, n.namespace) {
+            binding = n.namespace.into();
+            self.binding(&prefix, n.namespace);
+            scope = Some(self.stack.len());
         }
         self.stack.push(Frame {
             offset,
             children: Vec::new(),
             mixed: false,
-            name,
+            name_end,
+            binding,
+            scope,
             attributes: Vec::new(),
             restored: false,
             pending: true,
@@ -218,7 +244,7 @@ impl<'a> Writer<'a> {
         };
         if f.attributes
             .iter()
-            .any(|(uri, l)| uri == n.namespace && l == n.local)
+            .any(|(uri, l)| l == n.local && uri == n.namespace)
         {
             return Err(self.error(K::Duplicate));
         }
@@ -233,7 +259,8 @@ impl<'a> Writer<'a> {
                     self.options.prefixes.iter().find(|(uri, _)| uri == ns)
                 {
                     prefix.clone_from(preferred);
-                    if !f.name.starts_with(&format!("{prefix}:"))
+                    if !self.out[f.offset + 1..f.name_end]
+                        .starts_with(format!("{prefix}:").as_bytes())
                         && !f.attributes[..index - 1].iter().any(|a| a.0 == ns)
                     {
                         self.binding(&prefix, ns);
@@ -307,7 +334,7 @@ impl<'a> Writer<'a> {
                 self.out.push(b'>');
             }
             self.out.extend_from_slice(b"</");
-            self.out.extend_from_slice(f.name.as_bytes());
+            self.out.extend_from_within(f.offset + 1..f.name_end);
             self.out.push(b'>');
         }
         Ok(())

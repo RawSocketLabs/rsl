@@ -205,3 +205,44 @@ fn malformed_frame_remains_terminal_even_when_probed_as_another_type() {
         Err(DecodeError::Xml(_))
     ));
 }
+
+#[test]
+fn inferred_pascal_collisions_still_fail_before_output() {
+    #[xml(rename_all = xml::Case::Pascal)]
+    struct Record {
+        foo_bar: u8,
+        foo_bar_: u8,
+    }
+    let record = Record {
+        foo_bar: 1,
+        foo_bar_: 2,
+    };
+    assert!(record.to_bytes().is_err());
+}
+
+#[test]
+fn configured_prefixes_survive_intervening_namespaces() {
+    #[xml(ns = "urn:b")]
+    struct Inner {
+        #[xml(ns = "urn:a")]
+        key: String,
+    }
+    #[xml(ns = "urn:a")]
+    struct Root {
+        #[xml(ns = "urn:b")]
+        inner: Inner,
+    }
+    let value = Root {
+        inner: Inner { key: "ok".into() },
+    };
+    let enc = xml::Encoder::new().prefix("urn:a", "n").unwrap();
+    let output = enc.to_xml(&value).unwrap();
+    assert_eq!(
+        output,
+        r#"<n:Root xmlns:n="urn:a"><n_:inner xmlns:n_="urn:b"><n:key>ok</n:key></n_:inner></n:Root>"#
+    );
+    assert_eq!(
+        Root::decode_exact(output.as_bytes()).unwrap().inner.key,
+        "ok"
+    );
+}
