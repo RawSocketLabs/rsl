@@ -10,3 +10,10 @@ publish = false
 
 [lints]
 workspace = true
+
+[dependencies]
+xml-macros = { workspace = true, optional = true }
+
+[features]
+default = ["derive"]
+derive = ["dep:xml-macros"]

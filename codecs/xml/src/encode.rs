@@ -77,14 +77,18 @@ impl Writer<'_> {
         name: impl Into<Name<'n>>,
         value: &T,
     ) -> Result<(), EncodeError> {
+        let name = name.into();
         self.start(name)?;
-        value.xml_encode(&mut ElementWriter { writer: self })?;
+        value.xml_encode(&mut ElementWriter { writer: self, name })?;
         Ok(self.end()?)
     }
 }
 
 /// A balanced encoding scope. Only the parent can close this element.
 pub struct ElementWriter<'a> {
+    /// Name selected by the parent.
+    name: Name<'a>,
+
     /// Restricted view of the document writer.
     writer: &'a mut dyn Contents,
 }
@@ -96,6 +100,12 @@ fn scalar<T: XmlEncodeValue + ?Sized>(value: &T) -> Result<String, EncodeError> 
 }
 
 impl ElementWriter<'_> {
+    /// Expanded name selected by the enclosing codec.
+    #[must_use]
+    pub fn name(&self) -> Name<'_> {
+        self.name
+    }
+
     /// Write a scalar attribute before children.
     /// # Errors
     /// Returns scalar errors or invalid attribute operations.

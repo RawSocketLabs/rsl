@@ -170,3 +170,71 @@ fn ncname(s: &str) -> bool {
             || matches!(c,'-'|'.'|'0'..='9'|'\u{b7}'|'\u{300}'..='\u{36f}'|'\u{203f}'..='\u{2040}')
     })
 }
+
+mod mapping;
+pub use mapping::{BuilderError, Case, Config};
+#[cfg(feature = "derive")]
+/// Generate typed XML codecs. Named structs also get a required-field builder unless
+/// `no_builder` is set. Use `read_only` or `write_only` on a type or field to select
+/// one direction. A skipped input field uses `default = expr` or its Rust default.
+///
+/// ```
+/// use xml::{Case, xml};
+///
+/// #[xml(ns = "urn:device", rename_all = Case::Pascal)]
+/// struct Device<'a> {
+///     #[xml(attribute)]
+///     id: u32,
+///     serial_number: &'a str,
+///     #[xml(name = "Channel")]
+///     channels: Vec<u16>,
+/// }
+///
+/// let device = Device::builder().id(42).serial_number("rx").build()?;
+/// let bytes = device.to_bytes()?;
+/// assert_eq!(Device::decode_exact(&bytes)?.serial_number, "rx");
+/// # Ok::<(), Box<dyn std::error::Error>>(())
+/// ```
+///
+/// Plain children use the field name. Use `element` for the nested type's identity or
+/// `wrapped` for a named container around it. Choice enums use variant names.
+/// `#[xr(name = "Input")]` and `#[xw(name = "Output")]` override field names by direction.
+/// Unknown child elements are skipped. Duplicate singleton fields fail.
+///
+/// ```compile_fail
+/// #[xml::xml(read_only, write_only)]
+/// struct Conflict;
+/// ```
+///
+/// ```compile_fail
+/// #[xml::xml]
+/// struct Mixed {
+///     #[xml(text)]
+///     value: String,
+///     other: u8,
+/// }
+/// ```
+///
+/// ```compile_fail
+/// #[xml::xml(read_only)]
+/// struct Reply;
+/// let bytes = Reply.to_bytes();
+/// ```
+pub use xml_macros::xml;
+
+#[doc(hidden)]
+pub mod __private {
+    use crate::{ElementWriter, EncodeError, XmlElement, XmlEncode};
+    pub use alloc::{string::String, vec::Vec};
+
+    /// Content adapter for a field-named wrapper around self-named values.
+    pub struct Wrapped<'a, T>(pub &'a [T]);
+    impl<T: XmlElement + XmlEncode> XmlEncode for Wrapped<'_, T> {
+        fn xml_encode(&self, e: &mut ElementWriter<'_>) -> Result<(), EncodeError> {
+            for value in self.0 {
+                e.child(value)?;
+            }
+            Ok(())
+        }
+    }
+}

@@ -5341,6 +5341,19 @@ dependencies = [
 [[package]]
 name = "xml"
 version = "0.1.0"
+dependencies = [
+ "xml-macros",
+]
+
+[[package]]
+name = "xml-macros"
+version = "0.1.0"
+dependencies = [
+ "proc-macro-crate",
+ "proc-macro2",
+ "quote",
+ "syn 3.0.9",
+]
 
 [[package]]
 name = "xsdr"

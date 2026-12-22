@@ -21,6 +21,7 @@ members = [
     "codecs/compression",
     "codecs/error-correction",
     "codecs/xml",
+    "codecs/xml/macros",
     # RF parsing
     "types/rfus",
     # URI value types and encodings
@@ -128,6 +129,7 @@ rust-version = "1.85"
 bnb = { package = "bitsandbytes", path = "codecs/bitsandbytes/bnb", version = "0.13.0", default-features = false }
 protocol-wire-builders = { path = "protocols/wire-builders", version = "0.1.0" }
 bnb-macros = { package = "bitsandbytes-macros", path = "codecs/bitsandbytes/bnb-macros", version = "=0.13.0" }
+xml-macros = { path = "codecs/xml/macros", version = "=0.1.0" }
 rawsock = { path = "transports/rawsock", version = "0.1.2", default-features = false }
 deps = { path = "deps", version = "0.1.0", default-features = false }
 cookie = { path = "protocols/application/cookie", version = "0.1.0" }

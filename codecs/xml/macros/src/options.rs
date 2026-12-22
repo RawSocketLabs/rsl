@@ -1,0 +1,252 @@
+use proc_macro2::TokenStream;
+use quote::quote;
+use syn::{Attribute, Expr, Ident, Result, ext::IdentExt, meta::ParseNestedMeta};
+
+/// Directional overrides shared by field and root names.
+#[derive(Default)]
+pub(super) struct Naming {
+    /// Local name expression.
+    pub name: Option<Expr>,
+
+    /// Namespace URI expression.
+    pub ns: Option<Expr>,
+}
+
+pub(super) fn set(dst: &mut Option<Expr>, m: &ParseNestedMeta<'_>) -> Result<()> {
+    if dst.is_some() {
+        return Err(m.error("duplicate XML option"));
+    }
+    *dst = Some(m.value()?.parse()?);
+    Ok(())
+}
+impl Naming {
+    fn parse(&mut self, m: &ParseNestedMeta<'_>) -> Result<()> {
+        if m.path.is_ident("name") {
+            set(&mut self.name, m)
+        } else if m.path.is_ident("ns") {
+            set(&mut self.ns, m)
+        } else {
+            Err(m.error("unsupported XML directive"))
+        }
+    }
+}
+
+/// Type-level mapping defaults.
+#[derive(Default)]
+pub(super) struct Container {
+    /// Root overrides.
+    pub naming: Naming,
+
+    /// Shared config expression.
+    config: Option<Expr>,
+
+    /// Child case.
+    case: Option<Expr>,
+
+    /// Attribute case.
+    attr_case: Option<Expr>,
+
+    /// Generate just the reader.
+    pub read_only: bool,
+
+    /// Generate just the writer.
+    pub write_only: bool,
+
+    /// Suppress builder generation.
+    pub no_builder: bool,
+}
+
+impl Container {
+    pub(super) fn parse(&mut self, m: &ParseNestedMeta<'_>) -> Result<()> {
+        if m.path.is_ident("read_only") {
+            self.read_only = true;
+        } else if m.path.is_ident("write_only") {
+            self.write_only = true;
+        } else if m.path.is_ident("no_builder") {
+            self.no_builder = true;
+        } else if m.path.is_ident("config") {
+            set(&mut self.config, m)?;
+        } else if m.path.is_ident("rename_all") {
+            set(&mut self.case, m)?;
+        } else if m.path.is_ident("rename_all_attributes") {
+            set(&mut self.attr_case, m)?;
+        } else {
+            self.naming.parse(m)?;
+        }
+        if self.read_only && self.write_only {
+            return Err(m.error("conflicting XML directions"));
+        }
+        Ok(())
+    }
+
+    pub(super) fn config(&self, x: &TokenStream) -> TokenStream {
+        let mut cfg = self
+            .config
+            .as_ref()
+            .map_or_else(|| quote!(#x::Config::new()), |e| quote!((#e)));
+        if let Some(ns) = &self.naming.ns {
+            cfg = quote!(#cfg.namespace(#ns));
+        }
+        if let Some(case) = &self.case {
+            cfg = quote!(#cfg.rename_all(#case));
+        }
+        if let Some(case) = &self.attr_case {
+            cfg = quote!(#cfg.rename_all_attributes(#case));
+        }
+        cfg
+    }
+}
+
+/// Location of one field on the wire.
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+pub(super) enum Kind {
+    /// Field-named child.
+    #[default]
+    Child,
+
+    /// Scalar attribute.
+    Attribute,
+
+    /// Parent text.
+    Text,
+
+    /// Self-named child.
+    Element,
+
+    /// Field-named wrapper around a self-named child.
+    Wrapped,
+}
+
+/// Direction and name overrides on one field.
+#[derive(Default)]
+pub(super) struct Options {
+    /// Field location.
+    pub kind: Kind,
+
+    /// Common name.
+    pub both: Naming,
+
+    /// Decode name.
+    read: Naming,
+
+    /// Encode name.
+    write: Naming,
+
+    /// Exclude from input.
+    pub skip_read: bool,
+
+    /// Exclude from output.
+    pub skip_write: bool,
+
+    /// Explicit initialization.
+    pub default: Option<Expr>,
+
+    /// Infer a Default bound for bare default.
+    pub implicit_default: bool,
+
+    /// Conditional output.
+    pub skip_if: Option<Expr>,
+}
+
+impl Options {
+    fn parse(&mut self, m: &ParseNestedMeta<'_>) -> Result<()> {
+        let kind = if m.path.is_ident("attribute") {
+            Kind::Attribute
+        } else if m.path.is_ident("text") {
+            Kind::Text
+        } else if m.path.is_ident("element") {
+            Kind::Element
+        } else if m.path.is_ident("wrapped") {
+            Kind::Wrapped
+        } else if m.path.is_ident("skip")
+            || m.path.is_ident("read_only")
+            || m.path.is_ident("write_only")
+        {
+            if self.skip_read || self.skip_write {
+                return Err(m.error("conflicting XML field directions"));
+            }
+            self.skip_read = !m.path.is_ident("read_only");
+            self.skip_write = !m.path.is_ident("write_only");
+            return Ok(());
+        } else if m.path.is_ident("default") {
+            if !m.input.peek(syn::Token![=]) && self.default.is_none() {
+                self.implicit_default = true;
+                self.default = Some(syn::parse_quote!(::core::default::Default::default()));
+                return Ok(());
+            }
+            return set(&mut self.default, m);
+        } else if m.path.is_ident("skip_if") {
+            return set(&mut self.skip_if, m);
+        } else {
+            return self.both.parse(m);
+        };
+        if self.kind != Kind::Child {
+            return Err(m.error("conflicting XML field locations"));
+        }
+        self.kind = kind;
+        Ok(())
+    }
+
+    pub(super) fn take(attrs: &mut Vec<Attribute>) -> Result<Self> {
+        let mut opts = Self::default();
+        for attr in core::mem::take(attrs) {
+            if attr.path().is_ident("xml") {
+                attr.parse_nested_meta(|m| opts.parse(&m))?;
+            } else if attr.path().is_ident("xr") {
+                attr.parse_nested_meta(|m| opts.read.parse(&m))?;
+            } else if attr.path().is_ident("xw") {
+                attr.parse_nested_meta(|m| opts.write.parse(&m))?;
+            } else {
+                attrs.push(attr);
+            }
+        }
+        Ok(opts)
+    }
+
+    pub(super) fn has_name(&self) -> bool {
+        [&self.read, &self.write, &self.both]
+            .iter()
+            .any(|n| n.ns.is_some() || n.name.is_some())
+    }
+
+    pub(super) fn name(&self, x: &TokenStream, id: &Ident, reading: bool) -> TokenStream {
+        let dir = if reading { &self.read } else { &self.write };
+        let attr = self.kind == Kind::Attribute;
+        let ns = dir.ns.as_ref().or(self.both.ns.as_ref()).map_or_else(
+            || {
+                if attr {
+                    quote!("")
+                } else {
+                    quote!(__xml_config.ns)
+                }
+            },
+            |s| quote!(#s),
+        );
+        let local = dir.name.as_ref().or(self.both.name.as_ref()).map_or_else(
+            || {
+                let original = id.unraw().to_string();
+                let pascal: String = original
+                    .split('_')
+                    .filter_map(|word| {
+                        let mut chars = word.chars();
+                        Some(
+                            chars
+                                .next()?
+                                .to_uppercase()
+                                .chain(chars)
+                                .collect::<String>(),
+                        )
+                    })
+                    .collect();
+                let case = if attr {
+                    quote!(__xml_config.attributes)
+                } else {
+                    quote!(__xml_config.children)
+                };
+                quote!(#case.select(#original,#pascal))
+            },
+            |s| quote!(#s),
+        );
+        quote!(#x::Name::new(#ns,#local))
+    }
+}
