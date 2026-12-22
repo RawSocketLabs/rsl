@@ -88,13 +88,24 @@ macro_rules! content {
     )*}
 }
 content!(
-    bool, u8, u16, u32, u64, u128, usize, i8, i16, i32, i64, i128, isize, String
+    bool, u8, u16, u32, u64, u128, usize, i8, i16, i32, i64, i128, isize
 );
+// Strings already hold logical text. Escape them directly, regardless of length.
+impl XmlEncode for String {
+    fn xml_encode(&self, e: &mut ElementWriter<'_>) -> Result<(), EncodeError> {
+        e.writer.text(self)
+    }
+}
+impl<'de> XmlDecode<'de> for String {
+    fn xml_decode(e: &mut ElementReader<'de, '_>) -> Result<Self, DecodeError> {
+        e.text()
+    }
+}
 macro_rules! borrowed {
     ($ty:ty) => {
         impl<'a> XmlEncode for $ty {
             fn xml_encode(&self, e: &mut ElementWriter<'_>) -> Result<(), EncodeError> {
-                e.text(self)
+                e.writer.text(self)
             }
         }
         impl<'de: 'a, 'a> XmlDecode<'de> for $ty {

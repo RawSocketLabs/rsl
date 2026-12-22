@@ -179,3 +179,33 @@ fn lexical_line_endings_do_not_merge() {
         "\n\n"
     );
 }
+
+#[test]
+fn full_width_integers_and_long_strings_preserve_wire_values() {
+    #[xml]
+    #[derive(Debug, PartialEq)]
+    struct Limits<'a> {
+        #[xml(attribute)]
+        min: i128,
+
+        max: u128,
+        owned: String,
+        borrowed: &'a str,
+        cow: std::borrow::Cow<'a, str>,
+    }
+    let long = "測".repeat(64);
+    let value = Limits {
+        min: i128::MIN,
+        max: u128::MAX,
+        owned: "<&".repeat(64),
+        borrowed: &long,
+        cow: std::borrow::Cow::Borrowed(&long),
+    };
+    let wire = value.to_xml().unwrap();
+    assert!(wire.starts_with(&format!(
+        r#"<Limits min="{}"><max>{}</max>"#,
+        i128::MIN,
+        u128::MAX
+    )));
+    assert_eq!(Limits::decode_exact(wire.as_bytes()).unwrap(), value);
+}

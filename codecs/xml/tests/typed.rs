@@ -293,3 +293,64 @@ fn malformed_content_cannot_fall_back_after_consumption() {
         Err(DecodeError::Value(ValueError::Invalid))
     ));
 }
+
+#[test]
+fn scalar_staging_preserves_utf8_and_discards_failed_writes() {
+    struct Fragments<'a>(&'a str);
+    impl XmlEncodeValue for Fragments<'_> {
+        fn encode_value(&self, out: &mut ValueWriter<'_>) -> Result<(), EncodeError> {
+            out.push_str(self.0);
+            out.push_str("測");
+            out.push_str("<&");
+            Ok(())
+        }
+    }
+
+    struct Failed;
+    impl XmlEncodeValue for Failed {
+        fn encode_value(&self, out: &mut ValueWriter<'_>) -> Result<(), EncodeError> {
+            out.push_str("partial");
+            out.push_str("this must not escape even after spilling to the heap");
+            Err(EncodeError::InvalidValue)
+        }
+    }
+
+    struct Record<'a>(Fragments<'a>);
+    impl XmlEncode for Record<'_> {
+        fn xml_encode(&self, e: &mut ElementWriter<'_>) -> Result<(), EncodeError> {
+            assert_eq!(e.attribute("bad", &Failed), Err(EncodeError::InvalidValue));
+            assert_eq!(e.text(&Failed), Err(EncodeError::InvalidValue));
+            e.attribute("a", &self.0)?;
+            e.text(&self.0)
+        }
+    }
+
+    for len in [0, 35, 37, 38, 39, 40, 41, 128] {
+        let prefix = "a".repeat(len);
+        let mut bytes = Vec::new();
+        let mut writer = Writer::new(&mut bytes);
+        writer.element("r", &Record(Fragments(&prefix))).unwrap();
+        writer.finish().unwrap();
+        let escaped = format!("{prefix}測&lt;&amp;");
+        assert_eq!(
+            bytes,
+            format!(r#"<r a="{escaped}">{escaped}</r>"#).as_bytes()
+        );
+    }
+}
+
+#[test]
+fn completion_keeps_attribute_policy() {
+    let input = br#"<Frequency><Value><Hz unknown="1">9</Hz></Value></Frequency>"#;
+    let decoder = xml::Decoder::builder()
+        .unknown_attributes(xml::ExtensionPolicy::Deny)
+        .build()
+        .unwrap();
+    assert!(matches!(
+        decoder.decode_exact::<Hertz>(input),
+        Err(DecodeError::Unknown {
+            attribute: true,
+            ..
+        })
+    ));
+}

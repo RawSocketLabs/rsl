@@ -141,14 +141,6 @@ pub struct ElementWriter<'a> {
     pub(crate) writer: &'a mut dyn Contents,
 }
 
-fn scalar<T: XmlEncodeValue + ?Sized>(value: &T, numeric: bool) -> Result<String, EncodeError> {
-    let mut text = String::new();
-    let mut out = ValueWriter::new(&mut text);
-    out.numeric = numeric;
-    value.encode_value(&mut out)?;
-    Ok(text)
-}
-
 impl ElementWriter<'_> {
     #[doc(hidden)]
     #[must_use]
@@ -170,25 +162,27 @@ impl ElementWriter<'_> {
         name: impl Into<Name<'n>>,
         value: &T,
     ) -> Result<(), EncodeError> {
-        self.writer
-            .attr(name.into(), &scalar(value, self.numeric_booleans())?)
+        ValueWriter::render(value, self.numeric_booleans(), |text| {
+            self.writer.attr(name.into(), text)
+        })
     }
 
     /// Escape and write a scalar as text.
     /// # Errors
     /// Returns scalar errors or invalid content.
     pub fn text<T: XmlEncodeValue + ?Sized>(&mut self, value: &T) -> Result<(), EncodeError> {
-        self.writer.text(&scalar(value, self.numeric_booleans())?)
+        ValueWriter::render(value, self.numeric_booleans(), |text| {
+            self.writer.text(text)
+        })
     }
 
     /// Emit a scalar as CDATA, splitting delimiters and preserving carriage returns.
     /// # Errors
     /// Reports invalid values and XML characters.
     pub fn cdata<T: XmlEncodeValue + ?Sized>(&mut self, value: &T) -> Result<(), EncodeError> {
-        self.writer.lexical(&crate::lexical::cdata(&scalar(
-            value,
-            self.numeric_booleans(),
-        )?)?)
+        ValueWriter::render(value, self.numeric_booleans(), |text| {
+            self.writer.lexical(&crate::lexical::cdata(text)?)
+        })
     }
 
     /// Write a nested value using the field's name.

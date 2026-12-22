@@ -59,8 +59,36 @@ fn main() {
     }
     println!("case bytes median_ns min_ns max_ns");
     messages();
+    scalar_fields();
     primitives();
 }
+/// Exercise full-width integer formatting and strings larger than the inline buffer.
+fn scalar_fields() {
+    #[xml]
+    #[derive(Debug, PartialEq)]
+    struct Scalars<'a> {
+        numbers: Vec<i128>,
+        labels: Vec<&'a str>,
+    }
+
+    let values = Scalars {
+        numbers: [i128::MIN, -42, 0, i128::MAX].repeat(128),
+        labels: vec!["a borrowed string longer than forty UTF-8 bytes"; 512],
+    };
+    let bytes = values.to_bytes().unwrap();
+    assert_eq!(Scalars::decode_exact(&bytes).unwrap(), values);
+    let mut out = Vec::with_capacity(bytes.len());
+    bench("scalar_encode", bytes.len(), || {
+        out.clear();
+        bb(&values).encode_into(&mut out).unwrap();
+        bb(&out);
+    });
+    assert_eq!(out, bytes);
+    bench("scalar_decode", bytes.len(), || {
+        Scalars::decode_exact(bb(&bytes)).unwrap()
+    });
+}
+
 fn messages() {
     for n in [1, 128] {
         let device = concat!(

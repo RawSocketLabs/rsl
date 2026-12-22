@@ -24,13 +24,30 @@ impl fmt::Display for ValueError {
 }
 impl core::error::Error for ValueError {}
 
+/// Staging storage for one scalar, large enough for decimal `i128::MIN`.
+struct Inline {
+    /// Complete UTF-8 strings occupy the initialized prefix.
+    bytes: [u8; 40],
+
+    /// End of the last complete string.
+    used: usize,
+}
+impl Inline {
+    fn as_str(&self) -> &str {
+        core::str::from_utf8(&self.bytes[..self.used]).expect("only complete strings are appended")
+    }
+}
+
 /// Destination for unescaped scalar text.
 pub struct ValueWriter<'a> {
     /// Prefer numeric boolean spelling.
     pub(crate) numeric: bool,
 
-    /// Accumulate a single value before quoting it in context.
+    /// Caller storage or the overflow buffer for a staged scalar.
     text: &'a mut String,
+
+    /// Present until a staged value exceeds the inline capacity.
+    inline: Option<&'a mut Inline>,
 }
 impl<'a> ValueWriter<'a> {
     /// Append to caller-owned storage.
@@ -38,11 +55,46 @@ impl<'a> ValueWriter<'a> {
         Self {
             text,
             numeric: false,
+            inline: None,
+        }
+    }
+
+    /// Stage one scalar so that a failed codec cannot emit partial output.
+    pub(crate) fn render<T: XmlEncodeValue + ?Sized>(
+        value: &T,
+        numeric: bool,
+        emit: impl FnOnce(&str) -> Result<(), EncodeError>,
+    ) -> Result<(), EncodeError> {
+        let mut buffer = Inline {
+            bytes: [0; 40],
+            used: 0,
+        };
+        let mut overflow = String::new();
+        let mut out = ValueWriter {
+            text: &mut overflow,
+            numeric,
+            inline: Some(&mut buffer),
+        };
+        value.encode_value(&mut out)?;
+        match out.inline {
+            Some(buffer) => emit(buffer.as_str()),
+            None => emit(out.text),
         }
     }
 
     /// Append unescaped text.
     pub fn push_str(&mut self, text: &str) {
+        if let Some(buffer) = self.inline.as_mut() {
+            let remaining = &mut buffer.bytes[buffer.used..];
+            if text.len() <= remaining.len() {
+                remaining[..text.len()].copy_from_slice(text.as_bytes());
+                buffer.used += text.len();
+                return;
+            }
+            self.text.reserve(buffer.used + text.len());
+            self.text.push_str(buffer.as_str());
+            self.inline = None;
+        }
         self.text.push_str(text);
     }
 }

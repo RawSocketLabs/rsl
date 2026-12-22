@@ -184,10 +184,20 @@ fn scope<'de, T>(
         failure: None,
     };
     let result = read(&mut element).and_then(|value| {
-        if element.next_start()?.is_some() {
+        // A scalar can consume its end tag before reporting a value error.
+        if let Some(error) = element.failure {
+            return Err(error);
+        }
+        if !element.ended && element.next_start()?.is_some() {
             return Err(E::Unexpected);
         }
-        element.finish()?;
+        let policy = element.context.policy;
+        if element.context.capture.is_some()
+            || policy.retains()
+            || (policy.attributes == Some(P::Deny) && !element.start.attributes.is_empty())
+        {
+            element.finish()?;
+        }
         Ok(value)
     });
     if result.is_err() {
