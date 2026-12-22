@@ -1,0 +1,134 @@
+//! Namespace-aware XML 1.0 primitives for complete UTF-8 documents.
+//! DTDs and external entities are unsupported.
+//!
+//! ```
+//! use xml::{Event, Name, Reader, Writer};
+//! let mut bytes = Vec::new();
+//! let mut writer = Writer::new(&mut bytes);
+//! writer.start(("urn:device", "Device"))?;
+//! writer.attribute("id", "42")?;
+//! writer.text("A & B")?;
+//! writer.end()?;
+//! writer.finish()?;
+//! let mut reader = Reader::new(&bytes);
+//! let Some(Event::Start(device)) = reader.next_event()? else { panic!() };
+//! assert_eq!(device.name(), Name::new("urn:device", "Device"));
+//! assert_eq!(device.attribute("id"), Some("42"));
+//! while reader.next_event()?.is_some() {}
+//! # Ok::<(), xml::Error>(())
+//! ```
+#![no_std]
+#![forbid(unsafe_code)]
+extern crate alloc;
+mod reader;
+mod value;
+mod writer;
+pub use reader::{Attribute, Element, Event, Limits, Reader, Tag};
+pub use writer::Writer;
+
+const XML: &str = "http://www.w3.org/XML/1998/namespace";
+const XMLNS: &str = "http://www.w3.org/2000/xmlns/";
+
+/// An expanded name, independent of the chosen prefix.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Name<'a> {
+    /// Empty for unqualified names.
+    pub namespace: &'a str,
+
+    /// Local part without a prefix.
+    pub local: &'a str,
+}
+impl<'a> Name<'a> {
+    /// Construct a view. The writer validates names on use.
+    #[must_use]
+    pub const fn new(namespace: &'a str, local: &'a str) -> Self {
+        Self { namespace, local }
+    }
+}
+impl<'a> From<&'a str> for Name<'a> {
+    fn from(local: &'a str) -> Self {
+        Self::new("", local)
+    }
+}
+impl<'a> From<(&'a str, &'a str)> for Name<'a> {
+    fn from((ns, local): (&'a str, &'a str)) -> Self {
+        Self::new(ns, local)
+    }
+}
+
+/// Reason an XML operation failed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum ErrorKind {
+    /// Invalid UTF-8 or XML character.
+    Character,
+
+    /// Malformed markup or document structure.
+    Syntax,
+
+    /// Input ended inside a document.
+    Incomplete,
+
+    /// Invalid qualified name.
+    Name,
+
+    /// Unbound prefix or illegal namespace binding.
+    Namespace,
+
+    /// Repeated attribute or namespace declaration.
+    Duplicate,
+
+    /// Invalid or unsupported entity reference.
+    Reference,
+
+    /// End tag differs from the open tag.
+    Mismatch,
+
+    /// Unsupported declaration or DTD.
+    Unsupported,
+
+    /// Reader budget exhausted.
+    Limit,
+
+    /// Writer operation out of order.
+    State,
+}
+
+/// Error at an input byte or output position.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Error {
+    /// Failure category.
+    pub kind: ErrorKind,
+
+    /// Zero-based byte offset of the failing operation or token.
+    pub offset: usize,
+}
+impl core::fmt::Display for Error {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        write!(f, "XML {:?} at byte {}", self.kind, self.offset)
+    }
+}
+impl core::error::Error for Error {}
+
+fn space(c: char) -> bool {
+    matches!(c, ' ' | '\t' | '\r' | '\n')
+}
+fn character(c: char) -> bool {
+    matches!(c,'\t'|'\n'|'\r'|' '..='\u{d7ff}'|'\u{e000}'..='\u{fffd}'|'\u{10000}'..='\u{10ffff}')
+}
+
+// XML 1.0 productions 4 and 4a, excluding the QName separator.
+fn initial(c: char) -> bool {
+    matches!(c,'_'|'a'..='z'|'A'..='Z')
+        || matches!(u32::from(c),
+0xc0..=0xd6|0xd8..=0xf6|0xf8..=0x2ff|0x370..=0x37d|0x37f..=0x1fff|
+0x200c..=0x200d|0x2070..=0x218f|0x2c00..=0x2fef|0x3001..=0xd7ff|
+0xf900..=0xfdcf|0xfdf0..=0xfffd|0x10000..=0xeffff)
+}
+fn ncname(s: &str) -> bool {
+    let mut chars = s.chars();
+    chars.next().is_some_and(initial) && chars.all(|c| {
+        initial(c)
+            || matches!(c,'-'|'.'|'0'..='9'|'\u{b7}'|'\u{300}'..='\u{36f}'|'\u{203f}'..='\u{2040}')
+    })
+}

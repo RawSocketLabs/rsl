@@ -20,6 +20,7 @@ members = [
     "pki/validation",
     "codecs/compression",
     "codecs/error-correction",
+    "codecs/xml",
     # RF parsing
     "types/rfus",
     # URI value types and encodings

@@ -5339,6 +5339,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "xml"
+version = "0.1.0"
+
+[[package]]
 name = "xsdr"
 version = "0.0.0"
 dependencies = [

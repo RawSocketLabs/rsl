@@ -1,0 +1,461 @@
+use crate::{Error, ErrorKind as K, Name, XML, XMLNS, character, ncname, space, value::decode};
+use alloc::{borrow::Cow, rc::Rc, vec::Vec};
+
+/// Hard bounds on a single input document.
+#[derive(Debug, Clone, Copy)]
+pub struct Limits {
+    /// Total input bytes.
+    pub bytes: usize,
+
+    /// Simultaneous open elements.
+    pub depth: usize,
+
+    /// Attributes per tag including namespace declarations.
+    pub attributes: usize,
+
+    /// Total start tags.
+    pub elements: usize,
+
+    /// Bytes per text or CDATA event before normalization.
+    pub text: usize,
+}
+impl Default for Limits {
+    fn default() -> Self {
+        Self {
+            bytes: 8 << 20,
+            depth: 64,
+            attributes: 128,
+            elements: 100_000,
+            text: 1 << 20,
+        }
+    }
+}
+
+/// Resolved name with original lexical spelling.
+#[derive(Debug, Clone)]
+pub struct Tag<'a> {
+    /// Input `QName`.
+    pub qualified: &'a str,
+
+    /// Shared namespace binding.
+    uri: Rc<str>,
+}
+impl Tag<'_> {
+    /// Expanded name.
+    #[must_use]
+    pub fn name(&self) -> Name<'_> {
+        Name::new(
+            &self.uri,
+            self.qualified
+                .split_once(':')
+                .map_or(self.qualified, |x| x.1),
+        )
+    }
+}
+
+/// Ordinary attribute after namespace resolution.
+#[derive(Debug)]
+pub struct Attribute<'a> {
+    /// Attribute identity.
+    pub tag: Tag<'a>,
+
+    /// Normalized value.
+    pub value: Cow<'a, str>,
+}
+
+/// Start tag and its ordinary attributes in document order.
+#[derive(Debug)]
+pub struct Element<'a> {
+    /// Element identity.
+    pub tag: Tag<'a>,
+
+    /// Namespace declarations are consumed by the reader.
+    pub attributes: Vec<Attribute<'a>>,
+}
+impl Element<'_> {
+    /// Expanded name.
+    #[must_use]
+    pub fn name(&self) -> Name<'_> {
+        self.tag.name()
+    }
+    /// Look up an attribute by expanded name.
+    pub fn attribute<'n>(&self, name: impl Into<Name<'n>>) -> Option<&str> {
+        let name = name.into();
+        self.attributes
+            .iter()
+            .find(|a| a.tag.name() == name)
+            .map(|a| a.value.as_ref())
+    }
+}
+
+/// One document event. Empty tags produce both Start and End.
+#[derive(Debug)]
+pub enum Event<'a> {
+    /// Start of an element.
+    Start(Element<'a>),
+
+    /// Matched closing tag.
+    End(Tag<'a>),
+
+    /// Decoded character data.
+    Text(Cow<'a, str>),
+
+    /// CDATA with normalized line endings and literal ampersands.
+    CData(Cow<'a, str>),
+
+    /// Literal comment body.
+    Comment(&'a str),
+
+    /// XML declaration body after the target.
+    Declaration(&'a str),
+
+    /// Literal target and instruction data.
+    ProcessingInstruction(&'a str),
+}
+
+/// Open tag and scope restoration point.
+struct Frame<'a> {
+    /// Original start tag.
+    tag: Tag<'a>,
+
+    /// Binding count before the start tag.
+    base: usize,
+}
+
+/// Pull parser for a complete document. Drain to None to validate the suffix.
+pub struct Reader<'a> {
+    /// Unconsumed document suffix.
+    rest: &'a str,
+
+    /// Input length for offsets.
+    size: usize,
+
+    /// Stack of active namespace declarations.
+    bindings: Vec<(&'a str, Rc<str>)>,
+
+    /// Open elements.
+    stack: Vec<Frame<'a>>,
+
+    /// Emit a synthetic end on the next call.
+    empty: bool,
+
+    /// Remaining start tags and other bounds.
+    limits: Limits,
+
+    /// Whether the root has started.
+    root: bool,
+
+    /// Sticky input or parsing failure.
+    failure: Option<Error>,
+}
+
+type Result<T> = core::result::Result<T, K>;
+
+fn parts(s: &str) -> Result<(&str, &str)> {
+    let (p, l) = s.split_once(':').unwrap_or(("", s));
+    if !ncname(l) || (s.contains(':') && !ncname(p)) {
+        return Err(K::Name);
+    }
+    Ok((p, l))
+}
+
+fn take<'a>(s: &mut &'a str, end: &str) -> Result<&'a str> {
+    let (value, tail) = s.split_once(end).ok_or(K::Incomplete)?;
+    *s = tail;
+    Ok(value)
+}
+
+fn token<'a>(s: &mut &'a str) -> &'a str {
+    let n = s
+        .find(|c| space(c) || matches!(c, '/' | '>' | '='))
+        .unwrap_or(s.len());
+    let (t, rest) = s.split_at(n);
+    *s = rest;
+    t
+}
+
+fn assignment<'a>(s: &mut &'a str) -> Result<(&'a str, &'a str)> {
+    let key = token(s);
+    *s = s
+        .trim_start_matches(space)
+        .strip_prefix('=')
+        .ok_or(K::Syntax)?
+        .trim_start_matches(space);
+    let quote = s.chars().next().ok_or(K::Incomplete)?;
+    if !matches!(quote, '"' | '\'') {
+        return Err(K::Syntax);
+    }
+    *s = &s[1..];
+    let end = s.find(quote).ok_or(K::Incomplete)?;
+    let raw = &s[..end];
+    *s = &s[end + 1..];
+    if raw.contains('<') {
+        return Err(K::Syntax);
+    }
+    Ok((key, raw))
+}
+
+fn declaration(mut data: &str) -> Result<()> {
+    let mut stage = 0;
+    while !data.is_empty() {
+        if !data.starts_with(space) {
+            return Err(K::Syntax);
+        }
+        data = data.trim_start_matches(space);
+        if data.is_empty() {
+            break;
+        }
+        stage = match (stage, assignment(&mut data)?) {
+            (0, ("version", "1.0")) => 1,
+            (1, ("encoding", v)) if v.eq_ignore_ascii_case("UTF-8") => 2,
+            (1 | 2, ("standalone", "yes" | "no")) => 3,
+            _ => return Err(K::Unsupported),
+        };
+    }
+    if stage == 0 {
+        return Err(K::Syntax);
+    }
+    Ok(())
+}
+
+impl<'a> Reader<'a> {
+    /// Use default resource bounds.
+    #[must_use]
+    pub fn new(bytes: &'a [u8]) -> Self {
+        Self::with_limits(bytes, Limits::default())
+    }
+    /// Validate input size and encoding before parsing. Errors surface on the first read.
+    #[must_use]
+    pub fn with_limits(bytes: &'a [u8], limits: Limits) -> Self {
+        let input = if bytes.len() > limits.bytes {
+            Err(Error {
+                kind: K::Limit,
+                offset: 0,
+            })
+        } else {
+            core::str::from_utf8(bytes)
+                .map_err(|e| Error {
+                    kind: K::Character,
+                    offset: e.valid_up_to(),
+                })
+                .and_then(|s| {
+                    if let Some(offset) = s.find(|c| !character(c)) {
+                        Err(Error {
+                            kind: K::Character,
+                            offset,
+                        })
+                    } else {
+                        Ok(s)
+                    }
+                })
+        };
+        Self {
+            rest: input.unwrap_or(""),
+            size: bytes.len(),
+            bindings: Vec::new(),
+            stack: Vec::new(),
+            empty: false,
+            limits,
+            root: false,
+            failure: input.err(),
+        }
+    }
+    /// Advance one event.
+    /// # Errors
+    /// Malformed input and resource errors are terminal.
+    pub fn next_event(&mut self) -> core::result::Result<Option<Event<'a>>, Error> {
+        if let Some(e) = self.failure {
+            return Err(e);
+        }
+        let offset = self.size - self.rest.len();
+        self.advance().map_err(|kind| {
+            let e = Error { kind, offset };
+            self.failure = Some(e);
+            e
+        })
+    }
+
+    fn advance(&mut self) -> Result<Option<Event<'a>>> {
+        if self.empty {
+            self.empty = false;
+            return self.close(None).map(Some);
+        }
+        if self.rest.is_empty() {
+            return if self.root && self.stack.is_empty() {
+                Ok(None)
+            } else {
+                Err(K::Incomplete)
+            };
+        }
+        let first = self.rest.len() == self.size;
+        if first {
+            self.rest = self.rest.strip_prefix('\u{feff}').unwrap_or(self.rest);
+            if self.rest.is_empty() {
+                return Err(K::Incomplete);
+            }
+        }
+        let s = &mut self.rest;
+        let event = if let Some(t) = s.strip_prefix("<!--") {
+            *s = t;
+            let comment = take(s, "-->")?;
+            if comment.contains("--") || comment.ends_with('-') {
+                return Err(K::Syntax);
+            }
+            Event::Comment(comment)
+        } else if let Some(t) = s.strip_prefix("<![CDATA[") {
+            if self.stack.is_empty() {
+                return Err(K::Syntax);
+            }
+            *s = t;
+            let body = take(s, "]]>")?;
+            if body.len() > self.limits.text {
+                return Err(K::Limit);
+            }
+            Event::CData(if body.contains('\r') {
+                Cow::Owned(body.replace("\r\n", "\n").replace('\r', "\n"))
+            } else {
+                Cow::Borrowed(body)
+            })
+        } else if let Some(t) = s.strip_prefix("<?") {
+            *s = t;
+            let body = take(s, "?>")?;
+            let target = body.split(space).next().unwrap_or("");
+            if !ncname(target) {
+                return Err(K::Name);
+            }
+            if target.eq_ignore_ascii_case("xml") {
+                if !first || target != "xml" {
+                    return Err(K::Syntax);
+                }
+                declaration(&body[3..])?;
+                Event::Declaration(&body[3..])
+            } else {
+                Event::ProcessingInstruction(body)
+            }
+        } else if let Some(t) = s.strip_prefix("</") {
+            *s = t;
+            let name = token(s);
+            *s = s
+                .trim_start_matches(space)
+                .strip_prefix('>')
+                .ok_or(K::Syntax)?;
+            self.close(Some(name))?
+        } else if s.starts_with("<!") {
+            return Err(K::Unsupported);
+        } else if let Some(t) = s.strip_prefix('<') {
+            *s = t;
+            self.open()?
+        } else {
+            let (text, tail) = s.split_at(s.find('<').unwrap_or(s.len()));
+            *s = tail;
+            if text.len() > self.limits.text {
+                return Err(K::Limit);
+            }
+            if text.contains("]]>") || (self.stack.is_empty() && !text.chars().all(space)) {
+                return Err(K::Syntax);
+            }
+            Event::Text(decode(text, false)?)
+        };
+        Ok(Some(event))
+    }
+
+    fn close(&mut self, end: Option<&str>) -> Result<Event<'a>> {
+        let frame = self.stack.pop().ok_or(K::Mismatch)?;
+        if end.is_some_and(|q| q != frame.tag.qualified) {
+            return Err(K::Mismatch);
+        }
+        self.bindings.truncate(frame.base);
+        Ok(Event::End(frame.tag))
+    }
+
+    fn resolve(&self, qualified: &'a str, attr: bool) -> Result<Tag<'a>> {
+        let (prefix, _) = parts(qualified)?;
+        let uri = if prefix == "xml" {
+            Rc::from(XML)
+        } else if attr && prefix.is_empty() {
+            Rc::from("")
+        } else if let Some((_, uri)) = self.bindings.iter().rev().find(|(p, _)| *p == prefix) {
+            Rc::clone(uri)
+        } else if prefix.is_empty() {
+            Rc::from("")
+        } else {
+            return Err(K::Namespace);
+        };
+        Ok(Tag { qualified, uri })
+    }
+
+    fn open(&mut self) -> Result<Event<'a>> {
+        if self.stack.is_empty() && self.root {
+            return Err(K::Syntax);
+        }
+        if self.stack.len() >= self.limits.depth || self.limits.elements == 0 {
+            return Err(K::Limit);
+        }
+        self.limits.elements -= 1;
+        self.root = true;
+        let base = self.bindings.len();
+        let s = &mut self.rest;
+        let q = token(s);
+        parts(q)?;
+        let mut raw = Vec::new();
+        loop {
+            let separated = s.starts_with(space);
+            *s = s.trim_start_matches(space);
+            if let Some(t) = s.strip_prefix("/>") {
+                *s = t;
+                self.empty = true;
+                break;
+            }
+            if let Some(t) = s.strip_prefix('>') {
+                *s = t;
+                break;
+            }
+            if s.is_empty() {
+                return Err(K::Incomplete);
+            }
+            if !separated {
+                return Err(K::Syntax);
+            }
+            if raw.len() + self.bindings.len() - base >= self.limits.attributes {
+                return Err(K::Limit);
+            }
+            let (key, value) = assignment(s)?;
+            let (p, l) = parts(key)?;
+            let value = decode(value, true)?;
+            if key == "xmlns" || p == "xmlns" {
+                let prefix = if p.is_empty() { "" } else { l };
+                if prefix == "xmlns"
+                    || value == XMLNS
+                    || (prefix == "xml") != (value == XML)
+                    || (!prefix.is_empty() && value.is_empty())
+                {
+                    return Err(K::Namespace);
+                }
+                if self.bindings[base..].iter().any(|(k, _)| *k == prefix) {
+                    return Err(K::Duplicate);
+                }
+                self.bindings.push((prefix, Rc::from(value.as_ref())));
+            } else {
+                raw.push((key, value));
+            }
+        }
+
+        // Declarations apply to the entire tag, including earlier attributes.
+        let tag = self.resolve(q, false)?;
+        let mut attributes = Vec::with_capacity(raw.len());
+        for (key, value) in raw {
+            let attr = self.resolve(key, true)?;
+            if attributes.iter().any(|a: &Attribute| {
+                a.tag.name().local == attr.name().local && a.tag.uri == attr.uri
+            }) {
+                return Err(K::Duplicate);
+            }
+            attributes.push(Attribute { tag: attr, value });
+        }
+        self.stack.push(Frame {
+            tag: tag.clone(),
+            base,
+        });
+        Ok(Event::Start(Element { tag, attributes }))
+    }
+}

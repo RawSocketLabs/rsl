@@ -35,3 +35,10 @@ Here the first question begins at byte 12. The message builder resolves the answ
 ## Compatibility
 
 Use `Label::literal(bytes)` and `Label::pointer(target)` to construct labels with default permission. Matching the public enum now uses named fields, including `policy`. Direct `Message` literals need a `compression` field. `Message::builder()`, `query()`, and `assemble()` default to `Allow`, and `to_bytes()` still writes expanded names. The field builders return `DnsError`, preserving the original `BuilderError` for a missing field.
+
+# XML API positions
+
+| Position | Confidence | Revisions | Evidence |
+| --- | --- | --- | --- |
+| The field normally names the element. A wrapped field names the wrapper and the nested value names the payload. | Firm | 1 | [Generic SOAP envelope](../codecs/xml/DESIGN.md#typed-operation) |
+| Decode returns the domain type. Capture returns metadata for the whole document, including nested extensions. | Working | 1 | [Vendor reply and retention policies](../codecs/xml/DESIGN.md#runtime-and-policy) |

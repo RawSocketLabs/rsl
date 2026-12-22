@@ -1,0 +1,12 @@
+[package]
+name = "xml"
+version = "0.1.0"
+description = "Namespace-aware UTF-8 XML reader and writer"
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+publish = false
+
+[lints]
+workspace = true
