@@ -70,11 +70,17 @@ pub fn unique(names: &[Name<'_>]) -> Result<(), DecodeError> {
     Ok(())
 }
 
+/// A self-named field can reserve names even when absent.
+type Selector = for<'a> fn(Name<'a>) -> Match;
+
 /// Output names belong to one field even if that field emits many siblings.
 #[derive(Default)]
 pub struct Claims<'a> {
     /// Distinct owner for each field in the flattened tree.
     owner: usize,
+
+    /// Self-named sibling dispatch, including empty collections.
+    selectors: Vec<(usize, Selector)>,
 
     /// Attributes and children occupy independent name spaces.
     names: alloc::collections::BTreeMap<(bool, &'a str, &'a str), usize>,
@@ -84,6 +90,40 @@ impl<'a> Claims<'a> {
     /// Start the next field.
     pub fn next_field(&mut self) {
         self.owner += 1;
+    }
+
+    /// Reserve a self-named field's input choices.
+    pub fn selector(&mut self, select: Selector) {
+        self.selectors.push((self.owner, select));
+    }
+
+    /// Check each output against competing input choices.
+    /// # Errors
+    /// Rejects ties and names that would dispatch to another field.
+    pub fn validate(&self) -> Result<(), EncodeError> {
+        for (&(attribute, ns, local), &owner) in &self.names {
+            if attribute {
+                continue;
+            }
+            let name = Name::new(ns, local);
+            let own = self
+                .selectors
+                .iter()
+                .find(|(id, _)| *id == owner)
+                .map_or(Match::Exact, |(_, select)| select(name));
+            for &(id, select) in &self.selectors {
+                if id != owner
+                    && match select(name) {
+                        Match::Exact => true,
+                        Match::Fallback => own != Match::Exact,
+                        Match::None => false,
+                    }
+                {
+                    return Err(EncodeError::InvalidValue);
+                }
+            }
+        }
+        Ok(())
     }
 
     /// Register one expanded name for the current field.

@@ -145,7 +145,7 @@ A choice needs its discriminator. Use `element` or `wrapped` where an ordinary f
 
 Chunk sizes are positive and mutually exclusive. Reject incompatible directives at expansion where possible. Check expression-dependent constraints when resolving configuration. Apply limits before growing collections.
 
-`text` maps element content, `cdata` requests CDATA output, `with` selects a custom codec. `#[xr(...)]` and `#[xw(...)]` override shared directives in one direction. Field `read_only` omits output, `write_only` omits input, `skip` omits both and `skip_if` conditionally omits output. Fields excluded from decoding use `Default` or an explicit `default` expression. Generate trait bounds only for directions and fields that use them.
+`text` maps element content, `cdata` requests CDATA output, `with` selects a custom codec. `#[xr(...)]` and `#[xw(...)]` override shared directives in one direction. Field `read_only` omits output, `write_only` omits input, `skip` omits both and `skip_if` conditionally omits output. Fields excluded from decoding use `Default` or an explicit `default` expression. Skipped child and attribute names are excluded from preserved extensions. Exact replay still includes them. Use explicit named fields for exclusions because `skip` cannot infer the names of `element` or `flatten` fields. Generate trait bounds only for directions and fields that use them.
 
 Enums default to element choices. `#[xml(text)]` maps variant names to text. `#[xml(tag = "type", attribute)]` selects an attribute discriminator. Unknown discriminators fail unless an explicit `#[xml(other)]` variant accepts them. Ignoring unrelated extensions cannot invent an enum value. Opt-in `from` generates conversions for single-field structs and unambiguous single-field variants. Repeated identical input types have no generated conversion. Rust coherence checks aliases and generic overlaps. A conversion constructs the value. Representation constraints are checked on encoding.
 
@@ -211,12 +211,12 @@ let semantic = reply.into_inner().to_bytes()?;
 
 At the document boundary, Exact replays the input, Preserved applies retained spelling and order, and Semantic emits modeled values. All three honor preserved extensions. `as_bytes()` reports unavailable input unless the original bytes were retained. Reject incompatible formatting or embedding requests when exact replay is required. A complete captured document cannot be inserted verbatim as element contents.
 
-Resolve structural settings from field, type, shared constant and crate defaults in that order. Runtime configuration takes only the policy portion of a shared constant. Explicit runtime overrides take priority across the document. Otherwise each type uses its own declared settings, inheriting unspecified policy from the parent. A nested exact requirement retains the whole input. Local extension rules stay local. Flattened records share a tag and combine requirements using Deny before Preserve before Ignore and Exact before Preserved before Semantic. Decoder overrides still win. The index budget defaults to 100,000 entries and is configurable with `max_extensions`.
+Resolve structural settings from field, type, shared constant and crate defaults in that order. Runtime configuration takes only the policy portion of a shared constant. Explicit runtime overrides take priority across the document. Otherwise each type uses its own declared settings, inheriting unspecified policy from the parent. A nested exact requirement retains the whole input. A visited scalar raises fidelity on its owning element, including sibling attribute spelling. Scalar extension settings apply only when the type owns an element. Local extension rules stay local. Flattened records share a tag and combine requirements using Deny before Preserve before Ignore and Exact before Preserved before Semantic. Decoder overrides still win. The index budget defaults to 100,000 entries and is configurable with `max_extensions`.
 
 - `decode_exact` always returns T and requires one complete document. Report a policy conflict if a visited type requires metadata that would be lost. Suggest `capture_exact` in that diagnostic.
 - `capture_exact` always returns `Decoded`. The suffix describes input consumption. Use `Fidelity::Exact` to guarantee original bytes.
 - Explicitly choose semantic fidelity and ignore extensions to discard retention requirements. Preserve denial checks unless the caller explicitly overrides them. A runtime enum never changes the Rust return type.
-- `T::decoder()` binds the target type. `Decoder::builder()` produces reusable settings for many types. Each stream owns separate parsing state.
+- `T::decoder().build()` returns a `TypedDecoder<T>`. Its `untyped_stream()` explicitly releases the type binding. `Decoder::builder()` produces reusable settings for many types. Each stream owns separate parsing state.
 
 ### Traits and storage
 
@@ -281,7 +281,7 @@ Generate one `XmlDecode<'de>` implementation per decodable type. Both `decode_ex
 
 A borrowed `&str` requires a contiguous unchanged slice. A transformed value such as `A&amp;B` requires owned storage or `Cow<'de, str>`. `RawText` exposes source spelling and `Preserved<T>` pairs spelling with a scalar. Use `alloc::borrow::Cow` in no_std consumers.
 
-`from_str` and `from_slice` decode documents. `decode_prefix` consumes one element and returns the remainder. `peek` leaves the cursor unchanged. `encode` writes to an XML writer, `encode_into` reuses storage, `encode_slice` returns bytes written or an insufficient-capacity error. `to_bytes` and `to_xml` allocate. Encoder options control declaration, indentation, prefixes, empty tags and scalar spelling. Indentation must preserve mixed text.
+`from_str` and `from_slice` decode documents. `decode_prefix` consumes one element and returns the remainder. `peek` leaves the cursor unchanged. A stream can retry a different type after a model mismatch. Invalid XML remains terminal. `encode` writes to an XML writer, `encode_into` reuses storage, `encode_slice` returns bytes written or an insufficient-capacity error. `to_bytes` and `to_xml` allocate. Encoder options control declaration, indentation, prefixes, empty tags and scalar spelling. Indentation must preserve mixed text.
 
 ### Streaming and errors
 

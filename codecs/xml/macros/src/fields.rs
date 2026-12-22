@@ -65,6 +65,32 @@ fn occurrence(ty: &Type) -> (Count, Type) {
     (Count::One, ty.clone())
 }
 
+fn validate_mapping(field: &syn::Field, opts: &Options, count: Count) -> Result<()> {
+    if opts.skip_read && opts.skip_write && matches!(opts.kind, Kind::Element | Kind::Flatten) {
+        return Err(syn::Error::new_spanned(
+            field,
+            "skip requires an explicit field mapping, remove element or flatten and specify the excluded name",
+        ));
+    }
+    if opts.kind == Kind::Flatten
+        && (count != Count::One
+            || opts.skip_if.is_some()
+            || (opts.default.is_some() && !opts.skip_read))
+    {
+        return Err(syn::Error::new_spanned(
+            field,
+            "flatten requires one named record without skip_if or an input default",
+        ));
+    }
+    if matches!(opts.kind, Kind::Text | Kind::Element | Kind::Flatten) && opts.has_name() {
+        return Err(syn::Error::new_spanned(
+            field,
+            "this field does not supply an XML name",
+        ));
+    }
+    Ok(())
+}
+
 pub(super) fn parse(fields: &mut Fields) -> Result<Vec<Field>> {
     let mut result = Vec::new();
     let tuple = matches!(fields, Fields::Unnamed(_));
@@ -118,22 +144,7 @@ pub(super) fn parse(fields: &mut Fields) -> Result<Vec<Field>> {
                 "with requires a scalar, cdata requires text or a scalar child",
             ));
         }
-        if opts.kind == Kind::Flatten
-            && (count != Count::One
-                || opts.skip_if.is_some()
-                || (opts.default.is_some() && !opts.skip_read))
-        {
-            return Err(syn::Error::new_spanned(
-                field,
-                "flatten requires one named record without skip_if or an input default",
-            ));
-        }
-        if matches!(opts.kind, Kind::Text | Kind::Element | Kind::Flatten) && opts.has_name() {
-            return Err(syn::Error::new_spanned(
-                field,
-                "this field does not supply an XML name",
-            ));
-        }
+        validate_mapping(field, &opts, count)?;
         opts.sequence
             .validate(&field.ty, opts.kind, collection, count == Count::Optional)?;
         if !collection && count == Count::Optional && opts.kind == Kind::Text {
@@ -309,11 +320,26 @@ struct Decode {
 }
 
 impl Decode {
+    fn exclude(&mut self, x: &Tokens, f: &Field, name: &Tokens) {
+        match f.opts.kind {
+            Kind::Attribute => self.late.extend(quote!(__xml_in.exclude_attribute(#name);)),
+            Kind::Child | Kind::Wrapped => {
+                let index = self.arms.len();
+                self.ranks
+                    .push(quote!(if __xml_name==#name{#x::Match::Exact}else{#x::Match::None}));
+                self.arms
+                    .push(quote!(Some(#index)=>__xml_child.exclude_child()?,));
+            }
+            _ => (),
+        }
+    }
+
     fn field(&mut self, x: &Tokens, f: &Field, var: &Ident) {
         let ty = &f.item;
         let name = f.opts.name(x, &f.id, true);
         let fallback = f.default();
         if f.opts.skip_read {
+            self.exclude(x, f, &name);
             let default = fallback.expect("skipped fields have defaults");
             if f.collection {
                 let full = &f.ty;
@@ -443,7 +469,7 @@ pub(super) struct Flat {
 fn attribute_checks(x: &Tokens, fields: &[Field]) -> (Tokens, Tokens) {
     let attributes: Vec<_> = fields
         .iter()
-        .filter(|f| f.opts.kind == Kind::Attribute && !f.opts.skip_read)
+        .filter(|f| f.opts.kind == Kind::Attribute)
         .map(|f| f.opts.name(x, &f.id, true))
         .collect();
     let nested: Vec<_> = fields
@@ -473,6 +499,13 @@ fn output_claims(x: &Tokens, fields: &[Field], bindings: &[Ident]) -> Tokens {
     let mut claims = Tokens::new();
     for (f, var) in fields.iter().zip(bindings) {
         if f.opts.skip_write {
+            if f.opts.skip_read
+                && matches!(f.opts.kind, Kind::Child | Kind::Wrapped | Kind::Attribute)
+            {
+                let name = f.opts.name(x, &f.id, true);
+                let attr = f.opts.kind == Kind::Attribute;
+                claims.extend(quote!(__xml_claims.next_field();__xml_claims.claim(#attr,#name)?;));
+            }
             continue;
         }
         match f.opts.kind {
@@ -482,7 +515,8 @@ fn output_claims(x: &Tokens, fields: &[Field], bindings: &[Ident]) -> Tokens {
             Kind::Text => (),
             Kind::Element => {
                 let claim = quote!(__xml_claims.claim(false,#x::XmlElement::element_name(item))?;);
-                claims.extend(quote!(__xml_claims.next_field();));
+                let ty = &f.item;
+                claims.extend(quote!(__xml_claims.next_field();__xml_claims.selector(<#ty as #x::XmlElement>::match_name);));
                 claims.extend(match f.count {
                     Count::One => quote!({let item=#var;#claim}),
                     Count::Optional => quote!(if let Some(item)=#var{#claim}),
@@ -497,6 +531,21 @@ fn output_claims(x: &Tokens, fields: &[Field], bindings: &[Ident]) -> Tokens {
         }
     }
     claims
+}
+
+fn needs_preflight(fields: &[Field]) -> bool {
+    fields
+        .iter()
+        .any(|f| f.opts.kind == Kind::Flatten && !f.opts.skip_write)
+        || fields
+            .iter()
+            .filter(|f| {
+                (!f.opts.skip_write || f.opts.skip_read)
+                    && !matches!(f.opts.kind, Kind::Text | Kind::Attribute)
+            })
+            .take(2)
+            .count()
+            == 2
 }
 
 /// Generate matching encode and decode arms for a struct or a single enum variant.
@@ -537,15 +586,13 @@ pub(super) fn arms(x: &Tokens, variant: Option<&Ident>, shape: &Fields, fields: 
     let value = build(&values);
     let (collect, check) = attribute_checks(x, fields);
     let claims = output_claims(x, fields, &bindings);
-    let preflight = fields
-        .iter()
-        .any(|f| f.opts.kind == Kind::Flatten && !f.opts.skip_write)
-        .then(|| {
-            quote! {
-                let __xml_claims=&mut #x::__private::Claims::default();
-                #claims
-            }
-        });
+    let preflight = needs_preflight(fields).then(|| {
+        quote! {
+            let __xml_claims=&mut #x::__private::Claims::default();
+            #claims
+            __xml_claims.validate()?;
+        }
+    });
     let text = fields
         .iter()
         .any(|f| f.opts.kind == Kind::Text && !(f.opts.skip_read && f.opts.skip_write));
@@ -618,9 +665,14 @@ impl Decode {
         let (init, consume, finish) = match seq.format {
             Format::List => {
                 let sep = seq.separator();
+                let owner = if matches!(kind, Kind::Attribute | Kind::Text) {
+                    quote!(__xml_in)
+                } else {
+                    quote!(__xml_child)
+                };
                 (
                     quote!(let mut #var=#x::__private::List::<#ty>::new(#limits);),
-                    quote!(#var.read(#read?,#sep)?;),
+                    quote!(#owner.scalar_policy::<#ty>()?; #var.read(#read?,#sep)?;),
                     quote!(#var.finish()?),
                 )
             }

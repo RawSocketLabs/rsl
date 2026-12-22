@@ -5,6 +5,12 @@ use crate::{
 };
 use alloc::vec::Vec;
 
+fn validate_frame(input: &[u8], limits: Limits) -> Result<(), E> {
+    let mut reader = Reader::with_limits(input, limits);
+    while reader.next_event()?.is_some() {}
+    Ok(())
+}
+
 fn error(kind: K, offset: usize) -> E {
     Error { kind, offset }.into()
 }
@@ -268,17 +274,23 @@ impl Stream {
             .scan(&self.bytes[self.head..], self.decoder.limits)
             .inspect_err(|&e| self.failure = Some(e))
     }
-    /// Decode without consuming a complete message.
+    /// Decode without consuming a complete message. A model mismatch leaves
+    /// the message available to another type. XML errors remain terminal.
     /// # Errors
     /// Reports malformed or invalid input.
     pub fn peek<'a, T: XmlElement + XmlDecode<'a>>(&'a mut self) -> Result<Option<T>, E> {
         let Some(len) = self.boundary()? else {
             return Ok(None);
         };
-        self.decoder
-            .decode_exact(&self.bytes[self.head..self.head + len])
-            .map(Some)
-            .inspect_err(|&e| self.failure = Some(e))
+        let input = &self.bytes[self.head..self.head + len];
+        self.decoder.decode_exact(input).map(Some).map_err(|err| {
+            // Dispatch may have stopped at the root before reaching malformed content.
+            if let Err(xml) = validate_frame(input, self.decoder.limits) {
+                self.failure = Some(xml);
+                return xml;
+            }
+            err
+        })
     }
     /// Borrow a complete message until the next stream mutation.
     /// # Errors
@@ -332,8 +344,7 @@ impl Stream {
         let len = self.boundary()?;
         let input = self.remaining();
         if let Some(end) = len {
-            let mut r = Reader::with_limits(&input[..end], self.decoder.limits);
-            while r.next_event()?.is_some() {}
+            validate_frame(&input[..end], self.decoder.limits)?;
             return Err(E::Undrained);
         }
         Err(self.frame.unfinished(input, self.decoder.limits))

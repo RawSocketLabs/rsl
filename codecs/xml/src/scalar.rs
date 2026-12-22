@@ -64,6 +64,12 @@ pub trait XmlEncodeValue {
 
 /// Parse one decoded logical value, borrowing unchanged input where possible.
 pub trait XmlDecodeValue<'de>: Sized {
+    /// Retention requested when this scalar is read inside another element.
+    /// Structural settings and extension dispatch belong to the owning element.
+    fn value_config() -> crate::Config {
+        crate::Config::new()
+    }
+
     /// Convert normalized text.
     /// # Errors
     /// Returns an error for invalid values or unavailable borrows.

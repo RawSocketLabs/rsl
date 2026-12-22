@@ -57,7 +57,7 @@ mod codec;
 mod policy;
 mod replay;
 pub use capture::{Decoded, Extension, ExtensionKind, Extensions, PathStep};
-pub use policy::{Decoder, DecoderBuilder, ExtensionPolicy, Fidelity};
+pub use policy::{Decoder, DecoderBuilder, ExtensionPolicy, Fidelity, TypedDecoder};
 #[cfg(feature = "derive")]
 mod collection;
 mod decode;
@@ -199,6 +199,18 @@ pub use mapping::{BuilderError, Case, Config};
 /// Generate typed XML codecs. Named structs also get a required-field builder unless
 /// `no_builder` is set. Use `read_only` or `write_only` on a type or field to select
 /// one direction. A skipped input field uses `default = expr` or its Rust default.
+/// Skipped names are excluded from preserved extensions. Exact replay still
+/// includes the original bytes. Use a named mapping when skipping a field.
+///
+/// ```compile_fail
+/// #[xml::xml] struct Token;
+/// #[xml::xml] struct Secret { #[xml(skip, element)] token: Option<Token> }
+/// ```
+///
+/// ```compile_fail
+/// #[xml::xml] #[derive(Default)] struct Fields { key: String }
+/// #[xml::xml] struct Secret { #[xml(skip, flatten)] fields: Fields }
+/// ```
 ///
 /// ```
 /// use xml::{Case, xml};

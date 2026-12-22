@@ -74,6 +74,7 @@ impl Scalar {
         if !opts.write_only {
             result.extend(quote!{
                 impl #dg #x::XmlDecodeValue<'__xml_de> for #name #tg #dw{
+                    fn value_config()->#x::Config{#cfg}
                     fn decode_value(value:#x::__private::Cow<'__xml_de,str>)->::core::result::Result<Self,#x::ValueError>{
                         let __xml_config:#x::Config=#cfg;
                         let mut found=None;

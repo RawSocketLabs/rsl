@@ -213,10 +213,7 @@ impl<T> DecoderBuilder<T> {
         self.limits.depth = depth;
         self
     }
-    /// Finish a reusable decoder.
-    /// # Errors
-    /// A document must allow at least one root element.
-    pub fn build(self) -> Result<Decoder, DecodeError> {
+    fn settings(self) -> Result<Decoder, DecodeError> {
         if self.limits.depth == 0 || self.limits.elements == 0 || self.limits.bytes == 0 {
             return Err(DecodeError::InvalidLimits);
         }
@@ -224,6 +221,27 @@ impl<T> DecoderBuilder<T> {
             policy: self.policy,
             limits: self.limits,
             max_extensions: self.max_extensions,
+        })
+    }
+}
+
+impl DecoderBuilder<()> {
+    /// Build a decoder accepting a different target on each call.
+    /// # Errors
+    /// A document must allow at least one root element.
+    pub fn build(self) -> Result<Decoder, DecodeError> {
+        self.settings()
+    }
+}
+
+impl<T: XmlElement> DecoderBuilder<T> {
+    /// Build a reusable decoder bound to the original message type.
+    /// # Errors
+    /// A document must allow at least one root element.
+    pub fn build(self) -> Result<TypedDecoder<T>, DecodeError> {
+        Ok(TypedDecoder {
+            decoder: self.settings()?,
+            target: PhantomData,
         })
     }
 
@@ -249,5 +267,84 @@ impl<T> DecoderBuilder<T> {
 impl<T> Default for DecoderBuilder<T> {
     fn default() -> Self {
         Self::new()
+    }
+}
+
+/// Reusable settings bound by `T::decoder().build()`. Use `Decoder::builder()`
+/// for a decoder that accepts different message types.
+///
+#[cfg_attr(
+    feature = "derive",
+    doc = r#"
+```compile_fail
+# use xml::xml;
+#[xml] struct Ping;
+#[xml] struct Reset;
+let decoder = Ping::decoder().build().unwrap();
+let _: Reset = decoder.decode_exact(b"<Reset/>").unwrap();
+```
+"#
+)]
+#[derive(Debug)]
+pub struct TypedDecoder<T> {
+    /// Validated document settings.
+    decoder: Decoder,
+
+    /// No message is stored.
+    target: PhantomData<fn() -> T>,
+}
+impl<T: XmlElement> TypedDecoder<T> {
+    /// Decode the bound message.
+    /// # Errors
+    /// Reports invalid XML, mapping errors and retention conflicts.
+    pub fn decode_exact<'a>(&self, input: &'a [u8]) -> Result<T, DecodeError>
+    where
+        T: XmlDecode<'a>,
+    {
+        self.decoder.decode_exact(input)
+    }
+    /// Capture the bound message and its metadata.
+    /// # Errors
+    /// Reports invalid XML and mapping errors.
+    pub fn capture_exact<'a>(&self, input: &'a [u8]) -> Result<Decoded<'a, T>, DecodeError>
+    where
+        T: XmlDecode<'a>,
+    {
+        self.decoder.capture_exact(input)
+    }
+    /// Decode with source locations.
+    /// # Errors
+    /// Reports decoding failures with offsets and paths.
+    pub fn decode_located<'a>(&self, input: &'a [u8]) -> Result<T, crate::LocatedError>
+    where
+        T: XmlDecode<'a>,
+    {
+        self.decoder.decode_located(input)
+    }
+    /// Capture with source locations.
+    /// # Errors
+    /// Reports decoding failures with offsets and paths.
+    pub fn capture_located<'a>(
+        &self,
+        input: &'a [u8],
+    ) -> Result<Decoded<'a, T>, crate::LocatedError>
+    where
+        T: XmlDecode<'a>,
+    {
+        self.decoder.capture_located(input)
+    }
+    /// Decode the first complete message.
+    /// # Errors
+    /// Reports incomplete input or decoding failure.
+    pub fn decode_prefix<'a>(&self, input: &'a [u8]) -> Result<(T, &'a [u8]), DecodeError>
+    where
+        T: XmlDecode<'a>,
+    {
+        self.decoder.decode_prefix(input)
+    }
+    /// Reuse these settings for a stream whose message type is chosen per read.
+    #[must_use]
+    pub fn untyped_stream(&self) -> crate::Stream {
+        self.decoder.stream()
     }
 }

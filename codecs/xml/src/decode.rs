@@ -6,7 +6,7 @@ use crate::{
     DecodeError as E, Element, Event, Match, Name, Reader, XmlDecodeValue, XmlElement, space,
 };
 use alloc::{borrow::Cow, vec::Vec};
-use core::cell::RefCell;
+use core::cell::{Cell, RefCell};
 
 /// Decode contents from one bounded element scope.
 pub trait XmlDecode<'de>: Sized {
@@ -127,6 +127,12 @@ pub struct ElementReader<'de, 'r> {
     /// Reserved discriminator assignment.
     discriminator: Option<usize>,
 
+    /// Scalar fields can raise retention without changing sibling policies.
+    scalar_fidelity: Cell<Fidelity>,
+
+    /// Assignments explicitly excluded from the wire mapping.
+    excluded: RefCell<Vec<usize>>,
+
     /// Ordinary attributes read by the model.
     claimed: RefCell<Vec<usize>>,
 
@@ -166,6 +172,8 @@ fn scope<'de, T>(
         context,
         initial: reader.remaining().len(),
         discriminator: None,
+        scalar_fidelity: Cell::default(),
+        excluded: RefCell::default(),
         claimed: RefCell::default(),
         children: 0,
         position,
@@ -239,6 +247,9 @@ impl<'de> ElementReader<'de, '_> {
                 .into_iter()
                 .enumerate()
             {
+                if self.excluded.get_mut().contains(&position) {
+                    continue;
+                }
                 let known = self.claimed.get_mut().contains(&position);
                 if !known {
                     match policy.attributes.unwrap_or_default() {
@@ -272,10 +283,46 @@ impl<'de> ElementReader<'de, '_> {
         if let Some(c) = self.context.capture.as_mut() {
             c.close(
                 attrs,
-                policy.fidelity.unwrap_or_default(),
+                policy
+                    .fidelity
+                    .unwrap_or_default()
+                    .max(self.scalar_fidelity.get()),
                 self.unmatched && policy.elements != Some(P::Preserve),
             );
         }
+        Ok(())
+    }
+
+    #[doc(hidden)]
+    pub fn exclude_attribute(&self, name: Name<'_>) {
+        if let Some(index) = self
+            .start
+            .attributes
+            .iter()
+            .position(|a| a.tag.name() == name)
+        {
+            self.excluded.borrow_mut().push(index);
+        }
+    }
+
+    #[doc(hidden)]
+    pub fn exclude_child(&mut self) -> Result<(), E> {
+        self.unmatched = true;
+        self.context.policy.elements = Some(P::Ignore);
+        self.skip()
+    }
+
+    #[doc(hidden)]
+    pub fn scalar_policy<T: XmlDecodeValue<'de>>(&self) -> Result<(), E> {
+        let p = T::value_config().policy.overlay(self.context.overrides);
+        if p.fidelity.unwrap_or_default() != Fidelity::Semantic && self.context.capture.is_none() {
+            return Err(E::PolicyConflict);
+        }
+        self.scalar_fidelity.set(
+            self.scalar_fidelity
+                .get()
+                .max(p.fidelity.unwrap_or_default()),
+        );
         Ok(())
     }
 
@@ -354,6 +401,7 @@ impl<'de> ElementReader<'de, '_> {
         if self.context.capture.is_some() || self.context.policy.attributes == Some(P::Deny) {
             self.claimed.borrow_mut().push(index);
         }
+        self.scalar_policy::<T>()?;
         Ok(T::decode_value(a.value.clone())?)
     }
 
@@ -540,6 +588,7 @@ impl<'de> ElementReader<'de, '_> {
         if self.ended {
             return Err(E::Unexpected);
         }
+        self.scalar_policy::<T>()?;
         let raw;
         let source = self.reader.remaining();
         let mut text: Option<Cow<'de, str>> = None;
@@ -547,7 +596,9 @@ impl<'de> ElementReader<'de, '_> {
             let before = self.reader.remaining().len();
             let Some(event) = self.event()? else {
                 raw = crate::RawText(&source[..source.len() - before]);
-                if self.context.policy.fidelity == Some(Fidelity::Preserved) {
+                if self.context.policy.fidelity == Some(Fidelity::Preserved)
+                    || self.scalar_fidelity.get() == Fidelity::Preserved
+                {
                     if let Some(c) = self.context.capture.as_mut() {
                         c.stack.last_mut().ok_or(E::Unexpected)?.text =
                             Some(&source[..source.len() - before]);

@@ -1,0 +1,207 @@
+//! Cross-feature regressions from the public API review.
+#![cfg(feature = "derive")]
+use xml::{DecodeError, Decoder, ExtensionPolicy, Fidelity, RawElement, xml};
+
+#[xml]
+enum Operation {
+    Ping,
+    #[xml(other)]
+    Vendor(RawElement),
+}
+
+#[xml]
+struct Body {
+    #[xml(element)]
+    commands: Vec<Operation>,
+    auth: Option<String>,
+}
+
+#[test]
+fn reserved_sibling_cannot_become_a_command() {
+    let op = Operation::decode_exact(b"<auth>vendor</auth>").unwrap();
+    assert!(
+        Body {
+            commands: vec![op],
+            auth: None
+        }
+        .to_bytes()
+        .is_err()
+    );
+    let safe = Body::decode_exact(b"<Body><Ping/><Ping/><auth>ok</auth></Body>").unwrap();
+    assert_eq!(safe.commands.len(), 2);
+    assert!(safe.to_bytes().is_ok());
+}
+
+#[xml(extensions=ExtensionPolicy::Preserve)]
+struct Secret {
+    #[xml(skip)]
+    password: String,
+    #[xml(skip, attribute)]
+    token: String,
+}
+#[test]
+fn skipped_names_do_not_enter_extension_index() {
+    let input = b"<Secret token='s'><password>secret</password><vendor/></Secret>";
+    let d = Secret::capture_exact(input).unwrap();
+    assert_eq!(d.password, "");
+    assert_eq!(d.token, "");
+    assert_eq!(d.extensions().len(), 1);
+    assert_eq!(d.to_xml().unwrap(), "<Secret><vendor/></Secret>");
+    let exact = Secret::decoder()
+        .fidelity(Fidelity::Exact)
+        .capture_exact(input)
+        .unwrap();
+    assert_eq!(exact.extensions().len(), 1);
+    assert_eq!(exact.to_bytes().unwrap(), input);
+    assert!(Secret::capture_exact(b"<Secret><password><x></password></Secret>").is_err());
+}
+
+#[xml(text,fidelity=Fidelity::Exact)]
+enum Mode {
+    Active,
+}
+#[xml]
+struct Status {
+    #[xml(attribute)]
+    mode: Mode,
+}
+#[test]
+fn scalar_fidelity_reaches_the_document() {
+    let input = b"<Status mode='Active'/>";
+    assert!(matches!(
+        Status::decode_exact(input),
+        Err(DecodeError::PolicyConflict)
+    ));
+    assert_eq!(
+        Status::capture_exact(input).unwrap().as_bytes().unwrap(),
+        input
+    );
+    assert!(
+        Status::decoder()
+            .fidelity(Fidelity::Semantic)
+            .decode_exact(input)
+            .is_ok()
+    );
+}
+
+#[xml]
+struct Ping;
+#[xml]
+struct Reset;
+
+#[test]
+fn speculative_type_mismatch_is_retryable() {
+    let mut s = Decoder::default().stream();
+    s.receive(b"<Ping/>").unwrap();
+    assert!(s.peek::<Reset>().is_err());
+    assert_eq!(s.remaining(), b"<Ping/>");
+    assert!(s.next_owned::<Ping>().unwrap().is_some());
+    s.finish().unwrap();
+}
+
+#[test]
+fn built_decoder_infers_its_target() {
+    let d = Ping::decoder().build().unwrap();
+    let _message = d.decode_exact(b"<Ping/>").unwrap();
+    let _reply = d.capture_exact(b"<Ping/>").unwrap();
+}
+
+#[test]
+fn empty_self_named_sibling_still_reserves_its_name() {
+    #[xml]
+    struct Dynamic {
+        #[xml(element)]
+        commands: Vec<Operation>,
+        #[xml(element)]
+        reset: Option<Reset>,
+    }
+    let op = Operation::decode_exact(b"<Reset/>").unwrap();
+    assert!(
+        Dynamic {
+            commands: vec![op],
+            reset: None
+        }
+        .to_bytes()
+        .is_err()
+    );
+    assert!(
+        Dynamic {
+            commands: vec![Operation::Ping],
+            reset: Some(Reset)
+        }
+        .to_bytes()
+        .is_ok()
+    );
+}
+
+#[test]
+fn flattened_skips_reserve_names_even_against_a_catch_all() {
+    #[xml]
+    struct Envelope {
+        #[xml(flatten)]
+        secret: Secret,
+        #[xml(element)]
+        commands: Vec<Operation>,
+    }
+    let input = b"<Envelope token='s'><password>secret</password><Ping/></Envelope>";
+    let value = Envelope::decoder()
+        .fidelity(Fidelity::Preserved)
+        .extensions(ExtensionPolicy::Deny)
+        .capture_exact(input)
+        .unwrap();
+    assert_eq!(value.commands.len(), 1);
+    assert!(value.extensions().is_empty());
+    assert_eq!(value.to_xml().unwrap(), "<Envelope><Ping/></Envelope>");
+    let mut value = value.into_inner();
+    value
+        .commands
+        .push(Operation::decode_exact(b"<password/>").unwrap());
+    assert!(value.to_bytes().is_err());
+}
+
+#[test]
+fn scalar_policy_applies_only_to_present_values_and_fidelity() {
+    #[xml(text,extensions=ExtensionPolicy::Preserve)]
+    enum State {
+        Active,
+    }
+    #[xml]
+    struct Values {
+        #[xml(attribute)]
+        mode: Option<Mode>,
+        #[xml(attribute, list)]
+        states: Vec<State>,
+        #[xml(list)]
+        modes: Vec<Mode>,
+    }
+    #[xml]
+    struct Content {
+        #[xml(text)]
+        mode: Mode,
+    }
+    assert!(Values::decode_exact(b"<Values states='Active'/>").is_ok());
+    let input = b"<Values states='Active'><modes>Active Active</modes></Values>";
+    assert!(matches!(
+        Values::decode_exact(input),
+        Err(DecodeError::PolicyConflict)
+    ));
+    assert_eq!(
+        Values::capture_exact(input).unwrap().as_bytes().unwrap(),
+        input
+    );
+    assert!(matches!(
+        Content::decode_exact(b"<Content>Active</Content>"),
+        Err(DecodeError::PolicyConflict)
+    ));
+}
+
+#[test]
+fn malformed_frame_remains_terminal_even_when_probed_as_another_type() {
+    let mut stream = Ping::decoder().build().unwrap().untyped_stream();
+    stream.receive(b"<Ping><bad></wrong></Ping>").unwrap();
+    assert!(matches!(stream.peek::<Reset>(), Err(DecodeError::Xml(_))));
+    assert!(matches!(
+        stream.receive(b"<Reset/>"),
+        Err(DecodeError::Xml(_))
+    ));
+}
