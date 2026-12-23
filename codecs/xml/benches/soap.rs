@@ -60,6 +60,10 @@ fn main() {
         return;
     }
     println!("case bytes median_ns min_ns max_ns");
+    if std::env::args().any(|arg| arg == "--receive-only") {
+        receive_buffers();
+        return;
+    }
     if std::env::args().any(|arg| arg == "--xsi-only") {
         schema_types();
         return;
@@ -75,6 +79,7 @@ fn main() {
         schema_types();
         return;
     }
+    receive_buffers();
     messages();
     scalar_fields();
     qualified_values();
@@ -972,4 +977,72 @@ fn service_messages() {
     };
     assert_eq!(receive(), 2);
     bench("report_fault_stream37", pair.len(), receive);
+}
+
+/// Model a transport that writes into the supplied slice. Keep the write
+/// observable even when the copied path immediately forwards the bytes.
+fn read_chunk(input: &mut &[u8], dst: &mut [u8]) -> usize {
+    use std::io::Read;
+    input.read(bb(dst)).unwrap()
+}
+
+fn receive_buffers() {
+    let input = [telemetry::REPORT, telemetry::FAULT].concat().repeat(32);
+    // Isolate ingestion of one large batch from framing and model allocation.
+    let mut scratch = [0u8; 8192];
+    for direct in [false, true] {
+        let mut ingest = || {
+            let mut stream = Decoder::default().stream();
+            let mut source = bb(input.as_slice());
+            while !source.is_empty() {
+                if direct {
+                    let mut slot = stream.receive_buffer(scratch.len()).unwrap();
+                    let n = read_chunk(&mut source, &mut slot);
+                    slot.commit(n).unwrap();
+                } else {
+                    let n = read_chunk(&mut source, &mut scratch);
+                    stream.receive(&scratch[..n]).unwrap();
+                }
+            }
+            stream
+        };
+        assert_eq!(ingest().remaining(), input);
+        let mode = if direct { "direct" } else { "copy" };
+        bench(&format!("ingest_{mode}_8192"), input.len(), ingest);
+    }
+    for size in [37, 8192] {
+        let mut scratch = vec![0; size];
+        for direct in [false, true] {
+            let mut run = || {
+                let mut stream = Decoder::default().stream();
+                let mut source = bb(input.as_slice());
+                let mut count = 0;
+                loop {
+                    if direct {
+                        let mut slot = stream.receive_buffer(size).unwrap();
+                        let n = read_chunk(&mut source, &mut slot);
+                        if n == 0 {
+                            break;
+                        }
+                        slot.commit(n).unwrap();
+                    } else {
+                        let n = read_chunk(&mut source, &mut scratch);
+                        if n == 0 {
+                            break;
+                        }
+                        stream.receive(&scratch[..n]).unwrap();
+                    }
+                    while let Some(value) = stream.next_owned::<telemetry::Envelope>().unwrap() {
+                        bb(value);
+                        count += 1;
+                    }
+                }
+                stream.finish().unwrap();
+                count
+            };
+            assert_eq!(run(), 64);
+            let mode = if direct { "direct" } else { "copy" };
+            bench(&format!("read_{mode}_{size}"), input.len(), run);
+        }
+    }
 }

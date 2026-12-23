@@ -124,17 +124,26 @@ fn every_split_of_two_frames_preserves_message_boundaries() {
         Envelope::decode_exact(REPORT).unwrap(),
         Envelope::decode_exact(FAULT).unwrap(),
     ];
-    for split in 0..=input.len() {
-        let mut stream = Decoder::default().stream();
-        let mut messages = Vec::new();
-        for chunk in [&input[..split], &input[split..]] {
-            stream.receive(chunk).unwrap();
-            while let Some(value) = stream.next_owned::<Envelope>().unwrap() {
-                messages.push(value);
+    for direct in [false, true] {
+        for split in 0..=input.len() {
+            let mut stream = Decoder::default().stream();
+            let mut messages = Vec::new();
+            for chunk in [&input[..split], &input[split..]] {
+                if direct {
+                    let mut dst = stream.receive_buffer(input.len()).unwrap();
+                    dst.fill(0xff);
+                    dst[..chunk.len()].copy_from_slice(chunk);
+                    dst.commit(chunk.len()).unwrap();
+                } else {
+                    stream.receive(chunk).unwrap();
+                }
+                while let Some(value) = stream.next_owned::<Envelope>().unwrap() {
+                    messages.push(value);
+                }
             }
+            stream.finish().unwrap();
+            assert_eq!(messages, expected, "split {split}, direct {direct}");
         }
-        stream.finish().unwrap();
-        assert_eq!(messages, expected, "split {split}");
     }
 }
 

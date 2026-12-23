@@ -54,11 +54,14 @@ def main():
     scope = parser.add_mutually_exclusive_group()
     scope.add_argument("--service-only", action="store_true")
     scope.add_argument("--xsi-only", action="store_true")
+    scope.add_argument("--receive-only", action="store_true")
     scope.add_argument("--fields-only", action="store_true")
     args = parser.parse_args()
     if args.pairs < 1:
         parser.error("--pairs must be positive")
     flags = []
+    if args.receive_only:
+        flags.append("--receive-only")
     if args.fields_only:
         flags.append("--fields-only")
     if args.service_only:

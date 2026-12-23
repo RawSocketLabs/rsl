@@ -469,6 +469,7 @@ The stream borrows its own internal buffer. Its main entry points are shown belo
 
 ```rust
 pub fn receive(&mut self, chunk: &[u8]) -> Result<(), DecodeError>;
+pub fn receive_buffer(&mut self, max: usize) -> Result<ReceiveBuffer<'_>, DecodeError>;
 
 pub fn next_borrowed<'de, T>(&'de mut self) -> Result<Option<T>, DecodeError>
 where
@@ -483,6 +484,8 @@ pub fn finish(&mut self) -> Result<(), DecodeError>;
 ```
 
 A result borrowing input prevents buffer mutation until its last use. The higher-ranked bound on `next_owned` requires T to decode from any input lifetime. It cannot retain a borrow of this buffer. Both methods return domain values and follow the retention conflict rule of `decode_exact`.
+
+`receive_buffer(max)` lends a nonempty initialized slice up to the remaining budget. `ReceiveBuffer::commit(self, count)` publishes only that prefix. An oversized commit, zero request or full buffer reports a recoverable limit error. Abandoning the borrow preserves unread input. Framing sees only committed bytes, even if initialized storage extends beyond them.
 
 `receive` accepts the whole chunk or reports an error before exceeding the buffer limit. Keep parsing progress across splits within UTF-8, entities and closing tags. Return `Ok(None)` for insufficient input and an error for malformed input. Consume one complete element at a time and expose unread bytes through `remaining`. After draining messages, `finish` accepts a clean boundary and reports truncated input separately from an undrained complete message. A complete HTTP body can go straight to `decode_exact` or `capture_exact`.
 

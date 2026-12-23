@@ -190,6 +190,51 @@ fn main() -> Result<(), xml::DecodeError> {
 }
 ```
 
+If you already have a byte slice, use `receive` as above. For a blocking
+`TcpStream` carrying consecutive XML frames, read directly into the decoder.
+This avoids copying each read from a separate application buffer. The same
+loop works with an in-memory reader for tests.
+
+```rust
+use std::io::{ErrorKind, Read};
+use xml::{Decoder, xml};
+
+#[xml]
+struct Notice(String);
+
+fn drain(mut input: impl Read, mut handle: impl FnMut(String))
+    -> Result<(), Box<dyn std::error::Error>>
+{
+    let mut stream = Decoder::default().stream();
+    loop {
+        let mut buffer = stream.receive_buffer(8192)?;
+        let n = match input.read(&mut buffer) {
+            Ok(0) => break,
+            Ok(n) => n,
+            Err(e) if e.kind() == ErrorKind::Interrupted => continue,
+            Err(e) => return Err(e.into()),
+        };
+        buffer.commit(n)?;
+        while let Some(Notice(text)) = stream.next_owned::<Notice>()? {
+            handle(text);
+        }
+    }
+    stream.finish()?;
+    Ok(())
+}
+
+let mut messages = Vec::new();
+drain(&b"<Notice>ready</Notice><Notice>done</Notice>"[..], |s| messages.push(s))?;
+assert_eq!(messages, ["ready", "done"]);
+# Ok::<(), Box<dyn std::error::Error>>(())
+```
+
+The offered slice may be shorter than requested and may contain old bytes.
+Commit exactly the returned count. Dropping the buffer discards the write.
+For nonblocking reads, keep the stream across `WouldBlock` and retry when
+readable. A zero request or a full byte budget returns `ErrorKind::Limit`
+before the read, so an empty slice cannot masquerade as EOF.
+
 A frame ends immediately after its root. Intervening bytes belong to the next
 frame. Use complete-document decoding for epilog comments or processing
 instructions. `finish()` accepts trailing XML whitespace and reports undrained

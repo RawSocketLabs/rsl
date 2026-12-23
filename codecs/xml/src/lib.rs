@@ -80,7 +80,7 @@ pub use qname::{QName, ValueScope};
 mod reader;
 mod scalar;
 mod stream;
-pub use stream::{Stream, decode_prefix};
+pub use stream::{ReceiveBuffer, Stream, decode_prefix};
 mod value;
 mod writer;
 

@@ -5,8 +5,9 @@ Run from the workspace root with the pinned toolchain. The release-mode
 correctness tests before interpreting changes.
 
 ```sh
-cargo test --locked -p xml --test telemetry --test xsi_type --test qname
+cargo test --locked -p xml --test stream --test telemetry --test xsi_type --test qname
 cargo bench --locked -p xml --bench soap -- --service-only
+cargo bench --locked -p xml --bench soap -- --receive-only
 cargo bench --locked -p xml --bench soap -- --fields-only
 cargo bench --locked -p xml --bench soap -- --xsi-only
 cargo bench --locked -p xml --bench soap
@@ -25,6 +26,8 @@ Read the case before converting the byte column to throughput.
 | `report_decode`, `report_encode` | [Handwritten report](examples/telemetry/report.xml) and modeled re-encoding with selected prefixes. Unknown data and whitespace can change the output length. |
 | `report_capture`, `report_replay` | Preserved capture including two extensions, then replay from a prebuilt capture. Bytes refer to the source. |
 | `report_fault_stream37` | One report and one multilingual fault, drained in 37-byte chunks including finalization |
+| `ingest_{copy,direct}_8192` | Buffer 32 report and fault pairs in 8 KiB reads including growth, without parsing. Setup compares the entire committed slice. |
+| `read_{copy,direct}_{37,8192}` | Same 64 messages with typed decoding, draining, EOF and finalization. Both paths use an in-memory reader. The copy path reuses caller scratch space. No socket or kernel costs are measured. |
 | `xsi_*` | Literal and expanded selectors on identical XML, generated prefixes, escaped values, an unknown type and a rejected prefix |
 | `roundTrip*`, `placement_*`, `stream*` | SOAP workloads at multiple sizes, local versus root bindings and framing |
 | `qname_list_*` | 4,096 names sharing one declaration with a short or large namespace. Setup checks shared URI storage. |

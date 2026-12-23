@@ -48,7 +48,7 @@ references and markup.
 | Known message in a complete body | `T::decode_exact` and `Encoder::encode_into` |
 | Unrecognized children or original bytes | `T::decoder().extensions(...).fidelity(...).capture_exact(input)` |
 | One root followed by unread data | `T::decode_prefix` |
-| Partial transport reads | `Decoder::default().stream()` |
+| Partial transport reads | `stream.receive_buffer(max)?` for direct reads or `stream.receive(chunk)?` for existing bytes |
 | Query a few values after validating the document | `Document::parse` |
 | Mixed content or a custom transformation | `Reader::next_event` and `Writer` |
 | A domain-specific scalar | `XmlDecodeValue` and `XmlEncodeValue` |

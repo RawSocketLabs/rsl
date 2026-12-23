@@ -363,3 +363,34 @@ fn framing_stops_at_markup_across_text_blocks() {
         }
     }
 }
+
+#[test]
+fn direct_read_compacts_partial_utf8_and_preserves_borrowed_frames() {
+    let mut stream = Decoder::builder()
+        .limits(Limits {
+            bytes: 24,
+            ..Limits::default()
+        })
+        .build()
+        .unwrap()
+        .stream();
+    stream.receive(b"<Label>a</Label><Label>\xe6").unwrap();
+    assert!(
+        matches!(stream.receive_buffer(1), Err(DecodeError::Xml(e)) if e.kind == ErrorKind::Limit)
+    );
+    assert_eq!(stream.next_borrowed::<Label>().unwrap().unwrap().0, "a");
+    assert!(stream.peek::<Label>().unwrap().is_none());
+    let mut buffer = stream.receive_buffer(usize::MAX).unwrap();
+    assert_eq!(buffer.len(), 16);
+    buffer.fill(0xff);
+    buffer[..2].copy_from_slice(b"\xb8\xac");
+    buffer.commit(2).unwrap();
+    assert!(matches!(stream.finish(), Err(DecodeError::Xml(e)) if e.kind == ErrorKind::Incomplete));
+    stream.receive(b"</Label>").unwrap();
+    assert_eq!(stream.peek::<Label>().unwrap().unwrap().0, "測");
+    assert_eq!(stream.next_borrowed::<Label>().unwrap().unwrap().0, "測");
+    stream.finish().unwrap();
+    stream.receive(b"<Label></bad>").unwrap();
+    let failure = stream.next_borrowed::<Label>().err().unwrap();
+    assert_eq!(stream.receive_buffer(8).err(), Some(failure));
+}

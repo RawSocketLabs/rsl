@@ -1,7 +1,7 @@
 //! Process two concatenated XML frames in small chunks, then archive the original report.
 //! HTTP message framing and SOAP protocol checks belong to the surrounding application.
 mod telemetry;
-use std::io::{self, Write};
+use std::io::{self, Read, Write};
 use telemetry::{Envelope, FAULT, REPORT, Reading, Reply, SERVICE, SOAP};
 use xml::{Decoder, Encoder, ExtensionPolicy, Fidelity, Limits, Name};
 
@@ -16,8 +16,15 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut stream = decoder.stream();
     let mut output = io::stdout().lock();
     let mut received = 0;
-    for chunk in [REPORT, FAULT].concat().chunks(37) {
-        stream.receive(chunk)?;
+    let frames = [REPORT, FAULT].concat();
+    let mut input = frames.as_slice();
+    loop {
+        let mut buffer = stream.receive_buffer(37)?;
+        let n = input.read(&mut buffer)?;
+        if n == 0 {
+            break;
+        }
+        buffer.commit(n)?;
         while let Some(envelope) = stream.next_owned::<Envelope>()? {
             received += 1;
             match &envelope.body {

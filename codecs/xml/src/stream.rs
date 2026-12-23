@@ -279,6 +279,7 @@ impl Decoder {
             decoder: *self,
             bytes: Vec::new(),
             head: 0,
+            end: 0,
             frame: Frame::default(),
             failure: None,
         }
@@ -304,11 +305,14 @@ pub struct Stream {
     /// Reusable configuration.
     decoder: Decoder,
 
-    /// Accumulated bytes.
+    /// Initialized storage, including reusable space beyond the committed input.
     bytes: Vec<u8>,
 
     /// Start of unread input.
     head: usize,
+
+    /// Exclusive end of committed input.
+    end: usize,
 
     /// Progress through the current message.
     frame: Frame,
@@ -316,39 +320,123 @@ pub struct Stream {
     /// Sticky parser or model failure.
     failure: Option<E>,
 }
+/// Writable tail of a [`Stream`]. Only [`commit`](Self::commit) advances the stream.
+/// Storage may contain previous input. Always commit just the bytes written.
+#[must_use = "commit the number of bytes read or discard the buffer"]
+pub struct ReceiveBuffer<'a> {
+    /// Initialized storage immediately following the committed input.
+    bytes: &'a mut [u8],
+
+    /// Exclusive end of committed input in the stream.
+    end: &'a mut usize,
+
+    /// Offset for reporting an oversized commit.
+    pending: usize,
+}
+
+impl core::ops::Deref for ReceiveBuffer<'_> {
+    type Target = [u8];
+
+    fn deref(&self) -> &[u8] {
+        self.bytes
+    }
+}
+
+impl core::ops::DerefMut for ReceiveBuffer<'_> {
+    fn deref_mut(&mut self) -> &mut [u8] {
+        self.bytes
+    }
+}
+
+impl ReceiveBuffer<'_> {
+    /// Append the first `count` bytes. Zero leaves the stream unchanged.
+    /// # Errors
+    /// Returns [`ErrorKind::Limit`](crate::ErrorKind::Limit) without appending
+    /// anything if `count` exceeds the offered length.
+    #[inline]
+    pub fn commit(self, count: usize) -> Result<(), E> {
+        if count > self.len() {
+            return Err(error(K::Limit, self.pending));
+        }
+        *self.end += count;
+        Ok(())
+    }
+}
+
 impl Stream {
     /// Append all bytes or none.
     /// # Errors
     /// Reports a previous failure or exhausted byte budget.
     pub fn receive(&mut self, chunk: &[u8]) -> Result<(), E> {
+        if chunk.len() > self.available()? {
+            return Err(error(K::Limit, self.remaining().len()));
+        }
+        self.compact_for(chunk.len());
+        let end = self.end + chunk.len();
+        if end <= self.bytes.len() {
+            self.bytes[self.end..end].copy_from_slice(chunk);
+        } else {
+            self.bytes.truncate(self.end);
+            self.bytes.extend_from_slice(chunk);
+        }
+        self.end = end;
+        Ok(())
+    }
+
+    /// Borrow up to `max` initialized bytes for a transport read, clipped to
+    /// the remaining byte budget. The returned slice is always nonempty.
+    /// Pass it to a reader as `&mut buffer`, then call `buffer.commit(n)?`.
+    /// Dropping it on EOF, cancellation or an I/O error appends nothing.
+    /// Drain complete messages before requesting another buffer.
+    /// # Errors
+    /// Reports a previous failure or [`ErrorKind::Limit`](crate::ErrorKind::Limit)
+    /// for a zero request, full buffer or unallocatable reservation.
+    pub fn receive_buffer(&mut self, max: usize) -> Result<ReceiveBuffer<'_>, E> {
+        let len = max.min(self.available()?);
+        if len == 0 {
+            return Err(error(K::Limit, self.remaining().len()));
+        }
+        self.compact_for(len);
+        let limit = self.end + len;
+        if limit > self.bytes.len() {
+            self.bytes
+                .try_reserve(limit - self.bytes.len())
+                .map_err(|_| error(K::Limit, self.remaining().len()))?;
+            self.bytes.resize(limit, 0);
+        }
+        Ok(ReceiveBuffer {
+            pending: self.remaining().len(),
+            bytes: &mut self.bytes[self.end..limit],
+            end: &mut self.end,
+        })
+    }
+
+    fn available(&self) -> Result<usize, E> {
         if let Some(e) = self.failure {
             return Err(e);
         }
+        Ok(self.decoder.limits.bytes - self.remaining().len())
+    }
+
+    fn compact_for(&mut self, len: usize) {
         let pending = self.remaining().len();
-        if chunk.len() > self.decoder.limits.bytes - pending {
-            return Err(error(K::Limit, pending));
-        }
-        if self.head > 0
-            && (self.head >= pending || chunk.len() > self.decoder.limits.bytes - self.bytes.len())
-        {
-            self.bytes.copy_within(self.head.., 0);
-            self.bytes.truncate(pending);
+        if self.head > 0 && (self.head >= pending || len > self.decoder.limits.bytes - self.end) {
+            self.bytes.copy_within(self.head..self.end, 0);
+            self.end = pending;
             self.head = 0;
         }
-        self.bytes.extend_from_slice(chunk);
-        Ok(())
     }
     /// Unconsumed bytes including an incomplete message.
     #[must_use]
     pub fn remaining(&self) -> &[u8] {
-        &self.bytes[self.head..]
+        &self.bytes[self.head..self.end]
     }
     fn boundary(&mut self) -> Result<Option<usize>, E> {
         if let Some(e) = self.failure {
             return Err(e);
         }
         self.frame
-            .scan(&self.bytes[self.head..], self.decoder.limits)
+            .scan(&self.bytes[self.head..self.end], self.decoder.limits)
             .inspect_err(|&e| self.failure = Some(e))
     }
     /// Decode without consuming a complete message. A model mismatch leaves
@@ -428,5 +516,55 @@ impl Stream {
             return Err(E::Undrained);
         }
         Err(self.frame.unfinished(input, self.decoder.limits))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn impossible_reservation_keeps_the_pending_prefix() {
+        let mut stream = Decoder::builder()
+            .limits(Limits {
+                bytes: usize::MAX,
+                ..Limits::default()
+            })
+            .build()
+            .unwrap()
+            .stream();
+        stream.receive(b"<r").unwrap();
+        assert_eq!(
+            stream.receive_buffer(usize::MAX).err(),
+            Some(error(K::Limit, 2))
+        );
+        assert_eq!(stream.remaining(), b"<r");
+        stream.receive(b"/>").unwrap();
+        assert_eq!(stream.boundary().unwrap(), Some(4));
+    }
+
+    #[test]
+    fn only_a_valid_commit_publishes_input() {
+        let mut stream = Decoder::default().stream();
+        stream.receive(b"<r").unwrap();
+        assert_eq!(stream.receive_buffer(0).err(), Some(error(K::Limit, 2)));
+        {
+            let mut slot = stream.receive_buffer(8192).unwrap();
+            slot[..2].copy_from_slice(b"/>");
+        }
+        let storage = stream.bytes.as_ptr();
+        stream.receive_buffer(8).unwrap().commit(0).unwrap();
+        assert_eq!(
+            stream.receive_buffer(1).unwrap().commit(2),
+            Err(error(K::Limit, 2))
+        );
+        assert_eq!(stream.remaining(), b"<r");
+        assert_eq!(stream.boundary().unwrap(), None);
+        let mut slot = stream.receive_buffer(8192).unwrap();
+        slot[..2].copy_from_slice(b"/>");
+        slot.commit(2).unwrap();
+        assert_eq!(stream.bytes.as_ptr(), storage);
+        assert_eq!(stream.remaining(), b"<r/>");
+        assert_eq!(stream.boundary().unwrap(), Some(4));
     }
 }
