@@ -439,6 +439,37 @@ pub use mapping::{BuilderError, Case, Config};
 /// # Ok::<(), Box<dyn std::error::Error>>(())
 /// ```
 ///
+/// Use `xsi_type` to resolve the schema instance `type` attribute as a `QName`.
+/// Variant names inherit the enum namespace. Use `ns = ""` for a type with
+/// no namespace. An unprefixed input value uses the in-scope default namespace.
+/// A `QName` fallback retains the expanded type name across prefix changes.
+///
+/// ```
+/// use xml::{xml, QName};
+/// #[xml(xsi_type)]
+/// enum Payload {
+///     #[xml(ns = "urn:devices")]
+///     Camera(u16),
+///     #[xml(other)]
+///     Unknown(QName),
+/// }
+/// let wire = br#"<Payload xmlns:i="http://www.w3.org/2001/XMLSchema-instance"
+///     xmlns:d="urn:devices" i:type="d:Camera">42</Payload>"#;
+/// let payload = Payload::decode_exact(wire)?;
+/// assert!(matches!(payload, Payload::Camera(42)));
+/// # Ok::<(), xml::DecodeError>(())
+/// ```
+///
+/// ```compile_fail
+/// #[xml::xml(xsi_type, tag = "kind")]
+/// enum Invalid { Ping }
+/// ```
+///
+/// ```compile_fail
+/// #[xml::xml(xsi_type)]
+/// enum Invalid { Ping, #[xml(other)] Other(String) }
+/// ```
+///
 /// A single `other` variant accepts unmatched discriminators. Exact matches
 /// always win. Missing selectors and invalid known payloads still fail.
 /// A unit fallback loses the unknown name and writes its own variant name.

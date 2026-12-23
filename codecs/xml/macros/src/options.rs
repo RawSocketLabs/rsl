@@ -43,6 +43,9 @@ pub(super) struct Container {
     /// Element, text or attribute dispatch.
     pub kind: Kind,
 
+    /// Resolve the schema instance type as an expanded name.
+    pub xsi_type: Option<Ident>,
+
     /// Attribute selecting a variant.
     pub tag: Option<Expr>,
 
@@ -74,6 +77,9 @@ impl Container {
             self.from = m.path.get_ident().cloned();
         } else if m.path.is_ident("text") && self.kind == Kind::Child {
             self.kind = Kind::Text;
+        } else if m.path.is_ident("xsi_type") && self.kind == Kind::Child {
+            self.kind = Kind::Attribute;
+            self.xsi_type = m.path.get_ident().cloned();
         } else if m.path.is_ident("tag") {
             set(&mut self.tag, m)?;
         } else if m.path.is_ident("attribute") && self.kind == Kind::Child {

@@ -244,8 +244,7 @@ values and the existing rollback contract for document encoding.
 [SOAP benchmark](benches/soap.rs) measures fault codes and 4,096 list items
 sharing a short or 64 KiB namespace URI.
 
-SOAP fault code membership, QName-based enum discrimination, arbitrary
-`xsi:type` dispatch and namespace lookup on detached document nodes remain
+SOAP fault code membership and namespace lookup on detached document nodes remain
 separate work. [SOAP fault and subcode rules](https://www.w3.org/TR/soap12-part1/#soapfault)
 belong to the protocol layer.
 
@@ -306,6 +305,14 @@ Chunk sizes are positive and mutually exclusive. Reject incompatible directives 
 `text` maps element content, `cdata` requests CDATA output, `with` selects a custom codec. `#[xr(...)]` and `#[xw(...)]` override shared directives in one direction. Field `read_only` omits output, `write_only` omits input, `skip` omits both and `skip_if` conditionally omits output. Fields excluded from decoding use `Default` or an explicit `default` expression. Skipped child and attribute names are excluded from preserved extensions. Exact replay still includes them. Use explicit named fields for exclusions because `skip` cannot infer the names of `element` or `flatten` fields. Generate trait bounds only for directions and fields that use them.
 
 Enums default to element choices. `#[xml(text)]` maps variant names to text. `#[xml(tag = "type", attribute)]` selects an attribute discriminator. Unknown discriminators fail unless an explicit `#[xml(other)]` variant accepts them. Ignoring unrelated extensions cannot invent an enum value. Opt-in `from` generates conversions for single-field structs and unambiguous single-field variants. Repeated identical input types have no generated conversion. Rust coherence checks aliases and generic overlaps. A conversion constructs the value. Representation constraints are checked on encoding.
+
+`#[xml(xsi_type)]` selects an enum variant by the expanded QName in the
+schema instance `type` attribute. Variant names inherit the enum namespace
+and support `name` and `ns` overrides. The input default namespace applies to
+bare type values. Missing, malformed and unbound selectors fail before fallback.
+Use `#[xml(other)] Other(QName)` to retain an unknown expanded name. The
+encoder chooses prefixes for both the attribute and its value. Ordinary
+`tag = (xml::XSI, "type"), attribute` continues to compare literal strings.
 
 A unit fallback discards the unknown discriminator and emits its own name. Use `Unknown(String)` to keep an unfamiliar text value or selector and `Unknown(RawElement)` for an owned, validated element subtree. A tagged string fallback keeps its selector, applies extension policy to child elements and attributes and discards unmodeled text. Missing selectors and failed known payloads remain errors.
 

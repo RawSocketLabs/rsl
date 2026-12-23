@@ -61,6 +61,7 @@ fn main() {
     messages();
     scalar_fields();
     qualified_values();
+    schema_types();
     payloads();
     child_dispatch();
     element_names();
@@ -809,4 +810,57 @@ fn qualified_values() {
             encoder.to_vec(bb(&types)).unwrap()
         });
     }
+}
+
+/// Keep the payload and selector spelling fixed across lexical and expanded dispatch.
+fn schema_types() {
+    #[xml(xsi_type)]
+    #[derive(Debug, PartialEq)]
+    enum Item {
+        #[xml(ns=SOAP)]
+        Camera(u16),
+        #[xml(ns=DEVICE,name="Camera")]
+        Device(u16),
+        #[xml(other)]
+        Other(xml::QName),
+    }
+    #[xml(name="Item",tag=(xml::XSI,"type"),attribute)]
+    #[derive(Debug, PartialEq)]
+    enum Lexical {
+        #[xml(name = "d:Camera")]
+        Device(u16),
+    }
+    let encoder = xml::Encoder::new()
+        .root_prefix(xml::XSI, "i")
+        .unwrap()
+        .root_prefix(DEVICE, "d")
+        .unwrap();
+    let value = Item::Device(42);
+    let wire = encoder.to_vec(&value).unwrap();
+    assert_eq!(Item::decode_exact(&wire).unwrap(), value);
+    assert_eq!(Lexical::decode_exact(&wire).unwrap(), Lexical::Device(42));
+    assert_eq!(encoder.to_vec(&Lexical::Device(42)).unwrap(), wire);
+    bench("xsi_lexical_decode", wire.len(), || {
+        Lexical::decode_exact(bb(&wire)).unwrap()
+    });
+    bench("xsi_lexical_encode", wire.len(), || {
+        encoder.to_vec(bb(&Lexical::Device(42))).unwrap()
+    });
+    bench("xsi_type_decode", wire.len(), || {
+        Item::decode_exact(bb(&wire)).unwrap()
+    });
+    bench("xsi_type_encode", wire.len(), || {
+        encoder.to_vec(bb(&value)).unwrap()
+    });
+    let unknown = format!(
+        "<Item xmlns:i='{}' i:type='d:Camera' xmlns:d='urn:other'/>",
+        xml::XSI
+    );
+    assert_eq!(
+        Item::decode_exact(unknown.as_bytes()).unwrap(),
+        Item::Other(xml::QName::new("urn:other", "Camera").unwrap())
+    );
+    bench("xsi_type_other", unknown.len(), || {
+        Item::decode_exact(bb(unknown.as_bytes())).unwrap()
+    });
 }

@@ -32,6 +32,9 @@ pub(super) struct Scalar {
     /// Select the output spelling.
     labels: Vec<Tokens>,
 
+    /// Expanded output names reserved by known schema types.
+    outputs: Vec<Tokens>,
+
     /// Decode a matched text value.
     reads: Vec<Tokens>,
 
@@ -40,6 +43,31 @@ pub(super) struct Scalar {
 }
 
 impl Scalar {
+    /// Prevent a fallback from impersonating a known selector.
+    fn add_other(
+        &mut self,
+        x: &Tokens,
+        pattern: &Tokens,
+        label: &Tokens,
+        names: &[Tokens],
+        qualified: bool,
+    ) {
+        let checked = if qualified {
+            quote!({
+                let label=#label;
+                if false #(|| label==#names)* {return Err(#x::EncodeError::InvalidValue);}
+                (label,false)
+            })
+        } else {
+            quote!({
+                let label:&str=#label;
+                if false #(|| label==(#names).local)* {return Err(#x::EncodeError::InvalidValue);}
+                label
+            })
+        };
+        self.labels.push(quote!(#pattern=>#checked));
+    }
+
     pub(super) fn implement(
         &self,
         input: &DeriveInput,
@@ -98,7 +126,7 @@ fn validate(v: &syn::Variant, o: &Options, opts: &Container) -> Result<()> {
         || o.default.is_some()
         || o.skip_if.is_some()
         || (o.other.is_some() && o.has_name())
-        || ((opts.kind != Kind::Child) && o.has_namespace())
+        || (opts.kind != Kind::Child && opts.xsi_type.is_none() && o.has_namespace())
     {
         return Err(Error::new_spanned(v, "invalid XML variant options"));
     }
@@ -115,6 +143,25 @@ fn validate(v: &syn::Variant, o: &Options, opts: &Container) -> Result<()> {
         return Err(Error::new_spanned(v, "text enums require unit variants"));
     }
     Ok(())
+}
+
+/// Output selector and decoded constructor for a scalar or tagged fallback.
+fn fallback_tokens(
+    x: &Tokens,
+    id: &syn::Ident,
+    output: &Tokens,
+    unit: bool,
+    qualified: bool,
+) -> (Tokens, Tokens) {
+    match (qualified, unit) {
+        (true, true) => (output.clone(), quote!(Self::#id)),
+        (true, false) => (quote!(#x::QName::name(payload)), quote!(Self::#id(value))),
+        (false, true) => (quote!((#output).local), quote!(Self::#id)),
+        (false, false) => (
+            quote!(payload.as_str()),
+            quote!(Self::#id(value.into_owned())),
+        ),
+    }
 }
 
 pub(super) fn generate(
@@ -158,14 +205,7 @@ pub(super) fn generate(
             miss = quote!(#x::Match::Fallback);
             let unit = matches!(v.fields, Fields::Unit);
             if opts.kind != Kind::Child {
-                let (label, ctor) = if unit {
-                    (quote!((#output).local), quote!(Self::#id))
-                } else {
-                    (
-                        quote!(payload.as_str()),
-                        quote!(Self::#id(value.into_owned())),
-                    )
-                };
+                let (label, ctor) = fallback_tokens(x, id, &output, unit, opts.xsi_type.is_some());
                 other_label = Some((pattern.clone(), label));
                 result.scalar.fallback = Some(quote!(Ok(#ctor)));
                 fallback = quote!({__xml_in.unknown_variant()?; Ok(#ctor)});
@@ -187,7 +227,13 @@ pub(super) fn generate(
             }
             continue;
         }
-        result.scalar.labels.push(quote!(#pattern=>(#output).local));
+        let label = if opts.xsi_type.is_some() {
+            result.scalar.outputs.push(output.clone());
+            quote!((#output,true))
+        } else {
+            quote!((#output).local)
+        };
+        result.scalar.labels.push(quote!(#pattern=>#label));
         if opts.kind == Kind::Text {
             names.push(input.clone());
             result.scalar.reads.push(quote!{
@@ -208,11 +254,9 @@ pub(super) fn generate(
         names.push(input);
     }
     if let Some((pattern, label)) = other_label {
-        result.scalar.labels.push(quote!(#pattern=>{
-            let label:&str=#label;
-            if false #(|| label==(#names).local)* {return Err(#x::EncodeError::InvalidValue);}
-            label
-        }));
+        result
+            .scalar
+            .add_other(x, &pattern, &label, &names, opts.xsi_type.is_some());
     }
     result.identity = quote!(match self{#(#identities),*});
     result.rank = quote!(if [#(#names),*].contains(&__xml_name){#x::Match::Exact}else{#miss});
@@ -231,6 +275,26 @@ fn finish(
     if opts.kind == Kind::Text {
         result.write = vec![quote!(_=>__xml_out.text(self))];
         result.decode = quote!(__xml_in.text());
+    } else if opts.xsi_type.is_some() {
+        let labels = &result.scalar.labels;
+        let arms = &result.write;
+        let outputs = &result.scalar.outputs;
+        result.write = vec![quote!(_=>{
+            let (label,known) = match self{#(#labels),*};
+            let reserved:&[#x::Name<'_>]=&[#(#outputs),*];
+            if reserved.iter().filter(|n| **n == label).count() != usize::from(known) {
+                return Err(#x::EncodeError::InvalidValue);
+            }
+            let selector = #x::QName::new(label.namespace,label.local)
+                .map_err(|_| #x::EncodeError::InvalidValue)?;
+            __xml_out.attribute((#x::XSI,"type"), &selector)?;
+            match self{#(#arms),*}
+        })];
+        result.decode = quote!({
+            let token = __xml_in.discriminator((#x::XSI,"type"))?;
+            let value = __xml_in.value_scope().resolve_qname(&token)?;
+            match #x::Match::select([#(if value.name()==#names{#x::Match::Exact}else{#x::Match::None}),*])?{#(#reads,)* _=>#fallback}
+        });
     } else if let Some(tag) = &opts.tag {
         let labels = &result.scalar.labels;
         let arms = &result.write;

@@ -216,12 +216,12 @@ fn decode_methods(vis: &syn::Visibility, x: &Tokens) -> Tokens {
 
 fn root_name(opts: &Container, input: &DeriveInput, x: &Tokens) -> Result<Tokens> {
     let name = &input.ident;
-    if opts.tag.is_some() != (opts.kind == Kind::Attribute)
+    if opts.tag.is_some() != (opts.kind == Kind::Attribute && opts.xsi_type.is_none())
         || (opts.kind != Kind::Child && !matches!(input.data, Data::Enum(_)))
     {
         return Err(syn::Error::new_spanned(
             name,
-            "use text or tag = \"type\", attribute on an enum",
+            "use text, xsi_type or tag = \"type\", attribute on an enum",
         ));
     }
     let original = name.unraw().to_string();
