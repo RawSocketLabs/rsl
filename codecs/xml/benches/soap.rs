@@ -62,6 +62,7 @@ fn main() {
     scalar_fields();
     child_dispatch();
     element_names();
+    closing_tags();
     namespaces();
     repeated_attributes();
     attribute_lookup();
@@ -257,6 +258,26 @@ fn primitives() {
         panic!()
     });
     bench("textvalidate", x.len(), || Reader::new(bb(x.as_bytes())));
+}
+
+/// Compare explicit, synthetic and whitespace-terminated ends at fixed element count.
+fn closing_tags() {
+    for (case, item, count) in [
+        ("short", "<x>123</x>", 512),
+        ("long", "<SerialNumber>123</SerialNumber>", 512),
+        ("space", "<SerialNumber>123</SerialNumber >", 512),
+        ("empty", "<x/>", 512),
+        (
+            "nested",
+            "<a><b><c><d><e><f><g><h></h></g></f></e></d></c></b></a>",
+            64,
+        ),
+    ] {
+        let input = format!("<r>{}</r>", item.repeat(count));
+        bench(&format!("close_{case}"), input.len(), || {
+            scan(input.as_bytes());
+        });
+    }
 }
 
 /// Isolate start-name scanning and the immediate closing delimiter.
@@ -528,11 +549,12 @@ fn child_dispatch() {
         }
     }
     for (case, end) in [
-        ("reference", "1&#zz;</x>"),
-        ("mismatch", "123</y>"),
-        ("nested", "<y/></x>"),
+        ("reference", "1&#zz;</x></Rows>"),
+        ("mismatch", "123</y></Rows>"),
+        ("truncated", "123</x"),
+        ("nested", "<y/></x></Rows>"),
     ] {
-        let input = format!("<Rows><x>{end}</Rows>");
+        let input = format!("<Rows><x>{end}");
         bench(&format!("child_error_{case}"), input.len(), || {
             Rows::decode_exact(bb(input.as_bytes())).unwrap_err()
         });

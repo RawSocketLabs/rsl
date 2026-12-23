@@ -128,6 +128,13 @@ struct Frame<'a> {
     base: usize,
 }
 
+impl Frame<'_> {
+    /// Consume the exact qualified spelling after `</`, including the final `>`.
+    fn exact_end<'s>(&self, input: &'s str) -> Option<&'s str> {
+        input.strip_prefix(self.tag.qualified)?.strip_prefix('>')
+    }
+}
+
 /// Key and prefix lengths, normalized value and original assignment.
 /// The lengths index the assignment until all namespace declarations are known.
 type PendingAttribute<'a> = (usize, usize, Cow<'a, str>, &'a str);
@@ -452,21 +459,20 @@ impl<'a> Reader<'a> {
         let Some(frame) = self.stack.last() else {
             return Ok(None);
         };
-        let Some(rest) = tail
-            .strip_prefix('/')
-            .and_then(|s| s.strip_prefix(frame.tag.qualified))
-            .and_then(|s| s.strip_prefix('>'))
-        else {
+        let Some(rest) = tail.strip_prefix('/').and_then(|s| frame.exact_end(s)) else {
             return Ok(None);
         };
+        let base = frame.base;
         let offset = self.size - self.rest.len();
         self.rest = &self.rest[raw.len()..];
         let text = self
             .text_value(raw)
             .map_err(|kind| self.fail(kind, offset))?;
         self.rest = rest;
-        self.close(None)
-            .map_err(|kind| self.fail(kind, offset + raw.len()))?;
+
+        // The exact match already verified the top frame. No end event escapes.
+        self.stack.pop();
+        self.bindings.truncate(base);
         Ok(Some((text, raw)))
     }
 
@@ -483,7 +489,7 @@ impl<'a> Reader<'a> {
     fn advance(&mut self) -> Result<Option<Event<'a>>> {
         if self.empty {
             self.empty = false;
-            return self.close(None).map(Some);
+            return self.close(None).map(Event::End).map(Some);
         }
         if self.rest.is_empty() {
             return if self.root && self.stack.is_empty() {
@@ -538,13 +544,19 @@ impl<'a> Reader<'a> {
                 Event::ProcessingInstruction(body)
             }
         } else if let Some(t) = s.strip_prefix("</") {
+            if let Some(rest) = self.stack.last().and_then(|frame| frame.exact_end(t)) {
+                *s = rest;
+                return self.close(None).map(Event::End).map(Some);
+            }
+
+            // Preserve whitespace handling and syntax errors before comparing names.
             *s = t;
             let name = token(s);
             *s = s
                 .trim_start_matches(space)
                 .strip_prefix('>')
                 .ok_or(K::Syntax)?;
-            self.close(Some(name))?
+            Event::End(self.close(Some(name))?)
         } else if s.starts_with("<!") {
             return Err(K::Unsupported);
         } else if let Some(t) = s.strip_prefix('<') {
@@ -558,13 +570,13 @@ impl<'a> Reader<'a> {
         Ok(Some(event))
     }
 
-    fn close(&mut self, end: Option<&str>) -> Result<Event<'a>> {
+    fn close(&mut self, end: Option<&str>) -> Result<Tag<'a>> {
         let frame = self.stack.pop().ok_or(K::Mismatch)?;
         if end.is_some_and(|q| q != frame.tag.qualified) {
             return Err(K::Mismatch);
         }
         self.bindings.truncate(frame.base);
-        Ok(Event::End(frame.tag))
+        Ok(frame.tag)
     }
 
     fn resolve(&mut self, qualified: &'a str, prefix: &str, attr: bool) -> Result<Tag<'a>> {
@@ -742,6 +754,74 @@ impl<'a> Reader<'a> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn exact_spaced_and_synthetic_ends_return_the_opening_tag() {
+        for end in ["></p:測>", "></p:測 \t\r\n>", "/>"] {
+            let input = alloc::format!("<r xmlns:p='outer'><p:測 xmlns:p='inner'{end}<p:x/></r>");
+            let mut reader = Reader::new(input.as_bytes());
+            reader.next_event().unwrap();
+            reader.next_event().unwrap();
+            for event in [reader.peek().unwrap(), reader.next_event().unwrap()] {
+                let Some(Event::End(tag)) = event else {
+                    panic!()
+                };
+                assert_eq!(tag.qualified, "p:測");
+                assert_eq!(tag.name(), Name::new("inner", "測"));
+            }
+            let sibling = reader.direct_start().unwrap().unwrap();
+            assert_eq!(sibling.name(), Name::new("outer", "x"));
+            assert!(matches!(reader.next_event(), Ok(Some(Event::End(_)))));
+            assert!(matches!(reader.next_event(), Ok(Some(Event::End(_)))));
+            assert!(reader.next_event().unwrap().is_none());
+        }
+    }
+
+    #[test]
+    fn scalar_completion_unwinds_only_its_own_frame() {
+        let mut reader = Reader::new(
+            b"<r xmlns='outer'><x xmlns='inner' xmlns:p='local'>1&amp;2</x><x></x><y/></r>",
+        );
+        reader.next_event().unwrap();
+        reader.direct_start().unwrap().unwrap();
+        let (value, raw) = reader.simple_text().unwrap().unwrap();
+        assert_eq!(value, "1&2");
+        assert_eq!(raw, "1&amp;2");
+        assert_eq!(reader.stack.len(), 1);
+        assert_eq!(reader.bindings.len(), 1);
+        let sibling = reader.direct_start().unwrap().unwrap();
+        assert_eq!(sibling.name(), Name::new("outer", "x"));
+        assert_eq!(reader.simple_text().unwrap().unwrap().1, "");
+        reader.direct_start().unwrap().unwrap();
+        assert!(reader.simple_text().unwrap().is_none());
+        assert!(matches!(reader.next_event(), Ok(Some(Event::End(tag))) if tag.qualified == "y"));
+        assert!(matches!(reader.next_event(), Ok(Some(Event::End(tag))) if tag.qualified == "r"));
+        assert!(reader.next_event().unwrap().is_none());
+    }
+
+    #[test]
+    fn nonexact_ends_preserve_error_precedence_and_offsets() {
+        let start = "<p:x xmlns:p='u' xmlns:q='u'>";
+        for (end, kind) in [
+            ("</p:xx>", K::Mismatch),
+            ("</p:X>", K::Mismatch),
+            ("</q:x>", K::Mismatch),
+            ("</p:x/>", K::Syntax),
+            ("</p:x", K::Syntax),
+            ("</p:x bad>", K::Syntax),
+            ("</q:x bad>", K::Syntax),
+        ] {
+            let input = alloc::format!("{start}{end}");
+            let mut reader = Reader::new(input.as_bytes());
+            reader.next_event().unwrap();
+            assert!(reader.simple_text().unwrap().is_none());
+            assert_eq!(reader.remaining(), end);
+            let error = reader.next_event().unwrap_err();
+            assert_eq!(error.kind, kind);
+            assert_eq!(error.offset, start.len());
+            assert_eq!(reader.next_event().unwrap_err(), error);
+        }
+    }
 
     #[test]
     fn start_name_matches_general_parser_and_cursor() {
