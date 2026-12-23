@@ -61,6 +61,7 @@ fn main() {
     messages();
     scalar_fields();
     child_dispatch();
+    element_names();
     namespaces();
     repeated_attributes();
     attribute_lookup();
@@ -256,6 +257,25 @@ fn primitives() {
         panic!()
     });
     bench("textvalidate", x.len(), || Reader::new(bb(x.as_bytes())));
+}
+
+/// Isolate start-name scanning and the immediate closing delimiter.
+fn element_names() {
+    for (case, name, suffix) in [
+        ("short", "x", ""),
+        ("local", "SerialNumber", ""),
+        ("prefixed", "d:SerialNumber", ""),
+        ("punctuation", "d:_Model-1.2", ""),
+        ("spaced", "d:SerialNumber", " "),
+        ("attribute", "d:SerialNumber", " id='1'"),
+        ("unicode", "d:製造番号", ""),
+    ] {
+        let item = format!("<{name}{suffix}>42</{name}>");
+        let input = format!("<r xmlns:d='urn:test'>{}</r>", item.repeat(512));
+        bench(&format!("qname_{case}"), input.len(), || {
+            scan(input.as_bytes());
+        });
+    }
 }
 
 /// Compare implicit empty names with an inherited default and explicit resets.

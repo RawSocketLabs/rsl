@@ -222,11 +222,37 @@ fn take<'a>(s: &mut &'a str, end: &str) -> Result<&'a str> {
     Ok(value)
 }
 
+fn token_end(b: u8) -> bool {
+    matches!(b, b' ' | b'\t' | b'\r' | b'\n' | b'/' | b'>' | b'=')
+}
+
+/// Scan an ASCII start-tag `QName` once, returning its spelling and prefix.
+/// The general parser handles Unicode and preserves error cursor positions.
+fn start_name<'a>(s: &mut &'a str) -> Result<(&'a str, &'a str)> {
+    let mut prefix_len = 0;
+    let mut first = true;
+    for (i, b) in s.bytes().enumerate() {
+        match b {
+            b'A'..=b'Z' | b'a'..=b'z' | b'_' => first = false,
+            b'0'..=b'9' | b'-' | b'.' if !first => (),
+            b':' if !first && prefix_len == 0 => {
+                prefix_len = i;
+                first = true;
+            }
+            _ if !first && token_end(b) => {
+                let (name, tail) = s.split_at(i);
+                *s = tail;
+                return Ok((name, &name[..prefix_len]));
+            }
+            _ => break,
+        }
+    }
+    let name = token(s);
+    Ok((name, parts(name)?.0))
+}
+
 fn token<'a>(s: &mut &'a str) -> &'a str {
-    let n = s
-        .bytes()
-        .position(|b| matches!(b, b' ' | b'\t' | b'\r' | b'\n' | b'/' | b'>' | b'='))
-        .unwrap_or(s.len());
+    let n = s.bytes().position(token_end).unwrap_or(s.len());
     let (t, rest) = s.split_at(n);
     *s = rest;
     t
@@ -617,8 +643,12 @@ impl<'a> Reader<'a> {
         self.root = true;
         let base = self.bindings.len();
         let s = &mut self.rest;
-        let q = token(s);
-        let (prefix, _) = parts(q)?;
+        let (q, prefix) = start_name(s)?;
+        if let Some(next) = s.strip_prefix('>') {
+            *s = next;
+            let tag = self.resolve(q, prefix, false)?;
+            return Ok(self.push_element(tag, base, Vec::new()));
+        }
 
         // Take ownership so a terminal error also drops any decoded values.
         let mut raw = core::mem::take(&mut self.pending);
@@ -692,17 +722,95 @@ impl<'a> Reader<'a> {
             self.resolve_attributes::<false>(&mut raw)?
         };
         self.pending = raw;
+        Ok(self.push_element(tag, base, attributes))
+    }
+
+    fn push_element(
+        &mut self,
+        tag: Tag<'a>,
+        base: usize,
+        attributes: Vec<Attribute<'a>>,
+    ) -> Element<'a> {
         self.stack.push(Frame {
             tag: tag.clone(),
             base,
         });
-        Ok(Element { tag, attributes })
+        Element { tag, attributes }
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn start_name_matches_general_parser_and_cursor() {
+        let check = |input: &str| {
+            let mut rest = input;
+            let name = token(&mut rest);
+            let expected = parts(name).map(|(prefix, _)| (name, prefix));
+            let mut actual = input;
+            assert_eq!(start_name(&mut actual), expected, "{input:?}");
+            assert_eq!(actual, rest, "{input:?}");
+        };
+        for byte in 0..=127u8 {
+            let c = char::from(byte);
+            for (left, right) in [("", "x>"), ("a", "b>"), ("a:", "b>"), ("a:b", "c>")] {
+                check(&alloc::format!("{left}{c}{right}"));
+            }
+        }
+        for name in [
+            "",
+            "a:",
+            ":b",
+            "a:b:c",
+            "_a-0.b:_c.1",
+            "製:造",
+            "a:測",
+            "e\u{301}",
+            "a:·",
+        ] {
+            for suffix in ["", ">", "/>", " id='1'>", "\n>", "=>"] {
+                check(&alloc::format!("{name}{suffix}"));
+            }
+        }
+    }
+
+    #[test]
+    fn bare_starts_inherit_bindings_and_preserve_pending_storage() {
+        let mut reader = Reader::new(
+            "<r xmlns='outer' xmlns:p='inner' id='1'><p:_A-1.2></p:_A-1.2><測></測><b></b></r>"
+                .as_bytes(),
+        );
+        reader.next_event().unwrap();
+        let storage = reader.pending.as_ptr();
+        for (namespace, local) in [("inner", "_A-1.2"), ("outer", "測"), ("outer", "b")] {
+            let element = reader.direct_start().unwrap().unwrap();
+            assert_eq!(element.name(), Name::new(namespace, local));
+            assert!(element.attributes.is_empty());
+            assert_eq!(reader.pending.as_ptr(), storage);
+            assert!(matches!(reader.next_event(), Ok(Some(Event::End(_)))));
+        }
+        while reader.next_event().unwrap().is_some() {}
+    }
+
+    #[test]
+    fn bare_start_errors_are_sticky_at_the_opening_delimiter() {
+        for (input, kind) in [
+            ("<r><p:x>", K::Namespace),
+            ("<r><x:1>", K::Name),
+            ("<r><x:y:z>", K::Name),
+            ("<r><a=", K::Syntax),
+            ("<r><a", K::Incomplete),
+        ] {
+            let mut reader = Reader::new(input.as_bytes());
+            reader.next_event().unwrap();
+            let error = reader.direct_start().unwrap_err();
+            assert_eq!(error.kind, kind);
+            assert_eq!(error.offset, 3);
+            assert_eq!(reader.next_event().unwrap_err(), error);
+        }
+    }
 
     #[test]
     fn pending_storage_is_reused_without_sharing_returned_attributes() {
