@@ -12,11 +12,19 @@ pub enum ValueError {
 
     /// Normalization or concatenation required owned storage.
     BorrowRequired,
+
+    /// This value needs an element's namespace bindings.
+    MissingNamespaceContext,
+
+    /// A lexical `QName` uses an undeclared prefix.
+    UnboundPrefix,
 }
 
 impl fmt::Display for ValueError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(match self {
+            Self::MissingNamespaceContext => "missing namespace context",
+            Self::UnboundPrefix => "unbound QName prefix",
             Self::Invalid => "invalid XML scalar",
             Self::BorrowRequired => "XML scalar requires owned storage",
         })
@@ -48,6 +56,9 @@ pub struct ValueWriter<'a> {
 
     /// Present until a staged value exceeds the inline capacity.
     inline: Option<&'a mut Inline>,
+
+    /// Lazy planning keeps plain scalars independent of namespace lookups.
+    pub(crate) tokens: Option<&'a mut crate::qname::Tokens>,
 }
 impl<'a> ValueWriter<'a> {
     /// Append to caller-owned storage.
@@ -56,30 +67,67 @@ impl<'a> ValueWriter<'a> {
             text,
             numeric: false,
             inline: None,
+            tokens: None,
         }
     }
 
     /// Stage one scalar so that a failed codec cannot emit partial output.
     pub(crate) fn render<T: XmlEncodeValue + ?Sized>(
         value: &T,
-        numeric: bool,
-        emit: impl FnOnce(&str) -> Result<(), EncodeError>,
+        writer: &mut dyn crate::encode::Contents,
+        emit: impl FnOnce(
+            &mut dyn crate::encode::Contents,
+            &str,
+            crate::qname::Declarations,
+        ) -> Result<(), EncodeError>,
     ) -> Result<(), EncodeError> {
         let mut buffer = Inline {
             bytes: [0; 40],
             used: 0,
         };
         let mut overflow = String::new();
+        let mut tokens = crate::qname::Tokens::default();
         let mut out = ValueWriter {
             text: &mut overflow,
-            numeric,
+            numeric: writer.options().numeric,
+            tokens: Some(&mut tokens),
             inline: Some(&mut buffer),
         };
         value.encode_value(&mut out)?;
-        match out.inline {
-            Some(buffer) => emit(buffer.as_str()),
-            None => emit(out.text),
+        let inline = out.inline.is_some();
+        if tokens.is_empty() {
+            return emit(
+                writer,
+                if inline { buffer.as_str() } else { &overflow },
+                alloc::vec::Vec::new(),
+            );
         }
+        if inline {
+            overflow.push_str(buffer.as_str());
+        }
+        let mut plan = None;
+        tokens.expand(writer, &mut plan, &mut overflow)?;
+        if crate::invalid_character(&overflow).is_some() {
+            return Err(EncodeError::InvalidValue);
+        }
+        emit(writer, &overflow, plan.unwrap().pending)
+    }
+
+    /// Append a `QName`, planning any declarations on the scalar owner.
+    /// # Errors
+    /// Requires an element context and a valid, representable expanded name.
+    pub fn qname(&mut self, name: crate::Name<'_>) -> Result<(), EncodeError> {
+        let value = crate::QName::try_from(name).map_err(|_| EncodeError::InvalidValue)?;
+        self.resolved(&value)
+    }
+    pub(crate) fn resolved(&mut self, value: &crate::QName) -> Result<(), EncodeError> {
+        let at = self.inline.as_ref().map_or(self.text.len(), |b| b.used);
+        self.tokens
+            .as_mut()
+            .ok_or(EncodeError::MissingNamespaceContext)?
+            .add(at, value);
+        self.push_str(value.name().local);
+        Ok(())
     }
 
     /// Append unescaped text.
@@ -126,6 +174,21 @@ pub trait XmlDecodeValue<'de>: Sized {
     /// # Errors
     /// Returns an error for invalid values or unavailable borrows.
     fn decode_value(text: Cow<'de, str>) -> Result<Self, ValueError>;
+
+    /// Convert logical text in its owning element's namespace context.
+    /// # Errors
+    /// Reports invalid values or namespace bindings.
+    fn decode_value_in(
+        text: Cow<'de, str>,
+        _scope: crate::ValueScope<'_>,
+    ) -> Result<Self, ValueError> {
+        Self::decode_value(text)
+    }
+
+    /// Supply the semantic `QName` for safe relocation of preserved spelling.
+    fn preserved_qname(&self) -> Option<&crate::QName> {
+        None
+    }
 }
 
 impl XmlEncodeValue for str {

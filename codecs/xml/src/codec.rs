@@ -51,6 +51,12 @@ pub trait XmlElement {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum EncodeError {
+    /// No element scope is available for a namespace-dependent scalar.
+    MissingNamespaceContext,
+
+    /// The requested name cannot be represented in the output scope.
+    NamespaceConflict,
+
     /// Writer rejected the requested operation.
     Xml(Error),
 

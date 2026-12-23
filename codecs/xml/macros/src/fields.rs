@@ -686,7 +686,7 @@ impl Decode {
                 };
                 (
                     quote!(let mut #var=#x::__private::List::<#ty>::new(#limits);),
-                    quote!(#owner.scalar_policy::<#ty>()?; #var.read(#read?,#sep)?;),
+                    quote!(#owner.scalar_policy::<#ty>()?; #var.read(#read?,#sep,#owner.value_scope())?;),
                     quote!(#var.finish()?),
                 )
             }

@@ -32,6 +32,9 @@ struct Merge<'a> {
     /// New attribute names already emitted.
     added: BTreeSet<(String, String)>,
 
+    /// New scalar declarations on this restored element.
+    extra: Vec<(String, String)>,
+
     /// Last generated namespace prefix number.
     prefix: usize,
 
@@ -205,6 +208,7 @@ fn fragments<'a>(
         children: Children::new(&node.children),
         added: BTreeSet::new(),
         prefix: 0,
+        extra: Vec::new(),
         attrs: Vec::new(),
         body: Vec::new(),
         text: false,
@@ -227,6 +231,9 @@ fn fragments<'a>(
         for (p, uri) in &node.context.as_ref().unwrap().local {
             binding(&mut attrs, p, uri);
         }
+    }
+    for (p, uri) in &merge.extra {
+        binding(&mut attrs, p, uri);
     }
     let preserved = node.fidelity == Fidelity::Preserved;
     let attrs = ordered(
@@ -285,9 +292,7 @@ impl Merge<'_> {
         'candidate: loop {
             self.prefix += 1;
             let prefix = alloc::format!("a{}", self.prefix);
-            if self.options.prefixes.iter().any(|p| p.root)
-                && self.options.prefixes.iter().any(|p| p.name == prefix)
-            {
+            if self.options.prefixes.iter().any(|p| p.name == prefix) {
                 continue;
             }
             let mut scope = self.node.context.as_deref();
@@ -303,6 +308,25 @@ impl Merge<'_> {
 }
 
 impl Contents for Merge<'_> {
+    fn namespaces(&self) -> crate::qname::Plan {
+        let mut plan = crate::qname::Plan::default();
+        plan.open = !self.text && self.body.is_empty();
+        let mut context = self.node.context.as_deref();
+        while let Some(scope) = context {
+            for (p, uri) in &scope.local {
+                plan.active
+                    .entry((*p).into())
+                    .or_insert_with(|| uri.as_ref().into());
+            }
+            context = scope.parent.as_deref();
+        }
+        plan.active.extend(self.extra.iter().cloned());
+        plan
+    }
+    fn declare(&mut self, bindings: crate::qname::Declarations) {
+        self.extra.extend(bindings);
+    }
+
     fn options(&self) -> &crate::Encoder {
         self.options
     }

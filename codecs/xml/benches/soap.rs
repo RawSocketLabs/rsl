@@ -60,6 +60,7 @@ fn main() {
     println!("case bytes median_ns min_ns max_ns");
     messages();
     scalar_fields();
+    qualified_values();
     payloads();
     child_dispatch();
     element_names();
@@ -757,6 +758,55 @@ fn child_dispatch() {
         let input = format!("<Rows><x>{end}");
         bench(&format!("child_error_{case}"), input.len(), || {
             Rows::decode_exact(bb(input.as_bytes())).unwrap_err()
+        });
+    }
+}
+
+/// Compare scalar binding resolution, generated spelling and repeated URI sharing.
+fn qualified_values() {
+    #[xml(ns=SOAP,rename_all=xml::Case::Pascal)]
+    #[derive(Debug, PartialEq)]
+    struct Code {
+        value: xml::QName,
+    }
+    #[xml]
+    #[derive(Debug, PartialEq)]
+    struct Types {
+        #[xml(text, list)]
+        values: Vec<xml::QName>,
+    }
+    let code = Code {
+        value: xml::QName::new(SOAP, "Receiver").unwrap(),
+    };
+    let encoder = xml::Encoder::new().root_prefix(SOAP, "s").unwrap();
+    let bytes = encoder.to_vec(&code).unwrap();
+    assert_eq!(Code::decode_exact(&bytes).unwrap(), code);
+    bench("fault_qname_decode", bytes.len(), || {
+        Code::decode_exact(bb(&bytes)).unwrap()
+    });
+    bench("fault_qname_encode", bytes.len(), || {
+        encoder.to_vec(bb(&code)).unwrap()
+    });
+    for size in [16, 65536] {
+        let uri = format!("urn:{}", "a".repeat(size));
+        let input = format!("<Types xmlns:p='{uri}'>{}</Types>", "p:T ".repeat(4096));
+        let types = Types::decode_exact(input.as_bytes()).unwrap();
+        assert_eq!(types.values.len(), 4096);
+        let first = types.values[0].name().namespace;
+        assert!(
+            types
+                .values
+                .iter()
+                .all(|v| core::ptr::eq(v.name().namespace, first))
+        );
+        let encoder = xml::Encoder::new().root_prefix(&uri, "v").unwrap();
+        let wire = encoder.to_vec(&types).unwrap();
+        assert_eq!(Types::decode_exact(&wire).unwrap(), types);
+        bench(&format!("qname_list_decode_{size}"), input.len(), || {
+            Types::decode_exact(bb(input.as_bytes())).unwrap()
+        });
+        bench(&format!("qname_list_encode_{size}"), wire.len(), || {
+            encoder.to_vec(bb(&types)).unwrap()
         });
     }
 }

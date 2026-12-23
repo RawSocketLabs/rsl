@@ -48,18 +48,24 @@ fn join<T: XmlEncodeValue>(
     text: &mut String,
     items: &[T],
     sep: Option<&str>,
-    numeric: bool,
+    writer: &dyn crate::encode::Contents,
+    plan: &mut Option<crate::qname::Plan>,
 ) -> Result<(), EncodeError> {
     text.clear();
     let delimiter = sep.unwrap_or(" ");
     if delimiter.is_empty() {
         return Err(EncodeError::InvalidValue);
     }
+    let mut tokens = crate::qname::Tokens::default();
     for (i, item) in items.iter().enumerate() {
         let start = text.len();
         let mut out = ValueWriter::new(text);
-        out.numeric = numeric;
+        out.numeric = writer.options().numeric;
+        out.tokens = Some(&mut tokens);
         item.encode_value(&mut out)?;
+        if !tokens.is_empty() {
+            tokens.expand(writer, plan, text)?;
+        }
         let end = text.len();
         if start == end || (sep.is_none() && text[start..].contains(space)) {
             return Err(EncodeError::InvalidValue);
@@ -77,6 +83,51 @@ fn join<T: XmlEncodeValue>(
     Ok(())
 }
 
+/// One list group staged in the scope of the element receiving it.
+pub struct ListGroup<'a, T> {
+    /// Slice for this occurrence.
+    items: &'a [T],
+
+    /// Explicit delimiter or XML whitespace.
+    sep: Option<&'a str>,
+
+    /// Reuse one buffer across sibling groups.
+    text: core::cell::RefCell<&'a mut String>,
+}
+impl<T: XmlEncodeValue> ListGroup<'_, T> {
+    /// Emit an attribute after planning the entire list.
+    /// # Errors
+    /// Rejects invalid items and unavailable bindings.
+    pub fn attribute(
+        &self,
+        out: &mut crate::ElementWriter<'_>,
+        name: crate::Name<'_>,
+    ) -> Result<(), EncodeError> {
+        let mut plan = None;
+        let mut text = self.text.borrow_mut();
+        join(&mut text, self.items, self.sep, out.writer, &mut plan)?;
+        out.writer.attr(name, &text)?;
+        if let Some(plan) = plan {
+            out.writer.declare(plan.pending);
+        }
+        Ok(())
+    }
+}
+impl<T: XmlEncodeValue> crate::XmlEncode for ListGroup<'_, T> {
+    fn xml_encode(&self, out: &mut crate::ElementWriter<'_>) -> Result<(), EncodeError> {
+        let mut plan = None;
+        let mut text = self.text.borrow_mut();
+        join(&mut text, self.items, self.sep, out.writer, &mut plan)?;
+        if let Some(plan) = plan {
+            if crate::invalid_character(&text).is_some() {
+                return Err(EncodeError::InvalidValue);
+            }
+            out.writer.declare(plan.pending);
+        }
+        out.writer.text(&text)
+    }
+}
+
 /// Emit groups separately without storing a collection of groups.
 /// # Errors
 /// Rejects ambiguous items, invalid groups and failed writes.
@@ -84,13 +135,15 @@ pub fn write_list<T: XmlEncodeValue>(
     items: &[T],
     sep: Option<&str>,
     groups: Groups,
-    numeric: bool,
-    mut emit: impl FnMut(&str) -> Result<(), EncodeError>,
+    mut emit: impl FnMut(ListGroup<'_, T>) -> Result<(), EncodeError>,
 ) -> Result<(), EncodeError> {
     let mut text = String::new();
     let mut group = |items: &[T]| {
-        join(&mut text, items, sep, numeric)?;
-        emit(&text)
+        emit(ListGroup {
+            items,
+            sep,
+            text: core::cell::RefCell::new(&mut text),
+        })
     };
     match groups {
         Groups::Single => group(items)?,
@@ -231,7 +284,12 @@ impl<T> List<T> {
     /// Parse one group, borrowing unchanged input.
     /// # Errors
     /// Rejects malformed tokens, excess items or invalid group sizes.
-    pub fn read<'de>(&mut self, text: Cow<'de, str>, sep: Option<&str>) -> Result<(), DecodeError>
+    pub fn read<'de>(
+        &mut self,
+        text: Cow<'de, str>,
+        sep: Option<&str>,
+        scope: crate::ValueScope<'_>,
+    ) -> Result<(), DecodeError>
     where
         T: XmlDecodeValue<'de>,
     {
@@ -255,7 +313,7 @@ impl<T> List<T> {
             {
                 return Err(ValueError::Invalid);
             }
-            self.items.push(T::decode_value(token)?);
+            self.items.push(T::decode_value_in(token, scope)?);
             Ok(())
         };
         match text {

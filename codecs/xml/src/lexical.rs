@@ -59,15 +59,24 @@ impl XmlEncode for RawText<'_> {
     }
 }
 
-/// Scalar paired with immutable source spelling. Encoding reuses the spelling.
-#[derive(Debug, Clone, PartialEq, Eq)]
+/// Scalar paired with immutable source spelling. Detached `QName` values rebind on output.
+#[derive(Debug, Clone)]
 pub struct Preserved<'a, T> {
     /// Parsed value.
     value: T,
 
     /// Validated source text.
     raw: RawText<'a>,
+
+    /// A detached `QName` must be rendered in its destination scope.
+    qname: fn(&T) -> Option<&crate::QName>,
 }
+impl<T: PartialEq> PartialEq for Preserved<'_, T> {
+    fn eq(&self, other: &Self) -> bool {
+        self.value == other.value && self.raw == other.raw
+    }
+}
+impl<T: Eq> Eq for Preserved<'_, T> {}
 impl<'a, T> Preserved<'a, T> {
     /// Original spelling.
     #[must_use]
@@ -87,12 +96,19 @@ impl<T> Deref for Preserved<'_, T> {
 }
 impl<'de: 'a, 'a, T: XmlDecodeValue<'de>> XmlDecode<'de> for Preserved<'a, T> {
     fn xml_decode(e: &mut ElementReader<'de, '_>) -> Result<Self, DecodeError> {
-        let (value, raw) = e.lexical()?;
-        Ok(Self { value, raw })
+        let (value, raw) = e.lexical::<T>()?;
+        Ok(Self {
+            qname: T::preserved_qname,
+            value,
+            raw,
+        })
     }
 }
 impl<T> XmlEncode for Preserved<'_, T> {
     fn xml_encode(&self, e: &mut ElementWriter<'_>) -> Result<(), EncodeError> {
+        if let Some(name) = (self.qname)(&self.value) {
+            return e.text(name);
+        }
         self.raw.xml_encode(e)
     }
 }

@@ -72,6 +72,8 @@ pub use encoder::Encoder;
 mod flatten;
 mod raw;
 pub use raw::RawElement;
+mod qname;
+pub use qname::{QName, ValueScope};
 mod reader;
 mod scalar;
 mod stream;

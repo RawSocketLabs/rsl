@@ -168,6 +168,7 @@ fn scope<'de, T>(
     if let Some(c) = context.capture.as_mut() {
         c.open(&start, position, reader.local());
     }
+    let held = reader.hold_scope();
     let mut element = ElementReader {
         context,
         initial: reader.remaining().len(),
@@ -200,6 +201,9 @@ fn scope<'de, T>(
         }
         Ok(value)
     });
+    if let Some(held) = held {
+        element.reader.release_scope(held);
+    }
     if result.is_err() {
         let offset = element.offset(element.start.tag.qualified) - 1;
         if let Some(trace) = element.context.trace {
@@ -391,6 +395,12 @@ impl<'de> ElementReader<'de, '_> {
         self.start.name()
     }
 
+    /// Borrow the namespace context of this element, including after text consumption.
+    #[must_use]
+    pub fn value_scope(&self) -> crate::ValueScope<'_> {
+        self.reader.value_scope()
+    }
+
     /// Inspect attributes in document order. Use `attribute` to claim a value
     /// for the model before the owner applies its unknown-attribute policy.
     #[must_use]
@@ -417,7 +427,7 @@ impl<'de> ElementReader<'de, '_> {
             self.claimed.borrow_mut().push(index);
         }
         self.scalar_policy::<T>()?;
-        Ok(T::decode_value(a.value.clone())?)
+        Ok(T::decode_value_in(a.value.clone(), self.value_scope())?)
     }
 
     #[doc(hidden)]
@@ -625,7 +635,7 @@ impl<'de> ElementReader<'de, '_> {
                 c.stack.last_mut().ok_or(E::Unexpected)?.text = Some(raw);
             }
         }
-        T::decode_value(text)
+        T::decode_value_in(text, self.value_scope())
             .map(|v| (v, crate::RawText(raw)))
             .map_err(E::Value)
             .inspect_err(|&e| self.failure = Some(e))

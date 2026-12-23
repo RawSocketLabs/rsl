@@ -256,7 +256,12 @@ impl Field {
             };
             if seq.format == Format::List {
                 let sep = seq.separator();
-                quote!(#x::__private::write_list(items,#sep,limits.groups,__xml_out.numeric_booleans(),|text|#emit)?;)
+                let emit = if self.opts.kind == Kind::Attribute {
+                    quote!(text.attribute(__xml_out,#name))
+                } else {
+                    emit
+                };
+                quote!(#x::__private::write_list(items,#sep,limits.groups,|text|#emit)?;)
             } else {
                 let bin = seq.binary(x);
                 quote!(let text=#bin.encode(items);let text=text.as_str();#emit?;)

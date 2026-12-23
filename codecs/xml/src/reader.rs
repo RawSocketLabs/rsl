@@ -157,6 +157,12 @@ pub struct Reader<'a> {
     /// Stack of active namespace declarations.
     bindings: Vec<(&'a str, Rc<str>)>,
 
+    /// Bindings of a typed owner survive its closing tag until the callback returns.
+    held_depth: usize,
+
+    /// Shared namespace URIs for owned scalars.
+    qnames: crate::qname::Cache,
+
     /// Aggregate allowance for namespace data copied into detached elements.
     detached: usize,
 
@@ -215,7 +221,7 @@ fn index_attribute(
     Ok(false)
 }
 
-fn parts(s: &str) -> Result<(&str, &str)> {
+pub(crate) fn parts(s: &str) -> Result<(&str, &str)> {
     match s.split_once(':') {
         Some((p, l)) if ncname(p) && ncname(l) => Ok((p, l)),
         None if ncname(s) => Ok(("", s)),
@@ -265,7 +271,7 @@ fn token<'a>(s: &mut &'a str) -> &'a str {
     t
 }
 
-fn assignment<'a>(s: &mut &'a str) -> Result<(&'a str, &'a str)> {
+pub(crate) fn assignment<'a>(s: &mut &'a str) -> Result<(&'a str, &'a str)> {
     let key = token(s);
     *s = s
         .trim_start_matches(space)
@@ -346,6 +352,30 @@ impl<'a> Reader<'a> {
         Ok(())
     }
 
+    pub(crate) fn hold_scope(&mut self) -> Option<(usize, usize)> {
+        let base = self.stack.last().unwrap().base;
+        if base == self.bindings.len() {
+            return None;
+        }
+        let previous = core::mem::replace(&mut self.held_depth, self.stack.len());
+        Some((previous, base))
+    }
+    pub(crate) fn release_scope(&mut self, (previous, base): (usize, usize)) {
+        self.held_depth = previous;
+        self.truncate_bindings(base);
+    }
+    fn truncate_bindings(&mut self, base: usize) {
+        if self.bindings.len() > base {
+            self.bindings.truncate(base);
+            self.qnames.get_mut().truncate(base);
+        }
+    }
+    pub(crate) fn value_scope(&self) -> crate::ValueScope<'_> {
+        crate::ValueScope {
+            bindings: &self.bindings,
+            cache: &self.qnames,
+        }
+    }
     pub(super) fn local(&self) -> &[(&'a str, Rc<str>)] {
         &self.bindings[self.stack.last().unwrap().base..]
     }
@@ -394,6 +424,8 @@ impl<'a> Reader<'a> {
             empty_uri: None,
             pending: Vec::new(),
             bindings: Vec::new(),
+            held_depth: 0,
+            qnames: crate::qname::Cache::default(),
             detached: limits.bytes,
             stack: Vec::new(),
             empty: false,
@@ -482,7 +514,9 @@ impl<'a> Reader<'a> {
 
         // The exact match already verified the top frame. No end event escapes.
         self.stack.pop();
-        self.bindings.truncate(base);
+        if self.held_depth != self.stack.len() + 1 {
+            self.truncate_bindings(base);
+        }
         Ok(Some((text, raw)))
     }
 
@@ -591,7 +625,9 @@ impl<'a> Reader<'a> {
         if end.is_some_and(|q| q != frame.tag.qualified) {
             return Err(K::Mismatch);
         }
-        self.bindings.truncate(frame.base);
+        if self.held_depth != self.stack.len() + 1 {
+            self.truncate_bindings(frame.base);
+        }
         Ok(frame.tag)
     }
 

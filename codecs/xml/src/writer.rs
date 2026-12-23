@@ -37,8 +37,8 @@ struct Frame {
     /// Source of the start tag and its inherited bindings.
     origin: Origin,
 
-    /// Start tag can still accept attributes.
-    pending: bool,
+    /// End of assignments, or zero while the start tag is pending.
+    attrs_end: usize,
 }
 
 /// Duplicate checks need only the current open start tag. Local names are
@@ -48,6 +48,9 @@ struct Attributes {
     /// Namespace URI and emitted local name range in insertion order.
     names: Vec<(String, core::ops::Range<usize>)>,
 
+    /// Prefixes introduced by QName-valued scalars on this tag.
+    scalar_prefixes: Vec<String>,
+
     /// One-based name positions. Empty on small tags or after probe exhaustion.
     slots: Vec<usize>,
 }
@@ -55,6 +58,7 @@ struct Attributes {
 impl Attributes {
     fn clear(&mut self) {
         self.names.clear();
+        self.scalar_prefixes.clear();
         self.slots.clear();
     }
 
@@ -219,7 +223,7 @@ impl<'a> Writer<'a> {
             return Err(self.error(K::State));
         }
         let Some(f) = self.stack.last_mut().filter(|f| {
-            f.origin != Origin::Restored && f.pending && self.attributes.names.is_empty()
+            f.origin != Origin::Restored && f.attrs_end == 0 && self.attributes.names.is_empty()
         }) else {
             return Err(self.error(K::State));
         };
@@ -253,9 +257,9 @@ impl<'a> Writer<'a> {
     }
 
     fn seal(&mut self) {
-        if let Some(f) = self.stack.last_mut().filter(|f| f.pending) {
+        if let Some(f) = self.stack.last_mut().filter(|f| f.attrs_end == 0) {
             self.out.push(b'>');
-            f.pending = false;
+            f.attrs_end = self.out.len() - 1;
             self.attributes.clear();
         }
     }
@@ -265,6 +269,54 @@ impl<'a> Writer<'a> {
         out.extend_from_slice(b"=\"");
         escape(out, ns, true);
         out.push(b'"');
+    }
+
+    pub(crate) fn value_namespaces(&self) -> crate::qname::Plan {
+        let mut plan = crate::qname::Plan::default();
+        plan.open = self
+            .stack
+            .last()
+            .is_some_and(|f| f.attrs_end == 0 && f.origin != Origin::Restored);
+        // Only contextual values inspect declarations. The writer already
+        // owns the validated assignments, including any restored start tags.
+        for frame in &self.stack {
+            let end = if frame.attrs_end == 0 {
+                self.out.len()
+            } else {
+                frame.attrs_end
+            };
+            let attrs =
+                core::str::from_utf8(&self.out[frame.name_end..end]).expect("UTF-8 start tag");
+            plan.restore(attrs);
+        }
+        // An attribute written later can shadow an inherited generated prefix
+        // or restore a preferred prefix to a different URI on this very tag.
+        if plan.open {
+            plan.active.retain(|p, uri| {
+                self.options
+                    .prefixes
+                    .iter()
+                    .find(|b| b.name == *p)
+                    .map_or_else(|| !crate::qname::attribute_prefix(p), |b| b.uri == *uri)
+            });
+        }
+        plan
+    }
+    pub(crate) fn declare_values(&mut self, bindings: crate::qname::Declarations) {
+        for (p, uri) in bindings {
+            // A namespaced attribute may just have emitted this preference.
+            if self
+                .options
+                .prefixes
+                .iter()
+                .any(|b| b.name == p && b.uri == uri)
+                && self.attributes.names.iter().any(|a| a.0 == uri)
+            {
+                continue;
+            }
+            Self::binding(self.out, &p, &uri);
+            self.attributes.scalar_prefixes.push(p);
+        }
     }
 
     fn preferred<'p>(
@@ -381,7 +433,7 @@ impl<'a> Writer<'a> {
             binding,
             scope,
             origin,
-            pending: true,
+            attrs_end: 0,
         });
         Ok(())
     }
@@ -401,7 +453,7 @@ impl<'a> Writer<'a> {
         let Some(f) = self
             .stack
             .last_mut()
-            .filter(|f| f.pending && f.origin != Origin::Restored)
+            .filter(|f| f.attrs_end == 0 && f.origin != Origin::Restored)
         else {
             return Err(self.error(K::State));
         };
@@ -423,7 +475,13 @@ impl<'a> Writer<'a> {
                         let declared = (binding.root && f.origin == Origin::Generated)
                             || on_element
                             || self.attributes.names.iter().any(|a| a.0 == ns);
-                        if !declared {
+                        if !declared
+                            && !self
+                                .attributes
+                                .scalar_prefixes
+                                .iter()
+                                .any(|p| p == preferred)
+                        {
                             Self::binding(self.out, preferred, ns);
                         }
                         preferred
@@ -491,7 +549,7 @@ impl<'a> Writer<'a> {
     /// Rejects an unmatched end.
     pub fn end(&mut self) -> Result<(), Error> {
         let f = self.stack.pop().ok_or_else(|| self.error(K::State))?;
-        if f.pending {
+        if f.attrs_end == 0 {
             self.attributes.clear();
         }
         if !f.mixed && !f.children.is_empty() {
@@ -500,10 +558,10 @@ impl<'a> Writer<'a> {
                 .extend(f.children.into_iter().map(|i| (i, depth + 1)));
             self.breaks.push((self.out.len(), depth));
         }
-        if f.pending && !self.options.expand {
+        if f.attrs_end == 0 && !self.options.expand {
             self.out.extend_from_slice(b"/>");
         } else {
-            if f.pending {
+            if f.attrs_end == 0 {
                 self.out.push(b'>');
             }
             self.out.extend_from_slice(b"</");

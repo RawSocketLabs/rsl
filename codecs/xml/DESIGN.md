@@ -101,7 +101,7 @@ SOAP convention. A Rust `String` retains the spelling `env:Receiver`. The XML
 encoder chooses element prefixes independently and cannot infer a binding
 from arbitrary text. The same applies to values such as `xsi:type="d:Camera"`.
 
-Use `Fidelity::Exact` to forward the original message unchanged. When generating
+Use `QName` for values with namespace semantics. Use `Fidelity::Exact` to forward the original message unchanged. When generating
 a new fault with a known SOAP code, pair the spelling with
 `Encoder::new().root_prefix(SOAP, "env")?`. A prefix can be rebound locally,
 so a protocol that interprets arbitrary QName values needs their namespace
@@ -120,7 +120,7 @@ let wire = Encoder::new().root_prefix(SOAP, "s")?.to_vec(&code)?;
 assert_eq!(Code::decode_exact(&wire)?.value.name(), Name::new(SOAP, "Receiver"));
 ```
 
-**Ownership approved, implementation pending.** `QName` owns its local name and
+`QName` owns its local name and
 shares the namespace URI across values resolved from the same binding. A message
 returned by `stream.next_owned::<Code>()?` can stay in a queue while the stream
 receives more bytes.
@@ -181,10 +181,10 @@ attribute *name* still has no namespace. Treat `xml` as predefined, reject
 `xmlns:` and reject undeclared prefixes. Never resolve against the Rust type's
 configured namespace or the encoder's preferences.
 
-Keep existing scalar implementations source-compatible. Add a provided
+Existing scalar implementations inherit a provided
 `XmlDecodeValue::decode_value_in(text: Cow<'de, str>, scope: ValueScope<'_>)`
 returning `Result<Self, ValueError>`. Its default calls `decode_value(text)`.
-Expose `scope.resolve_qname(&str) -> Result<QName, ValueError>` for custom
+Use `scope.resolve_qname(&str) -> Result<QName, ValueError>` for custom
 domain codecs. The view cannot outlive the owner. Context-free
 `QName::decode_value` returns `ValueError::MissingNamespaceContext`, even for
 bare tokens whose default namespace is unknown. Use `ValueError::Invalid` for
@@ -192,17 +192,16 @@ bad syntax and `ValueError::UnboundPrefix` for missing bindings. Keep located
 errors attached to the owning field. Model conversion failures follow the
 existing peek/retry and consuming stream rules.
 
-The current simple-text and event end paths pop bindings before conversion.
-Retain the closed owner's bindings until its typed callback returns, including
-a handwritten attribute read after text. Restore the parent before reading a
-sibling, including self-closing elements and failure paths. Keep ordinary pull
-reader end-event semantics. Pass the scope through attribute, text, named
-child, flattened, nullable, repeated and list-item decoding. A list uses one
+The reader holds local declarations until the typed callback returns, including
+a handwritten attribute read after text. It restores the parent before reading a
+sibling. Ordinary pull readers still release declarations at the end event.
+The scope reaches attribute, text, named child, flattened, nullable, repeated
+and list-item decoding. A list uses one
 owner scope for all tokens. Existing raw string adapters remain context-free.
 
 #### Encoding and replay
 
-Add `ValueWriter::qname(Name<'_>) -> Result<(), EncodeError>`. A QName codec
+A QName codec calls `ValueWriter::qname(Name<'_>) -> Result<(), EncodeError>`. It
 requests a lexical token from the current element. Stage needed declarations
 with the scalar, then commit the declarations and escaped value together.
 The attribute path must plan the attribute name and value together. Collect
@@ -224,7 +223,7 @@ values and the existing rollback contract for document encoding.
    spelling only after resolving it against the output scope and confirming
    the same expanded name. Re-render semantically when relocation changes the
    binding. Apply this rule to `Preserved<QName>` too, including detached
-   values. Its current raw-only encoder needs a contextual replay hook.
+   values. The `preserved_qname` hook identifies values that need rebinding.
    Explicit `RawText` remains opaque. Semantic replay can choose fresh prefixes.
 
 #### Acceptance cases
@@ -240,6 +239,10 @@ values and the existing rollback contract for document encoding.
 | Preserved child rebinds a root prefix, then a sibling uses the root binding | Both values retain their respective URIs. A detached preserved value cannot emit stale text. |
 | Queue a decoded `Code`, drain another frame and drop the stream | The queued value still exposes the original URI and local name. |
 | Long URI, thousands of repeated names | Storage scales with URI bytes plus tokens. Measure allocations and ordinary scalar throughput. |
+
+[Regression tests](tests/qname.rs) exercise these contracts. The
+[SOAP benchmark](benches/soap.rs) measures fault codes and 4,096 list items
+sharing a short or 64 KiB namespace URI.
 
 SOAP fault code membership, QName-based enum discrimination, arbitrary
 `xsi:type` dispatch and namespace lookup on detached document nodes remain
