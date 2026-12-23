@@ -323,6 +323,56 @@ A frame ends at the closing delimiter of the root. Bytes after it belong to the 
 
 `Encoder::new().declaration(true).indent(2).prefix(SOAP, "s")?` configures document output. `expand_empty(true)` selects paired tags and `numeric_booleans(true)` emits 1 and 0. Indentation is deferred until element-only content is known. Restored fragments keep source namespace bindings and layout. Exact replay rejects nondefault formatting. Slice output uses a temporary buffer to avoid partial writes on capacity failure.
 
+### Root namespace declarations
+
+Agreed API, pending implementation.
+
+```rust
+let encoder = xml::Encoder::new()
+    .root_prefix(SOAP, "s")?
+    .root_prefix(DEVICE, "d")?
+    .prefix("urn:vendor", "v")?;
+let request: Envelope<_> = Command::SetChannel(42).into();
+let bytes = encoder.to_vec(&request)?;
+```
+
+This produces the [typed operation](#typed-operation) example without indentation.
+The envelope declares `s` and `d` once. A vendor-free request omits `xmlns:v`.
+A vendor element or attribute still gets the existing local declaration behavior.
+This lets one encoder serve operations with different optional namespaces.
+
+**Public contract.** Add `Encoder::root_prefix(self, uri: &str, prefix: &str) -> Result<Self, EncodeError>`.
+Each call selects a preferred spelling and requires its declaration on the generated
+document root, even when unused. Use `prefix` alone for a preference with local
+placement. Both methods share the existing validation and uniqueness checks across
+all registrations. Registering the same URI or prefix twice, including an identical
+pair, returns `EncodeError::InvalidValue`. There is no default namespace or derive change.
+
+**Writing.** Emit the requested declarations in registration order before other
+root declarations and attributes, including on empty and unqualified roots.
+Keep this order independent of the lookup sort used above eight preferences.
+Escape URIs using the existing writer. Root bindings are in scope for the root
+itself and every generated descendant, including namespaced attributes. Never
+redeclare a root binding for an attribute. Keep generated prefixes clear of all
+registered names. Unqualified attributes remain unqualified. A reusable encoder
+starts fresh for each document. No model prepass or second encode is needed.
+
+**Replay.** A restored root owns its original start tag. Reject root declarations
+on that path with the existing writer state error, including for raw roots and
+preserved or semantic captures that restore their root. Exact replay already
+rejects nondefault settings. A semantic capture that encodes its model normally
+uses the generated-root rule. Keep restored descendants self-contained, including
+local prefix shadowing. Writers for new fragments inside restored content must
+treat root preferences as local preferences because the surrounding bindings may
+differ. Preserve append rollback on failure.
+
+**Acceptance checks.** Keep existing default output byte-for-byte. Compare both
+placements on one and 128 devices for output size, time and allocations. Reparse
+both forms and compare expanded names and typed values. Cover root and descendant
+attributes sharing a binding, unused preferences, generated prefix collisions,
+escaped URIs, the eight-to-nine lookup threshold, empty roots, encoder reuse,
+restored prefix shadowing and rollback after a rejected root.
+
 ## Review checklist
 
 1. Decode the example at every split. Change prefixes and confirm identical dispatch. Change the operation URI and expect failure.
