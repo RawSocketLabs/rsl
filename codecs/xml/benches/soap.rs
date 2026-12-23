@@ -60,6 +60,10 @@ fn main() {
         return;
     }
     println!("case bytes median_ns min_ns max_ns");
+    if std::env::args().any(|arg| arg == "--dispatch-only") {
+        stream_dispatch();
+        return;
+    }
     if std::env::args().any(|arg| arg == "--scanner-only") {
         stream_spans();
         stream_closing_tags();
@@ -85,6 +89,7 @@ fn main() {
         schema_types();
         return;
     }
+    stream_dispatch();
     receive_buffers();
     messages();
     scalar_fields();
@@ -1093,4 +1098,58 @@ fn stream_spans() {
     };
     assert_eq!(run(), "ok");
     bench("stream_small", input.len(), run);
+}
+
+/// Compare identical input, drain points and output checks. Only the exact
+/// path receives the transport lengths. The retry cases first reject a model.
+fn stream_dispatch() {
+    use telemetry::{Envelope as Message, FAULT, REPORT};
+
+    #[xml(read_only)]
+    struct Wrong;
+
+    let pair = [REPORT, FAULT].concat();
+    let expected = [
+        Message::decode_exact(REPORT).unwrap(),
+        Message::decode_exact(FAULT).unwrap(),
+    ];
+    for size in [37, pair.len()] {
+        let measure = |case: &str, next: fn(&mut xml::Stream, usize) -> Option<Message>| {
+            let run = || {
+                let mut stream = Decoder::default().stream();
+                let mut values = Vec::with_capacity(2);
+                for chunk in bb(&pair).chunks(size) {
+                    stream.receive(chunk).unwrap();
+                    while values.len() < 2 {
+                        let Some(value) = next(&mut stream, values.len()) else {
+                            break;
+                        };
+                        values.push(value);
+                    }
+                }
+                stream.finish().unwrap();
+                values
+            };
+            assert_eq!(run(), expected);
+            bench(&format!("dispatch_{case}_{size}"), pair.len(), run);
+        };
+        measure("scan", |s, _| s.next_owned().unwrap());
+        measure("exact", |s, index| {
+            s.next_exact(bb([REPORT.len(), FAULT.len()][index]))
+                .unwrap()
+        });
+        measure("try", |s, _| s.try_next().unwrap());
+        measure("peek_next", |s, _| {
+            bb(s.peek::<Message>().unwrap()?);
+            s.next_owned().unwrap()
+        });
+        measure("try_retry", |s, _| {
+            bb(s.try_next::<Wrong>().transpose()?.err().unwrap());
+            s.next_owned().unwrap()
+        });
+        measure("peek_retry", |s, _| {
+            bb(s.peek::<Wrong>().transpose()?.err().unwrap());
+            s.next_owned().unwrap()
+        });
+    }
 }

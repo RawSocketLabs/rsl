@@ -160,3 +160,41 @@ fn bad_known_readings_fail_even_with_an_open_choice() {
         assert!(Envelope::decode_exact(input.as_bytes()).is_err(), "{input}");
     }
 }
+
+#[test]
+fn exact_report_and_dispatched_fault_share_one_buffer_at_every_split() {
+    let pair = [REPORT, FAULT].concat();
+    let report = Envelope::decode_exact(REPORT).unwrap();
+    let fault = Envelope::decode_exact(FAULT).unwrap();
+    for split in 0..=pair.len() {
+        let mut stream = Decoder::default().stream();
+        stream.receive(&pair[..split]).unwrap();
+        if split < REPORT.len() {
+            assert!(
+                stream
+                    .next_exact::<Envelope>(REPORT.len())
+                    .unwrap()
+                    .is_none()
+            );
+            stream.receive(&pair[split..]).unwrap();
+        }
+        assert_eq!(
+            stream
+                .next_exact::<Envelope>(REPORT.len())
+                .unwrap()
+                .unwrap(),
+            report
+        );
+        if split >= REPORT.len() {
+            if split < pair.trim_ascii_end().len() {
+                assert!(stream.try_next::<Envelope>().unwrap().is_none());
+            }
+            stream.receive(&pair[split..]).unwrap();
+        }
+        assert_eq!(stream.try_next::<Envelope>().unwrap().unwrap(), fault);
+
+        // Only the transport-sized report consumes its trailing newline.
+        assert_eq!(stream.remaining(), b"\n");
+        stream.finish().unwrap();
+    }
+}

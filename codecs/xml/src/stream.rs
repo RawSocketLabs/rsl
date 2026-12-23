@@ -93,6 +93,17 @@ struct Frame {
 }
 
 impl Frame {
+    /// Advance the unread cursor and reuse storage. An exact read can supersede
+    /// a partial scan, so discard any names still on the stack.
+    fn consume(&mut self, head: &mut usize, len: usize) {
+        *head += len;
+        self.stack.clear();
+        *self = Self {
+            stack: core::mem::take(&mut self.stack),
+            ..Self::default()
+        };
+    }
+
     fn scan(&mut self, input: &[u8], limits: Limits) -> Result<Option<usize>, E> {
         if self.complete {
             return Ok(Some(self.pos));
@@ -324,8 +335,9 @@ impl Decoder {
     }
 }
 
-/// A bounded sans-I/O stream. A decoding failure is terminal. Buffer-limit
-/// rejection by `receive` leaves all state intact so callers can drain first.
+/// A bounded sans-I/O stream. Malformed XML is terminal. Use [`Self::try_next`]
+/// to retry another model on valid XML. Buffer-limit rejection by [`Self::receive`]
+/// leaves pending bytes intact so callers can drain first.
 pub struct Stream {
     /// Reusable configuration.
     decoder: Decoder,
@@ -469,13 +481,28 @@ impl Stream {
     /// # Errors
     /// Reports malformed or invalid input.
     pub fn peek<'a, T: XmlElement + XmlDecode<'a>>(&'a mut self) -> Result<Option<T>, E> {
+        self.dispatch::<T, false>()
+    }
+
+    /// Consume a matching frame and return its value, which may borrow input.
+    /// Returns `Ok(None)` only while waiting for a complete frame.
+    /// # Errors
+    /// Like [`Self::peek`], a model or policy error leaves valid XML available
+    /// for another attempt. Malformed XML latches the failure.
+    pub fn try_next<'a, T: XmlElement + XmlDecode<'a>>(&'a mut self) -> Result<Option<T>, E> {
+        self.dispatch::<T, true>()
+    }
+
+    fn dispatch<'a, T: XmlElement + XmlDecode<'a>, const CONSUME: bool>(
+        &'a mut self,
+    ) -> Result<Option<T>, E> {
         let Some(len) = self.boundary()? else {
             return Ok(None);
         };
         let input = &self.bytes[self.head..self.head + len];
-        self.decoder
+        let value = self
+            .decoder
             .decode_frame(input, self.frame.checked)
-            .map(Some)
             .map_err(|err| {
                 // Dispatch may have stopped at the root before reaching malformed content.
                 if let Err(xml) = validate_frame(input, self.decoder.limits, self.frame.checked) {
@@ -483,8 +510,39 @@ impl Stream {
                     return xml;
                 }
                 err
-            })
+            })?;
+        if CONSUME {
+            self.frame.consume(&mut self.head, len);
+        }
+        Ok(Some(value))
     }
+
+    /// Consume exactly `len` bytes as one document, including any XML epilog.
+    /// Use a byte count supplied by the enclosing protocol. This bypasses the
+    /// boundary scanner. Bytes after the document remain untouched.
+    ///
+    /// Returns `Ok(None)` without decoding if fewer bytes are buffered. The
+    /// caller owns the length and must check for a short body at transport EOF.
+    /// # Errors
+    /// Zero or over-budget lengths return a recoverable [`ErrorKind::Limit`](crate::ErrorKind::Limit).
+    /// Once all bytes arrive, any decoding failure is terminal, including
+    /// incomplete XML within the declared document.
+    pub fn next_exact<'a, T: XmlElement + XmlDecode<'a>>(
+        &'a mut self,
+        len: usize,
+    ) -> Result<Option<T>, E> {
+        if let Some(e) = self.failure {
+            return Err(e);
+        }
+        if len == 0 || len > self.decoder.limits.bytes {
+            return Err(error(K::Limit, 0));
+        }
+        if self.end - self.head < len {
+            return Ok(None);
+        }
+        self.consume(len, 0)
+    }
+
     /// Borrow a complete message until the next stream mutation.
     /// # Errors
     /// Reports malformed input or a type or policy mismatch.
@@ -492,17 +550,19 @@ impl Stream {
         let Some(len) = self.boundary()? else {
             return Ok(None);
         };
+        self.consume(len, self.frame.checked)
+    }
+
+    fn consume<'a, T: XmlElement + XmlDecode<'a>>(
+        &'a mut self,
+        len: usize,
+        checked: usize,
+    ) -> Result<Option<T>, E> {
         let value = self
             .decoder
-            .decode_frame(&self.bytes[self.head..self.head + len], self.frame.checked)
+            .decode_frame(&self.bytes[self.head..self.head + len], checked)
             .inspect_err(|&e| self.failure = Some(e))?;
-        self.head += len;
-
-        // A completed frame has popped every name. Retain its allocation.
-        self.frame = Frame {
-            stack: core::mem::take(&mut self.frame.stack),
-            ..Frame::default()
-        };
+        self.frame.consume(&mut self.head, len);
         Ok(Some(value))
     }
     /// Return a message independent of the receive buffer.

@@ -9,6 +9,7 @@ cargo test --locked -p xml --test stream --test telemetry --test xsi_type --test
 cargo bench --locked -p xml --bench soap -- --service-only
 cargo bench --locked -p xml --bench soap -- --receive-only
 cargo bench --locked -p xml --bench soap -- --scanner-only
+cargo bench --locked -p xml --bench soap -- --dispatch-only
 cargo bench --locked -p xml --bench soap -- --fields-only
 cargo bench --locked -p xml --bench soap -- --xsi-only
 cargo bench --locked -p xml --bench soap
@@ -29,6 +30,7 @@ Read the case before converting the byte column to throughput.
 | `report_fault_stream37` | One report and one multilingual fault, drained in 37-byte chunks including finalization |
 | `stream_{attr,comment,cdata,pi}_{plain,dense}` | Frame and decode 60 KiB spans in 1,460-byte reads. Dense spans contain only `>` to stress unsuccessful terminator checks. |
 | `stream_small`, `stream_close_*` | Repeated messages on one stream, exact and spaced endings, fragmented tags, mismatches and truncation. `--scanner-only` includes these cases, the span cases and the receive suite. |
+| `dispatch_{scan,exact,try,peek_next,try_retry,peek_retry}_*` | One report and fault in 37-byte reads or one batch. Compare scan with exact lengths, successful dispatch with peek then consume, and rejection followed by a second model. Includes buffering, both owned values and finalization. |
 | `ingest_{copy,direct}_8192` | Buffer 32 report and fault pairs in 8 KiB reads including growth, without parsing. Setup compares the entire committed slice. |
 | `read_{copy,direct}_{37,8192}` | Same 64 messages with typed decoding, draining, EOF and finalization. Both paths use an in-memory reader. The copy path reuses caller scratch space. No socket or kernel costs are measured. |
 | `xsi_*` | Literal and expanded selectors on identical XML, generated prefixes, escaped values, an unknown type and a rejected prefix |

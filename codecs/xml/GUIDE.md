@@ -238,8 +238,46 @@ before the read, so an empty slice cannot masquerade as EOF.
 A frame ends immediately after its root. Intervening bytes belong to the next
 frame. Use complete-document decoding for epilog comments or processing
 instructions. `finish()` accepts trailing XML whitespace and reports undrained
-or truncated frames. Use `peek` to try another model after a type mismatch.
-A failed consuming decode is terminal. A rejected receive adds no bytes.
+or truncated frames. A rejected receive adds no bytes.
+
+### Known lengths and model dispatch
+
+When the enclosing protocol supplies the exact XML body size, pass that byte
+count to `next_exact` on each attempt. Include any epilog. Keep track of the
+expected length yourself and report a short read if transport EOF arrives
+while waiting. `finish()` checks XML framing only. A TCP read count alone
+does not establish a document boundary.
+
+For consecutive XML roots, `try_next` consumes a successful match immediately.
+A model error on valid XML leaves the frame available. Retry only errors your
+protocol treats as a model mismatch. Use `peek` when you need to inspect a
+successful result without advancing.
+
+```rust
+use xml::{Decoder, xml};
+
+#[xml]
+struct Notice<'a>(&'a str);
+#[xml]
+struct Heartbeat;
+
+let mut stream = Decoder::default().stream();
+let body = b"<Notice>ready</Notice><!--end-->";
+stream.receive(&body[..10])?;
+assert!(stream.next_exact::<Notice>(body.len())?.is_none());
+stream.receive(&body[10..])?;
+stream.receive(b"<Heartbeat/>")?;
+let notice = stream.next_exact::<Notice>(body.len())?.unwrap();
+assert_eq!(notice.0, "ready");
+assert!(stream.try_next::<Notice>().is_err());
+assert!(stream.try_next::<Heartbeat>()?.is_some());
+stream.finish()?;
+# Ok::<(), xml::DecodeError>(())
+```
+
+Malformed XML is terminal. Model errors are also terminal for `next_exact`,
+`next_owned` and `next_borrowed`. Zero and over-budget lengths return a
+recoverable limit error before decoding.
 
 The default input budget is 8 MiB, with 64 open elements, 128 attributes per
 tag including namespace declarations, 100,000 elements and 1 MiB per text

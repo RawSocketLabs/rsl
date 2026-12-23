@@ -471,6 +471,14 @@ The stream borrows its own internal buffer. Its main entry points are shown belo
 pub fn receive(&mut self, chunk: &[u8]) -> Result<(), DecodeError>;
 pub fn receive_buffer(&mut self, max: usize) -> Result<ReceiveBuffer<'_>, DecodeError>;
 
+pub fn next_exact<'de, T>(&'de mut self, len: usize) -> Result<Option<T>, DecodeError>
+where
+    T: XmlElement + XmlDecode<'de>;
+
+pub fn try_next<'de, T>(&'de mut self) -> Result<Option<T>, DecodeError>
+where
+    T: XmlElement + XmlDecode<'de>;
+
 pub fn next_borrowed<'de, T>(&'de mut self) -> Result<Option<T>, DecodeError>
 where
     T: XmlElement + XmlDecode<'de>;
@@ -483,13 +491,15 @@ pub fn remaining(&self) -> &[u8];
 pub fn finish(&mut self) -> Result<(), DecodeError>;
 ```
 
-A result borrowing input prevents buffer mutation until its last use. The higher-ranked bound on `next_owned` requires T to decode from any input lifetime. It cannot retain a borrow of this buffer. Both methods return domain values and follow the retention conflict rule of `decode_exact`.
+A result borrowing input prevents buffer mutation until its last use. The higher-ranked bound on `next_owned` requires T to decode from any input lifetime. It cannot retain a borrow of this buffer. These methods return domain values and follow the retention conflict rule of `decode_exact`.
 
 `receive_buffer(max)` lends a nonempty initialized slice up to the remaining budget. `ReceiveBuffer::commit(self, count)` publishes only that prefix. An oversized commit, zero request or full buffer reports a recoverable limit error. Abandoning the borrow preserves unread input. Framing sees only committed bytes, even if initialized storage extends beyond them.
 
 `receive` accepts the whole chunk or reports an error before exceeding the buffer limit. Keep parsing progress across splits within UTF-8, entities and closing tags. Return `Ok(None)` for insufficient input and an error for malformed input. Consume one complete element at a time and expose unread bytes through `remaining`. After draining messages, `finish` accepts a clean boundary and reports truncated input separately from an undrained complete message. A complete HTTP body can go straight to `decode_exact` or `capture_exact`.
 
-A frame ends at the closing delimiter of the root. Bytes after it belong to the next frame, including inter-message whitespace. `finish()` accepts trailing XML whitespace. For documents with epilog comments or processing instructions, use complete-document decoding. A failed receive leaves pending bytes unchanged. A malformed message or model error latches the failure. Framing advances incrementally and the typed reader validates each complete message.
+`next_exact(len)` waits for the caller-supplied byte count and decodes exactly that document without scanning for the root boundary. The caller tracks the expected length through transport EOF. Invalid lengths are recoverable. Document decoding errors are terminal. `try_next` uses the same validation and retry rules as `peek` and consumes only on success.
+
+A scanner-delimited frame ends at the closing delimiter of the root. Bytes after it belong to the next frame, including inter-message whitespace. `finish()` accepts trailing XML whitespace. For documents with epilog comments or processing instructions, use complete-document decoding. A failed receive leaves pending bytes unchanged. Malformed XML latches the failure. Model errors are retryable only with `peek` and `try_next`. Framing advances incrementally and the typed reader validates each complete message.
 
 `Decoder::decode_located` and `capture_located` add a byte offset and local-name path such as `/Envelope/Body/SetChannel` to the regular error kind. Syntax failures use the parser token offset. Model errors point to the innermost failing element. Regular decoding keeps the compact, matchable `DecodeError`.
 

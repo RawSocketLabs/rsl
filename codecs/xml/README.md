@@ -49,6 +49,8 @@ references and markup.
 | Unrecognized children or original bytes | `T::decoder().extensions(...).fidelity(...).capture_exact(input)` |
 | One root followed by unread data | `T::decode_prefix` |
 | Partial transport reads | `stream.receive_buffer(max)?` for direct reads or `stream.receive(chunk)?` for existing bytes |
+| Transport supplies an XML byte count | `stream.next_exact::<Message>(len)?` |
+| Consume on match, retry another model on error | `stream.try_next::<Message>()` |
 | Query a few values after validating the document | `Document::parse` |
 | Mixed content or a custom transformation | `Reader::next_event` and `Writer` |
 | A domain-specific scalar | `XmlDecodeValue` and `XmlEncodeValue` |

@@ -457,3 +457,135 @@ fn guarded_spans_stop_at_invalid_markup_and_byte_limits() {
             if e.kind == ErrorKind::Incomplete && e.offset == prefix.len()));
     }
 }
+
+#[test]
+fn exact_documents_supersede_partial_scans_and_include_the_epilog() {
+    let body = "<Label>測</Label><!--tail--><?ok?>".as_bytes();
+    for split in 0..body.len() {
+        let mut stream = Decoder::default().stream();
+        stream.receive(&body[..split]).unwrap();
+        if split < "<Label>測</Label>".len() {
+            assert!(stream.try_next::<Label>().unwrap().is_none());
+        }
+        assert!(stream.next_exact::<Label>(body.len()).unwrap().is_none());
+        assert_eq!(stream.remaining(), &body[..split]);
+        stream.receive(&body[split..]).unwrap();
+        stream.receive(b"<Label>next</Label>\xff").unwrap();
+        assert_eq!(
+            stream.next_exact::<Label>(body.len()).unwrap().unwrap().0,
+            "測"
+        );
+        assert_eq!(stream.try_next::<Label>().unwrap().unwrap().0, "next");
+        assert_eq!(stream.remaining(), b"\xff");
+    }
+}
+
+#[test]
+fn exact_size_rejection_is_recoverable_but_document_failure_is_terminal() {
+    let input = b"<Label>x</Label>";
+    let mut stream = Decoder::builder()
+        .limits(Limits {
+            bytes: input.len(),
+            ..Limits::default()
+        })
+        .build()
+        .unwrap()
+        .stream();
+    stream.receive(input).unwrap();
+    for len in [0, input.len() + 1, usize::MAX] {
+        assert!(
+            matches!(stream.next_exact::<Label>(len), Err(DecodeError::Xml(e)) if e.kind == ErrorKind::Limit)
+        );
+        assert_eq!(stream.remaining(), input);
+    }
+    assert_eq!(
+        stream.next_exact::<Label>(input.len()).unwrap().unwrap().0,
+        "x"
+    );
+    stream.finish().unwrap();
+
+    for document in [
+        b"<Label>x".as_slice(),
+        b"<Label/><Label/>",
+        b"<Other/>",
+        b"<Label>\xff</Label>",
+    ] {
+        let mut stream = Decoder::default().stream();
+        stream.receive(document).unwrap();
+        stream.receive(b"</Label>").unwrap();
+        let err = stream.next_exact::<Label>(document.len()).err().unwrap();
+        assert_eq!(stream.try_next::<Label>().err(), Some(err));
+        assert_eq!(stream.next_exact::<Label>(0).err(), Some(err));
+        assert_eq!(stream.receive(b""), Err(err));
+        assert_eq!(stream.finish(), Err(err));
+        assert_eq!(stream.remaining(), [document, b"</Label>"].concat());
+    }
+}
+
+#[test]
+fn dispatch_retries_model_errors_but_latches_invalid_xml() {
+    #[xml(name = "Label")]
+    struct Number(u32);
+    let mut stream = Decoder::default().stream();
+    stream
+        .receive(b"<Label>abc</Label><Label>123</Label>")
+        .unwrap();
+    assert!(matches!(
+        stream.try_next::<Number>(),
+        Err(DecodeError::Value(_))
+    ));
+    assert_eq!(stream.try_next::<Label>().unwrap().unwrap().0, "abc");
+    assert_eq!(stream.try_next::<Number>().unwrap().unwrap().0, 123);
+    stream.finish().unwrap();
+
+    for bad in [
+        b"<Other>&bad;</Other>".as_slice(),
+        b"<Other><a/></Wrong>",
+        b"<Other a='1' a='2'/>",
+    ] {
+        let mut stream = Decoder::default().stream();
+        stream.receive(bad).unwrap();
+        let err = stream.try_next::<Label>().err().unwrap();
+        assert!(matches!(err, DecodeError::Xml(_)));
+        assert_eq!(stream.receive(b""), Err(err));
+        assert_eq!(stream.remaining(), bad);
+    }
+}
+
+#[test]
+fn dispatch_never_calls_user_code_on_a_speculative_boundary() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use xml::{ElementReader, Match, Name, XmlDecode, XmlElement};
+    static CALLS: AtomicUsize = AtomicUsize::new(0);
+    struct Hook(String);
+    impl XmlElement for Hook {
+        fn element_name(&self) -> Name<'_> {
+            "Hook".into()
+        }
+        fn match_name(name: Name<'_>) -> Match {
+            if name == "Hook".into() {
+                Match::Exact
+            } else {
+                Match::None
+            }
+        }
+    }
+    impl<'de> XmlDecode<'de> for Hook {
+        fn xml_decode(e: &mut ElementReader<'de, '_>) -> Result<Self, DecodeError> {
+            CALLS.fetch_add(1, Ordering::Relaxed);
+            e.text().map(Self)
+        }
+    }
+    let mut stream = Decoder::default().stream();
+    let input = b"<Hook><![CDATA[</Hook>]]></Hook>";
+    for byte in &input[..input.len() - 1] {
+        stream.receive(&[*byte]).unwrap();
+        assert!(stream.try_next::<Hook>().unwrap().is_none());
+        assert!(stream.next_exact::<Hook>(input.len()).unwrap().is_none());
+    }
+    assert_eq!(CALLS.load(Ordering::Relaxed), 0);
+    stream.receive(b">").unwrap();
+    assert_eq!(stream.try_next::<Hook>().unwrap().unwrap().0, "</Hook>");
+    assert_eq!(CALLS.load(Ordering::Relaxed), 1);
+    stream.finish().unwrap();
+}

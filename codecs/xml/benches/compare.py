@@ -54,6 +54,7 @@ def main():
     scope = parser.add_mutually_exclusive_group()
     scope.add_argument("--service-only", action="store_true")
     scope.add_argument("--xsi-only", action="store_true")
+    scope.add_argument("--dispatch-only", action="store_true")
     scope.add_argument("--scanner-only", action="store_true")
     scope.add_argument("--receive-only", action="store_true")
     scope.add_argument("--fields-only", action="store_true")
@@ -61,6 +62,8 @@ def main():
     if args.pairs < 1:
         parser.error("--pairs must be positive")
     flags = []
+    if args.dispatch_only:
+        flags.append("--dispatch-only")
     if args.scanner_only:
         flags.append("--scanner-only")
     if args.receive_only:
