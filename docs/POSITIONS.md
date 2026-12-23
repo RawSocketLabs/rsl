@@ -43,3 +43,4 @@ Use `Label::literal(bytes)` and `Label::pointer(target)` to construct labels wit
 | The field normally names the element. A wrapped field names the wrapper and the nested value names the payload. | Firm | 1 | [Generic SOAP envelope](../codecs/xml/DESIGN.md#typed-operation) |
 | Decode returns the domain type. Capture returns metadata for the whole document, including nested extensions. | Working | 1 | [Vendor reply and retention policies](../codecs/xml/DESIGN.md#runtime-and-policy) |
 | Root namespace declarations are opt-in per binding through `Encoder::root_prefix`. Existing `prefix` placement stays local. | Firm | 1 | [Root namespace declarations](../codecs/xml/DESIGN.md#root-namespace-declarations) |
+| `QName` owns the local name and shares the namespace URI per binding. Messages support `next_owned` without input lifetimes. | Firm | 2 | [SOAP fault and xsi:type](../codecs/xml/DESIGN.md#namespace-aware-qname-scalars) |

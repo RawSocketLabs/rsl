@@ -107,6 +107,145 @@ a new fault with a known SOAP code, pair the spelling with
 so a protocol that interprets arbitrary QName values needs their namespace
 context at the point of use.
 
+### Namespace-aware QName scalars
+
+```rust
+#[xml(ns = SOAP, rename_all = Case::Pascal)]
+struct Code {
+    value: QName,
+}
+
+let code = Code { value: QName::new(SOAP, "Receiver")? };
+let wire = Encoder::new().root_prefix(SOAP, "s")?.to_vec(&code)?;
+assert_eq!(Code::decode_exact(&wire)?.value.name(), Name::new(SOAP, "Receiver"));
+```
+
+**Ownership approved, implementation pending.** `QName` owns its local name and
+shares the namespace URI across values resolved from the same binding. A message
+returned by `stream.next_owned::<Code>()?` can stay in a queue while the stream
+receives more bytes.
+
+The field type opts into namespace resolution.
+Existing strings, including those containing colons, keep their existing behavior.
+Use the same type for an attribute, simple content or a named child.
+
+```rust
+#[xml(ns = "urn:items")]
+struct Payload {
+    #[xml(attribute, ns = XSI, name = "type")]
+    kind: Option<QName>,
+
+    #[xml(text)]
+    item: QName,
+}
+```
+
+For `<Payload xmlns="urn:items" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:type="d:Camera" xmlns:d="urn:devices">Lens</Payload>`,
+the type is `{urn:devices}Camera` and the item is `{urn:items}Lens`. The
+attribute name and its QName value use independent lookups. A late declaration on the same start tag applies
+to both.
+
+#### Public surface
+
+- `QName::new(namespace: &str, local: &str) -> Result<QName, ValueError>` validates
+  the NCName and namespace characters. The empty URI means no namespace.
+  Reject the namespace declaration URI. The XML URI always uses `xml`.
+- `QName::name(&self) -> Name<'_>` borrows the expanded name. Provide
+  `TryFrom<Name<'_>>` through the same validator. Equality and hashing use the
+  URI and local name verbatim. Prefix spelling has no part in identity.
+- Implement `XmlDecodeValue`, `XmlEncodeValue`, `XmlDecode` and `XmlEncode` for
+  scalar and content positions. The enclosing field supplies the element name.
+  No blanket `XmlElement`, standalone lexical `FromStr` or prefix-bearing `Display`.
+- Keep storage private. Sharing the URI prevents a long declaration from
+  being copied for every short token. Prefer shared ownership with atomics on
+  targets that support it and `Rc` elsewhere. Verify `Send + Sync` for owned
+  messages on pointer-atomic targets. Avoid changing ordinary reader storage
+  solely for this feature. A lazy per-declaration conversion is sufficient.
+- A lifetime-bearing alternative could borrow an unchanged local name.
+  It would propagate lifetimes through envelopes and complicate owned streaming
+  while still needing storage for normalized values. Reconsider after measuring
+  QName-heavy feeds.
+
+#### Decoding contract
+
+Follow [XSD QName lexical mapping](https://www.w3.org/TR/xmlschema11-2/#QName)
+and the crate's XML 1.0 name rules. Resolve after reference expansion, line
+normalization and concatenation of text and CDATA. Trim XML whitespace at both
+ends. Reject interior whitespace, an empty token, multiple colons, empty parts
+and invalid NCNames. Do not apply Unicode case folding or normalization.
+
+Resolve a prefix against the nearest active declaration on the **value owner**.
+An unprefixed value uses the effective default namespace, including in an
+attribute value. A reset or absent default yields the empty URI. An unprefixed
+attribute *name* still has no namespace. Treat `xml` as predefined, reject
+`xmlns:` and reject undeclared prefixes. Never resolve against the Rust type's
+configured namespace or the encoder's preferences.
+
+Keep existing scalar implementations source-compatible. Add a provided
+`XmlDecodeValue::decode_value_in(text: Cow<'de, str>, scope: ValueScope<'_>)`
+returning `Result<Self, ValueError>`. Its default calls `decode_value(text)`.
+Expose `scope.resolve_qname(&str) -> Result<QName, ValueError>` for custom
+domain codecs. The view cannot outlive the owner. Context-free
+`QName::decode_value` returns `ValueError::MissingNamespaceContext`, even for
+bare tokens whose default namespace is unknown. Use `ValueError::Invalid` for
+bad syntax and `ValueError::UnboundPrefix` for missing bindings. Keep located
+errors attached to the owning field. Model conversion failures follow the
+existing peek/retry and consuming stream rules.
+
+The current simple-text and event end paths pop bindings before conversion.
+Retain the closed owner's bindings until its typed callback returns, including
+a handwritten attribute read after text. Restore the parent before reading a
+sibling, including self-closing elements and failure paths. Keep ordinary pull
+reader end-event semantics. Pass the scope through attribute, text, named
+child, flattened, nullable, repeated and list-item decoding. A list uses one
+owner scope for all tokens. Existing raw string adapters remain context-free.
+
+#### Encoding and replay
+
+Add `ValueWriter::qname(Name<'_>) -> Result<(), EncodeError>`. A QName codec
+requests a lexical token from the current element. Stage needed declarations
+with the scalar, then commit the declarations and escaped value together.
+The attribute path must plan the attribute name and value together. Collect
+all list tokens before sealing the tag. Reject context-free rendering with
+`EncodeError::MissingNamespaceContext`. Preserve the inline path for ordinary
+values and the existing rollback contract for document encoding.
+
+1. Honor a matching `root_prefix` or `prefix` preference within the active scope.
+   Reuse an effective nonempty binding for the URI when no preference applies.
+   Otherwise allocate a deterministic free prefix (`q`, `q1`, …) on the owner.
+   Reserve element, attribute, preferred and staged prefixes together. Declare
+   each binding once. Avoid changing a default namespace to spell a QName.
+2. A nonempty URI always emits a prefixed token on fresh output. An empty URI
+   emits a bare local name only under an empty default. If the owner is sealed,
+   use only bindings already in scope. Return `EncodeError::NamespaceConflict`
+   when a declaration or reset cannot be made safely. Never rewrite a restored
+   binding that may be used by unknown content.
+3. Exact capture forwards bytes unchanged. Preserved replay may reuse lexical
+   spelling only after resolving it against the output scope and confirming
+   the same expanded name. Re-render semantically when relocation changes the
+   binding. Apply this rule to `Preserved<QName>` too, including detached
+   values. Its current raw-only encoder needs a contextual replay hook.
+   Explicit `RawText` remains opaque. Semantic replay can choose fresh prefixes.
+
+#### Acceptance cases
+
+| Input or operation | Expected result |
+| --- | --- |
+| `<Code xmlns:p="A"><Value xmlns:p="B">p:<![CDATA[X]]></Value></Code>` | Content resolves to `{B}X` on both text paths. A following sibling inherits A. |
+| `<v xmlns="U" a="T"> T </v>` | Both values resolve to `{U}T`. Attribute name is `{}a`. |
+| `<v xmlns="" a="p&#58;T" xmlns:p="U">T</v>` | Attribute value is `{U}T`, text is `{}T`, even if the attribute is read last. |
+| `xml:lang`, `a:b:c`, `:T`, `p:`, `p: T`, unbound `z:T` | Only the predefined XML name succeeds without declarations. |
+| SOAP `env:Receiver` read from one envelope and written with `root_prefix(SOAP, "s")` | Output contains `s:Receiver`. Decode under every byte split preserves identity. |
+| Two QName attributes and a list sharing one URI, with `q` already taken | One new declaration, no duplicate or shadowed assignment. |
+| Preserved child rebinds a root prefix, then a sibling uses the root binding | Both values retain their respective URIs. A detached preserved value cannot emit stale text. |
+| Queue a decoded `Code`, drain another frame and drop the stream | The queued value still exposes the original URI and local name. |
+| Long URI, thousands of repeated names | Storage scales with URI bytes plus tokens. Measure allocations and ordinary scalar throughput. |
+
+SOAP fault code membership, QName-based enum discrimination, arbitrary
+`xsi:type` dispatch and namespace lookup on detached document nodes remain
+separate work. [SOAP fault and subcode rules](https://www.w3.org/TR/soap12-part1/#soapfault)
+belong to the protocol layer.
+
 ## Mapping contract
 
 `#[xml]` emits both directions and a builder. `read_only` emits decoding, `write_only` emits encoding and `no_builder` disables builder generation. Types retain ordinary literals and unit constructors. Builders check required fields and representation limits. Protocol-level checks belong to the enclosing protocol.
