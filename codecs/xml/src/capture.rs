@@ -156,6 +156,45 @@ pub(crate) struct Node<'a> {
     pub retained: bool,
 }
 
+impl Node<'_> {
+    /// Called only when a retained child would grow a full vector.
+    fn reserve_child(&mut self, siblings: &[Node<'_>]) {
+        let Some(previous) = siblings.last() else {
+            return;
+        };
+        let width = previous.children.len();
+        let len = self.children.len();
+        match len {
+            // Keep leaves allocation-free and avoid guessing wide rows on the first child.
+            0 if (5..=8).contains(&width) && previous.tag.name() == self.tag.name() => {
+                self.children.reserve_exact(width);
+            }
+            8 | 16 => {
+                let [.., older, _] = siblings else { return };
+                let earlier = older.children.len();
+
+                // Both rows must have crossed this boundary. Allow one slot of
+                // rounding for jitter, but leave larger jumps to Vec growth.
+                if width > len
+                    && earlier > len
+                    && width.max(earlier) <= len + len / 2
+                    && previous.tag.name() == self.tag.name()
+                    && older.tag.name() == self.tag.name()
+                {
+                    let target = width.max(earlier).next_multiple_of(2);
+                    self.children.reserve_exact(target - len);
+                }
+            }
+            // A missed wide prediction rejoins ordinary growth. A previous
+            // width of 5..=8 can instead produce e.g. 5 -> 10 -> 20.
+            _ if len > 8 && !len.is_power_of_two() && width > 8 => {
+                self.children.reserve_exact(len.next_power_of_two() - len);
+            }
+            _ => {}
+        }
+    }
+}
+
 #[derive(Debug, Default)]
 pub(crate) struct Capture<'a> {
     /// Remaining entry budget shared by all scopes.
@@ -271,15 +310,10 @@ impl<'a> Capture<'a> {
             if !ignore && self.fidelity != Fidelity::Exact {
                 let (parent, ancestors) = self.stack.split_last_mut().unwrap();
 
-                // Wait for the first retained child so leaves never reserve storage.
-                // Predict only the first growth beyond four slots. Clamping a much
-                // wider sibling to eight overallocates on alternating wide and short rows.
-                if parent.children.is_empty() {
-                    if let Some(previous) = ancestors.last().and_then(|n| n.children.last()) {
-                        let width = previous.children.len();
-                        if (5..=8).contains(&width) && previous.tag.name() == parent.tag.name() {
-                            parent.children.reserve_exact(width);
-                        }
+                let len = parent.children.len();
+                if len == parent.children.capacity() && len < 32 {
+                    if let Some(owner) = ancestors.last() {
+                        parent.reserve_child(&owner.children);
                     }
                 }
                 parent.retained |= node.retained;
@@ -452,6 +486,56 @@ mod tests {
             capture.open(&other, 0, &[]);
             capture.close(Vec::new(), Fidelity::Preserved, false);
             assert_eq!(capture.stack[1].children.capacity(), capacity);
+        }
+    }
+
+    #[test]
+    fn wide_hints_bound_capacity_and_growth_even_after_a_miss() {
+        fn tag(input: &'static [u8]) -> Element<'static> {
+            let Some(Event::Start(tag)) = Reader::new(input).next_event().unwrap() else {
+                panic!()
+            };
+            tag
+        }
+        let row = tag(br#"<row xmlns="urn:r">"#);
+        let alias = tag(br#"<a:row xmlns:a="urn:r">"#);
+        let other = tag(br#"<row xmlns="urn:other">"#);
+        for (first, second, a, b, width, expected, growths) in [
+            (&row, &alias, 9, 9, 8, 8, 2),
+            (&row, &alias, 9, 9, 9, 10, 3),
+            (&row, &alias, 12, 9, 10, 12, 3),
+            (&row, &alias, 9, 13, 10, 16, 3),
+            (&row, &alias, 9, 10, 11, 16, 4),
+            (&row, &alias, 17, 18, 17, 18, 4),
+            (&row, &alias, 17, 17, 19, 32, 5),
+            (&row, &alias, 24, 17, 17, 24, 4),
+            (&row, &alias, 17, 25, 17, 32, 4),
+            (&row, &alias, 16, 17, 17, 32, 4),
+            (&row, &alias, 17, 5, 17, 20, 3),
+            (&other, &alias, 17, 17, 17, 32, 4),
+            (&alias, &other, 17, 17, 17, 32, 4),
+        ] {
+            let mut capture = Capture::new(0);
+            capture.open(&other, 0, &[]);
+            for (position, (name, count)) in [(first, a), (second, b), (&row, width)]
+                .into_iter()
+                .enumerate()
+            {
+                capture.open(name, position, &[]);
+                let mut changes = 0;
+                let mut capacity = 0;
+                for i in 0..count {
+                    capture.open(&other, i, &[]);
+                    capture.close(Vec::new(), Fidelity::Preserved, false);
+                    let next = capture.stack[1].children.capacity();
+                    changes += usize::from(next != capacity);
+                    capacity = next;
+                }
+                if position == 2 {
+                    assert_eq!((capacity, changes), (expected, growths), "{a}/{b}/{width}");
+                }
+                capture.close(Vec::new(), Fidelity::Preserved, false);
+            }
         }
     }
 }

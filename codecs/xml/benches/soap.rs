@@ -212,17 +212,33 @@ fn preserved_rows() {
     }
 
     for (case, widths) in [
-        ("small", [4, 4]),
-        ("repeat", [5, 5]),
-        ("wide", [17, 17]),
-        ("uneven", [17, 1]),
-        ("edge", [8, 1]),
+        ("small", &[4, 4][..]),
+        ("repeat", &[5, 5]),
+        ("wide", &[17, 17]),
+        ("uneven", &[17, 1]),
+        ("edge", &[8, 1]),
+        ("rounded", &[9, 10]),
+        ("jitter", &[17, 18]),
+        ("jump", &[5, 17]),
+        ("ramp", &(1..=32).collect::<Vec<_>>()),
     ] {
-        let pair = widths.map(|width| format!("<row>{}</row>", "<x>0&#49;</x>".repeat(width)));
-        let input = format!("<Rows>{}</Rows>", pair.concat().repeat(64));
+        let widths: Vec<_> = widths.iter().copied().cycle().take(128).collect();
+        let mut input = String::from("<Rows>");
+        for &width in &widths {
+            input.push_str("<row>");
+            for _ in 0..width {
+                input.push_str("<x>0&#49;</x>");
+            }
+            input.push_str("</row>");
+        }
+        input.push_str("</Rows>");
         let bytes = input.as_bytes();
         let captured = Rows::capture_exact(bytes).unwrap();
         assert_eq!(captured.to_bytes().unwrap(), bytes);
+        assert_eq!(captured.row.len(), widths.len());
+        for (row, width) in captured.row.iter().zip(widths) {
+            assert_eq!(row.x, vec![1; width]);
+        }
         bench(&format!("captureRows_{case}"), bytes.len(), || {
             Rows::capture_exact(bb(bytes)).unwrap()
         });

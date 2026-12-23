@@ -609,3 +609,41 @@ fn generated_child_between_preserved_fields_keeps_its_own_fragment() {
         r#"<Record><a>01</a><b>03</b><c>04</c><generated xmlns="">2</generated></Record>"#
     );
 }
+
+#[test]
+fn changing_row_widths_preserve_values_and_extension_positions() {
+    use std::fmt::Write;
+
+    #[xml(fidelity=Fidelity::Preserved, extensions=Policy::Preserve)]
+    struct Batch {
+        row: Vec<Row>,
+    }
+
+    #[xml]
+    struct Row {
+        x: Vec<u32>,
+    }
+
+    let widths = [9, 10, 11, 17, 18, 21, 0, 5, 17];
+    let mut input = String::from(r#"<Batch xmlns:v="urn:vendor">"#);
+    for width in widths {
+        input.push_str("<row>");
+        for i in 0..width {
+            if i == 18 {
+                input.push_str("<v:marker/>");
+            }
+            write!(input, "<x>{i}&#49;</x>").unwrap();
+        }
+        input.push_str("</row>");
+    }
+    input.push_str("</Batch>");
+    let captured = Batch::capture_exact(input.as_bytes()).unwrap();
+    assert_eq!(captured.row.len(), widths.len());
+    for (row, width) in captured.row.iter().zip(widths) {
+        assert_eq!(row.x, (0..width).map(|i| i * 10 + 1).collect::<Vec<_>>());
+    }
+    assert_eq!(
+        captured.to_xml().unwrap(),
+        input.replace("<row></row>", "<row/>")
+    );
+}
