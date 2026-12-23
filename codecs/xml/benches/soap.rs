@@ -63,6 +63,7 @@ fn main() {
     namespaces();
     repeated_attributes();
     attribute_lookup();
+    writer_lookup();
     primitives();
 }
 /// Exercise full-width integer formatting and strings larger than the inline buffer.
@@ -324,5 +325,101 @@ fn attribute_lookup() {
         };
         assert_eq!(reject(), xml::ErrorKind::Duplicate);
         bench(&format!("attr_duplicate_{name}"), input.len(), reject);
+    }
+}
+
+/// Measure complete documents including configured prefix selection.
+fn writer_lookup() {
+    use xml::{ElementWriter, EncodeError, Encoder, Match, Name, XmlElement, XmlEncode};
+
+    struct Row(Vec<(String, String)>);
+    impl XmlEncode for Row {
+        fn xml_encode(&self, out: &mut ElementWriter<'_>) -> Result<(), EncodeError> {
+            for (uri, local) in &self.0 {
+                out.attribute((uri.as_str(), local.as_str()), "x")?;
+            }
+            Ok(())
+        }
+    }
+    struct Rows(Row, usize);
+    impl XmlElement for Rows {
+        fn element_name(&self) -> Name<'_> {
+            Name::new("", "rows")
+        }
+        fn match_name(name: Name<'_>) -> Match {
+            if name == Name::new("", "rows") {
+                Match::Exact
+            } else {
+                Match::None
+            }
+        }
+    }
+    impl XmlEncode for Rows {
+        fn xml_encode(&self, out: &mut ElementWriter<'_>) -> Result<(), EncodeError> {
+            for _ in 0..self.1 {
+                out.element("row", &self.0)?;
+            }
+            Ok(())
+        }
+    }
+    let mut configured = Encoder::new();
+    for i in (0..64).rev() {
+        configured = configured
+            .prefix(&format!("urn:{i:02}"), &format!("p{i}"))
+            .unwrap();
+    }
+    for (case, width, count, encoder) in [
+        ("siblings", 1, 256, Encoder::new()),
+        ("generated", 64, 16, Encoder::new()),
+        (
+            "preferred",
+            64,
+            16,
+            Encoder::new().prefix("urn:00", "p").unwrap(),
+        ),
+        ("repeated", 64, 16, configured.clone()),
+        ("mixed", 64, 16, configured),
+    ] {
+        let names = (0..width)
+            .map(|i| {
+                let uri = match case {
+                    "siblings" => String::new(),
+                    "mixed" => format!("urn:{i:02}"),
+                    _ => "urn:00".into(),
+                };
+                (uri, format!("a{i:03}"))
+            })
+            .collect();
+        let rows = Rows(Row(names), count);
+        let mut out = encoder.to_vec(&rows).unwrap();
+        scan(&out);
+        bench(&format!("writer_{case}"), out.len(), || {
+            out.clear();
+            encoder.encode_into(bb(&rows), &mut out).unwrap();
+            bb(&out);
+        });
+    }
+
+    let keys = (0..512).map(|i| format!("a{i:03}")).collect::<Vec<_>>();
+    let mut out = Vec::new();
+    for width in [16, 17, 512] {
+        let mut write = || {
+            out.clear();
+            let mut writer = Writer::new(&mut out);
+            writer.start("r").unwrap();
+            for key in bb(&keys[..width]) {
+                writer.attribute(key.as_str(), "x").unwrap();
+            }
+            assert_eq!(
+                writer.attribute("a000", "x").unwrap_err().kind,
+                xml::ErrorKind::Duplicate
+            );
+            writer.attribute("ok", "x").unwrap();
+            writer.end().unwrap();
+            writer.finish().unwrap();
+            bb(&out).len()
+        };
+        let bytes = write();
+        bench(&format!("writer_recover_{width}"), bytes, write);
     }
 }

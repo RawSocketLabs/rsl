@@ -364,3 +364,84 @@ fn namespace_aliases_still_conflict_after_probe_limit() {
     let input = format!("{start} alias:id='v'/>");
     assert_eq!(drain(Reader::new(input.as_bytes())), Err(K::Duplicate));
 }
+
+#[test]
+fn writer_reuses_attribute_storage_across_growth_and_duplicate_errors() {
+    let mut bytes = b"prefix".to_vec();
+    let mut writer = Writer::new(&mut bytes);
+    writer.start("root").unwrap();
+    for width in [16, 17, 32, 65, 512, 1] {
+        writer.start("row").unwrap();
+        for i in 0..width {
+            writer.attribute(format!("a{i:03}").as_str(), "x").unwrap();
+        }
+        for key in ["a000".to_owned(), format!("a{:03}", width - 1)] {
+            let error = writer.attribute(key.as_str(), "bad").unwrap_err();
+            assert_eq!(error.kind, K::Duplicate);
+        }
+        writer.attribute(("urn:a", "値"), "a").unwrap();
+        writer.attribute(("urn:b", "値"), "b").unwrap();
+        assert_eq!(
+            writer.attribute(("urn:a", "値"), "bad").unwrap_err().kind,
+            K::Duplicate
+        );
+        writer.attribute("ok", "&").unwrap();
+        writer.end().unwrap();
+    }
+    writer.end().unwrap();
+    writer.finish().unwrap();
+    assert!(bytes.starts_with(b"prefix"));
+    let mut reader = Reader::with_limits(
+        &bytes[6..],
+        Limits {
+            attributes: 1024,
+            ..Limits::default()
+        },
+    );
+    let mut widths = Vec::new();
+    while let Some(event) = reader.next_event().unwrap() {
+        if let Event::Start(row) = event {
+            if row.name().local == "row" {
+                assert_eq!(row.attribute(("urn:a", "値")), Some("a"));
+                assert_eq!(row.attribute(("urn:b", "値")), Some("b"));
+                assert_eq!(row.attribute("ok"), Some("&"));
+                widths.push(row.attributes.len() - 3);
+            }
+        }
+    }
+    assert_eq!(widths, [16, 17, 32, 65, 512, 1]);
+}
+
+#[test]
+fn writer_falls_back_when_distinct_namespaces_share_a_local_name() {
+    // Exhaust probes both during the initial build and after it succeeds.
+    for distinct in [0, 17] {
+        let mut bytes = Vec::new();
+        let mut writer = Writer::new(&mut bytes);
+        writer.start("r").unwrap();
+        for i in 0..distinct {
+            writer.attribute(format!("a{i:03}").as_str(), "x").unwrap();
+        }
+        for i in 0..32 {
+            writer
+                .attribute((format!("urn:{i}").as_str(), "id"), "v")
+                .unwrap();
+        }
+        for i in [0, 12, 16, 31] {
+            let err = writer
+                .attribute((format!("urn:{i}").as_str(), "id"), "bad")
+                .unwrap_err();
+            assert_eq!(err.kind, K::Duplicate);
+        }
+        if distinct > 0 {
+            assert_eq!(
+                writer.attribute("a000", "bad").unwrap_err().kind,
+                K::Duplicate
+            );
+        }
+        writer.attribute("id", "ok").unwrap();
+        writer.end().unwrap();
+        writer.finish().unwrap();
+        assert_eq!(drain(Reader::new(&bytes)), Ok(()));
+    }
+}

@@ -246,3 +246,45 @@ fn configured_prefixes_survive_intervening_namespaces() {
         "ok"
     );
 }
+
+#[test]
+fn configured_prefix_lookup_preserves_spelling_and_generated_collisions() {
+    #[xml(ns = "urn:7")]
+    struct Record {
+        #[xml(attribute, ns = "urn:other")]
+        id: u8,
+
+        #[xml(attribute, ns = "urn:7")]
+        same: u8,
+
+        #[xml(attribute, ns = "urn:2")]
+        a: u8,
+
+        #[xml(attribute, ns = "urn:2")]
+        b: u8,
+
+        #[xml(ns = "urn:7")]
+        child: u8,
+    }
+    let value = Record {
+        id: 1,
+        same: 2,
+        a: 3,
+        b: 4,
+        child: 5,
+    };
+    for count in [8, 9, 64] {
+        let mut encoder = xml::Encoder::new().prefix("urn:0", "a1").unwrap();
+        for i in (1..count).rev() {
+            encoder = encoder
+                .prefix(&format!("urn:{i}"), &format!("p{i}"))
+                .unwrap();
+        }
+        let output = encoder.to_xml(&value).unwrap();
+        assert_eq!(
+            output,
+            r#"<p7:Record xmlns:p7="urn:7" xmlns:a1_="urn:other" a1_:id="1" p7:same="2" xmlns:p2="urn:2" p2:a="3" p2:b="4"><p7:child>5</p7:child></p7:Record>"#
+        );
+        assert_eq!(Record::decode_exact(output.as_bytes()).unwrap().child, 5);
+    }
+}

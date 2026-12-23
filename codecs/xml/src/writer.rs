@@ -21,9 +21,6 @@ struct Frame {
     /// Most recent element declaration in scope, skipping inheriting frames.
     scope: Option<usize>,
 
-    /// Expanded attribute names, retained until the start tag closes.
-    attributes: Vec<(String, String)>,
-
     /// A restored start tag already contains its complete attribute set.
     restored: bool,
 
@@ -31,9 +28,91 @@ struct Frame {
     pending: bool,
 }
 
+/// Duplicate checks need only the current open start tag. Local names are
+/// unescaped and stay at fixed output offsets until the tag is sealed.
+#[derive(Default)]
+struct Attributes {
+    /// Namespace URI and emitted local name range in insertion order.
+    names: Vec<(String, core::ops::Range<usize>)>,
+
+    /// One-based name positions. Empty on small tags or after probe exhaustion.
+    slots: Vec<usize>,
+}
+
+impl Attributes {
+    fn clear(&mut self) {
+        self.names.clear();
+        self.slots.clear();
+    }
+
+    /// Reserve the next position only after ruling out an exact duplicate.
+    fn check(&mut self, out: &[u8], name: Name<'_>) -> Result<(), K> {
+        let names = &self.names;
+        let count = names.len();
+        let duplicate = |i: usize| {
+            let (uri, range) = &names[i];
+            &out[range.clone()] == name.local.as_bytes() && uri == name.namespace
+        };
+
+        // Grow at half capacity. Rebuild only when crossing a size boundary.
+        if (count == 16 && self.slots.is_empty()) || (count > 16 && count == self.slots.len() / 2) {
+            self.slots.clear();
+            self.slots.resize(count * 4, 0);
+            for (i, (_, range)) in names.iter().enumerate() {
+                if !Self::insert(&mut self.slots, &out[range.clone()], i, |_| false)? {
+                    self.slots.clear();
+                    break;
+                }
+            }
+        }
+        if !self.slots.is_empty() {
+            if Self::insert(&mut self.slots, name.local.as_bytes(), count, duplicate)? {
+                return Ok(());
+            }
+            self.slots.clear();
+        }
+        if (0..count).any(duplicate) {
+            return Err(K::Duplicate);
+        }
+        Ok(())
+    }
+
+    /// A collision never establishes identity. Fall back to scanning the whole
+    /// tag if a name cannot be placed within twelve probes.
+    fn insert(
+        slots: &mut [usize],
+        local: &[u8],
+        position: usize,
+        duplicate: impl Fn(usize) -> bool,
+    ) -> Result<bool, K> {
+        // FNV-1a spreads numbered local names across the low bits of the table index.
+        let mut hash = local.iter().fold(2_166_136_261usize, |h, &b| {
+            (h ^ usize::from(b)).wrapping_mul(16_777_619)
+        });
+        for step in 1..=12 {
+            let slot = &mut slots[hash & (slots.len() - 1)];
+            if *slot == 0 {
+                *slot = position + 1;
+                return Ok(true);
+            }
+            if duplicate(*slot - 1) {
+                return Err(K::Duplicate);
+            }
+            hash = hash.wrapping_add(step);
+        }
+        Ok(false)
+    }
+}
+
 /// Writes a single document to a caller-owned buffer, appending to existing bytes.
 /// Generated prefixes are scoped to their declaring tag.
 pub struct Writer<'a> {
+    /// Reusable storage for the sole pending start tag.
+    attributes: Attributes,
+
+    /// Last explicit URI match in the immutable writer settings.
+    recent: Option<usize>,
+
     /// Output settings.
     pub(crate) options: Encoder,
 
@@ -65,13 +144,19 @@ pub(crate) fn escape(out: &mut Vec<u8>, s: &str, attr: bool) {
     }
 }
 
+/// Small prefix lists are faster to scan than to sort and binary search.
+const LINEAR_PREFIX_LIMIT: usize = 8;
+
 impl<'a> Writer<'a> {
     /// Append a new document.
     #[must_use]
     pub fn new(out: &'a mut Vec<u8>) -> Self {
         Self::configured(out, Encoder::default())
     }
-    pub(crate) fn configured(out: &'a mut Vec<u8>, options: Encoder) -> Self {
+    pub(crate) fn configured(out: &'a mut Vec<u8>, mut options: Encoder) -> Self {
+        if options.prefixes.len() > LINEAR_PREFIX_LIMIT {
+            options.prefixes.sort_unstable_by(|a, b| a.0.cmp(&b.0));
+        }
         if options.declaration {
             out.extend_from_slice(br#"<?xml version="1.0" encoding="UTF-8"?>"#);
             if options.indent > 0 {
@@ -79,6 +164,8 @@ impl<'a> Writer<'a> {
             }
         }
         Self {
+            attributes: Attributes::default(),
+            recent: None,
             options,
             breaks: Vec::new(),
             out,
@@ -104,7 +191,7 @@ impl<'a> Writer<'a> {
         let Some(f) = self
             .stack
             .last_mut()
-            .filter(|f| !f.restored && f.pending && f.attributes.is_empty())
+            .filter(|f| !f.restored && f.pending && self.attributes.names.is_empty())
         else {
             return Err(self.error(K::State));
         };
@@ -141,23 +228,44 @@ impl<'a> Writer<'a> {
         if let Some(f) = self.stack.last_mut().filter(|f| f.pending) {
             self.out.push(b'>');
             f.pending = false;
-            f.attributes = Vec::new();
+            self.attributes.clear();
         }
     }
-    fn binding(&mut self, prefix: &str, ns: &str) {
-        self.out.extend_from_slice(b" xmlns:");
-        self.out.extend_from_slice(prefix.as_bytes());
-        self.out.extend_from_slice(b"=\"");
-        escape(self.out, ns, true);
-        self.out.push(b'"');
+    fn binding(out: &mut Vec<u8>, prefix: &str, ns: &str) {
+        out.extend_from_slice(b" xmlns:");
+        out.extend_from_slice(prefix.as_bytes());
+        out.extend_from_slice(b"=\"");
+        escape(out, ns, true);
+        out.push(b'"');
     }
 
-    fn element_prefix(&self, ns: &str) -> Cow<'static, str> {
-        if let Some((_, prefix)) = self.options.prefixes.iter().find(|(uri, _)| uri == ns) {
-            return Cow::Owned(prefix.clone());
+    fn preferred<'p>(
+        options: &'p Encoder,
+        recent: &mut Option<usize>,
+        ns: &str,
+    ) -> Option<&'p str> {
+        let prefixes = &options.prefixes;
+        let index = recent.filter(|&i| prefixes[i].0 == ns).or_else(|| {
+            if prefixes.len() <= LINEAR_PREFIX_LIMIT {
+                prefixes.iter().position(|p| p.0 == ns)
+            } else {
+                prefixes.binary_search_by(|p| p.0.as_str().cmp(ns)).ok()
+            }
+        })?;
+        *recent = Some(index);
+        Some(&prefixes[index].1)
+    }
+
+    fn element_prefix<'p>(
+        options: &'p Encoder,
+        recent: &mut Option<usize>,
+        ns: &str,
+    ) -> Cow<'p, str> {
+        if let Some(prefix) = Self::preferred(options, recent, ns) {
+            return Cow::Borrowed(prefix);
         }
         let mut prefix = Cow::Borrowed("n");
-        while self.options.prefixes.iter().any(|p| p.1 == prefix) {
+        while options.prefixes.iter().any(|p| p.1 == prefix) {
             prefix.to_mut().push('_');
         }
         prefix
@@ -200,7 +308,7 @@ impl<'a> Writer<'a> {
         let prefix = match n.namespace {
             "" => Cow::Borrowed(""),
             XML => Cow::Borrowed("xml"),
-            ns => self.element_prefix(ns),
+            ns => Self::element_prefix(&self.options, &mut self.recent, ns),
         };
         if !prefix.is_empty() {
             self.out.extend_from_slice(prefix.as_bytes());
@@ -210,7 +318,7 @@ impl<'a> Writer<'a> {
         let name_end = self.out.len();
         if !matches!(n.namespace, "" | XML) && !self.inherits(scope, &prefix, n.namespace) {
             binding = n.namespace.into();
-            self.binding(&prefix, n.namespace);
+            Self::binding(self.out, &prefix, n.namespace);
             scope = Some(self.stack.len());
         }
         self.stack.push(Frame {
@@ -220,7 +328,7 @@ impl<'a> Writer<'a> {
             name_end,
             binding,
             scope,
-            attributes: Vec::new(),
+
             restored: false,
             pending: true,
         });
@@ -242,38 +350,41 @@ impl<'a> Writer<'a> {
         let Some(f) = self.stack.last_mut().filter(|f| f.pending && !f.restored) else {
             return Err(self.error(K::State));
         };
-        if f.attributes
-            .iter()
-            .any(|(uri, l)| l == n.local && uri == n.namespace)
-        {
-            return Err(self.error(K::Duplicate));
-        }
-        f.attributes.push((n.namespace.into(), n.local.into()));
-        let index = f.attributes.len();
+        self.attributes.check(self.out, n).map_err(|kind| Error {
+            kind,
+            offset: self.out.len(),
+        })?;
         match n.namespace {
             "" => self.out.push(b' '),
             XML => self.out.extend_from_slice(b" xml:"),
             ns => {
-                let mut prefix = format!("a{index}");
-                if let Some((_, preferred)) =
-                    self.options.prefixes.iter().find(|(uri, _)| uri == ns)
-                {
-                    prefix.clone_from(preferred);
-                    if !self.out[f.offset + 1..f.name_end]
-                        .starts_with(format!("{prefix}:").as_bytes())
-                        && !f.attributes[..index - 1].iter().any(|a| a.0 == ns)
-                    {
-                        self.binding(&prefix, ns);
-                    }
-                } else {
-                    while self.options.prefixes.iter().any(|p| p.1 == prefix) {
-                        prefix.push('_');
-                    }
-                    self.binding(&prefix, ns);
-                }
-                self.out.extend_from_slice(format!(" {prefix}:").as_bytes());
+                let mut generated;
+                let prefix =
+                    if let Some(preferred) = Self::preferred(&self.options, &mut self.recent, ns) {
+                        let on_element = self.out[f.offset + 1..f.name_end]
+                            .strip_prefix(preferred.as_bytes())
+                            .is_some_and(|rest| rest.starts_with(b":"));
+                        if !on_element && !self.attributes.names.iter().any(|a| a.0 == ns) {
+                            Self::binding(self.out, preferred, ns);
+                        }
+                        preferred
+                    } else {
+                        generated = format!("a{}", self.attributes.names.len() + 1);
+                        while self.options.prefixes.iter().any(|p| p.1 == generated) {
+                            generated.push('_');
+                        }
+                        Self::binding(self.out, &generated, ns);
+                        &generated
+                    };
+                self.out.push(b' ');
+                self.out.extend_from_slice(prefix.as_bytes());
+                self.out.push(b':');
             }
         }
+        let start = self.out.len();
+        self.attributes
+            .names
+            .push((n.namespace.into(), start..start + n.local.len()));
         self.out.extend_from_slice(n.local.as_bytes());
         self.out.extend_from_slice(b"=\"");
         escape(self.out, value, true);
@@ -321,6 +432,9 @@ impl<'a> Writer<'a> {
     /// Rejects an unmatched end.
     pub fn end(&mut self) -> Result<(), Error> {
         let f = self.stack.pop().ok_or_else(|| self.error(K::State))?;
+        if f.pending {
+            self.attributes.clear();
+        }
         if !f.mixed && !f.children.is_empty() {
             let depth = self.stack.len();
             self.breaks
