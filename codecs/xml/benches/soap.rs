@@ -60,6 +60,12 @@ fn main() {
         return;
     }
     println!("case bytes median_ns min_ns max_ns");
+    if std::env::args().any(|arg| arg == "--scanner-only") {
+        stream_spans();
+        stream_closing_tags();
+        receive_buffers();
+        return;
+    }
     if std::env::args().any(|arg| arg == "--receive-only") {
         receive_buffers();
         return;
@@ -88,6 +94,7 @@ fn main() {
     child_dispatch();
     element_names();
     closing_tags();
+    stream_spans();
     stream_closing_tags();
     preserved_rows();
     namespaces();
@@ -1045,4 +1052,45 @@ fn receive_buffers() {
             bench(&format!("read_{mode}_{size}"), input.len(), run);
         }
     }
+}
+
+/// Exercise framing across transport reads, including a candidate delimiter
+/// at every byte. Keep the same stream alive for the small-message case.
+fn stream_spans() {
+    #[xml(read_only)]
+    struct Text(String);
+
+    for (density, body) in [
+        ("plain", "abcd0123456789 ".repeat(4096)),
+        ("dense", ">".repeat(61_440)),
+    ] {
+        for (kind, source) in [
+            ("attr", format!("<Text note='{body}'>ok</Text>")),
+            ("comment", format!("<Text><!--{body}-->ok</Text>")),
+            ("cdata", format!("<Text><![CDATA[{body}]]></Text>")),
+            ("pi", format!("<Text><?meta {body}?>ok</Text>")),
+        ] {
+            let input = source.as_bytes();
+            let run = || {
+                let mut stream = Decoder::default().stream();
+                for chunk in bb(input).chunks(1460) {
+                    stream.receive(chunk).unwrap();
+                    if let Some(value) = stream.next_owned::<Text>().unwrap() {
+                        return value.0;
+                    }
+                }
+                panic!("missing frame")
+            };
+            assert_eq!(run(), if kind == "cdata" { body.as_str() } else { "ok" });
+            bench(&format!("stream_{kind}_{density}"), input.len(), run);
+        }
+    }
+    let mut stream = Decoder::default().stream();
+    let input = b"<Text>ok</Text>";
+    let mut run = || {
+        stream.receive(bb(input)).unwrap();
+        stream.next_owned::<Text>().unwrap().unwrap().0
+    };
+    assert_eq!(run(), "ok");
+    bench("stream_small", input.len(), run);
 }

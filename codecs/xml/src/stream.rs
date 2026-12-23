@@ -11,21 +11,33 @@ fn validate_frame(input: &[u8], limits: Limits, checked: usize) -> Result<(), E>
     Ok(())
 }
 
-/// Probe short scalars before scanning full blocks of uninterrupted text.
-fn text_span(mut bytes: &[u8]) -> usize {
+/// Return the length before MARK. Probe short spans before scanning full blocks.
+fn span<const MARK: u8>(mut bytes: &[u8]) -> usize {
     let len = bytes.len();
     let (head, tail) = bytes.split_at(len.min(16));
-    if let Some(index) = head.iter().position(|&b| b == b'<') {
+    if let Some(index) = head.iter().position(|&b| b == MARK) {
         return index;
     }
     bytes = tail;
     while let Some(block) = bytes.get(..crate::SCAN_BLOCK) {
-        if crate::any_byte(block, |b| b == b'<') {
+        if crate::any_byte(block, |b| b == MARK) {
             break;
         }
         bytes = &bytes[crate::SCAN_BLOCK..];
     }
-    len - bytes.len() + bytes.iter().position(|&b| b == b'<').unwrap_or(bytes.len())
+    len - bytes.len() + bytes.iter().position(|&b| b == MARK).unwrap_or(bytes.len())
+}
+
+/// Stop at a quote or tag delimiter. A zero quote means outside a value.
+fn tag_span(rest: &[u8], q: u8) -> usize {
+    // A raw '<' is invalid even inside a quoted value.
+    let next = if q == 0 {
+        rest.iter()
+            .position(|&x| matches!(x, b'"' | b'\'' | b'<' | b'>'))
+    } else {
+        rest.iter().position(|&x| x == q || x == b'<')
+    };
+    next.unwrap_or(rest.len())
 }
 
 fn error(kind: K, offset: usize) -> E {
@@ -105,7 +117,7 @@ impl Frame {
                 State::Content if !self.stack.is_empty() => {
                     // Text has no framing significance until the next markup.
                     let rest = &bounded[self.pos..];
-                    self.pos += text_span(rest);
+                    self.pos += span::<b'<'>(rest);
                 }
                 State::Content => {}
                 State::Open if token == b"</" => {
@@ -148,25 +160,35 @@ impl Frame {
                     };
                     self.pos += len;
                     self.name_end = self.pos;
-                    self.state = State::Tag(0);
+                    if bounded[self.pos] == b'>' {
+                        self.pos += 1;
+                        if self.close_tag(input, limits)? {
+                            return Ok(Some(self.pos));
+                        }
+                    } else {
+                        self.state = State::Tag(0);
+                    }
                 }
                 State::Until(end) => {
                     if token.ends_with(end) && token.len() >= 2 * end.len() {
                         self.state = State::Content;
+                    } else if b != b'>' {
+                        // Every terminator ends in '>'. Leave the candidate for
+                        // the next iteration, even when its prefix spans reads.
+                        // Avoid searching again on runs of consecutive '>'.
+                        let rest = &bounded[self.pos..];
+                        self.pos += span::<b'>'>(rest);
                     }
                 }
                 State::Tag(_) if b == b'<' => return Err(error(K::Syntax, self.pos - 1)),
                 State::Tag(0) if matches!(b, b'\'' | b'"') => self.state = State::Tag(b),
                 State::Tag(0) if b == b'>' => {
-                    self.close_tag(input, limits)?;
-                    self.state = State::Content;
-                    if self.stack.is_empty() {
-                        self.complete = true;
+                    if self.close_tag(input, limits)? {
                         return Ok(Some(self.pos));
                     }
                 }
                 State::Tag(q) if q == b => self.state = State::Tag(0),
-                State::Tag(_) => (),
+                State::Tag(q) => self.pos += tag_span(&bounded[self.pos..], q),
             }
         }
         if input.len() > limits.bytes {
@@ -238,7 +260,8 @@ impl Frame {
         }
     }
 
-    fn close_tag(&mut self, input: &[u8], limits: Limits) -> Result<(), E> {
+    /// Apply the completed tag and report whether it ended the frame.
+    fn close_tag(&mut self, input: &[u8], limits: Limits) -> Result<bool, E> {
         let closing = input[self.start + 1] == b'/';
         let begin = self.start + 1 + usize::from(closing);
         let name = begin..self.name_end;
@@ -259,7 +282,9 @@ impl Frame {
                 self.stack.push(name);
             }
         }
-        Ok(())
+        self.state = State::Content;
+        self.complete = self.stack.is_empty();
+        Ok(self.complete)
     }
 }
 
@@ -472,7 +497,12 @@ impl Stream {
             .decode_frame(&self.bytes[self.head..self.head + len], self.frame.checked)
             .inspect_err(|&e| self.failure = Some(e))?;
         self.head += len;
-        self.frame = Frame::default();
+
+        // A completed frame has popped every name. Retain its allocation.
+        self.frame = Frame {
+            stack: core::mem::take(&mut self.frame.stack),
+            ..Frame::default()
+        };
         Ok(Some(value))
     }
     /// Return a message independent of the receive buffer.
@@ -522,6 +552,51 @@ impl Stream {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn stack_reuse_resets_per_frame_limits_and_offsets() {
+        use crate::{ElementReader, Match, Name};
+
+        struct Ping;
+        impl XmlElement for Ping {
+            fn element_name(&self) -> Name<'_> {
+                "Ping".into()
+            }
+            fn match_name(name: Name<'_>) -> Match {
+                if name == "Ping".into() {
+                    Match::Exact
+                } else {
+                    Match::None
+                }
+            }
+        }
+        impl<'de> XmlDecode<'de> for Ping {
+            fn xml_decode(_: &mut ElementReader<'de, '_>) -> Result<Self, E> {
+                Ok(Self)
+            }
+        }
+
+        let mut stream = Decoder::builder()
+            .limits(Limits {
+                elements: 1,
+                ..Limits::default()
+            })
+            .build()
+            .unwrap()
+            .stream();
+        stream
+            .receive(b"<Ping></Ping><Ping/><Ping></Ping>")
+            .unwrap();
+        assert_eq!(stream.boundary().unwrap(), Some(13));
+        let stack = stream.frame.stack.as_ptr();
+        assert!(stream.frame.stack.capacity() > 0);
+        for _ in 0..3 {
+            assert!(stream.next_owned::<Ping>().unwrap().is_some());
+            assert_eq!(stream.frame.stack.len(), 0);
+            assert_eq!(stream.frame.stack.as_ptr(), stack);
+        }
+        stream.finish().unwrap();
+    }
 
     #[test]
     fn impossible_reservation_keeps_the_pending_prefix() {

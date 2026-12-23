@@ -394,3 +394,66 @@ fn direct_read_compacts_partial_utf8_and_preserves_borrowed_frames() {
     let failure = stream.next_borrowed::<Label>().err().unwrap();
     assert_eq!(stream.receive_buffer(8).err(), Some(failure));
 }
+
+#[test]
+fn guarded_spans_preserve_delimiters_at_every_split() {
+    #[xml]
+    struct Text(String);
+
+    for body in ["x".repeat(530), ">".repeat(530), "測> <Text/>".repeat(27)] {
+        let input = format!(
+            r#"<Text a='x">>>' b="y'>>>"><!--{body}--><?meta {body}?><![CDATA[{body}]]></Text>"#
+        );
+        for split in 0..input.len() {
+            let mut stream = Decoder::default().stream();
+            stream.receive(&input.as_bytes()[..split]).unwrap();
+            assert!(stream.peek::<Text>().unwrap().is_none(), "split {split}");
+            stream.receive(&input.as_bytes()[split..]).unwrap();
+            stream.receive(b"<Text>next</Text>").unwrap();
+            assert_eq!(stream.next_owned::<Text>().unwrap().unwrap().0, body);
+            assert_eq!(stream.remaining(), b"<Text>next</Text>");
+            assert_eq!(stream.next_owned::<Text>().unwrap().unwrap().0, "next");
+            stream.finish().unwrap();
+        }
+    }
+}
+
+#[test]
+fn guarded_spans_stop_at_invalid_markup_and_byte_limits() {
+    for prefix in ["<Label a='", "<Label b=\"", "<Label "] {
+        let start = format!("{prefix}{}", "x".repeat(530));
+        let input = format!("{start}<bad/>");
+        for split in [0, 17, 273, start.len()] {
+            let mut stream = Decoder::default().stream();
+            stream.receive(&input.as_bytes()[..split]).unwrap();
+            assert!(stream.peek::<Label>().unwrap().is_none());
+            stream.receive(&input.as_bytes()[split..]).unwrap();
+            assert!(matches!(stream.peek::<Label>(), Err(DecodeError::Xml(e))
+                if e.kind == ErrorKind::Syntax && e.offset == start.len()));
+        }
+    }
+
+    let decoder = Decoder::builder()
+        .limits(Limits {
+            bytes: 301,
+            ..Limits::default()
+        })
+        .build()
+        .unwrap();
+    for (open, close) in [
+        ("<!--", "-->"),
+        ("<![CDATA[", "]]>"),
+        ("<?meta ", "?>"),
+        ("<x a='", "'/>"),
+    ] {
+        let prefix = format!("<Label>{open}{}", "x".repeat(530));
+        let input = format!("{prefix}{close}</Label>");
+        assert!(matches!(decoder.decode_prefix::<Label>(input.as_bytes()),
+            Err(DecodeError::Xml(e)) if e.kind == ErrorKind::Limit && e.offset == 301));
+        let mut stream = Decoder::default().stream();
+        stream.receive(prefix.as_bytes()).unwrap();
+        assert!(stream.peek::<Label>().unwrap().is_none());
+        assert!(matches!(stream.finish(), Err(DecodeError::Xml(e))
+            if e.kind == ErrorKind::Incomplete && e.offset == prefix.len()));
+    }
+}
