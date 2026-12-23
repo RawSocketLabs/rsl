@@ -63,6 +63,7 @@ fn main() {
     child_dispatch();
     element_names();
     closing_tags();
+    stream_closing_tags();
     preserved_rows();
     namespaces();
     repeated_attributes();
@@ -299,6 +300,49 @@ fn primitives() {
         panic!()
     });
     bench("textvalidate", x.len(), || Reader::new(bb(x.as_bytes())));
+}
+
+/// Compare complete closing names, the whitespace fallback, and names split
+/// just after the slash on every repeated child.
+fn stream_closing_tags() {
+    #[xml(read_only)]
+    #[derive(Debug)]
+    struct Rows {
+        #[xml(name = "SerialNumber")]
+        values: Vec<u32>,
+    }
+
+    let item = "<SerialNumber>123</SerialNumber>";
+    let input = format!("<Rows>{}</Rows>", item.repeat(512));
+    let spaced = input.replace("</SerialNumber>", "</SerialNumber >");
+    for (case, bytes) in [("exact", input.as_bytes()), ("space", spaced.as_bytes())] {
+        let (rows, tail) = Rows::decode_prefix(bytes).unwrap();
+        assert_eq!(rows.values, vec![123; 512]);
+        assert_eq!(tail, b"");
+        bench(&format!("stream_close_{case}"), bytes.len(), || {
+            Rows::decode_prefix(bb(bytes)).unwrap()
+        });
+    }
+    let split = input.find("</").unwrap() + 2;
+    bench("stream_close_split", input.len(), || {
+        let mut stream = Decoder::default().stream();
+        let (first, rest) = bb(input.as_bytes()).split_at(split);
+        stream.receive(first).unwrap();
+        assert!(stream.next_owned::<Rows>().unwrap().is_none());
+        for chunk in rest.chunks(item.len()) {
+            stream.receive(chunk).unwrap();
+            if let Some(rows) = stream.next_owned::<Rows>().unwrap() {
+                return rows;
+            }
+        }
+        panic!()
+    });
+    for (case, end) in [("mismatch", "</RowsExtra>"), ("truncated", "</Row")] {
+        let bad = format!("<Rows>{end}");
+        bench(&format!("stream_close_{case}"), bad.len(), || {
+            Rows::decode_prefix(bb(bad.as_bytes())).unwrap_err()
+        });
+    }
 }
 
 /// Compare explicit, synthetic and whitespace-terminated ends at fixed element count.

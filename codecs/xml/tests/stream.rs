@@ -266,3 +266,76 @@ fn bulk_scans_respect_byte_limits_and_leave_the_suffix_unread() {
         );
     }
 }
+
+#[test]
+fn closing_names_are_bounded_even_with_a_complete_suffix() {
+    let input = "<Label>測</Label>";
+    let close = input.find("</").unwrap();
+    let batch = [input.as_bytes(), b"<Label>next</Label>"].concat();
+    for bytes in close..=input.len() {
+        let decoder = Decoder::builder()
+            .limits(Limits {
+                bytes,
+                ..Limits::default()
+            })
+            .build()
+            .unwrap();
+        let result = decoder.decode_prefix::<Label>(&batch);
+        if bytes == input.len() {
+            let (label, rest) = result.unwrap();
+            assert_eq!(label.0, "測");
+            assert_eq!(rest, b"<Label>next</Label>");
+        } else {
+            assert!(
+                matches!(result, Err(DecodeError::Xml(e)) if e.kind == ErrorKind::Limit && e.offset == bytes)
+            );
+        }
+    }
+}
+
+#[test]
+fn exact_and_spaced_unicode_ends_survive_every_split() {
+    #[xml(name = "項", ns = "u")]
+    #[derive(Debug, PartialEq)]
+    struct Entry(String);
+
+    for end in ["</前:項>", "</前:項 \t\r\n>"] {
+        let input = format!("<前:項 xmlns:前='u'>v{end}");
+        for split in 0..input.len() {
+            let mut stream = Decoder::default().stream();
+            stream.receive(&input.as_bytes()[..split]).unwrap();
+            assert_eq!(stream.peek::<Entry>().unwrap(), None);
+            stream.receive(&input.as_bytes()[split..]).unwrap();
+            stream.receive(b"\xff").unwrap();
+            assert_eq!(stream.peek::<Entry>().unwrap(), Some(Entry("v".into())));
+            assert_eq!(
+                stream.next_owned::<Entry>().unwrap(),
+                Some(Entry("v".into()))
+            );
+            assert_eq!(stream.remaining(), b"\xff");
+        }
+    }
+}
+
+#[test]
+fn near_matches_never_close_a_frame_and_failures_are_sticky() {
+    let start = "<Label xmlns:p='u' xmlns:q='u'><p:x>";
+    for end in ["</p:xx>", "</p:X>", "</q:x>", "</p:>", "</p:x2 >"] {
+        let input = format!("{start}{end}</Label>");
+        for split in start.len()..=start.len() + end.len() {
+            let mut stream = Decoder::default().stream();
+            stream.receive(&input.as_bytes()[..split]).unwrap();
+            if split < start.len() + end.len() {
+                assert!(stream.peek::<Label>().unwrap().is_none());
+            }
+            stream.receive(&input.as_bytes()[split..]).unwrap();
+            let Err(DecodeError::Xml(error)) = stream.peek::<Label>() else {
+                panic!("expected a mismatch for {end} at split {split}")
+            };
+            assert_eq!(error.kind, ErrorKind::Mismatch);
+            assert_eq!(error.offset, start.len());
+            assert_eq!(stream.receive(b""), Err(DecodeError::Xml(error)));
+            assert_eq!(stream.remaining(), input.as_bytes());
+        }
+    }
+}

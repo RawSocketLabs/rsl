@@ -91,6 +91,19 @@ impl Frame {
                     self.pos += rest.iter().position(|&b| b == b'<').unwrap_or(rest.len());
                 }
                 State::Content => {}
+                State::Open if token == b"</" => {
+                    // Try only when the slash arrives. A split name resumes in
+                    // Name without comparing the same prefix on every receive.
+                    if self.consume_end(bounded) {
+                        self.state = State::Content;
+                        if self.stack.is_empty() {
+                            self.complete = true;
+                            return Ok(Some(self.pos));
+                        }
+                    } else {
+                        self.state = State::Name;
+                    }
+                }
                 State::Open => {
                     self.state = match token {
                         b"<?" => State::Until(b"?>"),
@@ -143,6 +156,24 @@ impl Frame {
             return Err(error(K::Limit, self.pos));
         }
         self.check_tail(input, limits)
+    }
+
+    /// Consume the exact opening name and final delimiter, or leave both
+    /// cursor and stack untouched for the general tag scanner.
+    fn consume_end(&mut self, bounded: &[u8]) -> bool {
+        let Some(open) = self.stack.last() else {
+            return false;
+        };
+        let name = &bounded[open.clone()];
+        if !bounded[self.pos..]
+            .strip_prefix(name)
+            .is_some_and(|tail| tail.starts_with(b">"))
+        {
+            return false;
+        }
+        self.pos += name.len() + 1;
+        self.stack.pop();
+        true
     }
 
     fn check_tail(&mut self, input: &[u8], limits: Limits) -> Result<Option<usize>, E> {
