@@ -23,3 +23,7 @@ derive = ["dep:xml-macros", "dep:base64"]
 name = "soap"
 harness = false
 required-features = ["derive"]
+
+[[example]]
+name = "soap_request"
+required-features = ["derive"]

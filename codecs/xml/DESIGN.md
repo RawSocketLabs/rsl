@@ -13,6 +13,9 @@ A protocol author defines a message once. The same definition works as a documen
 
 ## Review guide
 
+- Run `cargo run -p xml --example soap_request` to [encode ONVIF operations](examples/soap_request.rs) and `cargo run -p xml --example soap_response` to [inspect a response](examples/soap_response.rs) by expanded name.
+- [Interoperability fixtures](tests/interoperability.rs) exercise SOAP faults, ONVIF transport splits, Atom, WebDAV, WordprocessingML, SVG, RSS and database exports. The fixtures are illustrative XML messages. They do not validate application schemas.
+
 - [End-to-end tests](tests/stream.rs) exercise the same message through conversion, typed decoding, document navigation and incremental input. The framing tests split a SOAP envelope at every byte and feed it one byte at a time.
 - [Field tests](tests/values.rs) cover explicit nil, empty values, original spelling, custom scalar codecs and CDATA. [Collection tests](tests/collections.rs) and [flatten tests](tests/flatten.rs) cover representation rules.
 - [Choice tests](tests/choice.rs) cover enum dispatch, including raw vendor commands. [Policy tests](tests/policy.rs) cover unknown attributes and subtrees, immutable replay, namespace restoration and runtime overrides.
@@ -90,6 +93,19 @@ while let Some(event) = reader.next_event()? {
 ```
 
 This example observes matching starts anywhere. Typed decoding also checks the parent path. The reader exposes ends, text, CDATA, comments, declarations and processing instructions. The writer provides `start`, `attribute`, `element` and `end`. Typed decoding can consume events directly without building a document tree.
+
+### Forwarding values that contain prefixes
+
+In a SOAP fault, the text in `<env:Value>env:Receiver</env:Value>` is a QName by
+SOAP convention. A Rust `String` retains the spelling `env:Receiver`. The XML
+encoder chooses element prefixes independently and cannot infer a binding
+from arbitrary text. The same applies to values such as `xsi:type="d:Camera"`.
+
+Use `Fidelity::Exact` to forward the original message unchanged. When generating
+a new fault with a known SOAP code, pair the spelling with
+`Encoder::new().root_prefix(SOAP, "env")?`. A prefix can be rebound locally,
+so a protocol that interprets arbitrary QName values needs their namespace
+context at the point of use.
 
 ## Mapping contract
 
@@ -281,7 +297,7 @@ Generate one `XmlDecode<'de>` implementation per decodable type. Both `decode_ex
 
 A borrowed `&str` requires a contiguous unchanged slice. A transformed value such as `A&amp;B` requires owned storage or `Cow<'de, str>`. `RawText` exposes source spelling and `Preserved<T>` pairs spelling with a scalar. Use `alloc::borrow::Cow` in no_std consumers.
 
-`from_str` and `from_slice` decode documents. `decode_prefix` consumes one element and returns the remainder. `peek` leaves the cursor unchanged. A stream can retry a different type after a model mismatch. Invalid XML remains terminal. `encode` writes to an XML writer, `encode_into` reuses storage, `encode_slice` returns bytes written or an insufficient-capacity error. `to_bytes` and `to_xml` allocate. Encoder options control declaration, indentation, prefixes, empty tags and scalar spelling. Indentation must preserve mixed text.
+`from_str` and `from_slice` decode documents. `decode_prefix` consumes one element and returns the remainder. `peek` leaves the cursor unchanged. Use `Stream::peek` to try a different type after a model mismatch. A failed `next_owned` or `next_borrowed` latches the error. Invalid XML remains terminal. `encode` writes to an XML writer, `encode_into` reuses storage, `encode_slice` returns bytes written or an insufficient-capacity error. `to_bytes` and `to_xml` allocate. Encoder options control declaration, indentation, prefixes, empty tags and scalar spelling. Indentation must preserve mixed text.
 
 ### Streaming and errors
 
