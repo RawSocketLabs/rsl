@@ -82,7 +82,6 @@ fn expand(args: Tokens, item: Tokens) -> Result<Tokens> {
     let (ig, tg, wc) = input.generics.split_for_impl();
     let (eg, _, ew) = enc.split_for_impl();
     let (dg, _, dw) = dec.split_for_impl();
-    let check = (!scalar).then(|| choice_check(&input, &x));
     if opts.from.is_some() {
         build.extend(conversions(&input)?);
     }
@@ -103,7 +102,7 @@ fn expand(args: Tokens, item: Tokens) -> Result<Tokens> {
         output.extend(quote!{
         impl #eg #x::XmlEncode for #name #tg #ew{
             fn xml_encode(&self,__xml_out:&mut #x::ElementWriter<'_>)->::core::result::Result<(),#x::EncodeError>{
-                #validation #cfg #check match self{#(#write),*}
+                #validation #cfg match self{#(#write),*}
             }
         }
         impl #eg #name #tg #ew{
@@ -198,12 +197,6 @@ fn runtime() -> Tokens {
     } else {
         quote!(::xml)
     }
-}
-
-fn choice_check(input: &DeriveInput, x: &Tokens) -> Option<Tokens> {
-    matches!(input.data,Data::Enum(_)).then(||quote!{
-        if __xml_out.name()!=#x::XmlElement::element_name(self){return Err(#x::EncodeError::InvalidValue);}
-    })
 }
 
 fn decode_methods(vis: &syn::Visibility, x: &Tokens) -> Tokens {

@@ -3,7 +3,7 @@ use crate::{
     Attribute, Element, ElementWriter, EncodeError, Fidelity, Match, Name, Tag, Writer, XmlElement,
     XmlEncode,
 };
-use alloc::{collections::BTreeSet, rc::Rc, string::String, vec::Vec};
+use alloc::{boxed::Box, collections::BTreeSet, rc::Rc, string::String, vec::Vec};
 use core::ops::Deref;
 
 /// One component of a path from the document root to an extension's owner.
@@ -152,11 +152,24 @@ pub(crate) struct Node<'a> {
     /// Raw subtree for an unmatched child.
     pub unknown: Option<&'a str>,
 
+    /// The input field has no matching output at this name.
+    pub detached: bool,
+
+    /// Preserve just the position of a renamed child, never its source bytes.
+    pub replacement: Option<Box<Name<'static>>>,
+
     /// An extension would be lost if this owner disappeared.
     pub retained: bool,
 }
 
 impl Node<'_> {
+    pub(crate) fn output_name(&self) -> Name<'_> {
+        self.replacement
+            .as_deref()
+            .copied()
+            .unwrap_or_else(|| self.tag.name())
+    }
+
     /// Called only when a retained child would grow a full vector.
     fn reserve_child(&mut self, siblings: &[Node<'_>]) {
         let Some(previous) = siblings.last() else {
@@ -251,6 +264,8 @@ impl<'a> Capture<'a> {
             text: None,
             fidelity: Fidelity::Semantic,
             unknown: None,
+            detached: false,
+            replacement: None,
             retained: false,
         });
     }
@@ -307,7 +322,12 @@ impl<'a> Capture<'a> {
         node.fidelity = fidelity;
         if self.stack.len() > 1 {
             let node = self.stack.pop().unwrap();
-            if !ignore && self.fidelity != Fidelity::Exact {
+            // Drop input-only spellings. Keep an orphaned extension owner
+            // solely to report UnmatchedOwner during non-exact replay.
+            if !ignore
+                && (!node.detached || node.replacement.is_some() || node.retained)
+                && self.fidelity != Fidelity::Exact
+            {
                 let (parent, ancestors) = self.stack.split_last_mut().unwrap();
 
                 let len = parent.children.len();
@@ -328,7 +348,9 @@ impl<'a> Capture<'a> {
         let root = if self.fidelity == Fidelity::Preserved
             || (self.fidelity == Fidelity::Semantic && !self.entries.is_empty())
         {
-            self.stack.pop()
+            self.stack
+                .pop()
+                .filter(|root| !root.detached || root.retained)
         } else {
             None
         };

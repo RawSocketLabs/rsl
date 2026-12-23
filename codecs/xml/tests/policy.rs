@@ -668,3 +668,101 @@ fn changing_row_widths_preserve_values_and_extension_positions() {
         input.replace("<row></row>", "<row/>")
     );
 }
+
+#[test]
+fn preserved_replacements_do_not_inherit_read_only_fields() {
+    #[xml]
+    struct Response {
+        #[xml(read_only, name = "token")]
+        secret: String,
+        #[xml(write_only, default="redacted".into())]
+        #[xw(name = "token")]
+        public: String,
+        #[xml(attribute, read_only, name = "id")]
+        original: u8,
+        #[xml(attribute, write_only, default = 9)]
+        #[xw(name = "id")]
+        replacement: u8,
+        stable: u8,
+    }
+    let wire = b"<Response id='007'><token>original</token><stable>003</stable></Response>";
+    let doc = Response::decoder()
+        .fidelity(Fidelity::Preserved)
+        .capture_exact(wire)
+        .unwrap();
+    assert_eq!((&*doc.secret, doc.original), ("original", 7));
+    let output = doc.to_xml().unwrap();
+    assert!(output.contains("<stable>003</stable>"));
+    assert!(!output.contains("original"));
+    let parsed = Response::decode_exact(output.as_bytes()).unwrap();
+    assert_eq!((parsed.secret.as_str(), parsed.original), ("redacted", 9));
+    let exact = Response::decoder()
+        .fidelity(Fidelity::Exact)
+        .capture_exact(wire)
+        .unwrap();
+    assert_eq!(exact.to_bytes().unwrap(), wire);
+    let retained = Response::decoder()
+        .extensions(Policy::Preserve)
+        .capture_exact(
+            b"<Response id='7'><token extra='1'>original</token><stable>3</stable></Response>",
+        )
+        .unwrap();
+    assert_eq!(retained.to_bytes(), Err(EncodeError::UnmatchedOwner));
+}
+
+#[test]
+fn preserved_swapped_names_keep_their_own_values() {
+    #[xml]
+    struct Swap {
+        #[xr(name = "a")]
+        #[xw(name = "b")]
+        first: Vec<u8>,
+        #[xr(name = "b")]
+        #[xw(name = "a")]
+        second: Vec<u8>,
+    }
+    for width in [1, 12] {
+        let input = format!("<Swap>{}</Swap>", "<a>1</a><b>2</b>".repeat(width));
+        let doc = Swap::decoder()
+            .fidelity(Fidelity::Preserved)
+            .capture_exact(input.as_bytes())
+            .unwrap();
+        let output = doc.to_bytes().unwrap();
+        let parsed = Swap::decode_exact(&output).unwrap();
+        assert_eq!(parsed.first, vec![2; width]);
+        assert_eq!(parsed.second, vec![1; width]);
+    }
+}
+
+#[test]
+fn flattened_input_does_not_supply_a_replacement_owners_spelling() {
+    #[xml]
+    struct Input {
+        #[xml(attribute)]
+        id: u8,
+        secret: String,
+    }
+    #[xml]
+    #[derive(Default)]
+    struct Output {
+        #[xml(attribute)]
+        id: u8,
+        secret: String,
+    }
+    #[xml]
+    struct Owner {
+        #[xml(flatten, read_only)]
+        input: Input,
+        #[xml(flatten, write_only)]
+        output: Output,
+    }
+    let doc = Owner::decoder()
+        .fidelity(Fidelity::Preserved)
+        .capture_exact(b"<Owner id='42'><secret>input</secret></Owner>")
+        .unwrap();
+    assert_eq!(doc.input.id, 42);
+    assert_eq!(doc.input.secret, "input");
+    let output = doc.to_xml().unwrap();
+    assert!(output.contains("id=\"0\""));
+    assert!(!output.contains("input"));
+}

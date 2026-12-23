@@ -97,6 +97,12 @@ A plain `tag = "kind", attribute` selector compares strings. With
 expanded type name. Capturing the original input also lets you forward
 unmodeled content.
 
+Each emitted enum label must belong to just one variant across both input
+and output mappings. An ambiguous label returns `EncodeError::InvalidValue`,
+even with `as_specified()`. A catch-all cannot emit a known variant's label.
+Unit catch-alls emit their own name. Use a payload to retain an unknown label
+or element.
+
 ## Model the wire shape
 
 | Rust mapping | Wire contract |
@@ -217,6 +223,13 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 * `Preserved` retains modeled spelling, prefixes and ordering where supported.
 * `Exact` replays all validated source bytes, including skipped fields and
   ignored extensions. Do not use it for redaction.
+
+Preserved replay follows the output mapping. A read-only field cannot supply
+the spelling of a write-only replacement with the same name. A directional
+rename regenerates the affected value, including a whole list if an item
+changes its label. If a removed or renamed element owns retained extensions,
+encoding returns `EncodeError::UnmatchedOwner` to prevent transferring them
+to a different field.
 
 A captured value borrows its source. Calling `into_inner()` discards replay
 metadata. When transforming a document, explicitly decide which extensions

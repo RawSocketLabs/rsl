@@ -306,6 +306,12 @@ impl Options {
             .any(|n| n.ns.is_some())
     }
 
+    pub(super) fn directional(&self) -> bool {
+        [&self.read, &self.write]
+            .iter()
+            .any(|n| n.ns.is_some() || n.name.is_some())
+    }
+
     pub(super) fn has_name(&self) -> bool {
         [&self.read, &self.write, &self.both]
             .iter()

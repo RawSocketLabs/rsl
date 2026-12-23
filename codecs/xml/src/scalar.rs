@@ -204,6 +204,12 @@ pub trait XmlDecodeValue<'de>: Sized {
         Ok(())
     }
 
+    /// Regenerate a directional text label instead of replaying its input spelling.
+    #[doc(hidden)]
+    fn replay_label(&self) -> Result<Option<&str>, EncodeError> {
+        Ok(None)
+    }
+
     /// Supply the semantic `QName` for safe relocation of preserved spelling.
     fn preserved_qname(&self) -> Option<&crate::QName> {
         None

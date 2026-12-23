@@ -251,6 +251,28 @@ impl Field {
         }
     }
 
+    /// Replay can use source spelling only when this field owns both directions.
+    fn detach(&self, x: &Tokens) -> Tokens {
+        let input = self.opts.name(x, &self.id, true);
+        let action = match self.opts.kind {
+            Kind::Attribute => quote!(__xml_in.exclude_attribute(#input);),
+            Kind::Text => return Tokens::new(),
+            _ => quote!(__xml_child.detach_input();),
+        };
+        if self.opts.skip_write {
+            action
+        } else if self.opts.directional() {
+            let output = self.opts.name(x, &self.id, false);
+            if self.opts.kind == Kind::Attribute {
+                quote!(if #input != #output { #action })
+            } else {
+                quote!(if #input != #output { __xml_child.replace_input(#output); })
+            }
+        } else {
+            Tokens::new()
+        }
+    }
+
     fn encode(&self, x: &Tokens, var: &Ident) -> Tokens {
         let check = if self.collection && (self.opts.skip_write || self.opts.skip_if.is_some()) {
             let valid = self.valid(x, &quote!(#var));
@@ -354,19 +376,20 @@ impl Decode {
             }
             return;
         }
+        let detach = f.detach(x);
         if f.opts.kind == Kind::Flatten {
             let index = self.arms.len();
             let decoder = quote!(<#ty as #x::__private::FlatDecode<'__xml_de>>);
             self.init.extend(quote!(let mut #var=#decoder::decoder();));
             self.ranks.push(quote!(#decoder::rank(__xml_name)));
             self.arms.push(
-                quote!(Some(#index)=>{#var(#x::__private::FieldEvent::Child(__xml_child))?;},),
+                quote!(Some(#index)=>{#detach #var(#x::__private::FieldEvent::Child(__xml_child))?;},),
             );
             self.values.push(quote!(#var(#x::__private::FieldEvent::Finish(__xml_in))?.ok_or(#x::DecodeError::Missing)?));
             return;
         }
         if f.collection {
-            self.collection(x, f, var);
+            self.collection(x, f, var, &detach);
             return;
         }
         if f.opts.kind == Kind::Text {
@@ -381,6 +404,7 @@ impl Decode {
                     Err(#x::DecodeError::Missing)=>None,
                     Err(err)=>return Err(err),
                 };
+                #detach
             });
         } else {
             let index = self.arms.len();
@@ -410,7 +434,7 @@ impl Decode {
                 .extend(quote!(let mut #var=::core::option::Option::<#ty>::None;));
             self.arms.push(quote!(Some(#index)=>{
                     if #var.is_some(){return Err(#x::DecodeError::Duplicate);}
-                    #var=Some(#read);
+                    #detach #var=Some(#read);
                 },));
         }
         if f.opts.kind != Kind::Attribute {
@@ -475,11 +499,23 @@ fn attribute_checks(x: &Tokens, fields: &[Field]) -> (Tokens, Tokens) {
     let nested: Vec<_> = fields
         .iter()
         .filter(|f| f.opts.kind == Kind::Flatten && !f.opts.skip_read)
-        .map(|f| &f.ty)
+        .map(|f| {
+            let ty = &f.ty;
+            let claim = quote!(<#ty as #x::__private::FlatDecode<'__xml_de>>::claims(__xml_names,__xml_in)?;);
+            if f.opts.skip_write {
+                quote!({
+                    let start = __xml_names.len();
+                    #claim
+                    for &name in &__xml_names[start..] { __xml_in.exclude_attribute(name); }
+                })
+            } else {
+                claim
+            }
+        })
         .collect();
     let collect = quote! {
         #(__xml_names.push(#attributes);)*
-        #(<#nested as #x::__private::FlatDecode<'__xml_de>>::claims(__xml_names,__xml_in)?;)*
+        #(#nested)*
     };
     let check = if !nested.is_empty() {
         quote! {
@@ -662,7 +698,7 @@ pub(super) fn arms(x: &Tokens, variant: Option<&Ident>, shape: &Fields, fields: 
 }
 
 impl Decode {
-    fn collection(&mut self, x: &Tokens, f: &Field, var: &Ident) {
+    fn collection(&mut self, x: &Tokens, f: &Field, var: &Ident, detach: &Tokens) {
         let seq = &f.opts.sequence;
         let ty = &f.item;
         let name = f.opts.name(x, &f.id, true);
@@ -684,9 +720,14 @@ impl Decode {
                 } else {
                     quote!(__xml_child)
                 };
+                let regenerate = if kind == Kind::Attribute {
+                    quote!(__xml_in.exclude_attribute(#name);)
+                } else {
+                    quote!(#owner.regenerate_text();)
+                };
                 (
                     quote!(let mut #var=#x::__private::List::<#ty>::new(#limits);),
-                    quote!(#owner.scalar_policy::<#ty>()?; #var.read(#read?,#sep,#owner.value_scope())?;),
+                    quote!(#owner.scalar_policy::<#ty>()?; if #var.read(#read?,#sep,#owner.value_scope())? { #regenerate }),
                     quote!(#var.finish()?),
                 )
             }
@@ -738,7 +779,7 @@ impl Decode {
         match kind {
             Kind::Text => self.init.extend(consume),
             Kind::Attribute => self.late.extend(quote! {
-                if __xml_in.attributes().iter().any(|attr|attr.tag.name()==#name){#consume}
+                if __xml_in.attributes().iter().any(|attr|attr.tag.name()==#name){#consume #detach}
             }),
             _ => {
                 self.ranks.push(if kind == Kind::Element {
@@ -746,7 +787,7 @@ impl Decode {
                 } else {
                     quote!(if __xml_name==#name{#x::Match::Exact}else{#x::Match::None})
                 });
-                self.arms.push(quote!(Some(#index)=>{#consume},));
+                self.arms.push(quote!(Some(#index)=>{#detach #consume},));
             }
         }
         self.finish_collection(x, f, &finish);

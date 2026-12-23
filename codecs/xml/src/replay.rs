@@ -92,7 +92,7 @@ impl<'a> Children<'a> {
         let mut known = BTreeMap::new();
         let mut unknown = BTreeMap::new();
         for child in nodes {
-            let name = child.tag.name();
+            let name = child.output_name();
             if child.unknown.is_some() {
                 unknown
                     .entry(name.namespace)
@@ -122,7 +122,7 @@ impl<'a> Children<'a> {
                 }
                 for (i, child) in nodes.iter().enumerate() {
                     let bit = 1 << i;
-                    if *used & bit == 0 && child.tag.name() == name {
+                    if *used & bit == 0 && child.output_name() == name {
                         *used |= bit;
                         return Ok(Some(child));
                     }
@@ -133,7 +133,7 @@ impl<'a> Children<'a> {
                 let Some((next, tail)) = rest.split_first() else {
                     return Ok(None);
                 };
-                if next.tag.name() == name {
+                if next.output_name() == name {
                     *rest = tail;
                     return Ok(Some(next));
                 }
@@ -230,6 +230,9 @@ fn fragments<'a>(
     value: &dyn XmlEncode,
     options: &crate::Encoder,
 ) -> Result<(Vec<u8>, Cow<'a, [u8]>), E> {
+    if node.detached {
+        return Err(E::UnmatchedOwner);
+    }
     let mut merge = Merge::new(node, options);
     value.xml_encode(&mut ElementWriter {
         name: node.tag.name(),
@@ -502,7 +505,10 @@ impl Contents for Merge<'_> {
         Ok(())
     }
     fn child(&mut self, n: Name<'_>, value: &dyn XmlEncode) -> Result<(), E> {
-        if let Some(child) = self.children.take(n)? {
+        let child = self.children.take(n)?;
+        if let Some(child) = child
+            && !child.detached
+        {
             let (attrs, body) = fragments(child, value, self.options)?;
             let tag = child.tag.qualified.as_bytes();
             let empty = body.is_empty() && !self.options.expand;
@@ -525,6 +531,11 @@ impl Contents for Merge<'_> {
             return Ok(());
         }
 
+        let position = match child {
+            Some(child) if child.retained => return Err(E::UnmatchedOwner),
+            Some(child) => child.position,
+            None => usize::MAX,
+        };
         let mut bytes = Vec::new();
 
         // Restored ancestors may shadow document bindings. Make each
@@ -551,7 +562,8 @@ impl Contents for Merge<'_> {
         {
             self.body.push((usize::MAX, raw.as_bytes().to_vec()));
         }
-        self.body.push((usize::MAX, bytes));
+        self.next_position = usize::MAX;
+        self.body.push((position, bytes));
         Ok(())
     }
 }

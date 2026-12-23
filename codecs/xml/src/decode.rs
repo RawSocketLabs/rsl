@@ -373,6 +373,35 @@ impl<'de> ElementReader<'de, '_> {
         }
     }
 
+    /// Decode this field normally but never bind its source to a different field.
+    #[doc(hidden)]
+    pub fn detach_input(&mut self) {
+        if let Some(node) = self
+            .context
+            .capture
+            .as_mut()
+            .and_then(|c| c.stack.last_mut())
+        {
+            node.detached = true;
+        }
+    }
+
+    /// Keep a renamed child's ordering slot unless an enclosing field omits it.
+    #[doc(hidden)]
+    pub fn replace_input(&mut self, name: Name<'static>) {
+        if let Some(capture) = self.context.capture.as_mut() {
+            let child = capture.stack.len() > 1;
+            if let Some(node) = capture.stack.last_mut()
+                && !node.detached
+            {
+                node.detached = true;
+                if child {
+                    node.replacement = Some(alloc::boxed::Box::new(name));
+                }
+            }
+        }
+    }
+
     #[doc(hidden)]
     pub fn exclude_child(&mut self) -> Result<(), E> {
         self.unmatched = true;
@@ -462,10 +491,17 @@ impl<'de> ElementReader<'de, '_> {
     /// Rejects absent attributes and invalid scalar values.
     pub fn attribute<'n, T: XmlDecodeValue<'de>>(&self, name: impl Into<Name<'n>>) -> Result<T, E> {
         let index = self.claim_attribute::<T>(name.into())?;
-        Ok(T::decode_value_in(
+        let value = T::decode_value_in(
             self.start.attributes[index].value.clone(),
             self.value_scope(),
-        )?)
+        )?;
+        if self.context.capture.is_some() && value.replay_label().is_ok_and(|label| label.is_some())
+        {
+            self.assignments
+                .borrow_mut()
+                .set(index, Assignment::Excluded);
+        }
+        Ok(value)
     }
 
     fn claim_attribute<T: XmlDecodeValue<'de>>(&self, name: Name<'_>) -> Result<usize, E> {
@@ -688,16 +724,30 @@ impl<'de> ElementReader<'de, '_> {
         } else {
             self.text_events()?
         };
+        let value = T::decode_value_in(text, self.value_scope())
+            .map_err(E::Value)
+            .inspect_err(|&e| self.failure = Some(e))?;
         if (self.context.policy.fidelity == Some(Fidelity::Preserved)
             || self.scalar_fidelity.get() == Fidelity::Preserved)
             && let Some(c) = self.context.capture.as_mut()
+            && !value.replay_label().is_ok_and(|label| label.is_some())
         {
             c.stack.last_mut().ok_or(E::Unexpected)?.text = Some(raw);
         }
-        T::decode_value_in(text, self.value_scope())
-            .map(|v| (v, crate::RawText(raw)))
-            .map_err(E::Value)
-            .inspect_err(|&e| self.failure = Some(e))
+        Ok((value, crate::RawText(raw)))
+    }
+
+    /// A list containing a remapped label needs a newly encoded text segment.
+    #[doc(hidden)]
+    pub fn regenerate_text(&mut self) {
+        if let Some(node) = self
+            .context
+            .capture
+            .as_mut()
+            .and_then(|c| c.stack.last_mut())
+        {
+            node.text = None;
+        }
     }
 
     /// Join split text and CDATA while retaining the full lexical span.

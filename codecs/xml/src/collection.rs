@@ -291,7 +291,7 @@ impl<T> List<T> {
         }
     }
 
-    /// Parse one group, borrowing unchanged input.
+    /// Parse one group and report whether a directional label needs regeneration.
     /// # Errors
     /// Rejects malformed tokens, excess items or invalid group sizes.
     pub fn read<'de>(
@@ -299,7 +299,7 @@ impl<T> List<T> {
         text: Cow<'de, str>,
         sep: Option<&str>,
         scope: crate::ValueScope<'_>,
-    ) -> Result<(), DecodeError>
+    ) -> Result<bool, DecodeError>
     where
         T: XmlDecodeValue<'de>,
     {
@@ -316,6 +316,7 @@ impl<T> List<T> {
             }
             _ => return Err(DecodeError::Unexpected),
         };
+        let mut remapped = false;
         let mut push = |token: Cow<'de, str>| {
             if token.is_empty()
                 || self.items.len() >= self.bounds.max
@@ -323,7 +324,9 @@ impl<T> List<T> {
             {
                 return Err(ValueError::Invalid);
             }
-            self.items.push(T::decode_value_in(token, scope)?);
+            let value = T::decode_value_in(token, scope)?;
+            remapped |= value.replay_label().is_ok_and(|label| label.is_some());
+            self.items.push(value);
             Ok(())
         };
         match text {
@@ -340,7 +343,7 @@ impl<T> List<T> {
             return Err(ValueError::Invalid.into());
         }
         self.seen += 1;
-        Ok(())
+        Ok(remapped)
     }
 
     /// Return None only for an absent field.

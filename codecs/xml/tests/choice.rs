@@ -310,3 +310,246 @@ fn default_and_prefixed_namespace_copy_budgets_are_exact() {
     assert_eq!(batch.entries.len(), 3);
     assert_eq!(batch.entries[1].element_name(), ("urn:other", "B").into());
 }
+
+#[test]
+fn duplicate_output_labels_fail_before_emission_in_every_representation() {
+    #[xml]
+    enum Action {
+        Stop,
+        #[xml(name = "Stop")]
+        Start,
+        #[xml(ns = "urn:vendor", name = "Stop")]
+        Vendor,
+    }
+    #[xml(text)]
+    enum State {
+        On,
+        #[xml(name = "On")]
+        Off,
+    }
+    #[xml(attribute, tag = "kind")]
+    enum Task {
+        Start,
+        #[xml(name = "Start")]
+        Stop,
+    }
+
+    for result in [
+        Action::Start.to_bytes(),
+        Action::Stop.to_bytes(),
+        State::Off.to_bytes(),
+        Task::Stop.to_bytes(),
+    ] {
+        assert_eq!(result, Err(xml::EncodeError::InvalidValue));
+    }
+    let wire = Action::Vendor.to_bytes().unwrap();
+    assert!(matches!(Action::decode_exact(&wire), Ok(Action::Vendor)));
+    assert!(matches!(
+        Task::decode_exact(b"<Task kind='Start'/>"),
+        Err(DecodeError::Ambiguous)
+    ));
+    let mut buf = b"existing".to_vec();
+    assert!(
+        xml::Encoder::new()
+            .as_specified()
+            .encode_into(&State::On, &mut buf)
+            .is_err()
+    );
+    assert_eq!(buf, b"existing");
+}
+
+#[test]
+fn fallback_cannot_impersonate_a_known_input_or_output() {
+    #[xml]
+    enum Control {
+        #[xml(name = "Other")]
+        Shutdown,
+        #[xml(other)]
+        Other,
+    }
+    #[xml]
+    enum Raw {
+        #[xml(other)]
+        Other(RawElement),
+        #[xw(name = "Wire")]
+        Known,
+    }
+    #[xml(text)]
+    enum Label {
+        #[xw(name = "Wire")]
+        Known,
+        #[xml(other)]
+        Other(String),
+    }
+    #[xml(attribute, tag = "id")]
+    enum Tagged {
+        #[xw(name = "Wire")]
+        Known,
+        #[xml(other)]
+        Other(String),
+    }
+    let unknown = Control::decode_exact(b"<unrecognized/>").unwrap();
+    assert_eq!(unknown.to_bytes(), Err(xml::EncodeError::InvalidValue));
+    assert_eq!(Control::Shutdown.to_xml().unwrap(), "<Other/>");
+    assert!(Raw::decode_exact(b"<Wire/>").unwrap().to_bytes().is_err());
+    assert_eq!(Raw::Known.to_xml().unwrap(), "<Wire/>");
+    for name in ["Known", "Wire"] {
+        assert!(Label::Other(name.into()).to_bytes().is_err());
+        assert!(Tagged::Other(name.into()).to_bytes().is_err());
+    }
+    assert_eq!(
+        Label::Other("custom".into()).to_xml().unwrap(),
+        "<Label>custom</Label>"
+    );
+    assert!(
+        Raw::decode_exact(b"<Wire xmlns='urn:other'/>")
+            .unwrap()
+            .to_bytes()
+            .is_ok()
+    );
+}
+
+#[test]
+fn preserved_labels_obey_directional_mapping_in_every_scalar_position() {
+    #[xml(text)]
+    enum Flag {
+        #[xr(name = "legacy")]
+        #[xw(name = "current")]
+        Live,
+        Off,
+        #[xml(other)]
+        Vendor(String),
+    }
+    #[xml(attribute, tag = "kind")]
+    enum Switch {
+        #[xr(name = "old")]
+        #[xw(name = "new")]
+        On,
+    }
+    #[xml]
+    struct Frame<'a> {
+        #[xml(attribute)]
+        mode: Flag,
+        state: Flag,
+        #[xml(attribute, list)]
+        flags: Vec<Flag>,
+        #[xml(list)]
+        history: Vec<Flag>,
+        saved: xml::Preserved<'a, Flag>,
+        switch: Switch,
+    }
+    let input = b"<Frame mode='legacy' flags='Off legacy'><state>legacy</state><history>legacy Off</history><saved>leg&#97;cy</saved><switch kind='old'/></Frame>";
+    let frame = Frame::decoder()
+        .fidelity(Fidelity::Preserved)
+        .capture_exact(input)
+        .unwrap();
+    assert_eq!(frame.saved.raw().as_str(), "leg&#97;cy");
+    let output = frame.to_xml().unwrap();
+    assert_eq!(output.matches("current").count(), 5, "{output}");
+    assert!(output.contains("kind=\"new\""));
+    assert_eq!(
+        frame
+            .into_inner()
+            .to_xml()
+            .unwrap()
+            .matches("current")
+            .count(),
+        5
+    );
+    let invalid = std::str::from_utf8(input)
+        .unwrap()
+        .replace("leg&#97;cy", "current");
+    let frame = Frame::decode_exact(invalid.as_bytes()).unwrap();
+    assert!(xml::Encoder::new().as_specified().to_vec(&frame).is_err());
+}
+
+#[test]
+fn known_output_cannot_select_another_variants_input() {
+    #[xml]
+    enum Operation {
+        #[xw(name = "B")]
+        A,
+        #[xw(name = "C")]
+        B,
+    }
+    assert!(Operation::A.to_bytes().is_err());
+    assert_eq!(Operation::B.to_xml().unwrap(), "<C/>");
+}
+
+#[test]
+fn lossy_fallback_replay_cannot_restore_a_known_output_label() {
+    #[xml(text)]
+    enum Flag {
+        #[xw(name = "Wire")]
+        Known,
+        #[xml(other)]
+        Other,
+    }
+    #[xml(attribute, tag = "kind")]
+    enum Tagged {
+        #[xw(name = "Wire")]
+        Known,
+        #[xml(other)]
+        Other,
+    }
+    #[xml]
+    struct Batch<'a> {
+        saved: xml::Preserved<'a, Flag>,
+        flag: Flag,
+        tagged: Tagged,
+    }
+    let input = b"<Batch><saved>Wire</saved><flag>Wire</flag><tagged kind='Wire'/></Batch>";
+    let doc = Batch::decoder()
+        .fidelity(Fidelity::Preserved)
+        .capture_exact(input)
+        .unwrap();
+    let expected = r#"<Batch><saved>Other</saved><flag>Other</flag><tagged kind="Other"/></Batch>"#;
+    assert_eq!(doc.to_xml().unwrap(), expected);
+    assert_eq!(doc.into_inner().to_xml().unwrap(), expected);
+}
+
+#[test]
+fn renamed_command_never_inherits_an_unknown_siblings_attributes() {
+    #[xml]
+    enum Cmd {
+        #[xw(name = "Wire")]
+        Known {
+            #[xml(attribute)]
+            id: u8,
+        },
+        Stable,
+        #[xml(other)]
+        Other,
+    }
+    #[xml]
+    struct Batch {
+        #[xml(element)]
+        commands: Vec<Cmd>,
+    }
+    for count in [1, 10] {
+        let input = format!(
+            "<Batch>{}</Batch>",
+            "<Known id='1'/><Stable/><Wire id='2'/><Stable/>".repeat(count)
+        );
+        let batch = Batch::decoder()
+            .fidelity(Fidelity::Preserved)
+            .capture_exact(input.as_bytes())
+            .unwrap();
+        let bytes = batch.to_bytes().unwrap();
+        let doc = xml::Document::parse(&bytes).unwrap();
+        let children = doc.root().children().collect::<Vec<_>>();
+        assert_eq!(children.len(), count * 4);
+        for pair in children.as_chunks::<4>().0 {
+            assert_eq!(pair[0].name().local, "Wire");
+            assert_eq!(pair[0].attribute("id").unwrap(), "1");
+            assert_eq!(pair[1].name().local, "Stable");
+            assert_eq!(pair[2].name().local, "Other");
+            assert_eq!(pair[3].name().local, "Stable");
+        }
+    }
+    let cmd = Cmd::decoder()
+        .fidelity(Fidelity::Preserved)
+        .capture_exact(b"<Wire id='2'/>")
+        .unwrap();
+    assert_eq!(cmd.to_xml().unwrap(), "<Other/>");
+}

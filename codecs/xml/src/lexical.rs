@@ -59,6 +59,18 @@ impl XmlEncode for RawText<'_> {
     }
 }
 
+/// Output required before a preserved scalar can reuse its original bytes.
+enum Spelling<'a> {
+    /// Original validated content.
+    Original,
+
+    /// A qualified value must bind in the output scope.
+    Qualified(&'a crate::QName),
+
+    /// The field explicitly requests another spelling on output.
+    Label(&'a str),
+}
+
 /// Scalar paired with immutable source spelling. Detached `QName` values rebind on output.
 #[derive(Debug, Clone)]
 pub struct Preserved<'a, T> {
@@ -69,7 +81,7 @@ pub struct Preserved<'a, T> {
     raw: RawText<'a>,
 
     /// Validate before reuse and relocate detached qualified names.
-    prepare: fn(&T, bool) -> Result<Option<&crate::QName>, EncodeError>,
+    prepare: fn(&T, bool) -> Result<Spelling<'_>, EncodeError>,
 }
 impl<T: PartialEq> PartialEq for Preserved<'_, T> {
     fn eq(&self, other: &Self) -> bool {
@@ -102,7 +114,12 @@ impl<'de: 'a, 'a, T: XmlDecodeValue<'de>> XmlDecode<'de> for Preserved<'a, T> {
                 if check {
                     value.validate_preserved()?;
                 }
-                Ok(value.preserved_qname())
+                if let Some(name) = value.preserved_qname() {
+                    return Ok(Spelling::Qualified(name));
+                }
+                Ok(value
+                    .replay_label()?
+                    .map_or(Spelling::Original, Spelling::Label))
             },
             value,
             raw,
@@ -111,10 +128,11 @@ impl<'de: 'a, 'a, T: XmlDecodeValue<'de>> XmlDecode<'de> for Preserved<'a, T> {
 }
 impl<T> XmlEncode for Preserved<'_, T> {
     fn xml_encode(&self, e: &mut ElementWriter<'_>) -> Result<(), EncodeError> {
-        if let Some(name) = (self.prepare)(&self.value, e.protocol_checks())? {
-            return e.text(name);
+        match (self.prepare)(&self.value, e.protocol_checks())? {
+            Spelling::Qualified(name) => e.text(name),
+            Spelling::Label(label) => e.text(label),
+            Spelling::Original => self.raw.xml_encode(e),
         }
-        self.raw.xml_encode(e)
     }
 }
 
