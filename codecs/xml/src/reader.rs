@@ -6,7 +6,8 @@ use alloc::{borrow::Cow, rc::Rc, vec::Vec};
 /// Hard bounds on a single input document.
 #[derive(Debug, Clone, Copy)]
 pub struct Limits {
-    /// Total input bytes.
+    /// Total input bytes. Also caps the aggregate serialized namespace
+    /// declarations copied into decoded [`crate::RawElement`] values.
     pub bytes: usize,
 
     /// Simultaneous open elements.
@@ -235,6 +236,18 @@ fn take<'a>(s: &mut &'a str, end: &str) -> Result<&'a str> {
     Ok(value)
 }
 
+/// Consume the delimiter only when the entire start tag is complete.
+/// The return value indicates whether to synthesize an end event.
+fn start_end(s: &mut &str) -> Option<bool> {
+    if let Some(rest) = s.strip_prefix('>') {
+        *s = rest;
+        Some(false)
+    } else {
+        *s = s.strip_prefix("/>")?;
+        Some(true)
+    }
+}
+
 fn token_end(b: u8) -> bool {
     matches!(b, b' ' | b'\t' | b'\r' | b'\n' | b'/' | b'>' | b'=')
 }
@@ -341,11 +354,16 @@ impl<'a> Reader<'a> {
                         offset: self.size - self.rest.len(),
                     });
                 }
-                let size = prefix.len() + uri.len() + 10;
-                self.detached = self.detached.checked_sub(size).ok_or(Error {
-                    kind: K::Limit,
-                    offset: self.size - self.rest.len(),
-                })?;
+                // Account for the assignment punctuation, optional colon and escaped URI.
+                let fixed = r#" xmlns="""#.len() + usize::from(!prefix.is_empty()) + prefix.len();
+                self.detached = self
+                    .detached
+                    .checked_sub(fixed)
+                    .and_then(|left| crate::writer::charge_attribute(uri, left))
+                    .ok_or(Error {
+                        kind: K::Limit,
+                        offset: self.size - self.rest.len(),
+                    })?;
                 crate::replay::binding(out, prefix, uri);
             }
         }
@@ -708,8 +726,8 @@ impl<'a> Reader<'a> {
         let base = self.bindings.len();
         let s = &mut self.rest;
         let (q, prefix) = start_name(s)?;
-        if let Some(next) = s.strip_prefix('>') {
-            *s = next;
+        if let Some(empty) = start_end(s) {
+            self.empty = empty;
             let tag = self.resolve(q, prefix, false)?;
             return Ok(self.push_element(tag, base, Vec::new()));
         }
@@ -719,13 +737,8 @@ impl<'a> Reader<'a> {
         loop {
             let separated = s.starts_with(space);
             *s = s.trim_start_matches(space);
-            if let Some(t) = s.strip_prefix("/>") {
-                *s = t;
-                self.empty = true;
-                break;
-            }
-            if let Some(t) = s.strip_prefix('>') {
-                *s = t;
+            if let Some(empty) = start_end(s) {
+                self.empty = empty;
                 break;
             }
             if s.is_empty() {
@@ -761,6 +774,22 @@ impl<'a> Reader<'a> {
                 };
                 self.bindings.push((prefix, uri));
             } else {
+                // No later declaration can affect a final attribute. Resolve
+                // the element first to preserve namespace error precedence.
+                if raw.is_empty() {
+                    if let Some(empty) = start_end(s) {
+                        self.empty = empty;
+                        let tag = self.resolve(q, prefix, false)?;
+                        let attribute = Attribute {
+                            tag: self.resolve(key, p, true)?,
+                            value,
+                            raw: assignment,
+                        };
+                        self.pending = raw;
+                        return Ok(self.push_element(tag, base, alloc::vec![attribute]));
+                    }
+                }
+
                 // Both names borrow the assignment. Store offsets until all
                 // declarations are known instead of retaining three slices.
                 raw.push((key.len(), p.len(), value, assignment));
@@ -972,6 +1001,32 @@ mod tests {
             assert_eq!(error.offset, 3);
             assert_eq!(reader.next_event().unwrap_err(), error);
         }
+    }
+
+    #[test]
+    fn final_attribute_needs_no_pending_storage() {
+        let source = br#"<p:r xmlns:p="urn:p" xmlns:q="urn:q" p:label="A &amp; B"/>"#;
+        let mut reader = Reader::with_limits(
+            source,
+            Limits {
+                attributes: 3,
+                ..Limits::default()
+            },
+        );
+        let Some(Event::Start(root)) = reader.next_event().unwrap() else {
+            panic!()
+        };
+        assert_eq!(root.attribute(("urn:p", "label")), Some("A & B"));
+        assert_eq!(reader.pending.capacity(), 0);
+        assert_eq!(root.attributes[0].raw, r#"p:label="A &amp; B""#);
+        let mut limited = Reader::with_limits(
+            source,
+            Limits {
+                attributes: 2,
+                ..Limits::default()
+            },
+        );
+        assert_eq!(limited.next_event().unwrap_err().kind, K::Limit);
     }
 
     #[test]

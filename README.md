@@ -9,6 +9,8 @@ no cross-repo version pinning to keep in sync.
 
 - **`bitsandbytes`** (`codecs/bitsandbytes/bnb`) + **`bitsandbytes-macros`** — the owned, bit-aware
   binary codec (imported as `bnb`). `no_std`, zero `unsafe`.
+- **[`xml`](codecs/xml/README.md)** + **`xml-macros`** — namespace-aware UTF-8 XML, typed messages,
+  bounded streaming and optional source preservation (`no_std` + `alloc`, unpublished).
 - **`rawsock`** (`transports/rawsock`) — dual-use, layered raw-packet I/O (L2/L3/L4).
 - **`usb`** (`transports/usb`) — owned USB host access (Linux usbfs backend; unpublished).
 - **`crypto`** (`crypto/core/`) — accuracy-first cryptographic primitives and protection

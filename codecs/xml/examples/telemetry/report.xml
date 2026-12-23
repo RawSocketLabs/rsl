@@ -1,0 +1,24 @@
+<env:Envelope xmlns:env="http://www.w3.org/2003/05/soap-envelope"
+              xmlns:i="http://www.w3.org/2001/XMLSchema-instance"
+              xmlns:t="urn:example:telemetry:v1" xmlns:v="urn:vendor:2026">
+  <env:Body>
+    <Report xmlns="urn:example:telemetry:v1" sequence="00042" v:site="north">
+      <Reading sensor="roof &amp; east" i:type="Temperature">
+        <MilliCelsius>-3250</MilliCelsius>
+        <Calibration i:nil="true"/>
+      </Reading>
+      <Reading sensor="rf-02" i:type="t:Spectrum">
+        <Bins>-80 -72  -101&#x9;-96</Bins>
+        <Samples>AAEC
+          /w==</Samples>
+      </Reading>
+      <Reading i:type="t:Temperature" xmlns:t="urn:vendor:2026">
+        <t:Raw unit="vendor">測定器 📡</t:Raw>
+      </Reading>
+      <Reading sensor="rack-1" i:type="t:Temperature">
+        <MilliCelsius>22400</MilliCelsius>
+        <Calibration><![CDATA[rev<2>]]></Calibration>
+      </Reading>
+    </Report>
+  </env:Body>
+</env:Envelope>

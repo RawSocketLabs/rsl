@@ -1,0 +1,210 @@
+# Writing a protocol codec
+
+The default `derive` feature provides the `#[xml]` attribute. Apply it once to
+generate both directions. The examples below use the Rust 2024 edition.
+
+## Start with a message
+
+Keep identifiers as strings when leading zeros matter. Explicitly model
+repeated children and constrain their count at the field boundary.
+
+```rust
+fn main() -> Result<(), Box<dyn std::error::Error>> {
+    use xml::{Case, Encoder, xml};
+
+    const NS: &str = "urn:example:inventory";
+    #[xml(ns = NS, rename_all = Case::Pascal)]
+    #[derive(Debug, PartialEq)]
+    struct Inventory {
+        #[xml(attribute)]
+        revision: u32,
+        #[xml(name = "Device", min = 1, max = 64)]
+        devices: Vec<Device>,
+    }
+
+    #[xml(ns = NS, rename_all = Case::Pascal)]
+    #[derive(Debug, PartialEq)]
+    struct Device {
+        serial_number: String,
+        location: Option<String>,
+    }
+
+    let source = br#"<Inventory xmlns="urn:example:inventory" revision="3">
+        <Device><SerialNumber>0007</SerialNumber><Location>Lab &amp; Field</Location></Device>
+    </Inventory>"#;
+    let inventory = Inventory::decode_exact(source)?;
+    assert_eq!(inventory.devices[0].serial_number, "0007");
+    assert_eq!(inventory.devices[0].location.as_deref(), Some("Lab & Field"));
+
+    let encoder = Encoder::new().root_prefix(NS, "inv")?;
+    let mut buffer = Vec::new();
+    encoder.encode_into(&inventory, &mut buffer)?;
+    assert_eq!(Inventory::decode_exact(&buffer)?, inventory);
+    Ok(())
+}
+```
+
+The element namespace comes from the type. Named children inherit it, and
+`#[xml(ns = "")]` selects a child with no namespace. An unprefixed attribute
+such as `revision` has no namespace even under an XML default namespace.
+For a named nested field, the parent determines the field tag and the nested
+type controls its contents. Use `#[xml(element)]` for the nested type's own tag.
+
+Use `String` for owned text. A borrowed `&str` works when the value is a single
+unchanged slice. Use `Cow<'a, str>` when references, line endings or split
+text may require allocation. A plain `String` containing `d:Camera` carries
+only the spelling. Use `QName` when the namespace is part of the value.
+
+## Compose a SOAP body
+
+A unit variant represents an empty operation. The envelope can wrap any
+element choice, so adding a command only changes the service enum.
+
+```rust
+fn main() -> Result<(), Box<dyn std::error::Error>> {
+    use xml::{Case, Encoder, xml};
+    const SOAP: &str = "http://www.w3.org/2003/05/soap-envelope";
+    const DEVICE: &str = "http://www.onvif.org/ver10/device/wsdl";
+
+    #[xml(from, ns = SOAP, rename_all = Case::Pascal)]
+    struct Envelope<T> {
+        #[xml(wrapped)]
+        body: T,
+    }
+
+    #[xml(ns = DEVICE, rename_all = Case::Pascal)]
+    #[derive(Debug, PartialEq)]
+    enum Operation {
+        GetDeviceInformation,
+        SetHostname { name: String },
+    }
+
+    let request: Envelope<_> = Operation::SetHostname { name: "camera-07".into() }.into();
+    let wire = Encoder::new().root_prefix(SOAP, "env")?.prefix(DEVICE, "d")?
+        .to_vec(&request)?;
+    let received = Envelope::<Operation>::decode_exact(&wire)?;
+    assert_eq!(received.body, request.body);
+    Ok(())
+}
+```
+
+Use `root_prefix` for bindings shared across a generated document and `prefix`
+for bindings needed only on some paths. The decoder matches namespace URI
+and local name independently of those choices. For a shared tag whose
+payload is selected by an XML Schema instance type, use `#[xml(xsi_type)]`.
+A plain `tag = "kind", attribute` selector compares strings. With
+`xsi_type`, a fallback such as `#[xml(other)] Vendor(QName)` retains the
+expanded type name. Capturing the original input also lets you forward
+unmodeled content.
+
+## Model the wire shape
+
+| Rust mapping | Wire contract |
+| --- | --- |
+| `T`, `Option<T>`, `Vec<T>`, `[T; N]` | One, optional, repeated, or exactly N occurrences |
+| `Option<Nullable<String>>` | Missing, explicit nil, empty string, or nonempty text |
+| `#[xml(list)]` | One whitespace-separated list |
+| `#[xml(list(separator = ","), chunk_size = 8)]` | Comma-separated groups of up to eight items, full except the last |
+| `#[xml(list, chunks = 3)]` | Three nonempty, balanced groups |
+| `#[xml(base64)]`, `#[xml(hex)]` | One binary value. Ordinary byte vectors use repeated numbers |
+| `#[xml(flatten)]` | Share the parent tag with a named record's fields |
+| `#[xml(text)]`, `#[xml(cdata)]` | Element text or requested CDATA output |
+| `#[xml(skip)]`, `read_only`, `write_only` | Exclude a field in both directions, keep input only, or keep output only |
+
+Use `#[xr(...)]` and `#[xw(...)]` for directional overrides. A skipped input
+field needs a default. A custom `with` adapter converts logical text, leaving
+escaping to the writer. The macro reference includes working examples of
+custom scalars, flattening, builders, and open choices.
+
+## Choose what to keep
+
+The default decoder validates and ignores unknown attributes and children.
+Choose `Deny` for a closed contract. Choose `Preserve` and `capture_exact` for
+an extension index attached to the original owners. Fidelity controls spelling
+independently of the unknown-name policy.
+
+```rust
+fn main() -> Result<(), Box<dyn std::error::Error>> {
+    use xml::{ExtensionPolicy, Fidelity, Name, xml};
+
+    #[xml]
+    struct Counter {
+        #[xml(attribute)]
+        id: u32,
+    }
+
+    let wire = br#"<Counter id='007' xmlns:v='urn:vendor'><v:Note>east</v:Note></Counter>"#;
+    let captured = Counter::decoder()
+        .extensions(ExtensionPolicy::Preserve)
+        .fidelity(Fidelity::Exact)
+        .max_extensions(16)
+        .capture_exact(wire)?;
+    assert_eq!(captured.id, 7);
+    assert_eq!(captured.extensions()[0].name(), Name::new("urn:vendor", "Note"));
+    assert_eq!(captured.as_bytes()?, wire);
+    let value = captured.into_inner();
+    assert_eq!(value.to_xml()?, r#"<Counter id="7"/>"#);
+    Ok(())
+}
+```
+
+* `Semantic` encodes modeled values in their normal spelling.
+* `Preserved` retains modeled spelling, prefixes and ordering where supported.
+* `Exact` replays all validated source bytes, including skipped fields and
+  ignored extensions. Do not use it for redaction.
+
+A captured value borrows its source. Calling `into_inner()` discards replay
+metadata. When transforming a document, explicitly decide which extensions
+to model before dropping that metadata.
+
+## Receive a stream
+
+For a complete HTTP body use `decode_exact`. For concatenated messages drain
+after each receive, including when a single chunk contains several frames.
+
+```rust
+fn main() -> Result<(), xml::DecodeError> {
+    use xml::{Decoder, Limits, xml};
+    #[xml]
+    struct Notice {
+        #[xml(attribute)]
+        sequence: u32,
+        #[xml(text)]
+        message: String,
+    }
+    let decoder = Decoder::builder().limits(Limits {
+        bytes: 65536, depth: 12, text: 8192, ..Limits::default()
+    }).build()?;
+    let mut stream = decoder.stream();
+    let mut messages = Vec::new();
+    let bytes = b"<Notice sequence='1'>A &amp; B</Notice><Notice sequence='2'>OK</Notice>";
+    for chunk in bytes.chunks(11) {
+        stream.receive(chunk)?;
+        while let Some(notice) = stream.next_owned::<Notice>()? {
+            messages.push((notice.sequence, notice.message));
+        }
+    }
+    stream.finish()?;
+    assert_eq!(messages, [(1, "A & B".into()), (2, "OK".into())]);
+    Ok(())
+}
+```
+
+A frame ends immediately after its root. Intervening bytes belong to the next
+frame. Use complete-document decoding for epilog comments or processing
+instructions. `finish()` accepts trailing XML whitespace and reports undrained
+or truncated frames. Use `peek` to try another model after a type mismatch.
+A failed consuming decode is terminal. A rejected receive adds no bytes.
+
+The default input budget is 8 MiB, with 64 open elements, 128 attributes per
+tag including namespace declarations, 100,000 elements and 1 MiB per text
+or CDATA event. The stream byte budget covers **all unread bytes**. Bound
+incoming chunks as well as individual messages. Repeated small events can
+form a larger logical text value. Use field limits and application checks
+for domain constraints.
+
+For diagnostics, build a decoder and call `decode_located` to get the error
+kind, byte offset and modeled path. For indexed lookup, `Document::parse`
+validates the whole input and `child((uri, local))` finds the first match.
+Use `children_named` when multiplicity matters. Use `Reader::next_event` for
+ordered mixed content and drain to the end to validate the suffix.

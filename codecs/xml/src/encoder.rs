@@ -110,7 +110,7 @@ impl Encoder {
         out: &mut Vec<u8>,
     ) -> Result<(), EncodeError> {
         let base = out.len();
-        let mut writer = Writer::configured(out, self.clone());
+        let mut writer = Writer::configured(out, alloc::borrow::Cow::Borrowed(self));
         value
             .encode_document(&mut writer)
             .and_then(|()| Ok(writer.finish()?))

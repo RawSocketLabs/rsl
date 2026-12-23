@@ -1,0 +1,67 @@
+# XML benchmark protocol
+
+Run from the workspace root with the pinned toolchain. The release-mode
+[benchmark](benches/soap.rs) needs the default features. Run the matching
+correctness tests before interpreting changes.
+
+```sh
+cargo test --locked -p xml --test telemetry --test xsi_type --test qname
+cargo bench --locked -p xml --bench soap -- --service-only
+cargo bench --locked -p xml --bench soap -- --fields-only
+cargo bench --locked -p xml --bench soap -- --xsi-only
+cargo bench --locked -p xml --bench soap
+```
+
+## What gets timed
+
+The harness calibrates on 64 operations, targets 20 ms per batch and prints
+the median, minimum and maximum ns per operation across seven batches.
+Results are consumed with `black_box` and destruction is timed. Setup and
+fixture checks happen before timing. Each row describes a complete operation.
+Read the case before converting the byte column to throughput.
+
+| Cases | Workload |
+| --- | --- |
+| `report_decode`, `report_encode` | [Handwritten report](examples/telemetry/report.xml) and modeled re-encoding with selected prefixes. Unknown data and whitespace can change the output length. |
+| `report_capture`, `report_replay` | Preserved capture including two extensions, then replay from a prebuilt capture. Bytes refer to the source. |
+| `report_fault_stream37` | One report and one multilingual fault, drained in 37-byte chunks including finalization |
+| `xsi_*` | Literal and expanded selectors on identical XML, generated prefixes, escaped values, an unknown type and a rejected prefix |
+| `roundTrip*`, `placement_*`, `stream*` | SOAP workloads at multiple sizes, local versus root bindings and framing |
+| `qname_list_*` | 4,096 names sharing one declaration with a short or large namespace. Setup checks shared URI storage. |
+| `attr_strict_256`, `attr_capture_256` | 256 one-attribute rows, with unknown-name rejection or preserved capture |
+| `writer_*`, `attr*`, `close_*` | Attribute width, collisions, recovery, namespace lookup and closing tags |
+| `validate*`, `scan*`, `document*`, `navigate*` | Character checks, event walking, indexing and lookup in an already built index |
+
+## Compare two revisions
+
+Use the **same benchmark source, fixtures, build profile, compiler, features
+and host** for both library revisions. If a benchmark is new, add it before
+building the baseline. Save each binary outside the checkout before rebuilding.
+Cargo prints its path with the following command.
+
+```sh
+cargo bench --locked -p xml --bench soap --no-run
+```
+
+Copy the printed executable to a distinct path for each revision. Supply the
+two saved paths to the [comparison tool](benches/compare.py) using Python 3.
+On Linux, pin the driver with `taskset -c` on an available core. Its child
+processes inherit affinity. Pause other CPU-heavy work during measurement.
+
+```sh
+python3 -B codecs/xml/benches/test_compare.py
+python3 codecs/xml/benches/compare.py "$BEFORE" "$AFTER" --service-only --pairs 5
+```
+
+The tool alternates run order, checks case names and byte lengths, and reports
+the median of each binary's per-run medians. Negative percentages mean less
+time. `faster_pairs` counts direct wins within pairs. It is a consistency check,
+not a statistical confidence interval. Inspect changed byte lengths separately
+and verify the actual decoded values and output spelling before comparing.
+
+Use the focused suite to iterate, then run the full suite for collateral costs.
+Inspect ordinary strings, large escaped data, malformed inputs, frequent
+streaming misses and preservation alongside the changed operation. Repeat
+surprising results on an idle host. Avoid fixed nanosecond assertions in unit
+tests. Keep deterministic checks for wire identity, ownership, bounded work
+and recovery in the test suite.

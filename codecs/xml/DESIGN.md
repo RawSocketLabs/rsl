@@ -9,9 +9,13 @@ let received = Envelope::<Command>::decode_exact(&bytes)?;
 assert_eq!(received.body, Command::SetChannel(42));
 ```
 
-A protocol author defines a message once. The same definition works as a document root, a named field or an operation inside a generic envelope. The XML runtime owns names, text, structure and storage. A separate SOAP crate owns envelope rules, faults, headers and HTTP binding. Service crates own operations and response types.
+A protocol author defines a message once. The same definition works as a document root, a named field or an operation inside a generic envelope. The XML runtime owns names, text, structure and storage. SOAP envelope rules, faults, headers and HTTP binding belong in a separate protocol layer. Service crates own operations and response types.
 
 ## Review guide
+
+Start with the [usage guide](GUIDE.md). Run [the telemetry example](examples/soap_stream.rs)
+for typed reports and faults, and see [benchmark methodology](BENCHMARKS.md)
+for the matching workloads.
 
 - Run `cargo run -p xml --example soap_request` to [encode ONVIF operations](examples/soap_request.rs) and `cargo run -p xml --example soap_response` to [inspect a response](examples/soap_response.rs) by expanded name.
 - [Interoperability fixtures](tests/interoperability.rs) exercise SOAP faults, ONVIF transport splits, Atom, WebDAV, WordprocessingML, SVG, RSS and database exports. The fixtures are illustrative XML messages. They do not validate application schemas.

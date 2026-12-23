@@ -227,3 +227,64 @@ fn inherited_root_preferences_match_scalar_output() {
     );
     assert_eq!(Batch::decode_exact(&wire).unwrap().item, batch.item);
 }
+
+#[test]
+fn reused_encoder_keeps_order_across_lookup_threshold_and_failed_document() {
+    for count in [0, 6, 7, 62] {
+        let mut encoder = Encoder::new()
+            .root_prefix(XSI, "型")
+            .unwrap()
+            .root_prefix("urn:b", "機")
+            .unwrap();
+        for i in (0..count).rev() {
+            encoder = encoder
+                .root_prefix(&format!("urn:{i}"), &format!("p{i}"))
+                .unwrap();
+        }
+        let mut out = b"previous".to_vec();
+        let invalid = Item::Other(QName::new("urn:a", "Camera").unwrap());
+        assert!(encoder.encode_into(&invalid, &mut out).is_err());
+        assert_eq!(out, b"previous");
+        let value = Item::Remote(81);
+        encoder.encode_into(&value, &mut out).unwrap();
+        let wire = &out[8..];
+        assert_eq!(encoder.to_vec(&value).unwrap(), wire);
+        let text = std::str::from_utf8(wire).unwrap();
+        assert!(text.contains("型:type=\"機:Camera\""));
+        assert!(text.contains(&format!("xmlns:型=\"{XSI}\" xmlns:機=\"urn:b\"")));
+        assert_eq!(Item::decode_exact(wire).unwrap(), value);
+    }
+}
+
+#[test]
+fn preserved_selector_uses_the_output_mapping_when_its_namespace_changes() {
+    #[xml(xsi_type)]
+    enum Message {
+        #[xml(ns = "urn:in")]
+        #[xw(ns = "urn:out")]
+        Data,
+    }
+    #[xml(xsi_type, name = "Message")]
+    #[derive(Debug, PartialEq)]
+    enum Destination {
+        #[xml(ns = "urn:out")]
+        Data,
+    }
+    let source = format!("<Message xmlns:i='{XSI}' xmlns:d='urn:in' i:type='d:Data'/>");
+    let captured = Message::decoder()
+        .fidelity(xml::Fidelity::Preserved)
+        .capture_exact(source.as_bytes())
+        .unwrap();
+    let wire = captured.to_bytes().unwrap();
+    assert_eq!(Destination::decode_exact(&wire), Ok(Destination::Data));
+}
+
+#[test]
+fn preserved_selector_keeps_bare_spelling_without_extra_bindings() {
+    let source = format!("<Item xmlns=\"urn:a\" xmlns:i=\"{XSI}\" i:type=' Cam&#101;ra ' id='8'/>");
+    let saved = Item::decoder()
+        .fidelity(xml::Fidelity::Preserved)
+        .capture_exact(source.as_bytes())
+        .unwrap();
+    assert_eq!(saved.to_xml().unwrap(), source);
+}

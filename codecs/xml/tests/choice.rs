@@ -258,3 +258,55 @@ fn discriminator_is_reserved() {
     ));
     assert!(Conflict::A { kind: "B".into() }.to_bytes().is_err());
 }
+
+#[test]
+fn detached_budget_counts_escaped_inherited_declarations() {
+    let uri = format!("urn:example:{}", "&amp;".repeat(32));
+    let wire = format!("<Body xmlns:v='{uri}'><v:X/><v:Y/><auth>ok</auth></Body>");
+    let copied = 2 * format!(" xmlns:v=\"{uri}\"").len();
+    assert!(wire.len() < copied);
+    let capture = |bytes| {
+        Body::decoder()
+            .limits(xml::Limits {
+                bytes,
+                ..xml::Limits::default()
+            })
+            .capture_exact(wire.as_bytes())
+    };
+    assert!(matches!(
+        capture(copied - 1),
+        Err(DecodeError::Xml(xml::Error {
+            kind: xml::ErrorKind::Limit,
+            ..
+        }))
+    ));
+    let body = capture(copied).unwrap();
+    assert_eq!(
+        body.commands[0].to_xml().unwrap(),
+        format!("<v:X xmlns:v=\"{uri}\"/>")
+    );
+}
+
+#[test]
+fn default_and_prefixed_namespace_copy_budgets_are_exact() {
+    // A prefixed envelope can carry a separate default binding for its children.
+    #[xml(ns = "urn:service", name = "Batch")]
+    struct Qualified {
+        #[xml(element)]
+        entries: Vec<Open>,
+    }
+    let wire = br#"<s:Batch xmlns:s="urn:service" xmlns="urn:other"><A/><B/><C/></s:Batch>"#;
+    let cost = 3 * br#" xmlns="urn:other" xmlns:s="urn:service""#.len();
+    let decode = |bytes| {
+        Qualified::decoder()
+            .limits(xml::Limits {
+                bytes,
+                ..xml::Limits::default()
+            })
+            .decode_exact(wire)
+    };
+    assert!(decode(cost - 1).is_err());
+    let batch = decode(cost).unwrap();
+    assert_eq!(batch.entries.len(), 3);
+    assert_eq!(batch.entries[1].element_name(), ("urn:other", "B").into());
+}

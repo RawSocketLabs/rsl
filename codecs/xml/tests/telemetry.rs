@@ -1,0 +1,153 @@
+//! Independent wire fixtures shared with the runnable example and benchmarks.
+#![cfg(feature = "derive")]
+#[path = "../examples/telemetry/mod.rs"]
+mod telemetry;
+use telemetry::{Envelope, FAULT, REPORT, Reading, Reply, SERVICE, SOAP};
+use xml::{Decoder, Encoder, ExtensionPolicy, Fidelity, Name, Nullable};
+
+#[test]
+fn typed_report_and_archive_agree() {
+    let archive = Envelope::decoder()
+        .extensions(ExtensionPolicy::Preserve)
+        .fidelity(Fidelity::Exact)
+        .capture_exact(REPORT)
+        .unwrap();
+    assert_eq!(archive.as_bytes().unwrap(), REPORT);
+    assert_eq!(archive.extensions().len(), 2);
+    let Reply::Report { sequence, reading } = &archive.body else {
+        panic!()
+    };
+    assert_eq!(*sequence, 42);
+    assert_eq!(reading.len(), 4);
+    assert_eq!(
+        reading[0],
+        Reading::Temperature {
+            sensor: "roof & east".into(),
+            milli_celsius: -3250,
+            calibration: Some(Nullable::Nil)
+        }
+    );
+    assert_eq!(
+        reading[1],
+        Reading::Spectrum {
+            sensor: "rf-02".into(),
+            bins: vec![-80, -72, -101, -96],
+            samples: vec![0, 1, 2, 255]
+        }
+    );
+    let Reading::Vendor(name) = &reading[2] else {
+        panic!()
+    };
+    assert_eq!(name.name(), Name::new("urn:vendor:2026", "Temperature"));
+    assert_eq!(
+        reading[3],
+        Reading::Temperature {
+            sensor: "rack-1".into(),
+            milli_celsius: 22400,
+            calibration: Some(Nullable::Value("rev<2>".into()))
+        }
+    );
+    assert!(
+        Envelope::decoder()
+            .extensions(ExtensionPolicy::Deny)
+            .decode_exact(REPORT)
+            .is_err()
+    );
+    let saved = Envelope::decoder()
+        .extensions(ExtensionPolicy::Preserve)
+        .fidelity(Fidelity::Preserved)
+        .capture_exact(REPORT)
+        .unwrap()
+        .to_bytes()
+        .unwrap();
+    let replay = Envelope::decoder()
+        .extensions(ExtensionPolicy::Preserve)
+        .capture_exact(&saved)
+        .unwrap();
+    assert_eq!(replay.extensions().len(), 2);
+    assert_eq!(*replay, *archive);
+    for (original, restored) in archive.extensions().iter().zip(replay.extensions()) {
+        assert_eq!(original.name(), restored.name());
+        assert_eq!(original.kind, restored.kind);
+        assert_eq!(original.raw, restored.raw);
+        assert_eq!(original.position, restored.position);
+        assert!(
+            original
+                .owner
+                .iter()
+                .zip(&*restored.owner)
+                .all(|(a, b)| a.position == b.position && a.tag.name() == b.tag.name())
+        );
+        assert_eq!(original.owner.len(), restored.owner.len());
+    }
+    let raw = replay
+        .extensions()
+        .iter()
+        .find(|e| e.name() == Name::new("urn:vendor:2026", "Raw"))
+        .unwrap();
+    assert_eq!(raw.owner.last().unwrap().position, 2);
+    let detached = raw.element_xml().unwrap();
+    let document = xml::Document::parse(detached.as_bytes()).unwrap();
+    assert_eq!(document.root().name(), raw.name());
+    assert_eq!(document.root().text().unwrap(), "測定器 📡");
+}
+
+#[test]
+fn fault_codes_survive_prefix_changes() {
+    let fault = Envelope::decode_exact(FAULT).unwrap();
+    let Reply::Fault { code, reason } = &fault.body else {
+        panic!()
+    };
+    assert_eq!(code.value.name(), Name::new(SOAP, "Sender"));
+    assert_eq!(
+        code.subcode.as_ref().unwrap().value.name(),
+        Name::new(SERVICE, "UnknownSensor")
+    );
+    assert_eq!(reason.text.len(), 2);
+    assert_eq!(reason.text[1].lang, "fr");
+    assert_eq!(reason.text[1].message, "Capteur inconnu A & B");
+    let wire = Encoder::new()
+        .root_prefix(SOAP, "env")
+        .unwrap()
+        .root_prefix(SERVICE, "svc")
+        .unwrap()
+        .to_xml(&fault)
+        .unwrap();
+    assert!(wire.contains(">svc:UnknownSensor<"));
+    assert_eq!(Envelope::decode_exact(wire.as_bytes()).unwrap(), fault);
+}
+
+#[test]
+fn every_split_of_two_frames_preserves_message_boundaries() {
+    let input = [REPORT, FAULT].concat();
+    let expected = [
+        Envelope::decode_exact(REPORT).unwrap(),
+        Envelope::decode_exact(FAULT).unwrap(),
+    ];
+    for split in 0..=input.len() {
+        let mut stream = Decoder::default().stream();
+        let mut messages = Vec::new();
+        for chunk in [&input[..split], &input[split..]] {
+            stream.receive(chunk).unwrap();
+            while let Some(value) = stream.next_owned::<Envelope>().unwrap() {
+                messages.push(value);
+            }
+        }
+        stream.finish().unwrap();
+        assert_eq!(messages, expected, "split {split}");
+    }
+}
+
+#[test]
+fn bad_known_readings_fail_even_with_an_open_choice() {
+    let source = std::str::from_utf8(REPORT).unwrap();
+    for input in [
+        source.replace("AAEC", "AA!C"),
+        source.replace("-101", "-32769"),
+        source.replace("t:Spectrum", "unbound:Spectrum"),
+        source.replace("i:nil=\"true\"/>", "i:nil=\"true\">invalid</Calibration>"),
+        source.replace("00042", "-1"),
+    ] {
+        assert!(Envelope::decode_exact(input.as_bytes()).is_err(), "{input}");
+    }
+}

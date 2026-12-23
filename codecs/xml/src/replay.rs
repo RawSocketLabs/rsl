@@ -305,6 +305,52 @@ impl Merge<'_> {
             return prefix;
         }
     }
+    fn merge_attribute(&mut self, n: Name<'_>, text: &str, preserve: bool) -> Result<(), E> {
+        if self.text || !self.body.is_empty() || !text.chars().all(crate::character) {
+            return Err(E::InvalidValue);
+        }
+        let mut bytes = alloc::vec![b' '];
+        let position = if let Some((i, a, known)) =
+            self.node.attributes.iter().find(|a| a.1.tag.name() == n)
+        {
+            if !known || self.attrs.iter().any(|p| p.0 == *i) {
+                return Err(E::InvalidValue);
+            }
+            if preserve {
+                bytes.extend_from_slice(a.raw.as_bytes());
+            } else {
+                bytes.extend_from_slice(a.tag.qualified.as_bytes());
+                assignment(&mut bytes, text);
+            }
+            *i
+        } else {
+            if !crate::ncname(n.local)
+                || (n.local == "xmlns" && n.namespace.is_empty())
+                || n.namespace == crate::XMLNS
+                || !n.namespace.chars().all(crate::character)
+                || !self.added.insert((n.namespace.into(), n.local.into()))
+            {
+                return Err(E::InvalidValue);
+            }
+            match n.namespace {
+                "" => (),
+                crate::XML => bytes.extend_from_slice(b"xml:"),
+                uri => {
+                    let prefix = self.fresh_prefix();
+                    bytes.clear();
+                    binding(&mut bytes, &prefix, uri);
+                    bytes.push(b' ');
+                    bytes.extend_from_slice(prefix.as_bytes());
+                    bytes.push(b':');
+                }
+            }
+            bytes.extend_from_slice(n.local.as_bytes());
+            assignment(&mut bytes, text);
+            usize::MAX
+        };
+        self.attrs.push((position, bytes));
+        Ok(())
+    }
 }
 
 impl Contents for Merge<'_> {
@@ -351,49 +397,33 @@ impl Contents for Merge<'_> {
         Ok(())
     }
     fn attr(&mut self, n: Name<'_>, text: &str) -> Result<(), E> {
-        if self.text || !self.body.is_empty() || !text.chars().all(crate::character) {
-            return Err(E::InvalidValue);
-        }
-        let mut bytes = alloc::vec![b' '];
-        let position = if let Some((i, a, known)) =
-            self.node.attributes.iter().find(|a| a.1.tag.name() == n)
-        {
-            if !known || self.attrs.iter().any(|p| p.0 == *i) {
-                return Err(E::InvalidValue);
-            }
-            if self.node.fidelity == Fidelity::Preserved {
-                bytes.extend_from_slice(a.raw.as_bytes());
-            } else {
-                bytes.extend_from_slice(a.tag.qualified.as_bytes());
-                assignment(&mut bytes, text);
-            }
-            *i
-        } else {
-            if !crate::ncname(n.local)
-                || (n.local == "xmlns" && n.namespace.is_empty())
-                || n.namespace == crate::XMLNS
-                || !n.namespace.chars().all(crate::character)
-                || !self.added.insert((n.namespace.into(), n.local.into()))
+        self.merge_attribute(n, text, self.node.fidelity == Fidelity::Preserved)
+    }
+    fn selector(&mut self, label: Name<'_>) -> Result<(), E> {
+        let attr = Name::new(crate::XSI, "type");
+
+        // The original scope is restored with this node. Only reuse the
+        // assignment if the write-side mapping selects the same expanded name.
+        if self.node.fidelity == Fidelity::Preserved {
+            if let Some((_, a, true)) = self.node.attributes.iter().find(|a| a.1.tag.name() == attr)
             {
-                return Err(E::InvalidValue);
-            }
-            match n.namespace {
-                "" => (),
-                crate::XML => bytes.extend_from_slice(b"xml:"),
-                uri => {
-                    let prefix = self.fresh_prefix();
-                    bytes.clear();
-                    binding(&mut bytes, &prefix, uri);
-                    bytes.push(b' ');
-                    bytes.extend_from_slice(prefix.as_bytes());
-                    bytes.push(b':');
+                let (prefix, local) = crate::reader::parts(a.value.trim_matches(crate::space))
+                    .map_err(|_| E::InvalidValue)?;
+                let uri = crate::capture::namespace(&self.node.context, prefix)
+                    .or_else(|| prefix.is_empty().then_some(""));
+                if local == label.local && uri == Some(label.namespace) {
+                    return self.merge_attribute(attr, "", true);
                 }
             }
-            bytes.extend_from_slice(n.local.as_bytes());
-            assignment(&mut bytes, text);
-            usize::MAX
-        };
-        self.attrs.push((position, bytes));
+        }
+        let mut plan = self.namespaces();
+        let mut text = plan.choose(self.options, label.namespace)?;
+        if !text.is_empty() {
+            text.push(':');
+        }
+        text.push_str(label.local);
+        self.merge_attribute(attr, &text, false)?;
+        self.declare(plan.pending);
         Ok(())
     }
     fn text(&mut self, text: &str) -> Result<(), E> {
@@ -453,7 +483,7 @@ impl Contents for Merge<'_> {
             for prefix in &mut options.prefixes {
                 prefix.root = false;
             }
-            let mut writer = Writer::configured(&mut bytes, options);
+            let mut writer = Writer::configured(&mut bytes, Cow::Owned(options));
             writer.element(n, value)?;
             writer.finish()?;
 

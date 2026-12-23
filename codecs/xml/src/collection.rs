@@ -56,18 +56,24 @@ fn join<T: XmlEncodeValue>(
     if delimiter.is_empty() {
         return Err(EncodeError::InvalidValue);
     }
+    let numeric = writer.options().numeric;
     let mut tokens = crate::qname::Tokens::default();
     for (i, item) in items.iter().enumerate() {
         let start = text.len();
         let mut out = ValueWriter::new(text);
-        out.numeric = writer.options().numeric;
+        out.numeric = numeric;
         out.tokens = Some(&mut tokens);
         item.encode_value(&mut out)?;
         if !tokens.is_empty() {
             tokens.expand(writer, plan, text)?;
         }
         let end = text.len();
-        if start == end || (sep.is_none() && text[start..].contains(space)) {
+        if start == end
+            || (sep.is_none()
+                && text.as_bytes()[start..]
+                    .iter()
+                    .any(|&b| space(char::from(b))))
+        {
             return Err(EncodeError::InvalidValue);
         }
 

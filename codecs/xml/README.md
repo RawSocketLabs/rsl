@@ -1,0 +1,72 @@
+# XML for Rust protocol types
+
+Define one Rust model for reading and writing UTF-8 XML. The codec matches
+expanded names, so a SOAP sender can change prefixes without changing your
+model. It also supports indexed documents, pull events and bounded incremental
+framing. The runtime uses `no_std` with `alloc` and forbids unsafe code.
+
+**Start with the [usage guide](GUIDE.md)** for a typed inventory, a generic
+SOAP envelope, preservation policies and a receive loop. Its Rust examples
+are part of the crate's doctests.
+
+## Use the crate
+
+This workspace crate is unpublished. From a sibling checkout, adjust the path
+to point to this directory.
+
+```toml
+[dependencies]
+xml = { path = "../rsl/codecs/xml" }
+```
+
+The default `derive` feature includes the `xml` attribute macro and binary
+field helpers. Set `default-features = false` for the runtime with handwritten
+codecs. A device build still needs an allocator. Use Rust 1.85 or later.
+
+## Run a complete example
+
+Run these commands from the workspace root. All inputs are local.
+
+| Command | What to inspect |
+| --- | --- |
+| `cargo run -p xml --example soap_request` | [Two ONVIF commands](examples/soap_request.rs) using one generic body and root prefix policy |
+| `cargo run -p xml --example soap_response` | [Indexed response lookup](examples/soap_response.rs) by URI and local name |
+| `cargo run -p xml --example soap_stream` | [Telemetry reports and SOAP faults](examples/soap_stream.rs) arriving in 37-byte chunks |
+| `cargo run -p xml --no-default-features --example webdav` | [WebDAV property groups](examples/webdav.rs) converted to a sync manifest with the low-level writer |
+
+The telemetry service is illustrative. Compare the [wire report](examples/telemetry/report.xml)
+and [fault](examples/telemetry/fault.xml) with the [Rust model](examples/telemetry/mod.rs).
+The vendor shadows a prefix for a single reading. The following sibling
+must resolve it back to the service. [The integration test](tests/telemetry.rs)
+checks every split across both frames, including splits inside Unicode,
+references and markup.
+
+## Choose an entry point
+
+| Need | Start with |
+| --- | --- |
+| Known message in a complete body | `T::decode_exact` and `Encoder::encode_into` |
+| Unrecognized children or original bytes | `T::decoder().extensions(...).fidelity(...).capture_exact(input)` |
+| One root followed by unread data | `T::decode_prefix` |
+| Partial transport reads | `Decoder::default().stream()` |
+| Query a few values after validating the document | `Document::parse` |
+| Mixed content or a custom transformation | `Reader::next_event` and `Writer` |
+| A domain-specific scalar | `XmlDecodeValue` and `XmlEncodeValue` |
+
+XML 1.0 input must be UTF-8. DTDs, external entities and alternate encodings
+are unsupported. The codec does not validate schemas, implement SOAP header
+processing, bind HTTP, verify signatures or canonicalize documents. Enforce
+operation-specific rules after decoding. For example, check fault code
+membership and required languages in the SOAP layer.
+
+## Review and verify
+
+- [Design and runtime contracts](DESIGN.md) cover mapping precedence, extension ownership and replay.
+- [Interoperability tests](tests/interoperability.rs) include Atom, WebDAV, WordprocessingML, SVG, RSS, SOAP and database exports.
+- [Benchmark instructions](BENCHMARKS.md) cover comparable builds, realistic fixtures and interpretation.
+
+```sh
+cargo test --locked -p xml -p xml-macros
+cargo test --locked -p xml --no-default-features
+cargo doc --locked --no-deps -p xml -p xml-macros
+```

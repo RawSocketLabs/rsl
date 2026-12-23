@@ -86,17 +86,7 @@ impl Extension<'_> {
     /// Find the effective namespace binding, using "" for the default namespace.
     #[must_use]
     pub fn namespace(&self, prefix: &str) -> Option<&str> {
-        if prefix == "xml" {
-            return Some(crate::XML);
-        }
-        let mut context = self.context.as_deref();
-        while let Some(scope) = context {
-            if let Some((_, uri)) = scope.local.iter().find(|(p, _)| *p == prefix) {
-                return Some(uri);
-            }
-            context = scope.parent.as_deref();
-        }
-        None
+        namespace(&self.context, prefix)
     }
 }
 
@@ -104,6 +94,21 @@ impl Extension<'_> {
 pub type Extensions<'a> = [Extension<'a>];
 
 pub(crate) type Context<'a> = Option<Rc<Bindings<'a>>>;
+/// Resolve an effective binding in an immutable captured scope.
+pub(crate) fn namespace<'a>(context: &'a Context<'_>, prefix: &str) -> Option<&'a str> {
+    if prefix == "xml" {
+        return Some(crate::XML);
+    }
+    let mut context = context.as_deref();
+    while let Some(scope) = context {
+        if let Some((_, uri)) = scope.local.iter().find(|(p, _)| *p == prefix) {
+            return Some(uri);
+        }
+        context = scope.parent.as_deref();
+    }
+    None
+}
+
 /// Share inherited declarations across repeated siblings.
 #[derive(Debug)]
 pub(crate) struct Bindings<'a> {

@@ -4,6 +4,9 @@
 //! [`Encoder`] configures output spelling and formatting.
 //! DTDs and external entities are unsupported.
 //!
+#![cfg_attr(feature = "derive", doc = include_str!("../GUIDE.md"))]
+//!
+//! # Pull parsing and handwritten codecs
 //! ```
 //! use xml::{Event, Name, Reader, Writer};
 //! let mut bytes = Vec::new();

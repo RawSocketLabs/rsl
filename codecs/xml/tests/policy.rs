@@ -519,3 +519,47 @@ fn sibling_extensions_keep_local_bindings_and_validated_lexical_text() {
         );
     }
 }
+
+#[test]
+fn wide_attributes_keep_claims_exclusions_and_extension_positions_separate() {
+    #[xml]
+    struct Record {
+        #[xml(attribute)]
+        id: u16,
+
+        #[xml(skip, attribute)]
+        secret: String,
+
+        #[xml(attribute)]
+        version: u8,
+    }
+    for count in [0, 13, 14, 15, 16, 17, 31, 64, 123] {
+        let mut wire = String::from("<Record version='2'");
+        for i in 0..count {
+            use std::fmt::Write;
+            write!(wire, " x{i}='{i}'").unwrap();
+        }
+        wire.push_str(" secret='hidden' id='42' tail='yes'/>");
+        let capture = Record::decoder()
+            .extensions(Policy::Preserve)
+            .capture_exact(wire.as_bytes())
+            .unwrap();
+        assert_eq!((capture.id, capture.version), (42, 2));
+        assert_eq!(capture.secret, "");
+        assert_eq!(capture.extensions().len(), count + 1);
+        let last = capture.extensions().last().unwrap();
+        assert_eq!(last.name(), Name::new("", "tail"));
+        assert_eq!(last.position, count + 3);
+        let saved = capture.to_xml().unwrap();
+        assert!(!saved.contains("hidden"));
+        let doc = xml::Document::parse(saved.as_bytes()).unwrap();
+        assert_eq!(doc.root().attribute("id").unwrap(), "42");
+        assert_eq!(doc.root().attribute("tail").unwrap(), "yes");
+        for i in 0..count {
+            assert_eq!(
+                doc.root().attribute(format!("x{i}").as_str()).unwrap(),
+                i.to_string()
+            );
+        }
+    }
+}

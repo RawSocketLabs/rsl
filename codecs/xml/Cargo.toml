@@ -27,3 +27,7 @@ required-features = ["derive"]
 [[example]]
 name = "soap_request"
 required-features = ["derive"]
+
+[[example]]
+name = "soap_stream"
+required-features = ["derive"]

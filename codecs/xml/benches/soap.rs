@@ -5,6 +5,8 @@
     clippy::print_stdout,
     reason = "Benchmark results are the executable output"
 )]
+#[path = "../examples/telemetry/mod.rs"]
+mod telemetry;
 use std::{hint::black_box as bb, time::Instant};
 use xml::{Decoder, Fidelity, Reader, Writer, xml};
 const SOAP: &str = "http://www.w3.org/2003/05/soap-envelope";
@@ -59,6 +61,17 @@ fn main() {
     }
     println!("case bytes median_ns min_ns max_ns");
     if std::env::args().any(|arg| arg == "--xsi-only") {
+        schema_types();
+        return;
+    }
+    if std::env::args().any(|arg| arg == "--fields-only") {
+        service_messages();
+        repeated_attributes();
+        payloads();
+        return;
+    }
+    service_messages();
+    if std::env::args().any(|arg| arg == "--service-only") {
         schema_types();
         return;
     }
@@ -562,6 +575,23 @@ fn repeated_attributes() {
             bench("attr_decode_256", bytes.len(), || {
                 Rows::decode_exact(bb(bytes)).unwrap()
             });
+            let strict = Rows::decoder()
+                .extensions(xml::ExtensionPolicy::Deny)
+                .build()
+                .unwrap();
+            assert_eq!(strict.decode_exact(bytes).unwrap().row.len(), 256);
+            bench("attr_strict_256", bytes.len(), || {
+                strict.decode_exact(bb(bytes)).unwrap()
+            });
+            let capture = Rows::decoder()
+                .fidelity(Fidelity::Preserved)
+                .build()
+                .unwrap();
+            let saved = capture.capture_exact(bytes).unwrap();
+            assert_eq!(saved.to_bytes().unwrap(), bytes);
+            bench("attr_capture_256", bytes.len(), || {
+                capture.capture_exact(bb(bytes)).unwrap()
+            });
         }
     }
 }
@@ -888,4 +918,58 @@ fn schema_types() {
     bench("xsi_type_other", unknown.len(), || {
         Item::decode_exact(bb(unknown.as_bytes())).unwrap()
     });
+}
+
+/// Decode external spellings and re-encode the modeled fields with selected prefixes.
+fn service_messages() {
+    use telemetry::{Envelope as Message, FAULT, REPORT, SERVICE};
+    let encoder = xml::Encoder::new()
+        .root_prefix(telemetry::SOAP, "s")
+        .unwrap()
+        .root_prefix(xml::XSI, "i")
+        .unwrap()
+        .root_prefix(SERVICE, "t")
+        .unwrap();
+    let message = Message::decode_exact(REPORT).unwrap();
+    let wire = encoder.to_vec(&message).unwrap();
+    assert_eq!(Message::decode_exact(&wire).unwrap(), message);
+    bench("report_decode", REPORT.len(), || {
+        Message::decode_exact(bb(REPORT)).unwrap()
+    });
+    bench("report_encode", wire.len(), || {
+        encoder.to_vec(bb(&message)).unwrap()
+    });
+    let archive = Message::decoder()
+        .extensions(xml::ExtensionPolicy::Preserve)
+        .fidelity(Fidelity::Preserved)
+        .build()
+        .unwrap();
+    let saved = archive.capture_exact(REPORT).unwrap();
+    assert_eq!(saved.extensions().len(), 2);
+    assert_eq!(
+        Message::decode_exact(&saved.to_bytes().unwrap()).unwrap(),
+        message
+    );
+    bench("report_capture", REPORT.len(), || {
+        archive.capture_exact(bb(REPORT)).unwrap()
+    });
+    bench("report_replay", REPORT.len(), || {
+        bb(&saved).to_bytes().unwrap()
+    });
+    let pair = [REPORT, FAULT].concat();
+    let receive = || {
+        let mut stream = Decoder::default().stream();
+        let mut count = 0;
+        for chunk in bb(&pair).chunks(37) {
+            stream.receive(chunk).unwrap();
+            while let Some(value) = stream.next_owned::<Message>().unwrap() {
+                bb(value);
+                count += 1;
+            }
+        }
+        stream.finish().unwrap();
+        count
+    };
+    assert_eq!(receive(), 2);
+    bench("report_fault_stream37", pair.len(), receive);
 }

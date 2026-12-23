@@ -116,6 +116,56 @@ struct Context<'de, 'r> {
     policy: Policy,
 }
 
+/// Classification at the original assignment position. An explicit skip wins.
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+enum Assignment {
+    /// Unmodeled attribute subject to extension policy.
+    #[default]
+    Unknown,
+
+    /// Consumed by a field or selector.
+    Known,
+
+    /// Omitted even when preserving extensions.
+    Excluded,
+}
+
+/// Most start tags fit inline. Wide tags grow only to the highest claimed position.
+#[derive(Default)]
+struct Assignments {
+    /// Common positions on the owning element.
+    inline: [Assignment; 16],
+
+    /// Further positions when needed.
+    rest: Vec<Assignment>,
+}
+impl Assignments {
+    fn set(&mut self, index: usize, value: Assignment) {
+        let slot = if index < self.inline.len() {
+            &mut self.inline[index]
+        } else {
+            let i = index - self.inline.len();
+            if i >= self.rest.len() {
+                self.rest.resize(i + 1, Assignment::Unknown);
+            }
+            &mut self.rest[i]
+        };
+        if *slot != Assignment::Excluded {
+            *slot = value;
+        }
+    }
+    fn get(&self, index: usize) -> Assignment {
+        if index < self.inline.len() {
+            self.inline[index]
+        } else {
+            self.rest
+                .get(index - self.inline.len())
+                .copied()
+                .unwrap_or_default()
+        }
+    }
+}
+
 /// A cursor restricted to one element. Input borrows can outlive the cursor.
 pub struct ElementReader<'de, 'r> {
     /// Current policy and capture state.
@@ -130,11 +180,8 @@ pub struct ElementReader<'de, 'r> {
     /// Scalar fields can raise retention without changing sibling policies.
     scalar_fidelity: Cell<Fidelity>,
 
-    /// Assignments explicitly excluded from the wire mapping.
-    excluded: RefCell<Vec<usize>>,
-
-    /// Ordinary attributes read by the model.
-    claimed: RefCell<Vec<usize>>,
+    /// Attribute positions for strict decoding and capture.
+    assignments: RefCell<Assignments>,
 
     /// Number of child elements visited.
     children: usize,
@@ -174,8 +221,7 @@ fn scope<'de, T>(
         initial: reader.remaining().len(),
         discriminator: None,
         scalar_fidelity: Cell::default(),
-        excluded: RefCell::default(),
-        claimed: RefCell::default(),
+        assignments: RefCell::default(),
         children: 0,
         position,
         unmatched: false,
@@ -262,10 +308,11 @@ impl<'de> ElementReader<'de, '_> {
                 .into_iter()
                 .enumerate()
             {
-                if self.excluded.get_mut().contains(&position) {
-                    continue;
-                }
-                let known = self.claimed.get_mut().contains(&position);
+                let known = match self.assignments.get_mut().get(position) {
+                    Assignment::Excluded => continue,
+                    Assignment::Known => true,
+                    Assignment::Unknown => false,
+                };
                 if !known {
                     match policy.attributes.unwrap_or_default() {
                         P::Ignore => continue,
@@ -320,7 +367,9 @@ impl<'de> ElementReader<'de, '_> {
             .iter()
             .position(|a| a.tag.name() == name)
         {
-            self.excluded.borrow_mut().push(index);
+            self.assignments
+                .borrow_mut()
+                .set(index, Assignment::Excluded);
         }
     }
 
@@ -430,7 +479,7 @@ impl<'de> ElementReader<'de, '_> {
             return Err(E::Ambiguous);
         }
         if self.context.capture.is_some() || self.context.policy.attributes == Some(P::Deny) {
-            self.claimed.borrow_mut().push(index);
+            self.assignments.borrow_mut().set(index, Assignment::Known);
         }
         self.scalar_policy::<T>()?;
         Ok(index)
@@ -454,9 +503,9 @@ impl<'de> ElementReader<'de, '_> {
 
     #[doc(hidden)]
     pub fn discard_variant(&mut self) -> Result<(), E> {
-        self.claimed
-            .get_mut()
-            .extend(0..self.start.attributes.len());
+        for index in 0..self.start.attributes.len() {
+            self.assignments.get_mut().set(index, Assignment::Known);
+        }
         self.skip()
     }
 

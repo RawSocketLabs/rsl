@@ -131,7 +131,7 @@ pub struct Writer<'a> {
     recent: Option<usize>,
 
     /// Output settings.
-    pub(crate) options: Encoder,
+    pub(crate) options: Cow<'a, Encoder>,
 
     /// Whitespace insertions deferred until mixed content is known.
     breaks: Vec<(usize, usize)>,
@@ -163,6 +163,19 @@ pub(crate) fn escape(out: &mut Vec<u8>, s: &str, attr: bool) {
     }
 }
 
+/// Subtract serialized bytes before copying a namespace into a detached
+/// subtree. Keep this cold calculation out of the writer's escape loop.
+pub(crate) fn charge_attribute(value: &str, budget: usize) -> Option<usize> {
+    value.bytes().try_fold(budget, |left, b| {
+        left.checked_sub(match b {
+            b'&' | b'\n' | b'\r' => 5,
+            b'<' | b'>' | b'\t' => 4,
+            b'"' => 6,
+            _ => 1,
+        })
+    })
+}
+
 fn escape_bytes(out: &mut Vec<u8>, bytes: &[u8], attr: bool) {
     for &b in bytes {
         match b {
@@ -185,9 +198,9 @@ impl<'a> Writer<'a> {
     /// Append a new document.
     #[must_use]
     pub fn new(out: &'a mut Vec<u8>) -> Self {
-        Self::configured(out, Encoder::default())
+        Self::configured(out, Cow::Owned(Encoder::default()))
     }
-    pub(crate) fn configured(out: &'a mut Vec<u8>, options: Encoder) -> Self {
+    pub(crate) fn configured(out: &'a mut Vec<u8>, options: Cow<'a, Encoder>) -> Self {
         if options.declaration {
             out.extend_from_slice(br#"<?xml version="1.0" encoding="UTF-8"?>"#);
             if options.indent > 0 {
@@ -205,7 +218,7 @@ impl<'a> Writer<'a> {
         }
     }
     pub(crate) fn replay(&mut self, bytes: &[u8]) -> Result<(), Error> {
-        if self.root || self.options != Encoder::default() {
+        if self.root || *self.options != Encoder::default() {
             return Err(self.error(K::State));
         }
         self.root = true;
@@ -271,16 +284,40 @@ impl<'a> Writer<'a> {
         out.push(b'"');
     }
 
-    /// Restored ancestors can shadow encoder preferences.
-    pub(crate) fn root_value_prefix(&self, uri: &str) -> Option<&str> {
-        if self.stack.last()?.origin != Origin::Generated {
-            return None;
+    /// The selector and every possible prefix are validated `NCNames`. Reserve
+    /// the attribute before appending either component, without a joined string.
+    pub(crate) fn write_selector(&mut self, label: Name<'_>) -> Result<(), crate::EncodeError> {
+        // Restored ancestors may shadow the configured document bindings.
+        let root = self
+            .stack
+            .last()
+            .filter(|f| f.origin == Origin::Generated)
+            .and_then(|_| {
+                self.options
+                    .prefixes
+                    .iter()
+                    .position(|p| p.root && p.uri == label.namespace)
+            });
+        let attr = Name::new(crate::XSI, "type");
+        let mut plan;
+        let local;
+        let (prefix, pending) = if let Some(index) = root {
+            self.begin_attribute(attr)?;
+            (self.options.prefixes[index].name.as_str(), Vec::new())
+        } else {
+            plan = self.value_namespaces();
+            local = plan.choose(&self.options, label.namespace)?;
+            self.begin_attribute(attr)?;
+            (local.as_str(), plan.pending)
+        };
+        if !prefix.is_empty() {
+            self.out.extend_from_slice(prefix.as_bytes());
+            self.out.push(b':');
         }
-        self.options
-            .prefixes
-            .iter()
-            .find(|p| p.root && p.uri == uri)
-            .map(|p| p.name.as_str())
+        self.out.extend_from_slice(label.local.as_bytes());
+        self.out.push(b'"');
+        self.declare_values(pending);
+        Ok(())
     }
 
     pub(crate) fn value_namespaces(&self) -> crate::qname::Plan {
@@ -434,6 +471,7 @@ impl<'a> Writer<'a> {
         }
         if self.stack.is_empty() && self.options.prefixes.len() > LINEAR_PREFIX_LIMIT {
             self.options
+                .to_mut()
                 .prefixes
                 .sort_unstable_by(|a, b| a.uri.cmp(&b.uri));
         }
@@ -462,6 +500,14 @@ impl<'a> Writer<'a> {
         if !value.chars().all(character) {
             return Err(self.error(K::Character));
         }
+        self.begin_attribute(n)?;
+        escape(self.out, value, true);
+        self.out.push(b'"');
+        Ok(())
+    }
+
+    /// Reserve a validated attribute and write through the opening quote.
+    fn begin_attribute(&mut self, n: Name<'_>) -> Result<(), Error> {
         let Some(f) = self
             .stack
             .last_mut()
@@ -516,8 +562,6 @@ impl<'a> Writer<'a> {
             .push((n.namespace.into(), start..start + n.local.len()));
         self.out.extend_from_slice(n.local.as_bytes());
         self.out.extend_from_slice(b"=\"");
-        escape(self.out, value, true);
-        self.out.push(b'"');
         Ok(())
     }
 
@@ -625,5 +669,33 @@ pub(crate) fn append_lexical(out: &mut Vec<u8>, text: &str) {
         out.extend_from_slice(&text.as_bytes()[2..]);
     } else {
         out.extend_from_slice(text.as_bytes());
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn detached_attribute_budget_matches_writer_at_each_boundary() {
+        let mut output = Vec::new();
+        for ch in (0..=127)
+            .filter_map(char::from_u32)
+            .filter(|c| character(*c))
+            .chain(['Δ', '測', '📡'])
+        {
+            for n in [0, 31, 255, 256] {
+                let mut text = "a".repeat(n);
+                text.push(ch);
+                output.clear();
+                escape(&mut output, &text, true);
+                assert_eq!(
+                    charge_attribute(&text, output.len()),
+                    Some(0),
+                    "{ch:?} at {n}"
+                );
+                assert_eq!(charge_attribute(&text, output.len() - 1), None);
+            }
+        }
     }
 }
