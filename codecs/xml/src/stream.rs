@@ -293,10 +293,9 @@ impl Frame {
         if let Some(i) = input[..end]
             .iter()
             .rposition(|b| matches!(b, b'&' | b';' | b'>' | b'<'))
+            && input[i] == b'&'
         {
-            if input[i] == b'&' {
-                end = i;
-            }
+            end = i;
         }
         let mut reader = Reader::with_checked_prefix(&input[..end], limits, end);
         loop {

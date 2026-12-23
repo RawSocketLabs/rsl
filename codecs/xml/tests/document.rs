@@ -403,13 +403,13 @@ fn writer_reuses_attribute_storage_across_growth_and_duplicate_errors() {
     );
     let mut widths = Vec::new();
     while let Some(event) = reader.next_event().unwrap() {
-        if let Event::Start(row) = event {
-            if row.name().local == "row" {
-                assert_eq!(row.attribute(("urn:a", "値")), Some("a"));
-                assert_eq!(row.attribute(("urn:b", "値")), Some("b"));
-                assert_eq!(row.attribute("ok"), Some("&"));
-                widths.push(row.attributes.len() - 3);
-            }
+        if let Event::Start(row) = event
+            && row.name().local == "row"
+        {
+            assert_eq!(row.attribute(("urn:a", "値")), Some("a"));
+            assert_eq!(row.attribute(("urn:b", "値")), Some("b"));
+            assert_eq!(row.attribute("ok"), Some("&"));
+            widths.push(row.attributes.len() - 3);
         }
     }
     assert_eq!(widths, [16, 17, 32, 65, 512, 1]);

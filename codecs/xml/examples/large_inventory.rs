@@ -60,17 +60,17 @@ pub(crate) fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut reader = Reader::new(bytes);
     let mut rows = 0;
     while let Some(event) = reader.next_event()? {
-        if let Event::Start(element) = event {
-            if element.name() == (NS, "Stock").into() {
-                rows += 1;
-                assert_eq!(
-                    element
-                        .attribute("sequence")
-                        .ok_or("no sequence")?
-                        .parse::<u32>()?,
-                    rows
-                );
-            }
+        if let Event::Start(element) = event
+            && element.name() == (NS, "Stock").into()
+        {
+            rows += 1;
+            assert_eq!(
+                element
+                    .attribute("sequence")
+                    .ok_or("no sequence")?
+                    .parse::<u32>()?,
+                rows
+            );
         }
     }
     assert_eq!(rows, ROWS);

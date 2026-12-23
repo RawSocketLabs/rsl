@@ -311,10 +311,11 @@ impl<'a> Capture<'a> {
                 let (parent, ancestors) = self.stack.split_last_mut().unwrap();
 
                 let len = parent.children.len();
-                if len == parent.children.capacity() && len < 32 {
-                    if let Some(owner) = ancestors.last() {
-                        parent.reserve_child(&owner.children);
-                    }
+                if len == parent.children.capacity()
+                    && len < 32
+                    && let Some(owner) = ancestors.last()
+                {
+                    parent.reserve_child(&owner.children);
                 }
                 parent.retained |= node.retained;
                 parent.children.push(node);

@@ -821,18 +821,18 @@ impl<'a> Reader<'a> {
             } else {
                 // No later declaration can affect a final attribute. Resolve
                 // the element first to preserve namespace error precedence.
-                if raw.is_empty() {
-                    if let Some(empty) = start_end(s) {
-                        self.empty = empty;
-                        let tag = self.resolve(q, prefix, false)?;
-                        let attribute = Attribute {
-                            tag: self.resolve(key, p, true)?,
-                            value,
-                            raw: assignment,
-                        };
-                        self.pending = raw;
-                        return Ok(self.push_element(tag, base, alloc::vec![attribute]));
-                    }
+                if raw.is_empty()
+                    && let Some(empty) = start_end(s)
+                {
+                    self.empty = empty;
+                    let tag = self.resolve(q, prefix, false)?;
+                    let attribute = Attribute {
+                        tag: self.resolve(key, p, true)?,
+                        value,
+                        raw: assignment,
+                    };
+                    self.pending = raw;
+                    return Ok(self.push_element(tag, base, alloc::vec![attribute]));
                 }
 
                 // Both names borrow the assignment. Store offsets until all

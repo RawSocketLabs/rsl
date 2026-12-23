@@ -21,7 +21,7 @@ xml = { path = "../rsl/codecs/xml" }
 
 The default `derive` feature includes the `xml` attribute macro and binary
 field helpers. Set `default-features = false` for the runtime with handwritten
-codecs. A device build still needs an allocator. Use Rust 1.85 or later.
+codecs. A device build still needs an allocator. Use Rust 1.100 or later.
 
 ## Run a complete example
 

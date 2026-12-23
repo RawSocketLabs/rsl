@@ -264,10 +264,11 @@ fn fragments<'a>(
             .map(|(i, a, _)| (*i, a.raw.as_bytes())),
         preserved,
     );
-    if merge.text && merge.body.is_empty() {
-        if let Some(raw) = node.text {
-            return Ok((attrs, Cow::Borrowed(raw.as_bytes())));
-        }
+    if merge.text
+        && merge.body.is_empty()
+        && let Some(raw) = node.text
+    {
+        return Ok((attrs, Cow::Borrowed(raw.as_bytes())));
     }
     let body = ordered(
         Vec::new(),
@@ -452,16 +453,15 @@ impl Contents for Merge<'_> {
 
         // The original scope is restored with this node. Only reuse the
         // assignment if the write-side mapping selects the same expanded name.
-        if self.node.fidelity == Fidelity::Preserved {
-            if let Some((_, a, true)) = self.node.attributes.iter().find(|a| a.1.tag.name() == attr)
-            {
-                let (prefix, local) = crate::reader::parts(a.value.trim_matches(crate::space))
-                    .map_err(|_| E::InvalidValue)?;
-                let uri = crate::capture::namespace(&self.node.context, prefix)
-                    .or_else(|| prefix.is_empty().then_some(""));
-                if local == label.local && uri == Some(label.namespace) {
-                    return self.merge_attribute(attr, "", true);
-                }
+        if self.node.fidelity == Fidelity::Preserved
+            && let Some((_, a, true)) = self.node.attributes.iter().find(|a| a.1.tag.name() == attr)
+        {
+            let (prefix, local) = crate::reader::parts(a.value.trim_matches(crate::space))
+                .map_err(|_| E::InvalidValue)?;
+            let uri = crate::capture::namespace(&self.node.context, prefix)
+                .or_else(|| prefix.is_empty().then_some(""));
+            if local == label.local && uri == Some(label.namespace) {
+                return self.merge_attribute(attr, "", true);
             }
         }
         let mut plan = self.namespaces();
@@ -545,10 +545,11 @@ impl Contents for Merge<'_> {
         bytes.splice(end..end, b" xmlns=\"\"".iter().copied());
 
         // A custom encoder may add a child after emitting a captured scalar.
-        if self.text && self.body.is_empty() {
-            if let Some(raw) = self.node.text {
-                self.body.push((usize::MAX, raw.as_bytes().to_vec()));
-            }
+        if self.text
+            && self.body.is_empty()
+            && let Some(raw) = self.node.text
+        {
+            self.body.push((usize::MAX, raw.as_bytes().to_vec()));
         }
         self.body.push((usize::MAX, bytes));
         Ok(())

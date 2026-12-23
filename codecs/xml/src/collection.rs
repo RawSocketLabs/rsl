@@ -235,7 +235,7 @@ impl Binary {
                     .map_err(|_| ValueError::Invalid)?)
             }
             Self::Hex => {
-                if text.len() % 2 != 0
+                if !text.len().is_multiple_of(2)
                     || text.len() / 2 > max
                     || crate::any_byte(text.as_bytes(), |b| !b.is_ascii_hexdigit())
                 {
@@ -250,7 +250,9 @@ impl Binary {
                 };
                 Ok(text
                     .as_bytes()
-                    .chunks_exact(2)
+                    .as_chunks::<2>()
+                    .0
+                    .iter()
                     .map(|pair| (digit(pair[0]) << 4) | digit(pair[1]))
                     .collect())
             }

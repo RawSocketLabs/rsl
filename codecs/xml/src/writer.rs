@@ -426,10 +426,10 @@ impl<'a> Writer<'a> {
         }
         self.root = true;
         self.seal();
-        if self.options.indent > 0 {
-            if let Some(parent) = self.stack.last_mut() {
-                parent.children.push(self.out.len());
-            }
+        if self.options.indent > 0
+            && let Some(parent) = self.stack.last_mut()
+        {
+            parent.children.push(self.out.len());
         }
         let offset = self.out.len();
         self.out.push(b'<');

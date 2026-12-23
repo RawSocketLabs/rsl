@@ -5,7 +5,7 @@ description = "Namespace-aware UTF-8 XML reader and writer"
 edition.workspace = true
 license.workspace = true
 repository.workspace = true
-rust-version.workspace = true
+rust-version = "1.100"
 publish = false
 
 [lints]

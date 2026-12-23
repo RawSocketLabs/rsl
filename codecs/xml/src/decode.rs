@@ -574,10 +574,11 @@ impl<'de> ElementReader<'de, '_> {
     }
 
     fn next_start(&mut self) -> Result<Option<Element<'de>>, E> {
-        if self.failure.is_none() && !self.ended {
-            if let Some(start) = self.reader.direct_start()? {
-                return Ok(Some(start));
-            }
+        if self.failure.is_none()
+            && !self.ended
+            && let Some(start) = self.reader.direct_start()?
+        {
+            return Ok(Some(start));
         }
         while let Some(event) = self.event()? {
             match event {
@@ -687,12 +688,11 @@ impl<'de> ElementReader<'de, '_> {
         } else {
             self.text_events()?
         };
-        if self.context.policy.fidelity == Some(Fidelity::Preserved)
-            || self.scalar_fidelity.get() == Fidelity::Preserved
+        if (self.context.policy.fidelity == Some(Fidelity::Preserved)
+            || self.scalar_fidelity.get() == Fidelity::Preserved)
+            && let Some(c) = self.context.capture.as_mut()
         {
-            if let Some(c) = self.context.capture.as_mut() {
-                c.stack.last_mut().ok_or(E::Unexpected)?.text = Some(raw);
-            }
+            c.stack.last_mut().ok_or(E::Unexpected)?.text = Some(raw);
         }
         T::decode_value_in(text, self.value_scope())
             .map(|v| (v, crate::RawText(raw)))

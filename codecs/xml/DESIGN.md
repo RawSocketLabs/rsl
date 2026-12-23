@@ -1,6 +1,6 @@
 # XML public API design
 
-Implementation review · UTF-8 XML 1.0 · Rust 1.85 · `no_std` + `alloc`
+Implementation review · UTF-8 XML 1.0 · Rust 1.100 · `no_std` + `alloc`
 
 ```rust
 let request: Envelope<_> = Command::SetChannel(42).into();

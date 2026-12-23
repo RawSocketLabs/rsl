@@ -82,10 +82,9 @@ impl Sequence {
                             lit: syn::Lit::Str(v),
                             ..
                         })) = &self.separator
+                            && v.value().is_empty()
                         {
-                            if v.value().is_empty() {
-                                return Err(inner.error("separator cannot be empty"));
-                            }
+                            return Err(inner.error("separator cannot be empty"));
                         }
                         Ok(())
                     })?;
@@ -148,22 +147,20 @@ impl Sequence {
         if let (Some(min), Some(max)) = (
             self.min.as_ref().and_then(number),
             self.max.as_ref().and_then(number),
-        ) {
-            if min > max {
-                return err("min exceeds max");
-            }
+        ) && min > max
+        {
+            return err("min exceeds max");
         }
         if self.size.is_some() && self.chunks.is_some() {
             return err("choose either chunk_size or chunks");
         }
-        if let Some(n) = self.size.as_ref().or(self.chunks.as_ref()) {
-            if number(n) == Some(0)
+        if let Some(n) = self.size.as_ref().or(self.chunks.as_ref())
+            && (number(n) == Some(0)
                 || kind != Kind::Child
                 || self.format != Format::List
-                || optional
-            {
-                return err("chunking requires a positive size and a non-optional list child");
-            }
+                || optional)
+        {
+            return err("chunking requires a positive size and a non-optional list child");
         }
         if self.item.is_some() && kind != Kind::Wrapped {
             return err("item requires wrapped");
