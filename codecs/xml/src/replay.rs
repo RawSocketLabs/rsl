@@ -1,6 +1,6 @@
 //! Merge retained source fragments with the model's actual encode operations.
 //! The parent selects child names. Only repeated occurrences of the same
-//! expanded name share a queue, so reordering fields cannot move an extension.
+//! expanded name consume matches in source order, even if fields are reordered.
 use crate::{
     ElementWriter, EncodeError as E, Fidelity, Name, Writer, XmlEncode, capture::Node,
     encode::Contents, writer::escape,
@@ -25,11 +25,8 @@ struct Merge<'a> {
     /// Source owner.
     node: &'a Node<'a>,
 
-    /// Modeled children by namespace, local name and occurrence.
-    children: BTreeMap<&'a str, BTreeMap<&'a str, VecDeque<&'a Node<'a>>>>,
-
-    /// Unmatched names reserved for retained subtrees.
-    unknown: BTreeMap<&'a str, BTreeSet<&'a str>>,
+    /// Source children available to the encoder.
+    children: Children<'a>,
 
     /// New attribute names already emitted.
     added: BTreeSet<(String, String)>,
@@ -45,6 +42,102 @@ struct Merge<'a> {
 
     /// Whether retained text has been emitted.
     text: bool,
+}
+
+/// Match small sibling lists without allocating maps or per-name queues.
+enum Children<'a> {
+    /// One bit per consumed child, indexed by slice order, not source position.
+    Small {
+        /// Source children, including reserved extensions.
+        nodes: &'a [Node<'a>],
+
+        /// Modeled occurrences already emitted.
+        used: u8,
+    },
+
+    /// Index larger lists to avoid quadratic scans.
+    Indexed {
+        /// Modeled children grouped by expanded name in occurrence order.
+        known: BTreeMap<&'a str, BTreeMap<&'a str, VecDeque<&'a Node<'a>>>>,
+
+        /// Names reserved for retained subtrees.
+        unknown: BTreeMap<&'a str, BTreeSet<&'a str>>,
+    },
+}
+
+impl<'a> Children<'a> {
+    fn new(nodes: &'a [Node<'a>]) -> Self {
+        if nodes.len() <= u8::BITS as usize {
+            return Self::Small { nodes, used: 0 };
+        }
+        let mut known = BTreeMap::new();
+        let mut unknown = BTreeMap::new();
+        for child in nodes {
+            let name = child.tag.name();
+            if child.unknown.is_some() {
+                unknown
+                    .entry(name.namespace)
+                    .or_insert_with(BTreeSet::new)
+                    .insert(name.local);
+            } else {
+                known
+                    .entry(name.namespace)
+                    .or_insert_with(BTreeMap::new)
+                    .entry(name.local)
+                    .or_insert_with(VecDeque::new)
+                    .push_back(child);
+            }
+        }
+        Self::Indexed { known, unknown }
+    }
+
+    fn take(&mut self, name: Name<'_>) -> Result<Option<&'a Node<'a>>, E> {
+        match self {
+            Self::Small { nodes, used } => {
+                // A reserved name anywhere in the list takes precedence.
+                if nodes
+                    .iter()
+                    .any(|n| n.unknown.is_some() && n.tag.name() == name)
+                {
+                    return Err(E::UnmatchedOwner);
+                }
+                for (i, child) in nodes.iter().enumerate() {
+                    let bit = 1 << i;
+                    if *used & bit == 0 && child.tag.name() == name {
+                        *used |= bit;
+                        return Ok(Some(child));
+                    }
+                }
+                Ok(None)
+            }
+            Self::Indexed { known, unknown } => {
+                if unknown
+                    .get(name.namespace)
+                    .is_some_and(|names| names.contains(name.local))
+                {
+                    return Err(E::UnmatchedOwner);
+                }
+                Ok(known
+                    .get_mut(name.namespace)
+                    .and_then(|m| m.get_mut(name.local))
+                    .and_then(VecDeque::pop_front))
+            }
+        }
+    }
+
+    fn has_unmatched_owner(&self) -> bool {
+        match self {
+            Self::Small { nodes, used } => nodes
+                .iter()
+                .enumerate()
+                .any(|(i, n)| n.retained && n.unknown.is_none() && *used & (1 << i) == 0),
+            Self::Indexed { known, .. } => known
+                .values()
+                .flat_map(BTreeMap::values)
+                .flatten()
+                .any(|n| n.retained),
+        }
+    }
 }
 
 fn ordered(
@@ -105,43 +198,18 @@ fn fragments(
         options,
         raw: None,
         node,
-        children: BTreeMap::new(),
-        unknown: BTreeMap::new(),
+        children: Children::new(&node.children),
         added: BTreeSet::new(),
         prefix: 0,
         attrs: Vec::new(),
         body: Vec::new(),
         text: false,
     };
-    for child in &node.children {
-        let n = child.tag.name();
-        if child.unknown.is_some() {
-            merge
-                .unknown
-                .entry(n.namespace)
-                .or_default()
-                .insert(n.local);
-        } else {
-            merge
-                .children
-                .entry(n.namespace)
-                .or_default()
-                .entry(n.local)
-                .or_default()
-                .push_back(child);
-        }
-    }
     value.xml_encode(&mut ElementWriter {
         name: node.tag.name(),
         writer: &mut merge,
     })?;
-    if merge
-        .children
-        .values()
-        .flat_map(BTreeMap::values)
-        .flatten()
-        .any(|n| n.retained)
-    {
+    if merge.children.has_unmatched_owner() {
         return Err(E::UnmatchedOwner);
     }
     if let Some((attrs, body)) = merge.raw {
@@ -304,18 +372,7 @@ impl Contents for Merge<'_> {
     }
     fn child(&mut self, n: Name<'_>, value: &dyn XmlEncode) -> Result<(), E> {
         let mut bytes = Vec::new();
-        if self
-            .unknown
-            .get(n.namespace)
-            .is_some_and(|names| names.contains(n.local))
-        {
-            return Err(E::UnmatchedOwner);
-        }
-        let child = self
-            .children
-            .get_mut(n.namespace)
-            .and_then(|m| m.get_mut(n.local))
-            .and_then(VecDeque::pop_front);
+        let child = self.children.take(n)?;
         let position = if let Some(child) = child {
             let (attrs, body) = fragments(child, value, self.options)?;
             let tag = child.tag.qualified.as_bytes();

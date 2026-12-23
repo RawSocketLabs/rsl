@@ -436,3 +436,48 @@ fn captured_extensions_distinguish_absent_and_reset_default_namespaces() {
     let again = Reply::capture_exact(&encoded).unwrap();
     assert_eq!(again.extensions()[0].namespace(""), Some(""));
 }
+
+#[test]
+fn replay_matches_repeated_children_by_expanded_name_across_threshold() {
+    #[xml(fidelity=Fidelity::Preserved, extensions=Policy::Preserve)]
+    struct List {
+        #[xml(ns = "urn:a", name = "item")]
+        a: Vec<u8>,
+
+        #[xml(ns = "urn:b", name = "item")]
+        b: u8,
+    }
+
+    for count in [7, 8, 9, 16] {
+        let input = format!(
+            r#"<List xmlns:a="urn:a" xmlns:b="urn:b"><b:item>09</b:item><a:item>01</a:item><extra/>{}<a:item>03</a:item></List>"#,
+            "<a:item>002</a:item>".repeat(count - 4)
+        );
+        let value = List::capture_exact(input.as_bytes()).unwrap();
+        assert_eq!(value.a.len(), count - 2);
+        assert_eq!(value.to_xml().unwrap(), input);
+    }
+}
+
+#[test]
+fn replay_rejects_reserved_names_and_missing_owners_across_threshold() {
+    #[xml(extensions=Policy::Preserve)]
+    struct ParentRecord {
+        #[xml(read_only)]
+        child: ChildRecord,
+    }
+    #[xml]
+    struct ChildRecord;
+
+    for count in [8, 9] {
+        let extra = "<extra/>".repeat(count - 2);
+        let input = format!("<Rename><in>1</in>{extra}<out/></Rename>");
+        let value = Rename::capture_exact(input.as_bytes()).unwrap();
+        assert_eq!(value.to_bytes(), Err(EncodeError::UnmatchedOwner));
+
+        let input = format!("<ParentRecord>{extra}<other/><child><vendor/></child></ParentRecord>");
+        let value = ParentRecord::capture_exact(input.as_bytes()).unwrap();
+        let _ = &value.child;
+        assert_eq!(value.to_bytes(), Err(EncodeError::UnmatchedOwner));
+    }
+}

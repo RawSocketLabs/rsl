@@ -218,7 +218,7 @@ impl<'a> Writer<'a> {
         if !ncname(n.local) {
             return Err(self.error(K::Name));
         }
-        if n.namespace == XMLNS || !n.namespace.chars().all(character) {
+        if n.namespace == XMLNS || crate::invalid_character(n.namespace).is_some() {
             return Err(self.error(K::Namespace));
         }
         Ok(())

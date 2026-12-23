@@ -93,8 +93,35 @@ fn scalar_fields() {
     });
 }
 
+/// Include one vendor attribute and one opaque child per device.
+fn vendor_round_trip(n: usize, x: &str, msg: &Envelope) {
+    let vendor = x.replace(
+        "<d:Device>",
+        "<d:Device xmlns:v='urn:v' v:id='1'><v:Extra>abc</v:Extra>",
+    );
+    let vendor = vendor.as_bytes();
+    let keep = Envelope::decoder()
+        .extensions(xml::ExtensionPolicy::Preserve)
+        .fidelity(Fidelity::Preserved)
+        .build()
+        .unwrap();
+    let captured = keep.capture_exact(vendor).unwrap();
+    let replay = captured.to_bytes().unwrap();
+    assert_eq!(
+        keep.capture_exact(&replay).unwrap().extensions().len(),
+        2 * n
+    );
+    assert_eq!(Envelope::decode_exact(&replay).unwrap(), *msg);
+    bench(&format!("replayVendor{n}"), replay.len(), || {
+        bb(&captured).to_bytes().unwrap()
+    });
+    bench(&format!("roundTripVendor{n}"), vendor.len(), || {
+        keep.capture_exact(bb(vendor)).unwrap().to_bytes().unwrap()
+    });
+}
+
 fn messages() {
-    for n in [1, 128] {
+    for n in [1, 8, 9, 128] {
         let device = concat!(
             "<d:Device><d:Manufacturer>Camera</d:Manufacturer><d:Model>Radio</d:Model>",
             "<d:SerialNumber>12345</d:SerialNumber><d:Enabled>true</d:Enabled></d:Device>"
@@ -108,6 +135,29 @@ fn messages() {
         assert_eq!(msg.body.devices.len(), n);
         let wire = msg.to_bytes().unwrap();
         assert_eq!(Envelope::decode_exact(&wire).unwrap(), msg);
+        let preserved = Envelope::decoder()
+            .fidelity(Fidelity::Preserved)
+            .build()
+            .unwrap();
+        if matches!(n, 8 | 9) {
+            // Exercise both sides of the replay lookup threshold.
+            let captured = preserved.capture_exact(b).unwrap();
+            assert_eq!(
+                Envelope::decode_exact(&captured.to_bytes().unwrap()).unwrap(),
+                msg
+            );
+            bench(&format!("replayBoundary{n}"), b.len(), || {
+                bb(&captured).to_bytes().unwrap()
+            });
+            continue;
+        }
+        bench(&format!("roundTrip{n}"), b.len(), || {
+            Envelope::decode_exact(bb(b)).unwrap().to_bytes().unwrap()
+        });
+        bench(&format!("roundTripPreserved{n}"), b.len(), || {
+            preserved.capture_exact(bb(b)).unwrap().to_bytes().unwrap()
+        });
+        vendor_round_trip(n, &x, &msg);
         let mut out = Vec::with_capacity(wire.len());
         let mut write = || {
             out.clear();

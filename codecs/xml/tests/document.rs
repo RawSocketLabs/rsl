@@ -445,3 +445,31 @@ fn writer_falls_back_when_distinct_namespaces_share_a_local_name() {
         assert_eq!(drain(Reader::new(&bytes)), Ok(()));
     }
 }
+
+#[test]
+fn writer_validates_namespace_characters_before_changing_output() {
+    for len in [0, 254, 255, 256, 511] {
+        let prefix = "a".repeat(len);
+        let valid = format!("{prefix}\u{fffd}&𝄞");
+        let mut bytes = Vec::new();
+        let mut writer = Writer::new(&mut bytes);
+        for invalid in ['\0', '\u{b}', '\u{1f}', '\u{fffe}', '\u{ffff}'] {
+            let uri = format!("{prefix}{invalid}");
+            let err = writer.start((uri.as_str(), "r")).unwrap_err();
+            assert_eq!((err.kind, err.offset), (K::Namespace, 0));
+        }
+        writer.start("r").unwrap();
+        let bad = format!("{prefix}\u{ffff}");
+        let err = writer.attribute((bad.as_str(), "id"), "bad").unwrap_err();
+        assert_eq!((err.kind, err.offset), (K::Namespace, 2));
+        writer.attribute((valid.as_str(), "id"), "ok").unwrap();
+        writer.end().unwrap();
+        writer.finish().unwrap();
+        let mut reader = Reader::new(&bytes);
+        let Some(Event::Start(root)) = reader.next_event().unwrap() else {
+            panic!()
+        };
+        assert_eq!(root.attribute((valid.as_str(), "id")), Some("ok"));
+        drain(reader).unwrap();
+    }
+}
