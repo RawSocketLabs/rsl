@@ -460,6 +460,27 @@ fn replay_matches_repeated_children_by_expanded_name_across_threshold() {
 }
 
 #[test]
+fn replay_indexes_only_the_remaining_occurrences_after_a_namespace_change() {
+    #[xml(fidelity=Fidelity::Preserved)]
+    struct List {
+        #[xml(ns = "urn:a", name = "item")]
+        a: Vec<u8>,
+
+        #[xml(ns = "urn:b", name = "item")]
+        b: Vec<u8>,
+    }
+
+    let input = format!(
+        r#"<List xmlns:a="urn:a" xmlns:b="urn:b" xmlns:c="urn:a">{}<b:item>04</b:item><c:item>002</c:item><b:item>05</b:item><a:item>&#51;</a:item></List>"#,
+        "<a:item>01</a:item>".repeat(9)
+    );
+    let captured = List::capture_exact(input.as_bytes()).unwrap();
+    assert_eq!(captured.a, [1, 1, 1, 1, 1, 1, 1, 1, 1, 2, 3]);
+    assert_eq!(captured.b, [4, 5]);
+    assert_eq!(captured.to_xml().unwrap(), input);
+}
+
+#[test]
 fn replay_rejects_reserved_names_and_missing_owners_across_threshold() {
     #[xml(extensions=Policy::Preserve)]
     struct ParentRecord {

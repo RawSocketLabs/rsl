@@ -51,7 +51,7 @@ struct Merge<'a> {
     text: bool,
 }
 
-/// Match small sibling lists without allocating maps or per-name queues.
+/// Match modeled children by expanded name in source occurrence order.
 enum Children<'a> {
     /// One bit per consumed child, indexed by slice order, not source position.
     Small {
@@ -62,7 +62,10 @@ enum Children<'a> {
         used: u8,
     },
 
-    /// Index larger lists to avoid quadratic scans.
+    /// Unconsumed suffix of a large list without reserved names.
+    Sequential(&'a [Node<'a>]),
+
+    /// Index reserved or out-of-order children to avoid quadratic scans.
     Indexed {
         /// Modeled children grouped by expanded name in occurrence order.
         known: BTreeMap<&'a str, BTreeMap<&'a str, VecDeque<&'a Node<'a>>>>,
@@ -77,6 +80,15 @@ impl<'a> Children<'a> {
         if nodes.len() <= u8::BITS as usize {
             return Self::Small { nodes, used: 0 };
         }
+
+        // A reserved name anywhere must take precedence over an earlier match.
+        if nodes.iter().all(|child| child.unknown.is_none()) {
+            return Self::Sequential(nodes);
+        }
+        Self::indexed(nodes)
+    }
+
+    fn indexed(nodes: &'a [Node<'a>]) -> Self {
         let mut known = BTreeMap::new();
         let mut unknown = BTreeMap::new();
         for child in nodes {
@@ -117,6 +129,19 @@ impl<'a> Children<'a> {
                 }
                 Ok(None)
             }
+            Self::Sequential(rest) => {
+                let Some((next, tail)) = rest.split_first() else {
+                    return Ok(None);
+                };
+                if next.tag.name() == name {
+                    *rest = tail;
+                    return Ok(Some(next));
+                }
+
+                // Index only once. Consumed occurrences must never match again.
+                *self = Self::indexed(rest);
+                self.take(name)
+            }
             Self::Indexed { known, unknown } => {
                 if unknown
                     .get(name.namespace)
@@ -138,6 +163,7 @@ impl<'a> Children<'a> {
                 .iter()
                 .enumerate()
                 .any(|(i, n)| n.retained && n.unknown.is_none() && *used & (1 << i) == 0),
+            Self::Sequential(rest) => rest.iter().any(|node| node.retained),
             Self::Indexed { known, .. } => known
                 .values()
                 .flat_map(BTreeMap::values)
@@ -544,6 +570,40 @@ mod tests {
         node.fidelity = Fidelity::Preserved;
         node.text = Some(raw);
         node
+    }
+
+    #[test]
+    fn sequential_matches_keep_the_index_unallocated_until_a_miss() {
+        let mut nodes: Vec<_> = (0..12).map(|_| scalar("1")).collect();
+        nodes[11].retained = true;
+        assert!(matches!(Children::new(&nodes[..8]), Children::Small { .. }));
+        for prefix in [0, 1, 8, 11, 12] {
+            let mut children = Children::new(&nodes);
+            for node in &nodes[..prefix] {
+                let matched = children.take("x".into()).unwrap().unwrap();
+                assert!(core::ptr::eq(matched, node));
+            }
+            assert!(matches!(children, Children::Sequential(rest) if rest.len() == 12 - prefix));
+            assert_eq!(children.has_unmatched_owner(), prefix < 12);
+            assert!(children.take("generated".into()).unwrap().is_none());
+            assert_eq!(matches!(children, Children::Indexed { .. }), prefix < 12);
+            assert_eq!(children.has_unmatched_owner(), prefix < 12);
+            for node in &nodes[prefix..] {
+                let matched = children.take("x".into()).unwrap().unwrap();
+                assert!(core::ptr::eq(matched, node));
+            }
+            assert!(!children.has_unmatched_owner());
+            assert!(children.take("x".into()).unwrap().is_none());
+        }
+    }
+
+    #[test]
+    fn trailing_reserved_name_preempts_an_earlier_modeled_match() {
+        let mut nodes: Vec<_> = (0..9).map(|_| scalar("1")).collect();
+        nodes[8].unknown = Some("<x/>");
+        let mut children = Children::new(&nodes);
+        assert!(matches!(children, Children::Indexed { .. }));
+        assert!(matches!(children.take("x".into()), Err(E::UnmatchedOwner)));
     }
 
     #[test]

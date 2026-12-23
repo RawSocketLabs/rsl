@@ -243,6 +243,9 @@ fn preserved_rows() {
             Rows::capture_exact(bb(bytes)).unwrap()
         });
         if matches!(case, "repeat" | "wide") {
+            bench(&format!("roundTripRows_{case}"), bytes.len(), || {
+                Rows::capture_exact(bb(bytes)).unwrap().to_bytes().unwrap()
+            });
             let name = if case == "repeat" {
                 "replayRows"
             } else {
@@ -265,6 +268,10 @@ fn replay_order() {
     let y = "<y>02</y>";
     for (case, body) in [
         ("adjacent", format!("{}{}", x.repeat(256), y.repeat(256))),
+        (
+            "late",
+            format!("{}{}{}", x.repeat(255), y.repeat(256), "<x>001</x>"),
+        ),
         ("reordered", format!("{}{}", y.repeat(256), x.repeat(256))),
         ("interleaved", format!("{x}{y}").repeat(256)),
         ("extensions", format!("{x}{x}<extra/>{y}{y}").repeat(128)),
@@ -276,11 +283,9 @@ fn replay_order() {
         bench(&format!("replay_{case}"), bytes.len(), || {
             bb(&captured).to_bytes().unwrap()
         });
-        if case == "adjacent" {
-            bench("roundTrip_adjacent", bytes.len(), || {
-                Batch::capture_exact(bb(bytes)).unwrap().to_bytes().unwrap()
-            });
-        }
+        bench(&format!("roundTrip_{case}"), bytes.len(), || {
+            Batch::capture_exact(bb(bytes)).unwrap().to_bytes().unwrap()
+        });
     }
 }
 
