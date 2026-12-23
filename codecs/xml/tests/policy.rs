@@ -563,3 +563,49 @@ fn wide_attributes_keep_claims_exclusions_and_extension_positions_separate() {
         }
     }
 }
+
+#[test]
+fn preserved_runs_sort_around_extensions_and_reordered_fields() {
+    #[xml(fidelity=Fidelity::Preserved, extensions=Policy::Preserve)]
+    struct Batch {
+        a: Vec<u8>,
+        b: Vec<u8>,
+    }
+
+    for width in [2, 5, 17] {
+        let a = "<a>0&#49;</a>".repeat(width);
+        let b = "<b><![CDATA[02]]></b>".repeat(width);
+        let input = format!(r#"<Batch xmlns:v="urn:v">{b}<v:first/>{a}<v:second/>{a}{b}</Batch>"#);
+        let batch = Batch::capture_exact(input.as_bytes()).unwrap();
+        assert_eq!(batch.to_xml().unwrap(), input);
+        assert_eq!(batch.extensions()[0].position, width);
+        assert_eq!(batch.extensions()[1].position, 2 * width + 1);
+        let semantic = Batch::decoder()
+            .fidelity(Fidelity::Semantic)
+            .capture_exact(input.as_bytes())
+            .unwrap();
+        let wire = semantic.to_bytes().unwrap();
+        let recaptured = Batch::capture_exact(&wire).unwrap();
+        assert_eq!(recaptured.extensions()[0].position, width);
+        assert_eq!(recaptured.extensions()[1].position, 2 * width + 1);
+    }
+}
+
+#[test]
+fn generated_child_between_preserved_fields_keeps_its_own_fragment() {
+    #[xml(fidelity=Fidelity::Preserved)]
+    struct Record {
+        a: u8,
+
+        #[xml(write_only, default = 2)]
+        generated: u8,
+
+        b: u8,
+        c: u8,
+    }
+    let record = Record::capture_exact(b"<Record><a>01</a><b>03</b><c>04</c></Record>").unwrap();
+    assert_eq!(
+        record.to_xml().unwrap(),
+        r#"<Record><a>01</a><b>03</b><c>04</c><generated xmlns="">2</generated></Record>"#
+    );
+}

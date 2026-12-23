@@ -60,6 +60,11 @@ fn main() {
         return;
     }
     println!("case bytes median_ns min_ns max_ns");
+    if std::env::args().any(|arg| arg == "--replay-only") {
+        preserved_rows();
+        replay_order();
+        return;
+    }
     if std::env::args().any(|arg| arg == "--dispatch-only") {
         stream_dispatch();
         return;
@@ -102,6 +107,7 @@ fn main() {
     stream_spans();
     stream_closing_tags();
     preserved_rows();
+    replay_order();
     namespaces();
     repeated_attributes();
     attribute_lookup();
@@ -220,9 +226,43 @@ fn preserved_rows() {
         bench(&format!("captureRows_{case}"), bytes.len(), || {
             Rows::capture_exact(bb(bytes)).unwrap()
         });
-        if case == "repeat" {
-            bench("replayRows", bytes.len(), || {
-                bb(&captured).to_bytes().unwrap()
+        if matches!(case, "repeat" | "wide") {
+            let name = if case == "repeat" {
+                "replayRows"
+            } else {
+                "replayRows_wide"
+            };
+            bench(name, bytes.len(), || bb(&captured).to_bytes().unwrap());
+        }
+    }
+}
+
+/// Compare contiguous output with runs interrupted by extensions or by
+/// modeled fields emitted in a different order from the source.
+fn replay_order() {
+    #[xml(fidelity=Fidelity::Preserved, extensions=xml::ExtensionPolicy::Preserve)]
+    struct Batch {
+        x: Vec<u32>,
+        y: Vec<u32>,
+    }
+    let x = "<x>0&#49;</x>";
+    let y = "<y>02</y>";
+    for (case, body) in [
+        ("adjacent", format!("{}{}", x.repeat(256), y.repeat(256))),
+        ("reordered", format!("{}{}", y.repeat(256), x.repeat(256))),
+        ("interleaved", format!("{x}{y}").repeat(256)),
+        ("extensions", format!("{x}{x}<extra/>{y}{y}").repeat(128)),
+    ] {
+        let input = format!("<Batch>{body}</Batch>");
+        let bytes = input.as_bytes();
+        let captured = Batch::capture_exact(bytes).unwrap();
+        assert_eq!(captured.to_bytes().unwrap(), bytes);
+        bench(&format!("replay_{case}"), bytes.len(), || {
+            bb(&captured).to_bytes().unwrap()
+        });
+        if case == "adjacent" {
+            bench("roundTrip_adjacent", bytes.len(), || {
+                Batch::capture_exact(bb(bytes)).unwrap().to_bytes().unwrap()
             });
         }
     }

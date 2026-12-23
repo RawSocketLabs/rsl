@@ -10,6 +10,7 @@ cargo bench --locked -p xml --bench soap -- --service-only
 cargo bench --locked -p xml --bench soap -- --receive-only
 cargo bench --locked -p xml --bench soap -- --scanner-only
 cargo bench --locked -p xml --bench soap -- --dispatch-only
+cargo bench --locked -p xml --bench soap -- --replay-only
 cargo bench --locked -p xml --bench soap -- --fields-only
 cargo bench --locked -p xml --bench soap -- --xsi-only
 cargo bench --locked -p xml --bench soap
@@ -27,6 +28,7 @@ Read the case before converting the byte column to throughput.
 | --- | --- |
 | `report_decode`, `report_encode` | [Handwritten report](examples/telemetry/report.xml) and modeled re-encoding with selected prefixes. Unknown data and whitespace can change the output length. |
 | `report_capture`, `report_replay` | Preserved capture including two extensions, then replay from a prebuilt capture. Bytes refer to the source. |
+| `replayRows`, `replayRows_wide`, `replay_*`, `roundTrip_adjacent` | Replay 128 rows of five or seventeen scalars and 512 fields in contiguous, reordered, interleaved or extension-separated runs. Setup checks byte identity. Only the round trip includes capture. |
 | `report_fault_stream37` | One report and one multilingual fault, drained in 37-byte chunks including finalization |
 | `stream_{attr,comment,cdata,pi}_{plain,dense}` | Frame and decode 60 KiB spans in 1,460-byte reads. Dense spans contain only `>` to stress unsuccessful terminator checks. |
 | `stream_small`, `stream_close_*` | Repeated messages on one stream, exact and spaced endings, fragmented tags, mismatches and truncation. `--scanner-only` includes these cases, the span cases and the receive suite. |

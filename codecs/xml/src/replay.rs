@@ -44,6 +44,9 @@ struct Merge<'a> {
     /// Serialized child and text fragments.
     body: Vec<Part>,
 
+    /// Source position that would continue the last preserved child run.
+    next_position: usize,
+
     /// Whether retained text has been emitted.
     text: bool,
 }
@@ -201,18 +204,7 @@ fn fragments<'a>(
     value: &dyn XmlEncode,
     options: &crate::Encoder,
 ) -> Result<(Vec<u8>, Cow<'a, [u8]>), E> {
-    let mut merge = Merge {
-        options,
-        raw: None,
-        node,
-        children: Children::new(&node.children),
-        added: BTreeSet::new(),
-        prefix: 0,
-        extra: Vec::new(),
-        attrs: Vec::new(),
-        body: Vec::new(),
-        text: false,
-    };
+    let mut merge = Merge::new(node, options);
     value.xml_encode(&mut ElementWriter {
         name: node.tag.name(),
         writer: &mut merge,
@@ -278,7 +270,37 @@ fn assignment(out: &mut Vec<u8>, text: &str) {
     out.push(b'"');
 }
 
-impl Merge<'_> {
+impl<'a> Merge<'a> {
+    fn new(node: &'a Node<'a>, options: &'a crate::Encoder) -> Self {
+        Self {
+            options,
+            raw: None,
+            node,
+            children: Children::new(&node.children),
+            added: BTreeSet::new(),
+            prefix: 0,
+            extra: Vec::new(),
+            attrs: Vec::new(),
+            body: Vec::new(),
+            next_position: usize::MAX,
+            text: false,
+        }
+    }
+
+    /// Preserved ordering uses source positions, so consecutive children
+    /// can share a fragment keyed by the first position. Semantic ordering
+    /// counts individual fragments when inserting extensions.
+    fn child_buffer(&mut self, position: usize) -> &mut Vec<u8> {
+        let adjacent = self.node.fidelity == Fidelity::Preserved
+            && self.next_position == position
+            && self.body.last().is_some_and(|part| part.0 != usize::MAX);
+        if !adjacent {
+            self.body.push((position, Vec::new()));
+        }
+        self.next_position = position + 1;
+        &mut self.body.last_mut().unwrap().1
+    }
+
     /// Keep a lone retained scalar in the input until another fragment needs ordering.
     fn defer_text(&mut self) -> bool {
         if self.node.text.is_some() && self.node.children.is_empty() && self.body.is_empty() {
@@ -454,12 +476,11 @@ impl Contents for Merge<'_> {
         Ok(())
     }
     fn child(&mut self, n: Name<'_>, value: &dyn XmlEncode) -> Result<(), E> {
-        let mut bytes = Vec::new();
-        let child = self.children.take(n)?;
-        let position = if let Some(child) = child {
+        if let Some(child) = self.children.take(n)? {
             let (attrs, body) = fragments(child, value, self.options)?;
             let tag = child.tag.qualified.as_bytes();
             let empty = body.is_empty() && !self.options.expand;
+            let bytes = self.child_buffer(child.position);
             bytes.reserve(
                 tag.len() + attrs.len() + 3 + if empty { 0 } else { body.len() + tag.len() + 2 },
             );
@@ -475,26 +496,27 @@ impl Contents for Merge<'_> {
                 bytes.extend_from_slice(tag);
                 bytes.push(b'>');
             }
-            child.position
-        } else {
-            // Restored ancestors may shadow document bindings. Make each
-            // new fragment self-contained using the preferred spellings.
-            let mut options = self.options.clone().declaration(false);
-            for prefix in &mut options.prefixes {
-                prefix.root = false;
-            }
-            let mut writer = Writer::configured(&mut bytes, Cow::Owned(options));
-            writer.element(n, value)?;
-            writer.finish()?;
+            return Ok(());
+        }
 
-            // Newly emitted subtrees must not inherit an input default namespace.
-            let end = bytes
-                .iter()
-                .position(|b| matches!(b, b' ' | b'/' | b'>'))
-                .ok_or(E::InvalidValue)?;
-            bytes.splice(end..end, b" xmlns=\"\"".iter().copied());
-            usize::MAX
-        };
+        let mut bytes = Vec::new();
+
+        // Restored ancestors may shadow document bindings. Make each
+        // new fragment self-contained using the preferred spellings.
+        let mut options = self.options.clone().declaration(false);
+        for prefix in &mut options.prefixes {
+            prefix.root = false;
+        }
+        let mut writer = Writer::configured(&mut bytes, Cow::Owned(options));
+        writer.element(n, value)?;
+        writer.finish()?;
+
+        // Newly emitted subtrees must not inherit an input default namespace.
+        let end = bytes
+            .iter()
+            .position(|b| matches!(b, b' ' | b'/' | b'>'))
+            .ok_or(E::InvalidValue)?;
+        bytes.splice(end..end, b" xmlns=\"\"".iter().copied());
 
         // A custom encoder may add a child after emitting a captured scalar.
         if self.text && self.body.is_empty() {
@@ -502,7 +524,7 @@ impl Contents for Merge<'_> {
                 self.body.push((usize::MAX, raw.as_bytes().to_vec()));
             }
         }
-        self.body.push((position, bytes));
+        self.body.push((usize::MAX, bytes));
         Ok(())
     }
 }
@@ -522,6 +544,30 @@ mod tests {
         node.fidelity = Fidelity::Preserved;
         node.text = Some(raw);
         node
+    }
+
+    #[test]
+    fn only_adjacent_preserved_children_share_a_fragment() {
+        let options = Encoder::new();
+        for (fidelity, expected) in [(Fidelity::Preserved, 3), (Fidelity::Semantic, 6)] {
+            let mut parent = scalar("");
+            parent.text = None;
+            parent.fidelity = fidelity;
+            for position in [0, 1, 3, 4, 5, 7] {
+                let mut child = scalar("01");
+                child.position = position;
+                parent.children.push(child);
+            }
+            let mut merge = Merge::new(&parent, &options);
+            for _ in 0..6 {
+                merge.child("x".into(), &1u32).unwrap();
+            }
+            assert_eq!(merge.body.len(), expected);
+            if fidelity == Fidelity::Preserved {
+                assert_eq!(merge.body[1].0, 3);
+                assert_eq!(merge.body[1].1, b"<x>01</x>".repeat(3));
+            }
+        }
     }
 
     #[test]
