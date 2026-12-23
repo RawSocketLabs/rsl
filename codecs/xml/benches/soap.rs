@@ -1147,6 +1147,17 @@ fn stream_dispatch() {
             bb(s.try_next::<Wrong>().transpose()?.err().unwrap());
             s.next_owned().unwrap()
         });
+        measure("four_misses", |s, _| {
+            for _ in 0..4 {
+                bb(s.try_next::<Wrong>().transpose()?.err().unwrap());
+            }
+            s.next_owned().unwrap()
+        });
+        measure("peek_miss", |s, _| {
+            bb(s.peek::<Message>().unwrap()?);
+            bb(s.try_next::<Wrong>().err().unwrap());
+            s.next_owned().unwrap()
+        });
         measure("peek_retry", |s, _| {
             bb(s.peek::<Wrong>().transpose()?.err().unwrap());
             s.next_owned().unwrap()

@@ -589,3 +589,37 @@ fn dispatch_never_calls_user_code_on_a_speculative_boundary() {
     assert_eq!(CALLS.load(Ordering::Relaxed), 1);
     stream.finish().unwrap();
 }
+
+#[test]
+fn retries_never_validate_a_suffix_or_reuse_a_model_result() {
+    let mut stream = Decoder::default().stream();
+    stream.receive(SAMPLE.as_bytes()).unwrap();
+    assert_eq!(stream.finish(), Err(DecodeError::Undrained));
+    let bad = b"<Other xmlns:p='u' xmlns:q='u'><x p:a='1' q:a='2'/></Other>";
+    stream.receive(bad).unwrap();
+    for _ in 0..4 {
+        assert!(matches!(
+            stream.try_next::<Label>(),
+            Err(DecodeError::Unexpected)
+        ));
+    }
+    assert_eq!(
+        stream.try_next::<Message>().unwrap().unwrap(),
+        Message::decode_exact(SAMPLE.as_bytes()).unwrap()
+    );
+    assert_eq!(stream.remaining(), bad);
+    let error = stream.peek::<Message>().err().unwrap();
+    assert!(matches!(error, DecodeError::Xml(_)));
+    assert_eq!(stream.receive(b""), Err(error));
+    assert_eq!(stream.finish(), Err(error));
+}
+
+#[test]
+fn exact_length_revalidates_beyond_a_peeked_root() {
+    let mut stream = Decoder::default().stream();
+    let input = b"<Label>ok</Label><!--bad\x01-->";
+    stream.receive(input).unwrap();
+    assert_eq!(stream.peek::<Label>().unwrap().unwrap().0, "ok");
+    assert!(matches!(stream.next_exact::<Label>(input.len()),
+        Err(DecodeError::Xml(e)) if e.kind == ErrorKind::Character));
+}

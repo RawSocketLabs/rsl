@@ -5,12 +5,6 @@ use crate::{
 };
 use alloc::vec::Vec;
 
-fn validate_frame(input: &[u8], limits: Limits, checked: usize) -> Result<(), E> {
-    let mut reader = Reader::with_checked_prefix(input, limits, checked);
-    while reader.next_event()?.is_some() {}
-    Ok(())
-}
-
 /// Return the length before MARK. Probe short spans before scanning full blocks.
 fn span<const MARK: u8>(mut bytes: &[u8]) -> usize {
     let len = bytes.len();
@@ -70,7 +64,7 @@ struct Frame {
     /// First unexamined byte.
     pos: usize,
 
-    /// UTF-8 prefix already checked while awaiting more input.
+    /// Prefix already checked for XML characters, ending on a UTF-8 boundary.
     checked: usize,
 
     /// Start of the current markup.
@@ -90,9 +84,40 @@ struct Frame {
 
     /// Completed boundary, retained until successful consumption.
     complete: bool,
+
+    /// The complete frame passed XML validation. Appending and compacting
+    /// preserve its bytes. Consuming it resets this flag with the other state.
+    validated: bool,
+
+    /// Count fallback XML walks independently of typed decode attempts.
+    #[cfg(test)]
+    validation_walks: usize,
 }
 
 impl Frame {
+    fn mark_validated(&mut self) {
+        debug_assert!(self.complete);
+        self.checked = self.pos;
+        self.validated = true;
+    }
+
+    /// A failed dispatch may have stopped before malformed content. Check
+    /// the entire frame once before allowing another model to try it.
+    #[inline(never)]
+    fn validate(&mut self, input: &[u8], limits: Limits) -> Result<(), E> {
+        debug_assert_eq!(input.len(), self.pos);
+        if !self.validated {
+            #[cfg(test)]
+            {
+                self.validation_walks += 1;
+            }
+            let mut reader = Reader::with_checked_prefix(input, limits, self.checked);
+            while reader.next_event()?.is_some() {}
+            self.mark_validated();
+        }
+        Ok(())
+    }
+
     /// Advance the unread cursor and reuse storage. An exact read can supersede
     /// a partial scan, so discard any names still on the stack.
     fn consume(&mut self, head: &mut usize, len: usize) {
@@ -500,19 +525,20 @@ impl Stream {
             return Ok(None);
         };
         let input = &self.bytes[self.head..self.head + len];
-        let value = self
-            .decoder
-            .decode_frame(input, self.frame.checked)
-            .map_err(|err| {
-                // Dispatch may have stopped at the root before reaching malformed content.
-                if let Err(xml) = validate_frame(input, self.decoder.limits, self.frame.checked) {
-                    self.failure = Some(xml);
-                    return xml;
-                }
-                err
-            })?;
+        let value = match self.decoder.decode_frame(input, self.frame.checked) {
+            Ok(value) => value,
+            Err(err) => {
+                self.frame
+                    .validate(input, self.decoder.limits)
+                    .inspect_err(|&e| self.failure = Some(e))?;
+                return Err(err);
+            }
+        };
         if CONSUME {
             self.frame.consume(&mut self.head, len);
+        } else {
+            // A successful peek decoded the entire document, including its end.
+            self.frame.mark_validated();
         }
         Ok(Some(value))
     }
@@ -600,9 +626,9 @@ impl Stream {
             return Ok(());
         }
         let len = self.boundary()?;
-        let input = self.remaining();
+        let input = &self.bytes[self.head..self.end];
         if let Some(end) = len {
-            validate_frame(&input[..end], self.decoder.limits, self.frame.checked)?;
+            self.frame.validate(&input[..end], self.decoder.limits)?;
             return Err(E::Undrained);
         }
         Err(self.frame.unfinished(input, self.decoder.limits))
@@ -613,29 +639,67 @@ impl Stream {
 mod tests {
     use super::*;
 
+    use crate::{ElementReader, Match, Name};
+
+    struct Ping;
+    impl XmlElement for Ping {
+        fn element_name(&self) -> Name<'_> {
+            "Ping".into()
+        }
+        fn match_name(name: Name<'_>) -> Match {
+            if name == "Ping".into() {
+                Match::Exact
+            } else {
+                Match::None
+            }
+        }
+    }
+    impl<'de> XmlDecode<'de> for Ping {
+        fn xml_decode(_: &mut ElementReader<'de, '_>) -> Result<Self, E> {
+            Ok(Self)
+        }
+    }
+
+    #[test]
+    fn retries_share_one_validation_across_compaction_and_finish() {
+        let mut stream = Decoder::default().stream();
+        stream.receive(b"<Ping></Ping><Other/>").unwrap();
+        stream.next_owned::<Ping>().unwrap().unwrap();
+        assert!(stream.try_next::<Ping>().is_err());
+        assert_eq!(stream.frame.validation_walks, 1);
+        assert_eq!(stream.frame.checked, b"<Other/>".len());
+
+        // The consumed prefix is longer than the pending frame.
+        stream.receive(b"<Ping/>").unwrap();
+        assert_eq!(stream.head, 0);
+        assert!(stream.peek::<Ping>().is_err());
+        assert!(stream.try_next::<Ping>().is_err());
+        assert_eq!(stream.finish(), Err(E::Undrained));
+        assert_eq!(stream.frame.validation_walks, 1);
+        assert_eq!(stream.remaining(), b"<Other/><Ping/>");
+    }
+
+    #[test]
+    fn peek_and_finish_establish_validation_for_only_the_current_frame() {
+        let mut stream = Decoder::default().stream();
+        stream
+            .receive(b"<Ping/><Ping/><Other>&bad;</Other>")
+            .unwrap();
+        stream.peek::<Ping>().unwrap().unwrap();
+        assert_eq!(stream.finish(), Err(E::Undrained));
+        assert_eq!(stream.frame.validation_walks, 0);
+        stream.try_next::<Ping>().unwrap().unwrap();
+        assert_eq!(stream.finish(), Err(E::Undrained));
+        assert_eq!(stream.finish(), Err(E::Undrained));
+        assert_eq!(stream.frame.validation_walks, 1);
+        stream.next_exact::<Ping>(7).unwrap().unwrap();
+        assert!(matches!(stream.try_next::<Ping>(), Err(E::Xml(_))));
+        assert!(!stream.frame.validated);
+        assert_eq!(stream.frame.validation_walks, 1);
+    }
+
     #[test]
     fn stack_reuse_resets_per_frame_limits_and_offsets() {
-        use crate::{ElementReader, Match, Name};
-
-        struct Ping;
-        impl XmlElement for Ping {
-            fn element_name(&self) -> Name<'_> {
-                "Ping".into()
-            }
-            fn match_name(name: Name<'_>) -> Match {
-                if name == "Ping".into() {
-                    Match::Exact
-                } else {
-                    Match::None
-                }
-            }
-        }
-        impl<'de> XmlDecode<'de> for Ping {
-            fn xml_decode(_: &mut ElementReader<'de, '_>) -> Result<Self, E> {
-                Ok(Self)
-            }
-        }
-
         let mut stream = Decoder::builder()
             .limits(Limits {
                 elements: 1,
