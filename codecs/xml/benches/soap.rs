@@ -61,6 +61,7 @@ fn main() {
     messages();
     scalar_fields();
     namespaces();
+    repeated_attributes();
     primitives();
 }
 /// Exercise full-width integer formatting and strings larger than the inline buffer.
@@ -225,5 +226,42 @@ fn namespaces() {
     ] {
         let input = format!("{root}{}</root>", record.repeat(256));
         bench(name, input.len(), || scan(input.as_bytes()));
+    }
+}
+
+/// Compare sibling scans with no attributes, common counts and vector growth.
+/// The single-tag attrread cases measure initial allocation separately.
+fn repeated_attributes() {
+    use std::fmt::Write;
+
+    #[xml]
+    struct Rows {
+        row: Vec<Row>,
+    }
+    #[xml]
+    struct Row {
+        #[xml(attribute, name = "a0")]
+        id: u32,
+    }
+
+    for count in [0, 1, 2, 4, 5, 8, 16] {
+        let mut row = String::from("<row");
+        for i in 0..count {
+            write!(row, " a{i}='1'").unwrap();
+        }
+        row.push_str("/>");
+        let input = format!("<Rows>{}</Rows>", row.repeat(256));
+        let bytes = input.as_bytes();
+        bench(&format!("attr_siblings_{count}"), bytes.len(), || {
+            scan(bytes);
+        });
+        if count == 1 {
+            let rows = Rows::decode_exact(bytes).unwrap();
+            assert_eq!(rows.row.len(), 256);
+            assert!(rows.row.iter().all(|row| row.id == 1));
+            bench("attr_decode_256", bytes.len(), || {
+                Rows::decode_exact(bb(bytes)).unwrap()
+            });
+        }
     }
 }

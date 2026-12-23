@@ -128,6 +128,10 @@ struct Frame<'a> {
     base: usize,
 }
 
+/// Key and prefix lengths, normalized value and original assignment.
+/// The lengths index the assignment until all namespace declarations are known.
+type PendingAttribute<'a> = (usize, usize, Cow<'a, str>, &'a str);
+
 /// Pull parser for a complete document. Drain to None to validate the suffix.
 #[derive(Clone)]
 pub struct Reader<'a> {
@@ -139,6 +143,9 @@ pub struct Reader<'a> {
 
     /// Shared by unqualified elements, attributes and namespace resets.
     empty_uri: Option<Rc<str>>,
+
+    /// Empty between tags. Only the allocation survives namespace resolution.
+    pending: Vec<PendingAttribute<'a>>,
 
     /// Stack of active namespace declarations.
     bindings: Vec<(&'a str, Rc<str>)>,
@@ -321,6 +328,7 @@ impl<'a> Reader<'a> {
             rest: input.unwrap_or(""),
             size: bytes.len(),
             empty_uri: None,
+            pending: Vec::new(),
             bindings: Vec::new(),
             detached: limits.bytes,
             stack: Vec::new(),
@@ -473,7 +481,9 @@ impl<'a> Reader<'a> {
         let s = &mut self.rest;
         let q = token(s);
         let (prefix, _) = parts(q)?;
-        let mut raw = Vec::new();
+
+        // Take ownership so a terminal error also drops any decoded values.
+        let mut raw = core::mem::take(&mut self.pending);
         loop {
             let separated = s.starts_with(space);
             *s = s.trim_start_matches(space);
@@ -528,7 +538,7 @@ impl<'a> Reader<'a> {
         // Declarations apply to the entire tag, including earlier attributes.
         let tag = self.resolve(q, prefix, false)?;
         let mut attributes = Vec::with_capacity(raw.len());
-        for (key_len, prefix_len, value, raw) in raw {
+        for (key_len, prefix_len, value, raw) in raw.drain(..) {
             let key = &raw[..key_len];
             let prefix = &key[..prefix_len];
             let local = &key[prefix_len + usize::from(prefix_len != 0)..];
@@ -545,6 +555,7 @@ impl<'a> Reader<'a> {
                 raw,
             });
         }
+        self.pending = raw;
         self.stack.push(Frame {
             tag: tag.clone(),
             base,
@@ -556,6 +567,50 @@ impl<'a> Reader<'a> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn pending_storage_is_reused_without_sharing_returned_attributes() {
+        let mut reader = Reader::new(
+            br#"<r a="1" b="2" c="3" d="4" e="&amp;"><x/><y p:a="v" xmlns:p="urn:y"/></r>"#,
+        );
+        let Some(Event::Start(root)) = reader.next_event().unwrap() else {
+            panic!()
+        };
+        let capacity = reader.pending.capacity();
+        assert!(capacity >= 5);
+        let storage = reader.pending.as_ptr();
+        let Some(Event::Start(x)) = reader.next_event().unwrap() else {
+            panic!()
+        };
+        assert!(x.attributes.is_empty());
+        reader.next_event().unwrap();
+        let Some(Event::Start(y)) = reader.next_event().unwrap() else {
+            panic!()
+        };
+        assert_eq!(y.attributes.len(), 1);
+        assert_eq!(y.attribute(("urn:y", "a")), Some("v"));
+        assert_eq!(reader.pending.len(), 0);
+        assert_eq!(reader.pending.capacity(), capacity);
+        assert_eq!(reader.pending.as_ptr(), storage);
+        drop(reader);
+        assert_eq!(root.attribute("e"), Some("&"));
+        assert_eq!(root.attributes[4].raw, r#"e="&amp;""#);
+    }
+
+    #[test]
+    fn pending_values_are_dropped_on_parse_and_resolution_errors() {
+        for (input, kind) in [
+            (r#"<r a="&amp;" b="#, K::Incomplete),
+            (r#"<r a="&amp;" p:b="2"/>"#, K::Namespace),
+            (r#"<r a="&amp;" a="2"/>"#, K::Duplicate),
+        ] {
+            let mut reader = Reader::new(input.as_bytes());
+            let error = reader.next_event().unwrap_err();
+            assert_eq!(error.kind, kind);
+            assert_eq!(reader.pending.capacity(), 0);
+            assert_eq!(reader.next_event().unwrap_err(), error);
+        }
+    }
 
     #[test]
     fn empty_namespace_is_lazy_and_shared_across_scopes() {
