@@ -279,6 +279,11 @@ impl Merge<'_> {
         'candidate: loop {
             self.prefix += 1;
             let prefix = alloc::format!("a{}", self.prefix);
+            if self.options.prefixes.iter().any(|p| p.root)
+                && self.options.prefixes.iter().any(|p| p.name == prefix)
+            {
+                continue;
+            }
             let mut scope = self.node.context.as_deref();
             while let Some(current) = scope {
                 if current.local.iter().any(|(p, _)| *p == prefix) {
@@ -412,8 +417,13 @@ impl Contents for Merge<'_> {
             }
             child.position
         } else {
-            let mut writer =
-                Writer::configured(&mut bytes, self.options.clone().declaration(false));
+            // Restored ancestors may shadow document bindings. Make each
+            // new fragment self-contained using the preferred spellings.
+            let mut options = self.options.clone().declaration(false);
+            for prefix in &mut options.prefixes {
+                prefix.root = false;
+            }
+            let mut writer = Writer::configured(&mut bytes, options);
             writer.element(n, value)?;
             writer.finish()?;
 

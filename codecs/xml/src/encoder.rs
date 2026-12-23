@@ -2,6 +2,19 @@
 use crate::{EncodeError, Writer, XML, XMLNS, XmlElement, XmlEncode, character, ncname};
 use alloc::{string::String, vec::Vec};
 
+/// One validated, unique namespace preference.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct Prefix {
+    /// Namespace URI.
+    pub uri: String,
+
+    /// Nonempty prefix spelling.
+    pub name: String,
+
+    /// Declare once on the generated document root.
+    pub root: bool,
+}
+
 /// Reusable output settings. The default is compact XML with no declaration.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 #[must_use]
@@ -19,7 +32,7 @@ pub struct Encoder {
     pub(crate) numeric: bool,
 
     /// Explicit preferred prefixes by URI.
-    pub(crate) prefixes: Vec<(String, String)>,
+    pub(crate) prefixes: Vec<Prefix>,
 }
 
 impl Encoder {
@@ -50,18 +63,42 @@ impl Encoder {
     /// Select a nonempty prefix for a namespace URI.
     /// # Errors
     /// Rejects duplicate, reserved or invalid bindings.
-    pub fn prefix(mut self, uri: &str, prefix: &str) -> Result<Self, EncodeError> {
+    pub fn prefix(self, uri: &str, prefix: &str) -> Result<Self, EncodeError> {
+        self.register(uri, prefix, false)
+    }
+
+    /// Declare this binding on every generated document root, even if unused.
+    /// Declarations follow registration order. Elements and attributes share
+    /// the binding. Use [`Self::prefix`] for optional, locally declared names.
+    ///
+    /// An encoder with root declarations cannot replay exact bytes or replace
+    /// a restored root start tag. Encoding such a document returns a state error.
+    /// # Errors
+    /// Rejects invalid or reserved bindings and any URI or prefix already
+    /// registered through either method.
+    pub fn root_prefix(self, uri: &str, prefix: &str) -> Result<Self, EncodeError> {
+        self.register(uri, prefix, true)
+    }
+
+    fn register(mut self, uri: &str, prefix: &str, root: bool) -> Result<Self, EncodeError> {
         if !ncname(prefix)
             || prefix
                 .get(..3)
                 .is_some_and(|p| p.eq_ignore_ascii_case("xml"))
             || matches!(uri, "" | XML | XMLNS)
             || !uri.chars().all(character)
-            || self.prefixes.iter().any(|(u, p)| u == uri || p == prefix)
+            || self
+                .prefixes
+                .iter()
+                .any(|p| p.uri == uri || p.name == prefix)
         {
             return Err(EncodeError::InvalidValue);
         }
-        self.prefixes.push((uri.into(), prefix.into()));
+        self.prefixes.push(Prefix {
+            uri: uri.into(),
+            name: prefix.into(),
+            root,
+        });
         Ok(self)
     }
     /// Append one document. Roll back the buffer on error.

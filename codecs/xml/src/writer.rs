@@ -1,5 +1,18 @@
-use crate::{Encoder, Error, ErrorKind as K, Name, XML, XMLNS, character, ncname};
+use crate::{Encoder, Error, ErrorKind as K, Name, XML, XMLNS, character, encoder::Prefix, ncname};
 use alloc::{borrow::Cow, format, string::String, vec::Vec};
+
+/// Whether opaque markup can shadow the document's namespace bindings.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Origin {
+    /// Generated with the original root bindings in scope.
+    Generated,
+
+    /// Restored markup already supplies all start-tag attributes.
+    Restored,
+
+    /// Generated beneath a restored tag, with locally established bindings.
+    BelowRestored,
+}
 
 /// One open output element.
 struct Frame {
@@ -21,8 +34,8 @@ struct Frame {
     /// Most recent element declaration in scope, skipping inheriting frames.
     scope: Option<usize>,
 
-    /// A restored start tag already contains its complete attribute set.
-    restored: bool,
+    /// Source of the start tag and its inherited bindings.
+    origin: Origin,
 
     /// Start tag can still accept attributes.
     pending: bool,
@@ -153,10 +166,7 @@ impl<'a> Writer<'a> {
     pub fn new(out: &'a mut Vec<u8>) -> Self {
         Self::configured(out, Encoder::default())
     }
-    pub(crate) fn configured(out: &'a mut Vec<u8>, mut options: Encoder) -> Self {
-        if options.prefixes.len() > LINEAR_PREFIX_LIMIT {
-            options.prefixes.sort_unstable_by(|a, b| a.0.cmp(&b.0));
-        }
+    pub(crate) fn configured(out: &'a mut Vec<u8>, options: Encoder) -> Self {
         if options.declaration {
             out.extend_from_slice(br#"<?xml version="1.0" encoding="UTF-8"?>"#);
             if options.indent > 0 {
@@ -188,15 +198,16 @@ impl<'a> Writer<'a> {
         attrs: &[u8],
         body: &[u8],
     ) -> Result<(), Error> {
-        let Some(f) = self
-            .stack
-            .last_mut()
-            .filter(|f| !f.restored && f.pending && self.attributes.names.is_empty())
-        else {
+        if self.stack.len() == 1 && self.options.prefixes.iter().any(|p| p.root) {
+            return Err(self.error(K::State));
+        }
+        let Some(f) = self.stack.last_mut().filter(|f| {
+            f.origin != Origin::Restored && f.pending && self.attributes.names.is_empty()
+        }) else {
             return Err(self.error(K::State));
         };
         self.out.truncate(f.offset + 1);
-        f.restored = true;
+        f.origin = Origin::Restored;
         f.name_end = f.offset + 1 + tag.len();
         f.binding.clear();
         f.scope = None;
@@ -243,29 +254,25 @@ impl<'a> Writer<'a> {
         options: &'p Encoder,
         recent: &mut Option<usize>,
         ns: &str,
-    ) -> Option<&'p str> {
+    ) -> Option<&'p Prefix> {
         let prefixes = &options.prefixes;
-        let index = recent.filter(|&i| prefixes[i].0 == ns).or_else(|| {
+        let index = recent.filter(|&i| prefixes[i].uri == ns).or_else(|| {
             if prefixes.len() <= LINEAR_PREFIX_LIMIT {
-                prefixes.iter().position(|p| p.0 == ns)
+                prefixes.iter().position(|p| p.uri == ns)
             } else {
-                prefixes.binary_search_by(|p| p.0.as_str().cmp(ns)).ok()
+                prefixes.binary_search_by(|p| p.uri.as_str().cmp(ns)).ok()
             }
         })?;
         *recent = Some(index);
-        Some(&prefixes[index].1)
+        Some(&prefixes[index])
     }
 
-    fn element_prefix<'p>(
-        options: &'p Encoder,
-        recent: &mut Option<usize>,
-        ns: &str,
-    ) -> Cow<'p, str> {
-        if let Some(prefix) = Self::preferred(options, recent, ns) {
-            return Cow::Borrowed(prefix);
+    fn element_prefix<'p>(options: &'p Encoder, preferred: Option<&'p Prefix>) -> Cow<'p, str> {
+        if let Some(prefix) = preferred {
+            return Cow::Borrowed(&prefix.name);
         }
         let mut prefix = Cow::Borrowed("n");
-        while options.prefixes.iter().any(|p| p.1 == prefix) {
+        while options.prefixes.iter().any(|p| p.name == prefix) {
             prefix.to_mut().push('_');
         }
         prefix
@@ -305,10 +312,23 @@ impl<'a> Writer<'a> {
         self.out.push(b'<');
         let mut binding = String::new();
         let mut scope = self.stack.last().and_then(|f| f.scope);
+        let origin = match self.stack.last() {
+            Some(parent) if parent.origin != Origin::Generated => Origin::BelowRestored,
+            _ => Origin::Generated,
+        };
+
+        // The first lookup precedes sorting so declarations retain caller order.
+        let preferred = if matches!(n.namespace, "" | XML) {
+            None
+        } else if self.stack.is_empty() {
+            self.options.prefixes.iter().find(|p| p.uri == n.namespace)
+        } else {
+            Self::preferred(&self.options, &mut self.recent, n.namespace)
+        };
         let prefix = match n.namespace {
             "" => Cow::Borrowed(""),
             XML => Cow::Borrowed("xml"),
-            ns => Self::element_prefix(&self.options, &mut self.recent, ns),
+            _ => Self::element_prefix(&self.options, preferred),
         };
         if !prefix.is_empty() {
             self.out.extend_from_slice(prefix.as_bytes());
@@ -316,10 +336,25 @@ impl<'a> Writer<'a> {
         }
         self.out.extend_from_slice(n.local.as_bytes());
         let name_end = self.out.len();
-        if !matches!(n.namespace, "" | XML) && !self.inherits(scope, &prefix, n.namespace) {
+        if self.stack.is_empty() {
+            for p in &self.options.prefixes {
+                if p.root {
+                    Self::binding(self.out, &p.name, &p.uri);
+                }
+            }
+        }
+        if !matches!(n.namespace, "" | XML)
+            && !preferred.is_some_and(|p| p.root && origin == Origin::Generated)
+            && !self.inherits(scope, &prefix, n.namespace)
+        {
             binding = n.namespace.into();
             Self::binding(self.out, &prefix, n.namespace);
             scope = Some(self.stack.len());
+        }
+        if self.stack.is_empty() && self.options.prefixes.len() > LINEAR_PREFIX_LIMIT {
+            self.options
+                .prefixes
+                .sort_unstable_by(|a, b| a.uri.cmp(&b.uri));
         }
         self.stack.push(Frame {
             offset,
@@ -328,8 +363,7 @@ impl<'a> Writer<'a> {
             name_end,
             binding,
             scope,
-
-            restored: false,
+            origin,
             pending: true,
         });
         Ok(())
@@ -347,7 +381,11 @@ impl<'a> Writer<'a> {
         if !value.chars().all(character) {
             return Err(self.error(K::Character));
         }
-        let Some(f) = self.stack.last_mut().filter(|f| f.pending && !f.restored) else {
+        let Some(f) = self
+            .stack
+            .last_mut()
+            .filter(|f| f.pending && f.origin != Origin::Restored)
+        else {
             return Err(self.error(K::State));
         };
         self.attributes.check(self.out, n).map_err(|kind| Error {
@@ -360,17 +398,21 @@ impl<'a> Writer<'a> {
             ns => {
                 let mut generated;
                 let prefix =
-                    if let Some(preferred) = Self::preferred(&self.options, &mut self.recent, ns) {
+                    if let Some(binding) = Self::preferred(&self.options, &mut self.recent, ns) {
+                        let preferred = binding.name.as_str();
                         let on_element = self.out[f.offset + 1..f.name_end]
                             .strip_prefix(preferred.as_bytes())
                             .is_some_and(|rest| rest.starts_with(b":"));
-                        if !on_element && !self.attributes.names.iter().any(|a| a.0 == ns) {
+                        let declared = (binding.root && f.origin == Origin::Generated)
+                            || on_element
+                            || self.attributes.names.iter().any(|a| a.0 == ns);
+                        if !declared {
                             Self::binding(self.out, preferred, ns);
                         }
                         preferred
                     } else {
                         generated = format!("a{}", self.attributes.names.len() + 1);
-                        while self.options.prefixes.iter().any(|p| p.1 == generated) {
+                        while self.options.prefixes.iter().any(|p| p.name == generated) {
                             generated.push('_');
                         }
                         Self::binding(self.out, &generated, ns);

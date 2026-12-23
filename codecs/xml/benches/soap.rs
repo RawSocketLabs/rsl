@@ -165,6 +165,43 @@ fn vendor_round_trip(n: usize, x: &str, msg: &Envelope) {
     });
 }
 
+/// Compare identical prefix spellings with local and document-wide bindings.
+fn prefix_placement(n: usize, msg: &Envelope) {
+    let local = xml::Encoder::new()
+        .prefix(SOAP, "s")
+        .unwrap()
+        .prefix(DEVICE, "d")
+        .unwrap();
+    let root = xml::Encoder::new()
+        .root_prefix(SOAP, "s")
+        .unwrap()
+        .root_prefix(DEVICE, "d")
+        .unwrap();
+    for (case, encoder) in [("local", local), ("root", root)] {
+        let wire = encoder.to_vec(msg).unwrap();
+        assert_eq!(Envelope::decode_exact(&wire).unwrap(), *msg);
+        assert_eq!(
+            std::str::from_utf8(&wire)
+                .unwrap()
+                .matches("xmlns:d=")
+                .count(),
+            if case == "root" { 1 } else { n }
+        );
+        let mut out = Vec::with_capacity(wire.len());
+        bench(&format!("placement_{case}_encode{n}"), wire.len(), || {
+            out.clear();
+            encoder.encode_into(bb(msg), &mut out).unwrap();
+            bb(&out);
+        });
+        assert_eq!(out, wire);
+        bench(&format!("placement_{case}_round{n}"), wire.len(), || {
+            encoder
+                .to_vec(&Envelope::decode_exact(bb(&wire)).unwrap())
+                .unwrap()
+        });
+    }
+}
+
 fn messages() {
     for n in [1, 8, 9, 128] {
         let device = concat!(
@@ -203,6 +240,7 @@ fn messages() {
             preserved.capture_exact(bb(b)).unwrap().to_bytes().unwrap()
         });
         vendor_round_trip(n, &x, &msg);
+        prefix_placement(n, &msg);
         let mut out = Vec::with_capacity(wire.len());
         let mut write = || {
             out.clear();

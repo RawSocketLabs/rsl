@@ -288,3 +288,252 @@ fn configured_prefix_lookup_preserves_spelling_and_generated_collisions() {
         assert_eq!(Record::decode_exact(output.as_bytes()).unwrap().child, 5);
     }
 }
+
+#[test]
+fn root_prefixes_cover_elements_and_attributes_once() {
+    #[xml(ns = "urn:s")]
+    #[derive(Debug, PartialEq)]
+    struct Packet {
+        #[xml(attribute, ns = "urn:d")]
+        id: u8,
+
+        #[xml(attribute)]
+        flag: u8,
+
+        #[xml(ns = "urn:d")]
+        item: Vec<Item>,
+    }
+    #[xml(ns = "urn:d")]
+    #[derive(Debug, PartialEq)]
+    struct Item {
+        #[xml(attribute, ns = "urn:d")]
+        index: u8,
+
+        #[xml(ns = "urn:v")]
+        extra: Option<u8>,
+    }
+    let value = Packet {
+        id: 1,
+        flag: 2,
+        item: vec![
+            Item {
+                index: 3,
+                extra: None,
+            },
+            Item {
+                index: 4,
+                extra: Some(5),
+            },
+        ],
+    };
+    let encoder = xml::Encoder::new()
+        .root_prefix("urn:s", "s")
+        .unwrap()
+        .prefix("urn:v", "v")
+        .unwrap()
+        .root_prefix("urn:d", "d")
+        .unwrap();
+    let expected = r#"<s:Packet xmlns:s="urn:s" xmlns:d="urn:d" d:id="1" flag="2"><d:item d:index="3"/><d:item d:index="4"><v:extra xmlns:v="urn:v">5</v:extra></d:item></s:Packet>"#;
+    for _ in 0..2 {
+        let wire = encoder.to_xml(&value).unwrap();
+        assert_eq!(wire, expected);
+        assert_eq!(Packet::decode_exact(wire.as_bytes()).unwrap(), value);
+    }
+}
+
+#[test]
+fn root_prefix_order_is_independent_of_lookup_order() {
+    use std::fmt::Write;
+    #[xml]
+    struct Empty;
+    #[xml(ns = "urn:2")]
+    struct Record {
+        #[xml(attribute, ns = "urn:3")]
+        id: u8,
+    }
+    for count in [8, 9, 64] {
+        let mut encoder = xml::Encoder::new();
+        let mut declarations = String::new();
+        for i in (0..count).rev() {
+            encoder = encoder
+                .root_prefix(&format!("urn:{i}"), &format!("p{i}"))
+                .unwrap();
+            write!(declarations, r#" xmlns:p{i}="urn:{i}""#).unwrap();
+        }
+        assert_eq!(
+            encoder.to_xml(&Empty).unwrap(),
+            format!("<Empty{declarations}/>")
+        );
+        let wire = encoder.to_xml(&Record { id: 7 }).unwrap();
+        assert_eq!(wire, format!(r#"<p2:Record{declarations} p3:id="7"/>"#));
+        assert_eq!(Record::decode_exact(wire.as_bytes()).unwrap().id, 7);
+    }
+}
+
+#[test]
+fn root_prefixes_share_validation_and_reserve_generated_names() {
+    use xml::{EncodeError, Encoder};
+    #[xml(ns = "urn:r")]
+    struct Record {
+        #[xml(attribute, ns = "urn:a")]
+        id: u8,
+    }
+    let local = Encoder::new().prefix("u", "p").unwrap();
+    let root = Encoder::new().root_prefix("u", "p").unwrap();
+    for (uri, prefix) in [
+        ("u", "p"),
+        ("v", "p"),
+        ("u", "q"),
+        ("", "q"),
+        ("v", ""),
+        ("v", "XmlBad"),
+        ("v", "a:b"),
+        ("bad\0", "q"),
+    ] {
+        assert_eq!(
+            local.clone().root_prefix(uri, prefix),
+            Err(EncodeError::InvalidValue)
+        );
+        assert_eq!(
+            root.clone().prefix(uri, prefix),
+            Err(EncodeError::InvalidValue)
+        );
+        assert_eq!(
+            root.clone().root_prefix(uri, prefix),
+            Err(EncodeError::InvalidValue)
+        );
+    }
+    let wire = Encoder::new()
+        .root_prefix("x&y", "n")
+        .unwrap()
+        .root_prefix("unused", "a1")
+        .unwrap()
+        .to_xml(&Record { id: 1 })
+        .unwrap();
+    assert_eq!(
+        wire,
+        r#"<n_:Record xmlns:n="x&amp;y" xmlns:a1="unused" xmlns:n_="urn:r" xmlns:a1_="urn:a" a1_:id="1"/>"#
+    );
+    assert_eq!(Record::decode_exact(wire.as_bytes()).unwrap().id, 1);
+}
+
+#[test]
+fn root_prefixes_reject_replaced_roots_and_roll_back() {
+    let encoder = xml::Encoder::new()
+        .root_prefix("urn:x", "x")
+        .unwrap()
+        .declaration(true);
+    let mut out = vec![7];
+    let raw = Operation::decode_exact(b"<Extra/>").unwrap();
+    let state = |result| {
+        assert!(matches!(result, Err(xml::EncodeError::Xml(e)) if e.kind == xml::ErrorKind::State));
+    };
+    state(encoder.encode_into(&raw, &mut out));
+    for mode in [Fidelity::Semantic, Fidelity::Preserved, Fidelity::Exact] {
+        let captured = Secret::decoder()
+            .fidelity(mode)
+            .capture_exact(b"<Secret><vendor/></Secret>")
+            .unwrap();
+        state(encoder.encode_into(&captured, &mut out));
+    }
+    assert_eq!(out, [7]);
+    let ordinary = Secret::capture_exact(b"<Secret/>").unwrap();
+    assert!(
+        encoder
+            .to_xml(&ordinary)
+            .unwrap()
+            .ends_with(r#"<Secret xmlns:x="urn:x"/>"#)
+    );
+}
+
+#[test]
+fn restored_children_can_shadow_root_prefixes() {
+    #[xml(fidelity=Fidelity::Preserved)]
+    struct Child {
+        #[xml(attribute, write_only, ns = "urn:other", default = 1)]
+        id: u8,
+
+        #[xml(write_only, ns = "urn:new", default = 2)]
+        added: u8,
+    }
+    #[xml(write_only)]
+    struct Outer<T> {
+        #[xml(element)]
+        child: T,
+
+        #[xml(ns = "urn:new")]
+        after: u8,
+    }
+    let child = Child::capture_exact(br#"<Child xmlns:d="urn:old"/>"#).unwrap();
+    let encoder = xml::Encoder::new()
+        .root_prefix("urn:new", "d")
+        .unwrap()
+        .root_prefix("urn:unused", "a1")
+        .unwrap();
+    let wire = encoder.to_xml(&Outer { child, after: 3 }).unwrap();
+    assert_eq!(wire.matches("xmlns:a1=").count(), 1);
+    let doc = xml::Document::parse(wire.as_bytes()).unwrap();
+    let root = doc.root();
+    assert_eq!(
+        root.child("Child")
+            .unwrap()
+            .child(("urn:new", "added"))
+            .unwrap()
+            .text()
+            .unwrap(),
+        "2"
+    );
+    assert_eq!(
+        root.child(("urn:new", "after")).unwrap().text().unwrap(),
+        "3"
+    );
+}
+
+#[test]
+fn root_bindings_resume_only_after_the_restored_scope() {
+    use xml::{ElementWriter, EncodeError, XmlEncode};
+    #[xml(write_only)]
+    struct Outer {
+        #[xml(name = "Child")]
+        child: Append,
+
+        #[xml(ns = "urn:new")]
+        after: u8,
+    }
+    #[xml(write_only)]
+    struct Extra {
+        #[xml(attribute, ns = "urn:new")]
+        id: u8,
+    }
+    struct Append(Operation);
+    impl XmlEncode for Append {
+        fn xml_encode(&self, out: &mut ElementWriter<'_>) -> Result<(), EncodeError> {
+            self.0.xml_encode(out)?;
+            out.element("extra", &Extra { id: 1 })?;
+            out.value(("urn:new", "added"), &2u8)
+        }
+    }
+    let child = Operation::decode_exact(br#"<Child xmlns:d="urn:old"/>"#).unwrap();
+    let encoder = xml::Encoder::new().root_prefix("urn:new", "d").unwrap();
+    let wire = encoder
+        .to_xml(&Outer {
+            child: Append(child),
+            after: 3,
+        })
+        .unwrap();
+    let doc = xml::Document::parse(wire.as_bytes()).unwrap();
+    let child = doc.root().child("Child").unwrap();
+    assert_eq!(
+        child
+            .child("extra")
+            .unwrap()
+            .attribute(("urn:new", "id"))
+            .unwrap(),
+        "1"
+    );
+    assert_eq!(
+        child.child(("urn:new", "added")).unwrap().text().unwrap(),
+        "2"
+    );
+    assert!(wire.ends_with("<d:after>3</d:after></Outer>"));
+}

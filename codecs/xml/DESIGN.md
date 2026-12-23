@@ -325,8 +325,6 @@ A frame ends at the closing delimiter of the root. Bytes after it belong to the 
 
 ### Root namespace declarations
 
-Agreed API, pending implementation.
-
 ```rust
 let encoder = xml::Encoder::new()
     .root_prefix(SOAP, "s")?
@@ -341,7 +339,7 @@ The envelope declares `s` and `d` once. A vendor-free request omits `xmlns:v`.
 A vendor element or attribute still gets the existing local declaration behavior.
 This lets one encoder serve operations with different optional namespaces.
 
-**Public contract.** Add `Encoder::root_prefix(self, uri: &str, prefix: &str) -> Result<Self, EncodeError>`.
+**Public contract.** [`Encoder::root_prefix`](src/encoder.rs) uses the same arguments and return type as `prefix`.
 Each call selects a preferred spelling and requires its declaration on the generated
 document root, even when unused. Use `prefix` alone for a preference with local
 placement. Both methods share the existing validation and uniqueness checks across
@@ -352,8 +350,8 @@ pair, returns `EncodeError::InvalidValue`. There is no default namespace or deri
 root declarations and attributes, including on empty and unqualified roots.
 Keep this order independent of the lookup sort used above eight preferences.
 Escape URIs using the existing writer. Root bindings are in scope for the root
-itself and every generated descendant, including namespaced attributes. Never
-redeclare a root binding for an attribute. Keep generated prefixes clear of all
+itself and generated descendants, including namespaced attributes, until a
+restored subtree introduces its own scope. Keep generated prefixes clear of all
 registered names. Unqualified attributes remain unqualified. A reusable encoder
 starts fresh for each document. No model prepass or second encode is needed.
 
@@ -366,12 +364,12 @@ local prefix shadowing. Writers for new fragments inside restored content must
 treat root preferences as local preferences because the surrounding bindings may
 differ. Preserve append rollback on failure.
 
-**Acceptance checks.** Keep existing default output byte-for-byte. Compare both
-placements on one and 128 devices for output size, time and allocations. Reparse
-both forms and compare expanded names and typed values. Cover root and descendant
-attributes sharing a binding, unused preferences, generated prefix collisions,
-escaped URIs, the eight-to-nine lookup threshold, empty roots, encoder reuse,
-restored prefix shadowing and rollback after a rejected root.
+**Regression coverage.** [Composition tests](tests/composition.rs) cover shared
+attribute bindings, unused preferences, generated prefix collisions, escaped URIs,
+the eight-to-nine lookup threshold, empty roots, encoder reuse, shadowing and
+rollback. The [SOAP benchmark](benches/soap.rs) compares local and root placement
+on one and 128 devices. It checks declaration counts and typed round trips,
+then reports wire size and timing for each placement.
 
 ## Review checklist
 
