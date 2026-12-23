@@ -169,6 +169,9 @@ pub struct Reader<'a> {
     failure: Option<Error>,
 }
 
+/// Normalized scalar value and its unmodified source spelling.
+type ScalarText<'a> = (Cow<'a, str>, &'a str);
+
 type Result<T> = core::result::Result<T, K>;
 
 /// Allocate only on first use. Tags can outlive their reader, so they
@@ -381,11 +384,74 @@ impl<'a> Reader<'a> {
             return Err(e);
         }
         let offset = self.size - self.rest.len();
-        self.advance().map_err(|kind| {
-            let e = Error { kind, offset };
-            self.failure = Some(e);
-            e
-        })
+        self.advance().map_err(|kind| self.fail(kind, offset))
+    }
+
+    fn fail(&mut self, kind: K, offset: usize) -> Error {
+        let error = Error { kind, offset };
+        self.failure = Some(error);
+        error
+    }
+
+    /// Dispatch a child without constructing a general event. A miss leaves
+    /// the cursor untouched, including a pending synthetic end tag.
+    pub(crate) fn direct_start(&mut self) -> core::result::Result<Option<Element<'a>>, Error> {
+        if let Some(error) = self.failure {
+            return Err(error);
+        }
+        if self.empty
+            || !matches!(self.rest.as_bytes(), [b'<', next, ..] if !matches!(next,b'/'|b'!'|b'?'))
+        {
+            return Ok(None);
+        }
+        let offset = self.size - self.rest.len();
+        self.rest = &self.rest[1..];
+        self.open()
+            .map(Some)
+            .map_err(|kind| self.fail(kind, offset))
+    }
+
+    /// Consume a single text segment and its exact closing tag together.
+    /// Mixed content and other end-tag spellings use the normal event parser.
+    pub(crate) fn simple_text(&mut self) -> core::result::Result<Option<ScalarText<'a>>, Error> {
+        if let Some(error) = self.failure {
+            return Err(error);
+        }
+        if self.empty {
+            return Ok(None);
+        }
+        let Some((raw, tail)) = self.rest.split_once('<') else {
+            return Ok(None);
+        };
+        let Some(frame) = self.stack.last() else {
+            return Ok(None);
+        };
+        let Some(rest) = tail
+            .strip_prefix('/')
+            .and_then(|s| s.strip_prefix(frame.tag.qualified))
+            .and_then(|s| s.strip_prefix('>'))
+        else {
+            return Ok(None);
+        };
+        let offset = self.size - self.rest.len();
+        self.rest = &self.rest[raw.len()..];
+        let text = self
+            .text_value(raw)
+            .map_err(|kind| self.fail(kind, offset))?;
+        self.rest = rest;
+        self.close(None)
+            .map_err(|kind| self.fail(kind, offset + raw.len()))?;
+        Ok(Some((text, raw)))
+    }
+
+    fn text_value(&self, text: &'a str) -> Result<Cow<'a, str>> {
+        if text.len() > self.limits.text {
+            return Err(K::Limit);
+        }
+        if text.contains("]]>") || (self.stack.is_empty() && !text.chars().all(space)) {
+            return Err(K::Syntax);
+        }
+        decode(text, false)
     }
 
     fn advance(&mut self) -> Result<Option<Event<'a>>> {
@@ -457,17 +523,11 @@ impl<'a> Reader<'a> {
             return Err(K::Unsupported);
         } else if let Some(t) = s.strip_prefix('<') {
             *s = t;
-            self.open()?
+            Event::Start(self.open()?)
         } else {
             let (text, tail) = s.split_at(s.find('<').unwrap_or(s.len()));
             *s = tail;
-            if text.len() > self.limits.text {
-                return Err(K::Limit);
-            }
-            if text.contains("]]>") || (self.stack.is_empty() && !text.chars().all(space)) {
-                return Err(K::Syntax);
-            }
-            Event::Text(decode(text, false)?)
+            Event::Text(self.text_value(text)?)
         };
         Ok(Some(event))
     }
@@ -546,7 +606,7 @@ impl<'a> Reader<'a> {
         Ok(attributes)
     }
 
-    fn open(&mut self) -> Result<Event<'a>> {
+    fn open(&mut self) -> Result<Element<'a>> {
         if self.stack.is_empty() && self.root {
             return Err(K::Syntax);
         }
@@ -636,7 +696,7 @@ impl<'a> Reader<'a> {
             tag: tag.clone(),
             base,
         });
-        Ok(Event::Start(Element { tag, attributes }))
+        Ok(Element { tag, attributes })
     }
 }
 

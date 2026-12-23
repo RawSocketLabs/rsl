@@ -500,6 +500,11 @@ impl<'de> ElementReader<'de, '_> {
     }
 
     fn next_start(&mut self) -> Result<Option<Element<'de>>, E> {
+        if self.failure.is_none() && !self.ended {
+            if let Some(start) = self.reader.direct_start()? {
+                return Ok(Some(start));
+            }
+        }
         while let Some(event) = self.event()? {
             match event {
                 Event::Start(e) => return Ok(Some(e)),
@@ -599,22 +604,39 @@ impl<'de> ElementReader<'de, '_> {
             return Err(E::Unexpected);
         }
         self.scalar_policy::<T>()?;
-        let raw;
+        if let Some(error) = self.failure {
+            return Err(error);
+        }
+        let (text, raw) = if let Some(value) = self.reader.simple_text()? {
+            self.ended = true;
+            value
+        } else {
+            self.text_events()?
+        };
+        if self.context.policy.fidelity == Some(Fidelity::Preserved)
+            || self.scalar_fidelity.get() == Fidelity::Preserved
+        {
+            if let Some(c) = self.context.capture.as_mut() {
+                c.stack.last_mut().ok_or(E::Unexpected)?.text = Some(raw);
+            }
+        }
+        T::decode_value(text)
+            .map(|v| (v, crate::RawText(raw)))
+            .map_err(E::Value)
+            .inspect_err(|&e| self.failure = Some(e))
+    }
+
+    /// Join split text and CDATA while retaining the full lexical span.
+    fn text_events(&mut self) -> Result<(Cow<'de, str>, &'de str), E> {
         let source = self.reader.remaining();
         let mut text: Option<Cow<'de, str>> = None;
         loop {
             let before = self.reader.remaining().len();
             let Some(event) = self.event()? else {
-                raw = crate::RawText(&source[..source.len() - before]);
-                if self.context.policy.fidelity == Some(Fidelity::Preserved)
-                    || self.scalar_fidelity.get() == Fidelity::Preserved
-                {
-                    if let Some(c) = self.context.capture.as_mut() {
-                        c.stack.last_mut().ok_or(E::Unexpected)?.text =
-                            Some(&source[..source.len() - before]);
-                    }
-                }
-                break;
+                return Ok((
+                    text.unwrap_or(Cow::Borrowed("")),
+                    &source[..source.len() - before],
+                ));
             };
             match event {
                 Event::Text(t) | Event::CData(t) => {
@@ -631,10 +653,6 @@ impl<'de> ElementReader<'de, '_> {
                 }
             }
         }
-        T::decode_value(text.unwrap_or(Cow::Borrowed("")))
-            .map(|v| (v, raw))
-            .map_err(E::Value)
-            .inspect_err(|&e| self.failure = Some(e))
     }
 
     /// Explicitly discard the remainder of a known subtree while validating XML.

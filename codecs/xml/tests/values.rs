@@ -209,3 +209,85 @@ fn full_width_integers_and_long_strings_preserve_wire_values() {
     )));
     assert_eq!(Limits::decode_exact(wire.as_bytes()).unwrap(), value);
 }
+
+#[test]
+fn scalar_children_restore_prefixes_and_preserve_raw_text() {
+    #[xml(fidelity=xml::Fidelity::Preserved)]
+    struct Rows {
+        #[xml(ns = "outer")]
+        x: Vec<String>,
+
+        #[xml(ns = "inner")]
+        y: String,
+    }
+    let input = "<Rows xmlns:p=\"outer\"><p:x/><p:y xmlns:p=\"inner\">a&amp;b\r\nc</p:y><p:x>測</p:x><p:x>1&#50;3</p:x></Rows>";
+    let rows = Rows::capture_exact(input.as_bytes()).unwrap();
+    assert_eq!(rows.x, ["", "測", "123"]);
+    assert_eq!(rows.y, "a&b\nc");
+    assert_eq!(rows.to_xml().unwrap(), input);
+}
+
+#[test]
+fn scalar_dispatch_handles_fallbacks_and_reports_token_offsets() {
+    use xml::{DecodeError, ErrorKind as K, Limits};
+
+    #[xml(read_only)]
+    #[derive(Debug)]
+    struct Rows {
+        x: Vec<String>,
+    }
+
+    let input = b"<Rows><x></x><!-- gap --><?go?><x>a<![CDATA[b]]><!--c-->d</x ><x>next</x></Rows>";
+    assert_eq!(Rows::decode_exact(input).unwrap().x, ["", "abd", "next"]);
+
+    for (body, kind, token) in [
+        ("<x>&bad;</x>", K::Reference, "&bad;"),
+        ("<x>bad]]></x>", K::Syntax, "bad"),
+        ("<x>1</xx>", K::Mismatch, "</xx>"),
+        ("<x a='1' a='2'/>", K::Duplicate, "<x "),
+        ("<x xmlns:p='local'>1</x><p:x/>", K::Namespace, "<p:x"),
+    ] {
+        let input = format!("<Rows><x>測</x>{body}</Rows>");
+        let error = Rows::decoder()
+            .build()
+            .unwrap()
+            .decode_located(input.as_bytes())
+            .unwrap_err();
+        assert!(matches!(error.kind,DecodeError::Xml(e) if e.kind==kind));
+        assert_eq!(error.offset, input.find(token).unwrap());
+    }
+
+    let input = b"<Rows><x>&amp;</x></Rows>";
+    for (limits, offset) in [
+        (
+            Limits {
+                text: 4,
+                ..Limits::default()
+            },
+            9,
+        ),
+        (
+            Limits {
+                elements: 1,
+                ..Limits::default()
+            },
+            6,
+        ),
+        (
+            Limits {
+                depth: 1,
+                ..Limits::default()
+            },
+            6,
+        ),
+    ] {
+        let error = Rows::decoder()
+            .limits(limits)
+            .build()
+            .unwrap()
+            .decode_located(input)
+            .unwrap_err();
+        assert!(matches!(error.kind,DecodeError::Xml(e) if e.kind==K::Limit));
+        assert_eq!(error.offset, offset);
+    }
+}

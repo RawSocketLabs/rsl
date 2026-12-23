@@ -60,6 +60,7 @@ fn main() {
     println!("case bytes median_ns min_ns max_ns");
     messages();
     scalar_fields();
+    child_dispatch();
     namespaces();
     repeated_attributes();
     attribute_lookup();
@@ -471,5 +472,49 @@ fn writer_lookup() {
         };
         let bytes = write();
         bench(&format!("writer_recover_{width}"), bytes, write);
+    }
+}
+
+/// Compare event scanning, subtree skipping and typed child dispatch on the
+/// same document. Mixed content exercises the general event loop.
+fn child_dispatch() {
+    #[xml(read_only)]
+    #[derive(Debug)]
+    struct Rows {
+        x: Vec<u32>,
+    }
+
+    #[xml(read_only, name = "Rows")]
+    struct Ignored;
+
+    for (case, item) in [
+        ("plain", "<x>123</x>"),
+        ("indented", "\n  <x>123</x>"),
+        ("escaped", "<x>1&#50;3</x>"),
+        ("mixed", "<x>1<!-- -->2<![CDATA[3]]></x>"),
+        ("attribute", "<x id='1'>123</x>"),
+    ] {
+        let input = format!("<Rows>{}</Rows>", item.repeat(512));
+        let bytes = input.as_bytes();
+        assert_eq!(Rows::decode_exact(bytes).unwrap().x, vec![123; 512]);
+        bench(&format!("child_{case}"), bytes.len(), || {
+            Rows::decode_exact(bb(bytes)).unwrap()
+        });
+        if case == "plain" {
+            bench("child_scan", bytes.len(), || scan(bytes));
+            bench("child_ignore", bytes.len(), || {
+                Ignored::decode_exact(bb(bytes)).unwrap()
+            });
+        }
+    }
+    for (case, end) in [
+        ("reference", "1&#zz;</x>"),
+        ("mismatch", "123</y>"),
+        ("nested", "<y/></x>"),
+    ] {
+        let input = format!("<Rows><x>{end}</Rows>");
+        bench(&format!("child_error_{case}"), input.len(), || {
+            Rows::decode_exact(bb(input.as_bytes())).unwrap_err()
+        });
     }
 }
