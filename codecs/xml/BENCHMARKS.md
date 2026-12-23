@@ -11,6 +11,7 @@ cargo bench --locked -p xml --bench soap -- --receive-only
 cargo bench --locked -p xml --bench soap -- --scanner-only
 cargo bench --locked -p xml --bench soap -- --dispatch-only
 cargo bench --locked -p xml --bench soap -- --replay-only
+cargo bench --locked -p xml --bench soap -- --bulk-only
 cargo bench --locked -p xml --bench soap -- --fields-only
 cargo bench --locked -p xml --bench soap -- --xsi-only
 cargo bench --locked -p xml --bench soap
@@ -26,6 +27,7 @@ Read the case before converting the byte column to throughput.
 
 | Cases | Workload |
 | --- | --- |
+| `--bulk-only` | Sparse Unicode and ASCII references, dense escapes, a long literal followed by an escape burst, binary and list codecs, mixed and repeated prefixes, hash collisions and duplicate rejection. Use the same flag with the comparison tool. |
 | `report_decode`, `report_encode` | [Handwritten report](examples/telemetry/report.xml) and modeled re-encoding with selected prefixes. Unknown data and whitespace can change the output length. |
 | `report_capture`, `report_replay` | Preserved capture including two extensions, then replay from a prebuilt capture. Bytes refer to the source. |
 | `captureRows_*` | Capture 128 rows of escaped integers. Fixed widths 4, 5 and 17, alternating 17/1, 8/1, 9/10, 17/18 and 5/17, and a repeating 1–32 ramp exercise rounded predictions, abrupt changes and missed hints. Setup checks values and byte-exact replay. The unit test `wide_hints_bound_capacity_and_growth_even_after_a_miss` counts capacity changes independently of timings. |

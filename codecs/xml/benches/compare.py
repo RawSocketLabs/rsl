@@ -58,6 +58,7 @@ def main():
     scope.add_argument("--dispatch-only", action="store_true")
     scope.add_argument("--scanner-only", action="store_true")
     scope.add_argument("--receive-only", action="store_true")
+    scope.add_argument("--bulk-only", action="store_true")
     scope.add_argument("--fields-only", action="store_true")
     args = parser.parse_args()
     if args.pairs < 1:
@@ -71,6 +72,8 @@ def main():
         flags.append("--scanner-only")
     if args.receive_only:
         flags.append("--receive-only")
+    if args.bulk_only:
+        flags.append("--bulk-only")
     if args.fields_only:
         flags.append("--fields-only")
     if args.service_only:

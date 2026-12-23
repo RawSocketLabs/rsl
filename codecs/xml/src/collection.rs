@@ -57,11 +57,13 @@ fn join<T: XmlEncodeValue>(
         return Err(EncodeError::InvalidValue);
     }
     let numeric = writer.options().numeric;
+    let as_specified = writer.options().validation == crate::encoder::Validation::AsSpecified;
     let mut tokens = crate::qname::Tokens::default();
     for (i, item) in items.iter().enumerate() {
         let start = text.len();
         let mut out = ValueWriter::new(text);
         out.numeric = numeric;
+        out.as_specified = as_specified;
         out.tokens = Some(&mut tokens);
         item.encode_value(&mut out)?;
         if !tokens.is_empty() {
@@ -356,16 +358,28 @@ impl<T> List<T> {
 fn split<'a>(
     text: &'a str,
     sep: Option<&str>,
-    push: impl FnMut(&'a str) -> Result<(), ValueError>,
+    mut push: impl FnMut(&'a str) -> Result<(), ValueError>,
 ) -> Result<(), ValueError> {
     match sep {
         Some("") => Err(ValueError::Invalid),
         Some(s) if !text.is_empty() => text.split(s).try_for_each(push),
         Some(_) => Ok(()),
-        None => text
-            .split(space)
-            .filter(|s| !s.is_empty())
-            .try_for_each(push),
+        None => {
+            // The four XML whitespace bytes are always UTF-8 boundaries.
+            let mut start = 0;
+            for (i, byte) in text.bytes().enumerate() {
+                if space(char::from(byte)) {
+                    if start != i {
+                        push(&text[start..i])?;
+                    }
+                    start = i + 1;
+                }
+            }
+            if start < text.len() {
+                push(&text[start..])?;
+            }
+            Ok(())
+        }
     }
 }
 

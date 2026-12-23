@@ -37,24 +37,41 @@ pub(super) fn decode(raw: &str, attribute: bool) -> Result<Cow<'_, str>, ErrorKi
     let mut out = String::with_capacity(raw.len());
     let mut rest = raw;
 
-    // Delimiters are ASCII, so each match is a UTF-8 boundary.
-    while let Some(index) = rest.bytes().position(special) {
+    // Long literal runs often repeat. Skip clean blocks after the first one.
+    // Only split the string at ASCII delimiters, even if a block divides UTF-8.
+    let mut start = 0;
+    while let Some(offset) = rest.as_bytes()[start..].iter().position(|&b| special(b)) {
+        let index = start + offset;
         if index != 0 {
             out.push_str(&rest[..index]);
         }
         let byte = rest.as_bytes()[index];
         rest = &rest[index + 1..];
         match byte {
-            b'&' => {
+            b'&' => loop {
                 let (value, tail) = reference(rest).ok_or(ErrorKind::Reference)?;
                 out.push(value);
-                rest = tail;
-            }
+                let Some(next) = tail.strip_prefix('&') else {
+                    rest = tail;
+                    break;
+                };
+                rest = next;
+            },
             b'\r' => {
                 rest = rest.strip_prefix('\n').unwrap_or(rest);
                 out.push(if attribute { ' ' } else { '\n' });
             }
             _ => out.push(' '),
+        }
+
+        start = 0;
+        if index >= 128 {
+            while let Some(block) = rest.as_bytes()[start..].get(..128) {
+                if crate::any_byte(block, special) {
+                    break;
+                }
+                start += 128;
+            }
         }
     }
     out.push_str(rest);

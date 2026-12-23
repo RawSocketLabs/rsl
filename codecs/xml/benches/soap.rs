@@ -83,6 +83,13 @@ fn main() {
         schema_types();
         return;
     }
+    if std::env::args().any(|arg| arg == "--bulk-only") {
+        payloads();
+        qualified_values();
+        attribute_lookup();
+        repeated_attributes();
+        return;
+    }
     if std::env::args().any(|arg| arg == "--fields-only") {
         service_messages();
         repeated_attributes();
@@ -165,6 +172,16 @@ fn payloads() {
         "sparse",
         Text,
         Text(format!("{}&", "測".repeat(340)).repeat(64))
+    );
+    measure!(
+        "sparse_ascii",
+        Text,
+        Text(format!("{}&", "x".repeat(4096)).repeat(16))
+    );
+    measure!(
+        "burst",
+        Text,
+        Text(format!("{}{}", "x".repeat(8192), "<>&".repeat(8192)))
     );
     measure!("plain_text", Text, Text("a".repeat(65536)));
     measure!("escaped_text", Text, Text("測<&>abc".repeat(8192)));
@@ -700,6 +717,26 @@ fn attribute_lookup() {
         let input = format!("<r{declarations}>{}</r>", row.repeat(32));
         bench(&format!("attr_prefix_{case}"), input.len(), || {
             scan(input.as_bytes());
+        });
+    }
+
+    // Repeated suffixes and a forced collision in the sampled prefix bytes.
+    for (case, stem, suffix) in [
+        ("suffix", "p", "end"),
+        ("shared", "common", "end"),
+        ("collision", "p", "commonsuffix"),
+    ] {
+        let mut source = String::from("<r");
+        let mut row = String::from("<i");
+        for i in 0..64 {
+            write!(source, " xmlns:{stem}{i}{suffix}='urn:{i}'").unwrap();
+            write!(row, " {stem}{i}{suffix}:id='1'").unwrap();
+        }
+        write!(source, ">{}</r>", format!("{row}/>").repeat(32)).unwrap();
+        let document = xml::Document::parse(source.as_bytes()).unwrap();
+        assert_eq!(document.root().children().count(), 32);
+        bench(&format!("attr_prefix_{case}"), source.len(), || {
+            scan(source.as_bytes());
         });
     }
 

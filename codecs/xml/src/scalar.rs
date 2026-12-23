@@ -51,6 +51,9 @@ pub struct ValueWriter<'a> {
     /// Prefer numeric boolean spelling.
     pub(crate) numeric: bool,
 
+    /// Bypass protocol validation when explicitly requested by the encoder.
+    pub(crate) as_specified: bool,
+
     /// Caller storage or the overflow buffer for a staged scalar.
     text: &'a mut String,
 
@@ -66,9 +69,16 @@ impl<'a> ValueWriter<'a> {
         Self {
             text,
             numeric: false,
+            as_specified: false,
             inline: None,
             tokens: None,
         }
+    }
+
+    /// Whether the encoder requests protocol validation for this scalar.
+    #[must_use]
+    pub fn protocol_checks(&self) -> bool {
+        !self.as_specified
     }
 
     /// Stage one scalar so that a failed codec cannot emit partial output.
@@ -87,9 +97,11 @@ impl<'a> ValueWriter<'a> {
         };
         let mut overflow = String::new();
         let mut tokens = crate::qname::Tokens::default();
+        let options = writer.options();
         let mut out = ValueWriter {
             text: &mut overflow,
-            numeric: writer.options().numeric,
+            numeric: options.numeric,
+            as_specified: options.validation == crate::encoder::Validation::AsSpecified,
             tokens: Some(&mut tokens),
             inline: Some(&mut buffer),
         };
@@ -183,6 +195,13 @@ pub trait XmlDecodeValue<'de>: Sized {
         _scope: crate::ValueScope<'_>,
     ) -> Result<Self, ValueError> {
         Self::decode_value(text)
+    }
+
+    /// Check protocol rules before reusing this scalar's original spelling.
+    /// # Errors
+    /// Returns the same validation error as encoding the scalar directly.
+    fn validate_preserved(&self) -> Result<(), EncodeError> {
+        Ok(())
     }
 
     /// Supply the semantic `QName` for safe relocation of preserved spelling.

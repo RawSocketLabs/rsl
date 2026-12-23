@@ -116,6 +116,71 @@ field needs a default. A custom `with` adapter converts logical text, leaving
 escaping to the writer. The macro reference includes working examples of
 custom scalars, flattening, builders, and open choices.
 
+## Check protocol rules and build negative fixtures
+
+Decoding checks XML syntax, configured limits and the requested field types.
+A document can meet all three requirements and still report an inconsistent
+record count. Add a protocol check to the model that owns the rule.
+
+```rust
+use xml::{xml, Document, EncodeError, Encoder};
+
+#[xml(validate = check)]
+struct Batch {
+    #[xml(attribute)]
+    count: usize,
+
+    item: Vec<String>,
+}
+
+fn check(batch: &Batch) -> Result<(), &'static str> {
+    if batch.count != batch.item.len() {
+        return Err("count mismatch");
+    }
+    Ok(())
+}
+
+let mut batch = Batch::decode_exact(br#"<Batch count="1"><item>A &amp; B</item></Batch>"#)?;
+batch.validate()?;
+let valid = batch.to_bytes()?;
+assert!(Document::parse(&valid).is_ok());
+
+// Inspect an inconsistent protocol value before deciding whether to accept it.
+batch.count = 2;
+assert!(!batch.is_valid());
+assert_eq!(batch.to_bytes(), Err(EncodeError::Validation("count mismatch")));
+let fixture = Encoder::new().as_specified().to_vec(&batch)?;
+let received = Batch::decode_exact(&fixture)?;
+assert_eq!(received.validate(), Err("count mismatch"));
+assert_eq!(received.item, ["A & B"]);
+
+// To test malformed XML, edit a separate byte buffer after encoding.
+let mut truncated = fixture;
+truncated.pop();
+assert!(Document::parse(&truncated).is_err());
+# Ok::<(), Box<dyn std::error::Error>>(())
+```
+
+The hook takes `&Self` and returns `Result<(), &'static str>`. Both
+`validate()` and `is_valid()` rerun that model's hook. A parent check can
+explicitly call a child's check when validating a received tree. Builders
+assemble values. Typed encoding checks annotated models as it visits them,
+including flattened fields, text enums and preserved scalar spellings.
+Skipped fields do not run their own hooks. Use `encode_into` to roll back
+the destination on error.
+
+Keep `as_specified()` on a dedicated fixture encoder. It bypasses these
+protocol hooks throughout the message. XML escaping, name and character
+checks, scalar conversions and collection bounds still apply. Handwritten
+codecs can consult `ElementWriter::protocol_checks` or
+`ValueWriter::protocol_checks`. These hooks implement application rules,
+not XML Schema validation.
+
+`Fidelity::Exact` returns the original document bytes without visiting the
+model, even if protocol checks would reject it. Use `into_inner()` and
+encode the model for checked output. Exact capture still requires well-formed
+XML. Keep malformed bytes separately if they must be retained for diagnosis.
+
 ## Choose what to keep
 
 The default decoder validates and ignores unknown attributes and children.

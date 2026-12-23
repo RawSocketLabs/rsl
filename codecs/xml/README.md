@@ -29,6 +29,7 @@ Run these commands from the workspace root. All inputs are local.
 
 | Command | What to inspect |
 | --- | --- |
+| `cargo run --release -p xml --example large_inventory` | [30,000 warehouse rows](examples/large_inventory.rs) through pull events, indexed lookup and a length-delimited stream, with protocol checks and deliberate errors |
 | `cargo run -p xml --example soap_request` | [Two ONVIF commands](examples/soap_request.rs) using one generic body and root prefix policy |
 | `cargo run -p xml --example soap_response` | [Indexed response lookup](examples/soap_response.rs) by URI and local name |
 | `cargo run -p xml --example soap_stream` | [Telemetry reports and SOAP faults](examples/soap_stream.rs) arriving in 37-byte chunks |
@@ -72,3 +73,18 @@ cargo test --locked -p xml -p xml-macros
 cargo test --locked -p xml --no-default-features
 cargo doc --locked --no-deps -p xml -p xml-macros
 ```
+
+## Large inputs
+
+The [inventory example](examples/large_inventory.rs) generates a 3 MB export
+locally. Pull events borrow a complete input slice. Drain the reader through
+EOF to check the suffix. An indexed document retains nodes for queries.
+A stream accepts chunks and buffers the current frame before typed decoding.
+If the transport supplies the exact length, `next_exact` avoids a framing pass.
+Use `root_prefix` for shared namespaces used throughout a batch.
+
+Set `Limits` for the expected byte size, element count, depth, attribute
+count and longest text event. Default limits include 8 MiB and 100,000
+elements per document. A row with two child elements consumes three entries
+in that budget. The [validation guide](GUIDE.md#check-protocol-rules-and-build-negative-fixtures)
+explains checked output, protocol exceptions and malformed XML fixtures.

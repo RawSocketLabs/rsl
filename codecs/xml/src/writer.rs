@@ -218,7 +218,12 @@ impl<'a> Writer<'a> {
         }
     }
     pub(crate) fn replay(&mut self, bytes: &[u8]) -> Result<(), Error> {
-        if self.root || *self.options != Encoder::default() {
+        // Protocol checks do not change an archived document's spelling.
+        let unchanged = Encoder {
+            validation: self.options.validation,
+            ..Encoder::default()
+        };
+        if self.root || *self.options != unchanged {
             return Err(self.error(K::State));
         }
         self.root = true;

@@ -167,6 +167,12 @@ impl ElementWriter<'_> {
         self.writer.options().numeric
     }
 
+    /// Whether the encoder requests protocol validation for this element.
+    #[must_use]
+    pub fn protocol_checks(&self) -> bool {
+        self.writer.options().validation == crate::encoder::Validation::Checked
+    }
+
     /// Expanded name selected by the enclosing codec.
     #[must_use]
     pub fn name(&self) -> Name<'_> {

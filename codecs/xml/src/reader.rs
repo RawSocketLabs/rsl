@@ -183,6 +183,26 @@ pub struct Reader<'a> {
     failure: Option<Error>,
 }
 
+/// Sample a bounded suffix. Verify the entire prefix on every hit.
+fn prefix_slot(prefix: &str) -> usize {
+    let slot = prefix
+        .bytes()
+        .rev()
+        .take(12)
+        .fold(0u8, |hash, byte| hash.wrapping_mul(13).wrapping_add(byte));
+    usize::from(slot & 127)
+}
+
+/// Index only the newest 128 bindings, oldest first so shadowing wins.
+/// Entries are distances from the end. Empty slots probe the newest binding.
+fn prefix_index(bindings: &[(&str, Rc<str>)]) -> [u8; 128] {
+    let mut slots = [0; 128];
+    for (offset, (prefix, _)) in bindings.iter().rev().take(128).enumerate().rev() {
+        slots[prefix_slot(prefix)] = u8::try_from(offset).expect("bounded binding window");
+    }
+    slots
+}
+
 /// Normalized scalar value and its unmodified source spelling.
 type ScalarText<'a> = (Cow<'a, str>, &'a str);
 
@@ -674,6 +694,8 @@ impl<'a> Reader<'a> {
         let mut slots = [0; 256];
         let mut indexed = INDEXED;
         let mut previous_prefix = "";
+        let mut prefixes = None;
+        let mut use_index = INDEXED && self.bindings.len() >= 16;
         for (key_len, prefix_len, value, raw) in pending.drain(..) {
             let key = &raw[..key_len];
             let prefix = &key[..prefix_len];
@@ -687,6 +709,29 @@ impl<'a> Reader<'a> {
                 Tag {
                     qualified: key,
                     uri: Rc::clone(&previous.tag.uri),
+                }
+            } else if use_index
+                && !prefix.is_empty()
+                && !previous_prefix.is_empty()
+                && prefix != "xml"
+            {
+                // Skip the index if it cannot distinguish even the first pair.
+                let slot = prefix_slot(prefix);
+                if prefixes.is_none() && slot == prefix_slot(previous_prefix) {
+                    use_index = false;
+                    self.resolve(key, prefix, true)?
+                } else {
+                    let lookup = prefixes.get_or_insert_with(|| prefix_index(&self.bindings));
+                    let offset = usize::from(lookup[slot]);
+                    let (candidate, uri) = &self.bindings[self.bindings.len() - 1 - offset];
+                    if *candidate == prefix {
+                        Tag {
+                            qualified: key,
+                            uri: Rc::clone(uri),
+                        }
+                    } else {
+                        self.resolve(key, prefix, true)?
+                    }
                 }
             } else {
                 self.resolve(key, prefix, true)?

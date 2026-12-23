@@ -89,9 +89,11 @@ impl Scalar {
             .unwrap_or_else(|| quote!(Err(#x::ValueError::Invalid)));
         let mut result = Tokens::new();
         if !opts.read_only {
+            let validation = opts.validation(x, &quote!(out));
             result.extend(quote!{
                 impl #eg #x::XmlEncodeValue for #name #tg #ew{
                     fn encode_value(&self,out:&mut #x::ValueWriter<'_>)->::core::result::Result<(),#x::EncodeError>{
+                        #validation
                         let __xml_config:#x::Config=#cfg;
                         out.push_str(match self{#(#labels),*});
                         Ok(())
@@ -100,8 +102,16 @@ impl Scalar {
             });
         }
         if !opts.write_only {
+            let validate = opts.validate.as_ref().map(|_| {
+                quote! {
+                    fn validate_preserved(&self) -> ::core::result::Result<(), #x::EncodeError> {
+                        self.validate().map_err(#x::EncodeError::Validation)
+                    }
+                }
+            });
             result.extend(quote!{
                 impl #dg #x::XmlDecodeValue<'__xml_de> for #name #tg #dw{
+                    #validate
                     fn value_config()->#x::Config{#cfg}
                     fn decode_value(value:#x::__private::Cow<'__xml_de,str>)->::core::result::Result<Self,#x::ValueError>{
                         let __xml_config:#x::Config=#cfg;

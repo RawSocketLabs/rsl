@@ -37,6 +37,9 @@ pub(super) struct Container {
     /// Opt into single-field conversions.
     pub from: Option<Ident>,
 
+    /// Protocol predicate checked when an annotated value is emitted.
+    pub validate: Option<Expr>,
+
     /// Root overrides.
     pub naming: Naming,
 
@@ -90,6 +93,8 @@ impl Container {
             self.write_only = true;
         } else if m.path.is_ident("no_builder") {
             self.no_builder = true;
+        } else if m.path.is_ident("validate") {
+            set(&mut self.validate, m)?;
         } else if m.path.is_ident("config") {
             set(&mut self.config, m)?;
         } else if [
@@ -117,6 +122,16 @@ impl Container {
             return Err(m.error("conflicting XML directions"));
         }
         Ok(())
+    }
+
+    pub(super) fn validation(&self, x: &TokenStream, writer: &TokenStream) -> Option<TokenStream> {
+        self.validate.as_ref().map(|_| {
+            quote! {
+                if #writer.protocol_checks() {
+                    self.validate().map_err(#x::EncodeError::Validation)?;
+                }
+            }
+        })
     }
 
     pub(super) fn config(&self, x: &TokenStream) -> TokenStream {

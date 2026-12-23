@@ -225,3 +225,20 @@ fn grouped_list_reuses_storage_without_leaking_previous_content() {
     labels.label[2] = "bad::value".into();
     assert!(labels.to_xml().is_err());
 }
+
+#[test]
+fn whitespace_lists_split_only_on_xml_whitespace() {
+    #[xml]
+    struct Words {
+        #[xml(text, list)]
+        words: Vec<String>,
+    }
+    for input in [
+        "<Words>  測定\t\nA\u{a0}B  📡</Words>",
+        "<Words>&#xD;測定&#9;A\u{a0}B&#10;📡  </Words>",
+    ] {
+        let decoded = Words::decode_exact(input.as_bytes()).unwrap();
+        assert_eq!(decoded.words, ["測定", "A\u{a0}B", "📡"]);
+        assert_eq!(decoded.to_xml().unwrap(), "<Words>測定 A\u{a0}B 📡</Words>");
+    }
+}

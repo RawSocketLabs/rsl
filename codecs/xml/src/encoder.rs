@@ -15,6 +15,17 @@ pub(crate) struct Prefix {
     pub root: bool,
 }
 
+/// Protocol policy does not affect XML syntax or formatting.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum Validation {
+    /// Check annotated models as they are emitted.
+    #[default]
+    Checked,
+
+    /// Allow representable protocol violations.
+    AsSpecified,
+}
+
 /// Reusable output settings. The default is compact XML with no declaration.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 #[must_use]
@@ -31,6 +42,9 @@ pub struct Encoder {
     /// Encode boolean scalars as 1 or 0.
     pub(crate) numeric: bool,
 
+    /// Validation policy shared with nested encoders.
+    pub(crate) validation: Validation,
+
     /// Explicit preferred prefixes by URI.
     pub(crate) prefixes: Vec<Prefix>,
 }
@@ -40,6 +54,14 @@ impl Encoder {
     pub fn new() -> Self {
         Self::default()
     }
+    /// Emit representable protocol values without running `#[xml(validate = ...)]`.
+    /// Applies to the entire encoding, including nested fields. XML names,
+    /// characters, namespace bindings and structural constraints still apply.
+    pub fn as_specified(mut self) -> Self {
+        self.validation = Validation::AsSpecified;
+        self
+    }
+
     /// Include the XML 1.0 UTF-8 declaration.
     pub fn declaration(mut self, enabled: bool) -> Self {
         self.declaration = enabled;

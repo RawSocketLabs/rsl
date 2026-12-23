@@ -68,8 +68,8 @@ pub struct Preserved<'a, T> {
     /// Validated source text.
     raw: RawText<'a>,
 
-    /// A detached `QName` must be rendered in its destination scope.
-    qname: fn(&T) -> Option<&crate::QName>,
+    /// Validate before reuse and relocate detached qualified names.
+    prepare: fn(&T, bool) -> Result<Option<&crate::QName>, EncodeError>,
 }
 impl<T: PartialEq> PartialEq for Preserved<'_, T> {
     fn eq(&self, other: &Self) -> bool {
@@ -98,7 +98,12 @@ impl<'de: 'a, 'a, T: XmlDecodeValue<'de>> XmlDecode<'de> for Preserved<'a, T> {
     fn xml_decode(e: &mut ElementReader<'de, '_>) -> Result<Self, DecodeError> {
         let (value, raw) = e.lexical::<T>()?;
         Ok(Self {
-            qname: T::preserved_qname,
+            prepare: |value, check| {
+                if check {
+                    value.validate_preserved()?;
+                }
+                Ok(value.preserved_qname())
+            },
             value,
             raw,
         })
@@ -106,7 +111,7 @@ impl<'de: 'a, 'a, T: XmlDecodeValue<'de>> XmlDecode<'de> for Preserved<'a, T> {
 }
 impl<T> XmlEncode for Preserved<'_, T> {
     fn xml_encode(&self, e: &mut ElementWriter<'_>) -> Result<(), EncodeError> {
-        if let Some(name) = (self.qname)(&self.value) {
+        if let Some(name) = (self.prepare)(&self.value, e.protocol_checks())? {
             return e.text(name);
         }
         self.raw.xml_encode(e)

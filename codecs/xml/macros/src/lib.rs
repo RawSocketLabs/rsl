@@ -15,6 +15,10 @@ use syn::{Data, DeriveInput, Fields, Result, ext::IdentExt, parse::Parser, parse
 
 /// Generate XML element identity, content codecs and a named-field builder.
 /// Use `read_only`, `write_only` or `no_builder` to omit generated operations.
+/// `validate = check` accepts a function taking `&Self` and returning
+/// `Result<(), &'static str>`. This generates `validate()` and `is_valid()`.
+/// Normal typed encoding checks emitted values. Decoding and construction
+/// keep representable values available for explicit inspection.
 #[proc_macro_attribute]
 pub fn xml(args: TokenStream, item: TokenStream) -> TokenStream {
     expand(args.into(), item.into())
@@ -82,6 +86,7 @@ fn expand(args: Tokens, item: Tokens) -> Result<Tokens> {
     if opts.from.is_some() {
         build.extend(conversions(&input)?);
     }
+    build.extend(validation_methods(&input, &opts));
     let vis = &input.vis;
     let mut output = quote! {
         #input
@@ -92,11 +97,13 @@ fn expand(args: Tokens, item: Tokens) -> Result<Tokens> {
         }
     };
     if !opts.read_only {
+        // Text enums check in encode_value, including attribute and list uses.
+        let validation = (opts.kind != Kind::Text).then(|| opts.validation(&x, &quote!(__xml_out)));
         let methods = encode_methods(vis, &x);
         output.extend(quote!{
         impl #eg #x::XmlEncode for #name #tg #ew{
             fn xml_encode(&self,__xml_out:&mut #x::ElementWriter<'_>)->::core::result::Result<(),#x::EncodeError>{
-                #cfg #check match self{#(#write),*}
+                #validation #cfg #check match self{#(#write),*}
             }
         }
         impl #eg #name #tg #ew{
@@ -148,13 +155,14 @@ impl fields::Flat {
         } = self;
         let mut output = Tokens::new();
         if !opts.read_only {
+            let validation = opts.validation(x, &quote!(__xml_out));
             output.extend(quote!{
                 impl #eg #x::__private::FlatEncode for #name #tg #ew {
                     fn claims<'__xml_borrow>(&'__xml_borrow self,__xml_claims:&mut #x::__private::Claims<'__xml_borrow>)->::core::result::Result<(),#x::EncodeError>{
                         #cfg #claims
                     }
                     fn attributes(&self,__xml_out:&mut #x::ElementWriter<'_>)->::core::result::Result<(),#x::EncodeError>{
-                        #cfg #attributes
+                        #validation #cfg #attributes
                     }
                     fn children(&self,__xml_out:&mut #x::ElementWriter<'_>)->::core::result::Result<(),#x::EncodeError>{
                         #cfg #children
@@ -279,6 +287,23 @@ fn conversions(input: &DeriveInput) -> Result<Tokens> {
             });
     }
     Ok(unique.into_values().collect())
+}
+
+fn validation_methods(input: &DeriveInput, opts: &Container) -> Option<Tokens> {
+    let (ig, tg, wc) = input.generics.split_for_impl();
+    let name = &input.ident;
+    let vis = &input.vis;
+    opts.validate.as_ref().map(|validate| quote! {
+            impl #ig #name #tg #wc {
+                #[doc="Check this model’s current protocol values.\n\n# Errors\nReturns the reason supplied by the model validator."]
+                #vis fn validate(&self) -> ::core::result::Result<(), &'static str> {
+                    (#validate)(self)
+                }
+                #[doc="Run this model’s protocol check again."]
+                #[must_use]
+                #vis fn is_valid(&self) -> bool { self.validate().is_ok() }
+            }
+    })
 }
 
 fn encode_methods(vis: &syn::Visibility, x: &Tokens) -> Tokens {

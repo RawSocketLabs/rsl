@@ -60,6 +60,9 @@ pub enum EncodeError {
     /// Writer rejected the requested operation.
     Xml(Error),
 
+    /// An annotated model rejected its current protocol values.
+    Validation(&'static str),
+
     /// A scalar cannot be represented.
     InvalidValue,
 
