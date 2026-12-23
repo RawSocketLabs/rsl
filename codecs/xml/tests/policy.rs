@@ -481,3 +481,41 @@ fn replay_rejects_reserved_names_and_missing_owners_across_threshold() {
         assert_eq!(value.to_bytes(), Err(EncodeError::UnmatchedOwner));
     }
 }
+
+#[test]
+fn sibling_extensions_keep_local_bindings_and_validated_lexical_text() {
+    let input = br#"<Reply xmlns:v="outer"><a xmlns:v="one">a&amp;b</a><b xmlns:v="one">c&#13;d</b><c xmlns:v="two">e</c><d>f</d></Reply>"#;
+    let reply = Reply::capture_exact(input).unwrap();
+    let entries = reply.extensions();
+    assert_eq!(entries.len(), 4);
+    for (entry, uri) in entries.iter().zip(["one", "one", "two", "outer"]) {
+        assert_eq!(entry.namespace("v"), Some(uri));
+    }
+    assert_eq!(entries[1].raw, r#"<b xmlns:v="one">c&#13;d</b>"#);
+    let bytes = reply.to_bytes().unwrap();
+    let recaptured = Reply::capture_exact(&bytes).unwrap();
+    for (a, b) in entries.iter().zip(recaptured.extensions()) {
+        assert_eq!(a.raw, b.raw);
+        assert_eq!(a.namespace("v"), b.namespace("v"));
+    }
+    for policy in [Policy::Ignore, Policy::Preserve] {
+        let decoder = Decoder::builder()
+            .extensions(policy)
+            .limits(xml::Limits {
+                text: 3,
+                ..Default::default()
+            })
+            .build()
+            .unwrap();
+        assert!(
+            decoder
+                .capture_exact::<Reply>(b"<Reply><u>abc</u></Reply>")
+                .is_ok()
+        );
+        assert!(
+            decoder
+                .capture_exact::<Reply>(b"<Reply><u>&amp;</u></Reply>")
+                .is_err()
+        );
+    }
+}

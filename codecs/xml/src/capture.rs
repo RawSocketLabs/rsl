@@ -177,13 +177,23 @@ impl<'a> Capture<'a> {
         position: usize,
         local: &[(&'a str, Rc<str>)],
     ) {
-        let parent = self.stack.last().and_then(|n| n.context.clone());
+        let parent = self.stack.last();
+        let inherited = || parent.and_then(|n| n.context.clone());
         let context = if local.is_empty() {
-            parent
+            inherited()
         } else {
-            Some(Rc::new(Bindings {
-                parent,
-                local: local.to_vec(),
+            // Siblings share their parent scope. Reuse only a complete,
+            // ordered match of the previous sibling's own declarations.
+            let previous = parent
+                .and_then(|n| n.children.last())
+                .filter(|n| n.declares)
+                .and_then(|n| n.context.as_ref())
+                .filter(|scope| scope.local == local);
+            Some(previous.cloned().unwrap_or_else(|| {
+                Rc::new(Bindings {
+                    parent: inherited(),
+                    local: local.to_vec(),
+                })
             }))
         };
         self.stack.push(Node {
@@ -273,7 +283,8 @@ impl<'a> Capture<'a> {
         }
     }
     pub(crate) fn finish<T>(mut self, value: T, input: &'a [u8]) -> Decoded<'a, T> {
-        self.entries.sort_by_key(|e| e.raw.as_ptr());
+        // Each entry starts at a distinct attribute or element in the source.
+        self.entries.sort_unstable_by_key(|e| e.raw.as_ptr());
         let root = if self.fidelity == Fidelity::Preserved
             || (self.fidelity == Fidelity::Semantic && !self.entries.is_empty())
         {

@@ -177,21 +177,35 @@ fn character(c: char) -> bool {
     matches!(c,'\t'|'\n'|'\r'|' '..='\u{d7ff}'|'\u{e000}'..='\u{fffd}'|'\u{10000}'..='\u{10ffff}')
 }
 
+/// Bound unnecessary scanning after a match while allowing vectorization.
+const SCAN_BLOCK: usize = 256;
+
+/// Reduce short blocks without early exits so the compiler can vectorize
+/// clean input. Stop at the first block containing a special byte.
+fn any_byte(bytes: &[u8], predicate: impl Fn(u8) -> bool) -> bool {
+    bytes.chunks(SCAN_BLOCK).any(|block| {
+        block
+            .iter()
+            .fold(0u8, |mask, &b| mask | u8::from(predicate(b)))
+            != 0
+    })
+}
+
 /// UTF-8 excludes surrogates. The only forbidden non-ASCII scalars,
 /// U+FFFE and U+FFFF, both start with EF. Reduce whole blocks so the
 /// compiler can vectorize the common case without losing error offsets.
 fn invalid_character(s: &str) -> Option<usize> {
-    const BLOCK: usize = 256;
     let bytes = s.as_bytes();
-    for (index, block) in bytes.chunks(BLOCK).enumerate() {
-        let suspect = block.iter().fold(0u8, |mask, &b| {
-            mask | u8::from(matches!(b,0..=8|11|12|14..=31|0xef))
-        });
-        if suspect == 0 {
+    for (index, block) in bytes.chunks(SCAN_BLOCK).enumerate() {
+        // Most blocks contain no controls. Check XML whitespace exceptions
+        // in bulk before falling back to precise error offsets.
+        if !any_byte(block, |b| b < 32 || b == 0xef)
+            || !any_byte(block, |b| matches!(b,0..=8|11|12|14..=31|0xef))
+        {
             continue;
         }
         for (position, &b) in block.iter().enumerate() {
-            let offset = index * BLOCK + position;
+            let offset = index * SCAN_BLOCK + position;
             // Read from the whole string for a scalar spanning two blocks.
             if matches!(b,0..=8|11|12|14..=31)
                 || (b == 0xef && matches!(bytes[offset + 1..], [0xbf, 0xbe | 0xbf, ..]))

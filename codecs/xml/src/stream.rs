@@ -11,6 +11,23 @@ fn validate_frame(input: &[u8], limits: Limits, checked: usize) -> Result<(), E>
     Ok(())
 }
 
+/// Probe short scalars before scanning full blocks of uninterrupted text.
+fn text_span(mut bytes: &[u8]) -> usize {
+    let len = bytes.len();
+    let (head, tail) = bytes.split_at(len.min(16));
+    if let Some(index) = head.iter().position(|&b| b == b'<') {
+        return index;
+    }
+    bytes = tail;
+    while let Some(block) = bytes.get(..crate::SCAN_BLOCK) {
+        if crate::any_byte(block, |b| b == b'<') {
+            break;
+        }
+        bytes = &bytes[crate::SCAN_BLOCK..];
+    }
+    len - bytes.len() + bytes.iter().position(|&b| b == b'<').unwrap_or(bytes.len())
+}
+
 fn error(kind: K, offset: usize) -> E {
     Error { kind, offset }.into()
 }
@@ -88,7 +105,7 @@ impl Frame {
                 State::Content if !self.stack.is_empty() => {
                     // Text has no framing significance until the next markup.
                     let rest = &bounded[self.pos..];
-                    self.pos += rest.iter().position(|&b| b == b'<').unwrap_or(rest.len());
+                    self.pos += text_span(rest);
                 }
                 State::Content => {}
                 State::Open if token == b"</" => {

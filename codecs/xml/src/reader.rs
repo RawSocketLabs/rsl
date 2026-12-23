@@ -428,15 +428,25 @@ impl<'a> Reader<'a> {
 
     /// Dispatch a child without constructing a general event. A miss leaves
     /// the cursor untouched, including a pending synthetic end tag.
+    #[inline]
     pub(crate) fn direct_start(&mut self) -> core::result::Result<Option<Element<'a>>, Error> {
         if let Some(error) = self.failure {
             return Err(error);
         }
-        if self.empty
-            || !matches!(self.rest.as_bytes(), [b'<', next, ..] if !matches!(next,b'/'|b'!'|b'?'))
-        {
+        if self.empty {
             return Ok(None);
         }
+        let mut rest = self.rest;
+        if !rest.starts_with('<') {
+            rest = rest.trim_start_matches(space);
+            if self.rest.len() - rest.len() > self.limits.text {
+                return Ok(None);
+            }
+        }
+        if !matches!(rest.as_bytes(), [b'<', next, ..] if !matches!(next,b'/'|b'!'|b'?')) {
+            return Ok(None);
+        }
+        self.rest = rest;
         let offset = self.size - self.rest.len();
         self.rest = &self.rest[1..];
         self.open()
@@ -479,6 +489,12 @@ impl<'a> Reader<'a> {
     fn text_value(&self, text: &'a str) -> Result<Cow<'a, str>> {
         if text.len() > self.limits.text {
             return Err(K::Limit);
+        }
+        if !self.stack.is_empty()
+            && text.len() < 32
+            && !text.bytes().any(|b| matches!(b, b'&' | b'\r' | b']'))
+        {
+            return Ok(Cow::Borrowed(text));
         }
         if text.contains("]]>") || (self.stack.is_empty() && !text.chars().all(space)) {
             return Err(K::Syntax);
@@ -754,6 +770,36 @@ impl<'a> Reader<'a> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn direct_start_skips_only_within_limit_literal_indentation() {
+        let limits = Limits {
+            text: 3,
+            ..Limits::default()
+        };
+        for (input, expected) in [
+            ("<r>\r\n\t<x/>", Some("x")),
+            ("<r>\r\n  <x/>", None),
+            ("<r> x<x/>", None),
+            ("<r> &#32;<x/>", None),
+            ("<r> </r>", None),
+            ("<r> <!--c--><x/>", None),
+        ] {
+            let mut reader = Reader::with_limits(input.as_bytes(), limits);
+            reader.next_event().unwrap();
+            let rest = reader.remaining();
+            let start = reader.direct_start().unwrap();
+            assert_eq!(start.as_ref().map(|e| e.tag.qualified), expected);
+            if expected.is_none() {
+                assert_eq!(reader.remaining(), rest);
+            }
+        }
+        let mut reader = Reader::with_limits(b"<r>\r\n  <x/>", limits);
+        reader.next_event().unwrap();
+        assert!(reader.direct_start().unwrap().is_none());
+        let error = reader.next_event().unwrap_err();
+        assert_eq!((error.kind, error.offset), (K::Limit, 3));
+    }
 
     #[test]
     fn exact_spaced_and_synthetic_ends_return_the_opening_tag() {

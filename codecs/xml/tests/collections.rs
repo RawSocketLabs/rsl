@@ -174,3 +174,54 @@ fn fixed_and_optional_binary() {
     assert_eq!(bytes.payload, Some([1, 2]));
     assert!(Bytes::decode_exact(b"<Bytes><payload>AQ==</payload></Bytes>").is_err());
 }
+
+#[test]
+fn bulk_binary_validation_and_wrapped_base64() {
+    #[xml]
+    #[derive(Debug, PartialEq)]
+    struct Payload {
+        #[xml(hex, max = 256)]
+        code: Vec<u8>,
+        #[xml(base64, max = 256)]
+        data: Vec<u8>,
+    }
+    let code = (0..=255).collect::<Vec<u8>>();
+    let payload = Payload {
+        data: code.clone(),
+        code,
+    };
+    let wire = payload.to_xml().unwrap();
+    let (hex, tail) = wire.split_once("</code>").unwrap();
+    let wrapped = format!(
+        "<Payload><code>{}</code>{}",
+        hex.trim_start_matches("<Payload><code>").to_lowercase(),
+        tail.replace("AAEC", "AA\r\n\t EC")
+    );
+    assert_eq!(Payload::decode_exact(wrapped.as_bytes()).unwrap(), payload);
+    for pos in [0, 31, 32, 255, 256, 511] {
+        let mut invalid = wire.clone().into_bytes();
+        invalid["<Payload><code>".len() + pos] = b'G';
+        assert!(Payload::decode_exact(&invalid).is_err());
+    }
+    for extra in ["0", "AA"] {
+        assert!(Payload::decode_exact(format!("{hex}{extra}</code>{tail}").as_bytes()).is_err());
+    }
+}
+
+#[test]
+fn grouped_list_reuses_storage_without_leaking_previous_content() {
+    #[xml]
+    #[derive(Debug, PartialEq)]
+    struct Labels {
+        #[xml(list(separator = "::"), chunk_size = 2)]
+        label: Vec<String>,
+    }
+    let mut labels = Labels {
+        label: vec!["測&<".repeat(256), "two".into(), "end".into()],
+    };
+    let wire = labels.to_xml().unwrap();
+    assert!(wire.ends_with("::two</label><label>end</label></Labels>"));
+    assert_eq!(Labels::decode_exact(wire.as_bytes()).unwrap(), labels);
+    labels.label[2] = "bad::value".into();
+    assert!(labels.to_xml().is_err());
+}

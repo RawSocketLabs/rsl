@@ -253,6 +253,7 @@ impl<'de> ElementReader<'de, '_> {
         let mut attrs = Vec::new();
         if !self.unmatched && (self.context.capture.is_some() || policy.attributes == Some(P::Deny))
         {
+            let single = self.start.attributes.len() == 1;
             for (position, a) in core::mem::take(&mut self.start.attributes)
                 .into_iter()
                 .enumerate()
@@ -286,6 +287,10 @@ impl<'de> ElementReader<'de, '_> {
                     }
                 }
                 if self.context.capture.is_some() {
+                    // A single retained attribute otherwise reserves four slots.
+                    if single {
+                        attrs.reserve_exact(1);
+                    }
                     attrs.push((position, a, known));
                 }
             }
@@ -660,6 +665,10 @@ impl<'de> ElementReader<'de, '_> {
     /// # Errors
     /// Reports malformed XML and exhausted limits.
     pub fn skip(&mut self) -> Result<(), E> {
+        if !self.ended && self.failure.is_none() && self.reader.simple_text()?.is_some() {
+            self.ended = true;
+            return Ok(());
+        }
         while let Some(e) = self.event()? {
             if matches!(e, Event::Start(_)) {
                 let mut depth = 1usize;

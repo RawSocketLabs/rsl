@@ -9,14 +9,14 @@ pub struct Document<'a> {
     nodes: Vec<Node<'a>>,
 }
 
-/// One element and the indices of its immediate children.
+/// One element in preorder. Its subtree occupies a contiguous slice.
 #[derive(Debug)]
 struct Node<'a> {
     /// Resolved start tag.
     element: Element<'a>,
 
-    /// Direct children, excluding comments and processing instructions.
-    children: Vec<usize>,
+    /// Number of nodes in this subtree, including this element.
+    subtree_len: usize,
 
     /// Concatenated character data.
     text: Cow<'a, str>,
@@ -25,11 +25,8 @@ struct Node<'a> {
 /// A lightweight view into a document.
 #[derive(Debug, Clone, Copy)]
 pub struct NodeRef<'d, 'a> {
-    /// Shared arena.
-    document: &'d Document<'a>,
-
-    /// Current node.
-    node: &'d Node<'a>,
+    /// This element followed by all its descendants in preorder.
+    nodes: &'d [Node<'a>],
 }
 impl<'a> Document<'a> {
     /// Parse a complete document.
@@ -48,19 +45,24 @@ impl<'a> Document<'a> {
         while let Some(event) = reader.next_event()? {
             match event {
                 Event::Start(element) => {
-                    let index = nodes.len();
-                    if let Some(&parent) = stack.last() {
-                        nodes[parent].children.push(index);
+                    if let Some((text, _)) = reader.simple_text()? {
+                        nodes.push(Node {
+                            element,
+                            subtree_len: 1,
+                            text,
+                        });
+                        continue;
                     }
-                    stack.push(index);
+                    stack.push(nodes.len());
                     nodes.push(Node {
                         element,
-                        children: Vec::new(),
+                        subtree_len: 1,
                         text: Cow::Borrowed(""),
                     });
                 }
                 Event::End(_) => {
-                    stack.pop();
+                    let index = stack.pop().ok_or(DecodeError::Unexpected)?;
+                    nodes[index].subtree_len = nodes.len() - index;
                 }
                 Event::Text(value) | Event::CData(value) => {
                     if let Some(&i) = stack.last() {
@@ -80,23 +82,22 @@ impl<'a> Document<'a> {
     /// The unique document element.
     #[must_use]
     pub fn root(&self) -> NodeRef<'_, 'a> {
-        NodeRef {
-            document: self,
-            node: &self.nodes[0],
-        }
+        NodeRef { nodes: &self.nodes }
     }
 }
 impl<'d> NodeRef<'d, '_> {
     /// Expanded element name.
     #[must_use]
     pub fn name(self) -> Name<'d> {
-        self.node.element.name()
+        self.nodes[0].element.name()
     }
     /// Direct child elements in document order.
     pub fn children(self) -> impl Iterator<Item = Self> + 'd {
-        self.node.children.iter().map(move |&i| Self {
-            document: self.document,
-            node: &self.document.nodes[i],
+        let mut rest = &self.nodes[1..];
+        core::iter::from_fn(move || {
+            let (nodes, tail) = rest.split_at(rest.first()?.subtree_len);
+            rest = tail;
+            Some(Self { nodes })
         })
     }
     /// Direct matches by expanded name.
@@ -123,7 +124,7 @@ impl<'d> NodeRef<'d, '_> {
     /// Optional attribute by expanded name.
     #[must_use]
     pub fn find_attribute<'n>(self, name: impl Into<Name<'n>>) -> Option<&'d str> {
-        self.node.element.attribute(name)
+        self.nodes[0].element.attribute(name)
     }
     /// Require a matching attribute.
     /// # Errors
@@ -135,8 +136,8 @@ impl<'d> NodeRef<'d, '_> {
     /// # Errors
     /// Rejects nested elements to avoid silently discarding content.
     pub fn text(self) -> Result<&'d str, DecodeError> {
-        if self.node.children.is_empty() {
-            Ok(&self.node.text)
+        if self.nodes.len() == 1 {
+            Ok(&self.nodes[0].text)
         } else {
             Err(DecodeError::Unexpected)
         }

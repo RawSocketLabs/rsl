@@ -1,50 +1,62 @@
 use crate::{ErrorKind, character};
 use alloc::{borrow::Cow, string::String};
 
-fn reference(s: &str) -> Option<char> {
-    match s {
-        "amp" => Some('&'),
-        "lt" => Some('<'),
-        "gt" => Some('>'),
-        "quot" => Some('"'),
-        "apos" => Some('\''),
-        _ => {
-            let (digits, base) = if let Some(hex) = s.strip_prefix("#x") {
-                (hex, 16)
-            } else {
-                (s.strip_prefix('#')?, 10)
-            };
+fn reference(s: &str) -> Option<(char, &str)> {
+    let (value, len) = match s.as_bytes() {
+        [b'a', b'm', b'p', b';', ..] => ('&', 4),
+        [b'l', b't', b';', ..] => ('<', 3),
+        [b'g', b't', b';', ..] => ('>', 3),
+        [b'q', b'u', b'o', b't', b';', ..] => ('"', 5),
+        [b'a', b'p', b'o', b's', b';', ..] => ('\'', 5),
+        [b'#', ..] => {
+            let (name, tail) = s[1..].split_once(';')?;
+            let (digits, base) = name.strip_prefix('x').map_or((name, 10), |hex| (hex, 16));
             if digits.starts_with('+') {
                 return None;
             }
-            char::from_u32(u32::from_str_radix(digits, base).ok()?).filter(|&c| character(c))
+            let value = char::from_u32(u32::from_str_radix(digits, base).ok()?)
+                .filter(|&c| character(c))?;
+            return Some((value, tail));
         }
-    }
+        _ => return None,
+    };
+    Some((value, &s[len..]))
 }
 
 /// Normalize literal whitespace before expanding references (XML 1.0 §§2.11, 3.3.3).
 pub(super) fn decode(raw: &str, attribute: bool) -> Result<Cow<'_, str>, ErrorKind> {
-    if !(raw.contains(['&', '\r']) || attribute && raw.contains(['\t', '\n'])) {
+    let special = |b| matches!(b, b'&' | b'\r') || attribute && matches!(b, b'\t' | b'\n');
+    let needs_decoding = if raw.len() < 32 {
+        raw.bytes().any(special)
+    } else {
+        crate::any_byte(raw.as_bytes(), special)
+    };
+    if !needs_decoding {
         return Ok(Cow::Borrowed(raw));
     }
     let mut out = String::with_capacity(raw.len());
-    let mut chars = raw.chars();
-    while let Some(c) = chars.next() {
-        match c {
-            '&' => {
-                let (name, tail) = chars.as_str().split_once(';').ok_or(ErrorKind::Reference)?;
-                out.push(reference(name).ok_or(ErrorKind::Reference)?);
-                chars = tail.chars();
+    let mut rest = raw;
+
+    // Delimiters are ASCII, so each match is a UTF-8 boundary.
+    while let Some(index) = rest.bytes().position(special) {
+        if index != 0 {
+            out.push_str(&rest[..index]);
+        }
+        let byte = rest.as_bytes()[index];
+        rest = &rest[index + 1..];
+        match byte {
+            b'&' => {
+                let (value, tail) = reference(rest).ok_or(ErrorKind::Reference)?;
+                out.push(value);
+                rest = tail;
             }
-            '\r' => {
-                if chars.as_str().starts_with('\n') {
-                    chars.next();
-                }
+            b'\r' => {
+                rest = rest.strip_prefix('\n').unwrap_or(rest);
                 out.push(if attribute { ' ' } else { '\n' });
             }
-            '\t' | '\n' if attribute => out.push(' '),
-            _ => out.push(c),
+            _ => out.push(' '),
         }
     }
+    out.push_str(rest);
     Ok(Cow::Owned(out))
 }

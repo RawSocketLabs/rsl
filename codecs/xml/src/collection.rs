@@ -45,18 +45,19 @@ impl Bounds {
 }
 
 fn join<T: XmlEncodeValue>(
+    text: &mut String,
     items: &[T],
     sep: Option<&str>,
     numeric: bool,
-) -> Result<String, EncodeError> {
-    let mut text = String::new();
+) -> Result<(), EncodeError> {
+    text.clear();
     let delimiter = sep.unwrap_or(" ");
     if delimiter.is_empty() {
         return Err(EncodeError::InvalidValue);
     }
     for (i, item) in items.iter().enumerate() {
         let start = text.len();
-        let mut out = ValueWriter::new(&mut text);
+        let mut out = ValueWriter::new(text);
         out.numeric = numeric;
         item.encode_value(&mut out)?;
         let end = text.len();
@@ -69,11 +70,11 @@ fn join<T: XmlEncodeValue>(
         if more {
             text.push_str(delimiter);
         }
-        if text[start..].find(delimiter) != more.then_some(end - start) {
+        if sep.is_some() && text[start..].find(delimiter) != more.then_some(end - start) {
             return Err(EncodeError::InvalidValue);
         }
     }
-    Ok(text)
+    Ok(())
 }
 
 /// Emit groups separately without storing a collection of groups.
@@ -86,14 +87,19 @@ pub fn write_list<T: XmlEncodeValue>(
     numeric: bool,
     mut emit: impl FnMut(&str) -> Result<(), EncodeError>,
 ) -> Result<(), EncodeError> {
+    let mut text = String::new();
+    let mut group = |items: &[T]| {
+        join(&mut text, items, sep, numeric)?;
+        emit(&text)
+    };
     match groups {
-        Groups::Single => emit(&join(items, sep, numeric)?)?,
+        Groups::Single => group(items)?,
         Groups::Size(n) => {
             if n == 0 {
                 return Err(EncodeError::InvalidValue);
             }
-            for group in items.chunks(n) {
-                emit(&join(group, sep, numeric)?)?;
+            for chunk in items.chunks(n) {
+                group(chunk)?;
             }
         }
         Groups::Count(n) => {
@@ -103,8 +109,8 @@ pub fn write_list<T: XmlEncodeValue>(
             let mut rest = items;
             for i in 0..n {
                 let size = items.len() / n + usize::from(i < items.len() % n);
-                let (group, tail) = rest.split_at(size);
-                emit(&join(group, sep, numeric)?)?;
+                let (chunk, tail) = rest.split_at(size);
+                group(chunk)?;
                 rest = tail;
             }
         }
@@ -146,7 +152,11 @@ impl Binary {
         let text = text.trim_matches(space);
         match self {
             Self::Base64 => {
-                let n = text.bytes().filter(|b| !space(char::from(*b))).count();
+                let n = if crate::any_byte(text.as_bytes(), |b| space(char::from(b))) {
+                    text.bytes().filter(|b| !space(char::from(*b))).count()
+                } else {
+                    text.len()
+                };
                 if n % 4 != 0 || n / 4 > max.div_ceil(3) {
                     return Err(ValueError::Invalid.into());
                 }
@@ -164,19 +174,24 @@ impl Binary {
                     .map_err(|_| ValueError::Invalid)?)
             }
             Self::Hex => {
-                if !text.bytes().all(|b| b.is_ascii_hexdigit())
-                    || text.len() % 2 != 0
+                if text.len() % 2 != 0
                     || text.len() / 2 > max
+                    || crate::any_byte(text.as_bytes(), |b| !b.is_ascii_hexdigit())
                 {
                     return Err(ValueError::Invalid.into());
                 }
-                (0..text.len())
-                    .step_by(2)
-                    .map(|i| {
-                        u8::from_str_radix(&text[i..i + 2], 16)
-                            .map_err(|_| ValueError::Invalid.into())
-                    })
-                    .collect()
+                let digit = |b: u8| {
+                    if b.is_ascii_digit() {
+                        b - b'0'
+                    } else {
+                        b.to_ascii_lowercase() - b'a' + 10
+                    }
+                };
+                Ok(text
+                    .as_bytes()
+                    .chunks_exact(2)
+                    .map(|pair| (digit(pair[0]) << 4) | digit(pair[1]))
+                    .collect())
             }
         }
     }

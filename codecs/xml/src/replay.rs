@@ -141,19 +141,21 @@ impl<'a> Children<'a> {
     }
 }
 
-fn ordered(
+fn ordered<'a>(
+    mut out: Vec<u8>,
+    prefix: &[u8],
     mut parts: Vec<Part>,
-    extensions: impl Iterator<Item = Part>,
+    extensions: impl Iterator<Item = (usize, &'a [u8])>,
     preserved: bool,
 ) -> Vec<u8> {
     let mut extensions = extensions.peekable();
-    if parts.len() == 1 && extensions.peek().is_none() {
+    if out.is_empty() && parts.len() == 1 && extensions.peek().is_none() {
         return parts.pop().unwrap().1;
     }
     if preserved {
         parts.sort_by_key(|p| p.0);
     }
-    let mut out = Vec::with_capacity(parts.iter().map(|p| p.1.len()).sum());
+    out.reserve(parts.iter().map(|p| p.1.len()).sum());
     let mut parts = parts.into_iter().peekable();
     let mut count = 0;
     for (position, raw) in extensions {
@@ -167,7 +169,8 @@ fn ordered(
             out.extend(parts.next().unwrap().1);
             count += 1;
         }
-        out.extend(raw);
+        out.extend_from_slice(prefix);
+        out.extend_from_slice(raw);
         count += 1;
     }
     for (_, part) in parts {
@@ -226,25 +229,28 @@ fn fragments<'a>(
         }
     }
     let preserved = node.fidelity == Fidelity::Preserved;
-    attrs.extend(ordered(
+    let attrs = ordered(
+        attrs,
+        b" ",
         merge.attrs,
-        node.attributes.iter().filter(|a| !a.2).map(|(i, a, _)| {
-            let mut raw = alloc::vec![b' '];
-            raw.extend_from_slice(a.raw.as_bytes());
-            (*i, raw)
-        }),
+        node.attributes
+            .iter()
+            .filter(|a| !a.2)
+            .map(|(i, a, _)| (*i, a.raw.as_bytes())),
         preserved,
-    ));
+    );
     if merge.text && merge.body.is_empty() {
         if let Some(raw) = node.text {
             return Ok((attrs, Cow::Borrowed(raw.as_bytes())));
         }
     }
     let body = ordered(
+        Vec::new(),
+        b"",
         merge.body,
         node.children
             .iter()
-            .filter_map(|c| Some((c.position, c.unknown?.as_bytes().to_vec()))),
+            .filter_map(|c| Some((c.position, c.unknown?.as_bytes()))),
         preserved,
     );
     Ok((attrs, Cow::Owned(body)))

@@ -232,7 +232,10 @@ fn writer_inherits_only_the_nearest_prefix_binding() {
 fn character_validation_preserves_byte_offsets_at_block_edges() {
     for length in 251..=257 {
         let prefix = format!("<x>{}", "a".repeat(length));
-        for c in ['\0', '\u{b}', '\u{1f}', '\u{fffe}', '\u{ffff}'] {
+        for c in ('\0'..='\u{1f}').chain(['\u{fffe}', '\u{ffff}']) {
+            if matches!(c, '\t' | '\r' | '\n') {
+                continue;
+            }
             let input = format!("{prefix}{c}</x>");
             let error = Reader::new(input.as_bytes()).next_event().unwrap_err();
             assert_eq!(error.kind, K::Character);
@@ -471,5 +474,62 @@ fn writer_validates_namespace_characters_before_changing_output() {
         };
         assert_eq!(root.attribute((valid.as_str(), "id")), Some("ok"));
         drain(reader).unwrap();
+    }
+}
+
+#[test]
+fn document_children_skip_entire_subtrees() {
+    let source = br#"<r><a><b><c/></b><d>hi</d></a><e/><f xmlns="u">a&amp;<![CDATA[b]]><!--c-->d</f><g></g></r>"#;
+    let doc = xml::Document::parse(source).unwrap();
+    let root = doc.root();
+    assert!(root.text().is_err());
+    assert_eq!(
+        root.children().map(|c| c.name().local).collect::<Vec<_>>(),
+        ["a", "e", "f", "g"]
+    );
+    let a = root.child("a").unwrap();
+    assert_eq!(a.children().count(), 2);
+    assert!(a.child("b").unwrap().child("c").is_ok());
+    assert_eq!(a.child("d").unwrap().text().unwrap(), "hi");
+    assert_eq!(root.child(("u", "f")).unwrap().text().unwrap(), "a&bd");
+    assert_eq!(root.child("g").unwrap().text().unwrap(), "");
+    for invalid in ["<r>text</r><s/>", "<r>text</r>tail", "<r><a>x</a></b>"] {
+        assert!(xml::Document::parse(invalid.as_bytes()).is_err());
+    }
+}
+
+#[test]
+fn bulk_text_and_attributes_preserve_special_bytes_across_blocks() {
+    for n in [30, 31, 32, 33, 254, 255, 256, 257, 511] {
+        let prefix = "a".repeat(n);
+        for special in ["&", "<", ">", "\r", "\n", "\t", "\"", "]]>", "測"] {
+            let value = format!("{prefix}{special}é");
+            let mut bytes = Vec::new();
+            let mut w = Writer::new(&mut bytes);
+            w.start("r").unwrap();
+            w.attribute("a", &value).unwrap();
+            w.text(&value).unwrap();
+            w.end().unwrap();
+            w.finish().unwrap();
+            let doc = xml::Document::parse(&bytes).unwrap();
+            assert_eq!(doc.root().attribute("a").unwrap(), value);
+            assert_eq!(doc.root().text().unwrap(), value);
+        }
+        for bad in ["]]>", "&bad;", "\0", "\u{ffff}"] {
+            let input = format!("<r>{prefix}{bad}</r>");
+            assert!(xml::Document::parse(input.as_bytes()).is_err());
+        }
+    }
+}
+
+#[test]
+fn named_references_require_an_exact_terminator() {
+    let doc = xml::Document::parse(b"<r>&quot;&apos;&amp;&lt;&gt;&#65;&#x41;</r>").unwrap();
+    assert_eq!(doc.root().text().unwrap(), "\"'&<>AA");
+    for name in ["amp", "lt", "gt", "quot", "apos"] {
+        for tail in ["", "x;", " ;"] {
+            let input = format!("<r>&{name}{tail}</r>");
+            assert_eq!(drain(Reader::new(input.as_bytes())), Err(K::Reference));
+        }
     }
 }

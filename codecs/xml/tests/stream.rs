@@ -339,3 +339,27 @@ fn near_matches_never_close_a_frame_and_failures_are_sticky() {
         }
     }
 }
+
+#[test]
+fn framing_stops_at_markup_across_text_blocks() {
+    #[xml]
+    #[derive(Debug, PartialEq)]
+    struct Text(String);
+
+    for n in [15, 16, 17, 18, 272, 273, 274, 528, 529, 530, 4096] {
+        let prefix = "x".repeat(n);
+        let input = format!("<Text>{prefix}<![CDATA[<]]>測&amp;</Text><Text>end</Text>");
+        for size in [17, 256, 273, input.len()] {
+            let mut stream = Decoder::default().stream();
+            let mut values = Vec::new();
+            for chunk in input.as_bytes().chunks(size) {
+                stream.receive(chunk).unwrap();
+                while let Some(value) = stream.next_owned::<Text>().unwrap() {
+                    values.push(value);
+                }
+            }
+            stream.finish().unwrap();
+            assert_eq!(values, [Text(format!("{prefix}<測&")), Text("end".into())]);
+        }
+    }
+}

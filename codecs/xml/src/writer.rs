@@ -143,7 +143,24 @@ pub struct Writer<'a> {
 }
 
 pub(crate) fn escape(out: &mut Vec<u8>, s: &str, attr: bool) {
-    for b in s.bytes() {
+    if s.len() < 32 {
+        return escape_bytes(out, s.as_bytes(), attr);
+    }
+    out.reserve(s.len());
+    // Only ASCII bytes need escaping. A block may split a UTF-8 sequence.
+    for block in s.as_bytes().chunks(crate::SCAN_BLOCK) {
+        if crate::any_byte(block, |b| {
+            matches!(b, b'&' | b'<' | b'>' | b'\r') || attr && matches!(b, b'"' | b'\n' | b'\t')
+        }) {
+            escape_bytes(out, block, attr);
+        } else {
+            out.extend_from_slice(block);
+        }
+    }
+}
+
+fn escape_bytes(out: &mut Vec<u8>, bytes: &[u8], attr: bool) {
+    for &b in bytes {
         match b {
             b'&' => out.extend_from_slice(b"&amp;"),
             b'<' => out.extend_from_slice(b"&lt;"),
@@ -453,7 +470,7 @@ impl<'a> Writer<'a> {
         if self.stack.is_empty() {
             return Err(self.error(K::State));
         }
-        if !text.chars().all(character) {
+        if crate::invalid_character(text).is_some() {
             return Err(self.error(K::Character));
         }
         if let Some(frame) = self.stack.last_mut() {

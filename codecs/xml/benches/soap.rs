@@ -60,6 +60,7 @@ fn main() {
     println!("case bytes median_ns min_ns max_ns");
     messages();
     scalar_fields();
+    payloads();
     child_dispatch();
     element_names();
     closing_tags();
@@ -71,6 +72,62 @@ fn main() {
     writer_lookup();
     primitives();
 }
+/// Include allocation, escaping and parsing for bulk values and grouped lists.
+fn payloads() {
+    #[xml]
+    #[derive(Debug, PartialEq)]
+    struct Hex {
+        #[xml(text, hex)]
+        data: Vec<u8>,
+    }
+    #[xml]
+    #[derive(Debug, PartialEq)]
+    struct Blob {
+        #[xml(text, base64)]
+        data: Vec<u8>,
+    }
+    #[xml]
+    #[derive(Debug, PartialEq)]
+    struct Groups {
+        #[xml(list, chunk_size = 16)]
+        values: Vec<u16>,
+    }
+    #[xml]
+    #[derive(Debug, PartialEq)]
+    struct Text(String);
+
+    macro_rules! measure {
+        ($name:literal, $ty:ident, $value:expr) => {{
+            let value = $value;
+            let bytes = value.to_bytes().unwrap();
+            assert_eq!($ty::decode_exact(&bytes).unwrap(), value);
+            bench(concat!($name, "_encode"), bytes.len(), || {
+                bb(&value).to_bytes().unwrap()
+            });
+            bench(concat!($name, "_decode"), bytes.len(), || {
+                $ty::decode_exact(bb(&bytes)).unwrap()
+            });
+        }};
+    }
+    let data = (0..=255).collect::<Vec<u8>>().repeat(128);
+    measure!("hex", Hex, Hex { data: data.clone() });
+    measure!("base64", Blob, Blob { data });
+    measure!(
+        "groups",
+        Groups,
+        Groups {
+            values: (0..4096).collect()
+        }
+    );
+    measure!(
+        "sparse",
+        Text,
+        Text(format!("{}&", "測".repeat(340)).repeat(64))
+    );
+    measure!("plain_text", Text, Text("a".repeat(65536)));
+    measure!("escaped_text", Text, Text("測<&>abc".repeat(8192)));
+}
+
 /// Exercise full-width integer formatting and strings larger than the inline buffer.
 fn scalar_fields() {
     #[xml]
@@ -202,6 +259,20 @@ fn prefix_placement(n: usize, msg: &Envelope) {
     }
 }
 
+fn navigation(n: usize, b: &[u8]) {
+    bench(&format!("document{n}"), b.len(), || {
+        xml::Document::parse(bb(b)).unwrap()
+    });
+    let doc = xml::Document::parse(b).unwrap();
+    let body = doc.root().child((SOAP, "Body")).unwrap();
+    assert_eq!(body.children().count(), n);
+    bench(&format!("navigate{n}"), b.len(), || {
+        for device in bb(body).children_named((DEVICE, "Device")) {
+            bb(device.child((DEVICE, "Model")).unwrap().text().unwrap());
+        }
+    });
+}
+
 fn messages() {
     for n in [1, 8, 9, 128] {
         let device = concat!(
@@ -240,6 +311,12 @@ fn messages() {
             preserved.capture_exact(bb(b)).unwrap().to_bytes().unwrap()
         });
         vendor_round_trip(n, &x, &msg);
+        navigation(n, b);
+        let pretty = xml::Encoder::new().indent(2).to_vec(&msg).unwrap();
+        assert_eq!(Envelope::decode_exact(&pretty).unwrap(), msg);
+        bench(&format!("pretty{n}"), pretty.len(), || {
+            Envelope::decode_exact(bb(&pretty)).unwrap()
+        });
         prefix_placement(n, &msg);
         let mut out = Vec::with_capacity(wire.len());
         let mut write = || {

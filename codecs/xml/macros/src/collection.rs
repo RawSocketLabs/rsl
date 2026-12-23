@@ -250,16 +250,16 @@ impl Field {
             }
         } else {
             let emit = match self.opts.kind {
-                Kind::Text => quote!(__xml_out.text(text)),
+                Kind::Text => quote!(#x::XmlEncode::xml_encode(&text, __xml_out)),
                 Kind::Attribute => quote!(__xml_out.attribute(#name,text)),
-                _ => quote!(__xml_out.value(#name,text)),
+                _ => quote!(__xml_out.element(#name,&text)),
             };
             if seq.format == Format::List {
                 let sep = seq.separator();
                 quote!(#x::__private::write_list(items,#sep,limits.groups,__xml_out.numeric_booleans(),|text|#emit)?;)
             } else {
                 let bin = seq.binary(x);
-                quote!(let text=&#bin.encode(items);#emit?;)
+                quote!(let text=#bin.encode(items);let text=text.as_str();#emit?;)
             }
         };
         let body = quote! {
