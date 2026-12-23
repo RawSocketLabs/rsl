@@ -22,6 +22,18 @@ fn span<const MARK: u8>(mut bytes: &[u8]) -> usize {
     len - bytes.len() + bytes.iter().position(|&b| b == MARK).unwrap_or(bytes.len())
 }
 
+/// After a failed '>', no terminator can match until its first byte occurs.
+/// Keep the three block searches out of the ordinary framing loop.
+#[inline(never)]
+fn terminator_span(rest: &[u8], end: &[u8]) -> usize {
+    match end {
+        b"-->" => span::<b'-'>(rest),
+        b"]]>" => span::<b']'>(rest),
+        b"?>" => span::<b'?'>(rest),
+        _ => 0,
+    }
+}
+
 /// Stop at a quote or tag delimiter. A zero quote means outside a value.
 fn tag_span(rest: &[u8], q: u8) -> usize {
     // A raw '<' is invalid even inside a quoted value.
@@ -208,12 +220,12 @@ impl Frame {
                 State::Until(end) => {
                     if token.ends_with(end) && token.len() >= 2 * end.len() {
                         self.state = State::Content;
-                    } else if b != b'>' {
-                        // Every terminator ends in '>'. Leave the candidate for
-                        // the next iteration, even when its prefix spans reads.
-                        // Avoid searching again on runs of consecutive '>'.
-                        let rest = &bounded[self.pos..];
-                        self.pos += span::<b'>'>(rest);
+                    } else if b == b'>' {
+                        self.pos += terminator_span(&bounded[self.pos..], end);
+                    } else {
+                        // A terminator prefix may span reads. Leave the next
+                        // '>' for the full suffix check on the next iteration.
+                        self.pos += span::<b'>'>(&bounded[self.pos..]);
                     }
                 }
                 State::Tag(_) if b == b'<' => return Err(error(K::Syntax, self.pos - 1)),
@@ -657,6 +669,19 @@ mod tests {
     impl<'de> XmlDecode<'de> for Ping {
         fn xml_decode(_: &mut ElementReader<'de, '_>) -> Result<Self, E> {
             Ok(Self)
+        }
+    }
+
+    #[test]
+    fn terminator_search_stops_at_first_marker_across_block_boundaries() {
+        for end in [b"-->".as_slice(), b"]]>", b"?>"] {
+            let mut rest = [b'>'; 2 * crate::SCAN_BLOCK + 32];
+            assert_eq!(terminator_span(&rest, end), rest.len());
+            for offset in 0..rest.len() {
+                rest[offset] = end[0];
+                assert_eq!(terminator_span(&rest, end), offset);
+                rest[offset] = b'>';
+            }
         }
     }
 

@@ -400,7 +400,13 @@ fn guarded_spans_preserve_delimiters_at_every_split() {
     #[xml]
     struct Text(String);
 
-    for body in ["x".repeat(530), ">".repeat(530), "測> <Text/>".repeat(27)] {
+    for body in [
+        "x".repeat(530),
+        ">".repeat(530),
+        "測> <Text/>".repeat(27),
+        ">-x>]x>?x>xx".repeat(47),
+        "<v>23.7</v> ".repeat(47),
+    ] {
         let input = format!(
             r#"<Text a='x">>>' b="y'>>>"><!--{body}--><?meta {body}?><![CDATA[{body}]]></Text>"#
         );
@@ -414,6 +420,55 @@ fn guarded_spans_preserve_delimiters_at_every_split() {
             assert_eq!(stream.remaining(), b"<Text>next</Text>");
             assert_eq!(stream.next_owned::<Text>().unwrap().unwrap().0, "next");
             stream.finish().unwrap();
+        }
+    }
+}
+
+#[test]
+fn false_terminators_resume_across_single_byte_reads_and_truncated_endings() {
+    #[xml(name = "Label")]
+    struct Owned(String);
+
+    for (open, body, close, expected) in [
+        ("<!--", ">-x>-></Label>", "-->", ""),
+        ("<![CDATA[", ">]x>]]x></Label>]", "]]>", ">]x>]]x></Label>]"),
+        ("<?meta ", ">?x>></Label>?", "?>", ""),
+    ] {
+        let prefix = format!("<Label>{open}{body}");
+        for end in 0..close.len() {
+            let truncated = format!("{prefix}{}", &close[..end]);
+            let mut stream = Decoder::default().stream();
+            stream.receive(truncated.as_bytes()).unwrap();
+            assert!(stream.peek::<Label>().unwrap().is_none());
+            assert!(matches!(stream.finish(), Err(DecodeError::Xml(e))
+                if e.kind == ErrorKind::Incomplete && e.offset == truncated.len()));
+        }
+
+        let input = format!("{prefix}{close}ok</Label>");
+        let mut stream = Decoder::default().stream();
+        for byte in &input.as_bytes()[..input.len() - 1] {
+            stream.receive(core::slice::from_ref(byte)).unwrap();
+            assert!(stream.next_owned::<Owned>().unwrap().is_none());
+        }
+        stream.receive(b"><Label>next</Label>").unwrap();
+        assert_eq!(
+            stream.next_owned::<Owned>().unwrap().unwrap().0,
+            format!("{expected}ok")
+        );
+        assert_eq!(stream.remaining(), b"<Label>next</Label>");
+    }
+}
+
+#[test]
+fn marker_search_still_checks_skipped_characters() {
+    for open in ["<!--", "<![CDATA[", "<?meta "] {
+        let prefix = format!("<Label>{open}>{}", ">".repeat(530));
+        for invalid in [0, 0xff] {
+            let mut stream = Decoder::default().stream();
+            stream.receive(prefix.as_bytes()).unwrap();
+            stream.receive(&[invalid]).unwrap();
+            assert!(matches!(stream.peek::<Label>(), Err(DecodeError::Xml(e))
+                if e.kind == ErrorKind::Character && e.offset == prefix.len()));
         }
     }
 }

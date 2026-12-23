@@ -1129,6 +1129,9 @@ fn stream_spans() {
     for (density, body) in [
         ("plain", "abcd0123456789 ".repeat(4096)),
         ("dense", ">".repeat(61_440)),
+        ("embedded", "<v>23.7</v> ".repeat(5120)),
+        ("alternating", ">x".repeat(30_720)),
+        ("near", ">-x>]x>?x>xx".repeat(5120)),
     ] {
         for (kind, source) in [
             ("attr", format!("<Text note='{body}'>ok</Text>")),
@@ -1136,6 +1139,11 @@ fn stream_spans() {
             ("cdata", format!("<Text><![CDATA[{body}]]></Text>")),
             ("pi", format!("<Text><?meta {body}?>ok</Text>")),
         ] {
+            // Raw markup is illegal in attributes. Only the original controls
+            // exercise the separate quoted-value scanner.
+            if kind == "attr" && !matches!(density, "plain" | "dense") {
+                continue;
+            }
             let input = source.as_bytes();
             let run = || {
                 let mut stream = Decoder::default().stream();
