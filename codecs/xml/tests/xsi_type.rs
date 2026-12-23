@@ -162,3 +162,68 @@ fn fallback_respects_directional_names() {
     }
     assert!(E::Known.to_xml().unwrap().contains("Wire"));
 }
+
+#[test]
+fn escaped_fallbacks_own_local_names_and_share_the_inherited_uri() {
+    #[xml]
+    struct Batch {
+        item: Vec<Item>,
+    }
+    let batch = {
+        let input = format!(
+            "<Batch xmlns:i='{XSI}' xmlns:v='urn:vendor'><item i:type='v:Cam&#101;ra'/><item i:type='v:L&#101;ns'/></Batch>"
+        );
+        Batch::decode_exact(input.as_bytes()).unwrap()
+    };
+    let [Item::Other(first), Item::Other(second)] = batch.item.as_slice() else {
+        panic!()
+    };
+    assert_eq!(first.name(), Name::new("urn:vendor", "Camera"));
+    assert_eq!(second.name(), Name::new("urn:vendor", "Lens"));
+    assert!(core::ptr::eq(
+        first.name().namespace,
+        second.name().namespace
+    ));
+}
+
+#[test]
+fn borrowed_selectors_still_validate_output_names() {
+    #[xml(xsi_type)]
+    enum Invalid {
+        #[xml(name = "bad:local")]
+        Local,
+        #[xml(ns = "http://www.w3.org/2000/xmlns/")]
+        Namespace,
+    }
+    for value in [Invalid::Local, Invalid::Namespace] {
+        assert_eq!(value.to_bytes(), Err(xml::EncodeError::InvalidValue));
+    }
+}
+
+#[test]
+fn inherited_root_preferences_match_scalar_output() {
+    #[xml]
+    struct Batch {
+        item: Vec<Item>,
+    }
+    let batch = Batch {
+        item: vec![
+            Item::Remote(7),
+            Item::Other(QName::new("urn:b", "Lens").unwrap()),
+        ],
+    };
+    let wire = Encoder::new()
+        .root_prefix(XSI, "i")
+        .unwrap()
+        .root_prefix("urn:b", "b")
+        .unwrap()
+        .to_vec(&batch)
+        .unwrap();
+    assert_eq!(
+        std::str::from_utf8(&wire).unwrap(),
+        format!(
+            r#"<Batch xmlns:i="{XSI}" xmlns:b="urn:b"><item i:type="b:Camera">7</item><item i:type="b:Lens"/></Batch>"#
+        )
+    );
+    assert_eq!(Batch::decode_exact(&wire).unwrap().item, batch.item);
+}

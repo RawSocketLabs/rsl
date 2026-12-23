@@ -58,6 +58,10 @@ fn main() {
         return;
     }
     println!("case bytes median_ns min_ns max_ns");
+    if std::env::args().any(|arg| arg == "--xsi-only") {
+        schema_types();
+        return;
+    }
     messages();
     scalar_fields();
     qualified_values();
@@ -851,6 +855,27 @@ fn schema_types() {
     });
     bench("xsi_type_encode", wire.len(), || {
         encoder.to_vec(bb(&value)).unwrap()
+    });
+    let generated = value.to_bytes().unwrap();
+    assert_eq!(Item::decode_exact(&generated).unwrap(), value);
+    bench("xsi_type_generated", generated.len(), || {
+        bb(&value).to_bytes().unwrap()
+    });
+    let escaped = format!(
+        "<Item xmlns:i='{}' xmlns:d='{DEVICE}' i:type='d:Cam&#101;ra'>42</Item>",
+        xml::XSI
+    );
+    assert_eq!(Item::decode_exact(escaped.as_bytes()).unwrap(), value);
+    bench("xsi_type_escaped", escaped.len(), || {
+        Item::decode_exact(bb(escaped.as_bytes())).unwrap()
+    });
+    let invalid = format!("<Item xmlns:i='{}' i:type='missing:Camera'/>", xml::XSI);
+    assert_eq!(
+        Item::decode_exact(invalid.as_bytes()),
+        Err(xml::DecodeError::Value(xml::ValueError::UnboundPrefix))
+    );
+    bench("xsi_type_unbound", invalid.len(), || {
+        Item::decode_exact(bb(invalid.as_bytes())).unwrap_err()
     });
     let unknown = format!(
         "<Item xmlns:i='{}' i:type='d:Camera' xmlns:d='urn:other'/>",

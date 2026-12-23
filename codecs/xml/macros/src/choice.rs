@@ -155,7 +155,10 @@ fn fallback_tokens(
 ) -> (Tokens, Tokens) {
     match (qualified, unit) {
         (true, true) => (output.clone(), quote!(Self::#id)),
-        (true, false) => (quote!(#x::QName::name(payload)), quote!(Self::#id(value))),
+        (true, false) => (
+            quote!(#x::QName::name(payload)),
+            quote!(Self::#id(value.into_owned())),
+        ),
         (false, true) => (quote!((#output).local), quote!(Self::#id)),
         (false, false) => (
             quote!(payload.as_str()),
@@ -208,7 +211,7 @@ pub(super) fn generate(
                 let (label, ctor) = fallback_tokens(x, id, &output, unit, opts.xsi_type.is_some());
                 other_label = Some((pattern.clone(), label));
                 result.scalar.fallback = Some(quote!(Ok(#ctor)));
-                fallback = quote!({__xml_in.unknown_variant()?; Ok(#ctor)});
+                fallback = quote!({let __xml_variant=#ctor; __xml_in.unknown_variant()?; Ok(__xml_variant)});
                 result.write.push(if unit {
                     quote!(#pattern=>Ok(()))
                 } else {
@@ -285,14 +288,11 @@ fn finish(
             if reserved.iter().filter(|n| **n == label).count() != usize::from(known) {
                 return Err(#x::EncodeError::InvalidValue);
             }
-            let selector = #x::QName::new(label.namespace,label.local)
-                .map_err(|_| #x::EncodeError::InvalidValue)?;
-            __xml_out.attribute((#x::XSI,"type"), &selector)?;
+            __xml_out.xsi_type(label)?;
             match self{#(#arms),*}
         })];
         result.decode = quote!({
-            let token = __xml_in.discriminator((#x::XSI,"type"))?;
-            let value = __xml_in.value_scope().resolve_qname(&token)?;
+            let value = __xml_in.xsi_type()?;
             match #x::Match::select([#(if value.name()==#names{#x::Match::Exact}else{#x::Match::None}),*])?{#(#reads,)* _=>#fallback}
         });
     } else if let Some(tag) = &opts.tag {

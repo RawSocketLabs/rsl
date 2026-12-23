@@ -412,13 +412,19 @@ impl<'de> ElementReader<'de, '_> {
     /// # Errors
     /// Rejects absent attributes and invalid scalar values.
     pub fn attribute<'n, T: XmlDecodeValue<'de>>(&self, name: impl Into<Name<'n>>) -> Result<T, E> {
-        let name = name.into();
-        let (index, a) = self
+        let index = self.claim_attribute::<T>(name.into())?;
+        Ok(T::decode_value_in(
+            self.start.attributes[index].value.clone(),
+            self.value_scope(),
+        )?)
+    }
+
+    fn claim_attribute<T: XmlDecodeValue<'de>>(&self, name: Name<'_>) -> Result<usize, E> {
+        let index = self
             .start
             .attributes
             .iter()
-            .enumerate()
-            .find(|(_, a)| a.tag.name() == name)
+            .position(|a| a.tag.name() == name)
             .ok_or(E::Missing)?;
         if self.discriminator == Some(index) {
             return Err(E::Ambiguous);
@@ -427,19 +433,23 @@ impl<'de> ElementReader<'de, '_> {
             self.claimed.borrow_mut().push(index);
         }
         self.scalar_policy::<T>()?;
-        Ok(T::decode_value_in(a.value.clone(), self.value_scope())?)
+        Ok(index)
     }
 
     #[doc(hidden)]
     pub fn discriminator<'n>(&mut self, name: impl Into<Name<'n>>) -> Result<Cow<'de, str>, E> {
-        let name = name.into();
-        let value = self.attribute(name)?;
-        self.discriminator = self
-            .start
-            .attributes
-            .iter()
-            .position(|a| a.tag.name() == name);
-        Ok(value)
+        let index = self.claim_attribute::<Cow<'de, str>>(name.into())?;
+        self.discriminator = Some(index);
+        Ok(self.start.attributes[index].value.clone())
+    }
+
+    #[doc(hidden)]
+    pub fn xsi_type(&mut self) -> Result<crate::qname::Resolved<'_>, E> {
+        let index = self.claim_attribute::<crate::QName>(Name::new(crate::XSI, "type"))?;
+        self.discriminator = Some(index);
+        Ok(self
+            .value_scope()
+            .resolve(&self.start.attributes[index].value)?)
     }
 
     #[doc(hidden)]

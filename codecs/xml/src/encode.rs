@@ -87,6 +87,9 @@ pub fn to_vec<T: XmlEncode + XmlElement>(value: &T) -> Result<Vec<u8>, EncodeErr
 /// Hide the output buffer lifetime and expose only balanced operations.
 pub(crate) trait Contents {
     fn options(&self) -> &crate::Encoder;
+    fn root_prefix(&self, _uri: &str) -> Option<&str> {
+        None
+    }
     fn namespaces(&self) -> crate::qname::Plan;
     fn declare(&mut self, bindings: crate::qname::Declarations);
     fn lexical(&mut self, text: &str) -> Result<(), EncodeError>;
@@ -98,6 +101,9 @@ pub(crate) trait Contents {
     fn child(&mut self, n: Name<'_>, value: &dyn XmlEncode) -> Result<(), EncodeError>;
 }
 impl Contents for Writer<'_> {
+    fn root_prefix(&self, uri: &str) -> Option<&str> {
+        self.root_value_prefix(uri)
+    }
     fn namespaces(&self) -> crate::qname::Plan {
         self.value_namespaces()
     }
@@ -150,6 +156,37 @@ pub struct ElementWriter<'a> {
 }
 
 impl ElementWriter<'_> {
+    /// Write a single borrowed selector without staging general scalar tokens.
+    #[doc(hidden)]
+    pub fn xsi_type(&mut self, label: Name<'_>) -> Result<(), EncodeError> {
+        crate::qname::validate(label).map_err(|_| EncodeError::InvalidValue)?;
+        let attr = Name::new(crate::XSI, "type");
+        let mut plan;
+        let prefix;
+        let (p, pending) = if let Some(root) = self.writer.root_prefix(label.namespace) {
+            (root, Vec::new())
+        } else {
+            plan = self.writer.namespaces();
+            prefix = plan.choose(self.writer.options(), label.namespace)?;
+            (prefix.as_str(), plan.pending)
+        };
+        let mut text;
+        let value = if p.is_empty() {
+            label.local
+        } else {
+            text = String::with_capacity(p.len() + 1 + label.local.len());
+            text.push_str(p);
+            text.push(':');
+            text.push_str(label.local);
+            &text
+        };
+        self.writer.attr(attr, value)?;
+        if !pending.is_empty() {
+            self.writer.declare(pending);
+        }
+        Ok(())
+    }
+
     #[doc(hidden)]
     #[must_use]
     pub fn numeric_booleans(&self) -> bool {

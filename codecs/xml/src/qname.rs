@@ -32,9 +32,7 @@ impl QName {
     /// # Errors
     /// Rejects invalid `NCNames`, namespace characters and the declaration namespace.
     pub fn new(namespace: &str, local: &str) -> Result<Self, V> {
-        if !ncname(local) || namespace == XMLNS || crate::invalid_character(namespace).is_some() {
-            return Err(V::Invalid);
-        }
+        validate(Name::new(namespace, local))?;
         Ok(Self {
             uri: namespace.into(),
             local: local.into(),
@@ -45,6 +43,13 @@ impl QName {
     pub fn name(&self) -> Name<'_> {
         Name::new(&self.uri, &self.local)
     }
+}
+
+pub(crate) fn validate(Name { namespace, local }: Name<'_>) -> Result<(), V> {
+    if !ncname(local) || namespace == XMLNS || crate::invalid_character(namespace).is_some() {
+        return Err(V::Invalid);
+    }
+    Ok(())
 }
 impl TryFrom<Name<'_>> for QName {
     type Error = V;
@@ -65,35 +70,70 @@ pub struct ValueScope<'a> {
     /// URI storage indexed by declaration stack position.
     pub(crate) cache: &'a Cache,
 }
-impl ValueScope<'_> {
+impl<'a> ValueScope<'a> {
     /// Resolve normalized `QName` text, including the effective default namespace.
     /// # Errors
     /// Rejects malformed names, reserved prefixes and undeclared prefixes.
     pub fn resolve_qname(self, text: &str) -> Result<QName, V> {
+        Ok(self.resolve(text)?.into_owned())
+    }
+
+    pub(crate) fn resolve(self, text: &'a str) -> Result<Resolved<'a>, V> {
         let (prefix, local) =
             crate::reader::parts(text.trim_matches(space)).map_err(|_| V::Invalid)?;
-        if prefix == "xmlns" {
-            return Err(V::Invalid);
-        }
-        if prefix == "xml" {
-            return QName::new(XML, local);
-        }
-        let Some(index) = self.bindings.iter().rposition(|(p, _)| *p == prefix) else {
-            return if prefix.is_empty() {
-                QName::new("", local)
-            } else {
-                Err(V::UnboundPrefix)
-            };
+        let (namespace, index) = match prefix {
+            "xmlns" => return Err(V::Invalid),
+            "xml" => (XML, None),
+            _ => match self.bindings.iter().rposition(|(p, _)| *p == prefix) {
+                Some(i) => (self.bindings[i].1.as_ref(), Some(i)),
+                None if prefix.is_empty() => ("", None),
+                None => return Err(V::UnboundPrefix),
+            },
         };
-        let mut cache = self.cache.borrow_mut();
-        if cache.len() <= index {
-            cache.resize(index + 1, None);
-        }
-        let uri = cache[index].get_or_insert_with(|| Shared::from(self.bindings[index].1.as_ref()));
-        Ok(QName {
-            uri: uri.clone(),
-            local: local.into(),
+        Ok(Resolved {
+            name: Name::new(namespace, local),
+            index,
+            cache: self.cache,
         })
+    }
+}
+
+/// A discriminator borrows both parts until a fallback retains the value.
+#[doc(hidden)]
+pub struct Resolved<'a> {
+    /// Expanded name in the owning start tag.
+    name: Name<'a>,
+
+    /// Declaration slot, absent for implicit bindings.
+    index: Option<usize>,
+
+    /// Shared URI storage for retained values.
+    cache: &'a Cache,
+}
+
+impl Resolved<'_> {
+    #[must_use]
+    pub fn name(&self) -> Name<'_> {
+        self.name
+    }
+
+    #[must_use]
+    pub fn into_owned(self) -> QName {
+        let uri = if let Some(index) = self.index {
+            let mut cache = self.cache.borrow_mut();
+            if cache.len() <= index {
+                cache.resize(index + 1, None);
+            }
+            cache[index]
+                .get_or_insert_with(|| Shared::from(self.name.namespace))
+                .clone()
+        } else {
+            Shared::from(self.name.namespace)
+        };
+        QName {
+            uri,
+            local: self.name.local.into(),
+        }
     }
 }
 impl XmlDecodeValue<'_> for QName {
@@ -181,7 +221,7 @@ impl Plan {
         Ok(&self.recent.as_ref().unwrap().1)
     }
 
-    fn choose(&mut self, options: &crate::Encoder, uri: &str) -> Result<String, E> {
+    pub(crate) fn choose(&mut self, options: &crate::Encoder, uri: &str) -> Result<String, E> {
         if uri.is_empty() {
             if self.active.get("").is_some_and(|v| !v.is_empty()) {
                 return Err(E::NamespaceConflict);

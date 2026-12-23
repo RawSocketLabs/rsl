@@ -271,6 +271,18 @@ impl<'a> Writer<'a> {
         out.push(b'"');
     }
 
+    /// Restored ancestors can shadow encoder preferences.
+    pub(crate) fn root_value_prefix(&self, uri: &str) -> Option<&str> {
+        if self.stack.last()?.origin != Origin::Generated {
+            return None;
+        }
+        self.options
+            .prefixes
+            .iter()
+            .find(|p| p.root && p.uri == uri)
+            .map(|p| p.name.as_str())
+    }
+
     pub(crate) fn value_namespaces(&self) -> crate::qname::Plan {
         let mut plan = crate::qname::Plan::default();
         plan.open = self
