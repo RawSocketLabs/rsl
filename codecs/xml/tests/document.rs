@@ -289,3 +289,78 @@ fn empty_namespace_resets_shadow_the_default_until_the_end_tag() {
     );
     assert_eq!(drain(Reader::new(br#"<r xmlns:p=""/>"#)), Err(K::Namespace));
 }
+
+#[test]
+fn expanded_attribute_identity_and_error_order_across_lookup_thresholds() {
+    use std::fmt::Write;
+
+    let limits = Limits {
+        attributes: 512,
+        ..Limits::default()
+    };
+    for count in [11, 12, 13, 127, 128, 129, 300] {
+        let mut start = String::from("<r p:値='1' p:id='2' q:id='3' id='4'");
+        for i in 4..count - 1 {
+            write!(start, " a{i}='v'").unwrap();
+        }
+        let input = format!("{start} q:値='5' xmlns:p='one' xmlns:q='two'/>");
+        let mut reader = Reader::with_limits(input.as_bytes(), limits);
+        let Some(Event::Start(row)) = reader.next_event().unwrap() else {
+            panic!()
+        };
+        assert_eq!(row.attributes.len(), count);
+        assert_eq!(row.attribute(("one", "id")), Some("2"));
+        assert_eq!(row.attribute(("two", "id")), Some("3"));
+        assert_eq!(row.attribute("id"), Some("4"));
+        assert_eq!(row.attributes[count - 1].tag.name(), Name::new("two", "値"));
+
+        for (tail, error) in [
+            ("z:値='5' xmlns:z='one'", K::Duplicate),
+            ("p:値='5' missing:x='6'", K::Duplicate),
+            ("missing:x='5' p:値='6'", K::Namespace),
+        ] {
+            let input = format!("{start} {tail} xmlns:p='one' xmlns:q='two'/>");
+            assert_eq!(
+                drain(Reader::with_limits(input.as_bytes(), limits)),
+                Err(error)
+            );
+        }
+    }
+}
+
+#[test]
+fn colliding_attributes_remain_visible_after_fallback() {
+    use std::fmt::Write;
+
+    // Every combination of Aa and BB has the same base-31 fingerprint.
+    let names: Vec<String> = (0..32)
+        .map(|i| {
+            (0..5)
+                .map(|bit| if i & (1 << bit) == 0 { "Aa" } else { "BB" })
+                .collect()
+        })
+        .collect();
+    let mut start = String::from("<r");
+    for name in &names {
+        write!(start, " {name}='1'").unwrap();
+    }
+    assert_eq!(drain(Reader::new(format!("{start}/>").as_bytes())), Ok(()));
+    for name in &names {
+        let input = format!("{start} {name}='2'/>");
+        assert_eq!(drain(Reader::new(input.as_bytes())), Err(K::Duplicate));
+    }
+}
+
+#[test]
+fn namespace_aliases_still_conflict_after_probe_limit() {
+    use std::fmt::Write;
+
+    // Equal local names and URI suffixes exhaust the twelve index probes.
+    let mut start = String::from("<r xmlns:alias='urn:0:tail'");
+    for i in 0..13 {
+        write!(start, " p{i}:id='v' xmlns:p{i}='urn:{i}:tail'").unwrap();
+    }
+    assert_eq!(drain(Reader::new(format!("{start}/>").as_bytes())), Ok(()));
+    let input = format!("{start} alias:id='v'/>");
+    assert_eq!(drain(Reader::new(input.as_bytes())), Err(K::Duplicate));
+}

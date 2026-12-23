@@ -177,6 +177,34 @@ fn empty_namespace(slot: &mut Option<Rc<str>>) -> Rc<str> {
     Rc::clone(slot.get_or_insert_with(|| Rc::from("")))
 }
 
+/// Store one-based indices for up to 128 attributes. A crowded probe sequence
+/// disables indexing for this and every remaining attribute on the tag.
+fn index_attribute(
+    slots: &mut [u8; 256],
+    attributes: &[Attribute<'_>],
+    local: &str,
+    uri: &str,
+) -> Result<bool> {
+    // Sample a bounded suffix so long shared URIs are never hashed in full.
+    let mut slot = local
+        .bytes()
+        .chain(uri.bytes().rev().take(4))
+        .fold(0u8, |h, b| h.wrapping_mul(31).wrapping_add(b));
+    for step in 1..=12 {
+        let entry = &mut slots[usize::from(slot)];
+        if *entry == 0 {
+            *entry = u8::try_from(attributes.len() + 1).map_err(|_| K::Limit)?;
+            return Ok(true);
+        }
+        let prior = &attributes[usize::from(*entry) - 1];
+        if prior.tag.name().local == local && prior.tag.uri.as_ref() == uri {
+            return Err(K::Duplicate);
+        }
+        slot = slot.wrapping_add(step);
+    }
+    Ok(false)
+}
+
 fn parts(s: &str) -> Result<(&str, &str)> {
     match s.split_once(':') {
         Some((p, l)) if ncname(p) && ncname(l) => Ok((p, l)),
@@ -468,6 +496,56 @@ impl<'a> Reader<'a> {
         Ok(Tag { qualified, uri })
     }
 
+    /// Resolve in source order so namespace and duplicate errors retain precedence.
+    #[inline]
+    fn resolve_attributes<const INDEXED: bool>(
+        &mut self,
+        pending: &mut Vec<PendingAttribute<'a>>,
+    ) -> Result<Vec<Attribute<'a>>> {
+        let mut attributes: Vec<Attribute> = Vec::with_capacity(pending.len());
+        let mut slots = [0; 256];
+        let mut indexed = INDEXED;
+        let mut previous_prefix = "";
+        for (key_len, prefix_len, value, raw) in pending.drain(..) {
+            let key = &raw[..key_len];
+            let prefix = &key[..prefix_len];
+            let local = &key[prefix_len + usize::from(prefix_len != 0)..];
+
+            // All declarations for this tag are now fixed.
+            let tag = if let Some(previous) = attributes
+                .last()
+                .filter(|_| !prefix.is_empty() && prefix == previous_prefix)
+            {
+                Tag {
+                    qualified: key,
+                    uri: Rc::clone(&previous.tag.uri),
+                }
+            } else {
+                self.resolve(key, prefix, true)?
+            };
+            previous_prefix = prefix;
+
+            if indexed {
+                indexed = index_attribute(&mut slots, &attributes, local, &tag.uri)?;
+            }
+
+            // An unprefixed attribute can never alias a prefixed one.
+            if !indexed
+                && attributes.iter().any(|a| {
+                    if prefix.is_empty() {
+                        a.tag.qualified == key
+                    } else {
+                        a.tag.name().local == local && a.tag.uri == tag.uri
+                    }
+                })
+            {
+                return Err(K::Duplicate);
+            }
+            attributes.push(Attribute { tag, value, raw });
+        }
+        Ok(attributes)
+    }
+
     fn open(&mut self) -> Result<Event<'a>> {
         if self.stack.is_empty() && self.root {
             return Err(K::Syntax);
@@ -537,24 +615,22 @@ impl<'a> Reader<'a> {
 
         // Declarations apply to the entire tag, including earlier attributes.
         let tag = self.resolve(q, prefix, false)?;
-        let mut attributes = Vec::with_capacity(raw.len());
-        for (key_len, prefix_len, value, raw) in raw.drain(..) {
-            let key = &raw[..key_len];
-            let prefix = &key[..prefix_len];
-            let local = &key[prefix_len + usize::from(prefix_len != 0)..];
-            let attr = self.resolve(key, prefix, true)?;
-            if attributes
-                .iter()
-                .any(|a: &Attribute| a.tag.name().local == local && a.tag.uri == attr.uri)
-            {
-                return Err(K::Duplicate);
-            }
-            attributes.push(Attribute {
-                tag: attr,
+        let attributes = if raw.is_empty() {
+            Vec::new()
+        } else if raw.len() == 1 {
+            // A lone attribute needs resolution but no duplicate search.
+            let (len, prefix, value, assignment) = raw.pop().expect("one pending attribute");
+            let tag = self.resolve(&assignment[..len], &assignment[..prefix], true)?;
+            alloc::vec![Attribute {
+                tag,
                 value,
-                raw,
-            });
-        }
+                raw: assignment
+            }]
+        } else if (12..=128).contains(&raw.len()) {
+            self.resolve_attributes::<true>(&mut raw)?
+        } else {
+            self.resolve_attributes::<false>(&mut raw)?
+        };
         self.pending = raw;
         self.stack.push(Frame {
             tag: tag.clone(),

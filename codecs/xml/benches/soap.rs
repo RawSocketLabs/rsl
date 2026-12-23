@@ -62,6 +62,7 @@ fn main() {
     scalar_fields();
     namespaces();
     repeated_attributes();
+    attribute_lookup();
     primitives();
 }
 /// Exercise full-width integer formatting and strings larger than the inline buffer.
@@ -263,5 +264,65 @@ fn repeated_attributes() {
                 Rows::decode_exact(bb(bytes)).unwrap()
             });
         }
+    }
+}
+
+/// Isolate prefix lookup, expanded-name comparisons and collision fallback.
+fn attribute_lookup() {
+    use std::fmt::Write;
+
+    let mut declarations = String::new();
+    for i in 0..64 {
+        write!(declarations, " xmlns:p{i:02}='urn:{i}'").unwrap();
+    }
+    for case in ["oldest", "newest", "mixed", "same_local"] {
+        let mut row = String::from("<i");
+        for i in 0..64 {
+            let prefix = match case {
+                "oldest" => 0,
+                "newest" => 63,
+                _ => i,
+            };
+            if case == "same_local" {
+                write!(row, " p{prefix:02}:id='1'").unwrap();
+            } else {
+                write!(row, " p{prefix:02}:a{i:03}='1'").unwrap();
+            }
+        }
+        row.push_str("/>");
+        let input = format!("<r{declarations}>{}</r>", row.repeat(32));
+        bench(&format!("attr_prefix_{case}"), input.len(), || {
+            scan(input.as_bytes());
+        });
+    }
+
+    // Aa and BB contribute the same value to a base-31 fingerprint.
+    let mut collisions = String::from("<r");
+    for i in 0..128 {
+        collisions.push(' ');
+        for bit in 0..7 {
+            collisions.push_str(if i & (1 << bit) == 0 { "Aa" } else { "BB" });
+        }
+        collisions.push_str("='1'");
+    }
+    collisions.push_str("/>");
+    bench("attr_collisions", collisions.len(), || {
+        scan(collisions.as_bytes());
+    });
+
+    for (name, count) in [("early", 1), ("late", 127)] {
+        let mut input = String::from("<r");
+        for i in 0..count {
+            write!(input, " a{i:03}='1'").unwrap();
+        }
+        input.push_str(" a000='2'/>");
+        let reject = || {
+            Reader::new(bb(input.as_bytes()))
+                .next_event()
+                .unwrap_err()
+                .kind
+        };
+        assert_eq!(reject(), xml::ErrorKind::Duplicate);
+        bench(&format!("attr_duplicate_{name}"), input.len(), reject);
     }
 }
