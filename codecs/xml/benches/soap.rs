@@ -63,6 +63,7 @@ fn main() {
     child_dispatch();
     element_names();
     closing_tags();
+    preserved_rows();
     namespaces();
     repeated_attributes();
     attribute_lookup();
@@ -96,6 +97,43 @@ fn scalar_fields() {
     });
 }
 
+/// Measure sibling growth separately from replay of retained scalar spellings.
+fn preserved_rows() {
+    #[xml(fidelity=Fidelity::Preserved)]
+    #[derive(Debug, PartialEq)]
+    struct Rows {
+        row: Vec<Row>,
+    }
+
+    #[xml]
+    #[derive(Debug, PartialEq)]
+    struct Row {
+        x: Vec<u32>,
+    }
+
+    for (case, widths) in [
+        ("small", [4, 4]),
+        ("repeat", [5, 5]),
+        ("wide", [17, 17]),
+        ("uneven", [17, 1]),
+        ("edge", [8, 1]),
+    ] {
+        let pair = widths.map(|width| format!("<row>{}</row>", "<x>0&#49;</x>".repeat(width)));
+        let input = format!("<Rows>{}</Rows>", pair.concat().repeat(64));
+        let bytes = input.as_bytes();
+        let captured = Rows::capture_exact(bytes).unwrap();
+        assert_eq!(captured.to_bytes().unwrap(), bytes);
+        bench(&format!("captureRows_{case}"), bytes.len(), || {
+            Rows::capture_exact(bb(bytes)).unwrap()
+        });
+        if case == "repeat" {
+            bench("replayRows", bytes.len(), || {
+                bb(&captured).to_bytes().unwrap()
+            });
+        }
+    }
+}
+
 /// Include one vendor attribute and one opaque child per device.
 fn vendor_round_trip(n: usize, x: &str, msg: &Envelope) {
     let vendor = x.replace(
@@ -115,6 +153,9 @@ fn vendor_round_trip(n: usize, x: &str, msg: &Envelope) {
         2 * n
     );
     assert_eq!(Envelope::decode_exact(&replay).unwrap(), *msg);
+    bench(&format!("captureVendor{n}"), vendor.len(), || {
+        keep.capture_exact(bb(vendor)).unwrap()
+    });
     bench(&format!("replayVendor{n}"), replay.len(), || {
         bb(&captured).to_bytes().unwrap()
     });

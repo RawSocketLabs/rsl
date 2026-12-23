@@ -254,7 +254,19 @@ impl<'a> Capture<'a> {
         if self.stack.len() > 1 {
             let node = self.stack.pop().unwrap();
             if !ignore && self.fidelity != Fidelity::Exact {
-                let parent = self.stack.last_mut().unwrap();
+                let (parent, ancestors) = self.stack.split_last_mut().unwrap();
+
+                // Wait for the first retained child so leaves never reserve storage.
+                // Predict only the first growth beyond four slots. Clamping a much
+                // wider sibling to eight overallocates on alternating wide and short rows.
+                if parent.children.is_empty() {
+                    if let Some(previous) = ancestors.last().and_then(|n| n.children.last()) {
+                        let width = previous.children.len();
+                        if (5..=8).contains(&width) && previous.tag.name() == parent.tag.name() {
+                            parent.children.reserve_exact(width);
+                        }
+                    }
+                }
                 parent.retained |= node.retained;
                 parent.children.push(node);
             }
@@ -387,5 +399,43 @@ impl<T: XmlElement + XmlEncode> Decoded<'_, T> {
     /// Propagates document encoding failures.
     pub fn to_xml(&self) -> Result<String, EncodeError> {
         XmlEncode::to_xml(self)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{Event, Reader};
+
+    #[test]
+    fn only_repeated_nonleaf_siblings_get_a_bounded_hint() {
+        let Some(Event::Start(row)) = Reader::new(b"<row>").next_event().unwrap() else {
+            panic!()
+        };
+        let Some(Event::Start(other)) = Reader::new(b"<other>").next_event().unwrap() else {
+            panic!()
+        };
+        for (width, next, capacity) in [
+            (4, &row, 4),
+            (5, &row, 5),
+            (8, &row, 8),
+            (9, &row, 4),
+            (64, &row, 4),
+            (5, &other, 4),
+        ] {
+            let mut capture = Capture::new(0);
+            capture.open(&other, 0, &[]);
+            capture.open(&row, 0, &[]);
+            for i in 0..width {
+                capture.open(&other, i, &[]);
+                capture.close(Vec::new(), Fidelity::Preserved, false);
+            }
+            capture.close(Vec::new(), Fidelity::Preserved, false);
+            capture.open(next, 1, &[]);
+            assert_eq!(capture.stack[1].children.capacity(), 0);
+            capture.open(&other, 0, &[]);
+            capture.close(Vec::new(), Fidelity::Preserved, false);
+            assert_eq!(capture.stack[1].children.capacity(), capacity);
+        }
     }
 }

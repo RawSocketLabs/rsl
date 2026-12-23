@@ -6,6 +6,7 @@ use crate::{
     encode::Contents, writer::escape,
 };
 use alloc::{
+    borrow::Cow,
     collections::{BTreeMap, BTreeSet, VecDeque},
     string::String,
     vec::Vec,
@@ -189,11 +190,11 @@ pub(crate) fn contents(
 
 /// Reuse the captured name and namespace declarations. Only new subtrees
 /// need a writer to select prefixes and validate freshly supplied names.
-fn fragments(
-    node: &Node<'_>,
+fn fragments<'a>(
+    node: &Node<'a>,
     value: &dyn XmlEncode,
     options: &crate::Encoder,
-) -> Result<(Vec<u8>, Vec<u8>), E> {
+) -> Result<(Vec<u8>, Cow<'a, [u8]>), E> {
     let mut merge = Merge {
         options,
         raw: None,
@@ -213,10 +214,10 @@ fn fragments(
         return Err(E::UnmatchedOwner);
     }
     if let Some((attrs, body)) = merge.raw {
-        if node.retained || !merge.attrs.is_empty() || !merge.body.is_empty() {
+        if node.retained || merge.text || !merge.attrs.is_empty() || !merge.body.is_empty() {
             return Err(E::UnmatchedOwner);
         }
-        return Ok((attrs, body));
+        return Ok((attrs, Cow::Owned(body)));
     }
     let mut attrs = Vec::new();
     if node.declares {
@@ -234,6 +235,11 @@ fn fragments(
         }),
         preserved,
     ));
+    if merge.text && merge.body.is_empty() {
+        if let Some(raw) = node.text {
+            return Ok((attrs, Cow::Borrowed(raw.as_bytes())));
+        }
+    }
     let body = ordered(
         merge.body,
         node.children
@@ -241,7 +247,7 @@ fn fragments(
             .filter_map(|c| Some((c.position, c.unknown?.as_bytes().to_vec()))),
         preserved,
     );
-    Ok((attrs, body))
+    Ok((attrs, Cow::Owned(body)))
 }
 
 pub(crate) fn binding(attrs: &mut Vec<u8>, p: &str, uri: &str) {
@@ -260,6 +266,15 @@ fn assignment(out: &mut Vec<u8>, text: &str) {
 }
 
 impl Merge<'_> {
+    /// Keep a lone retained scalar in the input until another fragment needs ordering.
+    fn defer_text(&mut self) -> bool {
+        if self.node.text.is_some() && self.node.children.is_empty() && self.body.is_empty() {
+            self.text = true;
+            return true;
+        }
+        false
+    }
+
     fn fresh_prefix(&mut self) -> String {
         'candidate: loop {
             self.prefix += 1;
@@ -281,7 +296,7 @@ impl Contents for Merge<'_> {
         self.options
     }
     fn lexical(&mut self, text: &str) -> Result<(), E> {
-        if self.text && self.node.text.is_some() {
+        if (self.text && self.node.text.is_some()) || self.defer_text() {
             return Ok(());
         }
         let raw = self.node.text.unwrap_or(text);
@@ -301,7 +316,7 @@ impl Contents for Merge<'_> {
         Ok(())
     }
     fn attr(&mut self, n: Name<'_>, text: &str) -> Result<(), E> {
-        if !self.body.is_empty() || !text.chars().all(crate::character) {
+        if self.text || !self.body.is_empty() || !text.chars().all(crate::character) {
             return Err(E::InvalidValue);
         }
         let mut bytes = alloc::vec![b' '];
@@ -349,6 +364,9 @@ impl Contents for Merge<'_> {
     fn text(&mut self, text: &str) -> Result<(), E> {
         if !text.chars().all(crate::character) {
             return Err(E::InvalidValue);
+        }
+        if self.defer_text() {
+            return Ok(());
         }
         let mut bytes = Vec::new();
         if let Some(raw) = self.node.text {
@@ -407,7 +425,59 @@ impl Contents for Merge<'_> {
             bytes.splice(end..end, b" xmlns=\"\"".iter().copied());
             usize::MAX
         };
+
+        // A custom encoder may add a child after emitting a captured scalar.
+        if self.text && self.body.is_empty() {
+            if let Some(raw) = self.node.text {
+                self.body.push((usize::MAX, raw.as_bytes().to_vec()));
+            }
+        }
         self.body.push((position, bytes));
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{Encoder, Event, Reader, capture::Capture};
+
+    fn scalar(raw: &'static str) -> Node<'static> {
+        let Some(Event::Start(element)) = Reader::new(b"<x>").next_event().unwrap() else {
+            panic!()
+        };
+        let mut capture = Capture::new(0);
+        capture.open(&element, 0, &[]);
+        let mut node = capture.stack.pop().unwrap();
+        node.fidelity = Fidelity::Preserved;
+        node.text = Some(raw);
+        node
+    }
+
+    #[test]
+    fn retained_scalar_borrows_the_original_bytes() {
+        for raw in ["", "0&#49;", "<![CDATA[1]]><!--tail-->"] {
+            let node = scalar(raw);
+            let (_, body) = fragments(&node, &1u32, &Encoder::new()).unwrap();
+            assert!(matches!(body, Cow::Borrowed(_)));
+            assert_eq!(body.as_ptr(), raw.as_ptr());
+            assert_eq!(&*body, raw.as_bytes());
+        }
+    }
+
+    #[test]
+    fn deferred_lexical_text_keeps_writer_order_and_validation() {
+        struct Custom;
+        impl XmlEncode for Custom {
+            fn xml_encode(&self, out: &mut ElementWriter<'_>) -> Result<(), E> {
+                out.cdata("first")?;
+                out.text("second")?;
+                assert_eq!(out.attribute("late", &1u8), Err(E::InvalidValue));
+                assert_eq!(out.text("\0"), Err(E::InvalidValue));
+                out.value("extra", &2u8)
+            }
+        }
+        let (_, body) = fragments(&scalar("&#49;"), &Custom, &Encoder::new()).unwrap();
+        assert_eq!(&*body, br#"&#49;<extra xmlns="">2</extra>"#);
     }
 }
