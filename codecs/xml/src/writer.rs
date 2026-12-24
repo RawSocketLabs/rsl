@@ -1,3 +1,4 @@
+pub(crate) mod records;
 use crate::{Encoder, Error, ErrorKind as K, Name, XML, XMLNS, character, encoder::Prefix, ncname};
 use alloc::{borrow::Cow, format, string::String, vec::Vec};
 
@@ -136,6 +137,12 @@ pub struct Writer<'a> {
     /// Whitespace insertions deferred until mixed content is known.
     breaks: Vec<(usize, usize)>,
 
+    /// Reuse child indentation offsets across sibling elements.
+    spare_children: Vec<usize>,
+
+    /// Absolute end of the current output part. Unrestricted for ordinary documents.
+    pub(crate) limit: usize,
+
     /// Output storage.
     out: &'a mut Vec<u8>,
 
@@ -166,11 +173,18 @@ pub(crate) fn escape(out: &mut Vec<u8>, s: &str, attr: bool) {
 /// Subtract serialized bytes before copying a namespace into a detached
 /// subtree. Keep this cold calculation out of the writer's escape loop.
 pub(crate) fn charge_attribute(value: &str, budget: usize) -> Option<usize> {
+    charge_escape(value, budget, true)
+}
+
+/// Check the exact expanded length only when a worst-case escape could overflow.
+pub(crate) fn charge_escape(value: &str, budget: usize, attr: bool) -> Option<usize> {
     value.bytes().try_fold(budget, |left, b| {
         left.checked_sub(match b {
-            b'&' | b'\n' | b'\r' => 5,
-            b'<' | b'>' | b'\t' => 4,
-            b'"' => 6,
+            b'&' | b'\r' => 5,
+            b'<' | b'>' => 4,
+            b'\t' if attr => 4,
+            b'\n' if attr => 5,
+            b'"' if attr => 6,
             _ => 1,
         })
     })
@@ -191,6 +205,23 @@ fn escape_bytes(out: &mut Vec<u8>, bytes: &[u8], attr: bool) {
     }
 }
 
+/// Require room for a fixed part and optionally an escaped value before writing.
+#[inline]
+fn fit(at: usize, limit: usize, fixed: usize, escaped: &str, attr: bool) -> Result<(), Error> {
+    if limit == usize::MAX {
+        return Ok(());
+    }
+    if let Some(left) = limit.checked_sub(at).and_then(|n| n.checked_sub(fixed))
+        && (escaped.len() <= left / 6 || charge_escape(escaped, left, attr).is_some())
+    {
+        return Ok(());
+    }
+    Err(Error {
+        kind: K::Limit,
+        offset: at,
+    })
+}
+
 /// Small prefix lists are faster to scan than to sort and binary search.
 const LINEAR_PREFIX_LIMIT: usize = 8;
 
@@ -200,6 +231,7 @@ impl<'a> Writer<'a> {
     pub fn new(out: &'a mut Vec<u8>) -> Self {
         Self::configured(out, Cow::Owned(Encoder::default()))
     }
+    #[inline]
     pub(crate) fn configured(out: &'a mut Vec<u8>, options: Cow<'a, Encoder>) -> Self {
         if options.declaration {
             out.extend_from_slice(br#"<?xml version="1.0" encoding="UTF-8"?>"#);
@@ -208,6 +240,8 @@ impl<'a> Writer<'a> {
             }
         }
         Self {
+            spare_children: Vec::new(),
+            limit: usize::MAX,
             attributes: Attributes::default(),
             recent: None,
             options,
@@ -245,6 +279,16 @@ impl<'a> Writer<'a> {
         }) else {
             return Err(self.error(K::State));
         };
+        fit(
+            f.offset + 1,
+            self.limit,
+            tag.len()
+                .saturating_add(attrs.len())
+                .saturating_add(body.len())
+                .saturating_add(usize::from(!body.is_empty())),
+            "",
+            false,
+        )?;
         self.out.truncate(f.offset + 1);
         f.origin = Origin::Restored;
         f.name_end = f.offset + 1 + tag.len();
@@ -253,7 +297,7 @@ impl<'a> Writer<'a> {
         self.out.extend_from_slice(tag.as_bytes());
         self.out.extend_from_slice(attrs);
         if !body.is_empty() {
-            self.seal();
+            self.seal::<true>()?;
             self.out.extend_from_slice(body);
         }
         Ok(())
@@ -274,24 +318,53 @@ impl<'a> Writer<'a> {
         Ok(())
     }
 
-    fn seal(&mut self) {
+    /// Specialize ordinary writes so they pay no per-token quota checks.
+    fn budget<const BOUNDED: bool>(&self) -> usize {
+        if BOUNDED { self.limit } else { usize::MAX }
+    }
+
+    fn seal<const BOUNDED: bool>(&mut self) -> Result<(), Error> {
         if let Some(f) = self.stack.last_mut().filter(|f| f.attrs_end == 0) {
+            fit(
+                self.out.len(),
+                if BOUNDED { self.limit } else { usize::MAX },
+                1,
+                "",
+                false,
+            )?;
             self.out.push(b'>');
             f.attrs_end = self.out.len() - 1;
             self.attributes.clear();
         }
+        Ok(())
     }
-    fn binding(out: &mut Vec<u8>, prefix: &str, ns: &str) {
+    fn binding<const BOUNDED: bool>(
+        out: &mut Vec<u8>,
+        limit: usize,
+        prefix: &str,
+        ns: &str,
+    ) -> Result<(), Error> {
+        fit(
+            out.len(),
+            if BOUNDED { limit } else { usize::MAX },
+            10 + prefix.len(),
+            ns,
+            true,
+        )?;
         out.extend_from_slice(b" xmlns:");
         out.extend_from_slice(prefix.as_bytes());
         out.extend_from_slice(b"=\"");
         escape(out, ns, true);
         out.push(b'"');
+        Ok(())
     }
 
     /// The selector and every possible prefix are validated `NCNames`. Reserve
     /// the attribute before appending either component, without a joined string.
-    pub(crate) fn write_selector(&mut self, label: Name<'_>) -> Result<(), crate::EncodeError> {
+    pub(crate) fn write_selector<const BOUNDED: bool>(
+        &mut self,
+        label: Name<'_>,
+    ) -> Result<(), crate::EncodeError> {
         // Restored ancestors may shadow the configured document bindings.
         let root = self
             .stack
@@ -307,21 +380,30 @@ impl<'a> Writer<'a> {
         let mut plan;
         let local;
         let (prefix, pending) = if let Some(index) = root {
-            self.begin_attribute(attr)?;
+            self.begin_attribute::<BOUNDED>(attr)?;
             (self.options.prefixes[index].name.as_str(), Vec::new())
         } else {
             plan = self.value_namespaces();
             local = plan.choose(&self.options, label.namespace)?;
-            self.begin_attribute(attr)?;
+            self.begin_attribute::<BOUNDED>(attr)?;
             (local.as_str(), plan.pending)
         };
+        fit(
+            self.out.len(),
+            self.budget::<BOUNDED>(),
+            prefix.len() + usize::from(!prefix.is_empty()) + label.local.len() + 1,
+            "",
+            false,
+        )?;
         if !prefix.is_empty() {
             self.out.extend_from_slice(prefix.as_bytes());
             self.out.push(b':');
         }
         self.out.extend_from_slice(label.local.as_bytes());
         self.out.push(b'"');
-        self.declare_values(pending);
+        if !pending.is_empty() {
+            self.declare_values(pending)?;
+        }
         Ok(())
     }
 
@@ -356,7 +438,10 @@ impl<'a> Writer<'a> {
         }
         plan
     }
-    pub(crate) fn declare_values(&mut self, bindings: crate::qname::Declarations) {
+    pub(crate) fn declare_values(
+        &mut self,
+        bindings: crate::qname::Declarations,
+    ) -> Result<(), Error> {
         for (p, uri) in bindings {
             // A namespaced attribute may just have emitted this preference.
             if self
@@ -368,9 +453,10 @@ impl<'a> Writer<'a> {
             {
                 continue;
             }
-            Self::binding(self.out, &p, &uri);
+            Self::binding::<true>(self.out, self.limit, &p, &uri)?;
             self.attributes.scalar_prefixes.push(p);
         }
+        Ok(())
     }
 
     fn preferred<'p>(
@@ -419,20 +505,25 @@ impl<'a> Writer<'a> {
     /// # Errors
     /// Rejects invalid names and multiple roots.
     pub fn start<'n>(&mut self, name: impl Into<Name<'n>>) -> Result<(), Error> {
-        let n = name.into();
+        self.open::<false>(name.into())
+    }
+
+    fn open<const BOUNDED: bool>(&mut self, n: Name<'_>) -> Result<(), Error> {
         self.validate(n)?;
         if self.root && self.stack.is_empty() {
             return Err(self.error(K::State));
         }
         self.root = true;
-        self.seal();
+        self.seal::<BOUNDED>()?;
         if self.options.indent > 0
             && let Some(parent) = self.stack.last_mut()
         {
+            if parent.children.capacity() == 0 {
+                parent.children = core::mem::take(&mut self.spare_children);
+            }
             parent.children.push(self.out.len());
         }
         let offset = self.out.len();
-        self.out.push(b'<');
         let mut binding = String::new();
         let mut scope = self.stack.last().and_then(|f| f.scope);
         let origin = match self.stack.last() {
@@ -453,6 +544,27 @@ impl<'a> Writer<'a> {
             XML => Cow::Borrowed("xml"),
             _ => Self::element_prefix(&self.options, preferred),
         };
+        fit(
+            offset,
+            self.budget::<BOUNDED>(),
+            1 + prefix.len() + usize::from(!prefix.is_empty()) + n.local.len(),
+            "",
+            false,
+        )?;
+        // A fresh document with explicit root bindings otherwise grows once
+        // for the name and again for each URI. Reserve the known minimum.
+        if !BOUNDED && self.stack.is_empty() && !self.options.prefixes.is_empty() {
+            let mut size = 2 + n.local.len() + prefix.len() + usize::from(!prefix.is_empty());
+            for p in &self.options.prefixes {
+                if p.root {
+                    size = size.saturating_add(10 + p.name.len() + p.uri.len());
+                }
+            }
+            self.out
+                .try_reserve(size)
+                .map_err(|_| self.error(K::Limit))?;
+        }
+        self.out.push(b'<');
         if !prefix.is_empty() {
             self.out.extend_from_slice(prefix.as_bytes());
             self.out.push(b':');
@@ -462,7 +574,7 @@ impl<'a> Writer<'a> {
         if self.stack.is_empty() {
             for p in &self.options.prefixes {
                 if p.root {
-                    Self::binding(self.out, &p.name, &p.uri);
+                    Self::binding::<BOUNDED>(self.out, self.limit, &p.name, &p.uri)?;
                 }
             }
         }
@@ -470,8 +582,8 @@ impl<'a> Writer<'a> {
             && !preferred.is_some_and(|p| p.root && origin == Origin::Generated)
             && !self.inherits(scope, &prefix, n.namespace)
         {
+            Self::binding::<BOUNDED>(self.out, self.limit, &prefix, n.namespace)?;
             binding = n.namespace.into();
-            Self::binding(self.out, &prefix, n.namespace);
             scope = Some(self.stack.len());
         }
         if self.stack.is_empty() && self.options.prefixes.len() > LINEAR_PREFIX_LIMIT {
@@ -497,7 +609,14 @@ impl<'a> Writer<'a> {
     /// # Errors
     /// Rejects invalid, reserved, duplicate or misplaced attributes.
     pub fn attribute<'n>(&mut self, name: impl Into<Name<'n>>, value: &str) -> Result<(), Error> {
-        let n = name.into();
+        self.write_attribute::<false>(name.into(), value)
+    }
+
+    fn write_attribute<const BOUNDED: bool>(
+        &mut self,
+        n: Name<'_>,
+        value: &str,
+    ) -> Result<(), Error> {
         self.validate(n)?;
         if n.namespace.is_empty() && n.local == "xmlns" {
             return Err(self.error(K::Namespace));
@@ -505,14 +624,15 @@ impl<'a> Writer<'a> {
         if !value.chars().all(character) {
             return Err(self.error(K::Character));
         }
-        self.begin_attribute(n)?;
+        self.begin_attribute::<BOUNDED>(n)?;
+        fit(self.out.len(), self.budget::<BOUNDED>(), 1, value, true)?;
         escape(self.out, value, true);
         self.out.push(b'"');
         Ok(())
     }
 
     /// Reserve a validated attribute and write through the opening quote.
-    fn begin_attribute(&mut self, n: Name<'_>) -> Result<(), Error> {
+    fn begin_attribute<const BOUNDED: bool>(&mut self, n: Name<'_>) -> Result<(), Error> {
         let Some(f) = self
             .stack
             .last_mut()
@@ -545,7 +665,7 @@ impl<'a> Writer<'a> {
                                 .iter()
                                 .any(|p| p == preferred)
                         {
-                            Self::binding(self.out, preferred, ns);
+                            Self::binding::<BOUNDED>(self.out, self.limit, preferred, ns)?;
                         }
                         preferred
                     } else {
@@ -553,15 +673,29 @@ impl<'a> Writer<'a> {
                         while self.options.prefixes.iter().any(|p| p.name == generated) {
                             generated.push('_');
                         }
-                        Self::binding(self.out, &generated, ns);
+                        Self::binding::<BOUNDED>(self.out, self.limit, &generated, ns)?;
                         &generated
                     };
+                fit(
+                    self.out.len(),
+                    self.budget::<BOUNDED>(),
+                    prefix.len() + 2,
+                    "",
+                    false,
+                )?;
                 self.out.push(b' ');
                 self.out.extend_from_slice(prefix.as_bytes());
                 self.out.push(b':');
             }
         }
         let start = self.out.len();
+        fit(
+            start,
+            self.budget::<BOUNDED>(),
+            n.local.len() + 2,
+            "",
+            false,
+        )?;
         self.attributes
             .names
             .push((n.namespace.into(), start..start + n.local.len()));
@@ -577,7 +711,19 @@ impl<'a> Writer<'a> {
         if let Some(frame) = self.stack.last_mut() {
             frame.mixed = true;
         }
-        self.seal();
+        self.seal::<true>()?;
+        if self.limit != usize::MAX {
+            let extra = if self.out.ends_with(b"\r") && text.starts_with('\n') {
+                4
+            } else if (self.out.ends_with(b"]]") && text.starts_with('>'))
+                || (self.out.ends_with(b"]") && text.starts_with("]>"))
+            {
+                3
+            } else {
+                0
+            };
+            fit(self.out.len(), self.limit, text.len() + extra, "", false)?;
+        }
         append_lexical(self.out, text);
         Ok(())
     }
@@ -586,6 +732,10 @@ impl<'a> Writer<'a> {
     /// # Errors
     /// Rejects invalid characters or text outside an element.
     pub fn text(&mut self, text: &str) -> Result<(), Error> {
+        self.write_text::<false>(text)
+    }
+
+    fn write_text<const BOUNDED: bool>(&mut self, text: &str) -> Result<(), Error> {
         if self.stack.is_empty() {
             return Err(self.error(K::State));
         }
@@ -595,11 +745,19 @@ impl<'a> Writer<'a> {
         if let Some(frame) = self.stack.last_mut() {
             frame.mixed = true;
         }
-        self.seal();
+        self.seal::<BOUNDED>()?;
         if self.out.ends_with(b"\r") && text.starts_with('\n') {
+            fit(
+                self.out.len(),
+                self.budget::<BOUNDED>(),
+                5,
+                &text[1..],
+                false,
+            )?;
             self.out.extend_from_slice(b"&#10;");
             escape(self.out, &text[1..], false);
         } else {
+            fit(self.out.len(), self.budget::<BOUNDED>(), 0, text, false)?;
             escape(self.out, text, false);
         }
         Ok(())
@@ -609,19 +767,34 @@ impl<'a> Writer<'a> {
     /// # Errors
     /// Rejects an unmatched end.
     pub fn end(&mut self) -> Result<(), Error> {
-        let f = self.stack.pop().ok_or_else(|| self.error(K::State))?;
+        self.close::<false>()
+    }
+
+    fn close<const BOUNDED: bool>(&mut self) -> Result<(), Error> {
+        let mut f = self.stack.pop().ok_or_else(|| self.error(K::State))?;
         if f.attrs_end == 0 {
             self.attributes.clear();
         }
         if !f.mixed && !f.children.is_empty() {
             let depth = self.stack.len();
             self.breaks
-                .extend(f.children.into_iter().map(|i| (i, depth + 1)));
+                .extend(f.children.drain(..).map(|i| (i, depth + 1)));
             self.breaks.push((self.out.len(), depth));
+            if f.children.capacity() > self.spare_children.capacity() {
+                self.spare_children = f.children;
+            }
         }
         if f.attrs_end == 0 && !self.options.expand {
+            fit(self.out.len(), self.budget::<BOUNDED>(), 2, "", false)?;
             self.out.extend_from_slice(b"/>");
         } else {
+            fit(
+                self.out.len(),
+                self.budget::<BOUNDED>(),
+                f.name_end - f.offset + 2 + usize::from(f.attrs_end == 0),
+                "",
+                false,
+            )?;
             if f.attrs_end == 0 {
                 self.out.push(b'>');
             }
@@ -635,28 +808,49 @@ impl<'a> Writer<'a> {
     /// Release the output buffer after checking document completeness.
     /// # Errors
     /// Requires one closed root.
+    #[inline]
     pub fn finish(mut self) -> Result<(), Error> {
         if self.root && self.stack.is_empty() {
-            if !self.breaks.is_empty() {
-                self.breaks.sort_unstable();
-                let start = self.breaks[0].0;
-                let tail = self.out.split_off(start);
-                let mut prev = start;
-                for (at, depth) in self.breaks {
-                    self.out.extend_from_slice(&tail[prev - start..at - start]);
-                    self.out.push(b'\n');
-                    self.out.extend(core::iter::repeat_n(
-                        b' ',
-                        depth * usize::from(self.options.indent),
-                    ));
-                    prev = at;
-                }
-                self.out.extend_from_slice(&tail[prev - start..]);
+            if self.breaks.is_empty() {
+                return Ok(());
             }
-            Ok(())
+            self.layout()
         } else {
             Err(self.error(K::Incomplete))
         }
+    }
+
+    /// Resolve deferred breaks within a completed document or a single record.
+    fn layout(&mut self) -> Result<(), Error> {
+        if self.breaks.is_empty() {
+            return Ok(());
+        }
+        let width = usize::from(self.options.indent);
+        let mut source = self.out.len();
+        let mut dest = source;
+        for &(_, depth) in &self.breaks {
+            dest = depth
+                .checked_mul(width)
+                .and_then(|n| n.checked_add(1))
+                .and_then(|n| dest.checked_add(n))
+                .filter(|&n| n <= self.limit)
+                .ok_or_else(|| self.error(K::Limit))?;
+        }
+
+        // All insertions move bytes to the right. Expand from the end so
+        // the unread prefix stays intact, including any wrapper start tags.
+        self.breaks.sort_unstable();
+        self.out.resize(dest, 0);
+        for (at, depth) in self.breaks.drain(..).rev() {
+            dest -= source - at;
+            self.out.copy_within(at..source, dest);
+            source = at;
+            let spaces = width * depth;
+            self.out[dest - spaces..dest].fill(b' ');
+            dest -= spaces + 1;
+            self.out[dest] = b'\n';
+        }
+        Ok(())
     }
 }
 

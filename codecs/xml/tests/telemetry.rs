@@ -234,3 +234,66 @@ fn incremental_soap_preserves_scopes_at_every_split() {
     stream.receive(FAULT).unwrap();
     assert_eq!(stream.finish().unwrap_err(), xml::DecodeError::Missing);
 }
+
+#[test]
+fn incremental_encoding_matches_the_soap_document_with_rotating_buffers() {
+    let document = Envelope::decode_exact(REPORT).unwrap();
+    let Reply::Report { sequence, reading } = &document.body else {
+        panic!()
+    };
+    for encoder in [
+        Encoder::new(),
+        Encoder::new()
+            .declaration(true)
+            .indent(2)
+            .expand_empty(true)
+            .root_prefix(SOAP, "s")
+            .unwrap()
+            .root_prefix(SERVICE, "t")
+            .unwrap()
+            .prefix(xml::XSI, "i")
+            .unwrap(),
+    ] {
+        let expected = encoder.to_vec(&document).unwrap();
+        let mut rows = encoder
+            .records::<Reading>()
+            .under([(SOAP, "Envelope"), (SOAP, "Body"), (SERVICE, "Report")])
+            .build()
+            .unwrap();
+        rows.attribute("sequence", sequence).unwrap();
+        let mut assembled = Vec::new();
+        for (i, row) in reading.iter().enumerate() {
+            let mut out = vec![0xff; i + 1];
+            rows.encode_into(row, &mut out).unwrap();
+            assert!(out[..=i].iter().all(|b| *b == 0xff));
+            assembled.extend_from_slice(&out[i + 1..]);
+            assert!(expected.starts_with(&assembled));
+            assert_eq!((rows.bytes(), rows.records()), (assembled.len(), i + 1));
+        }
+        rows.finish_into(&mut assembled).unwrap();
+        assert_eq!(assembled, expected);
+        assert_eq!(rows.bytes(), assembled.len());
+        assert_eq!(Envelope::decode_exact(&assembled).unwrap(), document);
+        let mut stream = Decoder::default()
+            .records::<Reading>()
+            .under([(SOAP, "Envelope"), (SOAP, "Body"), (SERVICE, "Report")])
+            .build()
+            .unwrap();
+        let mut seen = Vec::new();
+        for byte in assembled.chunks(1) {
+            stream.receive(byte).unwrap();
+            while let Some(row) = stream.next_owned().unwrap() {
+                seen.push(row);
+            }
+        }
+        assert_eq!(&seen, reading);
+        assert_eq!(
+            stream
+                .finish()
+                .unwrap()
+                .attribute::<u64>("sequence")
+                .unwrap(),
+            *sequence
+        );
+    }
+}

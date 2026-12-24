@@ -303,6 +303,73 @@ metadata. A single record or outer token must fit. Parser tables, allocated
 capacity and caller-owned values add memory beyond those budgets. See the
 30,000-row `large_inventory` example for an end-to-end import.
 
+## Write records into reusable buffers
+
+Use the same path and record type on output. The encoder holds the open
+wrapper names and namespace bindings. A successful first append includes
+the opening tags. Each later append adds one record. Finish once, even if
+the source produced no records.
+
+```rust
+fn main() -> Result<(), Box<dyn std::error::Error>> {
+    use std::io::Write;
+    use xml::{Encoder, xml};
+
+    const NS: &str = "urn:warehouse:inventory:1";
+    #[xml(ns = NS)]
+    struct Stock {
+        #[xml(attribute)]
+        sequence: u32,
+
+        #[xml(name = "Units")]
+        units: u32,
+    }
+
+    let count = 30_000u32;
+    let mut rows = Encoder::new().root_prefix(NS, "w")?
+        .records::<Stock>()
+        .under([(NS, "Inventory")])
+        .window_bytes(16 * 1024)
+        .build()?;
+    rows.attribute("count", &count)?;
+    let mut out = Vec::with_capacity(64 * 1024);
+    let mut destination = std::io::sink();
+    for sequence in 1..=count {
+        let row = Stock { sequence, units: sequence % 100 };
+        rows.encode_into(&row, &mut out)?;
+        if out.len() >= 64 * 1024 {
+            destination.write_all(&out)?;
+            out.clear();
+        }
+    }
+    assert_eq!(rows.records(), count as usize);
+    rows.finish_into(&mut out)?;
+    destination.write_all(&out)?;
+    destination.flush()?;
+    Ok(())
+}
+```
+
+For SOAP use `.records::<Reading>().under([(SOAP, "Envelope"),
+(SOAP, "Body"), (SERVICE, "Report")])`. Set Report attributes before
+the first record. Root bindings from `root_prefix` remain available inside
+every record. Use `Writer` or a complete envelope model for sibling headers
+or attributes on outer wrappers.
+
+Each returned encoding error leaves the destination and counters unchanged.
+You can fix a rejected value and try again. After an append succeeds, a
+short transport write must resume at the unsent byte offset. Re-encoding
+would duplicate the record. Abort the transport if cancellation leaves
+the sent length unknown. Stage the document externally for atomic delivery.
+
+The byte window defaults to 8 MiB and applies separately to the opener,
+each record including its indentation, and the closing tags. An empty
+document must fit in one window. The first append can use two windows.
+Flush the caller's buffer independently. `rows.bytes()` counts XML appended
+across all buffers. Scalar conversion scratch and allocator overhead are
+additional. The encoder runs each record's protocol checks by default.
+The application checks counts and other invariants of the enclosing batch.
+
 ## Receive a stream
 
 For a complete HTTP body use `decode_exact`. For concatenated messages drain

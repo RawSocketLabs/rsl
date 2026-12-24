@@ -86,10 +86,18 @@ pub fn to_vec<T: XmlEncode + XmlElement>(value: &T) -> Result<Vec<u8>, EncodeErr
 
 /// Hide the output buffer lifetime and expose only balanced operations.
 pub(crate) trait Contents {
+    /// Available staging space for captured attributes and child fragments.
+    fn replay_budget(&self) -> usize {
+        usize::MAX
+    }
+    /// Prepare CDATA unless retained lexical content already supplies it.
+    fn cdata(&self, text: &str) -> Result<String, EncodeError> {
+        crate::lexical::cdata(text, self.replay_budget())
+    }
     fn options(&self) -> &crate::Encoder;
     fn selector(&mut self, label: Name<'_>) -> Result<(), EncodeError>;
     fn namespaces(&self) -> crate::qname::Plan;
-    fn declare(&mut self, bindings: crate::qname::Declarations);
+    fn declare(&mut self, bindings: crate::qname::Declarations) -> Result<(), EncodeError>;
     fn lexical(&mut self, text: &str) -> Result<(), EncodeError>;
     fn restore(&mut self, _tag: &str, _attrs: &[u8], _body: &[u8]) -> Result<(), EncodeError> {
         Err(EncodeError::UnmatchedOwner)
@@ -100,13 +108,13 @@ pub(crate) trait Contents {
 }
 impl Contents for Writer<'_> {
     fn selector(&mut self, label: Name<'_>) -> Result<(), EncodeError> {
-        self.write_selector(label)
+        self.write_selector::<false>(label)
     }
     fn namespaces(&self) -> crate::qname::Plan {
         self.value_namespaces()
     }
-    fn declare(&mut self, bindings: crate::qname::Declarations) {
-        self.declare_values(bindings);
+    fn declare(&mut self, bindings: crate::qname::Declarations) -> Result<(), EncodeError> {
+        Ok(self.declare_values(bindings)?)
     }
     fn options(&self) -> &crate::Encoder {
         &self.options
@@ -190,7 +198,7 @@ impl ElementWriter<'_> {
         ValueWriter::render(value, self.writer, |writer, text, plan| {
             writer.attr(name.into(), text)?;
             if !plan.is_empty() {
-                writer.declare(plan);
+                writer.declare(plan)?;
             }
             Ok(())
         })
@@ -202,7 +210,7 @@ impl ElementWriter<'_> {
     pub fn text<T: XmlEncodeValue + ?Sized>(&mut self, value: &T) -> Result<(), EncodeError> {
         ValueWriter::render(value, self.writer, |writer, text, plan| {
             if !plan.is_empty() {
-                writer.declare(plan);
+                writer.declare(plan)?;
             }
             writer.text(text)
         })
@@ -213,9 +221,9 @@ impl ElementWriter<'_> {
     /// Reports invalid values and XML characters.
     pub fn cdata<T: XmlEncodeValue + ?Sized>(&mut self, value: &T) -> Result<(), EncodeError> {
         ValueWriter::render(value, self.writer, |writer, text, plan| {
-            let body = crate::lexical::cdata(text)?;
+            let body = writer.cdata(text)?;
             if !plan.is_empty() {
-                writer.declare(plan);
+                writer.declare(plan)?;
             }
             writer.lexical(&body)
         })

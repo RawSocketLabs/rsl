@@ -137,6 +137,8 @@ pub(crate) fn main() -> Result<(), Box<dyn std::error::Error>> {
     let checked = encoder.to_vec(&batch)?;
     Inventory::decode_exact(&checked)?.validate()?;
 
+    compare_exports(&encoder, &batch)?;
+
     // A protocol violation is still representable. A damaged closing tag is not.
     batch.stock.last_mut().unwrap().sequence = 1;
     assert!(encoder.to_vec(&batch).is_err());
@@ -149,5 +151,38 @@ pub(crate) fn main() -> Result<(), Box<dyn std::error::Error>> {
         "{} bytes, {rows} stock records, {total} units",
         bytes.len()
     )?;
+    Ok(())
+}
+
+/// The reference holds all bytes for comparison. A transport can discard
+/// each batch once the write completes.
+fn compare_exports(encoder: &Encoder, batch: &Inventory) -> Result<(), Box<dyn std::error::Error>> {
+    // Export batches into a reusable buffer. Compare each flushed suffix
+    // with the independent whole-document call before releasing it.
+    for indent in [0, 2] {
+        let settings = encoder.clone().indent(indent);
+        let expected = settings.to_vec(batch)?;
+        let mut export = settings
+            .records::<Stock>()
+            .under([(NS, "Inventory")])
+            .window_bytes(16 * 1024)
+            .build()?;
+        export.attribute("count", &batch.count)?;
+        let mut out = Vec::new();
+        let mut sent = 0;
+        for stock in &batch.stock {
+            export.encode_into(stock, &mut out)?;
+            if out.len() >= 64 * 1024 {
+                assert_eq!(out, expected[sent..export.bytes()]);
+                sent = export.bytes();
+                out.clear();
+            }
+        }
+        assert_eq!(export.records(), batch.count as usize);
+        export.finish_into(&mut out)?;
+        assert_eq!(out, expected[sent..]);
+        assert_eq!(export.bytes(), expected.len());
+    }
+
     Ok(())
 }

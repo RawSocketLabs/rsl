@@ -52,6 +52,7 @@ def main():
     parser.add_argument("after", type=Path)
     parser.add_argument("--pairs", type=int, default=5)
     scope = parser.add_mutually_exclusive_group()
+    scope.add_argument("--record-encode-only", action="store_true")
     scope.add_argument("--records-only", action="store_true")
     scope.add_argument("--service-only", action="store_true")
     scope.add_argument("--xsi-only", action="store_true")
@@ -65,6 +66,8 @@ def main():
     if args.pairs < 1:
         parser.error("--pairs must be positive")
     flags = []
+    if args.record_encode_only:
+        flags.append("--record-encode-only")
     if args.records_only:
         flags.append("--records-only")
     if args.replay_only:

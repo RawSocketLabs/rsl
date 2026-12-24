@@ -91,6 +91,7 @@ pub use encode::{ElementWriter, XmlEncode, to_vec};
 pub use reader::{Attribute, Element, Event, Limits, Reader, Tag};
 pub use scalar::{ValueError, ValueWriter, XmlDecodeValue, XmlEncodeValue};
 pub use writer::Writer;
+pub use writer::records::{RecordEncoder, RecordEncoderBuilder};
 
 const XML: &str = "http://www.w3.org/XML/1998/namespace";
 const XMLNS: &str = "http://www.w3.org/2000/xmlns/";

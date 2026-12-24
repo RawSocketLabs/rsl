@@ -15,8 +15,37 @@ use alloc::{
 /// Output fragment and its original position when available.
 type Part = (usize, Vec<u8>);
 
+/// Remaining serialized bytes for a captured record. Deduct retained and
+/// regenerated fragments before copying them, including their XML punctuation.
+struct Budget(usize);
+
+impl Budget {
+    fn take(&mut self, bytes: usize) -> Result<(), E> {
+        if self.0 != usize::MAX {
+            self.0 = self.0.checked_sub(bytes).ok_or(E::InsufficientCapacity)?;
+        }
+        Ok(())
+    }
+
+    fn escaped(&mut self, text: &str, attr: bool) -> Result<(), E> {
+        if self.0 != usize::MAX {
+            self.0 =
+                crate::writer::charge_escape(text, self.0, attr).ok_or(E::InsufficientCapacity)?;
+        }
+        Ok(())
+    }
+
+    fn binding(&mut self, prefix: &str, uri: &str) -> Result<(), E> {
+        self.take(9 + prefix.len() + usize::from(!prefix.is_empty()))?;
+        self.escaped(uri, true)
+    }
+}
+
 /// One level of buffered output, allowing lexical order to differ from field order.
 struct Merge<'a> {
+    /// Shared allowance for attributes, body and descendant markup.
+    budget: Budget,
+
     /// Opaque choice payload, mutually exclusive with modeled content.
     raw: Option<(Vec<u8>, Vec<u8>)>,
 
@@ -219,7 +248,12 @@ pub(crate) fn contents(
     if out.name() != node.tag.name() {
         return Err(E::UnmatchedOwner);
     }
-    let (attrs, body) = fragments(node, value, out.writer.options())?;
+    let (attrs, body) = fragments(
+        node,
+        value,
+        out.writer.options(),
+        out.writer.replay_budget(),
+    )?;
     out.writer.restore(node.tag.qualified, &attrs, &body)
 }
 
@@ -229,11 +263,26 @@ fn fragments<'a>(
     node: &Node<'a>,
     value: &dyn XmlEncode,
     options: &crate::Encoder,
+    limit: usize,
 ) -> Result<(Vec<u8>, Cow<'a, [u8]>), E> {
     if node.detached {
         return Err(E::UnmatchedOwner);
     }
+    let mut budget = Budget(limit);
+    if limit != usize::MAX {
+        for (_, attr, known) in &node.attributes {
+            if !known {
+                budget.take(1 + attr.raw.len())?;
+            }
+        }
+        for child in &node.children {
+            if let Some(raw) = child.unknown {
+                budget.take(raw.len())?;
+            }
+        }
+    }
     let mut merge = Merge::new(node, options);
+    merge.budget = budget;
     value.xml_encode(&mut ElementWriter {
         name: node.tag.name(),
         writer: &mut merge,
@@ -250,10 +299,12 @@ fn fragments<'a>(
     let mut attrs = Vec::new();
     if node.declares {
         for (p, uri) in &node.context.as_ref().unwrap().local {
+            merge.budget.binding(p, uri)?;
             binding(&mut attrs, p, uri);
         }
     }
     for (p, uri) in &merge.extra {
+        merge.budget.binding(p, uri)?;
         binding(&mut attrs, p, uri);
     }
     let preserved = node.fidelity == Fidelity::Preserved;
@@ -304,6 +355,7 @@ impl<'a> Merge<'a> {
     fn new(node: &'a Node<'a>, options: &'a crate::Encoder) -> Self {
         Self {
             options,
+            budget: Budget(usize::MAX),
             raw: None,
             node,
             children: Children::new(&node.children),
@@ -369,8 +421,11 @@ impl<'a> Merge<'a> {
                 return Err(E::InvalidValue);
             }
             if preserve {
+                self.budget.take(1 + a.raw.len())?;
                 bytes.extend_from_slice(a.raw.as_bytes());
             } else {
+                self.budget.take(4 + a.tag.qualified.len())?;
+                self.budget.escaped(text, true)?;
                 bytes.extend_from_slice(a.tag.qualified.as_bytes());
                 assignment(&mut bytes, text);
             }
@@ -384,11 +439,18 @@ impl<'a> Merge<'a> {
             {
                 return Err(E::InvalidValue);
             }
+            self.budget.take(4 + n.local.len())?;
+            self.budget.escaped(text, true)?;
             match n.namespace {
                 "" => (),
-                crate::XML => bytes.extend_from_slice(b"xml:"),
+                crate::XML => {
+                    self.budget.take(4)?;
+                    bytes.extend_from_slice(b"xml:");
+                }
                 uri => {
                     let prefix = self.fresh_prefix();
+                    self.budget.binding(&prefix, uri)?;
+                    self.budget.take(prefix.len() + 1)?;
                     bytes.clear();
                     binding(&mut bytes, &prefix, uri);
                     bytes.push(b' ');
@@ -406,6 +468,18 @@ impl<'a> Merge<'a> {
 }
 
 impl Contents for Merge<'_> {
+    fn replay_budget(&self) -> usize {
+        self.budget.0
+    }
+    fn cdata(&self, text: &str) -> Result<String, E> {
+        if self.node.text.is_some() {
+            if !text.chars().all(crate::character) {
+                return Err(E::InvalidValue);
+            }
+            return Ok(String::new());
+        }
+        crate::lexical::cdata(text, self.budget.0)
+    }
     fn namespaces(&self) -> crate::qname::Plan {
         let mut plan = crate::qname::Plan::default();
         plan.open = !self.text && self.body.is_empty();
@@ -421,8 +495,9 @@ impl Contents for Merge<'_> {
         plan.active.extend(self.extra.iter().cloned());
         plan
     }
-    fn declare(&mut self, bindings: crate::qname::Declarations) {
+    fn declare(&mut self, bindings: crate::qname::Declarations) -> Result<(), E> {
         self.extra.extend(bindings);
+        Ok(())
     }
 
     fn options(&self) -> &crate::Encoder {
@@ -433,6 +508,7 @@ impl Contents for Merge<'_> {
             return Ok(());
         }
         let raw = self.node.text.unwrap_or(text);
+        self.budget.take(raw.len())?;
         if let Some((usize::MAX, bytes)) = self.body.last_mut() {
             crate::writer::append_lexical(bytes, raw);
         } else {
@@ -445,6 +521,8 @@ impl Contents for Merge<'_> {
         if tag != self.node.tag.qualified || self.raw.is_some() {
             return Err(E::UnmatchedOwner);
         }
+        self.budget.take(attrs.len())?;
+        self.budget.take(body.len())?;
         self.raw = Some((attrs.to_vec(), body.to_vec()));
         Ok(())
     }
@@ -474,7 +552,7 @@ impl Contents for Merge<'_> {
         }
         text.push_str(label.local);
         self.merge_attribute(attr, &text, false)?;
-        self.declare(plan.pending);
+        self.declare(plan.pending)?;
         Ok(())
     }
     fn text(&mut self, text: &str) -> Result<(), E> {
@@ -489,8 +567,10 @@ impl Contents for Merge<'_> {
             if self.text {
                 return Ok(());
             }
+            self.budget.take(raw.len())?;
             bytes.extend_from_slice(raw.as_bytes());
         } else {
+            self.budget.escaped(text, false)?;
             escape(&mut bytes, text, false);
         }
         self.text = true;
@@ -509,13 +589,14 @@ impl Contents for Merge<'_> {
         if let Some(child) = child
             && !child.detached
         {
-            let (attrs, body) = fragments(child, value, self.options)?;
+            let (attrs, body) = fragments(child, value, self.options, self.budget.0)?;
             let tag = child.tag.qualified.as_bytes();
             let empty = body.is_empty() && !self.options.expand;
+            let len =
+                tag.len() + attrs.len() + 3 + if empty { 0 } else { body.len() + tag.len() + 2 };
+            self.budget.take(len)?;
             let bytes = self.child_buffer(child.position);
-            bytes.reserve(
-                tag.len() + attrs.len() + 3 + if empty { 0 } else { body.len() + tag.len() + 2 },
-            );
+            bytes.reserve(len);
             bytes.push(b'<');
             bytes.extend_from_slice(tag);
             bytes.extend_from_slice(&attrs);
@@ -545,8 +626,15 @@ impl Contents for Merge<'_> {
             prefix.root = false;
         }
         let mut writer = Writer::configured(&mut bytes, Cow::Owned(options));
-        writer.element(n, value)?;
+        self.budget.take(b" xmlns=\"\"".len())?;
+        writer.limit = self.budget.0;
+        if writer.limit == usize::MAX {
+            writer.element(n, value)?;
+        } else {
+            writer.bounded_element(n, value)?;
+        }
         writer.finish()?;
+        self.budget.take(bytes.len())?;
 
         // Newly emitted subtrees must not inherit an input default namespace.
         let end = bytes
@@ -560,6 +648,7 @@ impl Contents for Merge<'_> {
             && self.body.is_empty()
             && let Some(raw) = self.node.text
         {
+            self.budget.take(raw.len())?;
             self.body.push((usize::MAX, raw.as_bytes().to_vec()));
         }
         self.next_position = usize::MAX;
@@ -647,7 +736,7 @@ mod tests {
     fn retained_scalar_borrows_the_original_bytes() {
         for raw in ["", "0&#49;", "<![CDATA[1]]><!--tail-->"] {
             let node = scalar(raw);
-            let (_, body) = fragments(&node, &1u32, &Encoder::new()).unwrap();
+            let (_, body) = fragments(&node, &1u32, &Encoder::new(), usize::MAX).unwrap();
             assert!(matches!(body, Cow::Borrowed(_)));
             assert_eq!(body.as_ptr(), raw.as_ptr());
             assert_eq!(&*body, raw.as_bytes());
@@ -666,7 +755,7 @@ mod tests {
                 out.value("extra", &2u8)
             }
         }
-        let (_, body) = fragments(&scalar("&#49;"), &Custom, &Encoder::new()).unwrap();
+        let (_, body) = fragments(&scalar("&#49;"), &Custom, &Encoder::new(), usize::MAX).unwrap();
         assert_eq!(&*body, br#"&#49;<extra xmlns="">2</extra>"#);
     }
 }

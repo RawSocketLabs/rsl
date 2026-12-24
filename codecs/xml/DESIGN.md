@@ -675,7 +675,7 @@ prefixes. Keep the core sans I/O, safe Rust and `no_std + alloc`.
 
 ### Incremental typed record encoding
 
-**Approved design, pending implementation.** Build one document from a chain of wrapper
+Build one document from a chain of wrapper
 elements and zero or more typed direct children. The caller owns the output
 buffer, chooses when to send it and supplies the document boundary. No new
 derive syntax, transport traits or runtime dependencies.

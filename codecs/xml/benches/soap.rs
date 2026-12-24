@@ -60,6 +60,10 @@ fn main() {
         return;
     }
     println!("case bytes median_ns min_ns max_ns");
+    if std::env::args().any(|arg| arg == "--record-encode-only") {
+        record_encoding();
+        return;
+    }
     if std::env::args().any(|arg| arg == "--records-only") {
         records();
         return;
@@ -106,6 +110,7 @@ fn main() {
         return;
     }
     records();
+    record_encoding();
     stream_dispatch();
     receive_buffers();
     messages();
@@ -1354,4 +1359,75 @@ fn records() {
     bench("records_bytewise", small.len(), || {
         record_total::<false, false>(bb(small.as_bytes()), 1)
     });
+}
+
+/// Return delivered bytes without accumulating them at the sink.
+fn write_records<const FIRST: bool>(
+    encoder: &xml::Encoder,
+    report: &Envelope,
+    threshold: usize,
+    mut drain: impl FnMut(&[u8]),
+) -> usize {
+    let mut rows = encoder
+        .records::<Device>()
+        .under([(SOAP, "Envelope"), (SOAP, "Body")])
+        .window_bytes(16 * 1024)
+        .build()
+        .unwrap();
+    let mut out = Vec::new();
+    for device in &report.body.devices {
+        rows.encode_into(device, &mut out).unwrap();
+        if FIRST {
+            drain(&out);
+            return rows.bytes();
+        }
+        if out.len() >= threshold {
+            drain(&out);
+            out.clear();
+        }
+    }
+    rows.finish_into(&mut out).unwrap();
+    drain(&out);
+    rows.bytes()
+}
+
+fn discard(bytes: &[u8]) {
+    bb(bytes);
+}
+
+fn record_encoding() {
+    let report = Envelope::decode_exact(device_report(12_000).as_bytes()).unwrap();
+    for indent in [0, 2] {
+        let encoder = xml::Encoder::new()
+            .root_prefix(SOAP, "s")
+            .unwrap()
+            .root_prefix(DEVICE, "d")
+            .unwrap()
+            .indent(indent);
+        let expected = encoder.to_vec(&report).unwrap();
+        let first = write_records::<true>(&encoder, &report, 1, |part| {
+            assert!(expected.starts_with(part));
+        });
+        bench(&format!("write_records_first_{indent}"), first, || {
+            write_records::<true>(&encoder, bb(&report), 1, discard)
+        });
+        bench(
+            &format!("write_records_whole_{indent}"),
+            expected.len(),
+            || encoder.to_vec(bb(&report)).unwrap(),
+        );
+        for threshold in [1, 65536] {
+            let mut wire = Vec::new();
+            let size = write_records::<false>(&encoder, &report, threshold, |part| {
+                wire.extend_from_slice(part);
+            });
+            assert_eq!(wire, expected);
+            assert_eq!(size, expected.len());
+            bench(
+                &format!("write_records_drain_{threshold}_{indent}"),
+                size,
+                || write_records::<false>(&encoder, bb(&report), threshold, discard),
+            );
+        }
+    }
 }

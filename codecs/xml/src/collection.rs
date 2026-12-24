@@ -116,7 +116,7 @@ impl<T: XmlEncodeValue> ListGroup<'_, T> {
         join(&mut text, self.items, self.sep, out.writer, &mut plan)?;
         out.writer.attr(name, &text)?;
         if let Some(plan) = plan {
-            out.writer.declare(plan.pending);
+            out.writer.declare(plan.pending)?;
         }
         Ok(())
     }
@@ -130,7 +130,7 @@ impl<T: XmlEncodeValue> crate::XmlEncode for ListGroup<'_, T> {
             if crate::invalid_character(&text).is_some() {
                 return Err(EncodeError::InvalidValue);
             }
-            out.writer.declare(plan.pending);
+            out.writer.declare(plan.pending)?;
         }
         out.writer.text(&text)
     }

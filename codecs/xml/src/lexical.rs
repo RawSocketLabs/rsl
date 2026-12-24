@@ -136,9 +136,23 @@ impl<T> XmlEncode for Preserved<'_, T> {
     }
 }
 
-pub(crate) fn cdata(text: &str) -> Result<alloc::string::String, EncodeError> {
+pub(crate) fn cdata(text: &str, limit: usize) -> Result<alloc::string::String, EncodeError> {
     if !text.chars().all(crate::character) {
         return Err(EncodeError::InvalidValue);
+    }
+    // Bound the serialized spelling before either replacement can allocate.
+    if limit != usize::MAX {
+        let mut left = limit
+            .checked_sub("<![CDATA[]]>".len())
+            .and_then(|n| n.checked_sub(text.len()))
+            .ok_or(EncodeError::InsufficientCapacity)?;
+        for (pattern, replacement) in [("]]>", "]]]]><![CDATA[>"), ("\r", "]]>&#13;<![CDATA[")] {
+            for _ in text.matches(pattern) {
+                left = left
+                    .checked_sub(replacement.len() - pattern.len())
+                    .ok_or(EncodeError::InsufficientCapacity)?;
+            }
+        }
     }
     let body = text
         .replace("]]>", "]]]]><![CDATA[>")

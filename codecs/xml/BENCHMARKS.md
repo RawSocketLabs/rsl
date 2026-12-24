@@ -5,8 +5,9 @@ Run from the workspace root with the pinned toolchain. The release-mode
 correctness tests before interpreting changes.
 
 ```sh
-cargo test --locked -p xml --lib --test records --test stream --test telemetry --test xsi_type --test qname
+cargo test --locked -p xml --lib --test records --test record_encoding --test stream --test telemetry --test xsi_type --test qname
 cargo bench --locked -p xml --bench soap -- --records-only
+cargo bench --locked -p xml --bench soap -- --record-encode-only
 cargo bench --locked -p xml --bench soap -- --service-only
 cargo bench --locked -p xml --bench soap -- --receive-only
 cargo bench --locked -p xml --bench soap -- --scanner-only
@@ -28,6 +29,8 @@ Read the case before converting the byte column to throughput.
 
 | Cases | Workload |
 | --- | --- |
+| `write_records_first_{0,2}` | Build an encoder and emit the SOAP opener plus the first device. Bytes count that prefix only. The final number gives spaces per indentation level. |
+| `write_records_whole_*`, `write_records_drain_{1,65536}_*` | Encode 12,000 prebuilt devices, compact or indented. Compare whole-document allocation with per-record and 64 KiB drains into a black-box sink. Check byte equality before timing. Use `--record-encode-only` with the benchmark and comparison tool. |
 | `records_whole`, `records_{copy,direct}_{37,8192}` | A 12,000-device SOAP body. Decode and sum all serial numbers. The incremental cases include a 16 KiB window and finalization. Both paths copy from a slice to isolate decoder costs. |
 | `records_first_{copy,direct}` | Create the stream, supply 512 bytes and consume just the first device. This measures latency before EOF. |
 | `records_bytewise` | A 32-device document split at every byte to expose repeated scanning. Use `--records-only` with the benchmark or comparison tool. |
@@ -49,6 +52,13 @@ Read the case before converting the byte column to throughput.
 | `attr_strict_256`, `attr_capture_256` | 256 one-attribute rows, with unknown-name rejection or preserved capture |
 | `writer_*`, `attr*`, `close_*` | Attribute width, collisions, recovery, namespace lookup and closing tags |
 | `validate*`, `scan*`, `document*`, `navigate*` | Character checks, event walking, indexing and lookup in an already built index |
+
+The encoder unit test `retained_capacity_is_independent_of_record_count`
+compares high-water buffer and layout capacities at 30,000 and 300,000
+records with fixed-size batches. Use a separate allocation probe around
+`write_records` and `Encoder::to_vec` to measure transient allocations.
+Build the report and encoder before counting, drop the output before
+stopping, and exclude the correctness pass and all transport I/O.
 
 ## Compare two revisions
 
