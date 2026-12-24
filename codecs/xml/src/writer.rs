@@ -154,20 +154,75 @@ pub struct Writer<'a> {
 }
 
 pub(crate) fn escape(out: &mut Vec<u8>, s: &str, attr: bool) {
-    if s.len() < 32 {
+    if s.len() < EDGE {
         return escape_bytes(out, s.as_bytes(), attr);
     }
-    out.reserve(s.len());
-    // Only ASCII bytes need escaping. A block may split a UTF-8 sequence.
-    for block in s.as_bytes().chunks(crate::SCAN_BLOCK) {
-        if crate::any_byte(block, |b| {
-            matches!(b, b'&' | b'<' | b'>' | b'\r') || attr && matches!(b, b'"' | b'\n' | b'\t')
-        }) {
-            escape_bytes(out, block, attr);
-        } else {
+    if attr {
+        escape_value::<true>(out, s.as_bytes());
+    } else {
+        escape_value::<false>(out, s.as_bytes());
+    }
+}
+
+/// Minimum clean run worth copying separately from an escaped region.
+const EDGE: usize = 32;
+
+fn needs_escape<const ATTR: bool>(block: &[u8]) -> bool {
+    crate::any_byte(block, |b| {
+        matches!(b, b'&' | b'<' | b'>' | b'\r') || ATTR && matches!(b, b'"' | b'\n' | b'\t')
+    })
+}
+
+fn escape_value<const ATTR: bool>(out: &mut Vec<u8>, bytes: &[u8]) {
+    out.reserve(bytes.len());
+    let (blocks, tail) = bytes.as_chunks::<{ crate::SCAN_BLOCK }>();
+    let mut retry = 0u8;
+    for block in blocks {
+        if !needs_escape::<ATTR>(block) {
             out.extend_from_slice(block);
+            retry = 0;
+        } else if retry != 0 {
+            escape_bytes(out, block, ATTR);
+            retry -= 1;
+        } else if !escape_edges::<ATTR>(out, block) {
+            // Probe every eighth dirty block so sparse runs can resume even
+            // when no entirely clean block separates them from dense input.
+            retry = 7;
         }
     }
+
+    // A trailing fragment may be the entire string. A clean 32-byte prefix
+    // followed by a single escape is common even for short field values.
+    if !tail.is_empty() {
+        if needs_escape::<ATTR>(tail) {
+            escape_edges::<ATTR>(out, tail);
+        } else {
+            out.extend_from_slice(tail);
+        }
+    }
+}
+
+/// Copy clean edges of a known dirty block. Only ASCII bytes need escaping,
+/// so the copied regions may end inside a UTF-8 scalar. Report whether
+/// either edge saved any bytewise work.
+#[inline(never)]
+fn escape_edges<const ATTR: bool>(out: &mut Vec<u8>, block: &[u8]) -> bool {
+    let mut start = 0;
+    let mut end = block.len();
+    while start + EDGE < end && !needs_escape::<ATTR>(&block[start..start + EDGE]) {
+        start += EDGE;
+    }
+    while start + EDGE < end && !needs_escape::<ATTR>(&block[end - EDGE..end]) {
+        end -= EDGE;
+    }
+    if start != 0 {
+        out.extend_from_slice(&block[..start]);
+    }
+    escape_bytes(out, &block[start..end], ATTR);
+    if end != block.len() {
+        out.extend_from_slice(&block[end..]);
+    }
+    start != 0 || end != block.len()
 }
 
 /// Subtract serialized bytes before copying a namespace into a detached
@@ -892,6 +947,61 @@ pub(crate) fn append_lexical(out: &mut Vec<u8>, text: &str) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn check_escaping(text: &str) {
+        for attr in [false, true] {
+            let mut expected = String::from("prefix");
+            for c in text.chars() {
+                match c {
+                    '&' => expected.push_str("&amp;"),
+                    '<' => expected.push_str("&lt;"),
+                    '>' => expected.push_str("&gt;"),
+                    '\r' => expected.push_str("&#13;"),
+                    '"' if attr => expected.push_str("&quot;"),
+                    '\n' if attr => expected.push_str("&#10;"),
+                    '\t' if attr => expected.push_str("&#9;"),
+                    _ => expected.push(c),
+                }
+            }
+            let mut actual = b"prefix".to_vec();
+            escape(&mut actual, text, attr);
+            assert_eq!(actual, expected.as_bytes());
+            let length = actual.len() - b"prefix".len();
+            assert_eq!(charge_escape(text, length, attr), Some(0));
+            assert_eq!(charge_escape(text, length - 1, attr), None);
+        }
+    }
+
+    #[test]
+    fn escaped_edges_preserve_split_utf8_and_all_special_bytes() {
+        for offset in 0..=crate::SCAN_BLOCK {
+            let mut text = "a".repeat(offset);
+            text.push_str("📡測<&>\"\t\r\n'");
+            check_escaping(&text);
+            text.push_str(&"b".repeat(crate::SCAN_BLOCK));
+            check_escaping(&text);
+        }
+        for len in [1, 31, 32, 33, 40, 41, 255, 256, 257] {
+            check_escaping(&"&".repeat(len));
+            check_escaping(&("x".repeat(len - 1) + "<"));
+        }
+    }
+
+    #[test]
+    fn dense_and_sparse_blocks_preserve_spelling_across_retries() {
+        let dense = "&".repeat(crate::SCAN_BLOCK);
+        let clean = "x".repeat(crate::SCAN_BLOCK);
+        let sparse = "x".repeat(crate::SCAN_BLOCK - 1) + "<";
+        for count in [1, 7, 8, 9, 16] {
+            let mut text = dense.repeat(count);
+            text.push_str(&sparse.repeat(17));
+            text.push_str(&dense);
+            text.push_str(&clean);
+            text.push_str(&sparse);
+            text.push_str("測&");
+            check_escaping(&text);
+        }
+    }
 
     #[test]
     fn detached_attribute_budget_matches_writer_at_each_boundary() {

@@ -261,6 +261,39 @@ fn scalar_fields() {
         assert_eq!(buffer, expected);
     }
 
+    // Hold wire capacity constant so destination growth cannot mask escape costs.
+    let sparse = format!("{}&", "x".repeat(255));
+    for (case, code, label) in [
+        ("dense_attribute", "<>&\"\t\r\n".repeat(9362), "ok".into()),
+        (
+            "sparse_attribute",
+            format!("{}\t", "測".repeat(340)).repeat(64),
+            "ok".into(),
+        ),
+        ("per_block", "id".into(), sparse.repeat(256)),
+        (
+            "transition",
+            "id".into(),
+            format!("{}{}", "&".repeat(256), sparse.repeat(31)).repeat(8),
+        ),
+        (
+            "alternating",
+            "id".into(),
+            format!("{}{}", "&".repeat(256), "x".repeat(256)).repeat(128),
+        ),
+    ] {
+        let entry = Entry { code, label };
+        let expected = entry.to_bytes().unwrap();
+        assert_eq!(Entry::decode_exact(&expected).unwrap(), entry);
+        let mut out = Vec::with_capacity(expected.len());
+        bench(&format!("escape_{case}"), expected.len(), || {
+            out.clear();
+            bb(&entry).encode_into(&mut out).unwrap();
+            bb(&out);
+        });
+        assert_eq!(out, expected);
+    }
+
     let values = Scalars {
         numbers: [i128::MIN, -42, 0, i128::MAX].repeat(128),
         labels: vec!["a borrowed string longer than forty UTF-8 bytes"; 512],
