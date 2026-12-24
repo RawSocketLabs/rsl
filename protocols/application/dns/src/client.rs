@@ -4,6 +4,8 @@
 //! address, transaction ID, response bit and question before accepting a reply. A matching reply
 //! with the truncation bit set triggers a TCP query to the same server.
 //! [`Resolver::query_udp`] and [`Resolver::query_tcp`] select a single transport.
+//! For an existing [`Message`], use [`Resolver::exchange_udp`] or [`Resolver::exchange_tcp`]
+//! to keep the caller's transaction ID, flags and sections.
 //!
 //! ```no_run
 //! use dns::{QType, Resolver};
@@ -119,8 +121,28 @@ impl Resolver {
     /// [`ResolveError`] on an invalid name, socket failure, timeout across all attempts, or a
     /// truncated response.
     pub fn query_udp(&self, name: &str, qtype: QType) -> Result<Message, ResolveError> {
-        let query = Self::build_query(name, qtype)?;
+        self.exchange_udp(&Self::build_query(name, qtype)?)
+    }
 
+    /// Send a caller-built query over UDP using the configured timeout and retries.
+    /// Replies must match the server, transaction ID, response bit and questions.
+    /// The caller chooses the ID and should use a fresh, unpredictable one per query.
+    ///
+    /// ```
+    /// use dns::{Message, ResolveError, Resolver};
+    ///
+    /// fn send(resolver: &Resolver, request: &Message) -> Result<Message, ResolveError> {
+    ///     match resolver.exchange_udp(request) {
+    ///         Err(ResolveError::Truncated) => resolver.exchange_tcp(request),
+    ///         result => result,
+    ///     }
+    /// }
+    /// ```
+    ///
+    /// # Errors
+    /// Reports socket or codec errors, exhausted attempts, or [`ResolveError::Truncated`].
+    /// To retry a truncated reply over TCP, pass the same query to [`Self::exchange_tcp`].
+    pub fn exchange_udp(&self, query: &Message) -> Result<Message, ResolveError> {
         // Bind an ephemeral local port in the server's address family.
         let bind: SocketAddr = if self.server.is_ipv6() {
             (Ipv6Addr::UNSPECIFIED, 0).into()
@@ -131,7 +153,7 @@ impl Resolver {
         sock.set_read_timeout(Some(self.timeout))?;
 
         let mut datagram = MessageDatagram::new(sock);
-        self.exchange(&mut datagram, &query)
+        self.exchange(&mut datagram, query)
     }
 
     /// Query over **TCP** (RFC 1035 §4.2.2: the message is framed by a 2-byte big-endian
@@ -143,7 +165,17 @@ impl Resolver {
     /// response that doesn't match the query. An oversized query (over 65535 bytes)
     /// returns [`ResolveError::QueryTooLong`].
     pub fn query_tcp(&self, name: &str, qtype: QType) -> Result<Message, ResolveError> {
-        let query = Self::build_query(name, qtype)?;
+        self.exchange_tcp(&Self::build_query(name, qtype)?)
+    }
+
+    /// Send a caller-built query over a new TCP connection and read one reply.
+    /// The reply must match the transaction ID, have the response bit set, and
+    /// match the questions if it includes a question section.
+    ///
+    /// # Errors
+    /// Reports [`ResolveError::QueryTooLong`] before connecting if the encoded query
+    /// exceeds 65,535 bytes, or a socket, codec or response matching error.
+    pub fn exchange_tcp(&self, query: &Message) -> Result<Message, ResolveError> {
         let query_bytes = query.to_bytes()?;
         let len = u16::try_from(query_bytes.len()).map_err(|_| {
             ResolveError::QueryTooLong(BitError::count_out_of_range(query_bytes.len(), 16, 0))
@@ -169,7 +201,7 @@ impl Resolver {
         // RFC 7766 §7 requires question matching when the TCP reply includes one.
         if resp.header.id != query.header.id
             || !resp.header.is_response()
-            || (!resp.questions.is_empty() && !questions_match(&query, &resp))
+            || (!resp.questions.is_empty() && !questions_match(query, &resp))
         {
             return Err(ResolveError::Mismatch);
         }
