@@ -15,7 +15,9 @@ a synchronous resolver ([`Resolver`], `src/client.rs`) built on bnb's `net`
 `MessageDatagram` — **not** `rawsock` (a normal resolver needs no raw sockets; a dual-use
 spoofing client is a later, `rawsock`-based concern). `query` sends over **UDP** and
 automatically **falls back to TCP** on a truncated (TC) response (RFC 1035 §4.2.2, a 2-byte
-length prefix); `query_udp`/`query_tcp` force a single transport. Deferred: EDNS(0), caching.
+length prefix); `query_udp`/`query_tcp` force a single transport.
+`exchange_udp` and `exchange_tcp` take a caller-built `&Message` with the same reply checks.
+Deferred: EDNS(0), caching.
 
 ## Architecture
 
@@ -56,7 +58,7 @@ a length that matched its source spelling. Other explicit lengths remain caller-
 
 `Message` (`decode_exact` / `to_bytes` / `assemble` / `query`), `Header`, `Name`,
 `Question`, `Record`, `RData`, and the enums `Op`/`RCode`/`RType`/`RClass`/`QType`/`QClass`.
-With `--features client`: `Resolver` (`query` / `query_udp` / `query_tcp`) and `ResolveError`.
+With `--features client`: `Resolver` (`query` / `query_udp` / `query_tcp` / `exchange_udp` / `exchange_tcp`) and `ResolveError`.
 
 ## Testing
 
@@ -84,8 +86,8 @@ self-contained, as in every protocol crate.
 
 **Client** (`--features client`): `src/client.rs` — inline `mod component` drives the resolver's
 validation/retry logic against a `MockDatagramSocket` (matching/mismatched/off-path/truncated/
-timeout); `tests/client.rs` is a full `query()` round-trip over real loopback UDP (a server
-thread). Example `resolve` (`cargo run -p dns --features client --example resolve -- example.com`)
+timeout); `tests/client.rs` covers loopback UDP and TCP, caller-built messages and truncation fallback.
+Example `resolve` (`cargo run -p dns --features client --example resolve -- example.com`)
 is a tiny `dig` against a public resolver.
 
 Run everything: `cargo test -p dns` (add `--features client` for the resolver).

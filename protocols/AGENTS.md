@@ -151,7 +151,9 @@ are in [`ROADMAP.md`](ROADMAP.md); a crate joins `members` only when it exists.
 
 ## Working here
 
-- **One concern per change.** Verification and publication gates: see the root
+- **One concern per change.** In each implementation step, add only the structs and impls
+  needed for one protocol concept. Verify that slice before starting the next.
+- Verification and publication gates: see the root
   [`AGENTS.md`](../AGENTS.md#verify) and [`docs/CI.md`](../docs/CI.md). Commit rules (Conventional
   Commits, scope = crate name, no `Co-Authored-By:`) are in the root guide; see also
   [`VERSIONING.md`](VERSIONING.md).

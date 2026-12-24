@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- Send caller-built DNS messages with `Resolver::exchange_udp` and `Resolver::exchange_tcp` under the `client` feature.
+
 ## [0.1.0](https://github.com/RawSocketLabs/rsl/compare/dns-v0.0.3-pre1...dns-v0.1.0) - 2026-07-05
 
 ### Added
