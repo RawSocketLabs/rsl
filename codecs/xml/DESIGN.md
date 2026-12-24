@@ -505,6 +505,174 @@ A scanner-delimited frame ends at the closing delimiter of the root. Bytes after
 
 `Encoder::new().declaration(true).indent(2).prefix(SOAP, "s")?` configures document output. `expand_empty(true)` selects paired tags and `numeric_booleans(true)` emits 1 and 0. Indentation is deferred until element-only content is known. Restored fragments keep source namespace bindings and layout. Exact replay rejects nondefault formatting. Slice output uses a temporary buffer to avoid partial writes on capacity failure.
 
+### Incremental typed records
+
+**Approved design, pending implementation.** `Decoder::records::<T>().under(path)`
+selects one required container. The type `T` selects zero or more direct
+children. A record becomes available at its own closing delimiter.
+Only a successful `finish()` establishes document completion. Keep
+`Decoder::stream()` for a sequence of complete messages.
+
+#### Warehouse import
+
+Reuse [Stock and the 30,000-row export](examples/large_inventory.rs).
+Here `chunks` supplies slices of at most 4 KiB through transport EOF. Each
+generated row fits comfortably in the remaining 252 KiB. For variable-width
+rows near the window limit use the clipped reservation below. The transaction
+rolls back on drop. The application checks the same invariants as the batch
+model.
+
+```rust
+let mut rows = decoder.records::<Stock>()
+    .under([(NS, "Inventory")])
+    .window_bytes(256 * 1024)
+    .build()?;
+
+let mut seen = 0usize;
+for chunk in chunks {
+    rows.receive(chunk)?;
+    while let Some(row) = rows.next_owned()? {
+        seen += 1;
+        if row.sequence as usize != seen || row.location.is_empty() {
+            return Err("invalid inventory row".into());
+        }
+        tx.stage(row)?;
+    }
+}
+let summary = rows.finish()?;
+let declared = summary.attribute::<u32>("count")?;
+if declared as usize != summary.records {
+    return Err("wrong stock count".into());
+}
+tx.commit()?;
+```
+
+An empty `<Inventory count="0"/>` still has metadata. The decoder never
+constructs `Inventory`, so its batch validator cannot run. Decoding keeps
+representable values. Call a record's `validate()` explicitly where required.
+
+#### SOAP telemetry
+
+```rust
+let mut rows = decoder.records::<Reading>()
+    .under([(SOAP, "Envelope"), (SOAP, "Body"), (SERVICE, "Report")])
+    .build()?;
+
+loop {
+    let mut buf = rows.receive_buffer(16 * 1024)?;
+    let n = transport.read(&mut buf)?;
+    buf.commit(n)?;
+    if n == 0 {
+        break;
+    }
+    while let Some(reading) = rows.next_owned()? {
+        tx.stage(reading)?;
+    }
+}
+let report = rows.finish()?;
+let sequence = report.attribute::<u64>("sequence")?;
+tx.commit(sequence, report.records)?;
+```
+
+The transport here ends at the document boundary. For persistent connections,
+bound reads to the HTTP body. The [report](examples/telemetry/report.xml)
+yields Temperature, Spectrum, Vendor and Temperature. The third record
+rebinds `t` locally. The fourth inherits the envelope binding again.
+The [fault](examples/telemetry/fault.xml) fails with `Missing`. Use the
+[typed envelope](examples/telemetry/mod.rs) when the caller needs fault
+details, header semantics or enforcement of mutually exclusive operations.
+
+#### Selection and public surface
+
+- `Decoder::records::<T>()` returns a `RecordStreamBuilder<T>` inheriting the
+  decoder settings. Require `T: XmlElement + for<'de> XmlDecode<'de>`.
+  `under` accepts an iterator of names convertible to `Name`, owns the path
+  and matches expanded names from the root. Reject an omitted or empty
+  path, invalid local names, a zero window or a path beyond the depth
+  limit at build time. `build()` returns
+  `Result<RecordStream<T>, DecodeError>`. No new derive syntax.
+- Require the root (`Unexpected` on mismatch) and exactly one direct child
+  for each subsequent path step (`Missing` or `Duplicate`). Ignore unrelated
+  siblings along the way, including a SOAP Header, while validating their
+  entire XML. A nested lookalike cannot satisfy a step. A second Body fails
+  even if it contains no Report.
+- Inside the container, `T::match_name` selects direct children. Both
+  `Exact` and explicit `Fallback` yield records. A discriminator such as
+  `xsi:type` is resolved inside the selected element. A selected model error
+  always fails. For `None`, apply the decoder's child extension policy
+  (ignore or deny). Reject non-whitespace character data between records.
+  Container attributes are metadata. Apply normal model policies inside
+  each record. Reject retention requiring capture with `PolicyConflict`
+  at configuration or first affected model.
+- This uses the standalone wire name of `T`. A field alias on an enclosing
+  struct is invisible. Prefer a dedicated wire type for an alias. Revisit
+  an explicit final step such as `.at([(NS, "Inventory"), (NS, "Item")])`
+  if a shared payload routinely has several field names. A single final
+  name would restrict element-choice enums and repeat ordinary names.
+- `RecordStream<T>` has the same `receive` and `receive_buffer` contracts as
+  the message stream. `next_owned(&mut self) -> Result<Option<T>, DecodeError>`
+  delivers one record or returns `None` after exhausting current progress.
+  Drain after every receive. No borrow into mutable storage escapes.
+- `finish(&mut self) -> Result<RecordSummary, DecodeError>` checks EOF,
+  including legal epilog comments and processing instructions. It never
+  discards a pending record. `Undrained` allows draining and retry.
+  Empty input, whitespace alone and truncated XML report retryable
+  `Xml(Incomplete)`. The caller may supply more bytes and finish again.
+  A second root or trailing garbage fails.
+  Success seals the stream. Later calls after success return `Unexpected`.
+  The owned summary exposes `records: usize` and `bytes: usize` plus
+  `attribute::<V>(name)` with the typed attribute rules of `ElementReader`,
+  including namespace scope and `Missing` for absent names.
+- Other XML, model, selection and document limit failures latch. Return the same
+  successful prefix and first failure for every admissible chunk split.
+  Report byte offsets relative to the original document. Never prevalidate
+  later UTF-8 before yielding an earlier complete record. All outputs are
+  provisional until EOF and application checks succeed.
+
+#### Storage and implementation constraints
+
+Keep `Limits.bytes` and `elements` cumulative across compaction. Raise both
+for larger exports. Apply depth from the document root, attributes per
+element and text limits independent of transport splits. Count each source
+element once. Use checked arithmetic.
+
+`window_bytes` defaults to `Limits.bytes` and must be positive. Bound pending
+wire bytes (unread input, partial token and in-progress record) by the
+smaller limit. Grow on demand. Reserve a separate window-sized budget for
+retained source material such as open names, namespace declarations and
+container metadata, including shadowed bindings. Parser indexes, allocator
+overhead, decoded values and caller storage are additional costs. Never
+allocate in proportion to the declared count.
+
+A receive or commit exceeding available space returns a recoverable
+`Xml(Limit)` without publishing bytes. Split and drain, or use the clipped
+writable buffer. If a full window cannot advance after draining,
+`next_owned` returns a terminal `Xml(Limit)` instead of stalling. Accept a closing byte
+exactly at capacity. Allow an EOF probe at the cumulative byte limit by
+enforcing that limit on consumption in document order.
+
+Retain offsets and owned ancestor scopes across refills. Advance a resumable
+scanner over skipped content and record boundaries. Decode one contiguous
+record in its inherited scope, with local declarations taking precedence.
+Avoid synthetic wrapper markup, self-references and rescanning incomplete
+prefixes. Keep the core sans I/O, safe Rust and `no_std + alloc`.
+
+#### Acceptance criteria
+
+- Compare inventory rows and all four SOAP values to whole-document decode.
+  Exercise empty, absent and duplicate containers, Header decoys, unknown
+  children, fallback variants, QName shadowing and malformed skipped data.
+- Split small fixtures at every byte, including UTF-8, entities, CDATA,
+  comments and end tags. Require early delivery before the parent closes.
+  Check rollback after bad counts, late invalid UTF-8, truncation and a
+  second root. Exercise abandoned reservations and undrained EOF retries.
+- Test exact and one-over limits, long skipped siblings, inherited bindings,
+  compaction and single-byte feeds. Measure peak retained storage at fixed
+  width for 30,000 and 300,000 rows with adjusted cumulative limits.
+  Benchmark time to first record, throughput and allocation counts against
+  whole-document decode with identical checks, using both receive paths.
+  Require bounded retention as row count grows and linear scan work.
+
 ### Root namespace declarations
 
 ```rust
