@@ -79,7 +79,14 @@ processes inherit affinity. Pause other CPU-heavy work during measurement.
 ```sh
 python3 -B codecs/xml/benches/test_compare.py
 python3 codecs/xml/benches/compare.py "$BEFORE" "$AFTER" --service-only --pairs 5
+python3 codecs/xml/benches/compare.py "$BEFORE" "$AFTER" --record-encode-only --pairs 5
 ```
+
+For writer changes, run both comparisons. Track `report_encode` for ordinary
+documents and compare each incremental drain against the whole document
+with the same indentation. Divide their time difference by 12,000 for the
+incremental overhead per device. Check both absolute times as well, since
+the two paths share opening and closing code.
 
 The tool alternates run order, checks case names and byte lengths, and reports
 the median of each binary's per-run medians. Negative percentages mean less

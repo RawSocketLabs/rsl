@@ -488,9 +488,12 @@ impl Writer<'_> {
         name: Name<'_>,
         value: &T,
     ) -> Result<(), E> {
+        // Charge the parent's delimiter before computing the child's replay
+        // budget. The open wrapper guarantees this cannot be a second root.
         self.seal::<true>()?;
         let start = self.out.len();
-        let restore_only = match self.open::<true>(name) {
+        self.validate(name)?;
+        let restore_only = match self.open_sealed::<true>(name) {
             Ok(()) => false,
             Err(Error { kind: K::Limit, .. }) => {
                 self.out.truncate(start);

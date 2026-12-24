@@ -504,3 +504,82 @@ fn cancelling_before_finish_never_writes_an_implicit_suffix() {
         }))
     ));
 }
+
+struct Section(&'static str);
+
+impl XmlElement for Section {
+    fn element_name(&self) -> Name<'_> {
+        "Section".into()
+    }
+    fn match_name(_: Name<'_>) -> Match {
+        Match::Exact
+    }
+}
+
+impl XmlEncode for Section {
+    fn xml_encode(&self, e: &mut ElementWriter<'_>) -> Result<(), E> {
+        e.attribute("id", &7u8)?;
+        e.value(self.0, "a")?;
+        e.value("Title", "b")?;
+        if self.0 == "Inline" {
+            e.text(" tail")?;
+        }
+        Ok(())
+    }
+}
+
+#[test]
+fn invalid_nested_name_after_attributes_rolls_back_the_sealed_parent() {
+    let mut rows = Encoder::new()
+        .records::<Section>()
+        .under(["r"])
+        .build()
+        .unwrap();
+    let mut out = Vec::new();
+    for _ in 0..2 {
+        let before = out.clone();
+        let error = rows
+            .encode_into(&Section("bad:name"), &mut out)
+            .unwrap_err();
+        assert_eq!(
+            error,
+            E::Xml(Error {
+                kind: K::Name,
+                offset: before.len().max(b"<r>".len()) + br#"<Section id="7">"#.len()
+            })
+        );
+        assert_eq!(out, before);
+        rows.encode_into(&Section("Item"), &mut out).unwrap();
+    }
+    rows.finish_into(&mut out).unwrap();
+    assert_eq!(out, br#"<r><Section id="7"><Item>a</Item><Title>b</Title></Section><Section id="7"><Item>a</Item><Title>b</Title></Section></r>"#);
+}
+
+#[test]
+fn alternating_mixed_and_element_only_rows_keep_indentation_local() {
+    let mut rows = Encoder::new()
+        .indent(2)
+        .records::<Section>()
+        .under(["r"])
+        .build()
+        .unwrap();
+    let mut out = Vec::new();
+    for name in ["Item", "Inline", "Item"] {
+        rows.encode_into(&Section(name), &mut out).unwrap();
+    }
+    rows.finish_into(&mut out).unwrap();
+    assert_eq!(
+        out,
+        br#"<r>
+  <Section id="7">
+    <Item>a</Item>
+    <Title>b</Title>
+  </Section>
+  <Section id="7"><Inline>a</Inline><Title>b</Title> tail</Section>
+  <Section id="7">
+    <Item>a</Item>
+    <Title>b</Title>
+  </Section>
+</r>"#
+    );
+}

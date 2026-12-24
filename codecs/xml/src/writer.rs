@@ -515,6 +515,11 @@ impl<'a> Writer<'a> {
         }
         self.root = true;
         self.seal::<BOUNDED>()?;
+        self.open_sealed::<BOUNDED>(n)
+    }
+
+    /// Open a validated name after root checks and sealing the parent.
+    fn open_sealed<const BOUNDED: bool>(&mut self, n: Name<'_>) -> Result<(), Error> {
         if self.options.indent > 0
             && let Some(parent) = self.stack.last_mut()
         {
@@ -776,13 +781,7 @@ impl<'a> Writer<'a> {
             self.attributes.clear();
         }
         if !f.mixed && !f.children.is_empty() {
-            let depth = self.stack.len();
-            self.breaks
-                .extend(f.children.drain(..).map(|i| (i, depth + 1)));
-            self.breaks.push((self.out.len(), depth));
-            if f.children.capacity() > self.spare_children.capacity() {
-                self.spare_children = f.children;
-            }
+            self.defer_indentation(&mut f);
         }
         if f.attrs_end == 0 && !self.options.expand {
             fit(self.out.len(), self.budget::<BOUNDED>(), 2, "", false)?;
@@ -803,6 +802,19 @@ impl<'a> Writer<'a> {
             self.out.push(b'>');
         }
         Ok(())
+    }
+
+    /// Defer breaks until layout so mixed content keeps its original spacing.
+    /// Keep vector growth and recycling out of compact element closes.
+    #[inline(never)]
+    fn defer_indentation(&mut self, f: &mut Frame) {
+        let depth = self.stack.len();
+        self.breaks
+            .extend(f.children.drain(..).map(|i| (i, depth + 1)));
+        self.breaks.push((self.out.len(), depth));
+        if f.children.capacity() > self.spare_children.capacity() {
+            self.spare_children = core::mem::take(&mut f.children);
+        }
     }
 
     /// Release the output buffer after checking document completeness.
