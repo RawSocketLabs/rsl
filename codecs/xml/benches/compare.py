@@ -60,6 +60,7 @@ def main():
     scope.add_argument("--dispatch-only", action="store_true")
     scope.add_argument("--scanner-only", action="store_true")
     scope.add_argument("--receive-only", action="store_true")
+    scope.add_argument("--strings-only", action="store_true")
     scope.add_argument("--scalars-only", action="store_true")
     scope.add_argument("--bulk-only", action="store_true")
     scope.add_argument("--fields-only", action="store_true")
@@ -79,6 +80,8 @@ def main():
         flags.append("--scanner-only")
     if args.receive_only:
         flags.append("--receive-only")
+    if args.strings_only:
+        flags.append("--strings-only")
     if args.scalars_only:
         flags.append("--scalars-only")
     if args.bulk_only:

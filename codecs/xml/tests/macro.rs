@@ -225,3 +225,49 @@ fn nested_identity_and_scalar_text() {
     assert_eq!(r.entries[0].body, "X");
     assert_eq!(r.to_bytes().unwrap(), bytes);
 }
+
+#[test]
+fn string_decoding_borrows_and_checks_the_entire_document() {
+    #[allow(
+        non_upper_case_globals,
+        reason = "Exercise macro hygiene with a caller constant"
+    )]
+    const text: &str = "\u{feff}<Text>測試</Text>";
+    #[xml(read_only)]
+    #[derive(Debug, PartialEq)]
+    struct Text<'a>(Cow<'a, str>);
+
+    let input = text;
+    let Text(value) = xml::from_str(input).unwrap();
+    assert!(matches!(value, Cow::Borrowed("測試")));
+    assert_eq!(value.as_ptr(), input[9..].as_ptr());
+    assert_eq!(
+        xml::from_str::<Text>("<Text>a&amp;b</Text>").unwrap().0,
+        "a&b"
+    );
+    for input in [
+        "",
+        "<Text>",
+        "<Text></Other>",
+        "<Text/><Text/>",
+        "<Text/>junk",
+        "<Text>&bad;</Text>",
+    ] {
+        let result = xml::from_str::<Text>(input);
+        assert!(result.is_err(), "{input}");
+        assert_eq!(result, Text::decode_exact(input.as_bytes()));
+    }
+    for ch in ['\0', '\u{b}', '\u{fffe}', '\u{ffff}'] {
+        for offset in 254..=257 {
+            let input = format!("<Text>測{}{ch}</Text>", "x".repeat(offset - 9));
+            let error = xml::from_str::<Text>(&input).unwrap_err();
+            assert_eq!(
+                error,
+                xml::DecodeError::Xml(xml::Error {
+                    kind: xml::ErrorKind::Character,
+                    offset
+                })
+            );
+        }
+    }
+}

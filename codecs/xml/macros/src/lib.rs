@@ -112,16 +112,15 @@ fn expand(args: Tokens, item: Tokens) -> Result<Tokens> {
     }
     if !opts.write_only {
         let methods = decode_methods(vis, &x);
-        output.extend(quote!{
-        impl #dg #x::XmlDecode<'__xml_de> for #name #tg #dw{
-            fn xml_decode(__xml_in:&mut #x::ElementReader<'__xml_de,'_>)->::core::result::Result<Self,#x::DecodeError>{
-                #cfg __xml_in.configure(__xml_config)?; #decode
+        let trait_methods = decode_trait_methods(&x, &cfg, &decode);
+        output.extend(quote! {
+            impl #dg #x::XmlDecode<'__xml_de> for #name #tg #dw{
+                #trait_methods
             }
-        }
-        impl #ig #name #tg #wc{
-            #methods
-        }
-    });
+            impl #ig #name #tg #wc{
+                #methods
+            }
+        });
     }
     if let Some(flat) = flat {
         output.extend(flat.implement(&x, &input, &enc, &dec, &opts));
@@ -196,6 +195,18 @@ fn runtime() -> Tokens {
         quote!(::#id)
     } else {
         quote!(::xml)
+    }
+}
+
+fn decode_trait_methods(x: &Tokens, cfg: &Tokens, decode: &Tokens) -> Tokens {
+    quote! {
+            fn decode_str(__xml_text:&'__xml_de ::core::primitive::str)->::core::result::Result<Self,#x::DecodeError>
+            where Self:#x::XmlElement {
+                #x::Reader::from_text(__xml_text).decode_exact()
+            }
+            fn xml_decode(__xml_in:&mut #x::ElementReader<'__xml_de,'_>)->::core::result::Result<Self,#x::DecodeError>{
+                #cfg __xml_in.configure(__xml_config)?; #decode
+            }
     }
 }
 

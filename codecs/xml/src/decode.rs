@@ -30,6 +30,17 @@ pub trait XmlDecode<'de>: Sized {
         Decoder::default().capture_exact(bytes)
     }
 
+    /// Decode a string, honoring custom [`Self::decode_exact`] implementations
+    /// by default. Generated codecs use [`Reader::from_text`] directly.
+    /// # Errors
+    /// Rejects malformed XML and mapping errors.
+    fn decode_str(text: &'de str) -> Result<Self, E>
+    where
+        Self: XmlElement,
+    {
+        Self::decode_exact(text.as_bytes())
+    }
+
     /// Decode a complete UTF-8 document with default limits.
     /// # Errors
     /// Rejects mismatched roots, malformed contents and trailing markup.
@@ -52,7 +63,7 @@ pub fn from_slice<'de, T: XmlElement + XmlDecode<'de>>(bytes: &'de [u8]) -> Resu
 /// # Errors
 /// Propagates XML and typed decoding errors.
 pub fn from_str<'de, T: XmlElement + XmlDecode<'de>>(text: &'de str) -> Result<T, E> {
-    from_slice(text.as_bytes())
+    T::decode_str(text)
 }
 
 impl<'de> Reader<'de> {

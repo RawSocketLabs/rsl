@@ -50,6 +50,11 @@ such as `revision` has no namespace even under an XML default namespace.
 For a named nested field, the parent determines the field tag and the nested
 type controls its contents. Use `#[xml(element)]` for the nested type's own tag.
 
+When the document is already a `&str`, use `xml::from_str::<Inventory>(text)?`.
+Generated codecs skip redundant UTF-8 validation and still check XML characters,
+structure and limits. Use `Reader::from_text_with_limits(text, limits)` for
+custom bounds. Pass incoming bytes directly to `Inventory::decode_exact`.
+
 Use `String` for owned text. A borrowed `&str` works when the value is a single
 unchanged slice. Use `Cow<'a, str>` when references, line endings or split
 text may require allocation. A plain `String` containing `d:Camera` carries

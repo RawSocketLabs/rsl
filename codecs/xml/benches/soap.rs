@@ -60,6 +60,11 @@ fn main() {
         return;
     }
     println!("case bytes median_ns min_ns max_ns");
+    if std::env::args().any(|arg| arg == "--strings-only") {
+        payloads();
+        primitives();
+        return;
+    }
     if std::env::args().any(|arg| arg == "--record-encode-only") {
         record_encoding();
         return;
@@ -171,6 +176,11 @@ fn payloads() {
             bench(concat!($name, "_decode"), bytes.len(), || {
                 $ty::decode_exact(bb(&bytes)).unwrap()
             });
+            let text = std::str::from_utf8(&bytes).unwrap();
+            assert_eq!(xml::from_str::<$ty>(text).unwrap(), value);
+            bench(concat!($name, "_str"), bytes.len(), || {
+                xml::from_str::<$ty>(bb(text)).unwrap()
+            });
         }};
     }
     let data = (0..=255).collect::<Vec<u8>>().repeat(128);
@@ -198,6 +208,7 @@ fn payloads() {
         Text,
         Text(format!("{}{}", "x".repeat(8192), "<>&".repeat(8192)))
     );
+    measure!("unicode_text", Text, Text("Δabc".repeat(13107)));
     measure!("plain_text", Text, Text("a".repeat(65536)));
     measure!("escaped_text", Text, Text("測<&>abc".repeat(8192)));
 }
@@ -618,6 +629,9 @@ fn primitives() {
             }
         }
         panic!()
+    });
+    bench("ascii_utf8_only", x.len(), || {
+        std::str::from_utf8(bb(x.as_bytes())).unwrap()
     });
     bench("textvalidate", x.len(), || Reader::new(bb(x.as_bytes())));
 }

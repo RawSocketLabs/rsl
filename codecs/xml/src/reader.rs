@@ -435,31 +435,52 @@ impl<'a> Reader<'a> {
     /// Streaming has already checked XML characters through a UTF-8 boundary.
     /// Reborrow the complete buffer as UTF-8 after any stream reallocations.
     pub(crate) fn with_checked_prefix(bytes: &'a [u8], limits: Limits, checked: usize) -> Self {
-        let input = if bytes.len() > limits.bytes {
+        Self::from_input(bytes.len(), limits, checked, || {
+            core::str::from_utf8(bytes).map_err(|e| Error {
+                kind: K::Character,
+                offset: e.valid_up_to(),
+            })
+        })
+    }
+
+    /// Read UTF-8 text with default limits, checking XML characters as usual.
+    #[must_use]
+    pub fn from_text(text: &'a str) -> Self {
+        Self::from_text_with_limits(text, Limits::default())
+    }
+
+    /// Read UTF-8 text with explicit limits. Sizes and offsets count bytes.
+    #[must_use]
+    pub fn from_text_with_limits(text: &'a str, limits: Limits) -> Self {
+        Self::from_input(text.len(), limits, 0, || Ok(text))
+    }
+
+    fn from_input(
+        size: usize,
+        limits: Limits,
+        checked: usize,
+        utf8: impl FnOnce() -> core::result::Result<&'a str, Error>,
+    ) -> Self {
+        let input = if size > limits.bytes {
             Err(Error {
                 kind: K::Limit,
                 offset: 0,
             })
         } else {
-            core::str::from_utf8(bytes)
-                .map_err(|e| Error {
-                    kind: K::Character,
-                    offset: e.valid_up_to(),
-                })
-                .and_then(|s| {
-                    if let Some(offset) = invalid_character(&s[checked..]) {
-                        Err(Error {
-                            kind: K::Character,
-                            offset: checked + offset,
-                        })
-                    } else {
-                        Ok(s)
-                    }
-                })
+            utf8().and_then(|s| {
+                if let Some(offset) = invalid_character(&s[checked..]) {
+                    Err(Error {
+                        kind: K::Character,
+                        offset: checked + offset,
+                    })
+                } else {
+                    Ok(s)
+                }
+            })
         };
         Self {
             rest: input.unwrap_or(""),
-            size: bytes.len(),
+            size,
             empty_uri: None,
             pending: Vec::new(),
             bindings: Vec::new(),

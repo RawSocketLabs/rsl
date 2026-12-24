@@ -405,3 +405,55 @@ fn attribute_validation_rejects_controls_and_split_noncharacters_before_writing(
         assert_eq!(bytes, expected.as_bytes());
     }
 }
+
+#[test]
+fn string_dispatch_respects_custom_exact_decoder() {
+    #[derive(Debug, PartialEq)]
+    struct Custom;
+
+    impl XmlElement for Custom {
+        fn element_name(&self) -> Name<'_> {
+            Name::new("", "Custom")
+        }
+        fn match_name(_: Name<'_>) -> Match {
+            Match::Exact
+        }
+    }
+    impl<'de> XmlDecode<'de> for Custom {
+        fn xml_decode(_: &mut ElementReader<'de, '_>) -> Result<Self, DecodeError> {
+            Ok(Self)
+        }
+        fn decode_exact(bytes: &'de [u8]) -> Result<Self, DecodeError> {
+            assert_eq!(bytes, b"<Custom/>");
+            Err(DecodeError::Unexpected)
+        }
+    }
+    assert_eq!(
+        xml::from_str::<Custom>("<Custom/>"),
+        Err(DecodeError::Unexpected)
+    );
+}
+
+#[test]
+fn string_reader_enforces_byte_limits_before_character_checks() {
+    let text = "<X>測</X>";
+    let mut limits = Limits {
+        bytes: text.len(),
+        ..Limits::default()
+    };
+    assert!(
+        Reader::from_text_with_limits(text, limits)
+            .next_event()
+            .unwrap()
+            .is_some()
+    );
+    limits.bytes -= 1;
+    for input in [text, "<X>測\0</X>"] {
+        let error = Reader::from_text_with_limits(input, limits)
+            .next_event()
+            .unwrap_err();
+        assert_eq!((error.kind, error.offset), (ErrorKind::Limit, 0));
+    }
+    let error = Reader::new(b"<X>\xff</X>").next_event().unwrap_err();
+    assert_eq!((error.kind, error.offset), (ErrorKind::Character, 3));
+}
