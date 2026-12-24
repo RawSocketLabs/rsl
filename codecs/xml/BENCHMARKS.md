@@ -6,6 +6,7 @@ correctness tests before interpreting changes.
 
 ```sh
 cargo test --locked -p xml --lib --test records --test record_encoding --test stream --test telemetry --test xsi_type --test qname
+cargo bench --locked -p xml --bench soap -- --scalars-only
 cargo bench --locked -p xml --bench soap -- --records-only
 cargo bench --locked -p xml --bench soap -- --record-encode-only
 cargo bench --locked -p xml --bench soap -- --service-only
@@ -34,6 +35,7 @@ Read the case before converting the byte column to throughput.
 | `records_whole`, `records_{copy,direct}_{37,8192}` | A 12,000-device SOAP body. Decode and sum all serial numbers. The incremental cases include a 16 KiB window and finalization. Both paths copy from a slice to isolate decoder costs. |
 | `records_first_{copy,direct}` | Create the stream, supply 512 bytes and consume just the first device. This measures latency before EOF. |
 | `records_bytewise` | A 32-device document split at every byte to expose repeated scanning. Use `--records-only` with the benchmark or comparison tool. |
+| `--scalars-only` | Run scalar and payload cases with the benchmark or comparison tool. `scalar_u32` writes 1,024 integers. `scalar_strings_N` reuses the destination for up to 1,024 entries with an N-byte attribute and an N-byte text field containing Unicode and an ampersand. Each field type totals at most 64 KiB. Compare the 15/16-byte validation and 40/41-byte staging boundaries. |
 | `--bulk-only` | Sparse Unicode and ASCII references, dense escapes, a long literal followed by an escape burst, binary and list codecs, mixed and repeated prefixes, hash collisions and duplicate rejection. Use the same flag with the comparison tool. |
 | `report_decode`, `report_encode` | [Handwritten report](examples/telemetry/report.xml) and modeled re-encoding with selected prefixes. Unknown data and whitespace can change the output length. |
 | `report_capture`, `report_replay` | Preserved capture including two extensions, then replay from a prebuilt capture. Bytes refer to the source. |

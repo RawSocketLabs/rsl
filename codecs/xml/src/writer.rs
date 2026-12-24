@@ -626,7 +626,13 @@ impl<'a> Writer<'a> {
         if n.namespace.is_empty() && n.local == "xmlns" {
             return Err(self.error(K::Namespace));
         }
-        if !value.chars().all(character) {
+        // Short attributes avoid the setup cost of a block scan.
+        let invalid = if value.len() < 16 {
+            !value.chars().all(character)
+        } else {
+            crate::invalid_character(value).is_some()
+        };
+        if invalid {
             return Err(self.error(K::Character));
         }
         self.begin_attribute::<BOUNDED>(n)?;

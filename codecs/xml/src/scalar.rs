@@ -91,6 +91,9 @@ impl<'a> ValueWriter<'a> {
             crate::qname::Declarations,
         ) -> Result<(), EncodeError>,
     ) -> Result<(), EncodeError> {
+        if let Some(text) = value.borrowed_text() {
+            return emit(writer, text, alloc::vec::Vec::new());
+        }
         let mut buffer = Inline {
             bytes: [0; 40],
             used: 0,
@@ -168,6 +171,15 @@ impl fmt::Write for ValueWriter<'_> {
 
 /// Encode a single attribute, text value or list item.
 pub trait XmlEncodeValue {
+    /// Borrow complete logical text when its spelling is independent of encoder settings.
+    /// Returning `Some` skips `encode_value` for staged scalars. Only opt in when
+    /// encoding cannot fail, requires no namespace bindings and emits exactly this
+    /// text. XML character checks and escaping still apply. Lists may call
+    /// `encode_value` directly.
+    fn borrowed_text(&self) -> Option<&str> {
+        None
+    }
+
     /// Append logical text without XML escaping.
     /// # Errors
     /// Returns an error for an unrepresentable value.
@@ -217,22 +229,38 @@ pub trait XmlDecodeValue<'de>: Sized {
 }
 
 impl XmlEncodeValue for str {
+    fn borrowed_text(&self) -> Option<&str> {
+        Some(self)
+    }
+
     fn encode_value(&self, out: &mut ValueWriter<'_>) -> Result<(), EncodeError> {
         out.push_str(self);
         Ok(())
     }
 }
 impl<T: XmlEncodeValue + ?Sized> XmlEncodeValue for &T {
+    fn borrowed_text(&self) -> Option<&str> {
+        (**self).borrowed_text()
+    }
+
     fn encode_value(&self, out: &mut ValueWriter<'_>) -> Result<(), EncodeError> {
         (**self).encode_value(out)
     }
 }
 impl XmlEncodeValue for String {
+    fn borrowed_text(&self) -> Option<&str> {
+        Some(self)
+    }
+
     fn encode_value(&self, out: &mut ValueWriter<'_>) -> Result<(), EncodeError> {
         self.as_str().encode_value(out)
     }
 }
 impl XmlEncodeValue for Cow<'_, str> {
+    fn borrowed_text(&self) -> Option<&str> {
+        Some(self)
+    }
+
     fn encode_value(&self, out: &mut ValueWriter<'_>) -> Result<(), EncodeError> {
         self.as_ref().encode_value(out)
     }
@@ -255,14 +283,18 @@ impl XmlDecodeValue<'_> for String {
         Ok(text.into_owned())
     }
 }
+pub(crate) fn boolean_text(value: bool, numeric: bool) -> &'static str {
+    match (value, numeric) {
+        (true, false) => "true",
+        (false, false) => "false",
+        (true, true) => "1",
+        (false, true) => "0",
+    }
+}
+
 impl XmlEncodeValue for bool {
     fn encode_value(&self, out: &mut ValueWriter<'_>) -> Result<(), EncodeError> {
-        out.push_str(match (*self, out.numeric) {
-            (true, false) => "true",
-            (false, false) => "false",
-            (true, true) => "1",
-            (false, true) => "0",
-        });
+        out.push_str(boolean_text(*self, out.numeric));
         Ok(())
     }
 }
@@ -280,8 +312,8 @@ macro_rules! integers {
     ($($ty:ty),+) => {$(
         impl XmlEncodeValue for $ty {
             fn encode_value(&self,out:&mut ValueWriter<'_>)->Result<(),EncodeError>{
-                use core::fmt::Write;
-                write!(out,"{self}").map_err(|_|EncodeError::InvalidValue)
+                out.push_str(self.format_into(&mut fmt::NumBuffer::new()));
+                Ok(())
             }
         }
         impl XmlDecodeValue<'_> for $ty {
@@ -294,3 +326,35 @@ macro_rules! integers {
 integers!(
     u8, u16, u32, u64, u128, usize, i8, i16, i32, i64, i128, isize
 );
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use alloc::vec::Vec;
+
+    fn assert_borrowed<T: XmlEncodeValue + ?Sized>(value: &T, source: &str) {
+        let mut bytes = Vec::new();
+        let mut writer = crate::Writer::new(&mut bytes);
+        ValueWriter::render(value, &mut writer, |_, text, declarations| {
+            assert_eq!(declarations, []);
+
+            // A staged copy, even one in inline storage, has a different address.
+            assert!(core::ptr::eq(text, source));
+            Ok(())
+        })
+        .unwrap();
+    }
+
+    #[test]
+    fn string_rendering_keeps_the_original_storage_across_the_spill_boundary() {
+        for size in [1, 39, 40, 41, 4096] {
+            let text = "x".repeat(size);
+            assert_borrowed(&text, &text);
+            assert_borrowed(text.as_str(), &text);
+            assert_borrowed(&text.as_str(), &text);
+            assert_borrowed(&Cow::Borrowed(text.as_str()), &text);
+            let owned: Cow<'_, str> = Cow::Owned(text);
+            assert_borrowed(&owned, &owned);
+        }
+    }
+}

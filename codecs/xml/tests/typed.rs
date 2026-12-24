@@ -354,3 +354,54 @@ fn completion_keeps_attribute_policy() {
         })
     ));
 }
+
+#[test]
+fn integer_elements_and_staged_values_match_decimal_spelling() {
+    fn check<T: XmlEncode + XmlEncodeValue + ToString + Copy>(value: T) {
+        let decimal = value.to_string();
+        let mut staged = String::new();
+        value
+            .encode_value(&mut ValueWriter::new(&mut staged))
+            .unwrap();
+        assert_eq!(staged, decimal);
+        let mut bytes = Vec::new();
+        let mut writer = Writer::new(&mut bytes);
+        writer.element("v", &value).unwrap();
+        writer.finish().unwrap();
+        assert_eq!(bytes, format!("<v>{decimal}</v>").as_bytes());
+    }
+    macro_rules! limits {
+        ($($ty:ty),*) => {$(
+            check(<$ty>::MIN);
+            check(0 as $ty);
+            check(<$ty>::MAX);
+        )*};
+    }
+    limits!(
+        u8, u16, u32, u64, u128, usize, i8, i16, i32, i64, i128, isize
+    );
+}
+
+#[test]
+fn attribute_validation_rejects_controls_and_split_noncharacters_before_writing() {
+    for prefix in [0, 14, 15, 16, 254, 255, 256, 511] {
+        let mut bytes = Vec::new();
+        let mut w = Writer::new(&mut bytes);
+        w.start("r").unwrap();
+        for bad in ["\0", "\u{b}", "\u{1f}", "\u{fffe}", "\u{ffff}"] {
+            let value = format!("{}{bad}", "x".repeat(prefix));
+            let error = w.attribute("a", &value).unwrap_err();
+            assert_eq!(error.kind, ErrorKind::Character);
+            assert_eq!(error.offset, 2);
+        }
+        let good = format!("{}\u{fffd}📡\t\n\r<&\"", "x".repeat(prefix));
+        w.attribute("a", &good).unwrap();
+        w.end().unwrap();
+        w.finish().unwrap();
+        let expected = format!(
+            "<r a=\"{}�📡&#9;&#10;&#13;&lt;&amp;&quot;\"/>",
+            "x".repeat(prefix)
+        );
+        assert_eq!(bytes, expected.as_bytes());
+    }
+}

@@ -291,3 +291,19 @@ fn scalar_dispatch_handles_fallbacks_and_reports_token_offsets() {
         assert_eq!(error.offset, offset);
     }
 }
+
+#[test]
+fn direct_boolean_children_honor_the_encoder_spelling() {
+    #[xml]
+    struct Flags {
+        flag: Vec<bool>,
+    }
+    let flags = Flags {
+        flag: vec![true, false],
+    };
+    for (numeric, yes, no) in [(false, "true", "false"), (true, "1", "0")] {
+        let encoder = xml::Encoder::new().numeric_booleans(numeric);
+        let expected = format!("<Flags><flag>{yes}</flag><flag>{no}</flag></Flags>");
+        assert_eq!(encoder.to_xml(&flags).unwrap(), expected);
+    }
+}

@@ -122,6 +122,13 @@ field needs a default. A custom `with` adapter converts logical text, leaving
 escaping to the writer. The macro reference includes working examples of
 custom scalars, flattening, builders, and open choices.
 
+String attributes and text can use their existing storage. For a custom
+`XmlEncodeValue`, the default `borrowed_text()` returns `None` and preserves
+the staged codec. Return `Some(&str)` only for infallible text that is
+identical to `encode_value` under every encoder setting. The writer still
+checks XML characters and escapes the value. Keep validation, `QName`
+planning and context-dependent formatting on the default path.
+
 ## Check protocol rules and build negative fixtures
 
 Decoding checks XML syntax, configured limits and the requested field types.

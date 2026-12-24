@@ -91,6 +91,11 @@ fn main() {
         schema_types();
         return;
     }
+    if std::env::args().any(|arg| arg == "--scalars-only") {
+        scalar_fields();
+        payloads();
+        return;
+    }
     if std::env::args().any(|arg| arg == "--bulk-only") {
         payloads();
         qualified_values();
@@ -204,6 +209,56 @@ fn scalar_fields() {
     struct Scalars<'a> {
         numbers: Vec<i128>,
         labels: Vec<&'a str>,
+    }
+
+    #[xml]
+    #[derive(Debug, PartialEq, Clone)]
+    struct Entry {
+        #[xml(attribute)]
+        code: String,
+
+        #[xml(text)]
+        label: String,
+    }
+
+    #[xml]
+    #[derive(Debug, PartialEq)]
+    struct Batch {
+        entries: Vec<Entry>,
+    }
+
+    #[xml]
+    #[derive(Debug, PartialEq)]
+    struct Readings {
+        values: Vec<u32>,
+    }
+
+    let readings = Readings {
+        values: (0..1024).map(|i| i * 1_000_003).collect(),
+    };
+    let wire = readings.to_bytes().unwrap();
+    assert_eq!(Readings::decode_exact(&wire).unwrap(), readings);
+    bench("scalar_u32", wire.len(), || {
+        bb(&readings).to_bytes().unwrap()
+    });
+
+    for len in [4, 15, 16, 40, 41, 1024, 65536] {
+        let entry = Entry {
+            code: "x".repeat(len),
+            label: format!("{}&測", "a".repeat(len - 4)),
+        };
+        let batch = Batch {
+            entries: vec![entry; 1024.min(65536 / len)],
+        };
+        let expected = batch.to_bytes().unwrap();
+        assert_eq!(Batch::decode_exact(&expected).unwrap(), batch);
+        let mut buffer = Vec::with_capacity(expected.len());
+        bench(&format!("scalar_strings_{len}"), expected.len(), || {
+            buffer.clear();
+            bb(&batch).encode_into(&mut buffer).unwrap();
+            bb(&buffer);
+        });
+        assert_eq!(buffer, expected);
     }
 
     let values = Scalars {

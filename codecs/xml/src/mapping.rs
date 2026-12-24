@@ -77,19 +77,34 @@ impl core::fmt::Display for BuilderError {
 impl core::error::Error for BuilderError {}
 
 // Only built-ins opt in. Domain types may implement distinct content and scalar codecs.
-macro_rules! content {
+macro_rules! integer_content {
     ($($ty:ty),*)=>{$(
         impl XmlEncode for $ty{
-            fn xml_encode(&self,e:&mut ElementWriter<'_>)->Result<(),EncodeError>{e.text(self)}
+            fn xml_encode(&self,e:&mut ElementWriter<'_>)->Result<(),EncodeError>{
+                e.writer.text(self.format_into(&mut core::fmt::NumBuffer::new()))
+            }
         }
         impl<'de> XmlDecode<'de> for $ty{
             fn xml_decode(e:&mut ElementReader<'de,'_>)->Result<Self,DecodeError>{e.text()}
         }
     )*}
 }
-content!(
-    bool, u8, u16, u32, u64, u128, usize, i8, i16, i32, i64, i128, isize
+integer_content!(
+    u8, u16, u32, u64, u128, usize, i8, i16, i32, i64, i128, isize
 );
+
+impl XmlEncode for bool {
+    fn xml_encode(&self, e: &mut ElementWriter<'_>) -> Result<(), EncodeError> {
+        e.writer
+            .text(crate::scalar::boolean_text(*self, e.numeric_booleans()))
+    }
+}
+impl<'de> XmlDecode<'de> for bool {
+    fn xml_decode(e: &mut ElementReader<'de, '_>) -> Result<Self, DecodeError> {
+        e.text()
+    }
+}
+
 // Strings already hold logical text. Escape them directly, regardless of length.
 impl XmlEncode for String {
     fn xml_encode(&self, e: &mut ElementWriter<'_>) -> Result<(), EncodeError> {
