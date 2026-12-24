@@ -673,6 +673,205 @@ prefixes. Keep the core sans I/O, safe Rust and `no_std + alloc`.
   whole-document decode with identical checks, using both receive paths.
   Require bounded retention as row count grows and linear scan work.
 
+### Incremental typed record encoding
+
+**Approved design, pending implementation.** Build one document from a chain of wrapper
+elements and zero or more typed direct children. The caller owns the output
+buffer, chooses when to send it and supplies the document boundary. No new
+derive syntax, transport traits or runtime dependencies.
+
+#### Warehouse export
+
+Reuse [Stock](examples/large_inventory.rs) and the same path as the
+[incremental decoder](#incremental-typed-records). Here `count: u32` is
+known before writing. The source yields one owned stock record at a time.
+The driver writes to a temporary file and publishes it only after success.
+
+```rust
+let encoder = Encoder::new().root_prefix(NS, "w")?;
+let mut rows = encoder.records::<Stock>()
+    .under([(NS, "Inventory")])
+    .window_bytes(256 * 1024)
+    .build()?;
+rows.attribute("count", &count)?;
+
+let mut out = Vec::with_capacity(64 * 1024);
+for row in source {
+    if rows.records() >= count as usize
+        || row.sequence as usize != rows.records() + 1
+        || row.location.is_empty()
+    {
+        return Err("invalid inventory row".into());
+    }
+    rows.encode_into(&row, &mut out)?;
+    if out.len() >= 64 * 1024 {
+        file.write_all(&out)?;
+        out.clear();
+    }
+}
+if rows.records() != count as usize {
+    return Err("wrong stock count".into());
+}
+rows.finish_into(&mut out)?;
+file.write_all(&out)?;
+file.flush()?;
+```
+
+The flush threshold controls batching. A single append may cross it.
+A count attribute cannot be backpatched after the opener leaves the process.
+For an unknown-length source omit an optional count, or count first or spool
+the source when the protocol requires one. Never infer a protocol invariant
+from an attribute's spelling.
+
+#### SOAP telemetry export
+
+```rust
+let encoder = Encoder::new()
+    .root_prefix(SOAP, "s")?
+    .root_prefix(SERVICE, "t")?;
+let mut rows = encoder.records::<Reading>()
+    .under([(SOAP, "Envelope"), (SOAP, "Body"), (SERVICE, "Report")])
+    .build()?;
+rows.attribute("sequence", &sequence)?;
+
+let mut out = Vec::new();
+for reading in readings {
+    rows.encode_into(&reading, &mut out)?;
+    socket.write_all(&out)?;
+    out.clear();
+}
+rows.finish_into(&mut out)?;
+socket.write_all(&out)?;
+```
+
+Use the [telemetry model](examples/telemetry/mod.rs) unchanged. The first
+successful append starts the Envelope, Body and Report before the first
+Reading. A following append emits only its Reading and any indentation.
+Finishing closes Report, Body and Envelope in reverse order. The example
+assumes a blocking driver that aborts the message on I/O failure. HTTP
+framing, including a streaming body when the length is unknown, belongs
+to the driver.
+
+#### Public contract
+
+- `Encoder::records::<T>(&self) -> RecordEncoderBuilder<T>` snapshots the
+  encoder settings. Require `T: XmlElement + XmlEncode`. Each value is
+  borrowed only for its call. The stream fixes one `T`. A borrowed model
+  can reference a shared source that lives across the loop. Use owned
+  fields for records built from scratch storage overwritten on each read.
+  The builder owns an expanded-name path
+  supplied by `under`, using the same iterator conversions as decoding.
+  Calling `under` again replaces the path. `window_bytes(usize)` sets the
+  per-part output limit, defaulting to `Limits::default().bytes` (8 MiB).
+- `build() -> Result<RecordEncoder<T>, EncodeError>` validates a nonempty
+  path from root through container, namespace preferences and a positive
+  limit. An absent or empty path or zero limit yields `InvalidValue`.
+  Apply the writer's ordinary XML name and namespace errors. Wrapper
+  elements contain only the next path element or records. Version one
+  supports attributes on the innermost container only. Use whole-model
+  encoding or `Writer` for sibling headers, ancestor attributes, mixed
+  wrapper content or trailers supplied by the application.
+- `attribute(name, &value) -> Result<(), EncodeError>` follows
+  `ElementWriter::attribute` with `XmlEncodeValue + ?Sized`. Render at
+  the call in the container's namespace scope. Retain the encoded result,
+  never the reference. Reject duplicate expanded names and attempts after
+  the first successful record. A failed attribute leaves prior attributes
+  and namespace choices intact.
+- `encode_into(&mut self, value: &T, out: &mut Vec<u8>) -> Result<(), EncodeError>`
+  appends one complete child using `value.element_name()` and its nested
+  `xml_encode` hook. This admits element-choice enums, discriminators and
+  borrowed models. A record cannot supply its own document declaration.
+  Apply normal nested embedding rules, including `ExactEmbedding` for
+  exact document replay. Honor ordinary protocol checks and the explicit
+  `as_specified()` override. XML checks always apply. No enclosing model
+  exists to run batch validators.
+- `records(&self) -> usize` and `bytes(&self) -> usize` count successful
+  records and appended XML bytes only. Exclude preexisting buffer content
+  and transport framing. These are encoding counters, independent of
+  delivery. Reserve room for the entire closing suffix in checked byte
+  arithmetic on every append. Report `InsufficientCapacity` on overflow,
+  including when the cumulative size would exceed `usize::MAX`.
+- `finish_into(&mut self, out: &mut Vec<u8>) -> Result<(), EncodeError>`
+  completes exactly one document. With no records it appends the complete
+  empty document, including any attributes. Respect `expand_empty`.
+  After success the counters remain readable and all mutations, including
+  a second finish, fail with `Xml(State)`. Dropping never writes a suffix.
+
+#### Output ownership and failure boundaries
+
+A successful call commits its bytes and state together. The caller may clear,
+rotate, prepend transport data to or replace the destination between calls.
+Concatenating each appended suffix exactly once in order yields the document.
+A returned error restores the destination's original length and contents,
+record and byte counts, pending opener, prefix choices and layout state.
+Capacity may grow. Report XML error offsets relative to the document start
+regardless of previous flushes or unrelated bytes in the destination.
+Retry a corrected value without repeating prior rows.
+Custom codec side effects outside the writer cannot be undone.
+
+On a short write advance only the driver's sent cursor. On `WouldBlock`
+retain the buffer and cursor. Resume at `&out[sent..]` without re-encoding.
+If cancellation leaves progress unknown, abandon the transport. A late
+failure cannot revoke earlier output. For all-or-nothing visibility, stage
+the document before publication. The receiver must still verify completion.
+
+The alternative `socket.write_all(rows.encode(&reading)?)?` would borrow
+encoder-owned bytes through the write and simplify a blocking loop. Prefer
+`encode_into` for the existing buffer convention, cheap batching and
+independent short-write state. Revisit borrowed output if profiling shows
+staging copies dominate immediate single-record delivery.
+
+#### Bounded state and wire compatibility
+
+- Limit the serialized opener, each record and the closing suffix
+  independently, including escaping, declarations and layout. Charge the
+  separator before a record to that record. The first call can append up
+  to two windows. Check the empty-document representation as one window
+  before finishing an empty export. A failed empty finish leaves the
+  encoder open to a nonempty export. Preflight the nonempty closing suffix
+  before the first publication. Report `EncodeError::InsufficientCapacity`
+  on a size violation. Never split a record on failure.
+- Enforce the budget while growing encoded output, including escape expansion
+  and deferred indentation. A final length check after unbounded staging
+  is insufficient. Retained state scales with wrapper metadata and the
+  largest in-flight record, independent of sibling count. The window is
+  a wire-byte budget. Caller buffers, model allocations, scalar conversion
+  scratch, namespace tables and allocator overhead are additional costs.
+- Preserve one declaration, root binding order, local prefix scoping,
+  boolean spelling, QName values and `xsi:type`. For equivalent generated
+  models with the same names, order and settings require byte equality
+  with `Encoder::to_vec`. Keep the wrapper start-tag bytes or equivalent
+  owned binding state and exact closing spellings. The current writer
+  uses old output offsets for these operations. Never read an earlier
+  caller buffer or rebuild the entire wrapper for every record.
+- Wrapper content is element-only, so emit its indentation incrementally.
+  Keep mixed-content decisions inside the current record. Release sibling
+  offsets and namespace declarations at each successful boundary. Avoid
+  re-running user codecs for sizing. Keep the core safe Rust and
+  `no_std + alloc`.
+
+#### Encoder acceptance criteria
+
+- Compare complete bytes against the 30,000-row inventory and typed SOAP
+  report with compact and indented output, declarations, empty wrappers,
+  prefix shadowing, QName selectors, Unicode and escaping. Decode the
+  concatenation both ways and compare values and counts.
+- Rotate prefilled buffers on every call. Split writes at every byte on
+  small fixtures, including inside UTF-8 and entities. Check short writes,
+  cancellation, zero records, repeated finish and late attributes.
+- Exercise exact limits and one-byte overflow on each part. Test counter
+  overflow near `usize::MAX`, retry after an oversized empty finish and
+  shared-source borrowed records over multiple calls.
+- Inject a failure after emitting nested content and namespace declarations on
+  the first and a later record. Retry and compare to a clean export.
+  Verify checked encoding, explicit protocol bypass and malformed XML
+  rejection. Check that a failed first record still permits attributes.
+- Measure peak retained storage for 30,000 and 300,000 equal-width rows
+  with a fixed flush threshold, including indentation. Benchmark first
+  output, full throughput and allocations against equivalent whole-model
+  encoding and per-record versus batched draining. Keep transport time
+  outside the codec measurements.
+
 ### Root namespace declarations
 
 ```rust
