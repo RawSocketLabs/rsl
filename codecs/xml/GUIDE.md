@@ -235,6 +235,74 @@ A captured value borrows its source. Calling `into_inner()` discards replay
 metadata. When transforming a document, explicitly decide which extensions
 to model before dropping that metadata.
 
+## Read records before the document ends
+
+Use `records` when one document holds many independent values. Anchor the
+path at its root and end at the required container. Each direct child is
+matched against the record type's own XML name or enum alternatives.
+
+```rust
+fn main() -> Result<(), Box<dyn std::error::Error>> {
+    use xml::{Decoder, xml};
+    const NS: &str = "urn:warehouse:inventory:1";
+
+    #[xml(ns = NS)]
+    struct Stock {
+        #[xml(attribute)]
+        sequence: u32,
+
+        #[xml(name = "Units")]
+        units: u32,
+    }
+
+    let mut rows = Decoder::default().records::<Stock>()
+        .under([(NS, "Inventory")])
+        .window_bytes(16 * 1024)
+        .build()?;
+    let mut staged = 0u64;
+    let mut seen = 0;
+    for chunk in [
+        br#"<Inventory xmlns="urn:warehouse:inventory:1" count="2">"#.as_slice(),
+        br#"<Stock sequence="1"><Units>20</Units></Stock><Sto"#,
+        br#"ck sequence="2"><Units>7</Units></Stock></Inventory>"#,
+    ] {
+        rows.receive(chunk)?;
+        while let Some(row) = rows.next_owned()? {
+            seen += 1;
+            if row.sequence != seen {
+                return Err("out of order".into());
+            }
+            staged += u64::from(row.units);
+        }
+    }
+    let summary = rows.finish()?;
+    if summary.attribute::<u32>("count")? as usize != summary.records {
+        return Err("count mismatch".into());
+    }
+    assert_eq!(staged, 27);
+    Ok(())
+}
+```
+
+Keep effects provisional until EOF and protocol checks succeed. A missing
+container fails even when the path crosses a SOAP Body containing a Fault.
+An empty container succeeds with zero records. For a telemetry response
+use `.under([(SOAP, "Envelope"), (SOAP, "Body"), (SERVICE, "Report")])`.
+Unrelated subtrees still undergo XML validation. Use whole-message decoding
+when you need headers, fault details, batch validation or preservation.
+
+Drain after each receive. A chunk must fit alongside any unfinished record.
+For variable-width data, read into `rows.receive_buffer(max)?` and commit
+the byte count as in the transport loop below. Bound the source to **one**
+document. `finish()` reports `Undrained` if a complete record is waiting.
+Supply more bytes after `Xml(Incomplete)` or reject a truncated body at EOF.
+
+Set `Limits.bytes` and `Limits.elements` for the entire export. The window
+bounds pending input and separately bounds retained names, namespaces and
+metadata. A single record or outer token must fit. Parser tables, allocated
+capacity and caller-owned values add memory beyond those budgets. See the
+30,000-row `large_inventory` example for an end-to-end import.
+
 ## Receive a stream
 
 For a complete HTTP body use `decode_exact`. For concatenated messages drain

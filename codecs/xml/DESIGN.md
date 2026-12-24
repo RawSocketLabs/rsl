@@ -507,7 +507,7 @@ A scanner-delimited frame ends at the closing delimiter of the root. Bytes after
 
 ### Incremental typed records
 
-**Approved design, pending implementation.** `Decoder::records::<T>().under(path)`
+`Decoder::records::<T>().under(path)`
 selects one required container. The type `T` selects zero or more direct
 children. A record becomes available at its own closing delimiter.
 Only a successful `finish()` establishes document completion. Keep

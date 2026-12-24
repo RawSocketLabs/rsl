@@ -1,3 +1,4 @@
+pub(crate) mod records;
 use crate::{
     Error, ErrorKind as K, Name, XML, XMLNS, invalid_character, ncname, space, value::decode,
 };
@@ -593,6 +594,11 @@ impl<'a> Reader<'a> {
                 return Err(K::Incomplete);
             }
         }
+        self.advance_token(first)
+    }
+
+    // The incremental reader tracks the document start across receive windows.
+    fn advance_token(&mut self, first: bool) -> Result<Option<Event<'a>>> {
         let s = &mut self.rest;
         let event = if let Some(t) = s.strip_prefix("<!--") {
             *s = t;

@@ -60,6 +60,10 @@ fn main() {
         return;
     }
     println!("case bytes median_ns min_ns max_ns");
+    if std::env::args().any(|arg| arg == "--records-only") {
+        records();
+        return;
+    }
     if std::env::args().any(|arg| arg == "--replay-only") {
         preserved_rows();
         replay_order();
@@ -101,6 +105,7 @@ fn main() {
         schema_types();
         return;
     }
+    records();
     stream_dispatch();
     receive_buffers();
     messages();
@@ -389,14 +394,7 @@ fn navigation(n: usize, b: &[u8]) {
 
 fn messages() {
     for n in [1, 8, 9, 128] {
-        let device = concat!(
-            "<d:Device><d:Manufacturer>Camera</d:Manufacturer><d:Model>Radio</d:Model>",
-            "<d:SerialNumber>12345</d:SerialNumber><d:Enabled>true</d:Enabled></d:Device>"
-        );
-        let x = format!(
-            "<s:Envelope xmlns:s='{SOAP}' xmlns:d='{DEVICE}'><s:Body>{}</s:Body></s:Envelope>",
-            device.repeat(n)
-        );
+        let x = device_report(n);
         let b = x.as_bytes();
         let msg = Envelope::decode_exact(b).unwrap();
         assert_eq!(msg.body.devices.len(), n);
@@ -1269,4 +1267,91 @@ fn stream_dispatch() {
             s.next_owned().unwrap()
         });
     }
+}
+
+/// Identical input for whole SOAP decoding, first record and bounded delivery.
+fn device_report(n: usize) -> String {
+    let device = concat!(
+        "<d:Device><d:Manufacturer>Camera</d:Manufacturer><d:Model>Radio</d:Model>",
+        "<d:SerialNumber>12345</d:SerialNumber><d:Enabled>true</d:Enabled></d:Device>"
+    );
+    format!(
+        "<s:Envelope xmlns:s='{SOAP}' xmlns:d='{DEVICE}'><s:Body>{}</s:Body></s:Envelope>",
+        device.repeat(n)
+    )
+}
+
+fn record_total<const DIRECT: bool, const FIRST: bool>(bytes: &[u8], size: usize) -> u64 {
+    let mut rows = Decoder::default()
+        .records::<Device>()
+        .under([(SOAP, "Envelope"), (SOAP, "Body")])
+        .window_bytes(16 * 1024)
+        .build()
+        .unwrap();
+    let mut sum = 0;
+    let mut count = 0;
+    for chunk in bytes.chunks(size) {
+        if DIRECT {
+            let mut buf = rows.receive_buffer(chunk.len()).unwrap();
+            buf.copy_from_slice(chunk);
+            buf.commit(chunk.len()).unwrap();
+        } else {
+            rows.receive(chunk).unwrap();
+        }
+        while let Some(device) = rows.next_owned().unwrap() {
+            sum += u64::from(bb(device).serial_number);
+            count += 1;
+            if FIRST {
+                return sum;
+            }
+        }
+    }
+    let summary = rows.finish().unwrap();
+    assert_eq!((summary.records, summary.bytes), (count, bytes.len()));
+    sum
+}
+
+fn whole_total(bytes: &[u8]) -> u64 {
+    Envelope::decode_exact(bytes)
+        .unwrap()
+        .body
+        .devices
+        .into_iter()
+        .map(|device| u64::from(bb(device).serial_number))
+        .sum()
+}
+
+fn records() {
+    let wire = device_report(12_000);
+    let bytes = wire.as_bytes();
+    let expected = 12_000 * 12_345;
+    assert_eq!(whole_total(bytes), expected);
+    bench("records_whole", bytes.len(), || whole_total(bb(bytes)));
+    for size in [37, 8192] {
+        assert_eq!(record_total::<false, false>(bytes, size), expected);
+        assert_eq!(record_total::<true, false>(bytes, size), expected);
+        bench(&format!("records_copy_{size}"), bytes.len(), || {
+            record_total::<false, false>(bb(bytes), size)
+        });
+        bench(&format!("records_direct_{size}"), bytes.len(), || {
+            record_total::<true, false>(bb(bytes), size)
+        });
+    }
+    let prefix = &bytes[..512];
+    assert_eq!(record_total::<false, true>(prefix, 512), 12_345);
+    assert_eq!(record_total::<true, true>(prefix, 512), 12_345);
+    bench("records_first_copy", prefix.len(), || {
+        record_total::<false, true>(bb(prefix), 512)
+    });
+    bench("records_first_direct", prefix.len(), || {
+        record_total::<true, true>(bb(prefix), 512)
+    });
+    let small = device_report(32);
+    assert_eq!(
+        record_total::<false, false>(small.as_bytes(), 1),
+        32 * 12_345
+    );
+    bench("records_bytewise", small.len(), || {
+        record_total::<false, false>(bb(small.as_bytes()), 1)
+    });
 }

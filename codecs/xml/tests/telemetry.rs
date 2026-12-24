@@ -198,3 +198,39 @@ fn exact_report_and_dispatched_fault_share_one_buffer_at_every_split() {
         stream.finish().unwrap();
     }
 }
+
+#[test]
+fn incremental_soap_preserves_scopes_at_every_split() {
+    let Reply::Report { sequence, reading } = Envelope::decode_exact(REPORT).unwrap().body else {
+        panic!()
+    };
+    let build = || {
+        Decoder::default()
+            .records::<Reading>()
+            .under([(SOAP, "Envelope"), (SOAP, "Body"), (SERVICE, "Report")])
+            .build()
+            .unwrap()
+    };
+    for split in 0..=REPORT.len() {
+        let mut stream = build();
+        let mut seen = Vec::new();
+        for chunk in [&REPORT[..split], &REPORT[split..]] {
+            stream.receive(chunk).unwrap();
+            while let Some(row) = stream.next_owned().unwrap() {
+                seen.push(row);
+            }
+        }
+        let summary = stream.finish().unwrap();
+        assert_eq!(seen, reading, "split {split}");
+        assert_eq!(summary.records, 4);
+        assert_eq!(summary.bytes, REPORT.len());
+        assert_eq!(summary.attribute::<u64>("sequence"), Ok(sequence));
+        assert_eq!(
+            summary.attribute::<&str>(("urn:vendor:2026", "site")),
+            Ok("north")
+        );
+    }
+    let mut stream = build();
+    stream.receive(FAULT).unwrap();
+    assert_eq!(stream.finish().unwrap_err(), xml::DecodeError::Missing);
+}

@@ -78,6 +78,7 @@ pub use raw::RawElement;
 mod qname;
 pub use qname::{QName, ValueScope};
 mod reader;
+pub use reader::records::{RecordStream, RecordStreamBuilder, RecordSummary};
 mod scalar;
 mod stream;
 pub use stream::{ReceiveBuffer, Stream, decode_prefix};

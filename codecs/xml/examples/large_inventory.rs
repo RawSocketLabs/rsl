@@ -1,4 +1,4 @@
-//! Process a complete, length-delimited warehouse export three ways.
+//! Process a complete, length-delimited warehouse export four ways.
 //! The fixture is generated independently of the XML encoder.
 use std::{
     fmt::Write as _,
@@ -83,6 +83,36 @@ pub(crate) fn main() -> Result<(), Box<dyn std::error::Error>> {
     }
     assert_eq!(total, 1_485_000);
     drop(document);
+
+    // Stage only a running total. A later XML error or wrong count invalidates it.
+    let mut records = Decoder::default()
+        .records::<Stock>()
+        .under([(NS, "Inventory")])
+        .window_bytes(16 * 1024)
+        .build()?;
+    let mut sequence = 0;
+    let mut staged = 0u64;
+    for (index, chunk) in bytes.chunks(8192).enumerate() {
+        records.receive(chunk)?;
+        while let Some(row) = records.next_owned()? {
+            sequence += 1;
+            if row.sequence != sequence || row.location.is_empty() {
+                return Err("invalid stock record".into());
+            }
+            staged += u64::from(row.units);
+        }
+        if index == 0 {
+            assert!((1..ROWS).contains(&sequence));
+        }
+    }
+    let summary = records.finish()?;
+    if summary.attribute::<u32>("count")? as usize != summary.records {
+        return Err("wrong stock count".into());
+    }
+    assert_eq!(
+        (summary.bytes, sequence, staged),
+        (bytes.len(), ROWS, total)
+    );
 
     // The transport supplies a byte length. The stream buffers a whole frame.
     let mut stream = Decoder::default().stream();

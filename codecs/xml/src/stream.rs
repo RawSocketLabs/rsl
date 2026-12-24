@@ -6,7 +6,7 @@ use crate::{
 use alloc::vec::Vec;
 
 /// Return the length before MARK. Probe short spans before scanning full blocks.
-fn span<const MARK: u8>(mut bytes: &[u8]) -> usize {
+pub(crate) fn span<const MARK: u8>(mut bytes: &[u8]) -> usize {
     let len = bytes.len();
     let (head, tail) = bytes.split_at(len.min(16));
     if let Some(index) = head.iter().position(|&b| b == MARK) {
@@ -35,7 +35,7 @@ fn terminator_span(rest: &[u8], end: &[u8]) -> usize {
 }
 
 /// Stop at a quote or tag delimiter. A zero quote means outside a value.
-fn tag_span(rest: &[u8], q: u8) -> usize {
+pub(crate) fn tag_span(rest: &[u8], q: u8) -> usize {
     // A raw '<' is invalid even inside a quoted value.
     let next = if q == 0 {
         rest.iter()
@@ -422,6 +422,10 @@ impl core::ops::DerefMut for ReceiveBuffer<'_> {
 }
 
 impl ReceiveBuffer<'_> {
+    pub(crate) fn rebase(&mut self, offset: usize) {
+        self.pending = self.pending.saturating_add(offset);
+    }
+
     /// Append the first `count` bytes. Zero leaves the stream unchanged.
     /// # Errors
     /// Returns [`ErrorKind::Limit`](crate::ErrorKind::Limit) without appending
@@ -504,6 +508,35 @@ impl Stream {
     pub fn remaining(&self) -> &[u8] {
         &self.bytes[self.head..self.end]
     }
+    /// Frame a selected child under the remaining document budgets.
+    pub(crate) fn record_boundary(&mut self, limits: Limits) -> Result<Option<(usize, usize)>, E> {
+        let input = &self.bytes[self.head..self.end];
+        let end = self.frame.scan(input, limits).map_err(|e| {
+            // A shorter receive would have checked the preceding characters
+            // before the framing error. Preserve that precedence on bulk reads.
+            if let Err(
+                character @ E::Xml(Error {
+                    kind: K::Character, ..
+                }),
+            ) = self.frame.check_tail(&input[..self.frame.pos], limits)
+            {
+                return character;
+            }
+            e
+        })?;
+        Ok(end.map(|len| (len, self.frame.checked)))
+    }
+
+    /// Release a processed token or a complete record.
+    pub(crate) fn discard(&mut self, len: usize) {
+        self.frame.consume(&mut self.head, len);
+    }
+
+    #[cfg(test)]
+    pub(crate) fn storage(&self) -> (usize, usize) {
+        (self.bytes.capacity(), self.frame.stack.capacity())
+    }
+
     fn boundary(&mut self) -> Result<Option<usize>, E> {
         if let Some(e) = self.failure {
             return Err(e);

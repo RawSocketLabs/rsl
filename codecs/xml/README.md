@@ -29,7 +29,7 @@ Run these commands from the workspace root. All inputs are local.
 
 | Command | What to inspect |
 | --- | --- |
-| `cargo run --release -p xml --example large_inventory` | [30,000 warehouse rows](examples/large_inventory.rs) through pull events, indexed lookup and a length-delimited stream, with protocol checks and deliberate errors |
+| `cargo run --release -p xml --example large_inventory` | [30,000 warehouse rows](examples/large_inventory.rs) through pull events, indexed lookup, incremental records and a length-delimited stream, with protocol checks and deliberate errors |
 | `cargo run -p xml --example soap_request` | [Two ONVIF commands](examples/soap_request.rs) using one generic body and root prefix policy |
 | `cargo run -p xml --example soap_response` | [Indexed response lookup](examples/soap_response.rs) by URI and local name |
 | `cargo run -p xml --example soap_stream` | [Telemetry reports and SOAP faults](examples/soap_stream.rs) arriving in 37-byte chunks |
@@ -49,6 +49,7 @@ references and markup.
 | Known message in a complete body | `T::decode_exact` and `Encoder::encode_into` |
 | Unrecognized children or original bytes | `T::decoder().extensions(...).fidelity(...).capture_exact(input)` |
 | One root followed by unread data | `T::decode_prefix` |
+| Repeated records inside one large document | `decoder.records::<Stock>().under([(NS, "Inventory")]).build()?` |
 | Partial transport reads | `stream.receive_buffer(max)?` for direct reads or `stream.receive(chunk)?` for existing bytes |
 | Transport supplies an XML byte count | `stream.next_exact::<Message>(len)?` |
 | Consume on match, retry another model on error | `stream.try_next::<Message>()` |
@@ -79,7 +80,9 @@ cargo doc --locked --no-deps -p xml -p xml-macros
 The [inventory example](examples/large_inventory.rs) generates a 3 MB export
 locally. Pull events borrow a complete input slice. Drain the reader through
 EOF to check the suffix. An indexed document retains nodes for queries.
-A stream accepts chunks and buffers the current frame before typed decoding.
+For [incremental records](GUIDE.md#read-records-before-the-document-ends),
+drain owned values as they arrive and check the final container metadata
+before committing. A message stream buffers the current frame before typed decoding.
 If the transport supplies the exact length, `next_exact` avoids a framing pass.
 Use `root_prefix` for shared namespaces used throughout a batch.
 

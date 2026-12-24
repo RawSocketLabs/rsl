@@ -59,12 +59,12 @@ impl<'de> Reader<'de> {
     /// Consume a fresh reader, using its configured limits.
     /// # Errors
     /// Requires exactly one matching root and a valid document suffix.
-    pub fn decode_exact<T: XmlDecode<'de> + XmlElement>(self) -> Result<T, E> {
+    pub fn decode_exact<T: XmlDecode<'de> + XmlElement>(mut self) -> Result<T, E> {
         self.document(Policy::default(), None, None)
     }
 
     pub(crate) fn document<T: XmlDecode<'de> + XmlElement>(
-        mut self,
+        &mut self,
         overrides: Policy,
         capture: Option<&mut Capture<'de>>,
         trace: Option<&mut Trace>,
@@ -79,7 +79,7 @@ impl<'de> Reader<'de> {
             }
         };
         let result = scope(
-            &mut self,
+            self,
             root,
             Context {
                 input,

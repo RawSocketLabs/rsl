@@ -94,7 +94,7 @@ impl Config {
 #[derive(Clone, Copy, Debug, Default)]
 pub struct Decoder {
     /// Document-wide policy overrides.
-    policy: Policy,
+    pub(crate) policy: Policy,
 
     /// Parser resource bounds.
     pub(crate) limits: Limits,
