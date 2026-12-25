@@ -238,12 +238,22 @@ impl Field {
                 }),
                 Kind::Wrapped => {
                     if let Some(local) = &seq.item {
-                        quote!(__xml_out.element(#name,&#x::__private::NamedItems(#x::Name::new((#name).namespace,#local),items))?;)
+                        if let Some(mode) = self.opts.boolean_output() {
+                            quote!(__xml_out.element(#name,&#x::__private::NamedBooleans(#x::Name::new((#name).namespace,#local),items,#mode))?;)
+                        } else {
+                            quote!(__xml_out.element(#name,&#x::__private::NamedItems(#x::Name::new((#name).namespace,#local),items))?;)
+                        }
                     } else {
                         quote!(__xml_out.element(#name,&#x::__private::Wrapped(items))?;)
                     }
                 }
-                _ => quote!(for item in items{__xml_out.element(#name,item)?;}),
+                _ => {
+                    if let Some(mode) = self.opts.boolean_output() {
+                        quote!(for item in items{__xml_out.value(#name,#x::Boolean::spelling(#mode,*item))?;})
+                    } else {
+                        quote!(for item in items{__xml_out.element(#name,item)?;})
+                    }
+                }
             }
         } else {
             let emit = match self.opts.kind {
@@ -258,7 +268,11 @@ impl Field {
                 } else {
                     emit
                 };
-                quote!(#x::__private::write_list(items,#sep,limits.groups,|text|#emit)?;)
+                let spelling = self
+                    .opts
+                    .boolean_output()
+                    .map(|mode| quote!(let text=text.booleans(#mode);));
+                quote!(#x::__private::write_list(items,#sep,limits.groups,|text|{#spelling #emit})?;)
             } else {
                 let bin = seq.binary(x);
                 quote!(let text=#bin.encode(items);let text=text.as_str();#emit?;)

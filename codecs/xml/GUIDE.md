@@ -134,6 +134,50 @@ identical to `encode_value` under every encoder setting. The writer still
 checks XML characters and escapes the value. Keep validation, `QName`
 planning and context-dependent formatting on the default path.
 
+## Choose a boolean spelling
+
+Plain `bool` accepts `true`, `false`, `1` and `0`. It writes words unless
+the encoder sets `numeric_booleans(true)`. Use a field setting when devices
+mix formats in one message.
+
+```rust
+fn main() -> Result<(), Box<dyn std::error::Error>> {
+    use xml::{Boolean, xml};
+
+    #[xml]
+    struct Status {
+        #[xml(attribute, boolean = Boolean::Numeric)]
+        ready: bool,
+
+        #[xml(boolean = Boolean::NonZero)]
+        active: bool,
+
+        #[xml(boolean = Boolean::NonZero)]
+        #[xw(boolean = Boolean::Text)]
+        enabled: Option<bool>,
+    }
+
+    let input = r#"<Status ready="1"><active>-2</active><enabled>-2</enabled></Status>"#;
+    let status = xml::from_str::<Status>(input)?;
+    assert!(status.ready && status.active && status.enabled == Some(true));
+    assert_eq!(status.to_xml()?,
+        r#"<Status ready="1"><active>1</active><enabled>true</enabled></Status>"#);
+    Ok(())
+}
+```
+
+`Numeric` accepts only `0` and `1`. `Text` accepts only lowercase `false` and
+`true`. `NonZero` accepts a decimal integer with an optional sign and emits
+`0` or `1`. Leading zeros are allowed in this mode. All modes trim XML
+whitespace. Use an integer field if you need to retain the magnitude.
+
+Use `#[xr(boolean = Boolean::NonZero)]` to change only input or
+`#[xw(boolean = Boolean::Numeric)]` to force digit output while retaining
+standard input. Explicit field output wins over encoder preferences.
+The representation applies per item in repeated children and lists.
+Preserved capture keeps unchanged symmetric spellings and regenerates
+directional mappings. Exact replay keeps the original document.
+
 ## Check protocol rules and build negative fixtures
 
 Decoding checks XML syntax, configured limits and the requested field types.

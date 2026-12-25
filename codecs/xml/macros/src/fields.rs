@@ -134,6 +134,21 @@ pub(super) fn parse(fields: &mut Fields) -> Result<Vec<Field>> {
             }
             opts.kind = Kind::Text;
         }
+        if opts.has_boolean() {
+            let boolean = matches!(&item, Type::Path(p) if p.path.segments.last().is_some_and(|s|s.ident=="bool"));
+            if !boolean
+                || opts.with.is_some()
+                || matches!(opts.sequence.format, Format::Base64 | Format::Hex)
+                || matches!(opts.kind, Kind::Element | Kind::Flatten)
+                || opts.kind == Kind::Wrapped && opts.sequence.item.is_none()
+                || opts.skip_read && opts.skip_write
+            {
+                return Err(syn::Error::new_spanned(
+                    field,
+                    "boolean requires bool scalar items without another codec",
+                ));
+            }
+        }
         if (opts.with.is_some() || opts.cdata.is_some())
             && (collection
                 || !matches!(opts.kind, Kind::Text | Kind::Child | Kind::Attribute)
@@ -180,6 +195,73 @@ pub(super) fn parse(fields: &mut Fields) -> Result<Vec<Field>> {
 }
 
 impl Field {
+    fn read_attribute(&self, x: &Tokens, var: &Ident, name: &Tokens, detach: &Tokens) -> Tokens {
+        let ty = &self.item;
+        let read = if let Some(mode) = self.opts.boolean_input() {
+            quote!(__xml_in.attribute::<#x::__private::Cow<'__xml_de,str>>(#name).and_then(|v|#x::Boolean::parse(#mode,&v).map_err(#x::DecodeError::from)))
+        } else if let Some(m) = &self.opts.with {
+            quote!(__xml_in.attribute::<#x::__private::Cow<'__xml_de,str>>(#name).and_then(|v|#m::decode(v).map_err(#x::DecodeError::from)))
+        } else {
+            quote!(__xml_in.attribute::<#ty>(#name))
+        };
+        let remap = self
+            .opts
+            .remap_boolean()
+            .then(|| quote!(__xml_in.exclude_attribute(#name);));
+        quote! {
+            let #var=match #read{
+                Ok(v)=>Some(v),
+                Err(#x::DecodeError::Missing)=>None,
+                Err(err)=>return Err(err),
+            };
+            #detach #remap
+        }
+    }
+
+    fn read_list(&self, x: &Tokens, var: &Ident, name: &Tokens, read: &Tokens) -> Tokens {
+        let ty = &self.item;
+        let kind = self.opts.kind;
+        let sep = self.opts.sequence.separator();
+        let owner = if matches!(kind, Kind::Attribute | Kind::Text) {
+            quote!(__xml_in)
+        } else {
+            quote!(__xml_child)
+        };
+        let regenerate = if kind == Kind::Attribute {
+            quote!(__xml_in.exclude_attribute(#name);)
+        } else {
+            quote!(#owner.regenerate_text();)
+        };
+        if let Some(mode) = self.opts.boolean_input() {
+            let remap = self.opts.remap_boolean().then_some(&regenerate);
+            quote! {
+                let __xml_bool_raw:#x::__private::Cow<'__xml_de,str>=#read?;
+                #var.read_booleans(&__xml_bool_raw,#sep,#mode)?;
+                #remap
+            }
+        } else {
+            let action = if self.opts.remap_boolean() {
+                quote!(#var.read(#read?,#sep,#owner.value_scope())?; #regenerate)
+            } else {
+                quote!(if #var.read(#read?,#sep,#owner.value_scope())? { #regenerate })
+            };
+            quote!(#owner.scalar_policy::<#ty>()?; #action)
+        }
+    }
+
+    fn boolean_text(&self, x: &Tokens, owner: &Tokens) -> Tokens {
+        let read = if let Some(mode) = self.opts.boolean_input() {
+            quote!(#x::Boolean::parse(#mode, &#owner.text::<#x::__private::Cow<'__xml_de,str>>()?)?)
+        } else {
+            quote!(#owner.text::<bool>()?)
+        };
+        let regenerate = self
+            .opts
+            .remap_boolean()
+            .then(|| quote!(#owner.regenerate_text();));
+        quote!({let __xml_bool_value=#read; #regenerate __xml_bool_value})
+    }
+
     fn scalar_read(&self, x: &Tokens, read: &Tokens) -> Tokens {
         if let Some(m) = &self.opts.with {
             quote!({let raw:#x::__private::Cow<'__xml_de,str>=#read?; #m::decode(raw)?})
@@ -293,7 +375,9 @@ impl Field {
                     quote!(__xml_out.element(#name,&#x::__private::CData(__xml_v))?;)
                 }
                 Kind::Text if self.opts.cdata.is_some() => quote!(__xml_out.cdata(__xml_v)?;),
-                Kind::Child if self.opts.with.is_some() => quote!(__xml_out.value(#name,__xml_v)?;),
+                Kind::Child if self.opts.with.is_some() || self.opts.boolean_output().is_some() => {
+                    quote!(__xml_out.value(#name,__xml_v)?;)
+                }
                 Kind::Child => quote!(__xml_out.element(#name,__xml_v)?;),
                 Kind::Attribute => quote!(__xml_out.attribute(#name,__xml_v)?;),
                 Kind::Text => quote!(__xml_out.text(__xml_v)?;),
@@ -307,7 +391,11 @@ impl Field {
                 .with
                 .as_ref()
                 .map(|m| quote!(let __xml_v=&#m::encode(__xml_v)?;));
-            let call = quote!(#convert #call);
+            let boolean = self
+                .opts
+                .boolean_output()
+                .map(|mode| quote!(let __xml_v=#x::Boolean::spelling(#mode,*__xml_v);));
+            let call = quote!(#convert #boolean #call);
             match self.count {
                 Count::One => quote!({let __xml_v=#var;#call}),
                 Count::Optional => quote!(if let ::core::option::Option::Some(__xml_v)=#var{#call}),
@@ -393,19 +481,15 @@ impl Decode {
             return;
         }
         if f.opts.kind == Kind::Text {
-            self.values.push(f.scalar_read(x, &quote!(__xml_in.text())));
+            self.values.push(if f.opts.has_boolean() {
+                f.boolean_text(x, &quote!(__xml_in))
+            } else {
+                f.scalar_read(x, &quote!(__xml_in.text()))
+            });
             return;
         }
         if f.opts.kind == Kind::Attribute {
-            let read=f.opts.with.as_ref().map_or_else(||quote!(__xml_in.attribute::<#ty>(#name)),|m|quote!(__xml_in.attribute::<#x::__private::Cow<'__xml_de,str>>(#name).and_then(|v|#m::decode(v).map_err(#x::DecodeError::from))));
-            self.late.extend(quote! {
-                let #var=match #read{
-                    Ok(v)=>Some(v),
-                    Err(#x::DecodeError::Missing)=>None,
-                    Err(err)=>return Err(err),
-                };
-                #detach
-            });
+            self.late.extend(f.read_attribute(x, var, &name, &detach));
         } else {
             let index = self.arms.len();
             let rank = if f.opts.kind == Kind::Element {
@@ -414,7 +498,9 @@ impl Decode {
                 quote!(if __xml_name==#name{#x::Match::Exact}else{#x::Match::None})
             };
             self.ranks.push(rank);
-            let read = if f.opts.with.is_some() || f.opts.cdata.is_some() {
+            let read = if f.opts.has_boolean() {
+                f.boolean_text(x, &quote!(__xml_child))
+            } else if f.opts.with.is_some() || f.opts.cdata.is_some() {
                 f.scalar_read(x, &quote!(__xml_child.text()))
             } else if f.opts.kind == Kind::Wrapped {
                 quote!({
@@ -714,20 +800,10 @@ impl Decode {
         };
         let (init, consume, finish) = match seq.format {
             Format::List => {
-                let sep = seq.separator();
-                let owner = if matches!(kind, Kind::Attribute | Kind::Text) {
-                    quote!(__xml_in)
-                } else {
-                    quote!(__xml_child)
-                };
-                let regenerate = if kind == Kind::Attribute {
-                    quote!(__xml_in.exclude_attribute(#name);)
-                } else {
-                    quote!(#owner.regenerate_text();)
-                };
+                let consume = f.read_list(x, var, &name, &read);
                 (
                     quote!(let mut #var=#x::__private::List::<#ty>::new(#limits);),
-                    quote!(#owner.scalar_policy::<#ty>()?; if #var.read(#read?,#sep,#owner.value_scope())? { #regenerate }),
+                    consume,
                     quote!(#var.finish()?),
                 )
             }
@@ -744,6 +820,16 @@ impl Decode {
                 )
             }
             Format::Children => {
+                let owner = if kind == Kind::Wrapped {
+                    quote!(e)
+                } else {
+                    quote!(__xml_child)
+                };
+                let item = if f.opts.has_boolean() {
+                    f.boolean_text(x, &owner)
+                } else {
+                    quote!(<#ty as #x::XmlDecode>::xml_decode(#owner)?)
+                };
                 let consume = if kind == Kind::Wrapped {
                     let matches = if let Some(local) = &seq.item {
                         quote!(e.name()==#x::Name::new((#name).namespace,#local))
@@ -756,7 +842,7 @@ impl Decode {
                         while __xml_child.next_child(|e|{
                             if !(#matches){return e.unknown();}
                             if values.len()>=(#limits).max{return Err(#x::DecodeError::Unexpected);}
-                            values.push(<#ty as #x::XmlDecode>::xml_decode(e)?);
+                            values.push(#item);
                             Ok(())
                         })?.is_some(){}
                         #var=Some(values);
@@ -765,7 +851,7 @@ impl Decode {
                     quote! {
                         let items=#var.get_or_insert_with(#x::__private::Vec::new);
                         if items.len()>=(#limits).max{return Err(#x::DecodeError::Unexpected);}
-                        items.push(<#ty as #x::XmlDecode>::xml_decode(__xml_child)?);
+                        items.push(#item);
                     }
                 };
                 (

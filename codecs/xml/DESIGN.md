@@ -322,6 +322,79 @@ A unit fallback discards the unknown discriminator and emits its own name. Use `
 
 `#[xml(with = hex)]` invokes `hex::encode(&T) -> Result<String, EncodeError>` and `hex::decode(Cow<'de, str>) -> Result<T, ValueError>` for scalar attributes, text and named children. The writer escapes the returned text. `#[xml(cdata)]` applies to a scalar child or a text field. CDATA output splits embedded terminators and preserves carriage returns.
 
+## Field-level booleans
+
+Approved design. Unannotated `bool` fields keep their existing behavior.
+
+```rust,ignore
+use xml::{Boolean, xml};
+
+#[xml]
+struct Status {
+    #[xml(attribute, boolean = Boolean::Numeric)]
+    ready: bool,
+
+    #[xml(boolean = Boolean::NonZero)]
+    active: bool,
+
+    #[xml(boolean = Boolean::NonZero)]
+    #[xw(boolean = Boolean::Text)]
+    enabled: Option<bool>,
+
+    visible: bool,
+}
+```
+
+Expose one non-exhaustive `xml::Boolean` enum. The shared annotation sets both
+directions. A directional `#[xr(boolean = ...)]` or `#[xw(boolean = ...)]`
+overrides only that direction. This keeps the common case to one annotation
+and makes changes in wire spelling explicit at the field.
+
+| Field setting | Accepted after trimming XML whitespace | Output for false / true |
+| --- | --- | --- |
+| Omitted | `false`, `true`, `0`, `1` | `false` / `true`, or `0` / `1` with `numeric_booleans(true)` |
+| `Boolean::Numeric` | `0`, `1` | `0` / `1` |
+| `Boolean::Text` | `false`, `true` | `false` / `true` |
+| `Boolean::NonZero` | ASCII decimal integers matching `[+-]?[0-9]+` | `0` / `1` |
+
+For example, `#[xw(boolean = Boolean::Numeric)]` alone accepts all four
+standard spellings and emits digits. Explicit output takes precedence over
+the encoder setting, including in incremental encoding. `as_specified()`
+does not change spelling. Keep custom vocabularies such as `yes/no` in `with`
+adapters until a protocol requires a shared preset.
+
+`NonZero` checks every digit and returns true if any digit is nonzero.
+Use a single scan with no integer conversion or temporary allocation. Existing
+XML limits apply. Accept `-0` and `+000` as false, `-002` and `2` as true.
+Reject empty tokens, a sign alone, `1x`, `1.0`, non-ASCII digits, internal
+whitespace and case variants with `ValueError::Invalid`. An absent optional
+field stays absent. Keep the original integer in an integer field if its
+magnitude matters.
+
+Apply to scalar attributes, named children and text, including optional
+values and individual repeated or list items wherever supported. Keep item
+counts, separators, chunking and CDATA handling independent. Reject non-boolean
+items, conflicting scalar codecs and duplicate settings in the same direction
+at compile time. Leave unannotated codecs and structural markers such as
+`xsi:nil` unchanged.
+
+### Replay and regression coverage
+
+Semantic encoding canonicalizes the value. Preserved capture may keep an
+unchanged spelling for symmetric mappings. An explicit directional output
+or a change of representation must regenerate the affected scalar, including
+inside a list. Exact archival replay always retains the original bytes.
+
+For the model above, decode
+`<Status ready="1"><active>-2</active><enabled>-2</enabled><visible>0</visible></Status>`.
+Expect semantic values `true, true, Some(true), false` and ordinary output
+spellings `1, 1, true, false`. Numeric encoder mode changes only the last
+spelling to `0`. Preserved output may retain `-2` for `active` and must write
+`true` for `enabled`. Test both encoder settings, malformed and very long
+tokens, all supported field positions, compile failures and the three fidelity
+modes. Compare annotated and ordinary boolean attributes and children on
+the same repeated fixture.
+
 ## Runtime and policy
 
 For the reply examples, `reply_bytes` contains a different operation with a vendor extension.

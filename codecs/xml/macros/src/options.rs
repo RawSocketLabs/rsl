@@ -188,6 +188,15 @@ pub(super) enum Kind {
 /// Direction and name overrides on one field.
 #[derive(Default)]
 pub(super) struct Options {
+    /// Common boolean representation.
+    pub boolean: Option<Expr>,
+
+    /// Input-only representation.
+    pub read_boolean: Option<Expr>,
+
+    /// Output-only representation.
+    pub write_boolean: Option<Expr>,
+
     /// Request a CDATA section.
     pub cdata: Option<Ident>,
 
@@ -230,6 +239,9 @@ pub(super) struct Options {
 
 impl Options {
     fn parse(&mut self, m: &ParseNestedMeta<'_>) -> Result<()> {
+        if m.path.is_ident("boolean") {
+            return set(&mut self.boolean, m);
+        }
         if m.path.is_ident("with") && self.with.is_none() {
             self.with = Some(m.value()?.parse()?);
             return Ok(());
@@ -290,14 +302,42 @@ impl Options {
             if attr.path().is_ident("xml") {
                 attr.parse_nested_meta(|m| opts.parse(&m))?;
             } else if attr.path().is_ident("xr") {
-                attr.parse_nested_meta(|m| opts.read.parse(&m))?;
+                attr.parse_nested_meta(|m| {
+                    if m.path.is_ident("boolean") {
+                        set(&mut opts.read_boolean, &m)
+                    } else {
+                        opts.read.parse(&m)
+                    }
+                })?;
             } else if attr.path().is_ident("xw") {
-                attr.parse_nested_meta(|m| opts.write.parse(&m))?;
+                attr.parse_nested_meta(|m| {
+                    if m.path.is_ident("boolean") {
+                        set(&mut opts.write_boolean, &m)
+                    } else {
+                        opts.write.parse(&m)
+                    }
+                })?;
             } else {
                 attrs.push(attr);
             }
         }
         Ok(opts)
+    }
+
+    pub(super) fn boolean_input(&self) -> Option<&Expr> {
+        self.read_boolean.as_ref().or(self.boolean.as_ref())
+    }
+
+    pub(super) fn boolean_output(&self) -> Option<&Expr> {
+        self.write_boolean.as_ref().or(self.boolean.as_ref())
+    }
+
+    pub(super) fn has_boolean(&self) -> bool {
+        self.boolean.is_some() || self.remap_boolean()
+    }
+
+    pub(super) fn remap_boolean(&self) -> bool {
+        self.write_boolean.is_some() || self.read_boolean.is_some()
     }
 
     pub(super) fn has_namespace(&self) -> bool {

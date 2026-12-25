@@ -79,6 +79,10 @@ mod qname;
 pub use qname::{QName, ValueScope};
 mod reader;
 pub use reader::records::{RecordStream, RecordStreamBuilder, RecordSummary};
+#[cfg(feature = "derive")]
+mod boolean;
+#[cfg(feature = "derive")]
+pub use boolean::Boolean;
 mod scalar;
 mod stream;
 pub use stream::{ReceiveBuffer, Stream, decode_prefix};

@@ -244,6 +244,7 @@ fn scalar_fields() {
         values: Vec<u32>,
     }
 
+    boolean_fields();
     let readings = Readings {
         values: (0..1024).map(|i| i * 1_000_003).collect(),
     };
@@ -1532,4 +1533,77 @@ fn record_encoding() {
             );
         }
     }
+}
+
+/// Compare the same numeric attribute and child values with and without field settings.
+fn boolean_fields() {
+    #[xml]
+    #[derive(Debug, PartialEq)]
+    struct Batch<T> {
+        row: Vec<T>,
+    }
+    #[xml]
+    #[derive(Debug, PartialEq)]
+    struct Plain {
+        #[xml(attribute)]
+        ready: bool,
+
+        active: bool,
+    }
+    #[xml]
+    #[derive(Debug, PartialEq)]
+    struct Mapped {
+        #[xml(attribute,boolean=xml::Boolean::Numeric)]
+        ready: bool,
+
+        #[xml(boolean=xml::Boolean::NonZero)]
+        active: bool,
+    }
+    let plain = Batch {
+        row: (0..1024)
+            .map(|i| Plain {
+                ready: i % 2 == 0,
+                active: i % 3 == 0,
+            })
+            .collect(),
+    };
+    let mapped = Batch {
+        row: plain
+            .row
+            .iter()
+            .map(|v| Mapped {
+                ready: v.ready,
+                active: v.active,
+            })
+            .collect(),
+    };
+    let numeric = xml::Encoder::new().numeric_booleans(true);
+    let bytes = numeric.to_vec(&plain).unwrap();
+    assert_eq!(mapped.to_bytes().unwrap(), bytes);
+    assert_eq!(Batch::<Plain>::decode_exact(&bytes).unwrap(), plain);
+    assert_eq!(Batch::<Mapped>::decode_exact(&bytes).unwrap(), mapped);
+    bench("bool_default_encode", bytes.len(), || {
+        numeric.to_vec(bb(&plain)).unwrap()
+    });
+    let encoder = xml::Encoder::new();
+    bench("bool_field_encode", bytes.len(), || {
+        encoder.to_vec(bb(&mapped)).unwrap()
+    });
+    bench("bool_default_decode", bytes.len(), || {
+        Batch::<Plain>::decode_exact(bb(&bytes)).unwrap()
+    });
+    bench("bool_field_decode", bytes.len(), || {
+        Batch::<Mapped>::decode_exact(bb(&bytes)).unwrap()
+    });
+    let signed = String::from_utf8(bytes)
+        .unwrap()
+        .replace(">1<", ">-002<")
+        .replace(">0<", ">+000<");
+    assert_eq!(
+        Batch::<Mapped>::decode_exact(signed.as_bytes()).unwrap(),
+        mapped
+    );
+    bench("bool_signed_decode", signed.len(), || {
+        Batch::<Mapped>::decode_exact(bb(signed.as_bytes())).unwrap()
+    });
 }

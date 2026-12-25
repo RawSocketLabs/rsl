@@ -50,13 +50,16 @@ fn join<T: XmlEncodeValue>(
     sep: Option<&str>,
     writer: &dyn crate::encode::Contents,
     plan: &mut Option<crate::qname::Plan>,
+    boolean: Option<crate::Boolean>,
 ) -> Result<(), EncodeError> {
     text.clear();
     let delimiter = sep.unwrap_or(" ");
     if delimiter.is_empty() {
         return Err(EncodeError::InvalidValue);
     }
-    let numeric = writer.options().numeric;
+    let numeric = boolean.map_or(writer.options().numeric, |mode| {
+        mode != crate::Boolean::Text
+    });
     let as_specified = writer.options().validation == crate::encoder::Validation::AsSpecified;
     let mut tokens = crate::qname::Tokens::default();
     for (i, item) in items.iter().enumerate() {
@@ -99,8 +102,19 @@ pub struct ListGroup<'a, T> {
     /// Explicit delimiter or XML whitespace.
     sep: Option<&'a str>,
 
+    /// Explicit spelling for boolean items.
+    boolean: Option<crate::Boolean>,
+
     /// Reuse one buffer across sibling groups.
     text: core::cell::RefCell<&'a mut String>,
+}
+impl ListGroup<'_, bool> {
+    /// Override the encoder spelling for this group only.
+    #[must_use]
+    pub fn booleans(mut self, mode: crate::Boolean) -> Self {
+        self.boolean = Some(mode);
+        self
+    }
 }
 impl<T: XmlEncodeValue> ListGroup<'_, T> {
     /// Emit an attribute after planning the entire list.
@@ -113,7 +127,14 @@ impl<T: XmlEncodeValue> ListGroup<'_, T> {
     ) -> Result<(), EncodeError> {
         let mut plan = None;
         let mut text = self.text.borrow_mut();
-        join(&mut text, self.items, self.sep, out.writer, &mut plan)?;
+        join(
+            &mut text,
+            self.items,
+            self.sep,
+            out.writer,
+            &mut plan,
+            self.boolean,
+        )?;
         out.writer.attr(name, &text)?;
         if let Some(plan) = plan {
             out.writer.declare(plan.pending)?;
@@ -125,7 +146,14 @@ impl<T: XmlEncodeValue> crate::XmlEncode for ListGroup<'_, T> {
     fn xml_encode(&self, out: &mut crate::ElementWriter<'_>) -> Result<(), EncodeError> {
         let mut plan = None;
         let mut text = self.text.borrow_mut();
-        join(&mut text, self.items, self.sep, out.writer, &mut plan)?;
+        join(
+            &mut text,
+            self.items,
+            self.sep,
+            out.writer,
+            &mut plan,
+            self.boolean,
+        )?;
         if let Some(plan) = plan {
             if crate::invalid_character(&text).is_some() {
                 return Err(EncodeError::InvalidValue);
@@ -150,6 +178,7 @@ pub fn write_list<T: XmlEncodeValue>(
         emit(ListGroup {
             items,
             sep,
+            boolean: None,
             text: core::cell::RefCell::new(&mut text),
         })
     };
@@ -303,6 +332,21 @@ impl<T> List<T> {
     where
         T: XmlDecodeValue<'de>,
     {
+        let mut remapped = false;
+        self.read_with(text, sep, |token| {
+            let value = T::decode_value_in(token, scope)?;
+            remapped |= value.replay_label().is_ok_and(|label| label.is_some());
+            Ok(value)
+        })?;
+        Ok(remapped)
+    }
+
+    fn read_with<'de>(
+        &mut self,
+        text: Cow<'de, str>,
+        sep: Option<&str>,
+        mut decode: impl FnMut(Cow<'de, str>) -> Result<T, ValueError>,
+    ) -> Result<(), DecodeError> {
         let before = self.items.len();
         let limit = match self.bounds.groups {
             Groups::Single if self.seen == 0 => self.bounds.max,
@@ -316,7 +360,6 @@ impl<T> List<T> {
             }
             _ => return Err(DecodeError::Unexpected),
         };
-        let mut remapped = false;
         let mut push = |token: Cow<'de, str>| {
             if token.is_empty()
                 || self.items.len() >= self.bounds.max
@@ -324,9 +367,7 @@ impl<T> List<T> {
             {
                 return Err(ValueError::Invalid);
             }
-            let value = T::decode_value_in(token, scope)?;
-            remapped |= value.replay_label().is_ok_and(|label| label.is_some());
-            self.items.push(value);
+            self.items.push(decode(token)?);
             Ok(())
         };
         match text {
@@ -343,7 +384,7 @@ impl<T> List<T> {
             return Err(ValueError::Invalid.into());
         }
         self.seen += 1;
-        Ok(remapped)
+        Ok(())
     }
 
     /// Return None only for an absent field.
@@ -394,6 +435,31 @@ impl<T: crate::XmlEncode> crate::XmlEncode for NamedItems<'_, T> {
     fn xml_encode(&self, e: &mut crate::ElementWriter<'_>) -> Result<(), EncodeError> {
         for item in self.1 {
             e.element(self.0, item)?;
+        }
+        Ok(())
+    }
+}
+
+impl List<bool> {
+    /// Parse bool tokens directly from the group's normalized text.
+    /// # Errors
+    /// Rejects malformed boolean tokens and invalid group sizes.
+    pub fn read_booleans(
+        &mut self,
+        text: &str,
+        sep: Option<&str>,
+        mode: crate::Boolean,
+    ) -> Result<(), DecodeError> {
+        self.read_with(Cow::Borrowed(text), sep, |token| mode.parse(&token))
+    }
+}
+
+/// Boolean items with an explicit child name inside a wrapper.
+pub struct NamedBooleans<'a>(pub crate::Name<'a>, pub &'a [bool], pub crate::Boolean);
+impl crate::XmlEncode for NamedBooleans<'_> {
+    fn xml_encode(&self, e: &mut crate::ElementWriter<'_>) -> Result<(), EncodeError> {
+        for &item in self.1 {
+            e.value(self.0, self.2.spelling(item))?;
         }
         Ok(())
     }
