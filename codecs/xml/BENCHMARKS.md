@@ -105,3 +105,85 @@ streaming misses and preservation alongside the changed operation. Repeat
 surprising results on an idle host. Avoid fixed nanosecond assertions in unit
 tests. Keep deterministic checks for wire identity, ownership, bounded work
 and recovery in the test suite.
+
+## Cross-library comparison and blocking reader memory
+
+Run the [comparison](benches/cross_library.rs) on a quiet host. The XML
+crate uses quick-xml with Serde and roxmltree only as dev-dependencies.
+The first command checks the fixtures without timing in a debug build.
+
+```bash
+set -euo pipefail
+cargo test --locked -p xml --features std --bench cross_library
+cargo bench --locked -p xml --features std --bench cross_library
+```
+
+Each case uses 1, 1,024 and 20,000 readings with attributes, escaped text,
+signed integers and booleans. The largest has 80,001 elements, within the
+default 100,000 limit. Before timing, require identical serialized bytes,
+equal owned models from strings, readers and incremental collection, and
+matching row counts and sensor values from both trees. Run one warmup
+and eleven samples in alternating order. Output is median nanoseconds
+per document with the minimum and maximum. Result destruction is timed.
+Fixture setup, verification and filesystem I/O are excluded.
+
+* `*-text` decodes a validated string. `*-write` creates an owned string.
+* `xml-index` and `roxmltree` build document trees without timing queries.
+  The parsers have different validation and representation contracts.
+* `*-reader` decodes a byte slice through the blocking reader API.
+  `xml-collect` produces the same owned report from an incremental decoder
+  with 8 KiB reads. `xml-drain` drops each record immediately and validates
+  the suffix. Only use this last comparison when retaining a model is optional.
+
+### Peak resident memory
+
+On Linux, use GNU time and jq. Run the binary directly so Cargo and fixture
+generation cannot contribute to the measured process peak. Choose an
+available CPU for both the timing run and the memory runs.
+
+```bash
+set -euo pipefail
+cpu=10
+dir=$(mktemp -d "${TMPDIR:-/tmp}/xml-cross.XXXXXXXX")
+bin=$(cargo bench --locked -p xml --features std --bench cross_library \
+    --no-run --message-format=json | jq -r \
+    'select(.target.name=="cross_library" and .executable!=null) | .executable')
+taskset -c "$cpu" "$bin" --bench
+"$bin" --fixture > "$dir/report.xml"
+size=$(wc -c < "$dir/report.xml")
+for run in {1..9}; do
+    for mode in input model reader sized quick-reader collect drain xml-text quick-text xml-index roxmltree; do
+        /usr/bin/time -a -o "$dir/rss" -f "$mode %M" taskset -c "$cpu" \
+            "$bin" --rss "$mode" "$size" < "$dir/report.xml"
+    done
+done
+sort -k1,1 -k2,2n "$dir/rss" | awk 'NR % 9 == 5'
+```
+
+Each result is median peak process RSS in KiB, including the runtime and
+allocator. The reader cases consume redirected stdin without a retained
+source string. Text and tree cases retain one. The `input` and `model`
+controls read only the file or generate only the model. Their capacities
+can differ from decoding, so do not subtract them as exact allocation counts.
+The `sized` experiment reads exactly the supplied fixture length, checks
+EOF, then decodes the byte slice. Only supply a trusted fixture size.
+
+### Initial observation
+
+Rust 1.100, Threadripper 7970X, CPU 10, 2,385,417 bytes, quick-xml 0.42.0,
+roxmltree 0.21.2. Timing and RSS come from separate runs as described above.
+
+| Reader path | Median ms | Peak KiB |
+| --- | ---: | ---: |
+| XML blocking | 12.66 | 6,232 |
+| Exact input allocation | unmeasured | 6,236 |
+| quick-xml blocking | 20.09 | 4,188 |
+| XML incremental collection | 20.00 | 4,172 |
+| XML incremental drain | 19.53 | 2,652 |
+
+Keep the ordinary reader for throughput. Exact sizing did not materially
+reduce RSS because the full input remains live while building the model.
+Use record decoding for large repeated children under a known container.
+Collecting retained the result with about a third less peak memory at a
+58% time cost here. Draining requires provisional processing until
+`finish()` succeeds. These are workload observations, not CI thresholds.

@@ -36,3 +36,13 @@ required-features = ["derive"]
 [[example]]
 name = "large_inventory"
 required-features = ["derive"]
+
+[dev-dependencies]
+quick-xml.workspace = true
+roxmltree.workspace = true
+serde.workspace = true
+
+[[bench]]
+name = "cross_library"
+harness = false
+required-features = ["derive", "std"]
