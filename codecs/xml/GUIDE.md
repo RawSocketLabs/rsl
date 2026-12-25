@@ -3,6 +3,22 @@
 The default `derive` feature provides the `#[xml]` attribute. Apply it once to
 generate both directions. The examples below use the Rust 2024 edition.
 
+## Guided walkthroughs
+
+Pick the shape of the input first. Each example runs independently.
+
+* **One document.** [Decode an inventory and write it back](#start-with-a-message),
+  then [map collections and optional values](#model-the-wire-shape) or
+  [adapt device flags](#choose-a-boolean-spelling).
+* **A SOAP exchange.** [Build a request](#compose-a-soap-body), then
+  [distinguish a service reply from a SOAP fault](#handle-a-soap-reply-or-fault).
+* **A gateway.** [Check protocol rules](#check-protocol-rules-and-build-negative-fixtures)
+  and [choose which vendor extensions and spellings survive forwarding](#choose-what-to-keep).
+* **One large document.** [Read records incrementally](#read-records-before-the-document-ends)
+  and [write a report in batches](#write-records-into-reusable-buffers).
+* **Multiple documents on one connection.** [Drain complete messages from partial reads](#receive-a-stream)
+  or [use a length supplied by the transport](#known-lengths-and-model-dispatch).
+
 ## Start with a message
 
 Keep identifiers as strings when leading zeros matter. Explicitly model
@@ -107,6 +123,87 @@ and output mappings. An ambiguous label returns `EncodeError::InvalidValue`,
 even with `as_specified()`. A catch-all cannot emit a known variant's label.
 Unit catch-alls emit their own name. Use a payload to retain an unknown label
 or element.
+
+## Handle a SOAP reply or fault
+
+After sending `GetDeviceInformation`, the driver needs either the camera's
+serial number or a reason the request failed. Both replies have the same
+envelope. Let the first element inside `Body` select the enum variant.
+
+1. Keep the envelope in the SOAP namespace. Use `wrapped` so the enum
+   selects the element **inside** `Body`.
+2. Put the success variant in the device namespace. Switch back to SOAP
+   for the fault and its fields. Model only the fields the driver reads.
+3. Decode both wire samples with the same entry point. Match the fault
+   code by expanded name so a different prefix cannot change its meaning.
+
+```rust
+use xml::{Case, Name, QName, xml};
+
+const SOAP: &str = "http://www.w3.org/2003/05/soap-envelope";
+const DEVICE: &str = "http://www.onvif.org/ver10/device/wsdl";
+
+#[xml(ns = SOAP, rename_all = Case::Pascal)]
+struct Envelope {
+    #[xml(wrapped)]
+    body: Reply,
+}
+
+#[xml(ns = DEVICE, rename_all = Case::Pascal)]
+enum Reply {
+    GetDeviceInformationResponse { serial_number: String },
+    #[xml(ns = SOAP)]
+    Fault {
+        #[xml(ns = SOAP)]
+        code: Code,
+        #[xml(ns = SOAP)]
+        reason: Reason,
+    },
+}
+
+#[xml(ns = SOAP, rename_all = Case::Pascal)]
+struct Code { value: QName }
+
+#[xml(ns = SOAP, rename_all = Case::Pascal)]
+struct Reason { text: Vec<String> }
+
+let success = br#"<Envelope xmlns="http://www.w3.org/2003/05/soap-envelope">
+  <Body>
+    <GetDeviceInformationResponse xmlns="http://www.onvif.org/ver10/device/wsdl">
+      <Manufacturer>North &amp; West</Manufacturer>
+      <Model>Outdoor</Model><FirmwareVersion>1.2</FirmwareVersion>
+      <SerialNumber>0007</SerialNumber><HardwareId>rev2</HardwareId>
+    </GetDeviceInformationResponse>
+  </Body>
+</Envelope>"#;
+let fault = br#"<s:Envelope xmlns:s="http://www.w3.org/2003/05/soap-envelope">
+  <s:Body>
+    <s:Fault>
+      <s:Code><s:Value>s:Receiver</s:Value></s:Code>
+      <s:Reason><s:Text xml:lang="en">Camera busy</s:Text></s:Reason>
+    </s:Fault>
+  </s:Body>
+</s:Envelope>"#;
+
+let Reply::GetDeviceInformationResponse { serial_number } =
+    Envelope::decode_exact(success)?.body else { panic!("unexpected fault") };
+assert_eq!(serial_number, "0007");
+
+let Reply::Fault { code, reason } =
+    Envelope::decode_exact(fault)?.body else { panic!("expected a fault") };
+assert_eq!(code.value.name(), Name::new(SOAP, "Receiver"));
+assert_eq!(reason.text, ["Camera busy"]);
+# Ok::<(), xml::DecodeError>(())
+```
+
+A SOAP fault is a successfully decoded reply. In a driver, match both
+variants and report the fault separately from a decoding error. Try changing
+`s:Receiver` to `other:Receiver` without declaring `other`. The XML text is
+still legal, but decoding it as a `QName` fails.
+
+This model intentionally drops the other device fields and the language of
+each translation. To forward the original reply, [capture the envelope](#choose-what-to-keep)
+before extracting the serial number.
 
 ## Model the wire shape
 
