@@ -55,6 +55,12 @@
 #![no_std]
 #![forbid(unsafe_code)]
 extern crate alloc;
+#[cfg(feature = "std")]
+extern crate std;
+#[cfg(feature = "std")]
+mod blocking;
+#[cfg(feature = "std")]
+pub use blocking::{ReadError, WriteError, from_reader, to_writer};
 mod capture;
 mod codec;
 mod policy;

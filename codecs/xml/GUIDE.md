@@ -10,6 +10,8 @@ Pick the shape of the input first. Each example runs independently.
 * **One document.** [Decode an inventory and write it back](#start-with-a-message),
   then [map collections and optional values](#model-the-wire-shape) or
   [adapt device flags](#choose-a-boolean-spelling).
+* **Files and sockets.** [Use byte buffers and blocking I/O](#byte-buffers-and-blocking-io)
+  with an existing reader or writer.
 * **A SOAP exchange.** [Build a request](#compose-a-soap-body), then
   [distinguish a service reply from a SOAP fault](#handle-a-soap-reply-or-fault).
 * **A gateway.** [Check protocol rules](#check-protocol-rules-and-build-negative-fixtures)
@@ -75,6 +77,64 @@ Use `String` for owned text. A borrowed `&str` works when the value is a single
 unchanged slice. Use `Cow<'a, str>` when references, line endings or split
 text may require allocation. A plain `String` containing `d:Camera` carries
 only the spelling. Use `QName` when the namespace is part of the value.
+
+## Byte buffers and blocking I/O
+
+Use `to_bytes()` for an owned UTF-8 document or `encode_into` to append
+directly to a reusable buffer. Both work with the default features. A
+`Vec<u8>` **field** is different. Use `#[xml(base64)]` on that field for
+a binary payload carried inside XML.
+
+Enable the optional `std` feature for the reader and writer calls below.
+The example uses slices and a vector in place of a file or socket.
+
+```rust
+use xml::{Decoder, xml};
+
+#[xml]
+#[derive(Debug, PartialEq)]
+struct Notice {
+    #[xml(attribute)]
+    sequence: u32,
+    #[xml(text)]
+    message: String,
+}
+
+let first = Notice { sequence: 1, message: "A & B".into() };
+let bytes: Vec<u8> = first.to_bytes()?;
+assert_eq!(bytes, br#"<Notice sequence="1">A &amp; B</Notice>"#);
+assert_eq!(Notice::decode_exact(&bytes)?, first);
+
+# #[cfg(feature = "std")] {
+let mut file = Vec::new();
+xml::to_writer(&mut file, &first)?;
+let saved: Notice = xml::from_reader(&mut file.as_slice())?;
+assert_eq!(saved, first);
+
+let second = Notice { sequence: 2, message: "Ready".into() };
+let mut packet = bytes;
+second.encode_into(&mut packet)?;
+let mut socket = packet.as_slice();
+let mut frames = Decoder::default().stream();
+assert_eq!(frames.read_next::<Notice>(&mut socket)?, Some(first));
+assert_eq!(frames.read_next::<Notice>(&mut socket)?, Some(second));
+assert_eq!(frames.read_next::<Notice>(&mut socket)?, None);
+# }
+# Ok::<(), Box<dyn std::error::Error>>(())
+```
+
+* **One finite input.** `from_reader` waits for EOF and validates the whole
+  document, including anything after the root. Use a file or an HTTP body
+  reader bounded by the transport. Passing a live TCP connection can block.
+  Use `decoder.from_reader::<Notice>(&mut input)` to set a custom byte budget
+  on the decoder. Overflow detection can consume one extra byte.
+* **Consecutive roots.** Keep one `Stream` per connection. `read_next` stops
+  at the closing tag and retains any following bytes for the next call.
+  Clean EOF yields `None`. Truncated XML yields a decoding error.
+* **Output.** `to_writer` stages a full document before the first write.
+  Use `encoder.to_writer(&mut output, &first)` for configured output.
+  Flush buffered transports yourself. A write error can leave a prefix on
+  the wire. For larger documents, [write records in batches](#write-records-into-reusable-buffers).
 
 ## Compose a SOAP body
 

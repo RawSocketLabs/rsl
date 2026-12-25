@@ -17,6 +17,7 @@ xml-macros = { workspace = true, optional = true }
 
 [features]
 default = ["derive"]
+std = []
 derive = ["dep:xml-macros", "dep:base64"]
 
 [[bench]]

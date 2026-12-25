@@ -1006,3 +1006,47 @@ then reports wire size and timing for each placement.
 9. Compile a borrowed message used before the next receive. Reject use across a buffer mutation and borrowed output from `next_owned`. Drain two messages from one chunk and finish with a truncated third.
 
 SOAP envelope validation, HTTP binding, WSDL, schema generation and signature processing remain outside the XML crate.
+
+## Blocking readers and writers
+
+The optional `std` feature keeps the default features and the
+`no_std + alloc` codec unchanged.
+
+```rust
+let bytes: Vec<u8> = request.to_bytes()?;
+request.encode_into(&mut packet)?;
+let reply: Reply = xml::from_reader(&mut body)?;
+xml::to_writer(&mut output, &reply)?;
+```
+
+The first two calls already allocate a complete UTF-8 document or append
+to an existing vector respectively. Use them directly for memory output.
+A binary field inside XML is a separate choice such as `#[xml(base64)]`.
+
+For one finite document, expose `xml::from_reader` and `xml::to_writer`
+with default settings and matching configured methods
+`decoder.from_reader::<Reply>(&mut body)` and
+`encoder.to_writer(&mut output, &reply)`. Borrow a possibly unsized
+`std::io::Read` or `std::io::Write`. Read through EOF within the decoder
+byte budget, probing at most one excess byte to distinguish exactly full
+input from overflow. Decode the entire document including its epilog into
+an owned model. Stage one document before writing, so encoding failure
+sends nothing. Complete short writes and leave flushing to the caller.
+An I/O failure can leave a prefix on the wire. Do not retry the whole
+message automatically.
+
+```rust
+let mut frames = decoder.stream();
+while let Some(reply) = frames.read_next::<Reply>(&mut socket)? {
+    handle(reply)?;
+}
+```
+
+For consecutive roots, keep the same stream across calls. Drain buffered
+messages before reading, retain surplus bytes, and return the first complete
+root without waiting for EOF. At EOF return `None` only after `finish()`
+accepts the suffix. Preserve the existing framing and terminal error rules.
+Retry interrupted operations. Keep I/O failures distinct from codec failures
+in `xml::ReadError` and `xml::WriteError`. Use the existing caller-driven
+buffers for nonblocking I/O and the record APIs for documents larger than
+the staging budget. A persistent socket is never an EOF-delimited HTTP body.

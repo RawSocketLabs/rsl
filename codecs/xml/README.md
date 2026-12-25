@@ -23,6 +23,9 @@ The default `derive` feature includes the `xml` attribute macro and binary
 field helpers. Set `default-features = false` for the runtime with handwritten
 codecs. A device build still needs an allocator. Use Rust 1.100 or later.
 
+Enable `features = ["std"]` for blocking `xml::from_reader`, `xml::to_writer`
+and `Stream::read_next`. See [byte buffers and blocking I/O](GUIDE.md#byte-buffers-and-blocking-io).
+
 ## Run a complete example
 
 Run these commands from the workspace root. All inputs are local.
