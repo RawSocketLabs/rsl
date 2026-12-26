@@ -1,6 +1,6 @@
 use core::fmt;
 
-use super::{Btf, Definition, Error, Record, unique, valid_query};
+use super::{Btf, Definition, Enumeration, Error, Record, check_query, unique};
 
 const MAX_DEPTH: usize = 32;
 const MAX_STEPS: usize = 1 << 20;
@@ -29,13 +29,19 @@ impl Btf<'_> {
     }
 
     /// Every struct definition of this name in ID order. Excludes unions and forward declarations.
+    /// Empty, NUL-containing or over-budget names yield no candidates.
     pub fn structs_named<'a>(&'a self, name: &str) -> impl Iterator<Item = Aggregate<'a>> {
-        let valid = valid_query(name);
-        self.definitions()
-            .filter(move |d| {
-                valid && d.record.kind() == 4 && self.matches(d.record.name_offset(), name)
-            })
-            .map(Aggregate)
+        self.struct_candidates(name).into_iter().flatten()
+    }
+
+    fn struct_candidates<'a>(
+        &'a self,
+        name: &str,
+    ) -> Result<impl Iterator<Item = Aggregate<'a>>, Error> {
+        Ok(self
+            .named(name)?
+            .filter(|d| d.record.kind() == 4)
+            .map(Aggregate))
     }
 
     /// Resolve a struct once, before selecting any fields.
@@ -43,8 +49,49 @@ impl Btf<'_> {
     /// # Errors
     ///
     /// Returns [`Error::Missing`] or [`Error::Ambiguous`] unless exactly one struct matches.
+    /// Queries over 512 bytes return [`Error::LimitExceeded`].
     pub fn unique_struct(&self, name: &str) -> Result<Aggregate<'_>, Error> {
-        unique(self.structs_named(name))
+        unique(self.struct_candidates(name)?)
+    }
+
+    // Walk fixed array dimensions without recursion. A zero dimension
+    // represents a flexible array. Pointer size is absent from raw BTF, so
+    // only its minimum extent of one byte can be checked here.
+    fn array_bits(&self, mut id: u32, budget: &mut usize) -> Result<u64, Error> {
+        let mut path = [0; MAX_DEPTH];
+        let mut elements = 1_u32;
+        for depth in 0..MAX_DEPTH {
+            if path[..depth].contains(&id) {
+                return Err(Error::Cycle(id));
+            }
+            path[depth] = id;
+            spend(budget)?;
+            let payload = &self.record(id).bytes[12..];
+            let element = self.order.word(payload);
+            let index = self.order.word(&payload[4..]);
+            let count = self.order.word(&payload[8..]);
+            if self.underlying(index, budget)?.1.kind() != 1 {
+                return Err(Error::InvalidRecord(id));
+            }
+            elements = elements
+                .checked_mul(count)
+                .ok_or(Error::InvalidRecord(id))?;
+            let (next, ty) = self.underlying(element, budget)?;
+            let bytes = match ty.kind() {
+                3 => {
+                    id = next;
+                    continue;
+                }
+                2 => 1,
+                1 | 4 | 5 | 6 | 16 | 19 => ty.size_or_type(),
+                _ => return Err(Error::InvalidRecord(id)),
+            };
+            let size = elements
+                .checked_mul(bytes)
+                .ok_or(Error::InvalidRecord(id))?;
+            return Ok(u64::from(size) * 8);
+        }
+        Err(Error::LimitExceeded)
     }
 
     // Only chase modifiers. Pointers, even self-referential ones, end this walk.
@@ -110,7 +157,7 @@ impl<'a> Aggregate<'a> {
             .chunks_exact(STRIDE)
             .map(move |entry| {
                 let mut budget = MAX_STEPS;
-                self.decode(entry, 0, &mut budget).map(|(member, _)| member)
+                self.decode(entry, 0, &mut budget)
             })
     }
 
@@ -121,12 +168,10 @@ impl<'a> Aggregate<'a> {
     ///
     /// Returns [`Error::Missing`] or [`Error::Ambiguous`] unless exactly one path
     /// matches. Malformed layouts, cycles, more than 32 nested aggregates or
-    /// modifiers, or over 2²⁰ visited members and modifier edges fail the search,
-    /// even if an earlier path matched.
+    /// modifiers or array dimensions, or over 2²⁰ total steps fail the search,
+    /// even if an earlier path matched. Queries are limited to 512 bytes.
     pub fn member(self, name: &str) -> Result<Member<'a>, Error> {
-        if !valid_query(name) {
-            return Err(Error::Missing);
-        }
+        check_query(name)?;
         let btf = self.0.btf;
         let mut frame = Frame::new(self, 0);
 
@@ -151,14 +196,14 @@ impl<'a> Aggregate<'a> {
             if !anonymous && !btf.matches(offset, name) {
                 continue;
             }
-            let (member, child) = frame.owner.decode(entry, frame.base, &mut budget)?;
+            let member = frame.owner.decode(entry, frame.base, &mut budget)?;
             if !anonymous {
                 if found.replace(member).is_some() {
                     return Err(Error::Ambiguous);
                 }
                 continue;
             }
-            if let Some(child) = child {
+            if let Some(child) = member.aggregate() {
                 if frame.owner.id() == child.id()
                     || parents[..=depth]
                         .iter()
@@ -174,31 +219,28 @@ impl<'a> Aggregate<'a> {
         }
     }
 
-    fn decode(
-        self,
-        entry: &[u8],
-        base: u64,
-        budget: &mut usize,
-    ) -> Result<(Member<'a>, Option<Aggregate<'a>>), Error> {
+    fn decode(self, entry: &'a [u8], base: u64, budget: &mut usize) -> Result<Member<'a>, Error> {
         let Definition { btf, record, id } = self.0;
         let type_id = btf.order.word(&entry[4..]);
         let (resolved, ty) = btf.underlying(type_id, budget)?;
         let (raw, mut width) = record.position(entry);
         let mut bits = u64::from(raw);
         let mut extent = u64::from(width);
-        let mut child = None;
         let size_bits = u64::from(ty.size_or_type()) * 8;
         match ty.kind() {
             1 => {
                 let int = btf.order.word(&ty.bytes[12..]);
                 let start = (int >> 16) & 0xff;
                 let count = int.to_le_bytes()[0];
-                let legacy = start != 0 || u64::from(count) != size_bits;
-                if (record.flag() && legacy) || width > count {
-                    return Err(Error::InvalidRecord(id));
-                }
-                if legacy {
-                    bits += u64::from(start);
+                let regular = start == 0 && matches!(count, 8 | 16 | 32 | 64 | 128);
+                if record.flag() {
+                    // In the explicit encoding the integer's value width
+                    // controls the field. Its storage may be wider.
+                    if !regular || width > count {
+                        return Err(Error::InvalidRecord(id));
+                    }
+                } else if !regular || u64::from(count) != size_bits {
+                    bits = u64::from(raw.checked_add(start).ok_or(Error::InvalidRecord(id))?);
                     width = count;
                 }
                 extent = u64::from(if width == 0 { count } else { width });
@@ -212,27 +254,24 @@ impl<'a> Aggregate<'a> {
                 }
             }
             _ if width != 0 => return Err(Error::InvalidRecord(id)),
-            4 | 5 => {
-                extent = size_bits;
-                child = Some(Self(Definition {
-                    btf,
-                    id: resolved,
-                    record: ty,
-                }));
-            }
-            16 => extent = size_bits,
-            _ => {}
+            // The raw section carries no pointer size. It still needs at
+            // least one byte. A flexible array may start at the very end.
+            2 => extent = 8,
+            3 => extent = btf.array_bits(resolved, budget)?,
+            4 | 5 | 16 => extent = size_bits,
+            _ => return Err(Error::InvalidRecord(id)),
         }
         if bits + extent > u64::from(self.size_bytes()) * 8 {
             return Err(Error::InvalidRecord(id));
         }
-        let member = Member {
-            name: btf.name(btf.order.word(entry)),
-            type_id,
+        Ok(Member {
+            btf,
+            declaration: entry.try_into().map_err(|_| Error::InvalidRecord(id))?,
+            explicit: record.flag(),
+            resolved,
             bit_offset: base.checked_add(bits).ok_or(Error::InvalidRecord(id))?,
             width,
-        };
-        Ok((member, child))
+        })
     }
 }
 
@@ -260,13 +299,19 @@ impl<'a> Frame<'a> {
 }
 
 /// A field's layout, with any legacy integer offset and anonymous path applied.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug)]
 pub struct Member<'a> {
-    /// Unmodified field name.
-    name: &'a [u8],
+    /// Reader that defines both type IDs and the field name.
+    btf: &'a Btf<'a>,
 
-    /// Declared type before following modifiers.
-    type_id: u32,
+    /// Three raw words of the declaring member record.
+    declaration: &'a [u8; STRIDE],
+
+    /// Whether the declaration packs a width into the offset word.
+    explicit: bool,
+
+    /// Local type ID after following modifiers.
+    resolved: u32,
 
     /// Effective offset in bits relative to the queried definition.
     bit_offset: u64,
@@ -279,13 +324,48 @@ impl<'a> Member<'a> {
     /// Exact name bytes, empty for an unnamed field.
     #[must_use]
     pub fn name(self) -> &'a [u8] {
-        self.name
+        self.btf.name(self.btf.order.word(self.declaration))
+    }
+
+    /// Embedded struct or union after following qualifiers and typedefs.
+    /// Keeps the exact definition even if other types share its name. Never
+    /// follows pointers. Child offsets are relative to the embedded object.
+    #[must_use]
+    pub fn aggregate(self) -> Option<Aggregate<'a>> {
+        let d = self.btf.definition(self.resolved);
+        matches!(d.record.kind(), 4 | 5).then_some(Aggregate(d))
+    }
+
+    /// Enum declared by this field, through any qualifiers or typedefs.
+    #[must_use]
+    pub fn enumeration(self) -> Option<Enumeration<'a>> {
+        let d = self.btf.definition(self.resolved);
+        matches!(d.record.kind(), 6 | 19).then_some(Enumeration(d))
     }
 
     /// Local declared type ID, preserving qualifiers and typedefs.
     #[must_use]
     pub fn type_id(self) -> u32 {
-        self.type_id
+        self.btf.order.word(&self.declaration[4..])
+    }
+
+    /// Bit position in the immediately declaring aggregate, before any
+    /// promotion or legacy integer adjustment.
+    #[must_use]
+    pub fn declared_bit_offset(self) -> u32 {
+        let raw = self.btf.order.word(&self.declaration[8..]);
+        if self.explicit {
+            raw & 0x00ff_ffff
+        } else {
+            raw
+        }
+    }
+
+    /// Width encoded in the member itself. Legacy widths live on the
+    /// integer type and appear only in [`Self::bitfield_size`].
+    #[must_use]
+    pub fn explicit_bitfield_size(self) -> Option<u8> {
+        (self.explicit && self.width != 0).then_some(self.width)
     }
 
     /// Effective bit position relative to the queried aggregate.

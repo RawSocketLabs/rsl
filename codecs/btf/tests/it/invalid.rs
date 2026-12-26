@@ -111,7 +111,10 @@ fn legal_pointers_do_not_promote_and_invalid_members_fail_locally() {
         records.extend(extra);
         let data = section(&records);
         let btf = Btf::parse(&data).unwrap();
-        assert_eq!(btf.unique_struct("S").unwrap().member("f"), Err(error));
+        assert_eq!(
+            btf.unique_struct("S").unwrap().member("f").unwrap_err(),
+            error
+        );
     }
     for (width, bits) in [(33, 32), (4, 3)] {
         let data = section(&[
@@ -128,8 +131,11 @@ fn legal_pointers_do_not_promote_and_invalid_members_fail_locally() {
         ]);
         let btf = Btf::parse(&data).unwrap();
         let s = btf.unique_struct("S").unwrap();
-        assert_eq!(s.member("f"), Err(Error::InvalidRecord(1)));
-        assert_eq!(s.members().next().unwrap(), Err(Error::InvalidRecord(1)));
+        assert_eq!(s.member("f").unwrap_err(), Error::InvalidRecord(1));
+        assert_eq!(
+            s.members().next().unwrap().unwrap_err(),
+            Error::InvalidRecord(1)
+        );
     }
 }
 
@@ -139,7 +145,10 @@ fn a_hit_does_not_hide_a_cycle_or_an_exhausted_budget() {
     let check = |extra: &[u32], error| {
         let data = section(&[&prefix[..], extra].concat());
         let btf = Btf::parse(&data).unwrap();
-        assert_eq!(btf.unique_struct("S").unwrap().member("f"), Err(error));
+        assert_eq!(
+            btf.unique_struct("S").unwrap().member("f").unwrap_err(),
+            error
+        );
     };
     check(&[0, STRUCT | 1, 4, 0, 1, 0], Error::Cycle(1));
     let mut deep = vec![];
@@ -158,8 +167,104 @@ fn a_hit_does_not_hide_a_cycle_or_an_exhausted_budget() {
 
 #[test]
 fn input_and_index_limits() {
-    let too_large = vec![0; 16 * 1024 * 1024 + 1];
+    let too_large = vec![0; 32 * 1024 * 1024 + 1];
     assert_eq!(Btf::parse(&too_large).unwrap_err(), Error::LimitExceeded);
     let data = section(&[0, 2 << 24, 0].repeat(1 << 20));
     assert_eq!(Btf::parse(&data).unwrap_err(), Error::LimitExceeded);
+}
+
+#[test]
+fn incomplete_types_are_not_embedded_objects() {
+    for (kind, offset) in [(7, 0), (13, 0), (2, 32)] {
+        let data = section(&[S, STRUCT | 1, 4, F, 2, offset, 0, kind << 24, 0]);
+        let btf = Btf::parse(&data).unwrap();
+        let s = btf.unique_struct("S").unwrap();
+        assert_eq!(s.member("f").unwrap_err(), Error::InvalidRecord(1));
+    }
+}
+
+#[test]
+fn explicit_bitfield_requires_a_regular_value_width() {
+    for (bytes, bits) in [(3, 24), (4, 16)] {
+        let data = section(&[
+            S,
+            FLAG | STRUCT | 1,
+            8,
+            F,
+            2,
+            1 << 24,
+            INT,
+            1 << 24,
+            bytes,
+            bits,
+        ]);
+        let btf = Btf::parse(&data).unwrap();
+        let field = btf.unique_struct("S").unwrap().member("f");
+        if bits == 16 {
+            assert_eq!(field.unwrap().bitfield_size(), Some(1));
+        } else {
+            assert_eq!(field.unwrap_err(), Error::InvalidRecord(1));
+        }
+    }
+}
+
+#[test]
+fn member_positions_follow_declaration_order_and_unions_start_at_zero() {
+    for members in [
+        &[S, UNION | 1, 8, F, 2, 32][..],
+        &[S, STRUCT | 2, 8, F, 2, 32, G, 2, 0],
+    ] {
+        let data = section(&[members, &INTEGER].concat());
+        assert_eq!(Btf::parse(&data).unwrap_err(), Error::InvalidRecord(1));
+    }
+}
+
+#[test]
+fn check_nested_and_flexible_array_extents_without_following_pointers() {
+    for (bytes, count, position, fits) in [
+        (1, 2, 0, false),
+        (16, 2, 0, true),
+        (15, 2, 0, false),
+        (4, 0, 32, true),
+        (1, u32::MAX, 0, false),
+    ] {
+        #[rustfmt::skip]
+        let data = section(&[
+            S, STRUCT | 1, bytes, F, 2, position,
+            0, 3 << 24, 0, 3, 5, count,
+            0, 10 << 24, 4,
+            0, 3 << 24, 0, 5, 5, 2,
+            INT, 1 << 24, 4, 32,
+        ]);
+        let btf = Btf::parse(&data).unwrap();
+        let result = btf.unique_struct("S").unwrap().member("f");
+        if fits {
+            assert_eq!(result.unwrap().byte_offset(), Ok(position / 8));
+        } else {
+            assert!(matches!(result, Err(Error::InvalidRecord(_))));
+        }
+    }
+    let cycle = section(&[
+        S,
+        STRUCT | 1,
+        8,
+        F,
+        2,
+        0,
+        0,
+        3 << 24,
+        0,
+        2,
+        3,
+        1,
+        INT,
+        1 << 24,
+        4,
+        32,
+    ]);
+    let btf = Btf::parse(&cycle).unwrap();
+    assert_eq!(
+        btf.unique_struct("S").unwrap().member("f").unwrap_err(),
+        Error::Cycle(2)
+    );
 }

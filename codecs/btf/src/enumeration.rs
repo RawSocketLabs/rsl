@@ -1,10 +1,10 @@
 use core::fmt;
 
-use super::{Btf, Definition, Error, unique, valid_query};
+use super::{Btf, Definition, Error, check_query, unique};
 
 /// An enum definition, either `BTF_KIND_ENUM` or `BTF_KIND_ENUM64`.
 #[derive(Clone, Copy)]
-pub struct Enumeration<'a>(Definition<'a>);
+pub struct Enumeration<'a>(pub(super) Definition<'a>);
 
 impl fmt::Debug for Enumeration<'_> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -39,13 +39,12 @@ impl Btf<'_> {
     /// # Errors
     ///
     /// Returns [`Error::Missing`] or [`Error::Ambiguous`] unless exactly one enum matches.
+    /// Queries over 512 bytes return [`Error::LimitExceeded`].
     pub fn unique_enum(&self, name: &str) -> Result<Enumeration<'_>, Error> {
-        if !valid_query(name) {
-            return Err(Error::Missing);
-        }
         unique(
-            self.enums()
-                .filter(|e| self.matches(e.0.record.name_offset(), name)),
+            self.named(name)?
+                .filter(|d| matches!(d.record.kind(), 6 | 19))
+                .map(Enumeration),
         )
     }
 }
@@ -98,11 +97,15 @@ impl<'a> Enumeration<'a> {
         }
     }
 
-    /// Enumerator names and values in declaration order.
-    pub fn values(self) -> impl ExactSizeIterator<Item = (&'a [u8], EnumValue)> {
+    /// Enumerators in declaration order. Reading only their numeric values
+    /// does not scan the string table.
+    pub fn values(self) -> impl ExactSizeIterator<Item = Enumerator<'a>> {
         let btf = self.0.btf;
-        self.entries()
-            .map(move |entry| (btf.name(btf.order.word(entry)), self.decode(entry)))
+        self.entries().map(move |entry| Enumerator {
+            btf,
+            name_offset: btf.order.word(entry),
+            value: self.decode(entry),
+        })
     }
 
     /// Look up a single enumerator without losing signedness.
@@ -110,15 +113,41 @@ impl<'a> Enumeration<'a> {
     /// # Errors
     ///
     /// Returns [`Error::Missing`] or [`Error::Ambiguous`] unless exactly one name matches.
+    /// Queries over 512 bytes return [`Error::LimitExceeded`].
     pub fn value(self, name: &str) -> Result<EnumValue, Error> {
-        if !valid_query(name) {
-            return Err(Error::Missing);
-        }
+        check_query(name)?;
         let btf = self.0.btf;
         let entry = unique(
             self.entries()
                 .filter(|e| btf.matches(btf.order.word(e), name)),
         )?;
         Ok(self.decode(entry))
+    }
+}
+
+/// A constant in an enum, with a lazily borrowed name.
+#[derive(Clone, Copy, Debug)]
+pub struct Enumerator<'a> {
+    /// Source of the name.
+    btf: &'a Btf<'a>,
+
+    /// Offset in this section's string table.
+    name_offset: u32,
+
+    /// Value with the declaring enum's signedness.
+    value: EnumValue,
+}
+
+impl<'a> Enumerator<'a> {
+    /// Exact enumerator name.
+    #[must_use]
+    pub fn name(self) -> &'a [u8] {
+        self.btf.name(self.name_offset)
+    }
+
+    /// The constant's numeric value.
+    #[must_use]
+    pub fn value(self) -> EnumValue {
+        self.value
     }
 }

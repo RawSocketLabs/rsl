@@ -12,8 +12,9 @@
 //!
 //! Type IDs are local to one input. Resolve a definition once and keep its handle
 //! to inspect more fields. Names borrow the original bytes without assuming UTF-8.
-//! Named lookups require a nonempty, exact name. A layout alone says nothing
-//! about whether a particular memory access is valid.
+//! Named lookups require an exact, nonempty name without NUL bytes. A query
+//! longer than 512 bytes exceeds the search budget. Enumeration preserves longer
+//! names. A layout alone says nothing about whether a memory access is valid.
 
 #![no_std]
 #![forbid(unsafe_code)]
@@ -30,9 +31,11 @@ use alloc::vec::Vec;
 use core::fmt;
 
 pub use aggregate::{Aggregate, Member};
-pub use enumeration::{EnumValue, Enumeration};
+pub use enumeration::{EnumValue, Enumeration, Enumerator};
 pub use error::Error;
 use parse::Order;
+
+const MAX_ID: u32 = 0x000f_ffff;
 
 /// Validated record boundaries, indexed by local ID, over borrowed type and string data.
 pub struct Btf<'data> {
@@ -47,6 +50,9 @@ pub struct Btf<'data> {
 
     /// Byte offset of ID i + 1 in slot i. ID zero is void.
     offsets: Vec<u32>,
+
+    /// Sorted prefix keys and IDs for named structs and enums.
+    names: Vec<u32>,
 }
 
 impl fmt::Debug for Btf<'_> {
@@ -62,6 +68,13 @@ impl Btf<'_> {
     #[must_use]
     pub fn type_count(&self) -> usize {
         self.offsets.len()
+    }
+
+    /// Heap capacity in bytes retained by the two indexes. Excludes the
+    /// borrowed input, the reader itself and allocator overhead.
+    #[must_use]
+    pub fn index_bytes(&self) -> usize {
+        (self.offsets.capacity() + self.names.capacity()) * size_of::<u32>()
     }
 
     fn record(&self, id: u32) -> Record<'_> {
@@ -83,6 +96,25 @@ impl Btf<'_> {
         })
     }
 
+    fn definition(&self, id: u32) -> Definition<'_> {
+        Definition {
+            btf: self,
+            id,
+            record: self.record(id),
+        }
+    }
+
+    fn named<'a>(&'a self, name: &str) -> Result<impl Iterator<Item = Definition<'a>>, Error> {
+        check_query(name)?;
+        let key = prefix_key(name.as_bytes());
+        let start = self.names.partition_point(|&entry| entry < key);
+        Ok(self.names[start..]
+            .iter()
+            .take_while(move |&&entry| entry & !MAX_ID == key)
+            .map(|&entry| self.definition(entry & MAX_ID))
+            .filter(move |d| self.matches(d.record.name_offset(), name)))
+    }
+
     fn name(&self, offset: u32) -> &[u8] {
         let suffix = &self.strings[offset as usize..];
         let len = suffix
@@ -98,8 +130,30 @@ impl Btf<'_> {
     }
 }
 
-fn valid_query(name: &str) -> bool {
-    !name.is_empty() && !name.as_bytes().contains(&0)
+// The low 20 bits hold the ID. Hash at most 16 bytes so even a million
+// references into one long string take bounded work. Always compare the
+// complete name on a hit. Sorting the packed words also preserves ID order.
+fn prefix_key(bytes: &[u8]) -> u32 {
+    let mut hash = 0_u32;
+    for &byte in bytes.iter().take(16) {
+        if byte == 0 {
+            break;
+        }
+        hash = hash.wrapping_mul(31).wrapping_add(u32::from(byte));
+    }
+    hash << 20
+}
+
+// Bound the cost of each exact comparison, including many references to
+// the same long string. Linux uses KSYM_NAME_LEN for BTF identifiers.
+fn check_query(name: &str) -> Result<(), Error> {
+    if name.len() > 512 {
+        return Err(Error::LimitExceeded);
+    }
+    if name.is_empty() || name.as_bytes().contains(&0) {
+        return Err(Error::Missing);
+    }
+    Ok(())
 }
 
 fn unique<T>(mut candidates: impl Iterator<Item = T>) -> Result<T, Error> {
