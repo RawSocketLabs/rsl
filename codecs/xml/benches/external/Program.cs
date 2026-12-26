@@ -2,6 +2,8 @@ using System.Diagnostics;
 using System.Globalization;
 using System.Text;
 using System.Xml;
+using System.Xml.Linq;
+using System.Xml.Schema;
 using System.Xml.Serialization;
 
 [XmlRoot("Report")]
@@ -66,6 +68,26 @@ static class Program
         return buffer.ToArray();
     }
 
+    // Untimed control. Only the single Device payload has a schema in this WSDL.
+    // Envelope and mandatory-header processing are separate SOAP responsibilities.
+    static int CheckDevice(string wsdl)
+    {
+        using var contract = XmlReader.Create(wsdl, Input);
+        using var schema = XDocument.Load(contract)
+            .Descendants(XName.Get("schema", XmlSchema.Namespace)).Single().CreateReader();
+        var schemas = new XmlSchemaSet { XmlResolver = null };
+        schemas.Add(Envelope.Inventory, schema);
+        schemas.Compile();
+        using var reader = XmlReader.Create(Console.OpenStandardInput(), Input);
+        var device = XDocument.Load(reader, LoadOptions.PreserveWhitespace).Root!
+            .Elements(XName.Get("Body", Envelope.Soap)).Single().Elements().Single();
+        if (device.Name != XName.Get("Device", Envelope.Inventory))
+            throw new InvalidDataException("Expected one Device payload");
+        try { new XDocument(device).Validate(schemas, null); }
+        catch (XmlSchemaValidationException) { return 3; }
+        return 0;
+    }
+
     static (int, ulong) Scan(byte[] wire)
     {
         using var reader = XmlReader.Create(new MemoryStream(wire, false), Input);
@@ -122,6 +144,7 @@ static class Program
 
     static int Main(string[] args)
     {
+        if (args is ["check-device", var wsdl]) return CheckDevice(wsdl);
         if (args.Length is not (4 or 5)) return 2;
         minimumWarmupMs = args.Length == 5 ? int.Parse(args[4]) : 0;
         string mode = args[0];

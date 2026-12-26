@@ -120,6 +120,29 @@ def select_adapters(workers, workloads, requested):
     return selected, [case for case in workloads if peers(selected, case)]
 
 
+def check_schema(worker, directory, exchange, base):
+    """Contrast typed binding with the WSDL's single Device sequence, outside timing."""
+    documents = {name: wire for name, wire, _ in probes(base)}
+    documents.update(exchange)
+    valid = [*exchange, "prefix", "default", "numeric-boolean", "character-reference",
+             "mixed-cdata", "entity-id", "whitespace-bool", "must-understand"]
+    invalid = ["out-of-order", "foreign-same-name", "qualified-id", "missing-id", "missing-model",
+               "nil-required", "nonzero-boolean", "overflow", "duplicate-scalar", "unknown-field"]
+    command = [*worker, "check-device", HERE / "wsdl/inventory.wsdl"]
+    with (directory / "payloads.csv").open("w", newline="") as f:
+        writer = csv.writer(f)
+        writer.writerow(["document", "dotnet_device_xsd"])
+        # The published XSD 1.0 and 1.1 descriptions differ on a leading plus.
+        for name in [*valid, *invalid, "plus-uint"]:
+            result = subprocess.run(command, input=documents[name], timeout=10)
+            accepted = result.returncode == 0
+            if result.returncode not in (0, 3):
+                result.check_returncode()
+            writer.writerow([name, "accepted" if accepted else "rejected"])
+            if (name in valid and not accepted) or (name in invalid and accepted):
+                raise ValueError(f"unexpected Device schema result for {name}")
+
+
 def preflight(workers, workloads, directory, client):
     for case in workloads:
         for name in peers(workers, case):
@@ -132,10 +155,13 @@ def preflight(workers, workloads, directory, client):
     base = base._replace(wire=base.wire.replace(b'id="0"', b'id="37"'),
                          expected=base.expected.replace(b'id="0"', b'id="37"'))
     request = subprocess.check_output([client, "request"], timeout=10)
+    exchange = {"gsoap-request": request}
     for name in ("rsl-deny", "dotnet"):
         reply = subprocess.check_output(base._replace(wire=request).argv(workers[name]),
                                         input=request, timeout=10)
         subprocess.run([client, "response"], input=reply, check=True, timeout=10)
+        exchange[f"{name}-reply"] = reply
+    check_schema(workers["dotnet"], directory, exchange, base)
     with (directory / "probes.csv").open("w", newline="") as f:
         writer = csv.writer(f)
         primary = ("rsl", "rsl-deny", "gsoap", "dotnet")

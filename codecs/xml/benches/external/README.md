@@ -167,6 +167,12 @@ length is the appropriate size for write throughput.
   verifies each field in RSL and .NET replies, plus a separate SOAP
   `Receiver` fault. This exchange is untimed and uses memory streams. There
   is no HTTP, network, WCF or end-to-end RPC in these numbers.
+* A separate [.NET schema check](https://learn.microsoft.com/en-us/dotnet/api/system.xml.schema.extensions.validate?view=net-10.0)
+  compiles the WSDL's embedded XSD and checks the single `Device` in that
+  request, both replies and 19 probes. It requires the expected outcome on
+  each except `plus-uint`, where it records the runtime's treatment of a
+  leading sign. This check covers the payload only. No schema validation runs
+  inside the timed operations.
 
 ## Distinguish XML acceptance from a valid reply
 
@@ -199,6 +205,10 @@ An unexpected process failure stops the run.
   fixture. Its byte-count guard reports `suffix` for both a second root
   and a legal epilog comment. This guard cannot decide whether that suffix
   is valid XML. On RSL use exact decoding for a complete message.
+* Send `100000` for an unsigned serial. The published
+  [XSD 1.0 description](https://www.w3.org/TR/xmlschema-2/#unsignedInt)
+  specifies decimal digits. [XSD 1.1](https://www.w3.org/TR/xmlschema11-2/#unsignedInt)
+  allows `+100000`. The bindings disagreed about this spelling.
 
 The [codec scope](../../README.md#choose-an-entry-point) is UTF-8 XML 1.0.
 WSDL code generation, XSD validation, MTOM/XOP attachment resolution,
@@ -265,7 +275,8 @@ repeat and the resulting change in methodology.
   comparing the re-encoded bytes with the expected result. A difference
   can reflect a changed value or spelling. **Rejected** denotes a decoder
   error and **suffix** denotes bytes left by the gSOAP binding. The
-  optional `xmlts.csv` records each W3C verdict.
+  separate `payloads.csv` records .NET schema verdicts. The optional
+  `xmlts.csv` records each W3C verdict.
 
 Inspect absolute delays, recurrence across processes and sample position
 before attributing a regression. Reproduce on a quiet host with the same

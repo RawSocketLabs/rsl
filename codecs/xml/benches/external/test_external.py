@@ -2,11 +2,13 @@
 
 import subprocess
 import signal
+import tempfile
 import unittest
+from pathlib import Path
 from unittest.mock import patch
 
 from fixtures import Case, D, S, probes, shapes
-from run import iterations, select_adapters, sibling_ticks, siblings, terminate, timed_command
+from run import check_schema, iterations, select_adapters, sibling_ticks, siblings, terminate, timed_command
 from timings import Sample, quarter_medians, read_samples, read_warmups, summarize
 
 
@@ -175,6 +177,15 @@ class FixtureTests(unittest.TestCase):
         self.assertEqual(checks["must-understand"], {"rsl": "match", "rsl-deny": "rejected"})
         for name in ("duplicate-expanded", "invalid-ref", "invalid-utf8", "bad-comment", "junk"):
             self.assertEqual(checks[name], {"rsl": "rejected", "rsl-deny": "rejected"})
+
+    def test_schema_control_fails_on_missing_validation_or_worker_error(self):
+        exchange = {"request": self.case.wire}
+        with tempfile.TemporaryDirectory() as directory:
+            for code, error, label in ((0, ValueError, "out-of-order"), (3, ValueError, "request"),
+                                       (1, subprocess.CalledProcessError, "non-zero")):
+                with self.subTest(code=code), self.assertRaisesRegex(error, label), \
+                        patch("subprocess.run", return_value=subprocess.CompletedProcess(["peer"], code)):
+                    check_schema(["peer"], Path(directory), exchange, self.case)
 
     def test_only_the_root_declaration_order_is_flexible(self):
         swapped = self.case.wire.replace(S + b" " + D, D + b" " + S)
