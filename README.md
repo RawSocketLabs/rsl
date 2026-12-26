@@ -9,6 +9,8 @@ no cross-repo version pinning to keep in sync.
 
 - **`bitsandbytes`** (`codecs/bitsandbytes/bnb`) + **`bitsandbytes-macros`** — the owned, bit-aware
   binary codec (imported as `bnb`). `no_std`, zero `unsafe`.
+- **[`btf`](codecs/btf/README.md)** — borrowed Linux BTF type layouts, checked field offsets
+  and enum values (`no_std` + `alloc`, unpublished prototype).
 - **[`xml`](codecs/xml/README.md)** + **`xml-macros`** — namespace-aware UTF-8 XML, typed messages,
   bounded streaming and optional source preservation (`no_std` + `alloc`, unpublished).
 - **[`soap`](protocols/application/soap/README.md)** — SOAP 1.2 document/literal replies,

@@ -14,8 +14,28 @@ missing name from multiple definitions before any field lookup. The size and all
 members then come from the same definition. `member` preserves the bit layout until
 the caller explicitly requests a byte offset.
 
-This choice applies to the first prototype. Whether RSL should own a Linux BPF Type
-Format (BTF) reader or adapt an existing one remains open.
+## Prototype results
+
+Keep the [borrowed reader](../codecs/btf/README.md) as an unpublished RSL codec.
+It meets the layout requirements without a native library, a standard library
+or a copy of the input. Keep Aya for existing loading work. These measurements
+cover standalone BPF Type Format (BTF) data and provide no evidence for
+replacing a loader or implementing CO-RE.
+
+The [comparison](../codecs/btf/benches/external/RESULTS.md) found agreement on
+1,861,409 direct member declarations across seven kernel snapshots. On Linux
+7.3.8 the 56-field table took a median of 10.18 µs with RSL, 32.40 µs with
+libbpf and 242.15 µs with btf-rs. The latter answered missing-name probes
+fastest. RSL retained 717,824 bytes of index capacity in addition to the input.
+If an application already owns an equivalent parsed representation, the cost
+of parsing twice still matters.
+
+The reader indexes local IDs and named definitions without assuming sorted
+input. It uses endian-aware four-byte reads directly from checked slices.
+The bit positions are metadata carried by those words. A bitstream cursor or
+generated codec would add machinery without eliminating the ID and string
+directories. The 32 MiB input cap accommodates one 30.8 MB offline archive.
+It is independent of the kernel's limit for loading BTF.
 
 ## What a caller needs
 
@@ -95,10 +115,10 @@ SHA-256 `f4c8e7b736b0b5b40aac02b766794249328e163366a911862ea4bb80c215cce0`.
 | Adapt an existing Rust reader | [btf-rs 2.0.1](https://docs.rs/btf-rs/2.0.1/btf_rs/struct.Btf.html) exposes byte input, multiple candidate IDs and [member bit layout](https://docs.rs/btf-rs/2.0.1/btf_rs/struct.Member.html). | Its [byte constructor](https://docs.rs/btf-rs/2.0.1/src/btf_rs/btf.rs.html#85-90) uses a standard library cursor and returns an owned object. It remains a separate parse alongside Aya. |
 | Own a small standalone reader | Control borrowed storage, validation limits and errors without a native runtime dependency. | RSL maintains format compatibility. Compare against libbpf offline and an existing Rust reader. Stop at an adapter if it meets the same requirements with less maintenance. |
 
-The strongest reuse case is a Linux application that already links `std`. Compare the
-adapter first. A borrowed `no_std + alloc` reader would be a real distinction, but it
-needs a consumer or a measured saving to justify the maintenance. Only the API and
-source of btf-rs were inspected here.
+The strongest reuse case is an application that already has a parsed representation.
+The [reproduction guide](../codecs/btf/benches/external/README.md) describes the
+adapters, their ownership differences and the separate cost of looking up a field
+on an already resolved struct.
 
 ### What the compiler contributes
 

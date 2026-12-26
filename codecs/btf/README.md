@@ -1,0 +1,75 @@
+# Borrowed BTF layouts
+
+`btf` is an unpublished, dependency-free `no_std + alloc` reader for standalone
+Linux BPF Type Format sections. The caller provides bytes. Parsing borrows the
+type and string sections and allocates two compact indexes. Lookups allocate
+nothing and require no kernel access.
+
+```rust
+use btf::{Btf, Error};
+
+fn tty_layout(bytes: &[u8]) -> Result<(u32, u32, u32), Error> {
+    let btf = Btf::parse(bytes)?;
+    let tty = btf.unique_struct("tty_struct")?;
+    let index = tty.member("index")?.byte_offset()?;
+    let link = tty.member("link")?.byte_offset()?;
+    Ok((tty.size_bytes(), index, link))
+}
+```
+
+## Choosing a definition
+
+- `unique_struct` and `unique_enum` require exactly one matching definition.
+  A field present in only one of several same-name structs cannot disambiguate
+  them. Inspect candidates in ID order with `structs_named`, `aggregates` or
+  `enums`. IDs belong to one input.
+- `members()` iterates direct declarations, including anonymous fields. Each
+  item can fail while resolving its type. `member("name")` follows unnamed
+  structs and unions, counting every path. It never follows pointers.
+- `field.aggregate()` and `field.enumeration()` return the actual embedded
+  definition through typedefs and qualifiers. There is no second name lookup.
+  Child offsets start at the child. A promoted field's `bit_offset()` is
+  relative to the aggregate on which `member` was called.
+- `bit_offset()` and `bitfield_size()` include legacy integer adjustments.
+  `declared_bit_offset()` and `explicit_bitfield_size()` describe just the
+  declaring record. `byte_offset()` rejects every bitfield, even an aligned
+  one, and rejects positions between bytes.
+- `btf.unique_enum("mode")?.value("ACTIVE")?` returns `EnumValue::Signed` or
+  `EnumValue::Unsigned`. `values()` yields enumerators in source order.
+  Names borrow the original bytes and are read only on request.
+
+## Limits and validation
+
+Both byte orders, v1 headers of 24 or 32 bytes and kinds 1–19 follow the
+[Linux v7.3 UAPI](https://github.com/torvalds/linux/blob/v7.3/include/uapi/linux/btf.h).
+An optional layout section must agree with the supported record shapes. Parsing
+checks contiguous section spans, string termination and offsets, record shapes,
+member positions and ID ranges, including forward references. Querying a field
+checks the relevant modifier path and known extents, including array dimensions.
+
+| Bound | Limit |
+| --- | ---: |
+| Standalone input | 32 MiB |
+| String table | 16 MiB |
+| Non-void IDs | 1,048,575 |
+| Combined index capacity | At most 8 MiB |
+| Lookup name | 512 bytes |
+| Nested aggregates, modifiers or array dimensions | 32 per walk |
+| Field search work | 1,048,576 member, modifier and array steps |
+
+The input limit accommodates large offline archives. `index_bytes()` reports
+retained vector capacity, excluding the borrowed input and allocator overhead.
+A failed allocation returns `Error::Allocation`. Exceeding traversal limits
+fails the query even after a match. Named queries require nonempty strings
+without NUL. The candidate iterator yields nothing for invalid queries.
+Inspection still exposes longer and non-UTF-8 names as bytes.
+
+A successful query describes metadata. It cannot validate an arbitrary memory
+access, pointer width or the entire semantic type graph. In particular, a raw
+section omits the target pointer width, so the reader checks only a one-byte
+lower bound for pointers. Layouts, including split or module BTF, must not be
+combined by ID across sources. ELF extraction, split resolution, `.BTF.ext`,
+CO-RE, program loading and application defaults are outside the codec.
+
+See the [design study](../../docs/btf-study.md), [reproduction instructions](benches/external/README.md)
+and [measurements](benches/external/RESULTS.md).

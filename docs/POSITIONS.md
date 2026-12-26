@@ -63,4 +63,4 @@ Use `Label::literal(bytes)` and `Label::pointer(target)` to construct labels wit
 | Position | Confidence | Revisions | Evidence |
 | --- | --- | --- | --- |
 | Resolve each struct once with `unique_struct`. Query `member` and `size_bytes` on that view and request `byte_offset()` explicitly. | Working | 1 | [Prototype lookup](btf-study.md#prototype-lookup) |
-| Prototype a standalone BTF reader that preserves type identity and bit layout. Require a unique match and an ordinary byte-aligned member for byte lookup. Keep CO-RE relocation separate. | Exploring | 0 | [Kernel census and compiler comparison](btf-study.md) |
+| Keep the standalone borrowed BTF reader as an unpublished codec. Require a unique match and an ordinary byte-aligned member for byte lookup. Keep loading and CO-RE relocation separate. | Working | 1 | [Prototype results](btf-study.md#prototype-results) |
