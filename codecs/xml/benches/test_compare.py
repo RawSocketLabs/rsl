@@ -9,9 +9,37 @@ from compare import compare, read_results
 
 HEADER = "case bytes median_ns min_ns max_ns\n"
 ROW = "report 50 10 8 13\n"
+GROUP = "rows=1 bytes=67 median_ns [min,max]\n"
+LARGE = "rows=20000 bytes=1137797 median_ns [min,max]\n"
+SAMPLE = "async_read 355 [353,358]\n"
 
 
 class ComparisonTests(unittest.TestCase):
+    def test_grouped_case_identity(self):
+        report = GROUP + SAMPLE + "async_write 230 [220,240]\n" + LARGE + SAMPLE
+        self.assertEqual(read_results(report), {
+            "async_read@1": (67, 355),
+            "async_write@1": (67, 230),
+            "async_read@20000": (1137797, 355),
+        })
+
+    def test_invalid_groups(self):
+        for report in (
+            SAMPLE * 2, GROUP + LARGE + SAMPLE, GROUP + SAMPLE + LARGE,
+            (GROUP + SAMPLE) * 2, GROUP + SAMPLE * 2, GROUP + SAMPLE[:-3],
+            GROUP.replace("=1", "=0") + SAMPLE, GROUP.replace("67", "0") + SAMPLE,
+            GROUP.replace("min,max", "max,min") + SAMPLE, GROUP + "x 5 [6,7]",
+        ):
+            with self.subTest(report=report), self.assertRaises(ValueError):
+                read_results(report)
+
+    def test_grouped_workload_mismatch(self):
+        for group in (GROUP.replace("=1", "=2"), GROUP.replace("67", "68")):
+            with self.subTest(group=group), patch(
+                "subprocess.check_output", side_effect=[GROUP + SAMPLE, group + SAMPLE]
+            ), self.assertRaisesRegex(ValueError, "case set or wire size changed"):
+                compare(["before", "after"], [], 1)
+
     def test_invalid_reports(self):
         for body in ("", ROW * 2, "x 1 8 9 10", "x 23", "x -1 8 7 9"):
             with self.subTest(body=body), self.assertRaises(ValueError):

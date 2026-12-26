@@ -184,9 +184,40 @@ mutable borrow to the timeout if it must resume. Both finite operations
 stage a complete document. Parsing and encoding use the calling task.
 
 For a large report, `RecordStream::read_next_async` yields provisional
-rows on a local task. Its metadata uses local reference counting. At
-`None`, call `finish()?` to validate the suffix and obtain the summary
-before committing effects. See [record decoding](#read-records-before-the-document-ends).
+rows. You can move the stream into a Tokio task and return the summary.
+At `None`, call `finish()?` to validate the suffix before committing effects.
+The [record decoding walkthrough](#read-records-before-the-document-ends)
+explains how to set the window and document limits.
+
+```rust
+# #[cfg(feature = "tokio")]
+# tokio::runtime::Builder::new_current_thread().build()?.block_on(async {
+use xml::{Decoder, xml};
+
+#[xml(ns = "urn:meter")]
+struct Reading(u64);
+
+let mut input = b"<Batch xmlns:m='urn:meter' count='2'>\
+    <m:Reading>120</m:Reading><m:Reading>85</m:Reading></Batch>".as_slice();
+let task = tokio::spawn(async move {
+    let mut rows = Decoder::default()
+        .records::<Reading>()
+        .under(["Batch"])
+        .window_bytes(16 * 1024)
+        .build()?;
+    let mut total = 0u128;
+    while let Some(Reading(value)) = rows.read_next_async(&mut input).await? {
+        total += u128::from(value);
+    }
+    Ok::<_, xml::ReadError>((total, rows.finish()?))
+});
+let (total, summary) = task.await??;
+assert_eq!(summary.records, summary.attribute::<usize>("count")?);
+assert_eq!(total, 205);
+# Ok::<(), Box<dyn std::error::Error>>(())
+# })?;
+# Ok::<(), Box<dyn std::error::Error>>(())
+```
 
 A cancelled `to_async_writer` may leave an unknown prefix written. Abandon
 that transport if progress is uncertain. For resumable output, keep the

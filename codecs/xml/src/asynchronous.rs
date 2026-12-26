@@ -157,7 +157,8 @@ impl<T: XmlElement + for<'de> XmlDecode<'de>> RecordStream<T> {
     /// Read a provisional row. At transport EOF returns `None`. Always call
     /// [`Self::finish`] afterwards to validate the suffix and obtain metadata.
     /// Resume after cancellation with this record stream and the same reader.
-    /// Record metadata uses local reference counting. Drive it on a local task.
+    /// The stream and summary can move between tasks. With a `Send` reader
+    /// and record type you can drive this loop inside `tokio::spawn`.
     /// # Errors
     /// Reports transport errors, exhausted windows and [`Self::next_owned`] errors.
     pub async fn read_next_async(

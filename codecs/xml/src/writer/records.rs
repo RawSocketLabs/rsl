@@ -81,7 +81,7 @@ impl<T> RecordEncoderBuilder<T> {
         // Wrapper indentation is known up front. Only a record's interior
         // needs deferred mixed-content decisions.
         for frame in &mut w.stack {
-            frame.children.clear();
+            frame.last_child = 0;
         }
         let trailer = suffix_size(&w.stack, w.options.indent, false, w.options.expand);
         Ok(RecordEncoder {
@@ -90,7 +90,6 @@ impl<T> RecordEncoderBuilder<T> {
             container: self.path.pop().ok_or(E::InvalidValue)?,
             attributes: Attributes::default(),
             breaks: Vec::new(),
-            spare_children: Vec::new(),
             window: self.window,
             trailer,
             scratch,
@@ -171,9 +170,6 @@ pub struct RecordEncoder<T> {
     /// Reusable layout scratch, emptied after each record.
     breaks: Vec<(usize, usize)>,
 
-    /// Indentation offsets recycled between records.
-    spare_children: Vec<usize>,
-
     /// Serialized prefix followed temporarily by a single record.
     scratch: Vec<u8>,
 
@@ -229,7 +225,6 @@ impl<T: XmlElement + XmlEncode> RecordEncoder<T> {
             recent: None,
             options: Cow::Borrowed(&self.options),
             breaks: mem::take(&mut self.breaks),
-            spare_children: mem::take(&mut self.spare_children),
             limit,
             out: &mut self.scratch,
             stack: mem::take(&mut self.stack),
@@ -237,11 +232,10 @@ impl<T: XmlElement + XmlEncode> RecordEncoder<T> {
         };
         let result = operation(&mut w);
         w.stack.truncate(depth);
-        w.stack.last_mut().unwrap().children.clear();
+        w.stack.last_mut().unwrap().last_child = 0;
         w.breaks.clear();
         self.stack = w.stack;
         self.breaks = w.breaks;
-        self.spare_children = w.spare_children;
         self.attributes = w.attributes;
         result.map_err(|e| match e {
             E::Xml(error) => capacity(error),
@@ -319,7 +313,9 @@ impl<T: XmlElement + XmlEncode> RecordEncoder<T> {
                     return Err(w.error(K::State).into());
                 }
                 if w.options.indent != 0 {
-                    w.breaks.push((start, depth));
+                    // The container stays open. This record is its only pending child.
+                    debug_assert_eq!(w.breaks[0].0, start);
+                    w.breaks[0].1 = depth;
                     w.layout()?;
                 }
                 Ok(())
@@ -497,11 +493,6 @@ impl Writer<'_> {
             Ok(()) => false,
             Err(Error { kind: K::Limit, .. }) => {
                 self.out.truncate(start);
-                if self.options.indent != 0
-                    && let Some(parent) = self.stack.last_mut()
-                {
-                    parent.children.pop();
-                }
                 self.open::<true>("x".into())?;
                 true
             }
@@ -552,7 +543,7 @@ mod tests {
         }
     }
 
-    fn high_water(count: usize, indent: u8) -> [usize; 8] {
+    fn high_water(count: usize, indent: u8) -> [usize; 6] {
         let mut rows = Encoder::new()
             .indent(indent)
             .root_prefix("urn:r", "t")
@@ -563,7 +554,7 @@ mod tests {
             .build()
             .unwrap();
         let mut batch = Vec::new();
-        let mut peak = [0; 8];
+        let mut peak = [0; 6];
         let mut sent = 0;
         for _ in 0..count {
             rows.encode_into(&Reading, &mut batch).unwrap();
@@ -573,9 +564,7 @@ mod tests {
                 rows.stack.capacity(),
                 rows.breaks.capacity(),
                 rows.attributes.names.capacity(),
-                rows.stack.last().unwrap().children.capacity(),
                 rows.scratch.len(),
-                rows.spare_children.capacity(),
             ];
             for (max, bytes) in peak.iter_mut().zip(sample) {
                 *max = (*max).max(bytes);
@@ -587,7 +576,7 @@ mod tests {
         }
         rows.finish_into(&mut batch).unwrap();
         assert_eq!((rows.records(), rows.bytes()), (count, sent + batch.len()));
-        assert!(peak[1] <= 1024 && peak[6] <= 256);
+        assert!(peak[1] <= 1024 && peak[5] <= 256);
         peak
     }
 

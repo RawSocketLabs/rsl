@@ -30,6 +30,18 @@ fn run(mut stream: RecordStream<Row>, chunks: &[&[u8]], ids: &mut Vec<u32>) -> R
 }
 
 #[test]
+fn comment_terminators_cannot_overlap_the_opener() {
+    let source = b"<r><!---></r>--><Row id='1'><!---></Row>-->ok</Row></r>";
+    xml::Document::parse(source).unwrap();
+    for split in 0..=source.len() {
+        let (left, right) = source.split_at(split);
+        let mut ids = Vec::new();
+        assert_eq!(run(rows(), &[left, right], &mut ids), Ok(1), "{split}");
+        assert_eq!(ids, [1]);
+    }
+}
+
+#[test]
 fn provisional_before_close_retry_and_seal() {
     let mut stream = rows();
     for piece in [
@@ -130,6 +142,86 @@ fn every_split_preserves_prefix_and_absolute_error() {
             assert_eq!(ids, [7]);
         }
     }
+}
+
+#[test]
+fn malformed_record_starts_fail_before_any_content_at_every_split() {
+    let prefix = b"<r>\n  ";
+    for start in [
+        b"<Row id='a\0b'>".as_slice(),
+        b"<Row id='\xef\xbf\xbf'>",
+        b"<Row id='\xff'>",
+        b"<Row id='&bogus;'>",
+        b"<Row id='&#0;'>",
+        b"<Row 1id='1'>",
+        b"<Row id='1' id='2'>",
+        b"<Row x:id='1'>",
+        b"<Row xmlns:p=''>",
+        b"<Row id='1'next='2'>",
+        b"<Row id=1>",
+    ] {
+        let mut expected = xml::Reader::new(start).next_event().unwrap_err();
+        expected.offset += prefix.len();
+        for i in 0..start.len() {
+            let mut stream = rows();
+            stream.receive(prefix).unwrap();
+            stream.receive(&start[..i]).unwrap();
+            assert_eq!(stream.next_owned(), Ok(None));
+            stream.receive(&start[i..]).unwrap();
+            assert_eq!(stream.next_owned(), Err(E::Xml(expected)), "{i} {start:?}");
+            assert_eq!(stream.finish().unwrap_err(), E::Xml(expected));
+        }
+    }
+}
+
+#[test]
+fn record_start_handoff_respects_scopes_quotes_and_lexical_end_names() {
+    #[xml(ns = "urn:dev", name = "Row")]
+    #[derive(Debug, PartialEq)]
+    struct Entry {
+        #[xml(attribute)]
+        label: String,
+    }
+    let build = || {
+        Decoder::default()
+            .records::<Entry>()
+            .under(["r"])
+            .build()
+            .unwrap()
+    };
+    let wire = concat!(
+        "<r xmlns:d='urn:dev'>\r\n",
+        "<d:Row label = 'a>b'/>\t<d:Row label=\"測📡\"></d:Row >",
+        "<d:Row xmlns:d='urn:other' label='skip'/>",
+        "<Row label='c&amp;d' xmlns='urn:dev' />",
+        "<d:Row label='e' ></d:Row></r>"
+    );
+    for split in 0..=wire.len() {
+        let mut stream = build();
+        let mut labels = Vec::new();
+        let (head, tail) = wire.as_bytes().split_at(split);
+        for bytes in [head, tail] {
+            stream.receive(bytes).unwrap();
+            while let Some(row) = stream.next_owned().unwrap() {
+                labels.push(row.label);
+            }
+        }
+        assert_eq!(labels, ["a>b", "測📡", "c&d", "e"], "{split}");
+        let summary = stream.finish().unwrap();
+        assert_eq!((summary.records, summary.bytes), (4, wire.len()));
+    }
+    let mut stream = build();
+    let prefix = b"<r xmlns:d='urn:dev' xmlns:x='urn:dev'><d:Row label='ok'>";
+    stream.receive(prefix).unwrap();
+    assert_eq!(stream.next_owned(), Ok(None));
+    stream.receive(b"</x:Row>").unwrap();
+    assert_eq!(
+        stream.next_owned(),
+        Err(E::Xml(Error {
+            kind: K::Mismatch,
+            offset: prefix.len()
+        }))
+    );
 }
 
 #[test]
@@ -299,6 +391,42 @@ fn cumulative_limits_and_whitespace_at_capacity() {
 }
 
 #[test]
+fn indentation_has_one_raw_text_budget_across_refills() {
+    for indentation in [" \t\r\n", " \t\r\n ", "\u{a0}"] {
+        let mut rows = Decoder::builder()
+            .limits(Limits {
+                text: 4,
+                ..Limits::default()
+            })
+            .build()
+            .unwrap()
+            .records::<Row>()
+            .under(["r"])
+            .build()
+            .unwrap();
+        let prefix = b"<r><Row id='1'/>";
+        rows.receive(prefix).unwrap();
+        assert_eq!(rows.next_owned().unwrap().unwrap().id, 1);
+        for byte in indentation.as_bytes() {
+            rows.receive(core::slice::from_ref(byte)).unwrap();
+            assert_eq!(rows.next_owned(), Ok(None));
+        }
+        rows.receive(b"</r>").unwrap();
+        match indentation {
+            " \t\r\n" => assert_eq!(rows.finish().unwrap().records, 1),
+            "\u{a0}" => assert_eq!(rows.finish().unwrap_err(), E::Unexpected),
+            _ => assert_eq!(
+                rows.finish().unwrap_err(),
+                E::Xml(Error {
+                    kind: K::Limit,
+                    offset: prefix.len(),
+                })
+            ),
+        }
+    }
+}
+
+#[test]
 fn fallback_retains_inherited_namespaces() {
     #[xml]
     enum Choice {
@@ -342,6 +470,53 @@ fn retained_shadowed_bindings_have_a_separate_budget() {
         stream.next_owned(),
         Err(E::Xml(Error { kind: K::Limit, .. }))
     ));
+}
+
+#[test]
+fn records_and_summary_share_inherited_qname_storage_after_compaction() {
+    #[xml]
+    struct Code(QName);
+    let uri = "u".repeat(65_536);
+    let mut stream = Decoder::default()
+        .records::<Code>()
+        .under(["r", "data"])
+        .window_bytes(66_000)
+        .build()
+        .unwrap();
+    let head = format!("<r xmlns:p='{uri}&amp;x'><data p:kind='p:Root' xml:lang='en'>");
+    stream.receive(head.as_bytes()).unwrap();
+    assert!(stream.next_owned().unwrap().is_none());
+    drop(head);
+    let mut values = Vec::new();
+    for i in 0..128 {
+        stream.receive(b"<Code>p:Item</Code>").unwrap();
+        values.push(stream.next_owned().unwrap().unwrap().0);
+        if i == 63 {
+            stream
+                .receive(b"<Code xmlns:p='local'>p:Item</Code>")
+                .unwrap();
+            let code = stream.next_owned().unwrap().unwrap().0;
+            assert_eq!(code.name(), Name::new("local", "Item"));
+        }
+    }
+    stream.receive(b"</data></r>").unwrap();
+    let summary = stream.finish().unwrap();
+    drop(stream);
+    let namespace = format!("{uri}&x");
+    let root = summary
+        .attribute::<QName>((namespace.as_str(), "kind"))
+        .unwrap();
+    assert_eq!(root.name(), Name::new(&namespace, "Root"));
+    assert_eq!(summary.records, 129);
+    assert_eq!(
+        summary.attribute::<&str>(("http://www.w3.org/XML/1998/namespace", "lang")),
+        Ok("en")
+    );
+    drop(summary);
+    for value in values {
+        assert_eq!(value.name().local, "Item");
+        assert!(core::ptr::eq(value.name().namespace, root.name().namespace));
+    }
 }
 
 #[test]

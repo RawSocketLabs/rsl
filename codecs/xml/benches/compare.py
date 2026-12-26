@@ -1,23 +1,51 @@
 """Compare two locally built XML benchmark binaries using interleaved runs."""
 
 import argparse
+import re
 import statistics
 import subprocess
 import sys
 from pathlib import Path
 
 
+def grouped_rows(lines):
+    """Qualify cross_library and async_io cases by the number of records."""
+    groups = set()
+    count = None
+    empty = False
+    for line in lines:
+        header = re.fullmatch(r"rows=([0-9]+) bytes=([0-9]+) median_ns \[min,max\]", line)
+        if header:
+            count, size = map(int, header.groups())
+            if empty or not count or not size or count in groups:
+                raise ValueError(f"empty or invalid benchmark group: {line}")
+            groups.add(count)
+            empty = True
+            continue
+        row = re.fullmatch(r"(\S+) ([0-9]+) \[([0-9]+),([0-9]+)\]", line)
+        if count is None or not row:
+            raise ValueError(f"invalid grouped benchmark row: {line}")
+        case, middle, low, high = row.groups()
+        yield f"{case}@{count}", size, middle, low, high
+        empty = False
+    if empty:
+        raise ValueError(f"missing results for {count} records")
+
+
 def read_results(output):
     """Reject truncated rows, duplicate cases and nonsensical summaries."""
     lines = output.splitlines()
-    if len(lines) < 2 or lines[0].split() != "case bytes median_ns min_ns max_ns".split():
+    if len(lines) < 2:
         raise ValueError("expected a release-mode XML benchmark with at least one case")
+    if lines[0].split() == "case bytes median_ns min_ns max_ns".split():
+        entries = (line.split() for line in lines[1:])
+    else:
+        entries = grouped_rows(lines)
     rows = {}
-    for line in lines[1:]:
-        case, size, middle, low, high = line.split()
+    for case, size, middle, low, high in entries:
         size, middle, low, high = map(int, (size, middle, low, high))
         if case in rows or size < 0 or not 0 < low <= middle <= high:
-            raise ValueError(f"invalid or duplicate benchmark row: {line}")
+            raise ValueError(f"invalid or duplicate benchmark case: {case}")
         rows[case] = (size, middle)
     return rows
 

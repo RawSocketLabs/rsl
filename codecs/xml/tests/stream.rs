@@ -43,6 +43,28 @@ fn composition_and_lookup() {
     assert!(doc.root().text().is_err());
     assert!(Document::parse(b"<r/><r/>").is_err());
 }
+
+#[test]
+fn tree_queries_distinguish_sibling_namespaces_and_skip_descendants() {
+    let doc = Document::parse(
+        br#"<r xmlns="urn:a" xmlns:b="urn:b" xmlns:x="urn:&#97;">
+            <b:id>one</b:id><name><id>nested</id></name>
+            <id>two</id><id xmlns="">three</id><x:id>four</x:id>
+        </r>"#,
+    )
+    .unwrap();
+    let root = doc.root();
+    assert_eq!(
+        root.children_named(("urn:a", "id"))
+            .map(|node| node.text().unwrap())
+            .collect::<Vec<_>>(),
+        ["two", "four"]
+    );
+    assert_eq!(root.child(("urn:b", "id")).unwrap().text().unwrap(), "one");
+    assert_eq!(root.child("id").unwrap().text().unwrap(), "three");
+    assert!(root.find_child("x:id").is_none());
+}
+
 #[test]
 fn all_splits() {
     let bytes = SAMPLE.as_bytes();
@@ -430,6 +452,7 @@ fn false_terminators_resume_across_single_byte_reads_and_truncated_endings() {
     struct Owned(String);
 
     for (open, body, close, expected) in [
+        ("<!--", "-></Label>", "-->", ""),
         ("<!--", ">-x>-></Label>", "-->", ""),
         ("<![CDATA[", ">]x>]]x></Label>]", "]]>", ">]x>]]x></Label>]"),
         ("<?meta ", ">?x>></Label>?", "?>", ""),

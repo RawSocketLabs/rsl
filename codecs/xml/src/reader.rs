@@ -1,8 +1,43 @@
 pub(crate) mod records;
 use crate::{
-    Error, ErrorKind as K, Name, XML, XMLNS, invalid_character, ncname, space, value::decode,
+    Error, ErrorKind as K, Name, XML, XMLNS, invalid_character, ncname, qname::Shared, space,
+    stream::delimiter, value::decode,
 };
-use alloc::{borrow::Cow, rc::Rc, vec::Vec};
+use alloc::{borrow::Cow, string::String, vec::Vec};
+
+/// Literal declarations borrow the document. Only declarations that needed
+/// normalization require shared storage when their tags outlive the reader.
+#[derive(Debug, Clone)]
+pub(crate) enum Uri<'a> {
+    /// Input, a retained ancestor, or an implicit namespace.
+    Literal(&'a str),
+
+    /// Keep the decoded string's buffer and share it across all names in scope.
+    Normalized(Shared<String>),
+}
+
+impl core::ops::Deref for Uri<'_> {
+    type Target = str;
+
+    fn deref(&self) -> &str {
+        match self {
+            Self::Literal(s) => s,
+            Self::Normalized(s) => s,
+        }
+    }
+}
+
+impl AsRef<str> for Uri<'_> {
+    fn as_ref(&self) -> &str {
+        self
+    }
+}
+
+impl PartialEq for Uri<'_> {
+    fn eq(&self, other: &Self) -> bool {
+        **self == **other
+    }
+}
 
 /// Hard bounds on a single input document.
 #[derive(Debug, Clone, Copy)]
@@ -42,9 +77,19 @@ pub struct Tag<'a> {
     pub qualified: &'a str,
 
     /// Shared namespace binding.
-    uri: Rc<str>,
+    uri: Uri<'a>,
 }
 impl Tag<'_> {
+    /// Decoder-owned tags still have the validated spelling from the reader.
+    #[inline]
+    pub(crate) fn matches(&self, name: Name<'_>) -> bool {
+        if name.namespace.is_empty() {
+            self.uri.is_empty() && self.qualified == name.local
+        } else {
+            self.name() == name
+        }
+    }
+
     /// Expanded name.
     #[must_use]
     pub fn name(&self) -> Name<'_> {
@@ -150,14 +195,11 @@ pub struct Reader<'a> {
     /// Input length for offsets.
     size: usize,
 
-    /// Shared by unqualified elements, attributes and namespace resets.
-    empty_uri: Option<Rc<str>>,
-
     /// Empty between tags. Only the allocation survives namespace resolution.
     pending: Vec<PendingAttribute<'a>>,
 
     /// Stack of active namespace declarations.
-    bindings: Vec<(&'a str, Rc<str>)>,
+    bindings: Vec<(&'a str, Uri<'a>)>,
 
     /// Bindings of a typed owner survive its closing tag until the callback returns.
     held_depth: usize,
@@ -196,7 +238,7 @@ fn prefix_slot(prefix: &str) -> usize {
 
 /// Index only the newest 128 bindings, oldest first so shadowing wins.
 /// Entries are distances from the end. Empty slots probe the newest binding.
-fn prefix_index(bindings: &[(&str, Rc<str>)]) -> [u8; 128] {
+fn prefix_index(bindings: &[(&str, Uri<'_>)]) -> [u8; 128] {
     let mut slots = [0; 128];
     for (offset, (prefix, _)) in bindings.iter().rev().take(128).enumerate().rev() {
         slots[prefix_slot(prefix)] = u8::try_from(offset).expect("bounded binding window");
@@ -208,12 +250,6 @@ fn prefix_index(bindings: &[(&str, Rc<str>)]) -> [u8; 128] {
 type ScalarText<'a> = (Cow<'a, str>, &'a str);
 
 type Result<T> = core::result::Result<T, K>;
-
-/// Allocate only on first use. Tags can outlive their reader, so they
-/// retain the same shared representation as nonempty namespace bindings.
-fn empty_namespace(slot: &mut Option<Rc<str>>) -> Rc<str> {
-    Rc::clone(slot.get_or_insert_with(|| Rc::from("")))
-}
 
 /// Store one-based indices for up to 128 attributes. A crowded probe sequence
 /// disables indexing for this and every remaining attribute on the tag.
@@ -251,9 +287,10 @@ pub(crate) fn parts(s: &str) -> Result<(&str, &str)> {
     }
 }
 
-fn take<'a>(s: &mut &'a str, end: &str) -> Result<&'a str> {
-    let (value, tail) = s.split_once(end).ok_or(K::Incomplete)?;
-    *s = tail;
+fn take<'a, const N: usize>(s: &mut &'a str, end: &[u8; N]) -> Result<&'a str> {
+    let offset = delimiter(s.as_bytes(), end).ok_or(K::Incomplete)?;
+    let (value, tail) = s.split_at(offset);
+    *s = &tail[N..];
     Ok(value)
 }
 
@@ -415,7 +452,7 @@ impl<'a> Reader<'a> {
             cache: &self.qnames,
         }
     }
-    pub(super) fn local(&self) -> &[(&'a str, Rc<str>)] {
+    pub(super) fn local(&self) -> &[(&'a str, Uri<'a>)] {
         &self.bindings[self.stack.last().unwrap().base..]
     }
     pub(super) fn at_start(&self) -> bool {
@@ -481,7 +518,6 @@ impl<'a> Reader<'a> {
         Self {
             rest: input.unwrap_or(""),
             size,
-            empty_uri: None,
             pending: Vec::new(),
             bindings: Vec::new(),
             held_depth: 0,
@@ -504,6 +540,7 @@ impl<'a> Reader<'a> {
     /// Advance one event.
     /// # Errors
     /// Malformed input and resource errors are terminal.
+    #[inline]
     pub fn next_event(&mut self) -> core::result::Result<Option<Event<'a>>, Error> {
         if let Some(e) = self.failure {
             return Err(e);
@@ -584,11 +621,18 @@ impl<'a> Reader<'a> {
         if text.len() > self.limits.text {
             return Err(K::Limit);
         }
-        if !self.stack.is_empty()
-            && text.len() < 32
-            && !text.bytes().any(|b| matches!(b, b'&' | b'\r' | b']'))
-        {
-            return Ok(Cow::Borrowed(text));
+        if !self.stack.is_empty() {
+            // A single pass rules out references, line endings and ']]>'.
+            // Slice membership keeps all three comparisons vectorizable.
+            let special = |b| b"&\r]".contains(&b);
+            let plain = if text.len() < 32 {
+                !text.bytes().any(special)
+            } else {
+                !crate::any_byte(text.as_bytes(), special)
+            };
+            if plain {
+                return Ok(Cow::Borrowed(text));
+            }
         }
         if text.contains("]]>") || (self.stack.is_empty() && !text.chars().all(space)) {
             return Err(K::Syntax);
@@ -596,6 +640,9 @@ impl<'a> Reader<'a> {
         decode(text, false)
     }
 
+    // Keep the event path visible to pull consumers so the compiler can
+    // construct tags and events directly in the caller's result slot.
+    #[inline]
     fn advance(&mut self) -> Result<Option<Event<'a>>> {
         if self.empty {
             self.empty = false;
@@ -619,12 +666,13 @@ impl<'a> Reader<'a> {
     }
 
     // The incremental reader tracks the document start across receive windows.
+    #[inline]
     fn advance_token(&mut self, first: bool) -> Result<Option<Event<'a>>> {
         let s = &mut self.rest;
         let event = if let Some(t) = s.strip_prefix("<!--") {
             *s = t;
-            let comment = take(s, "-->")?;
-            if comment.contains("--") || comment.ends_with('-') {
+            let comment = take(s, b"-->")?;
+            if delimiter(comment.as_bytes(), b"--").is_some() || comment.ends_with('-') {
                 return Err(K::Syntax);
             }
             Event::Comment(comment)
@@ -633,7 +681,7 @@ impl<'a> Reader<'a> {
                 return Err(K::Syntax);
             }
             *s = t;
-            let body = take(s, "]]>")?;
+            let body = take(s, b"]]>")?;
             if body.len() > self.limits.text {
                 return Err(K::Limit);
             }
@@ -644,7 +692,7 @@ impl<'a> Reader<'a> {
             })
         } else if let Some(t) = s.strip_prefix("<?") {
             *s = t;
-            let body = take(s, "?>")?;
+            let body = take(s, b"?>")?;
             let target = body.split(space).next().unwrap_or("");
             if !ncname(target) {
                 return Err(K::Name);
@@ -685,6 +733,7 @@ impl<'a> Reader<'a> {
         Ok(Some(event))
     }
 
+    #[inline]
     fn close(&mut self, end: Option<&str>) -> Result<Tag<'a>> {
         let frame = self.stack.pop().ok_or(K::Mismatch)?;
         if end.is_some_and(|q| q != frame.tag.qualified) {
@@ -696,15 +745,17 @@ impl<'a> Reader<'a> {
         Ok(frame.tag)
     }
 
-    fn resolve(&mut self, qualified: &'a str, prefix: &str, attr: bool) -> Result<Tag<'a>> {
+    fn resolve(&self, qualified: &'a str, prefix: &str, attr: bool) -> Result<Tag<'a>> {
+        // Keep empty URI comparisons on the same memory page as the name.
+        let empty = Uri::Literal(&qualified[..0]);
         let uri = if prefix == "xml" {
-            Rc::from(XML)
+            Uri::Literal(XML)
         } else if attr && prefix.is_empty() {
-            empty_namespace(&mut self.empty_uri)
+            empty
         } else if let Some((_, uri)) = self.bindings.iter().rev().find(|(p, _)| *p == prefix) {
-            Rc::clone(uri)
+            uri.clone()
         } else if prefix.is_empty() {
-            empty_namespace(&mut self.empty_uri)
+            empty
         } else {
             return Err(K::Namespace);
         };
@@ -735,7 +786,7 @@ impl<'a> Reader<'a> {
             {
                 Tag {
                     qualified: key,
-                    uri: Rc::clone(&previous.tag.uri),
+                    uri: previous.tag.uri.clone(),
                 }
             } else if use_index
                 && !prefix.is_empty()
@@ -754,7 +805,7 @@ impl<'a> Reader<'a> {
                     if *candidate == prefix {
                         Tag {
                             qualified: key,
-                            uri: Rc::clone(uri),
+                            uri: uri.clone(),
                         }
                     } else {
                         self.resolve(key, prefix, true)?
@@ -839,10 +890,9 @@ impl<'a> Reader<'a> {
                 if self.bindings[base..].iter().any(|(k, _)| *k == prefix) {
                     return Err(K::Duplicate);
                 }
-                let uri = if value.is_empty() {
-                    empty_namespace(&mut self.empty_uri)
-                } else {
-                    Rc::from(value.as_ref())
+                let uri = match value {
+                    Cow::Borrowed(s) => Uri::Literal(s),
+                    Cow::Owned(s) => Uri::Normalized(Shared::new(s)),
                 };
                 self.bindings.push((prefix, uri));
             } else {
@@ -907,6 +957,35 @@ impl<'a> Reader<'a> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn text_fast_path_preserves_xml_rules_at_block_edges() {
+        for len in [0, 28, 29, 30, 31, 32, 33, 254, 255, 256, 257, 511, 512] {
+            let prefix = "a".repeat(len);
+            for (raw, normalized, borrowed) in [
+                ("測", "測", true),
+                ("]]", "]]", true),
+                ("]]&gt;", "]]>", false),
+                ("\r\n測", "\n測", false),
+                ("&#13;", "\r", false),
+            ] {
+                let wire = alloc::format!("<x>{prefix}{raw}</x>");
+                let mut reader = Reader::from_text(&wire);
+                reader.next_event().unwrap();
+                let Some(Event::Text(text)) = reader.next_event().unwrap() else {
+                    panic!("expected text");
+                };
+                assert_eq!(text, alloc::format!("{prefix}{normalized}"));
+                assert_eq!(matches!(text, Cow::Borrowed(_)), borrowed);
+            }
+            for (raw, kind) in [("]]>", K::Syntax), ("&bad;", K::Reference)] {
+                let wire = alloc::format!("<x>{prefix}{raw}</x>");
+                let mut reader = Reader::from_text(&wire);
+                reader.next_event().unwrap();
+                assert_eq!(reader.next_event().unwrap_err(), Error { kind, offset: 3 });
+            }
+        }
+    }
 
     #[test]
     fn direct_start_skips_only_within_limit_literal_indentation() {
@@ -1011,6 +1090,7 @@ mod tests {
         let check = |input: &str| {
             let mut rest = input;
             let name = token(&mut rest);
+            assert_eq!(ncname(name), crate::unicode_ncname(name), "{name:?}");
             let expected = parts(name).map(|(prefix, _)| (name, prefix));
             let mut actual = input;
             assert_eq!(start_name(&mut actual), expected, "{input:?}");
@@ -1146,18 +1226,59 @@ mod tests {
     }
 
     #[test]
-    fn empty_namespace_is_lazy_and_shared_across_scopes() {
+    fn attribute_lookup_follows_the_public_tag_after_relabeling() {
+        let Some(Event::Start(mut element)) = Reader::new(b"<r id='7'/>").next_event().unwrap()
+        else {
+            panic!()
+        };
+        element.attributes[0].tag.qualified = "p:id";
+        let name = element.attributes[0].tag.name();
+        assert_eq!(element.attribute(name), Some("7"));
+        assert_eq!(element.attribute("p:id"), None);
+    }
+
+    #[test]
+    fn literal_and_normalized_namespaces_compare_by_value_after_the_reader_drops() {
+        let wire = br#"<r xmlns:p="urn:a-b" xmlns:q="urn:a&#45;b"><p:x/><q:x/></r>"#;
+        let mut reader = Reader::new(wire);
+        let mut tags = Vec::new();
+        while let Some(event) = reader.next_event().unwrap() {
+            if let Event::Start(child) = event {
+                tags.push(child.tag);
+            }
+        }
+        drop(reader);
+        assert!(matches!(tags[1].uri, Uri::Literal("urn:a-b")));
+        assert!(matches!(tags[2].uri, Uri::Normalized(_)));
+        assert_eq!(tags[1].name(), tags[2].name());
+        assert_eq!(tags[1].uri, tags[2].uri);
+        for count in [0, 16] {
+            use core::fmt::Write;
+            let mut extras = String::new();
+            for i in 0..count {
+                write!(extras, " a{i}='x'").unwrap();
+            }
+            let wire =
+                alloc::format!("<r xmlns:p='a-b' xmlns:q='a&#45;b'{extras} p:x='1' q:x='2'/>");
+            assert_eq!(
+                Reader::new(wire.as_bytes()).next_event().unwrap_err().kind,
+                K::Duplicate
+            );
+        }
+    }
+
+    #[test]
+    fn empty_namespace_borrows_across_scopes() {
         let mut reader = Reader::new(br#"<r xmlns="outer"><a id="1"/><b xmlns=""><c/></b></r>"#);
         reader.next_event().unwrap();
-        assert!(reader.empty_uri.is_none());
 
         let Some(Event::Start(a)) = reader.next_event().unwrap() else {
             panic!()
         };
-        let empty = &a.attributes[0].tag.uri;
+        assert!(matches!(a.attributes[0].tag.uri, Uri::Literal("")));
         while let Some(event) = reader.next_event().unwrap() {
             if let Event::Start(element) = event {
-                assert!(Rc::ptr_eq(empty, &element.tag.uri));
+                assert!(matches!(element.tag.uri, Uri::Literal("")));
             }
         }
     }

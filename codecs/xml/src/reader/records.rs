@@ -1,13 +1,14 @@
 //! Incremental selection outside records, complete typed decoding inside them.
-use super::{Event, Frame, Reader, Tag};
+use super::{Event, Frame, Reader, Tag, Uri};
 use crate::{
     DecodeError as E, Decoder, Error, ErrorKind as K, ExtensionPolicy, Fidelity, Limits, Match,
     Name, QName, ReceiveBuffer, Stream, ValueScope, XmlDecode, XmlDecodeValue, XmlElement,
     policy::Policy,
+    qname::Shared,
     space,
-    stream::{span, tag_span},
+    stream::{Terminator, span, tag_span},
 };
-use alloc::{borrow::Cow, rc::Rc, string::String, vec::Vec};
+use alloc::{borrow::Cow, string::String, vec::Vec};
 use core::marker::PhantomData;
 
 fn error(kind: K, offset: usize) -> E {
@@ -110,11 +111,23 @@ impl<T> RecordStreamBuilder<T> {
 }
 
 /// Shared prefix and URI. Both survive receive-buffer compaction.
-type Binding = (Rc<str>, Rc<str>);
+type Binding = (Shared<str>, Shared<str>);
 
-fn bindings(scope: &[Binding]) -> Vec<(&str, Rc<str>)> {
-    scope.iter().map(|(p, u)| (p.as_ref(), u.clone())).collect()
+fn bindings(scope: &[Binding]) -> Vec<(&str, Uri<'_>)> {
+    scope
+        .iter()
+        .map(|(p, u)| (p.as_ref(), Uri::Literal(u)))
+        .collect()
 }
+
+/// Start the scalar cache with declarations already owned by the container.
+/// The record reader truncates local entries when leaving each scope.
+fn qnames(scope: &[Binding]) -> Vec<Option<Shared<str>>> {
+    scope.iter().map(|(_, u)| Some(u.clone())).collect()
+}
+
+/// Retained namespace, local name and normalized value of a container attribute.
+type Metadata = (Option<Shared<str>>, String, String);
 
 /// Counts and container attributes available after successful document completion.
 #[derive(Default, Debug)]
@@ -126,7 +139,7 @@ pub struct RecordSummary {
     pub bytes: usize,
 
     /// Expanded attribute names and normalized values.
-    attributes: Vec<(Rc<str>, String, String)>,
+    attributes: Vec<Metadata>,
 
     /// Namespace context for scalar attributes.
     scope: Vec<Binding>,
@@ -147,7 +160,7 @@ impl RecordSummary {
         let (_, _, value) = self
             .attributes
             .iter()
-            .find(|(ns, local, _)| Name::new(ns, local) == name)
+            .find(|(ns, local, _)| Name::new(ns.as_deref().unwrap_or_default(), local) == name)
             .ok_or(E::Missing)?;
         if V::value_config()
             .policy
@@ -162,7 +175,7 @@ impl RecordSummary {
             Cow::Borrowed(value),
             ValueScope {
                 bindings: &bindings(&self.scope),
-                cache: &crate::qname::Cache::default(),
+                cache: &crate::qname::Cache::new(qnames(&self.scope)),
             },
         )?)
     }
@@ -194,6 +207,9 @@ struct Outer {
 
     /// Ordered declarations, including shadowed bindings.
     scope: Vec<Binding>,
+
+    /// URI cache shared by every selected child of the single container.
+    qnames: Vec<Option<Shared<str>>>,
 
     /// String storage retained across tokens.
     retained: usize,
@@ -227,6 +243,9 @@ impl Outer {
     }
 
     fn close(&mut self) {
+        if self.container() {
+            self.qnames.clear();
+        }
         let open = self.stack.pop().expect("reader matched the open name");
         self.retained -= open.name.len();
         for (i, (prefix, uri)) in self.scope.drain(open.base..).enumerate() {
@@ -241,13 +260,33 @@ impl Outer {
         self.stack.len() == self.path.len() && self.stack.last().is_some_and(|s| s.matched)
     }
 
-    /// A bare start tag cannot change the namespace scope. Dispatch a hit
-    /// without materializing a second reader. The record reader still checks
-    /// all markup, and misses follow normal validation and extension policy.
-    fn bare_record<T: XmlElement>(&self, bytes: &[u8]) -> Option<Match> {
-        let tag = bytes.strip_prefix(b"<")?.strip_suffix(b">")?;
-        let name = core::str::from_utf8(tag.strip_suffix(b"/").unwrap_or(tag)).ok()?;
-        let (prefix, local) = super::parts(name).ok()?;
+    /// Recognize a record with no local declarations and at most one
+    /// unqualified literal attribute. All other tags go through the full
+    /// reader so malformed starts still fail before the record is complete.
+    fn simple_record<T: XmlElement>(&self, bytes: &[u8]) -> Option<usize> {
+        let mut tail = core::str::from_utf8(bytes.strip_prefix(b"<")?).ok()?;
+        let (name, prefix) = super::start_name(&mut tail).ok()?;
+        if tail.starts_with(space) {
+            tail = tail.trim_start_matches(space);
+            if !matches!(tail, ">" | "/>") {
+                if self.limits.attributes == 0 {
+                    return None;
+                }
+                let (key, value) = super::assignment(&mut tail).ok()?;
+                if key == "xmlns"
+                    || !crate::ncname(key)
+                    || value.contains('&')
+                    || crate::invalid_character(value).is_some()
+                {
+                    return None;
+                }
+                tail = tail.trim_start_matches(space);
+            }
+        }
+        if !matches!(tail, ">" | "/>") {
+            return None;
+        }
+        let local = &name[prefix.len() + usize::from(!prefix.is_empty())..];
         let uri = if prefix == "xml" {
             crate::XML
         } else if let Some((_, uri)) = self.scope.iter().rev().find(|(p, _)| p.as_ref() == prefix) {
@@ -257,7 +296,7 @@ impl Outer {
         } else {
             return None;
         };
-        Some(T::match_name(Name::new(uri, local)))
+        (T::match_name(Name::new(uri, local)) != Match::None).then_some(name.len())
     }
 
     /// Restore just the immediate parent and the active namespace bindings.
@@ -273,7 +312,7 @@ impl Outer {
             reader.stack.push(Frame {
                 tag: Tag {
                     qualified: &parent.name,
-                    uri: Rc::from(""),
+                    uri: Uri::Literal(""),
                 },
                 base: 0,
             });
@@ -284,16 +323,46 @@ impl Outer {
         Ok(reader)
     }
 
+    /// Share attribute namespaces with the declarations charged to the window.
+    fn metadata(&self, element: super::Element<'_>, locals: &[Binding]) -> Vec<Metadata> {
+        let declarations = self.scope.iter().chain(locals).rev();
+        element
+            .attributes
+            .into_iter()
+            .map(|a| {
+                let uri = a.tag.qualified.split_once(':').map(|(prefix, _)| {
+                    if prefix == "xml" {
+                        return Shared::from(crate::XML);
+                    }
+                    let (_, uri) = declarations
+                        .clone()
+                        .find(|(p, _)| p.as_ref() == prefix)
+                        .expect("reader resolved the attribute");
+                    uri.clone()
+                });
+                (uri, String::from(a.tag.name().local), a.value.into_owned())
+            })
+            .collect()
+    }
+
     /// Reborrow a single complete token with the immediate parent for matching
     /// end tags. Older frames remain owned and count against the depth budget.
-    fn token<T: XmlElement>(&mut self, bytes: &[u8]) -> Result<bool, E> {
-        if self.container()
-            && matches!(
-                self.bare_record::<T>(bytes),
-                Some(Match::Exact | Match::Fallback)
-            )
+    fn token<T: XmlElement>(&mut self, bytes: &[u8]) -> Result<Option<usize>, E> {
+        // A complete indentation token has no effect on element or namespace state.
+        if bytes
+            .iter()
+            .all(|&b| matches!(b, b' ' | b'\t' | b'\n' | b'\r'))
         {
-            return Ok(true);
+            return if bytes.len() > self.limits.text {
+                Err(error(K::Limit, 0))
+            } else {
+                Ok(None)
+            };
+        }
+        if self.container()
+            && let Some(len) = self.simple_record::<T>(bytes)
+        {
+            return Ok(Some(len));
         }
         let mut reader = self.reader(bytes)?;
         let first = self.summary.bytes == usize::from(self.bom) * 3;
@@ -304,7 +373,7 @@ impl Outer {
                 let name = element.name();
                 if self.container() {
                     if T::match_name(name) != Match::None {
-                        return Ok(true);
+                        return Ok(Some(element.tag.qualified.len()));
                     }
                     if self.policy.elements == Some(ExtensionPolicy::Deny) {
                         return Err(E::Unknown {
@@ -327,7 +396,7 @@ impl Outer {
                 let locals: Vec<Binding> = reader
                     .local()
                     .iter()
-                    .map(|(p, u)| (Rc::from(*p), u.clone()))
+                    .map(|(p, u)| (Shared::from(*p), Shared::from(u.as_ref())))
                     .collect();
                 let empty = reader.empty;
                 let open = Open {
@@ -335,23 +404,8 @@ impl Outer {
                     base: self.scope.len(),
                     matched,
                 };
-                let metadata = if matched && depth + 1 == self.path.len() {
-                    Some(
-                        element
-                            .attributes
-                            .into_iter()
-                            .map(|a| {
-                                (
-                                    a.tag.uri.clone(),
-                                    String::from(a.tag.name().local),
-                                    a.value.into_owned(),
-                                )
-                            })
-                            .collect::<Vec<_>>(),
-                    )
-                } else {
-                    None
-                };
+                let metadata = (matched && depth + 1 == self.path.len())
+                    .then(|| self.metadata(element, &locals));
                 self.limits.elements -= 1;
                 self.found += usize::from(matched);
                 for (prefix, uri) in locals {
@@ -362,6 +416,7 @@ impl Outer {
                 self.stack.push(open);
                 if let Some(attrs) = metadata {
                     self.summary.scope.clone_from(&self.scope);
+                    self.qnames = qnames(&self.scope);
                     self.summary.policy = self.policy;
                     for (_, local, value) in &attrs {
                         self.charge(local.len() + value.len())?;
@@ -371,18 +426,18 @@ impl Outer {
                 if empty {
                     self.close();
                 }
-                Ok(false)
+                Ok(None)
             }
             Some(Event::End(_)) => {
                 self.close();
-                Ok(false)
+                Ok(None)
             }
             Some(Event::Text(text) | Event::CData(text))
                 if self.container() && !text.chars().all(space) =>
             {
                 Err(E::Unexpected)
             }
-            _ => Ok(false),
+            _ => Ok(None),
         }
     }
 }
@@ -400,18 +455,18 @@ struct Token {
 impl Token {
     fn scan(&mut self, input: &[u8]) -> Result<Option<usize>, E> {
         if !input.starts_with(b"<") {
-            self.pos += span::<b'<'>(&input[self.pos..]);
+            self.pos += span(&input[self.pos..], |b| b == b'<');
             return Ok((self.pos < input.len()).then_some(self.pos));
         }
         if input.len() < 2 {
             return Ok(None);
         }
-        let delimiter: &[u8] = if input.starts_with(b"<?") {
-            b"?>"
+        let end = if input.starts_with(b"<?") {
+            Terminator::Instruction
         } else if input.starts_with(b"<!--") {
-            b"-->"
+            Terminator::Comment
         } else if input.starts_with(b"<![CDATA[") {
-            b"]]>"
+            Terminator::CData
         } else if input.starts_with(b"<!") {
             if b"<!--".starts_with(input) || b"<![CDATA[".starts_with(input) {
                 return Ok(None);
@@ -434,16 +489,9 @@ impl Token {
             }
             return Ok(None);
         };
-        while self.pos < input.len() {
-            self.pos += span::<b'>'>(&input[self.pos..]);
-            if self.pos < input.len() {
-                self.pos += 1;
-                if self.pos >= delimiter.len() * 2 && input[..self.pos].ends_with(delimiter) {
-                    return Ok(Some(self.pos));
-                }
-            }
-        }
-        Ok(None)
+        let boundary = end.boundary(input, self.pos);
+        self.pos = boundary.unwrap_or(input.len());
+        Ok(boundary)
     }
 }
 
@@ -568,8 +616,10 @@ impl<T: XmlElement + for<'de> XmlDecode<'de>> RecordStream<T> {
                 let mut reader =
                     Reader::with_checked_prefix(&self.input.remaining()[..len], limits, checked);
                 reader.bindings = bindings(&self.outer.scope);
+                *reader.qnames.get_mut() = core::mem::take(&mut self.outer.qnames);
                 reader.detached = self.detached;
                 let value = reader.document(self.outer.policy, None, None)?;
+                self.outer.qnames = reader.qnames.into_inner();
                 self.detached = reader.detached;
                 self.outer.limits.elements = reader.limits.elements;
                 self.outer.summary.records += 1;
@@ -612,7 +662,9 @@ impl<T: XmlElement + for<'de> XmlDecode<'de>> RecordStream<T> {
                 }
             } else if let Some(len) = self.token.scan(bytes)? {
                 self.outer.whitespace = 0;
-                if self.outer.token::<T>(&bytes[..len])? {
+                if let Some(name_len) = self.outer.token::<T>(&bytes[..len])? {
+                    limits.depth -= self.outer.stack.len();
+                    self.input.begin_record(len, name_len, limits)?;
                     self.selected = true;
                 } else {
                     self.discard(len);
@@ -654,7 +706,7 @@ mod tests {
     }
 
     /// Feed fixed-width rows without ever materializing the source document.
-    fn high_water(rows: usize, direct: bool) -> [usize; 6] {
+    fn high_water(rows: usize, direct: bool) -> [usize; 7] {
         let mut stream = Decoder::builder()
             .limits(Limits {
                 elements: rows + 1,
@@ -673,7 +725,7 @@ mod tests {
             .unwrap();
         assert!(stream.next_owned().unwrap().is_none());
         let block = b"<f:n>12345</f:n>".repeat(20);
-        let mut peak = [0; 6];
+        let mut peak = [0; 7];
         let mut sum = 0u64;
         for _ in 0..rows / 20 {
             if direct {
@@ -694,6 +746,7 @@ mod tests {
                     outer.scope.capacity(),
                     outer.retained,
                     outer.summary.attributes.capacity(),
+                    outer.qnames.capacity(),
                 ];
                 for (max, value) in peak.iter_mut().zip(sample) {
                     *max = (*max).max(value);

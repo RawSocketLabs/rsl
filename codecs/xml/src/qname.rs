@@ -4,10 +4,10 @@ use crate::{
     ValueWriter, XML, XMLNS, XmlDecode, XmlDecodeValue, XmlEncode, XmlEncodeValue, ncname, space,
 };
 #[cfg(not(target_has_atomic = "ptr"))]
-use alloc::rc::Rc as Shared;
+pub(crate) use alloc::rc::Rc as Shared;
 #[cfg(target_has_atomic = "ptr")]
-use alloc::sync::Arc as Shared;
-use alloc::{borrow::Cow, rc::Rc, string::String, vec::Vec};
+pub(crate) use alloc::sync::Arc as Shared;
+use alloc::{borrow::Cow, string::String, vec::Vec};
 use core::cell::RefCell;
 
 /// An owned expanded name for `QName`-valued text or attributes.
@@ -65,7 +65,7 @@ pub(crate) type Cache = RefCell<Vec<Option<Shared<str>>>>;
 #[derive(Clone, Copy)]
 pub struct ValueScope<'a> {
     /// Active declarations, including those on the owner.
-    pub(crate) bindings: &'a [(&'a str, Rc<str>)],
+    pub(crate) bindings: &'a [(&'a str, crate::reader::Uri<'a>)],
 
     /// URI storage indexed by declaration stack position.
     pub(crate) cache: &'a Cache,

@@ -351,6 +351,39 @@ fn preserved_follows_output_mapping() {
 }
 
 #[test]
+fn captured_buffers_preserve_spelling_and_write_only_the_document() {
+    let input =
+        b"\xef\xbb\xbf<Reply>\r\n<item id='001'><label>meter</label></item></Reply><!--end-->";
+    for fidelity in [Fidelity::Exact, Fidelity::Preserved, Fidelity::Semantic] {
+        let decoder = Reply::decoder().fidelity(fidelity).build().unwrap();
+        let reply = decoder.capture_exact(input).unwrap();
+        let expected = xml::to_vec(&reply).unwrap();
+        if fidelity == Fidelity::Exact {
+            assert_eq!(expected, input);
+        }
+        assert_eq!(reply.to_bytes().unwrap(), expected);
+        assert_eq!(xml::XmlEncode::to_bytes(&reply).unwrap(), expected);
+        let mut buffer = Vec::with_capacity(expected.len() + 1);
+        buffer.push(0xff);
+        let ptr = buffer.as_ptr();
+        reply.encode_into(&mut buffer).unwrap();
+        assert_eq!(buffer.as_ptr(), ptr);
+        assert_eq!(buffer[0], 0xff);
+        assert_eq!(&buffer[1..], expected);
+        buffer.fill(0xab);
+        let short = &mut buffer[..expected.len() - 1];
+        assert_eq!(
+            xml::XmlEncode::encode_slice(&reply, short),
+            Err(EncodeError::InsufficientCapacity)
+        );
+        assert!(buffer.iter().all(|&b| b == 0xab));
+        assert_eq!(reply.encode_slice(&mut buffer).unwrap(), expected.len());
+        assert_eq!(&buffer[..expected.len()], expected);
+        assert_eq!(buffer[expected.len()], 0xab);
+    }
+}
+
+#[test]
 fn exact_reusable_encoder_and_semantic_embedding() {
     let d = Decoder::builder()
         .config(SERVICE)

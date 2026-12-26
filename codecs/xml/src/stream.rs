@@ -5,45 +5,92 @@ use crate::{
 };
 use alloc::vec::Vec;
 
-/// Return the length before MARK. Probe short spans before scanning full blocks.
-pub(crate) fn span<const MARK: u8>(mut bytes: &[u8]) -> usize {
+/// Probe short spans before scanning full blocks for a stop byte.
+pub(crate) fn span(mut bytes: &[u8], stop: impl Fn(u8) -> bool + Copy) -> usize {
     let len = bytes.len();
     let (head, tail) = bytes.split_at(len.min(16));
-    if let Some(index) = head.iter().position(|&b| b == MARK) {
+    if let Some(index) = head.iter().position(|&b| stop(b)) {
         return index;
     }
     bytes = tail;
     while let Some(block) = bytes.get(..crate::SCAN_BLOCK) {
-        if crate::any_byte(block, |b| b == MARK) {
+        if crate::any_byte(block, stop) {
             break;
         }
         bytes = &bytes[crate::SCAN_BLOCK..];
     }
-    len - bytes.len() + bytes.iter().position(|&b| b == MARK).unwrap_or(bytes.len())
+    len - bytes.len() + bytes.iter().position(|&b| stop(b)).unwrap_or(bytes.len())
 }
 
-/// After a failed '>', no terminator can match until its first byte occurs.
-/// Keep the three block searches out of the ordinary framing loop.
-#[inline(never)]
-fn terminator_span(rest: &[u8], end: &[u8]) -> usize {
-    match end {
-        b"-->" => span::<b'-'>(rest),
-        b"]]>" => span::<b']'>(rest),
-        b"?>" => span::<b'?'>(rest),
-        _ => 0,
+/// First occurrence of a two- or three-byte XML delimiter. Reduce whole
+/// blocks of candidate starts so even dense false prefixes vectorize.
+pub(crate) fn delimiter<const N: usize>(s: &[u8], end: &[u8; N]) -> Option<usize> {
+    let mut rest = s;
+    while let Some(block) = rest.get(..crate::SCAN_BLOCK + N - 1) {
+        let mut found = 0;
+        for i in 0..crate::SCAN_BLOCK {
+            let mut equal = true;
+            for j in 0..N {
+                equal &= block[i + j] == end[j];
+            }
+            found |= u8::from(equal);
+        }
+        if found != 0 {
+            break;
+        }
+
+        // Keep the final N - 1 bytes for matches crossing the block boundary.
+        rest = &rest[crate::SCAN_BLOCK..];
+    }
+    rest.array_windows::<N>()
+        .position(|w| w == end)
+        .map(|i| s.len() - rest.len() + i)
+}
+
+/// A markup section whose contents can include arbitrary tag delimiters.
+#[derive(Clone, Copy)]
+pub(crate) enum Terminator {
+    /// `<!-- ... -->`
+    Comment,
+
+    /// `<![CDATA[ ... ]]>`
+    CData,
+
+    /// `<? ... ?>`
+    Instruction,
+}
+
+impl Terminator {
+    /// Return the exclusive end in a token starting at '<'. Revisit only
+    /// a partial delimiter from the last read, never bytes of the opener.
+    pub(crate) fn boundary(self, token: &[u8], scanned: usize) -> Option<usize> {
+        fn find<const N: usize>(
+            token: &[u8],
+            scanned: usize,
+            opener: usize,
+            end: &[u8; N],
+        ) -> Option<usize> {
+            let start = scanned.saturating_sub(N - 1).max(opener);
+            Some(start + delimiter(&token[start..], end)? + N)
+        }
+        match self {
+            Self::Comment => find(token, scanned, b"<!--".len(), b"-->"),
+            Self::CData => find(token, scanned, b"<![CDATA[".len(), b"]]>"),
+            Self::Instruction => find(token, scanned, b"<?".len(), b"?>"),
+        }
     }
 }
 
 /// Stop at a quote or tag delimiter. A zero quote means outside a value.
 pub(crate) fn tag_span(rest: &[u8], q: u8) -> usize {
     // A raw '<' is invalid even inside a quoted value.
-    let next = if q == 0 {
+    if q == 0 {
         rest.iter()
             .position(|&x| matches!(x, b'"' | b'\'' | b'<' | b'>'))
+            .unwrap_or(rest.len())
     } else {
-        rest.iter().position(|&x| x == q || x == b'<')
-    };
-    next.unwrap_or(rest.len())
+        span(rest, |x| x == q || x == b'<')
+    }
 }
 
 fn error(kind: K, offset: usize) -> E {
@@ -67,7 +114,7 @@ enum State {
     Tag(u8),
 
     /// Processing instruction, CDATA or comment.
-    Until(&'static [u8]),
+    Until(Terminator),
 }
 
 /// Offsets are relative to the unread slice, including after compaction.
@@ -165,7 +212,7 @@ impl Frame {
                 State::Content if !self.stack.is_empty() => {
                     // Text has no framing significance until the next markup.
                     let rest = &bounded[self.pos..];
-                    self.pos += span::<b'<'>(rest);
+                    self.pos += span(rest, |x| x == b'<');
                 }
                 State::Content => {}
                 State::Open if token == b"</" => {
@@ -183,9 +230,9 @@ impl Frame {
                 }
                 State::Open => {
                     self.state = match token {
-                        b"<?" => State::Until(b"?>"),
-                        b"<!--" => State::Until(b"-->"),
-                        b"<![CDATA[" => State::Until(b"]]>"),
+                        b"<?" => State::Until(Terminator::Instruction),
+                        b"<!--" => State::Until(Terminator::Comment),
+                        b"<![CDATA[" => State::Until(Terminator::CData),
                         s if b"<!--".starts_with(s) || b"<![CDATA[".starts_with(s) => State::Open,
                         s if s.starts_with(b"<!") => return Err(error(K::Unsupported, self.start)),
                         _ if matches!(b, b'>' | b'<' | b' ' | b'\n' | b'\t' | b'\r') => {
@@ -218,15 +265,12 @@ impl Frame {
                     }
                 }
                 State::Until(end) => {
-                    if token.ends_with(end) && token.len() >= 2 * end.len() {
-                        self.state = State::Content;
-                    } else if b == b'>' {
-                        self.pos += terminator_span(&bounded[self.pos..], end);
-                    } else {
-                        // A terminator prefix may span reads. Leave the next
-                        // '>' for the full suffix check on the next iteration.
-                        self.pos += span::<b'>'>(&bounded[self.pos..]);
-                    }
+                    let Some(len) = end.boundary(&bounded[self.start..], token.len() - 1) else {
+                        self.pos = bounded.len();
+                        break;
+                    };
+                    self.pos = self.start + len;
+                    self.state = State::Content;
                 }
                 State::Tag(_) if b == b'<' => return Err(error(K::Syntax, self.pos - 1)),
                 State::Tag(0) if matches!(b, b'\'' | b'"') => self.state = State::Tag(b),
@@ -508,6 +552,22 @@ impl Stream {
     pub fn remaining(&self) -> &[u8] {
         &self.bytes[self.head..self.end]
     }
+    /// The enclosing token scanner already consumed the opening tag. Start
+    /// framing at its content, retaining only offsets for future refills.
+    pub(crate) fn begin_record(
+        &mut self,
+        len: usize,
+        name_len: usize,
+        limits: Limits,
+    ) -> Result<(), E> {
+        let input = &self.bytes[self.head..self.end];
+        self.frame.pos = len;
+        self.frame.checked = len;
+        self.frame.name_end = 1 + name_len;
+        self.frame.close_tag(input, limits)?;
+        Ok(())
+    }
+
     /// Frame a selected child under the remaining document budgets.
     pub(crate) fn record_boundary(&mut self, limits: Limits) -> Result<Option<(usize, usize)>, E> {
         let input = &self.bytes[self.head..self.end];
@@ -705,16 +765,42 @@ mod tests {
     }
 
     #[test]
-    fn terminator_search_stops_at_first_marker_across_block_boundaries() {
-        for end in [b"-->".as_slice(), b"]]>", b"?>"] {
-            let mut rest = [b'>'; 2 * crate::SCAN_BLOCK + 32];
-            assert_eq!(terminator_span(&rest, end), rest.len());
-            for offset in 0..rest.len() {
-                rest[offset] = end[0];
-                assert_eq!(terminator_span(&rest, end), offset);
-                rest[offset] = b'>';
+    fn quoted_spans_stop_at_the_quote_or_illegal_opener() {
+        for &quote in b"'\"" {
+            let other = if quote == b'\'' { b'"' } else { b'\'' };
+            let mut rest = [other; 2 * crate::SCAN_BLOCK + 32];
+            assert_eq!(tag_span(&rest, quote), rest.len());
+            for marker in [b'<', quote] {
+                for i in 0..rest.len() {
+                    rest[i] = marker;
+                    assert_eq!(tag_span(&rest, quote), i);
+                    rest[i] = other;
+                }
             }
         }
+    }
+
+    #[test]
+    fn delimiter_search_matches_first_complete_sequence_across_block_boundaries() {
+        fn check<const N: usize>(end: &[u8; N]) {
+            for fill in [b'>', end[0], b'x'] {
+                let mut bytes = [fill; 2 * crate::SCAN_BLOCK + 32];
+                for offset in 0..=bytes.len() - N {
+                    bytes.fill(fill);
+                    bytes[offset..offset + N].copy_from_slice(end);
+                    let expected = bytes.windows(N).position(|w| w == end);
+                    assert_eq!(delimiter(&bytes, end), expected);
+                    assert_eq!(
+                        delimiter(&bytes[..offset + N - 1], end),
+                        bytes[..offset + N - 1].windows(N).position(|w| w == end)
+                    );
+                }
+            }
+        }
+        check(b"-->");
+        check(b"--");
+        check(b"]]>");
+        check(b"?>");
     }
 
     #[test]

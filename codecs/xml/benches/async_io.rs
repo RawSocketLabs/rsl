@@ -3,27 +3,49 @@
     clippy::print_stdout,
     reason = "Benchmark results are the executable output"
 )]
+use serde::{Deserialize, Serialize};
 use std::{hint::black_box as bb, time::Instant};
-use tokio::io::duplex;
+use tokio::io::{AsyncReadExt, AsyncWriteExt, duplex};
 use xml::{Decoder, xml};
 
 /// Repeated telemetry readings under one document root.
 #[xml]
-#[derive(Debug, PartialEq)]
+#[derive(Debug, PartialEq, Serialize, Deserialize)]
 struct Report {
     #[xml(name = "Reading")]
+    #[serde(rename = "Reading")]
     rows: Vec<Reading>,
 }
 
 /// Attribute and escaped text with owned storage.
 #[xml]
-#[derive(Debug, PartialEq)]
+#[derive(Debug, PartialEq, Serialize, Deserialize)]
 struct Reading {
     #[xml(attribute)]
+    #[serde(rename = "@sequence")]
     sequence: u32,
 
     #[xml(text)]
+    #[serde(rename = "$text")]
     label: String,
+}
+
+/// Stage a finite Tokio input for quick-xml's synchronous Serde adapter.
+async fn staged_read(input: &[u8]) -> Report {
+    let mut text = String::new();
+    let limit = xml::Limits::default().bytes;
+    input
+        .take(limit as u64 + 1)
+        .read_to_string(&mut text)
+        .await
+        .unwrap();
+    assert!(text.len() <= limit);
+    quick_xml::de::from_str(&text).unwrap()
+}
+
+async fn staged_write(out: &mut Vec<u8>, report: &Report) {
+    let text = quick_xml::se::to_string(report).unwrap();
+    out.write_all(text.as_bytes()).await.unwrap();
 }
 
 async fn drain(mut input: &[u8]) -> usize {
@@ -62,6 +84,10 @@ async fn run(count: u32) {
     let mut out = Vec::new();
     xml::to_async_writer(&mut out, &model).await.unwrap();
     assert_eq!(out, bytes);
+    out.clear();
+    staged_write(&mut out, &model).await;
+    assert_eq!(out, bytes);
+    assert_eq!(staged_read(input).await, model);
     assert_eq!(
         xml::from_async_reader::<Report>(&mut &*input)
             .await
@@ -100,6 +126,7 @@ async fn run(count: u32) {
             .await
             .unwrap()
     );
+    measure!("quick_staged_read", staged_read(bb(input)).await);
     measure!("blocking_write", {
         out.clear();
         xml::to_writer(&mut out, bb(&model)).unwrap();
@@ -108,6 +135,11 @@ async fn run(count: u32) {
     measure!("async_write", {
         out.clear();
         xml::to_async_writer(&mut out, bb(&model)).await.unwrap();
+        out.len()
+    });
+    measure!("quick_staged_write", {
+        out.clear();
+        staged_write(&mut out, bb(&model)).await;
         out.len()
     });
     measure!(

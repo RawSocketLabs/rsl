@@ -92,6 +92,7 @@ impl<'d> NodeRef<'d, '_> {
         self.nodes[0].element.name()
     }
     /// Direct child elements in document order.
+    #[inline]
     pub fn children(self) -> impl Iterator<Item = Self> + 'd {
         let mut rest = &self.nodes[1..];
         core::iter::from_fn(move || {
@@ -101,12 +102,18 @@ impl<'d> NodeRef<'d, '_> {
         })
     }
     /// Direct matches by expanded name.
+    #[inline]
     pub fn children_named<'n>(self, name: impl Into<Name<'n>>) -> impl Iterator<Item = Self> {
         let name = name.into();
-        self.children().filter(move |n| n.name() == name)
+        self.children().filter(move |n| {
+            // Most siblings share a namespace. Reject a different field first.
+            let child = n.name();
+            child.local == name.local && child.namespace == name.namespace
+        })
     }
     /// First matching child.
     #[must_use]
+    #[inline]
     pub fn find_child<'n>(self, name: impl Into<Name<'n>>) -> Option<Self> {
         self.children_named(name).next()
     }
@@ -118,6 +125,7 @@ impl<'d> NodeRef<'d, '_> {
     /// Require a matching child.
     /// # Errors
     /// Reports a missing child.
+    #[inline]
     pub fn child<'n>(self, name: impl Into<Name<'n>>) -> Result<Self, DecodeError> {
         self.find_child(name).ok_or(DecodeError::Missing)
     }

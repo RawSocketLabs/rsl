@@ -73,6 +73,41 @@ fn collect(input: impl Read) -> Report {
     Report { rows }
 }
 
+/// Inspect only the numeric reading IDs while validating the XML to EOF.
+fn xml_ids(s: &str) -> (usize, u64) {
+    let mut reader = xml::Reader::from_text(s);
+    let mut count = 0;
+    let mut sum = 0;
+    while let Some(event) = reader.next_event().unwrap() {
+        if let xml::Event::Start(row) = event
+            && row.name() == "Reading".into()
+        {
+            count += 1;
+            sum += row.attribute("id").unwrap().parse::<u64>().unwrap();
+        }
+    }
+    (count, sum)
+}
+
+/// The fixture uses unprefixed names and literal decimal IDs. The raw event
+/// reader can ignore references and namespace bindings in the other fields.
+fn quick_ids(s: &str) -> (usize, u64) {
+    let mut reader = quick_xml::Reader::from_str(s);
+    let mut count = 0;
+    let mut sum = 0;
+    loop {
+        match reader.read_event().unwrap() {
+            quick_xml::events::Event::Eof => return (count, sum),
+            quick_xml::events::Event::Start(row) if row.name().as_ref() == "Reading" => {
+                count += 1;
+                let id = row.try_get_attribute("id").unwrap().unwrap();
+                sum += id.value.parse::<u64>().unwrap();
+            }
+            _ => (),
+        }
+    }
+}
+
 fn check(model: &Report, s: &str) {
     assert_eq!(s, quick_xml::se::to_string(model).unwrap());
     assert_eq!(*model, xml::from_str::<Report>(s).unwrap());
@@ -86,6 +121,12 @@ fn check(model: &Report, s: &str) {
         quick_xml::de::from_reader::<_, Report>(s.as_bytes()).unwrap()
     );
     assert_eq!(*model, collect(s.as_bytes()));
+    let ids = (
+        model.rows.len(),
+        model.rows.iter().map(|r| u64::from(r.id)).sum::<u64>(),
+    );
+    assert_eq!(xml_ids(s), ids);
+    assert_eq!(quick_ids(s), ids);
     let doc = xml::Document::parse(s.as_bytes()).unwrap();
     let tree = roxmltree::Document::parse(s).unwrap();
     let root = tree.root_element();
@@ -159,7 +200,7 @@ fn memory(mode: &str) {
 }
 
 fn compare(model: &Report, s: &str) {
-    let cases: [(&str, &dyn Fn()); 10] = [
+    let cases: [(&str, &dyn Fn()); 12] = [
         ("xml-text", &|| {
             bb(xml::from_str::<Report>(bb(s)).unwrap());
         }),
@@ -171,6 +212,12 @@ fn compare(model: &Report, s: &str) {
         }),
         ("quick-write", &|| {
             bb(quick_xml::se::to_string(bb(model)).unwrap());
+        }),
+        ("xml-ids", &|| {
+            bb(xml_ids(bb(s)));
+        }),
+        ("quick-ids", &|| {
+            bb(quick_ids(bb(s)));
         }),
         ("xml-index", &|| {
             bb(xml::Document::parse(bb(s.as_bytes())).unwrap());
@@ -193,8 +240,112 @@ fn compare(model: &Report, s: &str) {
             });
         }),
     ];
+    measure(model.rows.len(), s.len(), &cases);
+}
+
+const SOAP: &str = "http://www.w3.org/2003/05/soap-envelope";
+const DEVICE: &str = "urn:example:inventory:v1";
+
+/// A SOAP 1.2 envelope with a qualified inventory payload.
+#[xml(ns = SOAP)]
+#[derive(Deserialize, Debug, PartialEq)]
+struct Envelope {
+    #[xml(name = "Body")]
+    #[serde(rename = "Body")]
+    body: Body,
+}
+
+#[xml(ns = SOAP)]
+#[derive(Deserialize, Debug, PartialEq)]
+struct Body {
+    #[xml(ns = DEVICE, name = "Device")]
+    #[serde(rename = "Device")]
+    devices: Vec<Device>,
+}
+
+/// Exercise an unqualified attribute, escaped text and qualified children.
+#[xml(ns = DEVICE, rename_all = xml::Case::Pascal)]
+#[derive(Deserialize, Debug, PartialEq)]
+#[serde(rename_all = "PascalCase")]
+struct Device {
+    #[xml(attribute)]
+    #[serde(rename = "@id")]
+    id: u32,
+
+    model: String,
+
+    serial_number: u32,
+
+    enabled: bool,
+}
+
+fn inventory(s: &str, mut visit: impl FnMut(Device)) -> usize {
+    let mut stream = xml::Decoder::default()
+        .records()
+        .under([(SOAP, "Envelope"), (SOAP, "Body")])
+        .window_bytes(16 * 1024)
+        .build()
+        .unwrap();
+    for chunk in s.as_bytes().chunks(8192) {
+        stream.receive(chunk).unwrap();
+        while let Some(device) = stream.next_owned().unwrap() {
+            visit(device);
+        }
+    }
+    stream.finish().unwrap().records
+}
+
+fn soap(time: bool) {
+    let devices = (0..12_000)
+        .map(|id| Device {
+            id,
+            model: format!("Field & Lab {id}"),
+            serial_number: 100_000 + id,
+            enabled: id % 2 == 0,
+        })
+        .collect();
+    let model = Envelope {
+        body: Body { devices },
+    };
+    let wire = xml::Encoder::new()
+        .root_prefix(SOAP, "s")
+        .unwrap()
+        .root_prefix(DEVICE, "d")
+        .unwrap()
+        .indent(2)
+        .to_xml(&model)
+        .unwrap();
+    let s = wire.as_str();
+    assert_eq!(model, xml::from_str::<Envelope>(s).unwrap());
+    assert_eq!(model, quick_xml::de::from_str::<Envelope>(s).unwrap());
+    let mut expected = model.body.devices.iter();
+    let count = inventory(s, |row| assert_eq!(Some(&row), expected.next()));
+    assert_eq!(count, model.body.devices.len());
+    assert!(expected.next().is_none());
+    if time {
+        measure(
+            count,
+            s.len(),
+            &[
+                ("xml-soap", &|| {
+                    bb(xml::from_str::<Envelope>(bb(s)).unwrap());
+                }),
+                ("quick-soap", &|| {
+                    bb(quick_xml::de::from_str::<Envelope>(bb(s)).unwrap());
+                }),
+                ("xml-soap-drain", &|| {
+                    bb(inventory(bb(s), |row| {
+                        bb(row);
+                    }));
+                }),
+            ],
+        );
+    }
+}
+
+fn measure(rows: usize, bytes: usize, cases: &[(&str, &dyn Fn())]) {
     let mut samples = vec![Vec::new(); cases.len()];
-    let iterations = (15_000 / model.rows.len()).max(1);
+    let iterations = (15_000 / rows).max(1);
     for round in 0..12 {
         for i in 0..cases.len() {
             let j = if round % 2 == 0 {
@@ -213,12 +364,8 @@ fn compare(model: &Report, s: &str) {
             }
         }
     }
-    println!(
-        "rows={} bytes={} median_ns [min,max]",
-        model.rows.len(),
-        s.len()
-    );
-    for ((name, _), mut times) in cases.into_iter().zip(samples) {
+    println!("rows={rows} bytes={bytes} median_ns [min,max]");
+    for ((name, _), mut times) in cases.iter().zip(samples) {
         times.sort_unstable();
         println!("{name} {} [{},{}]", times[5], times[0], times[10]);
     }
@@ -229,15 +376,18 @@ fn main() {
     match args.next().as_deref() {
         Some("--fixture") => print!("{}", fixture(LARGE).to_xml().unwrap()),
         Some("--rss") => memory(&args.next().expect("missing memory case")),
+        Some("--soap") => soap(!cfg!(debug_assertions)),
         mode @ (None | Some("--bench" | "--test")) => {
+            let time = mode != Some("--test") && !cfg!(debug_assertions);
             for count in [1, 1024, LARGE] {
                 let model = fixture(count);
                 let s = model.to_xml().unwrap();
                 check(&model, &s);
-                if mode != Some("--test") && !cfg!(debug_assertions) {
+                if time {
                     compare(&model, &s);
                 }
             }
+            soap(time);
         }
         Some(other) => panic!("unknown option {other}"),
     }

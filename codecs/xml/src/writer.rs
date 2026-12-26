@@ -1,6 +1,7 @@
 pub(crate) mod records;
 use crate::{Encoder, Error, ErrorKind as K, Name, XML, XMLNS, character, encoder::Prefix, ncname};
-use alloc::{borrow::Cow, format, string::String, vec::Vec};
+use alloc::{borrow::Cow, boxed::Box, format, string::String, vec::Vec};
+use core::num::NonZeroUsize;
 
 /// Whether opaque markup can shadow the document's namespace bindings.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -15,13 +16,16 @@ enum Origin {
     BelowRestored,
 }
 
+/// A depth that cannot occur in an in-memory element stack.
+const CANCELLED: usize = usize::MAX;
+
 /// One open output element.
 struct Frame {
     /// Buffer position before the opening delimiter.
     offset: usize,
 
-    /// Pending indentation points, discarded for mixed content.
-    children: Vec<usize>,
+    /// One-based index of the most recent direct child break, or zero.
+    last_child: usize,
 
     /// Character data forbids whitespace insertion.
     mixed: bool,
@@ -30,10 +34,10 @@ struct Frame {
     name_end: usize,
 
     /// Namespace declared by this element, empty when inherited or implicit.
-    binding: String,
+    binding: Box<str>,
 
-    /// Most recent element declaration in scope, skipping inheriting frames.
-    scope: Option<usize>,
+    /// One-based depth of the most recent element declaration in scope.
+    scope: Option<NonZeroUsize>,
 
     /// Source of the start tag and its inherited bindings.
     origin: Origin,
@@ -134,11 +138,9 @@ pub struct Writer<'a> {
     /// Output settings.
     pub(crate) options: Cow<'a, Encoder>,
 
-    /// Whitespace insertions deferred until mixed content is known.
+    /// Breaks in output order. An opening break links to its previous sibling
+    /// until the parent closes and assigns a depth to all its children.
     breaks: Vec<(usize, usize)>,
-
-    /// Reuse child indentation offsets across sibling elements.
-    spare_children: Vec<usize>,
 
     /// Absolute end of the current output part. Unrestricted for ordinary documents.
     pub(crate) limit: usize,
@@ -154,9 +156,6 @@ pub struct Writer<'a> {
 }
 
 pub(crate) fn escape(out: &mut Vec<u8>, s: &str, attr: bool) {
-    if s.len() < EDGE {
-        return escape_bytes(out, s.as_bytes(), attr);
-    }
     if attr {
         escape_value::<true>(out, s.as_bytes());
     } else {
@@ -165,7 +164,7 @@ pub(crate) fn escape(out: &mut Vec<u8>, s: &str, attr: bool) {
 }
 
 /// Minimum clean run worth copying separately from an escaped region.
-const EDGE: usize = 32;
+const EDGE: usize = 16;
 
 fn needs_escape<const ATTR: bool>(block: &[u8]) -> bool {
     crate::any_byte(block, |b| {
@@ -174,25 +173,22 @@ fn needs_escape<const ATTR: bool>(block: &[u8]) -> bool {
 }
 
 fn escape_value<const ATTR: bool>(out: &mut Vec<u8>, bytes: &[u8]) {
+    // Short fields have little room for a clean edge on either side.
+    if bytes.len() < 2 * EDGE {
+        return escape_bytes::<ATTR>(out, bytes);
+    }
     out.reserve(bytes.len());
+
+    // Recheck each block independently so sparse input immediately returns
+    // to bulk copying after a dense run of escapes.
     let (blocks, tail) = bytes.as_chunks::<{ crate::SCAN_BLOCK }>();
-    let mut retry = 0u8;
     for block in blocks {
-        if !needs_escape::<ATTR>(block) {
+        if needs_escape::<ATTR>(block) {
+            escape_edges::<ATTR>(out, block);
+        } else {
             out.extend_from_slice(block);
-            retry = 0;
-        } else if retry != 0 {
-            escape_bytes(out, block, ATTR);
-            retry -= 1;
-        } else if !escape_edges::<ATTR>(out, block) {
-            // Probe every eighth dirty block so sparse runs can resume even
-            // when no entirely clean block separates them from dense input.
-            retry = 7;
         }
     }
-
-    // A trailing fragment may be the entire string. A clean 32-byte prefix
-    // followed by a single escape is common even for short field values.
     if !tail.is_empty() {
         if needs_escape::<ATTR>(tail) {
             escape_edges::<ATTR>(out, tail);
@@ -203,10 +199,9 @@ fn escape_value<const ATTR: bool>(out: &mut Vec<u8>, bytes: &[u8]) {
 }
 
 /// Copy clean edges of a known dirty block. Only ASCII bytes need escaping,
-/// so the copied regions may end inside a UTF-8 scalar. Report whether
-/// either edge saved any bytewise work.
+/// so the copied regions may end inside a UTF-8 scalar.
 #[inline(never)]
-fn escape_edges<const ATTR: bool>(out: &mut Vec<u8>, block: &[u8]) -> bool {
+fn escape_edges<const ATTR: bool>(out: &mut Vec<u8>, block: &[u8]) {
     let mut start = 0;
     let mut end = block.len();
     while start + EDGE < end && !needs_escape::<ATTR>(&block[start..start + EDGE]) {
@@ -218,11 +213,10 @@ fn escape_edges<const ATTR: bool>(out: &mut Vec<u8>, block: &[u8]) -> bool {
     if start != 0 {
         out.extend_from_slice(&block[..start]);
     }
-    escape_bytes(out, &block[start..end], ATTR);
+    escape_bytes::<ATTR>(out, &block[start..end]);
     if end != block.len() {
         out.extend_from_slice(&block[end..]);
     }
-    start != 0 || end != block.len()
 }
 
 /// Subtract serialized bytes before copying a namespace into a detached
@@ -245,16 +239,25 @@ pub(crate) fn charge_escape(value: &str, budget: usize, attr: bool) -> Option<us
     })
 }
 
-fn escape_bytes(out: &mut Vec<u8>, bytes: &[u8], attr: bool) {
+fn escape_bytes<const ATTR: bool>(out: &mut Vec<u8>, bytes: &[u8]) {
     for &b in bytes {
+        if b == b'&' {
+            out.extend_from_slice(b"&amp;");
+            continue;
+        }
+
+        // Letters and multibyte UTF-8 never require a text escape.
+        if !ATTR && b > b'>' {
+            out.push(b);
+            continue;
+        }
         match b {
-            b'&' => out.extend_from_slice(b"&amp;"),
             b'<' => out.extend_from_slice(b"&lt;"),
             b'>' => out.extend_from_slice(b"&gt;"),
-            b'"' if attr => out.extend_from_slice(b"&quot;"),
+            b'"' if ATTR => out.extend_from_slice(b"&quot;"),
             b'\r' => out.extend_from_slice(b"&#13;"),
-            b'\n' if attr => out.extend_from_slice(b"&#10;"),
-            b'\t' if attr => out.extend_from_slice(b"&#9;"),
+            b'\n' if ATTR => out.extend_from_slice(b"&#10;"),
+            b'\t' if ATTR => out.extend_from_slice(b"&#9;"),
             _ => out.push(b),
         }
     }
@@ -295,7 +298,6 @@ impl<'a> Writer<'a> {
             }
         }
         Self {
-            spare_children: Vec::new(),
             limit: usize::MAX,
             attributes: Attributes::default(),
             recent: None,
@@ -347,7 +349,7 @@ impl<'a> Writer<'a> {
         self.out.truncate(f.offset + 1);
         f.origin = Origin::Restored;
         f.name_end = f.offset + 1 + tag.len();
-        f.binding.clear();
+        f.binding = Box::default();
         f.scope = None;
         self.out.extend_from_slice(tag.as_bytes());
         self.out.extend_from_slice(attrs);
@@ -542,14 +544,15 @@ impl<'a> Writer<'a> {
         prefix
     }
 
-    fn inherits(&self, mut scope: Option<usize>, prefix: &str, ns: &str) -> bool {
-        while let Some(index) = scope {
+    fn inherits(&self, mut scope: Option<NonZeroUsize>, prefix: &str, ns: &str) -> bool {
+        while let Some(depth) = scope {
+            let index = depth.get() - 1;
             let frame = &self.stack[index];
             if self.out[frame.offset + 1..frame.name_end]
                 .strip_prefix(prefix.as_bytes())
                 .is_some_and(|tail| tail.starts_with(b":"))
             {
-                return frame.binding == ns;
+                return frame.binding.as_ref() == ns;
             }
             scope = index.checked_sub(1).and_then(|i| self.stack[i].scope);
         }
@@ -575,16 +578,8 @@ impl<'a> Writer<'a> {
 
     /// Open a validated name after root checks and sealing the parent.
     fn open_sealed<const BOUNDED: bool>(&mut self, n: Name<'_>) -> Result<(), Error> {
-        if self.options.indent > 0
-            && let Some(parent) = self.stack.last_mut()
-        {
-            if parent.children.capacity() == 0 {
-                parent.children = core::mem::take(&mut self.spare_children);
-            }
-            parent.children.push(self.out.len());
-        }
         let offset = self.out.len();
-        let mut binding = String::new();
+        let mut binding = Box::<str>::default();
         let mut scope = self.stack.last().and_then(|f| f.scope);
         let origin = match self.stack.last() {
             Some(parent) if parent.origin != Origin::Generated => Origin::BelowRestored,
@@ -644,7 +639,7 @@ impl<'a> Writer<'a> {
         {
             Self::binding::<BOUNDED>(self.out, self.limit, &prefix, n.namespace)?;
             binding = n.namespace.into();
-            scope = Some(self.stack.len());
+            scope = NonZeroUsize::new(self.stack.len() + 1);
         }
         if self.stack.is_empty() && self.options.prefixes.len() > LINEAR_PREFIX_LIMIT {
             self.options
@@ -652,9 +647,15 @@ impl<'a> Writer<'a> {
                 .prefixes
                 .sort_unstable_by(|a, b| a.uri.cmp(&b.uri));
         }
+        if self.options.indent > 0
+            && let Some(parent) = self.stack.last_mut()
+        {
+            self.breaks.push((offset, parent.last_child));
+            parent.last_child = self.breaks.len();
+        }
         self.stack.push(Frame {
             offset,
-            children: Vec::new(),
+            last_child: 0,
             mixed: false,
             name_end,
             binding,
@@ -837,12 +838,12 @@ impl<'a> Writer<'a> {
     }
 
     fn close<const BOUNDED: bool>(&mut self) -> Result<(), Error> {
-        let mut f = self.stack.pop().ok_or_else(|| self.error(K::State))?;
+        let f = self.stack.pop().ok_or_else(|| self.error(K::State))?;
         if f.attrs_end == 0 {
             self.attributes.clear();
         }
-        if !f.mixed && !f.children.is_empty() {
-            self.defer_indentation(&mut f);
+        if f.last_child != 0 {
+            self.resolve_indentation(&f);
         }
         if f.attrs_end == 0 && !self.options.expand {
             fit(self.out.len(), self.budget::<BOUNDED>(), 2, "", false)?;
@@ -865,16 +866,18 @@ impl<'a> Writer<'a> {
         Ok(())
     }
 
-    /// Defer breaks until layout so mixed content keeps its original spacing.
-    /// Keep vector growth and recycling out of compact element closes.
+    /// Visit only direct children so mixed content preserves nested layout.
+    /// Every opening break is resolved once, regardless of document depth.
     #[inline(never)]
-    fn defer_indentation(&mut self, f: &mut Frame) {
+    fn resolve_indentation(&mut self, frame: &Frame) {
         let depth = self.stack.len();
-        self.breaks
-            .extend(f.children.drain(..).map(|i| (i, depth + 1)));
-        self.breaks.push((self.out.len(), depth));
-        if f.children.capacity() > self.spare_children.capacity() {
-            self.spare_children = core::mem::take(&mut f.children);
+        let child_depth = if frame.mixed { CANCELLED } else { depth + 1 };
+        let mut next = frame.last_child;
+        while next != 0 {
+            next = core::mem::replace(&mut self.breaks[next - 1].1, child_depth);
+        }
+        if !frame.mixed {
+            self.breaks.push((self.out.len(), depth));
         }
     }
 
@@ -898,6 +901,7 @@ impl<'a> Writer<'a> {
         if self.breaks.is_empty() {
             return Ok(());
         }
+        self.breaks.retain(|&(_, depth)| depth != CANCELLED);
         let width = usize::from(self.options.indent);
         let mut source = self.out.len();
         let mut dest = source;
@@ -912,7 +916,6 @@ impl<'a> Writer<'a> {
 
         // All insertions move bytes to the right. Expand from the end so
         // the unread prefix stays intact, including any wrapper start tags.
-        self.breaks.sort_unstable();
         self.out.resize(dest, 0);
         for (at, depth) in self.breaks.drain(..).rev() {
             dest -= source - at;
@@ -948,6 +951,43 @@ pub(crate) fn append_lexical(out: &mut Vec<u8>, text: &str) {
 mod tests {
     use super::*;
 
+    #[test]
+    fn late_text_cancels_only_direct_children_in_ordered_layout() {
+        let mut out = b"header:".to_vec();
+        let mut writer = Writer::configured(&mut out, Cow::Owned(Encoder::new().indent(2)));
+        writer.start("r").unwrap();
+        writer.start("mixed").unwrap();
+        writer.start("nested").unwrap();
+        for child in ["first", "last"] {
+            writer.start(child).unwrap();
+            writer.end().unwrap();
+        }
+        writer.end().unwrap();
+        writer.text(" & ").unwrap();
+        writer.start("inline").unwrap();
+        writer.end().unwrap();
+        writer.end().unwrap();
+        writer.start("plain").unwrap();
+        writer.start("item").unwrap();
+        writer.end().unwrap();
+        writer.end().unwrap();
+        writer.end().unwrap();
+        assert!(writer.breaks.windows(2).all(|p| p[0].0 < p[1].0));
+        writer.finish().unwrap();
+        assert_eq!(
+            out,
+            br"header:<r>
+  <mixed><nested>
+      <first/>
+      <last/>
+    </nested> &amp; <inline/></mixed>
+  <plain>
+    <item/>
+  </plain>
+</r>"
+        );
+    }
+
     fn check_escaping(text: &str) {
         for attr in [false, true] {
             let mut expected = String::from("prefix");
@@ -981,14 +1021,14 @@ mod tests {
             text.push_str(&"b".repeat(crate::SCAN_BLOCK));
             check_escaping(&text);
         }
-        for len in [1, 31, 32, 33, 40, 41, 255, 256, 257] {
+        for len in [1, 15, 16, 17, 31, 32, 33, 40, 41, 255, 256, 257] {
             check_escaping(&"&".repeat(len));
             check_escaping(&("x".repeat(len - 1) + "<"));
         }
     }
 
     #[test]
-    fn dense_and_sparse_blocks_preserve_spelling_across_retries() {
+    fn dense_and_sparse_blocks_preserve_spelling_across_transitions() {
         let dense = "&".repeat(crate::SCAN_BLOCK);
         let clean = "x".repeat(crate::SCAN_BLOCK);
         let sparse = "x".repeat(crate::SCAN_BLOCK - 1) + "<";
@@ -1000,6 +1040,9 @@ mod tests {
             text.push_str(&sparse);
             text.push_str("測&");
             check_escaping(&text);
+        }
+        for burst in ["<>&", "測<&>abc", "&amp;&#13;"] {
+            check_escaping(&(clean.clone() + &burst.repeat(crate::SCAN_BLOCK)));
         }
     }
 

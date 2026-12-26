@@ -376,7 +376,7 @@ impl<'de> ElementReader<'de, '_> {
             .start
             .attributes
             .iter()
-            .position(|a| a.tag.name() == name)
+            .position(|a| a.tag.matches(name))
         {
             self.assignments
                 .borrow_mut()
@@ -520,7 +520,7 @@ impl<'de> ElementReader<'de, '_> {
             .start
             .attributes
             .iter()
-            .position(|a| a.tag.name() == name)
+            .position(|a| a.tag.matches(name))
             .ok_or(E::Missing)?;
         if self.discriminator == Some(index) {
             return Err(E::Ambiguous);
@@ -694,7 +694,7 @@ impl<'de> ElementReader<'de, '_> {
     pub fn value<'n, T: XmlDecodeValue<'de>>(&mut self, name: impl Into<Name<'n>>) -> Result<T, E> {
         let name = name.into();
         self.next_child(|e| {
-            if e.name() == name {
+            if e.start.tag.matches(name) {
                 e.text()
             } else {
                 Err(E::Unexpected)

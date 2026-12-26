@@ -209,6 +209,32 @@ fn bulk_binary_validation_and_wrapped_base64() {
 }
 
 #[test]
+fn base64_wraps_only_at_xml_whitespace_across_scan_blocks() {
+    #[xml]
+    struct Block {
+        #[xml(text, base64, max = 193)]
+        data: Vec<u8>,
+    }
+    let encoded = format!("{}Zg==", "YWFh".repeat(64));
+    for pos in 254..=258 {
+        let (left, right) = encoded.split_at(pos);
+        for gap in [
+            "", " ", "\r\n", "\t", "&#13;", "\u{a0}", "\u{2003}", "\x1f", "AA",
+        ] {
+            let wire = format!("<Block>{left}{gap}{right}</Block>");
+            let value = Block::decode_exact(wire.as_bytes());
+            if matches!(gap, "" | " " | "\r\n" | "\t" | "&#13;") {
+                let bytes = value.unwrap().data;
+                assert_eq!(&bytes[..192], &[b'a'; 192]);
+                assert_eq!(&bytes[192..], b"f");
+            } else {
+                assert!(value.is_err(), "{pos} {gap:?}");
+            }
+        }
+    }
+}
+
+#[test]
 fn grouped_list_reuses_storage_without_leaking_previous_content() {
     #[xml]
     #[derive(Debug, PartialEq)]

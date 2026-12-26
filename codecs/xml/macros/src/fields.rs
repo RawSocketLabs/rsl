@@ -436,7 +436,7 @@ impl Decode {
             Kind::Child | Kind::Wrapped => {
                 let index = self.arms.len();
                 self.ranks
-                    .push(quote!(if __xml_name==#name{#x::Match::Exact}else{#x::Match::None}));
+                    .push(quote!(#x::__private::named(__xml_name,#name)));
                 self.arms
                     .push(quote!(Some(#index)=>__xml_child.exclude_child()?,));
             }
@@ -495,7 +495,7 @@ impl Decode {
             let rank = if f.opts.kind == Kind::Element {
                 quote!(<#ty as #x::XmlElement>::match_name(__xml_name))
             } else {
-                quote!(if __xml_name==#name{#x::Match::Exact}else{#x::Match::None})
+                quote!(#x::__private::named(__xml_name,#name))
             };
             self.ranks.push(rank);
             let read = if f.opts.has_boolean() {
@@ -871,7 +871,7 @@ impl Decode {
                 self.ranks.push(if kind == Kind::Element {
                     quote!(<#ty as #x::XmlElement>::match_name(__xml_name))
                 } else {
-                    quote!(if __xml_name==#name{#x::Match::Exact}else{#x::Match::None})
+                    quote!(#x::__private::named(__xml_name,#name))
                 });
                 self.arms.push(quote!(Some(#index)=>{#detach #consume},));
             }

@@ -57,7 +57,7 @@ fn expand(args: Tokens, item: Tokens) -> Result<Tokens> {
             }
             (
                 root.clone(),
-                quote!(if __xml_name==#root{#x::Match::Exact}else{#x::Match::None}),
+                quote!(#x::__private::named(__xml_name,#root)),
                 read,
             )
         }
@@ -70,7 +70,7 @@ fn expand(args: Tokens, item: Tokens) -> Result<Tokens> {
             if scalar {
                 (
                     root.clone(),
-                    quote!(if __xml_name==#root{#x::Match::Exact}else{#x::Match::None}),
+                    quote!(#x::__private::named(__xml_name,#root)),
                     arms.decode,
                 )
             } else {

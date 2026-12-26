@@ -247,6 +247,17 @@ fn initial(c: char) -> bool {
 0xf900..=0xfdcf|0xfdf0..=0xfffd|0x10000..=0xeffff)
 }
 fn ncname(s: &str) -> bool {
+    if let [b'a'..=b'z' | b'A'..=b'Z' | b'_', rest @ ..] = s.as_bytes()
+        && rest
+            .iter()
+            .all(|b| matches!(b, b'a'..=b'z' | b'A'..=b'Z' | b'0'..=b'9' | b'_' | b'-' | b'.'))
+    {
+        return true;
+    }
+    unicode_ncname(s)
+}
+
+fn unicode_ncname(s: &str) -> bool {
     let mut chars = s.chars();
     chars.next().is_some_and(initial) && chars.all(|c| {
         initial(c)
@@ -580,8 +591,28 @@ pub mod __private {
     pub use crate::encode::CData;
     #[cfg(feature = "derive")]
     pub use crate::flatten::*;
-    use crate::{ElementWriter, EncodeError, XmlElement, XmlEncode};
+    use crate::{ElementWriter, EncodeError, Match, Name, XmlElement, XmlEncode};
     pub use alloc::{borrow::Cow, string::String, vec::Vec};
+
+    /// Compare the local part before the often shared namespace. Inline so a
+    /// literal field name and empty namespace become fixed-size comparisons.
+    #[must_use]
+    #[inline]
+    pub fn named(actual: Name<'_>, expected: Name<'_>) -> Match {
+        if actual.local != expected.local {
+            return Match::None;
+        }
+        let same_namespace = if expected.namespace.is_empty() {
+            actual.namespace.is_empty()
+        } else {
+            actual.namespace == expected.namespace
+        };
+        if same_namespace {
+            Match::Exact
+        } else {
+            Match::None
+        }
+    }
 
     /// Content adapter for a field-named wrapper around self-named values.
     pub struct Wrapped<'a, T>(pub &'a [T]);

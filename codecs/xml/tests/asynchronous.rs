@@ -298,6 +298,46 @@ async fn spawned_transfer_with_three_byte_backpressure() {
 }
 
 #[tokio::test(flavor = "current_thread")]
+async fn spawned_records_resume_with_retained_namespaces_and_return_the_summary() {
+    #[xml(ns = "urn:report")]
+    struct Code(xml::QName);
+
+    fn assert_send_sync<T: Send + Sync>() {}
+    assert_send_sync::<xml::RecordStream<Code>>();
+    assert_send_sync::<xml::RecordSummary>();
+
+    let (mut tx, mut rx) = duplex(96);
+    let mut rows = Decoder::default()
+        .records::<Code>()
+        .under(["r"])
+        .window_bytes(96)
+        .build()
+        .unwrap();
+    tx.write_all(b"<r xmlns:d='urn:report' xmlns:p='urn:x&amp;y' p:kind='p:Batch'><d:Code>p:")
+        .await
+        .unwrap();
+    pending(rows.read_next_async(&mut rx));
+    let task = tokio::spawn(async move {
+        let first = rows.read_next_async(&mut rx).await.unwrap().unwrap();
+        let other = rows.read_next_async(&mut rx).await.unwrap().unwrap();
+        assert!(rows.read_next_async(&mut rx).await.unwrap().is_none());
+        (first, other, rows.finish().unwrap())
+    });
+    tx.write_all(b"Ready</d:Code><d:Code xmlns:p='local'>p:Done</d:Code></r>")
+        .await
+        .unwrap();
+    drop(tx);
+    let (first, other, summary) = task.await.unwrap();
+    assert_eq!(first.0.name(), ("urn:x&y", "Ready").into());
+    assert_eq!(other.0.name(), ("local", "Done").into());
+    assert_eq!(summary.records, 2);
+    let kind = summary
+        .attribute::<xml::QName>(("urn:x&y", "kind"))
+        .unwrap();
+    assert_eq!(kind.name(), ("urn:x&y", "Batch").into());
+}
+
+#[tokio::test(flavor = "current_thread")]
 async fn resume_only_unsent_suffix_after_cancellation() {
     let (mut tx, mut rx) = duplex(3);
     let bytes = Note("a & b".into()).to_bytes().unwrap();

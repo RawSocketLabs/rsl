@@ -242,7 +242,9 @@ impl Binary {
         let text = text.trim_matches(space);
         match self {
             Self::Base64 => {
-                let n = if crate::any_byte(text.as_bytes(), |b| space(char::from(b))) {
+                // A single byte threshold vectorizes the common unwrapped case.
+                // Only XML whitespace may actually be removed.
+                let n = if crate::any_byte(text.as_bytes(), |b| b <= b' ') {
                     text.bytes().filter(|b| !space(char::from(*b))).count()
                 } else {
                     text.len()

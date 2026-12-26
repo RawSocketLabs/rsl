@@ -35,6 +35,7 @@ Read the case before converting the byte column to throughput.
 | `records_whole`, `records_{copy,direct}_{37,8192}` | A 12,000-device SOAP body. Decode and sum all serial numbers. The incremental cases include a 16 KiB window and finalization. Both paths copy from a slice to isolate decoder costs. |
 | `records_first_{copy,direct}` | Create the stream, supply 512 bytes and consume just the first device. This measures latency before EOF. |
 | `records_bytewise` | A 32-device document split at every byte to expose repeated scanning. Use `--records-only` with the benchmark or comparison tool. |
+| `records_qname_{16,16384}` | Decode 1,024 qualified records from 8 KiB chunks. Each QName value uses the same short or long namespace declared on the container. This exposes repeated URI copies across records. |
 | `--strings-only` | Compare `*_str` with `*_decode` on identical payloads. Conversion to UTF-8 text happens outside timing. Compare `ascii_utf8_only` (standard library) with `textvalidate` (reader construction including XML character checks) on the same 256 KiB ASCII document. |
 | `--scalars-only` | Run scalar and payload cases with the benchmark or comparison tool. `scalar_u32` writes 1,024 integers. `scalar_strings_N` reuses the destination for up to 1,024 entries with an N-byte attribute and an N-byte text field containing Unicode and an ampersand. Each field type totals at most 64 KiB. Compare the 15/16-byte validation and 40/41-byte staging boundaries. |
 | `bool_*` in `--scalars-only` | Compare default and field-specific encoding and decoding on the same 1,024 rows with one numeric attribute and one numeric child. The benchmark checks identical bytes and values before timing. `bool_signed_decode` exercises longer signed integers on the child. |
@@ -42,10 +43,12 @@ Read the case before converting the byte column to throughput.
 | `--bulk-only` | Sparse Unicode and ASCII references, dense escapes, a long literal followed by an escape burst, binary and list codecs, mixed and repeated prefixes, hash collisions and duplicate rejection. Use the same flag with the comparison tool. |
 | `report_decode`, `report_encode` | [Handwritten report](examples/telemetry/report.xml) and modeled re-encoding with selected prefixes. Unknown data and whitespace can change the output length. |
 | `report_capture`, `report_replay` | Preserved capture including two extensions, then replay from a prebuilt capture. Bytes refer to the source. |
+| `exact_append_N`, `exact_slice_N`, `exact_short_16x_N` | Replay an immutable archive with 1 or 128 devices into a reusable vector or fixed slice. The short case times **16** rejected calls to a slice one byte too small. Its byte column is the size of one archive. Compare with the allocating `replayExactN` cases in the full suite. |
 | `captureRows_*` | Capture 128 rows of escaped integers. Fixed widths 4, 5 and 17, alternating 17/1, 8/1, 9/10, 17/18 and 5/17, and a repeating 1–32 ramp exercise rounded predictions, abrupt changes and missed hints. Setup checks values and byte-exact replay. The unit test `wide_hints_bound_capacity_and_growth_even_after_a_miss` counts capacity changes independently of timings. |
 | `replayRows`, `replayRows_wide`, `roundTripRows_*`, `replay_*`, `roundTrip_*` | Replay 128 rows of five or seventeen scalars and 512 fields in source order, reordered, interleaved or separated by extensions. The `late` case matches 255 children before switching to indexed lookup. Setup checks byte identity. Round trips include capture and replay. |
 | `report_fault_stream37` | One report and one multilingual fault, drained in 37-byte chunks including finalization |
 | `stream_{attr,comment,cdata,pi}_{plain,dense}` | Frame and decode 60 KiB spans in 1,460-byte reads. Dense spans contain only `>` to stress unsuccessful terminator checks. Comments, CDATA and processing instructions also cover embedded XML (`embedded`), alternating `>x` (`alternating`) and false terminator prefixes (`near`). Compare these with plain spans, small messages and the receive suite to detect costs on ordinary traffic. |
+| `stream_short_sections` | Frame and decode 1,024 samples in a single read. Each carries a short quoted attribute, comment, processing instruction and CDATA value. This checks lookahead costs when one terminator quickly follows another. |
 | `stream_small`, `stream_close_*` | Repeated messages on one stream, exact and spaced endings, fragmented tags, mismatches and truncation. `--scanner-only` includes these cases, the span cases and the receive suite. |
 | `dispatch_{four_misses,peek_miss}_*` | Reject four models per complete frame, or peek successfully then reject a model. Both cases consume the report and fault with the correct model. Compare with `try_retry` and `try` to track single misses and first matches. |
 | `dispatch_{scan,exact,try,peek_next,try_retry,peek_retry}_*` | One report and fault in 37-byte reads or one batch. Compare scan with exact lengths, successful dispatch with peek then consume, and rejection followed by a second model. Includes buffering, both owned values and finalization. |
@@ -93,6 +96,15 @@ with the same indentation. Divide their time difference by 12,000 for the
 incremental overhead per device. Check both absolute times as well, since
 the two paths share opening and closing code.
 
+For `cross_library` or `async_io`, save two binaries of the same benchmark
+and run the tool without a scope flag. The output distinguishes repeated
+case names by record count, for example `xml-text@1` and `xml-text@20000`.
+
+```bash
+set -euo pipefail
+python3 -B codecs/xml/benches/compare.py "$BEFORE" "$AFTER" --pairs 5
+```
+
 The tool alternates run order, checks case names and byte lengths, and reports
 the median of each binary's per-run medians. Negative percentages mean less
 time. `faster_pairs` counts direct wins within pairs. It is a consistency check,
@@ -116,9 +128,10 @@ The first command checks the fixtures without timing in a debug build.
 set -euo pipefail
 cargo test --locked -p xml --features std --bench cross_library
 cargo bench --locked -p xml --features std --bench cross_library
+cargo bench --locked -p xml --features std --bench cross_library -- --soap
 ```
 
-Each case uses 1, 1,024 and 20,000 readings with attributes, escaped text,
+The report cases use 1, 1,024 and 20,000 readings with attributes, escaped text,
 signed integers and booleans. The largest has 80,001 elements, within the
 default 100,000 limit. Before timing, require identical serialized bytes,
 equal owned models from strings, readers and incremental collection, and
@@ -128,12 +141,24 @@ per document with the minimum and maximum. Result destruction is timed.
 Fixture setup, verification and filesystem I/O are excluded.
 
 * `*-text` decodes a validated string. `*-write` creates an owned string.
+* `*-ids` walks pull events to EOF without building a model. Both readers
+  count readings and sum literal decimal IDs. The fixture has no prefixes.
+  The quick-xml event reader can skip decoding unrelated text. The XML
+  reader still normalizes text, resolves namespaces and enforces limits.
 * `xml-index` and `roxmltree` build document trees without timing queries.
   The parsers have different validation and representation contracts.
 * `*-reader` decodes a byte slice through the blocking reader API.
   `xml-collect` produces the same owned report from an incremental decoder
   with 8 KiB reads. `xml-drain` drops each record immediately and validates
   the suffix. Only use this last comparison when retaining a model is optional.
+* The full run also includes a 2,011,914-byte indented SOAP 1.2 document.
+  Use `--soap` to isolate it. The envelope and 12,000 inventory devices use
+  different prefixes declared on the root. Each device has an unqualified
+  ID, escaped text, a serial number and a boolean. The two typed decoders
+  must return the same model. `xml-soap-drain` must yield the same ordered
+  devices through a 16 KiB window and finish successfully. The XML model
+  checks namespace URIs. The Serde model selects fields by local name.
+  Matching results on this fixture do not establish equivalent validation.
 
 ### Peak resident memory
 
@@ -168,25 +193,47 @@ can differ from decoding, so do not subtract them as exact allocation counts.
 The `sized` experiment reads exactly the supplied fixture length, checks
 EOF, then decodes the byte slice. Only supply a trusted fixture size.
 
-### Initial observation
+### Local reference measurements
 
-Rust 1.100, Threadripper 7970X, CPU 10, 2,385,417 bytes, quick-xml 0.42.0,
-roxmltree 0.21.2. Timing and RSS come from separate runs as described above.
+Rust 1.100.0, Threadripper 7970X, CPU 10, quick-xml 0.42.0 and roxmltree
+0.21.2. Use the same benchmark source on both revisions. The table reports
+the median of five alternating pairs of runs, each with eleven timed
+samples. Peak RSS is the median of nine separate processes on the optimized
+revision. The report has 20,000 readings and 2,385,417 bytes.
 
-| Reader path | Median ms | Peak KiB |
-| --- | ---: | ---: |
-| XML blocking | 12.66 | 6,232 |
-| Exact input allocation | unmeasured | 6,236 |
-| quick-xml blocking | 20.09 | 4,188 |
-| XML incremental collection | 20.00 | 4,172 |
-| XML incremental drain | 19.53 | 2,652 |
+| Operation | XML at `15f989b4`, ms | Optimized XML, ms | Peer, ms | XML / peer peak KiB |
+| --- | ---: | ---: | ---: | ---: |
+| Decode string | 11.91 | 7.57 | 14.24 | 6,220 / 6,264 |
+| Encode string | 4.28 | 3.77 | 4.74 | — |
+| Scan reading IDs | 8.37 | 4.52 | 4.59 | — |
+| Blocking reader | 11.95 | 7.63 | 19.03 | 6,220 / 4,184 |
+| Incremental collection | 19.44 | 12.52 | — | 4,204 / — |
+| Incremental drain | 19.01 | 12.30 | — | 2,668 / — |
+| Build tree (peer is roxmltree) | 6.99 | 5.12 | 7.74 | 13,404 / 16,956 |
+| SOAP decode string | 6.41 | 5.38 | 12.30 | — |
+| SOAP incremental drain | 13.16 | 9.42 | — | — |
 
-Keep the ordinary reader for throughput. Exact sizing did not materially
-reduce RSS because the full input remains live while building the model.
-Use record decoding for large repeated children under a known container.
-Collecting retained the result with about a third less peak memory at a
-58% time cost here. Draining requires provisional processing until
-`finish()` succeeds. These are workload observations, not CI thresholds.
+Use the ordinary reader for throughput. Exact sizing still took 5,740 KiB
+because the full input remains live while building the model. Individual
+peaks ranged from 5,700 to 6,292 KiB and overlapped the ordinary reader.
+For large repeated children under a known container, collecting retained
+the result with about a third less peak memory at a 64% time cost here.
+Draining requires provisional processing until `finish()` succeeds. These
+numbers describe the fixtures on this host. Keep CI checks deterministic.
+
+The `--scalars-only` and `--replay-only` runs used three alternating pairs,
+each with seven timed batches. Copying a 19,213-byte exact archive to a
+fixed slice took 234 ns (previously 515 ns). Rejecting a short slice now
+checks capacity before copying any bytes. Use `Decoded::as_bytes()` to
+borrow the original document when no copy is needed.
+
+Switching from dense to sparse escapes in `escape_transition` took 9.8 µs
+(previously 19.8 µs). The long punctuation burst in `burst_encode` took
+26.6 µs (previously 25.6 µs). Mixed Unicode and frequent escapes in
+`escaped_text_encode` took 60.2 µs (previously 56.7 µs). Keep these cases
+alongside the sparse workloads when changing the writer. GNU `size` reported
+2.4–3.1% larger text sections across the three benchmark executables.
+Application code size depends on which paths it uses.
 
 ## Tokio adapters
 
@@ -204,6 +251,20 @@ Writes reuse the destination vector and include document staging. Framed
 reads start with a fresh stream. The records case drains to EOF through
 a 16 KiB window, then checks the summary. The duplex case includes setup,
 encoding, 64-byte transport backpressure and framed decoding.
+
+The largest Tokio report uses a separate 1,137,797-byte fixture with one
+numeric attribute and an escaped text label per row. `quick_staged_read`
+reads through Tokio into a string with the same byte limit, then calls
+quick-xml's synchronous Serde decoder. `quick_staged_write` serializes to
+a string and calls `write_all`. Check equal models and identical wire bytes
+before timing. These cases compare finite typed transfers in memory. They
+exclude socket latency and do not measure quick-xml's async event reader.
+
+On the same host with the locked versions above, the 20,000-row finite
+Tokio read took 3.54 ms, compared with 4.99 ms at `15f989b4` and 6.73 ms
+for staged quick-xml. The corresponding writes took 1.70, 1.79 and 3.02 ms.
+The framed read fell from 5.68 to 4.26 ms and the record drain from 10.00
+to 6.78 ms. Use the duplex case to include repeated suspension and resumption.
 
 Track median nanoseconds per operation and the range of eleven samples
 after warmup. Compare only matching modes and sizes on the same host.

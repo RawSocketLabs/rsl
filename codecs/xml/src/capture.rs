@@ -3,7 +3,7 @@ use crate::{
     Attribute, Element, ElementWriter, EncodeError, Fidelity, Match, Name, Tag, Writer, XmlElement,
     XmlEncode,
 };
-use alloc::{boxed::Box, collections::BTreeSet, rc::Rc, string::String, vec::Vec};
+use alloc::{borrow::Cow, boxed::Box, collections::BTreeSet, rc::Rc, string::String, vec::Vec};
 use core::ops::Deref;
 
 /// One component of a path from the document root to an extension's owner.
@@ -116,7 +116,7 @@ pub(crate) struct Bindings<'a> {
     pub parent: Context<'a>,
 
     /// Declarations introduced by this start tag.
-    pub local: Vec<(&'a str, Rc<str>)>,
+    pub local: Vec<(&'a str, crate::reader::Uri<'a>)>,
 }
 
 /// A modeled start tag and the source data needed to merge its contents.
@@ -232,7 +232,7 @@ impl<'a> Capture<'a> {
         &mut self,
         element: &Element<'a>,
         position: usize,
-        local: &[(&'a str, Rc<str>)],
+        local: &[(&'a str, crate::reader::Uri<'a>)],
     ) {
         let parent = self.stack.last();
         let inherited = || parent.and_then(|n| n.context.clone());
@@ -437,8 +437,34 @@ impl<T: XmlElement + XmlEncode> XmlEncode for Decoded<'_, T> {
         }
         out.element(self.element_name(), self)
     }
+    fn encode_into(&self, out: &mut Vec<u8>) -> Result<(), EncodeError> {
+        if let Some(bytes) = self.exact {
+            out.extend_from_slice(bytes);
+            return Ok(());
+        }
+        crate::Encoder::new().encode_into(self, out)
+    }
+    fn encode_slice(&self, out: &mut [u8]) -> Result<usize, EncodeError> {
+        let bytes = self.output_bytes()?;
+        out.get_mut(..bytes.len())
+            .ok_or(EncodeError::InsufficientCapacity)?
+            .copy_from_slice(&bytes);
+        Ok(bytes.len())
+    }
+    fn to_bytes(&self) -> Result<Vec<u8>, EncodeError> {
+        Ok(self.output_bytes()?.into_owned())
+    }
 }
 impl<T: XmlElement + XmlEncode> Decoded<'_, T> {
+    /// Default output can borrow a validated archive. Configured writers
+    /// still check document state and output options in `Writer::replay`.
+    fn output_bytes(&self) -> Result<Cow<'_, [u8]>, EncodeError> {
+        match self.exact {
+            Some(bytes) => Ok(Cow::Borrowed(bytes)),
+            None => crate::to_vec(self).map(Cow::Owned),
+        }
+    }
+
     /// Write one complete captured document.
     /// # Errors
     /// Propagates model and writer errors.
@@ -452,20 +478,17 @@ impl<T: XmlElement + XmlEncode> Decoded<'_, T> {
         XmlEncode::encode_into(self, out)
     }
     /// Write to a fixed buffer without changing it on insufficient capacity.
+    /// Exact captures copy directly from the original document without allocating.
     /// # Errors
     /// Reports encoding failure or insufficient capacity.
     pub fn encode_slice(&self, out: &mut [u8]) -> Result<usize, EncodeError> {
-        let bytes = self.to_bytes()?;
-        out.get_mut(..bytes.len())
-            .ok_or(EncodeError::InsufficientCapacity)?
-            .copy_from_slice(&bytes);
-        Ok(bytes.len())
+        XmlEncode::encode_slice(self, out)
     }
     /// Allocate the captured document as bytes.
     /// # Errors
     /// Propagates document encoding failures.
     pub fn to_bytes(&self) -> Result<Vec<u8>, EncodeError> {
-        crate::to_vec(self)
+        XmlEncode::to_bytes(self)
     }
     /// Allocate the captured document as UTF-8 text.
     /// # Errors

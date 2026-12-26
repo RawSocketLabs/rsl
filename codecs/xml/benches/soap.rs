@@ -74,6 +74,7 @@ fn main() {
         return;
     }
     if std::env::args().any(|arg| arg == "--replay-only") {
+        exact_buffers();
         preserved_rows();
         replay_order();
         return;
@@ -124,6 +125,7 @@ fn main() {
     stream_dispatch();
     receive_buffers();
     messages();
+    exact_buffers();
     scalar_fields();
     qualified_values();
     schema_types();
@@ -322,6 +324,41 @@ fn scalar_fields() {
     bench("scalar_decode", bytes.len(), || {
         Scalars::decode_exact(bb(&bytes)).unwrap()
     });
+}
+
+/// Reuse storage for a validated archive. Include both copying and rejecting
+/// a short destination so copying before the size check is visible.
+fn exact_buffers() {
+    let decoder = Envelope::decoder()
+        .fidelity(Fidelity::Exact)
+        .build()
+        .unwrap();
+    for n in [1, 128] {
+        let wire = device_report(n);
+        let input = wire.as_bytes();
+        let archive = decoder.capture_exact(input).unwrap();
+        let mut out = Vec::with_capacity(input.len());
+        bench(&format!("exact_append_{n}"), input.len(), || {
+            out.clear();
+            bb(&archive).encode_into(&mut out).unwrap();
+            bb(&out);
+        });
+        assert_eq!(out, input);
+        out.fill(0);
+        bench(&format!("exact_slice_{n}"), input.len(), || {
+            bb(&archive).encode_slice(bb(&mut out)).unwrap()
+        });
+        assert_eq!(out, input);
+
+        // A single capacity check can round down to zero nanoseconds.
+        let short = &mut out[1..];
+        bench(&format!("exact_short_16x_{n}"), input.len(), || {
+            for _ in 0..16 {
+                bb(bb(&archive).encode_slice(bb(&mut *short)).unwrap_err());
+            }
+        });
+        assert_eq!(out, input);
+    }
 }
 
 /// Measure sibling growth separately from replay of retained scalar spellings.
@@ -1269,6 +1306,20 @@ fn stream_spans() {
     #[xml(read_only)]
     struct Text(String);
 
+    #[xml(read_only)]
+    struct Batch {
+        #[xml(name = "Sample")]
+        samples: Vec<Sample>,
+    }
+    #[xml(read_only)]
+    struct Sample {
+        #[xml(attribute)]
+        id: u32,
+
+        #[xml(text)]
+        value: String,
+    }
+
     for (density, body) in [
         ("plain", "abcd0123456789 ".repeat(4096)),
         ("dense", ">".repeat(61_440)),
@@ -1302,6 +1353,20 @@ fn stream_spans() {
             bench(&format!("stream_{kind}_{density}"), input.len(), run);
         }
     }
+
+    // Many short sections followed by more input expose unnecessary lookahead.
+    let sample = r#"<Sample id="17"><!--ok--><?unit m?><![CDATA[3.5]]></Sample>"#;
+    let wire = format!("<Batch>{}</Batch>", sample.repeat(1024));
+    let read = || {
+        let mut stream = Decoder::default().stream();
+        stream.receive(bb(wire.as_bytes())).unwrap();
+        stream.next_owned::<Batch>().unwrap().unwrap().samples
+    };
+    let rows = read();
+    assert_eq!(rows.len(), 1024);
+    assert!(rows.iter().all(|s| s.id == 17 && s.value == "3.5"));
+    bench("stream_short_sections", wire.len(), read);
+
     let mut stream = Decoder::default().stream();
     let input = b"<Text>ok</Text>";
     let mut run = || {
@@ -1462,6 +1527,51 @@ fn records() {
     bench("records_bytewise", small.len(), || {
         record_total::<false, false>(bb(small.as_bytes()), 1)
     });
+
+    record_qnames();
+}
+
+/// Measure the cost of retaining a value from one inherited declaration.
+fn record_qnames() {
+    #[xml(ns = DEVICE)]
+    struct Code {
+        #[xml(attribute)]
+        id: u32,
+
+        #[xml(text)]
+        kind: xml::QName,
+    }
+    for width in [16, 16_384] {
+        let uri = "u".repeat(width);
+        let input = format!(
+            "<Codes xmlns:d='{DEVICE}' xmlns:t='{uri}'>{}\n</Codes>",
+            "\n  <d:Code id='7'>t:Offline</d:Code>".repeat(1024)
+        );
+        let read = |wire: &[u8], check: bool| {
+            let mut rows = Decoder::default()
+                .records::<Code>()
+                .under(["Codes"])
+                .window_bytes(32 * 1024)
+                .build()
+                .unwrap();
+            let mut sum = 0;
+            for chunk in wire.chunks(8192) {
+                rows.receive(chunk).unwrap();
+                while let Some(code) = rows.next_owned().unwrap() {
+                    if check {
+                        assert_eq!(code.kind.name(), xml::Name::new(&uri, "Offline"));
+                    }
+                    sum += code.id;
+                    bb(code.kind);
+                }
+            }
+            (sum, rows.finish().unwrap().records)
+        };
+        assert_eq!(read(input.as_bytes(), true), (7 * 1024, 1024));
+        bench(&format!("records_qname_{width}"), input.len(), || {
+            read(bb(input.as_bytes()), false)
+        });
+    }
 }
 
 /// Return delivered bytes without accumulating them at the sink.

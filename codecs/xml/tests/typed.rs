@@ -457,3 +457,25 @@ fn string_reader_enforces_byte_limits_before_character_checks() {
     let error = Reader::new(b"<X>\xff</X>").next_event().unwrap_err();
     assert_eq!((error.kind, error.offset), (ErrorKind::Character, 3));
 }
+
+/// Standalone macro users can name the matcher without the runtime derive feature.
+#[test]
+fn generated_name_matching_agrees_with_expanded_names() {
+    let names = [
+        Name::new("", "A"),
+        Name::new("", "B"),
+        Name::new("urn:x", "A"),
+        Name::new("urn:y", "A"),
+        Name::new("urn:x", "測"),
+    ];
+    for actual in names {
+        for expected in names {
+            let rank = if actual == expected {
+                Match::Exact
+            } else {
+                Match::None
+            };
+            assert_eq!(xml::__private::named(actual, expected), rank);
+        }
+    }
+}
