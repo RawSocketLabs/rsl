@@ -136,11 +136,36 @@ def preflight(workers, workloads, directory, client):
                 subprocess.run([client, "fault"], input=wire, check=True, timeout=10)
             results = {name: case.run(workers[name]) for name in primary}
             writer.writerow([probe, *results.values()])
-            if required and any(result != required for result in results.values()):
+            if any(results[key] != value for key, value in required.items()):
                 raise ValueError(f"probe {probe} expected {required}: {results}")
-            if not required and results["rsl-deny"] != (
-                    "match" if probe == "legal-epilog" else "rejected"):
-                raise ValueError(f"unexpected closed model result for {probe}: {results}")
+
+
+def siblings(cpu):
+    """Other logical CPUs sharing this core, when Linux exposes the topology."""
+    path = Path(f"/sys/devices/system/cpu/cpu{cpu}/topology/thread_siblings")
+    if not path.exists():
+        return []
+    mask = int(path.read_text().replace(",", ""), 16)
+    return [i for i in range(mask.bit_length()) if i != cpu and mask & (1 << i)]
+
+
+def sibling_ticks(cpus):
+    """Sample busy and total ticks around a process, never inside a timed call."""
+    if not cpus:
+        return None
+    wanted = {f"cpu{n}" for n in cpus}
+    busy = total = 0
+    for line in Path("/proc/stat").read_text().splitlines():
+        if not line.startswith("cpu"):
+            continue
+        name, *fields = line.split()
+        if name in wanted:
+            # Guest times are already included in user and nice. Exclude idle and iowait.
+            ticks = list(map(int, fields[:8]))
+            total += sum(ticks)
+            busy += sum(ticks) - ticks[3] - ticks[4]
+            wanted.remove(name)
+    return None if wanted else (busy, total)
 
 
 def metadata(cpu, rounds):
@@ -151,6 +176,7 @@ def metadata(cpu, rounds):
         "dirty": bool(output("git", "status", "--porcelain")),
         "system": platform.platform(),
         "cpu": cpu,
+        "siblings": siblings(cpu),
         "model": next((v.split(":", 1)[1].strip() for v in Path("/proc/cpuinfo").read_text()
                        .splitlines() if v.startswith("model name")), None),
         "governor": policy.read_text().strip() if policy.exists() else None,
@@ -166,8 +192,10 @@ def metadata(cpu, rounds):
 
 def iterations(rows, warmups, samples):
     """Observe rare slow calls even on documents that take less than a microsecond."""
-    defaults = {1: (500, 10_000), 1024: (60, 1000)}
-    warm, count = defaults.get(rows, (20, 200))
+    # Shorter runs measured initial JIT compilation and managed heap growth.
+    # Use identical warmup work across stacks, about 1.5M rows on the larger cases.
+    defaults = {1: (30_000, 10_000), 1024: (1500, 1000), 12000: (125, 200), 20000: (75, 200)}
+    warm, count = defaults[rows]
     return warmups or warm, samples or count
 
 
@@ -190,7 +218,7 @@ def timed_command(cmd, wire, usage, timeout):
         return data
 
 
-def measure(workers, workloads, args, work):
+def measure(workers, workloads, args, work, sibling_cpus):
     # One fresh process per adapter, size, operation and round. The RSS high
     # water mark includes the runtime and warmup, but no other workload.
     totals = {}
@@ -202,8 +230,9 @@ def measure(workers, workloads, args, work):
         process_csv = csv.writer(processes)
         keys = ["workload", "rows", "adapter"]
         sample_csv.writerow([*keys, "round", "sample", *Sample._fields])
-        process_csv.writerow([*keys, "round", "warmups", "samples", "median_ns", "peak_kib", "involuntary_switches",
-                              "voluntary_switches", "major_faults", "minor_faults"])
+        process_csv.writerow([*keys, "round", "warmups", "samples", "median_ns", "max_ns",
+                              "peak_kib", "involuntary_switches", "voluntary_switches",
+                              "major_faults", "minor_faults", "sibling_busy_ticks", "sibling_total_ticks"])
         for index in range(args.rounds):
             for case in workloads:
                 warmups, count = iterations(case.rows, args.warmups, args.samples)
@@ -212,13 +241,20 @@ def measure(workers, workloads, args, work):
                 for name in names[offset:] + names[:offset]:
                     key = case.name, case.rows, name
                     cmd = case.argv(workers[name], warmups, count)
-                    data = timed_command(cmd, case.wire, usage, max(300, (warmups + count) // 2))
+                    before = sibling_ticks(sibling_cpus)
+                    timeout = max(300, (warmups + count) * case.rows // 10_000)
+                    data = timed_command(cmd, case.wire, usage, timeout)
+                    after = sibling_ticks(sibling_cpus)
+                    ticks = (None, None)
+                    if before and after and after[0] >= before[0] and after[1] > before[1]:
+                        ticks = (after[0] - before[0], after[1] - before[1])
                     samples = read_samples(data, count, name == "dotnet")
                     stats = list(map(int, usage.read_text().split()))
                     for i, sample in enumerate(samples, 1):
                         sample_csv.writerow([*key, index + 1, i, *sample])
                     process_csv.writerow([*key, index + 1, warmups, count,
-                                          median(s.ns for s in samples), *stats])
+                                          median(s.ns for s in samples), max(s.ns for s in samples),
+                                          *stats, *ticks])
                     totals.setdefault(key, []).append(samples)
                     rss[key] = max(rss.get(key, 0), stats[0])
             raw.flush()
@@ -281,7 +317,7 @@ def main():
         if not args.check:
             if args.rows:
                 workloads = [w for w in workloads if w.rows in args.rows]
-            measure(workers, workloads, args, work)
+            measure(workers, workloads, args, work, info["siblings"])
 
 
 if __name__ == "__main__":

@@ -6,7 +6,7 @@ import unittest
 from unittest.mock import patch
 
 from fixtures import Case, D, S, probes
-from run import iterations, timed_command
+from run import iterations, sibling_ticks, siblings, timed_command
 from timings import Sample, read_samples, summarize
 
 
@@ -16,6 +16,17 @@ class TimingTests(unittest.TestCase):
             self.assertEqual(iterations(rows, 12, 42), (12, 42))
         self.assertGreater(iterations(1, None, None)[1], iterations(1024, None, None)[1])
         self.assertGreater(iterations(1024, None, None)[1], iterations(12000, None, None)[1])
+        self.assertGreaterEqual(iterations(1, None, None)[0], 30_000)
+
+    def test_sibling_activity_excludes_own_cpu_guests_idle_and_wait(self):
+        with patch("run.Path.exists", return_value=True), patch("run.Path.read_text") as read:
+            read.return_value = "00000400,00000400\n"
+            self.assertEqual(siblings(10), [42])
+            read.return_value = ("cpu10 50 10 30 50 50 0 0 0 0 0\n"
+                                 "cpu42 10 5 4 40 10 2 1 0 2 1\n")
+            self.assertEqual(sibling_ticks([42]), (22, 72))
+            self.assertIsNone(sibling_ticks([42, 43]))
+            self.assertIsNone(sibling_ticks([]))
 
     def test_timeout_stops_the_entire_timing_process_group(self):
         with patch("run.subprocess.Popen") as spawn, patch("run.os.killpg") as kill:
@@ -35,6 +46,9 @@ class TimingTests(unittest.TestCase):
         self.assertEqual(row["max_ns"], 50000)
         self.assertEqual(row["max_over_median"], 500)
         self.assertEqual((row["ge_2x"], row["ge_5x"]), (1, 1))
+        self.assertEqual(row["ge_1ms_over_median"], 0)
+        runs[1][7] = Sample(1_000_100)
+        self.assertEqual(summarize(runs)["ge_1ms_over_median"], 1)
         self.assertEqual((row["worst_round"], row["worst_sample"]), (4, 18))
 
     def test_pool_individual_calls_and_expose_a_slow_round(self):
@@ -80,8 +94,21 @@ class FixtureTests(unittest.TestCase):
 
     def test_all_probes_are_distinct_and_change_the_input(self):
         variants = list(probes(self.case))
+        self.assertEqual(len(variants), 44)
         self.assertEqual(len(set(p[0] for p in variants)), len(variants))
         self.assertEqual(len(set(p[1] for p in variants) | {self.case.wire}), len(variants) + 1)
+        for name, _, required in variants:
+            with self.subTest(probe=name):
+                self.assertTrue({"rsl", "rsl-deny"} <= required.keys())
+                self.assertTrue(set(required.values()) <= {"match", "different", "rejected"})
+
+    def test_rust_policy_and_xml_validity_are_distinct(self):
+        checks = {name: outcomes for name, _, outcomes in probes(self.case)}
+        self.assertEqual(checks["prefix"], dict.fromkeys(("rsl", "rsl-deny", "gsoap", "dotnet"), "match"))
+        self.assertEqual(checks["fault"], {"rsl": "different", "rsl-deny": "rejected"})
+        self.assertEqual(checks["must-understand"], {"rsl": "match", "rsl-deny": "rejected"})
+        for name in ("duplicate-expanded", "invalid-ref", "invalid-utf8", "bad-comment", "junk"):
+            self.assertEqual(checks[name], {"rsl": "rejected", "rsl-deny": "rejected"})
 
     def test_only_the_root_declaration_order_is_flexible(self):
         swapped = self.case.wire.replace(S + b" " + D, D + b" " + S)

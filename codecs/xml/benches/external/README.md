@@ -1,0 +1,206 @@
+# XML and SOAP across runtimes
+
+Run this Linux benchmark from the workspace root. It has no services or
+network traffic in the measurement path. The [ordinary Rust comparisons](../../BENCHMARKS.md)
+need none of the tools below.
+
+## Run the primary comparison
+
+Install the workspace toolchain with the locked Cargo dependencies cached,
+Python 3.10+, GNU time at `/usr/bin/time`, pkg-config, a C++23 compiler
+(`g++` with `std::ispanstream`), [gSOAP](https://www.genivia.com/doc/guide/html/index.html)
+(`soapcpp2`, `wsdl2h`, `gsoap++` development files and imports), and the
+.NET 10 SDK. Set `GSOAP_IMPORT` if the imports are outside
+`/usr/share/gsoap/import`. The runner builds the Rust bench offline, generates
+the C++ serializers in a temporary directory and builds a framework-only
+.NET application. No generated code or external libraries ship in the crate.
+
+```bash
+set -euo pipefail
+suite=codecs/xml/benches/external
+out=$(mktemp -d "${TMPDIR:-/tmp}/xml-compare.XXXXXXXX")
+python3 -B -m unittest discover -s "$suite"
+python3 -B "$suite/run.py" --out "$out/check" --check
+python3 -B "$suite/run.py" --out "$out/primary"
+```
+
+Each output directory must be new or empty. The default CPU is the first
+allowed by process affinity. Specify `--cpu N` to pin all workers to the
+same idle logical CPU. Keep its SMT sibling idle too. Use `--rows 1 1024`
+or `--rows 12000 20000` to restrict timings. Every run checks all sizes.
+Use `--warmups`, `--samples` and `--rounds` for controlled repeats. A quick
+smoke run with `--rounds 1 --warmups 1 --samples 3` verifies the pipeline
+but cannot estimate a tail.
+
+## Add coverage independently
+
+* `--w3c /path/to/xmlts20130923.zip` checks a local, hash-pinned
+  [W3C XML Test Suite](https://www.w3.org/XML/Test/) archive. The
+  [selection](conformance.py) targets XML 1.0 Fifth Edition, UTF-8,
+  namespace-compatible inputs, no DOCTYPE and no external entities.
+  RSL's event reader through EOF, indexed document and Python's namespace-aware
+  Expat must agree with each expected acceptance. The catalog's `invalid`
+  means a validity failure, so well-formed examples in that class are accepted.
+  This checks acceptance on 265 inputs (68 accepted, 197 rejected). It covers
+  neither all of XML nor data-model equivalence.
+* `--extended` adds Go's `encoding/xml`, JAXB RI, the JDK StAX reader, Expat,
+  libxml2 (reader, SAX2, DOM) and pugixml. Provide Go, a JDK with
+  `jdk.compiler`, development packages for `expat`, `libxml-2.0` and
+  `pugixml`, and a directory `JAXB_DIR` with the six jars in
+  [jars.sha256](peers/jars.sha256). The runner verifies every hash before
+  loading the jars. The optional peers use the valid fixture domain only.
+  For instance the Java model uses signed integers for the positive serial
+  numbers. It does not participate in the unsigned boundary tests.
+
+The following commands use the shell variables from the first block,
+populate a new cache from Maven Central and W3C, then run both options.
+
+```bash
+set -euo pipefail
+export JAXB_DIR="$out/jars"
+mkdir "$JAXB_DIR"
+for artifact in \
+    org/glassfish/jaxb/{jaxb-runtime,jaxb-core,txw2}/4.0.6 \
+    com/sun/istack/istack-commons-runtime/4.1.2 \
+    jakarta/xml/bind/jakarta.xml.bind-api/4.0.2 \
+    jakarta/activation/jakarta.activation-api/2.1.3
+do
+    package=${artifact%/*}
+    jar="${package##*/}-${artifact##*/}.jar"
+    curl -fsSL "https://repo.maven.apache.org/maven2/$artifact/$jar" -o "$JAXB_DIR/$jar"
+done
+curl -fsSL https://www.w3.org/XML/Test/xmlts20130923.zip -o "$out/xmlts.zip"
+python3 -B "$suite/run.py" --extended --w3c "$out/xmlts.zip" --out "$out/all"
+```
+
+## Compare like operations
+
+| Workload | What one call does | Primary | Extra |
+| --- | --- | --- | --- |
+| `report-read`, `soap-read` | UTF-8 bytes to an owned typed model | RSL default and deny, gSOAP, .NET | Go, JAXB |
+| `report-write` | Prepared model to a fresh compact UTF-8 buffer | RSL, gSOAP, .NET | Go, JAXB |
+| `soap-write` | Prepared envelope to a fresh compact UTF-8 buffer | RSL, gSOAP, .NET | — |
+| `ids` | Parse the whole report and return the count and sum of unqualified IDs | RSL, .NET | Go, StAX, Expat, libxml2 reader and SAX2 |
+| `tree` | Build and release an in-memory index or tree of a report | — | RSL, pugixml, libxml2 DOM |
+
+The [Rust fixture builders](../cross_library.rs) supply 1, 1,024 and 20,000
+readings or 1, 1,024 and 12,000 devices. Reports contain signed temperatures,
+IDs, escaped names and booleans. SOAP 1.2 inventory uses two namespaces,
+unqualified attributes, escaped text, serial numbers and indentation.
+[SHA-256 pins](fixtures.py) protect both large inputs. The compact output
+length is the appropriate size for write throughput.
+
+* The preflight decodes and re-encodes each typed fixture. The result must
+  match all compact bytes, allowing only a swap of the two SOAP root
+  declarations. Go and JAXB participate only in SOAP **reads** and compare
+  expanded names and values on that input. The fixture has no QName-valued
+  content. ID scans must produce the expected count and sum. Tree checks
+  visit ordered IDs and decoded sensor names outside timing. Tree ownership,
+  namespace semantics and validation differ.
+* RSL uses `from_slice` or a reused decoder with `ExtensionPolicy::Deny`.
+  gSOAP uses generated C++ value types in strict tree mode, an expected root
+  and an explicit length guard. [XmlSerializer](https://learn.microsoft.com/en-us/dotnet/api/system.xml.serialization.xmlserializer?view=net-10.0)
+  uses a DTD-prohibiting `XmlReader` drained to EOF. Writing includes obtaining
+  the owned result, including .NET's `MemoryStream.ToArray()`.
+* The bulk envelope is an XML binding with repeated body children. Separately,
+  [a document/literal WSDL](wsdl/inventory.wsdl) generates a gSOAP client for
+  a single `RegisterDevice` operation. Its request contains Unicode, an
+  ampersand and the largest unsigned 32-bit serial. The generated client
+  verifies each field in RSL and .NET replies, plus a separate SOAP
+  `Receiver` fault. This exchange is untimed and uses memory streams. There
+  is no HTTP, network, WCF or end-to-end RPC in these numbers.
+
+## Distinguish XML acceptance from a valid reply
+
+The [44 probes](fixtures.py) use a one-device message with ID 37, so a
+missing ID cannot look correct by defaulting to zero. Eleven equivalent
+spellings must agree across the four primary bindings. Other inputs have
+explicit expectations for RSL and record the external stacks' behavior.
+An unexpected process failure stops the run.
+
+* A zero-or-more `Device` field can turn a wrong namespace or a SOAP
+  `Fault` into an empty inventory when the binding ignores extensions.
+  A fault **beside** a device can even leave the expected list intact.
+  Model the [success or fault choice](../../GUIDE.md#handle-a-soap-reply-or-fault)
+  and check the operation's required cardinality. The
+  [telemetry tests](../../tests/telemetry.rs) exercise both sibling orders.
+* Rejecting all unknown content is useful for a closed model. A SOAP node
+  also needs [role and mandatory-header processing](https://www.w3.org/TR/soap12-part1/#procsoapmsgs).
+  Handle known blocks and fault on unsupported mandatory blocks targeted
+  at the node. Preserve optional extensions when forwarding.
+* Deserialization alone cannot enforce an XSD sequence or every business
+  invariant. Try switched fields, qualified versus missing IDs, duplicate
+  scalars, out-of-range values and an explicit nil on a required string.
+  Use `Option<Nullable<T>>` when absence, nil and a value differ.
+* Check complete consumption. The gSOAP benchmark requires a suffix-free
+  fixture. Its byte-count guard reports `suffix` for both a second root
+  and a legal epilog comment. This guard cannot decide whether that suffix
+  is valid XML. On RSL use exact decoding for a complete message.
+
+The [codec scope](../../README.md#choose-an-entry-point) is UTF-8 XML 1.0.
+WSDL code generation, XSD validation, MTOM/XOP attachment resolution,
+WS-Addressing, signing and canonicalization are outside this crate. These
+cases do not test such facilities on other stacks either. Separate Rust
+tests cover [QName values](../../tests/qname.rs), [xsi:type](../../tests/xsi_type.rs),
+[multilingual faults and nil](../../tests/interoperability.rs),
+[preservation](../../tests/policy.rs) and [async transports](../../tests/asynchronous.rs).
+
+## Interpret the evidence
+
+One process handles one operation, adapter, size and round. Five rounds
+rotate the adapter order. Each observation is wall time for one call.
+Inputs, serializers, build steps, initial model setup for writes, file I/O
+and printing sit outside the clock. Native destruction and gSOAP context
+cleanup occur inside it. Managed results stay live through the clock read
+and are collected naturally. No collector is forced. Collection and runtime
+compilation can still occur inside a call.
+
+| Rows | Warmups per process | Measured per process | Total per adapter and operation |
+| ---: | ---: | ---: | ---: |
+| 1 | 30,000 | 10,000 | 50,000 |
+| 1,024 | 1,500 | 1,000 | 5,000 |
+| 12,000 | 125 | 200 | 1,000 |
+| 20,000 | 75 | 200 | 1,000 |
+
+Use the same warmup count for every adapter in a case. With just 500
+warmups the first run included a JVM compilation stall near two seconds on
+one-row JAXB reads. See [the measurements](RESULTS.md) for the diagnostic
+repeat and the resulting change in methodology.
+
+* `environment.json` records revision, dirty state, host, CPU, tool versions
+  and run selection. .NET uses one processor with tiered compilation disabled.
+  Go uses one processor. Java uses one processor, serial GC, a 256–512 MiB
+  heap and synchronous compilation (`-Xbatch`).
+* `summary.csv` pools individual calls, including every slow one. Look at the
+  median, median absolute deviation, p95, p99, maximum, counts at least
+  2× and 5× median, calls at least 1 ms over median and the range of
+  per-process medians. Nearest-rank
+  percentiles require five observations above the rank. With 1,000 calls,
+  p99 leaves **ten** calls above its rank. A single severe delay can go
+  unnoticed there. A large ratio on a sub-microsecond call can also be
+  small in absolute time.
+* `samples.csv` retains nanoseconds in execution order. Match the one-based
+  `worst_round` and `worst_sample` within the same operation, size and
+  adapter. .NET reports current-thread allocated bytes and process-wide
+  collection and pause deltas around each call. `gc_ge_2x` counts slow calls
+  coinciding with a generation 0 collection, including higher collections.
+  Coincidence is evidence for further investigation. Blank counters mean
+  unavailable.
+* `processes.csv` records warmups, sample count, median, maximum, switches,
+  page faults and peak resident KiB from GNU time. The summary takes the maximum
+  process peak. This includes runtime, input, setup, warmup, allocator and
+  sample buffers. Process totals include printing and cannot attribute a
+  particular spike. When available, sibling busy and total ticks from
+  `/proc/stat` bracket each worker, including startup. A high busy fraction
+  can justify a repeat on another core. Short runs may have too few ticks
+  to be meaningful. RSS cannot substitute for per-call allocations.
+* `probes.csv` records accepted **match**, accepted **different** model,
+  **rejected** input or **suffix** left by the gSOAP binding. The optional
+  `xmlts.csv` records each W3C verdict.
+
+Inspect absolute delays, recurrence across processes and sample position
+before attributing a regression. Reproduce on a quiet host with the same
+runtime flags, then change one variable such as warmup length. A sequence
+of isolated in-memory calls cannot measure queueing, backpressure or request
+latency under load. Use the [stream and Tokio tests](../../BENCHMARKS.md)
+for transport behavior. Never use these host-specific timings as CI limits.

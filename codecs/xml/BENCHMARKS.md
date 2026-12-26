@@ -118,6 +118,15 @@ surprising results on an idle host. Avoid fixed nanosecond assertions in unit
 tests. Keep deterministic checks for wire identity, ownership, bounded work
 and recovery in the test suite.
 
+## External XML and SOAP comparisons
+
+The [external runner](benches/external/README.md) compares owned UTF-8
+decoding and compact encoding with gSOAP and .NET. It checks a generated
+SOAP 1.2 client, tests ambiguous inputs and records each call, including
+outliers. Optional adapters cover Go, Java, Expat, libxml2 and pugixml.
+Use its per-call percentiles for latency and the batched Rust benchmarks
+below for local tuning. Both use the same large report and inventory.
+
 ## Cross-library comparison and blocking reader memory
 
 Run the [comparison](benches/cross_library.rs) on a quiet host. The XML

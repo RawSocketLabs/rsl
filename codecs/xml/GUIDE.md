@@ -373,6 +373,19 @@ This model intentionally drops the other device fields and the language of
 each translation. To forward the original reply, [capture the envelope](#choose-what-to-keep)
 before extracting the serial number.
 
+Keep the reply choice even for a service that returns a list. A body modeled
+as just `Vec<Device>` allows zero devices. With unknown elements ignored, a
+fault or a device in the wrong namespace can look like an empty success.
+Use a required response wrapper where the service defines one. For a closed
+model, `ExtensionPolicy::Deny` rejects unmodeled content, including fields
+this partial example deliberately skips.
+
+A driver must also inspect headers targeted at its SOAP roles. An unsupported
+mandatory header requires a fault before processing the body. Rejecting all
+unknown fields cannot distinguish those headers from optional extensions.
+See [SOAP 1.2 processing](https://www.w3.org/TR/soap12-part1/#procsoapmsgs)
+and the [rule for a fault as the sole body child](https://www.w3.org/TR/soap12-part1/#soapfault).
+
 ## Model the wire shape
 
 | Rust mapping | Wire contract |

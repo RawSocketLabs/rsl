@@ -71,34 +71,72 @@ def cases(rust, extended):
 
 
 def probes(case):
-    """Return one-device variants and required outcomes (None means observe)."""
+    """Yield modified inputs and the subset of binding outcomes we enforce."""
     doc = case.wire
     value = b"Field &amp; Lab 0"
     start = b'<d:Device id="37">'
-    # The first group must bind identically on every stack.
-    yield "prefix", doc.replace(b"xmlns:d=", b"xmlns:i=").replace(b"d:", b"i:"), "match"
-    yield "default", doc.replace(D, b'xmlns="' + DEVICE + b'"').replace(b"d:", b""), "match"
-    yield "numeric-boolean", doc.replace(b">true<", b">1<"), "match"
-    yield "utf8-bom", b"\xef\xbb\xbf" + doc, "match"
-    yield "character-reference", doc.replace(value, b"Field &#38; Lab &#x30;"), "match"
-    yield "mixed-cdata", doc.replace(value, b"Field <![CDATA[&]]> Lab 0"), "match"
-    # Compare binding policies. The closed RSL model rejects these except for legal Misc.
-    yield "legal-epilog", doc + b"\n<!-- delivered -->", None
-    yield "wrong-device-uri", doc.replace(DEVICE, b"urn:other"), None
-    yield "shadowed-uri", doc.replace(start, b'<d:Device xmlns:d="urn:other" id="37">'), None
-    yield "qualified-id", doc.replace(start, b'<d:Device d:id="37">'), None
-    yield "missing-id", doc.replace(start, b"<d:Device>"), None
-    yield "missing-model", doc.replace(b"<d:Model>" + value + b"</d:Model>", b""), None
-    yield "nonzero-boolean", doc.replace(b">true<", b">2<"), None
-    yield "overflow", doc.replace(b">100000<", b">4294967296<"), None
-    yield "unknown-field", doc.replace(start, start + b"<d:Vendor>v</d:Vendor>"), None
-    yield "soap11", doc.replace(SOAP, b"http://schemas.xmlsoap.org/soap/envelope/"), None
+    model = b"<d:Model>" + value + b"</d:Model>"
+    enabled = b"<d:Enabled>true</d:Enabled>"
+    serial = b"<d:SerialNumber>100000</d:SerialNumber>"
     header = b'<s:Header><d:Trace s:mustUnderstand="true">abc</d:Trace></s:Header>'
-    yield "must-understand", doc.replace(b"<s:Body>", header + b"<s:Body>"), None
     fault = (b'<s:Fault><s:Code><s:Value>s:Receiver</s:Value></s:Code>'
              b'<s:Reason><s:Text xml:lang="en">Offline</s:Text></s:Reason></s:Fault>')
-    yield "fault", re.sub(rb"<d:Device .*?</d:Device>", fault, doc, flags=re.S), None
-    yield "duplicate-id", doc.replace(start, b'<d:Device id="37" id="1">'), None
-    yield "bad-close", doc.replace(b"</s:Envelope>", b"</s:Wrong>"), None
-    yield "truncated", doc[:-1], None
-    yield "second-root", doc + b"<second/>", None
+
+    # Every stack must recover identical values on these equivalent documents.
+    common = dict.fromkeys(("rsl", "rsl-deny", "gsoap", "dotnet"), "match")
+    yield "prefix", doc.replace(b"xmlns:d=", b"xmlns:i=").replace(b"d:", b"i:"), common
+    yield "default", doc.replace(D, b'xmlns="' + DEVICE + b'"').replace(b"d:", b""), common
+    yield "numeric-boolean", doc.replace(b">true<", b">1<"), common
+    yield "utf8-bom", b"\xef\xbb\xbf" + doc, common
+    yield "character-reference", doc.replace(value, b"Field &#38; Lab &#x30;"), common
+    yield "mixed-cdata", doc.replace(value, b"Field <![CDATA[&]]> Lab 0"), common
+    yield "legal-prolog", b'<?xml version="1.0" encoding="UTF-8"?>\n<!-- ok -->\n' + doc, common
+    yield "legal-pi", doc.replace(b"<s:Body>", b"<?trace ok?><s:Body>"), common
+    yield "mixed-comments", doc.replace(b"Lab 0", b"La<!-- break -->b 0"), common
+    yield "entity-id", doc.replace(b'id="37"', b'id="&#x33;7"'), common
+    yield "whitespace-bool", doc.replace(b">true<", b"> true <"), common
+
+    # Pin the Rust contract. Record changes in third-party binding policies
+    # without treating those policies as XML validity rules.
+    same = {"rsl": "match", "rsl-deny": "match"}
+    ignored = {"rsl": "match", "rsl-deny": "rejected"}
+    changed = {"rsl": "different", "rsl-deny": "rejected"}
+    rejected = {"rsl": "rejected", "rsl-deny": "rejected"}
+    yield "legal-epilog", doc + b"\n<!-- delivered -->", same
+    yield "plus-uint", doc.replace(b">100000<", b">+100000<"), same
+    yield "out-of-order", re.sub(serial + rb"\s*" + enabled, enabled + serial, doc), same
+    yield "wrong-device-uri", doc.replace(DEVICE, b"urn:other"), changed
+    yield "shadowed-uri", doc.replace(start, b'<d:Device xmlns:d="urn:other" id="37">'), changed
+    foreign = b'<d:Device id="37" xmlns:a="urn:v" a:id="0">'
+    yield "foreign-same-name", doc.replace(start, foreign), ignored
+    yield "qualified-id", doc.replace(start, b'<d:Device d:id="37">'), rejected
+    yield "missing-id", doc.replace(start, b"<d:Device>"), rejected
+    yield "missing-model", doc.replace(model, b""), rejected
+    nil = b'<d:Model xmlns:x="http://www.w3.org/2001/XMLSchema-instance" x:nil="true"/>'
+    yield "nil-required", doc.replace(model, nil), changed
+    yield "nonzero-boolean", doc.replace(b">true<", b">2<"), rejected
+    yield "overflow", doc.replace(b">100000<", b">4294967296<"), rejected
+    yield "duplicate-scalar", doc.replace(enabled, enabled + b"<d:Enabled>false</d:Enabled>"), rejected
+    yield "unknown-field", doc.replace(start, start + b"<d:Vendor>v</d:Vendor>"), ignored
+    yield "soap11", doc.replace(SOAP, b"http://schemas.xmlsoap.org/soap/envelope/"), rejected
+    yield "wrong-root", doc.replace(b"Envelope", b"Message"), rejected
+    yield "missing-body", re.sub(rb"<s:Body>.*?</s:Body>", b"", doc, flags=re.S), rejected
+    yield "duplicate-body", doc.replace(b"</s:Body>", b"</s:Body><s:Body/>"), rejected
+    yield "must-understand", doc.replace(b"<s:Body>", header + b"<s:Body>"), ignored
+    yield "fault", re.sub(rb"<d:Device .*?</d:Device>", fault, doc, flags=re.S), changed
+    yield "fault-and-device", doc.replace(b"</s:Body>", fault + b"</s:Body>"), ignored
+
+    # XML well-formedness, namespace and encoding errors.
+    duplicate = b'<d:Device id="37" xmlns:a="urn:v" xmlns:b="urn:v" a:x="0" b:x="1">'
+    yield "duplicate-expanded", doc.replace(start, duplicate), rejected
+    yield "duplicate-id", doc.replace(start, b'<d:Device id="37" id="1">'), rejected
+    yield "no-prefix-binding", doc.replace(b"xmlns:d=", b"xmlns:q="), rejected
+    yield "invalid-ref", doc.replace(b"Lab 0", b"Lab &#0;"), rejected
+    yield "invalid-utf8", doc.replace(b"Lab 0", b"Lab \xff"), rejected
+    yield "bad-comment", doc.replace(b"Lab 0", b"La<!-- a--b -->b 0"), rejected
+    yield "unknown-entity", doc.replace(b"Lab 0", b"Lab &unknown;"), rejected
+    yield "non-xml-char", doc.replace(b"Lab 0", b"Lab \x01"), rejected
+    yield "bad-close", doc.replace(b"</s:Envelope>", b"</s:Wrong>"), rejected
+    yield "truncated", doc[:-1], rejected
+    yield "second-root", doc + b"<second/>", rejected
+    yield "junk", doc + b"junk", rejected

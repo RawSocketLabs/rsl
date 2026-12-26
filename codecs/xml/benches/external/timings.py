@@ -59,6 +59,7 @@ def summarize(rounds):
         "max_over_median": round(worst.ns / mid, 3),
         "ge_2x": sum(t >= 2 * mid for t in times),
         "ge_5x": sum(t >= 5 * mid for t in times),
+        "ge_1ms_over_median": sum(t >= mid + 1_000_000 for t in times),
         "worst_round": run + 1,
         "worst_sample": index + 1,
         "run_median_min_ns": min(medians),
