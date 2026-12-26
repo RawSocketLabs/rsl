@@ -1,0 +1,165 @@
+use btf::{Btf, Error};
+
+use super::*;
+
+#[test]
+fn every_truncated_prefix_fails() {
+    for big in [false, true] {
+        for extended in [false, true] {
+            let bytes = encode(&INTEGER, NAMES, big, extended);
+            for end in 0..bytes.len() {
+                assert!(Btf::parse(&bytes[..end]).is_err(), "accepted {end} bytes");
+            }
+        }
+    }
+}
+
+#[test]
+fn invalid_headers_layouts_and_strings() {
+    let data = encode(&INTEGER, NAMES, false, true);
+    for (at, value) in [
+        (0, 0),
+        (2, 2),
+        (3, 1),
+        (4, 28),
+        (8, 4),
+        (12, 255),
+        (16, 12),
+        (16, 97),
+        (20, 0),
+        (24, 0),
+        (24, 17),
+        (28, 79),
+        (48 + 4, 7),
+        (48 + 6, 1),
+        (128, 1),
+        (data.len() - 1, 1),
+    ] {
+        let mut changed = data.clone();
+        changed[at] = value;
+        assert!(Btf::parse(&changed).is_err(), "accepted change at {at}");
+    }
+    let mut data = data;
+    data[8..12].fill(0xff);
+    assert_eq!(Btf::parse(&data).unwrap_err(), Error::InvalidHeader);
+    let mut trailing = simple(8);
+    trailing.push(0);
+    assert_eq!(Btf::parse(&trailing).unwrap_err(), Error::InvalidHeader);
+    assert_eq!(Btf::parse(&section(&[])).unwrap_err(), Error::InvalidHeader);
+}
+
+#[test]
+fn section_order_follows_offsets_without_gaps() {
+    let mut data = encode(&INTEGER, NAMES, false, true);
+    data[32..128].rotate_left(16);
+    data[8..12].copy_from_slice(&80_u32.to_le_bytes());
+    data[24..28].fill(0);
+    assert_eq!(Btf::parse(&data).unwrap().type_count(), 1);
+}
+
+#[test]
+fn malformed_records_report_source_id() {
+    for record in [
+        &[S, STRUCT][..],
+        &[S, STRUCT | 0xff_ffff, 4],
+        &[S, STRUCT | 1, 4, F, 1],
+        &[S, STRUCT | 1, 4, F, 1, 33],
+        &[S, FLAG | STRUCT | 1, 4, F, 1, (8 << 24) | 0x19],
+        &[S, STRUCT | 1, 4, 99, 1, 0],
+        &[99, STRUCT, 4],
+        &[INT, 1 << 24, 4, 33],
+        &[INT, 1 << 24, 4, 0x1000_0020],
+        &[0, (2 << 24) | 1, 0],
+        &[0, FLAG | (2 << 24), 0],
+        &[0, (12 << 24) | 3, 1],
+        &[E, ENUM | 1, 4, 999, 2],
+    ] {
+        assert_eq!(
+            Btf::parse(&section(record)).unwrap_err(),
+            Error::InvalidRecord(1)
+        );
+    }
+    for kind in [0_u8, 20, 127] {
+        let data = section(&[S, STRUCT, 0, 0, u32::from(kind) << 24, 0]);
+        assert_eq!(
+            Btf::parse(&data).unwrap_err(),
+            Error::UnsupportedKind { id: 2, kind }
+        );
+    }
+    for target in [0, 3, u32::MAX] {
+        let data = section(&[S, STRUCT, 0, S, STRUCT | 1, 4, F, target, 0]);
+        assert_eq!(
+            Btf::parse(&data).unwrap_err(),
+            Error::InvalidReference { id: 2, target }
+        );
+    }
+}
+
+#[test]
+fn legal_pointers_do_not_promote_and_invalid_members_fail_locally() {
+    let fields = [
+        (vec![0, 2 << 24, 1], Error::Missing),
+        (vec![0, 8 << 24, 2], Error::Cycle(2)),
+        (
+            vec![0, 10 << 24, 0],
+            Error::InvalidReference { id: 2, target: 0 },
+        ),
+        (vec![0, UNION, 8], Error::InvalidRecord(1)),
+    ];
+    for (extra, error) in fields {
+        let mut records = vec![S, STRUCT | 1, 4, 0, 2, 0];
+        records.extend(extra);
+        let data = section(&records);
+        let btf = Btf::parse(&data).unwrap();
+        assert_eq!(btf.unique_struct("S").unwrap().member("f"), Err(error));
+    }
+    for (width, bits) in [(33, 32), (4, 3)] {
+        let data = section(&[
+            S,
+            FLAG | STRUCT | 1,
+            8,
+            F,
+            2,
+            width << 24,
+            INT,
+            1 << 24,
+            4,
+            bits,
+        ]);
+        let btf = Btf::parse(&data).unwrap();
+        let s = btf.unique_struct("S").unwrap();
+        assert_eq!(s.member("f"), Err(Error::InvalidRecord(1)));
+        assert_eq!(s.members().next().unwrap(), Err(Error::InvalidRecord(1)));
+    }
+}
+
+#[test]
+fn a_hit_does_not_hide_a_cycle_or_an_exhausted_budget() {
+    let prefix = [S, STRUCT | 2, 4, F, 2, 0, 0, 3, 0, INT, 1 << 24, 4, 32];
+    let check = |extra: &[u32], error| {
+        let data = section(&[&prefix[..], extra].concat());
+        let btf = Btf::parse(&data).unwrap();
+        assert_eq!(btf.unique_struct("S").unwrap().member("f"), Err(error));
+    };
+    check(&[0, STRUCT | 1, 4, 0, 1, 0], Error::Cycle(1));
+    let mut deep = vec![];
+    for id in 3..36 {
+        deep.extend([0, STRUCT | 1, 4, 0, id + 1, 0]);
+    }
+    deep.extend([0, STRUCT, 4]);
+    check(&deep, Error::LimitExceeded);
+    let mut diamond = vec![];
+    for id in 3..23 {
+        diamond.extend([0, UNION | 2, 4, 0, id + 1, 0, 0, id + 1, 0]);
+    }
+    diamond.extend([0, STRUCT, 4]);
+    check(&diamond, Error::LimitExceeded);
+}
+
+#[test]
+fn input_and_index_limits() {
+    let too_large = vec![0; 16 * 1024 * 1024 + 1];
+    assert_eq!(Btf::parse(&too_large).unwrap_err(), Error::LimitExceeded);
+    let data = section(&[0, 2 << 24, 0].repeat(1 << 20));
+    assert_eq!(Btf::parse(&data).unwrap_err(), Error::LimitExceeded);
+}

@@ -18,6 +18,7 @@ members = [
     "pki/asn1",
     "pki/x509",
     "pki/validation",
+    "codecs/btf",
     "codecs/compression",
     "codecs/error-correction",
     "codecs/xml",

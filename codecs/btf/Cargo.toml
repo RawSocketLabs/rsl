@@ -1,0 +1,15 @@
+[package]
+name = "btf"
+version = "0.1.0"
+description = "Borrowed Linux BTF type layouts and checked field offsets"
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+publish = false
+
+[lints]
+workspace = true
+
+[dev-dependencies]
+proptest.workspace = true
