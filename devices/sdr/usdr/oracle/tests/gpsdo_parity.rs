@@ -309,28 +309,35 @@ fn holdover_and_counter_wraps_match_the_tools_loop() {
 /// DAC up its limit while usdr skips.
 #[test]
 fn a_count_far_below_is_rejected_where_the_tool_rails_the_dac() {
+    // At +1 Hz the first PID correction gives round(32767 - 0.7775 * 65535 / 56).
+    const FIRST: u64 = 31_857;
+
     let before = pulses(&[EXPECTED + 1]);
     let mut words = before.clone();
     words.extend([word(2, 0)].repeat(POLLS_PER_PULSE));
     let (_, tool_run, dac_before) = tool(&words);
-    let rsl_run = rsl(&words, dac_before);
+
+    // Exercise both possible starts regardless of which test ran the tool last.
+    let fresh = rsl(&words, 0);
+    let cached = rsl(&words, FIRST);
+    assert_eq!(dac_writes(&fresh.events), [FIRST], "first pulse only");
+    assert!(dac_writes(&cached.events).is_empty(), "already written");
+    for run in [&fresh, &cached] {
+        let skips = run.events.iter().filter(|e| **e == Event::Skip).count();
+        assert_eq!(skips, POLLS_PER_PULSE, "usdr skips every zero count");
+    }
+
+    let tool_writes = dac_writes(&tool_run.events);
+    let rsl_run = if dac_before == FIRST {
+        assert_eq!(tool_writes, [FIRST + 2000], "full step from cache");
+        &cached
+    } else {
+        assert_eq!(tool_writes, [FIRST, FIRST + 2000], "a full step up");
+        &fresh
+    };
 
     let agreed = before.len();
     assert_eq!(tool_run.windows[..agreed], rsl_run.windows[..agreed]);
-    let tool_writes = dac_writes(&tool_run.events);
-    let rsl_writes = dac_writes(&rsl_run.events);
-    assert_eq!(rsl_writes.len(), 1, "usdr writes for the first pulse only");
-    assert_eq!(
-        tool_writes.len(),
-        2,
-        "the tool writes for the zero count too"
-    );
-    assert_eq!(tool_writes[1], rsl_writes[0] + 2000, "a full step up");
-    let rsl_skips = rsl_run.events.iter().filter(|e| **e == Event::Skip).count();
-    assert_eq!(
-        rsl_skips, POLLS_PER_PULSE,
-        "usdr skips the zero count at every poll"
-    );
 }
 
 /// Divergence, scoped to this scenario: a count persistently above the expected frequency
