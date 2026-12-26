@@ -12,6 +12,8 @@ Pick the shape of the input first. Each example runs independently.
   [adapt device flags](#choose-a-boolean-spelling).
 * **Files and sockets.** [Use byte buffers and blocking I/O](#byte-buffers-and-blocking-io)
   with an existing reader or writer.
+* **Tokio.** [Read and write asynchronously](#asynchronous-io-with-tokio)
+  and keep framing state across cancellation.
 * **A SOAP exchange.** [Build a request](#compose-a-soap-body), then
   [distinguish a service reply from a SOAP fault](#handle-a-soap-reply-or-fault).
 * **A gateway.** [Check protocol rules](#check-protocol-rules-and-build-negative-fixtures)
@@ -135,6 +137,81 @@ assert_eq!(frames.read_next::<Notice>(&mut socket)?, None);
   Use `encoder.to_writer(&mut output, &first)` for configured output.
   Flush buffered transports yourself. A write error can leave a prefix on
   the wire. For larger documents, [write records in batches](#write-records-into-reusable-buffers).
+
+## Asynchronous I/O with Tokio
+
+Enable the `tokio` feature. Use `from_async_reader` for an EOF-delimited
+body. For consecutive messages, keep one stream per connection. The example
+uses a tiny duplex buffer so the writer must wait for the reader.
+
+```rust
+# #[cfg(feature = "tokio")]
+# tokio::runtime::Builder::new_current_thread().build()?.block_on(async {
+use xml::{Decoder, xml};
+
+#[xml]
+#[derive(Debug, PartialEq)]
+struct Notice(String);
+
+let wire = b"<Notice>Lab &amp; Field</Notice>";
+let first: Notice = xml::from_async_reader(&mut wire.as_slice()).await?;
+assert_eq!(first.0, "Lab & Field");
+
+let (mut tx, mut rx) = tokio::io::duplex(8);
+let send = async move {
+    xml::to_async_writer(&mut tx, &first).await?;
+    xml::to_async_writer(&mut tx, &Notice("Ready".into())).await
+};
+let receive = async move {
+    let mut frames = Decoder::default().stream();
+    let mut messages = Vec::new();
+    while let Some(notice) = frames.read_next_async::<Notice>(&mut rx).await? {
+        messages.push(notice.0);
+    }
+    Ok::<_, xml::ReadError>(messages)
+};
+let (sent, received) = tokio::join!(send, receive);
+sent?;
+assert_eq!(received?, ["Lab & Field", "Ready"]);
+# Ok::<(), Box<dyn std::error::Error>>(())
+# })?;
+# Ok::<(), Box<dyn std::error::Error>>(())
+```
+
+A cancelled framed read can resume with the same stream and reader.
+A finite read owns its staging buffer. Keep that future pinned and pass a
+mutable borrow to the timeout if it must resume. Both finite operations
+stage a complete document. Parsing and encoding use the calling task.
+
+For a large report, `RecordStream::read_next_async` yields provisional
+rows on a local task. Its metadata uses local reference counting. At
+`None`, call `finish()?` to validate the suffix and obtain the summary
+before committing effects. See [record decoding](#read-records-before-the-document-ends).
+
+A cancelled `to_async_writer` may leave an unknown prefix written. Abandon
+that transport if progress is uncertain. For resumable output, keep the
+byte slice outside the cancelled operation. The next attempt starts at
+the first unsent byte. Flush explicitly at the application's boundary.
+
+```rust
+# #[cfg(feature = "tokio")]
+# tokio::runtime::Builder::new_current_thread().build()?.block_on(async {
+use tokio::io::AsyncWriteExt;
+use xml::xml;
+
+#[xml]
+struct Notice(String);
+
+let bytes = Notice("Ready".into()).to_bytes()?;
+let mut pending = bytes.as_slice();
+let mut output = Vec::new();
+output.write_all_buf(&mut pending).await?;
+output.flush().await?;
+assert_eq!(output, bytes);
+# Ok::<(), Box<dyn std::error::Error>>(())
+# })?;
+# Ok::<(), Box<dyn std::error::Error>>(())
+```
 
 ## Compose a SOAP body
 

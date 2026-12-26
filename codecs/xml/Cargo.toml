@@ -12,12 +12,14 @@ publish = false
 workspace = true
 
 [dependencies]
+tokio = { workspace = true, optional = true }
 base64 = { workspace = true, features = ["alloc"], optional = true }
 xml-macros = { workspace = true, optional = true }
 
 [features]
 default = ["derive"]
 std = []
+tokio = ["std", "dep:tokio"]
 derive = ["dep:xml-macros", "dep:base64"]
 
 [[bench]]
@@ -46,3 +48,8 @@ serde.workspace = true
 name = "cross_library"
 harness = false
 required-features = ["derive", "std"]
+
+[[bench]]
+name = "async_io"
+harness = false
+required-features = ["derive", "tokio"]

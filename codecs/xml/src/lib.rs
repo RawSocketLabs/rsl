@@ -57,8 +57,12 @@
 extern crate alloc;
 #[cfg(feature = "std")]
 extern crate std;
+#[cfg(feature = "tokio")]
+mod asynchronous;
 #[cfg(feature = "std")]
 mod blocking;
+#[cfg(feature = "tokio")]
+pub use asynchronous::{from_async_reader, to_async_writer};
 #[cfg(feature = "std")]
 pub use blocking::{ReadError, WriteError, from_reader, to_writer};
 mod capture;

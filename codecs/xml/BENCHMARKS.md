@@ -187,3 +187,26 @@ Use record decoding for large repeated children under a known container.
 Collecting retained the result with about a third less peak memory at a
 58% time cost here. Draining requires provisional processing until
 `finish()` succeeds. These are workload observations, not CI thresholds.
+
+## Tokio adapters
+
+```bash
+set -euo pipefail
+cargo test --locked -p xml --features tokio --bench async_io
+cargo bench --locked -p xml --features tokio --bench async_io
+```
+
+The [async benchmark](benches/async_io.rs) uses one current-thread runtime
+outside the timed loops. It checks complete transfers before measuring 1,
+1,024 and 20,000 readings. Compare paired blocking and async finite reads,
+writes and framed reads on identical data. Reads start from a byte slice.
+Writes reuse the destination vector and include document staging. Framed
+reads start with a fresh stream. The records case drains to EOF through
+a 16 KiB window, then checks the summary. The duplex case includes setup,
+encoding, 64-byte transport backpressure and framed decoding.
+
+Track median nanoseconds per operation and the range of eleven samples
+after warmup. Compare only matching modes and sizes on the same host.
+Run the async integration tests for deterministic cancellation, partial
+write, buffering and scheduling checks. Wall-clock cutoffs are unsuitable
+for shared CI workers.

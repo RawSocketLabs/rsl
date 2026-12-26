@@ -1050,3 +1050,143 @@ Retry interrupted operations. Keep I/O failures distinct from codec failures
 in `xml::ReadError` and `xml::WriteError`. Use the existing caller-driven
 buffers for nonblocking I/O and the record APIs for documents larger than
 the staging budget. A persistent socket is never an EOF-delimited HTTP body.
+
+## Native asynchronous I/O
+
+```rust
+let reply: Reply = xml::from_async_reader(&mut body).await?;
+xml::to_async_writer(&mut output, &reply).await?;
+
+let mut frames = decoder.stream();
+while let Some(reply) = frames.read_next_async::<Reply>(&mut socket).await? {
+    handle(reply)?;
+}
+```
+
+Approved API design. Enable `tokio = ["std", "dep:tokio"]` with the workspace
+Tokio dependency. Keep the current defaults, Rust 1.100 and the sans-IO core.
+Use the workspace's existing Tokio feature set, which includes more than
+`io-util`. No executor startup, spawned tasks, timers, socket ownership or
+transport policy in XML. Other runtimes can already drive the buffer APIs.
+
+### Public contract
+
+| Entry point | Result inside the future |
+| --- | --- |
+| `xml::from_async_reader::<T>(&mut input)` | `Result<T, ReadError>` |
+| `decoder.from_async_reader::<T>(&mut input)` | `Result<T, ReadError>` |
+| `xml::to_async_writer(&mut output, &value)` | `Result<(), WriteError>` |
+| `encoder.to_async_writer(&mut output, &value)` | `Result<(), WriteError>` |
+| `frames.read_next_async::<T>(&mut input)` | `Result<Option<T>, ReadError>` |
+| `rows.read_next_async(&mut input)` on `RecordStream<T>` | `Result<Option<T>, ReadError>` |
+
+Use inherent methods on `Decoder`, `Encoder`, `Stream` and `RecordStream`.
+The free functions use default settings. Borrow `&self` for configuration
+and `&mut self` for streaming state. Accept `&mut (impl AsyncRead + Unpin +
+?Sized)` or the corresponding `AsyncWrite`. Keep the same owned decode
+bound `T: XmlElement + for<'de> XmlDecode<'de>` and borrowed encode input
+`&T` with `T: XmlElement + XmlEncode`. No blanket `Send`, `Sync` or
+`'static` constraints. Use the existing error variants and sources.
+
+### Boundaries and cancellation
+
+* **Finite document.** Read through EOF into one bounded buffer, probing at
+  most one byte past the byte limit with saturating arithmetic. Check the
+  epilog and model through `decode_exact`. Pass a body delimited by the
+  transport. For a declared length also check for short EOF at the transport
+  boundary. Dropping this future discards its staged prefix. Keep the
+  original future pinned and pass a mutable borrow of it to the timeout
+  if the same read must continue.
+* **Consecutive roots.** Drain `next_owned` before any read. Borrow at most
+  8 KiB via `receive_buffer`, await a single read and commit the exact count
+  before yielding again. Never issue a zero-length read. On EOF drop the
+  loan, check `finish()` and return `None` only on clean completion. Preserve
+  surplus bytes, terminal errors and full-window behavior from `read_next`.
+  Cancellation leaves committed bytes in the stream. Retry with the same
+  stream, reader and model. A complete buffered root needs no socket poll.
+* **Records.** Use the same drain and commit discipline, respecting the
+  record window. Here `None` means transport EOF only. The caller must call
+  `finish()` exactly once to validate the suffix and obtain the summary.
+  Finishing inside the adapter would seal the stream and lose metadata.
+  Discard provisional effects on any failure. Bind input to one report.
+* **Output.** Stage with the configured encoder before writing. A codec
+  failure sends nothing. Handle short writes, retry interruptions and
+  report zero progress as `WriteZero`. Never flush or shut down implicitly.
+  A dropped one-shot future or I/O error may leave an accepted prefix.
+  Abandon that transport on uncertain progress. Never resend from byte zero.
+* **Scheduling.** Retry interrupted reads. Bound consecutive immediately
+  ready I/O attempts per poll, including interrupts, with a cooperative
+  yield between committed chunks. A yield must never separate a successful
+  read from commit or a decoded item from its return. Parsing and encoding
+  remain synchronous CPU work. Use records for long reports.
+
+### Incremental transfers
+
+```rust
+let mut rows = decoder.records::<Reading>().under(["Report"]).build()?;
+while let Some(row) = rows.read_next_async(&mut body).await? {
+    stage(row)?;
+}
+let summary = rows.finish()?;
+commit(summary)?;
+```
+
+Reuse caller-owned output and Tokio's advancing slice for cancellation
+during a write. Keep `pending` outside any cancellable future. On cancellation
+resume with that same slice and writer. The offset counts bytes accepted
+by the writer, not delivery to the peer. On transport failure abort the
+exchange. Attach flushing to the application's delivery boundary.
+
+```rust
+use tokio::io::AsyncWriteExt;
+let mut rows = encoder.records::<Reading>().under(["Report"]).build()?;
+let mut out = Vec::new();
+for reading in readings {
+    rows.encode_into(&reading, &mut out)?;
+    let mut pending = out.as_slice();
+    output.write_all_buf(&mut pending).await?;
+    out.clear();
+}
+rows.finish_into(&mut out)?;
+let mut pending = out.as_slice();
+output.write_all_buf(&mut pending).await?;
+output.flush().await?;
+```
+
+Do not add an async record encoder that advances the record count and
+then hides a partially written buffer inside a disposable future. The
+same slice technique works with `request.to_bytes()?` for single messages.
+For example, if the writer accepted 37 of 100 bytes before the timeout,
+the second call offers only the remaining 63 bytes. The enclosing driver
+must stay alive to retain that progress.
+
+```rust
+use tokio::io::AsyncWriteExt;
+let bytes = request.to_bytes()?;
+let mut pending = bytes.as_slice();
+match tokio::time::timeout(deadline_duration, output.write_all_buf(&mut pending)).await {
+    Ok(result) => result?,
+    Err(_) => output.write_all_buf(&mut pending).await?,
+}
+```
+
+This example treats the timeout as a soft deadline. For a hard deadline,
+close the transport instead of continuing the write.
+
+### Verification before integration
+
+* Script `Pending`, interrupted operations, one-byte reads, split UTF-8,
+  multiple roots per read, exact limits, overflow probes, trailing markup,
+  premature EOF and terminal errors. Compare results with blocking paths.
+* Drop a read after every byte split and retry against the same stream.
+  Verify no duplicate records, retained read-ahead and final metadata.
+  Include a truncated report after its last valid row.
+* Force partial writes, cancellation, zero writes and error after progress.
+  Assert exact bytes on resumed slice output, no writes on validation error
+  and no hidden flush. Exercise backpressure with a small Tokio duplex pair.
+* Compile with defaults, std only, Tokio with and without derives, and
+  bare-metal defaults. Check ordinary Send-capable models on a spawned task
+  and local-only adapters on a current-thread runtime.
+* Compare blocking and async slice readers and writers on the same model,
+  then measure record throughput, bounded window use and scheduling under
+  backpressure separately. Keep runtime setup outside timed iterations.

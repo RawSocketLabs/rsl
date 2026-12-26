@@ -5365,6 +5365,7 @@ dependencies = [
  "quick-xml",
  "roxmltree",
  "serde",
+ "tokio",
  "xml-macros",
 ]
 

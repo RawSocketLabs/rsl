@@ -26,6 +26,8 @@ codecs. A device build still needs an allocator. Use Rust 1.100 or later.
 Enable `features = ["std"]` for blocking `xml::from_reader`, `xml::to_writer`
 and `Stream::read_next`. See [byte buffers and blocking I/O](GUIDE.md#byte-buffers-and-blocking-io).
 
+Enable `features = ["tokio"]` for [async readers, writers and streams](GUIDE.md#asynchronous-io-with-tokio). This also enables `std`.
+
 ## Run a complete example
 
 Run these commands from the workspace root. All inputs are local.
