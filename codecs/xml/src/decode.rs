@@ -70,8 +70,40 @@ impl<'de> Reader<'de> {
     /// Consume a fresh reader, using its configured limits.
     /// # Errors
     /// Requires exactly one matching root and a valid document suffix.
-    pub fn decode_exact<T: XmlDecode<'de> + XmlElement>(mut self) -> Result<T, E> {
-        self.document(Policy::default(), None, None)
+    pub fn decode_exact<T: XmlDecode<'de> + XmlElement>(self) -> Result<T, E> {
+        self.visit_root(decode_named::<T>)
+    }
+
+    /// Read one complete document using caller state to interpret its root.
+    ///
+    /// The visitor chooses which expanded names to accept. Use
+    /// [`ElementReader::decode`] to dispatch by a model's own identity.
+    /// The result can borrow the input. Keep the visitor free of side effects
+    /// because closing markup or the document suffix can still invalidate it.
+    ///
+    /// ```
+    /// use xml::{DecodeError, Reader};
+    ///
+    /// let expected_id = "42";
+    /// let reply = br#"<Reply id="42"><Status>OK</Status></Reply>"#;
+    /// let status: &str = Reader::new(reply).visit_root(|root| {
+    ///     if root.name() != "Reply".into() || root.attribute::<&str>("id")? != expected_id {
+    ///         return Err(DecodeError::Unexpected);
+    ///     }
+    ///     root.value("Status")
+    /// })?;
+    /// assert_eq!(status, "OK");
+    /// # Ok::<(), DecodeError>(())
+    /// ```
+    ///
+    /// # Errors
+    /// Requires a fresh reader and a single root. Propagates visitor errors,
+    /// unconsumed content, malformed XML and limit violations.
+    pub fn visit_root<T>(
+        mut self,
+        visit: impl FnOnce(&mut ElementReader<'de, '_>) -> Result<T, E>,
+    ) -> Result<T, E> {
+        self.visit_document(Policy::default(), None, None, visit)
     }
 
     pub(crate) fn document<T: XmlDecode<'de> + XmlElement>(
@@ -79,6 +111,16 @@ impl<'de> Reader<'de> {
         overrides: Policy,
         capture: Option<&mut Capture<'de>>,
         trace: Option<&mut Trace>,
+    ) -> Result<T, E> {
+        self.visit_document(overrides, capture, trace, decode_named::<T>)
+    }
+
+    fn visit_document<T>(
+        &mut self,
+        overrides: Policy,
+        capture: Option<&mut Capture<'de>>,
+        trace: Option<&mut Trace>,
+        visit: impl FnOnce(&mut ElementReader<'de, '_>) -> Result<T, E>,
     ) -> Result<T, E> {
         if !self.at_start() {
             return Err(E::Unexpected);
@@ -98,9 +140,10 @@ impl<'de> Reader<'de> {
                 capture,
                 trace,
                 policy: overrides,
+                claimed: None,
             },
             0,
-            decode_named::<T>,
+            visit,
         )?;
 
         // The low-level reader validates the prolog and everything after the root.
@@ -125,6 +168,9 @@ struct Context<'de, 'r> {
 
     /// Resolved settings for this scope.
     policy: Policy,
+
+    /// Attributes already handled by an enclosing protocol.
+    claimed: Option<fn(Name<'_>) -> bool>,
 }
 
 /// Classification at the original assignment position. An explicit skip wins.
@@ -322,6 +368,11 @@ impl<'de> ElementReader<'de, '_> {
                 let known = match self.assignments.get_mut().get(position) {
                     Assignment::Excluded => continue,
                     Assignment::Known => true,
+                    Assignment::Unknown
+                        if self.context.claimed.is_some_and(|f| f(a.tag.name())) =>
+                    {
+                        continue;
+                    }
                     Assignment::Unknown => false,
                 };
                 if !known {
@@ -488,6 +539,19 @@ impl<'de> ElementReader<'de, '_> {
     #[must_use]
     pub fn value_scope(&self) -> crate::ValueScope<'_> {
         self.reader.value_scope()
+    }
+
+    /// Claim otherwise unmatched attributes for the current element and its descendants.
+    ///
+    /// Use this when an enclosing protocol handles its own attributes before
+    /// delegating to a model. Matching expanded names are exempt from unknown
+    /// attribute rejection and preservation. Explicit model fields still read
+    /// them normally. This never skips XML validation or resource limits.
+    ///
+    /// A child may replace the predicate for its own subtree. Returning to the
+    /// parent restores the parent's predicate.
+    pub fn claim_attributes(&mut self, handled: fn(Name<'_>) -> bool) {
+        self.context.claimed = Some(handled);
     }
 
     /// Inspect attributes in document order. Use `attribute` to claim a value
@@ -674,6 +738,7 @@ impl<'de> ElementReader<'de, '_> {
         let context = Context {
             input: self.context.input,
             policy: self.context.policy,
+            claimed: self.context.claimed,
             overrides: self.context.overrides,
             capture: self.context.capture.as_deref_mut(),
             trace: self.context.trace.as_deref_mut(),

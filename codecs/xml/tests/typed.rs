@@ -88,6 +88,7 @@ impl XmlEncode for Envelope<'_> {
 }
 impl<'de> XmlDecode<'de> for Envelope<'de> {
     fn xml_decode(e: &mut ElementReader<'de, '_>) -> Result<Self, DecodeError> {
+        e.claim_attributes(|name| name == Name::new(SOAP, "role"));
         let id = e.attribute("id")?;
         let body = e
             .next_child(|b| {
@@ -127,6 +128,69 @@ fn typed_envelope_and_choice() {
 }
 
 #[test]
+fn root_visitor_keeps_input_borrows_and_inherited_bindings() {
+    let input = br#"<?xml version="1.0"?><Reply id="42" xmlns:d="urn:device">
+        <d:SetName>rooftop</d:SetName>
+    </Reply><!--end-->"#;
+    let expected = String::from("42");
+    let (id, command) = Reader::new(input)
+        .visit_root(|root| {
+            let id: &str = root.attribute("id")?;
+            if id != expected {
+                return Err(DecodeError::Unexpected);
+            }
+            Ok((id, root.child::<Command>()?))
+        })
+        .unwrap();
+    assert!(input.as_ptr_range().contains(&id.as_ptr()));
+    assert!(matches!(
+        command,
+        Command::SetName(Cow::Borrowed("rooftop"))
+    ));
+}
+
+#[test]
+fn root_visitor_checks_the_whole_document_and_preserves_errors() {
+    let mut advanced = Reader::new(b"<Reply><Child/></Reply>");
+    advanced.next_event().unwrap();
+    assert_eq!(
+        advanced.visit_root(|_| panic!("already started")),
+        Err::<(), _>(DecodeError::Unexpected)
+    );
+    assert_eq!(
+        Reader::new(b"<Reply/>").visit_root(|_| Err::<(), _>(DecodeError::Ambiguous)),
+        Err(DecodeError::Ambiguous)
+    );
+    for input in [
+        "<Reply><Unclaimed/></Reply>",
+        "<Reply>non-whitespace</Reply>",
+        "<Reply/><Extra/>",
+        "<Reply/><!--",
+        "<Reply>",
+    ] {
+        assert!(
+            Reader::from_text(input).visit_root(|_| Ok(())).is_err(),
+            "{input}"
+        );
+    }
+    let limits = Limits {
+        elements: 1,
+        ..Limits::default()
+    };
+    let result = Reader::with_limits(b"<Reply><Child/></Reply>", limits).visit_root(|root| {
+        assert_eq!(root.name(), "Reply".into());
+        root.skip()
+    });
+    assert!(matches!(
+        result,
+        Err(DecodeError::Xml(xml::Error {
+            kind: ErrorKind::Limit,
+            ..
+        }))
+    ));
+}
+
+#[test]
 fn borrowing_and_transformed_text() {
     let a = xml::from_str::<Command>("<SetName xmlns='urn:device'>abc</SetName>").unwrap();
     assert!(matches!(a, Command::SetName(Cow::Borrowed("abc"))));
@@ -140,6 +204,70 @@ fn borrowing_and_transformed_text() {
         Envelope::decode_exact(bad),
         Err(DecodeError::Value(ValueError::BorrowRequired))
     );
+}
+
+#[test]
+fn enclosing_protocol_claims_are_scoped_and_match_expanded_names() {
+    fn read(input: &[u8]) -> Result<u32, DecodeError> {
+        Reader::new(input).visit_root(|root| {
+            root.configure(xml::Config::new().unknown_attributes(xml::ExtensionPolicy::Deny))?;
+            let id = root
+                .next_child(|outer| {
+                    outer.claim_attributes(|name| name == Name::new("urn:wrapper", "role"));
+                    outer
+                        .next_child(|entry| {
+                            let id = entry.attribute::<u32>("id")?;
+                            assert_eq!(entry.attribute::<&str>(("urn:wrapper", "role"))?, "app");
+                            entry.value::<String>("Label")?;
+                            Ok(id)
+                        })?
+                        .ok_or(DecodeError::Missing)
+                })?
+                .ok_or(DecodeError::Missing)?;
+            root.next_child(|_| Ok(()))?;
+            Ok(id)
+        })
+    }
+    let wire = r#"<Root xmlns:p="urn:wrapper"><Outer p:role="outer">
+        <Entry p:role="app" id="37"><Label p:role="leaf">A</Label></Entry>
+    </Outer><Sibling/></Root>"#;
+    assert_eq!(read(wire.as_bytes()), Ok(37));
+    for (input, expected) in [
+        (wire.replace("p:role=\"leaf\"", "role=\"leaf\""), "role"),
+        (
+            wire.replace("<Label ", "<Label xmlns:p='urn:other' "),
+            "p:role",
+        ),
+        (
+            wire.replace("<Sibling", "<Sibling p:role='outside'"),
+            "p:role",
+        ),
+        (wire.replace("p:role=\"outer\"", "p:other='x'"), "p:other"),
+    ] {
+        let error = read(input.as_bytes()).unwrap_err();
+        assert_eq!(error.unknown_name(input.as_bytes()), Some(expected));
+    }
+}
+
+#[test]
+fn enclosing_protocol_claims_leave_other_extensions_intact() {
+    let input = br#"<s:Envelope xmlns:s="http://www.w3.org/2003/05/soap-envelope"
+        xmlns:v="urn:vendor" id="a">
+        <s:Body><SetChannel xmlns="urn:device" s:role="ignored" v:role="receiver">42</SetChannel></s:Body>
+    </s:Envelope>"#;
+    let captured = xml::Decoder::builder()
+        .unknown_attributes(xml::ExtensionPolicy::Preserve)
+        .max_extensions(1)
+        .build()
+        .unwrap()
+        .capture_exact::<Envelope>(input)
+        .unwrap();
+    assert_eq!(captured.extensions().len(), 1);
+    assert_eq!(
+        captured.extensions()[0].name(),
+        Name::new("urn:vendor", "role")
+    );
+    assert_eq!(captured.body, Command::SetChannel(42));
 }
 
 #[test]
