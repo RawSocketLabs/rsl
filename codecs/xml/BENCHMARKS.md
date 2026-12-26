@@ -123,7 +123,9 @@ and recovery in the test suite.
 The [external runner](benches/external/README.md) compares owned UTF-8
 decoding and compact encoding with gSOAP and .NET. It checks a generated
 SOAP 1.2 client, tests ambiguous inputs and records each call, including
-outliers. Optional adapters cover Go, Java, Expat, libxml2 and pugixml.
+outliers. [Recorded measurements](benches/external/RESULTS.md) cover
+latency tails, memory, runtime settings and changes in XML content.
+Optional adapters cover Go, Java, Expat, libxml2 and pugixml.
 Use its per-call percentiles for latency and the batched Rust benchmarks
 below for local tuning. Both use the same large report and inventory.
 

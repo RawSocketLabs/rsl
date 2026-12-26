@@ -6,7 +6,7 @@ import unittest
 from unittest.mock import patch
 
 from fixtures import Case, D, S, probes, shapes
-from run import iterations, sibling_ticks, siblings, terminate, timed_command
+from run import iterations, select_adapters, sibling_ticks, siblings, terminate, timed_command
 from timings import Sample, read_samples, summarize
 
 
@@ -109,6 +109,20 @@ class FixtureTests(unittest.TestCase):
             with self.subTest(probe=name):
                 self.assertTrue({"rsl", "rsl-deny"} <= required.keys())
                 self.assertTrue(set(required.values()) <= {"match", "different", "rejected"})
+
+    def test_filter_keeps_preflight_and_skips_unsupported_operations(self):
+        read = self.case
+        write = read._replace(name="soap-write")
+        workers = {"rsl": ["rsl"], "rsl-deny": ["rsl", "deny"], "dotnet": ["dotnet"]}
+        all_cases = [read, write]
+        timed, selected = select_adapters(workers, all_cases, ["rsl-deny"])
+        self.assertEqual(timed, {"rsl-deny": ["rsl", "deny"]})
+        self.assertEqual(selected, [read])
+        self.assertEqual(len(workers), 3)
+        self.assertEqual(all_cases, [read, write])
+        for names in (["dotnet", "jaxb"], ["rsl-deny"]):
+            with self.assertRaises(ValueError):
+                select_adapters(workers, [write], names)
 
     def test_wire_shapes_change_only_the_intended_variable(self):
         row = self.case.wire.split(b"<s:Body>")[1].split(b"</s:Body>")[0]

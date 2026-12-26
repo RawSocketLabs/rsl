@@ -108,6 +108,18 @@ def peers(workers, case):
     return [name for name in ADAPTERS[case.name] if name in workers]
 
 
+def select_adapters(workers, workloads, requested):
+    """Keep preflight independent of which comparable operations get timed."""
+    if not requested:
+        return workers, workloads
+    selected = {name: cmd for name, cmd in workers.items() if name in requested}
+    available = {name for case in workloads for name in peers(selected, case)}
+    missing = set(requested) - available
+    if missing:
+        raise ValueError(f"no matching workload for {sorted(missing)}. Check --extended, --rows and --shapes")
+    return selected, [case for case in workloads if peers(selected, case)]
+
+
 def preflight(workers, workloads, directory, client):
     for case in workloads:
         for name in peers(workers, case):
@@ -186,7 +198,8 @@ def metadata(cpu, rounds):
         "dotnet_sdk": output("dotnet", "--version"),
         "runtimes": [line.partition(" [")[0] for line in output("dotnet", "--list-runtimes").splitlines()],
         "rounds": rounds,
-        "dotnet_tiered_compilation": False, "dotnet_processor_count": 1,
+        "dotnet_tiered_compilation": os.environ["DOTNET_TieredCompilation"] == "1",
+        "dotnet_processor_count": 1,
     }
 
 
@@ -292,6 +305,11 @@ def main():
     scope.add_argument("--shapes", action="store_true",
                        help="time SOAP spelling and payload variations with 1024 devices")
     parser.add_argument("--extended", action="store_true", help="include Go, Java and native peers")
+    parser.add_argument("--adapter", nargs="+", metavar="NAME",
+                        choices=sorted(set().union(*ADAPTERS.values())),
+                        help="time selected adapters (e.g. rsl rsl-deny), keeping the full preflight")
+    parser.add_argument("--dotnet-tiered", action="store_true",
+                        help="enable the default .NET tiered JIT for a sensitivity comparison")
     parser.add_argument("--w3c", type=Path, help="local xmlts20130923.zip to check before timing")
     parser.add_argument("--check", action="store_true", help="verification only")
     args = parser.parse_args()
@@ -309,12 +327,14 @@ def main():
         work = Path(directory)
         os.environ.update(DOTNET_CLI_TELEMETRY_OPTOUT="1", DOTNET_NOLOGO="1",
                           DOTNET_CLI_WORKLOAD_UPDATE_NOTIFY_DISABLE="1", DOTNET_CLI_HOME=directory,
-                          DOTNET_TieredCompilation="0", DOTNET_PROCESSOR_COUNT="1")
+                          DOTNET_TieredCompilation="1" if args.dotnet_tiered else "0",
+                          DOTNET_PROCESSOR_COUNT="1")
         workers = build(work)
         info = metadata(args.cpu, args.rounds)
         if args.extended:
             workers.update(build_peers(work, info))
-        info.update(rows=args.rows, shapes=args.shapes, extended=args.extended, check_only=args.check)
+        info.update(rows=args.rows, shapes=args.shapes, adapters=args.adapter,
+                    extended=args.extended, check_only=args.check)
         (args.out / "environment.json").write_text(json.dumps(info, indent=2) + "\n")
         os.sched_setaffinity(0, {args.cpu})
         workloads = list(cases(workers["rsl"], args.extended))
@@ -324,12 +344,16 @@ def main():
             workloads.extend(selected)
         else:
             selected = [w for w in workloads if not args.rows or w.rows in args.rows]
+        try:
+            timed, selected = select_adapters(workers, selected, args.adapter)
+        except ValueError as e:
+            parser.error(str(e))
         preflight(workers, workloads, args.out, work / "wsdl/client")
         if args.w3c:
             conformance.check(args.w3c, workers["rsl"], args.out)
         print("Verified all fixtures and required probes", flush=True)
         if not args.check:
-            measure(workers, selected, args, work, info["siblings"])
+            measure(timed, selected, args, work, info["siblings"])
 
 
 if __name__ == "__main__":

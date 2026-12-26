@@ -32,6 +32,17 @@ Use `--warmups`, `--samples` and `--rounds` for controlled repeats. A quick
 smoke run with `--rounds 1 --warmups 1 --samples 3` verifies the pipeline
 but cannot estimate a tail.
 
+To investigate a rare event, keep the preflight and increase only the
+relevant sample counts. The following run gathers 10,000 observations
+per large Rust case. Include `--extended` when selecting any optional
+adapter. All primary toolchains are still required.
+
+```bash
+set -euo pipefail
+python3 -B "$suite/run.py" --out "$out/long" --adapter rsl rsl-deny \
+    --rows 12000 20000 --samples 2000
+```
+
 ### Isolate content-dependent costs
 
 Run `python3 -B "$suite/run.py" --shapes --out "$out/shapes"` separately.
@@ -50,6 +61,20 @@ names for each input shape. It can also run with `--extended`.
   puts the entire extra ASCII payload in the first model. These cases
   separate equal wire length from equal field length or equal work.
 
+### Check the effect of .NET compilation settings
+
+The primary comparison disables tiered compilation. To time the .NET
+worker with [tiering enabled](https://learn.microsoft.com/en-us/dotnet/core/runtime-config/compilation#tiered-compilation),
+the runtime default, use the same CPU, inputs and warmups. Compare the
+`dotnet` rows in the two output directories. The control runs separately,
+so repeat small differences before drawing conclusions.
+
+```bash
+set -euo pipefail
+python3 -B "$suite/run.py" --adapter dotnet --dotnet-tiered --out "$out/tiered"
+python3 -B "$suite/run.py" --adapter dotnet --dotnet-tiered --shapes --out "$out/tiered-shapes"
+```
+
 ## Add coverage independently
 
 * `--w3c /path/to/xmlts20130923.zip` checks a local, hash-pinned
@@ -59,8 +84,10 @@ names for each input shape. It can also run with `--extended`.
   RSL's event reader through EOF, indexed document and Python's namespace-aware
   Expat must agree with each expected acceptance. The catalog's `invalid`
   means a validity failure, so well-formed examples in that class are accepted.
-  This checks acceptance on 265 inputs (68 accepted, 197 rejected). It covers
-  neither all of XML nor data-model equivalence.
+  All 68 accepted cases are in that class. The other 197 must be rejected.
+  No catalog cases marked `valid` survive these filters. Positive binding
+  checks come from the generated fixtures and interoperability tests. The
+  265 verdicts do not establish full XML conformance or data-model equivalence.
 * `--extended` adds Go's `encoding/xml`, JAXB RI, the JDK StAX reader, Expat,
   libxml2 (reader, SAX2, DOM) and pugixml. Provide Go, a JDK with
   `jdk.compiler`, development packages for `expat`, `libxml-2.0` and
@@ -191,7 +218,8 @@ one-row JAXB reads. See [the measurements](RESULTS.md) for the diagnostic
 repeat and the resulting change in methodology.
 
 * `environment.json` records revision, dirty state, host, CPU, tool versions
-  and run selection. .NET uses one processor with tiered compilation disabled.
+  and run selection. .NET uses one processor with tiered compilation disabled
+  unless `--dotnet-tiered` is given.
   Go uses one processor. Java uses one processor, serial GC, a 256–512 MiB
   heap and synchronous compilation (`-Xbatch`).
 * `summary.csv` pools individual calls, including every slow one. Look at the
