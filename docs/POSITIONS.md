@@ -57,3 +57,10 @@ Use `Label::literal(bytes)` and `Label::pointer(target)` to construct labels wit
 | --- | --- | --- | --- |
 | `soap::decode::<Report>(wire)?` returns `Reply::Success(Report)` or `Reply::Fault(Fault)` after one complete SOAP 1.2 reply. `.checked(Report::validate)?` checks only success before commit. | Firm | 1 | [Response boundary](../protocols/application/soap/DESIGN.md#3-response-boundary) |
 | `Receiver::new().role(uri).decode_with::<Report, Trace>(wire, check)?` checks targeted typed headers. Unsupported mandatory blocks prevent body dispatch. No public intermediate states. | Firm | 1 | [Targeted headers](../protocols/application/soap/DESIGN.md#2-targeted-header-blocks) |
+
+# BTF layout study
+
+| Position | Confidence | Revisions | Evidence |
+| --- | --- | --- | --- |
+| Resolve each struct once with `unique_struct`. Query `member` and `size_bytes` on that view and request `byte_offset()` explicitly. | Working | 1 | [Prototype lookup](btf-study.md#prototype-lookup) |
+| Prototype a standalone BTF reader that preserves type identity and bit layout. Require a unique match and an ordinary byte-aligned member for byte lookup. Keep CO-RE relocation separate. | Exploring | 0 | [Kernel census and compiler comparison](btf-study.md) |
