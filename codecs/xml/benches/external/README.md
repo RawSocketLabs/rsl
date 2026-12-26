@@ -65,15 +65,24 @@ names for each input shape. It can also run with `--extended`.
 
 The primary comparison disables tiered compilation. To time the .NET
 worker with [tiering enabled](https://learn.microsoft.com/en-us/dotnet/core/runtime-config/compilation#tiered-compilation),
-the runtime default, use the same CPU, inputs and warmups. Compare the
-`dotnet` rows in the two output directories. The control runs separately,
-so repeat small differences before drawing conclusions.
+the runtime default, use the same CPU and inputs. Compare the `dotnet`
+rows in the two output directories. The control runs separately, so
+repeat small differences before drawing conclusions.
 
 ```bash
 set -euo pipefail
 python3 -B "$suite/run.py" --adapter dotnet --dotnet-tiered --out "$out/tiered"
 python3 -B "$suite/run.py" --adapter dotnet --dotnet-tiered --shapes --out "$out/tiered-shapes"
 ```
+
+With tiering on, each .NET worker completes both the normal warmup count
+and at least five seconds of warmup before measuring. A fixed count
+alone allowed method promotion to occur during some measured rounds.
+An explicit `--warmups N` requests exactly N warmups, disabling that floor.
+For example, add `--rows 20000 --warmups 75` to reproduce the initial
+large-report control. Keep both sets of measurements when diagnosing a
+short-lived program. Check the first and last quarter medians even with
+the longer warmup. No fixed duration guarantees a stable JIT.
 
 ## Add coverage independently
 
@@ -212,7 +221,7 @@ compilation can still occur inside a call.
 | 12,000 | 125 | 200 | 1,000 |
 | 20,000 | 75 | 200 | 1,000 |
 
-Use the same warmup count for every adapter in a case. With just 500
+The main run uses the same warmup count for every adapter in a case. With just 500
 warmups the first run included a JVM compilation stall near two seconds on
 one-row JAXB reads. See [the measurements](RESULTS.md) for the diagnostic
 repeat and the resulting change in methodology.
@@ -237,8 +246,10 @@ repeat and the resulting change in methodology.
   coinciding with a generation 0 collection, including higher collections.
   Coincidence is evidence for further investigation. Blank counters mean
   unavailable.
-* `processes.csv` records warmups, sample count, median, maximum, switches,
-  page faults and peak resident KiB from GNU time. The summary takes the maximum
+* `processes.csv` records actual warmups, sample count, median and maximum.
+  The medians of the first and last quarters show drift within a round
+  when each quarter includes at least five calls. GNU time supplies
+  switches, page faults and peak resident KiB. The summary takes the maximum
   process peak. This includes runtime, input, setup, warmup, allocator and
   sample buffers. Process totals include printing and cannot attribute a
   particular spike. When available, sibling busy and total ticks from

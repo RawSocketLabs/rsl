@@ -7,10 +7,26 @@ from unittest.mock import patch
 
 from fixtures import Case, D, S, probes, shapes
 from run import iterations, select_adapters, sibling_ticks, siblings, terminate, timed_command
-from timings import Sample, read_samples, summarize
+from timings import Sample, quarter_medians, read_samples, read_warmups, summarize
 
 
 class TimingTests(unittest.TestCase):
+    def test_actual_warmup_count_cannot_displace_the_first_sample(self):
+        data = b"1 10 0 0 0 0\n"
+        count, records = read_warmups(b"warmups 412\n" + data, 125)
+        self.assertEqual(count, 412)
+        self.assertEqual(read_samples(records, 1, True)[0].ns, 1)
+        for header in (b"", b"warmups 124\n", b"warmups 125 extra\n", b"wrong 125\n"):
+            with self.assertRaises(ValueError):
+                read_warmups(header + data, 125)
+
+    def test_drift_is_visible_when_pooled_medians_hide_a_tier_transition(self):
+        calls = [Sample(200)] * 10 + [Sample(100)] * 10
+        self.assertEqual(summarize([calls, calls[::-1]])["median_ns"], 150)
+        self.assertEqual(quarter_medians(calls), (200, 100))
+        self.assertEqual(quarter_medians(calls[::-1]), (100, 200))
+        self.assertEqual(quarter_medians(calls[:19]), (None, None))
+
     def test_smaller_cases_sample_more_documents_and_overrides_apply(self):
         for rows in (1, 1024, 12000, 20000):
             self.assertEqual(iterations(rows, 12, 42), (12, 42))

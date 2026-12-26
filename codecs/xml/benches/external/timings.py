@@ -14,6 +14,15 @@ class Sample(NamedTuple):
     pause_ns: int | None = None
 
 
+def read_warmups(output, requested):
+    """Tiered .NET reports its actual warmup count before its timing records."""
+    header, _, data = output.partition(b"\n")
+    label, count = header.split()
+    if label != b"warmups" or int(count) < requested:
+        raise ValueError(f"invalid warmup record {header!r}")
+    return int(count), data
+
+
 def read_samples(output, count, managed):
     lines = output.splitlines()
     if len(lines) != count or count <= 0:
@@ -31,6 +40,14 @@ def percentile(ordered, percent):
     """Nearest rank. Require at least five observations beyond that rank."""
     rank = ceil(percent * len(ordered) / 100)
     return ordered[rank - 1] if len(ordered) - rank >= 5 else None
+
+
+def quarter_medians(samples):
+    """Show within-process drift even when every round has a similar median."""
+    n = len(samples) // 4
+    if n < 5:
+        return None, None
+    return median(s.ns for s in samples[:n]), median(s.ns for s in samples[-n:])
 
 
 def summarize(rounds):

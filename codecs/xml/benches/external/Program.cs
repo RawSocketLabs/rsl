@@ -42,6 +42,7 @@ public class Device
 
 static class Program
 {
+    static int minimumWarmupMs;
     static readonly XmlReaderSettings Input = new() { DtdProcessing = DtdProcessing.Prohibit };
     static readonly XmlWriterSettings Output = new()
     {
@@ -86,8 +87,16 @@ static class Program
     static void Measure<T>(Func<T> operation, int warmups, int samples)
     {
         var data = new (long ns, long bytes, int gen0, int gen1, int gen2, long pauseNs)[samples];
-        for (int i = 0; i < warmups; ++i)
+
+        // A count alone can end before the tiered JIT promotes hot methods.
+        long started = Stopwatch.GetTimestamp();
+        int warmed = 0;
+        while (warmed < warmups || (minimumWarmupMs > 0 &&
+               Stopwatch.GetElapsedTime(started).TotalMilliseconds < minimumWarmupMs))
+        {
             GC.KeepAlive(operation());
+            ++warmed;
+        }
         for (int i = 0; i < samples; ++i)
         {
             var collections = (GC.CollectionCount(0), GC.CollectionCount(1), GC.CollectionCount(2));
@@ -105,13 +114,16 @@ static class Program
                        (GC.GetTotalPauseDuration() - pause).Ticks * 100);
             GC.KeepAlive(result);
         }
+        if (minimumWarmupMs > 0)
+            Console.WriteLine($"warmups {warmed}");
         foreach (var s in data)
             Console.WriteLine($"{s.ns} {s.bytes} {s.gen0} {s.gen1} {s.gen2} {s.pauseNs}");
     }
 
     static int Main(string[] args)
     {
-        if (args.Length != 4) return 2;
+        if (args.Length is not (4 or 5)) return 2;
+        minimumWarmupMs = args.Length == 5 ? int.Parse(args[4]) : 0;
         string mode = args[0];
         int warmups = int.Parse(args[2]), samples = int.Parse(args[3]);
         byte[] wire = new byte[int.Parse(args[1])];

@@ -17,7 +17,7 @@ from statistics import median
 
 import conformance
 from fixtures import cases, probes, shapes
-from timings import Sample, read_samples, summarize
+from timings import Sample, quarter_medians, read_samples, read_warmups, summarize
 
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[3]
@@ -250,29 +250,36 @@ def measure(workers, workloads, args, work, sibling_cpus):
         sample_csv.writerow([*keys, "round", "sample", *Sample._fields])
         process_csv.writerow([*keys, "round", "warmups", "samples", "median_ns", "max_ns",
                               "peak_kib", "involuntary_switches", "voluntary_switches",
-                              "major_faults", "minor_faults", "sibling_busy_ticks", "sibling_total_ticks"])
+                              "major_faults", "minor_faults", "sibling_busy_ticks", "sibling_total_ticks",
+                              "first_quarter_median_ns", "last_quarter_median_ns"])
         for index in range(args.rounds):
             for case in workloads:
-                warmups, count = iterations(case.rows, args.warmups, args.samples)
+                requested, count = iterations(case.rows, args.warmups, args.samples)
                 names = peers(workers, case)
                 offset = index % len(names)
                 for name in names[offset:] + names[:offset]:
                     key = case.label, case.rows, name
-                    cmd = case.argv(workers[name], warmups, count)
+                    cmd = case.argv(workers[name], requested, count)
+                    time_floor = args.dotnet_warmup_ms if name == "dotnet" else 0
+                    if time_floor:
+                        cmd.append(str(time_floor))
                     before = sibling_ticks(sibling_cpus)
-                    timeout = max(300, (warmups + count) * case.rows // 10_000)
+                    timeout = max(300, (requested + count) * case.rows // 10_000)
                     data = timed_command(cmd, case.wire, usage, timeout)
                     after = sibling_ticks(sibling_cpus)
                     ticks = (None, None)
                     if before and after and after[0] >= before[0] and after[1] > before[1]:
                         ticks = (after[0] - before[0], after[1] - before[1])
+                    warmups = requested
+                    if time_floor:
+                        warmups, data = read_warmups(data, requested)
                     samples = read_samples(data, count, name == "dotnet")
                     stats = list(map(int, usage.read_text().split()))
                     for i, sample in enumerate(samples, 1):
                         sample_csv.writerow([*key, index + 1, i, *sample])
                     process_csv.writerow([*key, index + 1, warmups, count,
                                           median(s.ns for s in samples), max(s.ns for s in samples),
-                                          *stats, *ticks])
+                                          *stats, *ticks, *quarter_medians(samples)])
                     totals.setdefault(key, []).append(samples)
                     rss[key] = max(rss.get(key, 0), stats[0])
                     raw.flush()
@@ -313,6 +320,10 @@ def main():
     parser.add_argument("--w3c", type=Path, help="local xmlts20130923.zip to check before timing")
     parser.add_argument("--check", action="store_true", help="verification only")
     args = parser.parse_args()
+
+    # With tiering on, fixed counts alone mixed different JIT tiers in one round.
+    # An explicit --warmups remains an exact count for controlled repeats.
+    args.dotnet_warmup_ms = 5000 if args.dotnet_tiered and args.warmups is None else 0
     if any(n is not None and n <= 0 for n in (args.rounds, args.samples, args.warmups)):
         parser.error("rounds, samples and warmups must be positive")
     if args.cpu not in os.sched_getaffinity(0):
@@ -334,6 +345,7 @@ def main():
         if args.extended:
             workers.update(build_peers(work, info))
         info.update(rows=args.rows, shapes=args.shapes, adapters=args.adapter,
+                    dotnet_minimum_warmup_ms=args.dotnet_warmup_ms,
                     extended=args.extended, check_only=args.check)
         (args.out / "environment.json").write_text(json.dumps(info, indent=2) + "\n")
         os.sched_setaffinity(0, {args.cpu})
