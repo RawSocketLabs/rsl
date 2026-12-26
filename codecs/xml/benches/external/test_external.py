@@ -87,10 +87,17 @@ class TimingTests(unittest.TestCase):
         self.assertEqual(row["run_median_max_ns"], 375.5)
         self.assertIsNone(row["gc_samples"])
 
+    def test_p999_requires_five_calls_above_its_exact_nearest_rank(self):
+        calls = [Sample(ns) for ns in range(1, 10_001)]
+        self.assertIsNone(summarize([calls[:4999]])["p999_ns"])
+        self.assertEqual(summarize([calls[:5000]])["p999_ns"], 4995)
+        self.assertEqual(summarize([calls[:5001]])["p999_ns"], 4996)
+        self.assertEqual(summarize([calls[:5000], calls[5000:]])["p999_ns"], 9990)
+
     def test_short_run_omits_unsupported_percentiles_and_keeps_gc_evidence(self):
         rows = read_samples(b"10 41 0 0 0 0\n20 42 1 0 0 5\n50 43 2 1 1 34\n", 3, True)
         result = summarize([rows])
-        for key in ("p90_ns", "p95_ns", "p99_ns"):
+        for key in ("p90_ns", "p95_ns", "p99_ns", "p999_ns"):
             self.assertIsNone(result[key])
         self.assertEqual(result["median_allocated_bytes"], 42)
         self.assertEqual(result["gc_samples"], 2)

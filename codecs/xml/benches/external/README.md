@@ -73,11 +73,15 @@ repeat small differences before drawing conclusions.
 set -euo pipefail
 python3 -B "$suite/run.py" --adapter dotnet --dotnet-tiered --out "$out/tiered"
 python3 -B "$suite/run.py" --adapter dotnet --dotnet-tiered --shapes --out "$out/tiered-shapes"
+
+# Rotate all primary adapters together. Obtain p99.9 for each large case.
+python3 -B "$suite/run.py" --dotnet-tiered --rows 12000 20000 \
+    --samples 2000 --out "$out/tails"
 ```
 
 With tiering on, each .NET worker completes both the normal warmup count
-and at least five seconds of warmup before measuring. A fixed count
-alone allowed method promotion to occur during some measured rounds.
+and at least 15 seconds of warmup before measuring. We observed large
+changes in speed with only a count or a five-second floor.
 An explicit `--warmups N` requests exactly N warmups, disabling that floor.
 For example, add `--rows 20000 --warmups 75` to reproduce the initial
 large-report control. Keep both sets of measurements when diagnosing a
@@ -235,7 +239,8 @@ repeat and the resulting change in methodology.
   median, median absolute deviation, p95, p99, maximum, counts at least
   2× and 5× median, calls at least 1 ms over median and the range of
   per-process medians. Nearest-rank
-  percentiles require five observations above the rank. With 1,000 calls,
+  percentiles require five observations above the rank. The p99.9 field
+  (`p999_ns`) stays empty below 5,000 calls. With 1,000 calls,
   p99 leaves **ten** calls above its rank. A single severe delay can go
   unnoticed there. A large ratio on a sub-microsecond call can also be
   small in absolute time.

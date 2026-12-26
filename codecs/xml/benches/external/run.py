@@ -321,9 +321,10 @@ def main():
     parser.add_argument("--check", action="store_true", help="verification only")
     args = parser.parse_args()
 
-    # With tiering on, fixed counts alone mixed different JIT tiers in one round.
+    # With tiering on, even five seconds of warmup left the large SOAP
+    # reader changing speed by more than 2x within a measured round.
     # An explicit --warmups remains an exact count for controlled repeats.
-    args.dotnet_warmup_ms = 5000 if args.dotnet_tiered and args.warmups is None else 0
+    args.dotnet_warmup_ms = 15_000 if args.dotnet_tiered and args.warmups is None else 0
     if any(n is not None and n <= 0 for n in (args.rounds, args.samples, args.warmups)):
         parser.error("rounds, samples and warmups must be positive")
     if args.cpu not in os.sched_getaffinity(0):

@@ -1,6 +1,5 @@
 """Raw worker protocol and distribution statistics. Never discard a slow call."""
 
-from math import ceil
 from statistics import mean, median
 from typing import NamedTuple
 
@@ -36,9 +35,9 @@ def read_samples(output, count, managed):
     return result
 
 
-def percentile(ordered, percent):
+def quantile(ordered, permille):
     """Nearest rank. Require at least five observations beyond that rank."""
-    rank = ceil(percent * len(ordered) / 100)
+    rank = (permille * len(ordered) + 999) // 1000
     return ordered[rank - 1] if len(ordered) - rank >= 5 else None
 
 
@@ -69,9 +68,10 @@ def summarize(rounds):
         "median_ns": mid,
         "mean_ns": round(mean(times), 2),
         "mad_ns": median(abs(t - mid) for t in times),
-        "p90_ns": percentile(times, 90),
-        "p95_ns": percentile(times, 95),
-        "p99_ns": percentile(times, 99),
+        "p90_ns": quantile(times, 900),
+        "p95_ns": quantile(times, 950),
+        "p99_ns": quantile(times, 990),
+        "p999_ns": quantile(times, 999),
         "max_ns": worst.ns,
         "max_over_median": round(worst.ns / mid, 3),
         "ge_2x": sum(t >= 2 * mid for t in times),
