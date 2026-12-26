@@ -140,6 +140,7 @@ impl<'de> Reader<'de> {
                 capture,
                 trace,
                 policy: overrides,
+                claimed: None,
             },
             0,
             visit,
@@ -167,6 +168,9 @@ struct Context<'de, 'r> {
 
     /// Resolved settings for this scope.
     policy: Policy,
+
+    /// Attributes already handled by an enclosing protocol.
+    claimed: Option<fn(Name<'_>) -> bool>,
 }
 
 /// Classification at the original assignment position. An explicit skip wins.
@@ -364,6 +368,11 @@ impl<'de> ElementReader<'de, '_> {
                 let known = match self.assignments.get_mut().get(position) {
                     Assignment::Excluded => continue,
                     Assignment::Known => true,
+                    Assignment::Unknown
+                        if self.context.claimed.is_some_and(|f| f(a.tag.name())) =>
+                    {
+                        continue;
+                    }
                     Assignment::Unknown => false,
                 };
                 if !known {
@@ -530,6 +539,19 @@ impl<'de> ElementReader<'de, '_> {
     #[must_use]
     pub fn value_scope(&self) -> crate::ValueScope<'_> {
         self.reader.value_scope()
+    }
+
+    /// Claim otherwise unmatched attributes for the current element and its descendants.
+    ///
+    /// Use this when an enclosing protocol handles its own attributes before
+    /// delegating to a model. Matching expanded names are exempt from unknown
+    /// attribute rejection and preservation. Explicit model fields still read
+    /// them normally. This never skips XML validation or resource limits.
+    ///
+    /// A child may replace the predicate for its own subtree. Returning to the
+    /// parent restores the parent's predicate.
+    pub fn claim_attributes(&mut self, handled: fn(Name<'_>) -> bool) {
+        self.context.claimed = Some(handled);
     }
 
     /// Inspect attributes in document order. Use `attribute` to claim a value
@@ -716,6 +738,7 @@ impl<'de> ElementReader<'de, '_> {
         let context = Context {
             input: self.context.input,
             policy: self.context.policy,
+            claimed: self.context.claimed,
             overrides: self.context.overrides,
             capture: self.context.capture.as_deref_mut(),
             trace: self.context.trace.as_deref_mut(),
