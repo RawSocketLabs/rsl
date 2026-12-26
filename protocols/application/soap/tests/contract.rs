@@ -1,6 +1,6 @@
 //! Client decisions for a correlated report. Both fixtures also pass W3C envelope XSD validation.
 mod data;
-#[path = "../examples/telemetry/model.rs"]
+#[path = "../examples/soap_telemetry/model.rs"]
 mod model;
 
 use model::{Report, SERVICE};

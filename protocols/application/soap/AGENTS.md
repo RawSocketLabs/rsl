@@ -43,12 +43,12 @@ the codec. No service callback may commit during parsing.
 `soap::decode` assumes the standard roles. `Receiver::decode_with` accepts
 service header models and a synchronous check. `Reply::checked` applies
 the service response validator. The [guide](README.md) is the crate's
-rustdoc. The [telemetry example](examples/telemetry/main.rs) shares its
+rustdoc. The [telemetry example](examples/soap_telemetry/main.rs) shares its
 model with the end-to-end tests and benchmark.
 
 ## Testing
 
-Run `cargo test -p soap`, `cargo run -p soap --example telemetry` and
+Run `cargo test -p soap`, `cargo run -p soap --example soap_telemetry` and
 `cargo clippy -p soap --all-targets -- -D warnings` for local changes.
 The `contract` suite exercises the report, fault, large batch and commit
 boundary. `headers`, `profile` and `faults` isolate processing rules,

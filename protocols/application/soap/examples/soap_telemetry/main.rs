@@ -1,5 +1,5 @@
 //! A driver commits exactly once for a matching, validated telemetry report.
-//! Run with `cargo run -p soap --example telemetry`.
+//! Run with `cargo run -p soap --example soap_telemetry`.
 mod model;
 
 use model::{Report, receive};

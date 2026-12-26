@@ -128,7 +128,7 @@ are decoded. The callback must implement the semantics of **every**
 recognized mandatory block. Keep it and all model decoders free of side
 effects. Later XML, body or suffix errors still invalidate the message.
 
-Run `cargo run -p soap --example telemetry` for the complete driver,
+Run `cargo run -p soap --example soap_telemetry` for the complete driver,
 including strict payload mapping, count and sequence checks, a delayed
 response and a multilingual fault. It commits the entire batch once.
 

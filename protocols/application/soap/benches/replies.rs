@@ -6,7 +6,7 @@
 
 #[path = "../tests/data/mod.rs"]
 mod data;
-#[path = "../examples/telemetry/model.rs"]
+#[path = "../examples/soap_telemetry/model.rs"]
 mod model;
 
 use model::Report;
