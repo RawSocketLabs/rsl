@@ -70,8 +70,40 @@ impl<'de> Reader<'de> {
     /// Consume a fresh reader, using its configured limits.
     /// # Errors
     /// Requires exactly one matching root and a valid document suffix.
-    pub fn decode_exact<T: XmlDecode<'de> + XmlElement>(mut self) -> Result<T, E> {
-        self.document(Policy::default(), None, None)
+    pub fn decode_exact<T: XmlDecode<'de> + XmlElement>(self) -> Result<T, E> {
+        self.visit_root(decode_named::<T>)
+    }
+
+    /// Read one complete document using caller state to interpret its root.
+    ///
+    /// The visitor chooses which expanded names to accept. Use
+    /// [`ElementReader::decode`] to dispatch by a model's own identity.
+    /// The result can borrow the input. Keep the visitor free of side effects
+    /// because closing markup or the document suffix can still invalidate it.
+    ///
+    /// ```
+    /// use xml::{DecodeError, Reader};
+    ///
+    /// let expected_id = "42";
+    /// let reply = br#"<Reply id="42"><Status>OK</Status></Reply>"#;
+    /// let status: &str = Reader::new(reply).visit_root(|root| {
+    ///     if root.name() != "Reply".into() || root.attribute::<&str>("id")? != expected_id {
+    ///         return Err(DecodeError::Unexpected);
+    ///     }
+    ///     root.value("Status")
+    /// })?;
+    /// assert_eq!(status, "OK");
+    /// # Ok::<(), DecodeError>(())
+    /// ```
+    ///
+    /// # Errors
+    /// Requires a fresh reader and a single root. Propagates visitor errors,
+    /// unconsumed content, malformed XML and limit violations.
+    pub fn visit_root<T>(
+        mut self,
+        visit: impl FnOnce(&mut ElementReader<'de, '_>) -> Result<T, E>,
+    ) -> Result<T, E> {
+        self.visit_document(Policy::default(), None, None, visit)
     }
 
     pub(crate) fn document<T: XmlDecode<'de> + XmlElement>(
@@ -79,6 +111,16 @@ impl<'de> Reader<'de> {
         overrides: Policy,
         capture: Option<&mut Capture<'de>>,
         trace: Option<&mut Trace>,
+    ) -> Result<T, E> {
+        self.visit_document(overrides, capture, trace, decode_named::<T>)
+    }
+
+    fn visit_document<T>(
+        &mut self,
+        overrides: Policy,
+        capture: Option<&mut Capture<'de>>,
+        trace: Option<&mut Trace>,
+        visit: impl FnOnce(&mut ElementReader<'de, '_>) -> Result<T, E>,
     ) -> Result<T, E> {
         if !self.at_start() {
             return Err(E::Unexpected);
@@ -100,7 +142,7 @@ impl<'de> Reader<'de> {
                 policy: overrides,
             },
             0,
-            decode_named::<T>,
+            visit,
         )?;
 
         // The low-level reader validates the prolog and everything after the root.

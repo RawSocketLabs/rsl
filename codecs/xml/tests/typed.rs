@@ -127,6 +127,69 @@ fn typed_envelope_and_choice() {
 }
 
 #[test]
+fn root_visitor_keeps_input_borrows_and_inherited_bindings() {
+    let input = br#"<?xml version="1.0"?><Reply id="42" xmlns:d="urn:device">
+        <d:SetName>rooftop</d:SetName>
+    </Reply><!--end-->"#;
+    let expected = String::from("42");
+    let (id, command) = Reader::new(input)
+        .visit_root(|root| {
+            let id: &str = root.attribute("id")?;
+            if id != expected {
+                return Err(DecodeError::Unexpected);
+            }
+            Ok((id, root.child::<Command>()?))
+        })
+        .unwrap();
+    assert!(input.as_ptr_range().contains(&id.as_ptr()));
+    assert!(matches!(
+        command,
+        Command::SetName(Cow::Borrowed("rooftop"))
+    ));
+}
+
+#[test]
+fn root_visitor_checks_the_whole_document_and_preserves_errors() {
+    let mut advanced = Reader::new(b"<Reply><Child/></Reply>");
+    advanced.next_event().unwrap();
+    assert_eq!(
+        advanced.visit_root(|_| panic!("already started")),
+        Err::<(), _>(DecodeError::Unexpected)
+    );
+    assert_eq!(
+        Reader::new(b"<Reply/>").visit_root(|_| Err::<(), _>(DecodeError::Ambiguous)),
+        Err(DecodeError::Ambiguous)
+    );
+    for input in [
+        "<Reply><Unclaimed/></Reply>",
+        "<Reply>non-whitespace</Reply>",
+        "<Reply/><Extra/>",
+        "<Reply/><!--",
+        "<Reply>",
+    ] {
+        assert!(
+            Reader::from_text(input).visit_root(|_| Ok(())).is_err(),
+            "{input}"
+        );
+    }
+    let limits = Limits {
+        elements: 1,
+        ..Limits::default()
+    };
+    let result = Reader::with_limits(b"<Reply><Child/></Reply>", limits).visit_root(|root| {
+        assert_eq!(root.name(), "Reply".into());
+        root.skip()
+    });
+    assert!(matches!(
+        result,
+        Err(DecodeError::Xml(xml::Error {
+            kind: ErrorKind::Limit,
+            ..
+        }))
+    ));
+}
+
+#[test]
 fn borrowing_and_transformed_text() {
     let a = xml::from_str::<Command>("<SetName xmlns='urn:device'>abc</SetName>").unwrap();
     assert!(matches!(a, Command::SetName(Cow::Borrowed("abc"))));
