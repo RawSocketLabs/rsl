@@ -60,14 +60,16 @@ references and markup.
 | Transport supplies an XML byte count | `stream.next_exact::<Message>(len)?` |
 | Consume on match, retry another model on error | `stream.try_next::<Message>()` |
 | Query a few values after validating the document | `Document::parse` |
+| Dispatch a complete root with caller state and scoped attributes | `Reader::visit_root` and `ElementReader::claim_attributes` |
 | Mixed content or a custom transformation | `Reader::next_event` and `Writer` |
 | A domain-specific scalar | `XmlDecodeValue` and `XmlEncodeValue` |
 
 XML 1.0 input must be UTF-8. DTDs, external entities and alternate encodings
-are unsupported. The codec does not validate schemas, implement SOAP header
-processing, bind HTTP, verify signatures or canonicalize documents. Enforce
-operation-specific rules after decoding. For example, check fault code
-membership and required languages in the SOAP layer.
+are unsupported. The codec does not validate schemas, bind HTTP, verify
+signatures or canonicalize documents. For SOAP 1.2 document/literal replies,
+the [SOAP receiver](../../protocols/application/soap/README.md) processes
+mandatory headers and faults before returning a typed response. Apply
+service-specific rules with `Reply::checked` before committing records.
 
 ## Review and verify
 

@@ -13,8 +13,8 @@ independently-versioned crate. Network protocols are organized by OSI layer (`li
 `network/` → `transport/` → `session/` → `application/`); local kernel/userspace protocols
 live under `system/` rather than being forced into a fictitious OSI layer. `examples/` is not a
 layer: it is `protocol-examples`, the unpublished crate of runnable dual-use examples that
-compose packets across the stack and inject them through `rawsock`. The wire codec
-throughout is [`bnb`](../codecs/bitsandbytes/) (published as `bitsandbytes`) — its
+compose packets across the stack and inject them through `rawsock`. SOAP uses the
+[XML codec](../codecs/xml/). The binary wire codec is [`bnb`](../codecs/bitsandbytes/) (published as `bitsandbytes`) — its
 `#[bin]` whole-message macro plus integer-backed bitfields / arbitrary-width ints / enums /
 flag-sets. See [`DESIGN.md`](DESIGN.md) for the rationale and [`ROADMAP.md`](ROADMAP.md) for
 what's built and what's next.
@@ -139,6 +139,7 @@ corpus name once compliance tracking is wired.
 | `application/dns` | application | functional (codec + UDP/TCP resolver client) | `dns` (RFC 1034/1035) |
 | `application/rtltcp` | application | functional (greeting + command codec, blocking client) | — (no RFC) |
 | `application/http1` | application | dev (request encoding, a sans-I/O response decoder for `Content-Length`, chunked and read-to-close framing, and a blocking exchange; hand-rolled, not on bnb) | `http1` (RFC 9112) |
+| `application/soap` | application | functional (SOAP 1.2 document/literal reply receiver, mandatory headers and typed faults over the XML codec) | `soap12-part1` (W3C, second edition) |
 | `application/cookie` | application | dev (`Set-Cookie` parsing and a one-host jar with path matching and expiry; no `Domain` handling; hand-rolled, not on bnb) | `cookie` (RFC 6265) |
 | `application/sangfor/atrust-sig` (`sangfor-atrust-sig`) | application | functional (the pure primitives of the aTrust client: sign key, anti-MITM checks, secret encryption, identifiers; matches the specification's vectors, unverified against a gateway) | — (no public standard; `application/sangfor/SPEC-atrust.md`) |
 | `application/sangfor/atrust-wire` (`sangfor-atrust-wire`) | application | wire layer (tunnel session authentication and the TCP tunnel handshake and frame header; matches the specification's vectors, unverified against a node; L3 frames not written) | — (no public standard; `application/sangfor/SPEC-atrust.md`) |

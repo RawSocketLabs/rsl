@@ -50,3 +50,10 @@ Use `Label::literal(bytes)` and `Label::pointer(target)` to construct labels wit
 | `#[xml(boolean = Boolean::NonZero)]` opts into signed decimal input and 0/1 output. `Numeric` and `Text` select strict spellings. Directional overrides win and unannotated booleans stay unchanged. | Firm | 2 | [Field-level booleans](../codecs/xml/DESIGN.md#field-level-booleans) |
 | Opt-in `std` adapters separate finite documents from persistent streams and retain direct vector encoding. | Firm | 1 | [Blocking readers and writers](../codecs/xml/DESIGN.md#blocking-readers-and-writers) |
 | Optional `tokio` adds `xml::from_async_reader`, `xml::to_async_writer` and `read_next_async` on streams. Framed reads retain progress, record callers finish explicitly, and resumable writes keep a caller-owned suffix. | Firm | 2 | [Native asynchronous I/O](../codecs/xml/DESIGN.md#native-asynchronous-io) |
+
+# SOAP reply API positions
+
+| Position | Confidence | Revisions | Evidence |
+| --- | --- | --- | --- |
+| `soap::decode::<Report>(wire)?` returns `Reply::Success(Report)` or `Reply::Fault(Fault)` after one complete SOAP 1.2 reply. `.checked(Report::validate)?` checks only success before commit. | Firm | 1 | [Response boundary](../protocols/application/soap/DESIGN.md#3-response-boundary) |
+| `Receiver::new().role(uri).decode_with::<Report, Trace>(wire, check)?` checks targeted typed headers. Unsupported mandatory blocks prevent body dispatch. No public intermediate states. | Firm | 1 | [Targeted headers](../protocols/application/soap/DESIGN.md#2-targeted-header-blocks) |

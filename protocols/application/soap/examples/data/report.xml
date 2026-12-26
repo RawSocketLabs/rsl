@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<env:Envelope xmlns:env="http://www.w3.org/2003/05/soap-envelope"
+              xmlns:t="urn:example:telemetry:v1"
+              xmlns:h="urn:example:headers" xmlns:v="urn:example:vendor">
+  <env:Header>
+    <v:Trace env:role="urn:relay" env:mustUnderstand="true">relay-184</v:Trace>
+    <h:Trace env:role="urn:telemetry" env:mustUnderstand="1">report-42</h:Trace>
+    <v:Timing units="us">205</v:Timing>
+  </env:Header>
+  <env:Body>
+    <t:Report sequence="42" count="3">
+      <t:Reading sensor="roof &amp; east" milliCelsius="-3250"/>
+      <t:Reading sensor="乾燥室" milliCelsius="20875"/>
+      <t:Reading sensor="rack-1" milliCelsius="22400"/>
+    </t:Report>
+  </env:Body>
+</env:Envelope>
