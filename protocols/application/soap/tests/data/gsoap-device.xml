@@ -1,0 +1,2 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<SOAP-ENV:Envelope xmlns:SOAP-ENV="http://www.w3.org/2003/05/soap-envelope" xmlns:SOAP-ENC="http://www.w3.org/2003/05/soap-encoding" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xmlns:xsd="http://www.w3.org/2001/XMLSchema" xmlns:d="urn:example:inventory:v1"><SOAP-ENV:Body><d:Device id="37"><d:Model>測定器 &amp; Field 📡</d:Model><d:SerialNumber>4294967295</d:SerialNumber><d:Enabled>true</d:Enabled></d:Device></SOAP-ENV:Body></SOAP-ENV:Envelope>

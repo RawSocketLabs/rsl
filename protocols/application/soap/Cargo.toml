@@ -1,0 +1,22 @@
+[package]
+name = "soap"
+version = "0.1.0"
+description = "Receive typed SOAP 1.2 document/literal replies and faults"
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version = "1.100"
+publish = false
+
+[lints]
+workspace = true
+
+[dependencies]
+xml.workspace = true
+
+[dev-dependencies]
+xml = { workspace = true, features = ["derive"] }
+
+[[bench]]
+name = "replies"
+harness = false

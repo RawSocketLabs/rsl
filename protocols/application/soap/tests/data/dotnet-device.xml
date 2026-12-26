@@ -1,0 +1,1 @@
+<s:Envelope xmlns:d="urn:example:inventory:v1" xmlns:s="http://www.w3.org/2003/05/soap-envelope"><s:Body><d:Device id="37"><d:Model>測定器 &amp; Field 📡</d:Model><d:SerialNumber>4294967295</d:SerialNumber><d:Enabled>true</d:Enabled></d:Device></s:Body></s:Envelope>
