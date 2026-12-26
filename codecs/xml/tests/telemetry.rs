@@ -118,6 +118,44 @@ fn fault_codes_survive_prefix_changes() {
 }
 
 #[test]
+fn closed_driver_rejects_unmodeled_headers_and_foreign_reply_names() {
+    let fault = std::str::from_utf8(FAULT).unwrap();
+    let header = format!(
+        r#"<s:Header><v:Trace xmlns:v="{SERVICE}" s:mustUnderstand="true">7</v:Trace></s:Header>"#
+    );
+    let with_header = fault.replace("<s:Body>", &format!("{header}<s:Body>"));
+    let closed = Envelope::decoder()
+        .extensions(ExtensionPolicy::Deny)
+        .build()
+        .unwrap();
+    let expected = closed.decode_exact(FAULT).unwrap();
+    assert_eq!(
+        Envelope::decode_exact(with_header.as_bytes()).unwrap(),
+        expected
+    );
+    let err = closed.decode_exact(with_header.as_bytes()).unwrap_err();
+    assert_eq!(err.unknown_name(with_header.as_bytes()), Some("s:Header"));
+
+    // Change only the variant name. Code, Reason and the QName remain in scope.
+    let foreign = fault
+        .replace("<s:Fault>", r#"<v:Fault xmlns:v="urn:other">"#)
+        .replace("</s:Fault>", "</v:Fault>");
+    assert!(closed.decode_exact(foreign.as_bytes()).is_err());
+}
+
+#[test]
+fn fault_and_success_cannot_share_the_single_reply_wrapper() {
+    let fault = std::str::from_utf8(FAULT).unwrap();
+    let report = format!(r#"<Report xmlns="{SERVICE}" sequence="7"/>"#);
+    for mixed in [
+        fault.replace("<s:Fault>", &format!("{report}<s:Fault>")),
+        fault.replace("</s:Fault>", &format!("</s:Fault>{report}")),
+    ] {
+        assert!(Envelope::decode_exact(mixed.as_bytes()).is_err(), "{mixed}");
+    }
+}
+
+#[test]
 fn every_split_of_two_frames_preserves_message_boundaries() {
     let input = [REPORT, FAULT].concat();
     let expected = [

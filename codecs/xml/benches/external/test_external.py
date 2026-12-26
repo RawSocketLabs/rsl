@@ -1,0 +1,105 @@
+"""Regression tests for benchmark integrity. No SDK, timers or network required."""
+
+import subprocess
+import signal
+import unittest
+from unittest.mock import patch
+
+from fixtures import Case, D, S, probes
+from run import iterations, timed_command
+from timings import Sample, read_samples, summarize
+
+
+class TimingTests(unittest.TestCase):
+    def test_smaller_cases_sample_more_documents_and_overrides_apply(self):
+        for rows in (1, 1024, 12000, 20000):
+            self.assertEqual(iterations(rows, 12, 42), (12, 42))
+        self.assertGreater(iterations(1, None, None)[1], iterations(1024, None, None)[1])
+        self.assertGreater(iterations(1024, None, None)[1], iterations(12000, None, None)[1])
+
+    def test_timeout_stops_the_entire_timing_process_group(self):
+        with patch("run.subprocess.Popen") as spawn, patch("run.os.killpg") as kill:
+            proc = spawn.return_value.__enter__.return_value
+            proc.communicate.side_effect = [subprocess.TimeoutExpired("peer", 5), (b"", None)]
+            with self.assertRaises(subprocess.TimeoutExpired):
+                timed_command(["peer"], b"data", "usage", 5)
+            self.assertTrue(spawn.call_args.kwargs["start_new_session"])
+            kill.assert_called_once_with(proc.pid, signal.SIGKILL)
+
+    def test_single_extreme_survives_when_p99_hides_it(self):
+        runs = [[Sample(100)] * 200 for _ in range(5)]
+        runs[3][17] = Sample(50000)
+        row = summarize(runs)
+        self.assertEqual(row["n"], 1000)
+        self.assertEqual(row["p99_ns"], 100)
+        self.assertEqual(row["max_ns"], 50000)
+        self.assertEqual(row["max_over_median"], 500)
+        self.assertEqual((row["ge_2x"], row["ge_5x"]), (1, 1))
+        self.assertEqual((row["worst_round"], row["worst_sample"]), (4, 18))
+
+    def test_pool_individual_calls_and_expose_a_slow_round(self):
+        row = summarize([[Sample(ns) for ns in range(start, start + 250)]
+                         for start in (1, 251)])
+        self.assertEqual(row["median_ns"], 250.5)
+        self.assertEqual(row["mad_ns"], 125)
+        self.assertEqual(row["p90_ns"], 450)
+        self.assertEqual(row["p95_ns"], 475)
+        self.assertEqual(row["p99_ns"], 495)
+        self.assertEqual(row["run_median_min_ns"], 125.5)
+        self.assertEqual(row["run_median_max_ns"], 375.5)
+        self.assertIsNone(row["gc_samples"])
+
+    def test_short_run_omits_unsupported_percentiles_and_keeps_gc_evidence(self):
+        rows = read_samples(b"10 41 0 0 0 0\n20 42 1 0 0 5\n50 43 2 1 1 34\n", 3, True)
+        result = summarize([rows])
+        for key in ("p90_ns", "p95_ns", "p99_ns"):
+            self.assertIsNone(result[key])
+        self.assertEqual(result["median_allocated_bytes"], 42)
+        self.assertEqual(result["gc_samples"], 2)
+        self.assertEqual(result["gc_ge_2x"], 1)
+        self.assertEqual(result["worst_sample_gc_pause_ns"], 34)
+
+    def test_incomplete_or_malformed_results_stop_the_run(self):
+        for data in (b"", b"1\n", b"0\n1", b"-1\n2", b"1\n2\n3", b"1\nbad", b"1\n2 3"):
+            with self.subTest(data=data), self.assertRaises(ValueError):
+                read_samples(data, 2, False)
+        for data in (b"1", b"2 -1 0 0 0 0", b"2 2 2 2 2 2 2"):
+            with self.subTest(data=data), self.assertRaises(ValueError):
+                read_samples(data, 1, True)
+        for rounds in ([], [[]], [[Sample(1)], []]):
+            with self.subTest(rounds=rounds), self.assertRaises(ValueError):
+                summarize(rounds)
+
+
+class FixtureTests(unittest.TestCase):
+    def setUp(self):
+        wire = (b'<s:Envelope ' + S + b' ' + D + b'><s:Body><d:Device id="37">'
+                b'<d:Model>Field &amp; Lab 0</d:Model><d:SerialNumber>100000</d:SerialNumber>'
+                b'<d:Enabled>true</d:Enabled></d:Device></s:Body></s:Envelope>')
+        self.case = Case("soap-read", 1, wire, wire)
+
+    def test_all_probes_are_distinct_and_change_the_input(self):
+        variants = list(probes(self.case))
+        self.assertEqual(len(set(p[0] for p in variants)), len(variants))
+        self.assertEqual(len(set(p[1] for p in variants) | {self.case.wire}), len(variants) + 1)
+
+    def test_only_the_root_declaration_order_is_flexible(self):
+        swapped = self.case.wire.replace(S + b" " + D, D + b" " + S)
+        for result, expected in [(swapped, "match"), (swapped[:-1], "different"),
+                                 (swapped.replace(b"37", b"0"), "different"),
+                                 (swapped.replace(b"v1", b"v2"), "different")]:
+            with patch("subprocess.run", return_value=subprocess.CompletedProcess([], 0, result)):
+                self.assertEqual(self.case.run(["peer"]), expected)
+
+    def test_worker_crash_is_never_a_parser_rejection(self):
+        for code, expected in ((3, "rejected"), (4, "suffix")):
+            with patch("subprocess.run", return_value=subprocess.CompletedProcess([], code)):
+                self.assertEqual(self.case.run(["peer"]), expected)
+        for code in (1, 2, -11):
+            with patch("subprocess.run", return_value=subprocess.CompletedProcess([], code)):
+                with self.assertRaises(RuntimeError):
+                    self.case.run(["peer"])
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -7,6 +7,9 @@ use serde::{Deserialize, Serialize};
 use std::{hint::black_box as bb, io::Read, time::Instant};
 use xml::xml;
 
+#[path = "external/rsl.rs"]
+mod external;
+
 /// One telemetry document with repeated, ordered children.
 #[xml]
 #[derive(Serialize, Deserialize, Debug, PartialEq)]
@@ -75,7 +78,10 @@ fn collect(input: impl Read) -> Report {
 
 /// Inspect only the numeric reading IDs while validating the XML to EOF.
 fn xml_ids(s: &str) -> (usize, u64) {
-    let mut reader = xml::Reader::from_text(s);
+    reader_ids(xml::Reader::from_text(s))
+}
+
+fn reader_ids(mut reader: xml::Reader<'_>) -> (usize, u64) {
     let mut count = 0;
     let mut sum = 0;
     while let Some(event) = reader.next_event().unwrap() {
@@ -295,8 +301,8 @@ fn inventory(s: &str, mut visit: impl FnMut(Device)) -> usize {
     stream.finish().unwrap().records
 }
 
-fn soap(time: bool) {
-    let devices = (0..12_000)
+fn inventory_fixture(count: u32) -> Envelope {
+    let devices = (0..count)
         .map(|id| Device {
             id,
             model: format!("Field & Lab {id}"),
@@ -304,17 +310,22 @@ fn soap(time: bool) {
             enabled: id % 2 == 0,
         })
         .collect();
-    let model = Envelope {
+    Envelope {
         body: Body { devices },
-    };
-    let wire = xml::Encoder::new()
+    }
+}
+
+fn inventory_encoder() -> xml::Encoder {
+    xml::Encoder::new()
         .root_prefix(SOAP, "s")
         .unwrap()
         .root_prefix(DEVICE, "d")
         .unwrap()
-        .indent(2)
-        .to_xml(&model)
-        .unwrap();
+}
+
+fn soap(time: bool) {
+    let model = inventory_fixture(12_000);
+    let wire = inventory_encoder().indent(2).to_xml(&model).unwrap();
     let s = wire.as_str();
     assert_eq!(model, xml::from_str::<Envelope>(s).unwrap());
     assert_eq!(model, quick_xml::de::from_str::<Envelope>(s).unwrap());
@@ -374,6 +385,7 @@ fn measure(rows: usize, bytes: usize, cases: &[(&str, &dyn Fn())]) {
 fn main() {
     let mut args = std::env::args().skip(1);
     match args.next().as_deref() {
+        Some("--external") => external::run(args),
         Some("--fixture") => print!("{}", fixture(LARGE).to_xml().unwrap()),
         Some("--rss") => memory(&args.next().expect("missing memory case")),
         Some("--soap") => soap(!cfg!(debug_assertions)),

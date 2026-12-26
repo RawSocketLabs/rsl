@@ -1,0 +1,288 @@
+"""Compare the XML crate with generated gSOAP C++ bindings and .NET 10 on Linux."""
+
+import argparse
+import csv
+import datetime
+import hashlib
+import json
+import os
+import platform
+import shlex
+import shutil
+import signal
+import subprocess
+import tempfile
+from pathlib import Path
+from statistics import median
+
+import conformance
+from fixtures import cases, probes
+from timings import Sample, read_samples, summarize
+
+HERE = Path(__file__).resolve().parent
+ROOT = HERE.parents[3]
+
+# Each row describes one kind of work. Never compare a count with an owned
+# model or a tree, even if all three traversed the same input bytes.
+ADAPTERS = {
+    "report-read": ("rsl", "rsl-deny", "gsoap", "dotnet", "go", "jaxb"),
+    "report-write": ("rsl", "gsoap", "dotnet", "go", "jaxb"),
+    "soap-read": ("rsl", "rsl-deny", "gsoap", "dotnet", "go", "jaxb"),
+    "soap-write": ("rsl", "gsoap", "dotnet"),
+    "ids": ("rsl", "dotnet", "go", "stax", "expat", "libxml2-reader", "libxml2-sax"),
+    "tree": ("rsl", "pugixml", "libxml2-dom"),
+}
+
+
+def output(*cmd):
+    return subprocess.check_output(cmd, cwd=ROOT, text=True).strip()
+
+
+def build(work):
+    messages = output("cargo", "build", "--locked", "--offline", "--profile", "bench",
+                      "-p", "xml", "--features", "std", "--bench", "cross_library",
+                      "--message-format=json-render-diagnostics")
+    rust = next(m["executable"] for line in messages.splitlines()
+                if (m := json.loads(line)).get("executable")
+                and m["target"]["name"] == "cross_library")
+
+    imports = os.environ.get("GSOAP_IMPORT", "/usr/share/gsoap/import")
+    subprocess.run(["soapcpp2", "-2", "-L", "-x", "-w", "-c++17", "-I" + imports,
+                    HERE / "model.h"], cwd=work, check=True)
+    flags = shlex.split(output("pkg-config", "--cflags", "--libs", "gsoap++"))
+    subprocess.run(["g++", "-std=c++23", "-O3", "-Wall", "-Wextra", "-I.",
+                    HERE / "gsoap.cpp", "soapC.cpp", *flags, "-o", "gsoap"],
+                   cwd=work, check=True)
+
+    # Keep the single-operation WSDL client separate from the bulk XML bindings.
+    client = work / "wsdl"
+    client.mkdir()
+    source = HERE / "wsdl"
+    subprocess.run(["wsdl2h", "-c++17", "-L", "-x", "-t", source / "typemap.dat",
+                    "-o", "inventory.h", source / "inventory.wsdl"], cwd=client, check=True)
+    # wsdl2h already imports soap12.h for this binding.
+    subprocess.run(["soapcpp2", "-L", "-C", "-x", "-w", "-c++17", "-I" + imports,
+                    "inventory.h"], cwd=client, check=True)
+    subprocess.run(["g++", "-std=c++17", "-O2", "-I.", source / "client.cpp", "soapC.cpp",
+                    "soapClient.cpp", *flags, "-o", "client"], cwd=client, check=True)
+
+    for name in ("ExternalXml.csproj", "Program.cs"):
+        shutil.copy(HERE / name, work)
+    subprocess.run(["dotnet", "build", "-c", "Release", "--nologo", "--disable-build-servers"],
+                   cwd=work, check=True)
+    return {"rsl": [rust, "--external"], "rsl-deny": [rust, "--external", "deny"],
+            "gsoap": [work / "gsoap"],
+            "dotnet": ["dotnet", work / "bin/Release/net10.0/ExternalXml.dll"]}
+
+
+def build_peers(work, info):
+    source = HERE / "peers"
+    packages = ["libxml-2.0", "expat", "pugixml"]
+    flags = shlex.split(output("pkg-config", "--cflags", "--libs", *packages))
+    subprocess.run(["g++", "-std=c++20", "-O3", "-Wall", "-Wextra", source / "native.cpp",
+                    *flags, "-o", "native"], check=True, cwd=work)
+    peers = {name: [work / "native", name] for name in
+             ("expat", "libxml2-reader", "libxml2-sax", "pugixml", "libxml2-dom")}
+    os.environ.update(GOMAXPROCS="1", GOTOOLCHAIN="local", GOPROXY="off")
+    subprocess.run(["go", "build", "-o", "go-xml", source / "binding.go"], check=True, cwd=work)
+    peers["go"] = [work / "go-xml"]
+    jars = []
+    for line in (source / "jars.sha256").read_text().splitlines():
+        digest, name = line.split()
+        jar = Path(os.environ["JAXB_DIR"]).resolve() / name
+        if hashlib.sha256(jar.read_bytes()).hexdigest() != digest:
+            raise ValueError(f"unexpected content for {jar}")
+        jars.append(str(jar))
+    classpath = os.pathsep.join([str(work), *jars])
+    subprocess.run(["java", "-m", "jdk.compiler/com.sun.tools.javac.Main", "-cp", classpath,
+                    "-d", work, source / "Binding.java"], cwd=work, check=True)
+    java = ["java", "-XX:ActiveProcessorCount=1", "-Xbatch", "-XX:+UseSerialGC",
+            "-Xms256m", "-Xmx512m", "-cp", classpath, "Binding"]
+    peers.update(jaxb=java, stax=java)
+    info.update({pkg: output("pkg-config", "--modversion", pkg) for pkg in packages})
+    info.update(go=output("go", "version"), java=output("java", "--version"), jaxb="4.0.6")
+    return peers
+
+
+def peers(workers, case):
+    return [name for name in ADAPTERS[case.name] if name in workers]
+
+
+def preflight(workers, workloads, directory, client):
+    for case in workloads:
+        for name in peers(workers, case):
+            semantic = case.name == "soap-read" and name in ("go", "jaxb")
+            status = case.run(workers[name], expanded_names=semantic)
+            if status != "match":
+                raise ValueError(f"{name} {case.name} rows={case.rows}: {status}")
+    base = next(c for c in workloads if c.name == "soap-read" and c.rows == 1)
+    # Missing attributes must not accidentally match a default zero in the binding.
+    base = base._replace(wire=base.wire.replace(b'id="0"', b'id="37"'),
+                         expected=base.expected.replace(b'id="0"', b'id="37"'))
+    request = subprocess.check_output([client, "request"], timeout=10)
+    for name in ("rsl-deny", "dotnet"):
+        reply = subprocess.check_output(base._replace(wire=request).argv(workers[name]),
+                                        input=request, timeout=10)
+        subprocess.run([client, "response"], input=reply, check=True, timeout=10)
+    with (directory / "probes.csv").open("w", newline="") as f:
+        writer = csv.writer(f)
+        primary = ("rsl", "rsl-deny", "gsoap", "dotnet")
+        writer.writerow(["probe", *primary])
+        for probe, wire, required in probes(base):
+            if wire == base.wire:
+                raise ValueError(f"ineffective probe {probe}")
+            case = base._replace(wire=wire)
+            if probe == "fault":
+                subprocess.run([client, "fault"], input=wire, check=True, timeout=10)
+            results = {name: case.run(workers[name]) for name in primary}
+            writer.writerow([probe, *results.values()])
+            if required and any(result != required for result in results.values()):
+                raise ValueError(f"probe {probe} expected {required}: {results}")
+            if not required and results["rsl-deny"] != (
+                    "match" if probe == "legal-epilog" else "rejected"):
+                raise ValueError(f"unexpected closed model result for {probe}: {results}")
+
+
+def metadata(cpu, rounds):
+    policy = Path(f"/sys/devices/system/cpu/cpu{cpu}/cpufreq/scaling_governor")
+    return {
+        "utc": datetime.datetime.now(datetime.timezone.utc).isoformat(),
+        "commit": output("git", "rev-parse", "HEAD"),
+        "dirty": bool(output("git", "status", "--porcelain")),
+        "system": platform.platform(),
+        "cpu": cpu,
+        "model": next((v.split(":", 1)[1].strip() for v in Path("/proc/cpuinfo").read_text()
+                       .splitlines() if v.startswith("model name")), None),
+        "governor": policy.read_text().strip() if policy.exists() else None,
+        "rust": output("rustc", "--version"),
+        "gsoap": output("pkg-config", "--modversion", "gsoap++"),
+        "compiler": output("g++", "--version").splitlines()[0],
+        "dotnet_sdk": output("dotnet", "--version"),
+        "runtimes": [line.partition(" [")[0] for line in output("dotnet", "--list-runtimes").splitlines()],
+        "rounds": rounds,
+        "dotnet_tiered_compilation": False, "dotnet_processor_count": 1,
+    }
+
+
+def iterations(rows, warmups, samples):
+    """Observe rare slow calls even on documents that take less than a microsecond."""
+    defaults = {1: (500, 10_000), 1024: (60, 1000)}
+    warm, count = defaults.get(rows, (20, 200))
+    return warmups or warm, samples or count
+
+
+def timed_command(cmd, wire, usage, timeout):
+    """Stop GNU time and its worker together if the benchmark gets stuck."""
+    argv = ["/usr/bin/time", "-o", usage, "-f", "%M %c %w %F %R", *cmd]
+    with subprocess.Popen(argv, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                          start_new_session=True) as proc:
+        try:
+            data, _ = proc.communicate(wire, timeout=timeout)
+        except (subprocess.TimeoutExpired, KeyboardInterrupt):
+            try:
+                os.killpg(proc.pid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
+            proc.communicate()
+            raise
+        if proc.returncode:
+            raise subprocess.CalledProcessError(proc.returncode, argv)
+        return data
+
+
+def measure(workers, workloads, args, work):
+    # One fresh process per adapter, size, operation and round. The RSS high
+    # water mark includes the runtime and warmup, but no other workload.
+    totals = {}
+    rss = {}
+    usage = work / "usage"
+    with ((args.out / "samples.csv").open("w", newline="") as raw,
+          (args.out / "processes.csv").open("w", newline="") as processes):
+        sample_csv = csv.writer(raw)
+        process_csv = csv.writer(processes)
+        keys = ["workload", "rows", "adapter"]
+        sample_csv.writerow([*keys, "round", "sample", *Sample._fields])
+        process_csv.writerow([*keys, "round", "warmups", "samples", "median_ns", "peak_kib", "involuntary_switches",
+                              "voluntary_switches", "major_faults", "minor_faults"])
+        for index in range(args.rounds):
+            for case in workloads:
+                warmups, count = iterations(case.rows, args.warmups, args.samples)
+                names = peers(workers, case)
+                offset = index % len(names)
+                for name in names[offset:] + names[:offset]:
+                    key = case.name, case.rows, name
+                    cmd = case.argv(workers[name], warmups, count)
+                    data = timed_command(cmd, case.wire, usage, max(300, (warmups + count) // 2))
+                    samples = read_samples(data, count, name == "dotnet")
+                    stats = list(map(int, usage.read_text().split()))
+                    for i, sample in enumerate(samples, 1):
+                        sample_csv.writerow([*key, index + 1, i, *sample])
+                    process_csv.writerow([*key, index + 1, warmups, count,
+                                          median(s.ns for s in samples), *stats])
+                    totals.setdefault(key, []).append(samples)
+                    rss[key] = max(rss.get(key, 0), stats[0])
+            raw.flush()
+            processes.flush()
+            print(f"Round {index + 1}/{args.rounds} complete", flush=True)
+
+    with (args.out / "summary.csv").open("w", newline="") as summary:
+        writer = csv.writer(summary)
+        for case in workloads:
+            size = len(case.expected if case.name.endswith("-write") else case.wire)
+            for name in peers(workers, case):
+                key = case.name, case.rows, name
+                row = summarize(totals[key])
+                if not summary.tell():
+                    writer.writerow([*keys, "bytes", "input_sha256", "peak_kib", *row])
+                writer.writerow([*key, size, hashlib.sha256(case.wire).hexdigest(), rss[key],
+                                 *row.values()])
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--out", type=Path, required=True, help="new or empty results directory")
+    parser.add_argument("--cpu", type=int, default=min(os.sched_getaffinity(0)))
+    parser.add_argument("--rounds", type=int, default=5)
+    parser.add_argument("--samples", type=int, help="override samples per process for all sizes")
+    parser.add_argument("--warmups", type=int, help="override warmup count for all sizes")
+    parser.add_argument("--rows", type=int, nargs="+", choices=[1, 1024, 12000, 20000],
+                        help="time only these sizes, still verify the entire corpus")
+    parser.add_argument("--extended", action="store_true", help="include Go, Java and native peers")
+    parser.add_argument("--w3c", type=Path, help="local xmlts20130923.zip to check before timing")
+    parser.add_argument("--check", action="store_true", help="verification only")
+    args = parser.parse_args()
+    if any(n is not None and n <= 0 for n in (args.rounds, args.samples, args.warmups)):
+        parser.error("rounds, samples and warmups must be positive")
+    if args.cpu not in os.sched_getaffinity(0):
+        parser.error("CPU outside current process affinity")
+    if args.extended and not os.environ.get("JAXB_DIR"):
+        parser.error("set JAXB_DIR to the directory containing the jars listed in peers/jars.sha256")
+    args.out.mkdir(parents=True, exist_ok=True)
+    if any(args.out.iterdir()):
+        parser.error("output directory is not empty")
+
+    with tempfile.TemporaryDirectory(prefix="xml-external-") as directory:
+        work = Path(directory)
+        os.environ.update(DOTNET_CLI_TELEMETRY_OPTOUT="1", DOTNET_NOLOGO="1",
+                          DOTNET_CLI_WORKLOAD_UPDATE_NOTIFY_DISABLE="1", DOTNET_CLI_HOME=directory,
+                          DOTNET_TieredCompilation="0", DOTNET_PROCESSOR_COUNT="1")
+        workers = build(work)
+        info = metadata(args.cpu, args.rounds)
+        if args.extended:
+            workers.update(build_peers(work, info))
+        info.update(rows=args.rows, extended=args.extended, check_only=args.check)
+        (args.out / "environment.json").write_text(json.dumps(info, indent=2) + "\n")
+        os.sched_setaffinity(0, {args.cpu})
+        workloads = list(cases(workers["rsl"], args.extended))
+        preflight(workers, workloads, args.out, work / "wsdl/client")
+        if args.w3c:
+            conformance.check(args.w3c, workers["rsl"], args.out)
+        print("Verified all fixtures and required probes", flush=True)
+        if not args.check:
+            if args.rows:
+                workloads = [w for w in workloads if w.rows in args.rows]
+            measure(workers, workloads, args, work)
+
+
+if __name__ == "__main__":
+    main()

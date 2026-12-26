@@ -1,0 +1,35 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<definitions xmlns="http://schemas.xmlsoap.org/wsdl/"
+    xmlns:xsd="http://www.w3.org/2001/XMLSchema"
+    xmlns:soap12="http://schemas.xmlsoap.org/wsdl/soap12/"
+    xmlns:d="urn:example:inventory:v1" targetNamespace="urn:example:inventory:v1">
+  <types>
+    <xsd:schema targetNamespace="urn:example:inventory:v1" elementFormDefault="qualified">
+      <xsd:element name="Device">
+        <xsd:complexType>
+          <xsd:sequence>
+            <xsd:element name="Model" type="xsd:string"/>
+            <xsd:element name="SerialNumber" type="xsd:unsignedInt"/>
+            <xsd:element name="Enabled" type="xsd:boolean"/>
+          </xsd:sequence>
+          <xsd:attribute name="id" type="xsd:unsignedInt" use="required"/>
+        </xsd:complexType>
+      </xsd:element>
+    </xsd:schema>
+  </types>
+  <message name="DeviceMessage"><part name="device" element="d:Device"/></message>
+  <portType name="Inventory">
+    <operation name="RegisterDevice">
+      <input message="d:DeviceMessage"/>
+      <output message="d:DeviceMessage"/>
+    </operation>
+  </portType>
+  <binding name="InventorySoap12" type="d:Inventory">
+    <soap12:binding style="document" transport="http://schemas.xmlsoap.org/soap/http"/>
+    <operation name="RegisterDevice">
+      <soap12:operation soapAction="urn:example:inventory:v1/RegisterDevice"/>
+      <input><soap12:body use="literal"/></input>
+      <output><soap12:body use="literal"/></output>
+    </operation>
+  </binding>
+</definitions>
