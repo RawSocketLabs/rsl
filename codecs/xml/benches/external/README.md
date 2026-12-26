@@ -254,6 +254,13 @@ repeat and the resulting change in methodology.
   p99 leaves **ten** calls above its rank. A single severe delay can go
   unnoticed there. A large ratio on a sub-microsecond call can also be
   small in absolute time.
+* `duration_ns` sums all measured call durations. For sustained processing,
+  divide `n × bytes` by the sum in seconds. This excludes gaps between calls.
+  The `ge_2x` and `ge_1ms_over_median` counts have two companion fields.
+  `_time_share_pct` gives the share of this time spent in qualifying calls,
+  including their full duration. `_max_consecutive` shows the longest
+  uninterrupted sequence of them within one process. A recurring single
+  delay can consume more total time than one long burst.
 * `samples.csv` retains nanoseconds in execution order. Match the one-based
   `worst_round` and `worst_sample` within the same operation, size and
   adapter. .NET reports current-thread allocated bytes and process-wide

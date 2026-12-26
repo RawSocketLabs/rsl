@@ -77,6 +77,21 @@ class TimingTests(unittest.TestCase):
         self.assertEqual(summarize(runs)["ge_1ms_over_median"], 1)
         self.assertEqual((row["worst_round"], row["worst_sample"]), (4, 18))
 
+    def test_slow_call_time_counts_full_calls_but_streaks_stop_at_process_boundaries(self):
+        run = [Sample(ns) for ns in (100, 100, 100, 200, 200)]
+        row = summarize([run, run[::-1]])
+        self.assertEqual(row["duration_ns"], 1400)
+        self.assertEqual(row["ge_2x"], 4)
+        self.assertEqual(row["ge_2x_time_share_pct"], 57.142857)
+        self.assertEqual(row["ge_2x_max_consecutive"], 2)
+        self.assertEqual(row["ge_1ms_over_median_max_consecutive"], 0)
+        self.assertEqual(row["ge_1ms_over_median_time_share_pct"], 0)
+
+        run[-2:] = [Sample(1_000_100), Sample(1_000_200)]
+        row = summarize([run, run[::-1]])
+        self.assertEqual(row["ge_1ms_over_median_max_consecutive"], 2)
+        self.assertEqual(row["ge_1ms_over_median_time_share_pct"], round(100 * 2_000_300 / 2_000_600, 6))
+
     def test_pool_individual_calls_and_expose_a_slow_round(self):
         row = summarize([[Sample(ns) for ns in range(start, start + 250)]
                          for start in (1, 251)])

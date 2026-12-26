@@ -49,6 +49,22 @@ def quarter_medians(samples):
     return median(s.ns for s in samples[:n]), median(s.ns for s in samples[-n:])
 
 
+def delays(rounds, threshold, total_ns):
+    """Full time spent in qualifying calls. A streak cannot cross a process restart."""
+    count = duration = longest = 0
+    for run in rounds:
+        streak = 0
+        for sample in run:
+            if sample.ns < threshold:
+                streak = 0
+                continue
+            count += 1
+            duration += sample.ns
+            streak += 1
+            longest = max(longest, streak)
+    return count, round(100 * duration / total_ns, 6), longest
+
+
 def summarize(rounds):
     """Pool single-document times, preserving the location of the longest call."""
     if not rounds or not rounds[0] or any(len(r) != len(rounds[0]) for r in rounds):
@@ -57,6 +73,9 @@ def summarize(rounds):
     times = sorted(s.ns for s in samples)
     medians = [median(s.ns for s in run) for run in rounds]
     mid = median(times)
+    total_ns = sum(times)
+    doubled, doubled_share, doubled_streak = delays(rounds, 2 * mid, total_ns)
+    late, late_share, late_streak = delays(rounds, mid + 1_000_000, total_ns)
     slowest = max(range(len(samples)), key=lambda i: samples[i].ns)
     run, index = divmod(slowest, len(rounds[0]))
     worst = samples[slowest]
@@ -64,6 +83,7 @@ def summarize(rounds):
     collections = [s for s in samples if s.gen0] if managed else []
     return {
         "n": len(times),
+        "duration_ns": total_ns,
         "min_ns": times[0],
         "median_ns": mid,
         "mean_ns": round(mean(times), 2),
@@ -74,9 +94,13 @@ def summarize(rounds):
         "p999_ns": quantile(times, 999),
         "max_ns": worst.ns,
         "max_over_median": round(worst.ns / mid, 3),
-        "ge_2x": sum(t >= 2 * mid for t in times),
+        "ge_2x": doubled,
+        "ge_2x_time_share_pct": doubled_share,
+        "ge_2x_max_consecutive": doubled_streak,
         "ge_5x": sum(t >= 5 * mid for t in times),
-        "ge_1ms_over_median": sum(t >= mid + 1_000_000 for t in times),
+        "ge_1ms_over_median": late,
+        "ge_1ms_over_median_time_share_pct": late_share,
+        "ge_1ms_over_median_max_consecutive": late_streak,
         "worst_round": run + 1,
         "worst_sample": index + 1,
         "run_median_min_ns": min(medians),
