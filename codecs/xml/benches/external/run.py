@@ -16,7 +16,7 @@ from pathlib import Path
 from statistics import median
 
 import conformance
-from fixtures import cases, probes
+from fixtures import cases, probes, shapes
 from timings import Sample, read_samples, summarize
 
 HERE = Path(__file__).resolve().parent
@@ -114,7 +114,7 @@ def preflight(workers, workloads, directory, client):
             semantic = case.name == "soap-read" and name in ("go", "jaxb")
             status = case.run(workers[name], expanded_names=semantic)
             if status != "match":
-                raise ValueError(f"{name} {case.name} rows={case.rows}: {status}")
+                raise ValueError(f"{name} {case.label} rows={case.rows}: {status}")
     base = next(c for c in workloads if c.name == "soap-read" and c.rows == 1)
     # Missing attributes must not accidentally match a default zero in the binding.
     base = base._replace(wire=base.wire.replace(b'id="0"', b'id="37"'),
@@ -199,6 +199,11 @@ def iterations(rows, warmups, samples):
     return warmups or warm, samples or count
 
 
+def terminate(signum, _frame):
+    """Unwind the active worker and temporary directory on a termination request."""
+    raise SystemExit(128 + signum)
+
+
 def timed_command(cmd, wire, usage, timeout):
     """Stop GNU time and its worker together if the benchmark gets stuck."""
     argv = ["/usr/bin/time", "-o", usage, "-f", "%M %c %w %F %R", *cmd]
@@ -206,7 +211,7 @@ def timed_command(cmd, wire, usage, timeout):
                           start_new_session=True) as proc:
         try:
             data, _ = proc.communicate(wire, timeout=timeout)
-        except (subprocess.TimeoutExpired, KeyboardInterrupt):
+        except (subprocess.TimeoutExpired, KeyboardInterrupt, SystemExit):
             try:
                 os.killpg(proc.pid, signal.SIGKILL)
             except ProcessLookupError:
@@ -239,7 +244,7 @@ def measure(workers, workloads, args, work, sibling_cpus):
                 names = peers(workers, case)
                 offset = index % len(names)
                 for name in names[offset:] + names[:offset]:
-                    key = case.name, case.rows, name
+                    key = case.label, case.rows, name
                     cmd = case.argv(workers[name], warmups, count)
                     before = sibling_ticks(sibling_cpus)
                     timeout = max(300, (warmups + count) * case.rows // 10_000)
@@ -257,8 +262,8 @@ def measure(workers, workloads, args, work, sibling_cpus):
                                           *stats, *ticks])
                     totals.setdefault(key, []).append(samples)
                     rss[key] = max(rss.get(key, 0), stats[0])
-            raw.flush()
-            processes.flush()
+                    raw.flush()
+                    processes.flush()
             print(f"Round {index + 1}/{args.rounds} complete", flush=True)
 
     with (args.out / "summary.csv").open("w", newline="") as summary:
@@ -266,7 +271,7 @@ def measure(workers, workloads, args, work, sibling_cpus):
         for case in workloads:
             size = len(case.expected if case.name.endswith("-write") else case.wire)
             for name in peers(workers, case):
-                key = case.name, case.rows, name
+                key = case.label, case.rows, name
                 row = summarize(totals[key])
                 if not summary.tell():
                     writer.writerow([*keys, "bytes", "input_sha256", "peak_kib", *row])
@@ -281,8 +286,11 @@ def main():
     parser.add_argument("--rounds", type=int, default=5)
     parser.add_argument("--samples", type=int, help="override samples per process for all sizes")
     parser.add_argument("--warmups", type=int, help="override warmup count for all sizes")
-    parser.add_argument("--rows", type=int, nargs="+", choices=[1, 1024, 12000, 20000],
-                        help="time only these sizes, still verify the entire corpus")
+    scope = parser.add_mutually_exclusive_group()
+    scope.add_argument("--rows", type=int, nargs="+", choices=[1, 1024, 12000, 20000],
+                       help="time only these sizes, still verify the entire corpus")
+    scope.add_argument("--shapes", action="store_true",
+                       help="time SOAP spelling and payload variations with 1024 devices")
     parser.add_argument("--extended", action="store_true", help="include Go, Java and native peers")
     parser.add_argument("--w3c", type=Path, help="local xmlts20130923.zip to check before timing")
     parser.add_argument("--check", action="store_true", help="verification only")
@@ -306,19 +314,24 @@ def main():
         info = metadata(args.cpu, args.rounds)
         if args.extended:
             workers.update(build_peers(work, info))
-        info.update(rows=args.rows, extended=args.extended, check_only=args.check)
+        info.update(rows=args.rows, shapes=args.shapes, extended=args.extended, check_only=args.check)
         (args.out / "environment.json").write_text(json.dumps(info, indent=2) + "\n")
         os.sched_setaffinity(0, {args.cpu})
         workloads = list(cases(workers["rsl"], args.extended))
+        if args.shapes:
+            base = next(c for c in workloads if c.name == "soap-read" and c.rows == 1024)
+            selected = list(shapes(base))
+            workloads.extend(selected)
+        else:
+            selected = [w for w in workloads if not args.rows or w.rows in args.rows]
         preflight(workers, workloads, args.out, work / "wsdl/client")
         if args.w3c:
             conformance.check(args.w3c, workers["rsl"], args.out)
         print("Verified all fixtures and required probes", flush=True)
         if not args.check:
-            if args.rows:
-                workloads = [w for w in workloads if w.rows in args.rows]
-            measure(workers, workloads, args, work, info["siblings"])
+            measure(workers, selected, args, work, info["siblings"])
 
 
 if __name__ == "__main__":
+    signal.signal(signal.SIGTERM, terminate)
     main()

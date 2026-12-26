@@ -5,8 +5,8 @@ import signal
 import unittest
 from unittest.mock import patch
 
-from fixtures import Case, D, S, probes
-from run import iterations, sibling_ticks, siblings, timed_command
+from fixtures import Case, D, S, probes, shapes
+from run import iterations, sibling_ticks, siblings, terminate, timed_command
 from timings import Sample, read_samples, summarize
 
 
@@ -28,14 +28,22 @@ class TimingTests(unittest.TestCase):
             self.assertIsNone(sibling_ticks([42, 43]))
             self.assertIsNone(sibling_ticks([]))
 
-    def test_timeout_stops_the_entire_timing_process_group(self):
-        with patch("run.subprocess.Popen") as spawn, patch("run.os.killpg") as kill:
+    def test_timeouts_interrupts_and_termination_stop_the_timing_process_group(self):
+        with self.assertRaises(SystemExit) as error:
+            terminate(signal.SIGTERM, None)
+        self.assertEqual(error.exception.code, 143)
+        for failure in (subprocess.TimeoutExpired("peer", 5), KeyboardInterrupt(), error.exception):
+            self.check_worker_cancel(failure)
+
+    def check_worker_cancel(self, failure):
+        with self.subTest(error=failure), patch("run.subprocess.Popen") as spawn, patch("run.os.killpg") as kill:
             proc = spawn.return_value.__enter__.return_value
-            proc.communicate.side_effect = [subprocess.TimeoutExpired("peer", 5), (b"", None)]
-            with self.assertRaises(subprocess.TimeoutExpired):
+            proc.communicate.side_effect = [failure, (b"", None)]
+            with self.assertRaises(type(failure)):
                 timed_command(["peer"], b"data", "usage", 5)
             self.assertTrue(spawn.call_args.kwargs["start_new_session"])
             kill.assert_called_once_with(proc.pid, signal.SIGKILL)
+            self.assertEqual(proc.communicate.call_count, 2)
 
     def test_single_extreme_survives_when_p99_hides_it(self):
         runs = [[Sample(100)] * 200 for _ in range(5)]
@@ -101,6 +109,27 @@ class FixtureTests(unittest.TestCase):
             with self.subTest(probe=name):
                 self.assertTrue({"rsl", "rsl-deny"} <= required.keys())
                 self.assertTrue(set(required.values()) <= {"match", "different", "rejected"})
+
+    def test_wire_shapes_change_only_the_intended_variable(self):
+        row = self.case.wire.split(b"<s:Body>")[1].split(b"</s:Body>")[0]
+        compact = self.case.wire.replace(row, row * 3)
+        doc = compact.replace(b"><", b">\n<")
+        variants = list(shapes(Case("soap-read", 3, doc, compact)))
+        self.assertEqual(len(variants), 13)
+        by_label = {v.label: v for v in variants}
+        self.assertEqual(len(by_label), len(variants))
+        for suffix in ("indented", "compact", "cdata", "references", "local-prefix"):
+            self.assertEqual(by_label["soap-read/" + suffix].expected, compact)
+        self.assertEqual(by_label["soap-read/local-prefix"].wire.count(D), 3)
+        self.assertEqual(by_label["soap-read/compact"].wire, compact)
+        for suffix in ("plain", "unicode", "dense", "skewed"):
+            read, write = by_label["soap-read/" + suffix], by_label["soap-write/" + suffix]
+            self.assertEqual(len(read.wire), len(doc) + 480)
+            self.assertEqual(len(write.expected), len(compact) + 480)
+            self.assertEqual(read._replace(name="soap-write"), write)
+            self.assertEqual(write.argv(["peer"])[1], "soap-write")
+        self.assertIn(b"x" * 480, by_label["soap-read/skewed"].wire)
+        self.assertNotIn(b"x" * 161, by_label["soap-read/plain"].wire)
 
     def test_rust_policy_and_xml_validity_are_distinct(self):
         checks = {name: outcomes for name, _, outcomes in probes(self.case)}

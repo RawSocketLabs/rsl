@@ -32,6 +32,24 @@ Use `--warmups`, `--samples` and `--rounds` for controlled repeats. A quick
 smoke run with `--rounds 1 --warmups 1 --samples 3` verifies the pipeline
 but cannot estimate a tail.
 
+### Isolate content-dependent costs
+
+Run `python3 -B "$suite/run.py" --shapes --out "$out/shapes"` separately.
+It fixes the SOAP inventory at 1,024 devices and records distinct workload
+names for each input shape. It can also run with `--extended`.
+
+* Compare `indented`, `compact`, `local-prefix`, `cdata` and `references`
+  to isolate changes in wire spelling. Each must decode to the same
+  inventory. The local declaration repeats the device namespace on every
+  sibling. The reference case encodes the common model text with numeric
+  character references.
+* Compare `plain`, `unicode`, `dense` and `skewed` for both reads and
+  writes. Each adds 163,840 bytes to the document. Plain adds 160 ASCII
+  bytes per model. Unicode uses multibyte characters. Dense uses 32
+  escaped ampersands per model, so decoded strings are shorter. Skewed
+  puts the entire extra ASCII payload in the first model. These cases
+  separate equal wire length from equal field length or equal work.
+
 ## Add coverage independently
 
 * `--w3c /path/to/xmlts20130923.zip` checks a local, hash-pinned
@@ -113,8 +131,8 @@ length is the appropriate size for write throughput.
 ## Distinguish XML acceptance from a valid reply
 
 The [44 probes](fixtures.py) use a one-device message with ID 37, so a
-missing ID cannot look correct by defaulting to zero. Eleven equivalent
-spellings must agree across the four primary bindings. Other inputs have
+missing ID cannot look correct by defaulting to zero. Eleven inputs must
+produce the same binding result across all four primary adapters. Other inputs have
 explicit expectations for RSL and record the external stacks' behavior.
 An unexpected process failure stops the run.
 
@@ -128,6 +146,11 @@ An unexpected process failure stops the run.
   also needs [role and mandatory-header processing](https://www.w3.org/TR/soap12-part1/#procsoapmsgs).
   Handle known blocks and fault on unsupported mandatory blocks targeted
   at the node. Preserve optional extensions when forwarding.
+* All four bindings accept the processing instruction in `legal-pi`.
+  It is legal XML. [SOAP 1.2 §5](https://www.w3.org/TR/soap12-part1/#soapenv)
+  forbids it for an initial sender and recommends a `Sender` fault on
+  receipt. Check processing instructions at the event layer if implementing
+  that receiver rule.
 * Deserialization alone cannot enforce an XSD sequence or every business
   invariant. Try switched fields, qualified versus missing IDs, duplicate
   scalars, out-of-range values and an explicit nil on a required string.
@@ -194,9 +217,11 @@ repeat and the resulting change in methodology.
   `/proc/stat` bracket each worker, including startup. A high busy fraction
   can justify a repeat on another core. Short runs may have too few ticks
   to be meaningful. RSS cannot substitute for per-call allocations.
-* `probes.csv` records accepted **match**, accepted **different** model,
-  **rejected** input or **suffix** left by the gSOAP binding. The optional
-  `xmlts.csv` records each W3C verdict.
+* `probes.csv` reports **match** or **different** for an accepted input by
+  comparing the re-encoded bytes with the expected result. A difference
+  can reflect a changed value or spelling. **Rejected** denotes a decoder
+  error and **suffix** denotes bytes left by the gSOAP binding. The
+  optional `xmlts.csv` records each W3C verdict.
 
 Inspect absolute delays, recurrence across processes and sample position
 before attributing a regression. Reproduce on a quiet host with the same

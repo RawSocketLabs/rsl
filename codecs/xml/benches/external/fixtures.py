@@ -23,6 +23,11 @@ class Case(NamedTuple):
     rows: int
     wire: bytes
     expected: bytes
+    variant: str = ""
+
+    @property
+    def label(self):
+        return f"{self.name}/{self.variant}" if self.variant else self.name
 
     def argv(self, worker, warmups=0, samples=0):
         return [*worker, self.name, str(len(self.wire)), str(warmups), str(samples)]
@@ -68,6 +73,38 @@ def cases(rust, extended):
                 yield Case("ids", rows, wire, ids)
                 if extended:
                     yield Case("tree", rows, wire, ids)
+
+
+def shapes(base):
+    """Change XML spelling or the distribution of an equal number of wire bytes."""
+    doc = base.wire
+    compact = base.expected
+    rows = base.rows
+    for name, wire in (
+        ("indented", doc),
+        ("compact", compact),
+        ("local-prefix", doc.replace(b" " + D, b"").replace(
+            b"<d:Device ", b"<d:Device " + D + b" ")),
+        ("cdata", doc.replace(b"&amp;", b"<![CDATA[&]]>")),
+        ("references", doc.replace(b"Field &amp; Lab ", b"".join(
+            b"&#%d;" % c for c in b"Field & Lab "))),
+    ):
+        yield Case("soap-read", rows, wire, compact, name)
+
+    # Each variant adds exactly 160 bytes per row on the wire, in aggregate.
+    # Dense references represent fewer decoded bytes. Keep the ordinary suffix
+    # (including the ID) on every row to check that all devices survived.
+    for name, payload, count in (
+        ("plain", b"x" * 160, rows),
+        ("unicode", "測定📡".encode() * 16, rows),
+        ("dense", b"&amp;" * 32, rows),
+        ("skewed", b"x" * (160 * rows), 1),
+    ):
+        start = b"<d:Model>"
+        wire = doc.replace(start, start + payload, count)
+        expected = compact.replace(start, start + payload, count)
+        for op in ("soap-read", "soap-write"):
+            yield Case(op, rows, wire, expected, name)
 
 
 def probes(case):

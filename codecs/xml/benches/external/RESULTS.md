@@ -14,9 +14,9 @@ a measurement problem that a percentile alone would have missed.
   longest call at measured sample 4,876. Report p99 was 32.5 µs while the
   maximum was **2.011 seconds**. With `-Xbatch` a diagnostic repeat logged
   38 JIT compilation entries and no GC entries during the approximate
-  1.916-second report delay. Switching to background compilation moved the
-  peak to 6.45 ms and shifted the median from 4.85 to 16.33 µs. The latter
-  run still mixed runtime startup and steady work.
+  1.916-second report delay. A separate uninstrumented run with background
+  compilation had a 6.45 ms peak and a 16.33 µs median. Both short-warmup
+  runs still mixed runtime startup and steady work.
 * Keeping synchronous compilation and increasing warmup to 30,000 reduced
   the single repeat's maximum to 32.9 µs for report reads and 23.7 µs for
   SOAP reads. Report p99 was 2.76 µs. A 20,000-warmup .NET diagnostic also
