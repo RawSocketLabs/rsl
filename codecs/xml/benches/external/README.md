@@ -212,8 +212,9 @@ An unexpected process failure stops the run.
 
 The [codec scope](../../README.md#choose-an-entry-point) is UTF-8 XML 1.0.
 WSDL code generation, XSD validation, MTOM/XOP attachment resolution,
-WS-Addressing, signing and canonicalization are outside this crate. These
-cases do not test such facilities on other stacks either. Separate Rust
+WS-Addressing, signing and canonicalization are outside this crate. The
+untimed controls exercise gSOAP WSDL generation and .NET payload validation.
+The timed cases exclude these facilities. Separate Rust
 tests cover [QName values](../../tests/qname.rs), [xsi:type](../../tests/xsi_type.rs),
 [multilingual faults and nil](../../tests/interoperability.rs),
 [preservation](../../tests/policy.rs) and [async transports](../../tests/asynchronous.rs).
