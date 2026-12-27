@@ -1,6 +1,6 @@
 //! Where things may sit in a file, and what blocks hold.
 
-use media_matroska::{ErrorKind, Event, Id};
+use media_matroska::{Block, ErrorKind, Event, Id, Reader, Step};
 
 use crate::build::*;
 use crate::read::{Driver, Pick, Read};
@@ -402,5 +402,33 @@ fn an_open_stream_may_end_after_any_element() {
             sound.contains(&cut) || cut == header,
             "cut at {cut}"
         );
+    }
+}
+
+/// Once the caller comes back, it has what it wanted of an element that was stepped over.
+#[test]
+fn a_pipe_does_not_hold_what_is_skipped() {
+    let long = 1 << 40;
+    let start = bytes![info(), tracks(track(5))];
+    let void = sized(Id::VOID, long, "");
+    let block = sized(Id::SIMPLE_BLOCK, long, block(5, 0, 0, [0; 40]));
+    let cluster = open(Id::CLUSTER, bytes![uint(Id::TIMESTAMP, 0), block]);
+    for (id, last) in [(Id::VOID, void), (Id::SIMPLE_BLOCK, cluster)] {
+        let bytes = bytes![ebml(), open(Id::SEGMENT, bytes![start, last])];
+        let mut reader = Reader::new();
+        let mut skipped = 0..0;
+        let step = loop {
+            match reader.read(0, &bytes).unwrap() {
+                Step::Event(Event::Element(element) | Event::Block(Block { element, .. })) => {
+                    assert!(reader.retain_from() <= element.at);
+                    skipped = element.at..element.body.end;
+                }
+                Step::Event(_) => {}
+                step => break step,
+            }
+        };
+        assert!(skipped.end > long, "{id}");
+        assert_eq!(step, Step::Need(skipped.end..skipped.end + 1), "{id}");
+        assert_eq!(reader.retain_from(), skipped.end, "{id}");
     }
 }

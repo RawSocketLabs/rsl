@@ -16,6 +16,9 @@ pub(crate) enum Driver {
     /// All of them, every time.
     Mapped,
 
+    /// The same, from a buffer that is longer than the file and has something else at its end.
+    Roomy,
+
     /// Only what was asked for, from a file.
     Exact,
 
@@ -28,13 +31,14 @@ impl Read {
     pub(crate) fn with(file: &[u8], driver: Driver) -> Self {
         let mut reader = Reader::new();
         let len = file.len() as u64;
+        let roomy = matches!(driver, Driver::Roomy).then(|| [file, &[0xEC; 40]].concat());
+        let file = roomy.as_deref().unwrap_or(file);
         if !matches!(driver, Driver::Pipe(_)) {
             reader.set_len(len);
         }
-        let mut have = if matches!(driver, Driver::Mapped) {
-            0..len
-        } else {
-            0..0
+        let mut have = match driver {
+            Driver::Mapped | Driver::Roomy => 0..file.len() as u64,
+            Driver::Exact | Driver::Pipe(_) => 0..0,
         };
         let mut events = Vec::new();
         // Each step moves on by a byte or more, returns an event, or asks for more.
@@ -76,7 +80,9 @@ impl Read {
                         "{range:?} is too much"
                     );
                     match driver {
-                        Driver::Mapped => panic!("{range:?} is past the end, {len}"),
+                        Driver::Mapped | Driver::Roomy => {
+                            panic!("{range:?} is past the end, {len}")
+                        }
                         Driver::Exact => {
                             assert!(range.end <= len, "{range:?} is past the end, {len}");
                             have = range;
@@ -106,6 +112,7 @@ impl Read {
         let read = Self::with(file, Driver::Mapped);
         assert_eq!(read.error, None);
         for driver in [
+            Driver::Roomy,
             Driver::Exact,
             Driver::Pipe(1),
             Driver::Pipe(7),
@@ -119,7 +126,12 @@ impl Read {
     /// The error that ends a broken file, checked the same way.
     pub(crate) fn error(file: &[u8]) -> Error {
         let read = Self::with(file, Driver::Mapped);
-        for driver in [Driver::Exact, Driver::Pipe(1), Driver::Pipe(1 << 16)] {
+        for driver in [
+            Driver::Roomy,
+            Driver::Exact,
+            Driver::Pipe(1),
+            Driver::Pipe(1 << 16),
+        ] {
             assert_eq!(Self::with(file, driver).error, read.error, "{driver:?}");
         }
         read.error.expect("a fault")

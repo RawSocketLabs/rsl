@@ -100,7 +100,8 @@ pub struct Reader {
     /// Read but not yet returned.
     ready: VecDeque<Event>,
 
-    /// Start of the oldest element that `ready`, `held` or the last event came from.
+    /// Nothing that `ready`, `held`, `group` or the last event came from starts before this, and a
+    /// detour does not come back to before it.
     kept: u64,
 }
 
@@ -321,9 +322,8 @@ impl Reader {
     /// it comes back. A pipe then has to hold everything between, and can give up instead when
     /// [`Step::Need`] starts too far ahead.
     #[must_use]
-    pub fn retain_from(&self) -> u64 {
-        let back = self.detour.map_or(self.at, |detour| detour.back);
-        cmp::min(self.kept, cmp::min(self.at, back))
+    pub const fn retain_from(&self) -> u64 {
+        self.kept
     }
 
     /// Reads on, given that `bytes` are the input's from offset `at`.
@@ -336,9 +336,12 @@ impl Reader {
     /// found. Everything before the fault has been returned by then, except for tracks that were
     /// waiting for an Info that never came: their times have no meaning without it.
     pub fn read(&mut self, at: u64, bytes: &[u8]) -> Result<Step, Error> {
+        let left = self.len.map(|len| len.saturating_sub(at));
+        let left = left.and_then(|left| usize::try_from(left).ok());
         let input = Input {
             at,
-            bytes,
+            // A buffer may be longer than the file.
+            bytes: left.and_then(|left| bytes.get(..left)).unwrap_or(bytes),
             len: self.len,
         };
         loop {
@@ -357,7 +360,13 @@ impl Reader {
             };
             match read {
                 Ok(()) => {}
-                Err(Stop::Need(range)) => return Ok(Step::Need(range)),
+                Err(Stop::Need(range)) => {
+                    // Every event so far has been returned, and the caller is back for more.
+                    if self.held.is_empty() && self.group.is_none() {
+                        self.kept = self.detour.map_or(self.at, |detour| detour.back);
+                    }
+                    return Ok(Step::Need(range));
+                }
                 Err(Stop::Fail(fault)) => self.recover(fault),
             }
         }
@@ -439,7 +448,6 @@ impl Reader {
             Id::CLUSTER => self.start_cluster(placed),
             Id::INFO | Id::TRACKS if self.found.get(&placed.id) == Some(&placed.at) => {
                 // Read already, on a detour.
-                self.start(placed.at);
                 self.at = placed.closed()?.body.end;
                 Ok(())
             }
@@ -468,7 +476,6 @@ impl Reader {
 
     /// Opens the Cluster at `placed`, or sets off to an Info or Tracks that it needs first.
     fn start_cluster(&mut self, placed: Placed) -> Result<(), Stop> {
-        self.start(placed.at);
         let wanted = [Id::INFO, Id::TRACKS]
             .into_iter()
             .find(|id| !self.found.contains_key(id));
@@ -535,7 +542,6 @@ impl Reader {
     fn describe(&mut self, input: &Input<'_>, element: Element) -> Result<(), Stop> {
         let field = input.whole(element)?;
         let Element { id, at, body } = field.element.clone();
-        self.start(at);
         if id == Id::INFO {
             self.info(&field)?;
         } else {
@@ -631,7 +637,6 @@ impl Reader {
                 let mut time = cluster.time;
                 let fault = field.fill(&mut time, Field::uint).err();
                 self.cluster = Some(Cluster { time, ..cluster });
-                self.start(field.element.at);
                 self.ready.extend(fault.map(Event::Damaged));
                 self.at = field.element.body.end;
                 Ok(())
@@ -639,7 +644,6 @@ impl Reader {
             Id::SIMPLE_BLOCK => {
                 input.check(&element.range())?;
                 let head = input.block(&element)?;
-                self.start(element.at);
                 self.at = element.body.end;
                 let group = Group::new(element);
                 let block = head
@@ -650,7 +654,6 @@ impl Reader {
                 Ok(())
             }
             Id::BLOCK_GROUP => {
-                self.start(element.at);
                 self.at = element.body.start;
                 self.group = Some(Group::new(element));
                 Ok(())
@@ -741,13 +744,6 @@ impl Reader {
         Ok(())
     }
 
-    /// Notes that what comes next is from the element at `at`. Tracks being held are older.
-    fn start(&mut self, at: u64) {
-        if self.held.is_empty() {
-            self.kept = at;
-        }
-    }
-
     /// Reports `element` without reading it.
     fn step_over(&mut self, input: &Input<'_>, element: Element) -> Result<(), Stop> {
         input.check(&element.range())?;
@@ -758,7 +754,6 @@ impl Reader {
 
     /// Queues what was read from here, and goes on to `next`.
     fn emit(&mut self, event: Event, next: u64) {
-        self.start(self.at);
         self.ready.push_back(event);
         self.at = next;
     }
