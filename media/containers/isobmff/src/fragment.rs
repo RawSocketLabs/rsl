@@ -15,6 +15,23 @@ use crate::layout::{DecodeTime, Defaults, FragmentHeader, RunHeader};
 use crate::tables::{LAST_BYTE, LAST_TICK};
 use crate::{Atom, Code, Error, ErrorKind, Samples, Stretch, Track};
 
+/// The tracks that fragments may add to, by their ID.
+#[derive(Debug, Default)]
+pub(crate) struct Tracks {
+    pub(crate) known: BTreeMap<u32, Known>,
+
+    /// How many times damage may have hidden samples of any track. Counting it here takes as long for
+    /// one track as for thousands, and a file can be damaged all over.
+    losses: u64,
+}
+
+impl Tracks {
+    /// Forgets when the next samples decode, after damage that may hide some of any track.
+    pub(crate) const fn lose_time(&mut self) {
+        self.losses += 1;
+    }
+}
+
 /// What fragments need to know about their track.
 #[derive(Debug)]
 pub(crate) struct Known {
@@ -28,6 +45,9 @@ pub(crate) struct Known {
 
     /// When its next sample decodes. `None` if some had to be left out.
     next: Option<u64>,
+
+    /// What [`Tracks::losses`] was when `next` was set. If there were more since, `next` may be wrong.
+    losses: u64,
 }
 
 impl Known {
@@ -40,13 +60,7 @@ impl Known {
             setups: setups.collect(),
             defaults: None,
             next: end,
-        }
-    }
-
-    /// Forgets when the next samples decode, after damage that may hide some of any track.
-    pub(crate) fn lose_time(tracks: &mut BTreeMap<u32, Self>) {
-        for known in tracks.values_mut() {
-            known.next = None;
+            losses: 0,
         }
     }
 }
@@ -233,7 +247,7 @@ impl Fragments<'_> {
     pub(crate) fn read(
         &mut self,
         traf: &Field<'_>,
-        tracks: &mut BTreeMap<u32, Known>,
+        tracks: &mut Tracks,
         notes: &mut Notes,
     ) -> Result<Samples, Error> {
         let mut parts = Parts::gather(traf, notes);
@@ -254,7 +268,7 @@ impl Fragments<'_> {
         &mut self,
         traf: &Field<'_>,
         parts: &Parts<'_>,
-        tracks: &mut BTreeMap<u32, Known>,
+        tracks: &mut Tracks,
         notes: &mut Notes,
     ) -> Result<(u32, Vec<Run>), Error> {
         // Until this one has been read, nobody knows where the next one's data is.
@@ -262,12 +276,13 @@ impl Fragments<'_> {
         let missing = |code| traf.atom.error(ErrorKind::Missing(code));
         let tfhd = parts.tfhd.as_ref().ok_or(missing(Code::TFHD));
         let header = tfhd.and_then(|tfhd| Ok((tfhd, tfhd.layout(FragmentHeader::decode_prefix)?)));
-        let (tfhd, header) = header.inspect_err(|_| Known::lose_time(tracks))?;
+        let (tfhd, header) = header.inspect_err(|_| tracks.lose_time())?;
         let unknown = traf.atom.error(ErrorKind::UnknownTrack(header.track));
-        let known = tracks.get_mut(&header.track).ok_or(unknown)?;
+        let known = tracks.known.get_mut(&header.track).ok_or(unknown)?;
 
         // The same goes for when the track's next sample decodes.
         let next = known.next.take();
+        let next = next.filter(|_| known.losses == tracks.losses);
         let start = parts.tfdt.as_ref().map(|tfdt| {
             let time = tfdt.layout(DecodeTime::decode_prefix)?;
             let start = time.start.ticks();
@@ -316,6 +331,7 @@ impl Fragments<'_> {
             };
             let next = length.map(|length| fragment.next + u64::from(length));
             known.next = next.filter(|&next| next <= LAST_TICK);
+            known.losses = tracks.losses;
         }
         Ok((known.index, fragment.runs))
     }

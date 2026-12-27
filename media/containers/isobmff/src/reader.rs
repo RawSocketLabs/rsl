@@ -1,14 +1,14 @@
 //! The reader: from bytes at known offsets to events.
 
 use alloc::boxed::Box;
-use alloc::collections::{BTreeMap, VecDeque};
+use alloc::collections::VecDeque;
 use alloc::vec::Vec;
 use core::cmp;
 use core::ops::Range;
 
 use crate::code::{Head, Unread};
 use crate::field::{Field, Notes};
-use crate::fragment::{Fragments, Known};
+use crate::fragment::{Fragments, Known, Tracks};
 use crate::layout::Defaults;
 use crate::{Atom, Code, Error, ErrorKind, FileType, Movie, Samples, Track};
 
@@ -79,7 +79,7 @@ pub struct Reader {
     typed: bool,
 
     /// Tracks by ID, once `moov` has been read.
-    tracks: Option<BTreeMap<u32, Known>>,
+    tracks: Option<Tracks>,
 
     /// Read but not yet returned.
     ready: VecDeque<Event>,
@@ -448,20 +448,20 @@ impl Reader {
         self.emit_notes(&mut notes);
         let movie = movie?;
 
-        let mut tracks: BTreeMap<u32, Known> = BTreeMap::new();
+        let mut tracks = Tracks::default();
         let mut samples = Vec::new();
         for trak in &list {
-            let index = u32::try_from(tracks.len()).expect("there are few");
+            let index = u32::try_from(tracks.known.len()).expect("there are few");
             let read = Track::read(trak, index, &movie, self.origin, &mut notes);
             let read = read.and_then(|(track, found)| {
-                if tracks.contains_key(&track.id) {
+                if tracks.known.contains_key(&track.id) {
                     for atom in track.other {
                         notes.other(atom);
                     }
                     return Err(trak.atom.error(ErrorKind::Duplicate(Code::TKHD)));
                 }
                 let end = found.as_ref().and_then(Samples::end);
-                tracks.insert(track.id, Known::new(&track, end));
+                tracks.known.insert(track.id, Known::new(&track, end));
                 Ok((track, found))
             });
             let read = notes.checked(read);
@@ -485,7 +485,7 @@ impl Reader {
     }
 
     /// Reads `mvex`, which has values that fragments may leave out.
-    fn defaults(mvex: &Field<'_>, tracks: &mut BTreeMap<u32, Known>, notes: &mut Notes) {
+    fn defaults(mvex: &Field<'_>, tracks: &mut Tracks, notes: &mut Notes) {
         for child in mvex.children() {
             let Some(child) = notes.checked(child) else {
                 break;
@@ -497,7 +497,7 @@ impl Reader {
             let Some(trex) = notes.checked(child.layout(Defaults::decode_prefix)) else {
                 continue;
             };
-            match tracks.get_mut(&trex.track) {
+            match tracks.known.get_mut(&trex.track) {
                 None => notes.fault(child.atom.error(ErrorKind::UnknownTrack(trex.track))),
                 Some(track) if track.defaults.is_some() => {
                     notes.fault(child.atom.error(ErrorKind::Duplicate(Code::TREX)));
@@ -508,11 +508,7 @@ impl Reader {
     }
 
     /// Reads `moof`.
-    fn fragment(
-        &mut self,
-        moof: &Field<'_>,
-        tracks: &mut BTreeMap<u32, Known>,
-    ) -> Result<(), Error> {
+    fn fragment(&mut self, moof: &Field<'_>, tracks: &mut Tracks) -> Result<(), Error> {
         let mut notes = Notes::new();
         let mut fragments = Fragments {
             moof,
@@ -523,7 +519,7 @@ impl Reader {
         for child in moof.children() {
             let Some(child) = notes.checked(child) else {
                 // It may hold samples of any track.
-                Known::lose_time(tracks);
+                tracks.lose_time();
                 break;
             };
             // Each takes far more memory once read, even without samples.
