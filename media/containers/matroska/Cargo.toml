@@ -1,0 +1,18 @@
+[package]
+name = "media-matroska"
+version = "0.1.0"
+description = "Matroska and WebM: tracks and packets with their byte offsets"
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version = "1.100"
+publish = false
+
+[dependencies]
+media-types = { workspace = true }
+
+[dev-dependencies]
+proptest = { workspace = true }
+
+[lints]
+workspace = true

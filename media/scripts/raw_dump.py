@@ -220,7 +220,10 @@ def mkv(data):
 
     segment = next((s, e) for i, s, e in elements(data, 0, len(data)) if i == 0x18538067)
     scale, index, frame_time = 1_000_000, {}, {}
-    for ident, start, end in elements(data, *segment):
+    # Info and Tracks may come after the Clusters, whose times need them.
+    order = [0x1549A966, 0x1654AE6B, 0x1F43B675]
+    known = [e for e in elements(data, *segment) if e[0] in order]
+    for ident, start, end in sorted(known, key=lambda e: order.index(e[0])):
         children = {}
         if ident == 0x1549A966:  # Info
             children = {i: (s, e) for i, s, e in elements(data, start, end)}

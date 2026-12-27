@@ -36,6 +36,8 @@ no cross-repo version pinning to keep in sync.
 - **`uri`** (`types/uri`) — URI encodings; so far, percent-encoding of form and query data.
 - **`media-types`** (`media/types`) — audio and video packets and track timing as containers store
   them; the start of `media/`.
+- **`media-matroska`** (`media/containers/matroska`) — Matroska and WebM reader: tracks and packets
+  with their byte offsets, doing no I/O itself.
 - **`devices/*`** — pure-Rust device drivers with their simulators, parity oracles and shared
   chip crates (unpublished; see `devices/AGENTS.md`).
 - **`protocols/*`** — from-scratch, dual-use protocol implementations on `bnb`: the OSI-layer

@@ -112,17 +112,23 @@ pub enum Packing {
 
     /// Every frame is a zlib stream.
     Zlib,
+
+    /// Every frame is encrypted.
+    Encrypted,
+
+    /// Something else, or more than one step.
+    Unknown,
 }
 
 impl Packing {
-    /// The codec frame held in one packet's `stored` bytes. `None` for zlib, which needs an
-    /// inflater this crate does not have yet.
+    /// The codec frame held in one packet's `stored` bytes. `None` if this crate can't
+    /// undo the packing. For zlib that is only because it has no inflater yet.
     #[must_use]
     pub fn unpack<'a>(&self, stored: &'a [u8]) -> Option<Cow<'a, [u8]>> {
         match self {
             Self::Whole => Some(Cow::Borrowed(stored)),
             Self::Stripped(prefix) => Some(Cow::Owned([prefix, stored].concat())),
-            Self::Zlib => None,
+            Self::Zlib | Self::Encrypted | Self::Unknown => None,
         }
     }
 }

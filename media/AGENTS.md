@@ -1,6 +1,6 @@
 # media
 
-Containers and codecs for audio and video. Only `media-types` exists so far.
+Containers and codecs for audio and video. So far it has the shared types and a Matroska reader.
 
 > Canonical agent-guidance file; `CLAUDE.md` is a symlink to it. The workspace root
 > [`AGENTS.md`](../AGENTS.md) also applies.
@@ -9,6 +9,8 @@ Containers and codecs for audio and video. Only `media-types` exists so far.
 
 - `types/` (`media-types`) — packets and track timing as a container stored them: `Packet`,
   `Track`, `Edit`, `Clock`, `Grid`, `DecodeTimes`.
+- `containers/matroska/` (`media-matroska`) — reads Matroska and WebM. `Reader` takes bytes at known
+  offsets and gives `Event`s; it asks for headers and never for frames.
 
 ## Rules
 
@@ -23,6 +25,10 @@ Containers and codecs for audio and video. Only `media-types` exists so far.
   `i128`, and a result that does not fit is `None`.
 - `Track` and `Packet` will gain fields, so they are `#[non_exhaustive]` with a `new`. `Edit` and
   `Packing` stay closed, so that a new variant makes every reader and writer handle it.
+- **A container reader does no I/O.** It says which bytes it needs, always from the start of the
+  element it is reading, and works from any window that holds them. A fault that loses the place in
+  the file is a final error. One that spoils a single value, track or block is reported, and
+  reading goes on.
 - MSRV is 1.100, as for `xml`.
 - Codecs are written here from their specifications. Other decoders are used only to check them.
 - Standards are pinned in the root `standards.toml`; their text is never committed.
@@ -33,10 +39,13 @@ Containers and codecs for audio and video. Only `media-types` exists so far.
 `scripts/raw_dump.py`. Expected values come from the original MP4 or the source length, never from
 the code under test.
 
-Run: `cargo test -p media-types`. To add a clip or check the dumps, with ffmpeg (NVENC), mkvmerge
-and mkvpropedit installed:
+`containers/matroska/tests/it` builds its files byte by byte. Its driver hands every file over whole,
+in exactly the pieces asked for, and as a pipe, and expects the same events from each.
+
+Run: `cargo test -p media-types -p media-matroska`. To add a clip, or to check the dumps and the
+reader on real files, with ffmpeg (NVENC), mkvmerge and mkvpropedit installed:
 
 ```sh
 media/scripts/corpus.sh "$TMPDIR/clips"        # build the clips and their dumps
-media/scripts/crosscheck.py "$TMPDIR/clips"    # compare every packet with ffprobe
+media/scripts/crosscheck.py "$TMPDIR/clips"    # ffprobe, dump and reader must agree
 ```

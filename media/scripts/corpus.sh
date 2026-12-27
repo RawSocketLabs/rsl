@@ -48,6 +48,11 @@ untimed() {
     mkvmerge -q -o untimed.mkv bframes.mp4
     mkvpropedit -q untimed.mkv --edit track:a1 --delete default-duration
 }
+# A name this long makes Tracks outgrow its place, so mkvpropedit moves it to the end of the file.
+late() {
+    mkvmerge -q -o late.mkv bframes.mp4
+    mkvpropedit -q late.mkv --edit track:v1 --set "name=$(printf 'x%.0s' {1..20000})"
+}
 vfr_matroska() { ff -i vfr.mp4 -c copy vfr.mkv; }
 back() { ff -i from_mp4.mkv -c copy back.mp4; }
 cut_matroska() { ff -i edited.mp4 -c copy edited.mkv; }
@@ -55,7 +60,7 @@ cut_merged() { mkvmerge -q -o edited_mm.mkv edited.mp4; }
 
 together bframes hevc vfr
 together to_matroska merged cut_clip fragmented opus_webm opus_mp4 \
-    stripped untimed vfr_matroska
+    stripped untimed late vfr_matroska
 together back cut_matroska cut_merged
 
 for clip in *.mp4 *.mkv *.webm; do

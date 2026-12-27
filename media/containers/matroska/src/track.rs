@@ -1,0 +1,402 @@
+//! Track entries (RFC 9559 section 5.1.4.1).
+
+use alloc::borrow::Cow;
+use alloc::string::String;
+use alloc::vec;
+use alloc::vec::Vec;
+use core::ops::{BitAnd, BitOr};
+
+use media_types::{Clock, Packing, Track as Timing};
+
+use crate::ebml::{Field, Notes};
+use crate::{Element, Error, ErrorKind, Id};
+
+/// One track, as its entry describes it.
+#[derive(Clone, Debug, PartialEq)]
+#[non_exhaustive]
+pub struct Track {
+    /// Its place among the tracks reported, from 0. Blocks and packets name it by this.
+    pub index: u32,
+
+    /// The number the file knows it by.
+    pub number: u64,
+
+    /// Identifier that stays the same when the file is remuxed. Files must have one.
+    pub uid: Option<u64>,
+
+    /// What it carries.
+    pub kind: Kind,
+
+    /// Matroska's name for the codec, such as `V_AV1`.
+    pub codec: String,
+
+    /// The codec's own setup data, as stored. [`Track::setup`] undoes `private_packing`.
+    pub private: Option<Vec<u8>>,
+
+    /// What was done to `private` before storing it.
+    pub private_packing: Packing,
+
+    /// Name for people to read.
+    pub name: Option<String>,
+
+    /// Its language.
+    pub language: Language,
+
+    /// Whether it can be played at all.
+    pub enabled: bool,
+
+    /// Whether a player may pick it without being asked.
+    pub default: bool,
+
+    /// Whether a player should show these subtitles even when subtitles are off.
+    pub forced: bool,
+
+    /// Picture size, on a video track that gives one.
+    pub video: Option<Video>,
+
+    /// Sample rate and channels, on an audio track.
+    pub audio: Option<Audio>,
+
+    /// Clock, delays and frame packing. Its packets' times are in these ticks.
+    pub timing: Timing,
+
+    /// What Track Ticks are multiplied by, 1 in nearly every file. For any other value this crate
+    /// gives the track's packets no times or durations.
+    pub timestamp_scale: f64,
+
+    /// Where the entry is.
+    pub element: Element,
+
+    /// Elements inside it, at any depth, that this crate does not interpret.
+    pub other: Vec<Element>,
+}
+
+/// What a track carries.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum Kind {
+    /// Pictures.
+    Video,
+
+    /// Sound.
+    Audio,
+
+    /// A mix of other kinds that the codec defines.
+    Complex,
+
+    /// A picture to lay over the video.
+    Logo,
+
+    /// Subtitles or captions.
+    Subtitle,
+
+    /// Buttons to lay over the video.
+    Buttons,
+
+    /// Commands for the player.
+    Control,
+
+    /// Timed metadata.
+    Metadata,
+
+    /// A type this crate has no name for.
+    Other(u64),
+}
+
+impl From<u64> for Kind {
+    /// From the `TrackType` element's value.
+    fn from(stored: u64) -> Self {
+        match stored {
+            1 => Self::Video,
+            2 => Self::Audio,
+            3 => Self::Complex,
+            16 => Self::Logo,
+            17 => Self::Subtitle,
+            18 => Self::Buttons,
+            32 => Self::Control,
+            33 => Self::Metadata,
+            other => Self::Other(other),
+        }
+    }
+}
+
+/// A track's language, in whichever form the file gives it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Language {
+    /// A BCP 47 tag, such as `pt-BR`.
+    Bcp47(String),
+
+    /// Matroska's older form: an ISO 639-2 code, sometimes with a country, such as `por-br`.
+    Matroska(String),
+
+    /// The file does not say, which Matroska defines to mean English.
+    Undeclared,
+}
+
+impl Language {
+    /// The language's code. `eng` when the file does not say.
+    #[must_use]
+    pub fn as_str(&self) -> &str {
+        match self {
+            Self::Bcp47(code) | Self::Matroska(code) => code,
+            Self::Undeclared => "eng",
+        }
+    }
+}
+
+/// Picture size.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct Video {
+    /// Width of the coded picture in pixels.
+    pub width: u32,
+
+    /// Height of the coded picture in pixels.
+    pub height: u32,
+}
+
+impl Video {
+    fn read(video: &Field<'_>, notes: &mut Notes) -> Result<Self, Error> {
+        let (mut width, mut height) = (None, None);
+        for child in video.children() {
+            let child = child?;
+            match child.id() {
+                Id::PIXEL_WIDTH => notes.fill(&child, &mut width, Field::nonzero_u32),
+                Id::PIXEL_HEIGHT => notes.fill(&child, &mut height, Field::nonzero_u32),
+                _ => notes.other(child.element),
+            }
+        }
+        let missing = |id| video.element.error(ErrorKind::Missing(id));
+        Ok(Self {
+            width: width.ok_or_else(|| missing(Id::PIXEL_WIDTH))?,
+            height: height.ok_or_else(|| missing(Id::PIXEL_HEIGHT))?,
+        })
+    }
+}
+
+/// Sample rate and channels.
+#[derive(Clone, Copy, Debug, PartialEq)]
+#[non_exhaustive]
+pub struct Audio {
+    /// Samples per second as coded.
+    pub rate: f64,
+
+    /// Samples per second as played, where spectral band replication makes that differ.
+    pub output_rate: f64,
+
+    /// Number of channels.
+    pub channels: u32,
+
+    /// Bits per sample, given mostly for PCM.
+    pub bit_depth: Option<u32>,
+}
+
+impl Audio {
+    fn read(audio: &Field<'_>, notes: &mut Notes) -> Result<Self, Error> {
+        let (mut rate, mut output_rate, mut channels, mut bit_depth) = (None, None, None, None);
+        for child in audio.children() {
+            let child = child?;
+            match child.id() {
+                Id::SAMPLING_FREQUENCY => notes.fill_or_default(&child, &mut rate, Field::positive),
+                Id::OUTPUT_SAMPLING_FREQUENCY => {
+                    notes.fill_or_default(&child, &mut output_rate, Field::positive);
+                }
+                Id::CHANNELS => notes.fill_or_default(&child, &mut channels, Field::nonzero_u32),
+                Id::BIT_DEPTH => notes.fill(&child, &mut bit_depth, Field::nonzero_u32),
+                _ => notes.other(child.element),
+            }
+        }
+        let rate = rate.unwrap_or(8000.0);
+        Ok(Self {
+            rate,
+            output_rate: output_rate.unwrap_or(rate),
+            channels: channels.unwrap_or(1),
+            bit_depth,
+        })
+    }
+}
+
+impl Track {
+    /// Reads the entry of the track that will be number `index` in the list.
+    pub(crate) fn read(entry: &Field<'_>, index: u32, notes: &mut Notes) -> Result<Self, Error> {
+        let (mut number, mut uid, mut kind, mut codec) = (None, None, None, None);
+        let (mut private, mut name, mut language, mut bcp_47) = (None, None, None, None);
+        let (mut enabled, mut default, mut forced) = (None, None, None);
+        let (mut frame, mut delay, mut preroll, mut scale) = (None, None, None, None);
+        let (mut video, mut audio) = (None, None);
+        let mut encodings = None;
+        for child in entry.children() {
+            let child = child?;
+            match child.id() {
+                Id::TRACK_NUMBER => notes.fill(&child, &mut number, Field::nonzero),
+                Id::TRACK_UID => notes.fill(&child, &mut uid, Field::nonzero),
+                Id::TRACK_TYPE => notes.fill(&child, &mut kind, Field::nonzero),
+                Id::CODEC_ID => notes.fill(&child, &mut codec, Field::text),
+                Id::CODEC_PRIVATE => notes.fill(&child, &mut private, Field::binary),
+                Id::NAME => notes.fill(&child, &mut name, Field::text),
+                Id::LANGUAGE => notes.fill_or_default(&child, &mut language, Field::text),
+                Id::LANGUAGE_BCP_47 => notes.fill(&child, &mut bcp_47, Field::text),
+                Id::FLAG_ENABLED => notes.fill_or_default(&child, &mut enabled, Field::flag),
+                Id::FLAG_DEFAULT => notes.fill_or_default(&child, &mut default, Field::flag),
+                Id::FLAG_FORCED => notes.fill_or_default(&child, &mut forced, Field::flag),
+                Id::DEFAULT_DURATION => notes.fill(&child, &mut frame, Field::nonzero),
+                Id::CODEC_DELAY => notes.fill_or_default(&child, &mut delay, Field::uint),
+                Id::SEEK_PRE_ROLL => notes.fill_or_default(&child, &mut preroll, Field::uint),
+                Id::TRACK_TIMESTAMP_SCALE => {
+                    notes.fill_or_default(&child, &mut scale, Field::positive);
+                }
+                Id::VIDEO => {
+                    let size = Video::read(&child, notes);
+                    notes.check(size.and_then(|size| child.set(&mut video, size)));
+                }
+                Id::AUDIO => {
+                    let format = Audio::read(&child, notes);
+                    notes.check(format.and_then(|format| child.set(&mut audio, format)));
+                }
+                Id::CONTENT_ENCODINGS => {
+                    let read = Encodings::read(&child, notes);
+                    let read = read.and_then(|list| child.set(&mut encodings, list));
+                    if notes.checked(read).is_none() {
+                        encodings = Some(Encodings::unreadable());
+                    }
+                }
+                _ => notes.other(child.element),
+            }
+        }
+        let missing = |id| entry.element.error(ErrorKind::Missing(id));
+        let encodings = encodings.unwrap_or_default();
+        let mut timing = Timing::new(Clock::NANOSECONDS);
+        timing.frame = frame;
+        timing.delay = delay.unwrap_or(0);
+        timing.preroll = preroll.unwrap_or(0);
+        timing.packing = encodings.packing(Encodings::BLOCKS);
+        let language = match (bcp_47, language) {
+            (Some(tag), _) => Language::Bcp47(tag),
+            (None, Some(code)) => Language::Matroska(code),
+            (None, None) => Language::Undeclared,
+        };
+        Ok(Self {
+            index,
+            number: number.ok_or_else(|| missing(Id::TRACK_NUMBER))?,
+            uid,
+            kind: kind.ok_or_else(|| missing(Id::TRACK_TYPE))?.into(),
+            codec: codec.ok_or_else(|| missing(Id::CODEC_ID))?,
+            private,
+            private_packing: encodings.packing(Encodings::PRIVATE),
+            name,
+            language,
+            enabled: enabled.unwrap_or(true),
+            default: default.unwrap_or(true),
+            forced: forced.unwrap_or(false),
+            video,
+            audio,
+            timing,
+            timestamp_scale: scale.unwrap_or(1.0),
+            element: entry.element.clone(),
+            other: notes.take_other(),
+        })
+    }
+
+    /// The codec's setup data as the codec wants it. `None` if there is none, or if
+    /// `private_packing` is one that can't be undone.
+    #[must_use]
+    pub fn setup(&self) -> Option<Cow<'_, [u8]>> {
+        self.private_packing.unpack(self.private.as_deref()?)
+    }
+}
+
+/// What was done to a track's frames and setup data before they were stored: each step and the
+/// scope bits that say what it was done to.
+#[derive(Default)]
+struct Encodings(Vec<(u64, Packing)>);
+
+impl Encodings {
+    /// Scope bit for frames.
+    const BLOCKS: u64 = 1;
+
+    /// Scope bit for the setup data.
+    const PRIVATE: u64 = 2;
+
+    /// For a list with a fault in it, or a second list: something was done, but not known what.
+    fn unreadable() -> Self {
+        Self(vec![(u64::MAX, Packing::Unknown)])
+    }
+
+    /// Any fault spoils the whole list, because frames unpacked wrongly look like good ones.
+    fn read(list: &Field<'_>, notes: &mut Notes) -> Result<Self, Error> {
+        let mut steps = Vec::new();
+        for child in list.children() {
+            let child = child?;
+            match child.id() {
+                Id::CONTENT_ENCODING => steps.push(Self::step(&child, notes)?),
+                _ => notes.other(child.element),
+            }
+        }
+        Ok(Self(steps))
+    }
+
+    fn step(encoding: &Field<'_>, notes: &mut Notes) -> Result<(u64, Packing), Error> {
+        let (mut scope, mut kind, mut compression) = (None, None, None);
+        for child in encoding.children() {
+            let child = child?;
+            match child.id() {
+                Id::CONTENT_ENCODING_SCOPE => {
+                    child.fill_unless_empty(&mut scope, Field::nonzero)?;
+                }
+                Id::CONTENT_ENCODING_TYPE => child.fill_unless_empty(&mut kind, Field::uint)?,
+                Id::CONTENT_COMPRESSION => {
+                    child.set(&mut compression, Self::compression(&child, notes)?)?;
+                }
+                _ => notes.other(child.element),
+            }
+        }
+        let missing = encoding
+            .element
+            .error(ErrorKind::Missing(Id::CONTENT_COMPRESSION));
+        let packing = match kind.unwrap_or(0) {
+            0 => compression.ok_or(missing)?,
+            1 => Packing::Encrypted,
+            _ => Packing::Unknown,
+        };
+        Ok((scope.unwrap_or(Self::BLOCKS), packing))
+    }
+
+    fn compression(compression: &Field<'_>, notes: &mut Notes) -> Result<Packing, Error> {
+        let (mut algorithm, mut settings) = (None, None);
+        for child in compression.children() {
+            let child = child?;
+            match child.id() {
+                Id::CONTENT_COMP_ALGO => child.fill_unless_empty(&mut algorithm, Field::uint)?,
+                Id::CONTENT_COMP_SETTINGS => child.fill(&mut settings, Field::binary)?,
+                _ => notes.other(child.element),
+            }
+        }
+        Ok(match algorithm.unwrap_or(0) {
+            0 => Packing::Zlib,
+            3 => Packing::Stripped(settings.unwrap_or_default()),
+            _ => Packing::Unknown,
+        })
+    }
+
+    /// What was done to whatever the bit `scope` names. [`Packing`] can't say that there was more
+    /// than one step, or that a step was done to another step's settings (scope bit 4).
+    fn packing(&self, scope: u64) -> Packing {
+        let known = Self::BLOCKS.bitor(Self::PRIVATE);
+        if self
+            .0
+            .iter()
+            .any(|(covers, _)| covers.bitor(known) != known)
+        {
+            return Packing::Unknown;
+        }
+        let mut steps = self
+            .0
+            .iter()
+            .filter(|(covers, _)| covers.bitand(scope) != 0);
+        match (steps.next(), steps.next()) {
+            (None, _) => Packing::Whole,
+            (Some((_, only)), None) => only.clone(),
+            _ => Packing::Unknown,
+        }
+    }
+}

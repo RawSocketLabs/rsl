@@ -1,5 +1,7 @@
 #!/usr/bin/env python3
-"""Check raw_dump.py against ffprobe: crosscheck.py <folder made by corpus.sh>
+"""Check raw_dump.py against ffprobe, and media-matroska against raw_dump.py.
+
+crosscheck.py <folder made by corpus.sh>
 
 ffprobe is the independent reader here: it shares no code with the dump. MP4 times, sizes,
 offsets, key flags and payload hashes must be equal. In Matroska, offsets are not compared and:
@@ -8,6 +10,8 @@ offsets, key flags and payload hashes must be equal. In Matroska, offsets are no
   frame, at most 8 to a block here. The Rust tests hold those times to the original MP4 instead;
 - where a file stores no time, ffprobe may work one out from the codec, so only the rest is
   compared. A time that is stored but that ffprobe lacks is a difference.
+
+media-matroska must print the same lines as the dump for every Matroska clip.
 """
 
 from concurrent.futures import ThreadPoolExecutor
@@ -20,9 +24,12 @@ import sys
 HERE = Path(__file__).resolve().parent
 
 
+def output(*command):
+    return subprocess.run(command, capture_output=True, text=True, check=True).stdout
+
+
 def ours(clip):
-    text = subprocess.run([sys.executable, HERE / "raw_dump.py", clip],
-                          capture_output=True, text=True, check=True).stdout
+    text = output(sys.executable, HERE / "raw_dump.py", clip)
     data, delay, prefix, tracks = clip.read_bytes(), {}, {}, {}
     for line in text.splitlines():
         kind, n, *rest = line.split(" ")
@@ -52,11 +59,20 @@ def theirs(clip):
     return tracks
 
 
+def reader_differs(clip):
+    """Whether media-matroska lists the clip otherwise than the dump does."""
+    listed = output("cargo", "run", "--quiet", "--manifest-path", HERE / "../../Cargo.toml",
+                    "-p", "media-matroska", "--example", "list", "--", clip)
+    return listed != output(sys.executable, HERE / "raw_dump.py", clip)
+
+
 def compare(clip):
     """The first difference in a clip, or None, and how many packets were compared."""
     a, b = ours(clip), theirs(clip)
     if {n: len(p) for n, p in a.items()} != {n: len(p) for n, p in b.items()}:
         return f"packet counts differ: {[len(p) for p in a.values()]} {[len(p) for p in b.values()]}", 0
+    if clip.suffix != ".mp4" and reader_differs(clip):
+        return "media-matroska differs from the dump", 0
     count = 0
     for n in a:
         for i, (x, y) in enumerate(zip(a[n], b[n])):
