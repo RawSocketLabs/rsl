@@ -1,6 +1,9 @@
+mod field;
+
 use core::fmt;
 
 use super::{Btf, Definition, Enumeration, Error, Record, check_query, unique};
+pub use field::{Field, Integer};
 
 const MAX_DEPTH: usize = 32;
 const MAX_STEPS: usize = 1 << 20;
@@ -171,9 +174,14 @@ impl<'a> Aggregate<'a> {
     /// modifiers or array dimensions, or over 2²⁰ total steps fail the search,
     /// even if an earlier path matched. Queries are limited to 512 bytes.
     pub fn member(self, name: &str) -> Result<Member<'a>, Error> {
+        self.member_at(name, 0)
+    }
+
+    /// Search this definition at its bit position within the original object.
+    fn member_at(self, name: &str, base: u64) -> Result<Member<'a>, Error> {
         check_query(name)?;
         let btf = self.0.btf;
-        let mut frame = Frame::new(self, 0);
+        let mut frame = Frame::new(self, base);
 
         // Slot zero stays empty. Popping it completes the root search.
         let mut parents = [None; MAX_DEPTH];
@@ -334,6 +342,20 @@ impl<'a> Member<'a> {
     pub fn aggregate(self) -> Option<Aggregate<'a>> {
         let d = self.btf.definition(self.resolved);
         matches!(d.record.kind(), 4 | 5).then_some(Aggregate(d))
+    }
+
+    /// Select a child of this embedded struct or union. Its effective offset
+    /// stays relative to the original object. Use [`Self::aggregate`] instead
+    /// for offsets relative to the child. Never follows a pointer.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::TypeMismatch`] for a non-aggregate, or the errors
+    /// of [`Aggregate::member`]. Each call has its own search budget.
+    pub fn member(self, name: &str) -> Result<Self, Error> {
+        self.aggregate()
+            .ok_or(Error::TypeMismatch(self.resolved))?
+            .member_at(name, self.bit_offset)
     }
 
     /// Enum declared by this field, through any qualifiers or typedefs.

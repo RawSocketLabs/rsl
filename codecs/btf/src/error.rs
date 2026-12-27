@@ -51,6 +51,12 @@ pub enum Error {
 
     /// A member starts between byte boundaries.
     Unaligned,
+
+    /// The resolved type at this ID does not match the requested representation.
+    TypeMismatch(u32),
+
+    /// The supplied bytes do not contain the complete field at this byte offset.
+    ShortSample(u32),
 }
 
 impl fmt::Display for Error {
@@ -72,6 +78,8 @@ impl fmt::Display for Error {
             Self::Ambiguous => f.write_str("ambiguous BTF name"),
             Self::Bitfield => f.write_str("BTF member is a bitfield"),
             Self::Unaligned => f.write_str("BTF member is not byte aligned"),
+            Self::TypeMismatch(id) => write!(f, "unexpected BTF type at ID {id}"),
+            Self::ShortSample(at) => write!(f, "incomplete sample field at byte {at}"),
         }
     }
 }

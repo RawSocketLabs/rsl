@@ -30,7 +30,7 @@ mod parse;
 use alloc::vec::Vec;
 use core::fmt;
 
-pub use aggregate::{Aggregate, Member};
+pub use aggregate::{Aggregate, Field, Integer, Member};
 pub use enumeration::{EnumValue, Enumeration, Enumerator};
 pub use error::Error;
 use parse::Order;

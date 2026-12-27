@@ -16,7 +16,7 @@ const LAYOUT: [[u8; 2]; 20] = [
 ];
 
 /// Byte order inferred from the first two bytes, independent of the host.
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(super) enum Order {
     /// Least significant byte first.
     Little,

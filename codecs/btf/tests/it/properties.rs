@@ -1,4 +1,4 @@
-use btf::{Btf, Error};
+use btf::{Btf, Error, Field};
 use proptest::prelude::*;
 
 use super::*;
@@ -20,6 +20,10 @@ proptest! {
                 let _ = (a.name(), a.member("f"));
                 for member in a.members().flatten() {
                     let _ = member.byte_offset();
+                    let _ = member.member("f");
+                    if let Ok(field) = member.integer::<u32>() {
+                        let _ = field.read(&data);
+                    }
                 }
             }
             for e in btf.enums() {
@@ -45,5 +49,6 @@ proptest! {
             Ok(bits / 8)
         };
         prop_assert_eq!(member.byte_offset(), result);
+        prop_assert_eq!(member.integer::<u32>().map(Field::byte_offset), result);
     }
 }

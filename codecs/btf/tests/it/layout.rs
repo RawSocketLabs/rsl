@@ -125,6 +125,7 @@ fn explicit_and_legacy_widths_survive_alignment_and_modifiers() {
                 assert_eq!(field.explicit_bitfield_size(), Some(width));
             }
             assert_eq!(field.byte_offset(), Err(Error::Bitfield));
+            assert_eq!(field.integer::<u32>(), Err(Error::Bitfield));
         }
         let other = btf.unique_struct("other").unwrap();
         assert_eq!(other.member("f").unwrap().type_id(), 4);
@@ -153,6 +154,10 @@ fn ordinary_offsets_use_all_32_bits() {
     let f = btf.unique_struct("S").unwrap().member("f").unwrap();
     assert_eq!(f.bitfield_size(), None);
     assert_eq!(f.byte_offset(), Ok(0x1fff_ffff));
+    assert_eq!(
+        f.integer::<u32>().unwrap().read(&[0; 4]),
+        Err(Error::ShortSample(0x1fff_ffff))
+    );
 }
 
 #[test]
@@ -238,7 +243,7 @@ fn skip_unqueried_kinds_without_losing_record_boundaries() {
 fn follow_the_exact_embedded_definition_through_qualifiers() {
     #[rustfmt::skip]
     let data = section(&[
-        S, STRUCT | 3, 24, F, 2, 0, G, 6, 64, 15, 7, 128,
+        S, STRUCT | 3, 24, F, 2, 32, G, 6, 96, 15, 7, 128,
         0, 10 << 24, 4,
         15, STRUCT, 0,
         15, STRUCT | 1, 8, F, 5, 32,
@@ -255,9 +260,20 @@ fn follow_the_exact_embedded_definition_through_qualifiers() {
     let inner = f.aggregate().unwrap();
     assert_eq!(inner.id(), 4);
     assert_eq!(inner.member("f").unwrap().byte_offset(), Ok(4));
+    let nested = f.member("f").unwrap();
+    assert_eq!(nested.declared_bit_offset(), 32);
+    assert_eq!(nested.integer::<u32>().unwrap().byte_offset(), 8);
+    assert_eq!(f.member("g").unwrap_err(), Error::Missing);
     let e = s.member("g").unwrap().enumeration().unwrap();
     assert_eq!(e.value("V"), Ok(EnumValue::Unsigned(7)));
     assert!(s.member("other").unwrap().aggregate().is_none());
+    let pointer = s.member("other").unwrap();
+    assert_eq!(pointer.member("f").unwrap_err(), Error::TypeMismatch(7));
+    assert_eq!(pointer.integer::<u64>(), Err(Error::TypeMismatch(7)));
+    assert_eq!(
+        s.member("g").unwrap().integer::<u32>(),
+        Err(Error::TypeMismatch(6))
+    );
 }
 
 #[test]
