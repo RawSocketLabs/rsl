@@ -40,7 +40,7 @@ pattern instead of sharing it; a shared harness is extracted later, once both ar
 
 ## Driver layout
 
-Mirrors `usdr` (`../usdr/AGENTS.md`), at the size this slice needs:
+Mirrors `usdr` (`../usdr/DESIGN.md`), at the size this slice needs:
 
 - `src/device.rs`: `Device`, the public API: `open` and `open_with` (identification, then
   the variant's supplies), `power_up`, `set_sample_rate`, `set_rx_frequency`,
