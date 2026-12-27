@@ -34,8 +34,10 @@ no cross-repo version pinning to keep in sync.
   with correction reports rather than a misleading lossless-transform abstraction.
 - **`rfus`** (`types/rfus`) — RF frequency / sample-rate / scan-target parsing.
 - **`uri`** (`types/uri`) — URI encodings; so far, percent-encoding of form and query data.
+- **`media`** (`media/media`) — opens MP4, MOV, Matroska and WebM files and describes them in the same
+  terms, saying what is damaged and what was not read. The next three are what it is built on.
 - **`media-types`** (`media/types`) — audio and video packets and track timing as containers store
-  them; the start of `media/`.
+  them.
 - **`media-matroska`** (`media/containers/matroska`) — reads Matroska and WebM tracks and packets
   with their byte offsets, and copies them into new files, doing no I/O itself.
 - **`media-isobmff`** (`media/containers/isobmff`) — reads MP4 and MOV tracks and packets with their

@@ -25,8 +25,9 @@ members = [
     "codecs/error-correction",
     "codecs/xml",
     "codecs/xml/macros",
-    # media packets and track timing
+    # audio and video: packets and track timing, containers, and the library over them
     "media/types",
+    "media/media",
     "media/containers/isobmff",
     "media/containers/matroska",
     # RF parsing
@@ -138,6 +139,8 @@ bnb = { package = "bitsandbytes", path = "codecs/bitsandbytes/bnb", version = "0
 protocol-wire-builders = { path = "protocols/wire-builders", version = "0.1.0" }
 bnb-macros = { package = "bitsandbytes-macros", path = "codecs/bitsandbytes/bnb-macros", version = "=0.13.0" }
 xml = { path = "codecs/xml", version = "0.1.0", default-features = false }
+media-isobmff = { path = "media/containers/isobmff", version = "0.1.0" }
+media-matroska = { path = "media/containers/matroska", version = "0.1.0" }
 media-types = { path = "media/types", version = "0.1.0" }
 xml-macros = { path = "codecs/xml/macros", version = "=0.1.0" }
 btf = { path = "codecs/btf", version = "0.1.0" }

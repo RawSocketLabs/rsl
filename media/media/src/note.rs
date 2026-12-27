@@ -1,0 +1,164 @@
+//! What a reader came across besides what it was looking for.
+
+use std::collections::BTreeMap;
+
+use media_isobmff::Atom;
+use media_matroska::{Element, Id};
+
+/// How much of a file was read.
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum Coverage {
+    /// All of it but the frames themselves.
+    Whole,
+
+    /// Everything up to the first frame, which is enough to know the tracks.
+    UpTo {
+        /// Offset of the first byte that was not read.
+        at: u64,
+    },
+
+    /// Everything up to this fault, past which the file can't be followed.
+    Stopped(Fault),
+}
+
+/// Something worth knowing about a file.
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum Note {
+    /// Something is damaged. Only what it names was left out.
+    Damaged(Fault),
+
+    /// The file ends before it says it does.
+    CutShort {
+        /// How many bytes are missing.
+        missing: u64,
+    },
+
+    /// The file has these, and this crate does not read them.
+    ///
+    /// Not mentioned are those that only help to find other things, such as an index, and those inside
+    /// something that was read, such as a track or a fragment: that lists them as `other`, in
+    /// [`Stored`](crate::Stored).
+    NotRead {
+        /// What the container calls them, such as `udta` or `Tags`.
+        name: String,
+
+        /// Offset of the first.
+        at: u64,
+
+        /// How many there are.
+        count: u64,
+    },
+
+    /// More bytes follow the end of the file proper.
+    Trailing {
+        /// Offset of the first.
+        at: u64,
+    },
+
+    /// There is more that is damaged or was not read than is kept.
+    More {
+        /// How many things are left out here.
+        count: u64,
+    },
+}
+
+/// What is wrong with a file, and where.
+#[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
+#[non_exhaustive]
+pub enum Fault {
+    /// In an MP4 or `QuickTime` file.
+    #[error(transparent)]
+    Mp4(#[from] media_isobmff::Error),
+
+    /// In a Matroska or `WebM` file.
+    #[error(transparent)]
+    Matroska(#[from] media_matroska::Error),
+}
+
+/// Damaged things to keep, and names of things that were not read. A file can be made to have millions.
+const KEPT: usize = 1000;
+
+/// Collects notes while a file is read.
+#[derive(Default)]
+pub(crate) struct Notes {
+    list: Vec<Note>,
+
+    /// Where the first thing of each name is that was not read, and how many there are.
+    not_read: BTreeMap<String, (u64, u64)>,
+
+    damaged: usize,
+
+    /// What is damaged or was not read, and no longer kept.
+    more: u64,
+}
+
+impl Notes {
+    pub(crate) fn push(&mut self, note: Note) {
+        self.list.push(note);
+    }
+
+    pub(crate) fn damaged(&mut self, fault: Fault) {
+        self.damaged += 1;
+        if self.damaged <= KEPT {
+            self.push(Note::Damaged(fault));
+        } else {
+            self.more += 1;
+        }
+    }
+
+    pub(crate) fn first_damage(&self) -> Option<&Fault> {
+        self.list.iter().find_map(|note| match note {
+            Note::Damaged(fault) => Some(fault),
+            _ => None,
+        })
+    }
+
+    /// Notes an atom that was not read, unless it only says where things are or fills space.
+    pub(crate) fn atom(&mut self, atom: &Atom) {
+        let is_structure = matches!(
+            &atom.code.0,
+            b"mdat" | b"free" | b"skip" | b"wide" | b"junk" | b"sidx" | b"mfra" | b"styp" | b"mfhd"
+        );
+        if !is_structure {
+            self.not_read(atom.code.to_string(), atom.at);
+        }
+    }
+
+    /// The same for an element.
+    pub(crate) fn element(&mut self, element: &Element) {
+        let is_structure = matches!(
+            element.id,
+            Id::SEEK_HEAD | Id::CUES | Id::POSITION | Id::PREV_SIZE | Id::VOID | Id::CRC_32
+        );
+        if !is_structure {
+            self.not_read(element.id.to_string(), element.at);
+        }
+    }
+
+    fn not_read(&mut self, name: String, at: u64) {
+        if self.not_read.len() == KEPT && !self.not_read.contains_key(&name) {
+            self.more += 1;
+            return;
+        }
+        let (first, count) = self.not_read.entry(name).or_insert((at, 0));
+        *first = at.min(*first);
+        *count += 1;
+    }
+
+    /// Everything noted: first what is wrong, then what was not read, both in the order of the file. Last
+    /// comes how much is left out.
+    pub(crate) fn finish(self) -> Vec<Note> {
+        let not_read = self.not_read.into_iter();
+        let mut not_read: Vec<_> = not_read
+            .map(|(name, (at, count))| (at, Note::NotRead { name, at, count }))
+            .collect();
+        not_read.sort_by_key(|&(at, _)| at);
+        let mut list = self.list;
+        list.extend(not_read.into_iter().map(|(_, note)| note));
+        let count = self.more;
+        list.extend((count > 0).then_some(Note::More { count }));
+        list
+    }
+}

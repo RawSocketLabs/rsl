@@ -1,7 +1,7 @@
 # media
 
-Containers and codecs for audio and video. So far it has the shared types, and reads and copies
-Matroska and MP4.
+Containers and codecs for audio and video. So far it has the shared types, reads and copies Matroska
+and MP4, and describes files of either.
 
 > Canonical agent-guidance file; `CLAUDE.md` is a symlink to it. The workspace root
 > [`AGENTS.md`](../AGENTS.md) also applies.
@@ -19,6 +19,8 @@ Matroska and MP4.
   fragment, which then gives its packets one by one. `Index` takes the packets of a new file, all before
   the first byte of it, and gives a `Plan`: how the file starts, and which bytes of the source follow.
   It writes no fragments yet, and copies only tracks of other MP4 and MOV files.
+- `media/` (`media`) — the library to use: `media::open` finds out what a file is and describes it the
+  same way whichever container it is. It is where files are read, and it depends on the crates above.
 
 ## Rules
 
@@ -39,6 +41,11 @@ Matroska and MP4.
 - **A writer refuses what it can't store exactly**, and says why. It never rounds a time or drops
   part of a block. Atoms that no longer hold and gaps that MP4 can't state are reported. A refusal writes nothing and leaves it usable. What it writes can be read even
   if the program stops before the end.
+- **`media` says how it knows.** A length or frame rate is `Declared` by the file or `Counted` from its
+  frames. `Source` keeps what the container stores beside the common description, and its fields are
+  private so that the two can't drift apart. Damage becomes a `Note`; opening fails only if no track
+  could be listed.
+- **Text from a file is untrusted.** `Display` escapes what could control a terminal and shortens the rest.
 - MSRV is 1.100, as for `xml`.
 - Codecs are written here from their specifications. Other decoders are used only to check them.
 - Standards are pinned in the root `standards.toml`; their text is never committed.
@@ -53,7 +60,10 @@ the code under test.
 exactly the pieces asked for, and as a pipe, and expect the same events from each. Matroska's `copy.rs`
 walks the elements of written files with code of its own, not the crate's.
 
-Run: `cargo test -p media-types -p media-matroska -p media-isobmff`. To add a clip, or to check the dumps, the
+`media/tests/it` opens the small clips in `media/tests/clips`, as they are and with a few bytes changed;
+the README there says how they were made.
+
+Run: `cargo test -p media-types -p media-matroska -p media-isobmff -p media`. To add a clip, or to check the dumps, the
 reader and the writer on real files, with ffmpeg (NVENC), mkvmerge and mkvpropedit installed:
 
 ```sh

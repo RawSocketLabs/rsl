@@ -2322,6 +2322,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "media"
+version = "0.1.0"
+dependencies = [
+ "media-isobmff",
+ "media-matroska",
+ "media-types",
+ "tempfile",
+ "thiserror 2.0.21",
+]
+
+[[package]]
 name = "media-isobmff"
 version = "0.1.0"
 dependencies = [

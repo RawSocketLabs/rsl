@@ -1,0 +1,21 @@
+[package]
+name = "media"
+version = "0.1.0"
+description = "Opens media files and says what is in them, whichever container they use"
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version = "1.100"
+publish = false
+
+[dependencies]
+media-isobmff = { workspace = true }
+media-matroska = { workspace = true }
+media-types = { workspace = true }
+thiserror = { workspace = true }
+
+[dev-dependencies]
+tempfile = { workspace = true }
+
+[lints]
+workspace = true
