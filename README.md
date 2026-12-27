@@ -60,6 +60,20 @@ no cross-repo version pinning to keep in sync.
 Depend on an individual crate, or on the `rsl` facade for the owned libraries and `deps`
 for blessed externals. See each crate's README and `rsl/README.md`.
 
+## Standards
+
+The text of outside standards is never committed: most publishers allow reading, not
+redistribution. [`standards.toml`](standards.toml) pins the media standards by edition, link and
+hash, and says which anyone can download and which must be bought.
+
+```sh
+scripts/standards.py          # what you have, what is free, what must be bought and where
+scripts/standards.py fetch    # download the free ones and check that they are the pinned editions
+```
+
+The script needs Python 3.11 or newer. Building and testing need none of the documents. Save one you
+bought in the folder the first command prints, under the name it prints, and it is listed as here.
+
 ## Developing
 
 ```sh
