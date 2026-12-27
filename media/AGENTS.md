@@ -21,6 +21,9 @@ and MP4, and describes files of either.
   It writes no fragments yet, and copies only tracks of other MP4 and MOV files.
 - `media/` (`media`) — the library to use: `media::open` finds out what a file is and describes it the
   same way whichever container it is. It is where files are read, and it depends on the crates above.
+- `cli/` (`media-cli`) — the program `rmedia`, a thin layer over `media`. `rmedia inspect` prints a
+  `Source`, or JSON from types of its own in `report.rs`. Its README documents every field, and a test
+  holds the examples there to what is printed.
 
 ## Rules
 
@@ -63,10 +66,10 @@ walks the elements of written files with code of its own, not the crate's.
 `media/tests/it` opens the small clips in `media/tests/clips`, as they are and with a few bytes changed;
 the README there says how they were made.
 
-Run: `cargo test -p media-types -p media-matroska -p media-isobmff -p media`. To add a clip, or to check the dumps, the
+Run: `cargo test -p media-types -p media-matroska -p media-isobmff -p media -p media-cli`. To add a clip, or to check the dumps, the
 reader and the writer on real files, with ffmpeg (NVENC), mkvmerge and mkvpropedit installed:
 
 ```sh
 media/scripts/corpus.sh "$TMPDIR/clips"        # build the clips and their dumps
-media/scripts/crosscheck.py "$TMPDIR/clips"    # ffprobe, dump, reader and copies must agree
+media/scripts/crosscheck.py "$TMPDIR/clips"    # ffprobe, dump, readers, copies and rmedia must agree
 ```

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Check raw_dump.py against ffprobe, and the container crates against raw_dump.py.
+"""Check raw_dump.py and rmedia against ffprobe, and the container crates against raw_dump.py.
 
 crosscheck.py <folder made by corpus.sh>
 
@@ -22,6 +22,11 @@ packets elsewhere. A clip whose sound comes in groups of samples must be refused
 media-matroska must print the same lines as the dump for every Matroska clip. Its copies of the clip,
 one written to a file and one to a pipe, must give ffprobe the same packets as the clip does, and
 itself the same tracks and frames, in all but where they are.
+
+`rmedia inspect --json` must agree with ffprobe on how long the file plays, and on each track's kind,
+picture size, sample rate and channels. For MP4 and MOV it must also agree on when each track starts and
+how long it plays. Times may differ by 1.5 ms, for ffprobe rounds edits to the track's clock. Lengths in
+vfr.mp4 are not compared: its edit runs past its last frame, and only ffprobe stops at that.
 """
 
 from concurrent.futures import ThreadPoolExecutor
@@ -188,6 +193,35 @@ def matroska_differs(clip):
     return None
 
 
+def description_differs(clip):
+    """What rmedia says of a clip that ffprobe does not, if anything."""
+    said = json.loads(output(HERE / "../../target/debug/rmedia", "inspect", "--json", clip))
+    found = json.loads(output("ffprobe", "-v", "error", "-of", "json", "-show_format", "-show_streams", clip))
+    if len(said["tracks"]) != len(found["streams"]):
+        return "rmedia finds other tracks"
+
+    def far(ours, theirs):
+        return ours is None or theirs is None or abs(ours["seconds"] - float(theirs)) > 0.0015
+
+    overrun = clip.name == "vfr.mp4"
+    if not overrun and far(said["length"], found["format"].get("duration")):
+        return f"rmedia says it plays {said['length']}, ffprobe {found['format'].get('duration')}"
+    for track, stream in zip(said["tracks"], found["streams"]):
+        setup = track["setups"][0]
+        facts = track["kind"], setup["width"], setup["height"], setup["sample_rate"], setup["channels"]
+        rate = stream.get("sample_rate")
+        others = (stream["codec_type"], stream.get("width"), stream.get("height"), rate and float(rate),
+                  stream.get("channels"))
+        if facts != others:
+            return f"rmedia says track {track['index']} is {facts}, ffprobe {others}"
+        for ours, theirs in (("start", "start_time"), ("length", "duration")):
+            if ours == "length" and overrun:
+                continue
+            if clip.suffix in ISOBMFF and far(track[ours], stream.get(theirs)):
+                return f"rmedia gives track {track['index']} the {ours} {track[ours]}, ffprobe {stream.get(theirs)}"
+    return None
+
+
 def compare(clip):
     """The first difference in a clip, or None, and how many packets were compared."""
     a, b = ours(clip), theirs(clip)
@@ -201,7 +235,7 @@ def compare(clip):
     if {n: len(p) for n, p in a.items()} != {n: len(p) for n, p in b.items()}:
         return f"packet counts differ: {[len(p) for p in a.values()]} {[len(p) for p in b.values()]}", 0
     differs = isobmff_differs if clip.suffix in ISOBMFF else matroska_differs
-    if problem := differs(clip):
+    if problem := differs(clip) or description_differs(clip):
         return problem, 0
     count = 0
     for n in a:
@@ -224,9 +258,10 @@ def main():
     clips = sorted(p for p in Path(sys.argv[1]).iterdir() if p.suffix in (*ISOBMFF, ".mkv", ".webm"))
     if not clips:
         sys.exit(f"no clips in {sys.argv[1]}")
-    subprocess.run(["cargo", "build", "--quiet", "--manifest-path", HERE / "../../Cargo.toml",
-                    "--target-dir", HERE / "../../target", "-p", "media-isobmff", "-p", "media-matroska", "--examples"],
-                   check=True)
+    build = ["cargo", "build", "--quiet", "--manifest-path", HERE / "../../Cargo.toml",
+             "--target-dir", HERE / "../../target"]
+    subprocess.run([*build, "-p", "media-isobmff", "-p", "media-matroska", "--examples"], check=True)
+    subprocess.run([*build, "-p", "media-cli"], check=True)
     with ThreadPoolExecutor(8) as pool:
         results = list(pool.map(compare, clips))
     for clip, (problem, count) in zip(clips, results):

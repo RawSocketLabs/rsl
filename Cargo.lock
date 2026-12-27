@@ -2333,6 +2333,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "media-cli"
+version = "0.1.0"
+dependencies = [
+ "clap",
+ "media",
+ "serde",
+ "serde_json",
+ "tempfile",
+]
+
+[[package]]
 name = "media-isobmff"
 version = "0.1.0"
 dependencies = [

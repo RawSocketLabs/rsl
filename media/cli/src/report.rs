@@ -1,0 +1,310 @@
+//! What `rmedia inspect --json` prints. The README says what each field means.
+//!
+//! These types are apart from those of `media` so that a change there does not change the output unseen.
+
+use std::borrow::Cow;
+use std::fmt::Write;
+
+use media::media_types::{Clock, Packing, Span};
+use media::{
+    Coverage, Fault, Format, FrameRate, Length, Moment, Note, Plain, Setup, Source, Track,
+};
+use serde::Serialize;
+
+/// A file.
+#[derive(Serialize)]
+pub(crate) struct Report<'a> {
+    /// With U+FFFD for what is not Unicode, which JSON can't hold.
+    path: Cow<'a, str>,
+
+    format: String,
+
+    /// `None` for containers that have no fragments.
+    fragmented: Option<bool>,
+
+    size: u64,
+    length: Option<Lasting>,
+    tracks: Vec<TrackReport<'a>>,
+    coverage: Reach,
+    notes: Vec<Remark<'a>>,
+}
+
+impl<'a> Report<'a> {
+    pub(crate) fn new(source: &'a Source) -> Self {
+        let format = source.format();
+        Self {
+            path: source.path().to_string_lossy(),
+            format: format.to_string(),
+            fragmented: match format {
+                Format::Mp4 { fragmented } | Format::QuickTime { fragmented } => Some(fragmented),
+                _ => None,
+            },
+            size: source.size(),
+            length: source.length().map(Lasting::new),
+            tracks: source.tracks().iter().map(TrackReport::new).collect(),
+            coverage: Reach::new(source.coverage()),
+            notes: source.notes().iter().map(Remark::new).collect(),
+        }
+    }
+
+    /// JSON that is safe to show in a terminal, whatever the file holds.
+    pub(crate) fn to_json(&self) -> serde_json::Result<String> {
+        let json = serde_json::to_string_pretty(self)?;
+        let mut safe = String::with_capacity(json.len());
+        for character in json.chars() {
+            // Line breaks are never part of a text, where they are escaped already. All that is escaped here
+            // has at most 16 bits, as JSON needs it.
+            if character != '\n' && Plain::escapes(character) {
+                write!(safe, "\\u{:04x}", u32::from(character)).expect("text takes any text");
+            } else {
+                safe.push(character);
+            }
+        }
+        Ok(safe)
+    }
+}
+
+/// A point in time or a length, exactly and for convenience.
+#[derive(Serialize)]
+struct Time {
+    seconds: f64,
+    ticks: i128,
+    ticks_per_second: u32,
+}
+
+impl Time {
+    #[expect(clippy::cast_precision_loss, reason = "the ticks are exact")]
+    fn new(ticks: i128, clock: Clock) -> Self {
+        let ticks_per_second = clock.ticks_per_second();
+        Self {
+            seconds: ticks as f64 / f64::from(ticks_per_second),
+            ticks,
+            ticks_per_second,
+        }
+    }
+
+    fn of_moment(moment: Moment) -> Self {
+        Self::new(moment.ticks.into(), moment.clock)
+    }
+
+    fn of_span(span: Span) -> Self {
+        Self::new(span.ticks.into(), span.clock)
+    }
+}
+
+/// How long something plays.
+#[derive(Serialize)]
+struct Lasting {
+    #[serde(flatten)]
+    time: Time,
+
+    /// Whether the file only says so.
+    declared: bool,
+}
+
+impl Lasting {
+    fn new(length: Length) -> Self {
+        Self {
+            time: Time::of_span(length.span()),
+            declared: matches!(length, Length::Declared(_)),
+        }
+    }
+}
+
+/// How fast pictures follow each other: so many in so long.
+#[derive(Serialize)]
+struct Rate {
+    per_second: Option<f64>,
+    frames: u64,
+    over: Time,
+    declared: bool,
+    varies: bool,
+}
+
+impl Rate {
+    fn new(rate: FrameRate) -> Option<Self> {
+        let (frames, over) = match rate {
+            FrameRate::Declared(frame) | FrameRate::Constant(frame) => (1, frame),
+            FrameRate::Varying { frames, over } => (frames, over),
+            _ => return None,
+        };
+        Some(Self {
+            per_second: rate.per_second(),
+            frames,
+            over: Time::of_span(over),
+            declared: matches!(rate, FrameRate::Declared(_)),
+            varies: matches!(rate, FrameRate::Varying { .. }),
+        })
+    }
+}
+
+/// A track.
+#[derive(Serialize)]
+struct TrackReport<'a> {
+    index: u32,
+    kind: String,
+    language: Option<&'a str>,
+    name: Option<&'a str>,
+    start: Option<Time>,
+    length: Option<Lasting>,
+    frame_rate: Option<Rate>,
+    setups: Vec<SetupReport<'a>>,
+}
+
+impl<'a> TrackReport<'a> {
+    fn new(track: &'a Track) -> Self {
+        Self {
+            index: track.index,
+            kind: track.kind.to_string(),
+            language: track.language.as_deref(),
+            name: track.name.as_deref(),
+            start: track.start.map(Time::of_moment),
+            length: track.length.map(Lasting::new),
+            frame_rate: track.frame_rate.and_then(Rate::new),
+            setups: track.setups.iter().map(SetupReport::new).collect(),
+        }
+    }
+}
+
+/// One way that a track is coded.
+#[derive(Serialize)]
+struct SetupReport<'a> {
+    codec: String,
+    stored_name: &'a str,
+    packing: &'static str,
+    external: bool,
+    width: Option<u32>,
+    height: Option<u32>,
+    sample_rate: Option<f64>,
+    channels: Option<u32>,
+    bits: Option<u32>,
+}
+
+impl<'a> SetupReport<'a> {
+    fn new(setup: &'a Setup) -> Self {
+        let (picture, sound) = (setup.picture, setup.sound);
+        Self {
+            codec: setup.codec.to_string(),
+            stored_name: &setup.stored_name,
+            packing: match setup.packing {
+                Packing::Whole => "none",
+                Packing::Stripped(_) => "stripped",
+                Packing::Zlib => "zlib",
+                Packing::Encrypted => "encrypted",
+                Packing::Unknown => "unknown",
+            },
+            external: setup.external,
+            width: picture.map(|picture| picture.width),
+            height: picture.map(|picture| picture.height),
+            sample_rate: sound.and_then(|sound| sound.rate),
+            channels: sound.map(|sound| sound.channels),
+            bits: sound.and_then(|sound| sound.bits),
+        }
+    }
+}
+
+/// How much of the file was read.
+#[derive(Serialize)]
+#[serde(tag = "read", rename_all = "snake_case")]
+enum Reach {
+    Whole,
+
+    UpToFrames {
+        at: u64,
+    },
+
+    Stopped {
+        #[serde(flatten)]
+        fault: Damage,
+    },
+
+    /// Something newer than this program knows of.
+    Other,
+}
+
+impl Reach {
+    fn new(coverage: &Coverage) -> Self {
+        match coverage {
+            Coverage::Whole => Self::Whole,
+            Coverage::UpTo { at } => Self::UpToFrames { at: *at },
+            Coverage::Stopped(fault) => Self::Stopped {
+                fault: Damage::new(fault),
+            },
+            _ => Self::Other,
+        }
+    }
+}
+
+/// What is wrong, and where.
+#[derive(Serialize)]
+struct Damage {
+    at: Option<u64>,
+    reason: String,
+}
+
+impl Damage {
+    fn new(fault: &Fault) -> Self {
+        Self {
+            at: match fault {
+                Fault::Mp4(error) => Some(error.at),
+                Fault::Matroska(error) => Some(error.at),
+                _ => None,
+            },
+            reason: fault.to_string(),
+        }
+    }
+}
+
+/// Something worth knowing about the file.
+#[derive(Serialize)]
+#[serde(tag = "note", rename_all = "snake_case")]
+enum Remark<'a> {
+    Damaged {
+        #[serde(flatten)]
+        fault: Damage,
+    },
+
+    CutShort {
+        missing: u64,
+    },
+
+    NotRead {
+        name: &'a str,
+        at: u64,
+        count: u64,
+    },
+
+    Trailing {
+        at: u64,
+    },
+
+    More {
+        count: u64,
+    },
+
+    /// Something newer than this program knows of.
+    Other {
+        text: String,
+    },
+}
+
+impl<'a> Remark<'a> {
+    fn new(note: &'a Note) -> Self {
+        match note {
+            Note::Damaged(fault) => Self::Damaged {
+                fault: Damage::new(fault),
+            },
+            Note::CutShort { missing } => Self::CutShort { missing: *missing },
+            Note::NotRead { name, at, count } => Self::NotRead {
+                name,
+                at: *at,
+                count: *count,
+            },
+            Note::Trailing { at } => Self::Trailing { at: *at },
+            Note::More { count } => Self::More { count: *count },
+            note => Self::Other {
+                text: format!("{note:?}"),
+            },
+        }
+    }
+}
