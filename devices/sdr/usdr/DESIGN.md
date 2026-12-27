@@ -130,7 +130,7 @@ unchanged with the `nostd-check/` fixture; the public driver remains std-depende
   GPIO-core writes with I2C transfers wider than the `Sequence` seam's one-register
   actions; why the native power-up still skips the probe, and the seam extension it
   would take, is PORTING.md's front-end row (*Native probe*). The LMK05318 is
-  `lmk05318` (`devices/chips/lmk05318`, see `../../AGENTS.md`);
+  `lmk05318` (`devices/chips/lmk05318`, see `../../DESIGN.md`);
   `oracle/tests/lmk05318_parity.rs` compares its plans and staged registers with the C
   through `oracle/shim/lmk05318.c`, which needs GCC.
 - `src/lowlevel.rs`: the public, unstable `Bus` seam, mirroring libusdr's `ls_op`: the shared
