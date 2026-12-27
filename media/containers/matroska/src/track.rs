@@ -197,9 +197,9 @@ impl Audio {
         for child in audio.children() {
             let child = child?;
             match child.id() {
-                Id::SAMPLING_FREQUENCY => notes.fill_or_default(&child, &mut rate, Field::positive),
+                Id::SAMPLING_FREQUENCY => notes.fill_or_default(&child, &mut rate, Self::rate),
                 Id::OUTPUT_SAMPLING_FREQUENCY => {
-                    notes.fill_or_default(&child, &mut output_rate, Field::positive);
+                    notes.fill_or_default(&child, &mut output_rate, Self::rate);
                 }
                 Id::CHANNELS => notes.fill_or_default(&child, &mut channels, Field::nonzero_u32),
                 Id::BIT_DEPTH => notes.fill(&child, &mut bit_depth, Field::nonzero_u32),
@@ -213,6 +213,13 @@ impl Audio {
             channels: channels.unwrap_or(1),
             bit_depth,
         })
+    }
+
+    /// Samples per second. A number so large that no clock can count them is damage.
+    fn rate(field: &Field<'_>) -> Result<f64, Error> {
+        let rate = field.positive()?;
+        let fits = rate <= u32::MAX.into();
+        fits.then_some(rate).ok_or_else(|| field.bad())
     }
 }
 

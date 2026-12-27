@@ -104,6 +104,28 @@ fn everything_declared() {
 }
 
 #[test]
+fn a_sample_rate_has_to_be_one() {
+    let default = 8000.0;
+    for (stored, read_as) in [
+        (384_000.0, 384_000.0),
+        (f64::from(u32::MAX), f64::from(u32::MAX)),
+        (1e300, default),
+        (0.0, default),
+        (f64::NAN, default),
+    ] {
+        for id in [Id::SAMPLING_FREQUENCY, Id::OUTPUT_SAMPLING_FREQUENCY] {
+            let (track, faults) = read(el(Id::AUDIO, el(id, stored.to_be_bytes())));
+            let audio = track.audio.expect("an Audio element");
+            // The second is the first unless it says otherwise.
+            assert!(audio.output_rate.total_cmp(&read_as).is_eq(), "{stored}");
+            let is_good = stored.total_cmp(&read_as).is_eq();
+            let expected = [ErrorKind::BadValue(id)];
+            assert_eq!(faults, &expected[usize::from(is_good)..], "{stored}");
+        }
+    }
+}
+
+#[test]
 fn elements_inside_that_are_not_read_are_listed() {
     let colour = el(Id::POSITION, "?");
     let size = bytes![uint(Id::PIXEL_WIDTH, 2), uint(Id::PIXEL_HEIGHT, 2), &colour];

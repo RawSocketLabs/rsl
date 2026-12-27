@@ -367,7 +367,7 @@ impl<'a> Field<'a> {
         self.element.id
     }
 
-    fn bad(&self) -> Error {
+    pub(crate) fn bad(&self) -> Error {
         self.element.error(ErrorKind::BadValue(self.id()))
     }
 
