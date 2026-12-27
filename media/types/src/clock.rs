@@ -1,6 +1,7 @@
 //! Clocks and lengths of time.
 
 use core::num::NonZeroU32;
+use core::time::Duration;
 
 /// How many ticks of a clock make one second.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -72,5 +73,46 @@ impl Span {
     #[must_use]
     pub fn ticks_of(self, clock: Clock) -> Option<i64> {
         self.clock.rescale(self.ticks.into(), clock)
+    }
+
+    /// The length to the nearest nanosecond. For showing it to people: many frame times are not whole
+    /// nanoseconds, so one that has been rounded may fall before the frame it was read from.
+    #[must_use]
+    pub const fn to_duration(self) -> Duration {
+        let rate = self.clock.0.get() as u64;
+        let (seconds, rest) = (self.ticks / rate, self.ticks % rate);
+        // `rest` is below 2^32, so this stays below 2^62. A second made by rounding is carried.
+        let nanoseconds = (rest * 1_000_000_000 + rate / 2) / rate;
+        Duration::from_secs(seconds).saturating_add(Duration::from_nanos(nanoseconds))
+    }
+
+    /// Both lengths together, exactly. The clock is the slowest that both count whole ticks of. `None` if
+    /// that is over `u32::MAX` ticks a second, or if the sum does not fit.
+    #[must_use]
+    pub fn plus(self, other: Self) -> Option<Self> {
+        let (ticks, other_ticks, clock) = self.in_common(other)?;
+        Some(Self::new(ticks.checked_add(other_ticks)?, clock))
+    }
+
+    /// What is left of this length without `other`, exactly, on the same clock as [`plus`](Self::plus).
+    /// `None` if there is no such clock, or if `other` is longer.
+    #[must_use]
+    pub fn minus(self, other: Self) -> Option<Self> {
+        let (ticks, other_ticks, clock) = self.in_common(other)?;
+        Some(Self::new(ticks.checked_sub(other_ticks)?, clock))
+    }
+
+    /// Both lengths in ticks of the slowest clock that both count whole ticks of.
+    fn in_common(self, other: Self) -> Option<(u64, u64, Clock)> {
+        let (ours, theirs) = (self.clock.0, other.clock.0);
+        let mut divisor = (ours.get(), theirs.get());
+        while divisor.1 != 0 {
+            divisor = (divisor.1, divisor.0 % divisor.1);
+        }
+        let (scale, their_scale) = (theirs.get() / divisor.0, ours.get() / divisor.0);
+        let clock = ours.checked_mul(NonZeroU32::new(scale)?)?;
+        let ticks = self.ticks.checked_mul(scale.into())?;
+        let their_ticks = other.ticks.checked_mul(their_scale.into())?;
+        Some((ticks, their_ticks, clock.into()))
     }
 }

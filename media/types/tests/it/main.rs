@@ -3,6 +3,8 @@
 //! `raw/*.txt` is the output of `media/scripts/raw_dump.py` on the clips `media/scripts/corpus.sh` makes.
 //! Expected values come from the original MP4 or from the source length, never from the model.
 
+use std::time::Duration;
+
 use media_types::{Clock, DecodeTimes, Discard, Edit, Grid, Packet, Packing, Payload, Span, Track};
 
 const BFRAMES_MP4: &str = include_str!("raw/bframes.mp4.txt");
@@ -285,6 +287,38 @@ fn hostile_sizes_and_times_are_refused_instead_of_wrapping() {
     assert_eq!(fine.snap(&coarse, 0, &[i64::MAX / 5 * 5]), None);
     let no_step = Grid::new(Clock::per_second(1), 0);
     assert_eq!(no_step.snap(&track, 0, &[0]), None);
+}
+
+#[test]
+fn a_length_in_nanoseconds_is_the_nearest() {
+    let length = |ticks, rate| Span::new(ticks, Clock::per_second(rate)).to_duration();
+    // 2002 / 30,000 s is 66,733,333.3 ns, and 1001 / 24,000 s is 41,708,333.3 ns.
+    assert_eq!(length(2002, 30_000), Duration::from_nanos(66_733_333));
+    assert_eq!(length(5, 3), Duration::from_nanos(1_666_666_667));
+    let last = u32::MAX;
+    assert_eq!(length(u64::from(last) - 1, last), Duration::from_secs(1));
+    assert_eq!(length(u64::MAX, 1), Duration::from_secs(u64::MAX));
+}
+
+#[test]
+fn lengths_on_two_clocks_add_up_exactly() {
+    let length = |ticks, rate| Span::new(ticks, Clock::per_second(rate));
+    // 1/600 s + 1/1000 s = 8/3000 s.
+    assert_eq!(length(1, 600).plus(length(1, 1000)), Some(length(8, 3000)));
+    assert_eq!(
+        length(7, 90_000).plus(length(5, 90_000)),
+        Some(length(12, 90_000))
+    );
+    let nanoseconds = Span::new(1, Clock::NANOSECONDS);
+    assert_eq!(
+        nanoseconds.plus(length(1, 44_100)),
+        None,
+        "no clock counts both"
+    );
+    assert_eq!(length(u64::MAX, 1).plus(length(1, 1)), None);
+    // 1/600 s − 1/1000 s = 2/3000 s.
+    assert_eq!(length(1, 600).minus(length(1, 1000)), Some(length(2, 3000)));
+    assert_eq!(length(1, 1000).minus(length(1, 600)), None);
 }
 
 #[test]
