@@ -16,7 +16,7 @@ Baseline: `devices/vendor/libusdr/PIN`, **3670f15de8e49691db455da03166c17f6dd577
 `C:` paths below are relative to upstream `src/lib/` at that commit; most are retained
 under `devices/vendor/libusdr/lib/`. Excluded transport implementations and tools are in the full
 upstream checkout, not silently assumed to exist in the vendored subset; of the tools, only
-`usdr_flash.c`, `usdr_dm_create.c` and `usdr_dm_gpsdo.c` are vendored (verbatim,
+`usdr_flash.c`, `usdr_dm_create.c`, `usdr_dm_gpsdo.c` and `xmass_fwupd.c` are vendored (verbatim,
 `devices/vendor/libusdr/tools/`); of the transports, only the Verilator host bridge
 (`devices/vendor/libusdr/lib/lowlevel/verilator_ll/`, compiled by its own shim). `tools:` paths
 are relative to upstream `src/tools/`. The reference is available at
