@@ -17,6 +17,38 @@ fn tty_layout(bytes: &[u8]) -> Result<(u32, u32, u32), Error> {
 }
 ```
 
+## Resolve once and reuse
+
+```rust
+use btf::{Btf, Error, Field};
+
+fn flags(bytes: &[u8]) -> Result<Field<u32>, Error> {
+    let btf = Btf::parse(bytes)?;
+    let tty = btf.unique_struct("tty_struct")?;
+    tty.member("termios")?.member("c_lflag")?.integer()
+}
+
+fn decode(flags: Field<u32>, sample: &[u8]) -> Result<u32, Error> {
+    flags.read(sample)
+}
+```
+
+The returned field owns its offset and byte order. Drop the reader and its
+input after setup. Group fields in an application struct as in the
+[Linux observability example](examples/observability/README.md).
+
+- Chain `member` for offsets from the original object. To start over at
+  the embedded object, use `aggregate()`. Both paths select the exact
+  embedded definition, even if its name is ambiguous.
+- `integer::<i32>()` requires a whole signed 32-bit integer in four bytes.
+  `enum_repr::<u32>()` requires an unsigned four-byte enum and reads its
+  numeric value, including values with no named constant. A wrong kind,
+  width or sign returns `Error::TypeMismatch` with the resolved type ID.
+- `read` accepts packed samples and needs only the bytes through the field.
+  Missing bytes return `Error::ShortSample`. The caller must supply the
+  same layout and target byte order. BTF cannot identify an arbitrary
+  sample or infer a byte swap from a typedef such as `__be32`.
+
 ## Choosing a definition
 
 - `unique_struct` and `unique_enum` require exactly one matching definition.

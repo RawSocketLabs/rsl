@@ -37,6 +37,52 @@ generated codec would add machinery without eliminating the ID and string
 directories. The 32 MiB input cap accommodates one 30.8 MB offline archive.
 It is independent of the kernel's limit for loading BTF.
 
+## Typed fields
+
+```rust,ignore
+let tty = btf.unique_struct("tty_struct")?;
+let flags = tty.member("termios")?.member("c_lflag")?.integer::<u32>()?;
+let offset = flags.byte_offset();
+let value = flags.read(sample)?;
+```
+
+Keep the borrowed definition for inspection. When the application knows the
+integer representation it needs, check that representation once and keep the
+result by value. An application struct groups related fields and decides
+which missing fields are optional. A byte offset alone cannot distinguish
+two integers with different signs or an integer from a pointer.
+
+The [observability example](../codecs/btf/examples/observability/README.md)
+decodes 64 sets of host, process and loopback TCP statistics. All 768 values
+matched the native C accesses. The twelve typed fields occupy 96 bytes after
+dropping the reader, the index and the 7 MB input. Reusing the three layouts
+took a median 8.55 ns per set against 7.97 ns for twelve checked native
+offsets. The benefit for an existing offset table is explicit validation at
+setup. Keep one field type that handles both byte orders.
+
+On the [seven snapshots](../codecs/btf/benches/external/RESULTS.md#inputs),
+compare the 56 original fields, `tty_struct.termios.c_lflag`,
+`task_struct.ioac.syscw` and the twelve example fields. A libbpf traversal
+enumerated matching definitions and paths before resolving types. RSL and
+the traversal agreed on 215 ordinary integer projections, six enum
+representations, 120 other byte offsets and 149 ambiguous queries.
+Only the host kernel supplied live samples.
+
+| Member | Linux 5.11 arm64 | Linux 7.3.8 x86-64 |
+| --- | --- | --- |
+| `tty_struct.termios.c_lflag` | `u32` at 284 | `u32` at 236 |
+| `task_struct.ioac.syscw` | `u64` at 2160 | `u64` at 3912 |
+| `tty_driver.type` | `i16` at 56 | unsigned four-byte enum at 56 |
+
+The last pair keeps the offset while changing the representation.
+`integer::<i16>()` accepts the first and rejects the second.
+`enum_repr::<u32>()` accepts the second and returns the raw number,
+including an unknown value. Use `enumeration()` on the same member if
+the application also needs to resolve constants. Never infer the type
+from the offset or silently use a missing field's default after a mismatch.
+See [Linux v7.3 BTF §§2.2.1, 2.2.4–6 and 2.2.19](https://github.com/torvalds/linux/blob/v7.3/Documentation/bpf/btf.rst)
+for integer bit counts, member widths and enum storage.
+
 ## What a caller needs
 
 A consumer with a table of expected fields needs an unambiguous answer or a reason it
