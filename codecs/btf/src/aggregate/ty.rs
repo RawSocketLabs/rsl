@@ -1,0 +1,94 @@
+//! Inspect one type edge at a time, always through its original BTF.
+
+use super::{Aggregate, Btf, Definition, Error, MAX_STEPS, Member};
+
+/// The type of a member, array element or pointer target, through typedefs
+/// and qualifiers. Unlike a [`Member`], a type has no position in an object.
+/// Pointer targets are metadata only. Recursive types are possible, so a
+/// caller following an arbitrary number of edges must bound its walk.
+#[derive(Clone, Copy, Debug)]
+pub struct Type<'a> {
+    /// Source of this ID and every subsequent edge.
+    btf: &'a Btf<'a>,
+
+    /// Unqualified local type ID, including zero for void.
+    id: u32,
+}
+
+impl<'a> Member<'a> {
+    /// The field's type without qualifiers or typedefs. Inspecting the type
+    /// alone does not check the position or exclude bitfields.
+    #[must_use]
+    pub fn ty(self) -> Type<'a> {
+        Type {
+            btf: self.btf,
+            id: self.resolved,
+        }
+    }
+}
+
+impl<'a> Type<'a> {
+    pub(super) fn definition(self) -> Option<Definition<'a>> {
+        (!self.is_void()).then(|| self.btf.definition(self.id))
+    }
+
+    /// Whether this denotes the reserved void type, including qualified void.
+    #[must_use]
+    pub fn is_void(self) -> bool {
+        self.id == 0
+    }
+
+    /// Exact struct or union definition. Never resolves by name or follows a pointer.
+    #[must_use]
+    pub fn aggregate(self) -> Option<Aggregate<'a>> {
+        let d = self.definition()?;
+        matches!(d.record.kind(), 4 | 5).then_some(Aggregate(d))
+    }
+
+    /// Inspect one pointer target, including void and other pointers.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::TypeMismatch`] for a non-pointer, [`Error::Cycle`] or
+    /// [`Error::LimitExceeded`] for a cyclic or overlong modifier chain.
+    pub fn pointee(self) -> Result<Self, Error> {
+        let pointer = self
+            .definition()
+            .filter(|d| d.record.kind() == 2)
+            .ok_or(Error::TypeMismatch(self.id))?;
+        let mut budget = MAX_STEPS;
+        let id = self
+            .btf
+            .skip_modifiers(pointer.record.size_or_type(), &mut budget, true)?
+            .map_or(0, |(id, _)| id);
+        Ok(Self { btf: self.btf, id })
+    }
+
+    /// Inspect one dimension as (element type, declared count). A zero count
+    /// does not prove that even one element is present at runtime.
+    ///
+    /// ```
+    /// use btf::{Btf, Error, PointerSize};
+    ///
+    /// fn pid_slots(bytes: &[u8]) -> Result<Option<u32>, Error> {
+    ///     let btf = Btf::parse(bytes)?.with_pointer_size(PointerSize::Bits64);
+    ///     let signal = btf.unique_struct("signal_struct")?;
+    ///     let (slot, count) = signal.member("pids")?.ty().array()?;
+    ///     let pid = slot.pointee()?.aggregate();
+    ///     Ok(pid.filter(|s| !s.is_union() && s.name() == b"pid").map(|_| count))
+    /// }
+    /// ```
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::TypeMismatch`] for a non-array. A malformed index
+    /// type or invalid modifier walk on this dimension also fails.
+    pub fn array(self) -> Result<(Self, u32), Error> {
+        if self.definition().is_none_or(|d| d.record.kind() != 3) {
+            return Err(Error::TypeMismatch(self.id));
+        }
+        let mut budget = MAX_STEPS;
+        let (id, _, count) = self.btf.array_dimension(self.id, &mut budget)?;
+        Ok((Self { btf: self.btf, id }, count))
+    }
+}

@@ -83,6 +83,21 @@ from the offset or silently use a missing field's default after a mismatch.
 See [Linux v7.3 BTF §§2.2.1, 2.2.4–6 and 2.2.19](https://github.com/torvalds/linux/blob/v7.3/Documentation/bpf/btf.rst)
 for integer bit counts, member widths and enum storage.
 
+## Beyond scalars
+
+The 56-field workload also needs a double pointer, an opaque pointer,
+embedded structs and three kinds of array. [Inspect each type edge](../codecs/btf/README.md#pointer-targets-and-arrays)
+on the original reader. A type has no byte position. Only a member does.
+This keeps the exact definition when a name repeats and keeps pointer
+targets out of the embedded-member search.
+
+Raw BTF represents a pointer by its target ID. Supply the ABI separately
+to check the storage occupied by a pointer or an array of pointers.
+On 5.11 arm64, `pid.numbers` declares one `upid`. On 7.3.8 x86-64, it
+declares zero. Neither count describes the runtime allocation. The
+consumer decides which declarations it supports and validates the
+relative offset and type of `upid.nr`. See [Linux v7.3 BTF §§2.2.2–3](https://github.com/torvalds/linux/blob/v7.3/Documentation/bpf/btf.rst).
+
 ## What a caller needs
 
 A consumer with a table of expected fields needs an unambiguous answer or a reason it

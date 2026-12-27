@@ -123,6 +123,7 @@ impl<'data> Btf<'data> {
             types,
             strings,
             order,
+            pointer_size: None,
             offsets,
             names,
         })

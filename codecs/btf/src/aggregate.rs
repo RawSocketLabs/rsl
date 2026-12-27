@@ -1,9 +1,11 @@
 mod field;
+mod ty;
 
 use core::fmt;
 
 use super::{Btf, Definition, Enumeration, Error, Record, check_query, unique};
 pub use field::{Field, Integer};
+pub use ty::Type;
 
 const MAX_DEPTH: usize = 32;
 const MAX_STEPS: usize = 1 << 20;
@@ -58,8 +60,7 @@ impl Btf<'_> {
     }
 
     // Walk fixed array dimensions without recursion. A zero dimension
-    // represents a flexible array. Pointer size is absent from raw BTF, so
-    // only its minimum extent of one byte can be checked here.
+    // represents a flexible array and contributes no static extent.
     fn array_bits(&self, mut id: u32, budget: &mut usize) -> Result<u64, Error> {
         let mut path = [0; MAX_DEPTH];
         let mut elements = 1_u32;
@@ -68,24 +69,16 @@ impl Btf<'_> {
                 return Err(Error::Cycle(id));
             }
             path[depth] = id;
-            spend(budget)?;
-            let payload = &self.record(id).bytes[12..];
-            let element = self.order.word(payload);
-            let index = self.order.word(&payload[4..]);
-            let count = self.order.word(&payload[8..]);
-            if self.underlying(index, budget)?.1.kind() != 1 {
-                return Err(Error::InvalidRecord(id));
-            }
+            let (next, ty, count) = self.array_dimension(id, budget)?;
             elements = elements
                 .checked_mul(count)
                 .ok_or(Error::InvalidRecord(id))?;
-            let (next, ty) = self.underlying(element, budget)?;
             let bytes = match ty.kind() {
                 3 => {
                     id = next;
                     continue;
                 }
-                2 => 1,
+                2 => self.pointer_bytes(),
                 1 | 4 | 5 | 6 | 16 | 19 => ty.size_or_type(),
                 _ => return Err(Error::InvalidRecord(id)),
             };
@@ -97,14 +90,46 @@ impl Btf<'_> {
         Err(Error::LimitExceeded)
     }
 
-    // Only chase modifiers. Pointers, even self-referential ones, end this walk.
-    fn underlying(&self, mut id: u32, budget: &mut usize) -> Result<(u32, Record<'_>), Error> {
+    // The caller has checked that this ID denotes an array.
+    fn array_dimension(
+        &self,
+        id: u32,
+        budget: &mut usize,
+    ) -> Result<(u32, Record<'_>, u32), Error> {
+        spend(budget)?;
+        let payload = &self.record(id).bytes[12..];
+        let index_id = self.order.word(&payload[4..]);
+        let (_, index) = self.underlying(index_id, budget)?;
+        if index.kind() != 1 || !regular_integer(self.order.word(&index.bytes[12..])) {
+            return Err(Error::InvalidRecord(id));
+        }
+        let (element, ty) = self.underlying(self.order.word(payload), budget)?;
+        Ok((element, ty, self.order.word(&payload[8..])))
+    }
+
+    fn underlying(&self, id: u32, budget: &mut usize) -> Result<(u32, Record<'_>), Error> {
+        let ty = self.record(id);
+        if !matches!(ty.kind(), 8..=11 | 18) {
+            return Ok((id, ty));
+        }
+        self.skip_modifiers(id, budget, false)?
+            .ok_or(Error::InvalidReference { id, target: 0 })
+    }
+
+    // Pointers, even self-referential ones, end this walk. Only pointer
+    // targets can use a resolved void type.
+    fn skip_modifiers(
+        &self,
+        mut id: u32,
+        budget: &mut usize,
+        allow_void: bool,
+    ) -> Result<Option<(u32, Record<'_>)>, Error> {
         let mut seen = [0; MAX_DEPTH];
         let mut depth = 0;
-        loop {
+        while id != 0 {
             let record = self.record(id);
             if !matches!(record.kind(), 8..=11 | 18) {
-                return Ok((id, record));
+                return Ok(Some((id, record)));
             }
             if seen[..depth].contains(&id) {
                 return Err(Error::Cycle(id));
@@ -113,12 +138,18 @@ impl Btf<'_> {
             *seen.get_mut(depth).ok_or(Error::LimitExceeded)? = id;
             depth += 1;
             let target = record.size_or_type();
-            if target == 0 {
+            if target == 0 && !allow_void {
                 return Err(Error::InvalidReference { id, target });
             }
             id = target;
         }
+        Ok(None)
     }
+}
+
+// Zero bit offset and an ordinary value width. The high byte encodes sign or flavor.
+fn regular_integer(metadata: u32) -> bool {
+    matches!(metadata & 0x00ff_ffff, 8 | 16 | 32 | 64 | 128)
 }
 
 fn spend(budget: &mut usize) -> Result<(), Error> {
@@ -200,8 +231,9 @@ impl<'a> Aggregate<'a> {
             frame.remaining = rest;
             spend(&mut budget)?;
             let offset = btf.order.word(entry);
-            let anonymous = btf.strings[offset as usize] == 0;
-            if !anonymous && !btf.matches(offset, name) {
+            let initial = btf.strings[offset as usize];
+            let anonymous = initial == 0;
+            if !anonymous && (initial != name.as_bytes()[0] || !btf.matches(offset, name)) {
                 continue;
             }
             let member = frame.owner.decode(entry, frame.base, &mut budget)?;
@@ -240,7 +272,7 @@ impl<'a> Aggregate<'a> {
                 let int = btf.order.word(&ty.bytes[12..]);
                 let start = (int >> 16) & 0xff;
                 let count = int.to_le_bytes()[0];
-                let regular = start == 0 && matches!(count, 8 | 16 | 32 | 64 | 128);
+                let regular = regular_integer(int);
                 if record.flag() {
                     // In the explicit encoding the integer's value width
                     // controls the field. Its storage may be wider.
@@ -262,9 +294,7 @@ impl<'a> Aggregate<'a> {
                 }
             }
             _ if width != 0 => return Err(Error::InvalidRecord(id)),
-            // The raw section carries no pointer size. It still needs at
-            // least one byte. A flexible array may start at the very end.
-            2 => extent = 8,
+            2 => extent = u64::from(btf.pointer_bytes()) * 8,
             3 => extent = btf.array_bits(resolved, budget)?,
             4 | 5 | 16 => extent = size_bits,
             _ => return Err(Error::InvalidRecord(id)),
@@ -340,8 +370,7 @@ impl<'a> Member<'a> {
     /// follows pointers. Child offsets are relative to the embedded object.
     #[must_use]
     pub fn aggregate(self) -> Option<Aggregate<'a>> {
-        let d = self.btf.definition(self.resolved);
-        matches!(d.record.kind(), 4 | 5).then_some(Aggregate(d))
+        self.ty().aggregate()
     }
 
     /// Select a child of this embedded struct or union. Its effective offset

@@ -2,7 +2,7 @@
 
 use core::marker::PhantomData;
 
-use super::Member;
+use super::{Member, Type};
 use crate::{Error, Order};
 
 /// A checked byte position and byte order for a fixed-width integer.
@@ -52,23 +52,10 @@ impl Member<'_> {
     /// explicitly marked as char or bool.
     pub fn integer<T: Integer>(self) -> Result<Field<T>, Error> {
         let offset = self.byte_offset()?;
-        self.check_integer(size_of::<T>(), T::ENCODING)?;
-        Ok(Field::new(offset, self.btf.order))
-    }
-
-    /// Share the record lookup and validation across all target integer types.
-    fn check_integer(self, size: usize, encoding: u32) -> Result<(), Error> {
-        let ty = self.btf.record(self.resolved);
-
-        // Linux BTF §2.2.1 permits the value to be narrower than its storage.
-        // Compare the whole integer word, including the zero bit offset.
-        if ty.kind() != 1
-            || ty.size_or_type() as usize != size
-            || self.btf.order.word(&ty.bytes[12..]) != encoding
-        {
+        if !self.ty().is_integer::<T>() {
             return Err(Error::TypeMismatch(self.resolved));
         }
-        Ok(())
+        Ok(Field::new(offset, self.btf.order))
     }
 
     /// Check an enum's integer representation, including size and sign.
@@ -88,6 +75,22 @@ impl Member<'_> {
             return Err(Error::TypeMismatch(self.resolved));
         }
         Ok(Field::new(offset, self.btf.order))
+    }
+}
+
+impl Type<'_> {
+    /// Does this type represent a whole, ordinary integer of this width and
+    /// sign? This inspects a type, independent of a member's bitfield width.
+    /// Use [`Member::integer`] to validate a field at its position.
+    #[must_use]
+    pub fn is_integer<T: Integer>(self) -> bool {
+        // Linux BTF §2.2.1 permits the value to be narrower than its storage.
+        // Compare the whole integer word, including the zero bit offset.
+        self.definition().is_some_and(|d| {
+            d.record.kind() == 1
+                && d.record.size_or_type() as usize == size_of::<T>()
+                && d.btf.order.word(&d.record.bytes[12..]) == T::ENCODING
+        })
     }
 }
 

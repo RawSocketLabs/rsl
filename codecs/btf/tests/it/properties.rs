@@ -9,8 +9,9 @@ proptest! {
         changes in prop::collection::vec((0..256_usize, any::<u8>()), 0..8),
         big in any::<bool>(), extended in any::<bool>(),
     ) {
-        let mut data = encode(&[S, STRUCT | 1, 8, F, 2, 0, INT, 1 << 24, 4, 32,
-            E, ENUM | 1, 4, V, 123], NAMES, big, extended);
+        let mut data = encode(&[S, STRUCT | 2, 24, F, 2, 0, G, 4, 64, INT, 1 << 24, 4, 32,
+            E, ENUM | 1, 4, V, 123, 0, 3 << 24, 0, 5, 2, 2, 0, 2 << 24, 1],
+            NAMES, big, extended);
         for (position, byte) in changes {
             let offset = position % data.len();
             data[offset] ^= byte;
@@ -21,6 +22,11 @@ proptest! {
                 for member in a.members().flatten() {
                     let _ = member.byte_offset();
                     let _ = member.member("f");
+                    let ty = member.ty();
+                    let _ = (ty.aggregate(), ty.pointee());
+                    if let Ok((element, _)) = ty.array() {
+                        let _ = (element.pointee(), element.array(), element.is_integer::<u8>());
+                    }
                     if let Ok(field) = member.integer::<u32>() {
                         let _ = field.read(&data);
                     }

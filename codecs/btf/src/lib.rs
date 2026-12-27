@@ -30,12 +30,22 @@ mod parse;
 use alloc::vec::Vec;
 use core::fmt;
 
-pub use aggregate::{Aggregate, Field, Integer, Member};
+pub use aggregate::{Aggregate, Field, Integer, Member, Type};
 pub use enumeration::{EnumValue, Enumeration, Enumerator};
 pub use error::Error;
 use parse::Order;
 
 const MAX_ID: u32 = 0x000f_ffff;
+
+/// Target pointer width, supplied by the caller because raw BTF omits it.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum PointerSize {
+    /// Four bytes per pointer.
+    Bits32,
+
+    /// Eight bytes per pointer.
+    Bits64,
+}
 
 /// Validated record boundaries, indexed by local ID, over borrowed type and string data.
 pub struct Btf<'data> {
@@ -47,6 +57,9 @@ pub struct Btf<'data> {
 
     /// Section byte order.
     order: Order,
+
+    /// Pointer extent to check in members and arrays on this target.
+    pointer_size: Option<PointerSize>,
 
     /// Byte offset of ID i + 1 in slot i. ID zero is void.
     offsets: Vec<u32>,
@@ -64,6 +77,29 @@ impl fmt::Debug for Btf<'_> {
 }
 
 impl Btf<'_> {
+    /// Check pointer extents against a known target ABI during subsequent
+    /// lookups, including arrays and promoted members. The width is a caller
+    /// assumption. This neither detects the ABI nor validates pointer values.
+    #[must_use]
+    pub fn with_pointer_size(mut self, size: PointerSize) -> Self {
+        self.pointer_size = Some(size);
+        self
+    }
+
+    /// The caller's target width, or `None` for the default one-byte lower bound.
+    #[must_use]
+    pub fn pointer_size(&self) -> Option<PointerSize> {
+        self.pointer_size
+    }
+
+    fn pointer_bytes(&self) -> u32 {
+        match self.pointer_size {
+            Some(PointerSize::Bits32) => 4,
+            Some(PointerSize::Bits64) => 8,
+            None => 1,
+        }
+    }
+
     /// Number of non-void records, including kinds without a public view.
     #[must_use]
     pub fn type_count(&self) -> usize {

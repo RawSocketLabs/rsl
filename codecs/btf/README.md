@@ -49,6 +49,27 @@ input after setup. Group fields in an application struct as in the
   same layout and target byte order. BTF cannot identify an arbitrary
   sample or infer a byte swap from a typedef such as `__be32`.
 
+## Pointer targets and arrays
+
+```rust
+use btf::{Btf, Error, PointerSize};
+
+fn descriptor_table(bytes: &[u8]) -> Result<bool, Error> {
+    let btf = Btf::parse(bytes)?.with_pointer_size(PointerSize::Bits64);
+    let fd = btf.unique_struct("fdtable")?.member("fd")?;
+    let target = fd.ty().pointee()?.pointee()?;
+    Ok(target.aggregate().is_some_and(|s| !s.is_union() && s.name() == b"file"))
+}
+```
+
+`ty()` keeps the source, strips modifiers and drops the field position. Each
+`pointee()` follows one type edge and can return void. Each `array()` returns
+the element type and one declared count, including zero for a flexible array.
+Use `is_integer::<u8>()` on an element to check its representation. Use
+`byte_offset()` on the original member to check byte alignment. Recursive
+types are legal, so bound any loop following pointers. These operations
+inspect metadata and never access an address.
+
 ## Choosing a definition
 
 - `unique_struct` and `unique_enum` require exactly one matching definition.
@@ -97,9 +118,11 @@ without NUL. The candidate iterator yields nothing for invalid queries.
 Inspection still exposes longer and non-UTF-8 names as bytes.
 
 A successful query describes metadata. It cannot validate an arbitrary memory
-access, pointer width or the entire semantic type graph. In particular, a raw
-section omits the target pointer width, so the reader checks only a one-byte
-lower bound for pointers. Layouts, including split or module BTF, must not be
+access, pointer width or the entire semantic type graph. A raw section omits
+pointer width. By default the reader checks a one-byte minimum. With a declared
+target width it checks each pointer and array against the immediately declaring
+aggregate, even through anonymous children. A caller still has to establish the
+target ABI independently. Layouts, including split or module BTF, must not be
 combined by ID across sources. ELF extraction, split resolution, `.BTF.ext`,
 CO-RE, program loading and application defaults are outside the codec.
 
