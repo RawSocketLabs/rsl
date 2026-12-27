@@ -293,3 +293,13 @@ fn a_half_tick_rounds_away_from_zero() {
     let round = |ticks| halves.convert(ticks, Clock::per_second(1));
     assert_eq!((round(1), round(-1)), (Some(1), Some(-1)));
 }
+
+#[test]
+fn an_edit_at_another_speed_says_where_it_starts() {
+    let edit = Edit::Scaled {
+        start: 90,
+        length: None,
+        rate: -65_536,
+    };
+    assert_eq!(edit.start(), Some(90));
+}

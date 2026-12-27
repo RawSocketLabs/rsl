@@ -38,6 +38,8 @@ no cross-repo version pinning to keep in sync.
   them; the start of `media/`.
 - **`media-matroska`** (`media/containers/matroska`) — reads Matroska and WebM tracks and packets
   with their byte offsets, and copies them into new files, doing no I/O itself.
+- **`media-isobmff`** (`media/containers/isobmff`) — reads MP4 and MOV tracks and packets with their
+  byte offsets, from whole and fragmented files, doing no I/O itself.
 - **`devices/*`** — pure-Rust device drivers with their simulators, parity oracles and shared
   chip crates (unpublished; see `devices/AGENTS.md`).
 - **`protocols/*`** — from-scratch, dual-use protocol implementations on `bnb`: the OSI-layer

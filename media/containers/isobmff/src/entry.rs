@@ -1,0 +1,377 @@
+//! Sample entries: a codec, its setup, and what the samples it describes look like.
+
+use alloc::vec::Vec;
+
+use media_types::Packing;
+
+use crate::field::{Children, Field, Notes};
+use crate::layout::{Picture, Sound, SoundV1, SoundV2};
+use crate::{Atom, Code, Error, ErrorKind};
+
+/// One way that a track's samples are coded. Most tracks have one.
+#[derive(Clone, Debug, PartialEq)]
+#[non_exhaustive]
+pub struct Entry {
+    /// The codec, such as `avc1`, or what protects it, such as `encv`.
+    pub codec: Code,
+
+    /// The codec inside, where `codec` names what was done to it.
+    pub original: Option<Code>,
+
+    /// Picture size, on a video track.
+    pub video: Option<Video>,
+
+    /// Sample rate and channels, on an audio track.
+    pub audio: Option<Audio>,
+
+    /// How samples become codec frames.
+    pub packing: Packing,
+
+    /// Whether its samples are in another file. They are then left out.
+    pub external: bool,
+
+    /// Where the entry is.
+    pub atom: Atom,
+
+    /// The atoms inside it, and inside `QuickTime`'s `wave`. [`Entry::get`] gives their contents.
+    /// Empty for kinds of track other than video and audio, because where theirs start is not
+    /// known.
+    pub atoms: Vec<Atom>,
+
+    /// The entry's contents, after its size and code.
+    pub bytes: Vec<u8>,
+
+    pub(crate) shape: Shape,
+}
+
+/// Picture size.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct Video {
+    /// Width of the coded picture in pixels.
+    pub width: u16,
+
+    /// Height of the coded picture in pixels.
+    pub height: u16,
+}
+
+/// Sample rate and channels, as the entry gives them. Many codecs have their own word on these in
+/// their setup, and there the entry can be wrong.
+#[derive(Clone, Copy, Debug, PartialEq)]
+#[non_exhaustive]
+pub struct Audio {
+    /// Samples per second. The oldest layout can't give 65,536 or more.
+    pub rate: f64,
+
+    /// Number of channels.
+    pub channels: u32,
+
+    /// Bits per sample. Of use only for uncompressed sound; otherwise it is mostly 16.
+    pub bit_depth: u32,
+}
+
+/// What a kind of track puts at the start of its entries.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Media {
+    Picture,
+
+    /// `extended` if `QuickTime`'s longer layouts are allowed.
+    Sound {
+        extended: bool,
+    },
+
+    Other,
+}
+
+/// How the samples of an entry become packets, when that is not one for one.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct Shape {
+    /// Whether they are uncompressed sound, stored an audio frame at a time.
+    uncompressed: bool,
+
+    /// What to use when the size of a sample is given as 1.
+    one: One,
+}
+
+/// What it means that a sample's size is given as 1. `QuickTime` does that for sound whatever the size
+/// is.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+enum One {
+    /// One byte.
+    #[default]
+    Byte,
+
+    /// These units.
+    Unit(Pack),
+
+    /// Something that the entry should say and does not.
+    Unknown,
+}
+
+/// Samples to put together in one packet.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct Pack {
+    /// How many samples make a unit.
+    pub(crate) samples: u32,
+
+    /// Size of a unit.
+    pub(crate) bytes: u32,
+
+    /// Most units in a packet.
+    pub(crate) most: u32,
+}
+
+impl Pack {
+    /// Most audio frames of uncompressed sound in a packet, as in ffmpeg.
+    const FRAMES: u32 = 1024;
+
+    /// Largest unit believed. It keeps every sum of sizes within 64 bits.
+    const MAX_BYTES: u32 = 1 << 24;
+
+    fn new(samples: u32, bytes: u32, most: u32) -> Option<Self> {
+        let valid = samples > 0 && (1..=Self::MAX_BYTES).contains(&bytes);
+        valid.then_some(Self {
+            samples,
+            bytes,
+            most,
+        })
+    }
+
+    /// Bytes that `samples` take.
+    pub(crate) fn size(self, samples: u64) -> u64 {
+        samples.div_ceil(self.samples.into()) * u64::from(self.bytes)
+    }
+
+    /// Most samples in a packet.
+    pub(crate) fn limit(self) -> u64 {
+        u64::from(self.samples) * u64::from(self.most)
+    }
+}
+
+impl Shape {
+    /// How to pack samples that the file says are all `size` bytes.
+    pub(crate) fn pack(self, size: u32) -> Option<Pack> {
+        match self.one {
+            One::Unit(unit) if size == 1 => Some(unit),
+            _ => Pack::new(1, size, Pack::FRAMES).filter(|_| self.uncompressed),
+        }
+    }
+
+    /// Whether it can't be told how large samples are that the file says are all `size` bytes.
+    pub(crate) fn is_unclear(self, size: u32) -> bool {
+        size == 1 && self.one == One::Unknown
+    }
+}
+
+impl Entry {
+    /// Length of what every entry starts with: six bytes kept for later use, and the number of a
+    /// data reference.
+    const COMMON: usize = 8;
+
+    pub(crate) fn read(
+        field: &Field<'_>,
+        media: Media,
+        references: &References,
+        notes: &mut Notes,
+    ) -> Self {
+        let mut entry = Self {
+            codec: field.code(),
+            original: None,
+            video: None,
+            audio: None,
+            packing: Packing::Whole,
+            external: false,
+            atom: field.atom.clone(),
+            atoms: Vec::new(),
+            bytes: field.bytes.to_vec(),
+            shape: Shape::default(),
+        };
+        let external = references.is_external(field);
+        entry.external = notes.checked(external).unwrap_or(false);
+        let atoms_at = match media {
+            Media::Picture => entry.picture(field),
+            Media::Sound { extended } => entry.sound(field, extended),
+            Media::Other => Ok(None),
+        };
+        let atoms = atoms_at.and_then(|at| at.map(|at| field.children_after(at)).transpose());
+        if let Some(atoms) = notes.checked(atoms).flatten() {
+            entry.list(atoms, notes);
+        }
+        let encrypted = matches!(
+            entry.codec,
+            Code::ENCV | Code::ENCA | Code::ENCT | Code::ENCS
+        );
+        if encrypted || entry.atoms.iter().any(|atom| atom.code == Code::SINF) {
+            entry.packing = Packing::Encrypted;
+        }
+        entry
+    }
+
+    /// The contents of the first atom named `code` in [`Entry::atoms`], such as [`Code::AVCC`].
+    #[must_use]
+    pub fn get(&self, code: Code) -> Option<&[u8]> {
+        let atom = self.atoms.iter().find(|atom| atom.code == code)?;
+        let from = |at: u64| usize::try_from(at.checked_sub(self.atom.body.start)?).ok();
+        self.bytes.get(from(atom.body.start)?..from(atom.body.end)?)
+    }
+
+    /// Reads the layout of a video track's entry. Returns where its atoms start.
+    fn picture(&mut self, field: &Field<'_>) -> Result<Option<usize>, Error> {
+        let common = field.after(Self::COMMON)?;
+        let picture = common.layout(Picture::decode_prefix)?;
+        self.video = Some(Video {
+            width: picture.width,
+            height: picture.height,
+        });
+        Ok(Some(Self::COMMON + Picture::LEN))
+    }
+
+    /// Reads the layout of an audio track's entry. Returns where its atoms start.
+    fn sound(&mut self, field: &Field<'_>, extended: bool) -> Result<Option<usize>, Error> {
+        // If the entry can't be read, that is how it stays.
+        self.shape.one = One::Unknown;
+        let common = field.after(Self::COMMON)?;
+        let sound = common.layout(Sound::decode_prefix)?;
+        self.shape.uncompressed = self.codec.is_uncompressed();
+        let mut audio = Audio {
+            rate: f64::from(sound.rate) / 65_536.0,
+            channels: sound.channels.into(),
+            bit_depth: sound.bits.into(),
+        };
+        let uncompressed = self.shape.uncompressed;
+        // With compression −2 a sample is a packet, so 1 is its size like any other.
+        let mut counted_plain = uncompressed || self.codec.is_counted_plain();
+        let new_unit = |samples, bytes| {
+            let most = if uncompressed && samples == 1 {
+                Pack::FRAMES
+            } else {
+                1
+            };
+            Pack::new(samples, bytes, most)
+        };
+        let mut unit = None;
+        // Whether a value may take more room than its bits need.
+        let mut padded = false;
+        let atoms_at = match (sound.version, extended) {
+            (1, true) => {
+                let more = common.layout(SoundV1::decode_prefix)?;
+                counted_plain = uncompressed || sound.compression != -2;
+                if counted_plain {
+                    unit = new_unit(more.samples_per_packet, more.bytes_per_frame);
+                }
+                SoundV1::LEN
+            }
+            (2, true) => {
+                let more = common.layout(SoundV2::decode_prefix)?;
+                audio = Audio {
+                    rate: more.rate,
+                    channels: more.channels,
+                    bit_depth: more.bits,
+                };
+                if uncompressed {
+                    unit = new_unit(more.samples_per_packet, more.bytes_per_packet);
+                    padded = true;
+                }
+                // It counts from the start of the entry, so from before the size and code.
+                let header = self.atom.body.start - self.atom.at;
+                let inside = u64::from(more.atoms).checked_sub(header + Self::COMMON as u64);
+                let at = inside.and_then(|at| usize::try_from(at).ok());
+                at.filter(|&at| at >= SoundV2::LEN && at <= common.bytes.len())
+                    .ok_or(field.bad())?
+            }
+            _ => Sound::LEN,
+        };
+        if uncompressed {
+            let bits = self.codec.value_bits().unwrap_or(audio.bit_depth);
+            let frame = bits.div_ceil(8).checked_mul(audio.channels);
+            let plain = frame.and_then(|frame| new_unit(1, frame));
+            unit = match (unit, plain) {
+                // What the entry states has to be possible.
+                (Some(unit), Some(plain)) => {
+                    let needed = u64::from(unit.samples) * u64::from(plain.bytes);
+                    let stated = u64::from(unit.bytes);
+                    let fits = stated == needed || padded && stated > needed;
+                    fits.then_some(unit)
+                }
+                (unit, plain) => unit.or(plain),
+            };
+        }
+        self.shape.one = match unit {
+            Some(unit) => One::Unit(unit),
+            None if counted_plain => One::Unknown,
+            None => One::Byte,
+        };
+        self.audio = Some(audio);
+        Ok(Some(Self::COMMON + atoms_at))
+    }
+
+    /// Lists the atoms in `children`, and what is in `QuickTime`'s `wave`.
+    fn list(&mut self, children: Children<'_>, notes: &mut Notes) {
+        for child in children {
+            let Some(child) = notes.checked(child) else {
+                break;
+            };
+            match child.code() {
+                Code::SINF | Code::RINF => self.unwrap(&child, notes),
+                Code::WAVE => {
+                    for inner in child.children() {
+                        let Some(inner) = notes.checked(inner) else {
+                            break;
+                        };
+                        notes.list(&mut self.atoms, inner.atom);
+                    }
+                }
+                _ => {}
+            }
+            notes.list(&mut self.atoms, child.atom);
+        }
+    }
+
+    /// Finds the codec inside protection or another wrapper that `info` describes.
+    fn unwrap(&mut self, info: &Field<'_>, notes: &mut Notes) {
+        let mut children = info.children().filter_map(|child| notes.checked(child));
+        let frma = children.find(|child| child.code() == Code::FRMA);
+        // Any fault in the rest is worth noting too.
+        children.for_each(drop);
+        let codec = frma.and_then(|frma| frma.bytes.first_chunk().copied());
+        match codec {
+            Some(codec) => self.original = self.original.or(Some(Code(codec))),
+            None => notes.fault(info.atom.error(ErrorKind::Missing(Code::FRMA))),
+        }
+    }
+}
+
+/// Which data references are to other files, from `dref`.
+pub(crate) struct References(Option<Vec<bool>>);
+
+impl References {
+    /// Reads `dref`. Without one, every sample is taken to be in this file.
+    pub(crate) fn read(dref: Option<&Field<'_>>, notes: &mut Notes) -> Self {
+        let list = dref.and_then(|dref| notes.checked(dref.children_after(8)));
+        let Some(children) = list else {
+            return Self(None);
+        };
+        let mut external = Vec::new();
+        for child in children {
+            let Some(child) = notes.checked(child) else {
+                break;
+            };
+            // The lowest flag says that the data is in this file.
+            let flags = child.bytes.get(3).ok_or(child.bad());
+            let flags = notes.checked(flags).copied().unwrap_or(1);
+            notes.list(&mut external, flags % 2 == 0);
+        }
+        Self(Some(external))
+    }
+
+    /// Whether the entry in `field` puts its samples in another file.
+    fn is_external(&self, field: &Field<'_>) -> Result<bool, Error> {
+        let Some(external) = &self.0 else {
+            return Ok(false);
+        };
+        let index = field.after(6)?.bytes.first_chunk().ok_or(field.bad())?;
+        let index = usize::from(u16::from_be_bytes(*index));
+        let found = index.checked_sub(1).and_then(|index| external.get(index));
+        found.copied().ok_or(field.bad())
+    }
+}

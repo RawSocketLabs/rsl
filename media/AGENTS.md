@@ -1,7 +1,7 @@
 # media
 
-Containers and codecs for audio and video. So far it has the shared types, and Matroska reading and
-copying.
+Containers and codecs for audio and video. So far it has the shared types, Matroska reading and
+copying, and MP4 reading.
 
 > Canonical agent-guidance file; `CLAUDE.md` is a symlink to it. The workspace root
 > [`AGENTS.md`](../AGENTS.md) also applies.
@@ -14,15 +14,17 @@ copying.
   files. `Reader` takes bytes at known offsets and gives `Event`s; it asks for headers and never for
   frames. `Writer` takes blocks and other elements as they are stored, and gives the bytes to append
   and, at the end, the few to write over. It does not make blocks from frames yet.
+- `containers/isobmff/` (`media-isobmff`) — reads MP4 and MOV, whole or fragmented. Its `Reader` works
+  like Matroska's, but the file's tables arrive as one `Samples` per track, or per track of a
+  fragment, which then gives its packets one by one.
 
 ## Rules
 
 - **Store what the file says; derive the rest on request.** A `Packet` holds the stored times.
   Edits, decoder delay and rounding stay on its `Track`. An exact time comes from a call that can
   refuse, such as `Grid::snap`, and never replaces the stored one.
-- **Report what the model cannot hold.** A reader that meets an edit at a speed other than 0 or 1,
-  encrypted samples, extra block data (VP9 alpha), or more than one codec configuration on a
-  track says so. It never drops it silently.
+- **Report what the model cannot hold.** A reader that meets encrypted samples, extra block data (VP9
+  alpha), sample groups, or an atom it does not read says so. It never drops it silently.
 - `#![forbid(unsafe_code)]`, `no_std` with `alloc`, and no I/O in the types or the container cores.
 - Sizes, offsets and times come from untrusted files: arithmetic on them is checked or done in
   `i128`, and a result that does not fit is `None`.
@@ -45,11 +47,11 @@ copying.
 `scripts/raw_dump.py`. Expected values come from the original MP4 or the source length, never from
 the code under test.
 
-`containers/matroska/tests/it` builds its files byte by byte. Its driver hands every file over whole,
-in exactly the pieces asked for, and as a pipe, and expects the same events from each. `copy.rs` there
+`containers/*/tests/it` build their files byte by byte. Their drivers hand every file over whole, in
+exactly the pieces asked for, and as a pipe, and expect the same events from each. Matroska's `copy.rs`
 walks the elements of written files with code of its own, not the crate's.
 
-Run: `cargo test -p media-types -p media-matroska`. To add a clip, or to check the dumps, the
+Run: `cargo test -p media-types -p media-matroska -p media-isobmff`. To add a clip, or to check the dumps, the
 reader and the writer on real files, with ffmpeg (NVENC), mkvmerge and mkvpropedit installed:
 
 ```sh

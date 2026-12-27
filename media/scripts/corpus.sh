@@ -54,15 +54,31 @@ late() {
     mkvpropedit -q late.mkv --edit track:v1 --set "name=$(printf 'x%.0s' {1..20000})"
 }
 vfr_matroska() { ff -i vfr.mp4 -c copy vfr.mkv; }
+# Uncompressed sound with both layouts of its description, sound coded in blocks, and AAC, whose setup
+# sits a level deeper than in MP4.
+quicktime() {
+    ff "${tone[@]}" -ac 2 -c:a pcm_s16le s16.mov
+    ff "${tone[@]}" -ar 96000 -c:a pcm_s24le s24.mov
+    ff "${tone[@]}" -c:a adpcm_ima_qt ima.mov
+    ff "${tone[@]}" -ac 2 -c:a pcm_mulaw ulaw.mov
+    ff "${picture[@]}" "${tone[@]}" -c:v mpeg4 -c:a aac aac.mov
+}
+uncompressed_mp4() { ff "${tone[@]}" -c:a pcm_s16le pcm.mp4; }
+compact() { python3 "$here/retable.py" compact bframes.mp4 compact.mp4; }
+classic() {
+    python3 "$here/retable.py" classic s16.mov s16_classic.mov
+    python3 "$here/retable.py" classic ima.mov ima_classic.mov
+    python3 "$here/retable.py" classic ulaw.mov ulaw_classic.mov
+}
 back() { ff -i from_mp4.mkv -c copy back.mp4; }
 cut_matroska() { ff -i edited.mp4 -c copy edited.mkv; }
 cut_merged() { mkvmerge -q -o edited_mm.mkv edited.mp4; }
 
-together bframes hevc vfr
+together bframes hevc vfr quicktime uncompressed_mp4
 together to_matroska merged cut_clip fragmented opus_webm opus_mp4 \
-    stripped untimed late vfr_matroska
+    stripped untimed late vfr_matroska compact classic
 together back cut_matroska cut_merged
 
-for clip in *.mp4 *.mkv *.webm; do
+for clip in *.mp4 *.mov *.mkv *.webm; do
     python3 "$here/raw_dump.py" "$clip" >"$dumps/$clip.txt"
 done

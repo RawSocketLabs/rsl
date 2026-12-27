@@ -27,6 +27,7 @@ members = [
     "codecs/xml/macros",
     # media packets and track timing
     "media/types",
+    "media/containers/isobmff",
     "media/containers/matroska",
     # RF parsing
     "types/rfus",

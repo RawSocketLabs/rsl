@@ -110,7 +110,9 @@ def body(reply):
 
 def download(url):
     """The bytes at an https address."""
-    with urllib.request.build_opener(HttpsOnly).open(url, timeout=60) as reply:
+    # Some publishers refuse Python's default name, which says nothing about what is asking.
+    request = urllib.request.Request(url, headers={"User-Agent": "standards-fetch/1.0"})
+    with urllib.request.build_opener(HttpsOnly).open(request, timeout=60) as reply:
         return body(reply)
 
 

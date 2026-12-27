@@ -11,6 +11,8 @@
 
 [baseline]
 aomedia-av1 = "1.0"
+apple-qtff = "2001-03"
+etsi-ts-126-244 = "19.1.0"
 iso-iec-14496-12 = "2026"
 iso-iec-14496-14 = "2020"
 iso-iec-14496-15 = "2024"
@@ -20,6 +22,7 @@ itu-t-h264 = "16.0"
 itu-t-h265 = "11.0"
 itu-t-t81 = "1992.9"
 itu-t-t871 = "2011.5"
+ms-sstr = "2018-09-12"
 rfc1950 = "published"
 rfc1951 = "published"
 rfc3533 = "published"
@@ -128,6 +131,25 @@ title = "VP9 Bitstream & Decoding Process"
 access = "open"
 url = "https://storage.googleapis.com/downloads.webmproject.org/docs/vp9/vp9-bitstream-specification-v0.7-20170222-draft.pdf"
 sha256 = "92a5bc772d11572c2f119680998ee202e249d075469515fe43bbb7febb51b963"
+
+[document.apple-qtff]
+title = "QuickTime File Format, which MP4 grew from"
+access = "open"
+url = "https://developer.apple.com/standards/qtff-2001.pdf"
+sha256 = "fbd57904da54174e86df1aca03b3099af45166690f5eb9a59543d8de7c1649a3"
+note = "Version 2 sound entries are only in https://developer.apple.com/documentation/quicktime-file-format"
+
+[document.etsi-ts-126-244]
+title = "3GPP file format; describes the MP4 boxes tfdt and sidx"
+access = "open"
+url = "https://www.etsi.org/deliver/etsi_ts/126200_126299/126244/19.01.00_60/ts_126244v190100p.pdf"
+sha256 = "f49854d57738470369db50f74fecd3ea197e96289c957e2d12f8ac692b38afc9"
+
+[document.ms-sstr]
+title = "Smooth Streaming Protocol; describes the MP4 boxes tfhd and trun"
+access = "open"
+url = "https://winprotocoldocs-bhdugrdyduf5h2e4.b02.azurefd.net/MS-SSTR/%5bMS-SSTR%5d-180912.pdf"
+sha256 = "314d23d8adf5c3fb9d98b183ef3e3deaac8a3b126dbb01287d5aa01dac2180c7"
 
 [document.iso-iec-14496-3]
 title = "MPEG-4 Audio (AAC)"

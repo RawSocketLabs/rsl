@@ -2322,6 +2322,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "media-isobmff"
+version = "0.1.0"
+dependencies = [
+ "bitsandbytes",
+ "media-types",
+ "proptest",
+]
+
+[[package]]
 name = "media-matroska"
 version = "0.1.0"
 dependencies = [

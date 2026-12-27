@@ -6,6 +6,10 @@ Output, one record per line:
   edit <n> <media start | -> <duration> <ticks per second of that duration> <speed>  (MP4 only)
   sample <n> <pts | -> <dts | -> <duration | -> <key 0|1> <offset> <size> <discard>
 
+Uncompressed sound in MP4 has a sample per audio frame. A line here is a run of up to 1024 of them
+from one chunk, as ffmpeg reads it. Old QuickTime files count IMA ADPCM that way too, though it is
+coded in blocks; there a line is one block.
+
 Matroska times are nanoseconds, (cluster + block) * TimestampScale (RFC 9559 section 11.2),
 before CodecDelay is subtracted. A laced block stores one time for all its frames; the frames
 after the first are given `frame` more each, or "-" when the track declares no frame duration.
@@ -52,6 +56,41 @@ def table(data, span, row, first=8):
     return [struct.unpack_from(row, data, span[0] + first + i * step) for i in range(count)]
 
 
+PCM = {"raw ", "twos", "sowt", "in24", "in32", "fl32", "fl64", "ulaw", "alaw", "lpcm", "ipcm", "fpcm"}
+# Bytes in a value, for the codecs that fix it whatever the sample entry says.
+WIDTHS = {"ulaw": 1, "alaw": 1, "in24": 3, "in32": 4, "fl32": 4, "fl64": 8}
+
+
+def sizes_of(data, stbl):
+    """Size of every sample, from either kind of size box."""
+    if box := find(data, stbl, "stsz"):
+        fixed, count = struct.unpack_from(">II", data, box[0] + 4)
+        return [fixed] * count if fixed else [s for (s,) in table(data, box, ">I", 12)]
+    box = find(data, stbl, "stz2")
+    width, count = struct.unpack_from(">II", data, box[0] + 4)
+    digits, step = data[box[0] + 12 : box[1]].hex(), width // 4
+    return [int(digits[i * step : (i + 1) * step], 16) for i in range(count)]
+
+
+def unit(data, stbl, sizes):
+    """For sound that is one sample per audio frame: frames in a unit, its bytes, units in a line."""
+    entry, _ = find(data, stbl, "stsd")
+    start = entry + 8
+    codec, version = data[start + 4 : start + 8].decode("latin-1"), data[start + 17]
+    channels, bits = struct.unpack_from(">HH", data, start + 24)
+    if len(set(sizes)) != 1 or codec not in PCM | {"ima4"}:
+        return None
+    if sizes[0] > 1:
+        return (1, sizes[0], 1024) if codec in PCM else None
+    # Old QuickTime files give every sample size 1, and the real size in the sample entry, or else
+    # it follows from the codec.
+    if version == 1:
+        frames, _, size = struct.unpack_from(">III", data, start + 36)
+        if frames and size:
+            return frames, size, 1024 if frames == 1 else 1
+    return 1, channels * (WIDTHS.get(codec) or bits // 8), 1024
+
+
 def mp4(data):
     moov = find(data, (0, len(data)), "moov")
     movie_rate = struct.unpack_from(">I", data, version_0(data, find(data, moov, "mvhd")) + 12)[0]
@@ -71,22 +110,32 @@ def mp4(data):
         sync_box = find(data, stbl, "stss")
         sync = {i for (i,) in table(data, sync_box, ">I")}
 
-        size_box = find(data, stbl, "stsz")
-        fixed, count = struct.unpack_from(">II", data, size_box[0] + 4)
-        sizes = [fixed] * count if fixed else [s for (s,) in table(data, size_box, ">I", 12)]
+        sizes = sizes_of(data, stbl)
+        packed = unit(data, stbl, sizes)
 
         # Walk the chunks to find where each sample's bytes start.
         chunks = [o for (o,) in table(data, find(data, stbl, "stco"), ">I")]
+        chunks = chunks or [o for (o,) in table(data, find(data, stbl, "co64"), ">Q")]
         runs = table(data, find(data, stbl, "stsc"), ">III")
-        offsets = []
+        offsets, lines = [], []
         for chunk, base in enumerate(chunks, 1):
             per_chunk = next(per for first, per, _ in reversed(runs) if first <= chunk)
+            if packed:
+                frames, size, most = packed
+                for first in range(0, per_chunk, frames * most):
+                    count = min(frames * most, per_chunk - first)
+                    lines.append((count, base, count // frames * size))
+                    base += lines[-1][2]
+                continue
             for _ in range(per_chunk):
                 offsets.append(base)
                 base += sizes[len(offsets) - 1]
 
         dts = 0
-        for i, duration in enumerate(durations):
+        for count, at, size in lines:  # All samples of such a track last equally long.
+            print("sample", n, dts, dts, count * durations[0], 1, at, size, 0)
+            dts += count * durations[0]
+        for i, duration in enumerate([] if packed else durations):
             pts = dts + (shifts[i] if shifts else 0)
             key = int(sync_box is None or i + 1 in sync)
             print("sample", n, pts, dts, duration, key, offsets[i], sizes[i], 0)

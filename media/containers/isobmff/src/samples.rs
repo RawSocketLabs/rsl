@@ -1,0 +1,124 @@
+//! Samples that one atom describes, and the packets they make.
+
+use alloc::borrow::Cow;
+use alloc::vec::Vec;
+
+use media_types::Packet;
+
+use crate::Atom;
+use crate::fragment::{Run, RunWalk};
+use crate::tables::{Tables, Walk};
+
+/// Samples of one track, described in one place: all those in `moov`, or a fragment's.
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct Samples {
+    /// Index of the track they belong to.
+    pub track: u32,
+
+    /// The atom that describes them: `stbl` or `traf`.
+    pub atom: Atom,
+
+    /// Atoms in a `traf` that this crate does not interpret, such as what decryption needs. Those
+    /// in `stbl` are with the [`Track`](crate::Track).
+    pub other: Vec<Atom>,
+
+    source: Source,
+}
+
+/// Where samples are described.
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum Source {
+    Tables(Tables),
+    Runs(Vec<Run>),
+}
+
+impl Samples {
+    pub(crate) const fn tables(track: u32, stbl: Atom, tables: Tables) -> Self {
+        Self {
+            track,
+            atom: stbl,
+            other: Vec::new(),
+            source: Source::Tables(tables),
+        }
+    }
+
+    pub(crate) const fn runs(track: u32, traf: Atom, other: Vec<Atom>, runs: Vec<Run>) -> Self {
+        Self {
+            track,
+            atom: traf,
+            other,
+            source: Source::Runs(runs),
+        }
+    }
+
+    /// When a sample after those in `moov` would decode, if none of them had to be left out.
+    pub(crate) const fn end(&self) -> Option<u64> {
+        match &self.source {
+            Source::Tables(tables) => tables.end,
+            Source::Runs(_) => None,
+        }
+    }
+
+    /// How many samples there are. For uncompressed sound that is audio frames, and a packet has
+    /// many.
+    #[must_use]
+    pub fn sample_count(&self) -> u64 {
+        match &self.source {
+            Source::Tables(tables) => tables.count,
+            Source::Runs(runs) => runs.iter().map(Run::sample_count).sum(),
+        }
+    }
+
+    /// Their packets in decode order. Each is worked out as it is asked for, so a long film costs
+    /// no more memory than its tables.
+    ///
+    /// Whether a packet's bytes are within the file is not checked.
+    #[must_use]
+    pub fn packets(&self) -> Packets<'_> {
+        Packets::new(Cow::Borrowed(self))
+    }
+
+    /// The same, for keeping after `self` is gone.
+    #[must_use]
+    pub fn into_packets(self) -> Packets<'static> {
+        Packets::new(Cow::Owned(self))
+    }
+}
+
+/// The packets of some [`Samples`].
+#[derive(Clone, Debug)]
+pub struct Packets<'a> {
+    samples: Cow<'a, Samples>,
+    place: Place,
+}
+
+/// How far [`Packets`] has come.
+#[derive(Clone, Debug)]
+enum Place {
+    Tables(Walk),
+    Runs(RunWalk),
+}
+
+impl<'a> Packets<'a> {
+    fn new(samples: Cow<'a, Samples>) -> Self {
+        let place = match samples.source {
+            Source::Tables(_) => Place::Tables(Walk::default()),
+            Source::Runs(_) => Place::Runs(RunWalk::default()),
+        };
+        Self { samples, place }
+    }
+}
+
+impl Iterator for Packets<'_> {
+    type Item = Packet;
+
+    fn next(&mut self) -> Option<Packet> {
+        let track = self.samples.track;
+        match (&self.samples.source, &mut self.place) {
+            (Source::Tables(tables), Place::Tables(walk)) => walk.next(tables, track),
+            (Source::Runs(runs), Place::Runs(walk)) => walk.next(runs, track),
+            _ => unreachable!("the place is made to match"),
+        }
+    }
+}

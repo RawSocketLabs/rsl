@@ -1,4 +1,4 @@
-//! One coded frame and where its bytes are.
+//! One coded frame, or a run of uncompressed sound, and where its bytes are.
 
 use core::iter;
 use core::ops::Range;
@@ -30,11 +30,18 @@ impl Payload {
 }
 
 /// One coded frame, in decode order.
+///
+/// Uncompressed sound has no coded frames. MP4 stores each of its audio frames, one value per
+/// channel, as a sample of its own, so there a packet is a run of them.
 #[derive(Clone, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct Packet {
     /// Index of the track it belongs to.
     pub track: u32,
+
+    /// Which of the track's codec setups decodes it, counted from 0. MP4 may give a track several;
+    /// Matroska gives one, so there it is always 0.
+    pub setup: u32,
 
     /// Presentation time as stored, before any delay or [`Edit`](crate::Edit). A laced Matroska block stores
     /// one time for several frames: each later frame is one [`Track::frame`](crate::Track::frame) after the last, or
@@ -65,6 +72,7 @@ impl Packet {
     pub const fn new(track: u32, payload: Payload) -> Self {
         Self {
             track,
+            setup: 0,
             pts: None,
             dts: None,
             duration: None,

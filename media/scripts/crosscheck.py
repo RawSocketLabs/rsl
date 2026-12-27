@@ -1,15 +1,20 @@
 #!/usr/bin/env python3
-"""Check raw_dump.py against ffprobe, and media-matroska against raw_dump.py.
+"""Check raw_dump.py against ffprobe, and the container crates against raw_dump.py.
 
 crosscheck.py <folder made by corpus.sh>
 
-ffprobe is the independent reader here: it shares no code with the dump. MP4 times, sizes,
-offsets, key flags and payload hashes must be equal. In Matroska, offsets are not compared and:
+ffprobe is the independent reader here: it shares no code with the dump. MP4 and MOV times,
+sizes, offsets, key flags and payload hashes must be equal. In Matroska, offsets are not compared and:
 - times may differ by 1 ms, because ffprobe takes the codec delay off and rounds;
 - later frames of a laced block may differ by 3 ms, because ffprobe drops part of a millisecond per
   frame, at most 8 to a block here. The Rust tests hold those times to the original MP4 instead;
 - where a file stores no time, ffprobe may work one out from the codec, so only the rest is
   compared. A time that is stored but that ffprobe lacks is a difference.
+
+One clip is compared less closely, for the reason `compare` gives.
+
+media-isobmff must print the same lines as the dump for every MP4 and MOV clip, in the order of the
+file where the dump goes track by track.
 
 media-matroska must print the same lines as the dump for every Matroska clip. Its copies of the clip,
 one written to a file and one to a pipe, must give ffprobe the same packets as the clip does, and
@@ -25,6 +30,7 @@ import sys
 import tempfile
 
 HERE = Path(__file__).resolve().parent
+ISOBMFF = (".mp4", ".mov")
 
 
 def output(*command):
@@ -52,7 +58,7 @@ def ours(clip):
 def theirs(clip):
     command = ["ffprobe", "-v", "error", "-of", "json", "-show_entries",
                "packet=stream_index,pts,dts,pos,flags,data_hash", "-show_data_hash", "md5"]
-    command += ["-ignore_editlist", "1"] if clip.suffix == ".mp4" else []
+    command += ["-ignore_editlist", "1"] if clip.suffix in ISOBMFF else []
     found = json.loads(subprocess.run([*command, clip], capture_output=True, check=True).stdout)
     tracks = {}
     for p in found["packets"]:
@@ -76,6 +82,15 @@ def frames(clip):
     """What media-matroska lists, except for the offsets."""
     lines = [line.split(" ") for line in example("list", clip).splitlines()]
     return [line[:6] + line[7:] if line[0] == "sample" else line for line in lines]
+
+
+def isobmff_differs(clip):
+    """What media-isobmff gets wrong about a clip, if anything."""
+    lines = example("list_mp4", clip).splitlines()
+    by_track = sorted(lines, key=lambda line: int(line.split(" ")[1]))
+    if by_track != output(sys.executable, HERE / "raw_dump.py", clip).splitlines():
+        return "media-isobmff differs from the dump"
+    return None
 
 
 def matroska_differs(clip):
@@ -102,15 +117,23 @@ def matroska_differs(clip):
 def compare(clip):
     """The first difference in a clip, or None, and how many packets were compared."""
     a, b = ours(clip), theirs(clip)
+    if clip.stem == "ima_classic":
+        # ffprobe joins up to 16 coded blocks here, so only their starts can be compared with it.
+        # The blocks themselves must be those of the clip this was made from.
+        if a != ours(clip.with_stem("ima")):
+            return "other blocks than in ima.mov", 0
+        starts = {p[3] for p in b[0]}
+        a, b = {0: [p[:4] for p in a[0] if p[3] in starts]}, {0: [p[:4] for p in b[0]]}
     if {n: len(p) for n, p in a.items()} != {n: len(p) for n, p in b.items()}:
         return f"packet counts differ: {[len(p) for p in a.values()]} {[len(p) for p in b.values()]}", 0
-    if clip.suffix != ".mp4" and (problem := matroska_differs(clip)):
+    differs = isobmff_differs if clip.suffix in ISOBMFF else matroska_differs
+    if problem := differs(clip):
         return problem, 0
     count = 0
     for n in a:
         for i, (x, y) in enumerate(zip(a[n], b[n])):
             count += 1
-            if clip.suffix == ".mp4":
+            if clip.suffix in ISOBMFF:
                 same = x == y
             else:
                 laced = i > 0 and y[3] == b[n][i - 1][3]
@@ -124,11 +147,11 @@ def compare(clip):
 
 
 def main():
-    clips = sorted(p for p in Path(sys.argv[1]).iterdir() if p.suffix in (".mp4", ".mkv", ".webm"))
+    clips = sorted(p for p in Path(sys.argv[1]).iterdir() if p.suffix in (*ISOBMFF, ".mkv", ".webm"))
     if not clips:
         sys.exit(f"no clips in {sys.argv[1]}")
     subprocess.run(["cargo", "build", "--quiet", "--manifest-path", HERE / "../../Cargo.toml",
-                    "--target-dir", HERE / "../../target", "-p", "media-matroska", "--examples"],
+                    "--target-dir", HERE / "../../target", "-p", "media-isobmff", "-p", "media-matroska", "--examples"],
                    check=True)
     with ThreadPoolExecutor(8) as pool:
         results = list(pool.map(compare, clips))

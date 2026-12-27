@@ -88,6 +88,19 @@ pub enum Edit {
         /// How long it stays.
         length: Span,
     },
+
+    /// The track plays faster, slower or backwards.
+    Scaled {
+        /// Packet time where it starts.
+        start: i64,
+
+        /// How long it lasts as presented. `None` runs to the end of the track.
+        length: Option<Span>,
+
+        /// Speed in 65,536ths of normal, as MP4 stores it: 131,072 is twice as fast. Not 0 or
+        /// 65,536, which are [`Edit::Hold`] and [`Edit::Play`].
+        rate: i32,
+    },
 }
 
 impl Edit {
@@ -96,7 +109,9 @@ impl Edit {
     pub const fn start(&self) -> Option<i64> {
         match *self {
             Self::Empty(_) => None,
-            Self::Play { start, .. } | Self::Hold { at: start, .. } => Some(start),
+            Self::Play { start, .. }
+            | Self::Hold { at: start, .. }
+            | Self::Scaled { start, .. } => Some(start),
         }
     }
 }
