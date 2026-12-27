@@ -48,6 +48,9 @@ pub struct Block {
 
     /// Duration of one frame, from the track.
     pub(crate) frame: Option<u64>,
+
+    /// Nanoseconds in one tick of the file it is from.
+    pub(crate) scale: u32,
 }
 
 impl Block {
@@ -69,6 +72,13 @@ impl Block {
             packet.discard.end = if i == last { self.discard.end } else { 0 };
             packet
         })
+    }
+
+    /// How long its frames last together in nanoseconds, if that is known.
+    pub(crate) fn length(&self) -> Option<u64> {
+        let frames = self.frames.len() as u64;
+        let declared = || self.frame?.checked_mul(frames);
+        self.duration.or_else(declared)
     }
 
     /// Time of the frame `frames` after the first. `None` if it is unknown or does not fit.
@@ -142,7 +152,7 @@ pub(crate) struct Frames {
     sizes: Vec<u64>,
 
     /// All of them.
-    range: Range<u64>,
+    pub(crate) range: Range<u64>,
 }
 
 impl Frames {

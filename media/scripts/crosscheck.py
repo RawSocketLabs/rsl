@@ -11,7 +11,9 @@ offsets, key flags and payload hashes must be equal. In Matroska, offsets are no
 - where a file stores no time, ffprobe may work one out from the codec, so only the rest is
   compared. A time that is stored but that ffprobe lacks is a difference.
 
-media-matroska must print the same lines as the dump for every Matroska clip.
+media-matroska must print the same lines as the dump for every Matroska clip. Its copies of the clip,
+one written to a file and one to a pipe, must give ffprobe the same packets as the clip does, and
+itself the same tracks and frames, in all but where they are.
 """
 
 from concurrent.futures import ThreadPoolExecutor
@@ -20,6 +22,7 @@ import json
 from pathlib import Path
 import subprocess
 import sys
+import tempfile
 
 HERE = Path(__file__).resolve().parent
 
@@ -59,11 +62,41 @@ def theirs(clip):
     return tracks
 
 
-def reader_differs(clip):
-    """Whether media-matroska lists the clip otherwise than the dump does."""
-    listed = output("cargo", "run", "--quiet", "--manifest-path", HERE / "../../Cargo.toml",
-                    "-p", "media-matroska", "--example", "list", "--", clip)
-    return listed != output(sys.executable, HERE / "raw_dump.py", clip)
+def example(name, *arguments):
+    return output(HERE / "../../target/debug/examples" / name, *arguments)
+
+
+def packets(clip):
+    """What ffprobe says of each packet, except for where it is."""
+    return output("ffprobe", "-v", "error", "-of", "json", "-show_data_hash", "md5", "-show_entries",
+                  "packet=stream_index,pts,dts,duration,size,flags,data_hash:packet_side_data", clip)
+
+
+def frames(clip):
+    """What media-matroska lists, except for the offsets."""
+    lines = [line.split(" ") for line in example("list", clip).splitlines()]
+    return [line[:6] + line[7:] if line[0] == "sample" else line for line in lines]
+
+
+def matroska_differs(clip):
+    """What media-matroska gets wrong about a clip, if anything."""
+    if example("list", clip) != output(sys.executable, HERE / "raw_dump.py", clip):
+        return "media-matroska differs from the dump"
+    with tempfile.TemporaryDirectory() as folder:
+        file, pipe = Path(folder, "file.mkv"), Path(folder, "pipe.mkv")
+        copy = HERE / "../../target/debug/examples/copy"
+        with pipe.open("wb") as out:
+            runs = [subprocess.run([copy, clip, file], stderr=subprocess.PIPE, text=True),
+                    subprocess.run([copy, clip, "-"], stdout=out, stderr=subprocess.PIPE, text=True)]
+        for run in runs:
+            if run.returncode or run.stderr:
+                return f"the copy is not whole: {run.stderr.strip()}"
+        for copy in (file, pipe):
+            if packets(copy) != packets(clip):
+                return f"ffprobe finds other packets in the copy ({copy.stem})"
+            if frames(copy) != frames(clip):
+                return f"media-matroska finds other frames in the copy ({copy.stem})"
+    return None
 
 
 def compare(clip):
@@ -71,8 +104,8 @@ def compare(clip):
     a, b = ours(clip), theirs(clip)
     if {n: len(p) for n, p in a.items()} != {n: len(p) for n, p in b.items()}:
         return f"packet counts differ: {[len(p) for p in a.values()]} {[len(p) for p in b.values()]}", 0
-    if clip.suffix != ".mp4" and reader_differs(clip):
-        return "media-matroska differs from the dump", 0
+    if clip.suffix != ".mp4" and (problem := matroska_differs(clip)):
+        return problem, 0
     count = 0
     for n in a:
         for i, (x, y) in enumerate(zip(a[n], b[n])):
@@ -94,6 +127,9 @@ def main():
     clips = sorted(p for p in Path(sys.argv[1]).iterdir() if p.suffix in (".mp4", ".mkv", ".webm"))
     if not clips:
         sys.exit(f"no clips in {sys.argv[1]}")
+    subprocess.run(["cargo", "build", "--quiet", "--manifest-path", HERE / "../../Cargo.toml",
+                    "--target-dir", HERE / "../../target", "-p", "media-matroska", "--examples"],
+                   check=True)
     with ThreadPoolExecutor(8) as pool:
         results = list(pool.map(compare, clips))
     for clip, (problem, count) in zip(clips, results):

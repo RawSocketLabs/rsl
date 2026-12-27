@@ -1,6 +1,7 @@
 # media
 
-Containers and codecs for audio and video. So far it has the shared types and a Matroska reader.
+Containers and codecs for audio and video. So far it has the shared types, and Matroska reading and
+copying.
 
 > Canonical agent-guidance file; `CLAUDE.md` is a symlink to it. The workspace root
 > [`AGENTS.md`](../AGENTS.md) also applies.
@@ -9,8 +10,10 @@ Containers and codecs for audio and video. So far it has the shared types and a 
 
 - `types/` (`media-types`) — packets and track timing as a container stored them: `Packet`,
   `Track`, `Edit`, `Clock`, `Grid`, `DecodeTimes`.
-- `containers/matroska/` (`media-matroska`) — reads Matroska and WebM. `Reader` takes bytes at known
-  offsets and gives `Event`s; it asks for headers and never for frames.
+- `containers/matroska/` (`media-matroska`) — reads Matroska and WebM, and copies blocks into new
+  files. `Reader` takes bytes at known offsets and gives `Event`s; it asks for headers and never for
+  frames. `Writer` takes blocks and other elements as they are stored, and gives the bytes to append
+  and, at the end, the few to write over. It does not make blocks from frames yet.
 
 ## Rules
 
@@ -29,6 +32,9 @@ Containers and codecs for audio and video. So far it has the shared types and a 
   element it is reading, and works from any window that holds them. A fault that loses the place in
   the file is a final error. One that spoils a single value, track or block is reported, and
   reading goes on.
+- **A writer refuses what it can't store exactly**, and says why. It never rounds a time or drops
+  part of a block, and a refusal writes nothing and leaves it usable. What it writes can be read even
+  if the program stops before the end.
 - MSRV is 1.100, as for `xml`.
 - Codecs are written here from their specifications. Other decoders are used only to check them.
 - Standards are pinned in the root `standards.toml`; their text is never committed.
@@ -40,12 +46,13 @@ Containers and codecs for audio and video. So far it has the shared types and a 
 the code under test.
 
 `containers/matroska/tests/it` builds its files byte by byte. Its driver hands every file over whole,
-in exactly the pieces asked for, and as a pipe, and expects the same events from each.
+in exactly the pieces asked for, and as a pipe, and expects the same events from each. `copy.rs` there
+walks the elements of written files with code of its own, not the crate's.
 
-Run: `cargo test -p media-types -p media-matroska`. To add a clip, or to check the dumps and the
-reader on real files, with ffmpeg (NVENC), mkvmerge and mkvpropedit installed:
+Run: `cargo test -p media-types -p media-matroska`. To add a clip, or to check the dumps, the
+reader and the writer on real files, with ffmpeg (NVENC), mkvmerge and mkvpropedit installed:
 
 ```sh
 media/scripts/corpus.sh "$TMPDIR/clips"        # build the clips and their dumps
-media/scripts/crosscheck.py "$TMPDIR/clips"    # ffprobe, dump and reader must agree
+media/scripts/crosscheck.py "$TMPDIR/clips"    # ffprobe, dump, reader and copies must agree
 ```

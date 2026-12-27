@@ -269,7 +269,7 @@ impl Default for Reader {
 
 impl Reader {
     /// Most tracks a file may list.
-    const MAX_TRACKS: usize = 4096;
+    pub(crate) const MAX_TRACKS: usize = 4096;
 
     /// Most elements kept from one `BlockGroup`.
     const MAX_GROUP: usize = 1024;
@@ -605,12 +605,10 @@ impl Reader {
         if self.tracks.contains_key(&track.number) {
             return Err(track.element.error(ErrorKind::Duplicate(Id::TRACK_NUMBER)));
         }
-        #[expect(clippy::float_cmp, reason = "1 is stored exactly")]
-        let timed = track.timestamp_scale == 1.0;
         let known = Known {
             index: track.index,
             frame: track.timing.frame,
-            timed,
+            timed: track.is_timed(),
         };
         self.tracks.insert(track.number, known);
         Ok(track)
@@ -727,6 +725,7 @@ impl Reader {
             other,
             frame: track.frame,
             frames: head.frames,
+            scale,
         };
         let last = block.frames.len() - 1;
         let fits = block.pts.is_none() || block.frame.is_none() || block.pts_after(last).is_some();

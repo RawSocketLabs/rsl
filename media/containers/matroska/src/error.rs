@@ -1,4 +1,4 @@
-//! Why a file could not be read, and where.
+//! Why a file could not be read, and where, or why something can't be written.
 
 use alloc::string::String;
 use core::error;
@@ -100,3 +100,87 @@ impl fmt::Display for Error {
 }
 
 impl error::Error for Error {}
+
+/// Why a [`Writer`](crate::Writer) refused something. Nothing was written for it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum WriteError {
+    /// The element to copy is itself damaged. The offset counts from the start of its bytes.
+    Damaged(Error),
+
+    /// The bytes given are not one whole element of this kind, or not the one described.
+    NotThis(Id),
+
+    /// A file must have this, and none was given.
+    Missing(Id),
+
+    /// A file may have only one of these, or this one's value is already taken.
+    Duplicate(Id),
+
+    /// More of these than there is room for.
+    TooMany(Id),
+
+    /// The element is too large for the file to hold.
+    TooLarge(Id),
+
+    /// The writer makes this element itself, or it does not go at the top of a Segment.
+    Misplaced(Id),
+
+    /// On a pipe this has to come before the first block.
+    Late(Id),
+
+    /// No track has this index.
+    UnknownTrack(u32),
+
+    /// The track scales its own times, which this crate does not work out
+    /// ([`Track::timestamp_scale`](crate::Track::timestamp_scale)).
+    ScaledTrack,
+
+    /// The block is from a file whose ticks have another length.
+    OtherTicks,
+
+    /// The time is not a whole number of Segment Ticks.
+    BetweenTicks,
+
+    /// The time is too far below zero to be stored: more than 32,768 ticks.
+    TimeRange,
+
+    /// The block changes the codec's state, which the index would have to point to.
+    CodecState,
+}
+
+impl From<Error> for WriteError {
+    fn from(error: Error) -> Self {
+        Self::Damaged(error)
+    }
+}
+
+impl fmt::Display for WriteError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Damaged(_) => f.write_str("the element to copy is damaged"),
+            Self::NotThis(id) => write!(f, "the bytes are not the {id} they should be"),
+            Self::Missing(id) => write!(f, "a file needs at least one {id}"),
+            Self::Duplicate(id) => write!(f, "{id} is there already"),
+            Self::TooMany(id) => write!(f, "no room for another {id}"),
+            Self::TooLarge(id) => write!(f, "{id} is too large"),
+            Self::Misplaced(id) => write!(f, "{id} can't be passed through"),
+            Self::Late(id) => write!(f, "{id} comes too late for a pipe"),
+            Self::UnknownTrack(index) => write!(f, "there is no track {index}"),
+            Self::ScaledTrack => f.write_str("the track scales its own times"),
+            Self::OtherTicks => f.write_str("the block counts in ticks of another length"),
+            Self::BetweenTicks => f.write_str("the time falls between two ticks"),
+            Self::TimeRange => f.write_str("the time is too far below zero"),
+            Self::CodecState => f.write_str("blocks that change the codec's state can't be copied"),
+        }
+    }
+}
+
+impl error::Error for WriteError {
+    fn source(&self) -> Option<&(dyn error::Error + 'static)> {
+        match self {
+            Self::Damaged(fault) => Some(fault),
+            _ => None,
+        }
+    }
+}

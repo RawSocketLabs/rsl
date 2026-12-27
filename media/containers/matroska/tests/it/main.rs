@@ -4,6 +4,7 @@
 //! the reader on those.
 
 mod build;
+mod copy;
 mod faults;
 mod hostile;
 mod layout;

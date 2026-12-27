@@ -1,7 +1,7 @@
 [package]
 name = "media-matroska"
 version = "0.1.0"
-description = "Matroska and WebM: tracks and packets with their byte offsets"
+description = "Matroska and WebM: reads tracks and packets with their byte offsets, and copies them into new files"
 edition.workspace = true
 license.workspace = true
 repository.workspace = true

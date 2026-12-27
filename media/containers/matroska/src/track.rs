@@ -217,6 +217,12 @@ impl Audio {
 }
 
 impl Track {
+    /// Whether its blocks count in Segment Ticks, so that their times are known.
+    #[expect(clippy::float_cmp, reason = "1 is stored exactly")]
+    pub(crate) fn is_timed(&self) -> bool {
+        self.timestamp_scale == 1.0
+    }
+
     /// Reads the entry of the track that will be number `index` in the list.
     pub(crate) fn read(entry: &Field<'_>, index: u32, notes: &mut Notes) -> Result<Self, Error> {
         let (mut number, mut uid, mut kind, mut codec) = (None, None, None, None);

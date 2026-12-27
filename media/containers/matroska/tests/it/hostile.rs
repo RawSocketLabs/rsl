@@ -147,7 +147,7 @@ fn nothing_is_wanted_past_the_last_offset() {
 }
 
 /// A sound file that has most kinds of element in it, to damage.
-fn varied() -> Bytes {
+pub(crate) fn varied() -> Bytes {
     let group = bytes![
         el(Id::BLOCK, block(6, 3, 0b0010, [2, 1, 1, 7, 8, 9])),
         uint(Id::BLOCK_DURATION, 4),
@@ -163,7 +163,7 @@ fn varied() -> Bytes {
 }
 
 /// Another, whose Tracks comes last and says how frames are packed.
-fn detoured() -> Bytes {
+pub(crate) fn detoured() -> Bytes {
     let cluster = bytes![uint(Id::TIMESTAMP, 9), simple(5, 0, 0, "abc")];
     let cluster = el(Id::CLUSTER, cluster);
     let seek = |position| {

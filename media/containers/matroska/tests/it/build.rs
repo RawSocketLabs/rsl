@@ -58,7 +58,7 @@ pub(crate) fn info() -> Bytes {
 pub(crate) fn track(number: u64) -> Bytes {
     bytes![
         uint(Id::TRACK_NUMBER, number),
-        uint(Id::TRACK_UID, 77),
+        uint(Id::TRACK_UID, 72 + number),
         uint(Id::TRACK_TYPE, 1),
         el(Id::CODEC_ID, "V_AV1"),
     ]

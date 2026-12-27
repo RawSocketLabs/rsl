@@ -28,7 +28,7 @@ pub struct Header {
 
 impl Header {
     /// The newest version this crate reads: the one RFC 9559 defines.
-    const NEWEST: u64 = 4;
+    pub(crate) const NEWEST: u64 = 4;
 
     pub(crate) fn read(ebml: &Field<'_>, notes: &mut Notes) -> Result<Self, Error> {
         let (mut doc_type, mut version, mut read_version) = (None, None, None);

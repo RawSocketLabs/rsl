@@ -7,7 +7,7 @@ use core::fmt;
 use core::mem;
 use core::ops::{BitOr, Range, Shl, Shr, Sub};
 
-use crate::{Error, ErrorKind};
+use crate::{Error, ErrorKind, WriteError};
 
 /// Defines the element IDs this crate knows, with the names RFC 9559 and RFC 8794 give them.
 macro_rules! ids {
@@ -33,7 +33,10 @@ pub struct Id(u32);
 
 ids! {
     EBML = 0x1A45_DFA3, "EBML";
+    EBML_VERSION = 0x4286, "EBMLVersion";
     EBML_READ_VERSION = 0x42F7, "EBMLReadVersion";
+    EBML_MAX_ID_LENGTH = 0x42F2, "EBMLMaxIDLength";
+    EBML_MAX_SIZE_LENGTH = 0x42F3, "EBMLMaxSizeLength";
     DOC_TYPE = 0x4282, "DocType";
     DOC_TYPE_VERSION = 0x4287, "DocTypeVersion";
     DOC_TYPE_READ_VERSION = 0x4285, "DocTypeReadVersion";
@@ -96,6 +99,13 @@ ids! {
     CODEC_STATE = 0xA4, "CodecState";
     DISCARD_PADDING = 0x75A2, "DiscardPadding";
     CUES = 0x1C53_BB6B, "Cues";
+    CUE_POINT = 0xBB, "CuePoint";
+    CUE_TIME = 0xB3, "CueTime";
+    CUE_TRACK_POSITIONS = 0xB7, "CueTrackPositions";
+    CUE_TRACK = 0xF7, "CueTrack";
+    CUE_CLUSTER_POSITION = 0xF1, "CueClusterPosition";
+    CUE_RELATIVE_POSITION = 0xF0, "CueRelativePosition";
+    CUE_DURATION = 0xB2, "CueDuration";
     CHAPTERS = 0x1043_A770, "Chapters";
     ATTACHMENTS = 0x1941_A469, "Attachments";
     TAGS = 0x1254_C367, "Tags";
@@ -225,6 +235,25 @@ impl Vint {
         Ok(Self { value, width })
     }
 
+    /// The size of an element whose end is not known, as wide as any size can be.
+    pub(crate) const OPEN: Self = Self {
+        value: (1 << 56) - 1,
+        width: Self::MAX,
+    };
+
+    /// `value`, which must be below 2^56 - 1, in as few bytes as hold it.
+    pub(crate) fn shortest(value: u64) -> Self {
+        // All ones is reserved in every width.
+        let holds = |width: &usize| value < Self::marker(*width).sub(1);
+        let width = (1..Self::MAX).find(holds).unwrap_or(Self::MAX);
+        Self { value, width }
+    }
+
+    /// Its bytes as a number, length marker included.
+    pub(crate) fn raw(self) -> u64 {
+        self.value.bitor(Self::marker(self.width))
+    }
+
     /// The bit that marks a width of `width` bytes.
     fn marker(width: usize) -> u64 {
         1_u64.shl(7 * width)
@@ -241,7 +270,7 @@ impl Vint {
         let shorter_holds = Self::marker(self.width).shr(7_u32).sub(1);
         let shortest = self.width == 1 || self.value >= shorter_holds;
         let valid = self.value != 0 && !self.is_reserved() && shortest;
-        let raw = u32::try_from(self.value.bitor(Self::marker(self.width))).ok()?;
+        let raw = u32::try_from(self.raw()).ok()?;
         valid.then_some(Id(raw))
     }
 }
@@ -325,6 +354,15 @@ pub(crate) struct Field<'a> {
 }
 
 impl<'a> Field<'a> {
+    /// The element that `bytes` are, all of them, if it is an `id`. Its offsets count from 0.
+    pub(crate) fn only(bytes: &'a [u8], id: Id) -> Result<Self, WriteError> {
+        let mut children = Children { bytes, at: 0 };
+        match children.next().transpose()? {
+            Some(field) if field.id() == id && children.bytes.is_empty() => Ok(field),
+            _ => Err(WriteError::NotThis(id)),
+        }
+    }
+
     pub(crate) const fn id(&self) -> Id {
         self.element.id
     }
@@ -339,6 +377,12 @@ impl<'a> Field<'a> {
             bytes: self.bytes,
             at: self.element.body.start,
         }
+    }
+
+    /// All bytes of `child`, one of the elements inside it.
+    pub(crate) fn stored(&self, child: &Field<'_>) -> &'a [u8] {
+        let place = |at: u64| usize::try_from(at - self.element.body.start).expect("it is inside");
+        &self.bytes[place(child.element.at)..place(child.element.body.end)]
     }
 
     /// Reads it into `slot`, which must still be empty.
