@@ -9,7 +9,8 @@ use bnb::BitError;
 use media_types::Clock;
 
 use crate::code::{Atom, Head, Unread};
-use crate::{Code, Error, ErrorKind};
+use crate::preface::Kept;
+use crate::{Code, Error, ErrorKind, WriteError};
 
 /// Reads a layout from the start of some bytes. Also gives how many it takes.
 type Decode<T> = fn(&[u8]) -> Result<(T, usize), BitError>;
@@ -22,6 +23,51 @@ pub(crate) struct Field<'a> {
 }
 
 impl<'a> Field<'a> {
+    /// The atom that was read as `atom`, given all its bytes again.
+    pub(crate) fn given(atom: &Atom, bytes: &'a [u8]) -> Result<Self, WriteError> {
+        let not_this = WriteError::NotThis(atom.code);
+        let head = Head::read(bytes).ok().filter(|head| head.code == atom.code);
+        let head = head.ok_or(not_this.clone())?;
+        let width = u64::from(head.width);
+        let same = atom.at.checked_add(width) == Some(atom.body.start)
+            && atom.body.end.checked_sub(atom.at) == Some(bytes.len() as u64);
+        let body = bytes.get(usize::from(head.width)..).filter(|_| same);
+        Ok(Self {
+            atom: atom.clone(),
+            bytes: body.ok_or(not_this)?,
+        })
+    }
+
+    /// The atom that was read as `atom` and is somewhere inside this one.
+    pub(crate) fn part(&self, atom: &Atom) -> Result<Self, WriteError> {
+        let place = |at: u64| usize::try_from(at.checked_sub(self.atom.body.start)?).ok();
+        let range = place(atom.at).zip(place(atom.body.end));
+        let bytes = range.and_then(|(from, to)| self.bytes.get(from..to));
+        Self::given(atom, bytes.ok_or(WriteError::NotThis(atom.code))?)
+    }
+
+    /// The atoms inside it: the first of each of `wanted`, and all those that are none of these.
+    pub(crate) fn split<const N: usize>(
+        &self,
+        wanted: [Code; N],
+    ) -> Result<([Option<Self>; N], Vec<Kept>), Error> {
+        let mut found = [const { None }; N];
+        let mut kept = Vec::new();
+        for child in self.children() {
+            let child = child?;
+            match wanted.iter().position(|&code| code == child.code()) {
+                Some(place) => {
+                    found[place].get_or_insert(child);
+                }
+                None => kept.push(Kept {
+                    atom: child.atom,
+                    body: child.bytes.to_vec(),
+                }),
+            }
+        }
+        Ok((found, kept))
+    }
+
     pub(crate) const fn code(&self) -> Code {
         self.atom.code
     }

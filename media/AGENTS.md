@@ -1,7 +1,7 @@
 # media
 
-Containers and codecs for audio and video. So far it has the shared types, Matroska reading and
-copying, and MP4 reading.
+Containers and codecs for audio and video. So far it has the shared types, and reads and copies
+Matroska and MP4.
 
 > Canonical agent-guidance file; `CLAUDE.md` is a symlink to it. The workspace root
 > [`AGENTS.md`](../AGENTS.md) also applies.
@@ -16,7 +16,9 @@ copying, and MP4 reading.
   and, at the end, the few to write over. It does not make blocks from frames yet.
 - `containers/isobmff/` (`media-isobmff`) — reads MP4 and MOV, whole or fragmented. Its `Reader` works
   like Matroska's, but the file's tables arrive as one `Samples` per track, or per track of a
-  fragment, which then gives its packets one by one.
+  fragment, which then gives its packets one by one. `Index` takes the packets of a new file, all before
+  the first byte of it, and gives a `Plan`: how the file starts, and which bytes of the source follow.
+  It writes no fragments yet, and copies only tracks of other MP4 and MOV files.
 
 ## Rules
 
@@ -35,7 +37,7 @@ copying, and MP4 reading.
   the file is a final error. One that spoils a single value, track or block is reported, and
   reading goes on.
 - **A writer refuses what it can't store exactly**, and says why. It never rounds a time or drops
-  part of a block, and a refusal writes nothing and leaves it usable. What it writes can be read even
+  part of a block. Atoms that no longer hold and gaps that MP4 can't state are reported. A refusal writes nothing and leaves it usable. What it writes can be read even
   if the program stops before the end.
 - MSRV is 1.100, as for `xml`.
 - Codecs are written here from their specifications. Other decoders are used only to check them.

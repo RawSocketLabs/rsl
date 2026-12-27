@@ -87,7 +87,7 @@ pub(crate) enum Media {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) struct Shape {
     /// Whether they are uncompressed sound, stored an audio frame at a time.
-    uncompressed: bool,
+    pub(crate) uncompressed: bool,
 
     /// What to use when the size of a sample is given as 1.
     one: One,

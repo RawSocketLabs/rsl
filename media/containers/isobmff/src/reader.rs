@@ -127,9 +127,6 @@ struct Input<'a> {
 }
 
 impl<'a> Input<'a> {
-    /// Largest `moov` that is held whole. An hour of film takes a few megabytes.
-    const MAX_MOVIE: u64 = 256 << 20;
-
     /// Largest of any other atom.
     const MAX_HELD: u64 = 16 << 20;
 
@@ -169,7 +166,7 @@ impl<'a> Input<'a> {
     /// because the next call starts from those again.
     fn whole(&self, atom: Atom) -> Result<Field<'a>, Stop> {
         let most = if atom.code == Code::MOOV {
-            Self::MAX_MOVIE
+            Reader::MAX_MOVIE
         } else {
             Self::MAX_HELD
         };
@@ -192,8 +189,11 @@ impl Default for Reader {
 }
 
 impl Reader {
+    /// Largest `moov` that is held whole. An hour of film takes a few megabytes.
+    pub(crate) const MAX_MOVIE: u64 = 256 << 20;
+
     /// Most tracks a file may have.
-    const MAX_TRACKS: usize = 4096;
+    pub(crate) const MAX_TRACKS: usize = 4096;
 
     /// A reader for a file that starts at offset 0.
     #[must_use]

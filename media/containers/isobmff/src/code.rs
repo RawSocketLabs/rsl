@@ -62,6 +62,13 @@ codes! {
     META = "meta", "metadata";
     UUID = "uuid", "an atom named by the 16 bytes its contents start with";
 
+    TREF = "tref", "other tracks that a track goes with";
+    SAIZ = "saiz", "how large the extra data of samples is, such as what decryption needs";
+    SAIO = "saio", "where that data is";
+
+    ISOM = "isom", "the brand of files that follow the first edition of the MP4 base format";
+    QT = "qt  ", "the brand of `QuickTime` files";
+
     VIDE = "vide", "a video track";
     SOUN = "soun", "an audio track";
     SUBT = "subt", "a subtitle track";

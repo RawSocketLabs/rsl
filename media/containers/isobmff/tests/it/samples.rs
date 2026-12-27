@@ -470,6 +470,31 @@ fn uncompressed_sound_comes_1024_frames_at_a_time() {
     assert_eq!(rows, [(0, 1024, 0, 2048)]);
 }
 
+/// A packet has one duration, so it can't be right if its samples differ.
+#[test]
+fn a_packet_ends_where_samples_last_longer() {
+    let tables = |rows: &[[u32; 2]]| {
+        bytes![
+            table(Code::STTS, rows),
+            table(Code::STSC, &[[1, 1500, 1]]),
+            alike(4, 1500),
+            table(Code::STCO, &[[0]]),
+        ]
+    };
+    let stereo = || sound(code("sowt"), 2, 16, "");
+    let rows = |list: &[[u32; 2]]| packed(stereo(), tables(list));
+    let split = [
+        (0, 100, 0, 400),
+        (100, 2048, 400, 4096),
+        (2148, 752, 4496, 1504),
+    ];
+    assert_eq!(rows(&[[100, 1], [1400, 2]]), (split.to_vec(), vec![]));
+    // Rows that say the same are one.
+    let whole = [(0, 1024, 0, 4096), (1024, 476, 4096, 1904)];
+    let same = [[100, 1], [0, 7], [1300, 1], [100, 1]];
+    assert_eq!(rows(&same), (whole.to_vec(), vec![]));
+}
+
 /// With compression ID 0, tables count uncompressed samples and the entry says how many make a
 /// packet of how many bytes.
 #[test]

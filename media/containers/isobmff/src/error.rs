@@ -1,4 +1,4 @@
-//! Why a file could not be read, and where.
+//! Why a file could not be read, and where, or why one can't be written.
 
 use core::error;
 use core::fmt;
@@ -104,3 +104,113 @@ impl fmt::Display for Error {
 }
 
 impl error::Error for Error {}
+
+/// Why a new file can't be written.
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum WriteError {
+    /// The source is damaged where it has to be copied.
+    Damaged(Error),
+
+    /// The bytes given are not this atom, or not as long as the one of the source.
+    NotThis(Code),
+
+    /// A file must have at least one of these, and none was given.
+    Missing(Code),
+
+    /// Two tracks have this ID, by which the file tells them apart.
+    DuplicateTrack(u32),
+
+    /// No track has this index.
+    UnknownTrack(u32),
+
+    /// The track has no entry with this index.
+    UnknownSetup(u32),
+
+    /// The packet is in another file than its track.
+    External,
+
+    /// The track is encrypted. What decrypts it is not copied yet.
+    Packed,
+
+    /// The track's samples come in groups that have a size only together, as in old `QuickTime` sound.
+    /// These are not copied yet.
+    Grouped,
+
+    /// The packet lacks its duration, or its time of decoding or presentation.
+    Untimed,
+
+    /// The packet has output to discard, which is up to an edit in MP4.
+    Discard,
+
+    /// The packet decodes before the last sample that was added starts. A packet of uncompressed sound has
+    /// many samples.
+    Backwards,
+
+    /// The packet does not start when the last one ended. Only for sound and video can that one be made to
+    /// last longer or shorter; in a track of text it would stay up.
+    Gap,
+
+    /// A time does not fit in the bits that MP4 has for it.
+    TimeRange,
+
+    /// The packet is uncompressed sound that is not a whole number of samples, all of which last as long,
+    /// or is not presented when it decodes.
+    UnevenSound,
+
+    /// An edit holds a picture or runs at another speed from before the first packet, or runs at another
+    /// speed and has no length.
+    Edit,
+
+    /// No clock of up to 2³¹ ticks a second can count the length of every edit in whole ticks.
+    Clock,
+
+    /// This would be too large.
+    TooLarge(Code),
+
+    /// There are more of these than a reader takes.
+    TooMany(Code),
+}
+
+impl From<Error> for WriteError {
+    fn from(error: Error) -> Self {
+        Self::Damaged(error)
+    }
+}
+
+impl fmt::Display for WriteError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Damaged(_) => f.write_str("the source is damaged"),
+            Self::NotThis(code) => write!(f, "the bytes are not the {code} they should be"),
+            Self::Missing(code) => write!(f, "a file needs at least one {code}"),
+            Self::DuplicateTrack(id) => write!(f, "two tracks have ID {id}"),
+            Self::UnknownTrack(index) => write!(f, "there is no track {index}"),
+            Self::UnknownSetup(index) => write!(f, "the track has no entry {index}"),
+            Self::External => f.write_str("the packet is in another file"),
+            Self::Packed => f.write_str("encrypted tracks can't be copied"),
+            Self::Grouped => f.write_str("sound in groups of samples can't be copied"),
+            Self::Untimed => f.write_str("the packet lacks a time or its duration"),
+            Self::Discard => f.write_str("the packet has output to discard, which takes an edit"),
+            Self::Backwards => f.write_str("the packet decodes before the last sample"),
+            Self::Gap => f.write_str("the packet does not start when the last one ended"),
+            Self::TimeRange => f.write_str("a time is too large for MP4"),
+            Self::UnevenSound => {
+                f.write_str("the uncompressed sound does not divide into equal samples")
+            }
+            Self::Edit => f.write_str("an edit can't be stated for these packets"),
+            Self::Clock => f.write_str("no clock can count every edit in whole ticks"),
+            Self::TooLarge(code) => write!(f, "{code} would be too large"),
+            Self::TooMany(code) => write!(f, "there are too many of {code}"),
+        }
+    }
+}
+
+impl error::Error for WriteError {
+    fn source(&self) -> Option<&(dyn error::Error + 'static)> {
+        match self {
+            Self::Damaged(fault) => Some(fault),
+            _ => None,
+        }
+    }
+}

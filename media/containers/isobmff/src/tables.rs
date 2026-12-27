@@ -45,6 +45,19 @@ pub(crate) struct Tables {
     sync: Option<Vec<u32>>,
 }
 
+/// How `moov` states the size of samples.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum SampleSize {
+    /// One for all of them.
+    Fixed(u32),
+
+    /// One for each.
+    Each,
+
+    /// It describes none.
+    Unstated,
+}
+
 /// Sizes of samples.
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum Sizes {
@@ -290,6 +303,14 @@ impl Tables {
     /// Presentation shifts of samples that have none, however many there are.
     const UNSHIFTED: [(u32, i32); 1] = [(u32::MAX, 0)];
 
+    pub(crate) const fn size(&self) -> SampleSize {
+        match &self.sizes {
+            _ if self.count == 0 => SampleSize::Unstated,
+            Sizes::Fixed(size) => SampleSize::Fixed(*size),
+            Sizes::Each(_) | Sizes::Small { .. } => SampleSize::Each,
+        }
+    }
+
     /// Reads the tables in `stbl`. `None` if one of them is of no use at all.
     pub(crate) fn read(
         stbl: &Field<'_>,
@@ -401,7 +422,9 @@ impl Tables {
             };
             ticks = after;
             covered += u64::from(count);
-            durations.push((count, duration));
+            if count > 0 {
+                durations.push((count, duration));
+            }
         }
         usable.limit(stts.code(), covered, end, broken, notes);
         usable.surplus(stts, covered, notes);
@@ -489,6 +512,21 @@ impl Place {
         }
         (count == 0).then_some(sum)
     }
+
+    /// How many of the next `most` samples have the same value. Every row has to have some.
+    fn alike<T: Copy + PartialEq>(&self, rows: &[(u32, T)], most: u64) -> u64 {
+        let value = rows.get(self.row).map(|&(_, value)| value);
+        let rows = rows.iter().skip(self.row);
+        let same = rows.take_while(|&&(_, other)| Some(other) == value);
+        let mut covered = 0;
+        for &(count, _) in same {
+            covered += u64::from(count);
+            if covered - u64::from(self.used) >= most {
+                return most;
+            }
+        }
+        covered - u64::from(self.used)
+    }
 }
 
 /// A walk through [`Tables`], a packet at a time.
@@ -559,7 +597,11 @@ impl Walk {
         let (count, size) = match run.pack {
             None => (1, tables.sizes.get(self.sample).into()),
             Some(pack) => {
-                let count = cmp::min(pack.limit(), cmp::min(self.left, rest));
+                let mut count = cmp::min(pack.limit(), cmp::min(self.left, rest));
+                // A packet states one duration, which has to be right for each of its samples.
+                if pack.samples == 1 {
+                    count = self.duration.alike(&tables.durations, count);
+                }
                 (count, pack.size(count))
             }
         };

@@ -1,7 +1,7 @@
 [package]
 name = "media-isobmff"
 version = "0.1.0"
-description = "MP4, MOV and fragmented MP4: reads tracks and packets with their byte offsets"
+description = "MP4, MOV and fragmented MP4: reads tracks and packets with their byte offsets, and copies them into new files"
 edition.workspace = true
 license.workspace = true
 repository.workspace = true

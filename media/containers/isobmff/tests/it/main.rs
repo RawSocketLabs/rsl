@@ -4,6 +4,7 @@
 //! the reader on those.
 
 mod build;
+mod copy;
 mod entries;
 mod faults;
 mod fragments;

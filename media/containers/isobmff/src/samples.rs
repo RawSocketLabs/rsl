@@ -7,7 +7,7 @@ use media_types::Packet;
 
 use crate::Atom;
 use crate::fragment::{Run, RunWalk};
-use crate::tables::{Tables, Walk};
+use crate::tables::{SampleSize, Tables, Walk};
 
 /// Samples of one track, described in one place: all those in `moov`, or a fragment's.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -57,6 +57,14 @@ impl Samples {
         match &self.source {
             Source::Tables(tables) => tables.end,
             Source::Runs(_) => None,
+        }
+    }
+
+    /// What the file says of how large they are.
+    pub(crate) const fn size(&self) -> SampleSize {
+        match &self.source {
+            Source::Tables(tables) => tables.size(),
+            Source::Runs(_) => SampleSize::Unstated,
         }
     }
 

@@ -1,5 +1,5 @@
-//! **media-isobmff** — reads MP4 and `QuickTime` files, fragmented ones included, doing no I/O
-//! itself.
+//! **media-isobmff** — reads MP4 and `QuickTime` files, fragmented ones included, and copies
+//! tracks into new ones, doing no I/O itself.
 //!
 //! A [`Reader`] takes bytes and gives [`Event`]s: the [`Movie`], each [`Track`], then the
 //! [`Samples`] of each, whose [`packets`](Samples::packets) say when a frame is shown and where its
@@ -32,6 +32,42 @@
 //!
 //! The `list_mp4` example does the same for a file that is read a piece at a time.
 //!
+//! # Writing
+//!
+//! An [`Index`] takes the packets of a new file, or only those of a cut, and gives the start of the
+//! file and which bytes of the source go after it. So the frames themselves are never handed over.
+//!
+//! ```
+//! use media_isobmff::{
+//!     FileType, Index, Movie, Plan, Preface, Samples, Track, TrackPreface, WriteError,
+//! };
+//!
+//! /// Plans a file with this one track. `moov` is the bytes of `movie.atom`.
+//! fn extract(
+//!     file_type: Option<&FileType>,
+//!     movie: &Movie,
+//!     moov: &[u8],
+//!     track: &Track,
+//!     samples: &[Samples],
+//! ) -> Result<Plan, WriteError> {
+//!     let preface = Preface::copied(file_type, movie, moov)?;
+//!     let mut index = Index::new(preface, vec![TrackPreface::copied(track, movie, moov)?])?;
+//!     for packet in samples.iter().flat_map(Samples::packets) {
+//!         index.add(0, &packet)?;
+//!     }
+//!     index.finish()
+//! }
+//! ```
+//!
+//! The `remux_mp4` example does it for whole files. What the source had fragments for is made into
+//! plain tables, so the result plays anywhere.
+//!
+//! A packet that MP4 can't store as it is, is refused with a [`WriteError`]. What had to be left out or
+//! moved is in [`Plan::left_out`] and [`Plan::gaps`]. Atoms outside `moov` are for the caller to copy,
+//! after the frames, or to report. So are those in fragments, from [`Samples::other`].
+//!
+//! # Reading
+//!
 //! Nothing is passed over in silence. An atom this crate does not interpret is reported with its
 //! place in the file, and so is a fault that spoils one track or some samples but not the rest.
 //!
@@ -45,7 +81,12 @@
 //!
 //! # Limits
 //!
-//! - It reads and does not write.
+//! - It writes files without fragments, from tracks of MP4 and `QuickTime` files that are not encrypted.
+//!   Sound that `QuickTime` stores in groups of samples, such as `ima4`, is refused too.
+//! - What is kept in `moov` is not checked against the new file. Chapters in `udta` and the gapless
+//!   playback times of iTunes are about the whole source, so after a cut they are wrong. Items
+//!   of a `meta` atom in `moov` may point to places in the source.
+//! - `moov` can have up to 256 MiB, both to read and to write.
 //! - `sidx`, `mfra` and metadata such as `udta` are reported but not read. Nor are sample groups,
 //!   so [`preroll`](media_types::Track::preroll) stays 0 even where a file gives it.
 //! - Samples in another file are left out. The entry says so with [`Entry::external`].
@@ -63,21 +104,28 @@
 extern crate alloc;
 
 mod code;
+mod encode;
 mod entry;
 mod error;
 mod field;
 mod fragment;
+mod index;
+mod lane;
 mod layout;
 mod movie;
+mod preface;
 mod reader;
 mod samples;
 mod tables;
+mod timeline;
 mod track;
 
 pub use code::{Atom, Code};
 pub use entry::{Audio, Entry, Video};
-pub use error::{Error, ErrorKind};
+pub use error::{Error, ErrorKind, WriteError};
+pub use index::{Gap, Index, Piece, Plan};
 pub use movie::{FileType, Movie};
+pub use preface::{Preface, TrackPreface};
 pub use reader::{Event, Reader, Step};
 pub use samples::{Packets, Samples};
 pub use track::{Language, Track};

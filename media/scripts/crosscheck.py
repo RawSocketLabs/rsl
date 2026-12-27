@@ -14,7 +14,10 @@ sizes, offsets, key flags and payload hashes must be equal. In Matroska, offsets
 One clip is compared less closely, for the reason `compare` gives.
 
 media-isobmff must print the same lines as the dump for every MP4 and MOV clip, in the order of the
-file where the dump goes track by track.
+file where the dump goes track by track. Its remuxed copy of the clip, the same one written to a file
+and to a pipe, must give ffprobe the same tracks and the same packets with edits applied, and the dump
+the same frames. Uncompressed sound is compared as a whole there, since the copy may divide it into
+packets elsewhere. A clip whose sound comes in groups of samples must be refused.
 
 media-matroska must print the same lines as the dump for every Matroska clip. Its copies of the clip,
 one written to a file and one to a pipe, must give ffprobe the same packets as the clip does, and
@@ -84,13 +87,84 @@ def frames(clip):
     return [line[:6] + line[7:] if line[0] == "sample" else line for line in lines]
 
 
+def streams(clip):
+    """What ffprobe says of each track, except for what follows from the file's layout."""
+    found = json.loads(output(
+        "ffprobe", "-v", "error", "-of", "json", "-show_data_hash", "md5", "-show_entries",
+        "stream=index,id,codec_name,codec_tag_string,profile,time_base,start_pts,width,height,sample_rate,"
+        "channels,extradata_hash,sample_aspect_ratio:stream_tags:stream_disposition:stream_side_data", clip))
+    return found["streams"]
+
+
+def remuxed(clip):
+    """Tracks, edits and samples of a clip for comparing with its copy: without offsets, and with
+    uncompressed sound as one run of bytes."""
+    data, plain, samples = clip.read_bytes(), {}, {}
+    for line in output(sys.executable, HERE / "raw_dump.py", clip).splitlines():
+        kind, n, *rest = line.split(" ")
+        if kind == "sample":
+            pts, dts, duration, key, offset, size, _ = rest
+            frame = data[int(offset) : int(offset) + int(size)]
+            samples.setdefault(n, []).append((int(pts), int(dts), int(duration), key, frame))
+    sound = {str(s["index"]) for s in streams(clip) if s["codec_name"].startswith("pcm_")}
+    for n, list_ in samples.items():
+        base = list_[0][1]
+        if n in sound:
+            plain[n] = (sum(s[2] for s in list_), b"".join(s[4] for s in list_))
+        else:
+            plain[n] = [(s[0] - base, s[1] - base, *s[2:]) for s in list_]
+    return plain
+
+
+def shown(clip):
+    """What ffprobe says of packets once edits are applied. Uncompressed sound may be divided into
+    others, so of that only the first time counts, and the bytes are compared elsewhere."""
+    sound = {s["index"] for s in streams(clip) if s["codec_name"].startswith("pcm_")}
+    tracks = {}
+    for packet in json.loads(packets(clip))["packets"]:
+        tracks.setdefault(packet["stream_index"], []).append(packet)
+    for list_ in tracks.values():
+        # Where the last frame is short, ffprobe adds how much to discard, but not if it comes from a
+        # fragment. Its duration, compared as well, says the same.
+        for data in list_[-1].get("side_data_list", []):
+            data.pop("discard_padding", None)
+        if not any(data.get("skip_samples") for data in list_[-1].get("side_data_list", [])):
+            list_[-1].pop("side_data_list", None)
+    return {n: list_[0]["pts"] if n in sound else list_ for n, list_ in tracks.items()}
+
+
+def remux_differs(clip):
+    """What is wrong with a remuxed copy of a clip, if anything."""
+    with tempfile.TemporaryDirectory() as folder:
+        file, pipe = Path(folder, "file" + clip.suffix), Path(folder, "pipe" + clip.suffix)
+        remux = HERE / "../../target/debug/examples/remux_mp4"
+        with pipe.open("wb") as out:
+            runs = [subprocess.run([remux, clip, file], stderr=subprocess.PIPE, text=True),
+                    subprocess.run([remux, clip, "-"], stdout=out, stderr=subprocess.PIPE, text=True)]
+        if clip.stem == "ima_classic":
+            refused = all(run.returncode and "Grouped" in run.stderr for run in runs)
+            return None if refused else "sound in groups was not refused"
+        for run in runs:
+            if run.returncode or run.stderr:
+                return f"the remuxed copy is not whole: {run.stderr.strip()}"
+        if file.read_bytes() != pipe.read_bytes():
+            return "the copies to a file and a pipe differ"
+        for name, of in (("tracks", streams), ("packets", shown), ("frames", remuxed)):
+            if of(file) != of(clip):
+                return f"the remuxed copy has other {name}"
+        lines = sorted(example("list_mp4", file).splitlines(), key=lambda line: int(line.split(" ")[1]))
+        if lines != output(sys.executable, HERE / "raw_dump.py", file).splitlines():
+            return "media-isobmff differs from the dump on the remuxed copy"
+    return None
+
+
 def isobmff_differs(clip):
     """What media-isobmff gets wrong about a clip, if anything."""
     lines = example("list_mp4", clip).splitlines()
     by_track = sorted(lines, key=lambda line: int(line.split(" ")[1]))
     if by_track != output(sys.executable, HERE / "raw_dump.py", clip).splitlines():
         return "media-isobmff differs from the dump"
-    return None
+    return remux_differs(clip)
 
 
 def matroska_differs(clip):
