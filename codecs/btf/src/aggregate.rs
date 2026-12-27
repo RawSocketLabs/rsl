@@ -61,7 +61,12 @@ impl Btf<'_> {
 
     // Walk fixed array dimensions without recursion. A zero dimension
     // represents a flexible array and contributes no static extent.
-    fn array_bits(&self, mut id: u32, budget: &mut usize) -> Result<u64, Error> {
+    fn array_bytes(
+        &self,
+        mut id: u32,
+        budget: &mut usize,
+        pointer: Option<u32>,
+    ) -> Result<u32, Error> {
         let mut path = [0; MAX_DEPTH];
         let mut elements = 1_u32;
         for depth in 0..MAX_DEPTH {
@@ -78,14 +83,11 @@ impl Btf<'_> {
                     id = next;
                     continue;
                 }
-                2 => self.pointer_bytes(),
+                2 => pointer.ok_or(Error::UnknownPointerSize)?,
                 1 | 4 | 5 | 6 | 16 | 19 => ty.size_or_type(),
                 _ => return Err(Error::InvalidRecord(id)),
             };
-            let size = elements
-                .checked_mul(bytes)
-                .ok_or(Error::InvalidRecord(id))?;
-            return Ok(u64::from(size) * 8);
+            return elements.checked_mul(bytes).ok_or(Error::InvalidRecord(id));
         }
         Err(Error::LimitExceeded)
     }
@@ -294,8 +296,12 @@ impl<'a> Aggregate<'a> {
                 }
             }
             _ if width != 0 => return Err(Error::InvalidRecord(id)),
-            2 => extent = u64::from(btf.pointer_bytes()) * 8,
-            3 => extent = btf.array_bits(resolved, budget)?,
+            2 => extent = u64::from(btf.pointer_bytes().unwrap_or(1)) * 8,
+            3 => {
+                // With no ABI, check only the minimum possible pointer extent.
+                let pointer = btf.pointer_bytes().unwrap_or(1);
+                extent = u64::from(btf.array_bytes(resolved, budget, Some(pointer))?) * 8;
+            }
             4 | 5 | 16 => extent = size_bits,
             _ => return Err(Error::InvalidRecord(id)),
         }
@@ -362,7 +368,13 @@ impl<'a> Member<'a> {
     /// Exact name bytes, empty for an unnamed field.
     #[must_use]
     pub fn name(self) -> &'a [u8] {
-        self.btf.name(self.btf.order.word(self.declaration))
+        self.btf.name(self.name_offset())
+    }
+
+    /// String offset for a bounded [`Btf::identifier_at`] lookup.
+    #[must_use]
+    pub fn name_offset(self) -> u32 {
+        self.btf.order.word(self.declaration)
     }
 
     /// Embedded struct or union after following qualifiers and typedefs.

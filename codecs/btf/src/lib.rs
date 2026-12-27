@@ -23,6 +23,7 @@
 extern crate alloc;
 
 mod aggregate;
+mod declarations;
 mod enumeration;
 mod error;
 mod parse;
@@ -31,6 +32,7 @@ use alloc::vec::Vec;
 use core::fmt;
 
 pub use aggregate::{Aggregate, Field, Integer, Member, Type};
+pub use declarations::{DataSection, Variable};
 pub use enumeration::{EnumValue, Enumeration, Enumerator};
 pub use error::Error;
 use parse::Order;
@@ -92,11 +94,11 @@ impl Btf<'_> {
         self.pointer_size
     }
 
-    fn pointer_bytes(&self) -> u32 {
+    fn pointer_bytes(&self) -> Option<u32> {
         match self.pointer_size {
-            Some(PointerSize::Bits32) => 4,
-            Some(PointerSize::Bits64) => 8,
-            None => 1,
+            Some(PointerSize::Bits32) => Some(4),
+            Some(PointerSize::Bits64) => Some(8),
+            None => None,
         }
     }
 

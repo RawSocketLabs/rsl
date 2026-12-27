@@ -1,5 +1,6 @@
 //! Byte-level contracts for the standalone reader.
 
+mod declarations;
 mod invalid;
 mod layout;
 mod properties;

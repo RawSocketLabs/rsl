@@ -55,6 +55,9 @@ pub enum Error {
     /// The resolved type at this ID does not match the requested representation.
     TypeMismatch(u32),
 
+    /// An exact size needs the target pointer width, absent from raw BTF.
+    UnknownPointerSize,
+
     /// The supplied bytes do not contain the complete field at this byte offset.
     ShortSample(u32),
 }
@@ -79,6 +82,7 @@ impl fmt::Display for Error {
             Self::Bitfield => f.write_str("BTF member is a bitfield"),
             Self::Unaligned => f.write_str("BTF member is not byte aligned"),
             Self::TypeMismatch(id) => write!(f, "unexpected BTF type at ID {id}"),
+            Self::UnknownPointerSize => f.write_str("target pointer size is required"),
             Self::ShortSample(at) => write!(f, "incomplete sample field at byte {at}"),
         }
     }

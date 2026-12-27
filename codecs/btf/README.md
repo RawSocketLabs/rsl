@@ -70,6 +70,38 @@ Use `is_integer::<u8>()` on an element to check its representation. Use
 types are legal, so bound any loop following pointers. These operations
 inspect metadata and never access an address.
 
+## Object declarations
+
+Use the BTF from the **object** for its data sections. For example, a
+compiler can encode a map's capacity as a pointer to an array in an
+anonymous struct. Follow that exact struct instead of searching by name.
+
+```rust
+use btf::{Btf, Error, PointerSize};
+
+fn capacities(bytes: &[u8]) -> Result<(), Error> {
+    let btf = Btf::parse(bytes)?.with_pointer_size(PointerSize::Bits64);
+    for variable in btf.variables_in(".maps")? {
+        let map = variable?;
+        let fields = map.ty.aggregate().ok_or(Error::TypeMismatch(map.ty.id()))?;
+        let (_, entries) = fields.member("max_entries")?.ty().pointee()?.array()?;
+        let name = btf.identifier_at(map.name_offset)?;
+        println!("{name:?} declares {entries} entries");
+    }
+    Ok(())
+}
+```
+
+The section's offset can be zero until ELF relocation. Its declared
+size is independent of `ty.size_bytes()?`. An exact pointer size, even
+inside an array, requires a target width. These operations never read
+memory at a pointer.
+
+Use the BTF from the **running kernel** for `function_id("…")` and
+`typedef_id("…")`. They return the declaration ID, not the prototype or
+the aliased type. Each call scans the record directory without allocating
+and rejects duplicates. Resolve target IDs at setup, never per event.
+
 ## Choosing a definition
 
 - `unique_struct` and `unique_enum` require exactly one matching definition.
