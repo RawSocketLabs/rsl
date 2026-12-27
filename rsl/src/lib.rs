@@ -1,7 +1,7 @@
 //! # `rsl` — the `RawSocket` Labs owned-library facade
 //!
 //! A single, feature-gated re-export of the public libraries RSL *owns*, under semantic
-//! paths — `codec`, `crypto`, explicitly opt-in `crypto_legacy`, `asn1`, `x509`,
+//! paths — `codec`, `ebpf`, `crypto`, explicitly opt-in `crypto_legacy`, `asn1`, `x509`,
 //! `pki`, `compression`, `error_correction`, `proto`, `rawsock`, `rf`, and (FFI,
 //! opt-in) `usdr` and `dsdcc`. Depend on `rsl` to consume RSL's own products through one crate with
 //! unified, pinned versions.
@@ -33,6 +33,11 @@
 #[cfg(feature = "codec")]
 #[doc(inline)]
 pub use bnb as codec;
+
+/// eBPF layouts, map contracts, ring readers and program lifetimes.
+#[cfg(feature = "ebpf")]
+#[doc(inline)]
+pub use rsl_ebpf as ebpf;
 
 /// Accuracy-first cryptographic primitives and protection contracts.
 #[cfg(feature = "crypto")]

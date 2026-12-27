@@ -3,6 +3,22 @@
 
 #[test]
 fn owned_paths_resolve() {
+    #[cfg(feature = "ebpf")]
+    fn _ebpf() {
+        let _ = core::any::type_name::<rsl::ebpf::ring::Reservation>();
+        let _ = rsl::ebpf::btf::Btf::parse;
+    }
+
+    #[cfg(feature = "ebpf-linux")]
+    fn _ebpf_linux() {
+        let _ = core::any::type_name::<rsl::ebpf::ring::Reader>();
+    }
+
+    #[cfg(feature = "ebpf-aya")]
+    fn _ebpf_aya() {
+        let _ = core::any::type_name::<rsl::ebpf::image::Image<'_>>();
+    }
+
     // owned: codec is bnb
     #[cfg(feature = "codec")]
     fn _codec_is_bnb() {

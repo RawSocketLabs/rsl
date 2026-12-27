@@ -62,7 +62,7 @@ def workspace_parts(plan):
     workspace = ["--workspace"] if plan["full"] else packages(selected)
     # One representative configuration keeps optional adapters/transport code in
     # the routine gate; independent feature ladders and docs stay release-only.
-    adapters = sorted(selected & {"bitsandbytes", "crypto", "rtltcp", "sangfor-atrust", "socks", "usdr"})
+    adapters = sorted(selected & {"bitsandbytes", "crypto", "rsl-ebpf", "rtltcp", "sangfor-atrust", "socks", "usdr"})
     return {
         "lint": [["cargo", "fmt", "--all", "--check"],
                  ["cargo", "clippy", *workspace, "--all-targets"],
@@ -120,7 +120,7 @@ def commands(profile, plan, bnb):
                   for name in sorted(selected & {"rsl", "deps"})]
         if "rsl" in selected:
             # Enable every namespace in the smoke test without linking native FFI libraries.
-            result.append(["cargo", "test", "-p", "rsl", "--features", "full,legacy-crypto"])
+            result.append(["cargo", "test", "-p", "rsl", "--features", "full,legacy-crypto,ebpf-aya"])
         if "protocol-examples" in selected:
             result.append(["cargo", "build", "-p", "protocol-examples", "--examples"])
         return result

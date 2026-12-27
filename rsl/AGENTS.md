@@ -35,7 +35,7 @@ in the separate `deps` crate; the private owned crates in `rsl-private`. See
 ## Verify
 
 ```sh
-cargo build  --features full            # net, radio, transforms, pki; no FFI
+cargo build  --features full            # net, radio, transforms, pki and portable ebpf
 cargo test   --features codec,transforms,proto,rf
 cargo clippy --features codec,transforms,proto,rawsock,rf
 cargo deny   --all-features check

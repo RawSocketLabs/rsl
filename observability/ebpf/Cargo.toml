@@ -1,0 +1,34 @@
+[package]
+name = "rsl-ebpf"
+version = "0.1.0"
+description = "eBPF object contracts, kernel map and program lifetimes, and deferred ring consumption"
+edition.workspace = true
+repository.workspace = true
+license = "MIT"
+rust-version.workspace = true
+publish = false
+
+[lints]
+workspace = true
+
+[features]
+default = []
+btf = ["dep:btf"]
+linux = ["dep:libc"]
+aya = ["linux", "dep:aya", "dep:aya-obj", "dep:thiserror", "dep:object"]
+
+[dependencies]
+btf = { workspace = true, optional = true }
+libc = { workspace = true, optional = true }
+aya = { workspace = true, optional = true }
+aya-obj = { workspace = true, optional = true }
+thiserror = { workspace = true, optional = true }
+object = { workspace = true, features = ["read_core", "elf", "std"], optional = true }
+
+[dev-dependencies]
+object = { workspace = true, features = ["write_std", "elf"] }
+tempfile.workspace = true
+
+[[example]]
+name = "inspect"
+required-features = ["aya"]

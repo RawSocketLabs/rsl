@@ -56,11 +56,13 @@ class ProfileTests(unittest.TestCase):
                 self.assertNotIn("socks" if name == "socks" else "bnb", plan["profiles"])
                 self.assertEqual(plan["fuzz"], [])
 
-    def test_rtltcp_client_is_in_routine_coverage(self):
-        parts = workspace_parts({"packages": ["rtltcp"], "full": False})
-        self.assertIn(["cargo", "test", "-p", "rtltcp", "--all-features"], parts["extra"])
-        self.assertIn(["cargo", "clippy", "-p", "rtltcp", "--all-targets",
-                       "--all-features", "--", "-D", "warnings"], parts["lint"])
+    def test_optional_clients_and_loaders_are_in_routine_coverage(self):
+        for name in ("rtltcp", "rsl-ebpf"):
+            with self.subTest(name=name):
+                parts = workspace_parts({"packages": [name], "full": False})
+                self.assertIn(["cargo", "test", "-p", name, "--all-features"], parts["extra"])
+                self.assertIn(["cargo", "clippy", "-p", name, "--all-targets",
+                               "--all-features", "--", "-D", "warnings"], parts["lint"])
 
     def test_codec_sealing_runs_in_an_isolated_default_feature_build(self):
         parts = workspace_parts({"packages": ["bitsandbytes", "dns"], "full": False})
@@ -308,13 +310,13 @@ curl() {
         sequence = commands("facades", planned(["codecs/compression/src/lib.rs"]), BNB_CONFIG)
         self.assertEqual(sequence, [
             ["cargo", "build", "-p", "rsl", "--features", "full"],
-            ["cargo", "test", "-p", "rsl", "--features", "full,legacy-crypto"],
+            ["cargo", "test", "-p", "rsl", "--features", "full,legacy-crypto,ebpf-aya"],
         ])
 
     def test_codec_changes_exercise_facade_namespaces(self):
         plan = planned([f"{BNB}/src/lib.rs"])
         self.assertIn("facades", plan["profiles"])
-        self.assertIn(["cargo", "test", "-p", "rsl", "--features", "full,legacy-crypto"],
+        self.assertIn(["cargo", "test", "-p", "rsl", "--features", "full,legacy-crypto,ebpf-aya"],
                       commands("facades", plan, BNB_CONFIG))
 
     def test_package_verification_never_uploads_or_disables_verification(self):

@@ -1,7 +1,7 @@
 # `rsl` — the RawSocket Labs owned-library facade
 
 A single, feature-gated re-export of the public libraries RSL **owns** — the codec,
-accuracy-first transformations, protocol implementations, raw-socket I/O, RF parsing, and SDR
+accuracy-first transformations, protocol implementations, raw-socket I/O, eBPF, RF parsing, and SDR
 bindings, plus DER/X.509/PKI. Depend on `rsl` to consume RSL's own products through one crate with
 unified versions.
 
@@ -26,7 +26,7 @@ The RSL stack is split by concern — **what we own** vs. **what we rent**:
 - **`rsl`** (this crate) — the libraries we own, under semantic paths (`rsl::codec`,
   `rsl::crypto`, explicitly opt-in `rsl::crypto_legacy`, `rsl::compression`,
   `rsl::error_correction`, `rsl::asn1`, `rsl::x509`, `rsl::pki`, `rsl::proto`,
-  `rsl::rawsock`, `rsl::rf`, `rsl::usdr`, `rsl::dsdcc`).
+  `rsl::rawsock`, `rsl::ebpf`, `rsl::rf`, `rsl::usdr`, `rsl::dsdcc`).
 - **[`deps`](../deps/README.md)** — the blessed third-party crates
   (`deps::tokio`, `deps::serde`, …). The version-pinned "rented" half.
 - **`rsl-private`** — the private owned libraries (`sdr`), layered on `rsl`.
@@ -50,15 +50,18 @@ Owned crates, sourced from this lockstep workspace through `path` + `version` de
 | `rsl::compression` | `compression` — stateful compression contracts | `compression` |
 | `rsl::error_correction` | `error-correction` — coding and correction reports | `error-correction` |
 | `rsl::proto::{ethertype,tcp,udp,dns}` | `ethertype`, `tcp`, `udp`, `dns` protocol crates | `proto` (or `proto-<name>`) |
+| `rsl::ebpf` | [`rsl-ebpf`](../observability/ebpf/README.md) with borrowed BTF layouts | `ebpf` |
+| `rsl::ebpf::ring::Reader` | Linux ring mappings and readiness | `ebpf-linux` |
+| `rsl::ebpf::loader` | Linux object loading, maps and attachments via Aya (Rust 1.87+) | `ebpf-aya` |
 | `rsl::rawsock` | `rawsock` — L2/L3/L4 raw-packet I/O | `rawsock` |
 | `rsl::rf` | `rfus` — RF/sample-rate/scan-target parsing | `rf` |
 | `rsl::usdr` | `usdr-ffi` — USDR SDR bindings (FFI, needs C++ toolchain) | `usdr` |
 | `rsl::dsdcc` | `rust-dsdcc` — DSDcc digital-voice decoder bindings (FFI, needs C++ toolchain + DSDcc; its license governs distributed linked binaries) | `dsdcc` |
 
 Bundles: `net` (`codec`+`proto`+`rawsock`), `radio` (`rf`), `transforms`
-(`crypto`+`compression`+`error-correction`), `pki` (DER+X.509+validation), and `full` (all four
-bundles). The FFI `usdr-ffi` and `rust-dsdcc` are excluded from bundles — add `usdr` / `dsdcc`
-explicitly.
+(`crypto`+`compression`+`error-correction`), `pki` (DER+X.509+validation), and `full` (those four
+bundles plus portable `ebpf`). Enable `ebpf-linux` or `ebpf-aya` separately for kernel access.
+The FFI bindings require explicit `usdr` or `dsdcc` features.
 
 The `legacy-crypto` feature is also excluded from every bundle. Historical algorithms require a
 separate, visible opt-in and must never become a negotiation fallback.
@@ -88,5 +91,5 @@ decision legible: `deps` is the standing shortlist of "things we rent"; `rsl` is
 ## Verify
 
 ```sh
-cargo build --features full   # net, radio, transforms, pki; no FFI
+cargo build --features full   # net, radio, transforms, pki and portable ebpf
 ```
