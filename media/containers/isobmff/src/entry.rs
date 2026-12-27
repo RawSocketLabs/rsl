@@ -1,6 +1,7 @@
 //! Sample entries: a codec, its setup, and what the samples it describes look like.
 
 use alloc::vec::Vec;
+use core::ops::{BitAnd, BitOr, Shl};
 
 use media_types::Packing;
 
@@ -215,6 +216,32 @@ impl Entry {
         self.bytes.get(from(atom.body.start)?..from(atom.body.end)?)
     }
 
+    /// Which codec `esds` names, as a number from the MPEG-4 registration authority's list: 0x40 is AAC.
+    /// `mp4a` and `mp4v` stand for many codecs, and only this tells them apart.
+    #[must_use]
+    pub fn object_type(&self) -> Option<u8> {
+        /// Tag of the descriptor that holds the others.
+        const STREAM: u8 = 3;
+
+        /// Tag of the one that names the codec, right after its size.
+        const DECODER: u8 = 4;
+
+        let (_, esds) = self.get(Code::ESDS)?.split_first_chunk::<4>()?;
+        let stream = descriptor(esds, STREAM)?;
+        let (&[_, _, flags], mut rest) = stream.split_first_chunk()?;
+        if flags.bitand(0x80) != 0 {
+            rest = rest.get(2..)?;
+        }
+        if flags.bitand(0x40) != 0 {
+            let (&length, url) = rest.split_first()?;
+            rest = url.get(length.into()..)?;
+        }
+        if flags.bitand(0x20) != 0 {
+            rest = rest.get(2..)?;
+        }
+        descriptor(rest, DECODER)?.first().copied()
+    }
+
     /// Reads the layout of a video track's entry. Returns where its atoms start.
     fn picture(&mut self, field: &Field<'_>) -> Result<Option<usize>, Error> {
         let common = field.after(Self::COMMON)?;
@@ -339,6 +366,25 @@ impl Entry {
             None => notes.fault(info.atom.error(ErrorKind::Missing(Code::FRMA))),
         }
     }
+}
+
+/// The contents of the MPEG-4 descriptor that `bytes` starts with, if its tag is `tag`.
+fn descriptor(bytes: &[u8], tag: u8) -> Option<&[u8]> {
+    let (&found, mut rest) = bytes.split_first()?;
+    if found != tag {
+        return None;
+    }
+    // Its length is in up to four bytes of 7 bits. The top bit says that more follow.
+    let mut length = 0_usize;
+    for _ in 0..4 {
+        let (&byte, after) = rest.split_first()?;
+        length = length.shl(7_u32).bitor(usize::from(byte.bitand(0x7F)));
+        rest = after;
+        if byte.bitand(0x80) == 0 {
+            break;
+        }
+    }
+    rest.get(..length)
 }
 
 /// Which data references are to other files, from `dref`.

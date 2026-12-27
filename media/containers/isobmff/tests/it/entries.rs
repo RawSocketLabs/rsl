@@ -64,6 +64,28 @@ fn the_oldest_sound_layout() {
     assert_eq!((entry.video, faults), (None, vec![]));
 }
 
+/// ISO/IEC 14496-1 descriptors: an `ES_Descriptor` (tag 3) that holds a `DecoderConfigDescriptor` (tag 4),
+/// with every optional field in between and lengths in one byte and in four.
+#[test]
+fn the_codec_that_esds_names() {
+    let named = |esds: &[u8]| {
+        let (entry, _) = audio(sound(code("mp4a"), 2, 16, atom(Code::ESDS, esds)));
+        entry.object_type()
+    };
+    let plain = bytes![[0; 4], [3, 6], [0, 1, 0], [4, 1, 0x40]];
+    let full = |decoder: [u8; 3]| {
+        let head = bytes![[0; 4], [3, 0x80, 0x80, 0x80, 14], [0, 1, 0xE0]];
+        bytes![head, [0, 9], b"\x03url", [0, 8], decoder]
+    };
+    assert_eq!(named(&plain), Some(0x40));
+    assert_eq!(named(&full([4, 1, 0x6B])), Some(0x6B));
+    assert_eq!(named(&full([4, 2, 0x6B])), None, "longer than what holds it");
+    for cut in 0..plain.len() {
+        assert_eq!(named(&plain[..cut]), None, "cut at {cut}");
+    }
+    assert_eq!(named(&bytes![[0; 4], [5, 1, 0x40]]), None);
+}
+
 /// Its atoms start later, and `wave` holds the ones that matter.
 #[test]
 fn quicktime_sound_layout_1() {
