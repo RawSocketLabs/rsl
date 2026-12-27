@@ -25,6 +25,8 @@ members = [
     "codecs/error-correction",
     "codecs/xml",
     "codecs/xml/macros",
+    # media packets and track timing
+    "media/types",
     # RF parsing
     "types/rfus",
     # URI value types and encodings

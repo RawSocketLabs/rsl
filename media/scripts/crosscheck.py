@@ -1,0 +1,88 @@
+#!/usr/bin/env python3
+"""Check raw_dump.py against ffprobe: crosscheck.py <folder made by corpus.sh>
+
+ffprobe is the independent reader here: it shares no code with the dump. MP4 times, sizes,
+offsets, key flags and payload hashes must be equal. In Matroska, offsets are not compared and:
+- times may differ by 1 ms, because ffprobe takes the codec delay off and rounds;
+- later frames of a laced block may differ by 3 ms, because ffprobe drops part of a millisecond per
+  frame, at most 8 to a block here. The Rust tests hold those times to the original MP4 instead;
+- where a file stores no time, ffprobe may work one out from the codec, so only the rest is
+  compared. A time that is stored but that ffprobe lacks is a difference.
+"""
+
+from concurrent.futures import ThreadPoolExecutor
+import hashlib
+import json
+from pathlib import Path
+import subprocess
+import sys
+
+HERE = Path(__file__).resolve().parent
+
+
+def ours(clip):
+    text = subprocess.run([sys.executable, HERE / "raw_dump.py", clip],
+                          capture_output=True, text=True, check=True).stdout
+    data, delay, prefix, tracks = clip.read_bytes(), {}, {}, {}
+    for line in text.splitlines():
+        kind, n, *rest = line.split(" ")
+        if kind == "track":
+            fields = dict(f.split("=") for f in rest[1:])
+            prefix[int(n)] = bytes.fromhex(fields.get("prefix", ""))
+            delay[int(n)], tracks[int(n)] = int(fields.get("delay", 0)), []
+        elif kind == "sample":
+            pts, dts, _, key, offset, size, _ = rest
+            at = int(offset)
+            frame = prefix[int(n)] + data[at : at + int(size)]
+            when = None if pts == "-" else int(pts) - delay[int(n)]
+            tracks[int(n)].append((when, dts, key == "1", at, hashlib.md5(frame).hexdigest()))
+    return tracks
+
+
+def theirs(clip):
+    command = ["ffprobe", "-v", "error", "-of", "json", "-show_entries",
+               "packet=stream_index,pts,dts,pos,flags,data_hash", "-show_data_hash", "md5"]
+    command += ["-ignore_editlist", "1"] if clip.suffix == ".mp4" else []
+    found = json.loads(subprocess.run([*command, clip], capture_output=True, check=True).stdout)
+    tracks = {}
+    for p in found["packets"]:
+        tracks.setdefault(p["stream_index"], []).append(
+            (p.get("pts"), str(p.get("dts")), "K" in p["flags"], int(p["pos"]),
+             p["data_hash"].removeprefix("MD5:")))
+    return tracks
+
+
+def compare(clip):
+    """The first difference in a clip, or None, and how many packets were compared."""
+    a, b = ours(clip), theirs(clip)
+    if {n: len(p) for n, p in a.items()} != {n: len(p) for n, p in b.items()}:
+        return f"packet counts differ: {[len(p) for p in a.values()]} {[len(p) for p in b.values()]}", 0
+    count = 0
+    for n in a:
+        for i, (x, y) in enumerate(zip(a[n], b[n])):
+            count += 1
+            if clip.suffix == ".mp4":
+                same = x == y
+            else:
+                laced = i > 0 and y[3] == b[n][i - 1][3]
+                untimed = x[0] is None or y[0] is None
+                apart = abs(x[0] - y[0] * 1_000_000) if not untimed else 0
+                missed = x[0] is not None and y[0] is None
+                same = not missed and apart <= (3_000_000 if laced else 1_000_000) and (x[2], x[4]) == (y[2], y[4])
+            if not same:
+                return f"track {n} packet {i}: dump {x}, ffprobe {y}", count
+    return None, count
+
+
+def main():
+    clips = sorted(p for p in Path(sys.argv[1]).iterdir() if p.suffix in (".mp4", ".mkv", ".webm"))
+    if not clips:
+        sys.exit(f"no clips in {sys.argv[1]}")
+    with ThreadPoolExecutor(8) as pool:
+        results = list(pool.map(compare, clips))
+    for clip, (problem, count) in zip(clips, results):
+        print(f"{clip.name:<16} {problem or f'{count} packets agree'}")
+    sys.exit(any(problem for problem, _ in results))
+
+
+main()
