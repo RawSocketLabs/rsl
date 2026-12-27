@@ -79,7 +79,11 @@ fn the_codec_that_esds_names() {
     };
     assert_eq!(named(&plain), Some(0x40));
     assert_eq!(named(&full([4, 1, 0x6B])), Some(0x6B));
-    assert_eq!(named(&full([4, 2, 0x6B])), None, "longer than what holds it");
+    assert_eq!(
+        named(&full([4, 2, 0x6B])),
+        None,
+        "longer than what holds it"
+    );
     for cut in 0..plain.len() {
         assert_eq!(named(&plain[..cut]), None, "cut at {cut}");
     }
@@ -145,6 +149,53 @@ fn quicktime_sound_layout_2() {
         assert_eq!(faults, [ErrorKind::BadValue(code("lpcm"))], "{bad}");
         assert_eq!(read.atoms, []);
     }
+}
+
+/// Text and arithmetic would carry them on.
+#[test]
+fn a_sample_rate_has_to_be_one() {
+    for (rate, good) in [
+        (0.0, true),
+        (384_000.0, true),
+        (-1.0, false),
+        (1e300, false),
+        (f64::INFINITY, false),
+        (f64::NAN, false),
+    ] {
+        let more = bytes![
+            words(&[72]),
+            rate.to_be_bytes(),
+            words(&[6, 0x7F00_0000, 24, 0, 18, 1]),
+        ];
+        let (entry, faults) = audio(longer_sound(code("lpcm"), 2, [3, 16], -2, more));
+        let expected = [ErrorKind::BadValue(code("lpcm"))];
+        assert_eq!(faults, &expected[usize::from(good)..], "{rate}");
+        let read = entry
+            .audio
+            .is_some_and(|audio| audio.rate.total_cmp(&rate).is_eq());
+        assert_eq!(read, good, "{rate}");
+    }
+}
+
+/// The entries of 24 and 32 bits are as ffmpeg writes them, with 16 in the usual place.
+#[test]
+fn bits_of_uncompressed_sound() {
+    let bits = |codec: &str, stated: u16, atoms: &[u8]| {
+        audio(sound(code(codec), 2, stated, atoms)).0.value_bits()
+    };
+    assert_eq!(bits("sowt", 16, b""), Some(16));
+    assert_eq!(bits("twos", 8, b""), Some(8));
+    assert_eq!(bits("twos", 0, b""), None);
+    assert_eq!(bits("in24", 16, b""), Some(24));
+    assert_eq!(bits("fl64", 16, b""), Some(64));
+    let config = atom(code("pcmC"), [0, 0, 0, 0, 1, 24]);
+    assert_eq!(bits("ipcm", 16, &config), Some(24));
+    assert_eq!(bits("fpcm", 16, &atom(code("pcmC"), [0, 0, 0, 0, 1])), None);
+    assert_eq!(bits("ipcm", 16, b""), None);
+    assert_eq!(bits("mp4a", 16, b""), None);
+    // Encrypted, and named inside.
+    let inside = atom(code("sinf"), atom(Code::FRMA, "in24"));
+    assert_eq!(bits("enca", 16, &inside), Some(24));
 }
 
 /// MP4 uses `stsd` version 1 for a layout that `QuickTime` has nothing to do with.

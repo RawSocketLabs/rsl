@@ -26,6 +26,23 @@ pub struct Samples {
     source: Source,
 }
 
+/// Samples in a row that last equally long and are presented equally long after they decode.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct Stretch {
+    /// How many there are, at least one.
+    pub samples: u64,
+
+    /// When the first decodes, on the clock of the track. The others follow one after another.
+    pub dts: i64,
+
+    /// How long each lasts.
+    pub duration: u32,
+
+    /// How long after decoding each is presented. `None` if a damaged table leaves that open.
+    pub shift: Option<i32>,
+}
+
 /// Where samples are described.
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum Source {
@@ -76,6 +93,17 @@ impl Samples {
             Source::Tables(tables) => tables.count,
             Source::Runs(runs) => runs.iter().map(Run::sample_count).sum(),
         }
+    }
+
+    /// When they decode and are presented, in decode order. It takes as long as the file's tables are, and
+    /// not as there are samples: a few bytes can stand for billions. The next stretch may be alike.
+    pub fn stretches(&self) -> impl Iterator<Item = Stretch> {
+        let (tables, runs) = match &self.source {
+            Source::Tables(tables) => (Some(tables), &[][..]),
+            Source::Runs(runs) => (None, &runs[..]),
+        };
+        let tables = tables.into_iter().flat_map(Tables::stretches);
+        tables.chain(runs.iter().flat_map(Run::stretches))
     }
 
     /// Their packets in decode order. Each is worked out as it is asked for, so a long film costs

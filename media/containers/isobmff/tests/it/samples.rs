@@ -1,6 +1,6 @@
 //! What the tables in `moov` say of samples.
 
-use media_isobmff::{Code, ErrorKind};
+use media_isobmff::{Code, ErrorKind, Stretch};
 
 use crate::build::*;
 use crate::read::{Pick, Read, Row, find};
@@ -30,6 +30,23 @@ fn samples(table: Code, from: u64) -> ErrorKind {
     ErrorKind::Samples { table, from }
 }
 
+/// The stretches of all samples, as their count, decode time, duration and shift.
+pub(crate) fn stretches(file: &[u8]) -> Vec<(u64, i64, u32, Option<i32>)> {
+    let events = Read::all(file);
+    let samples = events.samples().into_iter();
+    let facts = |stretch: Stretch| {
+        (
+            stretch.samples,
+            stretch.dts,
+            stretch.duration,
+            stretch.shift,
+        )
+    };
+    samples
+        .flat_map(|samples| samples.stretches().map(facts).collect::<Vec<_>>())
+        .collect()
+}
+
 const FOUR: [Row; 4] = [
     (0, 0, 10, 1000, 1, true),
     (10, 10, 10, 1001, 2, true),
@@ -46,6 +63,35 @@ fn times_places_and_sizes() {
     assert_eq!(samples.atom.code, Code::STBL);
     let kept: Vec<_> = samples.clone().into_packets().collect();
     assert_eq!(kept, samples.packets().collect::<Vec<_>>());
+}
+
+#[test]
+fn stretches_end_where_either_table_changes() {
+    let of = |tables: Bytes| stretches(&single(&Trak::default().with_tables(tables)));
+    assert_eq!(of(four()), [(2, 0, 10, Some(0)), (2, 20, 20, Some(0))]);
+    // The row for no samples changes nothing, and nothing says when the last is presented.
+    let shifts = table(Code::CTTS, &[[1, 5], [0, 9], [2, 7]]);
+    let expected = [
+        (1, 0, 10, Some(5)),
+        (1, 10, 10, Some(7)),
+        (1, 20, 20, Some(7)),
+        (1, 40, 20, None),
+    ];
+    assert_eq!(of(changed(&[shifts])), expected);
+}
+
+/// Walking through its packets would take minutes.
+#[test]
+fn a_few_bytes_can_stand_for_billions_of_samples() {
+    let most = u32::MAX;
+    let tables = changed(&[
+        table(Code::STTS, &[[most, 3]]),
+        table(Code::STSC, &[[1, most, 1]]),
+        alike(1, most),
+        table(Code::STCO, &[[1000]]),
+    ]);
+    let file = single(&Trak::default().with_tables(tables));
+    assert_eq!(stretches(&file), [(most.into(), 0, 3, Some(0))]);
 }
 
 #[test]

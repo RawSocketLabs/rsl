@@ -260,6 +260,7 @@ fn the_varied_file_is_sound() {
     assert_eq!(events.fault_kinds(), []);
     assert_eq!((events.tracks().len(), events.samples().len()), (2, 6));
     assert!(events.rows().len() > 12);
+    check_stretches(&events, &varied());
 }
 
 /// Reads the packets, up to a point, since a few bytes can describe billions.
@@ -268,6 +269,32 @@ fn read_some(events: &Vec<Event>) {
         for packet in samples.packets().take(1000) {
             assert_eq!(packet.payload.ranges().count(), 1);
         }
+    }
+}
+
+/// Stretches say of the first samples what their packets do, and don't take longer than the file has rows.
+fn check_stretches(events: &Vec<Event>, file: &[u8]) {
+    for samples in events.samples() {
+        let stretches: Vec<_> = samples.stretches().collect();
+        assert!(stretches.len() <= file.len());
+        assert!(stretches.iter().all(|stretch| stretch.samples > 0));
+        let total: u64 = stretches.iter().map(|stretch| stretch.samples).sum();
+        assert_eq!(total, samples.sample_count());
+        // A packet of sound can hold many samples.
+        let entries = &events.tracks()[samples.track as usize].entries;
+        if entries.iter().any(|entry| entry.audio.is_some()) {
+            continue;
+        }
+        let each = stretches.iter().flat_map(|stretch| {
+            (0..stretch.samples.min(1000)).map(|nth| {
+                let dts = stretch.dts + (nth * u64::from(stretch.duration)).cast_signed();
+                let pts = stretch.shift.map(|shift| dts + i64::from(shift));
+                (Some(dts), pts, Some(stretch.duration.into()))
+            })
+        });
+        let packets = samples.packets().take(1000);
+        let packets = packets.map(|packet| (packet.dts, packet.pts, packet.duration));
+        assert!(packets.eq(each.take(1000)));
     }
 }
 
@@ -284,6 +311,7 @@ proptest! {
         }
         let mapped = Read::with(&file, Driver::Mapped);
         read_some(&mapped.events);
+        check_stretches(&mapped.events, &file);
         prop_assert_eq!(&Read::with(&file, Driver::Exact), &mapped);
         prop_assert_eq!(&Read::with(&file, Driver::Roomy), &mapped);
         // A pipe can't tell where an atom of open size ends, or that the input is too short for

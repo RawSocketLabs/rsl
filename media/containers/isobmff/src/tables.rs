@@ -2,6 +2,7 @@
 
 use alloc::vec::Vec;
 use core::cmp;
+use core::iter;
 use core::ops::{BitAnd, Shr};
 
 use media_types::{Packet, Payload};
@@ -9,7 +10,7 @@ use media_types::{Packet, Payload};
 use crate::entry::Pack;
 use crate::field::{Field, Notes, words};
 use crate::track::Parts;
-use crate::{Code, Entry, Error, ErrorKind};
+use crate::{Code, Entry, Error, ErrorKind, Stretch};
 
 /// Latest decode time accepted. It leaves room to add any 32-bit offset for presentation.
 pub(crate) const LAST_TICK: u64 = i64::MAX as u64 - (1 << 32);
@@ -400,6 +401,29 @@ impl Tables {
         })
     }
 
+    /// When the samples decode and are presented.
+    pub(crate) fn stretches(&self) -> impl Iterator<Item = Stretch> {
+        let (mut duration, mut shift) = (Place::default(), Place::default());
+        let (mut left, mut dts) = (self.count, 0);
+        iter::from_fn(move || {
+            let (lasting, value) = duration.rest(&self.durations).filter(|_| left > 0)?;
+            let shifted = shift.rest(&self.shifts);
+            let alike = shifted.map_or(lasting, |(alike, _)| cmp::min(alike, lasting));
+            let samples = cmp::min(left, alike.into());
+            let stretch = Stretch {
+                samples,
+                dts,
+                duration: value,
+                shift: shifted.map(|(_, shift)| shift),
+            };
+            let ticks = duration.take(&self.durations, samples);
+            dts += ticks.expect("they were just counted");
+            shift.take(&self.shifts, samples);
+            left -= samples;
+            Some(stretch)
+        })
+    }
+
     /// Reads `stts`.
     fn durations(
         stts: &Field<'_>,
@@ -442,19 +466,16 @@ impl Tables {
         // Version 0 is meant to be unsigned, but files with negative numbers in it are common, and
         // none has offsets that large.
         let table = ctts.table::<8>(4)?;
-        let shifts: Vec<_> = table
-            .rows
-            .iter()
-            .map(|row| {
-                let [count, shift] = words(row);
-                (count, shift.cast_signed())
-            })
-            .collect();
+        if table.rows.is_empty() && !table.is_cut() {
+            return Ok(Self::UNSHIFTED.to_vec());
+        }
+        let shifts = table.rows.iter().map(|row| {
+            let [count, shift] = words(row);
+            (count, shift.cast_signed())
+        });
+        let shifts: Vec<_> = shifts.filter(|&(count, _)| count > 0).collect();
         if packed && shifts.iter().any(|&(_, shift)| shift != 0) {
             return Err(ctts.bad());
-        }
-        if shifts.is_empty() && !table.is_cut() {
-            return Ok(Self::UNSHIFTED.to_vec());
         }
         let covered = shifts.iter().map(|&(count, _)| u64::from(count)).sum();
         if table.is_cut() || !usable.is_all(covered) {
@@ -485,7 +506,7 @@ impl Tables {
     }
 }
 
-/// A place in a list of how many samples in a row have which value.
+/// A place in a list of how many samples in a row have which value. Every row of it has some.
 #[derive(Clone, Copy, Debug, Default)]
 struct Place {
     row: usize,
@@ -513,7 +534,13 @@ impl Place {
         (count == 0).then_some(sum)
     }
 
-    /// How many of the next `most` samples have the same value. Every row has to have some.
+    /// The value of the next sample, and how many in a row the list gives it to. `None` at its end.
+    fn rest<T: Copy>(&self, rows: &[(u32, T)]) -> Option<(u32, T)> {
+        let &(alike, value) = rows.get(self.row)?;
+        Some((alike - self.used, value))
+    }
+
+    /// How many of the next `most` samples have the same value.
     fn alike<T: Copy + PartialEq>(&self, rows: &[(u32, T)], most: u64) -> u64 {
         let value = rows.get(self.row).map(|&(_, value)| value);
         let rows = rows.iter().skip(self.row);

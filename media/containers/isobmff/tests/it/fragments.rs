@@ -4,6 +4,7 @@ use media_isobmff::{Code, ErrorKind};
 
 use crate::build::*;
 use crate::read::{Pick, Read, Row, find};
+use crate::samples::stretches;
 
 /// Offsets count from the start of `moof`.
 const FROM_MOOF: u32 = 0x2_0000;
@@ -431,4 +432,23 @@ fn sound_whose_size_is_given_as_1() {
     for run in [&[1, 2, 0][..], &[0x101, 2, 0, 10, 10]] {
         assert_eq!(read("ima4", run), (vec![], vec![samples(Code::STSD, 0)]));
     }
+}
+
+#[test]
+fn stretches_of_fragments() {
+    let rows = numbers(Code::TRUN, &[0x900, 2, 3, 0, 4, 1]);
+    let first = traf(bytes![
+        tfhd(FROM_MOOF),
+        tfdt(100),
+        trun(u32::MAX, 0),
+        trun(0, 0)
+    ]);
+    let second = traf(bytes![tfhd(FROM_MOOF), tfdt(50), rows]);
+    let file = fragmented(bytes![moof(first), moof(second)]);
+    let expected = [
+        (u32::MAX.into(), 100, 10, Some(0)),
+        (1, 50, 3, Some(0)),
+        (1, 53, 4, Some(1)),
+    ];
+    assert_eq!(stretches(&file), expected);
 }

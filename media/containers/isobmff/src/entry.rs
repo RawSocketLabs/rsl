@@ -61,13 +61,13 @@ pub struct Video {
 #[derive(Clone, Copy, Debug, PartialEq)]
 #[non_exhaustive]
 pub struct Audio {
-    /// Samples per second. The oldest layout can't give 65,536 or more.
+    /// Samples per second. The oldest layout can't give 65,536 or more, and may then say 0.
     pub rate: f64,
 
     /// Number of channels.
     pub channels: u32,
 
-    /// Bits per sample. Of use only for uncompressed sound; otherwise it is mostly 16.
+    /// Bits per sample. It is 16 for most sound, whatever is true: see [`Entry::value_bits`].
     pub bit_depth: u32,
 }
 
@@ -242,6 +242,22 @@ impl Entry {
         descriptor(rest, DECODER)?.first().copied()
     }
 
+    /// Bits that one value of uncompressed sound takes. [`Audio::bit_depth`] says 16 for many of those with
+    /// more, where the name of the codec or an atom of its own tells. `None` for any other codec, and if
+    /// the file does not say.
+    #[must_use]
+    pub fn value_bits(&self) -> Option<u32> {
+        let codec = self.original.unwrap_or(self.codec);
+        let bits = match &codec.0 {
+            // Version and flags, then the byte order, then this.
+            b"ipcm" | b"fpcm" => self.get(Code(*b"pcmC"))?.get(5).map(|&bits| bits.into()),
+            _ if codec.value_bits().is_some() => codec.value_bits(),
+            _ if codec.is_uncompressed() => self.audio.map(|audio| audio.bit_depth),
+            _ => None,
+        };
+        bits.filter(|&bits| bits > 0)
+    }
+
     /// Reads the layout of a video track's entry. Returns where its atoms start.
     fn picture(&mut self, field: &Field<'_>) -> Result<Option<usize>, Error> {
         let common = field.after(Self::COMMON)?;
@@ -290,6 +306,10 @@ impl Entry {
             }
             (2, true) => {
                 let more = common.layout(SoundV2::decode_prefix)?;
+                // Not that of any sound, and it could be text of 300 digits.
+                if !(0.0..=f64::from(u32::MAX)).contains(&more.rate) {
+                    return Err(field.bad());
+                }
                 audio = Audio {
                     rate: more.rate,
                     channels: more.channels,

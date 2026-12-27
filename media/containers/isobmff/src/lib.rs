@@ -127,5 +127,5 @@ pub use index::{Gap, Index, Piece, Plan};
 pub use movie::{FileType, Movie};
 pub use preface::{Preface, TrackPreface};
 pub use reader::{Event, Reader, Step};
-pub use samples::{Packets, Samples};
+pub use samples::{Packets, Samples, Stretch};
 pub use track::{Language, Track};

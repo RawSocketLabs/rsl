@@ -5,6 +5,7 @@ use alloc::vec::Vec;
 use core::cmp;
 use core::mem;
 use core::ops::BitAnd;
+use core::slice;
 
 use media_types::{Packet, Payload};
 
@@ -12,7 +13,7 @@ use crate::entry::{Pack, Shape};
 use crate::field::{Field, Notes, words};
 use crate::layout::{DecodeTime, Defaults, FragmentHeader, RunHeader};
 use crate::tables::{LAST_BYTE, LAST_TICK};
-use crate::{Atom, Code, Error, ErrorKind, Samples, Track};
+use crate::{Atom, Code, Error, ErrorKind, Samples, Stretch, Track};
 
 /// What fragments need to know about their track.
 #[derive(Debug)]
@@ -93,6 +94,26 @@ impl Run {
             Rows::Same { count, .. } => (*count).into(),
             Rows::Each(rows) => rows.len() as u64,
         }
+    }
+
+    pub(crate) fn stretches(&self) -> impl Iterator<Item = Stretch> {
+        let (rows, samples) = match &self.rows {
+            Rows::Same { count, row, .. } => (slice::from_ref(row), *count),
+            Rows::Each(rows) => (&rows[..], 1),
+        };
+        let samples = u64::from(samples);
+        let mut dts = self.start;
+        let rows = rows.iter().filter(move |_| samples > 0);
+        rows.map(move |row| {
+            let stretch = Stretch {
+                samples,
+                dts: dts.cast_signed(),
+                duration: row.duration,
+                shift: Some(row.shift),
+            };
+            dts += samples * u64::from(row.duration);
+            stretch
+        })
     }
 
     /// How long all its samples last, and how many bytes they take.
