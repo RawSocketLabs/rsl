@@ -6,6 +6,7 @@ use std::ops::{BitAnd, BitOr, BitOrAssign, Range, Shl, Shr};
 use media_flac::{FrameHeader, StreamInfo};
 use media_isobmff::{Code, NewEntry, WriteError};
 use media_matroska::{Addition, Color, ColorRange, Id, Siting, Track as MatroskaTrack};
+use media_opus::Packet as OpusPacket;
 
 use super::sets::{Avc, Hevc};
 use crate::av1::Unit;
@@ -186,7 +187,7 @@ impl Sounding {
         }
         let in_frame = || match self.codec {
             Codec::Pcm => Some(len / self.bytes?),
-            Codec::Opus => Coding::opus_length(start),
+            Codec::Opus => OpusPacket::samples_of(start).ok(),
             Codec::Mp3 | Codec::Mp2 | Codec::Mp1 => Some(MpegAudio::read(start)?.frame),
             _ => None,
         };

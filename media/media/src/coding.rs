@@ -258,23 +258,6 @@ impl Coding {
         }
     }
 
-    /// How many samples an Opus frame gives, by its first bytes (RFC 6716 section 3.1).
-    pub(crate) fn opus_length(frame: &[u8]) -> Option<u32> {
-        let &first = frame.first()?;
-        let kind = usize::from(first.shr(3_u32));
-        let one = match kind {
-            0..12 => [480, 960, 1920, 2880][kind % 4],
-            12..16 => [480, 960][kind % 2],
-            _ => [120, 240, 480, 960][kind % 4],
-        };
-        let count = match first.bitand(0b11) {
-            0 => 1,
-            1 | 2 => 2,
-            _ => frame.get(1)?.bitand(0x3F),
-        };
-        Some(one * u32::from(count))
-    }
-
     /// `dfLa` has the metadata blocks of RFC 9639 without the word that a FLAC file starts with.
     fn of_flac(entry: &Entry) -> Option<Self> {
         const CODE: Code = Code(*b"dfLa");

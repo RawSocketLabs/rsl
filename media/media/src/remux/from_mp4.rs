@@ -13,6 +13,7 @@ use media_isobmff::{Code, Entry as Mp4Entry};
 use media_matroska::{
     DocType, Entry, Id, Index, Kind as MatroskaKind, NewTrack, Preface, WriteError,
 };
+use media_opus::Packet as OpusPacket;
 use media_types::{Clock, Discard, Packet, Packing};
 
 use super::losses::Losses;
@@ -395,7 +396,7 @@ impl<'a> Strip<'a> {
         let said = Exact::new(last.duration.unwrap_or(0), clock).ok_or_else(too_large)?;
         let whole = if self.coding.id == Coding::OPUS {
             let bytes = Self::start_of(&last, file)?;
-            let samples = Coding::opus_length(&bytes);
+            let samples = OpusPacket::samples_of(&bytes).ok();
             samples.and_then(|samples| Exact::new(samples, Clock::per_second(Coding::OPUS_RATE)))
         } else {
             self.whole_frame()
