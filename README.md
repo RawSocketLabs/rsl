@@ -54,8 +54,8 @@ no cross-repo version pinning to keep in sync.
   them at any length with samples of 1 to 32 bits, doing no I/O itself.
 - **`media-flac`** (`media/codecs/flac`) — decodes and encodes FLAC, one frame at a time, doing no I/O
   itself.
-- **`media-opus`** (`media/codecs/opus`) — decodes the music part of Opus (CELT) for now, and reads its packets and
-  headers, doing no I/O itself.
+- **`media-opus`** (`media/codecs/opus`) — decodes Opus with SILK and CELT, though not both at once yet, and reads its
+  packets and headers, doing no I/O itself.
 - **`devices/*`** — pure-Rust device drivers with their simulators, parity oracles and shared
   chip crates (unpublished; see `devices/AGENTS.md`).
 - **`protocols/*`** — from-scratch, dual-use protocol implementations on `bnb`: the OSI-layer

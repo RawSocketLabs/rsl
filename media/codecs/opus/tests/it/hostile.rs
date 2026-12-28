@@ -42,12 +42,11 @@ fn any_frame(kinds: Range<u8>) -> impl Strategy<Value = Vec<u8>> {
     (start, bytes).prop_map(|(start, bytes)| [&[start][..], &bytes].concat())
 }
 
-/// A few packets that are all of SILK, or all of CELT.
+/// A few packets of SILK and CELT, some of them with a frame that is empty.
 fn any_frames() -> impl Strategy<Value = Vec<Vec<u8>>> {
-    prop_oneof![
-        prop::collection::vec(any_frame(0..12), 1..12),
-        prop::collection::vec(any_frame(16..32), 1..12),
-    ]
+    let empty = any_frame(16..32).prop_map(|packet| packet[..1].to_vec());
+    let packet = prop_oneof![2 => any_frame(0..12), 2 => any_frame(16..32), 1 => empty];
+    prop::collection::vec(packet, 1..12)
 }
 
 proptest! {
@@ -62,6 +61,7 @@ proptest! {
             prop_assert_eq!(block.channels().len(), usize::from(head.channels()));
             prop_assert!(block.channels().flatten().all(|sample| sample.is_finite()));
             prop_assert!(block.damaged() == 0 || block.damaged() == block.len());
+            prop_assert_eq!(block.concealed(), if bytes.len() == 1 { block.len() } else { 0 });
         }
     }
 

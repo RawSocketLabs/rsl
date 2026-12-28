@@ -3,7 +3,8 @@ name = "media-opus"
 version = "0.1.0"
 description = "Decodes Opus, the audio codec"
 edition.workspace = true
-# The others are for what comes from the reference decoder and its changes; see LICENSE-RFC6716 and LICENSE-RFC8251.
+# The others are for what comes from the reference decoder, its changes and libopus; see LICENSE-RFC6716,
+# LICENSE-RFC8251 and LICENSE-LIBOPUS.
 license = "(MIT OR Apache-2.0) AND BSD-3-Clause AND BSD-2-Clause"
 repository.workspace = true
 rust-version = "1.100"

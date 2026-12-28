@@ -1,13 +1,17 @@
 //! What is done to the sound of a channel after the inverse MDCT (RFC 6716 sections 4.3.7.1 and 4.3.7.2).
 
+use alloc::vec;
+use alloc::vec::Vec;
+
 use super::mdct::WINDOW;
 use super::{MOST_SAMPLES, OVERLAP};
 
 /// The sound of one channel.
 #[derive(Clone, Debug)]
 pub(super) struct Lane {
-    /// What came before, and then the samples of the frame.
-    sound: [f32; HISTORY + MOST_SAMPLES],
+    /// The [`HISTORY`] samples that came before, then those of the frame, and room for [`OVERLAP`] that come after it if
+    /// it is missing.
+    sound: Vec<f32>,
 
     /// The last sample, after [`Lane::finish`].
     last: f32,
@@ -23,8 +27,9 @@ pub(super) struct Comb {
     gains: [f32; 3],
 }
 
-/// The longest period, and two samples more.
-const HISTORY: usize = 1024;
+/// How many samples are kept. Filters need the longest period, which is 1022, and two more. To find a period for a frame
+/// that is missing takes all of them.
+pub(super) const HISTORY: usize = 2048;
 
 impl Comb {
     /// Adds nothing.
@@ -62,9 +67,9 @@ impl Comb {
 }
 
 impl Lane {
-    pub(super) const fn new() -> Self {
+    pub(super) fn new() -> Self {
         Self {
-            sound: [0.0; HISTORY + MOST_SAMPLES],
+            sound: vec![0.0; HISTORY + MOST_SAMPLES + OVERLAP],
             last: 0.0,
         }
     }
@@ -72,6 +77,31 @@ impl Lane {
     /// The samples of the frame, which are this many.
     pub(super) fn frame(&mut self, samples: usize) -> &mut [f32] {
         &mut self.sound[HISTORY..][..samples]
+    }
+
+    /// The [`HISTORY`] samples before the frame.
+    pub(super) fn history(&self) -> &[f32] {
+        &self.sound[..HISTORY]
+    }
+
+    /// The same, those of the frame, and [`OVERLAP`] more.
+    pub(super) fn all(&mut self, samples: usize) -> &mut [f32] {
+        &mut self.sound[..HISTORY + samples + OVERLAP]
+    }
+
+    /// What the last of [`Lane::all`] are for the block after them, as if they were from an inverse MDCT and had not
+    /// been filtered yet.
+    pub(super) fn tail(&self, samples: usize, comb: &Comb) -> [f32; OVERLAP] {
+        let start = HISTORY + samples;
+        let sample = |index| self.sound[index] - comb.echo(&self.sound, index);
+        let mut tail = [0.0; OVERLAP];
+        for near in 0..OVERLAP / 2 {
+            let far = OVERLAP - 1 - near;
+            let value = WINDOW[near] * sample(start + far) + WINDOW[far] * sample(start + near);
+            tail[far] = WINDOW[near] * value;
+            tail[near] = WINDOW[far] * value;
+        }
+        tail
     }
 
     /// Filters the samples from `start` to `end`, of which the first [`OVERLAP`] fade from one filter to the other.

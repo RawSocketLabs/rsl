@@ -56,6 +56,11 @@ impl Mixer {
         }
     }
 
+    /// The last weights.
+    pub(super) const fn weights(&self) -> Weights {
+        self.weights
+    }
+
     /// Forgets the side.
     pub(super) fn restart_side(&mut self) {
         self.side = [0; 2];

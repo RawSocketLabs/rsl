@@ -1,9 +1,9 @@
 //! **media-opus** — decodes Opus, the audio codec (RFC 6716, with the changes of RFC 8251), and reads the header that
 //! containers have for it (RFC 7845). It does no I/O itself.
 //!
-//! The codec has two parts: CELT, which is made for music and short delays, and SILK, which is for speech. For now, all
-//! packets of a stream have to be of the same part. Those that need both at once, which is called hybrid mode, are
-//! refused.
+//! The codec has two parts: CELT, which is made for music and short delays, and SILK, which is for speech. A stream can
+//! go from one to the other with any packet. Those that need both at once, which is called hybrid mode, are refused for
+//! now.
 //!
 //! ```
 //! use media_opus::{Block, Decoder, Head};
@@ -29,11 +29,26 @@
 //! Opus sound has no rate of its own. This crate decodes to 48,000 samples a second and counts all lengths in them, as
 //! RFC 7845 and the containers do, whatever the sound was made from.
 //!
+//! # Missing packets
+//!
+//! A frame can be empty, which encoders use for pauses. The decoder then makes up sound that goes on from the last one,
+//! and [`Block::concealed`] says how much. For a packet that got lost, decode one that says how long it was and has
+//! nothing else, such as `[0xFC]` for 20 ms:
+//!
+//! ```
+//! # use media_opus::{Block, Decoder, Head};
+//! # let mut decoder = Decoder::new(&Head::stereo());
+//! # let mut block = Block::new();
+//! decoder.decode(&[0xFC], &mut block)?;
+//! assert_eq!((block.len(), block.concealed()), (960, 960));
+//! # Ok::<(), media_opus::Error>(())
+//! ```
+//!
 //! # Licence
 //!
 //! The tables, and the order in which numbers are computed, are from the reference decoder in RFC 6716 and its changes
-//! in RFC 8251. Their licences ask for the notices in `LICENSE-RFC6716` and `LICENSE-RFC8251` to go along with programs
-//! that use this crate.
+//! in RFC 8251, and what is heard for empty frames is from libopus 1.6. Their licences ask for the notices in
+//! `LICENSE-RFC6716`, `LICENSE-RFC8251` and `LICENSE-LIBOPUS` to go along with programs that use this crate.
 
 #![no_std]
 #![forbid(unsafe_code)]

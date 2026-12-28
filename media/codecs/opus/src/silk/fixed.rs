@@ -48,8 +48,11 @@ pub(super) fn round_product(one: i32, other: i32, bits: u32) -> i64 {
     ((i64::from(one) * i64::from(other)).shr(bits - 1) + 1).shr(1_u32)
 }
 
-/// About the square root.
+/// About the square root. It is 0 for anything below 1.
 pub(super) fn root(number: i32) -> i32 {
+    if number <= 0 {
+        return 0;
+    }
     let zeros = number.leading_zeros();
     let after = number.shl(zeros).shr(24_u32).bitand(0x7F);
     let start = if zeros % 2 == 1 { 32768_i32 } else { 46214 };
@@ -76,6 +79,11 @@ pub(super) fn quotient(number: i32, other: i32, bits: i32) -> i32 {
         result.wrapping_add(scale(error, inverse)),
         bits - 29 - room + other_room,
     )
+}
+
+/// The next of a row of numbers that look random. The upper bits are the better ones.
+pub(super) fn random(last: i32) -> i32 {
+    last.wrapping_mul(196_314_165).wrapping_add(907_633_515)
 }
 
 /// The number moved up as far as it goes, by how many bits that is, and about its inverse.

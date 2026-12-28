@@ -1,15 +1,14 @@
 //! Makes the sound of one channel from its frames (RFC 6716 section 4.2.7.9).
 
-use core::ops::{Shl, Shr};
+use core::ops::Shl;
 
 use super::MOST_SAMPLES;
-use super::fixed::{inverse, limit, quotient, round, scale};
-use super::frame::Frame;
-use super::lsf::{Filter, Lsf, MOST_ORDER};
+use super::fixed::{inverse, quotient, scale};
+use super::frame::{Frame, Kind, Pitch};
+use super::loss::{Continuation, Energy};
+use super::lsf::{Lsf, MOST_ORDER};
+use super::noise::Background;
 use super::pulses::Pulses;
-
-/// The most samples in 5 ms.
-const MOST_PART: usize = MOST_SAMPLES / 4;
 
 /// What a channel keeps from one frame for the next.
 #[derive(Clone, Debug)]
@@ -28,6 +27,18 @@ pub(super) struct Lane {
 
     /// The filter of the last frame, if there was one.
     lsf: Option<Lsf>,
+
+    /// What the last frame sounded like.
+    kind: Kind,
+
+    /// How loud the last frame was, if it was missing.
+    lost: Option<Energy>,
+
+    /// In case that the next is missing.
+    continuation: Continuation,
+
+    /// The noise to add to that.
+    background: Background,
 }
 
 impl Lane {
@@ -38,12 +49,26 @@ impl Lane {
             gain: 1 << 16,
             gain_step: 10,
             lsf: None,
+            kind: Kind::NONE,
+            lost: None,
+            continuation: Continuation::new(),
+            background: Background::new(),
         }
     }
 
     /// Forgets the sound, for a frame that does not go on from the last one.
     pub(super) fn restart(&mut self) {
-        *self = Self::new();
+        self.history = [0; MOST_SAMPLES];
+        self.last = [0; MOST_ORDER];
+        self.gain = 1 << 16;
+        self.reset_gain();
+        self.lsf = None;
+        self.kind = Kind::NONE;
+    }
+
+    /// Forgets how the last gain was stored.
+    pub(super) const fn reset_gain(&mut self) {
+        self.gain_step = 10;
     }
 
     /// Makes the sound of a frame, which has 10 or 20 ms.
@@ -52,10 +77,25 @@ impl Lane {
         // 20 ms, as with a frame that has all four parts.
         let start = 4 * size;
         let gains = frame.gains.values(frame.parts, &mut self.gain_step);
+        let gains = &gains[..frame.parts];
 
-        let late = frame.lsf.filter();
+        let mut late = frame.lsf.filter();
         let before = self.lsf.replace(frame.lsf).filter(|_| frame.blend < 4);
-        let early = before.map(|before| frame.lsf.blend(&before, frame.blend).filter());
+        let mut early = before.map(|before| frame.lsf.blend(&before, frame.blend).filter());
+        let lost = self.lost.take();
+        let mut faint = None;
+        if lost.is_some() {
+            // What the filters have from before is not what the encoder had, so they are to keep less of it.
+            late.damp(63570);
+            if let Some(early) = &mut early {
+                early.damp(63570);
+            }
+
+            // A voice does not end at once.
+            if self.kind.is_voiced() && frame.pitch.is_none() {
+                faint = Some(Pitch::faint(self.continuation.lag()));
+            }
+        }
         let filters = [early.unwrap_or(late), late];
 
         // Both have what was before the frame, and then the frame.
@@ -65,6 +105,10 @@ impl Lane {
         let mut residual = [0; 2 * MOST_SAMPLES];
 
         let mut excitation = frame.excitation(pulses);
+        let source = &excitation[..out.len()];
+        self.background.follow(frame, source, gains);
+        self.continuation.follow(frame, source, &late, gains);
+        self.kind = frame.kind;
         for (part, values) in excitation
             .chunks_exact_mut(size)
             .take(frame.parts)
@@ -80,7 +124,8 @@ impl Lane {
                 rescale(&mut self.last, change);
             }
 
-            if let Some(pitch) = &frame.pitch {
+            let faint = faint.as_ref().filter(|_| part < 2);
+            if let Some(pitch) = frame.pitch.as_ref().or(faint) {
                 let lag = pitch.lags[part];
                 let from = now - lag - 2;
                 if part == 0 || (part == 2 && early.is_some()) {
@@ -108,29 +153,35 @@ impl Lane {
                     residual[index] = value.shl(1_u32);
                 }
             }
-            self.filter(filter, values, &mut sound[now..][..size]);
+            filter.run(&mut self.last, values, gain, &mut sound[now..][..size]);
         }
 
         let end = start + out.len();
         out.copy_from_slice(&sound[start..end]);
         self.history[..start].copy_from_slice(&sound[end - start..end]);
+        if let Some(lost) = lost {
+            lost.fade_in(out);
+        }
     }
 
-    /// Adds what the filter expects, and applies the gain.
-    fn filter(&mut self, filter: &Filter, values: &[i32], out: &mut [i16]) {
-        const MIN: i32 = i32::MIN / 16;
-        const MAX: i32 = i32::MAX / 16;
-
-        let mut all = [0; MOST_ORDER + MOST_PART];
-        all[..MOST_ORDER].copy_from_slice(&self.last);
-        for (index, (value, out)) in (MOST_ORDER..).zip(values.iter().zip(&mut *out)) {
-            let expected = filter.expect(&all[..index]);
-            // Only damaged frames get that far. The code in RFC 6716 has an overflow there, so this is as in libopus.
-            all[index] = value.saturating_add(expected.clamp(MIN, MAX) * 16);
-            *out = limit(round(scale(all[index], self.gain.shr(6_u32)), 8));
+    /// Makes up the sound of a frame that is missing, of `parts` parts.
+    pub(super) fn conceal(&mut self, parts: usize, out: &mut [i16]) {
+        let size = out.len() / parts;
+        let history = &mut self.history[..4 * size];
+        let is_voiced = self.kind.is_voiced();
+        let is_first = self.lost.is_none();
+        let continuation = &mut self.continuation;
+        let (values, filter) = continuation.next(history, parts, self.gain, is_voiced, is_first);
+        for (values, out) in values.chunks(size).zip(out.chunks_mut(size)) {
+            filter.run(&mut self.last, values, self.gain, out);
         }
-        self.last
-            .copy_from_slice(&all[values.len()..][..MOST_ORDER]);
+        history.copy_within(out.len().., 0);
+        let kept = history.len() - out.len();
+        history[kept..].copy_from_slice(out);
+
+        let noise = scale(self.continuation.noise(), self.gain);
+        self.background.add(out, noise);
+        self.lost = Some(Energy::of(out));
     }
 }
 

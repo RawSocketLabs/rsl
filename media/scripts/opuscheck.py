@@ -4,14 +4,22 @@
 opuscheck.py <folder> [FILE.bit...]
 
 Encodes noise, tones and clicks with libopus, with every frame length and bandwidth and many bit rates, and makes
-packets that are random or damaged, both of CELT and of SILK. What the crate decodes of them has to be what libopus
-does, to a stereo and a mono output: the same final range after every packet, and samples that differ by less than a
-20,000th of the loudest. So it has to be for any files named after the folder, such as the test vectors of RFC 8251.
-The crate can't decode hybrid mode yet, nor packets that change from SILK to CELT or back, so of those only 01 to 04,
-07 and 11 work.
+packets that are random or damaged, both of CELT and of SILK, and some that change between them. Then it leaves some of
+them empty, as if they had got lost. What the crate decodes of all that has to be what libopus does, to a stereo and a
+mono output: the same final range after every packet, and samples that differ by less than a 20,000th of the loudest.
+So it has to be for any files named after the folder, such as the test vectors of RFC 8251. The crate can't decode
+hybrid mode yet, so of those only 01 to 04, 07 to 09 and 11 work.
 
-The files `mixed`, `random`, `speech` and `random-speech` are the clips of the crate's own tests. They make the packets
-of `many` and `many-speech` themselves.
+There is one exception. For the first 100 ms that are missing of CELT, a decoder repeats what it had. It works out how
+from the samples before, and the last digit of those can change the result a lot: two builds of libopus differ as much
+from one another as the crate does from either. So where that can happen, one in a hundred packets may be off by more
+than a 100th of the loudest. This does not go for sound that only SILK made, which has to be the same.
+
+Of random packets of SILK with gaps, less than one in 100,000 is off by a lot, and that is on purpose: `Energy::fade_in`
+in `silk/loss.rs` says why. None of those here are.
+
+The files in CLIPS are for the crate's own tests. Those make the packets of `many`, `many-speech` and `many-changes`
+themselves.
 """
 
 from array import array
@@ -29,14 +37,20 @@ ROOT = Path(__file__).resolve().parents[2]
 RATE = 48000
 MOST_SAMPLES = 5760
 
+# How many samples are missing before a decoder certainly gives up on repeating what it had: 180 ms.
+LONG_GAP = 8640
+
 # From opus_defines.h, and opus_private.h for the mode.
 VOICE, LOW_DELAY = 2048, 2051
 SET_BITRATE, SET_BANDWIDTH, SET_FORCE_CHANNELS = 4002, 4008, 4022
-SET_REDUNDANCY, SET_EXPECTED_LOSS = 4012, 4014
-SET_MODE, ONLY_SILK = 11002, 1000
+SET_REDUNDANCY, SET_EXPECTED_LOSS, SET_PAUSES = 4012, 4014, 4016
+SET_MODE, ONLY_SILK, ONLY_CELT = 11002, 1000, 1002
 SET_NO_INVERSION, FINAL_RANGE = 4046, 4031
 BANDWIDTHS = (1101, 1103, 1104, 1105)
 SPEECH_BANDWIDTHS = (1101, 1102, 1103)
+
+# These are for the crate's own tests.
+CLIPS = ("mixed", "random", "speech", "random-speech", "gaps")
 
 # The first byte of a packet has one of 32 kinds of frames. These are those of SILK and of CELT.
 SPEECH_KINDS = range(12)
@@ -59,6 +73,12 @@ TOO_LARGE = bytes.fromhex(
     "58c9dd58dbc5743b4de3f0615e1a7d298e20289a02acf781a50e27fe13c6cbc4b4e8"
     "ad41412a44e8b96c5df687e5c2300a202ed620512e140a79fac459c5ef51feacf496"
 )
+
+# 20 ms without any sound.
+SILENCE = bytes.fromhex("fcfffe")
+
+# This repeats so little of the sound before that a number overflows if the next packet is empty. So it does in libopus.
+WEAK_PITCH = bytes.fromhex("00c6e01b8bd1c2ee34566e")
 
 opus = CDLL(find_library("opus") or "libopus.so.0")
 opus.opus_encoder_create.restype = opus.opus_decoder_create.restype = c_void_p
@@ -211,13 +231,77 @@ def random_packets(count, seed, kinds, loudest=math.inf):
     return packets
 
 
+def changes(steps, pause=0, seed="changes"):
+    """Packets that go from SILK to CELT and back, with other settings each time.
+
+    Now and then a pause follows, which has this many packets. The encoder leaves some of them empty.
+    """
+    encoder = Encoder(is_speech=True)
+    encoder.set(SET_PAUSES, 1)
+    encoder.set(SET_EXPECTED_LOSS, 20)
+    packets, at = [], 0
+    for step in range(steps):
+        length = (960, 480, 1920)[step // 2 % 3]
+        if step % 2 == 0:
+            encoder.set(SET_BANDWIDTH, 1103)
+        encoder.set(SET_MODE, ONLY_CELT if step % 2 else ONLY_SILK)
+        encoder.set(SET_FORCE_CHANNELS, 1 if step % 5 == 3 else 2)
+        encoder.set(SET_BITRATE, (24000, 64000, 16000, 40000)[step % 4])
+        for index in range(4 + (pause if step % 4 == 3 else 0)):
+            if index == 1:
+                # The first packet is still encoded with the last mode, which can't do all bandwidths.
+                encoder.set(SET_BANDWIDTH, (1103, 1105, 1101, 1103, 1102, 1104)[step % 6])
+            samples = sound(at, length, seed) if index < 4 else array("f", bytes(8 * length))
+            packets.append(encoder.encode(samples))
+            at += length
+    return packets
+
+
+def empty(packet):
+    """One as long as this whose frames are all empty. There are three ways to write it."""
+    count = 1 if packet[0] % 4 == 0 else 2
+    start = packet[0] & 0xFC
+    if count == 1:
+        return bytes([start]) if packet[-1] % 2 else bytes([start, packet[-1]])
+    return bytes([start | 1]) if packet[-1] % 2 else bytes([start | 3, 2])
+
+
+def with_gaps(packets, seed):
+    """The same packets, but one in five is empty, and so are ten in a row now and then."""
+    noise = random.Random(seed)
+    result, gap = [], 0
+    for packet in packets:
+        gap = gap - 1 if gap else noise.choice((0,) * 16 + (1, 1, 2, 10))
+        result.append(empty(packet) if gap else packet)
+    return result
+
+
+def with_noise(packets, length):
+    """The same packets, but after a long gap every second one is empty. For those, CELT has only noise."""
+    gap = range(1, LONG_GAP // length)
+    return [empty(packet) if index in gap or index % 2 else packet for index, packet in enumerate(packets)]
+
+
+def gaps():
+    """A few packets that go from SILK to CELT and back, some of them empty."""
+    # In this order: in SILK, at the start of CELT, twice in SILK, in CELT, at the start of SILK, at the end of SILK,
+    # from CELT to SILK for 100 ms, and in CELT for so long that it only has noise, also after the next frame.
+    missing = (2, 5, 10, 11, 14, 16, 20, 22, 23, 24, *range(34, 40), 41)
+    # With this noise, the last digits matter less than with most others.
+    packets = changes(8, seed=358)
+    # A frame without any sound tells the decoder that there is none in the background.
+    packets += [SILENCE] + [packets[-1]] * 9
+    packets = [empty(packet) if index in missing else packet for index, packet in enumerate(packets)]
+    return [*packets, WEAK_PITCH, empty(WEAK_PITCH)]
+
+
 def random_speech():
     """The random packets of SILK for the clip."""
     rare = [STARTS_WITH_CELT, TOO_LARGE, LONGEST_PITCH, FAR_WEIGHTS]
     return [*rare, *random_packets(12, "clip", SPEECH_KINDS, 1.0)]
 
 
-def many(count, kinds):
+def many(count, kinds, has_gaps=False):
     """The random packets of the crate's own tests."""
     state = 1
 
@@ -228,22 +312,29 @@ def many(count, kinds):
 
     packets = []
     for _ in range(count):
-        first = 8 * kinds[0] + 4 * below(2 * len(kinds)) + below(2)
-        size = 4 + 2 * below((9, 50, 636)[below(3)])
+        kind = below(2 * len(kinds))
+        first = 8 * kinds[kind // 2] + 4 * (kind % 2) + below(2)
+        size = 0 if has_gaps and below(4) == 0 else 4 + 2 * below((9, 50, 636)[below(3)])
         packets.append(bytes([first, *(below(256) for _ in range(size))]))
     return packets
 
 
+def many_changes(count):
+    """The same with both SILK and CELT, and with empty ones."""
+    return many(count, (*SPEECH_KINDS, *KINDS), has_gaps=True)
+
+
 def damaged(packets, seed):
-    """The same packets, of which some have wrong bits or are cut short."""
+    """The same packets, of which some have wrong bits or are cut short. If they have one frame, they still do."""
     noise = random.Random(seed)
     result = []
     for packet in packets:
         packet = bytearray(packet)
-        for _ in range(noise.randrange(3) if len(packet) > 3 else 0):
-            packet[noise.randrange(1, len(packet))] ^= 1 << noise.randrange(8)
-        if noise.randrange(4) == 0 and len(packet) > 3:
-            del packet[noise.randrange(3, len(packet)) :]
+        if len(packet) > 3 and packet[0] % 4 == 0:
+            for _ in range(noise.randrange(3)):
+                packet[noise.randrange(1, len(packet))] ^= 1 << noise.randrange(8)
+            if noise.randrange(4) == 0:
+                del packet[noise.randrange(3, len(packet)) :]
         result.append(bytes(packet))
     return result
 
@@ -257,6 +348,9 @@ def kinds():
     yield "long-speech", speech, (200,)
     yield "random-speech", random_speech, ()
     yield "many-speech", many, (1000, SPEECH_KINDS)
+    yield "gaps", gaps, ()
+    yield "many-changes", many_changes, (1000,)
+    yield "long-changes", changes, (300, 30)
     for number in range(16):
         yield f"random{number}", random_packets, (1500, number, KINDS)
         yield f"random-speech{number}", random_packets, (500, number, SPEECH_KINDS)
@@ -279,8 +373,12 @@ def make(folder, name, kind, settings):
     packets = kind(*settings)
     paths = []
     versions = {name: packets}
-    if kind in (encoded, encoded_speech, speech) and name != "speech":
-        versions[f"{name}-damaged"] = damaged(packets, name)
+    if name not in CLIPS:
+        versions[f"{name}-gaps"] = with_gaps(packets, name)
+        if kind in (encoded, encoded_speech, speech, changes):
+            versions[f"{name}-damaged"] = damaged(packets, name)
+        if kind is encoded:
+            versions[f"{name}-noise"] = with_noise(packets, settings[0])
     for name, packets in versions.items():
         path = folder / f"{name}.bit"
         decoder = Decoder(2)
@@ -301,26 +399,51 @@ def packets_of(path):
         at += 8 + size
 
 
+class Result:
+    """How the crate decodes a file."""
+
+    def __init__(self, path, channels):
+        self.name = f"{path.name} to {'mono' if channels == 1 else 'stereo'}"
+        self.problem = None
+        # Of the packets that may be off, how many there are, and how many are by more than a 100th of the loudest.
+        self.loose = self.far = 0
+
+
 def compare(program, path, channels):
-    """What is wrong with how the crate decodes this file, if anything."""
+    """Compares the samples of the crate with those of libopus."""
+    result = Result(path, channels)
     ours = subprocess.run([program, path, "mono" if channels == 1 else "stereo"], capture_output=True)
     if ours.returncode:
-        return ours.stderr.decode().strip()
+        result.problem = ours.stderr.decode().strip()
+        return result
     decoder = Decoder(channels)
     theirs = [decoder.decode(packet)[0] for packet in packets_of(path)]
     samples = array("f", ours.stdout)
     if len(samples) != sum(map(len, theirs)):
-        return f"{len(samples)} samples are not the {sum(map(len, theirs))} of libopus"
+        result.problem = f"{len(samples)} samples are not the {sum(map(len, theirs))} of libopus"
+        return result
+    # Whether CELT may repeat what it had. Random packets of SILK can end with a frame of it.
+    has_repeats = path.stem in ("gaps", "many-changes", "long-changes-damaged")
+    has_repeats |= path.stem.endswith("-gaps") and not path.stem.startswith(("speech", "long-speech"))
+    start = LONG_GAP * channels if path.stem.endswith("-noise") else 0
     at, loudest = 0, 1e-3
     for number, packet in enumerate(theirs):
         # Random packets can be a million times louder than any sound, and are heard for a while.
         loudest = max(loudest * 0.9, max(map(abs, packet)))
         distances = [abs(one - other) for one, other in zip(packet, samples[at : at + len(packet)])]
-        # What is no number is not close to any.
-        if not all(distance <= loudest / 20_000 for distance in distances):
-            return f"packet {number} is off by {max(distances):.2g}, where the loudest is {loudest:.2g}"
         at += len(packet)
-    return None
+        if not all(map(math.isfinite, distances)):
+            result.problem = f"packet {number} has something that is no number"
+            return result
+        # What SILK makes has 16 bits.
+        is_speech = max(map(abs, packet)) <= 1 and all((32768 * sample).is_integer() for sample in packet)
+        if (has_repeats or at <= start) and not is_speech:
+            result.loose += 1
+            result.far += max(distances) > loudest / 100
+        elif max(distances) > (0 if is_speech else loudest / 20_000):
+            result.problem = f"packet {number} is off by {max(distances):.2g}, where the loudest is {loudest:.2g}"
+            return result
+    return result
 
 
 def build():
@@ -332,8 +455,7 @@ def build():
 
 
 def check(job):
-    program, path, channels = job
-    return path, channels, compare(program, path, channels)
+    return compare(*job)
 
 
 def main():
@@ -346,20 +468,22 @@ def main():
         files += map(Path, sys.argv[2:])
         jobs = [(program, path, channels) for path in files for channels in (1, 2)]
         results = list(pool.map(check, jobs))
-    problems = [result for result in results if result[2]]
-    for path, channels, problem in problems:
-        print(f"{path.name} to {'mono' if channels == 1 else 'stereo'}: {problem}")
+    problems = [result for result in results if result.problem]
+    for result in problems:
+        print(f"{result.name}: {result.problem}")
     print(f"{len(results) - len(problems)} of {len(results)} are right")
+    loose, far = (sum(getattr(result, name) for result in results) for name in ("loose", "far"))
+    print(f"where CELT may repeat what it had, {far} of {loose} packets are off by more than a 100th")
 
     # What the clips decode to, for the crate's tests.
-    for name in ("mixed", "random", "speech", "random-speech"):
+    for name in CLIPS:
         decoder = Decoder(2)
         with (folder / f"{name}.pcm").open("wb") as file:
             for packet in packets_of(folder / f"{name}.bit"):
                 samples, _ = decoder.decode(packet)
                 limited = (max(-32768, min(32767, round(sample * 32768))) for sample in samples)
                 file.write(struct.pack(f"<{len(samples)}h", *limited))
-    sys.exit(bool(problems))
+    sys.exit(bool(problems) or far > loose / 100)
 
 
 if __name__ == "__main__":

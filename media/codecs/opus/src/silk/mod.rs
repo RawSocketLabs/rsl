@@ -1,18 +1,22 @@
 //! The part of the codec that is made for speech (RFC 6716 section 4.2).
 //!
 //! A frame has pulses, which two filters turn into sound: one repeats what was heard one period of the voice before, and
-//! the other gives it the sound of the vocal tract. All is computed with whole numbers, at 8, 12 or 16 kHz.
+//! the other gives it the sound of the vocal tract. All is computed with whole numbers, at 8, 12 or 16 kHz. For a missing frame, both filters go on
+//! with what they last had.
 
 mod fixed;
 mod frame;
 mod lane;
+mod loss;
 mod lsf;
+mod noise;
 mod pulses;
 mod resampler;
 mod stereo;
 mod tables;
 
 use core::array;
+use core::mem;
 use core::ops::{BitAnd, Shr};
 
 use frame::{Frame, Link};
@@ -25,6 +29,9 @@ use crate::range::RangeDecoder;
 
 /// The most samples a frame has: 20 ms at 16 kHz.
 const MOST_SAMPLES: usize = 320;
+
+/// The most samples of 5 ms.
+const MOST_PART: usize = MOST_SAMPLES / 4;
 
 /// The most frames that are encoded together.
 const MOST_FRAMES: usize = 3;
@@ -73,6 +80,9 @@ pub(crate) struct Decoder {
     /// Whether the last frame had two channels, but no side.
     had_only_middle: bool,
 
+    /// Whether there is something left of a second channel that is no longer there, which fades out in the next frame.
+    fades: bool,
+
     /// Brings left and right to 48 kHz.
     resamplers: [Resampler; 2],
 }
@@ -96,6 +106,16 @@ impl Rate {
         }
     }
 
+    /// How many samples this many parts of 5 ms have.
+    fn samples(self, parts: usize) -> usize {
+        parts * 5 * usize::from(self.khz())
+    }
+
+    /// How many samples this many become at 48 kHz.
+    fn output(self, samples: usize) -> usize {
+        48 * samples / usize::from(self.khz())
+    }
+
     const fn codebook(self) -> &'static Codebook {
         match self {
             Self::Narrow | Self::Medium => &NARROW_LSF,
@@ -111,6 +131,7 @@ impl Decoder {
             lanes: [Lane::new(), Lane::new()],
             mixer: Mixer::new(),
             had_only_middle: false,
+            fades: false,
             resamplers: [Resampler::new(Rate::Narrow), Resampler::new(Rate::Narrow)],
         }
     }
@@ -124,7 +145,7 @@ impl Decoder {
         out: &mut [&mut [f32]],
         gain: f32,
     ) {
-        let had_side = self.start(shape);
+        self.start(shape);
         let flags = Flags::read(range, shape);
         // What the last frame of each channel in this packet had.
         let mut lags = [None; 2];
@@ -157,37 +178,69 @@ impl Decoder {
                 self.lanes[channel].decode(&frame, &pulses, &mut sounds[channel][2..][..len]);
             }
             self.had_only_middle = is_only_middle;
+            let start = index * shape.rate.output(len);
+            self.play(&mut sounds, weights, len, out, start, gain);
+        }
+    }
 
-            if let ([_, _], 2) = (&*out, shape.channels) {
-                self.mixer.unmix(&mut sounds, weights, shape.rate, len);
+    /// Makes up a frame that is missing, of `parts` parts of 5 ms: 2 or 4. It has the rate and the channels of the last
+    /// one, and there has to be one.
+    pub(crate) fn conceal(&mut self, parts: usize, out: &mut [&mut [f32]], gain: f32) {
+        let Some((rate, channels)) = self.last else {
+            return;
+        };
+        let len = rate.samples(parts);
+        let mut sounds: [Sound; 2] = [[0; 2 + MOST_SAMPLES]; 2];
+        let coded = if self.had_only_middle { 1 } else { channels };
+        for (lane, sound) in self.lanes[..coded].iter_mut().zip(&mut sounds) {
+            lane.conceal(parts, &mut sound[2..][..len]);
+            lane.reset_gain();
+        }
+        let weights = self.mixer.weights();
+        self.play(&mut sounds, weights, len, out, 0, gain);
+    }
+
+    /// Turns `len` samples of the lanes into those of the output, which are put there from `start` on.
+    fn play(
+        &mut self,
+        sounds: &mut [Sound; 2],
+        weights: Weights,
+        len: usize,
+        out: &mut [&mut [f32]],
+        start: usize,
+        gain: f32,
+    ) {
+        let Some((rate, channels)) = self.last else {
+            return;
+        };
+        let has_side = channels == 2;
+        if has_side && out.len() == 2 {
+            self.mixer.unmix(sounds, weights, rate, len);
+        } else {
+            self.mixer.join(&mut sounds[0], len);
+        }
+        let fades = mem::take(&mut self.fades);
+        // The sound is one sample late, as the mixer has to know the next one.
+        let [left_sound, right_sound] = sounds.each_ref().map(|sound| &sound[1..=len]);
+        let [left, others @ ..] = out else {
+            return;
+        };
+        let left = &mut left[start..][..rate.output(len)];
+        self.resamplers[0].run(left_sound, left, gain);
+        if let [right, ..] = others {
+            let right = &mut right[start..][..rate.output(len)];
+            if has_side {
+                self.resamplers[1].run(right_sound, right, gain);
+            } else if fades {
+                self.resamplers[1].run(left_sound, right, gain);
             } else {
-                self.mixer.join(&mut sounds[0], len);
-            }
-            // The sound is one sample late, as the mixer has to know the next one.
-            let samples = 48 * len / usize::from(shape.rate.khz());
-            let place = index * samples..(index + 1) * samples;
-            let [left, others @ ..] = &mut *out else {
-                return;
-            };
-            let left = &mut left[place.clone()];
-            self.resamplers[0].run(&sounds[0][1..=len], left, gain);
-            if let [right, ..] = others {
-                let right = &mut right[place];
-                if shape.channels == 2 {
-                    self.resamplers[1].run(&sounds[1][1..=len], right, gain);
-                } else if had_side && index == 0 {
-                    // What the filter still has of the right channel fades out.
-                    self.resamplers[1].run(&sounds[0][1..=len], right, gain);
-                } else {
-                    right.copy_from_slice(left);
-                }
+                right.copy_from_slice(left);
             }
         }
     }
 
-    /// Gets ready for frames that may have another rate or number of channels than the last ones. Tells whether there
-    /// is something left of a second channel that is no longer there.
-    fn start(&mut self, shape: &Shape) -> bool {
+    /// Gets ready for frames that may have another rate or number of channels than the last ones.
+    fn start(&mut self, shape: &Shape) {
         let last = self.last.replace((shape.rate, shape.channels));
         let has_same_rate = last.is_some_and(|(rate, _)| rate == shape.rate);
         let channels = last.map_or(0, |(_, channels)| channels);
@@ -202,17 +255,17 @@ impl Decoder {
             self.mixer.restart_side();
             self.resamplers[1] = self.resamplers[0].clone();
         }
-        has_same_rate && shape.channels < channels
+        self.fades = has_same_rate && shape.channels < channels;
     }
 }
 
 impl Shape {
     /// How many samples each frame has.
     fn samples(&self) -> usize {
-        self.parts * 5 * usize::from(self.rate.khz())
+        self.rate.samples(self.parts)
     }
 
-    /// Reads the copies of older frames. As no packet is lost, there is no use for them.
+    /// Reads the copies of older frames. They are not used for those that are missing.
     fn skip_copies(
         &self,
         range: &mut RangeDecoder,

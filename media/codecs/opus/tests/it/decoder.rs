@@ -1,7 +1,6 @@
 //! Sound from packets. `../clips/README.md` says where they are from.
 
 use std::iter;
-use std::ops::Range;
 
 use media_opus::{Block, Decoder, Error, Head};
 
@@ -21,6 +20,16 @@ const RANDOM_SPEECH: Clip = Clip {
     packets: include_bytes!("../clips/random-speech.bit"),
     samples: include_bytes!("../clips/random-speech.pcm"),
 };
+const GAPS: Clip = Clip {
+    packets: include_bytes!("../clips/gaps.bit"),
+    samples: include_bytes!("../clips/gaps.pcm"),
+};
+
+/// The kinds of frames of SILK and of CELT. Those between them are of hybrid mode.
+const SPEECH_KINDS: [u32; 12] = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11];
+const KINDS: [u32; 16] = [
+    16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31,
+];
 
 /// 20 ms of silence for two channels.
 const SILENCE: &[u8] = &[0xFC, 0xFF, 0xFE];
@@ -55,7 +64,8 @@ impl Clip {
         samples.map(|sample| f32::from(sample) * STEP).collect()
     }
 
-    fn check(&self) {
+    /// Decodes all, and finds every sample less than this away from that of libopus.
+    fn check(&self, most: f32) {
         let mut decoder = Decoder::new(&Head::stereo());
         let mut block = Block::new();
         let expected = self.samples();
@@ -68,7 +78,7 @@ impl Clip {
             for (index, expected) in expected.as_chunks::<2>().0.iter().enumerate() {
                 for (channel, expected) in block.channels().zip(expected) {
                     let distance = (channel[index] - expected).abs();
-                    assert!(distance < STEP, "packet {number}, {index}: {distance}");
+                    assert!(distance < most, "packet {number}, {index}: {distance}");
                 }
             }
         }
@@ -86,12 +96,16 @@ impl Random {
         (self.0 >> 16) % end
     }
 
-    /// One or two frames of the same size, which are of one of these kinds.
-    fn packet(&mut self, kinds: &Range<u32>) -> Vec<u8> {
-        let count = kinds.end - kinds.start;
-        let first = 8 * kinds.start + 4 * self.below(2 * count) + self.below(2);
-        let most = [9, 50, 636][self.below(3) as usize];
-        let size = 4 + 2 * self.below(most);
+    /// One or two frames of the same size, which are of one of these kinds. With `has_gaps`, some are empty.
+    fn packet(&mut self, kinds: &[u32], has_gaps: bool) -> Vec<u8> {
+        let kind = self.below(2 * u32::try_from(kinds.len()).unwrap());
+        let first = 8 * kinds[kind as usize / 2] + 4 * (kind % 2) + self.below(2);
+        let size = if has_gaps && self.below(4) == 0 {
+            0
+        } else {
+            let most = [9, 50, 636][self.below(3) as usize];
+            4 + 2 * self.below(most)
+        };
         let bytes = (0..size).map(|_| self.below(256));
         let bytes = iter::once(first).chain(bytes);
         bytes.map(|byte| byte.try_into().unwrap()).collect()
@@ -148,22 +162,29 @@ fn head(outputs: &[u8], gain: i16) -> Head {
 
 #[test]
 fn frames_of_all_lengths_decode_to_what_libopus_does() {
-    MIXED.check();
+    MIXED.check(STEP);
 }
 
 #[test]
 fn random_packets_decode_to_what_libopus_does() {
-    RANDOM.check();
+    RANDOM.check(STEP);
 }
 
 #[test]
 fn speech_decodes_to_what_libopus_does() {
-    SPEECH.check();
+    SPEECH.check(STEP);
 }
 
 #[test]
 fn random_speech_decodes_to_what_libopus_does() {
-    RANDOM_SPEECH.check();
+    RANDOM_SPEECH.check(STEP);
+}
+
+/// Also, some packets are empty. What CELT makes up for them depends on the last digits of the samples before, so it is not
+/// as close.
+#[test]
+fn changes_and_gaps_decode_to_what_libopus_does() {
+    GAPS.check(5.0 * STEP);
 }
 
 /// Thousands of packets that depend on one another, each with one or two frames of random bytes.
@@ -171,14 +192,15 @@ fn random_speech_decodes_to_what_libopus_does() {
 /// The clips are too short to use all of the tables. This returns digests of the final ranges, which have to be those
 /// of libopus 1.6, and of the samples. The latter are what this crate had when `opuscheck.py` found its samples to be
 /// close to those of libopus, on 2026-12-28. If they change on purpose, run that again.
-fn digests(head: &Head, count: usize, kinds: &Range<u32>) -> (u64, u64) {
+fn digests(head: &Head, count: usize, kinds: &[u32], has_gaps: bool) -> (u64, u64) {
     let mut decoder = Decoder::new(head);
     let mut block = Block::new();
     let mut ranges = Digest::new();
     let mut samples = Digest::new();
     let mut random = Random(1);
     for _ in 0..count {
-        decoder.decode(&random.packet(kinds), &mut block).unwrap();
+        let packet = random.packet(kinds, has_gaps);
+        decoder.decode(&packet, &mut block).unwrap();
         ranges.add(decoder.final_range());
         for sample in block.channels().flatten() {
             samples.add(sample.to_bits());
@@ -190,17 +212,29 @@ fn digests(head: &Head, count: usize, kinds: &Range<u32>) -> (u64, u64) {
 #[test]
 fn many_random_packets_decode_as_they_did_when_checked() {
     let expected = (11_612_530_842_026_398_872, 3_594_700_251_898_862_520);
-    assert_eq!(digests(&Head::stereo(), 3000, &(16..32)), expected);
+    assert_eq!(digests(&Head::stereo(), 3000, &KINDS, false), expected);
 }
 
 #[test]
 fn much_random_speech_decodes_as_it_did_when_checked() {
-    let speech = 0..12;
     let expected = (13_697_065_576_739_471_677, 4_151_350_333_748_652_935);
-    assert_eq!(digests(&Head::stereo(), 1000, &speech), expected);
+    assert_eq!(
+        digests(&Head::stereo(), 1000, &SPEECH_KINDS, false),
+        expected
+    );
     // For this, only the middle of the two channels is decoded.
     let expected = (13_697_065_576_739_471_677, 5_459_192_352_031_853_822);
-    assert_eq!(digests(&Head::mono(), 1000, &speech), expected);
+    assert_eq!(digests(&Head::mono(), 1000, &SPEECH_KINDS, false), expected);
+}
+
+#[test]
+fn many_random_changes_and_gaps_decode_as_they_did_when_checked() {
+    let kinds = [&SPEECH_KINDS[..], &KINDS].concat();
+    let expected = (12_730_718_264_138_789_993, 12_327_847_927_992_125_272);
+    assert_eq!(digests(&Head::stereo(), 1000, &kinds, true), expected);
+    // Here, the middle has to be made up as well.
+    let expected = (12_730_718_264_138_789_993, 3_217_006_456_470_034_783);
+    assert_eq!(digests(&Head::mono(), 1000, &kinds, true), expected);
 }
 
 /// For CELT, the one is the mean of the other two at every step.
@@ -216,8 +250,8 @@ fn stereo_is_mixed_for_a_mono_output() {
 
 #[test]
 fn each_channel_has_the_source_and_the_gain_of_the_header() {
-    // The latter has frames of CELT in its packets of SILK.
-    for clip in [MIXED, RANDOM_SPEECH] {
+    // The second has frames of CELT in its packets of SILK.
+    for clip in [MIXED, RANDOM_SPEECH, GAPS] {
         let packets = || clip.packets().map(|(packet, _)| packet);
         let both = decode(&Head::stereo(), packets());
 
@@ -281,27 +315,19 @@ fn silence_is_silent() {
 
 /// A packet that is refused does not change anything, so that the next ones sound as if it had not been there.
 #[test]
-fn what_cannot_be_decoded_yet_is_refused() {
-    let refused: [(&[u8], Error); 5] = [
+fn what_is_refused_changes_nothing() {
+    let refused: [(&[u8], Error); 2] = [
         (&[0x78, 1, 2, 3], Error::Unsupported("hybrid mode")),
-        (&[0xFC], Error::Unsupported("empty frames")),
-        (&[0xFC, 1], Error::Unsupported("empty frames")),
-        // The second of two frames is empty.
-        (&[0xFE, 2, 1, 2], Error::Unsupported("empty frames")),
+        // Two frames of the same size.
         (&[0xFD, 1, 2, 3], Error::Uneven),
     ];
-    for (clip, kind) in [(MIXED, 31), (SPEECH, 1)] {
+    for clip in [MIXED, SPEECH, GAPS] {
         let mut plain = Decoder::new(&Head::stereo());
         let mut other = plain.clone();
         let mut expected = Block::new();
         let mut block = Block::new();
         for ((packet, _), (bad, error)) in clip.packets().zip(refused.iter().cycle()) {
-            let mut bad = bad.to_vec();
-            if *error != Error::Unsupported("hybrid mode") {
-                // The others are to be of the same part of the codec as the clip.
-                bad[0] = kind * 8 + bad[0] % 8;
-            }
-            assert_eq!(other.decode(&bad, &mut block), Err(*error));
+            assert_eq!(other.decode(bad, &mut block), Err(*error));
             assert_eq!(block, expected);
             assert_eq!(other.final_range(), plain.final_range());
             plain.decode(packet, &mut expected).unwrap();
@@ -312,16 +338,110 @@ fn what_cannot_be_decoded_yet_is_refused() {
 }
 
 #[test]
-fn a_change_between_speech_and_music_is_refused() {
-    let [speech, music] = [SPEECH, MIXED].map(|clip| clip.packets().next().unwrap().0);
-    for (first, second) in [(speech, music), (music, speech)] {
+fn empty_frames_at_the_start_are_silent_and_change_nothing() {
+    let mut decoder = Decoder::new(&Head::stereo());
+    let mut fresh = decoder.clone();
+    let mut block = Block::new();
+    // SILK and CELT, and two frames.
+    for (packet, len) in [(&[0x18][..], 2880), (&[0xFC], 960), (&[0xE1], 240)] {
+        decoder.decode(packet, &mut block).unwrap();
+        assert_eq!((block.len(), block.concealed()), (len, len));
+        assert!(block.channels().flatten().all(|sample| *sample == 0.0));
+    }
+    let mut expected = Block::new();
+    for (packet, _) in GAPS.packets() {
+        decoder.decode(packet, &mut block).unwrap();
+        fresh.decode(packet, &mut expected).unwrap();
+        assert_eq!(block, expected);
+    }
+}
+
+#[test]
+fn empty_frames_are_counted() {
+    let mut decoder = Decoder::new(&Head::stereo());
+    let mut block = Block::new();
+    let [one, other] = [&[0xFE, 2][..], &[0xFE, 0]].map(|start| [start, SILENCE_FRAME].concat());
+    let range = {
+        decoder.decode(SILENCE, &mut block).unwrap();
+        decoder.final_range()
+    };
+    assert_ne!(range, 0);
+
+    // The packet, the samples, how many of them are made up, and the range after the last frame.
+    let packets: [(&[u8], usize, usize, u32); 5] = [
+        (&[0xFC], 960, 960, 0),
+        // There is nothing in a single byte either.
+        (&[0xFC, 1], 960, 960, 0),
+        (SILENCE, 960, 0, range),
+        (&one, 1920, 960, 0),
+        (&other, 1920, 960, range),
+    ];
+    for (packet, len, concealed, range) in packets {
+        decoder.decode(packet, &mut block).unwrap();
+        let counts = (block.len(), block.concealed(), block.damaged());
+        assert_eq!(counts, (len, concealed, 0), "{packet:?}");
+        assert_eq!(decoder.final_range(), range, "{packet:?}");
+    }
+}
+
+/// The sound goes on, but not for long.
+#[test]
+fn a_long_gap_gets_quieter() {
+    let peak = |block: &Block| {
+        let samples = block.channels().flatten();
+        samples.fold(0.0_f32, |peak, sample| peak.max(sample.abs()))
+    };
+    for clip in [SPEECH, MIXED] {
         let mut decoder = Decoder::new(&Head::stereo());
         let mut block = Block::new();
-        decoder.decode(first, &mut block).unwrap();
-        let error = Error::Unsupported("a change between SILK and CELT");
-        assert_eq!(decoder.decode(second, &mut block), Err(error));
-        decoder.decode(first, &mut block).unwrap();
+        for (packet, _) in clip.packets() {
+            decoder.decode(packet, &mut block).unwrap();
+        }
+        let before = peak(&block);
+        // 20 ms each.
+        let peaks: Vec<_> = (0..50)
+            .map(|_| {
+                decoder.decode(&[0xFC], &mut block).unwrap();
+                peak(&block)
+            })
+            .collect();
+        assert!(peaks[0] > before / 4.0, "{before}, {peaks:?}");
+        assert!(peaks[49] < before / 10.0, "{before}, {peaks:?}");
     }
+}
+
+/// The third packet is empty, and the last one starts as loud as can be. There, a sample changes its sign in libopus,
+/// which puts a click into the first millisecond.
+#[test]
+fn loud_speech_after_a_gap_does_not_click() {
+    let packets: [&[u8]; 4] = [
+        &[
+            0x18, 0xE3, 0xC2, 0xF9, 0x6C, 0xE0, 0xDC, 0x16, 0xB0, 0xEE, 0xB4, 0x79, 0xDF, 0xB3,
+            0xF5, 0x7E, 0x73, 0xD9, 0xA8, 0x8A, 0xA4, 0x22, 0x24, 0xFE, 0xA0, 0xE5, 0xD2, 0xAB,
+            0x1D, 0x02, 0x44, 0x97, 0x30, 0x3C, 0xE7, 0xCD, 0x2C, 0x41, 0x72, 0x67, 0xCE, 0xC7,
+            0x1E, 0x85, 0x40,
+        ],
+        &[
+            0x18, 0x21, 0x24, 0x1C, 0xC4, 0x93, 0x23, 0x84, 0xF9, 0xD0, 0x46, 0x25, 0x52, 0x00,
+            0x6A, 0xE4, 0x3A, 0xA3, 0xF0, 0xB1, 0x15, 0x4B, 0x64, 0xD4, 0x6C, 0x86, 0xDA, 0x5D,
+            0x41, 0xF7, 0x9F, 0x32, 0xF6, 0x1C,
+        ],
+        &[0x00],
+        &[
+            0x18, 0xEC, 0x86, 0xFA, 0x79, 0x69, 0xC2, 0x45, 0x91, 0xAA, 0xAE, 0x15, 0xE1, 0xE3,
+            0x57, 0x08, 0x5C, 0x0E, 0xF6, 0x5C, 0x7C, 0xF0, 0x4C, 0x15, 0x29, 0xD4, 0x68, 0x29,
+            0xD4, 0xA4, 0xE6, 0x15, 0x18, 0x27, 0xFB, 0x8E, 0x63, 0x29, 0x15, 0x0C, 0x1D, 0x6E,
+            0x05, 0x21, 0x76, 0x22, 0xEB, 0xBA, 0x89, 0x21, 0x4E, 0xED, 0x8E, 0xEA, 0x95, 0xE9,
+            0x7F, 0xB0,
+        ],
+    ];
+    let mut decoder = Decoder::new(&Head::mono());
+    let mut block = Block::new();
+    for packet in packets {
+        decoder.decode(packet, &mut block).unwrap();
+    }
+    let start = &block.channel(0)[..48];
+    assert!(start.iter().all(|sample| *sample > 0.9), "{start:?}");
 }
 
 /// Encoders leave out the zeros at the end of SILK, so there is no telling.

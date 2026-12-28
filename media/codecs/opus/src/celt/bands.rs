@@ -120,6 +120,13 @@ impl Random {
         self.0
     }
 
+    /// Fills a band with noise.
+    pub(super) fn fill(&mut self, values: &mut [f32]) {
+        for value in values {
+            *value = float(self.next().cast_signed().shr(20));
+        }
+    }
+
     /// The value, or its negative.
     fn sign(&mut self, value: f32) -> f32 {
         if self.next().bitand(0x8000) == 0 {
@@ -653,9 +660,7 @@ impl Reader<'_, '_> {
             }
             fill
         } else {
-            for value in &mut *values {
-                *value = float(self.random.next().cast_signed().shr(20));
-            }
+            self.random.fill(values);
             1_u32.shl(part.blocks) - 1
         };
         normalise(values, part.gain);

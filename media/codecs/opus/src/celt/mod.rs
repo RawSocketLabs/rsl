@@ -1,13 +1,16 @@
 //! The part of the codec that is made for music and for short delays (RFC 6716 section 4.3).
 //!
 //! A frame has the loudness of up to 21 bands, and for each band the shape of its coefficients, from which an inverse
-//! MDCT makes sound. What there are no bits for is copied from lower bands or made up from noise.
+//! MDCT makes sound. What there are no bits for is copied from lower bands or made up from noise. For a missing frame,
+//! the last period of the sound is repeated, and after a while there is only noise.
 
 mod allocation;
 mod bands;
 mod energy;
 mod filter;
+mod loss;
 mod mdct;
+mod period;
 mod pulses;
 mod tables;
 
@@ -18,10 +21,11 @@ use allocation::{Allocation, BIT, Wishes};
 use bands::{Layout, Random, Shapes, Spread};
 use energy::Levels;
 use filter::{Comb, Lane};
+use loss::Loss;
 use mdct::WINDOW;
 use tables::{BANDS, EDGES};
 
-use crate::math::{float, scale};
+use crate::math::{float, normalise, scale};
 use crate::range::RangeDecoder;
 
 /// How many channels a frame can have.
@@ -70,10 +74,16 @@ pub(crate) struct Decoder {
 
     /// What the last block has for the next one, for each channel.
     tails: [[f32; OVERLAP]; MOST_CHANNELS],
+
+    /// The bands of the last frame.
+    bands: Range<usize>,
+
+    /// For frames that are missing.
+    loss: Loss,
 }
 
 /// How a frame went.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, Default)]
 pub(crate) struct Outcome {
     /// The state of the range decoder at the end. The encoder had the same.
     pub(crate) state: u32,
@@ -89,6 +99,11 @@ impl Shape {
     /// How many samples each channel has.
     pub(crate) fn samples(&self) -> usize {
         OVERLAP.shl(self.size)
+    }
+
+    /// The same in steps of 2.5 ms.
+    fn steps(&self) -> i32 {
+        1_i32.shl(self.size)
     }
 
     /// Where the coefficients of a band are.
@@ -119,18 +134,17 @@ pub(crate) fn fade(from: &[f32], to: &mut [f32]) {
 }
 
 impl Decoder {
-    pub(crate) const fn new() -> Self {
-        const LANE: Lane = Lane::new();
-        const OFF: Comb = Comb::OFF;
-
+    pub(crate) fn new() -> Self {
         Self {
-            levels: Levels([[0.0; BANDS]; MOST_CHANNELS]),
+            levels: Levels::USUAL,
             last: [Levels::SILENCE; 2],
             random: Random(0),
-            comb: OFF,
-            old_comb: OFF,
-            lanes: [LANE; MOST_CHANNELS],
+            comb: Comb::OFF,
+            old_comb: Comb::OFF,
+            lanes: array::from_fn(|_| Lane::new()),
             tails: [[0.0; OVERLAP]; MOST_CHANNELS],
+            bands: 0..0,
+            loss: Loss::new(),
         }
     }
 
@@ -144,6 +158,8 @@ impl Decoder {
         out: &mut [&mut [f32]],
         gain: f32,
     ) -> Outcome {
+        self.loss.start();
+        self.bands = shape.bands.clone();
         let mut range = RangeDecoder::new(bytes);
         let is_silent = range.used() >= range.len() || (range.used() == 1 && range.bit(15));
         if shape.channels == 1 {
@@ -190,9 +206,51 @@ impl Decoder {
         }
     }
 
+    /// Makes up a frame that is missing, for as many channels as the last one was decoded into. It lasts 2.5 ms times 2
+    /// to the power of `size`, which is at most 3.
+    pub(crate) fn conceal(&mut self, size: u8, out: &mut [&mut [f32]], gain: f32) {
+        let shape = Shape {
+            size,
+            channels: if out.len() == 2 { 2 } else { 1 },
+            bands: self.bands.clone(),
+        };
+        let samples = shape.samples();
+        let lanes = &mut self.lanes[..out.len()];
+        let repetition = self
+            .loss
+            .next(lanes, &mut self.levels, &shape.bands, shape.steps());
+        if let Some(repetition) = repetition {
+            for (channel, (lane, out)) in lanes.iter_mut().zip(out).enumerate() {
+                repetition.extend(channel, lane.all(samples));
+                self.tails[channel] = lane.tail(samples, &self.comb);
+                lane.finish(out, gain / 32768.0);
+            }
+            return;
+        }
+        let comb = self.comb;
+        for (channel, out) in out.iter_mut().enumerate() {
+            let amplitudes = self.levels.amplitudes(channel, &shape.bands);
+            let mut coefficients = [0.0; MOST_SAMPLES];
+            for band in shape.bands.clone() {
+                let values = &mut coefficients[shape.place(band)];
+                self.random.fill(values);
+                normalise(values, amplitudes[band]);
+            }
+            let sound = self.lanes[channel].frame(samples);
+            mdct::invert(&coefficients, 0, 1, sound, &mut self.tails[channel]);
+            self.finish(channel, &comb, out, gain);
+        }
+        self.old_comb = comb;
+    }
+
     /// Reads all that follows the first flags.
     fn read(&mut self, range: &mut RangeDecoder, shape: &Shape, blocks: usize) -> Coefficients {
         let is_alone = range.has(3) && range.bit(3);
+        if let Some(missing) = self.loss.frames(shape.steps())
+            && !is_alone
+        {
+            self.levels.recover(&self.last, shape, missing);
+        }
         self.levels.read(range, shape, is_alone);
         let layout = Layout::read(range, shape, blocks);
         let wishes = Wishes::read(range, shape);
@@ -250,6 +308,7 @@ impl Decoder {
         } else {
             self.last = [self.levels, self.last[0]];
         }
+        self.loss.end(&self.levels, shape.steps());
         self.levels.set_others(&shape.bands, 0.0);
         for last in &mut self.last {
             last.set_others(&shape.bands, -28.0);

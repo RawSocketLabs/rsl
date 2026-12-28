@@ -12,3 +12,6 @@ decodes, 16 bits each, the lowest byte first, left and right in turn.
 - `random-speech` is like `random`, with packets of SILK. The first four are for what is rare: a frame of CELT at the
   start of the stream, a filter whose sums do not fit into 32 bits, the longest pitch, and weights for stereo that
   change by more than fits into 16 bits.
+- `gaps` goes from SILK to CELT and back. Some packets are empty, in every mode, at every change, and at the end for so
+  long that CELT is down to noise. What takes their place in CELT depends on the last digits of the samples before, so a
+  decoder can only come close to it. The noise in this one was chosen for that to matter little.

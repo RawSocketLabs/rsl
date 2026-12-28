@@ -6,7 +6,7 @@ use core::f64::consts::LOG2_10;
 
 use crate::math::single;
 use crate::stream::Stream;
-use crate::{Block, Error, Head, Output, Packet};
+use crate::{Block, Error, Head, Mode, Output, Packet};
 
 /// The most samples of a frame, for each channel: 60 ms.
 const MOST_SAMPLES: usize = 2880;
@@ -14,8 +14,7 @@ const MOST_SAMPLES: usize = 2880;
 /// Decodes the packets of a stream, each of which depends on those before it.
 ///
 /// Later versions will decode more. Until then, packets that need what is missing are refused with
-/// [`Error::Unsupported`]: those of hybrid mode, those that change from SILK to CELT or back, those with empty frames,
-/// and those of more than one stream.
+/// [`Error::Unsupported`]: those of hybrid mode, and those of more than one stream.
 ///
 /// The output is computed with whole numbers and 32-bit floating-point numbers, in the same order on every machine, and
 /// so it is the same on all of them.
@@ -81,7 +80,9 @@ impl Decoder {
             return Err(Error::Unsupported("more than one stream"));
         }
         let packet = Packet::read(bytes)?;
-        self.stream.check(&packet)?;
+        if packet.mode() == Mode::Hybrid {
+            return Err(Error::Unsupported("hybrid mode"));
+        }
 
         let samples = usize::from(packet.frame_samples());
         let len = packet.frames().len() * samples;
@@ -91,9 +92,11 @@ impl Decoder {
             let mut out = [left, right];
             let out = &mut out[..self.lanes];
             let outcome = self.stream.decode(frame, &packet, out, self.gain);
-            self.range = outcome.state;
-            if outcome.is_damaged {
-                block.damaged += samples;
+            self.range = outcome.map_or(0, |outcome| outcome.state);
+            match outcome {
+                Some(outcome) if outcome.is_damaged => block.damaged += samples,
+                Some(_) => {}
+                None => block.concealed += samples,
             }
             for (channel, source) in block.samples.chunks_exact_mut(len).zip(&self.sources) {
                 if let Some(source) = *source {
@@ -106,7 +109,7 @@ impl Decoder {
     }
 
     /// A number that the encoder had as well after the last frame, unless something went wrong. It is 0 before the
-    /// first one.
+    /// first one, and if the last one was empty.
     ///
     /// Test files for decoders have it for each packet. Files to play don't.
     #[must_use]

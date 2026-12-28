@@ -6,6 +6,7 @@
 use core::array;
 use core::ops::{BitAnd, Shl, Shr};
 
+use super::MOST_PART;
 use super::fixed::{high, inverse, limit, low, low_half, root, round, round_product, scale};
 use super::tables::{COSINES, Codebook, LSF_EXTRA};
 use crate::range::RangeDecoder;
@@ -43,6 +44,33 @@ struct Precise {
 }
 
 impl Lsf {
+    /// Frequencies with the same distance between all of them, which make a filter that does nothing.
+    pub(super) const fn even(order: usize) -> Self {
+        let step = if order == MOST_ORDER { 1927 } else { 2978 };
+        let mut values = [0; MOST_ORDER];
+        let mut value = 0;
+        let mut index = 0;
+        while index < order {
+            value += step;
+            values[index] = value;
+            index += 1;
+        }
+        Self { order, values }
+    }
+
+    /// How many there are.
+    pub(super) const fn order(&self) -> usize {
+        self.order
+    }
+
+    /// Moves them a quarter of the way to other ones.
+    pub(super) fn approach(&mut self, other: &Self) {
+        for (value, other) in self.values.iter_mut().zip(&other.values) {
+            let distance = i32::from(*other) - i32::from(*value);
+            *value += low_half(scale(distance, 16348));
+        }
+    }
+
     /// Reads those of a frame.
     pub(super) fn read(range: &mut RangeDecoder, book: &Codebook, is_voiced: bool) -> Self {
         let first = usize::from(range.symbol(&book.first[usize::from(is_voiced)], 8));
@@ -254,7 +282,7 @@ impl Precise {
         }
 
         for step in 1..=16 {
-            if filter.is_stable() {
+            if filter.inverse_gain() > 0 {
                 break;
             }
             self.damp((1 << 16) - 1_i32.shl(step));
@@ -281,22 +309,29 @@ impl Precise {
 }
 
 impl Filter {
-    /// Whether its output stays small, if what goes in does. To be sure, this has to be so by some margin.
-    fn is_stable(&self) -> bool {
+    /// Expects nothing.
+    pub(super) const OFF: Self = Self {
+        order: 0,
+        values: [0; MOST_ORDER],
+    };
+
+    /// By how much the energy of what goes in is less than that of what comes out, Q30. It is 0 if that may grow without
+    /// limits. To be sure, this is so by some margin.
+    pub(super) fn inverse_gain(&self) -> i32 {
         /// 0.99975 in Q24.
         const MOST: i32 = 16_773_022;
         /// One 10,000th in Q30.
         const LEAST_GAIN: i32 = 107_374;
 
         if self.values.iter().copied().map(i32::from).sum::<i32>() >= 4096 {
-            return false;
+            return 0;
         }
         // Takes off one coefficient after the other, and tells what the others were without it, Q24.
         let mut values = self.values.map(|value| i32::from(value) * 4096);
         let mut gain = 1 << 30;
         for last in (0..self.order).rev() {
             if values[last].abs() > MOST {
-                return false;
+                return 0;
             }
             let reflection = -(values[last] * 128);
             let kept = (1 << 30) - high(reflection, reflection);
@@ -309,12 +344,44 @@ impl Filter {
                 let other = low(round_product(old[last - 1 - index], reflection, 31));
                 let part = round_product(old[index].saturating_sub(other), factor, bits);
                 let Ok(part) = part.try_into() else {
-                    return false;
+                    return 0;
                 };
                 *value = part;
             }
         }
-        gain >= LEAST_GAIN
+        if gain < LEAST_GAIN { 0 } else { gain }
+    }
+
+    /// Makes each coefficient smaller by this factor once more than the one before it, Q16.
+    pub(super) fn damp(&mut self, factor: i32) {
+        let mut power = factor;
+        for value in &mut self.values[..self.order] {
+            *value = low_half(round(power * i32::from(*value), 16));
+            power += round(power * (factor - (1 << 16)), 16);
+        }
+    }
+
+    /// Makes up to 5 ms of sound: adds what the filter expects to `values`, Q14, and applies the gain, Q16. `last` has the
+    /// last samples before the gain.
+    pub(super) fn run(
+        &self,
+        last: &mut [i32; MOST_ORDER],
+        values: &[i32],
+        gain: i32,
+        out: &mut [i16],
+    ) {
+        const MIN: i32 = i32::MIN / 16;
+        const MAX: i32 = i32::MAX / 16;
+
+        let mut all = [0; MOST_ORDER + MOST_PART];
+        all[..MOST_ORDER].copy_from_slice(last);
+        for (index, (value, out)) in (MOST_ORDER..).zip(values.iter().zip(&mut *out)) {
+            let expected = self.expect(&all[..index]);
+            // Only damaged frames get that far. The code in RFC 6716 has an overflow there, so this is as in libopus.
+            all[index] = value.saturating_add(expected.clamp(MIN, MAX) * 16);
+            *out = limit(round(scale(all[index], gain.shr(6_u32)), 8));
+        }
+        last.copy_from_slice(&all[out.len()..][..MOST_ORDER]);
     }
 
     /// How many samples it looks at.
@@ -323,7 +390,7 @@ impl Filter {
     }
 
     /// What it expects after these samples, of which it looks at the last. The result has 4 bits less after the point.
-    pub(super) fn expect(&self, before: &[i32]) -> i32 {
+    fn expect(&self, before: &[i32]) -> i32 {
         let values = &self.values[..self.order];
         // Half of the order, as each product is rounded down.
         let start = if self.order == 16 { 8 } else { 5 };

@@ -15,6 +15,9 @@ pub struct Block {
 
     /// For [`Block::damaged`].
     pub(crate) damaged: usize,
+
+    /// For [`Block::concealed`].
+    pub(crate) concealed: usize,
 }
 
 impl Block {
@@ -25,6 +28,7 @@ impl Block {
             samples: Vec::new(),
             len: 0,
             damaged: 0,
+            concealed: 0,
         }
     }
 
@@ -49,6 +53,16 @@ impl Block {
         self.damaged
     }
 
+    /// How many samples of each channel are made up, because their frames were empty.
+    ///
+    /// Encoders leave frames empty while there is little to hear, and programs that pass packets on can do so for those
+    /// that got lost. The sound first goes on much like it was. Then it turns into noise, which gets quieter until it is
+    /// as loud as the background was.
+    #[must_use]
+    pub const fn concealed(&self) -> usize {
+        self.concealed
+    }
+
     /// The samples of a channel, counted from 0. Empty if there is no such channel.
     ///
     /// The loudest that can be played is from -1 to 1. Some may be a little beyond that, and those of damaged packets
@@ -69,6 +83,7 @@ impl Block {
     pub(crate) fn start(&mut self, channels: usize, len: usize) {
         self.len = len;
         self.damaged = 0;
+        self.concealed = 0;
         self.samples.clear();
         self.samples.resize(channels * len, 0.0);
     }

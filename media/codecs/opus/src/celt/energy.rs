@@ -31,6 +31,9 @@ impl Levels {
     /// For nothing to hear.
     pub(super) const SILENCE: Self = Self([[-28.0; BANDS]; MOST_CHANNELS]);
 
+    /// For the usual loudness.
+    pub(super) const USUAL: Self = Self([[0.0; BANDS]; MOST_CHANNELS]);
+
     /// Reads by how many whole steps of 6 dB the levels differ from what those of the last frame, in `self`, and of
     /// the bands below make likely.
     pub(super) fn read(&mut self, range: &mut RangeDecoder, shape: &Shape, is_alone: bool) {
@@ -101,6 +104,47 @@ impl Levels {
                     levels[band] += step / float(2 << bits);
                 }
                 left -= needed;
+            }
+        }
+    }
+
+    /// Makes these bands of the first channels quieter by `step`, but not more than `lowest`.
+    pub(super) fn lower(
+        &mut self,
+        channels: usize,
+        bands: &Range<usize>,
+        step: f32,
+        lowest: &Self,
+    ) {
+        for (levels, lowest) in self.0.iter_mut().zip(&lowest.0).take(channels) {
+            for band in bands.clone() {
+                levels[band] = lowest[band].max(levels[band] - step);
+            }
+        }
+    }
+
+    /// Makes them safe to read those of a frame from after as many others as `missing` were, as they are not what the
+    /// encoder had. `last` has those of the last two frames that were there.
+    pub(super) fn recover(&mut self, last: &[Self; 2], shape: &Shape, missing: i32) {
+        // Short frames are more different from each other.
+        let margin = match shape.size {
+            0 => 1.5,
+            1 => 0.5,
+            _ => 0.0,
+        };
+        for (channel, levels) in self.0.iter_mut().enumerate() {
+            for band in shape.bands.clone() {
+                let level = levels[band];
+                let [one, two] = [0, 1].map(|index: usize| last[index].0[channel][band]);
+                let safe = if level < one.max(two) {
+                    // It gets quieter, so go on with that.
+                    let step = (one - level).max(0.5 * (two - level)).min(2.0);
+                    let step = float(1 + missing) * step;
+                    (level - step.max(0.0)).max(-20.0)
+                } else {
+                    level.min(one).min(two)
+                };
+                levels[band] = safe - margin;
             }
         }
     }

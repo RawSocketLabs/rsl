@@ -3,7 +3,7 @@
 use core::array;
 use core::ops::{BitAnd, Shl, Shr};
 
-use super::fixed::scale;
+use super::fixed::{random, scale};
 use super::lsf::Lsf;
 use super::pulses::Pulses;
 use super::tables::{
@@ -85,6 +85,9 @@ pub(super) enum Link {
 }
 
 impl Kind {
+    /// One without anything to hear.
+    pub(super) const NONE: Self = Self(0);
+
     fn read(range: &mut RangeDecoder, is_active: bool) -> Self {
         Self(if is_active {
             2 + range.symbol(&KINDS_ACTIVE, 8)
@@ -160,7 +163,7 @@ impl Frame {
         let mut seed = i32::from(self.seed);
         pulses.map(|pulse| {
             let pulse = i32::from(pulse);
-            seed = seed.wrapping_mul(196_314_165).wrapping_add(907_633_515);
+            seed = random(seed);
             // Pulses are a little nearer to 0 than they say, as small ones are more likely.
             let value = pulse * (1 << 14) + (self.kind.offset() - 80 * pulse.signum()) * 16;
             let value = if seed < 0 { -value } else { value };
@@ -220,6 +223,15 @@ impl Gains {
 }
 
 impl Pitch {
+    /// Repeats a quarter of what the frame itself had this many samples before, and nothing from before the frame.
+    pub(super) const fn faint(lag: usize) -> Self {
+        Self {
+            lags: [lag; MOST_PARTS],
+            filters: [[0, 0, 32, 0, 0]; MOST_PARTS],
+            scale: 0,
+        }
+    }
+
     /// Reads all that comes after the `lag` of the frame.
     fn read(range: &mut RangeDecoder, rate: Rate, parts: usize, link: Link, lag: i16) -> Self {
         let contour = Self::read_contour(range, rate, parts);
