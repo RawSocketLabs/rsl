@@ -5,7 +5,6 @@ use std::time::Duration;
 
 use media_flac::{FrameHeader, Number, StreamInfo};
 use media_types::Clock;
-use media_wav::WriteError as WavError;
 
 use crate::exact::Exact;
 use crate::{ErrorKind, Refusal};
@@ -207,7 +206,7 @@ impl Timeline {
             return Err(ErrorKind::refused(None, Refusal::Changes { at }));
         }
         if format.rate == 0 {
-            return Err(ErrorKind::refused(None, WavError::Format("rate")));
+            return Err(ErrorKind::refused(None, Refusal::Rate));
         }
         self.run = Some(Run {
             format,

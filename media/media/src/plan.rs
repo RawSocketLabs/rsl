@@ -255,6 +255,13 @@ pub enum Caveat {
         track: u32,
     },
 
+    /// A track does not say which speakers its channels are for. A FLAC file that does not say so either has them
+    /// for the usual ones, so that is how the new one is played.
+    SpeakersAssumed {
+        /// The track.
+        track: u32,
+    },
+
     /// A track is put together from others, such as the pictures for each eye, and not all of those are in the
     /// new file.
     Incomplete {
@@ -328,7 +335,7 @@ impl Plan<Container> {
             (Stored::Matroska(stored), Container::WebM) if format == Format::WebM => {
                 Self::of_matroska(selection, stored, None, to)
             }
-            (_, Container::Wav) => Err(ErrorKind::NeedsConversion),
+            (_, Container::Wav | Container::Flac) => Err(ErrorKind::NeedsConversion),
             _ => Err(ErrorKind::OtherFormat(format)),
         };
         plan.map_err(|kind| Error::new(Action::Copy, source.origin().name(), kind))

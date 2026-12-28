@@ -289,7 +289,7 @@ fn one_track_of_sound_is_converted() {
     for (options, reason) in [
         (
             &[][..],
-            "it has several tracks of sound, of which a .wav file can only have one: 1, 2. Choose one with --track",
+            "it has several tracks of sound, of which the new file can only have one: 1, 2. Choose one with --track",
         ),
         (
             &["--track", "0"],

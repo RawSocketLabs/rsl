@@ -64,9 +64,9 @@
 //!
 //! # Convert
 //!
-//! Sound that is stored without loss can become a WAV file, which has the same samples as they are. That is what
-//! FLAC files have, WAV files of whole numbers without compression, and the FLAC and PCM
-//! tracks of all the others:
+//! Sound that is stored without loss can become a WAV file, which has the samples as they are, or a FLAC file, which
+//! takes less space for the same ones. That is what FLAC files have, WAV files of whole numbers without compression,
+//! and the FLAC and PCM tracks of all the others:
 //!
 //! ```
 //! # fn main() -> Result<(), Box<dyn std::error::Error>> {
@@ -80,7 +80,7 @@
 //! ```
 //!
 //! From a file with several tracks of sound, [`Source::keep`] chooses one. [`Source::convert`] says what it does
-//! about damage, and about sound that starts late. A part of a WAV file is made in the same way, with
+//! about damage, and about sound that starts late. A part of a WAV or FLAC file is made in the same way, with
 //! [`Source::range`].
 //!
 //! # Three levels of detail
@@ -99,8 +99,8 @@
 //! - MP4, Matroska and `WebM` files can become one another, except that a Matroska file can't become a `WebM`
 //!   one yet. A `QuickTime` file can become a Matroska one. Nothing else can become a `QuickTime` file. Only a new
 //!   MP4 file can have fragments.
-//! - Only FLAC and whole numbers without compression can be converted, and only to WAV: no AAC or Opus yet, and no
-//!   floating point. Names, languages and other metadata are left behind.
+//! - Only FLAC and whole numbers without compression can be converted, and only to WAV or FLAC: no AAC or Opus yet,
+//!   and no floating point. Names, languages and other metadata are left behind.
 //! - A FLAC file can only be converted. It has to start with `fLaC`, or an ID3 tag before that, and frames that are
 //!   out of order are refused. So are files that were joined without numbering their frames anew.
 //! - Opening a Matroska or `WebM` file reads up to its first frame and no further. So the lengths and

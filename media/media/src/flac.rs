@@ -153,7 +153,11 @@ impl Flac {
 
     /// The only track, as the start of the file has it.
     pub(crate) fn describe(&self) -> Track {
-        let info = &self.info;
+        Self::track(&self.info)
+    }
+
+    /// The only track of a file that says this about its frames.
+    pub(crate) fn track(info: &StreamInfo) -> Track {
         let samples = info.samples.filter(|_| info.rate > 0);
         let length = samples.map(|samples| Span::new(samples, Clock::per_second(info.rate)));
         Track {

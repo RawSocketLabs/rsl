@@ -9,7 +9,6 @@ use std::time::Duration;
 
 use crypto_legacy::digest::md5::Md5;
 use media::media_types::{Clock, Span};
-use media::media_wav::WriteError as WavError;
 use media::{
     Action, Caveat, Codec, Container, Conversion, ErrorKind, Kind, Length, Note, Refusal, Source,
     Stored,
@@ -542,7 +541,7 @@ fn what_can_not_be_told_is_refused() {
 
     file.rate = 0;
     let silent = [file.frame(Number::Frame(0), &[&count(0, 100)])];
-    let expected = Refusal::Wav(WavError::Format("rate"));
+    let expected = Refusal::Rate;
     assert_eq!(refusal(&file.of(&silent)), expected);
 }
 
@@ -830,7 +829,7 @@ fn only_what_is_possible_is_done() {
         matches!(error.kind, ErrorKind::OtherConversion),
         "{error:?}"
     );
-    let expected = "only .wav files can be made by converting yet";
+    let expected = "only .wav and .flac files can be made by converting yet";
     assert_eq!(error.kind.to_string(), expected);
 
     let file = FlacFile::new();

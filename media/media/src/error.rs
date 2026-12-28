@@ -122,7 +122,7 @@ pub enum ErrorKind {
     /// It has several tracks of sound, or that many were asked for, and the new file can only have one. These are
     /// their indices.
     #[error(
-        "it has several tracks of sound, of which a .wav file can only have one: {}",
+        "it has several tracks of sound, of which the new file can only have one: {}",
         .0.iter().map(u32::to_string).collect::<Vec<_>>().join(", ")
     )]
     SeveralTracks(Vec<u32>),
@@ -176,7 +176,7 @@ pub enum ErrorKind {
 
     /// The name does not say what kind of file it is to be.
     #[error(
-        "its name has to end in .mp4, .m4a, .m4b, .m4v, .mov, .mkv, .mka, .mks, .mk3d, .webm, .weba or .wav"
+        "its name has to end in .mp4, .m4a, .m4b, .m4v, .mov, .mkv, .mka, .mks, .mk3d, .webm, .weba, .wav or .flac"
     )]
     UnknownName,
 
@@ -186,18 +186,18 @@ pub enum ErrorKind {
         Format::QuickTime { .. } => "from QuickTime, only .mov and .mkv can be made yet",
         Format::Matroska => "from Matroska, .mov and .webm can't be made yet",
         Format::WebM => "from WebM, .mov can't be made yet",
-        Format::Flac => "from FLAC, only .wav can be made yet",
-        Format::Wav => "from WAV, only another .wav can be made yet, by converting",
+        Format::Flac => "from FLAC, only .flac and .wav can be made yet, by converting",
+        Format::Wav => "from WAV, only .flac and .wav can be made yet, by converting",
     })]
     OtherFormat(Format),
 
-    /// A WAV file was planned as a copy, and nothing can be copied into one yet. See
+    /// A WAV or FLAC file was planned as a copy, and nothing can be copied into one yet. See
     /// [`Source::convert`](crate::Source::convert).
-    #[error("a .wav file can't be made by copying yet, only by converting")]
+    #[error(".wav and .flac files can't be made by copying yet, only by converting")]
     NeedsConversion,
 
     /// It can't be converted into that kind of file yet.
-    #[error("only .wav files can be made by converting yet")]
+    #[error("only .wav and .flac files can be made by converting yet")]
     OtherConversion,
 }
 
@@ -271,6 +271,14 @@ pub enum Refusal {
     /// A WAV file can't say what its samples are, or how many.
     #[error(transparent)]
     Wav(#[from] media_wav::WriteError),
+
+    /// A FLAC file can't.
+    #[error(transparent)]
+    Flac(#[from] media_flac::EncodeError),
+
+    /// It does not say how many samples a second has, or that there are none, or a fraction of one too.
+    #[error("it does not state its rate as a whole number of samples a second")]
+    Rate,
 
     /// More of it is missing than is there, up to the end of what was asked for. Or it takes too long to look for what can be decoded.
     #[error("too much of it is damaged")]

@@ -130,7 +130,12 @@ fn silent(samples: usize) -> Vec<i32> {
 
 /// A Matroska file with one track of sound: its codec and other elements about it, its rate and depth, and when each
 /// packet starts.
-fn matroska(codec: &str, about: &[u8], (rate, bits): (f64, u8), blocks: &[(u16, &[u8])]) -> Clip {
+pub(crate) fn matroska(
+    codec: &str,
+    about: &[u8],
+    (rate, bits): (f64, u8),
+    blocks: &[(u16, &[u8])],
+) -> Clip {
     let audio = [
         element(&[0xB5], &rate.to_be_bytes()),
         element(&[0x9F], &[2]),
@@ -582,7 +587,7 @@ fn only_one_track_of_sound_can_be_converted() {
         panic!("{error:?}");
     };
     assert_eq!(tracks, &[1, 2]);
-    let expected = "it has several tracks of sound, of which a .wav file can only have one: 1, 2";
+    let expected = "it has several tracks of sound, of which the new file can only have one: 1, 2";
     assert_eq!(error.kind.to_string(), expected);
     // One that is not played by default is there for whoever asks for it.
     for (index, len, caveats) in [
@@ -1544,10 +1549,10 @@ fn a_range_does_not_need_the_first_frame() {
     assert_eq!(conversion.caveats(), []);
 }
 
-/// WAV files count whole samples in a second.
+/// New files count whole samples in a second.
 #[test]
 fn a_rate_with_a_fraction_is_refused() {
     let clip = matroska("A_PCM/INT/LIT", &[], (47_952.048, 16), &[(0, &[1; 400])]);
-    let expected = Refusal::from(media::media_wav::WriteError::Format("rate"));
+    let expected = Refusal::Rate;
     assert_eq!(refusal(&clip), (Some(0), expected));
 }

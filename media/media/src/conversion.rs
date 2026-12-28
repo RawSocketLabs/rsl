@@ -1,5 +1,6 @@
 //! A new file whose sound is stored in another way than that of its source.
 
+mod form;
 mod frames;
 mod pcm;
 mod sequence;
@@ -12,10 +13,11 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use crypto_legacy::digest::md5::Md5;
-use media_flac::ChannelMask;
-use media_types::{Clock, Packing, Span};
-use media_wav::{Format as WavFormat, Layout, WriteError as WavError};
+use media_flac::{ChannelMask, StreamInfo};
+use media_types::{Clock, Span};
+use media_wav::Format as WavFormat;
 
+use self::form::{Form, Maker};
 use self::frames::Frames;
 use self::sequence::{Coding, Player, Sequence};
 use self::timeline::{Format as Samples, Piece, Timeline};
@@ -26,8 +28,8 @@ use crate::origin::{Origin, Reading};
 use crate::scan::Scan;
 use crate::splice::{FromMatroska, Splice};
 use crate::{
-    Action, Caveat, Codec, Container, Error, ErrorKind, Flac, Kind, Length, Matroska, Mp4, Note,
-    Refusal, Selection, Setup, Sound, Source, Stored, Track, Wav,
+    Action, Caveat, Container, Error, ErrorKind, Flac, Kind, Matroska, Mp4, Note, Refusal,
+    Selection, Source, Stored, Track, Wav,
 };
 
 /// A new file that is worked out to the last sample and not written yet, with sound that is decoded for it.
@@ -49,7 +51,7 @@ pub struct Conversion<To = PathBuf> {
     /// Size of the source.
     len: u64,
 
-    layout: Layout,
+    form: Form,
     track: Track,
     range: Option<Range<Duration>>,
 
@@ -131,19 +133,19 @@ impl Playing<'_> {
         }
     }
 
-    /// Puts these of the samples that were decoded last into `buffer`, as `layout` has them.
+    /// Has `maker` put these of the samples that were decoded last into `buffer`.
     fn put(
         &self,
         taken: Range<usize>,
-        layout: &Layout,
+        maker: &mut Maker,
         buffer: &mut Vec<u8>,
-    ) -> Result<(), WavError> {
+    ) -> Result<(), ErrorKind> {
         match self {
             Self::File(playback) => {
                 let channels = playback.frames.block().channels();
-                layout.put(channels.map(|samples| &samples[taken.clone()]), buffer)
+                maker.put(channels.map(|samples| &samples[taken.clone()]), buffer)
             }
-            Self::Track(player) => layout.put(player.channels(taken), buffer),
+            Self::Track(player) => maker.put(player.channels(taken), buffer),
         }
     }
 
@@ -289,17 +291,17 @@ impl Conversion<Container> {
     /// Works out the part of a file that `selection` says.
     pub(crate) fn new(selection: &Selection<'_>, to: Container) -> Result<Self, Error> {
         let source = selection.source();
-        let conversion = match (source.stored(), to) {
-            (Stored::Flac(stored), Container::Wav) => Self::of_flac(selection, stored),
-            (Stored::Mp4(stored), Container::Wav) => Self::of_mp4(selection, stored),
-            (Stored::Matroska(stored), Container::Wav) => Self::of_matroska(selection, stored),
-            (Stored::Wav(stored), Container::Wav) => Self::of_wav(selection, stored),
-            _ => Err(ErrorKind::OtherConversion),
+        let conversion = match source.stored() {
+            _ if !Form::is_made(to) => Err(ErrorKind::OtherConversion),
+            Stored::Flac(stored) => Self::of_flac(selection, stored, to),
+            Stored::Mp4(stored) => Self::of_mp4(selection, stored, to),
+            Stored::Matroska(stored) => Self::of_matroska(selection, stored, to),
+            Stored::Wav(stored) => Self::of_wav(selection, stored, to),
         };
         conversion.map_err(|kind| Error::new(Action::Convert, source.origin().name(), kind))
     }
 
-    fn of_flac(selection: &Selection<'_>, stored: &Flac) -> Result<Self, ErrorKind> {
+    fn of_flac(selection: &Selection<'_>, stored: &Flac, to: Container) -> Result<Self, ErrorKind> {
         let source = selection.source();
         // There is only one track, which has to be among those that are asked for.
         selection.indices()?;
@@ -312,16 +314,15 @@ impl Conversion<Container> {
         let caveats = playback.caveats(source, stored, &found);
         let timeline = &playback.timeline;
         let samples = timeline.format().ok_or(ErrorKind::NoFrames)?;
-        let layout = Layout::new(Self::wav(stored, samples), timeline.taken());
-        let layout = layout.map_err(|error| ErrorKind::refused(None, error))?;
+        let form = Form::new(to, Self::samples(stored, samples), timeline.taken())?;
         Ok(Self {
-            to: Container::Wav,
+            to,
             from: from.clone(),
             new: Origin::Planned(None),
             sound: Stretch::File(stored.clone(), asked),
             len,
-            layout,
-            track: Self::describe(&layout),
+            form,
+            track: form.track(),
             range: asked.and_then(|_| timeline.range()),
             to_end: playback.frames.has_ended || timeline.is_at_end(),
             caveats,
@@ -329,7 +330,7 @@ impl Conversion<Container> {
     }
 
     /// The sound of an MP4 or `QuickTime` file.
-    fn of_mp4(selection: &Selection<'_>, stored: &Mp4) -> Result<Self, ErrorKind> {
+    fn of_mp4(selection: &Selection<'_>, stored: &Mp4, to: Container) -> Result<Self, ErrorKind> {
         let source = selection.source();
         let index = Self::choose(selection)?;
         let entries = &stored.tracks[index as usize].entries;
@@ -339,18 +340,16 @@ impl Conversion<Container> {
         let codings = codings.collect();
         let lost = Self::left_out(source);
         let splice = Splice::of_mp4(stored, source.tracks(), source.size());
-        Self::of_track(
-            selection,
-            index,
-            codings,
-            &splice,
-            source.is_damaged(),
-            lost,
-        )
+        let is_damaged = source.is_damaged();
+        Self::of_track(selection, index, codings, &splice, is_damaged, lost, to)
     }
 
     /// The sound of a Matroska or `WebM` file.
-    fn of_matroska(selection: &Selection<'_>, stored: &Matroska) -> Result<Self, ErrorKind> {
+    fn of_matroska(
+        selection: &Selection<'_>,
+        stored: &Matroska,
+        to: Container,
+    ) -> Result<Self, ErrorKind> {
         let source = selection.source();
         let index = Self::choose(selection)?;
         let refused = |reason| ErrorKind::refused(Some(index), reason);
@@ -374,7 +373,7 @@ impl Conversion<Container> {
         let lost = trailing.into_iter().chain(lost).collect();
         let splice = laid_out.splice(source);
         let is_damaged = is_damaged || source.is_damaged();
-        Self::of_track(selection, index, codings, &splice, is_damaged, lost)
+        Self::of_track(selection, index, codings, &splice, is_damaged, lost, to)
     }
 
     /// What was noted of the source and is not in the new file, if that is not said in another way.
@@ -388,7 +387,7 @@ impl Conversion<Container> {
     }
 
     /// The samples of a WAV file. All are as long as each other, so nothing has to be decoded to find them.
-    fn of_wav(selection: &Selection<'_>, stored: &Wav) -> Result<Self, ErrorKind> {
+    fn of_wav(selection: &Selection<'_>, stored: &Wav, to: Container) -> Result<Self, ErrorKind> {
         let source = selection.source();
         // There is only one track, which has to be among those that are asked for.
         selection.indices()?;
@@ -408,8 +407,7 @@ impl Conversion<Container> {
         from.open()?;
 
         let sequence = Sequence::of_samples(coding, data.body.start, taken.clone());
-        let layout = Layout::new(sequence.format, sequence.samples);
-        let layout = layout.map_err(|error| ErrorKind::refused(None, error))?;
+        let form = Form::new(to, sequence.format, sequence.samples)?;
         let time = |sample| Exact::new(sample, Clock::per_second(rate)).map(Exact::duration);
         let range = time(taken.start).zip(time(taken.end));
         let (start, end) = range.ok_or(ErrorKind::TimeRange)?;
@@ -427,15 +425,17 @@ impl Conversion<Container> {
             counted,
             stored: sequence.format.bits,
         }));
+        let is_assumed = form.assumes_speakers();
+        caveats.extend(is_assumed.then_some(Caveat::SpeakersAssumed { track: 0 }));
         caveats.extend(Self::left_out(source));
         Ok(Self {
-            to: Container::Wav,
+            to,
             from: from.clone(),
             new: Origin::Planned(None),
-            track: Self::describe(&layout),
+            track: form.track(),
             sound: Stretch::Track(sequence),
             len: source.size(),
-            layout,
+            form,
             range: selection.range.map(|_| start..end),
             to_end: taken.end == there,
             caveats,
@@ -464,6 +464,7 @@ impl Conversion<Container> {
         splice: &Splice<'_>,
         is_damaged: bool,
         lost: Vec<Caveat>,
+        to: Container,
     ) -> Result<Self, ErrorKind> {
         let source = selection.source();
         let (from, len) = (source.origin(), source.size());
@@ -476,8 +477,8 @@ impl Conversion<Container> {
         // If the source was changed meanwhile, that explains whatever went wrong.
         from.open()?;
         let (sequence, found) = made.map_err(|kind| kind.of_track(index))?;
-        let layout = Layout::new(sequence.format, sequence.samples);
-        let layout = layout.map_err(|error| ErrorKind::refused(Some(index), error))?;
+        let form = Form::new(to, sequence.format, sequence.samples);
+        let form = form.map_err(|kind| kind.of_track(index))?;
         let range = cut.map(|cut| splice.range(cut, &[index])).transpose()?;
         let (range, to_end) = range.unzip();
 
@@ -496,6 +497,8 @@ impl Conversion<Container> {
         }));
         caveats.extend((!is_enabled).then_some(Caveat::Disabled { track: index }));
         found.tell(index, sequence.format.rate, &mut caveats);
+        let is_assumed = form.assumes_speakers();
+        caveats.extend(is_assumed.then_some(Caveat::SpeakersAssumed { track: index }));
         let track = &tracks[index as usize];
         let described = [
             (track.name.is_some(), "track name"),
@@ -515,21 +518,21 @@ impl Conversion<Container> {
         }
         caveats.extend((more > 0).then_some(Caveat::More { count: more }));
         Ok(Self {
-            to: Container::Wav,
+            to,
             from: from.clone(),
             new: Origin::Planned(None),
-            track: Self::describe(&layout),
+            track: form.track(),
             sound: Stretch::Track(sequence),
             len,
-            layout,
+            form,
             range,
             to_end: to_end.unwrap_or(false),
             caveats,
         })
     }
 
-    /// What a WAV file says about samples like these.
-    fn wav(stored: &Flac, samples: Samples) -> WavFormat {
+    /// What a new file is to say about samples like these.
+    fn samples(stored: &Flac, samples: Samples) -> WavFormat {
         let told = stored
             .speakers
             .filter(|_| samples.channels == stored.info.channels);
@@ -539,35 +542,6 @@ impl Conversion<Container> {
             channels: samples.channels.into(),
             bits: samples.bits,
             speakers: speakers.map(|speakers| speakers.0),
-        }
-    }
-
-    /// The only track of the new file.
-    fn describe(layout: &Layout) -> Track {
-        let format = layout.format();
-        let length = Span::new(layout.samples(), Clock::per_second(format.rate));
-        Track {
-            index: 0,
-            kind: Kind::Audio,
-            setups: vec![Setup {
-                codec: Codec::Pcm,
-                // How the header numbers it.
-                stored_name: "0x0001".into(),
-                codec_string: None,
-                packing: Packing::Whole,
-                external: false,
-                picture: None,
-                sound: Some(Sound {
-                    rate: Some(format.rate.into()),
-                    channels: format.channels.into(),
-                    bits: Some(format.bits.into()),
-                }),
-            }],
-            language: None,
-            name: None,
-            start: None,
-            length: Some(Length::Counted(length)),
-            frame_rate: None,
         }
     }
 
@@ -585,7 +559,7 @@ impl Conversion<Container> {
             from: self.from,
             sound: self.sound,
             len: self.len,
-            layout: self.layout,
+            form: self.form,
             track: self.track,
             range: self.range,
             to_end: self.to_end,
@@ -600,8 +574,12 @@ impl Conversion<Container> {
     /// # Errors
     /// If the source was changed since it was opened, or something can't be read or written. `out` may have some
     /// of the file by then. Whether the source was changed while this was reading it is only known at the end.
+    ///
+    /// A FLAC file has a checksum of its sound at the start, and how large its frames are. Both are only known at the
+    /// end, when `out` is past that, so they are left out here. [`Conversion::run`] puts them in.
     pub fn write(&self, out: impl Write) -> Result<(), Error> {
-        self.copy(out, self.new.name())
+        // What is only known now can't be put at the start any more.
+        self.copy(out, self.new.name()).map(|_| ())
     }
 }
 
@@ -612,10 +590,10 @@ impl<To> Conversion<To> {
         &self.track
     }
 
-    /// Size of the new file in bytes, if that is known before it is made.
+    /// Size of the new file in bytes, if that is known before it is made. That of a FLAC file is not.
     #[must_use]
     pub fn size(&self) -> Option<u64> {
-        Some(self.layout.size())
+        self.form.size()
     }
 
     /// What time of the source it plays, if only part of it was asked for. That is to the nearest sample, and here
@@ -633,15 +611,12 @@ impl<To> Conversion<To> {
 
     /// What kind of file it is, for people.
     pub(crate) fn kind(&self) -> &'static str {
-        if self.layout.start().starts_with(b"RF64") {
-            "WAV, RF64"
-        } else {
-            "WAV"
-        }
+        self.form.name()
     }
 
-    /// Writes the whole file to `out`, which errors call `to`.
-    fn copy(&self, mut out: impl Write, to: &Path) -> Result<(), Error> {
+    /// Writes the whole file to `out`, which errors call `to`. For a FLAC file it also gives what belongs at
+    /// [`StreamInfo::AT`], where only what was known beforehand is.
+    fn copy(&self, mut out: impl Write, to: &Path) -> Result<Option<[u8; 34]>, Error> {
         let writing = |error: io::Error| Error::new(Action::Write, to, error);
         let reading = |kind: ErrorKind| {
             // All of it could be read and converted before.
@@ -656,17 +631,17 @@ impl<To> Conversion<To> {
         let changed = || reading(ErrorKind::Changed);
         let source = self.from.open().map_err(reading)?;
         let mut playing = self.sound.play(self.len, source);
-        let mut buffer = self.layout.start();
+        let mut buffer = Vec::new();
+        let mut maker = self.form.make(&mut buffer).map_err(reading)?;
         while let Some(piece) = playing.next().map_err(reading)? {
             // The header says how many there are, so there can't be more.
-            if playing.taken() > self.layout.samples() {
+            if playing.taken() > self.form.samples() {
                 return Err(changed());
             }
             let mut silence = piece.silence;
             while silence > 0 {
                 let part = usize::try_from(silence).map_or(BUFFER, |left| left.min(BUFFER));
-                let put = self.layout.put_silence(part, &mut buffer);
-                put.map_err(|_| changed())?;
+                maker.put_silence(part, &mut buffer).map_err(reading)?;
                 out.write_all(&buffer).map_err(writing)?;
                 buffer.clear();
                 silence -= part as u64;
@@ -675,20 +650,21 @@ impl<To> Conversion<To> {
             if piece.taken.is_empty() {
                 continue;
             }
-            let put = playing.put(piece.taken, &self.layout, &mut buffer);
-            put.map_err(|_| changed())?;
+            let put = playing.put(piece.taken, &mut maker, &mut buffer);
+            put.map_err(reading)?;
             if buffer.len() >= BUFFER {
                 out.write_all(&buffer).map_err(writing)?;
                 buffer.clear();
             }
         }
-        if playing.taken() != self.layout.samples() {
+        if playing.taken() != self.form.samples() {
             return Err(changed());
         }
-        buffer.extend(self.layout.end());
+        let info = maker.finish(&mut buffer).map_err(reading)?;
         out.write_all(&buffer).map_err(writing)?;
         out.flush().map_err(writing)?;
-        self.from.check(playing.reading()).map_err(reading)
+        self.from.check(playing.reading()).map_err(reading)?;
+        Ok(info)
     }
 }
 
@@ -707,7 +683,9 @@ impl Conversion {
     /// be read or written. It can be run again then.
     pub fn run(&self) -> Result<(), Error> {
         let new = NewFile::at(&self.to)?;
-        self.copy(new.file(), &self.to)?;
+        if let Some(info) = self.copy(new.file(), &self.to)? {
+            new.put_at(StreamInfo::AT as u64, &info)?;
+        }
         new.keep()
     }
 }

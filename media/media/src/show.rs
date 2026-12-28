@@ -379,6 +379,10 @@ impl fmt::Display for Caveat {
                 f,
                 "color range assumed: track {track} does not say whether it is limited or full, and the new file says limited"
             ),
+            Self::SpeakersAssumed { track } => write!(
+                f,
+                "speakers assumed: track {track} does not say which its channels are for, and the new file plays them on the usual ones"
+            ),
             Self::Incomplete { track } => write!(
                 f,
                 "incomplete: track {track} is put together from tracks that are left out"

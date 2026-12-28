@@ -5,7 +5,7 @@ use std::io::{Seek, SeekFrom, Write};
 use std::time::{Duration, SystemTime};
 
 use media::media_types::{Clock, Span};
-use media::media_wav::{Code, Error as WavFault, ErrorKind as Wrong, WriteError as WavError};
+use media::media_wav::{Code, Error as WavFault, ErrorKind as Wrong};
 use media::{
     Caveat, Codec, Container, Coverage, ErrorKind, Fault, Format, Length, Note, Refusal, Source,
     Stored, Track,
@@ -18,27 +18,27 @@ use crate::plan::Folder;
 use crate::to_wav::{converted, refusal, written};
 
 /// The GUID of plain numbers.
-const PCM: [u8; 16] = *b"\x01\0\0\0\0\0\x10\0\x80\0\0\xAA\0\x38\x9B\x71";
+pub(crate) const PCM: [u8; 16] = *b"\x01\0\0\0\0\0\x10\0\x80\0\0\xAA\0\x38\x9B\x71";
 
 /// How many samples a second most of these files have.
 const RATE: u32 = 48_000;
 
 /// A chunk with its true size, and a byte after it if that is odd.
-fn chunk(code: [u8; 4], body: &[u8]) -> Vec<u8> {
+pub(crate) fn chunk(code: [u8; 4], body: &[u8]) -> Vec<u8> {
     let size = u32::try_from(body.len()).expect("small");
     let pad = &[0][..body.len() % 2];
     [&code[..], &size.to_le_bytes(), body, pad].concat()
 }
 
 /// A file of these chunks, with its true size.
-fn file(chunks: &[Vec<u8>]) -> Clip {
+pub(crate) fn file(chunks: &[Vec<u8>]) -> Clip {
     let chunks = chunks.concat();
     let size = u32::try_from(4 + chunks.len()).expect("small");
     Clip([b"RIFF", &size.to_le_bytes()[..], b"WAVE", &chunks].concat())
 }
 
 /// A `fmt ` chunk: codec, channels, samples a second, bytes a sample of all channels, and bits of one.
-fn format(tag: u16, channels: u16, rate: u32, align: u16, bits: u16) -> Vec<u8> {
+pub(crate) fn format(tag: u16, channels: u16, rate: u32, align: u16, bits: u16) -> Vec<u8> {
     chunk(*b"fmt ", &fields(tag, channels, rate, align, bits))
 }
 
@@ -57,7 +57,13 @@ fn fields(tag: u16, channels: u16, rate: u32, align: u16, bits: u16) -> Vec<u8> 
 
 /// The longer kind, at [`RATE`]: how many bytes a number has and how many bits of it count, for which
 /// speakers, and which codec.
-fn extensible(channels: u16, bytes: u16, valid: u16, speakers: u32, guid: [u8; 16]) -> Vec<u8> {
+pub(crate) fn extensible(
+    channels: u16,
+    bytes: u16,
+    valid: u16,
+    speakers: u32,
+    guid: [u8; 16],
+) -> Vec<u8> {
     let fields = fields(0xFFFE, channels, RATE, channels * bytes, bytes * 8);
     let rest = [
         &22_u16.to_le_bytes()[..],
@@ -84,7 +90,7 @@ fn data(size: u32, body: &[u8]) -> Vec<u8> {
 }
 
 /// An RF64 file of `body`, of which it says that it has `size` bytes and `samples` samples.
-fn long(format: Vec<u8>, size: usize, samples: usize, body: &[u8]) -> Clip {
+pub(crate) fn long(format: Vec<u8>, size: usize, samples: usize, body: &[u8]) -> Clip {
     let len = 12 + 36 + format.len() + 8 + body.len();
     let sizes = [len - 8, size, samples].map(|size| (size as u64).to_le_bytes());
     let sizes = chunk(*b"ds64", &[&sizes.concat()[..], &[0; 4]].concat());
@@ -589,7 +595,7 @@ fn sound_that_can_not_be_converted() {
     let text = "the source has 6 bytes for 2 × 32 bits";
     assert_eq!(expected.to_string(), text);
     assert_eq!(refused(format(1, 2, 8000, 6, 32)), expected);
-    let expected = Refusal::Wav(WavError::Format("rate"));
+    let expected = Refusal::Rate;
     assert_eq!(refused(format(1, 1, 0, 2, 16)), expected);
 }
 

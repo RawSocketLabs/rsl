@@ -12,7 +12,7 @@ use media_flac::{
 use media_isobmff::{Code, Entry};
 use media_matroska::Track as MatroskaTrack;
 use media_types::{Clock, Edit, Packing, Span};
-use media_wav::{Format, WriteError as WavError};
+use media_wav::Format;
 
 use super::GAPS;
 use super::pcm::{Decoded, Raw};
@@ -295,7 +295,7 @@ impl Coding {
         let raw = raw.and_then(|(pcm, audio)| Raw::new(pcm, audio.channels));
         let rate = setup.sound.and_then(|sound| Sound::whole(sound.rate?));
         if raw.is_some() && rate.is_none() {
-            return Err(WavError::Format("rate").into());
+            return Err(Refusal::Rate);
         }
         Self::of_pcm(raw, rate, setup)
     }
@@ -306,7 +306,7 @@ impl Coding {
         let raw = format.pcm();
         let raw = raw.and_then(|pcm| Raw::new(pcm, format.channels.into()));
         if raw.is_some() && format.rate == 0 {
-            return Err(WavError::Format("rate").into());
+            return Err(Refusal::Rate);
         }
         if format.codec() == Some(Self::WAV_FLOAT) {
             let name = format!("floating-point {}", setup.coding());
@@ -356,7 +356,7 @@ impl Coding {
         let read = read.map_err(|_| Refusal::Setup(Codec::Flac.to_string()))?;
         let info = read.info;
         if info.rate == 0 {
-            return Err(WavError::Format("rate").into());
+            return Err(Refusal::Rate);
         }
         let comment = read
             .blocks

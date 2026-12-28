@@ -2,7 +2,7 @@
 
 Containers and codecs for audio and video. So far it has the shared types, reads and copies Matroska
 and MP4, describes files of either and of FLAC and WAV, makes new files from parts of them, and converts
-FLAC files, WAV files and tracks of FLAC or PCM to WAV.
+FLAC files, WAV files and tracks of FLAC or PCM to WAV or FLAC.
 
 > Canonical agent-guidance file; `CLAUDE.md` is a symlink to it. The workspace root
 > [`AGENTS.md`](../AGENTS.md) also applies.
@@ -93,7 +93,8 @@ FLAC files, WAV files and tracks of FLAC or PCM to WAV.
 - **No file is ever replaced.** A new one appears under its name once it is complete, and only if the source
   is still the file that was opened.
 - **A new file is worked out before its first byte is written**, and is written in order. So any `Plan` can go
-  to a pipe, and nothing appears if planning fails.
+  to a pipe, and nothing appears if planning fails. Only the checksum at the start of a FLAC file is put there last,
+  and left out in a pipe.
 - **Text from a file is untrusted.** `Display` escapes what could control a terminal and shortens the rest.
 - MSRV is 1.100, as for `xml`.
 - Codecs are written here from their specifications. Other decoders are used only to check them.
@@ -123,7 +124,8 @@ their own number. A plain player there says which one is on at a time, in the so
 for cuts of them, with blocks that hold their own number. `to_wav.rs` converts FLAC files that `flac_file.rs`
 builds, whose samples count up, so that each one tells where it belongs. `tracks_to_wav.rs` puts such frames in
 MP4 and Matroska files, and compares the sound with what a small model of the edit list says. `wav.rs` puts
-WAV files down chunk by chunk, and compares the samples of new ones with theirs.
+WAV files down chunk by chunk, and compares the samples of new ones with theirs. `to_flac.rs` compares FLAC files with
+WAV files made of the same sources.
 
 Run: `cargo test -p media-types -p media-matroska -p media-isobmff -p media-wav -p media-flac -p media -p media-cli`. To add a clip, or to check the dumps, the
 reader and the writer on real files, with ffmpeg (NVENC), mkvmerge and mkvpropedit installed:

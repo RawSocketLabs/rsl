@@ -179,14 +179,14 @@ impl Source {
         self.all().plan_as(container)
     }
 
-    /// Works out a new file whose sound is decoded, and stored in another way. So far that is a
-    /// WAV file, whose name has to end in `.wav`, of FLAC or PCM with whole numbers: a FLAC file, another WAV file, or
-    /// one track of an MP4, `QuickTime`, Matroska or `WebM` file. If that has several with sound,
-    /// [`keep`](Self::keep) says which.
+    /// Works out a new file whose sound is decoded, and stored in another way. So far that is a WAV or FLAC file,
+    /// whose name has to end in `.wav` or `.flac`, of FLAC or PCM with whole numbers: a FLAC file, a WAV file, or one
+    /// track of an MP4, `QuickTime`, Matroska or `WebM` file. If that has several with sound, [`keep`](Self::keep)
+    /// says which.
     ///
-    /// Every sample is as it was, and nothing is rounded. All frames but those of WAV files are decoded here once, without
-    /// writing anything, and again when the file is written. So it is known beforehand how long the new file will be, and
-    /// what is wrong with the source:
+    /// Every sample is as it was, and nothing is rounded. All frames but those of WAV files are decoded here once,
+    /// without writing anything, and again when the file is written. So it is known beforehand how long the new file
+    /// will be, and what is wrong with the source. How large a FLAC file gets is only known once it is made:
     ///
     /// ```
     /// # fn main() -> Result<(), Box<dyn std::error::Error>> {
@@ -205,9 +205,9 @@ impl Source {
     ///
     /// Where frames are damaged or missing there is silence, so that everything after it stays where it was: see
     /// [`Caveat::Silence`](crate::Caveat::Silence). There is silence too where the source plays nothing, as before
-    /// sound that starts later than the pictures: see [`Caveat::Pause`](crate::Caveat::Pause). What an edit list
-    /// hides or repeats is hidden or repeated in the new file. If the source has a checksum of its sound and all of it is asked
-    /// for, that is checked too: see [`Caveat::OtherSound`](crate::Caveat::OtherSound).
+    /// sound that starts later than the pictures: see [`Caveat::Pause`](crate::Caveat::Pause). What an edit list hides
+    /// or repeats is hidden or repeated in the new file. If the source has a checksum of its sound and all of it is
+    /// asked for, that is checked too: see [`Caveat::OtherSound`](crate::Caveat::OtherSound).
     ///
     /// # Errors
     /// As for [`Selection::convert`].
@@ -287,10 +287,11 @@ impl<'a> Selection<'a> {
     /// not. So the sound of a range fits an MP4 cut of the same range.
     ///
     /// # Errors
-    /// If the file is there already, or the name does not end in `.wav`. If no sound is selected or several tracks
-    /// of it, or it is neither FLAC nor PCM with whole numbers. If nothing plays in that time, or it does so slower
-    /// or faster than it is stored. If too much of the source is damaged, or it was changed since it was opened. If
-    /// the sample rate, the sample size or the channels change within the range, as a WAV file can't.
+    /// If the file is there already, or the name does not end in `.wav` or `.flac`. If no sound is selected or several
+    /// tracks of it, or it is neither FLAC nor PCM with whole numbers. If nothing plays in that time, or it does so
+    /// slower or faster than it is stored. If too much of the source is damaged, or it was changed since it was opened.
+    /// If the sample rate, the sample size or the channels change within the range, as those of such a file can't. If a
+    /// FLAC file is to have more than 8 channels, 2^20 samples a second or more, or 2^36 samples or more.
     pub fn convert(&self, to: impl AsRef<Path>) -> Result<Conversion, Error> {
         Conversion::at(self, to.as_ref())
     }

@@ -1,7 +1,7 @@
 //! Making a file that is complete or not there at all.
 
 use std::fs::File;
-use std::io;
+use std::io::{self, Seek, SeekFrom, Write};
 use std::path::Path;
 
 use tempfile::{Builder, NamedTempFile};
@@ -44,6 +44,14 @@ impl<'a> NewFile<'a> {
     /// Where to write what it is to hold.
     pub(crate) fn file(&self) -> &File {
         self.file.as_file()
+    }
+
+    /// Replaces the bytes from `at` on, once everything else is written.
+    pub(crate) fn put_at(&self, at: u64, bytes: &[u8]) -> Result<(), Error> {
+        let mut file = self.file();
+        let put = file.seek(SeekFrom::Start(at));
+        let put = put.and_then(|_| file.write_all(bytes));
+        put.map_err(|error| Error::new(Action::Write, self.to, error))
     }
 
     /// Gives it its name, now that it is complete.

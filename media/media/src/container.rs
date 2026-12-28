@@ -40,6 +40,9 @@ pub enum Container {
     /// WAV, which stores sound as it is, sample after sample. Nothing is copied into one yet, only
     /// [converted](crate::Source::convert).
     Wav,
+
+    /// FLAC, which makes sound smaller without losing any of it. Nothing is copied into one yet either.
+    Flac,
 }
 
 impl Container {
@@ -53,6 +56,7 @@ impl Container {
             "mkv" | "mka" | "mks" | "mk3d" => Self::Matroska,
             "webm" | "weba" => Self::WebM,
             "wav" => Self::Wav,
+            "flac" => Self::Flac,
             _ => return None,
         })
     }
