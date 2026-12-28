@@ -116,6 +116,7 @@ to [your first observer](first-program.md).
 | Test runs with settings, and live frames | `uv run --no-project python observability/ebpf/guest.py --test-runs` |
 | Signed programs, and maps for one program | `uv run --no-project python observability/ebpf/guest.py --signing` |
 | Helpers without a safe version, through `producer::raw` | `uv run --no-project python observability/ebpf/guest.py --raw` |
+| Kernel functions without a safe version | `uv run --no-project python observability/ebpf/guest.py --kfuncs` |
 | Programs and maps in a network card | `uv run --no-project python observability/ebpf/guest.py --offload` |
 | Driver-mode XDP | [Run the TAP test](packets.md#check-driver-mode) |
 | Event accounting | `uv run --no-project python observability/ebpf/guest.py --observer-only` |

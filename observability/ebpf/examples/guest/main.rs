@@ -20,6 +20,8 @@ mod inspect;
 mod jumps;
 #[cfg(target_arch = "x86_64")]
 mod kernel;
+#[cfg(target_arch = "x86_64")]
+mod kfuncs;
 mod ledger;
 #[cfg(target_arch = "x86_64")]
 mod loading;
@@ -160,6 +162,7 @@ fn run() -> Result<()> {
         ("/offload.o", offload::run),
         ("/netlink.o", netlink::run),
         ("/raw.o", raw::run),
+        ("/kfuncs.o", kfuncs::run),
     ] {
         if Path::new(object).try_exists()? {
             run()?;
