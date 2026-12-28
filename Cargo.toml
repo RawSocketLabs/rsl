@@ -216,6 +216,8 @@ winnow = "1.0"
 clap = { version = "4", features = ["derive"] }
 # usdr's sample type, matching the FFI usdr-ffi crate's `receive`.
 num-complex = { version = "0.4.6", default-features = false }
+# Square roots and powers for media-opus, as core has none.
+libm = { version = "0.2.16", default-features = false }
 
 # --- bnb proc-macro deps ---
 syn = "3.0"

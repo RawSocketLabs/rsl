@@ -38,8 +38,12 @@ FLAC files, WAV files and tracks of FLAC or PCM to WAV or FLAC.
   (`encoder/linear.rs`), and for stereo all four ways to store it. It computes with nothing but sums, products
   and quotients of `f64`, so that every machine makes the same file, and a test holds the sum of some.
 - `codecs/opus/` (`media-opus`) — reads Opus packets (RFC 6716 section 3) and the header of a stream (RFC 7845
-  section 5.1). It does not decode yet, and `media` does not use it yet. `Packet::read` takes a whole packet of
-  one stream, and `Packet::samples_of` only its first two bytes, which is all that containers need to know.
+  section 5.1), and decodes packets of CELT (RFC 6716 section 4.3). SILK, hybrid mode, empty frames and more than one
+  stream are `Error::Unsupported` so far, and `media` does not use the crate yet. `range.rs` takes symbols out of a
+  frame. In `celt/`, `energy.rs` has how loud each band is, `allocation.rs` how many bits it gets, `bands.rs` and
+  `pulses.rs` its shape, `mdct.rs` turns that into sound, and `filter.rs` does the rest. Encoder and decoder have to
+  agree on all numbers up to the last bit of a frame, so the order of what is read and rounded there is the
+  reference decoder's. `Decoder::final_range` tells whether they do. The sound itself may differ a little.
 - `media/` (`media`) — the library to use: `media::open` finds out what a file is and describes it the
   same way whichever container it is. It is where files are read and written, and it depends on the crates
   above. A `Selection` says what to take of a `Source`. For MP4, `Splice` works out which packets and edits
@@ -119,7 +123,8 @@ has files of many GiB that are only a few bytes and a length.
 decode to, and frames that `build.rs` writes bit by bit with checksums of its own. `random.rs` is an encoder
 that picks at random what a frame may hold. What the crate's `Encoder` makes is decoded again in `encoder.rs`.
 
-`codecs/opus/tests/it` puts packets and headers down byte by byte.
+`codecs/opus/tests/it` puts packets and headers down byte by byte, and compares what clips decode to with what libopus
+made of them.
 
 `media/tests/it` opens the small clips in `media/tests/clips`, as they are and with a few bytes changed;
 the README there says how they were made. Cuts are tested on files that `movie.rs` builds, whose samples hold
@@ -138,6 +143,7 @@ reader and the writer on real files, with ffmpeg (NVENC), mkvmerge and mkvproped
 ```sh
 media/scripts/corpus.sh "$TMPDIR/clips"        # build the clips and their dumps
 media/scripts/flaccheck.py "$TMPDIR/flac"      # what media-flac decodes must be what ffmpeg does, and the other way round
+media/scripts/opuscheck.py "$TMPDIR/opus"      # what media-opus decodes must be what libopus does
 media/scripts/wavcheck.py "$TMPDIR/wav"        # ffmpeg must read what media-wav wrote, and media-wav find what ffmpeg does
 media/scripts/crosscheck.py "$TMPDIR/clips"    # ffprobe, dump, readers, copies and rmedia must agree
 media/scripts/cutcheck.py "$TMPDIR/clips"      # what ffmpeg decodes of a cut must be what it does of the source

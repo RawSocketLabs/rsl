@@ -1,12 +1,16 @@
 [package]
 name = "media-opus"
 version = "0.1.0"
-description = "Reads the packets and header of Opus, the audio codec"
+description = "Decodes Opus, the audio codec"
 edition.workspace = true
-license.workspace = true
+# The others are for what comes from the reference decoder and its changes; see LICENSE-RFC6716 and LICENSE-RFC8251.
+license = "(MIT OR Apache-2.0) AND BSD-3-Clause AND BSD-2-Clause"
 repository.workspace = true
 rust-version = "1.100"
 publish = false
+
+[dependencies]
+libm = { workspace = true }
 
 [dev-dependencies]
 proptest = { workspace = true }

@@ -1,6 +1,6 @@
 //! Bytes that no encoder would write.
 
-use media_opus::{Head, Output, Packet};
+use media_opus::{Block, Decoder, Head, Output, Packet};
 use proptest::prelude::*;
 
 /// Packets with a likely start, so that many can be read.
@@ -28,7 +28,31 @@ fn any_table() -> impl Strategy<Value = Vec<u8>> {
     })
 }
 
+/// Packets of CELT with one frame, some of them with bytes that are all the same.
+fn any_celt() -> impl Strategy<Value = Vec<u8>> {
+    let bytes = prop_oneof![
+        prop::collection::vec(any::<u8>(), 2..40),
+        prop::collection::vec(any::<u8>(), 2..=Packet::MOST_BYTES),
+        (any::<u8>(), 2..=Packet::MOST_BYTES).prop_map(|(byte, size)| vec![byte; size]),
+    ];
+    (32..64_u8, bytes).prop_map(|(kind, bytes)| [&[kind * 4][..], &bytes].concat())
+}
+
 proptest! {
+    #[test]
+    fn any_celt_makes_sound(packets in prop::collection::vec(any_celt(), 1..12), is_mono: bool) {
+        let head = if is_mono { Head::mono() } else { Head::stereo() };
+        let mut decoder = Decoder::new(&head);
+        let mut block = Block::new();
+        for bytes in packets {
+            decoder.decode(&bytes, &mut block).unwrap();
+            prop_assert_eq!(Packet::samples_of(&bytes), Ok(u32::try_from(block.len()).unwrap()));
+            prop_assert_eq!(block.channels().len(), usize::from(head.channels()));
+            prop_assert!(block.channels().flatten().all(|sample| sample.is_finite()));
+            prop_assert!(block.damaged() == 0 || block.damaged() == block.len());
+        }
+    }
+
     #[test]
     fn a_packet_that_can_be_read_adds_up(bytes in any_packet()) {
         if let Ok(packet) = Packet::read(&bytes) {
