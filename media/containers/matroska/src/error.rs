@@ -115,6 +115,9 @@ pub enum WriteError {
     /// A file must have this, and none was given.
     Missing(Id),
 
+    /// A new track can't say this: the element may not have the value, or would come to mean another one.
+    Unstorable(Id),
+
     /// A file may have only one of these, or this one's value is already taken.
     Duplicate(Id),
 
@@ -146,6 +149,16 @@ pub enum WriteError {
     /// The time is too far below zero to be stored: more than 32,768 ticks.
     TimeRange,
 
+    /// The packet has no presentation time.
+    Untimed,
+
+    /// Decoded output is to be dropped at both ends of the packet, or too much of it. A block can say so of one
+    /// end only.
+    Discard,
+
+    /// The packet needs a codec setup besides the first. A track can have only one.
+    Setups,
+
     /// The block changes the codec's state, which the index would have to point to.
     CodecState,
 }
@@ -162,6 +175,7 @@ impl fmt::Display for WriteError {
             Self::Damaged(_) => f.write_str("the element to copy is damaged"),
             Self::NotThis(id) => write!(f, "the bytes are not the {id} they should be"),
             Self::Missing(id) => write!(f, "a file needs at least one {id}"),
+            Self::Unstorable(id) => write!(f, "{id} can't store what it should say"),
             Self::Duplicate(id) => write!(f, "{id} is there already"),
             Self::TooMany(id) => write!(f, "no room for another {id}"),
             Self::TooLarge(id) => write!(f, "{id} is too large"),
@@ -172,6 +186,9 @@ impl fmt::Display for WriteError {
             Self::OtherTicks => f.write_str("the block counts in ticks of another length"),
             Self::BetweenTicks => f.write_str("the time falls between two ticks"),
             Self::TimeRange => f.write_str("the time is too far below zero"),
+            Self::Untimed => f.write_str("the packet has no presentation time"),
+            Self::Discard => f.write_str("a block can't store what is to be dropped from it"),
+            Self::Setups => f.write_str("a track can have only one codec setup"),
             Self::CodecState => f.write_str("blocks that change the codec's state can't be copied"),
         }
     }

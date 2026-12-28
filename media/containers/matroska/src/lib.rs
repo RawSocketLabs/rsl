@@ -1,5 +1,5 @@
-//! **media-matroska** — reads Matroska and `WebM` files (RFC 9559) and copies their blocks into new
-//! ones, doing no I/O itself.
+//! **media-matroska** — reads Matroska and `WebM` files (RFC 9559) and makes new ones from their blocks
+//! or from frames of other files, doing no I/O itself.
 //!
 //! A [`Reader`] takes bytes and gives [`Event`]s: the file's [`Info`], each [`Track`], then every
 //! [`Block`] of frames with its times and where its bytes are. It does not copy frames or decode
@@ -114,11 +114,35 @@
 //! several others. It is given the blocks' bytes, and its index goes last. The `copy` example uses it to copy
 //! whole files, the rest of what is in them included, and works on ones too large for memory.
 //!
+//! Frames from some other kind of file, such as MP4, go in with [`Index::add_packet`]. [`Preface::new`] starts
+//! the new file, and a [`NewTrack`] describes each track. The codec's setup data has to be in the form that
+//! Matroska gives it, which this crate does not check, for it knows no codecs.
+//!
+//! ```
+//! use media_matroska::{DocType, Entry, Index, Kind, NewTrack, Preface, Video};
+//! use media_types::{Packet, Payload};
+//!
+//! let mut track = NewTrack::new(1, Kind::Video, "V_AV1");
+//! track.video = Some(Video::new(1920, 1080));
+//! let preface = Preface::new(DocType::Matroska, "make 1.0");
+//! let mut index = Index::new(preface, vec![Entry::new(&track)?])?;
+//!
+//! // The frame is 5000 bytes long, 48 bytes into the source, and shown after a second.
+//! let mut packet = Packet::new(0, Payload::contiguous(48, 5000).unwrap());
+//! packet.pts = Some(1_000_000_000);
+//! packet.key = true;
+//! index.add_packet(&packet)?;
+//! let plan = index.finish();
+//! # assert_eq!(plan.pieces[0].source, 48..5048);
+//! # Ok::<(), media_matroska::WriteError>(())
+//! ```
+//!
 //! # Limits
 //!
 //! - `CRC-32` elements are reported but not checked or written, and Cues are reported but not read.
-//! - An [`Index`] and a [`Writer`] take blocks only as another Matroska file has them, on the same
-//!   [`timestamp_scale`](Info::timestamp_scale).
+//! - An [`Index`] and a [`Writer`] take blocks of another file only if it has the same
+//!   [`timestamp_scale`](Info::timestamp_scale). Only an [`Index`] takes frames that were not in a block.
+//! - Frames are not put together in laces.
 //! - Text that is not UTF-8 has the bad bytes replaced by U+FFFD.
 //! - EBML is read by hand instead of with `bitsandbytes`: an element is two integers of varying
 //!   width, and everything inside is chosen by ID, in any order.
@@ -139,10 +163,12 @@ mod info;
 mod layout;
 mod listed;
 mod moved;
+mod new_track;
 mod pieces;
 mod preface;
 mod reader;
 mod track;
+mod video;
 mod writer;
 
 pub use block::Block;
@@ -151,8 +177,12 @@ pub use error::{Error, ErrorKind, WriteError};
 pub use gone::{Gone, PassedTags};
 pub use index::{Index, Plan};
 pub use info::{Header, Info, Segment};
+pub use new_track::NewTrack;
 pub use pieces::Piece;
-pub use preface::{Entry, Preface};
+pub use preface::{DocType, Entry, Preface};
 pub use reader::{Event, Reader, Step};
-pub use track::{Audio, Kind, Language, Track, Video};
+pub use track::{Audio, Kind, Language, Track};
+pub use video::{
+    Color, ColorRange, Crop, Display, Gamut, Luminance, Projection, Shape, Unit, Video,
+};
 pub use writer::{Finished, Patch, Target, Writer};

@@ -167,7 +167,7 @@ impl Layout {
 
     /// Most bytes that anything may bring a file to. It is half of what the size of a Segment can say, and
     /// what comes at the end never fills the other half.
-    const MAX_FILE: u64 = 1 << 55;
+    pub(crate) const MAX_FILE: u64 = 1 << 55;
 
     pub(crate) fn new(scale: u32, entries: &[Entry], is_indexed: bool, position: u64) -> Self {
         let lanes = entries.iter().map(|entry| Lane {

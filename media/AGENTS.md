@@ -15,7 +15,8 @@ and MP4, describes files of either, and makes new files from parts of them.
   frames. `Index` takes the blocks of a new file, all before the first byte of it, and gives a `Plan`: which
   bytes are new, and which of the source go between them. `Writer` needs only one block at a time, and gives
   the bytes to append and, at the end, the few to write over. Both put blocks where `layout.rs` says and
-  rewrite them with `moved.rs`, so they make the same Clusters. Neither makes blocks from frames yet.
+  rewrite them with `moved.rs`, so they make the same Clusters. `Index` also makes blocks from frames of other
+  files (`add_packet`), for tracks that a `NewTrack` describes.
 - `containers/isobmff/` (`media-isobmff`) — reads MP4 and MOV, whole or fragmented. Its `Reader` works
   like Matroska's, but the file's tables arrive as one `Samples` per track, or per track of a
   fragment, which then gives its packets one by one. `Index` takes the packets of a new file, all before

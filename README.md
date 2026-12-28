@@ -42,7 +42,8 @@ no cross-repo version pinning to keep in sync.
 - **`media-types`** (`media/types`) — audio and video packets and track timing as containers store
   them.
 - **`media-matroska`** (`media/containers/matroska`) — reads Matroska and WebM tracks and packets
-  with their byte offsets, and copies them into new files, doing no I/O itself.
+  with their byte offsets, and makes new files from them or from packets of other files, doing no I/O
+  itself.
 - **`media-isobmff`** (`media/containers/isobmff`) — reads MP4 and MOV tracks and packets with their
   byte offsets, from whole and fragmented files, and copies them into new files, doing no I/O itself.
 - **`devices/*`** — pure-Rust device drivers with their simulators, parity oracles and shared

@@ -271,6 +271,9 @@ impl Reader {
     /// Most tracks a file may list.
     pub(crate) const MAX_TRACKS: usize = 4096;
 
+    /// Largest contents of an element that has to be read whole, such as Tracks.
+    pub(crate) const MAX_HELD: u64 = Input::MAX_HELD;
+
     /// Most elements kept from one `BlockGroup`.
     const MAX_GROUP: usize = 1024;
 

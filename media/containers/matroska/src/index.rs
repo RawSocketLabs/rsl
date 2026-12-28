@@ -2,6 +2,8 @@
 
 use alloc::vec::Vec;
 
+use media_types::{Discard, Packet};
+
 use crate::WriteError;
 use crate::block::Block;
 use crate::ebml::{Element, Field, Id, Vint};
@@ -97,12 +99,57 @@ impl Index {
     /// If the block can't be stored as it is, or there is no room for more. Nothing has changed then.
     pub fn add(&mut self, track: u32, pts: i64, block: &Block) -> Result<(), WriteError> {
         let moved = Moved::new(block, u64::from(track) + 1)?;
+        let candidate = Candidate::copied(block, moved.len);
+        self.put(track, pts, &moved, &candidate)
+    }
+
+    /// Adds a frame that was not in a Matroska file before. All of its times are in nanoseconds. When it is
+    /// shown and how long it lasts have to be in whole ticks.
+    ///
+    /// [`Packet::track`] is the place of its track in this file. Its decode time is not stored: packets of a
+    /// track have to come in decode order, which is all that Matroska has. A duration takes more room than
+    /// none, and is only needed where the next frame does not start when this one ends, or for subtitles. A
+    /// frame with something to discard has to have one if the track says how long its frames last, so without
+    /// one it gets that.
+    ///
+    /// Give packets of all tracks sorted by time, as near as decode order lets them. Players read them in this
+    /// order.
+    ///
+    /// # Errors
+    /// If a block can't store it, or there is no room for more. Nothing has changed then.
+    /// [`WriteError::BetweenTicks`] can also mean that the duration it would get is not in whole ticks.
+    pub fn add_packet(&mut self, packet: &Packet) -> Result<(), WriteError> {
+        let track = packet.track;
+        let entry = self.entries.get(track as usize);
+        let frame = entry.ok_or(WriteError::UnknownTrack(track))?.frame;
+        let pts = packet.pts.ok_or(WriteError::Untimed)?;
+        let scale = self.preface.scale;
+        // RFC 9559 section 5.1.3.5.3: a BlockGroup has one if the track has a DefaultDuration.
+        let is_whole = packet.discard == Discard::default();
+        let duration = packet.duration.or(frame.filter(|_| !is_whole));
+        let moved = Moved::made(packet, duration, u64::from(track) + 1, scale)?;
+        let candidate = Candidate {
+            id: moved.id(),
+            len: moved.len,
+            key: packet.key,
+            duration,
+            length: duration.or(frame),
+            scale,
+        };
+        self.put(track, pts, &moved, &candidate)
+    }
+
+    fn put(
+        &mut self,
+        track: u32,
+        pts: i64,
+        moved: &Moved,
+        candidate: &Candidate,
+    ) -> Result<(), WriteError> {
         if self.held() > self.limit {
             return Err(WriteError::TooMany(Id::BLOCK));
         }
-        let place = self
-            .layout
-            .place(track, pts, &Candidate::copied(block, moved.len))?;
+        let place = self.layout.place(track, pts, candidate)?;
         if let Some(start) = place.starts {
             self.close_cluster(start.closes);
             self.open_at = self.clusters.new.len() + Layout::CLUSTER_SIZE;

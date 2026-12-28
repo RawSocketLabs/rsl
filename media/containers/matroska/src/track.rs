@@ -9,6 +9,8 @@ use core::ops::{BitAnd, BitOr};
 use media_types::{Clock, Packing, Track as Timing};
 
 use crate::ebml::{Field, Notes};
+use crate::encode::Elements;
+use crate::video::Video;
 use crate::{Element, Error, ErrorKind, Id};
 
 /// One track, as its entry describes it.
@@ -51,7 +53,7 @@ pub struct Track {
     /// Whether a player should show these subtitles even when subtitles are off.
     pub forced: bool,
 
-    /// Picture size, on a video track that gives one.
+    /// Size and look of the pictures, on a video track that gives a size.
     pub video: Option<Video>,
 
     /// Sample rate and channels, on an audio track.
@@ -120,6 +122,22 @@ impl From<u64> for Kind {
     }
 }
 
+impl From<Kind> for u64 {
+    fn from(kind: Kind) -> Self {
+        match kind {
+            Kind::Video => 1,
+            Kind::Audio => 2,
+            Kind::Complex => 3,
+            Kind::Logo => 16,
+            Kind::Subtitle => 17,
+            Kind::Buttons => 18,
+            Kind::Control => 32,
+            Kind::Metadata => 33,
+            Kind::Other(stored) => stored,
+        }
+    }
+}
+
 /// A track's language, in whichever form the file gives it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Language {
@@ -144,36 +162,6 @@ impl Language {
     }
 }
 
-/// Picture size.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-#[non_exhaustive]
-pub struct Video {
-    /// Width of the coded picture in pixels.
-    pub width: u32,
-
-    /// Height of the coded picture in pixels.
-    pub height: u32,
-}
-
-impl Video {
-    fn read(video: &Field<'_>, notes: &mut Notes) -> Result<Self, Error> {
-        let (mut width, mut height) = (None, None);
-        for child in video.children() {
-            let child = child?;
-            match child.id() {
-                Id::PIXEL_WIDTH => notes.fill(&child, &mut width, Field::nonzero_u32),
-                Id::PIXEL_HEIGHT => notes.fill(&child, &mut height, Field::nonzero_u32),
-                _ => notes.other(child.element),
-            }
-        }
-        let missing = |id| video.element.error(ErrorKind::Missing(id));
-        Ok(Self {
-            width: width.ok_or_else(|| missing(Id::PIXEL_WIDTH))?,
-            height: height.ok_or_else(|| missing(Id::PIXEL_HEIGHT))?,
-        })
-    }
-}
-
 /// Sample rate and channels.
 #[derive(Clone, Copy, Debug, PartialEq)]
 #[non_exhaustive]
@@ -192,6 +180,31 @@ pub struct Audio {
 }
 
 impl Audio {
+    /// Sound that is played at the rate it is coded at.
+    #[must_use]
+    pub const fn new(rate: f64, channels: u32) -> Self {
+        Self {
+            rate,
+            output_rate: rate,
+            channels,
+            bit_depth: None,
+        }
+    }
+
+    /// Writes the element.
+    pub(crate) fn write(&self, out: &mut Elements) {
+        let mut audio = Elements::new();
+        audio.float(Id::SAMPLING_FREQUENCY, self.rate);
+        if self.output_rate.total_cmp(&self.rate).is_ne() {
+            audio.float(Id::OUTPUT_SAMPLING_FREQUENCY, self.output_rate);
+        }
+        audio.uint(Id::CHANNELS, self.channels.into());
+        if let Some(bit_depth) = self.bit_depth {
+            audio.uint(Id::BIT_DEPTH, bit_depth.into());
+        }
+        out.binary(Id::AUDIO, audio.as_slice());
+    }
+
     fn read(audio: &Field<'_>, notes: &mut Notes) -> Result<Self, Error> {
         let (mut rate, mut output_rate, mut channels, mut bit_depth) = (None, None, None, None);
         for child in audio.children() {
@@ -259,8 +272,8 @@ impl Track {
                     notes.fill_or_default(&child, &mut scale, Field::positive);
                 }
                 Id::VIDEO => {
-                    let size = Video::read(&child, notes);
-                    notes.check(size.and_then(|size| child.set(&mut video, size)));
+                    let picture = Video::read(&child, notes);
+                    notes.check(picture.and_then(|picture| child.set(&mut video, picture)));
                 }
                 Id::AUDIO => {
                     let format = Audio::read(&child, notes);

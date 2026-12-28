@@ -87,6 +87,37 @@ ids! {
     VIDEO = 0xE0, "Video";
     PIXEL_WIDTH = 0xB0, "PixelWidth";
     PIXEL_HEIGHT = 0xBA, "PixelHeight";
+    PIXEL_CROP_BOTTOM = 0x54AA, "PixelCropBottom";
+    PIXEL_CROP_TOP = 0x54BB, "PixelCropTop";
+    PIXEL_CROP_LEFT = 0x54CC, "PixelCropLeft";
+    PIXEL_CROP_RIGHT = 0x54DD, "PixelCropRight";
+    DISPLAY_WIDTH = 0x54B0, "DisplayWidth";
+    DISPLAY_HEIGHT = 0x54BA, "DisplayHeight";
+    DISPLAY_UNIT = 0x54B2, "DisplayUnit";
+    COLOUR = 0x55B0, "Colour";
+    MATRIX_COEFFICIENTS = 0x55B1, "MatrixCoefficients";
+    RANGE = 0x55B9, "Range";
+    TRANSFER_CHARACTERISTICS = 0x55BA, "TransferCharacteristics";
+    PRIMARIES = 0x55BB, "Primaries";
+    MAX_CLL = 0x55BC, "MaxCLL";
+    MAX_FALL = 0x55BD, "MaxFALL";
+    MASTERING_METADATA = 0x55D0, "MasteringMetadata";
+    PRIMARY_R_CHROMATICITY_X = 0x55D1, "PrimaryRChromaticityX";
+    PRIMARY_R_CHROMATICITY_Y = 0x55D2, "PrimaryRChromaticityY";
+    PRIMARY_G_CHROMATICITY_X = 0x55D3, "PrimaryGChromaticityX";
+    PRIMARY_G_CHROMATICITY_Y = 0x55D4, "PrimaryGChromaticityY";
+    PRIMARY_B_CHROMATICITY_X = 0x55D5, "PrimaryBChromaticityX";
+    PRIMARY_B_CHROMATICITY_Y = 0x55D6, "PrimaryBChromaticityY";
+    WHITE_POINT_CHROMATICITY_X = 0x55D7, "WhitePointChromaticityX";
+    WHITE_POINT_CHROMATICITY_Y = 0x55D8, "WhitePointChromaticityY";
+    LUMINANCE_MAX = 0x55D9, "LuminanceMax";
+    LUMINANCE_MIN = 0x55DA, "LuminanceMin";
+    PROJECTION = 0x7670, "Projection";
+    PROJECTION_TYPE = 0x7671, "ProjectionType";
+    PROJECTION_PRIVATE = 0x7672, "ProjectionPrivate";
+    PROJECTION_POSE_YAW = 0x7673, "ProjectionPoseYaw";
+    PROJECTION_POSE_PITCH = 0x7674, "ProjectionPosePitch";
+    PROJECTION_POSE_ROLL = 0x7675, "ProjectionPoseRoll";
     AUDIO = 0xE1, "Audio";
     SAMPLING_FREQUENCY = 0xB5, "SamplingFrequency";
     OUTPUT_SAMPLING_FREQUENCY = 0x78B5, "OutputSamplingFrequency";
@@ -461,7 +492,7 @@ impl<'a> Field<'a> {
 
     /// An unsigned integer that is a count or size this crate holds in 32 bits, not zero.
     pub(crate) fn nonzero_u32(&self) -> Result<u32, Error> {
-        u32::try_from(self.nonzero()?).map_err(|_| self.bad())
+        self.nonzero().and_then(|_| self.fitting())
     }
 
     pub(crate) fn flag(&self) -> Result<bool, Error> {
@@ -484,16 +515,42 @@ impl<'a> Field<'a> {
         })
     }
 
-    /// A finite number above zero, which is all that Matroska's floats may be.
-    pub(crate) fn positive(&self) -> Result<f64, Error> {
+    /// An unsigned integer that has to fit in fewer bits.
+    pub(crate) fn fitting<T: TryFrom<u64>>(&self) -> Result<T, Error> {
+        T::try_from(self.uint()?).map_err(|_| self.bad())
+    }
+
+    /// A finite number that `is_good`.
+    fn float(&self, is_good: impl Fn(f64) -> bool) -> Result<f64, Error> {
         let single = self.bytes.try_into().map(f32::from_be_bytes).map(f64::from);
         let value = single.or_else(|_| self.bytes.try_into().map(f64::from_be_bytes));
-        let value = value.map_err(|_| self.bad())?;
-        if value.is_finite() && value > 0.0 {
-            Ok(value)
-        } else {
-            Err(self.bad())
-        }
+        let good = value
+            .ok()
+            .filter(|value| value.is_finite() && is_good(*value));
+        good.ok_or_else(|| self.bad())
+    }
+
+    pub(crate) fn positive(&self) -> Result<f64, Error> {
+        self.float(|value| value > 0.0)
+    }
+
+    pub(crate) fn not_negative(&self) -> Result<f64, Error> {
+        self.float(|value| value >= 0.0)
+    }
+
+    /// A coordinate in the CIE 1931 color space.
+    pub(crate) fn chromaticity(&self) -> Result<f64, Error> {
+        self.float(|value| (0.0..=1.0).contains(&value))
+    }
+
+    /// Degrees of a turn either way.
+    pub(crate) fn half_circle(&self) -> Result<f64, Error> {
+        self.float(|degrees| degrees.abs() <= 180.0)
+    }
+
+    /// Degrees of a turn up or down.
+    pub(crate) fn quarter_circle(&self) -> Result<f64, Error> {
+        self.float(|degrees| degrees.abs() <= 90.0)
     }
 
     /// Text up to the first zero byte. Bytes that are not UTF-8 become U+FFFD.
@@ -583,6 +640,13 @@ impl Notes {
         }
     }
 
+    /// [`Notes::other`] for several.
+    pub(crate) fn others(&mut self, elements: Vec<Element>) {
+        for element in elements {
+            self.other(element);
+        }
+    }
+
     /// Keeps a fault that spoils one value and nothing else.
     pub(crate) fn fault(&mut self, fault: Error) {
         if self.room > 0 {
@@ -627,6 +691,22 @@ impl Notes {
     ) {
         if !field.bytes.is_empty() {
             self.fill(field, slot, read);
+        }
+    }
+
+    /// [`Notes::fill`] for one of a set of values that means nothing unless it is complete. `parts` gets the
+    /// element that gave the value, for the case that it is not.
+    pub(crate) fn fill_part<'a, T>(
+        &mut self,
+        field: &Field<'a>,
+        slot: &mut Option<T>,
+        read: fn(&Field<'a>) -> Result<T, Error>,
+        parts: &mut Vec<Element>,
+    ) {
+        let was_empty = slot.is_none();
+        self.fill(field, slot, read);
+        if was_empty && slot.is_some() {
+            parts.push(field.element.clone());
         }
     }
 

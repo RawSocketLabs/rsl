@@ -10,7 +10,7 @@ use crate::hostile::{detoured, varied};
 use crate::read::{Driver, Pick, Read};
 
 /// The file that `plan` describes, given its source.
-fn build(plan: &Plan, source: &[u8]) -> Bytes {
+pub(crate) fn build(plan: &Plan, source: &[u8]) -> Bytes {
     let mut new = plan.bytes.as_slice();
     let mut out = Vec::new();
     for (i, piece) in plan.pieces.iter().enumerate() {
@@ -68,7 +68,7 @@ fn copy_tracks(file: &[u8], keep: &[u32], shift: i64) -> Result<Bytes, WriteErro
     Ok(build(&index.finish(), file))
 }
 
-fn copy_all(file: &[u8], shift: i64) -> Result<Bytes, WriteError> {
+pub(crate) fn copy_all(file: &[u8], shift: i64) -> Result<Bytes, WriteError> {
     let tracks = Read::with(file, Driver::Mapped).events.tracks().len();
     let all: Vec<_> = (0..u32::try_from(tracks).unwrap()).collect();
     copy_tracks(file, &all, shift)
