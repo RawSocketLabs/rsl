@@ -387,7 +387,7 @@ fn damage_is_reported_and_is_no_failure() {
 fn errors_are_one_line_and_an_exit_code() {
     let (out, error, code) = run(&["inspect", "README.md"]);
     let expected =
-        "rmedia: can't open README.md: it is not an MP4, QuickTime, Matroska or WebM file\n";
+        "rmedia: can't open README.md: it is not an MP4, QuickTime, Matroska, WebM or FLAC file\n";
     assert_eq!(
         (out.as_str(), error.as_str(), code),
         ("", expected, Some(1))

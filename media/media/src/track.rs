@@ -155,8 +155,8 @@ pub struct Sound {
     /// Number of channels.
     pub channels: u32,
 
-    /// Bits per value, for [`Codec::Pcm`] only. For other codecs, containers mostly say 16 whatever
-    /// is true.
+    /// Bits per value, for [`Codec::Pcm`] and in FLAC files. For other codecs, containers mostly say 16
+    /// whatever is true.
     pub bits: Option<u32>,
 }
 

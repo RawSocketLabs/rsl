@@ -89,6 +89,16 @@ pub enum Fault {
     /// In a Matroska or `WebM` file.
     #[error(transparent)]
     Matroska(#[from] media_matroska::Error),
+
+    /// In a FLAC file.
+    #[error("byte {at}: {kind}")]
+    Flac {
+        /// Offset of the block or frame that is damaged.
+        at: u64,
+
+        /// What is wrong with it.
+        kind: media_flac::ErrorKind,
+    },
 }
 
 /// Damaged things to keep, and names of things that were not read. A file can be made to have millions.

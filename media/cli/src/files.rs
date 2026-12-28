@@ -154,7 +154,7 @@ impl Files {
         let source = self.file.open(self.new.folder())?;
         let container = match known {
             Some(container) => container,
-            None => self.in_fragments(source.format().into())?,
+            None => self.in_fragments(Container::of_source(&source)?)?,
         };
         Ok(Job {
             files: self,

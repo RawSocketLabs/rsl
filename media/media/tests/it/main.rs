@@ -9,6 +9,8 @@ mod convert;
 mod cut;
 mod damage;
 mod describe;
+mod flac;
+mod flac_file;
 mod in_fragments;
 mod movie;
 mod pipe;

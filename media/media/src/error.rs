@@ -3,6 +3,7 @@
 use std::path::{Path, PathBuf};
 use std::{fmt, io};
 
+use media_flac::ErrorKind as FlacFault;
 use media_isobmff::{Code, ErrorKind as Mp4Fault};
 use media_matroska::{ErrorKind as MatroskaFault, Id};
 
@@ -82,7 +83,7 @@ pub enum ErrorKind {
     Empty,
 
     /// It does not start as any file does that this crate reads.
-    #[error("it is not an MP4, QuickTime, Matroska or WebM file")]
+    #[error("it is not an MP4, QuickTime, Matroska, WebM or FLAC file")]
     UnknownFormat,
 
     /// It ends before its tracks are listed, or never lists them.
@@ -167,6 +168,7 @@ pub enum ErrorKind {
         Format::QuickTime { .. } => "from QuickTime, only .mov and .mkv can be made yet",
         Format::Matroska => "from Matroska, .mov and .webm can't be made yet",
         Format::WebM => "from WebM, .mov can't be made yet",
+        Format::Flac => "from FLAC, only .wav can be made yet",
     })]
     OtherFormat(Format),
 }
@@ -258,6 +260,7 @@ impl From<Fault> for ErrorKind {
                 error.kind,
                 MatroskaFault::Truncated | MatroskaFault::Missing(Id::TRACKS)
             ),
+            Fault::Flac { kind, .. } => *kind == FlacFault::Short,
         };
         if is_missing {
             Self::NoTrackList(fault)

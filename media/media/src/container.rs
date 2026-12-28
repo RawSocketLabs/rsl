@@ -5,7 +5,7 @@ use std::path::Path;
 use std::time::Duration;
 
 use crate::new_file::NewFile;
-use crate::{Action, Error, ErrorKind, Format};
+use crate::{Action, Error, ErrorKind, Format, Source};
 
 /// What a new file is to be.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -66,23 +66,28 @@ impl Container {
         container.map_err(|kind| Error::new(Action::Write, path, kind))
     }
 
+    /// The same kind of file as `source`, without fragments.
+    ///
+    /// # Errors
+    /// If this crate can't make files of that kind yet.
+    pub fn of_source(source: &Source) -> Result<Self, Error> {
+        Ok(match source.format() {
+            Format::Mp4 { .. } => Self::Mp4 { fragments: None },
+            Format::QuickTime { .. } => Self::QuickTime,
+            Format::Matroska => Self::Matroska,
+            Format::WebM => Self::WebM,
+            format @ Format::Flac => {
+                let kind = ErrorKind::OtherFormat(format);
+                return Err(Error::new(Action::Copy, source.origin().name(), kind));
+            }
+        })
+    }
+
     /// How long the fragments of a new file are to be, if it is to have any.
     pub(crate) const fn fragments(self) -> Option<Duration> {
         match self {
             Self::Mp4 { fragments } => fragments,
             _ => None,
-        }
-    }
-}
-
-impl From<Format> for Container {
-    /// The same kind of file, without fragments.
-    fn from(format: Format) -> Self {
-        match format {
-            Format::Mp4 { .. } => Self::Mp4 { fragments: None },
-            Format::QuickTime { .. } => Self::QuickTime,
-            Format::Matroska => Self::Matroska,
-            Format::WebM => Self::WebM,
         }
     }
 }

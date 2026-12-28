@@ -9,7 +9,7 @@ use media_isobmff::Reader;
 use crate::input::Input;
 use crate::note::Notes;
 use crate::origin::{Origin, Spool};
-use crate::{Action, Coverage, Error, ErrorKind, Length, Matroska, Mp4, Note, Track};
+use crate::{Action, Coverage, Error, ErrorKind, Flac, Length, Matroska, Mp4, Note, Track};
 
 /// How every Matroska file starts: the ID of its EBML header.
 const EBML: [u8; 4] = [0x1A, 0x45, 0xDF, 0xA3];
@@ -108,6 +108,9 @@ pub enum Stored {
 
     /// A Matroska or `WebM` file.
     Matroska(Matroska),
+
+    /// A FLAC file.
+    Flac(Flac),
 }
 
 /// What kind of file it is.
@@ -131,6 +134,9 @@ pub enum Format {
 
     /// `WebM`, the part of Matroska that browsers play.
     WebM,
+
+    /// FLAC on its own, without a container.
+    Flac,
 }
 
 impl fmt::Display for Format {
@@ -140,6 +146,7 @@ impl fmt::Display for Format {
             Self::QuickTime { .. } => "QuickTime",
             Self::Matroska => "Matroska",
             Self::WebM => "WebM",
+            Self::Flac => "FLAC",
         })
     }
 }
@@ -153,7 +160,9 @@ impl Source {
 
     /// Whether there can be a file that starts with these bytes, which may be fewer than it takes to know.
     fn may_start_with(start: &[u8]) -> bool {
-        start.starts_with(&EBML) || Reader::new().read(0, start).is_ok()
+        start.starts_with(&EBML)
+            || Flac::may_start_with(start)
+            || Reader::new().read(0, start).is_ok()
     }
 
     pub(crate) fn read(origin: Origin, mut input: Input<'_>) -> Result<Self, ErrorKind> {
@@ -161,6 +170,9 @@ impl Source {
         let (stored, coverage) = if input.bytes.starts_with(&EBML) {
             let (stored, coverage) = Matroska::read(&mut input, &mut notes)?;
             (Stored::Matroska(stored), coverage)
+        } else if Flac::may_start_with(&input.bytes) {
+            let (stored, coverage) = Flac::read(&mut input, &mut notes)?;
+            (Stored::Flac(stored), coverage)
         } else if input.len < Self::SMALLEST {
             return Err(ErrorKind::UnknownFormat);
         } else {
@@ -170,10 +182,12 @@ impl Source {
         let tracks = match &stored {
             Stored::Mp4(stored) => stored.describe(),
             Stored::Matroska(stored) => stored.describe(),
+            Stored::Flac(stored) => vec![stored.describe()],
         };
         let length = match &stored {
             Stored::Mp4(_) => Mp4::length(&tracks),
             Stored::Matroska(stored) => stored.length(),
+            Stored::Flac(_) => tracks.first().and_then(|track| track.length),
         };
         Ok(Self {
             origin,
@@ -220,6 +234,7 @@ impl Source {
         match &self.stored {
             Stored::Mp4(stored) => stored.format(),
             Stored::Matroska(stored) => stored.format(),
+            Stored::Flac(_) => Format::Flac,
         }
     }
 

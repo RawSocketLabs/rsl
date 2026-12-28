@@ -129,7 +129,8 @@ fn every_kind_of_file_can_be_made_again() {
         ("talk.mkv", Container::Matroska),
     ] {
         let source = spool(&Clip::load(name));
-        assert_eq!(Container::from(source.format()), expected, "{name}");
+        let same = Container::of_source(&source).expect("it can be made");
+        assert_eq!(same, expected, "{name}");
         written(&source, None, expected);
     }
 }
