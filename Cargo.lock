@@ -2337,6 +2337,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "media-opus"
+version = "0.1.0"
+dependencies = [
+ "proptest",
+]
+
+[[package]]
 name = "media-types"
 version = "0.1.0"
 

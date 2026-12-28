@@ -1,0 +1,15 @@
+[package]
+name = "media-opus"
+version = "0.1.0"
+description = "Reads the packets and header of Opus, the audio codec"
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version = "1.100"
+publish = false
+
+[dev-dependencies]
+proptest = { workspace = true }
+
+[lints]
+workspace = true

@@ -31,6 +31,7 @@ members = [
     "media/media",
     "media/cli",
     "media/codecs/flac",
+    "media/codecs/opus",
     "media/containers/isobmff",
     "media/containers/matroska",
     "media/containers/wav",

@@ -37,6 +37,9 @@ FLAC files, WAV files and tracks of FLAC or PCM to WAV or FLAC.
   samples and gives a frame for each. It tries the fixed predictors and one with factors of its own
   (`encoder/linear.rs`), and for stereo all four ways to store it. It computes with nothing but sums, products
   and quotients of `f64`, so that every machine makes the same file, and a test holds the sum of some.
+- `codecs/opus/` (`media-opus`) — reads Opus packets (RFC 6716 section 3) and the header of a stream (RFC 7845
+  section 5.1). It does not decode yet, and `media` does not use it yet. `Packet::read` takes a whole packet of
+  one stream, and `Packet::samples_of` only its first two bytes, which is all that containers need to know.
 - `media/` (`media`) — the library to use: `media::open` finds out what a file is and describes it the
   same way whichever container it is. It is where files are read and written, and it depends on the crates
   above. A `Selection` says what to take of a `Source`. For MP4, `Splice` works out which packets and edits
@@ -116,6 +119,8 @@ has files of many GiB that are only a few bytes and a length.
 decode to, and frames that `build.rs` writes bit by bit with checksums of its own. `random.rs` is an encoder
 that picks at random what a frame may hold. What the crate's `Encoder` makes is decoded again in `encoder.rs`.
 
+`codecs/opus/tests/it` puts packets and headers down byte by byte.
+
 `media/tests/it` opens the small clips in `media/tests/clips`, as they are and with a few bytes changed;
 the README there says how they were made. Cuts are tested on files that `movie.rs` builds, whose samples hold
 their own number. A plain player there says which one is on at a time, in the source and in the new file.
@@ -127,7 +132,7 @@ MP4 and Matroska files, and compares the sound with what a small model of the ed
 WAV files down chunk by chunk, and compares the samples of new ones with theirs. `to_flac.rs` compares FLAC files with
 WAV files made of the same sources.
 
-Run: `cargo test -p media-types -p media-matroska -p media-isobmff -p media-wav -p media-flac -p media -p media-cli`. To add a clip, or to check the dumps, the
+Run: `cargo test -p media-types -p media-matroska -p media-isobmff -p media-wav -p media-flac -p media-opus -p media -p media-cli`. To add a clip, or to check the dumps, the
 reader and the writer on real files, with ffmpeg (NVENC), mkvmerge and mkvpropedit installed:
 
 ```sh

@@ -34,6 +34,7 @@ rfc3533 = "published"
 rfc6716 = "published"
 rfc7845 = "published"
 rfc8251 = "published"
+rfc8486 = "published"
 rfc8794 = "published"
 rfc9559 = "published"
 rfc9639 = "published"
@@ -74,6 +75,12 @@ title = "Updates to the Opus Audio Codec"
 access = "open"
 url = "https://www.rfc-editor.org/rfc/rfc8251.txt"
 sha256 = "86abdb8c0fa1b0b6e1b9c1f324163ca152a8d2d9debd10461da3d56438489ecd"
+
+[document.rfc8486]
+title = "Ambisonics in an Ogg Opus Container"
+access = "open"
+url = "https://www.rfc-editor.org/rfc/rfc8486.txt"
+sha256 = "8e8b557c5bfc6b521da863414db0b7af556ff27164ff4ef78c73fb5951342974"
 
 [document.rfc8794]
 title = "Extensible Binary Meta Language"
