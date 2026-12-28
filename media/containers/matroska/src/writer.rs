@@ -8,7 +8,7 @@ use crate::WriteError;
 use crate::block::Block;
 use crate::ebml::{Element, Field, Id, Vint};
 use crate::encode::Elements;
-use crate::layout::Layout;
+use crate::layout::{Candidate, Layout};
 use crate::listed::Listed;
 use crate::moved::Moved;
 use crate::pieces::Mix;
@@ -162,7 +162,8 @@ impl Writer {
         if element.body.end != block.element.checked_len()? {
             return Err(WriteError::NotThis(id));
         }
-        let place = self.layout.place(track, pts, block, moved.len)?;
+        let candidate = Candidate::copied(block, moved.len);
+        let place = self.layout.place(track, pts, &candidate)?;
         if let Some(start) = place.starts {
             self.close_cluster(start.closes);
             self.cluster = start.head;

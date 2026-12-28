@@ -74,6 +74,41 @@ struct Cluster {
     front: u64,
 }
 
+/// What decides where a block goes, besides its time.
+pub(crate) struct Candidate {
+    /// The element that will hold it.
+    pub(crate) id: Id,
+
+    /// Length of that element.
+    pub(crate) len: u64,
+
+    /// Whether decoding can start here.
+    pub(crate) key: bool,
+
+    /// The duration stored with it, in nanoseconds.
+    pub(crate) duration: Option<u64>,
+
+    /// How long its frames last together in nanoseconds, if that is known.
+    pub(crate) length: Option<u64>,
+
+    /// Nanoseconds in one tick of the file it is from.
+    pub(crate) scale: u32,
+}
+
+impl Candidate {
+    /// A block of another file that will take `len` bytes.
+    pub(crate) fn copied(block: &Block, len: u64) -> Self {
+        Self {
+            id: block.element.id,
+            len,
+            key: block.key,
+            duration: block.duration,
+            length: block.length(),
+            scale: block.scale,
+        }
+    }
+}
+
 /// Where a block goes.
 #[derive(Debug)]
 pub(crate) struct Place {
@@ -194,15 +229,14 @@ impl Layout {
         Ok(())
     }
 
-    /// Finds the place for a block that will take `len` bytes, to be shown at `pts` in nanoseconds. If it
-    /// fails, nothing has changed.
+    /// Finds the place for a block to be shown at `pts`, in nanoseconds. If it fails, nothing has changed.
     pub(crate) fn place(
         &mut self,
         track: u32,
         pts: i64,
-        block: &Block,
-        len: u64,
+        block: &Candidate,
     ) -> Result<Place, WriteError> {
+        let len = block.len;
         let lane = self.tracks.get(track as usize);
         let kind = lane.ok_or(WriteError::UnknownTrack(track))?.kind;
         if block.scale != self.scale {
@@ -216,7 +250,7 @@ impl Layout {
         if ticks < i64::from(i16::MIN) {
             return Err(WriteError::TimeRange);
         }
-        self.check_len(block.element.id, len)?;
+        self.check_len(block.id, len)?;
 
         let keyframe = kind == Kind::Video && block.key;
         let open = self.open;
@@ -252,7 +286,7 @@ impl Layout {
         self.position = cluster.position + cluster.len;
         self.open = Some(cluster);
         let start = i128::from(pts);
-        let end = start + block.length().map_or(0, i128::from);
+        let end = start + block.length.map_or(0, i128::from);
         let span = self.span.get_or_insert(start..end);
         span.start = span.start.min(start);
         span.end = span.end.max(end);
@@ -274,7 +308,7 @@ impl Layout {
 
     /// Adds a block that comes next in `cluster` to the index if it belongs there (RFC 9559 section 22.1). A
     /// block below zero can't be, because index times have no sign.
-    fn index(&mut self, track: u32, ticks: i64, block: &Block, cluster: &Cluster) {
+    fn index(&mut self, track: u32, ticks: i64, block: &Candidate, cluster: &Cluster) {
         let lane = &mut self.tracks[track as usize];
         let Ok(time) = u64::try_from(ticks) else {
             return;

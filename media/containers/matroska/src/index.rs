@@ -7,7 +7,7 @@ use crate::block::Block;
 use crate::ebml::{Element, Field, Id, Vint};
 use crate::encode::Elements;
 use crate::gone::{Gone, PassedTags};
-use crate::layout::Layout;
+use crate::layout::{Candidate, Layout};
 use crate::listed::Listed;
 use crate::moved::Moved;
 use crate::pieces::{Mix, Piece};
@@ -100,7 +100,9 @@ impl Index {
         if self.held() > self.limit {
             return Err(WriteError::TooMany(Id::BLOCK));
         }
-        let place = self.layout.place(track, pts, block, moved.len)?;
+        let place = self
+            .layout
+            .place(track, pts, &Candidate::copied(block, moved.len))?;
         if let Some(start) = place.starts {
             self.close_cluster(start.closes);
             self.open_at = self.clusters.new.len() + Layout::CLUSTER_SIZE;
