@@ -1,8 +1,9 @@
 //! **media-opus** — decodes Opus, the audio codec (RFC 6716, with the changes of RFC 8251), and reads the header that
 //! containers have for it (RFC 7845). It does no I/O itself.
 //!
-//! For now it decodes only the packets of CELT, the part of the codec that is made for music and short delays. Those
-//! that need SILK, the part for speech, are refused.
+//! The codec has two parts: CELT, which is made for music and short delays, and SILK, which is for speech. For now, all
+//! packets of a stream have to be of the same part. Those that need both at once, which is called hybrid mode, are
+//! refused.
 //!
 //! ```
 //! use media_opus::{Block, Decoder, Head};
@@ -47,6 +48,8 @@ mod head;
 mod math;
 mod packet;
 mod range;
+mod silk;
+mod stream;
 
 pub use block::Block;
 pub use decoder::Decoder;

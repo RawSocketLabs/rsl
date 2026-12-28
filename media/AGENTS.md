@@ -38,12 +38,17 @@ FLAC files, WAV files and tracks of FLAC or PCM to WAV or FLAC.
   (`encoder/linear.rs`), and for stereo all four ways to store it. It computes with nothing but sums, products
   and quotients of `f64`, so that every machine makes the same file, and a test holds the sum of some.
 - `codecs/opus/` (`media-opus`) — reads Opus packets (RFC 6716 section 3) and the header of a stream (RFC 7845
-  section 5.1), and decodes packets of CELT (RFC 6716 section 4.3). SILK, hybrid mode, empty frames and more than one
-  stream are `Error::Unsupported` so far, and `media` does not use the crate yet. `range.rs` takes symbols out of a
-  frame. In `celt/`, `energy.rs` has how loud each band is, `allocation.rs` how many bits it gets, `bands.rs` and
-  `pulses.rs` its shape, `mdct.rs` turns that into sound, and `filter.rs` does the rest. Encoder and decoder have to
-  agree on all numbers up to the last bit of a frame, so the order of what is read and rounded there is the
-  reference decoder's. `Decoder::final_range` tells whether they do. The sound itself may differ a little.
+  section 5.1), and decodes packets of SILK and CELT (RFC 6716 sections 4.2 and 4.3). Hybrid mode, a change from
+  one to the other, empty frames and more than one stream are `Error::Unsupported` so far, and `media` does not use
+  the crate yet. `range.rs` takes symbols out of a frame, and `stream.rs` decides which part decodes it. In `silk/`,
+  `frame.rs`, `lsf.rs` and `pulses.rs` read what a frame has, `lane.rs` makes the sound of a channel, `stereo.rs` left
+  and right, and `resampler.rs` 48,000 samples a second. All of that is whole numbers, and has to be the same as in
+  libopus up to the last bit, even where sums overflow. In two places, which only damage and lost packets lead to,
+  the code in RFC 6716 does something else than libopus 1.6, and libopus is right. In `celt/`, `energy.rs` has how
+  loud each band is, `allocation.rs` how many bits it gets, `bands.rs` and `pulses.rs` its shape, `mdct.rs` turns that
+  into sound, and `filter.rs` does the rest. Encoder and decoder have to agree on all numbers up to the last bit of a
+  frame, so the order of what is read and rounded there is the reference decoder's. `Decoder::final_range` tells
+  whether they do. The sound of CELT may differ a little.
 - `media/` (`media`) — the library to use: `media::open` finds out what a file is and describes it the
   same way whichever container it is. It is where files are read and written, and it depends on the crates
   above. A `Selection` says what to take of a `Source`. For MP4, `Splice` works out which packets and edits

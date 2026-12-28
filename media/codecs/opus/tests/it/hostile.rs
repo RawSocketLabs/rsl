@@ -1,5 +1,7 @@
 //! Bytes that no encoder would write.
 
+use std::ops::Range;
+
 use media_opus::{Block, Decoder, Head, Output, Packet};
 use proptest::prelude::*;
 
@@ -28,19 +30,29 @@ fn any_table() -> impl Strategy<Value = Vec<u8>> {
     })
 }
 
-/// Packets of CELT with one frame, some of them with bytes that are all the same.
-fn any_celt() -> impl Strategy<Value = Vec<u8>> {
+/// Packets with one frame of these kinds, some of them with bytes that are all the same.
+fn any_frame(kinds: Range<u8>) -> impl Strategy<Value = Vec<u8>> {
     let bytes = prop_oneof![
         prop::collection::vec(any::<u8>(), 2..40),
         prop::collection::vec(any::<u8>(), 2..=Packet::MOST_BYTES),
         (any::<u8>(), 2..=Packet::MOST_BYTES).prop_map(|(byte, size)| vec![byte; size]),
     ];
-    (32..64_u8, bytes).prop_map(|(kind, bytes)| [&[kind * 4][..], &bytes].concat())
+    let start =
+        (kinds, any::<bool>()).prop_map(|(kind, is_stereo)| kind * 8 + u8::from(is_stereo) * 4);
+    (start, bytes).prop_map(|(start, bytes)| [&[start][..], &bytes].concat())
+}
+
+/// A few packets that are all of SILK, or all of CELT.
+fn any_frames() -> impl Strategy<Value = Vec<Vec<u8>>> {
+    prop_oneof![
+        prop::collection::vec(any_frame(0..12), 1..12),
+        prop::collection::vec(any_frame(16..32), 1..12),
+    ]
 }
 
 proptest! {
     #[test]
-    fn any_celt_makes_sound(packets in prop::collection::vec(any_celt(), 1..12), is_mono: bool) {
+    fn any_frames_make_sound(packets in any_frames(), is_mono: bool) {
         let head = if is_mono { Head::mono() } else { Head::stereo() };
         let mut decoder = Decoder::new(&head);
         let mut block = Block::new();

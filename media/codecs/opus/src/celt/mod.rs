@@ -18,6 +18,7 @@ use allocation::{Allocation, BIT, Wishes};
 use bands::{Layout, Random, Shapes, Spread};
 use energy::Levels;
 use filter::{Comb, Lane};
+use mdct::WINDOW;
 use tables::{BANDS, EDGES};
 
 use crate::math::{float, scale};
@@ -30,7 +31,7 @@ pub(crate) const MOST_CHANNELS: usize = 2;
 pub(crate) const MOST_SAMPLES: usize = 960;
 
 /// How many samples a block and the one before it both have a part in.
-const OVERLAP: usize = 120;
+pub(crate) const OVERLAP: usize = 120;
 
 /// What has to be known of a frame to read it.
 #[derive(Clone, Debug)]
@@ -105,6 +106,15 @@ impl Shape {
     /// How many all channels have in a band.
     fn values(&self, band: usize) -> i32 {
         i32::from(self.channels) * self.width(band)
+    }
+}
+
+/// Goes over from one sound to another, of which both have [`OVERLAP`] samples (section 4.5.1.4). What comes out takes
+/// the place of `to`.
+pub(crate) fn fade(from: &[f32], to: &mut [f32]) {
+    for ((from, to), part) in from.iter().zip(to).zip(WINDOW) {
+        let part = part * part;
+        *to = part * *to + (1.0 - part) * from;
     }
 }
 

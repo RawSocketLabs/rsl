@@ -8,3 +8,7 @@ decodes, 16 bits each, the lowest byte first, left and right in turn.
 - `mixed` is noise, a tone and clicks, encoded with CELT. Every second packet has another frame length, bandwidth, bit
   rate or number of channels.
 - `random` has random bytes that are packets of CELT. Those that would be louder than 1 were left out.
+- `speech` is the same sound as `mixed`, encoded with SILK. Here, too, every second packet has other settings.
+- `random-speech` is like `random`, with packets of SILK. The first four are for what is rare: a frame of CELT at the
+  start of the stream, a filter whose sums do not fit into 32 bits, the longest pitch, and weights for stereo that
+  change by more than fits into 16 bits.

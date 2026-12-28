@@ -4,12 +4,14 @@
 opuscheck.py <folder> [FILE.bit...]
 
 Encodes noise, tones and clicks with libopus, with every frame length and bandwidth and many bit rates, and makes
-packets that are random or damaged. What the crate decodes of them has to be what libopus does, to a stereo and a
-mono output: the same final range after every packet, and samples that differ by less than a 20,000th of the
-loudest. So it has to be for any files named after the folder, such as the test vectors of RFC 8251. The crate only
-decodes CELT yet, which are vectors 01, 07 and 11.
+packets that are random or damaged, both of CELT and of SILK. What the crate decodes of them has to be what libopus
+does, to a stereo and a mono output: the same final range after every packet, and samples that differ by less than a
+20,000th of the loudest. So it has to be for any files named after the folder, such as the test vectors of RFC 8251.
+The crate can't decode hybrid mode yet, nor packets that change from SILK to CELT or back, so of those only 01 to 04,
+07 and 11 work.
 
-The files `mixed` and `random` are the clips of the crate's own tests. It makes the packets of `many` itself.
+The files `mixed`, `random`, `speech` and `random-speech` are the clips of the crate's own tests. They make the packets
+of `many` and `many-speech` themselves.
 """
 
 from array import array
@@ -27,11 +29,36 @@ ROOT = Path(__file__).resolve().parents[2]
 RATE = 48000
 MOST_SAMPLES = 5760
 
-# From opus_defines.h.
-LOW_DELAY = 2051
+# From opus_defines.h, and opus_private.h for the mode.
+VOICE, LOW_DELAY = 2048, 2051
 SET_BITRATE, SET_BANDWIDTH, SET_FORCE_CHANNELS = 4002, 4008, 4022
+SET_REDUNDANCY, SET_EXPECTED_LOSS = 4012, 4014
+SET_MODE, ONLY_SILK = 11002, 1000
 SET_NO_INVERSION, FINAL_RANGE = 4046, 4031
 BANDWIDTHS = (1101, 1103, 1104, 1105)
+SPEECH_BANDWIDTHS = (1101, 1102, 1103)
+
+# The first byte of a packet has one of 32 kinds of frames. These are those of SILK and of CELT.
+SPEECH_KINDS = range(12)
+KINDS = range(16, 32)
+
+# Packets of SILK for what is rare in random ones. This starts with a frame of CELT, which is only heard after a frame
+# of SILK if CELT made the sound before, but always at the start of a stream.
+STARTS_WITH_CELT = bytes.fromhex("003ec24baef88190f25101535b")
+
+# This has a pitch of 18 ms, which is the longest.
+LONGEST_PITCH = bytes.fromhex(
+    "1c6d56f562b946ccaaaec14d73914f52329e43717c440ce6787272b19e8b885aa8ebfe12b95bbb4f239f635321d9"
+)
+
+# The weights for stereo change by more than fits into 16 bits.
+FAR_WEIGHTS = bytes.fromhex("34402e7a510f252be328d38653f1a7fd0977210aaeb6")
+
+# And this has a filter whose sums do not fit into 32 bits, where the code in RFC 6716 has an overflow.
+TOO_LARGE = bytes.fromhex(
+    "58c9dd58dbc5743b4de3f0615e1a7d298e20289a02acf781a50e27fe13c6cbc4b4e8"
+    "ad41412a44e8b96c5df687e5c2300a202ed620512e140a79fac459c5ef51feacf496"
+)
 
 opus = CDLL(find_library("opus") or "libopus.so.0")
 opus.opus_encoder_create.restype = opus.opus_decoder_create.restype = c_void_p
@@ -42,10 +69,12 @@ opus.opus_decode_float.argtypes = [c_void_p, c_char_p, c_int, c_void_p, c_int, c
 
 
 class Encoder:
-    """Encodes stereo with CELT, one frame at a time."""
+    """Encodes stereo with CELT or SILK, one frame at a time."""
 
-    def __init__(self):
-        self.state = opus.opus_encoder_create(RATE, 2, LOW_DELAY, byref(c_int()))
+    def __init__(self, is_speech=False):
+        self.state = opus.opus_encoder_create(RATE, 2, VOICE if is_speech else LOW_DELAY, byref(c_int()))
+        if is_speech:
+            self.set(SET_MODE, ONLY_SILK)
 
     def __del__(self):
         opus.opus_encoder_destroy(self.state)
@@ -115,6 +144,35 @@ def encoded(length, bandwidth, channels, bitrate, seconds):
     return [encoder.encode(sound(at, length, bitrate)) for at in range(0, int(seconds * RATE), length)]
 
 
+def encoded_speech(length, bandwidth, channels, bitrate, loss, seconds):
+    """Packets of SILK with the same settings. If some are expected to get lost, each has the one before it as well."""
+    encoder = Encoder(is_speech=True)
+    settings = (SET_BANDWIDTH, SET_FORCE_CHANNELS, SET_BITRATE, SET_REDUNDANCY, SET_EXPECTED_LOSS)
+    for setting, value in zip(settings, (bandwidth, channels, bitrate, int(loss > 0), loss)):
+        encoder.set(setting, value)
+    return [encoder.encode(sound(at, length, bitrate)) for at in range(0, int(seconds * RATE), length)]
+
+
+def speech(steps=6):
+    """A few packets of SILK, with other settings for every second one."""
+    # An encoder waits for a pause before it changes the bandwidth, so each has its own.
+    encoders = [Encoder(is_speech=True) for _ in SPEECH_BANDWIDTHS]
+    for encoder, bandwidth in zip(encoders, SPEECH_BANDWIDTHS):
+        encoder.set(SET_BANDWIDTH, bandwidth)
+        encoder.set(SET_EXPECTED_LOSS, 20)
+    packets, at = [], 0
+    for step in range(steps):
+        encoder = encoders[step // 2 % 3]
+        encoder.set(SET_FORCE_CHANNELS, 1 if step % 5 == 3 else 2)
+        encoder.set(SET_BITRATE, (24000, 12000, 40000)[step % 3])
+        encoder.set(SET_REDUNDANCY, step // 2 % 2)
+        for _ in range(2):
+            length = (960, 480, 1920, 2880)[step % 4]
+            packets.append(encoder.encode(sound(at, length, "speech")))
+            at += length
+    return packets
+
+
 def mixed():
     """A few packets, with other settings for every second one."""
     encoder = Encoder()
@@ -130,8 +188,8 @@ def mixed():
     return packets
 
 
-def random_packets(count, seed, loudest=math.inf):
-    """Random bytes that are packets of CELT, except for those that would be louder."""
+def random_packets(count, seed, kinds, loudest=math.inf):
+    """Random bytes that are packets with these kinds of frames, except for those that would be louder."""
     noise = random.Random(seed)
     decoder = Decoder(2)
     packets = []
@@ -139,7 +197,7 @@ def random_packets(count, seed, loudest=math.inf):
         size = noise.choice((noise.randrange(2, 20), noise.randrange(2, 100), noise.randrange(2, 1275)))
         if loudest < math.inf:
             size = min(size, 200)
-        kind = 0x80 | noise.randrange(32) << 2
+        kind = 8 * kinds[0] + 4 * noise.randrange(2 * len(kinds))
         if loudest == math.inf and size % 2 == 0 and size >= 4:
             # Two frames of the same size.
             kind |= noise.randrange(2)
@@ -153,7 +211,13 @@ def random_packets(count, seed, loudest=math.inf):
     return packets
 
 
-def many():
+def random_speech():
+    """The random packets of SILK for the clip."""
+    rare = [STARTS_WITH_CELT, TOO_LARGE, LONGEST_PITCH, FAR_WEIGHTS]
+    return [*rare, *random_packets(12, "clip", SPEECH_KINDS, 1.0)]
+
+
+def many(count, kinds):
     """The random packets of the crate's own tests."""
     state = 1
 
@@ -163,8 +227,8 @@ def many():
         return (state >> 16) % end
 
     packets = []
-    for _ in range(3000):
-        first = 0x80 + 4 * below(32) + below(2)
+    for _ in range(count):
+        first = 8 * kinds[0] + 4 * below(2 * len(kinds)) + below(2)
         size = 4 + 2 * below((9, 50, 636)[below(3)])
         packets.append(bytes([first, *(below(256) for _ in range(size))]))
     return packets
@@ -187,16 +251,27 @@ def damaged(packets, seed):
 def kinds():
     """The name of each file, and how to make its packets."""
     yield "mixed", mixed, ()
-    yield "random", random_packets, (24, "clip", 1.0)
-    yield "many", many, ()
+    yield "random", random_packets, (24, "clip", KINDS, 1.0)
+    yield "many", many, (3000, KINDS)
+    yield "speech", speech, ()
+    yield "long-speech", speech, (200,)
+    yield "random-speech", random_speech, ()
+    yield "many-speech", many, (1000, SPEECH_KINDS)
     for number in range(16):
-        yield f"random{number}", random_packets, (1500, number)
+        yield f"random{number}", random_packets, (1500, number, KINDS)
+        yield f"random-speech{number}", random_packets, (500, number, SPEECH_KINDS)
     for length in (120, 240, 480, 960):
         for bandwidth in BANDWIDTHS:
             for channels in (1, 2):
                 for bitrate in (16000, 48000, 96000, 256000, 510000):
                     settings = (length, bandwidth, channels, bitrate, 1)
                     yield "-".join(map(str, settings)), encoded, settings
+    for length in (480, 960, 1920, 2880):
+        for bandwidth in SPEECH_BANDWIDTHS:
+            for channels in (1, 2):
+                for bitrate, loss in ((8000, 0), (16000, 0), (24000, 20), (40000, 0)):
+                    settings = (length, bandwidth, channels, bitrate, loss, 1)
+                    yield "speech-" + "-".join(map(str, settings)), encoded_speech, settings
 
 
 def make(folder, name, kind, settings):
@@ -204,7 +279,7 @@ def make(folder, name, kind, settings):
     packets = kind(*settings)
     paths = []
     versions = {name: packets}
-    if kind is encoded:
+    if kind in (encoded, encoded_speech, speech) and name != "speech":
         versions[f"{name}-damaged"] = damaged(packets, name)
     for name, packets in versions.items():
         path = folder / f"{name}.bit"
@@ -277,7 +352,7 @@ def main():
     print(f"{len(results) - len(problems)} of {len(results)} are right")
 
     # What the clips decode to, for the crate's tests.
-    for name in ("mixed", "random"):
+    for name in ("mixed", "random", "speech", "random-speech"):
         decoder = Decoder(2)
         with (folder / f"{name}.pcm").open("wb") as file:
             for packet in packets_of(folder / f"{name}.bit"):
