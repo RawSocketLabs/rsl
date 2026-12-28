@@ -38,8 +38,9 @@ FLAC files, WAV files and tracks of FLAC or PCM to WAV or FLAC.
   (`encoder/linear.rs`), and for stereo all four ways to store it. It computes with nothing but sums, products
   and quotients of `f64`, so that every machine makes the same file, and a test holds the sum of some.
 - `codecs/opus/` (`media-opus`) — reads Opus packets (RFC 6716 section 3) and the header of a stream (RFC 7845
-  section 5.1), and decodes packets (RFC 6716 section 4). More than two channels need more than one stream,
-  which is `Error::Unsupported` so far, and `media` does not use the crate yet. `range.rs` takes symbols out of a
+  section 5.1), and decodes packets (RFC 6716 section 4). `media` does not use the crate yet. More than two channels
+  need several streams, and then a packet has one for each, which `decoder.rs` takes apart before it decodes any.
+  `range.rs` takes symbols out of a
   frame, and `stream.rs` decides which part decodes it, and how one goes over to the other. In `silk/`,
   `frame.rs`, `lsf.rs` and `pulses.rs` read what a frame has, `lane.rs` makes the sound of a channel, `stereo.rs` left
   and right, and `resampler.rs` 48,000 samples a second. All of that is whole numbers, and has to be the same as in

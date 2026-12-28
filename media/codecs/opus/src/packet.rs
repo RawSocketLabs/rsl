@@ -20,6 +20,27 @@ pub struct Packet<'a> {
     body: &'a [u8],
 }
 
+/// The packets of several streams, which are one after the other in what containers store as one (RFC 7845 section 3).
+/// If one can't be read, neither can those after it.
+#[derive(Clone, Debug)]
+pub(crate) struct Packets<'a> {
+    /// Those that were not read yet.
+    rest: &'a [u8],
+
+    /// How many streams they are for.
+    left: usize,
+}
+
+/// How to tell where a packet ends.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Framing {
+    /// It takes all bytes there are (section 3).
+    All,
+
+    /// It has one more size, that of the last frame, or of all if they have the same (appendix B).
+    Delimited,
+}
+
 /// Which parts of the codec a frame uses.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Mode {
@@ -82,6 +103,11 @@ impl<'a> Packet<'a> {
     /// [`Packet::samples_of`] may still tell how long the packet would have lasted. It has no answer for the other two,
     /// [`Error::LongPacket`] and an [`Error::Value`] for a packet without frames.
     pub fn read(bytes: &'a [u8]) -> Result<Self, Error> {
+        Self::split(bytes, Framing::All).map(|(packet, _)| packet)
+    }
+
+    /// Reads the packet that `bytes` start with, and gives what follows it too.
+    fn split(bytes: &'a [u8], framing: Framing) -> Result<(Self, &'a [u8]), Error> {
         let (&first, rest) = bytes.split_first().ok_or(Error::Short)?;
         let kind = Kind::read(first);
         Self::samples_of(bytes)?;
@@ -92,12 +118,18 @@ impl<'a> Packet<'a> {
             body: rest,
         };
         match first.bitand(0b11) {
-            0 => packet.set_same(1)?,
-            1 => packet.set_same(2)?,
-            2 => packet.set_each(2)?,
-            _ => packet.set_counted()?,
+            0 => packet.set_same(1, framing)?,
+            1 => packet.set_same(2, framing)?,
+            2 => packet.set_each(2, framing)?,
+            _ => packet.set_counted(framing)?,
         }
-        Ok(packet)
+
+        // The body has lost as many bytes at its end as the packet has padding, so what is left over is as long as what
+        // follows.
+        let total = packet.sizes.iter().copied().map(usize::from).sum();
+        let (body, left) = packet.body.split_at_checked(total).ok_or(Error::Short)?;
+        packet.body = body;
+        Ok((packet, &bytes[bytes.len() - left.len()..]))
     }
 
     /// How many samples a packet lasts that starts with these bytes. The first two are enough.
@@ -168,16 +200,16 @@ impl<'a> Packet<'a> {
     }
 
     /// For a packet that says how many frames it has, and whether there is padding after them (section 3.2.5).
-    fn set_counted(&mut self) -> Result<(), Error> {
+    fn set_counted(&mut self, framing: Framing) -> Result<(), Error> {
         let flags = self.byte()?;
         let count = flags.bitand(COUNT);
         if flags.bitand(IS_PADDED) != 0 {
             self.cut_padding()?;
         }
         if flags.bitand(HAS_SIZES) != 0 {
-            self.set_each(count)
+            self.set_each(count, framing)
         } else {
-            self.set_same(count)
+            self.set_same(count, framing)
         }
     }
 
@@ -195,20 +227,23 @@ impl<'a> Packet<'a> {
         }
     }
 
-    /// Shares out what is left among this many frames of the same size.
-    fn set_same(&mut self, count: u8) -> Result<(), Error> {
+    /// For this many frames of the same size. Unless the packet has it, they share out what is left.
+    fn set_same(&mut self, count: u8, framing: Framing) -> Result<(), Error> {
         let number = usize::from(count);
-        if !self.body.len().is_multiple_of(number) {
-            return Err(Error::Uneven);
-        }
-        let size = frame_size(self.body.len() / number)?;
+        let size = match framing {
+            Framing::Delimited => self.size()?,
+            Framing::All if self.body.len().is_multiple_of(number) => {
+                frame_size(self.body.len() / number)?
+            }
+            Framing::All => return Err(Error::Uneven),
+        };
         self.sizes[..number].fill(size);
         self.count = count;
         Ok(())
     }
 
-    /// For this many frames of which each has its size in front, but for the last, which takes what is left.
-    fn set_each(&mut self, count: u8) -> Result<(), Error> {
+    /// For this many frames of which each has its size in front. The last may have none, and then takes what is left.
+    fn set_each(&mut self, count: u8, framing: Framing) -> Result<(), Error> {
         let last = usize::from(count) - 1;
         let mut total = 0;
         for index in 0..last {
@@ -216,8 +251,10 @@ impl<'a> Packet<'a> {
             self.sizes[index] = size;
             total += usize::from(size);
         }
-        let left = self.body.len().checked_sub(total).ok_or(Error::Short)?;
-        self.sizes[last] = frame_size(left)?;
+        self.sizes[last] = match framing {
+            Framing::Delimited => self.size()?,
+            Framing::All => frame_size(self.body.len().checked_sub(total).ok_or(Error::Short)?)?,
+        };
         self.count = count;
         Ok(())
     }
@@ -237,6 +274,33 @@ impl<'a> Packet<'a> {
         let (&byte, rest) = self.body.split_first().ok_or(Error::Short)?;
         self.body = rest;
         Ok(byte)
+    }
+}
+
+impl<'a> Packets<'a> {
+    /// Those of this many streams.
+    pub(crate) const fn new(bytes: &'a [u8], streams: usize) -> Self {
+        Self {
+            rest: bytes,
+            left: streams,
+        }
+    }
+}
+
+impl<'a> Iterator for Packets<'a> {
+    type Item = Result<Packet<'a>, Error>;
+
+    fn next(&mut self) -> Option<Self::Item> {
+        self.left = self.left.checked_sub(1)?;
+        let framing = if self.left == 0 {
+            Framing::All
+        } else {
+            Framing::Delimited
+        };
+        let packet = Packet::split(self.rest, framing);
+        // Where a bad one ends is unknown.
+        self.rest = packet.map_or(&[], |(_, rest)| rest);
+        Some(packet.map(|(packet, _)| packet))
     }
 }
 

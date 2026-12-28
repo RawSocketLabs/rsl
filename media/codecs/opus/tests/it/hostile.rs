@@ -5,6 +5,8 @@ use std::ops::Range;
 use media_opus::{Block, Decoder, Head, Output, Packet};
 use proptest::prelude::*;
 
+use crate::streams::delimited;
+
 /// Packets with a likely start, so that many can be read.
 fn any_packet() -> impl Strategy<Value = Vec<u8>> {
     let sizes = prop_oneof![Just(0_u8), 0..8_u8, any::<u8>()];
@@ -88,6 +90,29 @@ proptest! {
     fn any_bytes_can_be_a_header(rest in prop::collection::vec(any::<u8>(), 0..300)) {
         let bytes = [b"OpusHead\x01", &rest[..]].concat();
         let _ = Head::read(&bytes);
+    }
+
+    #[test]
+    fn any_bytes_can_be_packets_of_several_streams(table in any_table(), packets in any_frames(), is_same: bool) {
+        let Ok(head) = Head::read(&table) else { return Ok(()) };
+        let mut decoder = Decoder::new(&head);
+        let mut block = Block::new();
+        // Packets that follow one another rarely add up. The same one for all streams does.
+        let joined = if is_same {
+            let others = usize::from(head.streams()) - 1;
+            [delimited(&packets[0]).repeat(others), packets[0].clone()].concat()
+        } else {
+            packets.concat()
+        };
+        let result = decoder.decode(&joined, &mut block);
+        prop_assert!(result.is_ok() || !is_same);
+        if result.is_ok() {
+            prop_assert_eq!(Packet::samples_of(&joined), Ok(u32::try_from(block.len()).unwrap()));
+            prop_assert_eq!(block.channels().len(), usize::from(head.channels()));
+            prop_assert!(block.channels().flatten().all(|sample| sample.is_finite()));
+        } else {
+            prop_assert_eq!(&block, &Block::new());
+        }
     }
 
     #[test]

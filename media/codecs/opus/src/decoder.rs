@@ -3,39 +3,38 @@
 use alloc::vec;
 use alloc::vec::Vec;
 use core::f64::consts::LOG2_10;
+use core::ops::BitXorAssign;
 
 use crate::math::single;
+use crate::packet::Packets;
 use crate::stream::Stream;
 use crate::{Block, Error, Head, Output, Packet};
 
 /// The most samples of a frame, for each channel: 60 ms.
 const MOST_SAMPLES: usize = 2880;
 
-/// Decodes the packets of a stream, each of which depends on those before it.
+/// Decodes the packets of a container, each of which depends on those before it.
 ///
-/// Later versions will decode more than one stream. Until then, packets that have several are refused with
-/// [`Error::Unsupported`].
+/// For more than two channels, such a packet has one for each of several [streams](Head::streams), and those have one
+/// or two channels each.
 ///
 /// The output is computed with whole numbers and 32-bit floating-point numbers, in the same order on every machine, and
 /// so it is the same on all of them.
 #[derive(Clone, Debug)]
 pub struct Decoder {
-    /// How many streams each packet has.
-    streams: u8,
+    /// What every packet has one packet for.
+    streams: Vec<Stream>,
 
-    /// How many channels the stream is decoded to.
-    lanes: usize,
+    /// How many of the streams are decoded to two channels. They come first.
+    pairs: usize,
 
-    /// Which of them each channel to play has, if any.
-    sources: Vec<Option<usize>>,
+    /// Where the sound of each channel to play is from.
+    outputs: Vec<Output>,
 
     /// What to multiply the samples with.
     gain: f32,
 
-    /// The first stream, which is the only one for now.
-    stream: Stream,
-
-    /// Room for one frame of all lanes.
+    /// Room for one frame of the stream with the most channels.
     sound: Vec<f32>,
 
     /// For [`Decoder::final_range`].
@@ -49,18 +48,13 @@ impl Decoder {
     /// [skip](Head::skip) the start is up to the caller, as only that knows where the stream starts.
     #[must_use]
     pub fn new(head: &Head) -> Self {
-        let source = |output| match output {
-            Output::Stream { is_right, .. } => Some(usize::from(is_right)),
-            Output::Silence => None,
-        };
-        let lanes = if head.pairs() > 0 { 2 } else { 1 };
+        let most_channels = if head.pairs() > 0 { 2 } else { 1 };
         Self {
-            streams: head.streams(),
-            lanes,
-            sources: head.outputs().map(source).collect(),
+            streams: vec![Stream::new(); head.streams().into()],
+            pairs: head.pairs().into(),
+            outputs: head.outputs().collect(),
             gain: gain(head.gain),
-            stream: Stream::new(),
-            sound: vec![0.0; lanes * MOST_SAMPLES],
+            sound: vec![0.0; most_channels * MOST_SAMPLES],
             range: 0,
         }
     }
@@ -73,42 +67,64 @@ impl Decoder {
     ///
     /// # Errors
     ///
-    /// All that [`Packet::read`] has, and [`Error::Unsupported`]. Nothing was decoded then, so `block` stays as it is,
+    /// All that [`Packet::read`] has, and [`Error::UnequalPackets`]. Nothing was decoded then, so `block` stays as it is,
     /// and the next packet is decoded as if this one had not been there.
     pub fn decode(&mut self, bytes: &[u8], block: &mut Block) -> Result<(), Error> {
-        if self.streams > 1 {
-            return Err(Error::Unsupported("more than one stream"));
+        let packets = Packets::new(bytes, self.streams.len());
+        let samples = Packet::samples_of(bytes)?;
+        for packet in packets.clone() {
+            if packet?.samples() != samples {
+                return Err(Error::UnequalPackets);
+            }
         }
-        let packet = Packet::read(bytes)?;
 
-        let samples = usize::from(packet.frame_samples());
-        let len = packet.frames().len() * samples;
-        block.start(self.sources.len(), len);
-        for (index, frame) in packet.frames().enumerate() {
-            let sound = &mut self.sound[..self.lanes * samples];
-            sound.fill(0.0);
-            let (left, right) = sound.split_at_mut(samples);
-            let mut out = [left, right];
-            let out = &mut out[..self.lanes];
-            let outcome = self.stream.decode(frame, &packet, out, self.gain);
-            self.range = outcome.map_or(0, |outcome| outcome.state);
-            match outcome {
-                Some(outcome) if outcome.is_damaged => block.damaged += samples,
-                Some(_) => {}
-                None => block.concealed += samples,
-            }
-            for (channel, source) in block.samples.chunks_exact_mut(len).zip(&self.sources) {
-                if let Some(source) = *source {
-                    channel[index * samples..][..samples]
-                        .copy_from_slice(&self.sound[source * samples..][..samples]);
-                }
-            }
+        block.start(self.outputs.len(), samples as usize);
+        self.range = 0;
+        for (index, packet) in packets.enumerate() {
+            // All were read before, so this can't fail anymore.
+            self.decode_stream(index, &packet?, block);
         }
         Ok(())
     }
 
+    /// Decodes the packet of one stream, and copies its sound to the channels that have it.
+    fn decode_stream(&mut self, index: usize, packet: &Packet, block: &mut Block) {
+        let channels = if index < self.pairs { 2 } else { 1 };
+        let samples = usize::from(packet.frame_samples());
+        let mut damaged = 0;
+        let mut concealed = 0;
+        let mut range = 0;
+        for (number, frame) in packet.frames().enumerate() {
+            let sound = &mut self.sound[..channels * samples];
+            sound.fill(0.0);
+            let (left, right) = sound.split_at_mut(samples);
+            let mut out = [left, right];
+            let out = &mut out[..channels];
+            let outcome = self.streams[index].decode(frame, packet, out, self.gain);
+            range = outcome.map_or(0, |outcome| outcome.state);
+            match outcome {
+                Some(outcome) if outcome.is_damaged => damaged += samples,
+                Some(_) => {}
+                None => concealed += samples,
+            }
+
+            let len = block.len();
+            for (channel, output) in block.samples.chunks_exact_mut(len).zip(&self.outputs) {
+                if let Output::Stream { stream, is_right } = *output
+                    && usize::from(stream) == index
+                {
+                    channel[number * samples..][..samples]
+                        .copy_from_slice(&self.sound[usize::from(is_right) * samples..][..samples]);
+                }
+            }
+        }
+        block.damaged = block.damaged.max(damaged);
+        block.concealed = block.concealed.max(concealed);
+        self.range.bitxor_assign(range);
+    }
+
     /// A number that the encoder had as well after the last frame, unless something went wrong. It is 0 before the
-    /// first one, and if the last one was empty.
+    /// first one, and if the last one was empty. With several streams, it is that of each, combined by exclusive or.
     ///
     /// Test files for decoders have it for each packet. Files to play don't.
     #[must_use]

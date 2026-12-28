@@ -43,6 +43,13 @@
 //! # Ok::<(), media_opus::Error>(())
 //! ```
 //!
+//! # More than two channels
+//!
+//! Sound for more than two speakers is made of several streams of one or two channels each. A packet of the container
+//! then has one packet for every stream, and [`Decoder::decode`] takes them all at once. [`Family`] says in which order
+//! the channels are. In place of one that got lost, all but the last need a size too, which is 0. With two streams that
+//! is `[0xFC, 0, 0xFC]`.
+//!
 //! # Licence
 //!
 //! The tables, and the order in which numbers are computed, are from the reference decoder in RFC 6716 and its changes

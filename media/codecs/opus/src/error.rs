@@ -36,8 +36,8 @@ pub enum Error {
     /// The packet lasts for this many samples, which is more than [`Packet::MOST_SAMPLES`](crate::Packet::MOST_SAMPLES).
     LongPacket(u32),
 
-    /// The packet is fine as far as can be told, but this version of the crate can't decode this part of the codec.
-    Unsupported(&'static str),
+    /// The packets of two streams don't last equally long, which they have to if they are stored as one.
+    UnequalPackets,
 }
 
 impl fmt::Display for Error {
@@ -52,7 +52,7 @@ impl fmt::Display for Error {
             Self::Uneven => f.write_str("the frames of the packet can't have the same size"),
             Self::LargeFrame(size) => write!(f, "a frame of {size} bytes is too large"),
             Self::LongPacket(samples) => write!(f, "a packet of {samples} samples is too long"),
-            Self::Unsupported(part) => write!(f, "{part} can't be decoded yet"),
+            Self::UnequalPackets => f.write_str("the packets of the streams differ in length"),
         }
     }
 }

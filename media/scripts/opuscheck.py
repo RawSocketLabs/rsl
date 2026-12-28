@@ -5,8 +5,9 @@ opuscheck.py <folder> [FILE.bit...]
 
 Encodes noise, tones and clicks with libopus, with every frame length and bandwidth and many bit rates, and makes
 packets that are random or damaged, of CELT, of SILK and of both at once, which is hybrid mode, and some that change
-between them. Then it leaves some of them empty, as if they had got lost. What the crate decodes of all that has to be
-what libopus does, to a stereo and a mono output: the same final range after every packet, and samples that differ by
+between them. Then it leaves some of them empty, as if they had got lost. There is also sound of three to eight channels,
+and random packets of several streams. What the crate decodes of all that has to be
+what libopus does, to a stereo and a mono output, or to all the channels there are: the same final range after every packet, and samples that differ by
 less than a 20,000th of the loudest. So it has to be for any files named after the folder, such as the test vectors of
 RFC 8251.
 
@@ -51,7 +52,7 @@ SPEECH_BANDWIDTHS = (1101, 1102, 1103)
 HYBRID_BANDWIDTHS = (1104, 1105)
 
 # These are for the crate's own tests.
-CLIPS = ("mixed", "random", "speech", "random-speech", "gaps", "hybrid", "random-hybrid")
+CLIPS = ("mixed", "random", "speech", "random-speech", "gaps", "hybrid", "random-hybrid", "surround")
 
 # The first byte of a packet has one of 32 kinds of frames. These are those of SILK, of hybrid mode and of CELT.
 SPEECH_KINDS = range(12)
@@ -96,6 +97,12 @@ WEAK_PITCH = bytes.fromhex("00c6e01b8bd1c2ee34566e")
 
 opus = CDLL(find_library("opus") or "libopus.so.0")
 opus.opus_encoder_create.restype = opus.opus_decoder_create.restype = c_void_p
+for name in ("opus_multistream_surround_encoder_create", "opus_multistream_decoder_create"):
+    getattr(opus, name).restype = c_void_p
+opus.opus_multistream_encoder_ctl.argtypes = opus.opus_multistream_decoder_ctl.argtypes = [c_void_p, c_int]
+opus.opus_multistream_encoder_destroy.argtypes = opus.opus_multistream_decoder_destroy.argtypes = [c_void_p]
+opus.opus_multistream_encode_float.argtypes = [c_void_p, c_void_p, c_int, c_char_p, c_int]
+opus.opus_multistream_decode_float.argtypes = [c_void_p, c_char_p, c_int, c_void_p, c_int, c_int]
 opus.opus_encoder_ctl.argtypes = opus.opus_decoder_ctl.argtypes = [c_void_p, c_int]
 opus.opus_encoder_destroy.argtypes = opus.opus_decoder_destroy.argtypes = [c_void_p]
 opus.opus_encode_float.argtypes = [c_void_p, c_void_p, c_int, c_char_p, c_int]
@@ -155,6 +162,63 @@ class Decoder:
 
     def restore(self, copy):
         memmove(self.state, copy, len(copy))
+
+
+class Layout:
+    """How many streams there are, how many of them have two channels, and which decoded one each channel has."""
+
+    def __init__(self, family, streams, pairs, sources):
+        self.family, self.streams, self.pairs, self.sources = family, streams, pairs, bytes(sources)
+
+    def head(self):
+        """What containers store (RFC 7845 section 5.1)."""
+        start = struct.pack("<8sBBHIhB", b"OpusHead", 1, len(self.sources), 0, RATE, 0, self.family)
+        return start + bytes([self.streams, self.pairs]) + self.sources
+
+
+class SurroundEncoder:
+    """Encodes three to eight channels, one frame at a time."""
+
+    def __init__(self, channels, bitrate):
+        streams, pairs, sources = c_int(), c_int(), create_string_buffer(channels)
+        settings = (byref(streams), byref(pairs), sources, 2049, byref(c_int()))
+        self.state = opus.opus_multistream_surround_encoder_create(RATE, channels, 1, *settings)
+        self.layout = Layout(1, streams.value, pairs.value, sources.raw)
+        opus.opus_multistream_encoder_ctl(self.state, SET_BITRATE, c_int(bitrate))
+
+    def __del__(self):
+        opus.opus_multistream_encoder_destroy(self.state)
+
+    def encode(self, sound):
+        out = create_string_buffer(8 * 4000)
+        count = len(sound) // len(self.layout.sources)
+        size = opus.opus_multistream_encode_float(self.state, sound.buffer_info()[0], count, out, len(out))
+        if size < 0:
+            raise ValueError(f"libopus can't encode: {size}")
+        return out.raw[:size]
+
+
+class SurroundDecoder:
+    """Decodes several streams, like Decoder does one."""
+
+    def __init__(self, layout):
+        self.channels = len(layout.sources)
+        settings = (layout.streams, layout.pairs, layout.sources, byref(c_int()))
+        self.state = opus.opus_multistream_decoder_create(RATE, self.channels, *settings)
+        opus.opus_multistream_decoder_ctl(self.state, SET_NO_INVERSION, c_int(0))
+
+    def __del__(self):
+        opus.opus_multistream_decoder_destroy(self.state)
+
+    def decode(self, packet):
+        """The samples, and the final range."""
+        sound = (c_float * (MOST_SAMPLES * self.channels))()
+        count = opus.opus_multistream_decode_float(self.state, packet, len(packet), sound, MOST_SAMPLES, 0)
+        if count < 0:
+            raise ValueError(f"libopus can't decode: {count}")
+        final = c_uint32()
+        opus.opus_multistream_decoder_ctl(self.state, FINAL_RANGE, byref(final))
+        return array("f", sound[: count * self.channels]), final.value
 
 
 def sound(start, count, seed):
@@ -382,6 +446,91 @@ def many_changes(count):
     return many(count, range(32), has_gaps=True)
 
 
+def surround(channels, length, bitrate, count, gap=()):
+    """Packets with this many channels, each of which has another tone and noise. The streams of some are empty."""
+    encoder = SurroundEncoder(channels, bitrate)
+    packets = []
+    for index in range(count):
+        parts = [sound(index * length, length, f"channel{channel}")[::2] for channel in range(channels)]
+        # They differ in when they are loud.
+        loud = [0.2 + 0.8 * abs(math.sin(index / 9 + channel)) for channel in range(channels)]
+        samples = array("f", (loud[c] * parts[c][at] for at in range(length) for c in range(channels)))
+        packet = encoder.encode(samples)
+        packets.append(without_frames(packet, encoder.layout.streams) if index in gap else packet)
+    return encoder.layout, packets
+
+
+def without_frames(packet, streams):
+    """The same with only the first byte of the packet of every stream. Each has one frame."""
+    result = b""
+    for left in range(streams - 1, 0, -1):
+        size, at = packet[1], 2
+        if size >= 252:
+            size, at = size + 4 * packet[2], 3
+        result += bytes([packet[0], 0])
+        packet = packet[at + size :]
+    return result + packet[:1]
+
+
+def size_of(frame):
+    """How the size of a frame is written (RFC 6716 section 3.2.1)."""
+    size = len(frame)
+    return bytes([size]) if size < 252 else bytes([252 + size % 4, (size - 252) // 4])
+
+
+def written(start, frames, noise, is_last):
+    """A packet with these frames, in one of the ways there are. All but the last have one more size (appendix B)."""
+    is_same = len(set(map(len, frames))) == 1
+    sizes = b"".join(map(size_of, frames[:-1]))
+    last_size = b"" if is_last else size_of(frames[-1])
+    # In the order of the last two bits.
+    ways = [len(frames) == 1, len(frames) == 2 and is_same, len(frames) == 2, True]
+    code = noise.choice([code for code, is_possible in enumerate(ways) if is_possible])
+    count, padding = b"", b""
+    if code == 3:
+        has_sizes = not is_same or noise.randrange(2)
+        flags = 0x80 if has_sizes else 0
+        if noise.randrange(2):
+            flags |= 0x40
+            size = noise.choice((0, 5, 254, 300))
+            padding = noise.randbytes(size)
+            count = bytes([255] * (size // 254) + [size % 254])
+        count = bytes([flags | len(frames)]) + count
+        sizes = sizes if has_sizes else b""
+    elif code != 2:
+        sizes = b""
+    return bytes([start | code]) + count + sizes + last_size + b"".join(frames) + padding
+
+
+def random_streams(count, seed):
+    """Random packets for random streams."""
+    noise = random.Random(f"streams{seed}")
+    streams = noise.randrange(2, 7)
+    pairs = noise.randrange(streams + 1)
+    decoded = streams + pairs
+    sources = [noise.choice((*range(decoded), 255)) for _ in range(noise.randrange(1, 9))]
+    # The kinds of frames that last 10 ms and 20 ms.
+    lengths = {
+        480: (0, 4, 8, 12, 14, 18, 22, 26, 30),
+        960: (1, 5, 9, 13, 15, 19, 23, 27, 31),
+    }
+    packets = []
+    for _ in range(count):
+        # All of them last 20 ms or 40 ms.
+        total = noise.choice((960, 1920))
+        packet = b""
+        for stream in range(streams):
+            length = noise.choice(tuple(lengths))
+            start = 8 * noise.choice(lengths[length]) + 4 * noise.randrange(2)
+            sizes = [noise.choice((0, 2, 10, 80, 260, 1275)) for _ in range(total // length)]
+            if noise.randrange(2):
+                sizes = sizes[:1] * len(sizes)
+            frames = [noise.randbytes(noise.randrange(size + 1) if noise.randrange(2) else size) for size in sizes]
+            packet += written(start, frames, noise, stream == streams - 1)
+        packets.append(packet)
+    return Layout(255, streams, pairs, sources), packets
+
+
 def damaged(packets, seed):
     """The same packets, of which some have wrong bits or are cut short. If they have one frame, they still do."""
     noise = random.Random(seed)
@@ -413,6 +562,15 @@ def kinds():
     yield "random-hybrid", random_hybrid, ()
     yield "many-hybrid", many, (1000, HYBRID_KINDS)
     yield "long-all-changes", all_changes, (300,)
+    yield "surround", surround, (6, 480, 256000, 10)
+    for channels in range(3, 9):
+        for length in (120, 480, 960):
+            for bitrate in (12000, 32000, 80000):
+                settings = (channels, length, bitrate * channels, RATE // length)
+                yield "surround-" + "-".join(map(str, settings)), surround, settings
+                yield "surround-" + "-".join(map(str, settings)) + "-gaps", surround, (*settings, range(5, 400, 7))
+    for number in range(64):
+        yield f"streams{number}", random_streams, (200, number)
     for number in range(16):
         yield f"random{number}", random_packets, (1500, number, KINDS)
         yield f"random-speech{number}", random_packets, (500, number, SPEECH_KINDS)
@@ -441,8 +599,12 @@ def make(folder, name, kind, settings):
     """Writes the packets to files, and once more with damage."""
     packets = kind(*settings)
     paths = []
+    layout = None
+    if kind in (surround, random_streams):
+        layout, packets = packets
+        (folder / f"{name}.head").write_bytes(layout.head())
     versions = {name: packets}
-    if name not in CLIPS:
+    if name not in CLIPS and not layout:
         versions[f"{name}-gaps"] = with_gaps(packets, name)
         if kind in (encoded, encoded_speech, speech, changes, all_changes):
             versions[f"{name}-damaged"] = damaged(packets, name)
@@ -450,13 +612,21 @@ def make(folder, name, kind, settings):
             versions[f"{name}-noise"] = with_noise(packets, settings[0])
     for name, packets in versions.items():
         path = folder / f"{name}.bit"
-        decoder = Decoder(2)
+        decoder = SurroundDecoder(layout) if layout else Decoder(2)
         with path.open("wb") as file:
             for packet in packets:
                 _, final = decoder.decode(packet)
                 file.write(struct.pack(">II", len(packet), final) + packet)
         paths.append(path)
     return paths
+
+
+def layout_of(path):
+    """That of a file with several streams."""
+    head = path.with_suffix(".head")
+    if head.exists():
+        family, streams, pairs, *sources = head.read_bytes()[18:]
+        return Layout(family, streams, pairs, sources)
 
 
 def packets_of(path):
@@ -471,21 +641,22 @@ def packets_of(path):
 class Result:
     """How the crate decodes a file."""
 
-    def __init__(self, path, channels):
-        self.name = f"{path.name} to {'mono' if channels == 1 else 'stereo'}"
+    def __init__(self, path, output):
+        self.name = f"{path.name} to {output}"
         self.problem = None
         # Of the packets that may be off, how many there are, and how many are by more than a 100th of the loudest.
         self.loose = self.far = 0
 
 
-def compare(program, path, channels):
+def compare(program, path, output):
     """Compares the samples of the crate with those of libopus."""
-    result = Result(path, channels)
-    ours = subprocess.run([program, path, "mono" if channels == 1 else "stereo"], capture_output=True)
+    result = Result(path, output)
+    ours = subprocess.run([program, path, output], capture_output=True)
     if ours.returncode:
         result.problem = ours.stderr.decode().strip()
         return result
-    decoder = Decoder(channels)
+    decoder = {"mono": Decoder(1), "stereo": Decoder(2)}.get(output) or SurroundDecoder(layout_of(path))
+    channels = decoder.channels
     theirs = [decoder.decode(packet)[0] for packet in packets_of(path)]
     samples = array("f", ours.stdout)
     if len(samples) != sum(map(len, theirs)):
@@ -493,6 +664,7 @@ def compare(program, path, channels):
         return result
     # Whether CELT may repeat what it had. Random packets of SILK can end with a frame of it.
     has_repeats = path.stem in ("gaps", "hybrid", "many-changes", "long-changes-damaged", "long-all-changes-damaged")
+    has_repeats |= path.stem.startswith("streams")
     has_repeats |= path.stem.endswith("-gaps") and not path.stem.startswith(("speech", "long-speech", "hybrid-"))
     start = LONG_GAP * channels if path.stem.endswith("-noise") else 0
     at, loudest = 0, 1e-3
@@ -535,7 +707,10 @@ def main():
         made = [pool.submit(make, folder, *kind) for kind in kinds()]
         files = [path for paths in made for path in paths.result()]
         files += map(Path, sys.argv[2:])
-        jobs = [(program, path, channels) for path in files for channels in (1, 2)]
+        jobs = []
+        for path in files:
+            outputs = [path.with_suffix(".head")] if layout_of(path) else ["mono", "stereo"]
+            jobs += [(program, path, output) for output in outputs]
         results = list(pool.map(check, jobs))
     problems = [result for result in results if result.problem]
     for result in problems:
@@ -546,7 +721,8 @@ def main():
 
     # What the clips decode to, for the crate's tests.
     for name in CLIPS:
-        decoder = Decoder(2)
+        layout = layout_of(folder / f"{name}.bit")
+        decoder = SurroundDecoder(layout) if layout else Decoder(2)
         with (folder / f"{name}.pcm").open("wb") as file:
             for packet in packets_of(folder / f"{name}.bit"):
                 samples, _ = decoder.decode(packet)

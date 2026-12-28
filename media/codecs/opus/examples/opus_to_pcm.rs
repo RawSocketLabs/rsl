@@ -2,7 +2,8 @@
 //! output. They are 32-bit floating-point numbers, the lowest byte first, with those of all channels in turn.
 //!
 //! Such a file has three things for each packet: its size, the [final range](Decoder::final_range) that the decoder
-//! has to end up with, both as 32-bit numbers with the highest byte first, and the packet.
+//! has to end up with, both as 32-bit numbers with the highest byte first, and the packet. The channels are not in it. In
+//! place of `mono` or `stereo`, a file with an `OpusHead` can say what they are.
 //!
 //! ```sh
 //! cargo run --release -p media-opus --example opus_to_pcm testvector01.bit stereo > out.pcm
@@ -14,7 +15,7 @@ use std::{env, fs};
 
 use media_opus::{Block, Decoder, Head};
 
-const USAGE: &str = "usage: opus_to_pcm FILE mono|stereo";
+const USAGE: &str = "usage: opus_to_pcm FILE mono|stereo|HEAD";
 
 fn main() -> Result<(), Box<dyn Error>> {
     let mut args = env::args().skip(1);
@@ -22,7 +23,8 @@ fn main() -> Result<(), Box<dyn Error>> {
     let head = match args.next().as_deref() {
         Some("mono") => Head::mono(),
         Some("stereo") => Head::stereo(),
-        _ => Err(USAGE)?,
+        Some(path) => Head::read(&fs::read(path)?)?,
+        None => Err(USAGE)?,
     };
     let file = fs::read(path)?;
     let mut decoder = Decoder::new(&head);

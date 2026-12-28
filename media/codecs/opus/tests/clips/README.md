@@ -3,7 +3,8 @@
 [`opuscheck.py`](../../../../scripts/opuscheck.py) made them with libopus 1.6, among many others that are not kept.
 Each `.bit` file has three things for every packet: its size, the final range that a decoder ends up with, both as
 32-bit numbers with the highest byte first, and the packet. The `.pcm` file next to it has the samples that libopus
-decodes, 16 bits each, the lowest byte first, left and right in turn.
+decodes, 16 bits each, the lowest byte first, left and right in turn. For more than two channels, a `.head` file has the
+header that containers store.
 
 - `mixed` is noise, a tone and clicks, encoded with CELT. Every second packet has another frame length, bandwidth, bit
   rate or number of channels.
@@ -21,3 +22,4 @@ decodes, 16 bits each, the lowest byte first, left and right in turn.
   are three frames of CELT: one at the start of the stream, one that takes all the bytes that are left, and one that
   would have more than there are. In the end, there is a frame of CELT for a change to CELT, whose first packet is
   missing once, and one for a change to SILK, which has one for that as well.
+- `surround` has another tone and noise in each of six channels, for which it needs four streams.

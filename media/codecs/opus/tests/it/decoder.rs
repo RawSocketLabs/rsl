@@ -34,9 +34,9 @@ const RANDOM_HYBRID: Clip = Clip {
 };
 
 /// The kinds of frames of SILK, of hybrid mode and of CELT.
-const SPEECH_KINDS: [u32; 12] = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11];
-const HYBRID_KINDS: [u32; 4] = [12, 13, 14, 15];
-const KINDS: [u32; 16] = [
+pub(crate) const SPEECH_KINDS: [u32; 12] = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11];
+pub(crate) const HYBRID_KINDS: [u32; 4] = [12, 13, 14, 15];
+pub(crate) const KINDS: [u32; 16] = [
     16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31,
 ];
 
@@ -45,11 +45,11 @@ const SILENCE: &[u8] = &[0xFC, 0xFF, 0xFE];
 const SILENCE_FRAME: &[u8] = &[0xFF, 0xFE];
 
 /// The size of a step of 16-bit samples.
-const STEP: f32 = 1.0 / 32768.0;
+pub(crate) const STEP: f32 = 1.0 / 32768.0;
 
-struct Clip {
-    packets: &'static [u8],
-    samples: &'static [u8],
+pub(crate) struct Clip {
+    pub(crate) packets: &'static [u8],
+    pub(crate) samples: &'static [u8],
 }
 
 impl Clip {
@@ -66,7 +66,7 @@ impl Clip {
         })
     }
 
-    /// What libopus decodes, with left and right in turn.
+    /// What libopus decodes, with those of all channels in turn.
     fn samples(&self) -> Vec<f32> {
         let (samples, _) = self.samples.as_chunks();
         let samples = samples.iter().map(|bytes| i16::from_le_bytes(*bytes));
@@ -74,8 +74,9 @@ impl Clip {
     }
 
     /// Decodes all, and finds every sample less than this away from that of libopus.
-    fn check(&self, most: f32) {
-        let mut decoder = Decoder::new(&Head::stereo());
+    pub(crate) fn check(&self, head: &Head, most: f32) {
+        let channels = usize::from(head.channels());
+        let mut decoder = Decoder::new(head);
         let mut block = Block::new();
         let expected = self.samples();
         let mut rest = &expected[..];
@@ -83,8 +84,8 @@ impl Clip {
             decoder.decode(packet, &mut block).unwrap();
             assert_eq!(decoder.final_range(), range, "packet {number}");
             let expected;
-            (expected, rest) = rest.split_at(2 * block.len());
-            for (index, expected) in expected.as_chunks::<2>().0.iter().enumerate() {
+            (expected, rest) = rest.split_at(channels * block.len());
+            for (index, expected) in expected.chunks_exact(channels).enumerate() {
                 for (channel, expected) in block.channels().zip(expected) {
                     let distance = (channel[index] - expected).abs();
                     assert!(distance < most, "packet {number}, {index}: {distance}");
@@ -96,17 +97,17 @@ impl Clip {
 }
 
 /// Makes the same packets as `opuscheck.py` does.
-struct Random(u32);
+pub(crate) struct Random(pub(crate) u32);
 
 impl Random {
     /// A number below this.
-    fn below(&mut self, end: u32) -> u32 {
+    pub(crate) fn below(&mut self, end: u32) -> u32 {
         self.0 = self.0.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
         (self.0 >> 16) % end
     }
 
     /// One or two frames of the same size, which are of one of these kinds. With `has_gaps`, some are empty.
-    fn packet(&mut self, kinds: &[u32], has_gaps: bool) -> Vec<u8> {
+    pub(crate) fn packet(&mut self, kinds: &[u32], has_gaps: bool) -> Vec<u8> {
         let kind = self.below(2 * u32::try_from(kinds.len()).unwrap());
         let first = 8 * kinds[kind as usize / 2] + 4 * (kind % 2) + self.below(2);
         let size = if has_gaps && self.below(4) == 0 {
@@ -171,41 +172,41 @@ fn head(outputs: &[u8], gain: i16) -> Head {
 
 #[test]
 fn frames_of_all_lengths_decode_to_what_libopus_does() {
-    MIXED.check(STEP);
+    MIXED.check(&Head::stereo(), STEP);
 }
 
 #[test]
 fn random_packets_decode_to_what_libopus_does() {
-    RANDOM.check(STEP);
+    RANDOM.check(&Head::stereo(), STEP);
 }
 
 #[test]
 fn speech_decodes_to_what_libopus_does() {
-    SPEECH.check(STEP);
+    SPEECH.check(&Head::stereo(), STEP);
 }
 
 #[test]
 fn random_speech_decodes_to_what_libopus_does() {
-    RANDOM_SPEECH.check(STEP);
+    RANDOM_SPEECH.check(&Head::stereo(), STEP);
 }
 
 /// Also, some packets are empty. What CELT makes up for them depends on the last digits of the samples before, so it is not
 /// as close.
 #[test]
 fn changes_and_gaps_decode_to_what_libopus_does() {
-    GAPS.check(5.0 * STEP);
+    GAPS.check(&Head::stereo(), 5.0 * STEP);
 }
 
 /// This goes from each mode to both others, and has gaps as well.
 #[test]
 fn hybrid_mode_decodes_to_what_libopus_does() {
-    HYBRID.check(2.0 * STEP);
+    HYBRID.check(&Head::stereo(), 2.0 * STEP);
 }
 
 /// One packet is empty where CELT repeats what it had, which is not as close.
 #[test]
 fn random_packets_of_hybrid_mode_decode_to_what_libopus_does() {
-    RANDOM_HYBRID.check(2.0 * STEP);
+    RANDOM_HYBRID.check(&Head::stereo(), 2.0 * STEP);
 }
 
 /// Thousands of packets that depend on one another, each with one or two frames of random bytes.
@@ -493,14 +494,6 @@ fn speech_that_is_cut_short_is_not_counted_as_damaged() {
             .unwrap();
         assert_eq!(block.damaged(), 0);
     }
-}
-
-#[test]
-fn several_streams_are_refused() {
-    let head = Head::read(b"OpusHead\x01\x03\0\0\0\0\0\0\0\0\x01\x02\x01\0\x02\x01").unwrap();
-    let mut decoder = Decoder::new(&head);
-    let error = decoder.decode(SILENCE, &mut Block::new()).unwrap_err();
-    assert_eq!(error, Error::Unsupported("more than one stream"));
 }
 
 /// These packets were found by trying random ones. One of their shapes has a number that is larger than the last that

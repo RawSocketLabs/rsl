@@ -44,7 +44,8 @@ impl Block {
         self.len == 0
     }
 
-    /// How many samples of each channel are from frames that were damaged.
+    /// How many samples of each channel are from frames that were damaged. With several
+    /// [streams](crate::Head::streams), this is that of the stream with the most.
     ///
     /// They are as close to the right ones as what could be read allows, which can be far off. As frames depend on
     /// those before them, those that follow may be off as well for a while, and are not counted.
@@ -53,7 +54,8 @@ impl Block {
         self.damaged
     }
 
-    /// How many samples of each channel are made up, because their frames were empty.
+    /// How many samples of each channel are made up, because their frames were empty. With several
+    /// [streams](crate::Head::streams), this is that of the stream with the most.
     ///
     /// Encoders leave frames empty while there is little to hear, and programs that pass packets on can do so for those
     /// that got lost. The sound first goes on much like it was. Then it turns into noise, which gets quieter until it is
