@@ -24,6 +24,9 @@ pub(crate) struct Timeline {
     /// The frame before.
     last: Option<Last>,
 
+    /// Whether numbers that do not say so count samples, once two of them tell.
+    is_unmarked: Option<bool>,
+
     /// The run of frames that the last one is in.
     run: Option<Run>,
 
@@ -88,6 +91,7 @@ impl Timeline {
             info,
             asked,
             last: None,
+            is_unmarked: None,
             run: None,
             first: None,
             passed: 0,
@@ -127,7 +131,7 @@ impl Timeline {
 
     /// How many samples are missing before this frame.
     fn missing(&mut self, header: &FrameHeader) -> Result<u64, ErrorKind> {
-        let (number, samples) = (header.number, header.samples);
+        let (number, samples) = (self.number(header), header.samples);
         let Some(last) = self.last else {
             self.first = number.position(&self.info);
             let size = Some(samples);
@@ -161,6 +165,34 @@ impl Timeline {
             ErrorKind::refused(None, Refusal::UnknownGap { at })
         })?;
         Ok(missing * u64::from(size))
+    }
+
+    /// The number of this frame, as what it counts.
+    ///
+    /// Until 2007 there was no mark for numbers that count samples. Files of frames of various sizes had them all the
+    /// same (RFC 9639, B.1). From one to the next, they grow by the size of a frame or more.
+    fn number(&mut self, header: &FrameHeader) -> Number {
+        let Number::Frame(at) = header.number else {
+            return header.number;
+        };
+        let is_fixed = self.info.min_block == self.info.max_block;
+        if let Some(last) = &mut self.last
+            && let Number::Frame(before) = last.number
+            && !is_fixed
+            && self.is_unmarked.is_none()
+        {
+            let is_unmarked = at.saturating_sub(before) >= last.samples.into();
+            self.is_unmarked = Some(is_unmarked);
+            if is_unmarked {
+                last.number = Number::Sample(before.into());
+                self.first = Some(before.into());
+            }
+        }
+        if self.is_unmarked == Some(true) {
+            Number::Sample(at.into())
+        } else {
+            header.number
+        }
     }
 
     /// Goes on with a run of this format: the one there is, or a new one if none of it was taken.

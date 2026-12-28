@@ -1,7 +1,7 @@
 # media
 
 Containers and codecs for audio and video. So far it has the shared types, reads and copies Matroska
-and MP4, describes files of either, makes new files from parts of them, writes WAV, and decodes FLAC.
+and MP4, describes files of either, makes new files from parts of them, and converts FLAC files to WAV.
 
 > Canonical agent-guidance file; `CLAUDE.md` is a symlink to it. The workspace root
 > [`AGENTS.md`](../AGENTS.md) also applies.
@@ -25,12 +25,12 @@ and MP4, describes files of either, makes new files from parts of them, writes W
   and `part.rs` for one track's share). `NewTrack` describes a track from some other kind of file.
 - `containers/wav/` (`media-wav`) — writes WAV, and RF64 where a file is too long for that. A `Layout` is told
   how many samples there will be, so it gives a header that holds from the first byte on, and makes the bytes
-  of samples that come one slice for each channel. It does not read WAV yet, and `media` does not use it yet.
+  of samples that come one slice for each channel. It does not read WAV yet.
 - `codecs/flac/` (`media-flac`) — decodes FLAC (RFC 9639). A `Decoder` turns one frame into a `Block` of
   samples, either from a packet that has to be all of it or from the start of a stream. `Setup` reads what
   comes before the frames in a file, which Matroska's description of a track is too, and MP4's once `fLaC`
   is put in front. It checks both checksums of a frame, and leaves to the caller the MD5 of all samples, gaps
-  between frames, and what to do if frames differ in rate or channels. `media` does not use it yet.
+  between frames, and what to do if frames differ in rate or channels.
 - `media/` (`media`) — the library to use: `media::open` finds out what a file is and describes it the
   same way whichever container it is. It is where files are read and written, and it depends on the crates
   above. A `Selection` says what to take of a `Source`. For MP4, `Splice` works out which packets and edits
@@ -42,6 +42,10 @@ and MP4, describes files of either, makes new files from parts of them, writes W
   (`splice/in_fragments.rs`). A `Plan` holds the outcome, prints it and carries it out. `Plan<Container>` is one
   whose file has no name yet, so it can't be run, but it can be written to a pipe. What comes from one is stored
   first (`origin.rs`), and is then read as any file is.
+  A `Conversion` is the same for sound that is decoded. It goes through the source twice: once to find out how
+  long the new file will be and what is wrong with it, and once more to write. `conversion/frames.rs` finds the
+  frames that can be decoded, and `conversion/timeline.rs` says, without I/O, where each belongs and what of it to
+  take.
 - `cli/` (`media-cli`) — the program `rmedia`, a thin layer over `media`. `rmedia inspect` prints a
   `Source`, or JSON from types of its own in `report.rs`. `cut`, `extract` and `remux` print a `Plan` and run
   it. `files.rs` has what they share: opening the source and making the new file, either of which can be a pipe.
@@ -77,6 +81,8 @@ and MP4, describes files of either, makes new files from parts of them, writes W
   file holds and does not show, and whatever it lacks, is in its `Plan`.
 - **Parts that are missing in the source play nothing**, so that what comes after them still plays when it
   did.
+- **What is decoded keeps its place.** There is silence for frames that are damaged or missing, and the
+  `Conversion` says where. If nothing says how long they were, it is refused.
 - **No file is ever replaced.** A new one appears under its name once it is complete, and only if the source
   is still the file that was opened.
 - **A new file is worked out before its first byte is written**, and is written in order. So any `Plan` can go
@@ -106,7 +112,8 @@ the README there says how they were made. Cuts are tested on files that `movie.r
 their own number. A plain player there says which one is on at a time, in the source and in the new file.
 `in_fragments.rs` does the same for files with fragments, and checks what each fragment starts with.
 `remux.rs` builds WebM files, and compares the blocks of a copy with those of its source. `ranges.rs` does so
-for cuts of them, with blocks that hold their own number.
+for cuts of them, with blocks that hold their own number. `to_wav.rs` converts FLAC files that `flac_file.rs`
+builds, whose samples count up, so that each one tells where it belongs.
 
 Run: `cargo test -p media-types -p media-matroska -p media-isobmff -p media-wav -p media-flac -p media -p media-cli`. To add a clip, or to check the dumps, the
 reader and the writer on real files, with ffmpeg (NVENC), mkvmerge and mkvpropedit installed:

@@ -62,6 +62,23 @@
 //! also ask for fragments, for players in web pages. Such a plan can also be written to anything else than a file:
 //! see [`Plan::write`].
 //!
+//! # Convert
+//!
+//! A FLAC file can become a WAV one, which has the same samples as they are:
+//!
+//! ```
+//! # fn main() -> Result<(), Box<dyn std::error::Error>> {
+//! # std::env::set_current_dir("../codecs/flac/tests/clips")?;
+//! # let folder = tempfile::tempdir()?;
+//! # let new = folder.path().join("talk.wav");
+//! media::open("stereo24.flac")?.convert(&new)?.run()?;
+//! # assert_eq!(std::fs::metadata(&new)?.len(), 68 + 1920 * 6);
+//! # Ok(())
+//! # }
+//! ```
+//!
+//! [`Source::convert`] says what it does about damage.
+//!
 //! # Three levels of detail
 //!
 //! - [`Source`] and its [`Track`]s describe every container in the same terms. Where a file claims
@@ -78,6 +95,9 @@
 //! - MP4, Matroska and `WebM` files can become one another, except that a Matroska file can't become a `WebM`
 //!   one yet. A `QuickTime` file can become a Matroska one. Nothing else can become a `QuickTime` file. Only a new
 //!   MP4 file can have fragments.
+//! - A FLAC file can only be converted, to WAV, and only FLAC files can. It has to start with `fLaC`, or an ID3
+//!   tag before that, and frames that are out of order are refused. So are files that were joined without
+//!   numbering their frames anew.
 //! - Opening a Matroska or `WebM` file reads up to its first frame and no further. So the lengths and
 //!   frame rates are those the file declares, and tags after the frames are not seen.
 //! - Titles and other metadata of MP4 files are not read.

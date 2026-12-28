@@ -239,6 +239,32 @@ fn silence_stands_for_what_is_missing() {
     assert_eq!(caveats, [silence(300, 200)]);
 }
 
+/// Before 2007, nothing said that numbers count samples.
+#[test]
+fn old_files_can_count_samples() {
+    let mut file = FlacFile::new();
+    file.blocks = (50, 250);
+    let frame = |at, len| file.frame(Number::Frame(at), &[&count(at, len)]);
+    let frames = [
+        frame(0, 250),
+        frame(250, 50),
+        frame(500, 250),
+        frame(750, 250),
+    ];
+    let (samples, caveats) = of_clip(&file.of(&frames));
+    let expected = [(Some(0), 300), (None, 200), (Some(500), 500)];
+    assert_eq!(samples, runs(&expected));
+    assert_eq!(caveats, [silence(300, 200)]);
+    // Where they start is only known from the second on.
+    let (samples, caveats) = of_clip(&file.of(&frames[1..]));
+    assert_eq!(samples, runs(&[(Some(250), 50), expected[1], expected[2]]));
+    let late = Caveat::StartsLate {
+        track: 0,
+        by: millis(250),
+    };
+    assert_eq!(caveats, [late, silence(50, 200)]);
+}
+
 #[test]
 fn damaged_frames_are_silent() {
     let file = FlacFile::new();
@@ -411,7 +437,7 @@ fn what_can_not_be_told_is_refused() {
     let mixed = [&frames[..5], &[other]].concat();
     assert_eq!(refusal(&file.of(&mixed)), Refusal::OutOfOrder);
 
-    // Frames of various sizes that are only numbered, as before 2007.
+    // Frames of various sizes that are only numbered.
     file.blocks = (50, 100);
     let frame = |number, len| file.frame(Number::Frame(number), &[&count(0, len)]);
     let various = [frame(0, 100), frame(1, 50), frame(3, 100)];
