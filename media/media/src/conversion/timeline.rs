@@ -5,7 +5,7 @@ use std::time::Duration;
 
 use media_flac::{FrameHeader, Number, StreamInfo};
 use media_types::Clock;
-use media_wav::Error as WavError;
+use media_wav::WriteError as WavError;
 
 use crate::exact::Exact;
 use crate::{ErrorKind, Refusal};

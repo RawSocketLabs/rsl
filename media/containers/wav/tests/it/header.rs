@@ -1,6 +1,6 @@
 //! What a file starts and ends with, against bytes put down here by hand from the specifications.
 
-use media_wav::{Error, Format, Layout};
+use media_wav::{Format, Layout, WriteError};
 
 /// The end of `KSDATAFORMAT_SUBTYPE_PCM`, {00000001-0000-0010-8000-00AA00389B71}, from its second byte pair.
 const GUID: &[u8] = b"\0\0\0\0\x10\0\x80\0\0\xAA\0\x38\x9B\x71";
@@ -166,14 +166,17 @@ fn what_no_header_can_state_is_refused() {
         (48_000, 2, 16, Some(0x7), "set of speakers"),
         (1 << 30, 2, 16, None, "rate with so many channels"),
     ] {
-        let refused = Some(Error::Format(part));
+        let refused = Some(WriteError::Format(part));
         assert_eq!(new(rate, channels, bits, speakers, 1), refused);
     }
     assert_eq!(new(48_000, 32_767, 16, None, 1), None);
     assert_eq!(new((1 << 30) - 1, 2, 16, None, 1), None);
 
-    assert_eq!(new(48_000, 2, 16, None, 1 << 62), Some(Error::TooLong));
+    assert_eq!(new(48_000, 2, 16, None, 1 << 62), Some(WriteError::TooLong));
     let too_long = (u64::MAX - 80) / 4 + 1;
-    assert_eq!(new(48_000, 2, 16, None, too_long), Some(Error::TooLong));
+    assert_eq!(
+        new(48_000, 2, 16, None, too_long),
+        Some(WriteError::TooLong)
+    );
     assert_eq!(new(48_000, 2, 16, None, too_long - 1), None);
 }

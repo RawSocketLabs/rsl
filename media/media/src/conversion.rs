@@ -14,7 +14,7 @@ use std::time::Duration;
 use crypto_legacy::digest::md5::Md5;
 use media_flac::ChannelMask;
 use media_types::{Clock, Packing, Span};
-use media_wav::{Error as WavError, Format as WavFormat, Layout};
+use media_wav::{Format as WavFormat, Layout, WriteError as WavError};
 
 use self::frames::Frames;
 use self::sequence::{Coding, Player, Sequence};

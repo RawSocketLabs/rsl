@@ -12,7 +12,7 @@ use media_flac::{
 use media_isobmff::{Code, Entry};
 use media_matroska::Track as MatroskaTrack;
 use media_types::{Clock, Edit, Packing, Span};
-use media_wav::{Error as WavError, Format};
+use media_wav::{Format, WriteError as WavError};
 
 use super::GAPS;
 use super::pcm::{Decoded, Raw};

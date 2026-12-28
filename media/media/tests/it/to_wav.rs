@@ -9,7 +9,7 @@ use std::time::Duration;
 
 use crypto_legacy::digest::md5::Md5;
 use media::media_types::{Clock, Span};
-use media::media_wav::Error as WavError;
+use media::media_wav::WriteError as WavError;
 use media::{
     Action, Caveat, Codec, Container, Conversion, ErrorKind, Kind, Length, Note, Refusal, Source,
     Stored,

@@ -3,7 +3,7 @@
 use alloc::vec::Vec;
 use core::ops::{BitXor, Shl, Shr};
 
-use crate::{Error, Format};
+use crate::{Format, WriteError};
 
 /// Stands for a size that does not fit into 32 bits. In RF64, `ds64` has it then.
 const IN_DS64: u32 = u32::MAX;
@@ -37,15 +37,17 @@ impl Layout {
     ///
     /// # Errors
     ///
-    /// [`Error::Format`] if WAV can not state the format, and [`Error::TooLong`] if the file would have 2^64
+    /// [`WriteError::Format`] if WAV can not state the format, and [`WriteError::TooLong`] if the file would have 2^64
     /// bytes or more.
-    pub fn new(format: Format, samples: u64) -> Result<Self, Error> {
+    pub fn new(format: Format, samples: u64) -> Result<Self, WriteError> {
         format.check()?;
         let align = format.block_align().unwrap_or_default();
         let mut layout = Self {
             format,
             samples,
-            data: samples.checked_mul(align.into()).ok_or(Error::TooLong)?,
+            data: samples
+                .checked_mul(align.into())
+                .ok_or(WriteError::TooLong)?,
             // `RIFF`, its size and `WAVE`, then two chunks with a header of 8 bytes each.
             start: 12 + 8 + format.encode().len() as u64 + 8,
             is_long: false,
@@ -55,7 +57,10 @@ impl Layout {
             layout.is_long = true;
             layout.start += 8 + u64::from(DS64);
         }
-        layout.checked_size().map(|_| layout).ok_or(Error::TooLong)
+        layout
+            .checked_size()
+            .map(|_| layout)
+            .ok_or(WriteError::TooLong)
     }
 
     /// What the samples are.
@@ -134,13 +139,13 @@ impl Layout {
     ///
     /// # Errors
     ///
-    /// [`Error::Channels`], [`Error::Uneven`] or [`Error::Range`] if they are not what the format says, and
-    /// [`Error::TooLong`] if there is no memory for so many. Then `output` is as before.
+    /// [`WriteError::Channels`], [`WriteError::Uneven`] or [`WriteError::Range`] if they are not what the format
+    /// says, and [`WriteError::TooLong`] if there is no memory for so many. Then `output` is as before.
     pub fn put<'a>(
         &self,
         channels: impl IntoIterator<Item = &'a [i32]>,
         output: &mut Vec<u8>,
-    ) -> Result<(), Error> {
+    ) -> Result<(), WriteError> {
         let start = output.len();
         let result = self.interleave(channels, output);
         if result.is_err() {
@@ -155,10 +160,12 @@ impl Layout {
     ///
     /// # Errors
     ///
-    /// [`Error::TooLong`] if there is no memory for so many. Then `output` is as before.
-    pub fn put_silence(&self, samples: usize, output: &mut Vec<u8>) -> Result<(), Error> {
-        let size = samples.checked_mul(self.align()).ok_or(Error::TooLong)?;
-        output.try_reserve(size).map_err(|_| Error::TooLong)?;
+    /// [`WriteError::TooLong`] if there is no memory for so many. Then `output` is as before.
+    pub fn put_silence(&self, samples: usize, output: &mut Vec<u8>) -> Result<(), WriteError> {
+        let size = samples
+            .checked_mul(self.align())
+            .ok_or(WriteError::TooLong)?;
+        output.try_reserve(size).map_err(|_| WriteError::TooLong)?;
         // Samples that fit into a byte have no sign, so the middle is not 0.
         let silence = if self.format.sample_size() == 1 {
             0x80
@@ -178,23 +185,23 @@ impl Layout {
         &self,
         channels: impl IntoIterator<Item = &'a [i32]>,
         output: &mut Vec<u8>,
-    ) -> Result<(), Error> {
+    ) -> Result<(), WriteError> {
         let start = output.len();
         let mut len = 0;
         let mut channels = channels.into_iter();
         for index in 0..self.format.channels {
-            let samples = channels.next().ok_or(Error::Channels)?;
+            let samples = channels.next().ok_or(WriteError::Channels)?;
             if index == 0 {
                 len = samples.len();
                 self.put_silence(len, output)?;
             }
             if samples.len() != len {
-                return Err(Error::Uneven(index));
+                return Err(WriteError::Uneven(index));
             }
             let unused = 32 - u32::from(self.format.bits);
             let fits = |&sample: &i32| sample.shl(unused).shr(unused) == sample;
             if !samples.iter().all(fits) {
-                return Err(Error::Range(index));
+                return Err(WriteError::Range(index));
             }
             let size = self.format.sample_size();
             let output = &mut output[start..];
@@ -211,7 +218,7 @@ impl Layout {
             }
         }
         match channels.next() {
-            Some(_) => Err(Error::Channels),
+            Some(_) => Err(WriteError::Channels),
             None => Ok(()),
         }
     }

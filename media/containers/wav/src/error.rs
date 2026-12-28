@@ -6,7 +6,7 @@ use core::fmt;
 /// What a WAV file can not hold, or what does not fit the rest of it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[non_exhaustive]
-pub enum Error {
+pub enum WriteError {
     /// WAV has no way to state this value of the [`Format`](crate::Format).
     Format(&'static str),
 
@@ -23,7 +23,7 @@ pub enum Error {
     Range(u16),
 }
 
-impl fmt::Display for Error {
+impl fmt::Display for WriteError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Format(part) => write!(f, "a WAV file can not have this {part}"),
@@ -37,4 +37,4 @@ impl fmt::Display for Error {
     }
 }
 
-impl error::Error for Error {}
+impl error::Error for WriteError {}

@@ -1548,6 +1548,6 @@ fn a_range_does_not_need_the_first_frame() {
 #[test]
 fn a_rate_with_a_fraction_is_refused() {
     let clip = matroska("A_PCM/INT/LIT", &[], (47_952.048, 16), &[(0, &[1; 400])]);
-    let expected = Refusal::from(media::media_wav::Error::Format("rate"));
+    let expected = Refusal::from(media::media_wav::WriteError::Format("rate"));
     assert_eq!(refusal(&clip), (Some(0), expected));
 }

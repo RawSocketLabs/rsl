@@ -2,7 +2,7 @@
 
 use alloc::vec::Vec;
 
-use crate::Error;
+use crate::WriteError;
 
 /// Samples are plain numbers (`WAVE_FORMAT_PCM`).
 const PCM: u16 = 1;
@@ -38,18 +38,18 @@ pub struct Format {
 
 impl Format {
     /// Whether a header can state all of it.
-    pub(crate) fn check(&self) -> Result<(), Error> {
+    pub(crate) fn check(&self) -> Result<(), WriteError> {
         let speakers = self.speakers.unwrap_or_default().count_ones();
         if self.rate == 0 {
-            Err(Error::Format("rate"))
+            Err(WriteError::Format("rate"))
         } else if self.channels == 0 || self.block_align().is_none() {
-            Err(Error::Format("number of channels"))
+            Err(WriteError::Format("number of channels"))
         } else if !(1..=32).contains(&self.bits) {
-            Err(Error::Format("sample size"))
+            Err(WriteError::Format("sample size"))
         } else if speakers > u32::from(self.channels) {
-            Err(Error::Format("set of speakers"))
+            Err(WriteError::Format("set of speakers"))
         } else if self.byte_rate().is_none() {
-            Err(Error::Format("rate with so many channels"))
+            Err(WriteError::Format("rate with so many channels"))
         } else {
             Ok(())
         }

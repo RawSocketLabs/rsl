@@ -1,6 +1,6 @@
 //! What samples become, and what is not taken.
 
-use media_wav::{Error, Format, Layout};
+use media_wav::{Format, Layout, WriteError};
 use proptest::prelude::*;
 
 /// A file with samples of this size.
@@ -74,7 +74,7 @@ fn silence_is_the_middle() {
     for samples in [usize::MAX / 4, usize::MAX / 2, usize::MAX / 9] {
         let mut output = vec![1];
         let too_long = layout(2, 16).put_silence(samples, &mut output);
-        assert_eq!((too_long, output), (Err(Error::TooLong), vec![1]));
+        assert_eq!((too_long, output), (Err(WriteError::TooLong), vec![1]));
     }
 }
 
@@ -82,13 +82,13 @@ fn silence_is_the_middle() {
 fn what_does_not_fit_leaves_the_output_as_it_was() {
     let [one, two]: [&[i32]; 2] = [&[1], &[1, 2]];
     for (channels, error) in [
-        (vec![], Error::Channels),
-        (vec![one], Error::Channels),
-        (vec![one, one, one], Error::Channels),
-        (vec![one, two], Error::Uneven(1)),
-        (vec![two, one], Error::Uneven(1)),
-        (vec![two, &[1, 0x8000]], Error::Range(1)),
-        (vec![&[-0x8001], one], Error::Range(0)),
+        (vec![], WriteError::Channels),
+        (vec![one], WriteError::Channels),
+        (vec![one, one, one], WriteError::Channels),
+        (vec![one, two], WriteError::Uneven(1)),
+        (vec![two, one], WriteError::Uneven(1)),
+        (vec![two, &[1, 0x8000]], WriteError::Range(1)),
+        (vec![&[-0x8001], one], WriteError::Range(0)),
     ] {
         let mut output = vec![7];
         let result = layout(2, 16).put(channels.clone(), &mut output);

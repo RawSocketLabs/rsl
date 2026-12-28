@@ -5,10 +5,10 @@
 //! a file can go into a pipe.
 //!
 //! ```
-//! use media_wav::{Error, Format, Layout};
+//! use media_wav::{Format, Layout, WriteError};
 //!
 //! /// A WAV file of CD quality with these samples.
-//! fn wav(left: &[i32], right: &[i32]) -> Result<Vec<u8>, Error> {
+//! fn wav(left: &[i32], right: &[i32]) -> Result<Vec<u8>, WriteError> {
 //!     let format = Format { rate: 44_100, channels: 2, bits: 16, speakers: None };
 //!     let layout = Layout::new(format, left.len() as u64)?;
 //!     let mut file = layout.start();
@@ -21,7 +21,7 @@
 //! let file = wav(&[0, 1000, -1000], &[0, 32_767, -32_768])?;
 //! assert_eq!(file.len(), 44 + 3 * 2 * 2);
 //! assert!(wav(&[32_768], &[0]).is_err());
-//! # Ok::<(), Error>(())
+//! # Ok::<(), WriteError>(())
 //! ```
 //!
 //! # Which kind of WAV
@@ -52,6 +52,6 @@ mod error;
 mod format;
 mod layout;
 
-pub use error::Error;
+pub use error::WriteError;
 pub use format::Format;
 pub use layout::Layout;
