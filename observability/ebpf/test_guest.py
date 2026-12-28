@@ -77,7 +77,7 @@ class BuildTests(unittest.TestCase):
                                          "test.o": Path("/input.o")})
 
     def test_standalone_demos_are_also_in_the_full_contract_run(self):
-        paths = {name: Path("/target") / name for name in ("guest", "compile", "latency")}
+        paths = {name: Path("/target") / name for name in ("guest", "compile", "latency", "execsnoop")}
         with mock.patch.object(guest, "binary", return_value=paths), \
                 mock.patch.object(guest.subprocess, "run"):
             full = guest.build(contracts=True)

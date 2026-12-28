@@ -60,7 +60,7 @@ function once per matching tracepoint event.
 
 | Rust source | Why it is there |
 |---|---|
-| `#[tracepoint("syscalls/sys_enter_getpid")] fn count()` | Export `count` as a tracepoint program. The attribute adds the section and the entry ABI. Counting ignores the event, so the function takes no argument. |
+| `#[syscall_enter(getpid)] fn count()` | Export `count` as a program for the tracepoint of that system call. The attribute adds the section and the entry ABI. Counting ignores the event, so the function takes no argument. |
 | `#[global] static OWNER: ThreadFilter = ThreadFilter::disabled()` | Start disabled. `is_current()` compares the configured process and thread with the caller on every event. |
 | `#[map] static CALLS: Counters = Counters::new(1)` | Declare a map for the loader to create. One slot per CPU is enough for a single total. |
 | `object!(license: "GPL")` | Record the license, which decides the helpers that Linux allows, and supply the panic handler. Use the license that applies to your program. |
@@ -123,12 +123,14 @@ application's result. The second says that the guest harness completed.
 
 - Change `EXPECTED` to 17 in the host. Repeat the build and live test.
   The total must now be 17. The kernel code has no hard-coded event count.
-- Change the producer's event to `syscalls/sys_exit_getpid`. The program
-  ignores the event payload, so the return event works too. The host needs
-  no change. The [hook guide](hooks.md) compares the two.
-- Remove the string, leaving `#[tracepoint]`, and run `cargo check`. Now
-  `attach` wants `Targets { count: ("syscalls", "sys_enter_getpid") }`,
-  which suits an event chosen at runtime. Restore the string.
+- Change `syscall_enter` to `syscall_exit` in the producer, both in the `use`
+  line and above `count`. The program ignores the event payload, so the
+  return event works too. The host needs no change. The
+  [hook guide](hooks.md) compares the two.
+- Misspell `getpid` and run `cargo check`. The error suggests the right name.
+- Import `tracepoint`, write `#[tracepoint]` without a name and run
+  `cargo check`. Now `attach` wants `Targets { count: ("syscalls", "sys_enter_getpid") }`,
+  which suits an event chosen at runtime. Restore the original attribute.
 - Change `app.calls` to `app.callz` and run `cargo check`. Rust reports
   the missing field before any attachment. Restore the original name.
 

@@ -1,11 +1,11 @@
 //! On the BPF target the Linux helper IDs are function immediates.
 
-use core::mem::transmute;
+use core::mem::{MaybeUninit, transmute};
 
-use super::{Counters, HashMap, Ring, StackTrace};
-use crate::Plain;
+use super::{Counters, HashMap, KernelPtr, Ring, StackTrace, UserPtr};
 use crate::maps::Update;
 use crate::stack::{Id, Space};
+use crate::{Plain, Text};
 
 impl<const DEPTH: usize> StackTrace<DEPTH> {
     /// Intern a stack and return its map-local key. Skip up to 255
@@ -69,6 +69,110 @@ pub fn monotonic_ns() -> u64 {
     // SAFETY: Helper 5 takes no arguments and returns kernel monotonic time.
     unsafe { transmute::<usize, unsafe extern "C" fn() -> u64>(5)() }
 }
+
+/// Name of the current thread, at most 15 bytes. A process starts with the
+/// name of its executable and any thread can change its own.
+#[inline(always)]
+#[must_use]
+pub fn command() -> Text<16> {
+    type Command = unsafe extern "C" fn(*mut u8, u32) -> i64;
+    let mut text = Text::empty();
+
+    // SAFETY: Helper 16 writes at most the 16 bytes it is given. It clears
+    // them when it fails, which leaves the text empty.
+    unsafe { transmute::<usize, Command>(16)(text.as_mut_ptr(), 16) };
+    text
+}
+
+/// Shared signature of the helpers that copy from an address and report a
+/// bad one instead of faulting.
+type Probe = unsafe extern "C" fn(*mut u8, u32, u64) -> i64;
+
+/// Copy one value with the helper of this number.
+///
+/// # Safety
+///
+/// `HELPER` must be `bpf_probe_read_user` or `bpf_probe_read_kernel`.
+#[inline(always)]
+unsafe fn copy<const HELPER: usize, T: Plain>(address: u64) -> Result<T, i64> {
+    let mut value = MaybeUninit::<T>::uninit();
+
+    // SAFETY: The helper writes exactly this many bytes and accepts any
+    // address to read from.
+    let status = unsafe {
+        #[allow(clippy::cast_possible_truncation)]
+        let size = size_of::<T>() as u32;
+        transmute::<usize, Probe>(HELPER)(value.as_mut_ptr().cast(), size, address)
+    };
+    if status == 0 {
+        // SAFETY: Success initialized every byte, and any bytes are a T.
+        Ok(unsafe { value.assume_init() })
+    } else {
+        Err(status)
+    }
+}
+
+/// Copy text up to its zero byte with the helper of this number.
+///
+/// # Safety
+///
+/// `HELPER` must be `bpf_probe_read_user_str` or `bpf_probe_read_kernel_str`.
+#[inline(always)]
+unsafe fn copy_text<const HELPER: usize, const N: usize>(address: u64) -> Result<Text<N>, i64>
+where
+    Text<N>: Plain,
+{
+    let mut text = Text::empty();
+
+    // SAFETY: The helper writes at most N bytes, ending in zero, and accepts
+    // any address to read from. The rest of the text is already zero.
+    let status = unsafe {
+        #[allow(clippy::cast_possible_truncation)]
+        transmute::<usize, Probe>(HELPER)(text.as_mut_ptr(), N as u32, address)
+    };
+    if status < 0 { Err(status) } else { Ok(text) }
+}
+
+macro_rules! reads {
+    ($pointer:ident, $value:literal, $text:literal) => {
+        impl<T: Plain> $pointer<T> {
+            /// Copy the value onto the program's 512-byte stack.
+            ///
+            /// # Errors
+            ///
+            /// Returns the helper's negative Linux error for an address that
+            /// cannot be read now. A program cannot wait for memory that is
+            /// not loaded, so this also happens for a valid address.
+            #[inline(always)]
+            pub fn read(self) -> Result<T, i64> {
+                // SAFETY: This is the helper for this address space.
+                unsafe { copy::<$value, T>(self.address()) }
+            }
+        }
+
+        impl $pointer<u8> {
+            /// Copy text that ends in a zero byte, cutting off what does not
+            /// fit into `N - 1` bytes. `N` can be at most 128, because a
+            /// program has only 512 bytes of stack for all of its values.
+            ///
+            /// # Errors
+            ///
+            /// Returns the helper's negative Linux error for an address that
+            /// cannot be read now, as for [`Self::read`].
+            #[inline(always)]
+            pub fn read_text<const N: usize>(self) -> Result<Text<N>, i64>
+            where
+                Text<N>: Plain,
+            {
+                // SAFETY: This is the text helper for this address space.
+                unsafe { copy_text::<$text, N>(self.address()) }
+            }
+        }
+    };
+}
+
+reads!(UserPtr, 112, 114);
+reads!(KernelPtr, 113, 115);
 
 impl<T: Plain> Ring<T> {
     /// Copy an event into the ring and wake a waiting consumer. Returns

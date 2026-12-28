@@ -123,19 +123,39 @@ static EVENTS: Ring<Event> = Ring::new(4096);
 static STACKS: StackTrace<32> = StackTrace::new(256, kit::stack::Format::BuildIds);
 
 #[map]
-static SEEN: Counters = Counters::new(17);
+static SEEN: Counters = Counters::new(18);
 
 // A name the object macro must leave free.
 #[allow(dead_code)]
 static LICENSE: u32 = 0;
 
-#[kit::producer::kprobe("do_nanosleep")]
+#[kit::producer::kprobe(do_nanosleep)]
 fn raw() {
     //! An inner comment stays inside the function.
     // The parameter which carries the context must not be shadowed.
     if let Some(start) = DATA.get(&1) {
         let sent = EVENTS.send(&Event { thread: 1, nanos: start });
         let _ = SEEN.increment(if sent { 15 } else { 16 });
+    }
+}
+
+// Generated code keeps its own names and lints inside another macro.
+#[deny(unsafe_code)]
+mod wrapped {
+    macro_rules! entry {
+        ($name:ident, $context:ty, $argument:tt) => {
+            #[kit::producer::fentry(vfs_read)]
+            fn $name(_: $context, _: $argument) {}
+        };
+    }
+    entry!(inside, kit::producer::context::Context<kit::producer::context::FEntry>, u64);
+}
+
+#[syscall_enter(execve)]
+fn parameters(ctx: Context<context::TracePoint>, path: kit::producer::UserPtr<u8>) {
+    let _ = ctx;
+    if path.read_text::<128>().is_ok_and(|path| path != kit::Text::empty()) {
+        let _ = SEEN.increment(17);
     }
 }
 """ + "\n".join(entries))
@@ -247,10 +267,24 @@ fn attach(app: &mut Observer, btf: &kit::btf::Btf<'_>) -> Result<observer::Links
             # own lint settings. Every message has to name the mistake.
             original = kernel.read_text()
             for invalid, diagnostic in (
-                ("#[tracepoint(\"a/b\")]\nfn bad(ctx: Context<context::TracePoint>) "
+                ("#[kit::producer::tracepoint(a::b)]\nfn bad(ctx: Context<context::TracePoint>) "
                  "{ let _ = *ctx.as_ptr(); }", "dereference of raw pointer"),
-                ("#[tracepoint(\"sys_enter\")]\nfn bad() {}", "target like \"category/event\""),
-                ("#[tracepoint(\"a/b\")]\nfn bad(_: Context<context::Xdp>) {}", "mismatched types"),
+                ("#[kit::producer::tracepoint(sys_enter)]\nfn bad() {}", "target like #[tracepoint(sched::sched_switch)]"),
+                ("#[kit::producer::tracepoint(\"a/b\")]\nfn bad() {}", "without quotes: #[tracepoint(a::b)]"),
+                ("#[syscall_enter(exceve)]\nfn bad() {}", "did you mean `execve`?"),
+                ("#[kit::producer::tracepoint(a::b)]\nfn bad(_: Context<context::Xdp>) {}", "mismatched types"),
+                ("#[syscall_enter(openat)]\nfn bad(filename: kit::producer::UserPtr<u8>) {}",
+                 "this one is `dfd`"),
+                ("#[syscall_enter(close)]\nfn bad(fd: u32, more: u32) {}", "this system call has only (fd)"),
+                ("#[kit::producer::syscall_exit(close)]\nfn bad(fd: u32, result: i64) {}", "only the result of the call"),
+                ("#[syscall_enter(close)]\nfn bad(fd: bool) {}",
+                 "`bool` cannot be a parameter of this entry function"),
+                ("#[kit::producer::kprobe(a)]\nfn bad(first: u64) {}", "ctx.x86_register"),
+                ("#[map]\nstatic BAD: Ring<kit::Text<10>> = Ring::new(4096);",
+                 "a multiple of eight, up to 128"),
+                ("#[syscall_enter(chdir)]\nfn bad(path: kit::producer::UserPtr<u8>) "
+                 "{ let _ = path.read_text::<256>(); }", "a multiple of eight, up to 128"),
+                ("#[kit::producer::fentry]\nfn bad(#[cfg(any())] a: u64) {}", "cannot be conditional"),
                 ("#[kit::producer::kprobe]\nfn bad() -> u32 { 0 }", "only observes: return nothing"),
                 ("#[kit::producer::xdp]\nfn bad() {}", "return Verdict<Xdp>"),
                 ("#[kit::producer::xdp]\nfn bad() -> u32 { 0 }", "mismatched types"),

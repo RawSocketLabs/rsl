@@ -4,7 +4,7 @@
 #![no_main]
 
 use rsl_ebpf::producer::{Counters, ThreadFilter};
-use rsl_ebpf::producer::{global, map, tracepoint};
+use rsl_ebpf::producer::{global, map, syscall_enter};
 
 rsl_ebpf::object!(license: "GPL");
 
@@ -15,7 +15,7 @@ static CALLS: Counters = Counters::new(1);
 #[global]
 static OWNER: ThreadFilter = ThreadFilter::disabled();
 
-#[tracepoint("syscalls/sys_enter_getpid")]
+#[syscall_enter(getpid)]
 fn count() {
     if OWNER.is_current() {
         // Slot zero exists and this thread cannot nest this syscall.

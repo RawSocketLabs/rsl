@@ -5,7 +5,7 @@
 #![no_main]
 
 use rsl_ebpf::producer::{Counters, HashMap, Ring, ThreadFilter, Update};
-use rsl_ebpf::producer::{global, map, monotonic_ns, pid_tgid, tracepoint};
+use rsl_ebpf::producer::{global, map, monotonic_ns, pid_tgid, syscall_enter, syscall_exit};
 
 rsl_ebpf::object!(license: "GPL");
 
@@ -24,7 +24,7 @@ static COUNTS: Counters = Counters::new(3);
 #[global]
 static OWNER: ThreadFilter = ThreadFilter::disabled();
 
-#[tracepoint("syscalls/sys_enter_getpid")]
+#[syscall_enter(getpid)]
 fn enter() {
     if OWNER.is_current()
         && STARTS
@@ -35,7 +35,7 @@ fn enter() {
     }
 }
 
-#[tracepoint("syscalls/sys_exit_getpid")]
+#[syscall_exit(getpid)]
 fn leave() {
     if !OWNER.is_current() {
         return;

@@ -4,7 +4,7 @@
 #![no_main]
 
 use rsl_ebpf::producer::{Counters, Ring, ThreadFilter};
-use rsl_ebpf::producer::{global, map, monotonic_ns, tracepoint};
+use rsl_ebpf::producer::{global, map, monotonic_ns, syscall_enter, syscall_exit};
 
 rsl_ebpf::object!(license: "GPL");
 
@@ -28,12 +28,12 @@ fn emit(phase: u64) {
     }
 }
 
-#[tracepoint("syscalls/sys_enter_getpid")]
+#[syscall_enter(getpid)]
 fn enter() {
     emit(0);
 }
 
-#[tracepoint("syscalls/sys_exit_getpid")]
+#[syscall_exit(getpid)]
 fn leave() {
     emit(1);
 }

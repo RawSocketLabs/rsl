@@ -1,6 +1,7 @@
 //! PID 1 for the disposable, networkless test guest built by the runner.
 //! This binary is never run by the host's ordinary test suite.
 
+mod arguments;
 mod contracts;
 mod packets;
 mod profile;
@@ -98,6 +99,7 @@ fn run() -> Result<()> {
     }
     if Path::new("/bpfel.o").try_exists()? {
         contracts::run()?;
+        arguments::run()?;
     }
     Ok(())
 }

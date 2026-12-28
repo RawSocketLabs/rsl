@@ -1,30 +1,53 @@
 //! Program entries: one safe Rust function inside one exported BPF symbol.
 
 use proc_macro2::{Span, TokenStream as Tokens};
-use quote::{format_ident, quote};
-use syn::{AttrStyle, Error, FnArg, ItemFn, LitStr, ReturnType, Safety, Signature};
+use quote::{format_ident, quote, quote_spanned};
+use syn::ext::IdentExt;
+use syn::spanned::Spanned;
+use syn::{
+    AttrStyle, Attribute, Error, FnArg, ItemFn, Pat, PatType, ReturnType, Safety, Signature, Type,
+};
 
 use crate::export::on_bpf;
+use crate::syscalls::Call;
+use crate::target::{Resolved, Target};
 
-/// What an attribute's optional string can name.
+/// Where an entry's parameters after the `Context` come from.
 #[derive(Clone, Copy)]
-enum Target {
-    /// `"category/event"`.
-    Event,
+enum Arguments {
+    /// 64-bit slots of the context.
+    Slots {
+        /// Index of the slot with the first argument.
+        first: usize,
 
-    /// One name without a slash.
-    Name,
+        /// Most arguments that any event of the family can have.
+        most: usize,
+    },
 
-    /// Only the host can choose, from its own runtime inputs.
-    Host,
+    /// None, because of this.
+    Unavailable(&'static str),
 }
+
+/// Slots of a traced kernel function or raw tracepoint, twelve at most.
+const FUNCTION: Arguments = Arguments::Slots { first: 0, most: 12 };
+
+/// The same slots and then the result.
+const RETURNED: Arguments = Arguments::Slots { first: 0, most: 13 };
+
+/// Slots of a system call's tracepoint, after its common fields and number.
+const fn syscall(most: usize) -> Arguments {
+    Arguments::Slots { first: 2, most }
+}
+
+/// Registers hold the arguments and depend on the observed machine.
+const REGISTERS: Arguments = Arguments::Unavailable("read its registers with ctx.x86_register(…)");
 
 /// One program family, as the loader and the runtime crate spell it.
 pub(crate) struct Family {
     /// Attribute name.
     name: &'static str,
 
-    /// ELF section, or its prefix when the attribute has a target.
+    /// ELF section, or the part of it before the target's name.
     section: &'static str,
 
     /// Marker type in `rsl_ebpf::producer::context`.
@@ -32,6 +55,9 @@ pub(crate) struct Family {
 
     /// Accepted target.
     target: Target,
+
+    /// Source of further parameters.
+    arguments: Arguments,
 
     /// Does the result decide what happens to a packet?
     packet: bool,
@@ -42,12 +68,14 @@ const fn family(
     section: &'static str,
     kind: &'static str,
     target: Target,
+    arguments: Arguments,
 ) -> Family {
     Family {
         name,
         section,
         kind,
         target,
+        arguments,
         packet: false,
     }
 }
@@ -55,22 +83,69 @@ const fn family(
 const fn packet(name: &'static str, section: &'static str, kind: &'static str) -> Family {
     Family {
         packet: true,
-        ..family(name, section, kind, Target::Host)
+        ..family(
+            name,
+            section,
+            kind,
+            Target::Host,
+            Arguments::Unavailable("read the packet through it"),
+        )
     }
 }
 
-pub(crate) const TRACEPOINT: Family =
-    family("tracepoint", "tracepoint", "TracePoint", Target::Event);
-pub(crate) const RAW_TP: Family = family("raw_tp", "raw_tp", "RawTracePoint", Target::Name);
-pub(crate) const TP_BTF: Family = family("tp_btf", "tp_btf", "BtfTracePoint", Target::Name);
-pub(crate) const FENTRY: Family = family("fentry", "fentry", "FEntry", Target::Name);
-pub(crate) const FEXIT: Family = family("fexit", "fexit", "FExit", Target::Name);
-pub(crate) const KPROBE: Family = family("kprobe", "kprobe", "KProbe", Target::Name);
-pub(crate) const KRETPROBE: Family = family("kretprobe", "kretprobe", "KRetProbe", Target::Name);
-pub(crate) const UPROBE: Family = family("uprobe", "uprobe", "UProbe", Target::Host);
-pub(crate) const URETPROBE: Family = family("uretprobe", "uretprobe", "URetProbe", Target::Host);
-pub(crate) const USDT: Family = family("usdt", "usdt", "Usdt", Target::Host);
-pub(crate) const PERF_EVENT: Family = family("perf_event", "perf_event", "PerfEvent", Target::Host);
+pub(crate) const TRACEPOINT: Family = family(
+    "tracepoint",
+    "tracepoint",
+    "TracePoint",
+    Target::Event,
+    Arguments::Unavailable(
+        "each event has its own fields. For a system call use syscall_enter or syscall_exit",
+    ),
+);
+pub(crate) const SYSCALL_ENTER: Family = family(
+    "syscall_enter",
+    "tracepoint/syscalls/sys_enter_",
+    "TracePoint",
+    Target::Syscall,
+    syscall(6),
+);
+pub(crate) const SYSCALL_EXIT: Family = family(
+    "syscall_exit",
+    "tracepoint/syscalls/sys_exit_",
+    "TracePoint",
+    Target::Syscall,
+    syscall(1),
+);
+pub(crate) const RAW_TP: Family =
+    family("raw_tp", "raw_tp", "RawTracePoint", Target::Name, FUNCTION);
+pub(crate) const TP_BTF: Family =
+    family("tp_btf", "tp_btf", "BtfTracePoint", Target::Name, FUNCTION);
+pub(crate) const FENTRY: Family = family("fentry", "fentry", "FEntry", Target::Name, FUNCTION);
+pub(crate) const FEXIT: Family = family("fexit", "fexit", "FExit", Target::Name, RETURNED);
+pub(crate) const KPROBE: Family = family("kprobe", "kprobe", "KProbe", Target::Name, REGISTERS);
+pub(crate) const KRETPROBE: Family = family(
+    "kretprobe",
+    "kretprobe",
+    "KRetProbe",
+    Target::Name,
+    REGISTERS,
+);
+pub(crate) const UPROBE: Family = family("uprobe", "uprobe", "UProbe", Target::Host, REGISTERS);
+pub(crate) const URETPROBE: Family = family(
+    "uretprobe",
+    "uretprobe",
+    "URetProbe",
+    Target::Host,
+    REGISTERS,
+);
+pub(crate) const USDT: Family = family("usdt", "usdt", "Usdt", Target::Host, REGISTERS);
+pub(crate) const PERF_EVENT: Family = family(
+    "perf_event",
+    "perf_event",
+    "PerfEvent",
+    Target::Host,
+    Arguments::Unavailable("a sample has no arguments"),
+);
 pub(crate) const SOCKET: Family = packet("socket", "socket", "SocketFilter");
 pub(crate) const XDP: Family = packet("xdp", "xdp", "Xdp");
 pub(crate) const TCX_INGRESS: Family = packet("tcx_ingress", "tcx/ingress", "TcxIngress");
@@ -81,35 +156,118 @@ pub(crate) const CGROUP_EGRESS: Family =
     packet("cgroup_egress", "cgroup_skb/egress", "CgroupEgress");
 
 impl Family {
-    /// Build the section name, checking the target's shape while its
-    /// source position is still known.
-    fn section(&self, target: Tokens) -> syn::Result<String> {
-        if target.is_empty() {
-            return Ok(self.section.into());
-        }
-        let name = self.name;
-        let (parts, shape) = match self.target {
-            Target::Event => (2, "\"category/event\""),
-            Target::Name => (1, "\"name\""),
-            Target::Host => {
-                return Err(Error::new_spanned(
-                    target,
-                    format!("#[{name}] takes no target: the host selects it when attaching"),
-                ));
+    /// Section name of an entry with this target.
+    fn section(&self, target: Option<&Resolved>) -> String {
+        match target {
+            None => self.section.into(),
+            Some(Resolved { name, .. }) if self.section.ends_with('_') => {
+                format!("{}{name}", self.section)
             }
-        };
-        let expected = format!("#[{name}] expects a target like {shape}");
-        let literal =
-            syn::parse2::<LitStr>(target).map_err(|error| Error::new(error.span(), &expected))?;
-        let value = literal.value();
-        let valid = value.split('/').count() == parts
-            && value
-                .split('/')
-                .all(|part| !part.is_empty() && part.bytes().all(|b| b.is_ascii_graphic()));
-        if !valid {
-            return Err(Error::new(literal.span(), expected));
+            Some(Resolved { name, .. }) => format!("{}/{name}", self.section),
         }
-        Ok(format!("{}/{value}", self.section))
+    }
+}
+
+/// What the function's parameters receive, in order.
+struct Parameters<'a> {
+    /// Does it start with a `Context`?
+    context: bool,
+
+    /// One argument of the event for each of the others.
+    arguments: Vec<&'a PatType>,
+}
+
+/// A macro sees names and not types, so a context has to be called one.
+fn is_context(ty: &Type) -> bool {
+    match ty {
+        // A type passed through another macro arrives in a group.
+        Type::Group(group) => is_context(&group.elem),
+        Type::Paren(paren) => is_context(&paren.elem),
+        Type::Path(path) => {
+            let last = path.path.segments.last();
+            last.is_some_and(|segment| segment.ident == "Context")
+        }
+        _ => false,
+    }
+}
+
+/// Assign the parameters, refusing any that the event cannot fill.
+fn parameters<'a>(
+    family: &Family,
+    call: Option<Call>,
+    signature: &'a Signature,
+) -> syn::Result<Parameters<'a>> {
+    let name = family.name;
+    let mut arguments = Vec::new();
+    for input in &signature.inputs {
+        let FnArg::Typed(typed) = input else {
+            let reason = format!("#[{name}] expects a function and not a method");
+            return Err(Error::new_spanned(input, reason));
+        };
+        let conditional = |attribute: &&Attribute| attribute.path().is_ident("cfg");
+        if let Some(attribute) = typed.attrs.iter().find(conditional) {
+            let reason = "a parameter cannot be conditional: put #[cfg] on the function";
+            return Err(Error::new_spanned(attribute, reason));
+        }
+        arguments.push(typed);
+    }
+    let context = arguments.first().is_some_and(|first| is_context(&first.ty));
+    if context {
+        arguments.remove(0);
+    }
+    let Some(first) = arguments.first() else {
+        return Ok(Parameters { context, arguments });
+    };
+
+    let most = match family.arguments {
+        Arguments::Slots { most, .. } => most,
+        Arguments::Unavailable(instead) => {
+            let reason = format!(
+                "#[{name}] takes one parameter of a type spelled Context<{}>: {instead}",
+                family.kind
+            );
+            return Err(Error::new_spanned(first, reason));
+        }
+    };
+
+    // The result of a call is not one of its named arguments.
+    let known = call.filter(|_| most > 1).map(|call| call.arguments);
+    let most = known.map_or(most, <[_]>::len);
+    if let Some(extra) = arguments.get(most) {
+        let reason = match known {
+            Some(known) => format!("this system call has only {}", list(known)),
+            None if most == 1 => format!("#[{name}] has only the result of the call"),
+            None => format!("#[{name}] has at most {most} arguments"),
+        };
+        return Err(Error::new_spanned(extra, reason));
+    }
+    for (index, argument) in arguments.iter().enumerate() {
+        let Pat::Ident(pattern) = &*argument.pat else {
+            continue;
+        };
+        let written = pattern.ident.unraw().to_string();
+        let written = written.trim_start_matches('_');
+        let Some(known) = known.filter(|known| known.contains(&written)) else {
+            continue;
+        };
+        if known[index] != written {
+            let reason = format!(
+                "arguments are matched by position and this one is `{}`: the call has {}",
+                known[index],
+                list(known)
+            );
+            return Err(Error::new_spanned(&pattern.ident, reason));
+        }
+    }
+    Ok(Parameters { context, arguments })
+}
+
+/// Arguments as an error message shows them.
+fn list(names: &[&str]) -> String {
+    if names.is_empty() {
+        "no arguments".into()
+    } else {
+        format!("({})", names.join(", "))
     }
 }
 
@@ -128,17 +286,6 @@ fn check(family: &Family, signature: &Signature) -> syn::Result<()> {
         return Err(Error::new_spanned(
             signature,
             format!("#[{name}] expects an ordinary safe function: the macro adds the kernel ABI"),
-        ));
-    }
-    let context = match signature.inputs.first() {
-        None => true,
-        Some(FnArg::Typed(_)) => signature.inputs.len() == 1,
-        Some(FnArg::Receiver(_)) => false,
-    };
-    if !context {
-        return Err(Error::new_spanned(
-            &signature.inputs,
-            format!("#[{name}] expects no arguments or a single Context"),
         ));
     }
 
@@ -161,16 +308,19 @@ fn check(family: &Family, signature: &Signature) -> syn::Result<()> {
 }
 
 pub(crate) fn expand(family: &Family, target: Tokens, item: Tokens) -> syn::Result<Tokens> {
-    let section = family.section(target)?;
+    let target = family.target.resolve(family.name, target)?;
+    let section = family.section(target.as_ref());
     let function = syn::parse2::<ItemFn>(item).map_err(|error| {
         let reason = format!("#[{}] expects a function: {error}", family.name);
         Error::new(error.span(), reason)
     })?;
     check(family, &function.sig)?;
+    let call = target.and_then(|target| target.call);
+    let Parameters { context, arguments } = parameters(family, call, &function.sig)?;
 
     let name = &function.sig.ident;
     let kind = format_ident!("{}", family.kind, span = Span::call_site());
-    let context = (!function.sig.inputs.is_empty()).then(|| {
+    let context = context.then(|| {
         quote! {
             // SAFETY: The kernel calls this symbol with a live context of
             // the family its section declares.
@@ -178,7 +328,22 @@ pub(crate) fn expand(family: &Family, target: Tokens, item: Tokens) -> syn::Resu
                 rsl_ebpf::producer::context::Context::<
                     rsl_ebpf::producer::context::#kind
                 >::from_raw(&__rsl_context)
-            }
+            },
+        }
+    });
+    let first = match family.arguments {
+        Arguments::Slots { first, .. } => first,
+        Arguments::Unavailable(_) => 0,
+    };
+    let arguments = arguments.iter().enumerate().map(|(index, argument)| {
+        let slot = first + index;
+
+        // Point an error about the type at the parameter. The names and
+        // lints stay those of generated code.
+        let span = Span::call_site().located_at(argument.ty.span());
+        quote_spanned! {span=>
+            // SAFETY: The context is live and this family has slots.
+            unsafe { rsl_ebpf::producer::argument(__rsl_context, #slot) },
         }
     });
 
@@ -205,7 +370,9 @@ pub(crate) fn expand(family: &Family, target: Tokens, item: Tokens) -> syn::Resu
             pub unsafe extern "C" fn #name(__rsl_context: *const u8) -> u32 {
                 #inline
                 #function
-                rsl_ebpf::producer::finish::<rsl_ebpf::producer::context::#kind>(#name(#context))
+                rsl_ebpf::producer::finish::<rsl_ebpf::producer::context::#kind>(
+                    #name(#context #(#arguments)*)
+                )
             }
         },
     ))
@@ -215,53 +382,33 @@ pub(crate) fn expand(family: &Family, target: Tokens, item: Tokens) -> syn::Resu
 mod tests {
     use super::*;
 
-    fn section(family: &Family, target: Tokens) -> Result<String, String> {
-        family.section(target).map_err(|error| error.to_string())
-    }
-
     #[test]
     fn sections_carry_the_target_in_the_shape_of_each_family() {
-        let event = quote!("syscalls/sys_enter_getpid");
-        assert_eq!(
-            section(&TRACEPOINT, event).unwrap(),
-            "tracepoint/syscalls/sys_enter_getpid"
-        );
-        assert_eq!(section(&TRACEPOINT, Tokens::new()).unwrap(), "tracepoint");
-        assert_eq!(
-            section(&KPROBE, quote!("tcp_v4_connect.isra.0")).unwrap(),
-            "kprobe/tcp_v4_connect.isra.0"
-        );
-
-        // The slash in these sections is a direction and not a target.
-        assert_eq!(section(&TCX_INGRESS, Tokens::new()).unwrap(), "tcx/ingress");
-        assert_eq!(
-            section(&CGROUP_EGRESS, Tokens::new()).unwrap(),
-            "cgroup_skb/egress"
-        );
-    }
-
-    #[test]
-    fn a_malformed_target_names_the_expected_shape() {
-        for bad in [
-            quote!("sys_enter_getpid"),
-            quote!("syscalls/"),
-            quote!("/sys_enter_getpid"),
-            quote!("a/b/c"),
-            quote!("sys calls/enter"),
-            quote!(""),
-            quote!(syscalls),
-            quote!("a/b", "c/d"),
+        for (family, target, expected) in [
+            (
+                &TRACEPOINT,
+                quote!(sched::sched_switch),
+                "tracepoint/sched/sched_switch",
+            ),
+            (&TRACEPOINT, Tokens::new(), "tracepoint"),
+            (
+                &SYSCALL_ENTER,
+                quote!(uname),
+                "tracepoint/syscalls/sys_enter_newuname",
+            ),
+            (
+                &SYSCALL_EXIT,
+                quote!(execve),
+                "tracepoint/syscalls/sys_exit_execve",
+            ),
+            (&KPROBE, quote!(tcp_v4_connect), "kprobe/tcp_v4_connect"),
+            // The slash in these sections is a direction and not a target.
+            (&TCX_INGRESS, Tokens::new(), "tcx/ingress"),
+            (&CGROUP_EGRESS, Tokens::new(), "cgroup_skb/egress"),
         ] {
-            let error = section(&TRACEPOINT, bad).unwrap_err();
-            assert_eq!(
-                error,
-                "#[tracepoint] expects a target like \"category/event\""
-            );
+            let target = family.target.resolve(family.name, target).unwrap();
+            assert_eq!(family.section(target.as_ref()), expected);
         }
-        let error = section(&FENTRY, quote!("vfs/read")).unwrap_err();
-        assert_eq!(error, "#[fentry] expects a target like \"name\"");
-        let error = section(&XDP, quote!("eth0")).unwrap_err();
-        assert!(error.contains("takes no target"));
     }
 
     #[test]
@@ -381,15 +528,15 @@ mod tests {
             ),
             (
                 quote!(
-                    fn a(x: u32, y: u32) {}
+                    fn a(x: u32) {}
                 ),
-                "a single Context",
+                "spelled Context<KProbe>: read its registers",
             ),
             (
                 quote!(
                     fn a(&self) {}
                 ),
-                "a single Context",
+                "not a method",
             ),
             (
                 quote!(
@@ -401,5 +548,85 @@ mod tests {
             let error = expand(&KPROBE, Tokens::new(), item).unwrap_err();
             assert!(error.to_string().contains(reason), "{error}");
         }
+    }
+
+    fn source(family: &Family, target: Tokens, item: Tokens) -> Result<String, String> {
+        expand(family, target, item)
+            .map(|tokens| tokens.to_string().replace(' ', ""))
+            .map_err(|error| error.to_string())
+    }
+
+    #[test]
+    fn parameters_read_consecutive_slots_after_an_optional_context() {
+        let item = quote!(
+            fn a(filename: UserPtr<u8>, _: u64) {}
+        );
+        let code = source(&SYSCALL_ENTER, quote!(execve), item).unwrap();
+        assert!(code.contains("argument(__rsl_context,2usize)"), "{code}");
+        assert!(code.contains("argument(__rsl_context,3usize)"), "{code}");
+        assert!(!code.contains("from_raw"), "{code}");
+        let item = quote!(
+            fn a(ctx: context::Context<FEntry>, sock: u64) {}
+        );
+        let code = source(&FENTRY, quote!(tcp_sendmsg), item).unwrap();
+        assert!(code.contains("from_raw"), "{code}");
+        assert!(code.contains("argument(__rsl_context,0usize)"), "{code}");
+    }
+
+    #[test]
+    fn a_known_argument_name_must_stand_in_its_own_place() {
+        for good in [
+            quote!(
+                fn a(filename: u64, argv: u64, envp: u64) {}
+            ),
+            // Any other name is a free choice.
+            quote!(
+                fn a(path: u64, _argv: u64) {}
+            ),
+        ] {
+            source(&SYSCALL_ENTER, quote!(execve), good).unwrap();
+        }
+        for (bad, reason) in [
+            (
+                quote!(
+                    fn a(argv: u64) {}
+                ),
+                "this one is `filename`: the call has (filename, argv, envp)",
+            ),
+            (
+                quote!(
+                    fn a(_: u64, _envp: u64) {}
+                ),
+                "this one is `argv`",
+            ),
+            (
+                quote!(
+                    fn a(_: u64, _: u64, _: u64, _: u64) {}
+                ),
+                "has only (filename, argv, envp)",
+            ),
+        ] {
+            let error = source(&SYSCALL_ENTER, quote!(execve), bad).unwrap_err();
+            assert!(error.contains(reason), "{error}");
+        }
+        let item = quote!(
+            fn a(x: u64) {}
+        );
+        let error = source(&SYSCALL_ENTER, quote!(getpid), item).unwrap_err();
+        assert!(error.contains("no arguments"), "{error}");
+    }
+
+    #[test]
+    fn a_call_returns_one_value_under_any_name() {
+        // The name of an argument is no clue here.
+        let item = quote!(
+            fn a(argv: i64) {}
+        );
+        source(&SYSCALL_EXIT, quote!(execve), item).unwrap();
+        let item = quote!(
+            fn a(x: i64, y: i64) {}
+        );
+        let error = source(&SYSCALL_EXIT, quote!(execve), item).unwrap_err();
+        assert!(error.contains("only the result"), "{error}");
     }
 }

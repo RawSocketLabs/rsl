@@ -32,8 +32,8 @@ drop(links);                                       // stops counting
 |---|---|---|
 | `#[global] static OWNER: ThreadFilter` | `Config { owner }` | Naming every global is the default. `..Config::default()` keeps the producer's values for the rest. `owner` has type `u64`, so a `u32` fails to compile. |
 | `#[map] static CALLS: Counters` | `app.calls` | The field has type `PerCpuCounters`. |
-| `#[tracepoint("syscalls/sys_enter_getpid")] fn count()` | `app.attach()?` returns `Links { count }` | The producer already names the event, so the host does not repeat it. |
-| `#[kprobe] fn connect()` | `app.attach(Targets { connect: "tcp_v4_connect" })?` | Without a string, the host has to choose. A missing choice fails to compile. |
+| `#[syscall_enter(getpid)] fn count()` | `app.attach()?` returns `Links { count }` | The producer already names the event, so the host does not repeat it. |
+| `#[kprobe] fn connect()` | `app.attach(Targets { connect: "tcp_v4_connect" })?` | Without a name, the host has to choose. A missing choice fails to compile. |
 
 `attach` verifies every program before it attaches the first one. If any
 step fails, nothing stays attached. Keep `Links` alive throughout
@@ -116,7 +116,7 @@ on each function names its hook. The bodies are ordinary Rust.
 
 ```text
 use rsl_ebpf::producer::{Counters, ThreadFilter};
-use rsl_ebpf::producer::{global, map, tracepoint};
+use rsl_ebpf::producer::{global, map, syscall_enter};
 
 rsl_ebpf::object!(license: "GPL");
 
@@ -126,7 +126,7 @@ static CALLS: Counters = Counters::new(1);
 #[global]
 static OWNER: ThreadFilter = ThreadFilter::disabled();
 
-#[tracepoint("syscalls/sys_enter_getpid")]
+#[syscall_enter(getpid)]
 fn count() {
     if OWNER.is_current() {
         let _ = CALLS.increment(0);
@@ -137,22 +137,93 @@ fn count() {
 Write `object!` once per object with the license that applies. It also
 supplies the panic handler that a `no_std` program needs.
 
-The target string becomes part of the ELF section name. `Observer::attach`
-uses it. Leave it out when the host decides at runtime, and `Targets` gets
-a field for it. A string that is more than a plain name, such as
-`"vfs_read+0x4"`, is also left to the host.
+Name the event as you would name a Rust item. The macro checks a system
+call against its list, so a typo fails to compile. Other names depend on the
+target kernel, which checks them when you attach.
+
+| Observe | Write |
+|---|---|
+| A system call, by its name in `syscalls(2)` | `#[syscall_enter(execve)]`, `#[syscall_exit(execve)]` |
+| Any other tracepoint | `#[tracepoint(sched::sched_switch)]` |
+| A kernel function | `#[fentry(tcp_v4_connect)]` |
+| A symbol that is not a Rust name | `#[kprobe("vfs_read.cold")]` |
+
+The name becomes part of the ELF section name, and `Observer::attach` uses it.
+Leave it out when the host decides at runtime, and `Targets` gets a field for
+it. System call attributes always need one. An offset such as `"vfs_read+0x4"`
+is also left to the host.
 
 | Attribute | Try this |
 |---|---|
-| `tracepoint`, `raw_tp`, `tp_btf` | Compare [three representations of one event](hooks.md). |
+| `syscall_enter`, `syscall_exit`, `tracepoint`, `raw_tp`, `tp_btf` | Compare [three representations of one event](hooks.md). |
 | `kprobe`, `kretprobe`, `fentry`, `fexit` | Compare [function entry and return](hooks.md) in [the tour](../examples/latency/kernel/src/bin/hooks.rs). |
 | `uprobe`, `uretprobe`, `usdt` | [Check the thread first](userspace.md), then read `ctx.cookie()` for USDT sites. |
 | `perf_event` | [Capture a stack](profiling.md) with `ctx.stack_id(&STACKS, Space::User, 0)`. Preserve a negative helper result separately from the ID. |
 | `socket`, `xdp`, `tcx_ingress`, `tcx_egress`, `cgroup_ingress`, `cgroup_egress` | [Observe delivery](packets.md). Return `ctx.pass()` to let the packet continue. |
 
-To read the event, take one `Context` of the same family, such as
-`ctx: Context<KProbe>`. A different family fails to compile. Tracing
-entries return nothing. Packet entries return a `Verdict` of their family.
+Packet entries return a `Verdict` of their family. All others return nothing.
+
+## Read the event
+
+Write the arguments you need as parameters. They are matched by position, so
+start with the first.
+
+```text
+#[syscall_enter(openat)]
+fn open(dfd: i32, filename: UserPtr<u8>) {
+    let Ok(path) = filename.read_text::<128>() else { return };
+    let _ = EVENTS.send(&Open { command: command(), path });
+}
+
+#[syscall_exit(openat)]
+fn opened(result: i64) { … }
+```
+
+| Attribute | Parameters |
+|---|---|
+| `syscall_enter` | The arguments of the call |
+| `syscall_exit` | The result, a negative error number on failure |
+| `raw_tp`, `tp_btf` | The arguments of the event |
+| `fentry` | The arguments of the function |
+| `fexit` | All arguments of the function and then its result |
+
+For a system call the macro knows how many arguments there are and what the
+kernel calls them. One too many, or a kernel name in the wrong place, fails to
+compile. Other names are yours to choose and are not checked. The manual can
+differ from the kernel, which calls the `pathname` of `openat(2)` `filename`.
+The event's `format` file in tracefs has the kernel's names.
+
+Nothing checks the types, or anything about a kernel function. Compare those
+with the kernel you run on. A struct passed by value takes one parameter for
+every eight bytes.
+
+| Parameter | Receives |
+|---|---|
+| `i32`, `u64` and other integers up to 64 bits | The value. Use the width of the C type, so `i32` for an `int`. A wider type reads undefined upper bits: -100 can arrive as 4294967196. |
+| `UserPtr<T>` | An address in the process. `read()` copies a `T`. |
+| `KernelPtr<T>` | An address in the kernel, for the functions and events inside it |
+
+A pointer to `u8` also has `read_text::<N>()`. It returns a `Text<N>`, which
+cuts long text off. `N` is a multiple of eight up to 128, because a program
+has only 512 bytes of stack for all of its values. `command()` returns the
+name of the current thread as a `Text<16>`.
+
+Plan for a read that fails. A program cannot wait for memory that is not
+loaded, so even a valid address can return an error. The process also chooses
+its own names and paths. Print them with `{:?}`, which escapes control
+characters, and do not base a security decision on them. Another thread can
+change the memory after you read it.
+
+[`execsnoop`](../examples/latency/kernel/src/bin/execsnoop.rs) puts this
+together. It prints the process ID, thread name and path for each `execve`. The
+[host](../examples/execsnoop/main.rs) has fewer than 100 lines. It shows
+attempts, including those that fail, and it does not see `execveat`.
+
+Every function can also take a `Context` of its family as the first
+parameter, such as `ctx: Context<KProbe>`. A different family fails to compile.
+Probes, packets, samples and ordinary tracepoints have only this parameter.
+To follow an address from a probe's register, use `UserPtr::from_address` or
+`KernelPtr::from_address`.
 
 The context knows only the family. `ctx.arg(i)` and `ctx.x86_register(…)`
 are `unsafe` because you must know what the target passes there.
@@ -280,7 +351,8 @@ uv run --no-project python observability/ebpf/test_starter.py
 The [external test](../test_starter.py) builds and links the starter,
 renames a dependency, compiles a host for every family, moves a field between
 synthetic layouts and checks that common mistakes fail to compile. These
-include a context of the wrong family and an event with padding. See the [build-time measurements](../benches/README.md#generating-rust-bindings).
+include a context of the wrong family, an argument in the wrong place and an
+event with padding. See the [build-time measurements](../benches/README.md#generating-rust-bindings).
 For verification and actual attachment, run the [live counter](first-program.md#run-the-live-test).
 
 [Previous · Profile a CPU workload](profiling.md) · [Next · Follow a datagram](packets.md) · [Glossary](terms.md)
