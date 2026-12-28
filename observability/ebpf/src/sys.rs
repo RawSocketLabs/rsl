@@ -12,6 +12,7 @@ use crate::image::Map;
 use crate::program::{Origin, ProbeScope, Rejection, Target};
 use crate::uapi::AttachType;
 
+pub(crate) mod batch;
 pub(crate) mod link;
 pub(crate) mod packet;
 pub(crate) mod query;

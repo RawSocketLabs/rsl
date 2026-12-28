@@ -261,7 +261,7 @@ does not preserve the access restriction of its creator's descriptor.
 
 | Map | API and guarantees |
 |---|---|
-| Hash, LRU hash, resizable hash, prefix trie | `HashMap<K, V>` takes `Plain` types and checks their widths. `take` reads and deletes in one step, which a trie does not offer. `MapData::lookup`, `update`, `delete`, `next_key` check slice widths at runtime. `Update::{Any, Insert, Replace}` retains existence semantics. |
+| Hash, LRU hash, resizable hash, prefix trie | `HashMap<K, V>` takes `Plain` types and checks their widths. `take` reads and deletes in one step, which a trie does not offer. `MapData::lookup`, `update`, `delete`, `next_key` check slice widths at runtime. `Update::{Any, Insert, Replace}` retains existence semantics. `entries`, `drain`, `update_many` and `delete_many` handle many entries with one system call. |
 | Array | Byte lookup and update or `Array<V>` with four-byte indices and exact values. `mapping::Array::from_map` checks geometry for mmap. Synchronization of raw views is the caller's responsibility. |
 | Per-CPU array | `PerCpuCounters::get` selects one CPU. `read` fills a slice in `cpus()` order. `counter` sums all possible CPUs with saturation, including offline CPUs. Values can change during a copy. |
 | Other per-CPU maps | `PerCpuArray<V>` and `PerCpuHashMap<K, V>` take and return one value for each possible CPU, in `cpus()` order. |
@@ -276,7 +276,11 @@ does not preserve the access restriction of its creator's descriptor.
 | Arena | `Arena<T>` is the only view of this process. It copies values and never lends them, and checks each `ArenaPtr`. The loader chooses the address, which is the same in every process, and gives the `T` at the start memory before programs run. |
 | Stack trace | `StackTraces` checks key and value sizes, read access and the build-ID flag. `read` returns borrowed frames in a caller-provided buffer. Enumerate with `next_id` and delete only after draining. |
 
-A missing key yields `io::ErrorKind::NotFound`. For a stable hash, pass
+A missing key yields `io::ErrorKind::NotFound`. To read a whole map, use
+`entries`: Linux copies whole buckets of a hash map, so a removed key does not
+make it start again. A prefix map or a resizable hash map gives a weaker
+promise, which its documentation states. On Linux before 5.6, or
+before 5.13 for a prefix map, pass
 `None` to `next_key` to start, then the previous key. Stop at `Ok(false)`.
 Collect stale keys before deleting them. If a previous key disappears,
 Linux may restart the walk. Bound walks in the presence of mutation.

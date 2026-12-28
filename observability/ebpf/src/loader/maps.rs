@@ -19,9 +19,11 @@ use crate::sys::{self, invalid, types};
 
 use super::arena;
 
+mod batch;
 mod descriptors;
 mod percpu;
 mod queues;
+pub use batch::{BatchError, Entries};
 pub use descriptors::{CpuMap, Descriptors, DeviceMap, Storage};
 pub use percpu::{PerCpuArray, PerCpuHashMap};
 pub use queues::{BloomFilter, Queue};
@@ -512,6 +514,72 @@ impl<K: Plain, V: Plain> HashMap<K, V> {
         // SAFETY: Both widths were checked for this map.
         receive(|out| unsafe { sys::take(self.0.as_fd(), key.as_bytes(), out) })
     }
+
+    /// Copy every entry, many with each system call. Needs Linux 5.6 or
+    /// later, and 5.13 for a prefix map.
+    ///
+    /// ```no_run
+    /// # fn show(sent: rsl_ebpf::loader::HashMap<u32, u64>) -> std::io::Result<()> {
+    /// for entry in sent.entries() {
+    ///     let (process, bytes) = entry?;
+    ///     println!("{process} sent {bytes} bytes");
+    /// }
+    /// # Ok(())
+    /// # }
+    /// ```
+    ///
+    /// An item is an error if Linux stops, and nothing follows it. That can be
+    /// `Unsupported` for the deprecated storage of cgroups.
+    ///
+    /// Two kinds of maps promise less while a program adds or removes entries.
+    /// A prefix map can repeat entries. A
+    /// [`ResizableHashMap`](crate::producer::maps::ResizableHashMap) can repeat
+    /// or skip any entry while it changes its size, which can go on for a
+    /// moment after the last insertion. Both give `WouldBlock` if they change
+    /// too fast, and the latter also if the next entry was removed.
+    pub fn entries(&self) -> Entries<'_, K, V> {
+        Entries::plain(&self.0, false)
+    }
+
+    /// Remove every entry and get what was in it. A program that counts into
+    /// the map meanwhile starts a new entry. It can lose a change that it makes
+    /// through a [`Slot`](crate::producer::maps::Slot) which it got just before
+    /// the removal, as with any other way to remove an entry.
+    ///
+    /// Linux removes a group of entries each time that the iterator needs more.
+    /// Entries of the last group that you do not take are lost, and those of
+    /// later groups stay in the map.
+    ///
+    /// Errors are as for [`entries`](Self::entries), and a prefix map is
+    /// `Unsupported`. For a `ResizableHashMap`, it starts again until the map is
+    /// empty or it has removed as many entries as the map can hold. Such a map
+    /// can give an entry twice while it changes its size.
+    pub fn drain(&self) -> Entries<'_, K, V> {
+        Entries::plain(&self.0, true)
+    }
+
+    /// Insert or replace several entries, in this order and with one system
+    /// call. Needs Linux 5.6 or later, and 5.13 for a prefix map. The
+    /// deprecated storage of cgroups is `Unsupported`.
+    ///
+    /// # Errors
+    ///
+    /// Stops at the first entry that Linux refuses. The error has the number
+    /// of those before it, which stay in the map.
+    pub fn update_many(&self, entries: &[(K, V)]) -> Result<(), BatchError> {
+        batch::update(&self.0, entries)
+    }
+
+    /// Remove several keys with one system call. The kinds and versions are as
+    /// for [`update_many`](Self::update_many).
+    ///
+    /// # Errors
+    ///
+    /// Stops at the first key that is missing or that Linux refuses. The error
+    /// has the number of those before it, which are gone.
+    pub fn delete_many(&self, keys: &[K]) -> Result<(), BatchError> {
+        batch::delete(&self.0, keys)
+    }
 }
 
 /// A plain array of values. The type must be that of the producer. The loader
@@ -583,6 +651,28 @@ impl<V: Plain> Array<V> {
     pub fn set(&self, index: u32, value: &V) -> io::Result<()> {
         self.0
             .update(&self.0.index(index)?, value.as_bytes(), Update::Any)
+    }
+
+    /// Copy all elements, many with each system call. Needs Linux 5.6 or
+    /// later. They can change during the copy.
+    ///
+    /// # Errors
+    ///
+    /// Returns kernel lookup errors.
+    pub fn get_all(&self) -> io::Result<Vec<V>> {
+        Entries::<u32, V>::plain(&self.0, false)
+            .map(|entry| Ok(entry?.1))
+            .collect()
+    }
+
+    /// Replace all elements with one system call. Needs Linux 5.6 or later.
+    ///
+    /// # Errors
+    ///
+    /// Returns kernel update errors, and rejects another number of elements.
+    pub fn set_all(&self, values: &[V]) -> io::Result<()> {
+        batch::check_length(&self.0, values.len())?;
+        Ok(batch::update(&self.0, &batch::indexed(values))?)
     }
 }
 

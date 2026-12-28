@@ -58,6 +58,14 @@ static SPLIT: PerCpuHashMap<u32, u64> = PerCpuHashMap::new(8);
 #[map]
 static LRU_SPLIT: LruPerCpuHashMap<u32, u64> = LruPerCpuHashMap::new(64);
 
+/// Only for the host, with values that Linux pads.
+#[map]
+static THREES: PerCpuHashMap<u32, [u32; 3]> = PerCpuHashMap::new(8);
+
+/// Only for the host, with values so wide that few fit in its buffer.
+#[map]
+static WIDE: HashMap<u32, [u64; 16384]> = HashMap::new(64);
+
 /// Every keyed map has the same methods. The host put 40 at the last key.
 macro_rules! keyed {
     ($map:ident, $first:expr, $second:expr, $host:expr) => {

@@ -22,6 +22,7 @@ use rsl_ebpf::maps::Prefix;
 use rsl_ebpf::program::{Counter, Hook, Link, XdpMode};
 
 use super::Result;
+use super::batches;
 use super::helpers::{App, member};
 use super::network::{check, create, enable_pair, send, shared};
 use super::packets::{cgroups, enable, synthetic};
@@ -66,7 +67,8 @@ pub(super) fn run() -> Result<()> {
     groups(&mut app, loopback)?;
     streams(&mut app)?;
     servers(&mut app)?;
-    targets(&mut app, loopback)
+    targets(&mut app, loopback)?;
+    batches::run()
 }
 
 /// Add the entry that the program expects, and look at the ones it left.

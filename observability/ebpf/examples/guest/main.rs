@@ -4,6 +4,8 @@
 #[cfg(target_arch = "x86_64")]
 mod arenas;
 mod arguments;
+#[cfg(target_arch = "x86_64")]
+mod batches;
 mod contracts;
 #[cfg(target_arch = "x86_64")]
 mod dynptrs;

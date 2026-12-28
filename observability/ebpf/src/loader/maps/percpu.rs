@@ -4,13 +4,14 @@ use std::io;
 use std::marker::PhantomData;
 use std::os::fd::AsFd;
 
+use super::batch::{self, BatchError, Entries, Widths};
 use super::{MapData, Update, cpus, impl_map, slot_bound};
 use crate::Plain;
 use crate::sys::{self, invalid};
 
 /// Values of all CPUs, as Linux packs them.
 #[derive(Debug)]
-struct Packed {
+pub(super) struct Packed {
     /// CPUs that this machine can have, in ascending order.
     cpus: Vec<u32>,
 
@@ -45,13 +46,22 @@ impl Packed {
         })
     }
 
+    /// Bytes of the entries when Linux copies several of them.
+    pub(super) fn widths(&self, key: usize) -> Widths {
+        Widths {
+            key,
+            value: self.stride * self.cpus.len(),
+            room: self.stride * self.slots,
+        }
+    }
+
     /// Room for every CPU that the kernel can use, whatever `/sys` says.
     fn buffer(&self) -> Vec<u8> {
         vec![0; self.stride * self.slots]
     }
 
     /// One value for each entry of `cpus`.
-    fn unpack<V: Plain>(&self, bytes: &[u8]) -> Vec<V> {
+    pub(super) fn unpack<V: Plain>(&self, bytes: &[u8]) -> Vec<V> {
         bytes
             .chunks_exact(self.stride)
             .take(self.cpus.len())
@@ -60,7 +70,7 @@ impl Packed {
     }
 
     /// The reverse of [`Self::unpack`].
-    fn pack<V: Plain>(&self, values: &[V]) -> io::Result<Vec<u8>> {
+    pub(super) fn pack<V: Plain>(&self, values: &[V]) -> io::Result<Vec<u8>> {
         if values.len() != self.cpus.len() {
             return Err(invalid("expected one value per possible CPU"));
         }
@@ -162,6 +172,31 @@ impl<V: Plain> PerCpuArray<V> {
         let key = self.map.index(index)?;
         self.packed.update(&self.map, &key, values, Update::Any)
     }
+
+    /// Copy the values of all CPUs at every index, many with each system call.
+    /// Needs Linux 5.13 or later.
+    ///
+    /// # Errors
+    ///
+    /// Returns kernel lookup errors.
+    pub fn get_all(&self) -> io::Result<Vec<Vec<V>>> {
+        Entries::<u32, Vec<V>>::per_cpu(&self.map, &self.packed, false)
+            .map(|entry| Ok(entry?.1))
+            .collect()
+    }
+
+    /// Replace the values of all CPUs at every index with one system call.
+    /// Needs Linux 5.13 or later.
+    ///
+    /// # Errors
+    ///
+    /// Returns kernel update errors, and rejects another number of indexes or
+    /// values.
+    pub fn set_all(&self, values: &[Vec<V>]) -> io::Result<()> {
+        batch::check_length(&self.map, values.len())?;
+        let entries = batch::indexed(values);
+        Ok(batch::update_per_cpu(&self.map, &self.packed, &entries)?)
+    }
 }
 
 /// Hash map with a value of type `V` for each CPU at each key.
@@ -252,6 +287,52 @@ impl<K: Plain, V: Plain> PerCpuHashMap<K, V> {
     pub fn delete(&self, key: &K) -> io::Result<()> {
         // SAFETY: The key has the width that was checked for this map.
         unsafe { sys::delete(self.map.as_fd(), key.as_bytes()) }
+    }
+
+    /// Copy every entry, many with each system call. Needs Linux 5.6 or
+    /// later.
+    ///
+    /// An item is an error if Linux stops, and nothing follows it. That can be
+    /// `Unsupported` for the deprecated storage of cgroups.
+    pub fn entries(&self) -> Entries<'_, K, Vec<V>> {
+        Entries::per_cpu(&self.map, &self.packed, false)
+    }
+
+    /// Remove every entry and get what was in it. A program that counts into
+    /// the map meanwhile starts a new entry. It can lose a change that it makes
+    /// through a [`Slot`](crate::producer::maps::Slot) which it got just before
+    /// the removal, as with any other way to remove an entry.
+    ///
+    /// Linux removes a group of entries each time that the iterator needs more.
+    /// Entries of the last group that you do not take are lost, and those of
+    /// later groups stay in the map.
+    ///
+    /// Errors are as for [`entries`](Self::entries).
+    pub fn drain(&self) -> Entries<'_, K, Vec<V>> {
+        Entries::per_cpu(&self.map, &self.packed, true)
+    }
+
+    /// Insert or replace several entries, in this order and with one system
+    /// call. Needs Linux 5.6 or later. The deprecated storage of cgroups is
+    /// `Unsupported`.
+    ///
+    /// # Errors
+    ///
+    /// Stops at the first entry that Linux refuses. The error has the number
+    /// of those before it, which stay in the map.
+    pub fn update_many(&self, entries: &[(K, Vec<V>)]) -> Result<(), BatchError> {
+        batch::update_per_cpu(&self.map, &self.packed, entries)
+    }
+
+    /// Remove several keys with one system call. The kinds and versions are as
+    /// for [`update_many`](Self::update_many).
+    ///
+    /// # Errors
+    ///
+    /// Stops at the first key that is missing or that Linux refuses. The error
+    /// has the number of those before it, which are gone.
+    pub fn delete_many(&self, keys: &[K]) -> Result<(), BatchError> {
+        batch::delete(&self.map, keys)
     }
 }
 

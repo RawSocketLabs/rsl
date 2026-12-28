@@ -71,14 +71,34 @@ which can add up the CPUs. Call `typed::<u64>()` there to set values.
 # #[cfg(feature = "loader")]
 # fn read(map: rsl_ebpf::loader::HashMap<[u8; 4], [u8; 8]>) -> std::io::Result<()> {
 let bytes_sent = map.typed::<u32, u64>()?;
-let mut previous = None;
-while let Some(process) = bytes_sent.next_key(previous.as_ref())? {
-    println!("{process} sent {} bytes", bytes_sent.get(&process)?);
-    previous = Some(process);
+for entry in bytes_sent.entries() {
+    let (process, bytes) = entry?;
+    println!("{process} sent {bytes} bytes");
 }
 # Ok(())
 # }
 ```
+
+## Handle many entries at once
+
+These need one system call for many entries, and Linux 5.6 or later. Prefix
+maps, and arrays with a value for each CPU, need 5.13. Maps with a value for
+each CPU have the same methods, with a `Vec` of values.
+
+| You want | Method |
+|---|---|
+| Read a hash or prefix map | `entries()` |
+| Read a hash map and empty it, for example once a second | `drain()` |
+| Insert or replace entries | `update_many(&[(key, value)])` |
+| Remove keys | `delete_many(&[key])` |
+| Read or replace a whole array | `get_all()`, `set_all(&values)` |
+
+A program can count into the map while `drain` runs, and starts new entries
+there. An `add` to an entry that is just being removed can be lost, or land in
+another key's new entry, so do not use it where every single count matters. A
+`ResizableHashMap` can also give an entry twice while it changes its size. A `for` loop over it that ends
+early loses the entries that were already fetched. If `update_many` or
+`delete_many` stops, `BatchError::done` tells how many entries it handled.
 
 ## Change a value in place
 

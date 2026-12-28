@@ -44,9 +44,9 @@ mod stacks;
 pub use arena::Arena;
 pub use events::{EventError, Events};
 pub use maps::{
-    Array, BloomFilter, CpuMap, Descriptors, DeviceMap, HashMap, MapData, PerCpuArray,
-    PerCpuCounters, PerCpuHashMap, ProgramTable, Queue, RingMap, Storage, Update, UserRingMap,
-    check_ring, counter, pinned_map, typed_pin,
+    Array, BatchError, BloomFilter, CpuMap, Descriptors, DeviceMap, Entries, HashMap, MapData,
+    PerCpuArray, PerCpuCounters, PerCpuHashMap, ProgramTable, Queue, RingMap, Storage, Update,
+    UserRingMap, check_ring, counter, pinned_map, typed_pin,
 };
 pub use modules::ModuleTypes;
 pub use perf::{PerfArray, PerfEvents, PerfSample};
