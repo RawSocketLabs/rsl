@@ -1,0 +1,549 @@
+//! Linux BPF UAPI. Use byte buffers with explicit offsets so even padding
+//! and all inactive union members are initialized. Pointers borrow live
+//! storage for one syscall. Keep each command beside its field assignments.
+
+use std::ffi::{CStr, CString};
+use std::io;
+use std::os::fd::{AsFd, AsRawFd, BorrowedFd, FromRawFd, OwnedFd};
+use std::os::unix::ffi::OsStrExt;
+use std::path::Path;
+
+use crate::image::Map;
+use crate::program::Rejection;
+
+pub(crate) mod packet;
+
+/// Prefix of a Linux union `bpf_attr`, info structure or `perf_event_attr`.
+/// All integer and pointer fields use native byte order.
+pub(crate) struct Buffer<const N: usize>(pub(crate) [u8; N]);
+
+impl<const N: usize> Buffer<N> {
+    pub(crate) fn word(&self, at: usize) -> u32 {
+        u32::from_ne_bytes(self.0[at..at + 4].try_into().expect("UAPI u32"))
+    }
+
+    pub(crate) fn wide(&self, at: usize) -> u64 {
+        u64::from_ne_bytes(self.0[at..at + 8].try_into().expect("UAPI u64"))
+    }
+
+    fn put(&mut self, at: usize, value: u32) {
+        self.0[at..at + 4].copy_from_slice(&value.to_ne_bytes());
+    }
+
+    fn put64(&mut self, at: usize, value: u64) {
+        self.0[at..at + 8].copy_from_slice(&value.to_ne_bytes());
+    }
+
+    fn fd(&mut self, at: usize, fd: BorrowedFd<'_>) {
+        self.put(at, u32::try_from(fd.as_raw_fd()).expect("live descriptor"));
+    }
+
+    // Linux reserves 16 bytes including the terminator. Logical names live
+    // in the object, never key reuse or authorization on these short names.
+    fn name(&mut self, at: usize, name: &str) {
+        for (out, byte) in self.0[at..at + 15].iter_mut().zip(name.bytes()) {
+            *out = if byte.is_ascii_alphanumeric() || b"_.".contains(&byte) {
+                byte
+            } else {
+                b'_'
+            };
+        }
+    }
+
+    /// # Safety
+    /// All fields, including nested pointer ranges, must meet the named
+    /// command's ABI and remain live until the call returns.
+    unsafe fn call(&mut self, command: u32) -> io::Result<i32> {
+        // SAFETY: The command-specific contract is delegated to the caller.
+        let result = unsafe { libc::syscall(libc::SYS_bpf, command, self.0.as_mut_ptr(), N) };
+        syscall_result(result)
+    }
+
+    /// # Safety
+    /// The contract of `call` applies. Success must return a fresh FD.
+    unsafe fn open(&mut self, command: u32) -> io::Result<OwnedFd> {
+        // SAFETY: The caller selected an FD-returning command.
+        Ok(unsafe { OwnedFd::from_raw_fd(self.call(command)?) })
+    }
+}
+
+fn syscall_result(result: libc::c_long) -> io::Result<i32> {
+    if result < 0 {
+        Err(io::Error::last_os_error())
+    } else {
+        i32::try_from(result).map_err(|_| io::Error::other("invalid syscall result"))
+    }
+}
+
+pub(crate) fn invalid(msg: &'static str) -> io::Error {
+    io::Error::new(io::ErrorKind::InvalidInput, msg)
+}
+
+fn length(size: usize) -> io::Result<u32> {
+    u32::try_from(size).map_err(|_| invalid("BPF buffer too large"))
+}
+
+fn path_string(path: &Path) -> io::Result<CString> {
+    CString::new(path.as_os_str().as_bytes()).map_err(|_| invalid("NUL in pin path"))
+}
+
+pub(crate) fn pin(fd: BorrowedFd<'_>, path: &Path) -> io::Result<()> {
+    let name = path_string(path)?;
+    let mut attr = Buffer([0; 16]);
+    attr.put64(0, name.as_ptr() as u64);
+    attr.fd(8, fd);
+
+    // SAFETY: BPF_OBJ_PIN borrows the live C string and FD for this call.
+    unsafe { attr.call(6) }.map(|_| ())
+}
+
+/// `BPF_OBJ_GET` accepts several unrelated kernel object families, all of
+/// which have overlapping info prefixes. Check the actual FD first.
+pub(crate) fn pinned(path: &Path, field: &str) -> io::Result<OwnedFd> {
+    open_pin(path, field, 0)
+}
+
+// BPF_F_RDONLY and BPF_F_WRONLY apply to the calling process's file
+// descriptor. Linux strips them from bpf_map_info.map_flags. They must
+// be requested again when opening a pin, unlike *_PROG restrictions.
+const READ_ONLY: u32 = 1 << 3;
+const WRITE_ONLY: u32 = 1 << 4;
+const FILE_ACCESS: u32 = READ_ONLY | WRITE_ONLY;
+
+pub(crate) fn pinned_map(path: &Path, flags: u32) -> io::Result<OwnedFd> {
+    open_pin(path, "map_type:", flags & FILE_ACCESS)
+}
+
+pub(crate) fn map_flags(fd: BorrowedFd<'_>, permanent: u32) -> io::Result<u32> {
+    // SAFETY: F_GETFL takes a live descriptor and no third argument.
+    let flags = unsafe { libc::fcntl(fd.as_raw_fd(), libc::F_GETFL) };
+    if flags < 0 {
+        return Err(io::Error::last_os_error());
+    }
+    let access = match flags & libc::O_ACCMODE {
+        libc::O_RDONLY => READ_ONLY,
+        libc::O_WRONLY => WRITE_ONLY,
+        libc::O_RDWR => 0,
+        _ => return Err(invalid("invalid BPF map access mode")),
+    };
+    Ok((permanent & !FILE_ACCESS) | access)
+}
+
+fn open_pin(path: &Path, field: &str, flags: u32) -> io::Result<OwnedFd> {
+    let name = path_string(path)?;
+    let mut attr = Buffer([0; 16]);
+    attr.put64(0, name.as_ptr() as u64);
+    attr.put(12, flags);
+
+    // SAFETY: BPF_OBJ_GET borrows the path and returns a fresh descriptor.
+    let fd = unsafe { attr.open(7) }?;
+    let fields = std::fs::read_to_string(format!("/proc/self/fdinfo/{}", fd.as_raw_fd()))?;
+    if !fields.lines().any(|line| line.starts_with(field)) {
+        return Err(invalid("unexpected BPF pin kind"));
+    }
+    Ok(fd)
+}
+
+pub(crate) fn info<const N: usize>(fd: BorrowedFd<'_>, min: u32) -> io::Result<(Buffer<N>, u32)> {
+    let mut data = Buffer([0; N]);
+    let mut attr = Buffer([0; 16]);
+    attr.fd(0, fd);
+    attr.put(4, length(N)?);
+    attr.put64(8, data.0.as_mut_ptr() as u64);
+
+    // SAFETY: BPF_OBJ_GET_INFO_BY_FD can write N bytes. The all-zero
+    // input requests no indirect data, regardless of descriptor type.
+    unsafe { attr.call(15) }?;
+    let written = attr.word(4);
+    if written < min || written as usize > N {
+        return Err(io::Error::new(io::ErrorKind::InvalidData, "short BPF info"));
+    }
+    Ok((data, written))
+}
+
+pub(crate) fn by_id(id: u32) -> io::Result<OwnedFd> {
+    let mut attr = Buffer([0; 16]);
+    attr.put(0, id);
+
+    // SAFETY: BPF_PROG_GET_FD_BY_ID accepts a scalar and returns a new FD.
+    unsafe { attr.open(13) }
+}
+
+pub(crate) fn create(name: &str, map: Map, btf: Option<&OwnedFd>) -> io::Result<OwnedFd> {
+    let mut attr = Buffer([0; 64]);
+    let layout = map.layout;
+    attr.put(0, layout.kind);
+    attr.put(4, layout.key_size);
+    attr.put(8, layout.value_size);
+    attr.put(12, layout.max_entries);
+    attr.put(16, layout.flags);
+    attr.name(28, name);
+    if map.types != [0; 2] {
+        attr.fd(
+            48,
+            btf.ok_or_else(|| invalid("missing BTF descriptor"))?
+                .as_fd(),
+        );
+        attr.put(52, map.types[0]);
+        attr.put(56, map.types[1]);
+    }
+
+    // SAFETY: BPF_MAP_CREATE uses scalar attributes and returns a new FD.
+    unsafe { attr.open(0) }
+}
+
+pub(crate) fn freeze(fd: BorrowedFd<'_>) -> io::Result<()> {
+    let mut attr = Buffer([0; 8]);
+    attr.fd(0, fd);
+
+    // SAFETY: BPF_MAP_FREEZE requires only the descriptor.
+    unsafe { attr.call(22) }.map(|_| ())
+}
+
+fn element(fd: BorrowedFd<'_>, key: &[u8]) -> Buffer<32> {
+    let mut attr = Buffer([0; 32]);
+    attr.fd(0, fd);
+    attr.put64(8, key.as_ptr() as u64);
+    attr
+}
+
+/// Size check for per-CPU lookups. The raw Linux syscall, unlike the
+/// libc wrapper, returns the number of mask bytes written on success.
+/// A short input is rejected even if the thread can run on only one CPU.
+pub(crate) fn affinity(mask: &mut [u64]) -> io::Result<usize> {
+    let size = length(std::mem::size_of_val(mask))?;
+
+    // SAFETY: PID zero selects the calling thread. The word-aligned
+    // writable mask has exactly the byte capacity supplied to Linux.
+    let status = unsafe { libc::syscall(libc::SYS_sched_getaffinity, 0, size, mask.as_mut_ptr()) };
+    Ok(usize::try_from(syscall_result(status)?).expect("nonnegative syscall result"))
+}
+
+/// # Safety
+/// The key and output must match this map's actual kernel widths. A
+/// per-CPU map needs one value with `BPF_F_CPU`. With zero flags it
+/// needs one slot per possible CPU (including offline CPUs), with the
+/// value size rounded up to a multiple of eight bytes for the stride.
+pub(crate) unsafe fn lookup(
+    fd: BorrowedFd<'_>,
+    key: &[u8],
+    out: &mut [u8],
+    flags: u64,
+) -> io::Result<()> {
+    let mut attr = element(fd, key);
+    attr.put64(16, out.as_mut_ptr() as u64);
+    attr.put64(24, flags);
+
+    // SAFETY: BPF_MAP_LOOKUP_ELEM uses the checked key and output buffers.
+    unsafe { attr.call(1) }.map(|_| ())
+}
+
+/// # Safety
+/// Both slices must match the map's actual kernel ABI, including any
+/// special map-specific value representation.
+pub(crate) unsafe fn update(
+    fd: BorrowedFd<'_>,
+    key: &[u8],
+    value: &[u8],
+    flags: u64,
+) -> io::Result<()> {
+    let mut attr = element(fd, key);
+    attr.put64(16, value.as_ptr() as u64);
+    attr.put64(24, flags);
+
+    // SAFETY: BPF_MAP_UPDATE_ELEM reads both live ranges synchronously.
+    unsafe { attr.call(2) }.map(|_| ())
+}
+
+/// # Safety
+/// This must be a hash, LRU hash or stack trace map. Both the optional
+/// input and the output must match this descriptor's kernel key width.
+pub(crate) unsafe fn next_key(
+    fd: BorrowedFd<'_>,
+    previous: Option<&[u8]>,
+    out: &mut [u8],
+) -> io::Result<()> {
+    let mut attr = Buffer([0; 24]);
+    attr.fd(0, fd);
+    if let Some(key) = previous {
+        attr.put64(8, key.as_ptr() as u64);
+    }
+    attr.put64(16, out.as_mut_ptr() as u64);
+
+    // SAFETY: BPF_MAP_GET_NEXT_KEY reads the optional key and writes
+    // one key into the separate output slice before returning.
+    unsafe { attr.call(4) }.map(|_| ())
+}
+
+/// # Safety
+/// The key must match this map's kernel width.
+pub(crate) unsafe fn delete(fd: BorrowedFd<'_>, key: &[u8]) -> io::Result<()> {
+    // SAFETY: BPF_MAP_DELETE_ELEM reads only the validated key.
+    unsafe { element(fd, key).call(3) }.map(|_| ())
+}
+
+/// Ask for diagnostics on failure only. Bound both log memory and retries.
+fn verified(mut load: impl FnMut(&mut [u8]) -> io::Result<OwnedFd>) -> Result<OwnedFd, Rejection> {
+    let source = match load(&mut []) {
+        Err(error) if matches!(error.raw_os_error(), Some(libc::EINVAL | libc::EACCES)) => error,
+        result => {
+            return result.map_err(|source| Rejection {
+                source,
+                log: String::new(),
+            });
+        }
+    };
+    let mut log = vec![0; 256 << 10];
+    if let Ok(fd) = load(&mut log) {
+        return Ok(fd);
+    }
+    let end = log.iter().position(|&b| b == 0).unwrap_or(log.len());
+    Err(Rejection {
+        source,
+        log: String::from_utf8_lossy(&log[..end]).trim_end().to_owned(),
+    })
+}
+
+pub(crate) fn load_types(bytes: &[u8]) -> Result<OwnedFd, Rejection> {
+    verified(|log| {
+        let mut attr = Buffer([0; 32]);
+        attr.put64(0, bytes.as_ptr() as u64);
+        attr.put(16, length(bytes.len())?);
+        if !log.is_empty() {
+            attr.put64(8, log.as_mut_ptr() as u64);
+            attr.put(20, length(log.len())?);
+            attr.put(24, 1);
+        }
+
+        // SAFETY: BPF_BTF_LOAD reads the specified bytes, optionally
+        // writes to the separate log, and returns a new BTF descriptor.
+        unsafe { attr.open(18) }
+    })
+}
+
+/// Fields set by a validated hook and a linked program.
+pub(crate) struct Load<'a> {
+    /// Program type, expected attachment type and kernel target type ID.
+    pub target: [u32; 3],
+
+    /// Logical symbol name.
+    pub name: &'a str,
+
+    /// Object's explicit license.
+    pub license: &'a CStr,
+
+    /// Bytecode after descriptor substitution.
+    pub code: &'a [u8],
+
+    /// Object BTF for optional function records.
+    pub types: Option<&'a OwnedFd>,
+
+    /// Pairs of instruction index and BTF type ID.
+    pub functions: &'a [[u32; 2]],
+}
+
+pub(crate) fn verify(prog: &Load<'_>) -> Result<OwnedFd, Rejection> {
+    verified(|log| {
+        let mut attr = Buffer([0; 112]);
+        attr.put(0, prog.target[0]);
+        attr.put(4, length(prog.code.len() / 8)?);
+        attr.put64(8, prog.code.as_ptr() as u64);
+        attr.put64(16, prog.license.as_ptr() as u64);
+        if !log.is_empty() {
+            attr.put(24, 1);
+            attr.put(28, length(log.len())?);
+            attr.put64(32, log.as_mut_ptr() as u64);
+        }
+        attr.name(48, prog.name);
+        attr.put(68, prog.target[1]);
+        if !prog.functions.is_empty() {
+            attr.fd(
+                72,
+                prog.types
+                    .ok_or_else(|| invalid("missing program BTF"))?
+                    .as_fd(),
+            );
+            attr.put(76, 8);
+            attr.put64(80, prog.functions.as_ptr() as u64);
+            attr.put(88, length(prog.functions.len())?);
+        }
+        attr.put(108, prog.target[2]);
+
+        // SAFETY: BPF_PROG_LOAD reads complete eight-byte instruction
+        // and function records and the C string. Only the log is writable.
+        unsafe { attr.open(5) }
+    })
+}
+
+pub(crate) fn trace(fd: BorrowedFd<'_>, event: Option<&CStr>) -> io::Result<OwnedFd> {
+    let mut attr = Buffer([0; 16]);
+    if let Some(name) = event {
+        attr.put64(0, name.as_ptr() as u64);
+    }
+    attr.fd(8, fd);
+
+    // SAFETY: BPF_RAW_TRACEPOINT_OPEN borrows a NUL-terminated name
+    // (null for BTF tracing) and returns a new link FD.
+    unsafe { attr.open(17) }
+}
+
+/// The perf ABI overloads config1 and config2 for each event source.
+pub(crate) enum Event<'a> {
+    /// An overflow for a current-thread hardware or software counter.
+    Sample(crate::program::Sampling),
+
+    /// Tracefs event ID, on CPU zero.
+    Tracepoint(u32),
+
+    /// Kernel PMU, return selector and symbol, on CPU zero.
+    Kernel(u32, bool, &'a CStr),
+
+    /// A task event across CPUs. Uprobes dispatch by address space.
+    User {
+        /// Dynamic uprobe PMU ID.
+        pmu: u32,
+
+        /// Return selector and optional reference counter.
+        config: u64,
+
+        /// Path through the still-open executable descriptor.
+        path: &'a CStr,
+
+        /// Instruction offset in that file.
+        offset: u64,
+
+        /// Value returned by `bpf_get_attach_cookie`.
+        cookie: u64,
+    },
+}
+
+impl Event<'_> {
+    fn encode(&self) -> (Buffer<72>, i32, i32, u64) {
+        let mut event = Buffer([0; 72]); // PERF_ATTR_SIZE_VER1
+        event.put(4, 72);
+        let mut scope = (-1, 0, 0);
+        match *self {
+            Self::Sample(sampling) => {
+                let (kind, config, interval, flags) = sampling.attributes();
+                event.put(0, kind);
+                event.put64(8, config);
+                event.put64(16, interval);
+
+                // perf_event_attr declares these as one-bit C bitfields.
+                event.put64(
+                    40,
+                    if cfg!(target_endian = "big") {
+                        flags.reverse_bits()
+                    } else {
+                        flags
+                    },
+                );
+                return (event, 0, -1, 0);
+            }
+            Self::Tracepoint(id) => {
+                event.put(0, 2);
+                event.put64(8, u64::from(id));
+            }
+            Self::Kernel(pmu, ret, symbol) => {
+                event.put(0, pmu);
+                event.put64(8, u64::from(ret));
+                event.put64(56, symbol.as_ptr() as u64);
+            }
+            Self::User {
+                pmu,
+                config,
+                path,
+                offset,
+                cookie,
+            } => {
+                event.put(0, pmu);
+                event.put64(8, config);
+                event.put64(56, path.as_ptr() as u64);
+                event.put64(64, offset);
+                scope = (0, -1, cookie);
+            }
+        }
+        event.put64(16, 1); // sample_period
+        event.put64(24, 1 << 10); // PERF_SAMPLE_RAW
+        event.put(48, 1); // wakeup_events
+        (event, scope.0, scope.1, scope.2)
+    }
+}
+
+/// Open a perf event and retain it through a BPF link.
+pub(crate) fn perf(fd: BorrowedFd<'_>, source: &Event<'_>) -> io::Result<OwnedFd> {
+    let (mut event, pid, cpu, cookie) = source.encode();
+
+    // SAFETY: perf_event_open reads at most the advertised prefix and
+    // optional symbol/path borrowed from source. Success returns a fresh FD.
+    let perf = unsafe {
+        let raw = libc::syscall(
+            libc::SYS_perf_event_open,
+            event.0.as_mut_ptr(),
+            pid,
+            cpu,
+            -1i32,
+            8u32,
+        );
+        OwnedFd::from_raw_fd(syscall_result(raw)?)
+    };
+    let mut attr = Buffer([0; 24]);
+    attr.fd(0, fd);
+    attr.fd(4, perf.as_fd());
+    attr.put(8, 41); // BPF_PERF_EVENT
+    attr.put64(16, cookie);
+
+    // SAFETY: BPF_LINK_CREATE takes two live FDs and creates a link
+    // retaining the event. An error also drops our perf descriptor.
+    unsafe { attr.open(28) }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn periodic_sample_encoding_does_not_request_a_perf_data_ring() {
+        use crate::program::{Counter, Sampling};
+        let (event, pid, cpu, cookie) =
+            Event::Sample(Sampling::frequency(Counter::CpuClock, 101).unwrap()).encode();
+        assert_eq!((pid, cpu, cookie), (0, -1, 0));
+        assert_eq!((event.word(0), event.word(4), event.wide(8)), (1, 72, 0));
+        assert_eq!((event.wide(16), event.wide(24)), (101, 0));
+        let flags = if cfg!(target_endian = "little") {
+            0x460
+        } else {
+            0x460u64.reverse_bits()
+        };
+        assert_eq!(event.wide(40), flags);
+        assert_eq!(event.word(48), 0);
+    }
+
+    #[test]
+    fn event_sources_do_not_inherit_each_others_scope_or_union_fields() {
+        let path = c"/proc/self/fd/9";
+        let (event, pid, cpu, cookie) = Event::User {
+            pmu: 17,
+            config: 3 << 32,
+            path,
+            offset: 1 << 40,
+            cookie: 7,
+        }
+        .encode();
+        assert_eq!((pid, cpu, cookie), (0, -1, 7));
+        assert_eq!((event.word(0), event.word(4)), (17, 72));
+        assert_eq!(event.wide(8), 3 << 32);
+        assert_eq!(event.wide(40), 0);
+        assert_eq!(event.wide(56), path.as_ptr() as u64);
+        assert_eq!(event.wide(64), 1 << 40);
+        for (source, kind, config) in [
+            (Event::Tracepoint(77), 2, 77),
+            (Event::Kernel(11, true, c"work"), 11, 1),
+        ] {
+            let (event, pid, cpu, cookie) = source.encode();
+            assert_eq!((pid, cpu, cookie), (-1, 0, 0));
+            assert_eq!((event.word(0), event.wide(8)), (kind, config));
+            assert_eq!(event.wide(64), 0);
+        }
+    }
+}

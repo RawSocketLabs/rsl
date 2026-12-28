@@ -23,17 +23,21 @@
 extern crate alloc;
 
 mod aggregate;
+mod declarations;
 mod enumeration;
 mod error;
 mod parse;
+mod types;
 
 use alloc::vec::Vec;
 use core::fmt;
 
 pub use aggregate::{Aggregate, Field, Integer, Member, Type};
+pub use declarations::{DataSection, Parameter, Variable};
 pub use enumeration::{EnumValue, Enumeration, Enumerator};
 pub use error::Error;
 use parse::Order;
+pub use types::{IntegerEncoding, Kind, Prototype};
 
 const MAX_ID: u32 = 0x000f_ffff;
 
@@ -92,11 +96,11 @@ impl Btf<'_> {
         self.pointer_size
     }
 
-    fn pointer_bytes(&self) -> u32 {
+    fn pointer_bytes(&self) -> Option<u32> {
         match self.pointer_size {
-            Some(PointerSize::Bits32) => 4,
-            Some(PointerSize::Bits64) => 8,
-            None => 1,
+            Some(PointerSize::Bits32) => Some(4),
+            Some(PointerSize::Bits64) => Some(8),
+            None => None,
         }
     }
 
@@ -124,7 +128,10 @@ impl Btf<'_> {
         }
     }
 
-    fn definitions(&self) -> impl Iterator<Item = Definition<'_>> {
+    /// Every non-void declaration in ID order, including unnamed definitions,
+    /// aliases and qualifiers. This walks the existing directory without
+    /// allocating or following type edges.
+    pub fn definitions(&self) -> impl Iterator<Item = Definition<'_>> {
         (1..).zip(&self.offsets).map(|(id, &offset)| Definition {
             btf: self,
             id,
@@ -202,7 +209,7 @@ fn unique<T>(mut candidates: impl Iterator<Item = T>) -> Result<T, Error> {
 
 /// A source-bound definition. An ID alone cannot identify a record across inputs.
 #[derive(Clone, Copy)]
-struct Definition<'a> {
+pub struct Definition<'a> {
     /// Reader that owns the ID directory and borrows both sections.
     btf: &'a Btf<'a>,
 

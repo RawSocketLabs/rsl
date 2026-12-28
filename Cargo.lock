@@ -181,12 +181,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "assert_matches"
-version = "1.5.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "9b34d609dfbaf33d6889b2b7106d3ca345eacad44200913df5ba02bfd31d2ba9"
-
-[[package]]
 name = "async-nats"
 version = "0.50.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -293,36 +287,6 @@ dependencies = [
  "tower-layer",
  "tower-service",
  "tracing",
-]
-
-[[package]]
-name = "aya"
-version = "0.14.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "66e644424fada9fff4fdc63848db1732fb69b626e8328202ef55c03df1f4d939"
-dependencies = [
- "assert_matches",
- "aya-obj",
- "bitflags 2.13.2",
- "hashbrown",
- "libc",
- "log",
- "object 0.39.1",
- "once_cell",
- "scopeguard",
- "thiserror 2.0.21",
-]
-
-[[package]]
-name = "aya-obj"
-version = "0.3.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "8c76b9c75d9cdc155ff8f6a06d61e873f67bf47be8cfa92a3b5aaea43f4b4077"
-dependencies = [
- "bytes",
- "log",
- "object 0.39.1",
- "thiserror 2.0.21",
 ]
 
 [[package]]
@@ -3482,7 +3446,7 @@ dependencies = [
 
 [[package]]
 name = "rsl"
-version = "0.2.0"
+version = "0.4.0"
 dependencies = [
  "asn1",
  "bitsandbytes",
@@ -3509,15 +3473,23 @@ version = "0.1.0"
 
 [[package]]
 name = "rsl-ebpf"
-version = "0.1.0"
+version = "0.3.0"
 dependencies = [
- "aya",
- "aya-obj",
  "btf",
  "libc",
  "object 0.39.1",
+ "rsl-ebpf-macros",
  "tempfile",
  "thiserror 2.0.21",
+]
+
+[[package]]
+name = "rsl-ebpf-macros"
+version = "0.3.0"
+dependencies = [
+ "proc-macro2",
+ "quote",
+ "syn 3.0.9",
 ]
 
 [[package]]

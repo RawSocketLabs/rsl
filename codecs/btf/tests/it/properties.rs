@@ -17,13 +17,29 @@ proptest! {
             data[offset] ^= byte;
         }
         if let Ok(btf) = Btf::parse(&data) {
+            for d in btf.definitions() {
+                let _ = (d.kind(), btf.identifier_at(d.name_offset()));
+                if let Ok(ty) = d.ty() {
+                    let _ = (ty.kind(), ty.integer_encoding(), ty.enumeration());
+                    if let Some(proto) = ty.prototype() {
+                        let _ = (proto.return_id(), proto.parameters().last());
+                    }
+                }
+            }
+            let _ = (btf.function_id("S"), btf.typedef_id("S"));
+            for section in btf.data_sections() {
+                let _ = (btf.identifier_at(section.name_offset()), section.type_offset());
+                for variable in section.variables().flatten() {
+                    let _ = variable.ty.size_bytes();
+                }
+            }
             for a in btf.aggregates() {
-                let _ = (a.name(), a.member("f"));
+                let _ = (a.name(), a.member("f"), a.name_offset(), a.type_offset());
                 for member in a.members().flatten() {
                     let _ = member.byte_offset();
                     let _ = member.member("f");
                     let ty = member.ty();
-                    let _ = (ty.aggregate(), ty.pointee());
+                    let _ = (ty.aggregate(), ty.pointee(), ty.size_bytes());
                     if let Ok((element, _)) = ty.array() {
                         let _ = (element.pointee(), element.array(), element.is_integer::<u8>());
                     }

@@ -94,20 +94,6 @@ impl<'a> Globals<'a> {
     pub fn iter(&self) -> impl ExactSizeIterator<Item = (&'a str, Value)> + '_ {
         self.0.iter().map(|(&name, &value)| (name, value))
     }
-
-    /// Create a loader with all bindings required. Aya checks the object's
-    /// symbols and sizes when loading. No pointers outlive this plan.
-    #[cfg(feature = "aya")]
-    pub(crate) fn loader(&self) -> aya::EbpfLoader<'_> {
-        let mut loader = aya::EbpfLoader::new();
-        for (&name, value) in &self.0 {
-            match value {
-                Value::U32(v) => loader.override_global(name, v, true),
-                Value::U64(v) => loader.override_global(name, v, true),
-            };
-        }
-        loader
-    }
 }
 
 #[cfg(test)]

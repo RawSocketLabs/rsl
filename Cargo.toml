@@ -10,6 +10,7 @@ members = [
     "transports/usb",
     # User-space eBPF tooling
     "observability/ebpf",
+    "observability/ebpf-macros",
     # independent accuracy-first domains
     "crypto/core",
     "crypto/aes-gcm-accel",
@@ -136,7 +137,8 @@ bnb-macros = { package = "bitsandbytes-macros", path = "codecs/bitsandbytes/bnb-
 xml = { path = "codecs/xml", version = "0.1.0", default-features = false }
 xml-macros = { path = "codecs/xml/macros", version = "=0.1.0" }
 btf = { path = "codecs/btf", version = "0.1.0" }
-rsl-ebpf = { path = "observability/ebpf", version = "0.1.0", default-features = false }
+rsl-ebpf = { path = "observability/ebpf", version = "0.3.0", default-features = false }
+rsl-ebpf-macros = { path = "observability/ebpf-macros", version = "=0.3.0" }
 rawsock = { path = "transports/rawsock", version = "0.1.2", default-features = false }
 deps = { path = "deps", version = "0.1.0", default-features = false }
 cookie = { path = "protocols/application/cookie", version = "0.1.0" }
@@ -191,8 +193,6 @@ rustix = { version = "1", features = ["net"] }
 # os-random's backend: the one place the workspace asks an operating system for randomness.
 getrandom = { version = "0.4", default-features = false }
 libc = "0.2"
-aya = "0.14"
-aya-obj = "0.3"
 object = { version = "0.39", default-features = false }
 zeroize = "1"
 # rfus's parser combinators.

@@ -1,0 +1,225 @@
+//! A cooperative x86-64 provider and its observer in the same process.
+//! The two sites have different operands. Only the first has a counter.
+
+use std::fs;
+use std::io::{self, Write};
+use std::time::{Duration, Instant};
+
+use rsl_ebpf::image::Image;
+use rsl_ebpf::loader::{Object, PerCpuCounters, counter, take};
+use rsl_ebpf::probe::x86_64::{Argument, Source};
+use rsl_ebpf::producer::x86_64::Register;
+use rsl_ebpf::program::{Hook, ProbeFile, ProgramError, Usdt};
+
+use super::{Result, contracts};
+
+// Define the complete provider here so that the example needs neither
+// systemtap headers nor an additional runtime. Keep both instructions in
+// one exported function to give the notes a stable order in a PIE.
+core::arch::global_asm!(
+    r#"
+    .pushsection .stapsdt.base,"a",@progbits
+.Lsdt_base:
+    .byte 0
+    .popsection
+
+    .pushsection .probes,"aw",@progbits
+    .balign 2
+    .hidden rsl_counter
+    .global rsl_counter
+    .type rsl_counter,@object
+rsl_counter:
+    .short 0
+    .size rsl_counter, 2
+    .popsection
+
+    .pushsection .text.rsl_work,"ax",@progbits
+    .global rsl_work
+    .type rsl_work,@function
+rsl_work:
+    lea rax, [rdi + 1]
+.Lphase1:
+    nop
+    mov rsi, rax
+.Lphase2:
+    nop
+    ret
+    .size rsl_work, .-rsl_work
+    .popsection
+
+    .pushsection .note.stapsdt,"",@note
+    .balign 4
+    .long 8, .Lend1-.Lstart1, 3
+    .asciz "stapsdt"
+.Lstart1:
+    .quad .Lphase1, .Lsdt_base, rsl_counter
+    .asciz "rsl", "phase", "8@%rdi"
+.Lend1:
+    .balign 4
+    .long 8, .Lend2-.Lstart2, 3
+    .asciz "stapsdt"
+.Lstart2:
+    .quad .Lphase2, .Lsdt_base, 0
+    .asciz "rsl", "phase", "8@%rsi"
+.Lend2:
+    .balign 4
+    .popsection
+    "#
+);
+
+unsafe extern "C" {
+    /// System V leaf implemented above. Returns the first argument plus one.
+    safe fn rsl_work(n: u64) -> u64;
+
+    /// Dedicated aligned SDT reference counter. Only the kernel writes it.
+    static mut rsl_counter: u16;
+}
+
+fn semaphore(expected: u16) -> Result<()> {
+    let deadline = Instant::now() + Duration::from_secs(2);
+    loop {
+        // SAFETY: This is an aligned two-byte provider counter. No Rust
+        // reference to it exists. Link retirement can be deferred.
+        let value = unsafe { (&raw const rsl_counter).read_volatile() };
+        if value == expected {
+            return Ok(());
+        }
+        if Instant::now() >= deadline {
+            return Err(format!("expected USDT counter {expected}, got {value}").into());
+        }
+        std::thread::yield_now();
+    }
+}
+
+fn check(calls: &PerCpuCounters, expected: u64) -> Result<()> {
+    for slot in [0, 1, 2, 3, 5] {
+        let actual = counter(calls, slot)?;
+        let wanted = if slot < 4 { expected } else { 0 };
+        if actual != wanted {
+            return Err(format!("probe slot {slot} counted {actual}, expected {wanted}").into());
+        }
+    }
+    Ok(())
+}
+
+fn measure(iterations: u64) -> Result<u128> {
+    let start = Instant::now();
+    for _ in 0..iterations {
+        if rsl_work(41) != 42 {
+            return Err("unexpected observed function result".into());
+        }
+    }
+    Ok(start.elapsed().as_nanos())
+}
+
+// In this single-threaded guest leave three free slots. Verification
+// takes one, then the first site needs a perf FD and a link FD. It drops
+// the perf FD on success, leaving one slot too few for the second link.
+fn check_rollback(app: &mut Object, event: &Usdt<'_>) -> Result<()> {
+    let mut saved = libc::rlimit {
+        rlim_cur: 0,
+        rlim_max: 0,
+    };
+    // SAFETY: Both limit calls use live, correctly sized structs. This
+    // init process has no concurrent users of the descriptor table.
+    if unsafe { libc::getrlimit(libc::RLIMIT_NOFILE, &raw mut saved) } != 0 {
+        return Err(io::Error::last_os_error().into());
+    }
+    let last = (0..1024)
+        .filter(|&fd| {
+            // SAFETY: F_GETFD only queries whether this descriptor is open.
+            (unsafe { libc::fcntl(fd, libc::F_GETFD) }) < 0
+                && io::Error::last_os_error().raw_os_error() == Some(libc::EBADF)
+        })
+        .nth(2)
+        .ok_or("guest descriptor table unexpectedly full")?;
+    let limited = libc::rlimit {
+        rlim_cur: u64::try_from(last + 1)?,
+        ..saved
+    };
+
+    // SAFETY: Change only the soft limit until install returns.
+    if unsafe { libc::setrlimit(libc::RLIMIT_NOFILE, &raw const limited) } != 0 {
+        return Err(io::Error::last_os_error().into());
+    }
+    let failed = event.install(app, "phase");
+
+    // SAFETY: Restore the original pair read from this process.
+    if unsafe { libc::setrlimit(libc::RLIMIT_NOFILE, &raw const saved) } != 0 {
+        return Err(io::Error::last_os_error().into());
+    }
+    if !matches!(failed, Err(ProgramError::Io(ref e)) if e.raw_os_error() == Some(libc::EMFILE))
+        || app.program("phase").ok_or("missing phase")?.fd().is_ok()
+    {
+        return Err(format!("USDT rollback failed {failed:?}").into());
+    }
+    semaphore(0)
+}
+
+pub(super) fn run() -> Result<()> {
+    let executable = ProbeFile::current()?;
+    let function = executable.function("rsl_work")?;
+    let mut event = executable.usdt("rsl", "phase")?;
+    if event.sites().len() != 2 {
+        return Err("expected two static sites".into());
+    }
+    for (site, reg) in event.sites().iter().zip([Register::Rdi, Register::Rsi]) {
+        let note = site.note().ok_or("missing static note")?;
+        let expected = Argument {
+            width: 8,
+            signed: false,
+            source: Source::Register(reg),
+        };
+        if note.x86_64_arguments()? != [expected]
+            || note.semaphore.is_some() != (site.cookie() == 1)
+        {
+            return Err("unexpected provider arguments or semaphore".into());
+        }
+    }
+    let bytes = fs::read("/userspace.o")?;
+    let plan = Image::parse(&bytes)?.bind(&contracts::owner()?)?;
+    let mut app = plan.load()?;
+    let calls: PerCpuCounters = take(&mut app, "CALLS")?;
+    semaphore(0)?;
+    if !matches!(event.install(&mut app, "phase"), Err(ProgramError::Io(_)))
+        || app.program("phase").ok_or("missing phase")?.fd().is_ok()
+    {
+        return Err("untrusted semaphore was not rejected before loading".into());
+    }
+
+    // SAFETY: We own the provider above. It reserves the two writable,
+    // initialized bytes of rsl_counter exclusively for kernel updates.
+    unsafe { event.enable_semaphores() };
+    check_rollback(&mut app, &event)?;
+    let iterations = 1000;
+    let bare = measure(iterations)?;
+    let start = Instant::now();
+    let entry = Hook::UProbe(&function).install(&mut app, "enter")?;
+    let exit = Hook::URetProbe(&function).install(&mut app, "leave")?;
+    let links = event.install(&mut app, "phase")?;
+    let install = start.elapsed().as_nanos();
+    semaphore(1)?;
+    if links.len() != 2 || links[0].program_id()? != links[1].program_id()? {
+        return Err("USDT sites must share one program".into());
+    }
+    std::thread::spawn(|| rsl_work(99))
+        .join()
+        .map_err(|_| "worker failed")?;
+    check(&calls, 0)?;
+    let filtered = counter(&calls, 4)?;
+    if filtered > 4 {
+        return Err("more than four sibling events".into());
+    }
+    let observed = measure(iterations)?;
+    check(&calls, iterations)?;
+    drop((entry, exit, links));
+    semaphore(0)?;
+    measure(1)?;
+    check(&calls, iterations)?;
+    writeln!(
+        io::stdout().lock(),
+        "userspace calls={iterations} uprobe={iterations} uretprobe={iterations} usdt={} filtered={filtered} invalid=0 bare_ns={bare} install_ns={install} observed_ns={observed}",
+        iterations * 2
+    )?;
+    Ok(())
+}

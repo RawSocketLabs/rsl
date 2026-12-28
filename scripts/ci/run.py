@@ -71,6 +71,9 @@ def workspace_parts(plan):
         "test": [["cargo", "nextest", "run", "--profile", "ci", "--locked", "--no-tests=warn", *workspace],
                  ["cargo", "test", "--doc", *workspace]],
         "extra": [*(["cargo", "test", "-p", name, "--all-features"] for name in adapters),
+                  *([[sys.executable, "-m", "unittest", "discover", "-s", "observability/ebpf", "-p", "test_guest.py"],
+                     [sys.executable, "observability/ebpf/guest.py", "--check"]]
+                    if "rsl-ebpf" in adapters else []),
                   *([["cargo", "test", "-p", "bitsandbytes", "--test",
                       "compile_fail", "ui_countprefix_seal"]] if "bitsandbytes" in adapters else []),
                   *(bnb_examples() if "bitsandbytes" in adapters else []),  # Built by the line above.
@@ -120,7 +123,7 @@ def commands(profile, plan, bnb):
                   for name in sorted(selected & {"rsl", "deps"})]
         if "rsl" in selected:
             # Enable every namespace in the smoke test without linking native FFI libraries.
-            result.append(["cargo", "test", "-p", "rsl", "--features", "full,legacy-crypto,ebpf-aya"])
+            result.append(["cargo", "test", "-p", "rsl", "--features", "full,legacy-crypto,ebpf-build,ebpf-loader"])
         if "protocol-examples" in selected:
             result.append(["cargo", "build", "-p", "protocol-examples", "--examples"])
         return result

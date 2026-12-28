@@ -63,6 +63,10 @@ class ProfileTests(unittest.TestCase):
                 self.assertIn(["cargo", "test", "-p", name, "--all-features"], parts["extra"])
                 self.assertIn(["cargo", "clippy", "-p", name, "--all-targets",
                                "--all-features", "--", "-D", "warnings"], parts["lint"])
+                check = [sys.executable, "observability/ebpf/guest.py", "--check"]
+                self.assertEqual(check in parts["extra"], name == "rsl-ebpf")
+                tests = [sys.executable, "-m", "unittest", "discover", "-s", "observability/ebpf", "-p", "test_guest.py"]
+                self.assertEqual(tests in parts["extra"], name == "rsl-ebpf")
 
     def test_codec_sealing_runs_in_an_isolated_default_feature_build(self):
         parts = workspace_parts({"packages": ["bitsandbytes", "dns"], "full": False})
@@ -310,13 +314,13 @@ curl() {
         sequence = commands("facades", planned(["codecs/compression/src/lib.rs"]), BNB_CONFIG)
         self.assertEqual(sequence, [
             ["cargo", "build", "-p", "rsl", "--features", "full"],
-            ["cargo", "test", "-p", "rsl", "--features", "full,legacy-crypto,ebpf-aya"],
+            ["cargo", "test", "-p", "rsl", "--features", "full,legacy-crypto,ebpf-build,ebpf-loader"],
         ])
 
     def test_codec_changes_exercise_facade_namespaces(self):
         plan = planned([f"{BNB}/src/lib.rs"])
         self.assertIn("facades", plan["profiles"])
-        self.assertIn(["cargo", "test", "-p", "rsl", "--features", "full,legacy-crypto,ebpf-aya"],
+        self.assertIn(["cargo", "test", "-p", "rsl", "--features", "full,legacy-crypto,ebpf-build,ebpf-loader"],
                       commands("facades", plan, BNB_CONFIG))
 
     def test_package_verification_never_uploads_or_disables_verification(self):

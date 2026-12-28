@@ -1,6 +1,6 @@
 use super::*;
 use object::write::{Object, Symbol, SymbolSection};
-use object::{Endianness, SectionKind, SymbolFlags, SymbolScope};
+use object::{BinaryFormat, Endianness, SectionKind, SymbolFlags, SymbolScope};
 
 fn object(architecture: Architecture, endian: Endianness, extra: (&str, u64, u64)) -> Vec<u8> {
     let mut file = Object::new(BinaryFormat::Elf, architecture, endian);
@@ -32,6 +32,13 @@ fn binding_keeps_the_checked_bytes_without_the_symbol_index() {
     globals.set("A", 1u64).unwrap();
     let prepared = Image::parse(&bytes).unwrap().bind(&globals).unwrap();
     assert!(std::ptr::eq(prepared.bytes, bytes.as_slice()));
+    assert!(matches!(prepared.initial[".rodata"], Cow::Owned(_)));
+    let unpatched = Image::parse(&bytes)
+        .unwrap()
+        .bind(&Globals::default())
+        .unwrap();
+    assert!(matches!(unpatched.initial[".rodata"], Cow::Borrowed(_)));
+    assert_eq!(unpatched.initial_value(".rodata").unwrap(), [0; 16]);
 
     let wrong = bpf(("B", 4, 8));
     assert!(matches!(
@@ -152,4 +159,19 @@ fn foreign_byte_order_is_inspectable_but_cannot_bind_native_words() {
     let mut globals = Globals::default();
     globals.set("A", 1u64).unwrap();
     assert!(matches!(image.validate(&globals), Err(Error::ByteOrder)));
+}
+
+#[test]
+fn null_section_and_section_names_must_be_authoritative() {
+    // The ELF64 header stores the section table at 40 and the string
+    // table index at 62. Native order matches this fixture.
+    let mut bytes = bpf(("B", 8, 8));
+    let offset = usize::try_from(u64::from_ne_bytes(bytes[40..48].try_into().unwrap())).unwrap();
+    let strings = usize::from(u16::from_ne_bytes(bytes[62..64].try_into().unwrap()));
+    bytes[offset..offset + 4].copy_from_slice(&1u32.to_ne_bytes());
+    assert!(Image::parse(&bytes).is_err());
+    bytes[offset..offset + 4].fill(0);
+    let kind = offset + 64 * strings + 4;
+    bytes[kind..kind + 4].copy_from_slice(&object::elf::SHT_PROGBITS.to_ne_bytes());
+    assert!(Image::parse(&bytes).is_err());
 }
