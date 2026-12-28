@@ -39,6 +39,10 @@ pub struct Layout {
     pub flags: u32,
 }
 
+/// Creation flag of a ring that overwrites its oldest records
+/// (`BPF_F_RB_OVERWRITE`).
+pub(crate) const RING_OVERWRITE: u32 = 1 << 19;
+
 /// The first `bits` bits of an address, the key of a prefix map.
 ///
 /// ```

@@ -12,6 +12,8 @@ mod mapped;
 pub use mapped::{Cursor, Positions, Reader, Record};
 #[cfg(feature = "linux")]
 mod ready;
+#[cfg(feature = "loader")]
+pub(crate) mod recent;
 #[cfg(feature = "linux")]
 pub use ready::{Wakeup, pending, wait};
 #[cfg(feature = "linux")]

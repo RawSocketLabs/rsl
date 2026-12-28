@@ -4,7 +4,7 @@
 use super::hooks::{Action, Argument, render, shape};
 use super::{Error, emit};
 use crate::image::ProgramSection;
-use crate::maps::Layout;
+use crate::maps::{Layout, RING_OVERWRITE};
 
 pub(super) fn global(
     source: &mut String,
@@ -27,7 +27,7 @@ pub(super) fn global(
     )
 }
 
-/// Linux map type of a non-overwriting ring.
+/// Linux map type of a ring.
 pub(super) const RING: u32 = 27;
 
 /// Linux map type of a ring that the host writes.
@@ -68,7 +68,7 @@ fn adapter(layout: Layout) -> Option<String> {
         (22 | 23, 0, value @ 1..=4096) => Some(format!("Queue<[u8; {value}]>")),
         (24 | 28 | 29 | 32, 4, value @ 1..=4096) => Some(format!("Storage<[u8; {value}]>")),
         (30, 0, value @ 1..=4096) => Some(format!("BloomFilter<[u8; {value}]>")),
-        (RING, 0, 0) => Some("RingMap".into()),
+        (RING, 0, 0) if layout.flags & RING_OVERWRITE == 0 => Some("RingMap".into()),
         (USER_RING, 0, 0) => Some("UserRingMap".into()),
         _ => None,
     }

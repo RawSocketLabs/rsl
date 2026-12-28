@@ -13,7 +13,7 @@ use btf::Btf;
 use crate::Plain;
 use crate::fields::Fields;
 use crate::image::{fields_of, follows_addresses};
-use crate::maps::{Layout, Mismatch, Spec};
+use crate::maps::{Layout, Mismatch, RING_OVERWRITE, Spec};
 use crate::program::ProgramFd;
 use crate::sys::{self, invalid, types};
 
@@ -986,11 +986,12 @@ pub fn counter(array: &PerCpuCounters, index: u32) -> io::Result<u64> {
 ///
 /// Returns an error for a non-ring or an overwrite ring.
 pub fn check_ring(layout: Layout) -> io::Result<()> {
-    if layout.kind != 27
-        || layout.flags & (1 << 19) != 0
-        || layout.key_size != 0
-        || layout.value_size != 0
-    {
+    if layout.kind == 27 && layout.flags & RING_OVERWRITE != 0 {
+        return Err(invalid(
+            "programs overwrite this ring, read it with Object::recent",
+        ));
+    }
+    if layout.kind != 27 || layout.key_size != 0 || layout.value_size != 0 {
         return Err(invalid("expected non-overwriting BPF ring"));
     }
     Ok(())

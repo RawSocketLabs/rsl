@@ -274,6 +274,7 @@ does not preserve the access restriction of its creator's descriptor.
 | Perf event array | `PerfArray::events` opens one buffer for each online CPU. Events of one CPU keep their order. `lost` counts dropped events once Linux reports them, with the next event that finds room. Dropping the reader empties the map. One handle can be filled once at a time. |
 | Program array | `ProgramTable::set` takes a verified program descriptor. `program_id` reads a kernel ID and `clear` removes a target. |
 | Ring buffer | `RingMap` rejects overwrite mode. `reader` requires exclusive ownership of consumption across all handles and pins. |
+| Overwriting ring | `Recent<T>` copies records and checks after each copy that Linux had not taken the space back. Each reader has its own position, so several can share a ring. |
 | User ring | `Object::sender` gives its only writer. `UserRingMap::writer` requires that nothing else writes, across all handles and pins. |
 | Arena | `Arena<T>` is the only view of this process. It copies values and never lends them, and checks each `ArenaPtr`. The loader chooses the address, which is the same in every process, and gives the `T` at the start memory before programs run. |
 | Stack trace | `StackTraces` checks key and value sizes, read access and the build-ID flag. `read` returns borrowed frames in a caller-provided buffer. Enumerate with `next_id` and delete only after draining. |

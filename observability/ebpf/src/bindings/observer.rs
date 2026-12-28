@@ -6,6 +6,7 @@ use std::collections::BTreeMap;
 use super::hooks::{Action, Argument, render, shape};
 use super::{Error, Generator, Names, emit, object, path_component, programs as separate};
 use crate::image::{Image, MapSection, ProgramSection};
+use crate::maps::RING_OVERWRITE;
 
 /// A global which the host can set.
 struct GlobalField<'a> {
@@ -162,8 +163,9 @@ impl Generator {
     /// The path is resolved in the module that includes the source, so
     /// start it with `crate`. The type has to implement `Plain`. Usually
     /// host and kernel program share its source file. Use `[u8]` for a ring
-    /// with records of different sizes. For a `UserRing` the field is a
-    /// `loader::Sender`. For an `Arena` name the type at its start, and the
+    /// with records of different sizes. For a `Ring::overwriting` the field
+    /// is a `loader::Recent`, and for a `UserRing` a `loader::Sender`. For an
+    /// `Arena` name the type at its start, and the
     /// field is a `loader::Arena`.
     ///
     /// # Errors
@@ -261,6 +263,10 @@ impl Generator {
                 Some(_) if map.layout.kind != object::RING => {
                     return Err(Error::Ring(raw.clone()));
                 }
+                Some(event) if map.layout.flags & RING_OVERWRITE != 0 => (
+                    format!("{rt}::loader::Recent<{event}>"),
+                    format!("object.recent({raw:?})?"),
+                ),
                 Some(event) => (
                     format!("{rt}::loader::Events<{event}>"),
                     format!("object.events({raw:?})?"),

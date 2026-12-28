@@ -6,7 +6,7 @@ use core::marker::PhantomData;
 use crate::Plain;
 use crate::arena::LIMIT;
 use crate::fields::Fields;
-use crate::maps::{Prefix, record};
+use crate::maps::{Prefix, RING_OVERWRITE, record};
 
 #[cfg(any(target_arch = "bpf", doc))]
 pub(super) mod access;
@@ -360,7 +360,8 @@ impl<T: Plain> BloomFilter<T> {
 }
 
 /// Kernel ring carrying events of type `T` to a single userspace consumer.
-/// A full ring drops new events and never overwrites old ones.
+/// A full ring drops new events. One made with [`overwriting`](Self::overwriting)
+/// drops the oldest instead.
 ///
 /// Export one with [`map`](super::map). Use one event type per ring. For several kinds
 /// of event use a struct with a tag field, or one ring each. A `Ring<[u8]>`
@@ -402,12 +403,32 @@ impl<T: Event + ?Sized> Ring<T> {
     /// event must have a nonzero size.
     #[must_use]
     pub const fn new(bytes: u32) -> Self {
+        Self::with(bytes, 0)
+    }
+
+    /// As [`Self::new`], but a new event takes the place of the oldest ones
+    /// when the ring is full. The host reads what is left with
+    /// `Object::recent`, for example to see what led to a failure. Needs
+    /// Linux 6.19.
+    ///
+    /// An event is still lost if a program on another CPU has not finished
+    /// one that is a whole ring older.
+    ///
+    /// # Panics
+    ///
+    /// As for [`Self::new`].
+    #[must_use]
+    pub const fn overwriting(bytes: u32) -> Self {
+        Self::with(bytes, RING_OVERWRITE)
+    }
+
+    const fn with(bytes: u32, flags: u32) -> Self {
         assert!(bytes.is_power_of_two());
 
         // Linux rounds each record up to eight bytes, header included, and
         // refuses one that would fill the ring completely.
         assert!(T::ROOM <= bytes.saturating_sub(16));
-        Self(Declaration::new(27, 0, 0, bytes, 0), PhantomData)
+        Self(Declaration::new(27, 0, 0, bytes, flags), PhantomData)
     }
 }
 
@@ -979,6 +1000,7 @@ mod tests {
     #[test]
     fn a_ring_accepts_only_events_that_linux_can_reserve() {
         assert_eq!(Ring::<[u8; 4080]>::new(4096).0.entries, 4096);
+        assert_eq!(Ring::<u64>::overwriting(4096).0.flags, 1 << 19);
         assert!(std::panic::catch_unwind(|| Ring::<[u8; 4081]>::new(4096)).is_err());
         assert!(std::panic::catch_unwind(|| Ring::<u64>::new(4095)).is_err());
         assert_eq!(Ring::<[u8]>::new(4096).0.entries, 4096);

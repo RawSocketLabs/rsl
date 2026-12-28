@@ -45,6 +45,7 @@ type that the generated `Observer` or `take` gives the host. The
 |---|---|---|
 | Events in order, across CPUs | `Ring<T>` | `Object::events` |
 | The same, each with its own size (Linux 5.19) | `Ring<[u8]>` | `Object::events::<[u8]>` |
+| The newest events, read only when you need them (Linux 6.19) | `Ring::overwriting` | `Object::recent` |
 | Events together with packet bytes, or before Linux 5.8 | `PerfEvents<T>` | `PerfArray::events` |
 | Records from the host to a program (Linux 6.1) | `UserRing<T>`, `UserRing<[u8]>` | `Object::sender` |
 | Work items, oldest or newest first | `Queue<T>`, `Stack<T>` | `Queue<T>` |
@@ -306,6 +307,51 @@ fn copy(ctx: Context<Classifier>) -> Verdict<Classifier> {
   `bytes.as_ptr()`. The
   [test programs](../examples/latency/kernel/src/bin/dynptrs.rs) encrypt a
   packet that way.
+
+## Keep the newest events
+
+A full `Ring` refuses new events until the host has read old ones. A ring made
+with `Ring::overwriting` drops the oldest instead, like a flight recorder. The
+program writes all the time, and the host looks only after something went
+wrong. This needs Linux 6.19.
+
+```text
+#[map]
+static STEPS: Ring<Step> = Ring::overwriting(1 << 20);
+```
+
+`send` and the other methods stay the same. On the host, ask for `recent`
+instead of `events`:
+
+```rust,no_run
+# #[derive(Clone, Copy, Debug, rsl_ebpf::Plain)]
+# #[repr(C)]
+# struct Step { thread: u64, line: u64 }
+# #[cfg(feature = "loader")]
+# fn explain(object: &mut rsl_ebpf::loader::Object) -> Result<(), Box<dyn std::error::Error>> {
+let mut steps = object.recent::<Step>("STEPS")?;
+// … wait for a failure, and stop the program by dropping its link …
+while let Some(step) = steps.read()? {
+    println!("{step:?}");
+}
+println!("{} older bytes are gone", steps.missed());
+# Ok(())
+# }
+```
+
+- Stop the program before you read everything. Otherwise it adds events while
+  the loop runs, and the loop may have no end.
+- `read` copies each event, since the program does not wait for the host.
+- `missed` counts bytes and not events, because Linux keeps no number of the
+  events that it dropped.
+- Several readers can follow one ring, also through a pin. Each gets every
+  event that it is in time for. A new one starts where the last `read` of any
+  reader ended.
+- `wait` can sleep through an event once another reader calls `read`. With
+  several readers, use a short timeout and read after it in any case.
+- On Arm and other machines that reorder writes, an event that is overwritten
+  at the moment of the copy could come out damaged, and so could a few after
+  it. On x86 this cannot happen.
 
 ## Send records to a program
 

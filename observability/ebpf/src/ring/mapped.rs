@@ -14,6 +14,19 @@ impl Mapping {
     }
 }
 
+/// Size of a page and of the data, and the length of the mapping that starts
+/// at the producer page and shows the data twice.
+pub(super) fn geometry(capacity: u32) -> io::Result<(usize, usize, usize)> {
+    let page = page_size()?;
+    let capacity = capacity as usize;
+    let len = capacity
+        .checked_mul(2)
+        .and_then(|n| n.checked_add(page))
+        .filter(|&n| isize::try_from(n).is_ok() && capacity >= page && capacity.is_power_of_two())
+        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, Fault::Capacity))?;
+    Ok((page, capacity, len))
+}
+
 /// Shared cursor storage whose sole access is through an atomic word.
 #[derive(Debug)]
 struct CursorPage {
@@ -50,7 +63,7 @@ impl Cursor {
         Mapping::new(fd, size_of::<AtomicUsize>(), libc::PROT_READ, offset).map(Self::new)
     }
 
-    fn new(mapping: Mapping) -> Self {
+    pub(super) fn new(mapping: Mapping) -> Self {
         Self(Arc::new(CursorPage { mapping }))
     }
 
@@ -149,15 +162,7 @@ impl Reader {
     /// failures retain their OS error.
     pub unsafe fn map(fd: impl AsFd, capacity: u32) -> io::Result<Self> {
         let fd = fd.as_fd();
-        let page = page_size()?;
-        let capacity = capacity as usize;
-        let len = capacity
-            .checked_mul(2)
-            .and_then(|n| n.checked_add(page))
-            .filter(|&n| {
-                isize::try_from(n).is_ok() && capacity >= page && capacity.is_power_of_two()
-            })
-            .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, Fault::Capacity))?;
+        let (page, capacity, len) = geometry(capacity)?;
         let consumer = Mapping::new(fd, page, libc::PROT_READ | libc::PROT_WRITE, 0)?;
         let producer = Mapping::new(fd, len, libc::PROT_READ, page)?;
         let published = consumer.cursor().load(Ordering::Acquire);

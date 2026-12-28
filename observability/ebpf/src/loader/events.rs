@@ -14,7 +14,8 @@ use crate::{Plain, WrongSize};
 /// A record could not be returned as the requested type.
 #[derive(Debug, thiserror::Error)]
 pub enum EventError {
-    /// The shared ring state is inconsistent. Further reads fail too.
+    /// The shared ring state is inconsistent. Further reads of [`Events`]
+    /// fail too. `Recent` goes on with the records that come next.
     #[error("reading the ring: {0}")]
     Ring(#[from] Fault),
 
@@ -31,6 +32,7 @@ pub enum EventError {
 /// place, look ahead or acknowledge a whole batch at once.
 ///
 /// `Events<[u8]>` reads records of different sizes, each as borrowed bytes.
+/// For a ring made with `Ring::overwriting` use [`Recent`](super::Recent).
 ///
 /// ```no_run
 /// use std::time::Duration;
@@ -103,11 +105,7 @@ impl<T: ?Sized> Events<T> {
     ///
     /// Reports a failed poll.
     pub fn wait(&self, timeout: Duration) -> io::Result<bool> {
-        match ring::wait([Some(self.ring.as_fd())], timeout) {
-            Ok([ready]) => Ok(ready),
-            Err(error) if error.kind() == io::ErrorKind::Interrupted => Ok(false),
-            Err(error) => Err(error),
-        }
+        sleep(self.as_fd(), timeout)
     }
 }
 
@@ -115,6 +113,15 @@ impl<T: ?Sized> Events<T> {
 impl<T: ?Sized> AsFd for Events<T> {
     fn as_fd(&self) -> BorrowedFd<'_> {
         self.ring.as_fd()
+    }
+}
+
+/// Wait for one ring. A signal counts as a timeout.
+pub(super) fn sleep(ring: BorrowedFd<'_>, timeout: Duration) -> io::Result<bool> {
+    match ring::wait([Some(ring)], timeout) {
+        Ok([ready]) => Ok(ready),
+        Err(error) if error.kind() == io::ErrorKind::Interrupted => Ok(false),
+        Err(error) => Err(error),
     }
 }
 

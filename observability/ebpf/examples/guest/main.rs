@@ -28,6 +28,8 @@ mod objects;
 mod packets;
 mod profile;
 #[cfg(target_arch = "x86_64")]
+mod recent;
+#[cfg(target_arch = "x86_64")]
 mod replace;
 #[cfg(target_arch = "x86_64")]
 mod structures;
@@ -141,6 +143,7 @@ fn run() -> Result<()> {
         ("/inspect.o", inspect::run),
         ("/token.o", tokens::run),
         ("/jumps.o", jumps::run),
+        ("/recent.o", recent::run),
     ] {
         if Path::new(object).try_exists()? {
             run()?;

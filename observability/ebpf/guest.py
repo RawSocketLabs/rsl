@@ -75,7 +75,7 @@ def build(test=None, obj=None, *, demo=None, contracts=False):
             programs.append(("userspace.o", "userspace"))
             programs.append(("profile.o", "profile"))
             programs.append(("packets.o", "packets"))
-            programs.extend((f"{name}.o", name) for name in ("functions", "groups", "network", "helpers", "maps", "kernel", "structures", "replace", "timers", "objects", "dynptrs", "arenas", "inspect", "token", "jumps"))
+            programs.extend((f"{name}.o", name) for name in ("functions", "groups", "network", "helpers", "maps", "kernel", "structures", "replace", "timers", "objects", "dynptrs", "arenas", "inspect", "token", "jumps", "recent"))
     for name, target in programs:
         cpu = ["v4"] if target == "jumps" else []
         subprocess.run([host["compile"], KERNEL_CRATE, target, NIGHTLY, "little", output, *cpu],
@@ -230,7 +230,7 @@ def optional_modules(args):
     """Modules of the running kernel that some checks need and skip without."""
     if args.test or args.observer_only or args.bench or args.packet_bench or args.check:
         return []
-    if args.demo not in (None, "functions", "network", "helpers", "maps", "kernel", "structures", "replace", "timers", "objects", "dynptrs", "arenas", "inspect", "token", "jumps"):
+    if args.demo not in (None, "functions", "network", "helpers", "maps", "kernel", "structures", "replace", "timers", "objects", "dynptrs", "arenas", "inspect", "token", "jumps", "recent"):
         return []
     kernel = Path("/usr/lib/modules") / platform.release() / "kernel"
     names = ("drivers/media/rc/rc-loopback", "drivers/net/veth", "net/ipv4/netfilter/nf_defrag_ipv4",
@@ -290,6 +290,8 @@ def main():
     parser.add_argument("--module", type=Path, action="append",
                         help="trusted .ko or .ko.xz file of the guest kernel to load first, repeat in order. "
                              "The default kernel brings the ones that the checks use, except for --xdp-driver")
+    modes.add_argument("--recent", dest="demo", action="store_const", const="recent",
+                       help="test rings that programs overwrite")
     modes.add_argument("--test", type=Path, help="run a trusted, static x86-64 Linux test in the guest")
     modes.add_argument("--bench", action="store_true", help="measure 11 paired runs of 50000 calls in one guest")
     modes.add_argument("--packet-bench", action="store_true",

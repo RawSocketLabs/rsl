@@ -84,26 +84,7 @@ fn invalid() -> io::Error {
 pub fn ring(capacity: u32) -> io::Result<(Producer, Reader)> {
     let page = page_size()?;
     let size = capacity as usize;
-    if !size.is_power_of_two() || !(page..=64 << 20).contains(&size) {
-        return Err(invalid());
-    }
-    let len = 2 * (page + size);
-
-    // SAFETY: The name is a static C string and the flags are scalar.
-    let fd = unsafe {
-        libc::memfd_create(
-            c"rsl-test-ring".as_ptr(),
-            libc::MFD_CLOEXEC | libc::MFD_ALLOW_SEALING,
-        )
-    };
-    if fd < 0 {
-        return Err(io::Error::last_os_error());
-    }
-
-    // SAFETY: A successful memfd_create returned a new descriptor.
-    let file = unsafe { File::from_raw_fd(fd) };
-    file.set_len(len as u64)?;
-    let memory = Mapping::new(file.as_fd(), len, libc::PROT_READ | libc::PROT_WRITE, 0)?;
+    let (file, memory) = pages(size)?;
 
     // SAFETY: The zero-initialized file contains both aligned cursor
     // pages and two contiguous data lengths. Its only writer below
@@ -126,6 +107,32 @@ pub fn ring(capacity: u32) -> io::Result<(Producer, Reader)> {
         },
         reader,
     ))
+}
+
+/// A file with the pages of an empty ring, and all of them mapped.
+pub(crate) fn pages(size: usize) -> io::Result<(File, Mapping)> {
+    let page = page_size()?;
+    if !size.is_power_of_two() || !(page..=64 << 20).contains(&size) {
+        return Err(invalid());
+    }
+    let len = 2 * (page + size);
+
+    // SAFETY: The name is a static C string and the flags are scalar.
+    let fd = unsafe {
+        libc::memfd_create(
+            c"rsl-test-ring".as_ptr(),
+            libc::MFD_CLOEXEC | libc::MFD_ALLOW_SEALING,
+        )
+    };
+    if fd < 0 {
+        return Err(io::Error::last_os_error());
+    }
+
+    // SAFETY: A successful memfd_create returned a new descriptor.
+    let file = unsafe { File::from_raw_fd(fd) };
+    file.set_len(len as u64)?;
+    let memory = Mapping::new(file.as_fd(), len, libc::PROT_READ | libc::PROT_WRITE, 0)?;
+    Ok((file, memory))
 }
 
 impl Producer {

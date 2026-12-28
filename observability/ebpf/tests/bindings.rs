@@ -392,6 +392,7 @@ fn map_accessors_keep_exact_widths_and_avoid_large_stack_allocations() {
         ("counts", [6, 4, 8, 5, 8], "PerCpuCounters"),
         ("frames", [7, 4, 256, 256, 0], "StackTraces"),
         ("events", [27, 0, 0, 4096, 0], "RingMap"),
+        ("history", [27, 0, 0, 4096, 1 << 19], "MapData"),
         ("requests", [31, 0, 0, 4096, 0], "UserRingMap"),
         ("large", [2, 4, 4097, 4, 0], "MapData"),
         ("samples", [4, 4, 4, 0, 0], "PerfArray"),
@@ -429,12 +430,16 @@ fn map_accessors_keep_exact_widths_and_avoid_large_stack_allocations() {
         .event("requests", "[u8]")
         .unwrap()
         .event("heap", "crate::Root")
+        .unwrap()
+        .event("history", "crate::Event")
         .unwrap();
     let observer = typed.observer(&image).unwrap();
     assert!(observer.contains("pub requests: ::rsl_ebpf::loader::Sender<[u8]>,"));
     assert!(observer.contains("requests: object.sender(\"requests\")?,"));
     assert!(observer.contains("pub heap: ::rsl_ebpf::loader::Arena<crate::Root>,"));
     assert!(observer.contains("heap: ::rsl_ebpf::loader::take(&mut object, \"heap\")?,"));
+    assert!(observer.contains("pub history: ::rsl_ebpf::loader::Recent<crate::Event>,"));
+    assert!(observer.contains("history: object.recent(\"history\")?,"));
     assert!(observer.contains("pub events: ::rsl_ebpf::loader::Events<crate::Event>,"));
     assert!(observer.contains("events: object.events(\"events\")?,"));
     assert!(observer.contains("pub large: ::rsl_ebpf::loader::MapData,"));

@@ -39,6 +39,7 @@ mod events;
 mod maps;
 mod modules;
 mod perf;
+mod recent;
 mod sender;
 mod stacks;
 mod token;
@@ -51,6 +52,7 @@ pub use maps::{
 };
 pub use modules::ModuleTypes;
 pub use perf::{PerfArray, PerfEvents, PerfSample};
+pub use recent::Recent;
 pub use sender::Sender;
 pub use stacks::StackTraces;
 pub use token::{Permissions, Token};

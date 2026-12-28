@@ -269,6 +269,7 @@ license of a program which ones it can call.
 | `#[map]` with `Counters` | Per-CPU totals |
 | `#[map]` with `HashMap<K, V>` | State kept between events |
 | `#[map]` with `Ring<T>` | One type of event, sent to the host |
+| `#[map]` with `Ring::overwriting` | [The newest events](maps.md#keep-the-newest-events), for the host to read after the fact with `Recent<T>` |
 | `#[map]` with `UserRing<T>` | Records that the host sends [to a program](maps.md#send-records-to-a-program) |
 | `#[map]` with `Arena<T>` | Lists and tables in [memory that the host shares](maps.md#share-memory-with-pointers). Name `T` with `.event("HEAP", "crate::Root")` |
 | `#[map]` with `StackTrace<DEPTH>` | Call chains |

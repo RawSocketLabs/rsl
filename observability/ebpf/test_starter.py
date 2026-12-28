@@ -195,6 +195,9 @@ static EVENTS: Ring<Event> = Ring::new(4096);
 static TEXTS: Ring<[u8]> = Ring::new(4096);
 
 #[map]
+static HISTORY: Ring<Event> = Ring::overwriting(4096);
+
+#[map]
 static REQUESTS: kit::producer::UserRing<Event> = kit::producer::UserRing::new(4096);
 
 #[map]
@@ -259,6 +262,7 @@ fn parameters(ctx: Context<context::TracePoint>, path: kit::producer::UserPtr<u8
                              .replace("Generator::default()",
                                       'Generator::new("kit")?.event("EVENTS", "crate::Event")?'
                                       '.event("TEXTS", "[u8]")?'
+                                      '.event("HISTORY", "crate::Event")?'
                                       '.event("REQUESTS", "crate::Event")?'
                                       '.event("HEAP", "crate::Event")?')
                              .replace("    Ok(())", """
@@ -275,6 +279,7 @@ fn parameters(ctx: Context<context::TracePoint>, path: kit::producer::UserPtr<u8
     assert_eq!(before.field_pid.read(&sample)?, -7);
     assert_eq!(after.field_pid.read(&sample)?, 42);
     assert!(Fields::resolve(&kit::btf::Btf::parse(include_bytes!("../changed.btf"))?).is_err());
+    let _ = |app: &mut Observer| app.history.read().map(|found: Option<Event>| found);
     let _ = (observer::maps::take_data, observer::maps::take_events, observer::maps::take_stacks);
     let _ = (attach, observer::globals::set_owner, observer::maps::take_calls);
 """

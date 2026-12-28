@@ -1,6 +1,6 @@
-use super::mapped::Cursor;
+use super::mapped::{Cursor, geometry};
 use super::{Fault, HEADER};
-use crate::mapping::{Mapping, page_size};
+use crate::mapping::Mapping;
 use core::ops::{Deref, DerefMut};
 use core::slice::{from_raw_parts, from_raw_parts_mut};
 use core::sync::atomic::Ordering;
@@ -48,15 +48,7 @@ impl Writer {
     /// Mapping failures retain their OS error.
     pub unsafe fn map(fd: impl AsFd, capacity: u32) -> io::Result<Self> {
         let fd = fd.as_fd();
-        let page = page_size()?;
-        let capacity = capacity as usize;
-        let len = capacity
-            .checked_mul(2)
-            .and_then(|n| n.checked_add(page))
-            .filter(|&n| {
-                isize::try_from(n).is_ok() && capacity >= page && capacity.is_power_of_two()
-            })
-            .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, Fault::Capacity))?;
+        let (page, capacity, len) = geometry(capacity)?;
         let consumer = Cursor::at(fd, 0)?;
         let producer = Mapping::new(fd, len, libc::PROT_READ | libc::PROT_WRITE, page)?;
         let position = producer.cursor().load(Ordering::Acquire);
@@ -180,6 +172,7 @@ impl DerefMut for Room<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::mapping::page_size;
     use crate::ring::{Reservation, inspect};
     use std::fs::File;
     use std::os::unix::fs::FileExt;
