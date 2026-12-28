@@ -1,6 +1,6 @@
 //! What Linux tells about one program.
 
-use std::fs;
+use std::fs::{self, File};
 use std::io::{self, Read};
 use std::iter;
 use std::num::{NonZeroU32, NonZeroU64};
@@ -278,6 +278,46 @@ impl ProgramFd {
             program: self,
             stream,
         }
+    }
+
+    /// Open what the program writes as a file, so that a thread can wait for
+    /// the next text. [`output`](Self::output) never waits.
+    ///
+    /// Reading blocks until there is text. It ends with zero bytes once the
+    /// program is gone and all text was read. The program stays for as long as
+    /// anything holds it, which includes `self`, a link and a pin. All readers
+    /// of a program share its text, so each part reaches one of them.
+    ///
+    /// ```no_run
+    /// use std::io::{BufRead, BufReader};
+    ///
+    /// use rsl_ebpf::Stream;
+    /// # fn show(program: &rsl_ebpf::program::ProgramFd) -> std::io::Result<()> {
+    /// for line in BufReader::new(program.follow(Stream::Errors)?).lines() {
+    ///     eprintln!("{}", line?);
+    /// }
+    /// # Ok(())
+    /// # }
+    /// ```
+    ///
+    /// # Errors
+    ///
+    /// Returns kernel errors. Needs Linux 7.4 and `CAP_PERFMON`.
+    pub fn follow(&self, stream: Stream) -> io::Result<File> {
+        query::open_stream(self.as_fd(), stream as u32, true).map(File::from)
+    }
+
+    /// [`follow`](Self::follow) for `poll`, `epoll` or an async runtime:
+    /// reading reports `WouldBlock` while there is no text.
+    ///
+    /// The file is readable when there is text and hung up when the program is
+    /// gone.
+    ///
+    /// # Errors
+    ///
+    /// As for [`follow`](Self::follow).
+    pub fn follow_nonblocking(&self, stream: Stream) -> io::Result<File> {
+        query::open_stream(self.as_fd(), stream as u32, false).map(File::from)
     }
 
     /// Keep a map for as long as this program is loaded, although the program

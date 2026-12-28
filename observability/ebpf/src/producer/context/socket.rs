@@ -4,8 +4,8 @@ use core::ffi::c_void;
 use core::ops::Deref;
 
 use super::{
-    CgroupSock, Context, SkBuff, SkMessage, Sock, SocketCall, SocketLookup, SocketOption, TcpEvent,
-    TcpSock, XdpFrame,
+    CgroupSock, Context, SkBuff, SkMessage, Sock, SocketCall, SocketLookup, SocketOption,
+    StructOps, TcpEvent, TcpSock, XdpFrame,
 };
 use crate::Plain;
 use crate::producer::address::Address;
@@ -310,62 +310,83 @@ impl TcpEvent<'_> {
         // SAFETY: The helper takes the live context and a number it checks.
         status(unsafe { raw::sock_ops_cb_flags_set(self.handle(), i32::from(bits)) })
     }
-
-    /// Copy a TCP option of the packet that caused the event. The value has
-    /// the option's kind first, then its length and its data. The rest is
-    /// zero. The experimental kinds 253 and 254 are not supported, because
-    /// Linux also wants the magic number that follows them.
-    ///
-    /// # Errors
-    ///
-    /// Returns the helper's negative Linux error, for example without this
-    /// option or if it is longer than `N` bytes.
-    #[inline(always)]
-    pub fn header_option<const N: usize>(&self, kind: u8) -> Result<[u8; N], i64> {
-        const { assert!(N >= 2, "an option starts with its kind and length") };
-        let mut option = [0; N];
-        option[0] = kind;
-
-        // SAFETY: The helper takes the live context and an initialized
-        // buffer, which it changes.
-        let len = unsafe {
-            raw::load_hdr_opt(
-                self.handle(),
-                option.as_mut_ptr().cast(),
-                size::<[u8; N]>(),
-                0,
-            )
-        };
-        if len < 0 { Err(len) } else { Ok(option) }
-    }
-
-    /// Ask for space in the header, when the event is
-    /// `BPF_SOCK_OPS_HDR_OPT_LEN_CB`.
-    ///
-    /// # Errors
-    ///
-    /// Returns the helper's negative Linux error if the header is full.
-    #[inline(always)]
-    pub fn reserve_option(&self, bytes: u32) -> Result<(), i64> {
-        // SAFETY: The helper takes the live context and a number it checks.
-        status(unsafe { raw::reserve_hdr_opt(self.handle(), bytes, 0) })
-    }
-
-    /// Write an option into the reserved space, when the event is
-    /// `BPF_SOCK_OPS_WRITE_HDR_OPT_CB`. Its first byte is its kind and the
-    /// second its length.
-    ///
-    /// # Errors
-    ///
-    /// Returns the helper's negative Linux error, for example for an option
-    /// that is there already.
-    #[inline(always)]
-    pub fn store_option<const N: usize>(&self, option: &[u8; N]) -> Result<(), i64> {
-        const { assert!(N >= 2, "an option starts with its kind and length") };
-
-        // SAFETY: The helper takes the live context and reads the array.
-        status(unsafe {
-            raw::store_hdr_opt(self.handle(), option.as_ptr().cast(), size::<[u8; N]>(), 0)
-        })
-    }
 }
+
+/// Options in the header of a TCP packet, for the programs that Linux lets
+/// change them.
+macro_rules! header_options {
+    ($program:ty, $read:literal, $reserve:literal, $store:literal) => {
+        impl $program {
+            #[doc = $read]
+            ///
+            /// The value has the option's kind first, then its length and its data.
+            /// The rest is zero. The experimental kinds 253 and 254 are not supported, because
+            /// Linux also wants the magic number that follows them.
+            ///
+            /// # Errors
+            ///
+            /// Returns the helper's negative Linux error, for example without this
+            /// option or if it is longer than `N` bytes.
+            #[inline(always)]
+            pub fn header_option<const N: usize>(&self, kind: u8) -> Result<[u8; N], i64> {
+                const { assert!(N >= 2, "an option starts with its kind and length") };
+                let mut option = [0; N];
+                option[0] = kind;
+
+                // SAFETY: The helper takes the live context and an initialized
+                // buffer, which it changes.
+                let len = unsafe {
+                    raw::load_hdr_opt(
+                        self.handle(),
+                        option.as_mut_ptr().cast(),
+                        size::<[u8; N]>(),
+                        0,
+                    )
+                };
+                if len < 0 { Err(len) } else { Ok(option) }
+            }
+
+            #[doc = $reserve]
+            ///
+            /// # Errors
+            ///
+            /// Returns the helper's negative Linux error if the header is full.
+            #[inline(always)]
+            pub fn reserve_option(&self, bytes: u32) -> Result<(), i64> {
+                // SAFETY: The helper takes the live context and a number it checks.
+                status(unsafe { raw::reserve_hdr_opt(self.handle(), bytes, 0) })
+            }
+
+            #[doc = $store]
+            ///
+            /// Its first byte is its kind and the second its length.
+            ///
+            /// # Errors
+            ///
+            /// Returns the helper's negative Linux error, for example for an option
+            /// that is there already.
+            #[inline(always)]
+            pub fn store_option<const N: usize>(&self, option: &[u8; N]) -> Result<(), i64> {
+                const { assert!(N >= 2, "an option starts with its kind and length") };
+
+                // SAFETY: The helper takes the live context and reads the array.
+                status(unsafe {
+                    raw::store_hdr_opt(self.handle(), option.as_ptr().cast(), size::<[u8; N]>(), 0)
+                })
+            }
+        }
+    };
+}
+
+header_options!(
+    TcpEvent<'_>,
+    "Copy a TCP option of the packet that caused the event.",
+    "Ask for space in the header, when the event is `BPF_SOCK_OPS_HDR_OPT_LEN_CB`.",
+    "Write an option into the reserved space, when the event is `BPF_SOCK_OPS_WRITE_HDR_OPT_CB`."
+);
+header_options!(
+    Context<'_, StructOps>,
+    "Copy a TCP option of the packet, in `parse_hdr` and `write_hdr_opt` of `bpf_tcp_ops`.",
+    "Ask for space in the header, in `hdr_opt_len` of `bpf_tcp_ops`. An option needs two bytes or more.",
+    "Write an option into the reserved space, in `write_hdr_opt` of `bpf_tcp_ops`."
+);

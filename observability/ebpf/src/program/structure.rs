@@ -6,9 +6,9 @@ use std::sync::{Mutex, PoisonError};
 
 use btf::Btf;
 
-use super::hook::origin;
-use super::{Link, Origin, Program, ProgramError, ProgramFd, Target};
-use crate::image::{ProgramSection, Structure};
+use super::hook::{chain, origin};
+use super::{AttachOptions, Link, Origin, Program, ProgramError, ProgramFd, Target};
+use crate::image::{Place, ProgramSection, Structure};
 use crate::inspect::Attachment;
 use crate::loader::{Object, Update};
 use crate::sys::query::{self, Kind};
@@ -63,6 +63,56 @@ impl StructOps {
             link::Details::None,
         )
         .map(Link)
+    }
+
+    /// Use the structure for the members of a cgroup and of the groups in it,
+    /// until the link is dropped. This is for the structures that Linux makes
+    /// for cgroups, such as `bpf_tcp_ops`.
+    ///
+    /// Several structures can work for one group. The options choose the
+    /// position among them, where [`Anchor::Link`](super::Anchor::Link) names
+    /// the link of another structure.
+    ///
+    /// ```no_run
+    /// # use rsl_ebpf::{btf::Btf, loader::Object, program::{AttachOptions, Link, ProgramError}};
+    /// # fn attach(object: &mut Object, kernel: &Btf<'_>) -> Result<Link, ProgramError> {
+    /// let group = std::fs::File::open("/sys/fs/cgroup/web")?;
+    /// let options = object.struct_ops("QUICK_START", kernel)?;
+    /// options.attach_to(&group, &AttachOptions::new())
+    /// # }
+    /// ```
+    ///
+    /// # Errors
+    ///
+    /// Reports a choice that a cgroup does not have, `Unsupported` before
+    /// Linux 7.4, and the kernel's refusal, for example of a structure that is
+    /// not for cgroups. Without `CAP_NET_ADMIN`, an older kernel can use the
+    /// structure for the whole machine for a moment before this reports so.
+    pub fn attach_to(
+        &self,
+        cgroup: impl AsFd,
+        options: &AttachOptions<'_>,
+    ) -> Result<Link, ProgramError> {
+        options.check(Place::Cgroup)?;
+        let target = link::Target::Descriptor(cgroup.as_fd());
+
+        // An older kernel ignores the cgroup and registers the structure for
+        // the whole machine. It does not know this question either, while a
+        // newer one only misses the type with the number zero.
+        let known = query::attached(target, AttachType::StructOps, 0, false);
+        let old = known.is_err_and(|error| error.raw_os_error() == Some(libc::EINVAL));
+        if old {
+            return Err(io::Error::from(io::ErrorKind::Unsupported).into());
+        }
+        let link = chain(self.as_fd(), target, Some(AttachType::StructOps), options).map(Link)?;
+
+        // The question needs CAP_NET_ADMIN, so look at the answer as well.
+        match link.info()?.attachment {
+            Attachment::Structure { cgroup: None, .. } => {
+                Err(io::Error::from(io::ErrorKind::Unsupported).into())
+            }
+            _ => Ok(link),
+        }
     }
 }
 
@@ -152,7 +202,7 @@ impl Link {
     /// after `detach`.
     fn structure(&self) -> io::Result<Option<u32>> {
         Ok(match self.info()?.attachment {
-            Attachment::Structure { map } if map != 0 => Some(map),
+            Attachment::Structure { map, .. } if map != 0 => Some(map),
             _ => None,
         })
     }

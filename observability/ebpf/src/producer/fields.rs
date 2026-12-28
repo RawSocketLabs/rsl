@@ -10,7 +10,9 @@ use super::maps::access::{input, map};
 use super::maps::{Array, HashMap, LruHashMap, Map, ResizableHashMap, Slot};
 use super::{KernelPtr, raw};
 use crate::Plain;
-use crate::fields::{Clock, FieldKind, ResilientLock, SpinLock, TaskWork, Timer, Work};
+use crate::fields::{
+    Clock, FieldKind, RcuCallback, ResilientLock, SpinLock, TaskWork, Timer, Work,
+};
 
 // The last argument of a function with `aux` belongs to the verifier. Kernels
 // before 7.0 count it. Later ones have a function without it and ignore what is
@@ -38,6 +40,8 @@ unsafe extern "C" {
         callback: Callback,
         aux: *mut c_void,
     ) -> i32;
+    fn bpf_call_rcu(head: *mut c_void, map: *mut c_void, callback: Callback) -> i32;
+    fn bpf_call_rcu_tasks_trace(head: *mut c_void, map: *mut c_void, callback: Callback) -> i32;
     fn bpf_res_spin_lock(lock: *mut c_void) -> i32;
     fn bpf_res_spin_unlock(lock: *mut c_void);
     fn bpf_res_spin_lock_irqsave(lock: *mut c_void, state: *mut u64) -> i32;
@@ -329,6 +333,49 @@ schedules! {
 
     /// Run the closure in this thread when it next returns to user space.
     on_resume = bpf_task_work_schedule_resume;
+}
+
+macro_rules! after_readers {
+    ($($(#[$doc:meta])* $name:ident = $function:ident;)*) => {
+        impl Slot<RcuCallback> {$(
+            $(#[$doc])*
+            ///
+            /// `entries` has to be the map that contains this field. The
+            /// closure gets that map, the key and the value, and no variables
+            /// from around it. It cannot sleep. It can ask for another call.
+            ///
+            /// # Errors
+            ///
+            /// Returns the function's negative Linux error: `EBUSY` while a
+            /// call is still due, `EPERM` when nothing outside of the kernel
+            /// holds the map, and `EBADF` when the program is going away.
+            #[inline(always)]
+            pub fn $name<M, F>(self, entries: &'static M, step: F) -> Result<(), i64>
+            where
+                M: Entries,
+                F: Fn(&'static M, M::Key, Slot<M::Value>) + Copy + 'static,
+            {
+                // SAFETY: The verifier accepts only a field inside a value of
+                // this map.
+                status(
+                    unsafe {
+                        $function(self.as_ptr().cast(), map(entries), callback::<M, F>(step))
+                    }
+                    .into(),
+                )
+            }
+        )*}
+    };
+}
+
+after_readers! {
+    /// Run the closure once every program that cannot sleep and that runs now
+    /// has ended.
+    call = bpf_call_rcu;
+
+    /// Run the closure once every program that runs now has ended, also those
+    /// that can sleep. This can take longer.
+    call_after_sleepers = bpf_call_rcu_tasks_trace;
 }
 
 impl Slot<SpinLock> {

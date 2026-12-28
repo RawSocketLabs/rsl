@@ -348,8 +348,14 @@ pub(crate) struct Chain {
 }
 
 /// List the programs at one place. `effective` asks for those of a cgroup and
-/// its ancestors.
-pub(crate) fn attached(target: Target<'_>, kind: AttachType, effective: bool) -> io::Result<Chain> {
+/// its ancestors. `structure` is the type whose structures to list, for
+/// [`AttachType::StructOps`] alone. The answer then has maps, not programs.
+pub(crate) fn attached(
+    target: Target<'_>,
+    kind: AttachType,
+    structure: u32,
+    effective: bool,
+) -> io::Result<Chain> {
     // Older kernels refuse a field that they do not know, and these came with
     // TCX and netkit.
     let links = matches!(target, Target::Interface(_));
@@ -366,6 +372,7 @@ pub(crate) fn attached(target: Target<'_>, kind: AttachType, effective: bool) ->
         }
         attr.put(4, kind.number());
         attr.put(8, u32::from(effective));
+        attr.put(28, structure);
         if capacity > 0 {
             attr.put64(16, ids.as_mut_ptr() as u64);
             attr.put(24, length(capacity)?);
@@ -483,6 +490,22 @@ pub(crate) fn read_stream(
     // SAFETY: BPF_PROG_STREAM_READ_BY_FD writes at most `size` bytes.
     let read = unsafe { attr.call(37) }?;
     usize::try_from(read).map_err(io::Error::other)
+}
+
+/// Open the text of a program as a file that can be waited for.
+pub(crate) fn open_stream(
+    program: BorrowedFd<'_>,
+    stream: u32,
+    blocking: bool,
+) -> io::Result<OwnedFd> {
+    const NONBLOCK: u32 = 1;
+    let mut attr = Buffer([0; 12]);
+    attr.fd(0, program);
+    attr.put(4, stream);
+    attr.put(8, if blocking { 0 } else { NONBLOCK });
+
+    // SAFETY: BPF_PROG_STREAM_OPEN reads these numbers and returns a new FD.
+    unsafe { attr.open(39) }
 }
 
 #[cfg(test)]

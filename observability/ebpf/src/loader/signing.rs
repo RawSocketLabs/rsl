@@ -39,6 +39,13 @@ pub enum Keyring {
     /// Keys of the machine's firmware, such as those for Secure Boot.
     Platform,
 
+    /// Keys that the administrator chose for BPF programs, in the keyring
+    /// `.bpf`. Needs Linux 7.4 and a kernel that was started with
+    /// `bpf.keyring_unsealed=1`. The keyring works once it has a key and
+    /// `keyctl restrict_keyring` has closed it for others. Such a kernel
+    /// refuses [`User`](Self::User).
+    Bpf,
+
     /// A keyring of the user, by the serial number that `keyctl` and
     /// `add_key` report. Negative numbers are the special keyrings of
     /// `linux/keyctl.h`, for example -3 for that of the session. This shows
@@ -53,6 +60,7 @@ impl Keyring {
             Self::Builtin => Some(0),
             Self::Secondary => Some(1),
             Self::Platform => Some(2),
+            Self::Bpf => Some(u32::from_ne_bytes((-9i32).to_ne_bytes())),
             Self::User(0..=2) => None,
             Self::User(serial) => Some(u32::from_ne_bytes(serial.to_ne_bytes())),
         }
@@ -386,5 +394,6 @@ mod tests {
         for own in 0..=2 {
             assert_eq!(Keyring::User(own).number(), None);
         }
+        assert_eq!(Keyring::Bpf.number(), Some(u32::MAX - 8));
     }
 }

@@ -115,6 +115,10 @@ pub enum Attachment {
     Structure {
         /// ID of the map with the structure. Zero once it was detached.
         map: u32,
+
+        /// Inode number of the directory of the cgroup that it is for. `None`
+        /// for a structure that is not for a cgroup, and once the group ended.
+        cgroup: Option<NonZeroU64>,
     },
 
     /// A packet filter.
@@ -525,7 +529,10 @@ fn describe(answer: LinkAnswer) -> LinkInfo {
                 .collect(),
             file: path(answer.name),
         },
-        Some(LinkType::StructOps) => Attachment::Structure { map: data.word(16) },
+        Some(LinkType::StructOps) => Attachment::Structure {
+            map: data.word(16),
+            cgroup: NonZeroU64::new(data.wide(24)),
+        },
         Some(LinkType::Netfilter) => netfilter(&answer),
         Some(LinkType::Tcx) => Attachment::Tcx {
             interface,

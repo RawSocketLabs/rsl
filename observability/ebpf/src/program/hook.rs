@@ -608,7 +608,8 @@ fn typed(
     create(fd, link::Target::Program, attach, 0, details)
 }
 
-fn chain(
+/// Attach at a place in an ordered chain.
+pub(super) fn chain(
     fd: BorrowedFd<'_>,
     target: link::Target<'_>,
     attach: Option<AttachType>,

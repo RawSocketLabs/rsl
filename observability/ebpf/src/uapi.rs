@@ -259,6 +259,7 @@ numbers! {
         TokenCreate = 36 BPF_TOKEN_CREATE,
         ProgStreamReadByFd = 37 BPF_PROG_STREAM_READ_BY_FD,
         ProgAssocStructOps = 38 BPF_PROG_ASSOC_STRUCT_OPS,
+        ProgStreamOpen = 39 BPF_PROG_STREAM_OPEN,
     }
 }
 

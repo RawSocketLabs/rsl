@@ -151,7 +151,7 @@ read separately if the input size is unknown.
 
 ## Hook selection
 
-The loader knows every program type and attachment type of Linux 7.3.
+The loader knows every program type and attachment type of Linux 7.4.
 [`uapi`](src/uapi.rs) lists them, and the guest compares each list with
 its kernel's type information. All kinds use the `loader` feature, or
 `ebpf-loader` through the facade. The Rust producer needs no features.

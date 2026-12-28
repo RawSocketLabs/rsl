@@ -55,6 +55,25 @@ A function that the compiler made a part of another one appears with its own
 file and line, like `print_stack` here. The lines come from the debug
 information of the object, which includes paths of the machine that built it.
 
+`output` ends at the text that is there. To wait for the next line, use
+`follow`, from Linux 7.4:
+
+```rust,no_run
+use std::io::{BufRead, BufReader};
+
+use rsl_ebpf::Stream;
+use rsl_ebpf::program::ProgramFd;
+
+fn watch(program: &ProgramFd) -> std::io::Result<()> {
+    for line in BufReader::new(program.follow(Stream::Errors)?).lines() {
+        eprintln!("{}", line?);
+    }
+    Ok(())
+}
+```
+
+`follow_nonblocking` gives the same file for `epoll` or an async runtime.
+
 Reading takes the text away. Linux keeps up to 100,000 bytes for each of the
 two and drops what a program writes beyond that, so read while it runs. The
 text needs Linux 7.0 and a loader with `CAP_PERFMON`. For an older kernel use
@@ -95,6 +114,9 @@ hides addresses from a process without `CAP_SYSLOG`, depending on
 `MapData::info` tells what the layout in `MapData::spec` does not, such as the
 types of a map. To look into the map of another application, open it with
 `inspect::map_read_only`, so that a mistake cannot change it.
+
+`inspect::attached_structures` does the same for
+[structures of a cgroup](kernel.md#choose-a-cgroup).
 
 `info.attachment` says where a link attaches: the function, the tracepoint, the
 interface, the cgroup. It is `Attachment::Unknown` for a place newer than this

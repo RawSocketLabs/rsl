@@ -16,7 +16,7 @@ use rsl_ebpf::globals::Globals;
 use rsl_ebpf::image::{Image, MemberValue};
 use rsl_ebpf::inspect::{self, Attachment};
 use rsl_ebpf::loader::{Arena, ModuleTypes, take};
-use rsl_ebpf::program::{Link, ProgramError, StructOps};
+use rsl_ebpf::program::{AttachOptions, Link, ProgramError, StructOps};
 use rsl_ebpf::{ArenaPtr, Plain};
 
 use super::helpers::App;
@@ -180,7 +180,7 @@ fn congestion(app: &mut App, btf: &Btf<'_>) -> Result<()> {
     assert!(matches!(refused, Err(ProgramError::Mismatch)));
     let link = seven.attach()?;
     assert!(listed()?, "the flag allows every process to use it");
-    let Attachment::Structure { map } = link.info()?.attachment else {
+    let Attachment::Structure { map, .. } = link.info()?.attachment else {
         return Err("the link holds no structure".into());
     };
     let map = inspect::map(map)?;
@@ -218,6 +218,12 @@ fn congestion(app: &mut App, btf: &Btf<'_>) -> Result<()> {
     drop(link);
     assert!(connect("rsl_fixed").is_err());
     assert_eq!(window(&mut first)?, 7);
+
+    // It is not for a cgroup, and no kernel registers it for all instead.
+    let group = File::open("/sys/fs/cgroup")?;
+    let refused = seven.attach_to(&group, &AttachOptions::new());
+    assert!(matches!(refused, Err(ProgramError::Io(_))), "{refused:?}");
+    assert!(connect("rsl_fixed").is_err());
 
     // The same structure once more.
     let link = seven.attach()?;

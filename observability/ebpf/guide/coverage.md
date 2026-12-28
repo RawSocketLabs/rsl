@@ -60,6 +60,8 @@ The kernels are for x86-64 unless the table says otherwise.
 | Linux 7.3.11 for arm64, built with Fedora's settings and `CONFIG_BPF_KPROBE_OVERRIDE` | All pass in an emulator, `override_return` too. The functions of kernel modules did not run, as the program that changes addresses did not load on this build. |
 | Fedora 7.3.11 for s390x, which is big-endian | All pass in an emulator, except for what the next table names. |
 | Fedora 7.3.5 for riscv64 | All pass in an emulator, except for what the next table names. |
+| Fedora 7.4.0-rc7, a release candidate | All pass, `override_return` and what 7.4 added too. |
+| Fedora 7.4.0-rc3 for riscv64 | All pass in an emulator, except for what the next table names. Jump tables work from this version on. Leaving nested calls does not work there. |
 | Arch Linux 6.18.71, long-term | Most pass, with the same gaps. The others stop at the first part that is newer. |
 
 Linux 7.3 cannot do everything on every processor. Its source says so, and the
@@ -73,7 +75,7 @@ than five arguments:
 | Arenas | Yes | Yes | With `Zacas` | Yes |
 | Signed numbers of 8 to 32 bits read from an arena | Yes | Yes | No | No |
 | More than five arguments of a function | Yes | Yes | No | No |
-| Jump tables | Yes | Yes | No | No |
+| Jump tables | Yes | Yes | From 7.4 | No |
 | `bpf_throw` | Yes | Yes | No | Yes |
 | Calls in the text of `print_stack` | Yes | Yes | No | Yes |
 | CPU schedulers below another one | Yes | Yes | No, by its source | No |
@@ -99,6 +101,21 @@ These parts stopped a test on 6.18:
 | Signatures of programs with maps | 7.3 |
 
 What follows such a part in the same test has not run on 6.18.
+
+Linux 7.4 added these. They are tested with a release candidate, so details may
+still change:
+
+| Part | Use |
+|---|---|
+| TCP functions for one cgroup | [`StructOps::attach_to`](kernel.md#choose-a-cgroup) |
+| A call once no program reads an entry any more | [`RcuCallback`](maps.md#run-code-later) |
+| A way out of nested calls | [`catch` and `unwind`](kernel.md#call-a-kernel-function) |
+| Waiting for the text of a program | [`ProgramFd::follow`](loaded.md#read-what-a-program-wrote) |
+| Keys for BPF programs alone | [`Keyring::Bpf`](signing.md#choose-a-keyring) |
+| Security hooks for namespaces | `#[lsm(namespace_init)]`, `namespace_install`. Linux accepts `namespace_free`, but did not call it here, because no other security module keeps data for a namespace |
+
+It also [changed the parameters](kernel.md#follow-a-changed-signature) of six
+security hooks and replaced a function of congestion control.
 
 ## Audit a program before committing to a migration
 

@@ -40,6 +40,14 @@ FROM_SOURCE = {
     "s390x": "s390x-unknown-linux-musl",
 }
 
+# The objects with tests of their own, each for a mode of the same name.
+TESTS = (
+    "functions", "groups", "network", "helpers", "maps", "kernel", "structures", "replace", "timers",
+    "objects", "dynptrs", "arenas", "inspect", "token", "jumps", "recent", "netlink", "trials", "signing",
+    "offload", "raw", "kfuncs", "resources", "schedulers", "attached", "extensions", "modules", "drivers",
+    "latest",
+)
+
 
 def binary(command, environment=None):
     """Use Cargo's actual output paths, including configured target dirs."""
@@ -126,7 +134,7 @@ def build(test=None, obj=None, *, demo=None, contracts=False, machine="x86_64"):
             programs.append(("userspace.o", "userspace"))
             programs.append(("profile.o", "profile"))
             programs.append(("packets.o", "packets"))
-            programs.extend((f"{name}.o", name) for name in ("functions", "groups", "network", "helpers", "maps", "kernel", "structures", "replace", "timers", "objects", "dynptrs", "arenas", "inspect", "token", "jumps", "recent", "netlink", "trials", "signing", "offload", "raw", "kfuncs", "resources", "schedulers", "attached", "extensions", "modules", "drivers"))
+            programs.extend((f"{name}.o", name) for name in TESTS)
     for name, target in programs:
         cpu = ["v4"] if target == "jumps" else []
         subprocess.run([host["compile"], KERNEL_CRATE, target, NIGHTLY, order(machine), output, *cpu],
@@ -353,7 +361,8 @@ def bootable(kernel, folder):
     return image
 
 
-def boot(kernel, ramdisk, accel, timeout, reporter, machine="x86_64", devices=(), image=None):
+def boot(kernel, ramdisk, accel, timeout, reporter, machine="x86_64", devices=(), image=None,
+         parameters=()):
     hardware, console, _ = MACHINES[machine]
     cpu = "host" if accel == "kvm" else "max"
     if machine == "riscv64":
@@ -361,6 +370,7 @@ def boot(kernel, ramdisk, accel, timeout, reporter, machine="x86_64", devices=()
         # reads user memory: it asks a thread without any for the size of a tag.
         cpu += ",smnpm=off,ssnpm=off"
     cmdline = f"console={console} quiet panic=-1 rdinit=/init RSL_EBPF_GUEST=1"
+    cmdline = " ".join([cmdline, *parameters])
     if reporter:
         cmdline += " RSL_EBPF_BENCH=1"
     args = [
@@ -392,7 +402,7 @@ def optional_modules(args):
     """Modules of the guest's kernel that some checks need and skip without."""
     if args.test or args.observer_only or args.bench or args.packet_bench or args.check:
         return []
-    if args.demo not in (None, "functions", "network", "helpers", "maps", "kernel", "structures", "replace", "timers", "objects", "dynptrs", "arenas", "inspect", "token", "jumps", "recent", "netlink", "trials", "signing", "offload", "raw", "kfuncs", "resources", "schedulers", "attached", "extensions", "modules", "drivers"):
+    if args.demo not in (None, *TESTS):
         return []
     modules = args.modules
     names = ("drivers/media/rc/rc-loopback", "drivers/net/veth", "net/ipv4/netfilter/nf_defrag_ipv4",
@@ -466,6 +476,8 @@ def main():
                        help="load programs in a user namespace with the permission of the host")
     modes.add_argument("--jumps", dest="demo", action="store_const", const="jumps",
                        help="use jump tables and the other newest instructions")
+    parser.add_argument("--bpf-keyring", action="store_true",
+                        help="with --signing on Linux 7.4: trust the keys of the keyring `.bpf` in place of others")
     parser.add_argument("--module", type=Path, action="append",
                         help="trusted .ko or .ko.xz file of the guest kernel to load first, repeat in order. "
                              "The default kernel brings the ones that the checks use, except for --xdp-driver")
@@ -499,6 +511,8 @@ def main():
                        help="measure per-CPU reads and 11 pairs of 10000 loopback datagrams with and without observers")
     modes.add_argument("--drivers", dest="demo", action="store_const", const="drivers",
                        help="run programs in the drivers of the network cards that QEMU emulates")
+    modes.add_argument("--latest", dest="demo", action="store_const", const="latest",
+                       help="use what Linux 7.4 added, on a kernel that has it")
     parser.add_argument("--object", type=Path, help="pass this ELF as the test's sole argument /test.o")
     parser.add_argument("--kernel", type=Path, action="append", help="repeat to test more kernels")
     parser.add_argument("--modules", type=Path, metavar="DIR",
@@ -512,6 +526,8 @@ def main():
     args = parser.parse_args()
     if args.object and not args.test:
         parser.error("--object requires --test")
+    if args.bpf_keyring and args.demo != "signing":
+        parser.error("--bpf-keyring requires --signing")
     if args.machine != "x86_64":
         if not (args.modules or args.kernel):
             parser.error("--machine needs a kernel for it, with --modules or --kernel")
@@ -570,7 +586,8 @@ def main():
                 parser.error(f"provide --kernel PATH, missing {kernel}")
             boot(kernel, ramdisk, args.accel, args.timeout, reporter, args.machine,
                  cards(args.module) if "drivers.o" in files else (),
-                 bootable(kernel, tmp) if args.machine == "riscv64" else None)
+                 bootable(kernel, tmp) if args.machine == "riscv64" else None,
+                 ("bpf.keyring_unsealed=1",) if args.bpf_keyring else ())
 
 
 if __name__ == "__main__":

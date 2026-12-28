@@ -10,8 +10,9 @@
 //! | Type information by its ID | [`types`]. To find that of a module, see [`ModuleTypes`](crate::loader::ModuleTypes) |
 //! | Where a link attaches | [`Link::info`] |
 //! | The programs at one place | [`attached`], [`effective`] |
+//! | The structures of functions at one cgroup | [`attached_structures`], [`effective_structures`] |
 //! | How often a program ran | [`measure_runtime`], [`ProgramFd::stats`] |
-//! | What a program wrote | [`ProgramFd::output`] |
+//! | What a program wrote | [`ProgramFd::output`], [`ProgramFd::follow`] |
 //! | A program behind a perf event | [`opened`] |
 //!
 //! ```no_run
@@ -32,6 +33,8 @@ use std::num::{NonZeroU32, NonZeroU64};
 use std::os::fd::{AsFd, BorrowedFd, OwnedFd, RawFd};
 use std::path::Path;
 use std::time::{Duration, Instant};
+
+use btf::Btf;
 
 use crate::loader::MapData;
 use crate::program::{Link, ProgramFd, retry_busy};
@@ -260,7 +263,7 @@ fn place(at: At<'_>, kind: AttachType) -> io::Result<Place<'_>> {
 /// Rejects a hook that belongs to another kind of place. Returns kernel
 /// errors, `InvalidInput` for a hook without a list. Needs `CAP_NET_ADMIN`.
 pub fn attached(at: At<'_>, kind: AttachType) -> io::Result<Attached> {
-    let chain = query::attached(place(at, kind)?, kind, false)?;
+    let chain = query::attached(place(at, kind)?, kind, 0, false)?;
     Ok(Attached {
         programs: (chain.programs.into_iter())
             .map(|(program, link)| AttachedProgram {
@@ -280,8 +283,86 @@ pub fn attached(at: At<'_>, kind: AttachType) -> io::Result<Attached> {
 ///
 /// Returns kernel errors, `InvalidInput` for a hook of another place.
 pub fn effective(cgroup: BorrowedFd<'_>, kind: AttachType) -> io::Result<Vec<u32>> {
-    let chain = query::attached(place(At::File(cgroup), kind)?, kind, true)?;
+    let chain = query::attached(place(At::File(cgroup), kind)?, kind, 0, true)?;
     Ok(chain.programs.into_iter().map(|(id, _)| id).collect())
+}
+
+/// The structures of functions that someone attached to one cgroup.
+#[derive(Clone, Debug, Eq, PartialEq)]
+#[non_exhaustive]
+pub struct AttachedStructures {
+    /// IDs of the maps with the structures, in the order in which they run.
+    pub maps: Vec<u32>,
+
+    /// Changes whenever the list does, for
+    /// [`AttachOptions::revision`](crate::program::AttachOptions).
+    pub revision: Option<NonZeroU64>,
+}
+
+/// List the structures of one kind that someone attached to a cgroup with
+/// [`StructOps::attach_to`](crate::program::StructOps::attach_to). `kernel`
+/// has the kernel's own types.
+///
+/// ```no_run
+/// use std::os::fd::AsFd;
+///
+/// use rsl_ebpf::{btf::Btf, inspect};
+///
+/// # fn show(cgroup: &std::fs::File, kernel: &Btf<'_>) -> std::io::Result<()> {
+/// let list = inspect::attached_structures(cgroup.as_fd(), "bpf_tcp_ops", kernel)?;
+/// for map in list.maps {
+///     let map = inspect::map(map)?;
+///     println!("{}", String::from_utf8_lossy(map.spec().name));
+/// }
+/// # Ok(())
+/// # }
+/// ```
+///
+/// These are the ones of this group alone, see [`effective_structures`].
+///
+/// # Errors
+///
+/// Reports `NotFound` if the kernel has no such structure or it is not one for
+/// cgroups. Needs Linux 7.4 and `CAP_NET_ADMIN`.
+pub fn attached_structures(
+    cgroup: BorrowedFd<'_>,
+    structure: &str,
+    kernel: &Btf<'_>,
+) -> io::Result<AttachedStructures> {
+    let chain = structures(cgroup, structure, kernel, false)?;
+    Ok(AttachedStructures {
+        maps: chain.programs.into_iter().map(|(map, _)| map).collect(),
+        revision: NonZeroU64::new(chain.revision),
+    })
+}
+
+/// IDs of the maps with the structures that work for the members of a cgroup,
+/// in this order. They belong to this group and those above it.
+///
+/// # Errors
+///
+/// As for [`attached_structures`].
+pub fn effective_structures(
+    cgroup: BorrowedFd<'_>,
+    structure: &str,
+    kernel: &Btf<'_>,
+) -> io::Result<Vec<u32>> {
+    let chain = structures(cgroup, structure, kernel, true)?;
+    Ok(chain.programs.into_iter().map(|(map, _)| map).collect())
+}
+
+/// Ask for the structures of the kind with this name.
+fn structures(
+    cgroup: BorrowedFd<'_>,
+    structure: &str,
+    kernel: &Btf<'_>,
+    effective: bool,
+) -> io::Result<query::Chain> {
+    let kind = kernel
+        .unique_struct(structure)
+        .map_err(|error| io::Error::new(io::ErrorKind::NotFound, error))?;
+    let place = Place::Descriptor(cgroup);
+    query::attached(place, AttachType::StructOps, kind.id(), effective)
 }
 
 /// Ask what program runs through a descriptor of a process. This finds what

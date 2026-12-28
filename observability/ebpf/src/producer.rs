@@ -355,7 +355,7 @@ pub use current::{
 #[cfg(any(target_arch = "bpf", doc))]
 pub use fields::{Entries, irqs_off, no_preempt};
 #[cfg(any(target_arch = "bpf", doc))]
-pub use flow::repeat;
+pub use flow::{catch, repeat, unwind};
 #[cfg(any(target_arch = "bpf", doc))]
 #[doc(hidden)]
 pub use kfunc::{cpu_copy, this_cpu_copy};

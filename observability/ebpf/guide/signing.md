@@ -62,10 +62,26 @@ fn load(mut plan: Prepared<'_>, der: &[u8]) -> Result<Object, Box<dyn std::error
 
 | Linux says | Meaning |
 |---|---|
+| `EPERM` | The kernel was started for [the keyring `.bpf`](#choose-a-keyring) and refuses `Keyring::User` |
 | `ENOKEY` | The keyring has no key for this signature |
 | `EKEYREJECTED` | The program or its data differ from what was signed, or the program has maps and the kernel is older than 7.3 |
 | `EINVAL` | No such keyring |
 | `E2BIG` | The kernel is older than 6.18. For a program with maps, creating them already fails with `EINVAL` |
+
+### Choose a keyring
+
+| `Keyring` | Keys |
+|---|---|
+| `Builtin` | Those built into the kernel |
+| `Secondary` | Those, and keys that they vouch for |
+| `Platform` | Those of the machine's firmware |
+| `User(serial)` | Any keyring that the process may search, for example one it made |
+| `Bpf` | Those that the administrator chose for BPF programs, from Linux 7.4 |
+
+The last one is closed unless the kernel starts with `bpf.keyring_unsealed=1`.
+Then add the certificates to the keyring `.bpf` and close it with
+`keyctl restrict_keyring`. It works only after that. Such a kernel refuses every
+signature that names a keyring of a user.
 
 A signature alone protects nothing, because Linux still loads programs without
 one. Whoever runs the machine has to forbid those, with a security module.
@@ -100,3 +116,4 @@ uv run --no-project python observability/ebpf/guest.py --signing
 The runner makes a key with `openssl` and signs two programs. The
 [guest](../examples/guest/signing.rs) loads them, and checks that Linux refuses
 a changed constant, changed data and a keyring without the key.
+`--signing --bpf-keyring` checks the keyring `.bpf` on Linux 7.4.

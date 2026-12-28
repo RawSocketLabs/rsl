@@ -60,6 +60,7 @@ A few functions have a safe form.
 |---|---|
 | `Task::from_pid`, `Task::hold` | A task that stays valid until you drop it |
 | `each(0..n, \|i\| …)` | A loop whose length the verifier need not know, from Linux 6.4. Give a counter in it an upper bound, or the verifier follows each value |
+| `catch(\|\| …)` | A way out of deep calls with `unwind`, where a `Result` would pass through many levels. From Linux 7.4, on x86-64 and arm64 |
 | `rcu(\|\| …)` | Reads in a `sleepable` program of what RCU protects |
 
 Declare any other one yourself and call it.
@@ -149,6 +150,33 @@ Such a parameter is an `ArenaPtr<T>`, and `Arena::slot` opens it. A
 `sched_ext_ops_cid` scheduler always needs an arena: use the same one in all its
 functions that use any.
 
+### Choose a cgroup
+
+From Linux 7.4 some structures work for one cgroup and the groups in it.
+`bpf_tcp_ops` is the first. Its functions choose timeouts and windows, follow a
+connection and add options to its packets.
+
+```text
+#[struct_ops]
+static HASTE: bpf_tcp_ops = bpf_tcp_ops {
+    timeout_init: hurry,
+};
+```
+
+```rust,no_run
+# fn register(object: &mut rsl_ebpf::loader::Object, kernel: &rsl_ebpf::btf::Btf<'_>) -> Result<(), Box<dyn std::error::Error>> {
+use rsl_ebpf::program::AttachOptions;
+
+let group = std::fs::File::open("/sys/fs/cgroup/web")?;
+let haste = object.struct_ops("HASTE", kernel)?;
+let link = haste.attach_to(&group, &AttachOptions::new())?;
+# Ok(()) }
+# fn main() {}
+```
+
+Several can work for one group. The options say which comes first, and
+`raw::get_retval` tells a function what the one before it chose.
+
 ## Read a per-CPU variable
 
 ```text
@@ -216,5 +244,36 @@ of its members.
 Linux knows the answer too. It does not look at the branch that this kernel
 rules out, so that branch can use what does not exist. If a use is reachable
 after all, Linux refuses the program with `invalid func unknown#2002000000`.
+
+### Follow a changed signature
+
+A hook or a member of a structure can change its parameters. Then
+`kernel_has!` does not help, since Linux checks a program against the hook that
+it names. Write one program for each form and let the host pick. Linux 7.4 for
+example put the owners that a mount maps in front of the parameters of
+`inode_mkdir`:
+
+```text
+#[lsm(inode_mkdir)]
+fn made(parent: KernelPtr<u8>, entry: KernelPtr<u8>, mode: u16, previous: i32) -> i32 { … }
+
+#[lsm(inode_mkdir)]
+fn made_mapped(owners: KernelPtr<u8>, parent: KernelPtr<u8>, entry: KernelPtr<u8>, mode: u16, previous: i32) -> i32 { … }
+```
+
+```rust,no_run
+# fn choose(kernel: &rsl_ebpf::btf::Btf<'_>) -> Result<&'static str, Box<dyn std::error::Error>> {
+let hook = kernel.definition_by_id(kernel.function_id("bpf_lsm_inode_mkdir")?)?;
+let signature = hook.signature().ok_or("not a function")?;
+let program = match signature.parameters().len() {
+    3 => "made",
+    _ => "made_mapped",
+};
+# Ok(program) }
+# fn main() {}
+```
+
+Load and attach only that one. For a structure, look for the member with
+`kernel.unique_struct("tcp_congestion_ops")?.member("tso_segs")`.
 
 [Previous · Follow a datagram](packets.md) · [Guide](README.md) · [Glossary](terms.md)

@@ -110,6 +110,13 @@ mod kernel;
     target_arch = "riscv64"
 ))]
 mod kfuncs;
+#[cfg(any(
+    target_arch = "x86_64",
+    target_arch = "aarch64",
+    target_arch = "s390x",
+    target_arch = "riscv64"
+))]
+mod latest;
 mod ledger;
 #[cfg(any(
     target_arch = "x86_64",
@@ -337,6 +344,7 @@ fn tests() -> Result<bool> {
         ("/extensions.o", extensions::run),
         ("/modules.o", modules::run),
         ("/drivers.o", drivers::run),
+        ("/latest.o", latest::run),
     ] {
         if Path::new(object).try_exists()? {
             run()?;

@@ -156,12 +156,17 @@ session.idle.start(5_000_000_000)?;          // again on every packet
 | `Timer`, also `Timer<Boottime>` and `Timer<Realtime>` | At a time you choose. It cannot sleep | 5.15 |
 | `Work` | Soon, in a kernel thread. It can sleep | 6.10 |
 | `TaskWork` | In a thread you choose, before it returns to user space. It can sleep | 6.18 |
+| `RcuCallback`, only in an `Array` | Once all programs that run now are done with what they read. It cannot sleep | 7.4 |
 
 - The closure gets the map, the key and the entry. It cannot use variables
   from around it, so leave what it needs in the entry.
 - `update` stops the timer of the entry, from a program or from the host, even
   if only a counter is new. Change single members through `parts` instead.
-- All three stop when the host drops its last handle to the map. Pin the map
+- `RcuCallback` helps to reuse memory. Take an entry out of sight, then
+  `retired.call(&ENTRIES, …)` and clear it in the closure. If programs that can
+  sleep read the entry too, use `call_after_sleepers`. A call that you asked for
+  always comes. Without a handle of the host, Linux refuses new ones.
+- The first three stop when the host drops its last handle to the map. Pin the map
   if the program outlives its loader. A map inside another one needs a handle
   or a pin of its own, since the outer map does not count.
 - The entry can be deleted and reused by another key while the closure waits

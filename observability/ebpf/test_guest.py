@@ -6,6 +6,7 @@ from pathlib import Path
 import shutil
 import struct
 import subprocess
+import sys
 import tempfile
 import tomllib
 import unittest
@@ -280,11 +281,11 @@ class BenchmarkTests(unittest.TestCase):
 
 
 class BootTests(unittest.TestCase):
-    def boot(self, text, code=0):
+    def boot(self, text, code=0, **options):
         result = subprocess.CompletedProcess([], code, stdout=text.encode())
         with mock.patch.object(guest.subprocess, "run", return_value=result) as run:
             with contextlib.redirect_stdout(io.StringIO()):
-                guest.boot("kernel", "initramfs", "tcg", 10, None)
+                guest.boot("kernel", "initramfs", "tcg", 10, None, **options)
         return run.call_args
 
     def test_pass_requires_exactly_one_marker_and_a_successful_exit(self):
@@ -306,6 +307,21 @@ class BootTests(unittest.TestCase):
         self.assertIn("-nodefaults", command)
         self.assertIn("-no-user-config", command)
         self.assertTrue({"-virtfs", "-fsdev", "-drive", "-hda"}.isdisjoint(command))
+
+    def test_parameters_reach_the_kernel(self):
+        line = lambda command: command[command.index("-append") + 1].split()
+        usual = line(self.boot("RSL_EBPF_PASS\n").args[0])
+        added = line(self.boot("RSL_EBPF_PASS\n", parameters=("a.b=1", "c")).args[0])
+        self.assertEqual(added, [*usual, "a.b=1", "c"])
+
+    def test_the_bpf_keyring_belongs_to_the_test_of_signatures(self):
+        for mode in ([], ["--latest"]):
+            words = ["guest.py", "--bpf-keyring", *mode]
+            with self.subTest(mode=mode), mock.patch.object(sys, "argv", words), \
+                    contextlib.redirect_stderr(io.StringIO()) as output:
+                with self.assertRaises(SystemExit):
+                    guest.main()
+                self.assertIn("--signing", output.getvalue())
 
     def test_the_emulated_cards_reach_no_host(self):
         drivers = [f"/m/{name}.ko.xz" for name in ("igb", "virtio_net", "vmxnet3", "e1000e")]

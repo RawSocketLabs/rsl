@@ -115,6 +115,8 @@ to [your first observer](first-program.md).
 | Classic traffic control and programs on routes | `uv run --no-project python observability/ebpf/guest.py --netlink` |
 | Test runs with settings, and live frames | `uv run --no-project python observability/ebpf/guest.py --test-runs` |
 | Signed programs, and maps for one program | `uv run --no-project python observability/ebpf/guest.py --signing` |
+| The keyring `.bpf`, on Linux 7.4 | `uv run --no-project python observability/ebpf/guest.py --signing --bpf-keyring` |
+| What Linux 7.4 added | `uv run --no-project python observability/ebpf/guest.py --latest` |
 | Helpers without a safe version, through `producer::raw` | `uv run --no-project python observability/ebpf/guest.py --raw` |
 | Kernel functions without a safe version | `uv run --no-project python observability/ebpf/guest.py --kfuncs` |
 | Kernel functions for memory, cgroups, sockets and keys | `uv run --no-project python observability/ebpf/guest.py --resources` |

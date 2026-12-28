@@ -20,7 +20,11 @@ pub(super) fn run() -> Result<()> {
     let bytes = fs::read("/signing.o")?;
     let image = Image::parse(&bytes)?;
     exclusive(image.bind(&Globals::default())?)?;
-    signed(&image)?;
+    if open_keyring() {
+        chosen(&image)?;
+    } else {
+        signed(&image)?;
+    }
     writeln!(io::stdout(), "signed programs and exclusive maps work")?;
     Ok(())
 }
@@ -149,6 +153,47 @@ fn signed(image: &Image<'_>) -> Result<()> {
     let mut plan = image.bind(&globals)?;
     plan.sign("advance", with(Keyring::User(trusted)))?;
     refused(&mut plan.load()?, libc::EKEYREJECTED)
+}
+
+/// Did the kernel start with a keyring `.bpf` that still takes keys? It then
+/// refuses signatures with the keyrings of users.
+fn open_keyring() -> bool {
+    fs::read_to_string("/sys/module/bpf/parameters/keyring_unsealed")
+        .is_ok_and(|value| value.trim() == "Y")
+}
+
+/// Trust a key for all programs of the machine, and no other keys from then on.
+fn chosen(image: &Image<'_>) -> Result<()> {
+    /// `KEY_SPEC_BPF_KEYRING`.
+    const RING: i32 = -9;
+
+    /// `KEYCTL_RESTRICT_KEYRING`.
+    const RESTRICT: libc::c_int = 29;
+
+    let key = fs::read("/signer.der")?;
+    add_key(c"asymmetric", c"signer", &key, RING)?;
+    let mut plan = image.bind(&Globals::default())?;
+    let signature = Signature::new(fs::read("/advance.p7s")?, Keyring::Bpf);
+    plan.sign("advance", signature)?;
+
+    // Linux uses the keyring only once nobody can add keys.
+    refused(&mut plan.load()?, libc::ENOKEY)?;
+    let none = std::ptr::null::<libc::c_char>();
+
+    // SAFETY: Without a type and a rule, Linux takes no more keys at all.
+    let status = unsafe { libc::syscall(libc::SYS_keyctl, RESTRICT, RING, none, none) };
+    if status != 0 {
+        return Err(io::Error::last_os_error().into());
+    }
+    assert!(add_key(c"asymmetric", c"other", &key, RING).is_err());
+    assert_eq!(call(&mut plan.load()?, "advance")?, 5);
+
+    let ring = add_key(c"keyring", c"rsl", &[], PROCESS)?;
+    let signature = Signature::new(fs::read("/advance.p7s")?, Keyring::User(ring));
+    plan.sign("advance", signature)?;
+    refused(&mut plan.load()?, libc::EPERM)?;
+    writeln!(io::stdout(), "the keyring .bpf works")?;
+    Ok(())
 }
 
 fn refused(object: &mut Object, expected: i32) -> Result<()> {

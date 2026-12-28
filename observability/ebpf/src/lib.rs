@@ -68,7 +68,7 @@ pub mod build;
 pub use arena::ArenaPtr;
 pub mod counters;
 pub mod fields;
-pub use fields::{ResilientLock, SpinLock, TaskWork, Timer, Work};
+pub use fields::{RcuCallback, ResilientLock, SpinLock, TaskWork, Timer, Work};
 pub mod objects;
 pub use objects::{
     Cgroup, Kept, List, ListNode, Owned, PerCpu, RefCount, Task, Tree, TreeNode, Untracked,

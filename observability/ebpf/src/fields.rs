@@ -70,12 +70,15 @@ pub enum FieldKind {
 
     /// [`UserPage`](crate::UserPage).
     UserPage = 14,
+
+    /// [`RcuCallback`].
+    RcuCallback = 15,
 }
 
 impl FieldKind {
     /// Every kind.
     #[cfg(feature = "elf")]
-    pub(crate) const ALL: [Self; 14] = [
+    pub(crate) const ALL: [Self; 15] = [
         Self::SpinLock,
         Self::ResilientLock,
         Self::Timer,
@@ -90,6 +93,7 @@ impl FieldKind {
         Self::KeptPerCpu,
         Self::Untracked,
         Self::UserPage,
+        Self::RcuCallback,
     ];
 
     /// The C structure by whose name Linux finds the part, or the tag on the
@@ -111,6 +115,7 @@ impl FieldKind {
             Self::KeptPerCpu => "percpu_kptr",
             Self::Untracked => "kptr_untrusted",
             Self::UserPage => "uptr",
+            Self::RcuCallback => "bpf_rcu_head",
         }
     }
 
@@ -123,6 +128,7 @@ impl FieldKind {
             Self::Timer | Self::Work | Self::List | Self::Tree => 16,
             Self::ListNode => 24,
             Self::TreeNode => 32,
+            Self::RcuCallback => 48,
         }
     }
 
@@ -149,7 +155,7 @@ impl FieldKind {
     pub(crate) const fn fits_objects(self) -> bool {
         !matches!(
             self,
-            Self::Timer | Self::Work | Self::TaskWork | Self::UserPage
+            Self::Timer | Self::Work | Self::TaskWork | Self::UserPage | Self::RcuCallback
         )
     }
 
@@ -171,6 +177,7 @@ impl FieldKind {
                 matches!(map, 1 | 2 | 5 | 6 | 9 | 10 | 24 | 28 | 29 | 32 | 35)
             }
             Self::UserPage => map == 29,
+            Self::RcuCallback => map == 2,
 
             // Only objects have these.
             Self::ListNode | Self::TreeNode | Self::RefCount => false,
@@ -753,6 +760,16 @@ pub struct Work([u64; 2]);
 #[repr(transparent)]
 pub struct TaskWork(u64);
 
+/// Calls a function of the program once all programs that run now are done
+/// with what they read (after an RCU grace period). Only an array can have
+/// it, and not one inside another map. Needs Linux 7.4.
+///
+/// Use it to reuse memory that others may still read: take it out of sight,
+/// then change it in the function. The function cannot sleep.
+#[derive(Clone, Copy, Debug, Default)]
+#[repr(transparent)]
+pub struct RcuCallback([u64; 6]);
+
 /// Lets one CPU at a time change the value around it. Needs Linux 5.1.
 ///
 /// While a program holds it, it can call no helper and take no second lock.
@@ -834,11 +851,13 @@ pub(crate) use places;
 places! {
     Work: "work", [0; 2];
     TaskWork: "work", 0;
+    RcuCallback: "a function to call", [0; 6];
     SpinLock: "a lock", 0;
     ResilientLock: "a lock", 0;
 }
 
 const _: () = assert!(size_of::<Timer>() == FieldKind::Timer.size() as usize);
+const _: () = assert!(size_of::<RcuCallback>() == FieldKind::RcuCallback.size() as usize);
 
 #[cfg(test)]
 mod tests {
@@ -921,6 +940,9 @@ mod tests {
         let both = Outer::FIELDS;
         assert!(both.fit(1) && !both.fit(9) && !both.fit(29));
         assert!(SpinLock::FIELDS.fit(29));
+        for map in 0..=40 {
+            assert_eq!(RcuCallback::FIELDS.fit(map), map == 2, "{map}");
+        }
     }
 
     #[cfg(feature = "elf")]
