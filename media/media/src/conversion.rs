@@ -1,0 +1,430 @@
+//! A new file whose sound is stored in another way than that of its source.
+
+mod frames;
+mod timeline;
+
+use std::io::{self, Write};
+use std::ops::Range;
+use std::path::{Path, PathBuf};
+use std::time::Duration;
+
+use crypto_legacy::digest::md5::Md5;
+use media_flac::ChannelMask;
+use media_types::{Clock, Packing, Span};
+use media_wav::{Format as WavFormat, Layout};
+
+use self::frames::Frames;
+use self::timeline::{Format as Samples, Piece, Timeline};
+use crate::new_file::NewFile;
+use crate::origin::{Origin, Reading};
+use crate::{
+    Action, Caveat, Codec, Container, Error, ErrorKind, Flac, Kind, Length, Note, Refusal,
+    Selection, Setup, Sound, Source, Stored, Track,
+};
+
+/// A new file that is worked out to the last sample and not written yet, with sound that is decoded for it.
+///
+/// `Display` says what will be in it, in the same lines as for a [`Plan`](crate::Plan), and what is not as one
+/// might expect. `To` is the path it is to have, or only what kind of file it is to be: see
+/// [`Source::convert_as`].
+#[derive(Clone, Debug)]
+#[must_use = "nothing is written until it is run"]
+pub struct Conversion<To = PathBuf> {
+    to: To,
+    pub(crate) from: Origin,
+
+    /// The new file, for showing it.
+    pub(crate) new: Origin,
+
+    stored: Flac,
+
+    /// Size of the source.
+    len: u64,
+
+    /// What was asked for, which is not to the sample.
+    asked: Option<(Duration, Option<Duration>)>,
+
+    layout: Layout,
+    track: Track,
+    range: Option<Range<Duration>>,
+
+    /// Whether the end of `range` is that of the source.
+    pub(crate) to_end: bool,
+
+    caveats: Vec<Caveat>,
+}
+
+/// Goes through what is to be in the new file.
+struct Playback {
+    frames: Frames,
+    timeline: Timeline,
+}
+
+/// What one time through the source tells about it.
+#[derive(Default)]
+struct Found {
+    /// Where there is silence for want of sound: from which sample on, and how many.
+    gaps: Vec<(u64, u64)>,
+
+    /// How many more gaps there are.
+    more_gaps: u64,
+
+    /// Whether the samples are not those that the source has the checksum of.
+    is_other_sound: bool,
+}
+
+/// Bytes to have in memory before they are written.
+const BUFFER: usize = 1 << 18;
+
+/// Gaps to name one by one.
+const GAPS: usize = 1000;
+
+impl Playback {
+    fn new(
+        stored: &Flac,
+        len: u64,
+        asked: Option<(Duration, Option<Duration>)>,
+        file: Reading,
+    ) -> Self {
+        Self {
+            frames: Frames::new(stored, len, file),
+            timeline: Timeline::new(stored.info, asked),
+        }
+    }
+
+    /// Decodes the next frame, and says what of it goes into the new file. `None` if nothing more does.
+    fn next(&mut self) -> Result<Option<Piece>, ErrorKind> {
+        if self.timeline.is_done() {
+            return Ok(None);
+        }
+        let header = self.frames.next()?;
+        header
+            .map(|header| self.timeline.place(&header))
+            .transpose()
+    }
+
+    /// Goes through all of it once, to learn how much there is.
+    fn survey(&mut self, expected: Option<[u8; 16]>) -> Result<Found, ErrorKind> {
+        let mut found = Found::default();
+        let mut digest = expected.map(|_| Md5::new());
+        let mut bytes = Vec::new();
+        while let Some(piece) = self.next()? {
+            if piece.silence > 0 {
+                let sound = piece.taken.end - piece.taken.start;
+                let before = self.timeline.taken() - sound as u64 - piece.silence;
+                if found.gaps.len() < GAPS {
+                    found.gaps.push((before, piece.silence));
+                } else {
+                    found.more_gaps += 1;
+                }
+            }
+            if let Some(digest) = &mut digest {
+                bytes.clear();
+                self.frames.block().put_md5_input(&mut bytes);
+                // It takes 2^61 bytes, which no file holds.
+                digest.update(&bytes).map_err(io::Error::other)?;
+            }
+        }
+        let timeline = &self.timeline;
+        if timeline.format().is_none() {
+            let is_damaged = self.frames.rest.is_some_and(|rest| rest.has_frames);
+            return Err(if is_damaged {
+                ErrorKind::refused(None, Refusal::TooDamaged)
+            } else {
+                ErrorKind::NoFrames
+            });
+        }
+        if timeline.silence > timeline.sound {
+            return Err(ErrorKind::refused(None, Refusal::TooDamaged));
+        }
+        if timeline.sound == 0 {
+            return Err(ErrorKind::NothingPlays);
+        }
+        // With something missing, the checksum has to be another one.
+        let is_whole = !timeline.has_gaps
+            && timeline.first == Some(0)
+            && timeline.is_complete().unwrap_or(true);
+        let digest = digest.filter(|_| is_whole).map(|digest| {
+            let digest = digest.finalize();
+            digest.into_bytes()
+        });
+        found.is_other_sound = digest.is_some_and(|digest| Some(digest) != expected);
+        Ok(found)
+    }
+
+    /// Whatever may surprise about the new file, but for what was not read of the source.
+    fn caveats(&self, source: &Source, stored: &Flac, found: &Found) -> Vec<Caveat> {
+        let (frames, timeline) = (&self.frames, &self.timeline);
+        let is_complete = timeline.is_complete();
+        let mut caveats = Vec::new();
+        let mut trailing = frames.next_file;
+        let mut is_damaged = source.is_damaged() || frames.is_damaged || timeline.first.is_none();
+        if let Some(rest) = frames.rest {
+            if is_complete == Some(true) || !rest.has_frames {
+                trailing = Some(rest.at);
+            } else {
+                is_damaged = true;
+            }
+        }
+        if is_damaged {
+            caveats.push(Caveat::Damaged);
+        }
+        let Some(format) = timeline.format() else {
+            return caveats;
+        };
+        let time = |samples| Span::new(samples, Clock::per_second(format.rate)).to_duration();
+        // A piece of a stream counts from the start of that, and may not say how long it is.
+        let samples = stored.info.samples.unwrap_or(0);
+        let late = timeline.first.filter(|first| (1..samples).contains(first));
+        caveats.extend(late.map(|first| Caveat::StartsLate {
+            track: 0,
+            by: time(first),
+        }));
+        if frames.has_ended && is_complete == Some(false) {
+            caveats.push(Caveat::CutShort { track: 0 });
+        }
+        if found.is_other_sound {
+            caveats.push(Caveat::OtherSound);
+        }
+        caveats.extend(found.gaps.iter().map(|&(at, length)| Caveat::Silence {
+            at: time(at),
+            length: time(length),
+        }));
+        caveats.extend(trailing.map(|at| Caveat::Trailing { at }));
+        let mut more = found.more_gaps;
+        for note in source.notes() {
+            match note {
+                Note::More { count } => more += count,
+                note => caveats.extend(note.clone().lost()),
+            }
+        }
+        caveats.extend((more > 0).then_some(Caveat::More { count: more }));
+        caveats
+    }
+}
+
+impl Conversion<Container> {
+    /// Works out the part of a file that `selection` says.
+    pub(crate) fn new(selection: &Selection<'_>, to: Container) -> Result<Self, Error> {
+        let source = selection.source();
+        let conversion = match (source.stored(), to) {
+            (Stored::Flac(stored), Container::Wav) => Self::of_flac(selection, stored),
+            _ => Err(ErrorKind::OtherConversion),
+        };
+        conversion.map_err(|kind| Error::new(Action::Convert, source.origin().name(), kind))
+    }
+
+    fn of_flac(selection: &Selection<'_>, stored: &Flac) -> Result<Self, ErrorKind> {
+        let source = selection.source();
+        // There is only one track, which has to be among those that are asked for.
+        selection.indices()?;
+        let (from, len, asked) = (source.origin(), source.size(), selection.range);
+        let mut playback = Playback::new(stored, len, asked, from.open()?);
+        let found = playback.survey(stored.info.md5.filter(|_| asked.is_none()));
+        // If the source was changed meanwhile, that explains whatever went wrong.
+        from.check(playback.frames.reading())?;
+        let found = found?;
+        let caveats = playback.caveats(source, stored, &found);
+        let timeline = &playback.timeline;
+        let samples = timeline.format().ok_or(ErrorKind::NoFrames)?;
+        let layout = Layout::new(Self::wav(stored, samples), timeline.taken());
+        let layout = layout.map_err(|error| ErrorKind::refused(None, error))?;
+        Ok(Self {
+            to: Container::Wav,
+            from: from.clone(),
+            new: Origin::Planned(None),
+            stored: stored.clone(),
+            len,
+            asked,
+            layout,
+            track: Self::describe(&layout),
+            range: asked.and_then(|_| timeline.range()),
+            to_end: playback.frames.has_ended || timeline.is_complete() == Some(true),
+            caveats,
+        })
+    }
+
+    /// What a WAV file says about samples like these.
+    fn wav(stored: &Flac, samples: Samples) -> WavFormat {
+        let told = stored
+            .speakers
+            .filter(|_| samples.channels == stored.info.channels);
+        let speakers = told.or_else(|| ChannelMask::usual(samples.channels));
+        WavFormat {
+            rate: samples.rate,
+            channels: samples.channels.into(),
+            bits: samples.bits,
+            speakers: speakers.map(|speakers| speakers.0),
+        }
+    }
+
+    /// The only track of the new file.
+    fn describe(layout: &Layout) -> Track {
+        let format = layout.format();
+        let length = Span::new(layout.samples(), Clock::per_second(format.rate));
+        Track {
+            index: 0,
+            kind: Kind::Audio,
+            setups: vec![Setup {
+                codec: Codec::Pcm,
+                // How the header numbers it.
+                stored_name: "0x0001".into(),
+                codec_string: None,
+                packing: Packing::Whole,
+                external: false,
+                picture: None,
+                sound: Some(Sound {
+                    rate: Some(format.rate.into()),
+                    channels: format.channels.into(),
+                    bits: Some(format.bits.into()),
+                }),
+            }],
+            language: None,
+            name: None,
+            start: None,
+            length: Some(Length::Counted(length)),
+            frame_rate: None,
+        }
+    }
+
+    /// The same conversion for a file at `path`, whatever its name ends in.
+    ///
+    /// # Errors
+    /// If there is a file already.
+    pub fn named(self, path: impl Into<PathBuf>) -> Result<Conversion, Error> {
+        let to = path.into();
+        let free = NewFile::check_free(&to);
+        free.map_err(|kind| Error::new(Action::Write, &to, kind))?;
+        Ok(Conversion {
+            new: Origin::Planned(Some(to.clone())),
+            to,
+            from: self.from,
+            stored: self.stored,
+            len: self.len,
+            asked: self.asked,
+            layout: self.layout,
+            track: self.track,
+            range: self.range,
+            to_end: self.to_end,
+            caveats: self.caveats,
+        })
+    }
+
+    /// Writes the new file to `out`, such as a pipe or a connection. It is written from its first byte to its last
+    /// without going back. To have it under a name, [`named`](Self::named) and [`run`](Conversion::run) are better,
+    /// as they leave nothing behind if something fails.
+    ///
+    /// # Errors
+    /// If the source was changed since it was opened, or something can't be read or written. `out` may have some
+    /// of the file by then. Whether the source was changed while this was reading it is only known at the end.
+    pub fn write(&self, out: impl Write) -> Result<(), Error> {
+        self.copy(out, self.new.name())
+    }
+}
+
+impl<To> Conversion<To> {
+    /// The only track of the new file.
+    #[must_use]
+    pub const fn track(&self) -> &Track {
+        &self.track
+    }
+
+    /// Size of the new file in bytes, if that is known before it is made.
+    #[must_use]
+    pub fn size(&self) -> Option<u64> {
+        Some(self.layout.size())
+    }
+
+    /// What time of the source it plays, if only part of it was asked for. That is to the nearest sample, and here
+    /// to the nearest nanosecond.
+    #[must_use]
+    pub const fn range(&self) -> Option<&Range<Duration>> {
+        self.range.as_ref()
+    }
+
+    /// What is not as one might expect.
+    #[must_use]
+    pub fn caveats(&self) -> &[Caveat] {
+        &self.caveats
+    }
+
+    /// What kind of file it is, for people.
+    pub(crate) fn kind(&self) -> &'static str {
+        if self.layout.start().starts_with(b"RF64") {
+            "WAV, RF64"
+        } else {
+            "WAV"
+        }
+    }
+
+    /// Writes the whole file to `out`, which errors call `to`.
+    fn copy(&self, mut out: impl Write, to: &Path) -> Result<(), Error> {
+        let writing = |error: io::Error| Error::new(Action::Write, to, error);
+        let reading = |kind: ErrorKind| {
+            // All of it could be converted before.
+            let kind = match kind {
+                kind @ ErrorKind::Io(_) => kind,
+                _ => ErrorKind::Changed,
+            };
+            Error::new(Action::Convert, self.from.name(), kind)
+        };
+        let changed = || reading(ErrorKind::Changed);
+        let source = self.from.open().map_err(reading)?;
+        let mut playback = Playback::new(&self.stored, self.len, self.asked, source);
+        let mut buffer = self.layout.start();
+        while let Some(piece) = playback.next().map_err(reading)? {
+            // The header says how many there are, so there can't be more.
+            if playback.timeline.taken() > self.layout.samples() {
+                return Err(changed());
+            }
+            let mut silence = piece.silence;
+            while silence > 0 {
+                let part = usize::try_from(silence).map_or(BUFFER, |left| left.min(BUFFER));
+                let put = self.layout.put_silence(part, &mut buffer);
+                put.map_err(|_| changed())?;
+                out.write_all(&buffer).map_err(writing)?;
+                buffer.clear();
+                silence -= part as u64;
+            }
+            // Those that are not taken can be of another format.
+            if piece.taken.is_empty() {
+                continue;
+            }
+            let channels = playback.frames.block().channels();
+            let channels = channels.map(|samples| &samples[piece.taken.clone()]);
+            let put = self.layout.put(channels, &mut buffer);
+            put.map_err(|_| changed())?;
+            if buffer.len() >= BUFFER {
+                out.write_all(&buffer).map_err(writing)?;
+                buffer.clear();
+            }
+        }
+        if playback.timeline.taken() != self.layout.samples() {
+            return Err(changed());
+        }
+        buffer.extend(self.layout.end());
+        out.write_all(&buffer).map_err(writing)?;
+        out.flush().map_err(writing)?;
+        self.from.check(playback.frames.reading()).map_err(reading)
+    }
+}
+
+impl Conversion {
+    /// The same as [`Conversion::new`], for a file whose name says what it is to be.
+    pub(crate) fn at(selection: &Selection<'_>, to: &Path) -> Result<Self, Error> {
+        let container = Container::of_new(to)?;
+        Conversion::new(selection, container)?.named(to)
+    }
+
+    /// Writes the new file. It appears under its name only once it is complete. Until then it is a hidden file
+    /// next to that, which is removed if anything fails, but not if the program is killed.
+    ///
+    /// # Errors
+    /// If there is a file of that name by now, the source was changed since it was opened, or something can't
+    /// be read or written. It can be run again then.
+    pub fn run(&self) -> Result<(), Error> {
+        let new = NewFile::at(&self.to)?;
+        self.copy(new.file(), &self.to)?;
+        new.keep()
+    }
+}

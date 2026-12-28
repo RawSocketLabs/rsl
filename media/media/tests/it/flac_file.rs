@@ -88,13 +88,18 @@ impl FlacFile {
         // The size of the block and the rate each follow the number, in two bytes.
         let mut bytes = vec![0xFF, marker, 0x7D];
         bytes.push(layout.shl(4_u32).bitor(depth.shl(1_u32)));
-        // As in UTF-8, which is enough for numbers up to 0x7FF.
+        // As in UTF-8, but numbers can be larger.
+        let digit = |place: u32| u8::try_from(number.shr(6 * place) % 64).expect("six bits");
         if number < 0x80 {
-            bytes.push(u8::try_from(number).expect("checked"));
+            bytes.push(digit(0) + u8::try_from(number.bitand(0x40)).expect("one bit"));
         } else {
-            assert!(number < 0x800, "{number} is too large");
-            bytes.push(0xC0 + u8::try_from(number.shr(6_u32)).expect("checked"));
-            bytes.push(0x80 + u8::try_from(number % 64).expect("checked"));
+            let more = [0x800, 0x1_0000, 0x20_0000]
+                .iter()
+                .filter(|&&end| number >= end);
+            let more = 1 + u32::try_from(more.count()).expect("few");
+            assert!(number < 0x20_0000, "{number} is too large");
+            bytes.push(0xFF_u8.shl(7 - more).bitor(digit(more)));
+            bytes.extend((0..more).rev().map(|place| 0x80 + digit(place)));
         }
         bytes.extend((samples - 1).to_be_bytes());
         bytes.extend(u16::try_from(self.rate).expect("small").to_be_bytes());

@@ -72,6 +72,17 @@ impl<'a> Input<'a> {
         Ok(&self.bytes[index(range.start)..index(range.end)])
     }
 
+    /// What is in memory from `at` on.
+    pub(crate) fn after(&self, at: u64) -> &[u8] {
+        let start = usize::try_from(at.saturating_sub(self.at)).unwrap_or(usize::MAX);
+        self.bytes.get(start..).unwrap_or_default()
+    }
+
+    /// What it reads from.
+    pub(crate) const fn reading(&self) -> &Reading {
+        &self.file
+    }
+
     /// Reads at least `range`, which is within the file.
     pub(crate) fn fetch(&mut self, range: Range<u64>) -> io::Result<()> {
         let needed = range.end - range.start;

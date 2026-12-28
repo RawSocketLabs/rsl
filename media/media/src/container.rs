@@ -36,6 +36,10 @@ pub enum Container {
 
     /// `WebM`, the part of Matroska that browsers play.
     WebM,
+
+    /// WAV, which stores sound as it is, sample after sample. Nothing is copied into one yet, only
+    /// [converted](crate::Source::convert).
+    Wav,
 }
 
 impl Container {
@@ -48,13 +52,14 @@ impl Container {
             "mov" => Self::QuickTime,
             "mkv" | "mka" | "mks" | "mk3d" => Self::Matroska,
             "webm" | "weba" => Self::WebM,
+            "wav" => Self::Wav,
             _ => return None,
         })
     }
 
     /// The same for a file that is to be made, if there is none of that name yet.
     ///
-    /// [`Source::plan`](crate::Source::plan) asks this first. To know it before a source is opened is good where
+    /// [`Source::plan`] and [`Source::convert`] ask this first. To know it before a source is opened is good where
     /// that takes long, as with [`spool`](crate::spool).
     ///
     /// # Errors

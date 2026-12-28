@@ -1,0 +1,651 @@
+//! Makes WAV files of FLAC ones. The expected samples are those that the frames were built of, or have the MD5
+//! checksum that ffmpeg put into a clip.
+
+use std::fs;
+use std::time::Duration;
+
+use crypto_legacy::digest::md5::Md5;
+use media::media_types::{Clock, Span};
+use media::media_wav::Error as WavError;
+use media::{
+    Action, Caveat, Codec, Container, Conversion, ErrorKind, Kind, Length, Refusal, Source, Stored,
+};
+use proptest::prelude::*;
+
+use crate::clip::Clip;
+use crate::cut::millis;
+use crate::flac::clip_path;
+use crate::flac_file::{FlacFile, Number, count};
+use crate::plan::Folder;
+
+/// What a WAV file holds.
+struct Wav {
+    /// The content of its `fmt ` chunk.
+    format: Vec<u8>,
+
+    data: Vec<u8>,
+}
+
+impl Wav {
+    /// Takes apart a file of nothing but these two chunks.
+    fn read(bytes: &[u8]) -> Self {
+        let size = |at: usize| {
+            let size = bytes[at..][..4].try_into().expect("four bytes");
+            u32::from_le_bytes(size) as usize
+        };
+        assert_eq!(&bytes[..4], b"RIFF");
+        assert_eq!(size(4), bytes.len() - 8);
+        assert_eq!(&bytes[8..16], b"WAVEfmt ");
+        let data = 20 + size(16);
+        assert_eq!(&bytes[data..][..4], b"data");
+        let end = data + 8 + size(data + 4);
+        assert_eq!(bytes[end..], [0][..size(data + 4) % 2]);
+        Self {
+            format: bytes[20..data].to_vec(),
+            data: bytes[data + 8..end].to_vec(),
+        }
+    }
+
+    /// The samples of a mono file of 16 bits.
+    fn samples(&self) -> Vec<i32> {
+        // Plain numbers, one channel.
+        assert_eq!(self.format[..4], [1, 0, 1, 0]);
+        let (samples, []) = self.data.as_chunks::<2>() else {
+            panic!("half a sample");
+        };
+        let samples = samples.iter().map(|&sample| i16::from_le_bytes(sample));
+        samples.map(i32::from).collect()
+    }
+}
+
+/// Writes it, which has to give as much as was said.
+#[track_caller]
+fn written(conversion: &Conversion<Container>) -> Wav {
+    let mut out = Vec::new();
+    conversion.write(&mut out).expect("written");
+    assert_eq!(conversion.size(), Some(out.len() as u64));
+    Wav::read(&out)
+}
+
+#[track_caller]
+fn converted(source: &Source) -> Conversion<Container> {
+    source.convert_as(Container::Wav).expect("it can be done")
+}
+
+/// The samples and caveats of a mono file with these bytes.
+#[track_caller]
+fn of_clip(clip: &Clip) -> (Vec<i32>, Vec<Caveat>) {
+    let folder = Folder::with("clip.flac", clip);
+    let source = folder.open("clip.flac");
+    let conversion = converted(&source);
+    let samples = written(&conversion).samples();
+    (samples, conversion.caveats().to_vec())
+}
+
+#[track_caller]
+fn refusal(clip: &Clip) -> Refusal {
+    let folder = Folder::with("clip.flac", clip);
+    let error = folder.open("clip.flac").convert_as(Container::Wav);
+    let error = error.expect_err("it can't be done");
+    assert_eq!(error.action, Action::Convert);
+    match error.kind {
+        ErrorKind::Refused {
+            track: None,
+            reason,
+        } => reason,
+        kind => panic!("not refused: {kind:?}"),
+    }
+}
+
+fn silence(at: u64, length: u64) -> Caveat {
+    let (at, length) = (millis(at), millis(length));
+    Caveat::Silence { at, length }
+}
+
+/// Samples of these runs, one after another: from which on, and how many. Those from `None` are silent.
+fn runs(runs: &[(Option<u32>, u32)]) -> Vec<i32> {
+    let run = |&(from, len): &(Option<u32>, u32)| match from {
+        Some(from) => count(from, len),
+        None => vec![0; len as usize],
+    };
+    runs.iter().flat_map(run).collect()
+}
+
+/// The MD5 checksum in a FLAC file is one of the same bytes that a WAV file has, if samples take whole bytes.
+#[test]
+fn every_sample_is_as_it_was() {
+    for (name, format) in [
+        ("stereo16.flac", &[1, 0, 2, 0, 0x80, 0xBB, 0, 0][..]),
+        ("stereo24.flac", &[0xFE, 0xFF, 2, 0, 0x80, 0xBB, 0, 0]),
+        ("stereo32.flac", &[0xFE, 0xFF, 2, 0, 0x80, 0xBB, 0, 0]),
+        ("surround.flac", &[0xFE, 0xFF, 6, 0, 0x34, 0x30, 0, 0]),
+    ] {
+        let source = media::open(clip_path(name)).expect("it opens");
+        let conversion = converted(&source);
+        let named = |caveat: &Caveat| matches!(caveat, Caveat::NotCopied { name, .. } if name == "Vorbis comment");
+        assert!(conversion.caveats().iter().all(named), "{name}");
+        assert_eq!(conversion.range(), None);
+        let wav = written(&conversion);
+        assert_eq!(wav.format[..8], *format, "{name}");
+        let Stored::Flac(stored) = source.stored() else {
+            panic!("not FLAC");
+        };
+        let mut md5 = Md5::new();
+        md5.update(&wav.data).expect("short");
+        assert_eq!(Some(md5.finalize().into_bytes()), stored.info.md5, "{name}");
+        // Speakers: left and right, or 5.1 with two at the back, as a tag of the clip says.
+        if wav.format.len() == 40 {
+            let expected = if name == "surround.flac" { 0x3F } else { 0x3 };
+            assert_eq!(wav.format[20..24], u32::to_le_bytes(expected), "{name}");
+        }
+    }
+}
+
+#[test]
+fn the_new_file_is_described() {
+    let path = clip_path("stereo24.flac");
+    let source = media::open(&path).expect("it opens");
+    let conversion = converted(&source);
+    let track = conversion.track();
+    assert_eq!((track.index, track.kind), (0, Kind::Audio));
+    let length = Span::new(1920, Clock::per_second(48000));
+    assert_eq!(track.length, Some(Length::Counted(length)));
+    assert_eq!(track.setups[0].codec, Codec::Pcm);
+    let expected = format!(
+        "new file  WAV  0:00.040  11.6 kB  2318 kb/s\n  \
+         0  audio  PCM  48000 Hz, 2 channels, 24 bits  0:00.040\n\
+         converts {}\n\
+         not copied: Vorbis comment\n",
+        path.display()
+    );
+    assert_eq!(conversion.to_string(), expected);
+    let part = source.range(millis(10)..).convert_as(Container::Wav);
+    let part = part.expect("it can be done").to_string();
+    let range = " from 0:00.010 to its end at 0:00.040\n";
+    assert!(part.contains(range), "{part}");
+}
+
+/// From one sample to another, wherever frames start and end.
+#[test]
+fn a_range_is_cut_to_the_sample() {
+    let file = FlacFile::new();
+    let folder = Folder::with("talk.flac", &file.of(&file.counting(10)));
+    let source = folder.open("talk.flac");
+    for (from, to) in [
+        (0, 1000),
+        (0, 1),
+        (99, 101),
+        (100, 200),
+        (350, 777),
+        (999, 1000),
+    ] {
+        let part = source.range(millis(from)..millis(to));
+        let part = part.convert_as(Container::Wav).expect("it can be done");
+        assert_eq!(part.range(), Some(&(millis(from)..millis(to))));
+        assert_eq!(part.caveats(), []);
+        let len = u32::try_from(to - from).expect("small");
+        let from = u32::try_from(from).expect("small");
+        assert_eq!(written(&part).samples(), count(from, len));
+    }
+    // To the nearest sample, half of one up.
+    let micros = Duration::from_micros;
+    let part = source.range(micros(499)..micros(2500));
+    let part = part.convert_as(Container::Wav).expect("it can be done");
+    assert_eq!(part.range(), Some(&(millis(0)..millis(3))));
+    // An end after the end is the end.
+    for to in [millis(5000), Duration::MAX] {
+        let part = source.range(millis(900)..to).convert_as(Container::Wav);
+        let part = part.expect("it can be done");
+        assert_eq!(part.range(), Some(&(millis(900)..millis(1000))));
+        assert_eq!(written(&part).samples(), count(900, 100));
+    }
+    let nothing = [
+        millis(1000)..millis(2000),
+        millis(500)..millis(500),
+        Duration::MAX..Duration::MAX,
+        micros(100)..micros(200),
+    ];
+    for range in nothing {
+        let error = source.range(range.clone()).convert_as(Container::Wav);
+        let error = error.expect_err("nothing plays");
+        assert!(
+            matches!(error.kind, ErrorKind::NothingPlays),
+            "{range:?}: {error:?}"
+        );
+    }
+}
+
+/// Everything after a missing frame stays where it was.
+#[test]
+fn silence_stands_for_what_is_missing() {
+    let file = FlacFile::new();
+    let mut frames = file.counting(10);
+    frames.drain(3..5);
+    let expected = runs(&[(Some(0), 300), (None, 200), (Some(500), 500)]);
+    let (samples, caveats) = of_clip(&file.of(&frames));
+    assert_eq!(samples, expected);
+    assert_eq!(caveats, [silence(300, 200)]);
+
+    // The same if frames count samples. They can then be of any size.
+    let frame = |at, len| file.frame(Number::Sample(at), &[&count(at, len)]);
+    let frames = [
+        frame(0, 250),
+        frame(250, 50),
+        frame(500, 499),
+        frame(999, 1),
+    ];
+    let (samples, caveats) = of_clip(&file.of(&frames));
+    assert_eq!(samples, expected);
+    assert_eq!(caveats, [silence(300, 200)]);
+}
+
+#[test]
+fn damaged_frames_are_silent() {
+    let file = FlacFile::new();
+    let mut frames = file.counting(10);
+    // One with a wrong sample, one with a wrong number, and one that lost some bytes.
+    frames[2][50] ^= 1;
+    frames[4][4] ^= 1;
+    frames[6].truncate(60);
+    let (samples, caveats) = of_clip(&file.of(&frames));
+    let parts = (0..10).map(|frame| match frame {
+        2 | 4 | 6 => (None, 100),
+        frame => (Some(frame * 100), 100),
+    });
+    assert_eq!(samples, runs(&parts.collect::<Vec<_>>()));
+    let gaps = [200, 400, 600].map(|at| silence(at, 100));
+    assert_eq!(caveats, [&[Caveat::Damaged][..], &gaps].concat());
+}
+
+/// When a silence starts is said for the new file, and only what is in it counts.
+#[test]
+fn a_range_can_start_and_end_in_silence() {
+    let file = FlacFile::new();
+    let mut frames = file.counting(10);
+    frames.remove(6);
+    frames.remove(3);
+    let folder = Folder::with("talk.flac", &file.of(&frames));
+    let source = folder.open("talk.flac");
+    let part = source.range(millis(350)..millis(620));
+    let part = part.convert_as(Container::Wav).expect("it can be done");
+    assert_eq!(part.range(), Some(&(millis(350)..millis(620))));
+    assert_eq!(part.caveats(), [silence(0, 50), silence(250, 20)]);
+    let expected = runs(&[(None, 50), (Some(400), 200), (None, 20)]);
+    assert_eq!(written(&part).samples(), expected);
+}
+
+#[test]
+fn a_missing_start_and_end_are_named() {
+    let file = FlacFile::new();
+    let frames = file.counting(10);
+    let late = Caveat::StartsLate {
+        track: 0,
+        by: millis(200),
+    };
+    let short = Caveat::CutShort { track: 0 };
+    let (samples, caveats) = of_clip(&file.of(&frames[2..9]));
+    assert_eq!(samples, count(200, 700));
+    assert_eq!(caveats, [late.clone(), short.clone()]);
+
+    let mut damaged = frames;
+    damaged[0][20] ^= 1;
+    damaged[1][20] ^= 1;
+    damaged[9][20] ^= 1;
+    let (samples, caveats) = of_clip(&file.of(&damaged));
+    assert_eq!(samples, count(200, 700));
+    assert_eq!(caveats, [Caveat::Damaged, late, short.clone()]);
+
+    // Cut off within its last frame.
+    let Clip(mut bytes) = file.of(&file.counting(10));
+    bytes.truncate(bytes.len() - 1);
+    let (samples, caveats) = of_clip(&Clip(bytes));
+    assert_eq!(samples, count(0, 900));
+    assert_eq!(caveats, [Caveat::Damaged, short]);
+}
+
+/// A piece of a stream counts from when that began, and does not know how long it goes on.
+#[test]
+fn a_piece_of_a_stream_starts_at_zero() {
+    let mut file = FlacFile::new();
+    file.samples = 0;
+    let (samples, caveats) = of_clip(&file.of(&file.counting(10)[5..]));
+    assert_eq!(samples, count(500, 500));
+    assert_eq!(caveats, []);
+}
+
+#[test]
+fn what_follows_the_sound_is_left_out() {
+    let file = FlacFile::new();
+    let Clip(bytes) = file.of(&file.counting(10));
+    let end = bytes.len() as u64;
+    let trailing = |at| [Caveat::Trailing { at }];
+    // A tag as MP3 files have it, zeros, and another FLAC file.
+    let tag = [&b"TAG"[..], &[0; 125]].concat();
+    let long = vec![0; 3_000_000];
+    for rest in [&tag, &long, &bytes, &[tag.clone(), bytes.clone()].concat()] {
+        let (samples, caveats) = of_clip(&Clip([&bytes[..], rest].concat()));
+        assert_eq!(samples, count(0, 1000));
+        assert_eq!(caveats, trailing(end));
+    }
+    // Without a length it is known all the same, but not if a frame is damaged.
+    let mut file = file;
+    file.samples = 0;
+    let mut frames = file.counting(10);
+    let Clip(first) = file.of(&frames);
+    let (_, caveats) = of_clip(&Clip([&first[..], &tag].concat()));
+    assert_eq!(caveats, trailing(end));
+    frames[9][20] ^= 1;
+    let Clip(damaged) = file.of(&frames);
+    let (samples, caveats) = of_clip(&Clip([&damaged[..], &first].concat()));
+    assert_eq!(samples, count(0, 900));
+    assert_eq!(caveats, [Caveat::Damaged, Caveat::Trailing { at: end }]);
+}
+
+/// More samples than it says are there are still samples.
+#[test]
+fn a_wrong_length_does_not_matter() {
+    let mut file = FlacFile::new();
+    file.samples = 400;
+    let (samples, caveats) = of_clip(&file.of(&file.counting(10)));
+    assert_eq!(samples, count(0, 1000));
+    assert_eq!(caveats, []);
+}
+
+/// A WAV file can't change, but a part of the source can be without a change.
+#[test]
+fn a_change_of_format_is_refused() {
+    let first = FlacFile::new();
+    let mut second = FlacFile::new();
+    second.rate = 2000;
+    second.bits = 24;
+    let mut frames = first.counting(4);
+    // Two channels of 24 bits from then on, twice as fast.
+    frames.extend((4..10).map(|number| {
+        let samples = count(number * 100, 100);
+        second.frame(Number::Frame(number), &[&samples, &samples])
+    }));
+    let clip = first.of(&frames);
+    let at = millis(400);
+    assert_eq!(refusal(&clip), Refusal::Changes { at });
+
+    let folder = Folder::with("talk.flac", &clip);
+    let source = folder.open("talk.flac");
+    let part = |from: u64, to: u64| {
+        let part = source.range(millis(from)..millis(to));
+        part.convert_as(Container::Wav).expect("it can be done")
+    };
+    assert_eq!(written(&part(100, 400)).samples(), count(100, 300));
+    // 50 ms are 100 samples now.
+    let later = part(450, 600);
+    assert_eq!(later.range(), Some(&(millis(450)..millis(600))));
+    let wav = written(&later);
+    assert_eq!(wav.format[..8], [0xFE, 0xFF, 2, 0, 0xD0, 7, 0, 0]);
+    assert_eq!(wav.data.len(), 300 * 2 * 3);
+    assert_eq!(wav.data[..3], [0xF5, 1, 0]);
+}
+
+/// A range can end in what is missing before a frame of another format.
+#[test]
+fn frames_that_are_not_taken_can_be_anything() {
+    let first = FlacFile::new();
+    let mut frames = first.counting(4);
+    let samples = count(0, 100);
+    frames.push(first.frame(Number::Frame(5), &[&samples, &samples]));
+    let folder = Folder::with("talk.flac", &first.of(&frames));
+    let part = folder.open("talk.flac");
+    let part = part.range(millis(300)..millis(450));
+    let part = part.convert_as(Container::Wav).expect("it can be done");
+    let expected = runs(&[(Some(300), 100), (None, 50)]);
+    assert_eq!(written(&part).samples(), expected);
+}
+
+#[test]
+fn what_can_not_be_told_is_refused() {
+    let mut file = FlacFile::new();
+    let frames = file.counting(10);
+    let swapped = [&frames[5..], &frames[..5]].concat();
+    assert_eq!(refusal(&file.of(&swapped)), Refusal::OutOfOrder);
+    let twice = [&frames[..5], &frames[4..]].concat();
+    assert_eq!(refusal(&file.of(&twice)), Refusal::OutOfOrder);
+    let other = file.frame(Number::Sample(500), &[&count(500, 100)]);
+    let mixed = [&frames[..5], &[other]].concat();
+    assert_eq!(refusal(&file.of(&mixed)), Refusal::OutOfOrder);
+
+    // Frames of various sizes that are only numbered, as before 2007.
+    file.blocks = (50, 100);
+    let frame = |number, len| file.frame(Number::Frame(number), &[&count(0, len)]);
+    let various = [frame(0, 100), frame(1, 50), frame(3, 100)];
+    let at = millis(150);
+    assert_eq!(refusal(&file.of(&various)), Refusal::UnknownGap { at });
+    let known = [frame(0, 100), frame(1, 50), frame(2, 100)];
+    let (samples, _) = of_clip(&file.of(&known));
+    assert_eq!(samples.len(), 250);
+
+    file.rate = 0;
+    let silent = [file.frame(Number::Frame(0), &[&count(0, 100)])];
+    let expected = Refusal::Wav(WavError::Format("rate"));
+    assert_eq!(refusal(&file.of(&silent)), expected);
+}
+
+#[test]
+fn a_ruin_is_refused() {
+    let file = FlacFile::new();
+    let mut frames = file.counting(20);
+    // As much is missing as is there, and then more.
+    let half = [&frames[..5], &frames[10..15]].concat();
+    let (samples, _) = of_clip(&file.of(&half));
+    assert_eq!(samples.len(), 1500);
+    let more = [&frames[..5], &frames[16..]].concat();
+    assert_eq!(refusal(&file.of(&more)), Refusal::TooDamaged);
+    for frame in &mut frames {
+        frame[20] ^= 1;
+    }
+    assert_eq!(refusal(&file.of(&frames)), Refusal::TooDamaged);
+    for clip in [file.of(&[]), file.of(&[vec![0; 5000]])] {
+        let folder = Folder::with("clip.flac", &clip);
+        let error = folder.open("clip.flac").convert_as(Container::Wav);
+        let error = error.expect_err("no frames");
+        assert!(matches!(error.kind, ErrorKind::NoFrames), "{error:?}");
+    }
+}
+
+#[test]
+fn a_wrong_checksum_is_named() {
+    let mut file = FlacFile::new();
+    let frames = file.counting(10);
+    let bytes = count(0, 1000);
+    let bytes = bytes
+        .iter()
+        .flat_map(|sample| sample.to_le_bytes().into_iter().take(2));
+    let mut md5 = Md5::new();
+    md5.update(bytes.collect::<Vec<_>>()).expect("short");
+    file.md5 = md5.finalize().into_bytes();
+    let (_, caveats) = of_clip(&file.of(&frames));
+    assert_eq!(caveats, []);
+    file.md5[0] ^= 1;
+    let (samples, caveats) = of_clip(&file.of(&frames));
+    assert_eq!(samples, count(0, 1000));
+    assert_eq!(caveats, [Caveat::OtherSound]);
+    // It says nothing about a part, or if something is missing.
+    let folder = Folder::with("talk.flac", &file.of(&frames));
+    let part = folder.open("talk.flac");
+    let part = part.range(..millis(500)).convert_as(Container::Wav);
+    assert_eq!(part.expect("it can be done").caveats(), []);
+    let (_, caveats) = of_clip(&file.of(&frames[..9]));
+    assert_eq!(caveats, [Caveat::CutShort { track: 0 }]);
+}
+
+/// Longer than what is read and written at once, with a frame that is damaged where two reads meet.
+#[test]
+fn long_files_are_whole() {
+    let mut file = FlacFile::new();
+    file.blocks = (60000, 60000);
+    file.samples = 60000 * 30;
+    let samples = |number: i32| -> Vec<i32> {
+        (0..60000)
+            .map(|at| (at * 7 + number * 13) % 60000 - 30000)
+            .collect()
+    };
+    let frames = (0..)
+        .zip(0..30)
+        .map(|(number, seed)| file.frame(Number::Sample(number * 60000), &[&samples(seed)]));
+    let mut frames: Vec<_> = frames.collect();
+    // This one goes over the first MiB, and eight are missing after it, which is more than 2^18 samples.
+    let at = 8;
+    assert!((frames[0].len() * at..frames[0].len() * (at + 1)).contains(&(1 << 20)));
+    frames[at][100_000] ^= 1;
+    frames.drain(at + 1..at + 9);
+    let (written, caveats) = of_clip(&file.of(&frames));
+    let expected = (0..30).flat_map(|number| match number {
+        8..17 => vec![0; 60000],
+        number => samples(number),
+    });
+    let is_same = written.iter().copied().eq(expected);
+    assert!(is_same, "another sample");
+    assert_eq!(caveats, [Caveat::Damaged, silence(480_000, 540_000)]);
+}
+
+#[test]
+fn a_new_file_appears_when_it_is_complete() {
+    let folder = Folder::with("talk.flac", &{
+        let file = FlacFile::new();
+        file.of(&file.counting(10))
+    });
+    let source = folder.open("talk.flac");
+    let to = folder.path("talk.wav");
+    let conversion = source.convert(&to).expect("it can be done");
+    assert!(!to.exists());
+    let text = conversion.to_string();
+    let first = format!("{}  WAV  0:01.000  2.0 kB  16 kb/s\n", to.display());
+    assert!(text.starts_with(&first), "{text}");
+    conversion.run().expect("it runs");
+    let wav = Wav::read(&fs::read(&to).expect("it is there"));
+    assert_eq!(wav.samples(), count(0, 1000));
+
+    let error = conversion.run().expect_err("it is there");
+    assert!(matches!(error.kind, ErrorKind::Exists), "{error:?}");
+    let error = source.convert(&to).expect_err("it is there");
+    assert!(matches!(error.kind, ErrorKind::Exists), "{error:?}");
+    assert_eq!(error.action, Action::Write);
+}
+
+#[test]
+fn a_source_that_changes_is_noticed() {
+    let file = FlacFile::new();
+    let folder = Folder::with("talk.flac", &file.of(&file.counting(10)));
+    let source = folder.open("talk.flac");
+    let to = folder.path("talk.wav");
+    let conversion = source.convert(&to).expect("it can be done");
+    let Clip(shorter) = file.of(&file.counting(9));
+    fs::write(folder.path("talk.flac"), shorter).expect("written");
+    let error = conversion.run().expect_err("it changed");
+    assert!(matches!(error.kind, ErrorKind::Changed), "{error:?}");
+    let expected = "it was changed after it was opened";
+    assert_eq!(error.kind.to_string(), expected);
+    let error = source.convert(&to).expect_err("it changed");
+    assert!(matches!(error.kind, ErrorKind::Changed), "{error:?}");
+    assert!(!to.exists());
+}
+
+#[test]
+fn a_pipe_can_be_converted() {
+    let file = FlacFile::new();
+    let Clip(bytes) = file.of(&file.counting(10));
+    let source = media::spool(&bytes[..]).expect("it opens");
+    let conversion = converted(&source);
+    assert_eq!(written(&conversion).samples(), count(0, 1000));
+    assert!(conversion.to_string().contains("\nconverts piped input\n"));
+}
+
+#[test]
+fn only_what_is_possible_is_done() {
+    let folder = Folder::with_clip("talk.mp4");
+    let source = folder.open("talk.mp4");
+    let error = source.plan(folder.path("new.wav")).expect_err("a copy");
+    assert!(
+        matches!(error.kind, ErrorKind::NeedsConversion),
+        "{error:?}"
+    );
+    let error = source.convert(folder.path("new.wav")).expect_err("AAC");
+    assert!(
+        matches!(error.kind, ErrorKind::OtherConversion),
+        "{error:?}"
+    );
+    let expected = "only FLAC files can be converted yet, and only to .wav";
+    assert_eq!(error.kind.to_string(), expected);
+
+    let file = FlacFile::new();
+    let folder = Folder::with("talk.flac", &file.of(&file.counting(10)));
+    let source = folder.open("talk.flac");
+    let error = source.plan(folder.path("new.wav")).expect_err("a copy");
+    assert!(
+        matches!(error.kind, ErrorKind::NeedsConversion),
+        "{error:?}"
+    );
+    let error = source.convert(folder.path("new.mkv")).expect_err("no WAV");
+    assert!(
+        matches!(error.kind, ErrorKind::OtherConversion),
+        "{error:?}"
+    );
+    let error = source.keep([1]).convert_as(Container::Wav);
+    let error = error.expect_err("no such track");
+    assert!(matches!(error.kind, ErrorKind::NoTrack(1)), "{error:?}");
+    let error = source.only(Kind::Video).convert_as(Container::Wav);
+    let error = error.expect_err("no such track");
+    assert!(matches!(error.kind, ErrorKind::NoTrackOf(Kind::Video)));
+}
+
+/// Only the first few are named one by one.
+#[test]
+fn many_silences_are_summed_up() {
+    let file = FlacFile::new();
+    let mut frames = file.counting(30);
+    let mut number = 0;
+    frames.retain(|_| {
+        number += 1;
+        number % 2 == 1
+    });
+    let folder = Folder::with("talk.flac", &file.of(&frames));
+    let text = converted(&folder.open("talk.flac")).to_string();
+    let lines = text.lines().filter(|line| line.starts_with("silence: "));
+    let lines: Vec<_> = lines.collect();
+    let first = "silence: 0:00.100 at 0:00.100, for what is missing or damaged in the source";
+    assert_eq!((lines.len(), lines[0]), (11, first), "{text}");
+    assert_eq!(lines[10], "silence: 4 more times");
+}
+
+proptest! {
+    /// Whatever is wrong, there is an answer, and what is written is what was promised. Samples that are there are in
+    /// their place.
+    #[test]
+    fn damage_never_moves_a_sample(
+        changes in prop::collection::vec((0..2500_usize, any::<u8>()), 1..12),
+        cut in 100..2500_usize,
+        from in 0..1000_u64,
+    ) {
+        let file = FlacFile::new();
+        let Clip(mut bytes) = file.of(&file.counting(10));
+        for (at, change) in changes {
+            // Only frames, and the numbers in their checked headers.
+            let at = 42 + at % (bytes.len() - 42);
+            bytes[at] = change;
+        }
+        bytes.truncate(cut);
+        let folder = Folder::with("clip.flac", &Clip(bytes));
+        let source = folder.open("clip.flac");
+        let Ok(conversion) = source.range(millis(from)..).convert_as(Container::Wav) else {
+            return Ok(());
+        };
+        let late = conversion.caveats().iter().find_map(|caveat| match caveat {
+            Caveat::StartsLate { by, .. } => Some(*by),
+            _ => None,
+        });
+        let start = u32::try_from(late.unwrap_or_default().as_millis()).expect("small");
+        let start = start + u32::try_from(from).expect("small");
+        let samples = written(&conversion).samples();
+        let expected = count(start, u32::try_from(samples.len()).expect("small"));
+        for (sample, expected) in samples.iter().zip(expected) {
+            prop_assert!(*sample == expected || *sample == 0);
+        }
+    }
+}

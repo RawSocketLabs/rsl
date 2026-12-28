@@ -1,6 +1,7 @@
 //! Why something can't be done with a file.
 
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 use std::{fmt, io};
 
 use media_flac::ErrorKind as FlacFault;
@@ -8,7 +9,7 @@ use media_isobmff::{Code, ErrorKind as Mp4Fault};
 use media_matroska::{ErrorKind as MatroskaFault, Id};
 
 use crate::note::Notes;
-use crate::show::Plain;
+use crate::show::{Plain, Time};
 use crate::{Fault, Format, Kind};
 
 /// What can't be done with a file, and why.
@@ -51,6 +52,9 @@ pub enum Action {
     /// Taking something of it for a new file.
     Copy,
 
+    /// The same, but to store it in another way.
+    Convert,
+
     /// Making it.
     Write,
 }
@@ -61,6 +65,7 @@ impl fmt::Display for Action {
             Self::Open => "open",
             Self::Store => "store piped input in",
             Self::Copy => "copy from",
+            Self::Convert => "convert",
             Self::Write => "write",
         })
     }
@@ -158,7 +163,7 @@ pub enum ErrorKind {
 
     /// The name does not say what kind of file it is to be.
     #[error(
-        "its name has to end in .mp4, .m4a, .m4b, .m4v, .mov, .mkv, .mka, .mks, .mk3d, .webm or .weba"
+        "its name has to end in .mp4, .m4a, .m4b, .m4v, .mov, .mkv, .mka, .mks, .mk3d, .webm, .weba or .wav"
     )]
     UnknownName,
 
@@ -171,6 +176,15 @@ pub enum ErrorKind {
         Format::Flac => "from FLAC, only .wav can be made yet",
     })]
     OtherFormat(Format),
+
+    /// A WAV file was planned as a copy, and nothing can be copied into one yet. See
+    /// [`Source::convert`](crate::Source::convert).
+    #[error("a .wav file can't be made by copying yet, only by converting")]
+    NeedsConversion,
+
+    /// It can't be converted into that kind of file yet.
+    #[error("only FLAC files can be converted yet, and only to .wav")]
+    OtherConversion,
 }
 
 /// Why something can't be stored in a file, by the kind of file.
@@ -214,6 +228,32 @@ pub enum Refusal {
     /// Its frames are in another file.
     #[error("its frames are in another file")]
     External,
+
+    /// A WAV file can't say what its samples are, or how many.
+    #[error(transparent)]
+    Wav(#[from] media_wav::Error),
+
+    /// More of it is missing than is there, or it takes too long to look for what can be decoded.
+    #[error("too much of it is damaged")]
+    TooDamaged,
+
+    /// By their numbers, some frames belong before others that come first.
+    #[error("its frames are out of order")]
+    OutOfOrder,
+
+    /// Frames are missing, and nothing says how much time they take.
+    #[error("frames are missing at {}, and it does not say how long they are", Time(*at))]
+    UnknownGap {
+        /// When they would play.
+        at: Duration,
+    },
+
+    /// The new file can only have sound of one kind.
+    #[error("its sample rate, sample size or channels change at {}", Time(*at))]
+    Changes {
+        /// When the first of another kind plays.
+        at: Duration,
+    },
 
     /// `WebM` only takes a few codecs, and this is none of them.
     #[error("WebM has no {0}")]

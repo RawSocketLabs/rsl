@@ -4,13 +4,14 @@ use std::ops::{Bound, RangeBounds};
 use std::path::Path;
 use std::time::Duration;
 
-use crate::{Container, Error, ErrorKind, Kind, Plan, Source, Track};
+use crate::{Container, Conversion, Error, ErrorKind, Kind, Plan, Source, Track};
 
 /// Part of a [`Source`]: some of its tracks, for some of its time.
 ///
-/// Each call narrows it down further, in any order. Nothing is checked until [`plan`](Self::plan).
+/// Each call narrows it down further, in any order. Nothing is checked until [`plan`](Self::plan) or
+/// [`convert`](Self::convert).
 #[derive(Clone, Debug)]
-#[must_use = "it does nothing until it is planned"]
+#[must_use = "it does nothing until it is planned or converted"]
 pub struct Selection<'a> {
     source: &'a Source,
 
@@ -178,6 +179,47 @@ impl Source {
         self.all().plan_as(container)
     }
 
+    /// Works out a new file whose sound is decoded, and stored in another way. So far a FLAC file can become a WAV
+    /// file, whose name has to end in `.wav`.
+    ///
+    /// Every sample is as it was, and nothing is rounded. All frames are decoded here once, without writing
+    /// anything, and again when the file is written. So it is known beforehand how long the new file will be, and
+    /// what is wrong with the source:
+    ///
+    /// ```
+    /// # fn main() -> Result<(), Box<dyn std::error::Error>> {
+    /// # std::env::set_current_dir("../codecs/flac/tests/clips")?;
+    /// # let folder = tempfile::tempdir()?;
+    /// # let new = folder.path().join("talk.wav");
+    /// let conversion = media::open("stereo24.flac")?.convert(&new)?;
+    /// for caveat in conversion.caveats() {
+    ///     println!("{caveat}");
+    /// }
+    /// conversion.run()?;
+    /// # assert_eq!(std::fs::metadata(&new)?.len(), 68 + 1920 * 6);
+    /// # Ok(())
+    /// # }
+    /// ```
+    ///
+    /// Where frames are damaged or missing there is silence, so that everything after it stays where it was: see
+    /// [`Caveat::Silence`](crate::Caveat::Silence). If the source has a checksum of its sound and all of it is asked
+    /// for, that is checked too: see [`Caveat::OtherSound`](crate::Caveat::OtherSound).
+    ///
+    /// # Errors
+    /// As for [`Selection::convert`].
+    pub fn convert(&self, to: impl AsRef<Path>) -> Result<Conversion, Error> {
+        self.all().convert(to)
+    }
+
+    /// The same given what the new file is to be instead of its name. [`Conversion::named`] then says where to put
+    /// it, or [`Conversion::write`] writes it to anything.
+    ///
+    /// # Errors
+    /// As for [`Selection::convert`], except for what is about the name.
+    pub fn convert_as(&self, container: Container) -> Result<Conversion<Container>, Error> {
+        self.all().convert_as(container)
+    }
+
     const fn all(&self) -> Selection<'_> {
         Selection {
             source: self,
@@ -234,6 +276,24 @@ impl<'a> Selection<'a> {
     /// As for [`plan`](Self::plan), except for what is about the name.
     pub fn plan_as(&self, container: Container) -> Result<Plan<Container>, Error> {
         Plan::new(self, container)
+    }
+
+    /// The same as [`Source::convert`], of what is selected. A range starts and ends at the nearest sample.
+    ///
+    /// # Errors
+    /// If the file is there already, the source is no FLAC file or the name does not end in `.wav`. If nothing
+    /// plays in that time, or too much of the source is damaged. If the source was changed since it was opened. If
+    /// the sample rate, the sample size or the channels change within the range, as a WAV file can't.
+    pub fn convert(&self, to: impl AsRef<Path>) -> Result<Conversion, Error> {
+        Conversion::at(self, to.as_ref())
+    }
+
+    /// The same as [`Source::convert_as`], of what is selected.
+    ///
+    /// # Errors
+    /// As for [`convert`](Self::convert), except for what is about the name.
+    pub fn convert_as(&self, container: Container) -> Result<Conversion<Container>, Error> {
+        Conversion::new(self, container)
     }
 
     pub(crate) const fn source(&self) -> &'a Source {

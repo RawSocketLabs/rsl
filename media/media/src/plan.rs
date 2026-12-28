@@ -114,7 +114,8 @@ pub enum Caveat {
 
     /// A track starts later than it should, in a new Matroska file or one with fragments: with the next keyframe,
     /// if another track decided where the file starts. Or, in Matroska, with the next block of sound, if those are
-    /// long and say how long.
+    /// long and say how long. Or its first frames are missing or damaged in the source, and all times count from
+    /// the first that is not.
     StartsLate {
         /// The track.
         track: u32,
@@ -132,6 +133,20 @@ pub enum Caveat {
         /// How much earlier it starts.
         by: Duration,
     },
+
+    /// Frames of the source are missing or damaged, so there is silence in their place. All that follows is still
+    /// where it was.
+    Silence {
+        /// When it starts in the new file.
+        at: Duration,
+
+        /// How long it is.
+        length: Duration,
+    },
+
+    /// Everything could be decoded, but the source has a checksum of its sound, and it is that of another. Either was
+    /// changed after it was made, or the program that made it did it wrong.
+    OtherSound,
 
     /// The last frames of a track are not in the new file. The source ends before them, or does not say when they
     /// are shown.
@@ -263,6 +278,7 @@ impl Plan<Container> {
             (Stored::Matroska(stored), Container::WebM) if format == Format::WebM => {
                 Self::of_matroska(selection, stored, None, to)
             }
+            (_, Container::Wav) => Err(ErrorKind::NeedsConversion),
             _ => Err(ErrorKind::OtherFormat(format)),
         };
         plan.map_err(|kind| Error::new(Action::Copy, source.origin().name(), kind))

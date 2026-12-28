@@ -2289,10 +2289,12 @@ dependencies = [
 name = "media"
 version = "0.1.0"
 dependencies = [
+ "crypto-legacy",
  "media-flac",
  "media-isobmff",
  "media-matroska",
  "media-types",
+ "media-wav",
  "proptest",
  "tempfile",
  "thiserror 2.0.21",

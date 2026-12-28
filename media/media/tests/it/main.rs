@@ -19,3 +19,4 @@ mod ranges;
 mod remux;
 mod show;
 mod to_mp4;
+mod to_wav;

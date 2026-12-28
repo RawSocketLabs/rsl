@@ -1,13 +1,16 @@
 //! A [`Source`] and a [`Plan`] as text for people.
 
 use std::fmt::{self, Write};
+use std::ops::Range;
+use std::slice;
 use std::time::Duration;
 
 use media_types::Packing;
 
+use crate::origin::Origin;
 use crate::{
-    Caveat, Codec, Coverage, Format, FrameRate, Hidden, Moment, Note, Picture, Plan, Setup, Sound,
-    Source, Track,
+    Caveat, Codec, Conversion, Coverage, Format, FrameRate, Hidden, Length, Moment, Note, Picture,
+    Plan, Setup, Sound, Source, Track,
 };
 
 /// Things to list one by one, damaged or not read. What is beyond that is only counted.
@@ -25,33 +28,22 @@ impl Source {
     /// One line about the whole file.
     fn write_summary(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         let format = self.format();
+        let size = Size {
+            length: self.length(),
+            bytes: Some(self.size()),
+        };
         write!(
             f,
             "{}  {format}",
             Plain(&self.origin().name().to_string_lossy())
         )?;
         let (Format::Mp4 { fragmented } | Format::QuickTime { fragmented }) = format else {
-            return self.write_size(f);
+            return size.write(f);
         };
         if fragmented {
             f.write_str(", fragmented")?;
         }
-        self.write_size(f)
-    }
-
-    /// The rest of that line: length, size, and what they make together.
-    fn write_size(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let length = self.length().map(|length| length.span().to_duration());
-        if let Some(length) = length {
-            write!(f, "  {}", Time(length))?;
-        }
-        write!(f, "  {}", Bytes(self.size()))?;
-        if let Some(length) = length.filter(|length| !length.is_zero()) {
-            #[expect(clippy::cast_precision_loss, reason = "a rate for people to read")]
-            let bits = self.size() as f64 * 8.0;
-            write!(f, "  {:.0} kb/s", bits / length.as_secs_f64() / 1000.0)?;
-        }
-        writeln!(f)
+        size.write(f)
     }
 
     /// One line for each track, or for each setup if there are more, in columns.
@@ -121,6 +113,63 @@ impl Source {
     }
 }
 
+/// The end of the line about a whole file: length, size, and what they make together.
+struct Size {
+    length: Option<Length>,
+    bytes: Option<u64>,
+}
+
+impl Size {
+    fn write(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let length = self.length.map(|length| length.span().to_duration());
+        if let Some(length) = length {
+            write!(f, "  {}", Time(length))?;
+        }
+        if let Some(bytes) = self.bytes {
+            write!(f, "  {}", Bytes(bytes))?;
+            if let Some(length) = length.filter(|length| !length.is_zero()) {
+                #[expect(clippy::cast_precision_loss, reason = "a rate for people to read")]
+                let bits = bytes as f64 * 8.0;
+                write!(f, "  {:.0} kb/s", bits / length.as_secs_f64() / 1000.0)?;
+            }
+        }
+        writeln!(f)
+    }
+}
+
+impl<To> fmt::Display for Conversion<To> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let name = self.new.name().to_string_lossy();
+        write!(f, "{}  {}", Plain(&name), self.kind())?;
+        let size = Size {
+            length: self.track().length,
+            bytes: self.size(),
+        };
+        size.write(f)?;
+        Track::write_rows(slice::from_ref(self.track()), f)?;
+        f.write_str("converts ")?;
+        self.from.write_range(self.range(), self.to_end, f)?;
+        Caveat::write_all(self.caveats(), f)
+    }
+}
+
+impl Origin {
+    /// The rest of a line on what is taken of it.
+    fn write_range(
+        &self,
+        range: Option<&Range<Duration>>,
+        to_end: bool,
+        f: &mut fmt::Formatter<'_>,
+    ) -> fmt::Result {
+        write!(f, "{}", Plain(&self.name().to_string_lossy()))?;
+        if let Some(range) = range {
+            let end = if to_end { "its end at " } else { "" };
+            write!(f, " from {} to {end}{}", Time(range.start), Time(range.end))?;
+        }
+        writeln!(f)
+    }
+}
+
 impl<To> fmt::Display for Plan<To> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         self.result().write_summary(f)?;
@@ -137,14 +186,24 @@ impl<To> fmt::Display for Plan<To> {
 }
 
 impl Caveat {
-    /// A line for each, and one for everything that is not copied.
+    /// A line for each, but only for the first few silences, and one for everything that is not copied.
     fn write_all(all: &[Self], f: &mut fmt::Formatter<'_>) -> fmt::Result {
         let (not_copied, others): (Vec<_>, Vec<_>) = all
             .iter()
             .partition(|caveat| matches!(caveat, Self::NotCopied { .. }));
-        others
-            .iter()
-            .try_for_each(|caveat| writeln!(f, "{caveat}"))?;
+        let mut silences = 0;
+        for caveat in others {
+            if matches!(caveat, Self::Silence { .. }) {
+                silences += 1;
+                if silences > LISTED {
+                    continue;
+                }
+            }
+            writeln!(f, "{caveat}")?;
+        }
+        if silences > LISTED {
+            writeln!(f, "silence: {} more times", silences - LISTED)?;
+        }
         let mut names = String::new();
         for caveat in not_copied.iter().take(LISTED) {
             let Self::NotCopied { name, count } = caveat else {
@@ -187,12 +246,7 @@ impl<To> Plan<To> {
             }
             f.write_str(" of ")?;
         }
-        write!(f, "{}", Plain(&self.from.name().to_string_lossy()))?;
-        if let Some(range) = self.range() {
-            let end = if self.to_end { "its end at " } else { "" };
-            write!(f, " from {} to {end}{}", Time(range.start), Time(range.end))?;
-        }
-        writeln!(f)
+        self.from.write_range(self.range(), self.to_end, f)
     }
 }
 
@@ -244,6 +298,15 @@ impl fmt::Display for Caveat {
                 f,
                 "starts early: track {track} starts {} earlier, with pictures that others depend on",
                 Time(*by)
+            ),
+            Self::Silence { at, length } => write!(
+                f,
+                "silence: {} at {}, for what is missing or damaged in the source",
+                Time(*length),
+                Time(*at)
+            ),
+            Self::OtherSound => f.write_str(
+                "other sound: it is not what the checksum in the source is of, though no frame is damaged",
             ),
             Self::CutShort { track } => {
                 write!(
@@ -431,7 +494,7 @@ impl Setup {
 }
 
 /// Hours, minutes, seconds and thousandths. Hours are left out if there are none.
-struct Time(Duration);
+pub(crate) struct Time(pub(crate) Duration);
 
 impl fmt::Display for Time {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
