@@ -3,10 +3,11 @@
 use std::error::Error;
 use std::io::Write;
 use std::iter;
+use std::ops::Bound;
 use std::time::Duration;
 
 use clap::{ArgGroup, Args};
-use media::Kind;
+use media::{Caveat, Container, Kind, Selection, Source};
 
 use crate::files::Files;
 
@@ -17,18 +18,14 @@ use crate::files::Files;
 /// players are told not to show them. Matroska and WebM files, and those with fragments, can't say that, so a
 /// new one starts with that keyframe. What is printed says how much that is.
 #[derive(Args)]
+#[command(group = ArgGroup::new("part").args(["from", "to"]).required(true).multiple(true))]
 #[expect(clippy::doc_markdown, reason = "people read it in a terminal")]
 pub(crate) struct Cut {
     #[command(flatten)]
-    files: Files,
+    files: CopyFiles,
 
-    /// When to start, as in 1:02:03.5, 1:30 or 90
-    #[arg(long, value_name = "TIME", value_parser = parse_time)]
-    from: Option<Duration>,
-
-    /// When to end, also counted from the start of the source
-    #[arg(long, value_name = "TIME", value_parser = parse_time, required_unless_present = "from")]
-    to: Option<Duration>,
+    #[command(flatten)]
+    time: Time,
 }
 
 /// Copy everything into a new file that can play while it is still arriving
@@ -39,7 +36,7 @@ pub(crate) struct Cut {
 #[derive(Args)]
 pub(crate) struct Remux {
     #[command(flatten)]
-    files: Files,
+    files: CopyFiles,
 }
 
 /// Copy some of the tracks into a new file
@@ -49,7 +46,7 @@ pub(crate) struct Remux {
 #[command(group = ArgGroup::new("tracks").required(true))]
 pub(crate) struct Extract {
     #[command(flatten)]
-    files: Files,
+    files: CopyFiles,
 
     /// All that are sound
     #[arg(long, group = "tracks")]
@@ -68,18 +65,41 @@ pub(crate) struct Extract {
     track: Vec<u32>,
 }
 
+/// What every command that copies is given.
+#[derive(Args)]
+struct CopyFiles {
+    #[command(flatten)]
+    files: Files,
+
+    /// Make an MP4 file of fragments, each at least this long, for players in web pages
+    #[arg(long, value_name = "TIME", value_parser = parse_time)]
+    fragments: Option<Duration>,
+}
+
+/// What time of the source to take.
+#[derive(Args)]
+pub(crate) struct Time {
+    /// When to start, as in 1:02:03.5, 1:30 or 90
+    #[arg(long, value_name = "TIME", value_parser = parse_time)]
+    from: Option<Duration>,
+
+    /// When to end, also counted from the start of the source
+    #[arg(long, value_name = "TIME", value_parser = parse_time)]
+    to: Option<Duration>,
+}
+
+/// An open source, and what kind of file is to be made of it.
+struct Job<'a> {
+    files: &'a Files,
+    source: Source,
+    container: Container,
+}
+
 impl Cut {
     pub(crate) fn run(&self, out: &mut impl Write) -> Result<(), Box<dyn Error>> {
-        let from = self.from.unwrap_or_default();
-        if self.to.is_some_and(|to| to <= from) {
-            return Err(Files::wrong("--to has to be later than --from"));
-        }
+        let range = self.time.range()?;
         let job = self.files.open()?;
-        let part = match self.to {
-            Some(to) => job.source.range(from..to),
-            None => job.source.range(from..),
-        };
-        job.finish(&part, out)
+        job.finish(&job.source.range(range), out)
     }
 }
 
@@ -106,8 +126,65 @@ impl Extract {
     }
 }
 
+impl CopyFiles {
+    /// Opens the source, once nothing is wrong with the rest.
+    fn open(&self) -> Result<Job<'_>, Box<dyn Error>> {
+        let known = self.files.container()?;
+        let known = known.map(|container| self.in_fragments(container));
+        let known = known.transpose()?;
+        let source = self.files.open()?;
+        let container = match known {
+            Some(container) => container,
+            None => self.in_fragments(Container::of_source(&source)?)?,
+        };
+        Ok(Job {
+            files: &self.files,
+            source,
+            container,
+        })
+    }
+
+    /// The same container, with fragments if they were asked for.
+    fn in_fragments(&self, container: Container) -> Result<Container, Box<dyn Error>> {
+        match (self.fragments, container) {
+            (_, Container::Wav) => Err(Files::wrong(
+                "nothing can be copied into a WAV file. rmedia convert makes one, so far of FLAC",
+            )),
+            (None, _) => Ok(container),
+            (fragments, Container::Mp4 { .. }) => Ok(Container::Mp4 { fragments }),
+            _ => Err(Files::wrong("only an MP4 file can have --fragments")),
+        }
+    }
+}
+
+impl Time {
+    /// From when to when, where either can be left open.
+    pub(crate) fn range(&self) -> Result<(Bound<Duration>, Bound<Duration>), Box<dyn Error>> {
+        let from = self.from.unwrap_or_default();
+        if self.to.is_some_and(|to| to <= from) {
+            return Err(Files::wrong("--to has to be later than --from"));
+        }
+        let from = self.from.map_or(Bound::Unbounded, Bound::Included);
+        let to = self.to.map_or(Bound::Unbounded, Bound::Excluded);
+        Ok((from, to))
+    }
+}
+
+impl Job<'_> {
+    /// Makes the new file of `part`.
+    fn finish(&self, part: &Selection<'_>, out: &mut impl Write) -> Result<(), Box<dyn Error>> {
+        let plan = part.plan_as(self.container)?;
+        // A program that fails ends its pipe as any other does, so nobody else may notice.
+        let is_cut_off = self.files.is_piped_in() && plan.caveats().contains(&Caveat::Damaged);
+        let problem = is_cut_off.then_some(
+            "what was piped in is damaged or ended too early: the new file has the rest",
+        );
+        self.files.finish(plan, problem, out)
+    }
+}
+
 /// Reads seconds, or minutes or hours before them with a colon after each.
-pub(crate) fn parse_time(text: &str) -> Result<Duration, &'static str> {
+fn parse_time(text: &str) -> Result<Duration, &'static str> {
     let is_number =
         |text: &str| !text.is_empty() && text.bytes().all(|digit| digit.is_ascii_digit());
     let number = |text: &str| text.parse::<u64>().ok().filter(|_| is_number(text));

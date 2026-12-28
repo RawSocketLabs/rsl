@@ -2,6 +2,7 @@
 
 #![forbid(unsafe_code)]
 
+mod convert;
 mod cut;
 mod files;
 mod inspect;
@@ -17,6 +18,7 @@ use std::process::ExitCode;
 use clap::{Parser, Subcommand};
 use media::{Action, Plain};
 
+use crate::convert::Convert;
 use crate::cut::{Cut, Extract, Remux};
 use crate::inspect::Inspect;
 
@@ -35,6 +37,7 @@ enum Command {
     Cut(Cut),
     Remux(Remux),
     Extract(Extract),
+    Convert(Convert),
 }
 
 impl Cli {
@@ -56,6 +59,7 @@ impl Command {
             Self::Cut(cut) => cut.run(out),
             Self::Remux(remux) => remux.run(out),
             Self::Extract(extract) => extract.run(out),
+            Self::Convert(convert) => convert.run(out),
         }
     }
 }

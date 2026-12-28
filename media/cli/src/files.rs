@@ -1,6 +1,7 @@
 //! Where a command reads from, and what it makes of that. Either can be a pipe.
 
 use std::error::Error;
+use std::fmt::Display;
 use std::fs::{self, File, Metadata};
 use std::io::{self, IsTerminal, Write};
 #[cfg(windows)]
@@ -8,20 +9,16 @@ use std::os::windows::io::AsHandle;
 #[cfg(unix)]
 use std::os::{fd::AsFd, unix::fs::MetadataExt};
 use std::path::{Path, PathBuf};
-use std::time::Duration;
 
 use clap::builder::{PathBufValueParser, TypedValueParser};
 use clap::error::ErrorKind;
 use clap::{Args, ValueEnum};
-use media::{Caveat, Container, Selection, Source};
-
-use crate::cut::parse_time;
+use media::{Container, Conversion, Plan, Source};
 
 /// What every command that makes a file is given.
 #[derive(Args)]
 pub(crate) struct Files {
-    /// An MP4, QuickTime, Matroska or WebM file, or - for one that comes through a pipe
-    #[expect(clippy::doc_markdown, reason = "people read it in a terminal")]
+    /// The file to read, or - for one that comes through a pipe
     #[arg(value_parser = Place::parser())]
     file: Place,
 
@@ -30,13 +27,9 @@ pub(crate) struct Files {
     #[arg(value_parser = Place::parser())]
     new: Place,
 
-    /// What kind of file goes into a pipe. Without this it is the same as that of the source
+    /// What kind of file goes into a pipe. Without this, a copy is of the same kind as its source
     #[arg(long = "as", value_name = "KIND")]
     kind: Option<Kind>,
-
-    /// Make an MP4 file of fragments, each at least this long, for players in web pages
-    #[arg(long, value_name = "TIME", value_parser = parse_time)]
-    fragments: Option<Duration>,
 
     /// Only say what the new file would be
     #[arg(long, display_order = 1000)]
@@ -59,13 +52,51 @@ enum Kind {
     Mov,
     Mkv,
     Webm,
+    Wav,
 }
 
-/// An open source, and what is to be made of it.
-pub(crate) struct Job<'a> {
-    files: &'a Files,
-    pub(crate) source: Source,
-    container: Container,
+/// A new file that is worked out, and neither made yet nor named.
+pub(crate) trait Unnamed: Display {
+    /// The same with a name.
+    type Named: Display;
+
+    fn named(self, path: &Path) -> Result<Self::Named, media::Error>;
+
+    fn run(named: &Self::Named) -> Result<(), media::Error>;
+
+    fn write(&self, out: File) -> Result<(), media::Error>;
+}
+
+impl Unnamed for Plan<Container> {
+    type Named = Plan;
+
+    fn named(self, path: &Path) -> Result<Plan, media::Error> {
+        self.named(path)
+    }
+
+    fn run(named: &Plan) -> Result<(), media::Error> {
+        named.run()
+    }
+
+    fn write(&self, out: File) -> Result<(), media::Error> {
+        self.write(out)
+    }
+}
+
+impl Unnamed for Conversion<Container> {
+    type Named = Conversion;
+
+    fn named(self, path: &Path) -> Result<Conversion, media::Error> {
+        self.named(path)
+    }
+
+    fn run(named: &Conversion) -> Result<(), media::Error> {
+        named.run()
+    }
+
+    fn write(&self, out: File) -> Result<(), media::Error> {
+        self.write(out)
+    }
 }
 
 impl Place {
@@ -123,53 +154,38 @@ impl From<Kind> for Container {
             Kind::Mov => Self::QuickTime,
             Kind::Mkv => Self::Matroska,
             Kind::Webm => Self::WebM,
+            Kind::Wav => Self::Wav,
         }
     }
 }
 
 impl Files {
-    /// Opens the source. Whatever can be wrong with the rest is found first, so that nobody waits in vain for
-    /// all that comes through a pipe.
-    pub(crate) fn open(&self) -> Result<Job<'_>, Box<dyn Error>> {
-        let known = match &self.new {
-            Place::Path(_) if self.kind.is_some() => {
-                return Err(Self::wrong(
-                    "--as is only for a new file that goes into a pipe. Any other has a name that says it",
-                ));
-            }
-            Place::Path(path) => Some(Container::of_new(path)?),
-            Place::Pipe if !self.plan && io::stdout().is_terminal() => {
-                return Err(
-                    "the new file would be shown in the terminal: pipe it on, or give it a name"
-                        .into(),
-                );
-            }
+    /// What kind of file to make, if the command says so. Whatever can be wrong with the new file is found here,
+    /// before anything is read, so that nobody waits in vain for all that comes through a pipe.
+    pub(crate) fn container(&self) -> Result<Option<Container>, Box<dyn Error>> {
+        match &self.new {
+            Place::Path(_) if self.kind.is_some() => Err(Self::wrong(
+                "--as is only for a new file that goes into a pipe. Any other has a name that says it",
+            )),
+            Place::Path(path) => Ok(Some(Container::of_new(path)?)),
+            Place::Pipe if !self.plan && io::stdout().is_terminal() => Err(
+                "the new file would be shown in the terminal: pipe it on, or give it a name".into(),
+            ),
             Place::Pipe if !self.plan && self.is_into_source() => {
-                return Err("the new file would be written into the one that it is made of".into());
+                Err("the new file would be written into the one that it is made of".into())
             }
-            Place::Pipe => self.kind.map(Container::from),
-        };
-        let known = known.map(|container| self.in_fragments(container));
-        let known = known.transpose()?;
-        let source = self.file.open(self.new.folder())?;
-        let container = match known {
-            Some(container) => container,
-            None => self.in_fragments(Container::of_source(&source)?)?,
-        };
-        Ok(Job {
-            files: self,
-            source,
-            container,
-        })
+            Place::Pipe => Ok(self.kind.map(Container::from)),
+        }
     }
 
-    /// The same container, with fragments if they were asked for.
-    fn in_fragments(&self, container: Container) -> Result<Container, Box<dyn Error>> {
-        match (self.fragments, container) {
-            (None, _) => Ok(container),
-            (fragments, Container::Mp4 { .. }) => Ok(Container::Mp4 { fragments }),
-            _ => Err(Self::wrong("only an MP4 file can have --fragments")),
-        }
+    /// Opens the source.
+    pub(crate) fn open(&self) -> Result<Source, Box<dyn Error>> {
+        self.file.open(self.new.folder())
+    }
+
+    /// Whether the source comes through a pipe.
+    pub(crate) const fn is_piped_in(&self) -> bool {
+        matches!(self.file, Place::Pipe)
     }
 
     /// Standard output, for bytes that have to arrive: that of the standard library says that all is well if it
@@ -201,44 +217,35 @@ impl Files {
     pub(crate) fn wrong(why: &str) -> Box<dyn Error> {
         clap::Error::raw(ErrorKind::ArgumentConflict, format!("{why}\n")).into()
     }
-}
 
-impl Job<'_> {
-    /// Makes the new file of `part`, unless only the plan was asked for, and prints that. If the file itself goes
-    /// to `out`, the plan is printed where errors are.
-    pub(crate) fn finish(
+    /// Makes the new file, unless only the plan was asked for, and prints that. If the file itself goes to `out`, the
+    /// plan is printed where errors are. If the file is made and has a `problem`, that is the error.
+    pub(crate) fn finish<New: Unnamed>(
         &self,
-        part: &Selection<'_>,
+        new: New,
+        problem: Option<&str>,
         out: &mut impl Write,
     ) -> Result<(), Box<dyn Error>> {
-        let Files {
-            file, new, plan, ..
-        } = self.files;
-        let is_real = !plan;
-        let plan = part.plan_as(self.container)?;
-        let is_damaged = plan.caveats().contains(&Caveat::Damaged);
-        let printed = match new {
+        let is_real = !self.plan;
+        let printed = match &self.new {
             Place::Path(path) => {
-                let plan = plan.named(path)?;
+                let new = new.named(path)?;
                 if is_real {
-                    plan.run()?;
+                    New::run(&new)?;
                 }
-                write!(out, "{plan}")
+                write!(out, "{new}")
             }
             Place::Pipe if is_real => {
-                plan.write(Files::out()?)?;
+                new.write(Self::out()?)?;
                 // The new file is whole, and there is nowhere left to say that this failed.
-                write!(io::stderr(), "{plan}").ok();
+                write!(io::stderr(), "{new}").ok();
                 Ok(())
             }
-            Place::Pipe => write!(out, "{plan}"),
+            Place::Pipe => write!(out, "{new}"),
         };
-        // A program that fails ends its pipe as any other does, so nobody else may notice. That matters more than
-        // whether the plan could be printed.
-        if is_real && is_damaged && matches!(file, Place::Pipe) {
-            return Err(
-                "what was piped in is damaged or ended too early: the new file has the rest".into(),
-            );
+        // This matters more than whether the plan could be printed.
+        if let Some(problem) = problem.filter(|_| is_real) {
+            return Err(problem.into());
         }
         Ok(printed?)
     }

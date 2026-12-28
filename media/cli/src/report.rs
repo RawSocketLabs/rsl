@@ -251,6 +251,7 @@ impl Damage {
             at: match fault {
                 Fault::Mp4(error) => Some(error.at),
                 Fault::Matroska(error) => Some(error.at),
+                Fault::Flac { at, .. } => Some(*at),
                 _ => None,
             },
             reason: fault.to_string(),

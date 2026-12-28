@@ -1,7 +1,7 @@
 # rmedia
 
-Works with media files from the command line. It says what is in MP4, QuickTime, Matroska and WebM files,
-and makes new files from parts of them, without coding anything anew.
+Works with media files from the command line. It says what is in MP4, QuickTime, Matroska, WebM and FLAC
+files, makes new files from parts of them without coding anything anew, and turns FLAC into WAV.
 
 ```sh
 cargo install --path media/cli
@@ -159,7 +159,7 @@ rmedia remux talk.mkv - --as mp4 | ssh server 'cat > talk.mp4'
 curl https://example.com/talk.mp4 | rmedia inspect -
 ```
 
-A file that goes into a pipe is of the same kind as its source, unless `--as` says `mp4`, `mov`, `mkv` or
+A copy that goes into a pipe is of the same kind as its source, unless `--as` says `mp4`, `mov`, `mkv` or
 `webm`. What is otherwise printed goes to standard error then. A file that is really called `-` is `./-`.
 
 What comes in is stored first, because parts of a file can only be found by reading others before. So nothing
@@ -219,8 +219,55 @@ more than about two milliseconds.
 
 - Make a QuickTime file of any other kind, an MP4 file of a QuickTime file, or a WebM file of a Matroska file.
 - Copy tags, chapters or subtitles into another kind of file.
+- Convert anything but FLAC files, or into anything but WAV. FLAC in MP4 and Matroska files can only be copied.
+- Copy a FLAC file into another file, or cut it without making it WAV.
 - Encrypted tracks, tracks whose frames are in other files, and old QuickTime sound that comes in groups of
   samples, such as IMA 4:1, can't be copied.
+
+## Turn FLAC into WAV
+
+```console
+$ rmedia convert talk.flac talk.wav
+talk.wav  WAV  0:02.000  64.0 kB  256 kb/s
+  0  audio  PCM  16000 Hz, 1 channel, 16 bits  0:02.000
+converts talk.flac
+not copied: Vorbis comment
+```
+
+WAV holds sound as it is, for programs that read nothing else. The new file has the very same samples as the
+source, of the same size: 24 bits stay 24 bits. Nothing is rounded, mixed or moved.
+
+```console
+$ rmedia convert talk.flac part.wav --from 0.5 --to 1.5
+part.wav  WAV  0:01.000  32.0 kB  256 kb/s
+  0  audio  PCM  16000 Hz, 1 channel, 16 bits  0:01.000
+converts talk.flac from 0:00.500 to 0:01.500
+not copied: Vorbis comment
+```
+
+`--from` and `--to` work as they do for `cut`, but to the exact sample: the nearest one to each time. `--plan`
+prints the same and writes nothing. It still decodes the source once, to find out how much there is and whether it is
+right, so it takes about two thirds of the time.
+
+If something is wrong with the source, `rmedia` makes the file as well as it can, says what is wrong, and **exits
+with 1**, so that a script does not delete the source afterwards. With `--plan` it says the same, and exits with 0:
+that is what was asked for.
+
+| What it may say | | Exits with |
+|---|---|---|
+| `silence` | Some of the source is missing or damaged. There is silence of the same length instead, so all that follows is still where it was. | 1 |
+| `damaged` | Parts of the source can't be read. | 1 |
+| `starts late` | The start of the source is missing. | 1 |
+| `cut short` | The source ends too early. | 1 |
+| `other sound` | The source has a checksum of all its sound, which is that of other sound, though no frame is damaged. That is only checked without `--from` and `--to`. | 1 |
+| `left out: another FLAC file …` | The source is several files, one after the other. Only the first is converted. | 1 |
+| `left out: everything from byte …` | The source goes on after its proper end with something that is not sound, such as old tags. | 0 |
+| `not copied` | Tags, pictures and the like, which the new file does not have. | 0 |
+
+If more is missing between its frames than is there, nothing is made. A file that would be longer than 4 GiB (4.3 GB) is
+RF64, as the first line says then: WAV with room for larger numbers. Programs have to know it to read such a file.
+
+Into a pipe it goes with `--as wav`: `rmedia convert talk.flac - --as wav | aplay`.
 
 ## The same for programs
 
@@ -333,12 +380,12 @@ and words where a field holds one of a few.
 | Of the file | |
 |---|---|
 | `path` | As given, with U+FFFD for what is not Unicode. `null` for what comes through a pipe. |
-| `format` | `MP4`, `QuickTime`, `Matroska` or `WebM`, by its contents. |
-| `fragmented` | Whether its samples may come in fragments. `null` for Matroska and WebM. |
+| `format` | `MP4`, `QuickTime`, `Matroska`, `WebM` or `FLAC`, by its contents. |
+| `fragmented` | Whether its samples may come in fragments. `null` for all but MP4 and QuickTime. |
 | `size` | In bytes. |
 | `length` | How long it plays. |
 | `tracks` | In the order of the file. |
-| `coverage` | How far it was read. `read` is `whole`, `up_to_frames` (Matroska and WebM, `at` the first of them) or `stopped` (`at` a fault, with the `reason`). |
+| `coverage` | How far it was read. `read` is `whole`, `up_to_frames` (Matroska, WebM and FLAC, `at` the first of them) or `stopped` (`at` a fault, with the `reason`). |
 | `notes` | What else there is to know, below. |
 
 | Of a track | |
@@ -361,7 +408,7 @@ and words where a field holds one of a few.
 | `external` | Whether the frames are in another file. |
 | `width`, `height` | In pixels as coded. A file may ask for the picture to be stretched, turned or cut. |
 | `sample_rate`, `channels` | As the container has them. The codec's own setup can differ, and is then right. |
-| `bits` | Of a value of uncompressed sound. |
+| `bits` | Of a value of uncompressed sound, or of FLAC. |
 
 A time is exactly `ticks / ticks_per_second`; `seconds` is the same, rounded to a float. `declared` tells
 what the file only says from what was worked out from its frames.
@@ -389,6 +436,9 @@ what the file only says from what was worked out from its frames.
 | `ffmpeg -i talk.mkv -map 0:v -map 0:a -c copy -f mp4 -movflags +frag_keyframe+empty_moov - \| …` | `rmedia remux talk.mkv - --as mp4 \| …` |
 | `ffmpeg -i talk.mp4 -vn -c copy talk.m4a` | `rmedia extract talk.mp4 talk.m4a --audio` |
 | `ffmpeg -i talk.mp4 -map 0:1 -c copy new.mp4` | `rmedia extract talk.mp4 new.mp4 --track 1` |
+| `ffmpeg -i talk.flac talk.wav` | `rmedia convert talk.flac talk.wav` |
+| `ffmpeg -i talk.flac -c:a pcm_s24le talk.wav`, if it has 24 bits | the same |
+| `ffmpeg -ss 1:00 -to 2:00 -i talk.flac clip.wav` | `rmedia convert talk.flac clip.wav --from 1:00 --to 2:00` |
 | `ffprobe talk.mp4` | `rmedia inspect talk.mp4` |
 | `ffprobe -v error -of json -show_format -show_streams talk.mp4` | `rmedia inspect --json talk.mp4` |
 | `ffprobe -v error -show_entries format=duration -of csv=p=0 talk.mp4` | `rmedia inspect --json talk.mp4 \| jq .length.seconds` |
@@ -398,5 +448,9 @@ What is different:
 - All tracks are copied unless you say otherwise. `ffmpeg` picks one of each kind without `-map`.
 - `--to` is always a time of the source. In `ffmpeg` that depends on whether `-to` comes before `-i`.
 - A file that is there already is never replaced, and you are not asked.
+- Sound keeps its sample size. `ffmpeg` makes 16 bits of whatever goes into a WAV file, unless told otherwise.
+- `convert` exits with 1 if sound is damaged or missing, or is not what the source's checksum is of. `ffmpeg` exits
+  with 0. If a frame is missing, all that follows comes too early in its file, and it keeps what a damaged one
+  decodes to, often without a word.
 - An MP4 file in a pipe need not have fragments. All of it is worked out before the first byte is written, so its
   index can come first.

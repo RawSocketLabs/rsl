@@ -4,7 +4,9 @@ use std::fs::{self, File};
 use std::io::{self, Read, Write};
 use std::path::Path;
 use std::process::{Command, Output, Stdio};
+use std::sync::mpsc;
 use std::thread;
+use std::time::Duration;
 
 use serde_json::{Value, json};
 use tempfile::TempDir;
@@ -59,7 +61,7 @@ fn run_in(folder: &TempDir, arguments: &[&str]) -> (String, String, Option<i32>)
 /// Its examples are what people copy.
 #[test]
 fn the_readme_shows_what_is_printed() {
-    let folder = folder(&["talk.mp4", "talk.frag.mp4", "talk.mkv"]);
+    let folder = folder(&["talk.mp4", "talk.frag.mp4", "talk.mkv", "talk.flac"]);
     let readme = include_str!("../../README.md");
     let examples = readme.split("```console\n$ rmedia ").skip(1);
     let mut count = 0;
@@ -71,7 +73,7 @@ fn the_readme_shows_what_is_printed() {
         assert_eq!(run_in(&folder, &arguments), expected, "{command}");
         count += 1;
     }
-    assert_eq!(count, 10);
+    assert_eq!(count, 12);
 }
 
 #[test]
@@ -176,15 +178,48 @@ fn what_can_not_be_made_is_found_before_anything_is_read() {
             "error: --to has to be later than --from\n",
             2,
         ),
+        (
+            &["convert", "-", "new.wav", "--from", "1:00", "--to", "60"],
+            "error: --to has to be later than --from\n",
+            2,
+        ),
+        (
+            &["cut", "-", "new.wav", "--from", "1:00"],
+            "error: nothing can be copied into a WAV file. rmedia convert makes one, so far of FLAC\n",
+            2,
+        ),
+        (
+            &["remux", "-", "-", "--as", "wav"],
+            "error: nothing can be copied into a WAV file. rmedia convert makes one, so far of FLAC\n",
+            2,
+        ),
+        (
+            &["convert", "-", "new.mkv"],
+            "error: rmedia convert only makes WAV files yet\n",
+            2,
+        ),
+        (
+            &["convert", "-", "-"],
+            "error: a new file that goes into a pipe has no name to say what it is to be: add --as wav\n",
+            2,
+        ),
     ] {
-        // Nothing ever comes through this pipe, and it does not end.
-        let (reader, _writer) = io::pipe().expect("a pipe");
+        // Nothing ever comes through this pipe, and it does not end before the command does, unless that waits for it.
+        let (reader, writer) = io::pipe().expect("a pipe");
+        let (_ended, ends) = mpsc::channel::<()>();
+        thread::spawn(move || {
+            ends.recv_timeout(Duration::from_secs(20)).ok();
+            drop(writer);
+        });
         let mut command = rmedia(arguments);
         let command = command.current_dir(folder.path()).stdin(reader);
         let output = command.output().expect("it runs");
         let error = String::from_utf8(output.stderr).expect("text");
         assert_eq!((&error[..], output.status.code()), (expected, Some(exit)));
     }
+    let (_, error, code) = run_in(&folder, &["cut", "talk.mp4", "new.mp4"]);
+    assert!(error.contains("--from <TIME>"), "{error}");
+    assert_eq!(code, Some(2));
 }
 
 /// `curl` that fails halfway ends its pipe as it does when all went well.
@@ -214,6 +249,100 @@ fn half_a_file_from_a_pipe_is_kept_and_is_a_failure() {
     let output = command.stdout(writer).output().expect("it runs");
     let error = String::from_utf8(output.stderr).expect("text");
     assert_eq!((&error[..], output.status.code()), (expected, Some(1)));
+}
+
+#[test]
+fn sound_is_converted_from_and_into_pipes() {
+    let folder = folder(&["talk.flac"]);
+    let talk = fs::read(folder.path().join("talk.flac")).expect("read");
+    let time = ["--from", "0.5", "--to", "1.5"];
+    let named = [&["convert", "talk.flac", "part.wav"], &time[..]].concat();
+    let (plan, _, code) = run_in(&folder, &named);
+    assert_eq!(code, Some(0));
+    let part = fs::read(folder.path().join("part.wav")).expect("written");
+    // A second of 16000 samples, two bytes each, after the header.
+    assert_eq!((&part[..4], part.len()), (&b"RIFF"[..], 44 + 32000));
+
+    let piped = [&["convert", "-", "-", "--as", "wav"], &time[..]].concat();
+    let (out, error, code) = pipe(&folder, &piped, &talk);
+    assert_eq!((out, code), (part, Some(0)));
+    let plan = plan.replace("part.wav", "new file");
+    assert_eq!(error, plan.replace("talk.flac", "piped input"));
+}
+
+/// Someone may delete the source next.
+#[test]
+fn sound_that_is_not_all_there_is_kept_and_is_a_failure() {
+    let folder = folder(&["talk.flac"]);
+    let talk = fs::read(folder.path().join("talk.flac")).expect("read");
+    let changed = |at: usize| {
+        let mut bytes = talk.clone();
+        bytes[at] ^= 1;
+        bytes
+    };
+    let incomplete = "rmedia: the source is damaged or incomplete: the new file has the rest\n";
+    let other = "rmedia: the source has a checksum of other sound than it holds: the new file has what it holds\n";
+    let another =
+        "rmedia: the source has another file after its end: the new file has only the first\n";
+    let trailing = [&talk[..], b"more"].concat();
+    // Its frames start at 8256, 8621, 9020 and so on, up to 12100 and 12499.
+    let without = |from: usize, to: usize| [&talk[..from], &talk[to..]].concat();
+    let cut_short = talk[..9020].to_vec();
+    let none: &[&str] = &[];
+    let cases = [
+        (
+            "missing",
+            without(12100, 12499),
+            none,
+            "silence",
+            incomplete,
+            1,
+        ),
+        (
+            "start",
+            without(8256, 8621),
+            none,
+            "starts late",
+            incomplete,
+            1,
+        ),
+        ("end", cut_short, none, "cut short", incomplete, 1),
+        // Before the time that is asked for.
+        (
+            "frame",
+            changed(12000),
+            &["--from", "1"],
+            "damaged",
+            incomplete,
+            1,
+        ),
+        ("two", talk.repeat(2), none, "left out", another, 1),
+        // The last sixteen of the 42 bytes that a file starts with.
+        ("checksum", changed(41), none, "other sound", other, 1),
+        ("trailing", trailing, none, "left out", "", 0),
+    ];
+    for (name, source, time, only, expected, exit) in cases {
+        let (from, to) = (format!("{name}.flac"), format!("{name}.wav"));
+        let new = folder.path().join(&to);
+        fs::write(folder.path().join(&from), &source).expect("written");
+        let named = [&["convert", &from[..], &to], time].concat();
+        // Only to say what is wrong is what was asked for.
+        let (plan, error, code) = run_in(&folder, &[&named[..], &["--plan"]].concat());
+        assert_eq!((&error[..], code), ("", Some(0)), "{name}");
+        let caveats = plan.lines().skip(3).filter_map(|line| line.split_once(':'));
+        let caveats: Vec<_> = caveats.map(|(caveat, _)| caveat).collect();
+        assert_eq!(caveats, [only, "not copied"], "{plan}");
+        assert!(!new.exists(), "{name}");
+
+        let (out, error, code) = run_in(&folder, &named);
+        assert_eq!((&out, &error[..], code), (&plan, expected, Some(exit)));
+
+        let piped = [&["convert", "-", "-", "--as", "wav"], time].concat();
+        let (out, error, code) = pipe(&folder, &piped, &source);
+        assert_eq!(out, fs::read(&new).expect("written"), "{name}");
+        let plan = plan.replace(&to, "new file").replace(&from, "piped input");
+        assert_eq!((error, code), (plan + expected, Some(exit)));
+    }
 }
 
 /// `>` empties a file before `rmedia` can do anything about it, but `>>` does not.
@@ -354,6 +483,29 @@ fn a_matroska_file_as_json() {
         (&Value::Null, &Value::Null)
     );
     assert_eq!(sound["setups"][0]["stored_name"], "A_AAC");
+}
+
+#[test]
+fn a_flac_file_as_json() {
+    let whole = report("talk.flac");
+    assert_eq!(
+        (&whole["format"], &whole["fragmented"]),
+        (&json!("FLAC"), &Value::Null)
+    );
+    assert_eq!(whole["coverage"]["read"], "up_to_frames");
+    assert_eq!(whole["tracks"][0]["setups"][0]["bits"], 16);
+
+    let folder = folder(&["talk.flac"]);
+    let path = folder.path().join("talk.flac");
+    let bytes = fs::read(&path).expect("read");
+    // Within the padding, whose header starts at 60.
+    fs::write(&path, &bytes[..1000]).expect("written");
+    let half = report(path.to_str().expect("text"));
+    let damage = &half["notes"][0];
+    assert_eq!(
+        (&damage["note"], &damage["at"]),
+        (&json!("damaged"), &json!(60))
+    );
 }
 
 #[test]

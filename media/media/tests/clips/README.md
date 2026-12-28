@@ -12,6 +12,7 @@ ffmpeg -i talk.mp4 -c copy -movflags frag_keyframe+empty_moov+default_base_moof 
 ffmpeg -i talk.mp4 -c copy -encryption_scheme cenc-aes-ctr \
   -encryption_key 76a6c65c5ea762046bd749a2e632ccbb -encryption_kid a7e61c373e219033c21091fa607bf3b8 \
   $exact talk.enc.mp4
+ffmpeg -f lavfi -i sine=440:r=16000 -t 2 -sample_fmt s16 -c:a flac $exact talk.flac
 ffmpeg -f lavfi -i sine=440:r=44100 -t 1 -c:a libmp3lame -b:a 32k $exact tone.mp3.mp4
 ffmpeg -f lavfi -i sine=440:r=48000 -t 0.01 -c:a pcm_s24le $exact tone.pcm.mp4
 ```

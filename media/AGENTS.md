@@ -48,7 +48,7 @@ and MP4, describes files of either, makes new files from parts of them, and conv
   take.
 - `cli/` (`media-cli`) — the program `rmedia`, a thin layer over `media`. `rmedia inspect` prints a
   `Source`, or JSON from types of its own in `report.rs`. `cut`, `extract` and `remux` print a `Plan` and run
-  it. `files.rs` has what they share: opening the source and making the new file, either of which can be a pipe.
+  it, and `convert` a `Conversion`. `files.rs` has what they share: opening the source and making the new file, either of which can be a pipe.
   Its README documents every field, and a test holds the examples there to what is printed.
 
 ## Rules
@@ -125,4 +125,5 @@ media/scripts/wavcheck.py "$TMPDIR/wav"        # what ffmpeg reads of media-wav'
 media/scripts/crosscheck.py "$TMPDIR/clips"    # ffprobe, dump, readers, copies and rmedia must agree
 media/scripts/cutcheck.py "$TMPDIR/clips"      # what ffmpeg decodes of a cut must be what it does of the source
 media/scripts/cutcheck_matroska.py "$TMPDIR/clips"    # the same for Matroska and WebM
+media/scripts/convertcheck.py "$TMPDIR/convert"    # the same for WAV files that rmedia converts FLAC files to
 ```
