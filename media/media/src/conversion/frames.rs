@@ -25,6 +25,9 @@ pub(crate) struct Frames {
     /// Whether there was anything like that before a good frame.
     pub(crate) is_damaged: bool,
 
+    /// The same, but before the first good frame.
+    pub(crate) starts_damaged: bool,
+
     /// Where another FLAC file starts, if it ended there and not with the file.
     pub(crate) next_file: Option<u64>,
 
@@ -58,6 +61,7 @@ impl Frames {
             wasted: 0,
             rest: None,
             is_damaged: false,
+            starts_damaged: false,
             next_file: None,
             has_ended: false,
         }
@@ -78,8 +82,10 @@ impl Frames {
         while !self.has_ended && self.at < self.input.len {
             let before = self.wasted;
             if let Some(header) = self.decode()? {
+                let is_damaged = self.rest.take().is_some();
+                self.is_damaged |= is_damaged;
+                self.starts_damaged |= is_damaged && self.decoded == 0;
                 self.decoded += Self::samples_of(&header);
-                self.is_damaged |= self.rest.take().is_some();
                 return Ok(Some(header));
             }
             let at = self.at;
@@ -101,21 +107,18 @@ impl Frames {
         u64::from(header.samples) * u64::from(header.channels)
     }
 
-    /// The bytes from `at` on that are in memory, but no fewer than `least` unless the file ends before.
-    fn window(&mut self, least: usize) -> Result<&[u8], ErrorKind> {
-        let input = &mut self.input;
-        let end = self.at.saturating_add(least as u64).min(input.len);
-        input.get(self.at..end)?;
-        // Now it is in memory, and maybe more.
-        let end = input.len.min(input.at + input.bytes.len() as u64);
-        Ok(input.get(self.at..end)?)
+    /// Has at least this many bytes from `at` on in memory, unless the file ends before.
+    fn load(&mut self, least: usize) -> Result<(), ErrorKind> {
+        let end = self.at.saturating_add(least as u64);
+        self.input.get(self.at..end.min(self.input.len))?;
+        Ok(())
     }
 
     /// Decodes the frame at `at` and moves on to its end. `None` if there is none, or a damaged one.
     fn decode(&mut self) -> Result<Option<FrameHeader>, ErrorKind> {
         let mut least = FrameHeader::MAX_SIZE;
         loop {
-            self.window(least)?;
+            self.load(least)?;
             let bytes = self.input.after(self.at);
             let error = match self.decoder.decode_prefix(bytes, &mut self.block) {
                 Ok(size) => {
@@ -138,7 +141,7 @@ impl Frames {
     fn search(&mut self) -> Result<(), ErrorKind> {
         let mut skip = 1;
         loop {
-            self.window(FrameHeader::MAX_SIZE)?;
+            self.load(FrameHeader::MAX_SIZE)?;
             let bytes = self.input.after(self.at);
             let is_all = self.at + bytes.len() as u64 >= self.input.len;
             let frame = self.decoder.find_frame(&bytes[skip..]);

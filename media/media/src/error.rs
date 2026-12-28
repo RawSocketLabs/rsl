@@ -233,7 +233,7 @@ pub enum Refusal {
     #[error(transparent)]
     Wav(#[from] media_wav::Error),
 
-    /// More of it is missing than is there, or it takes too long to look for what can be decoded.
+    /// More of it is missing than is there, up to the end of what was asked for. Or it takes too long to look for what can be decoded.
     #[error("too much of it is damaged")]
     TooDamaged,
 

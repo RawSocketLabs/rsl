@@ -50,7 +50,9 @@ pub fn open(path: impl AsRef<Path>) -> Result<Source, Error> {
 ///
 /// A program that fails halfway ends its pipe just as one that is done does. The file is then damaged at its end,
 /// which [`Source::coverage`], [`Source::notes`] and [`Caveat::Damaged`](crate::Caveat::Damaged) say. Only a file with
-/// fragments, or a live recording in Matroska, that ends right after a fragment or a cluster looks whole.
+/// fragments, or a live recording in Matroska, that ends right after a fragment or a cluster looks whole. Of a FLAC
+/// file, only [`Source::convert`] finds out, as nothing else reads its frames. Even that can't if the file does not say
+/// how long it is and ends right after a frame.
 ///
 /// # Errors
 /// As for [`open`], or if it can't be stored, which is [`Action::Store`] with the folder as its path.

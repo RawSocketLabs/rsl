@@ -2,6 +2,9 @@
 //! checksum that ffmpeg put into a clip.
 
 use std::fs;
+use std::io::{self, BufWriter, Write};
+use std::ops::Range;
+use std::path::PathBuf;
 use std::time::Duration;
 
 use crypto_legacy::digest::md5::Md5;
@@ -14,7 +17,7 @@ use proptest::prelude::*;
 
 use crate::clip::Clip;
 use crate::cut::millis;
-use crate::flac::clip_path;
+use crate::flac::{COMMENT, clip_path, comment};
 use crate::flac_file::{FlacFile, Number, count};
 use crate::plan::Folder;
 
@@ -159,10 +162,19 @@ fn the_new_file_is_described() {
         path.display()
     );
     assert_eq!(conversion.to_string(), expected);
-    let part = source.range(millis(10)..).convert_as(Container::Wav);
-    let part = part.expect("it can be done").to_string();
-    let range = " from 0:00.010 to its end at 0:00.040\n";
-    assert!(part.contains(range), "{part}");
+    let of_part = |to| {
+        let part = source.range(millis(10)..millis(to));
+        let part = part.convert_as(Container::Wav).expect("it can be done");
+        part.to_string()
+    };
+    for to in [40, 50] {
+        let part = of_part(to);
+        let range = " from 0:00.010 to its end at 0:00.040\n";
+        assert!(part.contains(range), "{part}");
+    }
+    // Within the last frame, which is still not the end.
+    let part = of_part(39);
+    assert!(part.contains(" from 0:00.010 to 0:00.039\n"), "{part}");
 }
 
 /// From one sample to another, wherever frames start and end.
@@ -204,6 +216,10 @@ fn a_range_is_cut_to_the_sample() {
         millis(500)..millis(500),
         Duration::MAX..Duration::MAX,
         micros(100)..micros(200),
+        Range {
+            start: millis(250),
+            end: millis(210),
+        },
     ];
     for range in nothing {
         let error = source.range(range.clone()).convert_as(Container::Wav);
@@ -265,6 +281,29 @@ fn old_files_can_count_samples() {
     assert_eq!(caveats, [late, silence(50, 200)]);
 }
 
+/// Even if more frames are missing than each has samples, which old files would mean another thing by.
+#[test]
+fn numbers_of_small_frames_count_frames() {
+    let mut file = FlacFile::new();
+    let frames = |numbers: Range<u32>| {
+        let frames = numbers.map(|at| file.frame(Number::Frame(at), &[&count(at * 16, 16)]));
+        frames.collect::<Vec<_>>()
+    };
+    let far = [frames(0..1), frames(20..60)].concat();
+    let late = [frames(0..10), frames(30..60)].concat();
+    file.samples = 960;
+    for (blocks, frames, missing) in [((16, 16), far, 1..20), ((16, 20), late, 10..30)] {
+        file.blocks = blocks;
+        let Range { start, end } = missing;
+        let expected = [
+            (Some(0), start * 16),
+            (None, (end - start) * 16),
+            (Some(end * 16), (60 - end) * 16),
+        ];
+        assert_eq!(of_clip(&file.of(&frames)).0, runs(&expected));
+    }
+}
+
 #[test]
 fn damaged_frames_are_silent() {
     let file = FlacFile::new();
@@ -298,6 +337,13 @@ fn a_range_can_start_and_end_in_silence() {
     assert_eq!(part.caveats(), [silence(0, 50), silence(250, 20)]);
     let expected = runs(&[(None, 50), (Some(400), 200), (None, 20)]);
     assert_eq!(written(&part).samples(), expected);
+    // Mostly in it is still fine, as most of the file is there.
+    let part = source.range(millis(310)..millis(450));
+    let part = part.convert_as(Container::Wav).expect("it can be done");
+    assert_eq!(part.caveats(), [silence(0, 90)]);
+    let error = source.range(millis(300)..millis(400));
+    let error = error.convert_as(Container::Wav).expect_err("nothing");
+    assert!(matches!(error.kind, ErrorKind::NothingPlays), "{error:?}");
 }
 
 #[test]
@@ -321,12 +367,19 @@ fn a_missing_start_and_end_are_named() {
     assert_eq!(samples, count(200, 700));
     assert_eq!(caveats, [Caveat::Damaged, late, short.clone()]);
 
-    // Cut off within its last frame.
-    let Clip(mut bytes) = file.of(&file.counting(10));
-    bytes.truncate(bytes.len() - 1);
-    let (samples, caveats) = of_clip(&Clip(bytes));
-    assert_eq!(samples, count(0, 900));
-    assert_eq!(caveats, [Caveat::Damaged, short]);
+    // Cut off within its last frame, or that has a damaged header, or never came.
+    let Clip(whole) = file.of(&file.counting(10));
+    let last = whole.len() - file.counting(10)[9].len();
+    let cut = whole[..whole.len() - 1].to_vec();
+    let mut other = whole.clone();
+    other[last + 1] ^= 1;
+    let mut zeros = whole;
+    zeros[last..].fill(0);
+    for bytes in [cut, other, zeros] {
+        let (samples, caveats) = of_clip(&Clip(bytes));
+        assert_eq!(samples, count(0, 900));
+        assert_eq!(caveats, [Caveat::Damaged, short.clone()]);
+    }
 }
 
 /// A piece of a stream counts from when that began, and does not know how long it goes on.
@@ -337,6 +390,21 @@ fn a_piece_of_a_stream_starts_at_zero() {
     let (samples, caveats) = of_clip(&file.of(&file.counting(10)[5..]));
     assert_eq!(samples, count(500, 500));
     assert_eq!(caveats, []);
+
+    // But not if it starts with something damaged.
+    let mut frames = file.counting(10);
+    frames[0][20] ^= 1;
+    let (_, caveats) = of_clip(&file.of(&frames));
+    let late = Caveat::StartsLate {
+        track: 0,
+        by: millis(100),
+    };
+    assert_eq!(caveats, [Caveat::Damaged, late]);
+
+    // Nothing says what time this number is for.
+    file.blocks = (50, 100);
+    let (_, caveats) = of_clip(&file.of(&file.counting(10)[5..6]));
+    assert_eq!(caveats, [Caveat::Damaged]);
 }
 
 #[test]
@@ -443,6 +511,13 @@ fn what_can_not_be_told_is_refused() {
     let various = [frame(0, 100), frame(1, 50), frame(3, 100)];
     let at = millis(150);
     assert_eq!(refusal(&file.of(&various)), Refusal::UnknownGap { at });
+    let mut fixed = file.clone();
+    fixed.blocks = (100, 100);
+    let (samples, _) = of_clip(&fixed.of(&various));
+    assert_eq!(
+        samples,
+        runs(&[(Some(0), 100), (Some(0), 50), (None, 100), (Some(0), 100)])
+    );
     let known = [frame(0, 100), frame(1, 50), frame(2, 100)];
     let (samples, _) = of_clip(&file.of(&known));
     assert_eq!(samples.len(), 250);
@@ -499,6 +574,16 @@ fn a_wrong_checksum_is_named() {
     assert_eq!(part.expect("it can be done").caveats(), []);
     let (_, caveats) = of_clip(&file.of(&frames[..9]));
     assert_eq!(caveats, [Caveat::CutShort { track: 0 }]);
+    let (_, caveats) = of_clip(&file.of(&[&frames[..5], &frames[6..]].concat()));
+    assert_eq!(caveats, [silence(500, 100)]);
+    // Without a length, a later start and a damaged end tell.
+    file.samples = 0;
+    let (_, caveats) = of_clip(&file.of(&frames[1..]));
+    assert_eq!(caveats, []);
+    let mut damaged = frames;
+    damaged[9][20] ^= 1;
+    let (_, caveats) = of_clip(&file.of(&damaged));
+    assert_eq!(caveats, [Caveat::Damaged]);
 }
 
 /// Longer than what is read and written at once, with a frame that is damaged where two reads meet.
@@ -529,6 +614,67 @@ fn long_files_are_whole() {
     let is_same = written.iter().copied().eq(expected);
     assert!(is_same, "another sample");
     assert_eq!(caveats, [Caveat::Damaged, silence(480_000, 540_000)]);
+}
+
+/// The file is read a MiB at a time, and the header of a frame can go from one into the next.
+#[test]
+fn frames_are_found_wherever_they_start() {
+    let file = FlacFile::new();
+    let frames = file.counting(10);
+    let Clip(start) = file.of(&frames[..5]);
+    for at in (1 << 20) - 20..(1 << 20) + 50 {
+        let mut bytes = start.clone();
+        bytes.resize(at, 0);
+        bytes.extend(frames[5..].concat());
+        let (samples, caveats) = of_clip(&Clip(bytes));
+        assert_eq!(samples, count(0, 1000), "{at}");
+        assert_eq!(caveats, [Caveat::Damaged], "{at}");
+    }
+    // The marker of a FLAC file alone does not make one, whatever follows it.
+    let other = b"fLaC\x81\0\0\x22".to_vec();
+    let frames = [&frames[..5], &[other], &frames[5..]].concat();
+    let (samples, caveats) = of_clip(&file.of(&frames));
+    assert_eq!(samples, count(0, 1000));
+    assert_eq!(caveats, [Caveat::Damaged]);
+}
+
+/// A few bytes can claim to be the longest of frames.
+#[test]
+fn the_search_for_frames_gives_up() {
+    let file = FlacFile::new();
+    let samples = vec![0; 65535];
+    let mut long = file.frame(Number::Frame(1), &[&samples[..]; 8]);
+    // Its header, and then no kind of subframe that there is.
+    long.truncate(10);
+    long.push(0xFF);
+    let frames = file.counting(10);
+    let with = |times| {
+        let long = vec![long.clone(); times];
+        file.of(&[&frames[..1], &long[..], &frames[1..]].concat())
+    };
+    // Each is 2^19 samples, and all may take 2^28 of them.
+    let (samples, caveats) = of_clip(&with(500));
+    assert_eq!(samples, count(0, 1000));
+    assert_eq!(caveats, [Caveat::Damaged]);
+    assert_eq!(refusal(&with(520)), Refusal::TooDamaged);
+}
+
+/// The speakers that a tag names are those of the stream, not of a frame with other channels.
+#[test]
+fn speakers_are_those_of_the_frames() {
+    let mut file = FlacFile::new();
+    file.channels = 3;
+    let tag = "WAVEFORMATEXTENSIBLE_CHANNEL_MASK=0x103";
+    let samples = count(0, 100);
+    for (channels, speakers) in [(3, 0x103), (4, 0x33)] {
+        let frame = file.frame(Number::Frame(0), &vec![&samples[..]; channels]);
+        let blocks = [(0, file.info()), (COMMENT, comment(&[tag]))];
+        let clip = Clip([FlacFile::start(&blocks), frame].concat());
+        let folder = Folder::with("clip.flac", &clip);
+        let source = folder.open("clip.flac");
+        let wav = written(&converted(&source));
+        assert_eq!(wav.format[20..24], u32::to_le_bytes(speakers));
+    }
 }
 
 #[test]
@@ -573,6 +719,52 @@ fn a_source_that_changes_is_noticed() {
     assert!(!to.exists());
 }
 
+/// Changes a file once it is written to.
+struct Meddler {
+    path: PathBuf,
+    new: Option<Vec<u8>>,
+}
+
+impl Write for Meddler {
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        if let Some(new) = self.new.take() {
+            fs::write(&self.path, new)?;
+        }
+        Ok(bytes.len())
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+
+#[test]
+fn a_source_that_changes_meanwhile_is_noticed() {
+    let mut file = FlacFile::new();
+    file.blocks = (50000, 50000);
+    file.samples = 50000 * 40;
+    let samples = vec![1; 50000];
+    let frames: Vec<_> = (0..40)
+        .map(|number| file.frame(Number::Frame(number), &[&samples]))
+        .collect();
+    let Clip(whole) = file.of(&frames);
+    let shorter = whole[..100_000].to_vec();
+    let mut damaged = whole.clone();
+    damaged[3_000_000] ^= 1;
+    for new in [whole.clone(), shorter, damaged] {
+        let folder = Folder::with("talk.flac", &Clip(whole.clone()));
+        let source = folder.open("talk.flac");
+        let path = folder.path("talk.flac");
+        let out = Meddler {
+            path,
+            new: Some(new),
+        };
+        let error = converted(&source).write(out).expect_err("it changed");
+        assert!(matches!(error.kind, ErrorKind::Changed), "{error:?}");
+        assert_eq!(error.action, Action::Convert);
+    }
+}
+
 #[test]
 fn a_pipe_can_be_converted() {
     let file = FlacFile::new();
@@ -581,6 +773,10 @@ fn a_pipe_can_be_converted() {
     let conversion = converted(&source);
     assert_eq!(written(&conversion).samples(), count(0, 1000));
     assert!(conversion.to_string().contains("\nconverts piped input\n"));
+    // Nothing is left behind in what it is written through.
+    let mut out = BufWriter::new(Vec::new());
+    conversion.write(&mut out).expect("written");
+    assert_eq!(out.get_ref().len(), 44 + 2000);
 }
 
 #[test]
@@ -638,6 +834,17 @@ fn many_silences_are_summed_up() {
     let first = "silence: 0:00.100 at 0:00.100, for what is missing or damaged in the source";
     assert_eq!((lines.len(), lines[0]), (11, first), "{text}");
     assert_eq!(lines[10], "silence: 4 more times");
+
+    // Beyond a thousand, they are only counted.
+    let numbers = (0..2010).filter(|number| number % 2 == 0 || *number > 2006);
+    let frames: Vec<_> = numbers
+        .map(|number| file.frame(Number::Sample(number * 16), &[&count(0, 16)]))
+        .collect();
+    let mut file = file;
+    file.samples = 0;
+    let (_, caveats) = of_clip(&file.of(&frames));
+    assert_eq!(caveats.len(), 1001);
+    assert_eq!(caveats[1000], Caveat::More { count: 3 });
 }
 
 proptest! {

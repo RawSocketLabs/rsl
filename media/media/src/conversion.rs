@@ -134,16 +134,17 @@ impl Playback {
                 ErrorKind::NoFrames
             });
         }
-        if timeline.silence > timeline.sound {
-            return Err(ErrorKind::refused(None, Refusal::TooDamaged));
-        }
         if timeline.sound == 0 {
             return Err(ErrorKind::NothingPlays);
         }
+        if timeline.is_mostly_missing() {
+            return Err(ErrorKind::refused(None, Refusal::TooDamaged));
+        }
         // With something missing, the checksum has to be another one.
-        let is_whole = !timeline.has_gaps
+        let ends_well = !self.frames.rest.is_some_and(|rest| rest.has_frames);
+        let is_whole = timeline.missing == 0
             && timeline.first == Some(0)
-            && timeline.is_complete().unwrap_or(true);
+            && timeline.is_complete().unwrap_or(ends_well);
         let digest = digest.filter(|_| is_whole).map(|digest| {
             let digest = digest.finalize();
             digest.into_bytes()
@@ -160,7 +161,7 @@ impl Playback {
         let mut trailing = frames.next_file;
         let mut is_damaged = source.is_damaged() || frames.is_damaged || timeline.first.is_none();
         if let Some(rest) = frames.rest {
-            if is_complete == Some(true) || !rest.has_frames {
+            if is_complete.unwrap_or(!rest.has_frames) {
                 trailing = Some(rest.at);
             } else {
                 is_damaged = true;
@@ -173,8 +174,10 @@ impl Playback {
             return caveats;
         };
         let time = |samples| Span::new(samples, Clock::per_second(format.rate)).to_duration();
-        // A piece of a stream counts from the start of that, and may not say how long it is.
-        let samples = stored.info.samples.unwrap_or(0);
+        // A piece of a stream counts from the start of that. It may not say how long it is, and then misses nothing
+        // unless it starts with something damaged.
+        let samples = stored.info.samples;
+        let samples = samples.unwrap_or(if frames.starts_damaged { u64::MAX } else { 0 });
         let late = timeline.first.filter(|first| (1..samples).contains(first));
         caveats.extend(late.map(|first| Caveat::StartsLate {
             track: 0,
@@ -239,7 +242,7 @@ impl Conversion<Container> {
             layout,
             track: Self::describe(&layout),
             range: asked.and_then(|_| timeline.range()),
-            to_end: playback.frames.has_ended || timeline.is_complete() == Some(true),
+            to_end: playback.frames.has_ended || timeline.is_at_end(),
             caveats,
         })
     }
@@ -361,9 +364,11 @@ impl<To> Conversion<To> {
     fn copy(&self, mut out: impl Write, to: &Path) -> Result<(), Error> {
         let writing = |error: io::Error| Error::new(Action::Write, to, error);
         let reading = |kind: ErrorKind| {
-            // All of it could be converted before.
+            // All of it could be read and converted before.
             let kind = match kind {
-                kind @ ErrorKind::Io(_) => kind,
+                ErrorKind::Io(error) if error.kind() != io::ErrorKind::UnexpectedEof => {
+                    error.into()
+                }
                 _ => ErrorKind::Changed,
             };
             Error::new(Action::Convert, self.from.name(), kind)

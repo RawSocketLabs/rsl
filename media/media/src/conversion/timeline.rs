@@ -40,8 +40,8 @@ pub(crate) struct Timeline {
     pub(crate) sound: u64,
     pub(crate) silence: u64,
 
-    /// Whether anything is missing between two frames, taken or not.
-    pub(crate) has_gaps: bool,
+    /// How many samples are missing between frames, taken or not.
+    pub(crate) missing: u64,
 }
 
 /// What the next frame is compared with.
@@ -97,7 +97,7 @@ impl Timeline {
             passed: 0,
             sound: 0,
             silence: 0,
-            has_gaps: false,
+            missing: 0,
         }
     }
 
@@ -113,7 +113,7 @@ impl Timeline {
         let mut piece = Piece::default();
         let missing = self.missing(header)?;
         if missing > 0 {
-            self.has_gaps = true;
+            self.missing += missing;
             let taken = self.advance(missing);
             piece.silence = taken.end - taken.start;
             self.silence += piece.silence;
@@ -170,7 +170,8 @@ impl Timeline {
     /// The number of this frame, as what it counts.
     ///
     /// Until 2007 there was no mark for numbers that count samples. Files of frames of various sizes had them all the
-    /// same (RFC 9639, B.1). From one to the next, they grow by the size of a frame or more.
+    /// same (RFC 9639, B.1). From one to the next, they grow by the size of a frame or more. Numbers of frames only do
+    /// so if as many frames are missing, and that right after the first.
     fn number(&mut self, header: &FrameHeader) -> Number {
         let Number::Frame(at) = header.number else {
             return header.number;
@@ -249,8 +250,19 @@ impl Timeline {
         Some(start.duration()..run.time_of(end)?.duration())
     }
 
+    /// Whether more was missing than there was, until where it got to.
+    pub(crate) const fn is_mostly_missing(&self) -> bool {
+        self.missing > self.passed - self.missing
+    }
+
+    /// Whether the last sample that was taken is where the file says that the sound ends.
+    pub(crate) fn is_at_end(&self) -> bool {
+        let is_cut = self.run.as_ref().is_some_and(|run| run.len > run.taken.end);
+        !is_cut && self.position().is_some() && self.position() == self.info.samples
+    }
+
     /// Where in the stream it got to, by its own count.
-    pub(crate) fn position(&self) -> Option<u64> {
+    fn position(&self) -> Option<u64> {
         self.first.map(|first| first + self.passed)
     }
 

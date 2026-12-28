@@ -17,7 +17,7 @@ use crate::plan::Folder;
 /// Kinds of metadata blocks, as in table 1.
 const INFO: u8 = 0;
 const PADDING: u8 = 1;
-const COMMENT: u8 = 4;
+pub(crate) const COMMENT: u8 = 4;
 const PICTURE: u8 = 6;
 
 /// One of the clips that `media-flac` is tested with.
@@ -34,7 +34,7 @@ fn stored(source: &Source) -> &Flac {
 }
 
 /// A Vorbis comment that holds these fields.
-fn comment(fields: &[&str]) -> Vec<u8> {
+pub(crate) fn comment(fields: &[&str]) -> Vec<u8> {
     let size = |len: usize| u32::try_from(len).expect("small").to_le_bytes();
     let mut bytes = [&size(4)[..], b"test", &size(fields.len())].concat();
     for field in fields {
