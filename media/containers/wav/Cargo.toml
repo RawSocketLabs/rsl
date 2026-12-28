@@ -1,0 +1,15 @@
+[package]
+name = "media-wav"
+version = "0.1.0"
+description = "Writes WAV files of any length, with samples of 1 to 32 bits"
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version = "1.100"
+publish = false
+
+[dev-dependencies]
+proptest = { workspace = true }
+
+[lints]
+workspace = true

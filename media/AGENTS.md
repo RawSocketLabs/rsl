@@ -1,7 +1,7 @@
 # media
 
 Containers and codecs for audio and video. So far it has the shared types, reads and copies Matroska
-and MP4, describes files of either, and makes new files from parts of them.
+and MP4, describes files of either, makes new files from parts of them, writes WAV, and decodes FLAC.
 
 > Canonical agent-guidance file; `CLAUDE.md` is a symlink to it. The workspace root
 > [`AGENTS.md`](../AGENTS.md) also applies.
@@ -23,6 +23,14 @@ and MP4, describes files of either, and makes new files from parts of them.
   the first byte of it, and gives a `Plan`: how the file starts, and which bytes of the source follow.
   With `Index::fragmented` they go into fragments, each of them final once the next one starts (`moof.rs`,
   and `part.rs` for one track's share). `NewTrack` describes a track from some other kind of file.
+- `containers/wav/` (`media-wav`) — writes WAV, and RF64 where a file is too long for that. A `Layout` is told
+  how many samples there will be, so it gives a header that holds from the first byte on, and makes the bytes
+  of samples that come one slice for each channel. It does not read WAV yet, and `media` does not use it yet.
+- `codecs/flac/` (`media-flac`) — decodes FLAC (RFC 9639). A `Decoder` turns one frame into a `Block` of
+  samples, either from a packet that has to be all of it or from the start of a stream. `Setup` reads what
+  comes before the frames in a file, which Matroska's description of a track is too, and MP4's once `fLaC`
+  is put in front. It checks both checksums of a frame, and leaves to the caller the MD5 of all samples, gaps
+  between frames, and what to do if frames differ in rate or channels. `media` does not use it yet.
 - `media/` (`media`) — the library to use: `media::open` finds out what a file is and describes it the
   same way whichever container it is. It is where files are read and written, and it depends on the crates
   above. A `Selection` says what to take of a `Source`. For MP4, `Splice` works out which packets and edits
@@ -87,7 +95,11 @@ the code under test.
 `containers/*/tests/it` build their files byte by byte. Their drivers hand every file over whole, in
 exactly the pieces asked for, and as a pipe, and expect the same events from each. Matroska's `copy.rs`
 walks the elements of written files with code of its own, not the crate's, and `index.rs` expects an `Index`
-to make the same Clusters as a `Writer`.
+to make the same Clusters as a `Writer`. The headers that `wav` writes are compared with bytes put down by hand.
+
+`codecs/flac/tests/it` has the RFC's example files, clips that ffmpeg made, whose MD5 says what they have to
+decode to, and frames that `build.rs` writes bit by bit with checksums of its own. `random.rs` is an encoder
+that picks at random what a frame may hold.
 
 `media/tests/it` opens the small clips in `media/tests/clips`, as they are and with a few bytes changed;
 the README there says how they were made. Cuts are tested on files that `movie.rs` builds, whose samples hold
@@ -96,11 +108,13 @@ their own number. A plain player there says which one is on at a time, in the so
 `remux.rs` builds WebM files, and compares the blocks of a copy with those of its source. `ranges.rs` does so
 for cuts of them, with blocks that hold their own number.
 
-Run: `cargo test -p media-types -p media-matroska -p media-isobmff -p media -p media-cli`. To add a clip, or to check the dumps, the
+Run: `cargo test -p media-types -p media-matroska -p media-isobmff -p media-wav -p media-flac -p media -p media-cli`. To add a clip, or to check the dumps, the
 reader and the writer on real files, with ffmpeg (NVENC), mkvmerge and mkvpropedit installed:
 
 ```sh
 media/scripts/corpus.sh "$TMPDIR/clips"        # build the clips and their dumps
+media/scripts/flaccheck.py "$TMPDIR/flac"      # what media-flac decodes must be what ffmpeg does
+media/scripts/wavcheck.py "$TMPDIR/wav"        # what ffmpeg reads of media-wav's files must be what went in
 media/scripts/crosscheck.py "$TMPDIR/clips"    # ffprobe, dump, readers, copies and rmedia must agree
 media/scripts/cutcheck.py "$TMPDIR/clips"      # what ffmpeg decodes of a cut must be what it does of the source
 media/scripts/cutcheck_matroska.py "$TMPDIR/clips"    # the same for Matroska and WebM

@@ -30,8 +30,10 @@ members = [
     "media/types",
     "media/media",
     "media/cli",
+    "media/codecs/flac",
     "media/containers/isobmff",
     "media/containers/matroska",
+    "media/containers/wav",
     # RF parsing
     "types/rfus",
     # URI value types and encodings
@@ -261,7 +263,8 @@ chacha20poly1305 = { version = "0.11.0", default-features = false, features = ["
 # Independent P-256 and P-384 ECDH/ECDSA oracles used only by crypto's differential tests.
 p256 = { version = "0.14.0", default-features = false, features = ["arithmetic", "ecdh", "ecdsa"] }
 p384 = { version = "0.14.0", default-features = false, features = ["arithmetic", "ecdh", "ecdsa"] }
-# Independent historical-digest oracles used only by crypto-legacy tests.
+# Independent historical-digest oracles used only by crypto-legacy tests. FLAC files have an MD5 of
+# their samples, so media-flac's tests use that one too.
 sha1 = { version = "0.11.0", default-features = false }
 md5 = { package = "md-5", version = "0.11.0", default-features = false }
 # Independent RC4 oracle used only by crypto-legacy tests.

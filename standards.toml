@@ -12,16 +12,19 @@
 [baseline]
 aomedia-av1 = "1.0"
 apple-qtff = "2001-03"
+ebu-tech3306 = "2009-07"
 etsi-ts-126-244 = "19.1.0"
 iso-iec-14496-12 = "2026"
 iso-iec-14496-14 = "2020"
 iso-iec-14496-15 = "2024"
 iso-iec-14496-3 = "2019"
+itu-r-bs2088 = "2"
 itu-t-h222-0 = "2023.8"
 itu-t-h264 = "16.0"
 itu-t-h265 = "11.0"
 itu-t-t81 = "1992.9"
 itu-t-t871 = "2011.5"
+ms-riff = "1991-08"
 ms-sstr = "2018-09-12"
 rfc1950 = "published"
 rfc1951 = "published"
@@ -144,6 +147,26 @@ title = "3GPP file format; describes the MP4 boxes tfdt and sidx"
 access = "open"
 url = "https://www.etsi.org/deliver/etsi_ts/126200_126299/126244/19.01.00_60/ts_126244v190100p.pdf"
 sha256 = "f49854d57738470369db50f74fecd3ea197e96289c957e2d12f8ac692b38afc9"
+
+[document.ms-riff]
+title = "Multimedia Programming Interface and Data Specifications 1.0 (RIFF and WAVE)"
+access = "open"
+url = "https://mmsp.ece.mcgill.ca/Documents/AudioFormats/WAVE/Docs/riffmci.pdf"
+sha256 = "d2340df3978259b366cbd5acaff049bb3fe81d0d345335a946ee25e4f8b167fa"
+note = "Issued by IBM and Microsoft; this copy is hosted by McGill University."
+
+[document.ebu-tech3306]
+title = "MBWF / RF64: an extended file format for audio"
+access = "open"
+url = "https://tech.ebu.ch/docs/tech/tech3306v1_1.pdf"
+sha256 = "b267870a54e82cbf45754ea171161465512888796c76b859e6cbf0bb3eff00af"
+note = "The EBU has since replaced it with a pointer to ITU-R BS.2088 (BW64)."
+
+[document.itu-r-bs2088]
+title = "Long-form file format for audio programme materials with metadata (BW64)"
+access = "open"
+url = "https://www.itu.int/dms_pubrec/itu-r/rec/bs/R-REC-BS.2088-2-202511-I!!PDF-E.pdf"
+sha256 = "2cb75af5d3d0c9d6ea45a73bf0bc997e11e0fe17e86dbe42633ffb825c4af72c"
 
 [document.ms-sstr]
 title = "Smooth Streaming Protocol; describes the MP4 boxes tfhd and trun"
