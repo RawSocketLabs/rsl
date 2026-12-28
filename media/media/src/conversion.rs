@@ -1,9 +1,12 @@
 //! A new file whose sound is stored in another way than that of its source.
 
 mod frames;
+mod pcm;
+mod sequence;
 mod timeline;
 
 use std::io::{self, Write};
+use std::mem;
 use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -11,15 +14,19 @@ use std::time::Duration;
 use crypto_legacy::digest::md5::Md5;
 use media_flac::ChannelMask;
 use media_types::{Clock, Packing, Span};
-use media_wav::{Format as WavFormat, Layout};
+use media_wav::{Error as WavError, Format as WavFormat, Layout};
 
 use self::frames::Frames;
+use self::sequence::{Coding, Player, Sequence};
 use self::timeline::{Format as Samples, Piece, Timeline};
+use crate::input::Input;
 use crate::new_file::NewFile;
 use crate::origin::{Origin, Reading};
+use crate::scan::Scan;
+use crate::splice::{FromMatroska, Splice};
 use crate::{
-    Action, Caveat, Codec, Container, Error, ErrorKind, Flac, Kind, Length, Note, Refusal,
-    Selection, Setup, Sound, Source, Stored, Track,
+    Action, Caveat, Codec, Container, Error, ErrorKind, Flac, Kind, Length, Matroska, Mp4, Note,
+    Refusal, Selection, Setup, Sound, Source, Stored, Track,
 };
 
 /// A new file that is worked out to the last sample and not written yet, with sound that is decoded for it.
@@ -36,13 +43,10 @@ pub struct Conversion<To = PathBuf> {
     /// The new file, for showing it.
     pub(crate) new: Origin,
 
-    stored: Flac,
+    sound: Stretch,
 
     /// Size of the source.
     len: u64,
-
-    /// What was asked for, which is not to the sample.
-    asked: Option<(Duration, Option<Duration>)>,
 
     layout: Layout,
     track: Track,
@@ -54,7 +58,27 @@ pub struct Conversion<To = PathBuf> {
     caveats: Vec<Caveat>,
 }
 
+/// Which sound of the source goes into the new file.
+#[derive(Clone, Debug)]
+enum Stretch {
+    /// Some of a FLAC file, and what was asked for of it. That is not to the sample.
+    File(Flac, Option<(Duration, Option<Duration>)>),
+
+    /// Some of a track.
+    Track(Sequence),
+}
+
 /// Goes through what is to be in the new file.
+#[expect(
+    clippy::large_enum_variant,
+    reason = "there is one for a whole conversion"
+)]
+enum Playing<'a> {
+    File(Playback),
+    Track(Player<'a>),
+}
+
+/// Goes through a FLAC file.
 struct Playback {
     frames: Frames,
     timeline: Timeline,
@@ -78,6 +102,58 @@ const BUFFER: usize = 1 << 18;
 
 /// Gaps to name one by one.
 const GAPS: usize = 1000;
+
+impl Stretch {
+    /// Starts to go through it. `file` is the source, of `len` bytes.
+    fn play(&self, len: u64, file: Reading) -> Playing<'_> {
+        match self {
+            Self::File(stored, asked) => Playing::File(Playback::new(stored, len, *asked, file)),
+            Self::Track(sequence) => Playing::Track(sequence.play(len, file)),
+        }
+    }
+}
+
+impl Playing<'_> {
+    /// Decodes the next samples, and says what of them goes into the new file. `None` if nothing more does.
+    fn next(&mut self) -> Result<Option<Piece>, ErrorKind> {
+        match self {
+            Self::File(playback) => playback.next(),
+            Self::Track(player) => player.next(),
+        }
+    }
+
+    /// How many samples of the new file there are until now.
+    const fn taken(&self) -> u64 {
+        match self {
+            Self::File(playback) => playback.timeline.taken(),
+            Self::Track(player) => player.taken,
+        }
+    }
+
+    /// Puts these of the samples that were decoded last into `buffer`, as `layout` has them.
+    fn put(
+        &self,
+        taken: Range<usize>,
+        layout: &Layout,
+        buffer: &mut Vec<u8>,
+    ) -> Result<(), WavError> {
+        match self {
+            Self::File(playback) => {
+                let channels = playback.frames.block().channels();
+                layout.put(channels.map(|samples| &samples[taken.clone()]), buffer)
+            }
+            Self::Track(player) => layout.put(player.channels(taken), buffer),
+        }
+    }
+
+    /// What it reads from.
+    const fn reading(&self) -> &Reading {
+        match self {
+            Self::File(playback) => playback.frames.reading(),
+            Self::Track(player) => player.reading(),
+        }
+    }
+}
 
 impl Playback {
     fn new(
@@ -214,6 +290,8 @@ impl Conversion<Container> {
         let source = selection.source();
         let conversion = match (source.stored(), to) {
             (Stored::Flac(stored), Container::Wav) => Self::of_flac(selection, stored),
+            (Stored::Mp4(stored), Container::Wav) => Self::of_mp4(selection, stored),
+            (Stored::Matroska(stored), Container::Wav) => Self::of_matroska(selection, stored),
             _ => Err(ErrorKind::OtherConversion),
         };
         conversion.map_err(|kind| Error::new(Action::Convert, source.origin().name(), kind))
@@ -238,13 +316,152 @@ impl Conversion<Container> {
             to: Container::Wav,
             from: from.clone(),
             new: Origin::Planned(None),
-            stored: stored.clone(),
+            sound: Stretch::File(stored.clone(), asked),
             len,
-            asked,
             layout,
             track: Self::describe(&layout),
             range: asked.and_then(|_| timeline.range()),
             to_end: playback.frames.has_ended || timeline.is_at_end(),
+            caveats,
+        })
+    }
+
+    /// The sound of an MP4 or `QuickTime` file.
+    fn of_mp4(selection: &Selection<'_>, stored: &Mp4) -> Result<Self, ErrorKind> {
+        let source = selection.source();
+        let index = Self::choose(selection)?;
+        let entries = &stored.tracks[index as usize].entries;
+        let setups = &source.tracks()[index as usize].setups;
+        let codings = entries.iter().zip(setups);
+        let codings = codings.map(|(entry, setup)| Coding::of_entry(entry, setup));
+        let codings = codings.collect();
+        let trailing = source.notes().iter().filter_map(|note| match *note {
+            Note::Trailing { at } => Some(Caveat::Trailing { at }),
+            _ => None,
+        });
+        let lost = source.notes().iter().cloned().filter_map(Note::lost);
+        let lost = trailing.chain(lost).collect();
+        let splice = Splice::of_mp4(stored, source.tracks(), source.size());
+        Self::of_track(
+            selection,
+            index,
+            codings,
+            &splice,
+            source.is_damaged(),
+            lost,
+        )
+    }
+
+    /// The sound of a Matroska or `WebM` file.
+    fn of_matroska(selection: &Selection<'_>, stored: &Matroska) -> Result<Self, ErrorKind> {
+        let source = selection.source();
+        let index = Self::choose(selection)?;
+        let refused = |reason| ErrorKind::refused(Some(index), reason);
+        let setups = source.tracks()[index as usize].setups.iter();
+        let codings = setups.map(|setup| Coding::of_track(&stored.tracks[index as usize], setup));
+        let codings: Vec<_> = codings.collect();
+        // It has a single one, and only sound that can be decoded has times that can be worked out.
+        if let Some(Err(reason)) = codings.first() {
+            return Err(refused(reason.clone()));
+        }
+        let open = || source.origin().open();
+        let input = Input::new(open()?, source.size(), Scan::CHUNK);
+        let laid_out = FromMatroska { source, stored }.lay_out(&[index], input);
+        // If the source was changed meanwhile, that explains whatever went wrong.
+        open()?;
+        let mut laid_out = laid_out?;
+        let notes = mem::take(&mut laid_out.notes).finish();
+        let is_damaged = notes.iter().any(|note| matches!(note, Note::Damaged(_)));
+        let trailing = laid_out.trailing.map(|at| Caveat::Trailing { at });
+        let lost = notes.into_iter().filter_map(Note::lost);
+        let lost = trailing.into_iter().chain(lost).collect();
+        let splice = laid_out.splice(source);
+        let is_damaged = is_damaged || source.is_damaged();
+        Self::of_track(selection, index, codings, &splice, is_damaged, lost)
+    }
+
+    /// The only track with sound among those that are asked for.
+    fn choose(selection: &Selection<'_>) -> Result<u32, ErrorKind> {
+        let tracks = selection.source().tracks();
+        let is_sound = |index: &u32| tracks[*index as usize].kind == Kind::Audio;
+        let sound: Vec<_> = selection.indices()?.into_iter().filter(is_sound).collect();
+        match sound[..] {
+            [index] => Ok(index),
+            [] if tracks.iter().any(|track| track.kind == Kind::Audio) => Err(ErrorKind::NoSound),
+            [] => Err(ErrorKind::NoTrackOf(Kind::Audio)),
+            _ => Err(ErrorKind::SeveralTracks(sound)),
+        }
+    }
+
+    /// The sound of the track with this index, whose packets have these codings, by when `splice` plays it. `lost` is
+    /// what the new file has nothing of besides.
+    fn of_track(
+        selection: &Selection<'_>,
+        index: u32,
+        codings: Vec<Result<Coding, Refusal>>,
+        splice: &Splice<'_>,
+        is_damaged: bool,
+        lost: Vec<Caveat>,
+    ) -> Result<Self, ErrorKind> {
+        let source = selection.source();
+        let (from, len) = (source.origin(), source.size());
+        let start = splice.start.ok_or(ErrorKind::TimeRange)?;
+        let cut = splice.asked(selection.range)?;
+        let lane = splice.lane(index as usize);
+        let is_enabled = lane.enabled;
+        let input = Input::new(from.open()?, len, Player::CHUNK);
+        let made = Sequence::new(lane, codings, start, cut, input);
+        // If the source was changed meanwhile, that explains whatever went wrong.
+        from.open()?;
+        let (sequence, found) = made.map_err(|kind| kind.of_track(index))?;
+        let layout = Layout::new(sequence.format, sequence.samples);
+        let layout = layout.map_err(|error| ErrorKind::refused(Some(index), error))?;
+        let range = cut.map(|cut| splice.range(cut, &[index])).transpose()?;
+        let (range, to_end) = range.unzip();
+
+        let mut caveats = Vec::new();
+        if is_damaged || found.is_damaged {
+            caveats.push(Caveat::Damaged);
+        }
+        let tracks = source.tracks();
+        let others = selection
+            .indices()?
+            .into_iter()
+            .filter(|&other| other != index);
+        caveats.extend(others.map(|track| Caveat::NotSound {
+            track,
+            kind: tracks[track as usize].kind,
+        }));
+        caveats.extend((!is_enabled).then_some(Caveat::Disabled { track: index }));
+        found.tell(index, sequence.format.rate, &mut caveats);
+        let track = &tracks[index as usize];
+        let described = [
+            (track.name.is_some(), "track name"),
+            (track.language.is_some(), "track language"),
+        ];
+        let described = described.into_iter().filter(|&(is_known, _)| is_known);
+        caveats.extend(described.map(|(_, name)| Caveat::NotCopied {
+            name: name.into(),
+            count: 1,
+        }));
+        let mut more = found.more;
+        for caveat in lost {
+            match caveat {
+                Caveat::More { count } => more += count,
+                caveat => caveats.push(caveat),
+            }
+        }
+        caveats.extend((more > 0).then_some(Caveat::More { count: more }));
+        Ok(Self {
+            to: Container::Wav,
+            from: from.clone(),
+            new: Origin::Planned(None),
+            track: Self::describe(&layout),
+            sound: Stretch::Track(sequence),
+            len,
+            layout,
+            range,
+            to_end: to_end.unwrap_or(false),
             caveats,
         })
     }
@@ -304,9 +521,8 @@ impl Conversion<Container> {
             new: Origin::Planned(Some(to.clone())),
             to,
             from: self.from,
-            stored: self.stored,
+            sound: self.sound,
             len: self.len,
-            asked: self.asked,
             layout: self.layout,
             track: self.track,
             range: self.range,
@@ -377,11 +593,11 @@ impl<To> Conversion<To> {
         };
         let changed = || reading(ErrorKind::Changed);
         let source = self.from.open().map_err(reading)?;
-        let mut playback = Playback::new(&self.stored, self.len, self.asked, source);
+        let mut playing = self.sound.play(self.len, source);
         let mut buffer = self.layout.start();
-        while let Some(piece) = playback.next().map_err(reading)? {
+        while let Some(piece) = playing.next().map_err(reading)? {
             // The header says how many there are, so there can't be more.
-            if playback.timeline.taken() > self.layout.samples() {
+            if playing.taken() > self.layout.samples() {
                 return Err(changed());
             }
             let mut silence = piece.silence;
@@ -397,22 +613,20 @@ impl<To> Conversion<To> {
             if piece.taken.is_empty() {
                 continue;
             }
-            let channels = playback.frames.block().channels();
-            let channels = channels.map(|samples| &samples[piece.taken.clone()]);
-            let put = self.layout.put(channels, &mut buffer);
+            let put = playing.put(piece.taken, &self.layout, &mut buffer);
             put.map_err(|_| changed())?;
             if buffer.len() >= BUFFER {
                 out.write_all(&buffer).map_err(writing)?;
                 buffer.clear();
             }
         }
-        if playback.timeline.taken() != self.layout.samples() {
+        if playing.taken() != self.layout.samples() {
             return Err(changed());
         }
         buffer.extend(self.layout.end());
         out.write_all(&buffer).map_err(writing)?;
         out.flush().map_err(writing)?;
-        self.from.check(playback.frames.reading()).map_err(reading)
+        self.from.check(playing.reading()).map_err(reading)
     }
 }
 

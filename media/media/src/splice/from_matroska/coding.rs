@@ -1,5 +1,6 @@
 //! How a codec is stored in Matroska, put in the terms of MP4.
 
+use std::num::NonZeroU32;
 use std::ops::{BitAnd, BitOr, BitOrAssign, Range, Shl, Shr};
 
 use media_flac::{FrameHeader, StreamInfo};
@@ -9,7 +10,7 @@ use media_matroska::{Addition, Color, ColorRange, Id, Siting, Track as MatroskaT
 use super::sets::{Avc, Hevc};
 use crate::av1::Unit;
 use crate::coding::{Aac, Bits, Coding, MpegAudio};
-use crate::{Codec, Refusal};
+use crate::{Codec, Refusal, Sound};
 
 /// How long the frames of a sound are, and how many samples it has in a second.
 #[derive(Clone, Copy, Debug)]
@@ -21,6 +22,9 @@ pub(super) struct Sounding {
 
     /// Samples in every frame, if that is the same for all.
     frame: Option<u32>,
+
+    /// Bytes that a sample of every channel takes, if it is not compressed.
+    bytes: Option<NonZeroU32>,
 
     /// Samples that a decoder drops at the start by itself.
     pub(super) skip: u32,
@@ -107,6 +111,7 @@ impl Sounding {
             codec,
             rate: None,
             frame: None,
+            bytes: None,
             skip: 0,
             flac: None,
         };
@@ -140,6 +145,14 @@ impl Sounding {
                 ..sounding
             },
             Codec::Mp3 | Codec::Mp2 | Codec::Mp1 => sounding,
+            Codec::Pcm => {
+                let bytes = audio.channels.checked_mul(track.pcm()?.bytes().into())?;
+                Self {
+                    rate: Some(Sound::whole(audio.rate)?),
+                    bytes: Some(NonZeroU32::new(bytes)?),
+                    ..sounding
+                }
+            }
             _ => return None,
         })
     }
@@ -154,9 +167,10 @@ impl Sounding {
         self.rate.or_else(in_frame).filter(|&rate| rate > 0)
     }
 
-    /// Samples in a frame that starts with these bytes. It takes no more than [`ENOUGH`](Self::ENOUGH).
-    pub(super) fn count(&self, start: &[u8]) -> Option<u32> {
+    /// Samples in a frame of `len` bytes that starts with these. It takes no more than [`ENOUGH`](Self::ENOUGH).
+    pub(super) fn count(&self, start: &[u8], len: u32) -> Option<u32> {
         let in_frame = || match self.codec {
+            Codec::Pcm => Some(len / self.bytes?),
             Codec::Opus => Coding::opus_length(start),
             // One with a wrong checksum may say anything.
             Codec::Flac => {

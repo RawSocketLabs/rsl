@@ -19,7 +19,8 @@ use crate::remux::{FromMp4, Remux, Remuxed};
 use crate::scan::Scan;
 use crate::splice::{FromMatroska, Header, Splice, Spliced};
 use crate::{
-    Action, Container, Error, ErrorKind, Format, Matroska, Mp4, Note, Selection, Source, Stored,
+    Action, Container, Error, ErrorKind, Format, Kind, Matroska, Mp4, Note, Selection, Source,
+    Stored,
 };
 
 /// A new file that is worked out to the last byte and not written yet.
@@ -142,6 +143,38 @@ pub enum Caveat {
 
         /// How long it is.
         length: Duration,
+    },
+
+    /// The source plays nothing for a while: the track starts later than others, or stands still between two frames.
+    /// The new file has silence then, so that everything is where it was.
+    Pause {
+        /// When it starts in the new file.
+        at: Duration,
+
+        /// How long it is.
+        length: Duration,
+    },
+
+    /// Some frames of the source start before the ones before them end. Of what plays twice then, only the first is
+    /// in the new file.
+    Overlaps {
+        /// The track.
+        track: u32,
+
+        /// How many there are.
+        count: u64,
+
+        /// The longest.
+        longest: Duration,
+    },
+
+    /// A track is not in the new file, because that can only have sound.
+    NotSound {
+        /// The track.
+        track: u32,
+
+        /// What it carries.
+        kind: Kind,
     },
 
     /// Everything could be decoded, but the source has a checksum of its sound, and it is that of another. Either was

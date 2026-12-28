@@ -160,6 +160,29 @@ pub struct Sound {
     pub bits: Option<u32>,
 }
 
+impl Setup {
+    /// What to call the codec in a message.
+    pub(crate) fn coding(&self) -> String {
+        match self.codec {
+            Codec::Other => self.stored_name.clone(),
+            codec => format!("{codec} ({})", self.stored_name),
+        }
+    }
+}
+
+impl Sound {
+    /// A rate that is stored as a fraction, if it is none.
+    #[expect(
+        clippy::cast_possible_truncation,
+        clippy::cast_sign_loss,
+        reason = "it is a whole number that fits"
+    )]
+    pub(crate) fn whole(rate: f64) -> Option<u32> {
+        let is_whole = rate.fract() == 0.0 && (1.0..=f64::from(u32::MAX)).contains(&rate);
+        is_whole.then_some(rate as u32)
+    }
+}
+
 /// A point on the timeline of a file.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Moment {

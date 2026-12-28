@@ -186,23 +186,27 @@ impl<To> fmt::Display for Plan<To> {
 }
 
 impl Caveat {
-    /// A line for each, but only for the first few silences, and one for everything that is not copied.
+    /// A line for each, but only for the first few silences and pauses, and one for everything that is not copied.
     fn write_all(all: &[Self], f: &mut fmt::Formatter<'_>) -> fmt::Result {
         let (not_copied, others): (Vec<_>, Vec<_>) = all
             .iter()
             .partition(|caveat| matches!(caveat, Self::NotCopied { .. }));
-        let mut silences = 0;
+        let (mut silences, mut pauses) = (0, 0);
         for caveat in others {
-            if matches!(caveat, Self::Silence { .. }) {
-                silences += 1;
-                if silences > LISTED {
-                    continue;
-                }
+            let count = match caveat {
+                Self::Silence { .. } => &mut silences,
+                Self::Pause { .. } => &mut pauses,
+                _ => &mut 0,
+            };
+            *count += 1;
+            if *count <= LISTED {
+                writeln!(f, "{caveat}")?;
             }
-            writeln!(f, "{caveat}")?;
         }
-        if silences > LISTED {
-            writeln!(f, "silence: {} more times", silences - LISTED)?;
+        for (name, count) in [("silence", silences), ("pause", pauses)] {
+            if count > LISTED {
+                writeln!(f, "{name}: {} more times", count - LISTED)?;
+            }
         }
         let mut names = String::new();
         for caveat in not_copied.iter().take(LISTED) {
@@ -271,6 +275,7 @@ impl Hidden {
 
 /// One line without its end.
 impl fmt::Display for Caveat {
+    #[expect(clippy::too_many_lines, reason = "each kind has its own words")]
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Damaged => f.write_str("damaged: what can't be read of the source is left out"),
@@ -304,6 +309,25 @@ impl fmt::Display for Caveat {
                 "silence: {} at {}, for what is missing or damaged in the source",
                 Time(*length),
                 Time(*at)
+            ),
+            Self::Pause { at, length } => write!(
+                f,
+                "pause: {} at {}, where the source plays nothing either",
+                Time(*length),
+                Time(*at)
+            ),
+            Self::Overlaps {
+                track,
+                count,
+                longest,
+            } => write!(
+                f,
+                "overlaps: {count} in track {track} of up to {}, where only what comes first is kept",
+                Time(*longest)
+            ),
+            Self::NotSound { track, kind } => write!(
+                f,
+                "left out: track {track} ({kind}), as the new file only has sound"
             ),
             Self::OtherSound => f.write_str(
                 "other sound: it is not what the checksum in the source is of, though no frame is damaged",

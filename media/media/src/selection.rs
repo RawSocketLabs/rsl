@@ -179,8 +179,9 @@ impl Source {
         self.all().plan_as(container)
     }
 
-    /// Works out a new file whose sound is decoded, and stored in another way. So far a FLAC file can become a WAV
-    /// file, whose name has to end in `.wav`.
+    /// Works out a new file whose sound is decoded, and stored in another way. So far that is a
+    /// WAV file, whose name has to end in `.wav`, of FLAC or PCM with whole numbers: a FLAC file, or one track of an
+    /// MP4, `QuickTime`, Matroska or `WebM` file. If that has several with sound, [`keep`](Self::keep) says which.
     ///
     /// Every sample is as it was, and nothing is rounded. All frames are decoded here once, without writing
     /// anything, and again when the file is written. So it is known beforehand how long the new file will be, and
@@ -202,7 +203,9 @@ impl Source {
     /// ```
     ///
     /// Where frames are damaged or missing there is silence, so that everything after it stays where it was: see
-    /// [`Caveat::Silence`](crate::Caveat::Silence). If the source has a checksum of its sound and all of it is asked
+    /// [`Caveat::Silence`](crate::Caveat::Silence). There is silence too where the source plays nothing, as before
+    /// sound that starts later than the pictures: see [`Caveat::Pause`](crate::Caveat::Pause). What an edit list
+    /// hides or repeats is hidden or repeated in the new file. If the source has a checksum of its sound and all of it is asked
     /// for, that is checked too: see [`Caveat::OtherSound`](crate::Caveat::OtherSound).
     ///
     /// # Errors
@@ -278,11 +281,14 @@ impl<'a> Selection<'a> {
         Plan::new(self, container)
     }
 
-    /// The same as [`Source::convert`], of what is selected. A range starts and ends at the nearest sample.
+    /// The same as [`Source::convert`], of what is selected. A range starts and ends at the nearest sample. If
+    /// there are pictures it is moved to where they change, as [`Source::range`] says, whether they are selected or
+    /// not. So the sound of a range fits an MP4 cut of the same range.
     ///
     /// # Errors
-    /// If the file is there already, the source is no FLAC file or the name does not end in `.wav`. If nothing
-    /// plays in that time, or too much of the source is damaged. If the source was changed since it was opened. If
+    /// If the file is there already, or the name does not end in `.wav`. If no sound is selected or several tracks
+    /// of it, or it is neither FLAC nor PCM with whole numbers. If nothing plays in that time, or it does so slower
+    /// or faster than it is stored. If too much of the source is damaged, or it was changed since it was opened. If
     /// the sample rate, the sample size or the channels change within the range, as a WAV file can't.
     pub fn convert(&self, to: impl AsRef<Path>) -> Result<Conversion, Error> {
         Conversion::at(self, to.as_ref())

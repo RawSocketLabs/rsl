@@ -23,11 +23,11 @@ use crate::flac_file::{FlacFile, Number, count};
 use crate::plan::Folder;
 
 /// What a WAV file holds.
-struct Wav {
+pub(crate) struct Wav {
     /// The content of its `fmt ` chunk.
-    format: Vec<u8>,
+    pub(crate) format: Vec<u8>,
 
-    data: Vec<u8>,
+    pub(crate) data: Vec<u8>,
 }
 
 impl Wav {
@@ -64,7 +64,7 @@ impl Wav {
 
 /// Writes it, which has to give as much as was said.
 #[track_caller]
-fn written(conversion: &Conversion<Container>) -> Wav {
+pub(crate) fn written(conversion: &Conversion<Container>) -> Wav {
     let mut out = Vec::new();
     conversion.write(&mut out).expect("written");
     assert_eq!(conversion.size(), Some(out.len() as u64));
@@ -72,7 +72,7 @@ fn written(conversion: &Conversion<Container>) -> Wav {
 }
 
 #[track_caller]
-fn converted(source: &Source) -> Conversion<Container> {
+pub(crate) fn converted(source: &Source) -> Conversion<Container> {
     source.convert_as(Container::Wav).expect("it can be done")
 }
 
@@ -101,7 +101,7 @@ fn refusal(clip: &Clip) -> Refusal {
     }
 }
 
-fn silence(at: u64, length: u64) -> Caveat {
+pub(crate) fn silence(at: u64, length: u64) -> Caveat {
     let (at, length) = (millis(at), millis(length));
     Caveat::Silence { at, length }
 }
@@ -825,12 +825,12 @@ fn only_what_is_possible_is_done() {
         matches!(error.kind, ErrorKind::NeedsConversion),
         "{error:?}"
     );
-    let error = source.convert(folder.path("new.wav")).expect_err("AAC");
+    let error = source.convert(folder.path("new.mkv")).expect_err("no WAV");
     assert!(
         matches!(error.kind, ErrorKind::OtherConversion),
         "{error:?}"
     );
-    let expected = "only FLAC files can be converted yet, and only to .wav";
+    let expected = "only .wav files can be made by converting yet";
     assert_eq!(error.kind.to_string(), expected);
 
     let file = FlacFile::new();

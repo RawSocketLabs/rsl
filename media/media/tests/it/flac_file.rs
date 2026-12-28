@@ -24,6 +24,9 @@ pub(crate) struct FlacFile {
     pub(crate) samples: u32,
     pub(crate) md5: [u8; 16],
     pub(crate) channels: u8,
+
+    /// Whether its frames say what rate and depth they have.
+    pub(crate) is_in_frames: bool,
 }
 
 impl FlacFile {
@@ -36,6 +39,7 @@ impl FlacFile {
             samples: 1000,
             md5: [0; 16],
             channels: 1,
+            is_in_frames: true,
         }
     }
 
@@ -84,9 +88,14 @@ impl FlacFile {
             32 => 7,
             bits => panic!("no whole bytes: {bits}"),
         };
+        let (rate, depth) = if self.is_in_frames {
+            (0xD, depth)
+        } else {
+            (0, 0)
+        };
         let layout = u8::try_from(channels.len() - 1).expect("up to eight");
-        // The size of the block and the rate each follow the number, in two bytes.
-        let mut bytes = vec![0xFF, marker, 0x7D];
+        // The size of the block and the rate, if it is there, follow the number in two bytes each.
+        let mut bytes = vec![0xFF, marker, 0x70 + rate];
         bytes.push(layout.shl(4_u32).bitor(depth.shl(1_u32)));
         // As in UTF-8, but numbers can be larger.
         let digit = |place: u32| u8::try_from(number.shr(6 * place) % 64).expect("six bits");
@@ -102,7 +111,9 @@ impl FlacFile {
             bytes.extend((0..more).rev().map(|place| 0x80 + digit(place)));
         }
         bytes.extend((samples - 1).to_be_bytes());
-        bytes.extend(u16::try_from(self.rate).expect("small").to_be_bytes());
+        if self.is_in_frames {
+            bytes.extend(u16::try_from(self.rate).expect("small").to_be_bytes());
+        }
         bytes.push(u8::try_from(remainder(&bytes, 0x07, 8)).expect("eight bits"));
         for channel in channels {
             // Verbatim, and no bits that are always zero.

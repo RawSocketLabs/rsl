@@ -421,7 +421,7 @@ impl<'a> Strip<'a> {
         }
         if let Some(sounding) = &self.sounding {
             let enough = end.min(frame.at + Sounding::ENOUGH);
-            frame.samples = sounding.count(source.get(frame.at..enough)?);
+            frame.samples = sounding.count(source.get(frame.at..enough)?, frame.len);
             let known = self.seen.shortest.into_iter().chain(frame.samples);
             self.seen.shortest = known.min();
         }

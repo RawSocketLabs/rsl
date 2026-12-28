@@ -48,6 +48,9 @@ pub(crate) struct Strip {
 
     /// What `trak` ends with.
     extra: Vec<u8>,
+
+    /// Another entry, and from which run of samples on they are of that.
+    other: Option<(Vec<u8>, usize)>,
 }
 
 #[derive(Clone)]
@@ -173,6 +176,7 @@ impl Strip {
             in_a_row: 1,
             matrix: [0x1_0000, 0, 0, 0x1_0000],
             extra: Vec::new(),
+            other: None,
         }
     }
 
@@ -215,6 +219,18 @@ impl Strip {
         self
     }
 
+    /// Goes on with the samples of another track, and what that says of them.
+    pub(crate) fn followed_by(mut self, other: Self) -> Self {
+        assert_eq!(
+            self.samples.len() % self.in_a_row,
+            0,
+            "they would share a run"
+        );
+        self.other = Some((other.entry, self.samples.len() / self.in_a_row));
+        self.samples.extend(other.samples);
+        self
+    }
+
     /// Ends `trak` with these atoms.
     pub(crate) fn with_extra(mut self, atoms: &[u8]) -> Self {
         self.extra = atoms.to_vec();
@@ -246,7 +262,11 @@ impl Strip {
             tables.extend(table(*b"stss", keys.len(), &keys));
         }
         let in_runs = (1..).zip(samples.chunks(self.in_a_row));
-        let in_runs = in_runs.flat_map(|(run, samples)| [run, small(samples.len()), 1]);
+        let in_runs = in_runs.flat_map(|(run, samples): (u32, &[Sample])| {
+            let others = self.other.as_ref().map_or(usize::MAX, |(_, first)| *first);
+            let is_other = run as usize > others;
+            [run, small(samples.len()), 1 + u32::from(is_other)]
+        });
         tables.extend(table(*b"stsc", places.len(), &in_runs.collect::<Vec<_>>()));
         let sizes: Vec<_> = samples.iter().map(|one| small(one.body.len())).collect();
         let is_even = sizes.iter().all(|size| *size == sizes[0]) && !sizes.is_empty();
@@ -261,7 +281,10 @@ impl Strip {
         let places: Vec<_> = places.iter().map(|&place| small(place)).collect();
         tables.extend(table(*b"stco", places.len(), &places));
 
-        let stsd = atom(*b"stsd", &[&words(&[0, 1])[..], &self.entry].concat());
+        let other = self.other.as_ref().map(|(entry, _)| &entry[..]);
+        let count = words(&[0, 1 + u32::from(other.is_some())]);
+        let stsd = [&count[..], &self.entry, other.unwrap_or_default()].concat();
+        let stsd = atom(*b"stsd", &stsd);
         let dref = [words(&[0, 1]), atom(*b"url ", &words(&[1]))].concat();
         let dinf = atom(*b"dinf", &atom(*b"dref", &dref));
         let stbl = atom(*b"stbl", &[stsd, tables].concat());

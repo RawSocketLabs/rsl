@@ -114,6 +114,18 @@ pub enum ErrorKind {
     #[error("it has no {0} track")]
     NoTrackOf(Kind),
 
+    /// Only sound can be converted, and there is none in what was asked for.
+    #[error("there is no sound in what was asked for")]
+    NoSound,
+
+    /// It has several tracks of sound, or that many were asked for, and the new file can only have one. These are
+    /// their indices.
+    #[error(
+        "it has several tracks of sound, of which a .wav file can only have one: {}",
+        .0.iter().map(u32::to_string).collect::<Vec<_>>().join(", ")
+    )]
+    SeveralTracks(Vec<u32>),
+
     /// No track is all that was asked for.
     #[error("no track is all that was asked for")]
     NothingSelected,
@@ -183,7 +195,7 @@ pub enum ErrorKind {
     NeedsConversion,
 
     /// It can't be converted into that kind of file yet.
-    #[error("only FLAC files can be converted yet, and only to .wav")]
+    #[error("only .wav files can be made by converting yet")]
     OtherConversion,
 }
 
@@ -203,6 +215,18 @@ pub enum Refusal {
     /// parentheses.
     #[error("{0} can't be moved to another kind of file yet")]
     Codec(String),
+
+    /// This codec can't be decoded yet. The name that the source has for it is in parentheses.
+    #[error("{0} can't be converted yet")]
+    Undecoded(String),
+
+    /// The source plays some of it at another speed, or stands still in it.
+    #[error("the source does not play all of it at normal speed")]
+    Speed,
+
+    /// It has more frames than fit in memory, or plays them that often.
+    #[error("it has too many frames")]
+    TooManyFrames,
 
     /// What a decoder of this codec needs before the first frame is missing or damaged.
     #[error("what a decoder needs to start with {0} is missing or damaged")]

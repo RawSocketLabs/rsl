@@ -36,10 +36,10 @@ pub(crate) struct Lane<'a> {
 }
 
 /// An edit and when it is on, on the source's timeline.
-struct Placed {
-    edit: Edit,
-    from: Exact,
-    to: Exact,
+pub(crate) struct Placed {
+    pub(crate) edit: Edit,
+    pub(crate) from: Exact,
+    pub(crate) to: Exact,
 }
 
 /// How a track plays that has a single part, at normal speed.
@@ -129,7 +129,7 @@ impl<'a> Lane<'a> {
     }
 
     /// Takes the first packet whose time is damaged, and all after it, for missing.
-    pub(super) fn end_at_damage(&mut self) {
+    pub(crate) fn end_at_damage(&mut self) {
         let damaged = self.packets().position(|packet| packet.pts.is_none());
         if let Some(place) = damaged {
             self.available = place;
@@ -178,7 +178,7 @@ impl<'a> Lane<'a> {
     }
 
     /// Its edits one after another. A track without any has one that shows all of it.
-    fn placed(&self) -> Option<Vec<Placed>> {
+    pub(crate) fn placed(&self) -> Option<Vec<Placed>> {
         let (first, last) = self.played.unwrap_or_default();
         let clock = self.clock();
         let whole = Edit::Play {

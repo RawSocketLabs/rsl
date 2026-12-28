@@ -1,7 +1,8 @@
 # media
 
 Containers and codecs for audio and video. So far it has the shared types, reads and copies Matroska
-and MP4, describes files of either, makes new files from parts of them, and converts FLAC files to WAV.
+and MP4, describes files of either, makes new files from parts of them, and converts FLAC files and
+tracks of FLAC or PCM to WAV.
 
 > Canonical agent-guidance file; `CLAUDE.md` is a symlink to it. The workspace root
 > [`AGENTS.md`](../AGENTS.md) also applies.
@@ -113,7 +114,8 @@ their own number. A plain player there says which one is on at a time, in the so
 `in_fragments.rs` does the same for files with fragments, and checks what each fragment starts with.
 `remux.rs` builds WebM files, and compares the blocks of a copy with those of its source. `ranges.rs` does so
 for cuts of them, with blocks that hold their own number. `to_wav.rs` converts FLAC files that `flac_file.rs`
-builds, whose samples count up, so that each one tells where it belongs.
+builds, whose samples count up, so that each one tells where it belongs. `tracks_to_wav.rs` puts such frames in
+MP4 and Matroska files, and compares the sound with what a small model of the edit list says.
 
 Run: `cargo test -p media-types -p media-matroska -p media-isobmff -p media-wav -p media-flac -p media -p media-cli`. To add a clip, or to check the dumps, the
 reader and the writer on real files, with ffmpeg (NVENC), mkvmerge and mkvpropedit installed:

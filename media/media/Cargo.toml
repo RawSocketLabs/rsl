@@ -1,7 +1,7 @@
 [package]
 name = "media"
 version = "0.1.0"
-description = "Says what is in media files, cuts and copies them without coding anything anew, and converts FLAC to WAV"
+description = "Says what is in media files, cuts and copies them without coding anything anew, and converts FLAC and PCM to WAV"
 edition.workspace = true
 license.workspace = true
 repository.workspace = true
