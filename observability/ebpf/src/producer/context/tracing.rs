@@ -9,8 +9,14 @@ use super::{
 };
 use crate::Plain;
 use crate::producer::helpers::{fill, size, status};
+use crate::producer::maps::Slot;
 use crate::producer::print::words;
 use crate::producer::raw;
+
+unsafe extern "C" {
+    fn bpf_session_is_return(context: *mut c_void) -> bool;
+    fn bpf_session_cookie(context: *mut c_void) -> *mut u64;
+}
 
 macro_rules! functions {
     (arguments $($kind:ident)*) => {$(
@@ -67,8 +73,31 @@ macro_rules! functions {
             }
         }
     )*};
+    (sessions $($kind:ident)*) => {$(
+        impl Context<'_, $kind> {
+            /// Whether this run is the one at the return of the function.
+            #[inline(always)]
+            #[must_use]
+            pub fn is_return(&self) -> bool {
+                // SAFETY: The function takes the live context.
+                unsafe { bpf_session_is_return(self.handle()) }
+            }
+
+            /// A word that starts at zero and that the run at the return finds
+            /// as the run at the entry left it. Each call of the function has
+            /// its own, so this needs no map to measure how long it took.
+            #[inline(always)]
+            #[must_use]
+            pub fn shared(&self) -> Slot<u64> {
+                // SAFETY: The word belongs to this call of the function while
+                // the program runs, and any bytes are a number.
+                unsafe { Slot::known(bpf_session_cookie(self.handle()).cast()) }
+            }
+        }
+    )*};
 }
 
+functions!(sessions FSession KProbeSession UProbeSession);
 functions!(arguments FEntry FExit FSession ModifyReturn);
 functions!(results FExit FSession);
 functions!(addresses FEntry FExit FSession ModifyReturn KProbe KRetProbe KProbeSession);

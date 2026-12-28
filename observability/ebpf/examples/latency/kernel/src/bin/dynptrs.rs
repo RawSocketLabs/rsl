@@ -485,6 +485,7 @@ struct Key(NonNull<c_void>);
 
 unsafe extern "C" {
     fn bpf_crypto_ctx_create(from: *const c_void, size: u32, error: *mut i32) -> *mut c_void;
+    fn bpf_crypto_ctx_acquire(cipher: *mut c_void) -> *mut c_void;
     fn bpf_crypto_ctx_release(cipher: *mut c_void);
     fn bpf_crypto_encrypt(
         cipher: *const c_void,
@@ -536,7 +537,17 @@ fn make() -> Checked {
     let Some(cipher) = NonNull::new(cipher) else {
         return Err(u64::from(line!()) | u64::from(error.cast_unsigned()) << 32);
     };
-    drop(some!(KEYS.slot(0)).parts().cipher.replace(Cipher(cipher)));
+    let keys = some!(KEYS.slot(0)).parts();
+    drop(keys.cipher.replace(Cipher(cipher)));
+
+    // Own the one in the map a second time.
+    let shared = rcu(|| {
+        let Key(cipher) = keys.cipher.load()?;
+
+        // SAFETY: The section keeps the cipher alive.
+        NonNull::new(unsafe { bpf_crypto_ctx_acquire(cipher.as_ptr()) })
+    });
+    drop(Cipher(some!(shared)));
     Ok(())
 }
 

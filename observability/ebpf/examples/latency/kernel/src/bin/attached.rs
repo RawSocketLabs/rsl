@@ -1,0 +1,374 @@
+//! Call the kernel's functions that only programs at certain hooks may use.
+
+#![no_std]
+#![no_main]
+
+use core::ffi::{c_char, c_void};
+use core::ptr::NonNull;
+
+use rsl_ebpf::producer::context::{
+    BtfTracePoint, CgroupEgress, CgroupSockAddr, Classifier, Context, FSession, Iterator,
+    KProbeSession, SockOps, TcxIngress, Verdict,
+};
+use rsl_ebpf::producer::{
+    Array, KernelPtr, cgroup_connect_unix, cgroup_egress, fentry, field, fsession, iter,
+    kprobe_session, lsm, map, raw, sockops, syscall, task, tc, tcx_ingress, tp_btf,
+};
+
+#[path = "../notes.rs"]
+mod notes;
+
+#[macro_use]
+#[path = "../checks.rs"]
+mod checks;
+
+use checks::{Checked, done};
+use notes::note;
+
+rsl_ebpf::object!(license: "GPL");
+
+type Any = *mut c_void;
+
+unsafe extern "C" {
+    fn bpf_set_dentry_xattr(
+        entry: Any,
+        name: *const c_char,
+        value: *const c_void,
+        flags: i32,
+    ) -> i32;
+    fn bpf_get_dentry_xattr(entry: Any, name: *const c_char, value: *const c_void) -> i32;
+    fn bpf_remove_dentry_xattr(entry: Any, name: *const c_char) -> i32;
+    fn bpf_get_task_exe_file(task: Any) -> Any;
+    fn bpf_put_file(file: Any);
+    fn bpf_path_d_path(path: Any, to: *mut [u64; 2], size: usize) -> i32;
+    fn bpf_real_data_inode(file: Any) -> Any;
+    fn bpf_sock_read_xattr(socket: Any, name: *const c_char, value: *const c_void) -> i32;
+
+    fn bpf_modify_return_test_tp(number: i32) -> i32;
+    fn css_rstat_updated(group: Any, cpu: i32);
+    fn css_rstat_flush(group: Any);
+    fn bpf_sock_destroy(socket: Any) -> i32;
+
+    fn bpf_cast_to_kern_ctx(context: Any) -> Any;
+    fn bpf_dynptr_slice_rdwr(view: *const c_void, offset: u64, copy: Any, size: u64) -> Any;
+    fn bpf_sk_assign_tcp_reqsk(packet: Any, listener: Any, terms: *const Terms, size: i32) -> i32;
+    fn bpf_icmp_send(packet: Any, kind: i32, code: i32) -> i32;
+    fn bpf_sock_addr_set_sun_path(context: Any, path: *const [u8; 12], size: u32) -> i32;
+    fn bpf_sock_ops_enable_tx_tstamp(context: Any, flags: u64) -> i32;
+}
+
+#[map]
+static BUFFER: Array<[u32; 2]> = Array::new(1);
+
+/// A file gets a label, which is read and removed again.
+#[lsm(inode_getxattr, sleepable)]
+fn labels(entry: KernelPtr<u8>, _name: KernelPtr<u8>) -> i32 {
+    done(0, label(entry.address() as Any));
+    0
+}
+
+#[inline(always)]
+fn label(entry: Any) -> Checked {
+    let name = c"security.bpf.rsl".as_ptr();
+    let slot = some!(BUFFER.slot(0));
+    let word = some!(slot.at(0));
+    word.set(77);
+
+    // SAFETY: The hook holds the entry, and the view is as long as its slot.
+    good!(slot.bytes(|view| unsafe {
+        let view = view.as_ptr();
+        code(bpf_set_dentry_xattr(entry, name, view, 0))?;
+        word.set(0);
+        if bpf_get_dentry_xattr(entry, name, view) != 8 {
+            return Err(1);
+        }
+        code(bpf_remove_dentry_xattr(entry, name))?;
+        // ENODATA.
+        if bpf_get_dentry_xattr(entry, name, view) != -61 {
+            return Err(2);
+        }
+        Ok(())
+    }));
+    check!(word.get() == 77);
+    Ok(())
+}
+
+#[inline(always)]
+fn code(result: i32) -> Result<(), i64> {
+    if result < 0 {
+        Err(result.into())
+    } else {
+        Ok(())
+    }
+}
+
+/// Name the program that opens a file, and find the file's data.
+#[lsm(file_post_open, sleepable)]
+fn opened(file: KernelPtr<u8>, _access: i32) -> i32 {
+    done(1, open(file));
+    0
+}
+
+#[inline(always)]
+fn open(file: KernelPtr<u8>) -> Checked {
+    let mut path = [0u64; 2];
+
+    // SAFETY: The program's file is given back once, and its path is inside
+    // of it. The text fits into the buffer.
+    let length = unsafe {
+        let own = some!(NonNull::new(bpf_get_task_exe_file(
+            task::<u8>().address() as Any
+        )));
+        let inside =
+            KernelPtr::<u8>::from_address(own.as_ptr() as u64).at(field!(file.__f_path: [u64; 2]));
+        let length = bpf_path_d_path(inside.address() as Any, &raw mut path, 16);
+        bpf_put_file(own.as_ptr());
+        length
+    };
+    check!(length == 6);
+    check!(path[0] & 0xffff_ffff_ffff == u64::from_ne_bytes(*b"/init\0\0\0"));
+
+    // SAFETY: The hook holds the file.
+    let data = some!(NonNull::new(unsafe {
+        bpf_real_data_inode(file.address() as Any)
+    }));
+    check!(data.as_ptr() as u64 == file.load(field!(file.f_inode: u64)));
+    Ok(())
+}
+
+/// Read what the host wrote at its socket.
+#[lsm(socket_connect, sleepable)]
+fn connecting(socket: KernelPtr<u8>) -> i32 {
+    done(2, marked(socket.address() as Any));
+    0
+}
+
+#[inline(always)]
+fn marked(socket: Any) -> Checked {
+    let slot = some!(BUFFER.slot(0));
+
+    // SAFETY: The hook holds the socket.
+    good!(slot.bytes(|view| unsafe {
+        match bpf_sock_read_xattr(socket, c"user.rsl".as_ptr(), view.as_ptr()) {
+            4 => Ok(()),
+            code => Err(code.into()),
+        }
+    }));
+    check!(some!(slot.at(0)).get() == u32::from_ne_bytes(*b"left"));
+    Ok(())
+}
+
+/// Pass a number from the entry of a function to its return.
+#[fsession(bpf_fentry_test1)]
+fn both(ctx: Context<FSession>, argument: i32) {
+    let shared = ctx.shared();
+    if ctx.is_return() {
+        note(3, shared.get());
+    } else {
+        shared.set(shared.get() + 40 + u64::from(argument.cast_unsigned()));
+    }
+}
+
+#[kprobe_session]
+fn probes(ctx: Context<KProbeSession>) -> Verdict<KProbeSession> {
+    let shared = ctx.shared();
+    if ctx.is_return() {
+        note(4, shared.get());
+    } else {
+        shared.set(shared.get() + 50);
+    }
+    ctx.follow()
+}
+
+/// Reach the tracepoint below.
+#[syscall]
+fn fires() {
+    // SAFETY: The function only passes the number on.
+    let result = unsafe { bpf_modify_return_test_tp(9) };
+    note(5, result.cast_unsigned().into());
+}
+
+#[tp_btf(bpf_trigger_tp)]
+fn fired(_ctx: Context<BtfTracePoint>, number: i32) {
+    note(6, number.cast_unsigned().into());
+}
+
+/// Bring the numbers of the task's cgroup up to date.
+#[fentry(bpf_fentry_test1, sleepable)]
+fn refresh() {
+    done(7, refreshed());
+}
+
+#[inline(always)]
+fn refreshed() -> Checked {
+    // SAFETY: The helper has no arguments, and the current task's group stays
+    // while the task runs in it.
+    unsafe {
+        let group = some!(rsl_ebpf::producer::Cgroup::from_id(
+            raw::get_current_cgroup_id()
+        ));
+        let state = group.pointer().address() as Any;
+        css_rstat_updated(state, raw::get_smp_processor_id().cast_signed());
+        css_rstat_flush(state);
+    }
+    Ok(())
+}
+
+/// End the host's connection.
+#[iter(tcp)]
+fn ends(_ctx: Context<Iterator>, socket: KernelPtr<u8>) {
+    if socket.address() == 0 {
+        return;
+    }
+    let state = socket.load(field!(sock_common.skc_state: u8));
+    let family = socket.load(field!(sock_common.skc_family: u16));
+    if state == 1 && family == 2 {
+        // SAFETY: The iterator holds the socket and its lock.
+        let result = unsafe { bpf_sock_destroy(socket.address() as Any) };
+        note(8, u64::from(result.unsigned_abs()));
+    }
+}
+
+/// Exchange the first bytes of a packet in place.
+#[tc]
+fn slices(ctx: Context<Classifier>) -> Verdict<Classifier> {
+    done(9, slice(&ctx));
+    ctx.pass()
+}
+
+#[inline(always)]
+fn slice(ctx: &Context<Classifier>) -> Checked {
+    let mut copy = [0u32; 2];
+    good!(ctx.bytes(|packet| {
+        // SAFETY: The place is in the packet, or it is the copy, which is as
+        // long as the call says.
+        let place = unsafe {
+            bpf_dynptr_slice_rdwr(packet.as_ptr(), 0, (&raw mut copy).cast(), 8).cast::<u8>()
+        };
+        let Some(place) = NonNull::new(place) else {
+            return Err(1);
+        };
+
+        // SAFETY: As above.
+        unsafe { place.add(1).write_volatile(0xaa) };
+        Ok(())
+    }));
+
+    // The kernel's own form of the packet knows its length too.
+    // SAFETY: This is the live context.
+    let inner = unsafe { bpf_cast_to_kern_ctx(ctx.as_ptr().cast_mut().cast()) };
+    let inner = KernelPtr::<u8>::from_address(inner as u64);
+    check!(inner.load(field!(sk_buff.len: u32)) == ctx.packet_len());
+    Ok(())
+}
+
+/// The kernel's `struct bpf_tcp_req_attrs`.
+#[repr(C)]
+struct Terms {
+    value: u32,
+    echo: u32,
+    segment: u16,
+    scales: [u8; 2],
+    options: [u8; 5],
+    reserved: [u8; 3],
+}
+
+const LISTENER: u16 = 6100;
+
+/// Accept the last packet of a handshake with terms of our own.
+#[tcx_ingress]
+fn accepts(ctx: Context<TcxIngress>) -> Verdict<TcxIngress> {
+    const ACK: u8 = 0x10;
+    let last = ctx.load(36) == Ok(LISTENER.to_be_bytes()) && ctx.load(47) == Ok(ACK);
+    if last && ctx.packet_len() == 14 + 20 + 20 {
+        note(10, accept(&ctx));
+    }
+    ctx.pass()
+}
+
+/// Returns zero, or what failed.
+#[inline(always)]
+fn accept(ctx: &Context<TcxIngress>) -> u64 {
+    let local = 0x7f00_0001u32.to_be();
+    let mut tuple = [local, local, u32::from(LISTENER.to_be()) << 16];
+    let terms = Terms {
+        value: 0,
+        echo: 0,
+        segment: 600,
+        scales: [0; 2],
+        options: [0; 5],
+        reserved: [0; 3],
+    };
+    let packet: Any = ctx.as_ptr().cast_mut().cast();
+
+    // SAFETY: The sizes are those of the values, and the socket is released
+    // once on every way out.
+    unsafe {
+        let socket = raw::skc_lookup_tcp(packet, (&raw mut tuple).cast(), 12, u64::MAX, 0);
+        if socket.is_null() {
+            return 1;
+        }
+        let listener = raw::skc_to_tcp_sock(socket);
+        let result = if listener.is_null() {
+            2
+        } else {
+            bpf_sk_assign_tcp_reqsk(packet, listener, &raw const terms, 20)
+        };
+        raw::sk_release(socket);
+        u64::from(result.unsigned_abs())
+    }
+}
+
+/// Answer a datagram with a report that a filter stopped it.
+#[cgroup_egress]
+fn refuses(ctx: Context<CgroupEgress>) -> Verdict<CgroupEgress> {
+    const UNREACHABLE: i32 = 3;
+    const FILTERED: i32 = 13;
+    if ctx.load(22) == Ok(6101u16.to_be_bytes()) {
+        // SAFETY: This is the live context.
+        let result =
+            unsafe { bpf_icmp_send(ctx.as_ptr().cast_mut().cast(), UNREACHABLE, FILTERED) };
+        note(11, u64::from(result.unsigned_abs()));
+    }
+    ctx.pass()
+}
+
+/// Send a client to another Unix socket.
+#[cgroup_connect_unix]
+fn redirects(ctx: Context<CgroupSockAddr>) -> Verdict<CgroupSockAddr> {
+    let path = *b"/files/there";
+
+    // SAFETY: This is the live context, and the path is as long as the call
+    // says.
+    let result = unsafe {
+        let inner = bpf_cast_to_kern_ctx(ctx.as_ptr().cast_mut().cast());
+        bpf_sock_addr_set_sun_path(inner, &raw const path, 12)
+    };
+    note(12, u64::from(result.unsigned_abs()));
+    ctx.allow()
+}
+
+/// Ask for the times at which Linux handles what a connection sends.
+#[sockops]
+fn times(ctx: Context<SockOps>) {
+    const ACTIVE_ESTABLISHED: u32 = 4;
+    const ACKNOWLEDGED: u32 = 19;
+    const SENT: u32 = 20;
+    const SOL_SOCKET: i32 = 1;
+    const SK_BPF_CB_FLAGS: i32 = 1009;
+    match ctx.operation() {
+        ACTIVE_ESTABLISHED => {
+            let _ = ctx.set_socket_option(SOL_SOCKET, SK_BPF_CB_FLAGS, &1u32);
+        }
+        SENT => {
+            // SAFETY: This is the live context.
+            let result = unsafe {
+                let inner = bpf_cast_to_kern_ctx(ctx.as_ptr().cast_mut().cast());
+                bpf_sock_ops_enable_tx_tstamp(inner, 0)
+            };
+            note(13, u64::from(result.unsigned_abs()));
+        }
+        ACKNOWLEDGED => note(14, 0),
+        _ => {}
+    }
+}

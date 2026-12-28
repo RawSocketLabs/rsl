@@ -4,6 +4,8 @@
 #![no_std]
 #![no_main]
 
+use core::ffi::c_void;
+
 use rsl_ebpf::fields::{Boottime, Realtime};
 use rsl_ebpf::producer::context::{BtfTracePoint, Classifier, Context, FEntry, Verdict};
 use rsl_ebpf::producer::maps::Slot;
@@ -89,6 +91,10 @@ fn expiring() -> Checked {
     Ok(())
 }
 
+unsafe extern "C" {
+    fn bpf_timer_cancel_async(timer: *mut c_void) -> i32;
+}
+
 /// Stop one timer, and leave another for the host to replace.
 #[syscall]
 fn cancel() {
@@ -107,6 +113,17 @@ fn cancelling() -> Checked {
     good!(unwanted(session.idle));
     good!(session.idle.start(50 * MILLISECOND));
     check!(good!(session.idle.cancel()));
+
+    // Without waiting for a function that already runs.
+    let idle = session.idle.as_ptr().cast();
+    good!(unwanted(session.idle));
+    good!(session.idle.start(50 * MILLISECOND));
+
+    // SAFETY: This is a timer that was set up in a map.
+    unsafe {
+        check!(bpf_timer_cancel_async(idle) == 1);
+        check!(bpf_timer_cancel_async(idle) == 0);
+    }
 
     good!(SESSIONS.update(&3, &EMPTY, Update::Any));
     let session = some!(SESSIONS.slot(&3)).parts();

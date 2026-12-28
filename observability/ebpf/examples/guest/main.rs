@@ -4,6 +4,7 @@
 #[cfg(target_arch = "x86_64")]
 mod arenas;
 mod arguments;
+mod attached;
 #[cfg(target_arch = "x86_64")]
 mod batches;
 mod contracts;
@@ -174,6 +175,7 @@ fn run() -> Result<()> {
         ("/kfuncs.o", kfuncs::run),
         ("/resources.o", resources::run),
         ("/schedulers.o", schedulers::run),
+        ("/attached.o", attached::run),
     ] {
         if Path::new(object).try_exists()? {
             run()?;
