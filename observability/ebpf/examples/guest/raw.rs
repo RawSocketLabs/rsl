@@ -183,9 +183,16 @@ fn events(app: &mut App, mut other: App, btf: &Btf<'_>) -> Result<()> {
     app.program("trusted")?.test_run(&frame, &mut [0; 128])?;
     drop(link);
     app.clean("received", 6)?;
-    let sample = events.read()?.ok_or("missing packet")?;
-    assert_eq!(sample.event, 6);
-    assert_eq!(sample.rest[..14], frame[..14]);
+
+    // Linux can receive packets of its own meanwhile, such as those that
+    // look for IPv6 routers.
+    loop {
+        let sample = events.read()?.ok_or("missing packet")?;
+        assert_eq!(sample.event, 6);
+        if sample.rest[..14] == frame[..14] {
+            break;
+        }
+    }
     while events.read()?.is_some() {}
 
     let program = other.object.program_mut("passed");
