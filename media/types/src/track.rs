@@ -114,6 +114,48 @@ impl Edit {
             | Self::Scaled { start, .. } => Some(start),
         }
     }
+
+    /// How long it lasts as presented, or `None` when it runs to the end of the track.
+    #[must_use]
+    pub const fn length(&self) -> Option<Span> {
+        match *self {
+            Self::Empty(length) | Self::Hold { length, .. } => Some(length),
+            Self::Play { length, .. } | Self::Scaled { length, .. } => length,
+        }
+    }
+
+    /// The same edit from another packet time on, if it presents anything.
+    #[must_use]
+    pub const fn with_start(self, start: i64) -> Self {
+        match self {
+            Self::Empty(length) => Self::Empty(length),
+            Self::Hold { length, .. } => Self::Hold { at: start, length },
+            Self::Play { length, .. } => Self::Play { start, length },
+            Self::Scaled { length, rate, .. } => Self::Scaled {
+                start,
+                length,
+                rate,
+            },
+        }
+    }
+
+    /// The same edit, lasting this long as presented.
+    #[must_use]
+    pub const fn with_length(self, length: Span) -> Self {
+        match self {
+            Self::Empty(_) => Self::Empty(length),
+            Self::Hold { at, .. } => Self::Hold { at, length },
+            Self::Play { start, .. } => Self::Play {
+                start,
+                length: Some(length),
+            },
+            Self::Scaled { start, rate, .. } => Self::Scaled {
+                start,
+                length: Some(length),
+                rate,
+            },
+        }
+    }
 }
 
 /// What a container did to codec frames before storing them.

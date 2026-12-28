@@ -329,11 +329,18 @@ fn a_half_tick_rounds_away_from_zero() {
 }
 
 #[test]
-fn an_edit_at_another_speed_says_where_it_starts() {
+fn an_edit_at_another_speed_says_where_it_starts_and_how_long_it_lasts() {
     let edit = Edit::Scaled {
         start: 90,
         length: None,
         rate: -65_536,
     };
-    assert_eq!(edit.start(), Some(90));
+    assert_eq!((edit.start(), edit.length()), (Some(90), None));
+    let second = Span::new(1, Clock::per_second(1));
+    let limited = edit.with_length(second);
+    assert_eq!(limited.length(), Some(second));
+    assert_eq!(limited.start(), Some(90), "nothing else is changed");
+    let wait = Span::new(3, Clock::per_second(2));
+    let edit = Edit::Empty(wait);
+    assert_eq!((edit.start(), edit.length()), (None, Some(wait)));
 }
