@@ -14,10 +14,13 @@ use std::time::{Duration, Instant};
 
 use rsl_ebpf::Plain;
 use rsl_ebpf::btf::Btf;
+use rsl_ebpf::globals::Globals;
+use rsl_ebpf::image::Image;
 use rsl_ebpf::loader::{
-    Array, BloomFilter, CpuMap, Descriptors, DeviceMap, HashMap, PerCpuArray, PerCpuHashMap,
+    Array, BloomFilter, CpuMap, Descriptors, DeviceMap, Error, HashMap, PerCpuArray, PerCpuHashMap,
     PerfArray, ProgramTable, Queue, Storage, Update, take,
 };
+use rsl_ebpf::maps::Layout;
 use rsl_ebpf::maps::Prefix;
 use rsl_ebpf::program::{Counter, Hook, Link, XdpMode};
 
@@ -55,7 +58,7 @@ fn observe(app: &mut App, name: &str, slot: u32) -> Result<()> {
 pub(super) fn run() -> Result<()> {
     let loopback = enable(c"lo")?;
     cgroups()?;
-    let mut app = App::open("maps")?;
+    let mut app = placed()?;
     hashes(&mut app)?;
     arrays(&mut app)?;
     lines(&mut app)?;
@@ -69,6 +72,36 @@ pub(super) fn run() -> Result<()> {
     servers(&mut app)?;
     targets(&mut app, loopback)?;
     batches::run()
+}
+
+/// Load the maps, one of them on a chosen NUMA node. The guest has one node.
+fn placed() -> Result<App> {
+    let bytes = fs::read("/maps.o")?;
+    let mut plan = Image::parse(&bytes)?.bind(&Globals::default())?;
+    plan.map_numa_node("HASH", 9)?;
+    let Err(Error::Map { name, source }) = plan.load() else {
+        return Err("Linux took a NUMA node that is not there".into());
+    };
+    assert_eq!((&*name, &*source.log), ("HASH", "Invalid numa_node."));
+    writeln!(io::stdout(), "refused a map: {source}")?;
+    assert!(plan.map_numa_node("HASH", u32::MAX).is_err());
+    plan.map_numa_node("HASH", 0)?;
+    let app = App::load("maps", &plan)?;
+    let layout = app.object.map("HASH").ok_or("no HASH")?.spec().layout;
+    assert_eq!(layout.flags & 4, 4, "BPF_F_NUMA_NODE");
+
+    // Generated bindings compare the declaration, which has no node.
+    let declared = Layout {
+        flags: layout.flags & !4,
+        ..layout
+    };
+    app.object.check_map("HASH", declared)?;
+    let other = Layout {
+        flags: declared.flags ^ 1,
+        ..declared
+    };
+    assert!(app.object.check_map("HASH", other).is_err());
+    Ok(app)
 }
 
 /// Add the entry that the program expects, and look at the ones it left.
@@ -120,6 +153,22 @@ fn hashes(app: &mut App) -> Result<()> {
     split.delete(&1)?;
     assert_eq!(split.next_key(None)?, Some(9));
     assert_eq!(split.next_key(Some(&9))?, None);
+    for map in [&split, &recent] {
+        map.update_on(&12, 1, &7)?;
+        assert_eq!((map.get(&12)?, map.get_on(&12, 1)?), (vec![0, 7], 7));
+        map.fill(&12, &8)?;
+        assert_eq!(map.get(&12)?, [8, 8]);
+        assert!(map.get_on(&12, 2).is_err());
+        map.delete(&12)?;
+    }
+
+    // Linux rounds these values up to eight bytes when it copies them all.
+    let threes: PerCpuHashMap<u32, [u32; 3]> = take(&mut app.object, "THREES")?;
+    threes.fill(&1, &[1, 2, 3])?;
+    threes.update_on(&1, 0, &[4, 5, 6])?;
+    assert_eq!(threes.get(&1)?, [[4, 5, 6], [1, 2, 3]]);
+    assert_eq!(threes.get_on(&1, 1)?, [1, 2, 3]);
+    threes.delete(&1)?;
     Ok(())
 }
 
@@ -137,6 +186,11 @@ fn arrays(app: &mut App) -> Result<()> {
     assert_eq!(seen, [6, 60]);
     tally.set(0, &vec![5; tally.cpus().len()])?;
     assert_eq!(tally.get(0)?, [5, 5]);
+    tally.set_on(0, 1, &6)?;
+    assert_eq!((tally.get(0)?, tally.get_on(0, 1)?), (vec![5, 6], 6));
+    tally.fill(0, &5)?;
+    assert_eq!(tally.get(0)?, [5, 5]);
+    assert!(tally.set_on(0, 2, &0).is_err());
     let sum: u64 = scratch.get(0)?.iter().map(|values| values[127]).sum();
     assert_eq!(sum, 9);
     Ok(())

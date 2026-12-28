@@ -9,6 +9,9 @@ use super::{MapData, Update, cpus, impl_map, slot_bound};
 use crate::Plain;
 use crate::sys::{self, invalid};
 
+/// Store one value for all CPUs (`BPF_F_ALL_CPUS`).
+const ALL_CPUS: u64 = 1 << 4;
+
 /// Values of all CPUs, as Linux packs them.
 #[derive(Debug)]
 pub(super) struct Packed {
@@ -53,6 +56,15 @@ impl Packed {
             value: self.stride * self.cpus.len(),
             room: self.stride * self.slots,
         }
+    }
+
+    /// Flags to use the value of this CPU alone (`BPF_F_CPU`). Before 7.3,
+    /// Linux does not notice a CPU in a gap of the possible ones.
+    fn one(&self, cpu: u32) -> io::Result<u64> {
+        self.cpus
+            .binary_search(&cpu)
+            .map(|_| u64::from(cpu) << 32 | 1 << 3)
+            .map_err(|_| invalid("CPU is not possible on this machine"))
     }
 
     /// Room for every CPU that the kernel can use, whatever `/sys` says.
@@ -101,6 +113,32 @@ impl Packed {
 
         // SAFETY: As for `lookup`.
         unsafe { sys::update(map.as_fd(), key, &bytes, mode as u64) }
+    }
+
+    fn lookup_on<V: Plain>(&self, map: &MapData, key: &[u8], cpu: u32) -> io::Result<V> {
+        let place = self.one(cpu)?;
+        let mut bytes = vec![0; self.width];
+
+        // SAFETY: The callers checked a per-CPU kind and the key. With a flag
+        // for one CPU, Linux copies one value without rounding its width.
+        // Versions without the flag refuse it before they copy.
+        unsafe { sys::lookup(map.as_fd(), key, &mut bytes, place) }?;
+        Ok(V::decode(&bytes).expect("checked width"))
+    }
+
+    fn update_on<V: Plain>(
+        &self,
+        map: &MapData,
+        key: &[u8],
+        value: &V,
+        place: u64,
+    ) -> io::Result<()> {
+        let mut bytes = self.buffer();
+        bytes[..self.width].copy_from_slice(value.as_bytes());
+
+        // SAFETY: As for `lookup`. Linux reads the first value only, but
+        // versions without the flags read all of them before they refuse.
+        unsafe { sys::update(map.as_fd(), key, &bytes, place) }
     }
 }
 
@@ -171,6 +209,38 @@ impl<V: Plain> PerCpuArray<V> {
     pub fn set(&self, index: u32, values: &[V]) -> io::Result<()> {
         let key = self.map.index(index)?;
         self.packed.update(&self.map, &key, values, Update::Any)
+    }
+
+    /// Copy the value of one CPU. Needs Linux 7.0 or later.
+    ///
+    /// # Errors
+    ///
+    /// Returns index and kernel lookup errors, also for a CPU that this
+    /// machine cannot have.
+    pub fn get_on(&self, index: u32, cpu: u32) -> io::Result<V> {
+        self.packed
+            .lookup_on(&self.map, &self.map.index(index)?, cpu)
+    }
+
+    /// Replace the value of one CPU. Needs Linux 7.0 or later.
+    ///
+    /// # Errors
+    ///
+    /// As for [`get_on`](Self::get_on).
+    pub fn set_on(&self, index: u32, cpu: u32, value: &V) -> io::Result<()> {
+        let place = self.packed.one(cpu)?;
+        self.packed
+            .update_on(&self.map, &self.map.index(index)?, value, place)
+    }
+
+    /// Store the same value for every CPU. Needs Linux 7.0 or later.
+    ///
+    /// # Errors
+    ///
+    /// Returns index and kernel update errors.
+    pub fn fill(&self, index: u32, value: &V) -> io::Result<()> {
+        self.packed
+            .update_on(&self.map, &self.map.index(index)?, value, ALL_CPUS)
     }
 
     /// Copy the values of all CPUs at every index, many with each system call.
@@ -268,6 +338,41 @@ impl<K: Plain, V: Plain> PerCpuHashMap<K, V> {
     /// Returns kernel update errors, and rejects another number of values.
     pub fn update(&self, key: &K, values: &[V], mode: Update) -> io::Result<()> {
         self.packed.update(&self.map, key.as_bytes(), values, mode)
+    }
+
+    /// Copy the value of one CPU. Needs Linux 7.0 or later.
+    ///
+    /// # Errors
+    ///
+    /// Returns missing-key and kernel lookup errors, also for a CPU that this
+    /// machine cannot have.
+    pub fn get_on(&self, key: &K, cpu: u32) -> io::Result<V> {
+        self.packed.lookup_on(&self.map, key.as_bytes(), cpu)
+    }
+
+    /// Insert or replace the value of one CPU. In a new entry, the other CPUs
+    /// start with zeros. Linux makes no new entries in cgroup storage. Needs
+    /// Linux 7.0 or later.
+    ///
+    /// # Errors
+    ///
+    /// Returns kernel update errors, also for a CPU that this machine cannot
+    /// have.
+    pub fn update_on(&self, key: &K, cpu: u32, value: &V) -> io::Result<()> {
+        let place = self.packed.one(cpu)?;
+        self.packed
+            .update_on(&self.map, key.as_bytes(), value, place)
+    }
+
+    /// Insert or replace an entry with the same value for every CPU. Linux
+    /// makes no new entries in cgroup storage. Needs Linux 7.0 or later.
+    ///
+    /// # Errors
+    ///
+    /// Returns kernel update errors.
+    pub fn fill(&self, key: &K, value: &V) -> io::Result<()> {
+        self.packed
+            .update_on(&self.map, key.as_bytes(), value, ALL_CPUS)
     }
 
     /// Fetch a key, starting at `None`. Mutation can restart a walk.

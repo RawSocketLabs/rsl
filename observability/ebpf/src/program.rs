@@ -41,13 +41,33 @@ pub use userspace::{Probe, ProbeFile, ProbeScope, Usdt};
 /// Kernel refusal with bounded diagnostics. Verifier output can contain
 /// program details. Apply application logging policy before forwarding it.
 #[derive(Debug, thiserror::Error)]
-#[error("{source} {log}")]
+#[error("{source}{}{log}", if log.is_empty() { "" } else { " " })]
 pub struct Rejection {
     /// Original Linux error, even if the diagnostic retry also fails.
     pub source: io::Error,
 
     /// Up to 256 KiB from the verifier. Empty for errors without a log.
     pub log: String,
+}
+
+impl From<io::Error> for Rejection {
+    fn from(source: io::Error) -> Self {
+        Self {
+            source,
+            log: String::new(),
+        }
+    }
+}
+
+/// Keeps the Linux error itself if there is no log to add.
+impl From<Rejection> for io::Error {
+    fn from(rejection: Rejection) -> Self {
+        if rejection.log.is_empty() {
+            rejection.source
+        } else {
+            Self::new(rejection.source.kind(), rejection)
+        }
+    }
 }
 
 /// Program lifecycle failure.

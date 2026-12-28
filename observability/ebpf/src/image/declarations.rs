@@ -224,6 +224,7 @@ fn definition(bytes: &[u8], little: bool) -> Result<(Map, bool), Error> {
             layout: inner.layout,
             types: inner.types,
             extra: inner.extra,
+            numa_node: inner.numa_node,
             fields: Fields::NONE,
         });
     }
@@ -284,6 +285,7 @@ fn typed_fields(btf: &Btf<'_>, definition: btf::Aggregate<'_>, outer: bool) -> R
                 layout: inner.layout,
                 types: inner.types,
                 extra: inner.extra,
+                numa_node: inner.numa_node,
                 fields: Fields::NONE,
             });
             continue;
@@ -303,6 +305,7 @@ fn typed_fields(btf: &Btf<'_>, definition: btf::Aggregate<'_>, outer: bool) -> R
             b"type" => layout.kind = ty.array()?.1,
             b"max_entries" => layout.max_entries = ty.array()?.1,
             b"map_flags" => layout.flags = ty.array()?.1,
+            b"numa_node" => map.numa_node = ty.array()?.1,
             b"map_extra" => map.extra = ty.array()?.1.into(),
             b"pinning" => match ty.array()?.1 {
                 0 => {}

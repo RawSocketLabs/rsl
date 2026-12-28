@@ -30,6 +30,8 @@ struct {
     TYPE(key, u32);
     TYPE(value, u64);
     UINT(max_entries, 8);
+    UINT(map_flags, 4);
+    UINT(numa_node, 0);
 } ITEMS SEC(".maps");
 
 struct {

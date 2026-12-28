@@ -798,6 +798,7 @@ mod tests {
             layout: layout(2, 4),
             types: [0; 2],
             extra: 0,
+            numa_node: 0,
             fields,
         });
         maps.insert("B".into(), outer);

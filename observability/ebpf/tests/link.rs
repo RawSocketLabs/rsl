@@ -332,12 +332,13 @@ fn typed_map(last: &str, symbol: Option<u64>) -> Vec<u8> {
     // LLVM has left both the section size and variable offset at zero.
     types.extend(words(&[name(".maps"), (15 << 24) | 1, 0, 10, 0, 32]));
     // IDs 12 to 14 are an inner map and an empty array of pointers to it.
-    types.extend(words(&[0, (4 << 24) | 4, 32]));
+    types.extend(words(&[0, (4 << 24) | 5, 40]));
     for (field, id, bit) in [
         ("type", 6, 0),
         ("key", 4, 64),
         ("value", 3, 128),
         ("map_extra", 8, 192),
+        ("numa_node", 6, 256),
     ] {
         types.extend(words(&[name(field), id, bit]));
     }
@@ -394,8 +395,12 @@ fn typed_maps_carry_a_parameter_and_the_shape_of_inner_maps() {
         Image::parse(&bytes).unwrap().inventory().unwrap().maps["VALUES"]
     };
     assert_eq!((map("map_extra").extra, map("map_extra").inner), (16, None));
+    assert_eq!(
+        (map("numa_node").numa_node, map("numa_node").extra),
+        (16, 0)
+    );
     let inner = map("values").inner.unwrap();
-    assert_eq!(inner.extra, 16);
+    assert_eq!((inner.extra, inner.numa_node), (16, 2));
     assert_eq!(
         inner.layout,
         rsl_ebpf::maps::Layout {

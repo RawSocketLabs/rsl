@@ -468,7 +468,8 @@ for display. Track identity by the chosen path, installation and live ID.
 1. Set `map_pin_path` on explicit maps. A retained map must match type,
    key and value widths, flags, capacity and the places of timers, locks,
    lists and pointers. Change `map_max_entries` before loading if the intended
-   capacity differs. Internal data maps are private to the load.
+   capacity differs. Linux does not tell the NUMA node of a map, so an
+   existing pin may be on another one. Internal data maps are private to the load.
 2. The loader creates or opens all maps before publishing new pins.
    Failure partway through publication attempts to remove only pins from
    this load that still refer to the same map. Existing pins stay in place.
@@ -494,7 +495,9 @@ offsets from the [Linux BPF UAPI](https://github.com/torvalds/linux/blob/v7.3/in
 Verification tries once without logging. For a verifier-related rejection
 it retries with a bounded 256 KiB log. Keep the original error, inspect
 `Rejection::log` locally and apply the application's disclosure policy.
-Verifier diagnostics can include program details.
+Verifier diagnostics can include program details. A map that Linux 7.2 or
+later refuses as invalid is created once more with a 1 KiB log, which
+`loader::Error::Map` carries. Older versions leave that log empty.
 
 ## Diagnosing a run
 

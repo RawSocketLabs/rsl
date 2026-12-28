@@ -67,6 +67,10 @@ therefore return byte arrays, such as `HashMap<[u8; 4], [u8; 8]>`. Call
 `typed()` to name your types. It compares the widths again.
 A per-CPU array with values of eight bytes comes back as `PerCpuCounters`,
 which can add up the CPUs. Call `typed::<u64>()` there to set values.
+On Linux 7.0 or later, `get_on` and `set_on` use the value of one CPU, and
+`fill` stores the same value for all of them.
+
+`Prepared::map_numa_node` puts a map into the memory of one NUMA node.
 
 ```rust,no_run
 # #[cfg(feature = "loader")]

@@ -78,15 +78,49 @@ impl<const N: usize> Buffer<N> {
     /// The contract of `call` applies. Success must return a fresh FD.
     unsafe fn open(&mut self, command: u32) -> io::Result<OwnedFd> {
         // SAFETY: The caller selected an FD-returning command.
-        let fd = unsafe { OwnedFd::from_raw_fd(self.call(command)?) };
+        unsafe { owned(self.call(command)?) }
+    }
 
-        // Optional descriptors in bpf_attr use zero for none. A process that
-        // closed its standard input can get it, and a clone starts at three.
-        if fd.as_raw_fd() == 0 {
-            fd.try_clone()
-        } else {
-            Ok(fd)
-        }
+    /// Like [`open`](Self::open), with the attributes that all commands share.
+    ///
+    /// # Safety
+    /// As for `open`. The contract of `call` applies to `common` too.
+    unsafe fn open_with<const M: usize>(
+        &mut self,
+        command: u32,
+        common: &mut Buffer<M>,
+    ) -> io::Result<OwnedFd> {
+        // SAFETY: The command-specific contract is delegated to the caller.
+        let result = unsafe {
+            libc::syscall(
+                libc::SYS_bpf,
+                command,
+                self.0.as_mut_ptr(),
+                N,
+                common.0.as_mut_ptr(),
+                M,
+            )
+        };
+
+        // SAFETY: The caller selected an FD-returning command.
+        unsafe { owned(syscall_result(result)?) }
+    }
+}
+
+/// Take a new descriptor.
+///
+/// # Safety
+/// Nothing else owns it.
+unsafe fn owned(fd: RawFd) -> io::Result<OwnedFd> {
+    // SAFETY: The caller passes a fresh descriptor.
+    let fd = unsafe { OwnedFd::from_raw_fd(fd) };
+
+    // Optional descriptors in bpf_attr use zero for none. A process that
+    // closed its standard input can get it, and a clone starts at three.
+    if fd.as_raw_fd() == 0 {
+        fd.try_clone()
+    } else {
+        Ok(fd)
     }
 }
 
@@ -206,7 +240,7 @@ pub(crate) fn create(
     btf: Option<&OwnedFd>,
     inner: Option<BorrowedFd<'_>>,
     token: Option<BorrowedFd<'_>>,
-) -> io::Result<OwnedFd> {
+) -> Result<OwnedFd, Rejection> {
     let mut attr = Buffer([0; 80]);
     let layout = map.layout;
     attr.put(0, layout.kind);
@@ -217,6 +251,7 @@ pub(crate) fn create(
     if let Some(inner) = inner {
         attr.fd(20, inner);
     }
+    attr.put(24, map.numa_node);
     attr.name(28, name);
     attr.put64(64, map.extra);
     attr.token(16, 76, token);
@@ -231,7 +266,31 @@ pub(crate) fn create(
     }
 
     // SAFETY: BPF_MAP_CREATE uses scalar attributes and returns a new FD.
-    unsafe { attr.open(0) }
+    unsafe { attr.open(0) }.or_else(|source| explained(&mut attr, source))
+}
+
+/// Create a map again, after `source`, to learn from Linux what is wrong with
+/// it. Versions before 7.2 refuse the question, which leaves the log empty.
+fn explained(attr: &mut Buffer<80>, source: io::Error) -> Result<OwnedFd, Rejection> {
+    // BPF_MAP_CREATE with the flag BPF_COMMON_ATTRS.
+    const LOGGED: u32 = 1 << 16;
+    if source.raw_os_error() != Some(libc::EINVAL) {
+        return Err(source.into());
+    }
+
+    // struct bpf_common_attr.
+    let mut log = [0; 1024];
+    let mut common = Buffer([0; 24]);
+    common.put64(0, log.as_mut_ptr() as u64);
+    common.put(8, length(log.len())?);
+    common.put(12, 1);
+
+    // SAFETY: Linux reads both initialized buffers and writes to the live log
+    // and to how long it is. Success returns a new descriptor.
+    unsafe { attr.open_with(LOGGED, &mut common) }.map_err(|_| Rejection {
+        source,
+        log: text(&log),
+    })
 }
 
 /// A map whose one value is a structure of kernel callbacks. Without `link`,
@@ -412,11 +471,16 @@ fn verified(mut load: impl FnMut(&mut [u8]) -> io::Result<OwnedFd>) -> Result<Ow
     if let Ok(fd) = load(&mut log) {
         return Ok(fd);
     }
-    let end = log.iter().position(|&b| b == 0).unwrap_or(log.len());
     Err(Rejection {
         source,
-        log: String::from_utf8_lossy(&log[..end]).trim_end().to_owned(),
+        log: text(&log),
     })
+}
+
+/// What Linux wrote to a log, up to the first NUL.
+fn text(log: &[u8]) -> String {
+    let end = log.iter().position(|&b| b == 0).unwrap_or(log.len());
+    String::from_utf8_lossy(&log[..end]).trim_end().to_owned()
 }
 
 pub(crate) fn load_types(

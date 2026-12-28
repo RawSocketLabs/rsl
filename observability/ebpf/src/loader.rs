@@ -28,8 +28,10 @@ use std::sync::Arc;
 
 use crate::btf::Btf;
 use crate::fields::{FieldKind, Fields};
-use crate::image::{Inner, Map, MapSection, Prepared, Structure, fields_of, follows_addresses};
-use crate::maps::Capacity;
+use crate::image::{
+    Inner, Map, MapSection, NUMA_NODE, Prepared, Structure, fields_of, follows_addresses,
+};
+use crate::maps::{Capacity, Layout};
 use crate::producer::object;
 use crate::program::{Program, Rejection};
 use crate::sys;
@@ -75,14 +77,15 @@ pub enum Error {
     #[error("loading object BTF: {0}")]
     Btf(#[source] Rejection),
 
-    /// Creation, reuse, initialization or pinning failed.
+    /// Creation, reuse, initialization or pinning failed. Linux 7.2 and later
+    /// can say in the log what is wrong with a new map.
     #[error("opening map {name}: {source}")]
     Map {
         /// Logical map name.
         name: String,
 
         /// Kernel or layout error.
-        source: io::Error,
+        source: Rejection,
     },
 
     /// Generated bindings could not take a map from the loaded object.
@@ -140,20 +143,21 @@ impl Object {
     }
 
     /// Check the kind, widths and flags of an opened map against an
-    /// object declaration before taking it. Capacity can be overridden
-    /// by the loader. The handle stays in the object on either outcome.
+    /// object declaration before taking it. Capacity and NUMA node can be
+    /// overridden by the loader. The handle stays in the object on either
+    /// outcome.
     ///
     /// # Errors
     ///
     /// Reports absent maps and the first incompatible property.
-    pub fn check_map<'a>(
-        &self,
-        name: &'a str,
-        declaration: crate::maps::Layout,
-    ) -> Result<(), TakeError<'a>> {
+    pub fn check_map<'a>(&self, name: &'a str, declaration: Layout) -> Result<(), TakeError<'a>> {
         let map = self.map(name).ok_or(TakeError::Missing(name))?;
-        declaration
-            .check(map.spec().layout, Capacity::Existing)
+        let anywhere = |layout: Layout| Layout {
+            flags: layout.flags & !NUMA_NODE,
+            ..layout
+        };
+        anywhere(declaration)
+            .check(anywhere(map.spec().layout), Capacity::Existing)
             .map_err(|e| TakeError::Invalid(name, io::Error::new(io::ErrorKind::InvalidData, e)))
     }
 
@@ -173,7 +177,7 @@ impl Object {
     pub fn inner_map<'a>(&self, name: &'a str) -> Result<MapData, TakeError<'a>> {
         let inner = self.inner.get(name).ok_or(TakeError::Missing(name))?;
         inner_map(inner, self.types(), self.token())
-            .map_err(|error| TakeError::Invalid(name, error))
+            .map_err(|error| TakeError::Invalid(name, error.into()))
     }
 
     /// Borrow a program by ELF symbol.
@@ -254,10 +258,10 @@ pub fn take<'a, M: TryFrom<MapData, Error = io::Error>>(
     Ok(typed)
 }
 
-fn map_error(name: &str, source: io::Error) -> Error {
+fn map_error(name: &str, source: impl Into<Rejection>) -> Error {
     Error::Map {
         name: name.into(),
-        source,
+        source: source.into(),
     }
 }
 
@@ -265,13 +269,14 @@ fn inner_map(
     inner: &Inner,
     btf: Option<&OwnedFd>,
     token: Option<BorrowedFd<'_>>,
-) -> io::Result<MapData> {
+) -> Result<MapData, Rejection> {
     let map = Map {
         types: inner.types,
         extra: inner.extra,
+        numa_node: inner.numa_node,
         ..Map::new(inner.layout, MapSection::Maps)
     };
-    MapData::from_fd(sys::create("", &map, btf, None, token)?)
+    Ok(MapData::from_fd(sys::create("", &map, btf, None, token)?)?)
 }
 
 /// The timers, locks and other parts of Linux that a map must have. A C object has them
@@ -365,7 +370,7 @@ fn instantiate(
     name: &str,
     mut declaration: Map,
     btf: Option<&OwnedFd>,
-) -> io::Result<(MapData, bool)> {
+) -> Result<(MapData, bool), Rejection> {
     let token = plan.token.as_ref().map(AsFd::as_fd);
 
     // A program writes its events into the buffer of its own CPU. Only the
@@ -391,7 +396,7 @@ fn instantiate(
                 return Ok((map, false));
             }
             Err(error) if error.kind() == io::ErrorKind::NotFound => {}
-            Err(error) => return Err(error),
+            Err(error) => return Err(error.into()),
         }
     }
     let example = declaration
@@ -426,7 +431,8 @@ impl Prepared<'_> {
     ///
     /// Callers serialize changes to pin paths. Existing pins must match
     /// type, widths, flags, capacity and the places of timers, locks, work
-    /// and pointers. A map with a list, a tree or a pointer to an object of a
+    /// and pointers. Linux does not tell the NUMA node of a map, so only its
+    /// presence is compared. A map with a list, a tree or a pointer to an object of a
     /// program works only with the object file that created it, and all such
     /// maps have to come from one load. The chosen path establishes map
     /// identity. Validate the meaning of retained data separately.

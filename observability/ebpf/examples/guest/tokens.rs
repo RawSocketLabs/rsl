@@ -250,7 +250,7 @@ fn this_process() -> Result<OwnedFd> {
 fn refused(plan: &Prepared<'_>) -> bool {
     let error = match plan.load() {
         Err(Error::Btf(rejection)) => rejection.source,
-        Err(Error::Map { source, .. }) => source,
+        Err(Error::Map { source, .. }) => source.source,
         _ => return false,
     };
     error.kind() == io::ErrorKind::PermissionDenied

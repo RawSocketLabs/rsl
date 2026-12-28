@@ -659,6 +659,25 @@ impl<'data> Prepared<'data> {
         Ok(self)
     }
 
+    /// Take the memory of a map from this NUMA node on subsequent loads.
+    /// Linux refuses that for some kinds, among them hash maps and arrays
+    /// with a value for each CPU, arenas, and storage on sockets, threads,
+    /// inodes and cgroups. An existing pin is opened wherever it is.
+    ///
+    /// # Errors
+    ///
+    /// Rejects absent and internal maps, and `u32::MAX`, which means no node
+    /// to Linux. The kernel checks every other node.
+    pub fn map_numa_node(&mut self, name: &str, node: u32) -> Result<&mut Self, Error> {
+        if node == u32::MAX {
+            return Err(Error::Invalid("NUMA node"));
+        }
+        let map = self.configurable(name)?;
+        map.layout.flags |= NUMA_NODE;
+        map.numa_node = node;
+        Ok(self)
+    }
+
     /// Require a compatible pin or create a new pin at this path.
     ///
     /// Reusing a map with timers, locks or work needs `CAP_SYS_ADMIN`, because
@@ -689,6 +708,9 @@ impl<'data> Prepared<'data> {
         self
     }
 }
+
+/// The creation parameters name a NUMA node (`BPF_F_NUMA_NODE`).
+pub(crate) const NUMA_NODE: u32 = 1 << 2;
 
 /// Where a map was declared.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -728,6 +750,10 @@ pub struct Map {
     /// Bloom filter. Zero for most kinds.
     pub extra: u64,
 
+    /// NUMA node for the memory of the map. Linux looks at it only with
+    /// `BPF_F_NUMA_NODE` in the flags of the layout.
+    pub numa_node: u32,
+
     /// Timers, locks and work in each value, which the loader describes to
     /// Linux. A C declaration has them in its value type instead.
     pub fields: Fields,
@@ -745,6 +771,7 @@ impl Map {
             types: [0; 2],
             pin_by_name: false,
             extra: 0,
+            numa_node: 0,
             fields: Fields::NONE,
             inner: None,
         }
@@ -763,6 +790,9 @@ pub struct Inner {
 
     /// Parameter of the kind, as for [`Map::extra`].
     pub extra: u64,
+
+    /// NUMA node, as for [`Map::numa_node`].
+    pub numa_node: u32,
 
     /// Timers, locks and work in each value, as for [`Map::fields`].
     pub fields: Fields,
