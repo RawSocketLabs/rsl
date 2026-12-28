@@ -1,17 +1,72 @@
-//! A cooperative x86-64 provider and its observer in the same process.
+//! A cooperative x86-64 or arm64 provider and its observer in the same process.
 //! The two sites have different operands. Only the first has a counter.
 
 use std::fs;
 use std::io::{self, Write};
 use std::time::{Duration, Instant};
 
+use rsl_ebpf::btf::Btf;
 use rsl_ebpf::image::Image;
 use rsl_ebpf::loader::{Object, PerCpuCounters, counter, take};
+#[cfg(target_arch = "aarch64")]
+use rsl_ebpf::probe::aarch64::{Argument, Source};
+#[cfg(target_arch = "x86_64")]
 use rsl_ebpf::probe::x86_64::{Argument, Source};
+#[cfg(target_arch = "aarch64")]
+use rsl_ebpf::producer::aarch64::Register;
+#[cfg(target_arch = "x86_64")]
 use rsl_ebpf::producer::x86_64::Register;
 use rsl_ebpf::program::{Hook, ProbeFile, ProgramError, Usdt};
 
 use super::{Result, contracts};
+
+#[cfg(target_arch = "x86_64")]
+const SITES: [Register; 2] = [Register::Rdi, Register::Rsi];
+#[cfg(target_arch = "aarch64")]
+const SITES: [Register; 2] = [Register::X0, Register::X1];
+
+/// What depends on the processor in the provider below: its instructions and
+/// the place of the argument at each site.
+#[cfg(target_arch = "x86_64")]
+macro_rules! native {
+    (code) => {
+        r"
+    lea rax, [rdi + 1]
+.Lphase1:
+    nop
+    mov rsi, rax
+.Lphase2:
+    nop
+    ret
+"
+    };
+    (first) => {
+        r#"    .asciz "rsl", "phase", "8@%rdi""#
+    };
+    (second) => {
+        r#"    .asciz "rsl", "phase", "8@%rsi""#
+    };
+}
+#[cfg(target_arch = "aarch64")]
+macro_rules! native {
+    (code) => {
+        r"
+    add x1, x0, 1
+.Lphase1:
+    nop
+.Lphase2:
+    nop
+    mov x0, x1
+    ret
+"
+    };
+    (first) => {
+        r#"    .asciz "rsl", "phase", "8@x0""#
+    };
+    (second) => {
+        r#"    .asciz "rsl", "phase", "8@x1""#
+    };
+}
 
 // Define the complete provider here so that the example needs neither
 // systemtap headers nor an additional runtime. Keep both instructions in
@@ -37,13 +92,9 @@ rsl_counter:
     .global rsl_work
     .type rsl_work,@function
 rsl_work:
-    lea rax, [rdi + 1]
-.Lphase1:
-    nop
-    mov rsi, rax
-.Lphase2:
-    nop
-    ret
+"#,
+    native!(code),
+    r#"
     .size rsl_work, .-rsl_work
     .popsection
 
@@ -53,14 +104,18 @@ rsl_work:
     .asciz "stapsdt"
 .Lstart1:
     .quad .Lphase1, .Lsdt_base, rsl_counter
-    .asciz "rsl", "phase", "8@%rdi"
+"#,
+    native!(first),
+    r#"
 .Lend1:
     .balign 4
     .long 8, .Lend2-.Lstart2, 3
     .asciz "stapsdt"
 .Lstart2:
     .quad .Lphase2, .Lsdt_base, 0
-    .asciz "rsl", "phase", "8@%rsi"
+"#,
+    native!(second),
+    r#"
 .Lend2:
     .balign 4
     .popsection
@@ -68,7 +123,7 @@ rsl_work:
 );
 
 unsafe extern "C" {
-    /// System V leaf implemented above. Returns the first argument plus one.
+    /// C leaf function implemented above. Returns the first argument plus one.
     safe fn rsl_work(n: u64) -> u64;
 
     /// Dedicated aligned SDT reference counter. Only the kernel writes it.
@@ -163,21 +218,25 @@ pub(super) fn run() -> Result<()> {
     if event.sites().len() != 2 {
         return Err("expected two static sites".into());
     }
-    for (site, reg) in event.sites().iter().zip([Register::Rdi, Register::Rsi]) {
+    for (site, reg) in event.sites().iter().zip(SITES) {
         let note = site.note().ok_or("missing static note")?;
         let expected = Argument {
             width: 8,
             signed: false,
             source: Source::Register(reg),
         };
-        if note.x86_64_arguments()? != [expected]
-            || note.semaphore.is_some() != (site.cookie() == 1)
-        {
+        #[cfg(target_arch = "x86_64")]
+        let arguments = note.x86_64_arguments()?;
+        #[cfg(target_arch = "aarch64")]
+        let arguments = note.aarch64_arguments()?;
+        if arguments != [expected] || note.semaphore.is_some() != (site.cookie() == 1) {
             return Err("unexpected provider arguments or semaphore".into());
         }
     }
     let bytes = fs::read("/userspace.o")?;
-    let plan = Image::parse(&bytes)?.bind(&contracts::owner()?)?;
+    let kernel = fs::read("/sys/kernel/btf/vmlinux")?;
+    let btf = Btf::parse(&kernel)?;
+    let plan = Image::parse(&bytes)?.bind_for(&contracts::owner()?, &btf)?;
     let mut app = plan.load()?;
     let calls: PerCpuCounters = take(&mut app, "CALLS")?;
     semaphore(0)?;

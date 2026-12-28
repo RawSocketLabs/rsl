@@ -63,16 +63,18 @@ fn traced(event: &str) -> Result<Option<Vec<String>>> {
 }
 
 fn table() -> Result<()> {
-    // The list has to match this release exactly. Others can differ.
+    // The list has to match this release exactly on x86-64. Others can differ.
+    let listed_machine = cfg!(target_arch = "x86_64");
     let release = fs::read_to_string("/proc/sys/kernel/osrelease")?;
-    let described = release.starts_with("7.3.");
+    let described = listed_machine && release.starts_with("7.3.");
     let mut different = Vec::new();
     let mut missing = Vec::new();
     for (name, call) in syscalls::calls() {
         let Some(names) = traced(call.event)? else {
             // An older kernel or another configuration lacks some calls. A
-            // renamed event must exist, or its translation is wrong.
-            if call.event != name {
+            // renamed event must exist, or its translation is wrong. Newer
+            // processors never had the oldest calls, such as `lstat`.
+            if call.event != name && listed_machine {
                 return Err(format!("{name} has no event {}", call.event).into());
             }
             missing.push(name);

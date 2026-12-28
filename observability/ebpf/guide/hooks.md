@@ -157,12 +157,12 @@ target. A pin keeps a reference alive after the original handle closes.
 - **Raw and BTF tracepoints.** `sys_enter` covers every syscall. The
   [Linux 7.3 declaration](https://github.com/torvalds/linux/blob/v7.3/include/trace/events/syscalls.h#L15-L19)
   supplies registers and then the syscall ID. Both guest programs take
-  them [as parameters](bindings.md#read-the-event) and compare the second to [x86-64 syscall 39](https://github.com/torvalds/linux/blob/v7.3/arch/x86/entry/syscalls/syscall_64.tbl).
+  them [as parameters](bindings.md#read-the-event) and compare the second to the number of `getpid`, for example [39 on x86-64](https://github.com/torvalds/linux/blob/v7.3/arch/x86/entry/syscalls/syscall_64.tbl).
   This slot and number belong to this event and architecture. They do
   not describe a formatted tracepoint record. Use `"sys_enter"` for the
   BTF hook. The loader adds `btf_trace_` when resolving the typedef.
 - **Function tracing.** Resolve the function against the running kernel's
-  BTF. The guest tries `__x64_sys_getpid` and then `__do_sys_getpid` on
+  BTF. The guest tries `__x64_sys_getpid`, `__arm64_sys_getpid` and then `__do_sys_getpid` on
   a missing definition. An ambiguous definition is an error. Argument
   and return layouts follow that target's prototype.
 - **Probes.** Entry and return are different directions. The context is

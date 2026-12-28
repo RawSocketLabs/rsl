@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT
 // A second compiler's view of the ABI. All counters refer to the test thread's
-// synthetic getpid calls in the x86-64 guest. No kernel headers or runtime.
+// synthetic getpid calls in the guest. The runner defines GETPID. No kernel headers or runtime.
 #define SEC(name) __attribute__((section(name), used))
 #define UINT(field, count) int (*field)[count]
 #define TYPE(field, type) type *field
@@ -98,10 +98,10 @@ SEC("fexit") int at_exit(void *ctx) { return mark(4); }
 SEC("kprobe") int at_probe(void *ctx) { return mark(5); }
 SEC("kretprobe") int at_return(void *ctx) { return mark(6); }
 SEC("raw_tp/sys_enter") int at_raw(u64 *args) {
-    return args[1] == 39 ? mark(7) : 0;
+    return args[1] == GETPID ? mark(7) : 0;
 }
 SEC("tp_btf/sys_enter") int at_typed(u64 *args) {
-    return args[1] == 39 ? mark(8) : 0;
+    return args[1] == GETPID ? mark(8) : 0;
 }
 
 // A deterministic verifier refusal. The compiler emits an unreachable

@@ -8,6 +8,7 @@
 
 use std::num::NonZeroU32;
 
+pub mod aarch64;
 mod symbols;
 pub use symbols::{Location, Symbols};
 pub mod x86_64;

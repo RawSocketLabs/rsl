@@ -22,6 +22,7 @@ use rsl_ebpf::program::{
 use rsl_ebpf::uapi::{AttachType, LinkType, ProgramType};
 
 use super::Result;
+use super::functions::joint_trampolines;
 use super::helpers::App;
 use super::loading;
 use super::network::{check, netkit_pair, socket_map};
@@ -254,7 +255,6 @@ fn place(
 fn functions(app: &mut App, btf: &Btf<'_>) -> Result<()> {
     let plain = AttachOptions::new();
     let cookie = AttachOptions::new().cookie(77);
-    let cookies = AttachOptions::new().cookies(&[5, 6]);
 
     let hook = Hook::RawTracePoint("sys_enter");
     let (_, at) = place(app, "raw", hook, &cookie, LinkType::RawTracePoint)?;
@@ -302,6 +302,16 @@ fn functions(app: &mut App, btf: &Btf<'_>) -> Result<()> {
     };
     assert_eq!(at, expected);
 
+    if joint_trampolines()? {
+        entries(app, btf, object, function)?;
+    }
+    probes(app)?;
+    walks(app, btf)
+}
+
+/// One program at the entries of many functions.
+fn entries(app: &mut App, btf: &Btf<'_>, object: u32, function: u32) -> Result<()> {
+    let cookies = AttachOptions::new().cookies(&[5, 6]);
     let hook = Hook::Functions(&TESTS, btf);
     let (_, at) = place(app, "entries", hook, &cookies, LinkType::TracingMulti)?;
     let Attachment::Functions {
@@ -320,9 +330,7 @@ fn functions(app: &mut App, btf: &Btf<'_>) -> Result<()> {
     let mut expected = [(function, 5, true), (btf.function_id(TESTS[1])?, 6, true)];
     expected.sort_unstable();
     assert_eq!(seen, expected);
-
-    probes(app)?;
-    walks(app, btf)
+    Ok(())
 }
 
 fn probes(app: &mut App) -> Result<()> {
@@ -465,7 +473,9 @@ fn application(app: &mut App) -> Result<()> {
     };
     assert_eq!(at, expected);
 
-    let both = [file.at(offset), file.at(offset + 1)];
+    // The place of a second instruction.
+    let next = offset + if cfg!(target_arch = "x86_64") { 1 } else { 4 };
+    let both = [file.at(offset), file.at(next)];
     let cookies = AttachOptions::new().cookies(&[5, 6]);
     let hook = Hook::UProbes(&both);
     let (_, at) = place(app, "sites", hook, &cookies, LinkType::UProbeMulti)?;
@@ -485,7 +495,7 @@ fn application(app: &mut App) -> Result<()> {
     let seen: Vec<_> = (probes.iter())
         .map(|probe| (probe.offset, probe.counter, probe.cookie))
         .collect();
-    assert_eq!(seen, [(offset, 0, 5), (offset + 1, 0, 6)]);
+    assert_eq!(seen, [(offset, 0, 5), (next, 0, 6)]);
     Ok(())
 }
 

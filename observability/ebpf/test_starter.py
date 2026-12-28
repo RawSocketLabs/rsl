@@ -369,7 +369,7 @@ fn attach(app: &mut Observer, btf: &kit::btf::Btf<'_>) -> Result<observer::Links
                 ("#[kit::producer::syscall_exit(close)]\nfn bad(fd: u32, result: i64) {}", "only the result of the call"),
                 ("#[syscall_enter(close)]\nfn bad(fd: char) {}",
                  "`char` cannot be a parameter of this entry function"),
-                ("#[kit::producer::kprobe(a)]\nfn bad(first: u64) {}", "ctx.x86_register"),
+                ("#[kit::producer::kprobe(a)]\nfn bad(first: u64) {}", "ctx.argument"),
                 ("#[map]\nstatic BAD: Ring<kit::Text<10>> = Ring::new(4096);",
                  "a multiple of eight, up to 128"),
                 ("#[syscall_enter(chdir)]\nfn bad(path: kit::producer::UserPtr<u8>) "

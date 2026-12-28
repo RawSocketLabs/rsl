@@ -131,6 +131,28 @@ class BuildTests(unittest.TestCase):
                 self.assertIn(message, err.getvalue())
                 build.assert_not_called()
 
+    def test_another_machine_needs_its_kernel_and_is_emulated(self):
+        for options, message in ((["--machine", "aarch64"], "needs a kernel for it"),
+                                 (["--machine", "aarch64", "--kernel", "a", "--accel", "kvm"], "only x86_64 guests"),
+                                 (["--modules", "a", "--kernel", "b"], "already names the kernel")):
+            with self.subTest(options=options), mock.patch("sys.argv", ["guest.py", *options]), \
+                    contextlib.redirect_stderr(io.StringIO()) as err, mock.patch.object(guest, "build") as build:
+                with self.assertRaises(SystemExit):
+                    guest.main()
+                self.assertIn(message, err.getvalue())
+                build.assert_not_called()
+
+    def test_tools_are_built_for_the_host_and_tests_for_the_guest(self):
+        paths = {name: Path("/target") / name for name in ("guest", "compile")}
+        with mock.patch.object(guest, "binary", return_value=paths) as build, \
+                mock.patch.object(guest.subprocess, "run"):
+            guest.build(demo="hooks", machine="aarch64")
+        tests, tools = (call.args[0] for call in build.call_args_list)
+        self.assertIn("aarch64-unknown-linux-musl", tests)
+        self.assertNotIn("compile", tests)
+        self.assertIn("x86_64-unknown-linux-musl", tools)
+        self.assertIn("compile", tools)
+
     def test_tap_device_and_unpacked_module_are_specific_to_driver_test(self):
         import lzma
         with tempfile.TemporaryDirectory() as root:
@@ -248,6 +270,15 @@ class BootTests(unittest.TestCase):
         self.assertIn("-nodefaults", command)
         self.assertIn("-no-user-config", command)
         self.assertTrue({"-virtfs", "-fsdev", "-drive", "-hda"}.isdisjoint(command))
+
+    def test_the_machine_selects_the_emulator_and_console(self):
+        result = subprocess.CompletedProcess([], 0, stdout=b"RSL_EBPF_PASS\n")
+        with mock.patch.object(guest.subprocess, "run", return_value=result) as run, \
+                contextlib.redirect_stdout(io.StringIO()):
+            guest.boot("kernel", "initramfs", "tcg", 10, None, "aarch64")
+        command = run.call_args.args[0]
+        self.assertEqual(command[0], "qemu-system-aarch64")
+        self.assertTrue(any("console=ttyAMA0" in word for word in command))
 
     def test_partial_output_cannot_turn_a_timeout_into_success(self):
         expired = subprocess.TimeoutExpired([], 1, output=b"RSL_EBPF_PASS\n")

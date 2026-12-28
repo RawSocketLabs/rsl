@@ -241,6 +241,7 @@ impl<T: declarations::Scalar> Global<T> {
     }
 }
 
+pub mod aarch64;
 pub mod context;
 mod declarations;
 #[doc(hidden)]

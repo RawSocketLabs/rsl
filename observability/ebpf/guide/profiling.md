@@ -59,7 +59,8 @@ drop(link);
   different quantity. A zero period is invalid.
 * **Frequency.** `Sampling::frequency(Counter::CpuClock, 199)?` asks
   Linux to adjust the period toward 199 Hz. Record the actual period
-  for each sample with the typed context's `x86_sample_period` method.
+  for each sample with the context's `sample_period` method. It needs
+  `Image::bind_for`.
   Sum these weights to estimate event units, or count records to
   describe the distribution of samples. Neither gives wall time spent
   blocked on I/O.

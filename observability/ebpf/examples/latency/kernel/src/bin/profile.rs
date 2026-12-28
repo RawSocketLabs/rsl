@@ -50,9 +50,7 @@ fn sample(ctx: Context<PerfEvent>) {
     let _ = TOTALS.increment(0);
     let addresses = encode(ctx.stack_id(&ADDRESSES, Space::User, skip));
     let builds = encode(ctx.stack_id(&BUILDS, Space::User, skip));
-
-    // SAFETY: This example runs only on the x86-64 guest.
-    let period = unsafe { ctx.x86_sample_period() };
+    let period = ctx.sample_period().unwrap_or(0);
     let sent = SAMPLES.send(&[addresses, builds, period.to_le()]);
     let _ = TOTALS.increment(if sent { 1 } else { 2 });
 }

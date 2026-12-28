@@ -9,7 +9,7 @@ phase inside the parser, give the phase a stable event name with **USDT**
 ## Run a provider and an observer together
 
 Use the [Rust BPF and VM setup](../README.md#run-the-example). The
-x86-64 guest kernel needs the uprobe PMU, perf BPF links with cookies and
+guest kernel needs the uprobe PMU, perf BPF links with cookies and
 USDT reference counters. The guest contains the application and the BPF
 object. It observes its own test function. No Clang or SystemTap headers
 are needed for this command.
@@ -127,7 +127,9 @@ for (site, reg) in event.sites().iter().zip([Register::Rdi, Register::Rsi]) {
 Use `executable.image()?.usdt()?` to enumerate markers. The parser
 retains the exact expression. On x86-64, `-4@%edi` means a signed
 four-byte argument, `8@$1` a literal and `8@-16(%rbp)` a memory
-operand. The parser describes that address without reading it. Reject
+operand. On arm64 use `probe::aarch64` and `note.aarch64_arguments()`,
+where `-4@w1`, `8@1` and `8@[sp, 16]` mean the same kinds of thing.
+The parser describes an address without reading it. Reject
 locations you cannot safely interpret. Only use a fixed register read
 when the producer and provider agree on the ABI. Rust's default ABI,
 vector arguments and syscall registers can differ from this example.

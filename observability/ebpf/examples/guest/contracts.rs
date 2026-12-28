@@ -20,7 +20,7 @@ use rsl_ebpf::ring;
 use super::Result;
 
 fn getpid_symbol(btf: &Btf<'_>) -> Result<&'static str> {
-    for name in ["__x64_sys_getpid", "__do_sys_getpid"] {
+    for name in ["__x64_sys_getpid", "__arm64_sys_getpid", "__do_sys_getpid"] {
         match btf.function_id(name) {
             Ok(_) => return Ok(name),
             Err(rsl_ebpf::btf::Error::Missing) => {}
@@ -48,11 +48,11 @@ pub(super) fn owner() -> Result<Globals<'static>> {
 /// Run one Rust program at a time so each measured count belongs to one link.
 pub(super) fn rust_hooks() -> Result<()> {
     let bytes = fs::read("/hooks.o")?;
-    let mut plan = Image::parse(&bytes)?.bind(&owner()?)?;
-    let path = Path::new("/sys/fs/bpf/readonly_calls");
-    plan.map_pin_path("CALLS", path)?;
     let kernel = fs::read("/sys/kernel/btf/vmlinux")?;
     let btf = Btf::parse(&kernel)?;
+    let mut plan = Image::parse(&bytes)?.bind_for(&owner()?, &btf)?;
+    let path = Path::new("/sys/fs/bpf/readonly_calls");
+    plan.map_pin_path("CALLS", path)?;
     let function = getpid_symbol(&btf)?;
     let first = plan.load()?;
     let mut layout = plan.inventory().maps["CALLS"].layout;

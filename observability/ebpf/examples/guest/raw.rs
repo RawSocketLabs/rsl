@@ -27,6 +27,13 @@ use super::network::{NEW, attribute, check, routing};
 use super::packets::{cgroups, enable, synthetic};
 use super::structures::{connect, window};
 
+/// The kernel's function for `sethostname(2)`.
+const SET_NAME: &str = if cfg!(target_arch = "aarch64") {
+    "__arm64_sys_sethostname"
+} else {
+    "__x64_sys_sethostname"
+};
+
 /// Argument that makes this program say how Linux started it.
 pub(super) const STARTED: &str = "started";
 
@@ -159,7 +166,7 @@ fn refuse(app: &mut App) -> Result<()> {
         return Ok(());
     }
     let name = fs::read_to_string("/proc/sys/kernel/hostname")?;
-    let link = app.install(Hook::KProbe("__x64_sys_sethostname"), "refuse")?;
+    let link = app.install(Hook::KProbe(SET_NAME), "refuse")?;
 
     // SAFETY: The name is live and its exact length is passed.
     let status = unsafe { libc::sethostname(c"changed".as_ptr(), 7) };

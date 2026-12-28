@@ -6,6 +6,7 @@ use std::fs;
 use std::io::{self, Write};
 use std::time::{Duration, Instant};
 
+use rsl_ebpf::btf::Btf;
 use rsl_ebpf::image::Image;
 use rsl_ebpf::loader::{PerCpuCounters, RingMap, StackTraces, counter, take};
 use rsl_ebpf::probe::Symbols;
@@ -146,7 +147,8 @@ fn profile(
 ) -> Result<()> {
     let mut globals = contracts::owner()?;
     globals.set("SKIP", u32::from(skip))?;
-    let mut app = image.bind(&globals)?.load()?;
+    let kernel = fs::read("/sys/kernel/btf/vmlinux")?;
+    let mut app = image.bind_for(&globals, &Btf::parse(&kernel)?)?.load()?;
     if take::<StackTraces>(&mut app, "TOTALS").is_ok() {
         return Err("stack conversion accepted a per-CPU counter".into());
     }

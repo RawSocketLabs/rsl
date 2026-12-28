@@ -14,6 +14,8 @@ mod declarations;
 mod kernel;
 mod link;
 mod metadata;
+#[cfg(feature = "loader")]
+pub(crate) use metadata::REGISTERS;
 mod objects;
 mod relocate;
 mod section;

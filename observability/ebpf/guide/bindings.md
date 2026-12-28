@@ -238,11 +238,16 @@ attempts, including those that fail, and it does not see `execveat`.
 Every function can also take a `Context` of its family as the first
 parameter, such as `ctx: Context<KProbe>`. A different family fails to compile.
 Probes, packets, sockets, samples and ordinary tracepoints have only this parameter.
+
+A probe at the start of a C function reads its arguments with `ctx.argument(0)`,
+and one at the return reads `ctx.result()`. Both work on x86-64 and arm64 with one
+object, which you bind with `Image::bind_for`. They give `None` on another machine.
+Cast a value to the type in the C declaration, as in `value as i32`.
 To follow an address from a probe's register, use `UserPtr::from_address` or
 `KernelPtr::from_address`.
 
-The context knows only the family. `ctx.arg(i)` and `ctx.x86_register(…)`
-are `unsafe` because you must know what the target passes there.
+The context knows only the family. `ctx.arg(i)`, `ctx.x86_register(…)`
+and `ctx.aarch64_register(…)` are `unsafe` because you must know what the target passes there.
 `ctx.as_ptr()` leaves the layout and alignment to you as well.
 
 ## Call the kernel

@@ -1,6 +1,8 @@
 //! Arguments and results of traced functions, counters, iterator output and
 //! infrared keys.
 
+#[cfg(target_arch = "bpf")]
+use core::arch::asm;
 use core::ffi::c_void;
 
 use super::{
@@ -8,10 +10,11 @@ use super::{
     ModifyReturn, PerfEvent, UProbe, UProbeSession, URetProbe,
 };
 use crate::Plain;
+use crate::kernel_has;
 use crate::producer::helpers::{fill, size, status};
 use crate::producer::maps::Slot;
 use crate::producer::print::words;
-use crate::producer::raw;
+use crate::producer::{raw, x86_64};
 
 unsafe extern "C" {
     fn bpf_session_is_return(context: *mut c_void) -> bool;
@@ -60,6 +63,47 @@ macro_rules! functions {
             }
         }
     )*};
+    (called $($kind:ident)*) => {$(
+        impl Context<'_, $kind> {
+            /// Integer or pointer argument of the observed C function by
+            /// position, starting from zero. Use a constant position.
+            ///
+            /// This is right only at the start of a function with the usual
+            /// calling convention, and in the run of a session at the entry.
+            /// The bits above a type narrower than 64 bits can be anything, so
+            /// cast to the type of the parameter, as in `value as i32`. The
+            /// value means nothing in an application of 32 bits.
+            ///
+            /// The kernel's type information tells the program which
+            /// registers to read, so bind the object to the kernel with
+            /// `Image::bind_for`.
+            ///
+            /// `None` for an argument that is not in a register, from the
+            /// seventh on x86-64 and from the ninth on arm64, and on any
+            /// other machine.
+            #[inline(always)]
+            #[must_use]
+            pub fn argument(&self, index: u32) -> Option<u64> {
+                argument(self.as_ptr(), index)
+            }
+        }
+    )*};
+    (returned $($kind:ident)*) => {$(
+        impl Context<'_, $kind> {
+            /// Integer or pointer that the observed C function returned.
+            /// Bind the object to the kernel, as for `argument`.
+            ///
+            /// This is right only where the function returns, and means
+            /// nothing for one without a result. Cast a narrower result to its
+            /// type, as for an argument. `None` on another machine
+            /// than x86-64 or arm64.
+            #[inline(always)]
+            #[must_use]
+            pub fn result(&self) -> Option<u64> {
+                result(self.as_ptr())
+            }
+        }
+    )*};
     (addresses $($kind:ident)*) => {$(
         impl Context<'_, $kind> {
             /// Address of the function that this program observes. Print a
@@ -103,8 +147,98 @@ macro_rules! functions {
 functions!(sessions FSession KProbeSession UProbeSession);
 functions!(arguments FEntry FExit FSession ModifyReturn);
 functions!(results FExit FSession);
+functions!(called KProbe KProbeSession UProbe UProbeSession);
+functions!(returned KRetProbe KProbeSession URetProbe UProbeSession);
 functions!(addresses FEntry FExit FSession ModifyReturn KProbe KRetProbe KProbeSession);
 functions!(addresses UProbe URetProbe UProbeSession);
+
+/// Whether the kernel saves the registers of x86-64.
+macro_rules! on_x86_64 {
+    () => {
+        kernel_has!(pt_regs.r15)
+    };
+}
+
+/// Whether the kernel saves the registers of arm64.
+macro_rules! on_aarch64 {
+    () => {
+        kernel_has!(user_pt_regs.pstate)
+    };
+}
+
+/// Read a word at a fixed place in the context. Rust could join such reads
+/// from two branches into one at a computed place, which Linux refuses.
+///
+/// # Safety
+///
+/// The context must have an aligned word there.
+#[cfg_attr(not(target_arch = "bpf"), allow(unused_variables))]
+#[inline(always)]
+unsafe fn word<const SLOT: usize>(context: *const u8) -> u64 {
+    // SAFETY: The caller guarantees the word, and this only reads it.
+    #[cfg(target_arch = "bpf")]
+    unsafe {
+        let value: u64;
+        asm!(
+            "{value} = *(u64 *)({context} + {offset})",
+            value = out(reg) value,
+            context = in(reg) context,
+            offset = const SLOT * 8,
+            options(nostack, readonly, preserves_flags),
+        );
+        value
+    }
+    #[cfg(not(target_arch = "bpf"))]
+    0
+}
+
+/// Argument of the function whose start these registers show.
+#[inline(always)]
+fn argument(context: *const u8, index: u32) -> Option<u64> {
+    // SAFETY: Each slot is inside the registers of the machine.
+    unsafe {
+        if on_x86_64!() {
+            match index {
+                0 => Some(word::<{ x86_64::Register::Rdi as usize }>(context)),
+                1 => Some(word::<{ x86_64::Register::Rsi as usize }>(context)),
+                2 => Some(word::<{ x86_64::Register::Rdx as usize }>(context)),
+                3 => Some(word::<{ x86_64::Register::Rcx as usize }>(context)),
+                4 => Some(word::<{ x86_64::Register::R8 as usize }>(context)),
+                5 => Some(word::<{ x86_64::Register::R9 as usize }>(context)),
+                _ => None,
+            }
+        } else if on_aarch64!() {
+            match index {
+                0 => Some(word::<0>(context)),
+                1 => Some(word::<1>(context)),
+                2 => Some(word::<2>(context)),
+                3 => Some(word::<3>(context)),
+                4 => Some(word::<4>(context)),
+                5 => Some(word::<5>(context)),
+                6 => Some(word::<6>(context)),
+                7 => Some(word::<7>(context)),
+                _ => None,
+            }
+        } else {
+            None
+        }
+    }
+}
+
+/// Result of the function whose return these registers show.
+#[inline(always)]
+fn result(context: *const u8) -> Option<u64> {
+    // SAFETY: Each slot is inside the registers of the machine.
+    unsafe {
+        if on_x86_64!() {
+            Some(word::<{ x86_64::Register::Rax as usize }>(context))
+        } else if on_aarch64!() {
+            Some(word::<0>(context))
+        } else {
+            None
+        }
+    }
+}
 
 impl<Kind> Context<'_, Kind> {
     /// The context as the helpers declare it.
@@ -129,6 +263,27 @@ pub struct Reading {
 }
 
 impl Context<'_, PerfEvent> {
+    /// Weight of this sample in units of its counter. An adaptive frequency
+    /// changes it between samples.
+    ///
+    /// The kernel's type information tells the program where to read, so bind
+    /// the object with `Image::bind_for`. `None` on another machine than
+    /// x86-64 or arm64.
+    #[inline(always)]
+    #[must_use]
+    pub fn sample_period(&self) -> Option<u64> {
+        // SAFETY: The period follows the registers, 21 or 34 words of them.
+        unsafe {
+            if on_x86_64!() {
+                Some(word::<21>(self.as_ptr()))
+            } else if on_aarch64!() {
+                Some(word::<34>(self.as_ptr()))
+            } else {
+                None
+            }
+        }
+    }
+
     /// Read the counter that caused this sample.
     ///
     /// # Errors

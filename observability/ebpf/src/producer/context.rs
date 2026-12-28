@@ -673,6 +673,22 @@ macro_rules! registers {
                 // architecture the caller vouches for.
                 unsafe { register.read(self.as_ptr().cast()) }
             }
+
+            /// Read a register saved at this probe. Use a constant register.
+            ///
+            /// In a program for many kernel functions, Linux saves only `X0` to
+            /// `X8`, `X29`, `X30`, `Sp` and `Pc`.
+            ///
+            /// # Safety
+            ///
+            /// The observed machine must be arm64.
+            #[inline]
+            #[must_use]
+            pub unsafe fn aarch64_register(&self, register: super::aarch64::Register) -> u64 {
+                // SAFETY: The context starts with an aligned pt_regs, whose
+                // architecture the caller vouches for.
+                unsafe { register.read(self.as_ptr().cast()) }
+            }
         }
     )*};
 }
@@ -690,6 +706,18 @@ impl Context<'_, PerfEvent> {
     pub unsafe fn x86_sample_period(&self) -> u64 {
         // SAFETY: The entry establishes the family, the caller the ABI.
         unsafe { super::x86_64::sample_period(self.as_ptr().cast()) }
+    }
+
+    /// Read the weight of an arm64 sample in counter units.
+    ///
+    /// # Safety
+    ///
+    /// The observed kernel must use the arm64 perf event layout.
+    #[inline]
+    #[must_use]
+    pub unsafe fn aarch64_sample_period(&self) -> u64 {
+        // SAFETY: The entry establishes the family, the caller the ABI.
+        unsafe { super::aarch64::sample_period(self.as_ptr().cast()) }
     }
 
     /// Capture a call chain for this interrupt without permitting

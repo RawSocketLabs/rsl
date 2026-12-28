@@ -11,10 +11,10 @@ use rsl_ebpf::producer::context::{
 };
 use rsl_ebpf::producer::{Global, KernelPtr, ThreadFilter};
 use rsl_ebpf::producer::{
-    fentry, fentry_multi, fexit_multi, fmod_ret, fsession, fsession_multi, global, iter, kprobe,
-    kprobe_multi, kprobe_session, kretprobe_multi, lirc_mode2, lsm, lsm_cgroup, raw_tp,
-    raw_tp_writable, syscall, syscall_enter, tp_btf, uprobe, uprobe_multi, uprobe_session,
-    uretprobe_multi,
+    fentry, fentry_multi, fexit_multi, fmod_ret, fsession, fsession_multi, global, iter,
+    kernel_has, kprobe, kprobe_multi, kprobe_session, kretprobe, kretprobe_multi, lirc_mode2, lsm,
+    lsm_cgroup, raw_tp, raw_tp_writable, syscall, syscall_enter, tp_btf, uprobe, uprobe_multi,
+    uprobe_session, uretprobe_multi,
 };
 
 #[path = "../notes.rs"]
@@ -163,18 +163,20 @@ fn finish(ctx: Context<RawTracePoint>) {
 }
 
 // Linux passes (regs, id) and 39 is getpid on x86-64.
-const GETPID: u64 = 39;
+fn is_getpid(id: u64) -> bool {
+    id == if kernel_has!(pt_regs.r15) { 39 } else { 172 }
+}
 
 #[raw_tp(sys_enter, sleepable)]
 fn raw(ctx: Context<RawTracePoint>, _regs: u64, id: u64) {
-    if id == GETPID && OWNER.is_current() {
+    if is_getpid(id) && OWNER.is_current() {
         note(18, ctx.cookie());
     }
 }
 
 #[tp_btf(sys_enter, sleepable)]
 fn typed(_regs: u64, id: u64) {
-    if id == GETPID && OWNER.is_current() {
+    if is_getpid(id) && OWNER.is_current() {
         note(19, 0);
     }
 }
@@ -209,6 +211,38 @@ fn module_entries(ctx: Context<FEntry>) {
 #[kprobe(bpf_fentry_test1)]
 fn probe(ctx: Context<KProbe>) {
     note(23, ctx.cookie());
+}
+
+/// Linux calls this with the numbers from 16 to 21. The third is a `short` and
+/// the fourth an `int`. Notes one bit for each argument that is wrong.
+#[kprobe(bpf_fentry_test6)]
+fn six(ctx: Context<KProbe>) {
+    let whole = [
+        (0, ctx.argument(0)),
+        (1, ctx.argument(1)),
+        (2, ctx.argument(2).map(|value| value & 0xffff)),
+        (3, ctx.argument(3).map(|value| value & 0xffff_ffff)),
+        (4, ctx.argument(4)),
+        (5, ctx.argument(5)),
+    ];
+    let mut wrong = 0;
+    for (index, value) in whole {
+        if value != Some(16 + index) {
+            wrong |= 1 << index;
+        }
+    }
+
+    // Behind the last register of x86-64 and of arm64.
+    if ctx.argument(6).is_some() == kernel_has!(pt_regs.r15) || ctx.argument(8).is_some() {
+        wrong |= 1 << 8;
+    }
+    note(40, wrong);
+}
+
+#[kretprobe(bpf_fentry_test6)]
+fn sum(ctx: Context<KRetProbe>) {
+    let result = ctx.result().map(|value| value & 0xffff_ffff);
+    note(41, result.unwrap_or(0));
 }
 
 /// Observe the pulses of an infrared receiver. One of 500 microseconds is a

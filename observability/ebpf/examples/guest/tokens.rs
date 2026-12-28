@@ -302,7 +302,11 @@ fn congestion(app: &mut App, kernel: &Btf<'_>) -> Result<()> {
 
 /// A link follows the token of the program. A perf event does not know it.
 fn probes(app: &mut App) -> Result<()> {
-    const FUNCTION: &str = "__x64_sys_getppid";
+    const FUNCTION: &str = if cfg!(target_arch = "aarch64") {
+        "__arm64_sys_getppid"
+    } else {
+        "__x64_sys_getppid"
+    };
     let link = app.install(Hook::KProbes(&[FUNCTION]), "probes")?;
 
     // SAFETY: The call takes nothing and cannot fail.

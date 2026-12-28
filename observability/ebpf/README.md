@@ -402,6 +402,14 @@ uv run --no-project python observability/ebpf/guest.py --kernel "$KERNEL_A" --ke
 uv run --no-project python observability/ebpf/guest.py --observer-only --accel tcg --timeout 180
 ```
 
+To test an arm64 kernel in an emulator, install `qemu-system-aarch64` and the
+Rust target `aarch64-unknown-linux-musl`. Name a folder with that kernel's
+`vmlinuz` and modules, as a distribution's packages have it.
+
+```sh
+uv run --no-project python observability/ebpf/guest.py --machine aarch64 --modules "$FOLDER" --timeout 600
+```
+
 The full suite also needs kernel BTF, kprobe and uprobe PMUs, USDT reference
 counters, attachment cookies, perf software clocks, user stack walking,
 stack trace maps, BPF trampolines, Linux 7.3 and the
@@ -418,7 +426,7 @@ facility is unavailable. Neither runs by default.
 Fedora has it in `kernel-modules-internal`. Without the module, the full suite
 leaves this test out and says so.
 
-Use `--test` to run your own trusted static x86-64 Linux test as root in the
+Use `--test` to run your own trusted static Linux test as root in the
 same guest. It replaces the bundled suite. With `--object` it receives
 `/test.o` as its sole argument. Without it the binary may embed its own
 program. This mode only builds the stable guest init, so prebuilt tests

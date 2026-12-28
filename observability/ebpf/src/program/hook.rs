@@ -10,7 +10,7 @@ use std::path::Path;
 use super::netfilter::Netfilter;
 use super::{AttachOptions, Link, Probe, Program, ProgramError, ProgramFd, Sampling, XdpMode};
 use crate::btf::{self, Aggregate, Btf, Parameter};
-use crate::image::{Entry, Place, ProgramSection};
+use crate::image::{Entry, Place, ProgramSection, REGISTERS};
 use crate::loader::Object;
 use crate::sys::{self, link};
 use crate::uapi::{AttachType, ProgramType};
@@ -247,7 +247,7 @@ fn context_name(kind: ProgramType) -> Option<&'static str> {
         | P::SkSkb
         | P::FlowDissector => "__sk_buff",
         P::Xdp => "xdp_md",
-        P::KProbe => "pt_regs",
+        P::KProbe => REGISTERS,
         P::PerfEvent => "bpf_perf_event_data",
         P::RawTracePoint | P::RawTracePointWritable => "bpf_raw_tracepoint_args",
         P::CgroupSock => "bpf_sock",
@@ -725,6 +725,21 @@ mod tests {
 
         let types = Btf::parse(&visit).unwrap();
         assert!(resized(&types, "g", &types, "f", None).is_err());
+    }
+
+    /// Linux checks the memory behind a structure that it does not know as the
+    /// context, so another processor's name for the registers is no excuse.
+    #[test]
+    fn only_registers_of_this_processor_have_no_size() {
+        let compare = |name| {
+            let (ours, theirs) = (function(name, 8), function(name, 4));
+            let (ours, theirs) = (Btf::parse(&ours).unwrap(), Btf::parse(&theirs).unwrap());
+            resized(&ours, "f", &theirs, "f", context_name(ProgramType::KProbe)).unwrap()
+        };
+        for name in ["pt_regs", "user_pt_regs", "user_regs_struct"] {
+            let refused = (name != REGISTERS).then(|| name.to_owned());
+            assert_eq!(compare(name), refused);
+        }
     }
 
     #[test]

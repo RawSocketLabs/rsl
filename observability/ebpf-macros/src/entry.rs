@@ -112,9 +112,24 @@ impl Family {
         }
     }
 
-    /// The registers hold the arguments and depend on the observed machine.
-    pub(crate) const fn registers(self) -> Self {
-        self.without("read its registers with ctx.x86_register(…)")
+    /// The start of a C function, whose registers hold the arguments.
+    pub(crate) const fn called(self) -> Self {
+        self.without("read its arguments with ctx.argument(…)")
+    }
+
+    /// The return of a C function, whose result is in a register.
+    pub(crate) const fn returned(self) -> Self {
+        self.without("read the result with ctx.result()")
+    }
+
+    /// The start and the return of a C function.
+    pub(crate) const fn both(self) -> Self {
+        self.without("read its arguments with ctx.argument(…) and the result with ctx.result()")
+    }
+
+    /// A marker, whose arguments are where its note says.
+    pub(crate) const fn marked(self) -> Self {
+        self.without("read its registers with ctx.x86_register(…) or ctx.aarch64_register(…)")
     }
 
     /// The function has to decide something with a `Verdict`.
@@ -675,7 +690,7 @@ mod tests {
                 quote!(
                     fn a(x: u32) {}
                 ),
-                "spelled Context<KProbe>: read its registers",
+                "spelled Context<KProbe>: read its arguments",
             ),
             (
                 quote!(

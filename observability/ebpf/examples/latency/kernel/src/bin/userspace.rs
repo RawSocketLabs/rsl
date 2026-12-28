@@ -1,12 +1,13 @@
-//! Observe one guest-owned System V function. Only count arguments that
+//! Observe one guest-owned C function, on x86-64 or arm64. Only count arguments that
 //! agree with the test contract. No string or user memory access is needed.
 
 #![no_std]
 #![no_main]
 
+use rsl_ebpf::kernel_has;
 use rsl_ebpf::producer::context::{Context, UProbe, URetProbe, Usdt};
-use rsl_ebpf::producer::x86_64::Register;
 use rsl_ebpf::producer::{Counters, ThreadFilter};
+use rsl_ebpf::producer::{aarch64, x86_64};
 use rsl_ebpf::producer::{global, map, uprobe, uretprobe, usdt};
 
 rsl_ebpf::object!(license: "GPL");
@@ -35,16 +36,14 @@ fn record(slot: u32, valid: bool) {
 #[uprobe]
 fn enter(ctx: Context<UProbe>) {
     if selected() {
-        // SAFETY: The guest is x86-64. RDI holds the first argument.
-        record(0, unsafe { ctx.x86_register(Register::Rdi) } == 41);
+        record(0, ctx.argument(0) == Some(41));
     }
 }
 
 #[uretprobe]
 fn leave(ctx: Context<URetProbe>) {
     if selected() {
-        // SAFETY: The guest is x86-64. RAX holds the integer result.
-        record(1, unsafe { ctx.x86_register(Register::Rax) } == 42);
+        record(1, ctx.result() == Some(42));
     }
 }
 
@@ -54,13 +53,23 @@ fn phase(ctx: Context<Usdt>) {
         return;
     }
 
-    // SAFETY: The guest is x86-64. The host verified the register
-    // expression separately at each cookie.
+    // SAFETY: Each branch runs on the machine that it is for. The host
+    // verified the register expression separately at each cookie.
     unsafe {
-        match ctx.cookie() {
-            1 => record(2, ctx.x86_register(Register::Rdi) == 41),
-            2 => record(3, ctx.x86_register(Register::Rsi) == 42),
-            _ => record(5, false),
+        if kernel_has!(pt_regs.r15) {
+            use x86_64::Register::{Rdi, Rsi};
+            match ctx.cookie() {
+                1 => record(2, ctx.x86_register(Rdi) == 41),
+                2 => record(3, ctx.x86_register(Rsi) == 42),
+                _ => record(5, false),
+            }
+        } else {
+            use aarch64::Register::{X0, X1};
+            match ctx.cookie() {
+                1 => record(2, ctx.aarch64_register(X0) == 41),
+                2 => record(3, ctx.aarch64_register(X1) == 42),
+                _ => record(5, false),
+            }
         }
     }
 }

@@ -2,7 +2,8 @@
 
 The [application guide](README.md) walks through an entire observer. This
 reference describes the accepted compiler output, where kernel state starts
-changing and what survives each failure. The live tests use x86-64 Linux.
+changing and what survives each failure. The live tests use Linux on x86-64, and on an
+emulated arm64 processor.
 [Hook selection](#hook-selection) lists the supported sections and what is
 not proven yet.
 
@@ -512,4 +513,4 @@ later refuses as invalid is created once more with a 1 KiB log, which
 | BTF or program rejection | Inspect the stage, original kernel error and verifier log. Compare the object inventory with the declared ABI. |
 | Tracepoint or probe cannot attach | Check tracefs, event ID, kprobe PMU, CPU 0 and the selected kernel's tracing configuration. |
 | No records or a count mismatch | Check the full initial-namespace thread ID, attachment lifetimes, ring capacity and counter support. Never report incomplete latency percentiles. |
-| Timed out or missing success marker | Inspect the serial log. Confirm x86-64, a static executable, a bootable kernel and access to the console. Increase the per-boot timeout for emulation. |
+| Timed out or missing success marker | Inspect the serial log. Confirm the processor, a static executable, a bootable kernel and access to the console. Increase the per-boot timeout for emulation. |

@@ -1,4 +1,4 @@
-//! Seven ways to count the same syscall in the x86-64 test guest.
+//! Seven ways to count the same syscall in the test guest.
 //! The host installs one hook at a time and checks its own counter.
 
 #![no_std]
@@ -6,7 +6,7 @@
 
 use rsl_ebpf::producer::{Counters, ThreadFilter};
 use rsl_ebpf::producer::{
-    fentry, fexit, global, kprobe, kretprobe, map, raw_tp, syscall_enter, tp_btf,
+    fentry, fexit, global, kernel_has, kprobe, kretprobe, map, raw_tp, syscall_enter, tp_btf,
 };
 
 rsl_ebpf::object!(license: "GPL");
@@ -52,19 +52,22 @@ fn returned() {
 }
 
 // Both remaining hooks run on *every* syscall. Linux sys_enter supplies
-// (regs, id) as two native words. Syscall 39 is getpid on x86-64.
-const GETPID: u64 = 39;
+// (regs, id) as two native words. The number of getpid
+// depends on the processor.
+fn is_getpid(id: u64) -> bool {
+    id == if kernel_has!(pt_regs.r15) { 39 } else { 172 }
+}
 
 #[raw_tp(sys_enter)]
 fn raw(_regs: u64, id: u64) {
-    if id == GETPID {
+    if is_getpid(id) {
         mark(5);
     }
 }
 
 #[tp_btf(sys_enter)]
 fn typed(_regs: u64, id: u64) {
-    if id == GETPID {
+    if is_getpid(id) {
         mark(6);
     }
 }

@@ -23,6 +23,13 @@ ROOT = HERE.parents[1]
 KERNEL_CRATE = HERE / "examples/latency/kernel"
 NIGHTLY = "nightly-2026-06-17"
 
+# For each machine: the options of QEMU that name its hardware, its console, and
+# the number of the system call `getpid`.
+MACHINES = {
+    "x86_64": ((), "ttyS0", 39),
+    "aarch64": (("-machine", "virt,gic-version=max"), "ttyAMA0", 172),
+}
+
 
 def binary(command):
     """Use Cargo's actual output paths, including configured target dirs."""
@@ -38,25 +45,32 @@ def binary(command):
     }
 
 
-def build(test=None, obj=None, *, demo=None, contracts=False):
+def build(test=None, obj=None, *, demo=None, contracts=False, machine="x86_64"):
     examples = ["--example", "guest"]
+    tools = []
     features = "loader"
     if test is None:
         features += ",build"
-        examples.extend(["--example", "compile"])
+        tools.extend(["--example", "compile"])
         if not demo:
             examples.extend(["--example", "latency"])
         if contracts:
             examples.extend(["--example", "execsnoop"])
     if contracts or demo == "signing":
-        examples.extend(["--example", "sign"])
+        tools.extend(["--example", "sign"])
     if contracts or demo in ("profile", "pmu"):
         # The guest kernel walks user frame pointers for the CPU profile.
-        examples.extend(["--config", 'target.x86_64-unknown-linux-musl.rustflags=["-Cforce-frame-pointers=yes"]'])
-    host = binary(
-        ["cargo", "build", "--release", "--locked", "--target", "x86_64-unknown-linux-musl",
-         "-p", "rsl-ebpf", "--features", features, *examples]
-    )
+        examples.extend(["--config", f'target.{machine}-unknown-linux-musl.rustflags=["-Cforce-frame-pointers=yes"]'])
+    cargo = ["cargo", "build", "--release", "--locked", "-p", "rsl-ebpf", "--features", features, "--target"]
+    if machine == "x86_64":
+        host = binary([*cargo, "x86_64-unknown-linux-musl", *examples, *tools])
+    else:
+        # The compiler and the signer run here, the rest in the guest. LLD
+        # comes with Rust and links for every machine.
+        host = binary([*cargo, f"{machine}-unknown-linux-musl", *examples,
+                       "--config", f'target.{machine}-unknown-linux-musl.linker="rust-lld"'])
+        if tools:
+            host |= binary([*cargo, "x86_64-unknown-linux-musl", *tools])
     if test is not None:
         files = {"init": host["guest"], "test": test}
         if obj:
@@ -261,13 +275,14 @@ def packet_report(lines):
                   f"max={max(times):.2f} ns/{unit}")
 
 
-def boot(kernel, ramdisk, accel, timeout, reporter):
+def boot(kernel, ramdisk, accel, timeout, reporter, machine="x86_64"):
+    hardware, console, _ = MACHINES[machine]
     cpu = "host" if accel == "kvm" else "max"
-    cmdline = "console=ttyS0 quiet panic=-1 rdinit=/init RSL_EBPF_GUEST=1"
+    cmdline = f"console={console} quiet panic=-1 rdinit=/init RSL_EBPF_GUEST=1"
     if reporter:
         cmdline += " RSL_EBPF_BENCH=1"
     args = [
-        "qemu-system-x86_64", "-nodefaults", "-no-user-config", "-no-reboot",
+        f"qemu-system-{machine}", *hardware, "-nodefaults", "-no-user-config", "-no-reboot",
         "-accel", accel, "-cpu", cpu, "-smp", "2", "-m", "768M",
         "-nic", "none", "-display", "none", "-serial", "stdio", "-monitor", "none",
         "-kernel", kernel, "-initrd", ramdisk,
@@ -292,12 +307,12 @@ def boot(kernel, ramdisk, accel, timeout, reporter):
 
 
 def optional_modules(args):
-    """Modules of the running kernel that some checks need and skip without."""
+    """Modules of the guest's kernel that some checks need and skip without."""
     if args.test or args.observer_only or args.bench or args.packet_bench or args.check:
         return []
     if args.demo not in (None, "functions", "network", "helpers", "maps", "kernel", "structures", "replace", "timers", "objects", "dynptrs", "arenas", "inspect", "token", "jumps", "recent", "netlink", "trials", "signing", "offload", "raw", "kfuncs", "resources", "schedulers", "attached", "extensions", "modules"):
         return []
-    modules = Path("/usr/lib/modules") / platform.release()
+    modules = args.modules
     names = ("drivers/media/rc/rc-loopback", "drivers/net/veth", "net/ipv4/netfilter/nf_defrag_ipv4",
              "net/ipv6/netfilter/nf_defrag_ipv6", "net/netfilter/nf_conntrack",
              "net/netfilter/nf_tables", "net/netfilter/nft_ct", "drivers/hid/uhid",
@@ -394,14 +409,27 @@ def main():
                        help="measure per-CPU reads and 11 pairs of 10000 loopback datagrams with and without observers")
     parser.add_argument("--object", type=Path, help="pass this ELF as the test's sole argument /test.o")
     parser.add_argument("--kernel", type=Path, action="append", help="repeat to test more kernels")
-    parser.add_argument("--accel", choices=("kvm", "tcg"),
-                        default="kvm" if os.access("/dev/kvm", os.R_OK | os.W_OK) else "tcg")
+    parser.add_argument("--modules", type=Path, metavar="DIR",
+                        help="test the kernel in this folder with its modules, instead of the one that runs")
+    parser.add_argument("--machine", choices=sorted(MACHINES), default="x86_64",
+                        help="processor of the guest, emulated unless it is x86_64. Needs --modules or --kernel")
+    parser.add_argument("--accel", choices=("kvm", "tcg"), help="default: kvm where that works, else tcg")
     parser.add_argument("--timeout", type=int, default=90, help="deadline per boot in seconds")
     parser.add_argument("--build-only", action="store_true", help="print paths without starting QEMU")
     modes.add_argument("--observer-only", action="store_true", help="run just the Rust application, no Clang required")
     args = parser.parse_args()
     if args.object and not args.test:
         parser.error("--object requires --test")
+    if args.machine != "x86_64":
+        if not (args.modules or args.kernel):
+            parser.error("--machine needs a kernel for it, with --modules or --kernel")
+        if args.accel == "kvm":
+            parser.error("--accel kvm runs only x86_64 guests here")
+        args.accel = "tcg"
+    args.accel = args.accel or ("kvm" if os.access("/dev/kvm", os.R_OK | os.W_OK) else "tcg")
+    if args.modules and args.kernel:
+        parser.error("--modules already names the kernel")
+    args.modules = args.modules or Path("/usr/lib/modules") / platform.release()
     if args.module is None:
         args.module = [] if args.kernel else optional_modules(args)
     if args.module and len(args.kernel or []) > 1:
@@ -424,14 +452,14 @@ def main():
         args.demo = "packets"
         reporter = packet_report
     contracts = not (args.test or args.observer_only or args.bench or args.demo)
-    files = build(args.test, args.object, demo=args.demo, contracts=contracts)
+    files = build(args.test, args.object, demo=args.demo, contracts=contracts, machine=args.machine)
     for index, module in enumerate(args.module):
         files[f"module{index}.ko"] = module
     for name, source in files.items():
         print(f"{name} = {source}", flush=True)
     if args.build_only:
         return
-    kernels = args.kernel or [Path("/usr/lib/modules") / platform.release() / "vmlinuz"]
+    kernels = args.kernel or [args.modules / "vmlinuz"]
     with tempfile.TemporaryDirectory(prefix="rsl-ebpf-") as tmp:
         if contracts:
             for target, unit, name in [("bpfel", "contracts", "bpfel.o"),
@@ -440,13 +468,14 @@ def main():
                 source = HERE / f"examples/guest/{unit}.bpf.c"
                 files[name] = Path(tmp) / name
                 subprocess.run(["clang", "-target", target, "-O2", "-g", "-Wall", "-Werror",
+                                f"-DGETPID={MACHINES[args.machine][2]}",
                                 "-c", source, "-o", files[name]], check=True)
         ramdisk = Path(tmp) / "initramfs"
         archive(files, ramdisk)
         for kernel in kernels:
             if not kernel.is_file():
                 parser.error(f"provide --kernel PATH, missing {kernel}")
-            boot(kernel, ramdisk, args.accel, args.timeout, reporter)
+            boot(kernel, ramdisk, args.accel, args.timeout, reporter, args.machine)
 
 
 if __name__ == "__main__":

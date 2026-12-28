@@ -14,9 +14,9 @@ use rsl_ebpf::producer::context::{
 };
 use rsl_ebpf::producer::{
     Array, CgroupStorage, Global, InodeStorage, KernelPtr, PerfCounters, PerfEvents, SocketStorage,
-    cgroup_egress, cgroup_setsockopt, fentry, field, global, iter, kprobe, lsm, lwt_seg6local,
-    lwt_xmit, map, perf_event, pid_tgid, raw, struct_ops, syscall, task, tc, tcx_egress, tp_btf,
-    xdp,
+    cgroup_egress, cgroup_setsockopt, fentry, field, global, iter, kernel_has, kprobe, lsm,
+    lwt_seg6local, lwt_xmit, map, perf_event, pid_tgid, raw, struct_ops, syscall, task, tc,
+    tcx_egress, tp_btf, xdp,
 };
 
 #[path = "../notes.rs"]
@@ -161,9 +161,6 @@ extern "C" fn area(_task: *mut c_void, area: *mut c_void, found: *mut Area) -> u
 
 #[inline(always)]
 fn caller() -> Checked {
-    /// The number of the system call `bpf` on x86-64.
-    const BPF: u64 = 321;
-
     /// Look at the stack of the process instead of the kernel's.
     const USER_STACK: u64 = 1 << 8;
     let current = object(task());
@@ -173,8 +170,18 @@ fn caller() -> Checked {
     unsafe {
         let registers = raw::task_pt_regs(current).cast_unsigned();
         let registers = KernelPtr::<u8>::from_address(registers);
-        check!(good!(registers.get(field!(pt_regs.orig_ax: u64))) == BPF);
-        let address = good!(registers.get(field!(pt_regs.ip: u64)));
+
+        // The number of the system call `bpf` depends on the processor.
+        let x86_64 = kernel_has!(pt_regs.orig_ax) && kernel_has!(pt_regs.ip);
+        let arm64 = kernel_has!(pt_regs.syscallno) && kernel_has!(pt_regs.pc);
+        check!(x86_64 || arm64);
+        let address = if x86_64 {
+            check!(good!(registers.get(field!(pt_regs.orig_ax: u64))) == 321);
+            good!(registers.get(field!(pt_regs.ip: u64)))
+        } else {
+            check!(good!(registers.get(field!(pt_regs.syscallno: i32))) == 280);
+            good!(registers.get(field!(pt_regs.pc: u64)))
+        };
 
         let mut found = Area { start: 0, end: 0 };
         let step = area as extern "C" fn(*mut c_void, *mut c_void, *mut Area) -> u64;
@@ -991,7 +998,7 @@ fn view() -> Checked {
 }
 
 /// Answer a system call without its function.
-#[kprobe(__x64_sys_sethostname)]
+#[kprobe]
 fn refuse(ctx: Context<KProbe>) {
     const ECONNREFUSED: i64 = -111;
 

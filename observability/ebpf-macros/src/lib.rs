@@ -99,7 +99,9 @@ families! {
     /// the wrong place under the name that the kernel uses. Your own names are not
     /// checked, and the manual can differ: the `pathname` of `openat(2)` is
     /// `filename` in the kernel. See the event's `format` file in tracefs. The list
-    /// of calls describes x86-64.
+    /// of calls describes x86-64. An arm64 kernel lacks the older ones, such as
+    /// `open`, and then the loader finds no such event. It also passes the last two
+    /// arguments of `clone` in the other order.
     ///
     /// Use the name of the system call in `syscalls(2)`. An unknown name fails
     /// to compile. The macro translates the few calls that Linux traces under
@@ -248,49 +250,49 @@ families! {
 
     /// Run when a kernel function is entered, with its registers.
     /// The optional target is the function's name, as for [`macro@fentry`].
-    kprobe => family("kprobe", "KProbe").names(Target::Name).registers();
+    kprobe => family("kprobe", "KProbe").names(Target::Name).called();
 
     /// Run when a kernel function returns, with its registers.
     /// The optional target is the function's name, as for [`macro@fentry`].
-    kretprobe => family("kretprobe", "KRetProbe").names(Target::Name).registers();
+    kretprobe => family("kretprobe", "KRetProbe").names(Target::Name).returned();
 
     /// Run when any of several kernel functions is entered, with one link for all.
     /// The host passes the list. The optional target selects one function.
-    kprobe_multi => family("kprobe.multi", "KProbe").names(Target::Name).registers();
+    kprobe_multi => family("kprobe.multi", "KProbe").names(Target::Name).called();
 
     /// Run when any of several kernel functions returns, with one link for all.
     /// The host passes the list. The optional target selects one function.
-    kretprobe_multi => family("kretprobe.multi", "KRetProbe").names(Target::Name).registers();
+    kretprobe_multi => family("kretprobe.multi", "KRetProbe").names(Target::Name).returned();
 
     /// Run when a kernel function is entered and again when it returns. The entry
     /// can return a `Verdict<KProbeSession>` to skip the return. Targets work as
     /// for [`macro@kprobe_multi`].
-    kprobe_session => family("kprobe.session", "KProbeSession").names(Target::Name).registers().can_return();
+    kprobe_session => family("kprobe.session", "KProbeSession").names(Target::Name).both().can_return();
 
     /// Run when an application function is entered. The host selects the
     /// executable and function, so this attribute takes no target.
-    uprobe => family("uprobe", "UProbe").registers().sleeps();
+    uprobe => family("uprobe", "UProbe").called().sleeps();
 
     /// Run when an application function returns. The host selects the
     /// executable and function, so this attribute takes no target.
-    uretprobe => family("uretprobe", "URetProbe").registers().sleeps();
+    uretprobe => family("uretprobe", "URetProbe").returned().sleeps();
 
     /// Run when any of several application functions is entered, with one link for
     /// all. The host selects them, so this attribute takes no target.
-    uprobe_multi => family("uprobe.multi", "UProbe").registers().sleeps();
+    uprobe_multi => family("uprobe.multi", "UProbe").called().sleeps();
 
     /// Run when any of several application functions returns, with one link for
     /// all. The host selects them, so this attribute takes no target.
-    uretprobe_multi => family("uretprobe.multi", "URetProbe").registers().sleeps();
+    uretprobe_multi => family("uretprobe.multi", "URetProbe").returned().sleeps();
 
     /// Run when an application function is entered and again when it returns. The
     /// entry can return a `Verdict<UProbeSession>` to skip the return. The host
     /// selects the functions, so this attribute takes no target.
-    uprobe_session => family("uprobe.session", "UProbeSession").registers().can_return().sleeps();
+    uprobe_session => family("uprobe.session", "UProbeSession").both().can_return().sleeps();
 
     /// Run at an application's USDT marker. The host selects the marker,
     /// so this attribute takes no target.
-    usdt => family("usdt", "Usdt").registers().sleeps();
+    usdt => family("usdt", "Usdt").marked().sleeps();
 
     /// Run on a performance counter sample. The host selects the counter
     /// and rate, so this attribute takes no target.

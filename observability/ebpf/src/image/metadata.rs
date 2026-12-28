@@ -472,6 +472,36 @@ fn normalize_names(names: &mut Names<'_>, btf: &Btf<'_>, base: usize) -> Result<
     Ok(())
 }
 
+/// Structure behind `bpf_user_pt_regs_t` in the kernel of this processor. Only
+/// those of x86 and arm64 were compared with Linux.
+pub(crate) const REGISTERS: &str = if cfg!(target_arch = "aarch64") {
+    "user_pt_regs"
+} else {
+    "pt_regs"
+};
+
+/// Give the context of a probe the name that Linux knows. A program of this
+/// crate runs on every processor and declares it as `pt_regs`, without fields.
+/// Linux compares only the name, and refuses to replace a function when it
+/// does not recognize the context.
+fn name_registers(
+    names: &mut Names<'_>,
+    btf: &Btf<'_>,
+    base: usize,
+    known: &str,
+) -> Result<(), Error> {
+    if known == "pt_regs" {
+        return Ok(());
+    }
+    for definition in btf.definitions().filter(|d| d.kind() == Kind::Struct) {
+        let ours = definition.ty()?.aggregate();
+        if ours.is_some_and(|ours| ours.size_bytes() == 0 && ours.name() == b"pt_regs") {
+            names.set(base + definition.type_offset() as usize, known.into())?;
+        }
+    }
+    Ok(())
+}
+
 pub(super) fn prepare(
     elf: &Elf<'_>,
     types: Option<&Btf<'_>>,
@@ -504,6 +534,7 @@ pub(super) fn prepare(
     };
     name_parameters(&mut names, btf, base)?;
     normalize_names(&mut names, btf, base)?;
+    name_registers(&mut names, btf, base, REGISTERS)?;
     for section in btf.data_sections() {
         let name = identifier(btf, section.name_offset())?;
         let &id = parts
@@ -807,6 +838,29 @@ mod tests {
         let mut second = parts(4);
         metadata.describe(&mut second).unwrap();
         check(&metadata, &second, 4);
+    }
+
+    #[test]
+    fn a_probe_context_gets_the_name_of_the_processor() {
+        // The context has no fields. Anything else keeps its name.
+        let names = b"\0pt_regs\0xdp_md\0";
+        let types = [[1, 4 << 24, 0], [1, 4 << 24, 8], [9, 4 << 24, 0]].concat();
+        let mut bytes = [0xeb9f_u16.to_ne_bytes(), [1, 0]].concat();
+        for word in [24, 0, 36, 36, 16].into_iter().chain(types) {
+            bytes.extend(u32::to_ne_bytes(word));
+        }
+        bytes.extend(names);
+        let original = bytes.clone();
+        let btf = Btf::parse(&original).unwrap();
+        let mut names = Names {
+            bytes: &mut bytes,
+            added: BTreeMap::new(),
+        };
+        name_registers(&mut names, &btf, 24, "user_pt_regs").unwrap();
+        let btf = Btf::parse(&bytes).unwrap();
+        let names = btf.definitions().map(Definition::name_offset);
+        let names: Vec<_> = names.map(|at| btf.identifier_at(at).unwrap()).collect();
+        assert_eq!(names, [&b"user_pt_regs"[..], b"pt_regs", b"xdp_md"]);
     }
 
     /// The names and offsets that Linux looks for in a type.

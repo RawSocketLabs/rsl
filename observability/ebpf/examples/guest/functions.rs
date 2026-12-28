@@ -112,6 +112,22 @@ impl<'a> Case<'a> {
     }
 }
 
+/// Can Linux attach one tracing program to many functions? This depends on the
+/// processor: 7.3 can on x86-64 but not on arm64.
+pub(super) fn joint_trampolines() -> Result<bool> {
+    let known = fs::read_to_string("/proc/kallsyms")?.contains(" bpf_trampoline_multi_attach\n");
+    if !known {
+        if cfg!(target_arch = "x86_64") {
+            return Err("this kernel lost its joint trampolines".into());
+        }
+        writeln!(
+            io::stdout(),
+            "not tested without joint trampolines: fentry_multi, fexit_multi, fsession_multi"
+        )?;
+    }
+    Ok(known)
+}
+
 /// Run a loaded program on nothing, for its side effects in the kernel.
 fn poke(app: &Object, name: &str) -> Result<u32> {
     let program = app.program(name).ok_or("missing program")?;
@@ -147,18 +163,25 @@ pub(super) fn run() -> Result<()> {
     // Each test function runs once.
     let one = Hook::Function(TESTS[0], &btf);
     let many = Hook::Functions(&TESTS, &btf);
-    for case in [
+    let mut cases = vec![
         case("entry", 0, one, 1).cookie(77),
         case("session", 1, one, 2).notes(2),
-        case("entries", 2, many, 2).cookies(&[5, 6], 6),
-        case("exits", 3, many, 2),
-        case("sessions", 4, many, 4),
         case("probes", 9, Hook::KProbes(&TESTS), 2).cookies(&[5, 6], 6),
         case("returns", 10, Hook::KProbes(&TESTS), 2).cookies(&[5, 6], 6),
         case("probe_session", 11, Hook::KProbes(&TESTS), 4),
         case("probe_entry_only", 12, Hook::KProbes(&TESTS), 2),
         case("probe", 23, Hook::KProbe(TESTS[0]), 1).cookie(78),
-    ] {
+        case("six", 40, Hook::KProbe("bpf_fentry_test6"), 1),
+        case("sum", 41, Hook::KProbe("bpf_fentry_test6"), 1).notes(111),
+    ];
+    if joint_trampolines()? {
+        cases.extend([
+            case("entries", 2, many, 2).cookies(&[5, 6], 6),
+            case("exits", 3, many, 2),
+            case("sessions", 4, many, 4),
+        ]);
+    }
+    for case in cases {
         case.check(&mut app, &notes, || poke(&other, "trigger").map(drop))?;
     }
 
@@ -367,11 +390,13 @@ fn module(app: &mut Object, notes: &Notes, btf: &Btf<'_>) -> Result<()> {
     };
     let hook = Hook::Function("loop_set_tx_carrier", &types);
     case("elsewhere", 22, hook, 1).check(app, notes, set_carrier)?;
-    let names = ["loop_set_tx_carrier", "loop_set_tx_duty_cycle"];
-    let hook = Hook::Functions(&names, &types);
-    case("module_entries", 25, hook, 1)
-        .cookies(&[7, 8], 7)
-        .check(app, notes, set_carrier)?;
+    if joint_trampolines()? {
+        let names = ["loop_set_tx_carrier", "loop_set_tx_duty_cycle"];
+        let hook = Hook::Functions(&names, &types);
+        case("module_entries", 25, hook, 1)
+            .cookies(&[7, 8], 7)
+            .check(app, notes, set_carrier)?;
+    }
 
     let program = app.program_mut("pulses").ok_or("missing pulses")?;
     program.load()?;
