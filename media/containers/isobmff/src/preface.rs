@@ -66,6 +66,9 @@ pub struct TrackPreface {
     /// The samples that `moov` described, which `in_stbl` is about.
     pub(crate) source: Option<Samples>,
 
+    /// Whether there were more samples in fragments.
+    pub(crate) goes_on: bool,
+
     /// How much of it counts towards the limit of [`Notes`], without its edits.
     pub(crate) listed: usize,
 
@@ -274,6 +277,19 @@ impl Preface {
         }
     }
 
+    /// Names the brands that a reader has to know to follow the fragments this crate writes.
+    pub(crate) fn add_fragments(&mut self) -> Result<(), WriteError> {
+        let quicktime = self.is_quicktime();
+        let file_type = self.file_type.as_mut().filter(|_| !quicktime);
+        let file_type = file_type.ok_or(WriteError::Unstorable(Code::MVEX))?;
+        for brand in [Code::ISO5, Code::ISO6] {
+            if !file_type.compatible.contains(&brand) {
+                file_type.compatible.push(brand);
+            }
+        }
+        Ok(())
+    }
+
     /// Writes `ftyp`, if there is to be one.
     pub(crate) fn write_file_type(&self, out: &mut Atoms) {
         let Some(file_type) = &self.file_type else {
@@ -327,6 +343,7 @@ impl TrackPreface {
         let mut notes = Notes::new();
         let (read, source) = Track::read(&field, track.index, movie, 0, &mut notes)?;
         let mut preface = Self::of(&field, &read, source, &track.timing.edits)?;
+        preface.goes_on = movie.fragmented;
         preface.listed = notes.used().saturating_sub(read.timing.edits.len());
         Ok(preface)
     }
@@ -385,6 +402,7 @@ impl TrackPreface {
             in_stbl,
             // If some samples could not be read, their numbers can't be relied on either.
             source: source.filter(|samples| samples.end().is_some()),
+            goes_on: false,
             listed: 0,
             is_new: false,
             preroll: 0,

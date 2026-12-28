@@ -8,6 +8,7 @@ use media_types::Packet;
 use crate::encode::Atoms;
 use crate::field::Notes;
 use crate::lane::Lane;
+use crate::moof::Fragments;
 use crate::preface::Kept;
 use crate::timeline::Timeline;
 use crate::{Atom, Code, Preface, Reader, TrackPreface, WriteError};
@@ -18,6 +19,10 @@ use crate::{Atom, Code, Preface, Reader, TrackPreface, WriteError};
 /// [`finish`](Self::finish) gives the start of the file, and says which bytes to put after it.
 /// Nothing written has to be changed later, so the file can go to a pipe, and it plays while it is
 /// still arriving.
+///
+/// A file can also be in fragments, for programs that take video a few seconds at a time, such as browsers: use
+/// [`fragmented`](Self::fragmented) instead of [`new`](Self::new), and [`start_fragment`](Self::start_fragment)
+/// wherever one is to begin. It has the same samples at the same times.
 #[derive(Debug)]
 pub struct Index {
     preface: Preface,
@@ -28,7 +33,10 @@ pub struct Index {
 
     gaps: Vec<Gap>,
 
-    /// Size of all frames so far.
+    /// Those of a file that has them. The open one is in `lanes`.
+    fragments: Option<Fragments>,
+
+    /// Size of all frames so far, or of those in the open fragment.
     size: u64,
 
     /// Size of all tables, or somewhat more.
@@ -71,8 +79,9 @@ pub struct Piece {
 }
 
 /// A stretch of time that no packet covers, or that two do. Or one at the end of a packet of uncompressed
-/// sound that lasts longer or shorter than its sound. MP4 without fragments can't say any of
-/// these, so the last sample before it is made to last longer or shorter.
+/// sound that lasts longer or shorter than its sound. MP4 can't say any of
+/// these, so the last sample before it is made to last longer or shorter. If that is in a fragment that has
+/// ended, a later start is taken to mean the same, and for an earlier one the next sample is made shorter.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Gap {
     /// The track it is in, as given to [`Index::add`].
@@ -95,6 +104,13 @@ impl Index {
     /// If there are none, or more than 4096, or two have the same ID. If one is from a
     /// [`NewTrack`](crate::NewTrack) and the file is a `QuickTime` one, where some of it would have another form.
     pub fn new(preface: Preface, tracks: Vec<TrackPreface>) -> Result<Self, WriteError> {
+        Self::check(&preface, &tracks)?;
+        let lanes = tracks.into_iter().map(Lane::new).collect();
+        Ok(Self::with(preface, lanes))
+    }
+
+    /// Finds out whether these tracks can be in one file.
+    fn check(preface: &Preface, tracks: &[TrackPreface]) -> Result<(), WriteError> {
         if tracks.is_empty() {
             return Err(WriteError::Missing(Code::TRAK));
         }
@@ -109,15 +125,57 @@ impl Index {
         if preface.is_quicktime() && tracks.iter().any(|track| track.is_new) {
             return Err(WriteError::Unstorable(Code::HDLR));
         }
-        Ok(Self {
+        Ok(())
+    }
+
+    const fn with(preface: Preface, lanes: Vec<Lane>) -> Self {
+        Self {
             preface,
-            lanes: tracks.into_iter().map(Lane::new).collect(),
+            lanes,
             pieces: Vec::new(),
             gaps: Vec::new(),
+            fragments: None,
             size: 0,
             tables: 0,
             last: None,
-        })
+        }
+    }
+
+    /// The same for a file with fragments. Its tracks have to come one after another from the start, so of
+    /// their edits there may be one that plays, and one before it that is empty.
+    ///
+    /// A browser given such a file goes by the times in its fragments and looks at no more than where the first
+    /// edit starts. So an empty edit is turned into later times where that comes to the same, which is if
+    /// no packet starts before what is to be shown.
+    ///
+    /// Of what `stbl` says about samples by their number, only groups can be kept that all of them are in.
+    ///
+    /// A packet may have up to 1 GiB and 393,216 samples then. One that decodes before the last one ends makes that
+    /// shorter, as in any file. But if a fragment ended in between, it is itself made shorter, so there it may not
+    /// overlap by more than it lasts. All fragments together may take up to 1 GiB besides the frames.
+    ///
+    /// # Errors
+    /// The same as for [`new`](Self::new), and if a track has other edits, or the file is a `QuickTime` one, which
+    /// has no fragments.
+    pub fn fragmented(mut preface: Preface, tracks: Vec<TrackPreface>) -> Result<Self, WriteError> {
+        Self::check(&preface, &tracks)?;
+        preface.add_fragments()?;
+        let lanes = tracks.into_iter().map(Lane::fragmented);
+        let mut index = Self::with(preface, lanes.collect::<Result<_, _>>()?);
+        index.fragments = Some(Fragments::new(&index.lanes));
+        Ok(index)
+    }
+
+    /// Ends the open fragment, so that the next packet starts another. It does nothing if there is none open, or
+    /// the file has no fragments.
+    ///
+    /// Playing can start at a fragment only if its first picture is a key frame, so this is best called just
+    /// before one. How often is up to the caller: every few seconds is common.
+    pub fn start_fragment(&mut self) {
+        if let Some(fragments) = &mut self.fragments {
+            fragments.close(&mut self.lanes, self.size);
+            self.size = 0;
+        }
     }
 
     /// Adds a packet to `track`, after all that were added before. Packets of one track have to come
@@ -127,10 +185,14 @@ impl Index {
     /// or by time.
     ///
     /// # Errors
-    /// If MP4 can't store it as it is, or the tables have no room for more. Nothing has changed then.
+    /// If MP4 can't store it as it is, or the tables have no room for more. Nothing has changed then, except
+    /// that a fragment may have ended.
     pub fn add(&mut self, track: u32, packet: &Packet) -> Result<(), WriteError> {
-        let lane = self.lanes.get_mut(track as usize);
-        let lane = lane.ok_or(WriteError::UnknownTrack(track))?;
+        if self.lanes.len() <= track as usize {
+            return Err(WriteError::UnknownTrack(track));
+        }
+        self.make_room(track, packet)?;
+        let lane = &mut self.lanes[track as usize];
         let size = self.size.checked_add(packet.payload.stored_len());
         // Leaves room for what comes before the frames.
         let size = size.filter(|&size| size <= i64::MAX.unsigned_abs());
@@ -140,11 +202,19 @@ impl Index {
         }
         let before = lane.tables_len();
         let gaps = lane.add(packet)?;
-        lane.place(packet, self.size, self.last == Some(track));
-        self.tables += lane.tables_len() - before;
+        if self.fragments.is_none() {
+            lane.place(packet, self.size, self.last == Some(track));
+            self.tables += lane.tables_len() - before;
+        }
         let gaps = gaps.into_iter().filter(|&(_, ticks)| ticks != 0);
         let gaps = gaps.map(|(at, ticks)| Gap { track, at, ticks });
         self.gaps.extend(gaps);
+        self.size = size;
+        self.last = Some(track);
+        if let Some(fragments) = &mut self.fragments {
+            fragments.add(track, lane.latest(), packet.payload.ranges());
+            return Ok(());
+        }
         for range in packet.payload.ranges().filter(|range| !range.is_empty()) {
             match self.pieces.last_mut() {
                 Some(last) if last.track == track && last.range.end == range.start => {
@@ -157,8 +227,26 @@ impl Index {
                 }),
             }
         }
-        self.size = size;
-        self.last = Some(track);
+        Ok(())
+    }
+
+    /// Ends the open fragment if it can't take this packet too.
+    fn make_room(&mut self, track: u32, packet: &Packet) -> Result<(), WriteError> {
+        let Some(fragments) = &self.fragments else {
+            return Ok(());
+        };
+        let memory = fragments.memory() + self.gaps.len() * size_of::<Gap>();
+        if memory > Fragments::MOST_MEMORY {
+            return Err(WriteError::TooLarge(Code::MOOF));
+        }
+        let size = packet.payload.stored_len();
+        if size > Fragments::MOST_BYTES {
+            return Err(WriteError::TooLarge(Code::MDAT));
+        }
+        let is_full = fragments.is_full() || self.size + size > Fragments::MOST_BYTES;
+        if is_full || self.lanes[track as usize].differs(packet.setup) {
+            self.start_fragment();
+        }
         Ok(())
     }
 
@@ -170,6 +258,7 @@ impl Index {
     pub fn finish(mut self) -> Result<Plan, WriteError> {
         let ids: Vec<_> = self.lanes.iter().map(Lane::id).collect();
         let mut left_out = Vec::new();
+        self.start_fragment();
         for lane in &mut self.lanes {
             lane.settle(&ids, &mut left_out);
         }
@@ -178,7 +267,9 @@ impl Index {
         let listed = self.lanes.iter().map(Lane::listed);
         let edits = timelines.iter().map(Timeline::count);
         let listed: usize = listed.chain(edits).sum();
-        if listed + self.preface.kept.len() >= Notes::MAX {
+        // `mehd` is listed too.
+        let announced = usize::from(self.fragments.is_some());
+        if listed + announced + self.preface.kept.len() >= Notes::MAX {
             return Err(WriteError::TooMany(Code::ELST));
         }
         let clock = Timeline::clock(self.preface.clock, &timelines)?;
@@ -197,6 +288,7 @@ impl Index {
         let quicktime = self.preface.is_quicktime();
         let longest = durations.iter().copied().max().unwrap_or(0);
         let last_id = ids.iter().copied().max().unwrap_or(0);
+        let fragments = self.fragments.take();
         let head = |frames: u64, wide: bool| {
             let mut out = Atoms::default();
             self.preface.write_file_type(&mut out);
@@ -206,9 +298,16 @@ impl Index {
                 let times = (clock, duration);
                 lane.write(&mut out, timeline, times, (frames, wide), quicktime);
             }
+            if fragments.is_some() {
+                Fragments::announce(&mut out, &self.lanes, longest);
+            }
             Kept::write_all(&self.preface.kept, &mut out);
             out.close(moov);
-            out.start_data(self.size, wide);
+            if let Some(fragments) = &fragments {
+                fragments.write_index(&mut out, &self.lanes);
+            } else {
+                out.start_data(self.size, wide);
+            }
             out.into_bytes()
         };
         // Its length does not depend on where the frames are, so it is known after one try. The short
@@ -220,13 +319,20 @@ impl Index {
             wide = true;
             frames = head(0, wide).len() as u64;
         }
-        let bytes = head(frames, wide);
-        if let Some(first) = self.pieces.first_mut() {
-            first.new = bytes.len();
+        let mut bytes = head(frames, wide);
+        let start = bytes.len();
+        let mut pieces = self.pieces;
+        if let Some(fragments) = fragments {
+            let (more, fragments) = fragments.into_parts();
+            bytes.extend(more);
+            pieces = fragments;
+        }
+        if let Some(first) = pieces.first_mut() {
+            first.new += start;
         }
         Ok(Plan {
             bytes,
-            pieces: self.pieces,
+            pieces,
             left_out,
             gaps: self.gaps,
         })

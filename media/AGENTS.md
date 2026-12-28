@@ -21,7 +21,8 @@ and MP4, describes files of either, and makes new files from parts of them.
   like Matroska's, but the file's tables arrive as one `Samples` per track, or per track of a
   fragment, which then gives its packets one by one. `Index` takes the packets of a new file, all before
   the first byte of it, and gives a `Plan`: how the file starts, and which bytes of the source follow.
-  It writes no fragments yet. `NewTrack` describes a track that comes from some other kind of file.
+  With `Index::fragmented` they go into fragments, each of them final once the next one starts (`moof.rs`,
+  and `part.rs` for one track's share). `NewTrack` describes a track from some other kind of file.
 - `media/` (`media`) — the library to use: `media::open` finds out what a file is and describes it the
   same way whichever container it is. It is where files are read and written, and it depends on the crates
   above. A `Selection` says what to take of a `Source`. For MP4, `Splice` works out which packets and edits

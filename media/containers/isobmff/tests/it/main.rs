@@ -9,6 +9,7 @@ mod entries;
 mod faults;
 mod fragments;
 mod hostile;
+mod in_fragments;
 mod layout;
 mod made;
 mod read;

@@ -147,7 +147,8 @@ pub enum WriteError {
     Discard,
 
     /// The packet decodes before the last sample that was added starts. A packet of uncompressed sound has
-    /// many samples.
+    /// many samples. Or it starts a fragment, and ends before the last one does or is uncompressed sound that
+    /// starts before that.
     Backwards,
 
     /// The packet does not start when the last one ended. Only for sound and video can that one be made to
@@ -163,6 +164,9 @@ pub enum WriteError {
 
     /// An edit holds a picture or runs at another speed from before the first packet. Or it is
     /// [`Scaled`](media_types::Edit::Scaled), and has no length or a rate of 0 or 65,536, which other edits are for.
+    ///
+    /// In a file with fragments: the track has more than one edit that plays, or others than those that play and
+    /// an empty one before them. Or its first fragment has ended, and a packet starts before what is to be shown.
     Edit,
 
     /// No clock of up to 2³¹ ticks a second can count the length of every edit in whole ticks.

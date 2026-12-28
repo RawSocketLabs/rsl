@@ -24,6 +24,7 @@ codes! {
     MOOV = "moov", "everything about the movie but its data";
     MVHD = "mvhd", "facts about the whole movie";
     MVEX = "mvex", "says that the movie goes on in fragments";
+    MEHD = "mehd", "how long the movie is, with its fragments";
     TREX = "trex", "values a track's fragments may leave out";
     TRAK = "trak", "a track";
     TKHD = "tkhd", "a track's ID, size and place";
@@ -47,6 +48,7 @@ codes! {
     CO64 = "co64", "where chunks start, in 64 bits";
     STSS = "stss", "which samples decoding can start at";
     MOOF = "moof", "a fragment: more samples";
+    MFHD = "mfhd", "which fragment that is, counted from 1";
     TRAF = "traf", "one track's part of a fragment";
     TFHD = "tfhd", "which track that is, and values its runs may leave out";
     TFDT = "tfdt", "when its first sample decodes";
@@ -69,6 +71,8 @@ codes! {
     SBGP = "sbgp", "which samples are in which group";
 
     ISOM = "isom", "the brand of files that follow the first edition of the MP4 base format";
+    ISO5 = "iso5", "the brand of files whose fragments say where their data is from their own start on";
+    ISO6 = "iso6", "the brand of files whose fragments may also say when they decode";
     QT = "qt  ", "the brand of `QuickTime` files";
 
     VIDE = "vide", "a video track";

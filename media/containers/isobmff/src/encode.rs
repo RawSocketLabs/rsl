@@ -64,6 +64,12 @@ impl Atoms {
         self.raw(&word.to_be_bytes());
     }
 
+    pub(crate) fn words(&mut self, words: &[u32]) {
+        for &word in words {
+            self.word(word);
+        }
+    }
+
     /// Writes how many of something follow.
     pub(crate) fn count(&mut self, count: usize) {
         self.word(u32::try_from(count).expect("no more than there are samples"));
@@ -126,5 +132,19 @@ impl<T: Copy + PartialEq> Runs<T> {
 
     pub(crate) fn rows(&self) -> &[(u32, T)] {
         &self.0
+    }
+
+    /// The value of all of them, if they have the same.
+    pub(crate) fn single(&self) -> Option<T> {
+        match self.0[..] {
+            [(_, value)] => Some(value),
+            _ => None,
+        }
+    }
+
+    /// The value of each.
+    pub(crate) fn each(&self) -> impl Iterator<Item = T> {
+        let runs = self.0.iter();
+        runs.flat_map(|&(alike, value)| (0..alike).map(move |_| value))
     }
 }

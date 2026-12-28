@@ -1,5 +1,5 @@
 //! **media-isobmff** — reads MP4 and `QuickTime` files, fragmented ones included, and writes new
-//! ones, doing no I/O itself.
+//! ones of both kinds, doing no I/O itself.
 //!
 //! A [`Reader`] takes bytes and gives [`Event`]s: the [`Movie`], each [`Track`], then the
 //! [`Samples`] of each, whose [`packets`](Samples::packets) say when a frame is shown and where its
@@ -62,6 +62,12 @@
 //! The `remux_mp4` example does it for whole files. What the source had fragments for is made into
 //! plain tables, so the result plays anywhere.
 //!
+//! A program that takes video a few seconds at a time, such as a browser, needs fragments instead. For
+//! those, make the index with [`Index::fragmented`], and call [`Index::start_fragment`] before the key
+//! frames that playing is to be able to start at. `sidx` then says where they are and when
+//! they are shown, several together if there are too many. It goes by the first track with pictures, or the first
+//! of all if none has any, and is left out if that has no packets.
+//!
 //! A track from some other kind of file is described with a [`NewTrack`], and the file it goes into with
 //! [`Preface::new`]. The rest is the same.
 //!
@@ -84,8 +90,12 @@
 //!
 //! # Limits
 //!
-//! - It writes files without fragments. Encrypted tracks are refused, and so is sound that `QuickTime`
-//!   stores in groups of samples, such as `ima4`.
+//! - Encrypted tracks are not written, nor is sound that `QuickTime` stores in groups of samples, such as
+//!   `ima4`.
+//! - A file with fragments can have one edit that plays in each track, and before it an empty one. Its
+//!   fragments can't be written one by one as packets arrive: like any other file, it is worked out as a whole.
+//! - A track in fragments can start later than others, and the length of its media is then stated without that
+//!   wait. But ffmpeg, and Chrome if it opens such a file directly, count it as part of the length.
 //! - A [`NewTrack`] is video or sound and has one setup. Subtitles can only be copied from another file.
 //!   It can't go into a `QuickTime` file, whose atoms have another form, nor be uncompressed sound of more
 //!   than 65,535 Hz, or Dolby `TrueHD`.
@@ -93,7 +103,7 @@
 //!   playback times of iTunes are about the whole source, so after a cut they are wrong. Items
 //!   of a `meta` atom in `moov` may point to places in the source.
 //! - `moov` can have up to 256 MiB, both to read and to write.
-//! - `sidx`, `mfra` and metadata such as `udta` are reported but not read. Nor are sample groups,
+//! - `sidx`, `mfra` and metadata such as `udta` are reported when read, but not interpreted. Nor are sample groups,
 //!   so [`preroll`](media_types::Track::preroll) stays 0 even where a file gives it.
 //! - Samples in another file are left out. The entry says so with [`Entry::external`].
 //! - Times and flags that a damaged table would have given are left out: a packet then has no
@@ -119,8 +129,10 @@ mod index;
 mod lane;
 mod language;
 mod layout;
+mod moof;
 mod movie;
 mod new_track;
+mod part;
 mod preface;
 mod reader;
 mod samples;

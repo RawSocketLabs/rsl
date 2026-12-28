@@ -2,17 +2,20 @@
 
 use alloc::vec::Vec;
 use core::num::NonZeroU32;
+use core::ops::BitOr;
 
 use media_types::{Clock, Discard, Edit, Packet};
 
 use crate::encode::{Atoms, Runs};
 use crate::field::{Field, words};
+use crate::moof::{Fragments, Start};
+use crate::part::Part;
 use crate::preface::{Kept, TrackPreface, Unit};
 use crate::samples::Packets;
 use crate::timeline::{Length, Timeline};
 use crate::{Atom, Code, Samples, WriteError};
 
-/// A track and the tables that describe its samples.
+/// A track and the tables that describe its samples. In a file with fragments these are only of the open one.
 #[derive(Debug)]
 pub(crate) struct Lane {
     preface: TrackPreface,
@@ -21,6 +24,12 @@ pub(crate) struct Lane {
     source: Option<Source>,
 
     table: Table,
+
+    /// What else there is if the file has fragments.
+    part: Option<Part>,
+
+    /// Whether it has any samples.
+    is_begun: bool,
 
     chunks: Vec<Chunk>,
 
@@ -188,6 +197,8 @@ impl Lane {
             preface,
             source: source.map(Source::new),
             table: Table::new(),
+            part: None,
+            is_begun: false,
             chunks: Vec::new(),
             filled: 0,
             frames: true,
@@ -199,8 +210,24 @@ impl Lane {
         }
     }
 
+    /// The same for a file with fragments.
+    pub(crate) fn fragmented(mut preface: TrackPreface) -> Result<Self, WriteError> {
+        let part = Part::new(&mut preface)?;
+        let mut lane = Self::new(preface);
+        lane.part = Some(part);
+        Ok(lane)
+    }
+
     pub(crate) const fn id(&self) -> u32 {
         self.preface.id
+    }
+
+    pub(crate) const fn clock(&self) -> Clock {
+        self.preface.clock
+    }
+
+    pub(crate) fn is_video(&self) -> bool {
+        self.preface.handler == Code::VIDE
     }
 
     /// How much of it counts towards the limit of what a reader lists, without its edits.
@@ -213,12 +240,27 @@ impl Lane {
     pub(crate) fn add(&mut self, packet: &Packet) -> Result<[(i64, i64); 2], WriteError> {
         let fit = self.fit(packet)?;
         let late = i64::from(fit.last) - i64::from(fit.duration);
-        let gaps = [(self.next, fit.gap), (fit.next - late, late)];
+        let ended = fit.next.checked_sub(late).ok_or(WriteError::TimeRange)?;
+        let gaps = [(self.next, fit.gap), (ended, late)];
+        if let Some(part) = &mut self.part {
+            if fit.count > Fragments::MOST_SAMPLES {
+                return Err(WriteError::TooLarge(Code::MOOF));
+            }
+            let begun = self.is_begun.then_some((self.base, self.start));
+            let place = part.placed(begun, fit.dts, fit.pts);
+            let place = place.ok_or(WriteError::TimeRange)?;
+            place.check(fit.pts, fit.end, fit.next)?;
+            part.place = place;
+            part.open.setup = packet.setup;
+            part.open.stored += packet.payload.stored_len();
+            part.open.add(fit.count, [fit.dts, fit.pts], packet.key);
+        }
 
         if self.source.as_mut().is_some_and(|own| !own.is_next(packet)) {
             self.source = None;
         }
-        if self.table.count == 0 {
+        if !self.is_begun {
+            self.is_begun = true;
             self.base = fit.dts;
             self.start = fit.pts;
             self.end = fit.end;
@@ -261,12 +303,15 @@ impl Lane {
         if packet.discard != Discard::default() {
             return Err(WriteError::Discard);
         }
-        let (Some(dts), Some(pts), Some(duration)) = (packet.dts, packet.pts, packet.duration)
+        let (Some(mut dts), Some(pts), Some(duration)) = (packet.dts, packet.pts, packet.duration)
         else {
             return Err(WriteError::Untimed);
         };
-        let shift = pts.checked_sub(dts).and_then(|by| i32::try_from(by).ok());
-        let shift = shift.ok_or(WriteError::TimeRange)?;
+        let narrow_shift = |pts: i64, dts: i64| {
+            let shift = pts.checked_sub(dts).and_then(|by| i32::try_from(by).ok());
+            shift.ok_or(WriteError::TimeRange)
+        };
+        let mut shift = narrow_shift(pts, dts)?;
         let next = dts.checked_add_unsigned(duration);
         let end = pts.checked_add_unsigned(duration);
         let (next, end) = next.zip(end).ok_or(WriteError::TimeRange)?;
@@ -291,34 +336,50 @@ impl Lane {
             .count
             .checked_add(count)
             .ok_or(too_large.clone())?;
-        let (each, last) = Self::divide(duration, count, ticks).ok_or(WriteError::UnevenSound)?;
+        let divided = Self::divide(duration, count, ticks);
+        let (mut each, mut last) = divided.ok_or(WriteError::UnevenSound)?;
 
-        let gap = if self.table.count == 0 {
-            0
-        } else {
+        let gap = if self.is_begun {
             dts.checked_sub(self.next).ok_or(WriteError::TimeRange)?
-        };
-        let stretched = match self.table.durations.last() {
-            Some(last) if gap != 0 => {
-                let lasting = i64::from(last).checked_add(gap);
-                let lasting = lasting.ok_or(WriteError::TimeRange)?;
-                if lasting < 0 {
-                    return Err(WriteError::Backwards);
-                }
-                // Text would stay up, or something unknown happen, for longer than was meant.
-                if !matches!(self.preface.handler, Code::SOUN | Code::VIDE | Code::AUXV) {
-                    return Err(WriteError::Gap);
-                }
-                Some(u32::try_from(lasting).map_err(|_| WriteError::TimeRange)?)
-            }
-            _ => None,
-        };
-        // The whole track has to fit in 64 bits of ticks from 0 on.
-        let base = if self.table.count == 0 {
-            dts
         } else {
-            self.base
+            0
         };
+        // Text would stay up, or something unknown happen, for longer than was meant.
+        let bends = matches!(self.preface.handler, Code::SOUN | Code::VIDE | Code::AUXV);
+        let bent = |ticks: u64| {
+            let lasting = i64::try_from(ticks)
+                .ok()
+                .and_then(|ticks| ticks.checked_add(gap));
+            let lasting = lasting.ok_or(WriteError::TimeRange)?;
+            let lasting = u64::try_from(lasting).map_err(|_| WriteError::Backwards)?;
+            if bends {
+                Ok(lasting)
+            } else {
+                Err(WriteError::Gap)
+            }
+        };
+        let mut stretched = None;
+        match self.table.durations.last() {
+            _ if gap == 0 => {}
+            Some(before) => {
+                let lasting = u32::try_from(bent(before.into())?);
+                stretched = Some(lasting.map_err(|_| WriteError::TimeRange)?);
+            }
+            // The sample before is in a fragment that can't be changed any more. If this one comes later, its
+            // own fragment says so. If earlier, it is this one that is made shorter.
+            None if gap > 0 => {
+                bent(0)?;
+            }
+            None if matches!(unit, Unit::Frames { .. }) => return Err(WriteError::Backwards),
+            None => {
+                each = bent(each)?;
+                last = each;
+                dts = self.next;
+                shift = narrow_shift(pts, dts)?;
+            }
+        }
+        // The whole track has to fit in 64 bits of ticks from 0 on.
+        let base = if self.is_begun { self.base } else { dts };
         next.checked_sub(base).ok_or(WriteError::TimeRange)?;
         Ok(Fit {
             count,
@@ -350,10 +411,14 @@ impl Lane {
 
     /// Takes out what does not hold in the new file, whose tracks have these `ids`.
     pub(crate) fn settle(&mut self, ids: &[u32], left_out: &mut Vec<Atom>) {
+        if let Some(part) = &mut self.part {
+            left_out.append(&mut part.left_out);
+        }
         let same = self.source.take();
         let same = same.is_some_and(|mut own| own.packets.next().is_none());
         self.preface.in_stbl.retain(|kept| {
-            let holds = same && !matches!(kept.atom.code, Code::SAIZ | Code::SAIO);
+            let is_said = self.part.is_some() || same;
+            let holds = is_said && !matches!(kept.atom.code, Code::SAIZ | Code::SAIO);
             if !holds {
                 left_out.push(kept.atom.clone());
             }
@@ -392,6 +457,9 @@ impl Lane {
 
     /// Its edits as the new file will state them.
     pub(crate) fn timeline(&self) -> Result<Timeline, WriteError> {
+        if let Some(part) = &self.part {
+            return part.place.timeline();
+        }
         let moved = self.moved();
         let shifts = self.table.shifts.rows().iter();
         let mut shifts = shifts.map(|&(_, shift)| i64::from(shift).checked_add(moved));
@@ -413,7 +481,7 @@ impl Lane {
         self.base.saturating_sub(first).max(0)
     }
 
-    /// How long its samples last together, in its own clock.
+    /// How long its samples last together, in its own clock. A wait before the first is not part of it.
     const fn ticks(&self) -> u64 {
         // That these are in order, and the difference fits, was checked for each packet.
         self.next.abs_diff(self.base)
@@ -421,6 +489,11 @@ impl Lane {
 
     /// How long it is as presented, in ticks of `clock`.
     pub(crate) fn duration(&self, timeline: &Timeline, clock: Clock) -> Result<u64, WriteError> {
+        if let Some(part) = &self.part {
+            let end = self.is_begun.then_some(self.end);
+            let duration = end.map_or(Some(0), |end| part.place.duration(end, clock));
+            return duration.ok_or(WriteError::TimeRange);
+        }
         let samples = Length::new(self.ticks(), self.preface.clock);
         let samples = || samples.ticks_of(clock).ok_or(WriteError::TimeRange);
         timeline.duration(clock)?.map_or_else(samples, Ok)
@@ -490,6 +563,127 @@ impl Lane {
         for open in [stbl, minf, mdia, trak] {
             out.close(open);
         }
+    }
+
+    /// What the open fragment has of it, if anything.
+    pub(crate) fn part(&self) -> Option<&Part> {
+        self.part.as_ref().filter(|part| part.open.count > 0)
+    }
+
+    /// How many samples the last packet became.
+    pub(crate) const fn latest(&self) -> u32 {
+        self.latest
+    }
+
+    /// Whether a packet with this setup has to be in another fragment than what is in the open one.
+    pub(crate) fn differs(&self, setup: u32) -> bool {
+        self.part().is_some_and(|part| part.open.setup != setup)
+    }
+
+    /// How it goes on in the open fragment, if it does.
+    pub(crate) fn fragment_start(&self) -> Option<Start> {
+        self.part.as_ref().and_then(Part::start)
+    }
+
+    /// When the last thing that is shown ends, in the file's time.
+    pub(crate) fn shown_until(&self) -> i64 {
+        let part = self.part.as_ref();
+        part.map_or(0, |part| part.place.shown(self.end))
+    }
+
+    /// Ends its part of a fragment.
+    pub(crate) fn close_fragment(&mut self) {
+        self.table = Table::new();
+        if let Some(part) = &mut self.part {
+            part.close();
+        }
+    }
+
+    /// Writes `traf` if the open fragment has any of its samples. Their data starts `at` bytes after the start of
+    /// `moof`. Returns how much that is.
+    pub(crate) fn write_fragment(&self, out: &mut Atoms, at: u64) -> u64 {
+        let Some(part) = self.part() else {
+            return 0;
+        };
+        let table = &self.table;
+        let traf = out.open(Code::TRAF);
+
+        // What all samples have in common is said once.
+        let duration = table.durations.single();
+        let size = self.fixed_size();
+        // Often only the first one can be decoded alone.
+        let (key, first) = match *table.keys.rows() {
+            [(_, key)] => (Some(key), None),
+            [(1, first), (_, key)] => (Some(key), Some(first)),
+            _ => (None, None),
+        };
+        let common = [duration, size, key.map(Self::flags)];
+        let [has_duration, has_size, has_flags] = common.map(|value| value.is_some());
+        // Places count from the start of `moof`, and the entry is given.
+        let flags = Self::bits(&[
+            (true, 0x2_0002),
+            (has_duration, 0x8),
+            (has_size, 0x10),
+            (has_flags, 0x20),
+        ]);
+        let tfhd = out.open(Code::TFHD);
+        out.words(&[flags, self.preface.id, part.open.setup + 1]);
+        common.iter().flatten().for_each(|&value| out.word(value));
+        out.close(tfhd);
+
+        let tfdt = out.open(Code::TFDT);
+        out.raw(&[1, 0, 0, 0]);
+        out.time(part.place.of(part.open.dts).unsigned_abs(), true);
+        out.close(tfdt);
+
+        let shifts = table.shifts.rows().iter();
+        let is_shifted = shifts.clone().any(|&(_, shift)| shift != 0);
+        // Version 1 allows negative numbers.
+        let is_signed = shifts.clone().any(|&(_, shift)| shift < 0);
+        let flags = Self::bits(&[
+            (is_signed, 0x100_0000),
+            (true, 0x1),
+            (first.is_some(), 0x4),
+            (!has_duration, 0x100),
+            (!has_size, 0x200),
+            (!has_flags, 0x400),
+            (is_shifted, 0x800),
+        ]);
+        let trun = out.open(Code::TRUN);
+        let at = u32::try_from(at).expect("a fragment is not that large");
+        out.words(&[flags, table.count, at]);
+        if let Some(key) = first {
+            out.word(Self::flags(key));
+        }
+        if !has_duration || !has_size || !has_flags || is_shifted {
+            let samples = table.durations.each().zip(table.sizes.each());
+            let more = table.keys.each().zip(table.shifts.each());
+            for ((duration, size), (key, shift)) in samples.zip(more) {
+                let row = [
+                    (!has_duration).then_some(duration),
+                    (!has_size).then_some(size),
+                    (!has_flags).then_some(Self::flags(key)),
+                    is_shifted.then_some(shift.cast_unsigned()),
+                ];
+                row.into_iter().flatten().for_each(|value| out.word(value));
+            }
+        }
+        out.close(trun);
+        part.write_groups(out);
+        out.close(traf);
+        part.open.stored
+    }
+
+    /// All the bits that are to be set.
+    fn bits(bits: &[(bool, u32)]) -> u32 {
+        let set = bits.iter().filter(|(is_set, _)| *is_set);
+        set.fold(0, |all, &(_, bit)| all.bitor(bit))
+    }
+
+    /// What a fragment says of a sample that decoding can start with, or not.
+    const fn flags(key: bool) -> u32 {
+        // That it depends on no others, or that decoding can't start there.
+        if key { 0x200_0000 } else { 0x1_0000 }
     }
 
     /// Says of all samples how many before them have to be decoded first, if any do.

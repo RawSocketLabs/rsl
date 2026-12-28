@@ -13,34 +13,46 @@ use crate::read::{Pick, Read};
 
 const MP4A: Code = Code(*b"mp4a");
 
-fn id(id: u32) -> NonZeroU32 {
+pub(crate) fn id(id: u32) -> NonZeroU32 {
     NonZeroU32::new(id).expect("not 0")
 }
 
-fn plan(tracks: &[NewTrack], packets: &[Packet]) -> Plan {
-    let tracks = tracks
-        .iter()
-        .map(|track| TrackPreface::new(track).expect("it can be stored"));
+/// Puts these in a file, if they can be stored.
+pub(crate) fn plan_or_error(tracks: &[NewTrack], packets: &[Packet]) -> Result<Plan, WriteError> {
+    let tracks = tracks.iter().map(TrackPreface::new);
     let preface = Preface::new(Code::ISOM, &[Code::ISOM, code("mp41")]);
-    let mut index = Index::new(preface, tracks.collect()).expect("tracks that differ");
+    let mut index = Index::new(preface, tracks.collect::<Result<_, _>>()?)?;
     for packet in packets {
-        index.add(packet.track, packet).expect("it can be stored");
+        index.add(packet.track, packet)?;
     }
-    index.finish().expect("a file")
+    index.finish()
 }
 
-/// Reads the start of a new file, in which nothing may be wrong.
-fn read(plan: &Plan) -> Vec<Event> {
-    let mut file = plan.bytes.clone();
+fn plan(tracks: &[NewTrack], packets: &[Packet]) -> Plan {
+    plan_or_error(tracks, packets).expect("it can be stored")
+}
+
+/// The whole new file, from a source in which every byte is the lowest of its place.
+pub(crate) fn assembled(plan: &Plan) -> Bytes {
+    let mut file = Bytes::new();
+    let mut bytes = &plan.bytes[..];
     for piece in &plan.pieces {
+        let new = bytes.split_off(..piece.new);
+        file.extend(new.expect("no more than there are"));
         file.extend((piece.range.start..piece.range.end).map(|at| at.to_le_bytes()[0]));
     }
-    let events = Read::all(&file);
+    file.extend(bytes);
+    file
+}
+
+/// Reads a new file, in which nothing may be wrong.
+pub(crate) fn read(plan: &Plan) -> Vec<Event> {
+    let events = Read::all(&assembled(plan));
     assert_eq!(events.fault_kinds(), []);
     events
 }
 
-fn packet(track: u32, [pts, dts, duration]: [u32; 3], at: u64, size: u64) -> Packet {
+pub(crate) fn packet(track: u32, [pts, dts, duration]: [u32; 3], at: u64, size: u64) -> Packet {
     let payload = Payload::contiguous(at, size).expect("it ends");
     let mut packet = Packet::new(track, payload);
     packet.pts = Some(pts.into());
@@ -78,7 +90,7 @@ fn given(track: &Track) -> NewTrack {
 }
 
 /// Contents of all atoms with this code in hexadecimal, in the order they come in.
-fn contents(mut bytes: &[u8], wanted: &str) -> Vec<String> {
+pub(crate) fn contents(mut bytes: &[u8], wanted: &str) -> Vec<String> {
     let mut found = Vec::new();
     while let Some((size, rest)) = bytes.split_first_chunk() {
         // The last atom is `mdat`, whose contents are not here.
@@ -88,9 +100,11 @@ fn contents(mut bytes: &[u8], wanted: &str) -> Vec<String> {
         if code == wanted.as_bytes() {
             let digits: Vec<_> = body.iter().map(|byte| format!("{byte:02x}")).collect();
             found.push(digits.concat());
-        } else if ["moov", "trak", "edts", "mdia", "minf", "dinf", "stbl"]
-            .iter()
-            .any(|holds| code == holds.as_bytes())
+        } else if [
+            "moov", "trak", "edts", "mdia", "minf", "dinf", "stbl", "mvex", "moof", "traf",
+        ]
+        .iter()
+        .any(|holds| code == holds.as_bytes())
         {
             found.extend(contents(body, wanted));
         }
