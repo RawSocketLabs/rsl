@@ -70,6 +70,30 @@ Use `is_integer::<u8>()` on an element to check its representation. Use
 types are legal, so bound any loop following pointers. These operations
 inspect metadata and never access an address.
 
+## Follow a type ID
+
+When an object supplies a type ID, look up that exact record before
+searching a second BTF input by name. For example, a `typedef` has its
+own name and ID, even when it describes an anonymous struct.
+
+```rust
+use btf::{Btf, Error, Kind};
+
+fn alias_of_struct(btf: &Btf<'_>, id: u32) -> Result<bool, Error> {
+    let declared = btf.definition_by_id(id)?;
+    Ok(declared.kind() == Kind::Typedef && declared.ty()?.kind() == Kind::Struct)
+}
+```
+
+`definitions()` walks the nonzero IDs without allocating. Resolve a
+bounded name with `identifier_at(definition.name_offset())`. Use
+`type_by_id` to follow aliases and qualifiers when the original name is
+unimportant. ID zero denotes void and has no declaration. A resolved type
+can expose an integer encoding, enum, prototype, aggregate, pointer or
+array. For a function pointer, call `pointee()?.prototype()` and inspect
+that prototype's return ID and arguments. Resolve each ID against its
+own input. Pointer cycles are legal, so limit recursive comparisons.
+
 ## Object declarations
 
 Use the BTF from the **object** for its data sections. For example, a

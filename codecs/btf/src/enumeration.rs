@@ -139,6 +139,12 @@ pub struct Enumerator<'a> {
 }
 
 impl<'a> Enumerator<'a> {
+    /// String-table position for bounded lookup with [`Btf::identifier_at`].
+    #[must_use]
+    pub fn name_offset(self) -> u32 {
+        self.name_offset
+    }
+
     /// Exact enumerator name.
     #[must_use]
     pub fn name(self) -> &'a [u8] {

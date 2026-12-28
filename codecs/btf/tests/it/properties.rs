@@ -17,6 +17,15 @@ proptest! {
             data[offset] ^= byte;
         }
         if let Ok(btf) = Btf::parse(&data) {
+            for d in btf.definitions() {
+                let _ = (d.kind(), btf.identifier_at(d.name_offset()));
+                if let Ok(ty) = d.ty() {
+                    let _ = (ty.kind(), ty.integer_encoding(), ty.enumeration());
+                    if let Some(proto) = ty.prototype() {
+                        let _ = (proto.return_id(), proto.parameters().last());
+                    }
+                }
+            }
             let _ = (btf.function_id("S"), btf.typedef_id("S"));
             for section in btf.data_sections() {
                 let _ = (btf.identifier_at(section.name_offset()), section.type_offset());

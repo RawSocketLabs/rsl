@@ -51,18 +51,7 @@ impl Btf<'_> {
     pub fn parameters(&self) -> impl Iterator<Item = Parameter> + '_ {
         self.definitions()
             .filter(|d| d.record.kind() == 13)
-            .flat_map(move |d| {
-                let base = self.offsets[d.id as usize - 1] + 12;
-                (0..d.record.count())
-                    .zip(d.record.entries(8).chunks_exact(8))
-                    .map(move |(index, entry)| Parameter {
-                        prototype: d.id,
-                        index,
-                        type_offset: base + index * 8,
-                        name_offset: self.order.word(entry),
-                        type_id: self.order.word(&entry[4..]),
-                    })
-            })
+            .flat_map(|d| crate::Prototype(d).parameters())
     }
 
     /// Resolve a byte offset from accompanying metadata such as `.BTF.ext`.

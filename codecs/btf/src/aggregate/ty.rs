@@ -15,6 +15,28 @@ pub struct Type<'a> {
     id: u32,
 }
 
+impl Btf<'_> {
+    /// Resolve a local ID through typedefs, qualifiers and type tags.
+    /// Zero and aliases of void return the void type. Use
+    /// [`Self::definition_by_id`] when the declared ID or name matters.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::Missing`] outside this type table. Cyclic or
+    /// overlong modifier chains fail even if the initial ID is valid.
+    pub fn type_by_id(&self, id: u32) -> Result<Type<'_>, Error> {
+        if id as usize > self.type_count() {
+            return Err(Error::Missing);
+        }
+        let mut budget = MAX_STEPS;
+        let resolved = self.skip_modifiers(id, &mut budget, true)?;
+        Ok(Type {
+            btf: self,
+            id: resolved.map_or(0, |(id, _)| id),
+        })
+    }
+}
+
 impl<'a> Member<'a> {
     /// The field's type without qualifiers or typedefs. Inspecting the type
     /// alone does not check the position or exclude bitfields.
@@ -62,7 +84,10 @@ impl<'a> Type<'a> {
         }
     }
 
-    pub(super) fn definition(self) -> Option<Definition<'a>> {
+    /// The resolved record, absent for void. Its name can differ from the
+    /// declaration's name when a typedef was followed.
+    #[must_use]
+    pub fn definition(self) -> Option<Definition<'a>> {
         (!self.is_void()).then(|| self.btf.definition(self.id))
     }
 

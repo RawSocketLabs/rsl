@@ -6,6 +6,7 @@ mod layout;
 mod properties;
 mod shape;
 mod typed;
+mod types;
 
 const NAMES: &[u8] = b"\0S\0f\0int\0E\0V\0g\0other\0";
 const S: u32 = 1;
