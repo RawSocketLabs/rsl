@@ -1,7 +1,8 @@
 //! How a codec is stored in Matroska, put in the terms of MP4.
 
-use std::ops::{BitAnd, BitOr, BitOrAssign, Shl, Shr};
+use std::ops::{BitAnd, BitOr, BitOrAssign, Range, Shl, Shr};
 
+use media_flac::{FrameHeader, StreamInfo};
 use media_isobmff::{Code, NewEntry, WriteError};
 use media_matroska::{Addition, Color, ColorRange, Id, Siting, Track as MatroskaTrack};
 
@@ -23,6 +24,9 @@ pub(super) struct Sounding {
 
     /// Samples that a decoder drops at the start by itself.
     pub(super) skip: u32,
+
+    /// What FLAC says of all its frames, if it is that.
+    flac: Option<StreamInfo>,
 }
 
 /// What the frames of a track say of how they are coded.
@@ -104,6 +108,7 @@ impl Sounding {
             rate: None,
             frame: None,
             skip: 0,
+            flac: None,
         };
         Some(match codec {
             Codec::Aac => {
@@ -122,10 +127,14 @@ impl Sounding {
                     ..sounding
                 }
             }
-            Codec::Flac => Self {
-                rate: Some(Flac::read(setup)?.rate),
-                ..sounding
-            },
+            Codec::Flac => {
+                let info = setup.get(Flac::INFO).map(StreamInfo::read);
+                Self {
+                    rate: Some(Flac::read(setup)?.rate),
+                    flac: info.and_then(Result::ok),
+                    ..sounding
+                }
+            }
             Codec::Ac3 => Self {
                 frame: Some(1536),
                 ..sounding
@@ -149,7 +158,11 @@ impl Sounding {
     pub(super) fn count(&self, start: &[u8]) -> Option<u32> {
         let in_frame = || match self.codec {
             Codec::Opus => Coding::opus_length(start),
-            Codec::Flac => Flac::length(start),
+            // One with a wrong checksum may say anything.
+            Codec::Flac => {
+                let header = FrameHeader::read(start, self.flac.as_ref());
+                Some(header.ok()?.0.samples.into())
+            }
             Codec::Mp3 | Codec::Mp2 | Codec::Mp1 => Some(MpegAudio::read(start)?.frame),
             _ => None,
         };
@@ -377,6 +390,9 @@ impl Coded {
 }
 
 impl Flac {
+    /// Where the block is that describes the stream: after the marker, its kind and its size.
+    const INFO: Range<usize> = 8..42;
+
     /// `setup` starts like a FLAC file.
     fn read(setup: &[u8]) -> Option<Self> {
         let info = setup.strip_prefix(b"fLaC")?;
@@ -407,33 +423,6 @@ impl Flac {
         }
         body[last].bitor_assign(LAST);
         (at == body.len()).then_some(body)
-    }
-
-    /// How many samples a frame gives, by its first bytes (RFC 9639 section 9.1.1).
-    fn length(frame: &[u8]) -> Option<u32> {
-        let (&[0xFF, 0xF8 | 0xF9, sizes, _, number], _) = frame.split_first_chunk()? else {
-            return None;
-        };
-        // The number of the frame or sample takes as many bytes as it starts with ones, or one byte if it
-        // starts with none.
-        let after = match number.leading_ones() {
-            0 => 5,
-            ones @ 2..=7 => 4 + ones as usize,
-            _ => return None,
-        };
-        let size = u32::from(sizes.shr(4_u32));
-        match size {
-            0 => None,
-            1 => Some(192),
-            2..=5 => Some(144_u32.shl(size)),
-            6 => Some(u32::from(*frame.get(after)?) + 1),
-            7 => {
-                let stored = frame.get(after..after + 2)?.try_into().ok()?;
-                let stored = u16::from_be_bytes(stored);
-                (stored < u16::MAX).then(|| u32::from(stored) + 1)
-            }
-            _ => Some(1_u32.shl(size)),
-        }
     }
 }
 

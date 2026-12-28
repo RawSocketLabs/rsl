@@ -69,8 +69,8 @@ impl Timeline {
     }
 
     /// Sound, of which every frame starts where the one before it ends unless its time says otherwise by more
-    /// than rounding can. The file starts at `zero`. `None` if a time can't be counted, or the first frame has
-    /// none, or no length.
+    /// than rounding can. One that doesn't say how long it is counts like the one before. The file starts at `zero`.
+    /// `None` if a time can't be counted, the first frame has none, or no frame says how long it is.
     pub(super) fn of_sound(
         frames: &[Frame],
         rhythm: Rhythm,
@@ -87,7 +87,7 @@ impl Timeline {
         // Times are rounded once, or twice if a delay was added to them.
         let grain = Exact::new(stored.grain, Clock::NANOSECONDS)?.ticks_of(clock)? + 1;
         let mut made: Vec<Made> = Vec::with_capacity(frames.len());
-        let mut length = frames[0].samples?;
+        let mut length = frames.iter().find_map(|frame| frame.samples)?;
         for frame in frames {
             length = frame.samples.unwrap_or(length);
             let expected = made

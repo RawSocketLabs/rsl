@@ -553,14 +553,15 @@ fn there_and_back(strip: Strip) -> [Made; 2] {
     [there, back]
 }
 
+/// The header of a FLAC frame of 1024 samples with its checksum.
+const FLAC_HEAD: [u8; 6] = [0xFF, 0xF8, 0xA9, 0x18, 0, 7];
+
 /// The other direction is tested against values from the specifications, so what comes out has to be what went
 /// in there.
 #[test]
 fn codecs_keep_their_setup_there_and_back() {
     let avc = [1, 66, 0, 30, 0xFF, 0xE1, 0, 2, 0x67, 66, 1, 0, 1, 0x68];
     let flac = [&[0; 4][..], &codings::flac()].concat();
-    // Blocks of 1024 samples.
-    let flac_head = [0xFF, 0xF8, 0xA9, 0x18];
     let pictures: [(_, _, &[u8]); 3] = [
         (*b"avc1", *b"avcC", &avc),
         (*b"av01", *b"av1C", AV1),
@@ -576,7 +577,10 @@ fn codecs_keep_their_setup_there_and_back() {
     for (codec, name, setup) in pictures {
         is_kept(codings::video(codec, &[]), codec, name, setup);
     }
-    let mut strip = codings::sound(*b"fLaC", &[], flac_head);
+    let mut strip = codings::sound(*b"fLaC", &[], [0; 4]);
+    for sample in &mut strip.samples {
+        sample.body[..6].copy_from_slice(&FLAC_HEAD);
+    }
     strip.clock = 44_100;
     is_kept(strip, *b"fLaC", *b"dfLa", &flac);
     is_kept(opus(3), *b"Opus", *b"dOps", codings::OPUS);
@@ -668,10 +672,7 @@ fn setups_have_the_bytes_of_the_specifications() {
     info[4 + 12] = info[4 + 12] & 0xFE | 1;
     info[4 + 13] = info[4 + 13] & 0x0F | 0x70;
     let setup = [&b"fLaC"[..], &info].concat();
-    let made = convert(&alike(
-        sound("A_FLAC", &setup, &[]),
-        &[0xFF, 0xF8, 0xA9, 0x18],
-    ));
+    let made = convert(&alike(sound("A_FLAC", &setup, &[]), &FLAC_HEAD));
     let sound = [0, 0, 0, 0, 0, 0, 0, 0, 0, 2, 0, 24];
     assert!(has(&made.bytes, &sound));
 }

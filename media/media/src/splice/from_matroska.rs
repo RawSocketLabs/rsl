@@ -449,14 +449,14 @@ impl<'a> Strip<'a> {
         self.seen.apart = self.apart();
         let frames = mem::take(&mut self.frames);
         let stored = &self.track.timing;
-        let Some(first) = frames.first() else {
+        if frames.is_empty() {
             return Ok(Timeline::empty());
-        };
+        }
         let refused = |reason: Refusal| ErrorKind::refused(None, reason);
         if let Some(sounding) = &self.sounding {
             let rate = sounding
                 .rate(&self.seen.first)
-                .filter(|_| first.samples.is_some());
+                .filter(|_| frames.iter().any(|frame| frame.samples.is_some()));
             if let Some(rate) = rate {
                 let rhythm = Rhythm {
                     clock: Clock::per_second(rate),
