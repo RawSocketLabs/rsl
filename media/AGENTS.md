@@ -9,7 +9,7 @@ and MP4, describes files of either, makes new files from parts of them, and conv
 ## Crates
 
 - `types/` (`media-types`) — packets and track timing as a container stored them: `Packet`,
-  `Track`, `Edit`, `Clock`, `Grid`, `DecodeTimes`.
+  `Track`, `Edit`, `Clock`, `Grid`, `DecodeTimes`. Also `Pcm`: how values of uncompressed sound are stored.
 - `containers/matroska/` (`media-matroska`) — reads Matroska and WebM, and copies blocks into new
   files. `Reader` takes bytes at known offsets and gives `Event`s; it asks for headers and never for
   frames. `Index` takes the blocks of a new file, all before the first byte of it, and gives a `Plan`: which

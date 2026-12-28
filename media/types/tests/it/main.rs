@@ -5,7 +5,9 @@
 
 use std::time::Duration;
 
-use media_types::{Clock, DecodeTimes, Discard, Edit, Grid, Packet, Packing, Payload, Span, Track};
+use media_types::{
+    Clock, DecodeTimes, Discard, Edit, Grid, Packet, Packing, Payload, Pcm, Span, Track, Values,
+};
 
 const BFRAMES_MP4: &str = include_str!("raw/bframes.mp4.txt");
 const BFRAMES_MKV: &str = include_str!("raw/from_mp4.mkv.txt");
@@ -381,4 +383,27 @@ fn an_edit_at_another_speed_says_where_it_starts_and_how_long_it_lasts() {
     let wait = Span::new(3, Clock::per_second(2));
     let edit = Edit::Empty(wait);
     assert_eq!((edit.start(), edit.length()), (None, Some(wait)));
+}
+
+#[test]
+fn values_of_uncompressed_sound_have_whole_bytes() {
+    for bits in 0..=u8::MAX {
+        let whole = Pcm::new(Values::Signed, bits, true);
+        assert_eq!(
+            whole.is_some(),
+            [8, 16, 24, 32, 64].contains(&bits),
+            "{bits}"
+        );
+        assert!(whole.is_none_or(|pcm| pcm.bytes() * 8 == bits));
+        let float = Pcm::new(Values::Float, bits, true);
+        assert_eq!(float.is_some(), [32, 64].contains(&bits), "{bits}");
+    }
+}
+
+/// So that two ways to say the same are equal.
+#[test]
+fn a_single_byte_has_no_order() {
+    let pcm = |bits, big_endian| Pcm::new(Values::Unsigned, bits, big_endian);
+    assert_eq!(pcm(8, true), pcm(8, false));
+    assert_ne!(pcm(16, true), pcm(16, false));
 }
