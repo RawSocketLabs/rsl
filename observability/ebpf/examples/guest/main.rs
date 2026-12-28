@@ -39,6 +39,8 @@ mod timers;
 #[cfg(target_arch = "x86_64")]
 mod tokens;
 #[cfg(target_arch = "x86_64")]
+mod trials;
+#[cfg(target_arch = "x86_64")]
 mod userspace;
 
 use std::error::Error;
@@ -146,6 +148,7 @@ fn run() -> Result<()> {
         ("/token.o", tokens::run),
         ("/jumps.o", jumps::run),
         ("/recent.o", recent::run),
+        ("/trials.o", trials::run),
         ("/netlink.o", netlink::run),
     ] {
         if Path::new(object).try_exists()? {

@@ -109,25 +109,12 @@ impl App {
     /// Run a packet program again, as if a device had computed the sum of the
     /// whole packet. Linux fails if that sum is wrong afterwards.
     fn summed(&self, name: &str, frame: &[u8]) -> Result<()> {
-        const TEST_RUN: libc::c_int = 10;
-        const CHECKSUM_COMPLETE: u64 = 1 << 2;
-        let program = self.object.program(name).ok_or("missing program")?;
-        let mut attributes = [0u64; 10];
-        attributes[0] = u64::try_from(program.fd()?.as_fd().as_raw_fd())?;
-        attributes[1] = u64::try_from(frame.len())?;
-        attributes[2] = frame.as_ptr().expose_provenance() as u64;
-        attributes[8] = CHECKSUM_COMPLETE;
-
-        // SAFETY: BPF_PROG_TEST_RUN reads this initialized prefix of bpf_attr
-        // and the live frame, and writes numbers into the prefix.
-        let status = unsafe {
-            let size = size_of_val(&attributes);
-            libc::syscall(libc::SYS_bpf, TEST_RUN, attributes.as_mut_ptr(), size)
-        };
-        if status != 0 {
-            let error = io::Error::last_os_error();
-            return Err(format!("sum of the packet after {name}: {error}").into());
-        }
+        self.program(name)?
+            .test()
+            .frame(frame)
+            .checksum()
+            .run(&mut [])
+            .map_err(|error| format!("sum of the packet after {name}: {error}"))?;
         Ok(())
     }
 

@@ -64,7 +64,7 @@ Read this as the path of one call. The names in code refer to the
 | Socket filter | A program attached to a socket. Its return value caps the bytes delivered. Zero rejects a packet. |
 | skb, `__sk_buff` | The kernel socket buffer and the context Linux exposes to certain BPF hooks. A packet's visible length can change as headers are processed. |
 | Cgroup v2 | A hierarchy grouping processes and resources. Packet hooks observe sockets associated with the selected group and descendants. |
-| Test run | `BPF_PROG_TEST_RUN` executes a verified program on supplied input. [RSL's packet tests](packets.md#test-a-synthetic-frame) use no live transmission. Counters still change. |
+| Test run | `BPF_PROG_TEST_RUN` executes a verified program on supplied input. [RSL's packet tests](packets.md#test-a-synthetic-frame) use no live transmission unless you call [`send`](packets.md#choose-how-it-runs). Counters still change. |
 
 ## Where does state live?
 

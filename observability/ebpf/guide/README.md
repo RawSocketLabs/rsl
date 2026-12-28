@@ -112,6 +112,7 @@ to [your first observer](first-program.md).
 | The instruction set or a long `match` | `uv run --no-project python observability/ebpf/guest.py --jumps` |
 | The newest events of a ring that is overwritten | `uv run --no-project python observability/ebpf/guest.py --recent` |
 | Classic traffic control and programs on routes | `uv run --no-project python observability/ebpf/guest.py --netlink` |
+| Test runs with settings, and live frames | `uv run --no-project python observability/ebpf/guest.py --test-runs` |
 | Driver-mode XDP | [Run the TAP test](packets.md#check-driver-mode) |
 | Event accounting | `uv run --no-project python observability/ebpf/guest.py --observer-only` |
 | Verifier, loading, pinning or restart behavior | [Full guest tests](../README.md#linux-integration-tests) |

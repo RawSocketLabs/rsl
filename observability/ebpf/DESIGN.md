@@ -23,6 +23,7 @@ not proven yet.
 | `Hook::attach` | Attach a previously verified entry to the selected event or target | A `Link` holds the attachment. A pin counts as another reference. |
 | `Token::create`, `Prepared::token` | Load with the permissions of a BPF file system, in a user namespace | The object keeps the token for programs and maps that come later. Linux ignores it for what it does not permit. |
 | `Program::load`, `test_run` | Verify an unattached packet entry and run it once with synthetic input | The caller supplies the output buffer. Map changes persist. |
+| `ProgramFd::test` | The same with settings: runs, CPU, context, checksum, or live XDP frames | `send` puts packets into the network stack. |
 | `UdpFilter::attach` | Create a fresh UDP socket, attach a verified filter, then bind | The socket owns the attachment. Its last close releases the filter. |
 | `Traffic::attach`, `Route::attach` | Ask the routing socket of Linux for a filter or a route, which have no kernel link | `TrafficLink` and `RouteLink` remove it on drop, in the namespace of the attachment, and leave anything else in its place alone. A killed process leaves it behind. |
 
@@ -242,9 +243,9 @@ at attachment, then the kernel link retains the target. A socket filter
 uses `SO_ATTACH_BPF` on a new close-on-exec socket before its first bind.
 An error closes the new socket and `install` rolls back verification.
 
-The [test-run adapter](src/sys/packet.rs) uses one invocation and an
-explicit context. It requires a nonempty output buffer and verifies
-the returned size. The nonzero context fields also cause the
+The [test-run adapter](src/sys/packet.rs) makes one system call with an
+explicit context for packets. It passes an output buffer only with its size
+and verifies the returned size. The nonzero context fields also cause the
 [legacy ABI](https://github.com/torvalds/linux/blob/v4.20/kernel/bpf/syscall.c)
 to reject the request. This avoids using a kernel interface that predates
 [bounded output copies](https://github.com/torvalds/linux/blob/v5.0/net/bpf/test_run.c). The adapter never retries with

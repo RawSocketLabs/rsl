@@ -135,11 +135,44 @@ part of the packet your program promises to preserve.
 
 [`BPF_PROG_TEST_RUN`](https://docs.kernel.org/bpf/bpf_prog_run.html)
 runs once here, with a linear XDP context or a zeroed socket buffer
-prefix. There are no live-frame flags. Supply nonempty output storage
-large enough for the resulting packet. If Linux returns `ENOSPC`, a
+prefix. Supply output storage large enough for the resulting packet, or none
+to get no packet back. If Linux returns `ENOSPC`, a
 counter may already have changed. RSL deliberately does not retry.
 The test checks this by running the XDP entry once with adequate space,
 then once with eight bytes of output. The counter ends at two.
+
+### Choose how it runs
+
+`test()` takes settings. Those that do not fit the program are refused.
+
+| You want | Add | For |
+|---|---|---|
+| The average time of a run | `.repeat(1_000_000)`, then read `duration_ns` | Packets, `sk_lookup` |
+| To set the mark or metadata, and to see what the program left there | `.context(&mut bytes)` | Packets, `sk_lookup` |
+| To know which socket a program chooses | The same. Read the cookie in the first eight bytes | `sk_lookup` |
+| A certain CPU | `.cpu(1)` | `raw_tp` without `sleepable` |
+| To check that the program keeps the packet's sum right | `.checksum()` | Socket buffers |
+| Frames that go on into the network | `.repeat(n).send()` instead of `run` | XDP |
+
+```rust,no_run
+use rsl_ebpf::program::{ProgramError, ProgramFd};
+
+fn nanoseconds(program: &ProgramFd, frame: &[u8]) -> Result<u32, ProgramError> {
+    let test = program.test().frame(frame).repeat(1_000_000);
+    Ok(test.run(&mut [])?.duration_ns)
+}
+
+/// Act on real copies of the frame, as if the loopback interface received them.
+fn generate(program: &ProgramFd, frame: &[u8]) -> Result<(), ProgramError> {
+    program.test().frame(frame).repeat(1_000_000).batch(64).send()
+}
+```
+
+With `run`, each run gets the packet as the one before left it. With `send`,
+passed frames reach real sockets. The guest sends five of them to a UDP
+socket. Linux uses the memory of finished frames again, so a program that
+changes the packet may find its earlier changes there. Let it write every byte
+that must differ from the frame.
 
 ## Attach to an application socket
 

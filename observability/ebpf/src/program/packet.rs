@@ -7,7 +7,6 @@ use std::num::NonZeroU32;
 use std::os::fd::{AsFd, BorrowedFd};
 
 use super::{Object, Program, ProgramError, ProgramFd, ProgramSection, sys};
-use crate::sys::packet::Context;
 use crate::uapi::ProgramType;
 
 /// Which receive path to use for an XDP attachment. Mode selection
@@ -49,7 +48,7 @@ impl XdpMode {
     }
 }
 
-/// One completed non-live `BPF_PROG_TEST_RUN`. The output borrows only
+/// One completed `BPF_PROG_TEST_RUN`. The output borrows only
 /// the caller's initialized scratch buffer. Map changes persist.
 #[derive(Debug)]
 pub struct PacketRun<'a> {
@@ -61,16 +60,19 @@ pub struct PacketRun<'a> {
     /// link-layer headers for a hook that runs above that layer.
     pub data: &'a [u8],
 
-    /// Linux-reported execution time for this one invocation, in ns.
-    /// Excludes the application's syscall and buffer management costs.
+    /// Execution time that Linux reports, in ns. With
+    /// [`TestRun::repeat`](super::TestRun::repeat), the average of all runs.
+    /// Excludes the application's syscall and buffer management costs. Zero
+    /// for the kinds that Linux does not time.
     pub duration_ns: u32,
 }
 
 impl ProgramFd {
     /// Execute a packet program against a synthetic Ethernet
     /// frame without injecting it into the network. Uses a zeroed skb
-    /// prefix or linear XDP context, one execution and no live-frame
-    /// flags. Requires a kernel with test context support for the family.
+    /// prefix or linear XDP context and one execution. Use
+    /// [`test`](Self::test) for other settings.
+    /// Requires a kernel with test context support for the family.
     ///
     /// A [`ProgramSection::Netfilter`] program gets the frame as a bare IP
     /// packet that a local socket sends, so leave out the Ethernet header.
@@ -83,28 +85,15 @@ impl ProgramFd {
     ///
     /// # Errors
     ///
-    /// Rejects unsupported kinds of program, short frames,
-    /// empty output or a failed kernel run. An undersized output buffer
-    /// can yield `ENOSPC` **after** execution. Never retries.
+    /// Rejects unsupported kinds of program, short frames or a failed
+    /// kernel run. An undersized output buffer can yield `ENOSPC` **after**
+    /// execution. Never retries. An empty one returns no packet.
     pub fn test_run<'out>(
         &self,
         frame: &[u8],
         output: &'out mut [u8],
     ) -> Result<PacketRun<'out>, ProgramError> {
-        use ProgramType as T;
-        let context = match self.kind()?.ok_or(ProgramError::Mismatch)? {
-            T::Xdp => Context::Xdp,
-            T::SocketFilter
-            | T::SchedCls
-            | T::SchedAct
-            | T::CgroupSkb
-            | T::LwtIn
-            | T::LwtOut
-            | T::LwtXmit => Context::Buffer,
-            T::FlowDissector | T::Netfilter => Context::None,
-            _ => return Err(ProgramError::Mismatch),
-        };
-        Ok(sys::packet::run(self.as_fd(), context, frame, output)?)
+        self.test().frame(frame).run(output)
     }
 
     /// Run the program once on a context that the caller supplies,
@@ -114,13 +103,15 @@ impl ProgramFd {
     /// A raw tracepoint program takes its arguments as eight-byte words. A
     /// socket lookup program takes a `struct bpf_sk_lookup`. The kernel
     /// tries a function program on its own test functions, so pass no bytes.
+    /// Afterwards the first eight bytes of a `struct bpf_sk_lookup` hold the
+    /// cookie of the chosen socket. Clear them before the next run.
     ///
     /// # Errors
     ///
-    /// The kernel refuses other kinds and a
-    /// context of the wrong size.
+    /// Rejects functions of a kernel structure and kinds that RSL does not
+    /// know. The kernel refuses other kinds and a context of the wrong size.
     pub fn run(&self, context: &mut [u8]) -> Result<u32, ProgramError> {
-        Ok(sys::packet::run_context(self.as_fd(), context)?)
+        Ok(self.test().context(context).run(&mut [])?.return_value)
     }
 
     /// Attach to an existing socket. A

@@ -174,6 +174,10 @@ fn congestion(app: &mut App, btf: &Btf<'_>) -> Result<()> {
     let nine = app.object.struct_ops("NINE", btf)?;
     let other = app.object.struct_ops("OTHER", btf)?;
     assert!(!listed()?);
+
+    // A test run could make Linux write to any address in the context.
+    let refused = app.program("nine")?.run(&mut [0; 8]);
+    assert!(matches!(refused, Err(ProgramError::Mismatch)));
     let link = seven.attach()?;
     assert!(listed()?, "the flag allows every process to use it");
     let Attachment::Structure { map } = link.info()?.attachment else {

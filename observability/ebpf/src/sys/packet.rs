@@ -1,4 +1,4 @@
-//! Linux packet observation commands. No live-frame test mode, attachment
+//! Linux packet observation commands. No attachment
 //! replacement or updates to caller-owned sockets.
 
 use std::io;
@@ -9,48 +9,122 @@ use std::os::fd::{AsFd, AsRawFd, BorrowedFd, FromRawFd, OwnedFd};
 use super::{Buffer, invalid, length};
 use crate::program::PacketRun;
 
-/// What to pass as the context of a test run.
-#[derive(Clone, Copy, Eq, PartialEq)]
+/// What Linux takes as the context of a test run and does with it.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum Context {
-    /// The start of a `struct xdp_md`.
+    /// A `struct xdp_md`, which has to say where the frame ends.
     Xdp,
 
-    /// The start of a `struct __sk_buff`.
+    /// A `struct __sk_buff`.
     Buffer,
 
-    /// Nothing, because the kernel builds it from the packet.
+    /// A structure that is not needed. Linux copies it back on request.
+    Returned,
+
+    /// The bytes that the program sees. The kinds that return them write to
+    /// where they came from.
     None,
 }
 
-fn test_attributes(
-    fd: BorrowedFd<'_>,
-    frame: &[u8],
-    out: &mut [u8],
-    context: Option<&[u32; 6]>,
-) -> io::Result<Buffer<56>> {
-    if frame.len() < 14 || out.is_empty() {
-        return Err(invalid("expected an Ethernet frame and nonempty output"));
-    }
-    let mut attr = Buffer([0; 56]);
-    attr.fd(0, fd);
-    attr.put(8, length(frame.len())?);
-    attr.put(12, length(out.len())?);
-    attr.put64(16, frame.as_ptr() as u64);
-    attr.put64(24, out.as_mut_ptr() as u64);
-    attr.put(32, 1);
+/// Room for a context of every kind, also when a later kernel extends it.
+const ROOM: usize = 512;
 
-    // Kernels before Linux 5.0 do not bound the copy to data_out. They
-    // reject the nonzero context, so never retry without it. The kinds
-    // without a context here are newer or need Linux 5.0 anyway.
-    if let Some(context) = context {
-        attr.put(40, 24);
-        attr.put64(48, context.as_ptr() as u64);
-    }
-    Ok(attr)
+/// One use of `BPF_PROG_TEST_RUN`.
+pub(crate) struct Trial<'a> {
+    /// What the context is.
+    pub kind: Context,
+
+    /// Packet for the program.
+    pub frame: Option<&'a [u8]>,
+
+    /// Context from the caller, or no bytes.
+    pub context: &'a mut [u8],
+
+    /// Number of runs, where zero means one.
+    pub repeat: u32,
+
+    /// Flags such as `BPF_F_TEST_RUN_ON_CPU`.
+    pub flags: u32,
+
+    /// CPU for the run.
+    pub cpu: u32,
+
+    /// Packets to handle together.
+    pub batch: u32,
+
+    /// Linux keeps the frames, so there is nothing to return.
+    pub live: bool,
 }
 
-fn completed<'a>(attr: &Buffer<56>, out: &'a [u8]) -> io::Result<PacketRun<'a>> {
-    let data = out.get(..attr.word(12) as usize).ok_or_else(|| {
+impl Trial<'_> {
+    /// The context with room for what Linux returns, or `None` to use the
+    /// caller's bytes as they are.
+    fn room(&self) -> io::Result<Option<Vec<u8>>> {
+        let needed = matches!(self.kind, Context::Xdp | Context::Buffer);
+        if self.kind == Context::None || self.context.is_empty() && !needed {
+            return Ok(None);
+        }
+
+        // Linux accepts more than it knows if the rest is zero.
+        let mut room = vec![0; self.context.len().max(ROOM)];
+        room[..self.context.len()].copy_from_slice(self.context);
+        let end = &mut room[4..8];
+        if self.kind == Context::Xdp && end.iter().all(|&byte| byte == 0) {
+            let frame = self.frame.map_or(0, <[u8]>::len);
+            end.copy_from_slice(&length(frame)?.to_ne_bytes());
+        }
+        Ok(Some(room))
+    }
+
+    fn attributes(
+        &mut self,
+        fd: BorrowedFd<'_>,
+        room: Option<&mut [u8]>,
+        out: &mut [u8],
+    ) -> io::Result<Buffer<80>> {
+        let mut attr = Buffer([0; 80]);
+        attr.fd(0, fd);
+        if let Some(frame) = self.frame {
+            if frame.len() < 14 {
+                return Err(invalid("expected an Ethernet frame"));
+            }
+            attr.put(8, length(frame.len())?);
+            attr.put64(16, frame.as_ptr() as u64);
+
+            // Without a size, Linux would not bound the copy.
+            if !out.is_empty() {
+                attr.put(12, length(out.len())?);
+                attr.put64(24, out.as_mut_ptr() as u64);
+            }
+        }
+        attr.put(32, self.repeat);
+
+        // Kernels before Linux 5.0 do not bound the copy to data_out. They
+        // reject the nonzero context, so never retry without it. The kinds
+        // without a context here are newer or need Linux 5.0 anyway.
+        let returned = room.is_some() && !self.live;
+        let context = room.unwrap_or(self.context);
+        if !context.is_empty() {
+            let at = context.as_mut_ptr() as u64;
+            attr.put(40, length(context.len())?);
+            attr.put64(48, at);
+            if returned {
+                attr.put(44, length(context.len())?);
+                attr.put64(56, at);
+            }
+        }
+        attr.put(64, self.flags);
+        attr.put(68, self.cpu);
+        attr.put(72, self.batch);
+        Ok(attr)
+    }
+}
+
+fn completed<'a>(attr: &Buffer<80>, out: &'a [u8]) -> io::Result<PacketRun<'a>> {
+    // An empty output was not passed on, and Linux still says how much it
+    // would have taken.
+    let len = if out.is_empty() { 0 } else { attr.word(12) };
+    let data = out.get(..len as usize).ok_or_else(|| {
         io::Error::new(io::ErrorKind::InvalidData, "invalid BPF test output length")
     })?;
     Ok(PacketRun {
@@ -62,37 +136,23 @@ fn completed<'a>(attr: &Buffer<56>, out: &'a [u8]) -> io::Result<PacketRun<'a>> 
 
 pub(crate) fn run<'a>(
     fd: BorrowedFd<'_>,
-    kind: Context,
-    frame: &[u8],
+    mut trial: Trial<'_>,
     out: &'a mut [u8],
 ) -> io::Result<PacketRun<'a>> {
-    // Supply a zeroed skb prefix or a linear xdp_md with data_end set.
-    let mut context = [0; 6];
-    if kind == Context::Xdp {
-        context[1] = length(frame.len())?;
-    }
-    let mut attr = test_attributes(fd, frame, out, (kind != Context::None).then_some(&context))?;
+    let out = if trial.frame.is_some() { out } else { &mut [] };
+    let mut room = trial.room()?;
+    let mut attr = trial.attributes(fd, room.as_deref_mut(), out)?;
 
-    // SAFETY: BPF_PROG_TEST_RUN reads the frame and context and writes
-    // at most the supplied nonzero capacity on the required context ABI.
-    // These regions are disjoint and live for the call. No live flags.
+    // SAFETY: BPF_PROG_TEST_RUN reads the frame and the context. It writes at
+    // most the stated sizes to the output and to the context, after it has
+    // read them. All of them live for the call. Only functions of a kernel
+    // structure make it write elsewhere, and `TestRun` refuses those.
     unsafe { attr.call(10) }?;
+    if let Some(room) = room.filter(|_| !trial.live) {
+        let len = trial.context.len();
+        trial.context.copy_from_slice(&room[..len]);
+    }
     completed(&attr, out)
-}
-
-/// Run once on a context without a packet. The kernel copies changes back.
-pub(crate) fn run_context(fd: BorrowedFd<'_>, context: &mut [u8]) -> io::Result<u32> {
-    let mut attr = Buffer([0; 56]);
-    attr.fd(0, fd);
-    if !context.is_empty() {
-        attr.put(40, length(context.len())?);
-        attr.put64(48, context.as_mut_ptr() as u64);
-    }
-
-    // SAFETY: BPF_PROG_TEST_RUN reads the context and writes at most its
-    // stated size back to it. No other buffer is requested.
-    unsafe { attr.call(10) }?;
-    Ok(attr.word(4))
 }
 
 /// Set a socket option that takes a program descriptor.
@@ -194,30 +254,75 @@ pub(crate) fn udp(program: BorrowedFd<'_>, local: SocketAddr) -> io::Result<UdpS
 mod tests {
     use super::*;
 
+    fn trial<'a>(kind: Context, frame: &'a [u8], context: &'a mut [u8]) -> Trial<'a> {
+        Trial {
+            kind,
+            frame: Some(frame),
+            context,
+            repeat: 1,
+            flags: 0,
+            cpu: 0,
+            batch: 0,
+            live: false,
+        }
+    }
+
     #[test]
     fn test_run_uses_separate_bounded_buffers_and_exactly_one_execution() {
         let file = std::fs::File::open(".").unwrap();
         let input = [1; 64];
         let mut output = [2; 128];
-        let context = [0; 6];
-        assert!(test_attributes(file.as_fd(), &input[..13], &mut output, None).is_err());
-        assert!(test_attributes(file.as_fd(), &input, &mut [], None).is_err());
-        let mut attr = test_attributes(file.as_fd(), &input, &mut output, Some(&context)).unwrap();
+        let mut short = trial(Context::Buffer, &input[..13], &mut []);
+        assert!(short.attributes(file.as_fd(), None, &mut output).is_err());
+
+        let mut run = trial(Context::Xdp, &input, &mut []);
+        let mut room = run.room().unwrap().unwrap();
+        assert_eq!((room.len(), &room[4..8]), (ROOM, &64u32.to_ne_bytes()[..]));
+        let mut attr = run
+            .attributes(file.as_fd(), Some(&mut room), &mut output)
+            .unwrap();
         assert_eq!(attr.word(8), 64);
         assert_eq!(attr.word(12), 128);
         assert_eq!(attr.wide(16), input.as_ptr() as u64);
         assert_eq!(attr.wide(24), output.as_ptr() as u64);
         assert_eq!(attr.word(32), 1);
-        assert_eq!(attr.word(40), 24);
-        assert_eq!(attr.wide(48), context.as_ptr() as u64);
+        assert_eq!((attr.word(40), attr.word(44)), (512, 512));
+        assert_eq!(attr.wide(48), room.as_ptr() as u64);
+        assert_eq!(attr.wide(56), room.as_ptr() as u64);
         attr.put(4, 2);
         attr.put(12, 129);
         assert!(completed(&attr, &output).is_err());
+        assert_eq!(completed(&attr, &[]).unwrap().data, []);
         attr.put(12, 60);
         attr.put(36, 123);
         let result = completed(&attr, &output).unwrap();
         assert_eq!(result.return_value, 2);
         assert_eq!(result.duration_ns, 123);
         assert_eq!(result.data, &[2; 60]);
+    }
+
+    #[test]
+    fn a_test_run_returns_nothing_without_room_and_keeps_given_contexts() {
+        let file = std::fs::File::open(".").unwrap();
+        let input = [1; 64];
+        let mut given = [0, 0, 0, 0, 9, 0, 0, 0];
+        let mut run = trial(Context::Xdp, &input, &mut given);
+        run.live = true;
+        let mut room = run.room().unwrap().unwrap();
+        assert_eq!(room[..8], [0, 0, 0, 0, 9, 0, 0, 0]);
+        let attr = run
+            .attributes(file.as_fd(), Some(&mut room), &mut [])
+            .unwrap();
+        assert_eq!((attr.word(12), attr.wide(24)), (0, 0));
+        assert_eq!((attr.word(44), attr.wide(56)), (0, 0));
+
+        let mut arguments = [7; 16];
+        let at = arguments.as_ptr() as u64;
+        let mut run = trial(Context::None, &input, &mut arguments);
+        run.frame = None;
+        assert_eq!(run.room().unwrap(), None);
+        let attr = run.attributes(file.as_fd(), None, &mut []).unwrap();
+        assert_eq!((attr.word(40), attr.wide(48)), (16, at));
+        assert_eq!((attr.word(8), attr.wide(56)), (0, 0));
     }
 }

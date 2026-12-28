@@ -140,7 +140,6 @@ fn run_frames(plan: &Prepared<'_>) -> Result<()> {
         program.load()?;
         assert!(matches!(program.load(), Err(ProgramError::Loaded)));
         assert!(program.fd()?.test_run(&frame[..13], &mut output).is_err());
-        assert!(program.fd()?.test_run(&frame, &mut []).is_err());
         let initial = counter(&counts, slot)
             .map_err(|e| format!("reading initial {name} per-CPU counter: {e}"))?;
         assert_eq!(initial, 0);

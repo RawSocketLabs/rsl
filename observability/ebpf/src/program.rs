@@ -35,6 +35,8 @@ pub use sampling::{Counter, SampleMode, SampleScope, Sampling};
 pub use structure::{Registration, StructOps};
 mod traffic;
 pub use traffic::{Traffic, TrafficLink};
+mod trial;
+pub use trial::TestRun;
 mod userspace;
 pub use userspace::{Probe, ProbeFile, ProbeScope, Usdt};
 
