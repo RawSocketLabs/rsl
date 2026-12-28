@@ -385,15 +385,16 @@ fn emit(
 fn extend_returns(program: &str) -> String {
     let mut text = String::with_capacity(program.len());
     for line in program.split_inclusive('\n') {
-        // The attribute of a result stands before its type, and that of a
-        // parameter after it.
+        // The attribute of a result stands before its type, perhaps with a
+        // range between them, and that of a parameter after it.
         let mut rest = line;
         if line.starts_with("declare ") || line.starts_with("  ") {
-            while let Some(at) = rest.find("ext i") {
+            while let Some(at) = rest.find("ext ") {
                 let (before, after) = rest.split_at(at + "ext ".len());
                 let kept = ["zeroext ", "signext "]
                     .iter()
-                    .find_map(|promise| before.strip_suffix(promise));
+                    .find_map(|promise| before.strip_suffix(promise))
+                    .filter(|_| starts_with_integer(after));
                 text.push_str(kept.unwrap_or(before));
                 rest = after;
             }
@@ -401,6 +402,19 @@ fn extend_returns(program: &str) -> String {
         text.push_str(rest);
     }
     text
+}
+
+/// Whether LLVM text goes on with an integer type, such as `i8` or
+/// `range(i8 0, 3) i8`.
+fn starts_with_integer(text: &str) -> bool {
+    let ranged = text
+        .strip_prefix("range(")
+        .and_then(|range| range.split_once(')'))
+        .and_then(|(_, after)| after.strip_prefix(' '));
+    ranged
+        .unwrap_or(text)
+        .strip_prefix('i')
+        .is_some_and(|width| width.starts_with(|digit: char| digit.is_ascii_digit()))
 }
 
 #[cfg(test)]
@@ -415,7 +429,9 @@ define noundef zeroext i1 @own(i1 noundef zeroext %flag) {
   %a = tail call noundef zeroext i1 @outside(i8 noundef signext %b, i1 zeroext true)
   %b = call signext i16 @other()
   %c = zext i1 %a to i64
+  %d = call noundef zeroext range(i8 0, 3) i8 @kind(i8 zeroext range(i8 0, 3) %e, i8 signext %f)
 }
+declare noundef zeroext range(i8 0, 3) i8 @kind(i8 zeroext range(i8 0, 3), i8 signext)
 declare noundef zeroext i1 @outside(i8 noundef signext, i1 zeroext)
 declare signext i16 @other()
 ";
@@ -425,7 +441,9 @@ define noundef zeroext i1 @own(i1 noundef zeroext %flag) {
   %a = tail call noundef i1 @outside(i8 noundef signext %b, i1 zeroext true)
   %b = call i16 @other()
   %c = zext i1 %a to i64
+  %d = call noundef range(i8 0, 3) i8 @kind(i8 zeroext range(i8 0, 3) %e, i8 signext %f)
 }
+declare noundef range(i8 0, 3) i8 @kind(i8 zeroext range(i8 0, 3), i8 signext)
 declare noundef i1 @outside(i8 noundef signext, i1 zeroext)
 declare i16 @other()
 ";

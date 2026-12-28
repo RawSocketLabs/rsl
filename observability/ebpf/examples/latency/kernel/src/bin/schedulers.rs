@@ -8,7 +8,9 @@ use core::ffi::{c_char, c_void};
 use core::mem::offset_of;
 
 use rsl_ebpf::producer::context::{Context, StructOps};
-use rsl_ebpf::producer::{Arena, KernelPtr, field, kernel_enum, map, struct_ops, syscall};
+use rsl_ebpf::producer::{
+    Arena, KernelPtr, PerCpuArray, field, kernel_enum, map, per_cpu, struct_ops, syscall,
+};
 use rsl_ebpf::{ArenaPtr, Plain};
 
 #[path = "../notes.rs"]
@@ -234,6 +236,9 @@ fn machine() -> Checked {
         let full = scx_bpf_cpuperf_cap(0);
         check!(full > 0 && full <= 1024);
         check!(scx_bpf_cpuperf_cur(0) <= 1024);
+        scx_bpf_cpuperf_set(0, 512);
+        let share = some!(per_cpu!(runqueues, 0)).load(field!(rq.scx.cpuperf_target: u32));
+        check!(share == 512);
         scx_bpf_cpuperf_set(0, 1024);
     }
     Ok(())
@@ -292,15 +297,23 @@ fn choose(task: Task, previous: i32, wake: u64) -> Result<i32, u64> {
     }
 }
 
+/// Whether this processor is just giving its tasks back in `release`.
+#[map]
+static LOSING: PerCpuArray<u64> = PerCpuArray::new(1);
+
 #[struct_ops]
 fn enqueue(_ctx: Context<StructOps>, task: Task, flags: u64) {
     each(4, inspect(task));
+    if flags & kernel_enum!(scx_enq_flags::SCX_ENQ_REENQ).cast_unsigned() != 0 {
+        let losing = LOSING.get(0).unwrap_or(0) != 0;
+        note(if losing { 35 } else { 17 }, 1);
+    }
     let slice = 2 * MILLISECOND;
 
     // SAFETY: This is the task to queue, and only one branch runs.
     unsafe {
         let now = scx_bpf_now();
-        match now / 1024 % 4 {
+        match now / 1024 % 5 {
             0 => {
                 let mut insertion = Insertion {
                     queue: TIMES,
@@ -314,6 +327,11 @@ fn enqueue(_ctx: Context<StructOps>, task: Task, flags: u64) {
             1 => {
                 scx_bpf_dsq_insert_vtime(task, TIMES, slice, now, flags);
                 note(6, 1);
+            }
+            2 => {
+                // The task waits behind the one that its processor runs.
+                let local = kernel_enum!(scx_dsq_id_flags::SCX_DSQ_LOCAL).cast_unsigned();
+                scx_bpf_dsq_insert___v2(task, local, slice, flags);
             }
             _ => {
                 let inserted = scx_bpf_dsq_insert___v2(task, TURNS, slice, flags);
@@ -421,19 +439,33 @@ fn shift() {
 /// A task of a higher class takes the processor.
 #[struct_ops]
 fn release(_ctx: Context<StructOps>, _cpu: i32, _info: KernelPtr<u8>) {
+    let Some(losing) = LOSING.slot(0) else {
+        return;
+    };
+    losing.set(1);
+
     // SAFETY: Only this callback may call it.
-    note(16, unsafe { scx_bpf_reenqueue_local() }.into());
+    let count = unsafe { scx_bpf_reenqueue_local() };
+    losing.set(0);
+    note(16, 1);
+    if count > 0 {
+        note(37, count.into());
+    }
 }
 
-/// The host associates this with the scheduler that runs.
+/// Let the scheduler place the tasks of `TURNS` again. The host associates
+/// this with the scheduler that runs.
 #[syscall]
 fn again() {
-    // SAFETY: The functions take queues that exist.
-    unsafe {
-        scx_bpf_dsq_reenq(TURNS, 0);
-        scx_bpf_reenqueue_local___v2();
-    }
-    note(17, 1);
+    // SAFETY: The queue exists.
+    unsafe { scx_bpf_dsq_reenq(TURNS, 0) };
+}
+
+/// The same for the tasks that wait for this processor.
+#[syscall]
+fn again_here() {
+    // SAFETY: The function has no arguments.
+    unsafe { scx_bpf_reenqueue_local___v2() };
 }
 
 /// End the scheduler with an error, for which Linux asks for a report.
@@ -635,6 +667,9 @@ fn numbers() -> Checked {
         let full = scx_bpf_cidperf_cap(0);
         check!(full > 0 && full <= 1024);
         check!(scx_bpf_cidperf_cur(0) <= 1024);
+        check!(scx_bpf_cidperf_set(0, 512) == 0);
+        let share = some!(per_cpu!(runqueues, 1)).load(field!(rq.scx.cpuperf_target: u32));
+        check!(share == 512);
         check!(scx_bpf_cidperf_set(0, 1024) == 0);
     }
     Ok(())

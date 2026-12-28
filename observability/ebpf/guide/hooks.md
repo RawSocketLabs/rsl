@@ -58,7 +58,7 @@ attribute with the same name, with `_` for `.`.
 | Can I watch another BPF program? | `fentry`, `fexit` | `Hook::BpfFunction { function, program }` |
 | Can I [change another BPF program](#replace-a-function-of-a-running-program)? | `freplace` | `Hook::BpfFunction { function, program }` |
 
-A `fsession` or `kprobe_session` program runs at the entry and again at the
+An `fsession`, `kprobe_session` or `uprobe_session` program runs at the entry and again at the
 return. `ctx.is_return()` tells which run it is. `ctx.shared()` is a number
 that the first run must set for the second, such as the time of the entry.
 

@@ -9,6 +9,7 @@ use std::num::NonZeroU32;
 use std::os::fd::{AsFd, AsRawFd, FromRawFd, OwnedFd};
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::Path;
+use std::time::Duration;
 
 use rsl_ebpf::btf::Btf;
 use rsl_ebpf::globals::Globals;
@@ -25,6 +26,9 @@ use super::verity::protect;
 use super::{Result, mount};
 
 const TEST: &str = "bpf_fentry_test1";
+
+/// Whether new devices go without IPv6.
+const QUIET: &str = "/proc/sys/net/ipv6/conf/default/disable_ipv6";
 
 pub(super) fn run() -> Result<()> {
     cgroups()?;
@@ -136,6 +140,9 @@ fn ended(app: &mut App, btf: &Btf<'_>) -> Result<()> {
     link.read()?.read_to_end(&mut Vec::new())?;
     drop(link);
     app.noted("ends", 8, 1, 0)?;
+    for end in [&client, &server] {
+        end.set_read_timeout(Some(Duration::from_secs(5)))?;
+    }
     let mut errors = [client, server].map(|mut end| {
         let error = end.read(&mut [0]).err();
         error.and_then(|error| error.raw_os_error())
@@ -152,6 +159,10 @@ fn packets(app: &mut App, loopback: NonZeroU32) -> Result<()> {
         "/proc/sys/net/ipv4/tcp_window_scaling",
         "/proc/sys/net/ipv4/tcp_sack",
     ];
+    let settings = [COOKIES].into_iter().chain(OPTIONS);
+    let before = settings
+        .map(|name| Ok((name, fs::read(name)?)))
+        .collect::<io::Result<Vec<_>>>()?;
     let mut frame = synthetic();
     let (_, changed) = app.frame("slices", 9, &frame)?;
     frame[1] = 0xaa;
@@ -166,9 +177,8 @@ fn packets(app: &mut App, loopback: NonZeroU32) -> Result<()> {
     }
     let mut client = TcpStream::connect(listener.local_addr()?)?;
     let (mut server, _) = listener.accept()?;
-    fs::write(COOKIES, "1")?;
-    for option in OPTIONS {
-        fs::write(option, "1")?;
+    for (name, value) in before {
+        fs::write(name, value)?;
     }
     drop(link);
     app.noted("accepts", 10, 1, 0)?;
@@ -202,7 +212,7 @@ fn sockets(app: &mut App, group: &File) -> Result<()> {
     let receiver = UdpSocket::bind((Ipv4Addr::LOCALHOST, 6101))?;
     let sender = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0))?;
     sender.connect(receiver.local_addr()?)?;
-    sender.set_nonblocking(true)?;
+    sender.set_read_timeout(Some(Duration::from_secs(5)))?;
     sender.send(b"hello")?;
     let error = sender.recv(&mut [0]).err();
     drop(link);
@@ -239,8 +249,10 @@ fn cards(app: &mut App) -> Result<()> {
     }
 
     // No announcements beside the packet of this test.
-    fs::write("/proc/sys/net/ipv6/conf/default/disable_ipv6", "1")?;
+    let before = fs::read(QUIET)?;
+    fs::write(QUIET, "1")?;
     create("veth", c"rslhint").map_err(|error| format!("creating veth: {error}"))?;
+    fs::write(QUIET, before)?;
     let [here, there] = enable_pair([c"rslhint", &peer(c"rslhint")?])?;
     let links = [
         app.install(Hook::Tcx(there), "tags")?,

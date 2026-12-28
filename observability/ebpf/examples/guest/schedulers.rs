@@ -2,7 +2,7 @@
 
 use std::fs;
 use std::hint;
-use std::io;
+use std::io::{self, Write};
 use std::os::unix::fs::MetadataExt;
 use std::thread;
 use std::time::{Duration, Instant};
@@ -44,14 +44,22 @@ fn working(app: &mut App, btf: &Btf<'_>) -> Result<()> {
     let link = structure
         .attach()
         .map_err(|error| format!("attaching WORKING: {error}"))?;
-    for name in ["again", "fail"] {
+    for name in ["again", "again_here", "fail"] {
         let program = app.object.program_mut(name).ok_or("missing program")?;
         program.load()?;
         app.program(name)?.associate(&structure)?;
     }
-    load()?;
-    app.program("again")?.run(&mut [])?;
-    load()?;
+    // Work goes on until a task came back because its processor was lost.
+    // Linux counts tasks that end too, but does not hand those over.
+    let start = Instant::now();
+    while app.notes.count(35)? == 0 || app.notes.count(37)? == 0 {
+        if start.elapsed() > Duration::from_secs(20) {
+            return Err("no waiting task came back from a lost processor".into());
+        }
+        load()?;
+    }
+    placed_again(app, "again")?;
+    placed_again(app, "again_here")?;
     app.program("fail")?.run(&mut [])?;
     ended()?;
     drop(link);
@@ -86,11 +94,33 @@ fn working(app: &mut App, btf: &Btf<'_>) -> Result<()> {
             return Err(format!("{name} failed").into());
         }
     }
-    app.noted("again", 17, 1, 1)?;
     app.noted("fail", 18, 1, 1)?;
     app.noted("report", 19, 1, 1)?;
     app.noted("the texts at the end", 20, 1, 3)?;
     app.noted("the kind of end", 21, 1, FAILED)
+}
+
+/// Run a program that asks for tasks to be placed again, until one is.
+fn placed_again(app: &App, name: &str) -> Result<()> {
+    let before = app.notes.count(17)?;
+    let start = Instant::now();
+    while start.elapsed() < Duration::from_secs(20) {
+        let busy = thread::spawn(|| load().map_err(|error| error.to_string()));
+        while !busy.is_finished() {
+            // Nothing else causes this, so the first time is no accident.
+            // Linux ends a scheduler that does it to one task too often.
+            if app.notes.count(17)? == before {
+                app.program(name)?.run(&mut [])?;
+            }
+            thread::sleep(Duration::from_millis(1));
+        }
+        busy.join().map_err(|_| "the work panicked")??;
+        if app.notes.count(17)? > before {
+            writeln!(io::stdout(), "{name} placed tasks again")?;
+            return Ok(());
+        }
+    }
+    Err(format!("{name} placed no task again").into())
 }
 
 fn nodes(app: &mut App, btf: &Btf<'_>) -> Result<()> {

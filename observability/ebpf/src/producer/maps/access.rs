@@ -28,9 +28,10 @@ pub(in crate::producer) const fn input<T: Plain>(value: &T) -> *mut c_void {
     (&raw const *value).cast_mut().cast()
 }
 
-/// The place of a value inside a map. It is valid until the program ends.
+/// The place of a value inside a map, or in memory of the kernel that the
+/// program may change. It is valid until the program ends.
 ///
-/// Other CPUs and the host can use the same place at any time. If another
+/// Other CPUs and the host can use a place in a map at any time. If another
 /// program deletes the key meanwhile, Linux can give the place to another
 /// key, so keep a slot only for a short while.
 ///
@@ -67,7 +68,8 @@ impl<V: Plain> Slot<V> {
     ///
     /// # Safety
     ///
-    /// The pointer must refer to a `V` in a map for the rest of this run.
+    /// The pointer must refer to a `V` for the rest of this run, in a map or
+    /// in memory that the kernel lets the program change.
     #[inline(always)]
     pub(in crate::producer) unsafe fn known(pointer: *mut c_void) -> Self {
         // SAFETY: The caller promises a valid pointer.

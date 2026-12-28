@@ -269,7 +269,9 @@ macro_rules! kernel_size {
 ///
 /// Binding the object fails if the kernel itself has no such type, unless the
 /// program checks for it with [`kernel_has!`](crate::kernel_has). Types of a
-/// module do not count, because their numbers mean nothing without it.
+/// module do not count, because their numbers mean nothing without it, and
+/// neither does a `typedef`. `kernel_has!` finds both, so it does not help
+/// with those.
 #[macro_export]
 macro_rules! kernel_type {
     ($name:ident) => {

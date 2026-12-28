@@ -48,6 +48,7 @@ mod recent;
 mod replace;
 #[cfg(target_arch = "x86_64")]
 mod resources;
+#[cfg(target_arch = "x86_64")]
 mod schedulers;
 #[cfg(target_arch = "x86_64")]
 mod signing;

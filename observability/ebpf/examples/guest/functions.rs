@@ -136,9 +136,9 @@ pub(super) fn run() -> Result<()> {
     cgroups()?;
     let bytes = fs::read("/functions.o")?;
     let image = Image::parse(&bytes)?;
-    let plan = image.bind(&contracts::owner()?)?;
     let kernel = fs::read("/sys/kernel/btf/vmlinux")?;
     let btf = Btf::parse(&kernel)?;
+    let plan = image.bind_for(&contracts::owner()?, &btf)?;
 
     let (mut other, _) = load(&plan)?;
     Hook::Function(TESTS[1], &btf).load(other.program_mut("trigger").ok_or("missing trigger")?)?;
@@ -277,7 +277,7 @@ fn results(image: &Image<'_>, btf: &Btf<'_>) -> Result<()> {
     let run = |reply: u32| -> Result<(u32, u64)> {
         let mut globals = contracts::owner()?;
         globals.set("REPLY", reply)?;
-        let (mut app, notes) = load(&image.bind(&globals)?)?;
+        let (mut app, notes) = load(&image.bind_for(&globals, btf)?)?;
         let hook = Hook::Function("bpf_modify_return_test", btf);
         let link = hook.install(&mut app, "modify")?;
         let result = poke(&app, "modify")?;

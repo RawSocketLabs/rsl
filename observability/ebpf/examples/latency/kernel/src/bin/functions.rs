@@ -61,8 +61,14 @@ fn exits() {
 }
 
 #[fsession_multi]
-fn sessions() {
-    note(4, 0);
+fn sessions(ctx: Context<FSession>) {
+    let shared = ctx.shared();
+    if ctx.is_return() {
+        note(4, shared.get() ^ 0x55);
+    } else {
+        shared.set(0x55);
+        note(4, 0);
+    }
 }
 
 #[fmod_ret(bpf_modify_return_test)]
@@ -128,7 +134,13 @@ fn user_returns(ctx: Context<URetProbe>) {
 
 #[uprobe_session]
 fn user_session(ctx: Context<UProbeSession>) -> Verdict<UProbeSession> {
-    note(15, ctx.cookie());
+    let shared = ctx.shared();
+    if ctx.is_return() {
+        note(15, shared.get());
+    } else {
+        shared.set(ctx.cookie());
+        note(15, ctx.cookie());
+    }
     ctx.follow()
 }
 
