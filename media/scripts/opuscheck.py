@@ -4,11 +4,11 @@
 opuscheck.py <folder> [FILE.bit...]
 
 Encodes noise, tones and clicks with libopus, with every frame length and bandwidth and many bit rates, and makes
-packets that are random or damaged, both of CELT and of SILK, and some that change between them. Then it leaves some of
-them empty, as if they had got lost. What the crate decodes of all that has to be what libopus does, to a stereo and a
-mono output: the same final range after every packet, and samples that differ by less than a 20,000th of the loudest.
-So it has to be for any files named after the folder, such as the test vectors of RFC 8251. The crate can't decode
-hybrid mode yet, so of those only 01 to 04, 07 to 09 and 11 work.
+packets that are random or damaged, of CELT, of SILK and of both at once, which is hybrid mode, and some that change
+between them. Then it leaves some of them empty, as if they had got lost. What the crate decodes of all that has to be
+what libopus does, to a stereo and a mono output: the same final range after every packet, and samples that differ by
+less than a 20,000th of the loudest. So it has to be for any files named after the folder, such as the test vectors of
+RFC 8251.
 
 There is one exception. For the first 100 ms that are missing of CELT, a decoder repeats what it had. It works out how
 from the samples before, and the last digit of those can change the result a lot: two builds of libopus differ as much
@@ -44,21 +44,35 @@ LONG_GAP = 8640
 VOICE, LOW_DELAY = 2048, 2051
 SET_BITRATE, SET_BANDWIDTH, SET_FORCE_CHANNELS = 4002, 4008, 4022
 SET_REDUNDANCY, SET_EXPECTED_LOSS, SET_PAUSES = 4012, 4014, 4016
-SET_MODE, ONLY_SILK, ONLY_CELT = 11002, 1000, 1002
+SET_MODE, ONLY_SILK, HYBRID, ONLY_CELT = 11002, 1000, 1001, 1002
 SET_NO_INVERSION, FINAL_RANGE = 4046, 4031
 BANDWIDTHS = (1101, 1103, 1104, 1105)
 SPEECH_BANDWIDTHS = (1101, 1102, 1103)
+HYBRID_BANDWIDTHS = (1104, 1105)
 
 # These are for the crate's own tests.
-CLIPS = ("mixed", "random", "speech", "random-speech", "gaps")
+CLIPS = ("mixed", "random", "speech", "random-speech", "gaps", "hybrid", "random-hybrid")
 
-# The first byte of a packet has one of 32 kinds of frames. These are those of SILK and of CELT.
+# The first byte of a packet has one of 32 kinds of frames. These are those of SILK, of hybrid mode and of CELT.
 SPEECH_KINDS = range(12)
+HYBRID_KINDS = range(12, 16)
 KINDS = range(16, 32)
 
 # Packets of SILK for what is rare in random ones. This starts with a frame of CELT, which is only heard after a frame
 # of SILK if CELT made the sound before, but always at the start of a stream.
 STARTS_WITH_CELT = bytes.fromhex("003ec24baef88190f25101535b")
+
+# The same for hybrid mode, where one in 4096 random packets has such a frame. In the next one it takes all the bytes that
+# are left, and the third says that it has more than there are. The last ends with it, which is for a change to CELT.
+HYBRID_STARTS_WITH_CELT = bytes.fromhex(
+    "64161f301ac992548f1abdaa45db86c370fcf5d60ac918cbe1150fe18dced271de0212497ff4faaa8cec010f2f8d38f8e919161212"
+)
+EXACT_CELT = bytes.fromhex(
+    "60b2fe1728c9d441b4001aacfd4c26db2b4fd2702cbccf15329c4161fb58843ca8"
+    "cf93eb5cd7f15108d1eab4d4784fef435cc658ab41333c62a6760205d6182b917ecaefed"
+)
+TOO_LARGE_CELT = bytes.fromhex("703fce64c2c2a47ecaef1cea3685306a8697d0462466a5f9884706b1e988")
+HYBRID_ENDS_WITH_CELT = bytes.fromhex("609ef5405c8b76b39bc2bb23b683270b712c3c7d307d126aa77b722987d4e91444")
 
 # This has a pitch of 18 ms, which is the longest.
 LONGEST_PITCH = bytes.fromhex(
@@ -89,12 +103,12 @@ opus.opus_decode_float.argtypes = [c_void_p, c_char_p, c_int, c_void_p, c_int, c
 
 
 class Encoder:
-    """Encodes stereo with CELT or SILK, one frame at a time."""
+    """Encodes stereo in one of the three modes, one frame at a time."""
 
-    def __init__(self, is_speech=False):
-        self.state = opus.opus_encoder_create(RATE, 2, VOICE if is_speech else LOW_DELAY, byref(c_int()))
-        if is_speech:
-            self.set(SET_MODE, ONLY_SILK)
+    def __init__(self, mode=ONLY_CELT):
+        self.state = opus.opus_encoder_create(RATE, 2, LOW_DELAY if mode == ONLY_CELT else VOICE, byref(c_int()))
+        if mode != ONLY_CELT:
+            self.set(SET_MODE, mode)
 
     def __del__(self):
         opus.opus_encoder_destroy(self.state)
@@ -165,8 +179,11 @@ def encoded(length, bandwidth, channels, bitrate, seconds):
 
 
 def encoded_speech(length, bandwidth, channels, bitrate, loss, seconds):
-    """Packets of SILK with the same settings. If some are expected to get lost, each has the one before it as well."""
-    encoder = Encoder(is_speech=True)
+    """Packets of SILK with the same settings, or of hybrid mode if the bandwidth needs that.
+
+    If some are expected to get lost, each has the one before it as well.
+    """
+    encoder = Encoder(HYBRID if bandwidth in HYBRID_BANDWIDTHS else ONLY_SILK)
     settings = (SET_BANDWIDTH, SET_FORCE_CHANNELS, SET_BITRATE, SET_REDUNDANCY, SET_EXPECTED_LOSS)
     for setting, value in zip(settings, (bandwidth, channels, bitrate, int(loss > 0), loss)):
         encoder.set(setting, value)
@@ -176,7 +193,7 @@ def encoded_speech(length, bandwidth, channels, bitrate, loss, seconds):
 def speech(steps=6):
     """A few packets of SILK, with other settings for every second one."""
     # An encoder waits for a pause before it changes the bandwidth, so each has its own.
-    encoders = [Encoder(is_speech=True) for _ in SPEECH_BANDWIDTHS]
+    encoders = [Encoder(ONLY_SILK) for _ in SPEECH_BANDWIDTHS]
     for encoder, bandwidth in zip(encoders, SPEECH_BANDWIDTHS):
         encoder.set(SET_BANDWIDTH, bandwidth)
         encoder.set(SET_EXPECTED_LOSS, 20)
@@ -236,7 +253,7 @@ def changes(steps, pause=0, seed="changes"):
 
     Now and then a pause follows, which has this many packets. The encoder leaves some of them empty.
     """
-    encoder = Encoder(is_speech=True)
+    encoder = Encoder(ONLY_SILK)
     encoder.set(SET_PAUSES, 1)
     encoder.set(SET_EXPECTED_LOSS, 20)
     packets, at = [], 0
@@ -253,6 +270,26 @@ def changes(steps, pause=0, seed="changes"):
                 encoder.set(SET_BANDWIDTH, (1103, 1105, 1101, 1103, 1102, 1104)[step % 6])
             samples = sound(at, length, seed) if index < 4 else array("f", bytes(8 * length))
             packets.append(encoder.encode(samples))
+            at += length
+    return packets
+
+
+def all_changes(steps, seed="all-changes"):
+    """Packets that go from each of the three modes to both others, with other settings each time."""
+    encoder = Encoder(ONLY_SILK)
+    encoder.set(SET_EXPECTED_LOSS, 20)
+    packets, at = [], 0
+    for step in range(steps):
+        mode = (ONLY_SILK, HYBRID, ONLY_CELT, HYBRID, ONLY_SILK, ONLY_CELT)[step % 6]
+        length = (960, 480)[step // 3 % 2]
+        encoder.set(SET_MODE, mode)
+        encoder.set(SET_FORCE_CHANNELS, 1 if step % 5 == 3 else 2)
+        encoder.set(SET_BITRATE, (32000, 64000, 24000, 48000)[step % 4])
+        for index in range(4):
+            if index == 1 or mode == HYBRID:
+                bandwidths = {ONLY_SILK: SPEECH_BANDWIDTHS, HYBRID: HYBRID_BANDWIDTHS, ONLY_CELT: BANDWIDTHS}[mode]
+                encoder.set(SET_BANDWIDTH, bandwidths[step // 6 % len(bandwidths)])
+            packets.append(encoder.encode(sound(at, length, seed)))
             at += length
     return packets
 
@@ -301,6 +338,27 @@ def random_speech():
     return [*rare, *random_packets(12, "clip", SPEECH_KINDS, 1.0)]
 
 
+def hybrid():
+    """A few packets that go from each mode to both others, some of them empty."""
+    # In this order: in hybrid mode, at its end, at the start of hybrid mode after CELT, twice in it, at the
+    # start of SILK, and at the start of hybrid mode after SILK.
+    missing = (6, 8, 12, 14, 15, 16, 28)
+    # Frames of 2.5 ms are shorter than the change to them, and their encoder does not know of one. The noise is chosen
+    # as in `gaps`.
+    packets = all_changes(8, seed=302) + mixed()[:2]
+    return [empty(packet) if index in missing else packet for index, packet in enumerate(packets)]
+
+
+def random_hybrid():
+    """The random packets of hybrid mode for the clip."""
+    packets = random_packets(12, "clip", HYBRID_KINDS, 1.0)
+    music = random_packets(1, "clip", KINDS, 1.0)
+    start = [HYBRID_STARTS_WITH_CELT, EXACT_CELT, TOO_LARGE_CELT]
+    # The first packet after a change to CELT is missing once.
+    end = [HYBRID_ENDS_WITH_CELT, b"\xfc", *music, HYBRID_ENDS_WITH_CELT, STARTS_WITH_CELT]
+    return [*start, *packets, *end]
+
+
 def many(count, kinds, has_gaps=False):
     """The random packets of the crate's own tests."""
     state = 1
@@ -320,8 +378,8 @@ def many(count, kinds, has_gaps=False):
 
 
 def many_changes(count):
-    """The same with both SILK and CELT, and with empty ones."""
-    return many(count, (*SPEECH_KINDS, *KINDS), has_gaps=True)
+    """The same with all kinds, and with empty ones."""
+    return many(count, range(32), has_gaps=True)
 
 
 def damaged(packets, seed):
@@ -351,9 +409,14 @@ def kinds():
     yield "gaps", gaps, ()
     yield "many-changes", many_changes, (1000,)
     yield "long-changes", changes, (300, 30)
+    yield "hybrid", hybrid, ()
+    yield "random-hybrid", random_hybrid, ()
+    yield "many-hybrid", many, (1000, HYBRID_KINDS)
+    yield "long-all-changes", all_changes, (300,)
     for number in range(16):
         yield f"random{number}", random_packets, (1500, number, KINDS)
         yield f"random-speech{number}", random_packets, (500, number, SPEECH_KINDS)
+        yield f"random-hybrid{number}", random_packets, (500, number, HYBRID_KINDS)
     for length in (120, 240, 480, 960):
         for bandwidth in BANDWIDTHS:
             for channels in (1, 2):
@@ -366,6 +429,12 @@ def kinds():
                 for bitrate, loss in ((8000, 0), (16000, 0), (24000, 20), (40000, 0)):
                     settings = (length, bandwidth, channels, bitrate, loss, 1)
                     yield "speech-" + "-".join(map(str, settings)), encoded_speech, settings
+    for length in (480, 960):
+        for bandwidth in HYBRID_BANDWIDTHS:
+            for channels in (1, 2):
+                for bitrate, loss in ((16000, 0), (32000, 20), (64000, 0), (128000, 0)):
+                    settings = (length, bandwidth, channels, bitrate, loss, 1)
+                    yield "hybrid-" + "-".join(map(str, settings)), encoded_speech, settings
 
 
 def make(folder, name, kind, settings):
@@ -375,7 +444,7 @@ def make(folder, name, kind, settings):
     versions = {name: packets}
     if name not in CLIPS:
         versions[f"{name}-gaps"] = with_gaps(packets, name)
-        if kind in (encoded, encoded_speech, speech, changes):
+        if kind in (encoded, encoded_speech, speech, changes, all_changes):
             versions[f"{name}-damaged"] = damaged(packets, name)
         if kind is encoded:
             versions[f"{name}-noise"] = with_noise(packets, settings[0])
@@ -423,8 +492,8 @@ def compare(program, path, channels):
         result.problem = f"{len(samples)} samples are not the {sum(map(len, theirs))} of libopus"
         return result
     # Whether CELT may repeat what it had. Random packets of SILK can end with a frame of it.
-    has_repeats = path.stem in ("gaps", "many-changes", "long-changes-damaged")
-    has_repeats |= path.stem.endswith("-gaps") and not path.stem.startswith(("speech", "long-speech"))
+    has_repeats = path.stem in ("gaps", "hybrid", "many-changes", "long-changes-damaged", "long-all-changes-damaged")
+    has_repeats |= path.stem.endswith("-gaps") and not path.stem.startswith(("speech", "long-speech", "hybrid-"))
     start = LONG_GAP * channels if path.stem.endswith("-noise") else 0
     at, loudest = 0, 1e-3
     for number, packet in enumerate(theirs):

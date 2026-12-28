@@ -2,8 +2,7 @@
 //! containers have for it (RFC 7845). It does no I/O itself.
 //!
 //! The codec has two parts: CELT, which is made for music and short delays, and SILK, which is for speech. A stream can
-//! go from one to the other with any packet. Those that need both at once, which is called hybrid mode, are refused for
-//! now.
+//! go from one to the other with any packet, or use both at once, which is called hybrid mode.
 //!
 //! ```
 //! use media_opus::{Block, Decoder, Head};

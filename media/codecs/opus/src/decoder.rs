@@ -6,15 +6,15 @@ use core::f64::consts::LOG2_10;
 
 use crate::math::single;
 use crate::stream::Stream;
-use crate::{Block, Error, Head, Mode, Output, Packet};
+use crate::{Block, Error, Head, Output, Packet};
 
 /// The most samples of a frame, for each channel: 60 ms.
 const MOST_SAMPLES: usize = 2880;
 
 /// Decodes the packets of a stream, each of which depends on those before it.
 ///
-/// Later versions will decode more. Until then, packets that need what is missing are refused with
-/// [`Error::Unsupported`]: those of hybrid mode, and those of more than one stream.
+/// Later versions will decode more than one stream. Until then, packets that have several are refused with
+/// [`Error::Unsupported`].
 ///
 /// The output is computed with whole numbers and 32-bit floating-point numbers, in the same order on every machine, and
 /// so it is the same on all of them.
@@ -80,15 +80,14 @@ impl Decoder {
             return Err(Error::Unsupported("more than one stream"));
         }
         let packet = Packet::read(bytes)?;
-        if packet.mode() == Mode::Hybrid {
-            return Err(Error::Unsupported("hybrid mode"));
-        }
 
         let samples = usize::from(packet.frame_samples());
         let len = packet.frames().len() * samples;
         block.start(self.sources.len(), len);
         for (index, frame) in packet.frames().enumerate() {
-            let (left, right) = self.sound[..self.lanes * samples].split_at_mut(samples);
+            let sound = &mut self.sound[..self.lanes * samples];
+            sound.fill(0.0);
+            let (left, right) = sound.split_at_mut(samples);
             let mut out = [left, right];
             let out = &mut out[..self.lanes];
             let outcome = self.stream.decode(frame, &packet, out, self.gain);

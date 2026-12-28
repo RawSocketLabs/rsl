@@ -42,10 +42,16 @@ fn any_frame(kinds: Range<u8>) -> impl Strategy<Value = Vec<u8>> {
     (start, bytes).prop_map(|(start, bytes)| [&[start][..], &bytes].concat())
 }
 
-/// A few packets of SILK and CELT, some of them with a frame that is empty.
+/// A few packets of all three modes, some of them with a frame that is empty.
 fn any_frames() -> impl Strategy<Value = Vec<Vec<u8>>> {
-    let empty = any_frame(16..32).prop_map(|packet| packet[..1].to_vec());
-    let packet = prop_oneof![2 => any_frame(0..12), 2 => any_frame(16..32), 1 => empty];
+    let empty = any_frame(0..32).prop_map(|packet| packet[..1].to_vec());
+    // Those of SILK, of hybrid mode and of CELT are equally likely.
+    let packet = prop_oneof![
+        2 => any_frame(0..12),
+        2 => any_frame(12..16),
+        2 => any_frame(16..32),
+        1 => empty,
+    ];
     prop::collection::vec(packet, 1..12)
 }
 

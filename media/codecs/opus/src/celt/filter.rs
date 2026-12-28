@@ -122,7 +122,7 @@ impl Lane {
         }
     }
 
-    /// Makes high sounds quieter again, which the encoder made louder, and writes the frame to `out`, scaled by `gain`.
+    /// Makes high sounds quieter again, which the encoder made louder, and adds the frame, scaled by `gain`, to `out`.
     /// Then there is room for the next.
     pub(super) fn finish(&mut self, out: &mut [f32], gain: f32) {
         const KEPT: f32 = 0.850_006_1;
@@ -134,7 +134,7 @@ impl Lane {
         for (out, sample) in out.iter_mut().zip(&self.sound[HISTORY..]) {
             let value = sample + KEPT * self.last;
             self.last = if value.abs() < LEAST { 0.0 } else { value };
-            *out = self.last * gain;
+            *out += self.last * gain;
         }
         let samples = out.len();
         self.sound.copy_within(samples..samples + HISTORY, 0);

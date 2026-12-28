@@ -24,9 +24,18 @@ const GAPS: Clip = Clip {
     packets: include_bytes!("../clips/gaps.bit"),
     samples: include_bytes!("../clips/gaps.pcm"),
 };
+const HYBRID: Clip = Clip {
+    packets: include_bytes!("../clips/hybrid.bit"),
+    samples: include_bytes!("../clips/hybrid.pcm"),
+};
+const RANDOM_HYBRID: Clip = Clip {
+    packets: include_bytes!("../clips/random-hybrid.bit"),
+    samples: include_bytes!("../clips/random-hybrid.pcm"),
+};
 
-/// The kinds of frames of SILK and of CELT. Those between them are of hybrid mode.
+/// The kinds of frames of SILK, of hybrid mode and of CELT.
 const SPEECH_KINDS: [u32; 12] = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11];
+const HYBRID_KINDS: [u32; 4] = [12, 13, 14, 15];
 const KINDS: [u32; 16] = [
     16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31,
 ];
@@ -187,6 +196,18 @@ fn changes_and_gaps_decode_to_what_libopus_does() {
     GAPS.check(5.0 * STEP);
 }
 
+/// This goes from each mode to both others, and has gaps as well.
+#[test]
+fn hybrid_mode_decodes_to_what_libopus_does() {
+    HYBRID.check(2.0 * STEP);
+}
+
+/// One packet is empty where CELT repeats what it had, which is not as close.
+#[test]
+fn random_packets_of_hybrid_mode_decode_to_what_libopus_does() {
+    RANDOM_HYBRID.check(2.0 * STEP);
+}
+
 /// Thousands of packets that depend on one another, each with one or two frames of random bytes.
 ///
 /// The clips are too short to use all of the tables. This returns digests of the final ranges, which have to be those
@@ -228,12 +249,21 @@ fn much_random_speech_decodes_as_it_did_when_checked() {
 }
 
 #[test]
+fn many_random_packets_of_hybrid_mode_decode_as_they_did_when_checked() {
+    let expected = (7_119_327_745_767_513_565, 13_562_589_453_550_829_272);
+    assert_eq!(
+        digests(&Head::stereo(), 1000, &HYBRID_KINDS, false),
+        expected
+    );
+}
+
+#[test]
 fn many_random_changes_and_gaps_decode_as_they_did_when_checked() {
-    let kinds = [&SPEECH_KINDS[..], &KINDS].concat();
-    let expected = (12_730_718_264_138_789_993, 12_327_847_927_992_125_272);
+    let kinds = [&SPEECH_KINDS[..], &HYBRID_KINDS, &KINDS].concat();
+    let expected = (9_816_125_976_067_638_820, 7_391_490_190_471_287_516);
     assert_eq!(digests(&Head::stereo(), 1000, &kinds, true), expected);
     // Here, the middle has to be made up as well.
-    let expected = (12_730_718_264_138_789_993, 3_217_006_456_470_034_783);
+    let expected = (9_816_125_976_067_638_820, 17_649_538_734_638_378_867);
     assert_eq!(digests(&Head::mono(), 1000, &kinds, true), expected);
 }
 
@@ -251,7 +281,7 @@ fn stereo_is_mixed_for_a_mono_output() {
 #[test]
 fn each_channel_has_the_source_and_the_gain_of_the_header() {
     // The second has frames of CELT in its packets of SILK.
-    for clip in [MIXED, RANDOM_SPEECH, GAPS] {
+    for clip in [MIXED, RANDOM_SPEECH, GAPS, HYBRID, RANDOM_HYBRID] {
         let packets = || clip.packets().map(|(packet, _)| packet);
         let both = decode(&Head::stereo(), packets());
 
@@ -317,11 +347,11 @@ fn silence_is_silent() {
 #[test]
 fn what_is_refused_changes_nothing() {
     let refused: [(&[u8], Error); 2] = [
-        (&[0x78, 1, 2, 3], Error::Unsupported("hybrid mode")),
+        (&[], Error::Short),
         // Two frames of the same size.
         (&[0xFD, 1, 2, 3], Error::Uneven),
     ];
-    for clip in [MIXED, SPEECH, GAPS] {
+    for clip in [MIXED, SPEECH, GAPS, HYBRID] {
         let mut plain = Decoder::new(&Head::stereo());
         let mut other = plain.clone();
         let mut expected = Block::new();
@@ -342,8 +372,14 @@ fn empty_frames_at_the_start_are_silent_and_change_nothing() {
     let mut decoder = Decoder::new(&Head::stereo());
     let mut fresh = decoder.clone();
     let mut block = Block::new();
-    // SILK and CELT, and two frames.
-    for (packet, len) in [(&[0x18][..], 2880), (&[0xFC], 960), (&[0xE1], 240)] {
+    // SILK, hybrid mode and CELT, and two frames.
+    let packets: [(&[u8], usize); 4] = [
+        (&[0x18], 2880),
+        (&[0x78], 960),
+        (&[0xFC], 960),
+        (&[0xE1], 240),
+    ];
+    for (packet, len) in packets {
         decoder.decode(packet, &mut block).unwrap();
         assert_eq!((block.len(), block.concealed()), (len, len));
         assert!(block.channels().flatten().all(|sample| *sample == 0.0));
@@ -391,10 +427,12 @@ fn a_long_gap_gets_quieter() {
         let samples = block.channels().flatten();
         samples.fold(0.0_f32, |peak, sample| peak.max(sample.abs()))
     };
-    for clip in [SPEECH, MIXED] {
+    // The last two packets of the third are of CELT.
+    let hybrid = HYBRID.packets().count() - 2;
+    for (clip, count) in [(SPEECH, 12), (MIXED, 32), (HYBRID, hybrid)] {
         let mut decoder = Decoder::new(&Head::stereo());
         let mut block = Block::new();
-        for (packet, _) in clip.packets() {
+        for (packet, _) in clip.packets().take(count) {
             decoder.decode(packet, &mut block).unwrap();
         }
         let before = peak(&block);
@@ -465,12 +503,16 @@ fn several_streams_are_refused() {
     assert_eq!(error, Error::Unsupported("more than one stream"));
 }
 
-/// The first packet was found by trying random ones. One of its shapes has a number that is larger than the last that
+/// These packets were found by trying random ones. One of their shapes has a number that is larger than the last that
 /// stands for any.
 #[test]
 fn damage_is_counted() {
     const DAMAGED: &[u8] = &[
         0xE0, 0x51, 0xC3, 0xB9, 0xA6, 0x68, 0x9D, 0x8A, 0x0B, 0x36, 0xFA,
+    ];
+    const DAMAGED_SPEECH: &[u8] = &[
+        0x00, 0x0A, 0x63, 0xE1, 0xFC, 0xFB, 0xB9, 0x3A, 0x28, 0xD7, 0x33, 0x99, 0xA3, 0x91, 0x04,
+        0xF4, 0x73, 0x0B, 0x2A, 0x97, 0x60, 0x0B, 0xF4, 0xDA, 0xAC,
     ];
     let mut decoder = Decoder::new(&Head::stereo());
     let mut block = Block::new();
@@ -489,4 +531,13 @@ fn damage_is_counted() {
 
     decoder.decode(SILENCE, &mut block).unwrap();
     assert_eq!(block.damaged(), 0);
+
+    // The frame of CELT that comes with one of SILK.
+    decoder.decode(DAMAGED_SPEECH, &mut block).unwrap();
+    assert_eq!((block.len(), block.damaged()), (480, 480));
+
+    // And this says that such a frame is longer than there are bytes.
+    let (too_large, _) = RANDOM_HYBRID.packets().nth(2).unwrap();
+    decoder.decode(too_large, &mut block).unwrap();
+    assert_eq!((block.len(), block.damaged()), (480, 480));
 }

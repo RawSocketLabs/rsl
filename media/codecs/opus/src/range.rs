@@ -171,6 +171,11 @@ impl<'a> RangeDecoder<'a> {
         bytes.bitand(1_u32.shl(bits) - 1)
     }
 
+    /// Lets the frame end after this many bytes, if it is longer. What comes from the end has to be read later.
+    pub(crate) fn cut(&mut self, bytes: usize) {
+        self.bytes = &self.bytes[..bytes.min(self.bytes.len())];
+    }
+
     /// Gives up the rest of the frame.
     pub(crate) fn skip_all(&mut self) {
         self.used += self.len() - self.used();

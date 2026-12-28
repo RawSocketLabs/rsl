@@ -74,7 +74,8 @@ impl Loss {
         steps: i32,
     ) -> Option<&Repetition> {
         let is_first = self.duration == 0;
-        let is_noise = self.duration >= 40 || !self.is_known;
+        // Like libopus, this never repeats the bands above 8 kHz in hybrid mode.
+        let is_noise = self.duration >= 40 || !self.is_known || bands.start > 0;
         self.duration = (self.duration + steps).min(10_000);
         if is_noise {
             self.is_known = false;

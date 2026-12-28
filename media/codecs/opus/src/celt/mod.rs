@@ -148,19 +148,26 @@ impl Decoder {
         }
     }
 
-    /// Decodes a frame of 2 or more bytes into one or two channels. These don't have to be as many as were encoded.
-    /// The samples are from -1 to 1 times `gain`, or a little beyond that. If the frame was damaged, they can be
-    /// millions of times as loud.
+    /// Decodes what is left of a frame, and adds it to one or two channels. These don't have to be as many as were
+    /// encoded. The samples are from -1 to 1 times `gain`, or a little beyond that. If the frame was damaged, they can
+    /// be millions of times as loud.
     pub(crate) fn decode(
         &mut self,
-        bytes: &[u8],
+        range: &mut RangeDecoder,
         shape: &Shape,
         out: &mut [&mut [f32]],
         gain: f32,
     ) -> Outcome {
-        self.loss.start();
         self.bands = shape.bands.clone();
-        let mut range = RangeDecoder::new(bytes);
+        // There is nothing in a single byte.
+        if range.len() < 16 {
+            self.conceal(shape.size, out, gain);
+            return Outcome {
+                state: 0,
+                is_damaged: true,
+            };
+        }
+        self.loss.start();
         let is_silent = range.used() >= range.len() || (range.used() == 1 && range.bit(15));
         if shape.channels == 1 {
             self.levels.0[0] = self.levels.highest();
@@ -173,12 +180,12 @@ impl Decoder {
             self.levels = Levels::SILENCE;
         } else {
             if shape.bands.start == 0 && range.has(16) && range.bit(1) {
-                comb = Comb::read(&mut range);
+                comb = Comb::read(range);
             }
             if shape.size > 0 && range.has(3) && range.bit(3) {
                 blocks = 1_usize.shl(shape.size);
             }
-            coefficients = self.read(&mut range, shape, blocks);
+            coefficients = self.read(range, shape, blocks);
         }
 
         if out.len() == 1 && shape.channels == 2 {
@@ -206,8 +213,8 @@ impl Decoder {
         }
     }
 
-    /// Makes up a frame that is missing, for as many channels as the last one was decoded into. It lasts 2.5 ms times 2
-    /// to the power of `size`, which is at most 3.
+    /// Makes up a frame that is missing, and adds it to as many channels as the last one was decoded into. It lasts
+    /// 2.5 ms times 2 to the power of `size`, which is at most 3.
     pub(crate) fn conceal(&mut self, size: u8, out: &mut [&mut [f32]], gain: f32) {
         let shape = Shape {
             size,
@@ -288,7 +295,7 @@ impl Decoder {
         shapes.values
     }
 
-    /// Filters the sound of a channel, and writes it.
+    /// Filters the sound of a channel, and adds it to `out`.
     fn finish(&mut self, channel: usize, comb: &Comb, out: &mut [f32], gain: f32) {
         let lane = &mut self.lanes[channel];
         lane.filter(0, OVERLAP, &self.old_comb, &self.comb);

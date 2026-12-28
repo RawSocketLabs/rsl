@@ -15,3 +15,9 @@ decodes, 16 bits each, the lowest byte first, left and right in turn.
 - `gaps` goes from SILK to CELT and back. Some packets are empty, in every mode, at every change, and at the end for so
   long that CELT is down to noise. What takes their place in CELT depends on the last digits of the samples before, so a
   decoder can only come close to it. The noise in this one was chosen for that to matter little.
+- `hybrid` goes from each of SILK, CELT and hybrid mode to both others. Here, too, some packets are empty. The last two
+  are frames of 2.5 ms, which are shorter than the change to them.
+- `random-hybrid` is like `random`, with packets of hybrid mode. The first and the last few are for what is rare. In front
+  are three frames of CELT: one at the start of the stream, one that takes all the bytes that are left, and one that
+  would have more than there are. In the end, there is a frame of CELT for a change to CELT, whose first packet is
+  missing once, and one for a change to SILK, which has one for that as well.
