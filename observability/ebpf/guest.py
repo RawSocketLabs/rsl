@@ -36,12 +36,14 @@ def binary(command):
     }
 
 
-def build(test=None, obj=None):
+def build(test=None, obj=None, *, hooks=False):
     examples = ["--example", "guest"]
     features = "loader"
     if test is None:
         features += ",build"
-        examples.extend(["--example", "latency", "--example", "compile"])
+        examples.extend(["--example", "compile"])
+        if not hooks:
+            examples.extend(["--example", "latency"])
     host = binary(
         ["cargo", "build", "--release", "--locked", "--target", "x86_64-unknown-linux-musl",
          "-p", "rsl-ebpf", "--features", features, *examples]
@@ -54,8 +56,13 @@ def build(test=None, obj=None):
     # Use the public build helper for the same compiler pipeline as an
     # application's build.rs. Cargo chooses the root of the output tree.
     output = host["compile"].parent / "bpf"
-    files = {"init": host["guest"], "latency": host["latency"]}
-    for name, target in [("latency.o", "rsl-latency-kernel"), ("paired.o", "paired")]:
+    files = {"init": host["guest"]}
+    if hooks:
+        programs = [("hooks.o", "hooks")]
+    else:
+        files["latency"] = host["latency"]
+        programs = [("latency.o", "rsl-latency-kernel"), ("paired.o", "paired")]
+    for name, target in programs:
         subprocess.run([host["compile"], KERNEL_CRATE, target, NIGHTLY, "little", output],
                        cwd=ROOT, stdout=subprocess.DEVNULL, check=True)
         files[name] = output / target
@@ -164,6 +171,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     modes = parser.add_mutually_exclusive_group()
     modes.add_argument("--check", action="store_true", help="format and lint the BPF target without linking or booting")
+    modes.add_argument("--hooks", action="store_true", help="try seven Rust tracing programs on one getpid workload")
     modes.add_argument("--test", type=Path, help="run a trusted, static x86-64 Linux test in the guest")
     modes.add_argument("--bench", action="store_true", help="measure 11 paired runs of 50000 calls in one guest")
     parser.add_argument("--object", type=Path, help="pass this ELF as the test's sole argument /test.o")
@@ -187,14 +195,14 @@ def main():
                         "-Z", "build-std=core", "--target", "bpfel-unknown-none", "--",
                         "-D", "warnings"], cwd=KERNEL_CRATE, check=True)
         return
-    files = build(args.test, args.object)
+    files = build(args.test, args.object, hooks=args.hooks)
     for name, source in files.items():
         print(f"{name} = {source}", flush=True)
     if args.build_only:
         return
     kernels = args.kernel or [Path("/usr/lib/modules") / platform.release() / "vmlinuz"]
     with tempfile.TemporaryDirectory(prefix="rsl-ebpf-") as tmp:
-        if not args.observer_only and not args.test and not args.bench:
+        if not args.observer_only and not args.test and not args.bench and not args.hooks:
             source = HERE / "examples/guest/contracts.bpf.c"
             for target in ("bpfel", "bpfeb"):
                 name = f"{target}.o"

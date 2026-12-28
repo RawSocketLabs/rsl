@@ -18,6 +18,28 @@
 //!
 //! Build an initialized byte array with an explicit event encoding so no
 //! struct padding reaches the ring.
+//!
+//! # On the BPF target
+//!
+//! | Operation | Meaning |
+//! |---|---|
+//! | `pid_tgid()` | Current caller in the initial PID namespace, with TGID in the high 32 bits |
+//! | `monotonic_ns()` | Time since boot excluding suspend |
+//! | `COUNTS.increment(index)` | Increment a per-CPU slot for a non-reentrant workload |
+//! | `EVENTS.output(&bytes)` | Submit one initialized byte array. Count a false result as loss. |
+//! | `HashMap::update`, `delete` | Change fixed-width entries and check the returned status |
+//! | `HashMap::lookup` | Copy an entry. The caller must exclude concurrent changes to this key. |
+//!
+//! To see the target-only signatures and safety contracts, run this from
+//! the workspace root with the pinned nightly and its `rust-src` component.
+//!
+//! ```sh
+//! cargo +nightly-2026-06-17 doc --locked -p rsl-ebpf --no-deps \
+//!   --no-default-features -Z build-std=core --target bpfel-unknown-none --open
+//! ```
+//!
+//! The [hook examples](https://github.com/RawSocketLabs/rsl/blob/main/observability/ebpf/guide/hooks.md)
+//! show which event context each program receives.
 
 /// Five native words recognized by the loader's legacy map decoder.
 #[repr(C)]

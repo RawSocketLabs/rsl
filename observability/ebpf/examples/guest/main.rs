@@ -38,6 +38,9 @@ fn run() -> Result<()> {
     mount(c"sysfs", c"/sys")?;
     mount(c"tracefs", c"/sys/kernel/tracing")?;
     mount(c"bpf", c"/sys/fs/bpf")?;
+    if Path::new("/hooks.o").try_exists()? {
+        return contracts::rust_hooks();
+    }
     if Path::new("/test").try_exists()? {
         let mut test = Command::new("/test");
         if Path::new("/test.o").try_exists()? {

@@ -1,14 +1,41 @@
 //! Build, test and run Linux tracing applications.
 //!
-//! Use [`producer`] on a BPF target with no features. The host-side
-//! contracts use `core` and `alloc`. Add `btf` for checked kernel layouts,
-//! `build` for Cargo build scripts, `elf` for offline linking or `linux`
-//! for mappings, readiness and ring fixtures. The `loader` feature includes
-//! `elf` and `linux` and owns maps, verified programs and links.
+//! Start with the [hands-on guide](https://github.com/RawSocketLabs/rsl/tree/main/observability/ebpf/guide).
+//! Replay an event without BPF privileges, build a separate Cargo application
+//! and try seven hooks in an isolated Linux guest. See the
+//! [glossary](https://github.com/RawSocketLabs/rsl/blob/main/observability/ebpf/guide/terms.md)
+//! for the vocabulary and the
+//! [coverage table](https://github.com/RawSocketLabs/rsl/blob/main/observability/ebpf/guide/coverage.md)
+//! for unsupported object and program types.
 //!
-//! The `latency` example pairs entry and exit events from its own thread.
-//! Start with the [application guide](https://github.com/RawSocketLabs/rsl/tree/main/observability/ebpf)
-//! for building both halves and testing them in a disposable guest.
+//! # Start with a record
+//!
+//! A producer writes a payload and the kernel adds a header. The portable
+//! [`ring`] module can check the occupied space with no feature flags.
+//!
+//! ```
+//! use rsl_ebpf::ring;
+//! let duration = ring::inspect(4096, 0, 16, |_| 8)?.expect("committed");
+//! assert_eq!(duration.payload_len(), 8);
+//! assert_eq!(duration.stride(), 16);
+//! assert!(ring::inspect(4096, 0, 16, |_| ring::BUSY | 8)?.is_none());
+//! # Ok::<(), ring::Fault>(())
+//! ```
+//!
+//! # Choose a side
+//!
+//! - **Kernel** — use [`producer`] with no features on a BPF target. The
+//!   kernel sees only `core`. Declare initialized data and check helper results.
+//! - **Portable host** — `globals`, [`maps`], [`counters`], [`ring`] and
+//!   [`switch`] use `core` and `alloc`. Add `btf` for checked kernel layouts.
+//! - **Build or inspect** — `build` compiles a Rust producer from a Cargo
+//!   build script. `elf` includes `btf` and links the object offline.
+//! - **Linux** — `linux` adds mappings, readiness and the test ring.
+//!   `loader` combines `linux` and `elf` with native map, program and link handles.
+//!
+//! From the workspace root, run `cargo doc -p rsl-ebpf --all-features --no-deps`
+//! to see the host surface. [Producer helper source](https://github.com/RawSocketLabs/rsl/blob/main/observability/ebpf/src/producer/helpers.rs)
+//! is compiled only on the BPF target.
 
 #![cfg_attr(
     not(any(feature = "linux", feature = "elf", feature = "build")),
@@ -50,3 +77,24 @@ pub mod loader;
 pub mod program;
 #[cfg(feature = "loader")]
 mod sys;
+
+// The Markdown chapters are the source of the snippets shown on GitHub.
+// Run each chapter with its host APIs, without adding a documentation API.
+#[cfg(doctest)]
+mod guide {
+    #[cfg(feature = "linux")]
+    #[doc = include_str!("../guide/README.md")]
+    mod replay {}
+
+    #[cfg(feature = "linux")]
+    #[doc = include_str!("../guide/maps.md")]
+    mod maps {}
+
+    #[cfg(feature = "elf")]
+    #[doc = include_str!("../guide/objects.md")]
+    mod objects {}
+
+    #[cfg(feature = "loader")]
+    #[doc = include_str!("../guide/hooks.md")]
+    mod hooks {}
+}

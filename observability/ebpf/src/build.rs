@@ -15,6 +15,8 @@
 //! lockfile and a release profile using LTO, debug info and panic abort.
 //! Install `rust-src` on the selected nightly and put LLVM's `llc` on PATH.
 //! Set `RSL_BPF_LLC` to select another installed LLVM executable.
+//! A host `cargo clippy` checks the host and its build script. Lint the
+//! kernel workspace separately with its own nightly and BPF target.
 //! The caller declares any additional local dependencies or generated inputs
 //! to Cargo. This helper watches the kernel package, including custom
 //! binary paths, except for its top-level target and Git directories
@@ -203,6 +205,9 @@ pub fn compile(
         .arg(out.join(".bpf-target"))
         .args(["--", "-Zno-link"])
         .arg(emit)
+        // A host cargo clippy sets a workspace wrapper tied to its own
+        // sysroot. Let the separate kernel workspace select its own.
+        .env_remove("RUSTC_WORKSPACE_WRAPPER")
         .env_remove("RUSTC")
         .env_remove("RUSTDOC")
         .env_remove("CARGO_ENCODED_RUSTFLAGS")

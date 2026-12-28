@@ -1,0 +1,68 @@
+# eBPF terminology
+
+Read this as the path of one call. The names in code refer to the
+[generated counter](first-program.md) or the [latency example](maps.md).
+
+> The host links an object, creates a map and installs a program on a hook.
+> A call triggers the program. The program updates the map. The host drops
+> the link and reads the result.
+
+## Who runs what?
+
+| Term | Meaning here |
+|---|---|
+| BPF, eBPF | Berkeley Packet Filter and its extended instruction set. Linux uses the short name BPF in APIs such as the `bpf` syscall. RSL targets extended BPF. |
+| Userspace, host, loader | The Rust process that prepares programs and reads results. In a guest test this process runs **inside** the VM. The physical machine also runs the build and QEMU. |
+| Kernel, producer | Linux runs the small program on an event. It can increment a counter or emit an event. The example producer uses `core` with no allocator. |
+| Hook, attachment | A hook is a place where a program can run. An attachment connects one verified program to one chosen target. The `Link` owns a reference to that connection. |
+| Invocation, context | One execution and the kernel-provided input it receives. A tracepoint record and a probe register set have different layouts. |
+| Helper | An operation Linux exposes to a BPF program, such as reading monotonic time or looking up a map key. Availability depends on the program type and kernel. |
+| Verifier, JIT | The verifier checks the proposed program at load time. On supported configurations the just-in-time compiler translates accepted BPF instructions to native code. Verification cannot establish that the application counted the right event. |
+
+## What did the compiler produce?
+
+| Term | Meaning here |
+|---|---|
+| Target triple | `bpfel-unknown-none` emits little-endian BPF and `bpfeb-unknown-none` big-endian BPF. The userspace binary has a separate target such as `x86_64-unknown-linux-musl`. |
+| LLVM bitcode, `llc` | The intermediate form produced by Rust and the LLVM tool that emits the BPF object. Only the build machine needs them. |
+| ELF, section, symbol | The Executable and Linkable Format container, a named region in it, and a named definition. `count` is a function symbol in the section `tracepoint/syscalls/sys_enter_getpid`. |
+| Entry, subprogram | An entry can be installed at a hook. A subprogram is code called by another BPF function. The linker includes each reachable function once per entry. |
+| Relocation | A request to fill in a reference after compilation. For example, a reference to `CALLS` needs the descriptor Linux assigns to the map. |
+| BTF | BPF Type Format metadata. The object's types describe the producer. The kernel's types describe that kernel. Type IDs are local to one source. |
+| CO-RE | Compile Once – Run Everywhere. A compiler records layout or type queries and the loader applies the corresponding relocations against target BTF. RSL supports [explicit layout binding](objects.md#handle-portability-deliberately). It rejects CO-RE records. |
+| ABI | The binary contract between two participants. A counter's key width, value width, index and meaning are all part of the agreement. |
+| Global, override | A data symbol in the object and an application-supplied value bound before loading. `OWNER` is an eight-byte read-only global. |
+| `Image`, `Prepared`, `Object` | RSL's borrowed ELF index, its linked offline plan and a loaded instance with kernel resources. Object loading precedes program verification. |
+
+## Where can a program run?
+
+| Term | Meaning here |
+|---|---|
+| Syscall | A process asks the kernel to perform an operation. The examples issue `getpid` explicitly so each call crosses into Linux. |
+| PID, TID, TGID | A thread ID identifies one task. The thread group ID is what a process normally sees as its PID. `pid_tgid()` packs TGID in the upper 32 bits and TID in the lower 32 bits, using the initial PID namespace. |
+| Tracepoint, tracefs | A named kernel event and the filesystem describing events. The formatted event has a category, name, ID and field layout. |
+| Raw tracepoint, `tp_btf` | Two interfaces to original tracepoint arguments. The BTF version resolves a typed kernel target. Neither uses the formatted tracefs record. |
+| `fentry`, `fexit` | Kernel function entry and exit via BTF-identified tracing targets. The function must exist and be traceable on that kernel. |
+| kprobe, kretprobe | Dynamic probes on kernel function entry or return. RSL attaches these by function name using perf events. |
+| Perf event, PMU | A Linux event source and the facility exposing it. RSL uses the perf interface for some attachments. A perf buffer for streaming samples is a separate capability. |
+| Uprobe, USDT | A probe on a userspace executable or an application-defined static trace site. Both are outside this loader's current coverage. |
+| XDP, TC | Network receive and traffic-control hook families. They have their own context and action contracts. They are outside this tracing toolkit. |
+
+## Where does state live?
+
+| Term | Meaning here |
+|---|---|
+| Map | A kernel object shared by BPF programs and userspace. Examples use an indexed counter array, a key-value hash and a ring buffer. |
+| Per-CPU | Each possible CPU has a separate value at the same key. `counter` samples and sums the values. Sampling during updates does not produce a simultaneous snapshot. |
+| Ring, reservation, record | A bounded queue, space claimed by a producer, and the header plus payload it writes. Busy means writing continues. Discard means skip the reservation. |
+| Backpressure, drop | A producer cannot reserve enough free space. A failed submission loses that event unless another part of the application retains it. Track loss independently of the ring. |
+| Consume, publish, rewind | Advance the reader locally, release a complete prefix to producers, or return to the last published position. Rewinding does not undo external writes. |
+| FD, ID, pin, bpffs | A process-local file descriptor, a kernel object's numeric identity, a persistent reference and the BPF filesystem that holds pins. A program pin keeps code loaded. A link pin keeps it attached. |
+| Tail call, program array | A jump from one BPF program to a verified target held in a map. Execution can fall through if the jump fails. |
+| Generation | A set of installed targets selected together. The [switch protocol](../src/switch.rs) stages an inactive set before activation. The application serializes writers. |
+
+More detail is available in the [Linux BPF documentation](https://docs.kernel.org/bpf/),
+the [RSL type codec](../../../codecs/btf/README.md) and the
+[object and lifetime reference](../DESIGN.md).
+
+[Guide](README.md) · [Hook examples](hooks.md) · [Toolkit coverage](coverage.md)

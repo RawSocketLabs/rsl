@@ -99,6 +99,10 @@ read separately if the input size is unknown.
 
 ## Hook selection
 
+The [hook tour](guide/hooks.md) runs each family against the same
+workload and checks the count again after detachment. See the
+[coverage table](guide/coverage.md) before porting another program type.
+
 Select by ELF **symbol** and an explicit `Hook`. The section determines
 the family. The target comes from the application. For instance,
 `Hook::TracePoint { category: "syscalls", event: "sys_enter_getpid" }`

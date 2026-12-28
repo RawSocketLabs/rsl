@@ -38,6 +38,10 @@ name = "inspect"
 required-features = ["elf"]
 
 [[example]]
+name = "replay"
+required-features = ["linux"]
+
+[[example]]
 name = "latency"
 required-features = ["loader"]
 test = true

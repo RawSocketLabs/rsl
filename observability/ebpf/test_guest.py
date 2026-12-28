@@ -3,14 +3,70 @@
 import contextlib
 import io
 from pathlib import Path
+import shlex
 import subprocess
+import tempfile
+import tomllib
 import unittest
 from unittest import mock
 
 import guest
+import new
+
+
+class StarterTests(unittest.TestCase):
+    def test_separate_workspaces_and_feature_sets(self):
+        with tempfile.TemporaryDirectory() as root:
+            destination = Path(root) / "example observer"
+            new.create(destination)
+            host = tomllib.loads((destination / "Cargo.toml").read_text(encoding="utf-8"))
+            kernel = tomllib.loads((destination / "kernel/Cargo.toml").read_text(encoding="utf-8"))
+            self.assertIn("workspace", host)
+            self.assertIn("workspace", kernel)
+            for path in ("build.rs", "src/main.rs", "kernel/src/main.rs"):
+                self.assertTrue((destination / path).is_file(), path)
+            dependency = {"path": str(guest.HERE)}
+            self.assertEqual(host["dependencies"]["rsl-ebpf"], dependency | {"features": ["loader"]})
+            self.assertEqual(host["build-dependencies"]["rsl-ebpf"], dependency | {"features": ["build"]})
+            self.assertEqual(kernel["dependencies"]["rsl-ebpf"], dependency | {"default-features": False})
+
+    def test_existing_directory_is_never_reused(self):
+        with tempfile.TemporaryDirectory() as root:
+            destination = Path(root)
+            manifest = destination / "Cargo.toml"
+            manifest.write_bytes(b"existing work")
+            with self.assertRaises(FileExistsError):
+                new.create(destination)
+            self.assertEqual(manifest.read_bytes(), b"existing work")
+            self.assertEqual(list(destination.iterdir()), [manifest])
+
+    def test_failed_lockfile_step_leaves_sources_and_a_quoted_retry(self):
+        for failure in (FileNotFoundError("cargo"), subprocess.CalledProcessError(1, "cargo")):
+            with self.subTest(failure=failure), tempfile.TemporaryDirectory() as root:
+                app = Path(root) / "new project"
+                with mock.patch("sys.argv", ["new.py", str(app)]), \
+                        mock.patch.object(new.subprocess, "run", side_effect=failure), \
+                        contextlib.redirect_stderr(io.StringIO()) as diagnostic, \
+                        self.assertRaises(SystemExit) as status:
+                    new.main()
+                self.assertEqual(status.exception.code, 1)
+                self.assertTrue((app / "src/main.rs").is_file())
+                self.assertEqual(shlex.split(diagnostic.getvalue().splitlines()[-1]),
+                                 ["cargo", "generate-lockfile", "--offline", "--manifest-path",
+                                  str(app.resolve() / "kernel/Cargo.toml")])
 
 
 class BuildTests(unittest.TestCase):
+    def test_hook_tour_builds_one_rust_object_and_no_latency_app(self):
+        paths = {name: Path("/target") / name for name in ("guest", "compile")}
+        with mock.patch.object(guest, "binary", return_value=paths) as build:
+            with mock.patch.object(guest.subprocess, "run") as run:
+                files = guest.build(hooks=True)
+        self.assertNotIn("latency", build.call_args.args[0])
+        self.assertEqual(run.call_count, 1)
+        self.assertEqual(run.call_args.args[0][2], "hooks")
+        self.assertEqual(files, {"init": paths["guest"], "hooks.o": Path("/target/bpf/hooks")})
+
     def test_custom_guest_test_does_not_build_a_kernel_program(self):
         with mock.patch.object(guest, "binary", return_value={"guest": Path("/init")}) as build:
             with mock.patch.object(guest.subprocess, "run") as run:

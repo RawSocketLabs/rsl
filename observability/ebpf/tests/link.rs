@@ -12,6 +12,58 @@ use rsl_ebpf::globals::Globals;
 use rsl_ebpf::image::{Error, Image, MapSection, ProgramSection};
 
 #[test]
+fn tracing_sections_and_aliases_are_distinct_from_the_entry_symbol() {
+    use ProgramSection::{
+        BtfTracePoint, FEntry, FExit, KProbe, KRetProbe, RawTracePoint, TracePoint,
+    };
+
+    // The symbol deliberately disagrees with every section suffix. The
+    // loader's caller chooses the actual target when installing the hook.
+    fn entry(name: &str) -> Vec<u8> {
+        let mut file = Object::new(BinaryFormat::Elf, Architecture::Bpf, Endianness::default());
+        section(&mut file, "license", SectionKind::ReadOnlyData, b"GPL\0");
+        let text = section(&mut file, name, SectionKind::Text, &instruction(0x95, 0, 0));
+        elf::symbol(&mut file, text, "observe", object::SymbolKind::Text, 0, 8);
+        file.write().unwrap()
+    }
+
+    for (section, expected) in [
+        ("tracepoint/syscalls/sys_enter_getpid", TracePoint),
+        ("tp/syscalls/sys_enter_getpid", TracePoint),
+        ("raw_tracepoint/sys_enter", RawTracePoint),
+        ("raw_tp/sys_enter", RawTracePoint),
+        ("tp_btf/sys_enter", BtfTracePoint),
+        ("kprobe", KProbe),
+        ("kretprobe", KRetProbe),
+        ("fentry", FEntry),
+        ("fexit", FExit),
+    ] {
+        let bytes = entry(section);
+        let image = Image::parse(&bytes).unwrap();
+        let plan = image.bind(&Globals::default()).unwrap();
+        assert_eq!(plan.inventory().programs["observe"], expected, "{section}");
+        assert_eq!(
+            plan.programs().next().unwrap().1.section,
+            expected,
+            "{section}"
+        );
+    }
+
+    for section in ["fentry.s/func", "kprobe.multi/func", "tp_btf_extra", "xdp"] {
+        let bytes = entry(section);
+        let image = Image::parse(&bytes).unwrap();
+        assert!(
+            matches!(image.inventory(), Err(Error::Unsupported(_))),
+            "{section}"
+        );
+        assert!(
+            matches!(image.bind(&Globals::default()), Err(Error::Unsupported(_))),
+            "{section}"
+        );
+    }
+}
+
+#[test]
 fn each_entry_links_only_reachable_code_once_and_keeps_maps_symbolic() {
     let bytes = fixture(1, 0, false, 1);
     let image = Image::parse(&bytes).unwrap();

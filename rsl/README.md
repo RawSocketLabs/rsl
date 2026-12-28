@@ -65,6 +65,12 @@ Bundles: `net` (`codec`+`proto`+`rawsock`), `radio` (`rf`), `transforms`
 bundles plus portable `ebpf`). Enable `ebpf-linux` or `ebpf-loader` separately for kernel access.
 The FFI bindings require explicit `usdr` or `dsdcc` features.
 
+For eBPF, [choose the smallest host feature](../observability/ebpf/README.md#choose-features).
+Use `ebpf-loader` for all seven [tracing hooks](../observability/ebpf/guide/hooks.md)
+and `ebpf-build` in build dependencies to compile an embedded object.
+The [kernel package](../observability/ebpf/guide/first-program.md) depends
+directly on `rsl-ebpf` without features so it needs only `core`.
+
 The `legacy-crypto` feature is also excluded from every bundle. Historical algorithms require a
 separate, visible opt-in and must never become a negotiation fallback.
 

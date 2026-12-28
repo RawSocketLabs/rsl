@@ -45,6 +45,47 @@ fn owner() -> Result<Globals<'static>> {
     Ok(globals)
 }
 
+/// Run one Rust program at a time so each measured count belongs to one link.
+pub(super) fn rust_hooks() -> Result<()> {
+    let bytes = fs::read("/hooks.o")?;
+    let plan = Image::parse(&bytes)?.bind(&owner()?)?;
+    let kernel = fs::read("/sys/kernel/btf/vmlinux")?;
+    let btf = Btf::parse(&kernel)?;
+    let function = getpid_symbol(&btf)?;
+    let mut app = plan.load()?;
+    let calls: PerCpuCounters = take(&mut app, "CALLS")?;
+    let mut out = io::stdout().lock();
+    writeln!(out, "counting getpid via {function} and syscall events")?;
+    for (name, hook, slot) in [
+        ("event", TRACE, 0),
+        ("entry", Hook::FEntry(function, &btf), 1),
+        ("exit", Hook::FExit(function, &btf), 2),
+        ("probe", Hook::KProbe(function), 3),
+        ("returned", Hook::KRetProbe(function), 4),
+        ("raw", Hook::RawTracePoint("sys_enter"), 5),
+        ("typed", Hook::BtfTracePoint("sys_enter", &btf), 6),
+    ] {
+        let family = plan
+            .inventory()
+            .programs
+            .get(name)
+            .ok_or_else(|| ProgramError::Missing(name.into()))?;
+        let link = hook
+            .install(&mut app, name)
+            .map_err(|e| format!("installing {name} ({family:?}) failed with {e}"))?;
+        trigger();
+        let attached = counter(&calls, slot)?;
+        drop(link);
+        trigger();
+        let detached = counter(&calls, slot)?;
+        if (attached, detached) != (1, 1) {
+            return Err(format!("{name} counted {attached} live and {detached} total").into());
+        }
+        writeln!(out, "{family:?} {name} attached=1 after_detach=1")?;
+    }
+    Ok(())
+}
+
 pub(super) fn run() -> Result<()> {
     let mut out = io::stdout().lock();
     writeln!(out, "checking disabled and non-matching thread filters")?;

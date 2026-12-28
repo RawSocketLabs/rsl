@@ -6,6 +6,21 @@ programs, test inputs and runner are in this repository. The loader calls
 the Linux UAPI directly. It needs neither a separate loader nor a native
 runtime library beyond libc.
 
+**New to eBPF?** [Follow the guide](guide/README.md) or look up a term in
+the [glossary](guide/terms.md). On Linux with stable Rust you can try
+the production reader immediately, without root, nightly Rust or a VM.
+
+```sh
+cargo run --locked -p rsl-ebpf --features linux --example replay
+```
+
+The example prints `received 125 ns, replayed 125 ns`. Continue with
+[a standalone Cargo application](guide/first-program.md) or
+[the same syscall observed seven ways](guide/hooks.md).
+
+**Porting an observer?** Check [toolkit coverage](guide/coverage.md) and
+[inspect an object offline](guide/objects.md) before choosing a loader.
+
 - [Run the example](#run-the-example) to see a loss-checked latency report.
 - [Build an application](#build-an-application) to embed a Rust producer.
 - [Read and recover](#read-and-recover) for replay, backpressure and upgrades.
@@ -64,12 +79,28 @@ crate. The facade's `full` bundle includes portable eBPF with BTF only.
 
 | Direct feature | Facade feature | Capability |
 |---|---|---|
-| Default | `ebpf` also enables `btf` | Portable maps, counters, ring framing and generation changes. On BPF, `core`-only declarations and helpers. |
+| None on a BPF target | Use the direct crate | `core`-only declarations and [BPF helpers](src/producer.rs) |
+| None on the host | `ebpf` adds `btf` | Portable maps, counters, ring framing, global bindings and generation changes |
 | `btf` | `ebpf` | Borrowed BTF layouts and groups of checked bindings |
 | `build` | `ebpf-build` | Standard-library helper for a host Cargo build script |
 | `elf` | `ebpf-elf` | Offline inspection and linking, including `btf` |
 | `linux` | `ebpf-linux` | Mapping, readiness and the in-memory test ring |
 | `loader` | `ebpf-loader` | `elf` and `linux` plus native maps, verification, attachments, pin recovery and telemetry |
+
+Cargo features are additive. The direct crate's default set is empty.
+Every eBPF facade feature includes `ebpf` and therefore BTF. `ebpf-loader`
+activates `ebpf-elf` and `ebpf-linux`. Neither loader includes the compiler.
+Use `build` or `ebpf-build` in build dependencies when you compile a
+producer in `build.rs`. A host consuming a prebuilt ELF can omit it.
+The `linux` and `loader` paths require Linux. The portable contracts and
+`btf` can run on a `no_std` host with `alloc`.
+
+Select a hook with [`program::Hook`](guide/hooks.md) at runtime. Cargo
+does not choose the event. Map creation and lookup flags are Linux ABI
+values. For instance, [`BPF_F_CPU`](https://github.com/torvalds/linux/blob/v7.3/include/uapi/linux/bpf.h#L1375)
+selects one CPU's value on a per-CPU lookup. A kernel without that flag
+cannot use the current per-CPU reader. A permission error or missing
+tracefs event needs a runtime diagnosis, not another Cargo feature.
 
 For a 0.1 application, replace the previous loader feature with `loader`
 (or `ebpf-loader` on the facade). Remove imports of external loader
@@ -79,7 +110,9 @@ the relevant `Hook`. For a reader using an existing ring, `linux` is enough.
 
 ## Build an application
 
-Start with the [detached kernel package](examples/latency/kernel/Cargo.toml).
+For a working host, build script and kernel package, use
+[`new.py`](guide/first-program.md). To integrate with an existing project,
+start with the [detached kernel package](examples/latency/kernel/Cargo.toml).
 Keep its own `[workspace]`, release profile and lockfile so host features
 cannot pull `std` into the BPF target. Declare exported maps with
 [`producer`](src/producer.rs). Initialize every byte of the event, check
@@ -88,7 +121,8 @@ examples disabled. This filter assumes the host application runs in the
 initial PID namespace.
 
 For an external project, use the same reviewed Git revision in both
-packages. In the kernel package use the dependency below without features.
+packages. In the kernel package use `default-features = false` and omit
+the `features` key.
 In the host package, enable the loader at runtime and the build helper
 only for the build script.
 
@@ -220,6 +254,32 @@ uv run --no-project python -m unittest discover -s observability/ebpf -p test_gu
 uv run --no-project python observability/ebpf/guest.py --check
 ```
 
+The Rust blocks in the [walkthrough](guide/README.md) run as doctests
+under the corresponding host features. To check a single boundary, run
+`cargo test --locked -p rsl-ebpf --no-default-features --features elf`
+or `cargo test --locked -p rsl --test namespaces --features ebpf-elf`.
+Cargo merges features within a build, so check the minimal feature by itself.
+For the two API references, use the regular host toolchain and the BPF
+toolchain respectively.
+
+```sh
+cargo doc --locked -p rsl-ebpf --no-deps --all-features --open
+cargo +nightly-2026-06-17 doc --locked -p rsl-ebpf --no-deps \
+  --no-default-features -Z build-std=core --target bpfel-unknown-none --open
+```
+
+With dependencies cached, check the exact features Cargo resolves for
+the crate, the facade and its `full` bundle. Each selection runs in its
+own Cargo invocation. This checks the dependency graph without compiling.
+
+```sh
+uv run --no-project python observability/ebpf/test_starter.py FeatureSets
+```
+
+After [setting up the compilers](guide/first-program.md#set-up-the-two-compilers)
+omit `FeatureSets` to also create a fresh application, lint the host while
+the kernel builds with nightly, and link the embedded object offline.
+
 [`testing::ring`](src/testing.rs) pairs a single writer with the production
 reader over a sealed memory file. Exercise application sinks with submitted,
 busy, discarded and wrapped records. [These tests](tests/replay.rs) show
@@ -227,6 +287,11 @@ unpublished replay and backpressure. The fixture models neither kernel
 wakeup policy nor competing producers.
 
 ### Linux integration tests
+
+To try all seven families with just Rust producers, run
+`uv run --no-project python observability/ebpf/guest.py --hooks`.
+The [hook guide](guide/hooks.md) explains the guest prerequisites, the
+expected counts and the input layout for each family.
 
 Add Clang with the BPF backend for [the small C fixture](examples/guest/contracts.bpf.c).
 It exercises BTF-defined maps and both ELF byte orders independently of

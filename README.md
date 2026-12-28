@@ -12,7 +12,9 @@ no cross-repo version pinning to keep in sync.
 - **[`btf`](codecs/btf/README.md)** — borrowed Linux BTF type layouts, checked field offsets
   and enum values (`no_std` + `alloc`, unpublished prototype).
 - **[`rsl-ebpf`](observability/ebpf/README.md)** — Rust kernel programs, offline ELF linking,
-  native Linux loading and replayable ring reads. Includes a [complete observer and guest tests](observability/ebpf/README.md#run-the-example) (unpublished).
+  native Linux loading and replayable ring reads (unpublished).
+  [Start with one event](observability/ebpf/guide/README.md), [generate an observer](observability/ebpf/guide/first-program.md)
+  or [check hook coverage](observability/ebpf/guide/hooks.md).
 - **[`xml`](codecs/xml/README.md)** + **`xml-macros`** — namespace-aware UTF-8 XML, typed messages,
   bounded streaming and optional source preservation (`no_std` + `alloc`, unpublished).
 - **[`soap`](protocols/application/soap/README.md)** — SOAP 1.2 document/literal replies,

@@ -1,0 +1,70 @@
+# Where RSL fits
+
+Choose RSL today for a Rust tracing application whose producer and host you
+control. The [starter](first-program.md) builds without a separate BPF
+linker. The [hook tour](hooks.md) verifies real attachments. The
+[ring fixture](README.md#1-replay-a-record) lets you test the consumer
+without booting Linux in a VM.
+
+Check the object and target before porting an existing application.
+For example, a program in `tracepoint/syscalls/sys_enter_getpid` can use
+the RSL tracepoint path. If the same object also contains CO-RE field
+relocations, the existing object cannot be loaded by RSL. Its hook family
+alone does not settle compatibility.
+
+## Four ways to deliver the same observer
+
+This comparison uses the public API documentation for the indicated
+versions and the linked project guides. Only the RSL paths were exercised
+here. Each row describes a way to count one thread's `getpid` entries,
+assuming a compatible producer, thread filter and counter map.
+
+| Toolkit | Build and select the entry | What the application owns |
+|---|---|---|
+| **RSL 0.2** | Rust, Cargo and LLVM `llc`. Bind `OWNER`, load the plan, and install `"count"` with [`Hook::TracePoint`](hooks.md#read-an-attachment). | The program's section and event ABI, explicit attachment target, link lifetime and loss checks. The starter supplies the two workspaces. |
+| **[Aya 0.16](https://docs.rs/aya/0.16.0/aya/programs/)** | Rust producer with [attribute macros](https://docs.rs/aya-ebpf-macros/latest/aya_ebpf_macros/). Select a `TracePoint`, load it and attach it to the category and event. | Rust program and map types, plus the attachment's lifetime. The [book](https://aya-rs.dev/book/) and [project template](https://github.com/aya-rs/aya-template) cover setup. |
+| **[libbpf](https://docs.kernel.org/bpf/libbpf/libbpf_overview.html) and [libbpf-rs 0.28](https://docs.rs/libbpf-rs/0.28.0/libbpf_rs/)** | Common workflow uses Clang for a BPF C source and [libbpf-cargo](https://docs.rs/libbpf-cargo/latest/libbpf_cargo/) for a Rust skeleton. A complete tracepoint section can supply the target during automatic attachment. | C producer, host configuration and lifetime of the generated skeleton or explicit links. Generated fields give the host named access to maps and programs. |
+| **[RedBPF 2.3](https://docs.rs/redbpf/2.3.0/redbpf/)** | `cargo-bpf` and Rust probe macros. The host's [`TracePoint`](https://docs.rs/redbpf/2.3.0/redbpf/struct.TracePoint.html) exposes `attach_trace_point`. | Existing projects can retain their pinned compiler and matching build tools. The [upstream repository](https://github.com/foniod/redbpf) was archived in July 2023. Treat it as a historical design reference. |
+
+## What changes a porting decision?
+
+| Requirement | RSL today | Comparison and practical consequence |
+|---|---|---|
+| Kernel functions and events | Tracepoints, raw and BTF tracepoints, fentry, fexit, kprobe, kretprobe | These seven cover the bundled experiments. [Aya program types](https://docs.rs/aya/0.16.0/aya/programs/) and the [libbpf section catalog](https://docs.kernel.org/bpf/libbpf/program_types.html) also cover other execution contexts. |
+| Application-level function timing | No uprobe, uretprobe or USDT attachment | A syscall boundary measures different work from a userspace function. Keep a compatible loader for those targets. Aya exposes `UProbe` and libbpf supports userspace probes and USDT. |
+| Sampling and stack attribution | No general perf-event program, perf-event-array consumer or stack-trace map adapter | Using perf to attach one tracepoint does not provide a sampling profiler. Compare [Aya maps](https://docs.rs/aya/0.16.0/aya/maps/) and [libbpf-rs coverage](https://docs.rs/libbpf-rs/latest/libbpf_rs/). |
+| Network or policy programs | No XDP, TC, socket, cgroup or LSM loader paths | Each family needs its own input, return semantics, verification and attach lifecycle. A section rename cannot convert a tracing program. |
+| Kernel layout changes | Borrowed BTF, typed members and explicit scalar bindings. CO-RE records are rejected. | [Aya's loader](https://docs.rs/aya/latest/aya/struct.EbpfLoader.html) and [libbpf](https://docs.kernel.org/bpf/libbpf/libbpf_overview.html) apply CO-RE. Port the producer explicitly or retain a compatible loader when those records are required. |
+| Shared state | Rust producer wrappers for rings, counters and fixed-width hashes. Host support also includes array and program-table handles and selected byte operations. | Object map declarations, kernel creation and a typed Rust wrapper are separate capabilities. Check both sides of each [map contract](maps.md#select-the-data-path). |
+| Event processing | One consumer, borrowed records, deferred publication and replay of an unpublished prefix | A ring-buffer API in a different toolkit does not imply the same acknowledgment behavior. Re-test the sink's retry and crash boundaries when moving readers. |
+| Day-to-day development | Standalone generated project, explicit ELF symbols, checked bindings and native Linux handles | RSL has no general binding generator, automatic section attachment, generated object skeleton or integrated event logger. Use the inspector and validate names in the application before loading. |
+| Validation | Portable tests, in-memory reader, offline ELF binding and disposable x86-64 Linux guests | The reader fixture cannot test the verifier. A guest run covers its chosen kernel and workload. RSL has no general `BPF_PROG_TEST_RUN` API. |
+
+## Audit a program before committing to a migration
+
+1. **Build.** Identify the compiler output and byte order. Inventory every
+   executable section, including unused entries. Try [offline binding](objects.md)
+   on the whole object. Inspect all globals, explicit maps and data maps.
+2. **Hook.** Record each ELF symbol, section family, intended target, context
+   layout and return convention. Resolve kernel names and BTF IDs on each
+   target. Decide whether a missing hook disables an optional metric or fails
+   the application. Never substitute a different observation silently.
+3. **Data.** Check helper availability and every map's kind, key and value
+   widths, flags, access, capacity and sharing rules. Measure drops at each
+   boundary. Validate the schema of reused pinned state.
+4. **Lifetime.** Identify the owner of each descriptor, link and pin. Decide
+   what happens if only some attachments succeed. Test restart, rollback
+   and detachment with a known workload.
+5. **Evidence.** Run the application's own workload on representative
+   kernels. Compare counts, missed events, CPU and event volume with the
+   existing implementation. A successful link or an unrelated microbenchmark
+   cannot establish equivalent behavior.
+
+For a tracing roadmap, prioritize **CO-RE** when stock objects block
+adoption, **userspace probes** when the event lives in an application,
+and **perf sampling and stack maps** when the question is where CPU time
+goes. Each needs an integration test against a real target. A Cargo
+feature is useful when it selects an actual dependency or platform
+boundary.
+
+[Guide](README.md) · [Feature selection](../README.md#choose-features) · [Full loader contracts](../DESIGN.md)
