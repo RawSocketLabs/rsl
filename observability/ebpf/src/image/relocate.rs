@@ -188,6 +188,10 @@ pub(super) fn resolve(
         return Err(Error::BtfByteOrder);
     }
     let records = records(bytes, local, parts)?;
+    if target.base().is_some() && !records.is_empty() {
+        let reason = "CO-RE against the types of a module";
+        return Err(Error::Unsupported(reason.into()));
+    }
     let mut names = BTreeMap::new();
     let mut kinds = Vec::new();
     for record in &records {

@@ -431,7 +431,8 @@ impl<'data> Image<'data> {
     ///
     /// Includes the object and binding errors of [`Self::bind`], malformed
     /// access paths, conflicting candidates, incompatible byte orders,
-    /// invalid instruction sites and relocation work limits.
+    /// invalid instruction sites and relocation work limits. A module's
+    /// types cannot be the target of CO-RE records.
     pub fn bind_for(
         &self,
         bindings: &Globals<'_>,

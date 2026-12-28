@@ -165,7 +165,7 @@ is also left to the host.
 | `syscall` | Run code on demand with `ProgramFd::run`. |
 
 There is one attribute for each ELF section of a program, with `_` in place
-of `/` and `.`. The [crate documentation](../src/producer.rs) lists them.
+of `/` and `.`, apart from a few shorter names. The [crate documentation](../src/producer.rs) lists them.
 Two options go last in the list: `sleepable`, as in
 `#[lsm(file_open, sleepable)]`, and `frags` for XDP packets in several buffers.
 

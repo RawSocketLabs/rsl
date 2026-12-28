@@ -212,6 +212,10 @@ fn only_a_complete_kernel_target_in_the_section_is_used() {
         observe("fentry/x", &["btf"]),
         Err(Error::Collision(_))
     ));
+    assert!(matches!(
+        observe("struct_ops", &["run"]),
+        Err(Error::Program(name)) if name == "run"
+    ));
 }
 
 #[test]

@@ -1,6 +1,7 @@
 //! What the host has to supply for each kind of program. The two generated
 //! forms, single installers and the observer, both read this table.
 
+use super::Error;
 use crate::image::{Place, ProgramSection};
 
 /// One value that the host chooses.
@@ -52,6 +53,14 @@ impl Shape {
     pub(super) fn btf(&self) -> bool {
         matches!(self.action, Action::Hook(hook) if hook.contains("$btf"))
     }
+}
+
+/// Refuse a program for which generated code could only fail.
+pub(super) fn check(name: &str, section: ProgramSection) -> Result<(), Error> {
+    if section.place() == Place::Callback {
+        return Err(Error::Program(name.into()));
+    }
+    Ok(())
 }
 
 /// Fill in a hook template.

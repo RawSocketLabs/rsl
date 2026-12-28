@@ -188,6 +188,12 @@ fn elsewhere() {
     note(22, 0);
 }
 
+/// The host points this at functions of a module.
+#[fentry_multi]
+fn module_entries(ctx: Context<FEntry>) {
+    note(25, ctx.cookie());
+}
+
 #[kprobe(bpf_fentry_test1)]
 fn probe(ctx: Context<KProbe>) {
     note(23, ctx.cookie());

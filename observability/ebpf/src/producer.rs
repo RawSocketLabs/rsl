@@ -59,6 +59,9 @@
 //! # Choose a hook
 //!
 //! An attribute has the name of its ELF section, with `_` between the parts.
+//! Four differ: `syscall_enter` and `syscall_exit` are tracepoints,
+//! `tc_action` is `action`, and `cgroup_ingress` and `cgroup_egress` are
+//! `cgroup_skb/ingress` and `cgroup_skb/egress`.
 //!
 //! | Observe | Target | Parameters |
 //! |---|---|---|
@@ -104,8 +107,9 @@
 //! }
 //! ```
 //!
-//! The word `sleepable` after the target lets a program wait, for example
-//! `#[lsm(file_open, sleepable)]`, where Linux permits it. `#[xdp(frags)]`
+//! The word `sleepable` after the target permits kernel functions that wait,
+//! for example `#[lsm(file_open, sleepable)]`, on the hooks where Linux allows
+//! it. [`UserPtr::read`] does not wait there either. `#[xdp(frags)]`
 //! accepts packets that are larger than one page.
 //!
 //! # Read the arguments

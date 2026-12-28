@@ -279,7 +279,8 @@ const REACH: usize = 0xffff;
 /// Address of `size` bytes at `offset`, if they end before `end`.
 #[inline(always)]
 fn window(start: *const u8, end: *const u8, offset: usize, size: usize) -> Option<*const u8> {
-    if offset > REACH {
+    // The verifier also counts the size against the distance.
+    if size > REACH || offset > REACH - size {
         return None;
     }
     let from = start.wrapping_add(offset);
@@ -934,7 +935,8 @@ impl<'ctx> SkBuff<'ctx> {
 
 socket! {
     SkBuff.socket_pointer:
-        /// The socket that sends or receives the packet, if known.
+        /// The socket that sends or receives the packet, if known. Linux
+        /// refuses to read its kind, protocol, mark and priority here.
         socket;
     SkMessage.socket_pointer:
         /// The sending socket.
@@ -943,7 +945,8 @@ socket! {
         /// One socket of the group.
         socket;
     ReusePortPacket.migrating_pointer:
-        /// The socket that needs a new listener, during a migration.
+        /// The socket that needs a new listener, during a migration. Linux
+        /// refuses to read its kind, protocol, mark and priority here.
         migrating;
     SocketCall.socket_pointer:
         /// The socket of the call.
@@ -1043,6 +1046,6 @@ mod tests {
         let range = bytes.as_ptr_range();
         let at = |offset, size| window(range.start, range.end, offset, size).is_some();
         assert!(at(0, 4) && at(2, 2) && at(4, 0));
-        assert!(!at(1, 4) && !at(REACH + 1, 0));
+        assert!(!at(1, 4) && !at(REACH + 1, 0) && !at(0, REACH + 1));
     }
 }

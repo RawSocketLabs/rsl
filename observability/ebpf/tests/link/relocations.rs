@@ -369,6 +369,19 @@ fn only_unsigned_and_pointer_memory_operands_resize() {
 }
 
 #[test]
+fn a_module_alone_is_no_relocation_target() {
+    let types = scalar(S, 0);
+    let elf = program(&types, &[instruction(0x61, 0, 0)], &[(0, "0:0", 0)]);
+    let raw = btf(&types, NAMES);
+    let kernel = Btf::parse(&raw).unwrap();
+    let raw = btf(&[0, 2 << 24, 0], b"\0");
+    let module = Btf::parse_split(&raw, &kernel).unwrap();
+    let image = Image::parse(&elf).unwrap();
+    let result = image.bind_for(&Globals::default(), &module);
+    assert!(matches!(result, Err(Error::Unsupported(_))));
+}
+
+#[test]
 fn relocation_only_writes_a_whole_supported_instruction() {
     let types = scalar(S, 0);
     let slots = [instruction(0x18, 0, 0), [0; 8]];

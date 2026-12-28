@@ -185,6 +185,11 @@ impl Program {
     /// type, which [`Hook::load`] supplies. Rejects double loads and
     /// reports verifier refusals.
     pub fn load(&mut self) -> Result<(), ProgramError> {
+        if self.section().place() == Place::Callback {
+            let reason =
+                "a struct_ops program needs a registered structure, which is not supported";
+            return Err(io::Error::new(io::ErrorKind::Unsupported, reason).into());
+        }
         let typed = matches!(
             self.section().place(),
             Place::Function
@@ -193,7 +198,6 @@ impl Program {
                 | Place::CgroupSecurityHook
                 | Place::Iterator
                 | Place::Extension
-                | Place::Callback
         );
         if typed {
             return Err(ProgramError::Target);
@@ -297,7 +301,7 @@ impl Link {
 
     /// Run another verified program in place of the present one, without
     /// a gap. The kernel offers this for XDP, TCX, netkit, cgroup, network
-    /// namespace, socket map, iterator and structure links.
+    /// namespace, socket map and iterator links.
     ///
     /// # Errors
     ///

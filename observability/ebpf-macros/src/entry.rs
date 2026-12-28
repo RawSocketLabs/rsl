@@ -180,22 +180,33 @@ impl Family {
     fn option(&self, arguments: Tokens) -> syn::Result<(Tokens, &'static str)> {
         let mut tokens: Vec<_> = arguments.into_iter().collect();
         let comma = |token: &TokenTree| matches!(token, TokenTree::Punct(p) if p.as_char() == ',');
-        let word = match tokens.as_slice() {
-            [TokenTree::Ident(word)] => Some(word.clone()),
-            [.., before, TokenTree::Ident(word)] if comma(before) => Some(word.clone()),
-            _ => None,
-        };
+        if tokens.len() > 1 && tokens.last().is_some_and(comma) {
+            tokens.pop();
+        }
+
+        // No target contains a comma, so a word after one is an option.
         let known = |word: &proc_macro2::Ident| word == "sleepable" || word == "frags";
-        let Some(word) = word.filter(known) else {
-            return Ok((tokens.into_iter().collect(), ""));
+        let (word, target) = match tokens.as_slice() {
+            [TokenTree::Ident(word)] if known(word) => (word, &[][..]),
+            [target @ .., before, TokenTree::Ident(word)] if comma(before) => {
+                if target.is_empty() {
+                    let reason = "expected a target before the comma";
+                    return Err(Error::new_spanned(before, reason));
+                }
+                (word, target)
+            }
+            _ => return Ok((tokens.into_iter().collect(), "")),
         };
-        let Some((_, suffix)) = self.option.filter(|(name, _)| word == name) else {
-            let reason = format!("#[{}] has no option `{word}`", self.name);
-            return Err(Error::new_spanned(word, reason));
-        };
-        tokens.pop();
-        tokens.pop();
-        Ok((tokens.into_iter().collect(), suffix))
+        match self.option {
+            Some((name, suffix)) if word == name => Ok((target.iter().cloned().collect(), suffix)),
+            option => {
+                let known = option.map_or("it has none".into(), |(name, _)| {
+                    format!("it has only `{name}`")
+                });
+                let reason = format!("#[{}] has no option `{word}`: {known}", self.name);
+                Err(Error::new_spanned(word, reason))
+            }
+        }
     }
 }
 
@@ -398,7 +409,7 @@ pub(crate) fn expand(family: &Family, arguments: Tokens, item: Tokens) -> syn::R
             #[doc = "\n\n# Safety\n\nOnly the kernel calls this, with the context of the declared family."]
             #[unsafe(no_mangle)]
             #[unsafe(link_section = #section)]
-            pub unsafe extern "C" fn #name(__rsl_context: *const u8) -> u32 {
+            pub unsafe extern "C" fn #name(__rsl_context: *const u8) -> u64 {
                 #inline
                 #function
                 rsl_ebpf::producer::finish::<rsl_ebpf::producer::context::#kind, _>(
@@ -459,6 +470,7 @@ mod tests {
         for (name, arguments, expected) in [
             ("fentry", quote!(vfs_read, sleepable), "fentry.s/vfs_read"),
             ("fentry", quote!(sleepable), "fentry.s"),
+            ("fentry", quote!(vfs_read, sleepable,), "fentry.s/vfs_read"),
             ("uprobe_multi", quote!(sleepable), "uprobe.multi.s"),
             (
                 "syscall_enter",
@@ -483,8 +495,10 @@ mod tests {
             (
                 "fentry",
                 quote!(vfs_read, quick),
-                "like #[fentry(vfs_read)]",
+                "no option `quick`: it has only `sleepable`",
             ),
+            ("fentry", quote!(, sleepable), "a target before the comma"),
+            ("fentry", quote!(a, b, sleepable), "expected a target like"),
         ] {
             let error = source(&find(name), arguments, item.clone()).unwrap_err();
             assert!(error.contains(reason), "{error}");

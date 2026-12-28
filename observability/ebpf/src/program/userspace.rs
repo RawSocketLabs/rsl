@@ -100,7 +100,7 @@ impl ProbeFile {
         Executable::parse(&self.bytes)
     }
 
-    /// Resolve a direct function entry for [`Hook::UProbe`] or [`Hook::URetProbe`].
+    /// Resolve a direct function entry for [`Hook::UProbe`].
     ///
     /// # Errors
     ///

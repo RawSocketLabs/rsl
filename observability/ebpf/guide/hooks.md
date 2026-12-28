@@ -57,9 +57,10 @@ attribute with the same name, with `_` for `.`.
 | Can I list kernel objects without an event? | `iter` | `Hook::Iterator("task", &btf)`, then `link.read()` |
 | Can I watch another BPF program? | `fentry`, `fexit` | `Hook::BpfFunction { function, program }` |
 
-A program that reads memory which may not be loaded can ask to sleep. Add
-the word to the attribute, as in `#[fentry(do_sys_openat2, sleepable)]`. The kernel
-permits it on some functions only. `AttachOptions` gives a link its cookie,
+A program can ask for permission to sleep. Add the word to the attribute, as in
+`#[fentry(do_sys_openat2, sleepable)]`. The kernel permits it on some functions
+only. This does not change `UserPtr::read`, which still fails for memory
+that is not loaded. `AttachOptions` gives a link its cookie,
 its place in a chain or the part of a list that an iterator visits. The
 [section table](../DESIGN.md#hook-selection) has every kind.
 

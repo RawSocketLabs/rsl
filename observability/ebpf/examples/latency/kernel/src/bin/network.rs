@@ -7,8 +7,8 @@
 use core::net::Ipv4Addr;
 
 use rsl_ebpf::producer::context::{
-    Action, Classifier, Context, FlowDissector, Netfilter, Netkit, ReusePort, Route, RouteTransmit,
-    SocketLookup, SocketReceive, SocketSend, StreamParser, TcxIngress, Verdict, Xdp,
+    Action, Classifier, Context, FlowDissector, Netfilter, Netkit, ReusePort, Route, RouteReceive,
+    RouteTransmit, SocketLookup, SocketReceive, SocketSend, StreamParser, TcxIngress, Verdict, Xdp,
 };
 use rsl_ebpf::producer::{
     flow_dissector, lwt_in, lwt_out, lwt_seg6local, lwt_xmit, netfilter, netkit_peer,
@@ -130,7 +130,7 @@ fn act(ctx: Context<Action>) -> Verdict<Action> {
 }
 
 #[lwt_in]
-fn route_in(ctx: Context<Route>) -> Verdict<Route> {
+fn route_in(ctx: Context<RouteReceive>) -> Verdict<RouteReceive> {
     note(13, u64::from(ctx.ether_type()));
     ctx.pass()
 }
@@ -176,6 +176,21 @@ fn edit(ctx: Context<TcxIngress>) -> Verdict<TcxIngress> {
         ctx.accept()
     } else {
         ctx.drop()
+    }
+}
+
+/// Read at an offset that the packet itself contains.
+#[tcx_ingress]
+fn seek(ctx: Context<TcxIngress>) -> Verdict<TcxIngress> {
+    let Some(length) = ctx.read::<[u8; 2]>(16).map(u16::from_be_bytes) else {
+        return ctx.drop();
+    };
+    match ctx.read::<[u8; 8]>(usize::from(length)) {
+        Some(bytes) => {
+            note(23, u64::from_be_bytes(bytes));
+            ctx.pass()
+        }
+        None => ctx.drop(),
     }
 }
 

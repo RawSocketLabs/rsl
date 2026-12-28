@@ -205,8 +205,14 @@ fn symbol(name: &str) -> io::Result<CString> {
 }
 
 /// Module that this type information belongs to, or the kernel.
-fn origin(btf: &Btf<'_>) -> Origin {
-    btf.object_id().map_or(Origin::Kernel, Origin::Module)
+fn origin(btf: &Btf<'_>) -> io::Result<Origin> {
+    match btf.object_id() {
+        Some(id) => Ok(Origin::Module(id)),
+        None if btf.base().is_none() => Ok(Origin::Kernel),
+        None => Err(sys::invalid(
+            "module types without their kernel ID: get them from ModuleTypes",
+        )),
+    }
 }
 
 /// ID of a program and type ID of one of its functions.
@@ -261,7 +267,7 @@ impl Hook<'_> {
         match self {
             Self::Function(name, btf) => {
                 target.type_id = btf.function_id(name)?;
-                target.origin = origin(btf);
+                target.origin = origin(btf)?;
             }
             Self::BpfFunction { function, program } => {
                 let (id, type_id) = function_in(program, function)?;
@@ -271,7 +277,7 @@ impl Hook<'_> {
             Self::BtfTracePoint(name, btf) => {
                 component(name)?;
                 target.type_id = btf.typedef_id(&format!("btf_trace_{name}"))?;
-                target.origin = origin(btf);
+                target.origin = origin(btf)?;
             }
             Self::Lsm(name, btf) | Self::LsmCgroup(name, btf, _) => {
                 component(name)?;
@@ -280,7 +286,7 @@ impl Hook<'_> {
             Self::Iterator(name, btf) => {
                 component(name)?;
                 target.type_id = btf.function_id(&format!("bpf_iter_{name}"))?;
-                target.origin = origin(btf);
+                target.origin = origin(btf)?;
             }
             Self::TracePoint { category, event } => {
                 component(category)?;
@@ -293,13 +299,13 @@ impl Hook<'_> {
             Self::UProbes(sites) => {
                 sites.iter().try_for_each(Probe::check)?;
             }
+            Self::Functions(_, btf) => target.origin = origin(btf)?,
             Self::Xdp(index, mode) => {
                 let (flags, interface) = mode.binding(index);
                 target.flags |= flags;
                 target.interface = interface;
             }
-            Self::Functions(..)
-            | Self::KProbes(_)
+            Self::KProbes(_)
             | Self::UProbe(_)
             | Self::PerfEvent(_)
             | Self::Tcx(_)
@@ -419,7 +425,10 @@ impl Hook<'_> {
             }
             Self::BpfFunction { .. } => typed(fd, attach, options.cookie)?,
             Self::Functions(names, btf) => functions(fd, attach, names, btf, options.cookies)?,
-            Self::Iterator(..) => {
+            Self::Iterator(name, _) => {
+                if options.walk.is_some_and(|walk| !walk.suits(name)) {
+                    return Err(ProgramError::Choice("walk"));
+                }
                 let walk = options.walk.map(super::Walk::encode);
                 let details = walk
                     .as_ref()
@@ -599,6 +608,30 @@ mod tests {
         }
         assert!(target(Hook::KProbeAt("f", 4), S::KRetProbe).is_err());
         assert!(target(Hook::Tcx(index), S::NetkitPeer).is_err());
+    }
+
+    #[test]
+    fn module_types_need_the_identity_of_their_object() {
+        // A header, one pointer to `void` and the empty string.
+        let bytes: Vec<u8> = [0xeb9f, 1]
+            .into_iter()
+            .flat_map(u16::to_le_bytes)
+            .chain(
+                [24u32, 0, 12, 12, 1, 0, 2 << 24, 0]
+                    .into_iter()
+                    .flat_map(u32::to_le_bytes),
+            )
+            .chain([0])
+            .collect();
+        let kernel = Btf::parse(&bytes).unwrap();
+        assert_eq!(origin(&kernel).unwrap(), Origin::Kernel);
+        let module = Btf::parse_split(&bytes, &kernel).unwrap();
+        assert!(origin(&module).is_err());
+        let id = NonZeroU32::new(7).unwrap();
+        let module = module.with_object_id(id);
+        let hook = Hook::Functions(&["f"], &module);
+        let target = hook.target(ProgramSection::FEntryMulti.into()).unwrap();
+        assert_eq!(target.origin, Origin::Module(id));
     }
 
     #[test]

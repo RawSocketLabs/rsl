@@ -85,7 +85,8 @@ kinds! {
     /// Program that a process runs directly (`syscall`).
     Syscall => ();
 
-    /// Socket filter on a fresh application socket (`socket`).
+    /// Socket filter on a fresh application socket (`socket`). Linux refuses
+    /// `read` and `write` here, and allows only some of the fields.
     SocketFilter => SkBuff<'ctx>;
     /// Interface receive path before normal network processing (`xdp`,
     /// `xdp_devmap`, `xdp_cpumap`).
@@ -102,7 +103,9 @@ kinds! {
     Action => SkBuff<'ctx>;
     /// Netfilter hook (`netfilter`).
     Netfilter => ();
-    /// Packets that enter or leave through a route (`lwt_in`, `lwt_out`,
+    /// Packets that arrive through a route (`lwt_in`).
+    RouteReceive => SkBuff<'ctx>;
+    /// Packets that a route is about to pass on (`lwt_out`,
     /// `lwt_seg6local`).
     Route => SkBuff<'ctx>;
     /// Packets that a route transmits (`lwt_xmit`).
@@ -144,12 +147,13 @@ kinds! {
 /// What an entry function of the family `Kind` can return.
 #[diagnostic::on_unimplemented(
     message = "a program of the family `{Kind}` cannot return `{Self}`",
-    note = "return `Verdict<{Kind}>` from a method of the context, such as `ctx.pass()`"
+    note = "a program that decides returns the `Verdict<{Kind}>` that a method of its context makes, such as `ctx.pass()` or `ctx.allow()`",
+    note = "the documentation of its attribute names any other type"
 )]
 pub trait Returns<Kind>: sealed::Sealed {
     /// The value the kernel receives.
     #[doc(hidden)]
-    fn code(self) -> u32;
+    fn code(self) -> u64;
 }
 
 impl sealed::Sealed for () {}
@@ -158,7 +162,7 @@ macro_rules! nothing {
     ($($kind:ident)* => $code:literal) => {$(
         impl Returns<$kind> for () {
             #[inline]
-            fn code(self) -> u32 {
+            fn code(self) -> u64 {
                 $code
             }
         }
@@ -177,10 +181,11 @@ impl sealed::Sealed for i32 {}
 macro_rules! numbers {
     ($($kind:ident)*) => {$(
         impl Returns<$kind> for i32 {
+            // Some functions return a 64-bit number, so keep the sign.
             #[allow(clippy::cast_sign_loss)]
             #[inline]
-            fn code(self) -> u32 {
-                self as u32
+            fn code(self) -> u64 {
+                i64::from(self) as u64
             }
         }
     )*};
@@ -190,7 +195,7 @@ numbers!(ModifyReturn Lsm StreamParser Syscall);
 
 /// Convert an entry function's result, for the attribute macros.
 #[inline]
-pub fn finish<Kind, Result: Returns<Kind>>(result: Result) -> u32 {
+pub fn finish<Kind, Result: Returns<Kind>>(result: Result) -> u64 {
     result.code()
 }
 
@@ -235,8 +240,8 @@ macro_rules! verdicts {
     )*})*) => {$(
         impl Returns<$kind> for Verdict<$kind> {
             #[inline]
-            fn code(self) -> u32 {
-                self.code
+            fn code(self) -> u64 {
+                u64::from(self.code)
             }
         }
 
@@ -324,6 +329,12 @@ verdicts! {
         pass = 0;
         /// Discard the packet (`BPF_DROP`).
         drop = 2;
+    }
+    RouteReceive {
+        /// Continue with the packet (`BPF_OK`).
+        pass = 0;
+        /// Discard the packet (`BPF_DROP`).
+        drop = 2;
         /// Route the changed packet again (`BPF_LWT_REROUTE`).
         reroute = 128;
     }
@@ -387,7 +398,8 @@ verdicts! {
     CgroupSock {
         /// Allow the call.
         allow = 1;
-        /// Make the call fail with `EPERM`.
+        /// Make the call fail with `EPERM`. The release of a socket cannot fail
+        /// and ignores this.
         deny = 0;
     }
     CgroupSockAddr {

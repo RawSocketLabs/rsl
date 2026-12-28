@@ -12,7 +12,7 @@ use std::time::Duration;
 use rsl_ebpf::globals::Globals;
 use rsl_ebpf::image::Image;
 use rsl_ebpf::loader::Object;
-use rsl_ebpf::program::{Anchor, AttachOptions, Hook, Position};
+use rsl_ebpf::program::{Anchor, AttachOptions, Hook, Position, ProgramError};
 
 use super::Result;
 use super::functions::Notes;
@@ -363,7 +363,10 @@ fn order(app: &mut Object, notes: &Notes, hook: Hook<'_>) -> Result<()> {
     // Linux looks here only among the programs that have no link.
     let program = Position::Before(Anchor::Program(first.fd()?));
     let options = AttachOptions::new().position(program);
-    assert!(hook.attach_with(second, &options).is_err());
+    assert!(matches!(
+        hook.attach_with(second, &options),
+        Err(ProgramError::Choice(_))
+    ));
 
     // Nobody changed the chain so often.
     let stale = AttachOptions::new().revision(1_000_000);

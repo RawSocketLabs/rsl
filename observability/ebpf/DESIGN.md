@@ -180,7 +180,8 @@ Some kinds have no kernel link.
 **Loaded or parsed, but not yet proven by a run.**
 
 - `xdp/devmap`, `xdp/cpumap`, `lwt_seg6local` and `sk_reuseport/migrate`
-  pass the verifier in the guest. No test makes the kernel run them.
+  pass the verifier in the guest. No test makes the kernel redirect a packet
+  to the first three or move a connection to a new listener.
 - `freplace` has a hook. No producer attribute or test exists.
 - `XdpMode::Hardware` has no test, because it needs a network card for it.
 - `struct_ops` parses. The loader cannot register its structure yet.

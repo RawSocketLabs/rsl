@@ -59,6 +59,10 @@ pub enum Error {
     #[error("no ring named {0:?}")]
     Ring(String),
 
+    /// A program that the loader cannot use yet, such as `struct_ops`.
+    #[error("no way to use the program {0:?}")]
+    Program(String),
+
     /// A bound on input names, requested fields or generated source was exceeded.
     #[error("exceeded limit for binding {0}")]
     Limit(&'static str),
@@ -215,6 +219,7 @@ impl Generator {
         )?;
         let mut names = Names::default();
         for (raw, &family) in &inventory.programs {
+            hooks::check(raw, family.section)?;
             let name = names.insert(raw)?;
             object::program(&mut source, &self.runtime, &name, raw, family.section)?;
         }

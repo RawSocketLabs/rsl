@@ -86,6 +86,7 @@ fn results(app: &mut App) -> Result<()> {
         ("route_transmit", 15, 0x0800, 128),
         ("reflect", 17, 2, 3),
         ("edit", 18, 5, 0),
+        ("seek", 23, u64::from_be_bytes(*b"rvable p"), u32::MAX),
     ] {
         let mut frame = frame;
         frame[6] = 2;
@@ -128,6 +129,18 @@ fn arrives(receiver: &UdpSocket) -> Result<bool> {
 
 fn filter(app: &mut App) -> Result<()> {
     let receiver = UdpSocket::bind(LOCAL)?;
+
+    // Without a hook the kernel pretends that a local socket sends the packet.
+    let place = Netfilter::new(Protocol::Ipv4, Stage::LocalOut);
+    let program = app.object.program_mut("filter").ok_or("missing filter")?;
+    Hook::Netfilter(place).load(program)?;
+    let run = program
+        .fd()?
+        .test_run(&synthetic()[14..], &mut [0; 128])?
+        .return_value;
+    assert_eq!(run, 0);
+    rsl_ebpf::program::unload(program)?;
+    app.noted(0, 1, 0)?;
     for place in [
         Netfilter::new(Protocol::Ipv4, Stage::LocalIn),
         Netfilter::new(Protocol::Ipv4, Stage::PreRouting)

@@ -61,7 +61,8 @@ impl ModuleTypes {
     ///
     /// # Errors
     ///
-    /// Rejects malformed types or the wrong kernel.
+    /// Rejects malformed types. Types of another kernel usually go
+    /// unnoticed.
     pub fn parse<'a>(&'a self, kernel: &'a Btf<'a>) -> Result<Btf<'a>, btf::Error> {
         Ok(Btf::parse_split(&self.bytes, kernel)?.with_object_id(self.id))
     }

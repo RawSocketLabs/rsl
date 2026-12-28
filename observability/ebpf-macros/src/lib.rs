@@ -306,7 +306,7 @@ families! {
     ///
     /// Every packet family returns a `Verdict` of its own family, because
     /// a zero result can discard the packet.
-    socket => family("socket", "SocketFilter").without("read the packet through it").decides("ctx.pass()");
+    socket => family("socket", "SocketFilter").without("it describes the packet").decides("ctx.pass()");
 
     /// Run on packets as an interface receives them. Return a `Verdict<Xdp>`.
     xdp => family("xdp", "Xdp").without("read the packet through it").decides("ctx.pass()").fragments();
@@ -346,8 +346,8 @@ families! {
     /// `KernelPtr`. Return a `Verdict<Netfilter>`.
     netfilter => family("netfilter", "Netfilter").slots(0, 2).decides("ctx.pass()");
 
-    /// Run on packets that arrive through a route. Return a `Verdict<Route>`.
-    lwt_in => family("lwt_in", "Route").without("read the packet through it").decides("ctx.pass()");
+    /// Run on packets that arrive through a route. Return a `Verdict<RouteReceive>`.
+    lwt_in => family("lwt_in", "RouteReceive").without("read the packet through it").decides("ctx.pass()");
 
     /// Run on packets that leave through a route. Return a `Verdict<Route>`.
     lwt_out => family("lwt_out", "Route").without("read the packet through it").decides("ctx.pass()");
@@ -367,7 +367,8 @@ families! {
     cgroup_egress => family("cgroup_skb/egress", "CgroupEgress").without("read the packet through it").decides("ctx.pass()");
 
     /// Choose the socket for a packet in a group that shares a port with
-    /// `SO_REUSEPORT`. Return a `Verdict<ReusePort>`.
+    /// `SO_REUSEPORT`. Return a `Verdict<ReusePort>`. Selecting a socket needs a
+    /// kernel helper that has no wrapper yet, so this can only accept or refuse.
     sk_reuseport => family("sk_reuseport", "ReusePort").without("read the packet through it").decides("ctx.pass()");
 
     /// Like [`macro@sk_reuseport`], and also choose a new listener for the
@@ -383,14 +384,17 @@ families! {
     sk_skb_stream_verdict => family("sk_skb/stream_verdict", "SocketReceive").without("read the packet through it").decides("ctx.pass()");
 
     /// Decide on data that a socket receives, without a parser. Return a
-    /// `Verdict<SocketReceive>`.
+    /// `Verdict<SocketReceive>`. Redirecting it needs a kernel helper that has no
+    /// wrapper yet.
     sk_skb_verdict => family("sk_skb/verdict", "SocketReceive").without("read the packet through it").decides("ctx.pass()");
 
     /// Decide on data that a socket sends. Return a `Verdict<SocketSend>`.
+    /// Redirecting it needs a kernel helper that has no wrapper yet.
     sk_msg => family("sk_msg", "SocketSend").without("read the packet through it").decides("ctx.pass()");
 
     /// Choose the socket for a new connection or datagram in a network namespace.
-    /// Return a `Verdict<SocketLookup>`.
+    /// Return a `Verdict<SocketLookup>`. Selecting a socket needs a kernel helper
+    /// that has no wrapper yet, so this can only accept or refuse.
     sk_lookup => family("sk_lookup", "SocketLookup").without("read the packet through it").decides("ctx.pass()");
 
     /// Parse packet headers for a network namespace. Store the result through

@@ -1,5 +1,6 @@
 //! Choices that go with an attachment, apart from where it is.
 
+use std::num::NonZeroU32;
 use std::os::fd::{AsFd, BorrowedFd};
 
 use super::{Link, ProgramError, ProgramFd};
@@ -13,8 +14,8 @@ pub enum Anchor<'a> {
     /// The program behind this link.
     Link(&'a Link),
 
-    /// This program, wherever it is in the chain. A cgroup finds only
-    /// programs without a link this way, so name the link there.
+    /// This program, wherever it is in the chain. A cgroup takes only
+    /// [`Self::Link`].
     Program(&'a ProgramFd),
 }
 
@@ -68,17 +69,29 @@ pub enum Walk<'a> {
     /// Part of a cgroup tree.
     Cgroup(BorrowedFd<'a>, CgroupOrder),
 
-    /// One thread.
-    Thread(u32),
+    /// One thread, for the iterators over tasks, their files and their memory.
+    Thread(NonZeroU32),
 
     /// All threads of one process.
-    Process(u32),
+    Process(NonZeroU32),
 
     /// The process behind a `pidfd`.
     ProcessFd(BorrowedFd<'a>),
 }
 
 impl Walk<'_> {
+    /// Does the iterator with this name read such a restriction? The kernel
+    /// ignores it silently for the others.
+    pub(super) fn suits(self, iterator: &str) -> bool {
+        match self {
+            Self::Map(_) => matches!(iterator, "bpf_map_elem" | "bpf_sk_storage_map" | "sockmap"),
+            Self::Cgroup(..) => iterator == "cgroup",
+            Self::Thread(_) | Self::Process(_) | Self::ProcessFd(_) => {
+                matches!(iterator, "task" | "task_file" | "task_vma")
+            }
+        }
+    }
+
     /// `union bpf_iter_link_info` in native words.
     pub(super) fn encode(self) -> [u32; 4] {
         let fd = |fd: BorrowedFd<'_>| {
@@ -88,8 +101,8 @@ impl Walk<'_> {
         match self {
             Self::Map(map) => [fd(map), 0, 0, 0],
             Self::Cgroup(group, order) => [order as u32, fd(group), 0, 0],
-            Self::Thread(id) => [id, 0, 0, 0],
-            Self::Process(id) => [0, id, 0, 0],
+            Self::Thread(id) => [id.get(), 0, 0, 0],
+            Self::Process(id) => [0, id.get(), 0, 0],
             Self::ProcessFd(process) => [0, 0, fd(process), 0],
         }
     }
@@ -193,7 +206,6 @@ impl<'a> AttachOptions<'a> {
             Place::Function
                 | Place::TypedTracePoint
                 | Place::SecurityHook
-                | Place::Extension
                 | Place::TracePoint
                 | Place::RawTracePoint
                 | Place::KernelProbe
@@ -207,10 +219,18 @@ impl<'a> AttachOptions<'a> {
         let cgroup = matches!(place, Place::Cgroup | Place::CgroupSecurityHook);
         let chain = cgroup || matches!(place, Place::TrafficControl | Place::Netkit);
         let ordered = self.revision != 0 || !matches!(self.position, Position::Last);
+
+        // The kernel looks for a cgroup's program only among those without a
+        // link, and every attachment here has one.
+        let by_program = matches!(
+            self.position,
+            Position::Before(Anchor::Program(_)) | Position::After(Anchor::Program(_))
+        );
         let refused = [
             ("cookie", self.cookie != 0 && !one),
             ("cookies", !self.cookies.is_empty() && !several),
             ("position or revision", ordered && !chain),
+            ("position next to a program", by_program && cgroup),
             ("preorder", self.preorder && !cgroup),
             ("walk", self.walk.is_some() && place != Place::Iterator),
         ];
@@ -252,6 +272,7 @@ mod tests {
         assert!(cookie.check(Place::KernelProbe).is_ok());
         assert!(cookie.check(Place::Receive).is_err());
         assert!(cookie.check(Place::KernelProbes).is_err());
+        assert!(cookie.check(Place::Extension).is_err());
         let first = AttachOptions::new().position(Position::First);
         assert!(first.check(Place::TrafficControl).is_ok());
         assert!(first.check(Place::Namespace).is_err());
@@ -264,5 +285,17 @@ mod tests {
         assert!(AttachOptions::new().check(Place::Infrared).is_ok());
         assert_eq!(first.chain().0, 1 << 3);
         assert_eq!(AttachOptions::new().preorder().chain().0, 1 << 6);
+    }
+
+    #[test]
+    fn a_walk_belongs_to_the_iterators_that_read_it() {
+        let file = std::fs::File::open(".").unwrap();
+        let thread = Walk::Thread(NonZeroU32::MIN);
+        assert!(thread.suits("task_vma") && !thread.suits("bpf_map"));
+        assert!(Walk::Map(file.as_fd()).suits("sockmap"));
+        assert!(!Walk::Map(file.as_fd()).suits("bpf_map"));
+        let group = Walk::Cgroup(file.as_fd(), CgroupOrder::Itself);
+        assert!(group.suits("cgroup") && !group.suits("task"));
+        assert_eq!(thread.encode(), [1, 0, 0, 0]);
     }
 }

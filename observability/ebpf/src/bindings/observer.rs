@@ -3,7 +3,7 @@
 
 use std::collections::BTreeMap;
 
-use super::hooks::{Action, Argument, render, shape};
+use super::hooks::{Action, Argument, check, render, shape};
 use super::{Error, Generator, Names, emit, object, path_component};
 use crate::image::{Image, MapSection, ProgramSection};
 
@@ -259,6 +259,7 @@ impl Generator {
         let mut names = Names::default();
         let mut programs = Vec::new();
         for (raw, &family) in &inventory.programs {
+            check(raw, family.section)?;
             let name = field(names.insert(raw)?);
             programs.push(program(
                 raw,

@@ -18,6 +18,9 @@ pub struct InfraredLink {
 
     /// The open receiver.
     device: File,
+
+    /// Not detached yet.
+    attached: bool,
 }
 
 impl fmt::Debug for InfraredLink {
@@ -34,12 +37,9 @@ impl InfraredLink {
     /// # Errors
     ///
     /// Returns the kernel error.
-    pub fn detach(self) -> io::Result<()> {
-        let result = self.remove();
-
-        // The kernel has no second attachment to remove, so drop only fails.
-        drop(self);
-        result
+    pub fn detach(mut self) -> io::Result<()> {
+        self.attached = false;
+        self.remove()
     }
 
     fn remove(&self) -> io::Result<()> {
@@ -50,13 +50,15 @@ impl InfraredLink {
 
 impl Drop for InfraredLink {
     fn drop(&mut self) {
-        let _ = self.remove();
+        if self.attached {
+            let _ = self.remove();
+        }
     }
 }
 
 impl ProgramFd {
     /// Attach a [`crate::image::ProgramSection::Infrared`] program to an
-    /// open receiver.
+    /// receiver, open for reading and writing.
     ///
     /// # Errors
     ///
@@ -64,6 +66,10 @@ impl ProgramFd {
     pub fn attach_infrared(&self, device: File) -> io::Result<InfraredLink> {
         let program = self.try_clone()?;
         link::attach(program.as_fd(), device.as_fd(), AttachType::LircMode2)?;
-        Ok(InfraredLink { program, device })
+        Ok(InfraredLink {
+            program,
+            device,
+            attached: true,
+        })
     }
 }

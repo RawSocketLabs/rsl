@@ -72,6 +72,11 @@ impl ProgramFd {
     /// prefix or linear XDP context, one execution and no live-frame
     /// flags. Requires a kernel with test context support for the family.
     ///
+    /// A [`ProgramSection::Netfilter`] program gets the frame as a bare IP
+    /// packet that a local socket sends, so leave out the Ethernet header.
+    /// That run returns no data. The data of a
+    /// [`ProgramSection::FlowDissector`] run is a `struct bpf_flow_keys`.
+    ///
     /// Map writes and helper side effects still occur. Prefer a fresh
     /// object for testing. Provide enough space for the *resulting*
     /// frame, including any headers added by the kernel or program.

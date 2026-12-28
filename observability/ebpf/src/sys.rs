@@ -66,7 +66,15 @@ impl<const N: usize> Buffer<N> {
     /// The contract of `call` applies. Success must return a fresh FD.
     unsafe fn open(&mut self, command: u32) -> io::Result<OwnedFd> {
         // SAFETY: The caller selected an FD-returning command.
-        Ok(unsafe { OwnedFd::from_raw_fd(self.call(command)?) })
+        let fd = unsafe { OwnedFd::from_raw_fd(self.call(command)?) };
+
+        // Optional descriptors in bpf_attr use zero for none. A process that
+        // closed its standard input can get it, and a clone starts at three.
+        if fd.as_raw_fd() == 0 {
+            fd.try_clone()
+        } else {
+            Ok(fd)
+        }
     }
 }
 

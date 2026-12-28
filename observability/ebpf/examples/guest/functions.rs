@@ -4,6 +4,7 @@
 use std::fs::{self, File};
 use std::io::{self, Read, Write};
 use std::net::UdpSocket;
+use std::num::NonZeroU32;
 use std::os::fd::{AsFd, AsRawFd};
 use std::path::Path;
 use std::thread::sleep;
@@ -258,7 +259,7 @@ fn iterator(app: &mut Object, notes: &Notes, btf: &Btf<'_>) -> Result<()> {
         Ok(notes.count(8)? - before)
     };
     let hook = Hook::Iterator("task", btf);
-    let mine = AttachOptions::new().walk(Walk::Thread(1));
+    let mine = AttachOptions::new().walk(Walk::Thread(NonZeroU32::MIN));
     let link = hook.install_with(app, "tasks", &mine)?;
     assert_eq!(read(&link)?, 1);
     drop(link);
@@ -375,6 +376,11 @@ fn module(app: &mut Object, notes: &Notes, btf: &Btf<'_>) -> Result<()> {
     };
     let hook = Hook::Function("loop_set_tx_carrier", &types);
     case("elsewhere", 22, hook, 1).check(app, notes, set_carrier)?;
+    let names = ["loop_set_tx_carrier", "loop_set_tx_duty_cycle"];
+    let hook = Hook::Functions(&names, &types);
+    case("module_entries", 25, hook, 1)
+        .cookies(&[7, 8], 7)
+        .check(app, notes, set_carrier)?;
 
     let program = app.program_mut("pulses").ok_or("missing pulses")?;
     program.load()?;

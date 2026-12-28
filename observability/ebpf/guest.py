@@ -261,7 +261,7 @@ def main():
                        help="decide about packets and sockets on guest-only interfaces")
     parser.add_argument("--module", type=Path, action="append",
                         help="trusted .ko or .ko.xz file of the guest kernel to load first, repeat in order. "
-                             "The default kernel brings the ones that the checks use")
+                             "The default kernel brings the ones that the checks use, except for --xdp-driver")
     modes.add_argument("--test", type=Path, help="run a trusted, static x86-64 Linux test in the guest")
     modes.add_argument("--bench", action="store_true", help="measure 11 paired runs of 50000 calls in one guest")
     modes.add_argument("--packet-bench", action="store_true",
