@@ -332,6 +332,8 @@ fn attach(app: &mut Observer, btf: &kit::btf::Btf<'_>) -> Result<observer::Links
                 # What the kernel offers one family is not a method of another.
                 ("#[kit::producer::kprobe]\nfn bad(ctx: Context<context::KProbe>) { let _ = ctx.load::<u8>(0); }",
                  "no method named `load`"),
+                ("#[kit::producer::netkit_peer]\nfn bad(ctx: Context<context::Netkit>) "
+                 "-> Verdict<context::Netkit> { ctx.redirect_peer(1) }", "no method named `redirect_peer`"),
                 ("#[kit::producer::netfilter]\nfn bad(ctx: Context<context::Netfilter>) "
                  "-> Verdict<context::Netfilter> { ctx.redirect(1) }", "no method named `redirect`"),
                 ("#[kit::producer::kprobe]\nfn bad() { kit::producer::print!(\"%d %d\", 1u32); }",

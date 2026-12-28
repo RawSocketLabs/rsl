@@ -110,7 +110,7 @@ fn name_parameters(names: &mut Names<'_>, btf: &Btf<'_>, base: usize) -> Result<
 
 /// LLVM names a generic function `turn<F>`, which Linux refuses. Unlike a
 /// struct tag, the name of a function cannot be left out, so put `_` for each
-/// refused byte. Names of 128 bytes or more are refused before Linux 6.6.
+/// refused byte. Names of 128 bytes or more are refused before Linux 6.1.
 fn normalize_functions(names: &mut Names<'_>, btf: &Btf<'_>, base: usize) -> Result<(), Error> {
     for function in btf.definitions().filter(|d| d.kind() == Kind::Function) {
         let name = match btf.identifier_at(function.name_offset()) {

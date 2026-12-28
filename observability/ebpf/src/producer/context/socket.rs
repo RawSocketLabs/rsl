@@ -121,6 +121,8 @@ impl SkBuff<'_> {
     }
 }
 
+/// Linux allows these only in traffic control programs and in
+/// `cgroup_ingress` and `cgroup_egress`, and [`Sock::tcp`] also in `sockops`.
 impl Sock<'_> {
     /// All fields of the socket, for one that comes from a packet. `None`
     /// for a connection request and for a closed connection that waits.
@@ -139,7 +141,8 @@ impl Sock<'_> {
         TcpSock::new(unsafe { raw::tcp_sock(self.handle()) }.cast())
     }
 
-    /// The listening socket that created this one.
+    /// The listening socket itself, or the one behind a connection request.
+    /// `None` for an established connection.
     #[inline(always)]
     #[must_use]
     pub fn listener(&self) -> Option<Sock<'_>> {
@@ -174,7 +177,8 @@ macro_rules! cookies {
     (network: $($view:ty)*) => {$(
         impl $view {
             /// Number that identifies the network namespace of the socket for
-            /// as long as the machine runs.
+            /// as long as the machine runs. Without a socket, as for a packet
+            /// that arrives, it is the one of the first namespace.
             #[inline(always)]
             #[must_use]
             pub fn network_cookie(&self) -> u64 {
@@ -247,8 +251,8 @@ impl SocketCall<'_> {
     /// that this machine does not have.
     #[inline(always)]
     pub fn bind<A: Address>(&self, source: (A, u16)) -> Result<(), i64> {
-        // struct sockaddr_in, or the first 24 of the 28 bytes of
-        // struct sockaddr_in6, which has a word between port and address.
+        // struct sockaddr_in, or struct sockaddr_in6, which has a word between
+        // the port and the address.
         let mut name = [0u32; 7];
         let family = u16::from(source.0.family()).to_ne_bytes();
         let port = source.1.to_be_bytes();
@@ -330,6 +334,8 @@ impl TcpEvent<'_> {
     /// that is there already.
     #[inline(always)]
     pub fn store_option<const N: usize>(&self, option: &[u8; N]) -> Result<(), i64> {
+        const { assert!(N >= 2, "an option starts with its kind and length") };
+
         // SAFETY: The helper takes the live context and reads the array.
         status(unsafe {
             raw::store_hdr_opt(self.handle(), option.as_ptr().cast(), size::<[u8; N]>(), 0)

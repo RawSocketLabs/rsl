@@ -44,7 +44,8 @@ macro_rules! print {
 ///
 /// The format is the one of [`print!`](crate::print). The value is a `Result`.
 /// An error means that the text did not fit, and then Linux runs the program
-/// again for the same object with more space.
+/// again for the same object with an empty buffer. If the text for one object
+/// does not fit even there, reading the iterator fails with `E2BIG`.
 #[macro_export]
 macro_rules! seq_print {
     ($ctx:expr, $format:literal $(, $argument:expr)* $(,)?) => {
@@ -70,6 +71,31 @@ macro_rules! format_bytes {
     }};
 }
 
+/// A byte of a format, or zero after its end.
+const fn at(bytes: &[u8], i: usize) -> u8 {
+    if i < bytes.len() { bytes[i] } else { 0 }
+}
+
+/// Index of the last byte of the conversion whose letters start at `i`, or
+/// zero for one that the kernel's `bpf_bprintf_prepare` refuses.
+const fn conversion(bytes: &[u8], i: usize) -> usize {
+    let (first, second, third) = (at(bytes, i), at(bytes, i + 1), at(bytes, i + 2));
+    match (first, second, third) {
+        (b'd' | b'i' | b'u' | b'x' | b'X' | b'c', ..) => i,
+        (b's' | b'p', ..) if ends_word(second) => i,
+        (b'l', b'd' | b'i' | b'u' | b'x' | b'X', _)
+        | (b'p', b'K' | b'x' | b's' | b'S' | b'B', _) => i + 1,
+        (b'l', b'l', b'd' | b'i' | b'u' | b'x' | b'X') | (b'p', b'i' | b'I', b'4' | b'6') => i + 2,
+        (b'p', b'k' | b'u', b's') if ends_word(at(bytes, i + 3)) => i + 2,
+        _ => 0,
+    }
+}
+
+/// May this byte follow text or a plain address?
+const fn ends_word(byte: u8) -> bool {
+    byte == 0 || byte.is_ascii_whitespace() || byte.is_ascii_punctuation()
+}
+
 /// Count what a format converts.
 ///
 /// # Panics
@@ -92,21 +118,15 @@ pub const fn conversions(format: &str) -> usize {
                 i += 1;
                 continue;
             }
-            while i < bytes.len() && matches!(bytes[i], b'0'..=b'9' | b'+' | b'-' | b' ' | b'#') {
+            while matches!(at(bytes, i), b'0' | b'+' | b'-' | b' ') {
                 i += 1;
             }
-            let mut long = 0;
-            while i < bytes.len() && bytes[i] == b'l' {
-                long += 1;
+            while at(bytes, i).is_ascii_digit() {
                 i += 1;
             }
-            assert!(
-                i < bytes.len()
-                    && long <= 2
-                    && (matches!(bytes[i], b'd' | b'i' | b'u' | b'x' | b'X')
-                        || long == 0 && matches!(bytes[i], b'c' | b'p' | b's')),
-                "Linux does not know this conversion"
-            );
+            let last = conversion(bytes, i);
+            assert!(last != 0, "Linux does not know this conversion");
+            i = last;
             count += 1;
         }
         i += 1;
@@ -205,6 +225,10 @@ pub fn log<const F: usize, const N: usize>(format: &'static [u8; F], arguments: 
 
 #[cfg(test)]
 mod tests {
+    extern crate std;
+
+    use std::panic::catch_unwind;
+
     use super::*;
 
     #[test]
@@ -214,6 +238,7 @@ mod tests {
             ("100%%", 0),
             ("%d %%%u", 2),
             ("%-5s|%08llx|%pS|%c\n", 4),
+            ("%p %pi4 %pI6 %pks,%pus %ld%i", 7),
         ] {
             assert_eq!(conversions(format), count, "{format}");
         }
@@ -229,6 +254,16 @@ mod tests {
     #[should_panic(expected = "does not know this conversion")]
     fn text_has_no_length_prefix() {
         let _ = conversions("%ls");
+    }
+
+    #[test]
+    fn linux_would_refuse_these_formats() {
+        for format in [
+            "%#x", "%5-d", "%sms", "%pZ", "%pi5", "%pksx", "%lc", "%.3d", "%",
+        ] {
+            let result = catch_unwind(|| conversions(format));
+            assert!(result.is_err(), "{format}");
+        }
     }
 
     #[test]

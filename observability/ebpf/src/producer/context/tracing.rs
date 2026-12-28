@@ -40,23 +40,25 @@ macro_rules! functions {
     )*};
     (results $($kind:ident)*) => {$(
         impl Context<'_, $kind> {
-            /// What the traced function returned.
-            ///
-            /// # Errors
-            ///
-            /// Returns the helper's negative Linux error for a function
-            /// without a result.
+            /// What the traced function returned. The value means nothing for
+            /// a function without a result, and it is zero in the run of an
+            /// `fsession` program before the function.
             #[inline(always)]
-            pub fn result(&self) -> Result<u64, i64> {
-                // SAFETY: The helper writes the word or fails.
-                unsafe { fill(|to, _| raw::get_func_ret(self.handle(), to.cast())) }
+            #[must_use]
+            pub fn result(&self) -> u64 {
+                // SAFETY: The helper writes the word, and never fails in
+                // these programs.
+                unsafe {
+                    fill(|to, _| raw::get_func_ret(self.handle(), to.cast())).unwrap_or(0)
+                }
             }
         }
     )*};
     (addresses $($kind:ident)*) => {$(
         impl Context<'_, $kind> {
             /// Address of the function that this program observes. Print a
-            /// kernel function's name with `%pS`.
+            /// kernel function's name with `%pS`. Zero for a `kprobe` that is
+            /// not at the start of a function.
             #[inline(always)]
             #[must_use]
             pub fn function_address(&self) -> u64 {
@@ -68,7 +70,7 @@ macro_rules! functions {
 }
 
 functions!(arguments FEntry FExit FSession ModifyReturn);
-functions!(results FExit FSession ModifyReturn);
+functions!(results FExit FSession);
 functions!(addresses FEntry FExit FSession ModifyReturn KProbe KRetProbe KProbeSession);
 functions!(addresses UProbe URetProbe UProbeSession);
 
@@ -133,7 +135,9 @@ impl Context<'_, Iterator> {
     /// # Errors
     ///
     /// Returns the helper's negative Linux error if the value did not fit.
-    /// Then Linux runs the program again for the same object with more space.
+    /// Then Linux runs the program again for the same object with an empty
+    /// buffer. The reader gets the error `E2BIG` for an object that needs more
+    /// than all of it, which is 32 KiB with pages of 4 KiB.
     #[inline(always)]
     pub fn write<T: Plain>(&self, value: &T) -> Result<(), i64> {
         // SAFETY: The helper takes the live file and reads the value.

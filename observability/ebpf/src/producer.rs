@@ -154,7 +154,7 @@
 //!     if ctx.load::<u8>(23) == Ok(17) {
 //!         let _ = ctx.clone_to(MIRROR.get(), Direction::Egress);
 //!     }
-//!     ctx.next()
+//!     ctx.pass()
 //! }
 //! ```
 //!

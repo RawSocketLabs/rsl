@@ -101,20 +101,22 @@ fn facts(ctx: Context<Syscall>) {
 
 #[inline(always)]
 fn compare(ctx: &Context<Syscall>) -> Checked {
-    let [thread, group, word, text] = ctx.input::<[u64; 4]>();
+    let [thread, group, cgroup, word, text] = ctx.input::<[u64; 5]>();
     check!(pid_tgid() == thread);
     check!(uid() == 0);
     check!(u64::from(gid()) == group);
     check!(command().is(c"init"));
-    check!(cgroup_id() != 0);
-    check!(cgroup_ancestor_id(0).is_some());
+    check!(cgroup_id() == cgroup);
+    check!(some!(cgroup_ancestor_id(0)) == cgroup);
     check!(cgroup_ancestor_id(50).is_none());
     check!(cpu() < 2);
     check!(random() != random());
-    check!(task::<u8>().address() != 0);
+    check!(task::<u8>().address() >> 56 == 0xff);
     let now = monotonic_ns();
-    check!(boot_ns() >= now);
-    check!(tai_ns() != 0);
+    check!(boot_ns() >= now && boot_ns() - now < 1_000_000_000);
+
+    // This clock counts from 1970, and the others from the start.
+    check!(tai_ns() > 1_000_000_000_000_000_000);
     check!(jiffies() != 0);
 
     let word = UserPtr::<u64>::from_address(word);
@@ -126,6 +128,8 @@ fn compare(ctx: &Context<Syscall>) -> Checked {
     let number: Text<8> = good!(text.read_text());
     check!(good!(number.to_i64()) == -12);
     check!(number.to_u64().is_err());
+    let positive = UserPtr::<u8>::from_address(text.address() + 1);
+    check!(good!(good!(positive.read_text::<8>()).to_u64()) == 12);
     print!("rsl %s has %d of %lld%%", number, -7i32, 1u64 << 40);
     print!("rsl plain");
     Ok(())
@@ -172,7 +176,7 @@ fn enter(ctx: &Context<FEntry>) -> Checked {
 
 #[fexit(bpf_fentry_test2)]
 fn result(ctx: Context<FExit>) {
-    let right = ctx.result() == Ok(5) && ctx.argument(1) == Some(3);
+    let right = ctx.result() == 5 && ctx.argument(1) == Some(3);
     done(5, if right { Ok(()) } else { Err(line!().into()) });
 }
 
@@ -222,7 +226,9 @@ fn measure(ctx: &Context<Classifier>) -> Checked {
     check!(ctx.timestamp() == later && ctx.timestamp_type() == 1);
 
     check!(!ctx.mark_congestion());
-    good!(ctx.store(15, &1u8, Checksum::Keep));
+
+    // No checksum in the packet follows, so the device's one has to.
+    good!(ctx.store(15, &1u8, Checksum::Update));
     check!(ctx.mark_congestion());
     check!(good!(ctx.load::<u8>(15)) == 3);
 
@@ -294,13 +300,13 @@ fn rewrite(ctx: &Context<Classifier>) -> Checked {
     let old = good!(ctx.load::<[u8; 4]>(26));
     let new = [10, 1, 2, 3];
     good!(ctx.replace_ip_checksum(24, old, new));
-    good!(ctx.replace_udp_checksum(40, old, new, Covered::Address));
+    good!(ctx.replace_udp_checksum(40, old, new, Covered::Ip4));
     good!(ctx.store(26, &new, Checksum::Keep));
 
     let old = good!(ctx.load::<[u8; 2]>(36));
     let new = 53u16.to_be_bytes();
     good!(ctx.replace_udp_checksum(40, old, new, Covered::Segment));
-    good!(ctx.store(36, &new, Checksum::Update));
+    good!(ctx.store(36, &new, Checksum::Keep));
 
     let time_and_protocol = good!(ctx.load::<[u8; 2]>(22));
     let new = [9, time_and_protocol[1]];
@@ -320,8 +326,17 @@ fn translate6(ctx: Context<Classifier>) -> Verdict<Classifier> {
 fn rewrite6(ctx: &Context<Classifier>) -> Checked {
     let old = good!(ctx.load::<[u8; 16]>(22));
     let new = Ipv6Addr::new(0x2001, 0xdb8, 1, 2, 3, 4, 5, 6).octets();
-    good!(ctx.replace_tcp_checksum(70, old, new, Covered::Address));
+    good!(ctx.replace_tcp_checksum(70, old, new, Covered::Ip6));
     good!(ctx.store(22, &new, Checksum::Keep));
+
+    // Change only two and four bytes of the destination.
+    let old = good!(ctx.load::<[u8; 2]>(38));
+    good!(ctx.replace_tcp_checksum(70, old, [0x20, 2], Covered::Ip6));
+    good!(ctx.store(38, &[0x20u8, 2], Checksum::Keep));
+    let old = good!(ctx.load::<[u8; 4]>(50));
+    good!(ctx.replace_tcp_checksum(70, old, [5, 6, 7, 8], Covered::Ip6));
+    good!(ctx.store(50, &[5u8, 6, 7, 8], Checksum::Keep));
+
     let old = good!(ctx.load::<[u8; 4]>(58));
     good!(ctx.replace_tcp_checksum(70, old, [1, 2, 3, 4], Covered::Segment));
     good!(ctx.store(58, &[1u8, 2, 3, 4], Checksum::Keep));
@@ -387,19 +402,28 @@ fn way(ctx: &Context<Classifier>) -> Checked {
     check!(next.destination_mac == NEIGHBOR);
     check!(next.source_mac != [0; 6]);
 
-    let bare = good!(ctx.route(&query.without_neighbor().ports(17, 1, 2)));
+    let ports = query.ports(17, 1, 2);
+
+    // SAFETY: The query starts with these bytes of struct bpf_fib_lookup.
+    let start = unsafe { (&raw const ports).cast::<[u8; 6]>().read() };
+    check!(start == [2, 17, 0, 1, 0, 2]);
+    let bare = good!(ctx.route(&ports.without_neighbor()));
     check!(bare.ifindex == interface && bare.destination_mac == [0; 6]);
 
     // Nobody answers for this address, and nothing so long fits.
     let absent = RouteQuery::new(HERE, Ipv4Addr::new(10, 1, 0, 9), interface);
     check!(ctx.route(&absent.output()) == Err(7));
     check!(ctx.route(&query.length(9000)) == Err(8));
-    let nowhere = RouteQuery::new(
-        LOCAL6,
-        Ipv6Addr::new(0x2001, 0xdb8, 0, 0, 0, 0, 0, 1),
-        interface,
-    );
-    check!(ctx.route(&nowhere).is_err());
+
+    // The first network has a route but nobody at this address, and the
+    // second one has no route.
+    let here = Ipv6Addr::new(0xfd00, 0, 0, 0, 0, 0, 0, 1);
+    let absent = Ipv6Addr::new(0xfd00, 0, 0, 0, 0, 0, 0, 9);
+    let absent = RouteQuery::new(here, absent, interface).output();
+    check!(ctx.route(&absent) == Err(7));
+    let nowhere = Ipv6Addr::new(0x2001, 0xdb8, 0, 0, 0, 0, 0, 1);
+    let nowhere = RouteQuery::new(here, nowhere, interface).output();
+    check!(ctx.route(&nowhere) == Err(4));
     Ok(())
 }
 
@@ -430,18 +454,69 @@ fn redirect_route(ctx: Context<RouteTransmit>) -> Verdict<RouteTransmit> {
     ctx.redirect(LOOPBACK, Direction::Egress)
 }
 
-/// Send a datagram for port 5003 to the neighbor, through the interface that
-/// its payload names.
+/// Send a datagram through the interface that its payload names, in the way
+/// that its port selects.
 #[tcx_ingress]
 fn forward(ctx: Context<TcxIngress>) -> Verdict<TcxIngress> {
-    if ctx.load(36) != Ok(5003u16.to_be_bytes()) {
-        return ctx.pass();
-    }
-    let Ok(interface) = ctx.load::<u32>(42) else {
+    let (Ok(port), Ok(interface)) = (ctx.load(36), ctx.load::<u32>(42)) else {
         return ctx.pass();
     };
-    done(18, Ok(()));
-    ctx.redirect_neighbor(interface, Some(IpAddr::V4(THERE)))
+    let port = u16::from_be_bytes(port);
+    if !(5003..=5008).contains(&port) {
+        return ctx.pass();
+    }
+    let checked = match port {
+        5004 => readdress(&ctx),
+        5008 => ctx
+            .clone_to(interface, Direction::Ingress)
+            .map_err(|_| line!().into()),
+        _ => Ok(()),
+    };
+    done(18, checked);
+    match port {
+        5003 => ctx.redirect_neighbor(interface, Some(IpAddr::V4(THERE))),
+        5004 => ctx.redirect_neighbor(interface, None),
+        5005 => ctx.redirect_neighbor(interface, Some(IpAddr::V6(EVERYBODY))),
+        5006 => ctx.redirect(interface, Direction::Egress),
+        5007 => ctx.redirect(interface, Direction::Ingress),
+        _ => ctx.drop(),
+    }
+}
+
+/// All machines on a link. Linux knows the link address for this one.
+const EVERYBODY: Ipv6Addr = Ipv6Addr::new(0xff02, 0, 0, 0, 0, 0, 0, 1);
+
+/// Linux looks up the route for the addresses in the packet.
+#[inline(always)]
+fn readdress(ctx: &Context<TcxIngress>) -> Checked {
+    for (at, new) in [(26, HERE), (30, THERE)] {
+        let old = good!(ctx.load::<[u8; 4]>(at));
+        good!(ctx.replace_ip_checksum(24, old, new.octets()));
+        good!(ctx.store(at, &new.octets(), Checksum::Keep));
+    }
+    Ok(())
+}
+
+/// See at which end of the pair a datagram arrives, and for whom.
+#[tcx_ingress]
+fn arrived(ctx: Context<TcxIngress>) -> Verdict<TcxIngress> {
+    let (Ok(port), Ok(interface)) = (ctx.load(36), ctx.load::<u32>(42)) else {
+        return ctx.pass();
+    };
+    let Ok([first, .., last]) = ctx.load::<[u8; 6]>(0) else {
+        return ctx.pass();
+    };
+    let port = u16::from_be_bytes(port);
+    if (5003..=5008).contains(&port) {
+        let slot = if ctx.ingress_ifindex() == interface {
+            37
+        } else {
+            38
+        };
+        let mac = u64::from(first) << 8 | u64::from(last);
+        note(slot, mac << 16 | u64::from(port));
+    }
+    ctx.drop()
 }
 
 /// Give a datagram for port 5002 to the socket on port 5001.

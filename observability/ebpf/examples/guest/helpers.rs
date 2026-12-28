@@ -6,6 +6,7 @@ use std::io::{self, Read, Write};
 use std::net::{Ipv4Addr, Ipv6Addr, SocketAddr, TcpListener, TcpStream, UdpSocket};
 use std::num::NonZeroU32;
 use std::os::fd::{AsFd, AsRawFd};
+use std::os::unix::fs::MetadataExt;
 use std::path::Path;
 use std::time::Duration;
 
@@ -69,6 +70,31 @@ impl App {
         Ok((code, data))
     }
 
+    /// Run a packet program again, as if a device had computed the sum of the
+    /// whole packet. Linux fails if that sum is wrong afterwards.
+    fn summed(&self, name: &str, frame: &[u8]) -> Result<()> {
+        const TEST_RUN: libc::c_int = 10;
+        const CHECKSUM_COMPLETE: u64 = 1 << 2;
+        let program = self.object.program(name).ok_or("missing program")?;
+        let mut attributes = [0u64; 10];
+        attributes[0] = u64::try_from(program.fd()?.as_fd().as_raw_fd())?;
+        attributes[1] = u64::try_from(frame.len())?;
+        attributes[2] = frame.as_ptr().expose_provenance() as u64;
+        attributes[8] = CHECKSUM_COMPLETE;
+
+        // SAFETY: BPF_PROG_TEST_RUN reads this initialized prefix of bpf_attr
+        // and the live frame, and writes numbers into the prefix.
+        let status = unsafe {
+            let size = size_of_val(&attributes);
+            libc::syscall(libc::SYS_bpf, TEST_RUN, attributes.as_mut_ptr(), size)
+        };
+        if status != 0 {
+            let error = io::Error::last_os_error();
+            return Err(format!("sum of the packet after {name}: {error}").into());
+        }
+        Ok(())
+    }
+
     fn install(&mut self, hook: Hook<'_>, name: &str) -> Result<Link> {
         hook.install(&mut self.object, name)
             .map_err(|error| format!("installing {name}: {error}").into())
@@ -81,6 +107,7 @@ pub(super) fn run() -> Result<()> {
 
     // Without this, a route lookup fails before it looks at any route.
     fs::write("/proc/sys/net/ipv4/ip_forward", "1")?;
+    fs::write("/proc/sys/net/ipv6/conf/all/forwarding", "1")?;
     let bytes = fs::read("/helpers.o")?;
     let mut object = Image::parse(&bytes)?.bind(&Globals::default())?.load()?;
     let notes = Notes::take(&mut object)?;
@@ -111,6 +138,7 @@ fn direct(app: &mut App) -> Result<()> {
     let input = [
         u64::from(std::process::id()) << 32 | thread,
         7,
+        fs::metadata("/sys/fs/cgroup")?.ino(),
         (&raw mut word).expose_provenance() as u64,
         text.as_ptr().expose_provenance() as u64,
     ];
@@ -261,6 +289,7 @@ fn frames(app: &mut App) -> Result<()> {
     let before = sent()?;
     app.frame("packet", 8, &frame)?;
     assert_eq!(sent()?, before + 1, "one clone leaves");
+    app.summed("packet", &frame)?;
     app.frame("shape", 9, &frame)?;
 
     let (_, changed) = app.frame("translate", 10, &frame)?;
@@ -268,6 +297,7 @@ fn frames(app: &mut App) -> Result<()> {
     assert_eq!(changed[36..38], [0, 53]);
     assert_eq!(changed[22], 9);
     assert_eq!(sums(&changed), (0, 0), "{changed:?}");
+    app.summed("translate", &frame)?;
 
     let mut frame6 = [0; 80];
     frame6[12..22].copy_from_slice(&[0x86, 0xdd, 0x60, 0, 0, 0, 0, 26, 6, 64]);
@@ -280,7 +310,10 @@ fn frames(app: &mut App) -> Result<()> {
     let (_, changed) = app.frame("translate6", 11, &frame6)?;
     assert_eq!(changed[22..26], [0x20, 1, 0x0d, 0xb8]);
     assert_eq!(changed[58..62], [1, 2, 3, 4]);
+    assert_eq!(changed[38..40], [0x20, 2]);
+    assert_eq!(changed[50..54], [5, 6, 7, 8]);
     assert_eq!(sum6(&changed), 0, "{changed:?}");
+    app.summed("translate6", &frame6)?;
 
     // TC_ACT_REDIRECT and XDP_REDIRECT.
     for (name, slot) in [
@@ -487,12 +520,33 @@ fn routes(app: &mut App, loopback: NonZeroU32) -> Result<()> {
         .filter(|name| name.starts_with("veth"))
         .max()
         .ok_or("missing the other end")?;
-    enable(&std::ffi::CString::new(other.as_str())?)?;
+    let there = enable(&std::ffi::CString::new(other)?)?;
+
+    // Linux adds the IPv6 address and its route a moment later.
+    let ready = || fs::read_to_string("/proc/net/if_inet6").map(|all| all.contains("rslroute"));
+    for _ in 0..100 {
+        if ready()? {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    assert!(ready()?, "no IPv6 address");
     let control = UdpSocket::bind((LOCAL, 0))?;
     let fd = control.as_raw_fd();
+    let six = UdpSocket::bind((Ipv6Addr::LOCALHOST, 0))?;
+    let address6 = libc::in6_ifreq {
+        ifr6_addr: libc::in6_addr {
+            s6_addr: Ipv6Addr::new(0xfd00, 0, 0, 0, 0, 0, 0, 1).octets(),
+        },
+        ifr6_prefixlen: 64,
+        ifr6_ifindex: i32::try_from(here.get())?,
+    };
 
     // SAFETY: Each request reads one complete, initialized structure.
     unsafe {
+        if libc::ioctl(six.as_raw_fd(), libc::SIOCSIFADDR as _, &raw const address6) != 0 {
+            return Err(io::Error::last_os_error().into());
+        }
         let mut interface = request(c"rslroute")?;
         interface.ifr_ifru.ifru_addr = address(Ipv4Addr::new(10, 1, 0, 1));
         if libc::ioctl(fd, libc::SIOCSIFADDR as _, &raw const interface) != 0 {
@@ -522,16 +576,43 @@ fn routes(app: &mut App, loopback: NonZeroU32) -> Result<()> {
     frame[42..46].copy_from_slice(&here.get().to_ne_bytes());
     app.frame("route", 13, &frame)?;
 
-    let received = || -> Result<u64> {
-        let packets = fs::read_to_string(format!("/sys/class/net/{other}/statistics/rx_packets"))?;
-        Ok(packets.trim().parse()?)
-    };
     let link = app.install(Hook::Tcx(loopback), "forward")?;
-    let before = received()?;
-    control.send_to(&here.get().to_ne_bytes(), (LOCAL, 5003))?;
-    std::thread::sleep(Duration::from_millis(20));
-    drop(link);
-    app.passed("forward", 18, 1)?;
-    assert!(received()? > before, "nothing reached the neighbor");
+    let near = Hook::Tcx(here);
+    let ends = [
+        app.install(near, "arrived")?,
+        Hook::Tcx(there).attach(app.object.program("arrived").ok_or("missing arrived")?)?,
+    ];
+
+    // The way, the end where a datagram arrives, and the first and last byte
+    // of the link address that it carries. Loopback frames have zeros.
+    for (sent, (port, slot, mac)) in [
+        (5003, 38, 0x0202),
+        (5004, 38, 0x0202),
+        (5005, 38, 0x3301),
+        (5006, 38, 0),
+        (5007, 37, 0),
+        (5008, 37, 0),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let before = [app.notes.count(37)?, app.notes.count(38)?];
+        control.send_to(&here.get().to_ne_bytes(), (LOCAL, port))?;
+        std::thread::sleep(Duration::from_millis(20));
+        app.passed(&format!("forward to port {port}"), 18, sent as u64 + 1)?;
+        let mut after = before;
+        after[slot as usize - 37] += 1;
+        assert_eq!(
+            [app.notes.count(37)?, app.notes.count(38)?],
+            after,
+            "{port}"
+        );
+        assert_eq!(
+            app.notes.value(slot)?,
+            mac << 16 | u64::from(port),
+            "{port}"
+        );
+    }
+    drop((link, ends));
     Ok(())
 }

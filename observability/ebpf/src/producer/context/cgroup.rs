@@ -13,6 +13,9 @@ macro_rules! refusals {
         impl Context<'_, $kind> {
             /// Make the call fail with this error, such as 111 for
             /// `ECONNREFUSED`. A number that is not an error means `EPERM`.
+            ///
+            /// Linux refuses this in the `recvmsg`, `getpeername` and
+            /// `getsockname` programs, which cannot make a call fail.
             #[inline(always)]
             pub fn deny_with(&self, errno: u16) -> Verdict<$kind> {
                 // SAFETY: The helper takes a number and always succeeds.

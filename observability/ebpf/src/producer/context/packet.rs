@@ -55,8 +55,13 @@ pub enum Checksum {
 /// What a TCP or UDP checksum covers at the place of a change.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Covered {
-    /// An IP address or another part of the pseudo header.
-    Address,
+    /// An IPv4 address or another part of the pseudo header. Also call
+    /// [`SkBuff::replace_ip_checksum`] for the address.
+    Ip4,
+
+    /// An IPv6 address or another part of the pseudo header. Linux before
+    /// 6.16 answers -22 (`EINVAL`).
+    Ip6,
 
     /// A port or another part of the segment itself.
     Segment,
@@ -72,9 +77,33 @@ const fn word<const N: usize>(bytes: [u8; N]) -> u64 {
     }
 }
 
+/// A field of up to 16 bytes with zeros after it.
+#[allow(clippy::cast_possible_truncation)]
+#[inline(always)]
+fn padded<const N: usize>(bytes: [u8; N]) -> [u32; 4] {
+    if N == 2 {
+        [word(bytes) as u32, 0, 0, 0]
+    } else {
+        words(&bytes)
+    }
+}
+
 /// Every change of a packet can move its bytes. Read a value again after one.
 /// The offsets start at the first byte that the program sees, which is the
 /// link header or, for example at a route, the network header.
+///
+/// The verifier refuses a program that calls a method which its kind does not
+/// have. In Linux 7.3 the traffic control programs have all but `cgroup_id`
+/// on ingress, and the others have these:
+///
+/// | Program | Methods |
+/// |---|---|
+/// | `socket` | `load`, `load_from`, cookies, `socket_uid` |
+/// | `cgroup_ingress`, `cgroup_egress` | The same, `cgroup_id`, `mark_congestion`, `find_tcp`, `find_udp` |
+/// | `sk_skb_*` | `load`, `store`, `pull`, `resize`, `grow_front`, `adjust_room`, `socket_cookie`, `socket_uid`, `find_tcp`, `find_udp` |
+/// | `flow_dissector` | `load` |
+/// | `lwt_in`, `lwt_out`, `lwt_seg6local` | `load`, `pull`, `flow_hash` |
+/// | `lwt_xmit` | The same, `store`, `resize`, `grow_front`, checksums, `invalidate_hash`, `clone_to` |
 impl SkBuff<'_> {
     /// Copy a value out of the packet, also from a part that
     /// [`read`](Self::read) does not reach.
@@ -244,13 +273,17 @@ impl SkBuff<'_> {
     ) -> Result<(), i64> {
         const { assert!(N == 2 || N == 4 || N == 16, "give two, four or 16 bytes") };
         let flags = match covered {
-            Covered::Address => flags | 0x10,
+            Covered::Ip4 => flags | 0x10,
+            Covered::Ip6 => flags | 0x90,
             Covered::Segment => flags,
         };
 
-        // An address of 16 bytes goes in as a difference, whose size is zero.
-        let (from, to, size) = if N == 16 {
-            let (mut old, mut new) = (words(&old), words(&new));
+        // A difference has the size zero. It is needed for 16 bytes, and for
+        // any part of an IPv6 address, because only then does Linux keep the
+        // sum that the device computed. That one does not change, since the
+        // address and the checksum are both part of it.
+        let (from, to, size) = if N == 16 || covered == Covered::Ip6 {
+            let (mut old, mut new) = (padded(old), padded(new));
 
             // SAFETY: The helper reads the 16 bytes of both arrays.
             let difference =
@@ -374,7 +407,7 @@ impl SkBuff<'_> {
     }
 
     /// Set the congestion mark in the IP header. Returns false if the sender
-    /// did not permit one.
+    /// did not permit one, or if Linux cannot change the header.
     #[inline(always)]
     #[must_use = "drop the packet if it cannot carry the mark"]
     pub fn mark_congestion(&self) -> bool {
@@ -591,7 +624,7 @@ macro_rules! redirects {
 
 redirects!(interface: TcxIngress TcxEgress Netkit Classifier Action RouteTransmit);
 redirects!(neighbor: TcxIngress TcxEgress Netkit Classifier Action);
-redirects!(peer: TcxIngress Netkit Classifier Action);
+redirects!(peer: TcxIngress Classifier Action);
 
 impl Context<'_, Xdp> {
     /// Send the packet out of another interface.
@@ -748,6 +781,10 @@ macro_rules! questions {
 
             /// Would the packet fit through an interface after a change of its
             /// length by `delta` bytes?
+            ///
+            /// The answer can be wrong for a packet in several parts. XDP
+            /// counts only the first part. A segment that Linux has yet to
+            /// split (`gso_size` is not zero) always fits.
             ///
             /// # Errors
             ///

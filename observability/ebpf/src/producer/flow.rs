@@ -8,9 +8,10 @@ use super::raw;
 /// Run a closure for the numbers from zero up to `times`, until it breaks.
 /// Returns how often it ran.
 ///
-/// The verifier checks an ordinary loop once for each turn, which limits its
-/// length. It checks this closure once in all. Use it for long loops and for
-/// those with a limit that is known only at run time.
+/// The verifier follows an ordinary loop turn by turn, which limits its
+/// length. Its work for this closure does not grow with the number of turns.
+/// Use it for long loops and for those with a limit that is known only at run
+/// time.
 ///
 /// ```ignore
 /// let mut sum = 0u64;
