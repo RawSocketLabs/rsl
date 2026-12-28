@@ -5,7 +5,7 @@ use std::collections::BTreeMap;
 use media_isobmff::Atom;
 use media_matroska::{Element, Id};
 
-use crate::Caveat;
+use crate::{Caveat, OggFault};
 
 /// How much of a file was read.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -52,6 +52,17 @@ pub enum Note {
 
         /// How many there are.
         count: u64,
+    },
+
+    /// More files follow the first in this one, as Ogg allows. Nothing of them is read, and how long the first lasts is
+    /// not known.
+    MoreFiles,
+
+    /// A track of an Ogg file does not say that it ends where it does. So it is if a recording or download was cut off,
+    /// or if the last page is damaged. Some programs never say it.
+    NoEnd {
+        /// The track.
+        track: u32,
     },
 
     /// More bytes follow the end of the file proper.
@@ -103,6 +114,16 @@ pub enum Fault {
     /// In a WAV file.
     #[error(transparent)]
     Wav(#[from] media_wav::Error),
+
+    /// In an Ogg file.
+    #[error("byte {at}: {kind}")]
+    Ogg {
+        /// Offset of the page or packet, or whatever else is damaged.
+        at: u64,
+
+        /// What is wrong with it.
+        kind: OggFault,
+    },
 }
 
 /// Damaged things to keep, and names of things that were not read. A file can be made to have millions.
@@ -134,6 +155,10 @@ impl Notes {
         } else {
             self.more += 1;
         }
+    }
+
+    pub(crate) fn ogg(&mut self, at: u64, kind: OggFault) {
+        self.damaged(Fault::Ogg { at, kind });
     }
 
     pub(crate) fn first_damage(&self) -> Option<&Fault> {

@@ -148,6 +148,7 @@ xml = { path = "codecs/xml", version = "0.1.0", default-features = false }
 media = { path = "media/media", version = "0.1.0" }
 media-flac = { path = "media/codecs/flac", version = "0.1.0" }
 media-isobmff = { path = "media/containers/isobmff", version = "0.1.0" }
+media-ogg = { path = "media/containers/ogg", version = "0.1.0" }
 media-opus = { path = "media/codecs/opus", version = "0.1.0" }
 media-matroska = { path = "media/containers/matroska", version = "0.1.0" }
 media-types = { path = "media/types", version = "0.1.0" }

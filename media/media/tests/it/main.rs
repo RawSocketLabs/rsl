@@ -13,6 +13,7 @@ mod flac;
 mod flac_file;
 mod in_fragments;
 mod movie;
+mod ogg;
 mod opus_to_wav;
 mod pipe;
 mod plan;

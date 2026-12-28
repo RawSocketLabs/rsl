@@ -3,6 +3,8 @@
 use std::io::{self, Read, Seek, SeekFrom};
 use std::ops::Range;
 
+use media_types::Payload;
+
 use crate::ErrorKind;
 use crate::origin::Reading;
 use crate::output::Output;
@@ -70,6 +72,20 @@ impl<'a> Input<'a> {
         }
         let index = |at: u64| usize::try_from(at - self.at).expect("it is in memory");
         Ok(&self.bytes[index(range.start)..index(range.end)])
+    }
+
+    /// The first `most` bytes of a packet that is within the file, or all of it if it has fewer.
+    pub(crate) fn start_of(&mut self, packet: &Payload, most: u64) -> io::Result<Vec<u8>> {
+        let mut start = Vec::new();
+        for piece in packet.ranges() {
+            let left = most - start.len() as u64;
+            if left == 0 {
+                break;
+            }
+            let end = piece.end.min(piece.start.saturating_add(left));
+            start.extend_from_slice(self.get(piece.start..end)?);
+        }
+        Ok(start)
     }
 
     /// What is in memory from `at` on.

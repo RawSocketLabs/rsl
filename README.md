@@ -36,7 +36,7 @@ no cross-repo version pinning to keep in sync.
   with correction reports rather than a misleading lossless-transform abstraction.
 - **`rfus`** (`types/rfus`) — RF frequency / sample-rate / scan-target parsing.
 - **`uri`** (`types/uri`) — URI encodings; so far, percent-encoding of form and query data.
-- **`media`** (`media/media`) — opens MP4, MOV, Matroska, WebM, FLAC and WAV files and describes them in the same
+- **`media`** (`media/media`) — opens MP4, MOV, Matroska, WebM, Ogg, FLAC and WAV files and describes them in the same
   terms, saying what is damaged and what was not read. Remuxes them and takes out tracks without
   coding anything anew, cuts them to a range of time, and turns MP4 and Matroska files into each other.
   Converts FLAC and WAV files, and tracks of FLAC, Opus and PCM, to WAV and FLAC. The crates after the next are what it is built on.

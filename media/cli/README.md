@@ -1,8 +1,8 @@
 # rmedia
 
-Works with media files from the command line. It says what is in MP4, QuickTime, Matroska, WebM, FLAC and
-WAV files, makes new files from parts of them without coding anything anew, and turns FLAC, Opus and WAV into WAV and
-FLAC.
+Works with media files from the command line. It says what is in MP4, QuickTime, Matroska, WebM, Ogg, FLAC
+and WAV files, makes new files from parts of them without coding anything anew, and turns FLAC, Opus and WAV into WAV
+and FLAC.
 
 ```sh
 cargo install --path media/cli
@@ -221,7 +221,7 @@ more than about two milliseconds.
 - Make a QuickTime file of any other kind, an MP4 file of a QuickTime file, or a WebM file of a Matroska file.
 - Copy tags, chapters or subtitles into another kind of file.
 - Convert anything but FLAC, Opus and PCM with whole numbers, or into anything but WAV and FLAC.
-- Open Ogg files, such as `.opus`.
+- Make anything of Ogg files, such as `.opus` and `.ogg`. `inspect` says what is in them.
 - Copy a FLAC or WAV file into one of another kind.
 - Keep tags and cover pictures in what `convert` makes.
 - Encrypted tracks, tracks whose frames are in other files, and old QuickTime sound that comes in groups of
@@ -448,12 +448,12 @@ and words where a field holds one of a few.
 | Of the file | |
 |---|---|
 | `path` | As given, with U+FFFD for what is not Unicode. `null` for what comes through a pipe. |
-| `format` | `MP4`, `QuickTime`, `Matroska`, `WebM`, `FLAC` or `WAV`, by its contents. |
+| `format` | `MP4`, `QuickTime`, `Matroska`, `WebM`, `Ogg`, `FLAC` or `WAV`, by its contents. |
 | `fragmented` | Whether its samples may come in fragments. `null` for all but MP4 and QuickTime. |
 | `size` | In bytes. |
 | `length` | How long it plays. |
 | `tracks` | In the order of the file. |
-| `coverage` | How far it was read. `read` is `whole`, `up_to_frames` (Matroska, WebM and FLAC, `at` the first of them) or `stopped` (`at` a fault, with the `reason`). |
+| `coverage` | How far it was read. `read` is `whole`, `up_to_frames` (Matroska, WebM, Ogg and FLAC, `at` where the first of them start, or in Ogg soon after) or `stopped` (`at` a fault, with the `reason`). |
 | `notes` | What else there is to know, below. |
 
 | Of a track | |
@@ -486,6 +486,8 @@ what the file only says from what was worked out from its frames.
 | `damaged` | What was left out for it, by its `reason`. `at` is the byte. |
 | `cut_short` | The file ends `missing` bytes before it says it does. |
 | `not_read` | It has `count` things of this `name` that `rmedia` does not read, the first `at` this byte. |
+| `more_files` | More files follow the first in this one, as in recordings of internet radio in Ogg. Only the first is described, without its length. |
+| `no_end` | The `track`, by its index, does not say that it ends where it does: a recording or download that was cut off, or a damaged last page. Only in Ogg. |
 | `trailing` | More bytes follow `at` the end of the file proper. |
 | `more` | `count` more things are damaged or were not read. |
 

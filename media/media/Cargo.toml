@@ -13,6 +13,7 @@ crypto-legacy = { workspace = true }
 media-flac = { workspace = true }
 media-isobmff = { workspace = true }
 media-matroska = { workspace = true }
+media-ogg = { workspace = true }
 media-opus = { workspace = true }
 media-types = { workspace = true }
 media-wav = { workspace = true }

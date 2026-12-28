@@ -92,6 +92,9 @@ codecs! {
     /// Vorbis.
     Vorbis = "Vorbis";
 
+    /// Speex, a speech codec that Opus replaced.
+    Speex = "Speex";
+
     /// FLAC.
     Flac = "FLAC";
 

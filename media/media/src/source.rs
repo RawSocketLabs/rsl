@@ -9,7 +9,9 @@ use media_isobmff::Reader;
 use crate::input::Input;
 use crate::note::Notes;
 use crate::origin::{Origin, Spool};
-use crate::{Action, Coverage, Error, ErrorKind, Flac, Length, Matroska, Mp4, Note, Track, Wav};
+use crate::{
+    Action, Coverage, Error, ErrorKind, Flac, Length, Matroska, Mp4, Note, Ogg, Track, Wav,
+};
 
 /// How every Matroska file starts: the ID of its EBML header.
 const EBML: [u8; 4] = [0x1A, 0x45, 0xDF, 0xA3];
@@ -51,7 +53,8 @@ pub fn open(path: impl AsRef<Path>) -> Result<Source, Error> {
 /// A program that fails halfway ends its pipe just as one that is done does. The file is then damaged at its end,
 /// which [`Source::coverage`], [`Source::notes`] and [`Caveat::Damaged`](crate::Caveat::Damaged) say. Only a file with
 /// fragments, or a live recording in Matroska, that ends right after a fragment or a cluster looks whole, and so
-/// does a WAV file that does not say how long it is, as those that were written into a pipe do not. Of a FLAC file,
+/// does a WAV file that does not say how long it is, as those that were written into a pipe do not. In an Ogg file,
+/// [`OggStream::end`](crate::OggStream::end) says whether the last page there is meant to be the last. Of a FLAC file,
 /// only [`Source::convert`] finds out, as nothing else reads its frames. Even that can't if the file does not say how
 /// long it is and ends right after a frame.
 ///
@@ -117,6 +120,9 @@ pub enum Stored {
 
     /// A WAV file.
     Wav(Wav),
+
+    /// An Ogg file.
+    Ogg(Ogg),
 }
 
 /// What kind of file it is.
@@ -146,6 +152,9 @@ pub enum Format {
 
     /// WAV. That includes RF64 and BW64, for files of more than 4 GiB: [`Wav::signature`] tells them apart.
     Wav,
+
+    /// Ogg, mostly named `.opus` or `.ogg`, by what is in it.
+    Ogg,
 }
 
 impl fmt::Display for Format {
@@ -157,6 +166,7 @@ impl fmt::Display for Format {
             Self::WebM => "WebM",
             Self::Flac => "FLAC",
             Self::Wav => "WAV",
+            Self::Ogg => "Ogg",
         })
     }
 }
@@ -173,6 +183,7 @@ impl Source {
         start.starts_with(&EBML)
             || Flac::may_start_with(start)
             || Wav::may_start_with(start)
+            || Ogg::may_start_with(start)
             || Reader::new().read(0, start).is_ok()
     }
 
@@ -187,6 +198,9 @@ impl Source {
         } else if Wav::may_start_with(&input.bytes) {
             let (stored, coverage) = Wav::read(&mut input, &mut notes)?;
             (Stored::Wav(stored), coverage)
+        } else if Ogg::may_start_with(&input.bytes) {
+            let (stored, coverage) = Ogg::read(&mut input, &mut notes)?;
+            (Stored::Ogg(stored), coverage)
         } else if input.len < Self::SMALLEST {
             return Err(ErrorKind::UnknownFormat);
         } else {
@@ -198,10 +212,12 @@ impl Source {
             Stored::Matroska(stored) => stored.describe(),
             Stored::Flac(stored) => vec![stored.describe()],
             Stored::Wav(stored) => vec![stored.describe()],
+            Stored::Ogg(stored) => stored.describe(),
         };
         let length = match &stored {
             Stored::Mp4(_) => Mp4::length(&tracks),
             Stored::Matroska(stored) => stored.length(),
+            Stored::Ogg(_) => Ogg::length(&tracks),
             Stored::Flac(_) | Stored::Wav(_) => tracks.first().and_then(|track| track.length),
         };
         Ok(Self {
@@ -251,6 +267,7 @@ impl Source {
             Stored::Matroska(stored) => stored.format(),
             Stored::Flac(_) => Format::Flac,
             Stored::Wav(_) => Format::Wav,
+            Stored::Ogg(_) => Format::Ogg,
         }
     }
 

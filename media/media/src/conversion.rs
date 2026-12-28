@@ -294,6 +294,7 @@ impl Conversion<Container> {
             Stored::Mp4(stored) => Self::of_mp4(selection, stored, to),
             Stored::Matroska(stored) => Self::of_matroska(selection, stored, to),
             Stored::Wav(stored) => Self::of_wav(selection, stored, to),
+            Stored::Ogg(_) => Err(ErrorKind::OtherFormat(source.format())),
         };
         conversion.map_err(|kind| Error::new(Action::Convert, source.origin().name(), kind))
     }

@@ -251,7 +251,7 @@ impl Damage {
             at: match fault {
                 Fault::Mp4(error) => Some(error.at),
                 Fault::Matroska(error) => Some(error.at),
-                Fault::Flac { at, .. } => Some(*at),
+                Fault::Flac { at, .. } | Fault::Ogg { at, .. } => Some(*at),
                 Fault::Wav(error) => Some(error.at),
                 _ => None,
             },
@@ -277,6 +277,12 @@ enum Remark<'a> {
         name: &'a str,
         at: u64,
         count: u64,
+    },
+
+    MoreFiles,
+
+    NoEnd {
+        track: u32,
     },
 
     Trailing {
@@ -305,6 +311,8 @@ impl<'a> Remark<'a> {
                 at: *at,
                 count: *count,
             },
+            Note::MoreFiles => Self::MoreFiles,
+            Note::NoEnd { track } => Self::NoEnd { track: *track },
             Note::Trailing { at } => Self::Trailing { at: *at },
             Note::More { count } => Self::More { count: *count },
             note => Self::Other {

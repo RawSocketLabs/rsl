@@ -95,6 +95,13 @@ impl Source {
                         write!(not_read, " and {} more", count - 1)?;
                     }
                 }
+                Note::MoreFiles => {
+                    writeln!(f, "not read: all files after the first in this one")?;
+                }
+                Note::NoEnd { track } => writeln!(
+                    f,
+                    "no end: track {track} does not say that it ends where it does, so some may be missing"
+                )?,
                 Note::Trailing { at } => {
                     writeln!(
                         f,

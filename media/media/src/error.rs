@@ -7,11 +7,12 @@ use std::{fmt, io};
 use media_flac::ErrorKind as FlacFault;
 use media_isobmff::{Code, ErrorKind as Mp4Fault};
 use media_matroska::{ErrorKind as MatroskaFault, Id};
+use media_ogg::ErrorKind as PagesFault;
 use media_wav::{Code as Chunk, ErrorKind as WavFault};
 
 use crate::note::Notes;
 use crate::show::{Plain, Time};
-use crate::{Fault, Format, Kind};
+use crate::{Fault, Format, Kind, OggFault};
 
 /// What can't be done with a file, and why.
 #[derive(Debug, thiserror::Error)]
@@ -89,7 +90,7 @@ pub enum ErrorKind {
     Empty,
 
     /// It does not start as any file does that this crate reads.
-    #[error("it is not an MP4, QuickTime, Matroska, WebM, FLAC or WAV file")]
+    #[error("it is not an MP4, QuickTime, Matroska, WebM, Ogg, FLAC or WAV file")]
     UnknownFormat,
 
     /// It ends before its tracks are listed, or never lists them.
@@ -187,6 +188,7 @@ pub enum ErrorKind {
         Format::Matroska => "from Matroska, .mov and .webm can't be made yet",
         Format::WebM => "from WebM, .mov can't be made yet",
         Format::Flac => "from FLAC, only .flac and .wav can be made yet, by converting",
+        Format::Ogg => "from Ogg, nothing can be made yet",
         Format::Wav => "from WAV, only .flac and .wav can be made yet, by converting",
     })]
     OtherFormat(Format),
@@ -352,6 +354,7 @@ impl From<Fault> for ErrorKind {
                 error.kind,
                 WavFault::Truncated | WavFault::Missing(Chunk::FMT)
             ),
+            Fault::Ogg { kind, .. } => *kind == OggFault::Unreadable(PagesFault::NoStream),
         };
         if is_missing {
             Self::NoTrackList(fault)

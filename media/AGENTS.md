@@ -1,7 +1,7 @@
 # media
 
 Containers and codecs for audio and video. So far it has the shared types, reads and copies Matroska
-and MP4, describes files of either and of FLAC and WAV, makes new files from parts of them, and converts
+and MP4, describes files of either and of Ogg, FLAC and WAV, makes new files from parts of them, and converts
 FLAC files, WAV files and tracks of FLAC, Opus or PCM to WAV or FLAC.
 
 > Canonical agent-guidance file; `CLAUDE.md` is a symlink to it. The workspace root
@@ -93,7 +93,7 @@ FLAC files, WAV files and tracks of FLAC, Opus or PCM to WAV or FLAC.
 - `Track` and `Packet` will gain fields, so they are `#[non_exhaustive]` with a `new`. `Edit` and
   `Packing` stay closed, so that a new variant makes every reader and writer handle it.
 - **A container reader does no I/O.** It says which bytes it needs, always from the start of the
-  element it is reading (WAV's keeps the head of a chunk and asks for the rest alone), and works from any window
+  element it is reading (WAV's keeps the head of a chunk and asks for the rest alone, and Ogg's asks for a header before its page), and works from any window
   that holds them. A fault that loses the place in
   the file is a final error. One that spoils a single value, track or block is reported, and
   reading goes on.
@@ -152,7 +152,7 @@ for cuts of them, with blocks that hold their own number. `to_wav.rs` converts F
 builds, whose samples count up, so that each one tells where it belongs. `tracks_to_wav.rs` puts such frames in
 MP4 and Matroska files, and compares the sound with what a small model of the edit list says. `wav.rs` puts
 WAV files down chunk by chunk, and compares the samples of new ones with theirs. `to_flac.rs` compares FLAC files with
-WAV files made of the same sources. `opus_to_wav.rs` puts the clips of `media-opus` into MP4 and WebM files, and
+WAV files made of the same sources. `ogg.rs` puts Ogg files down page by page. `opus_to_wav.rs` puts the clips of `media-opus` into MP4 and WebM files, and
 compares what they are converted to with what libopus made of them.
 
 Run: `cargo test -p media-types -p media-matroska -p media-isobmff -p media-wav -p media-ogg -p media-flac -p media-opus -p media -p media-cli`. To add a clip, or to check the dumps, the

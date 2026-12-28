@@ -8,11 +8,13 @@ use media::{Coverage, ErrorKind, Fault, Note};
 use crate::clip::{Clip, atom, entry, matroska, words};
 
 /// The atoms or elements that hold the tracks end here.
-const TRACKS_END: [(&str, usize); 4] = [
+const TRACKS_END: [(&str, usize); 5] = [
     ("talk.mp4", 13_782),
     ("talk.frag.mp4", 1278),
     ("talk.mkv", 509),
     ("tone.mp3.mp4", 5066),
+    // Its first page.
+    ("talk.opus", 47),
 ];
 
 #[test]

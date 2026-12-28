@@ -637,6 +637,49 @@ fn a_flac_file_as_json() {
 }
 
 #[test]
+fn an_ogg_file_as_json() {
+    let json = report("talk.opus");
+    assert_eq!(
+        (&json["format"], &json["fragmented"]),
+        (&json!("Ogg"), &Value::Null)
+    );
+    assert_eq!(json["coverage"]["read"], "up_to_frames");
+    assert_eq!(json["length"]["declared"], true);
+    assert_eq!(json["length"]["seconds"], 2.0);
+    let setup = &json["tracks"][0]["setups"][0];
+    assert_eq!(
+        (&setup["codec"], &setup["codec_string"]),
+        (&json!("Opus"), &json!("opus"))
+    );
+    let tags = json!({"note": "not_read", "name": "OpusTags", "at": 75, "count": 1});
+    assert_eq!(json["notes"], json!([&tags]));
+
+    // Damaged where its tags are, and with the same file once more behind it.
+    let folder = folder(&["talk.opus"]);
+    let path = folder.path().join("talk.opus");
+    let whole = fs::read(&path).expect("read");
+    let mut bytes = [&whole[..], &whole].concat();
+    bytes[80] ^= 1;
+    fs::write(&path, bytes).expect("written");
+    let json = report(path.to_str().expect("text"));
+    assert_eq!(json["length"], Value::Null);
+    let [damage, more] = &json["notes"].as_array().expect("a list")[..] else {
+        panic!("{}", json["notes"]);
+    };
+    assert_eq!(
+        (&damage["note"], &damage["at"]),
+        (&json!("damaged"), &json!(47))
+    );
+    assert_eq!(more, &json!({"note": "more_files"}));
+
+    // Without the end of its last page.
+    fs::write(&path, &whole[..whole.len() - 1]).expect("written");
+    let json = report(path.to_str().expect("text"));
+    let expected = json!([{"note": "no_end", "track": 0}, tags]);
+    assert_eq!(json["notes"], expected);
+}
+
+#[test]
 fn a_wav_file_as_json() {
     let folder = folder(&["talk.flac"]);
     run_in(&folder, &["convert", "talk.flac", "talk.wav"]);
@@ -726,7 +769,7 @@ fn damage_is_reported_and_is_no_failure() {
 #[test]
 fn errors_are_one_line_and_an_exit_code() {
     let (out, error, code) = run(&["inspect", "README.md"]);
-    let expected = "rmedia: can't open README.md: it is not an MP4, QuickTime, Matroska, WebM, FLAC or WAV file\n";
+    let expected = "rmedia: can't open README.md: it is not an MP4, QuickTime, Matroska, WebM, Ogg, FLAC or WAV file\n";
     assert_eq!(
         (out.as_str(), error.as_str(), code),
         ("", expected, Some(1))
