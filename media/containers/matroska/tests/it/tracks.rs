@@ -2,7 +2,7 @@
 
 use std::slice;
 
-use media_matroska::{ErrorKind, Id, Kind, Language, Track};
+use media_matroska::{Addition, ErrorKind, Id, Kind, Language, Track};
 use media_types::Packing;
 
 use crate::build::*;
@@ -132,6 +132,33 @@ fn elements_inside_that_are_not_read_are_listed() {
     let (track, _) = read(bytes![el(Id::PREV_SIZE, "?"), el(Id::VIDEO, size)]);
     let other: Vec<_> = track.other.iter().map(|element| element.id).collect();
     assert_eq!(other, [Id::PREV_SIZE, Id::POSITION]);
+}
+
+/// The numbers of the elements are those of RFC 9559 section 5.1.4.1.17.
+#[test]
+fn additions_are_read_in_order() {
+    let (track, faults) = read(bytes![
+        b"\x41\xE4\x8E\x41\xE7\x84dvcC\x41\xED\x84\x01\x00\x10\x11",
+        b"\x41\xE4\x8D\x41\xE7\x81\x04\x41\xF0\x81\x04\x41\xA4\x82HD",
+        b"\x41\xE4\x80",
+    ]);
+    assert_eq!((faults, track.other), (vec![], vec![]));
+    let mut dolby = Addition::default();
+    dolby.kind = 0x6476_6343;
+    dolby.data = Some(vec![1, 0, 0x10, 0x11]);
+    let mut beside = Addition::default();
+    (beside.kind, beside.id) = (4, Some(4));
+    beside.name = Some("HD".into());
+    assert_eq!(track.additions, [dolby, beside, Addition::default()]);
+
+    // A fault in one spoils that value only.
+    let twice = bytes![
+        uint(Id::BLOCK_ADD_ID_TYPE, 1),
+        uint(Id::BLOCK_ADD_ID_TYPE, 2)
+    ];
+    let (track, faults) = read(el(Id::BLOCK_ADDITION_MAPPING, twice));
+    assert_eq!(faults, [ErrorKind::Duplicate(Id::BLOCK_ADD_ID_TYPE)]);
+    assert_eq!(track.additions[0].kind, 1);
 }
 
 fn encodings(steps: &[Bytes]) -> Bytes {

@@ -100,6 +100,13 @@ pub struct Color {
     /// Which values stand for black and white.
     pub range: ColorRange,
 
+    /// Where the color samples are from left to right, if there are fewer of them than of brightness
+    /// (`ChromaSitingHorz`).
+    pub across: Siting,
+
+    /// Where they are from top to bottom (`ChromaSitingVert`).
+    pub down: Siting,
+
     /// The brightest pixel of all pictures (`MaxCLL`), in candelas per square meter.
     pub max_light: Option<u32>,
 
@@ -133,6 +140,24 @@ pub enum ColorRange {
     ByMatrix,
 
     /// A range this crate has no name for.
+    Other(u64),
+}
+
+/// Where the first color sample is, in one direction.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum Siting {
+    /// The file does not say.
+    #[default]
+    Unspecified,
+
+    /// Where the first sample of brightness is.
+    First,
+
+    /// Halfway between the first two.
+    Half,
+
+    /// A place this crate has no name for.
     Other(u64),
 }
 
@@ -383,6 +408,8 @@ impl Color {
             transfer,
             matrix,
             range,
+            across: Siting::Unspecified,
+            down: Siting::Unspecified,
             max_light: None,
             max_average_light: None,
             gamut: None,
@@ -392,6 +419,7 @@ impl Color {
 
     fn read(color: &Field<'_>, notes: &mut Notes) -> Result<Self, Error> {
         let (mut primaries, mut transfer, mut matrix, mut range) = (None, None, None, None);
+        let (mut across, mut down) = (None, None);
         let (mut light, mut average, mut screen) = (None, None, None);
         for child in color.children() {
             let child = child?;
@@ -404,6 +432,8 @@ impl Color {
                     notes.fill_or_default(&child, &mut matrix, Field::fitting);
                 }
                 Id::RANGE => notes.fill_or_default(&child, &mut range, Field::uint),
+                Id::CHROMA_SITING_HORZ => notes.fill_or_default(&child, &mut across, Field::uint),
+                Id::CHROMA_SITING_VERT => notes.fill_or_default(&child, &mut down, Field::uint),
                 Id::MAX_CLL => notes.fill(&child, &mut light, Field::fitting),
                 Id::MAX_FALL => notes.fill(&child, &mut average, Field::fitting),
                 Id::MASTERING_METADATA => {
@@ -415,6 +445,8 @@ impl Color {
         }
         let (gamut, luminance) = screen.unwrap_or_default();
         Ok(Self {
+            across: across.map_or(Siting::Unspecified, Siting::from),
+            down: down.map_or(Siting::Unspecified, Siting::from),
             max_light: light,
             max_average_light: average,
             gamut,
@@ -470,6 +502,14 @@ impl Color {
         color.uint(Id::RANGE, self.range.into());
         color.uint(Id::TRANSFER_CHARACTERISTICS, self.transfer.into());
         color.uint(Id::PRIMARIES, self.primaries.into());
+        for (id, siting) in [
+            (Id::CHROMA_SITING_HORZ, self.across),
+            (Id::CHROMA_SITING_VERT, self.down),
+        ] {
+            if siting != Siting::Unspecified {
+                color.uint(id, siting.into());
+            }
+        }
         if let Some(light) = self.max_light {
             color.uint(Id::MAX_CLL, light.into());
         }
@@ -513,6 +553,29 @@ impl Gamut {
             blue: [blue_x?, blue_y?],
             white: [white_x?, white_y?],
         })
+    }
+}
+
+impl From<u64> for Siting {
+    /// From the value of a `ChromaSiting` element.
+    fn from(stored: u64) -> Self {
+        match stored {
+            0 => Self::Unspecified,
+            1 => Self::First,
+            2 => Self::Half,
+            other => Self::Other(other),
+        }
+    }
+}
+
+impl From<Siting> for u64 {
+    fn from(siting: Siting) -> Self {
+        match siting {
+            Siting::Unspecified => 0,
+            Siting::First => 1,
+            Siting::Half => 2,
+            Siting::Other(stored) => stored,
+        }
     }
 }
 

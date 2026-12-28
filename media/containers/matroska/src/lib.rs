@@ -181,8 +181,8 @@ pub use new_track::NewTrack;
 pub use pieces::Piece;
 pub use preface::{DocType, Entry, Preface};
 pub use reader::{Event, Reader, Step};
-pub use track::{Audio, Kind, Language, Track};
+pub use track::{Addition, Audio, Kind, Language, Track};
 pub use video::{
-    Color, ColorRange, Crop, Display, Gamut, Luminance, Projection, Shape, Unit, Video,
+    Color, ColorRange, Crop, Display, Gamut, Luminance, Projection, Shape, Siting, Unit, Video,
 };
 pub use writer::{Finished, Patch, Target, Writer};

@@ -2,7 +2,7 @@
 
 use media_matroska::{
     Audio, Color, ColorRange, Crop, Display, DocType, Entry, Event, Gamut, Id, Index, Kind,
-    Language, Luminance, NewTrack, Preface, Projection, Shape, Unit, Video, WriteError,
+    Language, Luminance, NewTrack, Preface, Projection, Shape, Siting, Unit, Video, WriteError,
 };
 use media_types::{Discard, Packet, Payload};
 use proptest::collection::vec;
@@ -51,6 +51,7 @@ fn everything() -> NewTrack {
         unit: Unit::AspectRatio,
     });
     let mut color = Color::new(9, 16, 0, ColorRange::Full);
+    (color.across, color.down) = (Siting::First, Siting::Half);
     color.max_light = Some(1000);
     color.max_average_light = Some(400);
     color.gamut = Some(Gamut {
@@ -253,7 +254,7 @@ fn a_track_that_could_not_be_read_back_is_refused() {
     fn projection(track: &mut NewTrack) -> &mut Projection {
         video(track).projection.as_mut().unwrap()
     }
-    let cases: [(Id, Change); 19] = [
+    let cases: [(Id, Change); 20] = [
         (Id::TRACK_UID, |track| track.uid = 0),
         (Id::TRACK_TYPE, |track| track.kind = Kind::Other(0)),
         (Id::DEFAULT_DURATION, |track| track.frame = Some(0)),
@@ -274,6 +275,9 @@ fn a_track_that_could_not_be_read_back_is_refused() {
         }),
         (Id::VIDEO, |track| {
             video(track).color.as_mut().unwrap().range = ColorRange::Other(2);
+        }),
+        (Id::VIDEO, |track| {
+            video(track).color.as_mut().unwrap().down = Siting::Other(0);
         }),
         // Text ends at a zero, and only text for people may have more than ASCII.
         (Id::NAME, |track| track.name = Some("a\0b".into())),

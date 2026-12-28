@@ -78,6 +78,11 @@ ids! {
     CODEC_PRIVATE = 0x63A2, "CodecPrivate";
     CODEC_DELAY = 0x56AA, "CodecDelay";
     SEEK_PRE_ROLL = 0x56BB, "SeekPreRoll";
+    BLOCK_ADDITION_MAPPING = 0x41E4, "BlockAdditionMapping";
+    BLOCK_ADD_ID_VALUE = 0x41F0, "BlockAddIDValue";
+    BLOCK_ADD_ID_NAME = 0x41A4, "BlockAddIDName";
+    BLOCK_ADD_ID_TYPE = 0x41E7, "BlockAddIDType";
+    BLOCK_ADD_ID_EXTRA_DATA = 0x41ED, "BlockAddIDExtraData";
     TRACK_OPERATION = 0xE2, "TrackOperation";
     TRACK_COMBINE_PLANES = 0xE3, "TrackCombinePlanes";
     TRACK_PLANE = 0xE4, "TrackPlane";
@@ -96,6 +101,8 @@ ids! {
     DISPLAY_UNIT = 0x54B2, "DisplayUnit";
     COLOUR = 0x55B0, "Colour";
     MATRIX_COEFFICIENTS = 0x55B1, "MatrixCoefficients";
+    CHROMA_SITING_HORZ = 0x55B7, "ChromaSitingHorz";
+    CHROMA_SITING_VERT = 0x55B8, "ChromaSitingVert";
     RANGE = 0x55B9, "Range";
     TRANSFER_CHARACTERISTICS = 0x55BA, "TransferCharacteristics";
     PRIMARIES = 0x55BB, "Primaries";
