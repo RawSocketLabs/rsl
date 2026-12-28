@@ -467,6 +467,74 @@ fn long_sizes_are_used_where_they_are_needed() {
     assert_eq!(others(&read(&file).0), ["12 ds64 28"]);
 }
 
+/// ffmpeg counts what is after the samples among them in `ds64`, so the number of samples is right where they differ.
+#[test]
+fn a_long_size_that_counts_too_much() {
+    let levl = chunk("levl", &[5; 6]);
+    // One channel of so many bytes, how many samples there are, how many it says there are, what comes after them, and
+    // whether that is seen to be something else.
+    let long = |bytes: u16, samples: u64, stated: u64, tail: &[u8]| {
+        let size = samples * u64::from(bytes);
+        let len = 80 + size + tail.len() as u64;
+        let sizes = [len - 8, size + tail.len() as u64, stated].map(u64::to_le_bytes);
+        let format = [1, 1, 8000, 0, 0, 0, bytes, bytes * 8].map(u16::to_le_bytes);
+        let sizes = chunk("ds64", &[&sizes.concat()[..], &[0; 4]].concat());
+        let chunks = [
+            sizes,
+            chunk("fmt ", &format.concat()),
+            head("data", u32::MAX),
+        ];
+        let mut start = riff(u32::MAX, &chunks);
+        start[..4].copy_from_slice(b"RF64");
+        [&start[..], &vec![7; size.try_into().unwrap()], tail].concat()
+    };
+    let odd = [&[0], &levl[..]].concat();
+    let unpadded = [head("levl", 5), vec![5; 5]].concat();
+    for (bytes, samples, tail, rest) in [
+        (3, 5, &[0][..], vec![]),
+        (1, 1001, &[0], vec![]),
+        (2, 1000, &levl, vec!["2080 levl 6"]),
+        (1, 1001, &odd, vec!["1082 levl 6"]),
+        // The byte that fills up the last chunk is not there.
+        (2, 1, &unpadded, vec!["82 levl 5"]),
+    ] {
+        let file = long(bytes, samples, samples, tail);
+        let size = samples * u64::from(bytes);
+        let (events, error) = read(&file);
+        let expected = (80..80 + size, size, DataLength::Stated);
+        assert_eq!(data(&events), Some(expected), "{bytes} * {samples}");
+        let rest = rest.into_iter().map(String::from).collect();
+        assert_eq!((others(&events), error), (rest, None));
+    }
+
+    // Where nothing shows that they end there, it is the number of samples that is wrong.
+    for (bytes, samples, stated, tail) in [
+        (2, 1000, 0, &levl[..]),
+        (2, 1000, 1005, &levl),
+        (2, 1000, u64::MAX, &levl),
+        (2, 1000, 990, &[]),
+        (2, 1000, 999, &[]),
+        (1, 1001, 1001, &[1]),
+        (1, 1001, 1001, &[1, b'l', b'e', b'v', b'l', 0, 0, 0, 0]),
+        (2, 1000, 1000, &levl[..12]),
+        (2, 1000, 1000, &[&levl[..], &[0; 2]].concat()),
+        (2, 1000, 1000, b"\x01evl\0\0\0\0"),
+    ] {
+        let file = long(bytes, samples, stated, tail);
+        let size = file.len() as u64 - 80;
+        let (events, error) = read(&file);
+        let expected = (80..80 + size, size, DataLength::Stated);
+        assert_eq!(data(&events), Some(expected), "{stated}, {tail:?}");
+        assert_eq!((others(&events), error), (vec![], None));
+    }
+
+    // The end of the last chunk is missing. The samples are all there.
+    let file = long(2, 1000, 1000, &levl);
+    let (events, _) = read(&file[..file.len() - 3]);
+    assert_eq!(data(&events), Some((80..2080, 2000, DataLength::Stated)));
+    assert_eq!(others(&events), ["byte 2080: the file ends inside a chunk"]);
+}
+
 #[test]
 fn long_sizes_can_be_wrong_or_of_no_use() {
     let read = |size: u32, chunks: &[Vec<u8>]| {

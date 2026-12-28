@@ -68,7 +68,11 @@ pub struct Reader {
     /// How many bytes of samples there are if the 32 bits of the chunk can't say it.
     long_data: Option<u64>,
 
+    /// How many samples of every channel there are, if `ds64` says so.
+    long_count: Option<u64>,
+
     has_long_sizes: bool,
+
     /// How many bytes of samples belong together, once the format is known.
     block_align: Option<u16>,
 
@@ -153,6 +157,7 @@ impl Reader {
             signature: None,
             stated_end: None,
             long_data: None,
+            long_count: None,
             has_long_sizes: false,
             block_align: None,
             has_data: false,
@@ -383,6 +388,7 @@ impl Reader {
                     self.state_end(size, u64::MAX);
                 }
                 self.long_data = sizes.next();
+                self.long_count = sizes.next();
                 None
             }
             Code::FMT | Code::DATA => {
@@ -412,7 +418,10 @@ impl Reader {
         let start = at + Self::HEAD;
         let room = self.len - start;
         let long = self.long_data.filter(|_| size == u32::MAX);
-        let stated = long.unwrap_or_else(|| size.into());
+        let stated = match long {
+            Some(size) => self.true_size(start, size, align, window)?,
+            None => size.into(),
+        };
         let is_unknown = match long {
             Some(0) | None => self.is_placeholder(start..start + stated, align, window)?,
             Some(size) => size == u64::MAX,
@@ -444,6 +453,47 @@ impl Reader {
             stated,
             length,
         })))
+    }
+
+    /// How many bytes of samples there are at `start` if `ds64` says that it is `size`.
+    ///
+    /// ffmpeg counts everything up to the end of the file there: the byte that makes an odd size even, and the chunk
+    /// with the peaks. The number of samples is right then. It is only gone by if just such a thing is what is left, as
+    /// it can be anything if the samples are compressed.
+    fn true_size(
+        &self,
+        start: u64,
+        size: u64,
+        align: u16,
+        window: Window<'_>,
+    ) -> Result<u64, Stop> {
+        let counted = self.long_count.unwrap_or(0).checked_mul(align.into());
+        let Some(counted) = counted.filter(|&counted| counted > 0 && counted < size) else {
+            return Ok(size);
+        };
+        let (Some(end), Some(stated_end)) = (start.checked_add(counted), start.checked_add(size))
+        else {
+            return Ok(size);
+        };
+        let is_odd = end % 2 == 1;
+        let next = end.saturating_add(is_odd.into());
+        // Both at once, as nothing is kept of the first.
+        let needed = end..stated_end.min(next.saturating_add(Self::HEAD));
+        if needed.end > self.len {
+            return Ok(size);
+        }
+        let is_padded = window.get(needed)?.first() == Some(&0) || !is_odd;
+        let is_rest = if stated_end <= next {
+            // Only the byte that fills it up.
+            true
+        } else if let Some(left) = stated_end.checked_sub(next + Self::HEAD) {
+            let (code, rest) = window.head(next)?;
+            let rest = u64::from(rest);
+            code.is_printable() && (rest == left || rest + rest % 2 == left)
+        } else {
+            false
+        };
+        Ok(if is_padded && is_rest { counted } else { size })
     }
 
     /// Whether the size of the file did not fit into 32 bits, and has only the lowest 32 of itself.

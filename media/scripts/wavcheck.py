@@ -141,6 +141,9 @@ def check_read(wav, reader):
     # ffmpeg leaves out what is not a whole packet at the end.
     last = packets[-1]
     left = end - int(last["pos"]) - int(last["size"])
+    if left == -1 and end % 2 == 1 and "-always" in wav.name:
+        # It takes the byte that makes the size even for a sample, as ffmpeg counts it when it writes such a file.
+        left = 0
     if not 0 <= left < max(int(packet["size"]) for packet in packets):
         return f"{wav.name}: {left} bytes are left over"
     align = stream["channels"] * stream["bits_per_sample"] // 8

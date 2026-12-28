@@ -84,6 +84,9 @@ pub struct DataChunk {
     pub body: Range<u64>,
 
     /// How many bytes the file says there are.
+    ///
+    /// ffmpeg counts what comes after the samples too if it states this in 64 bits. The number of samples, which is next
+    /// to it, says better then, so this is what that comes to.
     pub stated: u64,
 
     /// How that goes with `body`.
