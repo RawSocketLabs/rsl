@@ -261,6 +261,41 @@ fn sound_starts_and_ends_at_the_same_sample() {
     assert_eq!(made.plan.caveats(), []);
 }
 
+/// Frames of Opus may differ in length. As many of the shortest as fit into 80 ms may have to come first.
+#[test]
+fn sound_with_frames_of_several_lengths() {
+    // Sound of 20, 2.5 and 10 ms, by the first byte.
+    let bodies = [0x08, 0x80, 0x00, 0x08];
+    let puts = bodies
+        .iter()
+        .zip([0, 20, 23, 33])
+        .map(|(&first, time)| Put {
+            body: vec![first, 1, 2, 3],
+            ..Put::new(1, time, 0)
+        });
+    let made = convert(&film(
+        &[sound("A_OPUS", OPUS, &[])],
+        &puts.collect::<Vec<_>>(),
+    ));
+    assert_eq!(made.pts(0), [0, 960, 1080, 1560]);
+    let settled = [&b"roll"[..], &[0, 0, 0, 2, 0, 0, 0, 1, 0xFF, 0xE0]].concat();
+    assert!(has(&made.bytes, &settled));
+}
+
+/// A gap that is longer than rounding can make one stays, even if it is short.
+#[test]
+fn a_short_gap_in_sound_stays() {
+    let mut puts = frames_of_aac(1, 20);
+    for put in &mut puts[10..] {
+        put.time += 5;
+    }
+    let made = convert(&film(&[aac(&[])], &puts));
+    let starts = made.pts(0);
+    assert_eq!(starts[9], 9 * 1024);
+    assert!(starts[10].abs_diff(10 * 1024 + 240) <= 24, "{starts:?}");
+    assert_eq!(starts[19] - starts[10], 9 * 1024);
+}
+
 /// What a decoder drops is dropped even if the file does not say so.
 #[test]
 fn sound_without_a_delay() {
@@ -344,6 +379,32 @@ fn pictures_without_a_frame_rate_keep_their_times() {
     assert_eq!(made.pts(0), times.map(i64::from));
     let lasts: Vec<_> = made.frames(0).iter().map(|frame| frame.lasts).collect();
     assert_eq!(lasts, [40, 1, 659, 800, 250]);
+}
+
+/// Two that would be on at the same time by the frame rate show that it is wrong.
+#[test]
+fn pictures_that_a_frame_rate_does_not_fit() {
+    let frame = element(&[0x23, 0xE3, 0x83], &40_000_000_u32.to_be_bytes());
+    let times = [0, 40, 50, 80, 120];
+    let puts = (0..).zip(times).map(|(id, time)| Put::new(1, time, id));
+    let made = convert(&film(&[video(&[frame])], &puts.collect::<Vec<_>>()));
+    assert_eq!(made.mp4(0).timing.clock, Clock::per_second(1000));
+    assert_eq!(made.pts(0), times.map(i64::from));
+}
+
+/// Nothing is shown for a while, among pictures that are stored in another order.
+#[test]
+fn a_pause_does_not_move_what_is_decoded_before_it() {
+    let times = [0, 120, 40, 80, 10_240, 10_160, 10_200];
+    let puts = (0..).zip(times).map(|(id, time)| Put {
+        key: id == 0,
+        ..Put::new(1, time, id)
+    });
+    let made = convert(&film(&[video(&[])], &puts.collect::<Vec<_>>()));
+    let frames = made.frames(0);
+    let (first, shown) = (frames[0].dts, frames[0].pts);
+    assert_eq!(shown - first, 40, "{frames:?}");
+    assert!(frames.iter().all(|frame| frame.dts <= frame.pts));
 }
 
 /// The file starts when the first of its tracks does.
@@ -453,9 +514,30 @@ fn tracks_keep_what_people_know_them_by() {
     assert_eq!(enabled, [true, false, true]);
     assert_eq!(made.plan.caveats(), []);
 
+    // Many programs only read the older place, which has three letters.
+    let old: Vec<_> = made.bytes.windows(4).filter(|&at| at == b"mdhd").collect();
+    assert_eq!(old.len(), 3);
+    let at = made.bytes.windows(4).rposition(|at| at == b"mdhd");
+    let packed = &made.bytes[at.expect("three") + 24..][..2];
+    // `deu`, in five bits each.
+    assert_eq!(packed, [0x10, 0xB5]);
+
     // A player has nothing else to choose from if that is the only one.
     let made = Made::try_to("new.mp4", &film(&entries, &puts), |source| source.keep([1]));
     assert!(made.expect("it can be made").mp4(0).enabled);
+}
+
+/// MP4 has no room for the country.
+#[test]
+fn a_country_is_lost() {
+    let entry = aac(&[element(&[0x22, 0xB5, 0x9C], b"fre-ca")]);
+    let made = convert(&film(&[entry], &frames_of_aac(1, 3)));
+    assert_eq!(made.new.tracks()[0].language.as_deref(), Some("fra"));
+    let lost = Caveat::NotCopied {
+        name: "Language".into(),
+        count: 1,
+    };
+    assert_eq!(made.plan.caveats(), [lost]);
 }
 
 /// Turns what this crate made of an MP4 file back into one.
@@ -546,6 +628,80 @@ fn setups_are_made_of_the_first_frame() {
     assert_eq!(mp3(&[0xFF, 0xF3, 0x90, 0xC0]), expected);
 }
 
+/// Whether `bytes` has `part` in it.
+fn has(bytes: &[u8], part: &[u8]) -> bool {
+    bytes.windows(part.len()).any(|here| here == part)
+}
+
+/// Reading back what was written would not find these, as both sides could be wrong in the same way.
+#[test]
+fn setups_have_the_bytes_of_the_specifications() {
+    // The number of the codec in `esds` follows the length of its part (ISO/IEC 14496-1 table 5).
+    let object = |head: &[u8]| {
+        let made = convert(&alike(sound("A_MPEG/L3", &[], &[]), head));
+        let esds = made.entry().get(Code(*b"esds")).expect("a setup").to_vec();
+        let at = esds.iter().position(|&byte| byte == 4).expect("a part");
+        let mut rest = esds[at + 1..].iter().skip_while(|byte| **byte >= 0x80);
+        (rest.next(), rest.next().copied()).1
+    };
+    assert_eq!(object(&[0xFF, 0xFB, 0x90, 0]), Some(0x6B));
+    assert_eq!(object(&[0xFF, 0xF3, 0x90, 0xC0]), Some(0x69));
+
+    // A frame of AAC needs the one before it.
+    let made = convert(&film(&[aac(&[])], &frames_of_aac(1, 3)));
+    let settled = [&b"roll"[..], &[0, 0, 0, 2, 0, 0, 0, 1, 0xFF, 0xFF]].concat();
+    assert!(has(&made.bytes, &settled));
+
+    // Version 9 of AC-3 has half the rate. The setup has rate 0, version 9, service 0, arrangement 7, a channel
+    // for low sounds and bit rate 14, in 2, 5, 3, 3, 1 and 5 bits.
+    let ac3 = [0x0B, 0x77, 0, 0, 0x1C, 0x48, 0xEB];
+    let made = convert(&alike(sound("A_AC3", &[], &[]), &ac3));
+    assert_eq!(made.mp4(0).timing.clock, Clock::per_second(24_000));
+    assert_eq!(
+        made.entry().get(Code(*b"dac3")),
+        Some(&[0x12, 0x3D, 0xC0][..])
+    );
+
+    // The bits of a sample of FLAC are in the entry too: two channels, then 24 bits.
+    let mut info = codings::flac();
+    // Five bits that end four bits into the byte have one less than that.
+    info[4 + 12] = info[4 + 12] & 0xFE | 1;
+    info[4 + 13] = info[4 + 13] & 0x0F | 0x70;
+    let setup = [&b"fLaC"[..], &info].concat();
+    let made = convert(&alike(
+        sound("A_FLAC", &setup, &[]),
+        &[0xFF, 0xF8, 0xA9, 0x18],
+    ));
+    let sound = [0, 0, 0, 0, 0, 0, 0, 0, 0, 2, 0, 24];
+    assert!(has(&made.bytes, &sound));
+}
+
+/// The level of VP9 follows from the size and the rate, which some files only have as the times of the frames.
+#[test]
+fn vp9_has_the_level_of_its_size_and_rate() {
+    let level = |width: u16, height: u16, step: i16, rest: &[Vec<u8>]| {
+        let look = [
+            element(&[0xB0], &width.to_be_bytes()),
+            element(&[0xBA], &height.to_be_bytes()),
+        ];
+        let look = element(&[0xE0], &look.concat());
+        let entry = track(1, "V_VP9", &[], &[look, rest.concat()]);
+        let puts = (0..5).map(|id| Put {
+            body: vec![0x82, 0x49, 0x83, 0x42, 0x40],
+            ..Put::new(1, step * id, 0)
+        });
+        let made = convert(&film(&[entry], &puts.collect::<Vec<_>>()));
+        made.entry().get(Code(*b"vpcC")).expect("a setup")[5]
+    };
+    let frame = |nanoseconds: u32| [element(&[0x23, 0xE3, 0x83], &nanoseconds.to_be_bytes())];
+    // Full HD is 2,073,600 samples, of which level 4 has 83,558,400 a second, and 4.1 has 160,432,128.
+    assert_eq!(level(1920, 1080, 33, &frame(33_333_333)), 40);
+    assert_eq!(level(1920, 1080, 17, &frame(16_666_667)), 41);
+    assert_eq!(level(1920, 1080, 33, &[]), 40);
+    assert_eq!(level(1920, 1080, 17, &[]), 41);
+    assert_eq!(level(320, 180, 40, &[]), 11);
+}
+
 /// A player that is told so looks for parameter sets between the pictures.
 #[test]
 fn h265_with_parameter_sets_in_its_frames() {
@@ -582,6 +738,160 @@ fn h265_with_parameter_sets_in_its_frames() {
     // It can't be told, so they may be there.
     let cut_off = [0, 0, 0, 9, 0x50, 1];
     assert_eq!(convert(&cut_off).0, *b"hev1");
+}
+
+/// Many programs repeat the parameter sets of the setup in every keyframe, which changes nothing.
+#[test]
+fn h264_with_parameter_sets_in_its_frames() {
+    let setup = [1, 66, 0, 30, 0xFF, 0xE1, 0, 2, 0x67, 66, 1, 0, 1, 0x68];
+    let convert = |frame: &[u8]| {
+        let put = Put {
+            body: frame.to_vec(),
+            ..Put::new(1, 0, 0)
+        };
+        let made = convert(&film(
+            &[video_as("V_MPEG4/ISO/AVC", &setup, &[], &[])],
+            &[put],
+        ));
+        assert_eq!(made.entry().get(Code::AVCC), Some(&setup[..]));
+        (made.entry().codec.0, made.plan.caveats().to_vec())
+    };
+    let [first, second, picture] = [
+        &[0, 0, 0, 2, 0x67, 66][..],
+        &[0, 0, 0, 1, 0x68],
+        &[0, 0, 0, 2, 0x65, 1],
+    ];
+    assert_eq!(convert(picture), (*b"avc1", vec![]));
+    let same = [first, second, picture].concat();
+    assert_eq!(convert(&same), (*b"avc1", vec![]));
+    let caveat = Caveat::SetupInFrames { track: 0 };
+    for other in [&[0, 0, 0, 2, 0x67, 77][..], &[0, 0, 0, 2, 0x68, 1]] {
+        let frame = [first, other, picture].concat();
+        assert_eq!(convert(&frame), (*b"avc3", vec![caveat.clone()]));
+    }
+    // What comes after the picture belongs to no other.
+    let after = [picture, &[0, 0, 0, 2, 0x67, 77]].concat();
+    assert_eq!(convert(&after), (*b"avc1", vec![]));
+}
+
+/// The setup of Dolby Vision for this profile, whose pictures are compatible with this.
+fn dolby(profile: u8, compatible: u8) -> Vec<u8> {
+    let mut setup = vec![0; 24];
+    (setup[0], setup[2], setup[4]) = (1, profile << 1, compatible << 4);
+    // It is of level 6, and has the pictures and what improves them.
+    setup[3] = 0b0011_0101;
+    setup
+}
+
+/// What extends a track: its kind, and data for all of it.
+fn extends(kind: &[u8], data: &[u8]) -> Vec<u8> {
+    let parts = [element(&[0x41, 0xE7], kind), element(&[0x41, 0xED], data)].concat();
+    element(&[0x41, 0xE4], &parts)
+}
+
+/// Without its setup, the pictures of some have wrong colors, and others lose what makes them better.
+#[test]
+fn dolby_vision_stays() {
+    let mut hevc = vec![0; 23];
+    (hevc[0], hevc[21], hevc[22]) = (1, 3, 1);
+    hevc.extend([0xA0, 0, 1, 0, 1, 0x40]);
+    let convert = |codec: &str, setup: &[u8], extensions: &[Vec<u8>]| {
+        let put = Put {
+            body: vec![0, 0, 0, 2, 0x26, 1],
+            ..Put::new(1, 0, 0)
+        };
+        convert(&film(&[video_as(codec, setup, &[], extensions)], &[put]))
+    };
+    let h265 = "V_MPEGH/ISO/HEVC";
+    for (codec, setup, name, profile, compatible, expected) in [
+        (h265, &hevc[..], b"dvcC", 5, 0, b"dvh1"),
+        (h265, &hevc, b"dvvC", 8, 1, b"hvc1"),
+        (h265, &hevc, b"dvcC", 7, 6, b"hvc1"),
+        ("V_AV1", AV1, b"dvvC", 10, 0, b"dav1"),
+        ("V_AV1", AV1, b"dvvC", 10, 1, b"av01"),
+    ] {
+        let dolby = dolby(profile, compatible);
+        let made = convert(codec, setup, &[extends(name, &dolby)]);
+        assert_eq!(made.entry().codec.0, *expected, "profile {profile}");
+        assert_eq!(made.entry().get(Code(*name)), Some(&dolby[..]));
+        assert_eq!(made.plan.caveats(), []);
+    }
+
+    // The setup of a second layer goes with that of the first. HDR10+ is beside each frame, where MP4 has no
+    // room for it, and there is not enough of the last.
+    let extensions = [
+        extends(b"dvcC", &dolby(7, 6)),
+        extends(b"hvcE", &hevc),
+        extends(&[4], &[]),
+        extends(b"dvvC", &[1, 0, 16, 0]),
+    ];
+    let made = convert(h265, &hevc, &extensions);
+    assert_eq!(made.entry().get(Code(*b"hvcE")), Some(&hevc[..]));
+    let lost = Caveat::NotCopied {
+        name: "BlockAdditionMapping".into(),
+        count: 2,
+    };
+    assert_eq!(made.plan.caveats(), [lost]);
+}
+
+/// The colors of a track with these numbers, and what else is said of them.
+fn colors(rest: &[Vec<u8>]) -> Vec<u8> {
+    let numbers = [0xB1, 0xBA, 0xBB].map(|id| element(&[0x55, id], &[1]));
+    element(&[0x55, 0xB0], &[numbers.concat(), rest.concat()].concat())
+}
+
+/// An MP4 file can't leave open which values stand for black and white.
+#[test]
+fn a_range_that_is_not_stated() {
+    let nclx = |range: u8| [&b"nclx"[..], &[0, 1, 0, 1, 0, 1, range]].concat();
+    let range = |stored: u8| element(&[0x55, 0xB9], &[stored]);
+    let assumed = Caveat::RangeAssumed { track: 0 };
+    let made = |codec: &str, setup: &[u8], look: &[u8], head: &[u8]| {
+        convert(&alike(video_as(codec, setup, look, &[]), head))
+    };
+    for (stored, expected, caveats) in [
+        (vec![], 0, vec![assumed]),
+        (range(1), 0, vec![]),
+        (range(2), 0x80, vec![]),
+    ] {
+        let made = made("V_AV1", AV1, &colors(&[stored]), &[]);
+        assert_eq!(made.entry().get(Code(*b"colr")), Some(&nclx(expected)[..]));
+        assert_eq!(made.plan.caveats(), caveats);
+    }
+    // The frames of VP9 say it, here of all values and then not.
+    for (last, expected) in [(0x50, 0x80), (0x40, 0)] {
+        let head = [0x82, 0x49, 0x83, 0x42, last];
+        let made = made("V_VP9", &[], &colors(&[]), &head);
+        assert_eq!(made.entry().get(Code(*b"colr")), Some(&nclx(expected)[..]));
+        let format = made.entry().get(Code(*b"vpcC")).expect("a setup")[6];
+        assert_eq!(format, 0x82 | (expected >> 7));
+        assert_eq!(made.plan.caveats(), []);
+    }
+}
+
+/// The samples of color may be between those of brightness, which only the setup of VP9 has a number for.
+#[test]
+fn vp9_says_where_its_colors_are() {
+    let chroma = |across: u8, down: u8| {
+        let siting = [
+            element(&[0x55, 0xB7], &[across]),
+            element(&[0x55, 0xB8], &[down]),
+            element(&[0x55, 0xB9], &[1]),
+        ];
+        let look = colors(&siting);
+        let head = [0x82, 0x49, 0x83, 0x42, 0x40];
+        let made = convert(&alike(video_as("V_VP9", &[], &look, &[]), &head));
+        let format = made.entry().get(Code(*b"vpcC")).expect("a setup")[6];
+        ((format & 0b1110) >> 1, made.plan.caveats().to_vec())
+    };
+    assert_eq!(chroma(0, 0), (1, vec![]));
+    assert_eq!(chroma(1, 1), (1, vec![]));
+    assert_eq!(chroma(1, 2), (0, vec![]));
+    let lost = Caveat::NotCopied {
+        name: "ChromaSitingHorz".into(),
+        count: 1,
+    };
+    assert_eq!(chroma(2, 2), (1, vec![lost]));
 }
 
 /// The other direction was compared with what ffmpeg reads of both.
@@ -785,7 +1095,11 @@ fn files_that_can_not_be_converted() {
         ("A_AAC", &[][..]),
         ("A_OPUS", b"OpusHead\x01\x02"),
         ("A_OPUS", b"OpusHead\x10\x02\x38\x01\x80\xBB\0\0\0\0\0"),
+        // Three channels without a mapping.
+        ("A_OPUS", b"OpusHead\x01\x03\x38\x01\x80\xBB\0\0\0\0\0"),
         ("A_FLAC", b"fLaC"),
+        // The first block is as long as it has to be, but says that it is not.
+        ("A_FLAC", &[&b"fLaC\0\0\0\x23"[..], &[0x0A; 40]].concat()),
         ("A_AC3", &[]),
         ("A_MPEG/L3", &[]),
     ] {
@@ -795,6 +1109,48 @@ fn files_that_can_not_be_converted() {
     for name in ["V_AV1", "V_VP9", "V_MPEG4/ISO/AVC", "V_MPEGH/ISO/HEVC"] {
         let reason = refused(video_as(name, &[], &[], &[]));
         assert!(matches!(reason, Refusal::Setup(_)), "{name}: {reason:?}");
+    }
+
+    let pictures = |name: &str, setup: &[u8]| {
+        let made = Made::try_to(
+            "new.mp4",
+            &film(&[video_as(name, setup, &[], &[])], &puts),
+            all,
+        );
+        made.map(|_| ())
+    };
+    let avc = [1, 66, 0, 30, 0xFF, 0xE1, 0, 2, 0x67, 66, 1, 0, 1, 0x68];
+    let mut hevc = vec![0; 23];
+    (hevc[0], hevc[21], hevc[22]) = (1, 3, 1);
+    hevc.extend([0xA0, 0, 1, 0, 1, 0x40]);
+    for (name, setup) in [
+        ("V_MPEG4/ISO/AVC", &avc[..]),
+        ("V_MPEGH/ISO/HEVC", &hevc),
+        ("V_AV1", AV1),
+    ] {
+        assert!(pictures(name, setup).is_ok(), "{name}");
+        // Another version, and one that is cut short.
+        let other = [&[setup[0] ^ 2], &setup[1..]].concat();
+        for bad in [&other, &setup[..setup.len() - 1]] {
+            let refused = pictures(name, bad).expect_err(name);
+            assert!(
+                matches!(
+                    refused,
+                    ErrorKind::Refused {
+                        reason: Refusal::Setup(_),
+                        ..
+                    }
+                ),
+                "{name}: {refused:?}"
+            );
+        }
+    }
+    // Start codes instead of sizes, and a unit that is no parameter set.
+    let start_codes = [0, 0, 0, 1, 0x67, 66, 0, 30, 0, 0, 0, 1, 0x68, 1];
+    let mut no_set = avc;
+    no_set[8] = 0x65;
+    for bad in [start_codes, no_set] {
+        assert!(pictures("V_MPEG4/ISO/AVC", &bad).is_err());
     }
 
     // A block that says how all later ones are coded.

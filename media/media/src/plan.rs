@@ -175,6 +175,14 @@ pub enum Caveat {
         track: u32,
     },
 
+    /// A track says what its colors mean, but not whether they use all values or, as in broadcasting, only those
+    /// from 16 to 235. An MP4 file has to say one of the two, so the new one says the second, which is by far the
+    /// most common. The frames may say it too, which this crate does not read of every codec.
+    RangeAssumed {
+        /// The track.
+        track: u32,
+    },
+
     /// A track is put together from others, such as the pictures for each eye, and not all of those are in the
     /// new file.
     Incomplete {

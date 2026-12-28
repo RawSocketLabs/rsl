@@ -1,0 +1,200 @@
+//! Parameter sets of H.264 and H.265, without which a decoder can't start.
+//!
+//! The setup of a track has some, and frames may bring others. The name of an MP4 sample entry says whether they
+//! do.
+
+use std::io;
+use std::ops::{BitAnd, BitOr, Range, RangeInclusive, Shr};
+
+use crate::input::Input;
+
+/// The setup of H.264 (ISO/IEC 14496-15, `AVCDecoderConfigurationRecord`).
+pub(super) struct Avc<'a> {
+    size_len: u8,
+
+    /// All parameter sets, of both kinds.
+    sets: Vec<&'a [u8]>,
+}
+
+/// The setup of H.265 (ISO/IEC 14496-15, `HEVCDecoderConfigurationRecord`).
+pub(super) struct Hevc<'a>(&'a [u8]);
+
+/// Looks for parameter sets in the frames of a track.
+pub(super) struct Search {
+    is_h265: bool,
+
+    /// Bytes that the size of each NAL unit takes.
+    size_len: u8,
+
+    /// Those that may be there without being worth a word, as they change nothing.
+    known: Vec<Vec<u8>>,
+}
+
+/// What a NAL unit has.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Unit {
+    /// A parameter set.
+    Set,
+
+    /// A part of the picture. All parameter sets for it come before.
+    Picture,
+
+    Other,
+}
+
+/// What `bytes` start with, whose size comes before it, and what follows that. `None` if it is cut short.
+fn split_sized(bytes: &[u8]) -> Option<(&[u8], &[u8])> {
+    let (size, rest) = bytes.split_first_chunk()?;
+    rest.split_at_checked(u16::from_be_bytes(*size).into())
+}
+
+impl<'a> Avc<'a> {
+    /// `None` if it is something else, is cut short, or lacks a sequence or picture parameter set.
+    pub(super) fn of(setup: &'a [u8]) -> Option<Self> {
+        let (&[1, _, _, _, size_len, count], rest) = setup.split_first_chunk()? else {
+            return None;
+        };
+        let mut sets = Vec::new();
+        // Kind 15 is for the pictures of the other eye.
+        let rest = Self::take(count.bitand(0x1F), &[7, 15], rest, &mut sets)?;
+        let (&count, rest) = rest.split_first()?;
+        Self::take(count, &[8], rest, &mut sets)?;
+        Some(Self {
+            size_len: size_len.bitand(0b11) + 1,
+            sets,
+        })
+    }
+
+    /// Moves so many sets of these kinds from the start of `from` into `sets`. Gives what follows, or `None` if
+    /// there is none at all, or something else.
+    fn take(count: u8, kinds: &[u8], from: &'a [u8], sets: &mut Vec<&'a [u8]>) -> Option<&'a [u8]> {
+        let mut rest = from;
+        for _ in 0..count {
+            let (set, after) = split_sized(rest)?;
+            let kind = set.first()?.bitand(0x1F);
+            kinds.contains(&kind).then(|| sets.push(set))?;
+            rest = after;
+        }
+        (count > 0).then_some(rest)
+    }
+
+    /// Looks for sets that are not in the setup. Many programs repeat those that are.
+    pub(super) fn search(&self) -> Search {
+        Search {
+            is_h265: false,
+            size_len: self.size_len,
+            known: self.sets.iter().map(|set| set.to_vec()).collect(),
+        }
+    }
+}
+
+impl<'a> Hevc<'a> {
+    /// Bytes before the arrays of parameter sets.
+    const FIXED: usize = 23;
+
+    /// The kinds of NAL unit that are parameter sets: video, sequence and picture.
+    const SETS: RangeInclusive<u8> = 32..=34;
+
+    /// `None` if it is something else, is cut short, or has no parameter sets at all.
+    pub(super) fn of(setup: &'a [u8]) -> Option<Self> {
+        let count = *setup.get(Self::FIXED - 1)?;
+        let hevc = Self(setup);
+        (setup[0] == 1 && count > 0).then_some(())?;
+        hevc.arrays().is_some().then_some(hevc)
+    }
+
+    /// Looks for any at all. A file must say if there are some.
+    pub(super) fn search(&self) -> Search {
+        Search {
+            is_h265: true,
+            size_len: self.0[21].bitand(0b11) + 1,
+            known: Vec::new(),
+        }
+    }
+
+    /// Where each array starts, with the kind of what it has. `None` if one is cut short.
+    fn arrays(&self) -> Option<Vec<usize>> {
+        let mut starts = Vec::new();
+        let mut rest = &self.0[Self::FIXED..];
+        for _ in 0..self.0[Self::FIXED - 1] {
+            starts.push(self.0.len() - rest.len());
+            let (&[_, high, low], units) = rest.split_first_chunk()?;
+            rest = units;
+            for _ in 0..u16::from_be_bytes([high, low]) {
+                rest = split_sized(rest)?.1;
+            }
+        }
+        Some(starts)
+    }
+
+    /// The setup as it is.
+    pub(super) fn to_vec(&self) -> Vec<u8> {
+        self.0.to_vec()
+    }
+
+    /// The setup, saying that no frame has parameter sets of its own. ffmpeg leaves open whether there are any.
+    pub(super) fn closed(&self) -> Vec<u8> {
+        let mut setup = self.to_vec();
+        for start in self.arrays().unwrap_or_default() {
+            if Self::SETS.contains(&setup[start].bitand(0x3F)) {
+                setup[start] = setup[start].bitor(0x80);
+            }
+        }
+        setup
+    }
+}
+
+impl Search {
+    /// NAL units to look at before the first of a picture. There are few in any real file.
+    const MOST: usize = 64;
+
+    /// Whether the frame at `frame` has parameter sets that are not known. If that can't be told, only H.265 is
+    /// taken to have some: many players look for those of H.264 anyway, and fewer know the name that says so.
+    pub(super) fn is_met(&self, frame: Range<u64>, source: &mut Input<'_>) -> io::Result<bool> {
+        let mut at = frame.start;
+        for _ in 0..Self::MOST {
+            let start = at + u64::from(self.size_len);
+            if start >= frame.end {
+                return Ok(self.is_h265 && at != frame.end);
+            }
+            let bytes = source.get(at..start + 1)?;
+            let (&first, size) = bytes.split_last().unwrap_or((&0, &[]));
+            let size = size.iter();
+            let size = size.fold(0_u64, |size, &byte| size * 256 + u64::from(byte));
+            let end = start + size;
+            match self.unit(first) {
+                Unit::Picture => return Ok(false),
+                Unit::Set if !self.is_known(start..end.min(frame.end), source)? => return Ok(true),
+                Unit::Set | Unit::Other => {}
+            }
+            at = end;
+        }
+        Ok(self.is_h265)
+    }
+
+    fn is_known(&self, set: Range<u64>, source: &mut Input<'_>) -> io::Result<bool> {
+        let len = set.end - set.start;
+        if self.known.iter().all(|known| known.len() as u64 != len) {
+            return Ok(false);
+        }
+        let set = source.get(set)?;
+        Ok(self.known.iter().any(|known| known == set))
+    }
+
+    /// What the unit that starts with this byte has.
+    fn unit(&self, first: u8) -> Unit {
+        if self.is_h265 {
+            match first.shr(1_u32).bitand(0x3F) {
+                kind if Hevc::SETS.contains(&kind) => Unit::Set,
+                0..=31 => Unit::Picture,
+                _ => Unit::Other,
+            }
+        } else {
+            match first.bitand(0x1F) {
+                7 | 8 => Unit::Set,
+                1..=5 => Unit::Picture,
+                _ => Unit::Other,
+            }
+        }
+    }
+}

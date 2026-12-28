@@ -6,11 +6,11 @@
 
 mod coding;
 mod look;
+mod sets;
 mod times;
 
 use std::mem;
 use std::num::NonZeroU32;
-use std::ops::Range;
 use std::time::Duration;
 
 use media_isobmff::{Code, NewTrack, WriteError as Mp4Error};
@@ -19,8 +19,9 @@ use media_matroska::{
 };
 use media_types::{Clock, Packing};
 
-use self::coding::{Coded, Hevc, Sounding};
+use self::coding::{Coded, Seen, Sounding};
 use self::look::Look;
+use self::sets::{Avc, Hevc, Search};
 use self::times::{Frame, Rhythm, Timeline};
 use super::packets::{Made, Packets};
 use super::{Header, Splice, Spliced, Strand};
@@ -52,20 +53,16 @@ struct Strip<'a> {
 
     frames: Vec<Frame>,
 
-    /// The first bytes of its first frame, or of its first keyframe if it is video.
-    first: Vec<u8>,
+    seen: Seen,
+
+    /// Looks for parameter sets in the frames, until some are found.
+    search: Option<Search>,
 
     /// How much of the first frame is not to be heard, in nanoseconds.
     cut_before: u64,
 
     /// How much of the last one, and the offset of its block, if that is any.
     cut_after: Option<(u64, u64)>,
-
-    /// Bytes that the size of each NAL unit takes, until one was found that is a parameter set. Only for H.265.
-    size_len: Option<u8>,
-
-    /// Whether there was one.
-    has_sets: bool,
 }
 
 /// All that was found.
@@ -125,13 +122,10 @@ impl<'a> FromMatroska<'a> {
         for &index in &kept {
             let strip = &found.strips[index as usize];
             let clock = timelines[index as usize].timing.clock;
-            let new = strip.describe(clock, &mut found.notes);
+            let new = strip.describe(clock, &mut found.notes, &mut caveats);
             let mut new = new.map_err(|reason| ErrorKind::refused(Some(index), reason))?;
             new.enabled = strip.track.enabled && self.is_chosen(index, &kept);
             tracks[index as usize] = Some(new);
-            if strip.has_sets {
-                caveats.push(Caveat::SetupInFrames { track: index });
-            }
         }
 
         let strands = timelines.iter().zip(&self.stored.tracks);
@@ -246,10 +240,9 @@ impl Found<'_> {
     fn track(&mut self, track: &MatroskaTrack) {
         /// Those that only say how the blocks are stored, or what the frames say too: `FlagLacing`, `MinCache`,
         /// `MaxCache`, `MaxBlockAdditionID`, `CodecDecodeAll`, `FlagInterlaced`, `FieldOrder`, `BitsPerChannel`,
-        /// `ChromaSubsamplingHorz` and `Vert`, `ChromaSitingHorz` and `Vert`, and `CodecName`.
-        const PLAIN: [u32; 13] = [
-            0x9C, 0x6DE7, 0x6DF8, 0x55EE, 0xAA, 0x9A, 0x9D, 0x55B2, 0x55B3, 0x55B4, 0x55B7, 0x55B8,
-            0x25_8688,
+        /// `ChromaSubsamplingHorz` and `Vert`, and `CodecName`.
+        const PLAIN: [u32; 11] = [
+            0x9C, 0x6DE7, 0x6DF8, 0x55EE, 0xAA, 0x9A, 0x9D, 0x55B2, 0x55B3, 0x55B4, 0x25_8688,
         ];
         let named = |element: &&Element| !PLAIN.contains(&element.id.get());
         for element in track.other.iter().filter(named) {
@@ -335,18 +328,21 @@ impl Found<'_> {
 impl<'a> Strip<'a> {
     fn new(track: &'a MatroskaTrack, is_wanted: bool) -> Self {
         let setup = track.setup();
-        let is_h265 = is_wanted && Codec::of_matroska(&track.codec) == Codec::H265;
-        let hevc = setup.as_deref().filter(|_| is_h265).and_then(Hevc::of);
+        let setup = setup.as_deref().filter(|_| is_wanted).unwrap_or_default();
+        let search = match Codec::of_matroska(&track.codec) {
+            Codec::H264 => Avc::of(setup).map(|avc| avc.search()),
+            Codec::H265 => Hevc::of(setup).map(|hevc| hevc.search()),
+            _ => None,
+        };
         Self {
             track,
             is_wanted,
             sounding: Sounding::of(track),
             frames: Vec::new(),
-            first: Vec::new(),
+            seen: Seen::default(),
+            search,
             cut_before: 0,
             cut_after: None,
-            size_len: hevc.map(|hevc| hevc.size_len()),
-            has_sets: false,
         }
     }
 
@@ -374,49 +370,29 @@ impl<'a> Strip<'a> {
         if self.track.timing.packing != Packing::Whole || end > source.len {
             return Ok(());
         }
-        if self.first.is_empty() && (frame.key || self.is_sound()) {
+        if self.seen.first.is_empty() && (frame.key || self.is_sound()) {
             let enough = end.min(frame.at + Coded::ENOUGH);
-            self.first = source.get(frame.at..enough)?.to_vec();
+            self.seen.first = source.get(frame.at..enough)?.to_vec();
         }
         if let Some(sounding) = &self.sounding {
             let enough = end.min(frame.at + Sounding::ENOUGH);
             frame.samples = sounding.count(source.get(frame.at..enough)?);
+            let known = self.seen.shortest.into_iter().chain(frame.samples);
+            self.seen.shortest = known.min();
         }
-        if let Some(size_len) = self.size_len {
-            self.has_sets = Self::has_sets(frame.at..end, size_len, source)?;
+        if let Some(search) = &self.search {
+            self.seen.has_sets = search.is_met(frame.at..end, source)?;
             // One is enough to know.
-            self.size_len = self.size_len.filter(|_| !self.has_sets);
+            self.search = self.search.take().filter(|_| !self.seen.has_sets);
         }
         Ok(())
     }
 
-    /// Whether a frame of H.265 may have parameter sets of its own.
-    fn has_sets(
-        frame: Range<u64>,
-        size_len: u8,
-        source: &mut Input<'_>,
-    ) -> Result<bool, ErrorKind> {
-        /// NAL units to look at before the first of the picture. There are few in any real file.
-        const MOST: usize = 64;
-
-        let mut at = frame.start;
-        for _ in 0..MOST {
-            let start = at + u64::from(size_len);
-            if start >= frame.end {
-                return Ok(at != frame.end);
-            }
-            let bytes = source.get(at..start + 1)?;
-            let (&first, size) = bytes.split_last().unwrap_or((&0, &[]));
-            match Hevc::is_set(first) {
-                Some(false) => {}
-                Some(true) => return Ok(true),
-                None => return Ok(false),
-            }
-            let size = size.iter();
-            let size = size.fold(0_u64, |size, &byte| size * 256 + u64::from(byte));
-            at = start + size;
-        }
-        Ok(true)
+    /// Nanoseconds from one frame to the next, on average.
+    fn apart(&self) -> Option<u64> {
+        let latest = self.frames.iter().filter_map(|frame| frame.pts).max()?;
+        let steps = u64::try_from(self.frames.len()).ok()?.checked_sub(1)?;
+        latest.abs_diff(self.earliest()?).checked_div(steps)
     }
 
     fn earliest(&self) -> Option<i64> {
@@ -425,6 +401,7 @@ impl<'a> Strip<'a> {
 
     /// When it is on, if the file starts at `zero`. The frames are no longer needed after that.
     fn timeline(&mut self, zero: i64) -> Result<Timeline, ErrorKind> {
+        self.seen.apart = self.apart();
         let frames = mem::take(&mut self.frames);
         let stored = &self.track.timing;
         let Some(first) = frames.first() else {
@@ -433,7 +410,7 @@ impl<'a> Strip<'a> {
         let refused = |reason: Refusal| ErrorKind::refused(None, reason);
         if let Some(sounding) = &self.sounding {
             let rate = sounding
-                .rate(&self.first)
+                .rate(&self.seen.first)
                 .filter(|_| first.samples.is_some());
             if let Some(rate) = rate {
                 let rhythm = Rhythm {
@@ -458,15 +435,26 @@ impl<'a> Strip<'a> {
     }
 
     /// Says what an MP4 file is to say of it.
-    fn describe(&self, clock: Clock, notes: &mut Notes) -> Result<NewTrack, Refusal> {
+    fn describe(
+        &self,
+        clock: Clock,
+        notes: &mut Notes,
+        caveats: &mut Vec<Caveat>,
+    ) -> Result<NewTrack, Refusal> {
         let track = self.track;
-        let mut coded = Coded::of(track, &self.first, self.has_sets)?;
-        let mut lost = Vec::new();
+        let mut coded = Coded::of(track, &self.seen)?;
+        if self.seen.has_sets {
+            caveats.push(Caveat::SetupInFrames { track: track.index });
+        }
+        let mut lost = mem::take(&mut coded.lost);
         let mut look = None;
         if let Some(video) = &track.video {
-            let found = Look::of(video, &mut coded.entry);
+            let found = Look::of(video, coded.is_full, &mut coded.entry);
             let mut found = found.ok_or_else(|| Refusal::Setup("video".into()))?;
             lost.append(&mut found.lost);
+            if found.is_range_assumed {
+                caveats.push(Caveat::RangeAssumed { track: track.index });
+            }
             look = Some(found);
         }
         let id = NonZeroU32::MIN.saturating_add(track.index);
@@ -475,13 +463,17 @@ impl<'a> Strip<'a> {
         if let Some(look) = look {
             look.place(&mut new);
         }
-        if let Some(language) = language::to_mp4(&track.language) {
-            new.language = language;
-        } else {
+        let language = language::to_mp4(&track.language);
+        // MP4 has no room for the country in `fre-ca`.
+        let has_more = matches!(&track.language, Language::Matroska(code) if code.contains('-'));
+        if language.is_none() || has_more {
             lost.push(match track.language {
                 Language::Bcp47(_) => Id::LANGUAGE_BCP_47,
                 _ => Id::LANGUAGE,
             });
+        }
+        if let Some(language) = language {
+            new.language = language;
         }
         if let Some(name) = &track.name {
             let name = name.split('\0').next();

@@ -121,6 +121,8 @@ impl Timeline {
     }
 
     /// Pictures, or anything else that is on until the next. The `delay` is taken off every time.
+    /// Only the last can end sooner: a duration that leaves nothing on for a while has no place in MP4 without
+    /// more edits, and players keep the picture on anyway.
     /// `None` if a time can't be counted, or a frame has none.
     pub(super) fn of_pictures(
         frames: &[Frame],

@@ -1,10 +1,11 @@
 //! How a codec is stored in Matroska, put in the terms of MP4.
 
-use std::ops::{BitAnd, BitOr, BitOrAssign, RangeInclusive, Shl, Shr};
+use std::ops::{BitAnd, BitOr, BitOrAssign, Shl, Shr};
 
 use media_isobmff::{Code, NewEntry, WriteError};
-use media_matroska::{Color, ColorRange, Track as MatroskaTrack};
+use media_matroska::{Addition, Color, ColorRange, Id, Siting, Track as MatroskaTrack};
 
+use super::sets::{Avc, Hevc};
 use crate::coding::{Aac, Bits, Coding, MpegAudio};
 use crate::{Codec, Refusal};
 
@@ -23,16 +24,35 @@ pub(super) struct Sounding {
     pub(super) skip: u32,
 }
 
+/// What the frames of a track say of how they are coded.
+#[derive(Default)]
+pub(super) struct Seen {
+    /// The first bytes of the first frame, or of the first keyframe if it is video.
+    pub(super) first: Vec<u8>,
+
+    /// The fewest samples in any frame of sound, if they say so.
+    pub(super) shortest: Option<u32>,
+
+    /// Nanoseconds from one frame to the next, on average.
+    pub(super) apart: Option<u64>,
+
+    /// Whether there are parameter sets of H.264 or H.265 in them that a player has to be told of.
+    pub(super) has_sets: bool,
+}
+
 /// What an MP4 file says of a codec.
 pub(super) struct Coded {
     pub(super) entry: NewEntry,
 
+    /// Whether the colors use all values from the lowest to the highest, if the frames say so and could be read.
+    pub(super) is_full: Option<bool>,
+
+    /// What the new file does not say.
+    pub(super) lost: Vec<Id>,
+
     /// How many frames before any other one have to be decoded for that one to come out right.
     pub(super) preroll: u16,
 }
-
-/// The setup of H.265 (ISO/IEC 14496-15, `HEVCDecoderConfigurationRecord`).
-pub(super) struct Hevc<'a>(&'a [u8]);
 
 /// What the header of an AC-3 frame says (ETSI TS 102 366 section 4.3).
 struct Ac3 {
@@ -61,10 +81,14 @@ struct Vp9 {
 
     depth: u8,
 
-    /// The number that MP4 has for how colors are stored: 1 for 4:2:0, 2 for 4:2:2 and 3 for 4:4:4.
+    /// The number that MP4 has for how colors are stored: 0 for 4:2:0 with the samples of color halfway between two
+    /// rows, 1 for 4:2:0 with those where the first of brightness is, 2 for 4:2:2 and 3 for 4:4:4.
     chroma: u8,
 
-    is_full: bool,
+    is_full: Option<bool>,
+
+    /// Whether the samples of color are somewhere that has no number.
+    is_elsewhere: bool,
 }
 
 impl Sounding {
@@ -165,9 +189,8 @@ impl Coded {
         }
     }
 
-    /// Says how to store the codec of `track`. `first` has the first bytes of its first frame, or of its first
-    /// keyframe if it is video. `has_sets` is whether frames of H.265 have parameter sets in them.
-    pub(super) fn of(track: &MatroskaTrack, first: &[u8], has_sets: bool) -> Result<Self, Refusal> {
+    /// Says how to store the codec of `track`, in whose frames `seen` was found.
+    pub(super) fn of(track: &MatroskaTrack, seen: &Seen) -> Result<Self, Refusal> {
         let codec = Codec::of_matroska(&track.codec);
         if !Self::is_known(codec) {
             return Err(Refusal::Codec(Self::name(track)));
@@ -176,7 +199,7 @@ impl Coded {
         let setup = setup.as_deref().unwrap_or_default();
         let damaged = || Refusal::Setup(codec.to_string());
         if track.audio.is_some() {
-            return Self::sound(codec, track, setup, first).ok_or_else(damaged);
+            return Self::sound(codec, track, setup, seen).ok_or_else(damaged);
         }
         let video = track.video.as_ref();
         let video = video.filter(|video| video.width > 0 && video.height > 0);
@@ -184,34 +207,79 @@ impl Coded {
         let too_large = |_| Refusal::Mp4(WriteError::TooLarge(Code::STSD));
         let width = u16::try_from(video.width).map_err(too_large)?;
         let height = u16::try_from(video.height).map_err(too_large)?;
+        // Players that don't know of Dolby Vision must not try pictures that are nothing without it.
+        let is_dolby = track.additions.iter().any(Self::is_only_dolby);
         let [name, atom] = match codec {
-            Codec::H264 => [Code(*b"avc1"), Code::AVCC],
-            Codec::H265 if has_sets => [Code(*b"hev1"), Code(*b"hvcC")],
-            Codec::H265 => [Code(*b"hvc1"), Code(*b"hvcC")],
-            Codec::Av1 => [Code(*b"av01"), Code(*b"av1C")],
-            _ => [Code(*b"vp09"), Code(*b"vpcC")],
+            Codec::H264 if seen.has_sets => [*b"avc3", *b"avcC"],
+            Codec::H264 => [*b"avc1", *b"avcC"],
+            Codec::H265 if seen.has_sets && is_dolby => [*b"dvhe", *b"hvcC"],
+            Codec::H265 if seen.has_sets => [*b"hev1", *b"hvcC"],
+            Codec::H265 if is_dolby => [*b"dvh1", *b"hvcC"],
+            Codec::H265 => [*b"hvc1", *b"hvcC"],
+            Codec::Av1 if is_dolby => [*b"dav1", *b"av1C"],
+            Codec::Av1 => [*b"av01", *b"av1C"],
+            _ => [*b"vp09", *b"vpcC"],
         };
+        let mut entry = NewEntry::picture(Code(name), width, height);
+        let mut lost = Vec::new();
+        let mut is_full = None;
         let body = match codec {
-            Codec::H264 => Self::checked(setup, 7, |setup| setup[5].bitand(0x1F)),
-            Codec::H265 if has_sets => Hevc::of(setup).map(|_| setup.to_vec()),
-            Codec::H265 => Hevc::of(setup).and_then(|hevc| hevc.closed()),
-            Codec::Av1 => Self::checked(setup, 4, |setup| setup[0]),
-            _ => Vp9::of(track, setup, first).map(|vp9| vp9.setup(video.color.as_ref())),
+            Codec::H264 => Avc::of(setup).map(|_| setup.to_vec()),
+            Codec::H265 if seen.has_sets => Hevc::of(setup).map(|hevc| hevc.to_vec()),
+            Codec::H265 => Hevc::of(setup).map(|hevc| hevc.closed()),
+            // The first byte has a bit that is always set, and the version, which is 1.
+            Codec::Av1 => (setup.len() >= 4 && setup[0] == 0x81).then(|| setup.to_vec()),
+            _ => Vp9::of(track, setup, seen).map(|vp9| {
+                is_full = vp9.is_full;
+                if vp9.is_elsewhere {
+                    lost.push(Id::CHROMA_SITING_HORZ);
+                }
+                vp9.setup(video.color.as_ref())
+            }),
         };
-        let mut entry = NewEntry::picture(name, width, height);
-        entry.push(atom, &body.ok_or_else(damaged)?);
-        Ok(Self { entry, preroll: 0 })
+        entry.push(Code(atom), &body.ok_or_else(damaged)?);
+        for addition in &track.additions {
+            match Self::extension(addition) {
+                Some((name, body)) => entry.push(name, body),
+                None => lost.push(Id::BLOCK_ADDITION_MAPPING),
+            }
+        }
+        Ok(Self {
+            entry,
+            is_full,
+            lost,
+            preroll: 0,
+        })
     }
 
-    /// `setup`, if there are at least so many bytes and `sign` of it is not 0.
-    fn checked(setup: &[u8], least: usize, sign: fn(&[u8]) -> u8) -> Option<Vec<u8>> {
-        (setup.len() >= least && sign(setup) != 0).then(|| setup.to_vec())
+    /// An atom that Matroska has the contents of: the setup of Dolby Vision, and that of the layer that improves
+    /// its pictures.
+    fn extension(addition: &Addition) -> Option<(Code, &[u8])> {
+        let kind = u32::try_from(addition.kind).ok()?.to_be_bytes();
+        let least = match &kind {
+            b"dvcC" | b"dvvC" => 5,
+            b"avcE" | b"hvcE" => 1,
+            _ => return None,
+        };
+        let data = addition.data.as_deref()?;
+        (data.len() >= least).then_some((Code(kind), data))
     }
 
-    fn sound(codec: Codec, track: &MatroskaTrack, setup: &[u8], first: &[u8]) -> Option<Self> {
+    /// Whether this is the setup of a kind of Dolby Vision whose pictures have wrong colors for everybody else:
+    /// profile 5, and profile 10 if it is not said to be compatible with anything.
+    fn is_only_dolby(addition: &Addition) -> bool {
+        let setup = Self::extension(addition);
+        let setup = setup.filter(|(name, _)| matches!(&name.0, b"dvcC" | b"dvvC"));
+        setup.is_some_and(|(_, setup)| {
+            let (profile, compatible) = (setup[2].shr(1_u32), setup[4].shr(4_u32));
+            matches!((profile, compatible), (5, _) | (10, 0))
+        })
+    }
+
+    fn sound(codec: Codec, track: &MatroskaTrack, setup: &[u8], seen: &Seen) -> Option<Self> {
         const MP4A: Code = Code(*b"mp4a");
-        let sounding = Sounding::of(track)?;
-        let rate = sounding.rate(first)?;
+        let first = &seen.first[..];
+        let rate = Sounding::of(track)?.rate(first)?;
         let entry = |code, channels: u32| {
             let channels = u16::try_from(channels).ok()?;
             Some(NewEntry::sound(code, channels, rate))
@@ -230,8 +298,7 @@ impl Coded {
                 let mut entry = entry(Code(*b"Opus"), channels)?;
                 entry.push(Code(*b"dOps"), &body);
                 let settled = u64::from(rate) * Coding::OPUS_PREROLL / 1_000_000_000;
-                let frame = u64::from(sounding.count(first)?);
-                preroll = u16::try_from(settled.div_ceil(frame)).ok()?;
+                preroll = u16::try_from(settled.div_ceil(seen.shortest?.into())).ok()?;
                 entry
             }
             Codec::Flac => {
@@ -256,7 +323,13 @@ impl Coded {
                 entry
             }
         };
-        Some(Self { entry, preroll })
+        let lost = track.additions.iter().map(|_| Id::BLOCK_ADDITION_MAPPING);
+        Some(Self {
+            entry,
+            is_full: None,
+            lost: lost.collect(),
+            preroll,
+        })
     }
 
     /// Channels and `dOps`, which has the header of RFC 7845 section 5.1 without its first word, and with the
@@ -267,8 +340,14 @@ impl Coded {
             fields.split_first_chunk::<10>()?;
         let [skip_low, skip_high, rate @ ..] = skip;
         let has_mapping = mapping.len() >= 2 + usize::from(channels);
+        // Without a mapping, there is one channel or two.
+        let is_mapped = if family > 0 {
+            has_mapping
+        } else {
+            channels <= 2
+        };
         // The high bits count versions that differ in more than what they add (RFC 7845 section 5.1).
-        if version.shr(4_u32) != 0 || channels == 0 || (family > 0 && !has_mapping) {
+        if version.shr(4_u32) != 0 || channels == 0 || !is_mapped {
             return None;
         }
         let mut body = vec![0, channels, skip_high, skip_low];
@@ -285,7 +364,8 @@ impl Flac {
     /// `setup` starts like a FLAC file.
     fn read(setup: &[u8]) -> Option<Self> {
         let info = setup.strip_prefix(b"fLaC")?;
-        let is_info = info.first()?.bitand(0x7F) == 0 && info.len() >= 4 + 34;
+        let (&[kind, len @ ..], body) = info.split_first_chunk::<4>()?;
+        let is_info = kind.bitand(0x7F) == 0 && len == [0, 0, 34] && body.len() >= 34;
         let mut bits = Bits::new(info.get(14..)?);
         let rate = bits.take(20)?;
         let channels = bits.take(3)? + 1;
@@ -338,50 +418,6 @@ impl Flac {
             }
             _ => Some(1_u32.shl(size)),
         }
-    }
-}
-
-impl<'a> Hevc<'a> {
-    /// Bytes before the arrays of parameter sets.
-    const FIXED: usize = 23;
-
-    /// The kinds of NAL unit that are parameter sets: video, sequence and picture.
-    const SETS: RangeInclusive<u8> = 32..=34;
-
-    /// `None` if it has no parameter sets at all.
-    pub(super) fn of(setup: &'a [u8]) -> Option<Self> {
-        let count = *setup.get(Self::FIXED - 1)?;
-        (count > 0).then_some(Self(setup))
-    }
-
-    /// Bytes that the size of each NAL unit takes in the frames.
-    pub(super) fn size_len(&self) -> u8 {
-        self.0[21].bitand(0b11) + 1
-    }
-
-    /// Whether a NAL unit that starts with this byte is a parameter set, or `None` if it is a part of the
-    /// picture, before which all of those come.
-    pub(super) fn is_set(first: u8) -> Option<bool> {
-        let kind = first.shr(1_u32).bitand(0x3F);
-        (kind >= 32).then(|| Self::SETS.contains(&kind))
-    }
-
-    /// The same, saying that no frame has parameter sets of its own. ffmpeg leaves open whether there are any.
-    fn closed(&self) -> Option<Vec<u8>> {
-        let mut setup = self.0.to_vec();
-        let mut at = Self::FIXED;
-        for _ in 0..setup[Self::FIXED - 1] {
-            let &[kind, high, low] = setup.get(at..)?.first_chunk()?;
-            if Self::SETS.contains(&kind.bitand(0x3F)) {
-                setup[at] = kind.bitor(0x80);
-            }
-            at += 3;
-            for _ in 0..u16::from_be_bytes([high, low]) {
-                let &size = setup.get(at..)?.first_chunk()?;
-                at += 2 + usize::from(u16::from_be_bytes(size));
-            }
-        }
-        (at <= setup.len()).then_some(setup)
     }
 }
 
@@ -454,30 +490,45 @@ impl Vp9 {
     ];
 
     /// What `setup` lists, and what the first keyframe says of the rest. Few files have the list.
-    fn of(track: &MatroskaTrack, setup: &[u8], first: &[u8]) -> Option<Self> {
+    fn of(track: &MatroskaTrack, setup: &[u8], seen: &Seen) -> Option<Self> {
         let mut listed = [None; 4];
         let mut left = setup;
         while let Some((&[id @ 1..=4, 1, value], rest)) = left.split_first_chunk() {
             listed[usize::from(id) - 1] = Some(value);
             left = rest;
         }
-        let in_frame = Self::read(first);
+        let in_frame = Self::read(&seen.first);
         let field =
             |at: usize, of: fn(&Self) -> u8| listed[at].or_else(|| in_frame.as_ref().map(of));
+        let mut chroma = field(3, |header| header.chroma)?;
+        let mut is_elsewhere = false;
+        if listed[3].is_none() && chroma == 1 {
+            let color = track.video.as_ref()?.color;
+            let sited = color.map_or(Some(1), |color| match (color.across, color.down) {
+                (Siting::First | Siting::Unspecified, Siting::Half) => Some(0),
+                (Siting::First | Siting::Unspecified, Siting::First | Siting::Unspecified) => {
+                    Some(1)
+                }
+                _ => None,
+            });
+            is_elsewhere = sited.is_none();
+            chroma = sited.unwrap_or(chroma);
+        }
         Some(Self {
             profile: field(0, |header| header.profile)?,
-            level: listed[1].or_else(|| Self::level(track))?,
+            level: listed[1].or_else(|| Self::level(track, seen.apart))?,
             depth: field(2, |header| header.depth)?,
-            chroma: field(3, |header| header.chroma)?,
-            is_full: in_frame.is_some_and(|header| header.is_full),
+            chroma,
+            is_full: in_frame.and_then(|header| header.is_full),
+            is_elsewhere,
         })
     }
 
-    /// 0 if it is larger than any.
-    fn level(track: &MatroskaTrack) -> Option<u8> {
+    /// 0 if it is larger than any. Pictures are so many nanoseconds `apart` if the track does not say.
+    fn level(track: &MatroskaTrack, apart: Option<u64>) -> Option<u8> {
         let video = track.video.as_ref()?;
         let size = u64::from(video.width) * u64::from(video.height);
-        let frame = track.timing.frame.filter(|&frame| frame > 0);
+        let frame = track.timing.frame.or(apart).filter(|&frame| frame > 0);
         let rate = frame.map_or(0, |frame| {
             let samples = u128::from(size) * 1_000_000_000 / u128::from(frame);
             u64::try_from(samples).unwrap_or(u64::MAX)
@@ -525,7 +576,8 @@ impl Vp9 {
             level: 0,
             depth: u8::try_from(depth).ok()?,
             chroma,
-            is_full,
+            is_full: Some(is_full),
+            is_elsewhere: false,
         })
     }
 
@@ -534,7 +586,7 @@ impl Vp9 {
         let is_full = match color.map(|color| color.range) {
             Some(ColorRange::Full) => true,
             Some(ColorRange::Limited) => false,
-            _ => self.is_full,
+            _ => self.is_full.unwrap_or(false),
         };
         // 2 stands for what is not known, in every one of the three lists.
         let colors = color.map_or([2; 3], |color| {

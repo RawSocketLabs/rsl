@@ -275,6 +275,10 @@ impl fmt::Display for Caveat {
                 f,
                 "setup in frames: track {track} changes it between frames, which some players don't look for"
             ),
+            Self::RangeAssumed { track } => write!(
+                f,
+                "color range assumed: track {track} does not say whether it is limited or full, and the new file says limited"
+            ),
             Self::Incomplete { track } => write!(
                 f,
                 "incomplete: track {track} is put together from tracks that are left out"

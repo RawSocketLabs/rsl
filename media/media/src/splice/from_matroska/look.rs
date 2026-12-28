@@ -1,8 +1,6 @@
 //! How a Matroska file shows pictures, put in the terms of MP4.
 
-use std::ops::Shr;
-
-use std::ops::Neg;
+use std::ops::{Neg, Shr};
 
 use media_isobmff::{Code, NewEntry, NewTrack, Track as Mp4Track};
 use media_matroska::{Color, ColorRange, Id, Projection, Shape, Unit, Video};
@@ -20,16 +18,21 @@ pub(super) struct Look {
 
     /// What is not in the new file.
     pub(super) lost: Vec<Id>,
+
+    /// Whether the new file says that not all values are used for colors, which nothing in the source does.
+    pub(super) is_range_assumed: bool,
 }
 
 impl Look {
-    /// Tells `entry` how to show the pictures. `None` if nothing is left of them after the crop.
-    pub(super) fn of(video: &Video, entry: &mut NewEntry) -> Option<Self> {
+    /// Tells `entry` how to show the pictures. `is_full` is whether they say that colors use all values.
+    /// `None` if nothing is left of them after the crop.
+    pub(super) fn of(video: &Video, is_full: Option<bool>, entry: &mut NewEntry) -> Option<Self> {
         let (width, height) = video.cropped()?;
         let mut look = Self {
             size: [width.into(), height.into()],
             matrix: Mp4Track::UPRIGHT,
             lost: Vec::new(),
+            is_range_assumed: false,
         };
         if (width, height) != (video.width, video.height) {
             let crop = &video.crop;
@@ -41,7 +44,7 @@ impl Look {
         }
         look.display(video, entry);
         if let Some(color) = &video.color {
-            look.color(color, entry);
+            look.color(color, is_full, entry);
         }
         if let Some(projection) = &video.projection {
             look.turn(projection);
@@ -99,21 +102,22 @@ impl Look {
         }
     }
 
-    fn color(&mut self, color: &Color, entry: &mut NewEntry) {
+    fn color(&mut self, color: &Color, is_full: Option<bool>, entry: &mut NewEntry) {
         let numbers = [color.primaries, color.transfer, color.matrix];
+        let is_full = match color.range {
+            ColorRange::Full => Some(true),
+            ColorRange::Limited => Some(false),
+            _ => is_full,
+        };
         if matches!(color.range, ColorRange::ByMatrix | ColorRange::Other(_)) {
             self.lost.push(Id::RANGE);
         }
-        // 2 stands for what is not known, in every one of the three lists. What is left open is taken to be of
-        // limited range.
+        // 2 stands for what is not known, in every one of the three lists. There is no such value for the range.
         if numbers != [2; 3] || color.range == ColorRange::Full {
+            self.is_range_assumed = is_full.is_none();
             let numbers = numbers.iter().flat_map(|part| part.to_be_bytes());
             let mut body: Vec<_> = b"nclx".iter().copied().chain(numbers).collect();
-            body.push(if color.range == ColorRange::Full {
-                0x80
-            } else {
-                0
-            });
+            body.push(if is_full == Some(true) { 0x80 } else { 0 });
             entry.push(Code(*b"colr"), &body);
         }
         if color.gamut.is_some() || color.luminance.is_some() {
