@@ -25,7 +25,7 @@ impl Btf<'_> {
     /// Returns [`Error::Missing`] outside this type table. Cyclic or
     /// overlong modifier chains fail even if the initial ID is valid.
     pub fn type_by_id(&self, id: u32) -> Result<Type<'_>, Error> {
-        if id as usize > self.type_count() {
+        if id > self.last() {
             return Err(Error::Missing);
         }
         let mut budget = MAX_STEPS;

@@ -22,7 +22,7 @@ pub enum Error {
     /// Truncated record, invalid metadata, string offset or member layout at this type ID.
     InvalidRecord(u32),
 
-    /// A reference points outside the standalone type table.
+    /// A reference points outside the type table and its base, if any.
     InvalidReference {
         /// ID of the record holding the reference.
         id: u32,

@@ -183,7 +183,7 @@ impl<'a> Aggregate<'a> {
     /// Excludes the BTF header and the header's type-section offset.
     #[must_use]
     pub fn type_offset(self) -> u32 {
-        self.0.btf.offsets[self.0.id as usize - 1]
+        self.0.btf.position(self.0.id)
     }
 
     /// Declared size in bytes, including padding.
@@ -247,7 +247,7 @@ impl<'a> Aggregate<'a> {
             frame.remaining = rest;
             spend(&mut budget)?;
             let offset = btf.order.word(entry);
-            let initial = btf.strings[offset as usize];
+            let initial = btf.suffix(offset).expect("checked name offset")[0];
             let anonymous = initial == 0;
             if !anonymous && (initial != name.as_bytes()[0] || !btf.matches(offset, name)) {
                 continue;

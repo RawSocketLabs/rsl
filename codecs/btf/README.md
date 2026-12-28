@@ -191,7 +191,7 @@ pointer width. By default the reader checks a one-byte minimum. With a declared
 target width it checks each pointer and array against the immediately declaring
 aggregate, even through anonymous children. A caller still has to establish the
 target ABI independently. Layouts, including split or module BTF, must not be
-combined by ID across sources. ELF extraction, split resolution, `.BTF.ext`,
+combined by ID across sources. ELF extraction, `.BTF.ext`,
 CO-RE, program loading and application defaults are outside the codec.
 
 See the [design study](../../docs/btf-study.md), [reproduction instructions](benches/external/README.md)

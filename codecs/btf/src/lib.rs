@@ -1,4 +1,4 @@
-//! Borrowed type layouts from standalone Linux BTF v1 sections.
+//! Borrowed type layouts from Linux BTF v1 sections, standalone or split.
 //!
 //! ```
 //! use btf::{Btf, Error};
@@ -31,6 +31,7 @@ mod types;
 
 use alloc::vec::Vec;
 use core::fmt;
+use core::num::NonZeroU32;
 
 pub use aggregate::{Aggregate, Field, Integer, Member, Type};
 pub use declarations::{DataSection, Parameter, Variable};
@@ -70,6 +71,12 @@ pub struct Btf<'data> {
 
     /// Sorted prefix keys and IDs for named structs and enums.
     names: Vec<u32>,
+
+    /// The section whose IDs and strings this one continues, if split.
+    base: Option<&'data Btf<'data>>,
+
+    /// The kernel's number for the object these bytes came from.
+    object_id: Option<NonZeroU32>,
 }
 
 impl fmt::Debug for Btf<'_> {
@@ -104,7 +111,40 @@ impl Btf<'_> {
         }
     }
 
-    /// Number of non-void records, including kinds without a public view.
+    /// Remember which loaded kernel object these bytes describe, as numbered
+    /// by `BPF_OBJ_GET_INFO_BY_FD`. The reader stores it for loaders of BPF
+    /// programs, which need it next to a type ID of a kernel module.
+    #[must_use]
+    pub fn with_object_id(mut self, id: NonZeroU32) -> Self {
+        self.object_id = Some(id);
+        self
+    }
+
+    /// The number given to [`Self::with_object_id`].
+    #[must_use]
+    pub fn object_id(&self) -> Option<NonZeroU32> {
+        self.object_id
+    }
+
+    /// The section that a split section continues.
+    #[must_use]
+    pub fn base(&self) -> Option<&Btf<'_>> {
+        self.base
+    }
+
+    /// Highest type ID of the base, zero for a standalone section.
+    fn first(&self) -> u32 {
+        self.base.map_or(0, Self::last)
+    }
+
+    /// Highest type ID that a record of this section can refer to.
+    fn last(&self) -> u32 {
+        let own = u32::try_from(self.offsets.len()).expect("parsing limits the IDs to MAX_ID");
+        self.first() + own
+    }
+
+    /// Number of non-void records of this section, including kinds without
+    /// a public view. Records of a base do not count.
     #[must_use]
     pub fn type_count(&self) -> usize {
         self.offsets.len()
@@ -118,7 +158,29 @@ impl Btf<'_> {
     }
 
     fn record(&self, id: u32) -> Record<'_> {
-        self.at(self.offsets[id as usize - 1])
+        match self.base {
+            Some(base) if id <= base.last() => base.record(id),
+            _ => self.at(self.position(id)),
+        }
+    }
+
+    /// Byte offset in the type table that holds this record.
+    fn position(&self, id: u32) -> u32 {
+        match self.base {
+            Some(base) if id <= base.last() => base.position(id),
+            Some(base) => self.offsets[(id - base.last()) as usize - 1],
+            None => self.offsets[id as usize - 1],
+        }
+    }
+
+    /// Strings from this offset to the end of their table.
+    fn suffix(&self, offset: u32) -> Option<&[u8]> {
+        let offset = offset as usize;
+        match self.base {
+            Some(base) if offset < base.strings.len() => base.strings.get(offset..),
+            Some(base) => self.strings.get(offset - base.strings.len()..),
+            None => self.strings.get(offset..),
+        }
     }
 
     fn at(&self, offset: u32) -> Record<'_> {
@@ -130,13 +192,16 @@ impl Btf<'_> {
 
     /// Every non-void declaration in ID order, including unnamed definitions,
     /// aliases and qualifiers. This walks the existing directory without
-    /// allocating or following type edges.
+    /// allocating or following type edges. A split section lists only its
+    /// own definitions, and lookups by name find only those.
     pub fn definitions(&self) -> impl Iterator<Item = Definition<'_>> {
-        (1..).zip(&self.offsets).map(|(id, &offset)| Definition {
-            btf: self,
-            id,
-            record: self.at(offset),
-        })
+        (self.first() + 1..)
+            .zip(&self.offsets)
+            .map(|(id, &offset)| Definition {
+                btf: self,
+                id,
+                record: self.at(offset),
+            })
     }
 
     fn definition(&self, id: u32) -> Definition<'_> {
@@ -159,7 +224,7 @@ impl Btf<'_> {
     }
 
     fn name(&self, offset: u32) -> &[u8] {
-        let suffix = &self.strings[offset as usize..];
+        let suffix = self.suffix(offset).expect("checked name offset");
         let len = suffix
             .iter()
             .position(|&b| b == 0)
@@ -168,8 +233,9 @@ impl Btf<'_> {
     }
 
     fn matches(&self, offset: u32, name: &str) -> bool {
-        let suffix = &self.strings[offset as usize..];
-        suffix.get(name.len()) == Some(&0) && suffix.starts_with(name.as_bytes())
+        self.suffix(offset).is_some_and(|suffix| {
+            suffix.get(name.len()) == Some(&0) && suffix.starts_with(name.as_bytes())
+        })
     }
 }
 

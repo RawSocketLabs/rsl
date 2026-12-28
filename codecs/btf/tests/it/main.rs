@@ -1,10 +1,11 @@
-//! Byte-level contracts for the standalone reader.
+//! Byte-level contracts for the reader.
 
 mod declarations;
 mod invalid;
 mod layout;
 mod properties;
 mod shape;
+mod split;
 mod typed;
 mod types;
 

@@ -59,7 +59,9 @@ impl Btf<'_> {
     /// suffix and zero names the empty string.
     #[must_use]
     pub fn string_at(&self, offset: u32) -> Option<&[u8]> {
-        ((offset as usize) < self.strings.len()).then(|| self.name(offset))
+        self.suffix(offset)
+            .filter(|suffix| !suffix.is_empty())
+            .map(|_| self.name(offset))
     }
 
     /// Borrow an identifier, inspecting at most 513 bytes even if many
@@ -70,7 +72,7 @@ impl Btf<'_> {
     /// Returns [`Error::Missing`] for an invalid offset or an empty string
     /// and [`Error::LimitExceeded`] for a name longer than 512 bytes.
     pub fn identifier_at(&self, offset: u32) -> Result<&[u8], Error> {
-        let rest = self.strings.get(offset as usize..).ok_or(Error::Missing)?;
+        let rest = self.suffix(offset).ok_or(Error::Missing)?;
         let end = rest
             .iter()
             .take(513)
@@ -168,7 +170,7 @@ impl<'a> DataSection<'a> {
     /// excluding the BTF header and its `type_off` adjustment.
     #[must_use]
     pub fn type_offset(self) -> u32 {
-        self.0.btf.offsets[self.0.id as usize - 1]
+        self.0.btf.position(self.0.id)
     }
 
     /// Each variable with its unresolved placement, as in [`Btf::variables_in`].

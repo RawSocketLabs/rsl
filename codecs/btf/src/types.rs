@@ -111,7 +111,7 @@ impl Btf<'_> {
     ///
     /// Returns [`Error::Missing`] for zero (void) and IDs beyond this input.
     pub fn definition_by_id(&self, id: u32) -> Result<Definition<'_>, Error> {
-        if id == 0 || id as usize > self.type_count() {
+        if id == 0 || id > self.last() {
             return Err(Error::Missing);
         }
         Ok(self.definition(id))
@@ -227,7 +227,7 @@ impl<'a> Prototype<'a> {
     /// marker if present. Names and type IDs belong to the same BTF.
     pub fn parameters(self) -> impl ExactSizeIterator<Item = Parameter> + 'a {
         let d = self.0;
-        let base = d.btf.offsets[d.id as usize - 1] + 12;
+        let base = d.btf.position(d.id) + 12;
         (0..d.record.count())
             .zip(d.record.entries(8).chunks_exact(8))
             .map(move |(index, entry)| Parameter {
