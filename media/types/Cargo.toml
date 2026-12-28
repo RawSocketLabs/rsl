@@ -1,0 +1,12 @@
+[package]
+name = "media-types"
+version = "0.1.0"
+description = "Media packets and track timing as containers store them"
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version = "1.100"
+publish = false
+
+[lints]
+workspace = true

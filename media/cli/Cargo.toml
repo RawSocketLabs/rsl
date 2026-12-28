@@ -1,0 +1,25 @@
+[package]
+name = "media-cli"
+version = "0.1.0"
+description = "The rmedia program: says what is in media files, and cuts, splits and remuxes them"
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version = "1.100"
+publish = false
+
+[[bin]]
+name = "rmedia"
+path = "src/main.rs"
+
+[dependencies]
+clap = { workspace = true }
+media = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+
+[dev-dependencies]
+tempfile = { workspace = true }
+
+[lints]
+workspace = true

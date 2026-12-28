@@ -1,0 +1,415 @@
+//! How a codec is stored in MP4, put in the terms of Matroska.
+//!
+//! What a decoder needs to start is the same in both, with a different wrapping for each codec. The names that
+//! Matroska uses and what goes with them are in the codec mappings of its specification, a draft beside RFC
+//! 9559.
+
+use std::ops::{BitAnd, Shl, Shr};
+
+use media_isobmff::{Code, Entry};
+use media_matroska::Audio;
+use media_types::Clock;
+
+use crate::{Codec, Refusal};
+
+/// How Matroska stores a codec.
+#[derive(Debug, PartialEq)]
+pub(crate) struct Coding {
+    /// What Matroska calls it.
+    pub(crate) id: &'static str,
+
+    /// What a decoder needs before the first frame, if anything.
+    pub(crate) setup: Option<Vec<u8>>,
+
+    /// The atom of the sample entry that all of this is from, if there is one.
+    pub(crate) atom: Option<Code>,
+
+    /// The sound that comes out.
+    pub(crate) audio: Option<Audio>,
+
+    /// How many samples a decoder drops at the start by itself, counted 48,000 to a second. Only Opus says so.
+    pub(crate) skip: u16,
+
+    /// Sound that every frame gives, however short the file says it is, in samples of what is stored.
+    pub(crate) frame: Option<u32>,
+}
+
+/// Reads fields of any number of bits, the highest first.
+struct Bits<'a> {
+    bytes: &'a [u8],
+    at: usize,
+}
+
+impl Coding {
+    /// Opus always counts this many samples in a second.
+    pub(crate) const OPUS_RATE: u32 = 48_000;
+
+    /// How long a decoder of Opus takes to settle, in nanoseconds (RFC 7845 section 4.6).
+    pub(crate) const OPUS_PREROLL: u64 = 80_000_000;
+
+    /// What Matroska calls Opus.
+    pub(crate) const OPUS: &str = "A_OPUS";
+
+    /// Channels for each number from 1 on that AAC has for a set of them, or 0 where it has none.
+    const AAC_CHANNELS: [u32; 14] = [1, 2, 3, 4, 5, 6, 8, 0, 0, 0, 7, 8, 24, 8];
+
+    /// Samples in a second for each number that AAC has for a rate.
+    const AAC_RATES: [u32; 13] = [
+        96_000, 88_200, 64_000, 48_000, 44_100, 32_000, 24_000, 22_050, 16_000, 12_000, 11_025,
+        8000, 7350,
+    ];
+
+    /// Channels for each number that AC-3 has for a set of them, without the one for low frequencies.
+    const AC3_CHANNELS: [u32; 8] = [2, 1, 2, 3, 3, 4, 4, 5];
+
+    /// Says how to store what `entry` describes. `first` has the first bytes of the first frame, and `clock` is
+    /// that of the track.
+    pub(crate) fn of_entry(entry: &Entry, first: &[u8], clock: Clock) -> Result<Self, Refusal> {
+        let code = entry.original.unwrap_or(entry.codec);
+        let codec = Codec::of_entry(entry);
+        // The setup of Dolby Vision that does not build on a plain picture would be lost.
+        if matches!(&code.0, b"dvh1" | b"dvhe" | b"dav1" | b"dva1" | b"dvav") {
+            return Err(Refusal::Codec(format!("Dolby Vision ({code})")));
+        }
+        let coding = match codec {
+            Codec::H264 => Self::of_h264(entry),
+            Codec::H265 => Self::of_h265(entry),
+            Codec::Av1 => Self::copied("V_AV1", entry, Code(*b"av1C"), 4),
+            Codec::Vp8 => Some(Self::new("V_VP8")),
+            Codec::Vp9 => Some(Self::of_vp9(entry)),
+            Codec::Aac => Self::of_aac(entry, clock),
+            Codec::Mp3 | Codec::MpegAudio => Self::of_mpeg_audio(entry, first, clock),
+            Codec::Opus => Self::of_opus(entry),
+            Codec::Flac => Self::of_flac(entry),
+            Codec::Ac3 => Self::of_ac3(entry, clock),
+            Codec::Eac3 => Self::of_eac3(entry, clock),
+            _ => return Err(Refusal::Codec(Self::name(entry))),
+        };
+        coding.ok_or_else(|| Refusal::Setup(codec.to_string()))
+    }
+
+    /// What to call the codec of `entry` in a message.
+    pub(crate) fn name(entry: &Entry) -> String {
+        let code = entry.original.unwrap_or(entry.codec);
+        match Codec::of_entry(entry) {
+            Codec::Other => code.to_string(),
+            codec => format!("{codec} ({code})"),
+        }
+    }
+
+    /// Whether a `WebM` file may have it.
+    pub(crate) fn is_in_webm(&self) -> bool {
+        matches!(self.id, "V_VP8" | "V_VP9" | "V_AV1" | Self::OPUS)
+    }
+
+    const fn new(id: &'static str) -> Self {
+        Self {
+            id,
+            setup: None,
+            atom: None,
+            audio: None,
+            skip: 0,
+            frame: None,
+        }
+    }
+
+    /// With the contents of `code` as the setup, if there are at least so many bytes.
+    fn copied(id: &'static str, entry: &Entry, code: Code, least: usize) -> Option<Self> {
+        let setup = entry.get(code).filter(|setup| setup.len() >= least)?;
+        Some(Self {
+            setup: Some(setup.to_vec()),
+            atom: Some(code),
+            ..Self::new(id)
+        })
+    }
+
+    /// Some files have the parameter sets between the frames only, where not every reader looks.
+    fn of_h264(entry: &Entry) -> Option<Self> {
+        let coding = Self::copied("V_MPEG4/ISO/AVC", entry, Code::AVCC, 7)?;
+        let sets = coding.setup.as_ref()?[5].bitand(0x1F);
+        (sets > 0).then_some(coding)
+    }
+
+    fn of_h265(entry: &Entry) -> Option<Self> {
+        let coding = Self::copied("V_MPEGH/ISO/HEVC", entry, Code(*b"hvcC"), 23)?;
+        let arrays = coding.setup.as_ref()?[22];
+        (arrays > 0).then_some(coding)
+    }
+
+    /// Everything a decoder needs is in the frames. The profile and such help a player to tell whether it can
+    /// play them, and Matroska has them as a list of numbered facts.
+    fn of_vp9(entry: &Entry) -> Self {
+        const CODE: Code = Code(*b"vpcC");
+        let coding = Self::new("V_VP9");
+        let Some(&[1, _, _, _, profile, level, format, ..]) = entry.get(CODE) else {
+            return coding;
+        };
+        let depth = format.shr(4_u32);
+        let chroma = format.shr(1_u32).bitand(0b111);
+        Self {
+            setup: Some(vec![1, 1, profile, 2, 1, level, 3, 1, depth, 4, 1, chroma]),
+            atom: Some(CODE),
+            ..coding
+        }
+    }
+
+    fn of_aac(entry: &Entry, clock: Clock) -> Option<Self> {
+        let setup = entry.decoder_setup()?;
+        let stored = entry.audio?;
+        let mut bits = Bits::new(setup);
+        let mut object = bits.object()?;
+        let mut rate = bits.rate()?;
+        let set = bits.take(4)?;
+        let mut channels = match set {
+            0 => stored.channels,
+            _ => *Self::AAC_CHANNELS.get(usize::try_from(set - 1).ok()?)?,
+        };
+        if channels == 0 {
+            return None;
+        }
+        // Both kinds of HE-AAC store half the rate, and the second also stores stereo as one channel.
+        let is_parametric = object == 29;
+        let mut output = None;
+        if object == 5 || is_parametric {
+            output = Some(bits.rate()?);
+            object = bits.object()?;
+        }
+        if is_parametric && channels == 1 {
+            channels = 2;
+        }
+        let (mut frame, is_general) = (None, matches!(object, 1..=4 | 6 | 7 | 17 | 19..=23));
+        if is_general {
+            let is_short = bits.take(1)? == 1;
+            frame = Some(match (object, is_short) {
+                (23, false) => 512,
+                (23, true) => 480,
+                (_, false) => 1024,
+                (_, true) => 960,
+            });
+            // The rest is only looked at for the sign that the rate is really twice as high.
+            let depends = bits.take(1)? == 1;
+            if depends {
+                bits.take(14)?;
+            }
+            bits.take(1)?;
+            if output.is_none() && set != 0 {
+                output = bits.doubled();
+            }
+        }
+        if rate == 0 {
+            rate = clock.ticks_per_second();
+        }
+        let mut audio = Audio::new(rate.into(), channels);
+        audio.output_rate = output.unwrap_or(rate).into();
+        Some(Self {
+            setup: Some(setup.to_vec()),
+            atom: Some(Code::ESDS),
+            audio: Some(audio),
+            frame,
+            ..Self::new("A_AAC")
+        })
+    }
+
+    /// MP4 does not say the layer, so the header of the first frame has to.
+    fn of_mpeg_audio(entry: &Entry, first: &[u8], clock: Clock) -> Option<Self> {
+        let &[0xFF, second, ..] = first else {
+            return None;
+        };
+        if second.bitand(0xE0) != 0xE0 {
+            return None;
+        }
+        let is_first_version = second.bitand(0b1_1000) == 0b1_1000;
+        let (id, frame) = match second.shr(1_u32).bitand(0b11) {
+            1 if is_first_version => ("A_MPEG/L3", 1152),
+            1 => ("A_MPEG/L3", 576),
+            2 => ("A_MPEG/L2", 1152),
+            3 => ("A_MPEG/L1", 384),
+            _ => return None,
+        };
+        Some(Self {
+            atom: Some(Code::ESDS),
+            audio: Some(Self::as_stored(entry, clock)?),
+            frame: Some(frame),
+            ..Self::new(id)
+        })
+    }
+
+    /// `dOps` is the header of RFC 7845 section 5.1 without its first word, and with the high bytes first.
+    fn of_opus(entry: &Entry) -> Option<Self> {
+        const CODE: Code = Code(*b"dOps");
+        let body = entry.get(CODE)?;
+        let (&[0, channels], numbers) = body.split_first_chunk()? else {
+            return None;
+        };
+        let (&skip, numbers) = numbers.split_first_chunk()?;
+        let (&rate, numbers) = numbers.split_first_chunk()?;
+        let (&gain, numbers) = numbers.split_first_chunk()?;
+        let (&family, mapping) = numbers.split_first()?;
+        let skip = u16::from_be_bytes(skip);
+        let has_mapping = mapping.len() >= 2 + usize::from(channels);
+        if channels == 0 || (family > 0 && !has_mapping) {
+            return None;
+        }
+        let mut setup = b"OpusHead\x01".to_vec();
+        setup.push(channels);
+        setup.extend(skip.to_le_bytes());
+        setup.extend(u32::from_be_bytes(rate).to_le_bytes());
+        setup.extend(u16::from_be_bytes(gain).to_le_bytes());
+        setup.push(family);
+        if family > 0 {
+            setup.extend(&mapping[..2 + usize::from(channels)]);
+        }
+        Some(Self {
+            setup: Some(setup),
+            atom: Some(CODE),
+            audio: Some(Audio::new(Self::OPUS_RATE.into(), channels.into())),
+            skip,
+            ..Self::new(Self::OPUS)
+        })
+    }
+
+    /// Makes a decoder of Opus drop this many samples at the start.
+    pub(crate) fn set_skip(&mut self, skip: u16) {
+        self.skip = skip;
+        if let Some(stored) = self.setup.as_mut().and_then(|setup| setup.get_mut(10..12)) {
+            stored.copy_from_slice(&skip.to_le_bytes());
+        }
+    }
+
+    /// How many samples an Opus frame gives, by its first bytes (RFC 6716 section 3.1).
+    pub(crate) fn opus_length(frame: &[u8]) -> Option<u32> {
+        let &first = frame.first()?;
+        let kind = usize::from(first.shr(3_u32));
+        let one = match kind {
+            0..12 => [480, 960, 1920, 2880][kind % 4],
+            12..16 => [480, 960][kind % 2],
+            _ => [120, 240, 480, 960][kind % 4],
+        };
+        let count = match first.bitand(0b11) {
+            0 => 1,
+            1 | 2 => 2,
+            _ => frame.get(1)?.bitand(0x3F),
+        };
+        Some(one * u32::from(count))
+    }
+
+    /// `dfLa` has the metadata blocks of RFC 9639 without the word that a FLAC file starts with.
+    fn of_flac(entry: &Entry) -> Option<Self> {
+        const CODE: Code = Code(*b"dfLa");
+        /// A block's header, and the first block, STREAMINFO.
+        const LEAST: usize = 4 + 34;
+        let blocks = entry.get(CODE)?.get(4..)?;
+        let info = blocks.get(4..LEAST)?;
+        if blocks[0].bitand(0x7F) != 0 {
+            return None;
+        }
+        let mut bits = Bits::new(&info[10..]);
+        let rate = bits.take(20)?;
+        let channels = bits.take(3)? + 1;
+        let depth = bits.take(5)? + 1;
+        let mut audio = Audio::new(rate.into(), channels);
+        audio.bit_depth = Some(depth);
+        Some(Self {
+            setup: Some([b"fLaC", blocks].concat()),
+            atom: Some(CODE),
+            audio: Some(audio),
+            ..Self::new("A_FLAC")
+        })
+    }
+
+    /// ETSI TS 102 366 annex F: rate 2, stream 5, mode 3 and channels 3 bits, then one for low frequencies.
+    fn of_ac3(entry: &Entry, clock: Clock) -> Option<Self> {
+        const CODE: Code = Code(*b"dac3");
+        let mut audio = Self::as_stored(entry, clock)?;
+        let mut atom = None;
+        if let Some(setup) = entry.get(CODE) {
+            let mut bits = Bits::new(setup);
+            bits.take(10)?;
+            audio.channels = bits.ac3_channels()?;
+            atom = Some(CODE);
+        }
+        Some(Self {
+            atom,
+            audio: Some(audio),
+            frame: Some(1536),
+            ..Self::new("A_AC3")
+        })
+    }
+
+    /// The same annex: 13 bits of rate, 3 for the count of streams, and then for the first of those rate 2,
+    /// stream 5, one that is not used, one for an associated service, mode 3, and the same as in AC-3.
+    fn of_eac3(entry: &Entry, clock: Clock) -> Option<Self> {
+        const CODE: Code = Code(*b"dec3");
+        let mut audio = Self::as_stored(entry, clock)?;
+        let mut atom = None;
+        if let Some(setup) = entry.get(CODE) {
+            let mut bits = Bits::new(setup);
+            bits.take(28)?;
+            audio.channels = bits.ac3_channels()?;
+            atom = Some(CODE);
+        }
+        Some(Self {
+            atom,
+            audio: Some(audio),
+            ..Self::new("A_EAC3")
+        })
+    }
+
+    /// What the entry says of the sound itself. It is made for few channels and low rates, so this is only for
+    /// what nothing else tells.
+    fn as_stored(entry: &Entry, clock: Clock) -> Option<Audio> {
+        let stored = entry.audio?;
+        let rate = if stored.rate > 0.0 {
+            stored.rate
+        } else {
+            clock.ticks_per_second().into()
+        };
+        (stored.channels > 0).then(|| Audio::new(rate, stored.channels))
+    }
+}
+
+impl<'a> Bits<'a> {
+    const fn new(bytes: &'a [u8]) -> Self {
+        Self { bytes, at: 0 }
+    }
+
+    /// The next `count` bits, at most 32 of them.
+    fn take(&mut self, count: usize) -> Option<u32> {
+        let mut value = 0_u32;
+        for at in self.at..self.at + count {
+            let byte = *self.bytes.get(at / 8)?;
+            let bit = byte.shr(7 - at % 8).bitand(1);
+            value = value.shl(1_u32) + u32::from(bit);
+        }
+        self.at += count;
+        Some(value)
+    }
+
+    /// The kind of AAC and its relatives (ISO/IEC 14496-3, `GetAudioObjectType`).
+    fn object(&mut self) -> Option<u32> {
+        match self.take(5)? {
+            31 => Some(32 + self.take(6)?),
+            object => Some(object),
+        }
+    }
+
+    /// Samples in a second, as AAC stores that.
+    fn rate(&mut self) -> Option<u32> {
+        match self.take(4)? {
+            15 => self.take(24),
+            index => Coding::AAC_RATES.get(usize::try_from(index).ok()?).copied(),
+        }
+    }
+
+    /// The rate that HE-AAC gives, if it is mentioned after everything else. Decoders that do not know it then
+    /// play the rest.
+    fn doubled(&mut self) -> Option<u32> {
+        let is_mentioned = self.take(11)? == 0x2B7 && self.object()? == 5 && self.take(1)? == 1;
+        if is_mentioned { self.rate() } else { None }
+    }
+
+    fn ac3_channels(&mut self) -> Option<u32> {
+        let set = usize::try_from(self.take(3)?).ok()?;
+        Some(Coding::AC3_CHANNELS[set] + self.take(1)?)
+    }
+}

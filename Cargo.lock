@@ -2286,6 +2286,50 @@ dependencies = [
 ]
 
 [[package]]
+name = "media"
+version = "0.1.0"
+dependencies = [
+ "media-isobmff",
+ "media-matroska",
+ "media-types",
+ "proptest",
+ "tempfile",
+ "thiserror 2.0.21",
+]
+
+[[package]]
+name = "media-cli"
+version = "0.1.0"
+dependencies = [
+ "clap",
+ "media",
+ "serde",
+ "serde_json",
+ "tempfile",
+]
+
+[[package]]
+name = "media-isobmff"
+version = "0.1.0"
+dependencies = [
+ "bitsandbytes",
+ "media-types",
+ "proptest",
+]
+
+[[package]]
+name = "media-matroska"
+version = "0.1.0"
+dependencies = [
+ "media-types",
+ "proptest",
+]
+
+[[package]]
+name = "media-types"
+version = "0.1.0"
+
+[[package]]
 name = "memchr"
 version = "2.8.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"

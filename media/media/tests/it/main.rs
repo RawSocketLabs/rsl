@@ -1,0 +1,15 @@
+//! Opens small clips made with ffmpeg, as they are and with a few bytes changed. The expected values are
+//! those that ffprobe gives, unless a test says otherwise.
+
+mod clip;
+mod codecs;
+mod codings;
+mod convert;
+mod cut;
+mod damage;
+mod describe;
+mod movie;
+mod plan;
+mod ranges;
+mod remux;
+mod show;

@@ -36,6 +36,18 @@ no cross-repo version pinning to keep in sync.
   with correction reports rather than a misleading lossless-transform abstraction.
 - **`rfus`** (`types/rfus`) — RF frequency / sample-rate / scan-target parsing.
 - **`uri`** (`types/uri`) — URI encodings; so far, percent-encoding of form and query data.
+- **`media`** (`media/media`) — opens MP4, MOV, Matroska and WebM files and describes them in the same
+  terms, saying what is damaged and what was not read. Remuxes them and takes out tracks without
+  coding anything anew, and cuts them to a range of time. The crates after the next are what it is built on.
+- **`media-cli`** (`media/cli`) — the program `rmedia`: `rmedia inspect` prints what `media` says of a
+  file, as a table or as JSON, and `cut`, `extract` and `remux` make new ones.
+- **`media-types`** (`media/types`) — audio and video packets and track timing as containers store
+  them.
+- **`media-matroska`** (`media/containers/matroska`) — reads Matroska and WebM tracks and packets
+  with their byte offsets, and makes new files from them or from packets of other files, doing no I/O
+  itself.
+- **`media-isobmff`** (`media/containers/isobmff`) — reads MP4 and MOV tracks and packets with their
+  byte offsets, from whole and fragmented files, and copies them into new files, doing no I/O itself.
 - **`devices/*`** — pure-Rust device drivers with their simulators, parity oracles and shared
   chip crates (unpublished; see `devices/AGENTS.md`).
 - **`protocols/*`** — from-scratch, dual-use protocol implementations on `bnb`: the OSI-layer
@@ -61,6 +73,20 @@ no cross-repo version pinning to keep in sync.
 
 Depend on an individual crate, or on the `rsl` facade for the owned libraries and `deps`
 for blessed externals. See each crate's README and `rsl/README.md`.
+
+## Standards
+
+The text of outside standards is never committed: most publishers allow reading, not
+redistribution. [`standards.toml`](standards.toml) pins the media standards by edition, link and
+hash, and says which anyone can download and which must be bought.
+
+```sh
+scripts/standards.py          # what you have, what is free, what must be bought and where
+scripts/standards.py fetch    # download the free ones and check that they are the pinned editions
+```
+
+The script needs Python 3.11 or newer. Building and testing need none of the documents. Save one you
+bought in the folder the first command prints, under the name it prints, and it is listed as here.
 
 ## Developing
 

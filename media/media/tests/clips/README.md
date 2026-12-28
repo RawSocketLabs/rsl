@@ -1,0 +1,19 @@
+# Test clips
+
+Up to two seconds of ffmpeg's test picture and a tone, made with ffmpeg 9.0.3 and NVENC:
+
+```sh
+exact="-bitexact -fflags +bitexact"
+ffmpeg -f lavfi -i testsrc=s=160x90:r=30000/1001 -f lavfi -i sine=440:r=48000 -t 2 \
+  -c:v h264_nvenc -preset p7 -rc constqp -qp 48 -g 15 -bf 2 -pix_fmt yuv420p -c:a aac -b:a 16k \
+  -metadata:s:a:0 language=eng -metadata title=Clip $exact talk.mp4
+ffmpeg -i talk.mp4 -c copy $exact talk.mkv
+ffmpeg -i talk.mp4 -c copy -movflags frag_keyframe+empty_moov+default_base_moof $exact talk.frag.mp4
+ffmpeg -i talk.mp4 -c copy -encryption_scheme cenc-aes-ctr \
+  -encryption_key 76a6c65c5ea762046bd749a2e632ccbb -encryption_kid a7e61c373e219033c21091fa607bf3b8 \
+  $exact talk.enc.mp4
+ffmpeg -f lavfi -i sine=440:r=44100 -t 1 -c:a libmp3lame -b:a 32k $exact tone.mp3.mp4
+ffmpeg -f lavfi -i sine=440:r=48000 -t 0.01 -c:a pcm_s24le $exact tone.pcm.mp4
+```
+
+The encryption key is a made-up one that protects nothing.

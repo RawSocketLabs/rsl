@@ -1,0 +1,259 @@
+//! Why something can't be done with a file.
+
+use std::path::{Path, PathBuf};
+use std::{fmt, io};
+
+use media_isobmff::{Code, ErrorKind as Mp4Fault};
+use media_matroska::{ErrorKind as MatroskaFault, Id};
+
+use crate::note::Notes;
+use crate::show::Plain;
+use crate::{Fault, Format, Kind};
+
+/// What can't be done with a file, and why.
+#[derive(Debug, thiserror::Error)]
+#[error("can't {action} {}", Plain(&path.to_string_lossy()))]
+#[non_exhaustive]
+pub struct Error {
+    /// What can't be done.
+    pub action: Action,
+
+    /// The file.
+    pub path: PathBuf,
+
+    /// What is wrong.
+    #[source]
+    pub kind: ErrorKind,
+}
+
+impl Error {
+    pub(crate) fn new(action: Action, path: &Path, kind: impl Into<ErrorKind>) -> Self {
+        Self {
+            action,
+            path: path.into(),
+            kind: kind.into(),
+        }
+    }
+}
+
+/// What is done with a file.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum Action {
+    /// Finding out what is in it.
+    Open,
+
+    /// Taking something of it for a new file.
+    Copy,
+
+    /// Making it.
+    Write,
+}
+
+impl fmt::Display for Action {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.pad(match self {
+            Self::Open => "open",
+            Self::Copy => "copy from",
+            Self::Write => "write",
+        })
+    }
+}
+
+/// Why something can't be done with a file.
+#[derive(Debug, thiserror::Error)]
+#[non_exhaustive]
+pub enum ErrorKind {
+    /// The operating system could not read or write it.
+    #[error(transparent)]
+    Io(#[from] io::Error),
+
+    /// It is a folder, a pipe or a device.
+    #[error("it is not a regular file")]
+    NotAFile,
+
+    /// It holds nothing, as when a recording failed.
+    #[error("it is empty")]
+    Empty,
+
+    /// It does not start as any file does that this crate reads.
+    #[error("it is not an MP4, QuickTime, Matroska or WebM file")]
+    UnknownFormat,
+
+    /// It ends before its tracks are listed, or never lists them.
+    #[error(
+        "the list of its tracks is missing, as in an unfinished recording or download, or one piece of a \
+         stream"
+    )]
+    NoTrackList(#[source] Fault),
+
+    /// Its tracks are too damaged to be used, or it has none. This is the first damage, if any.
+    #[error("it has no track that can be read")]
+    NoTracks(#[source] Option<Fault>),
+
+    /// It is damaged, or uses something that is not supported, before its tracks are known.
+    #[error(transparent)]
+    Unreadable(Fault),
+
+    /// It has no track with this index.
+    #[error("it has no track {0}")]
+    NoTrack(u32),
+
+    /// It has no track of this kind.
+    #[error("it has no {0} track")]
+    NoTrackOf(Kind),
+
+    /// No track is all that was asked for.
+    #[error("no track is all that was asked for")]
+    NothingSelected,
+
+    /// Its tracks are listed, and none of their frames are there. So it is if a download has just started.
+    #[error("none of its frames are there")]
+    NoFrames,
+
+    /// Nothing of the tracks that were asked for plays in that time.
+    #[error("nothing plays in that time")]
+    NothingPlays,
+
+    /// Something may play in that time, but it started before. Sound of a Matroska file is only taken in whole
+    /// blocks.
+    #[error("nothing starts in that time, and blocks of sound are not taken in part")]
+    NothingStarts,
+
+    /// That time is too far off to be counted, or something in the file is.
+    #[error("a time is too large")]
+    TimeRange,
+
+    /// The start or the end of a cut is where this track plays faster or slower than normal.
+    #[error("track {0} plays at another speed where it would be cut")]
+    OtherSpeed(u32),
+
+    /// It can't be stored in the new file.
+    #[error("{}", match track {
+        Some(track) => format!("track {track} can't be stored in the new file"),
+        None => "it can't be stored in the new file".into(),
+    })]
+    Refused {
+        /// The track that can't be, if it is only one.
+        track: Option<u32>,
+
+        /// Why.
+        #[source]
+        reason: Refusal,
+    },
+
+    /// It is no longer the file that was opened.
+    #[error("it was changed after it was opened")]
+    Changed,
+
+    /// There is a file of that name already. None is ever replaced.
+    #[error("it exists already")]
+    Exists,
+
+    /// The name does not say what kind of file it is to be.
+    #[error(
+        "its name has to end in .mp4, .m4a, .m4b, .m4v, .mov, .mkv, .mka, .mks, .mk3d, .webm or .weba"
+    )]
+    UnknownName,
+
+    /// It can't be made from a file of this kind yet.
+    #[error("{}", match .0 {
+        Format::Mp4 { .. } => "from MP4, .mov can't be made yet",
+        Format::QuickTime { .. } => "from QuickTime, only .mov and .mkv can be made yet",
+        Format::Matroska => "from Matroska, only .mkv, .mka, .mks and .mk3d can be made yet",
+        Format::WebM => "from WebM, only .webm and .mkv can be made yet",
+    })]
+    OtherFormat(Format),
+}
+
+/// Why something can't be stored in a file, by the kind of file.
+#[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
+#[non_exhaustive]
+pub enum Refusal {
+    /// MP4 or `QuickTime`.
+    #[error(transparent)]
+    Mp4(#[from] media_isobmff::WriteError),
+
+    /// Matroska or `WebM`.
+    #[error(transparent)]
+    Matroska(#[from] media_matroska::WriteError),
+
+    /// This codec can't be moved to another kind of file yet. The name that the source has for it is in
+    /// parentheses.
+    #[error("{0} can't be moved to another kind of file yet")]
+    Codec(String),
+
+    /// What a decoder of this codec needs before the first frame is missing or damaged.
+    #[error("what a decoder needs to start with {0} is missing or damaged")]
+    Setup(String),
+
+    /// The source plays several parts of the track, or one at another speed. Only MP4 and `QuickTime` files can
+    /// say that.
+    #[error("the source plays parts of it one after another, or at another speed")]
+    Edits,
+
+    /// Pictures are to be shown stretched, or turned by something other than a quarter of a circle.
+    #[error("its pictures are stretched or tilted")]
+    Placement,
+
+    /// It is encrypted.
+    #[error("it is encrypted")]
+    Encrypted,
+
+    /// Its frames are in another file.
+    #[error("its frames are in another file")]
+    External,
+
+    /// `WebM` only takes a few codecs, and this is none of them.
+    #[error("WebM has no {0}")]
+    NotInWebM(String),
+}
+
+impl ErrorKind {
+    /// Why `track`, or all of it, can't be stored.
+    pub(crate) fn refused(track: Option<u32>, reason: impl Into<Refusal>) -> Self {
+        let reason = reason.into();
+        Self::Refused { track, reason }
+    }
+
+    /// The same, which was found with this track.
+    pub(crate) fn of_track(self, index: u32) -> Self {
+        match self {
+            Self::Refused {
+                track: None,
+                reason,
+            } => Self::refused(Some(index), reason),
+            other => other,
+        }
+    }
+
+    /// Why reading ended without a track. `end` is the fault that ended it, if that was not the end of the
+    /// file, and `listed` says whether a list of tracks was seen.
+    pub(crate) fn without_tracks(end: Option<Fault>, listed: bool, notes: &Notes) -> Self {
+        match (notes.first_damage(), end) {
+            (None, Some(fault)) if !listed => fault.into(),
+            (first, end) => Self::NoTracks(first.cloned().or(end)),
+        }
+    }
+}
+
+impl From<Fault> for ErrorKind {
+    /// What `fault` means before anything is known of the tracks.
+    fn from(fault: Fault) -> Self {
+        let is_missing = match &fault {
+            Fault::Mp4(error) => matches!(
+                error.kind,
+                Mp4Fault::Truncated | Mp4Fault::Missing(Code::MOOV)
+            ),
+            Fault::Matroska(error) => matches!(
+                error.kind,
+                MatroskaFault::Truncated | MatroskaFault::Missing(Id::TRACKS)
+            ),
+        };
+        if is_missing {
+            Self::NoTrackList(fault)
+        } else {
+            Self::Unreadable(fault)
+        }
+    }
+}

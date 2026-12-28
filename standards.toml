@@ -1,0 +1,172 @@
+# The editions of the audio and video standards this repository works from, and how to get each one.
+#
+#   scripts/standards.py          what is here, what can be downloaded, what must be bought
+#   scripts/standards.py fetch    download every open document and check its hash
+#
+# Never commit a standard's text. Most publishers allow reading but not redistribution, so this
+# file holds names, links and hashes only, and downloads go outside the repository.
+#
+# access = "open": anyone can download it from `url`; `sha256` pins the exact bytes.
+# access = "paid": `url` is the publisher's page. Copies are sold per reader, so there is no hash.
+
+[baseline]
+aomedia-av1 = "1.0"
+apple-qtff = "2001-03"
+etsi-ts-126-244 = "19.1.0"
+iso-iec-14496-12 = "2026"
+iso-iec-14496-14 = "2020"
+iso-iec-14496-15 = "2024"
+iso-iec-14496-3 = "2019"
+itu-t-h222-0 = "2023.8"
+itu-t-h264 = "16.0"
+itu-t-h265 = "11.0"
+itu-t-t81 = "1992.9"
+itu-t-t871 = "2011.5"
+ms-sstr = "2018-09-12"
+rfc1950 = "published"
+rfc1951 = "published"
+rfc3533 = "published"
+rfc6716 = "published"
+rfc7845 = "published"
+rfc8251 = "published"
+rfc8794 = "published"
+rfc9559 = "published"
+rfc9639 = "published"
+webm-vp9 = "0.7"
+
+[document.rfc1950]
+title = "ZLIB Compressed Data Format"
+access = "open"
+url = "https://www.rfc-editor.org/rfc/rfc1950.txt"
+sha256 = "8f0475a5c984657bf26277f73df9456c9b97f175084f0c1748f1eb1f0b9b10b9"
+
+[document.rfc1951]
+title = "DEFLATE Compressed Data Format"
+access = "open"
+url = "https://www.rfc-editor.org/rfc/rfc1951.txt"
+sha256 = "5ebf4b5b7fe1c3a0c0ab9aa3ac8c0f3853a7dc484905e76e03b0b0f301350009"
+
+[document.rfc3533]
+title = "The Ogg Encapsulation Format"
+access = "open"
+url = "https://www.rfc-editor.org/rfc/rfc3533.txt"
+sha256 = "f170265303dd32d026611f7e080338d15d5456643d1d4c22f2c32046860c5476"
+
+[document.rfc6716]
+title = "Definition of the Opus Audio Codec"
+access = "open"
+url = "https://www.rfc-editor.org/rfc/rfc6716.txt"
+sha256 = "41caac5240a4a22661efd0031d5b7aee48f3c0bde3b2cdcee8165932e485f98c"
+
+[document.rfc7845]
+title = "Ogg Encapsulation for the Opus Audio Codec"
+access = "open"
+url = "https://www.rfc-editor.org/rfc/rfc7845.txt"
+sha256 = "c2e6041543a315c4944a8cdf47be7c701fae70f380868d8d538f35b6edb08edd"
+
+[document.rfc8251]
+title = "Updates to the Opus Audio Codec"
+access = "open"
+url = "https://www.rfc-editor.org/rfc/rfc8251.txt"
+sha256 = "86abdb8c0fa1b0b6e1b9c1f324163ca152a8d2d9debd10461da3d56438489ecd"
+
+[document.rfc8794]
+title = "Extensible Binary Meta Language"
+access = "open"
+url = "https://www.rfc-editor.org/rfc/rfc8794.txt"
+sha256 = "3b39e9f494f040e3b7b91d9bbe2441af5f4b4e2ae4a374b8dcf917ab9aecd409"
+
+[document.rfc9559]
+title = "Matroska Media Container Format"
+access = "open"
+url = "https://www.rfc-editor.org/rfc/rfc9559.txt"
+sha256 = "f251c1e9b6879bb308000fbd9b2359de9472160c56d121b9345b6433afb00cb7"
+
+[document.rfc9639]
+title = "Free Lossless Audio Codec (FLAC)"
+access = "open"
+url = "https://www.rfc-editor.org/rfc/rfc9639.txt"
+sha256 = "8906404937771aba300e1f7810534efbb8ef722a5a9970e11beaee858c966a13"
+
+[document.aomedia-av1]
+title = "AV1 Bitstream & Decoding Process"
+access = "open"
+url = "https://aomediacodec.github.io/av1-spec/av1-spec.pdf"
+sha256 = "ec44e9fc42c4e5851faa879a1818dcb9014d834bbdd9420ccca7dcea05a3abe9"
+
+[document.itu-t-h222-0]
+title = "MPEG-2 Systems (transport streams); same text as ISO/IEC 13818-1"
+access = "open"
+url = "https://www.itu.int/rec/dologin_pub.asp?lang=e&id=T-REC-H.222.0-202308-S!!PDF-E&type=items"
+sha256 = "2c758bbcc24bf5c115b8e4fd8b8312085e4449b1ffe701b3eefcb6d93714f8d3"
+note = "The 2025-04 edition needs an ITU account."
+
+[document.itu-t-h264]
+title = "Advanced video coding; same text as ISO/IEC 14496-10"
+access = "open"
+url = "https://www.itu.int/rec/dologin_pub.asp?lang=e&id=T-REC-H.264-202606-I!!PDF-E&type=items"
+sha256 = "028cf2cfefd6083ced98d3acb0b586d9328e1631c13d6f21057ad54c569b1b79"
+
+[document.itu-t-h265]
+title = "High efficiency video coding; same text as ISO/IEC 23008-2"
+access = "open"
+url = "https://www.itu.int/rec/dologin_pub.asp?lang=e&id=T-REC-H.265-202601-I!!PDF-E&type=items"
+sha256 = "78b093480e178a2b99d8cb7499934240f359c50c6d09568f8be651bc1151d4d2"
+
+[document.itu-t-t81]
+title = "JPEG"
+access = "open"
+url = "https://www.w3.org/Graphics/JPEG/itu-t81.pdf"
+sha256 = "631031d4ba56b06abee3e312a0f235b9422da9c7267d1c8f7604418795768bf0"
+note = "ITU's own copy needs an account; W3C hosts the same document openly."
+
+[document.itu-t-t871]
+title = "JPEG File Interchange Format (JFIF)"
+access = "open"
+url = "https://www.itu.int/rec/dologin_pub.asp?lang=e&id=T-REC-T.871-201105-I!!PDF-E&type=items"
+sha256 = "ca3d749e7e04016f7695ba9d319eeeab3ad80c99265a883c14f03b9daf3e1c9a"
+
+[document.webm-vp9]
+title = "VP9 Bitstream & Decoding Process"
+access = "open"
+url = "https://storage.googleapis.com/downloads.webmproject.org/docs/vp9/vp9-bitstream-specification-v0.7-20170222-draft.pdf"
+sha256 = "92a5bc772d11572c2f119680998ee202e249d075469515fe43bbb7febb51b963"
+
+[document.apple-qtff]
+title = "QuickTime File Format, which MP4 grew from"
+access = "open"
+url = "https://developer.apple.com/standards/qtff-2001.pdf"
+sha256 = "fbd57904da54174e86df1aca03b3099af45166690f5eb9a59543d8de7c1649a3"
+note = "Version 2 sound entries are only in https://developer.apple.com/documentation/quicktime-file-format"
+
+[document.etsi-ts-126-244]
+title = "3GPP file format; describes the MP4 boxes tfdt and sidx"
+access = "open"
+url = "https://www.etsi.org/deliver/etsi_ts/126200_126299/126244/19.01.00_60/ts_126244v190100p.pdf"
+sha256 = "f49854d57738470369db50f74fecd3ea197e96289c957e2d12f8ac692b38afc9"
+
+[document.ms-sstr]
+title = "Smooth Streaming Protocol; describes the MP4 boxes tfhd and trun"
+access = "open"
+url = "https://winprotocoldocs-bhdugrdyduf5h2e4.b02.azurefd.net/MS-SSTR/%5bMS-SSTR%5d-180912.pdf"
+sha256 = "314d23d8adf5c3fb9d98b183ef3e3deaac8a3b126dbb01287d5aa01dac2180c7"
+
+[document.iso-iec-14496-3]
+title = "MPEG-4 Audio (AAC)"
+access = "paid"
+url = "https://www.iso.org/standard/76383.html"
+
+[document.iso-iec-14496-12]
+title = "ISO base media file format"
+access = "paid"
+url = "https://www.iso.org/standard/85596.html"
+
+[document.iso-iec-14496-14]
+title = "MP4 file format"
+access = "paid"
+url = "https://www.iso.org/standard/79110.html"
+
+[document.iso-iec-14496-15]
+title = "Carriage of NAL unit structured video (H.264 and HEVC in MP4)"
+access = "paid"
+url = "https://www.iso.org/standard/89118.html"
