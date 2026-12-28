@@ -4,6 +4,20 @@ use core::mem::transmute;
 
 use super::{Counters, Ring};
 
+/// Return the cookie associated with this attachment. RSL numbers the
+/// sites of a USDT event from one, ordered by file offset.
+///
+/// # Safety
+///
+/// Pass the unmodified context pointer for this invocation of a program
+/// type supporting `bpf_get_attach_cookie`.
+#[inline(always)]
+#[must_use]
+pub unsafe fn attach_cookie(context: *const u8) -> u64 {
+    // SAFETY: Helper 174 requires the original context, as above.
+    unsafe { transmute::<usize, unsafe extern "C" fn(*const u8) -> u64>(174)(context) }
+}
+
 /// Thread group in the high 32 bits and thread ID in the low 32 bits,
 /// as reported by the kernel's initial PID namespace.
 #[inline(always)]

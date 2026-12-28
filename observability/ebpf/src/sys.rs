@@ -340,43 +340,125 @@ pub(crate) fn trace(fd: BorrowedFd<'_>, event: Option<&CStr>) -> io::Result<Owne
     unsafe { attr.open(17) }
 }
 
-/// Open a tracepoint or kprobe perf event and retain it through a BPF link.
-pub(crate) fn perf(
-    fd: BorrowedFd<'_>,
-    kind: u32,
-    config: u64,
-    symbol: Option<&CStr>,
-) -> io::Result<OwnedFd> {
-    let mut event = Buffer([0; 72]); // PERF_ATTR_SIZE_VER1
-    event.put(0, kind);
-    event.put(4, 72);
-    event.put64(8, config);
-    event.put64(16, 1); // sample_period
-    event.put64(24, 1 << 10); // PERF_SAMPLE_RAW
-    event.put(48, 1); // wakeup_events
-    if let Some(name) = symbol {
-        event.put64(56, name.as_ptr() as u64);
+/// The perf ABI overloads config1 and config2 for each event source.
+pub(crate) enum Event<'a> {
+    /// Tracefs event ID, on CPU zero.
+    Tracepoint(u32),
+
+    /// Kernel PMU, return selector and symbol, on CPU zero.
+    Kernel(u32, bool, &'a CStr),
+
+    /// A task event across CPUs. Uprobes dispatch by address space.
+    User {
+        /// Dynamic uprobe PMU ID.
+        pmu: u32,
+
+        /// Return selector and optional reference counter.
+        config: u64,
+
+        /// Path through the still-open executable descriptor.
+        path: &'a CStr,
+
+        /// Instruction offset in that file.
+        offset: u64,
+
+        /// Value returned by `bpf_get_attach_cookie`.
+        cookie: u64,
+    },
+}
+
+impl Event<'_> {
+    fn encode(&self) -> (Buffer<72>, i32, i32, u64) {
+        let mut event = Buffer([0; 72]); // PERF_ATTR_SIZE_VER1
+        event.put(4, 72);
+        event.put64(16, 1); // sample_period
+        event.put64(24, 1 << 10); // PERF_SAMPLE_RAW
+        event.put(48, 1); // wakeup_events
+        match *self {
+            Self::Tracepoint(id) => {
+                event.put(0, 2);
+                event.put64(8, u64::from(id));
+            }
+            Self::Kernel(pmu, ret, symbol) => {
+                event.put(0, pmu);
+                event.put64(8, u64::from(ret));
+                event.put64(56, symbol.as_ptr() as u64);
+            }
+            Self::User {
+                pmu,
+                config,
+                path,
+                offset,
+                cookie,
+            } => {
+                event.put(0, pmu);
+                event.put64(8, config);
+                event.put64(56, path.as_ptr() as u64);
+                event.put64(64, offset);
+                return (event, 0, -1, cookie);
+            }
+        }
+        (event, -1, 0, 0)
     }
+}
+
+/// Open a perf event and retain it through a BPF link.
+pub(crate) fn perf(fd: BorrowedFd<'_>, source: &Event<'_>) -> io::Result<OwnedFd> {
+    let (mut event, pid, cpu, cookie) = source.encode();
 
     // SAFETY: perf_event_open reads at most the advertised prefix and
-    // optional symbol, and returns a new CLOEXEC FD on success.
+    // optional symbol/path borrowed from source. Success returns a fresh FD.
     let perf = unsafe {
         let raw = libc::syscall(
             libc::SYS_perf_event_open,
             event.0.as_mut_ptr(),
-            -1i32,
-            0i32,
+            pid,
+            cpu,
             -1i32,
             8u32,
         );
         OwnedFd::from_raw_fd(syscall_result(raw)?)
     };
-    let mut attr = Buffer([0; 16]);
+    let mut attr = Buffer([0; 24]);
     attr.fd(0, fd);
     attr.fd(4, perf.as_fd());
     attr.put(8, 41); // BPF_PERF_EVENT
+    attr.put64(16, cookie);
 
     // SAFETY: BPF_LINK_CREATE takes two live FDs and creates a link
     // retaining the event. An error also drops our perf descriptor.
     unsafe { attr.open(28) }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn event_sources_do_not_inherit_each_others_scope_or_union_fields() {
+        let path = c"/proc/self/fd/9";
+        let (event, pid, cpu, cookie) = Event::User {
+            pmu: 17,
+            config: 3 << 32,
+            path,
+            offset: 1 << 40,
+            cookie: 7,
+        }
+        .encode();
+        assert_eq!((pid, cpu, cookie), (0, -1, 7));
+        assert_eq!((event.word(0), event.word(4)), (17, 72));
+        assert_eq!(event.wide(8), 3 << 32);
+        assert_eq!(event.wide(40), 0);
+        assert_eq!(event.wide(56), path.as_ptr() as u64);
+        assert_eq!(event.wide(64), 1 << 40);
+        for (source, kind, config) in [
+            (Event::Tracepoint(77), 2, 77),
+            (Event::Kernel(11, true, c"work"), 11, 1),
+        ] {
+            let (event, pid, cpu, cookie) = source.encode();
+            assert_eq!((pid, cpu, cookie), (-1, 0, 0));
+            assert_eq!((event.word(0), event.wide(8)), (kind, config));
+            assert_eq!(event.wide(64), 0);
+        }
+    }
 }

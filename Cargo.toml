@@ -136,7 +136,7 @@ bnb-macros = { package = "bitsandbytes-macros", path = "codecs/bitsandbytes/bnb-
 xml = { path = "codecs/xml", version = "0.1.0", default-features = false }
 xml-macros = { path = "codecs/xml/macros", version = "=0.1.0" }
 btf = { path = "codecs/btf", version = "0.1.0" }
-rsl-ebpf = { path = "observability/ebpf", version = "0.2.0", default-features = false }
+rsl-ebpf = { path = "observability/ebpf", version = "0.3.0", default-features = false }
 rawsock = { path = "transports/rawsock", version = "0.1.2", default-features = false }
 deps = { path = "deps", version = "0.1.0", default-features = false }
 cookie = { path = "protocols/application/cookie", version = "0.1.0" }

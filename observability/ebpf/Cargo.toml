@@ -1,6 +1,6 @@
 [package]
 name = "rsl-ebpf"
-version = "0.2.0"
+version = "0.3.0"
 description = "eBPF object contracts, kernel map and program lifetimes, and deferred ring consumption"
 edition.workspace = true
 repository.workspace = true

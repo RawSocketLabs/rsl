@@ -2,7 +2,7 @@
 //!
 //! Start with the [hands-on guide](https://github.com/RawSocketLabs/rsl/tree/main/observability/ebpf/guide).
 //! Replay an event without BPF privileges, build a separate Cargo application
-//! and try seven hooks in an isolated Linux guest. See the
+//! and try kernel and application probes in an isolated Linux guest. See the
 //! [glossary](https://github.com/RawSocketLabs/rsl/blob/main/observability/ebpf/guide/terms.md)
 //! for the vocabulary and the
 //! [coverage table](https://github.com/RawSocketLabs/rsl/blob/main/observability/ebpf/guide/coverage.md)
@@ -74,6 +74,8 @@ pub mod image;
 pub mod inspect;
 #[cfg(feature = "loader")]
 pub mod loader;
+#[cfg(feature = "elf")]
+pub mod probe;
 #[cfg(feature = "loader")]
 pub mod program;
 #[cfg(feature = "loader")]
@@ -98,4 +100,8 @@ mod guide {
     #[cfg(feature = "loader")]
     #[doc = include_str!("../guide/hooks.md")]
     mod hooks {}
+
+    #[cfg(feature = "loader")]
+    #[doc = include_str!("../guide/userspace.md")]
+    mod userspace {}
 }

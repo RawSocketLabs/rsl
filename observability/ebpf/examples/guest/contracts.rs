@@ -39,7 +39,7 @@ fn trigger() {
     unsafe { libc::syscall(libc::SYS_getpid) };
 }
 
-fn owner() -> Result<Globals<'static>> {
+pub(super) fn owner() -> Result<Globals<'static>> {
     let mut globals = Globals::default();
     globals.set("OWNER", (1u64 << 32) | 1)?;
     Ok(globals)

@@ -90,6 +90,40 @@ the plan. The first implementation inspected every named type and took
 6.266 ms at the median on the same inputs. Filtering by kind before
 reading names and reusing the candidate lists reduced this work.
 
+### Application probes
+
+Build and run the [self-observing provider](../guide/userspace.md).
+Set `PROVIDER` to the printed `init` path. This object contains the
+function, two marker sites and a semaphore.
+
+```sh
+taskset --cpu-list 8-11 uv run --no-project python observability/ebpf/guest.py --userspace --accel kvm
+RSL_PROBE_IMAGE="$PROVIDER" taskset --cpu-list 8 cargo bench --locked -p rsl-ebpf --features loader --bench toolkit
+```
+
+For this 1,442,184-byte static PIE the host results in nanoseconds were
+
+| Operation | p10 | Median | p90 |
+|---|---:|---:|---:|
+| Parse ELF and validate load segments | 141.5 | 143.1 | 145.4 |
+| Resolve the exact `rsl_work` symbol | 11,331 | 12,000 | 12,064 |
+| Resolve both USDT notes | 175.0 | 176.2 | 177.4 |
+| Decode the first argument expression | 60.2 | 62.1 | 62.5 |
+
+The last three rows reuse the parsed ELF or site. None includes file
+I/O. A separate live smoke measurement timed 1,000 calls before and
+during attachment. Each observed call ran two function probes and two
+markers. The installation column includes verification and attachment
+after the rollback exercise. Each row represents one guest boot. The
+very small bare loop is a sanity check. These single runs describe the
+fixture, with no claim about differences between kernel releases.
+
+| Kernel | Install (ms) | Bare loop (ns) | Observed loop (ns) | Accepted / filtered / invalid |
+|---|---:|---:|---:|---:|
+| 7.3.8 | 4.528 | 1,212 | 5,105,489 | 4,000 / 4 / 0 |
+| 7.3.9 | 4.506 | 1,192 | 5,042,714 | 4,000 / 4 / 0 |
+| 7.3.11 | 4.529 | 1,191 | 5,111,377 | 4,000 / 4 / 0 |
+
 ## Guest results
 
 Each kernel boot runs 11 pairs, each with two fresh application processes.
@@ -166,6 +200,8 @@ depend on the build location. SHA-256 identifies the specific inputs.
 | Input | SHA-256 |
 |---|---|
 | Clang CO-RE fixture | `530eee4d147cbb027cc9742b2089ecbb7a5a165c220ac70032c16186d82bd803` |
+| Application probe provider | `4828a23416755d31f591e49dc98d90e2c8563b74830d12f10ae613057fd32e3f` |
+| Application probe handlers | `5f00f0516ddc67f7707eb0890e397e4424353d3c2019e99244bc7e74787d97bd` |
 | Rust entry and exit producer | `fcd8ce0fe2de30a1a4eda80a94e97e55f83f49d45c5e2d4cd3299c2d50d30de1` |
 | Rust paired producer | `eb829b543623a8f9700036ca0451612ebbc2657f492461419a06e3f2846047cb` |
 | Static observer | `0b697c0d9c4e22e5c3162f1570c65d61a5f9127074a7de7b13c5cfdb9b6e3dd5` |

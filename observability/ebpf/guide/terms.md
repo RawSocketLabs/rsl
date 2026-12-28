@@ -45,7 +45,11 @@ Read this as the path of one call. The names in code refer to the
 | `fentry`, `fexit` | Kernel function entry and exit via BTF-identified tracing targets. The function must exist and be traceable on that kernel. |
 | kprobe, kretprobe | Dynamic probes on kernel function entry or return. RSL attaches these by function name using perf events. |
 | Perf event, PMU | A Linux event source and the facility exposing it. RSL uses the perf interface for some attachments. A perf buffer for streaming samples is a separate capability. |
-| Uprobe, USDT | A probe on a userspace executable or an application-defined static trace site. Both are outside this loader's current coverage. |
+| Uprobe, uretprobe | Run a handler at a userspace instruction or the return from a function. Linux identifies the executable by inode and file offset. |
+| USDT, SDT note | User Statically Defined Tracing. A provider adds named application events. A note records one instruction and the argument locations for that site. See [the two-site example](userspace.md). |
+| Probe semaphore | A dedicated 16-bit counter in a provider. The kernel can update it while a link is active so the application can avoid preparing unused arguments. |
+| Attachment cookie | An integer the handler can read to identify which link fired. Two USDT sites can share code and still select different registers. |
+| PIE, load segment | A position-independent executable can be mapped at different addresses. ELF `PT_LOAD` segments translate the stored addresses back to file offsets. |
 | XDP, TC | Network receive and traffic-control hook families. They have their own context and action contracts. They are outside this tracing toolkit. |
 
 ## Where does state live?

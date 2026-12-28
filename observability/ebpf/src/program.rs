@@ -13,6 +13,9 @@ use crate::image::{self, ProgramSection};
 use crate::loader::{Object, Resources};
 use crate::sys;
 
+mod userspace;
+pub use userspace::{Probe, ProbeFile, Usdt};
+
 /// Kernel refusal with bounded diagnostics. Verifier output can contain
 /// program details. Apply application logging policy before forwarding it.
 #[derive(Debug, thiserror::Error)]
@@ -27,6 +30,7 @@ pub struct Rejection {
 
 /// Program lifecycle failure.
 #[derive(Debug, thiserror::Error)]
+#[non_exhaustive]
 pub enum ProgramError {
     /// An unknown ELF symbol.
     #[error("no program named {0}")]
@@ -198,6 +202,7 @@ impl Link {
 /// Where a program runs. BTF-based variants borrow the kernel's type
 /// information. Multiple hooks can share a single parsed index.
 #[derive(Clone, Copy)]
+#[non_exhaustive]
 pub enum Hook<'a> {
     /// Kernel function entry.
     FEntry(&'a str, &'a Btf<'a>),
@@ -225,6 +230,16 @@ pub enum Hook<'a> {
 
     /// Return probe at a kernel function.
     KRetProbe(&'a str),
+
+    /// Function entry in this application. Sibling threads can also
+    /// trigger it. See [`crate::producer::ThreadFilter`].
+    UProbe(&'a Probe<'a>),
+
+    /// Function return in this application, with the same scope as [`Self::UProbe`].
+    URetProbe(&'a Probe<'a>),
+
+    /// One static event location. Use [`Usdt::install`] for all its sites.
+    Usdt(&'a Probe<'a>),
 }
 
 fn component(name: &str) -> io::Result<()> {
@@ -284,6 +299,15 @@ impl Hook<'_> {
                 component(name)?;
                 [2, 0, 0]
             }
+            (Self::UProbe(site), S::UProbe) | (Self::URetProbe(site), S::URetProbe)
+                if site.note().is_none() =>
+            {
+                [2, 0, 0]
+            }
+            (Self::Usdt(site), S::Usdt) if site.note().is_some() => {
+                site.check()?;
+                [2, 0, 0]
+            }
             _ => return Err(ProgramError::Mismatch),
         })
     }
@@ -337,12 +361,15 @@ impl Hook<'_> {
             Self::FEntry(..) | Self::FExit(..) | Self::BtfTracePoint(..) => sys::trace(fd, None)?,
             Self::RawTracePoint(name) => sys::trace(fd, Some(&symbol(name)?))?,
             Self::TracePoint { category, event } => {
-                sys::perf(fd, 2, u64::from(trace_id(category, event)?), None)?
+                sys::perf(fd, &sys::Event::Tracepoint(trace_id(category, event)?))?
             }
             Self::KProbe(name) | Self::KRetProbe(name) => {
                 let pmu = number("/sys/bus/event_source/devices/kprobe/type")?;
-                let ret = u64::from(matches!(self, Self::KRetProbe(_)));
-                sys::perf(fd, pmu, ret, Some(&symbol(name)?))?
+                let ret = matches!(self, Self::KRetProbe(_));
+                sys::perf(fd, &sys::Event::Kernel(pmu, ret, &symbol(name)?))?
+            }
+            Self::UProbe(site) | Self::URetProbe(site) | Self::Usdt(site) => {
+                site.attach(fd, matches!(self, Self::URetProbe(_)))?
             }
         };
         Ok(Link(link))

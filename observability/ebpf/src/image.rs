@@ -563,6 +563,7 @@ pub struct Map {
 
 /// Tracing section families. Select the target explicitly at load or attachment time.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum ProgramSection {
     /// Entry to a kernel function.
     FEntry,
@@ -584,6 +585,15 @@ pub enum ProgramSection {
 
     /// Dynamic return probe.
     KRetProbe,
+
+    /// Entry to a function in an executable or shared library.
+    UProbe,
+
+    /// Return from a function in an executable or shared library.
+    URetProbe,
+
+    /// A statically defined application event.
+    Usdt,
 }
 
 /// Ordered declarations. Remove each expected entry when auditing a

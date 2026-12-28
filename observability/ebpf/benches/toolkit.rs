@@ -13,6 +13,7 @@ use std::time::{Duration, Instant};
 use rsl_ebpf::btf::{Btf, PointerSize};
 use rsl_ebpf::globals::Globals;
 use rsl_ebpf::image::Image;
+use rsl_ebpf::probe::Executable;
 use rsl_ebpf::{ring, testing};
 
 type Result<T> = std::result::Result<T, Box<dyn Error>>;
@@ -207,6 +208,30 @@ fn main() -> Result<()> {
     };
     object(&bytes)?;
     records()?;
+    if let Some(path) = env::var_os("RSL_PROBE_IMAGE") {
+        let bytes = std::fs::read(path)?;
+        let image = Executable::parse(&bytes)?;
+        let function = image.function("rsl_work")?;
+        let sites = image.usdt()?;
+        assert_eq!(sites.len(), 2);
+        writeln!(
+            io::stdout().lock(),
+            "# provider bytes={} function={} sites={}",
+            bytes.len(),
+            function,
+            sites.len()
+        )?;
+        measure("probe.parse", 1, || {
+            Executable::parse(black_box(&bytes)).unwrap()
+        })?;
+        measure("probe.function", 1, || {
+            image.function(black_box("rsl_work")).unwrap()
+        })?;
+        measure("probe.usdt_sites", 1, || image.usdt().unwrap())?;
+        measure("probe.argument", 1, || {
+            black_box(&sites[0]).x86_64_arguments().unwrap()
+        })?;
+    }
     if let Some(path) = env::var_os("RSL_KERNEL_BTF") {
         kernel(&std::fs::read(path)?)?;
     } else if env::var_os("RSL_CORE_OBJECT").is_some() {

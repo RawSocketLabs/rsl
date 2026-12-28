@@ -86,8 +86,8 @@ functions, nonzero function sizes and a NUL-terminated `license` or
 
 `Image::bind` requires an object without CO-RE records. Both paths reject unresolved external references, unsupported
 code relocations and program families, including sleepable sections. There
-is no module BTF lookup, map-in-map initializer, automatic attach by section
-suffix, or general userspace probe support. A consumer that needs dynamic
+is no module BTF lookup, map-in-map initializer or automatic attach by section
+suffix. A consumer that needs dynamic
 kernel layouts can resolve fields from the matching kernel's BTF and supply
 checked scalar offsets to its own program.
 
@@ -133,13 +133,26 @@ different target after an error.
 | `fexit` | `FExit(function, &btf)` | Unique defined function |
 | `kprobe` | `KProbe(function)` | kprobe perf PMU and symbol |
 | `kretprobe` | `KRetProbe(function)` | Same PMU with return direction |
+| `uprobe` | `UProbe(&site)` | Executable file handle and function offset |
+| `uretprobe` | `URetProbe(&site)` | Same function with the uprobe PMU return bit |
+| `usdt` | `Usdt(&site)` or `event.install` | Static instruction, site cookie and optional semaphore |
 
 Tracefs is read under `/sys/kernel/tracing` with a debugfs fallback. The
-perf path opens an event on CPU 0 and requires it to be online. Kernels can
+tracepoint and kernel probe perf paths use CPU 0 and require it online. Kernels can
 exclude particular symbols from tracing. BTF variants check their target
 ID during verification, and again if using a separate `attach`. Share one
 parsed kernel index across hooks. [The live assertions](examples/guest/contracts.rs)
 resolve the available definition by name on each test kernel.
+
+Application probes open an event for the caller on any CPU, without
+inheritance. Linux can dispatch uprobes for a sibling sharing the address
+space. Check the [thread filter](guide/userspace.md#select-the-thread)
+first. The [offline resolver](src/probe.rs) translates the file-backed
+part of a load segment, checks permissions and excludes indirect functions.
+The [loader](src/program/userspace.rs) holds the same descriptor during
+attachment. USDT groups verify once and create links in order. If a later
+link fails, dropping the earlier links unwinds their reference counts.
+Only a trusted provider can opt in to asynchronous semaphore updates.
 
 ## Map and event contracts
 

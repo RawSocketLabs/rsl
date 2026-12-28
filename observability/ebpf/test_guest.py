@@ -61,7 +61,7 @@ class BuildTests(unittest.TestCase):
         paths = {name: Path("/target") / name for name in ("guest", "compile")}
         with mock.patch.object(guest, "binary", return_value=paths) as build:
             with mock.patch.object(guest.subprocess, "run") as run:
-                files = guest.build(hooks=True)
+                files = guest.build(demo="hooks")
         self.assertNotIn("latency", build.call_args.args[0])
         self.assertEqual(run.call_count, 1)
         self.assertEqual(run.call_args.args[0][2], "hooks")
@@ -75,6 +75,15 @@ class BuildTests(unittest.TestCase):
                 self.assertNotIn("compile", build.call_args.args[0])
                 self.assertEqual(files, {"init": Path("/init"), "test": Path("/custom"),
                                          "test.o": Path("/input.o")})
+
+    def test_standalone_demos_are_also_in_the_full_contract_run(self):
+        paths = {name: Path("/target") / name for name in ("guest", "compile", "latency")}
+        with mock.patch.object(guest, "binary", return_value=paths), \
+                mock.patch.object(guest.subprocess, "run"):
+            full = guest.build(contracts=True)
+            for demo in ("userspace",):
+                files = guest.build(demo=demo)
+                self.assertEqual(files, {"init": paths["guest"], f"{demo}.o": full[f"{demo}.o"]})
 
     def test_both_programs_go_through_the_public_compiler(self):
         paths = {name: Path("/target") / name for name in ("guest", "latency", "compile")}

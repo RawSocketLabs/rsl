@@ -6,6 +6,9 @@ tracepoint when it already describes the event you need.
 
 ## Try the same call seven ways
 
+For a function or marker in your own executable, use the
+[application probe walkthrough](userspace.md).
+
 Use the [guest setup](../README.md#run-the-example). This exercise also
 needs kernel BTF, the function tracing trampoline, the kprobe perf PMU,
 and a traceable `getpid` implementation. All producers here are Rust.

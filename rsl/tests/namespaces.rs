@@ -22,12 +22,14 @@ fn owned_paths_resolve() {
     #[cfg(feature = "ebpf-elf")]
     fn _ebpf_elf() {
         let _ = core::any::type_name::<rsl::ebpf::image::Image<'_>>();
+        let _ = rsl::ebpf::probe::Executable::parse;
     }
 
     #[cfg(feature = "ebpf-loader")]
     fn _ebpf_loader() {
         let _ = core::any::type_name::<rsl::ebpf::loader::Object>();
         let _ = core::any::type_name::<rsl::ebpf::program::Link>();
+        let _ = rsl::ebpf::program::ProbeFile::current;
     }
 
     // owned: codec is bnb

@@ -36,13 +36,13 @@ def binary(command):
     }
 
 
-def build(test=None, obj=None, *, hooks=False):
+def build(test=None, obj=None, *, demo=None, contracts=False):
     examples = ["--example", "guest"]
     features = "loader"
     if test is None:
         features += ",build"
         examples.extend(["--example", "compile"])
-        if not hooks:
+        if not demo:
             examples.extend(["--example", "latency"])
     host = binary(
         ["cargo", "build", "--release", "--locked", "--target", "x86_64-unknown-linux-musl",
@@ -57,11 +57,13 @@ def build(test=None, obj=None, *, hooks=False):
     # application's build.rs. Cargo chooses the root of the output tree.
     output = host["compile"].parent / "bpf"
     files = {"init": host["guest"]}
-    if hooks:
-        programs = [("hooks.o", "hooks")]
+    if demo:
+        programs = [(f"{demo}.o", demo)]
     else:
         files["latency"] = host["latency"]
         programs = [("latency.o", "rsl-latency-kernel"), ("paired.o", "paired")]
+        if contracts:
+            programs.append(("userspace.o", "userspace"))
     for name, target in programs:
         subprocess.run([host["compile"], KERNEL_CRATE, target, NIGHTLY, "little", output],
                        cwd=ROOT, stdout=subprocess.DEVNULL, check=True)
@@ -171,7 +173,10 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     modes = parser.add_mutually_exclusive_group()
     modes.add_argument("--check", action="store_true", help="format and lint the BPF target without linking or booting")
-    modes.add_argument("--hooks", action="store_true", help="try seven Rust tracing programs on one getpid workload")
+    modes.add_argument("--hooks", dest="demo", action="store_const", const="hooks",
+                       help="try seven Rust tracing programs on one getpid workload")
+    modes.add_argument("--userspace", dest="demo", action="store_const", const="userspace",
+                       help="observe a guest function and both of its USDT sites")
     modes.add_argument("--test", type=Path, help="run a trusted, static x86-64 Linux test in the guest")
     modes.add_argument("--bench", action="store_true", help="measure 11 paired runs of 50000 calls in one guest")
     parser.add_argument("--object", type=Path, help="pass this ELF as the test's sole argument /test.o")
@@ -195,14 +200,15 @@ def main():
                         "-Z", "build-std=core", "--target", "bpfel-unknown-none", "--",
                         "-D", "warnings"], cwd=KERNEL_CRATE, check=True)
         return
-    files = build(args.test, args.object, hooks=args.hooks)
+    contracts = not (args.test or args.observer_only or args.bench or args.demo)
+    files = build(args.test, args.object, demo=args.demo, contracts=contracts)
     for name, source in files.items():
         print(f"{name} = {source}", flush=True)
     if args.build_only:
         return
     kernels = args.kernel or [Path("/usr/lib/modules") / platform.release() / "vmlinuz"]
     with tempfile.TemporaryDirectory(prefix="rsl-ebpf-") as tmp:
-        if not args.observer_only and not args.test and not args.bench and not args.hooks:
+        if contracts:
             for target, unit, name in [("bpfel", "contracts", "bpfel.o"),
                                        ("bpfeb", "contracts", "bpfeb.o"),
                                        ("bpfel", "core", "core.o")]:

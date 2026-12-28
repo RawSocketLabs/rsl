@@ -54,6 +54,7 @@ Owned crates, sourced from this lockstep workspace through `path` + `version` de
 | `rsl::ebpf::ring::Reader` | Linux ring mappings and readiness | `ebpf-linux` |
 | `rsl::ebpf::build` | Build a Rust BPF object in a Cargo build script | `ebpf-build` |
 | `rsl::ebpf::image` | Offline eBPF ELF inspection, global bindings and linking | `ebpf-elf` |
+| `rsl::ebpf::probe` | Resolve function offsets and USDT markers in application ELFs | `ebpf-elf` |
 | `rsl::ebpf::loader` | Native Linux map, program and link handles | `ebpf-loader` |
 | `rsl::rawsock` | `rawsock` — L2/L3/L4 raw-packet I/O | `rawsock` |
 | `rsl::rf` | `rfus` — RF/sample-rate/scan-target parsing | `rf` |
@@ -66,7 +67,8 @@ bundles plus portable `ebpf`). Enable `ebpf-linux` or `ebpf-loader` separately f
 The FFI bindings require explicit `usdr` or `dsdcc` features.
 
 For eBPF, [choose the smallest host feature](../observability/ebpf/README.md#choose-features).
-Use `ebpf-loader` for all seven [tracing hooks](../observability/ebpf/guide/hooks.md)
+Use `ebpf-loader` for [kernel hooks](../observability/ebpf/guide/hooks.md)
+and [application probes](../observability/ebpf/guide/userspace.md),
 and `ebpf-build` in build dependencies to compile an embedded object.
 The [kernel package](../observability/ebpf/guide/first-program.md) depends
 directly on `rsl-ebpf` without features so it needs only `core`.

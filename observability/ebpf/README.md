@@ -16,7 +16,8 @@ cargo run --locked -p rsl-ebpf --features linux --example replay
 
 The example prints `received 125 ns, replayed 125 ns`. Continue with
 [a standalone Cargo application](guide/first-program.md) or
-[the same syscall observed seven ways](guide/hooks.md).
+[the same syscall observed seven ways](guide/hooks.md). To trace a
+function you own, try [application probes and USDT](guide/userspace.md).
 
 **Porting an observer?** Check [toolkit coverage](guide/coverage.md) and
 [inspect an object offline](guide/objects.md) before choosing a loader.
@@ -73,7 +74,7 @@ kernel timestamp. `p50_ns` and `p99_ns` describe the interval between hooks.
 
 ## Choose features
 
-`rsl-ebpf` 0.2 and the [`rsl` facade](../../rsl/README.md) 0.3 are unpublished.
+`rsl-ebpf` 0.3 and the [`rsl` facade](../../rsl/README.md) 0.4 are unpublished.
 Use the direct dependency with default features disabled in the kernel
 crate. The facade's `full` bundle includes portable eBPF with BTF only.
 
@@ -83,7 +84,7 @@ crate. The facade's `full` bundle includes portable eBPF with BTF only.
 | None on the host | `ebpf` adds `btf` | Portable maps, counters, ring framing, global bindings and generation changes |
 | `btf` | `ebpf` | Borrowed BTF layouts and groups of checked bindings |
 | `build` | `ebpf-build` | Standard-library helper for a host Cargo build script |
-| `elf` | `ebpf-elf` | Offline inspection and linking, including `btf` and [CO-RE relocation](guide/objects.md#apply-co-re-to-an-existing-object) |
+| `elf` | `ebpf-elf` | Offline inspection and linking, including `btf`, [CO-RE relocation](guide/objects.md#apply-co-re-to-an-existing-object) and executable symbol and USDT resolution |
 | `linux` | `ebpf-linux` | Mapping, readiness and the in-memory test ring |
 | `loader` | `ebpf-loader` | `elf` and `linux` plus native maps, verification, attachments, pin recovery and telemetry |
 
@@ -101,6 +102,11 @@ values. For instance, [`BPF_F_CPU`](https://github.com/torvalds/linux/blob/v7.3/
 selects one CPU's value on a per-CPU lookup. A kernel without that flag
 cannot use the current per-CPU reader. A permission error or missing
 tracefs event needs a runtime diagnosis, not another Cargo feature.
+
+For a 0.2 application, add a fallback arm to matches on `ProgramSection`,
+`Hook` and `ProgramError`. These enums are now non-exhaustive. Reject
+unrecognized entries in a closed object contract. The hook constructors
+and the way existing programs attach are unchanged.
 
 For a 0.1 application, replace the previous loader feature with `loader`
 (or `ebpf-loader` on the facade). Remove imports of external loader
@@ -288,15 +294,20 @@ wakeup policy nor competing producers.
 
 ### Linux integration tests
 
-To try all seven families with just Rust producers, run
+To try seven kernel tracing families with just Rust producers, run
 `uv run --no-project python observability/ebpf/guest.py --hooks`.
 The [hook guide](guide/hooks.md) explains the guest prerequisites, the
 expected counts and the input layout for each family.
 
+Use `uv run --no-project python observability/ebpf/guest.py --userspace`
+for a Rust provider with an entry, a return and two static markers.
+This [test](examples/guest/userspace.rs) also checks that a partial
+installation rolls back, including its reference counter.
+
 Add Clang with the BPF backend for [the small C fixture](examples/guest/contracts.bpf.c).
 It exercises BTF-defined maps and both ELF byte orders independently of
-the Rust toolchain. The two Rust observers run first. The
-[guest assertions](examples/guest/contracts.rs) cover all seven hook families,
+the Rust toolchain. The
+[guest assertions](examples/guest/contracts.rs) cover seven kernel hook families,
 real ring loss and replay, pin compatibility and recovery, verifier rejection,
 map access and dispatch through a program array.
 
@@ -306,7 +317,8 @@ uv run --no-project python observability/ebpf/guest.py --kernel "$KERNEL_A" --ke
 uv run --no-project python observability/ebpf/guest.py --observer-only --accel tcg --timeout 180
 ```
 
-The full suite also needs kernel BTF, kprobe PMU support and BPF trampolines.
+The full suite also needs kernel BTF, kprobe and uprobe PMUs, USDT reference
+counters, attachment cookies and BPF trampolines.
 Use `--test` to run your own trusted static x86-64 Linux test as root in the
 same guest. It replaces the bundled suite. With `--object` it receives
 `/test.o` as its sole argument. Without it the binary may embed its own

@@ -2,6 +2,8 @@
 //! This binary is never run by the host's ordinary test suite.
 
 mod contracts;
+#[cfg(target_arch = "x86_64")]
+mod userspace;
 
 use std::error::Error;
 use std::ffi::CStr;
@@ -40,6 +42,13 @@ fn run() -> Result<()> {
     mount(c"bpf", c"/sys/fs/bpf")?;
     if Path::new("/hooks.o").try_exists()? {
         return contracts::rust_hooks();
+    }
+    #[cfg(target_arch = "x86_64")]
+    if Path::new("/userspace.o").try_exists()? {
+        userspace::run()?;
+        if !Path::new("/latency.o").try_exists()? {
+            return Ok(());
+        }
     }
     if Path::new("/test").try_exists()? {
         let mut test = Command::new("/test");

@@ -16,6 +16,7 @@ steps need a BPF compiler or a virtual machine.
 | [3. Choose a hook](hooks.md) | Run seven Rust programs against the same event and prove each one detaches |
 | [4. Choose what to store](maps.md) | Move from counts to latency samples and detect incomplete results |
 | [5. Inspect and port an object](objects.md) | Check ELF, BTF and the target kernel before allocating resources |
+| [6. Observe your own application](userspace.md) | Count function entries, returns and two USDT sites, then check rollback and thread filtering |
 
 Keep the [glossary](terms.md) open as you go. If you already use eBPF,
 start with [toolkit coverage](coverage.md), the [Cargo features](../README.md#choose-features)

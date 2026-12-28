@@ -16,7 +16,8 @@ use rsl_ebpf::image::{Error, Image, MapSection, ProgramSection};
 #[test]
 fn tracing_sections_and_aliases_are_distinct_from_the_entry_symbol() {
     use ProgramSection::{
-        BtfTracePoint, FEntry, FExit, KProbe, KRetProbe, RawTracePoint, TracePoint,
+        BtfTracePoint, FEntry, FExit, KProbe, KRetProbe, RawTracePoint, TracePoint, UProbe,
+        URetProbe, Usdt,
     };
 
     // The symbol deliberately disagrees with every section suffix. The
@@ -37,6 +38,9 @@ fn tracing_sections_and_aliases_are_distinct_from_the_entry_symbol() {
         ("tp_btf/sys_enter", BtfTracePoint),
         ("kprobe", KProbe),
         ("kretprobe", KRetProbe),
+        ("uprobe", UProbe),
+        ("uretprobe/bin:work", URetProbe),
+        ("usdt/bin:provider:event", Usdt),
         ("fentry", FEntry),
         ("fexit", FExit),
     ] {

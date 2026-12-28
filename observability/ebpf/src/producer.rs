@@ -138,14 +138,74 @@ impl Counters {
     }
 }
 
+/// An eight-byte read-only thread selection for a producer. Export one
+/// static initialized with [`ThreadFilter::disabled`], bind the global to
+/// [`ThreadFilter::key`] on the host and call `is_current` **before** reading
+/// the event context. A zero binding rejects every thread.
+#[repr(transparent)]
+pub struct ThreadFilter(u64);
+
+impl ThreadFilter {
+    /// Disable collection until a host sets the global.
+    #[must_use]
+    pub const fn disabled() -> Self {
+        Self(0)
+    }
+
+    /// Construct the host binding from the TGID (process ID) and TID in
+    /// Linux's **initial** PID namespace. Zero in either slot disables it.
+    #[must_use]
+    pub const fn key(process: u32, thread: u32) -> u64 {
+        if process == 0 || thread == 0 {
+            0
+        } else {
+            ((process as u64) << 32) | thread as u64
+        }
+    }
+
+    /// Match both halves of the identity. Loading the global with a
+    /// volatile read preserves the host override through optimization.
+    #[must_use]
+    #[inline]
+    pub fn accepts(&self, identity: u64) -> bool {
+        // SAFETY: A live filter contains one initialized, aligned word.
+        let owner = unsafe { core::ptr::read_volatile(&raw const self.0) };
+        owner != 0 && owner == identity
+    }
+
+    /// Is this invocation from the selected, nonzero thread?
+    #[cfg(target_arch = "bpf")]
+    #[must_use]
+    #[inline]
+    pub fn is_current(&self) -> bool {
+        self.accepts(pid_tgid())
+    }
+}
+
+pub mod x86_64;
+
 #[cfg(target_arch = "bpf")]
 mod helpers;
 #[cfg(target_arch = "bpf")]
-pub use helpers::{monotonic_ns, pid_tgid};
+pub use helpers::{attach_cookie, monotonic_ns, pid_tgid};
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn thread_filter_requires_both_nonzero_ids() {
+        let key = ThreadFilter::key(2, 3);
+        assert_eq!(key, 0x0000_0002_0000_0003);
+        assert_eq!(ThreadFilter::key(0, 3), 0);
+        assert_eq!(ThreadFilter::key(2, 0), 0);
+        assert_eq!(size_of::<ThreadFilter>(), size_of::<u64>());
+        assert!(!ThreadFilter::disabled().accepts(0));
+        assert!(!ThreadFilter::disabled().accepts(key));
+        assert!(ThreadFilter(key).accepts(key));
+        assert!(!ThreadFilter(key).accepts(ThreadFilter::key(2, 4)));
+        assert!(!ThreadFilter(key).accepts(ThreadFilter::key(1, 3)));
+    }
 
     #[test]
     fn declarations_are_five_native_words() {

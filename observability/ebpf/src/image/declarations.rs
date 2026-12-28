@@ -101,6 +101,9 @@ fn family(section: &str) -> Result<ProgramSection, Error> {
         Some("raw_tracepoint" | "raw_tp") => ProgramSection::RawTracePoint,
         Some("kprobe") => ProgramSection::KProbe,
         Some("kretprobe") => ProgramSection::KRetProbe,
+        Some("uprobe") => ProgramSection::UProbe,
+        Some("uretprobe") => ProgramSection::URetProbe,
+        Some("usdt") => ProgramSection::Usdt,
         _ => return Err(Error::Unsupported(format!("program section {section}"))),
     })
 }
