@@ -84,6 +84,10 @@ fn streams(app: &mut App) -> Result<()> {
     assert!(errors.starts_with("wrong\n"), "{errors}");
     assert!(errors.contains("speak"), "{errors}");
 
+    // It knows the source, here a function of this crate that became a part of
+    // the program.
+    assert!(errors.contains(" @ print.rs:"), "{errors}");
+
     call(app, "shout", 1)?;
     let mut text = Vec::new();
     let mut output = app.program("shout")?.output(Stream::Output);
@@ -136,6 +140,16 @@ fn program(app: &mut App) -> Result<()> {
     assert!(translated.len() > 80 && translated.len() % 8 == 0);
     let native = speak.native()?;
     assert!(native.len() > 80);
+
+    // The functions that the program inlines have their own files.
+    let lines = speak.lines()?;
+    let last = lines.last().ok_or("no lines")?;
+    assert!((last.instruction as usize) < translated.len() / 8);
+    assert!(lines.is_sorted_by_key(|line| line.instruction));
+    let own = lines
+        .iter()
+        .find(|line| line.file.ends_with("bin/inspect.rs") && line.text.trim() == "output!(");
+    assert!(own.is_some_and(|line| line.line > 30), "{lines:?}");
 
     // Nobody sees addresses now, so nobody sees native code.
     fs::write("/proc/sys/kernel/kptr_restrict", "2")?;

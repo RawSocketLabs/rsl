@@ -56,7 +56,9 @@ functions, nonzero function sizes and a NUL-terminated `license` or
   `R_BPF_64_64` resolves map descriptors, global addresses and function
   pointers. `R_BPF_64_32` resolves calls. Same-section relative calls are
   also followed. Each named entry gets one copy of each reachable function,
-  with adjusted call sites, callback offsets and function records.
+  with adjusted call sites, callback offsets, function and line records.
+  Linux takes line records only if each function has one for its first
+  instruction, so a program with a gap there is loaded without any.
 - **Data.** `.rodata`, `.data`, `.bss` and their dotted subsections use
   one-element arrays. Writable data keeps its compiler initializer and BSS
   starts at zero. The loader accepts only exported, unambiguous `u32` and
@@ -79,7 +81,7 @@ functions, nonzero function sizes and a NUL-terminated `license` or
   Rust tag such as `HashMap<u64, u64>` fails the [kernel identifier check](https://github.com/torvalds/linux/blob/v7.3/kernel/bpf/btf.c#L3120-L3124).
   The copy uses an anonymous struct or union for such tags. The original
   names, shared strings and member layouts remain intact.
-  Line records are not submitted. Use the running kernel's BTF separately
+  Use the running kernel's BTF separately
   for field resolution and tracing targets. IDs belong to one BTF source.
 
 - **CO-RE.** [`Image::bind_for`](guide/objects.md#apply-co-re-to-an-existing-object)

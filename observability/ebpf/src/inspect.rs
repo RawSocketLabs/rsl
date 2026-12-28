@@ -45,7 +45,7 @@ mod program;
 pub use attachment::{
     Attachment, IteratorScope, LinkInfo, Opened, ProbedAddress, ProbedFunction, TracedFunction,
 };
-pub use program::{Output, ProgramInfo, Target};
+pub use program::{Output, ProgramInfo, SourceLine, Target};
 
 /// Walk over the objects of one kind. Opening an object keeps it, so each
 /// answer describes something that still exists.

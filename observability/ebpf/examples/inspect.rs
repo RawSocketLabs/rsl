@@ -49,10 +49,11 @@ fn main() -> Result<(), Box<dyn Error>> {
             for (name, program) in linked.programs() {
                 writeln!(
                     out,
-                    "  linked {name:?} {} instructions, {} map references, {} function records",
+                    "  linked {name:?} {} instructions, {} map references, {} function and {} line records",
                     program.instructions().len() / 8,
                     program.map_relocations().len(),
-                    program.function_info().len()
+                    program.function_info().len(),
+                    program.line_info().len()
                 )?;
                 for patch in program.core_relocations() {
                     writeln!(

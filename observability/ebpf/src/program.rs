@@ -309,6 +309,7 @@ impl Program {
             code: &bytes,
             types: self.resources.btf.as_deref(),
             functions: self.code.function_info(),
+            lines: self.code.line_info(),
             modules: &modules,
             token,
         };

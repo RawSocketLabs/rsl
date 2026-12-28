@@ -13,6 +13,11 @@ use super::{Elf, Error, Layout};
 use crate::fields::{Field, FieldKind, Fields, Name};
 use crate::producer::object::SECTION;
 
+/// Where instructions come from: offsets of a file name and of a line of text
+/// among the names of the type information, then the numbers of the line and
+/// column in one word.
+pub(super) type Lines = BTreeMap<Address, [u32; 3]>;
+
 /// Type data for map creation, callbacks and function prototypes.
 #[derive(Default)]
 pub(super) struct Metadata {
@@ -21,6 +26,9 @@ pub(super) struct Metadata {
 
     /// Local BTF type ID for each function's first instruction.
     pub functions: BTreeMap<Address, u32>,
+
+    /// Source of the instructions, for the messages of Linux.
+    pub lines: Lines,
 
     /// Instruction patches at original section offsets, before code sharing.
     pub core: relocate::Patches,
@@ -571,7 +579,7 @@ fn extension(
             .and_then(|rest| rest.get(..len))
             .ok_or(Error::Invalid(".BTF.ext bounds"))
     };
-    let lines = region(16)?; // Line information is optional for verification.
+    let lines = region(16)?;
     let mut entries = region(8)?;
     if header == 32 && word(bytes, 28)? != 0 {
         let core = region(24)?;
@@ -595,6 +603,8 @@ fn extension(
             parts,
         )?;
     }
+    let strings = word(metadata.bytes.as_deref().unwrap_or_default(), 20)?;
+    metadata.lines = source_lines(lines, btf, parts, strings)?;
     if entries.is_empty() {
         return Ok(());
     }
@@ -624,6 +634,44 @@ fn extension(
         }
     }
     Ok(())
+}
+
+/// Read which source each instruction comes from. `strings` is the size of all
+/// names. Skip sections that hold no functions of ours.
+fn source_lines(
+    mut entries: &[u8],
+    btf: &Btf<'_>,
+    parts: &Parts<'_>,
+    strings: u32,
+) -> Result<Lines, Error> {
+    let mut lines = Lines::new();
+    if entries.is_empty() {
+        return Ok(lines);
+    }
+
+    // Like Linux, take records with more fields than these four.
+    let width = word(entries, 0)? as usize;
+    if width < 16 || width % 4 != 0 {
+        return Err(Error::Invalid("line info width"));
+    }
+    entries = &entries[4..];
+    while !entries.is_empty() {
+        let section = parts.sections.get(identifier(btf, word(entries, 0)?)?);
+        let count = word(entries, 4)?;
+        entries = &entries[8..];
+        for _ in 0..count {
+            let offset = word(entries, 0)?;
+            let source = [word(entries, 4)?, word(entries, 8)?, word(entries, 12)?];
+            if offset % 8 != 0 || source[0] >= strings || source[1] >= strings {
+                return Err(Error::Invalid("line info"));
+            }
+            if let Some(&id) = section {
+                lines.insert((id, offset), source);
+            }
+            entries = entries.get(width..).ok_or(Error::Invalid("line info"))?;
+        }
+    }
+    Ok(lines)
 }
 
 #[cfg(test)]
@@ -664,6 +712,44 @@ mod tests {
             let (item, count) = btf.type_by_id(value).unwrap().array().unwrap();
             assert_eq!((item.size_bytes().unwrap(), count), (1, size));
             assert_eq!(btf.type_by_id(key).unwrap().size_bytes().unwrap(), 4);
+        }
+    }
+
+    #[test]
+    fn lines_belong_to_instructions_of_known_sections() {
+        let mut described = Metadata::default();
+        described.describe(&mut parts(4)).unwrap();
+        let bytes = described.bytes.unwrap();
+        let btf = Btf::parse(&bytes).unwrap();
+        let strings = word(&bytes, 20).unwrap();
+        let names = &bytes[bytes.len() - strings as usize..];
+        let name = names.iter().position(|&b| b != 0).unwrap();
+        let section = identifier(&btf, u32::try_from(name).unwrap()).unwrap();
+        let mut known = Parts::default();
+        known.sections.insert(section, 5);
+
+        let read = |words: &[u32], parts: &Parts<'_>| {
+            let bytes: Vec<u8> = words.iter().flat_map(|w| w.to_ne_bytes()).collect();
+            source_lines(&bytes, &btf, parts, strings)
+        };
+        let name = u32::try_from(name).unwrap();
+        let two = [16, name, 2, 0, 1, 0, 1025, 8, 1, 1, 2050];
+        let lines = read(&two, &known).unwrap();
+        let expected = [((5, 0), [1, 0, 1025]), ((5, 8), [1, 1, 2050])];
+        assert_eq!(lines, Lines::from(expected));
+        assert!(read(&two, &Parts::default()).unwrap().is_empty());
+        assert!(read(&[], &known).unwrap().is_empty());
+
+        let wide = [20, name, 2, 0, 1, 0, 1025, 9, 8, 1, 1, 2050, 9];
+        assert_eq!(read(&wide, &known).unwrap(), lines);
+        assert!(read(&wide[..12], &known).is_err());
+
+        // Cut short, a bad width, half an instruction, unknown names.
+        assert!(read(&two[..10], &known).is_err());
+        for (at, value) in [(0, 12), (0, 18), (3, 4), (4, strings), (5, strings)] {
+            let mut wrong = two;
+            wrong[at] = value;
+            assert!(read(&wrong, &known).is_err(), "{at}");
         }
     }
 

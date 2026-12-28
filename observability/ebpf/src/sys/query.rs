@@ -118,6 +118,35 @@ pub(crate) fn maps(program: BorrowedFd<'_>) -> io::Result<Vec<u32>> {
     })
 }
 
+/// The source of a program: for each record the index of an instruction, the
+/// offsets of a file name and of a line of text, and the place in the file.
+pub(crate) fn lines(program: BorrowedFd<'_>) -> io::Result<Vec<[u32; 4]>> {
+    gather(|capacity| {
+        let mut records = vec![[0u32; 4]; capacity];
+        let mut data = Buffer([0; PROGRAM]);
+        if capacity > 0 {
+            data.put(148, length(capacity)?);
+            data.put64(152, records.as_mut_ptr() as u64);
+            data.put(172, 16);
+        }
+
+        // SAFETY: `records` has room for the stated number of records.
+        unsafe { info(program, &mut data) }?;
+        if data.word(20) == 0 {
+            return Err(hidden());
+        }
+        Ok((records, data.word(148) as usize))
+    })
+}
+
+/// Every program has instructions, so a length of zero means this.
+fn hidden() -> io::Error {
+    io::Error::new(
+        io::ErrorKind::PermissionDenied,
+        "the kernel does not show the code of this program",
+    )
+}
+
 /// Which code of a program to copy.
 #[derive(Clone, Copy, Debug)]
 pub(crate) enum Code {
@@ -146,13 +175,8 @@ pub(crate) fn code(program: BorrowedFd<'_>, code: Code) -> io::Result<Vec<u8>> {
         // SAFETY: `bytes` has the stated size.
         unsafe { info(program, &mut data) }?;
 
-        // Every program has instructions, so none means that they are hidden.
-        let hidden = (capacity > 0 && data.wide(pointer_at) == 0) || data.word(20) == 0;
-        if hidden {
-            return Err(io::Error::new(
-                io::ErrorKind::PermissionDenied,
-                "the kernel does not show the code of this program",
-            ));
+        if (capacity > 0 && data.wide(pointer_at) == 0) || data.word(20) == 0 {
+            return Err(hidden());
         }
         Ok((bytes, data.word(size_at) as usize))
     })

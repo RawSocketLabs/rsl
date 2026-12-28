@@ -457,7 +457,12 @@ fn programs(plan: &Prepared<'_>) -> Result<()> {
         Err(ProgramError::Mismatch)
     ));
     let invalid = TRACE.install(&mut object, "rejected");
-    assert!(matches!(invalid,Err(ProgramError::Verify{source,..}) if !source.log.is_empty()));
+
+    // The log quotes the source.
+    let Err(ProgramError::Verify { source, .. }) = invalid else {
+        return Err("Linux takes what it has to reject".into());
+    };
+    assert!(source.log.contains("contracts.bpf.c:"), "{}", source.log);
     let absent = Hook::TracePoint {
         category: "syscalls",
         event: "missing_event",

@@ -10,7 +10,7 @@ use crate::Stream;
 use crate::loader::MapData;
 use crate::program::ProgramFd;
 use crate::sys::query::{self, Code};
-use crate::sys::{self, Buffer};
+use crate::sys::{self, Buffer, types};
 use crate::uapi::ProgramType;
 
 /// What Linux tells about one program.
@@ -66,6 +66,63 @@ pub struct Target {
 
     /// Type ID of the function, or of the tracepoint.
     pub id: u32,
+}
+
+/// Where instructions of a program come from.
+#[derive(Clone, Debug, Eq, PartialEq)]
+#[non_exhaustive]
+pub struct SourceLine {
+    /// Index of the first of these instructions in
+    /// [`translated`](ProgramFd::translated).
+    pub instruction: u32,
+
+    /// Path of the file, as the compiler saw it.
+    pub file: String,
+
+    /// Number of the line, from one, or zero for code without a line.
+    pub line: u32,
+
+    /// Number of the column, from one, or zero if unknown.
+    pub column: u32,
+
+    /// The line itself, or nothing if the compiler had no access to the file.
+    pub text: String,
+}
+
+/// Most bytes of names to copy for one program. Many records can refer to one
+/// long name, so the size of the type information is no bound.
+const MAX_NAMES: usize = 64 << 20;
+
+/// Read records with the names of the type information that they refer to.
+fn source(records: &[[u32; 4]], types: &[u8]) -> io::Result<Vec<SourceLine>> {
+    let word = |at: usize| Some(u32::from_ne_bytes(*types.get(at..)?.first_chunk()?) as usize);
+    let names = || {
+        types
+            .get(word(4)?.checked_add(word(16)?)?..)?
+            .get(..word(20)?)
+    };
+    let names = names().ok_or_else(|| sys::invalid("type information of a program"))?;
+    let mut left = MAX_NAMES;
+    let mut name = |at: u32| -> io::Result<String> {
+        // Look no further than what is left, or the time has no bound.
+        let rest = names.get(at as usize..).unwrap_or_default();
+        let end = rest.iter().take(left + 1).position(|&b| b == 0);
+        let end = end.unwrap_or(rest.len());
+        left = left
+            .checked_sub(end)
+            .ok_or_else(|| sys::invalid("too much text in the source of a program"))?;
+        Ok(String::from_utf8_lossy(&rest[..end]).into_owned())
+    };
+    let line = |&[instruction, file, text, place]: &[u32; 4]| {
+        Ok(SourceLine {
+            instruction,
+            file: name(file)?,
+            line: place >> 10,
+            column: place & 0x3ff,
+            text: name(text)?,
+        })
+    };
+    records.iter().map(line).collect()
 }
 
 /// Size of `struct bpf_prog_info` without its last padding.
@@ -175,6 +232,34 @@ impl ProgramFd {
         query::code(self.as_fd(), Code::Translated)
     }
 
+    /// The source of [`translated`](Self::translated), in the order of the
+    /// instructions. This is empty for a program that was loaded without it.
+    ///
+    /// ```no_run
+    /// # fn show(program: &rsl_ebpf::program::ProgramFd) -> std::io::Result<()> {
+    /// for line in program.lines()? {
+    ///     println!("{:4} {}:{} {}", line.instruction, line.file, line.line, line.text);
+    /// }
+    /// # Ok(())
+    /// # }
+    /// ```
+    ///
+    /// # Errors
+    ///
+    /// Reports `InvalidInput` for more than 64 MiB of text, and
+    /// `PermissionDenied` without `CAP_BPF`, or without
+    /// `CAP_SYS_ADMIN`, which opening the type information needs.
+    pub fn lines(&self) -> io::Result<Vec<SourceLine>> {
+        let records = query::lines(self.as_fd())?;
+        let (info, _) = sys::info::<SIZE>(self.as_fd(), 208)?;
+        match NonZeroU32::new(info.word(128)) {
+            Some(id) if !records.is_empty() => {
+                source(&records, &types::read(types::by_id(id, None)?.as_fd())?)
+            }
+            _ => Ok(Vec::new()),
+        }
+    }
+
     /// The instructions of the processor, all functions one after the other.
     /// This is empty if the kernel interprets the program.
     ///
@@ -206,6 +291,46 @@ impl Read for Output<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_long_name_in_many_records_is_refused() {
+        let size = 1u32 << 20;
+        let mut types = vec![0; 24];
+        types[4..8].copy_from_slice(&24u32.to_ne_bytes());
+        types[20..24].copy_from_slice(&size.to_ne_bytes());
+        types.resize(24 + size as usize, b'x');
+        types[24] = 0;
+        assert_eq!(source(&[[0, 1, 0, 0]; 64], &types).unwrap().len(), 64);
+        let error = source(&[[0, 1, 0, 0]; 65], &types).unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::InvalidInput);
+    }
+
+    #[test]
+    fn records_of_lines_refer_to_names_of_the_types() {
+        let mut types = vec![0; 24];
+        types[4..8].copy_from_slice(&24u32.to_ne_bytes());
+        types[16..20].copy_from_slice(&4u32.to_ne_bytes());
+        types[20..24].copy_from_slice(&15u32.to_ne_bytes());
+        types.extend([0xff; 4]);
+        types.extend(b"\0main.rs\0a + b\0");
+        let lines = source(
+            &[[3, 1, 9, 7 << 10 | 5], [4, 1, 0, 0], [5, 99, 0, 0]],
+            &types,
+        );
+        let lines = lines.unwrap();
+        let expected = SourceLine {
+            instruction: 3,
+            file: "main.rs".into(),
+            line: 7,
+            column: 5,
+            text: "a + b".into(),
+        };
+        assert_eq!(lines[0], expected);
+        assert_eq!((lines[1].line, lines[1].text.as_str()), (0, ""));
+        assert_eq!(lines[2].file, "", "an offset behind the names");
+        types.truncate(30);
+        assert!(source(&[], &types).is_err());
+    }
 
     #[test]
     fn a_program_is_described_from_its_fields() {

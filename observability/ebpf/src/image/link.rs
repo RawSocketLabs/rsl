@@ -11,6 +11,7 @@ use object::{Object, ObjectSection, ObjectSymbol, SectionIndex, SectionKind, Sym
 
 use super::declarations::{Address, Parts};
 use super::kernel::{Item, Kernel, Lacking};
+use super::metadata::Lines;
 use super::relocate::{CoreRelocation, Patched, Patches};
 use super::{Elf, Entry, Error};
 
@@ -47,6 +48,9 @@ pub struct Program {
     /// Pairs of linked instruction index and local BTF ID.
     functions: Vec<[u32; 2]>,
 
+    /// Linked instruction index, then its place in the source.
+    lines: Vec<[u32; 4]>,
+
     /// Module type information that calls refer to by their offset field,
     /// counted from one.
     modules: Vec<NonZeroU32>,
@@ -77,6 +81,18 @@ impl Program {
     #[must_use]
     pub fn function_info(&self) -> &[[u32; 2]] {
         &self.functions
+    }
+
+    /// Where instructions come from, for the messages of Linux. Each record has
+    /// an instruction index, the offsets of the file name and of the text of
+    /// the line among the names of the type information, and the line number
+    /// times 1024 plus the column.
+    ///
+    /// This is empty unless every function of the program has such a record for
+    /// its first instruction, because Linux takes nothing less.
+    #[must_use]
+    pub fn line_info(&self) -> &[[u32; 4]] {
+        &self.lines
     }
 
     /// Kernel object IDs of the module type information that the calls of
@@ -412,6 +428,19 @@ fn slot_index(pos: usize) -> Result<u32, Error> {
     u32::try_from(pos / 8).map_err(|_| Error::Limit("instruction index"))
 }
 
+/// The source of a function that is linked at this byte.
+fn within(start: Address, body: &[u8], pos: usize, lines: &Lines) -> Result<Vec<[u32; 4]>, Error> {
+    let (section, first) = start;
+    lines
+        .range(start..=(section, u32::MAX))
+        .map(|(&(_, offset), source)| ((offset - first) as usize, source))
+        .take_while(|(at, _)| *at < body.len())
+        // Linux refuses the second half of a wide instruction.
+        .filter(|(at, _)| body[*at] != 0)
+        .map(|(at, &[file, text, place])| Ok([slot_index(pos + at)?, file, text, place]))
+        .collect()
+}
+
 fn adjusted((section, offset): Address, delta: i64) -> Result<Address, Error> {
     let dest = u32::try_from(i64::from(offset) + delta)
         .map_err(|_| Error::Invalid("relocation addend"))?;
@@ -552,6 +581,7 @@ pub(super) fn link(
     elf: &Elf<'_>,
     parts: &Parts<'_>,
     types: &BTreeMap<Address, u32>,
+    lines: &Lines,
     mut core: Patches,
     externals: Externals<'_>,
 ) -> Result<BTreeMap<String, Arc<Program>>, Error> {
@@ -585,6 +615,7 @@ pub(super) fn link(
             bytes: Vec::new(),
             maps: Vec::new(),
             functions: Vec::new(),
+            lines: Vec::new(),
             modules: Vec::new(),
             variables: Vec::new(),
             tables: BTreeMap::new(),
@@ -593,6 +624,7 @@ pub(super) fn link(
         let mut order = Vec::new();
         let mut queue = vec![entry];
         let mut positions = BTreeMap::new();
+        let mut traceable = !types.is_empty();
         while let Some(start) = queue.pop() {
             if positions.contains_key(&start) {
                 continue;
@@ -612,6 +644,8 @@ pub(super) fn link(
                     .get(&start)
                     .ok_or(Error::Invalid("incomplete function info"))?;
                 program.functions.push([slot_index(pos)?, ty]);
+                traceable &= lines.contains_key(&start);
+                program.lines.extend(within(start, body, pos, lines)?);
             }
             program.bytes.extend_from_slice(body);
             for (_, target) in &graph[&start] {
@@ -619,6 +653,9 @@ pub(super) fn link(
                     queue.push(*address);
                 }
             }
+        }
+        if !traceable {
+            program.lines.clear();
         }
         for start in order {
             for (offset, target) in &graph[&start] {
@@ -629,4 +666,76 @@ pub(super) fn link(
         result.insert(name.into(), Arc::new(program));
     }
     Ok(result)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::image::section::ProgramSection;
+    use object::write::Object as File;
+    use object::{Architecture, BinaryFormat, Endianness};
+
+    #[test]
+    fn a_program_has_lines_only_if_each_function_starts_with_one() {
+        let exit = [0x95, 0, 0, 0, 0, 0, 0, 0];
+        let mut calls = [exit, exit].concat();
+        calls[0] = 0x85;
+        calls[1] = if cfg!(target_endian = "little") {
+            0x10
+        } else {
+            1
+        };
+        calls[4..8].copy_from_slice(&1i32.to_ne_bytes());
+
+        // The first program calls the function between the two.
+        let mut parts = Parts::default();
+        let functions = [(0, &calls[..]), (16, &exit[..]), (24, &exit[..])];
+        for (offset, body) in functions {
+            parts.functions.insert((1, offset), body);
+        }
+        for (name, offset) in [("calls", 0), ("alone", 24)] {
+            let entry = Entry::from(ProgramSection::Xdp);
+            parts.entries.insert(name, (1, offset));
+            parts.inventory.programs.insert(name.into(), entry);
+        }
+        let file = File::new(BinaryFormat::Elf, Architecture::Bpf, Endianness::default());
+        let file = file.write().unwrap();
+        let elf = Elf::parse(file.as_slice()).unwrap();
+        let types = BTreeMap::from([((1, 0), 1), ((1, 16), 2), ((1, 24), 3)]);
+        let counts = |lines: &Lines| {
+            let externals = Externals {
+                kernel: Kernel::default(),
+                lacking: Lacking::default(),
+            };
+            let linked = link(&elf, &parts, &types, lines, Patches::default(), externals);
+            let linked = linked.unwrap();
+            ["calls", "alone"].map(|name| {
+                let program = &linked[name];
+                (program.function_info().len(), program.line_info().len())
+            })
+        };
+        let place = [1, 2, 3];
+        let mut lines = Lines::from([((1, 0), place), ((1, 8), place), ((1, 24), place)]);
+        assert_eq!(counts(&lines), [(2, 0), (1, 1)]);
+        lines.insert((1, 16), place);
+        assert_eq!(counts(&lines), [(2, 3), (1, 1)]);
+    }
+
+    #[test]
+    fn lines_move_with_their_function() {
+        // A wide instruction in the middle takes two slots.
+        let mut body = [1; 32];
+        body[16] = 0;
+        let place = |line| [1, 2, line];
+        let lines = Lines::from([
+            ((3, 32), place(1)),
+            ((3, 40), place(2)),
+            ((3, 48), place(3)),
+            ((3, 56), place(4)),
+            ((3, 64), place(5)),
+            ((4, 40), place(6)),
+        ]);
+        let moved = within((3, 40), &body, 80, &lines).unwrap();
+        assert_eq!(moved, [[10, 1, 2, 2], [11, 1, 2, 3], [13, 1, 2, 5]]);
+    }
 }

@@ -43,6 +43,18 @@ fn show(program: &ProgramFd) -> std::io::Result<()> {
 }
 ```
 
+Linux quotes the source in such a stack, as it does in the log of a program that
+the verifier refuses:
+
+```text
+bpf_prog_8e50a459f474dbb9_ports+0x104/0x184
+  unsafe { bpf_stream_print_stack(stream as i32) }; @ print.rs:298
+```
+
+A function that the compiler made a part of another one appears with its own
+file and line, like `print_stack` here. The lines come from the debug
+information of the object, which includes paths of the machine that built it.
+
 Reading takes the text away. Linux keeps up to 100,000 bytes for each of the
 two and drops what a program writes beyond that, so read while it runs. The
 text needs Linux 7.0 and a loader with `CAP_PERFMON`. For an older kernel use
@@ -69,6 +81,10 @@ fn main() -> std::io::Result<()> {
 
 This needs `CAP_SYS_ADMIN`. `inspect::maps()` does the same for maps. Names are
 cut to 15 bytes by Linux, so tell objects apart by their ID.
+
+`ProgramFd::lines` gives the source of a loaded program: for each group of
+instructions the file, the line, the column and the text. It is empty for a
+program that was loaded without debug information.
 
 `info.attachment` says where a link attaches: the function, the tracepoint, the
 interface, the cgroup. It is `Attachment::Unknown` for a place newer than this

@@ -460,6 +460,10 @@ pub(crate) struct Load<'a> {
     /// Pairs of instruction index and BTF type ID.
     pub functions: &'a [[u32; 2]],
 
+    /// Instruction index, file name, text and place of source lines. There are
+    /// none without records of functions.
+    pub lines: &'a [[u32; 4]],
+
     /// Type information of modules whose functions the program calls, by the
     /// offset field of the calls. Zero stands for the kernel's own.
     pub modules: &'a [RawFd],
@@ -502,6 +506,9 @@ pub(crate) fn verify(prog: &Load<'_>) -> Result<OwnedFd, Rejection> {
             attr.put(76, 8);
             attr.put64(80, prog.functions.as_ptr() as u64);
             attr.put(88, length(prog.functions.len())?);
+            attr.put(92, 16);
+            attr.put64(96, prog.lines.as_ptr() as u64);
+            attr.put(104, length(prog.lines.len())?);
         }
         attr.put(108, target.type_id);
         if let Some(owner) = &owner {
@@ -512,8 +519,8 @@ pub(crate) fn verify(prog: &Load<'_>) -> Result<OwnedFd, Rejection> {
             attr.put64(120, prog.modules.as_ptr() as u64);
         }
 
-        // SAFETY: BPF_PROG_LOAD reads complete eight-byte instruction
-        // and function records and the C string, and those descriptors that
+        // SAFETY: BPF_PROG_LOAD reads complete eight-byte instruction,
+        // function and line records and the C string, and those descriptors that
         // a call refers to. It writes only to the log and, in the buffer of
         // the attributes, how long the log is.
         unsafe { attr.open(5) }

@@ -177,7 +177,7 @@ bytes and validate the ABI whenever you change targets.
 | `ProgramError::Missing` | Pass the ELF symbol, including its exact spelling. Run the [offline inspector](objects.md). |
 | `ProgramError::Mismatch` | Match entry versus return and the program family. With BTF, reuse the verified target. |
 | BTF lookup fails | Use the target kernel's `vmlinux` BTF. Check the exact function or typedef and whether it is unique. |
-| Verifier rejection | Read the stage, original error and bounded log. Check context access, pointer lifetime and initialized bytes. |
+| Verifier rejection | Read the stage, original error and bounded log, which quotes the source lines. Check context access, pointer lifetime and initialized bytes. |
 | Perf attachment fails | Check CPU 0, tracefs and the event ID, or the kprobe PMU and kernel tracing policy. |
 | Attach succeeds with a zero count | Check the link is live, the selected event actually fires and `OWNER` identifies the calling thread in the initial PID namespace. |
 

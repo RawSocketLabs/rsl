@@ -552,6 +552,7 @@ impl<'data> Image<'data> {
             &self.elf,
             &parts,
             &metadata.functions,
+            &metadata.lines,
             metadata.core,
             Externals { kernel, lacking },
         )?;
