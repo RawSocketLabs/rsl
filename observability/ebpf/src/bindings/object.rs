@@ -30,6 +30,9 @@ pub(super) fn global(
 /// Linux map type of a non-overwriting ring.
 pub(super) const RING: u32 = 27;
 
+/// Linux map type of a ring that the host writes.
+pub(super) const USER_RING: u32 = 31;
+
 /// Rust type of a global that the host can set.
 pub(super) fn scalar(size: u64) -> Option<&'static str> {
     match size {
@@ -63,6 +66,7 @@ fn adapter(layout: Layout) -> Option<String> {
         (24 | 28 | 29 | 32, 4, value @ 1..=4096) => Some(format!("Storage<[u8; {value}]>")),
         (30, 0, value @ 1..=4096) => Some(format!("BloomFilter<[u8; {value}]>")),
         (RING, 0, 0) => Some("RingMap".into()),
+        (USER_RING, 0, 0) => Some("UserRingMap".into()),
         _ => None,
     }
 }

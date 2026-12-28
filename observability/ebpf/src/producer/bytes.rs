@@ -23,6 +23,7 @@
 //! | The data that XDP left for a packet | [`SkBuff::metadata`] | 6.18 |
 //! | A [`Record`] in a ring | [`Ring::send_with`] | 5.19 |
 //! | [`Memory`] | [`Slot::bytes`] | 5.19 |
+//! | What the host sent, as [`Memory`] | [`UserRing::receive`] | 6.1 |
 //! | A [`File`] | [`Bytes::of_file`] | 6.19 |
 //!
 //! [`UserPtr::read_into`] and its neighbors copy from an address into a view.
@@ -34,6 +35,7 @@
 //! [`XdpFrame::bytes`]: super::context::XdpFrame::bytes
 //! [`Ring`]: super::Ring
 //! [`Ring::send_with`]: super::Ring::send_with
+//! [`UserRing::receive`]: super::UserRing::receive
 
 use core::cell::UnsafeCell;
 use core::ffi::c_void;
@@ -111,7 +113,7 @@ pub enum Frame {}
 /// An event in a [`Ring`](super::Ring) that the host cannot see yet.
 pub enum Record {}
 
-/// The value of a map.
+/// The value of a map, or a record in a [`UserRing`](super::UserRing).
 pub enum Memory {}
 
 /// The contents of a file, which can change at any time.

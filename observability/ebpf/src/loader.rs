@@ -38,15 +38,17 @@ mod events;
 mod maps;
 mod modules;
 mod perf;
+mod sender;
 mod stacks;
 pub use events::{EventError, Events};
 pub use maps::{
     Array, BloomFilter, CpuMap, Descriptors, DeviceMap, HashMap, MapData, PerCpuArray,
-    PerCpuCounters, PerCpuHashMap, ProgramTable, Queue, RingMap, Storage, Update, check_ring,
-    counter, pinned_map, typed_pin,
+    PerCpuCounters, PerCpuHashMap, ProgramTable, Queue, RingMap, Storage, Update, UserRingMap,
+    check_ring, counter, pinned_map, typed_pin,
 };
 pub use modules::ModuleTypes;
 pub use perf::{PerfArray, PerfEvents, PerfSample};
+pub use sender::Sender;
 pub use stacks::StackTraces;
 
 /// `BPF_MAP_TYPE_PERF_EVENT_ARRAY`.

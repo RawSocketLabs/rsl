@@ -1,13 +1,14 @@
 //! What goes to the host: events, stacks and performance counters.
 
+use core::ffi::c_void;
 use core::mem::forget;
-use core::ops::{Deref, DerefMut};
-use core::ptr::NonNull;
+use core::ops::{ControlFlow, Deref, DerefMut};
+use core::ptr::{NonNull, null_mut};
 
 use super::access::{input, map};
-use super::{PerfCounters, PerfEvents, Ring, StackTrace};
+use super::{PerfCounters, PerfEvents, Ring, StackTrace, UserRing};
 use crate::Plain;
-use crate::producer::bytes::{Bytes, Record, lend};
+use crate::producer::bytes::{Bytes, Memory, Record, lend};
 use crate::producer::context::{Context, Reading, SkBuff, XdpFrame};
 use crate::producer::helpers::fill;
 use crate::producer::raw;
@@ -281,6 +282,110 @@ impl<T> Drop for Reserved<T> {
         // wake for that, or a later event would find it behind and not wake it.
         unsafe { raw::ringbuf_discard(self.0.as_ptr().cast(), 0) }
     }
+}
+
+impl<T: Plain> UserRing<T> {
+    /// Run a closure for each record that the host has sent, oldest first,
+    /// until it breaks. This takes the records out of the ring, also the one
+    /// at which it breaks. The result is their number.
+    ///
+    /// Linux does not wake a program for a record, so do this in one that runs
+    /// often, or let the host run a `syscall` program after it sent something.
+    ///
+    /// ```ignore
+    /// #[map]
+    /// static TARGETS: UserRing<Target> = UserRing::new(4096);
+    ///
+    /// let count = TARGETS.receive(|target| {
+    ///     let _ = WATCHED.update(&target.id, &target.limit, Update::Any);
+    ///     ControlFlow::Continue(())
+    /// })?;
+    /// ```
+    ///
+    /// Linux does not check what the host sends. A record that is too short for
+    /// a `T` is counted but not shown, and of a longer one this shows the start.
+    /// Each record is copied to the program's stack of 512 bytes. Use a
+    /// `UserRing<[u8]>` for larger ones.
+    ///
+    /// One call takes 131072 records at most, also counting those that the host
+    /// discarded.
+    ///
+    /// # Errors
+    ///
+    /// Returns `-EBUSY` while another `receive` of this ring runs, on any CPU or
+    /// around this one, and another negative Linux error if the host broke the
+    /// ring.
+    #[inline(always)]
+    pub fn receive(&'static self, mut step: impl FnMut(T) -> ControlFlow<()>) -> Result<u32, i64> {
+        drain(map(self), |record| match record.read(0) {
+            Ok(value) => step(value),
+            Err(_) => ControlFlow::Continue(()),
+        })
+    }
+}
+
+impl UserRing<[u8]> {
+    /// Run a closure for each record that the host has sent, oldest first,
+    /// until it breaks. This takes the records out of the ring, also the one
+    /// at which it breaks. The result is their number.
+    ///
+    /// Everything that is said of a ring with one type of record holds here.
+    ///
+    /// # Errors
+    ///
+    /// Returns `-EBUSY` while another `receive` of this ring runs, on any CPU or
+    /// around this one, and another negative Linux error if the host broke the
+    /// ring.
+    #[inline(always)]
+    pub fn receive(
+        &'static self,
+        step: impl FnMut(&Bytes<Memory>) -> ControlFlow<()>,
+    ) -> Result<u32, i64> {
+        drain(map(self), step)
+    }
+}
+
+/// Run a closure for each record of a user ring until it breaks.
+#[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+#[inline(always)]
+fn drain<F>(ring: *mut c_void, mut step: F) -> Result<u32, i64>
+where
+    F: FnMut(&Bytes<Memory>) -> ControlFlow<()>,
+{
+    // As in `walk`: a closure without captures has no memory to point to.
+    let state = if size_of::<F>() == 0 {
+        null_mut()
+    } else {
+        (&raw mut step).cast()
+    };
+
+    // SAFETY: The callback has the signature that this helper calls, and gets
+    // the state above, which outlives the synchronous call. The verifier
+    // checks the map.
+    let count = unsafe { raw::user_ringbuf_drain(ring, take::<F> as *mut _, state, 0) };
+    if count < 0 {
+        Err(count)
+    } else {
+        Ok(count as u32)
+    }
+}
+
+/// Run a closure of [`drain`] once. Linux stops after the result one.
+extern "C" fn take<F>(record: *const Bytes<Memory>, state: *mut F) -> u64
+where
+    F: FnMut(&Bytes<Memory>) -> ControlFlow<()>,
+{
+    let state = if size_of::<F>() == 0 {
+        NonNull::dangling().as_ptr()
+    } else {
+        state
+    };
+
+    // SAFETY: Only `drain` passes this function on, with its own closure, and
+    // nothing else uses the closure during the call. The helper passes a view
+    // that lives as long as the call.
+    let (step, record) = unsafe { (&mut *state, &*record) };
+    u64::from(step(record).is_break())
 }
 
 impl<T: Plain> PerfEvents<T> {

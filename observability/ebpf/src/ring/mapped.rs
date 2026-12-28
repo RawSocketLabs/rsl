@@ -7,7 +7,7 @@ use std::os::fd::{AsFd, BorrowedFd};
 use std::sync::Arc;
 
 impl Mapping {
-    fn cursor(&self) -> &AtomicUsize {
+    pub(super) fn cursor(&self) -> &AtomicUsize {
         // SAFETY: Both mappings start at page-aligned native cursor words.
         // The constructors require an atomic producer and consumer.
         unsafe { self.ptr.cast::<AtomicUsize>().as_ref() }
@@ -46,7 +46,7 @@ impl Cursor {
         Self::at(fd.as_fd(), 0)
     }
 
-    fn at(fd: BorrowedFd<'_>, offset: usize) -> io::Result<Self> {
+    pub(super) fn at(fd: BorrowedFd<'_>, offset: usize) -> io::Result<Self> {
         Mapping::new(fd, size_of::<AtomicUsize>(), libc::PROT_READ, offset).map(Self::new)
     }
 
@@ -54,7 +54,7 @@ impl Cursor {
         Self(Arc::new(CursorPage { mapping }))
     }
 
-    fn word(&self) -> &AtomicUsize {
+    pub(super) fn word(&self) -> &AtomicUsize {
         self.0.mapping.cursor()
     }
 

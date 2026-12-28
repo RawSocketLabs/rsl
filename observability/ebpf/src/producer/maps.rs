@@ -365,7 +365,7 @@ impl<T: Plain> BloomFilter<T> {
 #[repr(transparent)]
 pub struct Ring<T: ?Sized>(Declaration, PhantomData<fn() -> *const T>);
 
-/// What a [`Ring`] can carry: a [`Plain`] type, or `[u8]` for events of
+/// What a [`Ring`] or a [`UserRing`] can carry: a [`Plain`] type, or `[u8]` for events of
 /// different sizes.
 #[diagnostic::on_unimplemented(
     message = "`{Self}` cannot cross between the kernel and the host",
@@ -405,6 +405,28 @@ impl<T: Event + ?Sized> Ring<T> {
         // refuses one that would fill the ring completely.
         assert!(T::ROOM <= bytes.saturating_sub(16));
         Self(Declaration::new(27, 0, 0, bytes, 0), PhantomData)
+    }
+}
+
+/// Records of type `T` that the host sends to a program, which reads them with
+/// [`receive`](Self::receive). This is the other direction of a [`Ring`]. A
+/// `UserRing<[u8]>` takes records of different sizes. Needs Linux 6.1.
+#[repr(transparent)]
+pub struct UserRing<T: ?Sized>(Declaration, PhantomData<fn() -> *const T>);
+
+impl<T: Event + ?Sized> UserRing<T> {
+    /// Declare a power-of-two capacity in bytes, a multiple of the target's
+    /// page size. Each record also occupies an eight-byte header.
+    ///
+    /// # Panics
+    ///
+    /// The capacity must be a power of two with room for one record, and the
+    /// record must have a nonzero size.
+    #[must_use]
+    pub const fn new(bytes: u32) -> Self {
+        assert!(bytes.is_power_of_two());
+        assert!(T::ROOM <= bytes.saturating_sub(8));
+        Self(Declaration::new(31, 0, 0, bytes, 0), PhantomData)
     }
 }
 
@@ -580,6 +602,7 @@ inner! {
     (T: 'static) Stack<T>;
     (T: 'static) BloomFilter<T>;
     (T: ?Sized + 'static) Ring<T>;
+    (T: ?Sized + 'static) UserRing<T>;
     () DeviceMap;
     () DeviceHash;
     () XdpSockets;
@@ -753,6 +776,7 @@ flags! {
     (T) Stack<T>: 0;
     (T) BloomFilter<T>: 0.plain;
     (T: ?Sized) Ring<T>: 0;
+    (T: ?Sized) UserRing<T>: 0;
     () ProgramTable: 0;
     () Cgroups: 0;
     () DeviceMap: 0;
@@ -809,6 +833,7 @@ maps! {
     (T) Stack<T>;
     (T) BloomFilter<T>;
     (T: ?Sized) Ring<T>;
+    (T: ?Sized) UserRing<T>;
     () ProgramTable;
     () Cgroups;
     () DeviceMap;
@@ -886,6 +911,8 @@ mod tests {
         assert!(std::panic::catch_unwind(|| Ring::<[u8; 4081]>::new(4096)).is_err());
         assert!(std::panic::catch_unwind(|| Ring::<u64>::new(4095)).is_err());
         assert_eq!(Ring::<[u8]>::new(4096).0.entries, 4096);
+        assert_eq!(UserRing::<[u8; 4088]>::new(4096).0.entries, 4096);
+        assert!(std::panic::catch_unwind(|| UserRing::<[u8; 4089]>::new(4096)).is_err());
         assert!(std::panic::catch_unwind(|| Ring::<[u8]>::new(16)).is_err());
     }
 

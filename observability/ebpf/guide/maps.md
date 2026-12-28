@@ -45,6 +45,7 @@ type that the generated `Observer` or `take` gives the host. The
 | Events in order, across CPUs | `Ring<T>` | `Object::events` |
 | The same, each with its own size (Linux 5.19) | `Ring<[u8]>` | `Object::events::<[u8]>` |
 | Events together with packet bytes, or before Linux 5.8 | `PerfEvents<T>` | `PerfArray::events` |
+| Records from the host to a program (Linux 6.1) | `UserRing<T>`, `UserRing<[u8]>` | `Object::sender` |
 | Work items, oldest or newest first | `Queue<T>`, `Stack<T>` | `Queue<T>` |
 | A quick “never seen” | `BloomFilter<T>` | `BloomFilter<T>` |
 
@@ -284,6 +285,54 @@ fn copy(ctx: Context<Classifier>) -> Verdict<Classifier> {
   `bytes.as_ptr()`. The
   [test programs](../examples/latency/kernel/src/bin/dynptrs.rs) encrypt a
   packet that way.
+
+## Send records to a program
+
+A `UserRing` goes the other way: the host writes, and a program takes the
+records out in order. No system call is needed for each one.
+
+```text
+#[map]
+static LIMITS: UserRing<Limit> = UserRing::new(1 << 16);
+
+#[syscall]
+fn update() {
+    let _ = LIMITS.receive(|limit| {
+        let _ = WATCHED.update(&limit.process, &limit.bytes, Update::Any);
+        ControlFlow::Continue(())
+    });
+}
+```
+
+```rust,no_run
+# #[derive(Clone, Copy, rsl_ebpf::Plain)]
+# #[repr(C)]
+# struct Limit { process: u64, bytes: u64 }
+# #[cfg(feature = "loader")]
+# fn send(object: &mut rsl_ebpf::loader::Object, limits: &[Limit]) -> Result<(), Box<dyn std::error::Error>> {
+let mut sender = object.sender::<Limit>("LIMITS")?;
+let update = object.program_mut("update").ok_or("missing program")?;
+update.load()?;
+for limit in limits {
+    while !sender.send(limit)? {
+        update.fd()?.run(&mut [])?; // full, so let the program catch up
+    }
+}
+update.fd()?.run(&mut [])?;
+# Ok(())
+# }
+```
+
+- Linux does not run a program because a record arrived. Run a `syscall`
+  program as above, or call `receive` in one that runs often anyway. Then
+  `sender.wait(timeout)` sleeps until there is room for the next record.
+- `send` returns false while there is no room. `reserve` on a `Sender<[u8]>`
+  gives room to fill in place, which `commit` hands over.
+- Linux does not compare the two types. A record too short for the program's
+  type is skipped, and still counted in the result of `receive`.
+- `Break` ends the call. The rest stays in the ring for the next one.
+- There is one writer on the host, and one `receive` at a time. A second one gets
+  `-EBUSY`.
 
 ## Read a counter
 

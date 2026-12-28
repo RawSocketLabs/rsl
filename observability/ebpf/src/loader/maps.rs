@@ -936,6 +936,54 @@ impl RingMap {
     }
 }
 
+/// The descriptor of a ring that the host writes and a program reads.
+#[derive(Debug)]
+pub struct UserRingMap(MapData);
+
+impl_map!(UserRingMap, 0);
+
+impl TryFrom<MapData> for UserRingMap {
+    type Error = io::Error;
+
+    fn try_from(map: MapData) -> io::Result<Self> {
+        let layout = map.0.layout;
+        if layout.kind != 31 || layout.key_size != 0 || layout.value_size != 0 {
+            return Err(invalid("expected a user ring"));
+        }
+        Ok(Self(map))
+    }
+}
+
+impl AsFd for UserRingMap {
+    fn as_fd(&self) -> BorrowedFd<'_> {
+        self.0.as_fd()
+    }
+}
+
+impl UserRingMap {
+    /// Bytes in the data area.
+    #[must_use]
+    pub fn capacity(&self) -> u32 {
+        self.0.spec().layout.max_entries
+    }
+
+    /// Map a writer that may outlive this descriptor.
+    ///
+    /// # Safety
+    ///
+    /// The caller must exclude other writers, including through pins and
+    /// duplicate descriptors, until the writer is dropped.
+    ///
+    /// # Errors
+    ///
+    /// Returns mapping, geometry or cursor alignment errors.
+    pub unsafe fn writer(&self) -> io::Result<crate::ring::Writer> {
+        // SAFETY: This FD passed the type check. The kernel reads only
+        // committed records. The caller guarantees a single writer.
+        unsafe { crate::ring::Writer::map(self, self.capacity()) }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

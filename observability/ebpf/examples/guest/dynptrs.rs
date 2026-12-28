@@ -6,6 +6,7 @@ use std::fs::{self, File, OpenOptions};
 use std::net::UdpSocket;
 use std::num::NonZeroU32;
 use std::os::fd::AsFd;
+use std::path::Path;
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -15,7 +16,7 @@ use rsl_ebpf::globals::Globals;
 use rsl_ebpf::image::Image;
 use rsl_ebpf::loader::{Array, Events, take};
 use rsl_ebpf::program::{Hook, XdpMode};
-use rsl_ebpf::ring;
+use rsl_ebpf::ring::{self, Fault};
 
 use super::helpers::App;
 use super::packets::{enable, synthetic};
@@ -42,6 +43,16 @@ pub(super) fn run() -> Result<()> {
     let btf = Btf::parse(&kernel)?;
     let bytes = fs::read("/dynptrs.o")?;
     let image = Image::parse(&bytes)?;
+
+    // Another process can write to a pinned ring, so it needs unsafe code.
+    let path = Path::new("/sys/fs/bpf/numbers");
+    let mut pinned = image.bind_for(&Globals::default(), &btf)?;
+    pinned.map_pin_path("NUMBERS", path)?;
+    let mut object = pinned.load()?;
+    assert!(object.sender::<u64>("NUMBERS").is_err());
+    assert!(object.map("NUMBERS").is_some());
+    fs::remove_file(path)?;
+
     let mut app = App::load("dynptrs", &image.bind_for(&Globals::default(), &btf)?)?;
     call(&mut app, "memory", 0)?;
 
@@ -58,6 +69,7 @@ pub(super) fn run() -> Result<()> {
     drop(link);
     app.passed("received", 4, 1)?;
 
+    requests(&mut app, &mut events)?;
     metadata(&mut app)?;
     files(&mut app, &btf)?;
     encrypt(&mut app)
@@ -96,6 +108,102 @@ fn sleep(
         assert!(ready, "{name} sent nothing");
         Ok(elapsed)
     })
+}
+
+/// Records that go from the host to a program.
+fn requests(app: &mut App, events: &mut Events<[u8]>) -> Result<()> {
+    // Another type than the program's, to send a record of a wrong size.
+    let mut numbers = app.object.sender::<[u8]>("NUMBERS")?;
+    assert!(app.object.sender::<u64>("NUMBERS").is_err());
+    assert!(app.object.sender::<u64>("EVENTS").is_err());
+    load(app, "add")?;
+    assert_eq!(add(app)?, [0, 0]);
+    for number in [1u64, 100, 7] {
+        assert!(numbers.send(&number.to_ne_bytes())?);
+    }
+    assert!(numbers.send(&[1; 4])?);
+    drop(numbers.reserve(8)?.ok_or("no room")?);
+    assert_eq!(numbers.unread()?, 64);
+    assert_eq!(add(app)?, [2, 101]);
+    assert_eq!(numbers.unread()?, 32);
+    assert_eq!(add(app)?, [2, 7], "the short record is only counted");
+
+    // Three times the size of the ring, which takes 256 of these records.
+    for _ in 0..3 {
+        assert!(numbers.wait(8, Duration::ZERO)?);
+        for _ in 0..256 {
+            assert!(numbers.send(&2u64.to_ne_bytes())?);
+        }
+        assert!(!numbers.send(&[])?);
+        assert!(!numbers.wait(8, Duration::ZERO)?);
+        assert_eq!(add(app)?, [256, 512]);
+    }
+    assert!(matches!(numbers.send(&[0; 4089]), Err(Fault::Oversize)));
+
+    // These records take 24 bytes each, so a full ring still has 16 bytes left.
+    let wide = [2u64.to_ne_bytes(); 2].concat();
+    for _ in 0..170 {
+        assert!(numbers.send(&wide)?);
+    }
+    assert!(!numbers.send(&wide)?);
+    assert!(numbers.wait(8, Duration::ZERO)?);
+    let start = Instant::now();
+    assert!(!numbers.wait(16, Duration::from_millis(50))?);
+    assert!(start.elapsed() >= Duration::from_millis(50));
+
+    // A program that makes room wakes a host that sleeps.
+    let sender = &mut numbers;
+    thread::scope(|scope| {
+        let waiting = scope.spawn(move || {
+            let start = Instant::now();
+            let room = sender.wait(16, Duration::from_secs(5));
+            room.map(|room| (room, start.elapsed()))
+                .map_err(|error| error.to_string())
+        });
+        thread::sleep(Duration::from_millis(50));
+        assert_eq!(add(app)?, [170, 340]);
+        let (room, elapsed) = waiting.join().map_err(|_| "the writer failed")??;
+        assert!(room && elapsed < Duration::from_secs(4), "{elapsed:?}");
+        Result::Ok(())
+    })?;
+
+    assert!(numbers.send(&9u64.to_ne_bytes())?);
+    load(app, "last")?;
+    app.program("last")?.run(&mut [])?;
+    app.noted("last", 15, 1, 9)?;
+
+    let mut texts = app.object.sender::<[u8]>("TEXTS")?;
+    load(app, "echo")?;
+    let long = [b'x'; 3000];
+    let mut calls = 0;
+    for round in [
+        &[&b"a"[..], b"user", b"ring"][..],
+        &[&long],
+        &[&long, b"end"],
+    ] {
+        for text in round {
+            assert!(texts.send(text)?);
+        }
+        calls += 1;
+        app.program("echo")?.run(&mut [])?;
+        app.passed("echo", 14, calls)?;
+        for text in round {
+            assert_eq!(events.read()?, Some(*text));
+        }
+        assert!(events.read()?.is_none());
+    }
+    Ok(())
+}
+
+/// Number of records that the program took, and their sum.
+fn add(app: &mut App) -> Result<[u64; 2]> {
+    let mut context = [0; 16];
+    app.program("add")?.run(&mut context)?;
+    let (count, sum) = context.split_at(8);
+    Ok([
+        u64::from_ne_bytes(count.try_into()?),
+        u64::from_ne_bytes(sum.try_into()?),
+    ])
 }
 
 /// An XDP program leaves data in front of a packet for a later program.

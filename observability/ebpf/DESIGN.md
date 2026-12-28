@@ -272,6 +272,7 @@ does not preserve the access restriction of its creator's descriptor.
 | Perf event array | `PerfArray::events` opens one buffer for each online CPU. Events of one CPU keep their order. `lost` counts dropped events once Linux reports them, with the next event that finds room. Dropping the reader empties the map. One handle can be filled once at a time. |
 | Program array | `ProgramTable::set` takes a verified program descriptor. `program_id` reads a kernel ID and `clear` removes a target. |
 | Ring buffer | `RingMap` rejects overwrite mode. `reader` requires exclusive ownership of consumption across all handles and pins. |
+| User ring | `Object::sender` gives its only writer. `UserRingMap::writer` requires that nothing else writes, across all handles and pins. |
 | Stack trace | `StackTraces` checks key and value sizes, read access and the build-ID flag. `read` returns borrowed frames in a caller-provided buffer. Enumerate with `next_id` and delete only after draining. |
 
 A missing key yields `io::ErrorKind::NotFound`. For a stable hash, pass
@@ -351,6 +352,10 @@ invalid bit patterns, which would make decoding unsound.
   at least one target page. Each record occupies `align_up(8 + payload, 8)`
   bytes. Linux never fills a ring completely, so the largest
   payload is the capacity minus 16.
+- `UserRing::receive` calls a closure for each record that the host has
+  committed. The host writes the payload and its length first and then moves the
+  producer position with release ordering. One writer therefore never needs the
+  busy bit which libbpf's writers use.
 - `Counters::increment` uses a wrapping per-CPU load and store. Use it on
   non-reentrant paths. Nested writers can lose increments. Keep producer,
   ring and application drop counts separate.

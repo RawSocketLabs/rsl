@@ -12,8 +12,8 @@ use rsl_ebpf::fields::Name;
 use rsl_ebpf::producer::bytes::{Bytes, Packet};
 use rsl_ebpf::producer::context::{Classifier, Context, Syscall, TcxIngress, Verdict, Xdp};
 use rsl_ebpf::producer::{
-    Array, Held, KernelPtr, Owner, Ring, UserPtr, each, field, lsm, map, rcu, syscall, task, tc,
-    tcx_ingress, tp_btf, xdp,
+    Array, Held, KernelPtr, Owner, Ring, UserPtr, UserRing, each, field, lsm, map, rcu, syscall,
+    task, tc, tcx_ingress, tp_btf, xdp,
 };
 use rsl_ebpf::{Kept, Plain, Text};
 
@@ -38,6 +38,14 @@ static EVENTS: Ring<[u8]> = Ring::new(1 << 16);
 
 #[map]
 static BUFFER: Array<[u8; 1024]> = Array::new(1);
+
+/// Numbers from the host.
+#[map]
+static NUMBERS: UserRing<u64> = UserRing::new(4096);
+
+/// Texts from the host.
+#[map]
+static TEXTS: UserRing<[u8]> = UserRing::new(4096);
 
 #[derive(Clone, Copy, Plain)]
 #[repr(C)]
@@ -116,6 +124,55 @@ fn loud() {
 #[inline(always)]
 fn loudly() -> Checked {
     good!(EVENTS.send_and_wake_with(8, |event| event.write(0, &2u64)));
+    Ok(())
+}
+
+/// Add numbers up to and including the first 100. Returns how many and the sum.
+#[syscall]
+fn add(ctx: Context<Syscall>) {
+    let mut sum = 0;
+    let count = NUMBERS.receive(|number| {
+        sum += number;
+        if number == 100 {
+            ControlFlow::Break(())
+        } else {
+            ControlFlow::Continue(())
+        }
+    });
+    let count = match count {
+        Ok(count) => i64::from(count),
+        Err(code) => code,
+    };
+    ctx.output(&[count.cast_unsigned(), sum]);
+}
+
+/// Note the last number, in a closure that captures nothing.
+#[syscall]
+fn last() {
+    let _ = NUMBERS.receive(|number| {
+        notes::note(15, number);
+        ControlFlow::Continue(())
+    });
+}
+
+/// Send all texts back.
+#[syscall]
+fn echo() {
+    done(14, back());
+}
+
+#[inline(always)]
+fn back() -> Checked {
+    let mut result = Ok(());
+    good!(TEXTS.receive(|text| {
+        let len = text.len();
+        result = EVENTS.send_with(len as u32, |event| event.copy_from(0, text, 0..len));
+        match result {
+            Ok(()) => ControlFlow::Continue(()),
+            Err(_) => ControlFlow::Break(()),
+        }
+    }));
+    good!(result);
     Ok(())
 }
 

@@ -258,7 +258,7 @@ pub use maps::{
     DeviceHash, DeviceMap, HashMap, HashOfMaps, InodeStorage, LruHashMap, LruPerCpuHashMap,
     Otherwise, PerCpuArray, PerCpuAttachedStorage, PerCpuHashMap, PerfCounters, PerfEvents,
     PrefixMap, ProgramTable, Queue, ResizableHashMap, ReusePortSockets, Ring, SocketHash,
-    SocketMap, SocketStorage, Stack, StackTrace, TaskStorage, XdpSockets,
+    SocketMap, SocketStorage, Stack, StackTrace, TaskStorage, UserRing, XdpSockets,
 };
 #[doc(hidden)]
 pub use maps::{declare_map, field_record, field_words};

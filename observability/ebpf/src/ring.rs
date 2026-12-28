@@ -14,6 +14,10 @@ pub use mapped::{Cursor, Positions, Reader, Record};
 mod ready;
 #[cfg(feature = "linux")]
 pub use ready::{Wakeup, pending, wait};
+#[cfg(feature = "linux")]
+mod writer;
+#[cfg(feature = "linux")]
+pub use writer::{Room, Writer};
 
 /// The producer is still writing this reservation.
 pub const BUSY: u32 = 1 << 31;
@@ -40,6 +44,9 @@ pub enum Fault {
 
     /// A supplied producer snapshot lies outside the unread window.
     Frontier,
+
+    /// The record is larger than an empty ring, or than Linux can view.
+    Oversize,
 }
 
 impl fmt::Display for Fault {
@@ -50,6 +57,7 @@ impl fmt::Display for Fault {
             Self::Overrun => "BPF ring cursors exceed capacity",
             Self::Truncated => "BPF record extends past producer",
             Self::Frontier => "BPF ring snapshot outside unread window",
+            Self::Oversize => "record can never fit into the BPF ring",
         })
     }
 }

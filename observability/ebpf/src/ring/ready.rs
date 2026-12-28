@@ -79,6 +79,23 @@ impl Wakeup {
     /// Returns the OS error if the event queue cannot be created or the descriptor cannot
     /// be registered.
     pub fn new(source: BorrowedFd<'_>) -> io::Result<Self> {
+        Self::register(source, libc::EPOLLIN)
+    }
+
+    /// Watch a user ring, in which a program makes room when it takes records
+    /// out. Unlike the ring's own descriptor, this one sleeps while there is
+    /// some room but too little for the next record. The first notification
+    /// can come at once.
+    ///
+    /// # Errors
+    ///
+    /// As for [`Self::new`].
+    pub fn for_room(ring: BorrowedFd<'_>) -> io::Result<Self> {
+        Self::register(ring, libc::EPOLLOUT)
+    }
+
+    /// Watch for new occurrences of one kind of event.
+    fn register(source: BorrowedFd<'_>, events: i32) -> io::Result<Self> {
         // SAFETY: No pointer arguments.
         let fd = unsafe { libc::epoll_create1(libc::EPOLL_CLOEXEC) };
         if fd < 0 {
@@ -88,7 +105,7 @@ impl Wakeup {
         // SAFETY: epoll_create1 returned a new, owned descriptor.
         let epoll = unsafe { OwnedFd::from_raw_fd(fd) };
         let mut event = libc::epoll_event {
-            events: u32::from_ne_bytes((libc::EPOLLIN | libc::EPOLLET).to_ne_bytes()),
+            events: u32::from_ne_bytes((events | libc::EPOLLET).to_ne_bytes()),
             u64: 0,
         };
 

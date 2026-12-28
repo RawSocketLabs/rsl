@@ -392,6 +392,7 @@ fn map_accessors_keep_exact_widths_and_avoid_large_stack_allocations() {
         ("counts", [6, 4, 8, 5, 8], "PerCpuCounters"),
         ("frames", [7, 4, 256, 256, 0], "StackTraces"),
         ("events", [27, 0, 0, 4096, 0], "RingMap"),
+        ("requests", [31, 0, 0, 4096, 0], "UserRingMap"),
         ("large", [2, 4, 4097, 4, 0], "MapData"),
         ("samples", [4, 4, 4, 0, 0], "PerfArray"),
         ("split", [5, 4, 4, 64, 0], "PerCpuHashMap<[u8; 4], [u8; 4]>"),
@@ -424,8 +425,12 @@ fn map_accessors_keep_exact_widths_and_avoid_large_stack_allocations() {
     let image = Image::parse(&bytes).unwrap();
     let typed = Generator::default()
         .event("events", "crate::Event")
+        .unwrap()
+        .event("requests", "[u8]")
         .unwrap();
     let observer = typed.observer(&image).unwrap();
+    assert!(observer.contains("pub requests: ::rsl_ebpf::loader::Sender<[u8]>,"));
+    assert!(observer.contains("requests: object.sender(\"requests\")?,"));
     assert!(observer.contains("pub events: ::rsl_ebpf::loader::Events<crate::Event>,"));
     assert!(observer.contains("events: object.events(\"events\")?,"));
     assert!(observer.contains("pub large: ::rsl_ebpf::loader::MapData,"));
