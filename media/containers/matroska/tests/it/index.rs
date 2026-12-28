@@ -1,8 +1,6 @@
 //! Works out whole files with the index and reads them back.
 
-use std::collections::BTreeSet;
-
-use media_matroska::{Element, Entry, Event, Id, Index, Plan, Target, WriteError};
+use media_matroska::{Element, Entry, Event, Gone, Id, Index, Plan, Target, WriteError};
 use proptest::collection::vec;
 use proptest::prelude::*;
 
@@ -41,7 +39,10 @@ fn copy_tracks(file: &[u8], keep: &[u32], shift: i64) -> Result<Bytes, WriteErro
     let (preface, entries, events) = front(file)?;
     let of_place = |place: usize| u32::try_from(place).unwrap();
     let gone = (0..entries.len()).filter(|&place| !keep.contains(&of_place(place)));
-    let gone = gone.filter_map(|place| entries[place].uid()).collect();
+    let gone = Gone {
+        tracks: gone.filter_map(|place| entries[place].uid()).collect(),
+        time: false,
+    };
     let entries = keep.iter().map(|&track| entries[track as usize].clone());
     let mut index = Index::new(preface, entries.collect())?;
     for event in &events {
@@ -154,7 +155,7 @@ fn an_index_points_right_at_any_distance() {
         for block in events.blocks() {
             index.add(0, block.pts.unwrap(), block).unwrap();
         }
-        let none = BTreeSet::new();
+        let none = Gone::default();
         let tags = el(Id::TAGS, el(Id::TAG, el(Id::SEEK_ID, vec![0; padding])));
         index.pass_tags(&tags, &none).unwrap();
         build(&index.finish(), &source)
@@ -276,6 +277,66 @@ fn tags_of_other_tracks_are_left_out() {
     listed(&made);
 }
 
+/// A Tag about these targets with `SimpleTag`s of these names.
+fn named_tag(targets: Bytes, names: &[&str]) -> Bytes {
+    let simple = names
+        .iter()
+        .map(|name| el(Id::SIMPLE_TAG, el(Id::TAG_NAME, name)));
+    let simple: Vec<_> = simple.collect();
+    el(Id::TAG, bytes![el(Id::TARGETS, targets), simple.concat()])
+}
+
+/// Neither the counts of the source nor its chapters are those of a part of it.
+#[test]
+fn tags_that_a_cut_makes_wrong_are_left_out() {
+    let source = blocks(simple(5, 0, 0, "x"));
+    let of = |id, uid| uint(id, uid);
+    let track = of(Id::TAG_TRACK_UID, 7);
+    let mixed = [
+        "TITLE",
+        "BPS",
+        "DURATION",
+        "NUMBER_OF_FRAMES",
+        "NUMBER_OF_BYTES",
+        "_STATISTICS_TAGS",
+        "bps",
+    ];
+    let tags = |list: &[Bytes]| el(Id::TAGS, list.concat());
+    let all = tags(&[
+        named_tag(vec![], &["TITLE"]),
+        named_tag(track.clone(), &mixed),
+        named_tag(track.clone(), &["BPS", "DURATION"]),
+        named_tag(of(Id::TAG_CHAPTER_UID, 3), &["TITLE", "BPS"]),
+        named_tag(
+            bytes![track.clone(), of(Id::TAG_EDITION_UID, 1)],
+            &["TITLE"],
+        ),
+        // That is what it is without the element.
+        named_tag(of(Id::TAG_EDITION_UID, 0), &["ARTIST"]),
+    ]);
+    let pass = |bytes: &[u8], time| {
+        let (preface, entries, _) = front(&source).unwrap();
+        let mut index = Index::new(preface, entries).unwrap();
+        let gone = Gone {
+            time,
+            ..Gone::default()
+        };
+        let passed = index.pass_tags(bytes, &gone).unwrap();
+        let made = build(&index.finish(), &source);
+        ((passed.any, passed.statistics), self::all(&made, Id::TAGS))
+    };
+    let plain = |tags: &Bytes| pass(tags, false).1;
+    assert_eq!(pass(&all, false).0, (true, 0));
+    let left = tags(&[
+        named_tag(vec![], &["TITLE"]),
+        named_tag(track.clone(), &["TITLE", "bps"]),
+        named_tag(of(Id::TAG_EDITION_UID, 0), &["ARTIST"]),
+    ]);
+    assert_eq!(pass(&all, true), ((true, 7), plain(&left)));
+    let none = tags(&[named_tag(track, &["BPS"])]);
+    assert_eq!(pass(&none, true), ((false, 1), vec![]));
+}
+
 #[test]
 fn a_file_that_lost_tracks_can_be_unlinked() {
     let links = bytes![
@@ -387,7 +448,7 @@ fn refusals() {
         let passed = index.pass(&element(Id::TAGS, at, 5..end));
         assert_eq!(passed, Err(WriteError::TooLarge(Id::TAGS)), "{at}..{end}");
     }
-    let none = BTreeSet::new();
+    let none = Gone::default();
     let cut = el(Id::TAGS, [0x73, 0x73, 0x85]);
     assert!(matches!(
         index.pass_tags(b"no", &none),
@@ -423,7 +484,7 @@ fn passing_has_limits() {
     let passed = (0..100).take_while(|_| full.pass(&element(Id::TAGS, 0, 5)).is_ok());
     assert_eq!(passed.count(), 43);
     let one = tags(&[&[]]);
-    let none = BTreeSet::new();
+    let none = Gone::default();
     assert_eq!(
         full.pass_tags(&one, &none),
         Err(WriteError::TooMany(Id::TAGS))

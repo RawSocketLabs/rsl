@@ -1,12 +1,12 @@
 //! A new file worked out before any of it is written.
 
-use alloc::collections::BTreeSet;
 use alloc::vec::Vec;
 
 use crate::WriteError;
 use crate::block::Block;
 use crate::ebml::{Element, Field, Id, Vint};
 use crate::encode::Elements;
+use crate::gone::{Gone, PassedTags};
 use crate::layout::Layout;
 use crate::listed::Listed;
 use crate::moved::Moved;
@@ -145,67 +145,24 @@ impl Index {
         self.keep(id, passed)
     }
 
-    /// Adds what a Tags element says of anything but the tracks `gone`, given its bytes and the `TrackUID`s of
-    /// tracks of the source that are not here.
+    /// Adds what a Tags element says of anything that is not `gone`, given its bytes.
     ///
-    /// A Tag that names no tracks but these is left out, even if it is about a chapter or attachment as well.
-    /// The names of such tracks are taken out of the others. If nothing is left, there is no Tags element, and
-    /// this gives `false`.
+    /// A Tag that names no tracks but such is left out, even if it is about an attachment as well. The names of
+    /// such tracks are taken out of the others. If nothing is left, there is no Tags element.
     ///
     /// # Errors
     /// If it is not that element, or damaged in a way that hides what a Tag is about, or there is no room for
     /// another. Nothing has changed then.
-    pub fn pass_tags(&mut self, tags: &[u8], gone: &BTreeSet<u64>) -> Result<bool, WriteError> {
-        let tags = Field::only(tags, Id::TAGS)?;
-        let mut kept = Elements::new();
-        for child in tags.children() {
-            let child = child?;
-            match child.id() {
-                Id::TAG => {
-                    if let Some(tag) = Self::tag(&child, gone)? {
-                        kept.binary(Id::TAG, tag.as_slice());
-                    }
-                }
-                Id::CRC_32 | Id::VOID => {}
-                _ => kept.raw(tags.stored(&child)),
-            }
+    pub fn pass_tags(&mut self, tags: &[u8], gone: &Gone) -> Result<PassedTags, WriteError> {
+        let (kept, statistics) = gone.tags(&Field::only(tags, Id::TAGS)?)?;
+        let any = kept.len() > 0;
+        if any {
+            self.check_pass(Id::TAGS)?;
+            let mut passed = Mix::default();
+            passed.new.binary(Id::TAGS, kept.as_slice());
+            self.keep(Id::TAGS, passed)?;
         }
-        if kept.len() == 0 {
-            return Ok(false);
-        }
-        self.check_pass(Id::TAGS)?;
-        let mut passed = Mix::default();
-        passed.new.binary(Id::TAGS, kept.as_slice());
-        self.keep(Id::TAGS, passed)?;
-        Ok(true)
-    }
-
-    /// The contents of `tag` without the tracks `gone`, or `None` if it names no others.
-    fn tag(tag: &Field<'_>, gone: &BTreeSet<u64>) -> Result<Option<Elements>, WriteError> {
-        let mut kept = Elements::new();
-        let (mut names_kept, mut names_gone) = (false, false);
-        for child in tag.children() {
-            let child = child?;
-            match child.id() {
-                Id::TARGETS => {
-                    let mut targets = Elements::new();
-                    for target in child.children() {
-                        let target = target?;
-                        let is_track = target.id() == Id::TAG_TRACK_UID;
-                        if is_track && gone.contains(&target.uint()?) {
-                            names_gone = true;
-                        } else {
-                            names_kept |= is_track;
-                            targets.raw(child.stored(&target));
-                        }
-                    }
-                    kept.binary(Id::TARGETS, targets.as_slice());
-                }
-                Id::CRC_32 | Id::VOID => {}
-                _ => kept.raw(tag.stored(&child)),
-            }
-        }
-        Ok((names_kept || !names_gone).then_some(kept))
+        Ok(PassedTags { any, statistics })
     }
 
     fn check_pass(&self, id: Id) -> Result<(), WriteError> {

@@ -126,6 +126,10 @@ ids! {
     TAG = 0x7373, "Tag";
     TARGETS = 0x63C0, "Targets";
     TAG_TRACK_UID = 0x63C5, "TagTrackUID";
+    TAG_EDITION_UID = 0x63C9, "TagEditionUID";
+    TAG_CHAPTER_UID = 0x63C4, "TagChapterUID";
+    SIMPLE_TAG = 0x67C8, "SimpleTag";
+    TAG_NAME = 0x45A3, "TagName";
 }
 
 impl Id {

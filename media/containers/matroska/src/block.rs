@@ -77,8 +77,10 @@ impl Block {
         })
     }
 
-    /// How long its frames last together in nanoseconds, if that is known.
-    pub(crate) fn length(&self) -> Option<u64> {
+    /// How long its frames last together in nanoseconds, if that is known: what is stored, or else what the
+    /// track declares for each.
+    #[must_use]
+    pub fn length(&self) -> Option<u64> {
         let frames = self.frames.len() as u64;
         let declared = || self.frame?.checked_mul(frames);
         self.duration.or_else(declared)

@@ -3,7 +3,9 @@
 use std::collections::BTreeSet;
 use std::fs::File;
 
-use media_matroska::{Block, Element, Entry, Event, Id, Index, Preface, Reader, Step, WriteError};
+use media_matroska::{
+    Block, Element, Entry, Event, Gone, Id, Index, Preface, Reader, Step, WriteError,
+};
 
 use crate::input::Input;
 use crate::note::{Note, Notes};
@@ -28,7 +30,7 @@ pub(crate) struct Remux<'a> {
     places: Vec<Option<u32>>,
 
     /// The `TrackUID`s of the tracks that are not to be in it.
-    gone: BTreeSet<u64>,
+    gone: Gone,
 
     index: Index,
 
@@ -121,8 +123,12 @@ impl<'a> Remux<'a> {
             tracks.filter_map(|(track, _)| track.uid)
         };
         let kept: BTreeSet<_> = uids(true).collect();
-        let gone: BTreeSet<_> = uids(false).filter(|uid| !kept.contains(uid)).collect();
-        let is_incomplete = |entry: &Entry| entry.parts().iter().any(|uid| gone.contains(uid));
+        let gone = Gone {
+            tracks: uids(false).filter(|uid| !kept.contains(uid)).collect(),
+            time: false,
+        };
+        let is_incomplete =
+            |entry: &Entry| entry.parts().iter().any(|uid| gone.tracks.contains(uid));
         let incomplete = indices.iter().zip(&entries);
         let incomplete = incomplete.filter(|(_, entry)| is_incomplete(entry));
         let incomplete = incomplete.map(|(&track, _)| Caveat::Incomplete { track });
@@ -188,14 +194,14 @@ impl<'a> Remux<'a> {
     /// Chapters are for all tracks (RFC 9559 section 5.1.7.1.4), so they hold for some as well.
     fn element(&mut self, element: &Element) -> Result<(), ErrorKind> {
         let passed = match element.id {
-            Id::TAGS if !self.gone.is_empty() => {
+            Id::TAGS if self.gone != Gone::default() => {
                 if element.range().end - element.at <= LARGEST_TAGS {
                     let tags = self.source.get(element.range())?;
-                    let has_any = self.index.pass_tags(tags, &self.gone);
-                    if has_any == Ok(false) {
+                    let passed = self.index.pass_tags(tags, &self.gone);
+                    if passed.as_ref().is_ok_and(|passed| !passed.any) {
                         return Ok(());
                     }
-                    has_any.is_ok()
+                    passed.is_ok()
                 } else {
                     false
                 }
