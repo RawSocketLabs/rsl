@@ -4,6 +4,9 @@ use alloc::vec::Vec;
 
 use super::{Btf, Error, MAX_ID, Record, prefix_key};
 
+/// Kinds that the seven bits of a record can tell apart.
+const KINDS: usize = 128;
+
 const MAX_BYTES: usize = 32 * 1024 * 1024;
 
 // Linux v7.3 <linux/btf.h>, indexed by kind. Each pair is the fixed payload
@@ -132,19 +135,25 @@ impl<'data> Btf<'data> {
         {
             return Err(Error::InvalidHeader);
         }
+
+        // The input says how to step over the kinds that this reader lacks.
+        let mut later: &[u8] = &[];
         if layout.1 != 0 {
             if layout.0 % 4 != 0 || layout.1 % 4 != 0 {
                 return Err(Error::InvalidHeader);
             }
-            let records = body[layout.0..layout.0 + layout.1].chunks_exact(4);
-            if records.len() > LAYOUT.len()
+            let table = &body[layout.0..layout.0 + layout.1];
+            let records = table.chunks_exact(4);
+            if records.len() > KINDS
                 || records
                     .zip(LAYOUT)
                     .any(|(entry, [base, stride])| entry != [base, stride, 0, 0])
             {
                 return Err(Error::UnsupportedHeader);
             }
+            later = table.get(LAYOUT.len() * 4..).unwrap_or_default();
         }
+
         // Name offsets in this profile are limited to 24 bits.
         let earlier = base.map_or(0, |base| base.strings.len());
         if strings.1 > (1 << 24) - earlier {
@@ -167,7 +176,7 @@ impl<'data> Btf<'data> {
             base,
             object_id: None,
         };
-        (btf.offsets, btf.names) = btf.index(earlier + strings.len())?;
+        (btf.offsets, btf.names) = btf.index(earlier + strings.len(), later)?;
         Ok(btf)
     }
 }
@@ -216,7 +225,8 @@ fn push(index: &mut Vec<u32>, value: u32) -> Result<(), Error> {
 
 impl Btf<'_> {
     /// Check every record and list the positions and named definitions.
-    fn index(&self, strings_len: usize) -> Result<(Vec<u32>, Vec<u32>), Error> {
+    /// `later` is the part of the input's layout table behind [`LAYOUT`].
+    fn index(&self, strings_len: usize, later: &[u8]) -> Result<(Vec<u32>, Vec<u32>), Error> {
         let mut offsets = Vec::new();
         let mut names = Vec::new();
         let mut refs = References::default();
@@ -231,7 +241,7 @@ impl Btf<'_> {
             if record.bytes.len() < 12 {
                 return Err(Error::InvalidRecord(count));
             }
-            let len = record.validate(count, strings_len, &mut refs)?;
+            let len = record.validate(count, strings_len, later, &mut refs)?;
             push(&mut offsets, offset)?;
             if matches!(record.kind(), 4 | 6 | 19) && record.name_offset() != 0 {
                 let name = self.suffix(record.name_offset());
@@ -255,13 +265,18 @@ impl Btf<'_> {
 
 impl Record<'_> {
     #[inline]
-    fn validate(self, id: u32, strings_len: usize, refs: &mut References) -> Result<u32, Error> {
+    fn validate(
+        self,
+        id: u32,
+        strings_len: usize,
+        later: &[u8],
+        refs: &mut References,
+    ) -> Result<u32, Error> {
         let kind = self.kind();
         let count = self.count();
-        let [base, stride] = *LAYOUT
-            .get(usize::from(kind))
-            .filter(|_| kind != 0)
-            .ok_or(Error::UnsupportedKind { id, kind })?;
+        let Some(&[base, stride]) = LAYOUT.get(usize::from(kind)).filter(|_| kind != 0) else {
+            return self.skip(id, strings_len, later);
+        };
         if (self.flag() && !matches!(kind, 4..=7 | 17..=19))
             || (stride == 0 && count > if kind == 12 { 2 } else { 0 })
             || self.name_offset() as usize >= strings_len
@@ -338,6 +353,30 @@ impl Record<'_> {
                 }
             }
             _ => {}
+        }
+        Ok(len)
+    }
+
+    /// Length of a record whose kind only the input's layout table describes.
+    /// Its payload is not checked, since it may hold anything.
+    #[cold]
+    fn skip(self, id: u32, strings_len: usize, later: &[u8]) -> Result<u32, Error> {
+        let kind = self.kind();
+        let &[base, stride, ..] = usize::from(kind)
+            .checked_sub(LAYOUT.len())
+            .and_then(|at| later.chunks_exact(4).nth(at))
+            .ok_or(Error::UnsupportedKind { id, kind })?
+        else {
+            return Err(Error::UnsupportedKind { id, kind });
+        };
+
+        // A 24-bit count and strides of one byte cannot overflow a u32.
+        let len = 12 + u32::from(base) + self.count() * u32::from(stride);
+        if len % 4 != 0
+            || self.bytes.len() < len as usize
+            || self.name_offset() as usize >= strings_len
+        {
+            return Err(Error::InvalidRecord(id));
         }
         Ok(len)
     }

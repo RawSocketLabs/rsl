@@ -69,6 +69,10 @@ pub enum Kind {
 
     /// An annotation on a type.
     TypeTag,
+
+    /// A kind that is newer than this reader, by its number. The input's
+    /// layout table tells how long the record is, and nothing else is known.
+    Other(u8),
 }
 
 /// Value representation within the storage of an integer. A bitfield may
@@ -172,7 +176,7 @@ impl<'a> Definition<'a> {
             16 => Kind::Float,
             17 => Kind::DeclarationTag,
             18 => Kind::TypeTag,
-            _ => unreachable!("the validated BTF directory only contains kinds 1 through 19"),
+            other => Kind::Other(other),
         }
     }
 

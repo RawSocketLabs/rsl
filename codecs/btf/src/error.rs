@@ -10,7 +10,8 @@ pub enum Error {
     /// The version, flags, header length or layout table is unsupported.
     UnsupportedHeader,
 
-    /// A record uses an unknown kind. Its stride cannot be assumed.
+    /// A record uses an unknown kind, and the input has no layout for it. Its
+    /// length cannot be assumed.
     UnsupportedKind {
         /// One-based ID of the record.
         id: u32,

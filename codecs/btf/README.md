@@ -178,7 +178,10 @@ fn module_function(kernel: &[u8], module: &[u8], name: &str) -> Result<u32, Erro
 
 Both byte orders, v1 headers of 24 or 32 bytes and kinds 1–19 follow the
 [Linux v7.3 UAPI](https://github.com/torvalds/linux/blob/v7.3/include/uapi/linux/btf.h).
-An optional layout section must agree with the supported record shapes. Parsing
+An optional layout section must agree with these record shapes. It may also
+describe later kinds, as Linux 7.4 does with 20–22. The reader steps over their
+records, checks only their length and name, and reports them as `Kind::Other`.
+Without a layout for it, a later kind is an error. Parsing
 checks contiguous section spans, string termination and offsets, record shapes,
 member positions and ID ranges, including forward references. Querying a field
 checks the relevant modifier path and known extents, including array dimensions.

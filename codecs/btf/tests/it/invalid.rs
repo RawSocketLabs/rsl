@@ -1,4 +1,4 @@
-use btf::{Btf, Error};
+use btf::{Btf, Error, Kind};
 
 use super::*;
 
@@ -267,4 +267,61 @@ fn check_nested_and_flexible_array_extents_without_following_pointers() {
         btf.unique_struct("S").unwrap().member("f").unwrap_err(),
         Error::Cycle(2)
     );
+}
+
+/// An input with a record of kind 21, whose layout table ends with `later`.
+fn with_later(record: &[u32], later: &[[u8; 4]]) -> Vec<u8> {
+    let records = [&INTEGER, record, &[S, STRUCT | 1, 4, F, 1, 0]].concat();
+    let mut data = encode(&records, NAMES, false, true);
+    let table = 32 + records.len() * 4 + 80;
+    data.splice(table..table, later.concat());
+    let more = word(later.len()) * 4;
+    for (at, before) in [(16, word(records.len()) * 4 + 80), (28, 80)] {
+        data[at..at + 4].copy_from_slice(&(before + more).to_le_bytes());
+    }
+    data
+}
+
+#[test]
+fn the_place_of_an_empty_layout_table_does_not_matter() {
+    let plain = encode(&INTEGER, NAMES, false, false);
+    for place in [0, 1, word(plain.len()), u32::MAX] {
+        let mut data = plain.clone();
+        data[4..8].copy_from_slice(&32u32.to_le_bytes());
+        let table = [place.to_le_bytes(), [0; 4]].concat();
+        data.splice(24..24, table);
+        assert_eq!(Btf::parse(&data).unwrap().type_count(), 1, "{place}");
+    }
+}
+
+#[test]
+fn the_layout_table_carries_the_reader_over_later_kinds() {
+    let record = [0, FLAG | (21 << 24) | 2, 77, 1, 0xffff_ffff, 3];
+    let shapes = [[8, 8, 0, 0], [4, 4, 1, 0]];
+    let data = with_later(&record, &shapes);
+    let btf = Btf::parse(&data).unwrap();
+    assert_eq!(btf.type_count(), 3);
+    let other = btf.definition_by_id(2).unwrap();
+    assert_eq!(other.kind(), Kind::Other(21));
+    assert_eq!(
+        other.ty().unwrap().size_bytes(),
+        Err(Error::TypeMismatch(2))
+    );
+    let s = btf.unique_struct("S").unwrap();
+    assert_eq!((s.id(), s.member("f").unwrap().byte_offset()), (3, Ok(0)));
+
+    let error =
+        |record: &[u32], shapes: &[[u8; 4]]| Btf::parse(&with_later(record, shapes)).unwrap_err();
+    let unknown = Error::UnsupportedKind { id: 2, kind: 21 };
+    assert_eq!(error(&record, &[]), unknown);
+    assert_eq!(error(&record, &shapes[..1]), unknown);
+    assert_eq!(error(&record, &[[0; 4]; 109]), Error::UnsupportedHeader);
+
+    // The name must exist, and the next record starts at a whole word.
+    let invalid = Error::InvalidRecord(2);
+    assert_eq!(error(&[999, 21 << 24, 0, 0], &shapes), invalid);
+    assert_eq!(error(&record, &[shapes[0], [3, 4, 0, 0]]), invalid);
+    assert_eq!(error(&record, &[shapes[0], [255, 255, 0, 0]]), invalid);
+    let last = [0, (21 << 24) | 0xff_ffff, 0];
+    assert_eq!(error(&last, &shapes), invalid);
 }
