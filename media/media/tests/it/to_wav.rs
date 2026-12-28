@@ -417,10 +417,17 @@ fn what_follows_the_sound_is_left_out() {
     // A tag as MP3 files have it, zeros, and another FLAC file.
     let tag = [&b"TAG"[..], &[0; 125]].concat();
     let long = vec![0; 3_000_000];
-    for rest in [&tag, &long, &bytes, &[tag.clone(), bytes.clone()].concat()] {
+    let another = |at| Caveat::AnotherFile { at };
+    let after_tag = [trailing(end)[0].clone(), another(end + 128)];
+    for (rest, expected) in [
+        (&tag, &trailing(end)[..]),
+        (&long, &trailing(end)),
+        (&bytes, &[another(end)]),
+        (&[&tag[..], &bytes].concat(), &after_tag),
+    ] {
         let (samples, caveats) = of_clip(&Clip([&bytes[..], rest].concat()));
         assert_eq!(samples, count(0, 1000));
-        assert_eq!(caveats, trailing(end));
+        assert_eq!(caveats, expected);
     }
     // Without a length it is known all the same, but not if a frame is damaged.
     let mut file = file;
@@ -433,7 +440,7 @@ fn what_follows_the_sound_is_left_out() {
     let Clip(damaged) = file.of(&frames);
     let (samples, caveats) = of_clip(&Clip([&damaged[..], &first].concat()));
     assert_eq!(samples, count(0, 900));
-    assert_eq!(caveats, [Caveat::Damaged, Caveat::Trailing { at: end }]);
+    assert_eq!(caveats, [Caveat::Damaged, another(end)]);
 }
 
 /// More samples than it says are there are still samples.
@@ -444,6 +451,12 @@ fn a_wrong_length_does_not_matter() {
     let (samples, caveats) = of_clip(&file.of(&file.counting(10)));
     assert_eq!(samples, count(0, 1000));
     assert_eq!(caveats, []);
+
+    let mut frames = file.counting(10);
+    frames[9][20] ^= 1;
+    let (samples, caveats) = of_clip(&file.of(&frames));
+    assert_eq!(samples, count(0, 900));
+    assert_eq!(caveats, [Caveat::Damaged]);
 }
 
 /// A WAV file can't change, but a part of the source can be without a change.

@@ -190,6 +190,13 @@ pub enum Caveat {
         at: u64,
     },
 
+    /// Another FLAC file follows in the source, as when files were put together without decoding them. None of its
+    /// sound is in the new file.
+    AnotherFile {
+        /// Offset of its first byte.
+        at: u64,
+    },
+
     /// The frames of a track have what a decoder needs to start with, which may change on the way. The new file
     /// says so, and has what the source had of it at the start, but some players only look there.
     SetupInFrames {

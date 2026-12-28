@@ -158,13 +158,14 @@ impl Playback {
         let (frames, timeline) = (&self.frames, &self.timeline);
         let is_complete = timeline.is_complete();
         let mut caveats = Vec::new();
-        let mut trailing = frames.next_file;
+        let mut trailing = None;
         let mut is_damaged = source.is_damaged() || frames.is_damaged || timeline.first.is_none();
         if let Some(rest) = frames.rest {
-            if is_complete.unwrap_or(!rest.has_frames) {
-                trailing = Some(rest.at);
-            } else {
+            // Damaged frames are lost sound, even after the end that the file declares.
+            if rest.has_frames || is_complete == Some(false) {
                 is_damaged = true;
+            } else if frames.next_file != Some(rest.at) {
+                trailing = Some(rest.at);
             }
         }
         if is_damaged {
@@ -194,6 +195,7 @@ impl Playback {
             length: time(length),
         }));
         caveats.extend(trailing.map(|at| Caveat::Trailing { at }));
+        caveats.extend(frames.next_file.map(|at| Caveat::AnotherFile { at }));
         let mut more = found.more_gaps;
         for note in source.notes() {
             match note {

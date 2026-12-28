@@ -330,6 +330,9 @@ impl fmt::Display for Caveat {
                 "gaps: {count} in track {track} of up to {}, filled by the frames before",
                 Time(longest.to_duration())
             ),
+            Self::AnotherFile { at } => {
+                write!(f, "left out: another FLAC file, which starts at byte {at}")
+            }
             Self::Trailing { at } => write!(
                 f,
                 "left out: everything from byte {at}, where the source should end"
