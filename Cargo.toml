@@ -33,6 +33,7 @@ members = [
     "media/codecs/flac",
     "media/containers/isobmff",
     "media/containers/matroska",
+    "media/containers/wav",
     # RF parsing
     "types/rfus",
     # URI value types and encodings
