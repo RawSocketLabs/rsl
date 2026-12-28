@@ -11,7 +11,8 @@ use crypto_legacy::digest::md5::Md5;
 use media::media_types::{Clock, Span};
 use media::media_wav::Error as WavError;
 use media::{
-    Action, Caveat, Codec, Container, Conversion, ErrorKind, Kind, Length, Refusal, Source, Stored,
+    Action, Caveat, Codec, Container, Conversion, ErrorKind, Kind, Length, Note, Refusal, Source,
+    Stored,
 };
 use proptest::prelude::*;
 
@@ -518,6 +519,10 @@ fn what_can_not_be_told_is_refused() {
         samples,
         runs(&[(Some(0), 100), (Some(0), 50), (None, 100), (Some(0), 100)])
     );
+    // What the frames are counts more than what the file says of them.
+    let small = [frame(0, 50), frame(1, 50), frame(3, 50)];
+    let (samples, _) = of_clip(&fixed.of(&small));
+    assert_eq!(samples.len(), 200);
     let known = [frame(0, 100), frame(1, 50), frame(2, 100)];
     let (samples, _) = of_clip(&file.of(&known));
     assert_eq!(samples.len(), 250);
@@ -616,13 +621,14 @@ fn long_files_are_whole() {
     assert_eq!(caveats, [Caveat::Damaged, silence(480_000, 540_000)]);
 }
 
-/// The file is read a MiB at a time, and the header of a frame can go from one into the next.
+/// The file is read a MiB at a time, from the first frame on, and the header of a frame can go from one into the next.
 #[test]
 fn frames_are_found_wherever_they_start() {
     let file = FlacFile::new();
     let frames = file.counting(10);
     let Clip(start) = file.of(&frames[..5]);
-    for at in (1 << 20) - 20..(1 << 20) + 50 {
+    let end = 42 + (1 << 20);
+    for at in end - 20..end + 2 {
         let mut bytes = start.clone();
         bytes.resize(at, 0);
         bytes.extend(frames[5..].concat());
@@ -657,6 +663,24 @@ fn the_search_for_frames_gives_up() {
     assert_eq!(samples, count(0, 1000));
     assert_eq!(caveats, [Caveat::Damaged]);
     assert_eq!(refusal(&with(520)), Refusal::TooDamaged);
+}
+
+/// What is wrong before the frames is said too.
+#[test]
+fn notes_on_the_source_are_kept() {
+    let file = FlacFile::new();
+    // Only the first of them belongs there.
+    let blocks = vec![(0, file.info()); 1200];
+    let frames = file.counting(10).concat();
+    let clip = Clip([FlacFile::start(&blocks), frames].concat());
+    let folder = Folder::with("clip.flac", &clip);
+    let source = folder.open("clip.flac");
+    let Some(&Note::More { count }) = source.notes().last() else {
+        panic!("all are named");
+    };
+    let conversion = converted(&source);
+    let expected = [Caveat::Damaged, Caveat::More { count }];
+    assert_eq!(conversion.caveats(), expected);
 }
 
 /// The speakers that a tag names are those of the stream, not of a frame with other channels.
