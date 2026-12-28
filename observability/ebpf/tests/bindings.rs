@@ -10,7 +10,7 @@ use object::write::Object;
 use object::{Architecture, BinaryFormat, Endianness, SectionKind, SymbolKind};
 use rsl_ebpf::bindings::{Error, Generator};
 use rsl_ebpf::btf::Btf;
-use rsl_ebpf::image::Image;
+use rsl_ebpf::image::{self, Image};
 
 #[test]
 fn only_exposed_declarations_get_methods_and_the_runtime_path_is_explicit() {
@@ -270,6 +270,11 @@ fn generate(names: &[&str]) -> Result<String, Error> {
 
 /// An object whose section holds one empty program per name.
 fn programs(name: &str, names: &[&str]) -> Vec<u8> {
+    with_structures(name, names, &[])
+}
+
+/// The same with structures of kernel callbacks: symbol and record.
+fn with_structures(name: &str, names: &[&str], structures: &[(&str, &[u8])]) -> Vec<u8> {
     let mut file = Object::new(BinaryFormat::Elf, Architecture::Bpf, Endianness::default());
     section(&mut file, "license", SectionKind::ReadOnlyData, b"GPL\0");
     let instructions = instruction(0x95, 0, 0).repeat(names.len());
@@ -284,7 +289,75 @@ fn programs(name: &str, names: &[&str]) -> Vec<u8> {
             8,
         );
     }
+    if !structures.is_empty() {
+        let records: Vec<u8> = structures.iter().flat_map(|s| s.1).copied().collect();
+        let kind = SectionKind::ReadOnlyData;
+        let data = section(&mut file, ".struct_ops.rsl", kind, &records);
+        let mut at = 0;
+        for (name, record) in structures {
+            let size = record.len() as u64;
+            symbol(&mut file, data, name, SymbolKind::Data, at, size);
+            at += size;
+        }
+    }
     file.write().unwrap()
+}
+
+#[test]
+fn a_structure_attaches_its_functions_together() {
+    let record = b"\x03ops\x01\x03run\x05start".as_slice();
+    let bytes = with_structures("struct_ops", &["start"], &[("FIRST", record)]);
+    let image = Image::parse(&bytes).unwrap();
+    let source = Generator::default().observer(&image).unwrap();
+    assert!(source.contains("object.struct_ops(\"FIRST\", targets.btf)?"));
+    assert!(source.contains("first: structure_0.attach()?"));
+    assert!(!source.contains("start"));
+    let source = Generator::default().object(&image).unwrap();
+    assert!(source.contains("fn install_first("));
+    assert!(!source.contains("install_start"));
+
+    // A function that is absent, or that is no callback.
+    for section in ["struct_ops", "syscall"] {
+        let name = if section == "syscall" {
+            "start"
+        } else {
+            "stop"
+        };
+        let bytes = with_structures(section, &[name], &[("FIRST", record)]);
+        assert!(matches!(
+            Image::parse(&bytes).unwrap().inventory(),
+            Err(image::Error::Unsupported(text)) if text.contains("start")
+        ));
+    }
+
+    // Generated code repeats the name of the kernel's structure.
+    let kind = b"\x09ops`\nfn x\x01\x03run\x05start".as_slice();
+    let bytes = with_structures("struct_ops", &["start"], &[("FIRST", kind)]);
+    assert!(matches!(
+        Image::parse(&bytes).unwrap().inventory(),
+        Err(image::Error::Invalid("kind of a structure of callbacks"))
+    ));
+}
+
+#[test]
+fn structures_that_overlap_are_refused_before_they_are_read() {
+    let record = b"\x03ops\x03\x01a\x05\0\x03ops";
+    for (start, refused) in [
+        (0, "duplicate address of a structure"),
+        (9, "overlapping maps, functions or structures"),
+    ] {
+        let mut file = Object::new(BinaryFormat::Elf, Architecture::Bpf, Endianness::default());
+        let kind = SectionKind::ReadOnlyData;
+        let data = section(&mut file, ".struct_ops.rsl", kind, record);
+        let size = record.len() as u64;
+        symbol(&mut file, data, "FIRST", SymbolKind::Data, 0, size);
+        symbol(&mut file, data, "SECOND", SymbolKind::Data, start, 4);
+        let bytes = file.write().unwrap();
+        assert!(matches!(
+            Image::parse(&bytes).unwrap().inventory(),
+            Err(image::Error::Invalid(reason)) if reason == refused
+        ));
+    }
 }
 
 #[test]

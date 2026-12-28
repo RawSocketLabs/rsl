@@ -112,6 +112,28 @@ pub(super) fn map(
     )
 }
 
+pub(super) fn structure(
+    source: &mut String,
+    rt: &str,
+    name: &str,
+    raw: &str,
+    kind: &str,
+) -> Result<(), Error> {
+    emit(
+        source,
+        format_args!(
+            r"    /// Verify the functions of the `{kind}` and register it. Retain the
+    /// returned handle.
+    pub fn install_{name}(object: &mut {rt}::loader::Object, btf: &{rt}::btf::Btf<'_>)
+        -> ::core::result::Result<{rt}::program::Link, {rt}::program::ProgramError>
+    {{
+        ::core::result::Result::Ok(object.struct_ops({raw:?}, btf)?.attach()?)
+    }}
+"
+        ),
+    )
+}
+
 pub(super) fn program(
     source: &mut String,
     rt: &str,

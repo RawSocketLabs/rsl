@@ -18,6 +18,7 @@ use proc_macro2::TokenStream as Tokens;
 mod entry;
 mod export;
 mod plain;
+mod structure;
 mod syscalls;
 mod target;
 
@@ -512,6 +513,38 @@ families! {
     /// can return an `i32` for the host. For an event at a system call see
     /// [`macro@syscall_enter`].
     syscall => family("syscall", "Syscall").without("read its input through it").can_return();
+
+    /// Let the kernel call Rust functions through one of its structures, for
+    /// example as a TCP congestion algorithm or a CPU scheduler.
+    ///
+    /// Mark the functions, and then a static that names the kernel's structure
+    /// and its members:
+    ///
+    /// ```ignore
+    /// #[struct_ops]
+    /// fn threshold(sk: KernelPtr<u8>) -> u32 {
+    ///     (sk.load(field!(tcp_sock.snd_cwnd: u32)) / 2).max(2)
+    /// }
+    ///
+    /// #[struct_ops]
+    /// static HALVE: tcp_congestion_ops = tcp_congestion_ops {
+    ///     ssthresh: threshold,
+    ///     name: "halve",
+    /// };
+    /// ```
+    ///
+    /// A member is a function with this attribute, a string literal, or a constant
+    /// expression with an integer or `bool`. A path counts as a function if its
+    /// name has a small letter. All other members are zero. Several statics can
+    /// share a function if they use it for the same member.
+    ///
+    /// The parameters are the arguments of the kernel's prototype, matched by
+    /// position. The function returns nothing, an integer, a `bool` or a
+    /// `KernelPtr`. Only the verifier knows the prototype, so a wrong type is not a
+    /// compile error. A function that waits needs `#[struct_ops(sleepable)]`.
+    ///
+    /// The host registers the static by its name.
+    struct_ops => family("struct_ops", "StructOps").slots(0, 12).can_return().sleeps().fills_structures();
 }
 
 /// Mark a struct whose bytes can cross between the kernel and the host.

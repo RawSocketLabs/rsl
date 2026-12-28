@@ -1,6 +1,7 @@
 //! Run the programs of the object `helpers`, which call every safe helper
 //! function, and check from outside what the helpers changed.
 
+use std::ffi::CString;
 use std::fs::{self, File};
 use std::io::{self, Read, Write};
 use std::net::{Ipv4Addr, Ipv6Addr, SocketAddr, TcpListener, TcpStream, UdpSocket};
@@ -18,7 +19,7 @@ use rsl_ebpf::program::{Counter, Hook, Link, ProgramFd, Sampling};
 
 use super::Result;
 use super::functions::Notes;
-use super::network::{connection, create, insert, socket_map};
+use super::network::{connection, create, enable_pair, insert, socket_map};
 use super::packets::{cgroups, enable, request, synthetic};
 
 const TEST: &str = "bpf_fentry_test2";
@@ -546,13 +547,12 @@ fn routes(app: &mut App, loopback: NonZeroU32) -> Result<()> {
         return Ok(());
     }
     create("veth", c"rslroute")?;
-    let here = enable(c"rslroute")?;
     let other = fs::read_dir("/sys/class/net")?
         .filter_map(|entry| entry.ok()?.file_name().into_string().ok())
         .filter(|name| name.starts_with("veth"))
         .max()
         .ok_or("missing the other end")?;
-    let there = enable(&std::ffi::CString::new(other)?)?;
+    let [here, there] = enable_pair([c"rslroute", &CString::new(other)?])?;
 
     // Linux adds the IPv6 address and its route a moment later.
     let ready = || fs::read_to_string("/proc/net/if_inet6").map(|all| all.contains("rslroute"));

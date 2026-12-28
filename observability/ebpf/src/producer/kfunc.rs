@@ -57,6 +57,24 @@ impl<T> KernelPtr<T> {
         // fault into zero.
         unsafe { from.read_volatile() }
     }
+
+    /// Change a member directly, without a call.
+    ///
+    /// The verifier allows this for few members and only in some programs, for
+    /// example for `snd_cwnd` of a `tcp_sock` in a congestion algorithm.
+    ///
+    /// # Safety
+    ///
+    /// The pointer has to come from the kernel, as a parameter or as a
+    /// result, and not from the address of a Rust value.
+    #[inline(always)]
+    pub unsafe fn store<M: Argument + Plain>(self, field: Field<M>, value: M) {
+        let to = self.at(field).address() as *mut M;
+
+        // SAFETY: No Rust reference exists to memory of the kernel, and the
+        // verifier refuses the program unless this member can change.
+        unsafe { to.write_volatile(value) }
+    }
 }
 
 /// Run a closure for each number of a range until it breaks. The verifier

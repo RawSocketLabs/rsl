@@ -15,11 +15,13 @@ mod link;
 mod metadata;
 mod relocate;
 mod section;
+mod structure;
 
 pub use link::Program;
 use object::read::elf::ElfFile64 as Elf;
 pub use relocate::{CoreKind, CoreRelocation};
 pub use section::{Entry, Place, ProgramSection};
+pub use structure::{Structure, Value as MemberValue};
 
 use object::{Architecture, Object, ObjectKind, ObjectSection, ObjectSymbol, SymbolKind};
 
@@ -735,6 +737,9 @@ pub struct Inventory {
 
     /// Explicit maps and internal data maps.
     pub maps: BTreeMap<String, Map>,
+
+    /// Structures of kernel callbacks by symbol name.
+    pub structures: BTreeMap<String, Structure>,
 }
 
 #[cfg(test)]

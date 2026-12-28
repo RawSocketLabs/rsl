@@ -75,7 +75,7 @@ def target(name):
     exact = {
         "syscall_enter": None, "syscall_exit": None, "syscall": None, "tc": None, "tc_action": None,
         "xdp_devmap": None, "xdp_cpumap": None, "sk_reuseport": None, "sk_reuseport_migrate": None,
-        "lirc_mode2": None, "tracepoint": '("sched", "sched_switch")',
+        "lirc_mode2": None, "struct_ops": None, "tracepoint": '("sched", "sched_switch")',
         "lsm_cgroup": '("file_open", group)', "uprobe": "&function", "uretprobe": "&function",
         "usdt": "&sites", "xdp": "(index, kit::program::XdpMode::Generic)", "socket": "([127, 0, 0, 1], 0).into()",
         "perf_event": "kit::program::Sampling::frequency(kit::program::Counter::CpuClock, 99)?",
@@ -139,6 +139,10 @@ class ExternalProject(unittest.TestCase):
                 where = "(close)" if name in SYSTEM_CALLS else ""
                 entries.append(f"#[kit::producer::{name}{where}]\nfn observe_{name}(ctx: Context<context::{kind}>) "
                                f"{result}{{ let _ = &ctx; let _ = SEEN.increment({i}); {value} }}")
+
+            # This one becomes a callback of a structure, which the host installs.
+            entries.append("#[kit::producer::struct_ops]\nstatic SCHEDULER: sched_ext_ops = "
+                           'sched_ext_ops { dequeue: observe_struct_ops, name: "starter", flags: 1 };')
 
             # The macros name the toolkit `rsl_ebpf`. One line supports a rename.
             kernel = app / "kernel/src/main.rs"
@@ -236,8 +240,9 @@ fn parameters(ctx: Context<context::TracePoint>, path: kit::producer::UserPtr<u8
     let _ = (observer::maps::take_data, observer::maps::take_events, observer::maps::take_stacks);
     let _ = (attach, observer::globals::set_owner, observer::maps::take_calls);
 """
+            check += "    let _ = observer::programs::install_scheduler;\n"
             check += "".join(f"    let _ = observer::programs::{'install' if target(name) or name in SYSTEM_CALLS else 'load'}"
-                             f"_observe_{name};\n" for name in rows)
+                             f"_observe_{name};\n" for name in rows if name != "struct_ops")
             targets = "".join(f"        observe_{name}: {target(name)},\n" for name in rows if target(name))
             source = (host.read_text().replace("rsl_ebpf", "kit")
                       .replace("    // A normal cargo", check + "    // A normal cargo")
@@ -305,8 +310,8 @@ fn attach(app: &mut Observer, btf: &kit::btf::Btf<'_>) -> Result<observer::Links
                  "this one is `dfd`"),
                 ("#[syscall_enter(close)]\nfn bad(fd: u32, more: u32) {}", "this system call has only (fd)"),
                 ("#[kit::producer::syscall_exit(close)]\nfn bad(fd: u32, result: i64) {}", "only the result of the call"),
-                ("#[syscall_enter(close)]\nfn bad(fd: bool) {}",
-                 "`bool` cannot be a parameter of this entry function"),
+                ("#[syscall_enter(close)]\nfn bad(fd: char) {}",
+                 "`char` cannot be a parameter of this entry function"),
                 ("#[kit::producer::kprobe(a)]\nfn bad(first: u64) {}", "ctx.x86_register"),
                 ("#[map]\nstatic BAD: Ring<kit::Text<10>> = Ring::new(4096);",
                  "a multiple of eight, up to 128"),

@@ -11,8 +11,11 @@ use object::{Object, ObjectSection, ObjectSymbol, SectionIndex, SectionKind, Sym
 
 #[cfg(feature = "bindings")]
 use super::Place;
-use super::{Elf, Entry, Error, Inner, Inventory, Layout, Map, MapSection};
+use super::{
+    Elf, Entry, Error, Inner, Inventory, Layout, Map, MapSection, ProgramSection, Structure,
+};
 use crate::maps::record;
+use crate::structure;
 
 /// Section index and byte offset within that section.
 pub(super) type Address = (usize, u32);
@@ -327,6 +330,40 @@ fn btf_maps(btf: &Btf<'_>) -> Result<BTreeMap<String, (Map, u32)>, Error> {
     Ok(maps)
 }
 
+fn insert_structure(inventory: &mut Inventory, name: &str, bytes: &[u8]) -> Result<(), Error> {
+    if name.is_empty() {
+        return Err(Error::Invalid("name of a structure of callbacks"));
+    }
+
+    if inventory.structures.len() >= 256 || bytes.len() > 64 << 10 {
+        return Err(Error::Limit("structures of callbacks"));
+    }
+    let structure = Structure::parse(bytes)?;
+    if inventory
+        .structures
+        .insert(name.into(), structure)
+        .is_some()
+    {
+        return Err(Error::Ambiguous(name.into()));
+    }
+    Ok(())
+}
+
+/// Every function of a structure has to be a program of the right family.
+fn check_structures(inventory: &Inventory) -> Result<(), Error> {
+    for (name, structure) in &inventory.structures {
+        for function in structure.functions() {
+            let entry = inventory.programs.get(function);
+            if entry.is_none_or(|entry| entry.section != ProgramSection::StructOps) {
+                return Err(Error::Unsupported(format!(
+                    "function {function} of {name}, which is no struct_ops program"
+                )));
+            }
+        }
+    }
+    Ok(())
+}
+
 pub(super) fn read<'a>(elf: &Elf<'a>, btf: Option<&Btf<'_>>) -> Result<Parts<'a>, Error> {
     let mut parts = Parts::default();
     let mut code = BTreeMap::new();
@@ -406,7 +443,27 @@ pub(super) fn read<'a>(elf: &Elf<'a>, btf: Option<&Btf<'_>>) -> Result<Parts<'a>
     }
 
     read_symbols(elf, &mut parts, &code, typed)?;
+    check_structures(&parts.inventory)?;
     Ok(parts)
+}
+
+/// Bytes of a symbol in its section.
+fn contents(section: &[u8], start: u32, end: u32) -> Result<&[u8], Error> {
+    section
+        .get(start as usize..end as usize)
+        .ok_or(Error::Invalid("symbol without contents"))
+}
+
+/// No two symbols may share bytes. `extents` has the end of each.
+fn check_overlap(extents: &BTreeMap<Address, u32>) -> Result<(), Error> {
+    let mut previous = None;
+    for (&(id, start), &end) in extents {
+        if previous.is_some_and(|(section, last)| section == id && start < last) {
+            return Err(Error::Invalid("overlapping maps, functions or structures"));
+        }
+        previous = Some((id, end));
+    }
+    Ok(())
 }
 
 fn read_symbols<'a>(
@@ -416,6 +473,7 @@ fn read_symbols<'a>(
     mut typed: BTreeMap<String, (Map, u32)>,
 ) -> Result<(), Error> {
     let mut extents = BTreeMap::new();
+    let mut structures = Vec::new();
     for symbol in elf.symbols() {
         let Some(SectionIndex(id)) = symbol.section_index() else {
             continue;
@@ -438,11 +496,16 @@ fn read_symbols<'a>(
                 return Err(Error::Ambiguous(name.into()));
             }
             let map = match section_name {
+                structure::SECTION => {
+                    let bytes = contents(section.data()?, start, end)?;
+                    structures.push((name, bytes));
+                    if extents.insert(address, end).is_some() {
+                        return Err(Error::Invalid("duplicate address of a structure"));
+                    }
+                    continue;
+                }
                 "maps" => {
-                    let bytes = section
-                        .data()?
-                        .get(start as usize..end as usize)
-                        .ok_or(Error::Invalid("missing map definition"))?;
+                    let bytes = contents(section.data()?, start, end)?;
                     let (map, undescribed) = definition(bytes, elf.is_little_endian())?;
                     if undescribed {
                         parts.undescribed.push(name);
@@ -469,10 +532,7 @@ fn read_symbols<'a>(
             if size == 0 || size % 8 != 0 || start % 8 != 0 {
                 return Err(Error::Invalid("function alignment or size"));
             }
-            let bytes = section
-                .data()?
-                .get(start as usize..end as usize)
-                .ok_or(Error::Invalid("missing code"))?;
+            let bytes = contents(section.data()?, start, end)?;
             parts.functions.insert(address, bytes);
             if let Some(kind) = *entry {
                 if name.is_empty() || !symbol.is_global() {
@@ -494,12 +554,11 @@ fn read_symbols<'a>(
     if !typed.is_empty() {
         return Err(Error::Invalid("BTF map missing ELF symbol"));
     }
-    let mut previous = None;
-    for ((id, start), end) in extents {
-        if previous.is_some_and(|(section, last)| section == id && start < last) {
-            return Err(Error::Invalid("overlapping maps or functions"));
-        }
-        previous = Some((id, end));
+    check_overlap(&extents)?;
+
+    // Records that do not overlap take no more work than their section.
+    for (name, bytes) in structures {
+        insert_structure(&mut parts.inventory, name, bytes)?;
     }
     for &id in code.keys() {
         if !parts.functions.contains_key(&(id, 0)) {

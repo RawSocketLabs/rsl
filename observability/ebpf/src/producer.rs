@@ -248,7 +248,7 @@ pub use crate::maps::Update;
 #[doc(hidden)]
 pub use context::finish;
 #[doc(hidden)]
-pub use declarations::{declare_global, license_bytes, terminated};
+pub use declarations::{declare_global, declare_structure, license_bytes, terminated};
 #[doc(hidden)]
 pub use maps::declare_map;
 pub use maps::{
@@ -273,10 +273,10 @@ pub use rsl_ebpf_macros::{
     kprobe_multi, kprobe_session, kretprobe, kretprobe_multi, lirc_mode2, lsm, lsm_cgroup, lwt_in,
     lwt_out, lwt_seg6local, lwt_xmit, map, netfilter, netkit_peer, netkit_primary, perf_event,
     raw_tp, raw_tp_writable, sk_lookup, sk_msg, sk_reuseport, sk_reuseport_migrate,
-    sk_skb_stream_parser, sk_skb_stream_verdict, sk_skb_verdict, socket, sockops, syscall,
-    syscall_enter, syscall_exit, tc, tc_action, tcx_egress, tcx_ingress, tp_btf, tracepoint,
-    uprobe, uprobe_multi, uprobe_session, uretprobe, uretprobe_multi, usdt, xdp, xdp_cpumap,
-    xdp_devmap,
+    sk_skb_stream_parser, sk_skb_stream_verdict, sk_skb_verdict, socket, sockops, struct_ops,
+    syscall, syscall_enter, syscall_exit, tc, tc_action, tcx_egress, tcx_ingress, tp_btf,
+    tracepoint, uprobe, uprobe_multi, uprobe_session, uretprobe, uretprobe_multi, usdt, xdp,
+    xdp_cpumap, xdp_devmap,
 };
 mod print;
 pub mod raw;

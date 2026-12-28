@@ -5,10 +5,12 @@ use quote::{format_ident, quote, quote_spanned};
 use syn::ext::IdentExt;
 use syn::spanned::Spanned;
 use syn::{
-    AttrStyle, Attribute, Error, FnArg, ItemFn, Pat, PatType, ReturnType, Safety, Signature, Type,
+    AttrStyle, Attribute, Error, FnArg, ItemFn, ItemStatic, Pat, PatType, ReturnType, Safety,
+    Signature, Type,
 };
 
 use crate::export::on_bpf;
+use crate::structure;
 use crate::syscalls::Call;
 use crate::target::{Resolved, Target};
 
@@ -65,6 +67,9 @@ pub(crate) struct Family {
     /// Word that selects a variant of the family, if it has one, and the
     /// suffix that this gives to the section.
     option: Option<(&'static str, &'static str)>,
+
+    /// The attribute also declares statics, whose members are the functions.
+    structures: bool,
 }
 
 /// A family that observes, whose place the host selects.
@@ -81,6 +86,7 @@ pub(crate) const fn family(
         arguments: Arguments::Unavailable("it has the rest"),
         output: Output::Nothing,
         option: None,
+        structures: false,
     }
 }
 
@@ -147,6 +153,14 @@ impl Family {
     pub(crate) const fn fragments(self) -> Self {
         Self {
             option: Some(("frags", ".frags")),
+            ..self
+        }
+    }
+
+    /// The attribute also accepts a static that fills in a kernel structure.
+    pub(crate) const fn fills_structures(self) -> Self {
+        Self {
+            structures: true,
             ..self
         }
     }
@@ -349,6 +363,9 @@ fn check(family: &Family, signature: &Signature) -> syn::Result<()> {
 }
 
 pub(crate) fn expand(family: &Family, arguments: Tokens, item: Tokens) -> syn::Result<Tokens> {
+    if family.structures && syn::parse2::<ItemStatic>(item.clone()).is_ok() {
+        return structure::expand(family.name, arguments, item);
+    }
     let (target, suffix) = family.option(arguments)?;
     let target = family.target.resolve(family.name, target)?;
     let section = family.section(target.as_ref(), suffix);

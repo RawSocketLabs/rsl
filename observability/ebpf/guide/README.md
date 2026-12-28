@@ -20,7 +20,7 @@ steps need a BPF compiler or a virtual machine.
 | [7. Profile a CPU workload](profiling.md) | Sample a thread, read weighted stacks and attribute frames to your executable |
 | [8. Generate typed bindings](bindings.md) | Turn an object into a checked Rust API and resolve typed fields on a different target |
 | [9. Follow a datagram](packets.md) | Test a synthetic frame and count live delivery through socket, XDP, TCX and cgroup hooks |
-| [10. Use the kernel's own code and data](kernel.md) | Read a structure by its member names, call a kernel function and support kernels that lack it |
+| [10. Use the kernel's own code and data](kernel.md) | Read a structure by its member names, call a kernel function, hand functions to the kernel and support kernels that lack it |
 
 Keep the [glossary](terms.md) open as you go. If you already use eBPF,
 start with [toolkit coverage](coverage.md), the [Cargo features](../README.md#choose-features)
@@ -100,6 +100,7 @@ to [your first observer](first-program.md).
 | A cgroup hook | `uv run --no-project python observability/ebpf/guest.py --groups` |
 | A socket, netfilter or netkit hook | `uv run --no-project python observability/ebpf/guest.py --network` |
 | Kernel functions and structures | `uv run --no-project python observability/ebpf/guest.py --kernel-api` |
+| Congestion control, CPU schedulers and other `struct_ops` | `uv run --no-project python observability/ebpf/guest.py --struct-ops` |
 | Driver-mode XDP | [Run the TAP test](packets.md#check-driver-mode) |
 | Event accounting | `uv run --no-project python observability/ebpf/guest.py --observer-only` |
 | Verifier, loading, pinning or restart behavior | [Full guest tests](../README.md#linux-integration-tests) |

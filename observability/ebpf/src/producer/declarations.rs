@@ -58,6 +58,29 @@ pub const fn terminated<const N: usize>(text: &str) -> [u8; N] {
     bytes
 }
 
+/// Join the parts of a structure of callbacks, for `#[struct_ops]`.
+///
+/// # Panics
+///
+/// Requires parts with this total length.
+#[must_use]
+pub const fn declare_structure<const N: usize>(parts: &[&[u8]]) -> [u8; N] {
+    let mut bytes = [0; N];
+    let mut length = 0;
+    let mut part = 0;
+    while part < parts.len() {
+        let mut i = 0;
+        while i < parts[part].len() {
+            bytes[length] = parts[part][i];
+            length += 1;
+            i += 1;
+        }
+        part += 1;
+    }
+    assert!(length == N);
+    bytes
+}
+
 /// Finish a kernel program: declare its license and what a panic does.
 ///
 /// Write `rsl_ebpf::object!(license: "GPL");` exactly once per object, with
@@ -96,6 +119,12 @@ mod tests {
     fn declared_license_is_terminated_once() {
         const LICENSE: [u8; 4] = license_bytes("GPL");
         assert_eq!(&LICENSE, b"GPL\0");
+    }
+
+    #[test]
+    fn a_structure_is_its_parts_in_order() {
+        const WHOLE: [u8; 5] = declare_structure(&[b"ab", b"", &258u16.to_le_bytes(), b"c"]);
+        assert_eq!(&WHOLE, b"ab\x02\x01c");
     }
 
     #[test]

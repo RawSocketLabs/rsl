@@ -195,6 +195,7 @@ Some kinds have no kernel link.
 | `sk_reuseport` | `ProgramFd::attach_socket` on one member of the group | `--network` |
 | `lirc_mode2` | `ProgramFd::attach_infrared` | `--functions` |
 | `syscall` | `ProgramFd::run` | `--functions` |
+| `struct_ops` | `Object::struct_ops`, then `StructOps::attach` for a link. `Object::register` where the kernel refuses links | `--struct-ops` |
 | `tc`, `action`, `lwt_in`, `lwt_out`, `lwt_xmit` | `ProgramFd::test_run`. Configure the qdisc, action or route with other tools and a pinned program | `--network` |
 
 **Loaded or parsed, but not yet proven by a run.**
@@ -204,7 +205,6 @@ Some kinds have no kernel link.
   to the first three or move a connection to a new listener.
 - `freplace` has a hook. No producer attribute or test exists.
 - `XdpMode::Hardware` has no test, because it needs a network card for it.
-- `struct_ops` parses. The loader cannot register its structure yet.
 
 Tracefs is read under `/sys/kernel/tracing` with a debugfs fallback. The
 tracepoint and kernel probe perf paths use CPU 0 and require it online. Kernels can

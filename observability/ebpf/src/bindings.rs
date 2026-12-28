@@ -24,7 +24,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::{self, Write};
 
 use crate::btf;
-use crate::image::{self, Image, MapSection};
+use crate::image::{self, Entry, Image, Inventory, MapSection, Place, Structure};
 
 mod fields;
 mod hooks;
@@ -59,13 +59,32 @@ pub enum Error {
     #[error("no ring named {0:?}")]
     Ring(String),
 
-    /// A program that the loader cannot use yet, such as `struct_ops`.
-    #[error("no way to use the program {0:?}")]
+    /// A `struct_ops` function that no structure in the object uses.
+    #[error("no structure uses the function {0:?}")]
     Program(String),
 
     /// A bound on input names, requested fields or generated source was exceeded.
     #[error("exceeded limit for binding {0}")]
     Limit(&'static str),
+}
+
+/// Programs that the host uses one by one. It uses the `struct_ops` functions
+/// through their structures.
+fn programs(inventory: &Inventory) -> Result<Vec<(&String, Entry)>, Error> {
+    let used: BTreeSet<_> = inventory
+        .structures
+        .values()
+        .flat_map(Structure::functions)
+        .collect();
+    let mut programs = Vec::new();
+    for (name, &entry) in &inventory.programs {
+        if entry.section.place() != Place::Callback {
+            programs.push((name, entry));
+        } else if !used.contains(name.as_str()) {
+            return Err(Error::Program(name.clone()));
+        }
+    }
+    Ok(programs)
 }
 
 /// Rust source generation, independent of Cargo and the running kernel.
@@ -218,10 +237,13 @@ impl Generator {
             ),
         )?;
         let mut names = Names::default();
-        for (raw, &family) in &inventory.programs {
-            hooks::check(raw, family.section)?;
+        for (raw, family) in programs(&inventory)? {
             let name = names.insert(raw)?;
             object::program(&mut source, &self.runtime, &name, raw, family.section)?;
+        }
+        for (raw, structure) in &inventory.structures {
+            let name = names.insert(raw)?;
+            object::structure(&mut source, &self.runtime, &name, raw, &structure.kind)?;
         }
         emit(&mut source, format_args!("}}\n"))?;
         Ok(source)

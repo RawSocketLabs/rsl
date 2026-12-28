@@ -3,8 +3,8 @@
 
 use std::collections::BTreeMap;
 
-use super::hooks::{Action, Argument, check, render, shape};
-use super::{Error, Generator, Names, emit, object, path_component};
+use super::hooks::{Action, Argument, render, shape};
+use super::{Error, Generator, Names, emit, object, path_component, programs as separate};
 use crate::image::{Image, MapSection, ProgramSection};
 
 /// A global which the host can set.
@@ -56,6 +56,18 @@ struct ProgramField<'a> {
 
     /// Needs the running kernel's type information.
     btf: bool,
+}
+
+/// Kernel callbacks that are registered together.
+struct StructureField<'a> {
+    /// Rust field name in `Links`.
+    field: String,
+
+    /// Name in the object.
+    raw: &'a str,
+
+    /// The kernel's name of the structure.
+    kind: &'a str,
 }
 
 /// The ways to use a verified program.
@@ -193,8 +205,10 @@ impl Generator {
     ///   it detaches them all, and `attach` can then be called again. A call
     ///   before that attaches a second set. A program without a kernel link
     ///   is only verified. Its field is the program itself, a `ProgramFd`.
+    ///   The functions of a `struct_ops` structure have one field together,
+    ///   named after the structure. It is registered last.
     /// - `Targets` has a field per program whose section names no target,
-    ///   and `btf` if a program needs kernel types. If it would be empty,
+    ///   and `btf` if a program or structure needs kernel types. If it would be empty,
     ///   `attach` takes no argument.
     ///
     /// Names are normalized as in [`Self::object`]. A Rust keyword gets a
@@ -258,8 +272,7 @@ impl Generator {
         let targets = image.targets()?;
         let mut names = Names::default();
         let mut programs = Vec::new();
-        for (raw, &family) in &inventory.programs {
-            check(raw, family.section)?;
+        for (raw, family) in separate(&inventory)? {
             let name = field(names.insert(raw)?);
             programs.push(program(
                 raw,
@@ -268,15 +281,24 @@ impl Generator {
                 targets.get(raw.as_str()).copied(),
             ));
         }
-        if programs.iter().any(|p| p.btf) {
+        let mut structures = Vec::new();
+        for (raw, structure) in &inventory.structures {
+            structures.push(StructureField {
+                field: field(names.insert(raw)?),
+                raw,
+                kind: &structure.kind,
+            });
+        }
+        let btf = !structures.is_empty() || programs.iter().any(|p| p.btf);
+        if btf {
             names.insert("btf")?;
         }
 
         let mut source = String::new();
         config(&mut source, &globals)?;
         observer(&mut source, rt, &globals, &maps)?;
-        if !programs.is_empty() {
-            attach(&mut source, rt, &programs)?;
+        if !programs.is_empty() || !structures.is_empty() {
+            attach(&mut source, rt, &programs, &structures, btf)?;
         }
         Ok(source)
     }
@@ -420,7 +442,13 @@ fn observer(
     )
 }
 
-fn attach(source: &mut String, rt: &str, programs: &[ProgramField<'_>]) -> Result<(), Error> {
+/// Emit `Links`, whose fields own what is attached.
+fn owned(
+    source: &mut String,
+    rt: &str,
+    programs: &[ProgramField<'_>],
+    structures: &[StructureField<'_>],
+) -> Result<(), Error> {
     emit(
         source,
         format_args!(
@@ -447,9 +475,26 @@ fn attach(source: &mut String, rt: &str, programs: &[ProgramField<'_>]) -> Resul
             format_args!("    /// Program {raw:?}.\n    pub {field}: {ty},\n\n"),
         )?;
     }
-    emit(source, format_args!("}}\n\n"))?;
+    for StructureField { field, raw, kind } in structures {
+        emit(
+            source,
+            format_args!(
+                "    /// The `{kind}` {raw:?}.\n    pub {field}: {rt}::program::Link,\n\n"
+            ),
+        )?;
+    }
+    emit(source, format_args!("}}\n\n"))
+}
 
-    let lifetime = targets(source, rt, programs)?;
+fn attach(
+    source: &mut String,
+    rt: &str,
+    programs: &[ProgramField<'_>],
+    structures: &[StructureField<'_>],
+    btf: bool,
+) -> Result<(), Error> {
+    owned(source, rt, programs, structures)?;
+    let lifetime = targets(source, rt, programs, btf)?;
     let (declaration, argument) = match lifetime {
         None => ("", ""),
         Some(false) => (", targets: Targets", ", targets"),
@@ -508,7 +553,21 @@ impl Observer {{
             }
         }?;
     }
+    for (index, StructureField { raw, .. }) in structures.iter().enumerate() {
+        emit(
+            source,
+            format_args!(
+                "        let structure_{index} = object.struct_ops({raw:?}, targets.btf)?;\n"
+            ),
+        )?;
+    }
     links(source, rt, programs)?;
+    for (index, StructureField { field, .. }) in structures.iter().enumerate() {
+        emit(
+            source,
+            format_args!("            {field}: structure_{index}.attach()?,\n"),
+        )?;
+    }
     emit(source, format_args!("        }})\n    }}\n}}\n\n"))
 }
 
@@ -555,8 +614,8 @@ fn targets(
     source: &mut String,
     rt: &str,
     programs: &[ProgramField<'_>],
+    btf: bool,
 ) -> Result<Option<bool>, Error> {
-    let btf = programs.iter().any(|p| p.btf);
     if !btf && programs.iter().all(|p| p.target.is_none()) {
         return Ok(None);
     }

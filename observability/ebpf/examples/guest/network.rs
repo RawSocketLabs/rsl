@@ -8,7 +8,7 @@ use std::net::{Ipv4Addr, SocketAddr, TcpListener, TcpStream, UdpSocket};
 use std::num::NonZeroU32;
 use std::os::fd::{AsFd, AsRawFd, FromRawFd, OwnedFd};
 use std::path::Path;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use rsl_ebpf::globals::Globals;
 use rsl_ebpf::image::Image;
@@ -445,24 +445,57 @@ pub(super) fn create(kind: &str, name: &CStr) -> io::Result<()> {
     const NAME: u16 = 3;
     const LINK_INFO: u16 = 18;
     const INFO_KIND: u16 = 1;
-    fn attribute(id: u16, value: &[u8]) -> Vec<u8> {
-        let size = u16::try_from(value.len() + 4).expect("short attribute");
-        let mut bytes = [size.to_ne_bytes(), id.to_ne_bytes()].concat();
-        bytes.extend(value);
-        bytes.resize(bytes.len().next_multiple_of(4), 0);
-        bytes
-    }
 
     // An empty struct ifinfomsg follows the message header.
     let mut body = vec![0; 16];
     body.extend(attribute(NAME, name.to_bytes_with_nul()));
     body.extend(attribute(LINK_INFO, &attribute(INFO_KIND, kind.as_bytes())));
-    let flags = libc::NLM_F_REQUEST | libc::NLM_F_ACK | libc::NLM_F_CREATE | libc::NLM_F_EXCL;
+    routing(NEW_LINK, NEW, &body)
+}
+
+/// Bring up both ends of a pair, and return their indexes once they can send.
+///
+/// Until Linux has noticed the connection, a new device drops every packet
+/// and reports success.
+pub(super) fn enable_pair(names: [&CStr; 2]) -> Result<[NonZeroU32; 2]> {
+    let ends = [enable(names[0])?, enable(names[1])?];
+    for name in names {
+        let state = format!("/sys/class/net/{}/operstate", name.to_str()?);
+        let end = Instant::now() + Duration::from_secs(5);
+        while fs::read_to_string(&state)?.trim() != "up" {
+            if Instant::now() > end {
+                return Err(format!("{name:?} does not come up").into());
+            }
+            std::thread::sleep(Duration::from_millis(1));
+        }
+
+        // The state changes just before the queue does, under the lock that
+        // this call takes.
+        enable(name)?;
+    }
+    Ok(ends)
+}
+
+/// Flags of a request for something that must not exist yet.
+pub(super) const NEW: i32 = libc::NLM_F_CREATE | libc::NLM_F_EXCL;
+
+/// An attribute of a netlink message.
+pub(super) fn attribute(id: u16, value: &[u8]) -> Vec<u8> {
+    let size = u16::try_from(value.len() + 4).expect("short attribute");
+    let mut bytes = [size.to_ne_bytes(), id.to_ne_bytes()].concat();
+    bytes.extend(value);
+    bytes.resize(bytes.len().next_multiple_of(4), 0);
+    bytes
+}
+
+/// Send one request to the kernel's routing socket and wait for its answer.
+pub(super) fn routing(kind: u16, flags: i32, body: &[u8]) -> io::Result<()> {
+    let flags = libc::NLM_F_REQUEST | libc::NLM_F_ACK | flags;
     let mut message = u32::try_from(body.len() + 16)
         .expect("short message")
         .to_ne_bytes()
         .to_vec();
-    message.extend(NEW_LINK.to_ne_bytes());
+    message.extend(kind.to_ne_bytes());
     message.extend(u16::try_from(flags).expect("low bits").to_ne_bytes());
     message.extend([0; 8]);
     message.extend(body);
@@ -497,8 +530,7 @@ pub(super) fn create(kind: &str, name: &CStr) -> io::Result<()> {
 
 fn netkit(app: &mut App) -> Result<()> {
     create("netkit", c"rslkit").map_err(|error| format!("creating netkit: {error}"))?;
-    let primary = enable(c"rslkit")?;
-    let peer = enable(c"nk0")?;
+    let [primary, peer] = enable_pair([c"rslkit", c"nk0"])?;
     let hook = Hook::Netkit(primary);
     let links = [
         hook.install(&mut app.object, "primary")?,
@@ -530,8 +562,7 @@ fn veth(app: &mut App) -> Result<()> {
         return Ok(());
     }
     create("veth", c"rslveth").map_err(|error| format!("creating veth: {error}"))?;
-    let here = enable(c"rslveth")?;
-    let there = enable(c"veth0")?;
+    let [here, there] = enable_pair([c"rslveth", c"veth0"])?;
     let link = Hook::Xdp(here, XdpMode::DriverBound).install(&mut app.object, "bound")?;
     send(there)?;
     std::thread::sleep(Duration::from_millis(20));

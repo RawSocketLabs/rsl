@@ -1,6 +1,7 @@
 //! Fill maps of every kind for the programs of the object `maps`, run the
 //! programs, and check what they left behind.
 
+use std::ffi::CString;
 use std::fs::{self, File};
 use std::io::{self, Read, Write};
 use std::net::{Ipv4Addr, TcpListener, TcpStream, UdpSocket};
@@ -22,7 +23,7 @@ use rsl_ebpf::program::{Counter, Hook, Link, XdpMode};
 
 use super::Result;
 use super::helpers::{App, member};
-use super::network::{check, create, send, shared};
+use super::network::{check, create, enable_pair, send, shared};
 use super::packets::{cgroups, enable, synthetic};
 
 const LOCAL: Ipv4Addr = Ipv4Addr::LOCALHOST;
@@ -488,8 +489,8 @@ fn targets(app: &mut App, loopback: NonZeroU32) -> Result<()> {
             .flatten()
             .and_then(|e| e.into_string().ok())
             .ok_or("missing the other end")?;
-        enable(&std::ffi::CString::new(other.as_str())?)?;
-        ends.push((enable(name)?, other));
+        let [near, _] = enable_pair([name, &CString::new(other.as_str())?])?;
+        ends.push((near, other));
     }
     let [(one, far_one), (two, far_two)] = &ends[..] else {
         return Err("two pairs".into());

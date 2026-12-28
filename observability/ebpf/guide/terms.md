@@ -43,6 +43,7 @@ Read this as the path of one call. The names in code refer to the
 | Syscall | A process asks the kernel to perform an operation. The examples issue `getpid` explicitly so each call crosses into Linux. |
 | PID, TID, TGID | A thread ID identifies one task. The thread group ID is what a process normally sees as its PID. `pid_tgid()` packs TGID in the upper 32 bits and TID in the lower 32 bits, using the initial PID namespace. |
 | Tracepoint, tracefs | A named kernel event and the filesystem describing events. The formatted event has a category, name, ID and field layout. |
+| `struct_ops` | A structure of functions that Linux calls to do part of its work, such as congestion control. [Your programs](kernel.md#hand-functions-to-the-kernel) take their places. |
 | Raw tracepoint, `tp_btf` | Two interfaces to original tracepoint arguments. The BTF version resolves a typed kernel target. Neither uses the formatted tracefs record. |
 | `fentry`, `fexit` | Kernel function entry and exit via BTF-identified tracing targets. The function must exist and be traceable on that kernel. |
 | kprobe, kretprobe | Dynamic probes on kernel function entry or return. RSL attaches these by function name using perf events. |

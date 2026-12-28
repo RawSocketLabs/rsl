@@ -88,11 +88,11 @@ mod sealed {
 }
 
 /// A type that an entry function can take as a parameter: an integer up to
-/// 64 bits, a [`UserPtr`] or a [`KernelPtr`].
+/// 64 bits, a `bool`, a [`UserPtr`] or a [`KernelPtr`].
 #[diagnostic::on_unimplemented(
     message = "`{Self}` cannot be a parameter of this entry function",
     label = "not the type of an event argument",
-    note = "use an integer, `UserPtr<T>` or `KernelPtr<T>` for each argument of the event",
+    note = "use an integer, `bool`, `UserPtr<T>` or `KernelPtr<T>` for each argument of the event",
     note = "a context of the same family can only come first, with its type spelled `Context<…>`"
 )]
 pub trait Argument: sealed::Sealed {
@@ -121,6 +121,15 @@ macro_rules! integers {
 }
 
 integers!(u8 u16 u32 u64 i8 i16 i32 i64);
+
+impl sealed::Sealed for bool {}
+impl Argument for bool {
+    // Only the lowest byte of the slot is defined.
+    #[inline]
+    fn from_slot(slot: u64) -> Self {
+        slot & 0xff != 0
+    }
+}
 
 macro_rules! addresses {
     ($($name:ident)*) => {$(
@@ -168,6 +177,7 @@ mod tests {
             assert_eq!(argument::<i32>(context, 1), -2);
             assert_eq!(argument::<u16>(context, 1), 0xfffe);
             assert_eq!(argument::<i64>(context, 2), -2);
+            assert!(argument::<bool>(context, 0));
         }
     }
 

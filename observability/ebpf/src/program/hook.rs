@@ -205,7 +205,7 @@ fn symbol(name: &str) -> io::Result<CString> {
 }
 
 /// Module that this type information belongs to, or the kernel.
-fn origin(btf: &Btf<'_>) -> io::Result<Origin> {
+pub(super) fn origin(btf: &Btf<'_>) -> io::Result<Origin> {
     match btf.object_id() {
         Some(id) => Ok(Origin::Module(id)),
         None if btf.base().is_none() => Ok(Origin::Kernel),

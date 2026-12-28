@@ -25,7 +25,7 @@ use std::os::fd::{AsFd, OwnedFd};
 use std::path::Path;
 use std::sync::Arc;
 
-use crate::image::{Inner, Map, MapSection, Prepared};
+use crate::image::{Inner, Map, MapSection, Prepared, Structure};
 use crate::maps::Capacity;
 use crate::program::{Program, Rejection};
 use crate::sys;
@@ -86,7 +86,7 @@ pub(crate) struct Resources {
     pub maps: BTreeMap<String, MapData>,
 
     /// Local type information, if required.
-    pub btf: Option<OwnedFd>,
+    pub btf: Option<Arc<OwnedFd>>,
 
     /// License passed to `BPF_PROG_LOAD`.
     pub license: CString,
@@ -106,6 +106,12 @@ pub struct Object {
 
     /// What each map of maps holds.
     inner: BTreeMap<String, Inner>,
+
+    /// Kernel callbacks that can be registered.
+    structures: BTreeMap<String, Structure>,
+
+    /// Local type information, if required.
+    btf: Option<Arc<OwnedFd>>,
 }
 
 impl Object {
@@ -160,6 +166,32 @@ impl Object {
     /// Borrow a program for independent verification or unloading.
     pub fn program_mut(&mut self, name: &str) -> Option<&mut Program> {
         self.programs.get_mut(name)
+    }
+
+    /// Declaration of a structure of kernel callbacks, to set what is known
+    /// only at run time before [`Self::struct_ops`] or [`Self::register`].
+    ///
+    /// ```no_run
+    /// # use rsl_ebpf::{image::MemberValue, loader::Object};
+    /// # fn choose(object: &mut Object, ring: i32) -> Option<()> {
+    /// let structure = object.structure_mut("LOOP")?;
+    /// let ring = MemberValue::Integer(ring.into());
+    /// structure.members.insert("ring_fd".into(), ring);
+    /// # Some(())
+    /// # }
+    /// ```
+    pub fn structure_mut(&mut self, name: &str) -> Option<&mut Structure> {
+        self.structures.get_mut(name)
+    }
+
+    /// Declaration of a structure of kernel callbacks.
+    pub(crate) fn structure(&self, name: &str) -> Option<&Structure> {
+        self.structures.get(name)
+    }
+
+    /// Type information of this object.
+    pub(crate) fn types(&self) -> Option<&OwnedFd> {
+        self.btf.as_deref()
     }
 
     /// Release every verification handle. Attached links, pins and sockets
@@ -281,19 +313,21 @@ impl Prepared<'_> {
             .maps
             .values()
             .any(|map| map.types != [0; 2])
+            || !self.inventory().structures.is_empty()
             || self.programs().any(|(_, p)| !p.function_info().is_empty());
         let btf = if needs_types {
             self.btf_bytes()
                 .map(sys::load_types)
                 .transpose()
                 .map_err(Error::Btf)?
+                .map(Arc::new)
         } else {
             None
         };
         let mut maps = BTreeMap::new();
         let mut pending = Vec::new();
         for (name, &declaration) in &self.inventory().maps {
-            let (map, new) = instantiate(self, name, declaration, btf.as_ref())
+            let (map, new) = instantiate(self, name, declaration, btf.as_deref())
                 .map_err(|err| map_error(name, err))?;
             if let Some(path) = self.pins.get(name).filter(|_| new) {
                 pending.push((name.as_str(), path.as_path(), map.clone()));
@@ -303,7 +337,7 @@ impl Prepared<'_> {
         publish(&pending)?;
         let resources = Arc::new(Resources {
             maps: maps.clone(),
-            btf,
+            btf: btf.clone(),
             license: self.license().unwrap_or_default().to_owned(),
         });
         let programs = self
@@ -326,6 +360,8 @@ impl Prepared<'_> {
                 .iter()
                 .filter_map(|(name, map)| Some((name.clone(), map.inner?)))
                 .collect(),
+            structures: self.inventory().structures.clone(),
+            btf,
         })
     }
 }

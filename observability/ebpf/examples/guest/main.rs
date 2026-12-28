@@ -18,6 +18,8 @@ mod network;
 mod packets;
 mod profile;
 #[cfg(target_arch = "x86_64")]
+mod structures;
+#[cfg(target_arch = "x86_64")]
 mod userspace;
 
 use std::error::Error;
@@ -115,6 +117,7 @@ fn run() -> Result<()> {
         ("/helpers.o", helpers::run),
         ("/maps.o", maps::run),
         ("/kernel.o", kernel::run),
+        ("/structures.o", structures::run),
     ] {
         if Path::new(object).try_exists()? {
             run()?;

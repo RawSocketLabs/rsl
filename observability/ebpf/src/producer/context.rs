@@ -8,6 +8,7 @@
 use core::marker::PhantomData;
 use core::ops::Deref;
 
+use super::KernelPtr;
 use crate::Plain;
 
 #[allow(
@@ -102,6 +103,8 @@ kinds! {
     Infrared => ();
     /// Program that a process runs directly (`syscall`).
     Syscall => ();
+    /// Function that the kernel calls through a structure (`struct_ops`).
+    StructOps => ();
 
     /// Socket filter on a fresh application socket (`socket`). Linux refuses
     /// `read` and `write` here, and allows only some of the fields.
@@ -189,7 +192,7 @@ macro_rules! nothing {
 
 nothing!(TracePoint RawTracePoint BtfTracePoint FEntry FExit FSession Lsm Iterator => 0);
 nothing!(KProbe KRetProbe KProbeSession UProbe URetProbe UProbeSession Usdt => 0);
-nothing!(PerfEvent Infrared Syscall => 0);
+nothing!(PerfEvent Infrared Syscall StructOps => 0);
 
 // Zero would tell the kernel that the program failed.
 nothing!(SockOps => 1);
@@ -210,6 +213,36 @@ macro_rules! numbers {
 }
 
 numbers!(ModifyReturn Lsm StreamParser Syscall);
+
+macro_rules! callbacks {
+    ($($ty:ty)*) => {$(
+        impl Returns<StructOps> for $ty {
+            // The kernel reads the width of its prototype. Keep the sign for
+            // a prototype that is wider than this.
+            #[allow(clippy::cast_sign_loss, clippy::cast_lossless, trivial_numeric_casts)]
+            #[inline]
+            fn code(self) -> u64 {
+                self as u64
+            }
+        }
+    )*};
+}
+
+callbacks!(bool u8 u16 u32 u64 i8 i16 i32 i64);
+
+macro_rules! sealed {
+    ($($ty:ty)*) => {$(impl sealed::Sealed for $ty {})*};
+}
+
+sealed!(bool u8 u16 u32 u64 i8 i16 i64);
+
+impl<T> sealed::Sealed for KernelPtr<T> {}
+impl<T> Returns<StructOps> for KernelPtr<T> {
+    #[inline]
+    fn code(self) -> u64 {
+        self.address()
+    }
+}
 
 /// Convert an entry function's result, for the attribute macros.
 #[inline]

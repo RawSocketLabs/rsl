@@ -27,7 +27,9 @@ pub use options::{Anchor, AttachOptions, CgroupOrder, Position, Walk};
 mod packet;
 pub use packet::{PacketRun, UdpFilter, XdpMode};
 mod sampling;
+mod structure;
 pub use sampling::{Counter, SampleMode, SampleScope, Sampling};
+pub use structure::{Registration, StructOps};
 mod userspace;
 pub use userspace::{Probe, ProbeFile, ProbeScope, Usdt};
 
@@ -48,7 +50,7 @@ pub struct Rejection {
 #[non_exhaustive]
 pub enum ProgramError {
     /// An unknown ELF symbol.
-    #[error("no program named {0}")]
+    #[error("no program or structure named {0}")]
     Missing(String),
 
     /// An incompatible section, hook or BTF target.
@@ -56,8 +58,18 @@ pub enum ProgramError {
     Mismatch,
 
     /// The program needs a kernel type, which only a hook can supply.
-    #[error("this kind of program can only be loaded with a hook")]
+    #[error("this kind of program can only be loaded with a hook or a structure")]
     Target,
+
+    /// The kernel has no such structure, or a member does not fit.
+    #[error("filling in {name}: {source}")]
+    Structure {
+        /// ELF name of the static.
+        name: String,
+
+        /// What does not fit.
+        source: image::Error,
+    },
 
     /// An attachment option that this target does not have.
     #[error("the target does not take this option: {0}")]
@@ -183,14 +195,9 @@ impl Program {
     /// # Errors
     ///
     /// Returns [`ProgramError::Target`] for a kind that names a kernel
-    /// type, which [`Hook::load`] supplies. Rejects double loads and
+    /// type, which [`Hook::load`] or [`Object::struct_ops`] supplies. Rejects double loads and
     /// reports verifier refusals.
     pub fn load(&mut self) -> Result<(), ProgramError> {
-        if self.section().place() == Place::Callback {
-            let reason =
-                "a struct_ops program needs a registered structure, which is not supported";
-            return Err(io::Error::new(io::ErrorKind::Unsupported, reason).into());
-        }
         let typed = matches!(
             self.section().place(),
             Place::Function
@@ -199,6 +206,7 @@ impl Program {
                 | Place::CgroupSecurityHook
                 | Place::Iterator
                 | Place::Extension
+                | Place::Callback
         );
         if typed {
             return Err(ProgramError::Target);
@@ -258,7 +266,7 @@ impl Program {
             name: &self.name,
             license: &self.resources.license,
             code: &bytes,
-            types: self.resources.btf.as_ref(),
+            types: self.resources.btf.as_deref(),
             functions: self.code.function_info(),
             modules: &modules,
         };
@@ -302,7 +310,8 @@ impl Link {
         sys::pinned(path.as_ref(), "link_type:").map(Self)
     }
 
-    /// Kernel program identity held by this link.
+    /// Kernel program identity held by this link. It is zero for a structure
+    /// of callbacks, whose link holds no single program.
     ///
     /// # Errors
     ///

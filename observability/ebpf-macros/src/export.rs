@@ -5,7 +5,7 @@ use quote::quote;
 use syn::{Error, ItemStatic, StaticMutability};
 
 /// Parse an immutable static under an attribute that takes no arguments.
-fn declaration(name: &str, arguments: Tokens, item: Tokens) -> syn::Result<ItemStatic> {
+pub(crate) fn declaration(name: &str, arguments: Tokens, item: Tokens) -> syn::Result<ItemStatic> {
     if !arguments.is_empty() {
         return Err(Error::new_spanned(
             arguments,

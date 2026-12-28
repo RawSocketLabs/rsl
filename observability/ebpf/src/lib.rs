@@ -77,6 +77,8 @@ pub use rsl_ebpf_macros::Plain;
 pub mod producer;
 pub mod ring;
 pub mod stack;
+#[cfg(feature = "elf")]
+mod structure;
 pub mod switch;
 mod text;
 pub use text::Text;

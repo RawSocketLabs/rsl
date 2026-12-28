@@ -219,6 +219,46 @@ pub(crate) fn create(
     unsafe { attr.open(0) }
 }
 
+/// A map whose one value is a structure of kernel callbacks. Without `link`,
+/// storing the value registers it.
+pub(crate) fn create_structure(
+    name: &str,
+    size: u32,
+    value: u32,
+    btf: &OwnedFd,
+    module: Option<BorrowedFd<'_>>,
+    link: bool,
+) -> io::Result<OwnedFd> {
+    const LINK: u32 = 1 << 13;
+    const MODULE_TYPES: u32 = 1 << 15;
+    let mut attr = Buffer([0; 80]);
+    attr.put(0, 26);
+    attr.put(4, 4);
+    attr.put(8, size);
+    attr.put(12, 1);
+    let link = if link { LINK } else { 0 };
+    attr.put(16, link | module.map_or(0, |_| MODULE_TYPES));
+    attr.name(28, name);
+    attr.fd(48, btf.as_fd());
+    attr.put(60, value);
+    if let Some(module) = module {
+        attr.fd(72, module);
+    }
+
+    // SAFETY: BPF_MAP_CREATE uses scalar attributes and returns a new FD.
+    unsafe { attr.open(0) }
+}
+
+/// Tell the kernel functions that a program calls which structure it means.
+pub(crate) fn associate(program: BorrowedFd<'_>, structure: BorrowedFd<'_>) -> io::Result<()> {
+    let mut attr = Buffer([0; 12]);
+    attr.fd(0, structure);
+    attr.fd(4, program);
+
+    // SAFETY: BPF_PROG_ASSOC_STRUCT_OPS reads two live descriptors.
+    unsafe { attr.call(38) }.map(|_| ())
+}
+
 pub(crate) fn freeze(fd: BorrowedFd<'_>) -> io::Result<()> {
     let mut attr = Buffer([0; 8]);
     attr.fd(0, fd);
@@ -325,8 +365,23 @@ pub(crate) unsafe fn delete(fd: BorrowedFd<'_>, key: &[u8]) -> io::Result<()> {
     unsafe { element(fd, key).call(3) }.map(|_| ())
 }
 
+/// Verify again when a signal has stopped the kernel, up to four times.
+///
+/// The verifier gives up with `EAGAIN` as soon as a signal is pending. The
+/// signal is handled when the call returns.
+fn undisturbed<T>(mut load: impl FnMut() -> io::Result<T>) -> io::Result<T> {
+    for _ in 0..4 {
+        match load() {
+            Err(error) if error.kind() == io::ErrorKind::WouldBlock => {}
+            result => return result,
+        }
+    }
+    load()
+}
+
 /// Ask for diagnostics on failure only. Bound both log memory and retries.
 fn verified(mut load: impl FnMut(&mut [u8]) -> io::Result<OwnedFd>) -> Result<OwnedFd, Rejection> {
+    let mut load = |log: &mut [u8]| undisturbed(|| load(log));
     let source = match load(&mut []) {
         Err(error) if matches!(error.raw_os_error(), Some(libc::EINVAL | libc::EACCES)) => error,
         result => {
@@ -595,6 +650,29 @@ pub(crate) fn perf(fd: BorrowedFd<'_>, source: &Event<'_>, cookie: u64) -> io::R
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_signal_only_delays_verification() {
+        for (signals, calls) in [(0, 1), (4, 5), (9, 5)] {
+            let mut called = 0;
+            let result = undisturbed(|| {
+                called += 1;
+                if called > signals {
+                    return Ok(());
+                }
+                Err(io::Error::from_raw_os_error(libc::EAGAIN))
+            });
+            assert_eq!((result.is_ok(), called), (signals < 5, calls));
+        }
+
+        // The kernel's own verdict is final.
+        let mut called = 0;
+        let refused = undisturbed(|| {
+            called += 1;
+            Err::<(), _>(io::Error::from_raw_os_error(libc::EACCES))
+        });
+        assert_eq!((refused.is_err(), called), (true, 1));
+    }
 
     #[test]
     fn periodic_sample_encoding_does_not_request_a_perf_data_ring() {

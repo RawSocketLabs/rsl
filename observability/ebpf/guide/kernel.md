@@ -75,6 +75,69 @@ declaration. Binding accepts any function that the kernel has, even a
 `memcpy` that you did not mean to need. Linux decides which kinds of programs may call a function, and
 insists that you give back what the function hands out.
 
+## Hand functions to the kernel
+
+Some parts of Linux work through a structure of functions, for example a TCP
+congestion algorithm, a CPU scheduler or a packet queue. Write the functions
+and fill in the structure with `#[struct_ops]`.
+
+```text
+use rsl_ebpf::producer::{KernelPtr, field, struct_ops};
+use rsl_ebpf::producer::context::{Context, StructOps};
+
+#[struct_ops]
+static STEADY: tcp_congestion_ops = tcp_congestion_ops {
+    ssthresh: threshold,
+    undo_cwnd: window,
+    cong_avoid: avoid,
+    name: "steady",
+};
+
+#[struct_ops]
+fn threshold(_ctx: Context<StructOps>, socket: KernelPtr<u8>) -> u32 {
+    (socket.load(field!(tcp_sock.snd_cwnd: u32)) / 2).max(2)
+}
+```
+
+The names on the left are the kernel's. A member is a function, a number or
+text, and those you leave out stay zero. The parameters after the context come
+in the order of the kernel's prototype. A function that may sleep has
+`#[struct_ops(sleepable)]`.
+
+Some structures let their functions change the kernel's memory. The compiler
+cannot check which members, so `KernelPtr::store` is `unsafe`.
+
+A generated `Observer` attaches the structure with everything else and
+needs the kernel's types as its `btf` target. Without one, prepare the
+structure and attach it.
+
+```rust,no_run
+# fn register(object: &mut rsl_ebpf::loader::Object) -> Result<(), Box<dyn std::error::Error>> {
+use rsl_ebpf::btf::Btf;
+
+let kernel = std::fs::read("/sys/kernel/btf/vmlinux")?;
+let algorithm = object.struct_ops("STEADY", &Btf::parse(&kernel)?)?;
+let link = algorithm.attach()?;
+# Ok(()) }
+# fn main() {}
+```
+
+Dropping the link ends it. The kernel decides what happens to users. A TCP
+connection keeps the algorithm that it has, and tasks return from your
+scheduler to the normal one. `Link::replace` changes to another structure
+without a gap, if the kernel supports that for its kind.
+
+| Need | Use |
+|---|---|
+| A number that is known only at run time, such as a descriptor | `Object::structure_mut` before `struct_ops` |
+| A kind that refuses links, or Linux before 6.4 | `Object::register` |
+| A structure that a module defines | The types of `ModuleTypes` in place of the kernel's |
+| A `syscall` program that acts on your scheduler | `ProgramFd::associate` |
+
+The [complete example](../examples/latency/kernel/src/bin/structures.rs)
+extends TCP, the scheduler, packet queues, io_uring, HID and SMC. Try it with
+`guest.py --struct-ops`.
+
 ## Read a per-CPU variable
 
 ```text
