@@ -103,6 +103,12 @@ need a synthesized name when loading an object. Leave a trailing pair
 of zeroes alone, as it denotes a variadic prototype. The argument's
 `type_offset` locates its name word relative to the type table.
 
+For a struct or union, `type_offset()` identifies the name word and
+`name_offset()` identifies the string. A loader can use the first to
+replace an invalid compiler-generated tag in a private copy without
+altering aliases of the original string. An anonymous aggregate has
+name offset zero. Use `btf.identifier_at(offset)` for bounded lookup.
+
 Use the BTF from the **running kernel** for `function_id("…")` and
 `typedef_id("…")`. They return the declaration ID, not the prototype or
 the aliased type. Each call scans the record directory without allocating

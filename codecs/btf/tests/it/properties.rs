@@ -25,7 +25,7 @@ proptest! {
                 }
             }
             for a in btf.aggregates() {
-                let _ = (a.name(), a.member("f"));
+                let _ = (a.name(), a.member("f"), a.name_offset(), a.type_offset());
                 for member in a.members().flatten() {
                     let _ = member.byte_offset();
                     let _ = member.member("f");

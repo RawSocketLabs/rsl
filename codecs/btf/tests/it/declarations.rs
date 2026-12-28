@@ -50,6 +50,22 @@ fn data_records_expose_table_relative_locations_in_file_order() {
 }
 
 #[test]
+fn aggregate_names_are_separate_from_their_type_table_locations() {
+    let records = [INT, 1 << 24, 4, 32, S, STRUCT | 1, 4, F, 1, 0, 0, UNION, 0];
+    for big in [false, true] {
+        let raw = encode(&records, NAMES, big, true);
+        let btf = Btf::parse(&raw).unwrap();
+        let mut definitions = btf.aggregates();
+        let named = definitions.next().unwrap();
+        assert_eq!((named.name_offset(), named.type_offset()), (S, 16));
+        assert_eq!(btf.identifier_at(named.name_offset()), Ok(named.name()));
+        let anonymous = definitions.next().unwrap();
+        assert_eq!((anonymous.name_offset(), anonymous.type_offset()), (0, 40));
+        assert_eq!(anonymous.name(), b"");
+    }
+}
+
+#[test]
 fn kind_and_identity_survive_name_collisions_and_forward_references() {
     #[rustfmt::skip]
     let records = [

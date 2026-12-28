@@ -169,7 +169,21 @@ impl<'a> Aggregate<'a> {
     /// Exact type name, empty for an anonymous definition.
     #[must_use]
     pub fn name(self) -> &'a [u8] {
-        self.0.btf.name(self.0.record.name_offset())
+        self.0.btf.name(self.name_offset())
+    }
+
+    /// String offset for a bounded [`Btf::identifier_at`] lookup.
+    /// A zero offset represents an anonymous aggregate.
+    #[must_use]
+    pub fn name_offset(self) -> u32 {
+        self.0.record.name_offset()
+    }
+
+    /// Location of the name word in the original type table, in bytes.
+    /// Excludes the BTF header and the header's type-section offset.
+    #[must_use]
+    pub fn type_offset(self) -> u32 {
+        self.0.btf.offsets[self.0.id as usize - 1]
     }
 
     /// Declared size in bytes, including padding.
