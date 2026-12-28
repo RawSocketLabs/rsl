@@ -31,6 +31,9 @@ pub mod question {
     /// Whether there is a variable.
     pub const HAS_VARIABLE: u32 = 7;
 
+    /// Number of a structure or union in the kernel's type information.
+    pub const TYPE: u32 = 8;
+
     /// Answer for something that the kernel lacks, when the program checks
     /// for it. As an offset it makes every address unreadable.
     pub const ABSENT: u64 = 1 << 62;
@@ -83,6 +86,15 @@ impl<const N: usize> Question<N> {
         // read keeps the compiler from using the zero that it knows.
         unsafe { (&raw const self.answer).read_volatile() }
     }
+}
+
+/// The answer about a type, whose number has 32 bits.
+#[doc(hidden)]
+#[must_use]
+#[inline]
+#[allow(clippy::cast_possible_truncation)]
+pub fn type_id(answer: u64) -> u32 {
+    answer as u32
 }
 
 /// Ask one question, for the macros below.
@@ -242,6 +254,26 @@ macro_rules! kernel_size {
             0,
             concat!(stringify!($root) $(, ".", stringify!($member))*)
         )
+    };
+}
+
+/// Number of a structure or union in the running kernel's type information,
+/// as a `u32`. Some kernel functions take a type that way.
+///
+/// ```ignore
+/// unsafe extern "C" {
+///     fn bpf_rdonly_cast(object: *const c_void, ty: u32) -> *const c_void;
+/// }
+/// let task = unsafe { bpf_rdonly_cast(address, kernel_type!(task_struct)) };
+/// ```
+///
+/// Binding the object fails if the kernel itself has no such type, unless the
+/// program checks for it with [`kernel_has!`](crate::kernel_has). Types of a
+/// module do not count, because their numbers mean nothing without it.
+#[macro_export]
+macro_rules! kernel_type {
+    ($name:ident) => {
+        $crate::producer::kernel::type_id($crate::ask_kernel!(TYPE, 0, stringify!($name)))
     };
 }
 

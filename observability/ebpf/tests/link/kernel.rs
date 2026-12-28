@@ -19,6 +19,7 @@ const HAS_FUNCTION: u32 = 4;
 const CONSTANT: u32 = 5;
 const HAS_CONSTANT: u32 = 6;
 const HAS_VARIABLE: u32 = 7;
+const TYPE: u32 = 8;
 const ABSENT: u64 = 1 << 62;
 
 /// Opcode and relocation type of a call and of an address.
@@ -254,6 +255,7 @@ fn members_are_found_through_structures_arrays_and_type_names() {
     ] {
         assert_eq!(answer(SIZE, 0, path).unwrap(), size, "{path}");
     }
+    assert_eq!(answer(TYPE, 0, "task").unwrap(), 6);
     assert_eq!(answer(CONSTANT, 0, "level.HIGH").unwrap(), 7);
     assert_eq!(answer(CONSTANT, 0, "mode.SAME").unwrap(), 9);
     assert_eq!(answer(CONSTANT, 0, "level.LOW").unwrap(), u64::MAX);
@@ -269,6 +271,7 @@ fn a_field_of_another_size_or_with_two_places_is_refused() {
         (OFFSET, "twin.moved"),
         (SIZE, "uneven"),
         (CONSTANT, "mode.OTHER"),
+        (TYPE, "twin"),
     ] {
         let two = answer(kind, 4, name);
         assert!(
@@ -300,6 +303,8 @@ fn something_absent_needs_a_check() {
         (OFFSET, "task.id.deeper"),
         (OFFSET, "task.id[0]"),
         (SIZE, "gone"),
+        (TYPE, "gone"),
+        (TYPE, "task_t"),
         (CONSTANT, "level.MIDDLE"),
         (CONSTANT, "gone.LOW"),
     ] {
@@ -314,6 +319,7 @@ fn something_absent_needs_a_check() {
     let found = answers(&[
         question(OFFSET, 4, "gone.id"),
         question(HAS_TYPE, 0, "gone"),
+        question(TYPE, 0, "gone"),
         question(HAS_TYPE, 0, "task.pairs"),
         question(HAS_TYPE, 0, "task.gone"),
         question(OFFSET, 4, "task.gone[1]"),
@@ -325,7 +331,7 @@ fn something_absent_needs_a_check() {
         question(HAS_VARIABLE, 0, "queues"),
         question(HAS_VARIABLE, 0, "grab"),
     ]);
-    let expected = [ABSENT, 0, 1, 0, ABSENT, 0, ABSENT, 1, 1, 0, 1, 0];
+    let expected = [ABSENT, 0, ABSENT, 1, 0, ABSENT, 0, ABSENT, 1, 1, 0, 1, 0];
     assert_eq!(found.unwrap(), expected);
 
     // A type that is there says nothing about a member that is not.

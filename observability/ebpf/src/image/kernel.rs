@@ -214,6 +214,20 @@ impl<'a> Kernel<'a> {
         Ok(None)
     }
 
+    /// Number of a structure or union of the kernel itself.
+    fn structure(&self, name: &str) -> Result<Option<u64>, Error> {
+        let kernel = self.scopes.iter().find(|s| s.types.base().is_none());
+        let mut found = kernel
+            .into_iter()
+            .flat_map(|scope| scope.named(name))
+            .filter(|d| matches!(d.kind(), Kind::Struct | Kind::Union));
+        let one = found.next().map(|d| u64::from(d.id()));
+        if found.next().is_some() {
+            return Err(Error::Ambiguous(name.into()));
+        }
+        Ok(one)
+    }
+
     /// Write the answers into the section that asks, and report what the
     /// kernel lacks although the program checks for it.
     pub(super) fn answer<'q>(
@@ -232,7 +246,7 @@ impl<'a> Kernel<'a> {
                 question::HAS_FUNCTION => self.function(q.path)?.is_some(),
                 question::HAS_VARIABLE => self.declares(Kind::Variable, q.path),
                 question::HAS_CONSTANT => self.constant(q.path)?.is_some(),
-                question::OFFSET | question::SIZE | question::CONSTANT => continue,
+                question::OFFSET | question::SIZE | question::CONSTANT | question::TYPE => continue,
                 _ => return Err(Error::Invalid("question about the kernel")),
             };
             write(q.at, found.into());
@@ -266,6 +280,7 @@ impl<'a> Kernel<'a> {
                     (found, lacking.member(q.path))
                 }
                 question::CONSTANT => (self.constant(q.path)?, lacking.constant(q.path)),
+                question::TYPE => (self.structure(q.path)?, lacking.member(q.path)),
                 _ => continue,
             };
             let answer = match found {

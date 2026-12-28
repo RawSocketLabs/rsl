@@ -79,7 +79,7 @@ def build(test=None, obj=None, *, demo=None, contracts=False):
             programs.append(("userspace.o", "userspace"))
             programs.append(("profile.o", "profile"))
             programs.append(("packets.o", "packets"))
-            programs.extend((f"{name}.o", name) for name in ("functions", "groups", "network", "helpers", "maps", "kernel", "structures", "replace", "timers", "objects", "dynptrs", "arenas", "inspect", "token", "jumps", "recent", "netlink", "trials", "signing", "offload", "raw", "kfuncs", "schedulers"))
+            programs.extend((f"{name}.o", name) for name in ("functions", "groups", "network", "helpers", "maps", "kernel", "structures", "replace", "timers", "objects", "dynptrs", "arenas", "inspect", "token", "jumps", "recent", "netlink", "trials", "signing", "offload", "raw", "kfuncs", "resources", "schedulers"))
     for name, target in programs:
         cpu = ["v4"] if target == "jumps" else []
         subprocess.run([host["compile"], KERNEL_CRATE, target, NIGHTLY, "little", output, *cpu],
@@ -89,8 +89,15 @@ def build(test=None, obj=None, *, demo=None, contracts=False):
         missing = uncalled([files[name] for name, _ in programs])
         if missing:
             raise SystemExit(f"no guest program calls these helpers: {', '.join(missing)}")
+    signed = {}
     if "signing.o" in files:
-        files.update(sign(host["sign"], files["signing.o"], output))
+        for name in ("advance", "answer"):
+            run = subprocess.run([host["sign"], files["signing.o"], name], stdout=subprocess.PIPE, check=True)
+            signed[name] = run.stdout
+    if "resources.o" in files:
+        signed["text"] = b"signed\n"
+    if signed:
+        files.update(sign(signed, output))
     return files
 
 
@@ -123,8 +130,8 @@ def uncalled(objects):
     return list(names.values())
 
 
-def sign(program, source, output):
-    """Make a key and a certificate, and sign two programs of the object."""
+def sign(contents, output):
+    """Make a key and a certificate, and sign each of the contents."""
     key, certificate = output / "signer.pem", output / "signer.crt"
     subprocess.run(["openssl", "req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "3650",
                     "-subj", "/CN=RSL guest test", "-addext", "keyUsage=critical,digitalSignature",
@@ -132,11 +139,10 @@ def sign(program, source, output):
     files = {"signer.der": output / "signer.der"}
     subprocess.run(["openssl", "x509", "-in", certificate, "-outform", "DER",
                     "-out", files["signer.der"]], check=True)
-    for name in ("advance", "answer"):
+    for name, data in contents.items():
         signature = files[f"{name}.p7s"] = output / f"{name}.p7s"
         content = output / f"{name}.bytes"
-        with content.open("wb") as out:
-            subprocess.run([program, source, name], stdout=out, check=True)
+        content.write_bytes(data)
         subprocess.run(["openssl", "smime", "-sign", "-binary", "-noattr", "-nocerts", "-md", "sha256",
                         "-in", content, "-signer", certificate, "-inkey", key,
                         "-outform", "DER", "-out", signature], check=True)
@@ -289,7 +295,7 @@ def optional_modules(args):
     """Modules of the running kernel that some checks need and skip without."""
     if args.test or args.observer_only or args.bench or args.packet_bench or args.check:
         return []
-    if args.demo not in (None, "functions", "network", "helpers", "maps", "kernel", "structures", "replace", "timers", "objects", "dynptrs", "arenas", "inspect", "token", "jumps", "recent", "netlink", "trials", "signing", "offload", "raw", "kfuncs", "schedulers"):
+    if args.demo not in (None, "functions", "network", "helpers", "maps", "kernel", "structures", "replace", "timers", "objects", "dynptrs", "arenas", "inspect", "token", "jumps", "recent", "netlink", "trials", "signing", "offload", "raw", "kfuncs", "resources", "schedulers"):
         return []
     modules = Path("/usr/lib/modules") / platform.release()
     names = ("drivers/media/rc/rc-loopback", "drivers/net/veth", "net/ipv4/netfilter/nf_defrag_ipv4",
@@ -366,6 +372,8 @@ def main():
                        help="call the helper functions that have no safe version")
     modes.add_argument("--kfuncs", dest="demo", action="store_const", const="kfuncs",
                        help="call functions of the kernel through declarations")
+    modes.add_argument("--resources", dest="demo", action="store_const", const="resources",
+                       help="call the kernel's functions for memory, cgroups, sockets and keys")
     modes.add_argument("--schedulers", dest="demo", action="store_const", const="schedulers",
                        help="schedule tasks with the kernel's functions for schedulers")
     modes.add_argument("--test-runs", dest="demo", action="store_const", const="trials",

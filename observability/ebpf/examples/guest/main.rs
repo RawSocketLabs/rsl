@@ -41,6 +41,7 @@ mod recent;
 #[cfg(target_arch = "x86_64")]
 mod replace;
 #[cfg(target_arch = "x86_64")]
+mod resources;
 mod schedulers;
 #[cfg(target_arch = "x86_64")]
 mod signing;
@@ -65,6 +66,12 @@ use std::process::Command;
 type Result<T> = std::result::Result<T, Box<dyn Error>>;
 
 fn mount(kind: &CStr, path: &CStr) -> Result<()> {
+    let devices = if kind == c"devtmpfs" {
+        0
+    } else {
+        libc::MS_NODEV
+    };
+
     // SAFETY: All strings are terminated and live through mount. These
     // pseudo filesystems need no additional data argument.
     let status = unsafe {
@@ -72,7 +79,7 @@ fn mount(kind: &CStr, path: &CStr) -> Result<()> {
             kind.as_ptr(),
             path.as_ptr(),
             kind.as_ptr(),
-            libc::MS_NOSUID | libc::MS_NODEV | libc::MS_NOEXEC,
+            libc::MS_NOSUID | devices | libc::MS_NOEXEC,
             std::ptr::null(),
         )
     };
@@ -165,6 +172,7 @@ fn run() -> Result<()> {
         ("/netlink.o", netlink::run),
         ("/raw.o", raw::run),
         ("/kfuncs.o", kfuncs::run),
+        ("/resources.o", resources::run),
         ("/schedulers.o", schedulers::run),
     ] {
         if Path::new(object).try_exists()? {

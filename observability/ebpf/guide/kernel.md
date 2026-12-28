@@ -49,7 +49,8 @@ so `u32` for a signed `pid` binds and shows a wrong number for a negative one.
 Bit fields have no address and cannot be read this way.
 
 `kernel_size!(task_struct)` gives a size. `kernel_enum!(pid_type::PIDTYPE_TGID)`
-gives the value that a name has in this kernel.
+gives the value that a name has in this kernel. `kernel_type!(task_struct)`
+gives the number of a type, which functions such as `bpf_rdonly_cast` take.
 
 ## Call a kernel function
 

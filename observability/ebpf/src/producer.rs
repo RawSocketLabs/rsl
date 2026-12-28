@@ -309,7 +309,9 @@ macro_rules! __producer {
 }
 
 #[doc(inline)]
-pub use crate::{field, kernel_enum, kernel_has, kernel_size, output, per_cpu, print, seq_print};
+pub use crate::{
+    field, kernel_enum, kernel_has, kernel_size, kernel_type, output, per_cpu, print, seq_print,
+};
 pub use kernel::Field;
 pub use print::Printable;
 #[doc(hidden)]

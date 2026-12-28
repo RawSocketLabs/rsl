@@ -14,7 +14,7 @@ use rsl_ebpf::program::ProgramError;
 use super::Result;
 
 /// `KEY_SPEC_PROCESS_KEYRING`.
-const PROCESS: i32 = -2;
+pub(super) const PROCESS: i32 = -2;
 
 pub(super) fn run() -> Result<()> {
     let bytes = fs::read("/signing.o")?;
@@ -80,7 +80,7 @@ fn exclusive(mut plan: Prepared<'_>) -> Result<()> {
 }
 
 /// Add a key and return its serial number.
-fn add_key(kind: &CStr, name: &CStr, payload: &[u8], ring: i32) -> io::Result<i32> {
+pub(super) fn add_key(kind: &CStr, name: &CStr, payload: &[u8], ring: i32) -> io::Result<i32> {
     // SAFETY: Both names end in a zero byte and Linux reads the live payload
     // with its length.
     let serial = unsafe {
