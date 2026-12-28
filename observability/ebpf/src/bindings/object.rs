@@ -43,11 +43,25 @@ pub(super) fn scalar(size: u64) -> Option<&'static str> {
 /// checked `MapData` remain available for larger or specialized layouts.
 fn adapter(layout: Layout) -> Option<String> {
     match (layout.kind, layout.key_size, layout.value_size) {
-        (1 | 9, key @ 1..=4096, value @ 1..=4096) => Some(format!("HashMap<{key}, {value}>")),
-        (2, 4, value @ 1..=4096) => Some(format!("Array<{value}>")),
+        (1 | 9 | 11 | 19 | 35, key @ 1..=4096, value @ 1..=4096) => {
+            Some(format!("HashMap<[u8; {key}], [u8; {value}]>"))
+        }
+        (2, 4, value @ 1..=4096) => Some(format!("Array<[u8; {value}]>")),
         (3, 4, 4) => Some("ProgramTable".into()),
+        (4, 4, 4) => Some("PerfArray".into()),
+        (5 | 10 | 21, key @ 1..=4096, value @ 1..=4096) => {
+            Some(format!("PerCpuHashMap<[u8; {key}], [u8; {value}]>"))
+        }
         (6, 4, 8) => Some("PerCpuCounters".into()),
+        (6, 4, value @ 1..=4096) => Some(format!("PerCpuArray<[u8; {value}]>")),
         (7, 4, _) => Some("StackTraces".into()),
+        (8 | 12 | 15 | 17 | 20, 4, 4 | 8) => Some("Descriptors<u32>".into()),
+        (13 | 18, key @ 1..=4096, 4 | 8) => Some(format!("Descriptors<[u8; {key}]>")),
+        (14 | 25, 4, 8) => Some("DeviceMap".into()),
+        (16, 4, 8) => Some("CpuMap".into()),
+        (22 | 23, 0, value @ 1..=4096) => Some(format!("Queue<[u8; {value}]>")),
+        (24 | 28 | 29 | 32, 4, value @ 1..=4096) => Some(format!("Storage<[u8; {value}]>")),
+        (30, 0, value @ 1..=4096) => Some(format!("BloomFilter<[u8; {value}]>")),
         (RING, 0, 0) => Some("RingMap".into()),
         _ => None,
     }

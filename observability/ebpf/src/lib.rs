@@ -45,6 +45,9 @@
     not(any(feature = "linux", feature = "elf", feature = "build")),
     no_std
 )]
+// For the one instruction in `producer/maps/access.rs`. BPF needs a nightly
+// compiler anyway, to build `core`.
+#![cfg_attr(target_arch = "bpf", feature(asm_experimental_arch))]
 #![deny(unsafe_op_in_unsafe_fn)]
 #![warn(missing_docs)]
 

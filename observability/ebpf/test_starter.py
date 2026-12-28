@@ -258,7 +258,7 @@ pub struct Event {
 
 fn attach(app: &mut Observer, btf: &kit::btf::Btf<'_>) -> Result<observer::Links, Box<dyn Error>> {
     let _: &mut kit::loader::Events<Event> = &mut app.events;
-    let _: &kit::loader::HashMap<4, 8> = &app.data;
+    let _: &kit::loader::HashMap<[u8; 4], [u8; 8]> = &app.data;
     let index = std::num::NonZeroU32::MIN;
     let file = kit::program::ProbeFile::current()?;
     let function = file.function("main")?;
@@ -341,6 +341,11 @@ fn attach(app: &mut Observer, btf: &kit::btf::Btf<'_>) -> Result<observer::Links
                 # Reading a struct value can race, so only integers have get.
                 ("#[map]\nstatic BAD: HashMap<u32, Event> = HashMap::new(1);\n"
                  "#[kit::producer::kprobe]\nfn bad() { let _ = BAD.get(&1); }", "`get` exists"),
+                ("#[map]\nstatic BAD: kit::producer::PrefixMap<4, u64> = kit::producer::PrefixMap::new(1);",
+                 "would not be aligned behind an address"),
+                ("#[map]\nstatic BAD: kit::producer::ArrayOfMaps<kit::producer::PerfCounters> = "
+                 "kit::producer::ArrayOfMaps::new(1, kit::producer::PerfCounters::new());",
+                 "a map of maps cannot hold"),
             ):
                 with self.subTest(invalid=invalid):
                     kernel.write_text(original + "\n" + invalid)

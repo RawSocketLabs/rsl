@@ -1,14 +1,27 @@
 //! Map operations with kernel-checked widths and command-specific ABIs.
 
 use std::io;
+use std::marker::PhantomData;
 use std::os::fd::{AsFd, AsRawFd, BorrowedFd, OwnedFd, RawFd};
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
+use crate::Plain;
 use crate::maps::{Layout, Spec};
 use crate::program::ProgramFd;
 use crate::sys::{self, invalid};
+
+mod descriptors;
+mod percpu;
+mod queues;
+pub use descriptors::{CpuMap, Descriptors, DeviceMap, Storage};
+pub use percpu::{PerCpuArray, PerCpuHashMap};
+pub use queues::{BloomFilter, Queue};
+
+/// Kinds with a key of any width and one plain value for each key: hash
+/// maps, the prefix map and the deprecated storage of cgroups.
+const KEYED: [u32; 5] = [1, 9, 11, 19, 35];
 
 /// Immutable properties of one live map descriptor.
 #[derive(Debug)]
@@ -24,12 +37,42 @@ struct Handle {
 
     /// Widths and flags reported by the kernel.
     layout: Layout,
+
+    /// A `PerfArray` has put events into this map.
+    filled: AtomicBool,
 }
 
-/// A shared, owned Linux map descriptor. Only ordinary hash, LRU hash
-/// and array maps support the byte operations on this type.
+/// Give a typed handle a method that returns its map.
+macro_rules! impl_map {
+    ($name:ident $(<$($generic:ident),+>)?, $field:tt) => {
+        impl $(<$($generic),+>)? $name $(<$($generic),+>)? {
+            /// The map itself, for example to pin it, to read its ID or to
+            /// attach a program to it.
+            #[must_use]
+            pub fn map(&self) -> &MapData {
+                &self.$field
+            }
+        }
+    };
+}
+pub(super) use impl_map;
+
+/// A shared, owned Linux map descriptor. Only hash, prefix and array maps
+/// with one value for each key support the byte operations on this type.
 #[derive(Clone, Debug)]
 pub struct MapData(Arc<Handle>);
+
+impl MapData {
+    /// Reserve this map for one set of events. Returns false if it has one.
+    pub(super) fn claim(&self) -> bool {
+        !self.0.filled.swap(true, Ordering::AcqRel)
+    }
+
+    /// Allow another set of events.
+    pub(super) fn release(&self) {
+        self.0.filled.store(false, Ordering::Release);
+    }
+}
 
 impl AsFd for MapData {
     fn as_fd(&self) -> BorrowedFd<'_> {
@@ -40,7 +83,7 @@ impl AsFd for MapData {
 pub use crate::maps::Update;
 
 fn widths(layout: Layout, key: usize, value: usize) -> io::Result<()> {
-    if !matches!(layout.kind, 1 | 2 | 9)
+    if (layout.kind != 2 && !KEYED.contains(&layout.kind))
         || layout.key_size as usize != key
         || layout.value_size as usize != value
     {
@@ -71,6 +114,7 @@ impl MapData {
                 max_entries: info.word(16),
                 flags,
             },
+            filled: AtomicBool::new(false),
         })))
     }
 
@@ -147,13 +191,27 @@ impl MapData {
     }
 
     fn hash_key(&self, key: &[u8]) -> io::Result<()> {
-        if !matches!(self.0.layout.kind, 1 | 9) || key.len() != self.0.layout.key_size as usize {
+        if !KEYED.contains(&self.0.layout.kind) || key.len() != self.0.layout.key_size as usize {
             return Err(invalid("expected hash with matching key width"));
         }
         Ok(())
     }
 
-    /// Remove an ordinary hash or LRU hash entry.
+    /// The key after this one. The caller has checked the kind and the width
+    /// of the key.
+    fn following<K: Plain>(&self, previous: Option<&K>) -> io::Result<Option<K>> {
+        // SAFETY: Both keys have the width that the caller checked.
+        let next = receive(|out| unsafe {
+            sys::next_key(self.as_fd(), previous.map(Plain::as_bytes), out)
+        });
+        match next {
+            Ok(key) => Ok(Some(key)),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
+            Err(error) => Err(error),
+        }
+    }
+
+    /// Remove an entry of a hash or prefix map.
     ///
     /// # Errors
     ///
@@ -199,35 +257,75 @@ pub fn typed_pin<M: TryFrom<MapData, Error = io::Error>>(path: impl AsRef<Path>)
     pinned_map(path)?.try_into()
 }
 
-/// Fixed-width byte keys and values in an ordinary or LRU hash map.
-/// A missing key reports [`io::ErrorKind::NotFound`]. As with arrays,
-/// choose modest widths for the returned stack-allocated values.
-#[derive(Debug)]
-pub struct HashMap<const K: usize, const V: usize>(MapData);
+/// Get a value that a system call writes.
+fn receive<V: Plain>(read: impl FnOnce(&mut [u8]) -> io::Result<()>) -> io::Result<V> {
+    // SAFETY: Every bit pattern is a valid Plain value, also all zeros.
+    let mut value: V = unsafe { std::mem::zeroed() };
 
-impl<const K: usize, const V: usize> TryFrom<MapData> for HashMap<K, V> {
+    // SAFETY: All bytes of a Plain value are initialized, and stay a valid
+    // value whatever is written. The slice covers exactly this value.
+    let bytes =
+        unsafe { std::slice::from_raw_parts_mut((&raw mut value).cast::<u8>(), size_of::<V>()) };
+    read(bytes)?;
+    Ok(value)
+}
+
+/// Keys and values in a hash map: ordinary, resizable or removing the oldest
+/// entries. A missing key reports [`io::ErrorKind::NotFound`]. As with
+/// arrays, choose modest widths for the returned stack-allocated values.
+///
+/// The types must be those of the producer. The loader can compare only
+/// their widths.
+///
+/// ```no_run
+/// use rsl_ebpf::loader::{HashMap, Object, Update, take};
+///
+/// fn block(object: &mut Object, address: [u8; 4]) -> Result<(), Box<dyn std::error::Error>> {
+///     let blocked: HashMap<[u8; 4], u64> = take(object, "BLOCKED")?;
+///     blocked.update(&address, &0, Update::Any)?;
+///     Ok(())
+/// }
+/// ```
+///
+/// It also opens a prefix map with [`Prefix`](crate::maps::Prefix) keys, and
+/// the deprecated storage of cgroups, whose key is the ID of a cgroup as a
+/// `u64`. Linux creates and removes the entries of the latter.
+#[derive(Debug)]
+pub struct HashMap<K, V>(MapData, PhantomData<fn(K) -> V>);
+
+impl_map!(HashMap<K, V>, 0);
+
+impl<K: Plain, V: Plain> TryFrom<MapData> for HashMap<K, V> {
     type Error = io::Error;
 
     fn try_from(map: MapData) -> io::Result<Self> {
         let layout = map.spec().layout;
-        if !matches!(layout.kind, 1 | 9) || K == 0 || V == 0 {
-            return Err(invalid("expected ordinary hash or LRU hash"));
+        if !KEYED.contains(&layout.kind) || size_of::<K>() == 0 || size_of::<V>() == 0 {
+            return Err(invalid("expected a hash or prefix map"));
         }
-        widths(layout, K, V)?;
-        Ok(Self(map))
+        widths(layout, size_of::<K>(), size_of::<V>())?;
+        Ok(Self(map, PhantomData))
     }
 }
 
-impl<const K: usize, const V: usize> HashMap<K, V> {
-    /// Copy one exact-width value.
+impl<K: Plain, V: Plain> HashMap<K, V> {
+    /// Use other types of the same widths, for example instead of the byte
+    /// arrays of generated bindings.
+    ///
+    /// # Errors
+    ///
+    /// Rejects other widths.
+    pub fn typed<K2: Plain, V2: Plain>(&self) -> io::Result<HashMap<K2, V2>> {
+        self.0.clone().try_into()
+    }
+
+    /// Copy one value.
     ///
     /// # Errors
     ///
     /// Returns missing-key and kernel lookup errors.
-    pub fn get(&self, key: &[u8; K]) -> io::Result<[u8; V]> {
-        let mut bytes = [0; V];
-        self.0.lookup(key, &mut bytes)?;
-        Ok(bytes)
+    pub fn get(&self, key: &K) -> io::Result<V> {
+        receive(|out| self.0.lookup(key.as_bytes(), out))
     }
 
     /// Insert or replace according to the specified existence policy.
@@ -235,8 +333,8 @@ impl<const K: usize, const V: usize> HashMap<K, V> {
     /// # Errors
     ///
     /// Propagates Linux update errors including a violated policy.
-    pub fn update(&self, key: &[u8; K], value: &[u8; V], mode: Update) -> io::Result<()> {
-        self.0.update(key, value, mode)
+    pub fn update(&self, key: &K, value: &V, mode: Update) -> io::Result<()> {
+        self.0.update(key.as_bytes(), value.as_bytes(), mode)
     }
 
     /// Fetch a key, starting at `None`. Mutation can restart a walk.
@@ -245,12 +343,8 @@ impl<const K: usize, const V: usize> HashMap<K, V> {
     /// # Errors
     ///
     /// Reports kernel failures other than the end of the walk.
-    pub fn next_key(&self, previous: Option<&[u8; K]>) -> io::Result<Option<[u8; K]>> {
-        let mut key = [0; K];
-        let found = self
-            .0
-            .next_key(previous.map(<[u8; K]>::as_slice), &mut key)?;
-        Ok(found.then_some(key))
+    pub fn next_key(&self, previous: Option<&K>) -> io::Result<Option<K>> {
+        self.0.following(previous)
     }
 
     /// Remove a key and its value.
@@ -258,34 +352,59 @@ impl<const K: usize, const V: usize> HashMap<K, V> {
     /// # Errors
     ///
     /// Returns a missing key or another kernel deletion error.
-    pub fn delete(&self, key: &[u8; K]) -> io::Result<()> {
-        self.0.delete(key)
+    pub fn delete(&self, key: &K) -> io::Result<()> {
+        self.0.delete(key.as_bytes())
+    }
+
+    /// Remove a key and return its value in one step, so of several callers
+    /// only one gets it. A program that found the value earlier in the same
+    /// run can still write to it, and such a late write is lost. Needs Linux 5.14 or later. A prefix map
+    /// does not support it.
+    ///
+    /// # Errors
+    ///
+    /// Returns a missing key or another kernel error.
+    pub fn take(&self, key: &K) -> io::Result<V> {
+        // SAFETY: Both widths were checked for this map.
+        receive(|out| unsafe { sys::take(self.0.as_fd(), key.as_bytes(), out) })
     }
 }
 
-/// A plain array whose values have an exact byte width.
+/// A plain array of values. The type must be that of the producer. The loader
+/// can compare only the width.
 #[derive(Debug)]
-pub struct Array<const N: usize>(MapData);
+pub struct Array<V>(MapData, PhantomData<fn() -> V>);
 
-impl<const N: usize> TryFrom<MapData> for Array<N> {
+impl_map!(Array<V>, 0);
+
+impl<V: Plain> TryFrom<MapData> for Array<V> {
     type Error = io::Error;
 
     fn try_from(map: MapData) -> io::Result<Self> {
-        map.array(2, N)?;
-        Ok(Self(map))
+        map.array(2, size_of::<V>())?;
+        Ok(Self(map, PhantomData))
     }
 }
 
-impl<const N: usize> Array<N> {
+impl<V: Plain> Array<V> {
+    /// Use another type of the same width, for example instead of the byte
+    /// array of generated bindings.
+    ///
+    /// # Errors
+    ///
+    /// Rejects another width.
+    pub fn typed<V2: Plain>(&self) -> io::Result<Array<V2>> {
+        self.0.clone().try_into()
+    }
+
     /// Read one element, excluding kernel alignment padding.
     ///
     /// # Errors
     ///
     /// Returns index and kernel lookup errors.
-    pub fn get(&self, index: u32) -> io::Result<[u8; N]> {
-        let mut value = [0; N];
-        self.0.lookup(&self.0.index(index)?, &mut value)?;
-        Ok(value)
+    pub fn get(&self, index: u32) -> io::Result<V> {
+        let key = self.0.index(index)?;
+        receive(|out| self.0.lookup(&key, out))
     }
 
     /// Replace an element.
@@ -293,14 +412,17 @@ impl<const N: usize> Array<N> {
     /// # Errors
     ///
     /// Returns index and kernel update errors.
-    pub fn set(&self, index: u32, value: &[u8; N]) -> io::Result<()> {
-        self.0.update(&self.0.index(index)?, value, Update::Any)
+    pub fn set(&self, index: u32, value: &V) -> io::Result<()> {
+        self.0
+            .update(&self.0.index(index)?, value.as_bytes(), Update::Any)
     }
 }
 
 /// A validated program array. Reads yield IDs, writes require live FDs.
 #[derive(Debug)]
 pub struct ProgramTable(MapData);
+
+impl_map!(ProgramTable, 0);
 
 impl TryFrom<MapData> for ProgramTable {
     type Error = io::Error;
@@ -429,14 +551,26 @@ fn possible_cpus(input: &str) -> io::Result<Vec<u32>> {
     Ok(cpus)
 }
 
+/// CPUs that this machine can have, including those that are offline now.
+pub(super) fn cpus() -> io::Result<Vec<u32>> {
+    possible_cpus(&std::fs::read_to_string(
+        "/sys/devices/system/cpu/possible",
+    )?)
+}
+
+/// Entries of a map with one entry for each CPU number.
+pub(super) fn cpu_slots() -> io::Result<u32> {
+    Ok(cpus()?.last().map_or(1, |&last| last + 1))
+}
+
+impl_map!(PerCpuCounters, map);
+
 impl TryFrom<MapData> for PerCpuCounters {
     type Error = io::Error;
 
     fn try_from(map: MapData) -> io::Result<Self> {
         map.array(6, 8)?;
-        let cpus = possible_cpus(&std::fs::read_to_string(
-            "/sys/devices/system/cpu/possible",
-        )?)?;
+        let cpus = cpus()?;
         let packed = if let Some(slots) = slot_bound(sys::affinity) {
             if cpus.last().is_some_and(|&cpu| cpu as usize >= slots) {
                 return Err(invalid("CPU list exceeds kernel mask"));
@@ -455,6 +589,17 @@ impl TryFrom<MapData> for PerCpuCounters {
 }
 
 impl PerCpuCounters {
+    /// Use the map as an array of another type with eight bytes, for example
+    /// to set values. Generated bindings return this type for every per-CPU
+    /// array with values of eight bytes.
+    ///
+    /// # Errors
+    ///
+    /// Rejects another width.
+    pub fn typed<V: Plain>(&self) -> io::Result<PerCpuArray<V>> {
+        self.map.clone().try_into()
+    }
+
     /// Sorted possible CPU IDs, including offline processors.
     #[must_use]
     pub fn cpus(&self) -> &[u32] {
@@ -578,6 +723,8 @@ pub fn check_ring(layout: Layout) -> io::Result<()> {
 #[derive(Debug)]
 pub struct RingMap(MapData);
 
+impl_map!(RingMap, 0);
+
 impl TryFrom<MapData> for RingMap {
     type Error = io::Error;
 
@@ -690,7 +837,10 @@ mod tests {
             flags: 0,
         };
         assert!(widths(layout, 4, 8).is_ok());
-        for kind in [3, 5, 6, 10, 27, 29] {
+        for kind in [1, 9, 11, 19, 35] {
+            assert!(widths(Layout { kind, ..layout }, 4, 8).is_ok());
+        }
+        for kind in (3..=34).filter(|kind| !matches!(kind, 9 | 11 | 19)) {
             assert!(widths(Layout { kind, ..layout }, 4, 8).is_err());
         }
         assert!(widths(layout, 3, 8).is_err());

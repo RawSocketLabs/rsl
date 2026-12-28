@@ -1,23 +1,6 @@
 //! What the attribute macros accept, and the object's one closing macro.
 
-use super::{Counters, Global, HashMap, Ring, StackTrace, ThreadFilter};
-
-/// Internal bound on the set of supported five-word map definitions.
-#[diagnostic::on_unimplemented(
-    message = "`{Self}` is not a map",
-    note = "`#[map]` accepts `Counters`, `HashMap<K, V>`, `Ring<T>` and `StackTrace<DEPTH>`"
-)]
-pub trait Declaration {}
-
-impl Declaration for Counters {}
-impl<T> Declaration for Ring<T> {}
-impl<K, V> Declaration for HashMap<K, V> {}
-impl<const DEPTH: usize> Declaration for StackTrace<DEPTH> {}
-
-/// Restrict the map macro to declarations recognized by this crate.
-pub const fn declare_map<T: Declaration>(value: T) -> T {
-    value
-}
+use super::{Global, ThreadFilter};
 
 /// Integers which the generated host bindings can set.
 #[diagnostic::on_unimplemented(

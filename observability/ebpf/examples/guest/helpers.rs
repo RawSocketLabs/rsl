@@ -24,15 +24,29 @@ use super::packets::{cgroups, enable, request, synthetic};
 const TEST: &str = "bpf_fentry_test2";
 const LOCAL: Ipv4Addr = Ipv4Addr::LOCALHOST;
 
-struct App {
-    object: Object,
-    notes: Notes,
+/// An application whose programs check themselves.
+pub(super) struct App {
+    /// Name of the object and of its source file.
+    source: &'static str,
+    pub(super) object: Object,
+    pub(super) notes: Notes,
 }
 
 impl App {
+    pub(super) fn open(source: &'static str) -> Result<Self> {
+        let bytes = fs::read(format!("/{source}.o"))?;
+        let mut object = Image::parse(&bytes)?.bind(&Globals::default())?.load()?;
+        let notes = Notes::take(&mut object)?;
+        Ok(Self {
+            source,
+            object,
+            notes,
+        })
+    }
+
     /// Require that a program ran `calls` times in all and that every check
     /// of its last run passed.
-    fn passed(&self, name: &str, slot: u32, calls: u64) -> Result<()> {
+    pub(super) fn passed(&self, name: &str, slot: u32, calls: u64) -> Result<()> {
         let count = self.notes.count(slot)?;
         if count != calls {
             return Err(format!("{name} ran {count} times, not {calls}").into());
@@ -40,13 +54,25 @@ impl App {
         self.clean(name, slot)
     }
 
-    fn clean(&self, name: &str, slot: u32) -> Result<()> {
+    /// Check the number of calls and the last value, for a program that notes
+    /// something else than the result of its checks.
+    pub(super) fn noted(&self, name: &str, slot: u32, calls: u64, value: u64) -> Result<()> {
+        let seen = (self.notes.count(slot)?, self.notes.value(slot)?);
+        if seen != (calls, value) {
+            return Err(format!("{name}: {seen:?}, expected {calls} and {value}").into());
+        }
+        writeln!(io::stdout(), "{name} noted {value}")?;
+        Ok(())
+    }
+
+    pub(super) fn clean(&self, name: &str, slot: u32) -> Result<()> {
         let value = self.notes.value(slot)?;
         if value != 0 {
             let error = i32::from_ne_bytes(u32::try_from(value >> 32)?.to_ne_bytes());
             let line = value & 0xffff_ffff;
+            let source = self.source;
             return Err(
-                format!("{name} failed at helpers.rs:{line}, helper result {error}").into(),
+                format!("{name} failed at {source}.rs:{line}, helper result {error}").into(),
             );
         }
         writeln!(io::stdout(), "{name} passed")?;
@@ -54,7 +80,7 @@ impl App {
     }
 
     /// Run a packet program on a frame. Returns the result and the frame.
-    fn frame(&mut self, name: &str, slot: u32, frame: &[u8]) -> Result<(u32, Vec<u8>)> {
+    pub(super) fn frame(&mut self, name: &str, slot: u32, frame: &[u8]) -> Result<(u32, Vec<u8>)> {
         let program = self.object.program_mut(name).ok_or("missing program")?;
         program
             .load()
@@ -95,7 +121,7 @@ impl App {
         Ok(())
     }
 
-    fn install(&mut self, hook: Hook<'_>, name: &str) -> Result<Link> {
+    pub(super) fn install(&mut self, hook: Hook<'_>, name: &str) -> Result<Link> {
         hook.install(&mut self.object, name)
             .map_err(|error| format!("installing {name}: {error}").into())
     }
@@ -108,10 +134,7 @@ pub(super) fn run() -> Result<()> {
     // Without this, a route lookup fails before it looks at any route.
     fs::write("/proc/sys/net/ipv4/ip_forward", "1")?;
     fs::write("/proc/sys/net/ipv6/conf/all/forwarding", "1")?;
-    let bytes = fs::read("/helpers.o")?;
-    let mut object = Image::parse(&bytes)?.bind(&Globals::default())?.load()?;
-    let notes = Notes::take(&mut object)?;
-    let mut app = App { object, notes };
+    let mut app = App::open("helpers")?;
     direct(&mut app)?;
     signals(&mut app)?;
     tracing(&mut app)?;
@@ -397,7 +420,7 @@ fn messages(app: &mut App) -> Result<()> {
 }
 
 /// Enter a new cgroup for the time of a test.
-fn member(test: impl FnOnce(&File) -> Result<()>) -> Result<()> {
+pub(super) fn member(test: impl FnOnce(&File) -> Result<()>) -> Result<()> {
     let path = Path::new("/sys/fs/cgroup/helped");
     fs::create_dir(path)?;
     fs::write(path.join("cgroup.procs"), b"0")?;

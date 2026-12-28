@@ -206,7 +206,7 @@ fn core_layout() -> Result<()> {
         42,
     ];
     let mut app = plan.load()?;
-    let values: Array<112> = take(&mut app, "VALUES")?;
+    let values: Array<[u8; 112]> = take(&mut app, "VALUES")?;
     let link = TRACE.install(&mut app, "layout")?;
     trigger();
     drop(link);
@@ -258,7 +258,7 @@ fn rust_ring() -> Result<()> {
     let mut plan = image.bind(&owner()?)?;
     plan.map_max_entries("EVENTS", 4096)?;
     let mut object = plan.load()?;
-    assert!(take::<Array<8>>(&mut object, "EVENTS").is_err());
+    assert!(take::<Array<[u8; 8]>>(&mut object, "EVENTS").is_err());
     let events: RingMap = take(&mut object, "EVENTS")?;
     let counts: PerCpuCounters = take(&mut object, "COUNTS")?;
     assert!(object.take_map("EVENTS").is_none());
@@ -397,13 +397,13 @@ fn maps(image: &Image<'_>) -> Result<()> {
     second.check_map("ITEMS", expected)?;
     expected.kind = 2;
     assert!(second.check_map("ITEMS", expected).is_err());
-    let typed = rsl_ebpf::loader::HashMap::<4, 8>::try_from(kept.clone())?;
+    let typed = rsl_ebpf::loader::HashMap::<[u8; 4], [u8; 8]>::try_from(kept.clone())?;
     assert_eq!(typed.get(&key)?, value);
     assert_eq!(typed.next_key(None)?, Some(key));
     assert_eq!(typed.next_key(Some(&key))?, None);
     typed.update(&key, &0u64.to_ne_bytes(), Update::Replace)?;
     typed.delete(&key)?;
-    assert!(rsl_ebpf::loader::HashMap::<8, 4>::try_from(kept.clone()).is_err());
+    assert!(rsl_ebpf::loader::HashMap::<[u8; 8], [u8; 4]>::try_from(kept.clone()).is_err());
     assert_eq!(
         kept.lookup(&key, &mut out).unwrap_err().kind(),
         io::ErrorKind::NotFound
@@ -438,16 +438,16 @@ fn maps(image: &Image<'_>) -> Result<()> {
     Ok(())
 }
 
-fn count(values: &Array<8>, index: u32) -> Result<u64> {
+fn count(values: &Array<[u8; 8]>, index: u32) -> Result<u64> {
     Ok(u64::from_ne_bytes(values.get(index)?))
 }
 
 fn programs(plan: &Prepared<'_>) -> Result<()> {
     let mut object = plan.load()?;
     let slots: ProgramTable = take(&mut object, "SLOTS")?;
-    let values: Array<8> = take(&mut object, "VALUES")?;
-    let data: Array<4> = take(&mut object, ".data")?;
-    let bss: Array<4> = take(&mut object, ".bss")?;
+    let values: Array<[u8; 8]> = take(&mut object, "VALUES")?;
+    let data: Array<[u8; 4]> = take(&mut object, ".data")?;
+    let bss: Array<[u8; 4]> = take(&mut object, ".bss")?;
     assert_eq!(u32::from_ne_bytes(data.get(0)?), 7);
     assert_eq!(bss.get(0)?, [0; 4]);
     data.set(0, &9u32.to_ne_bytes())?;
@@ -494,7 +494,7 @@ fn programs(plan: &Prepared<'_>) -> Result<()> {
 
 fn hooks(plan: &Prepared<'_>, types: &Btf<'_>, function: &str) -> Result<()> {
     let mut object = plan.load()?;
-    let values: Array<8> = take(&mut object, "VALUES")?;
+    let values: Array<[u8; 8]> = take(&mut object, "VALUES")?;
     for (name, hook, index) in [
         ("at_entry", Hook::Function(function, types), 3),
         ("at_exit", Hook::Function(function, types), 4),
@@ -519,7 +519,7 @@ fn hooks(plan: &Prepared<'_>, types: &Btf<'_>, function: &str) -> Result<()> {
 
 fn recover_probe(plan: &Prepared<'_>, function: &str) -> Result<()> {
     let mut app = plan.load()?;
-    let values: Array<8> = take(&mut app, "VALUES")?;
+    let values: Array<[u8; 8]> = take(&mut app, "VALUES")?;
     let path = Path::new("/sys/fs/bpf/probe");
     let link = Path::new("/sys/fs/bpf/return_link");
     let program = app.program_mut("at_return").unwrap();
@@ -547,7 +547,7 @@ fn recover_probe(plan: &Prepared<'_>, function: &str) -> Result<()> {
 
 fn recover_tracing(plan: &Prepared<'_>, btf: &Btf<'_>, function: &str) -> Result<()> {
     let mut app: Object = plan.load()?;
-    let values: Array<8> = take(&mut app, "VALUES")?;
+    let values: Array<[u8; 8]> = take(&mut app, "VALUES")?;
     let path = Path::new("/sys/fs/bpf/tracing");
     let link = Path::new("/sys/fs/bpf/tracing_link");
     let installed = Hook::Function(function, btf).install(&mut app, "at_entry")?;

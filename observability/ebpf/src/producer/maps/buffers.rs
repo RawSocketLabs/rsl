@@ -1,0 +1,296 @@
+//! What goes to the host: events, stacks and performance counters.
+
+use core::mem::forget;
+use core::ops::{Deref, DerefMut};
+use core::ptr::NonNull;
+
+use super::access::{input, map};
+use super::{PerfCounters, PerfEvents, Ring, StackTrace};
+use crate::Plain;
+use crate::producer::context::{Context, Reading, SkBuff, XdpFrame};
+use crate::producer::helpers::fill;
+use crate::producer::raw;
+use crate::stack::{Id, Space};
+
+/// Do not wake the host (`BPF_RB_NO_WAKEUP`).
+const QUIET: u64 = 1;
+
+/// Wake the host even if it has not read earlier events
+/// (`BPF_RB_FORCE_WAKEUP`).
+const WAKE: u64 = 2;
+
+/// The entry of the CPU that runs the program (`BPF_F_CURRENT_CPU`).
+const THIS_CPU: u64 = 0xffff_ffff;
+
+impl<const DEPTH: usize> StackTrace<DEPTH> {
+    /// Intern a stack and return its map-local key. Skip up to 255
+    /// leaf frames. This never requests replacement or hash-only matches.
+    ///
+    /// # Safety
+    ///
+    /// Pass the unmodified live context for this invocation of a program
+    /// type that permits `bpf_get_stackid`.
+    ///
+    /// # Errors
+    ///
+    /// Returns the signed helper error for a collision, full map,
+    /// unavailable stack or other kernel failure. Zero is a valid ID.
+    #[must_use = "account for failed stack captures"]
+    #[inline(always)]
+    pub unsafe fn capture(
+        &'static self,
+        context: *const u8,
+        space: Space,
+        skip: u8,
+    ) -> Result<Id, i64> {
+        // SAFETY: The helper receives the original invocation context, a
+        // verifier-resolved stack map and defined flag bits.
+        let result =
+            unsafe { raw::get_stackid(context.cast_mut().cast(), map(self), space.flags(skip)) };
+        Id::from_helper(result)
+    }
+}
+
+impl<T: Plain> Ring<T> {
+    /// Copy an event into the ring. Returns false when the event is lost,
+    /// usually because the ring is full. Count losses in a separate map.
+    ///
+    /// This wakes a sleeping host if it had read everything before. While
+    /// older events wait, Linux saves the call, because the first of them
+    /// woke the host already.
+    #[inline(always)]
+    #[must_use = "count a lost event"]
+    pub fn send(&'static self, event: &T) -> bool {
+        // SAFETY: The helper synchronously copies the event, whose bytes are
+        // all initialized because T is Plain. It does not write to it. The
+        // verifier validates the map and source memory.
+        let status =
+            unsafe { raw::ringbuf_output(map(self), input(event), size_of::<T>() as u64, 0) };
+        status == 0
+    }
+
+    /// As [`Self::send`], without waking the host. This saves time when
+    /// events come in large numbers.
+    ///
+    /// A host that sleeps now sees the event only after
+    /// [`Self::send_and_wake`] or its own timeout. A later [`Self::send`] does
+    /// not wake it, because an event is already waiting.
+    #[inline(always)]
+    #[must_use = "count a lost event"]
+    pub fn send_quietly(&'static self, event: &T) -> bool {
+        // SAFETY: As for `send`.
+        let status =
+            unsafe { raw::ringbuf_output(map(self), input(event), size_of::<T>() as u64, QUIET) };
+        status == 0
+    }
+
+    /// As [`Self::send`], and wake the host in any case. Use it after a
+    /// number of events that were sent quietly.
+    #[inline(always)]
+    #[must_use = "count a lost event"]
+    pub fn send_and_wake(&'static self, event: &T) -> bool {
+        // SAFETY: As for `send`.
+        let status =
+            unsafe { raw::ringbuf_output(map(self), input(event), size_of::<T>() as u64, WAKE) };
+        status == 0
+    }
+
+    /// Take room for an event in the ring and fill it there. This is the way
+    /// for events that do not fit on the program's stack of 512 bytes. `None`
+    /// if there is no room. Then the event is lost.
+    ///
+    /// The place still has bytes of earlier events, so set every field.
+    ///
+    /// ```ignore
+    /// let Some(mut event) = EVENTS.reserve() else {
+    ///     return;
+    /// };
+    /// event.thread = pid_tgid();
+    /// event.path = path.read_text().unwrap_or(Text::empty());
+    /// event.submit();
+    /// ```
+    #[inline(always)]
+    #[must_use = "count a lost event"]
+    pub fn reserve(&'static self) -> Option<Reserved<T>> {
+        const {
+            assert!(
+                align_of::<T>() <= 8,
+                "the ring aligns an event to eight bytes"
+            )
+        };
+
+        // SAFETY: The helper returns room for the requested size or null.
+        let room = unsafe { raw::ringbuf_reserve(map(self), size_of::<T>() as u64, 0) };
+        NonNull::new(room.cast()).map(Reserved)
+    }
+
+    /// Bytes in the ring that the host has not read yet.
+    #[inline(always)]
+    #[must_use]
+    pub fn unread(&'static self) -> u64 {
+        // SAFETY: Zero asks for BPF_RB_AVAIL_DATA.
+        unsafe { raw::ringbuf_query(map(self), 0) }
+    }
+}
+
+/// Room for one event in a [`Ring`]. The host sees the event after
+/// [`Self::submit`]. Without it the room is given back unused.
+pub struct Reserved<T>(NonNull<T>);
+
+impl<T: Plain> Deref for Reserved<T> {
+    type Target = T;
+
+    #[inline(always)]
+    fn deref(&self) -> &T {
+        // SAFETY: The room belongs to this value alone, is aligned to eight
+        // bytes, and always holds some bytes, which are a T.
+        unsafe { self.0.as_ref() }
+    }
+}
+
+impl<T: Plain> DerefMut for Reserved<T> {
+    #[inline(always)]
+    fn deref_mut(&mut self) -> &mut T {
+        // SAFETY: As above.
+        unsafe { self.0.as_mut() }
+    }
+}
+
+impl<T> Reserved<T> {
+    /// Hand the event to the host, and wake it as [`Ring::send`] does.
+    #[inline(always)]
+    pub fn submit(self) {
+        // SAFETY: This takes the room, which is given up exactly once.
+        unsafe { raw::ringbuf_submit(self.0.as_ptr().cast(), 0) };
+        forget(self);
+    }
+
+    /// Hand the event to the host without waking it, as
+    /// [`Ring::send_quietly`] does.
+    #[inline(always)]
+    pub fn submit_quietly(self) {
+        // SAFETY: This takes the room, which is given up exactly once.
+        unsafe { raw::ringbuf_submit(self.0.as_ptr().cast(), QUIET) };
+        forget(self);
+    }
+
+    /// Hand the event to the host and wake it in any case, as
+    /// [`Ring::send_and_wake`] does.
+    #[inline(always)]
+    pub fn submit_and_wake(self) {
+        // SAFETY: This takes the room, which is given up exactly once.
+        unsafe { raw::ringbuf_submit(self.0.as_ptr().cast(), WAKE) };
+        forget(self);
+    }
+}
+
+impl<T> Drop for Reserved<T> {
+    #[inline(always)]
+    fn drop(&mut self) {
+        // SAFETY: The room was not submitted, and this gives it up once.
+        // The place stays in the ring until the host passes it. The host must
+        // wake for that, or a later event would find it behind and not wake it.
+        unsafe { raw::ringbuf_discard(self.0.as_ptr().cast(), 0) }
+    }
+}
+
+impl<T: Plain> PerfEvents<T> {
+    /// Copy an event into the buffer of this CPU. Returns false when the
+    /// event is lost, because the buffer is full or the host has none.
+    ///
+    /// Programs with typed arguments (`tp_btf`, `fentry`, `lsm`), traces and
+    /// packet programs can use this. The verifier refuses the others.
+    #[inline(always)]
+    #[must_use = "count a lost event"]
+    pub fn send<Kind>(&'static self, context: &Context<'_, Kind>, event: &T) -> bool {
+        // SAFETY: The helper takes the live context and copies the event,
+        // whose bytes are all initialized.
+        let status = unsafe {
+            raw::perf_event_output(
+                context.handle(),
+                map(self),
+                THIS_CPU,
+                input(event),
+                size_of::<T>() as u64,
+            )
+        };
+        status == 0
+    }
+
+    /// As [`Self::send`], with the first `len` bytes of the packet behind the
+    /// event. The packet must have that many.
+    #[inline(always)]
+    #[must_use = "count a lost event"]
+    pub fn send_with_packet(&'static self, packet: &impl Packet, event: &T, len: u16) -> bool {
+        // SAFETY: As for `send`. The helper checks the length.
+        let status = unsafe {
+            raw::perf_event_output(
+                packet.handle(),
+                map(self),
+                THIS_CPU | u64::from(len) << 32,
+                input(event),
+                size_of::<T>() as u64,
+            )
+        };
+        status == 0
+    }
+}
+
+mod sealed {
+    pub trait Sealed {
+        /// The context for a helper.
+        fn handle(&self) -> *mut core::ffi::c_void;
+    }
+}
+
+/// A packet that [`PerfEvents::send_with_packet`] can copy.
+pub trait Packet: sealed::Sealed {}
+
+macro_rules! packets {
+    ($($name:ident)*) => {$(
+        impl sealed::Sealed for $name<'_> {
+            #[inline(always)]
+            fn handle(&self) -> *mut core::ffi::c_void {
+                $name::handle(self)
+            }
+        }
+
+        impl Packet for $name<'_> {}
+    )*};
+}
+
+packets!(SkBuff XdpFrame);
+
+impl<'ctx, Kind> sealed::Sealed for Context<'ctx, Kind>
+where
+    Self: Deref<Target: sealed::Sealed>,
+{
+    #[inline(always)]
+    fn handle(&self) -> *mut core::ffi::c_void {
+        sealed::Sealed::handle(&**self)
+    }
+}
+
+impl<Kind> Packet for Context<'_, Kind> where Self: Deref<Target: Packet> {}
+
+impl PerfCounters {
+    /// Read the counter of this CPU.
+    ///
+    /// # Errors
+    ///
+    /// Returns the helper's negative Linux error, for example if the host
+    /// opened no counter for this CPU.
+    #[inline(always)]
+    pub fn read(&'static self) -> Result<Reading, i64> {
+        // SAFETY: The helper writes the three words of
+        // struct bpf_perf_event_value.
+        let [value, enabled, running] = unsafe {
+            fill::<[u64; 3]>(|to, size| raw::perf_event_read_value(map(self), THIS_CPU, to, size))?
+        };
+        Ok(Reading {
+            value,
+            enabled,
+            running,
+        })
+    }
+}

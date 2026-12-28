@@ -59,6 +59,8 @@
 ///
 /// Every byte of a value must be initialized, every bit pattern must be a
 /// valid value, and the layout must be the same in the kernel and the host.
+/// An implementation must not replace the provided methods, because the maps
+/// pass the address and length from [`Self::as_bytes`] to Linux.
 #[diagnostic::on_unimplemented(
     message = "`{Self}` cannot cross between the kernel and the host",
     label = "this type is not `Plain`",
@@ -86,6 +88,15 @@ pub unsafe trait Plain: Copy + 'static {
         // SAFETY: The slice has the full width, an unaligned read accepts
         // its address and every bit pattern is valid for a Plain type.
         Ok(unsafe { bytes.as_ptr().cast::<Self>().read_unaligned() })
+    }
+
+    /// The bytes of this value, in the order of this machine.
+    #[inline]
+    #[must_use]
+    fn as_bytes(&self) -> &[u8] {
+        // SAFETY: Every byte of a Plain value is initialized, and the result
+        // borrows the value.
+        unsafe { core::slice::from_raw_parts((&raw const *self).cast(), size_of::<Self>()) }
     }
 }
 

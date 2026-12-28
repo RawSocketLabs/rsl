@@ -4,8 +4,8 @@ use core::ffi::c_void;
 use core::ops::Deref;
 
 use super::{
-    CgroupSock, Context, SkBuff, SkMessage, Sock, SocketCall, SocketOption, TcpEvent, TcpSock,
-    XdpFrame,
+    CgroupSock, Context, SkBuff, SkMessage, Sock, SocketCall, SocketLookup, SocketOption, TcpEvent,
+    TcpSock, XdpFrame,
 };
 use crate::Plain;
 use crate::producer::address::Address;
@@ -15,6 +15,18 @@ use crate::producer::raw;
 /// A socket that a program looked up. Dropping it gives it back to Linux,
 /// and the verifier refuses a program that keeps one.
 pub struct HeldSock<'ctx>(Sock<'ctx>);
+
+impl HeldSock<'_> {
+    /// A socket that a helper returned, unless null.
+    ///
+    /// # Safety
+    ///
+    /// The program must have to release the socket.
+    #[inline(always)]
+    pub(in crate::producer) unsafe fn new(socket: *mut c_void) -> Option<Self> {
+        Sock::new(socket.cast()).map(Self)
+    }
+}
 
 impl<'ctx> Deref for HeldSock<'ctx> {
     type Target = Sock<'ctx>;
@@ -114,6 +126,21 @@ impl SkBuff<'_> {
     ///
     /// Returns the helper's negative Linux error, for example for a socket
     /// that is not in the packet's network namespace.
+    #[inline(always)]
+    pub fn assign(&self, socket: &Sock<'_>) -> Result<(), i64> {
+        // SAFETY: The helper takes the live context and a live socket.
+        status(unsafe { raw::sk_assign(self.handle(), socket.handle(), 0) })
+    }
+}
+
+impl Context<'_, SocketLookup> {
+    /// Give the flow to this socket. The program still has to return
+    /// `ctx.pass()`.
+    ///
+    /// # Errors
+    ///
+    /// Returns the helper's negative Linux error, for example for a socket
+    /// that does not listen or has another address family.
     #[inline(always)]
     pub fn assign(&self, socket: &Sock<'_>) -> Result<(), i64> {
         // SAFETY: The helper takes the live context and a live socket.

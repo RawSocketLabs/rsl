@@ -16,9 +16,88 @@ the host has to detect.
 
 The [C fixture](../examples/guest/contracts.bpf.c) and
 [host tests](../examples/guest/contracts.rs) demonstrate tail calls.
-The [Rust profiler](profiling.md) demonstrates stack maps. Rust producer
-wrappers also cover counters, fixed-width hashes and rings. Host adapters
-support arrays, LRU hash byte operations and program arrays.
+The [Rust profiler](profiling.md) demonstrates stack maps.
+
+## Find the right map
+
+Each row names the type of the `#[map]` static in the kernel program and the
+type that the generated `Observer` or `take` gives the host. The
+[test programs](../examples/latency/kernel/src/bin/maps.rs) and their
+[host half](../examples/guest/maps.rs) use every row, so you can copy from there.
+
+**Keep state**
+
+| You want | In the program | On the host |
+|---|---|---|
+| A value for each key | `HashMap<K, V>` | `HashMap<K, V>` |
+| The same, and old keys make room | `LruHashMap<K, V>` | `HashMap<K, V>` |
+| The same, and memory grows with the entries (Linux 7.2) | `ResizableHashMap<K, V>` | `HashMap<K, V>` |
+| A value for each index | `Array<V>` | `Array<V>` |
+| A value for each CPU, without contention | `PerCpuArray<V>`, `PerCpuHashMap<K, V>`, `LruPerCpuHashMap<K, V>` | `PerCpuArray<V>`, `PerCpuHashMap<K, V>` |
+| The longest matching network prefix | `PrefixMap<N, V>` | `HashMap<Prefix<N>, V>` |
+| A value on a socket, inode, thread or cgroup, freed with it | `SocketStorage<T>`, `InodeStorage<T>`, `TaskStorage<T>`, `CgroupStorage<T>` | `Storage<T>` |
+| A map chosen while the program runs | `ArrayOfMaps<M>`, `HashOfMaps<K, M>` | `Descriptors<K>` and `Object::inner_map` |
+
+**Pass data on**
+
+| You want | In the program | On the host |
+|---|---|---|
+| Events in order, across CPUs | `Ring<T>` | `Object::events` |
+| Events together with packet bytes, or before Linux 5.8 | `PerfEvents<T>` | `PerfArray::events` |
+| Work items, oldest or newest first | `Queue<T>`, `Stack<T>` | `Queue<T>` |
+| A quick “never seen” | `BloomFilter<T>` | `BloomFilter<T>` |
+
+**Choose a target**
+
+| You want | In the program | On the host |
+|---|---|---|
+| Continue in another program | `ProgramTable` | `ProgramTable` |
+| Send a frame to an interface, a CPU or an `AF_XDP` socket | `DeviceMap`, `DeviceHash`, `CpuMap`, `XdpSockets` | `DeviceMap`, `CpuMap`, `Descriptors<u32>` |
+| Move data between sockets | `SocketMap`, `SocketHash<K>` | `Descriptors<K>` |
+| Pick the socket that receives a packet or connection | `SocketMap`, `ReusePortSockets` | `Descriptors<u32>` |
+| Ask whether a thread or packet belongs to a cgroup | `Cgroups` | `Descriptors<u32>` |
+| Read a hardware or software counter | `PerfCounters` | `PerfArray::count` |
+
+An object records only the widths of keys and values. The generated bindings
+therefore return byte arrays, such as `HashMap<[u8; 4], [u8; 8]>`. Call
+`typed()` to name your types. It compares the widths again.
+A per-CPU array with values of eight bytes comes back as `PerCpuCounters`,
+which can add up the CPUs. Call `typed::<u64>()` there to set values.
+
+```rust,no_run
+# #[cfg(feature = "loader")]
+# fn read(map: rsl_ebpf::loader::HashMap<[u8; 4], [u8; 8]>) -> std::io::Result<()> {
+let bytes_sent = map.typed::<u32, u64>()?;
+let mut previous = None;
+while let Some(process) = bytes_sent.next_key(previous.as_ref())? {
+    println!("{process} sent {} bytes", bytes_sent.get(&process)?);
+    previous = Some(process);
+}
+# Ok(())
+# }
+```
+
+## Change a value in place
+
+`get` copies a value. `slot` borrows the entry itself, so a program can add to
+it without a second lookup.
+
+```text
+#[map]
+static SENT: HashMap<u32, u64> = HashMap::new(1024);
+
+if let Some(sent) = SENT.slot(&process) {
+    sent.add(bytes);          // atomic on every CPU
+} else {
+    let _ = SENT.update(&process, &bytes, Update::Insert);
+}
+```
+
+`Slot` has `get`, `set` and `add` for 32-bit and 64-bit integers. For a larger
+value `read` and `write` are `unsafe`, because another CPU can change the
+entry halfway through. A `TaskStorage` slot of the current thread, or an entry
+of a per-CPU map, is the usual way to avoid that.
+
 See [map operations](../DESIGN.md#host-operations) for exact access rules.
 
 ## Read a counter

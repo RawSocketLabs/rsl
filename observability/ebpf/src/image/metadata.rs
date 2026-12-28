@@ -23,6 +23,73 @@ pub(super) struct Metadata {
     pub core: relocate::Patches,
 }
 
+impl Metadata {
+    /// Linux wants to know the types of some maps, such as those that attach
+    /// a value to a task. A program needs none of them to use such a map, so
+    /// describe each key as an `int` and each value as bytes.
+    pub(super) fn describe(&mut self, parts: &mut Parts<'_>) -> Result<(), Error> {
+        if parts.undescribed.is_empty() {
+            return Ok(());
+        }
+        let bytes = self.bytes.get_or_insert_with(empty);
+        let [header, types, types_len, strings] =
+            [4, 8, 12, 16].map(|at| word(bytes, at).map(|word| word as usize));
+        let (header, types, types_len) = (header?, types?, types_len?);
+        if types != 0 || strings? != types_len {
+            return Err(Error::Unsupported("BTF section layout".into()));
+        }
+        let count = if types_len == 0 {
+            0
+        } else {
+            Btf::parse(bytes)?.type_count()
+        };
+        let first = u32::try_from(count + 1).map_err(|_| Error::Limit("BTF types"))?;
+
+        // An integer has the word `bits | encoding << 24` behind its size.
+        let mut records = vec![0, 1 << 24, 4, 32 | 1 << 24];
+        records.extend([0, 1 << 24, 1, 8]);
+        let (int, byte) = (first, first + 1);
+        for (value, name) in (first + 2..).zip(&parts.undescribed) {
+            let map = parts
+                .inventory
+                .maps
+                .get_mut(*name)
+                .ok_or(Error::Invalid("undescribed map"))?;
+            if map.layout.key_size != 4 {
+                return Err(Error::Invalid("undescribed map key"));
+            }
+            records.extend([0, 3 << 24, 0, byte, int, map.layout.value_size]);
+            map.types = [int, value];
+        }
+        let at = header + types_len;
+        let len = types_len + records.len() * 4;
+        let len = u32::try_from(len).map_err(|_| Error::Limit("BTF type bytes"))?;
+        bytes.splice(at..at, records.iter().flat_map(|word| word.to_ne_bytes()));
+        bytes[12..16].copy_from_slice(&len.to_ne_bytes());
+        bytes[16..20].copy_from_slice(&len.to_ne_bytes());
+        let mut names = Names {
+            bytes,
+            added: BTreeMap::new(),
+        };
+        names.set(at, "int".into())?;
+        names.set(at + 16, "unsigned_char".into())
+    }
+}
+
+/// Type information without any types.
+fn empty() -> Vec<u8> {
+    let mut bytes = Vec::with_capacity(25);
+    bytes.extend(0xeb9fu16.to_ne_bytes());
+    bytes.extend([1, 0]);
+    bytes.extend(
+        [24, 0, 0, 0, 1u32]
+            .iter()
+            .flat_map(|word| word.to_ne_bytes()),
+    );
+    bytes.push(0);
+    bytes
+}
+
 pub(super) fn word(bytes: &[u8], offset: usize) -> Result<u32, Error> {
     bytes
         .get(offset..)
@@ -291,4 +358,63 @@ fn extension(
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::image::{Layout, Map, MapSection};
+
+    /// Declarations of two maps that Linux wants described.
+    fn parts(key_size: u32) -> Parts<'static> {
+        let mut parts = Parts {
+            undescribed: vec!["FIRST", "SECOND"],
+            ..Parts::default()
+        };
+        for (name, value_size) in [("FIRST", 8), ("SECOND", 24)] {
+            let layout = Layout {
+                kind: 29,
+                key_size,
+                value_size,
+                max_entries: 0,
+                flags: 1,
+            };
+            let map = Map::new(layout, MapSection::Maps);
+            parts.inventory.maps.insert(name.into(), map);
+        }
+        parts
+    }
+
+    fn check(metadata: &Metadata, parts: &Parts<'_>, before: u32) {
+        let btf = Btf::parse(metadata.bytes.as_ref().unwrap()).unwrap();
+        assert_eq!(btf.type_count(), before as usize + 4);
+        for (name, size, id) in [("FIRST", 8, 3), ("SECOND", 24, 4)] {
+            let [key, value] = parts.inventory.maps[name].types;
+            assert_eq!([key, value], [before + 1, before + id]);
+            let (item, count) = btf.type_by_id(value).unwrap().array().unwrap();
+            assert_eq!((item.size_bytes().unwrap(), count), (1, size));
+            assert_eq!(btf.type_by_id(key).unwrap().size_bytes().unwrap(), 4);
+        }
+    }
+
+    #[test]
+    fn undescribed_maps_get_types_behind_those_of_the_object() {
+        let mut metadata = Metadata::default();
+        let mut first = parts(4);
+        metadata.describe(&mut first).unwrap();
+        check(&metadata, &first, 0);
+
+        // Once more, now with types that are already there.
+        let mut second = parts(4);
+        metadata.describe(&mut second).unwrap();
+        check(&metadata, &second, 4);
+    }
+
+    #[test]
+    fn nothing_is_added_without_need_and_other_keys_are_refused() {
+        let mut metadata = Metadata::default();
+        metadata.describe(&mut Parts::default()).unwrap();
+        assert_eq!(metadata.bytes, None);
+        assert!(metadata.describe(&mut parts(8)).is_err());
+    }
 }

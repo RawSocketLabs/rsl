@@ -25,7 +25,7 @@ use std::os::fd::{AsFd, OwnedFd};
 use std::path::Path;
 use std::sync::Arc;
 
-use crate::image::{Map, MapSection, Prepared};
+use crate::image::{Inner, Map, MapSection, Prepared};
 use crate::maps::Capacity;
 use crate::program::{Program, Rejection};
 use crate::sys;
@@ -33,14 +33,20 @@ use crate::sys;
 mod events;
 mod maps;
 mod modules;
+mod perf;
 mod stacks;
 pub use events::{EventError, Events};
 pub use maps::{
-    Array, HashMap, MapData, PerCpuCounters, ProgramTable, RingMap, Update, check_ring, counter,
-    pinned_map, typed_pin,
+    Array, BloomFilter, CpuMap, Descriptors, DeviceMap, HashMap, MapData, PerCpuArray,
+    PerCpuCounters, PerCpuHashMap, ProgramTable, Queue, RingMap, Storage, Update, check_ring,
+    counter, pinned_map, typed_pin,
 };
 pub use modules::ModuleTypes;
+pub use perf::{PerfArray, PerfEvents, PerfSample};
 pub use stacks::StackTraces;
+
+/// `BPF_MAP_TYPE_PERF_EVENT_ARRAY`.
+const PERF_EVENT_ARRAY: u32 = 4;
 
 /// A failed object instantiation. Verification happens later, per program.
 #[derive(Debug, thiserror::Error)]
@@ -97,6 +103,9 @@ pub struct Object {
 
     /// Maps reachable through a path, so possibly by another process.
     pinned: BTreeSet<String>,
+
+    /// What each map of maps holds.
+    inner: BTreeMap<String, Inner>,
 }
 
 impl Object {
@@ -128,6 +137,18 @@ impl Object {
     /// the original backing map.
     pub fn take_map(&mut self, name: &str) -> Option<MapData> {
         self.maps.remove(name)
+    }
+
+    /// Create an empty map which fits into the map of maps with this name.
+    /// It lives as long as a handle, a pin or its place in that map.
+    ///
+    /// # Errors
+    ///
+    /// Reports a name that does not declare a map of maps, and any error of
+    /// the kernel.
+    pub fn inner_map<'a>(&self, name: &'a str) -> Result<MapData, TakeError<'a>> {
+        let &inner = self.inner.get(name).ok_or(TakeError::Missing(name))?;
+        inner_map(inner).map_err(|error| TakeError::Invalid(name, error))
     }
 
     /// Borrow a program by ELF symbol.
@@ -184,12 +205,25 @@ fn map_error(name: &str, source: io::Error) -> Error {
     }
 }
 
+fn inner_map(inner: Inner) -> io::Result<MapData> {
+    let map = Map {
+        extra: inner.extra,
+        ..Map::new(inner.layout, MapSection::Maps)
+    };
+    MapData::from_fd(sys::create("", map, None, None)?)
+}
+
 fn instantiate(
     plan: &Prepared<'_>,
     name: &str,
-    declaration: Map,
+    mut declaration: Map,
     btf: Option<&OwnedFd>,
 ) -> io::Result<(MapData, bool)> {
+    // A program writes its events into the buffer of its own CPU. Only the
+    // loader knows how many there are.
+    if declaration.layout.kind == PERF_EVENT_ARRAY && declaration.layout.max_entries == 0 {
+        declaration.layout.max_entries = maps::cpu_slots()?;
+    }
     let layout = declaration.layout;
     if let Some(path) = plan.pins.get(name) {
         match sys::pinned_map(path, layout.flags).and_then(MapData::from_fd) {
@@ -203,7 +237,9 @@ fn instantiate(
             Err(error) => return Err(error),
         }
     }
-    let map = MapData::from_fd(sys::create(name, declaration, btf)?)?;
+    let example = declaration.inner.map(inner_map).transpose()?;
+    let example = example.as_ref().map(AsFd::as_fd);
+    let map = MapData::from_fd(sys::create(name, declaration, btf, example)?)?;
     if let Some(value) = plan.initial_value(name) {
         map.update(&0u32.to_ne_bytes(), value, Update::Any)?;
     }
@@ -284,6 +320,12 @@ impl Prepared<'_> {
             maps,
             programs,
             pinned: self.pins.keys().cloned().collect(),
+            inner: self
+                .inventory()
+                .maps
+                .iter()
+                .filter_map(|(name, map)| Some((name.clone(), map.inner?)))
+                .collect(),
         })
     }
 }

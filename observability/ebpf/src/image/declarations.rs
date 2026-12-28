@@ -11,7 +11,8 @@ use object::{Object, ObjectSection, ObjectSymbol, SectionIndex, SectionKind, Sym
 
 #[cfg(feature = "bindings")]
 use super::Place;
-use super::{Elf, Entry, Error, Inventory, Layout, Map, MapSection};
+use super::{Elf, Entry, Error, Inner, Inventory, Layout, Map, MapSection};
+use crate::maps::record;
 
 /// Section index and byte offset within that section.
 pub(super) type Address = (usize, u32);
@@ -30,6 +31,10 @@ pub(super) struct Parts<'a> {
 
     /// Start address of each explicit map.
     pub maps: BTreeMap<Address, &'a str>,
+
+    /// Maps whose keys and values Linux accepts only with type information,
+    /// which their declarations leave to the loader.
+    pub undescribed: Vec<&'a str>,
 
     /// Global data maps addressed by section and arbitrary byte offset.
     pub data: BTreeMap<usize, &'a str>,
@@ -150,36 +155,69 @@ fn insert_map(inventory: &mut Inventory, name: &str, map: Map) -> Result<(), Err
     Ok(())
 }
 
-/// Parse C-style five-word definitions with optional zero ID and pinning.
-fn legacy(bytes: &[u8], little: bool) -> Result<Map, Error> {
-    if !matches!(bytes.len(), 20 | 24 | 28) {
-        return Err(Error::Invalid("legacy map definition size"));
+/// Parse C-style five-word definitions with optional zero ID and pinning, or
+/// the longer form of [`record`]. The second result asks for type information.
+fn definition(bytes: &[u8], little: bool) -> Result<(Map, bool), Error> {
+    if bytes.len() < record::PLAIN || bytes.len() % 4 != 0 {
+        return Err(Error::Invalid("map definition size"));
     }
-    let mut words = [0; 7];
-    for (word, raw) in words.iter_mut().zip(bytes.chunks_exact(4)) {
-        let bytes = raw.try_into().expect("four-byte chunk");
-        *word = if little {
+    let word = |index: usize| {
+        let bytes = bytes
+            .get(index * 4..)
+            .and_then(|rest| rest.first_chunk())
+            .copied()
+            .unwrap_or_default();
+        if little {
             u32::from_le_bytes(bytes)
         } else {
             u32::from_be_bytes(bytes)
-        };
-    }
-    let [kind, key_size, value_size, max_entries, flags, id, pin] = words;
-    if id != 0 || pin > 1 {
-        return Err(Error::Unsupported("map ID or pinning mode".into()));
-    }
-    Ok(Map {
-        layout: Layout {
-            kind,
-            key_size,
-            value_size,
-            max_entries,
-            flags,
+        }
+    };
+    let mut map = Map::new(
+        Layout {
+            kind: word(0),
+            key_size: word(1),
+            value_size: word(2),
+            max_entries: word(3),
+            flags: word(4),
         },
-        section: MapSection::Maps,
-        types: [0; 2],
-        pin_by_name: pin == 1,
-    })
+        MapSection::Maps,
+    );
+    if word(record::MARK_WORD) != record::MARK {
+        if bytes.len() > 28 {
+            return Err(Error::Invalid("legacy map definition size"));
+        }
+        if word(5) != 0 || word(6) > 1 {
+            return Err(Error::Unsupported("map ID or pinning mode".into()));
+        }
+        map.pin_by_name = word(6) == 1;
+        return Ok((map, false));
+    }
+    let Some(inner) = bytes.get(record::EXTENDED..) else {
+        return Err(Error::Invalid("extended map definition size"));
+    };
+    map.extra = u64::from(word(6)) | u64::from(word(7)) << 32;
+    let described = match word(8) {
+        0 => false,
+        record::BYTES => true,
+        _ => return Err(Error::Unsupported("map types".into())),
+    };
+    // Only one level is possible. Look at the size first, so that a hostile
+    // object cannot choose how deep this function calls itself.
+    if inner.len() > record::EXTENDED {
+        return Err(Error::Invalid("map inside a map"));
+    }
+    if !inner.is_empty() {
+        let (inner, undescribed) = definition(inner, little)?;
+        if undescribed || inner.inner.is_some() || inner.layout.kind == 0 || inner.pin_by_name {
+            return Err(Error::Invalid("map inside a map"));
+        }
+        map.inner = Some(Inner {
+            layout: inner.layout,
+            extra: inner.extra,
+        });
+    }
+    Ok((map, described))
 }
 
 /// Decode the type-level array lengths and pointer targets used by LLVM.
@@ -188,21 +226,29 @@ fn typed(btf: &Btf<'_>, variable: btf::Variable<'_>) -> Result<Map, Error> {
         .ty
         .aggregate()
         .ok_or(Error::Invalid("BTF map type"))?;
-    if definition.is_union()
-        || definition.size_bytes() != variable.size
-        || definition.members().len() > 8
-    {
+    if definition.size_bytes() != variable.size {
         return Err(Error::Invalid("BTF map structure"));
     }
-    let mut layout = Layout {
-        kind: 0,
-        key_size: 0,
-        value_size: 0,
-        max_entries: 0,
-        flags: 0,
-    };
-    let mut types = [0; 2];
-    let mut pin_by_name = false;
+    typed_fields(btf, definition, true)
+}
+
+/// Decode one structure of a `.maps` variable. Only the `outer` one can
+/// describe the maps inside it.
+fn typed_fields(btf: &Btf<'_>, definition: btf::Aggregate<'_>, outer: bool) -> Result<Map, Error> {
+    if definition.is_union() || definition.members().len() > 9 {
+        return Err(Error::Invalid("BTF map structure"));
+    }
+    let mut map = Map::new(
+        Layout {
+            kind: 0,
+            key_size: 0,
+            value_size: 0,
+            max_entries: 0,
+            flags: 0,
+        },
+        MapSection::BtfMaps,
+    );
+    let layout = &mut map.layout;
     let mut seen = BTreeSet::new();
     for member in definition.members() {
         let member = member?;
@@ -215,24 +261,40 @@ fn typed(btf: &Btf<'_>, variable: btf::Variable<'_>) -> Result<Map, Error> {
         if !seen.insert(field) {
             return Err(Error::Invalid("duplicate BTF map field"));
         }
+        if name == b"values" && outer {
+            let value = member.ty().array()?.0.pointee()?;
+            let definition = value
+                .aggregate()
+                .ok_or_else(|| Error::Unsupported("BTF map values".into()))?;
+            let inner = typed_fields(btf, definition, false)?;
+            if inner.layout.kind == 0 || inner.pin_by_name {
+                return Err(Error::Invalid("map inside a map"));
+            }
+            map.inner = Some(Inner {
+                layout: inner.layout,
+                extra: inner.extra,
+            });
+            continue;
+        }
         let ty = member.ty().pointee()?;
         match name {
             b"key" => {
                 layout.key_size = ty.size_bytes()?;
-                types[0] = ty.id();
+                map.types[0] = ty.id();
             }
             b"value" => {
                 layout.value_size = ty.size_bytes()?;
-                types[1] = ty.id();
+                map.types[1] = ty.id();
             }
             b"key_size" => layout.key_size = ty.array()?.1,
             b"value_size" => layout.value_size = ty.array()?.1,
             b"type" => layout.kind = ty.array()?.1,
             b"max_entries" => layout.max_entries = ty.array()?.1,
             b"map_flags" => layout.flags = ty.array()?.1,
+            b"map_extra" => map.extra = ty.array()?.1.into(),
             b"pinning" => match ty.array()?.1 {
                 0 => {}
-                1 => pin_by_name = true,
+                1 => map.pin_by_name = true,
                 _ => return Err(Error::Unsupported("BTF map pinning mode".into())),
             },
             _ => {
@@ -243,12 +305,7 @@ fn typed(btf: &Btf<'_>, variable: btf::Variable<'_>) -> Result<Map, Error> {
             }
         }
     }
-    Ok(Map {
-        layout,
-        section: MapSection::BtfMaps,
-        types,
-        pin_by_name,
-    })
+    Ok(map)
 }
 
 fn btf_maps(btf: &Btf<'_>) -> Result<BTreeMap<String, (Map, u32)>, Error> {
@@ -327,8 +384,8 @@ pub(super) fn read<'a>(elf: &Elf<'a>, btf: Option<&Btf<'_>>) -> Result<Parts<'a>
                     insert_map(
                         &mut parts.inventory,
                         name,
-                        Map {
-                            layout: Layout {
+                        Map::new(
+                            Layout {
                                 kind: 2,
                                 key_size: 4,
                                 value_size: u32::try_from(section.size())
@@ -340,10 +397,8 @@ pub(super) fn read<'a>(elf: &Elf<'a>, btf: Option<&Btf<'_>>) -> Result<Parts<'a>
                                     0
                                 },
                             },
-                            section: origin,
-                            types: [0; 2],
-                            pin_by_name: false,
-                        },
+                            origin,
+                        ),
                     )?;
                 }
             }
@@ -383,13 +438,17 @@ fn read_symbols<'a>(
                 return Err(Error::Ambiguous(name.into()));
             }
             let map = match section_name {
-                "maps" => legacy(
-                    section
+                "maps" => {
+                    let bytes = section
                         .data()?
                         .get(start as usize..end as usize)
-                        .ok_or(Error::Invalid("missing map definition"))?,
-                    elf.is_little_endian(),
-                )?,
+                        .ok_or(Error::Invalid("missing map definition"))?;
+                    let (map, undescribed) = definition(bytes, elf.is_little_endian())?;
+                    if undescribed {
+                        parts.undescribed.push(name);
+                    }
+                    map
+                }
                 ".maps" => {
                     let (map, width) = typed
                         .remove(name)
@@ -448,4 +507,84 @@ fn read_symbols<'a>(
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const HASH: [u32; 5] = [1, 4, 8, 16, 2];
+
+    /// Decode words of either byte order, which must not matter.
+    fn decode(words: &[u32]) -> Result<(Map, bool), Error> {
+        let little: Vec<_> = words.iter().flat_map(|word| word.to_le_bytes()).collect();
+        let big: Vec<_> = words.iter().flat_map(|word| word.to_be_bytes()).collect();
+        let map = definition(&little, true);
+        assert_eq!(map.as_ref().ok(), definition(&big, false).as_ref().ok());
+        map
+    }
+
+    fn extended(extra: [u32; 2], types: u32, inner: &[u32]) -> Vec<u32> {
+        let rest = [record::MARK, extra[0], extra[1], types];
+        [&HASH[..], &rest, inner].concat()
+    }
+
+    #[test]
+    fn a_plain_definition_has_an_optional_zero_id_and_pinning() {
+        for (rest, pinned) in [
+            (&[][..], false),
+            (&[0], false),
+            (&[0, 0], false),
+            (&[0, 1], true),
+        ] {
+            let (map, undescribed) = decode(&[&HASH[..], rest].concat()).unwrap();
+            assert_eq!((map.pin_by_name, undescribed), (pinned, false));
+            assert_eq!((map.extra, map.inner), (0, None));
+            assert_eq!((map.layout.kind, map.layout.max_entries), (1, 16));
+            assert_eq!(map.layout.flags, 2);
+        }
+        for rest in [&[1][..], &[0, 2], &[0, 0, 0], &[record::MARK ^ 1]] {
+            assert!(decode(&[&HASH[..], rest].concat()).is_err(), "{rest:?}");
+        }
+        assert!(decode(&HASH[..4]).is_err());
+        assert!(definition(&[0; 21], true).is_err());
+        assert!(definition(&[], true).is_err());
+
+        // A hostile object cannot make this function call itself for long.
+        let level: Vec<u8> = [12, 4, 4, 1, 0, record::MARK, 0, 0, 0]
+            .iter()
+            .flat_map(|word| word.to_le_bytes())
+            .collect();
+        assert!(definition(&level.repeat(3), true).is_err());
+        assert!(definition(&level.repeat(100_000), true).is_err());
+    }
+
+    #[test]
+    fn a_marked_definition_carries_a_parameter_types_and_one_inner_map() {
+        let (map, undescribed) = decode(&extended([3, 1], 0, &[])).unwrap();
+        assert_eq!((map.extra, undescribed), (3 | 1 << 32, false));
+        assert_eq!(map.inner, None);
+        assert!(decode(&extended([0, 0], 1, &[])).unwrap().1);
+
+        let inner = |words: &[u32]| decode(&extended([0, 0], 0, words)).map(|(map, _)| map.inner);
+        let plain = inner(&HASH).unwrap().unwrap();
+        assert_eq!((plain.layout.value_size, plain.extra), (8, 0));
+        let bloom = inner(&extended([4, 0], 0, &[])).unwrap().unwrap();
+        assert_eq!(bloom.extra, 4);
+
+        // Every shorter form of a complete definition is damaged.
+        let complete = extended([0, 0], 0, &HASH);
+        for len in (6..complete.len()).filter(|&len| len != 9) {
+            assert!(decode(&complete[..len]).is_err(), "{len} words");
+        }
+        assert!(decode(&extended([0, 0], 2, &[])).is_err());
+        for bad in [
+            &extended([0, 0], 1, &[])[..],
+            &extended([0, 0], 0, &HASH),
+            &[0, 4, 8, 16, 0],
+            &[1, 4, 8, 16, 0, 0, 1],
+        ] {
+            assert!(inner(bad).is_err(), "{bad:?}");
+        }
+    }
 }

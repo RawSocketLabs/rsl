@@ -30,6 +30,8 @@ mod socket;
 #[cfg(any(target_arch = "bpf", doc))]
 mod tracing;
 #[cfg(any(target_arch = "bpf", doc))]
+pub(super) use packet::decided;
+#[cfg(any(target_arch = "bpf", doc))]
 pub use packet::{Checksum, Covered, Direction, Layer, NextHop, RouteQuery};
 #[cfg(any(target_arch = "bpf", doc))]
 pub use socket::HeldSock;

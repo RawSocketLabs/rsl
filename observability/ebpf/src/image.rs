@@ -468,7 +468,8 @@ impl<'data> Image<'data> {
                 Value::U64(v) => dest.copy_from_slice(&v.to_ne_bytes()),
             }
         }
-        let metadata = metadata::prepare(&self.elf, types.as_ref(), &parts, target)?;
+        let mut metadata = metadata::prepare(&self.elf, types.as_ref(), &parts, target)?;
+        metadata.describe(&mut parts)?;
         let programs = link::link(&self.elf, &parts, &metadata.functions, metadata.core)?;
         Ok(Prepared {
             bytes: self.bytes,
@@ -617,6 +618,38 @@ pub struct Map {
 
     /// The declaration requests persistent storage. Supply an explicit path.
     pub pin_by_name: bool,
+
+    /// Parameter of the kind, such as the number of hash functions of a
+    /// Bloom filter. Zero for most kinds.
+    pub extra: u64,
+
+    /// What each value of a map of maps looks like.
+    pub inner: Option<Inner>,
+}
+
+impl Map {
+    /// Declare a map with a layout alone.
+    pub(crate) const fn new(layout: Layout, section: MapSection) -> Self {
+        Self {
+            layout,
+            section,
+            types: [0; 2],
+            pin_by_name: false,
+            extra: 0,
+            inner: None,
+        }
+    }
+}
+
+/// The maps that a map of maps can hold. Linux requires each of them to
+/// have the same creation parameters.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Inner {
+    /// Creation parameters.
+    pub layout: Layout,
+
+    /// Parameter of the kind, as for [`Map::extra`].
+    pub extra: u64,
 }
 
 /// Ordered declarations. Remove each expected entry when auditing a

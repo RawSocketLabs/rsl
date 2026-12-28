@@ -55,7 +55,8 @@ pub enum Counter {
 }
 
 impl Counter {
-    fn code(self) -> (u32, u64) {
+    /// Type and configuration of `perf_event_attr`.
+    pub(crate) fn code(self) -> (u32, u64) {
         match self {
             Self::TaskClock => (1, 1),
             Self::CpuClock => (1, 0),

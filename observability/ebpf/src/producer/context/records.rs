@@ -256,7 +256,7 @@ macro_rules! record {
             #[cfg(any(target_arch = "bpf", doc))]
             #[allow(dead_code)]
             #[inline(always)]
-            pub(super) const fn handle(&self) -> *mut core::ffi::c_void {
+            pub(in crate::producer) const fn handle(&self) -> *mut core::ffi::c_void {
                 self.pointer.cast_mut().cast()
             }
 

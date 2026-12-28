@@ -39,6 +39,93 @@ pub struct Layout {
     pub flags: u32,
 }
 
+/// The first `bits` bits of an address, the key of a prefix map.
+///
+/// ```
+/// use rsl_ebpf::maps::Prefix;
+///
+/// let home = Prefix::new(16, [192, 168, 0, 0]);
+/// assert_eq!(home.bits(), 16);
+/// ```
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[repr(C)]
+pub struct Prefix<const N: usize> {
+    /// Length in bits. Linux aligns the key by itself, and an array of bytes
+    /// leaves no padding for any `N`.
+    bits: [u8; 4],
+
+    /// The address, first byte first.
+    address: [u8; N],
+}
+
+// SAFETY: Both fields are arrays of bytes, so nothing is padded and any bytes
+// are valid. The attribute fixes their order.
+unsafe impl<const N: usize> crate::Plain for Prefix<N> {}
+
+impl<const N: usize> Prefix<N> {
+    /// Name a prefix, or a complete address to look up with all its bits.
+    /// Linux refuses a length beyond the address and ignores the bits of the
+    /// address behind the prefix.
+    #[inline]
+    #[must_use]
+    pub const fn new(bits: u32, address: [u8; N]) -> Self {
+        Self {
+            bits: bits.to_ne_bytes(),
+            address,
+        }
+    }
+
+    /// A complete address, to look up the longest prefix that matches it.
+    #[allow(clippy::cast_possible_truncation)]
+    #[inline]
+    #[must_use]
+    pub const fn address(address: [u8; N]) -> Self {
+        Self::new(N as u32 * 8, address)
+    }
+
+    /// Length in bits.
+    #[inline]
+    #[must_use]
+    pub const fn bits(&self) -> u32 {
+        u32::from_ne_bytes(self.bits)
+    }
+
+    /// The bytes of the address.
+    #[inline]
+    #[must_use]
+    pub const fn bytes(&self) -> [u8; N] {
+        self.address
+    }
+}
+
+/// The words of a map that a producer declares in its `maps` section.
+///
+/// A plain declaration is the five words of [`Layout`], as other loaders know
+/// it. Some kinds need more. Their longer form has a mark where the older form
+/// has an ID that is always zero, so another loader refuses it.
+pub(crate) mod record {
+    /// Bytes of a plain declaration.
+    #[cfg(feature = "elf")]
+    pub(crate) const PLAIN: usize = 20;
+
+    /// Bytes of the longer form. A map of maps has the declaration of its
+    /// inner maps behind it.
+    #[cfg(feature = "elf")]
+    pub(crate) const EXTENDED: usize = 36;
+
+    /// Word with the mark. The next two are the parameter of the kind, low
+    /// half first, and the last one says how to describe key and value.
+    #[cfg(feature = "elf")]
+    pub(crate) const MARK_WORD: usize = 5;
+
+    /// Marks the longer form, version one.
+    pub(crate) const MARK: u32 = 0x4c53_5201;
+
+    /// Describe the key as an `int` and the value as bytes. Zero stands for
+    /// no description.
+    pub(crate) const BYTES: u32 = 1;
+}
+
 /// How to check the capacity of a map retained across reloads.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub enum Capacity {

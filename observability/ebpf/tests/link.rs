@@ -320,13 +320,24 @@ fn typed_map(last: &str, symbol: Option<u64>) -> Vec<u8> {
         ("type", 6, 0),
         ("key", 3, 64),
         ("value", 4, 128),
-        (last, 8, 192),
+        (last, if last == "values" { 14 } else { 8 }, 192),
     ] {
         types.extend(words(&[name(field), id, bit]));
     }
     types.extend(words(&[name("VALUES"), 14 << 24, 9, 1]));
     // LLVM has left both the section size and variable offset at zero.
     types.extend(words(&[name(".maps"), (15 << 24) | 1, 0, 10, 0, 32]));
+    // IDs 12 to 14 are an inner map and an empty array of pointers to it.
+    types.extend(words(&[0, (4 << 24) | 4, 32]));
+    for (field, id, bit) in [
+        ("type", 6, 0),
+        ("key", 4, 64),
+        ("value", 3, 128),
+        ("map_extra", 8, 192),
+    ] {
+        types.extend(words(&[name(field), id, bit]));
+    }
+    types.extend(words(&[0, 2 << 24, 12, 0, 3 << 24, 0, 13, 1, 0]));
     let len = u32::try_from(types.len()).unwrap();
     let mut raw = [0xeb9fu16.to_ne_bytes(), [1, 0]].concat();
     raw.extend(words(&[
@@ -370,6 +381,27 @@ fn typed_maps_keep_ids_and_relocate_the_datasec_offset_only_in_the_plan() {
     };
     assert_eq!(offset(&image.btf().unwrap().unwrap()), 0);
     assert_eq!(offset(&Btf::parse(plan.btf_bytes().unwrap()).unwrap()), 8);
+}
+
+#[test]
+fn typed_maps_carry_a_parameter_and_the_shape_of_inner_maps() {
+    let map = |field| {
+        let bytes = typed_map(field, Some(32));
+        Image::parse(&bytes).unwrap().inventory().unwrap().maps["VALUES"]
+    };
+    assert_eq!((map("map_extra").extra, map("map_extra").inner), (16, None));
+    let inner = map("values").inner.unwrap();
+    assert_eq!(inner.extra, 16);
+    assert_eq!(
+        inner.layout,
+        rsl_ebpf::maps::Layout {
+            kind: 2,
+            key_size: 8,
+            value_size: 4,
+            max_entries: 0,
+            flags: 0,
+        }
+    );
 }
 
 #[test]

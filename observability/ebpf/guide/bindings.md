@@ -266,6 +266,7 @@ license of a program which ones it can call.
 | `#[map]` with `HashMap<K, V>` | State kept between events |
 | `#[map]` with `Ring<T>` | One type of event, sent to the host |
 | `#[map]` with `StackTrace<DEPTH>` | Call chains |
+| `#[map]` with any [other kind of map](maps.md#find-the-right-map) | Arrays, queues, storage on a socket or thread, redirects and more |
 | `#[global]` with `Global<u32>`, `Global<u64>` or `ThreadFilter` | A value which the host sets before loading |
 
 Keys, values and events must be `Plain`. Integers and arrays of them
@@ -323,10 +324,9 @@ Do not include a leading `::`. An invalid path is rejected.
   setters. The arguments carry unsigned bits of the declared width.
   For hand-written exports, ensure the producer accepts the chosen
   bits. ELF symbol sizes cannot express a Rust validity invariant.
-- Explicit object maps get accessors. Arrays and ordinary or LRU hashes
-  use fixed-size byte arrays for values and hash keys up to 4,096 bytes.
-  The generator also recognizes program tables, 64-bit per-CPU counters,
-  rings and stack traces. Other layouts get a checked `MapData` handle.
+- Explicit object maps get accessors with the [handle for their kind](maps.md#find-the-right-map).
+  Keys and values up to 4,096 bytes are byte arrays there. `typed()` turns
+  them into your types. Other layouts get a checked `MapData` handle.
   That handle supports byte operations only for [certain kinds](../DESIGN.md).
 - Names become lowercase ASCII suffixes. Punctuation separates words,
   so `A-B` and `a_b` would both produce `take_a_b`. The generator rejects

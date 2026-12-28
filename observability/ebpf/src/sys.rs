@@ -186,15 +186,25 @@ pub(crate) fn by_id(id: u32) -> io::Result<OwnedFd> {
     unsafe { attr.open(13) }
 }
 
-pub(crate) fn create(name: &str, map: Map, btf: Option<&OwnedFd>) -> io::Result<OwnedFd> {
-    let mut attr = Buffer([0; 64]);
+/// A map of maps takes a map of its inner layout as an example.
+pub(crate) fn create(
+    name: &str,
+    map: Map,
+    btf: Option<&OwnedFd>,
+    inner: Option<BorrowedFd<'_>>,
+) -> io::Result<OwnedFd> {
+    let mut attr = Buffer([0; 72]);
     let layout = map.layout;
     attr.put(0, layout.kind);
     attr.put(4, layout.key_size);
     attr.put(8, layout.value_size);
     attr.put(12, layout.max_entries);
     attr.put(16, layout.flags);
+    if let Some(inner) = inner {
+        attr.fd(20, inner);
+    }
     attr.name(28, name);
+    attr.put64(64, map.extra);
     if map.types != [0; 2] {
         attr.fd(
             48,
@@ -220,7 +230,10 @@ pub(crate) fn freeze(fd: BorrowedFd<'_>) -> io::Result<()> {
 fn element(fd: BorrowedFd<'_>, key: &[u8]) -> Buffer<32> {
     let mut attr = Buffer([0; 32]);
     attr.fd(0, fd);
-    attr.put64(8, key.as_ptr() as u64);
+    // A map without keys takes no address, not even one of nothing.
+    if !key.is_empty() {
+        attr.put64(8, key.as_ptr() as u64);
+    }
     attr
 }
 
@@ -255,6 +268,19 @@ pub(crate) unsafe fn lookup(
     unsafe { attr.call(1) }.map(|_| ())
 }
 
+/// Copy and remove a value.
+///
+/// # Safety
+/// The key and output must match this map's actual kernel widths, as for
+/// [`lookup`] with zero flags.
+pub(crate) unsafe fn take(fd: BorrowedFd<'_>, key: &[u8], out: &mut [u8]) -> io::Result<()> {
+    let mut attr = element(fd, key);
+    attr.put64(16, out.as_mut_ptr() as u64);
+
+    // SAFETY: BPF_MAP_LOOKUP_AND_DELETE_ELEM uses the checked buffers.
+    unsafe { attr.call(21) }.map(|_| ())
+}
+
 /// # Safety
 /// Both slices must match the map's actual kernel ABI, including any
 /// special map-specific value representation.
@@ -273,7 +299,7 @@ pub(crate) unsafe fn update(
 }
 
 /// # Safety
-/// This must be a hash, LRU hash or stack trace map. Both the optional
+/// This must be a hash, prefix, storage or stack trace map. Both the optional
 /// input and the output must match this descriptor's kernel key width.
 pub(crate) unsafe fn next_key(
     fd: BorrowedFd<'_>,
@@ -409,6 +435,12 @@ pub(crate) enum Event<'a> {
     /// An overflow of a hardware or software counter.
     Sample(crate::program::Sampling),
 
+    /// Room for the events that a program sends on one CPU.
+    Output(u32),
+
+    /// A counter for everything that runs on one CPU.
+    Count(crate::program::Counter, u32),
+
     /// Tracefs event ID, on CPU zero.
     Tracepoint(u32),
 
@@ -470,6 +502,17 @@ impl Event<'_> {
                 let (thread, cpu) = sampling.scope().perf();
                 return (event, thread, cpu);
             }
+            Self::Count(counter, cpu) => {
+                let (kind, config) = counter.code();
+                event.put(0, kind);
+                event.put64(8, config);
+                return (event, -1, signed(cpu));
+            }
+            Self::Output(cpu) => {
+                event.put(0, 1); // PERF_TYPE_SOFTWARE
+                event.put64(8, 10); // PERF_COUNT_SW_BPF_OUTPUT
+                scope = (-1, signed(cpu));
+            }
             Self::Tracepoint(id) => {
                 event.put(0, 2);
                 event.put64(8, u64::from(id));
@@ -506,13 +549,13 @@ impl Event<'_> {
     }
 }
 
-/// Open a perf event and retain it through a BPF link.
-pub(crate) fn perf(fd: BorrowedFd<'_>, source: &Event<'_>, cookie: u64) -> io::Result<OwnedFd> {
+/// Open a perf event.
+pub(crate) fn perf_event(source: &Event<'_>) -> io::Result<OwnedFd> {
     let (mut event, pid, cpu) = source.encode();
 
     // SAFETY: perf_event_open reads at most the advertised prefix and
     // optional symbol/path borrowed from source. Success returns a fresh FD.
-    let perf = unsafe {
+    unsafe {
         let raw = libc::syscall(
             libc::SYS_perf_event_open,
             event.0.as_mut_ptr(),
@@ -521,8 +564,13 @@ pub(crate) fn perf(fd: BorrowedFd<'_>, source: &Event<'_>, cookie: u64) -> io::R
             -1i32,
             8u32,
         );
-        OwnedFd::from_raw_fd(syscall_result(raw)?)
-    };
+        Ok(OwnedFd::from_raw_fd(syscall_result(raw)?))
+    }
+}
+
+/// Open a perf event and retain it through a BPF link.
+pub(crate) fn perf(fd: BorrowedFd<'_>, source: &Event<'_>, cookie: u64) -> io::Result<OwnedFd> {
+    let perf = perf_event(source)?;
 
     // The link keeps the event. Our own descriptor can close either way.
     let target = link::Target::Descriptor(perf.as_fd());

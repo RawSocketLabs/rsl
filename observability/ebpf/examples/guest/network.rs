@@ -209,7 +209,7 @@ fn dissect(app: &mut App, loopback: NonZeroU32) -> Result<()> {
 }
 
 /// A UDP socket that shares its port.
-fn shared(port: u16) -> Result<UdpSocket> {
+pub(super) fn shared(port: u16) -> Result<UdpSocket> {
     // SAFETY: These calls take no pointers other than the live option and
     // address values, whose sizes match.
     unsafe {
@@ -374,7 +374,7 @@ fn streams(app: &mut App) -> Result<()> {
 }
 
 /// Send the test frame out of an interface.
-fn send(index: NonZeroU32) -> Result<()> {
+pub(super) fn send(index: NonZeroU32) -> Result<()> {
     let frame = synthetic();
 
     // SAFETY: The address and the frame are live for the call and their

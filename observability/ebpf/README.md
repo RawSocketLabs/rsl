@@ -122,6 +122,17 @@ unrecognized entries in a closed object contract. These hooks changed.
 |---|---|
 | `Hook::FEntry(name, &btf)`, `Hook::FExit(name, &btf)` | `Hook::Function(name, &btf)`. The section says which of the two it is. |
 
+The host's `HashMap` and `Array` now take types instead of widths.
+
+| Before | Now |
+|---|---|
+| `HashMap<4, 8>`, `Array<8>` | `HashMap<[u8; 4], [u8; 8]>`, `Array<[u8; 8]>`, or your own types such as `HashMap<u32, u64>` |
+| `map.update(&key.to_ne_bytes(), …)` | `map.update(&key, …)` with `HashMap<u32, u64>` |
+
+Generated bindings used to return `MapData` for most other kinds of map. They
+now return a typed handle such as `Queue`, `PerCpuHashMap` or `Descriptors`.
+Its `map()` method gives the `MapData`.
+
 In a 0.2 producer, state the key, value and event types: `HashMap<8, 8>`
 becomes `HashMap<u64, u64>` and `Ring` becomes `Ring<T>`. Call `send` with a
 `T` instead of `output` with bytes. Replace hand-written sections with the
@@ -357,7 +368,7 @@ The runner uses only loopback inside the VM. It checks UDP socket filters,
 generic XDP, TCX chaining and cgroup v2 ingress and egress. Use
 [`--packet-bench`](benches/README.md#loopback-datagrams) for paired measurements.
 
-Four more options prove the remaining hooks and the kernel's helpers, each with a Rust producer
+Five more options prove the remaining hooks and the kernel's helpers, each with a Rust producer
 and a host half beside it.
 
 | Option | Covers |
@@ -365,6 +376,7 @@ and a host half beside it.
 | `--functions` | Function, multi-function and session probes, security hooks, iterators, modules, programs observing programs, infrared ([host](examples/guest/functions.rs), [kernel](examples/latency/kernel/src/bin/functions.rs)) |
 | `--groups` | Every cgroup hook, with order, revision, update and detach ([host](examples/guest/groups.rs), [kernel](examples/latency/kernel/src/bin/groups.rs)) |
 | `--helpers` | The safe functions over kernel helpers, on real packets, sockets and threads ([host](examples/guest/helpers.rs), [kernel](examples/latency/kernel/src/bin/helpers.rs)) |
+| `--maps` | Every kind of map, filled by one side and read by the other, with live forwarding between interfaces, CPUs and sockets ([host](examples/guest/maps.rs), [kernel](examples/latency/kernel/src/bin/maps.rs)) |
 | `--network` | Socket maps, socket lookup, `SO_REUSEPORT`, flow dissector, netfilter, TCX order, netkit, routes and XDP buffers ([host](examples/guest/network.rs), [kernel](examples/latency/kernel/src/bin/network.rs)) |
 
 They need kernel modules for a virtual infrared receiver, a virtual

@@ -22,7 +22,7 @@ fn only_exposed_declarations_get_methods_and_the_runtime_path_is_explicit() {
     assert!(code.contains("fn set_sample<'a>"));
     assert!(code.contains("value: u64"));
     assert!(code.contains("fn take_config("));
-    assert!(code.contains("::rsl::ebpf::loader::Array<8>"));
+    assert!(code.contains("::rsl::ebpf::loader::Array<[u8; 8]>"));
     assert_eq!(code.matches("fn take_").count(), 1);
     assert_eq!(code.matches("fn install_").count(), 2);
     assert!(code.contains("TracePoint { category, event }"));
@@ -67,7 +67,7 @@ fn an_observer_sets_every_global_and_only_asks_for_missing_targets() {
         .unwrap();
     assert!(code.contains("pub struct Config {\n    /// Global \"SAMPLE\". The program's own value is 0.\n    pub sample: u64,"));
     assert!(code.contains("self::globals::set_sample(&mut globals, config.sample)"));
-    assert!(code.contains("pub config: ::rsl::ebpf::loader::Array<8>"));
+    assert!(code.contains("pub config: ::rsl::ebpf::loader::Array<[u8; 8]>"));
 
     // The fixture's section is tp/test/event.
     assert!(code.contains("TracePoint { category: \"test\", event: \"event\" }"));
@@ -307,14 +307,24 @@ fn map_accessors_keep_exact_widths_and_avoid_large_stack_allocations() {
     let mut file = Object::new(BinaryFormat::Elf, Architecture::Bpf, Endianness::default());
     section(&mut file, "license", SectionKind::ReadOnlyData, b"GPL\0");
     let declarations = [
-        ("keyed", [1, 3, 5, 16, 0], "HashMap<3, 5>"),
-        ("recent", [9, 16, 4, 8, 0], "HashMap<16, 4>"),
+        ("keyed", [1, 3, 5, 16, 0], "HashMap<[u8; 3], [u8; 5]>"),
+        ("recent", [9, 16, 4, 8, 0], "HashMap<[u8; 16], [u8; 4]>"),
         ("dispatch", [3, 4, 4, 8, 0], "ProgramTable"),
         ("counts", [6, 4, 8, 5, 8], "PerCpuCounters"),
         ("frames", [7, 4, 256, 256, 0], "StackTraces"),
         ("events", [27, 0, 0, 4096, 0], "RingMap"),
         ("large", [2, 4, 4097, 4, 0], "MapData"),
-        ("other", [5, 4, 4, 64, 0], "MapData"),
+        ("samples", [4, 4, 4, 0, 0], "PerfArray"),
+        ("split", [5, 4, 4, 64, 0], "PerCpuHashMap<[u8; 4], [u8; 4]>"),
+        ("parts", [6, 4, 12, 5, 0], "PerCpuArray<[u8; 12]>"),
+        ("groups", [8, 4, 4, 5, 0], "Descriptors<u32>"),
+        ("shards", [13, 6, 4, 5, 0], "Descriptors<[u8; 6]>"),
+        ("ports", [14, 4, 8, 5, 0], "DeviceMap"),
+        ("cpus", [16, 4, 8, 5, 0], "CpuMap"),
+        ("queue", [22, 0, 8, 5, 0], "Queue<[u8; 8]>"),
+        ("owned", [29, 4, 8, 0, 1], "Storage<[u8; 8]>"),
+        ("seen", [30, 0, 8, 5, 0], "BloomFilter<[u8; 8]>"),
+        ("other", [33, 0, 0, 5, 0], "MapData"),
     ];
     let contents: Vec<_> = declarations
         .iter()

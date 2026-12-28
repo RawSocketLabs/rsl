@@ -77,7 +77,7 @@ functions!(addresses UProbe URetProbe UProbeSession);
 impl<Kind> Context<'_, Kind> {
     /// The context as the helpers declare it.
     #[inline(always)]
-    pub(super) const fn handle(&self) -> *mut c_void {
+    pub(in crate::producer) const fn handle(&self) -> *mut c_void {
         self.pointer.cast_mut().cast()
     }
 }

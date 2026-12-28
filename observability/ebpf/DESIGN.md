@@ -241,9 +241,15 @@ does not preserve the access restriction of its creator's descriptor.
 
 | Map | API and guarantees |
 |---|---|
-| Hash, LRU hash | `HashMap<K, V>` takes fixed-size byte arrays. `MapData::lookup`, `update`, `delete`, `next_key` check slice widths at runtime. `Update::{Any, Insert, Replace}` retains existence semantics. |
-| Array | Byte lookup and update or `Array<N>` with four-byte indices and exact values. `mapping::Array::from_map` checks geometry for mmap. Synchronization of raw views is the caller's responsibility. |
+| Hash, LRU hash, resizable hash, prefix trie | `HashMap<K, V>` takes `Plain` types and checks their widths. `take` reads and deletes in one step, which a trie does not offer. `MapData::lookup`, `update`, `delete`, `next_key` check slice widths at runtime. `Update::{Any, Insert, Replace}` retains existence semantics. |
+| Array | Byte lookup and update or `Array<V>` with four-byte indices and exact values. `mapping::Array::from_map` checks geometry for mmap. Synchronization of raw views is the caller's responsibility. |
 | Per-CPU array | `PerCpuCounters::get` selects one CPU. `read` fills a slice in `cpus()` order. `counter` sums all possible CPUs with saturation, including offline CPUs. Values can change during a copy. |
+| Other per-CPU maps | `PerCpuArray<V>` and `PerCpuHashMap<K, V>` take and return one value for each possible CPU, in `cpus()` order. |
+| Queue, stack, Bloom filter | `Queue<T>` and `BloomFilter<T>`. `pop` and `peek` return `None` for an empty queue. |
+| Maps of maps, sockets, cgroups | `Descriptors<K>` stores a descriptor and reads back the ID or cookie that Linux shows for it. |
+| Devices, CPUs | `DeviceMap` and `CpuMap` take an optional second XDP program, which must be loaded. |
+| Storage on a socket, inode, thread or cgroup | `Storage<V>` is keyed by an open descriptor of the owner: a socket, a file, a pidfd or a cgroup directory. |
+| Perf event array | `PerfArray::events` opens one buffer for each online CPU. Events of one CPU keep their order. `lost` counts dropped events once Linux reports them, with the next event that finds room. Dropping the reader empties the map. One handle can be filled once at a time. |
 | Program array | `ProgramTable::set` takes a verified program descriptor. `program_id` reads a kernel ID and `clear` removes a target. |
 | Ring buffer | `RingMap` rejects overwrite mode. `reader` requires exclusive ownership of consumption across all handles and pins. |
 | Stack trace | `StackTraces` checks key and value sizes, read access and the build-ID flag. `read` returns borrowed frames in a caller-provided buffer. Enumerate with `next_id` and delete only after draining. |

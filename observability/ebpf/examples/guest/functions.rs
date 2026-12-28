@@ -25,7 +25,7 @@ const TESTS: [&str; 2] = ["bpf_fentry_test1", "bpf_fentry_test2"];
 /// What the programs noted.
 pub(super) struct Notes {
     calls: PerCpuCounters,
-    last: HashMap<4, 8>,
+    last: HashMap<[u8; 4], [u8; 8]>,
 }
 
 impl Notes {

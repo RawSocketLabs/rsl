@@ -26,45 +26,14 @@ use rsl_ebpf::{Text, print, seq_print};
 #[path = "../notes.rs"]
 mod notes;
 
+#[macro_use]
+#[path = "../checks.rs"]
+mod checks;
+
+use checks::{Checked, done};
 use notes::note;
 
 rsl_ebpf::object!(license: "GPL");
-
-/// The first failure of a program.
-type Checked = Result<(), u64>;
-
-/// Get the value of an option. Comparing the whole option instead lets LLVM
-/// read the missing value, which the verifier refuses.
-macro_rules! some {
-    ($option:expr) => {
-        match $option {
-            Some(value) => value,
-            None => return Err(line!().into()),
-        }
-    };
-}
-
-macro_rules! check {
-    ($condition:expr) => {
-        if !$condition {
-            return Err(line!().into());
-        }
-    };
-}
-
-/// Get the value of a helper's result.
-macro_rules! good {
-    ($result:expr) => {
-        match $result {
-            Ok(value) => value,
-            Err(code) => return Err(u64::from(line!()) | code.cast_unsigned() << 32),
-        }
-    };
-}
-
-fn done(slot: u32, checked: Checked) {
-    note(slot, checked.err().unwrap_or(0));
-}
 
 const LOOPBACK: u32 = 1;
 const LOCAL: Ipv4Addr = Ipv4Addr::LOCALHOST;

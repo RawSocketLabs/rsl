@@ -11,6 +11,8 @@ mod groups;
 mod helpers;
 mod ledger;
 #[cfg(target_arch = "x86_64")]
+mod maps;
+#[cfg(target_arch = "x86_64")]
 mod network;
 mod packets;
 mod profile;
@@ -110,6 +112,7 @@ fn run() -> Result<()> {
         ("/groups.o", groups::run),
         ("/network.o", network::run),
         ("/helpers.o", helpers::run),
+        ("/maps.o", maps::run),
     ] {
         if Path::new(object).try_exists()? {
             run()?;

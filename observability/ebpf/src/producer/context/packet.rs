@@ -24,7 +24,7 @@ pub enum Direction {
 
 impl Direction {
     #[inline(always)]
-    const fn flags(self) -> u64 {
+    pub(in crate::producer) const fn flags(self) -> u64 {
         match self {
             Self::Ingress => 1,
             Self::Egress => 0,
@@ -638,7 +638,7 @@ impl Context<'_, Xdp> {
 /// The helpers that redirect return what the program should return.
 #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
 #[inline(always)]
-const fn decided<Kind>(code: i64) -> Verdict<Kind> {
+pub(in crate::producer) const fn decided<Kind>(code: i64) -> Verdict<Kind> {
     Verdict::from_code(code as u32)
 }
 
