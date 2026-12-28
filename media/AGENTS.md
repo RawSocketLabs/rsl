@@ -1,7 +1,7 @@
 # media
 
 Containers and codecs for audio and video. So far it has the shared types, reads and copies Matroska
-and MP4, describes files of either, and makes new files from parts of them.
+and MP4, describes files of either, makes new files from parts of them, and decodes FLAC.
 
 > Canonical agent-guidance file; `CLAUDE.md` is a symlink to it. The workspace root
 > [`AGENTS.md`](../AGENTS.md) also applies.
@@ -22,6 +22,11 @@ and MP4, describes files of either, and makes new files from parts of them.
   fragment, which then gives its packets one by one. `Index` takes the packets of a new file, all before
   the first byte of it, and gives a `Plan`: how the file starts, and which bytes of the source follow.
   It writes no fragments yet, and copies only tracks of other MP4 and MOV files.
+- `codecs/flac/` (`media-flac`) — decodes FLAC (RFC 9639). A `Decoder` turns one frame into a `Block` of
+  samples, either from a packet that has to be all of it or from the start of a stream. `Setup` reads what
+  comes before the frames in a file, which Matroska's description of a track is too, and MP4's once `fLaC`
+  is put in front. It checks both checksums of a frame, and leaves to the caller the MD5 of all samples, gaps
+  between frames, and what to do if frames differ in rate or channels. `media` does not use it yet.
 - `media/` (`media`) — the library to use: `media::open` finds out what a file is and describes it the
   same way whichever container it is. It is where files are read and written, and it depends on the crates
   above. A `Selection` says what to take of a `Source`. For MP4, `Splice` works out which packets and edits
@@ -80,17 +85,22 @@ exactly the pieces asked for, and as a pipe, and expect the same events from eac
 walks the elements of written files with code of its own, not the crate's, and `index.rs` expects an `Index`
 to make the same Clusters as a `Writer`.
 
+`codecs/flac/tests/it` has the RFC's example files, clips that ffmpeg made, whose MD5 says what they have to
+decode to, and frames that `build.rs` writes bit by bit with checksums of its own. `random.rs` is an encoder
+that picks at random what a frame may hold.
+
 `media/tests/it` opens the small clips in `media/tests/clips`, as they are and with a few bytes changed;
 the README there says how they were made. Cuts are tested on files that `movie.rs` builds, whose samples hold
 their own number. A plain player there says which one is on at a time, in the source and in the new file.
 `remux.rs` builds WebM files, and compares the blocks of a copy with those of its source. `ranges.rs` does so
 for cuts of them, with blocks that hold their own number.
 
-Run: `cargo test -p media-types -p media-matroska -p media-isobmff -p media -p media-cli`. To add a clip, or to check the dumps, the
+Run: `cargo test -p media-types -p media-matroska -p media-isobmff -p media-flac -p media -p media-cli`. To add a clip, or to check the dumps, the
 reader and the writer on real files, with ffmpeg (NVENC), mkvmerge and mkvpropedit installed:
 
 ```sh
 media/scripts/corpus.sh "$TMPDIR/clips"        # build the clips and their dumps
+media/scripts/flaccheck.py "$TMPDIR/flac"      # what media-flac decodes must be what ffmpeg does
 media/scripts/crosscheck.py "$TMPDIR/clips"    # ffprobe, dump, readers, copies and rmedia must agree
 media/scripts/cutcheck.py "$TMPDIR/clips"      # what ffmpeg decodes of a cut must be what it does of the source
 media/scripts/cutcheck_matroska.py "$TMPDIR/clips"    # the same for Matroska and WebM

@@ -2309,6 +2309,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "media-flac"
+version = "0.1.0"
+dependencies = [
+ "md-5",
+ "proptest",
+]
+
+[[package]]
 name = "media-isobmff"
 version = "0.1.0"
 dependencies = [
