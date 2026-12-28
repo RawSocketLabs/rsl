@@ -213,7 +213,7 @@ impl Timeline {
             format,
             start,
             len: 0,
-            taken: format.samples_of(self.asked, start),
+            taken: start.samples_in(self.asked, format.rate),
         });
         Ok(())
     }
@@ -280,19 +280,6 @@ impl Format {
             channels: header.channels,
             bits: header.bits,
         }
-    }
-
-    /// Which samples of a run that starts then are in the time that is asked for. It goes to the nearest sample.
-    fn samples_of(self, asked: Option<(Duration, Option<Duration>)>, start: Exact) -> Range<u64> {
-        // What can't be counted is after everything else.
-        let sample = |time: Duration| {
-            let after = Exact::of_duration(time)?.minus(start)?;
-            let sample = after.ticks_of(Clock::per_second(self.rate))?;
-            Some(u64::try_from(sample).unwrap_or(0))
-        };
-        let (from, to) = asked.unwrap_or_default();
-        let from = sample(from).unwrap_or(u64::MAX);
-        from..to.and_then(sample).unwrap_or(u64::MAX).max(from)
     }
 }
 
