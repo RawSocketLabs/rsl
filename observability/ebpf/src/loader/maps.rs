@@ -1,0 +1,719 @@
+//! Map operations with kernel-checked widths and command-specific ABIs.
+
+use std::io;
+use std::os::fd::{AsFd, AsRawFd, BorrowedFd, OwnedFd, RawFd};
+use std::path::Path;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
+
+use crate::maps::{Layout, Spec};
+use crate::program::ProgramFd;
+use crate::sys::{self, invalid};
+
+/// Immutable properties of one live map descriptor.
+#[derive(Debug)]
+struct Handle {
+    /// Own the same descriptor used to determine the ABI.
+    fd: OwnedFd,
+
+    /// Kernel ID for the lifetime of this handle.
+    id: u32,
+
+    /// Kernel name, excluding the first NUL.
+    name: Vec<u8>,
+
+    /// Widths and flags reported by the kernel.
+    layout: Layout,
+}
+
+/// A shared, owned Linux map descriptor. Only ordinary hash, LRU hash
+/// and array maps support the byte operations on this type.
+#[derive(Clone, Debug)]
+pub struct MapData(Arc<Handle>);
+
+impl AsFd for MapData {
+    fn as_fd(&self) -> BorrowedFd<'_> {
+        self.0.fd.as_fd()
+    }
+}
+
+pub use crate::maps::Update;
+
+fn widths(layout: Layout, key: usize, value: usize) -> io::Result<()> {
+    if !matches!(layout.kind, 1 | 2 | 9)
+        || layout.key_size as usize != key
+        || layout.value_size as usize != value
+    {
+        return Err(invalid(
+            "expected hash or array with matching key and value widths",
+        ));
+    }
+    Ok(())
+}
+
+impl MapData {
+    pub(super) fn from_fd(fd: OwnedFd) -> io::Result<Self> {
+        let (info, _) = sys::info::<40>(fd.as_fd(), 40)?;
+        let flags = sys::map_flags(fd.as_fd(), info.word(20))?;
+        let name = info.0[24..40]
+            .split(|&b| b == 0)
+            .next()
+            .unwrap_or_default()
+            .to_owned();
+        Ok(Self(Arc::new(Handle {
+            fd,
+            id: info.word(4),
+            name,
+            layout: Layout {
+                kind: info.word(0),
+                key_size: info.word(8),
+                value_size: info.word(12),
+                max_entries: info.word(16),
+                flags,
+            },
+        })))
+    }
+
+    /// Linux ID while the map is alive.
+    #[must_use]
+    pub fn id(&self) -> u32 {
+        self.0.id
+    }
+
+    /// Physical kernel name and layout, including actual capacity. The
+    /// flags include the descriptor's current read/write restrictions.
+    #[must_use]
+    pub fn spec(&self) -> Spec<'_> {
+        Spec {
+            name: &self.0.name,
+            layout: self.0.layout,
+        }
+    }
+
+    /// Create a bpffs pin without replacing an existing path.
+    ///
+    /// # Errors
+    ///
+    /// Returns the kernel or path error.
+    pub fn pin(&self, path: impl AsRef<Path>) -> io::Result<()> {
+        sys::pin(self.as_fd(), path.as_ref())
+    }
+
+    /// Copy a single hash or array value. A missing key yields `NotFound`.
+    ///
+    /// # Errors
+    ///
+    /// Rejects unsupported map types, incorrect widths or a failed lookup.
+    pub fn lookup(&self, key: &[u8], value: &mut [u8]) -> io::Result<()> {
+        widths(self.0.layout, key.len(), value.len())?;
+
+        // SAFETY: Both widths and the ordinary map ABI were checked on this FD.
+        unsafe { sys::lookup(self.as_fd(), key, value, 0) }
+    }
+
+    /// Write a single hash or array value.
+    ///
+    /// # Errors
+    ///
+    /// Rejects unsupported map types, incorrect widths or a failed update.
+    pub fn update(&self, key: &[u8], value: &[u8], mode: Update) -> io::Result<()> {
+        widths(self.0.layout, key.len(), value.len())?;
+
+        // SAFETY: Exact key and value widths for a non-per-CPU ordinary map.
+        unsafe { sys::update(self.as_fd(), key, value, mode as u64) }
+    }
+
+    /// Copy the next hash key into `out`. Start with `None`. Returns
+    /// false at the end or for an empty map. Order is unspecified.
+    ///
+    /// A missing previous key restarts the walk. Serialize mutation or
+    /// bound the number of steps. Collect keys before deleting them.
+    ///
+    /// # Errors
+    ///
+    /// Rejects non-hash maps, incorrect key widths and kernel failures.
+    pub fn next_key(&self, previous: Option<&[u8]>, out: &mut [u8]) -> io::Result<bool> {
+        self.hash_key(out)?;
+        if let Some(key) = previous {
+            self.hash_key(key)?;
+        }
+
+        // SAFETY: Both key widths were checked against this hash map.
+        match unsafe { sys::next_key(self.as_fd(), previous, out) } {
+            Ok(()) => Ok(true),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(false),
+            Err(error) => Err(error),
+        }
+    }
+
+    fn hash_key(&self, key: &[u8]) -> io::Result<()> {
+        if !matches!(self.0.layout.kind, 1 | 9) || key.len() != self.0.layout.key_size as usize {
+            return Err(invalid("expected hash with matching key width"));
+        }
+        Ok(())
+    }
+
+    /// Remove an ordinary hash or LRU hash entry.
+    ///
+    /// # Errors
+    ///
+    /// Rejects other kinds, incorrect widths and kernel errors.
+    pub fn delete(&self, key: &[u8]) -> io::Result<()> {
+        self.hash_key(key)?;
+
+        // SAFETY: The hash's key width was checked above.
+        unsafe { sys::delete(self.as_fd(), key) }
+    }
+
+    fn array(&self, kind: u32, width: usize) -> io::Result<()> {
+        let layout = self.0.layout;
+        if layout.kind != kind || layout.key_size != 4 || layout.value_size as usize != width {
+            return Err(invalid("unexpected array type or width"));
+        }
+        Ok(())
+    }
+
+    fn index(&self, index: u32) -> io::Result<[u8; 4]> {
+        if index >= self.0.layout.max_entries {
+            return Err(invalid("array index out of bounds"));
+        }
+        Ok(index.to_ne_bytes())
+    }
+}
+
+/// Open the exact map behind a bpffs pin. Requires procfs for FD identity.
+///
+/// # Errors
+///
+/// Rejects non-map pins or an inaccessible descriptor.
+pub fn pinned_map(path: impl AsRef<Path>) -> io::Result<MapData> {
+    MapData::from_fd(sys::pinned_map(path.as_ref(), 0)?)
+}
+
+/// Open a pinned map and require the requested typed ABI.
+///
+/// # Errors
+///
+/// Rejects missing pins and incompatible maps.
+pub fn typed_pin<M: TryFrom<MapData, Error = io::Error>>(path: impl AsRef<Path>) -> io::Result<M> {
+    pinned_map(path)?.try_into()
+}
+
+/// Fixed-width byte keys and values in an ordinary or LRU hash map.
+/// A missing key reports [`io::ErrorKind::NotFound`]. As with arrays,
+/// choose modest widths for the returned stack-allocated values.
+#[derive(Debug)]
+pub struct HashMap<const K: usize, const V: usize>(MapData);
+
+impl<const K: usize, const V: usize> TryFrom<MapData> for HashMap<K, V> {
+    type Error = io::Error;
+
+    fn try_from(map: MapData) -> io::Result<Self> {
+        let layout = map.spec().layout;
+        if !matches!(layout.kind, 1 | 9) || K == 0 || V == 0 {
+            return Err(invalid("expected ordinary hash or LRU hash"));
+        }
+        widths(layout, K, V)?;
+        Ok(Self(map))
+    }
+}
+
+impl<const K: usize, const V: usize> HashMap<K, V> {
+    /// Copy one exact-width value.
+    ///
+    /// # Errors
+    ///
+    /// Returns missing-key and kernel lookup errors.
+    pub fn get(&self, key: &[u8; K]) -> io::Result<[u8; V]> {
+        let mut bytes = [0; V];
+        self.0.lookup(key, &mut bytes)?;
+        Ok(bytes)
+    }
+
+    /// Insert or replace according to the specified existence policy.
+    ///
+    /// # Errors
+    ///
+    /// Propagates Linux update errors including a violated policy.
+    pub fn update(&self, key: &[u8; K], value: &[u8; V], mode: Update) -> io::Result<()> {
+        self.0.update(key, value, mode)
+    }
+
+    /// Fetch a key, starting at `None`. Mutation can restart a walk.
+    /// Collect keys before deleting or bound the number of iterations.
+    ///
+    /// # Errors
+    ///
+    /// Reports kernel failures other than the end of the walk.
+    pub fn next_key(&self, previous: Option<&[u8; K]>) -> io::Result<Option<[u8; K]>> {
+        let mut key = [0; K];
+        let found = self
+            .0
+            .next_key(previous.map(<[u8; K]>::as_slice), &mut key)?;
+        Ok(found.then_some(key))
+    }
+
+    /// Remove a key and its value.
+    ///
+    /// # Errors
+    ///
+    /// Returns a missing key or another kernel deletion error.
+    pub fn delete(&self, key: &[u8; K]) -> io::Result<()> {
+        self.0.delete(key)
+    }
+}
+
+/// A plain array whose values have an exact byte width.
+#[derive(Debug)]
+pub struct Array<const N: usize>(MapData);
+
+impl<const N: usize> TryFrom<MapData> for Array<N> {
+    type Error = io::Error;
+
+    fn try_from(map: MapData) -> io::Result<Self> {
+        map.array(2, N)?;
+        Ok(Self(map))
+    }
+}
+
+impl<const N: usize> Array<N> {
+    /// Read one element, excluding kernel alignment padding.
+    ///
+    /// # Errors
+    ///
+    /// Returns index and kernel lookup errors.
+    pub fn get(&self, index: u32) -> io::Result<[u8; N]> {
+        let mut value = [0; N];
+        self.0.lookup(&self.0.index(index)?, &mut value)?;
+        Ok(value)
+    }
+
+    /// Replace an element.
+    ///
+    /// # Errors
+    ///
+    /// Returns index and kernel update errors.
+    pub fn set(&self, index: u32, value: &[u8; N]) -> io::Result<()> {
+        self.0.update(&self.0.index(index)?, value, Update::Any)
+    }
+}
+
+/// A validated program array. Reads yield IDs, writes require live FDs.
+#[derive(Debug)]
+pub struct ProgramTable(MapData);
+
+impl TryFrom<MapData> for ProgramTable {
+    type Error = io::Error;
+
+    fn try_from(map: MapData) -> io::Result<Self> {
+        map.array(3, 4)?;
+        Ok(Self(map))
+    }
+}
+
+impl ProgramTable {
+    /// Open a pinned program table.
+    ///
+    /// # Errors
+    ///
+    /// Returns pin or layout errors.
+    pub fn open(path: impl AsRef<Path>) -> io::Result<Self> {
+        typed_pin(path)
+    }
+
+    /// Read a kernel program ID. An empty slot yields `NotFound`.
+    ///
+    /// # Errors
+    ///
+    /// Returns index and kernel lookup errors.
+    pub fn program_id(&self, index: u32) -> io::Result<u32> {
+        let key = self.0.index(index)?;
+        let mut out = [0; 4];
+
+        // SAFETY: BPF_MAP_TYPE_PROG_ARRAY has a u32 key and returns a u32 ID.
+        unsafe { sys::lookup(self.0.as_fd(), &key, &mut out, 0) }?;
+        Ok(u32::from_ne_bytes(out))
+    }
+
+    /// Install a previously verified program as a tail-call target.
+    ///
+    /// # Errors
+    ///
+    /// Returns index and kernel update errors.
+    pub fn set(&self, index: u32, program: &ProgramFd) -> io::Result<()> {
+        let key = self.0.index(index)?;
+        let fd = program.as_fd().as_raw_fd().to_ne_bytes();
+
+        // SAFETY: This checked program array takes a four-byte FD and
+        // the program stays live for the duration of the syscall.
+        unsafe { sys::update(self.0.as_fd(), &key, &fd, 0) }
+    }
+
+    /// Remove a target.
+    ///
+    /// # Errors
+    ///
+    /// Reports an invalid or empty slot or kernel refusal.
+    pub fn clear(&self, index: u32) -> io::Result<()> {
+        let key = self.0.index(index)?;
+
+        // SAFETY: Checked four-byte program array key.
+        unsafe { sys::delete(self.0.as_fd(), &key) }
+    }
+}
+
+const MAX_CPUS: usize = 1 << 20;
+
+/// A per-CPU array of 64-bit counters. Resolve the possible CPU set once.
+/// The packed read buffer is shared by readers of this handle only.
+pub struct PerCpuCounters {
+    /// Checked array with u32 keys and u64 values.
+    map: MapData,
+
+    /// Include offline CPUs, which can retain values.
+    cpus: Vec<u32>,
+
+    /// Kernel-bounded storage. If sizing is unavailable, use only
+    /// single-CPU lookups, which do not need variable-length buffers.
+    packed: Option<Mutex<Box<[[u8; 8]]>>>,
+
+    /// Skip subsequent rejected single-CPU requests on older kernels.
+    /// A stale observation costs one redundant syscall and is harmless.
+    packed_only: AtomicBool,
+}
+
+impl std::fmt::Debug for PerCpuCounters {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("PerCpuCounters")
+            .field("map", &self.map)
+            .field("cpus", &self.cpus)
+            .field("packed", &self.packed.is_some())
+            .finish_non_exhaustive()
+    }
+}
+
+// Linux rejects a sched_getaffinity mask shorter than nr_cpu_ids bits.
+// Count the supplied capacity, never the set bits, the allowed CPUs,
+// or the entries in a userspace file. The possible CPU set is boot-fixed.
+fn slot_bound(mut query: impl FnMut(&mut [u64]) -> io::Result<usize>) -> Option<usize> {
+    let mut words = vec![0u64; 1];
+    loop {
+        let bytes = std::mem::size_of_val(words.as_slice());
+        match query(&mut words) {
+            Ok(written) if (1..=bytes).contains(&written) => return Some(bytes * 8),
+            Err(e) if e.raw_os_error() == Some(libc::EINVAL) && bytes * 8 < MAX_CPUS => {
+                words.resize(words.len() * 2, 0);
+            }
+            _ => return None,
+        }
+    }
+}
+
+fn possible_cpus(input: &str) -> io::Result<Vec<u32>> {
+    let parse = |part: &str| {
+        part.parse::<u32>()
+            .map_err(|_| invalid("invalid CPU number"))
+    };
+    let mut cpus = Vec::new();
+    for range in input.trim().split(',') {
+        let (first, last) = range.split_once('-').unwrap_or((range, range));
+        let (first, last) = (parse(first)?, parse(last)?);
+        if last as usize >= MAX_CPUS
+            || first > last
+            || cpus.last().is_some_and(|&prev| prev >= first)
+        {
+            return Err(invalid("invalid possible CPU set"));
+        }
+        cpus.extend(first..=last);
+    }
+    Ok(cpus)
+}
+
+impl TryFrom<MapData> for PerCpuCounters {
+    type Error = io::Error;
+
+    fn try_from(map: MapData) -> io::Result<Self> {
+        map.array(6, 8)?;
+        let cpus = possible_cpus(&std::fs::read_to_string(
+            "/sys/devices/system/cpu/possible",
+        )?)?;
+        let packed = if let Some(slots) = slot_bound(sys::affinity) {
+            if cpus.last().is_some_and(|&cpu| cpu as usize >= slots) {
+                return Err(invalid("CPU list exceeds kernel mask"));
+            }
+            Some(Mutex::new(vec![[0; 8]; slots].into_boxed_slice()))
+        } else {
+            None
+        };
+        Ok(Self {
+            map,
+            cpus,
+            packed,
+            packed_only: AtomicBool::new(false),
+        })
+    }
+}
+
+impl PerCpuCounters {
+    /// Sorted possible CPU IDs, including offline processors.
+    #[must_use]
+    pub fn cpus(&self) -> &[u32] {
+        &self.cpus
+    }
+
+    // The kernel packs one u64 per possible CPU, in ascending ID order.
+    // The untouched tail of this dedicated, zero-initialized buffer
+    // remains zero. Do not repurpose it for other maps or value widths.
+    fn snapshot<T>(&self, key: [u8; 4], read: impl FnOnce(&[[u8; 8]]) -> T) -> io::Result<T> {
+        let mut slots = self
+            .packed
+            .as_ref()
+            .ok_or_else(|| io::Error::other("kernel CPU bound unavailable"))?
+            .lock()
+            .map_err(|_| io::Error::other("counter buffer poisoned"))?;
+
+        // SAFETY: TryFrom checked this exact descriptor for a per-CPU
+        // array with 4-byte keys and 8-byte values. slot_bound guarantees
+        // room for at least nr_cpu_ids, hence for all possible CPUs.
+        unsafe { sys::lookup(self.map.as_fd(), &key, slots.as_flattened_mut(), 0) }?;
+        Ok(read(&slots))
+    }
+
+    /// Fill one value per possible CPU in [`Self::cpus`] order.
+    /// Reuse a caller-owned slice to sample repeatedly without allocating.
+    /// The values can change while Linux copies them.
+    ///
+    /// # Errors
+    ///
+    /// Rejects the wrong slot count, an invalid index or a failed lookup.
+    /// Discard the output on error, as a partial read may have occurred.
+    pub fn read(&self, index: u32, values: &mut [u64]) -> io::Result<()> {
+        if values.len() != self.cpus.len() {
+            return Err(invalid("expected one counter per possible CPU"));
+        }
+        if self.packed.is_some() {
+            return self.snapshot(self.map.index(index)?, |slots| {
+                for (value, &bytes) in values.iter_mut().zip(slots) {
+                    *value = u64::from_ne_bytes(bytes);
+                }
+            });
+        }
+        for (value, &cpu) in values.iter_mut().zip(&self.cpus) {
+            *value = self.get(index, cpu)?;
+        }
+        Ok(())
+    }
+
+    /// Read one possible CPU. On kernels rejecting `BPF_F_CPU` with
+    /// `EINVAL`, read all slots and select the CPU's position in [`Self::cpus`].
+    /// This handle remembers a successful fallback for subsequent reads.
+    ///
+    /// # Errors
+    ///
+    /// Returns index, CPU selection or kernel lookup errors.
+    pub fn get(&self, index: u32, cpu: u32) -> io::Result<u64> {
+        let key = self.map.index(index)?;
+        let ordinal = self
+            .cpus
+            .binary_search(&cpu)
+            .map_err(|_| invalid("not a possible CPU"))?;
+        let packed_value = || self.snapshot(key, |slots| u64::from_ne_bytes(slots[ordinal]));
+        if self.packed_only.load(Ordering::Relaxed) {
+            return packed_value();
+        }
+        let mut value = [0; 8];
+        let flags = (u64::from(cpu) << 32) | 8;
+
+        // SAFETY: BPF_F_CPU selects exactly one 8-byte value on this
+        // validated per-CPU array. Unsupported flags fail the syscall.
+        let result = unsafe { sys::lookup(self.map.as_fd(), &key, &mut value, flags) };
+        match result {
+            Ok(()) => Ok(u64::from_ne_bytes(value)),
+            Err(error) if self.packed.is_some() && error.raw_os_error() == Some(libc::EINVAL) => {
+                let value = packed_value()?;
+                self.packed_only.store(true, Ordering::Relaxed);
+                Ok(value)
+            }
+            Err(error) => Err(error),
+        }
+    }
+}
+
+/// Sum all possible CPUs, saturating on overflow. Samples can differ in time.
+/// Uses one packed lookup when the kernel provided a safe capacity bound,
+/// otherwise one explicitly flagged lookup for each possible CPU.
+///
+/// # Errors
+///
+/// Returns the first lookup error, including lack of `BPF_F_CPU` when
+/// the kernel did not permit sizing a packed lookup.
+pub fn counter(array: &PerCpuCounters, index: u32) -> io::Result<u64> {
+    if array.packed.is_some() {
+        return array.snapshot(array.map.index(index)?, |slots| {
+            crate::counters::total(slots.iter().copied().map(u64::from_ne_bytes))
+        });
+    }
+    array.cpus.iter().try_fold(0u64, |sum, &cpu| {
+        Ok(sum.saturating_add(array.get(index, cpu)?))
+    })
+}
+
+/// Reject any mode in which a producer can replace a borrowed payload.
+///
+/// # Errors
+///
+/// Returns an error for a non-ring or an overwrite ring.
+pub fn check_ring(layout: Layout) -> io::Result<()> {
+    if layout.kind != 27
+        || layout.flags & (1 << 19) != 0
+        || layout.key_size != 0
+        || layout.value_size != 0
+    {
+        return Err(invalid("expected non-overwriting BPF ring"));
+    }
+    Ok(())
+}
+
+/// A non-overwriting ring descriptor. Readiness checks never map a reader.
+#[derive(Debug)]
+pub struct RingMap(MapData);
+
+impl TryFrom<MapData> for RingMap {
+    type Error = io::Error;
+
+    fn try_from(map: MapData) -> io::Result<Self> {
+        check_ring(map.0.layout)?;
+        Ok(Self(map))
+    }
+}
+
+impl AsFd for RingMap {
+    fn as_fd(&self) -> BorrowedFd<'_> {
+        self.0.as_fd()
+    }
+}
+
+impl AsRawFd for RingMap {
+    fn as_raw_fd(&self) -> RawFd {
+        self.as_fd().as_raw_fd()
+    }
+}
+
+impl RingMap {
+    /// Kernel ID while this map is live.
+    #[must_use]
+    pub fn id(&self) -> u32 {
+        self.0.id()
+    }
+
+    /// Bytes in the data area.
+    #[must_use]
+    pub fn capacity(&self) -> u32 {
+        self.0.spec().layout.max_entries
+    }
+
+    /// Map a reader that may outlive this descriptor.
+    ///
+    /// # Safety
+    ///
+    /// The caller must exclude other consumers, including through pins
+    /// and duplicate descriptors, until the reader is dropped.
+    ///
+    /// # Errors
+    ///
+    /// Returns mapping, geometry or cursor alignment errors.
+    pub unsafe fn reader(&self) -> io::Result<crate::ring::Reader> {
+        // SAFETY: This FD passed the non-overwrite and type checks.
+        // The caller guarantees a single consumer.
+        unsafe { crate::ring::Reader::map(self, self.capacity()) }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn cpu_ranges_include_offline_and_sparse_ids_once() {
+        assert_eq!(possible_cpus("0-2,5,9-10\n").unwrap(), [0, 1, 2, 5, 9, 10]);
+        for bad in ["", "3-2", "0-2,2", "1,1", "0-4294967295", "-1", "0,,1"] {
+            assert!(possible_cpus(bad).is_err());
+        }
+    }
+
+    #[test]
+    fn affinity_capacity_is_independent_of_the_number_of_allowed_cpus() {
+        let mut sizes = Vec::new();
+        let bound = slot_bound(|words| {
+            sizes.push(words.len());
+            if words.len() < 4 {
+                return Err(io::Error::from_raw_os_error(libc::EINVAL));
+            }
+            words[0] = 1;
+            Ok(24)
+        });
+        assert_eq!(sizes, [1, 2, 4]);
+        assert_eq!(bound, Some(256));
+    }
+
+    #[test]
+    fn invalid_or_unavailable_affinity_never_enables_a_packed_lookup() {
+        assert_eq!(slot_bound(|_| Ok(0)), None);
+        assert_eq!(slot_bound(|_| Ok(9)), None);
+        let mut attempts = 0;
+        assert_eq!(
+            slot_bound(|_| {
+                attempts += 1;
+                Err(io::Error::from_raw_os_error(libc::EPERM))
+            }),
+            None
+        );
+        assert_eq!(attempts, 1);
+        let mut final_size = 0;
+        assert_eq!(
+            slot_bound(|words| {
+                final_size = words.len() * u64::BITS as usize;
+                Err(io::Error::from_raw_os_error(libc::EINVAL))
+            }),
+            None
+        );
+        assert_eq!(final_size, MAX_CPUS);
+    }
+
+    #[test]
+    fn raw_map_access_excludes_per_cpu_and_special_layouts() {
+        let layout = Layout {
+            kind: 2,
+            key_size: 4,
+            value_size: 8,
+            max_entries: 10,
+            flags: 0,
+        };
+        assert!(widths(layout, 4, 8).is_ok());
+        for kind in [3, 5, 6, 10, 27, 29] {
+            assert!(widths(Layout { kind, ..layout }, 4, 8).is_err());
+        }
+        assert!(widths(layout, 3, 8).is_err());
+        assert!(widths(layout, 4, 9).is_err());
+    }
+
+    #[test]
+    fn overwrite_or_non_ring_can_never_back_borrowed_records() {
+        let ring = Layout {
+            kind: 27,
+            key_size: 0,
+            value_size: 0,
+            max_entries: 4096,
+            flags: 0,
+        };
+        assert!(check_ring(ring).is_ok());
+        assert!(
+            check_ring(Layout {
+                flags: 1 << 19,
+                ..ring
+            })
+            .is_err()
+        );
+        assert!(check_ring(Layout { kind: 2, ..ring }).is_err());
+    }
+}

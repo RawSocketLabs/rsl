@@ -132,24 +132,22 @@ impl Array {
     ///
     /// Fails if the kernel cannot describe or duplicate the map, or if its type, flags,
     /// dimensions or widths differ from the requested layout.
-    #[cfg(feature = "aya")]
-    pub fn from_map(map: &aya::maps::MapData, entries: u32, value: usize) -> io::Result<Self> {
-        use crate::maps::{Capacity, Layout, Spec};
-        use aya_obj::generated::{BPF_F_MMAPABLE, bpf_map_type};
+    #[cfg(feature = "loader")]
+    pub fn from_map(map: &crate::loader::MapData, entries: u32, value: usize) -> io::Result<Self> {
+        use crate::maps::{Capacity, Layout};
 
-        let info = map.info().map_err(io::Error::other)?;
-        let actual = Spec::try_from(&info).map_err(io::Error::other)?;
+        let actual = map.spec();
         let expected = Layout {
-            kind: bpf_map_type::BPF_MAP_TYPE_ARRAY as u32,
+            kind: 2, // BPF_MAP_TYPE_ARRAY
             key_size: u32::BITS / 8,
             value_size: u32::try_from(value).map_err(|_| invalid())?,
             max_entries: entries,
-            flags: BPF_F_MMAPABLE,
+            flags: 1 << 10, // BPF_F_MMAPABLE
         };
         expected
             .check(actual.layout, Capacity::Exact)
             .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?;
-        Self::from_fd(map.fd().as_fd().try_clone_to_owned()?, entries, value)
+        Self::from_fd(map.as_fd().try_clone_to_owned()?, entries, value)
     }
 
     /// Use an externally verified descriptor or an equivalent file. This

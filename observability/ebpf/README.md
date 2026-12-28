@@ -1,128 +1,226 @@
 # rsl-ebpf
 
-Build Linux observability tools with typed kernel layouts, checked object
-bindings, owned links and replayable ring reads. The default build uses only
-`core` and `alloc`. The Linux interfaces and the Aya loader are opt-in.
+Build a Rust BPF producer, inspect and link its ELF, attach it to Linux,
+and test the whole observer in a disposable VM. The application, kernel
+programs, test inputs and runner are in this repository. The loader calls
+the Linux UAPI directly. It needs neither a separate loader nor a native
+runtime library beyond libc.
 
-| Feature | What it adds |
-|---|---|
-| Default | Scalar overrides, map contracts, ring framing, counter arithmetic and the two-slot switch protocol |
-| `btf` | RSL's borrowed BTF reader and a resolver for typed field groups |
-| `linux` | Mapped arrays, ring readers, position observers and readiness polling |
-| `aya` | Linux support, ELF inspection, verification and attachment, typed maps, program inspection and pinned link recovery |
+**New to eBPF?** [Follow the guide](guide/README.md) or look up a term in
+the [glossary](guide/terms.md). On Linux with stable Rust you can try
+the production reader immediately, without root, nightly Rust or a VM.
 
-Within RSL, use the workspace dependency or enable `ebpf` on the
-[facade](../../rsl/README.md) for `rsl::ebpf` with the
-[borrowed BTF codec](../../codecs/btf/README.md). The facade features
-`ebpf-linux` and `ebpf-aya` add the corresponding adapters.
-The portable core and Linux mappings target Rust 1.85. Aya 0.14 requires
-Rust 1.87 or newer.
+```sh
+cargo run --locked -p rsl-ebpf --features linux --example replay
+```
 
-Outside the workspace, depend on this unpublished package at a reviewed
-RSL revision. A direct dependency lets a Linux reader omit both BTF and Aya.
+The example prints `received 125 ns, replayed 125 ns`. Continue with
+[a standalone Cargo application](guide/first-program.md) or
+[the same syscall observed seven ways](guide/hooks.md). To trace a
+function you own, try [application probes and USDT](guide/userspace.md).
+To find where a CPU-bound thread spends time, try
+[perf sampling and stack attribution](guide/profiling.md).
+To observe a UDP datagram through the network stack, try the
+[packet hook walkthrough](guide/packets.md).
+
+**Porting an observer?** Check [toolkit coverage](guide/coverage.md) and
+[inspect an object offline](guide/objects.md) before choosing a loader.
+
+- [Run the example](#run-the-example) to see a loss-checked latency report.
+- [Build an application](#build-an-application) to embed a Rust producer.
+- [Read and recover](#read-and-recover) for replay, backpressure and upgrades.
+- [Verification](#verification) covers host tests, real kernels and your own test binary.
+- [Supported objects, hooks and lifetimes](DESIGN.md) and [benchmark results](benches/README.md) give the limits and measured costs.
+
+## Run the example
+
+Run commands from the repository root on x86-64 Linux. Use a readable
+kernel image with BPF, syscall tracepoints, perf events, ring buffers,
+procfs, sysfs, tracefs and bpffs. The runner defaults to
+`/usr/lib/modules/$(uname -r)/vmlinuz`. Pass `--kernel PATH` to select another.
+It uses KVM when accessible and otherwise QEMU's software emulator.
+No host BPF permissions, shared filesystem, network adapter or virtual disk
+are required. Use trusted kernels and application inputs.
+
+Install `uv`, `rustup`, `qemu-system-x86_64` and LLVM's `llc` with the BPF
+backend. The release host binaries use stable Rust and a static musl target.
+Only the kernel crate uses nightly. The tested pair is rustc's LLVM 22.1.7
+and system LLVM 23.1.8. Set `RSL_BPF_LLC` to a versioned executable if
+necessary. For a fresh Rust installation, set up the build tools once.
+
+```sh
+rustup target add x86_64-unknown-linux-musl
+rustup toolchain install nightly-2026-06-17 --profile minimal --component rust-src,clippy
+llc --version
+uv run --no-project python observability/ebpf/guest.py --observer-only
+```
+
+The runner builds a minimal initramfs and boots two virtual CPUs with
+768 MiB of memory. Each run targets only the test thread's own `getpid`
+calls. Expect both lines below with additional timing fields, followed by
+`RSL_EBPF_PASS` and a successful exit. Timings vary.
+
+```text
+calls=10000 paired=0 submitted=20000 dropped=0 ...
+calls=10000 paired=1 submitted=10000 dropped=0 ...
+```
+
+The [first producer](examples/latency/kernel/src/main.rs) sends a timestamp
+and phase at each edge. The [second](examples/latency/kernel/src/bin/paired.rs)
+stores an entry timestamp by thread identity, removes it on exit and sends
+one duration. The [host](examples/latency/main.rs) patches `OWNER`, opens
+a new ring, installs both hooks, generates calls in batches of at most 256,
+drains a fixed prefix and detaches. Its [report](examples/latency/report.rs)
+rejects loss, missing pairs, malformed events and unexpected counts before
+calculating exact nearest-rank percentiles. It also checks for a leftover
+kernel timestamp. `p50_ns` and `p99_ns` describe the interval between hooks.
+`loop_ns` includes generation, polling, decoding and acknowledgment.
+
+## Choose features
+
+`rsl-ebpf` 0.3 and the [`rsl` facade](../../rsl/README.md) 0.4 are unpublished.
+Use the direct dependency with default features disabled in the kernel
+crate. The facade's `full` bundle includes portable eBPF with BTF only.
+
+| Direct feature | Facade feature | Capability |
+|---|---|---|
+| None on a BPF target | Use the direct crate | `core`-only declarations and [BPF helpers](src/producer.rs) |
+| None on the host | `ebpf` adds `btf` | Portable maps, stack decoding, counters, ring framing, global bindings and generation changes |
+| `btf` | `ebpf` | Borrowed BTF layouts and groups of checked bindings |
+| `build` | `ebpf-build` | Standard-library helper for a host Cargo build script |
+| `bindings` | `ebpf-bindings` | [Generate Rust source](guide/bindings.md) for ELF names and selected BTF fields. Includes `elf` |
+| `elf` | `ebpf-elf` | Offline inspection and linking, including `btf`, [CO-RE relocation](guide/objects.md#apply-co-re-to-an-existing-object) and executable symbol and USDT resolution |
+| `linux` | `ebpf-linux` | Mapping, readiness and the in-memory test ring |
+| `loader` | `ebpf-loader` | `elf` and `linux` plus native maps, verification, attachments, pin recovery and telemetry |
+
+Cargo features are additive. The direct crate's default set is empty.
+Every eBPF facade feature includes `ebpf` and therefore BTF. `ebpf-loader`
+activates `ebpf-elf` and `ebpf-linux`. Neither loader includes the compiler.
+Use `build` or `ebpf-build` in build dependencies when you compile a
+producer in `build.rs`. A host consuming a prebuilt ELF can omit it.
+Add `bindings` to the build dependency to emit a checked `Observer`. The
+generated code itself needs only `loader` for object handles or `btf`
+for field selectors. The producer attributes need no features.
+The `linux` and `loader` paths require Linux. The portable contracts and
+`btf` can run on a `no_std` host with `alloc`.
+
+Select a hook with [`program::Hook`](guide/hooks.md) or a
+[`program::UdpFilter`](guide/packets.md) at runtime. Cargo
+does not choose the event. Map creation and lookup flags are Linux ABI
+values. For instance, [`BPF_F_CPU`](https://github.com/torvalds/linux/blob/v7.3/include/uapi/linux/bpf.h#L1375)
+selects one CPU's value on a per-CPU lookup. The [counter reader](guide/maps.md#read-a-counter)
+also works on older kernels such as Linux 6.19 using a packed lookup.
+For permission errors and missing events, check the running kernel's
+access policy and tracefs.
+
+For a 0.2 application, add a fallback arm to matches on `ProgramSection`,
+`Hook` and `ProgramError`. These enums are now non-exhaustive. Reject
+unrecognized entries in a closed object contract. The hook constructors
+and the way existing programs attach are unchanged.
+
+In a 0.2 producer, state the key, value and event types: `HashMap<8, 8>`
+becomes `HashMap<u64, u64>` and `Ring` becomes `Ring<T>`. Call `send` with a
+`T` instead of `output` with bytes. Replace hand-written sections with the
+[attributes](guide/bindings.md#write-the-producer). The map layouts
+and symbol names are unchanged for the host.
+
+For a 0.1 application, replace the previous loader feature with `loader`
+(or `ebpf-loader` on the facade). Remove imports of external loader
+types. Use `loader::Object`, `program::ProgramFd` and `program::Link`.
+Map configuration now returns `Result`. Pass the parsed kernel BTF to
+the relevant `Hook`. For a reader using an existing ring, `linux` is enough.
+
+## Build an application
+
+For a working host, build script and kernel package, use
+[`new.py`](guide/first-program.md). The starter uses [typed declarations
+and generated host bindings](guide/bindings.md). To integrate with an existing project,
+start with the [detached kernel package](examples/latency/kernel/Cargo.toml).
+Keep its own `[workspace]`, release profile and lockfile so host features
+cannot pull `std` into the BPF target. Declare exported maps with
+[`producer`](src/producer.rs). Check the result of `Ring::send` and count
+failures independently. A zero `OWNER` leaves these
+examples disabled. This filter assumes the host application runs in the
+initial PID namespace.
+
+For an external project, use the same reviewed Git revision in both
+packages. In the kernel package use `default-features = false` and omit
+the `features` key.
+In the host package, enable the loader at runtime and the build helper
+only for the build script.
 
 ```toml
 [dependencies]
-rsl-ebpf = { git = "https://github.com/RawSocketLabs/rsl.git", rev = "<commit>", features = ["linux"] }
+rsl-ebpf = { git = "https://github.com/RawSocketLabs/rsl.git", rev = "<commit>", features = ["loader"] }
+
+[build-dependencies]
+rsl-ebpf = { git = "https://github.com/RawSocketLabs/rsl.git", rev = "<commit>", features = ["build"] }
 ```
 
-## Start offline
-
-Run the inspector against a relocatable BPF ELF built for either byte order.
-It lists programs, maps and exported read-only symbols in name order without
-loading the object or displaying bound values.
-
-```sh
-cargo run --locked -p rsl-ebpf --features aya --example inspect -- "$OBJECT"
-```
-
-1. Parse the target BTF and select its pointer size. Use
-   `btf.unique_struct("tty_struct")?.member("index")?.integer::<i32>()?`
-   for a single field. Use [`Resolver::checked`](src/layout.rs) to validate
-   groups of fields against the same index. A rejected group returns the
-   offending binding and the cause. Independent groups can still resolve.
-2. Combine the successful groups with [`Globals::extend`](src/globals.rs).
-   Matching values coalesce. A conflict in either width or value leaves the
-   previous plan intact. A zero offset is valid unless the consumer reserves it.
-3. Call `Image::parse(bytes)?.validate(&globals)?` before changing pins.
-   Names, definition, section, extents, width, overlap and native byte order
-   are checked. Request `inventory()` separately to decode the programs and
-   the legacy, BTF-defined and internal maps.
-4. Before reusing a map, compare its actual kernel metadata with `Spec::check`.
-   `Capacity::Existing` relaxes only the entry count. The application still
-   has to validate the schema and ownership of the contents.
-
-With both `aya` and `btf`, `image.btf()?` reads the object's own type
-layouts. Absent metadata yields `None`. Malformed, duplicated or incompatible
-metadata returns an error. Use these layouts for event or map payloads
-declared by the producer. Resolve kernel fields separately against vmlinux.
-For example, `pulse` resolves a `Field<u64>` once from the C event definition
-and calls `word.read(record.data())?` without an aligned cast or a copy of
-the record. Keep the field only while that event ABI remains in use.
-
-## Load and observe
-
-This single-threaded observer needs only `rsl-ebpf` with the `aya` and
-`btf` features. Pass the object compiled from [the synthetic pulse fixture](https://github.com/0typos/ttx/blob/0ad7d02273f5920be431a4b9257bb48924aec570/crates/rsl-ebpf/examples/pulse.bpf.c)
-as the first argument in an isolated Linux guest. The tracepoint observes
-the caller's own `getpid` and sends one constant word.
+With sibling `host` and `kernel` directories, put this in the host's `build.rs`.
+The binary name must match a target in the kernel package. Declare shared
+inputs outside the kernel package with additional Cargo rerun directives.
 
 ```rust
-use rsl_ebpf::globals::Globals;
-use rsl_ebpf::image::Image;
-use rsl_ebpf::loader::{RingMap, take};
-use rsl_ebpf::program::Hook;
-
-fn main() -> Result<(), Box<dyn std::error::Error>> {
-    let bytes = std::fs::read(std::env::args_os().nth(1).ok_or("missing object")?)?;
-    let image = Image::parse(&bytes)?;
-    let cookie = image.btf()?.ok_or("missing BTF")?
-        .unique_struct("pulse_event")?.member("cookie")?.integer::<u64>()?;
-    let id = std::process::id();
-    let mut globals = Globals::default();
-    globals.set("OWNER", id)?;
-    globals.set("COOKIE", 42u64)?;
-    let mut object = image.bind(&globals)?.load()?;
-    let events: RingMap = take(&mut object, "PULSES")?;
-
-    // SAFETY: This process is the only consumer of this new, unpinned ring.
-    let mut reader = unsafe { events.reader()? };
-    let hook = Hook::TracePoint { category: "syscalls", event: "sys_enter_getpid" };
-    let link = hook.install(&mut object, "at_trace")?;
-    assert_eq!(std::process::id(), id);
-    drop(link);
-
-    let record = reader.read()?.ok_or("missing event")?;
-    assert_eq!(cookie.read(record.data())?, 42);
-    record.consume();
-    reader.publish();
-    assert!(reader.read()?.is_none());
-    println!("one typed event acknowledged");
+fn main() -> std::io::Result<()> {
+    rsl_ebpf::build::kernel("../kernel", "rsl-latency-kernel", "nightly-2026-06-17")?;
     Ok(())
 }
 ```
 
-- `image.bind(&globals)?.load()?` loads the exact bytes validated by
-  `bind`. The [prepared loader](src/image.rs) borrows the ELF and overrides.
-  Drop the symbol index when it is no longer needed. Set target BTF, map
-  capacities and pin paths before loading. A dispatcher can reuse one
-  prepared loader with a different target table for each hook.
-  Aya handles ELF relocation and submits programs to the kernel verifier.
-  Keep a returned `Hook::install` link alive for as long as the attachment
-  should last. Use `Hook::load` separately for staging.
-- Use `take` to move a map out of the loaded object. A `ProgramTable` writes
-  descriptors and reads back program IDs. `mapping::Array::from_map` checks
-  the kernel ABI before mapping any part of an element. Its raw pointer
-  still requires the application's access and synchronization protocol.
-- `Observer::from_link` holds a program descriptor independently of its
-  link. For a verified, detached `TracingProgram`, use
-  `Observer::from(program)` to keep its counters across reattachment.
-  Runtime and execution counts depend on kernel accounting.
-  Unavailable skip counters stay unknown. A measured zero is distinct.
-  Compare samples only while the program ID and installation are stable.
-- Serialize all pin changes. Reconnect a missing tracing link only after
-  checking the expected program or BTF target and the containing set's
-  identity. Keep a conflicting pin intact.
+[`build::kernel`](src/build.rs) chooses the BPF target from the host
+application's target byte order. It uses a separate Cargo target directory,
+compiles a locked binary with whole-program LTO and passes one bitcode
+module to `llc`. The new ELF replaces the previous output only after both
+commands succeed and the header matches the requested BPF target.
+In the [host example](examples/latency/main.rs), replace the file read with
+`let bytes = include_bytes!(concat!(env!("OUT_DIR"), "/rsl-latency-kernel"));`
+and pass `bytes` directly to `Image::parse`. The host example also uses
+`libc` for explicit syscalls. Its separate-file form lets the same observer
+exercise both producers without recompilation.
+
+### Compile without a host crate
+
+[The compiler example](examples/compile.rs) calls `build::compile` directly.
+Use this to prepare an object on a build machine without QEMU or a musl
+target. Change `little` to `big` for a big-endian observer. The object and
+the reusable compilation cache go into the output directory.
+
+```sh
+cargo run --locked -p rsl-ebpf --features build --example compile -- \
+  observability/ebpf/examples/latency/kernel paired nightly-2026-06-17 little target/observer
+cargo run --locked -p rsl-ebpf --features elf --example inspect -- --link target/observer/paired
+```
+
+### Inspect and bind offline
+
+```sh
+uv run --no-project python observability/ebpf/guest.py --build-only
+# Set OBJECT to the printed latency.o path.
+cargo run --locked -p rsl-ebpf --features elf --example inspect -- --link "$OBJECT"
+```
+
+Omit `--link` to inventory either byte order. Linking requires matching
+endianness. The inspector shows symbol names, sizes and locations, never
+the values of overrides. A successful link still needs kernel verification.
+
+1. Use `image.btf()?` for the producer's payload types. For kernel fields,
+   parse the target kernel's BTF separately and choose its pointer width.
+   Resolve `let tty = btf.unique_struct("tty_struct")?;` once and then
+   `tty.member("index")?.integer::<i32>()?`. See the
+   [codec guide](../../codecs/btf/README.md) for bitfields and ambiguities.
+2. [`Resolver::checked`](src/layout.rs) validates a group of fields against
+   one index. Merge successful groups with [`Globals::extend`](src/globals.rs).
+   Conflicting widths or values leave the previous plan intact.
+3. `Image::parse(bytes)?.bind(&globals)?` checks scalar overrides and
+   links each entry with its reachable functions. Inspect `plan.inventory()`
+   against the application's expected schema. Set capacities and any
+   explicit pin paths before `plan.load()?`.
+4. `load` instantiates maps. `Hook::load` verifies a program for staging,
+   `Hook::attach` attaches a verified program, and `Hook::install` combines
+   the two. Keep the returned link alive. [The design guide](DESIGN.md)
+   describes persistence and failure boundaries, including how to handle
+   an attachment failure after creating pins.
 
 ## Read and recover
 
@@ -130,6 +228,8 @@ An unsafe `RingMap::reader` call requires exclusive consumer ownership
 across all descriptors and pins. Keep the reader for the life of that map.
 Readiness and cursor views do not consume events.
 
+- For one record type and no replay, [`loader::Events`](guide/bindings.md#read-events-as-values)
+  wraps all of this without unsafe code. It exists for unpinned rings.
 - Use `ring::wait([Some(events.as_fd()), stop], timeout)?` to wait on a
   ring and an optional stop descriptor. It returns one flag per slot.
   A disabled slot is always false. A signal returns `Interrupted` so
@@ -166,17 +266,114 @@ rolling back. Never reuse a generation ID for different code or layouts.
 
 ## Verification
 
-The default tests exercise map contracts, global conflicts, ring framing
-and interrupted generation changes. All-feature tests also build synthetic
-ELF objects and map file-backed pages. Neither suite needs BPF privileges.
+Run the host tests without loading a BPF program. The default suite checks
+contracts and interrupted generation changes. Additional features cover
+ELF fixtures, type metadata, mappings, replay and the observer's report.
 
-```bash
-set -euo pipefail
+```sh
+cargo test --locked -p btf
 cargo test --locked -p rsl-ebpf
 cargo test --locked -p rsl-ebpf --all-features
 cargo clippy --locked -p rsl-ebpf --all-targets --all-features -- -D warnings
+uv run --no-project python -m unittest discover -s observability/ebpf -p test_guest.py
+uv run --no-project python observability/ebpf/guest.py --check
 ```
 
-The original implementation came from [ttx](https://github.com/0typos/ttx)
-under the [MIT license](LICENSE-MIT). The application owns the hook set,
-event schema, privacy policy, durable receipts and live guest tests.
+The Rust blocks in the [walkthrough](guide/README.md) run as doctests
+under the corresponding host features. To check a single boundary, run
+`cargo test --locked -p rsl-ebpf --no-default-features --features elf`
+or `cargo test --locked -p rsl --test namespaces --features ebpf-elf`.
+Cargo merges features within a build, so check the minimal feature by itself.
+For the two API references, use the regular host toolchain and the BPF
+toolchain respectively.
+
+```sh
+cargo doc --locked -p rsl-ebpf --no-deps --all-features --open
+cargo +nightly-2026-06-17 doc --locked -p rsl-ebpf --no-deps \
+  --no-default-features -Z build-std=core --target bpfel-unknown-none --open
+```
+
+With dependencies cached, check the exact features Cargo resolves for
+the crate, the facade and its `full` bundle. Each selection runs in its
+own Cargo invocation. This checks the dependency graph without compiling.
+
+```sh
+uv run --no-project python observability/ebpf/test_starter.py FeatureSets
+```
+
+After [setting up the compilers](guide/first-program.md#set-up-the-two-compilers)
+omit `FeatureSets` to compile two fresh applications offline. The first
+lints and links the starter. The second renames the crate, compiles
+each program family, verifies a moved BTF field and checks that invalid
+host calls fail at compile time.
+
+[`testing::ring`](src/testing.rs) pairs a single writer with the production
+reader over a sealed memory file. Exercise application sinks with submitted,
+busy, discarded and wrapped records. [These tests](tests/replay.rs) show
+unpublished replay and backpressure. The fixture models neither kernel
+wakeup policy nor competing producers.
+
+### Linux integration tests
+
+To try seven kernel tracing families with just Rust producers, run
+`uv run --no-project python observability/ebpf/guest.py --hooks`.
+The [hook guide](guide/hooks.md) explains the guest prerequisites, the
+expected counts and the input layout for each family.
+
+Use `uv run --no-project python observability/ebpf/guest.py --userspace`
+for a Rust provider with an entry, a return and two static markers.
+This [test](examples/guest/userspace.rs) also checks that a partial
+installation rolls back, including its reference counter.
+
+Run `uv run --no-project python observability/ebpf/guest.py --profile`
+to sample a known hot function at a fixed period and at a target frequency.
+The [profiling guide](guide/profiling.md) explains the two stack formats,
+per-sample weights, symbol lookup and the deliberate failure pass.
+
+Run `uv run --no-project python observability/ebpf/guest.py --packets`
+to [test synthetic frames and live packet delivery](guide/packets.md).
+The runner uses only loopback inside the VM. It checks UDP socket filters,
+generic XDP, TCX chaining and cgroup v2 ingress and egress. Use
+[`--packet-bench`](benches/README.md#loopback-datagrams) for paired measurements.
+
+Add Clang with the BPF backend for [the small C fixture](examples/guest/contracts.bpf.c).
+It exercises BTF-defined maps and both ELF byte orders independently of
+the Rust toolchain. The
+[guest assertions](examples/guest/contracts.rs) cover seven kernel hook families,
+real ring loss and replay, pin compatibility and recovery, verifier rejection,
+map access and dispatch through a program array.
+
+```sh
+uv run --no-project python observability/ebpf/guest.py
+uv run --no-project python observability/ebpf/guest.py --kernel "$KERNEL_A" --kernel "$KERNEL_B"
+uv run --no-project python observability/ebpf/guest.py --observer-only --accel tcg --timeout 180
+```
+
+The full suite also needs kernel BTF, kprobe and uprobe PMUs, USDT reference
+counters, attachment cookies, perf software clocks, user stack walking,
+stack trace maps, BPF trampolines and the
+[packet test prerequisites](guide/packets.md#run-the-example).
+
+Two optional tests have extra prerequisites. [`--pmu`](guide/profiling.md#try-hardware-counters)
+samples cycles and retired instructions on a virtualized hardware PMU.
+[`--xdp-driver`](guide/packets.md#check-driver-mode) exercises native XDP
+on an isolated TAP device inside the guest. Both fail if the requested
+facility is unavailable. Neither runs by default.
+
+Use `--test` to run your own trusted static x86-64 Linux test as root in the
+same guest. It replaces the bundled suite. With `--object` it receives
+`/test.o` as its sole argument. Without it the binary may embed its own
+program. This mode only builds the stable guest init, so prebuilt tests
+can run without the BPF build toolchain or LLVM.
+
+```sh
+uv run --no-project python observability/ebpf/guest.py --test "$STATIC_TEST" --object "$OBJECT"
+```
+
+A failed test, timeout, missing completion marker or QEMU error fails the
+runner. It prints the guest log, including verifier errors. See
+[benchmarks](benches/README.md) for performance runs and interpretation.
+
+The original portable implementation came from
+[ttx](https://github.com/0typos/ttx) under the [MIT license](LICENSE-MIT).
+Applications own their event schemas, collection policy and durable storage.

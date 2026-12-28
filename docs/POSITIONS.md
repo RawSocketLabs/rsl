@@ -65,3 +65,12 @@ Use `Label::literal(bytes)` and `Label::pointer(target)` to construct labels wit
 | Resolve each struct once with `unique_struct`. Query `member` and `size_bytes` on that view and request `byte_offset()` explicitly. | Working | 1 | [Prototype lookup](btf-study.md#prototype-lookup) |
 | Keep the standalone borrowed BTF reader as an unpublished codec. Require a unique match and an ordinary byte-aligned member for byte lookup. Keep loading and CO-RE relocation separate. | Working | 1 | [Prototype results](btf-study.md#prototype-results) |
 | Resolve ordinary integers and enum representations explicitly into owned `Field<T>` values. The caller groups fields into a layout and supplies samples from the matching ABI. | Working | 1 | [Typed fields](btf-study.md#typed-fields) |
+| Keep source-local function IDs, typedef IDs and data-section variable types in the borrowed codec. Resolve ELF addresses and interpret map declarations in the consuming loader. | Working | 1 | [Object declarations](../codecs/btf/README.md#object-declarations) |
+
+# eBPF toolkit
+
+| Position | Confidence | Revisions | Evidence |
+| --- | --- | --- | --- |
+| Keep object inspection and linking independent of Linux. Instantiate typed maps from the checked plan and verify programs individually. | Working | 1 | [Object and link lifetimes](../observability/ebpf/DESIGN.md#from-bytes-to-a-link) |
+| Build kernel producers in a separate core-only package. Replay events through the production reader on the host and exercise the live verifier and attachments inside a disposable VM. | Working | 1 | [Rust observer and kernel tests](../observability/ebpf/README.md#verification) |
+| Offer both host and kernel event pairing. Measure total loop time, loss and ring traffic together for the target workload. | Working | 1 | [Paired latency runs](../observability/ebpf/benches/README.md#guest-results) |

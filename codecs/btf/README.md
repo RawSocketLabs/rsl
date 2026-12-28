@@ -70,6 +70,74 @@ Use `is_integer::<u8>()` on an element to check its representation. Use
 types are legal, so bound any loop following pointers. These operations
 inspect metadata and never access an address.
 
+## Follow a type ID
+
+When an object supplies a type ID, look up that exact record before
+searching a second BTF input by name. For example, a `typedef` has its
+own name and ID, even when it describes an anonymous struct.
+
+```rust
+use btf::{Btf, Error, Kind};
+
+fn alias_of_struct(btf: &Btf<'_>, id: u32) -> Result<bool, Error> {
+    let declared = btf.definition_by_id(id)?;
+    Ok(declared.kind() == Kind::Typedef && declared.ty()?.kind() == Kind::Struct)
+}
+```
+
+`definitions()` walks the nonzero IDs without allocating. Resolve a
+bounded name with `identifier_at(definition.name_offset())`. Use
+`type_by_id` to follow aliases and qualifiers when the original name is
+unimportant. ID zero denotes void and has no declaration. A resolved type
+can expose an integer encoding, enum, prototype, aggregate, pointer or
+array. For a function pointer, call `pointee()?.prototype()` and inspect
+that prototype's return ID and arguments. Resolve each ID against its
+own input. Pointer cycles are legal, so limit recursive comparisons.
+
+## Object declarations
+
+Use the BTF from the **object** for its data sections. For example, a
+compiler can encode a map's capacity as a pointer to an array in an
+anonymous struct. Follow that exact struct instead of searching by name.
+
+```rust
+use btf::{Btf, Error, PointerSize};
+
+fn capacities(bytes: &[u8]) -> Result<(), Error> {
+    let btf = Btf::parse(bytes)?.with_pointer_size(PointerSize::Bits64);
+    for variable in btf.variables_in(".maps")? {
+        let map = variable?;
+        let fields = map.ty.aggregate().ok_or(Error::TypeMismatch(map.ty.id()))?;
+        let (_, entries) = fields.member("max_entries")?.ty().pointee()?.array()?;
+        let name = btf.identifier_at(map.name_offset)?;
+        println!("{name:?} declares {entries} entries");
+    }
+    Ok(())
+}
+```
+
+The section's offset can be zero until ELF relocation. Its declared
+size is independent of `ty.size_bytes()?`. An exact pointer size, even
+inside an array, requires a target width. These operations never read
+memory at a pointer.
+
+`btf.parameters()` visits each function prototype once and preserves
+unnamed arguments. An argument with a nonzero type ID and zero name can
+need a synthesized name when loading an object. Leave a trailing pair
+of zeroes alone, as it denotes a variadic prototype. The argument's
+`type_offset` locates its name word relative to the type table.
+
+For a struct or union, `type_offset()` identifies the name word and
+`name_offset()` identifies the string. A loader can use the first to
+replace an invalid compiler-generated tag in a private copy without
+altering aliases of the original string. An anonymous aggregate has
+name offset zero. Use `btf.identifier_at(offset)` for bounded lookup.
+
+Use the BTF from the **running kernel** for `function_id("…")` and
+`typedef_id("…")`. They return the declaration ID, not the prototype or
+the aliased type. Each call scans the record directory without allocating
+and rejects duplicates. Resolve target IDs at setup, never per event.
+
 ## Choosing a definition
 
 - `unique_struct` and `unique_enum` require exactly one matching definition.

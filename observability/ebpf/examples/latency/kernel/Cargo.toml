@@ -1,0 +1,18 @@
+[package]
+name = "rsl-latency-kernel"
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+publish = false
+
+# Build only this target with nightly and core. The loader stays on stable.
+[workspace]
+
+[dependencies]
+rsl-ebpf = { path = "../../..", default-features = false }
+
+[profile.release]
+lto = true
+codegen-units = 1
+debug = 2
+panic = "abort"

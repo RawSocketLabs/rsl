@@ -1,6 +1,34 @@
 //! Smoke test: the owned-library namespaces resolve for the feature slice CI builds.
 //! Not exhaustive — it proves the re-export paths exist and unify, not the crates' behavior.
 
+/// The derive names `rsl_ebpf`, which a facade user supplies with an alias.
+#[cfg(feature = "ebpf")]
+mod facade_event {
+    use rsl::ebpf as rsl_ebpf;
+    use rsl_ebpf::Plain;
+
+    #[derive(Clone, Copy, Debug, PartialEq, Plain)]
+    #[repr(C)]
+    struct Event {
+        thread: u32,
+        phase: u32,
+    }
+
+    #[test]
+    fn facade_users_can_derive_plain() {
+        let bytes: Vec<u8> = [7u32, 1]
+            .iter()
+            .flat_map(|word| word.to_ne_bytes())
+            .collect();
+        let event = Event {
+            thread: 7,
+            phase: 1,
+        };
+        assert_eq!(Event::decode(&bytes).ok(), Some(event));
+        assert!(Event::decode(&bytes[1..]).is_err());
+    }
+}
+
 #[test]
 fn owned_paths_resolve() {
     #[cfg(feature = "ebpf")]
@@ -9,14 +37,31 @@ fn owned_paths_resolve() {
         let _ = rsl::ebpf::btf::Btf::parse;
     }
 
+    #[cfg(feature = "ebpf-build")]
+    fn _ebpf_build() {
+        let _ = rsl::ebpf::build::kernel::<&str>;
+    }
+
     #[cfg(feature = "ebpf-linux")]
     fn _ebpf_linux() {
         let _ = core::any::type_name::<rsl::ebpf::ring::Reader>();
     }
 
-    #[cfg(feature = "ebpf-aya")]
-    fn _ebpf_aya() {
+    #[cfg(feature = "ebpf-elf")]
+    fn _ebpf_elf() {
         let _ = core::any::type_name::<rsl::ebpf::image::Image<'_>>();
+        let _ = rsl::ebpf::probe::Executable::parse;
+    }
+    #[cfg(feature = "ebpf-bindings")]
+    fn _ebpf_bindings() {
+        let _ = rsl::ebpf::bindings::Generator::default();
+    }
+
+    #[cfg(feature = "ebpf-loader")]
+    fn _ebpf_loader() {
+        let _ = core::any::type_name::<rsl::ebpf::loader::Object>();
+        let _ = core::any::type_name::<rsl::ebpf::program::Link>();
+        let _ = rsl::ebpf::program::ProbeFile::current;
     }
 
     // owned: codec is bnb

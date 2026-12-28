@@ -1,0 +1,117 @@
+# 3. Choose a hook
+
+A hook answers **when should this program run?** A tracepoint has a named
+event. A function hook follows a specific implementation. Start with a
+tracepoint when it already describes the event you need.
+
+## Try the same call seven ways
+
+For a function or marker in your own executable, use the
+[application probe walkthrough](userspace.md).
+For periodic measurements or a hardware counter, see
+[the sampling profiler](profiling.md).
+For socket, interface or cgroup traffic, [follow a datagram](packets.md).
+
+Use the [guest setup](../README.md#run-the-example). This exercise also
+needs kernel BTF, the function tracing trampoline, the kprobe perf PMU,
+and a traceable `getpid` implementation. All producers here are Rust.
+The separate full guest suite also checks objects built with Clang.
+
+```sh
+uv run --no-project python observability/ebpf/guest.py --hooks
+```
+
+The [guest](../examples/guest/contracts.rs) installs one entry from
+[the Rust producer](../examples/latency/kernel/src/bin/hooks.rs) at a
+time. It calls `getpid`, reads that entry's counter, drops the link and
+calls `getpid` again. Each line should end with `attached=1 after_detach=1`.
+The second value is the cumulative total. It must stay at one.
+A failure stops the run. One successful attachment says nothing about
+the availability of the other six.
+
+| Question | Program symbol | ELF section in the example | Explicit Rust hook |
+|---|---|---|---|
+| Did this thread enter `getpid`? | `event` | `tracepoint/syscalls/sys_enter_getpid` | `Hook::TracePoint { category: "syscalls", event: "sys_enter_getpid" }` |
+| Did this kernel function start? | `entry` | `fentry` | `Hook::FEntry(function, &btf)` |
+| Did it return? | `exit` | `fexit` | `Hook::FExit(function, &btf)` |
+| Can I probe function entry by name? | `probe` | `kprobe` | `Hook::KProbe(function)` |
+| Can I probe the return by name? | `returned` | `kretprobe` | `Hook::KRetProbe(function)` |
+| Can I inspect the original tracepoint arguments? | `raw` | `raw_tp/sys_enter` | `Hook::RawTracePoint("sys_enter")` |
+| Can the verifier check these arguments against a kernel prototype? | `typed` | `tp_btf/sys_enter` | `Hook::BtfTracePoint("sys_enter", &btf)` |
+
+`tp` is an alias for `tracepoint` and `raw_tracepoint` for `raw_tp`.
+The seven choices are **attachment families**. Several share a Linux
+program type. They all use the same host feature, `loader` or the
+facade's `ebpf-loader`. No extra Cargo feature can make a missing kernel
+facility available.
+
+## Read an attachment
+
+```rust
+use rsl_ebpf::loader::Object;
+use rsl_ebpf::program::{Hook, Link, ProgramError};
+
+fn install(app: &mut Object) -> Result<Link, ProgramError> {
+    let hook = Hook::TracePoint {
+        category: "syscalls",
+        event: "sys_enter_getpid",
+    };
+    hook.install(app, "event")
+}
+```
+
+The section establishes the family. `"event"` selects an exported function
+in the object. The two strings in `Hook` choose the kernel event. `Hook`
+ignores a target in the section name, unlike the generated
+[`Observer::attach`](bindings.md#what-the-build-produces). The smaller
+[starter](first-program.md) exports `"count"` for the same event.
+
+Return the `Link` to the owner of the observation. A temporary dropped
+at the semicolon can leave the application running with no events.
+`Hook::load` and `Hook::attach` split verification from attachment when
+you need staging. BTF-based attachments must agree with the verified
+target. A pin keeps a reference alive after the original handle closes.
+
+## Check the input layout
+
+- **Tracepoint.** The kernel builds an event record. For the example the
+  description lives at `/sys/kernel/tracing/events/syscalls/sys_enter_getpid/format`
+  on the target. Inspect the matching [trace event format](https://docs.kernel.org/trace/events.html)
+  before decoding fields. The starter ignores the context entirely.
+- **Raw and BTF tracepoints.** `sys_enter` covers every syscall. The
+  [Linux 7.3 declaration](https://github.com/torvalds/linux/blob/v7.3/include/trace/events/syscalls.h#L15-L19)
+  supplies registers and then the syscall ID. Both guest programs compare
+  the second argument to [x86-64 syscall 39](https://github.com/torvalds/linux/blob/v7.3/arch/x86/entry/syscalls/syscall_64.tbl).
+  This slot and number belong to this event and architecture. They do
+  not describe a formatted tracepoint record. Use `"sys_enter"` for the
+  BTF hook. The loader adds `btf_trace_` when resolving the typedef.
+- **Function tracing.** Resolve the function against the running kernel's
+  BTF. The guest tries `__x64_sys_getpid` and then `__do_sys_getpid` on
+  a missing definition. An ambiguous definition is an error. Argument
+  and return layouts follow that target's prototype.
+- **Probes.** Entry and return are different directions. The context is
+  architecture-specific register state. These programs ignore it. A return
+  probe can miss an invocation before your code runs, so include
+  [probe coverage](../src/counters.rs) in a loss budget.
+
+Compile-time types cannot prove that a Linux target exists, allows tracing
+or has a particular layout. Retain the owner filter, initialize all payload
+bytes and validate the ABI whenever you change targets.
+
+## Diagnose a failure
+
+| Observation | First check |
+|---|---|
+| Offline inventory rejects the section | Compare its prefix with the table. Sleepable sections, multi-probes and other [unsupported families](coverage.md) fail here. |
+| `ProgramError::Missing` | Pass the ELF symbol, including its exact spelling. Run the [offline inspector](objects.md). |
+| `ProgramError::Mismatch` | Match entry versus return and the program family. With BTF, reuse the verified target. |
+| BTF lookup fails | Use the target kernel's `vmlinux` BTF. Check the exact function or typedef and whether it is unique. |
+| Verifier rejection | Read the stage, original error and bounded log. Check context access, pointer lifetime and initialized bytes. |
+| Perf attachment fails | Check CPU 0, tracefs and the event ID, or the kprobe PMU and kernel tracing policy. |
+| Attach succeeds with a zero count | Check the link is live, the selected event actually fires and `OWNER` identifies the calling thread in the initial PID namespace. |
+
+The [loader reference](../DESIGN.md#hook-selection) covers target
+resolution, program IDs and recovery. The [Linux section catalog](https://docs.kernel.org/bpf/libbpf/program_types.html)
+is broader than the RSL set.
+
+[Previous · First observer](first-program.md) · [Next · Maps and events](maps.md) · [Glossary](terms.md)

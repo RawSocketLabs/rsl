@@ -1,0 +1,68 @@
+# Where RSL fits
+
+Choose RSL today for a Rust observability application whose producer and host you
+control. The [starter](first-program.md) builds without a separate BPF
+linker. The [hook tour](hooks.md) verifies real attachments. The
+[ring fixture](README.md#1-replay-a-record) lets you test the consumer
+without booting Linux in a VM.
+
+Use the [hook reference](../DESIGN.md#hook-selection) to find the ELF
+section, host attachment and runnable guest test for all 17 families.
+Check the object and target before porting an existing application.
+For example, a program in `tracepoint/syscalls/sys_enter_getpid` can use
+the RSL tracepoint path. If the same object also contains CO-RE field
+relocations, use [`Image::bind_for`](objects.md#apply-co-re-to-an-existing-object)
+with target BTF. Its hook family alone does not settle compatibility.
+
+## Four ways to deliver the same observer
+
+This comparison uses the public API documentation for the indicated
+versions and the linked project guides. Only the RSL paths were exercised
+here. Each row describes a way to count one thread's `getpid` entries,
+assuming a compatible producer, thread filter and counter map.
+
+| Toolkit | Build and select the entry | What the application owns |
+|---|---|---|
+| **RSL 0.3** | Rust, Cargo and LLVM `llc`. Mark the function with [`#[tracepoint(…)]`](bindings.md#write-the-producer). Call `load` and `attach` on the generated [`Observer`](bindings.md#what-the-build-produces), or use [`Hook::TracePoint`](hooks.md#read-an-attachment). | The event ABI, link lifetime and loss checks. The starter supplies the two workspaces. |
+| **[Aya 0.16](https://docs.rs/aya/0.16.0/aya/programs/)** | Rust producer with [attribute macros](https://docs.rs/aya-ebpf-macros/latest/aya_ebpf_macros/). Select a `TracePoint`, load it and attach it to the category and event. | Rust program and map types, plus the attachment's lifetime. The [book](https://aya-rs.dev/book/) and [project template](https://github.com/aya-rs/aya-template) cover setup. |
+| **[libbpf](https://docs.kernel.org/bpf/libbpf/libbpf_overview.html) and [libbpf-rs 0.28](https://docs.rs/libbpf-rs/0.28.0/libbpf_rs/)** | Common workflow uses Clang for a BPF C source and [libbpf-cargo](https://docs.rs/libbpf-cargo/latest/libbpf_cargo/) for a Rust skeleton. A complete tracepoint section can supply the target during automatic attachment. | C producer, host configuration and lifetime of the generated skeleton or explicit links. Generated fields give the host named access to maps and programs. |
+| **[RedBPF 2.3](https://docs.rs/redbpf/2.3.0/redbpf/)** | `cargo-bpf` and Rust probe macros. The host's [`TracePoint`](https://docs.rs/redbpf/2.3.0/redbpf/struct.TracePoint.html) exposes `attach_trace_point`. | Existing projects can retain their pinned compiler and matching build tools. The [upstream repository](https://github.com/foniod/redbpf) was archived in July 2023. Treat it as a historical design reference. |
+
+## What changes a porting decision?
+
+| Requirement | RSL today | Comparison and practical consequence |
+|---|---|---|
+| Kernel functions and events | Tracepoints, raw and BTF tracepoints, fentry, fexit, kprobe, kretprobe | These seven cover the bundled experiments. [Aya program types](https://docs.rs/aya/0.16.0/aya/programs/) and the [libbpf section catalog](https://docs.kernel.org/bpf/libbpf/program_types.html) also cover other execution contexts. |
+| Application functions and markers | [Uprobe, uretprobe and multi-site USDT](userspace.md) in the calling application, checked file offsets, cookies and optional semaphores | RSL resolves a trusted executable or shared object. It takes no target PID. The producer filters sibling threads and validates the argument ABI. |
+| Sampling and stack attribution | [Thread-local perf sampling](profiling.md), stack maps with IPs or build IDs, ELF symbolization and explicit loss counters | Use the BPF ring for results. A perf-event-array buffer consumer, DWARF unwinder and system-wide profiler are separate capabilities. Compare [Aya maps](https://docs.rs/aya/0.16.0/aya/maps/) and [libbpf-rs coverage](https://docs.rs/libbpf-rs/latest/libbpf_rs/). |
+| Packet observation | [XDP, TCX, UDP socket filters and cgroup skb](packets.md), including both TCX and cgroup directions | RSL creates kernel links or a fresh filtered UDP socket. Legacy qdisc setup, XDP offload, arbitrary socket attachment and LSM policy are outside this API. Check the [Linux section catalog](https://docs.kernel.org/bpf/libbpf/program_types.html) when porting. |
+| Kernel layout changes | Borrowed BTF, typed members, explicit scalar bindings and all 13 CO-RE operations for standalone target BTF | [Aya's loader](https://docs.rs/aya/latest/aya/struct.EbpfLoader.html) and [libbpf](https://docs.kernel.org/bpf/libbpf/libbpf_overview.html) can discover kernel BTF. RSL takes it explicitly, so a build machine can check another kernel's layouts offline. |
+| Shared state | Rust producer wrappers for rings, counters, stack traces and fixed-width hashes. Host support also includes array and program-table handles and selected byte operations. | Object map declarations, kernel creation and a typed Rust wrapper are separate capabilities. Check both sides of each [map contract](maps.md#select-the-data-path). |
+| Event processing | One consumer, borrowed records, deferred publication and replay of an unpublished prefix | A ring-buffer API in a different toolkit does not imply the same acknowledgment behavior. Re-test the sink's retry and crash boundaries when moving readers. |
+| Day-to-day development | Standalone Cargo project, [a generated `Observer` and scalar BTF selectors](bindings.md), typed producer declarations and native Linux handles | `Observer::attach` uses targets named in the producer and asks the host for the rest. The application names each ring's event type and handles logging. Arbitrary C structs are not generated. |
+| Validation | Portable tests, in-memory reader, offline ELF binding, packet [`BPF_PROG_TEST_RUN`](packets.md#test-a-synthetic-frame) and disposable Linux guests | A synthetic frame tests one entry. The x86-64 VM tests actual link lifetimes, hook ordering and delivery. Test each target kernel and workload. |
+
+## Audit a program before committing to a migration
+
+1. **Build.** Identify the compiler output and byte order. Inventory every
+   executable section, including unused entries. Try [offline binding](objects.md)
+   on the whole object. Inspect all globals, explicit maps and data maps.
+2. **Hook.** Record each ELF symbol, section family, intended target, context
+   layout and return convention. Resolve kernel names and BTF IDs on each
+   target. Decide whether a missing hook disables an optional metric or fails
+   the application. Never substitute a different observation silently.
+3. **Data.** Check helper availability and every map's kind, key and value
+   widths, flags, access, capacity and sharing rules. Measure drops at each
+   boundary. Validate the schema of reused pinned state.
+4. **Lifetime.** Identify the owner of each descriptor, link and pin. Decide
+   what happens if only some attachments succeed. Test restart, rollback
+   and detachment with a known workload.
+5. **Evidence.** Run the application's own workload on representative
+   kernels. Compare counts, missed events, CPU and event volume with the
+   existing implementation. A successful link or an unrelated microbenchmark
+   cannot establish equivalent behavior.
+
+Choose a Cargo feature for the dependency or platform boundary you need.
+Check hook availability and target layout separately on each deployment.
+
+[Guide](README.md) · [Feature selection](../README.md#choose-features) · [Full loader contracts](../DESIGN.md)

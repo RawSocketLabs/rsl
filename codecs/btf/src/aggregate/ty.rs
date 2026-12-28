@@ -15,6 +15,28 @@ pub struct Type<'a> {
     id: u32,
 }
 
+impl Btf<'_> {
+    /// Resolve a local ID through typedefs, qualifiers and type tags.
+    /// Zero and aliases of void return the void type. Use
+    /// [`Self::definition_by_id`] when the declared ID or name matters.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::Missing`] outside this type table. Cyclic or
+    /// overlong modifier chains fail even if the initial ID is valid.
+    pub fn type_by_id(&self, id: u32) -> Result<Type<'_>, Error> {
+        if id as usize > self.type_count() {
+            return Err(Error::Missing);
+        }
+        let mut budget = MAX_STEPS;
+        let resolved = self.skip_modifiers(id, &mut budget, true)?;
+        Ok(Type {
+            btf: self,
+            id: resolved.map_or(0, |(id, _)| id),
+        })
+    }
+}
+
 impl<'a> Member<'a> {
     /// The field's type without qualifiers or typedefs. Inspecting the type
     /// alone does not check the position or exclude bitfields.
@@ -28,7 +50,44 @@ impl<'a> Member<'a> {
 }
 
 impl<'a> Type<'a> {
-    pub(super) fn definition(self) -> Option<Definition<'a>> {
+    /// Resolve the non-void type of a structurally validated variable.
+    pub(crate) fn variable(btf: &'a Btf<'a>, declared: u32) -> Result<Self, Error> {
+        let mut budget = MAX_STEPS;
+        let (id, _) = btf.underlying(declared, &mut budget)?;
+        Ok(Self { btf, id })
+    }
+
+    /// Local ID after following qualifiers and typedefs. Zero means void.
+    #[must_use]
+    pub fn id(self) -> u32 {
+        self.id
+    }
+
+    /// Exact declared extent in bytes. A flexible array has zero static length.
+    /// Struct and union sizes already include their trailing padding.
+    ///
+    /// # Errors
+    ///
+    /// Pointers, including array elements, require [`Btf::with_pointer_size`].
+    /// Rejects non-object types, cycles, invalid dimensions and size overflow.
+    pub fn size_bytes(self) -> Result<u32, Error> {
+        let ty = self.definition().ok_or(Error::TypeMismatch(0))?.record;
+        match ty.kind() {
+            1 | 4 | 5 | 6 | 16 | 19 => Ok(ty.size_or_type()),
+            2 => self.btf.pointer_bytes().ok_or(Error::UnknownPointerSize),
+            3 => {
+                let mut budget = MAX_STEPS;
+                self.btf
+                    .array_bytes(self.id, &mut budget, self.btf.pointer_bytes())
+            }
+            _ => Err(Error::TypeMismatch(self.id)),
+        }
+    }
+
+    /// The resolved record, absent for void. Its name can differ from the
+    /// declaration's name when a typedef was followed.
+    #[must_use]
+    pub fn definition(self) -> Option<Definition<'a>> {
         (!self.is_void()).then(|| self.btf.definition(self.id))
     }
 

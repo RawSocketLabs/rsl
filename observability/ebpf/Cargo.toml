@@ -1,6 +1,6 @@
 [package]
 name = "rsl-ebpf"
-version = "0.1.0"
+version = "0.3.0"
 description = "eBPF object contracts, kernel map and program lifetimes, and deferred ring consumption"
 edition.workspace = true
 repository.workspace = true
@@ -14,14 +14,16 @@ workspace = true
 [features]
 default = []
 btf = ["dep:btf"]
+build = []
+bindings = ["elf"]
 linux = ["dep:libc"]
-aya = ["linux", "dep:aya", "dep:aya-obj", "dep:thiserror", "dep:object"]
+elf = ["btf", "dep:thiserror", "dep:object"]
+loader = ["linux", "elf"]
 
 [dependencies]
+rsl-ebpf-macros.workspace = true
 btf = { workspace = true, optional = true }
 libc = { workspace = true, optional = true }
-aya = { workspace = true, optional = true }
-aya-obj = { workspace = true, optional = true }
 thiserror = { workspace = true, optional = true }
 object = { workspace = true, features = ["read_core", "elf", "std"], optional = true }
 
@@ -30,5 +32,27 @@ object = { workspace = true, features = ["write_std", "elf"] }
 tempfile.workspace = true
 
 [[example]]
+name = "compile"
+required-features = ["build"]
+
+[[example]]
 name = "inspect"
-required-features = ["aya"]
+required-features = ["elf"]
+
+[[example]]
+name = "replay"
+required-features = ["linux"]
+
+[[example]]
+name = "latency"
+required-features = ["loader"]
+test = true
+
+[[example]]
+name = "guest"
+required-features = ["loader"]
+
+[[bench]]
+name = "toolkit"
+harness = false
+required-features = ["loader"]

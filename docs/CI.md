@@ -25,6 +25,13 @@ members require explicit validation registration; rust-skills is validated as it
 workspace. Its evaluation manifests and generated Markdown are inputs, not prose exemptions.
 Shared PKI vectors select the certificate-stack consumers' routine checks.
 
+The detached Rust BPF producer and its userspace example share an event ABI.
+Changes to either select the eBPF workspace checks. The extra job tests the guest runner
+without booting a VM and runs `observability/ebpf/guest.py --check` to format and lint the kernel crate
+on its primary BPF target using the image's nightly and Rust sources.
+Object generation and [live guest tests](../observability/ebpf/README.md#verification)
+run locally with LLVM and QEMU. Hosted jobs never attach programs.
+
 Scope and intensity are independent. Ordinary branches, main pushes, local pre-push, and weekly
 full runs perform selected package tests and lint plus relevant feature/FFI smoke checks.
 One all-feature lint/test configuration keeps optional codec I/O, SOCKS adapters and USDR
