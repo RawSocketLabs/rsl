@@ -1,4 +1,5 @@
-# The editions of the audio and video standards this repository works from, and how to get each one.
+# The editions of the outside standards this repository works from, and how to get each one: audio
+# and video first, then the Internet protocols.
 #
 #   scripts/standards.py          what is here, what can be downloaded, what must be bought
 #   scripts/standards.py fetch    download every open document and check its hash
@@ -33,6 +34,27 @@ rfc8794 = "published"
 rfc9559 = "published"
 rfc9639 = "published"
 webm-vp9 = "0.7"
+
+# Internet protocols: DNS, TCP/IP, TLS and HTTP.
+rfc791 = "published"
+rfc1035 = "published"
+rfc4343 = "published"
+rfc5246 = "published"
+rfc5280 = "published"
+rfc5288 = "published"
+rfc5289 = "published"
+rfc5746 = "published"
+rfc6066 = "published"
+rfc6265 = "published"
+rfc7627 = "published"
+rfc7766 = "published"
+rfc8422 = "published"
+rfc8446 = "published"
+rfc9110 = "published"
+rfc9112 = "published"
+rfc9293 = "published"
+rfc9325 = "published"
+rfc9525 = "published"
 
 [document.rfc1950]
 title = "ZLIB Compressed Data Format"
@@ -170,3 +192,117 @@ url = "https://www.iso.org/standard/79110.html"
 title = "Carriage of NAL unit structured video (H.264 and HEVC in MP4)"
 access = "paid"
 url = "https://www.iso.org/standard/89118.html"
+
+[document.rfc791]
+title = "Internet Protocol"
+access = "open"
+url = "https://www.rfc-editor.org/rfc/rfc791.txt"
+sha256 = "6cfb387fcecfc1b72f2f69343c5b6951b5d263d708162e2b5c66ab8f394f6265"
+
+[document.rfc1035]
+title = "Domain names - implementation and specification"
+access = "open"
+url = "https://www.rfc-editor.org/rfc/rfc1035.txt"
+sha256 = "d14ae809fc9b41bbcae26bb38c937c9515808b944f3252b00de9fe0e95f4fdfb"
+
+[document.rfc4343]
+title = "Domain Name System (DNS) Case Insensitivity Clarification"
+access = "open"
+url = "https://www.rfc-editor.org/rfc/rfc4343.txt"
+sha256 = "bebb8037e4bc6da9ad6691cf2aa2eb955852684c839d8f7dae311683292c1100"
+
+[document.rfc5246]
+title = "The Transport Layer Security (TLS) Protocol Version 1.2"
+access = "open"
+url = "https://www.rfc-editor.org/rfc/rfc5246.txt"
+sha256 = "2ebe1b8e651696aeacc8ab3848bedb465505737901ea3b691acf40c392958feb"
+
+[document.rfc5280]
+title = "Internet X.509 Public Key Infrastructure Certificate and Certificate Revocation List (CRL) Profile"
+access = "open"
+url = "https://www.rfc-editor.org/rfc/rfc5280.txt"
+sha256 = "a2f2628c0a83b873fc4786abd921f9b2c02395954b655d190bf16b831633345d"
+
+[document.rfc5288]
+title = "AES Galois Counter Mode (GCM) Cipher Suites for TLS"
+access = "open"
+url = "https://www.rfc-editor.org/rfc/rfc5288.txt"
+sha256 = "f68375c3f1948802240ca5b21f3aa44311ea02f877e4e240d1fc70927ecf1307"
+
+[document.rfc5289]
+title = "TLS Elliptic Curve Cipher Suites with SHA-256/384 and AES Galois Counter Mode (GCM)"
+access = "open"
+url = "https://www.rfc-editor.org/rfc/rfc5289.txt"
+sha256 = "4bc7e5ae5b8a9e8c022a85530989593ba95bff2d2153aaf2aa5c017f2bd1410b"
+
+[document.rfc5746]
+title = "Transport Layer Security (TLS) Renegotiation Indication Extension"
+access = "open"
+url = "https://www.rfc-editor.org/rfc/rfc5746.txt"
+sha256 = "fb894a464bffd123ef7be802b63d7309b7af2bc34091683873c311556de2036d"
+
+[document.rfc6066]
+title = "Transport Layer Security (TLS) Extensions: Extension Definitions"
+access = "open"
+url = "https://www.rfc-editor.org/rfc/rfc6066.txt"
+sha256 = "6a33cceaa5e1b6518923d9d04ffaa738bad0417806b3c94a995484e140f5cbc0"
+
+[document.rfc6265]
+title = "HTTP State Management Mechanism"
+access = "open"
+url = "https://www.rfc-editor.org/rfc/rfc6265.txt"
+sha256 = "dc4177094813e85a44a7897b892b76bc09160b3a03aea44f0f511f3a98f91933"
+
+[document.rfc7627]
+title = "Transport Layer Security (TLS) Session Hash and Extended Master Secret Extension"
+access = "open"
+url = "https://www.rfc-editor.org/rfc/rfc7627.txt"
+sha256 = "3e908b1a511f5894b64b2c7867c5e0e8db43896add4d99a340fe67a07ee11a59"
+
+[document.rfc7766]
+title = "DNS Transport over TCP - Implementation Requirements"
+access = "open"
+url = "https://www.rfc-editor.org/rfc/rfc7766.txt"
+sha256 = "9fbf70d43e5c423c2464eafd724ef164490b4d8e341e5d9b5fe1023402bb404f"
+
+[document.rfc8422]
+title = "Elliptic Curve Cryptography (ECC) Cipher Suites for Transport Layer Security (TLS) Versions 1.2 and Earlier"
+access = "open"
+url = "https://www.rfc-editor.org/rfc/rfc8422.txt"
+sha256 = "cac45754399e5115342cf1d773a51ac5a77ad221e9336e43ceadd8f294712350"
+
+[document.rfc8446]
+title = "The Transport Layer Security (TLS) Protocol Version 1.3"
+access = "open"
+url = "https://www.rfc-editor.org/rfc/rfc8446.txt"
+sha256 = "47871bc8820a2c3b6ea89f061055577058862cf543686b82d10131239702b3bd"
+
+[document.rfc9110]
+title = "HTTP Semantics"
+access = "open"
+url = "https://www.rfc-editor.org/rfc/rfc9110.txt"
+sha256 = "21c1cdce6ab0e5509b04d84a28000836c7a087cf786efe6f04877ebfff47232a"
+
+[document.rfc9112]
+title = "HTTP/1.1"
+access = "open"
+url = "https://www.rfc-editor.org/rfc/rfc9112.txt"
+sha256 = "e4f426bac6206b67fdf9e0da826154f70588db2133a0a86b15cde4ff725d8937"
+
+[document.rfc9293]
+title = "Transmission Control Protocol (TCP)"
+access = "open"
+url = "https://www.rfc-editor.org/rfc/rfc9293.txt"
+sha256 = "6d9ac8be4b0286f8c3d337addf442b2eb6a9b14e1366594ea7fbc273f93dc2d9"
+
+[document.rfc9325]
+title = "Recommendations for Secure Use of Transport Layer Security (TLS) and Datagram Transport Layer Security (DTLS)"
+access = "open"
+url = "https://www.rfc-editor.org/rfc/rfc9325.txt"
+sha256 = "e3475381d056bde1eed65252954cce68250168454387f6799b38660806f215bc"
+
+[document.rfc9525]
+title = "Service Identity in TLS"
+access = "open"
+url = "https://www.rfc-editor.org/rfc/rfc9525.txt"
+sha256 = "ed8116c2435376dffe37ec2ca688c3a8515e36820852b29e0b6cdfbe92abd2c5"

@@ -77,8 +77,8 @@ for blessed externals. See each crate's README and `rsl/README.md`.
 ## Standards
 
 The text of outside standards is never committed: most publishers allow reading, not
-redistribution. [`standards.toml`](standards.toml) pins the media standards by edition, link and
-hash, and says which anyone can download and which must be bought.
+redistribution. [`standards.toml`](standards.toml) pins the standards we work from by edition, link
+and hash, and says which anyone can download and which must be bought.
 
 ```sh
 scripts/standards.py          # what you have, what is free, what must be bought and where
