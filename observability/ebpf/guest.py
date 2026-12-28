@@ -79,7 +79,7 @@ def build(test=None, obj=None, *, demo=None, contracts=False):
             programs.append(("userspace.o", "userspace"))
             programs.append(("profile.o", "profile"))
             programs.append(("packets.o", "packets"))
-            programs.extend((f"{name}.o", name) for name in ("functions", "groups", "network", "helpers", "maps", "kernel", "structures", "replace", "timers", "objects", "dynptrs", "arenas", "inspect", "token", "jumps", "recent", "netlink", "trials", "signing", "offload", "raw", "kfuncs", "resources", "schedulers", "attached", "extensions"))
+            programs.extend((f"{name}.o", name) for name in ("functions", "groups", "network", "helpers", "maps", "kernel", "structures", "replace", "timers", "objects", "dynptrs", "arenas", "inspect", "token", "jumps", "recent", "netlink", "trials", "signing", "offload", "raw", "kfuncs", "resources", "schedulers", "attached", "extensions", "modules"))
     for name, target in programs:
         cpu = ["v4"] if target == "jumps" else []
         subprocess.run([host["compile"], KERNEL_CRATE, target, NIGHTLY, "little", output, *cpu],
@@ -295,7 +295,7 @@ def optional_modules(args):
     """Modules of the running kernel that some checks need and skip without."""
     if args.test or args.observer_only or args.bench or args.packet_bench or args.check:
         return []
-    if args.demo not in (None, "functions", "network", "helpers", "maps", "kernel", "structures", "replace", "timers", "objects", "dynptrs", "arenas", "inspect", "token", "jumps", "recent", "netlink", "trials", "signing", "offload", "raw", "kfuncs", "resources", "schedulers", "attached", "extensions"):
+    if args.demo not in (None, "functions", "network", "helpers", "maps", "kernel", "structures", "replace", "timers", "objects", "dynptrs", "arenas", "inspect", "token", "jumps", "recent", "netlink", "trials", "signing", "offload", "raw", "kfuncs", "resources", "schedulers", "attached", "extensions", "modules"):
         return []
     modules = Path("/usr/lib/modules") / platform.release()
     names = ("drivers/media/rc/rc-loopback", "drivers/net/veth", "net/ipv4/netfilter/nf_defrag_ipv4",
@@ -303,7 +303,10 @@ def optional_modules(args):
              "net/netfilter/nf_tables", "net/netfilter/nft_ct", "drivers/hid/uhid",
              "drivers/infiniband/core/ib_core", "drivers/dibs/dibs", "net/smc/smc",
              "net/sched/sch_ingress", "net/sched/cls_bpf", "net/sched/cls_matchall", "net/sched/act_bpf",
-             "net/psample/psample", "net/ipv4/esp4", "drivers/block/loop")
+             "net/psample/psample", "net/ipv4/esp4", "drivers/block/loop",
+             "net/netfilter/nf_nat", "net/netfilter/nf_flow_table", "net/ipv4/tunnel4", "net/ipv6/tunnel6",
+             "net/ipv6/xfrm6_tunnel", "net/xfrm/xfrm_interface", "net/ipv4/ip_tunnel", "net/ipv4/udp_tunnel",
+             "net/ipv6/ip6_udp_tunnel", "net/ipv4/fou", "net/ipv4/tcp_bbr", "net/ipv4/tcp_dctcp")
     # Fedora has these two in its package kernel-modules-internal.
     internal = ("drivers/ptp/ptp_mock", "drivers/net/netdevsim/netdevsim")
     paths = [modules / "kernel" / f"{name}.ko.xz" for name in names]
@@ -380,6 +383,8 @@ def main():
                        help="call the kernel's functions that belong to certain hooks")
     modes.add_argument("--extensions", dest="demo", action="store_const", const="extensions",
                        help="call the kernel's functions for packet queues, TCP, io_uring and input devices")
+    modes.add_argument("--module-functions", dest="demo", action="store_const", const="modules",
+                       help="call the functions of seven kernel modules, for connections, tunnels and TCP")
     modes.add_argument("--test-runs", dest="demo", action="store_const", const="trials",
                        help="run programs repeatedly, on one CPU, with contexts and on live frames")
     modes.add_argument("--test", type=Path, help="run a trusted, static x86-64 Linux test in the guest")

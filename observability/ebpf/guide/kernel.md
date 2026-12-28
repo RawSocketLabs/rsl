@@ -59,7 +59,7 @@ A few functions have a safe form.
 | Use | For |
 |---|---|
 | `Task::from_pid`, `Task::hold` | A task that stays valid until you drop it |
-| `each(0..n, \|i\| …)` | A loop whose length the verifier need not know, from Linux 6.4 |
+| `each(0..n, \|i\| …)` | A loop whose length the verifier need not know, from Linux 6.4. Give a counter in it an upper bound, or the verifier follows each value |
 | `rcu(\|\| …)` | Reads in a `sleepable` program of what RCU protects |
 
 Declare any other one yourself and call it.
@@ -136,6 +136,10 @@ without a gap, if the kernel supports that for its kind.
 | A structure that a module defines | The types of `ModuleTypes` in place of the kernel's |
 | A `syscall` program that acts on your scheduler | `ProgramFd::associate` |
 
+Such functions can call others that Linux keeps for them, as
+[another example](../examples/latency/kernel/src/bin/extensions.rs) does to
+delay packets and to send a request inside io_uring.
+
 The [complete example](../examples/latency/kernel/src/bin/structures.rs)
 extends TCP, the scheduler, packet queues, io_uring, HID and SMC. Try it with
 `guest.py --struct-ops`.
@@ -177,6 +181,9 @@ let object = plan.load()?;
 # Ok(()) }
 # fn main() {}
 ```
+
+[This example](../examples/latency/kernel/src/bin/modules.rs) calls the functions
+of seven modules. Try it with `guest.py --module-functions`.
 
 The module has to be loaded, and stay loaded until your programs are.
 

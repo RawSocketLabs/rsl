@@ -31,6 +31,8 @@ mod ledger;
 mod loading;
 mod maps;
 #[cfg(target_arch = "x86_64")]
+mod modules;
+#[cfg(target_arch = "x86_64")]
 mod netlink;
 #[cfg(target_arch = "x86_64")]
 mod network;
@@ -182,6 +184,7 @@ fn run() -> Result<()> {
         ("/schedulers.o", schedulers::run),
         ("/attached.o", attached::run),
         ("/extensions.o", extensions::run),
+        ("/modules.o", modules::run),
     ] {
         if Path::new(object).try_exists()? {
             run()?;
@@ -192,15 +195,7 @@ fn run() -> Result<()> {
     }
     ledger::run()?;
     if Path::new("/test").try_exists()? {
-        let mut test = Command::new("/test");
-        if Path::new("/test.o").try_exists()? {
-            test.arg("/test.o");
-        }
-        let status = test.status()?;
-        if !status.success() {
-            return Err(format!("test exited with {status}").into());
-        }
-        return Ok(());
+        return given();
     }
     let (runs, calls) = if std::env::var_os("RSL_EBPF_BENCH").is_some() {
         (11, "50000")
@@ -220,6 +215,19 @@ fn run() -> Result<()> {
     if Path::new("/bpfel.o").try_exists()? {
         contracts::run()?;
         arguments::run()?;
+    }
+    Ok(())
+}
+
+/// Run the test that the caller of `guest.py` passed.
+fn given() -> Result<()> {
+    let mut test = Command::new("/test");
+    if Path::new("/test.o").try_exists()? {
+        test.arg("/test.o");
+    }
+    let status = test.status()?;
+    if !status.success() {
+        return Err(format!("test exited with {status}").into());
     }
     Ok(())
 }

@@ -15,6 +15,7 @@ use rsl_ebpf::{ArenaPtr, Plain};
 mod notes;
 
 #[macro_use]
+#[allow(unused_macros)]
 #[path = "../checks.rs"]
 mod checks;
 
@@ -387,7 +388,8 @@ fn rearrange(cpu: i32) -> Checked {
     Ok(())
 }
 
-/// Move the first task of `TURNS` to one of the other queues.
+/// Move the first task of `TURNS` to one of the other queues. That fails when
+/// another processor has just taken the task.
 #[inline(always)]
 fn shift() {
     let mut walk: Walk = [0; 6];
@@ -400,13 +402,15 @@ fn shift() {
             if !task.is_null() {
                 let now = scx_bpf_now();
                 scx_bpf_dsq_move_set_slice(walk, 3 * MILLISECOND);
-                if now / 1024 % 2 == 0 {
-                    let moved = scx_bpf_dsq_move(walk, task, MOVED, 0);
-                    note(14, moved.into());
+                if (now / 1024).is_multiple_of(2) {
+                    if scx_bpf_dsq_move(walk, task, MOVED, 0) {
+                        note(14, 1);
+                    }
                 } else {
                     scx_bpf_dsq_move_set_vtime(walk, now);
-                    let moved = scx_bpf_dsq_move_vtime(walk, task, TIMES, 0);
-                    note(15, moved.into());
+                    if scx_bpf_dsq_move_vtime(walk, task, TIMES, 0) {
+                        note(15, 1);
+                    }
                 }
             }
         }

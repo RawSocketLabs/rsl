@@ -83,9 +83,12 @@ macro_rules! functions {
                 unsafe { bpf_session_is_return(self.handle()) }
             }
 
-            /// A word that starts at zero and that the run at the return finds
-            /// as the run at the entry left it. Each call of the function has
-            /// its own, so this needs no map to measure how long it took.
+            /// A word that the run at the return finds as the run at the entry
+            /// left it. Each call of the function has its own, so this needs
+            /// no map to measure how long it took.
+            ///
+            /// Always set it at the entry. Before that, Linux can have old
+            /// data there, as it does for `kprobe_session`.
             #[inline(always)]
             #[must_use]
             pub fn shared(&self) -> Slot<u64> {

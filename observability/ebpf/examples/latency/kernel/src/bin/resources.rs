@@ -275,7 +275,7 @@ fn usage() -> Checked {
         check!(used >= 4 << 20);
         check!(faults > 0 && faults < u64::MAX);
         check!(low == 0 && wrong == u64::MAX);
-        check!(mapped >= 4 << 20 && mapped < u64::MAX);
+        check!((4 << 20..u64::MAX).contains(&mapped));
     }
     Ok(())
 }

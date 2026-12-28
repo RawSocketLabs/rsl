@@ -163,7 +163,7 @@ fn measured(file: KernelPtr<u8>, _access: i32) -> i32 {
             view.as_ptr(),
         ))
     });
-    note(19, status.map_or(1, |status| status.cast_unsigned().into()));
+    note(19, status.map_or(1, |status| status.unsigned_abs().into()));
     0
 }
 
@@ -196,7 +196,7 @@ fn both(ctx: Context<FSession>, argument: i32) {
     if ctx.is_return() {
         note(3, shared.get());
     } else {
-        shared.set(shared.get() + 40 + u64::from(argument.cast_unsigned()));
+        shared.set(40 + u64::from(argument.cast_unsigned()));
     }
 }
 
@@ -206,7 +206,7 @@ fn probes(ctx: Context<KProbeSession>) -> Verdict<KProbeSession> {
     if ctx.is_return() {
         note(4, shared.get());
     } else {
-        shared.set(shared.get() + 50);
+        shared.set(50);
     }
     ctx.follow()
 }

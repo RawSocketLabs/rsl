@@ -1,7 +1,7 @@
 //! Attach the programs of the object `attached`, which call functions that
 //! Linux offers only at certain hooks, and cause what they wait for.
 
-use std::ffi::CStr;
+use std::ffi::{CStr, CString};
 use std::fs::{self, File};
 use std::io::{self, Read, Write};
 use std::net::{Ipv4Addr, TcpListener, TcpStream, UdpSocket};
@@ -55,7 +55,7 @@ fn status(code: i32) -> io::Result<()> {
 /// A program reads the digest that the kernel has for a protected file.
 fn digest(app: &mut App, btf: &Btf<'_>) -> Result<()> {
     /// `ENODATA`: the file has no protection.
-    const NOTHING: u64 = (-61i32).cast_unsigned() as u64;
+    const NOTHING: u64 = 61;
     let Some(expected) = protect()? else {
         writeln!(io::stdout(), "not tested without loop: fs-verity")?;
         return Ok(());
@@ -237,8 +237,11 @@ fn cards(app: &mut App) -> Result<()> {
         writeln!(io::stdout(), "not tested without veth: hints of a device")?;
         return Ok(());
     }
+
+    // No announcements beside the packet of this test.
+    fs::write("/proc/sys/net/ipv6/conf/default/disable_ipv6", "1")?;
     create("veth", c"rslhint").map_err(|error| format!("creating veth: {error}"))?;
-    let [here, there] = enable_pair([c"rslhint", c"veth0"])?;
+    let [here, there] = enable_pair([c"rslhint", &peer(c"rslhint")?])?;
     let links = [
         app.install(Hook::Tcx(there), "tags")?,
         app.install(Hook::Xdp(here, XdpMode::DriverBound), "described")?,
@@ -249,7 +252,21 @@ fn cards(app: &mut App) -> Result<()> {
     app.passed("described", 15, 1)
 }
 
-/// Receive a packet through IPsec, with a cipher that changes nothing.
+/// Name of the device at the other end of a pair. Linux chose it, and other
+/// tests leave devices behind.
+fn peer(name: &CStr) -> Result<CString> {
+    let number = fs::read_to_string(format!("/sys/class/net/{}/iflink", name.to_str()?))?;
+    let mut buffer = [0u8; libc::IFNAMSIZ];
+
+    // SAFETY: The buffer has the size that Linux asks for.
+    let found = unsafe { libc::if_indextoname(number.trim().parse()?, buffer.as_mut_ptr().cast()) };
+    if found.is_null() {
+        return Err(io::Error::last_os_error().into());
+    }
+    Ok(CStr::from_bytes_until_nul(&buffer)?.to_owned())
+}
+
+/// Receive a packet through `IPsec`, with a cipher that changes nothing.
 fn protection(app: &mut App, loopback: NonZeroU32) -> Result<()> {
     if !Path::new("/sys/module/esp4").try_exists()? {
         writeln!(io::stdout(), "not tested without esp4: IPsec")?;

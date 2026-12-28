@@ -420,7 +420,7 @@ fn queue(app: &mut App, btf: &Btf<'_>, device: u32) -> Result<()> {
     Ok(())
 }
 
-/// Make an io_uring whose loop a program may take over, for four requests.
+/// Make an `io_uring` whose loop a program may take over, for four requests.
 pub(super) fn new_ring(flags: u32) -> Result<OwnedFd> {
     const FLAGS: usize = 2;
     const SINGLE_ISSUER: u32 = 1 << 12;

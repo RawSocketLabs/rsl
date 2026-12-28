@@ -58,6 +58,10 @@ attribute with the same name, with `_` for `.`.
 | Can I watch another BPF program? | `fentry`, `fexit` | `Hook::BpfFunction { function, program }` |
 | Can I [change another BPF program](#replace-a-function-of-a-running-program)? | `freplace` | `Hook::BpfFunction { function, program }` |
 
+A `fsession` or `kprobe_session` program runs at the entry and again at the
+return. `ctx.is_return()` tells which run it is. `ctx.shared()` is a number
+that the first run must set for the second, such as the time of the entry.
+
 A program can ask for permission to sleep. Add the word to the attribute, as in
 `#[fentry(do_sys_openat2, sleepable)]`. The kernel permits it on some functions
 only. `UserPtr::read_waiting` then loads memory that is missing, where

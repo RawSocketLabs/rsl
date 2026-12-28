@@ -570,7 +570,7 @@ fn event(_ctx: Context<StructOps>, device: KernelPtr<u8>, _kind: u32, source: u6
 
     // SAFETY: Linux passed the device, and the buffer has this size.
     let status = unsafe { hid_bpf_try_input_report(device, INPUT, report.as_mut_ptr(), 4) };
-    let status = u64::from(status.cast_unsigned());
+    let status = u64::from(status.unsigned_abs());
     if source == 0 {
         note(13, data.into());
         note(14, status);

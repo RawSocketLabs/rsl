@@ -1,5 +1,5 @@
 //! Make the object `extensions` call the kernel's functions for packet
-//! queues, congestion control, io_uring and input devices.
+//! queues, congestion control, `io_uring` and input devices.
 
 use std::fs;
 use std::io::{self, ErrorKind, Read, Write};
@@ -34,7 +34,7 @@ pub(super) fn run() -> Result<()> {
 }
 
 /// Check a program that ran at least once, and never failed.
-fn often(app: &App, name: &str, slot: u32) -> Result<()> {
+pub(super) fn often(app: &App, name: &str, slot: u32) -> Result<()> {
     if app.notes.count(slot + FAILURES)? > 0 {
         app.clean(name, slot + FAILURES)?;
     }
@@ -161,7 +161,7 @@ fn answer(input: &mut Input) -> Result<Vec<u8>> {
 
 fn device(app: &mut App, btf: &Btf<'_>) -> Result<()> {
     /// `EDEADLK`: Linux lets a report that a program sent cause no other.
-    const NESTED: u64 = (-35i32).cast_unsigned() as u64;
+    const NESTED: u64 = 35;
     let Some(mut input) = Input::new()? else {
         return Ok(());
     };

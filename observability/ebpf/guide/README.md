@@ -117,6 +117,11 @@ to [your first observer](first-program.md).
 | Signed programs, and maps for one program | `uv run --no-project python observability/ebpf/guest.py --signing` |
 | Helpers without a safe version, through `producer::raw` | `uv run --no-project python observability/ebpf/guest.py --raw` |
 | Kernel functions without a safe version | `uv run --no-project python observability/ebpf/guest.py --kfuncs` |
+| Kernel functions for memory, cgroups, sockets and keys | `uv run --no-project python observability/ebpf/guest.py --resources` |
+| Kernel functions for CPU schedulers | `uv run --no-project python observability/ebpf/guest.py --schedulers` |
+| Kernel functions that only certain hooks may call | `uv run --no-project python observability/ebpf/guest.py --attached` |
+| Kernel functions for packet queues, TCP, io_uring and input devices | `uv run --no-project python observability/ebpf/guest.py --extensions` |
+| Functions of kernel modules, for connections, tunnels and TCP | `uv run --no-project python observability/ebpf/guest.py --module-functions` |
 | Programs and maps in a network card | `uv run --no-project python observability/ebpf/guest.py --offload` |
 | Driver-mode XDP | [Run the TAP test](packets.md#check-driver-mode) |
 | Event accounting | `uv run --no-project python observability/ebpf/guest.py --observer-only` |
