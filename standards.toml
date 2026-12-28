@@ -1,0 +1,24 @@
+# Editions of the standards this workspace cites in source comments. Identifiers and versions only.
+# An RFC never changes after publication, so each is "published". A newer RFC is another document:
+# add it here with the first `§` citation.
+
+[baseline]
+rfc791 = "published"
+rfc1035 = "published"
+rfc4343 = "published"
+rfc5246 = "published"
+rfc5280 = "published"
+rfc5288 = "published"
+rfc5289 = "published"
+rfc5746 = "published"
+rfc6066 = "published"
+rfc6265 = "published"
+rfc7627 = "published"
+rfc7766 = "published"
+rfc8422 = "published"
+rfc8446 = "published"
+rfc9110 = "published"
+rfc9112 = "published"
+rfc9293 = "published"
+rfc9325 = "published"
+rfc9525 = "published"
