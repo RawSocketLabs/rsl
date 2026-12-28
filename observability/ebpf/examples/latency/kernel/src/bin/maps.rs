@@ -443,6 +443,7 @@ fn new_group(_: Context<BtfTracePoint>, group: KernelPtr<u8>, _path: KernelPtr<u
     done(13, if made { Ok(()) } else { Err(line!().into()) });
 }
 
+/// Until Linux 7.3 the hook starts with the parent.
 #[lsm(inode_mkdir)]
 fn new_directory(
     _: Context<Lsm>,
@@ -451,6 +452,26 @@ fn new_directory(
     _mode: u16,
     previous: i32,
 ) -> i32 {
+    count_directory(parent);
+    previous
+}
+
+/// From Linux 7.4 the owners that the mount maps come first.
+#[lsm(inode_mkdir)]
+fn new_mapped_directory(
+    _: Context<Lsm>,
+    _owners: KernelPtr<u8>,
+    parent: KernelPtr<u8>,
+    _entry: KernelPtr<u8>,
+    _mode: u16,
+    previous: i32,
+) -> i32 {
+    count_directory(parent);
+    previous
+}
+
+#[inline(always)]
+fn count_directory(parent: KernelPtr<u8>) {
     match FILES.slot_or(parent, &0) {
         Some(count) => {
             count.add(1);
@@ -458,7 +479,6 @@ fn new_directory(
         }
         None => done(14, Err(line!().into())),
     }
-    previous
 }
 
 #[map]

@@ -6,7 +6,7 @@
 #![no_main]
 
 use rsl_ebpf::producer::context::{Classifier, Context, StructOps, Verdict, Xdp};
-use rsl_ebpf::producer::{KernelPtr, field, raw, struct_ops, tc, xdp};
+use rsl_ebpf::producer::{KernelPtr, field, kernel_has, raw, struct_ops, tc, xdp};
 
 #[path = "../notes.rs"]
 mod notes;
@@ -398,6 +398,7 @@ unsafe extern "C" {
     fn bbr_cwnd_event_tx_start(socket: KernelPtr<u8>);
     fn bbr_ssthresh(socket: KernelPtr<u8>) -> u32;
     fn bbr_min_tso_segs(socket: KernelPtr<u8>) -> u32;
+    fn bbr_tso_segs(socket: KernelPtr<u8>, segment: u32) -> u32;
     fn bbr_set_state(socket: KernelPtr<u8>, state: u8);
     fn dctcp_init(socket: KernelPtr<u8>);
     fn dctcp_update_alpha(socket: KernelPtr<u8>, flags: u32);
@@ -425,6 +426,7 @@ fn threshold(socket: KernelPtr<u8>) -> u32 {
     socket.load(field!(tcp_sock.snd_ssthresh: u32))
 }
 
+/// Until Linux 7.3 the algorithm gives the least number of segments.
 #[struct_ops]
 static BBR: tcp_congestion_ops = tcp_congestion_ops {
     init: bbr_begin,
@@ -433,7 +435,21 @@ static BBR: tcp_congestion_ops = tcp_congestion_ops {
     undo_cwnd: bbr_undo,
     cwnd_event_tx_start: bbr_resume,
     ssthresh: bbr_threshold,
-    min_tso_segs: bbr_segments,
+    min_tso_segs: bbr_least,
+    set_state: bbr_state,
+    name: "rsl_bbr",
+};
+
+/// From Linux 7.4 it gives the number itself.
+#[struct_ops]
+static BBR_EXACT: tcp_congestion_ops = tcp_congestion_ops {
+    init: bbr_begin,
+    cong_control: bbr_control,
+    sndbuf_expand: bbr_buffer,
+    undo_cwnd: bbr_undo,
+    cwnd_event_tx_start: bbr_resume,
+    ssthresh: bbr_threshold,
+    tso_segs: bbr_segments,
     set_state: bbr_state,
     name: "rsl_bbr",
 };
@@ -467,7 +483,12 @@ fn steady(socket: KernelPtr<u8>) -> Checked {
     // SAFETY: As above.
     unsafe {
         check!(bbr_sndbuf_expand(socket) == 3);
-        check!(matches!(bbr_min_tso_segs(socket), 1 | 2));
+        if kernel_has!(fn bbr_min_tso_segs) {
+            check!(matches!(bbr_min_tso_segs(socket), 1 | 2));
+        }
+        if kernel_has!(fn bbr_tso_segs) {
+            check!(bbr_tso_segs(socket, 1000) >= 1);
+        }
         check!(bbr_ssthresh(socket) == threshold(socket));
         check!(bbr_undo_cwnd(socket) == before);
         bbr_set_state(socket, OPEN);
@@ -503,9 +524,23 @@ fn bbr_threshold(_ctx: Context<StructOps>, socket: KernelPtr<u8>) -> u32 {
 }
 
 #[struct_ops]
-fn bbr_segments(_ctx: Context<StructOps>, socket: KernelPtr<u8>) -> u32 {
-    // SAFETY: As above.
-    unsafe { bbr_min_tso_segs(socket) }
+fn bbr_least(_ctx: Context<StructOps>, socket: KernelPtr<u8>) -> u32 {
+    if kernel_has!(fn bbr_min_tso_segs) {
+        // SAFETY: As above.
+        unsafe { bbr_min_tso_segs(socket) }
+    } else {
+        0
+    }
+}
+
+#[struct_ops]
+fn bbr_segments(_ctx: Context<StructOps>, socket: KernelPtr<u8>, segment: u32) -> u32 {
+    if kernel_has!(fn bbr_tso_segs) {
+        // SAFETY: As above.
+        unsafe { bbr_tso_segs(socket, segment) }
+    } else {
+        0
+    }
 }
 
 #[struct_ops]

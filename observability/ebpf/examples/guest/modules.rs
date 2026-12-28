@@ -65,7 +65,12 @@ pub(super) fn run() -> Result<()> {
 }
 
 fn bbr(app: &mut App, btf: &Btf<'_>) -> Result<()> {
-    let link = attach(app, "BBR", btf)?;
+    let members = btf.unique_struct("tcp_congestion_ops")?;
+    let algorithm = match members.member("tso_segs") {
+        Ok(_) => "BBR_EXACT",
+        Err(_) => "BBR",
+    };
+    let link = attach(app, algorithm, btf)?;
     let mut streams = connect("rsl_bbr")?;
     assert!(window(&mut streams)? >= 4);
     app.noted("bbr_begin", 5, 1, 1)?;

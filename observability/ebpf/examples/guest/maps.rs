@@ -398,11 +398,17 @@ fn storages(app: &mut App) -> Result<()> {
     fs::remove_dir(path)?;
 
     let files: Storage<u64> = take(&mut app.object, "FILES")?;
-    let link = app.install(Hook::Lsm("inode_mkdir", &btf), "new_directory")?;
+    let hook = btf.function_id("bpf_lsm_inode_mkdir")?;
+    let takes = btf.definition_by_id(hook)?.signature();
+    let program = match takes.ok_or("not a function")?.parameters().len() {
+        3 => "new_directory",
+        _ => "new_mapped_directory",
+    };
+    let link = app.install(Hook::Lsm("inode_mkdir", &btf), program)?;
     fs::create_dir_all("/tmp/one")?;
     fs::create_dir_all("/tmp/two")?;
     drop(link);
-    app.passed("new_directory", 14, 2)?;
+    app.passed(program, 14, 2)?;
     assert_eq!(files.get(File::open("/tmp")?)?, 2);
     assert!(files.get(File::open("/tmp/one")?).is_err());
     Ok(())
