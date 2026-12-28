@@ -14,7 +14,7 @@ use rsl_ebpf::globals::Globals;
 use rsl_ebpf::image::{Error, Image, MapSection, ProgramSection};
 
 #[test]
-fn tracing_sections_and_aliases_are_distinct_from_the_entry_symbol() {
+fn section_families_and_aliases_are_distinct_from_the_entry_symbol() {
     use ProgramSection::{
         BtfTracePoint, FEntry, FExit, KProbe, KRetProbe, RawTracePoint, TracePoint, UProbe,
         URetProbe, Usdt,
@@ -44,6 +44,12 @@ fn tracing_sections_and_aliases_are_distinct_from_the_entry_symbol() {
         ("perf_event", ProgramSection::PerfEvent),
         ("fentry", FEntry),
         ("fexit", FExit),
+        ("socket", ProgramSection::SocketFilter),
+        ("xdp", ProgramSection::Xdp),
+        ("tcx/ingress", ProgramSection::TcxIngress),
+        ("tcx/egress", ProgramSection::TcxEgress),
+        ("cgroup_skb/ingress", ProgramSection::CgroupIngress),
+        ("cgroup_skb/egress", ProgramSection::CgroupEgress),
     ] {
         let bytes = entry(section);
         let image = Image::parse(&bytes).unwrap();
@@ -61,7 +67,15 @@ fn tracing_sections_and_aliases_are_distinct_from_the_entry_symbol() {
         "kprobe.multi/func",
         "tp_btf_extra",
         "perf_event_extra",
-        "xdp",
+        "xdp/devmap",
+        "xdp/cpumap",
+        "xdp.frags",
+        "socket/extra",
+        "tcx",
+        "tcx/egress/extra",
+        "cgroup_skb",
+        "cgroup_skb/receive",
+        "tc",
     ] {
         let bytes = entry(section);
         let image = Image::parse(&bytes).unwrap();

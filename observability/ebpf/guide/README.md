@@ -19,6 +19,7 @@ steps need a BPF compiler or a virtual machine.
 | [6. Observe your own application](userspace.md) | Count function entries, returns and two USDT sites, then check rollback and thread filtering |
 | [7. Profile a CPU workload](profiling.md) | Sample a thread, read weighted stacks and attribute frames to your executable |
 | [8. Generate typed bindings](bindings.md) | Turn an object into a checked Rust API and resolve typed fields on a different target |
+| [9. Follow a datagram](packets.md) | Test a synthetic frame and count live delivery through socket, XDP, TCX and cgroup hooks |
 
 Keep the [glossary](terms.md) open as you go. If you already use eBPF,
 start with [toolkit coverage](coverage.md), the [Cargo features](../README.md#choose-features)
@@ -91,6 +92,7 @@ to [your first observer](first-program.md).
 | Section names, BTF handling or relocations | `cargo test --locked -p rsl-ebpf --features elf --test link` |
 | The example kernel programs | `uv run --no-project python observability/ebpf/guest.py --check` |
 | A tracing target | `uv run --no-project python observability/ebpf/guest.py --hooks` |
+| A packet hook | `uv run --no-project python observability/ebpf/guest.py --packets` |
 | Event accounting | `uv run --no-project python observability/ebpf/guest.py --observer-only` |
 | Verifier, loading, pinning or restart behavior | [Full guest tests](../README.md#linux-integration-tests) |
 | Work per event | [Host and guest benchmarks](../benches/README.md) |

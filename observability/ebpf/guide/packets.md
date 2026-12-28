@@ -1,0 +1,193 @@
+# 9. Follow a datagram
+
+A program that counts system calls can return zero. Copy that return
+value into a socket filter and the application stops receiving packets.
+This chapter follows one UDP datagram through six hook types and checks
+both the counters **and** the bytes delivered to the receiver.
+
+## Run the example
+
+Follow the [Rust and guest setup](../README.md#run-the-example). The
+guest kernel also needs loopback, IPv4, IPv6, cgroup v2 with cgroup BPF,
+generic XDP links, TCX in both directions and packet test runs with
+context input. The suite reports unsupported hooks as failures.
+
+```sh
+uv run --no-project python observability/ebpf/guest.py --packets
+```
+
+QEMU boots with no network adapter. The [guest](../examples/guest/packets.rs)
+brings up its own `lo`, joins a fresh cgroup and only then creates its
+application sockets. The [producer](../examples/latency/kernel/src/bin/packets.rs)
+uses one per-CPU counter per entry. It reads a length or interface index
+and never exports packet contents. Nothing attaches to the host network.
+
+Look for these lines, plus seven results for synthetic input.
+
+```text
+socket 127.0.0.1 attached=1 after_close=1
+socket ::1 attached=1 after_close=1
+loopback XDP, TCX chain and cgroup links attached=32 after_detach=32
+RSL_EBPF_PASS
+```
+
+A single datagram transmitted over loopback is both outgoing and
+incoming. Two programs run on TCX ingress. Every one of the six
+interface and cgroup counters must reach 32. The guest then drops the
+links, sends one more datagram and checks all counters again. Every
+receive must deliver the exact original payload, including after detach.
+
+## Choose the observation point
+
+Start with the narrowest scope that answers the question. A socket
+filter belongs to one receiver. A cgroup hook follows the group a socket
+belongs to. An interface hook can see traffic for many applications.
+A packet can be processed outside the thread that sent it. A thread ID
+check would miss traffic in this example. The isolated VM, private
+cgroup and application-owned sockets establish its scope.
+
+| Producer token | Exact ELF section | Host target | What `ctx.pass()` returns |
+|---|---|---|---|
+| `socket` | `socket` | `UdpFilter(local)` | `u32::MAX` accepts the whole datagram |
+| `xdp` | `xdp` | `Hook::Xdp(index, mode)` | `2`, or `XDP_PASS` |
+| `tcx_ingress` | `tcx/ingress` | `Hook::TcxIngress(index)` | `u32::MAX`, the bits of `TCX_NEXT` |
+| `tcx_egress` | `tcx/egress` | `Hook::TcxEgress(index)` | `TCX_NEXT` |
+| `cgroup_ingress` | `cgroup_skb/ingress` | `Hook::CgroupIngress(group.as_fd())` | `1` allows delivery |
+| `cgroup_egress` | `cgroup_skb/egress` | `Hook::CgroupEgress(group.as_fd())` | `1` allows delivery without congestion marking |
+
+On TCX, `TCX_PASS` ends the chain. `TCX_NEXT` lets the next observer
+run. The [two ingress programs](../examples/latency/kernel/src/bin/packets.rs)
+exercise exactly this distinction. See the [Linux return codes](https://github.com/torvalds/linux/blob/master/include/uapi/linux/bpf.h)
+and the [TCX attachment description](https://docs.ebpf.io/linux/program-type/BPF_PROG_TYPE_SCHED_CLS/).
+
+Use [`program!`](bindings.md#write-the-producer) with no producer
+features. Each context has a family-specific continuation method.
+
+```text
+rsl_ebpf::program!(tcx_ingress fn incoming(ctx) {
+    if ctx.packet_len() >= 8 {
+        let _ = PACKETS.increment(2);
+    }
+    ctx.pass()
+});
+```
+
+Socket filters, TCX and cgroup programs receive a socket buffer context.
+`packet_len()` is the length **at this layer**. Header inclusion varies
+by direction and hook. XDP has a distinct context. Use
+`ingress_ifindex()` to identify the receiving interface. This example
+serializes exchanges and uses separate slots for each hook. For a
+different workload, review [concurrency and loss](maps.md) before
+sharing slots between writers.
+
+## Test a synthetic frame
+
+Compile the host with `loader` or `ebpf-loader` on the facade. Use
+`Image::parse`, `bind` and `load` as in [the first observer](first-program.md).
+Use a fresh object for this test because **test runs change maps**.
+The program can be verified before choosing a live interface or opening
+a socket. No network device transmits this synthetic frame.
+
+```rust,no_run
+use rsl_ebpf::loader::Object;
+use rsl_ebpf::program::ProgramError;
+
+fn check_xdp(app: &mut Object, frame: &[u8]) -> Result<(), ProgramError> {
+    let device = app.program_mut("device")
+        .ok_or_else(|| ProgramError::Missing("device".into()))?;
+    device.load_packet()?;
+    let mut output = [0u8; 2048];
+    let result = device.test_run(frame, &mut output)?;
+    assert_eq!(result.return_value, 2);
+    assert_eq!(result.data, frame);
+    Ok(())
+}
+```
+
+Supply an Ethernet frame of at least 14 bytes even if the hook normally
+runs higher in the stack. The actual accepted sizes depend on the kernel,
+program type and packet layout. The output borrows your scratch buffer.
+For higher layers Linux may reconstruct a link-layer header. Check the
+part of the packet your program promises to preserve.
+
+[`BPF_PROG_TEST_RUN`](https://docs.kernel.org/bpf/bpf_prog_run.html)
+runs once here, with a linear XDP context or a zeroed socket buffer
+prefix. There are no live-frame flags. Supply nonempty output storage
+large enough for the resulting packet. If Linux returns `ENOSPC`, a
+counter may already have changed. RSL deliberately does not retry.
+The test checks this by running the XDP entry once with adequate space,
+then once with eight bytes of output. The counter ends at two.
+
+## Attach to an application socket
+
+`UdpFilter` creates an IPv4 or IPv6 socket, attaches the program before
+binding the port and returns a normal `UdpSocket`. A bind failure
+releases the socket and newly verified program. Existing sockets and
+unrelated filters are untouched.
+
+```rust,no_run
+use std::net::{SocketAddr, UdpSocket};
+use rsl_ebpf::{loader::Object, program::{ProgramError, UdpFilter}};
+
+fn receiver(app: &mut Object, local: SocketAddr) -> Result<UdpSocket, ProgramError> {
+    UdpFilter(local).install(app, "receive")
+}
+```
+
+The socket retains the filter after the loading object closes. A cloned
+descriptor keeps it alive. There is no separate link to pin. The guest
+verifies both address families, including a failed bind to an occupied
+port, a surviving clone and a fresh receiver on the released port.
+
+## Attach to an interface or cgroup
+
+The caller supplies a nonzero interface index from its current network
+namespace and a descriptor for a cgroup v2 directory. Create sockets
+after joining the intended group. Use generic XDP for this software
+example. Driver mode requires device support and has no implicit fallback.
+
+```rust,no_run
+use std::fs::File;
+use std::num::NonZeroU32;
+use std::os::fd::AsFd;
+use rsl_ebpf::loader::Object;
+use rsl_ebpf::program::{Hook, Link, ProgramError, XdpMode};
+
+fn observe(app: &mut Object, index: NonZeroU32, group: &File)
+    -> Result<[Link; 3], ProgramError>
+{
+    Ok([
+        Hook::Xdp(index, XdpMode::Generic).install(app, "device")?,
+        Hook::TcxIngress(index).install(app, "incoming")?,
+        Hook::CgroupIngress(group.as_fd()).install(app, "group_in")?,
+    ])
+}
+```
+
+Keep the array alive for the observation window. If a later install
+fails, earlier unpinned links in the expression are dropped. Previously
+verified programs can remain loaded in the object. Use a fresh object
+for a new attempt, or explicitly unload those programs. If you already
+called `load_packet`, call `attach` on the verified program instead of
+`install`. A second load fails with `ProgramError::Loaded`.
+
+The [generated API](bindings.md) follows the same ownership rules.
+For example, `install_device(&mut app, index, XdpMode::Generic)` returns
+a link while `install_receive(&mut app, local)` returns a UDP socket.
+The API does not set up a qdisc, replace an existing XDP attachment or
+choose a network namespace. XDP fragment, device-map and CPU-map
+sections are separate ABIs and are rejected.
+
+## Measure the full path
+
+```sh
+uv run --no-project python observability/ebpf/guest.py --packet-bench --accel kvm
+```
+
+This compares the same loopback exchange with no observer and with all
+seven entries active, alternating run order. It validates every payload
+and checks each counter before reporting the paired differences. See
+[the measurements](../benches/README.md#loopback-datagrams) for what
+the timing includes.
+
+[Previous · Generate bindings](bindings.md) · [Guide](README.md) · [Glossary](terms.md)

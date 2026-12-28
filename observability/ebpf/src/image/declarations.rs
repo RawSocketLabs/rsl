@@ -93,6 +93,17 @@ pub(super) fn limits(elf: &Elf<'_>) -> Result<(), Error> {
 }
 
 fn family(section: &str) -> Result<ProgramSection, Error> {
+    // Packet suffixes change the program ABI or attachment direction.
+    // In particular, devmap, cpumap and fragment-aware XDP are distinct.
+    match section {
+        "socket" => return Ok(ProgramSection::SocketFilter),
+        "xdp" => return Ok(ProgramSection::Xdp),
+        "tcx/ingress" => return Ok(ProgramSection::TcxIngress),
+        "tcx/egress" => return Ok(ProgramSection::TcxEgress),
+        "cgroup_skb/ingress" => return Ok(ProgramSection::CgroupIngress),
+        "cgroup_skb/egress" => return Ok(ProgramSection::CgroupEgress),
+        _ => {}
+    }
     Ok(match section.split('/').next() {
         Some("fentry") => ProgramSection::FEntry,
         Some("fexit") => ProgramSection::FExit,

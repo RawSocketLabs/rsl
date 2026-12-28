@@ -1,0 +1,285 @@
+//! A fresh VM with no network adapter. Make exactly one UDP exchange
+//! at a time and count only packets on the guest's own loopback path.
+
+use std::fs::{self, File};
+use std::io::{self, Write};
+use std::net::{Ipv4Addr, Ipv6Addr, SocketAddr, UdpSocket};
+use std::num::NonZeroU32;
+use std::os::fd::{AsFd, AsRawFd};
+use std::path::Path;
+use std::time::{Duration, Instant};
+
+use rsl_ebpf::globals::Globals;
+use rsl_ebpf::image::{Image, Prepared};
+use rsl_ebpf::loader::{Object, PerCpuCounters, counter, take};
+use rsl_ebpf::program::{Hook, Link, ProgramError, UdpFilter, XdpMode, unload};
+
+use super::{Result, mount};
+
+const PAYLOAD: &[u8; 22] = b"rsl observable packet!";
+const IPV4: SocketAddr = SocketAddr::V4(std::net::SocketAddrV4::new(Ipv4Addr::LOCALHOST, 0));
+
+fn loopback() -> Result<NonZeroU32> {
+    // SAFETY: The name is a live NUL-terminated string.
+    let index = NonZeroU32::new(unsafe { libc::if_nametoindex(c"lo".as_ptr()) })
+        .ok_or_else(io::Error::last_os_error)?;
+    let ctl = UdpSocket::bind((Ipv4Addr::UNSPECIFIED, 0))?;
+    let fd = ctl.as_raw_fd();
+
+    // SAFETY: A zeroed Linux ifreq has valid integer fields and a
+    // terminated device name. Both ioctls use exactly that layout.
+    unsafe {
+        let mut request: libc::ifreq = std::mem::zeroed();
+        request.ifr_name[0] = libc::c_char::try_from(u32::from('l'))?;
+        request.ifr_name[1] = libc::c_char::try_from(u32::from('o'))?;
+        if libc::ioctl(fd, libc::SIOCGIFFLAGS as _, &raw mut request) != 0 {
+            return Err(io::Error::last_os_error().into());
+        }
+        request.ifr_ifru.ifru_flags |= i16::try_from(libc::IFF_UP)?;
+        if libc::ioctl(fd, libc::SIOCSIFFLAGS as _, &raw mut request) != 0 {
+            return Err(io::Error::last_os_error().into());
+        }
+    }
+    Ok(index)
+}
+
+fn exchange(receiver: &UdpSocket) -> Result<()> {
+    let target = receiver.local_addr()?;
+    let sender = UdpSocket::bind((target.ip(), 0))?;
+    receiver.set_read_timeout(Some(Duration::from_secs(1)))?;
+    assert_eq!(sender.send_to(PAYLOAD, target)?, PAYLOAD.len());
+    let mut buf = [0; 128];
+    let (len, source) = receiver.recv_from(&mut buf)?;
+    assert_eq!(source, sender.local_addr()?);
+    assert_eq!(&buf[..len], PAYLOAD);
+    Ok(())
+}
+
+fn synthetic() -> [u8; 64] {
+    let mut frame = [0u8; 64];
+    frame[12..14].copy_from_slice(&0x0800u16.to_be_bytes());
+    frame[14..34].copy_from_slice(&[
+        0x45, 0, 0, 50, 0, 0, 0, 0, 64, 17, 0, 0, 127, 0, 0, 1, 127, 0, 0, 1,
+    ]);
+    frame[34..42].copy_from_slice(&[0x13, 0x88, 0x13, 0x89, 0, 30, 0, 0]);
+    frame[42..].copy_from_slice(PAYLOAD);
+    frame
+}
+
+fn run_frames(plan: &Prepared<'_>) -> Result<()> {
+    let mut object = plan.load()?;
+    let counts: PerCpuCounters = take(&mut object, "PACKETS")?;
+    let frame = synthetic();
+    let mut output = [0; 128];
+    for (name, slot, decision) in [
+        ("receive", 0, u32::MAX),
+        ("device", 1, 2),
+        ("incoming", 2, u32::MAX),
+        ("downstream", 3, u32::MAX),
+        ("outgoing", 4, u32::MAX),
+        ("group_in", 5, 1),
+        ("group_out", 6, 1),
+    ] {
+        let program = object.program_mut(name).ok_or("missing packet program")?;
+        assert!(matches!(
+            program.test_run(&frame, &mut output),
+            Err(ProgramError::Unloaded)
+        ));
+        program.load_packet()?;
+        assert!(matches!(program.load_packet(), Err(ProgramError::Loaded)));
+        assert!(program.test_run(&frame[..13], &mut output).is_err());
+        assert!(program.test_run(&frame, &mut []).is_err());
+        let initial = counter(&counts, slot)
+            .map_err(|e| format!("reading initial {name} per-CPU counter: {e}"))?;
+        assert_eq!(initial, 0);
+        let run = program
+            .test_run(&frame, &mut output)
+            .map_err(|e| format!("test run {name}: {e}"))?;
+        assert_eq!(run.return_value, decision, "{name}");
+        assert!(run.data.ends_with(PAYLOAD), "{name}");
+        assert_eq!(counter(&counts, slot)?, 1, "{name}");
+        writeln!(
+            io::stdout().lock(),
+            "{name} return={} bytes={} duration_ns={}",
+            run.return_value,
+            run.data.len(),
+            run.duration_ns
+        )?;
+        if name == "device" {
+            // An undersized buffer fails after the program ran. An
+            // automatic retry would double-count this synthetic packet.
+            let Err(ProgramError::Io(error)) = program.test_run(&frame, &mut [0; 8]) else {
+                return Err("expected short packet output error".into());
+            };
+            assert_eq!(error.raw_os_error(), Some(libc::ENOSPC));
+            assert_eq!(counter(&counts, slot)?, 2);
+        }
+        unload(program)?;
+    }
+    Ok(())
+}
+
+fn sockets(plan: &Prepared<'_>) -> Result<()> {
+    for address in [IPV4, SocketAddr::from((Ipv6Addr::LOCALHOST, 0))] {
+        let mut object = plan.load()?;
+        let counts: PerCpuCounters = take(&mut object, "PACKETS")?;
+        let busy = UdpSocket::bind(address)?;
+        assert!(
+            UdpFilter(busy.local_addr()?)
+                .install(&mut object, "receive")
+                .is_err()
+        );
+        assert!(matches!(
+            object.program("receive").unwrap().fd(),
+            Err(ProgramError::Unloaded)
+        ));
+        assert!(matches!(
+            UdpFilter(address).install(&mut object, "incoming"),
+            Err(ProgramError::Mismatch)
+        ));
+        let receiver = UdpFilter(address).install(&mut object, "receive")?;
+        let bound = receiver.local_addr()?;
+        let copy = receiver.try_clone()?;
+        drop((receiver, object));
+        exchange(&copy)?;
+        assert_eq!(counter(&counts, 0)?, 1);
+        drop(copy);
+        exchange(&UdpSocket::bind(bound)?)?;
+        assert_eq!(counter(&counts, 0)?, 1);
+        writeln!(
+            io::stdout().lock(),
+            "socket {} attached=1 after_close=1",
+            bound.ip()
+        )?;
+    }
+    Ok(())
+}
+
+fn links(plan: &Prepared<'_>, index: NonZeroU32, group: &File) -> Result<()> {
+    let mut object = plan.load()?;
+    let counts: PerCpuCounters = take(&mut object, "PACKETS")?;
+    let receiver = UdpSocket::bind(IPV4)?;
+    let xdp = Hook::Xdp(index, XdpMode::Generic);
+    assert!(matches!(
+        xdp.install(&mut object, "incoming"),
+        Err(ProgramError::Mismatch)
+    ));
+    assert!(
+        Hook::TcxIngress(NonZeroU32::MAX)
+            .install(&mut object, "incoming")
+            .is_err()
+    );
+    assert!(matches!(
+        object.program("incoming").unwrap().fd(),
+        Err(ProgramError::Unloaded)
+    ));
+
+    let links = attach(&mut object, index, group)?;
+    assert!(xdp.attach(object.program("device").unwrap()).is_err());
+    drop(object);
+
+    for _ in 0..32 {
+        exchange(&receiver)?;
+    }
+    for slot in 1..=6 {
+        assert_eq!(counter(&counts, slot)?, 32, "attached slot {slot}");
+    }
+    drop(links);
+    exchange(&receiver)?;
+    for slot in 1..=6 {
+        assert_eq!(counter(&counts, slot)?, 32, "detached slot {slot}");
+    }
+    writeln!(
+        io::stdout().lock(),
+        "loopback XDP, TCX chain and cgroup links attached=32 after_detach=32"
+    )?;
+    Ok(())
+}
+
+fn attach(object: &mut Object, index: NonZeroU32, group: &File) -> Result<Vec<Link>> {
+    let mut links = Vec::new();
+    for (hook, name) in [
+        (Hook::Xdp(index, XdpMode::Generic), "device"),
+        (Hook::TcxIngress(index), "incoming"),
+        (Hook::TcxIngress(index), "downstream"),
+        (Hook::TcxEgress(index), "outgoing"),
+        (Hook::CgroupIngress(group.as_fd()), "group_in"),
+        (Hook::CgroupEgress(group.as_fd()), "group_out"),
+    ] {
+        let link = hook
+            .install(object, name)
+            .map_err(|e| format!("attaching {name}: {e}"))?;
+        assert_ne!(link.program_id()?, 0);
+        links.push(link);
+    }
+    Ok(links)
+}
+
+fn benchmark(plan: &Prepared<'_>, index: NonZeroU32, group: &File) -> Result<()> {
+    const WARMUP: u64 = 128;
+    const PACKETS: u64 = 10_000;
+
+    // Use a fresh object and the same port for both halves. Alternate the
+    // order on every pair to reduce bias from a warming machine.
+    let local = SocketAddr::from((Ipv4Addr::LOCALHOST, 12_345));
+    let sender = UdpSocket::bind(IPV4)?;
+    for pair in 0..11 {
+        for enabled in [pair % 2 == 1, pair % 2 == 0] {
+            let mut object = plan.load()?;
+            let counts: PerCpuCounters = take(&mut object, "PACKETS")?;
+            let (receiver, _links) = if enabled {
+                (
+                    UdpFilter(local).install(&mut object, "receive")?,
+                    attach(&mut object, index, group)?,
+                )
+            } else {
+                (UdpSocket::bind(local)?, Vec::new())
+            };
+            receiver.set_read_timeout(Some(Duration::from_secs(1)))?;
+            let run = |count| -> Result<()> {
+                let mut bytes = [0; 64];
+                for _ in 0..count {
+                    assert_eq!(sender.send_to(PAYLOAD, local)?, PAYLOAD.len());
+                    let n = receiver.recv(&mut bytes)?;
+                    assert_eq!(&bytes[..n], PAYLOAD);
+                }
+                Ok(())
+            };
+            run(WARMUP)?;
+            let start = Instant::now();
+            run(PACKETS)?;
+            let elapsed = start.elapsed().as_nanos();
+            let expected = if enabled { PACKETS + WARMUP } else { 0 };
+            for slot in 0..7 {
+                assert_eq!(counter(&counts, slot)?, expected, "slot {slot}");
+            }
+            writeln!(
+                io::stdout().lock(),
+                "packets={PACKETS} attached={} each={expected} loop_ns={elapsed}",
+                u8::from(enabled)
+            )?;
+        }
+    }
+    Ok(())
+}
+
+pub(super) fn run() -> Result<()> {
+    let index = loopback()?;
+    mount(c"cgroup2", c"/sys/fs/cgroup")?;
+    let path = Path::new("/sys/fs/cgroup/observer");
+    fs::create_dir(path)?;
+    fs::write(path.join("cgroup.procs"), b"0")?;
+    let group = File::open(path)?;
+    let bytes = fs::read("/packets.o")?;
+    let plan = Image::parse(&bytes)?.bind(&Globals::default())?;
+    if std::env::var_os("RSL_EBPF_BENCH").is_some() {
+        benchmark(&plan, index, &group)?;
+    } else {
+        run_frames(&plan)?;
+        sockets(&plan)?;
+        links(&plan, index, &group)?;
+    }
+    fs::write("/sys/fs/cgroup/cgroup.procs", b"0")?;
+    fs::remove_dir(path)?;
+    Ok(())
+}

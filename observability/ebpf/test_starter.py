@@ -83,7 +83,8 @@ class ExternalProject(unittest.TestCase):
 
             # Distinct bytecode prevents identical-function folding.
             families = ["raw_tp", "tp_btf", "kprobe", "kretprobe", "fentry", "fexit",
-                        "uprobe", "uretprobe", "usdt", "perf_event"]
+                        "uprobe", "uretprobe", "usdt", "perf_event",
+                        "socket", "xdp", "tcx_ingress", "tcx_egress", "cgroup_ingress", "cgroup_egress"]
             kernel = app / "kernel/src/main.rs"
             entries = "\n".join(f"kit::program!({kind} fn observe_{kind}(_event) {{ {i} }});"
                                 for i, kind in enumerate(families, start=1))

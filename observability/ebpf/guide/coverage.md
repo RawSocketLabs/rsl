@@ -1,6 +1,6 @@
 # Where RSL fits
 
-Choose RSL today for a Rust tracing application whose producer and host you
+Choose RSL today for a Rust observability application whose producer and host you
 control. The [starter](first-program.md) builds without a separate BPF
 linker. The [hook tour](hooks.md) verifies real attachments. The
 [ring fixture](README.md#1-replay-a-record) lets you test the consumer
@@ -33,12 +33,12 @@ assuming a compatible producer, thread filter and counter map.
 | Kernel functions and events | Tracepoints, raw and BTF tracepoints, fentry, fexit, kprobe, kretprobe | These seven cover the bundled experiments. [Aya program types](https://docs.rs/aya/0.16.0/aya/programs/) and the [libbpf section catalog](https://docs.kernel.org/bpf/libbpf/program_types.html) also cover other execution contexts. |
 | Application functions and markers | [Uprobe, uretprobe and multi-site USDT](userspace.md) in the calling application, checked file offsets, cookies and optional semaphores | RSL resolves a trusted executable or shared object. It takes no target PID. The producer filters sibling threads and validates the argument ABI. |
 | Sampling and stack attribution | [Thread-local perf sampling](profiling.md), stack maps with IPs or build IDs, ELF symbolization and explicit loss counters | Use the BPF ring for results. A perf-event-array buffer consumer, DWARF unwinder and system-wide profiler are separate capabilities. Compare [Aya maps](https://docs.rs/aya/0.16.0/aya/maps/) and [libbpf-rs coverage](https://docs.rs/libbpf-rs/latest/libbpf_rs/). |
-| Network or policy programs | No XDP, TC, socket, cgroup or LSM loader paths | Each family needs its own input, return semantics, verification and attach lifecycle. A section rename cannot convert a tracing program. |
+| Packet observation | [XDP, TCX, UDP socket filters and cgroup skb](packets.md), including both TCX and cgroup directions | RSL creates kernel links or a fresh filtered UDP socket. Legacy qdisc setup, XDP offload, arbitrary socket attachment and LSM policy are outside this API. Check the [Linux section catalog](https://docs.kernel.org/bpf/libbpf/program_types.html) when porting. |
 | Kernel layout changes | Borrowed BTF, typed members, explicit scalar bindings and all 13 CO-RE operations for standalone target BTF | [Aya's loader](https://docs.rs/aya/latest/aya/struct.EbpfLoader.html) and [libbpf](https://docs.kernel.org/bpf/libbpf/libbpf_overview.html) can discover kernel BTF. RSL takes it explicitly, so a build machine can check another kernel's layouts offline. |
 | Shared state | Rust producer wrappers for rings, counters, stack traces and fixed-width hashes. Host support also includes array and program-table handles and selected byte operations. | Object map declarations, kernel creation and a typed Rust wrapper are separate capabilities. Check both sides of each [map contract](maps.md#select-the-data-path). |
 | Event processing | One consumer, borrowed records, deferred publication and replay of an unpublished prefix | A ring-buffer API in a different toolkit does not imply the same acknowledgment behavior. Re-test the sink's retry and crash boundaries when moving readers. |
 | Day-to-day development | Standalone Cargo project, [generated object accessors and scalar BTF selectors](bindings.md), typed producer declarations and native Linux handles | The generator leaves targets, event schemas and logging to the application. It does not generate arbitrary C structs or automatically attach sections. |
-| Validation | Portable tests, in-memory reader, offline ELF binding and disposable x86-64 Linux guests | The reader fixture cannot test the verifier. A guest run covers its chosen kernel and workload. RSL has no general `BPF_PROG_TEST_RUN` API. |
+| Validation | Portable tests, in-memory reader, offline ELF binding, packet [`BPF_PROG_TEST_RUN`](packets.md#test-a-synthetic-frame) and disposable Linux guests | A synthetic frame tests one entry. The x86-64 VM tests actual link lifetimes, hook ordering and delivery. Test each target kernel and workload. |
 
 ## Audit a program before committing to a migration
 

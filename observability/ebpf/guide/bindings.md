@@ -28,7 +28,8 @@ The module also exports `OBJECT`, the matching bytes. Call `Image::parse`
 and `bind` or [`bind_for`](objects.md#apply-co-re-to-an-existing-object)
 before loading. Those steps remain explicit so you can inspect the
 plan, adjust capacity and configure reuse. Keep the returned link alive
-throughout observation. A USDT group returns one link per site.
+throughout observation. A USDT group returns one link per site. A
+socket filter returns a fresh bound UDP socket that owns the attachment.
 
 **Where checks happen.** The compiler catches stale names, wrong argument
 types and attempts to use a method from another context. The generator
@@ -70,6 +71,7 @@ the target layout, alignment, architecture and argument ABI.
 | `kprobe`, `kretprobe`, `fentry`, `fexit` | Compare [function entry and return](hooks.md). The unwrapped declarations in [the tour](../examples/latency/kernel/src/bin/hooks.rs) show the underlying ABI. |
 | `uprobe`, `uretprobe`, `usdt` | [Check the thread first](userspace.md), then read `ctx.cookie()` for USDT sites. |
 | `perf_event` | [Capture a stack](profiling.md) with `ctx.stack_id(&STACKS, Space::User, 0)`. Preserve a negative helper result separately from the ID. |
+| `socket`, `xdp`, `tcx_ingress`, `tcx_egress`, `cgroup_ingress`, `cgroup_egress` | [Observe delivery](packets.md). Use `ctx.pass()` to select the appropriate continuation for each family. |
 
 `map!` accepts the toolkit's `Counters`, `HashMap<K, V>`, `Ring` and
 `StackTrace<DEPTH>`. `global!` accepts `u32`, `u64` and `ThreadFilter`.
@@ -166,4 +168,4 @@ These include an unguarded pointer read and a global whose type excludes
 zero. See the [build-time measurements](../benches/README.md#generating-rust-bindings).
 For verification and actual attachment, run the [live counter](first-program.md#run-the-live-test).
 
-[Previous · Profile a CPU workload](profiling.md) · [Guide](README.md) · [Glossary](terms.md)
+[Previous · Profile a CPU workload](profiling.md) · [Next · Follow a datagram](packets.md) · [Glossary](terms.md)

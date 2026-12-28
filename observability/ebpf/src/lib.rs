@@ -116,4 +116,8 @@ mod guide {
     #[cfg(feature = "bindings")]
     #[doc = include_str!("../guide/bindings.md")]
     mod bindings {}
+
+    #[cfg(feature = "loader")]
+    #[doc = include_str!("../guide/packets.md")]
+    mod packets {}
 }

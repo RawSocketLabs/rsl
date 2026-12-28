@@ -1,8 +1,9 @@
-//! Trace program verification and link ownership. Stage tail-call targets
+//! Program verification and attachment ownership. Stage tail-call targets
 //! with [`Hook::load`], or verify and attach together with [`Hook::install`].
 
 use std::ffi::CString;
 use std::io;
+use std::num::NonZeroU32;
 use std::os::fd::{AsFd, AsRawFd, BorrowedFd, OwnedFd};
 use std::path::Path;
 use std::sync::Arc;
@@ -13,6 +14,8 @@ use crate::image::{self, ProgramSection};
 use crate::loader::{Object, Resources};
 use crate::sys;
 
+mod packet;
+pub use packet::{PacketRun, UdpFilter, XdpMode};
 mod sampling;
 pub use sampling::{Counter, SampleMode, Sampling};
 mod userspace;
@@ -245,6 +248,23 @@ pub enum Hook<'a> {
 
     /// Sample a performance counter on the calling thread across CPUs.
     PerfEvent(Sampling),
+
+    /// Receive packets on an interface in the current network namespace.
+    /// The link never replaces another attached XDP program.
+    Xdp(NonZeroU32, XdpMode),
+
+    /// Append to the interface's TCX ingress chain.
+    TcxIngress(NonZeroU32),
+
+    /// Append to the interface's TCX egress chain.
+    TcxEgress(NonZeroU32),
+
+    /// Incoming packets for sockets in a cgroup v2 subtree. Supply the
+    /// descriptor of the open cgroup directory.
+    CgroupIngress(BorrowedFd<'a>),
+
+    /// Outgoing packets for sockets in a cgroup v2 subtree.
+    CgroupEgress(BorrowedFd<'a>),
 }
 
 fn component(name: &str) -> io::Result<()> {
@@ -314,6 +334,11 @@ impl Hook<'_> {
                 [2, 0, 0]
             }
             (Self::PerfEvent(_), S::PerfEvent) => [7, 0, 0],
+            (Self::Xdp(..), S::Xdp)
+            | (Self::TcxIngress(_), S::TcxIngress)
+            | (Self::TcxEgress(_), S::TcxEgress)
+            | (Self::CgroupIngress(_), S::CgroupIngress)
+            | (Self::CgroupEgress(_), S::CgroupEgress) => packet::target(section)?,
             _ => return Err(ProgramError::Mismatch),
         })
     }
@@ -364,6 +389,11 @@ impl Hook<'_> {
         let symbol =
             |name: &str| CString::new(name).map_err(|_| sys::invalid("NUL in target name"));
         let link = match self {
+            Self::Xdp(index, mode) => sys::packet::interface(fd, index, packet::XDP, mode.flags())?,
+            Self::TcxIngress(index) => sys::packet::interface(fd, index, packet::TCX_INGRESS, 0)?,
+            Self::TcxEgress(index) => sys::packet::interface(fd, index, packet::TCX_EGRESS, 0)?,
+            Self::CgroupIngress(group) => sys::packet::cgroup(fd, group, packet::CGROUP_INGRESS)?,
+            Self::CgroupEgress(group) => sys::packet::cgroup(fd, group, packet::CGROUP_EGRESS)?,
             Self::PerfEvent(sampling) => sys::perf(fd, &sys::Event::Sample(sampling))?,
             Self::FEntry(..) | Self::FExit(..) | Self::BtfTracePoint(..) => sys::trace(fd, None)?,
             Self::RawTracePoint(name) => sys::trace(fd, Some(&symbol(name)?))?,

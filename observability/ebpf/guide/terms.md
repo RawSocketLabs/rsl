@@ -56,7 +56,13 @@ Read this as the path of one call. The names in code refer to the
 | Probe semaphore | A dedicated 16-bit counter in a provider. The kernel can update it while a link is active so the application can avoid preparing unused arguments. |
 | Attachment cookie | An integer the handler can read to identify which link fired. Two USDT sites can share code and still select different registers. |
 | PIE, load segment | A position-independent executable can be mapped at different addresses. ELF `PT_LOAD` segments translate the stored addresses back to file offsets. |
-| XDP, TC | Network receive and traffic-control hook families. They have their own context and action contracts. They are outside this tracing toolkit. |
+| Ingress, egress | Incoming and outgoing traffic relative to the selected interface or group. A loopback datagram travels in both directions. |
+| XDP, ifindex | Express Data Path, a receive hook. An interface index is a number local to a network namespace. Generic XDP runs in software. Driver mode needs device support. |
+| TC, TCX | Traffic control and its link-based attachment path. `TCX_NEXT` lets later programs in the chain run. See the [two-observer test](packets.md). |
+| Socket filter | A program attached to a socket. Its return value caps the bytes delivered. Zero rejects a packet. |
+| skb, `__sk_buff` | The kernel socket buffer and the context Linux exposes to certain BPF hooks. A packet's visible length can change as headers are processed. |
+| Cgroup v2 | A hierarchy grouping processes and resources. Packet hooks observe sockets associated with the selected group and descendants. |
+| Test run | `BPF_PROG_TEST_RUN` executes a verified program on supplied input. [RSL's packet tests](packets.md#test-a-synthetic-frame) use no live transmission. Counters still change. |
 
 ## Where does state live?
 

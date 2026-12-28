@@ -11,6 +11,8 @@ use std::path::Path;
 use crate::image::Map;
 use crate::program::Rejection;
 
+pub(crate) mod packet;
+
 /// Prefix of a Linux union `bpf_attr`, info structure or `perf_event_attr`.
 /// All integer and pointer fields use native byte order.
 pub(crate) struct Buffer<const N: usize>(pub(crate) [u8; N]);

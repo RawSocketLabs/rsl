@@ -95,13 +95,17 @@ macro_rules! global {
 /// Export a BPF entry using a typed [`crate::producer::context::Context`].
 /// Write `rsl_ebpf::program!(tracepoint fn count(ctx) { 0 });` for a
 /// minimal entry. Use an underscore-prefixed name for an unused context.
-/// The family is the ELF section prefix. Supply the target explicitly
+/// The family selects the ELF section. Supply the target explicitly
 /// on the host. The body returns the hook's u32 result.
 ///
 /// Supported tracing families are `tracepoint`, `raw_tp`, `tp_btf`,
 /// `fentry`, `fexit`, `kprobe`, `kretprobe`, `uprobe`, `uretprobe`,
 /// `usdt` and `perf_event`. The macro adds no panic handler or license.
 /// Use one unique name for every entry, global and map.
+///
+/// Packet families are `socket`, `xdp`, `tcx_ingress`, `tcx_egress`,
+/// `cgroup_ingress` and `cgroup_egress`. Return `ctx.pass()` to continue
+/// delivery. A zero result can discard a packet on these hooks.
 #[macro_export]
 macro_rules! program {
     (@kind tracepoint) => { $crate::producer::context::TracePoint };
@@ -115,6 +119,17 @@ macro_rules! program {
     (@kind uretprobe) => { $crate::producer::context::URetProbe };
     (@kind usdt) => { $crate::producer::context::Usdt };
     (@kind perf_event) => { $crate::producer::context::PerfEvent };
+    (@kind socket) => { $crate::producer::context::SocketFilter };
+    (@kind xdp) => { $crate::producer::context::Xdp };
+    (@kind tcx_ingress) => { $crate::producer::context::TcxIngress };
+    (@kind tcx_egress) => { $crate::producer::context::TcxEgress };
+    (@kind cgroup_ingress) => { $crate::producer::context::CgroupIngress };
+    (@kind cgroup_egress) => { $crate::producer::context::CgroupEgress };
+    (@section tcx_ingress) => { "tcx/ingress" };
+    (@section tcx_egress) => { "tcx/egress" };
+    (@section cgroup_ingress) => { "cgroup_skb/ingress" };
+    (@section cgroup_egress) => { "cgroup_skb/egress" };
+    (@section $family:ident) => { stringify!($family) };
     (@kind $other:ident) => {
         compile_error!(concat!("unsupported RSL program family: ", stringify!($other)))
     };
@@ -124,7 +139,7 @@ macro_rules! program {
         #[cfg(target_arch = "bpf")]
         #[doc = "Kernel entry point.\n\n# Safety\nPass the original live context matching the declared program family."]
         #[unsafe(no_mangle)]
-        #[unsafe(link_section = stringify!($family))]
+        #[unsafe(link_section = $crate::program!(@section $family))]
         pub unsafe extern "C" fn $name(raw: *const u8) -> u32 {
             // The caller's body has no implicit unsafe privileges, even in
             // crates that allow unsafe operations inside unsafe functions.

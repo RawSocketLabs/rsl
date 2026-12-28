@@ -68,6 +68,7 @@ def build(test=None, obj=None, *, demo=None, contracts=False):
         if contracts:
             programs.append(("userspace.o", "userspace"))
             programs.append(("profile.o", "profile"))
+            programs.append(("packets.o", "packets"))
     for name, target in programs:
         subprocess.run([host["compile"], KERNEL_CRATE, target, NIGHTLY, "little", output],
                        cwd=ROOT, stdout=subprocess.DEVNULL, check=True)
@@ -97,33 +98,38 @@ def archive(files, path):
         add("TRAILER!!!", 0)
 
 
-def report(lines):
-    """Validate the full series before publishing any summary."""
+def series(lines, prefix, fields):
+    """Require exactly eleven pairs of complete, nonnegative samples."""
     samples = []
-    fields = {"calls", "paired", "submitted", "dropped", "plan_ns", "maps_ns", "hooks_ns",
-              "bare_ns", "loop_ns", "p50_ns", "p99_ns", "max_ns"}
     for line in lines:
-        if not line.startswith("calls="):
+        if not line.startswith(prefix):
             continue
         parts = line.split()
         try:
             sample = {key: int(value) for key, value in (part.split("=") for part in parts)}
         except ValueError as error:
             raise SystemExit("malformed guest benchmark sample") from error
-        if (sample.keys() != fields or len(parts) != len(fields)
-                or min(sample.values()) < 0
-                or not sample["p50_ns"] <= sample["p99_ns"] <= sample["max_ns"]):
+        if sample.keys() != fields or len(parts) != len(fields) or min(sample.values()) < 0:
             raise SystemExit("invalid guest benchmark sample")
         samples.append(sample)
     if len(samples) != 22:
         raise SystemExit("incomplete guest benchmark")
+    return samples
+
+
+def report(lines):
+    """Validate the full series before publishing any summary."""
+    fields = {"calls", "paired", "submitted", "dropped", "plan_ns", "maps_ns", "hooks_ns",
+              "bare_ns", "loop_ns", "p50_ns", "p99_ns", "max_ns"}
+    samples = series(lines, "calls=", fields)
     differences = []
     for i in range(len(samples) // 2):
         pair = samples[2 * i:2 * i + 2]
         if i % 2:
             pair.reverse()
         for mode, sample in enumerate(pair):
-            if (sample["paired"] != mode or sample["dropped"] or sample["calls"] != 50000
+            if (not sample["p50_ns"] <= sample["p99_ns"] <= sample["max_ns"]
+                    or sample["paired"] != mode or sample["dropped"] or sample["calls"] != 50000
                     or sample["submitted"] != (2 - mode) * 50000):
                 raise SystemExit("out-of-order or incomplete guest benchmark pair")
         differences.append((pair[1]["loop_ns"] - pair[0]["loop_ns"]) / 50000)
@@ -143,10 +149,31 @@ def summarize(samples):
               f"max={max(values):.2f} {unit}")
 
 
-def boot(kernel, ramdisk, accel, timeout, bench):
+def packet_report(lines):
+    """Check every hook count and pair the active and inactive halves."""
+    samples = series(lines, "packets=", {"packets", "attached", "each", "loop_ns"})
+    values = {"baseline": [], "attached": [], "paired difference": []}
+    for i in range(11):
+        pair = samples[2 * i:2 * i + 2]
+        if i % 2:
+            pair.reverse()
+        for enabled, sample in enumerate(pair):
+            if (sample["packets"] != 10000 or sample["attached"] != enabled
+                    or sample["each"] != 10128 * enabled or not sample["loop_ns"]):
+                raise SystemExit("invalid packet observation pair")
+        base, observed = (row["loop_ns"] / row["packets"] for row in pair)
+        values["baseline"].append(base)
+        values["attached"].append(observed)
+        values["paired difference"].append(observed - base)
+    for name, times in values.items():
+        print(f"{name} median={statistics.median(times):.2f} min={min(times):.2f} "
+              f"max={max(times):.2f} ns/datagram")
+
+
+def boot(kernel, ramdisk, accel, timeout, reporter):
     cpu = "host" if accel == "kvm" else "max"
     cmdline = "console=ttyS0 quiet panic=-1 rdinit=/init RSL_EBPF_GUEST=1"
-    if bench:
+    if reporter:
         cmdline += " RSL_EBPF_BENCH=1"
     args = [
         "qemu-system-x86_64", "-nodefaults", "-no-user-config", "-no-reboot",
@@ -168,8 +195,8 @@ def boot(kernel, ramdisk, accel, timeout, bench):
     if (result.returncode or lines.count("RSL_EBPF_PASS") != 1
             or any(line.startswith("RSL_EBPF_FAIL") for line in lines)):
         raise SystemExit(f"guest failed on {kernel}")
-    if bench:
-        report(lines)
+    if reporter:
+        reporter(lines)
     print(f"{kernel} passed under {accel} in {time.monotonic() - start:.2f}s", flush=True)
 
 
@@ -183,8 +210,12 @@ def main():
                        help="observe a guest function and both of its USDT sites")
     modes.add_argument("--profile", dest="demo", action="store_const", const="profile",
                        help="sample a CPU workload and decode both stack map formats")
+    modes.add_argument("--packets", dest="demo", action="store_const", const="packets",
+                       help="exercise six pass-through hooks using guest-only loopback traffic")
     modes.add_argument("--test", type=Path, help="run a trusted, static x86-64 Linux test in the guest")
     modes.add_argument("--bench", action="store_true", help="measure 11 paired runs of 50000 calls in one guest")
+    modes.add_argument("--packet-bench", action="store_true",
+                       help="measure 11 pairs of 10000 loopback datagrams with and without observers")
     parser.add_argument("--object", type=Path, help="pass this ELF as the test's sole argument /test.o")
     parser.add_argument("--kernel", type=Path, action="append", help="repeat to test more kernels")
     parser.add_argument("--accel", choices=("kvm", "tcg"),
@@ -206,6 +237,10 @@ def main():
                         "-Z", "build-std=core", "--target", "bpfel-unknown-none", "--",
                         "-D", "warnings"], cwd=KERNEL_CRATE, check=True)
         return
+    reporter = report if args.bench else None
+    if args.packet_bench:
+        args.demo = "packets"
+        reporter = packet_report
     contracts = not (args.test or args.observer_only or args.bench or args.demo)
     files = build(args.test, args.object, demo=args.demo, contracts=contracts)
     for name, source in files.items():
@@ -227,7 +262,7 @@ def main():
         for kernel in kernels:
             if not kernel.is_file():
                 parser.error(f"provide --kernel PATH, missing {kernel}")
-            boot(kernel, ramdisk, args.accel, args.timeout, args.bench)
+            boot(kernel, ramdisk, args.accel, args.timeout, reporter)
 
 
 if __name__ == "__main__":

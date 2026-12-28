@@ -81,7 +81,7 @@ class BuildTests(unittest.TestCase):
         with mock.patch.object(guest, "binary", return_value=paths), \
                 mock.patch.object(guest.subprocess, "run"):
             full = guest.build(contracts=True)
-            for demo in ("userspace", "profile"):
+            for demo in ("userspace", "profile", "packets"):
                 files = guest.build(demo=demo)
                 self.assertEqual(files, {"init": paths["guest"], f"{demo}.o": full[f"{demo}.o"]})
 
@@ -112,6 +112,22 @@ def example_samples():
 
 
 class BenchmarkTests(unittest.TestCase):
+    def test_packet_benchmark_includes_warmup_in_counts_and_pairs_before_summarizing(self):
+        rows = [f"packets=10000 attached={enabled} each={enabled * 10128} "
+                f"loop_ns={(i + 1 + 2 * enabled) * 10000}"
+                for i in range(11) for enabled in (i % 2, 1 - i % 2)]
+        with contextlib.redirect_stdout(io.StringIO()) as output:
+            guest.packet_report(rows)
+        self.assertIn("baseline median=6.00", output.getvalue())
+        self.assertIn("attached median=8.00", output.getvalue())
+        self.assertIn("paired difference median=2.00", output.getvalue())
+        for broken in (rows[:-1], rows[1::-1] + rows[2:],
+                       rows[:-1] + [rows[-1].replace("10128", "10000")],
+                       rows[:-1] + [rows[-1] + " each=10128"]):
+            with contextlib.redirect_stdout(io.StringIO()) as output, self.assertRaises(SystemExit):
+                guest.packet_report(broken)
+            self.assertEqual(output.getvalue(), "")
+
     def test_alternating_runs_are_paired_before_taking_the_median(self):
         output = io.StringIO()
         with contextlib.redirect_stdout(output):
@@ -139,7 +155,7 @@ class BootTests(unittest.TestCase):
         result = subprocess.CompletedProcess([], code, stdout=text.encode())
         with mock.patch.object(guest.subprocess, "run", return_value=result) as run:
             with contextlib.redirect_stdout(io.StringIO()):
-                guest.boot("kernel", "initramfs", "tcg", 10, False)
+                guest.boot("kernel", "initramfs", "tcg", 10, None)
         return run.call_args
 
     def test_pass_requires_exactly_one_marker_and_a_successful_exit(self):
@@ -166,4 +182,4 @@ class BootTests(unittest.TestCase):
         expired = subprocess.TimeoutExpired([], 1, output=b"RSL_EBPF_PASS\n")
         with mock.patch.object(guest.subprocess, "run", side_effect=expired):
             with contextlib.redirect_stdout(io.StringIO()), self.assertRaisesRegex(SystemExit, "exceeded"):
-                guest.boot("kernel", "initramfs", "tcg", 1, False)
+                guest.boot("kernel", "initramfs", "tcg", 1, None)

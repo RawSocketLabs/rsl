@@ -184,6 +184,39 @@ destruction of the generated string. File I/O, parsing, compilation,
 target resolution and loading are separate operations. The starter
 runs generation once per build, outside the event loop.
 
+## Loopback datagrams
+
+The [packet workload](../guide/packets.md) measures the full send,
+receive and payload comparison on guest loopback. One IPv4 sender and
+one receiver exchange 22-byte UDP payloads serially. The observed half
+uses a socket filter, generic XDP, two TCX ingress observers, one TCX
+egress observer and two cgroup skb observers. Each increments a separate
+per-CPU counter. The baseline has no attachments.
+
+```sh
+taskset --cpu-list 8-11 uv run --no-project python observability/ebpf/guest.py \
+  --packet-bench --accel kvm --kernel "$KERNEL"
+```
+
+Each of eleven pairs alternates order. The guest warms each half with
+128 exchanges and times 10,000 more. Socket setup, program verification,
+attachment, counter reads and teardown stay outside the timer. The
+runner validates all 22 samples and the exact per-hook totals. No
+threshold is imposed on elapsed time.
+
+| Kernel | Baseline median ns/datagram | Observed median | Median paired increase | Paired range |
+|---|---:|---:|---:|---:|
+| 7.3.8 | 3,208 | 3,799 | 539 | 483–712 |
+| 7.3.9 | 3,341 | 3,780 | 401 | 296–604 |
+| 7.3.11 | 3,307 | 3,796 | 517 | 252–800 |
+
+All 660,000 timed payloads arrived intact. Each attached counter
+reported 10,128 per observed half, including warmup. Each baseline
+counter stayed zero. The paired column takes the median of eleven
+within-pair differences. The timing includes all seven observers
+together and the effects of enabling their kernel paths. Loopback
+cannot predict driver-mode XDP performance or isolate a single hook.
+
 ## Guest results
 
 Each kernel boot runs 11 pairs, each with two fresh application processes.
@@ -259,6 +292,8 @@ depend on the build location. SHA-256 identifies the specific inputs.
 
 | Input | SHA-256 |
 |---|---|
+| Packet benchmark guest | `f2c2a9ee786de19c3c7f63e63506d586c3486d6c5f7d3e17d4ef47d791157f29` |
+| Packet observers | `697a653b1c8725e6d728383013436e7266b9c87e07bc801c2a925dbc2f0813b2` |
 | Standalone counter object | `fae8adf82c212481d708bd82657b1c845a1111da400d81cb03aa7dce919fd2db` |
 | Profiled provider | `5598e759191b4db35493b7a84e00679d7bbd72f974cfc2d309caa43ac58ab485` |
 | Profiling handler | `8b3235068617f9901ba7b95f220550aaf600c41d49a3188e0f2649fb98ac4520` |

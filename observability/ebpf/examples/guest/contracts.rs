@@ -133,7 +133,10 @@ pub(super) fn run() -> Result<()> {
         "checking verification, tail calls, callbacks and global data"
     )?;
     programs(&plan)?;
-    writeln!(out, "checking kernel BTF targets and all hook families")?;
+    writeln!(
+        out,
+        "checking kernel BTF targets and seven tracing families"
+    )?;
     let kernel = fs::read("/sys/kernel/btf/vmlinux")?;
     let btf = Btf::parse(&kernel)?;
     let function = getpid_symbol(&btf)?;

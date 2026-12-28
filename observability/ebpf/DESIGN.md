@@ -3,7 +3,7 @@
 The [application guide](README.md) walks through an entire observer. This
 reference describes the accepted compiler output, where kernel state starts
 changing and what survives each failure. The live tests use x86-64 Linux.
-Only the selected tracing families are implemented.
+Supported tracing, profiling and packet sections are listed below.
 
 ## From bytes to a link
 
@@ -17,6 +17,8 @@ Only the selected tracing families are implemented.
 | `Prepared::load` | Load required BTF, create or open maps, initialize data, freeze read-only maps and publish requested pins | Returns an owned `Object`. No program runs yet. |
 | `Hook::load` | Submit one entry and its reachable functions to the verifier | A `ProgramFd` can populate a tail-call table without attaching a hook. |
 | `Hook::attach` | Attach a previously verified entry to the selected event or target | A `Link` holds the attachment. A pin counts as another reference. |
+| `Program::load_packet`, `test_run` | Verify an unattached packet entry and run it once with synthetic input | The caller supplies the output buffer. Map changes persist. |
+| `UdpFilter::attach` | Create a fresh UDP socket, attach a verified filter, then bind | The socket owns the attachment. Its last close releases the filter. |
 
 `Hook::install` combines the last two operations for one entry. A failed
 attachment releases the verification handle it just acquired. A second
@@ -115,17 +117,17 @@ read separately if the input size is unknown.
 
 ## Hook selection
 
-The [hook tour](guide/hooks.md) runs each family against the same
+The [hook tour](guide/hooks.md) runs seven kernel tracing families against the same
 workload and checks the count again after detachment. See the
 [coverage table](guide/coverage.md) before porting another program type.
 
-Select by ELF **symbol** and an explicit `Hook`. The section determines
+Select by ELF **symbol** and an explicit target. The section determines
 the family. The target comes from the application. For instance,
 `Hook::TracePoint { category: "syscalls", event: "sys_enter_getpid" }`
 installs `enter` from either Rust producer. The loader never infers a
 different target after an error.
 
-| Section prefix | Hook | Kernel input |
+| Section | Hook | Kernel input |
 |---|---|---|
 | `tracepoint`, `tp` | `TracePoint { category, event }` | Event ID from tracefs |
 | `raw_tracepoint`, `raw_tp` | `RawTracePoint(name)` | Raw event name |
@@ -138,6 +140,10 @@ different target after an error.
 | `uretprobe` | `URetProbe(&site)` | Same function with the uprobe PMU return bit |
 | `usdt` | `Usdt(&site)` or `event.install` | Static instruction, site cookie and optional semaphore |
 | `perf_event` | `PerfEvent(sampling)` | Task-local hardware or software counter, period or frequency and privilege exclusions |
+| `socket` | `UdpFilter(local)` | Fresh IPv4 or IPv6 UDP socket |
+| `xdp` | `Xdp(index, mode)` | Nonzero interface index and explicit generic or driver mode |
+| `tcx/ingress`, `tcx/egress` | `TcxIngress(index)`, `TcxEgress(index)` | Interface index and TCX direction |
+| `cgroup_skb/ingress`, `cgroup_skb/egress` | `CgroupIngress(fd)`, `CgroupEgress(fd)` | Borrowed cgroup v2 directory descriptor and direction |
 
 Tracefs is read under `/sys/kernel/tracing` with a debugfs fallback. The
 tracepoint and kernel probe perf paths use CPU 0 and require it online. Kernels can
@@ -161,6 +167,22 @@ counter on any CPU. It requests no perf output buffer. The handler can
 read the effective period and write records into a BPF ring or aggregate
 them in maps. Software and hardware sources share the link lifecycle.
 Linux validates counter availability, permissions and sampling limits.
+
+The [packet API](guide/packets.md) requires exact section names. A
+suffix may change a program type or its ABI. XDP and TCX take an
+interface in the current network namespace. The link requests no
+replacement and no relative ordering. The cgroup descriptor is needed
+at attachment, then the kernel link retains the target. A socket filter
+uses `SO_ATTACH_BPF` on a new close-on-exec socket before its first bind.
+An error closes the new socket and `install` rolls back verification.
+
+The [test-run adapter](src/sys/packet.rs) uses one invocation and an
+explicit context. It requires a nonempty output buffer and verifies
+the returned size. The nonzero context fields also cause the
+[legacy ABI](https://github.com/torvalds/linux/blob/v4.20/kernel/bpf/syscall.c)
+to reject the request. This avoids using a kernel interface that predates
+[bounded output copies](https://github.com/torvalds/linux/blob/v5.0/net/bpf/test_run.c). The adapter never retries with
+an older attribute layout, including after `EINVAL` or `ENOSPC`.
 
 ## Map and event contracts
 

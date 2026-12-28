@@ -112,23 +112,41 @@ pub(super) fn program(
         S::URetProbe => ("site: &api::program::Probe<'_>", "URetProbe(site)"),
         S::PerfEvent => ("sampling: api::program::Sampling", "PerfEvent(sampling)"),
         S::Usdt => ("sites: &api::program::Usdt<'_>", ""),
+        S::SocketFilter => ("local: ::std::net::SocketAddr", ""),
+        S::Xdp => (
+            "index: ::core::num::NonZeroU32, mode: api::program::XdpMode",
+            "Xdp(index, mode)",
+        ),
+        S::TcxIngress => ("index: ::core::num::NonZeroU32", "TcxIngress(index)"),
+        S::TcxEgress => ("index: ::core::num::NonZeroU32", "TcxEgress(index)"),
+        S::CgroupIngress => (
+            "group: ::std::os::fd::BorrowedFd<'_>",
+            "CgroupIngress(group)",
+        ),
+        S::CgroupEgress => (
+            "group: ::std::os::fd::BorrowedFd<'_>",
+            "CgroupEgress(group)",
+        ),
     };
     let parameters = parameters.replace("api::", &format!("{rt}::"));
-    let (result, install) = if family == S::Usdt {
-        (
+    let (result, install) = match family {
+        S::Usdt => (
             format!("::std::vec::Vec<{rt}::program::Link>"),
             "sites".into(),
-        )
-    } else {
-        (
+        ),
+        S::SocketFilter => (
+            "::std::net::UdpSocket".into(),
+            format!("{rt}::program::UdpFilter(local)"),
+        ),
+        _ => (
             format!("{rt}::program::Link"),
             format!("{rt}::program::Hook::{hook}"),
-        )
+        ),
     };
     emit(
         source,
         format_args!(
-            r"    /// Verify and attach the {family:?} entry. Retain the returned links.
+            r"    /// Verify and attach the {family:?} entry. Retain the returned handle.
     pub fn install_{name}(object: &mut {rt}::loader::Object, {parameters})
         -> ::core::result::Result<{result}, {rt}::program::ProgramError>
     {{

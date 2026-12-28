@@ -20,6 +20,8 @@ The example prints `received 125 ns, replayed 125 ns`. Continue with
 function you own, try [application probes and USDT](guide/userspace.md).
 To find where a CPU-bound thread spends time, try
 [perf sampling and stack attribution](guide/profiling.md).
+To observe a UDP datagram through the network stack, try the
+[packet hook walkthrough](guide/packets.md).
 
 **Porting an observer?** Check [toolkit coverage](guide/coverage.md) and
 [inspect an object offline](guide/objects.md) before choosing a loader.
@@ -37,7 +39,7 @@ kernel image with BPF, syscall tracepoints, perf events, ring buffers,
 `BPF_F_CPU`, procfs, sysfs, tracefs and bpffs. The runner defaults to
 `/usr/lib/modules/$(uname -r)/vmlinuz`. Pass `--kernel PATH` to select another.
 It uses KVM when accessible and otherwise QEMU's software emulator.
-No host BPF permissions, shared filesystem, network interface or virtual disk
+No host BPF permissions, shared filesystem, network adapter or virtual disk
 are required. Use trusted kernels and application inputs.
 
 Install `uv`, `rustup`, `qemu-system-x86_64` and LLVM's `llc` with the BPF
@@ -102,7 +104,8 @@ for field selectors. The producer macros need no features.
 The `linux` and `loader` paths require Linux. The portable contracts and
 `btf` can run on a `no_std` host with `alloc`.
 
-Select a hook with [`program::Hook`](guide/hooks.md) at runtime. Cargo
+Select a hook with [`program::Hook`](guide/hooks.md) or a
+[`program::UdpFilter`](guide/packets.md) at runtime. Cargo
 does not choose the event. Map creation and lookup flags are Linux ABI
 values. For instance, [`BPF_F_CPU`](https://github.com/torvalds/linux/blob/v7.3/include/uapi/linux/bpf.h#L1375)
 selects one CPU's value on a per-CPU lookup. A kernel without that flag
@@ -318,6 +321,12 @@ to sample a known hot function at a fixed period and at a target frequency.
 The [profiling guide](guide/profiling.md) explains the two stack formats,
 per-sample weights, symbol lookup and the deliberate failure pass.
 
+Run `uv run --no-project python observability/ebpf/guest.py --packets`
+to [test synthetic frames and live packet delivery](guide/packets.md).
+The runner uses only loopback inside the VM. It checks UDP socket filters,
+generic XDP, TCX chaining and cgroup v2 ingress and egress. Use
+[`--packet-bench`](benches/README.md#loopback-datagrams) for paired measurements.
+
 Add Clang with the BPF backend for [the small C fixture](examples/guest/contracts.bpf.c).
 It exercises BTF-defined maps and both ELF byte orders independently of
 the Rust toolchain. The
@@ -333,7 +342,8 @@ uv run --no-project python observability/ebpf/guest.py --observer-only --accel t
 
 The full suite also needs kernel BTF, kprobe and uprobe PMUs, USDT reference
 counters, attachment cookies, perf software clocks, user stack walking,
-stack trace maps and BPF trampolines.
+stack trace maps, BPF trampolines and the
+[packet test prerequisites](guide/packets.md#run-the-example).
 Use `--test` to run your own trusted static x86-64 Linux test as root in the
 same guest. It replaces the bundled suite. With `--object` it receives
 `/test.o` as its sole argument. Without it the binary may embed its own

@@ -37,6 +37,24 @@ pub enum Usdt {}
 /// Performance counter sample (`perf_event`).
 pub enum PerfEvent {}
 
+/// Socket filter on a fresh application socket (`socket`).
+pub enum SocketFilter {}
+
+/// Interface receive path before normal network processing (`xdp`).
+pub enum Xdp {}
+
+/// Interface ingress through a TCX link (`tcx/ingress`).
+pub enum TcxIngress {}
+
+/// Interface egress through a TCX link (`tcx/egress`).
+pub enum TcxEgress {}
+
+/// Ingress to sockets belonging to a cgroup (`cgroup_skb/ingress`).
+pub enum CgroupIngress {}
+
+/// Egress from sockets belonging to a cgroup (`cgroup_skb/egress`).
+pub enum CgroupEgress {}
+
 /// A borrowed kernel invocation. Safe code cannot construct one or
 /// change its family. Raw pointers remain subject to the event contract.
 ///
@@ -128,5 +146,109 @@ impl Context<'_, Usdt> {
     pub fn cookie(&self) -> u64 {
         // SAFETY: This is the unmodified live uprobe context.
         unsafe { super::attach_cookie(self.as_ptr()) }
+    }
+}
+
+// The pointer type erases alignment at the raw entry boundary. The
+// kernel requires a single aligned 32-bit context load for these fields.
+#[allow(clippy::cast_ptr_alignment)]
+#[inline]
+unsafe fn packet_word(ctx: *const u8, index: usize) -> u32 {
+    // SAFETY: The caller supplies a live aligned context and a valid
+    // u32 field index for this family.
+    unsafe { ctx.cast::<u32>().add(index).read_volatile() }
+}
+
+// A socket filter, a classifier and a cgroup skb program all receive
+// the Linux __sk_buff ABI. Only their continuation values differ.
+macro_rules! skb {
+    ($kind:ident, $decision:expr, $description:literal) => {
+        impl Context<'_, $kind> {
+            /// Number of bytes in this socket buffer at this hook.
+            /// Header inclusion depends on the layer and direction.
+            #[inline]
+            #[must_use]
+            pub fn packet_len(&self) -> u32 {
+                // SAFETY: A live __sk_buff context starts with an aligned
+                // four-byte len field. No direct packet pointer escapes.
+                unsafe { packet_word(self.as_ptr(), 0) }
+            }
+
+            #[doc = $description]
+            #[inline]
+            #[must_use]
+            pub const fn pass(&self) -> u32 {
+                $decision
+            }
+        }
+    };
+}
+
+skb!(
+    SocketFilter,
+    u32::MAX,
+    "Accept the complete datagram without truncation."
+);
+skb!(
+    TcxIngress,
+    u32::MAX,
+    "Return `TCX_NEXT` to continue through the ingress chain."
+);
+skb!(
+    TcxEgress,
+    u32::MAX,
+    "Return `TCX_NEXT` to continue through the egress chain."
+);
+skb!(CgroupIngress, 1, "Allow the incoming packet.");
+skb!(
+    CgroupEgress,
+    1,
+    "Allow the outgoing packet without marking congestion."
+);
+
+impl Context<'_, Xdp> {
+    /// Index of the receiving interface in the packet's network namespace.
+    #[inline]
+    #[must_use]
+    pub fn ingress_ifindex(&self) -> u32 {
+        // SAFETY: The fourth aligned u32 in the xdp_md context is
+        // ingress_ifindex, following data, data_end and data_meta.
+        unsafe { packet_word(self.as_ptr(), 3) }
+    }
+
+    /// Return `XDP_PASS` to continue through the network stack.
+    #[inline]
+    #[must_use]
+    pub const fn pass(&self) -> u32 {
+        2
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn every_pass_value_and_context_field_uses_the_correct_hook_abi() {
+        fn context<T>(pointer: &*const u8) -> Context<'_, T> {
+            Context {
+                pointer,
+                kind: PhantomData,
+            }
+        }
+
+        // Test storage models the exact aligned prefix of each context.
+        let words = [72u32, 0, 0, 7];
+        let raw = words.as_ptr().cast();
+        let xdp = context::<Xdp>(&raw);
+        assert_eq!(xdp.ingress_ifindex(), 7);
+        assert_eq!(xdp.pass(), 2);
+        let socket = context::<SocketFilter>(&raw);
+        assert_eq!(socket.packet_len(), 72);
+        assert_eq!(socket.pass(), u32::MAX);
+        assert_eq!(context::<TcxIngress>(&raw).pass(), u32::MAX);
+        assert_eq!(context::<TcxEgress>(&raw).pass(), u32::MAX);
+        assert_eq!(context::<CgroupIngress>(&raw).pass(), 1);
+        assert_eq!(context::<CgroupEgress>(&raw).pass(), 1);
     }
 }

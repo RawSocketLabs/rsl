@@ -564,7 +564,7 @@ pub struct Map {
     pub pin_by_name: bool,
 }
 
-/// Tracing section families. Select the target explicitly at load or attachment time.
+/// Supported ELF section families. Select the target explicitly at load or attachment time.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum ProgramSection {
@@ -600,6 +600,24 @@ pub enum ProgramSection {
 
     /// A performance counter sample.
     PerfEvent,
+
+    /// Socket filter on a fresh application socket.
+    SocketFilter,
+
+    /// Interface receive path before normal network processing.
+    Xdp,
+
+    /// Interface ingress through a TCX link.
+    TcxIngress,
+
+    /// Interface egress through a TCX link.
+    TcxEgress,
+
+    /// Ingress to sockets belonging to a cgroup.
+    CgroupIngress,
+
+    /// Egress from sockets belonging to a cgroup.
+    CgroupEgress,
 }
 
 /// Ordered declarations. Remove each expected entry when auditing a
