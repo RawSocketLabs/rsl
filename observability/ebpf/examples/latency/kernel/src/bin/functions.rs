@@ -1,0 +1,199 @@
+//! One program for each way to observe or change a function, a security
+//! decision or a kernel object. The guest installs one at a time and checks
+//! its count and the last value that it noted.
+
+#![no_std]
+#![no_main]
+
+use rsl_ebpf::producer::context::{
+    Context, FEntry, FSession, KProbe, KProbeSession, KRetProbe, LsmCgroup, RawTracePoint, Syscall,
+    UProbe, UProbeSession, URetProbe, Verdict,
+};
+use rsl_ebpf::producer::{Counters, Global, HashMap, KernelPtr, ThreadFilter, Update};
+use rsl_ebpf::producer::{
+    fentry, fentry_multi, fexit_multi, fmod_ret, fsession, fsession_multi, global, iter, kprobe,
+    kprobe_multi, kprobe_session, kretprobe_multi, lsm, lsm_cgroup, map, raw_tp, raw_tp_writable,
+    syscall, syscall_enter, tp_btf, uprobe, uprobe_multi, uprobe_session, uretprobe_multi,
+};
+
+rsl_ebpf::object!(license: "GPL");
+
+#[map]
+static CALLS: Counters = Counters::new(32);
+
+#[map]
+static LAST: HashMap<u32, u64> = HashMap::new(32);
+
+#[global]
+static OWNER: ThreadFilter = ThreadFilter::disabled();
+
+/// Result that `modify` gives to the function.
+#[global]
+static REPLY: Global<u32> = Global::new(0);
+
+fn note(slot: u32, value: u64) {
+    let _ = CALLS.increment(slot);
+    let _ = LAST.update(&slot, &value, Update::Any);
+}
+
+/// Loaded without a link. Running it makes the kernel call its own test
+/// functions.
+#[fentry(bpf_fentry_test2)]
+fn trigger() {}
+
+#[fentry(bpf_fentry_test1, sleepable)]
+fn entry(ctx: Context<FEntry>, a: i32) {
+    if a == 1 {
+        note(0, ctx.cookie());
+    }
+}
+
+#[fsession(bpf_fentry_test1)]
+fn session(_: Context<FSession>, a: i32, result: i32) {
+    if a == 1 {
+        note(1, u64::from(result.unsigned_abs()));
+    }
+}
+
+#[fentry_multi]
+fn entries(ctx: Context<FEntry>) {
+    note(2, ctx.cookie());
+}
+
+#[fexit_multi]
+fn exits() {
+    note(3, 0);
+}
+
+#[fsession_multi]
+fn sessions() {
+    note(4, 0);
+}
+
+#[fmod_ret(bpf_modify_return_test)]
+fn modify() -> i32 {
+    note(5, 0);
+    REPLY.get().cast_signed()
+}
+
+#[lsm(file_open, sleepable)]
+fn secure(_file: KernelPtr<u8>, previous: i32) -> i32 {
+    if !OWNER.is_current() {
+        return previous;
+    }
+    note(6, u64::from(previous.unsigned_abs()));
+    -13
+}
+
+#[lsm_cgroup(socket_bind)]
+fn secure_group(ctx: Context<LsmCgroup>) -> Verdict<LsmCgroup> {
+    note(7, 0);
+    ctx.deny()
+}
+
+#[iter(task)]
+fn tasks(task: KernelPtr<u8>) {
+    // The last call has no task.
+    if task.address() != 0 {
+        note(8, 0);
+    }
+}
+
+#[kprobe_multi]
+fn probes(ctx: Context<KProbe>) {
+    note(9, ctx.cookie());
+}
+
+#[kretprobe_multi]
+fn returns(ctx: Context<KRetProbe>) {
+    note(10, ctx.cookie());
+}
+
+#[kprobe_session]
+fn probe_session(ctx: Context<KProbeSession>) -> Verdict<KProbeSession> {
+    note(11, 0);
+    ctx.follow()
+}
+
+#[kprobe_session]
+fn probe_entry_only(ctx: Context<KProbeSession>) -> Verdict<KProbeSession> {
+    note(12, 0);
+    ctx.skip_return()
+}
+
+#[uprobe_multi]
+fn user_probes(ctx: Context<UProbe>) {
+    note(13, ctx.cookie());
+}
+
+#[uretprobe_multi]
+fn user_returns(ctx: Context<URetProbe>) {
+    note(14, ctx.cookie());
+}
+
+#[uprobe_session]
+fn user_session(ctx: Context<UProbeSession>) -> Verdict<UProbeSession> {
+    note(15, ctx.cookie());
+    ctx.follow()
+}
+
+#[uprobe(sleepable)]
+fn user_sleepable(ctx: Context<UProbe>) {
+    note(16, ctx.cookie());
+}
+
+/// Replace the result of a test run, which this event passes by pointer.
+#[raw_tp_writable(bpf_test_finish)]
+fn finish(ctx: Context<RawTracePoint>) {
+    note(17, 0);
+
+    // SAFETY: The first argument of this event is the address of an int
+    // that Linux lets the program change.
+    unsafe {
+        let result = ctx.arg(0) as *mut i32;
+        result.write_volatile(-85);
+    }
+}
+
+// Linux passes (regs, id) and 39 is getpid on x86-64.
+const GETPID: u64 = 39;
+
+#[raw_tp(sys_enter, sleepable)]
+fn raw(ctx: Context<RawTracePoint>, _regs: u64, id: u64) {
+    if id == GETPID && OWNER.is_current() {
+        note(18, ctx.cookie());
+    }
+}
+
+#[tp_btf(sys_enter, sleepable)]
+fn typed(_regs: u64, id: u64) {
+    if id == GETPID && OWNER.is_current() {
+        note(19, 0);
+    }
+}
+
+#[syscall_enter(getpid, sleepable)]
+fn event() {
+    if OWNER.is_current() {
+        note(20, 0);
+    }
+}
+
+#[syscall]
+fn double(ctx: Context<Syscall>) -> i32 {
+    let [value, _] = ctx.input::<[u64; 2]>();
+    ctx.output(&[value, value * 2]);
+    note(21, value);
+    7
+}
+
+/// The host points this at a function of another BPF program or a module.
+#[fentry]
+fn elsewhere() {
+    note(22, 0);
+}
+
+#[kprobe(bpf_fentry_test1)]
+fn probe(ctx: Context<KProbe>) {
+    note(23, ctx.cookie());
+}

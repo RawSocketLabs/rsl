@@ -57,25 +57,12 @@ fn enable(name: &CStr) -> Result<NonZeroU32> {
 /// Exercise the driver attachment on a fresh virtual Ethernet device.
 /// No peer, host interface, addresses or routes are required.
 pub(super) fn driver() -> Result<()> {
-    if Path::new("/tun.ko").try_exists()? {
-        let module = File::open("/tun.ko")?;
-
-        // SAFETY: Guest PID 1, trusted input explicitly supplied to the
-        // runner, a live file descriptor and an empty parameter string.
-        // Zero flags preserve the guest kernel's normal module checks.
-        let status =
-            unsafe { libc::syscall(libc::SYS_finit_module, module.as_raw_fd(), c"".as_ptr(), 0) };
-        if status != 0 {
-            return Err(format!("guest tun.ko: {}", io::Error::last_os_error()).into());
-        }
-    }
-
     let mut tap = File::options()
         .read(true)
         .write(true)
         .custom_flags(libc::O_NONBLOCK)
         .open("/dev/net/tun")
-        .map_err(|e| format!("opening TAP in guest: {e}. Check CONFIG_TUN and --tun-module"))?;
+        .map_err(|e| format!("opening TAP in guest: {e}. Check CONFIG_TUN and --module"))?;
     let mut setup = request(c"rsl0")?;
     let flags = u16::try_from(libc::IFF_TAP | libc::IFF_NO_PI | libc::IFF_TUN_EXCL)?;
     setup.ifr_ifru.ifru_flags = i16::from_ne_bytes(flags.to_ne_bytes());
@@ -421,9 +408,17 @@ fn benchmark(plan: &Prepared<'_>, index: NonZeroU32, group: &File) -> Result<()>
     Ok(())
 }
 
+/// Mount cgroup v2 unless an earlier test did.
+pub(super) fn cgroups() -> Result<()> {
+    if Path::new("/sys/fs/cgroup/cgroup.procs").try_exists()? {
+        return Ok(());
+    }
+    mount(c"cgroup2", c"/sys/fs/cgroup")
+}
+
 pub(super) fn run() -> Result<()> {
     let index = enable(c"lo")?;
-    mount(c"cgroup2", c"/sys/fs/cgroup")?;
+    cgroups()?;
     let path = Path::new("/sys/fs/cgroup/observer");
     fs::create_dir(path)?;
     fs::write(path.join("cgroup.procs"), b"0")?;

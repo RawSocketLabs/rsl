@@ -1,0 +1,349 @@
+//! Install every kind of function, security and iterator program, one at a
+//! time, and check what each sees or changes.
+
+use std::fs::{self, File};
+use std::io::{self, Read, Write};
+use std::net::UdpSocket;
+use std::os::fd::AsFd;
+use std::path::Path;
+
+use rsl_ebpf::btf::Btf;
+use rsl_ebpf::image::Image;
+use rsl_ebpf::loader::{HashMap, ModuleTypes, Object, PerCpuCounters, counter, take};
+use rsl_ebpf::program::{AttachOptions, Hook, Link, ProbeFile, ProgramError, Walk};
+
+use super::{Result, contracts, packets::cgroups};
+
+/// Functions that the kernel calls when a tracing program is run.
+const TESTS: [&str; 2] = ["bpf_fentry_test1", "bpf_fentry_test2"];
+
+/// What the programs noted.
+pub(super) struct Notes {
+    calls: PerCpuCounters,
+    last: HashMap<4, 8>,
+}
+
+impl Notes {
+    pub(super) fn take(app: &mut Object) -> Result<Self> {
+        Ok(Self {
+            calls: take(app, "CALLS")?,
+            last: take(app, "LAST")?,
+        })
+    }
+
+    pub(super) fn count(&self, slot: u32) -> Result<u64> {
+        Ok(counter(&self.calls, slot)?)
+    }
+
+    pub(super) fn value(&self, slot: u32) -> Result<u64> {
+        Ok(u64::from_ne_bytes(self.last.get(&slot.to_ne_bytes())?))
+    }
+}
+
+/// One attachment and what a single trigger has to leave behind.
+struct Case<'a> {
+    program: &'a str,
+    slot: u32,
+    hook: Hook<'a>,
+    options: AttachOptions<'a>,
+    calls: u64,
+    value: u64,
+}
+
+fn case<'a>(program: &'a str, slot: u32, hook: Hook<'a>, calls: u64) -> Case<'a> {
+    Case {
+        program,
+        slot,
+        hook,
+        options: AttachOptions::new(),
+        calls,
+        value: 0,
+    }
+}
+
+impl<'a> Case<'a> {
+    /// Attach with a cookie that the program notes.
+    fn cookie(mut self, cookie: u64) -> Self {
+        self.options = AttachOptions::new().cookie(cookie);
+        self.value = cookie;
+        self
+    }
+
+    /// Attach with a cookie for each target. The last one is noted last.
+    fn cookies(mut self, cookies: &'a [u64], last: u64) -> Self {
+        self.options = AttachOptions::new().cookies(cookies);
+        self.value = last;
+        self
+    }
+
+    fn notes(mut self, value: u64) -> Self {
+        self.value = value;
+        self
+    }
+
+    fn check(
+        self,
+        app: &mut Object,
+        notes: &Notes,
+        trigger: impl Fn() -> Result<()>,
+    ) -> Result<()> {
+        let Self { program, slot, .. } = self;
+        let link = self
+            .hook
+            .install_with(app, program, &self.options)
+            .map_err(|error| format!("installing {program}: {error}"))?;
+        let kind = link.kind()?;
+        trigger()?;
+        let seen = (notes.count(slot)?, notes.value(slot).unwrap_or(u64::MAX));
+        if seen != (self.calls, self.value) {
+            let expected = (self.calls, self.value);
+            return Err(format!("{program} noted {seen:?}, expected {expected:?}").into());
+        }
+        drop(link);
+        trigger()?;
+        assert_eq!(notes.count(slot)?, self.calls, "{program} after detach");
+        writeln!(io::stdout(), "{program} {kind:?} calls={}", self.calls)?;
+        Ok(())
+    }
+}
+
+/// Run a loaded program on nothing, for its side effects in the kernel.
+fn poke(app: &Object, name: &str) -> Result<u32> {
+    let program = app.program(name).ok_or("missing program")?;
+    Ok(program.fd()?.run(&mut [])?)
+}
+
+fn getpid() -> Result<()> {
+    // SAFETY: getpid takes no arguments.
+    unsafe { libc::syscall(libc::SYS_getpid) };
+    Ok(())
+}
+
+fn load(plan: &rsl_ebpf::image::Prepared<'_>) -> Result<(Object, Notes)> {
+    let mut app = plan.load()?;
+    let notes = Notes::take(&mut app)?;
+    Ok((app, notes))
+}
+
+pub(super) fn run() -> Result<()> {
+    cgroups()?;
+    let bytes = fs::read("/functions.o")?;
+    let image = Image::parse(&bytes)?;
+    let plan = image.bind(&contracts::owner()?)?;
+    let kernel = fs::read("/sys/kernel/btf/vmlinux")?;
+    let btf = Btf::parse(&kernel)?;
+
+    let (mut other, _) = load(&plan)?;
+    Hook::Function(TESTS[1], &btf).load(other.program_mut("trigger").ok_or("missing trigger")?)?;
+    let (mut app, notes) = load(&plan)?;
+
+    // Each test function runs once.
+    let one = Hook::Function(TESTS[0], &btf);
+    let many = Hook::Functions(&TESTS, &btf);
+    for case in [
+        case("entry", 0, one, 1).cookie(77),
+        case("session", 1, one, 2).notes(2),
+        case("entries", 2, many, 2).cookies(&[5, 6], 6),
+        case("exits", 3, many, 2),
+        case("sessions", 4, many, 4),
+        case("probes", 9, Hook::KProbes(&TESTS), 2).cookies(&[5, 6], 6),
+        case("returns", 10, Hook::KProbes(&TESTS), 2).cookies(&[5, 6], 6),
+        case("probe_session", 11, Hook::KProbes(&TESTS), 4),
+        case("probe_entry_only", 12, Hook::KProbes(&TESTS), 2),
+        case("probe", 23, Hook::KProbe(TESTS[0]), 1).cookie(78),
+    ] {
+        case.check(&mut app, &notes, || poke(&other, "trigger").map(drop))?;
+    }
+
+    for case in [
+        case("raw", 18, Hook::RawTracePoint("sys_enter"), 1).cookie(79),
+        case("typed", 19, Hook::BtfTracePoint("sys_enter", &btf), 1),
+        case(
+            "event",
+            20,
+            Hook::TracePoint {
+                category: "syscalls",
+                event: "sys_enter_getpid",
+            },
+            1,
+        ),
+    ] {
+        case.check(&mut app, &notes, getpid)?;
+    }
+    application(&mut app, &notes)?;
+    security(&mut app, &notes, &btf)?;
+    iterator(&mut app, &notes, &btf)?;
+    results(&image, &btf)?;
+    direct(&mut app, &notes)?;
+    programs(&plan, &btf)?;
+    module(&mut app, &notes, &btf)
+}
+
+#[unsafe(no_mangle)]
+#[inline(never)]
+extern "C" fn rsl_first(n: u64) -> u64 {
+    std::hint::black_box(n) + 1
+}
+
+#[unsafe(no_mangle)]
+#[inline(never)]
+extern "C" fn rsl_second(n: u64) -> u64 {
+    std::hint::black_box(n) + 2
+}
+
+fn application(app: &mut Object, notes: &Notes) -> Result<()> {
+    let file = ProbeFile::current()?;
+    let both = [file.function("rsl_first")?, file.function("rsl_second")?];
+    let call = || {
+        assert_eq!(rsl_first(1) + rsl_second(1), 5);
+        Ok(())
+    };
+    for case in [
+        case("user_probes", 13, Hook::UProbes(&both), 2).cookies(&[5, 6], 6),
+        case("user_returns", 14, Hook::UProbes(&both), 2).cookies(&[5, 6], 6),
+        case("user_session", 15, Hook::UProbes(&both), 4).cookies(&[5, 6], 6),
+        case("user_sleepable", 16, Hook::UProbe(&both[0]), 1).cookie(80),
+    ] {
+        case.check(app, notes, call)?;
+    }
+    Ok(())
+}
+
+fn security(app: &mut Object, notes: &Notes, btf: &Btf<'_>) -> Result<()> {
+    let link = Hook::Lsm("file_open", btf).install(app, "secure")?;
+    let refused = File::open("/functions.o").map_err(|error| error.raw_os_error());
+    drop(link);
+    assert_eq!(refused.err(), Some(Some(libc::EACCES)));
+    assert_eq!(notes.count(6)?, 1);
+    File::open("/functions.o")?;
+
+    let group = Path::new("/sys/fs/cgroup/secured");
+    fs::create_dir(group)?;
+    let directory = File::open(group)?;
+    let hook = Hook::LsmCgroup("socket_bind", btf, directory.as_fd());
+    let link = hook.install(app, "secure_group")?;
+
+    // Only members are refused.
+    UdpSocket::bind("127.0.0.1:0")?;
+    fs::write(group.join("cgroup.procs"), b"0")?;
+    let refused = UdpSocket::bind("127.0.0.1:0").map_err(|error| error.raw_os_error());
+    drop(link);
+    let allowed = UdpSocket::bind("127.0.0.1:0");
+    fs::write("/sys/fs/cgroup/cgroup.procs", b"0")?;
+    fs::remove_dir(group)?;
+    assert_eq!(refused.err(), Some(Some(libc::EPERM)));
+    allowed?;
+    assert_eq!(notes.count(7)?, 1);
+    writeln!(
+        io::stdout(),
+        "lsm and lsm_cgroup refused one operation each"
+    )?;
+    Ok(())
+}
+
+fn iterator(app: &mut Object, notes: &Notes, btf: &Btf<'_>) -> Result<()> {
+    let read = |link: &Link| -> Result<u64> {
+        let before = notes.count(8).unwrap_or(0);
+        link.read()?.read_to_end(&mut Vec::new())?;
+        Ok(notes.count(8)? - before)
+    };
+    let hook = Hook::Iterator("task", btf);
+    let mine = AttachOptions::new().walk(Walk::Thread(1));
+    let link = hook.install_with(app, "tasks", &mine)?;
+    assert_eq!(read(&link)?, 1);
+    drop(link);
+    let link = hook.attach(app.program("tasks").ok_or("missing tasks")?)?;
+    let all = read(&link)?;
+    assert!(all > 10, "only {all} tasks");
+    writeln!(io::stdout(), "iterator saw thread 1, then {all} tasks")?;
+    Ok(())
+}
+
+/// Programs that change what the kernel does.
+fn results(image: &Image<'_>, btf: &Btf<'_>) -> Result<()> {
+    let run = |reply: u32| -> Result<(u32, u64)> {
+        let mut globals = contracts::owner()?;
+        globals.set("REPLY", reply)?;
+        let (mut app, notes) = load(&image.bind(&globals)?)?;
+        let hook = Hook::Function("bpf_modify_return_test", btf);
+        let link = hook.install(&mut app, "modify")?;
+        let result = poke(&app, "modify")?;
+        drop(link);
+        Ok((result, notes.count(5)?))
+    };
+
+    // The upper half counts side effects of the functions that really ran,
+    // and the lower half adds their results.
+    let (kept, one) = run(0)?;
+    let (changed, two) = run(100)?;
+    assert_eq!((one, two), (1, 1));
+    assert_eq!(kept >> 16, (changed >> 16) + 1, "{kept:#x} {changed:#x}");
+    assert!(changed & 0xffff >= 100, "{changed:#x}");
+    writeln!(
+        io::stdout(),
+        "fmod_ret kept {kept:#x}, changed {changed:#x}"
+    )?;
+    Ok(())
+}
+
+fn direct(app: &mut Object, notes: &Notes) -> Result<()> {
+    let program = app.program_mut("double").ok_or("missing double")?;
+    program.load()?;
+    let mut context = [0u8; 16];
+    context[..8].copy_from_slice(&21u64.to_ne_bytes());
+    assert_eq!(program.fd()?.run(&mut context)?, 7);
+    assert_eq!(context[8..], 42u64.to_ne_bytes());
+    assert_eq!((notes.count(21)?, notes.value(21)?), (1, 21));
+
+    // Too short for what the program reads.
+    assert!(program.fd()?.run(&mut context[..8]).is_err());
+    writeln!(io::stdout(), "syscall program doubled its input")?;
+    Ok(())
+}
+
+/// Observe one BPF program with another.
+fn programs(plan: &rsl_ebpf::image::Prepared<'_>, btf: &Btf<'_>) -> Result<()> {
+    let (mut observed, theirs) = load(plan)?;
+    let (mut app, notes) = load(plan)?;
+    let link = Hook::Function(TESTS[0], btf).install(&mut observed, "entry")?;
+    let entry = observed.program("entry").ok_or("missing entry")?.fd()?;
+    let hook = Hook::BpfFunction {
+        function: "entry",
+        program: entry,
+    };
+    let watch = hook.install(&mut app, "elsewhere")?;
+    poke(&observed, "entry")?;
+    drop((watch, link));
+    assert_eq!((theirs.count(0)?, notes.count(22)?), (1, 1));
+    writeln!(io::stdout(), "one BPF program observed another")?;
+
+    // The event's program changes the error of every test run after it.
+    let _link = Hook::RawTracePoint("bpf_test_finish").install(&mut app, "finish")?;
+    let Err(ProgramError::Io(error)) = entry.run(&mut []) else {
+        return Err("the writable tracepoint changed nothing".into());
+    };
+    assert_eq!(error.raw_os_error(), Some(85));
+    assert_eq!(notes.count(17)?, 1);
+    writeln!(io::stdout(), "writable raw tracepoint replaced a result")?;
+    Ok(())
+}
+
+/// Observe a function that belongs to a module, if the runner loaded one.
+fn module(app: &mut Object, notes: &Notes, btf: &Btf<'_>) -> Result<()> {
+    let module = match ModuleTypes::open("rc_loopback") {
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {
+            writeln!(
+                io::stdout(),
+                "not tested without rc-loopback: module functions"
+            )?;
+            return Ok(());
+        }
+        module => module?,
+    };
+    let types = module.parse(btf)?;
+    let link = Hook::Function("loop_set_tx_carrier", &types).install(app, "elsewhere")?;
+    drop(link);
+    let _ = notes;
+    writeln!(io::stdout(), "attached to a function of a module")?;
+    Ok(())
+}

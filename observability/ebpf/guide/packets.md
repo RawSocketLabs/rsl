@@ -208,12 +208,12 @@ testing another build.
 ```sh
 modules="/usr/lib/modules/$(uname -r)"
 uv run --no-project python observability/ebpf/guest.py --xdp-driver \
-  --kernel "$modules/vmlinuz" --tun-module "$modules/kernel/drivers/net/tun.ko.xz"
+  --kernel "$modules/vmlinuz" --module "$modules/kernel/drivers/net/tun.ko.xz"
 ```
 
 The runner copies the module into the initramfs, decompressing XZ input
 first. Only the guest loads it, with normal kernel module checks. Supply
-one kernel per invocation with `--tun-module`. A modular driver must
+one kernel per invocation with `--module`. A modular driver must
 have its other dependencies built in.
 
 The [guest test](../examples/guest/packets.rs) creates `rsl0`, requests

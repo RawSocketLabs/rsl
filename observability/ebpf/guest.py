@@ -75,6 +75,7 @@ def build(test=None, obj=None, *, demo=None, contracts=False):
             programs.append(("userspace.o", "userspace"))
             programs.append(("profile.o", "profile"))
             programs.append(("packets.o", "packets"))
+            programs.append(("functions.o", "functions"))
     for name, target in programs:
         subprocess.run([host["compile"], KERNEL_CRATE, target, NIGHTLY, "little", output],
                        cwd=ROOT, stdout=subprocess.DEVNULL, check=True)
@@ -104,7 +105,7 @@ def archive(files, path):
         for name, source in files.items():
             mode = 0o444 if name.endswith((".o", ".ko")) else 0o755
             data = source.read_bytes()
-            if name == "tun.ko" and source.suffix == ".xz":
+            if name.endswith(".ko") and source.suffix == ".xz":
                 import lzma
                 data = lzma.decompress(data)
             add(name, stat.S_IFREG | mode, data)
@@ -240,8 +241,10 @@ def main():
                        help="exercise six pass-through hooks using guest-only loopback traffic")
     modes.add_argument("--xdp-driver", dest="demo", action="store_const", const="driver",
                        help="exercise native XDP on an isolated guest TAP device")
-    parser.add_argument("--tun-module", type=Path,
-                        help="trusted tun.ko or tun.ko.xz matching a modular guest kernel for --xdp-driver")
+    modes.add_argument("--functions", dest="demo", action="store_const", const="functions",
+                       help="observe and change functions, security decisions and kernel objects")
+    parser.add_argument("--module", type=Path, action="append", default=[],
+                        help="trusted .ko or .ko.xz file of the guest kernel to load first, repeat in order")
     modes.add_argument("--test", type=Path, help="run a trusted, static x86-64 Linux test in the guest")
     modes.add_argument("--bench", action="store_true", help="measure 11 paired runs of 50000 calls in one guest")
     modes.add_argument("--packet-bench", action="store_true",
@@ -256,13 +259,13 @@ def main():
     args = parser.parse_args()
     if args.object and not args.test:
         parser.error("--object requires --test")
-    if args.tun_module and (args.demo != "driver" or len(args.kernel or []) > 1):
-        parser.error("--tun-module requires --xdp-driver and a single guest kernel")
-    if args.tun_module and not args.tun_module.name.endswith((".ko", ".ko.xz")):
-        parser.error("supply a matching .ko or .ko.xz file for --tun-module")
+    if args.module and len(args.kernel or []) > 1:
+        parser.error("--module requires a single guest kernel")
+    if not all(module.name.endswith((".ko", ".ko.xz")) for module in args.module):
+        parser.error("supply a matching .ko or .ko.xz file for --module")
     if args.timeout <= 0:
         parser.error("--timeout must be positive")
-    for source in (args.test, args.object, args.tun_module):
+    for source in (args.test, args.object, *args.module):
         if source and not source.is_file():
             parser.error(f"missing guest input {source}")
     if args.check:
@@ -277,8 +280,8 @@ def main():
         reporter = packet_report
     contracts = not (args.test or args.observer_only or args.bench or args.demo)
     files = build(args.test, args.object, demo=args.demo, contracts=contracts)
-    if args.tun_module:
-        files["tun.ko"] = args.tun_module
+    for index, module in enumerate(args.module):
+        files[f"module{index}.ko"] = module
     for name, source in files.items():
         print(f"{name} = {source}", flush=True)
     if args.build_only:

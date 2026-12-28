@@ -3,6 +3,8 @@
 
 mod arguments;
 mod contracts;
+#[cfg(target_arch = "x86_64")]
+mod functions;
 mod packets;
 mod profile;
 #[cfg(target_arch = "x86_64")]
@@ -10,7 +12,9 @@ mod userspace;
 
 use std::error::Error;
 use std::ffi::CStr;
+use std::fs::File;
 use std::io::{self, Write};
+use std::os::fd::AsRawFd;
 use std::path::Path;
 use std::process::Command;
 
@@ -38,11 +42,33 @@ fn mount(kind: &CStr, path: &CStr) -> Result<()> {
     Ok(())
 }
 
+/// Load the kernel modules that the runner was given, in order.
+fn modules() -> Result<()> {
+    for index in 0.. {
+        let path = format!("/module{index}.ko");
+        let module = match File::open(&path) {
+            Err(error) if error.kind() == io::ErrorKind::NotFound => break,
+            module => module?,
+        };
+
+        // SAFETY: Guest PID 1, trusted input explicitly supplied to the
+        // runner, a live file descriptor and an empty parameter string.
+        // Zero flags preserve the guest kernel's normal module checks.
+        let status =
+            unsafe { libc::syscall(libc::SYS_finit_module, module.as_raw_fd(), c"".as_ptr(), 0) };
+        if status != 0 {
+            return Err(format!("loading {path}: {}", io::Error::last_os_error()).into());
+        }
+    }
+    Ok(())
+}
+
 fn run() -> Result<()> {
     mount(c"proc", c"/proc")?;
     mount(c"sysfs", c"/sys")?;
     mount(c"tracefs", c"/sys/kernel/tracing")?;
     mount(c"bpf", c"/sys/fs/bpf")?;
+    modules()?;
     if Path::new("/hooks.o").try_exists()? {
         return contracts::rust_hooks();
     }
@@ -67,6 +93,13 @@ fn run() -> Result<()> {
     }
     if Path::new("/packets.o").try_exists()? {
         packets::run()?;
+        if !Path::new("/latency.o").try_exists()? {
+            return Ok(());
+        }
+    }
+    #[cfg(target_arch = "x86_64")]
+    if Path::new("/functions.o").try_exists()? {
+        functions::run()?;
         if !Path::new("/latency.o").try_exists()? {
             return Ok(());
         }

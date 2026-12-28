@@ -81,7 +81,7 @@ class BuildTests(unittest.TestCase):
         with mock.patch.object(guest, "binary", return_value=paths), \
                 mock.patch.object(guest.subprocess, "run"):
             full = guest.build(contracts=True)
-            for demo in ("userspace", "profile", "packets"):
+            for demo in ("userspace", "profile", "packets", "functions"):
                 files = guest.build(demo=demo)
                 self.assertEqual(files, {"init": paths["guest"], f"{demo}.o": full[f"{demo}.o"]})
 
@@ -95,13 +95,14 @@ class BuildTests(unittest.TestCase):
                 self.assertEqual(run.call_args.args[0][2], producer)
                 self.assertEqual("force-frame-pointers=yes" in " ".join(build.call_args.args[0]), demo == "pmu")
 
-    def test_tun_module_requires_one_matching_driver_invocation(self):
-        for options in ([], ["--pmu"], ["--packets"], ["--xdp-driver", "--kernel", "a", "--kernel", "b"]):
-            with self.subTest(options=options), mock.patch("sys.argv", ["guest.py", "--tun-module", "tun.ko", *options]), \
+    def test_module_requires_a_module_file_and_one_kernel(self):
+        for options, message in ((["tun.ko", "--kernel", "a", "--kernel", "b"], "requires a single guest kernel"),
+                                 (["tun.txt"], "supply a matching .ko or .ko.xz file")):
+            with self.subTest(options=options), mock.patch("sys.argv", ["guest.py", "--module", *options]), \
                     contextlib.redirect_stderr(io.StringIO()) as err, mock.patch.object(guest, "build") as build:
                 with self.assertRaises(SystemExit):
                     guest.main()
-                self.assertIn("requires --xdp-driver and a single guest kernel", err.getvalue())
+                self.assertIn(message, err.getvalue())
                 build.assert_not_called()
 
     def test_tap_device_and_unpacked_module_are_specific_to_driver_test(self):
@@ -116,10 +117,10 @@ class BuildTests(unittest.TestCase):
                 module = Path(root) / name
                 data = b"fixture module content"
                 module.write_bytes(lzma.compress(data) if name.endswith(".xz") else data)
-                guest.archive({"driver.o": obj, "tun.ko": module}, ramdisk)
+                guest.archive({"driver.o": obj, "module0.ko": module}, ramdisk)
                 archive = ramdisk.read_bytes()
                 self.assertIn(b"dev/net/tun\0", archive)
-                self.assertIn(b"tun.ko\0", archive)
+                self.assertIn(b"module0.ko\0", archive)
                 self.assertIn(data, archive)
 
     def test_both_programs_go_through_the_public_compiler(self):
