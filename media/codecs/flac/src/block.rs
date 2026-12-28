@@ -3,6 +3,7 @@
 use alloc::vec::Vec;
 
 use crate::FrameHeader;
+use crate::encoder::format::interleave;
 
 /// The samples of one frame, each channel by itself.
 ///
@@ -66,13 +67,15 @@ impl Block {
         let Some(header) = &self.header else {
             return;
         };
-        let size = usize::from(header.bits.div_ceil(8));
-        output.reserve(self.samples.len() * size);
-        for index in 0..self.len() {
-            for channel in self.channels() {
-                output.extend_from_slice(&channel[index].to_le_bytes()[..size]);
-            }
+        let mut channels: [&[i32]; 8] = [&[]; 8];
+        for (place, channel) in channels.iter_mut().zip(self.channels()) {
+            *place = channel;
         }
+        interleave(
+            &channels[..usize::from(header.channels)],
+            header.bits,
+            output,
+        );
     }
 
     pub(crate) fn clear(&mut self) {

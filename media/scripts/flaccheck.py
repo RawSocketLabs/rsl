@@ -7,6 +7,9 @@ Makes the files in the folder with ffmpeg: every compression level, sample size,
 order of the predictor, many rates and block sizes, and one to eight channels. What the crate decodes of
 each, and of any files named after the folder, has to be what ffmpeg does, and has to fit the file's own
 checksum. ffmpeg shifts samples that do not fill whole bytes, so for those only the checksum counts.
+
+Then the crate encodes those samples again, and ffmpeg has to decode the very same ones from that. The last line
+says how large these files are, all together, next to those that ffmpeg made at its default level.
 """
 
 from concurrent.futures import ThreadPoolExecutor
@@ -60,44 +63,73 @@ def make(folder, kind):
     return path
 
 
-def compare(decoder, path):
-    """What is wrong with how the crate decodes this file, if anything."""
-    probe = ["ffprobe", "-v", "error", "-show_entries", "stream=bits_per_raw_sample", "-of", "csv=p=0", path]
-    bits = int(subprocess.run(probe, check=True, capture_output=True, text=True).stdout.split()[0])
+def compare(programs, path, again):
+    """What is wrong with how the crate decodes this file and encodes it again as another, if anything, and the sizes
+    of both."""
+    decoder, encoder = programs
+    entries = "stream=bits_per_raw_sample,sample_rate,channels"
+    probe = ["ffprobe", "-v", "error", "-show_entries", entries, "-of", "default=nk=1:nw=1", path]
+    lines = subprocess.run(probe, check=True, capture_output=True, text=True).stdout.split()
+    rate, channels, bits = map(int, lines[:3])
     ours = subprocess.run([decoder, path], capture_output=True)
     if ours.returncode:
-        return ours.stderr.decode().strip()
-    if bits % 8 == 0 and (problem := differs(ours.stdout, path, bits)):
-        return problem
-    return None if b"is right" in ours.stderr else ours.stderr.decode().strip()
+        return ours.stderr.decode().strip(), None
+    if bits % 8 == 0 and (problem := differs(ours.stdout, path, bits)[0]):
+        return problem, None
+    if b"is right" not in ours.stderr:
+        return ours.stderr.decode().strip(), None
+
+    command = [encoder, str(rate), str(channels), str(bits), again]
+    made = subprocess.run(command, input=ours.stdout, capture_output=True)
+    if made.returncode:
+        return made.stderr.decode().strip(), None
+    problem, complaint = differs(ours.stdout, again, bits) if bits % 8 == 0 else (None, None)
+    if problem or complaint:
+        return f"encoded again: {problem or complaint}", None
+    return None, (again.stat().st_size, path.stat().st_size)
 
 
 def differs(ours, path, bits):
-    """How the samples of ffmpeg are not these, if they are not."""
-    raw = [*FFMPEG, "-i", path, "-f", "s8" if bits == 8 else f"s{bits}le", "-"]
+    """How the samples of ffmpeg are not these, if they are not, and what it complains of, if anything."""
+    raw = ["ffmpeg", "-v", "warning", "-i", path, "-f", "s8" if bits == 8 else f"s{bits}le", "-"]
     theirs = subprocess.run(raw, capture_output=True)
     if theirs.returncode:
-        return "ffmpeg can not decode it"
-    if theirs.stdout and ours == theirs.stdout:
-        return None
-    return f"{len(ours)} bytes of samples are not the {len(theirs.stdout)} of ffmpeg"
+        return "ffmpeg can not decode it", None
+    if not theirs.stdout or ours != theirs.stdout:
+        return f"{len(ours)} bytes of samples are not the {len(theirs.stdout)} of ffmpeg", None
+    return None, theirs.stderr.decode().strip()
+
+
+def build():
+    """The programs that decode and encode with the crate."""
+    names = ["flac_to_pcm", "pcm_to_flac"]
+    command = ["cargo", "build", "--quiet", "--release", "--manifest-path", ROOT / "Cargo.toml"]
+    command += ["--target-dir", ROOT / "target", "-p", "media-flac"]
+    for name in names:
+        command += ["--example", name]
+    subprocess.run(command, check=True)
+    return [ROOT / "target/release/examples" / name for name in names]
 
 
 def main():
     folder = Path(sys.argv[1])
     folder.mkdir(parents=True, exist_ok=True)
-    build = ["cargo", "build", "--quiet", "--release", "--manifest-path", ROOT / "Cargo.toml"]
-    build += ["--target-dir", ROOT / "target", "-p", "media-flac", "--example", "flac_to_pcm"]
-    subprocess.run(build, check=True)
-    decoder = ROOT / "target/release/examples/flac_to_pcm"
+    programs = build()
     with ThreadPoolExecutor(16) as pool:
         files = list(pool.map(lambda kind: make(folder, kind), kinds()))
         files += map(Path, sys.argv[2:])
-        results = list(pool.map(lambda path: compare(decoder, path), files))
-    problems = [(path, problem) for path, problem in zip(files, results) if problem]
+        again = [folder / f"again{number}.flac" for number in range(len(files))]
+        results = list(pool.map(lambda pair: compare(programs, *pair), zip(files, again)))
+    problems = [(path, problem) for path, (problem, _) in zip(files, results) if problem]
     for path, problem in problems:
         print(f"{path.name}: {problem}")
     print(f"{len(files) - len(problems)} of {len(files)} files are right")
+
+    # The files that ffmpeg made with its usual settings but for the sample size.
+    usual = [sizes for path, (_, sizes) in zip(files, results) if sizes and path.stem.startswith("level5-")]
+    if usual:
+        ours, theirs = map(sum, zip(*usual))
+        print(f"encoded again, those of level 5 take {ours / theirs:.1%} of the bytes")
     sys.exit(bool(problems))
 
 

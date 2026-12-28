@@ -3,6 +3,7 @@
 
 mod build;
 mod clips;
+mod encoder;
 mod examples;
 mod frames;
 mod hostile;

@@ -1,12 +1,15 @@
 //! Predicts each sample from those before it (sections 9.2.5 and 9.2.6).
 
-use core::ops::{Add, Mul, Shl, Shr};
+use alloc::vec::Vec;
+use core::ops::{Add, Mul, Shl, Shr, Sub};
 
 use crate::ErrorKind;
 use crate::bits::Bits;
+use crate::encoder::output::Output;
 use crate::subframe::Sample;
 
 /// How to predict a sample.
+#[derive(Clone, Debug)]
 pub(crate) struct Predictor {
     /// How many samples before it are used.
     order: usize,
@@ -19,11 +22,17 @@ pub(crate) struct Predictor {
 
     /// How far the sum is shifted to the right.
     shift: u32,
+
+    /// Whether it is one of the five that need not be stored.
+    is_fixed: bool,
 }
 
 impl Predictor {
     /// The highest order.
     const MOST: usize = 32;
+
+    /// The largest shift that is allowed.
+    const MOST_SHIFT: u32 = 15;
 
     /// One of the five that need not be stored (table 20).
     pub(crate) fn fixed(order: usize) -> Self {
@@ -41,6 +50,7 @@ impl Predictor {
             factors,
             precision: 4,
             shift: 0,
+            is_fixed: true,
         }
     }
 
@@ -63,15 +73,118 @@ impl Predictor {
             factors,
             precision,
             shift,
+            is_fixed: false,
         })
+    }
+
+    /// Appends what [`read`](Self::read) reads, which is nothing for one of the five.
+    pub(crate) fn write(&self, output: &mut Output<'_>) {
+        if self.is_fixed {
+            return;
+        }
+        output.put(u64::from(self.precision - 1), 4);
+        output.put(u64::from(self.shift), 5);
+        for &factor in self.factors.iter().rev().take(self.order) {
+            output.put_signed(factor.into(), self.precision);
+        }
+    }
+
+    /// How many bits [`write`](Self::write) appends.
+    pub(crate) fn stored_bits(&self) -> u64 {
+        if self.is_fixed {
+            0
+        } else {
+            4 + 5 + self.order as u64 * u64::from(self.precision)
+        }
+    }
+
+    /// The number that stands for a channel stored with it (table 19).
+    pub(crate) const fn code(&self) -> u64 {
+        let first = if self.is_fixed { 8 } else { 31 };
+        first + self.order as u64
+    }
+
+    /// How many samples before it are used.
+    pub(crate) const fn order(&self) -> usize {
+        self.order
+    }
+
+    /// One with these factors, the first of which is for the sample just before. They are rounded to numbers of
+    /// `precision` bits. `None` if they are too large for that, or all are 0.
+    pub(crate) fn rounded(factors: &[f64], precision: u32) -> Option<Self> {
+        let largest = factors
+            .iter()
+            .fold(0.0_f64, |most, factor| most.max(factor.abs()));
+        let limit = f64::from(1_i32.shl(precision - 1));
+        // As large as they can get, and with the shift that the format has room for.
+        let (shift, scale) = (0..=Self::MOST_SHIFT)
+            .rev()
+            .map(|shift| (shift, f64::from(1_i32.shl(shift))))
+            .find(|(_, scale)| largest * scale < limit - 1.0)?;
+        let mut rounded = [0; Self::MOST];
+        let mut missed = 0.0;
+        for (rounded, factor) in rounded.iter_mut().rev().zip(factors) {
+            // What rounding one takes away, the next gets.
+            let exact = factor * scale + missed;
+            let half = if exact < 0.0 { -0.5 } else { 0.5 };
+            let nearest = (exact + half).clamp(-limit, limit - 1.0);
+            #[expect(clippy::cast_possible_truncation, reason = "it is within the limits")]
+            let nearest = nearest as i32;
+            *rounded = nearest;
+            missed = exact - f64::from(nearest);
+        }
+        rounded.iter().any(|&factor| factor != 0).then_some(Self {
+            order: factors.len(),
+            factors: rounded,
+            precision,
+            shift,
+            is_fixed: false,
+        })
+    }
+
+    /// Puts into `out` how far each sample of `depth` bits after the first `order` is from what is predicted. Says
+    /// whether FLAC can store all of these numbers.
+    pub(crate) fn residual<T: Sample>(
+        &self,
+        samples: &[T],
+        depth: u32,
+        out: &mut Vec<i32>,
+    ) -> bool {
+        out.clear();
+        if self.sum_bits(depth) <= 32 {
+            self.residual_in::<T, i32>(samples, out)
+        } else {
+            self.residual_in::<T, i64>(samples, out)
+        }
+    }
+
+    /// Does so with sums in a `Sum`.
+    fn residual_in<T: Sample, Sum: Number>(&self, samples: &[T], out: &mut Vec<i32>) -> bool {
+        let factors = self.factors.map(Sum::from);
+        let shift = self.shift;
+        macro_rules! by_order {
+            ($($order:literal)*) => {
+                match self.order {
+                    $($order => {
+                        let factors: &[Sum; $order] = factors.last_chunk().expect("invariant: there are 32");
+                        all_residuals(samples, factors, shift, out)
+                    })*
+                    order => all_residuals(samples, &factors[Self::MOST - order..], shift, out),
+                }
+            };
+        }
+        by_order!(0 1 2 3 4 5 6 7 8 9 10 11 12)
+    }
+
+    /// How large a sum can get (appendix A.3).
+    fn sum_bits(&self, depth: u32) -> u32 {
+        depth + self.precision + self.order.max(1).next_power_of_two().ilog2()
     }
 
     /// Adds what is predicted to each number in `out` after the first `order`, which makes it a
     /// sample of `depth` bits.
     pub(crate) fn add<T: Sample>(&self, out: &mut [T], depth: u32) -> Result<(), ErrorKind> {
-        // How large a sum can get (appendix A.3).
-        let sum_bits = depth + self.precision + self.order.max(1).next_power_of_two().ilog2();
-        if sum_bits <= 32 {
+        if self.sum_bits(depth) <= 32 {
             self.add_in::<T, i32>(out, depth)
         } else {
             self.add_in::<T, i64>(out, depth)
@@ -98,10 +211,27 @@ impl Predictor {
 }
 
 /// A number that predictions are summed in.
-trait Number: Sample + Add<Output = Self> + Mul<Output = Self> + Shr<u32, Output = Self> {}
+trait Number:
+    Sample + Add<Output = Self> + Sub<Output = Self> + Mul<Output = Self> + Shr<u32, Output = Self>
+{
+    /// Whether FLAC can store this as a residual.
+    fn is_residual(self) -> bool;
+}
 
-impl Number for i32 {}
-impl Number for i64 {}
+impl Number for i32 {
+    /// If a sum fits into 32 bits by appendix A.3, it needs only 31, and so do all residuals.
+    #[inline]
+    fn is_residual(self) -> bool {
+        true
+    }
+}
+
+impl Number for i64 {
+    #[inline]
+    fn is_residual(self) -> bool {
+        self.unsigned_abs() < 1 << 31
+    }
+}
 
 /// Adds what is predicted from as many samples before as there are factors.
 #[inline]
@@ -128,4 +258,34 @@ fn add_all<T: Sample, Sum: Number>(
         out[at] = T::of(sample);
     }
     Ok(())
+}
+
+/// Appends how far each sample is from what is predicted from as many before as there are factors. Says whether all of
+/// these numbers fit.
+#[inline]
+fn all_residuals<T: Sample, Sum: Number>(
+    samples: &[T],
+    factors: &[Sum],
+    shift: u32,
+    out: &mut Vec<i32>,
+) -> bool {
+    let order = factors.len();
+    let Some(count) = samples.len().checked_sub(order) else {
+        return false;
+    };
+    out.resize(count, 0);
+    let mut fits = true;
+    for (at, out) in out.iter_mut().enumerate() {
+        let part = &samples[at..=at + order];
+        let sum = part
+            .iter()
+            .zip(factors)
+            .fold(Sum::from(0), |sum, (&sample, &factor)| {
+                sum + Sum::of(sample.into()) * factor
+            });
+        let residual = Sum::of(part[order].into()) - sum.shr(shift);
+        fits &= residual.is_residual();
+        *out = i32::of(residual.into());
+    }
+    fits
 }

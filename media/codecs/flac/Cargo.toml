@@ -1,7 +1,7 @@
 [package]
 name = "media-flac"
 version = "0.1.0"
-description = "Decodes FLAC, the lossless audio codec"
+description = "Decodes and encodes FLAC, the lossless audio codec"
 edition.workspace = true
 license.workspace = true
 repository.workspace = true

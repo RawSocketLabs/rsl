@@ -1,5 +1,6 @@
 //! What a frame says about itself before its samples (section 9.1).
 
+use alloc::vec::Vec;
 use core::fmt;
 use core::ops::{BitAnd, BitOr, Shl, Shr};
 
@@ -164,6 +165,74 @@ impl FrameHeader {
         Ok((header, input.at))
     }
 
+    /// Appends the header, with its checksum. [`read`](Self::read) needs the stream info for a rate or sample size
+    /// that a header can not state.
+    pub(crate) fn put(&self, output: &mut Vec<u8>) {
+        let start = output.len();
+        let (counts_samples, number) = match self.number {
+            Number::Frame(before) => (0, u64::from(before)),
+            Number::Sample(before) => (1, before),
+        };
+        let (samples_code, samples) = self.samples_code();
+        let (rate_code, rate) = self.rate_code();
+        let layout = match self.stereo {
+            Stereo::Plain => self.channels - 1,
+            Stereo::LeftSide => 8,
+            Stereo::SideRight => 9,
+            Stereo::MidSide => 10,
+        };
+        let bits = match self.bits {
+            8 => 1,
+            12 => 2,
+            16 => 4,
+            20 => 5,
+            24 => 6,
+            32 => 7,
+            _ => 0_u8,
+        };
+        output.extend([0xFF, 0xF8 + counts_samples]);
+        output.push(samples_code.shl(4_u32).bitor(rate_code));
+        output.push(layout.shl(4_u32).bitor(bits.shl(1_u32)));
+        put_number(number, output);
+        samples.put(output);
+        rate.put(output);
+        output.push(HeaderSum::of(&output[start..]));
+    }
+
+    /// The code for the number of samples (table 14), and what else has to be stored for it.
+    fn samples_code(&self) -> (u8, More) {
+        let one_less = self.samples - 1;
+        let code = (1..=5)
+            .chain(8..=15)
+            .find(|&code| common_samples(code) == Some(self.samples));
+        match (code, u8::try_from(one_less)) {
+            (Some(code), _) => (code, More::None),
+            (None, Ok(one_less)) => (6, More::One(one_less)),
+            (None, Err(_)) => (7, More::Two(one_less)),
+        }
+    }
+
+    /// The code for the rate (table 15), and what else has to be stored for it.
+    fn rate_code(&self) -> (u8, More) {
+        let rate = self.rate;
+        if rate == 0 {
+            return (0, More::None);
+        }
+        if let Some(code) = (1..=11).find(|&code| common_rate(code) == Some(rate)) {
+            return (code, More::None);
+        }
+        let whole = |unit| rate.is_multiple_of(unit).then_some(rate / unit);
+        if let Some(rate) = whole(1000).and_then(|rate| u8::try_from(rate).ok()) {
+            (12, More::One(rate))
+        } else if let Ok(rate) = u16::try_from(rate) {
+            (13, More::Two(rate))
+        } else if let Some(rate) = whole(10).and_then(|rate| u16::try_from(rate).ok()) {
+            (14, More::Two(rate))
+        } else {
+            (0, More::None)
+        }
+    }
+
     /// How many samples all channels have together.
     pub(crate) fn total(&self) -> usize {
         usize::from(self.samples) * usize::from(self.channels)
@@ -177,6 +246,72 @@ impl FrameHeader {
         // The headers of the frame and its channels, and the checksums.
         self.total() * sample_bits / 8 + 128
     }
+}
+
+/// What a header has at its end for a value that no code stands for.
+enum More {
+    None,
+    One(u8),
+    Two(u16),
+}
+
+impl More {
+    fn put(self, output: &mut Vec<u8>) {
+        match self {
+            Self::None => {}
+            Self::One(byte) => output.push(byte),
+            Self::Two(value) => output.extend(value.to_be_bytes()),
+        }
+    }
+}
+
+/// The number of samples that this code stands for by itself (table 14).
+fn common_samples(code: u8) -> Option<u16> {
+    match code {
+        1 => Some(192),
+        2..=5 => Some(144_u16.shl(code)),
+        8..=15 => Some(1_u16.shl(code)),
+        _ => None,
+    }
+}
+
+/// The rate that this code stands for by itself (table 15).
+const fn common_rate(code: u8) -> Option<u32> {
+    Some(match code {
+        1 => 88_200,
+        2 => 176_400,
+        3 => 192_000,
+        4 => 8_000,
+        5 => 16_000,
+        6 => 22_050,
+        7 => 24_000,
+        8 => 32_000,
+        9 => 44_100,
+        10 => 48_000,
+        11 => 96_000,
+        _ => return None,
+    })
+}
+
+/// Appends a number of up to 36 bits, coded like a character in UTF-8.
+fn put_number(number: u64, output: &mut Vec<u8>) {
+    let mut left = number;
+    // The bytes from the last on. Each but the first has six bits.
+    let mut bytes = [0_u8; 7];
+    let mut more = 0;
+    let mut room = 0x80;
+    while left >= room {
+        let [.., low] = left.to_be_bytes();
+        bytes[more] = low.bitand(0x3F).bitor(0x80);
+        left = left.shr(6_u32);
+        more += 1;
+        // The first byte starts with as many ones as there are bytes, and a zero.
+        room = 0x40_u64.shr(more);
+    }
+    let [.., low] = left.to_be_bytes();
+    let ones = if more == 0 { 0 } else { 0xFF_u8.shl(7 - more) };
+    bytes[more] = ones.bitor(low);
+    output.extend(bytes[..=more].iter().rev());
 }
 
 /// The bytes of a header, read one by one.
@@ -237,39 +372,71 @@ impl Input<'_> {
 
     /// The number of samples, which `code` says or says where to find.
     fn samples(&mut self, code: u8) -> Result<u16, ErrorKind> {
-        match code {
-            0 => Err(ErrorKind::Value("block size")),
-            1 => Ok(192),
-            2..=5 => Ok(144_u16.shl(code)),
-            6 => Ok(u16::from(self.byte()?) + 1),
-            7 => self
-                .two_bytes()?
-                .checked_add(1)
-                .ok_or(ErrorKind::Value("block size")),
-            _ => Ok(1_u16.shl(code)),
-        }
+        let samples = match code {
+            6 => Some(u16::from(self.byte()?) + 1),
+            7 => self.two_bytes()?.checked_add(1),
+            _ => common_samples(code),
+        };
+        samples.ok_or(ErrorKind::Value("block size"))
     }
 
     /// The sample rate, or `None` if it is that of the stream.
     fn rate(&mut self, code: u8) -> Result<Option<u32>, ErrorKind> {
         let rate = match code {
             0 => return Ok(None),
-            1 => 88_200,
-            2 => 176_400,
-            3 => 192_000,
-            4 => 8_000,
-            5 => 16_000,
-            6 => 22_050,
-            7 => 24_000,
-            8 => 32_000,
-            9 => 44_100,
-            10 => 48_000,
-            11 => 96_000,
             12 => u32::from(self.byte()?) * 1_000,
             13 => u32::from(self.two_bytes()?),
             14 => u32::from(self.two_bytes()?) * 10,
-            _ => return Err(ErrorKind::Value("sample rate")),
+            _ => common_rate(code).ok_or(ErrorKind::Value("sample rate"))?,
         };
         Ok(Some(rate))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A file with frames that high would take gigabytes.
+    #[test]
+    fn high_numbers_are_stored_like_characters() {
+        for last in [
+            '\x7F',
+            '\u{80}',
+            '\u{7FF}',
+            '\u{800}',
+            '\u{FFFF}',
+            '\u{10000}',
+            '\u{10FFFF}',
+        ] {
+            let mut bytes = Vec::new();
+            put_number(u64::from(u32::from(last)), &mut bytes);
+            assert_eq!(bytes, last.encode_utf8(&mut [0; 4]).as_bytes());
+        }
+
+        // With more bits than a character has.
+        for bits in 0..=36_u32 {
+            let number = 1_u64.shl(bits).wrapping_sub(1);
+            let mut numbers = alloc::vec![Number::Sample(number)];
+            numbers.extend(
+                u32::try_from(number)
+                    .ok()
+                    .filter(|_| bits < 32)
+                    .map(Number::Frame),
+            );
+            for number in numbers {
+                let header = FrameHeader {
+                    number,
+                    samples: 4096,
+                    rate: 48_000,
+                    bits: 16,
+                    channels: 2,
+                    stereo: Stereo::MidSide,
+                };
+                let mut bytes = Vec::new();
+                header.put(&mut bytes);
+                assert_eq!(FrameHeader::read(&bytes, None), Ok((header, bytes.len())));
+            }
+        }
     }
 }

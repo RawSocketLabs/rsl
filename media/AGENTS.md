@@ -27,11 +27,14 @@ tracks of FLAC or PCM to WAV.
 - `containers/wav/` (`media-wav`) — writes WAV, and RF64 where a file is too long for that. A `Layout` is told
   how many samples there will be, so it gives a header that holds from the first byte on, and makes the bytes
   of samples that come one slice for each channel. It does not read WAV yet.
-- `codecs/flac/` (`media-flac`) — decodes FLAC (RFC 9639). A `Decoder` turns one frame into a `Block` of
+- `codecs/flac/` (`media-flac`) — decodes and encodes FLAC (RFC 9639). A `Decoder` turns one frame into a `Block` of
   samples, either from a packet that has to be all of it or from the start of a stream. `Setup` reads what
   comes before the frames in a file, which Matroska's description of a track is too, and MP4's once `fLaC`
   is put in front. It checks both checksums of a frame, and leaves to the caller the MD5 of all samples, gaps
-  between frames, and what to do if frames differ in rate or channels.
+  between frames, and what to do if frames differ in rate or channels. An `Encoder` takes blocks of 4096
+  samples and gives a frame for each. It tries the fixed predictors and one with factors of its own
+  (`encoder/linear.rs`), and for stereo all four ways to store it. It computes with nothing but sums, products
+  and quotients of `f64`, so that every machine makes the same file, and a test holds the sum of some.
 - `media/` (`media`) — the library to use: `media::open` finds out what a file is and describes it the
   same way whichever container it is. It is where files are read and written, and it depends on the crates
   above. A `Selection` says what to take of a `Source`. For MP4, `Splice` works out which packets and edits
@@ -106,7 +109,7 @@ to make the same Clusters as a `Writer`. The headers that `wav` writes are compa
 
 `codecs/flac/tests/it` has the RFC's example files, clips that ffmpeg made, whose MD5 says what they have to
 decode to, and frames that `build.rs` writes bit by bit with checksums of its own. `random.rs` is an encoder
-that picks at random what a frame may hold.
+that picks at random what a frame may hold. What the crate's `Encoder` makes is decoded again in `encoder.rs`.
 
 `media/tests/it` opens the small clips in `media/tests/clips`, as they are and with a few bytes changed;
 the README there says how they were made. Cuts are tested on files that `movie.rs` builds, whose samples hold
@@ -122,7 +125,7 @@ reader and the writer on real files, with ffmpeg (NVENC), mkvmerge and mkvproped
 
 ```sh
 media/scripts/corpus.sh "$TMPDIR/clips"        # build the clips and their dumps
-media/scripts/flaccheck.py "$TMPDIR/flac"      # what media-flac decodes must be what ffmpeg does
+media/scripts/flaccheck.py "$TMPDIR/flac"      # what media-flac decodes must be what ffmpeg does, and the other way round
 media/scripts/wavcheck.py "$TMPDIR/wav"        # what ffmpeg reads of media-wav's files must be what went in
 media/scripts/crosscheck.py "$TMPDIR/clips"    # ffprobe, dump, readers, copies and rmedia must agree
 media/scripts/cutcheck.py "$TMPDIR/clips"      # what ffmpeg decodes of a cut must be what it does of the source

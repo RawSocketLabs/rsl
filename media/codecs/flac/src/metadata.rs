@@ -1,5 +1,6 @@
 //! What comes before the frames (section 8).
 
+use alloc::format;
 use alloc::vec::Vec;
 use core::ops::{BitAnd, BitOr, Shl, Shr};
 
@@ -152,9 +153,31 @@ impl Setup {
             }
         }
     }
+
+    /// Makes a setup of this info, and of the speakers if they need a tag.
+    pub(crate) fn start(
+        info: &StreamInfo,
+        speakers: Option<ChannelMask>,
+    ) -> Result<Vec<u8>, ErrorKind> {
+        let mut bytes = Self::MARKER.to_vec();
+        let info = info.write()?;
+        MetadataBlock::put(0, &info, speakers.is_none(), &mut bytes);
+        if let Some(speakers) = speakers {
+            MetadataBlock::put(4, &speakers.comment(), true, &mut bytes);
+        }
+        Ok(bytes)
+    }
 }
 
 impl MetadataBlock {
+    /// Appends a block of the kind with this number. Its content is short.
+    fn put(kind: u8, content: &[u8], is_last: bool, output: &mut Vec<u8>) {
+        output.push(kind.bitor(if is_last { 0x80 } else { 0 }));
+        let [.., high, middle, low] = content.len().to_be_bytes();
+        output.extend([high, middle, low]);
+        output.extend(content);
+    }
+
     /// The size in bytes of the header of a block.
     pub const HEADER_SIZE: usize = 4;
 
@@ -202,6 +225,48 @@ impl StreamInfo {
     /// The fewest samples per channel that any frame but the last can have.
     pub const MIN_BLOCK: u16 = 16;
 
+    /// Where the 34 bytes of it are in a `.flac` file, as nothing but [`Setup::MARKER`] and the header of the block
+    /// may come before.
+    pub const AT: usize = Setup::MARKER.len() + MetadataBlock::HEADER_SIZE;
+
+    /// Makes the content of a [`BlockKind::StreamInfo`]. A number of samples or a size that there is no room for is
+    /// left out, as if it were not known.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorKind::Value`] if FLAC does not allow one of the other values.
+    pub fn write(&self) -> Result<[u8; 34], ErrorKind> {
+        self.check_blocks()?;
+        let bits = self.sample_size()?;
+        if self.rate >= 1 << 20 {
+            return Err(ErrorKind::Value("sample rate of the stream"));
+        }
+        if !(1..=8).contains(&self.channels) {
+            return Err(ErrorKind::Value("channels of the stream"));
+        }
+        let size = |size: Option<u32>| {
+            let size = size.filter(|&size| size < 1 << 24).unwrap_or(0);
+            let [_, bytes @ ..] = size.to_be_bytes();
+            bytes
+        };
+        let packed = u64::from(self.rate)
+            .shl(3_u32)
+            .bitor(u64::from(self.channels - 1))
+            .shl(5_u32)
+            .bitor(u64::from(bits - 1))
+            .shl(36_u32)
+            .bitor(self.samples.filter(|&count| count < 1 << 36).unwrap_or(0));
+
+        let mut content = [0; 34];
+        content[..2].copy_from_slice(&self.min_block.to_be_bytes());
+        content[2..4].copy_from_slice(&self.max_block.to_be_bytes());
+        content[4..7].copy_from_slice(&size(self.min_frame));
+        content[7..10].copy_from_slice(&size(self.max_frame));
+        content[10..18].copy_from_slice(&packed.to_be_bytes());
+        content[18..].copy_from_slice(&self.md5.unwrap_or_default());
+        Ok(content)
+    }
+
     /// Reads the content of a [`BlockKind::StreamInfo`], of which there are 34 bytes.
     ///
     /// # Errors
@@ -214,9 +279,6 @@ impl StreamInfo {
         let [m0, m1, x0, x1, rest @ ..] = *content;
         let min_block = u16::from_be_bytes([m0, m1]);
         let max_block = u16::from_be_bytes([x0, x1]);
-        if min_block < Self::MIN_BLOCK || max_block < min_block {
-            return Err(ErrorKind::Value("block sizes of the stream"));
-        }
         let size = |bytes| Some(number(bytes)).filter(|&size| size != 0);
         let [f0, f1, f2, g0, g1, g2, rest @ ..] = rest;
 
@@ -236,8 +298,17 @@ impl StreamInfo {
             samples: Some(packed.bitand(0xF_FFFF_FFFF)).filter(|&samples| samples != 0),
             md5: Some(md5).filter(|md5| *md5 != [0; 16]),
         };
+        info.check_blocks()?;
         info.sample_size()?;
         Ok(info)
+    }
+
+    /// Whether FLAC allows these sizes of blocks.
+    fn check_blocks(&self) -> Result<(), ErrorKind> {
+        if self.min_block < Self::MIN_BLOCK || self.max_block < self.min_block {
+            return Err(ErrorKind::Value("block sizes of the stream"));
+        }
+        Ok(())
     }
 
     /// How many bits each sample has, if FLAC allows that many. Callers can change the field.
@@ -303,6 +374,17 @@ impl ChannelMask {
         Ok(None)
     }
 
+    /// The content of a [`BlockKind::Comment`] with this as its only tag.
+    fn comment(self) -> Vec<u8> {
+        let mut tag = Self::NAME.to_vec();
+        tag.extend(format!("={:#x}", self.0).bytes());
+        let mut content = Vec::new();
+        put_text(b"media-flac", &mut content);
+        content.extend(1_u32.to_le_bytes());
+        put_text(&tag, &mut content);
+        content
+    }
+
     fn parse(value: &[u8]) -> Option<Self> {
         let [b'0', b'x' | b'X', digits @ ..] = value else {
             return None;
@@ -320,6 +402,13 @@ impl ChannelMask {
 fn little_endian(bytes: &[u8]) -> Result<(u32, &[u8]), ErrorKind> {
     let (number, rest) = bytes.split_first_chunk().ok_or(ErrorKind::Short)?;
     Ok((u32::from_le_bytes(*number), rest))
+}
+
+/// Appends a short text with its size before it.
+fn put_text(text: &[u8], output: &mut Vec<u8>) {
+    let [_, _, _, _, size @ ..] = (text.len() as u64).to_be_bytes();
+    output.extend(u32::from_be_bytes(size).to_le_bytes());
+    output.extend(text);
 }
 
 /// A text with its size before it, and what comes after it.
