@@ -4,12 +4,19 @@
 use std::borrow::Cow;
 use std::collections::BTreeMap;
 use std::collections::btree_map::Entry;
-use std::path::Path;
+use std::ffi::CString;
+#[cfg(feature = "loader")]
+use std::path::PathBuf;
+use std::sync::Arc;
 
-use aya_obj::{EbpfSectionKind, ProgramSection};
-use object::{
-    Architecture, BinaryFormat, Object, ObjectKind, ObjectSection, ObjectSymbol, SymbolKind,
-};
+mod declarations;
+mod link;
+mod metadata;
+
+pub use link::Program;
+use object::read::elf::ElfFile64 as Elf;
+
+use object::{Architecture, Object, ObjectKind, ObjectSection, ObjectSymbol, SymbolKind};
 
 use crate::globals::{Globals, Value};
 use crate::maps::Layout;
@@ -44,6 +51,9 @@ enum Symbol<'data> {
 pub struct Image<'data> {
     /// Original object used for both validation and loading.
     bytes: &'data [u8],
+
+    /// Section and symbol index borrowed from the same input.
+    elf: Elf<'data>,
 
     /// Patch eligibility for each ELF symbol name.
     symbols: BTreeMap<&'data str, Symbol<'data>>,
@@ -100,22 +110,31 @@ pub enum Error {
     #[error("overlapping globals {0} and {1}")]
     Overlap(String, String),
 
-    /// A malformed program, map, relocation, or BTF section.
-    #[error("reading eBPF object declarations")]
-    Object(#[from] aya_obj::ParseError),
+    /// An inconsistent object or unsupported declaration.
+    #[error("invalid eBPF object: {0}")]
+    Invalid(&'static str),
+
+    /// The input exceeds a documented bound.
+    #[error("eBPF object exceeds limit on {0}")]
+    Limit(&'static str),
+
+    /// A declaration, feature or relocation outside this loader's scope.
+    #[error("unsupported eBPF feature: {0}")]
+    Unsupported(String),
+
+    /// An override refers to an absent or internal data map.
+    #[error("no configurable map named {0}")]
+    Map(String),
 
     /// Object layout metadata could not be decoded.
-    #[cfg(feature = "btf")]
     #[error("reading .BTF layouts")]
     Btf(#[from] crate::btf::Error),
 
     /// More than one section claims to be the object's type metadata.
-    #[cfg(feature = "btf")]
     #[error("duplicate .BTF section")]
     DuplicateBtf,
 
     /// The ELF and the embedded types describe incompatible byte orders.
-    #[cfg(feature = "btf")]
     #[error(".BTF byte order disagrees with ELF")]
     BtfByteOrder,
 }
@@ -128,14 +147,17 @@ impl<'data> Image<'data> {
     /// Rejects malformed objects, unsupported ELF formats and invalid symbol data.
     /// Requires a relocatable 64-bit BPF object.
     pub fn parse(bytes: &'data [u8]) -> Result<Self, Error> {
-        let elf = object::File::parse(bytes)?;
-        if elf.format() != BinaryFormat::Elf
-            || elf.architecture() != Architecture::Bpf
-            || elf.kind() != ObjectKind::Relocatable
-            || !elf.is_64()
-        {
+        if bytes.len() > 32 << 20 {
+            return Err(Error::Limit("object bytes"));
+        }
+        if !bytes.starts_with(b"\x7fELF\x02") {
             return Err(Error::Format);
         }
+        let elf = Elf::parse(bytes)?;
+        if elf.architecture() != Architecture::Bpf || elf.kind() != ObjectKind::Relocatable {
+            return Err(Error::Format);
+        }
+        declarations::limits(&elf)?;
         let mut symbols = BTreeMap::new();
         for symbol in elf.symbols() {
             let name = symbol.name()?;
@@ -183,6 +205,7 @@ impl<'data> Image<'data> {
             bytes,
             symbols,
             native: elf.is_little_endian() == cfg!(target_endian = "little"),
+            elf,
         })
     }
 
@@ -197,11 +220,10 @@ impl<'data> Image<'data> {
     ///
     /// Rejects duplicate or malformed BTF sections and byte order inconsistent with the
     /// ELF header. An absent section returns `Ok(None)`.
-    #[cfg(feature = "btf")]
     pub fn btf(&self) -> Result<Option<crate::btf::Btf<'data>>, Error> {
         use crate::btf::{Btf, PointerSize};
 
-        let elf = object::File::parse(self.bytes)?;
+        let elf = &self.elf;
         let mut found = None;
         for section in elf.sections() {
             if section.name_bytes()? != b".BTF" {
@@ -291,121 +313,190 @@ impl<'data> Image<'data> {
         Ok(())
     }
 
-    /// Validate the overrides before constructing Aya's loader, which
-    /// reads kernel BTF by default. The symbol index can then be dropped.
-    /// Use [`Self::validate`] alone for offline checks.
+    /// Decode maps and named entry points in either byte order.
+    ///
+    /// # Errors
+    ///
+    /// Rejects unsupported sections, malformed declarations or duplicate names.
+    pub fn inventory(&self) -> Result<Inventory, Error> {
+        Ok(declarations::read(&self.elf, self.btf()?.as_ref())?.inventory)
+    }
+
+    /// Apply overrides to private data images and link each entry with its
+    /// reachable subprograms. This operation does no I/O.
     ///
     /// ```no_run
     /// use rsl_ebpf::{globals::Globals, image::Image};
-    /// # fn open(bytes: &[u8]) -> Result<(), Box<dyn std::error::Error>> {
+    /// # fn inspect(bytes: &[u8]) -> Result<(), Box<dyn std::error::Error>> {
     /// let mut globals = Globals::default();
     /// globals.set("SAMPLE_EVERY", 10u32)?;
-    /// let object = Image::parse(bytes)?.bind(&globals)?.load()?;
+    /// let plan = Image::parse(bytes)?.bind(&globals)?;
+    /// for (name, program) in plan.programs() {
+    ///     println!("{name} has {} instructions", program.instructions().len() / 8);
+    /// }
     /// # Ok(()) }
     /// ```
     ///
     /// # Errors
     ///
-    /// Returns the binding error from [`Self::validate`] before constructing the loader.
-    pub fn bind<'config>(
-        &self,
-        bindings: &'config Globals<'_>,
-    ) -> Result<Prepared<'data, 'config>, Error> {
+    /// Rejects invalid bindings, incompatible objects, unresolved references
+    /// and unsupported features, including CO-RE relocations.
+    pub fn bind(&self, bindings: &Globals<'_>) -> Result<Prepared<'data>, Error> {
         self.validate(bindings)?;
-        Ok(Prepared {
-            bytes: self.bytes,
-            loader: bindings.loader(),
-        })
-    }
-
-    /// Decode BTF-defined and legacy maps and program section kinds, with
-    /// no attempt to create maps, check privileges, attach or pin.
-    ///
-    /// # Errors
-    ///
-    /// Returns a parse error if Aya cannot decode the object and its declarations.
-    pub fn inventory(&self) -> Result<Inventory, Error> {
-        let object = aya_obj::Object::parse(self.bytes)?;
-        Ok(Inventory {
-            programs: object
-                .programs
-                .into_iter()
-                .map(|(name, program)| (name, program.section))
-                .collect(),
-            maps: object
-                .maps
-                .into_iter()
-                .map(|(name, map)| {
-                    (
-                        name,
-                        Map {
-                            layout: (&map).into(),
-                            section: map.section_kind(),
-                        },
+        let types = self.btf()?;
+        let mut parts = declarations::read(&self.elf, types.as_ref())?;
+        for (name, value) in bindings.iter() {
+            let Some(Symbol::ReadOnly(global)) = self.symbols.get(name) else {
+                return Err(Error::NotReadOnly(name.into()));
+            };
+            let dest = parts
+                .initial
+                .get_mut(global.section)
+                .and_then(|data| {
+                    data.to_mut().get_mut(
+                        usize::try_from(global.offset).ok()?
+                            ..usize::try_from(global.offset + global.size).ok()?,
                     )
                 })
-                .collect(),
+                .ok_or_else(|| Error::Bounds(name.into()))?;
+            match value {
+                Value::U32(v) => dest.copy_from_slice(&v.to_ne_bytes()),
+                Value::U64(v) => dest.copy_from_slice(&v.to_ne_bytes()),
+            }
+        }
+        let metadata = metadata::prepare(&self.elf, types.as_ref(), &parts)?;
+        let programs = link::link(&self.elf, &parts, &metadata.functions)?;
+        Ok(Prepared {
+            bytes: self.bytes,
+            inventory: parts.inventory,
+            initial: parts.initial,
+            programs,
+            btf: metadata.bytes,
+            license: parts.license,
+            #[cfg(feature = "loader")]
+            pins: BTreeMap::new(),
         })
     }
 }
 
-/// A loader tied to the checked ELF and its required overrides. Reuse it
-/// with different pin paths to load several instances of the same program.
-///
-/// ```compile_fail,E0061
-/// use rsl_ebpf::image::Prepared;
-/// fn substitute(mut checked: Prepared<'_, '_>, other: &[u8]) {
-///     let _ = checked.load(other);
-/// }
-/// ```
+/// Native object with globals bound and calls resolved. Map references
+/// remain symbolic until each load. A plan can be used more than once.
 #[must_use]
-pub struct Prepared<'data, 'config> {
-    /// The exact object validated against the bindings.
+pub struct Prepared<'data> {
+    /// Exact checked bytes.
     bytes: &'data [u8],
 
-    /// Loader borrowing the bindings and optional target BTF.
-    loader: aya::EbpfLoader<'config>,
+    /// Declarations with any configured capacity changes.
+    inventory: Inventory,
+
+    /// Borrow data from the ELF until an override requires a private copy.
+    initial: BTreeMap<String, Cow<'data, [u8]>>,
+
+    /// Share linked code across independent loads of this plan.
+    pub(crate) programs: BTreeMap<String, Arc<Program>>,
+
+    /// Normalized kernel-facing BTF, when present.
+    btf: Option<Vec<u8>>,
+
+    /// Object license passed verbatim to the verifier.
+    license: Option<CString>,
+
+    /// Explicit paths for persistent maps.
+    #[cfg(feature = "loader")]
+    pub(crate) pins: BTreeMap<String, PathBuf>,
 }
 
-impl<'config> Prepared<'_, 'config> {
-    /// Select the target kernel BTF for relocations, or disable them with `None`.
-    pub fn btf(&mut self, btf: Option<&'config aya::Btf>) -> &mut Self {
-        self.loader.btf(btf);
-        self
+impl<'data> Prepared<'data> {
+    /// Unmodified bytes, useful for application-level identity checks.
+    #[must_use]
+    pub fn source(&self) -> &'data [u8] {
+        self.bytes
     }
 
-    /// Permit kernel-only maps that Aya cannot expose as typed maps.
-    pub fn allow_unsupported_maps(&mut self) -> &mut Self {
-        self.loader.allow_unsupported_maps();
-        self
+    /// Declarations, including any capacity overrides.
+    #[must_use]
+    pub fn inventory(&self) -> &Inventory {
+        &self.inventory
     }
 
-    /// Override the capacity when creating the specified map.
-    pub fn map_max_entries(&mut self, name: &'config str, entries: u32) -> &mut Self {
-        self.loader.map_max_entries(name, entries);
-        self
+    /// Entry points in name order.
+    pub fn programs(&self) -> impl ExactSizeIterator<Item = (&str, &Program)> {
+        self.programs
+            .iter()
+            .map(|(name, p)| (name.as_str(), p.as_ref()))
     }
 
-    /// Set the path to create or reuse a pinned map on subsequent loads.
-    pub fn map_pin_path(
-        &mut self,
-        name: &'config str,
-        path: impl Into<Cow<'config, Path>>,
-    ) -> &mut Self {
-        self.loader.map_pin_path(name, path);
-        self
+    /// Type data with DATASEC sizes and locations resolved.
+    #[must_use]
+    pub fn btf_bytes(&self) -> Option<&[u8]> {
+        self.btf.as_deref()
     }
 
-    /// Load the checked bytes with all bound overrides required. Programs
-    /// remain unattached until the caller installs their hooks.
+    /// Explicit license, absent for data-only objects.
+    #[must_use]
+    pub fn license(&self) -> Option<&std::ffi::CStr> {
+        self.license.as_deref()
+    }
+
+    /// Initial value of a global data map, including scalar overrides.
+    /// Zero-filled BSS uses the kernel's default and returns `None`.
+    #[must_use]
+    pub fn initial_value(&self, section: &str) -> Option<&[u8]> {
+        self.initial.get(section).map(AsRef::as_ref)
+    }
+
+    fn configurable(&mut self, name: &str) -> Result<&mut Map, Error> {
+        self.inventory
+            .maps
+            .get_mut(name)
+            .filter(|m| matches!(m.section, MapSection::Maps | MapSection::BtfMaps))
+            .ok_or_else(|| Error::Map(name.into()))
+    }
+
+    /// Set the capacity on subsequent loads.
     ///
     /// # Errors
     ///
-    /// Returns the loader error if Aya cannot load the object, apply relocations or
-    /// create or reuse the required maps.
-    pub fn load(&mut self) -> Result<aya::Ebpf, aya::EbpfError> {
-        self.loader.load(self.bytes)
+    /// Rejects absent and internal maps. The kernel checks type-specific limits.
+    pub fn map_max_entries(&mut self, name: &str, entries: u32) -> Result<&mut Self, Error> {
+        self.configurable(name)?.layout.max_entries = entries;
+        Ok(self)
     }
+
+    /// Require a compatible pin or create a new pin at this path.
+    ///
+    /// # Errors
+    ///
+    /// Rejects absent and internal maps.
+    #[cfg(feature = "loader")]
+    pub fn map_pin_path(
+        &mut self,
+        name: &str,
+        path: impl Into<PathBuf>,
+    ) -> Result<&mut Self, Error> {
+        self.configurable(name)?;
+        self.pins.insert(name.into(), path.into());
+        Ok(self)
+    }
+}
+
+/// Where a map was declared.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MapSection {
+    /// A C-compatible `maps` record.
+    Maps,
+
+    /// BTF-described `.maps` entry.
+    BtfMaps,
+
+    /// Read-only globals, frozen after initialization.
+    Rodata,
+
+    /// Initialized writable globals.
+    Data,
+
+    /// Zero-filled writable globals.
+    Bss,
 }
 
 /// Map metadata retained after the ELF is released.
@@ -414,15 +505,46 @@ pub struct Map {
     /// Creation parameters.
     pub layout: Layout,
 
-    /// Identifies explicit map declarations and internal data maps.
-    pub section: EbpfSectionKind,
+    /// Origin in the ELF.
+    pub section: MapSection,
+
+    /// Key and value type IDs in this object's BTF. Zero denotes no type.
+    pub types: [u32; 2],
+
+    /// The declaration requests persistent storage. Supply an explicit path.
+    pub pin_by_name: bool,
+}
+
+/// Tracing section families. Select the target explicitly at load or attachment time.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ProgramSection {
+    /// Entry to a kernel function.
+    FEntry,
+
+    /// Return from a kernel function.
+    FExit,
+
+    /// Typed kernel tracepoint.
+    BtfTracePoint,
+
+    /// Tracefs event.
+    TracePoint,
+
+    /// Raw tracepoint.
+    RawTracePoint,
+
+    /// Dynamic entry probe.
+    KProbe,
+
+    /// Dynamic return probe.
+    KRetProbe,
 }
 
 /// Ordered declarations. Remove each expected entry when auditing a
-/// closed contract so any unrecognized program or mutable map remains visible.
-#[derive(Debug)]
+/// closed contract so unfamiliar programs and maps remain visible.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Inventory {
-    /// Program names and precise section kinds, including sleepability.
+    /// Entry symbol names and section kinds.
     pub programs: BTreeMap<String, ProgramSection>,
 
     /// Explicit maps and internal data maps.

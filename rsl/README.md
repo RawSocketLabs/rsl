@@ -52,7 +52,9 @@ Owned crates, sourced from this lockstep workspace through `path` + `version` de
 | `rsl::proto::{ethertype,tcp,udp,dns}` | `ethertype`, `tcp`, `udp`, `dns` protocol crates | `proto` (or `proto-<name>`) |
 | `rsl::ebpf` | [`rsl-ebpf`](../observability/ebpf/README.md) with borrowed BTF layouts | `ebpf` |
 | `rsl::ebpf::ring::Reader` | Linux ring mappings and readiness | `ebpf-linux` |
-| `rsl::ebpf::loader` | Linux object loading, maps and attachments via Aya (Rust 1.87+) | `ebpf-aya` |
+| `rsl::ebpf::build` | Build a Rust BPF object in a Cargo build script | `ebpf-build` |
+| `rsl::ebpf::image` | Offline eBPF ELF inspection, global bindings and linking | `ebpf-elf` |
+| `rsl::ebpf::loader` | Native Linux map, program and link handles | `ebpf-loader` |
 | `rsl::rawsock` | `rawsock` — L2/L3/L4 raw-packet I/O | `rawsock` |
 | `rsl::rf` | `rfus` — RF/sample-rate/scan-target parsing | `rf` |
 | `rsl::usdr` | `usdr-ffi` — USDR SDR bindings (FFI, needs C++ toolchain) | `usdr` |
@@ -60,7 +62,7 @@ Owned crates, sourced from this lockstep workspace through `path` + `version` de
 
 Bundles: `net` (`codec`+`proto`+`rawsock`), `radio` (`rf`), `transforms`
 (`crypto`+`compression`+`error-correction`), `pki` (DER+X.509+validation), and `full` (those four
-bundles plus portable `ebpf`). Enable `ebpf-linux` or `ebpf-aya` separately for kernel access.
+bundles plus portable `ebpf`). Enable `ebpf-linux` or `ebpf-loader` separately for kernel access.
 The FFI bindings require explicit `usdr` or `dsdcc` features.
 
 The `legacy-crypto` feature is also excluded from every bundle. Historical algorithms require a

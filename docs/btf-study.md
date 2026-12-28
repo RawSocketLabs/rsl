@@ -18,9 +18,10 @@ the caller explicitly requests a byte offset.
 
 Keep the [borrowed reader](../codecs/btf/README.md) as an unpublished RSL codec.
 It meets the layout requirements without a native library, a standard library
-or a copy of the input. Keep Aya for existing loading work. These measurements
-cover standalone BPF Type Format (BTF) data and provide no evidence for
-replacing a loader or implementing CO-RE.
+or a copy of the input. The [observability toolkit](../observability/ebpf/README.md)
+owns loading. This study measures standalone BPF Type Format (BTF) data.
+See the [toolkit benchmarks](../observability/ebpf/benches/README.md) for
+linking, attachment and event costs.
 
 The [comparison](../codecs/btf/benches/external/RESULTS.md) found agreement on
 1,861,409 direct member declarations across seven kernel snapshots. On Linux
@@ -172,8 +173,7 @@ SHA-256 `f4c8e7b736b0b5b40aac02b766794249328e163366a911862ea4bb80c215cce0`.
 
 | Option | What it buys | Cost and decision test |
 | --- | --- | --- |
-| Ask Aya for read-only accessors | An existing Aya caller could use its parsed model. | In [aya-obj 0.3.0](https://docs.rs/aya-obj/0.3.0/src/aya_obj/btf/btf.rs.html) type-by-ID access and [member storage](https://docs.rs/aya-obj/0.3.0/src/aya_obj/btf/types.rs.html) are crate-private. Prefer upstream access if eliminating repeat parsing is the only goal. |
-| Adapt an existing Rust reader | [btf-rs 2.0.1](https://docs.rs/btf-rs/2.0.1/btf_rs/struct.Btf.html) exposes byte input, multiple candidate IDs and [member bit layout](https://docs.rs/btf-rs/2.0.1/btf_rs/struct.Member.html). | Its [byte constructor](https://docs.rs/btf-rs/2.0.1/src/btf_rs/btf.rs.html#85-90) uses a standard library cursor and returns an owned object. It remains a separate parse alongside Aya. |
+| Adapt an existing Rust reader | [btf-rs 2.0.1](https://docs.rs/btf-rs/2.0.1/btf_rs/struct.Btf.html) exposes byte input, multiple candidate IDs and [member bit layout](https://docs.rs/btf-rs/2.0.1/btf_rs/struct.Member.html). | Its [byte constructor](https://docs.rs/btf-rs/2.0.1/src/btf_rs/btf.rs.html#85-90) uses a standard library cursor and returns an owned object. A loader with its own metadata model would pay for two parses. |
 | Own a small standalone reader | Control borrowed storage, validation limits and errors without a native runtime dependency. | RSL maintains format compatibility. Compare against libbpf offline and an existing Rust reader. Stop at an adapter if it meets the same requirements with less maintenance. |
 
 The strongest reuse case is an application that already has a parsed representation.
@@ -183,15 +183,15 @@ on an already resolved struct.
 
 ### What the compiler contributes
 
-A local control read the second field of a two-`u32` struct for little-endian BPF with
+A local control on 2026-12-28 UTC read the second field of a two-`u32` struct for little-endian BPF with
 optimization and debug info. The Rust type used C layout. All three objects used a 24-byte type header and contained
-`.BTF` and `.BTF.ext`. Reading the extension header with `llvm-readelf -x .BTF.ext`
-gave the following CO-RE subsection lengths.
+`.BTF` and `.BTF.ext`. We extracted both sections using `llvm-objcopy --dump-section`
+and decoded the CO-RE subsection length from byte 28 of the 32-byte extension header.
 
 | Producer | Bytes | Records |
 | --- | ---: | ---: |
-| Rust nightly 2026-06-17, bpf-linker 0.13.0 with BTF enabled | 0 | 0 |
-| Clang 23.1.6, ordinary C field access | 0 | 0 |
+| Rust nightly 2026-06-17, [RSL build helper](../observability/ebpf/src/build.rs) and LLVM `llc` 23.1.8 | 0 | 0 |
+| Clang 23.1.8, ordinary C field access | 0 | 0 |
 | Same Clang source with `preserve_access_index` on the struct | 28 | 1 |
 
 The last case had a four-byte record-size word, an eight-byte section descriptor and

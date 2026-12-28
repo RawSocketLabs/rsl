@@ -5,6 +5,21 @@
 
 use core::fmt;
 
+/// Existence requirement for a single hash or array update.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[repr(u64)]
+pub enum Update {
+    /// Insert or replace.
+    #[default]
+    Any = 0,
+
+    /// Insert only. An array always has an entry at every valid index.
+    Insert = 1,
+
+    /// Replace only.
+    Replace = 2,
+}
+
 /// The part of a map's layout exposed by both ELF declarations and Linux.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct Layout {
@@ -121,37 +136,6 @@ impl Layout {
         } else {
             Ok(())
         }
-    }
-}
-
-#[cfg(feature = "aya")]
-impl From<&aya_obj::maps::Map> for Layout {
-    fn from(map: &aya_obj::maps::Map) -> Self {
-        Self {
-            kind: map.map_type(),
-            key_size: map.key_size(),
-            value_size: map.value_size(),
-            max_entries: map.max_entries(),
-            flags: map.map_flags(),
-        }
-    }
-}
-
-#[cfg(feature = "aya")]
-impl<'a> TryFrom<&'a aya::maps::MapInfo> for Spec<'a> {
-    type Error = aya::maps::MapError;
-
-    fn try_from(map: &'a aya::maps::MapInfo) -> Result<Self, Self::Error> {
-        Ok(Self {
-            name: map.name(),
-            layout: Layout {
-                kind: map.map_type()? as u32,
-                key_size: map.key_size(),
-                value_size: map.value_size(),
-                max_entries: map.max_entries(),
-                flags: map.map_flags(),
-            },
-        })
     }
 }
 

@@ -30,6 +30,8 @@ MACROS = "codecs/bitsandbytes/bnb-macros"
 SOCKS = "protocols/session/socks"
 SANGFOR = "protocols/application/sangfor"
 NOSTD = f"{BNB}/nostd-check"
+EBPF = "observability/ebpf"
+EBPF_KERNEL = f"{EBPF}/examples/latency/kernel"
 BLADERF = "bindings/bladerf"
 PKI = {"pki/asn1", "pki/x509", "pki/validation"}
 FUZZ = {
@@ -88,7 +90,7 @@ PE_SYNC_PORTABLE = f"{PE_SYNC}/nostd-check"
 PORTABLE_FIXTURES = {USDR: USDR_PORTABLE, XSDR: XSDR_PORTABLE, LSDR: LSDR_PORTABLE,
                      LIMESDR: LIMESDR_PORTABLE, PE_SYNC: PE_SYNC_PORTABLE}
 # Retain former FFI roots so comparisons against pre-move revisions resolve their dependencies.
-DETACHED = (*FUZZ, NOSTD, BLADERF, "bindings/usdr", "bindings/dsdcc", "bindings/rust-dsdcc",
+DETACHED = (*FUZZ, NOSTD, EBPF_KERNEL, BLADERF, "bindings/usdr", "bindings/dsdcc", "bindings/rust-dsdcc",
             "usdr", "rust-dsdcc", USDR_ORACLE, USDR_PORTABLE, XSDR_ORACLE, XSDR_PORTABLE,
             LSDR_ORACLE, LSDR_PORTABLE,
             PE_SYNC_ORACLE, PE_SYNC_PORTABLE, LIMESDR_ORACLE, LIMESDR_PORTABLE,
@@ -329,6 +331,10 @@ def select(paths, old, new, *, full=False, release_members=(), full_reason="expl
                 seeds[root].add(f"changed {path}")
                 if root not in new:
                     global_reasons.add(f"removed owned package: {root}")
+    # The detached producer and the host reader share an event ABI. The
+    # workspace job checks both, including a producer-only manifest delta.
+    if EBPF_KERNEL in seeds and EBPF in new:
+        seeds[EBPF].add("companion BPF program changed")
     # Release breadth is independent of changed-files/full breadth. Forward dependencies
     # are included, but do not seed their unrelated consumers.
     release_seeds = {member["root"]: {"release qualification"} for member in release_members}

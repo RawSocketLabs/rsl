@@ -9,14 +9,25 @@ fn owned_paths_resolve() {
         let _ = rsl::ebpf::btf::Btf::parse;
     }
 
+    #[cfg(feature = "ebpf-build")]
+    fn _ebpf_build() {
+        let _ = rsl::ebpf::build::kernel::<&str>;
+    }
+
     #[cfg(feature = "ebpf-linux")]
     fn _ebpf_linux() {
         let _ = core::any::type_name::<rsl::ebpf::ring::Reader>();
     }
 
-    #[cfg(feature = "ebpf-aya")]
-    fn _ebpf_aya() {
+    #[cfg(feature = "ebpf-elf")]
+    fn _ebpf_elf() {
         let _ = core::any::type_name::<rsl::ebpf::image::Image<'_>>();
+    }
+
+    #[cfg(feature = "ebpf-loader")]
+    fn _ebpf_loader() {
+        let _ = core::any::type_name::<rsl::ebpf::loader::Object>();
+        let _ = core::any::type_name::<rsl::ebpf::program::Link>();
     }
 
     // owned: codec is bnb

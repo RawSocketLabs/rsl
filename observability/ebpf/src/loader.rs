@@ -1,220 +1,113 @@
-//! Load and operate on Linux eBPF objects using Aya.
+//! Create Linux maps and stage programs for verification. See
+//! [`crate::image::Image`] for the offline half of the loader.
+//!
+//! The ring and attachment can outlive the original object. This fragment
+//! attaches just the entry half of the example to inspect individual events.
+//!
+//! ```no_run
+//! use rsl_ebpf::{globals::Globals, image::Image, loader::{RingMap, take}, program::{Hook, Link}};
+//!
+//! fn start(bytes: &[u8], pid_tgid: u64) -> Result<(RingMap, Link), Box<dyn std::error::Error>> {
+//!     let mut bindings = Globals::default();
+//!     bindings.set("OWNER", pid_tgid)?;
+//!     let mut object = Image::parse(bytes)?.bind(&bindings)?.load()?;
+//!     let ring = take::<RingMap>(&mut object, "EVENTS")?;
+//!     let link = Hook::TracePoint { category: "syscalls", event: "sys_enter_getpid" }
+//!         .install(&mut object, "enter")?;
+//!     Ok((ring, link))
+//! }
+//! ```
 
-use aya::maps::{MapData, MapError, PerCpuArray};
+use std::collections::{BTreeMap, BTreeSet};
+use std::ffi::CString;
+use std::io;
+use std::os::fd::{AsFd, OwnedFd};
+use std::path::Path;
+use std::sync::Arc;
 
-/// Read a per-CPU counter, saturating the sum if individual CPU totals
-/// would overflow the result. CPUs need not be sampled simultaneously.
-///
-/// # Errors
-///
-/// Returns the map error if the index is invalid or the per-CPU values cannot be read.
-pub fn counter(array: &PerCpuArray<MapData, u64>, index: u32) -> Result<u64, MapError> {
-    let values = array.get(&index, 0)?;
-    Ok(crate::counters::total(values.iter().copied()))
+use crate::image::{Map, MapSection, Prepared};
+use crate::maps::Capacity;
+use crate::program::{Program, Rejection};
+use crate::sys;
+
+mod maps;
+pub use maps::{
+    Array, MapData, PerCpuCounters, ProgramTable, RingMap, Update, check_ring, counter, pinned_map,
+    typed_pin,
+};
+
+/// A failed object instantiation. Verification happens later, per program.
+#[derive(Debug, thiserror::Error)]
+pub enum Error {
+    /// Cannot verify a program without the object's license.
+    #[error("missing ELF license")]
+    License,
+
+    /// Invalid or missing pin configuration.
+    #[error("missing or duplicate pin path for {0}")]
+    Pin(String),
+
+    /// The kernel rejected the object type information.
+    #[error("loading object BTF: {0}")]
+    Btf(#[source] Rejection),
+
+    /// Creation, reuse, initialization or pinning failed.
+    #[error("opening map {name}: {source}")]
+    Map {
+        /// Logical map name.
+        name: String,
+
+        /// Kernel or layout error.
+        source: io::Error,
+    },
 }
 
-/// Reject modes that allow the producer to replace a borrowed payload.
-/// Linux introduced `BPF_F_RB_OVERWRITE` after Aya's generated bindings.
-///
-/// # Errors
-///
-/// Rejects unknown map types, non-ring maps and rings with overwrite enabled.
-pub fn check_ring(info: &aya::maps::MapInfo) -> Result<(), MapError> {
-    const BPF_F_RB_OVERWRITE: u32 = 1 << 19;
-    let kind = info.map_type()?;
-    if kind != aya::maps::MapType::RingBuf {
-        return Err(MapError::InvalidMapType {
-            map_type: kind as u32,
-        });
-    }
-    if info.map_flags() & BPF_F_RB_OVERWRITE != 0 {
-        return Err(MapError::UnsupportedMapFlags {
-            flags: info.map_flags(),
-            reason: "borrowed records require a non-overwriting ring",
-        });
-    }
-    Ok(())
+/// Object resources retained for every deferred verification. Keeping
+/// these separate from the public map table prevents descriptor reuse
+/// after a caller takes and drops a map.
+pub(crate) struct Resources {
+    /// All live map descriptors used by instruction relocations.
+    pub maps: BTreeMap<String, MapData>,
+
+    /// Local type information, if required.
+    pub btf: Option<OwnedFd>,
+
+    /// License passed to `BPF_PROG_LOAD`.
+    pub license: CString,
 }
 
-/// Open the map behind a pin, retaining its kernel type.
-///
-/// # Errors
-///
-/// Fails if the pin cannot be opened or its kernel map type cannot be decoded.
-pub fn pinned_map(path: impl AsRef<std::path::Path>) -> Result<aya::maps::Map, MapError> {
-    MapData::from_pin(path).and_then(aya::maps::Map::from_map_data)
+/// Instantiated data maps and independently loadable programs. Links and
+/// taken map handles can outlive this object.
+pub struct Object {
+    /// Handles that have not been taken by the caller.
+    maps: BTreeMap<String, MapData>,
+
+    /// Entry point state indexed by the full ELF name.
+    programs: BTreeMap<String, Program>,
 }
 
-/// Open and check a typed map in one operation.
-///
-/// # Errors
-///
-/// Returns the pin error or the requested type’s map conversion error.
-pub fn typed_pin<M: TryFrom<aya::maps::Map, Error = MapError>>(
-    path: impl AsRef<std::path::Path>,
-) -> Result<M, MapError> {
-    pinned_map(path)?.try_into()
-}
-
-/// A program array has asymmetric access. Writes take a program descriptor,
-/// reads yield a kernel program ID. The descriptor is retained across both.
-pub struct ProgramTable {
-    /// Checked program array with exclusive access for updates.
-    map: aya::maps::Map,
-
-    /// Number of addressable entries.
-    entries: u32,
-}
-
-impl ProgramTable {
-    /// Open a pinned program array.
-    ///
-    /// # Errors
-    ///
-    /// Fails if the pin cannot be opened or the map fails [`Self::new`] validation.
-    pub fn open(path: impl AsRef<std::path::Path>) -> Result<Self, MapError> {
-        Self::new(MapData::from_pin(path)?)
-    }
-
-    /// Validate the actual kernel type and both widths before permitting
-    /// any reads. Map metadata is immutable for the fd's lifetime.
-    ///
-    /// # Errors
-    ///
-    /// Fails for unreadable metadata, the wrong map type or incompatible key or value
-    /// widths.
-    pub fn new(data: MapData) -> Result<Self, MapError> {
-        let info = data.info()?;
-        let kind = info.map_type()?;
-        if kind != aya::maps::MapType::ProgramArray {
-            return Err(MapError::InvalidMapType {
-                map_type: kind as u32,
-            });
-        }
-        let expected = size_of::<u32>();
-        if info.key_size() as usize != expected {
-            return Err(MapError::InvalidKeySize {
-                size: info.key_size() as usize,
-                expected,
-            });
-        }
-        if info.value_size() as usize != expected {
-            return Err(MapError::InvalidValueSize {
-                size: info.value_size() as usize,
-                expected,
-            });
-        }
-        let map = aya::maps::Map::ProgramArray(data);
-        aya::maps::ProgramArray::try_from(&map)?;
-        Ok(Self {
-            map,
-            entries: info.max_entries(),
-        })
-    }
-
-    /// Resolve a target to its kernel program ID. Empty entries are errors.
-    ///
-    /// # Errors
-    ///
-    /// Reports an out-of-range index, an empty entry or a failed kernel lookup.
-    pub fn program_id(&self, index: u32) -> Result<u32, MapError> {
-        if index >= self.entries {
-            return Err(MapError::OutOfBounds {
-                index,
-                max_entries: self.entries,
-            });
-        }
-        let aya::maps::Map::ProgramArray(data) = &self.map else {
-            unreachable!("checked at construction")
-        };
-
-        // SAFETY: Construction checks the kernel type and each width. No
-        // caller can replace the descriptor retained inside the table.
-        unsafe { crate::inspect::program_id(data.fd(), index) }
-    }
-
-    /// Install a verified target at this index.
-    ///
-    /// # Errors
-    ///
-    /// Returns a map error if the index is invalid or the kernel rejects the program.
-    pub fn set(&mut self, index: u32, program: &aya::programs::ProgramFd) -> Result<(), MapError> {
-        aya::maps::ProgramArray::try_from(&mut self.map)?.set(index, program, 0)
-    }
-}
-
-/// A validated, non-overwriting ring descriptor. Holding it for readiness
-/// or metadata never creates a second consumer mapping.
-pub struct RingMap {
-    /// Non-overwriting ring retained for the reader.
-    data: MapData,
-
-    /// Kernel identity while this descriptor is open.
-    id: u32,
-
-    /// Bytes available to the producer before wrapping.
-    capacity: u32,
-}
-
-impl TryFrom<aya::maps::Map> for RingMap {
-    type Error = MapError;
-
-    fn try_from(map: aya::maps::Map) -> Result<Self, MapError> {
-        let aya::maps::Map::RingBuf(data) = map else {
-            return Err(MapError::IoError(std::io::Error::new(
-                std::io::ErrorKind::InvalidInput,
-                "expected a BPF ring map",
-            )));
-        };
-        let info = data.info()?;
-        check_ring(&info)?;
-        Ok(Self {
-            data,
-            id: info.id(),
-            capacity: info.max_entries(),
-        })
-    }
-}
-
-impl RingMap {
-    /// Kernel ID, valid for this map's lifetime.
+impl Object {
+    /// Borrow a map still present in the public table.
     #[must_use]
-    pub fn id(&self) -> u32 {
-        self.id
+    pub fn map(&self, name: &str) -> Option<&MapData> {
+        self.maps.get(name)
     }
 
-    /// Number of bytes in the ring's data area.
+    /// Remove a public map handle. Deferred program verification retains
+    /// the original backing map.
+    pub fn take_map(&mut self, name: &str) -> Option<MapData> {
+        self.maps.remove(name)
+    }
+
+    /// Borrow a program by ELF symbol.
     #[must_use]
-    pub fn capacity(&self) -> u32 {
-        self.capacity
+    pub fn program(&self, name: &str) -> Option<&Program> {
+        self.programs.get(name)
     }
 
-    /// Map a single reader. It may outlive this descriptor.
-    ///
-    /// # Safety
-    /// The caller must exclude any other consumer of this map, including
-    /// through other descriptors or pins, until the reader is dropped.
-    ///
-    /// # Errors
-    ///
-    /// Returns an I/O error for invalid geometry, a misaligned consumer cursor or a
-    /// failed mapping.
-    pub unsafe fn reader(&self) -> std::io::Result<crate::ring::Reader> {
-        // SAFETY: Kernel metadata established the type, size and stable
-        // storage. The caller guarantees a single consumer.
-        unsafe { crate::ring::Reader::map(self, self.capacity) }
-    }
-}
-
-impl std::os::fd::AsFd for RingMap {
-    fn as_fd(&self) -> std::os::fd::BorrowedFd<'_> {
-        self.data.fd().as_fd()
-    }
-}
-
-impl std::os::fd::AsRawFd for RingMap {
-    fn as_raw_fd(&self) -> std::os::fd::RawFd {
-        std::os::fd::AsFd::as_fd(self).as_raw_fd()
+    /// Borrow a program for independent verification or unloading.
+    pub fn program_mut(&mut self, name: &str) -> Option<&mut Program> {
+        self.programs.get_mut(name)
     }
 }
 
@@ -226,35 +119,142 @@ pub enum TakeError<'a> {
     Missing(&'a str),
 
     /// The map could not be converted to the requested type.
-    #[error("opening eBPF map {0}")]
-    Invalid(&'a str, #[source] MapError),
+    #[error("opening eBPF map {0}: {1}")]
+    Invalid(&'a str, #[source] io::Error),
 }
 
-/// Take a named map once and convert it to the type inferred by the caller.
-/// As with Aya's `take_map`, a failed conversion consumes the handle.
+/// Take a map once. A failed type conversion leaves the map available.
 ///
 /// # Errors
 ///
-/// Returns [`TakeError::Missing`] if the map is unavailable and [`TakeError::Invalid`] if
-/// its type is incompatible.
-pub fn take<'a, M: TryFrom<aya::maps::Map, Error = MapError>>(
-    object: &mut aya::Ebpf,
+/// Returns the name and reason for a failed lookup or conversion.
+pub fn take<'a, M: TryFrom<MapData, Error = io::Error>>(
+    object: &mut Object,
     name: &'a str,
 ) -> Result<M, TakeError<'a>> {
-    let map = object.take_map(name).ok_or(TakeError::Missing(name))?;
-    M::try_from(map).map_err(|e| TakeError::Invalid(name, e))
+    let map = object.map(name).ok_or(TakeError::Missing(name))?;
+    let typed = M::try_from(map.clone()).map_err(|e| TakeError::Invalid(name, e))?;
+    object.maps.remove(name);
+    Ok(typed)
 }
 
-impl TryFrom<aya::maps::Map> for ProgramTable {
-    type Error = MapError;
-
-    fn try_from(map: aya::maps::Map) -> Result<Self, MapError> {
-        let aya::maps::Map::ProgramArray(data) = map else {
-            return Err(MapError::IoError(std::io::Error::new(
-                std::io::ErrorKind::InvalidInput,
-                "expected a BPF program array",
-            )));
-        };
-        Self::new(data)
+fn map_error(name: &str, source: io::Error) -> Error {
+    Error::Map {
+        name: name.into(),
+        source,
     }
+}
+
+fn instantiate(
+    plan: &Prepared<'_>,
+    name: &str,
+    declaration: Map,
+    btf: Option<&OwnedFd>,
+) -> io::Result<(MapData, bool)> {
+    let layout = declaration.layout;
+    if let Some(path) = plan.pins.get(name) {
+        match pinned_map(path) {
+            Ok(map) => {
+                layout
+                    .check(map.spec().layout, Capacity::Exact)
+                    .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
+                return Ok((map, false));
+            }
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+            Err(error) => return Err(error),
+        }
+    }
+    let map = MapData::from_fd(sys::create(name, declaration, btf)?)?;
+    if let Some(value) = plan.initial_value(name) {
+        map.update(&0u32.to_ne_bytes(), value, Update::Any)?;
+    }
+    if declaration.section == MapSection::Rodata {
+        sys::freeze(map.as_fd())?;
+    }
+    Ok((map, true))
+}
+
+impl Prepared<'_> {
+    /// Create data maps and stage linked programs. Verify each entry with
+    /// [`crate::program::Hook::load`] or [`crate::program::Hook::install`].
+    ///
+    /// Callers serialize changes to pin paths. Existing pins must match
+    /// type, widths, flags and capacity. The chosen path establishes map
+    /// identity. Validate the meaning of retained data separately.
+    ///
+    /// # Errors
+    ///
+    /// Returns license, configuration, BTF or map errors. New pins are
+    /// published after all maps exist. A failed publication attempts to
+    /// remove pins made by that load, never pre-existing pins.
+    pub fn load(&self) -> Result<Object, Error> {
+        let mut paths = BTreeSet::new();
+        for (name, decl) in &self.inventory().maps {
+            if let Some(path) = self.pins.get(name) {
+                if !paths.insert(path) {
+                    return Err(Error::Pin(name.clone()));
+                }
+            } else if decl.pin_by_name {
+                return Err(Error::Pin(name.clone()));
+            }
+        }
+        if self.license().is_none() && self.programs().len() > 0 {
+            return Err(Error::License);
+        }
+        let needs_types = self
+            .inventory()
+            .maps
+            .values()
+            .any(|map| map.types != [0; 2])
+            || self.programs().any(|(_, p)| !p.function_info().is_empty());
+        let btf = if needs_types {
+            self.btf_bytes()
+                .map(sys::load_types)
+                .transpose()
+                .map_err(Error::Btf)?
+        } else {
+            None
+        };
+        let mut maps = BTreeMap::new();
+        let mut pending = Vec::new();
+        for (name, &declaration) in &self.inventory().maps {
+            let (map, new) = instantiate(self, name, declaration, btf.as_ref())
+                .map_err(|err| map_error(name, err))?;
+            if let Some(path) = self.pins.get(name).filter(|_| new) {
+                pending.push((name.as_str(), path.as_path(), map.clone()));
+            }
+            maps.insert(name.clone(), map);
+        }
+        publish(&pending)?;
+        let resources = Arc::new(Resources {
+            maps: maps.clone(),
+            btf,
+            license: self.license().unwrap_or_default().to_owned(),
+        });
+        let programs = self
+            .programs
+            .iter()
+            .map(|(name, code)| {
+                (
+                    name.clone(),
+                    Program::new(name, code.clone(), resources.clone()),
+                )
+            })
+            .collect();
+        Ok(Object { maps, programs })
+    }
+}
+
+fn publish(pending: &[(&str, &Path, MapData)]) -> Result<(), Error> {
+    for (i, (name, path, map)) in pending.iter().enumerate() {
+        if let Err(error) = map.pin(path) {
+            for (_, path, previous) in &pending[..i] {
+                if pinned_map(path).is_ok_and(|live| live.id() == previous.id()) {
+                    let _ = std::fs::remove_file(path);
+                }
+            }
+            return Err(map_error(name, error));
+        }
+    }
+    Ok(())
 }

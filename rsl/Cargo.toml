@@ -1,6 +1,6 @@
 [package]
 name = "rsl"
-version = "0.2.0"
+version = "0.3.0"
 edition = "2024"
 rust-version = "1.85"
 license = "MIT OR Apache-2.0"
@@ -66,7 +66,7 @@ usdr-ffi = { path = "../bindings/usdr", version = "0.1.0", optional = true }
 default = []
 
 # ---- convenience bundles (owned libraries) --------------------------------
-# Includes portable eBPF. Linux mappings, Aya and FFI are separate opt-ins.
+# Includes portable eBPF. ELF, Linux and FFI are separate opt-ins.
 full = ["net", "radio", "transforms", "pki", "ebpf"]
 # Build/parse/emit network traffic.
 net  = ["codec", "proto", "rawsock"]
@@ -78,8 +78,10 @@ transforms = ["crypto", "compression", "error-correction"]
 # ---- owned RSL crates -----------------------------------------------------
 codec = ["dep:bnb"]
 ebpf = ["dep:rsl-ebpf", "rsl-ebpf/btf"]
+ebpf-build = ["ebpf", "rsl-ebpf/build"]
 ebpf-linux = ["ebpf", "rsl-ebpf/linux"]
-ebpf-aya = ["ebpf-linux", "rsl-ebpf/aya"]
+ebpf-elf = ["ebpf", "rsl-ebpf/elf"]
+ebpf-loader = ["ebpf-linux", "ebpf-elf", "rsl-ebpf/loader"]
 crypto = ["dep:crypto"]
 # Historical/broken cryptography is intentionally excluded from `full` and `transforms`.
 legacy-crypto = ["dep:crypto-legacy"]

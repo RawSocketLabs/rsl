@@ -108,6 +108,20 @@ def results(plan):
 
 
 class SelectionTests(unittest.TestCase):
+    def test_bpf_producer_and_loader_are_validated_as_one_application(self):
+        toolkit = "observability/ebpf"
+        kernel = f"{toolkit}/examples/latency/kernel"
+        graph = {toolkit: Package("rsl-ebpf", set()),
+                 kernel: Package("rsl-latency-kernel", {toolkit}, False)}
+        for path in (f"{kernel}/src/main.rs", f"{kernel}/Cargo.toml",
+                     f"{kernel}/Cargo.lock", f"{toolkit}/src/producer.rs"):
+            with self.subTest(path=path):
+                plan = select([path], graph, graph)
+                self.assertFalse(plan["full"])
+                self.assertEqual(plan["packages"], ["rsl-ebpf"])
+                self.assertIn("workspace", plan["profiles"])
+                self.assertIn(kernel, plan["roots"])
+
     def test_blessed_changes_select_facade_and_consumers_in_both_layouts(self):
         for root in ("rsl-deps", "deps"):
             graph = {root: Package("deps", set()), "consumer": Package("consumer", {root})}

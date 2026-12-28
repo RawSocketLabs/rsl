@@ -1,0 +1,298 @@
+//! Compile a companion Rust BPF binary from a host crate's Cargo build script.
+//! This feature uses the standard library, rustup and LLVM's `llc`.
+//!
+//! ```no_run
+//! // build.rs, with rsl-ebpf's build feature as a build dependency
+//! fn main() -> std::io::Result<()> {
+//!     rsl_ebpf::build::kernel("../kernel", "observer", "nightly-2026-06-17")?;
+//!     println!("cargo:rerun-if-changed=../shared/src");
+//!     Ok(())
+//! }
+//! ```
+//!
+//! In the host program use `include_bytes!(concat!(env!("OUT_DIR"), "/observer"))`.
+//! Keep the kernel package in a separate workspace with a checked-in
+//! lockfile and a release profile using LTO, debug info and panic abort.
+//! Install `rust-src` on the selected nightly and put LLVM's `llc` on PATH.
+//! Set `RSL_BPF_LLC` to select another installed LLVM executable.
+//! The caller declares any additional local dependencies or generated inputs
+//! to Cargo. This helper watches the kernel package, including custom
+//! binary paths, except for its top-level target and Git directories
+//! and the subtree containing the outer build's output.
+
+use std::env;
+use std::fs;
+use std::io::{self, Read, Write};
+use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::sync::atomic::{AtomicUsize, Ordering};
+
+fn invalid(reason: &'static str) -> io::Error {
+    io::Error::new(io::ErrorKind::InvalidInput, reason)
+}
+
+fn target(endian: &str) -> io::Result<&'static str> {
+    match endian {
+        "little" => Ok("bpfel-unknown-none"),
+        "big" => Ok("bpfeb-unknown-none"),
+        _ => Err(invalid("expected a little- or big-endian Cargo target")),
+    }
+}
+
+fn validate(name: &str) -> io::Result<()> {
+    if name.is_empty()
+        || name.starts_with('-')
+        || !name
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+    {
+        return Err(invalid("expected an ASCII Cargo binary name"));
+    }
+    Ok(())
+}
+
+fn watch(root: &Path, out: &Path, mut emit: impl Write) -> io::Result<()> {
+    for entry in std::fs::read_dir(root)? {
+        let entry = entry?;
+        let path = entry.path();
+        if entry.file_name() == "target" || entry.file_name() == ".git" || out.starts_with(&path) {
+            continue;
+        }
+        let input = path
+            .to_str()
+            .filter(|s| !s.contains(['\r', '\n']))
+            .ok_or_else(|| invalid("invalid Cargo source path"))?;
+        writeln!(emit, "cargo:rerun-if-changed={input}")?;
+    }
+    Ok(())
+}
+
+/// Compile a trusted kernel crate to `OUT_DIR/<binary>`. Cargo runs from
+/// `directory` with an independent target directory to avoid deadlocking
+/// the invoking Cargo. The target byte order follows the userspace target,
+/// including during a cross build. The host process's CWD is unchanged.
+///
+/// # Errors
+///
+/// Rejects invalid Cargo environment variables, names and source paths.
+/// See [`compile`] for compiler and artifact errors.
+pub fn kernel<P: AsRef<Path>>(directory: P, binary: &str, toolchain: &str) -> io::Result<PathBuf> {
+    let endian = env::var("CARGO_CFG_TARGET_ENDIAN")
+        .map_err(|_| invalid("missing CARGO_CFG_TARGET_ENDIAN"))?;
+    let out = PathBuf::from(env::var_os("OUT_DIR").ok_or_else(|| invalid("missing OUT_DIR"))?)
+        .canonicalize()?;
+    let root = directory.as_ref().canonicalize()?;
+    watch(&root, &out, io::stdout().lock())?;
+    writeln!(
+        io::stdout().lock(),
+        "cargo:rerun-if-env-changed=RSL_BPF_LLC"
+    )?;
+    compile(root, binary, toolchain, &endian, out)
+}
+
+/// Fresh artifacts, separate from Cargo's reusable build cache. Keep both
+/// files on the destination filesystem so publication is a single rename.
+struct Artifacts {
+    /// Unique per invocation, even for parallel builds in the same process.
+    dir: PathBuf,
+
+    /// Rust's whole-program bitcode after LTO.
+    bitcode: PathBuf,
+
+    /// LLVM's relocatable BPF object before validation.
+    object: PathBuf,
+}
+
+impl Artifacts {
+    fn new(out: &Path) -> io::Result<Self> {
+        static NEXT: AtomicUsize = AtomicUsize::new(0);
+        let id = NEXT.fetch_add(1, Ordering::Relaxed);
+        let dir = out.join(format!(".bpf-{}-{id}", std::process::id()));
+        fs::create_dir(&dir)?;
+        Ok(Self {
+            bitcode: dir.join("program.bc"),
+            object: dir.join("program.o"),
+            dir,
+        })
+    }
+
+    fn publish(&self, path: &Path, endian: &str) -> io::Result<()> {
+        let mut header = [0; 64];
+        fs::File::open(&self.object)?.read_exact(&mut header)?;
+        let little = endian == "little";
+        let word = |n: u16| {
+            if little {
+                n.to_le_bytes()
+            } else {
+                n.to_be_bytes()
+            }
+        };
+        if !header.starts_with(b"\x7fELF\x02")
+            || header[5] != if little { 1 } else { 2 }
+            || header[6] != 1
+            || header[16..18] != word(1)
+            || header[18..20] != word(247)
+            || header[52..54] != word(64)
+        {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "expected a relocatable ELF64 BPF object in the selected byte order",
+            ));
+        }
+        fs::rename(&self.object, path)
+    }
+}
+
+impl Drop for Artifacts {
+    fn drop(&mut self) {
+        let _ = fs::remove_file(&self.bitcode);
+        let _ = fs::remove_file(&self.object);
+        let _ = fs::remove_dir(&self.dir);
+    }
+}
+
+/// Compile a locked Rust binary to `output/<binary>` outside a build
+/// script. Use `"little"` or `"big"` for `endian`. The caller owns the
+/// output directory and serializes writes to the same binary name.
+///
+/// The pinned nightly and its `rust-src` build a single optimized bitcode
+/// module. LLVM `llc` needs the BPF backend and must understand the
+/// compiler's bitcode. Select a versioned binary with `RSL_BPF_LLC`.
+/// No linker is invoked. Successful compilation checks the ELF header
+/// only. Use `Image::bind` for offline linking before loading a program.
+///
+/// # Errors
+///
+/// Rejects invalid names or byte order. Returns I/O errors, compiler
+/// failures and missing or mismatched artifacts. A failed compile leaves
+/// any previous output untouched. Tool diagnostics go to stderr.
+pub fn compile(
+    directory: impl AsRef<Path>,
+    binary: &str,
+    toolchain: &str,
+    endian: &str,
+    output: impl AsRef<Path>,
+) -> io::Result<PathBuf> {
+    validate(binary)?;
+    let target = target(endian)?;
+    fs::create_dir_all(&output)?;
+    let out = output.as_ref().canonicalize()?;
+    let files = Artifacts::new(&out)?;
+    let mut emit = std::ffi::OsString::from("--emit=llvm-bc=");
+    emit.push(&files.bitcode);
+
+    // The built-in BPF targets emit LLVM bitcode. Fat LTO folds in Rust
+    // dependencies before llc turns the single module into a BPF ELF.
+    let status = Command::new("rustup")
+        .current_dir(directory)
+        .args([
+            "run",
+            toolchain,
+            "cargo",
+            "rustc",
+            "--locked",
+            "--release",
+            "--bin",
+            binary,
+            "--target",
+            target,
+            "-Z",
+            "build-std=core",
+            "--target-dir",
+        ])
+        .arg(out.join(".bpf-target"))
+        .args(["--", "-Zno-link"])
+        .arg(emit)
+        .env_remove("RUSTC")
+        .env_remove("RUSTDOC")
+        .env_remove("CARGO_ENCODED_RUSTFLAGS")
+        .env_remove("RUSTFLAGS")
+        .env("CARGO_PROFILE_RELEASE_LTO", "fat")
+        .env("CARGO_PROFILE_RELEASE_CODEGEN_UNITS", "1")
+        .env("CARGO_PROFILE_RELEASE_DEBUG", "2")
+        .env("CARGO_PROFILE_RELEASE_PANIC", "abort")
+        .status()?;
+    if !status.success() {
+        return Err(io::Error::other(format!(
+            "building {binary} for {target} failed with {status}"
+        )));
+    }
+    let llc = env::var_os("RSL_BPF_LLC").unwrap_or_else(|| "llc".into());
+    let status = Command::new(&llc)
+        .args(["-filetype=obj", "-o"])
+        .arg(&files.object)
+        .arg(&files.bitcode)
+        .status()
+        .map_err(|error| io::Error::new(error.kind(), format!("starting {llc:?}: {error}")))?;
+    if !status.success() {
+        return Err(io::Error::other(format!(
+            "compiling {binary} with {llc:?} failed with {status}"
+        )));
+    }
+    let path = out.join(binary);
+    files.publish(&path, endian)?;
+    Ok(path)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_failed_build_cannot_replace_a_good_object_or_reuse_an_earlier_result() {
+        let out = tempfile::tempdir().unwrap();
+        let published = out.path().join("probe");
+        fs::write(&published, b"previous").unwrap();
+        let files = Artifacts::new(out.path()).unwrap();
+        let second = Artifacts::new(out.path()).unwrap();
+        assert_ne!(files.dir, second.dir);
+        let mut bytes = [0; 64];
+        bytes[..7].copy_from_slice(b"\x7fELF\x02\x02\x01");
+        bytes[16..18].copy_from_slice(&1u16.to_be_bytes());
+        bytes[18..20].copy_from_slice(&247u16.to_be_bytes());
+        bytes[52..54].copy_from_slice(&64u16.to_be_bytes());
+        fs::write(&files.object, &bytes[..20]).unwrap();
+        assert!(files.publish(&published, "big").is_err());
+        fs::write(&files.object, bytes).unwrap();
+        assert!(files.publish(&published, "little").is_err());
+        assert!(second.publish(&published, "big").is_err());
+        assert_eq!(fs::read(&published).unwrap(), b"previous");
+        files.publish(&published, "big").unwrap();
+        assert_eq!(fs::read(&published).unwrap(), bytes);
+        drop((files, second));
+        assert_eq!(fs::read_dir(out.path()).unwrap().count(), 1);
+    }
+
+    #[test]
+    fn track_custom_targets_and_sibling_modules_without_watching_build_outputs() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        for name in ["kernel.rs", "Cargo.toml", "adjacent.rs"] {
+            std::fs::write(root.join(name), "").unwrap();
+        }
+        for folder in ["programs", "target", ".git", "outer-target"] {
+            std::fs::create_dir(root.join(folder)).unwrap();
+        }
+        let mut directives = Vec::new();
+        watch(root, &root.join("outer-target/out"), &mut directives).unwrap();
+        let directives = String::from_utf8(directives).unwrap();
+        let mut tracked: Vec<_> = directives.lines().collect();
+        tracked.sort_unstable();
+        assert_eq!(
+            tracked,
+            ["Cargo.toml", "adjacent.rs", "kernel.rs", "programs"]
+                .map(|s| format!("cargo:rerun-if-changed={}", root.join(s).display()))
+        );
+    }
+
+    #[test]
+    fn select_the_target_and_keep_output_in_cargos_directory() {
+        assert_eq!(target("little").unwrap(), "bpfel-unknown-none");
+        assert_eq!(target("big").unwrap(), "bpfeb-unknown-none");
+        assert!(target("native").is_err());
+        assert!(validate("latency-kernel_1").is_ok());
+        for bad in ["", ".", "../foo", "/bin", "-flag", "evil\nline"] {
+            assert!(validate(bad).is_err());
+        }
+    }
+}

@@ -1,0 +1,213 @@
+"""Build the Rust observer and test it as root inside a disposable QEMU guest.
+
+No host BPF, privilege escalation, network interface, writable disk, shared
+directory or prebuilt guest image. Supply a static application test and an
+optional BPF ELF with --test and --object, or run the bundled suite.
+"""
+
+import argparse
+import json
+import os
+from pathlib import Path
+import platform
+import stat
+import statistics
+import subprocess
+import tempfile
+import time
+
+HERE = Path(__file__).resolve().parent
+ROOT = HERE.parents[1]
+KERNEL_CRATE = HERE / "examples/latency/kernel"
+NIGHTLY = "nightly-2026-06-17"
+
+
+def binary(command):
+    """Use Cargo's actual output paths, including configured target dirs."""
+    run = subprocess.run(
+        [*command, "--message-format=json-render-diagnostics"],
+        cwd=ROOT,
+        stdout=subprocess.PIPE, text=True, check=True,
+    )
+    return {
+        message["target"]["name"]: Path(message["executable"])
+        for message in map(json.loads, run.stdout.splitlines())
+        if message["reason"] == "compiler-artifact" and message["executable"]
+    }
+
+
+def build(test=None, obj=None):
+    examples = ["--example", "guest"]
+    features = "loader"
+    if test is None:
+        features += ",build"
+        examples.extend(["--example", "latency", "--example", "compile"])
+    host = binary(
+        ["cargo", "build", "--release", "--locked", "--target", "x86_64-unknown-linux-musl",
+         "-p", "rsl-ebpf", "--features", features, *examples]
+    )
+    if test is not None:
+        files = {"init": host["guest"], "test": test}
+        if obj:
+            files["test.o"] = obj
+        return files
+    # Use the public build helper for the same compiler pipeline as an
+    # application's build.rs. Cargo chooses the root of the output tree.
+    output = host["compile"].parent / "bpf"
+    files = {"init": host["guest"], "latency": host["latency"]}
+    for name, target in [("latency.o", "rsl-latency-kernel"), ("paired.o", "paired")]:
+        subprocess.run([host["compile"], KERNEL_CRATE, target, NIGHTLY, "little", output],
+                       cwd=ROOT, stdout=subprocess.DEVNULL, check=True)
+        files[name] = output / target
+    return files
+
+
+def archive(files, path):
+    """Write a minimal uncompressed newc archive, including the serial console."""
+    with path.open("wb") as out:
+        def add(name, mode, data=b"", device=(0, 0)):
+            encoded = name.encode("ascii") + b"\0"
+            values = (out.tell() + 1, mode, 0, 0, 1, 0, len(data), 0, 0,
+                      *device, len(encoded), 0)
+            out.write(b"070701" + "".join(f"{n:08x}" for n in values).encode("ascii"))
+            for part in (encoded, data):
+                out.write(part)
+                out.write(b"\0" * (-out.tell() % 4))
+
+        for name in ("dev", "proc", "sys", "tmp"):
+            add(name, stat.S_IFDIR | 0o755)
+        add("dev/console", stat.S_IFCHR | 0o600, device=(5, 1))
+        add("dev/null", stat.S_IFCHR | 0o666, device=(1, 3))
+        for name, source in files.items():
+            mode = 0o444 if name.endswith(".o") else 0o755
+            add(name, stat.S_IFREG | mode, source.read_bytes())
+        add("TRAILER!!!", 0)
+
+
+def report(lines):
+    """Validate the full series before publishing any summary."""
+    samples = []
+    fields = {"calls", "paired", "submitted", "dropped", "plan_ns", "maps_ns", "hooks_ns",
+              "bare_ns", "loop_ns", "p50_ns", "p99_ns", "max_ns"}
+    for line in lines:
+        if not line.startswith("calls="):
+            continue
+        parts = line.split()
+        try:
+            sample = {key: int(value) for key, value in (part.split("=") for part in parts)}
+        except ValueError as error:
+            raise SystemExit("malformed guest benchmark sample") from error
+        if (sample.keys() != fields or len(parts) != len(fields)
+                or min(sample.values()) < 0
+                or not sample["p50_ns"] <= sample["p99_ns"] <= sample["max_ns"]):
+            raise SystemExit("invalid guest benchmark sample")
+        samples.append(sample)
+    if len(samples) != 22:
+        raise SystemExit("incomplete guest benchmark")
+    differences = []
+    for i in range(len(samples) // 2):
+        pair = samples[2 * i:2 * i + 2]
+        if i % 2:
+            pair.reverse()
+        for mode, sample in enumerate(pair):
+            if (sample["paired"] != mode or sample["dropped"] or sample["calls"] != 50000
+                    or sample["submitted"] != (2 - mode) * 50000):
+                raise SystemExit("out-of-order or incomplete guest benchmark pair")
+        differences.append((pair[1]["loop_ns"] - pair[0]["loop_ns"]) / 50000)
+    for paired in (0, 1):
+        print("kernel pairing" if paired else "userspace pairing")
+        summarize([sample for sample in samples if sample["paired"] == paired])
+    print(f"paired loop difference (kernel - userspace) median={statistics.median(differences):.2f} "
+          f"min={min(differences):.2f} max={max(differences):.2f} ns/call")
+
+
+def summarize(samples):
+    for field in ("plan_ns", "maps_ns", "hooks_ns", "bare_ns", "loop_ns", "p50_ns", "p99_ns"):
+        per_call = field in ("bare_ns", "loop_ns")
+        values = [s[field] / s["calls"] if per_call else s[field] for s in samples]
+        unit = "ns/call" if per_call else "ns"
+        print(f"{field} median={statistics.median(values):.2f} min={min(values):.2f} "
+              f"max={max(values):.2f} {unit}")
+
+
+def boot(kernel, ramdisk, accel, timeout, bench):
+    cpu = "host" if accel == "kvm" else "max"
+    cmdline = "console=ttyS0 quiet panic=-1 rdinit=/init RSL_EBPF_GUEST=1"
+    if bench:
+        cmdline += " RSL_EBPF_BENCH=1"
+    args = [
+        "qemu-system-x86_64", "-nodefaults", "-no-user-config", "-no-reboot",
+        "-accel", accel, "-cpu", cpu, "-smp", "2", "-m", "768M",
+        "-nic", "none", "-display", "none", "-serial", "stdio", "-monitor", "none",
+        "-kernel", kernel, "-initrd", ramdisk,
+        "-append", cmdline,
+    ]
+    start = time.monotonic()
+    try:
+        result = subprocess.run(args, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                                stderr=subprocess.STDOUT, timeout=timeout)
+    except subprocess.TimeoutExpired as error:
+        print((error.stdout or b"").decode(errors="replace"), flush=True)
+        raise SystemExit(f"guest exceeded {timeout}s") from error
+    output = result.stdout.decode(errors="replace")
+    print(output, end="", flush=True)
+    lines = output.splitlines()
+    if (result.returncode or lines.count("RSL_EBPF_PASS") != 1
+            or any(line.startswith("RSL_EBPF_FAIL") for line in lines)):
+        raise SystemExit(f"guest failed on {kernel}")
+    if bench:
+        report(lines)
+    print(f"{kernel} passed under {accel} in {time.monotonic() - start:.2f}s", flush=True)
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    modes = parser.add_mutually_exclusive_group()
+    modes.add_argument("--check", action="store_true", help="format and lint the BPF target without linking or booting")
+    modes.add_argument("--test", type=Path, help="run a trusted, static x86-64 Linux test in the guest")
+    modes.add_argument("--bench", action="store_true", help="measure 11 paired runs of 50000 calls in one guest")
+    parser.add_argument("--object", type=Path, help="pass this ELF as the test's sole argument /test.o")
+    parser.add_argument("--kernel", type=Path, action="append", help="repeat to test more kernels")
+    parser.add_argument("--accel", choices=("kvm", "tcg"),
+                        default="kvm" if os.access("/dev/kvm", os.R_OK | os.W_OK) else "tcg")
+    parser.add_argument("--timeout", type=int, default=90, help="deadline per boot in seconds")
+    parser.add_argument("--build-only", action="store_true", help="print paths without starting QEMU")
+    modes.add_argument("--observer-only", action="store_true", help="run just the Rust application, no Clang required")
+    args = parser.parse_args()
+    if args.object and not args.test:
+        parser.error("--object requires --test")
+    if args.timeout <= 0:
+        parser.error("--timeout must be positive")
+    for source in (args.test, args.object):
+        if source and not source.is_file():
+            parser.error(f"missing guest input {source}")
+    if args.check:
+        subprocess.run(["cargo", "fmt", "--check"], cwd=KERNEL_CRATE, check=True)
+        subprocess.run(["cargo", f"+{NIGHTLY}", "clippy", "--locked", "--release",
+                        "-Z", "build-std=core", "--target", "bpfel-unknown-none", "--",
+                        "-D", "warnings"], cwd=KERNEL_CRATE, check=True)
+        return
+    files = build(args.test, args.object)
+    for name, source in files.items():
+        print(f"{name} = {source}", flush=True)
+    if args.build_only:
+        return
+    kernels = args.kernel or [Path("/usr/lib/modules") / platform.release() / "vmlinuz"]
+    with tempfile.TemporaryDirectory(prefix="rsl-ebpf-") as tmp:
+        if not args.observer_only and not args.test and not args.bench:
+            source = HERE / "examples/guest/contracts.bpf.c"
+            for target in ("bpfel", "bpfeb"):
+                name = f"{target}.o"
+                files[name] = Path(tmp) / name
+                subprocess.run(["clang", "-target", target, "-O2", "-g", "-Wall", "-Werror",
+                                "-c", source, "-o", files[name]], check=True)
+        ramdisk = Path(tmp) / "initramfs"
+        archive(files, ramdisk)
+        for kernel in kernels:
+            if not kernel.is_file():
+                parser.error(f"provide --kernel PATH, missing {kernel}")
+            boot(kernel, ramdisk, args.accel, args.timeout, args.bench)
+
+
+if __name__ == "__main__":
+    main()

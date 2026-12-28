@@ -11,8 +11,8 @@ no cross-repo version pinning to keep in sync.
   binary codec (imported as `bnb`). `no_std`, zero `unsafe`.
 - **[`btf`](codecs/btf/README.md)** — borrowed Linux BTF type layouts, checked field offsets
   and enum values (`no_std` + `alloc`, unpublished prototype).
-- **[`rsl-ebpf`](observability/ebpf/README.md)** — portable eBPF contracts and ring framing,
-  with optional BTF layouts, Linux mappings and Aya loading (unpublished).
+- **[`rsl-ebpf`](observability/ebpf/README.md)** — Rust kernel programs, offline ELF linking,
+  native Linux loading and replayable ring reads. Includes a [complete observer and guest tests](observability/ebpf/README.md#run-the-example) (unpublished).
 - **[`xml`](codecs/xml/README.md)** + **`xml-macros`** — namespace-aware UTF-8 XML, typed messages,
   bounded streaming and optional source preservation (`no_std` + `alloc`, unpublished).
 - **[`soap`](protocols/application/soap/README.md)** — SOAP 1.2 document/literal replies,

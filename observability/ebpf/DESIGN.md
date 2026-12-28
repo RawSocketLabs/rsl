@@ -1,0 +1,231 @@
+# Native eBPF contracts
+
+The [application guide](README.md) walks through an entire observer. This
+reference describes the accepted compiler output, where kernel state starts
+changing and what survives each failure. The live tests use x86-64 Linux.
+Only the selected tracing families are implemented.
+
+## From bytes to a link
+
+| Stage | Work | Side effects and lifetime |
+|---|---|---|
+| `Image::parse` | Check the ELF container and index exported scalar locations | Borrows the original bytes |
+| `Image::inventory` | Decode program families, explicit maps and global sections | No linking or kernel access. Returns owned declarations. |
+| `Image::validate` | Check native order, unique names, section, width, extent and aliases | No patching |
+| `Image::bind` | Validate, patch private data, normalize local BTF and link reachable code | Returns a reusable `Prepared` that borrows the ELF. The symbol index and overrides may be dropped. |
+| `Prepared::load` | Load required BTF, create or open maps, initialize data, freeze read-only maps and publish requested pins | Returns an owned `Object`. No program runs yet. |
+| `Hook::load` | Submit one entry and its reachable functions to the verifier | A `ProgramFd` can populate a tail-call table without attaching a hook. |
+| `Hook::attach` | Attach a previously verified entry to the selected event or target | A `Link` holds the attachment. A pin counts as another reference. |
+
+`Hook::install` combines the last two operations for one entry. A failed
+attachment releases the verification handle it just acquired. A second
+load of an already verified program returns `ProgramError::Loaded`. Call
+`program::unload` to drop that handle explicitly. Other links, pins, tables
+and observers can keep the program loaded. Dropping a program descriptor
+does not revoke those references.
+
+Prepare once for repeated instances. Untouched data sections borrow their
+bytes. The first override to a section copies just that section. Each
+object shares immutable linked code with the plan and retains the original
+map descriptors. During verification, descriptor numbers go into a private
+instruction buffer. Taking a map and then closing it cannot redirect
+verification to a recycled descriptor.
+
+## Object support
+
+The [ELF reader](src/image.rs) accepts relocatable, zero-based, 64-bit BPF
+objects. Both byte orders work for inventory. Binding requires the native
+instruction and scalar byte order. Preserve the symbol table, named entry
+functions, nonzero function sizes and a NUL-terminated `license` or
+`.license` section for executable objects.
+
+- **Instructions.** [Linking](src/image/link.rs) follows LLVM
+  [REL relocations](https://docs.kernel.org/bpf/llvm_reloc.html) and the
+  [BPF instruction encoding](https://www.rfc-editor.org/rfc/rfc9669.html#section-3).
+  `R_BPF_64_64` resolves map descriptors, global addresses and function
+  pointers. `R_BPF_64_32` resolves calls. Same-section relative calls are
+  also followed. Each named entry gets one copy of each reachable function,
+  with adjusted call sites, callback offsets and function records.
+- **Data.** `.rodata`, `.data`, `.bss` and their dotted subsections use
+  one-element arrays. Writable data keeps its compiler initializer and BSS
+  starts at zero. The loader accepts only exported, unambiguous `u32` and
+  `u64` overrides to read-only data. An override must match the declared
+  width and cannot overlap another export. Matching duplicate bindings
+  coalesce. Diagnostics omit the supplied values.
+- **Explicit maps.** [Declarations](src/image/declarations.rs) use either
+  the `maps` section's five native 32-bit words (kind, key and value widths,
+  capacity, flags) with optional zero ID and pinning, or BTF `.maps`
+  structures. Recognized fields are `type`, `max_entries`, `map_flags`,
+  `pinning`, `key` or `key_size`, and `value` or `value_size`. Pointer targets
+  give typed widths and local type IDs. Array lengths encode constants.
+  Pinning by name requires the caller to supply a path.
+- **Metadata.** [Object BTF](src/image/metadata.rs) supplies map types
+  and function prototypes. The [borrowed codec](../../codecs/btf/README.md)
+  exposes the original records. In a private copy, the linker resolves
+  [DATASEC](https://docs.kernel.org/bpf/btf.html) sizes and offsets against
+  ELF symbols, sorts variable entries by location and assigns `argN` names
+  to unnamed real parameters. It preserves the variadic marker. A generic
+  Rust tag such as `HashMap<8, 8>` fails the [kernel identifier check](https://github.com/torvalds/linux/blob/v7.3/kernel/bpf/btf.c#L3120-L3124).
+  The copy uses an anonymous struct or union for such tags. The original
+  names, shared strings and member layouts remain intact.
+  Line records are not submitted. Use the running kernel's BTF separately
+  for field resolution and tracing targets. IDs belong to one BTF source.
+
+Binding rejects CO-RE records, unresolved external references, unsupported
+code relocations and program families, including sleepable sections. There
+is no module BTF lookup, map-in-map initializer, automatic attach by section
+suffix, or general userspace probe support. A consumer that needs dynamic
+kernel layouts can resolve fields from the matching kernel's BTF and supply
+checked scalar offsets to its own program.
+
+### Work bounds
+
+| Input | Bound |
+|---|---:|
+| Object bytes | 32 MiB |
+| Sum of section lengths, counting aliases separately | 64 MiB |
+| Sections / symbols | 4,096 / 65,536 |
+| ELF names / BTF identifier lookups | 1,024 / 512 bytes |
+| Maps including data / named entries | 4,096 / 1,024 |
+| Code relocations / decoded references | 262,144 each |
+| Eight-byte instruction slots per linked program | 1,000,000 |
+| Linked instruction bytes across all entries | 32 MiB |
+
+These limits bound offline work. Linux checks its own map limits, resource
+accounting, program control flow, helper arguments and attachment policy.
+Only load trusted artifacts. Review the expected inventory, requested
+capacities and pin set before allocating kernel objects. Limit any file
+read separately if the input size is unknown.
+
+## Hook selection
+
+Select by ELF **symbol** and an explicit `Hook`. The section determines
+the family. The target comes from the application. For instance,
+`Hook::TracePoint { category: "syscalls", event: "sys_enter_getpid" }`
+installs `enter` from either Rust producer. The loader never infers a
+different target after an error.
+
+| Section prefix | Hook | Kernel input |
+|---|---|---|
+| `tracepoint`, `tp` | `TracePoint { category, event }` | Event ID from tracefs |
+| `raw_tracepoint`, `raw_tp` | `RawTracePoint(name)` | Raw event name |
+| `tp_btf` | `BtfTracePoint(name, &btf)` | Unique `btf_trace_<name>` typedef |
+| `fentry` | `FEntry(function, &btf)` | Unique defined function |
+| `fexit` | `FExit(function, &btf)` | Unique defined function |
+| `kprobe` | `KProbe(function)` | kprobe perf PMU and symbol |
+| `kretprobe` | `KRetProbe(function)` | Same PMU with return direction |
+
+Tracefs is read under `/sys/kernel/tracing` with a debugfs fallback. The
+perf path opens an event on CPU 0 and requires it to be online. Kernels can
+exclude particular symbols from tracing. BTF variants check their target
+ID during verification, and again if using a separate `attach`. Share one
+parsed kernel index across hooks. [The live assertions](examples/guest/contracts.rs)
+resolve the available definition by name on each test kernel.
+
+## Map and event contracts
+
+### Host operations
+
+`take::<T>` removes a named handle only when the conversion succeeds.
+Keep `Object::map` for shared inspection or `take_map` for a raw owned
+handle. [The map adapters](src/loader/maps.rs) obtain the actual layout
+from the descriptor and check the ABI before passing userspace buffers
+to Linux.
+
+| Map | API and guarantees |
+|---|---|
+| Hash, LRU hash | `MapData::lookup`, `update`, `delete`, `next_key`. Exact key and value widths. `Update::{Any, Insert, Replace}` retains existence semantics. |
+| Array | Byte lookup and update or `Array<N>` with four-byte indices and exact values. `mapping::Array::from_map` checks geometry for mmap. Synchronization of raw views is the caller's responsibility. |
+| Per-CPU array | `PerCpuCounters` reads a single `u64` slot using `BPF_F_CPU`. `counter` sums possible CPUs with saturation, including offline CPUs. This is a sequence of samples. |
+| Program array | `ProgramTable::set` takes a verified program descriptor. `program_id` reads a kernel ID and `clear` removes a target. |
+| Ring buffer | `RingMap` rejects overwrite mode. `reader` requires exclusive ownership of consumption across all handles and pins. |
+
+A missing key yields `io::ErrorKind::NotFound`. For a stable hash, pass
+`None` to `next_key` to start, then the previous key. Stop at `Ok(false)`.
+Collect stale keys before deleting them. If a previous key disappears,
+Linux may restart the walk. Bound walks in the presence of mutation.
+A matching layout does not establish that an old value still has the
+intended meaning.
+
+Map creation also accepts declarations that only a kernel program uses,
+such as the task-local storage map in the [C fixture](examples/guest/contracts.bpf.c).
+The general byte API rejects special map kinds. In particular a per-CPU
+lookup cannot safely use a buffer sized for one element without selecting
+one CPU. The counter adapter requires `BPF_F_CPU` support and reads
+`/sys/devices/system/cpu/possible` for enumeration. Older kernels may
+reject the lookup. The examples surface this error.
+
+### Producer operations
+
+[`Ring`, `Counters` and `HashMap<K, V>`](src/producer.rs) are map declarations
+with a five-word ABI. The [BPF helpers](src/producer/helpers.rs) are compiled
+only for BPF. Declare maps on exported statics in `maps`. Use small
+initialized arrays, explicit byte order and fixed field widths. A Rust
+struct's padding can leak data or cause verification to fail.
+
+- `Ring::output` copies one event with adaptive notification. Count every
+  rejection in a separate map. Size the ring in bytes, power of two and
+  at least one target page. Each record occupies `align_up(8 + payload, 8)`
+  bytes. Leave space between the producer and consumer cursors.
+- `Counters::increment` uses a wrapping per-CPU load and store. Use it on
+  non-reentrant paths. Nested writers can lose increments. Keep producer,
+  ring and application drop counts separate.
+- `HashMap::update` and `delete` preserve negative helper errors. The
+  unsafe `lookup` returns a copy. Exclude replacement, deletion and writes
+  to that key during the copy, including nested hooks and userspace. The
+  [paired observer](examples/latency/kernel/src/bin/paired.rs) has one
+  thread, a private map, non-overlapping calls and no live userspace writer.
+  Large copies can exceed the kernel verifier's stack budget.
+
+[Linux ring buffers](https://docs.kernel.org/bpf/ringbuf.html) expose
+reservations in order. A busy header stops the reader, even when later
+records are ready. The reader borrows payloads until local consumption
+and publication. The compiler prevents publishing while the borrowed
+payload remains in use. See [replay and durability](README.md#read-and-recover)
+for the crash window and the fixed-prefix drain pattern.
+
+## Persistence and failure boundaries
+
+Serialize writers for a pin directory. Use bpffs and ordinary procfs.
+The loader checks the descriptor class via `/proc/self/fdinfo` before
+interpreting kernel metadata. Linux's short, sanitized object names are
+for display. Track identity by the chosen path, installation and live ID.
+
+1. Set `map_pin_path` on explicit maps. A retained map must match type,
+   key and value widths, flags and capacity. Change `map_max_entries`
+   before loading if the intended capacity differs. Internal data maps
+   are private to the load.
+2. The loader creates or opens all maps before publishing new pins.
+   Failure partway through publication attempts to remove only pins from
+   this load that still refer to the same map. Existing pins stay in place.
+   This is best-effort rollback. An application must reconcile interrupted
+   updates and pins left after later hook failures.
+3. A pinned program stays loaded. A pinned link stays attached. To resume
+   tracing, open `TracingProgram` with the expected program or BTF target,
+   then inspect `state`. Reconnect only `Missing` after checking the
+   installation's identity. Leave `Conflict` untouched. `PinnedProbe::open`
+   verifies the probe type and optional ID. Supply the trusted direction
+   because both directions share one Linux program type.
+4. `Observer::new` or `Observer::from_link` holds an independent program
+   descriptor. Compare stats only for the same installation and program
+   ID. Runtime and run counts depend on kernel accounting. An unavailable
+   skip count remains `None`. [`switch::Control`](src/switch.rs) defines the
+   two-slot replacement protocol when an application needs live updates.
+
+[Linux system calls](src/sys.rs) use zero-initialized buffers and explicit
+offsets from the [Linux BPF UAPI](https://github.com/torvalds/linux/blob/v7.3/include/uapi/linux/bpf.h).
+Verification tries once without logging. For a verifier-related rejection
+it retries with a bounded 256 KiB log. Keep the original error, inspect
+`Rejection::log` locally and apply the application's disclosure policy.
+Verifier diagnostics can include program details.
+
+## Diagnosing a run
+
+| Symptom | Check |
+|---|---|
+| `--check` passes and compilation fails | The check runs Clippy on the BPF target. Check the pinned nightly's `rust-src`, `llc --version` and BPF backend availability. Select a compatible executable with `RSL_BPF_LLC`. |
+| `inspect` works and `--link` fails | Confirm native byte order, supported sections and relocations. Keep local function symbols and BTF consistent. |
+| BTF or program rejection | Inspect the stage, original kernel error and verifier log. Compare the object inventory with the declared ABI. |
+| Tracepoint or probe cannot attach | Check tracefs, event ID, kprobe PMU, CPU 0 and the selected kernel's tracing configuration. |
+| No records or a count mismatch | Check the full initial-namespace thread ID, attachment lifetimes, ring capacity and counter support. Never report incomplete latency percentiles. |
+| Timed out or missing success marker | Inspect the serial log. Confirm x86-64, a static executable, a bootable kernel and access to the console. Increase the per-boot timeout for emulation. |

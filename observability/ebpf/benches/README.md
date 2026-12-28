@@ -1,0 +1,150 @@
+# Measuring an observer
+
+The [host benchmark](toolkit.rs) measures linking, BTF and ring access
+without attaching programs. The [guest benchmark](../guest.py) measures a
+complete observer with two different producers on a real Linux kernel.
+Run both from the workspace root. Keep benchmark timing out of CI pass/fail
+criteria. Count mismatches and loss are always failures.
+
+## Reproduce
+
+The default host run needs only the normal stable Rust environment on Linux.
+It uses the same hand-assembled ELF as the [linker tests](../tests/link.rs).
+
+```sh
+cargo bench --locked -p rsl-ebpf --features loader --bench toolkit
+```
+
+For the measured workload, follow the [toolchain setup](../README.md#run-the-example)
+and build the example. Set `OBJECT` to the printed `latency.o` path. The two
+environment variables are independent. If the BTF input lacks a recognized
+`getpid` function or tracepoint typedef the corresponding timing is omitted.
+
+```sh
+uv run --no-project python observability/ebpf/guest.py --build-only
+RSL_BPF_OBJECT="$OBJECT" RSL_KERNEL_BTF=/sys/kernel/btf/vmlinux \
+  taskset --cpu-list 8 cargo bench --locked -p rsl-ebpf --features loader --bench toolkit
+taskset --cpu-list 8-11 uv run --no-project python observability/ebpf/guest.py --bench --accel kvm
+```
+
+Adjust CPU IDs for the machine. For comparisons, keep the CPU set, kernel,
+compiler, objects and workload fixed. Run without competing builds when
+possible. Repeat across fresh boots and retain the individual logs. TCG
+is useful for functional testing. Its timings include CPU emulation.
+
+## Host results
+
+The table reports nanoseconds per operation. The benchmark reads input
+files before timing, uses `black_box` on inputs and results and includes
+destruction of each result. It doubles iterations until a warm batch takes
+at least 5 ms or reaches 2²³ iterations, then sorts 21 batch means.
+The columns are observations 3, 11 and 19. They describe variation across
+batches. Individual record latency percentiles require separate timing.
+
+| Operation | p10 | Median | p90 |
+|---|---:|---:|---:|
+| ELF symbol index | 549 | 552 | 556 |
+| Inventory from the index | 2,291 | 2,301 | 2,309 |
+| Validate one override | 32.78 | 32.94 | 33.07 |
+| Bind and link from the index | 4,819 | 4,826 | 4,851 |
+| Parse and bind together | 5,530 | 5,563 | 5,585 |
+| Inspect one ready ring header | 1.26 | 1.27 | 1.28 |
+| Replay one 16-byte record | 2.38 | 2.39 | 3.80 |
+| Produce and drain one 16-byte record | 6.58 | 6.64 | 9.40 |
+| Parse kernel BTF | 2,223,986 | 2,235,326 | 2,263,240 |
+| Resolve `task_struct.pid` | 357 | 359 | 363 |
+| Resolve `pid` on a cached struct | 298 | 299 | 303 |
+| Read a cached typed field | 1.05 | 1.05 | 1.05 |
+| Resolve the `getpid` function ID | 193,919 | 194,924 | 196,009 |
+| Resolve `btf_trace_sys_enter` | 150,000 | 150,418 | 151,223 |
+
+[Full host output](host-samples.txt) includes iterations and batch summaries to three decimal places.
+
+The 51,192-byte Rust ELF has two entries, three maps including read-only
+data and one override. The BTF input is 7,033,453 bytes with 161,021 types
+and 717,824 bytes of index storage. Cache the BTF index and resolved fields
+outside the record loop. Function and typedef lookups check uniqueness
+across definitions. Each ring batch uses 256 records on a 64 KiB memory
+file. Replay rewinds the same unpublished batch. Push and drain publishes
+once per batch. The consumer borrows a payload without decoding or copying
+it. These timings exclude kernel producers, syscalls, wakeups and storage.
+
+## Guest results
+
+Each kernel boot runs 11 pairs, each with two fresh application processes.
+Order alternates between pairs. Each process times 50,000 explicit
+`getpid` calls before attachment and 50,000 observed calls in batches of
+at most 256. The measured loop includes the calls, kernel hooks, waiting,
+decoding and publication. Startup, teardown, sorting and printing are
+outside it. A missing or extra record, pairing fault, stale timestamp or
+producer drop fails the application. The runner checks the complete set
+and order of runs before reporting any aggregate.
+
+The detailed run below used Linux 7.3.8. The two producers have the same
+thread filter and syscall workload. Kernel pairing saves one submission
+and performs a hash insertion, lookup and deletion on every call.
+
+| Per observed call | Userspace pairing | Kernel pairing |
+|---|---:|---:|
+| Records × payload bytes | 2 × 16 | 1 × 8 |
+| Ring bytes including headers | 48 | 16 |
+| Bare loop, median ns (min–max) | 354 (322–431) | 332 (322–433) |
+| Observed loop, median ns (min–max) | 647 (638–869) | 753 (732–1,062) |
+| Median of reported p50 intervals, ns | 160 | 190 |
+| Median of reported p99 intervals, ns | 210 | 290 |
+
+| Startup per process | Userspace median | Kernel median |
+|---|---:|---:|
+| Parse, validate and link | 104 µs | 98 µs |
+| Instantiate, take maps and map the ring | 104 µs | 88 µs |
+| Verify and attach both hooks | 661 µs | 840 µs |
+
+Repeat the same command with `--kernel PATH` for each kernel build. The
+last column subtracts userspace loop time from kernel loop time **within
+each pair** before taking the median. Each value is in ns per call.
+
+| Guest Linux | Userspace median | Kernel median | Median paired difference (min–max) |
+|---|---:|---:|---:|
+| 7.3.8 | 646.98 | 753.42 | +96.26 (64.51–217.27) |
+| 7.3.9 | 644.90 | 726.05 | +86.79 (65.46–162.12) |
+| 7.3.11 | 652.96 | 736.90 | +77.74 (65.37–238.76) |
+
+All 3,300,000 observed calls produced complete pairs. The 4,950,000
+submissions had zero drops. Kernel pairing used one-third the ring space
+and took longer in all 33 pairs. Recompute the summaries from
+[the raw samples](guest-samples.txt) with the same parser as the live run.
+
+```sh
+cd observability/ebpf
+uv run --no-project python - <<'PY'
+from pathlib import Path
+import guest
+for boot in Path("benches/guest-samples.txt").read_text().strip().split("\n\n"):
+    print(boot.splitlines()[0])
+    guest.report(boot.splitlines()[1:])
+PY
+```
+
+Start with userspace pairing for this low-volume, single-threaded workload.
+Measure the stateful variant if ring capacity is the constraint. Hook-to-hook
+intervals include different work in each version. The experiment measures
+neither intrinsic syscall latency nor sustainable throughput under load.
+The host was shared. Each kernel was booted once. Boot, scheduling and CPU
+frequency can change the results. Treat this run as an example. Establish
+regression thresholds separately on a controlled host.
+
+## Environment
+
+Measured 2026-12-28 UTC on an AMD Ryzen Threadripper 7970X, Fedora x86-64
+Linux 7.3.8-300.fc45, Rust 1.100.0, kernel Rust nightly-2026-06-17 with
+LLVM `llc` 23.1.8, and QEMU 11.1.4 with KVM, two vCPUs and 768 MiB of RAM.
+All guests used Fedora builds with suffix `-300.fc45.x86_64`. CPU affinity was 8 for
+the host benchmark and 8–11 for QEMU. Debug paths in the BPF objects
+depend on the build location. SHA-256 identifies the specific inputs.
+
+| Input | SHA-256 |
+|---|---|
+| Rust entry and exit producer | `fcd8ce0fe2de30a1a4eda80a94e97e55f83f49d45c5e2d4cd3299c2d50d30de1` |
+| Rust paired producer | `eb829b543623a8f9700036ca0451612ebbc2657f492461419a06e3f2846047cb` |
+| Static observer | `0b697c0d9c4e22e5c3162f1570c65d61a5f9127074a7de7b13c5cfdb9b6e3dd5` |
+| Kernel BTF | `8ee78a2802b6a34c917fd595578aecb1b26feca2a982cbcf17d730272a436819` |
