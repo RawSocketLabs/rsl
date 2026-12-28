@@ -1,7 +1,8 @@
 # rmedia
 
 Works with media files from the command line. It says what is in MP4, QuickTime, Matroska, WebM, FLAC and
-WAV files, makes new files from parts of them without coding anything anew, and converts between FLAC and WAV.
+WAV files, makes new files from parts of them without coding anything anew, and turns FLAC, Opus and WAV into WAV and
+FLAC.
 
 ```sh
 cargo install --path media/cli
@@ -219,13 +220,14 @@ more than about two milliseconds.
 
 - Make a QuickTime file of any other kind, an MP4 file of a QuickTime file, or a WebM file of a Matroska file.
 - Copy tags, chapters or subtitles into another kind of file.
-- Convert anything but FLAC and PCM with whole numbers, or into anything but WAV and FLAC.
+- Convert anything but FLAC, Opus and PCM with whole numbers, or into anything but WAV and FLAC.
+- Open Ogg files, such as `.opus`.
 - Copy a FLAC or WAV file into one of another kind.
 - Keep tags and cover pictures in what `convert` makes.
 - Encrypted tracks, tracks whose frames are in other files, and old QuickTime sound that comes in groups of
   samples, such as IMA 4:1, can't be copied.
 
-## Convert between FLAC and WAV
+## Convert sound to WAV or FLAC
 
 ```console
 $ rmedia convert talk.flac talk.wav
@@ -291,6 +293,21 @@ If there are pictures, a time next to the start of one is moved to it, as with `
 cut of the same part, if that is an MP4 or QuickTime file without fragments. Any other cut may start earlier, at a
 keyframe, by what `wider` says.
 
+Opus works in the same way, as in WebM files that browsers and calls make:
+
+```console
+$ rmedia convert talk.webm voice.wav
+voice.wav  WAV  0:02.000  192.0 kB  768 kb/s
+  0  audio  PCM  48000 Hz, 1 channel, 16 bits  0:02.000
+converts talk.webm
+left out: track 0 (video), as the new file only has sound
+not copied: track language, Title, Tags
+```
+
+Opus does not keep the samples it was made of. The new file has what a decoder makes of it, rounded to 16 bits. That
+is always at 48000 Hz, whatever the rate was before. A part has the same sound as if all had been converted, but for a
+few of the last bits: a decoder needs a while to get going, so `rmedia` starts it a second earlier.
+
 If something is wrong with the source, `rmedia` makes the file as well as it can, says what is wrong, and **exits
 with 1**, so that a script does not delete the source afterwards. With `--plan` it says the same, and exits with 0:
 that is what was asked for.
@@ -305,6 +322,8 @@ that is what was asked for.
 | `left out: another FLAC file …` | The source is several files, one after the other. Only the first is converted. | 1 |
 | `pause` | The source plays nothing for a while, as before a track that starts late. There is silence of that length. | 0 |
 | `overlaps` | Two pieces of sound of the source are to play at the same time. Only the first has all of its own. | 1 |
+| `made up` | Some frames of Opus have no sound in them, as when nobody speaks in a call. The decoder goes on from what was before them, as it is meant to. | 0 |
+| `too loud` | Opus can hold sound that is louder than WAV and FLAC have numbers for. Such samples are as loud as can be. | 0 |
 | `sample size` | A WAV file has room for more bits than it says count, such as 24 in 32. The new file has all of them, in case that is wrong. | 0 |
 | `speakers assumed` | The source has three channels or more, and does not say which speakers they are for. A FLAC file can't leave that open, so players take them for the usual ones, such as left, right and centre. | 0 |
 | `left out: track …` | It is not sound, such as the pictures. | 0 |
@@ -491,6 +510,7 @@ what the file only says from what was worked out from its frames.
 | `ffmpeg -ss 1:00 -to 2:00 -i talk.wav clip.wav`, if it has 16 bits | `rmedia convert talk.wav clip.wav --from 1:00 --to 2:00` |
 | `ffmpeg -i talk.wav -compression_level 8 talk.flac` | `rmedia convert talk.wav talk.flac` |
 | `ffmpeg -i talk.mkv -map 0:2 talk.wav` | `rmedia convert talk.mkv talk.wav --track 2` |
+| `ffmpeg -c:a libopus -i talk.webm talk.wav` | `rmedia convert talk.webm talk.wav` |
 | `ffprobe talk.mp4` | `rmedia inspect talk.mp4` |
 | `ffprobe -v error -of json -show_format -show_streams talk.mp4` | `rmedia inspect --json talk.mp4` |
 | `ffprobe -v error -show_entries format=duration -of csv=p=0 talk.mp4` | `rmedia inspect --json talk.mp4 \| jq .length.seconds` |
@@ -504,5 +524,7 @@ What is different:
 - `convert` exits with 1 if sound is damaged, missing or left out, or is not what the source's checksum is of.
   `ffmpeg` exits with 0. If a frame is missing, all that follows comes too early in its file, and it keeps what a
   damaged one decodes to, often without a word.
+- Opus comes out as from libopus. The decoder that `ffmpeg` picks without `-c:a libopus` differs from that for speech at
+  low rates, by far more than rounding.
 - An MP4 file in a pipe need not have fragments. All of it is worked out before the first byte is written, so its
   index can come first.

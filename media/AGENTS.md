@@ -2,7 +2,7 @@
 
 Containers and codecs for audio and video. So far it has the shared types, reads and copies Matroska
 and MP4, describes files of either and of FLAC and WAV, makes new files from parts of them, and converts
-FLAC files, WAV files and tracks of FLAC or PCM to WAV or FLAC.
+FLAC files, WAV files and tracks of FLAC, Opus or PCM to WAV or FLAC.
 
 > Canonical agent-guidance file; `CLAUDE.md` is a symlink to it. The workspace root
 > [`AGENTS.md`](../AGENTS.md) also applies.
@@ -38,10 +38,9 @@ FLAC files, WAV files and tracks of FLAC or PCM to WAV or FLAC.
   (`encoder/linear.rs`), and for stereo all four ways to store it. It computes with nothing but sums, products
   and quotients of `f64`, so that every machine makes the same file, and a test holds the sum of some.
 - `codecs/opus/` (`media-opus`) — reads Opus packets (RFC 6716 section 3) and the header of a stream (RFC 7845
-  section 5.1), and decodes packets (RFC 6716 section 4). `media` does not use the crate yet. More than two channels
-  need several streams, and then a packet has one for each, which `decoder.rs` takes apart before it decodes any.
-  `range.rs` takes symbols out of a
-  frame, and `stream.rs` decides which part decodes it, and how one goes over to the other. In `silk/`,
+  section 5.1), and decodes packets (RFC 6716 section 4). More than two channels need several streams, and
+  then a packet has one for each, which `decoder.rs` takes apart before it decodes any. `range.rs` takes symbols out
+  of a frame, and `stream.rs` decides which part decodes it, and how one goes over to the other. In `silk/`,
   `frame.rs`, `lsf.rs` and `pulses.rs` read what a frame has, `lane.rs` makes the sound of a channel, `stereo.rs` left
   and right, and `resampler.rs` 48,000 samples a second. All of that is whole numbers, and has to be the same as in
   libopus up to the last bit, even where sums overflow. In two places, which only damage and lost packets lead to,
@@ -69,7 +68,9 @@ FLAC files, WAV files and tracks of FLAC or PCM to WAV or FLAC.
   A `Conversion` is the same for sound that is decoded. It goes through the source twice: once to find out how
   long the new file will be and what is wrong with it, and once more to write. `conversion/frames.rs` finds the
   frames that can be decoded, and `conversion/timeline.rs` says, without I/O, where each belongs and what of it to
-  take.
+  take. Tracks go through `conversion/sequence.rs`. How an Opus packet sounds depends on those before it, so after a jump
+  `conversion/opus.rs` starts a second earlier. The 80 ms of RFC 7845 are not enough: with libopus, too, music is
+  still off by up to a tenth then, and speech by more.
 - `cli/` (`media-cli`) — the program `rmedia`, a thin layer over `media`. `rmedia inspect` prints a
   `Source`, or JSON from types of its own in `report.rs`. `cut`, `extract` and `remux` print a `Plan` and run
   it, and `convert` a `Conversion`. `files.rs` has what they share: opening the source and making the new file, either of which can be a pipe.
@@ -146,7 +147,8 @@ for cuts of them, with blocks that hold their own number. `to_wav.rs` converts F
 builds, whose samples count up, so that each one tells where it belongs. `tracks_to_wav.rs` puts such frames in
 MP4 and Matroska files, and compares the sound with what a small model of the edit list says. `wav.rs` puts
 WAV files down chunk by chunk, and compares the samples of new ones with theirs. `to_flac.rs` compares FLAC files with
-WAV files made of the same sources.
+WAV files made of the same sources. `opus_to_wav.rs` puts the clips of `media-opus` into MP4 and WebM files, and
+compares what they are converted to with what libopus made of them.
 
 Run: `cargo test -p media-types -p media-matroska -p media-isobmff -p media-wav -p media-flac -p media-opus -p media -p media-cli`. To add a clip, or to check the dumps, the
 reader and the writer on real files, with ffmpeg (NVENC), mkvmerge and mkvpropedit installed:
@@ -159,5 +161,5 @@ media/scripts/wavcheck.py "$TMPDIR/wav"        # ffmpeg must read what media-wav
 media/scripts/crosscheck.py "$TMPDIR/clips"    # ffprobe, dump, readers, copies and rmedia must agree
 media/scripts/cutcheck.py "$TMPDIR/clips"      # what ffmpeg decodes of a cut must be what it does of the source
 media/scripts/cutcheck_matroska.py "$TMPDIR/clips"    # the same for Matroska and WebM
-media/scripts/convertcheck.py "$TMPDIR/convert"    # the same for WAV and FLAC files that rmedia converts FLAC and PCM to
+media/scripts/convertcheck.py "$TMPDIR/convert"    # the same for WAV and FLAC files that rmedia converts FLAC, Opus and PCM to
 ```

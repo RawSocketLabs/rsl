@@ -5,9 +5,9 @@ convertcheck.py <folder> [FILE...]
 
 Makes FLAC files in the folder with ffmpeg: 16, 24 and 32 bits, one to eight channels, and several rates. WAV files
 too, of 8 bits as well, some of them as RF64, and some that came through a pipe and so don't say how long they are.
-Each of them, and of any files named after the folder, is converted whole and between two times. ffmpeg has to
-decode the same samples of the new file as of that part of the source, and ffprobe has to say the same of it
-as of a WAV file that ffmpeg makes. Which speakers one or two channels are for is left out of that: neither
+Each of them, and of any files of FLAC or PCM named after the folder, is converted whole and between two
+times. ffmpeg has to decode the same samples of the new file as of that part of the source, and ffprobe has to say
+the same of it as of a WAV file that ffmpeg makes. Which speakers one or two channels are for is left out of that: neither
 program says it of every such file. Files that end before the first of the times are only converted whole.
 All of that is done twice, for a new WAV file and for a new FLAC file. The latter also has to have the checksum
 that ffmpeg puts into its own.
@@ -18,10 +18,17 @@ new file themselves say which of the source they are. They have to be all of tho
 The clock of the pictures in MP4 and QuickTime files counts nothing but pictures here, so that it shows whether a part
 starts and ends where `rmedia cut` would.
 
+Opus loses a little, so there the samples only have to be next to those that libopus decodes, by way of ffmpeg, whose
+own decoder of Opus is too far off for that. The files are WebM, Matroska and MP4, also in fragments, alone and with
+pictures that start before the sound. They have one to eight channels, packets of 2.5 to 120 ms, and settings for
+speech and for music. A part from late in a file may be a little further off, as a decoder that starts in the middle
+needs a while to get going.
+
 A file that rmedia refuses, or converts and exits with 1, is listed with the reason. That is only a failure if
 this script made the file.
 """
 
+from array import array
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 import random
@@ -39,6 +46,16 @@ LENGTH, LATE, MIDDLE = 4, 0.7331, 1.3337
 PICTURES = 25
 
 TO_KINDS = ("wav", "flac")
+
+# Opus is always decoded at this rate. A part from after the first second is decoded from a second before it on.
+OPUS_RATE = 48000
+OPUS_PARTS = ((FROM, TO), (2.31, 3.4))
+
+# The speakers that Opus has for each number of channels.
+OPUS_SPEAKERS = ("mono", "stereo", "3.0", "quad", "5.0", "5.1", "6.1", "7.1")
+
+# How far off its samples may be then.
+FAR = 100
 
 SIZES = {
     16: ["-sample_fmt", "s16"],
@@ -252,6 +269,96 @@ def check_tracks(folder, pool):
     return right == len(files)
 
 
+def make_opus(folder, pictures, kind, channels, application, duration):
+    """Files with the same sound, each with the time at which it starts."""
+    tones = "|".join(f"0.3*sin({300 + 97 * channel}*t)+0.1*(random({channel})-0.5)" for channel in range(channels))
+    sound = ["-f", "lavfi", "-i", f"aevalsrc={tones}:s={OPUS_RATE}:d={LENGTH}:c={OPUS_SPEAKERS[channels - 1]}"]
+    options = ["-c:a", "libopus", "-application", application, "-frame_duration", duration]
+    options += ["-b:a", f"{(20 if application == 'voip' else 64) * channels}k", "-c:v", "copy"]
+    options += ["-mapping_family", "1"] if channels > 2 else []
+    clock = ["-video_track_timescale", str(PICTURES)] if kind == "mp4" else []
+    name = f"opus-{channels}-{application}-{duration}"
+    alone, late = folder / f"{name}.{kind}", folder / f"{name}-late.{'mkv' if kind == 'webm' else kind}"
+    output("ffmpeg", "-v", "error", "-y", *sound, *options, alone)
+    output("ffmpeg", "-v", "error", "-y", "-i", pictures, "-itsoffset", str(LATE), *sound, *options, *clock, late)
+    files = [(alone, 0), (late, LATE)]
+    if kind == "mp4":
+        fragments = folder / f"{name}-fragments.mp4"
+        in_fragments = ["-movflags", "frag_keyframe+empty_moov", "-frag_duration", "500000"]
+        output("ffmpeg", "-v", "error", "-y", *sound, *options, *in_fragments, fragments)
+        files.append((fragments, 0))
+    return files
+
+
+def check_opus(path, start, to):
+    """What is different from what libopus decodes, if anything."""
+    channels = int(path.stem.split("-")[1])
+    # Whole numbers would be bent where they are loud, so these are not.
+    command = ["ffmpeg", "-v", "error", "-c:a", "libopus", "-request_sample_fmt", "flt", "-i", path, "-map", "0:a"]
+    decoded = subprocess.run([*command, "-c:a", "pcm_f32le", "-f", "f32le", "-"], capture_output=True, check=True)
+    # ffmpeg does not leave out what an MP4 file says to at the end.
+    theirs = array("f", decoded.stdout)[: LENGTH * OPUS_RATE * channels]
+    if len(theirs) != LENGTH * OPUS_RATE * channels:
+        return [f"ffmpeg finds {len(theirs) // channels} samples"]
+    different = []
+    with tempfile.TemporaryDirectory() as folder:
+        whole = Path(folder) / f"whole.{to}"
+        done = subprocess.run([RMEDIA, "convert", path, whole], capture_output=True, text=True)
+        if done.returncode:
+            return [done.stderr.strip()]
+        about = f"{'flac' if to == 'flac' else 'pcm_s16le'},{OPUS_RATE},{channels}"
+        if (ours := probe(whole, "codec_name,sample_rate,channels")) != about:
+            different.append(f"{ours} is not {about}")
+        new = array("h", data(whole, 16))
+        silence = len(new) - len(theirs)
+        # A container may count in milliseconds.
+        if silence % channels or abs(silence / channels / OPUS_RATE - start) > 0.001:
+            return [*different, f"{silence / channels} samples more"]
+        if any(new[:silence]):
+            different.append("there is sound before the start")
+        furthest = max(map(distance, new[silence:], theirs))
+        if furthest > 1:
+            different.append(f"samples are off by {furthest}")
+        for number, times in enumerate(OPUS_PARTS):
+            part = Path(folder) / f"part-{number}.{to}"
+            options = ["--from", str(times[0]), "--to", str(times[1])]
+            subprocess.run([RMEDIA, "convert", path, part, *options], capture_output=True, check=True)
+            # With pictures, a time is moved to the next start of one.
+            times = [round(time * PICTURES) / PICTURES if start and path.suffix == ".mp4" else time for time in times]
+            first, end = (int(time * OPUS_RATE + 0.5) * channels for time in times)
+            wanted, some = new[first:end], array("h", data(part, 16))
+            if len(some) != len(wanted):
+                different.append(f"part {number} has {len(some) // channels} samples, not {len(wanted) // channels}")
+            elif number == 0 and some != wanted:
+                different.append("the samples of a part")
+            elif (furthest := max(abs(one - other) for one, other in zip(some, wanted))) > FAR:
+                different.append(f"samples of part {number} are off by {furthest}")
+    return different
+
+
+def distance(ours, theirs):
+    return abs(ours - min(max(theirs * 32768, -32768), 32767))
+
+
+def check_all_opus(folder, pictures, pool):
+    """Whether all are right, after saying what isn't."""
+    jobs = [("webm", channels, "audio", "20") for channels in range(1, 9)]
+    jobs += [("mp4", channels, "audio", "20") for channels in (1, 2, 6)]
+    durations = ("2.5", "5", "10", "20", "40", "60", "80", "120")
+    jobs += [("mkv", 2, "audio", duration) for duration in durations]
+    jobs += [(kind, 1, "voip", duration) for duration in ("20", "60") for kind in ("webm", "mp4")]
+    jobs += [("webm", 2, "lowdelay", "10")]
+    files = [file for some in pool.map(lambda job: make_opus(folder, pictures, *job), jobs) for file in some]
+    files = [(*file, to) for file in files for to in TO_KINDS]
+    results = list(pool.map(lambda file: check_opus(*file), files))
+    for (path, _, to), different in zip(files, results):
+        for text in different:
+            print(f"{path.name} to {to}: DIFFERENT {text}")
+    right = results.count([])
+    print(f"{right} of {len(files)} new files of an Opus track have the samples that libopus decodes")
+    return right == len(files)
+
+
 def check(path, kind):
     with tempfile.TemporaryDirectory() as folder:
         try:
@@ -274,6 +381,7 @@ def main():
         files = [(path, to) for to in TO_KINDS for path in made + [Path(path) for path in sys.argv[2:]]]
         results = list(pool.map(lambda file: check(*file), files))
         is_fine = check_tracks(folder, pool)
+        is_fine &= check_all_opus(folder, folder / "pictures.mp4", pool)
     right = 0
     for (path, to), (different, said) in zip(files, results):
         right += not different and not said

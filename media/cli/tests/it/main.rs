@@ -66,6 +66,7 @@ fn the_readme_shows_what_is_printed() {
         "talk.frag.mp4",
         "talk.mkv",
         "talk.flac",
+        "talk.webm",
         "voices.mkv",
     ];
     let folder = folder(&clips);
@@ -80,7 +81,7 @@ fn the_readme_shows_what_is_printed() {
         assert_eq!(run_in(&folder, &arguments), expected, "{command}");
         count += 1;
     }
-    assert_eq!(count, 15);
+    assert_eq!(count, 16);
 }
 
 #[test]
@@ -192,12 +193,12 @@ fn what_can_not_be_made_is_found_before_anything_is_read() {
         ),
         (
             &["cut", "-", "new.wav", "--from", "1:00"],
-            "error: nothing can be copied into a WAV or FLAC file. rmedia convert makes one of FLAC or PCM\n",
+            "error: nothing can be copied into a WAV or FLAC file. rmedia convert makes one of FLAC, Opus or PCM\n",
             2,
         ),
         (
             &["remux", "-", "-", "--as", "wav"],
-            "error: nothing can be copied into a WAV or FLAC file. rmedia convert makes one of FLAC or PCM\n",
+            "error: nothing can be copied into a WAV or FLAC file. rmedia convert makes one of FLAC, Opus or PCM\n",
             2,
         ),
         (
@@ -345,6 +346,30 @@ fn one_track_of_sound_is_converted() {
     let (_, error, code) = run_in(&folder, &["convert", "talk.mp4", "talk.wav"]);
     let expected = "rmedia: can't convert talk.mp4: track 1 can't be stored in the new file: AAC (mp4a) can't be converted yet\n";
     assert_eq!((&error[..], code), (expected, Some(1)));
+}
+
+/// How loud it got and what the decoder made up is worth a line, but nothing of the source is missing.
+#[test]
+fn opus_is_converted() {
+    let folder = folder(&["talk.webm"]);
+    let path = folder.path().join("talk.webm");
+    let read = |name: &str| fs::read(folder.path().join(name)).expect("written");
+    let (_, error, code) = run_in(&folder, &["convert", "talk.webm", "talk.wav"]);
+    assert_eq!((&error[..], code), ("", Some(0)));
+    // Two seconds at 48 kHz, two bytes each, after the header.
+    assert_eq!(read("talk.wav").len(), 44 + 2 * 96_000);
+
+    // The header of the sound: its version, one channel, 312 samples to drop, the rate it had, and how much louder to
+    // make it.
+    let mut talk = fs::read(&path).expect("read");
+    let head = [&b"OpusHead\x01\x01\x38\x01"[..], &48_000_u32.to_le_bytes()].concat();
+    let at = talk.windows(head.len()).position(|part| part == head);
+    let gain = at.expect("it is there") + head.len();
+    talk[gain..gain + 2].copy_from_slice(&(256_i16 * 40).to_le_bytes());
+    fs::write(&path, talk).expect("written");
+    let (out, error, code) = run_in(&folder, &["convert", "talk.webm", "loud.wav"]);
+    assert!(out.contains("\ntoo loud: "), "{out}");
+    assert_eq!((&error[..], code), ("", Some(0)));
 }
 
 /// What is left out would be gone with the source.

@@ -39,10 +39,10 @@ no cross-repo version pinning to keep in sync.
 - **`media`** (`media/media`) — opens MP4, MOV, Matroska, WebM, FLAC and WAV files and describes them in the same
   terms, saying what is damaged and what was not read. Remuxes them and takes out tracks without
   coding anything anew, cuts them to a range of time, and turns MP4 and Matroska files into each other.
-  Converts FLAC and WAV files, and tracks of FLAC and PCM, to WAV and FLAC. The crates after the next are what it is built on.
+  Converts FLAC and WAV files, and tracks of FLAC, Opus and PCM, to WAV and FLAC. The crates after the next are what it is built on.
 - **`media-cli`** (`media/cli`) — the program `rmedia`: `rmedia inspect` prints what `media` says of a
-  file, as a table or as JSON, `cut`, `extract` and `remux` make new ones, and `convert` turns FLAC and
-  PCM into WAV and FLAC.
+  file, as a table or as JSON, `cut`, `extract` and `remux` make new ones, and `convert` turns FLAC,
+  Opus and PCM into WAV and FLAC.
 - **`media-types`** (`media/types`) — audio and video packets and track timing as containers store
   them.
 - **`media-matroska`** (`media/containers/matroska`) — reads Matroska and WebM tracks and packets
