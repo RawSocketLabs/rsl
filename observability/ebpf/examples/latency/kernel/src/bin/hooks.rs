@@ -4,7 +4,6 @@
 #![no_std]
 #![no_main]
 
-use rsl_ebpf::producer::context::{BtfTracePoint, Context, RawTracePoint};
 use rsl_ebpf::producer::{Counters, ThreadFilter};
 use rsl_ebpf::producer::{
     fentry, fexit, global, kprobe, kretprobe, map, raw_tp, syscall_enter, tp_btf,
@@ -57,17 +56,15 @@ fn returned() {
 const GETPID: u64 = 39;
 
 #[raw_tp(sys_enter)]
-fn raw(ctx: Context<RawTracePoint>) {
-    // SAFETY: sys_enter has two arguments, the second its syscall number.
-    if unsafe { ctx.arg(1) } == GETPID {
+fn raw(_regs: u64, id: u64) {
+    if id == GETPID {
         mark(5);
     }
 }
 
 #[tp_btf(sys_enter)]
-fn typed(ctx: Context<BtfTracePoint>) {
-    // SAFETY: The BTF form of sys_enter has the same two arguments.
-    if unsafe { ctx.arg(1) } == GETPID {
+fn typed(_regs: u64, id: u64) {
+    if id == GETPID {
         mark(6);
     }
 }

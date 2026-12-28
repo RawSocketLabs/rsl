@@ -62,7 +62,8 @@
 #[diagnostic::on_unimplemented(
     message = "`{Self}` cannot cross between the kernel and the host",
     label = "this type is not `Plain`",
-    note = "use integers, arrays of them, or a `#[repr(C)]` struct with `#[derive(Clone, Copy, Plain)]`"
+    note = "use integers, arrays of them, or a `#[repr(C)]` struct with `#[derive(Clone, Copy, Plain)]`",
+    note = "the size of a `Text` is a multiple of eight, up to 128"
 )]
 pub unsafe trait Plain: Copy + 'static {
     /// Read a value from a record or map value of exactly this type's size.

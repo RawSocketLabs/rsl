@@ -161,9 +161,69 @@ is also left to the host.
 | `perf_event` | [Capture a stack](profiling.md) with `ctx.stack_id(&STACKS, Space::User, 0)`. Preserve a negative helper result separately from the ID. |
 | `socket`, `xdp`, `tcx_ingress`, `tcx_egress`, `cgroup_ingress`, `cgroup_egress` | [Observe delivery](packets.md). Return `ctx.pass()` to let the packet continue. |
 
-To read the event, take one `Context` of the same family, such as
-`ctx: Context<KProbe>`. A different family fails to compile. Tracing
-entries return nothing. Packet entries return a `Verdict` of their family.
+Packet entries return a `Verdict` of their family. All others return nothing.
+
+## Read the event
+
+Write the arguments you need as parameters. They are matched by position, so
+start with the first.
+
+```text
+#[syscall_enter(openat)]
+fn open(dfd: i32, filename: UserPtr<u8>) {
+    let Ok(path) = filename.read_text::<128>() else { return };
+    let _ = EVENTS.send(&Open { command: command(), path });
+}
+
+#[syscall_exit(openat)]
+fn opened(result: i64) { … }
+```
+
+| Attribute | Parameters |
+|---|---|
+| `syscall_enter` | The arguments of the call |
+| `syscall_exit` | The result, a negative error number on failure |
+| `raw_tp`, `tp_btf` | The arguments of the event |
+| `fentry` | The arguments of the function |
+| `fexit` | All arguments of the function and then its result |
+
+For a system call the macro knows how many arguments there are and what the
+kernel calls them. One too many, or a kernel name in the wrong place, fails to
+compile. Other names are yours to choose and are not checked. The manual can
+differ from the kernel, which calls the `pathname` of `openat(2)` `filename`.
+The event's `format` file in tracefs has the kernel's names.
+
+Nothing checks the types, or anything about a kernel function. Compare those
+with the kernel you run on. A struct passed by value takes one parameter for
+every eight bytes.
+
+| Parameter | Receives |
+|---|---|
+| `i32`, `u64` and other integers up to 64 bits | The value. Use the width of the C type, so `i32` for an `int`. A wider type reads undefined upper bits: -100 can arrive as 4294967196. |
+| `UserPtr<T>` | An address in the process. `read()` copies a `T`. |
+| `KernelPtr<T>` | An address in the kernel, for the functions and events inside it |
+
+A pointer to `u8` also has `read_text::<N>()`. It returns a `Text<N>`, which
+cuts long text off. `N` is a multiple of eight up to 128, because a program
+has only 512 bytes of stack for all of its values. `command()` returns the
+name of the current thread as a `Text<16>`.
+
+Plan for a read that fails. A program cannot wait for memory that is not
+loaded, so even a valid address can return an error. The process also chooses
+its own names and paths. Print them with `{:?}`, which escapes control
+characters, and do not base a security decision on them. Another thread can
+change the memory after you read it.
+
+[`execsnoop`](../examples/latency/kernel/src/bin/execsnoop.rs) puts this
+together. It prints the process ID, thread name and path for each `execve`. The
+[host](../examples/execsnoop/main.rs) has fewer than 100 lines. It shows
+attempts, including those that fail, and it does not see `execveat`.
+
+Every function can also take a `Context` of its family as the first
+parameter, such as `ctx: Context<KProbe>`. A different family fails to compile.
+Probes, packets, samples and ordinary tracepoints have only this parameter.
+To follow an address from a probe's register, use `UserPtr::from_address` or
+`KernelPtr::from_address`.
 
 The context knows only the family. `ctx.arg(i)` and `ctx.x86_register(…)`
 are `unsafe` because you must know what the target passes there.
@@ -291,7 +351,8 @@ uv run --no-project python observability/ebpf/test_starter.py
 The [external test](../test_starter.py) builds and links the starter,
 renames a dependency, compiles a host for every family, moves a field between
 synthetic layouts and checks that common mistakes fail to compile. These
-include a context of the wrong family and an event with padding. See the [build-time measurements](../benches/README.md#generating-rust-bindings).
+include a context of the wrong family, an argument in the wrong place and an
+event with padding. See the [build-time measurements](../benches/README.md#generating-rust-bindings).
 For verification and actual attachment, run the [live counter](first-program.md#run-the-live-test).
 
 [Previous · Profile a CPU workload](profiling.md) · [Next · Follow a datagram](packets.md) · [Glossary](terms.md)

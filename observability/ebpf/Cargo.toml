@@ -49,6 +49,11 @@ required-features = ["loader"]
 test = true
 
 [[example]]
+name = "execsnoop"
+required-features = ["loader"]
+test = true
+
+[[example]]
 name = "guest"
 required-features = ["loader"]
 

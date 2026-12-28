@@ -75,6 +75,8 @@ pub mod producer;
 pub mod ring;
 pub mod stack;
 pub mod switch;
+mod text;
+pub use text::Text;
 #[cfg(feature = "linux")]
 pub mod testing;
 

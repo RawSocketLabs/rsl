@@ -27,6 +27,7 @@ To observe a UDP datagram through the network stack, try the
 [inspect an object offline](guide/objects.md) before choosing a loader.
 
 - [Run the example](#run-the-example) to see a loss-checked latency report.
+- [Watch programs start](guide/bindings.md#read-the-event) to read the arguments of a system call.
 - [Build an application](#build-an-application) to embed a Rust producer.
 - [Read and recover](#read-and-recover) for replay, backpressure and upgrades.
 - [Verification](#verification) covers host tests, real kernels and your own test binary.
@@ -134,6 +135,9 @@ Only a name that Rust cannot spell keeps its quotes.
 | `#[tracepoint("syscalls/sys_enter_execve")]` | `#[syscall_enter(execve)]` |
 | `#[tracepoint("syscalls/sys_enter_newstat")]` | `#[syscall_enter(stat)]` |
 | `#[kprobe("vfs_read.cold")]` | Unchanged |
+
+Read an argument as [a parameter](guide/bindings.md#read-the-event) instead of
+through `ctx.as_ptr()` or `ctx.arg(i)`. Both still work.
 
 `stat` is not a typo in the fourth row. Linux gives the modern call that name
 only in its table, and `sys_enter_stat` belongs to an obsolete one.

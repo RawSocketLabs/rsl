@@ -6,7 +6,7 @@ use syn::parse::{ParseStream, Parser};
 use syn::punctuated::Punctuated;
 use syn::{Error, Ident, LitStr, Token};
 
-use crate::syscalls;
+use crate::syscalls::{self, Call};
 
 /// What an attribute can name.
 #[derive(Clone, Copy)]
@@ -64,10 +64,20 @@ impl Written {
     }
 }
 
+/// A checked target.
+#[derive(Debug, Eq, PartialEq)]
+pub(crate) struct Resolved {
+    /// The name in the form the ELF section uses.
+    pub(crate) name: String,
+
+    /// The system call, if the attribute names one from the table.
+    pub(crate) call: Option<Call>,
+}
+
 impl Target {
-    /// Check the tokens in an attribute's parentheses. Returns the name in
-    /// the form the ELF section uses, or `None` for a choice left to the host.
-    pub(crate) fn resolve(self, attribute: &str, target: Tokens) -> syn::Result<Option<String>> {
+    /// Check the tokens in an attribute's parentheses. Returns `None` for a
+    /// choice left to the host.
+    pub(crate) fn resolve(self, attribute: &str, target: Tokens) -> syn::Result<Option<Resolved>> {
         let (parts, example, quoted) = match self {
             Self::Event => (2, "sched::sched_switch", "category/event"),
             Self::Name => (1, "vfs_read", "vfs_read.cold"),
@@ -104,7 +114,8 @@ impl Target {
         let name = written.parts.join("/");
 
         // A string skips the check below, so it has to mean what it says.
-        let listed = !matches!(self, Self::Syscall) || syscalls::event(&name).is_some();
+        let call = syscalls::find(&name).filter(|_| matches!(self, Self::Syscall));
+        let listed = !matches!(self, Self::Syscall) || call.is_some();
         if written.quoted && listed && written.is_plain() {
             let bare = written.parts.join("::");
             return Err(Error::new_spanned(
@@ -113,10 +124,11 @@ impl Target {
             ));
         }
         if !matches!(self, Self::Syscall) || written.quoted {
-            return Ok(Some(name));
+            return Ok(Some(Resolved { name, call }));
         }
-        if let Some(event) = syscalls::event(&name) {
-            return Ok(Some(event.into()));
+        if let Some(Call { event, .. }) = call {
+            let name = event.into();
+            return Ok(Some(Resolved { name, call }));
         }
         let hint = syscalls::suggest(&name)
             .map(|call| format!("did you mean `{call}`? "))
@@ -139,6 +151,7 @@ mod tests {
     fn resolve(target: Target, tokens: Tokens) -> Result<Option<String>, String> {
         target
             .resolve("hook", tokens)
+            .map(|resolved| resolved.map(|target| target.name))
             .map_err(|error| error.to_string())
     }
 

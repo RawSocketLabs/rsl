@@ -71,10 +71,21 @@ families! {
     ///
     /// ```ignore
     /// #[syscall_enter(execve)]
-    /// fn enter() {
-    ///     let _ = CALLS.increment(0);
+    /// fn enter(filename: UserPtr<u8>) {
+    ///     let path = filename.read_text::<128>();
     /// }
     /// ```
+    ///
+    /// The parameters are the arguments of the call, matched by position. Take
+    /// as many as you need, starting with the first. Each is an integer or a
+    /// `UserPtr`, with the width of the C type, so an `int` is an `i32`. The
+    /// types are not checked.
+    ///
+    /// More parameters than the call has fail to compile. So does an argument in
+    /// the wrong place under the name that the kernel uses. Your own names are not
+    /// checked, and the manual can differ: the `pathname` of `openat(2)` is
+    /// `filename` in the kernel. See the event's `format` file in tracefs. The list
+    /// of calls describes x86-64.
     ///
     /// Use the name of the system call in `syscalls(2)`. An unknown name fails
     /// to compile. The macro translates the few calls that Linux traces under
@@ -89,6 +100,13 @@ families! {
     syscall_enter => entry::SYSCALL_ENTER;
 
     /// Run when a system call returns. See [`macro@syscall_enter`] for its name.
+    ///
+    /// ```ignore
+    /// #[syscall_exit(execve)]
+    /// fn leave(result: i64) {}
+    /// ```
+    ///
+    /// The one parameter is the result, a negative error number on failure.
     /// Calls that do not return, such as `exit_group`, never run it.
     syscall_exit => entry::SYSCALL_EXIT;
 
@@ -108,26 +126,37 @@ families! {
     tracepoint => entry::TRACEPOINT;
 
     /// Run at a raw tracepoint, before the kernel formats a record.
-    /// The optional target is an event name such as `sys_enter`.
+    /// The optional target is an event name such as `sys_enter`. Parameters
+    /// work as for [`macro@fentry`].
     raw_tp => entry::RAW_TP;
 
     /// Run at a raw tracepoint whose arguments the verifier knows from BTF.
-    /// The optional target is an event name such as `sys_enter`.
+    /// The optional target is an event name such as `sys_enter`. Parameters
+    /// work as for [`macro@fentry`].
     tp_btf => entry::TP_BTF;
 
-    /// Run when a kernel function is entered, with typed arguments.
+    /// Run when a kernel function is entered, with its arguments.
     ///
     /// ```ignore
-    /// #[fentry(tcp_v4_connect)]
-    /// fn connect() {
-    ///     let _ = CALLS.increment(0);
+    /// #[fentry(do_sys_openat2)]
+    /// fn open(dfd: i32, filename: UserPtr<u8>) {
+    ///     let path = filename.read_text::<128>();
     /// }
     /// ```
+    ///
+    /// The parameters are the arguments of the function, matched by position.
+    /// Take as many as you need, starting with the first. Each is an integer,
+    /// a `UserPtr` or a `KernelPtr`. Give an integer the width of its C type, so
+    /// an `int` is an `i32`. A wider type reads undefined upper bits. A struct
+    /// passed by value takes one parameter for every eight bytes. Look the types
+    /// up in the source of the kernel, because nothing compares them.
     ///
     /// Omit the name when the host chooses the function.
     fentry => entry::FENTRY;
 
     /// Run when a kernel function returns, with its arguments and result.
+    /// The result is the parameter after the last argument, so take all of
+    /// them. Give it the width of the function's result, usually `i32`.
     /// The optional target is the function's name, as for [`macro@fentry`].
     fexit => entry::FEXIT;
 

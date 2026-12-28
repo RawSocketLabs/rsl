@@ -44,6 +44,8 @@ def build(test=None, obj=None, *, demo=None, contracts=False):
         examples.extend(["--example", "compile"])
         if not demo:
             examples.extend(["--example", "latency"])
+        if contracts:
+            examples.extend(["--example", "execsnoop"])
     if contracts or demo in ("profile", "pmu"):
         # The guest kernel walks user frame pointers for the CPU profile.
         examples.extend(["--config", 'target.x86_64-unknown-linux-musl.rustflags=["-Cforce-frame-pointers=yes"]'])
@@ -67,6 +69,9 @@ def build(test=None, obj=None, *, demo=None, contracts=False):
         files["latency"] = host["latency"]
         programs = [("latency.o", "rsl-latency-kernel"), ("paired.o", "paired")]
         if contracts:
+            files["execsnoop"] = host["execsnoop"]
+            programs.append(("execsnoop.o", "execsnoop"))
+            programs.append(("arguments.o", "arguments"))
             programs.append(("userspace.o", "userspace"))
             programs.append(("profile.o", "profile"))
             programs.append(("packets.o", "packets"))
