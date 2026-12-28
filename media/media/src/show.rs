@@ -220,8 +220,21 @@ impl fmt::Display for Caveat {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Damaged => f.write_str("damaged: what can't be read of the source is left out"),
+            Self::Wider { before, after } => {
+                f.write_str("wider: ")?;
+                let parts = [(before, "starts", "earlier"), (after, "ends", "later")];
+                let parts = parts.iter().filter(|(by, ..)| !by.is_zero());
+                for (place, (by, what, how)) in parts.enumerate() {
+                    let and = if place > 0 { " and " } else { "" };
+                    write!(f, "{and}{what} {} {how}", Time(**by))?;
+                }
+                f.write_str(" than asked, for pictures that others depend on")
+            }
             Self::LeftOut { track } => {
-                write!(f, "left out: track {track}, which plays nothing then")
+                write!(f, "left out: track {track}, which has nothing to copy then")
+            }
+            Self::StartsLate { track, by } => {
+                write!(f, "starts late: the first {} of track {track} are missing", Time(*by))
             }
             Self::CutShort { track } => {
                 write!(

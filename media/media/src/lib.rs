@@ -52,11 +52,11 @@
 //! # }
 //! ```
 //!
-//! Frames are copied and never coded anew. A cut starts and ends where it was asked for all the same, not at
-//! a keyframe: see [`Source::range`]. What the new file holds without showing it is in [`Plan::hidden`], and
-//! whatever else may surprise is in [`Plan::caveats`]. [`Source::only`] and [`Source::keep`] take some of
-//! the tracks, and [`Source::plan`] alone copies everything. Of Matroska and `WebM` files only whole tracks can
-//! be taken so far, not a range of time.
+//! Frames are copied and never coded anew. A cut of an MP4 or `QuickTime` file starts and ends where it was
+//! asked for all the same, not at a keyframe. One of a Matroska or `WebM` file has to start with a keyframe,
+//! and the plan says how much earlier that is: see [`Source::range`]. What the new file holds without showing
+//! it is in [`Plan::hidden`], and whatever else may surprise is in [`Plan::caveats`]. [`Source::only`] and
+//! [`Source::keep`] take some of the tracks, and [`Source::plan`] alone copies everything.
 //!
 //! # Three levels of detail
 //!

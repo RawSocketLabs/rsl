@@ -115,6 +115,11 @@ pub enum ErrorKind {
     #[error("nothing plays in that time")]
     NothingPlays,
 
+    /// Something may play in that time, but it started before. Sound of a Matroska file is only taken in whole
+    /// blocks.
+    #[error("nothing starts in that time, and blocks of sound are not taken in part")]
+    NothingStarts,
+
     /// That time is too far off to be counted, or something in the file is.
     #[error("a time is too large")]
     TimeRange,
@@ -159,10 +164,6 @@ pub enum ErrorKind {
         Format::WebM => "from WebM, only .webm and .weba can be made yet",
     })]
     OtherFormat(Format),
-
-    /// Only some of the time of a file of this kind was asked for, which can't be taken yet.
-    #[error("a range of time can't be taken from {0} yet")]
-    NoRanges(Format),
 }
 
 /// Why something can't be stored in a file, by the kind of file.

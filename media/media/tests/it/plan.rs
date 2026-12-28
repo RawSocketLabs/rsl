@@ -328,7 +328,7 @@ fn caveats_as_text() {
     movie.extra = atom(*b"udta", &atom(*b"chpl", &[0; 9]));
     let expected = [
         "copies tracks 0 and 2 of source.mp4 from 0:01.000 to its end at 0:02.000",
-        "left out: track 1, which plays nothing then",
+        "left out: track 1, which has nothing to copy then",
         "not enabled: track 2, which players may leave out",
         "outdated: the list of chapters (chpl) is copied and still about the source",
     ];

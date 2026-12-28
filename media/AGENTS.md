@@ -24,8 +24,9 @@ and MP4, describes files of either, and makes new files from parts of them.
 - `media/` (`media`) — the library to use: `media::open` finds out what a file is and describes it the
   same way whichever container it is. It is where files are read and written, and it depends on the crates
   above. A `Selection` says what to take of a `Source`. For MP4, `Splice` works out which packets and edits
-  that is, without I/O. For Matroska, `Remux` goes through the blocks of the file, and can only take whole
-  tracks so far. A `Plan` holds the outcome, prints it and carries it out.
+  that is, without I/O. For Matroska, `Remux` goes through the blocks of the file. For a range of time it
+  does so twice: `Survey` first notes when every block is on, and then decides, without I/O, which to take. A
+  `Plan` holds the outcome, prints it and carries it out.
 - `cli/` (`media-cli`) — the program `rmedia`, a thin layer over `media`. `rmedia inspect` prints a
   `Source`, or JSON from types of its own in `report.rs`. `cut`, `extract` and `remux` print a `Plan` and run
   it. Its README documents every field, and a test holds the examples there to what is printed.
@@ -55,7 +56,8 @@ and MP4, describes files of either, and makes new files from parts of them.
   could be listed.
 - **A cut is made where it was asked for.** The file does not start inside a picture: the picture is stored
   as starting there, because many players get the other wrong. It stays as it was only if another edit shows
-  the part that would be lost. What a new file holds and does not show, and whatever it lacks, is in its
+  the part that would be lost. Matroska can't hide pictures, so there a cut starts with the keyframe before,
+  and the `Plan` says how much earlier that is. What a new file holds and does not show, and whatever it lacks, is in its
   `Plan`.
 - **Parts that are missing in the source play nothing**, so that what comes after them still plays when it
   did.
@@ -80,7 +82,8 @@ to make the same Clusters as a `Writer`.
 `media/tests/it` opens the small clips in `media/tests/clips`, as they are and with a few bytes changed;
 the README there says how they were made. Cuts are tested on files that `movie.rs` builds, whose samples hold
 their own number. A plain player there says which one is on at a time, in the source and in the new file.
-`remux.rs` builds WebM files, and compares the blocks of a copy with those of its source.
+`remux.rs` builds WebM files, and compares the blocks of a copy with those of its source. `ranges.rs` does so
+for cuts of them, with blocks that hold their own number.
 
 Run: `cargo test -p media-types -p media-matroska -p media-isobmff -p media -p media-cli`. To add a clip, or to check the dumps, the
 reader and the writer on real files, with ffmpeg (NVENC), mkvmerge and mkvpropedit installed:
@@ -89,4 +92,5 @@ reader and the writer on real files, with ffmpeg (NVENC), mkvmerge and mkvproped
 media/scripts/corpus.sh "$TMPDIR/clips"        # build the clips and their dumps
 media/scripts/crosscheck.py "$TMPDIR/clips"    # ffprobe, dump, readers, copies and rmedia must agree
 media/scripts/cutcheck.py "$TMPDIR/clips"      # what ffmpeg decodes of a cut must be what it does of the source
+media/scripts/cutcheck_matroska.py "$TMPDIR/clips"    # the same for Matroska and WebM
 ```

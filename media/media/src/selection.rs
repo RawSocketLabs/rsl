@@ -69,6 +69,12 @@ impl Source {
     /// first track if there is no video. If a picture starts from half a millisecond before to a millisecond
     /// after, it is taken to be the one that was meant, because times are often written with three digits.
     /// All other tracks are cut at that same time, to the nearest tick of their own clocks.
+    ///
+    /// A Matroska or `WebM` file has no way to say that pictures are not to be shown. So a new one starts with
+    /// the keyframe before the range, unless one starts there or is still on, and sound and text start then as
+    /// well. It ends later if pictures in the range depend on later ones. [`Caveat::Wider`](crate::Caveat::Wider)
+    /// says by how much. Sound is taken in whole blocks: all that start in the range. A decoder
+    /// may need a little of the sound before that, so the first may be off, for up to 80 milliseconds of Opus.
     pub fn range(&self, range: impl RangeBounds<Duration>) -> Selection<'_> {
         self.all().range(range)
     }
@@ -103,7 +109,8 @@ impl Source {
     /// Plans a copy of the whole file, with its index first and without fragments, so that it can play while
     /// it is still arriving.
     ///
-    /// Of a Matroska or `WebM` file this goes through all blocks, but not the frames in them.
+    /// Of a Matroska or `WebM` file this goes through all blocks, but not the frames in them. For a range of
+    /// time it does so twice.
     ///
     /// # Errors
     /// As for [`Selection::plan`].
@@ -155,7 +162,7 @@ impl<'a> Selection<'a> {
     /// # Errors
     /// If the file is there already, there is nothing to put in it, or it can't be stated what is to be in
     /// it. Or if the source was changed since it was opened. The new file can only be of the same kind as the
-    /// source so far, and no range can be taken of Matroska and `WebM` files.
+    /// source so far.
     pub fn plan(&self, to: impl AsRef<Path>) -> Result<Plan, Error> {
         Plan::new(self, to.as_ref())
     }

@@ -1,6 +1,8 @@
 //! Copies Matroska and `WebM` files, all of them or some of their tracks.
 
+use std::collections::BTreeSet;
 use std::fs;
+use std::time::Duration;
 
 use media::media_matroska::{Event, Id, Reader, Step, WriteError};
 use media::{Caveat, Coverage, ErrorKind, Format, Kind, Plan, Refusal, Selection};
@@ -21,10 +23,10 @@ fn events(file: &[u8]) -> Vec<Event> {
 }
 
 /// One frame of a file: the `TrackUID`, time, duration, whether decoding can start there, and its bytes.
-type Frame = (Option<u64>, Option<i64>, Option<u64>, bool, Vec<u8>);
+pub(crate) type Frame = (Option<u64>, Option<i64>, Option<u64>, bool, Vec<u8>);
 
 /// All frames of a file, in order.
-fn frames(file: &[u8]) -> Vec<Frame> {
+pub(crate) fn frames(file: &[u8]) -> Vec<Frame> {
     let mut uids = Vec::new();
     let mut frames = Vec::new();
     for event in events(file) {
@@ -49,7 +51,7 @@ fn frames(file: &[u8]) -> Vec<Frame> {
 }
 
 /// The elements of a file that are not blocks, by name, without those that say where others are.
-fn others(file: &[u8]) -> Vec<String> {
+pub(crate) fn others(file: &[u8]) -> Vec<String> {
     let others = events(file).into_iter().filter_map(|event| match event {
         Event::Element(element) => Some(element.id),
         _ => None,
@@ -61,7 +63,7 @@ fn others(file: &[u8]) -> Vec<String> {
 
 /// Carries out a plan and gives the new file, which must be what the plan said.
 #[track_caller]
-fn write(plan: &Plan) -> Vec<u8> {
+pub(crate) fn write(plan: &Plan) -> Vec<u8> {
     plan.run().expect("written");
     let planned = plan.result();
     let written = media::open(planned.path()).expect("it opens");
@@ -417,16 +419,6 @@ fn files_that_can_not_be_copied() {
     assert_eq!(frames(&write(&part.expect("planned"))).len(), 1);
 }
 
-#[test]
-fn a_range_of_time_is_refused_so_far() {
-    let folder = Folder::with_clip("talk.mkv");
-    let source = folder.open("talk.mkv");
-    let second = std::time::Duration::from_secs(1);
-    let error = source.range(second..).plan(folder.path("new.mkv"));
-    let kind = error.expect_err("it is refused").kind;
-    assert!(matches!(kind, ErrorKind::NoRanges(Format::Matroska)));
-}
-
 /// Tags can hold pictures, and are only gone through if some tracks are left out.
 #[test]
 fn tags_that_are_too_large_to_go_through() {
@@ -458,6 +450,7 @@ proptest! {
         changes in proptest::collection::vec((any::<prop::sample::Index>(), any::<u8>()), 0..4),
         len in proptest::option::of(any::<prop::sample::Index>()),
         track in proptest::option::of(0..2_u32),
+        range in proptest::option::of((0..2100_u64, 1..2100_u64)),
     ) {
         let mut clip = Clip::load("talk.mkv");
         for (at, byte) in changes {
@@ -476,6 +469,12 @@ proptest! {
             Some(track) => source.keep([track]),
             None => source.keep(source.tracks().iter().map(|track| track.index)),
         };
+        let part = match range {
+            Some((from, length)) => {
+                part.range(Duration::from_millis(from)..Duration::from_millis(from + length))
+            }
+            None => part,
+        };
         let ending = if source.format() == Format::WebM { "new.webm" } else { "new.mkv" };
         let Ok(plan) = part.plan(folder.path(ending)) else {
             return Ok(());
@@ -491,6 +490,22 @@ proptest! {
         if track.is_some() {
             expected.retain(|(uid, ..)| uids.contains(uid));
         }
-        prop_assert_eq!(frames(&new), expected);
+        if range.is_none() {
+            prop_assert_eq!(frames(&new), expected);
+            return Ok(());
+        }
+        // In the same order, and all as much earlier, but for one that is on at the start.
+        let mut expected = expected.into_iter();
+        let mut moved = BTreeSet::new();
+        for (uid, time, _, key, frame) in frames(&new) {
+            let same = expected.find(|old| (old.0, old.3, &old.4) == (uid, key, &frame));
+            let Some((_, old, ..)) = same else {
+                return Err(TestCaseError::fail(format!("{time:?} of {plan}")));
+            };
+            if time != Some(0) {
+                moved.insert(old.zip(time).map(|(old, time)| old - time));
+            }
+        }
+        prop_assert!(moved.len() < 2, "{moved:?}");
     }
 }

@@ -14,7 +14,7 @@ use tempfile::Builder;
 use crate::exact::Exact;
 use crate::input::{Input, Stamp};
 use crate::output::Output;
-use crate::remux::Remux;
+use crate::remux::{Remux, Remuxed};
 use crate::splice::{Splice, Spliced};
 use crate::{Action, Error, ErrorKind, Format, Matroska, Mp4, Selection, Source, Stored};
 
@@ -77,10 +77,31 @@ pub enum Caveat {
     /// [`keep`](Source::keep).
     Damaged,
 
-    /// A track that was asked for shows nothing in the time that was, so it is not in the new file.
+    /// The new file starts earlier or ends later than was asked for, or both, because pictures in that time
+    /// depend on others that are not in it. Only an MP4 or `QuickTime` file can hide those instead.
+    Wider {
+        /// How much earlier it starts.
+        before: Duration,
+
+        /// How much later it ends.
+        after: Duration,
+    },
+
+    /// A track that was asked for has nothing to copy in the time that was, or only pictures that need others
+    /// from before, so it is not in the new file.
     LeftOut {
         /// The track.
         track: u32,
+    },
+
+    /// A track of a new Matroska file starts later than it should: with the next keyframe, if another track
+    /// decided where the file starts, or with the next block of sound, if those are long and say how long.
+    StartsLate {
+        /// The track.
+        track: u32,
+
+        /// How much of it is missing.
+        by: Duration,
     },
 
     /// The source ends before the last frames of a track, which are not in the new file.
@@ -89,8 +110,9 @@ pub enum Caveat {
         track: u32,
     },
 
-    /// There is no keyframe before the cut, or none is marked. All frames from the first on were copied, and
-    /// the first may still not be decoded right.
+    /// There is no keyframe before the cut, or none is marked. All frames from the first on were copied, or
+    /// from the start of the cut if another track of a Matroska file decided that. The first may still not be
+    /// decoded right.
     NoKeyframe {
         /// The track.
         track: u32,
@@ -299,15 +321,18 @@ impl Plan {
         to: &Path,
     ) -> Result<Self, ErrorKind> {
         let source = selection.source();
-        if selection.range.is_some() {
-            return Err(ErrorKind::NoRanges(source.format()));
-        }
         let tracks = selection.indices()?;
         let open = || Source::reopen(source.path(), source.stamp());
-        let made = Remux::run(source, stored, &tracks, open()?);
+        let made = Remux::run(source, stored, tracks, selection.range, open()?);
         // If the source was changed meanwhile, that explains whatever went wrong.
         let file = open()?;
-        let (output, caveats) = made?;
+        let Remuxed {
+            output,
+            tracks,
+            range,
+            to_end,
+            caveats,
+        } = made?;
         let result = Source::read(to, Input::planned(&output, file)?, None)?;
         Ok(Self {
             from: source.path().into(),
@@ -316,8 +341,8 @@ impl Plan {
             result,
             tracks,
             of_tracks: source.tracks().len(),
-            range: None,
-            to_end: false,
+            range,
+            to_end,
             hidden: Vec::new(),
             caveats,
         })
@@ -371,7 +396,8 @@ impl Plan {
     }
 
     /// What is in it and is not shown, for each track that has something. That can be so without a cut, as
-    /// with the silence that most sound starts with. Nothing is said of Matroska and `WebM` files yet.
+    /// with the silence that most sound starts with. Nothing is said of Matroska and `WebM` files, where a cut
+    /// hides nothing: see [`Caveat::Wider`].
     #[must_use]
     pub fn hidden(&self) -> &[Hidden] {
         &self.hidden
