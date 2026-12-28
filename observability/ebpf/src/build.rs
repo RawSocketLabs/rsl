@@ -29,6 +29,37 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
+/// Instruction set of BPF, which decides on the oldest kernel that can run
+/// the object. LLVM's own choice is used without one, [`Cpu::V3`] today.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Cpu {
+    /// The first instructions, for any kernel.
+    V1,
+
+    /// More comparisons, since Linux 4.14.
+    V2,
+
+    /// Comparisons of 32 bits and atomics that return a value, since
+    /// Linux 5.12.
+    V3,
+
+    /// Signed division, loads that extend the sign and long jumps, since
+    /// Linux 6.6. An `Acquire` load and a `Release` store need Linux 6.15,
+    /// and the jump table that a long `match` can become needs Linux 6.19.
+    V4,
+}
+
+impl Cpu {
+    fn argument(self) -> &'static str {
+        match self {
+            Self::V1 => "-mcpu=v1",
+            Self::V2 => "-mcpu=v2",
+            Self::V3 => "-mcpu=v3",
+            Self::V4 => "-mcpu=v4",
+        }
+    }
+}
+
 fn invalid(reason: &'static str) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidInput, reason)
 }
@@ -79,17 +110,44 @@ fn watch(root: &Path, out: &Path, mut emit: impl Write) -> io::Result<()> {
 /// Rejects invalid Cargo environment variables, names and source paths.
 /// See [`compile`] for compiler and artifact errors.
 pub fn kernel<P: AsRef<Path>>(directory: P, binary: &str, toolchain: &str) -> io::Result<PathBuf> {
+    build(directory.as_ref(), binary, toolchain, None)
+}
+
+/// Like [`kernel`], with instructions that only newer kernels have.
+///
+/// ```no_run
+/// use rsl_ebpf::build::{Cpu, kernel_for};
+///
+/// # fn main() -> std::io::Result<()> {
+/// kernel_for(Cpu::V4, "../kernel", "observer", "nightly-2026-06-17")?;
+/// # Ok(())
+/// # }
+/// ```
+///
+/// # Errors
+///
+/// Those of [`kernel`].
+pub fn kernel_for<P: AsRef<Path>>(
+    cpu: Cpu,
+    directory: P,
+    binary: &str,
+    toolchain: &str,
+) -> io::Result<PathBuf> {
+    build(directory.as_ref(), binary, toolchain, Some(cpu))
+}
+
+fn build(root: &Path, binary: &str, toolchain: &str, cpu: Option<Cpu>) -> io::Result<PathBuf> {
     let endian = env::var("CARGO_CFG_TARGET_ENDIAN")
         .map_err(|_| invalid("missing CARGO_CFG_TARGET_ENDIAN"))?;
     let out = PathBuf::from(env::var_os("OUT_DIR").ok_or_else(|| invalid("missing OUT_DIR"))?)
         .canonicalize()?;
-    let root = directory.as_ref().canonicalize()?;
+    let root = root.canonicalize()?;
     watch(&root, &out, io::stdout().lock())?;
     writeln!(
         io::stdout().lock(),
         "cargo:rerun-if-env-changed=RSL_BPF_LLC"
     )?;
-    compile(root, binary, toolchain, &endian, out)
+    emit(&root, binary, toolchain, &endian, &out, cpu)
 }
 
 /// Publish bindings next to the object returned by [`kernel`]. For
@@ -218,10 +276,39 @@ pub fn compile(
     endian: &str,
     output: impl AsRef<Path>,
 ) -> io::Result<PathBuf> {
+    let (directory, output) = (directory.as_ref(), output.as_ref());
+    emit(directory, binary, toolchain, endian, output, None)
+}
+
+/// Like [`compile`], with instructions that only newer kernels have.
+///
+/// # Errors
+///
+/// Those of [`compile`].
+pub fn compile_for(
+    cpu: Cpu,
+    directory: impl AsRef<Path>,
+    binary: &str,
+    toolchain: &str,
+    endian: &str,
+    output: impl AsRef<Path>,
+) -> io::Result<PathBuf> {
+    let (directory, output) = (directory.as_ref(), output.as_ref());
+    emit(directory, binary, toolchain, endian, output, Some(cpu))
+}
+
+fn emit(
+    directory: &Path,
+    binary: &str,
+    toolchain: &str,
+    endian: &str,
+    output: &Path,
+    cpu: Option<Cpu>,
+) -> io::Result<PathBuf> {
     validate(binary)?;
     let target = target(endian)?;
-    fs::create_dir_all(&output)?;
-    let out = output.as_ref().canonicalize()?;
+    fs::create_dir_all(output)?;
+    let out = output.canonicalize()?;
     let files = Artifacts::new(&out)?;
     let mut emit = std::ffi::OsString::from("--emit=llvm-bc=");
     emit.push(&files.bitcode);
@@ -265,9 +352,13 @@ pub fn compile(
             "building {binary} for {target} failed with {status}"
         )));
     }
+
+    // By default llc adds the address of a jump table to each entry, which
+    // Linux refuses. Clang chooses the static model too.
     let llc = env::var_os("RSL_BPF_LLC").unwrap_or_else(|| "llc".into());
     let status = Command::new(&llc)
-        .args(["-filetype=obj", "-o"])
+        .args(cpu.map(Cpu::argument))
+        .args(["-relocation-model=static", "-filetype=obj", "-o"])
         .arg(&files.object)
         .arg(&files.bitcode)
         .status()

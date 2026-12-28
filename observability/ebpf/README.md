@@ -211,11 +211,16 @@ and pass `bytes` directly to `Image::parse`. The host example also uses
 `libc` for explicit syscalls. Its separate-file form lets the same observer
 exercise both producers without recompilation.
 
+`build::kernel_for` does the same for an instruction set of your choice.
+[Newer instructions](guide/first-program.md#use-newer-instructions) need a
+newer kernel.
+
 ### Compile without a host crate
 
 [The compiler example](examples/compile.rs) calls `build::compile` directly.
 Use this to prepare an object on a build machine without QEMU or a musl
-target. Change `little` to `big` for a big-endian observer. The object and
+target. Change `little` to `big` for a big-endian observer, and add `v4` at
+the end for the newest instructions. The object and
 the reusable compilation cache go into the output directory.
 
 ```sh

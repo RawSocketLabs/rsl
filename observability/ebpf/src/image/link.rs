@@ -1,7 +1,7 @@
 //! Link native-order BPF instructions. LLVM uses REL (in-place addends).
 //! See <https://docs.kernel.org/bpf/llvm_reloc.html> and RFC 9669 section 3.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, btree_map};
 use std::num::NonZeroU32;
 use std::sync::Arc;
 
@@ -13,6 +13,23 @@ use super::declarations::{Address, Parts};
 use super::kernel::{Item, Kernel, Lacking};
 use super::relocate::{CoreRelocation, Patched, Patches};
 use super::{Elf, Entry, Error};
+
+/// Opcode of the instruction that loads 64 bits and takes two slots.
+const WIDE: u8 = 0x18;
+
+/// Linux accepts no program that uses more maps, and each table is one.
+const MAX_TABLES: usize = 64;
+
+/// Where the instructions of one `match` or `switch` continue. Linux takes
+/// such a table as a map that belongs to a single loaded program.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct JumpTable {
+    /// Instructions that load the address of the table.
+    pub sites: Vec<u32>,
+
+    /// Index of the instruction for each case.
+    pub targets: Vec<u32>,
+}
 
 /// One entry followed by its reachable functions, each present once.
 /// Map descriptor immediates remain zero until the loader owns the maps.
@@ -36,6 +53,9 @@ pub struct Program {
 
     /// Instruction index and module of each address of a module's variable.
     variables: Vec<(u32, NonZeroU32)>,
+
+    /// Tables keyed by their offset in the section of the object.
+    tables: BTreeMap<u32, JumpTable>,
 
     /// CO-RE results in the final instruction coordinate system.
     core: Vec<CoreRelocation>,
@@ -73,6 +93,12 @@ impl Program {
         &self.variables
     }
 
+    /// Tables for the indirect jumps of this program. The immediates at
+    /// their sites remain zero until the loader makes the maps.
+    pub fn jump_tables(&self) -> impl ExactSizeIterator<Item = &JumpTable> {
+        self.tables.values()
+    }
+
     /// Position of a module in the table that calls refer to.
     fn module(&mut self, module: Option<NonZeroU32>) -> Result<i16, Error> {
         let Some(module) = module else {
@@ -97,6 +123,7 @@ impl Program {
         at: usize,
         target: &Target,
         positions: &BTreeMap<Address, usize>,
+        remaining: &mut usize,
     ) -> Result<(), Error> {
         let slot = &mut self.bytes[at..];
         let (source, immediate) = match target {
@@ -126,7 +153,7 @@ impl Program {
                 (3, type_id(*item)?)
             }
             Target::Function(dest) => {
-                let callback = slot[0] == 0x18;
+                let callback = slot[0] == WIDE;
                 let delta = i32::try_from(positions[dest] / 8)
                     .map_err(|_| Error::Limit("call destination"))?
                     - i32::try_from(at / 8).map_err(|_| Error::Limit("call site"))?
@@ -138,10 +165,42 @@ impl Program {
                 slot[12..16].copy_from_slice(&value.unwrap_or(0).to_ne_bytes());
                 (if value.is_some() { 2 } else { 1 }, 0)
             }
+            Target::Table(table) => {
+                self.jump(slot_index(at)?, table, positions, remaining)?;
+                (2, 0)
+            }
         };
         let slot = &mut self.bytes[at..];
         set_src(&mut slot[1], source);
         slot[4..8].copy_from_slice(&immediate.to_ne_bytes());
+        Ok(())
+    }
+
+    /// Note a use of a table, and place its targets at the first one.
+    fn jump(
+        &mut self,
+        site: u32,
+        table: &Table,
+        positions: &BTreeMap<Address, usize>,
+        remaining: &mut usize,
+    ) -> Result<(), Error> {
+        if let Some(known) = self.tables.get_mut(&table.start) {
+            known.sites.push(site);
+            return Ok(());
+        }
+        if self.tables.len() == MAX_TABLES {
+            return Err(Error::Limit("jump tables per program"));
+        }
+        *remaining = remaining
+            .checked_sub(table.targets.len() * 8)
+            .ok_or(Error::Limit("linked bytes"))?;
+        let function = slot_index(positions[&table.function])?;
+        let targets = table.targets.iter().map(|target| function + target);
+        let placed = JumpTable {
+            sites: vec![site],
+            targets: targets.collect(),
+        };
+        self.tables.insert(table.start, placed);
         Ok(())
     }
 
@@ -153,6 +212,42 @@ impl Program {
     }
 }
 
+/// A jump table before its function has a place in a program.
+struct Table {
+    /// Offset in the section of tables.
+    start: u32,
+
+    /// The only function that jumps through it.
+    function: Address,
+
+    /// Instruction indexes in this function.
+    targets: Vec<u32>,
+}
+
+impl Table {
+    /// Linux wants every jump to stay in its function, and to reach the
+    /// first half of an instruction that takes two slots.
+    fn read(bytes: &[u8], start: u32, function: Address, body: &[u8]) -> Result<Self, Error> {
+        let first = |slot: usize| slot == 0 || body[(slot - 1) * 8] != WIDE;
+        let target = |value: &[u8]| {
+            u64::from_ne_bytes(value.try_into().expect("eight bytes"))
+                .checked_sub(u64::from(function.1))
+                .filter(|&offset| offset < body.len() as u64 && offset % 8 == 0)
+                .and_then(|offset| u32::try_from(offset / 8).ok())
+                .filter(|&slot| first(slot as usize))
+                .ok_or(Error::Invalid("jump out of the function"))
+        };
+        Ok(Self {
+            start,
+            function,
+            targets: bytes
+                .chunks_exact(8)
+                .map(target)
+                .collect::<Result<_, _>>()?,
+        })
+    }
+}
+
 /// Destination of a reference embedded in code.
 enum Target {
     /// An ordinary call or a callback address.
@@ -160,6 +255,9 @@ enum Target {
 
     /// A descriptor, optionally with a data byte offset.
     Map(Arc<str>, Option<u32>),
+
+    /// The table of an indirect jump.
+    Table(Arc<Table>),
 
     /// A function of the kernel, unless it has none of that name and the
     /// program checks for it.
@@ -328,11 +426,31 @@ struct Scope<'a, 'data> {
     /// Map names, shared by all references.
     names: BTreeMap<&'a str, Arc<str>>,
 
+    /// Tables read so far, by their offset.
+    tables: BTreeMap<u32, Arc<Table>>,
+
     /// Things of the kernel.
     externals: Externals<'a>,
 
     /// References that the object may still have.
     remaining: usize,
+}
+
+impl Scope<'_, '_> {
+    /// The table at this address, for a jump in the function at `base`.
+    fn table(&mut self, address: Address, base: Address, body: &[u8]) -> Result<Target, Error> {
+        let table = match self.tables.entry(address.1) {
+            btree_map::Entry::Occupied(known) => known.into_mut(),
+            btree_map::Entry::Vacant(place) => {
+                let bytes = self.parts.tables[&address];
+                place.insert(Arc::new(Table::read(bytes, address.1, base, body)?))
+            }
+        };
+        if table.function != base {
+            return Err(Error::Invalid("jump table of another function"));
+        }
+        Ok(Target::Table(table.clone()))
+    }
 }
 
 /// Decode once, including intra-section calls already resolved by LLVM.
@@ -354,7 +472,7 @@ fn decode(
         );
         let imm = i64::from(i32::from_ne_bytes(slot[4..].try_into().expect("immediate")));
         let source = src(slot[1]);
-        let wide = slot[0] == 0x18;
+        let wide = slot[0] == WIDE;
         if wide && body.get(at + 8..at + 12) != Some(&[0; 4]) {
             return Err(Error::Invalid("truncated or invalid wide instruction"));
         }
@@ -369,7 +487,7 @@ fn decode(
                 (0x85, Some((10, Symbol::External(name)))) if source == 1 && imm == -1 => {
                     Some(scope.externals.function(name)?)
                 }
-                (0x18, Some((1, Symbol::External(name))))
+                (WIDE, Some((1, Symbol::External(name))))
                     if source == 0 && imm == 0 && body[at + 12..at + 16] == [0; 4] =>
                 {
                     Some(scope.externals.variable(name)?)
@@ -380,7 +498,7 @@ fn decode(
                 (0x85, None) if source == 1 => {
                     Some(Target::Function(adjusted(site, (imm + 1) * 8)?))
                 }
-                (0x18, Some((1, Symbol::Defined(target))))
+                (WIDE, Some((1, Symbol::Defined(target))))
                     if source == 0 && body[at + 12..at + 16] == [0; 4] =>
                 {
                     let addr = adjusted(target, imm)?;
@@ -391,6 +509,8 @@ fn decode(
                         Some(Target::Map(scope.names[name].clone(), Some(addr.1)))
                     } else if let Some(name) = parts.maps.get(&addr) {
                         Some(Target::Map(scope.names[name].clone(), None))
+                    } else if parts.tables.contains_key(&addr) {
+                        Some(scope.table(addr, base, body)?)
                     } else if parts.functions.contains_key(&addr) {
                         Some(Target::Function(addr))
                     } else {
@@ -403,7 +523,7 @@ fn decode(
                         slot[0]
                     )));
                 }
-                (0x18 | 0x85, None) if source != 0 => {
+                (WIDE | 0x85, None) if source != 0 => {
                     return Err(Error::Invalid("unresolved pseudo instruction"));
                 }
                 _ => None,
@@ -445,6 +565,7 @@ pub(super) fn link(
     let mut scope = Scope {
         parts,
         names,
+        tables: BTreeMap::new(),
         externals,
         remaining: 262_144,
     };
@@ -466,6 +587,7 @@ pub(super) fn link(
             functions: Vec::new(),
             modules: Vec::new(),
             variables: Vec::new(),
+            tables: BTreeMap::new(),
             core: Vec::new(),
         };
         let mut order = Vec::new();
@@ -501,7 +623,7 @@ pub(super) fn link(
         for start in order {
             for (offset, target) in &graph[&start] {
                 let at = positions[&start] + offset;
-                program.connect(at, target, &positions)?;
+                program.connect(at, target, &positions, &mut remaining)?;
             }
         }
         result.insert(name.into(), Arc::new(program));

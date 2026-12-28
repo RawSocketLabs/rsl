@@ -9,10 +9,11 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 use std::{io, iter};
 
-use crate::image::{self, Entry, Place, ProgramSection};
+use crate::image::{self, Entry, JumpTable, Map, MapSection, Place, ProgramSection};
 use crate::loader::{Object, Resources};
+use crate::maps::Layout;
 use crate::sys::{self, link, types};
-use crate::uapi::{LinkType, ProgramType};
+use crate::uapi::{LinkType, MapType, ProgramType};
 
 mod device;
 pub use device::InfraredLink;
@@ -97,6 +98,16 @@ pub enum ProgramError {
     /// BTF function or tracepoint resolution failed.
     #[error("resolving kernel target: {0}")]
     Btf(#[from] btf::Error),
+
+    /// Linux refused a jump table. Versions before 6.19 do not have them.
+    #[error("making a jump table of {name}, known since Linux 6.19: {source}")]
+    JumpTable {
+        /// ELF program name.
+        name: String,
+
+        /// Linux error.
+        source: io::Error,
+    },
 
     /// The kernel declined the program or its metadata.
     #[error("verifying {name}: {source}")]
@@ -254,6 +265,20 @@ impl Program {
             bytes[at..at + 4].copy_from_slice(&raw.to_ne_bytes());
         }
 
+        // A table serves one loaded program, which keeps it alive.
+        let mut tables = Vec::new();
+        for table in self.code.jump_tables() {
+            let map = jump_table(table, token).map_err(|source| ProgramError::JumpTable {
+                name: self.name.clone(),
+                source,
+            })?;
+            for &site in &table.sites {
+                let at = site as usize * 8 + 4;
+                bytes[at..at + 4].copy_from_slice(&map.as_raw_fd().to_ne_bytes());
+            }
+            tables.push(map);
+        }
+
         // The kernel needs descriptors of the modules only during the call.
         let mut owners = BTreeMap::new();
         let variables = self.code.module_variables();
@@ -290,6 +315,28 @@ impl Program {
         self.loaded = Some((ProgramFd(fd), target));
         Ok(())
     }
+}
+
+/// Make the map of a table. Linux only takes one that no longer changes.
+fn jump_table(table: &JumpTable, token: Option<BorrowedFd<'_>>) -> io::Result<OwnedFd> {
+    let layout = Layout {
+        kind: MapType::InsnArray.number(),
+        key_size: 4,
+        value_size: 16,
+        max_entries: u32::try_from(table.targets.len()).map_err(io::Error::other)?,
+        flags: 0,
+    };
+    let declaration = Map::new(layout, MapSection::Rodata);
+    let map = sys::create("jump_table", &declaration, None, None, token)?;
+    for (index, target) in (0u32..).zip(&table.targets) {
+        let mut value = [0; 16];
+        value[..4].copy_from_slice(&target.to_ne_bytes());
+
+        // SAFETY: this map has keys of 4 bytes and values of 16.
+        unsafe { sys::update(map.as_fd(), &index.to_ne_bytes(), &value, 0)? };
+    }
+    sys::freeze(map.as_fd())?;
+    Ok(map)
 }
 
 /// File-descriptor-backed kernel attachment. Closing the final reference

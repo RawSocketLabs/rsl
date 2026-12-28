@@ -344,7 +344,7 @@ fn a_structure_attaches_its_functions_together() {
 #[test]
 fn records_that_overlap_are_refused_before_they_are_read() {
     let record = b"\x03ops\x03\x01a\x05\0\x03ops";
-    let same = "duplicate address of a record";
+    let same = "duplicate address of a map, function, table or record";
     let overlap = "overlapping maps, functions or structures";
     for (name, start, refused) in [
         (".struct_ops.rsl", 0, same),

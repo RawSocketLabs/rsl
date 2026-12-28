@@ -20,7 +20,7 @@ mod structure;
 #[cfg(any(feature = "loader", test))]
 mod value;
 
-pub use link::Program;
+pub use link::{JumpTable, Program};
 use object::read::elf::ElfFile64 as Elf;
 pub use relocate::{CoreKind, CoreRelocation};
 pub use section::{Entry, Place, ProgramSection};

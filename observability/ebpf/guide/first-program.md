@@ -143,4 +143,30 @@ cargo +nightly-2026-06-17 clippy --manifest-path "$APP/kernel/Cargo.toml" \
   --locked --release -Z build-std=core --target bpfel-unknown-none -- -D warnings
 ```
 
+## Use newer instructions
+
+LLVM uses instructions that every kernel since Linux 5.12 knows. If all your
+targets are newer, ask for more in the build script:
+
+```rust,no_run
+use rsl_ebpf::build::{Cpu, kernel_for};
+
+fn main() -> std::io::Result<()> {
+    kernel_for(Cpu::V4, "kernel", "count", "nightly-2026-06-17")?;
+    Ok(())
+}
+```
+
+| With `Cpu::V4` you can write | Needs |
+|---|---|
+| `a / b` and `a % b` for signed numbers | Linux 6.6 |
+| `load(Ordering::Acquire)` and `store(…, Ordering::Release)` for an atomic | Linux 6.15 |
+| A `match` with many cases that jumps directly to the right one | Linux 6.19 |
+
+You do not ask for the last one. LLVM makes such a jump table from about
+13 cases, so a long `match` alone can raise the oldest kernel that
+accepts the program. `jump_tables()` of a bound program in
+`Prepared::programs` shows the tables. The loader creates the map that
+Linux wants for each.
+
 [Previous · Replay](README.md) · [Next · Choose a hook](hooks.md) · [Glossary](terms.md)

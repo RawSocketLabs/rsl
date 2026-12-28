@@ -75,9 +75,10 @@ def build(test=None, obj=None, *, demo=None, contracts=False):
             programs.append(("userspace.o", "userspace"))
             programs.append(("profile.o", "profile"))
             programs.append(("packets.o", "packets"))
-            programs.extend((f"{name}.o", name) for name in ("functions", "groups", "network", "helpers", "maps", "kernel", "structures", "replace", "timers", "objects", "dynptrs", "arenas", "inspect", "token"))
+            programs.extend((f"{name}.o", name) for name in ("functions", "groups", "network", "helpers", "maps", "kernel", "structures", "replace", "timers", "objects", "dynptrs", "arenas", "inspect", "token", "jumps"))
     for name, target in programs:
-        subprocess.run([host["compile"], KERNEL_CRATE, target, NIGHTLY, "little", output],
+        cpu = ["v4"] if target == "jumps" else []
+        subprocess.run([host["compile"], KERNEL_CRATE, target, NIGHTLY, "little", output, *cpu],
                        cwd=ROOT, stdout=subprocess.DEVNULL, check=True)
         files[name] = output / target
     return files
@@ -229,7 +230,7 @@ def optional_modules(args):
     """Modules of the running kernel that some checks need and skip without."""
     if args.test or args.observer_only or args.bench or args.packet_bench or args.check:
         return []
-    if args.demo not in (None, "functions", "network", "helpers", "maps", "kernel", "structures", "replace", "timers", "objects", "dynptrs", "arenas", "inspect", "token"):
+    if args.demo not in (None, "functions", "network", "helpers", "maps", "kernel", "structures", "replace", "timers", "objects", "dynptrs", "arenas", "inspect", "token", "jumps"):
         return []
     kernel = Path("/usr/lib/modules") / platform.release() / "kernel"
     names = ("drivers/media/rc/rc-loopback", "drivers/net/veth", "net/ipv4/netfilter/nf_defrag_ipv4",
@@ -284,6 +285,8 @@ def main():
                        help="find what is loaded, see where it runs and read what it wrote")
     modes.add_argument("--tokens", dest="demo", action="store_const", const="token",
                        help="load programs in a user namespace with the permission of the host")
+    modes.add_argument("--jumps", dest="demo", action="store_const", const="jumps",
+                       help="use jump tables and the other newest instructions")
     parser.add_argument("--module", type=Path, action="append",
                         help="trusted .ko or .ko.xz file of the guest kernel to load first, repeat in order. "
                              "The default kernel brings the ones that the checks use, except for --xdp-driver")

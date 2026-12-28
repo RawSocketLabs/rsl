@@ -17,6 +17,8 @@ mod helpers;
 #[cfg(target_arch = "x86_64")]
 mod inspect;
 #[cfg(target_arch = "x86_64")]
+mod jumps;
+#[cfg(target_arch = "x86_64")]
 mod kernel;
 mod ledger;
 mod maps;
@@ -138,6 +140,7 @@ fn run() -> Result<()> {
         ("/arenas.o", arenas::run),
         ("/inspect.o", inspect::run),
         ("/token.o", tokens::run),
+        ("/jumps.o", jumps::run),
     ] {
         if Path::new(object).try_exists()? {
             run()?;

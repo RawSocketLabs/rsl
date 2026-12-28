@@ -18,6 +18,7 @@ not proven yet.
 | `Image::bind_for` | Bind with a supplied target BTF, applying CO-RE queries before loading | The plan owns the patched instructions and per-entry relocation reports. The target BTF may be dropped. |
 | `Image::bind_with` | The same for a kernel and some of its modules | The plan holds the kernel's object IDs of the modules, so it is for the machine that has them loaded. |
 | `Prepared::load` | Load required BTF, create or open maps, initialize data, freeze read-only maps and publish requested pins | Returns an owned `Object`. No program runs yet. |
+| `image::Program::jump_tables` | Show where a long `match` jumps to, for objects built with `Cpu::V4` | Loading makes one frozen map for each table. Linux keeps it with the program. Needs Linux 6.19. |
 | `Hook::load` | Submit one entry and its reachable functions to the verifier | A `ProgramFd` can populate a tail-call table without attaching a hook. |
 | `Hook::attach` | Attach a previously verified entry to the selected event or target | A `Link` holds the attachment. A pin counts as another reference. |
 | `Token::create`, `Prepared::token` | Load with the permissions of a BPF file system, in a user namespace | The object keeps the token for programs and maps that come later. Linux ignores it for what it does not permit. |

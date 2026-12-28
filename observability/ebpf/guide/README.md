@@ -109,6 +109,7 @@ to [your first observer](first-program.md).
 | Lists in memory that programs and the host share | `uv run --no-project python observability/ebpf/guest.py --arenas` |
 | What is loaded, where it runs and what it wrote | `uv run --no-project python observability/ebpf/guest.py --inspect` |
 | Loading in a container with a token | `uv run --no-project python observability/ebpf/guest.py --tokens` |
+| The instruction set or a long `match` | `uv run --no-project python observability/ebpf/guest.py --jumps` |
 | Driver-mode XDP | [Run the TAP test](packets.md#check-driver-mode) |
 | Event accounting | `uv run --no-project python observability/ebpf/guest.py --observer-only` |
 | Verifier, loading, pinning or restart behavior | [Full guest tests](../README.md#linux-integration-tests) |

@@ -43,6 +43,10 @@ pub(super) struct Parts<'a> {
     /// Global data maps addressed by section and arbitrary byte offset.
     pub data: BTreeMap<usize, &'a str>,
 
+    /// Jump tables by address. Each value is a byte offset in the section
+    /// of the function that jumps.
+    pub tables: BTreeMap<Address, &'a [u8]>,
+
     /// Initialized data images keyed by section name.
     pub initial: BTreeMap<String, Cow<'a, [u8]>>,
 
@@ -503,6 +507,36 @@ fn check_overlap(extents: &BTreeMap<Address, u32>) -> Result<(), Error> {
     Ok(())
 }
 
+fn insert_table<'a>(
+    tables: &mut BTreeMap<Address, &'a [u8]>,
+    address: Address,
+    bytes: &'a [u8],
+) -> Result<(), Error> {
+    if bytes.is_empty() || bytes.len() % 8 != 0 || address.1 % 8 != 0 {
+        return Err(Error::Invalid("jump table alignment or size"));
+    }
+
+    // The caller refuses a second symbol at the same place.
+    tables.insert(address, bytes);
+    Ok(())
+}
+
+fn insert_entry<'a>(
+    parts: &mut Parts<'a>,
+    name: &'a str,
+    address: Address,
+    kind: Entry,
+) -> Result<(), Error> {
+    if parts.entries.len() >= 1024 {
+        return Err(Error::Limit("entry count"));
+    }
+    if parts.entries.insert(name, address).is_some() {
+        return Err(Error::Ambiguous(name.into()));
+    }
+    parts.inventory.programs.insert(name.into(), kind);
+    Ok(())
+}
+
 fn read_symbols<'a>(
     elf: &Elf<'a>,
     parts: &mut Parts<'a>,
@@ -536,10 +570,7 @@ fn read_symbols<'a>(
                 structure::SECTION | fields::SECTION => {
                     let bytes = contents(section.data()?, start, end)?;
                     records.push((section_name, name, bytes));
-                    if extents.insert(address, end).is_some() {
-                        return Err(Error::Invalid("duplicate address of a record"));
-                    }
-                    continue;
+                    None
                 }
                 "maps" => {
                     let bytes = contents(section.data()?, start, end)?;
@@ -547,7 +578,7 @@ fn read_symbols<'a>(
                     if undescribed {
                         parts.undescribed.push(name);
                     }
-                    map
+                    Some(map)
                 }
                 ".maps" => {
                     let (map, width) = typed
@@ -556,12 +587,19 @@ fn read_symbols<'a>(
                     if width != size {
                         return Err(Error::Bounds(name.into()));
                     }
-                    map
+                    Some(map)
+                }
+                ".jumptables" => {
+                    let bytes = contents(section.data()?, start, end)?;
+                    insert_table(&mut parts.tables, address, bytes)?;
+                    None
                 }
                 _ => continue,
             };
-            parts.maps.insert(address, name);
-            insert_map(&mut parts.inventory, name, &map)?;
+            if let Some(map) = map {
+                parts.maps.insert(address, name);
+                insert_map(&mut parts.inventory, name, &map)?;
+            }
         } else {
             let entry = code
                 .get(&id)
@@ -575,17 +613,13 @@ fn read_symbols<'a>(
                 if name.is_empty() || !symbol.is_global() {
                     return Err(Error::Invalid("entry symbol"));
                 }
-                if parts.entries.len() >= 1024 {
-                    return Err(Error::Limit("entry count"));
-                }
-                if parts.entries.insert(name, address).is_some() {
-                    return Err(Error::Ambiguous(name.into()));
-                }
-                parts.inventory.programs.insert(name.into(), kind);
+                insert_entry(parts, name, address, kind)?;
             }
         }
         if extents.insert(address, end).is_some() {
-            return Err(Error::Invalid("duplicate map or function address"));
+            return Err(Error::Invalid(
+                "duplicate address of a map, function, table or record",
+            ));
         }
     }
     if !typed.is_empty() {
