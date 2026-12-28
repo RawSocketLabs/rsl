@@ -11,7 +11,7 @@ use media_wav::Signature;
 use crate::origin::Origin;
 use crate::{
     Caveat, Codec, Conversion, Coverage, Format, FrameRate, Hidden, Length, Moment, Note, Picture,
-    Plan, Setup, Sound, Source, Stored, Track,
+    Plan, Setup, Sound, Source, Stored, Thumbnail, Track,
 };
 
 /// Things to list one by one, damaged or not read. What is beyond that is only counted.
@@ -162,6 +162,29 @@ impl<To> fmt::Display for Conversion<To> {
         Track::write_rows(slice::from_ref(self.track()), f)?;
         f.write_str("converts ")?;
         self.from.write_range(self.range(), self.to_end, f)?;
+        Caveat::write_all(self.caveats(), f)
+    }
+}
+
+impl<To> fmt::Display for Thumbnail<To> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let name = self.new.name().to_string_lossy();
+        let (width, height) = (self.width(), self.height());
+        let bytes = Bytes(self.bytes().len() as u64);
+        writeln!(
+            f,
+            "{}  {}  {width}x{height}  {bytes}",
+            Plain(&name),
+            self.image()
+        )?;
+        let from = self.from.name().to_string_lossy();
+        write!(f, "shows {} at {}", Plain(&from), Time(self.at()))?;
+        match self.instead_of() {
+            Some(asked) if self.at() > asked => f.write_str(", its first keyframe")?,
+            Some(asked) => write!(f, ", the last keyframe before {}", Time(asked))?,
+            None => {}
+        }
+        writeln!(f)?;
         Caveat::write_all(self.caveats(), f)
     }
 }
@@ -353,6 +376,37 @@ impl fmt::Display for Caveat {
                 write!(
                     f,
                     "cut short: the last frames of track {track} are missing or damaged in the source"
+                )
+            }
+            Self::MissingPicture { track } => write!(
+                f,
+                "missing picture: the one at that time is missing in track {track}, and this is another"
+            ),
+            Self::Uncropped { track } => write!(
+                f,
+                "not cropped: track {track} has edges that are not to be shown, but not for a picture of this size"
+            ),
+            Self::DamagedPicture { track } => write!(
+                f,
+                "damaged picture: what is missing of it in track {track} is gray"
+            ),
+            Self::ColorsAssumed {
+                track,
+                primaries,
+                matrix,
+            } => {
+                let (unsaid, number) = match matrix {
+                    Some(number) => ("how they are stored", Some(*number)),
+                    None => ("which red, green and blue they are made of", *primaries),
+                };
+                let usual = if number == Some(1) {
+                    "high definition (BT.709)"
+                } else {
+                    "standard definition (BT.601)"
+                };
+                write!(
+                    f,
+                    "colors assumed: track {track} does not say {unsaid}, and they are read as those of {usual}"
                 )
             }
             Self::NoEnd { track } => write!(
@@ -572,7 +626,7 @@ impl fmt::Display for Time {
 }
 
 /// A size in the largest unit that fits, in steps of 1000.
-struct Bytes(u64);
+pub(crate) struct Bytes(pub(crate) u64);
 
 impl fmt::Display for Bytes {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {

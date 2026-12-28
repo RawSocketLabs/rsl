@@ -21,6 +21,8 @@ mod plan;
 mod ranges;
 mod remux;
 mod show;
+mod stills;
+mod thumbnail;
 mod to_flac;
 mod to_mp4;
 mod to_wav;

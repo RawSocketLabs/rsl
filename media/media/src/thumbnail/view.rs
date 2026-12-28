@@ -1,0 +1,192 @@
+//! How the pictures of a track are to be shown.
+
+use media_matroska::{ColorRange, Crop, Shape as Sphere, Unit, Video};
+use media_picture::{Color, Edges, Range, Rendering, Turn};
+
+use crate::look::Look;
+use crate::{Matroska, Mp4, Refusal};
+
+/// How the container says that pictures are to be shown.
+pub(super) struct View {
+    video: Video,
+
+    shape: Shape,
+}
+
+/// What a container says of the shape of pictures.
+enum Shape {
+    /// How wide and how high a pixel is.
+    Pixel(u32, u32),
+
+    /// How wide and how high the whole picture is, compared with each other.
+    Whole(u32, u32),
+
+    Unsaid,
+}
+
+/// How large a new picture may be.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(super) struct Bounds {
+    pub(super) width: Option<u32>,
+    pub(super) height: Option<u32>,
+}
+
+impl View {
+    /// That of the track at `index` with this one of its setups.
+    pub(super) fn of_mp4(stored: &Mp4, index: usize, setup: usize) -> Result<Self, Refusal> {
+        let track = &stored.tracks[index];
+        let entry = track.entries.get(setup);
+        let entry = entry.ok_or_else(|| Refusal::Setup("video".into()))?;
+        let look = Look::of(entry, track, &stored.movie)?;
+        let shape = match (look.aspect, look.video.display) {
+            (Some([across, down]), _) => Shape::Pixel(across, down),
+            (None, Some(display)) => Shape::Whole(display.width, display.height),
+            // That they are square would only be a guess.
+            (None, None) => Shape::Unsaid,
+        };
+        Ok(Self {
+            video: look.video,
+            shape,
+        })
+    }
+
+    pub(super) fn of_matroska(stored: &Matroska, index: usize) -> Result<Self, Refusal> {
+        let video = stored.tracks[index].video;
+        let video = video.ok_or_else(|| Refusal::Setup("video".into()))?;
+        let display = video.display.filter(|display| {
+            let is_size = !matches!(display.unit, Unit::Unknown | Unit::Other(_));
+            is_size && display.width > 0 && display.height > 0
+        });
+        let shape = display.map_or(Shape::Unsaid, |display| {
+            Shape::Whole(display.width, display.height)
+        });
+        Ok(Self { video, shape })
+    }
+
+    /// What it says of the colors.
+    pub(super) fn color(&self) -> Color {
+        let Some(color) = &self.video.color else {
+            return Color::UNKNOWN;
+        };
+        // What is beyond a byte means nothing in H.273, and nor does 255.
+        let number = |number: u16| u8::try_from(number).unwrap_or(u8::MAX);
+        Color {
+            primaries: number(color.primaries),
+            transfer: number(color.transfer),
+            matrix: number(color.matrix),
+            range: match color.range {
+                ColorRange::Limited => Range::Limited,
+                ColorRange::Full => Range::Full,
+                _ => Range::Unspecified,
+            },
+        }
+    }
+
+    /// Width and height of what is left of a picture of `size` without the edges that are not to be shown. `None` if they
+    /// can't be told, as the container has pictures of another size, or nothing would be left.
+    pub(super) fn cropped(&self, size: (u32, u32)) -> Option<(u32, u32)> {
+        if self.video.crop == Crop::default() {
+            return Some(size);
+        }
+        let is_known = size == (self.video.width, self.video.height);
+        self.video.cropped().filter(|_| is_known)
+    }
+
+    /// What to make of a picture of `size`, whose `pixels` have this shape if the container says nothing else: how much
+    /// wider than high they are.
+    pub(super) fn rendering(
+        &self,
+        size: (u32, u32),
+        pixels: Option<(u16, u16)>,
+        most: Bounds,
+    ) -> Result<Rendering, Refusal> {
+        let crop = self.video.crop;
+        let cropped = self.cropped(size);
+        let hidden = cropped.map_or_else(Edges::default, |_| Edges {
+            left: crop.left,
+            right: crop.right,
+            top: crop.top,
+            bottom: crop.bottom,
+        });
+        let (width, height) = cropped.unwrap_or(size);
+
+        let (across, down) = pixels
+            .filter(|&(across, down)| across > 0 && down > 0)
+            .unwrap_or((1, 1));
+        let of_pixel = |across: u32, down: u32| {
+            (
+                u64::from(width) * u64::from(across),
+                u64::from(height) * u64::from(down),
+            )
+        };
+        let shape = match self.shape {
+            Shape::Pixel(across, down) => of_pixel(across, down),
+            Shape::Whole(width, height) => (width.into(), height.into()),
+            Shape::Unsaid => of_pixel(across.into(), down.into()),
+        };
+
+        let (is_mirrored, turn) = self.turn()?;
+        let is_on_side = matches!(turn, Turn::Quarter | Turn::ThreeQuarters);
+        let most = if is_on_side {
+            (most.height, most.width)
+        } else {
+            (most.width, most.height)
+        };
+        let most = (
+            width.min(most.0.unwrap_or(u32::MAX)),
+            height.min(most.1.unwrap_or(u32::MAX)),
+        );
+        let (width, height) = Self::fit(shape, most);
+        let mut rendering = if is_on_side {
+            Rendering::new(height, width)
+        } else {
+            Rendering::new(width, height)
+        };
+        (rendering.hidden, rendering.is_mirrored, rendering.turn) = (hidden, is_mirrored, turn);
+        Ok(rendering)
+    }
+
+    /// The largest size of this `shape`, a width and a height, that is at most `most`.
+    fn fit(shape: (u64, u64), most: (u32, u32)) -> (u32, u32) {
+        let shape = (u128::from(shape.0), u128::from(shape.1));
+        let (width, height) = (u128::from(most.0), u128::from(most.1));
+        let round = |above: u128, below: u128, most: u32| {
+            let rounded = (2 * above + below) / (2 * below);
+            u32::try_from(rounded).unwrap_or(most).clamp(1, most)
+        };
+        if shape.0 * height >= shape.1 * width {
+            (most.0, round(width * shape.1, shape.0, most.1))
+        } else {
+            (round(height * shape.0, shape.1, most.0), most.1)
+        }
+    }
+
+    /// Whether left and right are swapped, and how far it is turned after that.
+    fn turn(&self) -> Result<(bool, Turn), Refusal> {
+        /// A part of a degree that no one means.
+        const NEAR: f64 = 1e-6;
+
+        let projection = self.video.projection.as_ref();
+        // Those of a sphere are shown as they are stored, as a flat picture has no better way to show one.
+        let Some(projection) = projection.filter(|projection| projection.shape == Sphere::Flat)
+        else {
+            return Ok((false, Turn::None));
+        };
+        let is_near = |angle: f64, other: f64| (angle - other).abs() < NEAR;
+        let is_mirrored = is_near(projection.yaw.abs(), 180.0);
+        let is_flat =
+            is_near(projection.pitch, 0.0) && (is_mirrored || is_near(projection.yaw, 0.0));
+        // It counts counterclockwise.
+        let roll = projection.roll.rem_euclid(360.0);
+        let turns = [
+            (0.0, Turn::None),
+            (90.0, Turn::ThreeQuarters),
+            (180.0, Turn::Half),
+            (270.0, Turn::Quarter),
+            (360.0, Turn::None),
+        ];
+        let turn = turns.into_iter().find(|&(angle, _)| is_near(roll, angle));
+        let turn = turn.filter(|_| is_flat).ok_or(Refusal::Placement)?;
+        Ok((is_mirrored, turn.1))
+    }
+}

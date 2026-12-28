@@ -86,6 +86,23 @@
 //! about damage, and about sound that starts late. A part of a WAV or FLAC file is made in the same way, with
 //! [`Source::range`].
 //!
+//! # Thumbnails
+//!
+//! A PNG file of one of the pictures of a video, in the size and colors that a web page or a file manager needs:
+//!
+//! ```
+//! # fn main() -> Result<(), Box<dyn std::error::Error>> {
+//! # std::env::set_current_dir("tests/clips")?;
+//! # let folder = tempfile::tempdir()?;
+//! # let cover = folder.path().join("cover.png");
+//! media::open("talk.mp4")?.thumbnail().width(120).plan(&cover)?.run()?;
+//! # assert!(std::fs::read(&cover)?.starts_with(b"\x89PNG"));
+//! # Ok(())
+//! # }
+//! ```
+//!
+//! [`Source::thumbnail`] says which picture that is, and how to ask for another.
+//!
 //! # Three levels of detail
 //!
 //! - [`Source`] and its [`Track`]s describe every container in the same terms. Where a file claims
@@ -113,6 +130,7 @@
 //!   frame rates are those the file declares, and tags after the frames are not seen.
 //! - A WAV file can only be converted, and only if its samples are whole numbers without compression. How long
 //!   compressed sound in one lasts is not known. Titles and marks in it are named in [`Source::notes`] and not read.
+//! - Only keyframes of H.264 can be made pictures of, and not if they are interlaced or HDR.
 //! - Titles and other metadata of MP4 files are not read.
 
 #![forbid(unsafe_code)]
@@ -145,6 +163,7 @@ mod show;
 mod source;
 mod splice;
 mod survey;
+mod thumbnail;
 mod track;
 mod wav;
 
@@ -155,10 +174,13 @@ pub use error::{Action, Error, ErrorKind, Refusal};
 pub use flac::Flac;
 pub use matroska::Matroska;
 pub use media_flac;
+pub use media_h264;
 pub use media_isobmff;
 pub use media_matroska;
 pub use media_ogg;
 pub use media_opus;
+pub use media_picture;
+pub use media_png;
 pub use media_types;
 pub use media_wav;
 pub use mp4::Mp4;
@@ -168,5 +190,6 @@ pub use plan::{Caveat, Hidden, Plan};
 pub use selection::Selection;
 pub use show::Plain;
 pub use source::{Format, Source, Stored, open, spool, spool_in};
+pub use thumbnail::{Image, Shot, Thumbnail};
 pub use track::{FrameRate, Kind, Length, Moment, Picture, Setup, Sound, Track};
 pub use wav::Wav;

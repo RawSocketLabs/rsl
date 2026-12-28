@@ -198,6 +198,41 @@ pub enum Caveat {
         track: u32,
     },
 
+    /// The picture that is on at the time that was asked for is missing in the source. Another keyframe was taken, as
+    /// [`Shot::keyframe`](crate::Shot::keyframe) allows.
+    MissingPicture {
+        /// The track.
+        track: u32,
+    },
+
+    /// A part of the picture is missing or damaged in the source, and gray in the new file.
+    DamagedPicture {
+        /// The track.
+        track: u32,
+    },
+
+    /// The source says that some edges of its pictures are not to be shown, but the picture has another size than it says.
+    /// The new file has them all.
+    Uncropped {
+        /// The track.
+        track: u32,
+    },
+
+    /// A video track does not say all about its colors, so the rest was taken for what is usual for pictures of that
+    /// size. They may be a little off.
+    ColorsAssumed {
+        /// The track.
+        track: u32,
+
+        /// Which red, green and blue were assumed, as a number for `ColourPrimaries` in H.273: 1 for high definition, and 5
+        /// or 6 for less. `None` if the track says it.
+        primaries: Option<u8>,
+
+        /// How the colors were assumed to be stored, as a number for `MatrixCoefficients`: 1 for high definition, and 5
+        /// or 6 for less. `None` if the track says it.
+        matrix: Option<u8>,
+    },
+
     /// A track in an Ogg file does not say that it ends where it does. So it is if a recording or download was cut
     /// off, and with some programs always.
     NoEnd {

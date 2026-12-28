@@ -345,7 +345,7 @@ fn one_track_of_sound_is_converted() {
     assert_eq!(tone.len(), 68 + 480 * 3);
 
     let (_, error, code) = run_in(&folder, &["convert", "talk.mp4", "talk.wav"]);
-    let expected = "rmedia: can't convert talk.mp4: track 1 can't be stored in the new file: AAC (mp4a) can't be converted yet\n";
+    let expected = "rmedia: can't convert talk.mp4: track 1 can't be stored in the new file: AAC (mp4a) can't be decoded yet\n";
     assert_eq!((&error[..], code), (expected, Some(1)));
 }
 

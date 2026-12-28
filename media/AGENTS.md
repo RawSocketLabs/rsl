@@ -96,6 +96,11 @@ FLAC files, WAV files, Opus in Ogg files, and tracks of FLAC, Opus or PCM to WAV
   `conversion/opus.rs` starts a second earlier. The 80 ms of RFC 7845 are not enough: with libopus, too, music is
   still off by up to a tenth then, and speech by more. An Ogg file only says when the last packet on each page is
   over. `splice/from_ogg/timeline.rs` works out, without I/O, when each one plays, so that the rest is as for a track.
+  A `Thumbnail` is a picture of a video. A `Shot` says which, and planning it makes the whole PNG file, so that what is
+  printed is what will be written. `thumbnail/reel.rs` says, without I/O, which picture is on at a time, given the packets
+  and edits of a `Splice`. FFmpeg moves the start of an edit to the next picture and everything else with it, but here
+  times are those of the edit. `thumbnail/view.rs` has what the container says of size, shape, turn and colors, for which
+  the stream is only asked where the container is silent.
 - `cli/` (`media-cli`) — the program `rmedia`, a thin layer over `media`. `rmedia inspect` prints a
   `Source`, or JSON from types of its own in `report.rs`. `cut`, `extract` and `remux` print a `Plan` and run
   it, and `convert` a `Conversion`. `files.rs` has what they share: opening the source and making the new file, either of which can be a pipe.
@@ -180,7 +185,8 @@ MP4 and Matroska files, and compares the sound with what a small model of the ed
 WAV files down chunk by chunk, and compares the samples of new ones with theirs. `to_flac.rs` compares FLAC files with
 WAV files made of the same sources. `ogg.rs` puts Ogg files down page by page. `opus_to_wav.rs` puts the clips of `media-opus` into MP4 and WebM files, and
 compares what they are converted to with what libopus made of them. `ogg_to_wav.rs` does so with pages of Ogg, also when
-some are missing or say the wrong time.
+some are missing or say the wrong time. `thumbnail.rs` makes pictures of H.264 that `stills.rs` writes bit by bit, each
+block in a gray of its own, so that a test knows which picture it sees and which way up.
 
 Run: `cargo test -p media-types -p media-matroska -p media-isobmff -p media-wav -p media-ogg -p media-flac -p media-opus -p media-picture -p media-png -p media-h264 -p media -p media-cli`. To add a clip, or to check the dumps, the
 reader and the writer on real files, with ffmpeg (NVENC), mkvmerge and mkvpropedit installed:

@@ -39,6 +39,7 @@ pub(crate) struct Lane<'a> {
 }
 
 /// An edit and when it is on, on the source's timeline.
+#[derive(Debug)]
 pub(crate) struct Placed {
     pub(crate) edit: Edit,
     pub(crate) from: Exact,
@@ -184,6 +185,11 @@ impl<'a> Lane<'a> {
             Edit::Scaled { rate, .. } if rate > 0 => time.at_speed(rate),
             _ => Some(time),
         }
+    }
+
+    /// When packets would be on that are not there, as far as that is known.
+    pub(crate) fn missing_times(&self) -> impl Iterator<Item = i64> {
+        self.gaps.iter().map(|gap| gap.start)
     }
 
     /// Its edits one after another. A track without any has one that shows all of it.

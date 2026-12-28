@@ -774,7 +774,7 @@ fn what_can_not_be_converted_is_refused() {
     let movie = |strip: Strip| Movie::new(1000, [strip]).clip();
     let (track, reason) = refusal(&Clip::load("talk.mp4"));
     assert_eq!(track, Some(1));
-    assert_eq!(reason.to_string(), "AAC (mp4a) can't be converted yet");
+    assert_eq!(reason.to_string(), "AAC (mp4a) can't be decoded yet");
     assert_eq!(refusal(&Clip::load("talk.enc.mp4")).1, Refusal::Encrypted);
 
     // Slower, and a picture that is held.
@@ -811,7 +811,7 @@ fn what_can_not_be_converted_is_refused() {
     assert_eq!(track, Some(0));
     assert_eq!(
         reason.to_string(),
-        "PCM (A_PCM/FLOAT/IEEE) can't be converted yet"
+        "PCM (A_PCM/FLOAT/IEEE) can't be decoded yet"
     );
 
     // Frames of another rate, from 0.2 seconds on.

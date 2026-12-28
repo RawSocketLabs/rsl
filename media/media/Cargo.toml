@@ -1,7 +1,7 @@
 [package]
 name = "media"
 version = "0.1.0"
-description = "Says what is in media files, cuts and copies them without coding anything anew, and converts between FLAC and PCM, and from Opus to both"
+description = "Says what is in media files, cuts and copies them without coding anything anew, and converts between FLAC and PCM, and from Opus to both, and makes pictures of video"
 edition.workspace = true
 license.workspace = true
 repository.workspace = true
@@ -11,16 +11,20 @@ publish = false
 [dependencies]
 crypto-legacy = { workspace = true }
 media-flac = { workspace = true }
+media-h264 = { workspace = true }
 media-isobmff = { workspace = true }
 media-matroska = { workspace = true }
 media-ogg = { workspace = true }
 media-opus = { workspace = true }
+media-picture = { workspace = true }
+media-png = { workspace = true }
 media-types = { workspace = true }
 media-wav = { workspace = true }
 tempfile = { workspace = true }
 thiserror = { workspace = true }
 
 [dev-dependencies]
+png = { workspace = true }
 proptest = { workspace = true }
 
 [lints]

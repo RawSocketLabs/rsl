@@ -19,6 +19,9 @@ pub(crate) struct Look {
 
     /// Whether they are also shown larger or smaller, which Matroska leaves to the player.
     pub(crate) is_scaled: bool,
+
+    /// How wide and how high a pixel is, if `entry` says so. In [`Video::display`] this is rounded to whole pixels.
+    pub(crate) aspect: Option<[u32; 2]>,
 }
 
 /// The first two rows and columns of a matrix, in 65,536ths. A point is a row to the left of it, and the axes
@@ -37,8 +40,8 @@ impl Look {
             video: Video::new(stored.width.into(), stored.height.into()),
             used: Vec::new(),
             is_scaled: false,
+            aspect: None,
         };
-        let mut aspect = None;
         let mut known = Vec::new();
         for atom in &entry.atoms {
             // The first of each kind counts.
@@ -48,8 +51,8 @@ impl Look {
             let is_used = match (&atom.code.0, Self::body(entry, atom)) {
                 (b"pasp", Some(body)) => {
                     let numbers = Self::numbers(body);
-                    aspect = numbers.filter(|numbers: &[u32; 2]| !numbers.contains(&0));
-                    aspect.is_some()
+                    look.aspect = numbers.filter(|numbers: &[u32; 2]| !numbers.contains(&0));
+                    look.aspect.is_some()
                 }
                 (b"clap", Some(body)) => look.crop(body),
                 (b"colr", Some(body)) => look.color(body),
@@ -63,7 +66,7 @@ impl Look {
             }
         }
         look.color_of_vp9(entry);
-        look.display(aspect, track);
+        look.display(track);
         look.turn(track, movie)?;
         Ok(look)
     }
@@ -234,14 +237,14 @@ impl Look {
         true
     }
 
-    /// Sets the size to show pictures at, unless their pixels are square. `aspect` is the shape of a pixel. If
-    /// that is not known, the size of the track says it.
-    fn display(&mut self, aspect: Option<[u32; 2]>, track: &Track) {
+    /// Sets the size to show pictures at, unless their pixels are square. If the shape of a pixel is not
+    /// known, the size of the track says it.
+    fn display(&mut self, track: &Track) {
         let Some((width, height)) = self.video.cropped() else {
             return;
         };
         let stored = f64::from(width) / f64::from(height);
-        let shown = if let Some([across, down]) = aspect {
+        let shown = if let Some([across, down]) = self.aspect {
             stored * f64::from(across) / f64::from(down)
         } else if track.width > 0.0 && track.height > 0.0 {
             track.width / track.height

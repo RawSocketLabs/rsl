@@ -11,7 +11,7 @@ use media_ogg::ErrorKind as PagesFault;
 use media_wav::{Code as Chunk, ErrorKind as WavFault};
 
 use crate::note::Notes;
-use crate::show::{Plain, Time};
+use crate::show::{Bytes, Plain, Time};
 use crate::{Fault, Format, Kind, OggFault};
 
 /// What can't be done with a file, and why.
@@ -57,6 +57,9 @@ pub enum Action {
     /// The same, but to store it in another way.
     Convert,
 
+    /// Making a [`Thumbnail`](crate::Thumbnail) of it.
+    Picture,
+
     /// Making it.
     Write,
 }
@@ -68,6 +71,7 @@ impl fmt::Display for Action {
             Self::Store => "store piped input in",
             Self::Copy => "copy from",
             Self::Convert => "convert",
+            Self::Picture => "take a picture from",
             Self::Write => "write",
         })
     }
@@ -128,6 +132,53 @@ pub enum ErrorKind {
     )]
     SeveralTracks(Vec<u32>),
 
+    /// It has several video tracks, and a picture can only be of one. These are their indices.
+    #[error(
+        "it has several video tracks, and the picture can only be of one: {}",
+        .0.iter().map(u32::to_string).collect::<Vec<_>>().join(", ")
+    )]
+    SeveralVideos(Vec<u32>),
+
+    /// No picture can be made of this track.
+    #[error("no picture can be made of track {track}")]
+    NoPicture {
+        /// The track.
+        track: u32,
+
+        /// Why.
+        #[source]
+        reason: Refusal,
+    },
+
+    /// That time is after the video track that was chosen.
+    #[error("{} end at {}", if *is_damaged { "the pictures that can be read" } else { "its pictures" }, Time(*end))]
+    PastEnd {
+        /// When it ends.
+        end: Duration,
+
+        /// Whether a part of the source is missing or damaged, so that there may have been more.
+        is_damaged: bool,
+    },
+
+    /// The picture that is on at that time needs others to be decoded, which can't be done yet. See
+    /// [`Shot::keyframe`](crate::Shot::keyframe).
+    #[error(
+        "only keyframes can be decoded yet: the picture at {} is none, and {} is",
+        Time(*at),
+        Self::keyframe_beside(*at, *keyframe)
+    )]
+    NotAKeyframe {
+        /// When the picture comes on.
+        at: Duration,
+
+        /// When the last keyframe before it does, or the first of all if there is none.
+        keyframe: Duration,
+    },
+
+    /// None of the pictures that it shows is a keyframe, and only those can be decoded yet.
+    #[error("it shows no keyframe, and nothing else can be decoded yet")]
+    NoKeyframe,
+
     /// No track is all that was asked for.
     #[error("no track is all that was asked for")]
     NothingSelected,
@@ -181,6 +232,10 @@ pub enum ErrorKind {
     )]
     UnknownName,
 
+    /// The name does not say what kind of picture it is to be.
+    #[error("its name has to end in .png")]
+    UnknownImageName,
+
     /// It can't be made from a file of this kind yet.
     #[error("{}", match .0 {
         Format::Mp4 { .. } => "from MP4, .mov can't be made yet",
@@ -203,7 +258,7 @@ pub enum ErrorKind {
     OtherConversion,
 }
 
-/// Why something can't be stored in a file, by the kind of file.
+/// Why a track can't be used for a new file.
 #[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
 #[non_exhaustive]
 pub enum Refusal {
@@ -221,7 +276,7 @@ pub enum Refusal {
     Codec(String),
 
     /// This codec can't be decoded yet. The name that the source has for it is in parentheses.
-    #[error("{0} can't be converted yet")]
+    #[error("{0} can't be decoded yet")]
     Undecoded(String),
 
     /// The source says that a sample of all channels together takes another number of bytes than they have bits for.
@@ -304,6 +359,40 @@ pub enum Refusal {
         at: Duration,
     },
 
+    /// It has no pictures.
+    #[error("it has no pictures")]
+    NoPictures,
+
+    /// The picture that is on then is missing in the source.
+    #[error("the picture at {} is missing", Time(*at))]
+    NotThere {
+        /// The time.
+        at: Duration,
+    },
+
+    /// A frame has more bytes than are decoded.
+    #[error("a frame of {} is too large", Bytes(*bytes))]
+    LargeFrame {
+        /// How many.
+        bytes: u64,
+    },
+
+    /// What is stored as a frame has no part of a picture.
+    #[error("its frame has no picture in it")]
+    EmptyFrame,
+
+    /// Its H.264 can't be decoded.
+    #[error(transparent)]
+    H264(#[from] media_h264::Error),
+
+    /// Its pictures can't be shown on a screen.
+    #[error(transparent)]
+    Render(#[from] media_picture::Error),
+
+    /// They can't be stored as PNG.
+    #[error(transparent)]
+    Png(#[from] media_png::Error),
+
     /// `WebM` only takes a few codecs, and this is none of them.
     #[error("WebM has no {0}")]
     NotInWebM(String),
@@ -314,6 +403,22 @@ impl ErrorKind {
     pub(crate) fn refused(track: Option<u32>, reason: impl Into<Refusal>) -> Self {
         let reason = reason.into();
         Self::Refused { track, reason }
+    }
+
+    /// How to call a keyframe next to a picture that is none.
+    fn keyframe_beside(at: Duration, keyframe: Duration) -> String {
+        let (at, keyframe) = (Time(at).to_string(), Time(keyframe).to_string());
+        if at == keyframe {
+            "another at that time".into()
+        } else {
+            format!("the one at {keyframe}")
+        }
+    }
+
+    /// Why there can't be a picture of `track`.
+    pub(crate) fn no_picture(track: u32, reason: impl Into<Refusal>) -> Self {
+        let reason = reason.into();
+        Self::NoPicture { track, reason }
     }
 
     /// The same, which was found with this track.
