@@ -60,6 +60,7 @@ fn times_places_and_sizes() {
     let events = Read::all(&single(&Trak::default().with_tables(four())));
     let samples = events.samples()[0];
     assert_eq!((samples.track, samples.sample_count()), (0, 4));
+    assert_eq!(samples.data_end(), Some(2007));
     assert_eq!(samples.atom.code, Code::STBL);
     let kept: Vec<_> = samples.clone().into_packets().collect();
     assert_eq!(kept, samples.packets().collect::<Vec<_>>());

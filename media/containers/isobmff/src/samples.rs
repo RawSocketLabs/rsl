@@ -106,6 +106,16 @@ impl Samples {
         tables.chain(runs.iter().flat_map(Run::stretches))
     }
 
+    /// Offset at which the last of their bytes ends, which is where they are all there. `None` if there are no
+    /// samples. It takes as long as the file's tables are, as for [`stretches`](Self::stretches).
+    #[must_use]
+    pub fn data_end(&self) -> Option<u64> {
+        match &self.source {
+            Source::Tables(tables) => tables.data_end(),
+            Source::Runs(runs) => runs.iter().map(Run::data_end).max(),
+        }
+    }
+
     /// Their packets in decode order. Each is worked out as it is asked for, so a long film costs
     /// no more memory than its tables.
     ///

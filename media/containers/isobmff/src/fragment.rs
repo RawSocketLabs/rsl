@@ -130,6 +130,12 @@ impl Run {
         })
     }
 
+    /// Where its bytes end.
+    pub(crate) fn data_end(&self) -> u64 {
+        let (_, bytes) = self.extent();
+        self.at + bytes
+    }
+
     /// How long all its samples last, and how many bytes they take.
     fn extent(&self) -> (u64, u64) {
         match &self.rows {
