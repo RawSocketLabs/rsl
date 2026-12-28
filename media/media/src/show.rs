@@ -6,11 +6,12 @@ use std::slice;
 use std::time::Duration;
 
 use media_types::Packing;
+use media_wav::Signature;
 
 use crate::origin::Origin;
 use crate::{
     Caveat, Codec, Conversion, Coverage, Format, FrameRate, Hidden, Length, Moment, Note, Picture,
-    Plan, Setup, Sound, Source, Track,
+    Plan, Setup, Sound, Source, Stored, Track,
 };
 
 /// Things to list one by one, damaged or not read. What is beyond that is only counted.
@@ -37,12 +38,17 @@ impl Source {
             "{}  {format}",
             Plain(&self.origin().name().to_string_lossy())
         )?;
-        let (Format::Mp4 { fragmented } | Format::QuickTime { fragmented }) = format else {
-            return size.write(f);
-        };
-        if fragmented {
-            f.write_str(", fragmented")?;
-        }
+        f.write_str(match (format, self.stored()) {
+            (Format::Mp4 { fragmented } | Format::QuickTime { fragmented }, _) if fragmented => {
+                ", fragmented"
+            }
+            (_, Stored::Wav(stored)) => match stored.signature {
+                Signature::Rf64 => ", RF64",
+                Signature::Bw64 => ", BW64",
+                _ => "",
+            },
+            _ => "",
+        })?;
         size.write(f)
     }
 
@@ -328,6 +334,10 @@ impl fmt::Display for Caveat {
             Self::NotSound { track, kind } => write!(
                 f,
                 "left out: track {track} ({kind}), as the new file only has sound"
+            ),
+            Self::SampleSize { counted, stored } => write!(
+                f,
+                "sample size: {stored} bits, of which the source says that only {counted} count"
             ),
             Self::OtherSound => f.write_str(
                 "other sound: it is not what the checksum in the source is of, though no frame is damaged",

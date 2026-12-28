@@ -19,6 +19,7 @@ use media_wav::{Format as WavFormat, Layout, WriteError as WavError};
 use self::frames::Frames;
 use self::sequence::{Coding, Player, Sequence};
 use self::timeline::{Format as Samples, Piece, Timeline};
+use crate::exact::Exact;
 use crate::input::Input;
 use crate::new_file::NewFile;
 use crate::origin::{Origin, Reading};
@@ -26,7 +27,7 @@ use crate::scan::Scan;
 use crate::splice::{FromMatroska, Splice};
 use crate::{
     Action, Caveat, Codec, Container, Error, ErrorKind, Flac, Kind, Length, Matroska, Mp4, Note,
-    Refusal, Selection, Setup, Sound, Source, Stored, Track,
+    Refusal, Selection, Setup, Sound, Source, Stored, Track, Wav,
 };
 
 /// A new file that is worked out to the last sample and not written yet, with sound that is decoded for it.
@@ -292,6 +293,7 @@ impl Conversion<Container> {
             (Stored::Flac(stored), Container::Wav) => Self::of_flac(selection, stored),
             (Stored::Mp4(stored), Container::Wav) => Self::of_mp4(selection, stored),
             (Stored::Matroska(stored), Container::Wav) => Self::of_matroska(selection, stored),
+            (Stored::Wav(stored), Container::Wav) => Self::of_wav(selection, stored),
             _ => Err(ErrorKind::OtherConversion),
         };
         conversion.map_err(|kind| Error::new(Action::Convert, source.origin().name(), kind))
@@ -335,12 +337,7 @@ impl Conversion<Container> {
         let codings = entries.iter().zip(setups);
         let codings = codings.map(|(entry, setup)| Coding::of_entry(entry, setup));
         let codings = codings.collect();
-        let trailing = source.notes().iter().filter_map(|note| match *note {
-            Note::Trailing { at } => Some(Caveat::Trailing { at }),
-            _ => None,
-        });
-        let lost = source.notes().iter().cloned().filter_map(Note::lost);
-        let lost = trailing.chain(lost).collect();
+        let lost = Self::left_out(source);
         let splice = Splice::of_mp4(stored, source.tracks(), source.size());
         Self::of_track(
             selection,
@@ -378,6 +375,71 @@ impl Conversion<Container> {
         let splice = laid_out.splice(source);
         let is_damaged = is_damaged || source.is_damaged();
         Self::of_track(selection, index, codings, &splice, is_damaged, lost)
+    }
+
+    /// What was noted of the source and is not in the new file, if that is not said in another way.
+    fn left_out(source: &Source) -> Vec<Caveat> {
+        let trailing = source.notes().iter().filter_map(|note| match *note {
+            Note::Trailing { at } => Some(Caveat::Trailing { at }),
+            _ => None,
+        });
+        let lost = source.notes().iter().cloned().filter_map(Note::lost);
+        trailing.chain(lost).collect()
+    }
+
+    /// The samples of a WAV file. All are as long as each other, so nothing has to be decoded to find them.
+    fn of_wav(selection: &Selection<'_>, stored: &Wav) -> Result<Self, ErrorKind> {
+        let source = selection.source();
+        // There is only one track, which has to be among those that are asked for.
+        selection.indices()?;
+        let refused = |reason| ErrorKind::refused(None, reason);
+        let coding = Coding::of_wav(stored, &source.tracks()[0].setups[0]).map_err(refused)?;
+        let there = stored.samples().filter(|&samples| samples > 0);
+        let (Some(there), Some(data)) = (there, &stored.data) else {
+            return Err(ErrorKind::NoFrames);
+        };
+        let rate = stored.format.rate;
+        let asked = Exact::ZERO.samples_in(selection.range, rate);
+        let taken = asked.start.min(there)..asked.end.min(there);
+        if taken.is_empty() {
+            return Err(ErrorKind::NothingPlays);
+        }
+        let from = source.origin();
+        from.open()?;
+
+        let sequence = Sequence::of_samples(coding, data.body.start, taken.clone());
+        let layout = Layout::new(sequence.format, sequence.samples);
+        let layout = layout.map_err(|error| ErrorKind::refused(None, error))?;
+        let time = |sample| Exact::new(sample, Clock::per_second(rate)).map(Exact::duration);
+        let range = time(taken.start).zip(time(taken.end));
+        let (start, end) = range.ok_or(ErrorKind::TimeRange)?;
+
+        let mut caveats = Vec::new();
+        // Whether it matters that the file is cut short depends on what was asked for.
+        let is_damaged = source.notes().iter().any(Wav::is_damage);
+        caveats.extend(is_damaged.then_some(Caveat::Damaged));
+        let is_short = |note: &Note| matches!(note, Note::CutShort { .. });
+        let is_short = asked.end > there && source.notes().iter().any(is_short);
+        caveats.extend(is_short.then_some(Caveat::CutShort { track: 0 }));
+        let stated = stored.format.valid_bits();
+        let counted = stated.filter(|&counted| counted < sequence.format.bits);
+        caveats.extend(counted.map(|counted| Caveat::SampleSize {
+            counted,
+            stored: sequence.format.bits,
+        }));
+        caveats.extend(Self::left_out(source));
+        Ok(Self {
+            to: Container::Wav,
+            from: from.clone(),
+            new: Origin::Planned(None),
+            track: Self::describe(&layout),
+            sound: Stretch::Track(sequence),
+            len: source.size(),
+            layout,
+            range: selection.range.map(|_| start..end),
+            to_end: taken.end == there,
+            caveats,
+        })
     }
 
     /// The only track with sound among those that are asked for.

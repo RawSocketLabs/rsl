@@ -11,10 +11,10 @@ use crate::files::Files;
 
 /// Decode sound, and store it in another way
 ///
-/// So far this makes WAV files, of FLAC files and of MP4, QuickTime and Matroska files with a track of FLAC, or of
-/// PCM with whole numbers. The new one has the very same samples: nothing is rounded, mixed or moved. Where some are
-/// damaged or missing there is silence instead, so all others stay where they were. What is printed says where, and
-/// rmedia exits with 1, so that you don't delete the source by mistake.
+/// So far this makes WAV files, of FLAC files, other WAV files, and a track of MP4, QuickTime and Matroska files. The
+/// sound has to be FLAC, or PCM with whole numbers. The new file has the very same samples: nothing is rounded, mixed or moved. Where some are
+/// damaged or missing there is silence instead, so all others stay where they were. If the last are missing, it ends
+/// earlier. What is printed says so, and rmedia exits with 1, so that you don't delete the source by mistake.
 #[derive(Args)]
 #[expect(clippy::doc_markdown, reason = "people read it in a terminal")]
 pub(crate) struct Convert {

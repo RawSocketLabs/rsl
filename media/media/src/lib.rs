@@ -65,7 +65,8 @@
 //! # Convert
 //!
 //! Sound that is stored without loss can become a WAV file, which has the same samples as they are. That is what
-//! FLAC files have, and the FLAC and PCM tracks of all the others:
+//! FLAC files have, WAV files of whole numbers without compression, and the FLAC and PCM
+//! tracks of all the others:
 //!
 //! ```
 //! # fn main() -> Result<(), Box<dyn std::error::Error>> {
@@ -79,7 +80,8 @@
 //! ```
 //!
 //! From a file with several tracks of sound, [`Source::keep`] chooses one. [`Source::convert`] says what it does
-//! about damage, and about sound that starts late.
+//! about damage, and about sound that starts late. A part of a WAV file is made in the same way, with
+//! [`Source::range`].
 //!
 //! # Three levels of detail
 //!
@@ -103,6 +105,8 @@
 //!   out of order are refused. So are files that were joined without numbering their frames anew.
 //! - Opening a Matroska or `WebM` file reads up to its first frame and no further. So the lengths and
 //!   frame rates are those the file declares, and tags after the frames are not seen.
+//! - A WAV file can only be converted, and only if its samples are whole numbers without compression. How long
+//!   compressed sound in one lasts is not known. Titles and marks in it are named in [`Source::notes`] and not read.
 //! - Titles and other metadata of MP4 files are not read.
 
 #![forbid(unsafe_code)]
@@ -135,6 +139,7 @@ mod source;
 mod splice;
 mod survey;
 mod track;
+mod wav;
 
 pub use codec::Codec;
 pub use container::Container;
@@ -154,3 +159,4 @@ pub use selection::Selection;
 pub use show::Plain;
 pub use source::{Format, Source, Stored, open, spool, spool_in};
 pub use track::{FrameRate, Kind, Length, Moment, Picture, Setup, Sound, Track};
+pub use wav::Wav;

@@ -99,6 +99,10 @@ pub enum Fault {
         /// What is wrong with it.
         kind: media_flac::ErrorKind,
     },
+
+    /// In a WAV file.
+    #[error(transparent)]
+    Wav(#[from] media_wav::Error),
 }
 
 /// Damaged things to keep, and names of things that were not read. A file can be made to have millions.

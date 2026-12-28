@@ -80,7 +80,7 @@ fn the_readme_shows_what_is_printed() {
         assert_eq!(run_in(&folder, &arguments), expected, "{command}");
         count += 1;
     }
-    assert_eq!(count, 13);
+    assert_eq!(count, 14);
 }
 
 #[test]
@@ -580,6 +580,66 @@ fn a_flac_file_as_json() {
 }
 
 #[test]
+fn a_wav_file_as_json() {
+    let folder = folder(&["talk.flac"]);
+    run_in(&folder, &["convert", "talk.flac", "talk.wav"]);
+    let path = folder.path().join("talk.wav");
+    let json = report(path.to_str().expect("text"));
+    assert_eq!(
+        (&json["format"], &json["fragmented"]),
+        (&json!("WAV"), &Value::Null)
+    );
+    assert_eq!(json["coverage"], json!({"read": "whole"}));
+    assert_eq!(json["length"]["declared"], false);
+    let setup = &json["tracks"][0]["setups"][0];
+    assert_eq!(
+        (&setup["codec"], &setup["stored_name"], &setup["bits"]),
+        (&json!("PCM"), &json!("0x0001"), &json!(16))
+    );
+
+    // One byte of a sample goes on after what it says is its end.
+    let mut bytes = fs::read(&path).expect("read");
+    bytes[40..44].copy_from_slice(&999_u32.to_le_bytes());
+    fs::write(&path, &bytes[..44 + 1000]).expect("written");
+    let notes = &report(path.to_str().expect("text"))["notes"];
+    assert_eq!(
+        (&notes[0]["note"], &notes[0]["at"]),
+        (&json!("damaged"), &json!(36)),
+        "{notes}"
+    );
+}
+
+/// What is missing at its end makes a failure of it only if that was asked for.
+#[test]
+fn a_wav_file_is_converted() {
+    let folder = folder(&["talk.flac"]);
+    run_in(&folder, &["convert", "talk.flac", "talk.wav"]);
+    let path = folder.path().join("talk.wav");
+    let mut bytes = fs::read(&path).expect("read");
+    bytes.truncate(44 + 32000);
+    fs::write(&path, &bytes).expect("written");
+    let part = ["convert", "talk.wav", "part.wav", "--to", "1"];
+    let (_, error, code) = run_in(&folder, &part);
+    assert_eq!((&error[..], code), ("", Some(0)));
+    let (out, error, code) = run_in(&folder, &["convert", "talk.wav", "rest.wav"]);
+    let expected = "rmedia: the source is damaged or incomplete: the new file has the rest\n";
+    assert_eq!((&error[..], code), (expected, Some(1)));
+    assert!(out.contains("\ncut short: "), "{out}");
+    let new = |name| fs::read(folder.path().join(name)).expect("written");
+    assert_eq!(new("part.wav")[44..], bytes[44..]);
+    assert_eq!(new("rest.wav"), new("part.wav"));
+
+    // 12 bits in 16, which is nothing to worry about.
+    bytes[34] = 12;
+    bytes[4..8].copy_from_slice(&32036_u32.to_le_bytes());
+    bytes[40..44].copy_from_slice(&32000_u32.to_le_bytes());
+    fs::write(&path, &bytes).expect("written");
+    let (out, error, code) = run_in(&folder, &["convert", "talk.wav", "bits.wav"]);
+    assert_eq!((&error[..], code), ("", Some(0)));
+    assert!(out.contains("\nsample size: 16 bits"), "{out}");
+}
+
+#[test]
 fn damage_is_reported_and_is_no_failure() {
     let folder = tempfile::tempdir().expect("temporary folder");
     let whole = rmedia(&[])
@@ -609,8 +669,7 @@ fn damage_is_reported_and_is_no_failure() {
 #[test]
 fn errors_are_one_line_and_an_exit_code() {
     let (out, error, code) = run(&["inspect", "README.md"]);
-    let expected =
-        "rmedia: can't open README.md: it is not an MP4, QuickTime, Matroska, WebM or FLAC file\n";
+    let expected = "rmedia: can't open README.md: it is not an MP4, QuickTime, Matroska, WebM, FLAC or WAV file\n";
     assert_eq!(
         (out.as_str(), error.as_str(), code),
         ("", expected, Some(1))

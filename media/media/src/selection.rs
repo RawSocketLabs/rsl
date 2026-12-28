@@ -180,11 +180,12 @@ impl Source {
     }
 
     /// Works out a new file whose sound is decoded, and stored in another way. So far that is a
-    /// WAV file, whose name has to end in `.wav`, of FLAC or PCM with whole numbers: a FLAC file, or one track of an
-    /// MP4, `QuickTime`, Matroska or `WebM` file. If that has several with sound, [`keep`](Self::keep) says which.
+    /// WAV file, whose name has to end in `.wav`, of FLAC or PCM with whole numbers: a FLAC file, another WAV file, or
+    /// one track of an MP4, `QuickTime`, Matroska or `WebM` file. If that has several with sound,
+    /// [`keep`](Self::keep) says which.
     ///
-    /// Every sample is as it was, and nothing is rounded. All frames are decoded here once, without writing
-    /// anything, and again when the file is written. So it is known beforehand how long the new file will be, and
+    /// Every sample is as it was, and nothing is rounded. All frames but those of WAV files are decoded here once, without
+    /// writing anything, and again when the file is written. So it is known beforehand how long the new file will be, and
     /// what is wrong with the source:
     ///
     /// ```

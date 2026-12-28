@@ -87,7 +87,7 @@ fn of_clip(clip: &Clip) -> (Vec<i32>, Vec<Caveat>) {
 }
 
 #[track_caller]
-fn refusal(clip: &Clip) -> Refusal {
+pub(crate) fn refusal(clip: &Clip) -> Refusal {
     let folder = Folder::with("clip.flac", clip);
     let error = folder.open("clip.flac").convert_as(Container::Wav);
     let error = error.expect_err("it can't be done");

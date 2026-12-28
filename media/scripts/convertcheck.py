@@ -3,11 +3,12 @@
 
 convertcheck.py <folder> [FILE...]
 
-Makes FLAC files in the folder with ffmpeg: 16, 24 and 32 bits, one to eight channels, and several rates.
+Makes FLAC files in the folder with ffmpeg: 16, 24 and 32 bits, one to eight channels, and several rates. WAV files
+too, of 8 bits as well, some of them as RF64, and some that came through a pipe and so don't say how long they are.
 Each of them, and of any files named after the folder, is converted whole and between two times. ffmpeg has to
 decode the same samples of the new file as of that part of the source, and ffprobe has to say the same of it
 as of a WAV file that ffmpeg makes. Which speakers one or two channels are for is left out of that: neither
-program says it of every such file.
+program says it of every such file. Files that end before the first of the times are only converted whole.
 
 It also stores noise as FLAC and as PCM in MP4, QuickTime and Matroska files: alone, with pictures, starting later
 than those, in fragments, and copied from the middle on. As every piece of noise is different, the samples of the
@@ -56,6 +57,24 @@ def make(folder, bits, channels, rate):
     return path
 
 
+def make_wav(folder, bits, channels, rate, way):
+    path = folder / f"{bits}-{channels}-{rate}-{way}.wav"
+    tones = "|".join(f"0.5*sin({300 + 97 * channel}*t)" for channel in range(channels))
+    sound = ["-f", "lavfi", "-i", f"aevalsrc={tones}:s={rate}:d=2", "-c:a", pcm(bits), "-f", "wav"]
+    command = ["ffmpeg", "-v", "error", "-y", *sound, *(["-rf64", "always"] if way == "rf64" else [])]
+    if way == "pipe":
+        with path.open("wb") as file:
+            made = subprocess.Popen([*command, "-"], stdout=subprocess.PIPE)
+            file.write(made.communicate()[0])
+    else:
+        output(*command, path)
+    return path
+
+
+def pcm(bits):
+    return f"pcm_s{(bits + 7) // 8 * 8}le" if bits > 8 else "pcm_u8"
+
+
 def samples(path, *options):
     """The checksum of all samples, as ffmpeg decodes them."""
     command = ["-v", "error", "-i", path, "-map", "0:a", *options, "-c:a", "pcm_s32le", "-f", "md5", "-"]
@@ -75,9 +94,9 @@ def problems(path, folder):
     if not whole.exists():
         return [], said
     different = []
-    bits = int(probe(path, "bits_per_raw_sample"))
-    codec = f"pcm_s{(bits + 7) // 8 * 8}le" if bits > 8 else "pcm_u8"
-    output("ffmpeg", "-v", "error", "-i", path, "-map", "0:a", "-c:a", codec, theirs)
+    # The first is that of PCM as it is stored, and 0 for all else.
+    bits = int(probe(path, "bits_per_sample")) or int(probe(path, "bits_per_raw_sample"))
+    output("ffmpeg", "-v", "error", "-i", path, "-map", "0:a", "-c:a", pcm(bits), theirs)
     if samples(path) != samples(whole):
         different.append("the samples")
     about = "codec_name,sample_rate,channels,duration_ts"
@@ -85,6 +104,8 @@ def problems(path, folder):
         about += ",channel_layout"
     if (ours := probe(whole, about)) != (other := probe(theirs, about)):
         different.append(f"{ours} is not {other}")
+    if float(probe(whole, "duration")) <= FROM:
+        return different, said
     subprocess.run([RMEDIA, "convert", path, part, "--from", str(FROM), "--to", str(TO)], capture_output=True)
     rate = int(probe(path, "sample_rate"))
     start, end = (int(time * rate + 0.5) for time in (FROM, TO))
@@ -229,6 +250,9 @@ def main():
     kinds += [(16, 2, rate) for rate in (8000, 11025, 12340, 44100, 96000, 192000)]
     with ThreadPoolExecutor(16) as pool:
         made = list(pool.map(lambda kind: make(folder, *kind), kinds))
+        kinds = [(bits, channels, 48000, "file") for bits in (8, *SIZES) for channels in range(1, 9)]
+        kinds += [(bits, 2, 44100, way) for bits in (8, *SIZES) for way in ("rf64", "pipe")]
+        made += pool.map(lambda kind: make_wav(folder, *kind), kinds)
         files = made + [Path(path) for path in sys.argv[2:]]
         results = list(pool.map(check, files))
         is_fine = check_tracks(folder, pool)

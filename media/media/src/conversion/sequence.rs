@@ -22,7 +22,7 @@ use crate::input::Input;
 use crate::origin::Reading;
 use crate::splice::Cut;
 use crate::splice::lane::{Lane, Placed};
-use crate::{Caveat, Codec, ErrorKind, Refusal, Setup, Sound};
+use crate::{Caveat, Codec, ErrorKind, Refusal, Setup, Sound, Wav};
 
 /// Which samples of a track go where in a new file.
 #[derive(Clone, Debug)]
@@ -268,6 +268,9 @@ impl Chunk {
 }
 
 impl Coding {
+    /// The number that WAV files have for floating point.
+    const WAV_FLOAT: u16 = 3;
+
     /// How an MP4 file says that a packet is decoded.
     pub(crate) fn of_entry(entry: &Entry, setup: &Setup) -> Result<Self, Refusal> {
         Self::check(setup)?;
@@ -295,6 +298,30 @@ impl Coding {
             return Err(WavError::Format("rate").into());
         }
         Self::of_pcm(raw, rate, setup)
+    }
+
+    /// How a WAV file says it.
+    pub(crate) fn of_wav(stored: &Wav, setup: &Setup) -> Result<Self, Refusal> {
+        let format = &stored.format;
+        let raw = format.pcm();
+        let raw = raw.and_then(|pcm| Raw::new(pcm, format.channels.into()));
+        if raw.is_some() && format.rate == 0 {
+            return Err(WavError::Format("rate").into());
+        }
+        if format.codec() == Some(Self::WAV_FLOAT) {
+            let name = format!("floating-point {}", setup.coding());
+            return Err(Refusal::Undecoded(name));
+        }
+        if Wav::has_wrong_align(format) {
+            return Err(Refusal::BlockSize {
+                channels: format.channels,
+                bits: format.bits.unwrap_or(0),
+                bytes: format.block_align,
+            });
+        }
+        let mut coding = Self::of_pcm(raw, Some(format.rate), setup)?;
+        coding.format.speakers = stored.speakers().or(coding.format.speakers);
+        Ok(coding)
     }
 
     /// Whether its packets are here and as the codec made them.
@@ -409,6 +436,29 @@ impl Sequence {
             samples: survey.samples,
         };
         Ok((sequence, survey.found))
+    }
+
+    /// These samples of sound that is not compressed and starts at `at`.
+    pub(crate) fn of_samples(coding: Coding, at: u64, taken: Range<u64>) -> Self {
+        let samples = taken.end - taken.start;
+        let skipped = match coding.way {
+            Way::Pcm(raw) => taken.start * raw.align() as u64,
+            Way::Flac(_) => 0,
+        };
+        let chunk = Chunk {
+            start: 0,
+            samples,
+            at: at + skipped,
+            len: 0,
+            skip: 0,
+            setup: 0,
+        };
+        Self {
+            codings: vec![Some(coding)],
+            chunks: vec![chunk],
+            format: coding.format,
+            samples,
+        }
     }
 
     /// Starts to read it. `file` is the source, of `len` bytes.

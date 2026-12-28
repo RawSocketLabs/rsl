@@ -177,6 +177,16 @@ pub enum Caveat {
         kind: Kind,
     },
 
+    /// The source stores its samples in more bits than it says count, such as 24 in 32. The new file has all of them, in
+    /// case it is wrong about that, and says that all count.
+    SampleSize {
+        /// How many it says count.
+        counted: u8,
+
+        /// How many there are.
+        stored: u8,
+    },
+
     /// Everything could be decoded, but the source has a checksum of its sound, and it is that of another. Either was
     /// changed after it was made, or the program that made it did it wrong.
     OtherSound,

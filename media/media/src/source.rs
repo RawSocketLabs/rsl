@@ -9,7 +9,7 @@ use media_isobmff::Reader;
 use crate::input::Input;
 use crate::note::Notes;
 use crate::origin::{Origin, Spool};
-use crate::{Action, Coverage, Error, ErrorKind, Flac, Length, Matroska, Mp4, Note, Track};
+use crate::{Action, Coverage, Error, ErrorKind, Flac, Length, Matroska, Mp4, Note, Track, Wav};
 
 /// How every Matroska file starts: the ID of its EBML header.
 const EBML: [u8; 4] = [0x1A, 0x45, 0xDF, 0xA3];
@@ -50,9 +50,10 @@ pub fn open(path: impl AsRef<Path>) -> Result<Source, Error> {
 ///
 /// A program that fails halfway ends its pipe just as one that is done does. The file is then damaged at its end,
 /// which [`Source::coverage`], [`Source::notes`] and [`Caveat::Damaged`](crate::Caveat::Damaged) say. Only a file with
-/// fragments, or a live recording in Matroska, that ends right after a fragment or a cluster looks whole. Of a FLAC
-/// file, only [`Source::convert`] finds out, as nothing else reads its frames. Even that can't if the file does not say
-/// how long it is and ends right after a frame.
+/// fragments, or a live recording in Matroska, that ends right after a fragment or a cluster looks whole, and so
+/// does a WAV file that does not say how long it is, as those that were written into a pipe do not. Of a FLAC file,
+/// only [`Source::convert`] finds out, as nothing else reads its frames. Even that can't if the file does not say how
+/// long it is and ends right after a frame.
 ///
 /// # Errors
 /// As for [`open`], or if it can't be stored, which is [`Action::Store`] with the folder as its path.
@@ -113,6 +114,9 @@ pub enum Stored {
 
     /// A FLAC file.
     Flac(Flac),
+
+    /// A WAV file.
+    Wav(Wav),
 }
 
 /// What kind of file it is.
@@ -139,6 +143,9 @@ pub enum Format {
 
     /// FLAC on its own, without a container.
     Flac,
+
+    /// WAV. That includes RF64 and BW64, for files of more than 4 GiB: [`Wav::signature`] tells them apart.
+    Wav,
 }
 
 impl fmt::Display for Format {
@@ -149,6 +156,7 @@ impl fmt::Display for Format {
             Self::Matroska => "Matroska",
             Self::WebM => "WebM",
             Self::Flac => "FLAC",
+            Self::Wav => "WAV",
         })
     }
 }
@@ -164,6 +172,7 @@ impl Source {
     fn may_start_with(start: &[u8]) -> bool {
         start.starts_with(&EBML)
             || Flac::may_start_with(start)
+            || Wav::may_start_with(start)
             || Reader::new().read(0, start).is_ok()
     }
 
@@ -175,6 +184,9 @@ impl Source {
         } else if Flac::may_start_with(&input.bytes) {
             let (stored, coverage) = Flac::read(&mut input, &mut notes)?;
             (Stored::Flac(stored), coverage)
+        } else if Wav::may_start_with(&input.bytes) {
+            let (stored, coverage) = Wav::read(&mut input, &mut notes)?;
+            (Stored::Wav(stored), coverage)
         } else if input.len < Self::SMALLEST {
             return Err(ErrorKind::UnknownFormat);
         } else {
@@ -185,11 +197,12 @@ impl Source {
             Stored::Mp4(stored) => stored.describe(),
             Stored::Matroska(stored) => stored.describe(),
             Stored::Flac(stored) => vec![stored.describe()],
+            Stored::Wav(stored) => vec![stored.describe()],
         };
         let length = match &stored {
             Stored::Mp4(_) => Mp4::length(&tracks),
             Stored::Matroska(stored) => stored.length(),
-            Stored::Flac(_) => tracks.first().and_then(|track| track.length),
+            Stored::Flac(_) | Stored::Wav(_) => tracks.first().and_then(|track| track.length),
         };
         Ok(Self {
             origin,
@@ -237,6 +250,7 @@ impl Source {
             Stored::Mp4(stored) => stored.format(),
             Stored::Matroska(stored) => stored.format(),
             Stored::Flac(_) => Format::Flac,
+            Stored::Wav(_) => Format::Wav,
         }
     }
 

@@ -21,3 +21,4 @@ mod show;
 mod to_mp4;
 mod to_wav;
 mod tracks_to_wav;
+mod wav;

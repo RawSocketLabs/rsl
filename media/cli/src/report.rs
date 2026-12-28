@@ -252,6 +252,7 @@ impl Damage {
                 Fault::Mp4(error) => Some(error.at),
                 Fault::Matroska(error) => Some(error.at),
                 Fault::Flac { at, .. } => Some(*at),
+                Fault::Wav(error) => Some(error.at),
                 _ => None,
             },
             reason: fault.to_string(),

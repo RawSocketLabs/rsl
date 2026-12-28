@@ -1,7 +1,7 @@
 # rmedia
 
-Works with media files from the command line. It says what is in MP4, QuickTime, Matroska, WebM and FLAC
-files, makes new files from parts of them without coding anything anew, and turns FLAC and PCM into WAV.
+Works with media files from the command line. It says what is in MP4, QuickTime, Matroska, WebM, FLAC and
+WAV files, makes new files from parts of them without coding anything anew, and turns FLAC and PCM into WAV.
 
 ```sh
 cargo install --path media/cli
@@ -220,7 +220,7 @@ more than about two milliseconds.
 - Make a QuickTime file of any other kind, an MP4 file of a QuickTime file, or a WebM file of a Matroska file.
 - Copy tags, chapters or subtitles into another kind of file.
 - Convert anything but FLAC and PCM with whole numbers, or into anything but WAV.
-- Copy a FLAC file into another file, or cut it without making it WAV.
+- Copy a FLAC or WAV file into one of another kind, or cut a FLAC file without making it WAV.
 - Encrypted tracks, tracks whose frames are in other files, and old QuickTime sound that comes in groups of
   samples, such as IMA 4:1, can't be copied.
 
@@ -246,8 +246,17 @@ not copied: Vorbis comment
 ```
 
 `--from` and `--to` work as they do for `cut`, but to the exact sample: the nearest one to each time. `--plan`
-prints the same and writes nothing. It still decodes the source once, to find out how much there is and whether it is
-right, so it takes about two thirds of the time.
+prints the same and writes nothing. It still decodes the source once, unless that is a WAV file, to find out how much
+there is and whether it is right, so it takes about two thirds of the time.
+
+It takes WAV files too, which is how to cut one:
+
+```console
+$ rmedia convert talk.wav word.wav --from 0:01.2 --to 0:01.45
+word.wav  WAV  0:00.250  8.0 kB  257 kb/s
+  0  audio  PCM  16000 Hz, 1 channel, 16 bits  0:00.250
+converts talk.wav from 0:01.200 to 0:01.450
+```
 
 MP4, QuickTime and Matroska files can have FLAC too, or PCM, which is sound without compression. That has to be made
 of whole numbers, as most is. If there are several tracks with sound, `--track` says which, as `rmedia inspect`
@@ -283,6 +292,7 @@ that is what was asked for.
 | `left out: another FLAC file …` | The source is several files, one after the other. Only the first is converted. | 1 |
 | `pause` | The source plays nothing for a while, as before a track that starts late. There is silence of that length. | 0 |
 | `overlaps` | Two pieces of sound of the source are to play at the same time. Only the first has all of its own. | 1 |
+| `sample size` | A WAV file has room for more bits than it says count, such as 24 in 32. The new file has all of them, in case that is wrong. | 0 |
 | `left out: track …` | It is not sound, such as the pictures. | 0 |
 | `not enabled` | The source says that players need not play this track. | 0 |
 | `left out: everything from byte …` | The source goes on after its proper end with something that is not sound, such as old tags. | 0 |
@@ -404,7 +414,7 @@ and words where a field holds one of a few.
 | Of the file | |
 |---|---|
 | `path` | As given, with U+FFFD for what is not Unicode. `null` for what comes through a pipe. |
-| `format` | `MP4`, `QuickTime`, `Matroska`, `WebM` or `FLAC`, by its contents. |
+| `format` | `MP4`, `QuickTime`, `Matroska`, `WebM`, `FLAC` or `WAV`, by its contents. |
 | `fragmented` | Whether its samples may come in fragments. `null` for all but MP4 and QuickTime. |
 | `size` | In bytes. |
 | `length` | How long it plays. |
@@ -432,7 +442,7 @@ and words where a field holds one of a few.
 | `external` | Whether the frames are in another file. |
 | `width`, `height` | In pixels as coded. A file may ask for the picture to be stretched, turned or cut. |
 | `sample_rate`, `channels` | As the container has them. The codec's own setup can differ, and is then right. |
-| `bits` | Of a value of uncompressed sound, or of FLAC. |
+| `bits` | Of a value of uncompressed sound, or of FLAC. If a WAV file stores more than count, those that count. |
 
 A time is exactly `ticks / ticks_per_second`; `seconds` is the same, rounded to a float. `declared` tells
 what the file only says from what was worked out from its frames.
@@ -463,6 +473,7 @@ what the file only says from what was worked out from its frames.
 | `ffmpeg -i talk.flac talk.wav` | `rmedia convert talk.flac talk.wav` |
 | `ffmpeg -i talk.flac -c:a pcm_s24le talk.wav`, if it has 24 bits | the same |
 | `ffmpeg -ss 1:00 -to 2:00 -i talk.flac clip.wav` | `rmedia convert talk.flac clip.wav --from 1:00 --to 2:00` |
+| `ffmpeg -ss 1:00 -to 2:00 -i talk.wav clip.wav`, if it has 16 bits | `rmedia convert talk.wav clip.wav --from 1:00 --to 2:00` |
 | `ffmpeg -i talk.mkv -map 0:2 talk.wav` | `rmedia convert talk.mkv talk.wav --track 2` |
 | `ffprobe talk.mp4` | `rmedia inspect talk.mp4` |
 | `ffprobe -v error -of json -show_format -show_streams talk.mp4` | `rmedia inspect --json talk.mp4` |

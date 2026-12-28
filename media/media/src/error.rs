@@ -7,6 +7,7 @@ use std::{fmt, io};
 use media_flac::ErrorKind as FlacFault;
 use media_isobmff::{Code, ErrorKind as Mp4Fault};
 use media_matroska::{ErrorKind as MatroskaFault, Id};
+use media_wav::{Code as Chunk, ErrorKind as WavFault};
 
 use crate::note::Notes;
 use crate::show::{Plain, Time};
@@ -88,7 +89,7 @@ pub enum ErrorKind {
     Empty,
 
     /// It does not start as any file does that this crate reads.
-    #[error("it is not an MP4, QuickTime, Matroska, WebM or FLAC file")]
+    #[error("it is not an MP4, QuickTime, Matroska, WebM, FLAC or WAV file")]
     UnknownFormat,
 
     /// It ends before its tracks are listed, or never lists them.
@@ -186,6 +187,7 @@ pub enum ErrorKind {
         Format::Matroska => "from Matroska, .mov and .webm can't be made yet",
         Format::WebM => "from WebM, .mov can't be made yet",
         Format::Flac => "from FLAC, only .wav can be made yet",
+        Format::Wav => "from WAV, only another .wav can be made yet, by converting",
     })]
     OtherFormat(Format),
 
@@ -219,6 +221,19 @@ pub enum Refusal {
     /// This codec can't be decoded yet. The name that the source has for it is in parentheses.
     #[error("{0} can't be converted yet")]
     Undecoded(String),
+
+    /// The source says that a sample of all channels together takes another number of bytes than they have bits for.
+    #[error("the source has {bytes} bytes for {channels} × {bits} bits")]
+    BlockSize {
+        /// How many channels there are.
+        channels: u16,
+
+        /// How many bits each has in a sample.
+        bits: u16,
+
+        /// How many bytes they are said to take.
+        bytes: u16,
+    },
 
     /// The source plays some of it at another speed, or stands still in it.
     #[error("the source does not play all of it at normal speed")]
@@ -325,6 +340,10 @@ impl From<Fault> for ErrorKind {
                 MatroskaFault::Truncated | MatroskaFault::Missing(Id::TRACKS)
             ),
             Fault::Flac { kind, .. } => *kind == FlacFault::Short,
+            Fault::Wav(error) => matches!(
+                error.kind,
+                WavFault::Truncated | WavFault::Missing(Chunk::FMT)
+            ),
         };
         if is_missing {
             Self::NoTrackList(fault)
