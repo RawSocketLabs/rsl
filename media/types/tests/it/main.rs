@@ -3,6 +3,7 @@
 //! `raw/*.txt` is the output of `media/scripts/raw_dump.py` on the clips `media/scripts/corpus.sh` makes.
 //! Expected values come from the original MP4 or from the source length, never from the model.
 
+use std::ops::Range;
 use std::time::Duration;
 
 use media_types::{
@@ -309,6 +310,28 @@ fn a_declared_frame_duration_rules_out_a_close_rate() {
     let mut undeclared = mkv;
     undeclared.frame = None;
     assert!(thirty.snap(&undeclared, 0, &start).is_some());
+}
+
+#[test]
+fn a_payload_is_its_bytes_however_they_were_divided() {
+    let of = |pieces: &[Range<u64>]| Payload::of_pieces(pieces.iter().cloned());
+    let two = of(&[10..20, 50..55]).expect("two pieces");
+    assert_eq!(two.ranges().collect::<Vec<_>>(), [10..20, 50..55]);
+    assert_eq!(two.stored_len(), 15);
+    assert_eq!(
+        of(&[3..3, 10..14, 14..20, 30..30, 50..55, 55..55]).as_ref(),
+        Some(&two)
+    );
+    // The order counts, not where they are.
+    let turned = of(&[50..55, 10..20]).expect("two pieces");
+    assert_eq!(turned.ranges().collect::<Vec<_>>(), [50..55, 10..20]);
+
+    assert_eq!(of(&[10..14, 14..20]), Payload::contiguous(10, 10));
+    assert_eq!(of(&[7..7, 9..9]), Payload::contiguous(7, 0));
+    assert_eq!(of(&[]), None);
+    let backwards = Range { start: 5, end: 4 };
+    assert_eq!(of(&[0..4, backwards]), None);
+    assert_eq!(of(&[0..u64::MAX, 5..6]), None);
 }
 
 #[test]
