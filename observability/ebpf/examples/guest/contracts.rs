@@ -20,7 +20,13 @@ use rsl_ebpf::ring;
 use super::Result;
 
 fn getpid_symbol(btf: &Btf<'_>) -> Result<&'static str> {
-    for name in ["__x64_sys_getpid", "__arm64_sys_getpid", "__do_sys_getpid"] {
+    for name in [
+        "__x64_sys_getpid",
+        "__arm64_sys_getpid",
+        "__s390x_sys_getpid",
+        "__riscv_sys_getpid",
+        "__do_sys_getpid",
+    ] {
         match btf.function_id(name) {
             Ok(_) => return Ok(name),
             Err(rsl_ebpf::btf::Error::Missing) => {}
@@ -114,8 +120,8 @@ pub(super) fn run() -> Result<()> {
     writeln!(out, "checking ring loss, replay and detach")?;
     rust_ring()?;
     rust_events()?;
-    let bytes = fs::read("/bpfel.o")?;
-    let other = fs::read("/bpfeb.o")?;
+    let bytes = fs::read("/native.o")?;
+    let other = fs::read("/foreign.o")?;
     let image = Image::parse(&bytes)?;
     let foreign = Image::parse(&other)?;
     assert_eq!(image.inventory()?, foreign.inventory()?);

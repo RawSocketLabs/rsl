@@ -7,6 +7,9 @@
 //! The kernel decides which helpers a program can call, by its type and by
 //! its license. The verifier refuses the program otherwise, and it checks
 //! every pointer that it can follow. An older kernel lacks the last ones.
+//! On s390x, where the same address means one thing in the kernel and another
+//! in an application, Linux has no `probe_read` and no `probe_read_str`. The
+//! forms that end in `_kernel` and `_user` are on every processor.
 //!
 //! ```ignore
 //! // SAFETY: This helper takes a scalar and reads only the current task.

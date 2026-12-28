@@ -4,7 +4,7 @@
 use std::ffi::CStr;
 use std::fs::{self, File};
 use std::hint;
-use std::io;
+use std::io::{self, Write};
 use std::net::{Ipv4Addr, UdpSocket};
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
 use std::time::Duration;
@@ -81,7 +81,15 @@ pub(super) fn run() -> Result<()> {
     app.noted("shared", 6, 1, 3 << 12)?;
     drop(buffer);
     call(&mut app, "waking")?;
-    app.noted("waking", 7, 1, 1)?;
+    let known = cfg!(any(target_arch = "x86_64", target_arch = "aarch64"));
+    if !known && app.notes.value(7)? == 2 {
+        writeln!(
+            io::stdout(),
+            "not tested without CONFIG_PM_SLEEP: wakeup sources"
+        )?;
+    } else {
+        app.noted("waking", 7, 1, 1)?;
+    }
 
     call(&mut app, "sends")?;
     app.passed("sends", 8, 1)?;

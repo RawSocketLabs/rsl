@@ -49,6 +49,13 @@ fn context<Kind: Family>(ctx: &Context<Kind>) -> *mut c_void {
     ctx.as_ptr().cast_mut().cast()
 }
 
+/// Can the kernel's code be at this address? On s390x, its addresses are no
+/// higher than others.
+#[inline(always)]
+fn kernel_code(address: u64) -> bool {
+    address >> 56 == 0xff || kernel_has!(pt_regs.last_break) && address != 0
+}
+
 /// Turn the result of a helper that returns zero or a negative error.
 #[inline(always)]
 fn status(code: i64) -> Result<(), i64> {
@@ -85,15 +92,24 @@ fn current(ctx: &Context<Syscall>) -> Checked {
 
         let mut pid = 0i32;
         let member = current.at(field!(task_struct.tgid: i32)).address();
-        good!(status(raw::probe_read(
-            output(&mut pid),
-            4,
-            member as *const c_void
-        )));
+        let member = member as *const c_void;
+
+        // On s390x, an address alone does not tell whose memory it means.
+        let s390x = kernel_has!(pt_regs.last_break);
+        good!(status(if s390x {
+            raw::probe_read_kernel(output(&mut pid), 4, member)
+        } else {
+            raw::probe_read(output(&mut pid), 4, member)
+        }));
         check!(pid == 1);
 
         let mut word = [0u8; 8];
-        let length = raw::probe_read_str(output(&mut word), 8, WORD.as_ptr().cast());
+        let text_of_kernel = WORD.as_ptr().cast();
+        let length = if s390x {
+            raw::probe_read_kernel_str(output(&mut word), 8, text_of_kernel)
+        } else {
+            raw::probe_read_str(output(&mut word), 8, text_of_kernel)
+        };
         check!(length == 4 && word == *b"rsl\0\0\0\0\0");
 
         let printed = raw::trace_printk(LINE.as_ptr().cast(), 13, 77, 0, 0);
@@ -174,10 +190,20 @@ fn caller() -> Checked {
         // The number of the system call `bpf` depends on the processor.
         let x86_64 = kernel_has!(pt_regs.orig_ax) && kernel_has!(pt_regs.ip);
         let arm64 = kernel_has!(pt_regs.syscallno) && kernel_has!(pt_regs.pc);
-        check!(x86_64 || arm64);
+        let s390x = kernel_has!(pt_regs.int_code) && kernel_has!(pt_regs.psw.addr);
+        let riscv64 = kernel_has!(pt_regs.a7) && kernel_has!(pt_regs.epc);
+        check!(x86_64 || arm64 || s390x || riscv64);
         let address = if x86_64 {
             check!(good!(registers.get(field!(pt_regs.orig_ax: u64))) == 321);
             good!(registers.get(field!(pt_regs.ip: u64)))
+        } else if s390x {
+            // The high half has the length of the instruction.
+            let code = good!(registers.get(field!(pt_regs.int_code: u32)));
+            check!(code & 0xffff == 351);
+            good!(registers.get(field!(pt_regs.psw.addr: u64)))
+        } else if riscv64 {
+            check!(good!(registers.get(field!(pt_regs.a7: u64))) == 280);
+            good!(registers.get(field!(pt_regs.epc: u64)))
         } else {
             check!(good!(registers.get(field!(pt_regs.syscallno: i32))) == 280);
             good!(registers.get(field!(pt_regs.pc: u64)))
@@ -196,7 +222,7 @@ fn caller() -> Checked {
 
         let mut stack = [0u64; 4];
         let size = raw::get_task_stack(current, output(&mut stack), 32, 0);
-        check!(size == 32 && stack[0] >> 56 == 0xff);
+        check!(size == 32 && kernel_code(stack[0]));
         let size = raw::get_task_stack(current, output(&mut stack), 32, USER_STACK);
         check!(size >= 8 && stack[0] == address);
 
@@ -328,7 +354,7 @@ fn count(ctx: &Context<FEntry>) -> Checked {
     unsafe {
         check!(raw::perf_event_read(address!(CLOCKS), THIS_CPU).cast_signed() > 0);
         let size = raw::get_stack(context(ctx), output(&mut stack), 32, 0);
-        check!(size == 32 && stack[0] >> 56 == 0xff);
+        check!(size == 32 && kernel_code(stack[0]));
     }
     Ok(())
 }
@@ -512,13 +538,14 @@ fn encapsulate(ctx: &Context<Classifier>) -> Checked {
     // struct bpf_tunnel_key: ID, remote address, type of service with the
     // time to live, label, local address.
     let mut key = [0u32; 11];
+    let nine = u32::from_ne_bytes([0, 9, 0, 0]);
     let mut options = [0u8; 8];
     let packet = context(ctx);
 
     // SAFETY: All sizes are those of the values.
     unsafe {
         check!(raw::skb_get_tunnel_key(packet, output(&mut key), 44, 0) == EINVAL);
-        key = [5, 0x0a01_0001, 0, 0, 0, 9 << 8, 0, 0x0a01_0002, 0, 0, 0];
+        key = [5, 0x0a01_0001, 0, 0, 0, nine, 0, 0x0a01_0002, 0, 0, 0];
         good!(status(raw::skb_set_tunnel_key(
             packet,
             output(&mut key),
@@ -540,7 +567,7 @@ fn encapsulate(ctx: &Context<Classifier>) -> Checked {
             44,
             0
         )));
-        check!(key[0] == 5 && key[5] >> 8 & 0xff == 9);
+        check!(key[0] == 5 && key[5].to_ne_bytes()[1] == 9);
         check!(key[1] == 0x0a01_0002 && key[7] == 0x0a01_0001);
         check!(raw::skb_get_tunnel_opt(packet, output(&mut options), 8) == 8);
         check!(options == given);
@@ -721,10 +748,12 @@ fn classes(ctx: &Context<TcxEgress>) -> Checked {
 #[map]
 static SOCKETS: SocketStorage<u64> = SocketStorage::new();
 
-/// Look at the socket behind a datagram, and forget a value of it.
+/// Look at the socket behind a datagram for port 5013, and forget a value of it.
 #[cgroup_egress]
 fn owner(ctx: Context<CgroupEgress>) -> Verdict<CgroupEgress> {
-    done(22, belongs(&ctx));
+    if ctx.load(9) == Ok(17u8) && ctx.load(22) == Ok(5013u16.to_be_bytes()) {
+        done(22, belongs(&ctx));
+    }
     ctx.pass()
 }
 

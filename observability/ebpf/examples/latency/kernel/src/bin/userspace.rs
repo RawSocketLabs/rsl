@@ -1,4 +1,4 @@
-//! Observe one guest-owned C function, on x86-64 or arm64. Only count arguments that
+//! Observe one guest-owned C function, on any of four processors. Only count arguments that
 //! agree with the test contract. No string or user memory access is needed.
 
 #![no_std]
@@ -7,7 +7,7 @@
 use rsl_ebpf::kernel_has;
 use rsl_ebpf::producer::context::{Context, UProbe, URetProbe, Usdt};
 use rsl_ebpf::producer::{Counters, ThreadFilter};
-use rsl_ebpf::producer::{aarch64, x86_64};
+use rsl_ebpf::producer::{aarch64, riscv64, s390x, x86_64};
 use rsl_ebpf::producer::{global, map, uprobe, uretprobe, usdt};
 
 rsl_ebpf::object!(license: "GPL");
@@ -61,6 +61,20 @@ fn phase(ctx: Context<Usdt>) {
             match ctx.cookie() {
                 1 => record(2, ctx.x86_register(Rdi) == 41),
                 2 => record(3, ctx.x86_register(Rsi) == 42),
+                _ => record(5, false),
+            }
+        } else if kernel_has!(pt_regs.last_break) {
+            use s390x::Register::{R2, R3};
+            match ctx.cookie() {
+                1 => record(2, ctx.s390x_register(R2) == 41),
+                2 => record(3, ctx.s390x_register(R3) == 42),
+                _ => record(5, false),
+            }
+        } else if kernel_has!(pt_regs.badaddr) {
+            use riscv64::Register::{A0, A1};
+            match ctx.cookie() {
+                1 => record(2, ctx.riscv64_register(A0) == 41),
+                2 => record(3, ctx.riscv64_register(A1) == 42),
                 _ => record(5, false),
             }
         } else {

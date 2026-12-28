@@ -38,7 +38,7 @@ fn encode(result: Result<Id, i64>) -> u64 {
         Ok(id) => i64::from(id.get()),
         Err(errno) => errno,
     };
-    word.cast_unsigned().to_le()
+    word.cast_unsigned()
 }
 
 #[perf_event]
@@ -51,6 +51,6 @@ fn sample(ctx: Context<PerfEvent>) {
     let addresses = encode(ctx.stack_id(&ADDRESSES, Space::User, skip));
     let builds = encode(ctx.stack_id(&BUILDS, Space::User, skip));
     let period = ctx.sample_period().unwrap_or(0);
-    let sent = SAMPLES.send(&[addresses, builds, period.to_le()]);
+    let sent = SAMPLES.send(&[addresses, builds, period]);
     let _ = TOTALS.increment(if sent { 1 } else { 2 });
 }

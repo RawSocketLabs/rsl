@@ -28,11 +28,7 @@ use super::packets::{cgroups, enable, synthetic};
 use super::structures::{connect, window};
 
 /// The kernel's function for `sethostname(2)`.
-const SET_NAME: &str = if cfg!(target_arch = "aarch64") {
-    "__arm64_sys_sethostname"
-} else {
-    "__x64_sys_sethostname"
-};
+const SET_NAME: &str = system_call!("sethostname");
 
 /// Argument that makes this program say how Linux started it.
 pub(super) const STARTED: &str = "started";
@@ -407,7 +403,7 @@ fn groups(app: &mut App, btf: &Btf<'_>) -> Result<()> {
     let link = app.install(hook, "owner")?;
     inside(|| {
         // A socket belongs to the cgroup that made it.
-        let member = UdpSocket::bind((LOCAL, 0))?;
+        let member = UdpSocket::bind((LOCAL, 5013))?;
         member.send_to(b"rsl!", member.local_addr()?)?;
         Ok(())
     })?;

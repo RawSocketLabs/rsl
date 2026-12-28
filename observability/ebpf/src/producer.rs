@@ -291,6 +291,8 @@ pub mod raw;
     reason = "a call that is not inlined would be one more function for the verifier"
 )]
 mod replace;
+pub mod riscv64;
+pub mod s390x;
 pub mod x86_64;
 
 /// Items of `#[derive(Plain)]` that only a program needs.

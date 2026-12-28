@@ -36,7 +36,7 @@ assuming a compatible producer, thread filter and counter map.
 | Application functions and markers | [Uprobe, uretprobe and multi-site USDT](userspace.md) in the calling application, another process or all of them, checked file offsets, cookies and optional semaphores | RSL resolves a trusted executable or shared object. The producer filters sibling threads and validates the argument ABI. |
 | Sampling and stack attribution | [Perf sampling](profiling.md) of a thread or a CPU, stack maps with IPs or build IDs, ELF symbolization and explicit loss counters | Use the BPF ring for results, or a perf event array where a ring is not available. There is no DWARF unwinder. Compare [Aya maps](https://docs.rs/aya/0.16.0/aya/maps/) and [libbpf-rs coverage](https://docs.rs/libbpf-rs/latest/libbpf_rs/). |
 | Packets and sockets | [XDP, TCX, socket filters and cgroup skb](packets.md), netkit, netfilter, socket lookup, socket maps, `SO_REUSEPORT` and every cgroup hook | RSL creates kernel links where Linux has them. Programs in classic traffic control and [on routes](packets.md#attach-to-a-route) have none, so `TrafficLink` and `RouteLink` remove them when dropped. Socket lookup, `SO_REUSEPORT` and socket map programs [select or redirect to a socket](maps.md#find-the-right-map) from a map. Programs and maps can go [into a network card](packets.md#run-in-the-network-card), which is tested with a simulated one. XDP in the driver is tested with [cards that QEMU emulates](packets.md#check-drivers-of-network-cards), not with real ones. |
-| Event arguments | [Typed parameters](bindings.md#read-the-event) for system calls, raw and BTF tracepoints, fentry and fexit | The compiler checks names and count for system calls only. Probes read arguments and results of C functions through the context, on x86-64 and arm64. Fields of an ordinary tracepoint need an unsafe read. |
+| Event arguments | [Typed parameters](bindings.md#read-the-event) for system calls, raw and BTF tracepoints, fentry and fexit | The compiler checks names and count for system calls only. Probes read arguments and results of C functions through the context, on x86-64, arm64, riscv64 and s390x. Fields of an ordinary tracepoint need an unsafe read. |
 | Kernel layout changes | Borrowed BTF, typed members, explicit scalar bindings and all 13 CO-RE operations for standalone target BTF. A Rust producer finds members, sizes and enum values [by name](kernel.md) | [Aya's loader](https://docs.rs/aya/latest/aya/struct.EbpfLoader.html) and [libbpf](https://docs.kernel.org/bpf/libbpf/libbpf_overview.html) can discover kernel BTF. RSL takes it explicitly, so a build machine can check another kernel's layouts offline. |
 | Kernel helpers | Safe functions and context methods over 122 helpers, and [`producer::raw`](../src/producer/raw.rs) with all 211 of Linux 7.3. Programs in the guest call every one | The rest needs `unsafe`. No virtual machine here has branch records, so for `read_branch_records` and `get_branch_snapshot` the guest checks only that they say so. `override_return` needs `CONFIG_BPF_KPROBE_OVERRIDE`, and the two IMA helpers need `CONFIG_IMA`. |
 | Kernel functions and variables (kfuncs, ksyms) | [Any that BTF describes](kernel.md), in the kernel or in a module. Fedora's Linux 7.3.8 has 319 of these functions, and its modules have 31 more. Programs in the guest call 302 and 31 of them. Of the other 17, 8 are old names of functions that the guest calls, Linux itself calls 2 for every packet queue, the guest attaches programs to 2, and 5 have no use here: `__bpf_trap`, `crash_kexec`, `bpf_modify_return_test2`, and 2 that release objects of the kernel's test module. The programs check what each call returned or changed. | A few have a safe form. Others are `extern "C"` declarations, whose types nothing compares with the kernel. Variables without BTF have no address here. |
@@ -58,7 +58,35 @@ The kernels are for x86-64 unless the table says otherwise.
 | Arch Linux 7.3.11 | All pass, `override_return` too. Programs in a network card and the IMA hashes did not run, as this kernel has no `netdevsim` and no IMA. |
 | Fedora 7.3.11 for arm64 | All pass, in an emulator and not on a real processor. Linux has no `fentry_multi`, `fexit_multi` and `fsession_multi` there. `override_return` did not run, as with the other Fedora kernels. |
 | Linux 7.3.11 for arm64, built with Fedora's settings and `CONFIG_BPF_KPROBE_OVERRIDE` | All pass in an emulator, `override_return` too. The functions of kernel modules did not run, as the program that changes addresses did not load on this build. |
+| Fedora 7.3.11 for s390x, which is big-endian | All pass in an emulator, except for what the next table names. |
+| Fedora 7.3.5 for riscv64 | All pass in an emulator, except for what the next table names. |
 | Arch Linux 6.18.71, long-term | Most pass, with the same gaps. The others stop at the first part that is newer. |
+
+Linux 7.3 cannot do everything on every processor. Its source says so, and the
+guest saw it too, except for the rows about `Zacas`, signed numbers and more
+than five arguments:
+
+| Part | x86-64 | arm64 | riscv64 | s390x |
+|---|---|---|---|---|
+| `fentry_multi`, `fexit_multi`, `fsession_multi` | Yes | No | No | No |
+| Arena pointers as arguments of `struct_ops` | Yes | Yes | No | No |
+| Arenas | Yes | Yes | With `Zacas` | Yes |
+| Signed numbers of 8 to 32 bits read from an arena | Yes | Yes | No | No |
+| More than five arguments of a function | Yes | Yes | No | No |
+| Jump tables | Yes | Yes | No | No |
+| `bpf_throw` | Yes | Yes | No | Yes |
+| Calls in the text of `print_stack` | Yes | Yes | No | Yes |
+| CPU schedulers below another one | Yes | Yes | No, by its source | No |
+
+The loader reports what Linux says, usually error 524 (`ENOTSUPP`). Fedora's
+kernel for s390x also has no HID, no wakeup sources and none of the drivers
+of emulated cards, so these did not run there. `vmxnet3` is not in the one for riscv64.
+
+Two faults of Linux showed up on riscv64. Version 7.3.5 refuses every CPU
+scheduler with a `dispatch` function there, which 7.3.11 repairs in its source.
+A program in a work queue that calls `copy_from_user` crashes the kernel on a
+processor with pointer masking (`Smnpm` or `Ssnpm`), so the guest's processor
+has none.
 
 These parts stopped a test on 6.18:
 

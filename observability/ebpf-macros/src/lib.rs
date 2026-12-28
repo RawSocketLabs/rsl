@@ -99,9 +99,9 @@ families! {
     /// the wrong place under the name that the kernel uses. Your own names are not
     /// checked, and the manual can differ: the `pathname` of `openat(2)` is
     /// `filename` in the kernel. See the event's `format` file in tracefs. The list
-    /// of calls describes x86-64. An arm64 kernel lacks the older ones, such as
-    /// `open`, and then the loader finds no such event. It also passes the last two
-    /// arguments of `clone` in the other order.
+    /// of calls describes x86-64. Kernels for arm64 and riscv64 lack the older
+    /// ones, such as `open`, and then the loader finds no such event. Some
+    /// processors also pass the arguments of `clone` in another order.
     ///
     /// Use the name of the system call in `syscalls(2)`. An unknown name fails
     /// to compile. The macro translates the few calls that Linux traces under

@@ -8,9 +8,9 @@ use rsl_ebpf::globals::Globals;
 use rsl_ebpf::image::Image;
 use rsl_ebpf::loader::{Array, take};
 
-use super::Result;
 use super::helpers::App;
 use super::timers::{call, load};
+use super::{Result, unsupported};
 
 #[allow(unreachable_pub)]
 #[path = "../latency/kernel/src/choice.rs"]
@@ -40,7 +40,13 @@ pub(super) fn run() -> Result<()> {
             asked.set(index, &case(index))?;
             answers.set(2 * index, &0)?;
         }
-        call(&mut app, name, slot)?;
+        match call(&mut app, name, slot) {
+            Err(error) if unsupported(error.as_ref()) => {
+                writeln!(io::stdout(), "not tested on this processor: jump tables")?;
+                return Ok(());
+            }
+            called => called?,
+        }
         for index in 0..CASES {
             let mut state = 1000 + u64::from(index);
             let result = choose(case(index), &mut state);

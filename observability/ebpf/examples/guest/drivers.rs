@@ -6,6 +6,7 @@ use std::fs;
 use std::io::{self, Write};
 use std::num::NonZeroU32;
 use std::os::fd::{AsRawFd, OwnedFd};
+use std::path::Path;
 use std::time::Duration;
 
 use rsl_ebpf::loader::{Descriptors, DeviceMap, Update, take};
@@ -44,26 +45,34 @@ struct Card {
 }
 
 pub(super) fn run() -> Result<()> {
-    let drivers = ["igb", "vmxnet3", "virtio_net", "e1000e"];
+    let mut drivers = vec!["igb", "virtio_net", "e1000e"];
     if !modules(&drivers, "programs in drivers of network cards")? {
         return Ok(());
+    }
+
+    // Fedora does not build this one for riscv64.
+    if cfg!(target_arch = "riscv64") && !Path::new("/sys/module/vmxnet3").try_exists()? {
+        writeln!(io::stdout(), "not tested without vmxnet3: its programs")?;
+    } else {
+        drivers.insert(1, "vmxnet3");
     }
     let names = drivers
         .iter()
         .map(|driver| interface(driver))
         .collect::<Result<Vec<_>>>()?;
-    let [first, second, third, fourth] = [0, 1, 2, 3].map(|n: usize| names[n].as_c_str());
-    enable_pair([first, second])?;
-    enable_pair([third, fourth])?;
+    for pair in names.windows(2) {
+        enable_pair([&pair[0], &pair[1]])?;
+    }
     let mut cards = Vec::new();
     for (driver, name) in drivers.into_iter().zip(names) {
         cards.push(Card::open(driver, name)?);
     }
     let sender = cards.pop().ok_or("missing the sender")?;
     for (position, card) in cards.iter().enumerate() {
-        obeys(card, &cards[(position + 1) % 3], &sender)?;
+        obeys(card, &cards[(position + 1) % cards.len()], &sender)?;
     }
-    whole(&cards[2], &sender)
+    let last = cards.last().ok_or("missing the receiver")?;
+    whole(last, &sender)
 }
 
 /// Name of the interface that a driver runs. The device below may be on

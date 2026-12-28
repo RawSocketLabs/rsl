@@ -3,6 +3,7 @@
 import contextlib
 import io
 from pathlib import Path
+import shutil
 import struct
 import subprocess
 import tempfile
@@ -98,18 +99,21 @@ class BuildTests(unittest.TestCase):
     def test_only_a_call_of_the_helper_itself_counts(self):
         # Load a number of 64 bits whose second half looks like a call, call
         # helper 1, then a function of the program at distance 2.
-        code = struct.pack("<8sBBhiBBhiBBhi", bytes([0x18, 1, 0, 0, 0, 0, 0, 0]), 0x85, 0, 0, 3,
-                           0x85, 0, 0, 1, 0x85, 0x10, 0, 2)
-        header = bytearray(64)
-        struct.pack_into("<Q", header, 40, 64)
-        struct.pack_into("<H", header, 60, 1)
-        section = struct.pack("<IIQQQQ", 0, 1, 4, 0, 128, len(code)).ljust(64, b"\0")
-        with tempfile.TemporaryDirectory() as root:
-            path = Path(root) / "object"
-            path.write_bytes(bytes(header) + section + code)
-            everything, rest = guest.uncalled([]), guest.uncalled([path])
-        self.assertEqual(everything[:3], ["map_lookup_elem", "map_update_elem", "map_delete_elem"])
-        self.assertEqual(rest, everything[1:])
+        for order, name, call in (("<", 1, 0x10), (">", 2, 0x01)):
+            wide = bytes([0x18, 1, 0, 0, 0, 0, 0, 0])
+            code = struct.pack(f"{order}8sBBhiBBhiBBhi", wide, 0x85, 0, 0, 3,
+                               0x85, 0, 0, 1, 0x85, call, 0, 2)
+            header = bytearray(64)
+            header[5] = name
+            struct.pack_into(f"{order}Q", header, 40, 64)
+            struct.pack_into(f"{order}H", header, 60, 1)
+            section = struct.pack(f"{order}IIQQQQ", 0, 1, 4, 0, 128, len(code)).ljust(64, b"\0")
+            with self.subTest(order=order), tempfile.TemporaryDirectory() as root:
+                path = Path(root) / "object"
+                path.write_bytes(bytes(header) + section + code)
+                everything, rest = guest.uncalled([]), guest.uncalled([path])
+                self.assertEqual(everything[:3], ["map_lookup_elem", "map_update_elem", "map_delete_elem"])
+                self.assertEqual(rest, everything[1:])
 
     def test_optional_hardware_checks_reuse_the_observation_programs(self):
         paths = {name: Path("/target") / name for name in ("guest", "compile")}
@@ -152,6 +156,38 @@ class BuildTests(unittest.TestCase):
         self.assertNotIn("compile", tests)
         self.assertIn("x86_64-unknown-linux-musl", tools)
         self.assertIn("compile", tools)
+
+    def test_machines_without_a_ready_library_get_one_and_a_linker(self):
+        paths = {name: Path("/target") / name for name in ("guest", "compile", "sign")}
+        for machine, target, order in (("riscv64", "riscv64gc-unknown-linux-musl", "little"),
+                                       ("s390x", "s390x-unknown-linux-musl", "big")):
+            signed = subprocess.CompletedProcess([], 0, stdout=b"signature")
+            with self.subTest(machine=machine), mock.patch.object(guest, "binary", return_value=paths) as build, \
+                    mock.patch.object(guest, "sign", return_value={}), \
+                    mock.patch.object(guest.subprocess, "run", return_value=signed) as run:
+                guest.build(demo="signing", machine=machine)
+            (tests, environment), (tools,) = (call.args for call in build.call_args_list)
+            self.assertIn(target, tests)
+            self.assertIn("-Zbuild-std=std,panic_unwind", tests)
+            self.assertEqual(environment["RSL_ZIG_TARGET"], f"{machine}-linux-musl")
+            self.assertIn("x86_64-unknown-linux-musl", tools)
+
+            # The signature needs the byte order of the guest.
+            self.assertEqual("sign" in tests, order == "big")
+            commands = [call.args[0] for call in run.call_args_list]
+            self.assertIn(order, commands[0])
+            self.assertEqual(commands[1][0] == f"qemu-{machine}", order == "big")
+
+    @unittest.skipIf(shutil.which("zstd") is None, "needs zstd")
+    def test_a_kernel_inside_a_firmware_program_is_unpacked(self):
+        with tempfile.TemporaryDirectory() as root:
+            packed = subprocess.run(["zstd", "-cq"], input=b"kernel", stdout=subprocess.PIPE, check=True).stdout
+            wrapped, plain = Path(root) / "vmlinuz", Path(root) / "plain"
+            header = struct.pack("<2sH4sII8s4s", b"MZ", 0, b"zimg", 64, len(packed), b"", b"zstd")
+            wrapped.write_bytes(header.ljust(64, b"\0") + packed + b"rest")
+            plain.write_bytes(b"MZ" + bytes(100))
+            self.assertEqual(guest.bootable(wrapped, root).read_bytes(), b"kernel")
+            self.assertEqual(guest.bootable(plain, root), plain)
 
     def test_tap_device_and_unpacked_module_are_specific_to_driver_test(self):
         import lzma
@@ -272,10 +308,13 @@ class BootTests(unittest.TestCase):
         self.assertTrue({"-virtfs", "-fsdev", "-drive", "-hda"}.isdisjoint(command))
 
     def test_the_emulated_cards_reach_no_host(self):
-        args = guest.cards()
-        wires = [args[at + 1] for at, word in enumerate(args) if word == "-netdev"]
-        self.assertEqual(len(wires), 4)
-        self.assertTrue(all(wire.startswith("hubport,") for wire in wires))
+        drivers = [f"/m/{name}.ko.xz" for name in ("igb", "virtio_net", "vmxnet3", "e1000e")]
+        for modules, count in [(drivers, 4), (drivers[:2] + drivers[3:], 3), (drivers[1:], 0), ([], 0)]:
+            args = guest.cards(modules)
+            wires = [args[at + 1] for at, word in enumerate(args) if word == "-netdev"]
+            with self.subTest(modules=modules):
+                self.assertEqual(len(wires), count)
+                self.assertTrue(all(wire.startswith("hubport,") for wire in wires))
 
     def test_the_machine_selects_the_emulator_and_console(self):
         result = subprocess.CompletedProcess([], 0, stdout=b"RSL_EBPF_PASS\n")

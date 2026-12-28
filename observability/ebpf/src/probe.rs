@@ -9,6 +9,10 @@
 use std::num::NonZeroU32;
 
 pub mod aarch64;
+mod operand;
+pub use operand::{Argument, Source};
+pub mod riscv64;
+pub mod s390x;
 mod symbols;
 pub use symbols::{Location, Symbols};
 pub mod x86_64;

@@ -13,7 +13,7 @@ use rsl_ebpf::fields::Name;
 use rsl_ebpf::producer::bytes::Bytes;
 use rsl_ebpf::producer::context::{Context, StructOps, Syscall};
 use rsl_ebpf::producer::{
-    Array, Held, KernelPtr, Owner, field, map, monotonic_ns, struct_ops, syscall,
+    Array, Held, KernelPtr, Owner, field, kernel_has, map, monotonic_ns, struct_ops, syscall,
 };
 use rsl_ebpf::{Kept, Plain};
 
@@ -379,7 +379,8 @@ const RESULTS: u32 = 1;
 /// `IOU_REGION_SQ`: the requests.
 const REQUESTS: u32 = 2;
 
-/// Start of the kernel's `io_rings`.
+/// Start of the kernel's `io_rings`. The results follow at a multiple of the
+/// processor's cache line, which has 64 bytes on most and 256 on s390x.
 #[repr(C)]
 struct Rings {
     request_head: u32,
@@ -387,7 +388,7 @@ struct Rings {
     result_head: u32,
     result_tail: u32,
     unused: [u32; 12],
-    results: [Completion; 1],
+    results: [Completion; 13],
 }
 
 /// The kernel's `io_uring_cqe`.
@@ -461,7 +462,10 @@ fn submit(ring: KernelPtr<u8>, rings: &mut Rings) -> Checked {
 fn completed(rings: &Rings) -> Checked {
     check!(rings.request_head == 1);
     check!(rings.result_tail == 1);
-    let [result] = &rings.results;
+    let start = field!(io_rings.cqes: [Completion; 0]).offset();
+    let index = if start == 64 { 0 } else { 12 };
+    check!(start == 64 + index * 16);
+    let result = some!(rings.results.get(index as usize));
     check!(result.label == LABEL);
     check!(result.result == 0);
     Ok(())
@@ -523,6 +527,14 @@ impl Drop for Device {
 /// one. The host plays the device.
 #[syscall]
 fn talk(ctx: Context<Syscall>) {
+    let known = kernel_has!(fn hid_bpf_allocate_context)
+        && kernel_has!(fn hid_bpf_release_context)
+        && kernel_has!(fn hid_bpf_hw_output_report)
+        && kernel_has!(fn hid_bpf_hw_request)
+        && kernel_has!(fn hid_bpf_input_report);
+    if !known {
+        return;
+    }
     let [number, _] = ctx.input::<[u32; 2]>();
     done(12, exchange(number));
 }
@@ -560,6 +572,10 @@ static DEVICE: hid_bpf_ops = hid_bpf_ops {
 /// Answer a report of the device with one more, which arrives here too.
 #[struct_ops]
 fn event(_ctx: Context<StructOps>, device: KernelPtr<u8>, _kind: u32, source: u64) -> i32 {
+    if !kernel_has!(fn hid_bpf_get_data) || !kernel_has!(fn hid_bpf_try_input_report) {
+        return 0;
+    }
+
     // SAFETY: The function returns this many bytes, or null.
     let data = unsafe { hid_bpf_get_data(device, 0, 4).cast::<[u8; 4]>().as_ref() };
     let Some(data) = data else {

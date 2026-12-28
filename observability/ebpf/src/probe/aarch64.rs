@@ -5,39 +5,10 @@ use super::{Error, UsdtSite};
 use crate::producer::aarch64::Register;
 
 /// One scalar argument in the provider's note.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub struct Argument {
-    /// Value width in bytes. Valid widths are 1, 2, 4 and 8.
-    pub width: u8,
+pub type Argument = super::Argument<Register>;
 
-    /// Whether the provider expects sign extension.
-    pub signed: bool,
-
-    /// Where to obtain the value at this site.
-    pub source: Source,
-}
-
-/// An arm64 SDT operand. A `w` register is the low half of its
-/// slot, and an `x` register can hold a narrower value too.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-#[non_exhaustive]
-pub enum Source {
-    /// A literal, represented by its two's complement bits.
-    Constant(u64),
-
-    /// Low bits of a general-purpose register.
-    Register(Register),
-
-    /// An address relative to a register. Reading it requires a separate
-    /// checked user-memory helper. This is never a direct context load.
-    Memory {
-        /// Address register.
-        base: Register,
-
-        /// Signed displacement in bytes.
-        displacement: i32,
-    },
-}
+/// An arm64 SDT operand.
+pub type Source = super::Source<Register>;
 
 /// The general-purpose registers by number.
 const NUMBERED: [Register; 31] = {
@@ -83,41 +54,21 @@ fn end(text: &str) -> usize {
 }
 
 fn argument(text: &str) -> Option<Argument> {
-    let (size, operand) = text.split_once('@')?;
-    let bytes = size.parse::<i8>().ok()?;
-    let width = bytes.unsigned_abs();
-    if !matches!(width, 1 | 2 | 4 | 8) {
-        return None;
-    }
-    let source = if let Some(address) = operand.strip_prefix('[') {
-        let address = address.strip_suffix(']')?;
-        let (base, offset) = address.split_once(',').unwrap_or((address, "0"));
-        let offset = offset.trim_ascii();
-        Source::Memory {
-            base: register(base.trim_ascii(), 8)?,
-            displacement: offset.strip_prefix('#').unwrap_or(offset).parse().ok()?,
+    Argument::parse(text, |operand, width| {
+        if let Some(address) = operand.strip_prefix('[') {
+            let address = address.strip_suffix(']')?;
+            let (base, offset) = address.split_once(',').unwrap_or((address, "0"));
+            let offset = offset.trim_ascii();
+            Some(Source::Memory {
+                base: register(base.trim_ascii(), 8)?,
+                displacement: offset.strip_prefix('#').unwrap_or(offset).parse().ok()?,
+            })
+        } else if operand.starts_with(|c: char| c.is_ascii_alphabetic()) {
+            register(operand, width).map(Source::Register)
+        } else {
+            Source::constant(operand.strip_prefix('#').unwrap_or(operand))
         }
-    } else if operand.starts_with(|c: char| c.is_ascii_alphabetic()) {
-        Source::Register(register(operand, width)?)
-    } else {
-        Source::Constant(constant(operand.strip_prefix('#').unwrap_or(operand))?)
-    };
-    Some(Argument {
-        width,
-        signed: bytes < 0,
-        source,
     })
-}
-
-fn constant(literal: &str) -> Option<u64> {
-    if let Some(hex) = literal.strip_prefix("0x") {
-        u64::from_str_radix(hex, 16).ok()
-    } else if literal.starts_with('-') {
-        let value = literal.parse::<i64>().ok()?;
-        Some(u64::from_ne_bytes(value.to_ne_bytes()))
-    } else {
-        literal.parse().ok()
-    }
 }
 
 fn register(name: &str, width: u8) -> Option<Register> {

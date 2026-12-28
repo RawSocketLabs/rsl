@@ -5,38 +5,10 @@ use super::{Error, UsdtSite};
 use crate::producer::x86_64::Register;
 
 /// One scalar argument in the provider's note.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub struct Argument {
-    /// Value width in bytes. Valid widths are 1, 2, 4 and 8.
-    pub width: u8,
+pub type Argument = super::Argument<Register>;
 
-    /// Whether the provider expects sign extension.
-    pub signed: bool,
-
-    /// Where to obtain the value at this site.
-    pub source: Source,
-}
-
-/// An x86-64 SDT operand. Subregisters select the low bits of the named slot.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-#[non_exhaustive]
-pub enum Source {
-    /// A literal, represented by its two's complement bits.
-    Constant(u64),
-
-    /// Low bits of a general-purpose register.
-    Register(Register),
-
-    /// An address relative to a register. Reading it requires a separate
-    /// checked user-memory helper. This is never a direct context load.
-    Memory {
-        /// Address register.
-        base: Register,
-
-        /// Signed displacement in bytes.
-        displacement: i32,
-    },
-}
+/// An x86-64 SDT operand.
+pub type Source = super::Source<Register>;
 
 impl UsdtSite<'_> {
     /// Decode x86-64 GNU SDT scalar arguments in source order, including
@@ -55,37 +27,14 @@ impl UsdtSite<'_> {
 }
 
 fn argument(text: &str) -> Option<Argument> {
-    let (size, operand) = text.split_once('@')?;
-    let bytes = size.parse::<i8>().ok()?;
-    let width = bytes.unsigned_abs();
-    if !matches!(width, 1 | 2 | 4 | 8) {
-        return None;
-    }
-    let source = if let Some(literal) = operand.strip_prefix('$') {
-        let value = if let Some(hex) = literal.strip_prefix("0x") {
-            u64::from_str_radix(hex, 16).ok()?
-        } else if literal.starts_with('-') {
-            u64::from_ne_bytes(literal.parse::<i64>().ok()?.to_ne_bytes())
+    Argument::parse(text, |operand, width| {
+        if let Some(literal) = operand.strip_prefix('$') {
+            Source::constant(literal)
+        } else if operand.contains('(') {
+            Source::address(operand, register)
         } else {
-            literal.parse().ok()?
-        };
-        Source::Constant(value)
-    } else if let Some((offset, base)) = operand.split_once('(') {
-        Source::Memory {
-            base: register(base.strip_suffix(')')?, 8)?,
-            displacement: if offset.is_empty() {
-                0
-            } else {
-                offset.parse().ok()?
-            },
+            register(operand, width).map(Source::Register)
         }
-    } else {
-        Source::Register(register(operand, width)?)
-    };
-    Some(Argument {
-        width,
-        signed: bytes < 0,
-        source,
     })
 }
 

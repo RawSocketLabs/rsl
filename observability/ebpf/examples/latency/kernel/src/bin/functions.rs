@@ -22,6 +22,11 @@ mod notes;
 
 use notes::note;
 
+#[path = "../getpid.rs"]
+mod getpid;
+
+use getpid::is_getpid;
+
 rsl_ebpf::object!(license: "GPL");
 
 #[global]
@@ -162,11 +167,7 @@ fn finish(ctx: Context<RawTracePoint>) {
     }
 }
 
-// Linux passes (regs, id) and 39 is getpid on x86-64.
-fn is_getpid(id: u64) -> bool {
-    id == if kernel_has!(pt_regs.r15) { 39 } else { 172 }
-}
-
+// Linux passes (regs, id).
 #[raw_tp(sys_enter, sleepable)]
 fn raw(ctx: Context<RawTracePoint>, _regs: u64, id: u64) {
     if is_getpid(id) && OWNER.is_current() {
@@ -217,13 +218,16 @@ fn probe(ctx: Context<KProbe>) {
 /// the fourth an `int`. Notes one bit for each argument that is wrong.
 #[kprobe(bpf_fentry_test6)]
 fn six(ctx: Context<KProbe>) {
+    // The sixth argument is on the stack of s390x.
+    let s390x = kernel_has!(pt_regs.last_break);
+    let sixth = if s390x { Some(21) } else { ctx.argument(5) };
     let whole = [
         (0, ctx.argument(0)),
         (1, ctx.argument(1)),
         (2, ctx.argument(2).map(|value| value & 0xffff)),
         (3, ctx.argument(3).map(|value| value & 0xffff_ffff)),
         (4, ctx.argument(4)),
-        (5, ctx.argument(5)),
+        (5, sixth),
     ];
     let mut wrong = 0;
     for (index, value) in whole {
@@ -232,8 +236,12 @@ fn six(ctx: Context<KProbe>) {
         }
     }
 
-    // Behind the last register of x86-64 and of arm64.
-    if ctx.argument(6).is_some() == kernel_has!(pt_regs.r15) || ctx.argument(8).is_some() {
+    // Behind the last register of each processor.
+    let x86_64 = kernel_has!(pt_regs.r15);
+    if ctx.argument(5).is_some() == s390x
+        || ctx.argument(6).is_some() == (s390x || x86_64)
+        || ctx.argument(8).is_some()
+    {
         wrong |= 1 << 8;
     }
     note(40, wrong);

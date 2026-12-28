@@ -5,7 +5,9 @@
 #![no_main]
 
 use rsl_ebpf::producer::context::{Context, StructOps};
-use rsl_ebpf::producer::{Arena, KernelPtr, field, kernel_enum, map, struct_ops, syscall};
+use rsl_ebpf::producer::{
+    Arena, KernelPtr, field, kernel_enum, kernel_has, map, struct_ops, syscall,
+};
 use rsl_ebpf::{ArenaPtr, Plain};
 
 #[path = "../notes.rs"]
@@ -303,6 +305,10 @@ static DEVICE: hid_bpf_ops = hid_bpf_ops {
 
 #[struct_ops]
 fn event(_ctx: Context<StructOps>, device: KernelPtr<u8>, _kind: u32, _source: u64) -> i32 {
+    if !kernel_has!(fn hid_bpf_get_data) {
+        return 0;
+    }
+
     // SAFETY: The function returns this many bytes, or null.
     let data = unsafe { hid_bpf_get_data(device, 0, 4).cast::<[u8; 4]>().as_ref() };
     if let Some(data) = data {
@@ -313,6 +319,9 @@ fn event(_ctx: Context<StructOps>, device: KernelPtr<u8>, _kind: u32, _source: u
 
 #[struct_ops(sleepable)]
 fn describe(_ctx: Context<StructOps>, device: KernelPtr<u8>) -> i32 {
+    if !kernel_has!(hid_bpf_ctx.hid) || !kernel_has!(hid_device.product) {
+        return 0;
+    }
     let device = device.load(field!(hid_bpf_ctx.hid: KernelPtr<u8>));
     note(13, device.load(field!(hid_device.product: u32)).into());
     0

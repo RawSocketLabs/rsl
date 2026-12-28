@@ -54,7 +54,7 @@ fn crooked() -> i32 {
         return -1;
     };
     let mut value: u64;
-    // SAFETY: The value has eight bytes, and x86-64 reads at any address.
+    // SAFETY: The value has eight bytes, and the guest's processors read at any address.
     unsafe {
         asm!(
             "{value} = *(u32 *)({place} + 1)",
@@ -62,7 +62,12 @@ fn crooked() -> i32 {
             place = in(reg) place.as_ptr(),
         );
     }
-    i32::from(value == 0x0504_0302)
+    let expected = if cfg!(target_endian = "big") {
+        0x0706_0504
+    } else {
+        0x0504_0302
+    };
+    i32::from(value == expected)
 }
 
 /// A function that stays apart from its callers.

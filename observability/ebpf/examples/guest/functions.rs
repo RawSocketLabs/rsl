@@ -113,7 +113,7 @@ impl<'a> Case<'a> {
 }
 
 /// Can Linux attach one tracing program to many functions? This depends on the
-/// processor: 7.3 can on x86-64 but not on arm64.
+/// processor: 7.3 can on x86-64, but not on arm64, riscv64 or s390x.
 pub(super) fn joint_trampolines() -> Result<bool> {
     let known = fs::read_to_string("/proc/kallsyms")?.contains(" bpf_trampoline_multi_attach\n");
     if !known {

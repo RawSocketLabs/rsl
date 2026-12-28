@@ -129,7 +129,9 @@ impl Family {
 
     /// A marker, whose arguments are where its note says.
     pub(crate) const fn marked(self) -> Self {
-        self.without("read its registers with ctx.x86_register(…) or ctx.aarch64_register(…)")
+        self.without(
+            "read its registers with the method for the processor, such as ctx.x86_register(…)",
+        )
     }
 
     /// The function has to decide something with a `Verdict`.

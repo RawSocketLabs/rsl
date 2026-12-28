@@ -689,6 +689,32 @@ macro_rules! registers {
                 // architecture the caller vouches for.
                 unsafe { register.read(self.as_ptr().cast()) }
             }
+
+            /// Read a register saved at this probe. Use a constant register.
+            ///
+            /// # Safety
+            ///
+            /// The observed machine must be s390x.
+            #[inline]
+            #[must_use]
+            pub unsafe fn s390x_register(&self, register: super::s390x::Register) -> u64 {
+                // SAFETY: The context starts with an aligned pt_regs, whose
+                // architecture the caller vouches for.
+                unsafe { register.read(self.as_ptr().cast()) }
+            }
+
+            /// Read a register saved at this probe. Use a constant register.
+            ///
+            /// # Safety
+            ///
+            /// The observed machine must be riscv64.
+            #[inline]
+            #[must_use]
+            pub unsafe fn riscv64_register(&self, register: super::riscv64::Register) -> u64 {
+                // SAFETY: The context starts with an aligned pt_regs, whose
+                // architecture the caller vouches for.
+                unsafe { register.read(self.as_ptr().cast()) }
+            }
         }
     )*};
 }
@@ -718,6 +744,30 @@ impl Context<'_, PerfEvent> {
     pub unsafe fn aarch64_sample_period(&self) -> u64 {
         // SAFETY: The entry establishes the family, the caller the ABI.
         unsafe { super::aarch64::sample_period(self.as_ptr().cast()) }
+    }
+
+    /// Read the weight of an s390x sample in counter units.
+    ///
+    /// # Safety
+    ///
+    /// The observed kernel must use the s390x perf event layout.
+    #[inline]
+    #[must_use]
+    pub unsafe fn s390x_sample_period(&self) -> u64 {
+        // SAFETY: The entry establishes the family, the caller the ABI.
+        unsafe { super::s390x::sample_period(self.as_ptr().cast()) }
+    }
+
+    /// Read the weight of a riscv64 sample in counter units.
+    ///
+    /// # Safety
+    ///
+    /// The observed kernel must use the riscv64 perf event layout.
+    #[inline]
+    #[must_use]
+    pub unsafe fn riscv64_sample_period(&self) -> u64 {
+        // SAFETY: The entry establishes the family, the caller the ABI.
+        unsafe { super::riscv64::sample_period(self.as_ptr().cast()) }
     }
 
     /// Capture a call chain for this interrupt without permitting

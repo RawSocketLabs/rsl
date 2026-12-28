@@ -10,11 +10,11 @@ use super::{
     ModifyReturn, PerfEvent, UProbe, UProbeSession, URetProbe,
 };
 use crate::Plain;
-use crate::kernel_has;
 use crate::producer::helpers::{fill, size, status};
 use crate::producer::maps::Slot;
 use crate::producer::print::words;
-use crate::producer::{raw, x86_64};
+use crate::producer::{raw, riscv64, s390x, x86_64};
+use crate::{kernel_has, kernel_size};
 
 unsafe extern "C" {
     fn bpf_session_is_return(context: *mut c_void) -> bool;
@@ -79,8 +79,8 @@ macro_rules! functions {
             /// `Image::bind_for`.
             ///
             /// `None` for an argument that is not in a register, from the
-            /// seventh on x86-64 and from the ninth on arm64, and on any
-            /// other machine.
+            /// sixth on s390x, from the seventh on x86-64 and from the ninth
+            /// on arm64 and riscv64, and on any other machine.
             #[inline(always)]
             #[must_use]
             pub fn argument(&self, index: u32) -> Option<u64> {
@@ -96,7 +96,7 @@ macro_rules! functions {
             /// This is right only where the function returns, and means
             /// nothing for one without a result. Cast a narrower result to its
             /// type, as for an argument. `None` on another machine
-            /// than x86-64 or arm64.
+            /// than x86-64, arm64, s390x or riscv64.
             #[inline(always)]
             #[must_use]
             pub fn result(&self) -> Option<u64> {
@@ -166,6 +166,21 @@ macro_rules! on_aarch64 {
     };
 }
 
+/// Whether the kernel saves the registers of s390x.
+macro_rules! on_s390x {
+    () => {
+        kernel_has!(pt_regs.last_break)
+    };
+}
+
+/// Whether the kernel saves the registers of riscv64. On 32-bit processors the
+/// structure has the same members with half the size.
+macro_rules! on_riscv64 {
+    () => {
+        kernel_has!(pt_regs.badaddr) && kernel_size!(pt_regs.badaddr) == 8
+    };
+}
+
 /// Read a word at a fixed place in the context. Rust could join such reads
 /// from two branches into one at a computed place, which Linux refuses.
 ///
@@ -219,6 +234,29 @@ fn argument(context: *const u8, index: u32) -> Option<u64> {
                 7 => Some(word::<7>(context)),
                 _ => None,
             }
+        } else if on_s390x!() {
+            // R2 to R6 are the registers with the numbers 5 to 9.
+            match index {
+                0 => Some(word::<5>(context)),
+                1 => Some(word::<6>(context)),
+                2 => Some(word::<7>(context)),
+                3 => Some(word::<8>(context)),
+                4 => Some(word::<9>(context)),
+                _ => None,
+            }
+        } else if on_riscv64!() {
+            // A0 to A7.
+            match index {
+                0 => Some(word::<10>(context)),
+                1 => Some(word::<11>(context)),
+                2 => Some(word::<12>(context)),
+                3 => Some(word::<13>(context)),
+                4 => Some(word::<14>(context)),
+                5 => Some(word::<15>(context)),
+                6 => Some(word::<16>(context)),
+                7 => Some(word::<17>(context)),
+                _ => None,
+            }
         } else {
             None
         }
@@ -234,6 +272,10 @@ fn result(context: *const u8) -> Option<u64> {
             Some(word::<{ x86_64::Register::Rax as usize }>(context))
         } else if on_aarch64!() {
             Some(word::<0>(context))
+        } else if on_s390x!() {
+            Some(word::<{ s390x::Register::R2 as usize }>(context))
+        } else if on_riscv64!() {
+            Some(word::<{ riscv64::Register::A0 as usize }>(context))
         } else {
             None
         }
@@ -268,16 +310,20 @@ impl Context<'_, PerfEvent> {
     ///
     /// The kernel's type information tells the program where to read, so bind
     /// the object with `Image::bind_for`. `None` on another machine than
-    /// x86-64 or arm64.
+    /// x86-64, arm64, s390x or riscv64.
     #[inline(always)]
     #[must_use]
     pub fn sample_period(&self) -> Option<u64> {
-        // SAFETY: The period follows the registers, 21 or 34 words of them.
+        // SAFETY: The period follows the registers, 19 to 34 words of them.
         unsafe {
             if on_x86_64!() {
                 Some(word::<21>(self.as_ptr()))
             } else if on_aarch64!() {
                 Some(word::<34>(self.as_ptr()))
+            } else if on_s390x!() {
+                Some(word::<19>(self.as_ptr()))
+            } else if on_riscv64!() {
+                Some(word::<32>(self.as_ptr()))
             } else {
                 None
             }

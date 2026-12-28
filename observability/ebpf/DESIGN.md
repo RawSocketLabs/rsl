@@ -2,8 +2,8 @@
 
 The [application guide](README.md) walks through an entire observer. This
 reference describes the accepted compiler output, where kernel state starts
-changing and what survives each failure. The live tests use Linux on x86-64, and on an
-emulated arm64 processor.
+changing and what survives each failure. The live tests use Linux on x86-64, and on
+emulated arm64, riscv64 and s390x processors.
 [Hook selection](#hook-selection) lists the supported sections and what is
 not proven yet.
 

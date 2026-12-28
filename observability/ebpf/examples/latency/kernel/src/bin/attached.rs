@@ -135,7 +135,7 @@ fn open(file: KernelPtr<u8>) -> Checked {
         length
     };
     check!(length == 6);
-    check!(path[0] & 0xffff_ffff_ffff == u64::from_ne_bytes(*b"/init\0\0\0"));
+    check!(u64::from_le(path[0]) & 0xffff_ffff_ffff == u64::from_le_bytes(*b"/init\0\0\0"));
 
     // SAFETY: The hook holds the file.
     let data = some!(NonNull::new(unsafe {
@@ -338,8 +338,9 @@ fn accepts(ctx: Context<TcxIngress>) -> Verdict<TcxIngress> {
 /// Returns zero, or what failed.
 #[inline(always)]
 fn accept(ctx: &Context<TcxIngress>) -> u64 {
-    let local = 0x7f00_0001u32.to_be();
-    let mut tuple = [local, local, u32::from(LISTENER.to_be()) << 16];
+    // Two addresses and two ports, all as in the packet.
+    let [high, low] = [0x7f00u16.to_be(), 1u16.to_be()];
+    let mut tuple = [high, low, high, low, 0, LISTENER.to_be()];
     let terms = Terms {
         value: 0,
         echo: 0,
@@ -472,13 +473,15 @@ fn pulls(ctx: Context<Xdp>) -> Verdict<Xdp> {
 
 #[inline(always)]
 fn pull(ctx: &Context<Xdp>) -> Checked {
-    check!(ctx.read::<u32>(3560).is_none());
+    // The first part ends at 3520 on most processors and at 3328 on s390x,
+    // where it has room for few bytes more than this.
+    check!(ctx.read::<u32>(3528).is_none());
 
     // SAFETY: This is the live context.
     good!(code(unsafe {
-        bpf_xdp_pull_data(ctx.as_ptr().cast_mut().cast(), 3600)
+        bpf_xdp_pull_data(ctx.as_ptr().cast_mut().cast(), 3536)
     }));
-    check!(ctx.read::<u32>(3560) == Some(0x0505_0505));
+    check!(ctx.read::<u32>(3528) == Some(0x0505_0505));
     Ok(())
 }
 
@@ -564,7 +567,10 @@ fn unwrapped(packet: Any) -> Checked {
     ));
     check!(state[0] == 7);
     check!(state[1] == PROTECTION.to_be());
-    check!(state[2] == 2);
+
+    // The family takes the first half of this word.
+    let [family, zero] = 2u16.to_ne_bytes();
+    check!(state[2] == u32::from_ne_bytes([family, zero, 0, 0]));
     check!(state[3] == LOCAL);
     Ok(())
 }

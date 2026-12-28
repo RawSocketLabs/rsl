@@ -80,7 +80,11 @@ fn compare(ctx: &Context<Syscall>) -> Checked {
     check!(cgroup_ancestor_id(50).is_none());
     check!(cpu() < 2);
     check!(random() != random());
-    check!(task::<u8>().address() >> 56 == 0xff);
+
+    // On s390x, the big-endian machine of this test, addresses of the kernel
+    // are no higher than others.
+    let task = task::<u8>().address();
+    check!(task >> 56 == 0xff || cfg!(target_endian = "big") && task != 0);
     let now = monotonic_ns();
     check!(boot_ns() >= now && boot_ns() - now < 1_000_000_000);
 
@@ -652,7 +656,9 @@ fn source(ctx: Context<CgroupSockAddr>) -> Verdict<CgroupSockAddr> {
 /// See which cgroup made the socket of a datagram for port 5001.
 #[cgroup_egress]
 fn owner(ctx: Context<CgroupEgress>) -> Verdict<CgroupEgress> {
-    done(36, belongs(&ctx));
+    if ctx.load(9) == Ok(17u8) && ctx.load(22) == Ok(5001u16.to_be_bytes()) {
+        done(36, belongs(&ctx));
+    }
     ctx.pass()
 }
 

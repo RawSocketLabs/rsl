@@ -470,7 +470,8 @@ impl<T: Event + ?Sized> UserRing<T> {
 /// ```
 ///
 /// A program can use one arena. Linux allows it only where its compiler for
-/// BPF programs supports arenas, as on x86-64 and arm64.
+/// BPF programs supports arenas, as on x86-64, arm64 and s390x. On riscv64 the
+/// processor needs the extension `Zacas`.
 #[repr(transparent)]
 pub struct Arena<T>(Extended, PhantomData<fn() -> T>);
 

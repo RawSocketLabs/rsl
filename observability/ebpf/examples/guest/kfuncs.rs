@@ -2,13 +2,14 @@
 //! kernel through declarations of their own.
 
 use std::fs;
+use std::io::{self, Write};
 
 use rsl_ebpf::btf::Btf;
 use rsl_ebpf::globals::Globals;
 use rsl_ebpf::image::Image;
 
-use super::Result;
 use super::helpers::App;
+use super::{Result, unsupported};
 
 pub(super) fn run() -> Result<()> {
     let kernel = fs::read("/sys/kernel/btf/vmlinux")?;
@@ -27,9 +28,13 @@ pub(super) fn run() -> Result<()> {
         (7, "parts", 0),
     ] {
         let program = app.object.program_mut(name).ok_or("missing program")?;
-        program
-            .load()
-            .map_err(|error| format!("loading {name}: {error}"))?;
+        match program.load() {
+            Err(error) if name == "thrown" && unsupported(&error) => {
+                writeln!(io::stdout(), "not tested on this processor: {name}")?;
+                continue;
+            }
+            loaded => loaded.map_err(|error| format!("loading {name}: {error}"))?,
+        }
         app.program(name)?.run(&mut [])?;
         if value == 0 {
             app.passed(name, slot, 1)?;

@@ -275,7 +275,7 @@ fn packets(app: &mut App, events: &mut Events<[u8]>) -> Result<()> {
         .data
         .to_vec();
     app.passed("frame", 3, 1)?;
-    assert_eq!(data[8996..], 1u32.to_ne_bytes());
+    assert_eq!(data[8996..], [1, 0, 0, 0]);
     assert!(data[..8996].iter().all(|byte| *byte == 7));
     Ok(())
 }

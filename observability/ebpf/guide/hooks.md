@@ -162,8 +162,8 @@ target. A pin keeps a reference alive after the original handle closes.
   not describe a formatted tracepoint record. Use `"sys_enter"` for the
   BTF hook. The loader adds `btf_trace_` when resolving the typedef.
 - **Function tracing.** Resolve the function against the running kernel's
-  BTF. The guest tries `__x64_sys_getpid`, `__arm64_sys_getpid` and then `__do_sys_getpid` on
-  a missing definition. An ambiguous definition is an error. Argument
+  BTF. Each processor has its own name for it. The guest tries `__x64_sys_getpid`,
+  `__arm64_sys_getpid` and others, and then `__do_sys_getpid`, on a missing definition. An ambiguous definition is an error. Argument
   and return layouts follow that target's prototype.
 - **Probes.** Entry and return are different directions. The context is
   architecture-specific register state. These programs ignore it. A return

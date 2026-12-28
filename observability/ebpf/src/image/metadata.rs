@@ -39,7 +39,17 @@ impl Metadata {
     /// a value to a task and those with a timer in each value, and the types
     /// of objects that a program allocates. A program needs nothing else, so
     /// describe the rest as bytes.
+    ///
+    /// The types are complete afterwards.
     pub(super) fn describe(&mut self, parts: &mut Parts<'_>) -> Result<(), Error> {
+        self.describe_parts(parts)?;
+        match &mut self.bytes {
+            Some(bytes) if REGISTERS_TYPEDEF => typedef_registers(bytes),
+            _ => Ok(()),
+        }
+    }
+
+    fn describe_parts(&mut self, parts: &mut Parts<'_>) -> Result<(), Error> {
         let mut wanted: Vec<(Layout, &Fields, &mut [u32; 2])> = Vec::new();
         for (name, map) in &mut parts.inventory.maps {
             let undescribed = parts.undescribed.contains(&name.as_str());
@@ -120,6 +130,7 @@ const ARRAY: u32 = 3 << 24;
 const STRUCT: u32 = 4 << 24;
 const DECLARATION_TAG: u32 = 17 << 24;
 const TYPE_TAG: u32 = 18 << 24;
+const TYPEDEF: u32 = 8 << 24;
 
 /// A member of a structure whose type is not known yet.
 enum Member<'a> {
@@ -472,13 +483,25 @@ fn normalize_names(names: &mut Names<'_>, btf: &Btf<'_>, base: usize) -> Result<
     Ok(())
 }
 
-/// Structure behind `bpf_user_pt_regs_t` in the kernel of this processor. Only
-/// those of x86 and arm64 were compared with Linux.
+/// Structure behind `bpf_user_pt_regs_t` in the kernel of this processor, as
+/// far as it was compared with Linux. See [`REGISTERS_TYPEDEF`] for the others.
 pub(crate) const REGISTERS: &str = if cfg!(target_arch = "aarch64") {
     "user_pt_regs"
+} else if cfg!(target_arch = "riscv64") {
+    "user_regs_struct"
 } else {
     "pt_regs"
 };
+
+/// Whether Linux recognizes the context of a probe only by the name of the
+/// typedef. The structure behind it has no name on s390x. Where it has one,
+/// that is the better choice, since Linux 6.6 does not look at the typedef.
+const REGISTERS_TYPEDEF: bool = !cfg!(any(
+    target_arch = "x86",
+    target_arch = "x86_64",
+    target_arch = "aarch64",
+    target_arch = "riscv64"
+));
 
 /// Give the context of a probe the name that Linux knows. A program of this
 /// crate runs on every processor and declares it as `pt_regs`, without fields.
@@ -493,13 +516,55 @@ fn name_registers(
     if known == "pt_regs" {
         return Ok(());
     }
-    for definition in btf.definitions().filter(|d| d.kind() == Kind::Struct) {
-        let ours = definition.ty()?.aggregate();
-        if ours.is_some_and(|ours| ours.size_bytes() == 0 && ours.name() == b"pt_regs") {
+    for definition in btf.definitions() {
+        if is_context(&definition)? {
             names.set(base + definition.type_offset() as usize, known.into())?;
         }
     }
     Ok(())
+}
+
+/// Put the typedef `bpf_user_pt_regs_t` between the context of a probe and the
+/// pointers to it. Run this last, since it moves the names.
+fn typedef_registers(bytes: &mut Vec<u8>) -> Result<(), Error> {
+    let btf = Btf::parse(bytes)?;
+    let mut added = Added::new(btf.type_count());
+    let base = word(bytes, 4)? as usize + word(bytes, 8)? as usize;
+    let end = base + word(bytes, 12)? as usize;
+    let mut pointers = Vec::new();
+    for pointer in btf.definitions().filter(|d| d.kind() == Kind::Pointer) {
+        // The last of three words is the type behind the pointer.
+        let at = base + pointer.type_offset() as usize + 8;
+        let id = word(bytes, at)?;
+        let registers = id != 0 && is_context(&btf.definition_by_id(id)?)?;
+        if registers {
+            pointers.push((at, id));
+        }
+    }
+    let mut known = BTreeMap::new();
+    for (at, id) in pointers {
+        let id = if let Some(&typedef) = known.get(&id) {
+            typedef
+        } else {
+            let typedef = added.called("bpf_user_pt_regs_t", &[0, TYPEDEF, id])?;
+            known.insert(id, typedef);
+            typedef
+        };
+        bytes[at..at + 4].copy_from_slice(&id.to_ne_bytes());
+    }
+    if known.is_empty() {
+        return Ok(());
+    }
+    added.append(bytes, end)
+}
+
+/// Is this the context of a probe as this crate declares it?
+fn is_context(definition: &Definition<'_>) -> Result<bool, Error> {
+    if definition.kind() != Kind::Struct {
+        return Ok(false);
+    }
+    let ours = definition.ty()?.aggregate();
+    Ok(ours.is_some_and(|ours| ours.size_bytes() == 0 && ours.name() == b"pt_regs"))
 }
 
 pub(super) fn prepare(
@@ -861,6 +926,45 @@ mod tests {
         let names = btf.definitions().map(Definition::name_offset);
         let names: Vec<_> = names.map(|at| btf.identifier_at(at).unwrap()).collect();
         assert_eq!(names, [&b"user_pt_regs"[..], b"pt_regs", b"xdp_md"]);
+    }
+
+    #[test]
+    fn a_typedef_stands_between_pointers_and_a_probe_context() {
+        // The context, two pointers to it, another structure and one to that.
+        let names = b"\0pt_regs\0xdp_md\0";
+        let types = [
+            [1, STRUCT, 0],
+            [0, POINTER, 1],
+            [0, POINTER, 1],
+            [9, STRUCT, 0],
+            [0, POINTER, 4],
+        ]
+        .concat();
+        let mut bytes = [0xeb9f_u16.to_ne_bytes(), [1, 0]].concat();
+        for word in [24, 0, 60, 60, 16].into_iter().chain(types) {
+            bytes.extend(u32::to_ne_bytes(word));
+        }
+        bytes.extend(names);
+        typedef_registers(&mut bytes).unwrap();
+
+        let btf = Btf::parse(&bytes).unwrap();
+        assert_eq!(btf.type_count(), 6);
+        let target = |id: u32| word(&bytes, 24 + 12 * (id as usize - 1) + 8).unwrap();
+        assert_eq!([2, 3, 5, 6].map(target), [6, 6, 4, 1]);
+        let typedef = btf.definition_by_id(6).unwrap();
+        assert_eq!(typedef.kind(), Kind::Typedef);
+        let name = btf.identifier_at(typedef.name_offset()).unwrap();
+        assert_eq!(name, b"bpf_user_pt_regs_t");
+
+        // An object without probes stays as it is.
+        let mut other = bytes.clone();
+        for pointer in [2, 3] {
+            let at = 24 + 12 * (pointer - 1) + 8;
+            other[at..at + 4].copy_from_slice(&u32::to_ne_bytes(4));
+        }
+        let before = other.clone();
+        typedef_registers(&mut other).unwrap();
+        assert!(other == before);
     }
 
     /// The names and offsets that Linux looks for in a type.

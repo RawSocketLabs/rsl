@@ -129,6 +129,8 @@ retains the exact expression. On x86-64, `-4@%edi` means a signed
 four-byte argument, `8@$1` a literal and `8@-16(%rbp)` a memory
 operand. On arm64 use `probe::aarch64` and `note.aarch64_arguments()`,
 where `-4@w1`, `8@1` and `8@[sp, 16]` mean the same kinds of thing.
+On riscv64 they are `-4@a0`, `8@1` and `8@16(sp)`, and on s390x
+`-4@%r2`, `8@1` and `8@160(%r15)`, with a module and a method for each.
 The parser describes an address without reading it. Reject
 locations you cannot safely interpret. Only use a fixed register read
 when the producer and provider agree on the ABI. Rust's default ABI,

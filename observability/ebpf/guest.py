@@ -28,14 +28,24 @@ NIGHTLY = "nightly-2026-06-17"
 MACHINES = {
     "x86_64": ((), "ttyS0", 39),
     "aarch64": (("-machine", "virt,gic-version=max"), "ttyAMA0", 172),
+    "riscv64": (("-machine", "virt"), "ttyS0", 172),
+    "s390x": ((), "ttysclp0", 20),
 }
 
 
-def binary(command):
+# Machines whose programs need a standard library built here, and Rust's names
+# for them.
+FROM_SOURCE = {
+    "riscv64": "riscv64gc-unknown-linux-musl",
+    "s390x": "s390x-unknown-linux-musl",
+}
+
+
+def binary(command, environment=None):
     """Use Cargo's actual output paths, including configured target dirs."""
     run = subprocess.run(
         [*command, "--message-format=json-render-diagnostics"],
-        cwd=ROOT,
+        cwd=ROOT, env={**os.environ, **(environment or {})},
         stdout=subprocess.PIPE, text=True, check=True,
     )
     return {
@@ -43,6 +53,10 @@ def binary(command):
         for message in map(json.loads, run.stdout.splitlines())
         if message["reason"] == "compiler-artifact" and message["executable"]
     }
+
+
+def order(machine):
+    return "big" if machine == "s390x" else "little"
 
 
 def build(test=None, obj=None, *, demo=None, contracts=False, machine="x86_64"):
@@ -64,6 +78,25 @@ def build(test=None, obj=None, *, demo=None, contracts=False, machine="x86_64"):
     cargo = ["cargo", "build", "--release", "--locked", "-p", "rsl-ebpf", "--features", features, "--target"]
     if machine == "x86_64":
         host = binary([*cargo, "x86_64-unknown-linux-musl", *examples, *tools])
+    elif machine in FROM_SOURCE:
+        # Rust has no static C library for these, or not even its own standard
+        # library. Build that one, and take the C library and the linker from
+        # Zig, which would strip all symbols where Cargo asks to strip only
+        # debug information.
+        target = FROM_SOURCE[machine]
+        linker = {"CARGO_PROFILE_RELEASE_STRIP": "none",
+                  f"CARGO_TARGET_{target.upper().replace('-', '_')}_LINKER": str(HERE / "zig_linker.py"),
+                  "RSL_ZIG_TARGET": f"{machine}-linux-musl",
+                  "RUSTFLAGS": "-Clink-self-contained=no -Ctarget-feature=+crt-static"
+                               + (" -Cforce-frame-pointers=yes" if "--config" in examples else "")}
+        examples = [part for part in examples if part != "--config" and not part.startswith("target.")]
+        # The signer has to run on a machine with the byte order of the guest.
+        foreign = order(machine) != "little"
+        signer = ["--example", "sign"] if foreign and "sign" in tools else []
+        host = binary([cargo[0], f"+{NIGHTLY}", *cargo[1:], target, *examples, *signer,
+                       "-Zbuild-std=std,panic_unwind", "-Zbuild-std-features=llvm-libunwind"], linker)
+        if tools:
+            host = binary([*cargo, "x86_64-unknown-linux-musl", *tools]) | host
     else:
         # The compiler and the signer run here, the rest in the guest. LLD
         # comes with Rust and links for every machine.
@@ -96,7 +129,7 @@ def build(test=None, obj=None, *, demo=None, contracts=False, machine="x86_64"):
             programs.extend((f"{name}.o", name) for name in ("functions", "groups", "network", "helpers", "maps", "kernel", "structures", "replace", "timers", "objects", "dynptrs", "arenas", "inspect", "token", "jumps", "recent", "netlink", "trials", "signing", "offload", "raw", "kfuncs", "resources", "schedulers", "attached", "extensions", "modules", "drivers"))
     for name, target in programs:
         cpu = ["v4"] if target == "jumps" else []
-        subprocess.run([host["compile"], KERNEL_CRATE, target, NIGHTLY, "little", output, *cpu],
+        subprocess.run([host["compile"], KERNEL_CRATE, target, NIGHTLY, order(machine), output, *cpu],
                        cwd=ROOT, stdout=subprocess.DEVNULL, check=True)
         files[name] = output / target
     if contracts:
@@ -105,8 +138,9 @@ def build(test=None, obj=None, *, demo=None, contracts=False, machine="x86_64"):
             raise SystemExit(f"no guest program calls these helpers: {', '.join(missing)}")
     signed = {}
     if "signing.o" in files:
+        runner = [f"qemu-{machine}"] if order(machine) != "little" else []
         for name in ("advance", "answer"):
-            run = subprocess.run([host["sign"], files["signing.o"], name], stdout=subprocess.PIPE, check=True)
+            run = subprocess.run([*runner, host["sign"], files["signing.o"], name], stdout=subprocess.PIPE, check=True)
             signed[name] = run.stdout
     if "resources.o" in files:
         signed["text"] = b"signed\n"
@@ -127,18 +161,22 @@ def uncalled(objects):
         raise SystemExit("found no helpers in producer::raw")
     for path in objects:
         data = path.read_bytes()
-        start, = struct.unpack_from("<Q", data, 40)
-        count, = struct.unpack_from("<H", data, 60)
+        # The sixth byte of an ELF file tells its order. In the second byte of
+        # an instruction, both registers change places with it.
+        little = data[5] == 1
+        prefix = "<" if little else ">"
+        start, = struct.unpack_from(f"{prefix}Q", data, 40)
+        count, = struct.unpack_from(f"{prefix}H", data, 60)
         for index in range(count):
-            _, kind, flags, _, offset, size = struct.unpack_from("<IIQQQQ", data, start + 64 * index)
+            _, kind, flags, _, offset, size = struct.unpack_from(f"{prefix}IIQQQQ", data, start + 64 * index)
             # Look at sections with instructions, SHT_PROGBITS and SHF_EXECINSTR.
             if kind != 1 or not flags & 4:
                 continue
             at, end = offset, offset + size
             while at < end:
-                code, registers, _, value = struct.unpack_from("<BBhi", data, at)
+                code, registers, _, value = struct.unpack_from(f"{prefix}BBhi", data, at)
                 # A call whose source register is zero is a call of a helper.
-                if code == 0x85 and registers >> 4 == 0:
+                if code == 0x85 and (registers >> 4 if little else registers & 15) == 0:
                     names.pop(value, None)
                 at += 16 if code == 0x18 else 8
     return list(names.values())
@@ -275,19 +313,53 @@ def packet_report(lines):
                   f"max={max(times):.2f} ns/{unit}")
 
 
-def cards():
-    """Four network cards on a wire of their own, which reaches no host."""
-    devices = ("igb", "vmxnet3", "virtio-net-pci,iommu_platform=on,disable-legacy=on", "e1000e")
+def cards(modules):
+    """Network cards on a wire of their own, which reaches no host.
+
+    There is one for each driver among the modules, or none where a driver is
+    missing that the test cannot do without.
+
+    QEMU's Intel cards pick frames for one receiver, too, by the hash of the
+    multicast groups that they joined, which covers the last two bytes. The
+    addresses here share none with a usual group, such as 33:33:00:00:00:02,
+    which a card joins when the guest forwards IPv6.
+    """
+    devices = {"igb": "igb", "vmxnet3": "vmxnet3",
+               "virtio_net": "virtio-net-pci,iommu_platform=on,disable-legacy=on", "e1000e": "e1000e"}
+    found = {Path(module).name.split(".")[0] for module in modules}
+    if devices.keys() - found - {"vmxnet3"}:
+        return []
     args = []
-    for index, device in enumerate(devices):
+    for index, device in enumerate(device for driver, device in devices.items() if driver in found):
         args += ["-netdev", f"hubport,id=port{index},hubid=0",
-                 "-device", f"{device},netdev=port{index},romfile=,mac=02:00:00:00:01:0{index}"]
+                 "-device", f"{device},netdev=port{index},romfile=,mac=02:00:00:00:01:5{index}"]
     return args
 
 
-def boot(kernel, ramdisk, accel, timeout, reporter, machine="x86_64", devices=()):
+def bootable(kernel, folder):
+    """Unpack a kernel that only firmware could start.
+
+    Fedora's kernels for some processors are programs for UEFI with the real
+    image inside. They start with `MZ`, `zimg`, the place and size of the image,
+    and how it is packed. QEMU unpacks this itself for arm64 but not for riscv64.
+    """
+    data = kernel.read_bytes()
+    if data[:2] != b"MZ" or data[4:8] != b"zimg" or not data[24:].startswith(b"zstd\0"):
+        return kernel
+    start, size = struct.unpack_from("<II", data, 8)
+    image = Path(folder) / "Image"
+    with image.open("wb") as output:
+        subprocess.run(["zstd", "-dcq"], input=data[start:start + size], stdout=output, check=True)
+    return image
+
+
+def boot(kernel, ramdisk, accel, timeout, reporter, machine="x86_64", devices=(), image=None):
     hardware, console, _ = MACHINES[machine]
     cpu = "host" if accel == "kvm" else "max"
+    if machine == "riscv64":
+        # With tagged addresses, Linux 7.3 crashes where a work queue's program
+        # reads user memory: it asks a thread without any for the size of a tag.
+        cpu += ",smnpm=off,ssnpm=off"
     cmdline = f"console={console} quiet panic=-1 rdinit=/init RSL_EBPF_GUEST=1"
     if reporter:
         cmdline += " RSL_EBPF_BENCH=1"
@@ -295,7 +367,7 @@ def boot(kernel, ramdisk, accel, timeout, reporter, machine="x86_64", devices=()
         f"qemu-system-{machine}", *hardware, "-nodefaults", "-no-user-config", "-no-reboot",
         "-accel", accel, "-cpu", cpu, "-smp", "2", "-m", "768M",
         *(devices or ("-nic", "none")), "-display", "none", "-serial", "stdio", "-monitor", "none",
-        "-kernel", kernel, "-initrd", ramdisk,
+        "-kernel", image or kernel, "-initrd", ramdisk,
         "-append", cmdline,
     ]
     start = time.monotonic()
@@ -326,7 +398,7 @@ def optional_modules(args):
     names = ("drivers/media/rc/rc-loopback", "drivers/net/veth", "net/ipv4/netfilter/nf_defrag_ipv4",
              "net/ipv6/netfilter/nf_defrag_ipv6", "net/netfilter/nf_conntrack",
              "net/netfilter/nf_tables", "net/netfilter/nft_ct", "drivers/hid/uhid",
-             "drivers/infiniband/core/ib_core", "drivers/dibs/dibs", "net/smc/smc",
+             "drivers/infiniband/core/ib_core", "drivers/dibs/dibs", "drivers/s390/cio/ccwgroup", "arch/s390/net/pnet", "net/smc/smc",
              "net/sched/sch_ingress", "net/sched/cls_bpf", "net/sched/cls_matchall", "net/sched/act_bpf",
              "net/psample/psample", "net/ipv4/esp4", "drivers/block/loop",
              "net/netfilter/nf_nat", "net/netfilter/nf_flow_table", "net/ipv4/tunnel4", "net/ipv6/tunnel6",
@@ -482,9 +554,10 @@ def main():
     kernels = args.kernel or [args.modules / "vmlinuz"]
     with tempfile.TemporaryDirectory(prefix="rsl-ebpf-") as tmp:
         if contracts:
-            for target, unit, name in [("bpfel", "contracts", "bpfel.o"),
-                                       ("bpfeb", "contracts", "bpfeb.o"),
-                                       ("bpfel", "core", "core.o")]:
+            native, foreign = ("bpfeb", "bpfel") if order(args.machine) == "big" else ("bpfel", "bpfeb")
+            for target, unit, name in [(native, "contracts", "native.o"),
+                                       (foreign, "contracts", "foreign.o"),
+                                       (native, "core", "core.o")]:
                 source = HERE / f"examples/guest/{unit}.bpf.c"
                 files[name] = Path(tmp) / name
                 subprocess.run(["clang", "-target", target, "-O2", "-g", "-Wall", "-Werror",
@@ -496,7 +569,8 @@ def main():
             if not kernel.is_file():
                 parser.error(f"provide --kernel PATH, missing {kernel}")
             boot(kernel, ramdisk, args.accel, args.timeout, reporter, args.machine,
-                 cards() if "drivers.o" in files else ())
+                 cards(args.module) if "drivers.o" in files else (),
+                 bootable(kernel, tmp) if args.machine == "riscv64" else None)
 
 
 if __name__ == "__main__":

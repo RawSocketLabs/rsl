@@ -85,11 +85,18 @@ fn streams(app: &mut App) -> Result<()> {
     // Linux names the thread too.
     let errors = String::from_utf8_lossy(&errors);
     assert!(errors.starts_with("wrong\n"), "{errors}");
-    assert!(errors.contains("speak"), "{errors}");
+    if cfg!(target_arch = "riscv64") {
+        writeln!(
+            io::stdout(),
+            "not tested on this processor: calls in the text"
+        )?;
+    } else {
+        assert!(errors.contains("speak"), "{errors}");
 
-    // It knows the source, here a function of this crate that became a part of
-    // the program.
-    assert!(errors.contains(" @ print.rs:"), "{errors}");
+        // It knows the source, here a function of this crate that became a
+        // part of the program.
+        assert!(errors.contains(" @ print.rs:"), "{errors}");
+    }
 
     call(app, "shout", 1)?;
     let mut text = Vec::new();
@@ -449,6 +456,25 @@ extern "C" fn rsl_inspected(n: u64) -> u64 {
     std::hint::black_box(n) + 1
 }
 
+/// The length of the first instruction of [`rsl_inspected`].
+fn first_instruction() -> u64 {
+    if cfg!(target_arch = "x86_64") {
+        1
+    } else if cfg!(target_arch = "s390x") {
+        // SAFETY: The function has at least one instruction, which is readable.
+        let first = unsafe { *(rsl_inspected as *const u8) };
+
+        // The first two bits tell the length.
+        match first >> 6 {
+            0 => 2,
+            3 => 6,
+            _ => 4,
+        }
+    } else {
+        4
+    }
+}
+
 fn application(app: &mut App) -> Result<()> {
     assert_eq!(rsl_inspected(1), 2);
     let program = fs::read_link("/proc/self/exe")?;
@@ -474,7 +500,7 @@ fn application(app: &mut App) -> Result<()> {
     assert_eq!(at, expected);
 
     // The place of a second instruction.
-    let next = offset + if cfg!(target_arch = "x86_64") { 1 } else { 4 };
+    let next = offset + first_instruction();
     let both = [file.at(offset), file.at(next)];
     let cookies = AttachOptions::new().cookies(&[5, 6]);
     let hook = Hook::UProbes(&both);

@@ -190,7 +190,7 @@ fn foreign_arena(pages: u32, path: &CStr) -> io::Result<()> {
 
     // SAFETY: Both commands read attributes of this size, which are zero
     // where they are not in use.
-    let bpf = |command: u32, attributes: &[u64; 16]| match unsafe {
+    let bpf = |command: u32, attributes: &[u32; 32]| match unsafe {
         libc::syscall(
             libc::SYS_bpf,
             command,
@@ -203,19 +203,23 @@ fn foreign_arena(pages: u32, path: &CStr) -> io::Result<()> {
     };
 
     // Type, sizes of the key and the value, pages, and BPF_F_MMAPABLE.
-    let mut attributes = [0; 16];
+    let mut attributes = [0; 32];
     attributes[0] = 33;
-    attributes[1] = u64::from(pages) << 32;
-    attributes[2] = 1 << 10;
+    attributes[3] = pages;
+    attributes[4] = 1 << 10;
     let map = bpf(MAP_CREATE, &attributes)?;
     let map = i32::try_from(map).expect("invariant: a descriptor");
 
     // SAFETY: The descriptor is new and has no other owner.
     let map = unsafe { OwnedFd::from_raw_fd(map) };
 
-    let mut attributes = [0; 16];
-    attributes[0] = path.as_ptr() as u64;
-    attributes[1] = map.as_raw_fd().unsigned_abs().into();
+    // The path takes the first two words, in the order of the processor.
+    let mut attributes = [0; 32];
+    let address = (path.as_ptr() as u64).to_ne_bytes();
+    for (word, half) in attributes.iter_mut().zip(address.chunks_exact(4)) {
+        *word = u32::from_ne_bytes(half.try_into().expect("invariant: four bytes"));
+    }
+    attributes[2] = map.as_raw_fd().unsigned_abs();
     bpf(OBJ_PIN, &attributes).map(drop)
 }
 

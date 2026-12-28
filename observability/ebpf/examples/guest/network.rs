@@ -347,7 +347,8 @@ pub(super) fn socket_map() -> Result<OwnedFd> {
 pub(super) fn insert(map: &OwnedFd, socket: &TcpStream) -> Result<()> {
     #[repr(C)]
     struct Update {
-        map: u64,
+        map: u32,
+        padding: u32,
         key: *const u32,
         value: *const i32,
         flags: u64,
@@ -356,7 +357,8 @@ pub(super) fn insert(map: &OwnedFd, socket: &TcpStream) -> Result<()> {
     let key = 0;
     let value = socket.as_raw_fd();
     let update = Update {
-        map: u64::try_from(map.as_raw_fd())?,
+        map: u32::try_from(map.as_raw_fd())?,
+        padding: 0,
         key: &raw const key,
         value: &raw const value,
         flags: 0,

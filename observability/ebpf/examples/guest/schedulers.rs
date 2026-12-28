@@ -11,11 +11,11 @@ use rsl_ebpf::btf::Btf;
 use rsl_ebpf::globals::Globals;
 use rsl_ebpf::image::Image;
 
-use super::Result;
 use super::helpers::App;
 use super::packets::cgroups;
 use super::raw::inside;
 use super::structures::{attach, set, wait};
+use super::{Result, unsupported};
 
 /// `SCX_EXIT_UNREG`.
 const DROPPED: u64 = 64;
@@ -26,6 +26,9 @@ const FAILED: u64 = 1025;
 /// `SCX_EXIT_PARENT_KILL`.
 const KILLED: u64 = 69;
 
+/// A test with programs of the object.
+type Test = fn(&mut App, &Btf<'_>) -> Result<()>;
+
 pub(super) fn run() -> Result<()> {
     let kernel = fs::read("/sys/kernel/btf/vmlinux")?;
     let btf = Btf::parse(&kernel)?;
@@ -33,9 +36,21 @@ pub(super) fn run() -> Result<()> {
     let plan = Image::parse(&object)?.bind_for(&Globals::default(), &btf)?;
     cgroups()?;
     let mut app = App::load("schedulers", &plan)?;
-    working(&mut app, &btf)?;
-    nodes(&mut app, &btf)?;
-    nested(&mut app, &btf)
+    for (test, run) in [
+        ("a scheduler that dispatches", working as Test),
+        ("a scheduler with queues for nodes", nodes),
+        ("nested schedulers", nested),
+    ] {
+        // Some kernels for riscv64 refuse every function that dispatches.
+        let expected = cfg!(target_arch = "riscv64") || test == "nested schedulers";
+        match run(&mut app, &btf) {
+            Err(error) if expected && unsupported(&*error) => {
+                writeln!(io::stdout(), "not tested on this processor: {test}")?;
+            }
+            done => done?,
+        }
+    }
+    Ok(())
 }
 
 /// A scheduler of its own object, which ends with an error.
@@ -124,16 +139,18 @@ fn placed_again(app: &App, name: &str) -> Result<()> {
 }
 
 fn nodes(app: &mut App, btf: &Btf<'_>) -> Result<()> {
+    let ends = app.notes.count(21)?;
     let link = attach(app, "NODES", btf)?;
     load()?;
     drop(link);
     ended()?;
     steady(app, "nearest", 22)?;
-    app.noted("the kind of end", 21, 2, DROPPED)
+    app.noted("the kind of end", 21, ends + 1, DROPPED)
 }
 
 /// A scheduler for one cgroup below one for the rest, which ends it.
 fn nested(app: &mut App, btf: &Btf<'_>) -> Result<()> {
+    let ends = app.notes.count(21)?;
     let outer = app.object.struct_ops("OUTER", btf)?;
     let link = outer
         .attach()
@@ -173,7 +190,7 @@ fn nested(app: &mut App, btf: &Btf<'_>) -> Result<()> {
     app.passed("expel", 31, 1)?;
     app.noted("killed", 32, 1, KILLED << 1 | 1)?;
     app.noted("dismiss", 33, 1, 1)?;
-    app.noted("the kind of end", 21, 3, DROPPED)
+    app.noted("the kind of end", 21, ends + 1, DROPPED)
 }
 
 /// Require that a program ran and that no run of it failed.

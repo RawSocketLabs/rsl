@@ -9,8 +9,8 @@ use core::ptr::NonNull;
 
 use rsl_ebpf::producer::maps::Slot;
 use rsl_ebpf::producer::{
-    Array, Cgroup, Global, HashMap, KernelPtr, Update, field, global, kernel_enum, kernel_type,
-    map, raw, rcu, syscall, task,
+    Array, Cgroup, Global, HashMap, KernelPtr, Update, field, global, kernel_enum, kernel_has,
+    kernel_type, map, raw, rcu, syscall, task,
 };
 
 #[path = "../notes.rs"]
@@ -336,6 +336,14 @@ fn shared() {
 /// Look at what can wake the machine up.
 #[syscall]
 fn waking() {
+    // A kernel for machines that never sleep lacks these.
+    let known = kernel_has!(fn bpf_wakeup_sources_read_lock)
+        && kernel_has!(fn bpf_wakeup_sources_get_head)
+        && kernel_has!(fn bpf_wakeup_sources_read_unlock);
+    if !known {
+        return note(7, 2);
+    }
+
     // SAFETY: The lock is released once.
     unsafe {
         let lock = bpf_wakeup_sources_read_lock();
@@ -359,9 +367,10 @@ fn sends() {
 fn send() -> Checked {
     // IPv4, datagrams, UDP.
     let options = [2u8, 2, 17, 0];
-    let port = PORT.get().to_be() >> 16;
+    let [family, zero] = 2u16.to_ne_bytes();
+    let [.., high, low] = PORT.get().to_be_bytes();
     let address = [
-        2 | port << 16,
+        u32::from_ne_bytes([family, zero, high, low]),
         u32::from_ne_bytes([127, 0, 0, 1]),
         0,
         0,

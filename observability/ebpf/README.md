@@ -410,6 +410,12 @@ Rust target `aarch64-unknown-linux-musl`. Name a folder with that kernel's
 uv run --no-project python observability/ebpf/guest.py --machine aarch64 --modules "$FOLDER" --timeout 600
 ```
 
+`--machine riscv64` and `--machine s390x` work the same way. Rust has no ready
+static libraries for them, so the runner builds the standard library with the
+pinned nightly toolchain and links with [Zig](https://ziglang.org), which has to
+be on `PATH` as `zig`. It also uses `zstd` to unpack a riscv64 kernel, and
+`qemu-s390x` to sign programs in the byte order of s390x.
+
 The full suite also needs kernel BTF, kprobe and uprobe PMUs, USDT reference
 counters, attachment cookies, perf software clocks, user stack walking,
 stack trace maps, BPF trampolines, Linux 7.3 and the

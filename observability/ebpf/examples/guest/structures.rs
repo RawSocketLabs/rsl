@@ -19,10 +19,10 @@ use rsl_ebpf::loader::{Arena, ModuleTypes, take};
 use rsl_ebpf::program::{Link, ProgramError, StructOps};
 use rsl_ebpf::{ArenaPtr, Plain};
 
-use super::Result;
 use super::helpers::App;
 use super::network::{NEW, attribute, routing};
 use super::packets::{enable, pin_thread};
+use super::{Result, unsupported};
 
 const EXCHANGES: usize = 8;
 
@@ -343,7 +343,16 @@ fn ordered(app: &mut App, btf: &Btf<'_>) -> Result<()> {
     let sets: Arena<Affinity> = take(&mut app.object, "SETS")?;
     let error = app.object.struct_ops("MIXED", btf).err();
     assert!(matches!(error, Some(ProgramError::Shared(name)) if name == "start"));
-    let link = attach(app, "ORDERED", btf)?;
+    let link = match attach(app, "ORDERED", btf) {
+        Err(error) if unsupported(error.as_ref()) => {
+            writeln!(
+                io::stdout(),
+                "not tested on this processor: arena arguments"
+            )?;
+            return Ok(());
+        }
+        link => link?,
+    };
     let name = fs::read_to_string("/sys/kernel/sched_ext/root/ops")?;
     assert_eq!(name.trim(), "rsl_ordered");
 

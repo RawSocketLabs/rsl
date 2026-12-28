@@ -1,71 +1,226 @@
 //! PID 1 for the disposable, networkless test guest built by the runner.
 //! This binary is never run by the host's ordinary test suite.
 
-#[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
+/// What the kernel puts before the name of a function that handles a system call.
+macro_rules! system_call {
+    ($name:literal) => {
+        if cfg!(target_arch = "aarch64") {
+            concat!("__arm64_sys_", $name)
+        } else if cfg!(target_arch = "s390x") {
+            concat!("__s390x_sys_", $name)
+        } else if cfg!(target_arch = "riscv64") {
+            concat!("__riscv_sys_", $name)
+        } else {
+            concat!("__x64_sys_", $name)
+        }
+    };
+}
+
+#[cfg(any(
+    target_arch = "x86_64",
+    target_arch = "aarch64",
+    target_arch = "s390x",
+    target_arch = "riscv64"
+))]
 mod arenas;
 mod arguments;
-#[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
+#[cfg(any(
+    target_arch = "x86_64",
+    target_arch = "aarch64",
+    target_arch = "s390x",
+    target_arch = "riscv64"
+))]
 mod attached;
-#[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
+#[cfg(any(
+    target_arch = "x86_64",
+    target_arch = "aarch64",
+    target_arch = "s390x",
+    target_arch = "riscv64"
+))]
 mod batches;
 mod contracts;
-#[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
+#[cfg(any(
+    target_arch = "x86_64",
+    target_arch = "aarch64",
+    target_arch = "s390x",
+    target_arch = "riscv64"
+))]
 mod drivers;
-#[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
+#[cfg(any(
+    target_arch = "x86_64",
+    target_arch = "aarch64",
+    target_arch = "s390x",
+    target_arch = "riscv64"
+))]
 mod dynptrs;
-#[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
+#[cfg(any(
+    target_arch = "x86_64",
+    target_arch = "aarch64",
+    target_arch = "s390x",
+    target_arch = "riscv64"
+))]
 mod extensions;
-#[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
+#[cfg(any(
+    target_arch = "x86_64",
+    target_arch = "aarch64",
+    target_arch = "s390x",
+    target_arch = "riscv64"
+))]
 mod flows;
-#[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
+#[cfg(any(
+    target_arch = "x86_64",
+    target_arch = "aarch64",
+    target_arch = "s390x",
+    target_arch = "riscv64"
+))]
 mod functions;
-#[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
+#[cfg(any(
+    target_arch = "x86_64",
+    target_arch = "aarch64",
+    target_arch = "s390x",
+    target_arch = "riscv64"
+))]
 mod groups;
 mod helpers;
-#[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
+#[cfg(any(
+    target_arch = "x86_64",
+    target_arch = "aarch64",
+    target_arch = "s390x",
+    target_arch = "riscv64"
+))]
 mod inspect;
-#[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
+#[cfg(any(
+    target_arch = "x86_64",
+    target_arch = "aarch64",
+    target_arch = "s390x",
+    target_arch = "riscv64"
+))]
 mod jumps;
-#[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
+#[cfg(any(
+    target_arch = "x86_64",
+    target_arch = "aarch64",
+    target_arch = "s390x",
+    target_arch = "riscv64"
+))]
 mod kernel;
-#[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
+#[cfg(any(
+    target_arch = "x86_64",
+    target_arch = "aarch64",
+    target_arch = "s390x",
+    target_arch = "riscv64"
+))]
 mod kfuncs;
 mod ledger;
-#[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
+#[cfg(any(
+    target_arch = "x86_64",
+    target_arch = "aarch64",
+    target_arch = "s390x",
+    target_arch = "riscv64"
+))]
 mod loading;
 mod maps;
-#[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
+#[cfg(any(
+    target_arch = "x86_64",
+    target_arch = "aarch64",
+    target_arch = "s390x",
+    target_arch = "riscv64"
+))]
 mod modules;
-#[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
+#[cfg(any(
+    target_arch = "x86_64",
+    target_arch = "aarch64",
+    target_arch = "s390x",
+    target_arch = "riscv64"
+))]
 mod netlink;
-#[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
+#[cfg(any(
+    target_arch = "x86_64",
+    target_arch = "aarch64",
+    target_arch = "s390x",
+    target_arch = "riscv64"
+))]
 mod network;
 mod objects;
 mod offload;
 mod packets;
 mod profile;
-#[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
+#[cfg(any(
+    target_arch = "x86_64",
+    target_arch = "aarch64",
+    target_arch = "s390x",
+    target_arch = "riscv64"
+))]
 mod raw;
-#[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
+#[cfg(any(
+    target_arch = "x86_64",
+    target_arch = "aarch64",
+    target_arch = "s390x",
+    target_arch = "riscv64"
+))]
 mod recent;
-#[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
+#[cfg(any(
+    target_arch = "x86_64",
+    target_arch = "aarch64",
+    target_arch = "s390x",
+    target_arch = "riscv64"
+))]
 mod replace;
-#[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
+#[cfg(any(
+    target_arch = "x86_64",
+    target_arch = "aarch64",
+    target_arch = "s390x",
+    target_arch = "riscv64"
+))]
 mod resources;
-#[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
+#[cfg(any(
+    target_arch = "x86_64",
+    target_arch = "aarch64",
+    target_arch = "s390x",
+    target_arch = "riscv64"
+))]
 mod schedulers;
-#[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
+#[cfg(any(
+    target_arch = "x86_64",
+    target_arch = "aarch64",
+    target_arch = "s390x",
+    target_arch = "riscv64"
+))]
 mod signing;
-#[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
+#[cfg(any(
+    target_arch = "x86_64",
+    target_arch = "aarch64",
+    target_arch = "s390x",
+    target_arch = "riscv64"
+))]
 mod structures;
 mod timers;
-#[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
+#[cfg(any(
+    target_arch = "x86_64",
+    target_arch = "aarch64",
+    target_arch = "s390x",
+    target_arch = "riscv64"
+))]
 mod tokens;
-#[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
+#[cfg(any(
+    target_arch = "x86_64",
+    target_arch = "aarch64",
+    target_arch = "s390x",
+    target_arch = "riscv64"
+))]
 mod trials;
-#[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
+#[cfg(any(
+    target_arch = "x86_64",
+    target_arch = "aarch64",
+    target_arch = "s390x",
+    target_arch = "riscv64"
+))]
 mod userspace;
-#[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
+#[cfg(any(
+    target_arch = "x86_64",
+    target_arch = "aarch64",
+    target_arch = "s390x",
+    target_arch = "riscv64"
+))]
 mod verity;
 
 use std::error::Error;
@@ -77,6 +232,24 @@ use std::path::Path;
 use std::process::Command;
 
 type Result<T> = std::result::Result<T, Box<dyn Error>>;
+
+/// Did Linux refuse a program because it cannot do this on this processor?
+/// On x86-64 and arm64 it can do everything that the guest tests.
+fn unsupported(error: &dyn Error) -> bool {
+    /// `ENOTSUPP`, which the C library has no name for, and the words of a
+    /// Linux 7.3 that refuses every scheduler that dispatches, for a stack that
+    /// only schedulers below others need.
+    const REFUSED: [&str; 2] = ["os error 524", "Private stack not supported by jit"];
+    let known = cfg!(any(target_arch = "x86_64", target_arch = "aarch64"));
+    let mut cause = Some(error);
+    let mut refused = false;
+    while let Some(error) = cause {
+        let text = error.to_string();
+        refused |= REFUSED.iter().any(|reason| text.contains(reason));
+        cause = error.source();
+    }
+    !known && refused
+}
 
 fn mount(kind: &CStr, path: &CStr) -> Result<()> {
     let devices = if kind == c"devtmpfs" {
@@ -127,41 +300,14 @@ fn modules() -> Result<()> {
     Ok(())
 }
 
-fn run() -> Result<()> {
-    mount(c"proc", c"/proc")?;
-    mount(c"sysfs", c"/sys")?;
-    mount(c"tracefs", c"/sys/kernel/tracing")?;
-    mount(c"bpf", c"/sys/fs/bpf")?;
-    modules()?;
-    if Path::new("/hooks.o").try_exists()? {
-        return contracts::rust_hooks();
-    }
-    if Path::new("/pmu.o").try_exists()? {
-        return profile::hardware();
-    }
-    if Path::new("/driver.o").try_exists()? {
-        return packets::driver();
-    }
-    #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
-    if Path::new("/userspace.o").try_exists()? {
-        userspace::run()?;
-        if !Path::new("/latency.o").try_exists()? {
-            return Ok(());
-        }
-    }
-    if Path::new("/profile.o").try_exists()? {
-        profile::run()?;
-        if !Path::new("/latency.o").try_exists()? {
-            return Ok(());
-        }
-    }
-    if Path::new("/packets.o").try_exists()? {
-        packets::run()?;
-        if !Path::new("/latency.o").try_exists()? {
-            return Ok(());
-        }
-    }
-    #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
+/// Run the tests whose objects the runner was given. Was it only one of them?
+#[cfg(any(
+    target_arch = "x86_64",
+    target_arch = "aarch64",
+    target_arch = "s390x",
+    target_arch = "riscv64"
+))]
+fn tests() -> Result<bool> {
     for (object, run) in [
         ("/functions.o", functions::run as fn() -> Result<()>),
         ("/groups.o", groups::run),
@@ -195,9 +341,60 @@ fn run() -> Result<()> {
         if Path::new(object).try_exists()? {
             run()?;
             if !Path::new("/latency.o").try_exists()? {
-                return Ok(());
+                return Ok(true);
             }
         }
+    }
+    Ok(false)
+}
+
+fn run() -> Result<()> {
+    mount(c"proc", c"/proc")?;
+    mount(c"sysfs", c"/sys")?;
+    mount(c"tracefs", c"/sys/kernel/tracing")?;
+    mount(c"bpf", c"/sys/fs/bpf")?;
+    modules()?;
+    if Path::new("/hooks.o").try_exists()? {
+        return contracts::rust_hooks();
+    }
+    if Path::new("/pmu.o").try_exists()? {
+        return profile::hardware();
+    }
+    if Path::new("/driver.o").try_exists()? {
+        return packets::driver();
+    }
+    #[cfg(any(
+        target_arch = "x86_64",
+        target_arch = "aarch64",
+        target_arch = "s390x",
+        target_arch = "riscv64"
+    ))]
+    if Path::new("/userspace.o").try_exists()? {
+        userspace::run()?;
+        if !Path::new("/latency.o").try_exists()? {
+            return Ok(());
+        }
+    }
+    if Path::new("/profile.o").try_exists()? {
+        profile::run()?;
+        if !Path::new("/latency.o").try_exists()? {
+            return Ok(());
+        }
+    }
+    if Path::new("/packets.o").try_exists()? {
+        packets::run()?;
+        if !Path::new("/latency.o").try_exists()? {
+            return Ok(());
+        }
+    }
+    #[cfg(any(
+        target_arch = "x86_64",
+        target_arch = "aarch64",
+        target_arch = "s390x",
+        target_arch = "riscv64"
+    ))]
+    if tests()? {
+        return Ok(());
     }
     ledger::run()?;
     if Path::new("/test").try_exists()? {
@@ -218,7 +415,7 @@ fn run() -> Result<()> {
         }
         programs.reverse();
     }
-    if Path::new("/bpfel.o").try_exists()? {
+    if Path::new("/native.o").try_exists()? {
         contracts::run()?;
         arguments::run()?;
     }
@@ -246,11 +443,21 @@ fn stop() {
 }
 
 fn main() -> Result<()> {
-    #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
+    #[cfg(any(
+        target_arch = "x86_64",
+        target_arch = "aarch64",
+        target_arch = "s390x",
+        target_arch = "riscv64"
+    ))]
     if std::env::args().nth(1).as_deref() == Some(tokens::CONTAINER) {
         return tokens::container();
     }
-    #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
+    #[cfg(any(
+        target_arch = "x86_64",
+        target_arch = "aarch64",
+        target_arch = "s390x",
+        target_arch = "riscv64"
+    ))]
     if std::env::args().nth(1).as_deref() == Some(raw::STARTED) {
         return raw::started();
     }

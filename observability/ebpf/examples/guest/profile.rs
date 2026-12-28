@@ -52,7 +52,7 @@ struct Distribution {
 
 impl Distribution {
     fn add(&mut self, value: &[u8], period: u64) -> Result<()> {
-        let signed = i64::from_le_bytes(value.try_into()?);
+        let signed = i64::from_ne_bytes(value.try_into()?);
         match Id::from_helper(signed) {
             Ok(id) => {
                 *self.counts.entry(id).or_default() += 1;
@@ -188,7 +188,7 @@ fn profile(
     let mut identified = Distribution::default();
     while let Some(record) = reader.read()? {
         let payload: &[u8; 24] = record.data().try_into()?;
-        let period = u64::from_le_bytes(payload[16..].try_into()?);
+        let period = u64::from_ne_bytes(payload[16..].try_into()?);
         plain.add(&payload[..8], period)?;
         identified.add(&payload[8..16], period)?;
         record.consume();
