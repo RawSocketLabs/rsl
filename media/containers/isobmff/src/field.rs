@@ -222,7 +222,7 @@ pub(crate) struct Notes {
 
 impl Notes {
     /// Most atoms and faults kept from one atom, since each may take only a few bytes of it.
-    const MAX: usize = 1 << 16;
+    pub(crate) const MAX: usize = 1 << 16;
 
     pub(crate) const fn new() -> Self {
         Self {
@@ -269,6 +269,11 @@ impl Notes {
         if self.has_room() {
             self.faults.push(fault);
         }
+    }
+
+    /// How many places are used up.
+    pub(crate) const fn used(&self) -> usize {
+        Self::MAX - self.room
     }
 
     /// Whether some may have been lost. The caller must then give up on `atom`.

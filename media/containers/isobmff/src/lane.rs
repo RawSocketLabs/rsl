@@ -169,6 +169,11 @@ impl Lane {
         self.preface.id
     }
 
+    /// How much of it counts towards the limit of what a reader lists, without its edits.
+    pub(crate) const fn listed(&self) -> usize {
+        self.preface.listed
+    }
+
     /// Adds a packet whose bytes will be `at` bytes after the start of the frames. `joins` says that
     /// the bytes before it are this track's too. Returns where time was moved to the sample before:
     /// when that ended, and how much later what follows comes.
@@ -451,9 +456,37 @@ impl Lane {
         out.atom(Code::STSD, &preface.entries);
         self.write_tables(out, (frames, wide), quicktime);
         Kept::write_all(&preface.in_stbl, out);
+        self.write_preroll(out);
         for open in [stbl, minf, mdia, trak] {
             out.close(open);
         }
+    }
+
+    /// Says of all samples how many before them have to be decoded first, if any do.
+    fn write_preroll(&self, out: &mut Atoms) {
+        if self.preface.preroll == 0 {
+            return;
+        }
+        let distance = 0_u16.wrapping_sub(self.preface.preroll);
+        let roll = b"roll";
+        let sgpd = out.open(Code::SGPD);
+        // Version 1, in which every description takes this many bytes. There is one.
+        out.raw(&[1, 0, 0, 0]);
+        out.raw(roll);
+        out.word(2);
+        out.word(1);
+        out.raw(&distance.to_be_bytes());
+        out.close(sgpd);
+        let sbgp = out.open(Code::SBGP);
+        out.word(0);
+        out.raw(roll);
+        let is_used = self.count > 0;
+        out.word(is_used.into());
+        if is_used {
+            out.word(self.count);
+            out.word(1);
+        }
+        out.close(sbgp);
     }
 
     fn write_tables(&self, out: &mut Atoms, (frames, wide): (u64, bool), quicktime: bool) {

@@ -10,6 +10,7 @@ mod faults;
 mod fragments;
 mod hostile;
 mod layout;
+mod made;
 mod read;
 mod samples;
 mod tracks;

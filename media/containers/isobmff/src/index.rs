@@ -6,6 +6,7 @@ use core::ops::Range;
 use media_types::Packet;
 
 use crate::encode::Atoms;
+use crate::field::Notes;
 use crate::lane::Lane;
 use crate::preface::Kept;
 use crate::timeline::Timeline;
@@ -87,7 +88,8 @@ impl Index {
     /// that of another track, and nothing says so.
     ///
     /// # Errors
-    /// If there are none, or more than 4096, or two have the same ID.
+    /// If there are none, or more than 4096, or two have the same ID. If one is from a
+    /// [`NewTrack`](crate::NewTrack) and the file is a `QuickTime` one, where some of it would have another form.
     pub fn new(preface: Preface, tracks: Vec<TrackPreface>) -> Result<Self, WriteError> {
         if tracks.is_empty() {
             return Err(WriteError::Missing(Code::TRAK));
@@ -99,6 +101,9 @@ impl Index {
         ids.sort_unstable();
         if let Some(pair) = ids.windows(2).find(|pair| pair[0] == pair[1]) {
             return Err(WriteError::DuplicateTrack(pair[0]));
+        }
+        if preface.is_quicktime() && tracks.iter().any(|track| track.is_new) {
+            return Err(WriteError::Unstorable(Code::HDLR));
         }
         Ok(Self {
             preface,
@@ -152,7 +157,7 @@ impl Index {
     ///
     /// # Errors
     /// If MP4 can't state an edit or a time for these packets, or `moov` would be over the 256 MiB that a
-    /// [`Reader`] takes.
+    /// [`Reader`] takes, or have more edits and other atoms in it than the 65,535 that it lists.
     pub fn finish(mut self) -> Result<Plan, WriteError> {
         let ids: Vec<_> = self.lanes.iter().map(Lane::id).collect();
         let mut left_out = Vec::new();
@@ -161,6 +166,12 @@ impl Index {
         }
         let timelines = self.lanes.iter().map(Lane::timeline);
         let timelines: Vec<_> = timelines.collect::<Result<_, _>>()?;
+        let listed = self.lanes.iter().map(Lane::listed);
+        let edits = timelines.iter().map(Timeline::count);
+        let listed: usize = listed.chain(edits).sum();
+        if listed + self.preface.kept.len() >= Notes::MAX {
+            return Err(WriteError::TooMany(Code::ELST));
+        }
         let clock = Timeline::clock(self.preface.clock, &timelines)?;
         let tracks = self.lanes.iter().zip(&timelines);
         let durations = tracks.clone();

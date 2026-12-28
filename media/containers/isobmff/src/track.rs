@@ -3,7 +3,7 @@
 use alloc::collections::BTreeMap;
 use alloc::string::String;
 use alloc::vec::Vec;
-use core::ops::{BitAnd, Shr};
+use core::ops::{BitAnd, BitOr, Shl, Shr};
 
 use media_types::{Edit, Packing, Span, Track as Timing};
 
@@ -86,6 +86,22 @@ impl Language {
         match self {
             Self::Bcp47(code) | Self::Iso639(code) => Some(code),
             Self::Macintosh(_) | Self::Unspecified => None,
+        }
+    }
+
+    /// What goes into the language field of `mdhd`. That can't hold every tag, and says that nobody knows if it
+    /// is given one, or anything else that is no code.
+    pub(crate) fn packed(&self) -> u16 {
+        /// `und`.
+        const UNKNOWN: u16 = 0x55C4;
+
+        match self {
+            Self::Iso639(code) if code.len() == 3 => code.bytes().fold(0, |packed: u16, letter| {
+                packed.shl(5_u32).bitor(u16::from(letter.bitand(0x1F)))
+            }),
+            Self::Iso639(_) | Self::Bcp47(_) => UNKNOWN,
+            Self::Macintosh(number) => *number,
+            Self::Unspecified => 0x7FFF,
         }
     }
 
@@ -179,6 +195,9 @@ impl<'a> Parts<'a> {
 }
 
 impl Track {
+    /// The [`matrix`](Self::matrix) that leaves a picture as it is.
+    pub const UPRIGHT: [i32; 9] = [0x1_0000, 0, 0, 0, 0x1_0000, 0, 0, 0, 0x4000_0000];
+
     /// Reads a `trak`. Also gives the samples that `moov` itself describes, which may be none, or
     /// `None` if its tables are no use.
     pub(crate) fn read(

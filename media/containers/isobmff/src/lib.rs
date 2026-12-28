@@ -1,5 +1,5 @@
-//! **media-isobmff** — reads MP4 and `QuickTime` files, fragmented ones included, and copies
-//! tracks into new ones, doing no I/O itself.
+//! **media-isobmff** — reads MP4 and `QuickTime` files, fragmented ones included, and writes new
+//! ones, doing no I/O itself.
 //!
 //! A [`Reader`] takes bytes and gives [`Event`]s: the [`Movie`], each [`Track`], then the
 //! [`Samples`] of each, whose [`packets`](Samples::packets) say when a frame is shown and where its
@@ -62,6 +62,9 @@
 //! The `remux_mp4` example does it for whole files. What the source had fragments for is made into
 //! plain tables, so the result plays anywhere.
 //!
+//! A track from some other kind of file is described with a [`NewTrack`], and the file it goes into with
+//! [`Preface::new`]. The rest is the same.
+//!
 //! A packet that MP4 can't store as it is, is refused with a [`WriteError`]. What had to be left out or
 //! moved is in [`Plan::left_out`] and [`Plan::gaps`]. Atoms outside `moov` are for the caller to copy,
 //! after the frames, or to report. So are those in fragments, from [`Samples::other`].
@@ -81,8 +84,11 @@
 //!
 //! # Limits
 //!
-//! - It writes files without fragments, from tracks of MP4 and `QuickTime` files that are not encrypted.
-//!   Sound that `QuickTime` stores in groups of samples, such as `ima4`, is refused too.
+//! - It writes files without fragments. Encrypted tracks are refused, and so is sound that `QuickTime`
+//!   stores in groups of samples, such as `ima4`.
+//! - A [`NewTrack`] is video or sound and has one setup. Subtitles can only be copied from another file.
+//!   It can't go into a `QuickTime` file, whose atoms have another form, nor be uncompressed sound of more
+//!   than 65,535 Hz, or Dolby `TrueHD`.
 //! - What is kept in `moov` is not checked against the new file. Chapters in `udta` and the gapless
 //!   playback times of iTunes are about the whole source, so after a cut they are wrong. Items
 //!   of a `meta` atom in `moov` may point to places in the source.
@@ -113,6 +119,7 @@ mod index;
 mod lane;
 mod layout;
 mod movie;
+mod new_track;
 mod preface;
 mod reader;
 mod samples;
@@ -125,6 +132,7 @@ pub use entry::{Audio, Entry, Video};
 pub use error::{Error, ErrorKind, WriteError};
 pub use index::{Gap, Index, Piece, Plan};
 pub use movie::{FileType, Movie};
+pub use new_track::{NewEntry, NewTrack};
 pub use preface::{Preface, TrackPreface};
 pub use reader::{Event, Reader, Step};
 pub use samples::{Packets, Samples, Stretch};

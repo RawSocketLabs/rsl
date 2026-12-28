@@ -120,12 +120,13 @@ impl Timeline {
                     start,
                     length: Some(length),
                     rate,
-                } => Row {
+                } if !matches!(rate, 0 | Row::NORMAL) => Row {
                     length: exact(length),
                     start: place(start)?,
                     rate,
                 },
-                Edit::Scaled { length: None, .. } => return Err(WriteError::Edit),
+                // Without a length, or at a rate that stands for another kind of edit.
+                Edit::Scaled { .. } => return Err(WriteError::Edit),
                 Edit::Play { start, length } => {
                     let first = start.max(origin);
                     let stated = length.map(exact);
@@ -187,6 +188,10 @@ impl Timeline {
         let mut lengths = self.0.iter().map(|row| row.length.ticks_of(clock));
         let sum = lengths.try_fold(0u64, |sum, length| sum.checked_add(length?));
         sum.map(Some).ok_or(WriteError::TimeRange)
+    }
+
+    pub(crate) const fn count(&self) -> usize {
+        self.0.len()
     }
 
     /// How many bytes it takes to write, at most.

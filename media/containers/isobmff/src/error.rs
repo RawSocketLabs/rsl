@@ -118,6 +118,9 @@ pub enum WriteError {
     /// A file must have at least one of these, and none was given.
     Missing(Code),
 
+    /// A new track can't say this: the atom has no room for the value, or it would come to mean another one.
+    Unstorable(Code),
+
     /// Two tracks have this ID, by which the file tells them apart.
     DuplicateTrack(u32),
 
@@ -158,8 +161,8 @@ pub enum WriteError {
     /// or is not presented when it decodes.
     UnevenSound,
 
-    /// An edit holds a picture or runs at another speed from before the first packet, or runs at another
-    /// speed and has no length.
+    /// An edit holds a picture or runs at another speed from before the first packet. Or it is
+    /// [`Scaled`](media_types::Edit::Scaled), and has no length or a rate of 0 or 65,536, which other edits are for.
     Edit,
 
     /// No clock of up to 2³¹ ticks a second can count the length of every edit in whole ticks.
@@ -184,6 +187,7 @@ impl fmt::Display for WriteError {
             Self::Damaged(_) => f.write_str("the source is damaged"),
             Self::NotThis(code) => write!(f, "the bytes are not the {code} they should be"),
             Self::Missing(code) => write!(f, "a file needs at least one {code}"),
+            Self::Unstorable(code) => write!(f, "{code} can't store what it should say"),
             Self::DuplicateTrack(id) => write!(f, "two tracks have ID {id}"),
             Self::UnknownTrack(index) => write!(f, "there is no track {index}"),
             Self::UnknownSetup(index) => write!(f, "the track has no entry {index}"),

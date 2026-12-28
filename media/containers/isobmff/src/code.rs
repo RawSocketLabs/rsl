@@ -65,6 +65,8 @@ codes! {
     TREF = "tref", "other tracks that a track goes with";
     SAIZ = "saiz", "how large the extra data of samples is, such as what decryption needs";
     SAIO = "saio", "where that data is";
+    SGPD = "sgpd", "descriptions that groups of samples share";
+    SBGP = "sbgp", "which samples are in which group";
 
     ISOM = "isom", "the brand of files that follow the first edition of the MP4 base format";
     QT = "qt  ", "the brand of `QuickTime` files";
@@ -141,6 +143,17 @@ impl Code {
             b"fl64" => Some(64),
             _ => None,
         }
+    }
+
+    /// What an entry of this codec says of sound with this `rate`, for which it has 16 bits. 0 leaves it to the
+    /// codec's setup.
+    pub(crate) fn stored_rate(self, mut rate: u32) -> u16 {
+        let is_flac = self.0 == *b"fLaC";
+        // Its mapping has a regular division of a rate that does not fit.
+        while is_flac && rate > u16::MAX.into() && rate.is_multiple_of(2) {
+            rate /= 2;
+        }
+        u16::try_from(rate).unwrap_or(if is_flac { u16::MAX } else { 0 })
     }
 
     /// Whether it names one of `QuickTime`'s first compressed sound formats, whose samples the
