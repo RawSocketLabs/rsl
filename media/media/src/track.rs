@@ -110,6 +110,16 @@ pub struct Setup {
     /// that, such as `encv`.
     pub stored_name: String,
 
+    /// What browsers and playlists call it, such as `avc1.64001F` or `mp4a.40.2`: the codec together with
+    /// what a player has to know to tell whether it can play it. A web page can ask with
+    /// `MediaSource.isTypeSupported('video/mp4; codecs="avc1.64001F"')`.
+    ///
+    /// `None` if the file does not say enough for it, or this crate does not know how the codec does it.
+    ///
+    /// In `WebM` files VP9 is often just `vp9`. That is all if the file does not say more, so the frames can
+    /// still have more than 8 bits.
+    pub codec_string: Option<String>,
+
     /// What was done to the codec's frames to store them.
     pub packing: Packing,
 

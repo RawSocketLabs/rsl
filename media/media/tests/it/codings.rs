@@ -33,7 +33,7 @@ pub(crate) fn sound(codec: [u8; 4], atoms: &[u8], head: [u8; 4]) -> Strip {
 }
 
 /// `esds` for a codec with this number, with what its decoder needs.
-fn esds(object: u8, setup: &[u8]) -> Vec<u8> {
+pub(crate) fn esds(object: u8, setup: &[u8]) -> Vec<u8> {
     let part = |tag: u8, body: Vec<u8>| {
         let size = u8::try_from(body.len()).expect("small");
         [vec![tag, size], body].concat()

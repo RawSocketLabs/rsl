@@ -156,6 +156,18 @@ impl Coding {
         (arrays > 0).then_some(coding)
     }
 
+    /// Profile, level, bits and how color is stored, as far as Matroska has them for VP9: a number for which one it
+    /// is, its size, and its value.
+    pub(crate) fn vp9_facts(setup: &[u8]) -> [Option<u8>; 4] {
+        let mut facts = [None; 4];
+        let mut left = setup;
+        while let Some((&[id @ 1..=4, 1, value], rest)) = left.split_first_chunk() {
+            facts[usize::from(id) - 1] = Some(value);
+            left = rest;
+        }
+        facts
+    }
+
     /// Everything a decoder needs is in the frames. The profile and such help a player to tell whether it can
     /// play them, and Matroska has them as a list of numbered facts.
     fn of_vp9(entry: &Entry) -> Self {
@@ -400,6 +412,12 @@ impl Aac {
 }
 
 impl MpegAudio {
+    /// The number that MPEG-4 has for sound with so many samples in a second. MPEG-2 added the lower rates, and
+    /// has its own.
+    pub(crate) fn object_type(rate: f64) -> u8 {
+        if rate > 24_000.0 { 0x6B } else { 0x69 }
+    }
+
     /// `None` if the frame does not start with a header.
     pub(crate) fn read(frame: &[u8]) -> Option<Self> {
         let &[0xFF, second, third, fourth, ..] = frame else {
@@ -452,8 +470,34 @@ impl<'a> Bits<'a> {
         Some(value)
     }
 
+    /// Whether the next bit is set.
+    pub(crate) fn flag(&mut self) -> Option<bool> {
+        Some(self.take(1)? == 1)
+    }
+
+    /// Goes on by `count` bits, if there are so many.
+    pub(crate) fn skip(&mut self, count: u32) -> Option<()> {
+        let at = self.at.checked_add(usize::try_from(count).ok()?)?;
+        self.at = at;
+        (at <= 8 * self.bytes.len()).then_some(())
+    }
+
+    /// Goes on past a number of AV1 that is as long as the zeros before it (`uvlc`).
+    pub(crate) fn skip_variable(&mut self) -> Option<()> {
+        let mut zeros = 0;
+        while !self.flag()? {
+            zeros += 1;
+        }
+        // More of them stand for the largest number.
+        if zeros < 32 {
+            self.skip(zeros)
+        } else {
+            Some(())
+        }
+    }
+
     /// The kind of AAC and its relatives (ISO/IEC 14496-3, `GetAudioObjectType`).
-    fn object(&mut self) -> Option<u32> {
+    pub(crate) fn object(&mut self) -> Option<u32> {
         match self.take(5)? {
             31 => Some(32 + self.take(6)?),
             object => Some(object),

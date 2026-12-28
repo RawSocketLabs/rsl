@@ -101,7 +101,7 @@ fn track(kind: u8, codec: &str, setup: &[u8], rest: &[Vec<u8>]) -> Vec<u8> {
 }
 
 /// Pictures of 160 by 90 pixels, with more elements in the entry and in what it says of the pictures.
-fn video_as(codec: &str, setup: &[u8], look: &[u8], rest: &[Vec<u8>]) -> Vec<u8> {
+pub(crate) fn video_as(codec: &str, setup: &[u8], look: &[u8], rest: &[Vec<u8>]) -> Vec<u8> {
     let size = [element(&[0xB0], &[160]), element(&[0xBA], &[90])].concat();
     let look = element(&[0xE0], &[&size, look].concat());
     track(1, codec, setup, &[look, rest.concat()])
@@ -112,7 +112,7 @@ fn video(rest: &[Vec<u8>]) -> Vec<u8> {
 }
 
 /// Sound of two channels at 48 kHz.
-fn sound(codec: &str, setup: &[u8], rest: &[Vec<u8>]) -> Vec<u8> {
+pub(crate) fn sound(codec: &str, setup: &[u8], rest: &[Vec<u8>]) -> Vec<u8> {
     let rate = element(&[0xB5], &48_000_f32.to_be_bytes());
     let audio = element(&[0xE1], &[rate, element(&[0x9F], &[2])].concat());
     track(2, codec, setup, &[audio, rest.concat()])

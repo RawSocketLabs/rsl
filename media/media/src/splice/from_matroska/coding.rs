@@ -6,6 +6,7 @@ use media_isobmff::{Code, NewEntry, WriteError};
 use media_matroska::{Addition, Color, ColorRange, Id, Siting, Track as MatroskaTrack};
 
 use super::sets::{Avc, Hevc};
+use crate::av1::Unit;
 use crate::coding::{Aac, Bits, Coding, MpegAudio};
 use crate::{Codec, Refusal};
 
@@ -260,27 +261,11 @@ impl Coded {
         let Some((&[0x81, _, _, _], mut units)) = setup.split_first_chunk() else {
             return false;
         };
-        while let Some((&header, rest)) = units.split_first() {
-            let (has_extension, has_size) = (header.bitand(4) != 0, header.bitand(2) != 0);
-            if !has_size {
-                // It takes all that is left.
-                return true;
-            }
-            let rest = rest.get(usize::from(has_extension)..).unwrap_or_default();
-            // Seven bits of the size in each byte, the lowest first. The last has no highest bit.
-            let Some(last) = rest.iter().take(8).position(|&byte| byte < 0x80) else {
+        while !units.is_empty() {
+            let Some(unit) = Unit::first(units) else {
                 return false;
             };
-            let (size, body) = rest.split_at(last + 1);
-            let size = size.iter().rev();
-            let size = size.fold(0_u64, |size, &byte| {
-                size.shl(7_u32).bitor(u64::from(byte.bitand(0x7F)))
-            });
-            let after = usize::try_from(size).ok().and_then(|size| body.get(size..));
-            let Some(after) = after else {
-                return false;
-            };
-            units = after;
+            units = unit.rest;
         }
         true
     }
@@ -350,9 +335,7 @@ impl Coded {
             _ => {
                 let header = MpegAudio::read(first)?;
                 let mut entry = entry(MP4A, header.channels)?;
-                // MPEG-2 added the lower rates, and has its own number.
-                let object_type = if rate > 24_000 { 0x6B } else { 0x69 };
-                entry.push_esds(object_type, None);
+                entry.push_esds(MpegAudio::object_type(rate.into()), None);
                 entry
             }
         };
@@ -524,12 +507,7 @@ impl Vp9 {
 
     /// What `setup` lists, and what the first keyframe says of the rest. Few files have the list.
     fn of(track: &MatroskaTrack, setup: &[u8], seen: &Seen) -> Option<Self> {
-        let mut listed = [None; 4];
-        let mut left = setup;
-        while let Some((&[id @ 1..=4, 1, value], rest)) = left.split_first_chunk() {
-            listed[usize::from(id) - 1] = Some(value);
-            left = rest;
-        }
+        let listed = Coding::vp9_facts(setup);
         let in_frame = Self::read(&seen.first);
         let field =
             |at: usize, of: fn(&Self) -> u8| listed[at].or_else(|| in_frame.as_ref().map(of));

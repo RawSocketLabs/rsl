@@ -2,6 +2,7 @@
 //! those that ffprobe gives, unless a test says otherwise.
 
 mod clip;
+mod codec_string;
 mod codecs;
 mod codings;
 mod convert;

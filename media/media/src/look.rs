@@ -157,16 +157,26 @@ impl Look {
 
     /// `colr` has numbers, or a profile for which Matroska has no place.
     fn color(&mut self, body: &[u8]) -> bool {
-        let Some((kind, numbers)) = body.split_first_chunk() else {
-            return false;
-        };
+        Self::read_color(body).is_some_and(|(numbers, range)| self.set_color(numbers, range))
+    }
+
+    fn read_color(body: &[u8]) -> Option<([u16; 3], ColorRange)> {
+        let (kind, numbers) = body.split_first_chunk()?;
         let range = match (kind, numbers.get(6)) {
             (b"nclx", Some(flags)) if flags.bitand(0x80) != 0 => ColorRange::Full,
             (b"nclx", Some(_)) => ColorRange::Limited,
             (b"nclc", _) => ColorRange::Unspecified,
-            _ => return false,
+            _ => return None,
         };
-        Self::small_numbers(numbers).is_some_and(|numbers| self.set_color(numbers, range))
+        Some((Self::small_numbers(numbers)?, range))
+    }
+
+    /// The numbers for colors that `entry` has in `colr`.
+    pub(crate) fn color_of(entry: &Entry) -> Option<Color> {
+        let mut atoms = entry.atoms.iter().filter(|atom| atom.code.0 == *b"colr");
+        let ([primaries, transfer, matrix], range) =
+            atoms.find_map(|atom| Self::read_color(Self::body(entry, atom)?))?;
+        Some(Color::new(primaries, transfer, matrix, range))
     }
 
     /// `vpcC` has them for VP9.

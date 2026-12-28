@@ -6,6 +6,7 @@ use media_matroska::{
 };
 use media_types::{Clock, Span};
 
+use crate::codec_string::CodecString;
 use crate::input::Input;
 use crate::note::Notes;
 use crate::{
@@ -146,6 +147,7 @@ impl Setup {
         Self {
             codec,
             stored_name: track.codec.clone(),
+            codec_string: CodecString::of_matroska(track),
             packing: track.timing.packing.clone(),
             external: false,
             picture: track.video.map(|video| Picture {

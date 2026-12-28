@@ -8,6 +8,7 @@ use media_isobmff::{
 };
 use media_types::{Clock, Edit, Span};
 
+use crate::codec_string::CodecString;
 use crate::input::Input;
 use crate::note::Notes;
 use crate::{
@@ -351,6 +352,7 @@ impl Setup {
         Self {
             codec,
             stored_name: entry.codec.to_string(),
+            codec_string: CodecString::of_entry(entry),
             packing: entry.packing.clone(),
             external: entry.external,
             picture: entry.video.map(|video| Picture {
