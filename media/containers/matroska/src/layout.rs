@@ -1,6 +1,7 @@
 //! Where blocks go in a new file, and what its index says of them.
 
 use alloc::vec::Vec;
+use core::ops::Range;
 
 use crate::WriteError;
 use crate::block::Block;
@@ -37,8 +38,11 @@ pub(crate) struct Layout {
 
     cues: Vec<Cue>,
 
-    /// Where the last frame ends, in nanoseconds, or zero.
-    end: i128,
+    /// When the first frame starts and the last one ends, in nanoseconds.
+    span: Option<Range<i128>>,
+
+    /// How long the file lasts, in nanoseconds, if that is known better than from its frames.
+    lasts: Option<u64>,
 }
 
 /// What has to be known about a track to index it.
@@ -141,7 +145,8 @@ impl Layout {
             has_begun: false,
             clusters: Vec::new(),
             cues: Vec::new(),
-            end: 0,
+            span: None,
+            lasts: None,
         }
     }
 
@@ -231,7 +236,11 @@ impl Layout {
         cluster.len += len;
         self.position = cluster.position + cluster.len;
         self.open = Some(cluster);
-        self.lasts_until(i128::from(pts) + block.length().map_or(0, i128::from));
+        let start = i128::from(pts);
+        let end = start + block.length().map_or(0, i128::from);
+        let span = self.span.get_or_insert(start..end);
+        span.start = span.start.min(start);
+        span.end = span.end.max(end);
         Ok(Place { starts, time })
     }
 
@@ -279,9 +288,9 @@ impl Layout {
         }
     }
 
-    /// Says that the file lasts at least until `end`, in nanoseconds.
-    pub(crate) fn lasts_until(&mut self, end: i128) {
-        self.end = self.end.max(end);
+    /// Says how long the file lasts, in nanoseconds.
+    pub(crate) const fn lasts(&mut self, duration: u64) {
+        self.lasts = Some(duration);
     }
 
     /// The index element, if anything is in it, for a file whose Segment Positions are all `base` higher
@@ -303,11 +312,13 @@ impl Layout {
         (!self.clusters.is_empty()).then(|| Elements::seek_head(clusters))
     }
 
-    /// The Duration element, if anything has a time.
+    /// The Duration element, unless that is zero.
     pub(crate) fn duration(&self) -> Option<Elements> {
-        (self.end > 0).then(|| {
+        let played = self.span.as_ref().map(|span| span.end - span.start);
+        let lasts = self.lasts.map(i128::from).or(played)?;
+        (lasts > 0).then(|| {
             #[expect(clippy::cast_precision_loss, reason = "it is stored as a float")]
-            let ticks = self.end as f64 / f64::from(self.scale);
+            let ticks = lasts as f64 / f64::from(self.scale);
             let mut duration = Elements::new();
             duration.float(Id::DURATION, ticks);
             duration

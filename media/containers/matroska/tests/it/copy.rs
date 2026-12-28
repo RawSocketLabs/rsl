@@ -577,8 +577,8 @@ fn times_move() {
 fn it_says_how_long_it_lasts() {
     let duration = |file: &[u8]| Read::all(file).info().duration;
     let made = copy(&rich(), Target::File, 0).unwrap();
-    // The last block of track 5 starts at tick 90,006 and lasts 20 ms, which is 40 ticks.
-    assert_eq!(duration(&made), Some(90_046.0));
+    // The first block starts at tick 960. The last starts at 90,006 and lasts 20 ms, which is 40 ticks.
+    assert_eq!(duration(&made), Some(89_086.0));
     assert_eq!(duration(&copy(&rich(), Target::Pipe, 0).unwrap()), None);
 
     // Nothing says how long the frame of track 6 lasts, but the source may know better.
@@ -588,9 +588,8 @@ fn it_says_how_long_it_lasts() {
     let first = events.blocks()[0].clone();
     let bytes = slice(&source, first.element.range());
     writer.copy(1, 1000 * MS, &first, bytes).unwrap();
-    writer.lasts_until(1_020_000_000);
-    writer.lasts_until(5);
-    assert_eq!(duration(&finish(out, writer)), Some(1020.0));
+    writer.lasts(20_000_000);
+    assert_eq!(duration(&finish(out, writer)), Some(20.0));
     let empty = file(bytes![info(), tracks(track(5))]);
     assert_eq!(duration(&copy(&empty, Target::File, 0).unwrap()), None);
 }

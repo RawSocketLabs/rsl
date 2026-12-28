@@ -187,10 +187,10 @@ impl Writer {
         }
     }
 
-    /// Says that the file lasts at least until `end`, in nanoseconds. Useful when the last frame of
-    /// a track does not store how long it lasts, but the source's Info does.
-    pub fn lasts_until(&mut self, end: u64) {
-        self.layout.lasts_until(end.into());
+    /// Says how long the file lasts, in nanoseconds, because the source's Info does. Without this it is from the
+    /// start of the first frame to the end of the last, or to its start if that is all that is known.
+    pub const fn lasts(&mut self, duration: u64) {
+        self.layout.lasts(duration);
     }
 
     /// Makes room for an element of another file: its Tags, Chapters or Attachments, or one this

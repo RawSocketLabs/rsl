@@ -137,8 +137,9 @@ fn copy(
         (None, Ok(())) => front.write(source, target, out)?,
         (None, Err(error)) => return Err(error.clone().into()),
     };
-    if let Some(end) = front.info.as_ref().and_then(end) {
-        writer.lasts_until(end);
+    let duration = front.info.as_ref().and_then(duration);
+    if let Some(duration) = duration.filter(|_| whole.is_ok()) {
+        writer.lasts(duration);
     }
     let finished = writer.finish();
     out.write_all(&finished.bytes)?;
@@ -149,15 +150,15 @@ fn copy(
 }
 
 /// How long the source says it lasts, in nanoseconds.
-fn end(info: &Info) -> Option<u64> {
-    let end = info.duration? * f64::from(info.timestamp_scale);
+fn duration(info: &Info) -> Option<u64> {
+    let duration = info.duration? * f64::from(info.timestamp_scale);
     #[expect(
         clippy::cast_possible_truncation,
         clippy::cast_sign_loss,
         reason = "it is above zero, and one too large becomes the largest"
     )]
-    let end = end.round() as u64;
-    Some(end)
+    let duration = duration.round() as u64;
+    Some(duration)
 }
 
 impl Front {
