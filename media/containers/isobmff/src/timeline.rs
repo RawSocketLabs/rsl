@@ -265,6 +265,8 @@ impl Timeline {
         for edit in edits {
             let row = match *edit {
                 Edit::Empty(length) => Row::empty(exact(length)),
+                // There is nothing to hold before the first packet.
+                Edit::Hold { at, length } if at < origin => Row::empty(exact(length)),
                 Edit::Hold { at, length } => Row {
                     length: exact(length),
                     start: place(at)?,

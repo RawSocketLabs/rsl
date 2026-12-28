@@ -717,7 +717,11 @@ const fn span(ticks: u64, rate: u32) -> Span {
 fn edits_move_with_the_packets() {
     // The track has 600 ticks a second and the movie 1000, so 3 ticks are 5.
     let long = |ticks| span(ticks, 1000);
-    let cases: [(i64, &[Edit], u32, &[Edit]); 13] = [
+    let held = |at| Edit::Hold {
+        at,
+        length: long(8),
+    };
+    let cases: [(i64, &[Edit], u32, &[Edit]); 15] = [
         (0, &[], 1000, &[]),
         // Two halves of the track that swap places.
         (
@@ -739,6 +743,9 @@ fn edits_move_with_the_packets() {
         ),
         (30, &[play(0, long(50))], 1000, &[Edit::Empty(long(50))]),
         (30, &[play(0, long(5))], 1000, &[Edit::Empty(long(5))]),
+        // One that holds what is on before the first packet shows nothing.
+        (30, &[held(29)], 1000, &[Edit::Empty(long(8))]),
+        (30, &[held(30)], 1000, &[held(0)]),
         // Without a length it goes on to the last thing shown, which 1000 ticks can't tell exactly.
         (0, &[play(10, None)], 1000, &[play(10, long(50))]),
         (0, &[play(9, None)], 3000, &[play(9, span(155, 3000))]),
@@ -750,10 +757,7 @@ fn edits_move_with_the_packets() {
             5,
             &[
                 Edit::Empty(long(7)),
-                Edit::Hold {
-                    at: 15,
-                    length: long(8),
-                },
+                held(15),
                 Edit::Scaled {
                     start: 5,
                     length: Some(long(9)),
@@ -763,10 +767,7 @@ fn edits_move_with_the_packets() {
             1000,
             &[
                 Edit::Empty(long(7)),
-                Edit::Hold {
-                    at: 10,
-                    length: long(8),
-                },
+                held(10),
                 Edit::Scaled {
                     start: 0,
                     length: Some(long(9)),
@@ -788,13 +789,11 @@ fn edits_move_with_the_packets() {
 #[test]
 fn edits_that_can_not_be_stated() {
     let length = span(5, 1000);
-    let held = Edit::Hold { at: 0, length };
     let scaled = |length| Edit::Scaled {
         start: 0,
         length,
         rate: 0x2_0000,
     };
-    assert_eq!(edited(30, &[held]), Err(WriteError::Edit));
     assert_eq!(edited(30, &[scaled(Some(length))]), Err(WriteError::Edit));
     assert_eq!(edited(0, &[scaled(None)]), Err(WriteError::Edit));
     // Two large primes have no small common multiple, and ffmpeg takes clocks for signed numbers.

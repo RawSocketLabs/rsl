@@ -162,8 +162,8 @@ pub enum WriteError {
     /// or is not presented when it decodes.
     UnevenSound,
 
-    /// An edit holds a picture or runs at another speed from before the first packet. Or it is
-    /// [`Scaled`](media_types::Edit::Scaled), and has no length or a rate of 0 or 65,536, which other edits are for.
+    /// An edit is [`Scaled`](media_types::Edit::Scaled), and starts before the first packet, has no length, or has a
+    /// rate of 0 or 65,536, which other edits are for.
     ///
     /// In a file with fragments: the track has more than one edit that plays, or others than those that play and
     /// an empty one before them. Or its first fragment has ended, and a packet starts before what is to be shown.

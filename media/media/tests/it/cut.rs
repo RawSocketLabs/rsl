@@ -414,6 +414,27 @@ fn a_cut_through_edits() {
     assert_eq!((at, seconds(length)), (250, 0.1));
 }
 
+/// It says to hold what is on before the first picture, which is nothing.
+#[test]
+fn a_still_picture_before_the_first() {
+    let edits = [[137, 74, 0x1_0000], [1, 0, 0]];
+    let video = Strip::video(1000, [200; 3]).shifted([44; 3]);
+    let clip = Movie::new(1000, [video.with_edits(&edits)]).clip();
+    let made = Made::of(&clip, |source| source.range(millis(127)..));
+    let [play, nothing] = made.edits(0)[..] else {
+        panic!("{:?}", made.edits(0));
+    };
+    let (played, blank) = (Some(span(10, 1000)), span(1, 1000));
+    assert_eq!(
+        play,
+        Edit::Play {
+            start: 44,
+            length: played
+        }
+    );
+    assert_eq!(nothing, Edit::Empty(blank));
+}
+
 /// Half of a stretch at another speed has not been worked out yet.
 #[test]
 fn a_cut_through_another_speed_is_refused() {
