@@ -39,7 +39,7 @@ pub struct Mp4 {
 impl Mp4 {
     /// Reads everything but the frames.
     pub(crate) fn read(
-        input: &mut Input,
+        input: &mut Input<'_>,
         notes: &mut Notes,
     ) -> Result<(Self, Coverage), ErrorKind> {
         let mut reader = Reader::new();

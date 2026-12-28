@@ -8,4 +8,5 @@ mod damage;
 mod describe;
 mod movie;
 mod plan;
+mod remux;
 mod show;

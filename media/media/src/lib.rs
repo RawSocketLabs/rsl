@@ -55,7 +55,8 @@
 //! Frames are copied and never coded anew. A cut starts and ends where it was asked for all the same, not at
 //! a keyframe: see [`Source::range`]. What the new file holds without showing it is in [`Plan::hidden`], and
 //! whatever else may surprise is in [`Plan::caveats`]. [`Source::only`] and [`Source::keep`] take some of
-//! the tracks, and [`Source::plan`] alone copies everything.
+//! the tracks, and [`Source::plan`] alone copies everything. Of Matroska and `WebM` files only whole tracks can
+//! be taken so far, not a range of time.
 //!
 //! # Three levels of detail
 //!
@@ -70,7 +71,7 @@
 //! # Limits
 //!
 //! - It reads files, not pipes.
-//! - New files can only be made from MP4 and `QuickTime` files so far, and only of the same kind.
+//! - New files can only be of the same kind as their source so far.
 //! - Opening a Matroska or `WebM` file reads up to its first frame and no further. So the lengths and
 //!   frame rates are those the file declares, and tags after the frames are not seen.
 //! - Titles and other metadata of MP4 files are not read.
@@ -85,7 +86,9 @@ mod input;
 mod matroska;
 mod mp4;
 mod note;
+mod output;
 mod plan;
+mod remux;
 mod selection;
 mod show;
 mod source;
@@ -93,7 +96,7 @@ mod splice;
 mod track;
 
 pub use codec::Codec;
-pub use error::{Action, Error, ErrorKind};
+pub use error::{Action, Error, ErrorKind, Refusal};
 pub use matroska::Matroska;
 pub use media_isobmff;
 pub use media_matroska;

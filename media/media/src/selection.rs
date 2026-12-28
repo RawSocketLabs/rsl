@@ -74,6 +74,9 @@ impl Source {
     }
 
     /// Takes only the tracks with these [indices](Track::index), in the order of the file.
+    ///
+    /// Unless that is certain to be all of them, a new Matroska file does not go by the `SegmentUUID` and `SegmentFilename` of
+    /// its source. Others may name it by these to play some track along with it.
     pub fn keep(&self, tracks: impl IntoIterator<Item = u32>) -> Selection<'_> {
         self.all().keep(tracks)
     }
@@ -99,6 +102,8 @@ impl Source {
 
     /// Plans a copy of the whole file, with its index first and without fragments, so that it can play while
     /// it is still arriving.
+    ///
+    /// Of a Matroska or `WebM` file this goes through all blocks, but not the frames in them.
     ///
     /// # Errors
     /// As for [`Selection::plan`].
@@ -149,8 +154,8 @@ impl<'a> Selection<'a> {
     ///
     /// # Errors
     /// If the file is there already, there is nothing to put in it, or it can't be stated what is to be in
-    /// it. Or if the source was changed since it was opened. Only MP4 and `QuickTime` files can be copied so
-    /// far, and only to files of the same kind.
+    /// it. Or if the source was changed since it was opened. The new file can only be of the same kind as the
+    /// source so far, and no range can be taken of Matroska and `WebM` files.
     pub fn plan(&self, to: impl AsRef<Path>) -> Result<Plan, Error> {
         Plan::new(self, to.as_ref())
     }

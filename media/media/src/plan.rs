@@ -13,8 +13,10 @@ use tempfile::Builder;
 
 use crate::exact::Exact;
 use crate::input::{Input, Stamp};
+use crate::output::Output;
+use crate::remux::Remux;
 use crate::splice::{Splice, Spliced};
-use crate::{Action, Error, ErrorKind, Format, Mp4, Selection, Source, Stored};
+use crate::{Action, Error, ErrorKind, Format, Matroska, Mp4, Selection, Source, Stored};
 
 /// A new file that is worked out to the last byte and not written yet.
 ///
@@ -26,12 +28,7 @@ pub struct Plan {
     pub(crate) from: PathBuf,
     stamp: Option<Stamp>,
 
-    /// How the new file starts.
-    head: Vec<u8>,
-
-    /// What to copy after that.
-    pieces: Vec<Range<u64>>,
-
+    output: Output,
     result: Source,
     tracks: Vec<u32>,
 
@@ -75,7 +72,9 @@ pub struct Hidden {
 #[derive(Clone, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum Caveat {
-    /// The source is damaged. What can't be read of it is not in the new file.
+    /// The source is damaged. What can't be read of it is not in the new file. If that is before the first frame
+    /// of a Matroska file, a track may be missing, so the new file is not named as the source is: see
+    /// [`keep`](Source::keep).
     Damaged,
 
     /// A track that was asked for shows nothing in the time that was, so it is not in the new file.
@@ -116,12 +115,35 @@ pub enum Caveat {
         longest: Span,
     },
 
+    /// The source goes on after its proper end. None of that is in the new file.
+    Trailing {
+        /// Offset of the first byte.
+        at: u64,
+    },
+
+    /// A track is put together from others, such as the pictures for each eye, and not all of those are in the
+    /// new file.
+    Incomplete {
+        /// The track.
+        track: u32,
+    },
+
+    /// The source has tags between its frames, as a live stream has when the next song starts. In the new file
+    /// they are all at the start, so it no longer says when each begins to hold.
+    TagsMoved,
+
     /// Something in the source is not in the new file, because it may not hold there or can't be read.
     NotCopied {
-        /// What the source calls it, such as `sgpd`.
+        /// What the source calls it, such as `sgpd` or `Tags`.
         name: String,
 
         /// How many there are.
+        count: u64,
+    },
+
+    /// There is more that is damaged or not copied than is named.
+    More {
+        /// How many things.
         count: u64,
     },
 
@@ -145,12 +167,12 @@ impl Plan {
     pub(crate) fn new(selection: &Selection<'_>, to: &Path) -> Result<Self, Error> {
         let source = selection.source();
         let refuse = |kind: ErrorKind| Error::new(Action::Write, to, kind);
-        let Stored::Mp4(stored) = source.stored() else {
-            return Err(refuse(ErrorKind::OtherFormat(source.format())));
-        };
         Self::check_name(source.format(), to).map_err(refuse)?;
         Self::check_free(to).map_err(refuse)?;
-        let plan = Self::of_mp4(selection, stored, to);
+        let plan = match source.stored() {
+            Stored::Mp4(stored) => Self::of_mp4(selection, stored, to),
+            Stored::Matroska(stored) => Self::of_matroska(selection, stored, to),
+        };
         plan.map_err(|kind| Error::new(Action::Copy, source.path(), kind))
     }
 
@@ -158,12 +180,14 @@ impl Plan {
     fn check_name(source: Format, to: &Path) -> Result<(), ErrorKind> {
         let ending = to.extension().and_then(OsStr::to_str);
         let ending = ending.unwrap_or_default().to_ascii_lowercase();
-        let is_quicktime = match &ending[..] {
-            "mp4" | "m4a" | "m4b" | "m4v" => false,
-            "mov" => true,
+        let is_same = match &ending[..] {
+            "mp4" | "m4a" | "m4b" | "m4v" => matches!(source, Format::Mp4 { .. }),
+            "mov" => matches!(source, Format::QuickTime { .. }),
+            "mkv" | "mka" | "mks" | "mk3d" => source == Format::Matroska,
+            "webm" | "weba" => source == Format::WebM,
             _ => return Err(ErrorKind::UnknownName),
         };
-        if is_quicktime == matches!(source, Format::QuickTime { .. }) {
+        if is_same {
             Ok(())
         } else {
             Err(ErrorKind::OtherFormat(source))
@@ -232,20 +256,8 @@ impl Plan {
             }
         }
 
-        let mut pieces: Vec<Range<u64>> = Vec::new();
-        for piece in written.pieces {
-            match pieces.last_mut() {
-                Some(last) if last.end == piece.range.start => last.end = piece.range.end,
-                _ => pieces.push(piece.range),
-            }
-        }
-        let size = written.head.len() as u64;
-        let size = size
-            + pieces
-                .iter()
-                .map(|piece| piece.end - piece.start)
-                .sum::<u64>();
-        let result = Source::read(to, Input::planned(written.head.clone(), size), None)?;
+        let output = Output::from(written);
+        let result = Source::read(to, Input::planned(&output, file)?, None)?;
 
         // Tracks that are not copied may go on for longer.
         let ends = tracks.iter().filter_map(|&track| {
@@ -270,14 +282,43 @@ impl Plan {
         Ok(Self {
             from: source.path().into(),
             stamp: source.stamp(),
-            head: written.head,
-            pieces,
+            output,
             result,
             tracks,
             of_tracks: source.tracks().len(),
             range: range.transpose()?,
             to_end,
             hidden,
+            caveats,
+        })
+    }
+
+    fn of_matroska(
+        selection: &Selection<'_>,
+        stored: &Matroska,
+        to: &Path,
+    ) -> Result<Self, ErrorKind> {
+        let source = selection.source();
+        if selection.range.is_some() {
+            return Err(ErrorKind::NoRanges(source.format()));
+        }
+        let tracks = selection.indices()?;
+        let open = || Source::reopen(source.path(), source.stamp());
+        let made = Remux::run(source, stored, &tracks, open()?);
+        // If the source was changed meanwhile, that explains whatever went wrong.
+        let file = open()?;
+        let (output, caveats) = made?;
+        let result = Source::read(to, Input::planned(&output, file)?, None)?;
+        Ok(Self {
+            from: source.path().into(),
+            stamp: source.stamp(),
+            output,
+            result,
+            tracks,
+            of_tracks: source.tracks().len(),
+            range: None,
+            to_end: false,
+            hidden: Vec::new(),
             caveats,
         })
     }
@@ -330,7 +371,7 @@ impl Plan {
     }
 
     /// What is in it and is not shown, for each track that has something. That can be so without a cut, as
-    /// with the silence that most sound starts with.
+    /// with the silence that most sound starts with. Nothing is said of Matroska and `WebM` files yet.
     #[must_use]
     pub fn hidden(&self) -> &[Hidden] {
         &self.hidden
@@ -364,11 +405,14 @@ impl Plan {
         let new = builder.tempfile_in(folder);
         let new = new.map_err(|error| writing(error.kind().into()))?;
         let mut out = BufWriter::with_capacity(BUFFER, new.as_file());
-        out.write_all(&self.head).map_err(writing)?;
         let mut pieces = BufReader::new(&source);
         let mut buffer = vec![0; BUFFER];
         let mut at = 0;
-        for piece in &self.pieces {
+        for (new, piece) in self.output.parts() {
+            out.write_all(new).map_err(writing)?;
+            if piece.is_empty() {
+                continue;
+            }
             // Unlike `seek`, this keeps what was read already.
             let found = pieces.seek_relative(piece.start.wrapping_sub(at).cast_signed());
             found.map_err(|error| reading(error.into()))?;

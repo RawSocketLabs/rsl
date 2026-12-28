@@ -3,7 +3,7 @@
 use std::path::{Path, PathBuf};
 use std::{fmt, io};
 
-use media_isobmff::{Code, ErrorKind as Mp4Fault, WriteError};
+use media_isobmff::{Code, ErrorKind as Mp4Fault};
 use media_matroska::{ErrorKind as MatroskaFault, Id};
 
 use crate::note::Notes;
@@ -134,7 +134,7 @@ pub enum ErrorKind {
 
         /// Why.
         #[source]
-        reason: WriteError,
+        reason: Refusal,
     },
 
     /// It is no longer the file that was opened.
@@ -146,20 +146,45 @@ pub enum ErrorKind {
     Exists,
 
     /// The name does not say what kind of file it is to be.
-    #[error("its name has to end in .mp4, .m4a, .m4b, .m4v or .mov")]
+    #[error(
+        "its name has to end in .mp4, .m4a, .m4b, .m4v, .mov, .mkv, .mka, .mks, .mk3d, .webm or .weba"
+    )]
     UnknownName,
 
     /// It can't be made from a file of this kind yet.
     #[error("{}", match .0 {
         Format::Mp4 { .. } => "from MP4, only .mp4, .m4a, .m4b and .m4v can be made yet",
         Format::QuickTime { .. } => "from QuickTime, only .mov can be made yet",
-        Format::Matroska => "nothing can be made from Matroska yet",
-        Format::WebM => "nothing can be made from WebM yet",
+        Format::Matroska => "from Matroska, only .mkv, .mka, .mks and .mk3d can be made yet",
+        Format::WebM => "from WebM, only .webm and .weba can be made yet",
     })]
     OtherFormat(Format),
+
+    /// Only some of the time of a file of this kind was asked for, which can't be taken yet.
+    #[error("a range of time can't be taken from {0} yet")]
+    NoRanges(Format),
+}
+
+/// Why something can't be stored in a file, by the kind of file.
+#[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
+#[non_exhaustive]
+pub enum Refusal {
+    /// MP4 or `QuickTime`.
+    #[error(transparent)]
+    Mp4(#[from] media_isobmff::WriteError),
+
+    /// Matroska or `WebM`.
+    #[error(transparent)]
+    Matroska(#[from] media_matroska::WriteError),
 }
 
 impl ErrorKind {
+    /// Why `track`, or all of it, can't be stored.
+    pub(crate) fn refused(track: Option<u32>, reason: impl Into<Refusal>) -> Self {
+        let reason = reason.into();
+        Self::Refused { track, reason }
+    }
+
     /// Why reading ended without a track. `end` is the fault that ended it, if that was not the end of the
     /// file, and `listed` says whether a list of tracks was seen.
     pub(crate) fn without_tracks(end: Option<Fault>, listed: bool, notes: &Notes) -> Self {

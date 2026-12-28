@@ -33,7 +33,7 @@ pub struct Matroska {
 impl Matroska {
     /// Reads everything up to the first frame.
     pub(crate) fn read(
-        input: &mut Input,
+        input: &mut Input<'_>,
         notes: &mut Notes,
     ) -> Result<(Self, Coverage), ErrorKind> {
         let mut reader = Reader::new();

@@ -96,7 +96,7 @@ impl Source {
 
     pub(crate) fn read(
         path: &Path,
-        mut input: Input,
+        mut input: Input<'_>,
         stamp: Option<Stamp>,
     ) -> Result<Self, ErrorKind> {
         let mut notes = Notes::default();

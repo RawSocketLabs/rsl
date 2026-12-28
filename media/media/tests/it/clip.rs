@@ -94,6 +94,21 @@ pub(crate) fn element(id: &[u8], body: &[u8]) -> Vec<u8> {
 
 /// A Matroska file without frames, whose track entries hold these after their numbers.
 pub(crate) fn matroska(entries: &[Vec<u8>]) -> Clip {
+    matroska_with("matroska", entries, &[])
+}
+
+/// The same, of this type and with `rest` after the tracks.
+pub(crate) fn matroska_with(doc_type: &str, entries: &[Vec<u8>], rest: &[u8]) -> Clip {
+    matroska_about(doc_type, &[], entries, rest)
+}
+
+/// The same, with this in its Info.
+pub(crate) fn matroska_about(
+    doc_type: &str,
+    info: &[u8],
+    entries: &[Vec<u8>],
+    rest: &[u8],
+) -> Clip {
     let entries = (1..).zip(entries).flat_map(|(number, entry)| {
         let numbers = [
             element(&[0xD7], &[number]),
@@ -104,11 +119,11 @@ pub(crate) fn matroska(entries: &[Vec<u8>]) -> Clip {
     let entries: Vec<_> = entries.collect();
     let header = element(
         &[0x1A, 0x45, 0xDF, 0xA3],
-        &element(&[0x42, 0x82], b"matroska"),
+        &element(&[0x42, 0x82], doc_type.as_bytes()),
     );
-    let info = element(&[0x15, 0x49, 0xA9, 0x66], &[]);
+    let info = element(&[0x15, 0x49, 0xA9, 0x66], info);
     let tracks = element(&[0x16, 0x54, 0xAE, 0x6B], &entries);
-    let segment = element(&[0x18, 0x53, 0x80, 0x67], &[info, tracks].concat());
+    let segment = element(&[0x18, 0x53, 0x80, 0x67], &[&info, &tracks, rest].concat());
     Clip([header, segment].concat())
 }
 

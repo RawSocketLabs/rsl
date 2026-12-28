@@ -35,8 +35,8 @@ no cross-repo version pinning to keep in sync.
 - **`rfus`** (`types/rfus`) — RF frequency / sample-rate / scan-target parsing.
 - **`uri`** (`types/uri`) — URI encodings; so far, percent-encoding of form and query data.
 - **`media`** (`media/media`) — opens MP4, MOV, Matroska and WebM files and describes them in the same
-  terms, saying what is damaged and what was not read. Cuts, splits and remuxes MP4 and MOV without coding
-  anything anew. The crates after the next are what it is built on.
+  terms, saying what is damaged and what was not read. Remuxes them and takes out tracks without
+  coding anything anew, and cuts MP4 and MOV to a range of time. The crates after the next are what it is built on.
 - **`media-cli`** (`media/cli`) — the program `rmedia`: `rmedia inspect` prints what `media` says of a
   file, as a table or as JSON, and `cut`, `extract` and `remux` make new ones.
 - **`media-types`** (`media/types`) — audio and video packets and track timing as containers store

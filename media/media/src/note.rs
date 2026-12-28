@@ -137,8 +137,8 @@ impl Notes {
         }
     }
 
-    /// Whether it is kept.
-    fn not_read(&mut self, name: String, at: u64) -> bool {
+    /// Notes something by name. Says whether it is kept.
+    pub(crate) fn not_read(&mut self, name: String, at: u64) -> bool {
         if self.not_read.len() == KEPT && !self.not_read.contains_key(&name) {
             self.more += 1;
             return false;

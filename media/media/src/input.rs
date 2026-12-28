@@ -7,14 +7,20 @@ use std::path::Path;
 use std::time::SystemTime;
 
 use crate::ErrorKind;
+use crate::output::Output;
 
-/// Bytes to read at once. More than a header needs, so that most need no read of their own.
+/// Bytes to read at once to open a file. More than a header needs, so that most need no read of their own.
 const CHUNK: u64 = 16 << 10;
 
 /// The file that a container's reader is given bytes of.
-pub(crate) struct Input {
-    /// `None` if there is no more of it than `bytes`.
-    file: Option<File>,
+pub(crate) struct Input<'a> {
+    file: File,
+
+    /// The file to read if it is not written yet. `file` is then the source of what it copies.
+    planned: Option<&'a Output>,
+
+    /// Fewest bytes to read at once.
+    chunk: u64,
 
     /// Size of the file when it was opened.
     pub(crate) len: u64,
@@ -45,7 +51,7 @@ impl Stamp {
     }
 }
 
-impl Input {
+impl<'a> Input<'a> {
     /// Opens a file and reads its start.
     pub(crate) fn open(path: &Path) -> Result<(Self, Stamp), ErrorKind> {
         // Asked first, because opening a pipe waits until something writes to it.
@@ -58,36 +64,57 @@ impl Input {
         if len == 0 {
             return Err(ErrorKind::Empty);
         }
-        let mut input = Self {
-            file: Some(file),
-            len,
-            at: 0,
-            bytes: Vec::new(),
-        };
+        let mut input = Self::new(file, len, CHUNK);
         input.fetch(0..len.min(CHUNK))?;
         Ok((input, stamp))
     }
 
-    /// The start of a file of `len` bytes that is not written yet. No more of it can be read.
-    pub(crate) const fn planned(bytes: Vec<u8>, len: u64) -> Self {
+    /// A file of `len` bytes, of which none is in memory yet.
+    pub(crate) const fn new(file: File, len: u64, chunk: u64) -> Self {
         Self {
-            file: None,
+            file,
+            planned: None,
+            chunk,
             len,
             at: 0,
-            bytes,
+            bytes: Vec::new(),
         }
+    }
+
+    /// Reads the start of a file that is not written yet, given the source of what it copies.
+    pub(crate) fn planned(output: &'a Output, source: File) -> io::Result<Self> {
+        let mut input = Self {
+            planned: Some(output),
+            ..Self::new(source, output.len, CHUNK)
+        };
+        input.fetch(0..output.len.min(CHUNK))?;
+        Ok(input)
+    }
+
+    /// The bytes in `range`, which is within the file.
+    pub(crate) fn get(&mut self, range: Range<u64>) -> io::Result<&[u8]> {
+        if range.start < self.at || range.end > self.at + self.bytes.len() as u64 {
+            self.fetch(range.clone())?;
+        }
+        let index = |at: u64| usize::try_from(at - self.at).expect("it is in memory");
+        Ok(&self.bytes[index(range.start)..index(range.end)])
     }
 
     /// Reads at least `range`, which is within the file.
     pub(crate) fn fetch(&mut self, range: Range<u64>) -> io::Result<()> {
-        let missing = io::Error::from(io::ErrorKind::UnexpectedEof);
-        let file = self.file.as_mut().ok_or(missing)?;
-        self.bytes.clear();
-        self.at = file.seek(SeekFrom::Start(range.start))?;
         let needed = range.end - range.start;
-        let wanted = Read::by_ref(file).take(needed.max(CHUNK));
-        let read = { wanted }.read_to_end(&mut self.bytes)?;
-        if (read as u64) < needed {
+        let wanted = needed.max(self.chunk);
+        self.bytes.clear();
+        self.at = range.start;
+        if let Some(planned) = self.planned {
+            let wanted = range.start..range.start.saturating_add(wanted);
+            planned.read(&wanted, &mut self.file, &mut self.bytes)?;
+        } else {
+            self.file.seek(SeekFrom::Start(range.start))?;
+            let wanted = Read::by_ref(&mut self.file).take(wanted);
+            { wanted }.read_to_end(&mut self.bytes)?;
+        }
+        if (self.bytes.len() as u64) < needed {
             let kind = io::ErrorKind::UnexpectedEof;
             return Err(io::Error::new(
                 kind,

@@ -245,6 +245,20 @@ impl fmt::Display for Caveat {
                 "gaps: {count} in track {track} of up to {}, filled by the frames before",
                 Time(longest.to_duration())
             ),
+            Self::Trailing { at } => write!(
+                f,
+                "left out: everything from byte {at}, where the source should end"
+            ),
+            Self::Incomplete { track } => write!(
+                f,
+                "incomplete: track {track} is put together from tracks that are left out"
+            ),
+            Self::TagsMoved => f.write_str(
+                "tags moved: those between frames are all at the start, and no longer say from when they hold",
+            ),
+            Self::More { count } => {
+                write!(f, "more: {count} other things are damaged or not copied")
+            }
             Self::NotCopied { name, count } => {
                 write!(f, "not copied: {} ({count})", Plain::shortened(name))
             }

@@ -1,7 +1,7 @@
 # media
 
 Containers and codecs for audio and video. So far it has the shared types, reads and copies Matroska
-and MP4, describes files of either, and cuts, splits and remuxes MP4 and MOV.
+and MP4, describes files of either, and makes new files from parts of them.
 
 > Canonical agent-guidance file; `CLAUDE.md` is a symlink to it. The workspace root
 > [`AGENTS.md`](../AGENTS.md) also applies.
@@ -23,8 +23,9 @@ and MP4, describes files of either, and cuts, splits and remuxes MP4 and MOV.
   It writes no fragments yet, and copies only tracks of other MP4 and MOV files.
 - `media/` (`media`) — the library to use: `media::open` finds out what a file is and describes it the
   same way whichever container it is. It is where files are read and written, and it depends on the crates
-  above. A `Selection` says what to take of a `Source`. `Splice` works out which packets and edits that is,
-  without I/O, and a `Plan` holds the outcome, prints it and carries it out.
+  above. A `Selection` says what to take of a `Source`. For MP4, `Splice` works out which packets and edits
+  that is, without I/O. For Matroska, `Remux` goes through the blocks of the file, and can only take whole
+  tracks so far. A `Plan` holds the outcome, prints it and carries it out.
 - `cli/` (`media-cli`) — the program `rmedia`, a thin layer over `media`. `rmedia inspect` prints a
   `Source`, or JSON from types of its own in `report.rs`. `cut`, `extract` and `remux` print a `Plan` and run
   it. Its README documents every field, and a test holds the examples there to what is printed.
@@ -46,8 +47,8 @@ and MP4, describes files of either, and cuts, splits and remuxes MP4 and MOV.
   the file is a final error. One that spoils a single value, track or block is reported, and
   reading goes on.
 - **A writer refuses what it can't store exactly**, and says why. It never rounds a time or drops
-  part of a block. Atoms that no longer hold and gaps that MP4 can't state are reported. A refusal writes nothing and leaves it usable. What it writes can be read even
-  if the program stops before the end.
+  part of a block. Atoms that no longer hold and gaps that MP4 can't state are reported. A refusal writes nothing
+  and leaves it usable. What it writes can be read even if the program stops before the end.
 - **`media` says how it knows.** A length or frame rate is `Declared` by the file or `Counted` from its
   frames. `Source` keeps what the container stores beside the common description, and its fields are
   private so that the two can't drift apart. Damage becomes a `Note`; opening fails only if no track
@@ -79,6 +80,7 @@ to make the same Clusters as a `Writer`.
 `media/tests/it` opens the small clips in `media/tests/clips`, as they are and with a few bytes changed;
 the README there says how they were made. Cuts are tested on files that `movie.rs` builds, whose samples hold
 their own number. A plain player there says which one is on at a time, in the source and in the new file.
+`remux.rs` builds WebM files, and compares the blocks of a copy with those of its source.
 
 Run: `cargo test -p media-types -p media-matroska -p media-isobmff -p media -p media-cli`. To add a clip, or to check the dumps, the
 reader and the writer on real files, with ffmpeg (NVENC), mkvmerge and mkvpropedit installed:

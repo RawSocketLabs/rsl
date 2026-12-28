@@ -146,7 +146,7 @@ impl<'a> Splice<'a> {
             takes.iter_mut().for_each(Take::fix_end);
         }
 
-        let refused = |track| move |reason| ErrorKind::Refused { track, reason };
+        let refused = |track| move |reason| ErrorKind::refused(track, reason);
         let movie = &self.stored.movie;
         let preface = Preface::copied(self.stored.file_type.as_ref(), movie, moov);
         let prefaces = takes.iter().map(|take| {

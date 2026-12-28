@@ -6,32 +6,33 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
 
 use media::media_isobmff::WriteError;
-use media::{Action, Error, ErrorKind, Format, Kind, Source};
+use media::{Action, Error, ErrorKind, Format, Kind, Refusal, Source};
 use tempfile::TempDir;
 
 use crate::clip::{Clip, TABLES, atom, words};
 use crate::movie::{Movie, Strip};
+use crate::remux::webm;
 
 /// A folder with a source in it.
-struct Folder(TempDir);
+pub(crate) struct Folder(TempDir);
 
 impl Folder {
-    fn with(name: &str, clip: &Clip) -> Self {
+    pub(crate) fn with(name: &str, clip: &Clip) -> Self {
         let folder = tempfile::tempdir().expect("temporary folder");
         fs::write(folder.path().join(name), &clip.0).expect("written");
         Self(folder)
     }
 
     /// One with a clip in it, under its own name.
-    fn with_clip(name: &str) -> Self {
+    pub(crate) fn with_clip(name: &str) -> Self {
         Self::with(name, &Clip::load(name))
     }
 
-    fn path(&self, name: &str) -> PathBuf {
+    pub(crate) fn path(&self, name: &str) -> PathBuf {
         self.0.path().join(name)
     }
 
-    fn open(&self, name: &str) -> Source {
+    pub(crate) fn open(&self, name: &str) -> Source {
         media::open(self.path(name)).expect("it opens")
     }
 
@@ -60,7 +61,7 @@ fn the_name_says_what_kind_of_file_to_make() {
     for name in ["new.mp4", "new.M4A", "new.m4b", "new.m4v"] {
         assert!(source.plan(folder.path(name)).is_ok(), "{name}");
     }
-    for name in ["new", "mp4", ".mp4", "new.mkv", "new.mp4.part"] {
+    for name in ["new", "mp4", ".mp4", "new.avi", "new.mp4.part"] {
         let error = source.plan(folder.path(name)).expect_err(name);
         assert!(matches!(error.kind, ErrorKind::UnknownName), "{name}");
         assert_eq!(
@@ -89,13 +90,24 @@ fn the_name_says_what_kind_of_file_to_make() {
 
     let folder = Folder::with_clip("talk.mkv");
     let source = folder.open("talk.mkv");
-    for name in ["new.mkv", "new.mp4"] {
+    for name in ["new.mkv", "new.MKA", "new.mks", "new.mk3d"] {
+        assert!(source.plan(folder.path(name)).is_ok(), "{name}");
+    }
+    for name in ["new.webm", "new.mp4"] {
         let error = source.plan(folder.path(name)).expect_err(name);
         assert!(matches!(
             error.kind,
             ErrorKind::OtherFormat(Format::Matroska)
         ));
     }
+
+    let folder = Folder::with("talk.webm", &webm());
+    let source = folder.open("talk.webm");
+    for name in ["new.webm", "new.weba"] {
+        assert!(source.plan(folder.path(name)).is_ok(), "{name}");
+    }
+    let error = source.plan(folder.path("new.mkv")).expect_err("Matroska");
+    assert!(matches!(error.kind, ErrorKind::OtherFormat(Format::WebM)));
 }
 
 #[test]
@@ -258,7 +270,7 @@ fn tracks_that_can_not_be_stored() {
     };
     assert_eq!(
         refused(&Clip::load("talk.enc.mp4")),
-        (Some(0), WriteError::Packed)
+        (Some(0), Refusal::Mp4(WriteError::Packed))
     );
 }
 
