@@ -2,29 +2,17 @@
 
 use proc_macro2::{Span, TokenStream as Tokens};
 use quote::{format_ident, quote};
-use syn::{AttrStyle, Error, FnArg, ItemFn, LitStr, ReturnType, Safety, Signature};
+use syn::{AttrStyle, Error, FnArg, ItemFn, ReturnType, Safety, Signature};
 
 use crate::export::on_bpf;
-
-/// What an attribute's optional string can name.
-#[derive(Clone, Copy)]
-enum Target {
-    /// `"category/event"`.
-    Event,
-
-    /// One name without a slash.
-    Name,
-
-    /// Only the host can choose, from its own runtime inputs.
-    Host,
-}
+use crate::target::Target;
 
 /// One program family, as the loader and the runtime crate spell it.
 pub(crate) struct Family {
     /// Attribute name.
     name: &'static str,
 
-    /// ELF section, or its prefix when the attribute has a target.
+    /// ELF section, or the part of it before the target's name.
     section: &'static str,
 
     /// Marker type in `rsl_ebpf::producer::context`.
@@ -61,6 +49,18 @@ const fn packet(name: &'static str, section: &'static str, kind: &'static str) -
 
 pub(crate) const TRACEPOINT: Family =
     family("tracepoint", "tracepoint", "TracePoint", Target::Event);
+pub(crate) const SYSCALL_ENTER: Family = family(
+    "syscall_enter",
+    "tracepoint/syscalls/sys_enter_",
+    "TracePoint",
+    Target::Syscall,
+);
+pub(crate) const SYSCALL_EXIT: Family = family(
+    "syscall_exit",
+    "tracepoint/syscalls/sys_exit_",
+    "TracePoint",
+    Target::Syscall,
+);
 pub(crate) const RAW_TP: Family = family("raw_tp", "raw_tp", "RawTracePoint", Target::Name);
 pub(crate) const TP_BTF: Family = family("tp_btf", "tp_btf", "BtfTracePoint", Target::Name);
 pub(crate) const FENTRY: Family = family("fentry", "fentry", "FEntry", Target::Name);
@@ -81,35 +81,14 @@ pub(crate) const CGROUP_EGRESS: Family =
     packet("cgroup_egress", "cgroup_skb/egress", "CgroupEgress");
 
 impl Family {
-    /// Build the section name, checking the target's shape while its
-    /// source position is still known.
+    /// Build the section name, checking the target while its source
+    /// position is still known.
     fn section(&self, target: Tokens) -> syn::Result<String> {
-        if target.is_empty() {
-            return Ok(self.section.into());
-        }
-        let name = self.name;
-        let (parts, shape) = match self.target {
-            Target::Event => (2, "\"category/event\""),
-            Target::Name => (1, "\"name\""),
-            Target::Host => {
-                return Err(Error::new_spanned(
-                    target,
-                    format!("#[{name}] takes no target: the host selects it when attaching"),
-                ));
-            }
-        };
-        let expected = format!("#[{name}] expects a target like {shape}");
-        let literal =
-            syn::parse2::<LitStr>(target).map_err(|error| Error::new(error.span(), &expected))?;
-        let value = literal.value();
-        let valid = value.split('/').count() == parts
-            && value
-                .split('/')
-                .all(|part| !part.is_empty() && part.bytes().all(|b| b.is_ascii_graphic()));
-        if !valid {
-            return Err(Error::new(literal.span(), expected));
-        }
-        Ok(format!("{}/{value}", self.section))
+        Ok(match self.target.resolve(self.name, target)? {
+            None => self.section.into(),
+            Some(name) if self.section.ends_with('_') => format!("{}{name}", self.section),
+            Some(name) => format!("{}/{name}", self.section),
+        })
     }
 }
 
@@ -215,53 +194,32 @@ pub(crate) fn expand(family: &Family, target: Tokens, item: Tokens) -> syn::Resu
 mod tests {
     use super::*;
 
-    fn section(family: &Family, target: Tokens) -> Result<String, String> {
-        family.section(target).map_err(|error| error.to_string())
-    }
-
     #[test]
     fn sections_carry_the_target_in_the_shape_of_each_family() {
-        let event = quote!("syscalls/sys_enter_getpid");
-        assert_eq!(
-            section(&TRACEPOINT, event).unwrap(),
-            "tracepoint/syscalls/sys_enter_getpid"
-        );
-        assert_eq!(section(&TRACEPOINT, Tokens::new()).unwrap(), "tracepoint");
-        assert_eq!(
-            section(&KPROBE, quote!("tcp_v4_connect.isra.0")).unwrap(),
-            "kprobe/tcp_v4_connect.isra.0"
-        );
-
-        // The slash in these sections is a direction and not a target.
-        assert_eq!(section(&TCX_INGRESS, Tokens::new()).unwrap(), "tcx/ingress");
-        assert_eq!(
-            section(&CGROUP_EGRESS, Tokens::new()).unwrap(),
-            "cgroup_skb/egress"
-        );
-    }
-
-    #[test]
-    fn a_malformed_target_names_the_expected_shape() {
-        for bad in [
-            quote!("sys_enter_getpid"),
-            quote!("syscalls/"),
-            quote!("/sys_enter_getpid"),
-            quote!("a/b/c"),
-            quote!("sys calls/enter"),
-            quote!(""),
-            quote!(syscalls),
-            quote!("a/b", "c/d"),
+        for (family, target, expected) in [
+            (
+                &TRACEPOINT,
+                quote!(sched::sched_switch),
+                "tracepoint/sched/sched_switch",
+            ),
+            (&TRACEPOINT, Tokens::new(), "tracepoint"),
+            (
+                &SYSCALL_ENTER,
+                quote!(uname),
+                "tracepoint/syscalls/sys_enter_newuname",
+            ),
+            (
+                &SYSCALL_EXIT,
+                quote!(execve),
+                "tracepoint/syscalls/sys_exit_execve",
+            ),
+            (&KPROBE, quote!(tcp_v4_connect), "kprobe/tcp_v4_connect"),
+            // The slash in these sections is a direction and not a target.
+            (&TCX_INGRESS, Tokens::new(), "tcx/ingress"),
+            (&CGROUP_EGRESS, Tokens::new(), "cgroup_skb/egress"),
         ] {
-            let error = section(&TRACEPOINT, bad).unwrap_err();
-            assert_eq!(
-                error,
-                "#[tracepoint] expects a target like \"category/event\""
-            );
+            assert_eq!(family.section(target).unwrap(), expected);
         }
-        let error = section(&FENTRY, quote!("vfs/read")).unwrap_err();
-        assert_eq!(error, "#[fentry] expects a target like \"name\"");
-        let error = section(&XDP, quote!("eth0")).unwrap_err();
-        assert!(error.contains("takes no target"));
     }
 
     #[test]

@@ -129,7 +129,7 @@ static SEEN: Counters = Counters::new(17);
 #[allow(dead_code)]
 static LICENSE: u32 = 0;
 
-#[kit::producer::kprobe("do_nanosleep")]
+#[kit::producer::kprobe(do_nanosleep)]
 fn raw() {
     //! An inner comment stays inside the function.
     // The parameter which carries the context must not be shadowed.
@@ -247,10 +247,12 @@ fn attach(app: &mut Observer, btf: &kit::btf::Btf<'_>) -> Result<observer::Links
             # own lint settings. Every message has to name the mistake.
             original = kernel.read_text()
             for invalid, diagnostic in (
-                ("#[tracepoint(\"a/b\")]\nfn bad(ctx: Context<context::TracePoint>) "
+                ("#[kit::producer::tracepoint(a::b)]\nfn bad(ctx: Context<context::TracePoint>) "
                  "{ let _ = *ctx.as_ptr(); }", "dereference of raw pointer"),
-                ("#[tracepoint(\"sys_enter\")]\nfn bad() {}", "target like \"category/event\""),
-                ("#[tracepoint(\"a/b\")]\nfn bad(_: Context<context::Xdp>) {}", "mismatched types"),
+                ("#[kit::producer::tracepoint(sys_enter)]\nfn bad() {}", "target like #[tracepoint(sched::sched_switch)]"),
+                ("#[kit::producer::tracepoint(\"a/b\")]\nfn bad() {}", "without quotes: #[tracepoint(a::b)]"),
+                ("#[syscall_enter(exceve)]\nfn bad() {}", "did you mean `execve`?"),
+                ("#[kit::producer::tracepoint(a::b)]\nfn bad(_: Context<context::Xdp>) {}", "mismatched types"),
                 ("#[kit::producer::kprobe]\nfn bad() -> u32 { 0 }", "only observes: return nothing"),
                 ("#[kit::producer::xdp]\nfn bad() {}", "return Verdict<Xdp>"),
                 ("#[kit::producer::xdp]\nfn bad() -> u32 { 0 }", "mismatched types"),

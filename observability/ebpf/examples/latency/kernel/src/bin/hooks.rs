@@ -7,7 +7,7 @@
 use rsl_ebpf::producer::context::{BtfTracePoint, Context, RawTracePoint};
 use rsl_ebpf::producer::{Counters, ThreadFilter};
 use rsl_ebpf::producer::{
-    fentry, fexit, global, kprobe, kretprobe, map, raw_tp, tp_btf, tracepoint,
+    fentry, fexit, global, kprobe, kretprobe, map, raw_tp, syscall_enter, tp_btf,
 };
 
 rsl_ebpf::object!(license: "GPL");
@@ -25,7 +25,7 @@ fn mark(index: u32) {
     }
 }
 
-#[tracepoint("syscalls/sys_enter_getpid")]
+#[syscall_enter(getpid)]
 fn event() {
     mark(0);
 }
@@ -56,7 +56,7 @@ fn returned() {
 // (regs, id) as two native words. Syscall 39 is getpid on x86-64.
 const GETPID: u64 = 39;
 
-#[raw_tp("sys_enter")]
+#[raw_tp(sys_enter)]
 fn raw(ctx: Context<RawTracePoint>) {
     // SAFETY: sys_enter has two arguments, the second its syscall number.
     if unsafe { ctx.arg(1) } == GETPID {
@@ -64,7 +64,7 @@ fn raw(ctx: Context<RawTracePoint>) {
     }
 }
 
-#[tp_btf("sys_enter")]
+#[tp_btf(sys_enter)]
 fn typed(ctx: Context<BtfTracePoint>) {
     // SAFETY: The BTF form of sys_enter has the same two arguments.
     if unsafe { ctx.arg(1) } == GETPID {

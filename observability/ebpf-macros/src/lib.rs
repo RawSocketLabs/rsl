@@ -18,6 +18,8 @@ use proc_macro2::TokenStream as Tokens;
 mod entry;
 mod export;
 mod plain;
+mod syscalls;
+mod target;
 
 fn finish(result: syn::Result<Tokens>) -> TokenStream {
     result.unwrap_or_else(syn::Error::into_compile_error).into()
@@ -65,41 +67,76 @@ macro_rules! families {
 }
 
 families! {
-    /// Run at a formatted kernel tracepoint.
+    /// Run when a system call starts.
     ///
     /// ```ignore
-    /// #[tracepoint("syscalls/sys_enter_getpid")]
+    /// #[syscall_enter(execve)]
     /// fn enter() {
     ///     let _ = CALLS.increment(0);
     /// }
     /// ```
     ///
-    /// The target is `"category/event"`. Omit it when the host chooses the
-    /// event. Take a `Context<TracePoint>` argument to read the record.
+    /// Use the name of the system call in `syscalls(2)`. An unknown name fails
+    /// to compile. The macro translates the few calls that Linux traces under
+    /// another name, such as `stat`. For a call missing from its list write a
+    /// string, which is used as it is: `#[syscall_enter("brand_new")]`.
+    ///
+    /// A C library function can use a call with another name. For example,
+    /// `pread` uses `pread64`, and `stat` can use `newfstatat`. Check with
+    /// `strace` when an event never arrives.
+    ///
+    /// Linux skips 32-bit calls made by a program on a 64-bit kernel.
+    syscall_enter => entry::SYSCALL_ENTER;
+
+    /// Run when a system call returns. See [`macro@syscall_enter`] for its name.
+    /// Calls that do not return, such as `exit_group`, never run it.
+    syscall_exit => entry::SYSCALL_EXIT;
+
+    /// Run at a formatted kernel tracepoint.
+    ///
+    /// ```ignore
+    /// #[tracepoint(sched::sched_switch)]
+    /// fn switch() {
+    ///     let _ = SWITCHES.increment(0);
+    /// }
+    /// ```
+    ///
+    /// The target is `category::event`, as listed under
+    /// `/sys/kernel/tracing/events`. Omit it when the host chooses the event.
+    /// Take a `Context<TracePoint>` argument to read the record. For system
+    /// calls prefer [`macro@syscall_enter`] and [`macro@syscall_exit`].
     tracepoint => entry::TRACEPOINT;
 
     /// Run at a raw tracepoint, before the kernel formats a record.
-    /// The optional target is an event name such as `"sys_enter"`.
+    /// The optional target is an event name such as `sys_enter`.
     raw_tp => entry::RAW_TP;
 
     /// Run at a raw tracepoint whose arguments the verifier knows from BTF.
-    /// The optional target is an event name such as `"sys_enter"`.
+    /// The optional target is an event name such as `sys_enter`.
     tp_btf => entry::TP_BTF;
 
     /// Run when a kernel function is entered, with typed arguments.
-    /// The optional target is the function's name.
+    ///
+    /// ```ignore
+    /// #[fentry(tcp_v4_connect)]
+    /// fn connect() {
+    ///     let _ = CALLS.increment(0);
+    /// }
+    /// ```
+    ///
+    /// Omit the name when the host chooses the function.
     fentry => entry::FENTRY;
 
     /// Run when a kernel function returns, with its arguments and result.
-    /// The optional target is the function's name.
+    /// The optional target is the function's name, as for [`macro@fentry`].
     fexit => entry::FEXIT;
 
     /// Run when a kernel function is entered, with its registers.
-    /// The optional target is the function's name.
+    /// The optional target is the function's name, as for [`macro@fentry`].
     kprobe => entry::KPROBE;
 
     /// Run when a kernel function returns, with its registers.
-    /// The optional target is the function's name.
+    /// The optional target is the function's name, as for [`macro@fentry`].
     kretprobe => entry::KRETPROBE;
 
     /// Run when an application function is entered. The host selects the

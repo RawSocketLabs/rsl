@@ -32,8 +32,8 @@ drop(links);                                       // stops counting
 |---|---|---|
 | `#[global] static OWNER: ThreadFilter` | `Config { owner }` | Naming every global is the default. `..Config::default()` keeps the producer's values for the rest. `owner` has type `u64`, so a `u32` fails to compile. |
 | `#[map] static CALLS: Counters` | `app.calls` | The field has type `PerCpuCounters`. |
-| `#[tracepoint("syscalls/sys_enter_getpid")] fn count()` | `app.attach()?` returns `Links { count }` | The producer already names the event, so the host does not repeat it. |
-| `#[kprobe] fn connect()` | `app.attach(Targets { connect: "tcp_v4_connect" })?` | Without a string, the host has to choose. A missing choice fails to compile. |
+| `#[syscall_enter(getpid)] fn count()` | `app.attach()?` returns `Links { count }` | The producer already names the event, so the host does not repeat it. |
+| `#[kprobe] fn connect()` | `app.attach(Targets { connect: "tcp_v4_connect" })?` | Without a name, the host has to choose. A missing choice fails to compile. |
 
 `attach` verifies every program before it attaches the first one. If any
 step fails, nothing stays attached. Keep `Links` alive throughout
@@ -116,7 +116,7 @@ on each function names its hook. The bodies are ordinary Rust.
 
 ```text
 use rsl_ebpf::producer::{Counters, ThreadFilter};
-use rsl_ebpf::producer::{global, map, tracepoint};
+use rsl_ebpf::producer::{global, map, syscall_enter};
 
 rsl_ebpf::object!(license: "GPL");
 
@@ -126,7 +126,7 @@ static CALLS: Counters = Counters::new(1);
 #[global]
 static OWNER: ThreadFilter = ThreadFilter::disabled();
 
-#[tracepoint("syscalls/sys_enter_getpid")]
+#[syscall_enter(getpid)]
 fn count() {
     if OWNER.is_current() {
         let _ = CALLS.increment(0);
@@ -137,14 +137,25 @@ fn count() {
 Write `object!` once per object with the license that applies. It also
 supplies the panic handler that a `no_std` program needs.
 
-The target string becomes part of the ELF section name. `Observer::attach`
-uses it. Leave it out when the host decides at runtime, and `Targets` gets
-a field for it. A string that is more than a plain name, such as
-`"vfs_read+0x4"`, is also left to the host.
+Name the event as you would name a Rust item. The macro checks a system
+call against its list, so a typo fails to compile. Other names depend on the
+target kernel, which checks them when you attach.
+
+| Observe | Write |
+|---|---|
+| A system call, by its name in `syscalls(2)` | `#[syscall_enter(execve)]`, `#[syscall_exit(execve)]` |
+| Any other tracepoint | `#[tracepoint(sched::sched_switch)]` |
+| A kernel function | `#[fentry(tcp_v4_connect)]` |
+| A symbol that is not a Rust name | `#[kprobe("vfs_read.cold")]` |
+
+The name becomes part of the ELF section name, and `Observer::attach` uses it.
+Leave it out when the host decides at runtime, and `Targets` gets a field for
+it. System call attributes always need one. An offset such as `"vfs_read+0x4"`
+is also left to the host.
 
 | Attribute | Try this |
 |---|---|
-| `tracepoint`, `raw_tp`, `tp_btf` | Compare [three representations of one event](hooks.md). |
+| `syscall_enter`, `syscall_exit`, `tracepoint`, `raw_tp`, `tp_btf` | Compare [three representations of one event](hooks.md). |
 | `kprobe`, `kretprobe`, `fentry`, `fexit` | Compare [function entry and return](hooks.md) in [the tour](../examples/latency/kernel/src/bin/hooks.rs). |
 | `uprobe`, `uretprobe`, `usdt` | [Check the thread first](userspace.md), then read `ctx.cookie()` for USDT sites. |
 | `perf_event` | [Capture a stack](profiling.md) with `ctx.stack_id(&STACKS, Space::User, 0)`. Preserve a negative helper result separately from the ID. |

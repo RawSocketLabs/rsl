@@ -8,7 +8,7 @@
 //! #![no_main]
 //!
 //! use rsl_ebpf::producer::{Counters, HashMap, Ring, ThreadFilter};
-//! use rsl_ebpf::producer::{global, map, monotonic_ns, pid_tgid, tracepoint};
+//! use rsl_ebpf::producer::{global, map, monotonic_ns, pid_tgid, syscall_enter, syscall_exit};
 //! use rsl_ebpf::{Plain, maps::Update};
 //!
 //! rsl_ebpf::object!(license: "GPL");
@@ -33,14 +33,14 @@
 //! #[global]
 //! static OWNER: ThreadFilter = ThreadFilter::disabled();
 //!
-//! #[tracepoint("syscalls/sys_enter_getpid")]
+//! #[syscall_enter(getpid)]
 //! fn enter() {
 //!     if OWNER.is_current() {
 //!         let _ = STARTS.update(&pid_tgid(), &monotonic_ns(), Update::Any);
 //!     }
 //! }
 //!
-//! #[tracepoint("syscalls/sys_exit_getpid")]
+//! #[syscall_exit(getpid)]
 //! fn leave() {
 //!     let thread = pid_tgid();
 //!     let Some(start) = STARTS.get(&thread) else { return };
@@ -58,15 +58,17 @@
 //!
 //! # Choose a hook
 //!
-//! | Attribute | Target string | Function |
+//! | Attribute | Target | Function |
 //! |---|---|---|
-//! | [`tracepoint`] | `"category/event"` | Returns nothing |
-//! | [`raw_tp`], [`tp_btf`] | `"event"` | Returns nothing |
-//! | [`fentry`], [`fexit`], [`kprobe`], [`kretprobe`] | `"function"` | Returns nothing |
+//! | [`syscall_enter`], [`syscall_exit`] | `execve`, required | Returns nothing |
+//! | [`macro@tracepoint`] | `sched::sched_switch` | Returns nothing |
+//! | [`raw_tp`], [`tp_btf`] | `sys_enter` | Returns nothing |
+//! | [`fentry`], [`fexit`], [`kprobe`], [`kretprobe`] | `tcp_v4_connect` | Returns nothing |
 //! | [`uprobe`], [`uretprobe`], [`usdt`], [`perf_event`] | None | Returns nothing |
 //! | [`socket`], [`xdp`], [`tcx_ingress`], [`tcx_egress`], [`cgroup_ingress`], [`cgroup_egress`] | None | Returns a [`Verdict`](context::Verdict) |
 //!
-//! Leave out a target string when the host chooses the target. Take one
+//! Leave out the target when the host chooses it. Quote it only if it is
+//! not a Rust name, such as `"vfs_read.cold"`. Take one
 //! [`Context`](context::Context) argument of the same family to read the event.
 //!
 //! The [hook examples](https://github.com/RawSocketLabs/rsl/blob/main/observability/ebpf/guide/hooks.md)
@@ -309,7 +311,8 @@ pub use declarations::{declare_global, declare_map, license_bytes};
 #[doc(inline)]
 pub use rsl_ebpf_macros::{
     cgroup_egress, cgroup_ingress, fentry, fexit, global, kprobe, kretprobe, map, perf_event,
-    raw_tp, socket, tcx_egress, tcx_ingress, tp_btf, tracepoint, uprobe, uretprobe, usdt, xdp,
+    raw_tp, socket, syscall_enter, syscall_exit, tcx_egress, tcx_ingress, tp_btf, tracepoint,
+    uprobe, uretprobe, usdt, xdp,
 };
 pub mod x86_64;
 
