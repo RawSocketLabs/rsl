@@ -73,7 +73,8 @@ impl Source {
     /// A Matroska or `WebM` file has no way to say that pictures are not to be shown. So a new one starts with
     /// the keyframe before the range, unless one starts there or is still on, and sound and text start then as
     /// well. It ends later if pictures in the range depend on later ones. [`Caveat::Wider`](crate::Caveat::Wider)
-    /// says by how much. Sound is taken in whole blocks: all that start in the range. A decoder
+    /// says by how much. Another video track may start later than the first, within the range. Then it starts with
+    /// the keyframe before that: see [`Caveat::StartsEarly`](crate::Caveat::StartsEarly). Sound is taken in whole blocks: all that start in the range. A decoder
     /// may need a little of the sound before that, so the first may be off, for up to 80 milliseconds of Opus.
     pub fn range(&self, range: impl RangeBounds<Duration>) -> Selection<'_> {
         self.all().range(range)
@@ -108,6 +109,25 @@ impl Source {
 
     /// Plans a copy of the whole file, with its index first and without fragments, so that it can play while
     /// it is still arriving.
+    ///
+    /// The new file is of the kind that its name says. What an MP4 file holds can go into a Matroska file, and
+    /// into a `WebM` file if browsers can play it from there. Frames are copied as they are, and times are rounded to
+    /// the milliseconds that Matroska counts in. What can't be carried over is among the [caveats](Plan::caveats).
+    ///
+    /// ```
+    /// # fn main() -> Result<(), Box<dyn std::error::Error>> {
+    /// # std::env::set_current_dir("tests/clips")?;
+    /// # let folder = tempfile::tempdir()?;
+    /// # let new = folder.path().join("talk.mkv");
+    /// let plan = media::open("talk.mp4")?.plan(&new)?;
+    /// for caveat in plan.caveats() {
+    ///     println!("{caveat:?}");
+    /// }
+    /// plan.run()?;
+    /// # assert_eq!(media::open(&new)?.format(), media::Format::Matroska);
+    /// # Ok(())
+    /// # }
+    /// ```
     ///
     /// Of a Matroska or `WebM` file this goes through all blocks, but not the frames in them. For a range of
     /// time it does so twice.
@@ -161,8 +181,8 @@ impl<'a> Selection<'a> {
     ///
     /// # Errors
     /// If the file is there already, there is nothing to put in it, or it can't be stated what is to be in
-    /// it. Or if the source was changed since it was opened. The new file can only be of the same kind as the
-    /// source so far.
+    /// it. Or if the source was changed since it was opened. Or if the new file can't be of the kind that its
+    /// name says: that has to be the kind of the source, or Matroska, or `WebM` for an MP4 file.
     pub fn plan(&self, to: impl AsRef<Path>) -> Result<Plan, Error> {
         Plan::new(self, to.as_ref())
     }

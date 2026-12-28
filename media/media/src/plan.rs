@@ -2,19 +2,21 @@
 
 use std::collections::BTreeSet;
 use std::ffi::OsStr;
+use std::fs::File;
 use std::io::{self, BufReader, BufWriter, Read, Seek, SeekFrom, Write};
 use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use media_isobmff::Code;
+use media_matroska::DocType;
 use media_types::Span;
 use tempfile::Builder;
 
 use crate::exact::Exact;
 use crate::input::{Input, Stamp};
 use crate::output::Output;
-use crate::remux::{Remux, Remuxed};
+use crate::remux::{FromMp4, Remux, Remuxed};
 use crate::splice::{Splice, Spliced};
 use crate::{Action, Error, ErrorKind, Format, Matroska, Mp4, Selection, Source, Stored};
 
@@ -77,8 +79,9 @@ pub enum Caveat {
     /// [`keep`](Source::keep).
     Damaged,
 
-    /// The new file starts earlier or ends later than was asked for, or both, because pictures in that time
-    /// depend on others that are not in it. Only an MP4 or `QuickTime` file can hide those instead.
+    /// The new file starts earlier or ends later than was asked for, or than the source plays, or both, because
+    /// pictures in that time depend on others that are not in it. Only an MP4 or `QuickTime` file can hide
+    /// those instead.
     Wider {
         /// How much earlier it starts.
         before: Duration,
@@ -94,6 +97,16 @@ pub enum Caveat {
         track: u32,
     },
 
+    /// A track can't be moved to another kind of file yet, so it is not in the new one. It is neither video nor
+    /// sound: those have to be left out by name, with a [`Selection`].
+    Unsupported {
+        /// The track.
+        track: u32,
+
+        /// What it holds, by the name of the codec, and what the source calls that.
+        codec: String,
+    },
+
     /// A track of a new Matroska file starts later than it should: with the next keyframe, if another track
     /// decided where the file starts, or with the next block of sound, if those are long and say how long.
     StartsLate {
@@ -101,6 +114,16 @@ pub enum Caveat {
         track: u32,
 
         /// How much of it is missing.
+        by: Duration,
+    },
+
+    /// A video track of a new Matroska file starts before it does in the source, with pictures that others
+    /// depend on. An MP4 file can hide those.
+    StartsEarly {
+        /// The track.
+        track: u32,
+
+        /// How much earlier it starts.
         by: Duration,
     },
 
@@ -118,7 +141,8 @@ pub enum Caveat {
         track: u32,
     },
 
-    /// A track is not meant to be played, as the source has it too.
+    /// A track is not meant to be played, as the source has it too. A Matroska file made of an MP4 one has it as
+    /// one that players should not choose on their own, so that people still can.
     Disabled {
         /// The track.
         track: u32,
@@ -189,28 +213,35 @@ impl Plan {
     pub(crate) fn new(selection: &Selection<'_>, to: &Path) -> Result<Self, Error> {
         let source = selection.source();
         let refuse = |kind: ErrorKind| Error::new(Action::Write, to, kind);
-        Self::check_name(source.format(), to).map_err(refuse)?;
+        let doc_type = Self::check_name(source.format(), to).map_err(refuse)?;
         Self::check_free(to).map_err(refuse)?;
-        let plan = match source.stored() {
-            Stored::Mp4(stored) => Self::of_mp4(selection, stored, to),
-            Stored::Matroska(stored) => Self::of_matroska(selection, stored, to),
+        let plan = match (source.stored(), doc_type) {
+            (Stored::Mp4(stored), None) => Self::of_mp4(selection, stored, to),
+            (Stored::Mp4(stored), Some(kind)) => Self::from_mp4(selection, stored, kind, to),
+            (Stored::Matroska(stored), kind) => Self::of_matroska(selection, stored, kind, to),
         };
         plan.map_err(|kind| Error::new(Action::Copy, source.path(), kind))
     }
 
-    /// Whether `to` is a name for a file like the source.
-    fn check_name(source: Format, to: &Path) -> Result<(), ErrorKind> {
+    /// Whether a file with the name `to` can be made of the source. The kind is `None` if that is like the
+    /// source.
+    fn check_name(source: Format, to: &Path) -> Result<Option<DocType>, ErrorKind> {
         let ending = to.extension().and_then(OsStr::to_str);
         let ending = ending.unwrap_or_default().to_ascii_lowercase();
-        let is_same = match &ending[..] {
-            "mp4" | "m4a" | "m4b" | "m4v" => matches!(source, Format::Mp4 { .. }),
-            "mov" => matches!(source, Format::QuickTime { .. }),
-            "mkv" | "mka" | "mks" | "mk3d" => source == Format::Matroska,
-            "webm" | "weba" => source == Format::WebM,
+        let (is_same, other) = match &ending[..] {
+            "mp4" | "m4a" | "m4b" | "m4v" => (matches!(source, Format::Mp4 { .. }), None),
+            "mov" => (matches!(source, Format::QuickTime { .. }), None),
+            "mkv" | "mka" | "mks" | "mk3d" => (source == Format::Matroska, Some(DocType::Matroska)),
+            "webm" | "weba" => {
+                let is_known = matches!(source, Format::Mp4 { .. });
+                (source == Format::WebM, is_known.then_some(DocType::WebM))
+            }
             _ => return Err(ErrorKind::UnknownName),
         };
         if is_same {
-            Ok(())
+            Ok(None)
+        } else if other.is_some() {
+            Ok(other)
         } else {
             Err(ErrorKind::OtherFormat(source))
         }
@@ -225,9 +256,8 @@ impl Plan {
         }
     }
 
-    fn of_mp4(selection: &Selection<'_>, stored: &Mp4, to: &Path) -> Result<Self, ErrorKind> {
-        let source = selection.source();
-        let indices = selection.indices()?;
+    /// Opens an MP4 file again, and reads its `moov`.
+    fn moov(source: &Source, stored: &Mp4) -> Result<(File, Vec<u8>), ErrorKind> {
         let mut file = Source::reopen(source.path(), source.stamp())?;
         let moov = stored.movie.atom.range();
         let mut bytes = Vec::new();
@@ -236,7 +266,46 @@ impl Plan {
         Read::by_ref(&mut file)
             .take(moov_len)
             .read_to_end(&mut bytes)?;
+        Ok((file, bytes))
+    }
 
+    /// What an MP4 file has outside `moov` and is not copied.
+    fn outside(stored: &Mp4) -> impl Iterator<Item = Caveat> {
+        let outside = stored.outside.iter();
+        outside.map(|(name, &count)| Caveat::NotCopied {
+            name: name.clone(),
+            count,
+        })
+    }
+
+    /// A Matroska or `WebM` file made of an MP4 one.
+    fn from_mp4(
+        selection: &Selection<'_>,
+        stored: &Mp4,
+        kind: DocType,
+        to: &Path,
+    ) -> Result<Self, ErrorKind> {
+        let source = selection.source();
+        let indices = selection.indices()?;
+        let (file, moov) = Self::moov(source, stored)?;
+        let from = FromMp4 {
+            source,
+            stored,
+            moov: &moov,
+            to: kind,
+        };
+        let mut input = Input::new(file, source.size(), FromMp4::CHUNK);
+        let made = from.run(&indices, selection.range, &mut input);
+        let file = Source::reopen(source.path(), source.stamp())?;
+        let mut made = made?;
+        made.caveats.extend(Self::outside(stored));
+        Self::of_remuxed(source, made, file, to)
+    }
+
+    fn of_mp4(selection: &Selection<'_>, stored: &Mp4, to: &Path) -> Result<Self, ErrorKind> {
+        let source = selection.source();
+        let indices = selection.indices()?;
+        let (file, bytes) = Self::moov(source, stored)?;
         let splice = Splice::new(stored, source.tracks(), source.size());
         let exact = |time| Exact::of_duration(time).ok_or(ErrorKind::TimeRange);
         let cut = selection
@@ -256,15 +325,7 @@ impl Plan {
         }
         caveats.extend(found);
         // What is in `moov` was copied, or was named above.
-        caveats.extend(
-            stored
-                .outside
-                .iter()
-                .map(|(name, &count)| Caveat::NotCopied {
-                    name: name.clone(),
-                    count,
-                }),
-        );
+        caveats.extend(Self::outside(stored));
         let start = splice.start().ok_or(ErrorKind::TimeRange)?;
         if let Some(cut) = cut {
             caveats.extend(Self::outdated(&bytes));
@@ -318,21 +379,31 @@ impl Plan {
     fn of_matroska(
         selection: &Selection<'_>,
         stored: &Matroska,
+        kind: Option<DocType>,
         to: &Path,
     ) -> Result<Self, ErrorKind> {
         let source = selection.source();
         let tracks = selection.indices()?;
         let open = || Source::reopen(source.path(), source.stamp());
-        let made = Remux::run(source, stored, tracks, selection.range, open()?);
+        let made = Remux::run(source, stored, tracks, selection.range, kind, open()?);
         // If the source was changed meanwhile, that explains whatever went wrong.
         let file = open()?;
+        Self::of_remuxed(source, made?, file, to)
+    }
+
+    fn of_remuxed(
+        source: &Source,
+        made: Remuxed,
+        file: File,
+        to: &Path,
+    ) -> Result<Self, ErrorKind> {
         let Remuxed {
             output,
             tracks,
             range,
             to_end,
             caveats,
-        } = made?;
+        } = made;
         let result = Source::read(to, Input::planned(&output, file)?, None)?;
         Ok(Self {
             from: source.path().into(),
@@ -389,15 +460,16 @@ impl Plan {
     }
 
     /// What time of the source it plays, to the nearest nanosecond, if it was cut. That can be a little apart
-    /// from what was asked for: see [`Source::range`].
+    /// from what was asked for: see [`Source::range`]. A new Matroska file can start with a keyframe from before
+    /// the source starts to play. This is zero then, and [`Caveat::Wider`] has the rest.
     #[must_use]
     pub const fn range(&self) -> Option<&Range<Duration>> {
         self.range.as_ref()
     }
 
     /// What is in it and is not shown, for each track that has something. That can be so without a cut, as
-    /// with the silence that most sound starts with. Nothing is said of Matroska and `WebM` files, where a cut
-    /// hides nothing: see [`Caveat::Wider`].
+    /// with the silence that most sound starts with. Nothing is said of new Matroska and `WebM` files, where a
+    /// cut hides nothing: see [`Caveat::Wider`].
     #[must_use]
     pub fn hidden(&self) -> &[Hidden] {
         &self.hidden

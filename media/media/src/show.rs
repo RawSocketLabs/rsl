@@ -228,14 +228,23 @@ impl fmt::Display for Caveat {
                     let and = if place > 0 { " and " } else { "" };
                     write!(f, "{and}{what} {} {how}", Time(**by))?;
                 }
-                f.write_str(" than asked, for pictures that others depend on")
+                f.write_str(", for pictures that others depend on")
             }
             Self::LeftOut { track } => {
                 write!(f, "left out: track {track}, which has nothing to copy then")
             }
+            Self::Unsupported { track, codec } => write!(
+                f,
+                "left out: track {track}, as {codec} can't be moved to another kind of file yet"
+            ),
             Self::StartsLate { track, by } => {
                 write!(f, "starts late: the first {} of track {track} are missing", Time(*by))
             }
+            Self::StartsEarly { track, by } => write!(
+                f,
+                "starts early: track {track} starts {} earlier, with pictures that others depend on",
+                Time(*by)
+            ),
             Self::CutShort { track } => {
                 write!(
                     f,

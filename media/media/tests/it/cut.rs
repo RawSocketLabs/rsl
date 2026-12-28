@@ -14,7 +14,7 @@ use crate::movie::{Frame, Movie, Player, Sample, Strip, float, frames, seconds, 
 
 /// A source and what was made of it.
 pub(crate) struct Made {
-    source: Source,
+    pub(crate) source: Source,
     pub(crate) plan: Plan,
     pub(crate) new: Source,
     pub(crate) bytes: Vec<u8>,
@@ -31,8 +31,17 @@ impl Made {
         clip: &Clip,
         select: impl Fn(&Source) -> Selection<'_>,
     ) -> Result<Self, ErrorKind> {
+        Self::try_to("new.mp4", clip, select)
+    }
+
+    /// Makes a file with this name, which says what kind it is of.
+    pub(crate) fn try_to(
+        name: &str,
+        clip: &Clip,
+        select: impl Fn(&Source) -> Selection<'_>,
+    ) -> Result<Self, ErrorKind> {
         let folder = tempfile::tempdir().expect("temporary folder");
-        let (from, to) = (folder.path().join("source"), folder.path().join("new.mp4"));
+        let (from, to) = (folder.path().join("source"), folder.path().join(name));
         fs::write(&from, &clip.0).expect("written");
         let source = media::open(&from).expect("it opens");
         let plan = select(&source).plan(&to).map_err(|error| error.kind)?;
@@ -73,7 +82,7 @@ impl Made {
     }
 }
 
-fn millis(milliseconds: u64) -> Duration {
+pub(crate) fn millis(milliseconds: u64) -> Duration {
     Duration::from_millis(milliseconds)
 }
 
@@ -671,7 +680,7 @@ fn the_end_is_that_of_what_is_copied() {
 
 /// How long pictures last, how much later than they are decoded they are shown, and which are keyframes.
 /// Some last no time at all, and some are shown before zero.
-fn pictures() -> impl Strategy<Value = Strip> {
+pub(crate) fn pictures() -> impl Strategy<Value = Strip> {
     let clocks = prop_oneof![Just(30_000_u32), Just(12_800), Just(1000), Just(90_000)];
     let lengths = prop_oneof![1 => Just(0), 9 => 1..120_u32];
     let pictures = vec((lengths, 0..3_u32, any::<bool>()), 3..40);
@@ -870,7 +879,7 @@ impl Made {
 }
 
 /// Part of a file, or all of it.
-fn select(source: &Source, from: Option<u64>, length: Option<u64>) -> Selection<'_> {
+pub(crate) fn select(source: &Source, from: Option<u64>, length: Option<u64>) -> Selection<'_> {
     match (from, length) {
         (None, _) => source.range(..),
         (Some(from), None) => source.range(millis(from)..),

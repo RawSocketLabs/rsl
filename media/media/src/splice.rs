@@ -1,6 +1,6 @@
 //! Which packets of an MP4 file go into a new one, and what is shown of them.
 
-mod lane;
+pub(crate) mod lane;
 mod take;
 
 use std::cmp::Reverse;
@@ -96,7 +96,7 @@ impl<'a> Splice<'a> {
         self.lane(video.unwrap_or(0))
     }
 
-    fn lane(&self, index: usize) -> Lane<'a> {
+    pub(crate) fn lane(&self, index: usize) -> Lane<'a> {
         let samples = self.samples[index].clone();
         Lane::new(
             &self.stored.tracks[index],

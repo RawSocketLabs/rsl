@@ -24,9 +24,13 @@ pub(crate) struct Movie {
 }
 
 /// One of its tracks.
-#[derive(Clone, Debug)]
+#[derive(Clone)]
 pub(crate) struct Strip {
     handler: [u8; 4],
+
+    /// What people know it by.
+    pub(crate) name: &'static str,
+
     entry: Vec<u8>,
     pub(crate) clock: u32,
     pub(crate) samples: Vec<Sample>,
@@ -38,6 +42,12 @@ pub(crate) struct Strip {
 
     /// Samples in a row in the file.
     in_a_row: usize,
+
+    /// The part of the matrix that turns pictures.
+    matrix: [i32; 4],
+
+    /// What `trak` ends with.
+    extra: Vec<u8>,
 }
 
 #[derive(Clone)]
@@ -112,7 +122,7 @@ impl Movie {
         let tracks = tracks.map(|((id, strip), places)| {
             let count = runs.iter().filter(|(_, track, _)| *track + 1 == id).count();
             let places = places.iter().copied().chain([0]).cycle().take(count);
-            strip.trak(id, &places.collect::<Vec<_>>(), &matrix)
+            strip.trak(id, &places.collect::<Vec<_>>())
         });
         let tracks: Vec<_> = tracks.collect();
         let body = [&atom(*b"mvhd", &mvhd)[..], &tracks.concat(), &self.extra];
@@ -154,12 +164,15 @@ impl Strip {
     fn new(handler: [u8; 4], entry: Vec<u8>, clock: u32, samples: Vec<Sample>) -> Self {
         Self {
             handler,
+            name: "",
             entry,
             clock,
             samples,
             edits: Vec::new(),
             is_enabled: true,
             in_a_row: 1,
+            matrix: [0x1_0000, 0, 0, 0x1_0000],
+            extra: Vec::new(),
         }
     }
 
@@ -184,13 +197,31 @@ impl Strip {
         self
     }
 
+    /// Makes it be of another codec, with these atoms after the rest of its entry.
+    pub(crate) fn with_codec(mut self, codec: [u8; 4], atoms: &[u8]) -> Self {
+        self.entry = atom(codec, &[&self.entry[8..], atoms].concat());
+        self
+    }
+
     /// Makes something else of it, such as `tmcd`.
     pub(crate) fn with_handler(mut self, handler: [u8; 4]) -> Self {
         self.handler = handler;
         self
     }
 
-    fn trak(&self, id: usize, places: &[usize], matrix: &[u8]) -> Vec<u8> {
+    /// Turns its pictures.
+    pub(crate) fn with_matrix(mut self, matrix: [i32; 4]) -> Self {
+        self.matrix = matrix;
+        self
+    }
+
+    /// Ends `trak` with these atoms.
+    pub(crate) fn with_extra(mut self, atoms: &[u8]) -> Self {
+        self.extra = atoms.to_vec();
+        self
+    }
+
+    fn trak(&self, id: usize, places: &[usize]) -> Vec<u8> {
         let small = |number: usize| u32::try_from(number).expect("small");
         let table =
             |name, count, rows: &[u32]| atom(name, &words(&[&[0, small(count)], rows].concat()));
@@ -234,7 +265,14 @@ impl Strip {
         let dref = [words(&[0, 1]), atom(*b"url ", &words(&[1]))].concat();
         let dinf = atom(*b"dinf", &atom(*b"dref", &dref));
         let stbl = atom(*b"stbl", &[stsd, tables].concat());
-        let hdlr = [&[0; 8][..], &self.handler, &[0; 13]].concat();
+        let hdlr = [
+            &[0; 8][..],
+            &self.handler,
+            &[0; 12],
+            self.name.as_bytes(),
+            &[0],
+        ]
+        .concat();
         let mdhd = [words(&[0, 0, 0, self.clock, 0]), vec![0x55, 0xC4, 0, 0]].concat();
         let mdia = [
             atom(*b"mdhd", &mdhd),
@@ -242,15 +280,31 @@ impl Strip {
             atom(*b"minf", &[dinf, stbl].concat()),
         ];
         let start = words(&[self.is_enabled.into(), 0, 0, small(id), 0, 0]);
-        let tkhd = [&start[..], &[0; 16], matrix, &words(&[160 << 16, 90 << 16])].concat();
+        let [a, b, c, d] = self.matrix.map(i32::cast_unsigned);
+        let matrix = words(&[a, b, 0, c, d, 0, 0, 0, 0x4000_0000]);
+        let size = words(&[160 << 16, 90 << 16]);
+        let tkhd = [&start[..], &[0; 16], &matrix, &size].concat();
         let edits = table(*b"elst", self.edits.len(), self.edits.as_flattened());
         let edits = if self.edits.is_empty() {
             Vec::new()
         } else {
             atom(*b"edts", &edits)
         };
-        let body = [atom(*b"tkhd", &tkhd), edits, atom(*b"mdia", &mdia.concat())];
+        let mdia = atom(*b"mdia", &mdia.concat());
+        let body = [atom(*b"tkhd", &tkhd), edits, mdia, self.extra.clone()];
         atom(*b"trak", &body.concat())
+    }
+}
+
+/// The same, in a few lines.
+impl fmt::Debug for Strip {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let codec = String::from_utf8_lossy(&self.entry[4..8]);
+        write!(
+            f,
+            "{codec} at {} Hz: {:?}, edits {:?}",
+            self.clock, self.samples, self.edits
+        )
     }
 }
 

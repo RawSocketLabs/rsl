@@ -1,4 +1,5 @@
-//! When everything in a Matroska file is on, and what of it a cut takes.
+//! When everything in a Matroska file is on, and what of it a cut takes. An MP4 file can be looked at as the
+//! Matroska file it would become.
 
 use std::ops::Range;
 use std::time::Duration;
@@ -9,7 +10,7 @@ use crate::exact::Exact;
 use crate::{Caveat, ErrorKind, Kind, Matroska, Track};
 
 /// Most blocks to look at, which then take a gigabyte.
-const MOST: usize = (1 << 30) / size_of::<Shown>();
+pub(super) const MOST: usize = (1 << 30) / size_of::<Shown>();
 
 /// Sound that may be missing at the start without a word. Most is stored in pieces that are shorter.
 const UNHEARD: i64 = 50_000_000;
@@ -26,7 +27,7 @@ pub(super) struct Survey {
 }
 
 /// The blocks of one track, in the order of the file.
-struct Lane {
+pub(super) struct Lane {
     kind: Kind,
 
     blocks: Vec<Shown>,
@@ -39,17 +40,33 @@ struct Lane {
 
     /// Whether some of its blocks have a time that is not known, because the track scales its own.
     is_scaled: bool,
+
+    /// When it plays. What is on before or after is only there because other blocks need it. A Matroska file
+    /// can't say that, so there it is always.
+    window: Range<i64>,
+}
+
+/// The time to take of a file. All times are in nanoseconds, as they are stored.
+#[derive(Clone, Copy, Debug)]
+pub(super) struct Span {
+    /// When the source starts, which is what everyone counts from.
+    pub(super) zero: i64,
+
+    pub(super) from: i64,
+
+    /// `None` for all there is.
+    pub(super) to: Option<i64>,
 }
 
 /// When a block is on.
 #[derive(Clone, Copy, Debug)]
 pub(super) struct Shown {
-    from: i64,
+    pub(super) from: i64,
 
     /// [`i64::MAX`] if that is not known. It then goes on until the next.
-    to: i64,
+    pub(super) to: i64,
 
-    key: bool,
+    pub(super) key: bool,
 }
 
 /// What a cut takes of a file.
@@ -96,6 +113,28 @@ enum Start {
 }
 
 impl Shown {
+    pub(super) const fn new(time: Range<i64>, key: bool) -> Self {
+        Self {
+            from: time.start,
+            to: time.end,
+            key,
+        }
+    }
+
+    /// Lets each of these pictures stay until the next is shown. They are in decode order. The last stays until
+    /// all of them were to end.
+    pub(super) fn last_until_next(pictures: &mut [Self]) {
+        let end = pictures.iter().map(|shown| shown.to).max();
+        let mut order: Vec<_> = (0..pictures.len()).collect();
+        order.sort_by_key(|&at| pictures[at].from);
+        if let Some((&last, end)) = order.last().zip(end) {
+            pictures[last].to = end;
+        }
+        for pair in order.windows(2) {
+            pictures[pair[0]].to = pictures[pair[1]].from;
+        }
+    }
+
     /// `None` if its time is not known.
     pub(super) fn of(block: &Block) -> Option<Self> {
         let from = block.pts?;
@@ -129,12 +168,27 @@ impl Survey {
             delay: i64::try_from(stored.timing.delay).unwrap_or(i64::MAX),
             tick,
             is_scaled: false,
+            window: i64::MIN..i64::MAX,
         });
         Self {
             lanes: lanes.collect(),
             count: 0,
             tick,
         }
+    }
+
+    /// One of these tracks.
+    pub(super) const fn of(lanes: Vec<Lane>, tick: i64) -> Self {
+        Self {
+            lanes,
+            count: 0,
+            tick,
+        }
+    }
+
+    /// When this block of a track is on.
+    pub(super) fn shown(&self, track: u32, at: usize) -> Option<&Shown> {
+        self.lanes.get(track as usize)?.blocks.get(at)
     }
 
     /// Takes note of the next block of the file.
@@ -161,24 +215,38 @@ impl Survey {
         (from, to): (Duration, Option<Duration>),
         kept: &[u32],
     ) -> Result<Cut, ErrorKind> {
-        let kept = kept
+        let mut scaled = kept
             .iter()
-            .map(|&track| (track, &self.lanes[track as usize]));
-        let kept: Vec<_> = kept.collect();
-        if let Some(&(track, _)) = kept.iter().find(|(_, lane)| lane.is_scaled) {
+            .filter(|&&track| self.lanes[track as usize].is_scaled);
+        if let Some(&track) = scaled.next() {
             return Err(ErrorKind::refused(Some(track), WriteError::ScaledTrack));
         }
         let all = self.lanes.iter().flat_map(|lane| &lane.blocks);
         let zero = all.map(|shown| shown.from).min();
         let zero = zero.ok_or(ErrorKind::NoFrames)?;
+        let span = Span {
+            zero,
+            from: self.point(zero, from)?,
+            to: to.map(|to| self.point(zero, to)).transpose()?,
+        };
+        self.take(span, kept)
+    }
 
-        let blocks = || kept.iter().flat_map(|(_, lane)| &lane.blocks);
-        let last = blocks().map(|shown| shown.from).max().unwrap_or(zero);
-        let end = blocks().map(Shown::known_end).max().unwrap_or(zero);
+    /// The same, given exactly where to start and end.
+    pub(super) fn take(&self, span: Span, kept: &[u32]) -> Result<Cut, ErrorKind> {
+        let Span {
+            zero, from: asked, ..
+        } = span;
+        let kept = kept
+            .iter()
+            .map(|&track| (track, &self.lanes[track as usize]));
+        let kept: Vec<_> = kept.collect();
+        let lanes = || kept.iter().map(|(_, lane)| lane);
+        let last = lanes().filter_map(|lane| lane.last_start()).max();
+        let last = last.unwrap_or(zero);
+        let end = lanes().filter_map(|lane| lane.end()).max().unwrap_or(zero);
         let is_past = |time: i64| time >= end && time > last;
-        let asked = self.point(zero, from)?;
-        let asked_to = to.map(|to| self.point(zero, to)).transpose()?;
-        let asked_to = asked_to.filter(|&to| !is_past(to));
+        let asked_to = span.to.filter(|&to| !is_past(to));
         if is_past(asked) || asked_to.is_some_and(|to| to <= asked) {
             return Err(ErrorKind::NothingPlays);
         }
@@ -186,16 +254,28 @@ impl Survey {
         let (video, others): (Vec<_>, Vec<_>) =
             kept.iter().partition(|(_, lane)| lane.kind == Kind::Video);
         // The first picture that is on then says how much earlier the new file has to start.
-        let starts = video.iter().find_map(|(_, lane)| lane.start(asked));
+        let mut on = video.iter().filter(|(_, lane)| lane.window.start <= asked);
+        let first = on.find_map(|(_, lane)| Some((lane.start(asked)?, lane.window.start)));
+        // If none is on, the first that comes later may still need others from before.
+        let is_in = |start: i64| start > asked && asked_to.is_none_or(|to| start < to);
+        let mut later = video.iter().filter(|(_, lane)| is_in(lane.window.start));
+        let first = first.or_else(|| {
+            let start = later.find_map(|(_, lane)| lane.start(lane.window.start));
+            Some((start.filter(|&start| start < asked)?, asked))
+        });
+        let (from, plays) = first.unwrap_or((asked, asked));
         let mut cut = Cut {
-            from: starts.unwrap_or(asked),
+            from,
             to: asked_to,
             range: Duration::ZERO..Duration::ZERO,
             takes: vec![None; self.lanes.len()],
             caveats: Vec::new(),
         };
+        let mut extra = 0;
         for (track, lane) in video {
-            cut.take(track, lane);
+            cut.take(track, lane, plays);
+            let to = cut.takes[track as usize].as_ref().and_then(|take| take.to);
+            extra = extra.max(to.map_or(0, |to| to.saturating_sub(lane.window.end)));
         }
         // Whatever is with the last pictures is taken too.
         if let Some(to) = asked_to {
@@ -203,7 +283,7 @@ impl Survey {
             cut.to = Some(ends.fold(to, i64::max)).filter(|&to| !is_past(to));
         }
         for (track, lane) in others {
-            cut.take(track, lane);
+            cut.take(track, lane, plays);
         }
         if cut.takes.iter().all(Option::is_none) {
             return Err(ErrorKind::NothingStarts);
@@ -213,6 +293,8 @@ impl Survey {
         cut.range = Self::between(zero, cut.from)..Self::between(zero, ends);
         let before = Self::between(cut.from, asked);
         let after = asked_to.map_or(Duration::ZERO, |to| Self::between(to, ends));
+        // It may only be longer than the source shows its pictures.
+        let after = after.max(Self::between(0, extra));
         if before + after > Duration::ZERO {
             cut.caveats.insert(0, Caveat::Wider { before, after });
         }
@@ -251,6 +333,61 @@ impl Survey {
 }
 
 impl Lane {
+    /// One whose blocks are all known, and which plays in `window`.
+    pub(super) const fn new(
+        kind: Kind,
+        blocks: Vec<Shown>,
+        delay: i64,
+        tick: i64,
+        window: Range<i64>,
+    ) -> Self {
+        Self {
+            kind,
+            blocks,
+            delay,
+            tick,
+            is_scaled: false,
+            window,
+        }
+    }
+
+    /// One of a track that is not taken.
+    pub(super) const fn empty() -> Self {
+        Self::new(Kind::Other, Vec::new(), 0, 1, i64::MIN..i64::MAX)
+    }
+
+    /// When the last block starts that plays.
+    fn last_start(&self) -> Option<i64> {
+        let starts = self.blocks.iter().map(|shown| shown.from);
+        starts.filter(|&start| start < self.window.end).max()
+    }
+
+    /// When it ends, as far as that is known.
+    fn end(&self) -> Option<i64> {
+        let end = self.blocks.iter().map(Shown::known_end).max()?;
+        Some(end.min(self.window.end))
+    }
+
+    /// When a cut from `from` until `to` starts and ends in this track. `plays` is when the track starts to play
+    /// that decided where the cut does.
+    fn within(&self, from: i64, to: Option<i64>, plays: i64) -> (i64, Option<i64>) {
+        let window = &self.window;
+        // If it plays by then, whatever the other needs from before comes with this one's part of that time.
+        let from = if window.start <= plays {
+            from
+        } else {
+            // Pictures that others need can't be hidden, but without them there may be nothing to see.
+            let is_video = self.kind == Kind::Video;
+            let needed = is_video.then(|| self.start(window.start)).flatten();
+            let needed = needed.filter(|&start| start >= from);
+            needed.unwrap_or(from.max(window.start))
+        };
+        let to = to.filter(|&to| to < window.end);
+        // Sound has no blocks that start after that.
+        let ends = (self.kind != Kind::Audio && window.end < i64::MAX).then_some(window.end);
+        (from, to.or(ends))
+    }
+
     /// The block that started last by `time`, and of several the last that is stored.
     fn latest_by(&self, time: i64) -> Option<usize> {
         let blocks = self.blocks.iter().enumerate();
@@ -263,7 +400,8 @@ impl Lane {
     fn picture_at(&self, time: i64) -> Option<usize> {
         let at = self.latest_by(time)?;
         let is_last = || self.blocks.iter().all(|shown| shown.from <= time);
-        (self.blocks[at].to > time || !is_last()).then_some(at)
+        let is_on = self.blocks[at].to > time || !is_last();
+        (is_on && time < self.window.end).then_some(at)
     }
 
     /// The keyframe to start with for the picture `at`.
@@ -280,6 +418,10 @@ impl Lane {
         match self.keyframe_for(at) {
             // It is all that is needed, and can be stored as starting later.
             Some(key) if key == at => Some(time),
+            // The same if it is on when the track starts to play.
+            Some(key) if self.picture_at(self.window.start) == Some(key) => {
+                Some(self.blocks[key].from.max(self.window.start))
+            }
             Some(key) => Some(self.blocks[key].from),
             None => self.blocks.iter().map(|shown| shown.from).min(),
         }
@@ -320,8 +462,11 @@ impl Lane {
     }
 
     fn start_video(&self, take: &mut Take) -> Start {
-        let Some(at) = self.picture_at(take.from) else {
-            // It starts later, or not at all.
+        // If nothing is before, nothing has to be left out.
+        let is_first = self.blocks.iter().all(|shown| shown.from >= take.from);
+        let on = self.picture_at(take.from).filter(|_| !is_first);
+        let Some(at) = on else {
+            // It starts then or later, or not at all.
             let is_key = self.blocks.first().is_none_or(|shown| shown.key);
             return if is_key {
                 Start::Late(0)
@@ -370,7 +515,7 @@ impl Lane {
             next = next.min(start);
         }
         later.reverse();
-        let mut latest = i64::MIN;
+        let (mut latest, mut end) = (i64::MIN, None);
         for (at, (&start, &next)) in starts.iter().zip(&later).enumerate() {
             latest = latest.max(start);
             if at < last || latest >= next {
@@ -380,11 +525,14 @@ impl Lane {
                 return to;
             }
             if next < i64::MAX {
-                return next;
+                end = Some(next);
+                break;
             }
         }
-        let end = self.blocks.iter().map(Shown::known_end).max();
-        end.unwrap_or(to).max(latest.saturating_add(self.tick))
+        // Those that are over by the end of the track are not needed, but the last one here is.
+        let end = end.or_else(|| self.blocks.iter().map(Shown::known_end).max());
+        let end = end.unwrap_or(to).min(self.window.end);
+        end.max(latest.saturating_add(self.tick))
     }
 
     /// How much is missing at `from` of a block that starts before and is still on, if it says so.
@@ -401,9 +549,15 @@ impl Lane {
 }
 
 impl Cut {
-    /// Takes what there is of a track.
-    fn take(&mut self, track: u32, lane: &Lane) {
-        let (take, start) = lane.take(self.from, self.to);
+    /// Takes what there is of a track. `plays` is when the one starts to play that decided where the cut starts.
+    fn take(&mut self, track: u32, lane: &Lane, plays: i64) {
+        // What is stored before it plays is only there for later pictures.
+        if self.to.is_some_and(|to| to <= lane.window.start) {
+            self.caveats.push(Caveat::LeftOut { track });
+            return;
+        }
+        let (from, to) = lane.within(self.from, self.to, plays);
+        let (take, start) = lane.take(from, to);
         let mut blocks = lane.blocks.iter().enumerate();
         if !blocks.any(|(at, shown)| take.times(at, shown).is_some()) {
             self.caveats.push(Caveat::LeftOut { track });
@@ -417,6 +571,10 @@ impl Cut {
             }
             Start::Late(_) => {}
             Start::Keyless => self.caveats.push(Caveat::NoKeyframe { track }),
+        }
+        let early = Survey::between(take.from, lane.window.start);
+        if lane.window.start > plays && early > Duration::ZERO {
+            self.caveats.push(Caveat::StartsEarly { track, by: early });
         }
         self.takes[track as usize] = Some(take);
     }

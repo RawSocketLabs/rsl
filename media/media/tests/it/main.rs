@@ -3,6 +3,8 @@
 
 mod clip;
 mod codecs;
+mod codings;
+mod convert;
 mod cut;
 mod damage;
 mod describe;

@@ -103,10 +103,10 @@ fn the_name_says_what_kind_of_file_to_make() {
 
     let folder = Folder::with("talk.webm", &webm());
     let source = folder.open("talk.webm");
-    for name in ["new.webm", "new.weba"] {
+    for name in ["new.webm", "new.weba", "new.mkv"] {
         assert!(source.plan(folder.path(name)).is_ok(), "{name}");
     }
-    let error = source.plan(folder.path("new.mkv")).expect_err("Matroska");
+    let error = source.plan(folder.path("new.mp4")).expect_err("MP4");
     assert!(matches!(error.kind, ErrorKind::OtherFormat(Format::WebM)));
 }
 

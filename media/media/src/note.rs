@@ -143,9 +143,9 @@ impl Notes {
             self.more += 1;
             return false;
         }
-        let (first, count) = self.not_read.entry(name).or_insert((at, 0));
+        let (first, known) = self.not_read.entry(name).or_insert((at, 0));
         *first = at.min(*first);
-        *count += 1;
+        *known += 1;
         true
     }
 

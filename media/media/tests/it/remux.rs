@@ -12,7 +12,7 @@ use crate::clip::{Clip, element, entry, matroska_about, matroska_with};
 use crate::plan::Folder;
 
 /// Everything a reader finds in a file, up to where it can't go on.
-fn events(file: &[u8]) -> Vec<Event> {
+pub(crate) fn events(file: &[u8]) -> Vec<Event> {
     let mut reader = Reader::new();
     reader.set_len(file.len() as u64);
     let mut events = Vec::new();

@@ -71,7 +71,8 @@
 //! # Limits
 //!
 //! - It reads files, not pipes.
-//! - New files can only be of the same kind as their source so far.
+//! - New files are of the same kind as their source, or Matroska. An MP4 file can also become a `WebM` one.
+//!   Nothing else can become an MP4 or `QuickTime` file yet.
 //! - Opening a Matroska or `WebM` file reads up to its first frame and no further. So the lengths and
 //!   frame rates are those the file declares, and tags after the frames are not seen.
 //! - Titles and other metadata of MP4 files are not read.
@@ -80,9 +81,11 @@
 #![deny(missing_docs)]
 
 mod codec;
+mod coding;
 mod error;
 mod exact;
 mod input;
+mod look;
 mod matroska;
 mod mp4;
 mod note;

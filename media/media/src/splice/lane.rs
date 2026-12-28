@@ -10,22 +10,22 @@ use media_types::{Clock, Edit, Packet, Span};
 use super::Cut;
 use crate::exact::Exact;
 use crate::mp4::Tally;
-use crate::{Codec, ErrorKind, Kind, Track};
+use crate::{Codec, ErrorKind, Kind, Refusal, Track};
 
 /// A track of the source.
-pub(super) struct Lane<'a> {
-    pub(super) track: &'a Mp4Track,
-    pub(super) described: &'a Track,
-    pub(super) samples: Vec<&'a Samples>,
+pub(crate) struct Lane<'a> {
+    pub(crate) track: &'a Mp4Track,
+    pub(crate) described: &'a Track,
+    pub(crate) samples: Vec<&'a Samples>,
 
     /// When its first sample is presented and its last one ends, before edits.
     pub(super) played: Option<(i64, i64)>,
 
     /// How many of its packets are there, from the first on.
-    pub(super) available: usize,
+    pub(crate) available: usize,
 
     /// When the last of those ends.
-    pub(super) end: i64,
+    pub(crate) end: i64,
 
     /// When packets that are not there would be on: until the next that is, or forever.
     gaps: Vec<Range<i64>>,
@@ -36,6 +36,19 @@ struct Placed {
     edit: Edit,
     from: Exact,
     to: Exact,
+}
+
+/// How a track plays that has a single part, at normal speed.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Plain {
+    /// From the time of a packet to when it is on, on the source's timeline.
+    pub(crate) shift: Exact,
+
+    /// When it starts to play, on the same.
+    pub(crate) from: Exact,
+
+    /// When it no longer does.
+    pub(crate) to: Exact,
 }
 
 impl Placed {
@@ -113,12 +126,12 @@ impl<'a> Lane<'a> {
         lane
     }
 
-    pub(super) const fn clock(&self) -> Clock {
+    pub(crate) const fn clock(&self) -> Clock {
         self.track.timing.clock
     }
 
     /// When the last of `packets` ends.
-    pub(super) fn end_of(packets: impl Iterator<Item = Packet>) -> i64 {
+    pub(crate) fn end_of(packets: impl Iterator<Item = Packet>) -> i64 {
         let ends = packets.filter_map(|packet| packet.pts?.checked_add_unsigned(packet.duration?));
         ends.max().unwrap_or(0)
     }
@@ -129,12 +142,12 @@ impl<'a> Lane<'a> {
     }
 
     /// Those that are there.
-    pub(super) fn packets(&self) -> impl Iterator<Item = Packet> + use<'a> {
+    pub(crate) fn packets(&self) -> impl Iterator<Item = Packet> + use<'a> {
         self.all().take(self.available)
     }
 
     /// Their places and presentation times. One whose time is damaged has none, and can't be copied.
-    pub(super) fn times(&self) -> impl Iterator<Item = (usize, i64, bool)> + use<'a> {
+    pub(crate) fn times(&self) -> impl Iterator<Item = (usize, i64, bool)> + use<'a> {
         let packets = self.packets().enumerate();
         packets.filter_map(|(place, packet)| Some((place, packet.pts?, packet.key)))
     }
@@ -178,6 +191,38 @@ impl<'a> Lane<'a> {
             placed.extend(whole.split_wait(first, clock)?.into_iter().flatten());
         }
         Some(placed)
+    }
+
+    /// How it plays, if that is all in one part. `None` if nothing does.
+    pub(crate) fn plain(&self) -> Result<Option<Plain>, ErrorKind> {
+        let placed = self.placed().ok_or(ErrorKind::TimeRange)?;
+        let has_packets = self.available > 0;
+        let shows = |on: &&Placed| {
+            // The last picture may be said to last no time.
+            let is_all = on.edit.length().is_none();
+            has_packets && !matches!(on.edit, Edit::Empty(_)) && (is_all || on.from < on.to)
+        };
+        let mut playing = placed.iter().filter(shows);
+        let Some(on) = playing.next() else {
+            return Ok(None);
+        };
+        let Edit::Play { start, .. } = on.edit else {
+            return Err(ErrorKind::refused(Some(self.track.index), Refusal::Edits));
+        };
+        if playing.next().is_some() {
+            return Err(ErrorKind::refused(Some(self.track.index), Refusal::Edits));
+        }
+        let shift = Exact::new(start, self.clock()).and_then(|start| on.from.minus(start));
+        Ok(Some(Plain {
+            shift: shift.ok_or(ErrorKind::TimeRange)?,
+            from: on.from,
+            to: on.to,
+        }))
+    }
+
+    /// Whether packets are missing that would be on before this time of the track.
+    pub(crate) fn is_short(&self, until: i64) -> bool {
+        self.gaps.iter().any(|gap| gap.start < until)
     }
 
     /// Where a cut at about `time` is made.
@@ -436,7 +481,7 @@ impl<'a> Lane<'a> {
 
     /// Place and presentation time of the packet that is on at `time`, or of the first if none is yet. Of
     /// several that start at once it is the last.
-    pub(super) fn on_at(&self, time: i64) -> Option<(usize, i64)> {
+    pub(crate) fn on_at(&self, time: i64) -> Option<(usize, i64)> {
         let mut on = None;
         for (place, pts, _) in self.times() {
             let best = on.get_or_insert((place, pts));
@@ -475,7 +520,7 @@ impl<'a> Lane<'a> {
 
     /// The place to start at instead of `place`, so that the decoder has settled when it gets there. Nothing
     /// says so if it has not: the first sound is then silent or wrong.
-    pub(super) fn settled(&self, place: usize) -> usize {
+    pub(crate) fn settled(&self, place: usize) -> usize {
         /// Bytes that an MP3 packet can refer back to.
         const RESERVOIR: u64 = 511;
 

@@ -158,10 +158,10 @@ pub enum ErrorKind {
 
     /// It can't be made from a file of this kind yet.
     #[error("{}", match .0 {
-        Format::Mp4 { .. } => "from MP4, only .mp4, .m4a, .m4b and .m4v can be made yet",
-        Format::QuickTime { .. } => "from QuickTime, only .mov can be made yet",
+        Format::Mp4 { .. } => "from MP4, .mov can't be made yet",
+        Format::QuickTime { .. } => "from QuickTime, only .mov and .mkv can be made yet",
         Format::Matroska => "from Matroska, only .mkv, .mka, .mks and .mk3d can be made yet",
-        Format::WebM => "from WebM, only .webm and .weba can be made yet",
+        Format::WebM => "from WebM, only .webm and .mkv can be made yet",
     })]
     OtherFormat(Format),
 }
@@ -177,6 +177,36 @@ pub enum Refusal {
     /// Matroska or `WebM`.
     #[error(transparent)]
     Matroska(#[from] media_matroska::WriteError),
+
+    /// This codec can't be moved to another kind of file yet. The name that the source has for it is in
+    /// parentheses.
+    #[error("{0} can't be moved to another kind of file yet")]
+    Codec(String),
+
+    /// What a decoder of this codec needs before the first frame is missing or damaged.
+    #[error("what a decoder needs to start with {0} is missing or damaged")]
+    Setup(String),
+
+    /// The source plays several parts of the track, or one at another speed. Only MP4 and `QuickTime` files can
+    /// say that.
+    #[error("the source plays parts of it one after another, or at another speed")]
+    Edits,
+
+    /// Pictures are to be shown stretched, or turned by something other than a quarter of a circle.
+    #[error("its pictures are stretched or tilted")]
+    Placement,
+
+    /// It is encrypted.
+    #[error("it is encrypted")]
+    Encrypted,
+
+    /// Its frames are in another file.
+    #[error("its frames are in another file")]
+    External,
+
+    /// `WebM` only takes a few codecs, and this is none of them.
+    #[error("WebM has no {0}")]
+    NotInWebM(String),
 }
 
 impl ErrorKind {
@@ -184,6 +214,17 @@ impl ErrorKind {
     pub(crate) fn refused(track: Option<u32>, reason: impl Into<Refusal>) -> Self {
         let reason = reason.into();
         Self::Refused { track, reason }
+    }
+
+    /// The same, which was found with this track.
+    pub(crate) fn of_track(self, index: u32) -> Self {
+        match self {
+            Self::Refused {
+                track: None,
+                reason,
+            } => Self::refused(Some(index), reason),
+            other => other,
+        }
     }
 
     /// Why reading ended without a track. `end` is the fault that ended it, if that was not the end of the

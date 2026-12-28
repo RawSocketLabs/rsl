@@ -6,7 +6,7 @@ use std::ops::Range;
 use std::time::Duration;
 
 use media_matroska::{
-    Block, Element, Entry, Event, Gone, Id, Index, Preface, Reader, Step, WriteError,
+    Block, DocType, Element, Entry, Event, Gone, Id, Index, Preface, Reader, Step, WriteError,
 };
 
 use crate::input::Input;
@@ -14,7 +14,11 @@ use crate::note::{Note, Notes};
 use crate::output::Output;
 use crate::{Caveat, ErrorKind, Matroska, Source};
 
+mod from_mp4;
+mod losses;
 mod survey;
+
+pub(crate) use from_mp4::FromMp4;
 
 use survey::{Cut, Shown, Survey};
 
@@ -132,12 +136,13 @@ impl<'a> Scan<'a> {
 
 impl<'a> Remux<'a> {
     /// Works out a file with the tracks that have these indices, given a way to open the source. If a `range`
-    /// is given, only what is in that.
+    /// is given, only what is in that. The new file is of the same kind unless another is given.
     pub(crate) fn run(
         source: &Source,
         stored: &Matroska,
         mut tracks: Vec<u32>,
         range: Option<(Duration, Option<Duration>)>,
+        kind: Option<DocType>,
         file: File,
     ) -> Result<Remuxed, ErrorKind> {
         let input = |file| Input::new(file, source.size(), CHUNK);
@@ -167,7 +172,7 @@ impl<'a> Remux<'a> {
             is_whole = false;
         }
 
-        let mut remux = Remux::new(stored, &tracks, is_whole, cut, input(file))?;
+        let mut remux = Remux::new(stored, &tracks, is_whole, cut, kind, input(file))?;
         while let Some(event) = remux.scan.next()? {
             remux.event(event)?;
         }
@@ -218,12 +223,16 @@ impl<'a> Remux<'a> {
         tracks: &[u32],
         is_whole: bool,
         cut: Option<Cut>,
+        kind: Option<DocType>,
         mut source: Input<'a>,
     ) -> Result<Self, ErrorKind> {
         let refused = |track| move |reason| ErrorKind::refused(track, reason);
         let header = source.get(stored.header.element.range())?.to_vec();
         let info = source.get(stored.info.element.range())?;
         let mut preface = Preface::copied(&header, info, PROGRAM).map_err(refused(None))?;
+        if let Some(kind) = kind {
+            preface = preface.into_type(kind);
+        }
         let mut notes = Notes::default();
         if !is_whole {
             for id in preface.links() {
