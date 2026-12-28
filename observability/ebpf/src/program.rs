@@ -71,6 +71,12 @@ pub enum ProgramError {
         source: image::Error,
     },
 
+    /// A structure that a replacement and its original define in different
+    /// sizes, although Linux would accept both. This includes structures of
+    /// the kernel that a C program declares only in part.
+    #[error("the replaced function has another definition of {0}")]
+    Resized(String),
+
     /// An attachment option that this target does not have.
     #[error("the target does not take this option: {0}")]
     Choice(&'static str),

@@ -56,6 +56,7 @@ attribute with the same name, with `_` for `.`.
 | Can a program decide the result? | `fmod_ret`, `lsm`, `lsm_cgroup` | `Hook::Function`, `Hook::Lsm`, `Hook::LsmCgroup` |
 | Can I list kernel objects without an event? | `iter` | `Hook::Iterator("task", &btf)`, then `link.read()` |
 | Can I watch another BPF program? | `fentry`, `fexit` | `Hook::BpfFunction { function, program }` |
+| Can I [change another BPF program](#replace-a-function-of-a-running-program)? | `freplace` | `Hook::BpfFunction { function, program }` |
 
 A program can ask for permission to sleep. Add the word to the attribute, as in
 `#[fentry(do_sys_openat2, sleepable)]`. The kernel permits it on some functions
@@ -63,6 +64,57 @@ only. `UserPtr::read_waiting` then loads memory that is missing, where
 `UserPtr::read` fails. `AttachOptions` gives a link its cookie,
 its place in a chain or the part of a list that an iterator visits. The
 [section table](../DESIGN.md#hook-selection) has every kind.
+
+## Replace a function of a running program
+
+Mark a function `#[replaceable]` where another program may bring its own
+version. Until then it works as written.
+
+```text
+#[derive(Clone, Copy, Plain)]
+#[repr(C)]
+struct Visit { address: u32, port: u32 }
+
+#[replaceable]
+fn welcome(visit: &Visit) -> bool {
+    true
+}
+
+#[xdp]
+fn filter(ctx: Context<Xdp>) -> Verdict<Xdp> {
+    let visit = Visit { address: 0, port: 443 };
+    if welcome(&visit) { ctx.pass() } else { ctx.drop() }
+}
+```
+
+The replacement can come from another object and another author. It names the
+function and has the same parameters and result.
+
+```text
+#[freplace(welcome)]
+fn only_https(visit: &Visit) -> bool {
+    visit.port == 443
+}
+```
+
+The host names the program. The original returns when the link closes.
+
+```rust,no_run
+# use rsl_ebpf::{loader::Object, program::Hook};
+# fn replace(filter: &Object, rules: &mut Object) -> Result<(), Box<dyn std::error::Error>> {
+let program = filter.program("filter").ok_or("no such program")?.fd()?;
+let link = Hook::BpfFunction { function: "welcome", program }.install(rules, "only_https")?;
+# Ok(()) }
+# fn main() {}
+```
+
+`#[freplace(filter)]` replaces a whole program in the same way.
+
+Linux compares the names of structs, not their fields. RSL refuses one with a
+different size as `ProgramError::Resized`. Fields that moved within the same
+size go unnoticed, so share the definition. It also cannot tell `&` from
+`&mut`. A replacement that writes where the original only reads breaks the
+caller.
 
 ## Read an attachment
 

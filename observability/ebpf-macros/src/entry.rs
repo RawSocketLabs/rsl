@@ -247,13 +247,8 @@ fn is_context(ty: &Type) -> bool {
     }
 }
 
-/// Assign the parameters, refusing any that the event cannot fill.
-fn parameters<'a>(
-    family: &Family,
-    call: Option<Call>,
-    signature: &'a Signature,
-) -> syn::Result<Parameters<'a>> {
-    let name = family.name;
+/// The parameters of a function that is not a method.
+pub(crate) fn typed<'a>(name: &str, signature: &'a Signature) -> syn::Result<Vec<&'a PatType>> {
     let mut arguments = Vec::new();
     for input in &signature.inputs {
         let FnArg::Typed(typed) = input else {
@@ -267,6 +262,17 @@ fn parameters<'a>(
         }
         arguments.push(typed);
     }
+    Ok(arguments)
+}
+
+/// Assign the parameters, refusing any that the event cannot fill.
+fn parameters<'a>(
+    family: &Family,
+    call: Option<Call>,
+    signature: &'a Signature,
+) -> syn::Result<Parameters<'a>> {
+    let name = family.name;
+    let mut arguments = typed(name, signature)?;
     let context = arguments.first().is_some_and(|first| is_context(&first.ty));
     if context {
         arguments.remove(0);
@@ -329,8 +335,7 @@ fn list(names: &[&str]) -> String {
 
 /// An entry is called by the kernel, so nothing in its signature may need
 /// a caller's promise or a caller's type.
-fn check(family: &Family, signature: &Signature) -> syn::Result<()> {
-    let name = family.name;
+pub(crate) fn ordinary(name: &str, signature: &Signature) -> syn::Result<()> {
     let plain = signature.constness.is_none()
         && signature.asyncness.is_none()
         && matches!(signature.safety, Safety::Default)
@@ -338,12 +343,20 @@ fn check(family: &Family, signature: &Signature) -> syn::Result<()> {
         && signature.variadic.is_none()
         && signature.generics.params.is_empty()
         && signature.generics.where_clause.is_none();
-    if !plain {
-        return Err(Error::new_spanned(
+    if plain {
+        Ok(())
+    } else {
+        Err(Error::new_spanned(
             signature,
             format!("#[{name}] expects an ordinary safe function: the macro adds the kernel ABI"),
-        ));
+        ))
     }
+}
+
+/// The result has to be one that the family uses.
+fn check(family: &Family, signature: &Signature) -> syn::Result<()> {
+    let name = family.name;
+    ordinary(name, signature)?;
 
     // Allowing something and refusing it have different values in each
     // family, so an omitted result is not accepted where it matters.
@@ -360,6 +373,14 @@ fn check(family: &Family, signature: &Signature) -> syn::Result<()> {
         )),
         _ => Ok(()),
     }
+}
+
+/// Documentation also describes the exported symbol. Inner comments stay
+/// inside the function, the only place where they are allowed.
+pub(crate) fn documentation(attributes: &[Attribute]) -> impl Iterator<Item = &Attribute> {
+    attributes.iter().filter(|attribute| {
+        attribute.path().is_ident("doc") && matches!(attribute.style, AttrStyle::Outer)
+    })
 }
 
 pub(crate) fn expand(family: &Family, arguments: Tokens, item: Tokens) -> syn::Result<Tokens> {
@@ -406,11 +427,7 @@ pub(crate) fn expand(family: &Family, arguments: Tokens, item: Tokens) -> syn::R
         }
     });
 
-    // Documentation also describes the exported symbol. Inner comments stay
-    // inside the function, the only place where they are allowed.
-    let outer = function.attrs.iter().filter(|attribute| {
-        attribute.path().is_ident("doc") && matches!(attribute.style, AttrStyle::Outer)
-    });
+    let outer = documentation(&function.attrs);
     let inline = (!function
         .attrs
         .iter()
@@ -426,9 +443,14 @@ pub(crate) fn expand(family: &Family, arguments: Tokens, item: Tokens) -> syn::R
             #[doc = "\n\n# Safety\n\nOnly the kernel calls this, with the context of the declared family."]
             #[unsafe(no_mangle)]
             #[unsafe(link_section = #section)]
-            pub unsafe extern "C" fn #name(__rsl_context: *const u8) -> u64 {
+            pub unsafe extern "C" fn #name(
+                __rsl_context: *const <
+                    rsl_ebpf::producer::context::#kind as rsl_ebpf::producer::context::Family
+                >::Raw,
+            ) -> u64 {
                 #inline
                 #function
+                let __rsl_context: *const u8 = __rsl_context.cast();
                 rsl_ebpf::producer::finish::<rsl_ebpf::producer::context::#kind, _>(
                     #name(#context #(#arguments)*)
                 )

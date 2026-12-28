@@ -9,7 +9,7 @@ use std::path::Path;
 
 use super::netfilter::Netfilter;
 use super::{AttachOptions, Link, Probe, Program, ProgramError, ProgramFd, Sampling, XdpMode};
-use crate::btf::Btf;
+use crate::btf::{self, Aggregate, Btf, Parameter};
 use crate::image::{Entry, Place, ProgramSection};
 use crate::loader::Object;
 use crate::sys::{self, link};
@@ -82,7 +82,8 @@ pub enum Hook<'a> {
     Functions(&'a [&'a str], &'a Btf<'a>),
 
     /// A function of another loaded BPF program. It is observed by a
-    /// function program and replaced by an `freplace` program.
+    /// function program and replaced by an `freplace` program, for as long as
+    /// the link is open.
     BpfFunction {
         /// Name in the other program. Replacement needs a global function.
         function: &'a str,
@@ -215,14 +216,90 @@ pub(super) fn origin(btf: &Btf<'_>) -> io::Result<Origin> {
     }
 }
 
-/// ID of a program and type ID of one of its functions.
-fn function_in(program: &ProgramFd, name: &str) -> Result<(u32, u32), ProgramError> {
+/// ID of a program and its type information.
+fn types_of(program: &ProgramFd) -> Result<(u32, Vec<u8>), ProgramError> {
     let (info, _) = sys::info::<132>(program.as_fd(), 132)?;
     let types = NonZeroU32::new(info.word(128))
         .ok_or_else(|| sys::invalid("the target program has no type information"))?;
     let bytes = sys::types::read(sys::types::by_id(types)?.as_fd())?;
-    let id = Btf::parse(&bytes)?.function_id(name)?;
-    Ok((info.word(4), id))
+    Ok((info.word(4), bytes))
+}
+
+/// ID of a program and type ID of one of its functions.
+fn function_in(program: &ProgramFd, name: &str) -> Result<(u32, u32), ProgramError> {
+    let (id, bytes) = types_of(program)?;
+    Ok((id, Btf::parse(&bytes)?.function_id(name)?))
+}
+
+/// Name of the context that Linux recognizes in a function of such a program.
+/// To every other kind of program the same structure is ordinary memory.
+fn context_name(kind: ProgramType) -> Option<&'static str> {
+    use ProgramType as P;
+    Some(match kind {
+        P::SocketFilter
+        | P::SchedCls
+        | P::SchedAct
+        | P::CgroupSkb
+        | P::LwtIn
+        | P::LwtOut
+        | P::LwtXmit
+        | P::LwtSeg6local
+        | P::SkSkb
+        | P::FlowDissector => "__sk_buff",
+        P::Xdp => "xdp_md",
+        P::KProbe => "pt_regs",
+        P::PerfEvent => "bpf_perf_event_data",
+        P::RawTracePoint | P::RawTracePointWritable => "bpf_raw_tracepoint_args",
+        P::CgroupSock => "bpf_sock",
+        P::CgroupSockAddr => "bpf_sock_addr",
+        P::CgroupSockOpt => "bpf_sockopt",
+        P::CgroupSysctl => "bpf_sysctl",
+        P::CgroupDevice => "bpf_cgroup_dev_ctx",
+        P::SockOps => "bpf_sock_ops",
+        P::SkMsg => "sk_msg_md",
+        P::SkReusePort => "sk_reuseport_md",
+        P::SkLookup => "bpf_sk_lookup",
+        P::Netfilter => "bpf_nf_ctx",
+        P::TracePoint | P::LircMode2 | P::Tracing | P::StructOps | P::Ext | P::Lsm | P::Syscall => {
+            return None;
+        }
+    })
+}
+
+/// The structure behind each parameter that is a pointer to one.
+fn structures<'a>(btf: &'a Btf<'_>, name: &str) -> Result<Vec<Option<Aggregate<'a>>>, btf::Error> {
+    let id = btf.function_id(name)?;
+    let signature = btf
+        .definition_by_id(id)?
+        .signature()
+        .ok_or(btf::Error::InvalidRecord(id))?;
+    let structure = |parameter: Parameter| {
+        let ty = btf.definition_by_id(parameter.type_id).ok()?.ty().ok()?;
+        ty.pointee().ok()?.aggregate()
+    };
+    Ok(signature.parameters().map(structure).collect())
+}
+
+/// Find a structure that the replacement would read past its end. Linux
+/// checks the memory for the original's definition and compares only names.
+/// The length of a `context` has no meaning.
+fn resized(
+    ours: &Btf<'_>,
+    function: &str,
+    theirs: &Btf<'_>,
+    original: &str,
+    context: Option<&str>,
+) -> Result<Option<String>, btf::Error> {
+    let (ours, theirs) = (structures(ours, function)?, structures(theirs, original)?);
+    Ok(ours
+        .into_iter()
+        .zip(theirs)
+        .filter_map(|(ours, theirs)| ours.zip(theirs))
+        .find(|(ours, theirs)| {
+            ours.size_bytes() != theirs.size_bytes()
+                && context.is_none_or(|name| name.as_bytes() != ours.name())
+        })
+        .map(|(ours, _)| String::from_utf8_lossy(ours.name()).into_owned()))
 }
 
 impl Hook<'_> {
@@ -326,7 +403,33 @@ impl Hook<'_> {
     ///
     /// Rejects a mismatched hook, a loaded program, or a failed verification.
     pub fn load(self, program: &mut Program) -> Result<(), ProgramError> {
+        self.compare(program)?;
         program.verify(self.target(program.entry())?)
+    }
+
+    /// Check a replacement for what Linux does not compare.
+    fn compare(self, replacement: &Program) -> Result<(), ProgramError> {
+        let Self::BpfFunction { function, program } = self else {
+            return Ok(());
+        };
+        let Some(ours) = replacement.resources.btf.as_deref() else {
+            return Ok(());
+        };
+        if replacement.section().place() != Place::Extension {
+            return Ok(());
+        }
+        let ours = sys::types::read(ours.as_fd())?;
+        let (_, theirs) = types_of(program)?;
+        match resized(
+            &Btf::parse(&ours)?,
+            &replacement.name,
+            &Btf::parse(&theirs)?,
+            function,
+            program.kind()?.and_then(context_name),
+        )? {
+            Some(structure) => Err(ProgramError::Resized(structure)),
+            None => Ok(()),
+        }
     }
 
     /// Attach a previously verified entry. BTF identities must agree.
@@ -357,6 +460,9 @@ impl Hook<'_> {
         // A replacement can move to another program with an equal prototype.
         if *verified != target && entry.section.place() != Place::Extension {
             return Err(ProgramError::Mismatch);
+        }
+        if *verified != target {
+            self.compare(program)?;
         }
         self.attach_fd(fd, target, entry.section, options)
     }
@@ -573,6 +679,52 @@ mod tests {
     fn target(hook: Hook<'_>, section: ProgramSection) -> Result<(u32, u32), ProgramError> {
         hook.target(section.into())
             .map(|t| (t.kind.number(), t.attach))
+    }
+
+    /// Type information with a function `f` that takes a number and a
+    /// pointer to a structure of this name and size.
+    fn function(structure: &str, size: u32) -> Vec<u8> {
+        let names = format!("\0f\0{structure}\0");
+        let records = [
+            &[1, 1 << 24, 4, 32][..],
+            &[3, 4 << 24, size],
+            &[0, 2 << 24, 2],
+            &[0, 13 << 24 | 2, 1, 1, 1, 1, 3],
+            &[1, 12 << 24 | 1, 4],
+        ]
+        .concat();
+        let records: Vec<u8> = records.iter().flat_map(|n| n.to_ne_bytes()).collect();
+        let mut bytes = [0xeb9fu16.to_ne_bytes(), [1, 0]].concat();
+        for size in [24, 0, records.len(), records.len(), names.len()] {
+            bytes.extend(u32::try_from(size).unwrap().to_ne_bytes());
+        }
+        [bytes, records, names.into_bytes()].concat()
+    }
+
+    #[test]
+    fn a_replacement_agrees_on_the_size_of_each_structure() {
+        let compare = |ours: &[u8], theirs: &[u8]| {
+            let (ours, theirs) = (Btf::parse(ours).unwrap(), Btf::parse(theirs).unwrap());
+            let context = context_name(ProgramType::Xdp);
+            resized(&ours, "f", &theirs, "f", context).unwrap()
+        };
+        let visit = function("Visit", 8);
+        assert_eq!(compare(&visit, &visit), None);
+        for size in [4, 16] {
+            let other = function("Visit", size);
+            assert_eq!(compare(&other, &visit).as_deref(), Some("Visit"));
+        }
+
+        // This crate declares contexts without their fields.
+        let context = function("xdp_md", 0);
+        assert_eq!(compare(&context, &function("xdp_md", 24)), None);
+
+        // The context of another kind of program is memory like any other.
+        let (ours, theirs) = (function("bpf_sock", 80), function("bpf_sock", 8));
+        assert_eq!(compare(&ours, &theirs).as_deref(), Some("bpf_sock"));
+
+        let types = Btf::parse(&visit).unwrap();
+        assert!(resized(&types, "g", &types, "f", None).is_err());
     }
 
     #[test]

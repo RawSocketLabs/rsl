@@ -18,6 +18,7 @@ use proc_macro2::TokenStream as Tokens;
 mod entry;
 mod export;
 mod plain;
+mod replace;
 mod structure;
 mod syscalls;
 mod target;
@@ -545,6 +546,91 @@ families! {
     ///
     /// The host registers the static by its name.
     struct_ops => family("struct_ops", "StructOps").slots(0, 12).can_return().sleeps().fills_structures();
+}
+
+/// Let other programs replace this function while its own program runs, with
+/// [`macro@freplace`] or `freplace` in C.
+///
+/// ```ignore
+/// #[derive(Clone, Copy, Plain)]
+/// #[repr(C)]
+/// struct Visit { address: u32, port: u32 }
+///
+/// /// Accept everyone until somebody attaches a better rule.
+/// #[replaceable]
+/// fn welcome(visit: &Visit) -> bool {
+///     true
+/// }
+/// ```
+///
+/// Call it like any other function. It takes up to five parameters: integers,
+/// `bool`, a `UserPtr` or `KernelPtr`, a `Context`, or a reference to a struct
+/// that is `Plain`. It returns nothing, an integer, a `bool`, an address or a
+/// `Verdict`. It returns more through a `&mut` struct.
+///
+/// The verifier checks the function by itself and then assumes nothing about
+/// what it returned or stored. Linux replaces it only if each reference is to
+/// a struct, not to a number. Give the struct no type parameters, because the
+/// compiler's name for it would then have to agree too.
+///
+/// A reference has to point to something that the program can write, even if it
+/// is not `mut`. Copy a constant to a variable first.
+///
+/// Any program can pass null through its own declaration of the function. The
+/// body then does not run, and the result is zero.
+///
+/// Older kernels refuse a function that returns nothing. Return an integer to
+/// support them.
+///
+/// The name of the function is a symbol of the object, so keep it unique.
+#[proc_macro_attribute]
+pub fn replaceable(arguments: TokenStream, item: TokenStream) -> TokenStream {
+    finish(replace::replaceable(arguments.into(), item.into()))
+}
+
+/// Replace a function of a BPF program that is already loaded.
+///
+/// ```ignore
+/// #[freplace(welcome)]
+/// fn only_https(visit: &Visit) -> bool {
+///     visit.port == 443
+/// }
+/// ```
+///
+/// The target is the name of the function. Omit it when the host chooses. The
+/// host also supplies the program, as `Hook::BpfFunction`. The original comes
+/// back when the link closes.
+///
+/// The function needs the parameters and the result of the original, with the
+/// types that [`macro@replaceable`] lists. The entry function of a program that
+/// returns nothing gives Linux a number, so return zero as a `u32` there. Linux compares the number and
+/// widths of the parameters and the names of structs. The host also compares
+/// the sizes of the structs. Nobody compares the fields, so share the
+/// definition.
+///
+/// Nobody can tell `&` from `&mut` either. Use the same as the original and
+/// never write through `&`, in any language: the original's compiler relies on
+/// it.
+///
+/// The original can be written in any language if it is a global function in C
+/// terms, which `#[replaceable]` makes it. The entry function of a program works
+/// too, if Linux has a name for the structure behind its context, as for all
+/// programs that receive a packet:
+///
+/// ```ignore
+/// #[freplace(filter)]
+/// fn other(ctx: Context<Xdp>) -> Verdict<Xdp> {
+///     ctx.pass()
+/// }
+/// ```
+///
+/// Linux refuses the functions of programs that are themselves replacements or
+/// observe functions, such as `fentry`. A replacement may change packet data or
+/// wait only if the original may. A program with a replaced function cannot be
+/// the target of a tail call.
+#[proc_macro_attribute]
+pub fn freplace(target: TokenStream, item: TokenStream) -> TokenStream {
+    finish(replace::freplace(target.into(), item.into()))
 }
 
 /// Mark a struct whose bytes can cross between the kernel and the host.

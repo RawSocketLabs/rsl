@@ -186,6 +186,7 @@ the kind. Run the test in the last column after the
 | `sk_lookup`, `flow_dissector` | `Namespace(fd)` | Open network namespace | `--network` |
 | `sk_msg`, `sk_skb/…` | `SocketMap(fd)` | Socket map or socket hash | `--network` |
 | `netfilter` | `Netfilter(place)` | Protocol, stage and priority | `--network` |
+| `freplace` | `BpfFunction { function, program }` | A global function of a loaded program. RSL also compares the sizes of its structs | `--replace` |
 
 Some kinds have no kernel link.
 
@@ -203,7 +204,6 @@ Some kinds have no kernel link.
 - `xdp/devmap`, `xdp/cpumap`, `lwt_seg6local` and `sk_reuseport/migrate`
   pass the verifier in the guest. No test makes the kernel redirect a packet
   to the first three or move a connection to a new listener.
-- `freplace` has a hook. No producer attribute or test exists.
 - `XdpMode::Hardware` has no test, because it needs a network card for it.
 
 Tracefs is read under `/sys/kernel/tracing` with a debugfs fallback. The

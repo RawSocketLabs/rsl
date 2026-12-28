@@ -144,6 +144,32 @@ class ExternalProject(unittest.TestCase):
             entries.append("#[kit::producer::struct_ops]\nstatic SCHEDULER: sched_ext_ops = "
                            'sched_ext_ops { dequeue: observe_struct_ops, name: "starter", flags: 1 };')
 
+            # Functions that cross programs are no hooks, so the table lacks them.
+            entries.append("""
+#[kit::producer::replaceable]
+fn judge(event: &Event, total: &mut Event, bias: i16, strict: bool) -> bool {
+    total.nanos += event.nanos;
+    strict && bias < 0
+}
+
+#[kit::producer::xdp]
+fn judged(ctx: Context<context::Xdp>) -> Verdict<context::Xdp> {
+    let mut total = Event { thread: 0, nanos: 0 };
+    if judge(&Event { thread: 1, nanos: 2 }, &mut total, -1, true) { ctx.pass() } else { ctx.drop() }
+}
+
+#[kit::producer::freplace(judge)]
+fn harsh(_: &Event, total: &mut Event, _: i16, _: bool) -> bool {
+    total.nanos = 0;
+    false
+}
+
+#[kit::producer::freplace]
+fn anywhere(ctx: Context<context::Xdp>) -> Verdict<context::Xdp> {
+    ctx.drop()
+}
+""")
+
             # The macros name the toolkit `rsl_ebpf`. One line supports a rename.
             kernel = app / "kernel/src/main.rs"
             kernel.write_text(kernel.read_text().replace("rsl_ebpf::", "kit::") + """
@@ -244,6 +270,8 @@ fn parameters(ctx: Context<context::TracePoint>, path: kit::producer::UserPtr<u8
             check += "".join(f"    let _ = observer::programs::{'install' if target(name) or name in SYSTEM_CALLS else 'load'}"
                              f"_observe_{name};\n" for name in rows if name != "struct_ops")
             targets = "".join(f"        observe_{name}: {target(name)},\n" for name in rows if target(name))
+            targets += ("        judged: (index, kit::program::XdpMode::Generic),\n"
+                        '        harsh: &other,\n        anywhere: ("filter", &other),\n')
             source = (host.read_text().replace("rsl_ebpf", "kit")
                       .replace("    // A normal cargo", check + "    // A normal cargo")
                       .replace("use observer::", "extern crate kit as rsl_ebpf;\nuse observer::")
@@ -269,6 +297,7 @@ fn attach(app: &mut Observer, btf: &kit::btf::Btf<'_>) -> Result<observer::Links
     let function = file.function("main")?;
     let sites = file.usdt("provider", "event")?;
     let probes = [file.at(0)];
+    let other = kit::program::ProgramFd::open("/sys/fs/bpf/other")?;
     let group = std::fs::File::open("/sys/fs/cgroup")?;
     let group = std::os::fd::AsFd::as_fd(&group);
     let links = app.attach(observer::Targets {
@@ -341,6 +370,15 @@ fn attach(app: &mut Observer, btf: &kit::btf::Btf<'_>) -> Result<observer::Links
                  "-> Verdict<context::Netkit> { ctx.redirect_peer(1) }", "no method named `redirect_peer`"),
                 ("#[kit::producer::netfilter]\nfn bad(ctx: Context<context::Netfilter>) "
                  "-> Verdict<context::Netfilter> { ctx.redirect(1) }", "no method named `redirect`"),
+                ("#[kit::producer::replaceable]\nfn bad(_: char) {}",
+                 "`char` cannot be a parameter of a function that crosses programs"),
+                ("#[kit::producer::replaceable]\nfn bad() -> char { 'a' }",
+                 "a function that crosses programs cannot return `char`"),
+                ("#[kit::producer::replaceable]\nfn bad(_: Context<context::TracePoint>) {}",
+                 "the context of this family cannot be passed"),
+                ("#[kit::producer::freplace(judge)]\nfn bad(_: u8, _: u8, _: u8, _: u8, _: u8, _: u8) {}",
+                 "at most 5 parameters"),
+                ("#[kit::producer::replaceable]\n#[inline]\nfn bad() {}", "inline"),
                 ("#[kit::producer::kprobe]\nfn bad() { kit::producer::print!(\"%d %d\", 1u32); }",
                  "one argument for each conversion"),
                 # Reading a struct value can race, so only integers have get.

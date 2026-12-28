@@ -48,121 +48,159 @@ pub trait Family: sealed::Sealed {
     /// The record behind the context, `()` if a program reads parameters or
     /// registers instead.
     type Record<'ctx>;
+
+    /// The structure by which Linux recognizes the context in the type
+    /// information of a program, or `u8` if it has no name.
+    #[doc(hidden)]
+    type Raw;
 }
 
+/// Names of the kernel's context structures. The verifier compares only the
+/// name, so these need no fields.
+#[allow(non_camel_case_types, missing_docs)]
+#[doc(hidden)]
+pub mod names {
+    /// A structure that is the context of some kind of program.
+    #[diagnostic::on_unimplemented(
+        message = "the context of this family cannot be passed to a function that crosses programs",
+        note = "Linux has no structure name for it: pass the values that the function needs"
+    )]
+    pub trait Named {}
+
+    macro_rules! names {
+        ($($name:ident)*) => {
+            $(
+                #[repr(C)]
+                pub struct $name([u8; 0]);
+
+                impl Named for $name {}
+            )*
+        };
+    }
+
+    names!(
+        __sk_buff xdp_md bpf_sock bpf_sock_addr bpf_sock_ops sk_msg_md bpf_cgroup_dev_ctx
+        bpf_sysctl bpf_sockopt sk_reuseport_md bpf_sk_lookup bpf_nf_ctx pt_regs
+        bpf_perf_event_data bpf_raw_tracepoint_args
+    );
+}
+#[doc(hidden)]
+pub use names::Named;
+
 macro_rules! kinds {
-    ($($(#[$doc:meta])* $kind:ident => $record:ty;)*) => {$(
+    ($($(#[$doc:meta])* $kind:ident => $record:ty, $raw:ty;)*) => {$(
         $(#[$doc])*
         pub enum $kind {}
 
         impl sealed::Sealed for $kind {}
         impl Family for $kind {
             type Record<'ctx> = $record;
+            type Raw = $raw;
         }
     )*};
 }
 
 kinds! {
     /// Formatted tracepoint record (`tracepoint`).
-    TracePoint => ();
+    TracePoint => (), u8;
     /// Raw tracepoint argument slots (`raw_tp`, `raw_tp_writable`).
-    RawTracePoint => ();
+    RawTracePoint => (), names::bpf_raw_tracepoint_args;
     /// Typed tracepoint argument slots (`tp_btf`).
-    BtfTracePoint => ();
+    BtfTracePoint => (), u8;
     /// BTF function entry (`fentry`, `fentry_multi`).
-    FEntry => ();
+    FEntry => (), u8;
     /// BTF function exit (`fexit`, `fexit_multi`).
-    FExit => ();
+    FExit => (), u8;
     /// Replacement of a function's result (`fmod_ret`).
-    ModifyReturn => ();
+    ModifyReturn => (), u8;
     /// BTF function entry and exit (`fsession`, `fsession_multi`).
-    FSession => ();
+    FSession => (), u8;
     /// Security hook (`lsm`).
-    Lsm => ();
+    Lsm => (), u8;
     /// Security hook for a cgroup (`lsm_cgroup`).
-    LsmCgroup => ();
+    LsmCgroup => (), u8;
     /// Walk over kernel objects (`iter`).
-    Iterator => ();
+    Iterator => (), u8;
     /// Dynamic kernel function entry (`kprobe`, `kprobe_multi`).
-    KProbe => ();
+    KProbe => (), names::pt_regs;
     /// Dynamic kernel function return (`kretprobe`, `kretprobe_multi`).
-    KRetProbe => ();
+    KRetProbe => (), names::pt_regs;
     /// Dynamic kernel function entry and return (`kprobe_session`).
-    KProbeSession => ();
+    KProbeSession => (), names::pt_regs;
     /// Application function entry (`uprobe`, `uprobe_multi`).
-    UProbe => ();
+    UProbe => (), names::pt_regs;
     /// Application function return (`uretprobe`, `uretprobe_multi`).
-    URetProbe => ();
+    URetProbe => (), names::pt_regs;
     /// Application function entry and return (`uprobe_session`).
-    UProbeSession => ();
+    UProbeSession => (), names::pt_regs;
     /// Application marker (`usdt`).
-    Usdt => ();
+    Usdt => (), names::pt_regs;
     /// Performance counter sample (`perf_event`).
-    PerfEvent => ();
+    PerfEvent => (), names::bpf_perf_event_data;
     /// Pulses of an infrared receiver (`lirc_mode2`).
-    Infrared => ();
+    Infrared => (), u8;
     /// Program that a process runs directly (`syscall`).
-    Syscall => ();
+    Syscall => (), u8;
     /// Function that the kernel calls through a structure (`struct_ops`).
-    StructOps => ();
+    StructOps => (), u8;
 
     /// Socket filter on a fresh application socket (`socket`). Linux refuses
     /// `read` and `write` here, and allows only some of the fields.
-    SocketFilter => SkBuff<'ctx>;
+    SocketFilter => SkBuff<'ctx>, names::__sk_buff;
     /// Interface receive path before normal network processing (`xdp`,
     /// `xdp_devmap`, `xdp_cpumap`).
-    Xdp => XdpFrame<'ctx>;
+    Xdp => XdpFrame<'ctx>, names::xdp_md;
     /// Interface ingress through a TCX link (`tcx_ingress`).
-    TcxIngress => SkBuff<'ctx>;
+    TcxIngress => SkBuff<'ctx>, names::__sk_buff;
     /// Interface egress through a TCX link (`tcx_egress`).
-    TcxEgress => SkBuff<'ctx>;
+    TcxEgress => SkBuff<'ctx>, names::__sk_buff;
     /// Transmission by a netkit device (`netkit_primary`, `netkit_peer`).
-    Netkit => SkBuff<'ctx>;
+    Netkit => SkBuff<'ctx>, names::__sk_buff;
     /// Traffic control classifier (`tc`).
-    Classifier => SkBuff<'ctx>;
+    Classifier => SkBuff<'ctx>, names::__sk_buff;
     /// Traffic control action (`tc_action`).
-    Action => SkBuff<'ctx>;
+    Action => SkBuff<'ctx>, names::__sk_buff;
     /// Netfilter hook (`netfilter`).
-    Netfilter => ();
+    Netfilter => (), names::bpf_nf_ctx;
     /// Packets that arrive through a route (`lwt_in`).
-    RouteReceive => SkBuff<'ctx>;
+    RouteReceive => SkBuff<'ctx>, names::__sk_buff;
     /// Packets that a route is about to pass on (`lwt_out`,
     /// `lwt_seg6local`).
-    Route => SkBuff<'ctx>;
+    Route => SkBuff<'ctx>, names::__sk_buff;
     /// Packets that a route transmits (`lwt_xmit`).
-    RouteTransmit => SkBuff<'ctx>;
+    RouteTransmit => SkBuff<'ctx>, names::__sk_buff;
     /// Ingress to sockets belonging to a cgroup (`cgroup_ingress`).
-    CgroupIngress => SkBuff<'ctx>;
+    CgroupIngress => SkBuff<'ctx>, names::__sk_buff;
     /// Egress from sockets belonging to a cgroup (`cgroup_egress`).
-    CgroupEgress => SkBuff<'ctx>;
+    CgroupEgress => SkBuff<'ctx>, names::__sk_buff;
 
     /// Choice in a group of sockets that share a port (`sk_reuseport`).
-    ReusePort => ReusePortPacket<'ctx>;
+    ReusePort => ReusePortPacket<'ctx>, names::sk_reuseport_md;
     /// Length of the next message in a stream (`sk_skb_stream_parser`).
-    StreamParser => SkBuff<'ctx>;
+    StreamParser => SkBuff<'ctx>, names::__sk_buff;
     /// Data that a socket receives (`sk_skb_verdict`,
     /// `sk_skb_stream_verdict`).
-    SocketReceive => SkBuff<'ctx>;
+    SocketReceive => SkBuff<'ctx>, names::__sk_buff;
     /// Data that a socket sends (`sk_msg`).
-    SocketSend => SkMessage<'ctx>;
+    SocketSend => SkMessage<'ctx>, names::sk_msg_md;
     /// Choice of the socket for a new flow (`sk_lookup`).
-    SocketLookup => Lookup<'ctx>;
+    SocketLookup => Lookup<'ctx>, names::bpf_sk_lookup;
     /// Header parser (`flow_dissector`).
-    FlowDissector => SkBuff<'ctx>;
+    FlowDissector => SkBuff<'ctx>, names::__sk_buff;
 
     /// Creation, release or bind of a socket (`cgroup_sock_create` and
     /// others).
-    CgroupSock => Sock<'ctx>;
+    CgroupSock => Sock<'ctx>, names::bpf_sock;
     /// Socket call with an address (`cgroup_connect4` and others).
-    CgroupSockAddr => SocketCall<'ctx>;
+    CgroupSockAddr => SocketCall<'ctx>, names::bpf_sock_addr;
     /// Socket option call (`cgroup_getsockopt`, `cgroup_setsockopt`).
-    CgroupSockOpt => SocketOption<'ctx>;
+    CgroupSockOpt => SocketOption<'ctx>, names::bpf_sockopt;
     /// Access to a sysctl (`cgroup_sysctl`).
-    CgroupSysctl => SysctlAccess<'ctx>;
+    CgroupSysctl => SysctlAccess<'ctx>, names::bpf_sysctl;
     /// Access to a device node (`cgroup_dev`).
-    CgroupDevice => DeviceAccess<'ctx>;
+    CgroupDevice => DeviceAccess<'ctx>, names::bpf_cgroup_dev_ctx;
     /// TCP connection events (`sockops`).
-    SockOps => TcpEvent<'ctx>;
+    SockOps => TcpEvent<'ctx>, names::bpf_sock_ops;
 }
 
 /// What an entry function of the family `Kind` can return.
@@ -282,6 +320,12 @@ impl<Kind> Verdict<Kind> {
             code,
             kind: PhantomData,
         }
+    }
+
+    /// The kernel's number for this verdict.
+    #[inline]
+    pub(super) const fn code(&self) -> u32 {
+        self.code
     }
 }
 
@@ -514,8 +558,8 @@ impl Context<'_, SocketFilter> {
     }
 }
 
-/// A borrowed kernel invocation. Safe code cannot construct one or
-/// change its family. Raw pointers remain subject to the event contract.
+/// A borrowed kernel invocation. Copies refer to the same one. Safe code
+/// cannot construct one or change its family. Raw pointers remain subject to the event contract.
 ///
 /// ```compile_fail
 /// use rsl_ebpf::producer::context::{Context, TracePoint};
@@ -538,6 +582,16 @@ pub struct Context<'ctx, Kind> {
     /// The program family, distinct even for shared Linux program types.
     kind: PhantomData<Kind>,
 }
+
+// A derive would also ask Kind for these.
+impl<Kind> Clone for Context<'_, Kind> {
+    #[inline]
+    fn clone(&self) -> Self {
+        *self
+    }
+}
+
+impl<Kind> Copy for Context<'_, Kind> {}
 
 impl<'ctx, Kind> Context<'ctx, Kind> {
     /// Constructed by the BPF entry macro.

@@ -184,6 +184,15 @@ impl<'a> Definition<'a> {
     pub fn ty(self) -> Result<Type<'a>, Error> {
         self.btf.type_by_id(self.id)
     }
+
+    /// The return type and parameters of a function, absent for other kinds.
+    #[must_use]
+    pub fn signature(self) -> Option<Prototype<'a>> {
+        (self.kind() == Kind::Function)
+            .then(|| self.btf.definition(self.record.size_or_type()))
+            .filter(|d| d.kind() == Kind::Prototype)
+            .map(Prototype)
+    }
 }
 
 impl<'a> Type<'a> {

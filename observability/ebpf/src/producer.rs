@@ -94,7 +94,9 @@
 //! | A socket call in a cgroup | [`cgroup_sock_create`], [`cgroup_bind4`], [`cgroup_connect4`], [`cgroup_sendmsg4`], [`cgroup_getsockopt`] and the others that start with `cgroup_` |
 //! | Another call in a cgroup | [`cgroup_sysctl`], [`cgroup_dev`] |
 //!
-//! A [`syscall`](macro@syscall) program runs when a process asks for it.
+//! A [`syscall`](macro@syscall) program runs when a process asks for it. An
+//! [`freplace`](macro@freplace) program takes the place of a function that
+//! another program marks as [`replaceable`](macro@replaceable).
 //!
 //! Leave out the target when the host chooses it. Quote it only if it is
 //! not a Rust name, such as `"vfs_read.cold"`.
@@ -269,17 +271,22 @@ pub use rsl_ebpf_macros::{
     cgroup_ingress, cgroup_post_bind4, cgroup_post_bind6, cgroup_recvmsg_unix, cgroup_recvmsg4,
     cgroup_recvmsg6, cgroup_sendmsg_unix, cgroup_sendmsg4, cgroup_sendmsg6, cgroup_setsockopt,
     cgroup_sock_create, cgroup_sock_release, cgroup_sysctl, fentry, fentry_multi, fexit,
-    fexit_multi, flow_dissector, fmod_ret, fsession, fsession_multi, global, iter, kprobe,
-    kprobe_multi, kprobe_session, kretprobe, kretprobe_multi, lirc_mode2, lsm, lsm_cgroup, lwt_in,
-    lwt_out, lwt_seg6local, lwt_xmit, map, netfilter, netkit_peer, netkit_primary, perf_event,
-    raw_tp, raw_tp_writable, sk_lookup, sk_msg, sk_reuseport, sk_reuseport_migrate,
-    sk_skb_stream_parser, sk_skb_stream_verdict, sk_skb_verdict, socket, sockops, struct_ops,
-    syscall, syscall_enter, syscall_exit, tc, tc_action, tcx_egress, tcx_ingress, tp_btf,
-    tracepoint, uprobe, uprobe_multi, uprobe_session, uretprobe, uretprobe_multi, usdt, xdp,
-    xdp_cpumap, xdp_devmap,
+    fexit_multi, flow_dissector, fmod_ret, freplace, fsession, fsession_multi, global, iter,
+    kprobe, kprobe_multi, kprobe_session, kretprobe, kretprobe_multi, lirc_mode2, lsm, lsm_cgroup,
+    lwt_in, lwt_out, lwt_seg6local, lwt_xmit, map, netfilter, netkit_peer, netkit_primary,
+    perf_event, raw_tp, raw_tp_writable, replaceable, sk_lookup, sk_msg, sk_reuseport,
+    sk_reuseport_migrate, sk_skb_stream_parser, sk_skb_stream_verdict, sk_skb_verdict, socket,
+    sockops, struct_ops, syscall, syscall_enter, syscall_exit, tc, tc_action, tcx_egress,
+    tcx_ingress, tp_btf, tracepoint, uprobe, uprobe_multi, uprobe_session, uretprobe,
+    uretprobe_multi, usdt, xdp, xdp_cpumap, xdp_devmap,
 };
 mod print;
 pub mod raw;
+#[allow(
+    clippy::inline_always,
+    reason = "a call that is not inlined would be one more function for the verifier"
+)]
+mod replace;
 pub mod x86_64;
 #[doc(inline)]
 pub use crate::{field, kernel_enum, kernel_has, kernel_size, per_cpu, print, seq_print};
@@ -287,6 +294,9 @@ pub use kernel::Field;
 pub use print::Printable;
 #[doc(hidden)]
 pub use print::conversions;
+pub use replace::{Answer, Shared};
+#[doc(hidden)]
+pub use replace::{Received, exchangeable};
 
 // The host documentation lists the helpers. Nothing on the host can call them.
 #[cfg(any(target_arch = "bpf", doc))]

@@ -97,6 +97,24 @@ fn each_prototype_exposes_only_its_parameters() {
 }
 
 #[test]
+fn a_function_exposes_its_signature() {
+    #[rustfmt::skip]
+    let raw = section(&[
+        INT, 1 << 24, 4, 32,
+        0, (13 << 24) | 1, 1, G, 1,
+        S, 12 << 24, 2,
+        S, 12 << 24, 1,
+    ]);
+    let btf = Btf::parse(&raw).unwrap();
+    let signature = |id| btf.definition_by_id(id).unwrap().signature();
+    let found = signature(3).unwrap();
+    assert_eq!((found.return_id(), found.parameters().len()), (1, 1));
+
+    // A prototype is no function, and a broken function has no prototype.
+    assert!([1, 2, 4].iter().all(|&id| signature(id).is_none()));
+}
+
+#[test]
 fn type_resolution_rejects_a_cycle_but_inspection_can_still_name_it() {
     let raw = section(&[S, 8 << 24, 2, 0, 18 << 24, 1]);
     let btf = Btf::parse(&raw).unwrap();
