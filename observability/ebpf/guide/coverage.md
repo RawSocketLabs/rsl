@@ -61,6 +61,8 @@ The kernels are for x86-64 unless the table says otherwise.
 | Fedora 7.3.11 for s390x, which is big-endian | All pass in an emulator, except for what the next table names. |
 | Fedora 7.3.5 for riscv64 | All pass in an emulator, except for what the next table names. |
 | Fedora 7.4.0-rc7, a release candidate | All pass, `override_return` and what 7.4 added too. |
+| Fedora 7.4.0-rc7 for arm64 | All pass in an emulator, what 7.4 added too, except for programs on many functions through trampolines (`fentry_multi` and its kin). |
+| Fedora 7.4.0-rc7 for s390x | All pass in an emulator, what 7.4 added too, except for what the next table names. Leaving nested calls does not work there. |
 | Fedora 7.4.0-rc3 for riscv64 | All pass in an emulator, except for what the next table names. Jump tables work from this version on. Leaving nested calls does not work there. |
 | Arch Linux 6.18.71, long-term | Most pass, with the same gaps. The others stop at the first part that is newer. |
 
