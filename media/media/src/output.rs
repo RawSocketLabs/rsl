@@ -81,23 +81,27 @@ impl Output {
 
 impl From<Mp4Plan> for Output {
     fn from(plan: Mp4Plan) -> Self {
-        let mut pieces = vec![Piece {
-            new: plan.head.len(),
-            source: 0..0,
-        }];
+        let mut pieces: Vec<Piece> = Vec::new();
+        let mut left = plan.bytes.len();
         for piece in plan.pieces {
+            left -= piece.new;
             match pieces.last_mut() {
-                Some(last) if last.source.is_empty() => last.source = piece.range,
-                Some(last) if last.source.end == piece.range.start => {
+                Some(last) if piece.new == 0 && last.source.end == piece.range.start => {
                     last.source.end = piece.range.end;
                 }
                 _ => pieces.push(Piece {
-                    new: 0,
+                    new: piece.new,
                     source: piece.range,
                 }),
             }
         }
-        Self::new(plan.head, pieces)
+        if left > 0 {
+            pieces.push(Piece {
+                new: left,
+                source: 0..0,
+            });
+        }
+        Self::new(plan.bytes, pieces)
     }
 }
 

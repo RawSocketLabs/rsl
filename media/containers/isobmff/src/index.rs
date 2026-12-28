@@ -42,10 +42,11 @@ pub struct Index {
 #[derive(Clone, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct Plan {
-    /// How the file starts.
-    pub head: Vec<u8>,
+    /// Everything in the file that does not come from the source, one after the other.
+    pub bytes: Vec<u8>,
 
-    /// What to copy after that, in order. It is all there is to the file.
+    /// The file in order: each has the next few of the new bytes and then some of the source. What is left of
+    /// `bytes` after the last one ends the file.
     pub pieces: Vec<Piece>,
 
     /// Atoms of the source that are not in the new file, because what they say may not hold there. Of
@@ -56,13 +57,16 @@ pub struct Plan {
     pub gaps: Vec<Gap>,
 }
 
-/// Bytes to copy to the new file.
+/// The next part of a new file.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Piece {
-    /// The track they belong to, as given to [`Index::add`].
+    /// How many of the new bytes come first.
+    pub new: usize,
+
+    /// The track that the rest belongs to, as given to [`Index::add`].
     pub track: u32,
 
-    /// Where they are in the file that the track comes from.
+    /// Which bytes come then, in the file that the track comes from.
     pub range: Range<u64>,
 }
 
@@ -135,7 +139,8 @@ impl Index {
             return Err(WriteError::TooLarge(Code::MOOV));
         }
         let before = lane.tables_len();
-        let gaps = lane.add(packet, self.size, self.last == Some(track))?;
+        let gaps = lane.add(packet)?;
+        lane.place(packet, self.size, self.last == Some(track));
         self.tables += lane.tables_len() - before;
         let gaps = gaps.into_iter().filter(|&(_, ticks)| ticks != 0);
         let gaps = gaps.map(|(at, ticks)| Gap { track, at, ticks });
@@ -145,7 +150,11 @@ impl Index {
                 Some(last) if last.track == track && last.range.end == range.start => {
                     last.range.end = range.end;
                 }
-                _ => self.pieces.push(Piece { track, range }),
+                _ => self.pieces.push(Piece {
+                    new: 0,
+                    track,
+                    range,
+                }),
             }
         }
         self.size = size;
@@ -211,8 +220,12 @@ impl Index {
             wide = true;
             frames = head(0, wide).len() as u64;
         }
+        let bytes = head(frames, wide);
+        if let Some(first) = self.pieces.first_mut() {
+            first.new = bytes.len();
+        }
         Ok(Plan {
-            head: head(frames, wide),
+            bytes,
             pieces: self.pieces,
             left_out,
             gaps: self.gaps,

@@ -31,7 +31,7 @@ fn plan(tracks: &[NewTrack], packets: &[Packet]) -> Plan {
 
 /// Reads the start of a new file, in which nothing may be wrong.
 fn read(plan: &Plan) -> Vec<Event> {
-    let mut file = plan.head.clone();
+    let mut file = plan.bytes.clone();
     for piece in &plan.pieces {
         file.extend((piece.range.start..piece.range.end).map(|at| at.to_le_bytes()[0]));
     }
@@ -122,7 +122,7 @@ fn every_byte_is_as_ffmpeg_writes_it() {
         packet(1, [0, 0, 24_000], 5, 6),
         packet(1, [24_000, 24_000, 24_000], 11, 6),
     ];
-    let head = plan(&[picture, sound], &packets).head;
+    let head = plan(&[picture, sound], &packets).bytes;
 
     let upright = "000100000000000000000000000000000001000000000000000000000000000040000000";
     let times = "0000000000000000";
@@ -391,10 +391,10 @@ fn a_tag_also_has_its_language_in_three_letters() {
         let mut track = NewTrack::new(id(1), Clock::per_second(48_000), entry);
         track.language = Language::Bcp47(tag.into());
         let plan = plan(&[track], &[]);
-        let mdhd = plan.head.windows(4).position(|name| name == b"mdhd");
+        let mdhd = plan.bytes.windows(4).position(|name| name == b"mdhd");
         // After the version, two dates, the clock and the length.
         let at = mdhd.expect("one") + 4 + 20;
-        let stored = u16::from_be_bytes([plan.head[at], plan.head[at + 1]]);
+        let stored = u16::from_be_bytes([plan.bytes[at], plan.bytes[at + 1]]);
         assert_eq!(stored, packed(code), "{tag}");
         let read = read(&plan).tracks()[0].language.clone();
         assert_eq!(read, Language::Bcp47(tag.into()));

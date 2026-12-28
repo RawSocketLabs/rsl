@@ -58,8 +58,11 @@ fn main() -> Result<(), Box<dyn Error>> {
 /// Writes the new file from start to end.
 fn write(plan: &Plan, file: &mut File, out: impl Write) -> Result<(), Box<dyn Error>> {
     let mut out = BufWriter::new(out);
-    out.write_all(&plan.head)?;
+    let mut new = &plan.bytes[..];
     for piece in &plan.pieces {
+        let (before, after) = new.split_at(piece.new);
+        out.write_all(before)?;
+        new = after;
         let Range { start, end } = piece.range;
         file.seek(SeekFrom::Start(start))?;
         let copied = io::copy(&mut Read::by_ref(file).take(end - start), &mut out)?;
@@ -67,6 +70,7 @@ fn write(plan: &Plan, file: &mut File, out: impl Write) -> Result<(), Box<dyn Er
             return Err(format!("the frames at byte {start} are cut off").into());
         }
     }
+    out.write_all(new)?;
     Ok(out.flush()?)
 }
 

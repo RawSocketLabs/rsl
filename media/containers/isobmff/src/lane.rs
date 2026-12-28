@@ -20,7 +20,36 @@ pub(crate) struct Lane {
     /// The samples that some atoms in `stbl` are about, as long as those added are the same.
     source: Option<Source>,
 
-    /// How many samples there are.
+    table: Table,
+
+    chunks: Vec<Chunk>,
+
+    /// Size of the last chunk.
+    filled: u64,
+
+    /// Whether all are uncompressed sound, whose samples a file does not have to list.
+    frames: bool,
+
+    /// When the first sample decodes.
+    base: i64,
+
+    /// When a sample after the last would decode.
+    next: i64,
+
+    /// When the first thing that is shown starts, which can be before it would decode.
+    start: i64,
+
+    /// When the last thing that is shown ends.
+    end: i64,
+
+    /// How many samples the last packet became.
+    latest: u32,
+}
+
+/// What is said of each sample.
+#[derive(Debug)]
+struct Table {
+    /// How many there are.
     count: u32,
 
     durations: Runs<u32>,
@@ -35,26 +64,35 @@ pub(crate) struct Lane {
 
     /// How many samples it can start at.
     key_count: u32,
+}
 
-    chunks: Vec<Chunk>,
+impl Table {
+    const fn new() -> Self {
+        Self {
+            count: 0,
+            durations: Runs::new(),
+            shifts: Runs::new(),
+            sizes: Runs::new(),
+            keys: Runs::new(),
+            key_count: 0,
+        }
+    }
 
-    /// Whether all are uncompressed sound, whose samples a file does not have to list.
-    frames: bool,
-
-    /// Size of the last chunk.
-    filled: u64,
-
-    /// When the first sample decodes.
-    base: i64,
-
-    /// When a sample after the last would decode.
-    next: i64,
-
-    /// When the first thing that is shown starts, which can be before it would decode.
-    start: i64,
-
-    /// When the last thing that is shown ends.
-    end: i64,
+    /// Adds the samples of a packet.
+    fn push(&mut self, fit: &Fit, key: bool) {
+        if let Some(stretched) = fit.stretched {
+            self.durations.set_last(stretched);
+        }
+        self.durations.push(fit.count, fit.duration);
+        if fit.last != fit.duration {
+            self.durations.set_last(fit.last);
+        }
+        self.shifts.push(fit.count, fit.shift);
+        self.sizes.push(fit.count, fit.size);
+        self.keys.push(fit.count, key);
+        self.key_count += if key { fit.count } else { 0 };
+        self.count += fit.count;
+    }
 }
 
 /// Samples stored one after another.
@@ -149,19 +187,15 @@ impl Lane {
         Self {
             preface,
             source: source.map(Source::new),
-            count: 0,
-            durations: Runs::new(),
-            shifts: Runs::new(),
-            sizes: Runs::new(),
-            keys: Runs::new(),
-            key_count: 0,
+            table: Table::new(),
             chunks: Vec::new(),
-            frames: true,
             filled: 0,
+            frames: true,
             base: 0,
             next: 0,
             start: 0,
             end: 0,
+            latest: 0,
         }
     }
 
@@ -174,15 +208,9 @@ impl Lane {
         self.preface.listed
     }
 
-    /// Adds a packet whose bytes will be `at` bytes after the start of the frames. `joins` says that
-    /// the bytes before it are this track's too. Returns where time was moved to the sample before:
-    /// when that ended, and how much later what follows comes.
-    pub(crate) fn add(
-        &mut self,
-        packet: &Packet,
-        at: u64,
-        joins: bool,
-    ) -> Result<[(i64, i64); 2], WriteError> {
+    /// Adds a packet. Returns where time was moved to the sample before: when that ended, and how much later
+    /// what follows comes.
+    pub(crate) fn add(&mut self, packet: &Packet) -> Result<[(i64, i64); 2], WriteError> {
         let fit = self.fit(packet)?;
         let late = i64::from(fit.last) - i64::from(fit.duration);
         let gaps = [(self.next, fit.gap), (fit.next - late, late)];
@@ -190,46 +218,40 @@ impl Lane {
         if self.source.as_mut().is_some_and(|own| !own.is_next(packet)) {
             self.source = None;
         }
-        if self.count == 0 {
+        if self.table.count == 0 {
             self.base = fit.dts;
             self.start = fit.pts;
             self.end = fit.end;
         }
-        if let Some(stretched) = fit.stretched {
-            self.durations.set_last(stretched);
-        }
-        self.durations.push(fit.count, fit.duration);
-        if late != 0 {
-            self.durations.set_last(fit.last);
-        }
-        self.shifts.push(fit.count, fit.shift);
-        self.sizes.push(fit.count, fit.size);
-        self.keys.push(fit.count, packet.key);
-        self.key_count += if packet.key { fit.count } else { 0 };
-        self.count += fit.count;
+        self.table.push(&fit, packet.key);
         self.next = fit.next;
         self.start = self.start.min(fit.pts);
         self.end = self.end.max(fit.end);
-
-        let size = packet.payload.stored_len();
         let setup = &self.preface.setups[packet.setup as usize];
         self.frames &= matches!(setup, Unit::Frames { .. });
+        self.latest = fit.count;
+        Ok(gaps)
+    }
+
+    /// Says that the bytes of the packet added last will be `at` bytes after the start of the frames. `joins`
+    /// says that the bytes before it are this track's too.
+    pub(crate) fn place(&mut self, packet: &Packet, at: u64, joins: bool) {
+        let size = packet.payload.stored_len();
         let room = joins && self.filled.saturating_add(size) <= Self::CHUNK;
         match self.chunks.last_mut() {
             Some(chunk) if room && chunk.setup == packet.setup => {
-                chunk.samples += fit.count;
+                chunk.samples += self.latest;
                 self.filled += size;
             }
             _ => {
                 self.chunks.push(Chunk {
                     at,
-                    samples: fit.count,
+                    samples: self.latest,
                     setup: packet.setup,
                 });
                 self.filled = size;
             }
         }
-        Ok(gaps)
     }
 
     /// Works out what `packet` becomes, or why it can't be added.
@@ -265,15 +287,18 @@ impl Lane {
         let too_large = WriteError::TooLarge(Code::STSZ);
         let narrow = |value: u64| u32::try_from(value).map_err(|_| too_large.clone());
         let count = narrow(count)?;
-        self.count.checked_add(count).ok_or(too_large.clone())?;
+        self.table
+            .count
+            .checked_add(count)
+            .ok_or(too_large.clone())?;
         let (each, last) = Self::divide(duration, count, ticks).ok_or(WriteError::UnevenSound)?;
 
-        let gap = if self.count == 0 {
+        let gap = if self.table.count == 0 {
             0
         } else {
             dts.checked_sub(self.next).ok_or(WriteError::TimeRange)?
         };
-        let stretched = match self.durations.last() {
+        let stretched = match self.table.durations.last() {
             Some(last) if gap != 0 => {
                 let lasting = i64::from(last).checked_add(gap);
                 let lasting = lasting.ok_or(WriteError::TimeRange)?;
@@ -289,7 +314,11 @@ impl Lane {
             _ => None,
         };
         // The whole track has to fit in 64 bits of ticks from 0 on.
-        let base = if self.count == 0 { dts } else { self.base };
+        let base = if self.table.count == 0 {
+            dts
+        } else {
+            self.base
+        };
         next.checked_sub(base).ok_or(WriteError::TimeRange)?;
         Ok(Fit {
             count,
@@ -364,7 +393,7 @@ impl Lane {
     /// Its edits as the new file will state them.
     pub(crate) fn timeline(&self) -> Result<Timeline, WriteError> {
         let moved = self.moved();
-        let shifts = self.shifts.rows().iter();
+        let shifts = self.table.shifts.rows().iter();
         let mut shifts = shifts.map(|&(_, shift)| i64::from(shift).checked_add(moved));
         if shifts.any(|shift| shift.is_none_or(|shift| i32::try_from(shift).is_err())) {
             return Err(WriteError::TimeRange);
@@ -399,7 +428,7 @@ impl Lane {
 
     /// The one size that all samples have, if the file can say so.
     fn fixed_size(&self) -> Option<u32> {
-        let &[(_, size)] = self.sizes.rows() else {
+        let &[(_, size)] = self.table.sizes.rows() else {
             return None;
         };
         let preface = &self.preface;
@@ -411,10 +440,11 @@ impl Lane {
 
     /// How many bytes its tables take, or somewhat more.
     pub(crate) fn tables_len(&self) -> u64 {
-        let rows = self.durations.rows().len() + self.shifts.rows().len();
-        let count = u64::from(self.count);
+        let rows = self.table.durations.rows().len() + self.table.shifts.rows().len();
+        let count = u64::from(self.table.count);
         let sizes = self.fixed_size().map_or(count, |_| 0);
-        let keys = u64::from(self.key_count) * u64::from(self.key_count < self.count);
+        let keys =
+            u64::from(self.table.key_count) * u64::from(self.table.key_count < self.table.count);
         (8 * rows + 20 * self.chunks.len()) as u64 + 4 * (sizes + keys)
     }
 
@@ -480,17 +510,17 @@ impl Lane {
         let sbgp = out.open(Code::SBGP);
         out.word(0);
         out.raw(roll);
-        let is_used = self.count > 0;
+        let is_used = self.table.count > 0;
         out.word(is_used.into());
         if is_used {
-            out.word(self.count);
+            out.word(self.table.count);
             out.word(1);
         }
         out.close(sbgp);
     }
 
     fn write_tables(&self, out: &mut Atoms, (frames, wide): (u64, bool), quicktime: bool) {
-        let durations = self.durations.rows().iter();
+        let durations = self.table.durations.rows().iter();
         out.table(
             Code::STTS,
             0,
@@ -498,7 +528,7 @@ impl Lane {
         );
 
         let moved = self.moved();
-        let shifts = self.shifts.rows().iter();
+        let shifts = self.table.shifts.rows().iter();
         let shifts = shifts.map(|&(count, shift)| (count, i64::from(shift) + moved));
         if shifts.clone().any(|(_, shift)| shift != 0) {
             // QuickTime has no version 1, and there version 0 allows negative numbers.
@@ -508,12 +538,12 @@ impl Lane {
             out.table(Code::CTTS, signed.into(), rows);
         }
 
-        if self.key_count < self.count {
+        if self.table.key_count < self.table.count {
             let stss = out.open(Code::STSS);
             out.word(0);
-            out.word(self.key_count);
+            out.word(self.table.key_count);
             let mut number = 0;
-            for &(alike, key) in self.keys.rows() {
+            for &(alike, key) in self.table.keys.rows() {
                 if key {
                     (1..=alike).for_each(|nth| out.word(number + nth));
                 }
@@ -538,9 +568,9 @@ impl Lane {
         let fixed = self.fixed_size();
         out.word(0);
         out.word(fixed.unwrap_or(0));
-        out.word(self.count);
+        out.word(self.table.count);
         if fixed.is_none() {
-            for &(alike, size) in self.sizes.rows() {
+            for &(alike, size) in self.table.sizes.rows() {
                 (0..alike).for_each(|_| out.word(size));
             }
         }

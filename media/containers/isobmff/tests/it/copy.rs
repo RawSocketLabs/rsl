@@ -3,6 +3,8 @@
 //! What is expected is put together with this suite's own code, or read back. That other programs
 //! agree is for `media/scripts/crosscheck.py` to show, on real files.
 
+use std::ops::Range;
+
 use media_isobmff::{
     Atom, Code, Event, FileType, Gap, Index, Piece, Plan, Preface, Track, TrackPreface, WriteError,
 };
@@ -84,11 +86,18 @@ impl Source {
     }
 
     fn assemble(&self, plan: &Plan) -> Bytes {
-        let mut new = plan.head.clone();
-        for Piece { range, .. } in &plan.pieces {
-            new.extend_from_slice(&self.file[place(range.start)..place(range.end)]);
+        let mut new = Bytes::new();
+        let mut bytes = &plan.bytes[..];
+        for piece in &plan.pieces {
+            new.extend_from_slice(
+                bytes
+                    .split_off(..piece.new)
+                    .expect("no more than there are"),
+            );
+            let Range { start, end } = piece.range;
+            new.extend_from_slice(&self.file[place(start)..place(end)]);
         }
-        new
+        bytes![new, bytes]
     }
 }
 
@@ -159,8 +168,12 @@ fn a_whole_file() {
     };
     let frames = u32::try_from(head(0).len()).unwrap();
     let plan = source.plan().unwrap();
-    assert_eq!(plan.head, head(frames));
-    let pieces = [1000..1003, 2000..2007].map(|range| Piece { track: 0, range });
+    assert_eq!(plan.bytes, head(frames));
+    let pieces = [(head(frames).len(), 1000..1003), (0, 2000..2007)].map(|(new, range)| Piece {
+        new,
+        track: 0,
+        range,
+    });
     assert_eq!(plan.pieces, pieces);
     assert_eq!((plan.left_out.len(), plan.gaps.len()), (0, 0));
     // A copy of the copy is the same.
@@ -267,7 +280,7 @@ fn chunks_have_a_limit() {
         sizes(&[half, half, half, 3 * half, 1]),
         table(Code::STCO, &[[1000]]),
     ])));
-    let head = source.plan().unwrap().head;
+    let head = source.plan().unwrap().bytes;
     let rows = words(&[0, 2, 1, 2, 1, 2, 1, 1]);
     assert_eq!(contents(&head, Code::STSC), rows);
     assert_eq!(contents(&head, Code::STCO)[..8], words(&[0, 4]));
@@ -285,7 +298,7 @@ fn large_files() {
             sizes(list),
             table(Code::STCO, &places),
         ])));
-        source.plan().unwrap().head
+        source.plan().unwrap().bytes
     };
     let short = big(&[2]).len() as u64;
     let most = u32::MAX - u32::try_from(short).unwrap();
@@ -324,7 +337,7 @@ fn long_tracks() {
         sizes(&[1, 1]),
         table(Code::STCO, &[[1000]]),
     ])));
-    let head = source.plan().unwrap().head;
+    let head = source.plan().unwrap().bytes;
     let events = read(&bytes![head, [0; 2]]);
     let track = events.track();
     assert_eq!(track.duration, Some(1 << 32));
@@ -377,7 +390,7 @@ fn headers_with_long_times() {
         let mut source = Source::new(with_data(&bytes![ftyp(), moov]));
         // A length that needs another clock.
         source.tracks[0].timing.edits = vec![play(0, span(1, 3000))];
-        let head = source.plan().unwrap().head;
+        let head = source.plan().unwrap().bytes;
         for code in [Code::MVHD, Code::TKHD, Code::MDHD] {
             let new = contents(&head, code);
             assert_eq!(new[..4], [version, 0, 0, 3], "{code}");
@@ -412,7 +425,7 @@ fn other_atoms_are_kept() {
     ])));
     let plan = source.plan().unwrap();
     assert_eq!(codes(&plan.left_out), []);
-    let moov = contents(&plan.head, Code::MOOV);
+    let moov = contents(&plan.bytes, Code::MOOV);
     for kept in [
         udta("in trak"),
         udta("in mdia"),
@@ -440,9 +453,9 @@ fn atoms_about_samples() {
     ];
     let source = || Source::tables(bytes![four(), extra]);
     let whole = source().plan().unwrap();
-    assert!(has(&whole.head, code("sdtp")));
+    assert!(has(&whole.bytes, code("sdtp")));
     assert_eq!(codes(&whole.left_out), [Code::SAIZ, Code::SAIO]);
-    assert!(!has(&whole.head, Code::SAIZ));
+    assert!(!has(&whole.bytes, Code::SAIZ));
 
     // One fewer at the end, one fewer at the start, one that differs, one more.
     let changes: [Change; 5] = [
@@ -464,7 +477,7 @@ fn atoms_about_samples() {
         let expected = [code("sdtp"), Code::SAIZ, Code::SAIO];
         assert_eq!(codes(&plan.left_out), expected, "change {number}");
         assert_eq!(plan.left_out[0].at, find(&source.file, code("sdtp")));
-        assert!(!has(&plan.head, code("sdtp")));
+        assert!(!has(&plan.bytes, code("sdtp")));
     }
 }
 
@@ -496,7 +509,7 @@ fn references_to_tracks() {
     let plan = source.plan().unwrap();
     assert_eq!(codes(&plan.left_out), [code("chap"), code("tmcd")]);
     let left = [list("tmcd", &[9]), list("cdsc", &[9])].concat();
-    assert_eq!(contents(&plan.head, Code::TREF), left);
+    assert_eq!(contents(&plan.bytes, Code::TREF), left);
 
     source.tracks = source.events.tracks()[1..2]
         .iter()
@@ -509,7 +522,7 @@ fn references_to_tracks() {
         .map(|&track| track.clone())
         .collect();
     let plan = source.plan().unwrap();
-    assert!(!has(&plan.head, Code::TREF));
+    assert!(!has(&plan.bytes, Code::TREF));
     assert_eq!(plan.left_out.len(), 3);
 }
 
@@ -1132,8 +1145,8 @@ proptest! {
             return Ok(());
         };
         // The frames may be anywhere, so they are not put in.
-        let new = Read::with(&plan.head, Driver::Mapped).events;
-        prop_assert!(plan.head.len() < 100_000);
+        let new = Read::with(&plan.bytes, Driver::Mapped).events;
+        prop_assert!(plan.bytes.len() < 100_000);
         let mut old = source.events.fault_kinds();
         for fault in new.fault_kinds() {
             let place = old.iter().position(|own| *own == fault);
