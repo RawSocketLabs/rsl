@@ -30,6 +30,7 @@
 //!   [`switch`] use `core` and `alloc`. Add `btf` for checked kernel layouts.
 //! - **Build or inspect** — `build` compiles a Rust producer from a Cargo
 //!   build script. `elf` includes `btf` and links the object offline.
+//!   Use `Image::bind_for` for CO-RE records with explicit target BTF.
 //! - **Linux** — `linux` adds mappings, readiness and the test ring.
 //!   `loader` combines `linux` and `elf` with native map, program and link handles.
 //!

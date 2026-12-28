@@ -7,6 +7,7 @@ use btf::Btf;
 use object::{Object, ObjectSection, SectionIndex};
 
 use super::declarations::{Address, Parts};
+use super::relocate;
 use super::{Elf, Error};
 
 /// Type data for map creation, callbacks and function prototypes.
@@ -17,9 +18,12 @@ pub(super) struct Metadata {
 
     /// Local BTF type ID for each function's first instruction.
     pub functions: BTreeMap<Address, u32>,
+
+    /// Instruction patches at original section offsets, before code sharing.
+    pub core: relocate::Patches,
 }
 
-fn word(bytes: &[u8], offset: usize) -> Result<u32, Error> {
+pub(super) fn word(bytes: &[u8], offset: usize) -> Result<u32, Error> {
     bytes
         .get(offset..)
         .and_then(|rest| rest.first_chunk::<4>())
@@ -27,7 +31,7 @@ fn word(bytes: &[u8], offset: usize) -> Result<u32, Error> {
         .ok_or(Error::Invalid("short BTF metadata"))
 }
 
-fn identifier<'a>(btf: &'a Btf<'_>, offset: u32) -> Result<&'a str, Error> {
+pub(super) fn identifier<'a>(btf: &'a Btf<'_>, offset: u32) -> Result<&'a str, Error> {
     std::str::from_utf8(btf.identifier_at(offset)?).map_err(|_| Error::Invalid("BTF identifier"))
 }
 
@@ -81,6 +85,7 @@ pub(super) fn prepare(
     elf: &Elf<'_>,
     types: Option<&Btf<'_>>,
     parts: &Parts<'_>,
+    target: Option<&Btf<'_>>,
 ) -> Result<Metadata, Error> {
     let section = |name: &str| {
         parts
@@ -148,24 +153,27 @@ pub(super) fn prepare(
         ..Metadata::default()
     };
     if let Some(ext) = ext {
-        functions(ext.data()?, btf, parts, &mut metadata.functions)?;
+        extension(ext.data()?, btf, parts, target, &mut metadata)?;
     }
     Ok(metadata)
 }
 
-fn functions(
+fn extension(
     bytes: &[u8],
     btf: &Btf<'_>,
     parts: &Parts<'_>,
-    out: &mut BTreeMap<Address, u32>,
+    target: Option<&Btf<'_>>,
+    metadata: &mut Metadata,
 ) -> Result<(), Error> {
     let header = word(bytes, 4)? as usize;
     if bytes[..2] != 0xeb9fu16.to_ne_bytes() || bytes[2..4] != [1, 0] || !matches!(header, 24 | 32)
     {
         return Err(Error::Invalid(".BTF.ext header"));
     }
-    if header == 32 && word(bytes, 28)? != 0 {
-        return Err(Error::Unsupported("CO-RE relocations".into()));
+    if header == 32 && word(bytes, 28)? != 0 && target.is_none() {
+        return Err(Error::Unsupported(
+            "CO-RE relocations require target BTF".into(),
+        ));
     }
     let data = bytes.get(header..).ok_or(Error::Invalid(".BTF.ext size"))?;
     let region = |at| {
@@ -175,8 +183,30 @@ fn functions(
             .and_then(|rest| rest.get(..len))
             .ok_or(Error::Invalid(".BTF.ext bounds"))
     };
-    region(16)?; // Line information is optional for verification.
+    let lines = region(16)?; // Line information is optional for verification.
     let mut entries = region(8)?;
+    if header == 32 && word(bytes, 28)? != 0 {
+        let core = region(24)?;
+        let start = word(bytes, 24)?;
+        let end = start
+            .checked_add(word(bytes, 28)?)
+            .ok_or(Error::Invalid(".BTF.ext length"))?;
+        for (at, other) in [(8, entries), (16, lines)] {
+            let offset = word(bytes, at)?;
+            if !other.is_empty()
+                && offset < end
+                && start < offset.saturating_add(word(bytes, at + 4)?)
+            {
+                return Err(Error::Invalid("overlapping CO-RE metadata"));
+            }
+        }
+        metadata.core = relocate::resolve(
+            core,
+            btf,
+            target.ok_or(Error::Invalid("missing target BTF"))?,
+            parts,
+        )?;
+    }
     if entries.is_empty() {
         return Ok(());
     }
@@ -198,7 +228,7 @@ fn functions(
             if !parts.functions.contains_key(&address)
                 || ty == 0
                 || ty as usize > btf.type_count()
-                || out.insert(address, ty).is_some()
+                || metadata.functions.insert(address, ty).is_some()
             {
                 return Err(Error::Invalid("function info address or type ID"));
             }

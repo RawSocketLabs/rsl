@@ -83,7 +83,7 @@ crate. The facade's `full` bundle includes portable eBPF with BTF only.
 | None on the host | `ebpf` adds `btf` | Portable maps, counters, ring framing, global bindings and generation changes |
 | `btf` | `ebpf` | Borrowed BTF layouts and groups of checked bindings |
 | `build` | `ebpf-build` | Standard-library helper for a host Cargo build script |
-| `elf` | `ebpf-elf` | Offline inspection and linking, including `btf` |
+| `elf` | `ebpf-elf` | Offline inspection and linking, including `btf` and [CO-RE relocation](guide/objects.md#apply-co-re-to-an-existing-object) |
 | `linux` | `ebpf-linux` | Mapping, readiness and the in-memory test ring |
 | `loader` | `ebpf-loader` | `elf` and `linux` plus native maps, verification, attachments, pin recovery and telemetry |
 

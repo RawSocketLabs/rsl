@@ -9,6 +9,7 @@ use object::read::elf::SectionHeader;
 use object::{Object, ObjectSection, ObjectSymbol, SectionIndex, SectionKind, SymbolIndex};
 
 use super::declarations::{Address, Parts};
+use super::relocate::{CoreRelocation, Patched, Patches};
 use super::{Elf, Error, ProgramSection};
 
 /// One entry followed by its reachable functions, each present once.
@@ -26,6 +27,9 @@ pub struct Program {
 
     /// Pairs of linked instruction index and local BTF ID.
     functions: Vec<[u32; 2]>,
+
+    /// CO-RE results in the final instruction coordinate system.
+    core: Vec<CoreRelocation>,
 }
 
 impl Program {
@@ -45,6 +49,13 @@ impl Program {
     pub fn function_info(&self) -> &[[u32; 2]] {
         &self.functions
     }
+
+    /// All CO-RE sites in linked instruction order, including subprograms.
+    /// An empty slice denotes an entry that needs no target-specific patches.
+    #[must_use]
+    pub fn core_relocations(&self) -> &[CoreRelocation] {
+        &self.core
+    }
 }
 
 /// Destination of a reference embedded in code.
@@ -54,6 +65,9 @@ enum Target {
 
     /// A descriptor, optionally with a data byte offset.
     Map(Arc<str>, Option<u32>),
+
+    /// A checked replacement for this instruction and any wide continuation.
+    Core(Patched),
 }
 
 /// Relocations keyed by site, then grouped by function during decoding.
@@ -157,6 +171,7 @@ fn decode(
     base: Address,
     body: &[u8],
     rels: &mut Relocations,
+    core: &mut Patches,
     parts: &Parts<'_>,
     names: &BTreeMap<&str, Arc<str>>,
     references: &mut usize,
@@ -175,36 +190,45 @@ fn decode(
         if wide && body.get(at + 8..at + 12) != Some(&[0; 4]) {
             return Err(Error::Invalid("truncated or invalid wide instruction"));
         }
-        let reference = match (slot[0], rels.remove(&site)) {
-            (0x85, Some((10, target))) if source == 1 => {
-                Some(Target::Function(adjusted(target, (imm + 1) * 8)?))
+        let reference = if let Some(patch) = core.remove(&site) {
+            if rels.contains_key(&site) {
+                return Err(Error::Invalid("overlapping CO-RE and ELF relocation"));
             }
-            (0x85, None) if source == 1 => Some(Target::Function(adjusted(site, (imm + 1) * 8)?)),
-            (0x18, Some((1, target))) if source == 0 && body[at + 12..at + 16] == [0; 4] => {
-                let addr = adjusted(target, imm)?;
-                if let Some(name) = parts.data.get(&addr.0) {
-                    if addr.1 >= parts.inventory.maps[*name].layout.value_size {
-                        return Err(Error::Bounds((*name).into()));
-                    }
-                    Some(Target::Map(names[name].clone(), Some(addr.1)))
-                } else if let Some(name) = parts.maps.get(&addr) {
-                    Some(Target::Map(names[name].clone(), None))
-                } else if parts.functions.contains_key(&addr) {
-                    Some(Target::Function(addr))
-                } else {
-                    return Err(Error::Invalid("wide relocation destination"));
+            Some(Target::Core(patch.apply(&body[at..], source)?))
+        } else {
+            match (slot[0], rels.remove(&site)) {
+                (0x85, Some((10, target))) if source == 1 => {
+                    Some(Target::Function(adjusted(target, (imm + 1) * 8)?))
                 }
+                (0x85, None) if source == 1 => {
+                    Some(Target::Function(adjusted(site, (imm + 1) * 8)?))
+                }
+                (0x18, Some((1, target))) if source == 0 && body[at + 12..at + 16] == [0; 4] => {
+                    let addr = adjusted(target, imm)?;
+                    if let Some(name) = parts.data.get(&addr.0) {
+                        if addr.1 >= parts.inventory.maps[*name].layout.value_size {
+                            return Err(Error::Bounds((*name).into()));
+                        }
+                        Some(Target::Map(names[name].clone(), Some(addr.1)))
+                    } else if let Some(name) = parts.maps.get(&addr) {
+                        Some(Target::Map(names[name].clone(), None))
+                    } else if parts.functions.contains_key(&addr) {
+                        Some(Target::Function(addr))
+                    } else {
+                        return Err(Error::Invalid("wide relocation destination"));
+                    }
+                }
+                (_, Some((kind, _))) => {
+                    return Err(Error::Unsupported(format!(
+                        "relocation {kind} for opcode {:#x}",
+                        slot[0]
+                    )));
+                }
+                (0x18 | 0x85, None) if source != 0 => {
+                    return Err(Error::Invalid("unresolved pseudo instruction"));
+                }
+                _ => None,
             }
-            (_, Some((kind, _))) => {
-                return Err(Error::Unsupported(format!(
-                    "relocation {kind} for opcode {:#x}",
-                    slot[0]
-                )));
-            }
-            (0x18 | 0x85, None) if source != 0 => {
-                return Err(Error::Invalid("unresolved pseudo instruction"));
-            }
-            _ => None,
         };
         if let Some(target) = reference {
             if let Target::Function(address) = &target {
@@ -228,6 +252,7 @@ pub(super) fn link(
     elf: &Elf<'_>,
     parts: &Parts<'_>,
     types: &BTreeMap<Address, u32>,
+    mut core: Patches,
 ) -> Result<BTreeMap<String, Arc<Program>>, Error> {
     let mut rels = relocations(elf)?;
     let names = parts
@@ -239,10 +264,18 @@ pub(super) fn link(
     let mut graph = BTreeMap::new();
     let mut references = 262_144usize;
     for (&start, body) in &parts.functions {
-        let fixes = decode(start, body, &mut rels, parts, &names, &mut references)?;
+        let fixes = decode(
+            start,
+            body,
+            &mut rels,
+            &mut core,
+            parts,
+            &names,
+            &mut references,
+        )?;
         graph.insert(start, fixes);
     }
-    if !rels.is_empty() {
+    if !rels.is_empty() || !core.is_empty() {
         return Err(Error::Invalid("relocation outside an instruction"));
     }
     let mut result = BTreeMap::new();
@@ -253,6 +286,7 @@ pub(super) fn link(
             bytes: Vec::new(),
             maps: Vec::new(),
             functions: Vec::new(),
+            core: Vec::new(),
         };
         let mut order = Vec::new();
         let mut queue = vec![entry];
@@ -289,6 +323,10 @@ pub(super) fn link(
                 let at = positions[&start] + offset;
                 let slot = &mut program.bytes[at..];
                 let (source, immediate) = match target {
+                    Target::Core(patch) => {
+                        program.core.push(patch.write(slot, slot_index(at)?));
+                        continue;
+                    }
                     Target::Function(dest) => {
                         let callback = slot[0] == 0x18;
                         let delta = i32::try_from(positions[dest] / 8)

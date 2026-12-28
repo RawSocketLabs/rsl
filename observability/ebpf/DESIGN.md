@@ -71,7 +71,20 @@ functions, nonzero function sizes and a NUL-terminated `license` or
   Line records are not submitted. Use the running kernel's BTF separately
   for field resolution and tracing targets. IDs belong to one BTF source.
 
-Binding rejects CO-RE records, unresolved external references, unsupported
+- **CO-RE.** [`Image::bind_for`](guide/objects.md#apply-co-re-to-an-existing-object)
+  accepts native-order, 16-byte [Linux relocation records](https://docs.kernel.org/bpf/llvm_reloc.html#co-re-relocations)
+  with one standalone target BTF. It supports all 13 operations. A local
+  declaration selects candidates by kind and name, ignoring the last
+  `___flavor`. Each successful query narrows candidates for that ID.
+  Matching candidates must agree on the result and field position.
+  The linker validates immediate ALU operands, wide constants and memory
+  offsets at instruction starts. A memory width change requires an
+  ordinary pointer or unsigned integer access. Unavailable accesses
+  become invalid helper calls for verifier reachability checks.
+  A site cannot also carry an ELF relocation. The report for each entry
+  uses final instruction numbers, including copies of shared functions.
+
+`Image::bind` requires an object without CO-RE records. Both paths reject unresolved external references, unsupported
 code relocations and program families, including sleepable sections. There
 is no module BTF lookup, map-in-map initializer, automatic attach by section
 suffix, or general userspace probe support. A consumer that needs dynamic
@@ -88,6 +101,8 @@ checked scalar offsets to its own program.
 | ELF names / BTF identifier lookups | 1,024 / 512 bytes |
 | Maps including data / named entries | 4,096 / 1,024 |
 | Code relocations / decoded references | 262,144 each |
+| CO-RE records / matching steps across the binding | 262,144 / 8,388,608 |
+| CO-RE path indices / nested type comparisons or anonymous members | 64 / 32 |
 | Eight-byte instruction slots per linked program | 1,000,000 |
 | Linked instruction bytes across all entries | 32 MiB |
 

@@ -109,20 +109,106 @@ use [`Resolver::checked`](../src/layout.rs) and `Globals::extend`.
 Missing or ambiguous definitions must be handled before deployment.
 Re-resolve after changing kernels.
 
-**CO-RE is a different mechanism.** A compiler can emit instructions
-with [relocation records](https://docs.kernel.org/bpf/llvm_reloc.html)
-describing field, type or enum queries. A CO-RE loader interprets the
-queries and patches the program against the target's types. RSL rejects
-these records during binding. Enabling `btf` or `loader` cannot add that
-support. Keep an object requiring CO-RE on a compatible loader or change
-its source to use a supported explicit contract.
+## Apply CO-RE to an existing object
+
+Consider a producer compiled with a small local definition of
+`task_struct`. In the producer's type table, `pid` is at byte zero. On
+a target kernel, hundreds of fields can precede it. A compiler can emit
+a [CO-RE query](https://docs.kernel.org/bpf/llvm_reloc.html#co-re-relocations)
+saying which instruction needs the real offset. The query refers to a
+local type and a sequence of **local** member indices. RSL follows the
+names in the target, including fields promoted through anonymous structs
+and unions. A target can reorder fields or nest them differently.
+
+Use the `elf` feature for this step. Supply trusted BTF bytes for the
+actual target and its pointer width. The inspected file can come from a
+different machine with the same byte order. A host that can inspect a
+file might still lack permission to load programs.
+
+```rust
+use rsl_ebpf::btf::{Btf, PointerSize};
+use rsl_ebpf::globals::Globals;
+use rsl_ebpf::image::{Image, Prepared};
+
+fn link_for<'a>(
+    object: &'a [u8],
+    kernel: &[u8],
+    globals: &Globals<'_>,
+) -> Result<Prepared<'a>, Box<dyn std::error::Error>> {
+    let target = Btf::parse(kernel)?.with_pointer_size(PointerSize::Bits64);
+    let plan = Image::parse(object)?.bind_for(globals, &target)?;
+    for (name, program) in plan.programs() {
+        for patch in program.core_relocations() {
+            println!("{name} slot {} {:?} = {:?}", patch.instruction, patch.kind, patch.value);
+        }
+    }
+    Ok(plan)
+}
+```
+
+A plan owns the linked instructions. Keep the source ELF alive and reuse
+the plan for that target. Bind again if the target changes. Each reported
+slot indexes the final program, so a shared function can have a different
+index in every entry. The plan never modifies the input ELF or target BTF.
+
+### Try the compiler fixture
+
+Use Clang with its BPF backend and a little-endian 64-bit Linux target.
+This [short producer](../examples/guest/core.bpf.c) writes **layout
+answers**. It never reads the memory of a task. The build and inspection commands
+work entirely offline given a target BTF file.
+
+```sh
+mkdir -p target
+clang -target bpfel -O2 -g -Wall -Werror -c observability/ebpf/examples/guest/core.bpf.c -o target/core.o
+cargo run --locked -p rsl-ebpf --features elf --example inspect -- \
+  --target-btf /sys/kernel/btf/vmlinux target/core.o
+uv run --no-project python observability/ebpf/guest.py
+```
+
+The inspector assumes eight-byte pointers. Its output includes
+`FieldByteOffset` for `pid`, `TypeSize` for the entire task, and
+`EnumValue` for the array map kind. Compare `TypeIdLocal` with
+`TypeIdTarget`. The numbers can differ even when the names are identical.
+In the last command the [full guest](../README.md#linux-integration-tests)
+runs the same fixture against its **own** BTF. It checks each result
+against independent lookups and verifies the optional branch.
+
+| Operation | If no candidate matches |
+|---|---|
+| Field, type or enum constant exists, or type structurally matches | `Some(0)`, so the producer can select another path |
+| Target type ID or size | `Some(0)` |
+| Local type ID | The local declaration ID, independent of target candidates |
+| Field offset, size, sign, shifts or enum value | `None`. The instruction becomes an invalid helper call. The verifier must establish that this branch is unreachable. |
+
+In the fixture, a deliberately missing field produces an existence value
+of zero and an unavailable offset. The verifier eliminates the guarded
+access. The producer writes 42 from the other branch. If every field is
+required, reject any `None` in the report before loading. Check required
+existence results separately. A legitimate offset or enum value can be zero.
+
+### Which mechanism should I use?
+
+- For a Rust producer you own, a checked `OFF_PID` binding keeps the ABI
+  explicit. Rust declarations alone do not cause LLVM to emit CO-RE.
+- For compiler-emitted `.BTF.ext` records, `bind_for` applies all 13
+  field, type and enum operations. Keep the matching local `.BTF` and
+  symbols in the ELF. `bind` without a target rejects those records.
+- `TypeExists` checks compatibility. `TypeMatches` also checks layout
+  requirements such as field types, array dimensions, integer width and
+  signedness, prototype arguments and enum names. A successful match
+  does not promise identical offsets or enum numbers.
+
+The [loader contract](../DESIGN.md#object-support) describes accepted
+instructions, candidate conflicts and limits. Use one standalone target
+BTF. Module and split BTF resolution are outside this path.
 
 ## Move from a plan to a running program
 
 | Stage | What can fail | What to keep |
 |---|---|---|
 | `Image::parse` and `inventory` | Wrong format, malformed sections, unsupported families | The original trusted bytes |
-| `Image::bind` | Incompatible overrides, byte order, unsupported relocations | A reusable plan. No kernel cleanup yet. |
+| `Image::bind` or `bind_for` | Incompatible overrides, byte order, ambiguous target, unsupported relocations | A reusable plan. No kernel cleanup yet. |
 | `Prepared::load` | Map or BTF creation, incompatible existing pins | The object and a record of pins the application owns |
 | `Hook::load` | Target identity or verifier rejection | The original error and a local copy of any verifier log |
 | `Hook::attach` | Unavailable event, kernel policy, incompatible target | The link for as long as events are wanted |

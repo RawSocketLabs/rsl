@@ -69,6 +69,27 @@ file. Replay rewinds the same unpublished batch. Push and drain publishes
 once per batch. The consumer borrows a payload without decoding or copying
 it. These timings exclude kernel producers, syscalls, wakeups and storage.
 
+### CO-RE preparation
+
+Build the [header-free fixture](../examples/guest/core.bpf.c) with a
+BPF-enabled Clang. Use the target endianness of the host.
+
+```sh
+mkdir -p target
+clang -target bpfel -O2 -g -Wall -Werror -c observability/ebpf/examples/guest/core.bpf.c -o target/core.o
+RSL_CORE_OBJECT=target/core.o RSL_KERNEL_BTF=/sys/kernel/btf/vmlinux \
+  taskset --cpu-list 8 cargo bench --locked -p rsl-ebpf --features loader --bench toolkit
+```
+
+Clang 23.1.8 produced an 8,368-byte object with 15 linked sites covering
+all 13 relocation kinds. With the ELF and kernel BTF already indexed,
+`elf.bind_for` took 1.532 / **1.541** / 1.550 ms (p10 / median / p90,
+21 batches of four). This is a startup cost per object. It includes
+linking, matching against 161,021 target types, patching and dropping
+the plan. The first implementation inspected every named type and took
+6.266 ms at the median on the same inputs. Filtering by kind before
+reading names and reusing the candidate lists reduced this work.
+
 ## Guest results
 
 Each kernel boot runs 11 pairs, each with two fresh application processes.
@@ -144,6 +165,7 @@ depend on the build location. SHA-256 identifies the specific inputs.
 
 | Input | SHA-256 |
 |---|---|
+| Clang CO-RE fixture | `530eee4d147cbb027cc9742b2089ecbb7a5a165c220ac70032c16186d82bd803` |
 | Rust entry and exit producer | `fcd8ce0fe2de30a1a4eda80a94e97e55f83f49d45c5e2d4cd3299c2d50d30de1` |
 | Rust paired producer | `eb829b543623a8f9700036ca0451612ebbc2657f492461419a06e3f2846047cb` |
 | Static observer | `0b697c0d9c4e22e5c3162f1570c65d61a5f9127074a7de7b13c5cfdb9b6e3dd5` |

@@ -29,7 +29,7 @@ Read this as the path of one call. The names in code refer to the
 | Entry, subprogram | An entry can be installed at a hook. A subprogram is code called by another BPF function. The linker includes each reachable function once per entry. |
 | Relocation | A request to fill in a reference after compilation. For example, a reference to `CALLS` needs the descriptor Linux assigns to the map. |
 | BTF | BPF Type Format metadata. The object's types describe the producer. The kernel's types describe that kernel. Type IDs are local to one source. |
-| CO-RE | Compile Once – Run Everywhere. A compiler records layout or type queries and the loader applies the corresponding relocations against target BTF. RSL supports [explicit layout binding](objects.md#handle-portability-deliberately). It rejects CO-RE records. |
+| CO-RE | Compile Once – Run Everywhere. A compiler records layout or type queries. [`Image::bind_for`](objects.md#apply-co-re-to-an-existing-object) resolves them against target BTF and patches the linked instructions. |
 | ABI | The binary contract between two participants. A counter's key width, value width, index and meaning are all part of the agreement. |
 | Global, override | A data symbol in the object and an application-supplied value bound before loading. `OWNER` is an eight-byte read-only global. |
 | `Image`, `Prepared`, `Object` | RSL's borrowed ELF index, its linked offline plan and a loaded instance with kernel resources. Object loading precedes program verification. |

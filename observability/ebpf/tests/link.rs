@@ -4,6 +4,8 @@
 
 #[path = "support/elf.rs"]
 mod elf;
+#[path = "link/relocations.rs"]
+mod relocations;
 use elf::{fixture, instruction, section, words};
 use object::write::Object;
 use object::{Architecture, BinaryFormat, Endianness, SectionKind};
@@ -219,7 +221,7 @@ fn rust_tags_become_anonymous_without_changing_shared_strings_or_the_original() 
 }
 
 #[test]
-fn requested_core_relocations_fail_at_the_offline_boundary() {
+fn core_relocations_require_explicit_target_btf() {
     let bytes = prototypes(4);
     let image = Image::parse(&bytes).unwrap();
     assert!(

@@ -88,6 +88,11 @@ pub(super) fn rust_hooks() -> Result<()> {
 
 pub(super) fn run() -> Result<()> {
     let mut out = io::stdout().lock();
+    writeln!(
+        out,
+        "checking all thirteen CO-RE operations against kernel BTF"
+    )?;
+    core_layout()?;
     writeln!(out, "checking disabled and non-matching thread filters")?;
     for path in ["/latency.o", "/paired.o"] {
         filters(&fs::read(path)?)?;
@@ -127,6 +132,74 @@ pub(super) fn run() -> Result<()> {
     recover_probe(&plan, function)?;
     recover_tracing(&plan, &btf, function)?;
     writeln!(out, "kernel contracts passed")?;
+    Ok(())
+}
+
+/// Compare compiler-emitted queries with individual codec lookups. Only
+/// the test thread's syscall writes the results, after successful verification.
+fn core_layout() -> Result<()> {
+    use rsl_ebpf::btf::{EnumValue, PointerSize};
+
+    let bytes = fs::read("/core.o")?;
+    let image = Image::parse(&bytes)?;
+    assert!(matches!(
+        image.bind(&owner()?),
+        Err(image::Error::Unsupported(_))
+    ));
+    let kernel = fs::read("/sys/kernel/btf/vmlinux")?;
+    let btf = Btf::parse(&kernel)?.with_pointer_size(PointerSize::Bits64);
+    let plan = image.bind_for(&owner()?, &btf)?;
+    let patches = plan
+        .programs()
+        .next()
+        .ok_or("missing layout")?
+        .1
+        .core_relocations();
+    let mut kinds = [false; 13];
+    for patch in patches {
+        kinds[patch.kind as usize] = true;
+    }
+    assert!(kinds.into_iter().all(std::convert::identity));
+    assert_eq!(patches.iter().filter(|p| p.value.is_none()).count(), 1);
+    let local = image.btf()?.ok_or("missing local BTF")?;
+    let task = btf.unique_struct("task_struct")?;
+    let pid = task.member("pid")?.integer::<i32>()?;
+    let array = match btf
+        .unique_enum("bpf_map_type")?
+        .value("BPF_MAP_TYPE_ARRAY")?
+    {
+        EnumValue::Unsigned(n) => n,
+        EnumValue::Signed(n) => u64::try_from(n)?,
+    };
+    let expected = [
+        u64::from(pid.byte_offset()),
+        4,
+        1,
+        1,
+        32,
+        32,
+        u64::from(local.unique_struct("task_struct___local")?.id()),
+        u64::from(task.id()),
+        1,
+        u64::from(task.size_bytes()),
+        1,
+        array,
+        1,
+        42,
+    ];
+    let mut app = plan.load()?;
+    let values: Array<112> = take(&mut app, "VALUES")?;
+    let link = TRACE.install(&mut app, "layout")?;
+    trigger();
+    drop(link);
+    let result = values.get(0)?;
+    for (slot, bytes) in result.chunks_exact(8).enumerate() {
+        assert_eq!(
+            u64::from_ne_bytes(bytes.try_into()?),
+            expected[slot],
+            "CO-RE slot {slot}"
+        );
+    }
     Ok(())
 }
 

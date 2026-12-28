@@ -203,9 +203,10 @@ def main():
     kernels = args.kernel or [Path("/usr/lib/modules") / platform.release() / "vmlinuz"]
     with tempfile.TemporaryDirectory(prefix="rsl-ebpf-") as tmp:
         if not args.observer_only and not args.test and not args.bench and not args.hooks:
-            source = HERE / "examples/guest/contracts.bpf.c"
-            for target in ("bpfel", "bpfeb"):
-                name = f"{target}.o"
+            for target, unit, name in [("bpfel", "contracts", "bpfel.o"),
+                                       ("bpfeb", "contracts", "bpfeb.o"),
+                                       ("bpfel", "core", "core.o")]:
+                source = HERE / f"examples/guest/{unit}.bpf.c"
                 files[name] = Path(tmp) / name
                 subprocess.run(["clang", "-target", target, "-O2", "-g", "-Wall", "-Werror",
                                 "-c", source, "-o", files[name]], check=True)

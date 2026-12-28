@@ -35,7 +35,13 @@ pub(crate) fn symbol(
     })
 }
 
-fn reference(file: &mut Object<'_>, id: SectionId, offset: u64, symbol: SymbolId, r_type: u32) {
+pub(crate) fn reference(
+    file: &mut Object<'_>,
+    id: SectionId,
+    offset: u64,
+    symbol: SymbolId,
+    r_type: u32,
+) {
     file.add_relocation(
         id,
         Relocation {

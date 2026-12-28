@@ -9,8 +9,8 @@ without booting Linux in a VM.
 Check the object and target before porting an existing application.
 For example, a program in `tracepoint/syscalls/sys_enter_getpid` can use
 the RSL tracepoint path. If the same object also contains CO-RE field
-relocations, the existing object cannot be loaded by RSL. Its hook family
-alone does not settle compatibility.
+relocations, use [`Image::bind_for`](objects.md#apply-co-re-to-an-existing-object)
+with target BTF. Its hook family alone does not settle compatibility.
 
 ## Four ways to deliver the same observer
 
@@ -34,7 +34,7 @@ assuming a compatible producer, thread filter and counter map.
 | Application-level function timing | No uprobe, uretprobe or USDT attachment | A syscall boundary measures different work from a userspace function. Keep a compatible loader for those targets. Aya exposes `UProbe` and libbpf supports userspace probes and USDT. |
 | Sampling and stack attribution | No general perf-event program, perf-event-array consumer or stack-trace map adapter | Using perf to attach one tracepoint does not provide a sampling profiler. Compare [Aya maps](https://docs.rs/aya/0.16.0/aya/maps/) and [libbpf-rs coverage](https://docs.rs/libbpf-rs/latest/libbpf_rs/). |
 | Network or policy programs | No XDP, TC, socket, cgroup or LSM loader paths | Each family needs its own input, return semantics, verification and attach lifecycle. A section rename cannot convert a tracing program. |
-| Kernel layout changes | Borrowed BTF, typed members and explicit scalar bindings. CO-RE records are rejected. | [Aya's loader](https://docs.rs/aya/latest/aya/struct.EbpfLoader.html) and [libbpf](https://docs.kernel.org/bpf/libbpf/libbpf_overview.html) apply CO-RE. Port the producer explicitly or retain a compatible loader when those records are required. |
+| Kernel layout changes | Borrowed BTF, typed members, explicit scalar bindings and all 13 CO-RE operations for standalone target BTF | [Aya's loader](https://docs.rs/aya/latest/aya/struct.EbpfLoader.html) and [libbpf](https://docs.kernel.org/bpf/libbpf/libbpf_overview.html) can discover kernel BTF. RSL takes it explicitly, so a build machine can check another kernel's layouts offline. |
 | Shared state | Rust producer wrappers for rings, counters and fixed-width hashes. Host support also includes array and program-table handles and selected byte operations. | Object map declarations, kernel creation and a typed Rust wrapper are separate capabilities. Check both sides of each [map contract](maps.md#select-the-data-path). |
 | Event processing | One consumer, borrowed records, deferred publication and replay of an unpublished prefix | A ring-buffer API in a different toolkit does not imply the same acknowledgment behavior. Re-test the sink's retry and crash boundaries when moving readers. |
 | Day-to-day development | Standalone generated project, explicit ELF symbols, checked bindings and native Linux handles | RSL has no general binding generator, automatic section attachment, generated object skeleton or integrated event logger. Use the inspector and validate names in the application before loading. |
@@ -60,11 +60,7 @@ assuming a compatible producer, thread filter and counter map.
    existing implementation. A successful link or an unrelated microbenchmark
    cannot establish equivalent behavior.
 
-For a tracing roadmap, prioritize **CO-RE** when stock objects block
-adoption, **userspace probes** when the event lives in an application,
-and **perf sampling and stack maps** when the question is where CPU time
-goes. Each needs an integration test against a real target. A Cargo
-feature is useful when it selects an actual dependency or platform
-boundary.
+Choose a Cargo feature for the dependency or platform boundary you need.
+Check hook availability and target layout separately on each deployment.
 
 [Guide](README.md) · [Feature selection](../README.md#choose-features) · [Full loader contracts](../DESIGN.md)

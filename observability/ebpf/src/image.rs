@@ -12,9 +12,11 @@ use std::sync::Arc;
 mod declarations;
 mod link;
 mod metadata;
+mod relocate;
 
 pub use link::Program;
 use object::read::elf::ElfFile64 as Elf;
+pub use relocate::{CoreKind, CoreRelocation};
 
 use object::{Architecture, Object, ObjectKind, ObjectSection, ObjectSymbol, SymbolKind};
 
@@ -340,8 +342,52 @@ impl<'data> Image<'data> {
     /// # Errors
     ///
     /// Rejects invalid bindings, incompatible objects, unresolved references
-    /// and unsupported features, including CO-RE relocations.
+    /// and any CO-RE record. Use [`Self::bind_for`] with target BTF for those.
     pub fn bind(&self, bindings: &Globals<'_>) -> Result<Prepared<'data>, Error> {
+        self.prepare(bindings, None)
+    }
+
+    /// Bind globals and CO-RE records against an explicit target. No kernel
+    /// access is needed. The linked plan owns its patches and can outlive
+    /// the target BTF. Supply the target pointer size for pointer accesses.
+    ///
+    /// ```
+    /// use rsl_ebpf::{btf::{Btf, PointerSize}, globals::Globals, image::Image};
+    /// fn inspect(object: &[u8], kernel: &[u8]) -> Result<(), Box<dyn std::error::Error>> {
+    ///     let target = Btf::parse(kernel)?.with_pointer_size(PointerSize::Bits64);
+    ///     let plan = Image::parse(object)?.bind_for(&Globals::default(), &target)?;
+    ///     for (_, program) in plan.programs() {
+    ///         for patch in program.core_relocations() {
+    ///             println!("{:?} at {} = {:?}", patch.kind, patch.instruction, patch.value);
+    ///         }
+    ///     }
+    ///     Ok(())
+    /// }
+    /// ```
+    ///
+    /// A missing field or enum value can be guarded by an existence check.
+    /// Instructions that depend on an unavailable value become invalid
+    /// helper calls. The verifier must prove they are unreachable. Look for
+    /// [`CoreRelocation::value`] equal to `None` to reject these offline.
+    ///
+    /// # Errors
+    ///
+    /// Includes the object and binding errors of [`Self::bind`], malformed
+    /// access paths, conflicting candidates, incompatible byte orders,
+    /// invalid instruction sites and relocation work limits.
+    pub fn bind_for(
+        &self,
+        bindings: &Globals<'_>,
+        target: &btf::Btf<'_>,
+    ) -> Result<Prepared<'data>, Error> {
+        self.prepare(bindings, Some(target))
+    }
+
+    fn prepare(
+        &self,
+        bindings: &Globals<'_>,
+        target: Option<&btf::Btf<'_>>,
+    ) -> Result<Prepared<'data>, Error> {
         self.validate(bindings)?;
         let types = self.btf()?;
         let mut parts = declarations::read(&self.elf, types.as_ref())?;
@@ -364,8 +410,8 @@ impl<'data> Image<'data> {
                 Value::U64(v) => dest.copy_from_slice(&v.to_ne_bytes()),
             }
         }
-        let metadata = metadata::prepare(&self.elf, types.as_ref(), &parts)?;
-        let programs = link::link(&self.elf, &parts, &metadata.functions)?;
+        let metadata = metadata::prepare(&self.elf, types.as_ref(), &parts, target)?;
+        let programs = link::link(&self.elf, &parts, &metadata.functions, metadata.core)?;
         Ok(Prepared {
             bytes: self.bytes,
             inventory: parts.inventory,

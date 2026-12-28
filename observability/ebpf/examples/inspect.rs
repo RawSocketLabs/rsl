@@ -1,6 +1,10 @@
 //! List declarations in one or more eBPF objects without loading them.
 
-use rsl_ebpf::{globals::Globals, image::Image};
+use rsl_ebpf::{
+    btf::{Btf, PointerSize},
+    globals::Globals,
+    image::Image,
+};
 use std::error::Error;
 use std::io::{self, Write};
 use std::path::PathBuf;
@@ -11,6 +15,22 @@ fn main() -> Result<(), Box<dyn Error>> {
     if link {
         paths.next();
     }
+    let target = if paths
+        .peek()
+        .is_some_and(|p| p.as_os_str() == "--target-btf")
+    {
+        paths.next();
+        Some(std::fs::read(
+            paths.next().ok_or("expected BTF file after --target-btf")?,
+        )?)
+    } else {
+        None
+    };
+    let target = target
+        .as_deref()
+        .map(Btf::parse)
+        .transpose()?
+        .map(|btf| btf.with_pointer_size(PointerSize::Bits64));
     if paths.len() == 0 {
         return Err("expected at least one BPF object".into());
     }
@@ -20,8 +40,12 @@ fn main() -> Result<(), Box<dyn Error>> {
         let image = Image::parse(&bytes)?;
         let offline;
         let linked;
-        let inventory = if link {
-            linked = image.bind(&Globals::default())?;
+        let inventory = if link || target.is_some() {
+            linked = if let Some(types) = &target {
+                image.bind_for(&Globals::default(), types)?
+            } else {
+                image.bind(&Globals::default())?
+            };
             for (name, program) in linked.programs() {
                 writeln!(
                     out,
@@ -30,6 +54,13 @@ fn main() -> Result<(), Box<dyn Error>> {
                     program.map_relocations().len(),
                     program.function_info().len()
                 )?;
+                for patch in program.core_relocations() {
+                    writeln!(
+                        out,
+                        "    CO-RE {} type={} {:?} = {:?}",
+                        patch.instruction, patch.type_id, patch.kind, patch.value
+                    )?;
+                }
             }
             linked.inventory()
         } else {

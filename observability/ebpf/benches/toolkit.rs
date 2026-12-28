@@ -85,6 +85,27 @@ fn object(bytes: &[u8]) -> Result<()> {
 
 fn kernel(bytes: &[u8]) -> Result<()> {
     let btf = Btf::parse(bytes)?.with_pointer_size(PointerSize::Bits64);
+    if let Some(path) = env::var_os("RSL_CORE_OBJECT") {
+        let bytes = std::fs::read(path)?;
+        let image = Image::parse(&bytes)?;
+        let bindings = Globals::default();
+        let plan = image.bind_for(&bindings, &btf)?;
+        let patches: usize = plan
+            .programs()
+            .map(|(_, p)| p.core_relocations().len())
+            .sum();
+        assert!(patches > 0, "the CO-RE benchmark needs relocation records");
+        writeln!(
+            io::stdout().lock(),
+            "# CO-RE ELF bytes={} linked patches={patches}",
+            bytes.len()
+        )?;
+        measure("elf.bind_for", 1, || {
+            image
+                .bind_for(black_box(&bindings), black_box(&btf))
+                .unwrap()
+        })?;
+    }
     let task = btf.unique_struct("task_struct")?;
     let field = task.member("pid")?.integer::<i32>()?;
     let sample = vec![0u8; task.size_bytes() as usize];
@@ -188,6 +209,8 @@ fn main() -> Result<()> {
     records()?;
     if let Some(path) = env::var_os("RSL_KERNEL_BTF") {
         kernel(&std::fs::read(path)?)?;
+    } else if env::var_os("RSL_CORE_OBJECT").is_some() {
+        return Err("RSL_CORE_OBJECT requires RSL_KERNEL_BTF".into());
     }
     Ok(())
 }
