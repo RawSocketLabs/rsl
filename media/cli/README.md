@@ -50,12 +50,30 @@ Most pictures can only be decoded after others. So the file also holds everythin
 the cut, and tells players not to show it. That is what `hidden` counts. **It is still in the file**, for
 anyone who looks. Don't rely on a cut to remove something that others must not see.
 
+A Matroska or WebM file can't tell players to hide something. There the new file starts with that keyframe,
+and may end a little later too. `wider` says how much more you get:
+
+```console
+$ rmedia cut talk.mkv clip.mkv --from 0.7 --to 1.7
+clip.mkv  Matroska  0:01.269  8.9 kB  56 kb/s
+  0  video  H.264  160x90, 29.97 fps
+  1  audio  AAC    48000 Hz, 1 channel  eng
+copies talk.mkv from 0:00.501 to 0:01.735
+wider: starts 0:00.199 earlier and ends 0:00.035 later than asked, for pictures that others depend on
+not copied: statistics tags (2 times)
+```
+
+If a keyframe starts at the time you say, or is still on, nothing is added at the start. Sound is copied in the blocks it is
+stored in, mostly 20 to 100 milliseconds each: all those that start in that time.
+
 `--plan` prints the same and writes nothing.
 
 | What it may add | |
 |---|---|
 | `hidden` | What is in the file and is not shown: for the decoder, or because the source skips it too. |
-| `left out` | A track plays nothing in that time, so the new file does not have it. |
+| `wider` | A Matroska or WebM file starts earlier or ends later than you said. |
+| `left out` | A track has nothing to copy in that time, so the new file does not have it. |
+| `starts late` | The start of a track is missing: a second video track waits for its next keyframe, and sound for its next block. |
 | `cut short` | The source ends before the last frames of a track. |
 | `damaged` | Parts of the source can't be read, and are not in the new file. |
 | `left out: everything from byte …` | The source goes on after its proper end. |
@@ -106,7 +124,6 @@ copies talk.mkv
 
 - New files are of the same kind as their source: `.mp4`, `.m4a`, `.m4b` or `.m4v` from MP4, `.mov` from
   QuickTime, `.mkv`, `.mka`, `.mks` or `.mk3d` from Matroska, and `.webm` or `.weba` from WebM.
-- Matroska and WebM files can't be cut to a range of time.
 - Encrypted tracks, tracks whose frames are in other files, and old QuickTime sound that comes in groups of
   samples, such as IMA 4:1, can't be copied.
 
@@ -265,6 +282,7 @@ what the file only says from what was worked out from its frames.
 |---|---|
 | `ffmpeg -ss 1:00 -to 2:00 -i talk.mp4 -map 0 -c copy clip.mp4` | `rmedia cut talk.mp4 clip.mp4 --from 1:00 --to 2:00` |
 | `ffmpeg -ss 1:00 -i talk.mp4 -t 30 -map 0 -c copy clip.mp4` | `rmedia cut talk.mp4 clip.mp4 --from 1:00 --to 1:30` |
+| `ffmpeg -ss 1:00 -to 2:00 -i talk.webm -map 0 -c copy clip.webm` | `rmedia cut talk.webm clip.webm --from 1:00 --to 2:00` |
 | `ffmpeg -i talk.mp4 -map 0 -c copy -movflags +faststart new.mp4` | `rmedia remux talk.mp4 new.mp4` |
 | `ffmpeg -i talk.webm -map 0 -c copy -cues_to_front 1 new.webm` | `rmedia remux talk.webm new.webm` |
 | `ffmpeg -i talk.mp4 -vn -c copy talk.m4a` | `rmedia extract talk.mp4 talk.m4a --audio` |

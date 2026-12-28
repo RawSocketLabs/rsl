@@ -13,8 +13,10 @@ use media::{Kind, Plan};
 ///
 /// Pictures and sound are copied as they are, so it is fast and loses nothing. The new file starts and ends
 /// with the pictures that are on at these times. Frames from the keyframe before it are in the file too, and
-/// players are told not to show them. What is printed says how much that is.
+/// players are told not to show them. Matroska and WebM files can't say that, so a new one starts with that
+/// keyframe. What is printed says how much that is.
 #[derive(Args)]
+#[expect(clippy::doc_markdown, reason = "people read it in a terminal")]
 pub(crate) struct Cut {
     #[command(flatten)]
     files: Files,
