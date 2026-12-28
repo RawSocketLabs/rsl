@@ -23,6 +23,8 @@ pub(super) fn run() -> Result<()> {
         (3, "processes", 1),
         (4, "keys", 1),
         (5, "thrown", 1),
+        (6, "sets", 0),
+        (7, "parts", 0),
     ] {
         let program = app.object.program_mut(name).ok_or("missing program")?;
         program
