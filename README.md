@@ -31,7 +31,7 @@ no cross-repo version pinning to keep in sync.
   `crypto::RandomSource`; the one place the workspace asks an operating system for randomness.
 - **`asn1`**, **`x509`**, **`pki`** (`pki/*`) — strict DER transport, borrowed
   certificate syntax with exact signed-byte preservation, and fail-closed path validation.
-- **`compression`** (`codecs/compression/`) — explicit stateful compression/decompression contracts.
+- **`compression`** (`codecs/compression/`) — stateful compression and decompression, with decoders for DEFLATE and zlib.
 - **`error-correction`** (`codecs/error-correction/`) — error-correction encoding/decoding contracts
   with correction reports rather than a misleading lossless-transform abstraction.
 - **`rfus`** (`types/rfus`) — RF frequency / sample-rate / scan-target parsing.

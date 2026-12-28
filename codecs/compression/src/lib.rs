@@ -2,6 +2,8 @@
 //!
 //! Compression state is directional and may span protocol messages. The contracts therefore use
 //! mutable contexts, explicit flush requests, caller-visible output, and exact progress reports.
+//!
+//! [`deflate`] and [`zlib`] have a decoder each.
 
 #![no_std]
 #![forbid(unsafe_code)]
@@ -10,6 +12,9 @@
 extern crate alloc;
 
 use alloc::vec::Vec;
+
+pub mod deflate;
+pub mod zlib;
 
 /// How a compression context should terminate the current update.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -65,16 +70,20 @@ pub trait Decompressor {
 
     /// Consume compressed input and append recovered bytes to `output`.
     ///
+    /// An algorithm with an output limit stops there without an error, and goes on in the next call.
+    ///
     /// # Errors
     ///
-    /// Returns the algorithm's error for malformed, truncated, or otherwise undecodable input,
-    /// or when an output limit is reached.
+    /// Returns the algorithm's error for malformed, truncated, or otherwise undecodable input.
     fn decompress(
         &mut self,
         input: &[u8],
         output: &mut Vec<u8>,
         flush: Flush,
     ) -> core::result::Result<Progress, Self::Error>;
+
+    /// Whether the stream is over. Then nothing more is consumed, as what comes next is not part of it.
+    fn is_finished(&self) -> bool;
 
     /// Reset dictionary, history, and stream position to the initial state.
     fn reset(&mut self);

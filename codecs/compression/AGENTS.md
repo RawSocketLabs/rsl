@@ -2,7 +2,8 @@
 
 > Inherits the workspace-root `../../AGENTS.md`.
 
-Accuracy-first compression contracts and, later, reference algorithms. Preserve streaming state,
+Accuracy-first compression contracts, and algorithms on them: so far decoders for DEFLATE and
+zlib. Preserve streaming state,
 dictionary resets, flush behavior, exact input/output counts, and malformed-input errors
 explicitly. Do not silently accept truncated streams or conflate decompression with validation.
 
