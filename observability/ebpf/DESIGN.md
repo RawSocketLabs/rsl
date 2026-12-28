@@ -20,6 +20,7 @@ not proven yet.
 | `Prepared::load` | Load required BTF, create or open maps, initialize data, freeze read-only maps and publish requested pins | Returns an owned `Object`. No program runs yet. |
 | `Hook::load` | Submit one entry and its reachable functions to the verifier | A `ProgramFd` can populate a tail-call table without attaching a hook. |
 | `Hook::attach` | Attach a previously verified entry to the selected event or target | A `Link` holds the attachment. A pin counts as another reference. |
+| `Token::create`, `Prepared::token` | Load with the permissions of a BPF file system, in a user namespace | The object keeps the token for programs and maps that come later. Linux ignores it for what it does not permit. |
 | `Program::load`, `test_run` | Verify an unattached packet entry and run it once with synthetic input | The caller supplies the output buffer. Map changes persist. |
 | `UdpFilter::attach` | Create a fresh UDP socket, attach a verified filter, then bind | The socket owns the attachment. Its last close releases the filter. |
 

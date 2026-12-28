@@ -18,9 +18,10 @@ pub(crate) struct Description {
     pub name: String,
 }
 
-pub(crate) fn by_id(id: NonZeroU32) -> io::Result<OwnedFd> {
+pub(crate) fn by_id(id: NonZeroU32, token: Option<BorrowedFd<'_>>) -> io::Result<OwnedFd> {
     let mut attr = Buffer([0; 16]);
     attr.put(0, id.get());
+    attr.token(8, 12, token);
 
     // SAFETY: BPF_BTF_GET_FD_BY_ID accepts a scalar and returns a new FD.
     unsafe { attr.open(19) }

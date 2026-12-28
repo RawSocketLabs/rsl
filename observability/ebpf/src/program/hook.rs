@@ -221,7 +221,7 @@ fn types_of(program: &ProgramFd) -> Result<(u32, Vec<u8>), ProgramError> {
     let (info, _) = sys::info::<132>(program.as_fd(), 132)?;
     let types = NonZeroU32::new(info.word(128))
         .ok_or_else(|| sys::invalid("the target program has no type information"))?;
-    let bytes = sys::types::read(sys::types::by_id(types)?.as_fd())?;
+    let bytes = sys::types::read(sys::types::by_id(types, None)?.as_fd())?;
     Ok((info.word(4), bytes))
 }
 

@@ -293,7 +293,9 @@ impl<V: Plain> Storage<V> {
     /// Returns kernel errors, and refuses a value with a
     /// [`UserPage`](crate::UserPage), which needs [`Self::share`]. To find that
     /// out for a map that this loader did not create, a task storage needs
-    /// `CAP_SYS_ADMIN`.
+    /// `CAP_SYS_ADMIN`. In a user namespace, reuse such a map through
+    /// [`Prepared::map_pin_path`](crate::image::Prepared::map_pin_path) and a
+    /// [`Token`](crate::loader::Token).
     pub fn set(&self, owner: impl AsFd, value: &V, mode: Update) -> io::Result<()> {
         self.0.check_no_addresses()?;
 

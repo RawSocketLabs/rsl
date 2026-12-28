@@ -32,6 +32,8 @@ use object::{Architecture, Object, ObjectKind, ObjectSection, ObjectSymbol, Symb
 
 use crate::fields::Fields;
 use crate::globals::{Globals, Value};
+#[cfg(feature = "loader")]
+use crate::loader::Token;
 use crate::maps::Layout;
 use crate::producer::kernel::question;
 use kernel::{Kernel, Lacking, Question};
@@ -562,6 +564,8 @@ impl<'data> Image<'data> {
             license: parts.license,
             #[cfg(feature = "loader")]
             pins: BTreeMap::new(),
+            #[cfg(feature = "loader")]
+            token: None,
         })
     }
 }
@@ -591,6 +595,10 @@ pub struct Prepared<'data> {
     /// Explicit paths for persistent maps.
     #[cfg(feature = "loader")]
     pub(crate) pins: BTreeMap<String, PathBuf>,
+
+    /// Permission to load in a user namespace.
+    #[cfg(feature = "loader")]
+    pub(crate) token: Option<Token>,
 }
 
 impl<'data> Prepared<'data> {
@@ -653,8 +661,9 @@ impl<'data> Prepared<'data> {
     /// Require a compatible pin or create a new pin at this path.
     ///
     /// Reusing a map with timers, locks or work needs `CAP_SYS_ADMIN`, because
-    /// the loader compares their places. Without it, a pinned map that has
-    /// some passes for one without.
+    /// the loader compares their places. In a user namespace, that takes a
+    /// [token](Self::token) as well. Without the capability, a pinned map that
+    /// has some passes for one without.
     ///
     /// # Errors
     ///
@@ -668,6 +677,15 @@ impl<'data> Prepared<'data> {
         self.configurable(name)?;
         self.pins.insert(name.into(), path.into());
         Ok(self)
+    }
+
+    /// Load with the permissions of this token, in a container for example.
+    /// The maps and programs of the object use it, also those that are
+    /// created or verified later.
+    #[cfg(feature = "loader")]
+    pub fn token(&mut self, token: Token) -> &mut Self {
+        self.token = Some(token);
+        self
     }
 }
 

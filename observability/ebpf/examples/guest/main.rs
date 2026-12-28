@@ -31,6 +31,8 @@ mod replace;
 mod structures;
 mod timers;
 #[cfg(target_arch = "x86_64")]
+mod tokens;
+#[cfg(target_arch = "x86_64")]
 mod userspace;
 
 use std::error::Error;
@@ -135,6 +137,7 @@ fn run() -> Result<()> {
         ("/dynptrs.o", dynptrs::run),
         ("/arenas.o", arenas::run),
         ("/inspect.o", inspect::run),
+        ("/token.o", tokens::run),
     ] {
         if Path::new(object).try_exists()? {
             run()?;
@@ -178,6 +181,10 @@ fn run() -> Result<()> {
 }
 
 fn main() -> Result<()> {
+    #[cfg(target_arch = "x86_64")]
+    if std::env::args().nth(1).as_deref() == Some(tokens::CONTAINER) {
+        return tokens::container();
+    }
     if std::process::id() != 1 || std::env::var("RSL_EBPF_GUEST").as_deref() != Ok("1") {
         return Err("this init runs only in the RSL eBPF guest".into());
     }

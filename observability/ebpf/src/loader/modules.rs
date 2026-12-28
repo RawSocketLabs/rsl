@@ -40,7 +40,7 @@ impl ModuleTypes {
         let mut id = 0;
         while let Some(next) = types::next(id)? {
             id = next.get();
-            let fd = match types::by_id(next) {
+            let fd = match types::by_id(next, None) {
                 // Unloaded since the last call.
                 Err(error) if error.kind() == io::ErrorKind::NotFound => continue,
                 result => result?,

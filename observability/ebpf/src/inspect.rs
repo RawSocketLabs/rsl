@@ -162,7 +162,7 @@ pub fn link(id: u32) -> io::Result<Link> {
 ///
 /// Reports `NotFound` if there is none, and other kernel errors.
 pub fn types(id: NonZeroU32) -> io::Result<Vec<u8>> {
-    kernel_types::read(kernel_types::by_id(id)?.as_fd())
+    kernel_types::read(kernel_types::by_id(id, None)?.as_fd())
 }
 
 /// A place that has a list of programs.

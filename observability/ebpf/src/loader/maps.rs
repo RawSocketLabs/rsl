@@ -81,11 +81,12 @@ pub(super) use impl_map;
 pub struct MapData(Arc<Handle>);
 
 /// Open type information by its ID.
-pub(super) fn types_by_id(id: NonZeroU32) -> io::Result<OwnedFd> {
-    types::by_id(id).map_err(|error| match error.kind() {
+pub(super) fn types_by_id(id: NonZeroU32, token: Option<BorrowedFd<'_>>) -> io::Result<OwnedFd> {
+    types::by_id(id, token).map_err(|error| match error.kind() {
         io::ErrorKind::PermissionDenied => io::Error::new(
             error.kind(),
-            "reading the types of a map that another loader made needs CAP_SYS_ADMIN",
+            "reading the types of a map that another loader made needs CAP_SYS_ADMIN, \
+             of the host or with a token that permits btf_get_fd_by_id",
         ),
         _ => error,
     })
@@ -283,18 +284,29 @@ impl MapData {
         if self.0.layout.kind != TASK_STORAGE {
             return Ok(());
         }
-        let shares = if let Some(&shares) = self.0.shares.get() {
-            shares
-        } else {
-            let shares = self.types()?.is_some_and(|(bytes, value)| {
-                Btf::parse(&bytes).map_or(true, |types| follows_addresses(&types, value))
-            });
-            *self.0.shares.get_or_init(|| shares)
-        };
-        if shares {
+        if self.shares(None)? {
             return Err(invalid("the value has a `UserPage`, which needs `share`"));
         }
         Ok(())
+    }
+
+    /// Whether Linux follows addresses in the values. Asks only once.
+    fn shares(&self, token: Option<BorrowedFd<'_>>) -> io::Result<bool> {
+        if let Some(&shares) = self.0.shares.get() {
+            return Ok(shares);
+        }
+        let shares = self.types(token)?.is_some_and(|(bytes, value)| {
+            Btf::parse(&bytes).map_or(true, |types| follows_addresses(&types, value))
+        });
+        Ok(*self.0.shares.get_or_init(|| shares))
+    }
+
+    /// Ask now, while there is a token, for what an update needs to know.
+    pub(super) fn learn(&self, token: BorrowedFd<'_>) {
+        if self.0.layout.kind == TASK_STORAGE {
+            // Without an answer, the update asks again and says what it lacks.
+            let _ = self.shares(Some(token));
+        }
     }
 
     /// Linux ID of the type information that the map was created with.
@@ -304,18 +316,18 @@ impl MapData {
     }
 
     /// The type information of the map, and the ID of the value type in it.
-    fn types(&self) -> io::Result<Option<(Vec<u8>, u32)>> {
+    fn types(&self, token: Option<BorrowedFd<'_>>) -> io::Result<Option<(Vec<u8>, u32)>> {
         let info = sys::info::<96>(self.as_fd(), 80)?.0;
         let Some(id) = NonZeroU32::new(info.word(64)) else {
             return Ok(None);
         };
-        let bytes = types::read(types_by_id(id)?.as_fd())?;
+        let bytes = types::read(types_by_id(id, token)?.as_fd())?;
         Ok(Some((bytes, info.word(72))))
     }
 
     /// The timers, locks and other parts that Linux knows in the values.
-    fn fields(&self) -> io::Result<Fields> {
-        let Some((bytes, value)) = self.types()? else {
+    fn fields(&self, token: Option<BorrowedFd<'_>>) -> io::Result<Fields> {
+        let Some((bytes, value)) = self.types(token)? else {
             return Ok(Fields::NONE);
         };
         let types = Btf::parse(&bytes).map_err(io::Error::other)?;
@@ -323,8 +335,12 @@ impl MapData {
     }
 
     /// Compare the timers and locks that Linux knows in this map.
-    pub(super) fn check_fields(&self, expected: &Fields) -> io::Result<()> {
-        let actual = match self.fields() {
+    pub(super) fn check_fields(
+        &self,
+        expected: &Fields,
+        token: Option<BorrowedFd<'_>>,
+    ) -> io::Result<()> {
+        let actual = match self.fields(token) {
             Ok(actual) => actual,
 
             // Reading types by their ID needs a capability that a loader of

@@ -246,6 +246,7 @@ impl Program {
         if self.loaded.is_some() {
             return Err(ProgramError::Loaded);
         }
+        let token = self.resources.token.as_ref().map(AsFd::as_fd);
         let mut bytes = self.code.instructions().to_vec();
         for (index, name) in self.code.map_relocations() {
             let raw = self.resources.maps[name].as_fd().as_raw_fd();
@@ -263,7 +264,7 @@ impl Program {
             .chain(variables.iter().map(|(_, id)| id))
         {
             if let btree_map::Entry::Vacant(owner) = owners.entry(id) {
-                owner.insert(types::by_id(id)?);
+                owner.insert(types::by_id(id, token)?);
             }
         }
         let modules = self.code.modules().iter().map(|id| owners[id].as_raw_fd());
@@ -280,6 +281,7 @@ impl Program {
             types: self.resources.btf.as_deref(),
             functions: self.code.function_info(),
             modules: &modules,
+            token,
         };
         let fd = sys::verify(&load).map_err(|source| ProgramError::Verify {
             name: self.name.clone(),

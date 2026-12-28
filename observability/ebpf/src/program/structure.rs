@@ -217,7 +217,7 @@ impl Object {
         }
 
         let module = match origin {
-            Origin::Module(id) => Some(types::by_id(id)?),
+            Origin::Module(id) => Some(types::by_id(id, self.token())?),
             _ => None,
         };
         let btf = self
@@ -225,7 +225,7 @@ impl Object {
             .ok_or_else(|| sys::invalid("the object has no type information"))?;
         let size = u32::try_from(layout.bytes.len()).expect("invariant: the layout is bounded");
         let module = module.as_ref().map(AsFd::as_fd);
-        let map = sys::create_structure(name, size, layout.value, btf, module, link)?;
+        let map = sys::create_structure(name, size, layout.value, btf, module, link, self.token())?;
 
         // SAFETY: The map has keys of four bytes and values of this length.
         unsafe {

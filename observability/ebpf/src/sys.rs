@@ -43,6 +43,15 @@ impl<const N: usize> Buffer<N> {
         self.put(at, u32::try_from(fd.as_raw_fd()).expect("live descriptor"));
     }
 
+    /// Set the token of a command and the flag that says there is one.
+    fn token(&mut self, flags: usize, at: usize, token: Option<BorrowedFd<'_>>) {
+        const TOKEN: u32 = 1 << 16;
+        if let Some(token) = token {
+            self.put(flags, self.word(flags) | TOKEN);
+            self.fd(at, token);
+        }
+    }
+
     // Linux reserves 16 bytes including the terminator. Logical names live
     // in the object, never key reuse or authorization on these short names.
     fn name(&mut self, at: usize, name: &str) {
@@ -180,14 +189,24 @@ pub(crate) fn info<const N: usize>(fd: BorrowedFd<'_>, min: u32) -> io::Result<(
     Ok((data, written))
 }
 
+/// Make a token from the root of a BPF file system.
+pub(crate) fn token(bpffs: BorrowedFd<'_>) -> io::Result<OwnedFd> {
+    let mut attr = Buffer([0; 8]);
+    attr.fd(4, bpffs);
+
+    // SAFETY: BPF_TOKEN_CREATE reads a live descriptor and returns a new one.
+    unsafe { attr.open(36) }
+}
+
 /// A map of maps takes a map of its inner layout as an example.
 pub(crate) fn create(
     name: &str,
     map: &Map,
     btf: Option<&OwnedFd>,
     inner: Option<BorrowedFd<'_>>,
+    token: Option<BorrowedFd<'_>>,
 ) -> io::Result<OwnedFd> {
-    let mut attr = Buffer([0; 72]);
+    let mut attr = Buffer([0; 80]);
     let layout = map.layout;
     attr.put(0, layout.kind);
     attr.put(4, layout.key_size);
@@ -199,6 +218,7 @@ pub(crate) fn create(
     }
     attr.name(28, name);
     attr.put64(64, map.extra);
+    attr.token(16, 76, token);
     if map.types != [0; 2] {
         attr.fd(
             48,
@@ -222,6 +242,7 @@ pub(crate) fn create_structure(
     btf: &OwnedFd,
     module: Option<BorrowedFd<'_>>,
     link: bool,
+    token: Option<BorrowedFd<'_>>,
 ) -> io::Result<OwnedFd> {
     const LINK: u32 = 1 << 13;
     const MODULE_TYPES: u32 = 1 << 15;
@@ -238,6 +259,7 @@ pub(crate) fn create_structure(
     if let Some(module) = module {
         attr.fd(72, module);
     }
+    attr.token(16, 76, token);
 
     // SAFETY: BPF_MAP_CREATE uses scalar attributes and returns a new FD.
     unsafe { attr.open(0) }
@@ -396,9 +418,13 @@ fn verified(mut load: impl FnMut(&mut [u8]) -> io::Result<OwnedFd>) -> Result<Ow
     })
 }
 
-pub(crate) fn load_types(bytes: &[u8]) -> Result<OwnedFd, Rejection> {
+pub(crate) fn load_types(
+    bytes: &[u8],
+    token: Option<BorrowedFd<'_>>,
+) -> Result<OwnedFd, Rejection> {
     verified(|log| {
-        let mut attr = Buffer([0; 32]);
+        let mut attr = Buffer([0; 40]);
+        attr.token(32, 36, token);
         attr.put64(0, bytes.as_ptr() as u64);
         attr.put(16, length(bytes.len())?);
         if !log.is_empty() {
@@ -436,6 +462,9 @@ pub(crate) struct Load<'a> {
     /// Type information of modules whose functions the program calls, by the
     /// offset field of the calls. Zero stands for the kernel's own.
     pub modules: &'a [RawFd],
+
+    /// Permission to load the program in a user namespace.
+    pub token: Option<BorrowedFd<'a>>,
 }
 
 pub(crate) fn verify(prog: &Load<'_>) -> Result<OwnedFd, Rejection> {
@@ -444,10 +473,10 @@ pub(crate) fn verify(prog: &Load<'_>) -> Result<OwnedFd, Rejection> {
         // The kernel wants a descriptor of whatever holds the target.
         let owner = match target.origin {
             Origin::Kernel => None,
-            Origin::Module(id) => Some(types::by_id(id)?),
+            Origin::Module(id) => Some(types::by_id(id, prog.token)?),
             Origin::Program(id) => Some(query::open(query::Kind::Program, id)?),
         };
-        let mut attr = Buffer([0; 128]);
+        let mut attr = Buffer([0; 152]);
         attr.put(0, target.kind.number());
         attr.put(4, length(prog.code.len() / 8)?);
         attr.put64(8, prog.code.as_ptr() as u64);
@@ -458,6 +487,7 @@ pub(crate) fn verify(prog: &Load<'_>) -> Result<OwnedFd, Rejection> {
             attr.put64(32, log.as_mut_ptr() as u64);
         }
         attr.put(44, target.flags);
+        attr.token(44, 144, prog.token);
         attr.name(48, prog.name);
         attr.put(64, target.interface);
         attr.put(68, target.attach);
@@ -483,7 +513,8 @@ pub(crate) fn verify(prog: &Load<'_>) -> Result<OwnedFd, Rejection> {
 
         // SAFETY: BPF_PROG_LOAD reads complete eight-byte instruction
         // and function records and the C string, and those descriptors that
-        // a call refers to. Only the log is writable.
+        // a call refers to. It writes only to the log and, in the buffer of
+        // the attributes, how long the log is.
         unsafe { attr.open(5) }
     })
 }

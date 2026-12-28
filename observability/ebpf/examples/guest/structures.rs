@@ -116,7 +116,7 @@ fn refusals(app: &mut App, btf: &Btf<'_>) -> Result<()> {
 
 /// Send over a new connection that uses the named algorithm, and return the
 /// connection.
-fn connect(name: &str) -> Result<(TcpStream, TcpStream)> {
+pub(super) fn connect(name: &str) -> Result<(TcpStream, TcpStream)> {
     let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))?;
     let client = TcpStream::connect(listener.local_addr()?)?;
     let (server, _) = listener.accept()?;
@@ -139,7 +139,7 @@ fn connect(name: &str) -> Result<(TcpStream, TcpStream)> {
 }
 
 /// Size of the congestion window after some traffic.
-fn window((client, server): &mut (TcpStream, TcpStream)) -> Result<u32> {
+pub(super) fn window((client, server): &mut (TcpStream, TcpStream)) -> Result<u32> {
     const WINDOW: usize = 80;
     for _ in 0..EXCHANGES {
         client.write_all(&[1; 4096])?;

@@ -22,7 +22,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::CString;
 use std::io;
 use std::num::NonZeroU32;
-use std::os::fd::{AsFd, OwnedFd};
+use std::os::fd::{AsFd, BorrowedFd, OwnedFd};
 use std::path::Path;
 use std::sync::Arc;
 
@@ -41,6 +41,7 @@ mod modules;
 mod perf;
 mod sender;
 mod stacks;
+mod token;
 pub use arena::Arena;
 pub use events::{EventError, Events};
 pub use maps::{
@@ -52,6 +53,7 @@ pub use modules::ModuleTypes;
 pub use perf::{PerfArray, PerfEvents, PerfSample};
 pub use sender::Sender;
 pub use stacks::StackTraces;
+pub use token::{Permissions, Token};
 
 /// `BPF_MAP_TYPE_PERF_EVENT_ARRAY`.
 const PERF_EVENT_ARRAY: u32 = 4;
@@ -98,6 +100,9 @@ pub(crate) struct Resources {
 
     /// License passed to `BPF_PROG_LOAD`.
     pub license: CString,
+
+    /// Permission to load in a user namespace.
+    pub token: Option<Token>,
 }
 
 /// Instantiated data maps and independently loadable programs. Links and
@@ -120,6 +125,9 @@ pub struct Object {
 
     /// Local type information, if required.
     btf: Option<Arc<OwnedFd>>,
+
+    /// Permission to create maps later on.
+    token: Option<Token>,
 }
 
 impl Object {
@@ -162,7 +170,8 @@ impl Object {
     /// the kernel.
     pub fn inner_map<'a>(&self, name: &'a str) -> Result<MapData, TakeError<'a>> {
         let inner = self.inner.get(name).ok_or(TakeError::Missing(name))?;
-        inner_map(inner, self.types()).map_err(|error| TakeError::Invalid(name, error))
+        inner_map(inner, self.types(), self.token())
+            .map_err(|error| TakeError::Invalid(name, error))
     }
 
     /// Borrow a program by ELF symbol.
@@ -200,6 +209,11 @@ impl Object {
     /// Type information of this object.
     pub(crate) fn types(&self) -> Option<&OwnedFd> {
         self.btf.as_deref()
+    }
+
+    /// Permission that this object was loaded with.
+    pub(crate) fn token(&self) -> Option<BorrowedFd<'_>> {
+        self.token.as_ref().map(AsFd::as_fd)
     }
 
     /// Release every verification handle. Attached links, pins and sockets
@@ -245,13 +259,17 @@ fn map_error(name: &str, source: io::Error) -> Error {
     }
 }
 
-fn inner_map(inner: &Inner, btf: Option<&OwnedFd>) -> io::Result<MapData> {
+fn inner_map(
+    inner: &Inner,
+    btf: Option<&OwnedFd>,
+    token: Option<BorrowedFd<'_>>,
+) -> io::Result<MapData> {
     let map = Map {
         types: inner.types,
         extra: inner.extra,
         ..Map::new(inner.layout, MapSection::Maps)
     };
-    MapData::from_fd(sys::create("", &map, btf, None)?)
+    MapData::from_fd(sys::create("", &map, btf, None, token)?)
 }
 
 /// The timers, locks and other parts of Linux that a map must have. A C object has them
@@ -325,7 +343,7 @@ fn same_types(
         Some(_) => return Err(other("pinned maps with objects come from different loads")),
         None => {}
     }
-    let types = maps::types_by_id(id)?;
+    let types = maps::types_by_id(id, plan.token.as_ref().map(AsFd::as_fd))?;
     if plan.btf_bytes() != Some(&sys::types::read(types.as_fd())?) {
         return Err(other(OTHER_OBJECT));
     }
@@ -346,6 +364,8 @@ fn instantiate(
     mut declaration: Map,
     btf: Option<&OwnedFd>,
 ) -> io::Result<(MapData, bool)> {
+    let token = plan.token.as_ref().map(AsFd::as_fd);
+
     // A program writes its events into the buffer of its own CPU. Only the
     // loader knows how many there are.
     if declaration.layout.kind == PERF_EVENT_ARRAY && declaration.layout.max_entries == 0 {
@@ -359,7 +379,10 @@ fn instantiate(
                     .check(map.spec().layout, Capacity::Exact)
                     .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
                 let expected = expected_fields(plan, &declaration);
-                map.check_fields(&expected)?;
+                map.check_fields(&expected, token)?;
+                if let Some(token) = token {
+                    map.learn(token);
+                }
                 if let Some(root) = arena::placeless(layout.kind, declaration.extra) {
                     arena::reuse(&map, root)?;
                 }
@@ -372,7 +395,7 @@ fn instantiate(
     let example = declaration
         .inner
         .as_ref()
-        .map(|inner| inner_map(inner, btf))
+        .map(|inner| inner_map(inner, btf, token))
         .transpose()?;
     let example = example.as_ref().map(AsFd::as_fd);
     let room = arena::placeless(layout.kind, declaration.extra)
@@ -381,7 +404,7 @@ fn instantiate(
     if let Some((room, _)) = &room {
         declaration.extra = room.as_ptr() as u64;
     }
-    let map = MapData::from_fd(sys::create(name, &declaration, btf, example)?)?;
+    let map = MapData::from_fd(sys::create(name, &declaration, btf, example, token)?)?;
     if let Some((room, root)) = room {
         arena::open(&map, room, root)?;
     }
@@ -435,12 +458,13 @@ impl Prepared<'_> {
             || !self.inventory().structures.is_empty()
             || self.initial_value(object::SECTION).is_some()
             || self.programs().any(|(_, p)| !p.function_info().is_empty());
+        let token = self.token.as_ref().map(AsFd::as_fd);
         let btf = if needs_types {
             let types = match pinned_types(self)? {
                 Some(types) => Some(types),
                 None => self
                     .btf_bytes()
-                    .map(sys::load_types)
+                    .map(|bytes| sys::load_types(bytes, token))
                     .transpose()
                     .map_err(Error::Btf)?,
             };
@@ -470,6 +494,7 @@ impl Prepared<'_> {
             maps: maps.clone(),
             btf: btf.clone(),
             license: self.license().unwrap_or_default().to_owned(),
+            token: self.token.clone(),
         });
         let programs = self
             .programs
@@ -493,6 +518,7 @@ impl Prepared<'_> {
                 .collect(),
             structures: self.inventory().structures.clone(),
             btf,
+            token: self.token.clone(),
         })
     }
 }
