@@ -56,17 +56,7 @@ impl Source {
 
     /// One line for each track, or for each setup if there are more, in columns.
     fn write_tracks(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let rows: Vec<_> = self.tracks().iter().flat_map(Track::rows).collect();
-        let width = |column: usize| rows.iter().map(|row| row[column].chars().count()).max();
-        let widths: [_; COLUMNS] = std::array::from_fn(|column| width(column).unwrap_or(0));
-        for row in &rows {
-            let mut line = String::new();
-            for (cell, width) in row.iter().zip(widths).filter(|&(_, width)| width > 0) {
-                write!(line, "  {cell:width$}")?;
-            }
-            writeln!(f, "{}", line.trim_end())?;
-        }
-        Ok(())
+        Track::write_rows(self.tracks(), f)
     }
 
     /// What is wrong or was left out.
@@ -142,16 +132,22 @@ impl<To> fmt::Display for Plan<To> {
                 .iter()
                 .try_for_each(|hidden| hidden.write(f))?;
         }
-        let (not_copied, others): (Vec<_>, Vec<_>) = self
-            .caveats()
+        Caveat::write_all(self.caveats(), f)
+    }
+}
+
+impl Caveat {
+    /// A line for each, and one for everything that is not copied.
+    fn write_all(all: &[Self], f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let (not_copied, others): (Vec<_>, Vec<_>) = all
             .iter()
-            .partition(|caveat| matches!(caveat, Caveat::NotCopied { .. }));
+            .partition(|caveat| matches!(caveat, Self::NotCopied { .. }));
         others
             .iter()
             .try_for_each(|caveat| writeln!(f, "{caveat}"))?;
         let mut names = String::new();
         for caveat in not_copied.iter().take(LISTED) {
-            let Caveat::NotCopied { name, count } = caveat else {
+            let Self::NotCopied { name, count } = caveat else {
                 continue;
             };
             let comma = if names.is_empty() { "" } else { ", " };
@@ -317,6 +313,21 @@ impl fmt::Display for Caveat {
 const COLUMNS: usize = 7;
 
 impl Track {
+    /// One line for each, or for each setup if there are more, in columns.
+    fn write_rows(tracks: &[Self], f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let rows: Vec<_> = tracks.iter().flat_map(Track::rows).collect();
+        let width = |column: usize| rows.iter().map(|row| row[column].chars().count()).max();
+        let widths: [_; COLUMNS] = std::array::from_fn(|column| width(column).unwrap_or(0));
+        for row in &rows {
+            let mut line = String::new();
+            for (cell, width) in row.iter().zip(widths).filter(|&(_, width)| width > 0) {
+                write!(line, "  {cell:width$}")?;
+            }
+            writeln!(f, "{}", line.trim_end())?;
+        }
+        Ok(())
+    }
+
     /// The track's line, and one more for each further setup.
     fn rows(&self) -> Vec<[String; COLUMNS]> {
         let plain = |text: &Option<String>| Plain::shortened(text.as_deref().unwrap_or_default());

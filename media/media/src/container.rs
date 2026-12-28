@@ -4,7 +4,8 @@ use std::ffi::OsStr;
 use std::path::Path;
 use std::time::Duration;
 
-use crate::{Action, Error, ErrorKind, Format, Plan};
+use crate::new_file::NewFile;
+use crate::{Action, Error, ErrorKind, Format};
 
 /// What a new file is to be.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -61,7 +62,7 @@ impl Container {
     pub fn of_new(path: impl AsRef<Path>) -> Result<Self, Error> {
         let path = path.as_ref();
         let container = Self::of_name(path).ok_or(ErrorKind::UnknownName);
-        let container = container.and_then(|to| Plan::check_free(path).map(|()| to));
+        let container = container.and_then(|to| NewFile::check_free(path).map(|()| to));
         container.map_err(|kind| Error::new(Action::Write, path, kind))
     }
 

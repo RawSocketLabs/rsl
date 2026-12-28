@@ -9,10 +9,10 @@ use std::time::Duration;
 use media_isobmff::Code;
 use media_matroska::DocType;
 use media_types::Span;
-use tempfile::Builder;
 
 use crate::exact::Exact;
 use crate::input::Input;
+use crate::new_file::NewFile;
 use crate::origin::{Origin, Reading};
 use crate::output::Output;
 use crate::remux::{FromMp4, Remux, Remuxed};
@@ -274,7 +274,7 @@ impl Plan<Container> {
     /// If there is a file already.
     pub fn named(self, path: impl Into<PathBuf>) -> Result<Plan, Error> {
         let to = path.into();
-        let free = Plan::check_free(&to);
+        let free = NewFile::check_free(&to);
         free.map_err(|kind| Error::new(Action::Write, &to, kind))?;
         let mut result = self.result;
         result.set_path(to.clone());
@@ -589,15 +589,6 @@ impl Plan {
         Plan::new(selection, container)?.named(to)
     }
 
-    /// Whether nothing is at `to`, not even a link that leads nowhere.
-    pub(crate) fn check_free(to: &Path) -> Result<(), ErrorKind> {
-        match to.symlink_metadata() {
-            Ok(_) => Err(ErrorKind::Exists),
-            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
-            Err(error) => Err(error.into()),
-        }
-    }
-
     /// Writes the new file. It appears under its name only once it is complete. Until then it is a hidden file
     /// next to that, which is removed if anything fails, but not if the program is killed.
     ///
@@ -605,37 +596,8 @@ impl Plan {
     /// If there is a file of that name by now, the source was changed since it was opened, or something can't
     /// be read or written. It can be run again then.
     pub fn run(&self) -> Result<(), Error> {
-        let to = &self.to;
-        let writing = |error: io::Error| Error::new(Action::Write, to, error);
-        Self::check_free(to).map_err(|kind| Error::new(Action::Write, to, kind))?;
-
-        let folder = to.parent().filter(|folder| !folder.as_os_str().is_empty());
-        let mut builder = Builder::new();
-        Self::let_others_read(&mut builder);
-        let folder = folder.unwrap_or(Path::new("."));
-        folder.metadata().map_err(writing)?;
-        // The error also names the temporary file, which would puzzle people.
-        let new = builder.tempfile_in(folder);
-        let new = new.map_err(|error| writing(error.kind().into()))?;
-        self.copy(new.as_file(), to)?;
-        match new.persist_noclobber(to) {
-            Ok(_) => Ok(()),
-            Err(failed) if failed.error.kind() == io::ErrorKind::AlreadyExists => {
-                Err(Error::new(Action::Write, to, ErrorKind::Exists))
-            }
-            Err(failed) => Err(writing(failed.error)),
-        }
+        let new = NewFile::at(&self.to)?;
+        self.copy(new.file(), &self.to)?;
+        new.keep()
     }
-
-    /// Temporary files are for their owner alone. This one is to be like any new file.
-    #[cfg(unix)]
-    fn let_others_read(builder: &mut Builder<'_, '_>) {
-        use std::fs::Permissions;
-        use std::os::unix::fs::PermissionsExt;
-
-        builder.permissions(Permissions::from_mode(0o666));
-    }
-
-    #[cfg(not(unix))]
-    fn let_others_read(_: &mut Builder<'_, '_>) {}
 }

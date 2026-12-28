@@ -97,6 +97,7 @@ mod language;
 mod look;
 mod matroska;
 mod mp4;
+mod new_file;
 mod note;
 mod origin;
 mod output;
