@@ -1,5 +1,5 @@
 //! Linux packet observation commands. No live-frame test mode, attachment
-//! replacement, legacy qdisc changes or updates to caller-owned sockets.
+//! replacement or updates to caller-owned sockets.
 
 use std::io;
 use std::mem::size_of_val;

@@ -72,6 +72,8 @@ and [cgroup](../examples/latency/kernel/src/bin/groups.rs) programs show each of
 | Data that sockets send or receive | `sk_msg`, `sk_skb_verdict`, `sk_skb_stream_parser`, `sk_skb_stream_verdict` | `Hook::SocketMap`. Attach first, then add the sockets |
 | Packets in the netfilter path | `netfilter` | `Hook::Netfilter` |
 | Packets of a container's netkit device | `netkit_primary`, `netkit_peer` | `Hook::Netkit` |
+| Packets on a kernel without TCX, or with a traffic control action | `tc`, `tc_action` | [`Traffic`](#attach-without-a-kernel-link) |
+| Packets of a route | `lwt_in`, `lwt_out`, `lwt_xmit`, `lwt_seg6local` | [`Route`](#attach-to-a-route) |
 | Calls such as `connect`, `bind` and `setsockopt` | `cgroup_connect4`, `cgroup_bind6`, `cgroup_setsockopt` and others | `Hook::Cgroup` |
 
 On TCX, `TCX_PASS` ends the chain. `TCX_NEXT` lets the next observer
@@ -195,8 +197,65 @@ called `load`, call `attach` on the verified program instead of
 The [generated API](bindings.md) follows the same ownership rules.
 For example, `Targets { device: (index, XdpMode::Generic), receive: local }`
 gives `Links` in which `device` is a link and `receive` is a UDP socket.
-The API does not set up a qdisc, replace an existing XDP attachment or
-choose a network namespace.
+The API does not replace an existing XDP attachment or choose a network
+namespace.
+
+## Attach without a kernel link
+
+Before Linux 6.6 there is no TCX. Classic traffic control takes the same
+kind of program with `#[tc]`, and an action with `#[tc_action]`:
+
+```rust,no_run
+use std::num::{NonZeroU16, NonZeroU32};
+use rsl_ebpf::loader::Object;
+use rsl_ebpf::program::{ProgramError, Traffic, TrafficLink};
+
+fn watch(object: &mut Object, eth0: NonZeroU32) -> Result<TrafficLink, ProgramError> {
+    let program = object.program_mut("classify").expect("in this object");
+    program.load()?;
+    let first = NonZeroU16::MIN;
+    Traffic::ingress(eth0).priority(first).attach(program.fd()?)
+}
+```
+
+RSL adds the `clsact` queueing discipline if the interface has none, and
+leaves it there. A filter that accepts or drops a packet hides it from all
+filters with a higher priority value. `ctx.next()` lets the filter with the next priority decide.
+In an action it ends the classification instead.
+
+Linux knows no owner for these programs. `TrafficLink` removes its filter
+when you drop it, but a process that is killed leaves the filter behind.
+Remove it with `tc filter del`. If another tool has replaced the
+filter in the meantime, RSL leaves the new one alone.
+
+## Attach to a route
+
+`Route` adds a route whose packets go through your programs. The kind of each
+program decides where it runs:
+
+```rust,no_run
+use std::net::Ipv4Addr;
+use std::num::NonZeroU32;
+use rsl_ebpf::program::{ProgramError, ProgramFd, Route, RouteLink};
+
+fn tunnel(
+    count: &ProgramFd,
+    encapsulate: &ProgramFd,
+    eth0: NonZeroU32,
+) -> Result<RouteLink, ProgramError> {
+    Route::new(Ipv4Addr::new(10, 1, 0, 0), 16, eth0)
+        .via(Ipv4Addr::new(192, 0, 2, 1))
+        .headroom(20)
+        .attach(&[count, encapsulate])
+}
+```
+
+A `lwt_seg6local` program makes the address of an IPv6 route a segment, for
+packets with a segment routing header. The route lives as long as
+`RouteLink`, with the same limits as above. Remove a forgotten one with
+`ip route del`. The [programs](../examples/latency/kernel/src/bin/netlink.rs)
+and the [host side](../examples/guest/netlink.rs) of the guest test use every
+kind.
 
 ## Check driver mode
 

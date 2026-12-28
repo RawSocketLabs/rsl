@@ -14,6 +14,7 @@ use crate::uapi::AttachType;
 
 pub(crate) mod batch;
 pub(crate) mod link;
+pub(crate) mod netlink;
 pub(crate) mod packet;
 pub(crate) mod query;
 pub(crate) mod types;

@@ -27,10 +27,14 @@ mod options;
 pub use options::{Anchor, AttachOptions, CgroupOrder, Position, Walk};
 mod packet;
 pub use packet::{PacketRun, UdpFilter, XdpMode};
+mod route;
+pub use route::{Route, RouteLink};
 mod sampling;
 mod structure;
 pub use sampling::{Counter, SampleMode, SampleScope, Sampling};
 pub use structure::{Registration, StructOps};
+mod traffic;
+pub use traffic::{Traffic, TrafficLink};
 mod userspace;
 pub use userspace::{Probe, ProbeFile, ProbeScope, Usdt};
 

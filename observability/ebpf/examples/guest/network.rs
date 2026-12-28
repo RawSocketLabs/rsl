@@ -74,8 +74,8 @@ pub(super) fn run() -> Result<()> {
     veth(&mut app)
 }
 
-/// Programs that a test run proves. Traffic control and routes attach over
-/// netlink, and the entries of a device or CPU map over the map.
+/// Programs that a test run proves. `netlink.rs` attaches those for traffic
+/// control and routes. The entries of a device or CPU map attach over the map.
 fn results(app: &mut App) -> Result<()> {
     let frame = synthetic();
     for (name, slot, value, verdict) in [

@@ -336,11 +336,12 @@ families! {
     netkit_peer => family("netkit/peer", "Netkit").without("read the packet through it").decides("ctx.pass()");
 
     /// Classify packets of a traffic control qdisc in direct-action mode. Return a
-    /// `Verdict<Classifier>`. Prefer [`macro@tcx_ingress`] and
+    /// `Verdict<Classifier>`. `program::Traffic` attaches it. Prefer [`macro@tcx_ingress`] and
     /// [`macro@tcx_egress`], which have links.
     tc => family("tc", "Classifier").without("read the packet through it").decides("ctx.pass()");
 
     /// Run as a traffic control action. Return a `Verdict<Action>`.
+    /// `program::Traffic` attaches it.
     tc_action => family("action", "Action").without("read the packet through it").decides("ctx.pass()");
 
     /// Run at a netfilter hook that the host selects. The parameters are the
@@ -349,17 +350,19 @@ families! {
     netfilter => family("netfilter", "Netfilter").slots(0, 2).decides("ctx.pass()");
 
     /// Run on packets that arrive through a route. Return a `Verdict<RouteReceive>`.
+    /// `program::Route` attaches it.
     lwt_in => family("lwt_in", "RouteReceive").without("read the packet through it").decides("ctx.pass()");
 
     /// Run on packets that leave through a route. Return a `Verdict<Route>`.
+    /// `program::Route` attaches it.
     lwt_out => family("lwt_out", "Route").without("read the packet through it").decides("ctx.pass()");
 
     /// Run on packets that a route is about to transmit. Return a
-    /// `Verdict<RouteTransmit>`.
+    /// `Verdict<RouteTransmit>`. `program::Route` attaches it.
     lwt_xmit => family("lwt_xmit", "RouteTransmit").without("read the packet through it").decides("ctx.pass()");
 
     /// Run as the action of an IPv6 segment routing endpoint. Return a
-    /// `Verdict<Route>`.
+    /// `Verdict<Route>`. `program::Route` attaches it.
     lwt_seg6local => family("lwt_seg6local", "Route").without("read the packet through it").decides("ctx.pass()");
 
     /// Run on packets delivered to a cgroup's sockets. Return a `Verdict<CgroupIngress>`.

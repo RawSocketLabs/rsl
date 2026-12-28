@@ -87,7 +87,7 @@ pub enum Place {
     /// A structure of kernel callbacks.
     Callback,
 
-    /// A qdisc, action or route that is configured over netlink.
+    /// Traffic control or a route, both of which are configured over netlink.
     Netlink,
 
     /// Nothing. A process or another program runs it.

@@ -23,6 +23,8 @@ mod kernel;
 mod ledger;
 mod maps;
 #[cfg(target_arch = "x86_64")]
+mod netlink;
+#[cfg(target_arch = "x86_64")]
 mod network;
 mod objects;
 mod packets;
@@ -144,6 +146,7 @@ fn run() -> Result<()> {
         ("/token.o", tokens::run),
         ("/jumps.o", jumps::run),
         ("/recent.o", recent::run),
+        ("/netlink.o", netlink::run),
     ] {
         if Path::new(object).try_exists()? {
             run()?;
@@ -186,6 +189,13 @@ fn run() -> Result<()> {
     Ok(())
 }
 
+/// Turn the guest off.
+fn stop() {
+    // SAFETY: The runner starts this init in its own VM and waits for it
+    // to exit. No command arguments or pointers are read by poweroff.
+    unsafe { libc::reboot(libc::RB_POWER_OFF) };
+}
+
 fn main() -> Result<()> {
     #[cfg(target_arch = "x86_64")]
     if std::env::args().nth(1).as_deref() == Some(tokens::CONTAINER) {
@@ -194,15 +204,18 @@ fn main() -> Result<()> {
     if std::process::id() != 1 || std::env::var("RSL_EBPF_GUEST").as_deref() != Ok("1") {
         return Err("this init runs only in the RSL eBPF guest".into());
     }
+    // Otherwise the kernel's own report about a dead init hides the message.
+    std::panic::set_hook(Box::new(|panic| {
+        let _ = writeln!(io::stdout().lock(), "\nRSL_EBPF_FAIL {panic}");
+        stop();
+    }));
+
     // A child may leave its last line unterminated. Keep the result on
     // its own line even after an error or a partial write.
     match run() {
         Ok(()) => writeln!(io::stdout().lock(), "\nRSL_EBPF_PASS")?,
         Err(error) => writeln!(io::stdout().lock(), "\nRSL_EBPF_FAIL {error:?}")?,
     }
-
-    // SAFETY: The runner starts this init in its own VM and waits for it
-    // to exit. No command arguments or pointers are read by poweroff.
-    unsafe { libc::reboot(libc::RB_POWER_OFF) };
+    stop();
     Err(io::Error::last_os_error().into())
 }

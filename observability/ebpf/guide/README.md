@@ -111,6 +111,7 @@ to [your first observer](first-program.md).
 | Loading in a container with a token | `uv run --no-project python observability/ebpf/guest.py --tokens` |
 | The instruction set or a long `match` | `uv run --no-project python observability/ebpf/guest.py --jumps` |
 | The newest events of a ring that is overwritten | `uv run --no-project python observability/ebpf/guest.py --recent` |
+| Classic traffic control and programs on routes | `uv run --no-project python observability/ebpf/guest.py --netlink` |
 | Driver-mode XDP | [Run the TAP test](packets.md#check-driver-mode) |
 | Event accounting | `uv run --no-project python observability/ebpf/guest.py --observer-only` |
 | Verifier, loading, pinning or restart behavior | [Full guest tests](../README.md#linux-integration-tests) |

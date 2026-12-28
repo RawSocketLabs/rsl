@@ -24,6 +24,7 @@ not proven yet.
 | `Token::create`, `Prepared::token` | Load with the permissions of a BPF file system, in a user namespace | The object keeps the token for programs and maps that come later. Linux ignores it for what it does not permit. |
 | `Program::load`, `test_run` | Verify an unattached packet entry and run it once with synthetic input | The caller supplies the output buffer. Map changes persist. |
 | `UdpFilter::attach` | Create a fresh UDP socket, attach a verified filter, then bind | The socket owns the attachment. Its last close releases the filter. |
+| `Traffic::attach`, `Route::attach` | Ask the routing socket of Linux for a filter or a route, which have no kernel link | `TrafficLink` and `RouteLink` remove it on drop, in the namespace of the attachment, and leave anything else in its place alone. A killed process leaves it behind. |
 
 `Hook::install` combines `Hook::load` and `Hook::attach` for one entry.
 `UdpFilter::install` combines `Program::load` and `UdpFilter::attach`.
@@ -199,13 +200,14 @@ Some kinds have no kernel link.
 | `lirc_mode2` | `ProgramFd::attach_infrared` | `--functions` |
 | `syscall` | `ProgramFd::run` | `--functions` |
 | `struct_ops` | `Object::struct_ops`, then `StructOps::attach` for a link. `Object::register` where the kernel refuses links | `--struct-ops` |
-| `tc`, `action`, `lwt_in`, `lwt_out`, `lwt_xmit` | `ProgramFd::test_run`. Configure the qdisc, action or route with other tools and a pinned program | `--network` |
+| `tc`, `action` | `Traffic::attach` for a `TrafficLink`, or `ProgramFd::test_run` | `--netlink`, `--network` |
+| `lwt_in`, `lwt_out`, `lwt_xmit`, `lwt_seg6local` | `Route::attach` for a `RouteLink`. `ProgramFd::test_run`, except for the last | `--netlink`, `--network` |
 
 **Loaded or parsed, but not yet proven by a run.**
 
-- `xdp/devmap`, `xdp/cpumap`, `lwt_seg6local` and `sk_reuseport/migrate`
-  pass the verifier in the guest. No test makes the kernel redirect a packet
-  to the first three or move a connection to a new listener.
+- `xdp/devmap`, `xdp/cpumap` and `sk_reuseport/migrate` pass the verifier in
+  the guest. No test makes the kernel redirect a packet to the first two or
+  move a connection to a new listener.
 - `XdpMode::Hardware` has no test, because it needs a network card for it.
 
 Tracefs is read under `/sys/kernel/tracing` with a debugfs fallback. The
