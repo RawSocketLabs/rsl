@@ -4,12 +4,15 @@
 #[cfg(target_arch = "x86_64")]
 mod arenas;
 mod arguments;
+#[cfg(target_arch = "x86_64")]
 mod attached;
 #[cfg(target_arch = "x86_64")]
 mod batches;
 mod contracts;
 #[cfg(target_arch = "x86_64")]
 mod dynptrs;
+#[cfg(target_arch = "x86_64")]
+mod extensions;
 #[cfg(target_arch = "x86_64")]
 mod functions;
 #[cfg(target_arch = "x86_64")]
@@ -176,6 +179,7 @@ fn run() -> Result<()> {
         ("/resources.o", resources::run),
         ("/schedulers.o", schedulers::run),
         ("/attached.o", attached::run),
+        ("/extensions.o", extensions::run),
     ] {
         if Path::new(object).try_exists()? {
             run()?;

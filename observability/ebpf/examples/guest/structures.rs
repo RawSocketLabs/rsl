@@ -373,17 +373,36 @@ fn ordered(app: &mut App, btf: &Btf<'_>) -> Result<()> {
     Ok(())
 }
 
-fn queue(app: &mut App, btf: &Btf<'_>, device: u32) -> Result<()> {
-    const ADD: u16 = 36;
-    const REMOVE: u16 = 37;
-    const KIND: u16 = 1;
-    let link = attach(app, "HOLE", btf)?;
+/// A packet queue that an interface uses.
+pub(super) struct Queue {
+    /// A `struct tcmsg` and the name of the queue's kind.
+    body: Vec<u8>,
+}
 
-    // A struct tcmsg: family, interface, handle, parent and one more number.
-    let root = [0, device, 1 << 16, u32::MAX, 0];
-    let mut body: Vec<u8> = root.into_iter().flat_map(u32::to_ne_bytes).collect();
-    body.extend(attribute(KIND, b"rsl_hole\0"));
-    routing(ADD, NEW, &body).map_err(|error| format!("adding the queue: {error}"))?;
+impl Queue {
+    /// Give the interface a queue of a kind, whose name ends with a zero.
+    pub(super) fn add(device: u32, kind: &[u8]) -> Result<Self> {
+        const ADD: u16 = 36;
+        const KIND: u16 = 1;
+
+        // Family, interface, handle, parent and one more number.
+        let root = [0, device, 1 << 16, u32::MAX, 0];
+        let mut body: Vec<u8> = root.into_iter().flat_map(u32::to_ne_bytes).collect();
+        body.extend(attribute(KIND, kind));
+        routing(ADD, NEW, &body).map_err(|error| format!("adding the queue: {error}"))?;
+        Ok(Self { body })
+    }
+
+    pub(super) fn remove(self) -> Result<()> {
+        const REMOVE: u16 = 37;
+        routing(REMOVE, 0, &self.body)
+            .map_err(|error| format!("removing the queue: {error}").into())
+    }
+}
+
+fn queue(app: &mut App, btf: &Btf<'_>, device: u32) -> Result<()> {
+    let link = attach(app, "HOLE", btf)?;
+    let queue = Queue::add(device, b"rsl_hole\0")?;
     app.noted("prepare", 9, 1, 1)?;
     let socket = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0))?;
     socket.set_read_timeout(Some(Duration::from_millis(50)))?;
@@ -392,7 +411,7 @@ fn queue(app: &mut App, btf: &Btf<'_>, device: u32) -> Result<()> {
 
     // Ethernet, IPv4 and UDP headers before the data.
     app.noted("refuse", 8, 1, 14 + 20 + 8 + 5)?;
-    routing(REMOVE, 0, &body).map_err(|error| format!("removing the queue: {error}"))?;
+    queue.remove()?;
     wait("the end of the queue", || Ok(app.notes.count(10)? == 1))?;
     socket.send_to(b"hello", socket.local_addr()?)?;
     assert_eq!(socket.recv(&mut [0; 8])?, 5);
@@ -401,29 +420,28 @@ fn queue(app: &mut App, btf: &Btf<'_>, device: u32) -> Result<()> {
     Ok(())
 }
 
-fn ring(app: &mut App, btf: &Btf<'_>) -> Result<()> {
+/// Make an io_uring whose loop a program may take over, for four requests.
+pub(super) fn new_ring(flags: u32) -> Result<OwnedFd> {
     const FLAGS: usize = 2;
     const SINGLE_ISSUER: u32 = 1 << 12;
     const DEFER_TASKRUN: u32 = 1 << 13;
-    const GET_EVENTS: u32 = 1;
     let mut settings = [0u32; 30];
-    settings[FLAGS] = SINGLE_ISSUER | DEFER_TASKRUN;
+    settings[FLAGS] = SINGLE_ISSUER | DEFER_TASKRUN | flags;
 
     // SAFETY: The settings have the size of struct io_uring_params. The
     // result is a new descriptor.
-    let ring = unsafe {
+    unsafe {
         let fd = libc::syscall(libc::SYS_io_uring_setup, 4, settings.as_mut_ptr());
         if fd < 0 {
             return Err(io::Error::last_os_error().into());
         }
-        OwnedFd::from_raw_fd(i32::try_from(fd)?)
-    };
+        Ok(OwnedFd::from_raw_fd(i32::try_from(fd)?))
+    }
+}
 
-    // Descriptor zero is the console, which is no ring.
-    let wrong = app.object.struct_ops("LOOP", btf)?;
-    assert!(wrong.attach().is_err());
-    set(app, "LOOP", "ring_fd", ring.as_raw_fd().into())?;
-    let link = attach(app, "LOOP", btf)?;
+/// Wait for results, which runs the ring's loop.
+pub(super) fn enter(ring: &OwnedFd) -> Result<()> {
+    const GET_EVENTS: u32 = 1;
 
     // SAFETY: Without a signal mask, this takes only numbers.
     let status = unsafe {
@@ -434,6 +452,18 @@ fn ring(app: &mut App, btf: &Btf<'_>) -> Result<()> {
     if status < 0 {
         return Err(format!("entering the ring: {}", io::Error::last_os_error()).into());
     }
+    Ok(())
+}
+
+fn ring(app: &mut App, btf: &Btf<'_>) -> Result<()> {
+    let ring = new_ring(0)?;
+
+    // Descriptor zero is the console, which is no ring.
+    let wrong = app.object.struct_ops("LOOP", btf)?;
+    assert!(wrong.attach().is_err());
+    set(app, "LOOP", "ring_fd", ring.as_raw_fd().into())?;
+    let link = attach(app, "LOOP", btf)?;
+    enter(&ring)?;
     app.noted("step", 11, 2, 0)?;
     drop(link);
     writeln!(io::stdout(), "io_uring loop")?;
@@ -448,64 +478,91 @@ pub(super) fn set(app: &mut App, name: &str, member: &str, value: i128) -> Resul
     Ok(())
 }
 
-/// Make an input device with 4 bytes of data, and send it a report.
+const PRODUCT: u32 = 0x5678;
+
+/// An input device that this process plays.
+pub(super) struct Input {
+    /// Where the kernel's requests come from and the reports go to.
+    pub control: File,
+
+    /// The kernel's number of the device.
+    pub number: u32,
+}
+
+impl Input {
+    /// Make a device with reports of 4 bytes: one to read, one to write and
+    /// one with settings. There is none without the module `uhid`.
+    pub(super) fn new() -> Result<Option<Self>> {
+        const CREATE: u32 = 11;
+        const DESCRIPTION: [u8; 29] = [
+            0x06, 0x00, 0xff, 0x09, 0x01, 0xa1, 0x01, 0x15, 0x00, 0x26, 0xff, 0x00, 0x75, 0x08,
+            0x95, 0x04, 0x09, 0x01, 0x81, 0x02, 0x09, 0x01, 0x91, 0x02, 0x09, 0x01, 0xb1, 0x02,
+            0xc0,
+        ];
+        const DEVICES: &str = "/sys/bus/hid/devices";
+        if !Path::new("/sys/module/uhid").try_exists()? {
+            writeln!(io::stdout(), "not tested without uhid: HID")?;
+            return Ok(None);
+        }
+
+        // SAFETY: The path is terminated and the device number belongs to uhid.
+        let status = unsafe {
+            let device = libc::makedev(10, 239);
+            libc::mknod(c"/uhid".as_ptr(), libc::S_IFCHR | 0o600, device)
+        };
+        if status != 0 && !Path::new("/uhid").try_exists()? {
+            return Err("making /uhid failed".into());
+        }
+        let mut control = File::options().read(true).write(true).open("/uhid")?;
+
+        // Name, path and serial number, then the sizes, bus, IDs and description.
+        let mut create = CREATE.to_ne_bytes().to_vec();
+        create.extend(b"rsl");
+        create.resize(4 + 128 + 64 + 64, 0);
+        create.extend(u16::try_from(DESCRIPTION.len())?.to_ne_bytes());
+        create.extend(3u16.to_ne_bytes());
+        create.extend(
+            [0x1234, PRODUCT, 0, 0]
+                .into_iter()
+                .flat_map(u32::to_ne_bytes),
+        );
+        create.extend(DESCRIPTION);
+        control.write_all(&create)?;
+        let mut number = None;
+        wait("the input device", || {
+            let entry = fs::read_dir(DEVICES)?.next().transpose()?;
+            number = entry
+                .and_then(|entry| entry.file_name().into_string().ok())
+                .filter(|name| Path::new(DEVICES).join(name).join("driver").exists())
+                .and_then(|name| u32::from_str_radix(name.rsplit('.').next()?, 16).ok());
+            Ok(number.is_some())
+        })?;
+        let number = number.ok_or("no device")?;
+        Ok(Some(Self { control, number }))
+    }
+
+    /// Send a report from the device to the kernel.
+    pub(super) fn report(&mut self, data: [u8; 4]) -> io::Result<()> {
+        const INPUT: u32 = 12;
+        let mut input = INPUT.to_ne_bytes().to_vec();
+        input.extend(4u16.to_ne_bytes());
+        input.extend(data);
+        self.control.write_all(&input)
+    }
+}
+
 fn device(app: &mut App, btf: &Btf<'_>) -> Result<()> {
-    const CREATE: u32 = 11;
-    const INPUT: u32 = 12;
-    const PRODUCT: u32 = 0x5678;
-    const DESCRIPTION: [u8; 21] = [
-        0x06, 0x00, 0xff, 0x09, 0x01, 0xa1, 0x01, 0x15, 0x00, 0x26, 0xff, 0x00, 0x75, 0x08, 0x95,
-        0x04, 0x09, 0x01, 0x81, 0x02, 0xc0,
-    ];
-    const DEVICES: &str = "/sys/bus/hid/devices";
-    if !Path::new("/sys/module/uhid").try_exists()? {
-        writeln!(io::stdout(), "not tested without uhid: HID")?;
+    let Some(mut input) = Input::new()? else {
         return Ok(());
-    }
-
-    // SAFETY: The path is terminated and the device number belongs to uhid.
-    let status = unsafe {
-        let device = libc::makedev(10, 239);
-        libc::mknod(c"/uhid".as_ptr(), libc::S_IFCHR | 0o600, device)
     };
-    if status != 0 {
-        return Err(io::Error::last_os_error().into());
-    }
-    let mut control = File::options().read(true).write(true).open("/uhid")?;
-
-    // Name, path and serial number, then the sizes, bus, IDs and description.
-    let mut create = CREATE.to_ne_bytes().to_vec();
-    create.extend(b"rsl");
-    create.resize(4 + 128 + 64 + 64, 0);
-    create.extend(u16::try_from(DESCRIPTION.len())?.to_ne_bytes());
-    create.extend(3u16.to_ne_bytes());
-    create.extend(
-        [0x1234, PRODUCT, 0, 0]
-            .into_iter()
-            .flat_map(u32::to_ne_bytes),
-    );
-    create.extend(DESCRIPTION);
-    control.write_all(&create)?;
-    let mut number = None;
-    wait("the input device", || {
-        let entry = fs::read_dir(DEVICES)?.next().transpose()?;
-        number = entry
-            .and_then(|entry| entry.file_name().into_string().ok())
-            .filter(|name| Path::new(DEVICES).join(name).join("driver").exists())
-            .and_then(|name| i128::from_str_radix(name.rsplit('.').next()?, 16).ok());
-        Ok(number.is_some())
-    })?;
-    set(app, "DEVICE", "hid_id", number.ok_or("no device")?)?;
+    set(app, "DEVICE", "hid_id", input.number.into())?;
     let link = attach(app, "DEVICE", btf)?;
     wait("the new description", || Ok(app.notes.count(13)? > 0))?;
     assert_eq!(app.notes.value(13)?, u64::from(PRODUCT));
 
     // Attaching connects the device again, which takes a moment.
-    let mut input = INPUT.to_ne_bytes().to_vec();
-    input.extend(4u16.to_ne_bytes());
-    input.extend([1, 2, 3, 4]);
     wait("the report", || {
-        control.write_all(&input)?;
+        input.report([1, 2, 3, 4])?;
         Ok(app.notes.count(12)? > 0)
     })?;
     assert_eq!(app.notes.value(12)?, 0x0102_0304);
