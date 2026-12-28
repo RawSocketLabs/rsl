@@ -5,13 +5,13 @@ use alloc::vec::Vec;
 use crate::WriteError;
 
 /// Samples are plain numbers (`WAVE_FORMAT_PCM`).
-const PCM: u16 = 1;
+pub(crate) const PCM: u16 = 1;
 
 /// The longer header is used, which says further on what samples are.
-const EXTENSIBLE: u16 = 0xFFFE;
+pub(crate) const EXTENSIBLE: u16 = 0xFFFE;
 
 /// What the GUID of an old format tag ends with. The tag comes first (`KSDATAFORMAT_SUBTYPE_PCM`).
-const TAG_GUID: [u8; 14] = [
+pub(crate) const TAG_GUID: [u8; 14] = [
     0x00, 0x00, 0x00, 0x00, 0x10, 0x00, 0x80, 0x00, 0x00, 0xAA, 0x00, 0x38, 0x9B, 0x71,
 ];
 

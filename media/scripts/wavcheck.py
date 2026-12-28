@@ -1,11 +1,14 @@
 #!/usr/bin/env python3
 """Check media-wav against ffmpeg.
 
-wavcheck.py <folder>
+wavcheck.py <folder> [WAV file...]
 
 Makes noise of one to eight channels and several sample sizes in the folder, and has the crate put it into WAV
 files. ffprobe has to say of each what it is, and ffmpeg has to find the same samples in it. One file is over
 4 GiB: for a few seconds the folder needs 5 GB, or 9 where files can not have holes.
+
+Then ffmpeg makes WAV files, and the crate has to find the samples of each where ffprobe does, and those of any
+other files given.
 """
 
 from concurrent.futures import ThreadPoolExecutor
@@ -104,13 +107,68 @@ def check_long(folder, encoder):
         wav.unlink(missing_ok=True)
 
 
+def make(folder, codec, channels, rf64, is_piped):
+    """A file that ffmpeg makes of a tone, by itself or through a pipe."""
+    wav = folder / f"{codec}-{channels}-{rf64}{'-pipe' if is_piped else ''}.wav"
+    tone = f"sine=r=44100:d=0.31,aformat=channel_layouts={SPEAKERS[channels][0]}"
+    command = ["ffmpeg", "-v", "error", "-y", "-f", "lavfi", "-i", tone, "-c:a", codec]
+    command += ["-metadata", "title=odd", "-rf64", rf64, "-f", "wav"]
+    if is_piped:
+        wav.write_bytes(run([*command, "-"]))
+    else:
+        run([*command, wav])
+    return wav
+
+
+def check_read(wav, reader):
+    """What the crate finds in a file and ffprobe does not, if anything."""
+    command = ["ffprobe", "-v", "error", "-select_streams", "a:0", "-of", "json", "-show_entries"]
+    entries = "stream=codec_tag,sample_rate,channels,bits_per_sample:packet=pos,size"
+    found = json.loads(run([*command, entries, wav]))
+    stream, packets = found["streams"][0], found["packets"]
+    lines = run([reader, wav]).decode().splitlines()
+    said = next(line for line in lines if line.startswith("fmt "))
+    place = next(line for line in lines if line.startswith("data ")).split()[1].strip(",")
+    start, end = map(int, place.split(".."))
+    codec = int(stream["codec_tag"], 16)
+    expected = f"fmt codec {codec}, {stream['channels']} channels, {stream['sample_rate']} Hz"
+    if not said.startswith(expected):
+        return f"{wav.name}: {said}, not {expected}"
+    if not packets:
+        return f"{wav.name}: ffprobe finds no samples" if start != end else None
+    if start != int(packets[0]["pos"]):
+        return f"{wav.name}: the samples start at {start}, not {packets[0]['pos']}"
+    # ffmpeg leaves out what is not a whole packet at the end.
+    last = packets[-1]
+    left = end - int(last["pos"]) - int(last["size"])
+    if not 0 <= left < max(int(packet["size"]) for packet in packets):
+        return f"{wav.name}: {left} bytes are left over"
+    align = stream["channels"] * stream["bits_per_sample"] // 8
+    if codec in (1, 3, 6, 7) and left >= align:
+        return f"{wav.name}: {left} bytes are left over"
+    return None
+
+
 def main():
     folder = Path(sys.argv[1])
+    others = [Path(path) for path in sys.argv[2:]]
     folder.mkdir(parents=True, exist_ok=True)
     build = ["cargo", "build", "--quiet", "--release", "--manifest-path", ROOT / "Cargo.toml"]
-    build += ["--target-dir", ROOT / "target", "-p", "media-wav", "--example", "pcm_to_wav"]
+    build += ["--target-dir", ROOT / "target", "-p", "media-wav", "--examples"]
     subprocess.run(build, check=True)
     encoder = ROOT / "target/release/examples/pcm_to_wav"
+    reader = ROOT / "target/release/examples/list_wav"
+    codecs = "pcm_u8 pcm_s16le pcm_s24le pcm_s32le pcm_f32le pcm_f64le pcm_alaw pcm_mulaw adpcm_ms adpcm_ima_wav"
+    made = [
+        (codec, channels, rf64, is_piped)
+        for codec in codecs.split()
+        for channels in (1, 2, 6)
+        if channels < 6 or codec.startswith("pcm")
+        for rf64 in ("never", "always")
+        for is_piped in (False, True)
+        # ffmpeg itself finds no samples in an RF64 file that it wrote into a pipe.
+        if not (is_piped and rf64 == "always")
+    ]
     kinds = [
         (channels, bits, count)
         for channels in SPEAKERS
@@ -121,6 +179,8 @@ def main():
         long = pool.submit(check_long, folder, encoder)
         results = list(pool.map(lambda kind: check(folder, encoder, *kind), kinds))
         results.append(long.result())
+        wavs = [*pool.map(lambda kind: make(folder, *kind), made), *others]
+        results += pool.map(lambda wav: check_read(wav, reader), wavs)
     problems = [problem for problem in results if problem]
     print("\n".join(problems + [f"{len(results) - len(problems)} of {len(results)} files are right"]))
     sys.exit(bool(problems))

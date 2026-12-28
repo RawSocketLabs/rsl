@@ -2344,6 +2344,7 @@ version = "0.1.0"
 name = "media-wav"
 version = "0.1.0"
 dependencies = [
+ "media-types",
  "proptest",
 ]
 

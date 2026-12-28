@@ -50,8 +50,8 @@ no cross-repo version pinning to keep in sync.
   itself.
 - **`media-isobmff`** (`media/containers/isobmff`) — reads MP4 and MOV tracks and packets with their
   byte offsets, from whole and fragmented files, and copies them into new files, doing no I/O itself.
-- **`media-wav`** (`media/containers/wav`) — writes WAV files of any length, with samples of 1 to 32 bits,
-  doing no I/O itself.
+- **`media-wav`** (`media/containers/wav`) — reads WAV files, also those that are wrong about their size, and writes
+  them at any length with samples of 1 to 32 bits, doing no I/O itself.
 - **`media-flac`** (`media/codecs/flac`) — decodes and encodes FLAC, one frame at a time, doing no I/O
   itself.
 - **`devices/*`** — pure-Rust device drivers with their simulators, parity oracles and shared

@@ -24,9 +24,11 @@ tracks of FLAC or PCM to WAV.
   the first byte of it, and gives a `Plan`: how the file starts, and which bytes of the source follow.
   With `Index::fragmented` they go into fragments, each of them final once the next one starts (`moof.rs`,
   and `part.rs` for one track's share). `NewTrack` describes a track from some other kind of file.
-- `containers/wav/` (`media-wav`) — writes WAV, and RF64 where a file is too long for that. A `Layout` is told
-  how many samples there will be, so it gives a header that holds from the first byte on, and makes the bytes
-  of samples that come one slice for each channel. It does not read WAV yet.
+- `containers/wav/` (`media-wav`) — reads WAV, RF64 and BW64, and writes WAV, or RF64 where a file is too long for
+  that. Its `Reader` tells what the samples are and where, and never asks for them. Sizes in WAV files are often
+  wrong, so `reader.rs` holds all rules for what is meant, and says of each file how its size goes with
+  what is there (`DataLength`). A `Layout` is told how many samples there will be, so it gives a header that
+  holds from the first byte on, and makes the bytes of samples that come one slice for each channel.
 - `codecs/flac/` (`media-flac`) — decodes and encodes FLAC (RFC 9639). A `Decoder` turns one frame into a `Block` of
   samples, either from a packet that has to be all of it or from the start of a stream. `Setup` reads what
   comes before the frames in a file, which Matroska's description of a track is too, and MP4's once `fLaC`
@@ -68,7 +70,8 @@ tracks of FLAC or PCM to WAV.
 - `Track` and `Packet` will gain fields, so they are `#[non_exhaustive]` with a `new`. `Edit` and
   `Packing` stay closed, so that a new variant makes every reader and writer handle it.
 - **A container reader does no I/O.** It says which bytes it needs, always from the start of the
-  element it is reading, and works from any window that holds them. A fault that loses the place in
+  element it is reading (WAV's keeps the head of a chunk and asks for the rest alone), and works from any window
+  that holds them. A fault that loses the place in
   the file is a final error. One that spoils a single value, track or block is reported, and
   reading goes on.
 - **A writer refuses what it can't store exactly**, and says why. It never rounds a time or drops
@@ -103,9 +106,10 @@ tracks of FLAC or PCM to WAV.
 the code under test.
 
 `containers/*/tests/it` build their files byte by byte. Their drivers hand every file over whole, in
-exactly the pieces asked for, and as a pipe, and expect the same events from each. Matroska's `copy.rs`
+exactly the pieces asked for, and as a pipe (which WAV's does not read), and expect the same events from each. Matroska's `copy.rs`
 walks the elements of written files with code of its own, not the crate's, and `index.rs` expects an `Index`
-to make the same Clusters as a `Writer`. The headers that `wav` writes are compared with bytes put down by hand.
+to make the same Clusters as a `Writer`. The headers that `wav` writes are compared with bytes put down by hand. Its `reading.rs`
+has files of many GiB that are only a few bytes and a length.
 
 `codecs/flac/tests/it` has the RFC's example files, clips that ffmpeg made, whose MD5 says what they have to
 decode to, and frames that `build.rs` writes bit by bit with checksums of its own. `random.rs` is an encoder
@@ -126,7 +130,7 @@ reader and the writer on real files, with ffmpeg (NVENC), mkvmerge and mkvproped
 ```sh
 media/scripts/corpus.sh "$TMPDIR/clips"        # build the clips and their dumps
 media/scripts/flaccheck.py "$TMPDIR/flac"      # what media-flac decodes must be what ffmpeg does, and the other way round
-media/scripts/wavcheck.py "$TMPDIR/wav"        # what ffmpeg reads of media-wav's files must be what went in
+media/scripts/wavcheck.py "$TMPDIR/wav"        # ffmpeg must read what media-wav wrote, and media-wav find what ffmpeg does
 media/scripts/crosscheck.py "$TMPDIR/clips"    # ffprobe, dump, readers, copies and rmedia must agree
 media/scripts/cutcheck.py "$TMPDIR/clips"      # what ffmpeg decodes of a cut must be what it does of the source
 media/scripts/cutcheck_matroska.py "$TMPDIR/clips"    # the same for Matroska and WebM
