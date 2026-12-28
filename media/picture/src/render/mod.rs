@@ -15,6 +15,10 @@ use crate::{Color, Edges, Error, Format, Frame, Layout, Picture, Range, Sample, 
 #[derive(Clone, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct Rendering {
+    /// What is left out at the edges first, as the picture is stored. It may start or end anywhere, also between two
+    /// samples that share one of color.
+    pub hidden: Edges,
+
     /// How many samples a row has in the end, when the picture is turned.
     pub width: u32,
 
@@ -62,6 +66,12 @@ impl Rendering {
     #[must_use]
     pub const fn new(width: u32, height: u32) -> Self {
         Self {
+            hidden: Edges {
+                left: 0,
+                right: 0,
+                top: 0,
+                bottom: 0,
+            },
             width,
             height,
             is_mirrored: false,
@@ -78,6 +88,17 @@ impl Rendering {
             Turn::None | Turn::Half => (self.width, self.height),
             Turn::Quarter | Turn::ThreeQuarters => (self.height, self.width),
         }
+    }
+
+    /// How much of a picture of this format is left. `None` if that is nothing.
+    fn rest_of(&self, format: &Format) -> Option<(u32, u32)> {
+        let rest = |all: u32, before, after| {
+            let rest = all.checked_sub(before)?.checked_sub(after)?;
+            (rest > 0).then_some(rest)
+        };
+        let hidden = self.hidden;
+        let width = rest(format.width, hidden.left, hidden.right)?;
+        Some((width, rest(format.height, hidden.top, hidden.bottom)?))
     }
 
     /// Where a sample goes that is at `x` and `y` before the picture is mirrored and turned: in a row, and in which.
@@ -110,9 +131,10 @@ impl Picture {
     ///
     /// # Errors
     ///
-    /// If the new picture would be empty, larger in any direction or of 0 or more than 16 bits, the colors of either are
-    /// not known here, or there is not enough memory. Also if one of them is HDR (PQ or HLG), unless both are the same
-    /// kind of it, as it isn't known here how to fit one into the other.
+    /// If nothing is left of the picture without what is to be hidden, the new one would be empty, larger than that in
+    /// any direction or of 0 or more than 16 bits, the colors of either are not known here, or there is not enough
+    /// memory. Also if one of them is HDR (PQ or HLG), unless both are the same kind of it, as it isn't known here how to
+    /// fit one into the other.
     pub fn rendered(&self, color: Color, to: &Rendering) -> Result<Self, Error> {
         match self {
             Self::Eight(frame) => frame.rendered(color, to),
@@ -143,7 +165,7 @@ struct Renderer<'a, S> {
     frame: &'a Frame<S>,
     to: &'a Rendering,
 
-    /// How many samples of brightness the frame has in a row, and how many rows.
+    /// How many samples of brightness are used of a row of the frame, and how many rows.
     size: (u32, u32),
 
     /// How large the new picture is before it is turned.
@@ -169,10 +191,11 @@ impl<'a, S: Sample> Renderer<'a, S> {
     fn new(frame: &'a Frame<S>, color: Color, to: &'a Rendering) -> Result<Self, Error> {
         let format = frame.format();
         let color = color.or(format.color).completed(format);
-        let (size, small) = ((format.width, format.height), to.size_before());
+        let small = to.size_before();
         if to.width == 0 || to.height == 0 {
             return Err(Error::Empty);
         }
+        let size = to.rest_of(format).ok_or(Error::Empty)?;
         if small.0 > size.0 || small.1 > size.1 {
             return Err(Error::Larger);
         }
@@ -264,13 +287,13 @@ impl<'a, S: Sample> Renderer<'a, S> {
         };
         let mut frame = Frame::<T>::new(format, Edges::default(), u64::MAX)?;
 
-        let columns = Columns::new(old, self.size.0, self.small.0)?;
+        let columns = Columns::new(old, self.to.hidden.left, self.size.0, self.small.0)?;
         let mut whole = room(self.size.0 as usize)?;
         // One more than there will be, as the last share of a row has none for it.
         let mut narrow = room(self.small.0 as usize + 1)?;
         let mut sums = room(self.small.0 as usize)?;
         for (y, share) in Share::all(self.size.1, self.small.1).enumerate() {
-            self.read(y, &columns, &mut whole);
+            self.read(self.to.hidden.top as usize + y, &columns, &mut whole);
             columns.narrow(&whole, &mut narrow);
             for (sum, light) in sums.iter_mut().zip(&narrow) {
                 more(sum, light, share.first);
@@ -289,7 +312,8 @@ impl<'a, S: Sample> Renderer<'a, S> {
     /// The light of each sample of a row.
     fn read(&self, y: usize, columns: &Columns, row: &mut [Lane]) {
         let value = |sample: S| f32::from(sample.into());
-        for (lane, &sample) in row.iter_mut().zip(self.frame.plane(0).row(y)) {
+        let samples = &self.frame.plane(0).row(y)[self.to.hidden.left as usize..];
+        for (lane, &sample) in row.iter_mut().zip(samples) {
             lane[0] = value(sample);
         }
         let format = self.frame.format();
@@ -369,7 +393,8 @@ struct Columns {
 }
 
 impl Columns {
-    fn new(format: &Format, old: u32, new: u32) -> Result<Self, Error> {
+    /// For `old` samples from `left` on that become `new` ones.
+    fn new(format: &Format, left: u32, old: u32, new: u32) -> Result<Self, Error> {
         let (step, step_down) = format.layout.step(1);
         let siting = match format.siting {
             Siting::Unspecified if step_down == 2 => Siting::Left,
@@ -385,14 +410,16 @@ impl Columns {
             Siting::BottomLeft | Siting::Bottom if step_down == 2 => 2,
             _ => 0,
         };
-        let count = old.div_ceil(step) as usize;
+        let count = format.width.div_ceil(step) as usize;
         let mut colors = Vec::new();
         if format.layout.planes() > 1 {
             colors
                 .try_reserve_exact(old as usize)
                 .map_err(|_| Error::Memory)?;
             colors.extend(
-                (0..old as usize).map(|index| Between::new(index, halves, step as usize, count)),
+                (left as usize..)
+                    .take(old as usize)
+                    .map(|index| Between::new(index, halves, step as usize, count)),
             );
         }
         let mut shares = Vec::new();

@@ -284,6 +284,18 @@ fn what_is_not_possible_is_refused() {
         video(good, |to| to.turn = Turn::Quarter),
         Err(Error::Larger)
     );
+    assert_eq!(video(good, |to| to.hidden.left = 1), Err(Error::Larger));
+    assert_eq!(video(good, |to| to.hidden.bottom = 1), Err(Error::Larger));
+    for hide in [
+        |to| to.hidden.left = 4,
+        |to| to.hidden.right = 5,
+        |to| to.hidden.top = 2,
+        |to| (to.hidden.top, to.hidden.bottom) = (1, 1),
+        |to| (to.hidden.left, to.hidden.right) = (u32::MAX, u32::MAX),
+    ] as [fn(&mut Rendering); 5]
+    {
+        assert_eq!(video(good, hide), Err(Error::Empty));
+    }
     assert_eq!(video(good, |to| to.bits = 0), Err(Error::Bits(0)));
     assert_eq!(video(good, |to| to.bits = 17), Err(Error::Bits(17)));
     assert_eq!(video(good, |to| to.primaries = 3), Err(Error::Primaries(3)));
@@ -410,6 +422,7 @@ proptest! {
         siting in prop::sample::select(&[Siting::Unspecified, Siting::Left, Siting::Center, Siting::TopLeft, Siting::Top, Siting::BottomLeft, Siting::Bottom][..]),
         (width, height) in (1..14_u32, 1..14_u32),
         hidden in (0..3_u32, 0..3_u32, 0..3_u32, 0..3_u32),
+        left_out in (0..4_u32, 0..4_u32, 0..4_u32, 0..4_u32),
         (new_width, new_height) in (1..14_u32, 1..14_u32),
         (bits, chroma_bits, new_bits) in (1..=16_u8, 1..=16_u8, 1..=16_u8),
         (primaries, new_primaries) in (prop::sample::select(&Model::PRIMARIES[..]), prop::sample::select(&Model::PRIMARIES[..])),
@@ -432,7 +445,16 @@ proptest! {
         });
         let range = if is_limited { Range::Limited } else { Range::Full };
         let color = Color { primaries, transfer, matrix, range };
+        // At least one sample stays.
+        let part = |all: u32, before: u32, after: u32| {
+            let before = before.min(all - 1);
+            let after = after.min(all - 1 - before);
+            (before, after, all - before - after)
+        };
+        let (left, right, width) = part(width, left_out.0, left_out.1);
+        let (top, bottom, height) = part(height, left_out.2, left_out.3);
         let mut to = Rendering::new(new_width.min(width), new_height.min(height));
+        to.hidden = Edges { left, right, top, bottom };
         (to.bits, to.primaries, to.transfer) = (new_bits, new_primaries, new_transfer);
         let small = rows(&picture.rendered(color, &to).expect("known"));
         let planes = rows(&picture);

@@ -60,12 +60,16 @@ impl Model<'_> {
     /// The light of a sample of the new picture, before that is turned.
     pub(crate) fn light_of(&self, x: usize, y: usize) -> [f64; 3] {
         let (mut sums, mut all) = ([0.0; 3], 0.0);
-        for old_y in 0..self.format.height as usize {
-            let down = Self::shared(old_y, y, self.format.height, self.to.height);
-            for old_x in 0..self.format.width as usize {
-                let part = down * Self::shared(old_x, x, self.format.width, self.to.width);
+        let hidden = self.to.hidden;
+        let height = self.format.height - hidden.top - hidden.bottom;
+        let width = self.format.width - hidden.left - hidden.right;
+        for old_y in 0..height as usize {
+            let down = Self::shared(old_y, y, height, self.to.height);
+            for old_x in 0..width as usize {
+                let part = down * Self::shared(old_x, x, width, self.to.width);
                 if part > 0.0 {
-                    let light = self.light_at(old_x, old_y);
+                    let light =
+                        self.light_at(hidden.left as usize + old_x, hidden.top as usize + old_y);
                     sums = [0, 1, 2].map(|index| sums[index] + part * light[index]);
                     all += part;
                 }
