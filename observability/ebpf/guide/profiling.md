@@ -78,6 +78,31 @@ defines these counter units and rate modes. The perf event drives the
 handler. The example transports data through the same [BPF ring](maps.md)
 used by tracing programs. It needs no perf-event-array output buffer.
 
+## Try hardware counters
+
+After the clock example works, try the same producer and stack decoder
+with hardware events. Use KVM with a virtual PMU that supports both
+cycles and retired instructions.
+
+```sh
+uv run --no-project python observability/ebpf/guest.py --pmu --accel kvm
+```
+
+Look for `source: Cycles` with a period of 4,000,000 and
+`source: Instructions` with a period of 5,000,000. Each pass profiles
+the guest thread for 180 ms. Both stack formats should attribute samples
+to the hot function. Check `sent`, `lost` and `failed` before using
+`hot_units`. For instance, 200 cycle samples at this period represent
+about 800 million cycles. An interrupt may arrive after the instruction
+that crossed the threshold. The two passes profile different time
+windows. Dividing their results would give an unreliable estimate of
+instructions per cycle.
+
+If the VM lacks a PMU, attachment can fail or produce no samples.
+The test requires both event sources and never switches to a clock.
+Use `--profile` separately to check whether the software path works.
+See [recorded guest results](../benches/README.md#hardware-events).
+
 ## Declare a map and preserve failures
 
 ```rust

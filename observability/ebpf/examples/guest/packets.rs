@@ -1,11 +1,13 @@
-//! A fresh VM with no network adapter. Make exactly one UDP exchange
-//! at a time and count only packets on the guest's own loopback path.
+//! A fresh VM with no network adapter. Count one UDP exchange at a
+//! time on loopback, or test driver XDP on a guest-local TAP device.
 
+use std::ffi::CStr;
 use std::fs::{self, File};
 use std::io::{self, Write};
 use std::net::{Ipv4Addr, Ipv6Addr, SocketAddr, UdpSocket};
 use std::num::NonZeroU32;
 use std::os::fd::{AsFd, AsRawFd};
+use std::os::unix::fs::OpenOptionsExt;
 use std::path::Path;
 use std::time::{Duration, Instant};
 
@@ -19,19 +21,28 @@ use super::{Result, mount};
 const PAYLOAD: &[u8; 22] = b"rsl observable packet!";
 const IPV4: SocketAddr = SocketAddr::V4(std::net::SocketAddrV4::new(Ipv4Addr::LOCALHOST, 0));
 
-fn loopback() -> Result<NonZeroU32> {
+fn request(name: &CStr) -> Result<libc::ifreq> {
+    // SAFETY: A zeroed Linux ifreq has valid integer fields and a
+    // terminated device name. Both names in this fixture fit.
+    let mut request: libc::ifreq = unsafe { std::mem::zeroed() };
+    assert!(name.to_bytes().len() < request.ifr_name.len());
+    for (dst, &src) in request.ifr_name.iter_mut().zip(name.to_bytes()) {
+        *dst = libc::c_char::try_from(src)?;
+    }
+    Ok(request)
+}
+
+fn enable(name: &CStr) -> Result<NonZeroU32> {
     // SAFETY: The name is a live NUL-terminated string.
-    let index = NonZeroU32::new(unsafe { libc::if_nametoindex(c"lo".as_ptr()) })
+    let index = NonZeroU32::new(unsafe { libc::if_nametoindex(name.as_ptr()) })
         .ok_or_else(io::Error::last_os_error)?;
     let ctl = UdpSocket::bind((Ipv4Addr::UNSPECIFIED, 0))?;
     let fd = ctl.as_raw_fd();
+    let mut request = request(name)?;
 
-    // SAFETY: A zeroed Linux ifreq has valid integer fields and a
-    // terminated device name. Both ioctls use exactly that layout.
+    // SAFETY: Both ioctls use a writable Linux ifreq. The first
+    // initializes the flags field before it is read.
     unsafe {
-        let mut request: libc::ifreq = std::mem::zeroed();
-        request.ifr_name[0] = libc::c_char::try_from(u32::from('l'))?;
-        request.ifr_name[1] = libc::c_char::try_from(u32::from('o'))?;
         if libc::ioctl(fd, libc::SIOCGIFFLAGS as _, &raw mut request) != 0 {
             return Err(io::Error::last_os_error().into());
         }
@@ -41,6 +52,61 @@ fn loopback() -> Result<NonZeroU32> {
         }
     }
     Ok(index)
+}
+
+/// Exercise the driver attachment on a fresh virtual Ethernet device.
+/// No peer, host interface, addresses or routes are required.
+pub(super) fn driver() -> Result<()> {
+    if Path::new("/tun.ko").try_exists()? {
+        let module = File::open("/tun.ko")?;
+
+        // SAFETY: Guest PID 1, trusted input explicitly supplied to the
+        // runner, a live file descriptor and an empty parameter string.
+        // Zero flags preserve the guest kernel's normal module checks.
+        let status =
+            unsafe { libc::syscall(libc::SYS_finit_module, module.as_raw_fd(), c"".as_ptr(), 0) };
+        if status != 0 {
+            return Err(format!("guest tun.ko: {}", io::Error::last_os_error()).into());
+        }
+    }
+
+    let mut tap = File::options()
+        .read(true)
+        .write(true)
+        .custom_flags(libc::O_NONBLOCK)
+        .open("/dev/net/tun")
+        .map_err(|e| format!("opening TAP in guest: {e}. Check CONFIG_TUN and --tun-module"))?;
+    let mut setup = request(c"rsl0")?;
+    let flags = u16::try_from(libc::IFF_TAP | libc::IFF_NO_PI | libc::IFF_TUN_EXCL)?;
+    setup.ifr_ifru.ifru_flags = i16::from_ne_bytes(flags.to_ne_bytes());
+
+    // SAFETY: TUNSETIFF reads and writes a complete, initialized ifreq.
+    if unsafe { libc::ioctl(tap.as_raw_fd(), libc::TUNSETIFF, &raw mut setup) } != 0 {
+        return Err(io::Error::last_os_error().into());
+    }
+    let index = enable(c"rsl0")?;
+    let bytes = fs::read("/driver.o")?;
+    let mut object = Image::parse(&bytes)?.bind(&Globals::default())?.load()?;
+    let counts: PerCpuCounters = take(&mut object, "PACKETS")?;
+    let link = Hook::Xdp(index, XdpMode::Driver)
+        .install(&mut object, "device")
+        .map_err(|e| format!("attaching driver XDP on guest TAP: {e}"))?;
+    drop(object);
+    let frame = synthetic();
+    for _ in 0..32 {
+        assert_eq!(tap.write(&frame)?, frame.len());
+    }
+    assert_eq!(counter(&counts, 1)?, 32);
+    drop(link);
+    assert_eq!(tap.write(&frame)?, frame.len());
+    assert_eq!(counter(&counts, 1)?, 32);
+    let received = fs::read_to_string("/sys/class/net/rsl0/statistics/rx_packets")?;
+    assert_eq!(received.trim(), "33");
+    writeln!(
+        io::stdout().lock(),
+        "TAP XDP driver attached=32 after_detach=32 received=33"
+    )?;
+    Ok(())
 }
 
 fn exchange(receiver: &UdpSocket) -> Result<()> {
@@ -358,7 +424,7 @@ fn benchmark(plan: &Prepared<'_>, index: NonZeroU32, group: &File) -> Result<()>
 }
 
 pub(super) fn run() -> Result<()> {
-    let index = loopback()?;
+    let index = enable(c"lo")?;
     mount(c"cgroup2", c"/sys/fs/cgroup")?;
     let path = Path::new("/sys/fs/cgroup/observer");
     fs::create_dir(path)?;

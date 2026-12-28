@@ -184,6 +184,44 @@ The API does not set up a qdisc, replace an existing XDP attachment or
 choose a network namespace. XDP fragment, device-map and CPU-map
 sections are separate ABIs and are rejected.
 
+## Check driver mode
+
+Generic XDP runs in the networking stack. A driver attachment runs
+earlier, in a receive path the device implements. To exercise that path
+without a physical NIC, use the Linux [TAP driver](https://docs.kernel.org/networking/tuntap.html)
+in a separate VM. QEMU still has no network adapter. Only guest PID 1
+opens this virtual Ethernet device.
+
+For a guest kernel with `CONFIG_TUN=y`, run the following.
+
+```sh
+uv run --no-project python observability/ebpf/guest.py --xdp-driver
+```
+
+With `CONFIG_TUN=m`, pass a trusted `tun.ko` or `tun.ko.xz` from the
+**same build** as the guest kernel. On Fedora, for the running kernel's
+installed files, use the following command. Change the directory when
+testing another build.
+
+```sh
+modules="/usr/lib/modules/$(uname -r)"
+uv run --no-project python observability/ebpf/guest.py --xdp-driver \
+  --kernel "$modules/vmlinuz" --tun-module "$modules/kernel/drivers/net/tun.ko.xz"
+```
+
+The runner copies the module into the initramfs, decompressing XZ input
+first. Only the guest loads it, with normal kernel module checks. Supply
+one kernel per invocation with `--tun-module`. A modular driver must
+have its other dependencies built in.
+
+The [guest test](../examples/guest/packets.rs) creates `rsl0`, requests
+`XdpMode::Driver`, closes the loading object and writes 32 synthetic
+Ethernet frames to TAP. It drops the link and writes a final frame. Look
+for `attached=32 after_detach=32 received=33`. The receive count comes
+independently from the device's sysfs statistics. This checks the
+[driver's XDP path](https://github.com/torvalds/linux/blob/v7.3/drivers/net/tun.c#L1626-L1665).
+Physical NIC support and throughput still require a device-specific test.
+
 ## Measure the full path
 
 ```sh

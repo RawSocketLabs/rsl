@@ -345,6 +345,13 @@ The full suite also needs kernel BTF, kprobe and uprobe PMUs, USDT reference
 counters, attachment cookies, perf software clocks, user stack walking,
 stack trace maps, BPF trampolines and the
 [packet test prerequisites](guide/packets.md#run-the-example).
+
+Two optional tests have extra prerequisites. [`--pmu`](guide/profiling.md#try-hardware-counters)
+samples cycles and retired instructions on a virtualized hardware PMU.
+[`--xdp-driver`](guide/packets.md#check-driver-mode) exercises native XDP
+on an isolated TAP device inside the guest. Both fail if the requested
+facility is unavailable. Neither runs by default.
+
 Use `--test` to run your own trusted static x86-64 Linux test as root in the
 same guest. It replaces the bundled suite. With `--object` it receives
 `/test.o` as its sole argument. Without it the binary may embed its own

@@ -92,7 +92,10 @@ to [your first observer](first-program.md).
 | Section names, BTF handling or relocations | `cargo test --locked -p rsl-ebpf --features elf --test link` |
 | The example kernel programs | `uv run --no-project python observability/ebpf/guest.py --check` |
 | A tracing target | `uv run --no-project python observability/ebpf/guest.py --hooks` |
+| Application probes or USDT | `uv run --no-project python observability/ebpf/guest.py --userspace` |
+| Profiling | `uv run --no-project python observability/ebpf/guest.py --profile` and optionally [hardware events](profiling.md#try-hardware-counters) |
 | A packet hook | `uv run --no-project python observability/ebpf/guest.py --packets` |
+| Driver-mode XDP | [Run the TAP test](packets.md#check-driver-mode) |
 | Event accounting | `uv run --no-project python observability/ebpf/guest.py --observer-only` |
 | Verifier, loading, pinning or restart behavior | [Full guest tests](../README.md#linux-integration-tests) |
 | Work per event | [Host and guest benchmarks](../benches/README.md) |

@@ -159,6 +159,31 @@ and kernel throttling and are never exact test thresholds.
 | CPU clock, 199 Hz | 105 | 105 | 527,638,125 | 0 |
 | Task clock, skip 255 | 538 | 0 | 0 | 538 × `-EFAULT` |
 
+### Hardware events
+
+The [optional PMU test](../guide/profiling.md#try-hardware-counters)
+uses the same workload, handler, two stack formats and 180 ms window
+for each event. The guest needs a virtualized hardware PMU.
+
+```sh
+taskset --cpu-list 8-11 uv run --no-project python observability/ebpf/guest.py \
+  --pmu --accel kvm --kernel "$KERNEL"
+```
+
+| Guest Linux | Cycle samples at 4,000,000 cycles | Retired instruction samples at 5,000,000 instructions | Ring losses | Stack failures |
+|---|---:|---:|---:|---:|
+| 6.19.10 | 200 | 346 | 0 | 0 |
+| 7.3.8 | 200 | 348 | 0 | 0 |
+| 7.3.9 | 200 | 358 | 0 | 0 |
+| 7.3.11 | 203 | 353 | 0 | 0 |
+
+One boot per kernel. Both stack formats resolved all 2,208 sampled
+leaves to `rsl_profile_hot` in this run. Counts vary with scheduling and
+the PMU. These observations establish attribution and loss accounting
+on the tested machines. They do not measure the accuracy of the virtual
+counters or the cost of interrupt delivery. The runner also checks
+that a further 12 ms of work after detach produces no samples.
+
 ### Generating Rust bindings
 
 Enable `bindings` for two additional build-time measurements. Build the
@@ -349,6 +374,8 @@ depend on the build location. SHA-256 identifies the specific inputs.
 
 | Input | SHA-256 |
 |---|---|
+| Hardware event guest | `b94970ab6bfd91cc814db4dbe0856f8afca2e01711305101da8ccb3ebefe75a1` |
+| Hardware event handler | `e84f9622633b3760aa5b44fa7355fafae87059513c2f049e44faf55ba643e4ff` |
 | Packet and counter benchmark guest | `4c83644e01032bf796dccc513a8ca54fb722e8520c079bf6f7f9bb7c0f9495f3` |
 | Packet observers | `724f175030e44b2104060ab504751323848f8a5856e80703d993c77e190fc817` |
 | Standalone counter object | `fae8adf82c212481d708bd82657b1c845a1111da400d81cb03aa7dce919fd2db` |

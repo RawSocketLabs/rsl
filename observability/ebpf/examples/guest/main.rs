@@ -45,6 +45,12 @@ fn run() -> Result<()> {
     if Path::new("/hooks.o").try_exists()? {
         return contracts::rust_hooks();
     }
+    if Path::new("/pmu.o").try_exists()? {
+        return profile::hardware();
+    }
+    if Path::new("/driver.o").try_exists()? {
+        return packets::driver();
+    }
     #[cfg(target_arch = "x86_64")]
     if Path::new("/userspace.o").try_exists()? {
         userspace::run()?;

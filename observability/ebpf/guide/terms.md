@@ -58,6 +58,7 @@ Read this as the path of one call. The names in code refer to the
 | PIE, load segment | A position-independent executable can be mapped at different addresses. ELF `PT_LOAD` segments translate the stored addresses back to file offsets. |
 | Ingress, egress | Incoming and outgoing traffic relative to the selected interface or group. A loopback datagram travels in both directions. |
 | XDP, ifindex | Express Data Path, a receive hook. An interface index is a number local to a network namespace. Generic XDP runs in software. Driver mode needs device support. |
+| TAP | A virtual Ethernet device. A guest process can write a test frame into its receive path to [check driver XDP](packets.md#check-driver-mode) without a physical network. |
 | TC, TCX | Traffic control and its link-based attachment path. `TCX_NEXT` lets later programs in the chain run. See the [two-observer test](packets.md). |
 | Socket filter | A program attached to a socket. Its return value caps the bytes delivered. Zero rejects a packet. |
 | skb, `__sk_buff` | The kernel socket buffer and the context Linux exposes to certain BPF hooks. A packet's visible length can change as headers are processed. |

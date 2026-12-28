@@ -165,7 +165,9 @@ fn profile(
     // SAFETY: Fresh, unpinned map and exactly one consumer.
     let mut reader = unsafe { samples.reader()? };
     let hook = Hook::PerfEvent(sampling);
-    let link = hook.install(&mut app, "sample")?;
+    let link = hook
+        .install(&mut app, "sample")
+        .map_err(|e| format!("installing {sampling:?}: {e}"))?;
     let passes = burn(Duration::from_millis(180));
     drop(link);
     let interrupts = counter(&totals, 0)?;
@@ -194,17 +196,32 @@ fn profile(
     identified.report(&builds, symbols, sent, skip != 0)
 }
 
-pub(super) fn run() -> Result<()> {
-    let bytes = fs::read("/profile.o")?;
+fn cases(path: &str, settings: &[(Sampling, u8)]) -> Result<()> {
+    let bytes = fs::read(path)?;
     let image = Image::parse(&bytes)?;
     let executable = ProbeFile::current()?;
     let elf = executable.image()?;
     let symbols = elf
         .symbols()?
         .with_anchor("rsl_profile_hot", rsl_profile_hot as *const () as u64)?;
+    for &(sampling, skip) in settings {
+        profile(&image, &symbols, sampling, skip)?;
+    }
+    Ok(())
+}
+
+pub(super) fn run() -> Result<()> {
     let periodic = Sampling::period(Counter::TaskClock, 1_000_000)?;
     let adaptive = Sampling::frequency(Counter::CpuClock, 199)?;
-    profile(&image, &symbols, periodic, 0)?;
-    profile(&image, &symbols, adaptive, 0)?;
-    profile(&image, &symbols, periodic, u8::MAX)
+    cases(
+        "/profile.o",
+        &[(periodic, 0), (adaptive, 0), (periodic, u8::MAX)],
+    )
+}
+
+/// Require a real PMU event on the guest. Never substitute a clock.
+pub(super) fn hardware() -> Result<()> {
+    let cycles = Sampling::period(Counter::Cycles, 4_000_000)?;
+    let retired = Sampling::period(Counter::Instructions, 5_000_000)?;
+    cases("/pmu.o", &[(cycles, 0), (retired, 0)])
 }

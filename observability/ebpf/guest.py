@@ -44,7 +44,7 @@ def build(test=None, obj=None, *, demo=None, contracts=False):
         examples.extend(["--example", "compile"])
         if not demo:
             examples.extend(["--example", "latency"])
-    if contracts or demo == "profile":
+    if contracts or demo in ("profile", "pmu"):
         # The guest kernel walks user frame pointers for the CPU profile.
         examples.extend(["--config", 'target.x86_64-unknown-linux-musl.rustflags=["-Cforce-frame-pointers=yes"]'])
     host = binary(
@@ -61,7 +61,8 @@ def build(test=None, obj=None, *, demo=None, contracts=False):
     output = host["compile"].parent / "bpf"
     files = {"init": host["guest"]}
     if demo:
-        programs = [(f"{demo}.o", demo)]
+        target = {"pmu": "profile", "driver": "packets"}.get(demo, demo)
+        programs = [(f"{demo}.o", target)]
     else:
         files["latency"] = host["latency"]
         programs = [("latency.o", "rsl-latency-kernel"), ("paired.o", "paired")]
@@ -92,9 +93,16 @@ def archive(files, path):
             add(name, stat.S_IFDIR | 0o755)
         add("dev/console", stat.S_IFCHR | 0o600, device=(5, 1))
         add("dev/null", stat.S_IFCHR | 0o666, device=(1, 3))
+        if "driver.o" in files:
+            add("dev/net", stat.S_IFDIR | 0o755)
+            add("dev/net/tun", stat.S_IFCHR | 0o600, device=(10, 200))
         for name, source in files.items():
-            mode = 0o444 if name.endswith(".o") else 0o755
-            add(name, stat.S_IFREG | mode, source.read_bytes())
+            mode = 0o444 if name.endswith((".o", ".ko")) else 0o755
+            data = source.read_bytes()
+            if name == "tun.ko" and source.suffix == ".xz":
+                import lzma
+                data = lzma.decompress(data)
+            add(name, stat.S_IFREG | mode, data)
         add("TRAILER!!!", 0)
 
 
@@ -221,8 +229,14 @@ def main():
                        help="observe a guest function and both of its USDT sites")
     modes.add_argument("--profile", dest="demo", action="store_const", const="profile",
                        help="sample a CPU workload and decode both stack map formats")
+    modes.add_argument("--pmu", dest="demo", action="store_const", const="pmu",
+                       help="sample cycles and retired instructions with the guest's hardware PMU")
     modes.add_argument("--packets", dest="demo", action="store_const", const="packets",
                        help="exercise six pass-through hooks using guest-only loopback traffic")
+    modes.add_argument("--xdp-driver", dest="demo", action="store_const", const="driver",
+                       help="exercise native XDP on an isolated guest TAP device")
+    parser.add_argument("--tun-module", type=Path,
+                        help="trusted tun.ko or tun.ko.xz matching a modular guest kernel for --xdp-driver")
     modes.add_argument("--test", type=Path, help="run a trusted, static x86-64 Linux test in the guest")
     modes.add_argument("--bench", action="store_true", help="measure 11 paired runs of 50000 calls in one guest")
     modes.add_argument("--packet-bench", action="store_true",
@@ -237,9 +251,13 @@ def main():
     args = parser.parse_args()
     if args.object and not args.test:
         parser.error("--object requires --test")
+    if args.tun_module and (args.demo != "driver" or len(args.kernel or []) > 1):
+        parser.error("--tun-module requires --xdp-driver and a single guest kernel")
+    if args.tun_module and not args.tun_module.name.endswith((".ko", ".ko.xz")):
+        parser.error("supply a matching .ko or .ko.xz file for --tun-module")
     if args.timeout <= 0:
         parser.error("--timeout must be positive")
-    for source in (args.test, args.object):
+    for source in (args.test, args.object, args.tun_module):
         if source and not source.is_file():
             parser.error(f"missing guest input {source}")
     if args.check:
@@ -254,6 +272,8 @@ def main():
         reporter = packet_report
     contracts = not (args.test or args.observer_only or args.bench or args.demo)
     files = build(args.test, args.object, demo=args.demo, contracts=contracts)
+    if args.tun_module:
+        files["tun.ko"] = args.tun_module
     for name, source in files.items():
         print(f"{name} = {source}", flush=True)
     if args.build_only:
