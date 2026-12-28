@@ -1,16 +1,315 @@
-//! Read-only program telemetry and identity-checked tracing link recovery.
+//! Find what is loaded, see where it runs and how much it costs, and recover
+//! tracing links by their identity.
 //!
-//! Query program IDs directly while the associated link is held. This
-//! avoids enumerating every program on a host and does not keep a link
-//! attached after its owner releases it.
+//! | You want | Call |
+//! |---|---|
+//! | Every program, map or link of the system | [`programs`], [`maps`], [`links`] |
+//! | One of them by its ID | [`program`], [`map`], [`link`] |
+//! | Facts about a program | [`ProgramFd::info`], [`ProgramFd::translated`] |
+//! | Facts about a map | [`MapData::spec`] |
+//! | Type information by its ID | [`types`]. To find that of a module, see [`ModuleTypes`](crate::loader::ModuleTypes) |
+//! | Where a link attaches | [`Link::info`] |
+//! | The programs at one place | [`attached`], [`effective`] |
+//! | How often a program ran | [`measure_runtime`], [`ProgramFd::stats`] |
+//! | What a program wrote | [`ProgramFd::output`] |
+//! | A program behind a perf event | [`opened`] |
+//!
+//! ```no_run
+//! use rsl_ebpf::inspect;
+//!
+//! for program in inspect::programs() {
+//!     let info = program?.info()?;
+//!     println!("{} {} {:?}", info.id, info.name, info.kind);
+//! }
+//! # Ok::<_, std::io::Error>(())
+//! ```
+//!
+//! Finding objects needs `CAP_SYS_ADMIN`. An application that only watches
+//! its own programs already has their descriptors and needs no search.
 
 use std::io;
-use std::os::fd::{AsFd, OwnedFd};
+use std::num::{NonZeroU32, NonZeroU64};
+use std::os::fd::{AsFd, BorrowedFd, OwnedFd, RawFd};
 use std::path::Path;
 use std::time::{Duration, Instant};
 
+use crate::loader::MapData;
 use crate::program::{Link, ProgramFd, retry_busy};
-use crate::sys::{self, Buffer, link};
+use crate::sys::link::{self as links_of, Target as Place};
+use crate::sys::query::{self, Kind};
+use crate::sys::{self, Buffer, invalid, types as kernel_types};
+use crate::uapi::AttachType;
+
+mod attachment;
+mod program;
+pub use attachment::{
+    Attachment, IteratorScope, LinkInfo, Opened, ProbedAddress, ProbedFunction, TracedFunction,
+};
+pub use program::{Output, ProgramInfo, Target};
+
+/// Walk over the objects of one kind. Opening an object keeps it, so each
+/// answer describes something that still exists.
+struct Objects<T> {
+    /// What to look for.
+    kind: Kind,
+
+    /// The last ID, or `None` after the end or an error.
+    last: Option<u32>,
+
+    /// Give the descriptor its type.
+    wrap: fn(OwnedFd) -> io::Result<T>,
+}
+
+impl<T> Objects<T> {
+    const fn new(kind: Kind, wrap: fn(OwnedFd) -> io::Result<T>) -> Self {
+        Self {
+            kind,
+            last: Some(0),
+            wrap,
+        }
+    }
+}
+
+/// Linux says these for an object that ended after its ID was found, and for
+/// a link that is not complete yet.
+fn absent(error: &io::Error) -> bool {
+    matches!(
+        error.kind(),
+        io::ErrorKind::NotFound | io::ErrorKind::WouldBlock
+    )
+}
+
+impl<T> Iterator for Objects<T> {
+    type Item = io::Result<T>;
+
+    fn next(&mut self) -> Option<Self::Item> {
+        loop {
+            let last = self.last.take()?;
+            let id = match query::next(self.kind, last) {
+                Ok(id) => id?.get(),
+                Err(error) => return Some(Err(error)),
+            };
+            self.last = Some(id);
+            match query::open(self.kind, id) {
+                Err(error) if absent(&error) => {}
+                result => return Some(result.and_then(self.wrap)),
+            }
+        }
+    }
+}
+
+/// Every loaded program, in the order of the IDs. Programs that come or go
+/// during the walk can be missing.
+///
+/// # Errors
+///
+/// An item is an error if the program cannot be opened. If the search itself
+/// fails, as without `CAP_SYS_ADMIN`, that error is the last item.
+pub fn programs() -> impl Iterator<Item = io::Result<ProgramFd>> {
+    Objects::new(Kind::Program, |fd| Ok(ProgramFd(fd)))
+}
+
+/// Every map, as [`programs`] does it.
+///
+/// # Errors
+///
+/// As for [`programs`].
+pub fn maps() -> impl Iterator<Item = io::Result<MapData>> {
+    Objects::new(Kind::Map, MapData::from_fd)
+}
+
+/// Every link, as [`programs`] does it. While you hold one, its program stays
+/// attached.
+///
+/// # Errors
+///
+/// As for [`programs`].
+pub fn links() -> impl Iterator<Item = io::Result<Link>> {
+    Objects::new(Kind::Link, |fd| Ok(Link(fd)))
+}
+
+/// Open the program with this ID.
+///
+/// # Errors
+///
+/// Reports `NotFound` if there is none, and other kernel errors.
+pub fn program(id: u32) -> io::Result<ProgramFd> {
+    query::open(Kind::Program, id).map(ProgramFd)
+}
+
+/// Open the map with this ID.
+///
+/// # Errors
+///
+/// Reports `NotFound` if there is none, and other kernel errors.
+pub fn map(id: u32) -> io::Result<MapData> {
+    MapData::from_fd(query::open(Kind::Map, id)?)
+}
+
+/// Open the link with this ID.
+///
+/// # Errors
+///
+/// Reports `NotFound` if there is none, and other kernel errors.
+pub fn link(id: u32) -> io::Result<Link> {
+    query::open(Kind::Link, id).map(Link)
+}
+
+/// Copy the type information with this ID, for [`btf::Btf::parse`]. The one of
+/// a module needs [`btf::Btf::parse_split`].
+///
+/// # Errors
+///
+/// Reports `NotFound` if there is none, and other kernel errors.
+pub fn types(id: NonZeroU32) -> io::Result<Vec<u8>> {
+    kernel_types::read(kernel_types::by_id(id)?.as_fd())
+}
+
+/// A place that has a list of programs.
+#[derive(Clone, Copy, Debug)]
+pub enum At<'a> {
+    /// An interface in the current network namespace, for TCX and netkit. For
+    /// netkit it is the primary one, also to see the programs of the peer.
+    Interface(NonZeroU32),
+
+    /// The open directory of a cgroup, a network namespace, a socket map or an
+    /// infrared receiver.
+    File(BorrowedFd<'a>),
+}
+
+/// The programs at one place.
+#[derive(Clone, Debug, Eq, PartialEq)]
+#[non_exhaustive]
+pub struct Attached {
+    /// The programs. For an interface this is the order in which they run.
+    pub programs: Vec<AttachedProgram>,
+
+    /// Changes whenever the list does, for
+    /// [`AttachOptions::revision`](crate::program::AttachOptions). `None` if
+    /// this place or kernel does not count changes.
+    pub revision: Option<NonZeroU64>,
+
+    /// How a cgroup shares this hook with the groups in it, as
+    /// `BPF_F_ALLOW_OVERRIDE` (1) and `BPF_F_ALLOW_MULTI` (2). Always zero for
+    /// [`AttachType::LsmCgroup`], where each security hook has its own.
+    pub flags: u32,
+}
+
+/// One entry of [`Attached`].
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct AttachedProgram {
+    /// ID of the program.
+    pub program: u32,
+
+    /// ID of its link. Only interfaces tell it, and only for a program that
+    /// has a link.
+    pub link: Option<NonZeroU32>,
+}
+
+/// Is this the kind of place that the hook belongs to? The kernel would take a
+/// descriptor for an interface.
+fn place(at: At<'_>, kind: AttachType) -> io::Result<Place<'_>> {
+    use AttachType as T;
+    let interface = matches!(
+        kind,
+        T::TcxIngress | T::TcxEgress | T::NetkitPrimary | T::NetkitPeer
+    );
+    match (at, interface) {
+        (At::Interface(index), true) => Ok(Place::Interface(index)),
+        (At::File(fd), false) => Ok(Place::Descriptor(fd)),
+        (At::File(_), true) => Err(invalid("this hook belongs to an interface")),
+        (At::Interface(_), false) => Err(invalid("this hook does not belong to an interface")),
+    }
+}
+
+/// List the programs that someone attached at one place.
+///
+/// ```no_run
+/// use std::num::NonZeroU32;
+///
+/// use rsl_ebpf::inspect::{self, At};
+/// use rsl_ebpf::uapi::AttachType;
+///
+/// # fn show(interface: NonZeroU32) -> std::io::Result<()> {
+/// let chain = inspect::attached(At::Interface(interface), AttachType::TcxIngress)?;
+/// for entry in chain.programs {
+///     println!("{}", inspect::program(entry.program)?.info()?.name);
+/// }
+/// # Ok(())
+/// # }
+/// ```
+///
+/// For a cgroup these are the ones of this group alone, see [`effective`].
+/// [`AttachType::LsmCgroup`] gives the programs of all security hooks together.
+/// XDP programs are not in such a list. Look for [`Attachment::Xdp`] among the
+/// [`links`].
+///
+/// # Errors
+///
+/// Rejects a hook that belongs to another kind of place. Returns kernel
+/// errors, `InvalidInput` for a hook without a list. Needs `CAP_NET_ADMIN`.
+pub fn attached(at: At<'_>, kind: AttachType) -> io::Result<Attached> {
+    let chain = query::attached(place(at, kind)?, kind, false)?;
+    Ok(Attached {
+        programs: (chain.programs.into_iter())
+            .map(|(program, link)| AttachedProgram {
+                program,
+                link: NonZeroU32::new(link),
+            })
+            .collect(),
+        revision: NonZeroU64::new(chain.revision),
+        flags: chain.flags,
+    })
+}
+
+/// IDs of the programs that run for the members of a cgroup, in this order.
+/// They belong to this group and those above it.
+///
+/// # Errors
+///
+/// Returns kernel errors, `InvalidInput` for a hook of another place.
+pub fn effective(cgroup: BorrowedFd<'_>, kind: AttachType) -> io::Result<Vec<u32>> {
+    let chain = query::attached(place(At::File(cgroup), kind)?, kind, true)?;
+    Ok(chain.programs.into_iter().map(|(id, _)| id).collect())
+}
+
+/// Ask what program runs through a descriptor of a process. This finds what
+/// has no link: programs that a tool attached to a tracepoint or probe with
+/// `ioctl` on a perf event. It also works for links of raw tracepoints.
+///
+/// # Errors
+///
+/// Reports `NotFound` for an unknown process or an event without a program,
+/// `Unsupported` for a sampling program or a descriptor of something else, and
+/// other kernel errors. Needs `CAP_SYS_ADMIN`.
+pub fn opened(process: NonZeroU32, descriptor: RawFd) -> io::Result<Opened> {
+    let descriptor = u32::try_from(descriptor).map_err(|_| invalid("negative descriptor"))?;
+    query::opened(process.get(), descriptor).map(attachment::opened)
+}
+
+/// Linux counts the run time of all programs while this exists.
+#[must_use = "dropping this ends the measurement"]
+#[derive(Debug)]
+pub struct RuntimeMeasurement {
+    /// Closing this ends the measurement.
+    _fd: OwnedFd,
+}
+
+/// Count how often and how long each program runs, until the result is
+/// dropped. Read the numbers with [`ProgramFd::stats`]. This costs every run
+/// of every program some time.
+///
+/// The administrator can also turn this on with the setting
+/// `kernel.bpf_stats_enabled`.
+///
+/// # Errors
+///
+/// Returns kernel errors. Needs `CAP_SYS_ADMIN`.
+pub fn measure_runtime() -> io::Result<RuntimeMeasurement> {
+    Ok(RuntimeMeasurement {
+        _fd: query::enable_statistics()?,
+    })
+}
 
 /// A program descriptor independent of the lifetime of its original loader
 /// or link. Holding this keeps the program loaded but does not attach it.
@@ -53,7 +352,7 @@ impl Observer {
     /// by ID.
     pub fn from_link(path: impl AsRef<Path>) -> io::Result<Self> {
         let link = Link::open(path)?;
-        Ok(Self(sys::by_id(link.program_id()?)?))
+        Ok(Self(query::open(Kind::Program, link.program_id()?)?))
     }
 
     /// Sample this program without enumerating other programs.
@@ -63,12 +362,7 @@ impl Observer {
     /// Returns the kernel error if program information cannot be read.
     pub fn stats(&self) -> io::Result<Stats> {
         let (info, written) = sys::info::<232>(self.0.as_fd(), 208)?;
-        Ok(Stats {
-            id: info.word(4),
-            runtime: Duration::from_nanos(info.wide(192)),
-            runs: info.wide(200),
-            recursion_misses: (written >= 216).then(|| info.wide(208)),
-        })
+        Ok(program::stats(&info, written))
     }
 }
 
@@ -163,7 +457,7 @@ impl TracingProgram {
     ///
     /// Returns an attachment or pinning error. A failed pin releases the link.
     pub fn reconnect(self, path: &Path, deadline: Instant) -> io::Result<()> {
-        let attached = retry_busy(deadline, || link::trace(self.fd.as_fd(), None, 0))?;
+        let attached = retry_busy(deadline, || links_of::trace(self.fd.as_fd(), None, 0))?;
         sys::pin(attached.as_fd(), path)
     }
 }

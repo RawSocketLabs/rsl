@@ -13,6 +13,8 @@ mod functions;
 mod groups;
 mod helpers;
 #[cfg(target_arch = "x86_64")]
+mod inspect;
+#[cfg(target_arch = "x86_64")]
 mod kernel;
 mod ledger;
 mod maps;
@@ -130,6 +132,7 @@ fn run() -> Result<()> {
         ("/objects.o", objects::run),
         ("/dynptrs.o", dynptrs::run),
         ("/arenas.o", arenas::run),
+        ("/inspect.o", inspect::run),
     ] {
         if Path::new(object).try_exists()? {
             run()?;

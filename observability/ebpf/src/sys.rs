@@ -14,6 +14,7 @@ use crate::uapi::AttachType;
 
 pub(crate) mod link;
 pub(crate) mod packet;
+pub(crate) mod query;
 pub(crate) mod types;
 
 /// Prefix of a Linux union `bpf_attr`, info structure or `perf_event_attr`.
@@ -176,14 +177,6 @@ pub(crate) fn info<const N: usize>(fd: BorrowedFd<'_>, min: u32) -> io::Result<(
         return Err(io::Error::new(io::ErrorKind::InvalidData, "short BPF info"));
     }
     Ok((data, written))
-}
-
-pub(crate) fn by_id(id: u32) -> io::Result<OwnedFd> {
-    let mut attr = Buffer([0; 16]);
-    attr.put(0, id);
-
-    // SAFETY: BPF_PROG_GET_FD_BY_ID accepts a scalar and returns a new FD.
-    unsafe { attr.open(13) }
 }
 
 /// A map of maps takes a map of its inner layout as an example.
@@ -451,7 +444,7 @@ pub(crate) fn verify(prog: &Load<'_>) -> Result<OwnedFd, Rejection> {
         let owner = match target.origin {
             Origin::Kernel => None,
             Origin::Module(id) => Some(types::by_id(id)?),
-            Origin::Program(id) => Some(by_id(id)?),
+            Origin::Program(id) => Some(query::open(query::Kind::Program, id)?),
         };
         let mut attr = Buffer([0; 128]);
         attr.put(0, target.kind.number());

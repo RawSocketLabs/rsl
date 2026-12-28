@@ -1,6 +1,8 @@
 //! Formatted text for a person who reads it.
 
 use super::{KernelPtr, UserPtr};
+#[cfg(any(target_arch = "bpf", doc))]
+use crate::Stream;
 use crate::Text;
 
 /// Write a line to the kernel's trace log, for debugging.
@@ -50,6 +52,31 @@ macro_rules! print {
 macro_rules! seq_print {
     ($ctx:expr, $format:literal $(, $argument:expr)* $(,)?) => {
         $ctx.print(
+            $crate::format_bytes!($format $(, $argument)*),
+            &[$($crate::producer::Printable::slot(&$argument)),*],
+        )
+    };
+}
+
+/// Write text for whoever loaded this program.
+///
+/// ```ignore
+/// output!(Stream::Errors, "no room for %d entries\n", count);
+/// ```
+///
+/// The host reads it with `ProgramFd::output`. No other program writes to the
+/// same place, unlike with [`print!`](crate::print), whose format this takes.
+/// Linux adds no line break. It keeps 100,000 bytes for each [`Stream`] until
+/// someone reads them, and drops the text that finds no room. One call can
+/// write 1023 bytes. Avoid longer texts: Linux drops them and still counts them
+/// against the room, for as long as the program is loaded.
+///
+/// Needs Linux 7.0 and `CAP_PERFMON`.
+#[macro_export]
+macro_rules! output {
+    ($stream:expr, $format:literal $(, $argument:expr)* $(,)?) => {
+        $crate::producer::write_output(
+            $stream,
             $crate::format_bytes!($format $(, $argument)*),
             &[$($crate::producer::Printable::slot(&$argument)),*],
         )
@@ -221,6 +248,52 @@ pub fn log<const F: usize, const N: usize>(format: &'static [u8; F], arguments: 
     unsafe {
         super::raw::trace_vprintk(format.as_ptr().cast(), F as u32, data, size)
     };
+}
+
+// Older kernels have functions of these names with one more argument.
+#[cfg(any(target_arch = "bpf", doc))]
+unsafe extern "C" {
+    fn bpf_stream_vprintk(
+        stream: i32,
+        format: *const core::ffi::c_char,
+        arguments: *const core::ffi::c_void,
+        size: u32,
+    ) -> i32;
+    fn bpf_stream_print_stack(stream: i32) -> i32;
+}
+
+/// What [`output!`](macro@crate::output) calls.
+#[cfg(any(target_arch = "bpf", doc))]
+#[inline(always)]
+pub fn write_output<const F: usize, const N: usize>(
+    stream: Stream,
+    format: &'static [u8; F],
+    arguments: &[u64; N],
+) {
+    // Without arguments the verifier still wants an address of memory that it
+    // could write to.
+    let nothing = 0u64;
+    let (data, size) = if N == 0 {
+        ((&raw const nothing).cast(), 0)
+    } else {
+        words(arguments)
+    };
+
+    // SAFETY: The function reads this many bytes of the arguments, and the
+    // format up to its zero. It copies text that an argument points at without
+    // trusting the address.
+    unsafe { bpf_stream_vprintk(stream as i32, format.as_ptr().cast(), data, size) };
+}
+
+/// Write the names of the functions that led here. The host reads this text
+/// like that of [`output!`](macro@crate::output).
+///
+/// Needs Linux 7.0 and `CAP_PERFMON`.
+#[cfg(any(target_arch = "bpf", doc))]
+#[inline(always)]
+pub fn print_stack(stream: Stream) {
+    // SAFETY: The function takes the number of a stream.
+    unsafe { bpf_stream_print_stack(stream as i32) };
 }
 
 #[cfg(test)]

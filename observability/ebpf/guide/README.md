@@ -21,6 +21,7 @@ steps need a BPF compiler or a virtual machine.
 | [8. Generate typed bindings](bindings.md) | Turn an object into a checked Rust API and resolve typed fields on a different target |
 | [9. Follow a datagram](packets.md) | Test a synthetic frame and count live delivery through socket, XDP, TCX and cgroup hooks |
 | [10. Use the kernel's own code and data](kernel.md) | Read a structure by its member names, call a kernel function, hand functions to the kernel and support kernels that lack it |
+| [11. See what is loaded](loaded.md) | List programs and where they attach, read what they wrote and measure what they cost |
 
 Keep the [glossary](terms.md) open as you go. If you already use eBPF,
 start with [toolkit coverage](coverage.md), the [Cargo features](../README.md#choose-features)
@@ -105,6 +106,7 @@ to [your first observer](first-program.md).
 | Objects, lists, trees and pointers in maps | `uv run --no-project python observability/ebpf/guest.py --objects` |
 | Packets, events and files of any size, and encryption | `uv run --no-project python observability/ebpf/guest.py --dynptrs` |
 | Lists in memory that programs and the host share | `uv run --no-project python observability/ebpf/guest.py --arenas` |
+| What is loaded, where it runs and what it wrote | `uv run --no-project python observability/ebpf/guest.py --inspect` |
 | Driver-mode XDP | [Run the TAP test](packets.md#check-driver-mode) |
 | Event accounting | `uv run --no-project python observability/ebpf/guest.py --observer-only` |
 | Verifier, loading, pinning or restart behavior | [Full guest tests](../README.md#linux-integration-tests) |

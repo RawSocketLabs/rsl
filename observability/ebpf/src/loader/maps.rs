@@ -127,7 +127,7 @@ fn widths(layout: Layout, key: usize, value: usize) -> io::Result<()> {
 }
 
 impl MapData {
-    pub(super) fn from_fd(fd: OwnedFd) -> io::Result<Self> {
+    pub(crate) fn from_fd(fd: OwnedFd) -> io::Result<Self> {
         let (info, _) = sys::info::<40>(fd.as_fd(), 40)?;
         let flags = sys::map_flags(fd.as_fd(), info.word(20))?;
         let name = info.0[24..40]

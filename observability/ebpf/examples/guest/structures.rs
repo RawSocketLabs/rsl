@@ -14,6 +14,7 @@ use std::time::{Duration, Instant};
 use rsl_ebpf::btf::Btf;
 use rsl_ebpf::globals::Globals;
 use rsl_ebpf::image::{Image, MemberValue};
+use rsl_ebpf::inspect::{self, Attachment};
 use rsl_ebpf::loader::{Arena, ModuleTypes, take};
 use rsl_ebpf::program::{Link, ProgramError};
 use rsl_ebpf::{ArenaPtr, Plain};
@@ -175,6 +176,11 @@ fn congestion(app: &mut App, btf: &Btf<'_>) -> Result<()> {
     assert!(!listed()?);
     let link = seven.attach()?;
     assert!(listed()?, "the flag allows every process to use it");
+    let Attachment::Structure { map } = link.info()?.attachment else {
+        return Err("the link holds no structure".into());
+    };
+    assert_eq!(inspect::map(map)?.spec().name, b"SEVEN");
+    assert_eq!(link.info()?.program, None);
     assert_eq!(code(nine.attach()), Some(libc::EEXIST));
 
     // Connections keep the algorithm that they started with.

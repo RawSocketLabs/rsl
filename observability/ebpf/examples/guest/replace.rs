@@ -6,6 +6,7 @@ use std::io::{self, Write};
 
 use rsl_ebpf::globals::Globals;
 use rsl_ebpf::image::Image;
+use rsl_ebpf::inspect::Attachment;
 use rsl_ebpf::program::{Hook, Link, ProgramError};
 
 use super::Result;
@@ -68,6 +69,12 @@ pub(super) fn run_all() -> Result<()> {
     let judge = replace(&mut new, "harsh", &old, "first", "judge")?;
     assert_eq!(run(&old, "first", 0)?, (PASS, 500));
     assert_eq!(run(&old, "second", 1)?, (PASS, 41));
+    let info = judge.info()?.attachment;
+    let target = old.program("first")?.info()?.id;
+    assert!(
+        matches!(info, Attachment::Function { kind: None, object, .. } if object == target),
+        "{info:?}"
+    );
     let quiet = replace(&mut new, "loud", &old, "first", "quiet")?;
     let decide = replace(&mut new, "refuse", &old, "first", "decide")?;
     assert_eq!(run(&old, "first", 0)?, (DROP, 500));

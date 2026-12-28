@@ -149,6 +149,7 @@
 //! | Stop it | [`signal`], [`signal_thread`] |
 //! | Repeat something often | [`repeat`] |
 //! | Look at a value while debugging | [`print!`](crate::print) |
+//! | Write text that only the owner of the program reads | [`output!`](crate::output), [`print_stack`] |
 //! | Use sizes and offsets that vary | [`Bytes`], a view of a packet, an event, a map value or a file |
 //! | Read or change a packet | [`SkBuff`](context::SkBuff), [`XdpFrame`](context::XdpFrame), [`SkMessage`](context::SkMessage) |
 //! | Find or configure a socket | [`Sock`](context::Sock), [`SocketCall`](context::SocketCall), [`TcpEvent`](context::TcpEvent) |
@@ -308,7 +309,7 @@ macro_rules! __producer {
 }
 
 #[doc(inline)]
-pub use crate::{field, kernel_enum, kernel_has, kernel_size, per_cpu, print, seq_print};
+pub use crate::{field, kernel_enum, kernel_has, kernel_size, output, per_cpu, print, seq_print};
 pub use kernel::Field;
 pub use print::Printable;
 #[doc(hidden)]
@@ -360,8 +361,10 @@ pub use object::{Object, object_words};
 #[cfg(any(target_arch = "bpf", doc))]
 pub use objects::{Copies, Held};
 #[cfg(any(target_arch = "bpf", doc))]
+pub use print::print_stack;
+#[cfg(any(target_arch = "bpf", doc))]
 #[doc(hidden)]
-pub use print::log;
+pub use print::{log, write_output};
 
 #[cfg(test)]
 mod tests {

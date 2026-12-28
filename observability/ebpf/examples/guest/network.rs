@@ -528,9 +528,18 @@ pub(super) fn routing(kind: u16, flags: i32, body: &[u8]) -> io::Result<()> {
     }
 }
 
+/// The primary end of a netkit device and its peer. Tests share the device.
+pub(super) fn netkit_pair() -> Result<[NonZeroU32; 2]> {
+    match create("netkit", c"rslkit") {
+        Err(error) if error.kind() != io::ErrorKind::AlreadyExists => {
+            Err(format!("creating netkit: {error}").into())
+        }
+        _ => enable_pair([c"rslkit", c"nk0"]),
+    }
+}
+
 fn netkit(app: &mut App) -> Result<()> {
-    create("netkit", c"rslkit").map_err(|error| format!("creating netkit: {error}"))?;
-    let [primary, peer] = enable_pair([c"rslkit", c"nk0"])?;
+    let [primary, peer] = netkit_pair()?;
     let hook = Hook::Netkit(primary);
     let links = [
         hook.install(&mut app.object, "primary")?,

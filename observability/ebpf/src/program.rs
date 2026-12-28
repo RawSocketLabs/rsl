@@ -115,7 +115,7 @@ pub enum ProgramError {
 
 /// A verified kernel program, independent of any attachment.
 #[derive(Debug)]
-pub struct ProgramFd(OwnedFd);
+pub struct ProgramFd(pub(crate) OwnedFd);
 
 impl AsFd for ProgramFd {
     fn as_fd(&self) -> BorrowedFd<'_> {

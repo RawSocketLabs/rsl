@@ -474,7 +474,10 @@ for display. Track identity by the chosen path, installation and live ID.
 4. `inspect::Observer::new` or `from_link` holds an independent program
    descriptor. Compare stats only for the same installation and program
    ID. Runtime and run counts depend on kernel accounting. An unavailable
-   skip count remains `None`. [`switch::Control`](src/switch.rs) defines the
+   skip count remains `None`. `inspect::programs`, `maps` and `links` find
+   the objects of every owner by their IDs, and hold each one while they
+   describe it. An ID is not used again soon, but keep the descriptor when
+   the identity matters. [`switch::Control`](src/switch.rs) defines the
    two-slot replacement protocol when an application needs live updates.
 
 [Linux system calls](src/sys.rs) use zero-initialized buffers and explicit

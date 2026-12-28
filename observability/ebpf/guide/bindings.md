@@ -255,6 +255,8 @@ Functions about the clock, the CPU and the current thread are in
 
 For a value you want to see while you debug, write `print!("port %d", port)` and
 read `/sys/kernel/tracing/trace_pipe`. The macro checks the number of values.
+From Linux 7.0, `output!(Stream::Output, "port %d\n", port)` writes to a text that
+belongs to the program, and the host [reads it](loaded.md#read-what-a-program-wrote).
 
 `producer::raw` has all 211 helpers of Linux 7.3 as `unsafe` functions. Use it
 for a helper that has no safe method yet. The kernel decides by the type and

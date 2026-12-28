@@ -86,8 +86,10 @@ pub use rsl_ebpf_macros::Plain;
 pub mod producer;
 pub mod ring;
 pub mod stack;
+mod stream;
 #[cfg(feature = "elf")]
 mod structure;
+pub use stream::Stream;
 pub mod switch;
 mod text;
 pub use text::Text;
@@ -150,4 +152,8 @@ mod guide {
     #[cfg(feature = "loader")]
     #[doc = include_str!("../guide/kernel.md")]
     mod kernel {}
+
+    #[cfg(feature = "loader")]
+    #[doc = include_str!("../guide/loaded.md")]
+    mod loaded {}
 }

@@ -409,6 +409,8 @@ fn attach(app: &mut Observer, btf: &kit::btf::Btf<'_>) -> Result<observer::Links
                 ("#[kit::producer::replaceable]\n#[inline]\nfn bad() {}", "inline"),
                 ("#[kit::producer::kprobe]\nfn bad() { kit::producer::print!(\"%d %d\", 1u32); }",
                  "one argument for each conversion"),
+                ("#[kit::producer::kprobe]\nfn bad() { kit::producer::output!(kit::Stream::Output, \"%d\"); }",
+                 "one argument for each conversion"),
                 # Reading a struct value can race, so only integers have get.
                 ("#[map]\nstatic BAD: HashMap<u32, Event> = HashMap::new(1);\n"
                  "#[kit::producer::kprobe]\nfn bad() { let _ = BAD.get(&1); }", "`get` exists"),
