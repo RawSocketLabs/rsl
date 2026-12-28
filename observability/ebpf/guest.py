@@ -303,7 +303,7 @@ def optional_modules(args):
              "net/netfilter/nf_tables", "net/netfilter/nft_ct", "drivers/hid/uhid",
              "drivers/infiniband/core/ib_core", "drivers/dibs/dibs", "net/smc/smc",
              "net/sched/sch_ingress", "net/sched/cls_bpf", "net/sched/cls_matchall", "net/sched/act_bpf",
-             "net/psample/psample")
+             "net/psample/psample", "net/ipv4/esp4", "drivers/block/loop")
     # Fedora has these two in its package kernel-modules-internal.
     internal = ("drivers/ptp/ptp_mock", "drivers/net/netdevsim/netdevsim")
     paths = [modules / "kernel" / f"{name}.ko.xz" for name in names]

@@ -561,6 +561,11 @@ pub(super) fn attribute(id: u16, value: &[u8]) -> Vec<u8> {
 
 /// Send one request to the kernel's routing socket and wait for its answer.
 pub(super) fn routing(kind: u16, flags: i32, body: &[u8]) -> io::Result<()> {
+    ask(libc::NETLINK_ROUTE, kind, flags, body)
+}
+
+/// Send one request to a part of the kernel and wait for its answer.
+pub(super) fn ask(part: i32, kind: u16, flags: i32, body: &[u8]) -> io::Result<()> {
     let flags = libc::NLM_F_REQUEST | libc::NLM_F_ACK | flags;
     let mut message = u32::try_from(body.len() + 16)
         .expect("short message")
@@ -575,11 +580,7 @@ pub(super) fn routing(kind: u16, flags: i32, body: &[u8]) -> io::Result<()> {
 
     // SAFETY: Both buffers are live and their exact sizes are passed.
     let received = unsafe {
-        let socket = check(libc::socket(
-            libc::AF_NETLINK,
-            libc::SOCK_RAW,
-            libc::NETLINK_ROUTE,
-        ))?;
+        let socket = check(libc::socket(libc::AF_NETLINK, libc::SOCK_RAW, part))?;
         let fd = socket.as_raw_fd();
         if libc::send(fd, message.as_ptr().cast(), message.len(), 0) < 0 {
             return Err(io::Error::last_os_error());

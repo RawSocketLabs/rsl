@@ -8,11 +8,12 @@ use core::ptr::NonNull;
 
 use rsl_ebpf::producer::context::{
     BtfTracePoint, CgroupEgress, CgroupSockAddr, Classifier, Context, FSession, Iterator,
-    KProbeSession, SockOps, TcxIngress, Verdict,
+    KProbeSession, SockOps, TcxEgress, TcxIngress, Verdict, Xdp,
 };
 use rsl_ebpf::producer::{
     Array, KernelPtr, cgroup_connect_unix, cgroup_egress, fentry, field, fsession, iter,
-    kprobe_session, lsm, map, raw, sockops, syscall, task, tc, tcx_ingress, tp_btf,
+    kprobe_session, lsm, map, raw, sockops, syscall, task, tc, tcx_egress, tcx_ingress, tp_btf,
+    xdp,
 };
 
 #[path = "../notes.rs"]
@@ -55,6 +56,13 @@ unsafe extern "C" {
     fn bpf_icmp_send(packet: Any, kind: i32, code: i32) -> i32;
     fn bpf_sock_addr_set_sun_path(context: Any, path: *const [u8; 12], size: u32) -> i32;
     fn bpf_sock_ops_enable_tx_tstamp(context: Any, flags: u64) -> i32;
+
+    fn bpf_xdp_metadata_rx_hash(context: Any, hash: *mut u32, kind: *mut u32) -> i32;
+    fn bpf_xdp_metadata_rx_timestamp(context: Any, time: *mut u64) -> i32;
+    fn bpf_xdp_metadata_rx_vlan_tag(context: Any, protocol: *mut u16, tag: *mut u16) -> i32;
+    fn bpf_xdp_pull_data(context: Any, length: u32) -> i32;
+    fn bpf_xdp_get_xfrm_state(context: Any, wanted: *mut Wanted, size: u32) -> Any;
+    fn bpf_xdp_xfrm_state_release(state: Any);
 }
 
 #[map]
@@ -371,4 +379,151 @@ fn times(ctx: Context<SockOps>) {
         ACKNOWLEDGED => note(14, 0),
         _ => {}
     }
+}
+
+/// Give a packet the number of a virtual network, outside of its data.
+#[tcx_egress]
+fn tags(ctx: Context<TcxEgress>) -> Verdict<TcxEgress> {
+    let _ = ctx.push_vlan(0x8100, 42);
+    ctx.pass()
+}
+
+/// Read what the network card knows about a packet.
+#[xdp]
+fn described(ctx: Context<Xdp>) -> Verdict<Xdp> {
+    done(15, describe(ctx.as_ptr().cast_mut().cast()));
+    ctx.drop()
+}
+
+#[inline(always)]
+fn describe(context: Any) -> Checked {
+    const PORTS_TOO: u32 = 1 << 3;
+    let (mut hash, mut kind) = (0u32, 0u32);
+    let mut time = 1u64;
+    let (mut protocol, mut tag) = (0u16, 0u16);
+
+    // SAFETY: This is the live context, and every place has the right size.
+    unsafe {
+        good!(code(bpf_xdp_metadata_rx_hash(
+            context,
+            &raw mut hash,
+            &raw mut kind
+        )));
+        good!(code(bpf_xdp_metadata_rx_timestamp(context, &raw mut time)));
+        good!(code(bpf_xdp_metadata_rx_vlan_tag(
+            context,
+            &raw mut protocol,
+            &raw mut tag
+        )));
+    }
+    check!(hash != 0 && kind == PORTS_TOO);
+    check!(time == 0);
+    check!(protocol == 0x8100u16.to_be() && tag == 42);
+    Ok(())
+}
+
+/// Bring bytes of the second part of a packet into the first one.
+#[xdp(frags)]
+fn pulls(ctx: Context<Xdp>) -> Verdict<Xdp> {
+    done(16, pull(&ctx));
+    ctx.pass()
+}
+
+#[inline(always)]
+fn pull(ctx: &Context<Xdp>) -> Checked {
+    check!(ctx.read::<u32>(3560).is_none());
+
+    // SAFETY: This is the live context.
+    good!(code(unsafe {
+        bpf_xdp_pull_data(ctx.as_ptr().cast_mut().cast(), 3600)
+    }));
+    check!(ctx.read::<u32>(3560) == Some(0x0505_0505));
+    Ok(())
+}
+
+/// The kernel's `struct bpf_xfrm_state_opts`.
+#[repr(C)]
+struct Wanted {
+    error: i32,
+    network: i32,
+    mark: u32,
+    to: [u32; 4],
+    index: u32,
+    protocol: u8,
+    unused: u8,
+    family: u16,
+}
+
+/// Number of the protection that the host set up.
+const PROTECTION: u32 = 0x1234;
+
+const LOCAL: u32 = u32::from_ne_bytes([127, 0, 0, 1]);
+
+/// Look up how IPsec protects packets to this host.
+#[xdp]
+fn protections(ctx: Context<Xdp>) -> Verdict<Xdp> {
+    done(17, protection(ctx.as_ptr().cast_mut().cast()));
+    ctx.pass()
+}
+
+#[inline(always)]
+fn protection(context: Any) -> Checked {
+    let mut wanted = Wanted {
+        error: 0,
+        network: -1,
+        mark: 0,
+        to: [LOCAL, 0, 0, 0],
+        index: PROTECTION.to_be(),
+        protocol: 50,
+        unused: 0,
+        family: 2,
+    };
+
+    // SAFETY: The question has the right size, and the state is released
+    // once.
+    unsafe {
+        let state = bpf_xdp_get_xfrm_state(context, &raw mut wanted, 36);
+        let Some(state) = NonNull::new(state) else {
+            return Err(u64::from(line!()) | u64::from(wanted.error.cast_unsigned()) << 32);
+        };
+        let state = state.as_ptr();
+        let from =
+            KernelPtr::<u8>::from_address(state as u64).load(field!(xfrm_state.props.reqid: u32));
+        bpf_xdp_xfrm_state_release(state);
+        check!(from == 7);
+        wanted.index = 1;
+        let state = bpf_xdp_get_xfrm_state(context, &raw mut wanted, 36);
+        if let Some(state) = NonNull::new(state) {
+            bpf_xdp_xfrm_state_release(state.as_ptr());
+            return Err(line!().into());
+        }
+        // ENOENT.
+        check!((&raw const wanted.error).read_volatile() == -2);
+    }
+    Ok(())
+}
+
+/// See a packet that came out of a protected one.
+#[tcx_ingress]
+fn protected(ctx: Context<TcxIngress>) -> Verdict<TcxIngress> {
+    if ctx.load(36) == Ok(6102u16.to_be_bytes()) {
+        done(18, unwrapped(ctx.as_ptr().cast_mut().cast()));
+    }
+    ctx.pass()
+}
+
+#[inline(always)]
+fn unwrapped(packet: Any) -> Checked {
+    let mut state = [0u32; 7];
+    let to: Any = (&raw mut state).cast();
+
+    // SAFETY: The size is that of the kernel's `struct bpf_xfrm_state`.
+    good!(code(
+        unsafe { raw::skb_get_xfrm_state(packet, 0, to, 28, 0) } as i32
+    ));
+    check!(state[0] == 7);
+    check!(state[1] == PROTECTION.to_be());
+    check!(state[2] == 2);
+    check!(state[3] == LOCAL);
+    Ok(())
 }

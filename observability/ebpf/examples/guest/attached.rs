@@ -6,16 +6,17 @@ use std::fs::{self, File};
 use std::io::{self, Read, Write};
 use std::net::{Ipv4Addr, TcpListener, TcpStream, UdpSocket};
 use std::num::NonZeroU32;
-use std::os::fd::{AsFd, AsRawFd};
+use std::os::fd::{AsFd, AsRawFd, FromRawFd, OwnedFd};
 use std::os::unix::net::{UnixListener, UnixStream};
+use std::path::Path;
 
 use rsl_ebpf::btf::Btf;
 use rsl_ebpf::globals::Globals;
 use rsl_ebpf::image::Image;
-use rsl_ebpf::program::Hook;
+use rsl_ebpf::program::{Hook, XdpMode};
 
 use super::helpers::{App, member};
-use super::network::connection;
+use super::network::{NEW, ask, attribute, connection, create, enable_pair, send};
 use super::packets::{cgroups, enable, synthetic};
 use super::resources::call;
 use super::structures::wait;
@@ -37,7 +38,9 @@ pub(super) fn run() -> Result<()> {
     functions(&mut app, &btf)?;
     ended(&mut app, &btf)?;
     packets(&mut app, loopback)?;
-    member(|group| sockets(&mut app, group))
+    member(|group| sockets(&mut app, group))?;
+    cards(&mut app)?;
+    protection(&mut app, loopback)
 }
 
 fn status(code: i32) -> io::Result<()> {
@@ -196,4 +199,113 @@ fn sockets(app: &mut App, group: &File) -> Result<()> {
     wait("the acknowledgement", || Ok(app.notes.count(14)? > 0))?;
     drop(link);
     app.noted("times", 13, 1, 0)
+}
+
+/// Programs that receive packets from a device.
+fn cards(app: &mut App) -> Result<()> {
+    let program = app.object.program_mut("pulls").ok_or("missing program")?;
+    program.load()?;
+    program.fd()?.test().frame(&vec![5; 5000]).run(&mut [])?;
+    app.passed("pulls", 16, 1)?;
+
+    if !Path::new("/sys/module/veth").try_exists()? {
+        writeln!(io::stdout(), "not tested without veth: hints of a device")?;
+        return Ok(());
+    }
+    create("veth", c"rslhint").map_err(|error| format!("creating veth: {error}"))?;
+    let [here, there] = enable_pair([c"rslhint", c"veth0"])?;
+    let links = [
+        app.install(Hook::Tcx(there), "tags")?,
+        app.install(Hook::Xdp(here, XdpMode::DriverBound), "described")?,
+    ];
+    send(there)?;
+    wait("the packet", || Ok(app.notes.count(15)? > 0))?;
+    drop(links);
+    app.passed("described", 15, 1)
+}
+
+/// Receive a packet through IPsec, with a cipher that changes nothing.
+fn protection(app: &mut App, loopback: NonZeroU32) -> Result<()> {
+    if !Path::new("/sys/module/esp4").try_exists()? {
+        writeln!(io::stdout(), "not tested without esp4: IPsec")?;
+        return Ok(());
+    }
+    ask(libc::NETLINK_XFRM, 0x10, NEW, &security())
+        .map_err(|error| format!("adding the protection: {error}"))?;
+    app.frame("protections", 17, &synthetic())?;
+
+    // The index of the protection and a sequence number, a whole packet, and
+    // at the end how many bytes fill it up and the kind of the packet.
+    let mut packet = 0x1234u32.to_be_bytes().to_vec();
+    packet.extend(1u32.to_be_bytes());
+    let mut inner = synthetic()[14..].to_vec();
+    inner[22..24].copy_from_slice(&6102u16.to_be_bytes());
+    let sum = checksum(&inner[..20]);
+    inner[10..12].copy_from_slice(&sum.to_be_bytes());
+    assert_eq!(inner.len() % 4, 2);
+    packet.extend(inner);
+    packet.extend([0, 4]);
+
+    let link = app.install(Hook::Tcx(loopback), "protected")?;
+
+    // SAFETY: The address and the packet are live, and their sizes match.
+    let sent = unsafe {
+        let fd = libc::socket(libc::AF_INET, libc::SOCK_RAW, libc::IPPROTO_ESP);
+        status(fd)?;
+        let socket = OwnedFd::from_raw_fd(fd);
+        let mut address: libc::sockaddr_in = std::mem::zeroed();
+        address.sin_family = libc::sa_family_t::try_from(libc::AF_INET)?;
+        address.sin_addr.s_addr = u32::from_ne_bytes([127, 0, 0, 1]);
+        libc::sendto(
+            socket.as_raw_fd(),
+            packet.as_ptr().cast(),
+            packet.len(),
+            0,
+            (&raw const address).cast(),
+            libc::socklen_t::try_from(size_of_val(&address))?,
+        )
+    };
+    status(i32::try_from(sent)?)?;
+    wait("the protected packet", || Ok(app.notes.count(18)? > 0))?;
+    drop(link);
+    app.passed("protected", 18, 1)
+}
+
+/// Sum of an IPv4 header whose own sum is zero.
+fn checksum(header: &[u8]) -> u16 {
+    let words = header.chunks_exact(2);
+    let sum: u32 = words
+        .map(|word| u32::from(u16::from_be_bytes([word[0], word[1]])))
+        .sum();
+    let folded = (sum & 0xffff) + (sum >> 16);
+    !u16::try_from(folded).expect("a short header")
+}
+
+/// A `struct xfrm_usersa_info`: packets to this host, inside of others, with
+/// the index 0x1234 and the request 7. It never expires. The cipher follows.
+fn security() -> Vec<u8> {
+    const LOCAL: [u8; 16] = [127, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0];
+    const CIPHER: u16 = 2;
+    const TUNNEL: u8 = 1;
+
+    // Any traffic may use it. Then what it is for and who sends.
+    let mut body = vec![0; 56];
+    body.extend(LOCAL);
+    body.extend(0x1234u32.to_be_bytes());
+    body.extend([50, 0, 0, 0]);
+    body.extend(LOCAL);
+
+    // Limits in bytes and packets, times, use so far and failures.
+    body.extend([0xff; 32]);
+    body.extend([0; 32 + 32 + 12]);
+    body.extend(0u32.to_ne_bytes());
+    body.extend(7u32.to_ne_bytes());
+    body.extend(2u16.to_ne_bytes());
+    body.extend([TUNNEL, 0, 0]);
+    body.resize(224, 0);
+
+    let mut cipher = b"ecb(cipher_null)".to_vec();
+    cipher.resize(68, 0);
+    body.extend(attribute(CIPHER, &cipher));
+    body
 }
