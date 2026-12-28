@@ -30,7 +30,6 @@ Read this as the path of one call. The names in code refer to the
 | Relocation | A request to fill in a reference after compilation. For example, a reference to `CALLS` needs the descriptor Linux assigns to the map. |
 | BTF | BPF Type Format metadata. The object's types describe the producer. The kernel's types describe that kernel. Type IDs are local to one source. |
 | Binding, skeleton | A binding connects a name or layout to a Rust operation. A skeleton groups generated operations for an object. RSL [generates source](bindings.md) for globals, maps and program installers. The app chooses the targets and owns the links. |
-| Context | The argument Linux supplies for a single invocation. The program family selects the kind of context. For instance, a perf context can capture a stack while a USDT context supplies a site cookie. |
 | CO-RE | Compile Once – Run Everywhere. A compiler records layout or type queries. [`Image::bind_for`](objects.md#apply-co-re-to-an-existing-object) resolves them against target BTF and patches the linked instructions. |
 | ABI | The binary contract between two participants. A counter's key width, value width, index and meaning are all part of the agreement. |
 | Global, override | A data symbol in the object and an application-supplied value bound before loading. `OWNER` is an eight-byte read-only global. |

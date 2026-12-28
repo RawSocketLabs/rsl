@@ -6,6 +6,8 @@ linker. The [hook tour](hooks.md) verifies real attachments. The
 [ring fixture](README.md#1-replay-a-record) lets you test the consumer
 without booting Linux in a VM.
 
+Use the [hook reference](../DESIGN.md#hook-selection) to find the ELF
+section, host attachment and runnable guest test for all 17 families.
 Check the object and target before porting an existing application.
 For example, a program in `tracepoint/syscalls/sys_enter_getpid` can use
 the RSL tracepoint path. If the same object also contains CO-RE field

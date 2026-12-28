@@ -14,18 +14,20 @@ Supported tracing, profiling and packet sections are listed below.
 | `Image::inventory` | Decode program families, explicit maps and global sections | No linking or kernel access. Returns owned declarations. |
 | `Image::validate` | Check native order, unique names, section, width, extent and aliases | No patching |
 | `Image::bind` | Validate, patch private data, normalize local BTF and link reachable code | Returns a reusable `Prepared` that borrows the ELF. The symbol index and overrides may be dropped. |
+| `Image::bind_for` | Bind with a supplied target BTF, applying CO-RE queries before loading | The plan owns the patched instructions and per-entry relocation reports. The target BTF may be dropped. |
 | `Prepared::load` | Load required BTF, create or open maps, initialize data, freeze read-only maps and publish requested pins | Returns an owned `Object`. No program runs yet. |
 | `Hook::load` | Submit one entry and its reachable functions to the verifier | A `ProgramFd` can populate a tail-call table without attaching a hook. |
 | `Hook::attach` | Attach a previously verified entry to the selected event or target | A `Link` holds the attachment. A pin counts as another reference. |
 | `Program::load_packet`, `test_run` | Verify an unattached packet entry and run it once with synthetic input | The caller supplies the output buffer. Map changes persist. |
 | `UdpFilter::attach` | Create a fresh UDP socket, attach a verified filter, then bind | The socket owns the attachment. Its last close releases the filter. |
 
-`Hook::install` combines the last two operations for one entry. A failed
-attachment releases the verification handle it just acquired. A second
-load of an already verified program returns `ProgramError::Loaded`. Call
-`program::unload` to drop that handle explicitly. Other links, pins, tables
-and observers can keep the program loaded. Dropping a program descriptor
-does not revoke those references.
+`Hook::install` combines `Hook::load` and `Hook::attach` for one entry.
+`UdpFilter::install` combines `Program::load_packet` and `UdpFilter::attach`.
+Both release the verification handle they just acquired if attachment
+fails. Loading an already verified program returns `ProgramError::Loaded`.
+Call `program::unload` to drop that handle explicitly. Other links, pins,
+tables and observers can keep the program loaded. Dropping a program
+descriptor does not revoke those references.
 
 Prepare once for repeated instances. Untouched data sections borrow their
 bytes. The first override to a section copies just that section. Each
@@ -117,33 +119,46 @@ read separately if the input size is unknown.
 
 ## Hook selection
 
-The [hook tour](guide/hooks.md) runs seven kernel tracing families against the same
-workload and checks the count again after detachment. See the
-[coverage table](guide/coverage.md) before porting another program type.
+The loader accepts **17 attachment families**. Directions count separately
+when they require different attachment targets. Section aliases, XDP
+modes and perf counter choices share a family. All use the `loader`
+feature, or `ebpf-loader` through the facade. The Rust producer needs no
+features. See the [coverage table](guide/coverage.md) before porting.
 
 Select by ELF **symbol** and an explicit target. The section determines
 the family. The target comes from the application. For instance,
 `Hook::TracePoint { category: "syscalls", event: "sys_enter_getpid" }`
-installs `enter` from either Rust producer. The loader never infers a
-different target after an error.
+installs `enter` from either latency producer. The loader never infers
+a different target after an error.
 
-| Section | Hook | Kernel input |
-|---|---|---|
-| `tracepoint`, `tp` | `TracePoint { category, event }` | Event ID from tracefs |
-| `raw_tracepoint`, `raw_tp` | `RawTracePoint(name)` | Raw event name |
-| `tp_btf` | `BtfTracePoint(name, &btf)` | Unique `btf_trace_<name>` typedef |
-| `fentry` | `FEntry(function, &btf)` | Unique defined function |
-| `fexit` | `FExit(function, &btf)` | Unique defined function |
-| `kprobe` | `KProbe(function)` | kprobe perf PMU and symbol |
-| `kretprobe` | `KRetProbe(function)` | Same PMU with return direction |
-| `uprobe` | `UProbe(&site)` | Executable file handle and function offset |
-| `uretprobe` | `URetProbe(&site)` | Same function with the uprobe PMU return bit |
-| `usdt` | `Usdt(&site)` or `event.install` | Static instruction, site cookie and optional semaphore |
-| `perf_event` | `PerfEvent(sampling)` | Task-local hardware or software counter, period or frequency and privilege exclusions |
-| `socket` | `UdpFilter(local)` | Fresh IPv4 or IPv6 UDP socket |
-| `xdp` | `Xdp(index, mode)` | Nonzero interface index and explicit generic or driver mode |
-| `tcx/ingress`, `tcx/egress` | `TcxIngress(index)`, `TcxEgress(index)` | Interface index and TCX direction |
-| `cgroup_skb/ingress`, `cgroup_skb/egress` | `CgroupIngress(fd)`, `CgroupEgress(fd)` | Borrowed cgroup v2 directory descriptor and direction |
+After [guest setup](README.md#run-the-example), append one option in the
+last column to `uv run --no-project python observability/ebpf/guest.py`.
+The [tracing tour](guide/hooks.md) tries each of the first seven on
+the same call. [Application probes](guide/userspace.md) use a function
+and two sites of the same marker. [Profiling](guide/profiling.md) and
+[packets](guide/packets.md) have additional opt-in tests for the
+[hardware PMU](guide/profiling.md#try-hardware-counters) and
+[driver XDP](guide/packets.md#check-driver-mode).
+
+| ELF section | Host attachment | Kernel input | Guest option |
+|---|---|---|---|
+| `tracepoint`, `tp` | `TracePoint { category, event }` | Event ID from tracefs | `--hooks` |
+| `raw_tracepoint`, `raw_tp` | `RawTracePoint(name)` | Raw event name | `--hooks` |
+| `tp_btf` | `BtfTracePoint(name, &btf)` | Unique `btf_trace_<name>` typedef | `--hooks` |
+| `fentry` | `FEntry(function, &btf)` | Unique defined function | `--hooks` |
+| `fexit` | `FExit(function, &btf)` | Unique defined function | `--hooks` |
+| `kprobe` | `KProbe(function)` | kprobe perf PMU and symbol | `--hooks` |
+| `kretprobe` | `KRetProbe(function)` | Same PMU with return direction | `--hooks` |
+| `uprobe` | `UProbe(&site)` | Executable file handle and function offset | `--userspace` |
+| `uretprobe` | `URetProbe(&site)` | Same function with the uprobe PMU return bit | `--userspace` |
+| `usdt` | `Usdt(&site)` or `event.install` | Static instruction, site cookie and optional semaphore | `--userspace` |
+| `perf_event` | `PerfEvent(sampling)` | Task-local counter, period or frequency and privilege exclusions | `--profile`, `--pmu` |
+| `socket` | `UdpFilter(local)` | Fresh IPv4 or IPv6 UDP socket | `--packets` |
+| `xdp` | `Xdp(index, mode)` | Nonzero interface index and generic or driver mode | `--packets`, `--xdp-driver` |
+| `tcx/ingress` | `TcxIngress(index)` | Receiving interface index | `--packets` |
+| `tcx/egress` | `TcxEgress(index)` | Sending interface index | `--packets` |
+| `cgroup_skb/ingress` | `CgroupIngress(fd)` | Borrowed cgroup v2 directory descriptor | `--packets` |
+| `cgroup_skb/egress` | `CgroupEgress(fd)` | Borrowed cgroup v2 directory descriptor | `--packets` |
 
 Tracefs is read under `/sys/kernel/tracing` with a debugfs fallback. The
 tracepoint and kernel probe perf paths use CPU 0 and require it online. Kernels can
