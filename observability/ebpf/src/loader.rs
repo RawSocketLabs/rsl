@@ -31,6 +31,7 @@ use crate::fields::{FieldKind, Fields};
 use crate::image::{
     self, Inner, Map, MapSection, NUMA_NODE, Prepared, Structure, fields_of, follows_addresses,
 };
+use crate::inspect::Namespace;
 use crate::maps::{Capacity, Layout};
 use crate::producer::object;
 use crate::program::{Program, Rejection};
@@ -375,6 +376,21 @@ const OTHER_OBJECT: &str =
 const OUTER_OBJECT: &str =
     "a pinned map of maps with objects of a program cannot be opened by another load";
 
+/// Check that a pinned map is in the hardware of this interface, or in none.
+/// The number of an interface means something only in its network namespace.
+fn same_hardware(map: &MapData, interface: Option<NonZeroU32>) -> io::Result<()> {
+    let info = map.info()?;
+    let namespace = interface.map(|_| Namespace::current()).transpose()?;
+    if (info.interface, info.namespace) == (interface, namespace) {
+        Ok(())
+    } else {
+        Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "the pinned map is not in the hardware of the same interface",
+        ))
+    }
+}
+
 fn instantiate(
     plan: &Prepared<'_>,
     name: &str,
@@ -396,6 +412,7 @@ fn instantiate(
                 layout
                     .check(map.spec().layout, Capacity::Exact)
                     .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
+                same_hardware(&map, declaration.interface)?;
                 let expected = expected_fields(plan, &declaration);
                 map.check_fields(&expected, token)?;
                 if let Some(token) = token {
@@ -444,11 +461,12 @@ impl Prepared<'_> {
     ///
     /// Callers serialize changes to pin paths. Existing pins must match
     /// type, widths, flags, capacity and the places of timers, locks, work
-    /// and pointers. Linux does not tell the NUMA node of a map, so only its
-    /// presence is compared. A map with a list, a tree or a pointer to an object of a
-    /// program works only with the object file that created it, and all such
-    /// maps have to come from one load. The chosen path establishes map
-    /// identity. Validate the meaning of retained data separately.
+    /// and pointers, and the interface of a map in hardware. Linux does not
+    /// tell the NUMA node of a map, so only its presence is compared. A map
+    /// with a list, a tree or a pointer to an object of a program works only
+    /// with the object file that created it, and all such maps have to come
+    /// from one load. The chosen path establishes map identity. Validate the
+    /// meaning of retained data separately.
     ///
     /// # Errors
     ///

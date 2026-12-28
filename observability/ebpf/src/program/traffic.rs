@@ -5,6 +5,7 @@ use std::num::{NonZeroU16, NonZeroU32};
 use std::os::fd::AsFd;
 
 use super::{ProgramError, ProgramFd};
+use crate::sys;
 use crate::sys::netlink::{Body, Socket, find, unique, word};
 use crate::uapi::ProgramType;
 
@@ -34,6 +35,10 @@ const ACTIONS: u16 = 2;
 const FILTER_NAME: [u16; 2] = [OPTIONS, 7];
 const ACTION_NAME: [u16; 5] = [OPTIONS, ACTIONS, 1, OPTIONS, 6];
 
+/// Attribute `TCA_BPF_FLAGS_GEN` with `TCA_CLS_FLAGS_SKIP_SW`: only the network
+/// card runs the filter.
+const HARDWARE: (u16, u32) = (9, 1 << 1);
+
 /// Every protocol, in network byte order.
 #[allow(clippy::cast_possible_truncation, reason = "the number is 3")]
 const ANY_PROTOCOL: u16 = (libc::ETH_P_ALL as u16).to_be();
@@ -57,6 +62,19 @@ const ANY_PROTOCOL: u16 = (libc::ETH_P_ALL as u16).to_be();
 /// // … count for a while …
 /// link.detach()?;
 /// # Ok(())
+/// # }
+/// ```
+///
+/// Some network cards run a classifier themselves. Turn that on with
+/// `ethtool -K eth0 hw-tc-offload on`, and load the program for the card:
+///
+/// ```no_run
+/// # use rsl_ebpf::{loader::Object, program::{ProgramError, Traffic, TrafficLink}};
+/// # use std::num::NonZeroU32;
+/// # fn attach(object: &mut Object, eth0: NonZeroU32) -> Result<TrafficLink, ProgramError> {
+/// let count = object.program_mut("count").expect("in this object");
+/// count.load_on_hardware(eth0)?;
+/// Traffic::ingress(eth0).attach(count.fd()?)
 /// # }
 /// ```
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -113,6 +131,10 @@ impl Traffic {
     /// An action becomes the only one of a filter that matches all packets.
     /// There `ctx.next()` ends the classification and passes the packet on.
     ///
+    /// A program that was [loaded for hardware](super::Program::load_on_hardware)
+    /// runs in the network card alone. Attaching it also needs `CAP_BPF`, to
+    /// learn that it is one.
+    ///
     /// # Errors
     ///
     /// Rejects other kinds of program, and egress on an interface with the
@@ -124,6 +146,12 @@ impl Traffic {
             Some(ProgramType::SchedAct) => Kind::Action,
             _ => return Err(ProgramError::Mismatch),
         };
+
+        // The interface of a program in hardware. Linux before 4.16 leaves it
+        // out, and then it stays zero.
+        let (info, _) = sys::info::<84>(program.as_fd(), 8)?;
+        let hardware = info.word(80) != 0;
+
         let mut socket = Socket::open()?;
         self.prepare(&mut socket)?;
 
@@ -143,6 +171,9 @@ impl Traffic {
         body.text(KIND, kind.name());
         body.nested(OPTIONS, |options| {
             kind.describe(options, program, &link.name);
+            if hardware {
+                options.number(HARDWARE.0, HARDWARE.1);
+            }
         });
 
         // Linux can fail to answer after it made the filter. From here on

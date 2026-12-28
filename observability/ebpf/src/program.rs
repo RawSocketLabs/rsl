@@ -3,6 +3,7 @@
 
 use std::collections::{BTreeMap, btree_map};
 use std::fs::File;
+use std::num::NonZeroU32;
 use std::os::fd::{AsFd, AsRawFd, BorrowedFd, OwnedFd, RawFd};
 use std::path::Path;
 use std::sync::Arc;
@@ -280,6 +281,28 @@ impl Program {
             return Err(ProgramError::Target);
         }
         self.verify(Target::new(self.entry()))
+    }
+
+    /// Verify an XDP program or a `tc` classifier for the hardware of a network
+    /// interface. It can run only there. Attach it with
+    /// [`XdpMode::Hardware`] or [`Traffic`], which also shows an example.
+    ///
+    /// The interface is one of the current network namespace. The program can
+    /// use only maps of the same [device](image::Prepared::map_hardware),
+    /// which excludes global variables.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`ProgramError::Mismatch`] for other kinds of program. Rejects
+    /// double loads and reports what Linux or the driver refuses, such as a
+    /// network card without this feature.
+    pub fn load_on_hardware(&mut self, interface: NonZeroU32) -> Result<(), ProgramError> {
+        let mut target = Target::new(self.entry());
+        if !matches!(target.kind, ProgramType::Xdp | ProgramType::SchedCls) {
+            return Err(ProgramError::Mismatch);
+        }
+        target.interface = interface.get();
+        self.verify(target)
     }
 
     /// Choose how Linux checks this program from the next load on.

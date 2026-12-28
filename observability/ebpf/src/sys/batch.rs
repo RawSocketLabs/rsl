@@ -3,10 +3,7 @@
 use std::io;
 use std::os::fd::BorrowedFd;
 
-use super::Buffer;
-
-/// An error number that Linux has for itself, without a name in user space.
-const ENOTSUPP: i32 = 524;
+use super::{Buffer, explain};
 
 /// Hold the lock of each value during its copy (`BPF_F_LOCK`).
 const LOCK: u64 = 4;
@@ -21,17 +18,6 @@ fn attributes(map: BorrowedFd<'_>, keys: *const u8, count: u32) -> Buffer<SIZE> 
     attr.put(32, count);
     attr.fd(36, map);
     attr
-}
-
-/// Name the error for a kind of map without these commands.
-fn explain(error: io::Error) -> io::Error {
-    match error.raw_os_error() {
-        Some(ENOTSUPP) => io::Error::new(
-            io::ErrorKind::Unsupported,
-            "this kind of map has no such operation for many entries",
-        ),
-        _ => error,
-    }
 }
 
 /// Where to read entries to.

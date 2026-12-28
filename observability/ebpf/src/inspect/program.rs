@@ -1,9 +1,11 @@
 //! What Linux tells about one program.
 
+use std::fs;
 use std::io::{self, Read};
 use std::iter;
 use std::num::{NonZeroU32, NonZeroU64};
 use std::os::fd::AsFd;
+use std::os::unix::fs::MetadataExt;
 use std::time::Duration;
 
 use btf::Btf;
@@ -44,7 +46,12 @@ pub struct ProgramInfo {
     pub maps: Vec<u32>,
 
     /// The only interface that it can run on, for a program in hardware.
+    /// `None` also if this process lacks `CAP_BPF`.
     pub interface: Option<NonZeroU32>,
+
+    /// The network namespace of that interface. `None` also if this process
+    /// lacks `CAP_BPF`.
+    pub namespace: Option<Namespace>,
 
     /// Its license is compatible with the GPL.
     pub gpl: bool,
@@ -58,6 +65,36 @@ pub struct ProgramInfo {
 
     /// Instructions that the verifier looked at, zero before Linux 5.16.
     pub verified_instructions: u32,
+}
+
+/// A network namespace, as the file that stands for it. Compare it with
+/// [`MetadataExt::dev`](std::os::unix::fs::MetadataExt::dev) and `ino` of
+/// `/proc/self/ns/net` to learn whether it is your own.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct Namespace {
+    /// Number of the file system with the file.
+    pub device: u64,
+
+    /// Number of the file.
+    pub inode: u64,
+}
+
+impl Namespace {
+    /// Read the two numbers from information of Linux. Both are zero for
+    /// anything that is not in hardware.
+    pub(super) fn read<const N: usize>(info: &Buffer<N>, at: usize) -> Option<Self> {
+        let (device, inode) = (info.wide(at), info.wide(at + 8));
+        (inode != 0).then_some(Self { device, inode })
+    }
+
+    /// The namespace of the calling thread.
+    pub(crate) fn current() -> io::Result<Self> {
+        let file = fs::metadata("/proc/thread-self/ns/net")?;
+        Ok(Self {
+            device: file.dev(),
+            inode: file.ino(),
+        })
+    }
 }
 
 /// A function that a program was loaded for.
@@ -183,6 +220,7 @@ fn describe(info: &Buffer<SIZE>, maps: Vec<u32>) -> ProgramInfo {
         user: info.word(48),
         maps,
         interface: NonZeroU32::new(info.word(80)),
+        namespace: Namespace::read(info, 88),
         // One bit, whose place in the word depends on the byte order.
         gpl: info.word(84) != 0,
         types: NonZeroU32::new(info.word(128)),

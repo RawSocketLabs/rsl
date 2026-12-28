@@ -5,6 +5,7 @@ use std::borrow::Cow;
 use std::collections::BTreeMap;
 use std::collections::btree_map;
 use std::ffi::CString;
+use std::num::NonZeroU32;
 #[cfg(feature = "loader")]
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -38,6 +39,7 @@ use crate::globals::{Globals, Value};
 use crate::loader::{Signature, Token};
 use crate::maps::Layout;
 use crate::producer::kernel::question;
+use crate::uapi::MapType;
 use kernel::{Kernel, Lacking, Question};
 use link::Externals;
 
@@ -706,6 +708,33 @@ impl<'data> Prepared<'data> {
         Ok(self)
     }
 
+    /// Keep a map in the hardware of a network interface on subsequent loads,
+    /// for programs that run [there](crate::program::XdpMode::Hardware). They
+    /// can use only maps of the same device.
+    ///
+    /// The host reads and changes such a map one entry at a time. Methods for
+    /// many entries and [`HashMap::take`](crate::loader::HashMap::take) are
+    /// `Unsupported`. The map has no type information. Creating it needs
+    /// `CAP_SYS_ADMIN` and an interface in the current network namespace.
+    ///
+    /// The contents are lost when the interface goes away. Every use of the
+    /// map then fails with `ENODEV`, and so does a load that finds its pin.
+    ///
+    /// # Errors
+    ///
+    /// Rejects absent and internal maps, and every kind but hash maps and
+    /// arrays. The driver checks the size and the flags when it makes the map.
+    pub fn map_hardware(&mut self, name: &str, interface: NonZeroU32) -> Result<&mut Self, Error> {
+        const HASH: u32 = MapType::Hash.number();
+        const ARRAY: u32 = MapType::Array.number();
+        let map = self.configurable(name)?;
+        if !matches!(map.layout.kind, HASH | ARRAY) {
+            return Err(Error::Invalid("kind of map for hardware"));
+        }
+        map.interface = Some(interface);
+        Ok(self)
+    }
+
     /// Require a compatible pin or create a new pin at this path.
     ///
     /// Reusing a map with timers, locks or work needs `CAP_SYS_ADMIN`, because
@@ -782,6 +811,10 @@ pub struct Map {
     /// `BPF_F_NUMA_NODE` in the flags of the layout.
     pub numa_node: u32,
 
+    /// The interface whose hardware holds the map, chosen with
+    /// [`Prepared::map_hardware`].
+    pub interface: Option<NonZeroU32>,
+
     /// Timers, locks and work in each value, which the loader describes to
     /// Linux. A C declaration has them in its value type instead.
     pub fields: Fields,
@@ -800,6 +833,7 @@ impl Map {
             pin_by_name: false,
             extra: 0,
             numa_node: 0,
+            interface: None,
             fields: Fields::NONE,
             inner: None,
         }

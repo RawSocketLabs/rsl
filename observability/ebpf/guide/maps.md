@@ -70,7 +70,8 @@ which can add up the CPUs. Call `typed::<u64>()` there to set values.
 On Linux 7.0 or later, `get_on` and `set_on` use the value of one CPU, and
 `fill` stores the same value for all of them.
 
-`Prepared::map_numa_node` puts a map into the memory of one NUMA node.
+`Prepared::map_numa_node` puts a map into the memory of one NUMA node, and
+`Prepared::map_hardware` into [a network card](packets.md#run-in-the-network-card).
 
 ```rust,no_run
 # #[cfg(feature = "loader")]

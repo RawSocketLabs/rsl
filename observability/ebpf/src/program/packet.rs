@@ -24,7 +24,10 @@ pub enum XdpMode {
     /// call the driver's metadata functions.
     DriverBound,
 
-    /// On the network card itself, for the few that run BPF programs.
+    /// On the network card itself, for the few that run BPF programs. The
+    /// program can use only maps of the [same
+    /// device](crate::image::Prepared::map_hardware), and no global variables.
+    /// A second program can run in the driver at the same time.
     Hardware,
 }
 

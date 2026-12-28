@@ -47,7 +47,7 @@ pub use attachment::{
     Attachment, IteratorScope, LinkInfo, Opened, ProbedAddress, ProbedFunction, TracedFunction,
 };
 pub use map::MapInfo;
-pub use program::{LoadedFunction, Output, ProgramInfo, SourceLine, Target};
+pub use program::{LoadedFunction, Namespace, Output, ProgramInfo, SourceLine, Target};
 
 /// Walk over the objects of one kind. Opening an object keeps it, so each
 /// answer describes something that still exists.

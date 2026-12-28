@@ -414,6 +414,10 @@ samples cycles and retired instructions on a virtualized hardware PMU.
 on an isolated TAP device inside the guest. Both fail if the requested
 facility is unavailable. Neither runs by default.
 
+`--offload` needs the kernel module `netdevsim`, a simulated network card.
+Fedora has it in `kernel-modules-internal`. Without the module, the full suite
+leaves this test out and says so.
+
 Use `--test` to run your own trusted static x86-64 Linux test as root in the
 same guest. It replaces the bundled suite. With `--object` it receives
 `/test.o` as its sole argument. Without it the binary may embed its own

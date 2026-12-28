@@ -29,6 +29,7 @@ mod netlink;
 #[cfg(target_arch = "x86_64")]
 mod network;
 mod objects;
+mod offload;
 mod packets;
 mod profile;
 #[cfg(target_arch = "x86_64")]
@@ -154,6 +155,7 @@ fn run() -> Result<()> {
         ("/recent.o", recent::run),
         ("/trials.o", trials::run),
         ("/signing.o", signing::run),
+        ("/offload.o", offload::run),
         ("/netlink.o", netlink::run),
     ] {
         if Path::new(object).try_exists()? {

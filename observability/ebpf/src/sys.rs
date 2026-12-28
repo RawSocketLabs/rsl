@@ -4,6 +4,7 @@
 
 use std::ffi::{CStr, CString};
 use std::io;
+use std::num::NonZeroU32;
 use std::ops::BitOr;
 use std::os::fd::{AsFd, AsRawFd, BorrowedFd, FromRawFd, OwnedFd, RawFd};
 use std::os::unix::ffi::OsStrExt;
@@ -256,9 +257,12 @@ pub(crate) fn create(
     }
     attr.put(24, map.numa_node);
     attr.name(28, name);
+    attr.put(44, map.interface.map_or(0, NonZeroU32::get));
     attr.put64(64, map.extra);
     attr.token(16, 76, token);
-    if map.types != [0; 2] {
+
+    // Linux refuses type information for a map in hardware.
+    if map.types != [0; 2] && map.interface.is_none() {
         attr.fd(
             48,
             btf.ok_or_else(|| invalid("missing BTF descriptor"))?
@@ -419,6 +423,20 @@ pub(crate) unsafe fn lookup(
     unsafe { attr.call(1) }.map(|_| ())
 }
 
+/// An error number that Linux has for itself, without a name in user space.
+const ENOTSUPP: i32 = 524;
+
+/// Name the error for a map without some command.
+fn explain(error: io::Error) -> io::Error {
+    match error.raw_os_error() {
+        Some(ENOTSUPP) => io::Error::new(
+            io::ErrorKind::Unsupported,
+            "Linux has no such operation for this map",
+        ),
+        _ => error,
+    }
+}
+
 /// Copy and remove a value.
 ///
 /// # Safety
@@ -429,7 +447,7 @@ pub(crate) unsafe fn take(fd: BorrowedFd<'_>, key: &[u8], out: &mut [u8]) -> io:
     attr.put64(16, out.as_mut_ptr() as u64);
 
     // SAFETY: BPF_MAP_LOOKUP_AND_DELETE_ELEM uses the checked buffers.
-    unsafe { attr.call(21) }.map(|_| ())
+    unsafe { attr.call(21) }.map(|_| ()).map_err(explain)
 }
 
 /// # Safety

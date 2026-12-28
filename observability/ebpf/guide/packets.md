@@ -76,6 +76,10 @@ and [cgroup](../examples/latency/kernel/src/bin/groups.rs) programs show each of
 | Packets of a route | `lwt_in`, `lwt_out`, `lwt_xmit`, `lwt_seg6local` | [`Route`](#attach-to-a-route) |
 | Calls such as `connect`, `bind` and `setsockopt` | `cgroup_connect4`, `cgroup_bind6`, `cgroup_setsockopt` and others | `Hook::Cgroup` |
 
+When an `sk_msg` program refuses a message, Linux 7.3.8 also refuses everything
+that the socket sends later, without asking the program. Linux 7.3.11 asks it
+again for each message.
+
 On TCX, `TCX_PASS` ends the chain. `TCX_NEXT` lets the next observer
 run. The [two ingress programs](../examples/latency/kernel/src/bin/packets.rs)
 exercise exactly this distinction. See the [Linux return codes](https://github.com/torvalds/linux/blob/master/include/uapi/linux/bpf.h)
@@ -327,6 +331,44 @@ for `attached=32 after_detach=32 received=33`. The receive count comes
 independently from the device's sysfs statistics. This checks the
 [driver's XDP path](https://github.com/torvalds/linux/blob/v7.3/drivers/net/tun.c#L1626-L1665).
 Physical NIC support and throughput still require a device-specific test.
+
+## Run in the network card
+
+A few network cards run XDP programs and `tc` classifiers themselves, before
+the host sees a packet. Such a program can use only hash maps and arrays that
+are in the same card, and no global variables:
+
+```rust,no_run
+use std::error::Error;
+use std::num::NonZeroU32;
+use rsl_ebpf::{globals::Globals, image::Image};
+use rsl_ebpf::program::{Hook, Link, XdpMode};
+
+fn count_in_card(bytes: &[u8], eth0: NonZeroU32) -> Result<Link, Box<dyn Error>> {
+    let image = Image::parse(bytes)?;
+    let mut plan = image.bind(&Globals::default())?;
+    plan.map_hardware("PACKETS", eth0)?;
+    let mut object = plan.load()?;
+    Ok(Hook::Xdp(eth0, XdpMode::Hardware).install(&mut object, "count")?)
+}
+```
+
+For a classifier, first run `ethtool -K eth0 hw-tc-offload on`. Then call
+`Program::load_on_hardware` and `Traffic::ingress(eth0).attach`.
+
+The host reads and changes the maps one entry at a time. `ProgramFd::info` and
+`MapData::info` name the interface and its network namespace. When the interface
+goes away, its programs and maps go too, and every use of them fails with
+`ENODEV`. Then delete the pins of such maps before the next load.
+
+The [guest test](../examples/guest/offload.rs) uses `netdevsim`, a driver that
+accepts programs like such a card but never runs them. So the
+test shows that loading, attaching and maps work, not what a card does with a
+packet. On Fedora the driver is in the package `kernel-modules-internal`:
+
+```sh
+uv run --no-project python observability/ebpf/guest.py --offload
+```
 
 ## Measure the full path
 

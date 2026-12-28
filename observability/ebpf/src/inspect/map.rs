@@ -4,6 +4,7 @@ use std::io;
 use std::num::NonZeroU32;
 use std::os::fd::AsFd;
 
+use super::program::Namespace;
 use crate::loader::MapData;
 use crate::sys::{self, Buffer};
 
@@ -17,6 +18,9 @@ pub struct MapInfo {
 
     /// The interface whose hardware holds the map.
     pub interface: Option<NonZeroU32>,
+
+    /// The network namespace of that interface.
+    pub namespace: Option<Namespace>,
 
     /// ID of its type information, for [`types`](super::types).
     pub types: Option<NonZeroU32>,
@@ -47,6 +51,7 @@ fn describe(info: &Buffer<SIZE>) -> MapInfo {
     MapInfo {
         id: info.word(4),
         interface: id(40),
+        namespace: Namespace::read(info, 48),
         kernel_value_type: id(44),
         types: id(64),
         key_type: info.word(68),
@@ -77,6 +82,8 @@ mod tests {
         for at in [4, 40, 44, 64, 68, 72, 76] {
             info.put(at, u32::try_from(at).unwrap());
         }
+        info.put64(48, 5);
+        info.put64(56, 6);
         info.put64(80, 1 << 40);
         let id = NonZeroU32::new;
         let seen = describe(&info);
@@ -89,6 +96,10 @@ mod tests {
             (seen.types, seen.key_type, seen.value_type),
             (id(64), 68, 72)
         );
-        assert_eq!(seen.extra, 1 << 40);
+        let namespace = Namespace {
+            device: 5,
+            inode: 6,
+        };
+        assert_eq!((seen.namespace, seen.extra), (Some(namespace), 1 << 40));
     }
 }

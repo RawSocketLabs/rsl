@@ -186,7 +186,7 @@ the kind. Run the test in the last column after the
 | `uprobe.multi`, `uretprobe.multi`, `uprobe.session` | `UProbes(&sites)` | Several offsets in one file | `--functions` |
 | `usdt` | `Usdt(&site)` or `event.install` | Static instruction, site cookie and optional semaphore | `--userspace` |
 | `perf_event` | `PerfEvent(sampling)` | Counter, period or frequency, thread or CPU | `--profile`, `--pmu` |
-| `xdp` | `Xdp(index, mode)` | Interface index and generic, driver, bound or hardware mode | `--packets`, `--xdp-driver`, `--network` |
+| `xdp` | `Xdp(index, mode)` | Interface index and generic, driver, bound or hardware mode | `--packets`, `--xdp-driver`, `--network`, `--offload` |
 | `tcx/ingress`, `tcx/egress` | `Tcx(index)` | Interface index | `--packets`, `--network` |
 | `netkit/primary`, `netkit/peer` | `Netkit(index)` | Primary device of the pair | `--network` |
 | `cgroup_skb/…`, `cgroup/…`, `sockops` | `Cgroup(fd)` | cgroup v2 directory | `--packets`, `--groups` |
@@ -205,12 +205,14 @@ Some kinds have no kernel link.
 | `lirc_mode2` | `ProgramFd::attach_infrared` | `--functions` |
 | `syscall` | `ProgramFd::run` | `--functions` |
 | `struct_ops` | `Object::struct_ops`, then `StructOps::attach` for a link. `Object::register` where the kernel refuses links | `--struct-ops` |
-| `tc`, `action` | `Traffic::attach` for a `TrafficLink`, or `ProgramFd::test_run` | `--netlink`, `--network` |
+| `tc`, `action` | `Traffic::attach` for a `TrafficLink`, or `ProgramFd::test_run` | `--netlink`, `--network`, `--offload` |
 | `lwt_in`, `lwt_out`, `lwt_xmit`, `lwt_seg6local` | `Route::attach` for a `RouteLink`. `ProgramFd::test_run`, except for the last | `--netlink`, `--network` |
 
-**Loaded or parsed, but not yet proven by a run.**
+**Proven only in part.**
 
-- `XdpMode::Hardware` has no test, because it needs a network card for it.
+- `XdpMode::Hardware`, `Program::load_on_hardware` and `Prepared::map_hardware`
+  run in `--offload` with `netdevsim`. That driver takes programs and maps as a
+  real network card does, but it never runs a program on a packet.
 
 Tracefs is read under `/sys/kernel/tracing` with a debugfs fallback. The
 tracepoint and kernel probe perf paths use CPU 0 and require it online. Kernels can

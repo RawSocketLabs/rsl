@@ -77,7 +77,7 @@ def build(test=None, obj=None, *, demo=None, contracts=False):
             programs.append(("userspace.o", "userspace"))
             programs.append(("profile.o", "profile"))
             programs.append(("packets.o", "packets"))
-            programs.extend((f"{name}.o", name) for name in ("functions", "groups", "network", "helpers", "maps", "kernel", "structures", "replace", "timers", "objects", "dynptrs", "arenas", "inspect", "token", "jumps", "recent", "netlink", "trials", "signing"))
+            programs.extend((f"{name}.o", name) for name in ("functions", "groups", "network", "helpers", "maps", "kernel", "structures", "replace", "timers", "objects", "dynptrs", "arenas", "inspect", "token", "jumps", "recent", "netlink", "trials", "signing", "offload"))
     for name, target in programs:
         cpu = ["v4"] if target == "jumps" else []
         subprocess.run([host["compile"], KERNEL_CRATE, target, NIGHTLY, "little", output, *cpu],
@@ -254,15 +254,19 @@ def optional_modules(args):
     """Modules of the running kernel that some checks need and skip without."""
     if args.test or args.observer_only or args.bench or args.packet_bench or args.check:
         return []
-    if args.demo not in (None, "functions", "network", "helpers", "maps", "kernel", "structures", "replace", "timers", "objects", "dynptrs", "arenas", "inspect", "token", "jumps", "recent", "netlink", "trials", "signing"):
+    if args.demo not in (None, "functions", "network", "helpers", "maps", "kernel", "structures", "replace", "timers", "objects", "dynptrs", "arenas", "inspect", "token", "jumps", "recent", "netlink", "trials", "signing", "offload"):
         return []
-    kernel = Path("/usr/lib/modules") / platform.release() / "kernel"
+    modules = Path("/usr/lib/modules") / platform.release()
     names = ("drivers/media/rc/rc-loopback", "drivers/net/veth", "net/ipv4/netfilter/nf_defrag_ipv4",
              "net/ipv6/netfilter/nf_defrag_ipv6", "net/netfilter/nf_conntrack",
              "net/netfilter/nf_tables", "net/netfilter/nft_ct", "drivers/hid/uhid",
              "drivers/infiniband/core/ib_core", "drivers/dibs/dibs", "net/smc/smc",
-             "net/sched/sch_ingress", "net/sched/cls_bpf", "net/sched/cls_matchall", "net/sched/act_bpf")
-    paths = (kernel / f"{name}.ko.xz" for name in names)
+             "net/sched/sch_ingress", "net/sched/cls_bpf", "net/sched/cls_matchall", "net/sched/act_bpf",
+             "net/psample/psample")
+    # Fedora has these two in its package kernel-modules-internal.
+    internal = ("drivers/ptp/ptp_mock", "drivers/net/netdevsim/netdevsim")
+    paths = [modules / "kernel" / f"{name}.ko.xz" for name in names]
+    paths += [modules / "internal" / f"{name}.ko.xz" for name in internal]
     return [path for path in paths if path.is_file()]
 
 
@@ -321,6 +325,8 @@ def main():
                        help="attach programs to classic traffic control and to routes")
     modes.add_argument("--signing", dest="demo", action="store_const", const="signing",
                        help="load programs with a signature and keep maps for one program")
+    modes.add_argument("--offload", dest="demo", action="store_const", const="offload",
+                       help="run programs in a simulated network card, which needs the module netdevsim")
     modes.add_argument("--test-runs", dest="demo", action="store_const", const="trials",
                        help="run programs repeatedly, on one CPU, with contexts and on live frames")
     modes.add_argument("--test", type=Path, help="run a trusted, static x86-64 Linux test in the guest")

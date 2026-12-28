@@ -390,18 +390,28 @@ fn streams(app: &mut App) -> Result<()> {
     app.noted(5, 1, 2)?;
     drop(link);
 
-    // The socket keeps the program that it found in the map, and the first
-    // refusal is final.
+    // The socket keeps the program that it found in the map.
     let refused = client.write(b"hello").map_err(|error| error.raw_os_error());
     assert_eq!(refused.err(), Some(Some(libc::EACCES)));
     app.noted(5, 2, 5)?;
-    assert!(client.write(b"hi").is_err());
-    app.noted(5, 2, 5)?;
+
+    // Linux 7.3.11 asks the program again after a refusal. Linux 7.3.8
+    // refuses everything that the socket sends from then on.
+    let (runs, size) = match client.write(b"hi") {
+        Ok(_) => (3, 2),
+        Err(error) => {
+            assert_eq!(error.raw_os_error(), Some(libc::EACCES));
+            (2, 5)
+        }
+    };
+    app.noted(5, runs, size)?;
+
+    // Without the program, the map changes nothing for a new socket.
     let (mut client, mut server) = connection()?;
     insert(&map, &client)?;
     client.write_all(b"hello")?;
     server.read_exact(&mut [0; 5])?;
-    app.noted(5, 2, 5)?;
+    app.noted(5, runs, size)?;
 
     // What a socket receives, packet by packet.
     let map = socket_map()?;

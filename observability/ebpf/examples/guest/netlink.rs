@@ -45,7 +45,7 @@ struct Pair {
 }
 
 /// Whether these modules are there. A run of only this test needs them.
-fn modules(names: &[&str], test: &str) -> Result<bool> {
+pub(super) fn modules(names: &[&str], test: &str) -> Result<bool> {
     for name in names {
         if !Path::new("/sys/module").join(name).try_exists()? {
             let message = format!("not tested without {name}: {test}");
