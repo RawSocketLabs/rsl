@@ -3,7 +3,8 @@
 The [application guide](README.md) walks through an entire observer. This
 reference describes the accepted compiler output, where kernel state starts
 changing and what survives each failure. The live tests use x86-64 Linux.
-Supported tracing, profiling and packet sections are listed below.
+[Hook selection](#hook-selection) lists the supported sections and what is
+not proven yet.
 
 ## From bytes to a link
 
@@ -91,8 +92,9 @@ functions, nonzero function sizes and a NUL-terminated `license` or
   uses final instruction numbers, including copies of shared functions.
 
 `Image::bind` requires an object without CO-RE records. Both paths reject unresolved external references, unsupported
-code relocations and program families, including sleepable sections. There
-is no module BTF lookup or map-in-map initializer. The loader ignores the
+code relocations and unknown sections. There is no map-in-map initializer.
+[`ModuleTypes`](src/loader/modules.rs) reads the types of a kernel module, so
+that a hook can name a function inside it. The loader ignores the
 target in a section name. Only the generated `Observer::attach` uses it,
 as constants chosen at build time. A consumer that needs dynamic
 kernel layouts can resolve fields from the matching kernel's BTF and supply
@@ -121,47 +123,67 @@ read separately if the input size is unknown.
 
 ## Hook selection
 
-The loader accepts **17 attachment families**. Directions count separately
-when they require different attachment targets. Section aliases, XDP
-modes and perf counter choices share a family. All use the `loader`
-feature, or `ebpf-loader` through the facade. The Rust producer needs no
-features. See the [coverage table](guide/coverage.md) before porting.
+The loader knows every program type and attachment type of Linux 7.3.
+[`uapi`](src/uapi.rs) lists them, and the guest compares each list with
+its kernel's type information. All kinds use the `loader` feature, or
+`ebpf-loader` through the facade. The Rust producer needs no features.
+See the [coverage table](guide/coverage.md) before porting.
 
 Select by ELF **symbol** and an explicit target. The section determines
-the family. The target comes from the application, or from the section
-when the generated [`Observer`](guide/bindings.md) attaches it. For instance,
-`Hook::TracePoint { category: "syscalls", event: "sys_enter_getpid" }`
+the kind of program. The target comes from the application, or from the
+section when the generated [`Observer`](guide/bindings.md) attaches it. For
+instance, `Hook::TracePoint { category: "syscalls", event: "sys_enter_getpid" }`
 installs `enter` from either latency producer. The loader never infers
 a different target after an error.
 
-After [guest setup](README.md#run-the-example), append one option in the
-last column to `uv run --no-project python observability/ebpf/guest.py`.
-The [tracing tour](guide/hooks.md) tries each of the first seven on
-the same call. [Application probes](guide/userspace.md) use a function
-and two sites of the same marker. [Profiling](guide/profiling.md) and
-[packets](guide/packets.md) have additional opt-in tests for the
-[hardware PMU](guide/profiling.md#try-hardware-counters) and
-[driver XDP](guide/packets.md#check-driver-mode).
+A section can end in `.s` for a program that may sleep, and `xdp` in
+`.frags` for one that handles packets in several buffers. Neither changes
+the kind. Run the test in the last column after the
+[guest setup](README.md#run-the-example), as an option of
+`uv run --no-project python observability/ebpf/guest.py`.
 
-| ELF section | Host attachment | Kernel input | Guest option |
+| ELF section | `Hook` | Target | Guest option |
 |---|---|---|---|
 | `tracepoint`, `tp` | `TracePoint { category, event }` | Event ID from tracefs | `--hooks` |
-| `raw_tracepoint`, `raw_tp` | `RawTracePoint(name)` | Raw event name | `--hooks` |
+| `raw_tracepoint`, `raw_tp` and the writable `.w` forms | `RawTracePoint(name)` | Raw event name | `--hooks`, `--functions` |
 | `tp_btf` | `BtfTracePoint(name, &btf)` | Unique `btf_trace_<name>` typedef | `--hooks` |
-| `fentry` | `FEntry(function, &btf)` | Unique defined function | `--hooks` |
-| `fexit` | `FExit(function, &btf)` | Unique defined function | `--hooks` |
-| `kprobe` | `KProbe(function)` | kprobe perf PMU and symbol | `--hooks` |
-| `kretprobe` | `KProbe(function)` | Same PMU with return direction | `--hooks` |
-| `uprobe` | `UProbe(&site)` | Executable file handle and function offset | `--userspace` |
-| `uretprobe` | `UProbe(&site)` | Same function with the uprobe PMU return bit | `--userspace` |
+| `fentry`, `fexit`, `fsession`, `fmod_ret` | `Function(name, &btf)` | Unique defined function of the kernel or a module | `--hooks`, `--functions` |
+| `fentry`, `fexit` | `BpfFunction { function, program }` | Function of another loaded program | `--functions` |
+| `fentry.multi`, `fexit.multi`, `fsession.multi` | `Functions(names, &btf)` | Several defined functions | `--functions` |
+| `lsm` | `Lsm(name, &btf)` | Security hook. Linux needs `bpf` in its `lsm=` list | `--functions` |
+| `lsm_cgroup` | `LsmCgroup(name, &btf, fd)` | The same for one cgroup | `--functions` |
+| `iter` | `Iterator(name, &btf)` | Kind of kernel object. Read it with `Link::read` | `--functions` |
+| `kprobe`, `kretprobe` | `KProbe(name)`, `KProbeAt(name, offset)` | kprobe perf PMU and symbol | `--hooks`, `--functions` |
+| `kprobe.multi`, `kretprobe.multi`, `kprobe.session` | `KProbes(names)` | Several symbols with one link | `--functions` |
+| `uprobe`, `uretprobe` | `UProbe(&site)` | Executable file and function offset | `--userspace` |
+| `uprobe.multi`, `uretprobe.multi`, `uprobe.session` | `UProbes(&sites)` | Several offsets in one file | `--functions` |
 | `usdt` | `Usdt(&site)` or `event.install` | Static instruction, site cookie and optional semaphore | `--userspace` |
-| `perf_event` | `PerfEvent(sampling)` | Task-local counter, period or frequency and privilege exclusions | `--profile`, `--pmu` |
-| `socket` | `UdpFilter(local)` | Fresh IPv4 or IPv6 UDP socket | `--packets` |
-| `xdp` | `Xdp(index, mode)` | Nonzero interface index and generic or driver mode | `--packets`, `--xdp-driver` |
-| `tcx/ingress` | `Tcx(index)` | Receiving interface index | `--packets` |
-| `tcx/egress` | `Tcx(index)` | Sending interface index | `--packets` |
-| `cgroup_skb/ingress` | `Cgroup(fd)` | Borrowed cgroup v2 directory descriptor | `--packets` |
-| `cgroup_skb/egress` | `Cgroup(fd)` | Borrowed cgroup v2 directory descriptor | `--packets` |
+| `perf_event` | `PerfEvent(sampling)` | Counter, period or frequency, thread or CPU | `--profile`, `--pmu` |
+| `xdp` | `Xdp(index, mode)` | Interface index and generic, driver, bound or hardware mode | `--packets`, `--xdp-driver`, `--network` |
+| `tcx/ingress`, `tcx/egress` | `Tcx(index)` | Interface index | `--packets`, `--network` |
+| `netkit/primary`, `netkit/peer` | `Netkit(index)` | Primary device of the pair | `--network` |
+| `cgroup_skb/…`, `cgroup/…`, `sockops` | `Cgroup(fd)` | cgroup v2 directory | `--packets`, `--groups` |
+| `sk_lookup`, `flow_dissector` | `Namespace(fd)` | Open network namespace | `--network` |
+| `sk_msg`, `sk_skb/…` | `SocketMap(fd)` | Socket map or socket hash | `--network` |
+| `netfilter` | `Netfilter(place)` | Protocol, stage and priority | `--network` |
+
+Some kinds have no kernel link.
+
+| ELF section | Use it with | Guest option |
+|---|---|---|
+| `socket` | `UdpFilter` for a fresh UDP socket, or `ProgramFd::attach_socket` | `--packets`, `--network` |
+| `sk_reuseport` | `ProgramFd::attach_socket` on one member of the group | `--network` |
+| `lirc_mode2` | `ProgramFd::attach_infrared` | `--functions` |
+| `syscall` | `ProgramFd::run` | `--functions` |
+| `tc`, `action`, `lwt_in`, `lwt_out`, `lwt_xmit` | `ProgramFd::test_run`. Configure the qdisc, action or route with other tools and a pinned program | `--network` |
+
+**Loaded or parsed, but not yet proven by a run.**
+
+- `xdp/devmap`, `xdp/cpumap`, `lwt_seg6local` and `sk_reuseport/migrate`
+  pass the verifier in the guest. No test makes the kernel run them.
+- `freplace` has a hook. No producer attribute or test exists.
+- `XdpMode::Hardware` has no test, because it needs a network card for it.
+- `struct_ops` parses. The loader cannot register its structure yet.
 
 Tracefs is read under `/sys/kernel/tracing` with a debugfs fallback. The
 tracepoint and kernel probe perf paths use CPU 0 and require it online. Kernels can
@@ -170,8 +192,8 @@ ID during verification, and again if using a separate `attach`. Share one
 parsed kernel index across hooks. [The live assertions](examples/guest/contracts.rs)
 resolve the available definition by name on each test kernel.
 
-Application probes open an event for the caller on any CPU, without
-inheritance. Linux can dispatch uprobes for a sibling sharing the address
+By default application probes open an event for the caller on any CPU, without
+inheritance. `Probe::within` widens that to a process or to everyone. Linux can dispatch uprobes for a sibling sharing the address
 space. Check the [thread filter](guide/userspace.md#select-the-thread)
 first. The [offline resolver](src/probe.rs) translates the file-backed
 part of a load segment, checks permissions and excludes indirect functions.
@@ -180,16 +202,17 @@ attachment. USDT groups verify once and create links in order. If a later
 link fails, dropping the earlier links unwinds their reference counts.
 Only a trusted provider can opt in to asynchronous semaphore updates.
 
-The [sampling path](guide/profiling.md) opens a non-inherited task
-counter on any CPU. It requests no perf output buffer. The handler can
+By default the [sampling path](guide/profiling.md) opens a non-inherited task
+counter on any CPU. `Sampling::within` selects another thread or a whole CPU. It requests no perf output buffer. The handler can
 read the effective period and write records into a BPF ring or aggregate
 them in maps. Software and hardware sources share the link lifecycle.
 Linux validates counter availability, permissions and sampling limits.
 
 The [packet API](guide/packets.md) requires exact section names. A
 suffix may change a program type or its ABI. XDP and TCX take an
-interface in the current network namespace. The link requests no
-replacement and no relative ordering. The cgroup descriptor is needed
+interface in the current network namespace. A new program goes last in its
+chain unless [`AttachOptions`](src/program/options.rs) gives a position. A link never
+replaces another program. `Link::update` changes the program of its own link. The cgroup descriptor is needed
 at attachment, then the kernel link retains the target. A socket filter
 uses `SO_ATTACH_BPF` on a new close-on-exec socket before its first bind.
 An error closes the new socket and `install` rolls back verification.

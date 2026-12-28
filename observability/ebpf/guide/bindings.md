@@ -156,12 +156,22 @@ is also left to the host.
 | Attribute | Try this |
 |---|---|
 | `syscall_enter`, `syscall_exit`, `tracepoint`, `raw_tp`, `tp_btf` | Compare [three representations of one event](hooks.md). |
-| `kprobe`, `kretprobe`, `fentry`, `fexit` | Compare [function entry and return](hooks.md) in [the tour](../examples/latency/kernel/src/bin/hooks.rs). |
+| `kprobe`, `kretprobe`, `fentry`, `fexit`, `fsession` and the `_multi` and `_session` forms | Compare [function entry and return](hooks.md) in [the tour](../examples/latency/kernel/src/bin/hooks.rs). |
 | `uprobe`, `uretprobe`, `usdt` | [Check the thread first](userspace.md), then read `ctx.cookie()` for USDT sites. |
 | `perf_event` | [Capture a stack](profiling.md) with `ctx.stack_id(&STACKS, Space::User, 0)`. Preserve a negative helper result separately from the ID. |
-| `socket`, `xdp`, `tcx_ingress`, `tcx_egress`, `cgroup_ingress`, `cgroup_egress` | [Observe delivery](packets.md). Return `ctx.pass()` to let the packet continue. |
+| `lsm`, `lsm_cgroup`, `fmod_ret` | Refuse a call, as in the [function tests](../examples/latency/kernel/src/bin/functions.rs). |
+| `iter` | List [kernel objects](hooks.md#beyond-the-seven) with `#[iter(task)]`. |
+| `socket`, `xdp`, `tcx_ingress`, `cgroup_connect4`, `sk_lookup` and other packet and socket hooks | [Observe delivery](packets.md). Return `ctx.pass()` or `ctx.allow()` to change nothing. |
+| `syscall` | Run code on demand with `ProgramFd::run`. |
 
-Packet entries return a `Verdict` of their family. All others return nothing.
+There is one attribute for each ELF section of a program, with `_` in place
+of `/` and `.`. The [crate documentation](../src/producer.rs) lists them.
+Two options go last in the list: `sleepable`, as in
+`#[lsm(file_open, sleepable)]`, and `frags` for XDP packets in several buffers.
+
+An entry whose result decides something returns a `Verdict` of its family.
+A missing one fails to compile and the message names the right call. Entries
+that only observe return nothing.
 
 ## Read the event
 
@@ -185,7 +195,10 @@ fn opened(result: i64) { … }
 | `syscall_exit` | The result, a negative error number on failure |
 | `raw_tp`, `tp_btf` | The arguments of the event |
 | `fentry` | The arguments of the function |
-| `fexit` | All arguments of the function and then its result |
+| `fexit`, `fsession` | All arguments of the function and then its result |
+| `lsm`, `lsm_cgroup` | The arguments of the hook and then the decision so far |
+| `iter` | The fields of `struct bpf_iter__<kind>` after `meta` |
+| `netfilter` | The hook state and the packet |
 
 For a system call the macro knows how many arguments there are and what the
 kernel calls them. One too many, or a kernel name in the wrong place, fails to
@@ -221,7 +234,7 @@ attempts, including those that fail, and it does not see `execveat`.
 
 Every function can also take a `Context` of its family as the first
 parameter, such as `ctx: Context<KProbe>`. A different family fails to compile.
-Probes, packets, samples and ordinary tracepoints have only this parameter.
+Probes, packets, sockets, samples and ordinary tracepoints have only this parameter.
 To follow an address from a probe's register, use `UserPtr::from_address` or
 `KernelPtr::from_address`.
 

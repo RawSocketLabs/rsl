@@ -40,10 +40,28 @@ the availability of the other six.
 | Can the verifier check these arguments against a kernel prototype? | `typed` | `tp_btf/sys_enter` | `Hook::BtfTracePoint("sys_enter", &btf)` |
 
 `tp` is an alias for `tracepoint` and `raw_tracepoint` for `raw_tp`.
-The seven choices are **attachment families**. Several share a Linux
-program type. They all use the same host feature, `loader` or the
+Several of the seven share a Linux program type. They all use the same host feature, `loader` or the
 facade's `ebpf-loader`. No extra Cargo feature can make a missing kernel
 facility available.
+
+## Beyond the seven
+
+These answer other questions about the kernel. Each has a producer
+attribute with the same name, with `_` for `.`.
+
+| Question | Section | Rust hook |
+|---|---|---|
+| Can one program see the entry and its return together? | `fsession` | `Hook::Function(function, &btf)` |
+| Can one link cover many functions? | `fentry.multi`, `kprobe.multi` and their return and session forms | `Hook::Functions(names, &btf)`, `Hook::KProbes(names)` |
+| Can a program decide the result? | `fmod_ret`, `lsm`, `lsm_cgroup` | `Hook::Function`, `Hook::Lsm`, `Hook::LsmCgroup` |
+| Can I list kernel objects without an event? | `iter` | `Hook::Iterator("task", &btf)`, then `link.read()` |
+| Can I watch another BPF program? | `fentry`, `fexit` | `Hook::BpfFunction { function, program }` |
+
+A program that reads memory which may not be loaded can ask to sleep. Add
+the word to the attribute, as in `#[fentry(do_sys_openat2, sleepable)]`. The kernel
+permits it on some functions only. `AttachOptions` gives a link its cookie,
+its place in a chain or the part of a list that an iterator visits. The
+[section table](../DESIGN.md#hook-selection) has every kind.
 
 ## Read an attachment
 
@@ -102,7 +120,7 @@ bytes and validate the ABI whenever you change targets.
 
 | Observation | First check |
 |---|---|
-| Offline inventory rejects the section | Compare its prefix with the table. Sleepable sections, multi-probes and other [unsupported families](coverage.md) fail here. |
+| Offline inventory rejects the section | Compare its prefix with the [section table](../DESIGN.md#hook-selection). A name that Linux does not know fails here. |
 | `ProgramError::Missing` | Pass the ELF symbol, including its exact spelling. Run the [offline inspector](objects.md). |
 | `ProgramError::Mismatch` | Match entry versus return and the program family. With BTF, reuse the verified target. |
 | BTF lookup fails | Use the target kernel's `vmlinux` BTF. Check the exact function or typedef and whether it is unique. |
@@ -112,6 +130,6 @@ bytes and validate the ABI whenever you change targets.
 
 The [loader reference](../DESIGN.md#hook-selection) covers target
 resolution, program IDs and recovery. The [Linux section catalog](https://docs.kernel.org/bpf/libbpf/program_types.html)
-is broader than the RSL set.
+describes the same names for C programs.
 
 [Previous · First observer](first-program.md) · [Next · Maps and events](maps.md) · [Glossary](terms.md)

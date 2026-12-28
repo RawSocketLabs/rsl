@@ -159,6 +159,21 @@ and rejects duplicates. Resolve target IDs at setup, never per event.
   `EnumValue::Unsigned`. `values()` yields enumerators in source order.
   Names borrow the original bytes and are read only on request.
 
+## Kernel modules
+
+A module's types continue those of the kernel. Parse the kernel first and
+pass it as the base. IDs of the kernel stay valid. Iterators and lookups by
+name cover only the module's own definitions, so search the kernel separately.
+
+```rust
+use btf::{Btf, Error};
+
+fn module_function(kernel: &[u8], module: &[u8], name: &str) -> Result<u32, Error> {
+    let kernel = Btf::parse(kernel)?;
+    Btf::parse_split(module, &kernel)?.function_id(name)
+}
+```
+
 ## Limits and validation
 
 Both byte orders, v1 headers of 24 or 32 bytes and kinds 1–19 follow the
@@ -190,8 +205,8 @@ access, pointer width or the entire semantic type graph. A raw section omits
 pointer width. By default the reader checks a one-byte minimum. With a declared
 target width it checks each pointer and array against the immediately declaring
 aggregate, even through anonymous children. A caller still has to establish the
-target ABI independently. Layouts, including split or module BTF, must not be
-combined by ID across sources. ELF extraction, `.BTF.ext`,
+target ABI independently. IDs of one source mean nothing in another, except
+those that a module shares with its base. ELF extraction, `.BTF.ext`,
 CO-RE, program loading and application defaults are outside the codec.
 
 See the [design study](../../docs/btf-study.md), [reproduction instructions](benches/external/README.md)

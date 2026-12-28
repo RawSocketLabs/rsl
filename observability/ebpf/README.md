@@ -116,8 +116,11 @@ access policy and tracefs.
 
 For a 0.2 application, add a fallback arm to matches on `ProgramSection`,
 `Hook` and `ProgramError`. These enums are now non-exhaustive. Reject
-unrecognized entries in a closed object contract. The hook constructors
-and the way existing programs attach are unchanged.
+unrecognized entries in a closed object contract. These hooks changed.
+
+| Before | Now |
+|---|---|
+| `Hook::FEntry(name, &btf)`, `Hook::FExit(name, &btf)` | `Hook::Function(name, &btf)`. The section says which of the two it is. |
 
 In a 0.2 producer, state the key, value and event types: `HashMap<8, 8>`
 becomes `HashMap<u64, u64>` and `Ring` becomes `Ring<T>`. Call `send` with a
@@ -354,10 +357,24 @@ The runner uses only loopback inside the VM. It checks UDP socket filters,
 generic XDP, TCX chaining and cgroup v2 ingress and egress. Use
 [`--packet-bench`](benches/README.md#loopback-datagrams) for paired measurements.
 
+Three more options prove the remaining hooks, each with a Rust producer
+and a host half beside it.
+
+| Option | Covers |
+|---|---|
+| `--functions` | Function, multi-function and session probes, security hooks, iterators, modules, programs observing programs, infrared ([host](examples/guest/functions.rs), [kernel](examples/latency/kernel/src/bin/functions.rs)) |
+| `--groups` | Every cgroup hook, with order, revision, update and detach ([host](examples/guest/groups.rs), [kernel](examples/latency/kernel/src/bin/groups.rs)) |
+| `--network` | Socket maps, socket lookup, `SO_REUSEPORT`, flow dissector, netfilter, TCX order, netkit, routes and XDP buffers ([host](examples/guest/network.rs), [kernel](examples/latency/kernel/src/bin/network.rs)) |
+
+They need kernel modules for a virtual infrared receiver, a virtual
+network pair and netfilter defragmentation. With the installed kernel the
+runner finds these itself. For another kernel name each file with `--module`,
+dependencies first.
+
 Add Clang with the BPF backend for [the small C fixture](examples/guest/contracts.bpf.c).
 It exercises BTF-defined maps and both ELF byte orders independently of
 the Rust toolchain. The
-[guest assertions](examples/guest/contracts.rs) cover seven kernel hook families,
+[guest assertions](examples/guest/contracts.rs) cover seven tracing hooks,
 real ring loss and replay, pin compatibility and recovery, verifier rejection,
 map access and dispatch through a program array.
 

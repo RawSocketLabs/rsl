@@ -7,6 +7,7 @@ mod contracts;
 mod functions;
 #[cfg(target_arch = "x86_64")]
 mod groups;
+mod ledger;
 #[cfg(target_arch = "x86_64")]
 mod network;
 mod packets;
@@ -114,6 +115,7 @@ fn run() -> Result<()> {
             }
         }
     }
+    ledger::run()?;
     if Path::new("/test").try_exists()? {
         let mut test = Command::new("/test");
         if Path::new("/test.o").try_exists()? {

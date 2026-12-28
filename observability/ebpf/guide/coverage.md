@@ -7,7 +7,7 @@ linker. The [hook tour](hooks.md) verifies real attachments. The
 without booting Linux in a VM.
 
 Use the [hook reference](../DESIGN.md#hook-selection) to find the ELF
-section, host attachment and runnable guest test for all 17 families.
+section, host attachment and runnable guest test for every kind of program.
 Check the object and target before porting an existing application.
 For example, a program in `tracepoint/syscalls/sys_enter_getpid` can use
 the RSL tracepoint path. If the same object also contains CO-RE field
@@ -32,10 +32,10 @@ assuming a compatible producer, thread filter and counter map.
 
 | Requirement | RSL today | Comparison and practical consequence |
 |---|---|---|
-| Kernel functions and events | Tracepoints, raw and BTF tracepoints, fentry, fexit, kprobe, kretprobe | These seven cover the bundled experiments. [Aya program types](https://docs.rs/aya/0.16.0/aya/programs/) and the [libbpf section catalog](https://docs.kernel.org/bpf/libbpf/program_types.html) also cover other execution contexts. |
-| Application functions and markers | [Uprobe, uretprobe and multi-site USDT](userspace.md) in the calling application, checked file offsets, cookies and optional semaphores | RSL resolves a trusted executable or shared object. It takes no target PID. The producer filters sibling threads and validates the argument ABI. |
-| Sampling and stack attribution | [Thread-local perf sampling](profiling.md), stack maps with IPs or build IDs, ELF symbolization and explicit loss counters | Use the BPF ring for results. A perf-event-array buffer consumer, DWARF unwinder and system-wide profiler are separate capabilities. Compare [Aya maps](https://docs.rs/aya/0.16.0/aya/maps/) and [libbpf-rs coverage](https://docs.rs/libbpf-rs/latest/libbpf_rs/). |
-| Packet observation | [XDP, TCX, UDP socket filters and cgroup skb](packets.md), including both TCX and cgroup directions | RSL creates kernel links or a fresh filtered UDP socket. Legacy qdisc setup, XDP offload, arbitrary socket attachment and LSM policy are outside this API. Check the [Linux section catalog](https://docs.kernel.org/bpf/libbpf/program_types.html) when porting. |
+| Kernel functions and events | Tracepoints, raw and BTF tracepoints, probes and function hooks, each for one or many functions, security hooks and iterators | Replacing a function of another program (`freplace`) has no producer attribute, and kernel callbacks (`struct_ops`) cannot be registered. Compare [Aya program types](https://docs.rs/aya/0.16.0/aya/programs/) and the [libbpf section catalog](https://docs.kernel.org/bpf/libbpf/program_types.html). |
+| Application functions and markers | [Uprobe, uretprobe and multi-site USDT](userspace.md) in the calling application, another process or all of them, checked file offsets, cookies and optional semaphores | RSL resolves a trusted executable or shared object. The producer filters sibling threads and validates the argument ABI. |
+| Sampling and stack attribution | [Perf sampling](profiling.md) of a thread or a CPU, stack maps with IPs or build IDs, ELF symbolization and explicit loss counters | Use the BPF ring for results. A perf-event-array buffer consumer and a DWARF unwinder are separate capabilities. Compare [Aya maps](https://docs.rs/aya/0.16.0/aya/maps/) and [libbpf-rs coverage](https://docs.rs/libbpf-rs/latest/libbpf_rs/). |
+| Packets and sockets | [XDP, TCX, socket filters and cgroup skb](packets.md), netkit, netfilter, socket lookup, socket maps, `SO_REUSEPORT` and every cgroup hook | RSL creates kernel links where Linux has them. It verifies and test-runs classic qdisc, action and route programs. Another tool has to configure them. Hardware offload is untested. |
 | Event arguments | [Typed parameters](bindings.md#read-the-event) for system calls, raw and BTF tracepoints, fentry and fexit | The compiler checks names and count for system calls only. Probes read x86-64 registers through the context. Fields of an ordinary tracepoint need an unsafe read. |
 | Kernel layout changes | Borrowed BTF, typed members, explicit scalar bindings and all 13 CO-RE operations for standalone target BTF | [Aya's loader](https://docs.rs/aya/latest/aya/struct.EbpfLoader.html) and [libbpf](https://docs.kernel.org/bpf/libbpf/libbpf_overview.html) can discover kernel BTF. RSL takes it explicitly, so a build machine can check another kernel's layouts offline. |
 | Shared state | Rust producer wrappers for rings, counters, stack traces and fixed-width hashes. Host support also includes array and program-table handles and selected byte operations. | Object map declarations, kernel creation and a typed Rust wrapper are separate capabilities. Check both sides of each [map contract](maps.md#select-the-data-path). |

@@ -61,6 +61,19 @@ cgroup and application-owned sockets establish its scope.
 | `cgroup_ingress` | `cgroup_skb/ingress` | `Hook::Cgroup(group.as_fd())` | `1` allows delivery |
 | `cgroup_egress` | `cgroup_skb/egress` | `Hook::Cgroup(group.as_fd())` | `1` allows delivery without congestion marking |
 
+More packet and socket hooks follow the same pattern: a verdict from the
+context and one variant of `Hook`. The [network](../examples/latency/kernel/src/bin/network.rs)
+and [cgroup](../examples/latency/kernel/src/bin/groups.rs) programs show each of them.
+
+| Decide on | Attributes | Host target |
+|---|---|---|
+| A new connection or datagram without a matching socket | `sk_lookup` | `Hook::Namespace` |
+| One socket of a group that shares a port | `sk_reuseport` | `ProgramFd::attach_socket` |
+| Data that sockets send or receive | `sk_msg`, `sk_skb_verdict`, `sk_skb_stream_parser`, `sk_skb_stream_verdict` | `Hook::SocketMap`. Attach first, then add the sockets |
+| Packets in the netfilter path | `netfilter` | `Hook::Netfilter` |
+| Packets of a container's netkit device | `netkit_primary`, `netkit_peer` | `Hook::Netkit` |
+| Calls such as `connect`, `bind` and `setsockopt` | `cgroup_connect4`, `cgroup_bind6`, `cgroup_setsockopt` and others | `Hook::Cgroup` |
+
 On TCX, `TCX_PASS` ends the chain. `TCX_NEXT` lets the next observer
 run. The [two ingress programs](../examples/latency/kernel/src/bin/packets.rs)
 exercise exactly this distinction. See the [Linux return codes](https://github.com/torvalds/linux/blob/master/include/uapi/linux/bpf.h)

@@ -95,6 +95,9 @@ to [your first observer](first-program.md).
 | Application probes or USDT | `uv run --no-project python observability/ebpf/guest.py --userspace` |
 | Profiling | `uv run --no-project python observability/ebpf/guest.py --profile` and optionally [hardware events](profiling.md#try-hardware-counters) |
 | A packet hook | `uv run --no-project python observability/ebpf/guest.py --packets` |
+| A function, security or iterator hook | `uv run --no-project python observability/ebpf/guest.py --functions` |
+| A cgroup hook | `uv run --no-project python observability/ebpf/guest.py --groups` |
+| A socket, netfilter or netkit hook | `uv run --no-project python observability/ebpf/guest.py --network` |
 | Driver-mode XDP | [Run the TAP test](packets.md#check-driver-mode) |
 | Event accounting | `uv run --no-project python observability/ebpf/guest.py --observer-only` |
 | Verifier, loading, pinning or restart behavior | [Full guest tests](../README.md#linux-integration-tests) |

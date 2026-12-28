@@ -117,7 +117,9 @@ fn poke(app: &Object, name: &str) -> Result<u32> {
 
 fn getpid() -> Result<()> {
     // SAFETY: getpid takes no arguments.
-    unsafe { libc::syscall(libc::SYS_getpid) };
+    if unsafe { libc::syscall(libc::SYS_getpid) } < 0 {
+        return Err(io::Error::last_os_error().into());
+    }
     Ok(())
 }
 
@@ -156,6 +158,12 @@ pub(super) fn run() -> Result<()> {
     ] {
         case.check(&mut app, &notes, || poke(&other, "trigger").map(drop))?;
     }
+
+    // The same program at an offset, in an object that has not loaded it.
+    let (mut fresh, counted) = load(&plan)?;
+    case("probe", 23, Hook::KProbeAt(TESTS[0], 0), 1)
+        .cookie(80)
+        .check(&mut fresh, &counted, || poke(&other, "trigger").map(drop))?;
 
     for case in [
         case("raw", 18, Hook::RawTracePoint("sys_enter"), 1).cookie(79),

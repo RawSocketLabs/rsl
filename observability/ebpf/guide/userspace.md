@@ -54,7 +54,8 @@ VM runs the provider as PID 1, TID 1. In a container, the local ID may
 differ from the one seen by the BPF helper.
 
 RSL uses a [perf event](https://man7.org/linux/man-pages/man2/perf_event_open.2.html)
-for the caller with CPU -1 and inheritance off. The kernel
+for the caller with CPU -1 and inheritance off, unless
+`Probe::within` names another process or everyone. The kernel
 [uprobe filter](https://github.com/torvalds/linux/blob/master/kernel/trace/trace_uprobe.c)
 can dispatch by shared address space. In the test VM four sibling
 invocations reached the filter and none reached the measured counters.
