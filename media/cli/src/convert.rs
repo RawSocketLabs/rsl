@@ -11,8 +11,8 @@ use crate::files::Files;
 
 /// Decode sound, and store it in another way
 ///
-/// So far this makes WAV and FLAC files, of other such files, and of a track of MP4, QuickTime, Matroska and WebM
-/// files. The sound has to be FLAC, Opus, or PCM with whole numbers. Of FLAC and PCM, the new file has the very same
+/// So far this makes WAV and FLAC files, of other such files, and of a track of MP4, QuickTime, Matroska, WebM and
+/// Ogg files. The sound has to be FLAC, Opus, or PCM with whole numbers. Of FLAC and PCM, the new file has the very same
 /// samples: nothing is rounded, mixed or moved. Of Opus, it has what a decoder makes of it, in 16 bits at 48000 Hz.
 ///
 /// Where some samples are damaged or missing there is silence instead, so all others stay where they were. If the last

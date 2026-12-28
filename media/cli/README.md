@@ -221,7 +221,7 @@ more than about two milliseconds.
 - Make a QuickTime file of any other kind, an MP4 file of a QuickTime file, or a WebM file of a Matroska file.
 - Copy tags, chapters or subtitles into another kind of file.
 - Convert anything but FLAC, Opus and PCM with whole numbers, or into anything but WAV and FLAC.
-- Make anything of Ogg files, such as `.opus` and `.ogg`. `inspect` says what is in them.
+- Convert Ogg files with anything but Opus, such as Vorbis, or copy what is in one into another file.
 - Copy a FLAC or WAV file into one of another kind.
 - Keep tags and cover pictures in what `convert` makes.
 - Encrypted tracks, tracks whose frames are in other files, and old QuickTime sound that comes in groups of
@@ -293,7 +293,17 @@ If there are pictures, a time next to the start of one is moved to it, as with `
 cut of the same part, if that is an MP4 or QuickTime file without fragments. Any other cut may start earlier, at a
 keyframe, by what `wider` says.
 
-Opus works in the same way, as in WebM files that browsers and calls make:
+Opus works in the same way. Voice messages come in Ogg files with it, whose names end in `.opus` or `.ogg`:
+
+```console
+$ rmedia convert talk.opus message.wav
+message.wav  WAV  0:02.000  192.0 kB  768 kb/s
+  0  audio  PCM  48000 Hz, 1 channel, 16 bits  0:02.000
+converts talk.opus
+not copied: OpusTags
+```
+
+So do the WebM files that browsers and calls make:
 
 ```console
 $ rmedia convert talk.webm voice.wav
@@ -319,7 +329,8 @@ that is what was asked for.
 | `starts late` | The start of the source is missing. | 1 |
 | `cut short` | The source ends too early. | 1 |
 | `other sound` | The source has a checksum of all its sound, which is that of other sound, though no frame is damaged. That is only checked without `--from` and `--to`. | 1 |
-| `left out: another FLAC file …` | The source is several files, one after the other. Only the first is converted. | 1 |
+| `left out: another file …` | The source is several FLAC or Ogg files, one after the other, as in recordings of internet radio. Only the first is converted. | 1 |
+| `no end` | An Ogg file does not say that it ends where it does, as when a recording or a download was cut off. All that is there is converted. | 0 |
 | `pause` | The source plays nothing for a while, as before a track that starts late. There is silence of that length. | 0 |
 | `overlaps` | Two pieces of sound of the source are to play at the same time. Only the first has all of its own. | 1 |
 | `made up` | Some frames of Opus have no sound in them, as when nobody speaks in a call. The decoder goes on from what was before them, as it is meant to. | 0 |
@@ -331,7 +342,7 @@ that is what was asked for.
 | `left out: everything from byte …` | The source goes on after its proper end with something that is not sound, such as old tags. | 0 |
 | `not copied` | Tags, pictures and the like, which the new file does not have. | 0 |
 
-If more is missing between its frames than is there, nothing is made. A file that would be longer than 4 GiB (4.3 GB) is
+If more of its frames are damaged than can be read, nothing is made. A file that would be longer than 4 GiB (4.3 GB) is
 RF64, as the first line says then: WAV with room for larger numbers. Programs have to know it to read such a file.
 
 Into a pipe it goes with `--as wav` or `--as flac`: `rmedia convert talk.flac - --as wav | aplay`. A FLAC file from a
@@ -512,6 +523,7 @@ what the file only says from what was worked out from its frames.
 | `ffmpeg -ss 1:00 -to 2:00 -i talk.wav clip.wav`, if it has 16 bits | `rmedia convert talk.wav clip.wav --from 1:00 --to 2:00` |
 | `ffmpeg -i talk.wav -compression_level 8 talk.flac` | `rmedia convert talk.wav talk.flac` |
 | `ffmpeg -i talk.mkv -map 0:2 talk.wav` | `rmedia convert talk.mkv talk.wav --track 2` |
+| `ffmpeg -c:a libopus -i talk.opus talk.wav` | `rmedia convert talk.opus talk.wav` |
 | `ffmpeg -c:a libopus -i talk.webm talk.wav` | `rmedia convert talk.webm talk.wav` |
 | `ffprobe talk.mp4` | `rmedia inspect talk.mp4` |
 | `ffprobe -v error -of json -show_format -show_streams talk.mp4` | `rmedia inspect --json talk.mp4` |

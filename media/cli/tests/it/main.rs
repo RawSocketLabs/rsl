@@ -67,6 +67,7 @@ fn the_readme_shows_what_is_printed() {
         "talk.mkv",
         "talk.flac",
         "talk.webm",
+        "talk.opus",
         "voices.mkv",
     ];
     let folder = folder(&clips);
@@ -81,7 +82,7 @@ fn the_readme_shows_what_is_printed() {
         assert_eq!(run_in(&folder, &arguments), expected, "{command}");
         count += 1;
     }
-    assert_eq!(count, 16);
+    assert_eq!(count, 17);
 }
 
 #[test]
@@ -370,6 +371,49 @@ fn opus_is_converted() {
     let (out, error, code) = run_in(&folder, &["convert", "talk.webm", "loud.wav"]);
     assert!(out.contains("\ntoo loud: "), "{out}");
     assert_eq!((&error[..], code), ("", Some(0)));
+}
+
+/// A stream that just stops may have been cut off by whoever recorded it, but one that is damaged or has another
+/// behind it has more to it than the new file.
+#[test]
+fn an_ogg_file_is_converted() {
+    let folder = folder(&["talk.opus"]);
+    let path = folder.path().join("talk.opus");
+    let whole = fs::read(&path).expect("read");
+    let second = whole.len();
+    let last = whole.windows(4).rposition(|start| start == b"OggS");
+    let last = last.expect("a page");
+    let mut damaged = whole.clone();
+    *damaged.last_mut().expect("a byte") ^= 1;
+    let cases = [
+        (whole.clone(), None, Some(0)),
+        (whole[..last].to_vec(), Some("no end: track 0"), Some(0)),
+        (damaged, Some("damaged: "), Some(1)),
+        (
+            [&whole[..], &whole].concat(),
+            Some(&*format!(
+                "left out: another file in this one, which starts at byte {second}"
+            )),
+            Some(1),
+        ),
+    ];
+    for (place, (bytes, line, expected)) in cases.into_iter().enumerate() {
+        fs::write(&path, bytes).expect("written");
+        let new = format!("{place}.wav");
+        let (out, error, code) = run_in(&folder, &["convert", "talk.opus", &new]);
+        assert_eq!(
+            (error.is_empty(), code),
+            (code == Some(0), expected),
+            "{out}"
+        );
+        let is_said = |line: &str| out.lines().any(|other| other.starts_with(line));
+        assert!(line.is_none_or(is_said), "{line:?}: {out}");
+        assert!(folder.path().join(new).exists());
+    }
+
+    let (_, error, code) = run_in(&folder, &["remux", "talk.opus", "talk.mkv"]);
+    let expected = "rmedia: can't copy from talk.opus: from Ogg, only .flac and .wav can be made yet, by converting\n";
+    assert_eq!((&error[..], code), (expected, Some(1)));
 }
 
 /// What is left out would be gone with the source.

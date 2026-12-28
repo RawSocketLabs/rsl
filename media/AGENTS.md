@@ -2,7 +2,7 @@
 
 Containers and codecs for audio and video. So far it has the shared types, reads and copies Matroska
 and MP4, describes files of either and of Ogg, FLAC and WAV, makes new files from parts of them, and converts
-FLAC files, WAV files and tracks of FLAC, Opus or PCM to WAV or FLAC.
+FLAC files, WAV files, Opus in Ogg files, and tracks of FLAC, Opus or PCM to WAV or FLAC.
 
 > Canonical agent-guidance file; `CLAUDE.md` is a symlink to it. The workspace root
 > [`AGENTS.md`](../AGENTS.md) also applies.
@@ -74,7 +74,8 @@ FLAC files, WAV files and tracks of FLAC, Opus or PCM to WAV or FLAC.
   frames that can be decoded, and `conversion/timeline.rs` says, without I/O, where each belongs and what of it to
   take. Tracks go through `conversion/sequence.rs`. How an Opus packet sounds depends on those before it, so after a jump
   `conversion/opus.rs` starts a second earlier. The 80 ms of RFC 7845 are not enough: with libopus, too, music is
-  still off by up to a tenth then, and speech by more.
+  still off by up to a tenth then, and speech by more. An Ogg file only says when the last packet on each page is
+  over. `splice/from_ogg/timeline.rs` works out, without I/O, when each one plays, so that the rest is as for a track.
 - `cli/` (`media-cli`) — the program `rmedia`, a thin layer over `media`. `rmedia inspect` prints a
   `Source`, or JSON from types of its own in `report.rs`. `cut`, `extract` and `remux` print a `Plan` and run
   it, and `convert` a `Conversion`. `files.rs` has what they share: opening the source and making the new file, either of which can be a pipe.
@@ -153,7 +154,8 @@ builds, whose samples count up, so that each one tells where it belongs. `tracks
 MP4 and Matroska files, and compares the sound with what a small model of the edit list says. `wav.rs` puts
 WAV files down chunk by chunk, and compares the samples of new ones with theirs. `to_flac.rs` compares FLAC files with
 WAV files made of the same sources. `ogg.rs` puts Ogg files down page by page. `opus_to_wav.rs` puts the clips of `media-opus` into MP4 and WebM files, and
-compares what they are converted to with what libopus made of them.
+compares what they are converted to with what libopus made of them. `ogg_to_wav.rs` does so with pages of Ogg, also when
+some are missing or say the wrong time.
 
 Run: `cargo test -p media-types -p media-matroska -p media-isobmff -p media-wav -p media-ogg -p media-flac -p media-opus -p media -p media-cli`. To add a clip, or to check the dumps, the
 reader and the writer on real files, with ffmpeg (NVENC), mkvmerge and mkvpropedit installed:
