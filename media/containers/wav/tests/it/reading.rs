@@ -799,6 +799,25 @@ fn no_length_is_too_much() {
             assert_eq!(error, None);
         }
     }
+
+    // Nor where `ds64` counts a few bytes more than there are samples, and no chunk fits into them.
+    let size = u64::MAX - 80;
+    for more in 1..24 {
+        let long = [u64::MAX, size, size - more].map(u64::to_le_bytes);
+        let long = chunk("ds64", &[&long.concat()[..], &[0; 4]].concat());
+        let format = [1, 1, 8000, 0, 0, 0, 1, 8].map(u16::to_le_bytes);
+        let format = chunk("fmt ", &format.concat());
+        let mut start = riff(u32::MAX, &[long, format, head("data", u32::MAX)]);
+        start[..4].copy_from_slice(b"RF64");
+        let parts = vec![(0, start)];
+        let (events, error) = File {
+            len: u64::MAX,
+            parts,
+        }
+        .read();
+        let expected = (80..u64::MAX, u64::MAX - 80, DataLength::Stated);
+        assert_eq!((data(&events), error), (Some(expected), None), "{more}");
+    }
 }
 
 #[test]

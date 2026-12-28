@@ -486,7 +486,7 @@ impl Reader {
         let is_rest = if stated_end <= next {
             // Only the byte that fills it up.
             true
-        } else if let Some(left) = stated_end.checked_sub(next + Self::HEAD) {
+        } else if let Some(left) = (stated_end - next).checked_sub(Self::HEAD) {
             let (code, rest) = window.head(next)?;
             let rest = u64::from(rest);
             code.is_printable() && (rest == left || rest + rest % 2 == left)
