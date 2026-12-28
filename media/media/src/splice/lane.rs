@@ -12,12 +12,6 @@ use crate::exact::Exact;
 use crate::mp4::Tally;
 use crate::{Codec, ErrorKind, Kind, Track};
 
-/// How far before a time a picture may start to be taken for the one that was meant, in milliseconds.
-const BEFORE: (i64, Clock) = (1, Clock::per_second(2000));
-
-/// It has to start less than this after it. Times are often cut off after the third digit.
-const AFTER: (i64, Clock) = (1, Clock::per_second(1000));
-
 /// A track of the source.
 pub(super) struct Lane<'a> {
     pub(super) track: &'a Mp4Track,
@@ -215,8 +209,8 @@ impl<'a> Lane<'a> {
     /// When the picture starts that `time` was meant to be, or the last one ends, if that is close enough.
     fn picture_near(&self, time: Exact, first: Exact, end: Exact) -> Option<Exact> {
         let clock = self.clock();
-        let earliest = time.minus(Exact::new(BEFORE.0, BEFORE.1)?)?.max(first);
-        let latest = time.plus(Exact::new(AFTER.0, AFTER.1)?)?;
+        let earliest = time.minus(Exact::of_duration(Exact::BEFORE)?)?.max(first);
+        let latest = time.plus(Exact::of_duration(Exact::AFTER)?)?;
         // Most times are ruled out without the exact comparison.
         let near =
             earliest.ticks_of(clock)?.saturating_sub(1)..=latest.ticks_of(clock)?.saturating_add(1);

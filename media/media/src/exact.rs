@@ -23,6 +23,12 @@ impl Exact {
         per_second: 1,
     };
 
+    /// How far before a time a picture may start to be taken for the one that was meant.
+    pub(crate) const BEFORE: Duration = Duration::from_micros(500);
+
+    /// It has to start less than this after it. Times are often cut off after the third digit.
+    pub(crate) const AFTER: Duration = Duration::from_millis(1);
+
     /// Normal speed, as [`Edit::Scaled`](media_types::Edit::Scaled) counts it.
     pub(crate) const NORMAL: i32 = 1 << 16;
 
