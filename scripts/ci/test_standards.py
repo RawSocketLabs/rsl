@@ -61,6 +61,11 @@ class StandardsTest(unittest.TestCase):
         forbidden = urllib.error.HTTPError(OPEN["url"], 403, "Forbidden", None, None)
         self.assertIn("account", self.refusal(OPEN, forbidden))
 
+    def test_a_standard_that_is_a_web_page_is_not_taken_for_a_login_page(self):
+        pinned = {d["id"]: d for d in standards.load(standards.ROOT / "standards.toml")}["w3c-png"]
+        self.assertTrue(pinned["file"].endswith(".html"))
+        self.assertIn("no longer serves", self.refusal(pinned, b"<!DOCTYPE html><title>New</title>"))
+
     def test_a_dropped_connection_is_explained(self):
         self.assertIn("could not download", self.refusal(OPEN, http.client.IncompleteRead(b"x")))
         reply = mock.Mock(headers={"Content-Length": "10"}, read=io.BytesIO(b"half").read)

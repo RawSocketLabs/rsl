@@ -62,6 +62,9 @@ FLAC files, WAV files, Opus in Ogg files, and tracks of FLAC, Opus or PCM to WAV
   The filters of a video decoder were measured up to three times as fast on `u8`, so there are two types, and `Picture` is either.
   A frame knows which part of it is shown. Colors are the numbers of H.273, as files store them, and nothing guesses
   the ones that are missing. Planes stay as the stream has them. Only what makes red, green and blue uses `Layout::Rgb`.
+- `codecs/png/` (`media-png`) — an encoder of PNG images from a gray or RGB `Picture`. It converts nothing: another layout or
+  depth is an error. Each row gets the filter that leaves the smallest numbers (`filter.rs`), and `compression` does
+  the rest. sRGB is written as an `sRGB` chunk, other known colors as `cICP`, and unknown ones not at all.
 - `media/` (`media`) — the library to use: `media::open` finds out what a file is and describes it the
   same way whichever container it is. It is where files are read and written, and it depends on the crates
   above. A `Selection` says what to take of a `Source`. For MP4, `Splice` works out which packets and edits
@@ -148,6 +151,8 @@ that picks at random what a frame may hold. What the crate's `Encoder` makes is 
 `codecs/opus/tests/it` puts packets and headers down byte by byte, and compares what clips decode to with what libopus
 made of them. What CELT makes up for empty frames only has to come close.
 
+`codecs/png/tests/it` decodes images with the `png` crate and compares one of them byte by byte.
+
 `media/tests/it` opens the small clips in `media/tests/clips`, as they are and with a few bytes changed;
 the README there says how they were made. Cuts are tested on files that `movie.rs` builds, whose samples hold
 their own number. A plain player there says which one is on at a time, in the source and in the new file.
@@ -161,13 +166,14 @@ WAV files made of the same sources. `ogg.rs` puts Ogg files down page by page. `
 compares what they are converted to with what libopus made of them. `ogg_to_wav.rs` does so with pages of Ogg, also when
 some are missing or say the wrong time.
 
-Run: `cargo test -p media-types -p media-matroska -p media-isobmff -p media-wav -p media-ogg -p media-flac -p media-opus -p media-picture -p media -p media-cli`. To add a clip, or to check the dumps, the
+Run: `cargo test -p media-types -p media-matroska -p media-isobmff -p media-wav -p media-ogg -p media-flac -p media-opus -p media-picture -p media-png -p media -p media-cli`. To add a clip, or to check the dumps, the
 reader and the writer on real files, with ffmpeg (NVENC), mkvmerge and mkvpropedit installed:
 
 ```sh
 media/scripts/corpus.sh "$TMPDIR/clips"        # build the clips and their dumps
 media/scripts/flaccheck.py "$TMPDIR/flac"      # what media-flac decodes must be what ffmpeg does, and the other way round
 media/scripts/opuscheck.py "$TMPDIR/opus"      # what media-opus decodes must be what libopus does
+media/scripts/pngcheck.py "$TMPDIR/png"        # ffmpeg must see the pixels that media-png was given
 media/scripts/wavcheck.py "$TMPDIR/wav"        # ffmpeg must read what media-wav wrote, and media-wav find what ffmpeg does
 media/scripts/crosscheck.py "$TMPDIR/clips"    # ffprobe, dump, readers, copies and rmedia must agree
 media/scripts/cutcheck.py "$TMPDIR/clips"      # what ffmpeg decodes of a cut must be what it does of the source

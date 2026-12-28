@@ -61,6 +61,8 @@ no cross-repo version pinning to keep in sync.
   headers, doing no I/O itself.
 - **`media-picture`** (`media/picture`) — decoded pictures as decoders hand them over and encoders take them: planes of
   samples, how they are laid out and what their colors mean.
+- **`media-png`** (`media/codecs/png`) — encodes gray and RGB pictures as PNG images with 8 or 16 bits, and says what
+  their colors mean, doing no I/O itself.
 - **`devices/*`** — pure-Rust device drivers with their simulators, parity oracles and shared
   chip crates (unpublished; see `devices/AGENTS.md`).
 - **`protocols/*`** — from-scratch, dual-use protocol implementations on `bnb`: the OSI-layer

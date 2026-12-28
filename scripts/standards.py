@@ -48,7 +48,9 @@ def load(path):
             raise Problem(f"{path}: {name}: open documents have a sha256 and paid ones do not")
         if not entry["url"].startswith("https://"):
             raise Problem(f"{path}: {name}: the address must be https")
-        suffix = ".txt" if entry["url"].endswith(".txt") else ".pdf"
+        # An address that ends in a slash is a web page, as W3C publishes its standards.
+        endings = {".txt": ".txt", "/": ".html"}
+        suffix = next((s for end, s in endings.items() if entry["url"].endswith(end)), ".pdf")
         documents.append({**entry, "id": name, "edition": pins[name],
                           "file": f"{name}@{pins[name]}{suffix}"})
     return documents
@@ -130,7 +132,8 @@ def fetch(document, folder, get=None):
         raise Problem(f"could not download {document['url']}: {error}") from error
     if hashlib.sha256(data).hexdigest() != document["sha256"]:
         start = data[:1024].lower()
-        if b"<!doctype html" in start or b"<html" in start:
+        is_page = b"<!doctype html" in start or b"<html" in start
+        if is_page and not document["file"].endswith(".html"):
             raise Problem(f"{document['url']} sent a web page, not the document. "
                           "The publisher may now ask for an account")
         raise Problem(f"{document['url']} no longer serves the pinned edition. "

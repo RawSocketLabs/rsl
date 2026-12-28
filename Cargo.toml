@@ -33,6 +33,7 @@ members = [
     "media/cli",
     "media/codecs/flac",
     "media/codecs/opus",
+    "media/codecs/png",
     "media/containers/isobmff",
     "media/containers/matroska",
     "media/containers/ogg",
@@ -237,6 +238,8 @@ tempfile = "3"
 criterion = "0.8"
 # Another DEFLATE for the tests of compression to compare with.
 flate2 = "1.1"
+# Another PNG decoder for the tests of media-png.
+png = "0.18"
 tracing-subscriber = { version = "0.3", default-features = false, features = ["fmt"] }
 bitbybit = "2.0.1"
 arbitrary-int = "2.1"

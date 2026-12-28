@@ -39,6 +39,7 @@ rfc8486 = "published"
 rfc8794 = "published"
 rfc9559 = "published"
 rfc9639 = "published"
+w3c-png = "2025-06-24"
 webm-vp9 = "0.7"
 
 [document.rfc1950]
@@ -151,6 +152,12 @@ title = "JPEG File Interchange Format (JFIF)"
 access = "open"
 url = "https://www.itu.int/rec/dologin_pub.asp?lang=e&id=T-REC-T.871-201105-I!!PDF-E&type=items"
 sha256 = "ca3d749e7e04016f7695ba9d319eeeab3ad80c99265a883c14f03b9daf3e1c9a"
+
+[document.w3c-png]
+title = "PNG, third edition"
+access = "open"
+url = "https://www.w3.org/TR/2025/REC-png-3-20250624/"
+sha256 = "a3ac82bb9eb8664b93961a2a9ff6def3d70e3a9f63d92721143c1f391d04edec"
 
 [document.webm-vp9]
 title = "VP9 Bitstream & Decoding Process"
