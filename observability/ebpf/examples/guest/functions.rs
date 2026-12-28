@@ -1,11 +1,13 @@
 //! Install every kind of function, security and iterator program, one at a
 //! time, and check what each sees or changes.
 
+use std::ffi::CStr;
 use std::fs::{self, File};
 use std::io::{self, Read, Write};
 use std::net::UdpSocket;
 use std::num::NonZeroU32;
 use std::os::fd::{AsFd, AsRawFd};
+use std::os::unix::fs::OpenOptionsExt;
 use std::path::Path;
 use std::thread::sleep;
 use std::time::Duration;
@@ -352,18 +354,7 @@ fn module(app: &mut Object, notes: &Notes, btf: &Btf<'_>) -> Result<()> {
         module => module?,
     };
     let types = module.parse(btf)?;
-    let number = fs::read_to_string("/sys/class/lirc/lirc0/dev")?;
-    let (major, minor) = number.trim().split_once(':').ok_or("bad device number")?;
-
-    // SAFETY: The path is a live terminated string.
-    let status = unsafe {
-        let node = libc::makedev(major.parse()?, minor.parse()?);
-        libc::mknod(c"/dev/lirc0".as_ptr(), libc::S_IFCHR | 0o600, node)
-    };
-    if status != 0 {
-        return Err(io::Error::last_os_error().into());
-    }
-    let device = File::options().read(true).write(true).open("/dev/lirc0")?;
+    let device = character_device("/sys/class/lirc/lirc0", c"/dev/lirc0")?;
     let set_carrier = || -> Result<()> {
         // LIRC_SET_SEND_CARRIER of linux/lirc.h.
         let hertz = 38_000u32;
@@ -385,12 +376,83 @@ fn module(app: &mut Object, notes: &Notes, btf: &Btf<'_>) -> Result<()> {
     let program = app.program_mut("pulses").ok_or("missing pulses")?;
     program.load()?;
     let decoder = program.fd()?.attach_infrared(device.try_clone()?)?;
+
+    // The receiver tells keys to its other readers and to the input layer.
+    let keys = polled("/dev/lirc0")?;
+    let scancodes = 8u32;
+
+    // SAFETY: LIRC_SET_REC_MODE reads one word.
+    if unsafe { libc::ioctl(keys.as_raw_fd(), 0x4004_6912, &raw const scancodes) } != 0 {
+        return Err(io::Error::last_os_error().into());
+    }
+    let event = fs::read_dir("/sys/class/input")?
+        .filter_map(|entry| entry.ok()?.path().to_str().map(String::from))
+        .find(|path| path.contains("/event") && under_receiver(path))
+        .ok_or("the receiver has no input device")?;
+    let input = character_device(&event, c"/dev/infrared")?;
+
     transmit(&device, [500, 600, 550])?;
     assert_eq!((notes.count(24)?, notes.value(24)?), (2, 550));
+    reported(&keys, &input)?;
     decoder.detach()?;
     transmit(&device, [500, 600, 550])?;
     assert_eq!(notes.count(24)?, 2);
     writeln!(io::stdout(), "decoder saw two infrared pulses")?;
+    Ok(())
+}
+
+/// Open a device so that a read without data fails instead of waiting.
+fn polled(path: &str) -> io::Result<File> {
+    let mut options = File::options();
+    options
+        .read(true)
+        .write(true)
+        .custom_flags(libc::O_NONBLOCK);
+    options.open(path)
+}
+
+fn under_receiver(path: &str) -> bool {
+    fs::canonicalize(path).is_ok_and(|path| path.to_string_lossy().contains("/rc/rc0/"))
+}
+
+/// Make and open the node of a character device, given its sysfs directory.
+fn character_device(sysfs: &str, path: &CStr) -> Result<File> {
+    let number = fs::read_to_string(format!("{sysfs}/dev"))?;
+    let (major, minor) = number.trim().split_once(':').ok_or("bad device number")?;
+
+    // SAFETY: The path is a live terminated string.
+    let status = unsafe {
+        let node = libc::makedev(major.parse()?, minor.parse()?);
+        libc::mknod(path.as_ptr(), libc::S_IFCHR | 0o600, node)
+    };
+    if status != 0 {
+        return Err(io::Error::last_os_error().into());
+    }
+    Ok(polled(path.to_str()?)?)
+}
+
+/// Read the keys and movements that a decoder reported.
+fn reported(mut keys: &File, mut input: &File) -> Result<()> {
+    // Two of `struct lirc_scancode`: flags are at byte 8, the protocol is at
+    // byte 10 and the code at byte 16. Flag 1 is the toggle and 2 a repeat.
+    let mut codes = [0; 48];
+    assert_eq!(keys.read(&mut codes)?, codes.len());
+    let nec = 9u16.to_ne_bytes();
+    for (code, flags) in codes.chunks(24).zip([1u16, 3]) {
+        assert_eq!(code[8..10], flags.to_ne_bytes());
+        assert_eq!(code[10..12], nec);
+        assert_eq!(code[16..], 0x1234u64.to_ne_bytes());
+    }
+
+    // In `struct input_event`, the kind is at byte 16. Kind 2 is a movement.
+    let mut events = [0; 24 * 32];
+    let bytes = input.read(&mut events)?;
+    let moves = events[..bytes]
+        .chunks(24)
+        .filter(|event| event[16..18] == 2u16.to_ne_bytes())
+        .map(|event| i32::from_ne_bytes([event[20], event[21], event[22], event[23]]))
+        .collect::<Vec<_>>();
+    assert_eq!(moves, [3, -4]);
     Ok(())
 }
 

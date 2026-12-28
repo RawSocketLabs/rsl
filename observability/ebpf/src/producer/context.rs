@@ -17,8 +17,24 @@ use crate::Plain;
 mod records;
 pub use records::{
     DeviceAccess, FlowKeys, Lookup, ReusePortPacket, SkBuff, SkMessage, Sock, SocketCall,
-    SocketOption, SysctlAccess, TcpEvent, XdpFrame,
+    SocketOption, SysctlAccess, TcpEvent, TcpSock, XdpFrame,
 };
+
+// The host documentation lists these. Nothing on the host can call them.
+#[cfg(any(target_arch = "bpf", doc))]
+mod cgroup;
+#[cfg(any(target_arch = "bpf", doc))]
+mod packet;
+#[cfg(any(target_arch = "bpf", doc))]
+mod socket;
+#[cfg(any(target_arch = "bpf", doc))]
+mod tracing;
+#[cfg(any(target_arch = "bpf", doc))]
+pub use packet::{Checksum, Covered, Direction, Layer, NextHop, RouteQuery};
+#[cfg(any(target_arch = "bpf", doc))]
+pub use socket::HeldSock;
+#[cfg(any(target_arch = "bpf", doc))]
+pub use tracing::Reading;
 
 mod sealed {
     pub trait Sealed {}

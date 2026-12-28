@@ -221,8 +221,9 @@ cuts long text off. `N` is a multiple of eight up to 128, because a program
 has only 512 bytes of stack for all of its values. `command()` returns the
 name of the current thread as a `Text<16>`.
 
-Plan for a read that fails. A program cannot wait for memory that is not
-loaded, so even a valid address can return an error. The process also chooses
+Plan for a read that fails. Most programs cannot wait for memory that is not
+loaded, so even a valid address can return an error. A `sleepable` one can
+use `read_waiting()`. The process also chooses
 its own names and paths. Print them with `{:?}`, which escapes control
 characters, and do not base a security decision on them. Another thread can
 change the memory after you read it.
@@ -241,6 +242,23 @@ To follow an address from a probe's register, use `UserPtr::from_address` or
 The context knows only the family. `ctx.arg(i)` and `ctx.x86_register(…)`
 are `unsafe` because you must know what the target passes there.
 `ctx.as_ptr()` leaves the layout and alignment to you as well.
+
+## Call the kernel
+
+What depends on the event is a method of its context. A TCX program can call
+`ctx.load::<u32>(26)`, `ctx.store(…)` and `ctx.redirect(…)`, a cgroup program
+`ctx.deny_with(errno)`, and a `sockops` program `ctx.set_socket_option(…)`.
+Functions about the clock, the CPU and the current thread are in
+`rsl_ebpf::producer`. The [crate documentation](../src/producer.rs) lists them.
+
+For a value you want to see while you debug, write `print!("port %d", port)` and
+read `/sys/kernel/tracing/trace_pipe`. The macro checks the number of values.
+
+`producer::raw` has all 211 helpers of Linux 7.3 as `unsafe` functions. Use it
+for a helper that has no safe method yet. The kernel decides by the type and
+license of a program which ones it can call.
+
+## Declare the data
 
 | Declaration | Use it for |
 |---|---|

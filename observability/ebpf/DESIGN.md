@@ -298,6 +298,16 @@ with a reader restricted to one of two CPUs.
 with a five-word ABI. The [BPF helpers](src/producer/helpers.rs) are compiled
 only for BPF.
 
+[`producer::raw`](src/producer/raw.rs) lists all helpers by number. A guest
+test compares the numbers and names with the running kernel's own BTF. Safe
+functions sit on top of it. One that depends on the event is a method of the
+context, so most wrong combinations fail to compile. The kernel's rules are
+finer than the context types, and the verifier settles the rest.
+
+Linux names functions in BTF by the rules of C. The linker replaces every
+other character in the name of a generic Rust function with `_`. ELF symbols
+keep their names.
+
 The [attributes](../ebpf-macros/src/lib.rs) come from a small procedural macro
 crate. A declarative macro can emit the same symbols, but it has to wrap each
 function in its own syntax, which hides the body from rustfmt and editors.

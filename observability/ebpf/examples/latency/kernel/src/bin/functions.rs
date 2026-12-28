@@ -199,11 +199,21 @@ fn probe(ctx: Context<KProbe>) {
     note(23, ctx.cookie());
 }
 
-/// Observe the pulses of an infrared receiver.
+/// Observe the pulses of an infrared receiver. One of 500 microseconds is a
+/// key, and one of 550 repeats it and moves the pointer.
 #[lirc_mode2]
 fn pulses(ctx: Context<Infrared>) {
     const PULSE: u32 = 0x0100_0000;
+    const NEC: u32 = 9;
     if ctx.sample_kind() == PULSE {
         note(24, u64::from(ctx.microseconds()));
+        match ctx.microseconds() {
+            500 => ctx.key_down(NEC, 0x1234, true),
+            550 => {
+                ctx.repeat();
+                ctx.move_pointer(3, -4);
+            }
+            _ => {}
+        }
     }
 }

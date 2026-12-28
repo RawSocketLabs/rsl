@@ -59,8 +59,8 @@ attribute with the same name, with `_` for `.`.
 
 A program can ask for permission to sleep. Add the word to the attribute, as in
 `#[fentry(do_sys_openat2, sleepable)]`. The kernel permits it on some functions
-only. This does not change `UserPtr::read`, which still fails for memory
-that is not loaded. `AttachOptions` gives a link its cookie,
+only. `UserPtr::read_waiting` then loads memory that is missing, where
+`UserPtr::read` fails. `AttachOptions` gives a link its cookie,
 its place in a chain or the part of a list that an iterator visits. The
 [section table](../DESIGN.md#hook-selection) has every kind.
 

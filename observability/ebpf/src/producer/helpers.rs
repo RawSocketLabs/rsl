@@ -1,11 +1,51 @@
-//! On the BPF target the Linux helper IDs are function immediates.
+//! Maps and memory: the methods that call the kernel.
 
-use core::mem::{MaybeUninit, transmute};
+use core::ffi::{CStr, c_void};
+use core::mem::MaybeUninit;
 
-use super::{Counters, HashMap, KernelPtr, Ring, StackTrace, UserPtr};
+use super::{Counters, HashMap, KernelPtr, Ring, StackTrace, UserPtr, raw};
 use crate::maps::Update;
 use crate::stack::{Id, Space};
 use crate::{Plain, Text};
+
+/// Convert the result of a helper that returns zero or a negative error.
+#[inline(always)]
+pub(super) fn status(code: i64) -> Result<(), i64> {
+    if code == 0 { Ok(()) } else { Err(code) }
+}
+
+/// Size of a value as the kernel counts it.
+#[inline(always)]
+pub(super) const fn size<T>() -> u32 {
+    const { assert!(size_of::<T>() <= 512, "a program has 512 bytes of stack") };
+    #[allow(clippy::cast_possible_truncation)]
+    let size = size_of::<T>() as u32;
+    size
+}
+
+/// Get a value from a helper that writes it to the given address.
+///
+/// # Safety
+///
+/// Unless the call returns a negative error, it must have written every byte.
+#[inline(always)]
+pub(super) unsafe fn fill<T: Plain>(call: impl FnOnce(*mut c_void, u32) -> i64) -> Result<T, i64> {
+    let mut value = MaybeUninit::<T>::uninit();
+    let status = call(value.as_mut_ptr().cast(), size::<T>());
+    if status < 0 {
+        Err(status)
+    } else {
+        // SAFETY: The caller promises that success initialized every byte,
+        // and any bytes are a T.
+        Ok(unsafe { value.assume_init() })
+    }
+}
+
+/// Address of a map for a helper.
+#[inline(always)]
+const fn map<T>(map: &'static T) -> *mut c_void {
+    (&raw const *map).cast_mut().cast()
+}
 
 impl<const DEPTH: usize> StackTrace<DEPTH> {
     /// Intern a stack and return its map-local key. Skip up to 255
@@ -28,113 +68,16 @@ impl<const DEPTH: usize> StackTrace<DEPTH> {
         space: Space,
         skip: u8,
     ) -> Result<Id, i64> {
-        type GetStackId<const D: usize> =
-            unsafe extern "C" fn(*const u8, *const StackTrace<D>, u64) -> i64;
-
-        // SAFETY: Helper 27 receives the original invocation context,
-        // a verifier-resolved stack map and defined flag bits.
+        // SAFETY: The helper receives the original invocation context, a
+        // verifier-resolved stack map and defined flag bits.
         let result =
-            unsafe { transmute::<usize, GetStackId<DEPTH>>(27)(context, self, space.flags(skip)) };
+            unsafe { raw::get_stackid(context.cast_mut().cast(), map(self), space.flags(skip)) };
         Id::from_helper(result)
     }
 }
 
-/// Return the cookie associated with this attachment. RSL numbers the
-/// sites of a USDT event from one, ordered by file offset.
-///
-/// # Safety
-///
-/// Pass the unmodified context pointer for this invocation of a program
-/// type supporting `bpf_get_attach_cookie`.
-#[inline(always)]
-#[must_use]
-pub unsafe fn attach_cookie(context: *const u8) -> u64 {
-    // SAFETY: Helper 174 requires the original context, as above.
-    unsafe { transmute::<usize, unsafe extern "C" fn(*const u8) -> u64>(174)(context) }
-}
-
-/// Thread group in the high 32 bits and thread ID in the low 32 bits,
-/// as reported by the kernel's initial PID namespace.
-#[inline(always)]
-#[must_use]
-pub fn pid_tgid() -> u64 {
-    // SAFETY: Helper 14 has no arguments and returns an unsigned word.
-    unsafe { transmute::<usize, unsafe extern "C" fn() -> u64>(14)() }
-}
-
-/// Monotonic nanoseconds since boot, excluding suspended time.
-#[inline(always)]
-#[must_use]
-pub fn monotonic_ns() -> u64 {
-    // SAFETY: Helper 5 takes no arguments and returns kernel monotonic time.
-    unsafe { transmute::<usize, unsafe extern "C" fn() -> u64>(5)() }
-}
-
-/// Name of the current thread, at most 15 bytes. A process starts with the
-/// name of its executable and any thread can change its own.
-#[inline(always)]
-#[must_use]
-pub fn command() -> Text<16> {
-    type Command = unsafe extern "C" fn(*mut u8, u32) -> i64;
-    let mut text = Text::empty();
-
-    // SAFETY: Helper 16 writes at most the 16 bytes it is given. It clears
-    // them when it fails, which leaves the text empty.
-    unsafe { transmute::<usize, Command>(16)(text.as_mut_ptr(), 16) };
-    text
-}
-
-/// Shared signature of the helpers that copy from an address and report a
-/// bad one instead of faulting.
-type Probe = unsafe extern "C" fn(*mut u8, u32, u64) -> i64;
-
-/// Copy one value with the helper of this number.
-///
-/// # Safety
-///
-/// `HELPER` must be `bpf_probe_read_user` or `bpf_probe_read_kernel`.
-#[inline(always)]
-unsafe fn copy<const HELPER: usize, T: Plain>(address: u64) -> Result<T, i64> {
-    let mut value = MaybeUninit::<T>::uninit();
-
-    // SAFETY: The helper writes exactly this many bytes and accepts any
-    // address to read from.
-    let status = unsafe {
-        #[allow(clippy::cast_possible_truncation)]
-        let size = size_of::<T>() as u32;
-        transmute::<usize, Probe>(HELPER)(value.as_mut_ptr().cast(), size, address)
-    };
-    if status == 0 {
-        // SAFETY: Success initialized every byte, and any bytes are a T.
-        Ok(unsafe { value.assume_init() })
-    } else {
-        Err(status)
-    }
-}
-
-/// Copy text up to its zero byte with the helper of this number.
-///
-/// # Safety
-///
-/// `HELPER` must be `bpf_probe_read_user_str` or `bpf_probe_read_kernel_str`.
-#[inline(always)]
-unsafe fn copy_text<const HELPER: usize, const N: usize>(address: u64) -> Result<Text<N>, i64>
-where
-    Text<N>: Plain,
-{
-    let mut text = Text::empty();
-
-    // SAFETY: The helper writes at most N bytes, ending in zero, and accepts
-    // any address to read from. The rest of the text is already zero.
-    let status = unsafe {
-        #[allow(clippy::cast_possible_truncation)]
-        transmute::<usize, Probe>(HELPER)(text.as_mut_ptr(), N as u32, address)
-    };
-    if status < 0 { Err(status) } else { Ok(text) }
-}
-
 macro_rules! reads {
-    ($pointer:ident, $value:literal, $text:literal) => {
+    ($pointer:ident, $value:ident, $text:ident) => {
         impl<T: Plain> $pointer<T> {
             /// Copy the value onto the program's 512-byte stack.
             ///
@@ -145,8 +88,9 @@ macro_rules! reads {
             /// not loaded, so this also happens for a valid address.
             #[inline(always)]
             pub fn read(self) -> Result<T, i64> {
-                // SAFETY: This is the helper for this address space.
-                unsafe { copy::<$value, T>(self.address()) }
+                // SAFETY: The helper writes all of the value or fails, and
+                // accepts any address to read from.
+                unsafe { fill(|to, size| raw::$value(to, size, self.address() as *const _)) }
             }
         }
 
@@ -164,15 +108,100 @@ macro_rules! reads {
             where
                 Text<N>: Plain,
             {
-                // SAFETY: This is the text helper for this address space.
-                unsafe { copy_text::<$text, N>(self.address()) }
+                let mut text = Text::empty();
+
+                // SAFETY: The helper writes at most N bytes, ending in zero,
+                // and accepts any address to read from. The rest of the text
+                // is already zero.
+                let status = unsafe {
+                    let to = text.as_mut_ptr().cast();
+                    raw::$text(to, size::<Text<N>>(), self.address() as *const _)
+                };
+                if status < 0 { Err(status) } else { Ok(text) }
             }
         }
     };
 }
 
-reads!(UserPtr, 112, 114);
-reads!(KernelPtr, 113, 115);
+reads!(UserPtr, probe_read_user, probe_read_user_str);
+reads!(KernelPtr, probe_read_kernel, probe_read_kernel_str);
+
+impl<T: Plain> UserPtr<T> {
+    /// Copy the value and wait for memory that is not loaded. Only a
+    /// `sleepable` program can do this.
+    ///
+    /// # Errors
+    ///
+    /// Returns the helper's negative Linux error for an invalid address.
+    #[inline(always)]
+    pub fn read_waiting(self) -> Result<T, i64> {
+        // SAFETY: The helper writes all of the value or fails, and accepts
+        // any address to read from.
+        unsafe { fill(|to, size| raw::copy_from_user(to, size, self.address() as *const _)) }
+    }
+
+    /// Replace the value in the memory of the current process. Linux logs a
+    /// warning when it loads a program with this, and refuses it in lockdown.
+    ///
+    /// # Safety
+    ///
+    /// The process must cope with the change at any moment. Its compiler
+    /// assumed that only its own code writes there.
+    ///
+    /// # Errors
+    ///
+    /// Returns the helper's negative Linux error for memory that is not
+    /// loaded or not writable.
+    #[inline(always)]
+    pub unsafe fn write(self, value: &T) -> Result<(), i64> {
+        // SAFETY: The helper reads the initialized value and checks the
+        // address. The caller answers for the process.
+        status(unsafe {
+            raw::probe_write_user(
+                self.address() as *mut _,
+                (&raw const *value).cast(),
+                size::<T>(),
+            )
+        })
+    }
+}
+
+impl<const N: usize> Text<N> {
+    /// Is this text the same as the other? Compares up to the first zero
+    /// byte. `N` bytes without one only have to match the start of `other`.
+    #[inline(always)]
+    #[must_use]
+    pub fn is(&self, other: &'static CStr) -> bool {
+        // SAFETY: The helper reads at most N bytes of the first text, and the
+        // other is constant and ends in zero.
+        unsafe { raw::strncmp((&raw const *self).cast(), size::<Self>(), other.as_ptr()) == 0 }
+    }
+
+    /// The number at the start of the text, after any spaces. `0x` starts a
+    /// hexadecimal and `0` an octal one.
+    ///
+    /// # Errors
+    ///
+    /// Returns the helper's negative Linux error for text without a number
+    /// and for one that does not fit.
+    #[inline(always)]
+    pub fn to_i64(&self) -> Result<i64, i64> {
+        // SAFETY: The helper reads at most N bytes and writes the result
+        // unless it fails.
+        unsafe { fill(|to, _| raw::strtol((&raw const *self).cast(), N as u64, 0, to.cast())) }
+    }
+
+    /// As [`Self::to_i64`], for a number without a sign.
+    ///
+    /// # Errors
+    ///
+    /// As for [`Self::to_i64`].
+    #[inline(always)]
+    pub fn to_u64(&self) -> Result<u64, i64> {
+        // SAFETY: As above.
+        unsafe { fill(|to, _| raw::strtoul((&raw const *self).cast(), N as u64, 0, to.cast())) }
+    }
+}
 
 impl<T: Plain> Ring<T> {
     /// Copy an event into the ring and wake a waiting consumer. Returns
@@ -181,15 +210,13 @@ impl<T: Plain> Ring<T> {
     #[inline(always)]
     #[must_use = "count a lost event"]
     pub fn send(&'static self, event: &T) -> bool {
-        type Output = unsafe extern "C" fn(*const (), *const u8, u64, u64) -> i64;
-
-        // SAFETY: Helper 130 synchronously copies the event, whose bytes
-        // are all initialized because T is Plain. The verifier validates
-        // the map and source memory.
+        // SAFETY: The helper synchronously copies the event, whose bytes are
+        // all initialized because T is Plain. It does not write to it. The
+        // verifier validates the map and source memory.
         let status = unsafe {
-            transmute::<usize, Output>(130)(
-                (&raw const *self).cast(),
-                (&raw const *event).cast(),
+            raw::ringbuf_output(
+                map(self),
+                (&raw const *event).cast_mut().cast(),
                 size_of::<T>() as u64,
                 0,
             )
@@ -205,11 +232,10 @@ impl Counters {
     #[inline(always)]
     #[must_use]
     pub fn increment(&'static self, index: u32) -> bool {
-        type Lookup = unsafe extern "C" fn(*const Counters, *const u32) -> *mut u64;
-
-        // SAFETY: Helper 1 reads a four-byte key. The verifier requires
-        // a valid map descriptor and tracks the nullable result.
-        let slot = unsafe { transmute::<usize, Lookup>(1)(self, &raw const index) };
+        // SAFETY: The helper reads a four-byte key. The verifier requires a
+        // valid map descriptor and tracks the nullable result.
+        let slot = unsafe { raw::map_lookup_elem(map(self), (&raw const index).cast()) };
+        let slot = slot.cast::<u64>();
         if slot.is_null() {
             return false;
         }
@@ -268,13 +294,9 @@ impl<K: Plain, V: Plain> HashMap<K, V> {
     #[inline(always)]
     #[must_use]
     pub unsafe fn lookup(&'static self, key: &K) -> Option<V> {
-        type Lookup = unsafe extern "C" fn(*const (), *const u8) -> *const u8;
-
-        // SAFETY: Helper 1 reads a key whose exact width is declared by
+        // SAFETY: The helper reads a key whose exact width is declared by
         // this map. The verifier tracks the nullable result.
-        let value = unsafe {
-            transmute::<usize, Lookup>(1)((&raw const *self).cast(), (&raw const *key).cast())
-        };
+        let value = unsafe { raw::map_lookup_elem(map(self), (&raw const *key).cast()) };
         if value.is_null() {
             return None;
         }
@@ -293,19 +315,16 @@ impl<K: Plain, V: Plain> HashMap<K, V> {
     /// Returns the helper's negative Linux error, including a full map.
     #[inline(always)]
     pub fn update(&'static self, key: &K, value: &V, mode: Update) -> Result<(), i64> {
-        type Store = unsafe extern "C" fn(*const (), *const u8, *const u8, u64) -> i64;
-
-        // SAFETY: Helper 2 synchronously reads one key and one value, whose
+        // SAFETY: The helper synchronously reads one key and one value, whose
         // bytes are all initialized. The kernel validates the update mode.
-        let status = unsafe {
-            transmute::<usize, Store>(2)(
-                (&raw const *self).cast(),
+        status(unsafe {
+            raw::map_update_elem(
+                map(self),
                 (&raw const *key).cast(),
                 (&raw const *value).cast(),
                 mode as u64,
             )
-        };
-        if status == 0 { Ok(()) } else { Err(status) }
+        })
     }
 
     /// Remove a key.
@@ -315,12 +334,7 @@ impl<K: Plain, V: Plain> HashMap<K, V> {
     /// Returns the helper's negative Linux error, including a missing key.
     #[inline(always)]
     pub fn delete(&'static self, key: &K) -> Result<(), i64> {
-        type Delete = unsafe extern "C" fn(*const (), *const u8) -> i64;
-
-        // SAFETY: Helper 3 reads exactly one key from the caller.
-        let status = unsafe {
-            transmute::<usize, Delete>(3)((&raw const *self).cast(), (&raw const *key).cast())
-        };
-        if status == 0 { Ok(()) } else { Err(status) }
+        // SAFETY: The helper reads exactly one key from the caller.
+        status(unsafe { raw::map_delete_elem(map(self), (&raw const *key).cast()) })
     }
 }

@@ -245,6 +245,21 @@ macro_rules! record {
                 self.pointer.cast()
             }
 
+            /// Original pointer for a helper.
+            #[inline(always)]
+            #[must_use]
+            pub const fn as_ptr(&self) -> *const u8 {
+                self.pointer
+            }
+
+            /// The same pointer, as the helpers declare it.
+            #[cfg(any(target_arch = "bpf", doc))]
+            #[allow(dead_code)]
+            #[inline(always)]
+            pub(super) const fn handle(&self) -> *mut core::ffi::c_void {
+                self.pointer.cast_mut().cast()
+            }
+
             $(
                 $(#[$field_doc])*
                 #[allow(dead_code)]
@@ -295,6 +310,10 @@ macro_rules! bytes {
             ///
             /// `None` means that the value does not fit into the part that is
             /// directly available, which can be shorter than the whole.
+            ///
+            /// Take the value out before you compare it. With
+            /// `read(0) == Some([1, 2])` the compiler may look at the bytes
+            /// of a missing value, which the verifier refuses.
             #[inline(always)]
             #[must_use]
             pub fn $read<T: Plain>(&self, offset: usize) -> Option<T> {
@@ -576,18 +595,81 @@ record! {
 impl Sock<'_> {
     /// The address of a socket, unless null.
     #[inline(always)]
-    fn new(pointer: *const u8) -> Option<Self> {
+    pub(super) fn new(pointer: *const u8) -> Option<Self> {
         (!pointer.is_null()).then_some(Self {
             pointer,
             life: PhantomData,
         })
     }
+}
 
-    /// Original pointer for a helper.
+record! {
+    /// The TCP state of a socket (`struct bpf_tcp_sock`).
+    TcpSock(TcpSockLayout) {
+        /// Congestion window in segments.
+        pub congestion_window: u32;
+        /// Smoothed round trip time in eighths of a microsecond.
+        pub smoothed_rtt: u32;
+        /// Smallest round trip time in microseconds.
+        pub minimum_rtt: u32;
+        /// Slow start threshold.
+        pub slow_start_threshold: u32;
+        /// Next sequence number expected.
+        pub receive_next: u32;
+        /// Next sequence number to send.
+        pub send_next: u32;
+        /// First unacknowledged sequence number.
+        pub unacknowledged: u32;
+        /// Effective segment size.
+        pub segment_size: u32;
+        /// Congestion notification state.
+        pub ecn_flags: u32;
+        /// Packets delivered in the last rate sample.
+        pub rate_delivered: u32;
+        /// Microseconds of the last rate sample.
+        pub rate_interval: u32;
+        /// Packets sent but not acknowledged.
+        pub packets_out: u32;
+        /// Retransmitted packets in flight.
+        pub retransmitted: u32;
+        /// Retransmits during the whole connection.
+        pub total_retransmits: u32;
+        /// Segments received.
+        pub segments_in: u32;
+        /// Segments received that carried data.
+        pub data_segments_in: u32;
+        /// Segments sent.
+        pub segments_out: u32;
+        /// Segments sent that carried data.
+        pub data_segments_out: u32;
+        /// Packets considered lost.
+        pub lost: u32;
+        /// Packets acknowledged selectively.
+        pub selectively_acknowledged: u32;
+        /// Payload bytes received.
+        pub bytes_received: u64;
+        /// Payload bytes that the other side acknowledged.
+        pub bytes_acknowledged: u64;
+        /// Duplicates that the other side reported.
+        pub reported_duplicates: u32;
+        /// Data packets delivered, including retransmits.
+        pub delivered: u32;
+        /// Data packets delivered with a congestion mark.
+        pub delivered_congested: u32;
+        /// Timeouts since the last progress.
+        pub timeouts: u32;
+    }
+}
+
+#[cfg(any(target_arch = "bpf", doc))]
+impl TcpSock<'_> {
+    /// The address of a socket's TCP state, unless null.
     #[inline(always)]
-    #[must_use]
-    pub const fn as_ptr(&self) -> *const u8 {
-        self.pointer
+    pub(super) fn new(pointer: *const u8) -> Option<Self> {
+        (!pointer.is_null()).then_some(Self {
+            pointer,
+            life: PhantomData,
+        })
     }
 }
 
@@ -1007,6 +1089,8 @@ mod tests {
             (offset_of!(SockLayout, remote_port), 48),
             (offset_of!(SockLayout, remote_ip4), 52),
             (size_of::<SockLayout>(), 80),
+            (offset_of!(TcpSockLayout, bytes_received), 80),
+            (size_of::<TcpSockLayout>(), 112),
             (offset_of!(SocketCallLayout, socket_pointer), 64),
             (size_of::<SocketCallLayout>(), 72),
             (offset_of!(TcpEventLayout, bytes_received), 168),

@@ -48,7 +48,7 @@ impl App {
     }
 }
 
-fn check(status: libc::c_int) -> io::Result<OwnedFd> {
+pub(super) fn check(status: libc::c_int) -> io::Result<OwnedFd> {
     if status < 0 {
         return Err(io::Error::last_os_error());
     }
@@ -267,7 +267,7 @@ fn reuseport(app: &mut App) -> Result<()> {
 }
 
 /// Make a socket map with one entry, by hand.
-fn socket_map() -> Result<OwnedFd> {
+pub(super) fn socket_map() -> Result<OwnedFd> {
     const SOCKMAP: u32 = 15;
     let attributes = [SOCKMAP, 4, 4, 1, 0];
 
@@ -283,7 +283,7 @@ fn socket_map() -> Result<OwnedFd> {
     Ok(check(libc::c_int::try_from(status)?)?)
 }
 
-fn insert(map: &OwnedFd, socket: &TcpStream) -> Result<()> {
+pub(super) fn insert(map: &OwnedFd, socket: &TcpStream) -> Result<()> {
     #[repr(C)]
     struct Update {
         map: u64,
@@ -310,7 +310,7 @@ fn insert(map: &OwnedFd, socket: &TcpStream) -> Result<()> {
     Ok(())
 }
 
-fn connection() -> Result<(TcpStream, TcpStream)> {
+pub(super) fn connection() -> Result<(TcpStream, TcpStream)> {
     let listener = TcpListener::bind(LOCAL)?;
     let client = TcpStream::connect(listener.local_addr()?)?;
     let (server, _) = listener.accept()?;
@@ -440,7 +440,7 @@ fn chain(app: &mut App, loopback: NonZeroU32) -> Result<()> {
 
 /// Add an interface of a kind that needs no settings. A pair gets a name
 /// for its other end from the kernel.
-fn create(kind: &str, name: &CStr) -> io::Result<()> {
+pub(super) fn create(kind: &str, name: &CStr) -> io::Result<()> {
     const NEW_LINK: u16 = 16;
     const NAME: u16 = 3;
     const LINK_INFO: u16 = 18;

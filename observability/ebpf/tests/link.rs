@@ -249,6 +249,26 @@ fn rust_tags_become_anonymous_without_changing_shared_strings_or_the_original() 
 }
 
 #[test]
+fn names_of_generic_functions_become_c_identifiers() {
+    let mut file = Object::new(BinaryFormat::Elf, Architecture::Bpf, Endianness::default());
+    let names = b"\0turn<{closure#0}>\0plain\0";
+    let unchanged = u32::try_from(names.len() - b"plain\0".len()).unwrap();
+    let mut types = [0xeb9fu16.to_ne_bytes(), [1, 0]].concat();
+    types.extend(words(&[24, 0, 36, 36, u32::try_from(names.len()).unwrap()]));
+    types.extend(words(&[0, 13 << 24, 0]));
+    types.extend(words(&[1, 12 << 24, 1, unchanged, 12 << 24, 1]));
+    types.extend(names);
+    section(&mut file, ".BTF", SectionKind::ReadOnlyData, &types);
+    let bytes = file.write().unwrap();
+    let image = Image::parse(&bytes).unwrap();
+    let plan = image.bind(&Globals::default()).unwrap();
+    let copy = Btf::parse(plan.btf_bytes().unwrap()).unwrap();
+    assert!(copy.function_id("_turn__closure_0__").is_ok());
+    assert!(copy.function_id("plain").is_ok());
+    assert!(copy.function_id("turn<{closure#0}>").is_err());
+}
+
+#[test]
 fn core_relocations_require_explicit_target_btf() {
     let bytes = prototypes(4);
     let image = Image::parse(&bytes).unwrap();

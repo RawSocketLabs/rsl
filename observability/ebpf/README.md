@@ -357,13 +357,14 @@ The runner uses only loopback inside the VM. It checks UDP socket filters,
 generic XDP, TCX chaining and cgroup v2 ingress and egress. Use
 [`--packet-bench`](benches/README.md#loopback-datagrams) for paired measurements.
 
-Three more options prove the remaining hooks, each with a Rust producer
+Four more options prove the remaining hooks and the kernel's helpers, each with a Rust producer
 and a host half beside it.
 
 | Option | Covers |
 |---|---|
 | `--functions` | Function, multi-function and session probes, security hooks, iterators, modules, programs observing programs, infrared ([host](examples/guest/functions.rs), [kernel](examples/latency/kernel/src/bin/functions.rs)) |
 | `--groups` | Every cgroup hook, with order, revision, update and detach ([host](examples/guest/groups.rs), [kernel](examples/latency/kernel/src/bin/groups.rs)) |
+| `--helpers` | The safe functions over kernel helpers, on real packets, sockets and threads ([host](examples/guest/helpers.rs), [kernel](examples/latency/kernel/src/bin/helpers.rs)) |
 | `--network` | Socket maps, socket lookup, `SO_REUSEPORT`, flow dissector, netfilter, TCX order, netkit, routes and XDP buffers ([host](examples/guest/network.rs), [kernel](examples/latency/kernel/src/bin/network.rs)) |
 
 They need kernel modules for a virtual infrared receiver, a virtual

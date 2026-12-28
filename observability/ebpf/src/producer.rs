@@ -109,8 +109,8 @@
 //!
 //! The word `sleepable` after the target permits kernel functions that wait,
 //! for example `#[lsm(file_open, sleepable)]`, on the hooks where Linux allows
-//! it. [`UserPtr::read`] does not wait there either. `#[xdp(frags)]`
-//! accepts packets that are larger than one page.
+//! it. [`UserPtr::read_waiting`] needs it. `#[xdp(frags)]` accepts packets
+//! that are larger than one page.
 //!
 //! # Read the arguments
 //!
@@ -125,11 +125,42 @@
 //! Parameters are matched by position. An integer arrives as a value and needs
 //! the width of the C type, so an `int` is an `i32`. A
 //! [`UserPtr`] or [`KernelPtr`] is an address, and reading it copies what is
-//! there. A read can fail, even for a valid address, because a program cannot
-//! wait for memory that is not loaded.
+//! there. A read can fail, even for a valid address, because most programs
+//! cannot wait for memory that is not loaded.
 //!
 //! All values of a program share 512 bytes of stack. A [`Text`](crate::Text)
 //! that a program reads has at most 128 bytes.
+//!
+//! # Call the kernel
+//!
+//! Functions about the machine and the current thread are in this module.
+//! What depends on the event is a method of the context, so it exists only
+//! for the programs that can use it.
+//!
+//! | To | Use |
+//! |---|---|
+//! | Read a clock | [`monotonic_ns`], [`boot_ns`], [`tai_ns`], [`coarse_ns`], [`jiffies`] |
+//! | Name the current thread | [`pid_tgid`], [`command`], [`uid`], [`gid`], [`cgroup_id`], [`cgroup_ancestor_id`], [`task`] |
+//! | Stop it | [`signal`], [`signal_thread`] |
+//! | Repeat something often | [`repeat`] |
+//! | Look at a value while debugging | [`print!`](crate::print) |
+//! | Read or change a packet | [`SkBuff`](context::SkBuff), [`XdpFrame`](context::XdpFrame), [`SkMessage`](context::SkMessage) |
+//! | Find or configure a socket | [`Sock`](context::Sock), [`SocketCall`](context::SocketCall), [`TcpEvent`](context::TcpEvent) |
+//!
+//! ```ignore
+//! #[tcx_ingress]
+//! fn mirror(ctx: Context<TcxIngress>) -> Verdict<TcxIngress> {
+//!     // Byte 23 of an Ethernet frame with IPv4 is the protocol.
+//!     if ctx.load::<u8>(23) == Ok(17) {
+//!         let _ = ctx.clone_to(MIRROR.get(), Direction::Egress);
+//!     }
+//!     ctx.next()
+//! }
+//! ```
+//!
+//! Some kernel functions work only in some of the programs that share a
+//! context. The verifier then refuses the program and names the function.
+//! [`raw`] has every helper of Linux, for those without a safe function here.
 //!
 //! The [hook examples](https://github.com/RawSocketLabs/rsl/blob/main/observability/ebpf/guide/hooks.md)
 //! show which event context each program receives.
@@ -368,7 +399,7 @@ pub use crate::maps::Update;
 #[doc(hidden)]
 pub use context::finish;
 #[doc(hidden)]
-pub use declarations::{declare_global, declare_map, license_bytes};
+pub use declarations::{declare_global, declare_map, license_bytes, terminated};
 #[doc(hidden)]
 pub use memory::argument;
 pub use memory::{Argument, KernelPtr, UserPtr};
@@ -389,13 +420,36 @@ pub use rsl_ebpf_macros::{
     uprobe, uprobe_multi, uprobe_session, uretprobe, uretprobe_multi, usdt, xdp, xdp_cpumap,
     xdp_devmap,
 };
+mod print;
+pub mod raw;
 pub mod x86_64;
+#[doc(inline)]
+pub use crate::{print, seq_print};
+pub use print::Printable;
+#[doc(hidden)]
+pub use print::conversions;
 
 // The host documentation lists the helpers. Nothing on the host can call them.
 #[cfg(any(target_arch = "bpf", doc))]
+mod address;
+#[cfg(any(target_arch = "bpf", doc))]
+mod current;
+#[cfg(any(target_arch = "bpf", doc))]
+mod flow;
+#[cfg(any(target_arch = "bpf", doc))]
 mod helpers;
 #[cfg(any(target_arch = "bpf", doc))]
-pub use helpers::{attach_cookie, command, monotonic_ns, pid_tgid};
+pub use address::Address;
+#[cfg(any(target_arch = "bpf", doc))]
+pub use current::{
+    attach_cookie, boot_ns, cgroup_ancestor_id, cgroup_id, coarse_ns, command, cpu, gid, jiffies,
+    monotonic_ns, pid_tgid, random, signal, signal_thread, tai_ns, task, uid,
+};
+#[cfg(any(target_arch = "bpf", doc))]
+pub use flow::repeat;
+#[cfg(any(target_arch = "bpf", doc))]
+#[doc(hidden)]
+pub use print::log;
 
 #[cfg(test)]
 mod tests {

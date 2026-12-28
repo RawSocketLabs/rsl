@@ -329,6 +329,13 @@ fn attach(app: &mut Observer, btf: &kit::btf::Btf<'_>) -> Result<observer::Links
                  "Bad has padding"),
                 ("#[map]\nstatic BAD: Ring<bool> = Ring::new(4096);",
                  "cannot cross between the kernel and the host"),
+                # What the kernel offers one family is not a method of another.
+                ("#[kit::producer::kprobe]\nfn bad(ctx: Context<context::KProbe>) { let _ = ctx.load::<u8>(0); }",
+                 "no method named `load`"),
+                ("#[kit::producer::netfilter]\nfn bad(ctx: Context<context::Netfilter>) "
+                 "-> Verdict<context::Netfilter> { ctx.redirect(1) }", "no method named `redirect`"),
+                ("#[kit::producer::kprobe]\nfn bad() { kit::producer::print!(\"%d %d\", 1u32); }",
+                 "one argument for each conversion"),
                 # Reading a struct value can race, so only integers have get.
                 ("#[map]\nstatic BAD: HashMap<u32, Event> = HashMap::new(1);\n"
                  "#[kit::producer::kprobe]\nfn bad() { let _ = BAD.get(&1); }", "`get` exists"),

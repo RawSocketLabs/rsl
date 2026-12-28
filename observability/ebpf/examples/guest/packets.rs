@@ -21,7 +21,7 @@ use super::{Result, mount};
 const PAYLOAD: &[u8; 22] = b"rsl observable packet!";
 const IPV4: SocketAddr = SocketAddr::V4(std::net::SocketAddrV4::new(Ipv4Addr::LOCALHOST, 0));
 
-fn request(name: &CStr) -> Result<libc::ifreq> {
+pub(super) fn request(name: &CStr) -> Result<libc::ifreq> {
     // SAFETY: A zeroed Linux ifreq has valid integer fields and a
     // terminated device name. Both names in this fixture fit.
     let mut request: libc::ifreq = unsafe { std::mem::zeroed() };

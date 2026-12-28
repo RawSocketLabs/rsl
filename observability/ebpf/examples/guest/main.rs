@@ -7,6 +7,8 @@ mod contracts;
 mod functions;
 #[cfg(target_arch = "x86_64")]
 mod groups;
+#[cfg(target_arch = "x86_64")]
+mod helpers;
 mod ledger;
 #[cfg(target_arch = "x86_64")]
 mod network;
@@ -107,6 +109,7 @@ fn run() -> Result<()> {
         ("/functions.o", functions::run as fn() -> Result<()>),
         ("/groups.o", groups::run),
         ("/network.o", network::run),
+        ("/helpers.o", helpers::run),
     ] {
         if Path::new(object).try_exists()? {
             run()?;

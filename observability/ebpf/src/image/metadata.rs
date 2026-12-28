@@ -3,7 +3,7 @@
 
 use std::collections::BTreeMap;
 
-use btf::Btf;
+use btf::{Btf, Kind};
 use object::{Object, ObjectSection, SectionIndex};
 
 use super::declarations::{Address, Parts};
@@ -35,15 +35,23 @@ pub(super) fn identifier<'a>(btf: &'a Btf<'_>, offset: u32) -> Result<&'a str, E
     std::str::from_utf8(btf.identifier_at(offset)?).map_err(|_| Error::Invalid("BTF identifier"))
 }
 
+/// Whether Linux accepts these bytes as the name of a type or function.
+fn is_c_identifier(name: &[u8]) -> bool {
+    name.iter()
+        .enumerate()
+        .all(|(i, b)| *b == b'_' || b.is_ascii_alphabetic() || (i != 0 && b.is_ascii_digit()))
+}
+
 /// LLVM uses Rust type names such as `HashMap<8, 8>` as struct tags.
 /// Linux accepts unnamed aggregates but rejects these as C identifiers.
 /// Clear only the tag's name word. Other records may share its string.
 fn normalize_tags(bytes: &mut [u8], btf: &Btf<'_>, base: usize) -> Result<(), Error> {
     for ty in btf.aggregates().filter(|ty| ty.name_offset() != 0) {
-        let name = btf.identifier_at(ty.name_offset())?;
-        if name.iter().enumerate().any(|(i, b)| {
-            !(*b == b'_' || b.is_ascii_alphabetic() || (i != 0 && b.is_ascii_digit()))
-        }) {
+        let accepted = match btf.identifier_at(ty.name_offset()) {
+            Err(btf::Error::LimitExceeded) => false,
+            name => is_c_identifier(name?),
+        };
+        if !accepted {
             let at = base + ty.type_offset() as usize;
             bytes[at..at + 4].fill(0);
         }
@@ -51,33 +59,75 @@ fn normalize_tags(bytes: &mut [u8], btf: &Btf<'_>, base: usize) -> Result<(), Er
     Ok(())
 }
 
+/// Names added behind the string table of a copy. Each is stored once.
+struct Names<'a> {
+    /// The whole BTF section, which must end with its strings.
+    bytes: &'a mut Vec<u8>,
+
+    /// Offset of each added name in the string table.
+    added: BTreeMap<String, u32>,
+}
+
+impl Names<'_> {
+    /// Point the name word at this position to `name`.
+    fn set(&mut self, at: usize, name: String) -> Result<(), Error> {
+        let offset = if let Some(&offset) = self.added.get(&name) {
+            offset
+        } else {
+            let offset = word(self.bytes, 20)?;
+            let start = word(self.bytes, 4)? as usize + word(self.bytes, 16)? as usize;
+            if start + offset as usize != self.bytes.len() {
+                return Err(Error::Unsupported("non-final BTF string table".into()));
+            }
+            let len = offset as usize + name.len() + 1;
+            if len > 1 << 24 {
+                return Err(Error::Limit("BTF string bytes"));
+            }
+            let len = u32::try_from(len).map_err(|_| Error::Limit("BTF string bytes"))?;
+            self.bytes.extend_from_slice(name.as_bytes());
+            self.bytes.push(0);
+            self.bytes[20..24].copy_from_slice(&len.to_ne_bytes());
+            self.added.insert(name, offset);
+            offset
+        };
+        self.bytes[at..at + 4].copy_from_slice(&offset.to_ne_bytes());
+        Ok(())
+    }
+}
+
 /// LLVM may omit argument names. Linux requires them on definitions.
 /// Reuse one generated string per argument position across prototypes.
-fn name_parameters(bytes: &mut Vec<u8>, btf: &Btf<'_>, base: usize) -> Result<(), Error> {
-    let strings = word(bytes, 4)? as usize + word(bytes, 16)? as usize;
-    let mut len = word(bytes, 20)?;
-    let mut names = BTreeMap::new();
+fn name_parameters(names: &mut Names<'_>, btf: &Btf<'_>, base: usize) -> Result<(), Error> {
     for param in btf
         .parameters()
         .filter(|p| p.name_offset == 0 && p.type_id != 0)
     {
-        if strings + len as usize != bytes.len() {
-            return Err(Error::Unsupported("non-final BTF string table".into()));
-        }
-        let offset = names.entry(param.index).or_insert_with(|| {
-            let offset = len;
-            let name = format!("arg{}\0", param.index);
-            bytes.extend_from_slice(name.as_bytes());
-            len += u32::try_from(name.len()).expect("bounded argument name");
-            offset
-        });
-        if len > 1 << 24 {
-            return Err(Error::Limit("BTF string bytes"));
-        }
         let at = base + param.type_offset as usize;
-        bytes[at..at + 4].copy_from_slice(&offset.to_ne_bytes());
+        names.set(at, format!("arg{}", param.index))?;
     }
-    bytes[20..24].copy_from_slice(&len.to_ne_bytes());
+    Ok(())
+}
+
+/// LLVM names a generic function `turn<F>`, which Linux refuses. Unlike a
+/// struct tag, the name of a function cannot be left out, so put `_` for each
+/// refused byte. Names of 128 bytes or more are refused before Linux 6.6.
+fn normalize_functions(names: &mut Names<'_>, btf: &Btf<'_>, base: usize) -> Result<(), Error> {
+    for function in btf.definitions().filter(|d| d.kind() == Kind::Function) {
+        let name = match btf.identifier_at(function.name_offset()) {
+            Err(btf::Error::LimitExceeded) => b"long_name",
+            name => name?,
+        };
+        if is_c_identifier(name) && name.len() < 128 {
+            continue;
+        }
+        let readable = name.iter().take(120).map(|&b| match b {
+            b if b.is_ascii_alphanumeric() => char::from(b),
+            _ => '_',
+        });
+        // The prefix keeps a leading digit away from the start.
+        let name = std::iter::once('_').chain(readable).collect();
+        names.set(base + function.type_offset() as usize, name)?;
+    }
     Ok(())
 }
 
@@ -107,7 +157,12 @@ pub(super) fn prepare(
         .to_vec();
     let base = word(&bytes, 4)? as usize + word(&bytes, 8)? as usize;
     normalize_tags(&mut bytes, btf, base)?;
-    name_parameters(&mut bytes, btf, base)?;
+    let mut names = Names {
+        bytes: &mut bytes,
+        added: BTreeMap::new(),
+    };
+    name_parameters(&mut names, btf, base)?;
+    normalize_functions(&mut names, btf, base)?;
     for section in btf.data_sections() {
         let name = identifier(btf, section.name_offset())?;
         let &id = parts

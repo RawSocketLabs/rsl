@@ -5,13 +5,15 @@ use std::fs;
 use std::io::{self, Write};
 
 use rsl_ebpf::btf::{Btf, EnumValue};
+use rsl_ebpf::producer::raw;
 use rsl_ebpf::uapi::{AttachType, Command, LinkType, MapType, ProgramType};
 
 use crate::Result;
 
 /// Entries that name no feature: placeholders, counts, retired kinds
 /// and the flag that adds common attributes to a command.
-const IGNORED: [&str; 9] = [
+const IGNORED: [&str; 10] = [
+    "BPF_FUNC_unspec",
     "BPF_COMMON_ATTRS",
     "BPF_PROG_TYPE_UNSPEC",
     "BPF_MAP_TYPE_UNSPEC",
@@ -89,5 +91,19 @@ pub(super) fn run() -> Result<()> {
         "bpf_link_type" LinkType,
         "bpf_cmd" Command
     );
+    let helpers: Vec<_> = raw::ALL
+        .iter()
+        .map(|&(number, name)| {
+            (
+                format!("BPF_FUNC_{}", name.trim_start_matches("r#")),
+                number,
+            )
+        })
+        .collect();
+    let helpers: Vec<_> = helpers
+        .iter()
+        .map(|(name, number)| (name.as_str(), *number))
+        .collect();
+    compare(&btf, "bpf_func_id", &helpers)?;
     Ok(())
 }

@@ -45,14 +45,25 @@ pub const fn declare_global<T: Configuration>(value: T) -> T {
     value
 }
 
-/// Append a single NUL to an inline license string.
+/// Check an inline license string and append a NUL.
 ///
 /// # Panics
 ///
 /// Requires 1–127 bytes without NULs and room for exactly one terminator.
 #[must_use]
 pub const fn license_bytes<const N: usize>(text: &str) -> [u8; N] {
-    assert!(N >= 2 && N <= 128 && N == text.len() + 1);
+    assert!(N >= 2 && N <= 128);
+    terminated(text)
+}
+
+/// Append a single NUL to a string.
+///
+/// # Panics
+///
+/// Requires a string without NULs and room for exactly one terminator.
+#[must_use]
+pub const fn terminated<const N: usize>(text: &str) -> [u8; N] {
+    assert!(N == text.len() + 1);
     let mut bytes = [0; N];
     let mut i = 0;
     while i < text.len() {
