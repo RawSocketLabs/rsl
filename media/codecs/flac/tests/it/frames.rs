@@ -1,6 +1,6 @@
 //! Frames built bit by bit, for what files seldom have.
 
-use media_flac::{Block, Decoder, Error, ErrorKind, Number, Setup};
+use media_flac::{Block, Decoder, Error, ErrorKind, FrameHeader, Number, Setup};
 
 use crate::build::{
     BITS_8, BITS_12, BITS_16, BITS_20, BITS_32, Bits, FIXED, LEFT_SIDE, MID_SIDE, MONO, PLAIN,
@@ -325,8 +325,25 @@ fn a_header_with_reserved_values_is_refused() {
     assert_eq!(decode(&bytes).unwrap_err().kind, ErrorKind::HeaderSum);
 }
 
+/// Matroska files say how long a frame is nowhere else.
+#[test]
+fn a_header_can_be_read_by_itself() {
+    let bytes = header(vec![0xFF, 0xF8, 0x79, 0x18, 0, 3, 231]);
+    let (read, size) = FrameHeader::read(&[&bytes[..], &[1, 2, 3]].concat(), None).unwrap();
+    assert_eq!((read.samples, read.rate, read.channels), (1000, 44_100, 2));
+    assert_eq!(size, bytes.len());
+    for len in 0..bytes.len() {
+        let error = FrameHeader::read(&bytes[..len], None).unwrap_err();
+        assert_eq!(error, ErrorKind::Short, "{len}");
+    }
+    let mut damaged = bytes;
+    damaged[6] ^= 1;
+    let error = FrameHeader::read(&damaged, None).unwrap_err();
+    assert_eq!(error, ErrorKind::HeaderSum);
+}
+
 /// The header of a frame that is a constant for each channel.
-fn read(bytes: &[u8]) -> media_flac::FrameHeader {
+fn read(bytes: &[u8]) -> FrameHeader {
     let channels = bytes[3] >> 4;
     let body = (0..=channels).fold(Bits::default(), |bits, _| bits.then(subframe(0).put(0, 16)));
     decode(&frame(header(bytes.to_vec()), &body)).unwrap().0

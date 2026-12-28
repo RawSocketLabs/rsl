@@ -99,11 +99,15 @@ impl FrameHeader {
     /// The most bytes that a header can take.
     pub const MAX_SIZE: usize = 16;
 
-    /// Reads the header that `bytes` start with, and gives its size too.
-    pub(crate) fn read(
-        bytes: &[u8],
-        info: Option<&StreamInfo>,
-    ) -> Result<(Self, usize), ErrorKind> {
+    /// Reads the header that `bytes` start with, and gives its size too. It takes no more than
+    /// [`MAX_SIZE`](Self::MAX_SIZE) of them. Decoding the frame does this by itself.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorKind::Short`] if the header goes on after `bytes`. [`ErrorKind::NoInfo`] if only `info` can tell the
+    /// rate or size of the samples. [`ErrorKind::HeaderSum`], [`ErrorKind::NoStart`] or [`ErrorKind::Value`] if
+    /// it is damaged, or no header.
+    pub fn read(bytes: &[u8], info: Option<&StreamInfo>) -> Result<(Self, usize), ErrorKind> {
         let mut input = Input { bytes, at: 0 };
         if input.byte()? != 0xFF {
             return Err(ErrorKind::NoStart);
