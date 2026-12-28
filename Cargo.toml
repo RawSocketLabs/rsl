@@ -27,6 +27,7 @@ members = [
     "codecs/xml",
     "codecs/xml/macros",
     # audio and video: packets and track timing, containers, and the library over them
+    "media/picture",
     "media/types",
     "media/media",
     "media/cli",
@@ -151,6 +152,7 @@ media-isobmff = { path = "media/containers/isobmff", version = "0.1.0" }
 media-ogg = { path = "media/containers/ogg", version = "0.1.0" }
 media-opus = { path = "media/codecs/opus", version = "0.1.0" }
 media-matroska = { path = "media/containers/matroska", version = "0.1.0" }
+media-picture = { path = "media/picture", version = "0.1.0" }
 media-types = { path = "media/types", version = "0.1.0" }
 media-wav = { path = "media/containers/wav", version = "0.1.0" }
 xml-macros = { path = "codecs/xml/macros", version = "=0.1.0" }

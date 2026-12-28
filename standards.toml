@@ -24,6 +24,7 @@ itu-r-bs2088 = "2"
 itu-t-h222-0 = "2023.8"
 itu-t-h264 = "16.0"
 itu-t-h265 = "11.0"
+itu-t-h273 = "4.0"
 itu-t-t81 = "1992.9"
 itu-t-t871 = "2011.5"
 ms-riff = "1991-08"
@@ -131,6 +132,12 @@ title = "High efficiency video coding; same text as ISO/IEC 23008-2"
 access = "open"
 url = "https://www.itu.int/rec/dologin_pub.asp?lang=e&id=T-REC-H.265-202601-I!!PDF-E&type=items"
 sha256 = "78b093480e178a2b99d8cb7499934240f359c50c6d09568f8be651bc1151d4d2"
+
+[document.itu-t-h273]
+title = "Coding-independent code points: what the numbers for colors mean; same text as ISO/IEC 23091-2"
+access = "open"
+url = "https://www.itu.int/rec/dologin_pub.asp?lang=e&id=T-REC-H.273-202407-I!!PDF-E&type=items"
+sha256 = "c63016c5859b7c7f9e21e6791e14c57a36db7c8a1aa5f5851fe3323408359b24"
 
 [document.itu-t-t81]
 title = "JPEG"

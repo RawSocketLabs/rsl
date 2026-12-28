@@ -58,6 +58,10 @@ FLAC files, WAV files, Opus in Ogg files, and tracks of FLAC, Opus or PCM to WAV
   from one that `celt/period.rs` looks for in CELT, with noise after a while. `Block::concealed` says how much of a
   packet was made up. In SILK that is the same as in libopus, too. In CELT it depends on the last digits of the
   samples before, so two builds of libopus don't agree on it either.
+- `picture/` (`media-picture`) — a decoded `Frame`: planes of `u8` or `u16`, and a `Format` that says what they are.
+  The filters of a video decoder were measured up to three times as fast on `u8`, so there are two types, and `Picture` is either.
+  A frame knows which part of it is shown. Colors are the numbers of H.273, as files store them, and nothing guesses
+  the ones that are missing. Planes stay as the stream has them. Only what makes red, green and blue uses `Layout::Rgb`.
 - `media/` (`media`) — the library to use: `media::open` finds out what a file is and describes it the
   same way whichever container it is. It is where files are read and written, and it depends on the crates
   above. A `Selection` says what to take of a `Source`. For MP4, `Splice` works out which packets and edits
@@ -157,7 +161,7 @@ WAV files made of the same sources. `ogg.rs` puts Ogg files down page by page. `
 compares what they are converted to with what libopus made of them. `ogg_to_wav.rs` does so with pages of Ogg, also when
 some are missing or say the wrong time.
 
-Run: `cargo test -p media-types -p media-matroska -p media-isobmff -p media-wav -p media-ogg -p media-flac -p media-opus -p media -p media-cli`. To add a clip, or to check the dumps, the
+Run: `cargo test -p media-types -p media-matroska -p media-isobmff -p media-wav -p media-ogg -p media-flac -p media-opus -p media-picture -p media -p media-cli`. To add a clip, or to check the dumps, the
 reader and the writer on real files, with ffmpeg (NVENC), mkvmerge and mkvpropedit installed:
 
 ```sh

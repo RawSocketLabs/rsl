@@ -59,6 +59,8 @@ no cross-repo version pinning to keep in sync.
   itself.
 - **`media-opus`** (`media/codecs/opus`) — decodes Opus in all its modes, also surround, and reads its packets and
   headers, doing no I/O itself.
+- **`media-picture`** (`media/picture`) — decoded pictures as decoders hand them over and encoders take them: planes of
+  samples, how they are laid out and what their colors mean.
 - **`devices/*`** — pure-Rust device drivers with their simulators, parity oracles and shared
   chip crates (unpublished; see `devices/AGENTS.md`).
 - **`protocols/*`** — from-scratch, dual-use protocol implementations on `bnb`: the OSI-layer
