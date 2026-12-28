@@ -53,6 +53,8 @@ pub(crate) struct Bits {
 impl Bits {
     /// A number, its lowest bit first.
     pub(crate) fn number(&mut self, value: usize, count: u32) {
+        // Up to 42 bits are asked for, all but the first ones 0.
+        let value = value as u64;
         for bit in 0..count {
             if self.used == 0 {
                 self.bytes.push(0);
