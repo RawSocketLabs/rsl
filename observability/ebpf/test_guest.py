@@ -3,6 +3,7 @@
 import contextlib
 import io
 from pathlib import Path
+import struct
 import subprocess
 import tempfile
 import tomllib
@@ -80,13 +81,35 @@ class BuildTests(unittest.TestCase):
         paths = {name: Path("/target") / name for name in ("guest", "compile", "latency", "execsnoop", "sign")}
         with mock.patch.object(guest, "binary", return_value=paths), \
                 mock.patch.object(guest.subprocess, "run"), \
+                mock.patch.object(guest, "uncalled", return_value=[]) as uncalled, \
                 mock.patch.object(guest, "sign", return_value={"answer.p7s": Path("/answer")}) as sign:
             full = guest.build(contracts=True)
+            sign.assert_called_once()
+            self.assertIn(full["helpers.o"], uncalled.call_args.args[0])
+            uncalled.return_value = ["override_return"]
+            with self.assertRaisesRegex(SystemExit, "override_return"):
+                guest.build(contracts=True)
             sign.assert_called_once()
             self.assertIn("answer.p7s", full)
             for demo in ("userspace", "profile", "packets", "functions", "groups", "network"):
                 files = guest.build(demo=demo)
                 self.assertEqual(files, {"init": paths["guest"], f"{demo}.o": full[f"{demo}.o"]})
+
+    def test_only_a_call_of_the_helper_itself_counts(self):
+        # Load a number of 64 bits whose second half looks like a call, call
+        # helper 1, then a function of the program at distance 2.
+        code = struct.pack("<8sBBhiBBhiBBhi", bytes([0x18, 1, 0, 0, 0, 0, 0, 0]), 0x85, 0, 0, 3,
+                           0x85, 0, 0, 1, 0x85, 0x10, 0, 2)
+        header = bytearray(64)
+        struct.pack_into("<Q", header, 40, 64)
+        struct.pack_into("<H", header, 60, 1)
+        section = struct.pack("<IIQQQQ", 0, 1, 4, 0, 128, len(code)).ljust(64, b"\0")
+        with tempfile.TemporaryDirectory() as root:
+            path = Path(root) / "object"
+            path.write_bytes(bytes(header) + section + code)
+            everything, rest = guest.uncalled([]), guest.uncalled([path])
+        self.assertEqual(everything[:3], ["map_lookup_elem", "map_update_elem", "map_delete_elem"])
+        self.assertEqual(rest, everything[1:])
 
     def test_optional_hardware_checks_reuse_the_observation_programs(self):
         paths = {name: Path("/target") / name for name in ("guest", "compile")}

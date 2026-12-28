@@ -1,6 +1,7 @@
 //! Attach programs that have no kernel links: to classic traffic control
 //! and to routes. Remove them, and leave alone what others put there.
 
+use std::ffi::CString;
 use std::fs;
 use std::io::{self, Write};
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, UdpSocket};
@@ -39,9 +40,30 @@ const PROGRAMS: [&str; 8] = [
 
 /// A pair of interfaces.
 #[derive(Clone, Copy)]
-struct Pair {
-    here: NonZeroU32,
+pub(super) struct Pair {
+    /// Name of the first end.
+    name: &'static str,
+
+    pub(super) here: NonZeroU32,
     there: NonZeroU32,
+}
+
+/// Make a pair of interfaces with addresses in two networks.
+pub(super) fn pair(name: &'static str, four: Ipv4Addr, six: Ipv6Addr) -> Result<Pair> {
+    let before = interfaces()?;
+    let first = CString::new(name)?;
+    create("veth", &first)?;
+    let other = interfaces()?
+        .into_iter()
+        .find(|other| other != name && !before.contains(other))
+        .ok_or("missing the other end")?;
+    let [here, there] = enable_pair([&first, &CString::new(other)?])?;
+
+    // Another test turns this off for new interfaces.
+    fs::write(format!("/proc/sys/net/ipv6/conf/{name}/disable_ipv6"), "0")?;
+    address(here, four.into(), 24)?;
+    address(here, six.into(), 64)?;
+    Ok(Pair { name, here, there })
 }
 
 /// Whether these modules are there. A run of only this test needs them.
@@ -63,14 +85,7 @@ pub(super) fn run() -> Result<()> {
     if !modules(&["veth"], "programs on routes")? {
         return Ok(());
     }
-    let before = interfaces()?;
-    create("veth", c"rsltc")?;
-    let other = interfaces()?
-        .into_iter()
-        .find(|name| name != "rsltc" && !before.contains(name))
-        .ok_or("missing the other end")?;
-    let [here, there] = enable_pair([c"rsltc", &std::ffi::CString::new(other)?])?;
-    let pair = Pair { here, there };
+    let pair = pair("rsltc", HERE4, HERE6)?;
     let mut app = App::open("netlink")?;
     for name in PROGRAMS {
         app.object
@@ -86,10 +101,6 @@ pub(super) fn run() -> Result<()> {
         legacy(&app, pair)?;
     }
 
-    // Another test turns this off for new interfaces.
-    fs::write("/proc/sys/net/ipv6/conf/rsltc/disable_ipv6", "0")?;
-    address(here, HERE4.into(), 24)?;
-    address(here, HERE6.into(), 64)?;
     fs::write("/proc/sys/net/ipv4/ip_forward", "1")?;
     fs::write("/proc/sys/net/ipv6/conf/all/forwarding", "1")?;
     refused(&app, pair)?;
@@ -139,7 +150,7 @@ fn filter(app: &App, place: Traffic, name: &str) -> Result<TrafficLink> {
         .map_err(|error| format!("{name} at {place:?}: {error}").into())
 }
 
-fn traffic(app: &App, Pair { here, there }: Pair) -> Result<()> {
+fn traffic(app: &App, Pair { here, there, .. }: Pair) -> Result<()> {
     let mut before = counts(app)?;
     let ingress = Traffic::ingress(here);
 
@@ -233,7 +244,7 @@ fn place(interface: NonZeroU32, handle: u32, parent: u32, info: u32) -> Vec<u8> 
 }
 
 /// Someone else removes a filter and puts their own in its place.
-fn replaced_filter(app: &App, Pair { here, there }: Pair) -> Result<()> {
+fn replaced_filter(app: &App, Pair { here, there, .. }: Pair) -> Result<()> {
     const DELETE_FILTER: u16 = 45;
     const INGRESS: u32 = 0xffff_fff2;
     let mut before = counts(app)?;
@@ -261,7 +272,7 @@ fn replaced_filter(app: &App, Pair { here, there }: Pair) -> Result<()> {
 }
 
 /// The older discipline has a place for received packets only.
-fn legacy(app: &App, Pair { here, there }: Pair) -> Result<()> {
+fn legacy(app: &App, Pair { here, there, .. }: Pair) -> Result<()> {
     const NEW_DISCIPLINE: u16 = 36;
     let mut before = counts(app)?;
     let mut body = place(there, 0xffff_0000, 0xffff_fff1, 0);
@@ -510,9 +521,9 @@ fn sending(app: &App, Pair { here, .. }: Pair) -> Result<()> {
 }
 
 /// Let the other end of the pair send a packet to our interface.
-fn inject(pair: Pair, protocol: u64, packet: &[u8]) -> Result<()> {
+pub(super) fn inject(pair: Pair, protocol: u64, packet: &[u8]) -> Result<()> {
     let mut hardware = [0; 8];
-    let text = fs::read_to_string("/sys/class/net/rsltc/address")?;
+    let text = fs::read_to_string(format!("/sys/class/net/{}/address", pair.name))?;
     for (byte, digits) in hardware.iter_mut().zip(text.trim().split(':')) {
         *byte = u8::from_str_radix(digits, 16)?;
     }
@@ -572,20 +583,26 @@ fn receiving(app: &App, pair: Pair) -> Result<()> {
     Ok(())
 }
 
-/// A packet with a list of segments, one of which is a program.
-fn segments(app: &App, pair: Pair) -> Result<()> {
-    let mut before = counts(app)?;
-    let segment = Ipv6Addr::new(0xfd07, 0, 0, 0, 0, 0, 0, 1);
-    let next = Ipv6Addr::new(0xfd08, 0, 0, 0, 0, 0, 0, 1);
-
-    // IPv6, a routing header with two segments and one left, empty UDP.
+/// An IPv6 packet from `source` that visits `segment` and then `next`, with an
+/// empty UDP datagram.
+pub(super) fn listed(source: Ipv6Addr, segment: Ipv6Addr, next: Ipv6Addr) -> Vec<u8> {
+    // The routing header has two segments, one of them left.
     let mut packet = vec![0x60, 0, 0, 0, 0, 48, 43, 64];
-    packet.extend(NEAR6.octets());
+    packet.extend(source.octets());
     packet.extend(segment.octets());
     packet.extend([17, 4, 4, 1, 1, 0, 0, 0]);
     packet.extend(next.octets());
     packet.extend(segment.octets());
     packet.extend([0, 9, 0, 9, 0, 8, 0, 0]);
+    packet
+}
+
+/// A packet with a list of segments, one of which is a program.
+fn segments(app: &App, pair: Pair) -> Result<()> {
+    let mut before = counts(app)?;
+    let segment = Ipv6Addr::new(0xfd07, 0, 0, 0, 0, 0, 0, 1);
+    let next = Ipv6Addr::new(0xfd08, 0, 0, 0, 0, 0, 0, 1);
+    let packet = listed(NEAR6, segment, next);
     let link = Route::new(segment, 128, pair.here).attach(&[app.program("segment")?])?;
     inject(pair, IPV6, &packet)?;
     ran(app, &mut before, &[("segment", 1)])?;

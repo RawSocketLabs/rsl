@@ -51,7 +51,7 @@ attribute with the same name, with `_` for `.`.
 
 | Question | Section | Rust hook |
 |---|---|---|
-| Can one program see the entry and its return together? | `fsession` | `Hook::Function(function, &btf)` |
+| Can one program see the entry and its return together (Linux 7.0)? | `fsession` | `Hook::Function(function, &btf)` |
 | Can one link cover many functions? | `fentry.multi`, `kprobe.multi` and their return and session forms | `Hook::Functions(names, &btf)`, `Hook::KProbes(names)` |
 | Can a program decide the result? | `fmod_ret`, `lsm`, `lsm_cgroup` | `Hook::Function`, `Hook::Lsm`, `Hook::LsmCgroup` |
 | Can I list kernel objects without an event? | `iter` | `Hook::Iterator("task", &btf)`, then `link.read()` |
@@ -88,7 +88,8 @@ fn filter(ctx: Context<Xdp>) -> Verdict<Xdp> {
 ```
 
 The replacement can come from another object and another author. It names the
-function and has the same parameters and result.
+function and has the same parameters and result. A replaceable function without
+a result needs Linux 7.1.
 
 ```text
 #[freplace(welcome)]

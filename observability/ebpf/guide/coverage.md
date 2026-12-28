@@ -38,7 +38,7 @@ assuming a compatible producer, thread filter and counter map.
 | Packets and sockets | [XDP, TCX, socket filters and cgroup skb](packets.md), netkit, netfilter, socket lookup, socket maps, `SO_REUSEPORT` and every cgroup hook | RSL creates kernel links where Linux has them. Programs in classic traffic control and [on routes](packets.md#attach-to-a-route) have none, so `TrafficLink` and `RouteLink` remove them when dropped. Socket lookup, `SO_REUSEPORT` and socket map programs [select or redirect to a socket](maps.md#find-the-right-map) from a map. Programs and maps can go [into a network card](packets.md#run-in-the-network-card), which is tested with a simulated one. |
 | Event arguments | [Typed parameters](bindings.md#read-the-event) for system calls, raw and BTF tracepoints, fentry and fexit | The compiler checks names and count for system calls only. Probes read x86-64 registers through the context. Fields of an ordinary tracepoint need an unsafe read. |
 | Kernel layout changes | Borrowed BTF, typed members, explicit scalar bindings and all 13 CO-RE operations for standalone target BTF. A Rust producer finds members, sizes and enum values [by name](kernel.md) | [Aya's loader](https://docs.rs/aya/latest/aya/struct.EbpfLoader.html) and [libbpf](https://docs.kernel.org/bpf/libbpf/libbpf_overview.html) can discover kernel BTF. RSL takes it explicitly, so a build machine can check another kernel's layouts offline. |
-| Kernel helpers | Safe functions and context methods over 122 helpers, each called by a program in the guest, and [`producer::raw`](../src/producer/raw.rs) with all 211 of Linux 7.3 | The rest needs `unsafe`. |
+| Kernel helpers | Safe functions and context methods over 122 helpers, and [`producer::raw`](../src/producer/raw.rs) with all 211 of Linux 7.3. Programs in the guest call every one | The rest needs `unsafe`. No virtual machine here has branch records or an IPsec state, so for `read_branch_records`, `get_branch_snapshot` and `skb_get_xfrm_state` the guest checks only that they say so. `override_return` needs `CONFIG_BPF_KPROBE_OVERRIDE`, and the two IMA helpers need `CONFIG_IMA`. |
 | Kernel functions and variables (kfuncs, ksyms) | [Any that BTF describes](kernel.md), in the kernel or in a module. The guest calls some of both | A few have a safe form. Others are `extern "C"` declarations, whose types nothing compares with the kernel. Variables without BTF have no address here. |
 | Shared state | [Typed maps](maps.md#find-the-right-map) on both sides for 33 of the 35 kinds of Linux 7.3, each used by a program and by the host in the guest. The kinds behind `struct_ops` and [jump tables](first-program.md#use-newer-instructions) are created for you | An instruction array for other uses than a `match` is missing. The host can [read or change many entries](maps.md#handle-many-entries-at-once) with one system call. [Timers, queued work](maps.md#run-code-later) and [locks](maps.md#change-values-together) inside a value work, and so do [pointers, lists and trees](maps.md#keep-what-you-allocate). [Views](maps.md#handle-sizes-that-vary) (dynptrs) reach packets, events, values and files of any size. The host compares widths, not types. |
 | Event processing | One consumer, borrowed records, deferred publication and replay of an unpublished prefix. A ring can also [keep the newest events](maps.md#keep-the-newest-events) for a late reader | The host can also [send records to a program](maps.md#send-records-to-a-program). A ring-buffer API in a different toolkit does not imply the same acknowledgment behavior. Re-test the sink's retry and crash boundaries when moving readers. |
@@ -47,6 +47,28 @@ assuming a compatible producer, thread filter and counter map.
 | User namespaces | [`Token`](containers.md) loads maps, types and programs with the permissions that the host gave a container. The guest checks XDP, `KProbes`, a structure of callbacks and pinned maps, and that a kind without permission is refused | The host side, which makes the BPF file system, is up to the container manager. Hooks that open a perf event [need the host](containers.md#what-stays-with-the-host). Functions of kernel modules with a token are not tested. |
 | Signatures | [`Prepared::sign`](signing.md) passes a PKCS#7 signature, and `map_exclusive` keeps a map for one program. The guest checks both, and refusals | Linux signs only programs whose maps are arrays of one value. No tool generates a signed program that loads the rest of an object. |
 | Validation | Portable tests, in-memory reader, offline ELF binding, packet [`BPF_PROG_TEST_RUN`](packets.md#test-a-synthetic-frame) and disposable Linux guests | A synthetic frame tests one entry. The x86-64 VM tests actual link lifetimes, hook ordering and delivery. Test each target kernel and workload. |
+
+## Which kernels were tried
+
+Every guest test ran on x86-64.
+
+| Kernel | Result |
+|---|---|
+| Fedora 7.3.8 and 7.3.11 | All pass. `override_return` did not run, as Fedora builds Linux without it. |
+| Arch Linux 7.3.11 | All pass, `override_return` too. Programs in a network card and the IMA hashes did not run, as this kernel has no `netdevsim` and no IMA. |
+| Arch Linux 6.18.71, long-term | Most pass, with the same gaps. The others stop at the first part that is newer. |
+
+These parts stopped a test on 6.18:
+
+| Part | Since Linux |
+|---|---|
+| Jump tables, rings that keep the newest events, views of a file | 6.19 |
+| `fsession`, text that a program writes with its stack | 7.0 |
+| Replaceable functions without a result, the loop of an `io_uring` | 7.1 |
+| Hash maps that grow, the place of an entry in a list, the reason why a NUMA node was refused | 7.2 |
+| Signatures of programs with maps | 7.3 |
+
+What follows such a part in the same test has not run on 6.18.
 
 ## Audit a program before committing to a migration
 

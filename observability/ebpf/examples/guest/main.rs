@@ -33,6 +33,8 @@ mod offload;
 mod packets;
 mod profile;
 #[cfg(target_arch = "x86_64")]
+mod raw;
+#[cfg(target_arch = "x86_64")]
 mod recent;
 #[cfg(target_arch = "x86_64")]
 mod replace;
@@ -157,6 +159,7 @@ fn run() -> Result<()> {
         ("/signing.o", signing::run),
         ("/offload.o", offload::run),
         ("/netlink.o", netlink::run),
+        ("/raw.o", raw::run),
     ] {
         if Path::new(object).try_exists()? {
             run()?;
@@ -210,6 +213,10 @@ fn main() -> Result<()> {
     #[cfg(target_arch = "x86_64")]
     if std::env::args().nth(1).as_deref() == Some(tokens::CONTAINER) {
         return tokens::container();
+    }
+    #[cfg(target_arch = "x86_64")]
+    if std::env::args().nth(1).as_deref() == Some(raw::STARTED) {
+        return raw::started();
     }
     if std::process::id() != 1 || std::env::var("RSL_EBPF_GUEST").as_deref() != Ok("1") {
         return Err("this init runs only in the RSL eBPF guest".into());

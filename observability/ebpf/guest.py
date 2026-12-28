@@ -10,8 +10,10 @@ import json
 import os
 from pathlib import Path
 import platform
+import re
 import stat
 import statistics
+import struct
 import subprocess
 import tempfile
 import time
@@ -77,15 +79,48 @@ def build(test=None, obj=None, *, demo=None, contracts=False):
             programs.append(("userspace.o", "userspace"))
             programs.append(("profile.o", "profile"))
             programs.append(("packets.o", "packets"))
-            programs.extend((f"{name}.o", name) for name in ("functions", "groups", "network", "helpers", "maps", "kernel", "structures", "replace", "timers", "objects", "dynptrs", "arenas", "inspect", "token", "jumps", "recent", "netlink", "trials", "signing", "offload"))
+            programs.extend((f"{name}.o", name) for name in ("functions", "groups", "network", "helpers", "maps", "kernel", "structures", "replace", "timers", "objects", "dynptrs", "arenas", "inspect", "token", "jumps", "recent", "netlink", "trials", "signing", "offload", "raw"))
     for name, target in programs:
         cpu = ["v4"] if target == "jumps" else []
         subprocess.run([host["compile"], KERNEL_CRATE, target, NIGHTLY, "little", output, *cpu],
                        cwd=ROOT, stdout=subprocess.DEVNULL, check=True)
         files[name] = output / target
+    if contracts:
+        missing = uncalled([files[name] for name, _ in programs])
+        if missing:
+            raise SystemExit(f"no guest program calls these helpers: {', '.join(missing)}")
     if "signing.o" in files:
         files.update(sign(host["sign"], files["signing.o"], output))
     return files
+
+
+def uncalled(objects):
+    """Name the helpers of producer::raw that no program in these objects calls.
+
+    This finds the calls, not whether they ran. The guest prints "not tested"
+    for the few that depend on how its kernel was built.
+    """
+    source = (HERE / "src/producer/raw.rs").read_text(encoding="utf-8")
+    names = {int(number): name for number, name in re.findall(r"^    (\d+) => ([\w#]+)\(", source, re.MULTILINE)}
+    if not names:
+        raise SystemExit("found no helpers in producer::raw")
+    for path in objects:
+        data = path.read_bytes()
+        start, = struct.unpack_from("<Q", data, 40)
+        count, = struct.unpack_from("<H", data, 60)
+        for index in range(count):
+            _, kind, flags, _, offset, size = struct.unpack_from("<IIQQQQ", data, start + 64 * index)
+            # Look at sections with instructions, SHT_PROGBITS and SHF_EXECINSTR.
+            if kind != 1 or not flags & 4:
+                continue
+            at, end = offset, offset + size
+            while at < end:
+                code, registers, _, value = struct.unpack_from("<BBhi", data, at)
+                # A call whose source register is zero is a call of a helper.
+                if code == 0x85 and registers >> 4 == 0:
+                    names.pop(value, None)
+                at += 16 if code == 0x18 else 8
+    return list(names.values())
 
 
 def sign(program, source, output):
@@ -254,7 +289,7 @@ def optional_modules(args):
     """Modules of the running kernel that some checks need and skip without."""
     if args.test or args.observer_only or args.bench or args.packet_bench or args.check:
         return []
-    if args.demo not in (None, "functions", "network", "helpers", "maps", "kernel", "structures", "replace", "timers", "objects", "dynptrs", "arenas", "inspect", "token", "jumps", "recent", "netlink", "trials", "signing", "offload"):
+    if args.demo not in (None, "functions", "network", "helpers", "maps", "kernel", "structures", "replace", "timers", "objects", "dynptrs", "arenas", "inspect", "token", "jumps", "recent", "netlink", "trials", "signing", "offload", "raw"):
         return []
     modules = Path("/usr/lib/modules") / platform.release()
     names = ("drivers/media/rc/rc-loopback", "drivers/net/veth", "net/ipv4/netfilter/nf_defrag_ipv4",
@@ -327,6 +362,8 @@ def main():
                        help="load programs with a signature and keep maps for one program")
     modes.add_argument("--offload", dest="demo", action="store_const", const="offload",
                        help="run programs in a simulated network card, which needs the module netdevsim")
+    modes.add_argument("--raw", dest="demo", action="store_const", const="raw",
+                       help="call the helper functions that have no safe version")
     modes.add_argument("--test-runs", dest="demo", action="store_const", const="trials",
                        help="run programs repeatedly, on one CPU, with contexts and on live frames")
     modes.add_argument("--test", type=Path, help="run a trusted, static x86-64 Linux test in the guest")
