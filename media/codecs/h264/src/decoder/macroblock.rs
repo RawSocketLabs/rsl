@@ -8,13 +8,15 @@ use core::ops::{BitAnd, BitOrAssign, Shl, Shr};
 use media_picture::Layout;
 
 use crate::bits::Bits;
+use crate::decoder::arithmetic::Arithmetic;
 use crate::decoder::canvas::{Canvas, Pixel};
+use crate::decoder::contexts::{COLOR_AC, COLOR_DC_EIGHT, COLOR_DC_FOUR, Contexts, PLANES};
 use crate::decoder::levels::Levels;
-use crate::decoder::picture::{Building, Macroblock, Settings};
+use crate::decoder::picture::{Building, Coding, Macroblock, Settings};
 use crate::decoder::predict::{Mode, Sides};
 use crate::decoder::quantizer::Quantizer;
 use crate::decoder::transform::{Scales, Transform, ZIGZAG_EIGHT, ZIGZAG_FOUR};
-use crate::{Error, PictureSet, Slice};
+use crate::{Entropy, Error, PictureSet, Slice};
 
 /// Where each block of 4x4 is in a macroblock, in the order in which they are stored: its column and its row.
 const PLACES: [(usize, usize); 16] = [
@@ -68,6 +70,9 @@ pub(crate) struct Tools {
     /// or 64, and in each block one row after the other.
     frequencies: Box<[i32; 768]>,
 
+    /// Those of the slice, if it has any.
+    contexts: Box<Contexts>,
+
     /// The scales that go with a picture parameter set.
     scales: Option<(Arc<PictureSet>, Box<Scales>)>,
 }
@@ -76,12 +81,13 @@ impl Tools {
     pub(crate) fn new() -> Self {
         Self {
             frequencies: Box::new([0; 768]),
+            contexts: Box::new(Contexts::new()),
             scales: None,
         }
     }
 
-    /// The frequencies, and the scales for a picture parameter set.
-    fn with(&mut self, set: &Arc<PictureSet>) -> (&mut [i32; 768], &Scales) {
+    /// The frequencies, the contexts, and the scales for a picture parameter set.
+    fn with(&mut self, set: &Arc<PictureSet>) -> (&mut [i32; 768], &mut Contexts, &Scales) {
         if self
             .scales
             .as_ref()
@@ -91,14 +97,23 @@ impl Tools {
         }
         let make = || (Arc::clone(set), Box::new(Scales::new(&set.scaling)));
         let (_, scales) = self.scales.get_or_insert_with(make);
-        (&mut self.frequencies, scales)
+        (&mut self.frequencies, &mut self.contexts, scales)
     }
+}
+
+/// Where the numbers of a slice come from.
+enum Source<'a> {
+    /// Each has its own bits (CAVLC).
+    Codes(Bits<'a>),
+
+    /// They share bits (CABAC).
+    Arithmetic(Arithmetic<'a>),
 }
 
 /// Reads a slice.
 struct Reader<'a, S> {
     picture: &'a mut Building<S>,
-    bits: Bits<'a>,
+    source: Source<'a>,
     frequencies: &'a mut [i32; 768],
     scales: &'a Scales,
     levels: Levels,
@@ -119,6 +134,9 @@ struct Reader<'a, S> {
 
     /// That of the last macroblock, or of the slice.
     quantizer: Quantizer,
+
+    /// Whether the last macroblock changed it.
+    has_step: bool,
 }
 
 /// Which macroblocks next to one are in the same slice, and how far before it they are.
@@ -161,22 +179,30 @@ impl<S: Pixel> Building<S> {
         bits: Bits<'_>,
         tools: &mut Tools,
     ) -> Result<(), Error> {
+        let (frequencies, contexts, scales) = tools.with(&slice.picture);
+        let set = &slice.sequence;
+        let sample_bits = set.luma_bits.max(set.chroma_bits);
+        let source = match slice.picture.entropy {
+            Entropy::Cavlc => Source::Codes(bits),
+            Entropy::Cabac => {
+                let quantizer = slice.quantizer;
+                Source::Arithmetic(Arithmetic::new(bits, contexts, quantizer, sample_bits)?)
+            }
+        };
         let left = self.left;
         self.slices.push(Settings::from(slice));
         // There is at least one macroblock for each slice, and far fewer than 2^32 of them.
         let number = u32::try_from(self.slices.len()).unwrap_or(u32::MAX);
-        let (frequencies, scales) = tools.with(&slice.picture);
-        let set = &slice.sequence;
         let layout = if set.has_separate_planes {
             Layout::Gray
         } else {
             set.layout
         };
         let mut reader = Reader {
-            bits,
+            source,
             frequencies,
             scales,
-            levels: Levels::new(set.luma_bits.max(set.chroma_bits)),
+            levels: Levels::new(sample_bits),
             slice,
             number,
             plane: slice.plane.into(),
@@ -187,6 +213,7 @@ impl<S: Pixel> Building<S> {
                 _ => None,
             },
             quantizer: Quantizer::new(slice.quantizer, set.luma_bits, set.chroma_bits),
+            has_step: false,
             picture: self,
         };
         let result = reader.read();
@@ -208,8 +235,17 @@ impl<S: Pixel> Reader<'_, S> {
         loop {
             self.read_macroblock(address)?;
             address += 1;
-            if !self.bits.is_more() {
-                return Ok(());
+            match &mut self.source {
+                Source::Codes(bits) => {
+                    if !bits.is_more() {
+                        return Ok(());
+                    }
+                }
+                Source::Arithmetic(all) => {
+                    if all.ends() {
+                        return all.stop().finish_after();
+                    }
+                }
             }
         }
     }
@@ -217,9 +253,21 @@ impl<S: Pixel> Reader<'_, S> {
     /// The macroblock with this number, which must not be there yet.
     fn read_macroblock(&mut self, address: usize) -> Result<(), Error> {
         let mut current = self.start(address)?;
-        match self.bits.small(25, "mb_type")? {
-            25 => self.read_samples(&mut current)?,
-            kind => self.read_predicted(&mut current, kind)?,
+        let kind = match &mut self.source {
+            Source::Codes(bits) => bits.small(25, "mb_type")?,
+            Source::Arithmetic(all) => {
+                let is_whole = |other: &Macroblock| other.coding != Coding::Blocks;
+                let near = current.near.which(&self.picture.macroblocks, is_whole);
+                all.kind(near.count_ones() as usize)
+            }
+        };
+        if kind == 25 {
+            self.read_samples(&mut current)?;
+        } else {
+            self.read_predicted(&mut current, kind)?;
+        }
+        if let Source::Arithmetic(all) = &self.source {
+            all.check()?;
         }
         self.picture.macroblocks[current.index] = current.macroblock;
         self.picture.left -= 1;
@@ -263,7 +311,11 @@ impl<S: Pixel> Reader<'_, S> {
 
     /// A macroblock whose samples are stored as they are (`I_PCM`).
     fn read_samples(&mut self, current: &mut Current) -> Result<(), Error> {
-        self.bits.align("pcm_alignment_zero_bit")?;
+        let bits = match &mut self.source {
+            Source::Codes(bits) => bits,
+            Source::Arithmetic(all) => all.stop(),
+        };
+        bits.align(false, "pcm_alignment_zero_bit")?;
         let set = &self.slice.sequence;
         let planes = if self.color_rows.is_some() {
             3
@@ -271,7 +323,7 @@ impl<S: Pixel> Reader<'_, S> {
             self.alike
         };
         for plane in 0..planes {
-            let bits = if plane == 0 {
+            let size = if plane == 0 {
                 set.luma_bits
             } else {
                 set.chroma_bits
@@ -281,11 +333,18 @@ impl<S: Pixel> Reader<'_, S> {
             let at = current.at(canvas.stride, (width, height));
             for row in canvas.samples[at..].chunks_mut(canvas.stride).take(height) {
                 for sample in &mut row[..width] {
-                    *sample = S::of(self.bits.take(bits.into())?.cast_signed());
+                    *sample = S::of(bits.take(size.into())?.cast_signed());
                 }
             }
         }
+        if let Source::Arithmetic(all) = &mut self.source {
+            all.start()?;
+        }
+        self.has_step = false;
+        current.macroblock.coding = Coding::Samples;
         current.macroblock.counts = [[16; 16]; 3];
+        current.macroblock.pattern = 0x2F;
+        current.macroblock.dc = 0b111;
         Ok(())
     }
 
@@ -296,22 +355,30 @@ impl<S: Pixel> Reader<'_, S> {
         if self.color_rows.is_none() && matches!(kind, 5..13 | 17..) {
             return Err(Error::Value("mb_type"));
         }
-        if sixteen.is_none() {
-            current.macroblock.has_eight = self.slice.picture.has_eight && self.bits.flag()?;
+        if sixteen.is_some() {
+            current.macroblock.coding = Coding::Whole;
+        } else {
+            current.macroblock.has_eight =
+                self.slice.picture.has_eight && self.read_has_eight(current)?;
             self.read_modes(current)?;
         }
         let color = if self.color_rows.is_some() {
-            Mode::of_color(self.bits.small(3, "intra_chroma_pred_mode")?)
+            let mode = self.read_color_mode(current)?;
+            current.macroblock.has_color_mode = mode > 0;
+            Mode::of_color(mode)
         } else {
             Mode::Mean
         };
         let pattern = match kind {
-            0 => self.read_pattern()?,
+            0 => self.read_pattern(current)?,
             1..13 => (kind - 1) / 4 * 16,
             _ => (kind - 13) / 4 * 16 + 15,
         };
+        current.macroblock.pattern = pattern;
         if pattern > 0 || sixteen.is_some() {
             self.read_quantizer()?;
+        } else {
+            self.has_step = false;
         }
         current.macroblock.quantizer = self.quantizer.luma;
         let is_lossless = self.slice.sequence.has_lossless && self.quantizer.luma() == 0;
@@ -350,6 +417,29 @@ impl<S: Pixel> Reader<'_, S> {
         Ok(())
     }
 
+    /// Whether the frequencies come in blocks of 8x8.
+    fn read_has_eight(&mut self, current: &Current) -> Result<bool, Error> {
+        match &mut self.source {
+            Source::Codes(bits) => bits.flag(),
+            Source::Arithmetic(all) => {
+                let near = (current.near).which(&self.picture.macroblocks, |other| other.has_eight);
+                Ok(all.has_eight(near.count_ones() as usize))
+            }
+        }
+    }
+
+    /// How color is predicted, if it has fewer samples than luma.
+    fn read_color_mode(&mut self, current: &Current) -> Result<u8, Error> {
+        match &mut self.source {
+            Source::Codes(bits) => bits.small(3, "intra_chroma_pred_mode"),
+            Source::Arithmetic(all) => {
+                let has_mode = |other: &Macroblock| other.has_color_mode;
+                let near = current.near.which(&self.picture.macroblocks, has_mode);
+                Ok(all.color_mode(near.count_ones() as usize))
+            }
+        }
+    }
+
     /// How each block of luma is predicted (sections 8.3.1.1 and 8.3.2.1).
     fn read_modes(&mut self, current: &mut Current) -> Result<(), Error> {
         let (step, size) = if current.macroblock.has_eight {
@@ -372,12 +462,18 @@ impl<S: Pixel> Reader<'_, S> {
                 (Some(left), Some(above)) => left.min(above),
                 _ => Macroblock::MEAN,
             };
-            let mode = if self.bits.flag()? {
-                expected
-            } else {
-                let mode = self.bits.byte(3)?;
-                mode + u8::from(mode >= expected)
+            let mode = match &mut self.source {
+                Source::Codes(bits) => {
+                    let is_expected = bits.flag()?;
+                    if is_expected {
+                        None
+                    } else {
+                        Some(bits.byte(3)?)
+                    }
+                }
+                Source::Arithmetic(all) => all.mode(),
             };
+            let mode = mode.map_or(expected, |mode| mode + u8::from(mode >= expected));
             for row in current.macroblock.modes[4 * y..].chunks_mut(4).take(size) {
                 row[x..x + size].fill(mode);
             }
@@ -387,19 +483,36 @@ impl<S: Pixel> Reader<'_, S> {
 
     /// Which blocks have frequencies: one bit for each of 8x8 of luma, and above them 1 if color has only DC levels and
     /// 2 if it has all.
-    fn read_pattern(&mut self) -> Result<u8, Error> {
+    fn read_pattern(&mut self, current: &Current) -> Result<u8, Error> {
         const NAME: &str = "coded_block_pattern";
-        if self.color_rows.is_some() {
-            Ok(PATTERNS[usize::from(self.bits.small(47, NAME)?)])
-        } else {
-            Ok(GRAY_PATTERNS[usize::from(self.bits.small(15, NAME)?)])
+        let has_color = self.color_rows.is_some();
+        match &mut self.source {
+            Source::Codes(bits) if has_color => Ok(PATTERNS[usize::from(bits.small(47, NAME)?)]),
+            Source::Codes(bits) => Ok(GRAY_PATTERNS[usize::from(bits.small(15, NAME)?)]),
+            Source::Arithmetic(all) => {
+                let of = |index: usize| self.picture.macroblocks[index].pattern;
+                // Where there is no other macroblock, luma counts as if it had levels, and color as if not.
+                let left = current.near.left.map_or(0x0F, of);
+                let above = current.near.above.map_or(0x0F, of);
+                let pattern = all.pattern(left, above);
+                if has_color {
+                    let color = all.color_pattern(left.shr(4_u32), above.shr(4_u32));
+                    Ok(pattern + 16 * color)
+                } else {
+                    Ok(pattern)
+                }
+            }
         }
     }
 
     /// How the quantizer differs from that of the macroblock before.
     fn read_quantizer(&mut self) -> Result<(), Error> {
         let most = self.quantizer.most();
-        let step = self.bits.signed_in(-1 - most, most, "mb_qp_delta")?;
+        let step = match &mut self.source {
+            Source::Codes(bits) => bits.signed_in(-1 - most, most, "mb_qp_delta")?,
+            Source::Arithmetic(all) => all.step(self.has_step, most)?,
+        };
+        self.has_step = step != 0;
         self.quantizer.change(step);
         Ok(())
     }
@@ -420,12 +533,10 @@ impl<S: Pixel> Reader<'_, S> {
         quantizer: u8,
         is_lossless: bool,
     ) -> Result<(), Error> {
-        let frequencies = &mut self.frequencies[256 * plane..][..256];
         let four = self.scales.four(self.plane + plane, quantizer);
         let eight = self.scales.eight(2 * (self.plane + plane), quantizer);
         if is_sixteen {
-            let near = current.count_near(&self.picture.macroblocks, plane, (0, 0), (4, 4));
-            self.levels.read(&mut self.bits, near, 16)?;
+            self.read_whole_dc(current, plane)?;
             let mut levels = [0; 16];
             for (place, level) in self.levels.iter() {
                 levels[usize::from(ZIGZAG_FOUR[place])] = level;
@@ -435,26 +546,37 @@ impl<S: Pixel> Reader<'_, S> {
             }
             for (block, (x, y)) in PLACES.into_iter().enumerate() {
                 let level = levels[4 * y + x];
-                frequencies[16 * block] = level;
+                self.frequencies[256 * plane + 16 * block] = level;
                 current.coded[plane].bitor_assign(u16::from(level != 0).shl(block));
             }
         }
-        for (block, place) in PLACES.into_iter().enumerate() {
+        // With contexts, the levels of a block of 8x8 come at once. With codes, they are dealt out to four blocks in turn.
+        let has_eight = current.macroblock.has_eight;
+        let is_once = has_eight && matches!(self.source, Source::Arithmetic(_));
+        let (blocks, turns) = if is_once { (4, 1) } else { (1, 4) };
+        for (block, (x, y)) in PLACES.into_iter().enumerate().step_by(blocks) {
             if pattern.shr(block / 4).bitand(1) == 0 {
                 continue;
             }
-            let near = current.count_near(&self.picture.macroblocks, plane, place, (4, 4));
-            let first = usize::from(is_sixteen);
-            let count = self.levels.read(&mut self.bits, near, 16 - first)?;
-            current.macroblock.counts[plane][4 * place.1 + place.0] = count;
+            let count = if is_once {
+                self.read_eight(current, plane, (x, y))?
+            } else {
+                self.read_four(current, plane, (x, y), is_sixteen)?
+            };
             if count == 0 {
                 continue;
             }
-            if current.macroblock.has_eight {
-                // The levels are dealt out to four blocks in turn.
+            let size = if is_once { 2 } else { 1 };
+            let counts = current.macroblock.counts[plane][4 * y..].chunks_mut(4);
+            for row in counts.take(size) {
+                row[x..x + size].fill(count);
+            }
+            current.coded[plane].bitor_assign(1_u16.shl(block));
+            let frequencies = &mut self.frequencies[256 * plane..][..256];
+            if has_eight {
                 let frequencies = &mut frequencies[block / 4 * 64..][..64];
                 for (place, level) in self.levels.iter() {
-                    let to = usize::from(ZIGZAG_EIGHT[4 * place + block % 4]);
+                    let to = usize::from(ZIGZAG_EIGHT[turns * place + block % 4]);
                     frequencies[to] = if is_lossless {
                         level
                     } else {
@@ -462,6 +584,7 @@ impl<S: Pixel> Reader<'_, S> {
                     };
                 }
             } else {
+                let first = usize::from(is_sixteen);
                 let frequencies = &mut frequencies[16 * block..][..16];
                 for (place, level) in self.levels.iter() {
                     let to = usize::from(ZIGZAG_FOUR[place + first]);
@@ -472,9 +595,78 @@ impl<S: Pixel> Reader<'_, S> {
                     };
                 }
             }
-            current.coded[plane].bitor_assign(1_u16.shl(block));
         }
         Ok(())
+    }
+
+    /// Reads the DC levels of a macroblock that is predicted as a whole.
+    fn read_whole_dc(&mut self, current: &mut Current, plane: usize) -> Result<(), Error> {
+        let all = &self.picture.macroblocks;
+        let count = match &mut self.source {
+            Source::Codes(bits) => {
+                let near = current.counts_near(all, plane, (0, 0), (4, 4));
+                self.levels.read(bits, mean(near), 16)?
+            }
+            Source::Arithmetic(source) => {
+                let near = current.which_dc(all, plane);
+                source.levels(&mut self.levels, &PLANES[plane].dc, Some(near))?
+            }
+        };
+        (current.macroblock.dc).bitor_assign(u8::from(count > 0).shl(plane));
+        Ok(())
+    }
+
+    /// Reads the levels of a block of 4x4, and says how many it has. `is_rest` is whether its DC level is not among
+    /// them.
+    fn read_four(
+        &mut self,
+        current: &Current,
+        plane: usize,
+        at: (usize, usize),
+        is_rest: bool,
+    ) -> Result<u8, Error> {
+        let near = current.counts_near(&self.picture.macroblocks, plane, at, (4, 4));
+        match &mut self.source {
+            Source::Codes(bits) => {
+                let most = if is_rest { 15 } else { 16 };
+                self.levels.read(bits, mean(near), most)
+            }
+            Source::Arithmetic(source) => {
+                let plane = &PLANES[plane];
+                let kind = if is_rest { &plane.ac } else { &plane.four };
+                source.levels(&mut self.levels, kind, Some(which(near)))
+            }
+        }
+    }
+
+    /// Reads the levels of a block of 8x8 that come at once, and says how many it has.
+    fn read_eight(
+        &mut self,
+        current: &Current,
+        plane: usize,
+        (x, y): (usize, usize),
+    ) -> Result<u8, Error> {
+        let Source::Arithmetic(source) = &mut self.source else {
+            return Ok(0);
+        };
+        // Only in 4:4:4 it can be that there are none.
+        let near = (self.alike == 3).then(|| {
+            let all = &self.picture.macroblocks;
+            let mut near = current.counts_near(all, plane, (x, y), (4, 4));
+            // Blocks of another size count as if they had none.
+            let is_other = |index: usize| {
+                let other = &all[index];
+                !other.has_eight && other.coding != Coding::Samples
+            };
+            if x == 0 && current.near.left.is_some_and(is_other) {
+                near[0] = Some(0);
+            }
+            if y == 0 && current.near.above.is_some_and(is_other) {
+                near[1] = Some(0);
+            }
+            which(near)
+        });
+        source.levels(&mut self.levels, &PLANES[plane].eight, near)
     }
 
     /// The levels of both planes of color, if they have fewer samples than luma. `pattern` is 1 if there are only DC
@@ -490,7 +682,19 @@ impl<S: Pixel> Reader<'_, S> {
             return Ok(());
         }
         for plane in 1..3 {
-            self.levels.read_dc(&mut self.bits, 2 * rows)?;
+            match &mut self.source {
+                Source::Codes(bits) => self.levels.read_dc(bits, 2 * rows)?,
+                Source::Arithmetic(source) => {
+                    let near = current.which_dc(&self.picture.macroblocks, plane);
+                    let kind = if rows == 4 {
+                        &COLOR_DC_EIGHT
+                    } else {
+                        &COLOR_DC_FOUR
+                    };
+                    let count = source.levels(&mut self.levels, kind, Some(near))?;
+                    (current.macroblock.dc).bitor_assign(u8::from(count > 0).shl(plane));
+                }
+            }
             let mut levels = [0; 8];
             for (place, level) in self.levels.iter() {
                 levels[if rows == 4 { DC_EIGHT[place] } else { place }] = level;
@@ -523,8 +727,13 @@ impl<S: Pixel> Reader<'_, S> {
             let scale = self.scales.four(plane, self.color_quantizer(plane));
             for block in 0..2 * rows {
                 let place = (block % 2, block / 2);
-                let near = current.count_near(&self.picture.macroblocks, plane, place, (2, rows));
-                let count = self.levels.read(&mut self.bits, near, 15)?;
+                let near = current.counts_near(&self.picture.macroblocks, plane, place, (2, rows));
+                let count = match &mut self.source {
+                    Source::Codes(bits) => self.levels.read(bits, mean(near), 15)?,
+                    Source::Arithmetic(source) => {
+                        source.levels(&mut self.levels, &COLOR_AC, Some(which(near)))?
+                    }
+                };
                 current.macroblock.counts[plane][block] = count;
                 let frequencies = &mut self.frequencies[256 * plane + 16 * block..][..16];
                 for (place, level) in self.levels.iter() {
@@ -637,15 +846,15 @@ impl Current {
         self.row * height * stride + self.column * width
     }
 
-    /// How many levels are to be expected in a block of 4x4, from those on the left and above (`nC` in section 9.2.1).
+    /// How many levels the blocks of 4x4 on the left of one and above it have, if they are in the same slice.
     /// `columns` and `rows` say how many blocks a macroblock has in this plane.
-    fn count_near(
+    fn counts_near(
         &self,
         all: &[Macroblock],
         plane: usize,
         (x, y): (usize, usize),
         (columns, rows): (usize, usize),
-    ) -> u8 {
+    ) -> [Option<u8>; 2] {
         let own = &self.macroblock.counts[plane];
         let left = match x {
             0 => (self.near.left).map(|left| all[left].counts[plane][columns * y + columns - 1]),
@@ -655,15 +864,38 @@ impl Current {
             0 => (self.near.above).map(|above| all[above].counts[plane][columns * (rows - 1) + x]),
             _ => Some(own[columns * (y - 1) + x]),
         };
-        match (left, above) {
-            (Some(left), Some(above)) => (left + above).div_ceil(2),
-            (Some(count), None) | (None, Some(count)) => count,
-            (None, None) => 0,
-        }
+        [left, above]
+    }
+
+    /// Which of the macroblocks on the left (1) and above (2) have DC levels apart from the others in this plane.
+    fn which_dc(&self, all: &[Macroblock], plane: usize) -> usize {
+        let of = |index: usize| all[index].dc.shr(plane).bitand(1);
+        which([self.near.left.map(of), self.near.above.map(of)])
     }
 }
 
+/// How many levels are to be expected in a block, from those on the left and above (`nC` in section 9.2.1).
+fn mean(near: [Option<u8>; 2]) -> u8 {
+    match near {
+        [Some(left), Some(above)] => (left + above).div_ceil(2),
+        [Some(count), None] | [None, Some(count)] => count,
+        [None, None] => 0,
+    }
+}
+
+/// Which of the blocks on the left (1) and above (2) have levels. Those that are not there count as if they had some
+/// (section 9.3.3.1.1.9).
+fn which([left, above]: [Option<u8>; 2]) -> usize {
+    usize::from(left != Some(0)) + 2 * usize::from(above != Some(0))
+}
+
 impl Near {
+    /// Of which of the macroblocks on the left (1) and above (2) something is true.
+    fn which(&self, all: &[Macroblock], is_so: impl Fn(&Macroblock) -> bool) -> u8 {
+        let of = |index: Option<usize>| u8::from(index.is_some_and(|index| is_so(&all[index])));
+        of(self.left) + 2 * of(self.above)
+    }
+
     /// What is around the whole macroblock.
     const fn sides(&self) -> Sides {
         Sides {

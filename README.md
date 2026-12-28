@@ -63,7 +63,7 @@ no cross-repo version pinning to keep in sync.
   samples, how they are laid out and what their colors mean.
 - **`media-h264`** (`media/codecs/h264`) — takes H.264 streams and packets apart, reads the parameter sets and what
   each slice says before its samples, and decodes pictures, doing no I/O itself. So far, those must not depend on
-  others, be interlaced or use CABAC.
+  others or be interlaced.
 - **`media-png`** (`media/codecs/png`) — encodes gray and RGB pictures as PNG images with 8 or 16 bits, and says what
   their colors mean, doing no I/O itself.
 - **`devices/*`** — pure-Rust device drivers with their simulators, parity oracles and shared

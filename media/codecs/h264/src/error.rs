@@ -10,7 +10,7 @@ pub enum Error {
     /// The bytes end before what they should hold does.
     Short,
 
-    /// A parameter set was whole, but something else comes after it.
+    /// A parameter set or a slice was whole, but something else comes after it.
     Extra,
 
     /// A unit has this many bytes, which none of its kind needs: a picture parameter set over 4096, or another one of
@@ -64,9 +64,6 @@ pub enum Feature {
     /// Slices of type P or B, which depend on other pictures. Only decoding needs it.
     References,
 
-    /// Slices whose numbers share bits ([`Entropy::Cabac`](crate::Entropy::Cabac)). Only decoding needs it.
-    Cabac,
-
     /// Pictures that are one field of a frame, or have macroblocks that may be. Only decoding needs it.
     Fields,
 }
@@ -75,7 +72,7 @@ impl fmt::Display for Error {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Short => f.write_str("the data ends too early"),
-            Self::Extra => f.write_str("something follows the end of a parameter set"),
+            Self::Extra => f.write_str("something follows the end of a parameter set or slice"),
             Self::Long(size) => write!(f, "a unit of {size} bytes is too long for its kind"),
             Self::NoStart => f.write_str("no H.264 start code comes first"),
             Self::Version(version) => write!(f, "unknown version {version} of the H.264 setup"),
@@ -99,7 +96,6 @@ impl fmt::Display for Feature {
             Self::Switching => "slices of type SP or SI",
             Self::Partitions => "slices in data partitions",
             Self::References => "slices that depend on other pictures",
-            Self::Cabac => "slices with CABAC",
             Self::Fields => "interlaced pictures",
         })
     }

@@ -34,8 +34,10 @@ pub(crate) struct Macroblock {
     /// The number of its slice, from 1 on, or 0 if it was not decoded yet.
     pub(crate) slice: u32,
 
+    pub(crate) coding: Coding,
+
     /// How many levels each block of 4x4 has, for each plane, one row of blocks after the other. Those of color have
-    /// two blocks in a row, or four in 4:4:4.
+    /// two blocks in a row, or four in 4:4:4. A block of 8x8 can count as a whole for all that are in it.
     pub(crate) counts: [[u8; 16]; 3],
 
     /// How each block of 4x4 of luma is predicted, one row after the other. Those of larger blocks count for all that
@@ -47,6 +49,29 @@ pub(crate) struct Macroblock {
 
     /// Whether its frequencies come in blocks of 8x8.
     pub(crate) has_eight: bool,
+
+    /// Which blocks have levels: one bit for each of 8x8 of luma, and above them 1 if color has only DC levels and 2
+    /// if it has all (`CodedBlockPatternLuma` and `CodedBlockPatternChroma`).
+    pub(crate) pattern: u8,
+
+    /// One bit for each plane whose DC levels are apart from the others and not all 0.
+    pub(crate) dc: u8,
+
+    /// Whether color is predicted in another way than as the mean of what is around it.
+    pub(crate) has_color_mode: bool,
+}
+
+/// How the samples of a macroblock are stored.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Coding {
+    /// Each block of luma is predicted on its own (`I_NxN`).
+    Blocks,
+
+    /// Luma is predicted as a whole (`Intra_16x16`).
+    Whole,
+
+    /// As they are (`I_PCM`).
+    Samples,
 }
 
 /// What the smoothing of edges needs to know about a slice.
@@ -66,10 +91,14 @@ impl Macroblock {
     /// One that was not decoded.
     pub(crate) const NONE: Self = Self {
         slice: 0,
+        coding: Coding::Blocks,
         counts: [[0; 16]; 3],
         modes: [Self::MEAN; 16],
         quantizer: 0,
         has_eight: false,
+        pattern: 0,
+        dc: 0,
+        has_color_mode: false,
     };
 }
 

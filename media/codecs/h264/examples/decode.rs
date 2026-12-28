@@ -5,6 +5,7 @@
 //! $ cargo run --release -p media-h264 --example decode -- clip.h264 clip.yuv
 //! ```
 
+use std::collections::BTreeMap;
 use std::env;
 use std::error::Error;
 use std::fs::{self, File};
@@ -21,14 +22,11 @@ fn main() -> Result<(), Box<dyn Error>> {
     let stream = fs::read(from)?;
     let mut file = BufWriter::new(File::create(to)?);
     let mut decoder = Decoder::new(Sets::new(), 1 << 30);
-    let mut refused = 0;
+    let mut refused = BTreeMap::new();
     let mut count = 0;
     for unit in Units::after_start_codes(&stream)? {
         if let Err(error) = decoder.push(&unit?, None) {
-            if refused == 0 {
-                writeln!(stderr(), "{error}")?;
-            }
-            refused += 1;
+            *refused.entry(error.to_string()).or_insert(0) += 1;
         }
         while let Some(shown) = decoder.next_picture() {
             write(&mut file, &shown, count)?;
@@ -40,8 +38,8 @@ fn main() -> Result<(), Box<dyn Error>> {
         write(&mut file, &shown, count)?;
         count += 1;
     }
-    if refused > 0 {
-        writeln!(stderr(), "{refused} units refused")?;
+    for (error, units) in refused {
+        writeln!(stderr(), "{units} units refused: {error}")?;
     }
     writeln!(stdout(), "{count} pictures")?;
     file.flush()?;

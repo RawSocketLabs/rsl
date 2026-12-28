@@ -1,5 +1,7 @@
-//! The levels of a block, which are its frequencies before they are scaled, if each number has its own bits (section
-//! 9.2, CAVLC).
+//! The levels of a block, which are its frequencies before they are scaled.
+//!
+//! How to read them is here for slices in which each number has its own bits (section 9.2, CAVLC). For the others, see
+//! [`Arithmetic::levels`](crate::decoder::arithmetic::Arithmetic::levels).
 
 use core::ops::{Add, BitAnd, Neg, Shl, Shr};
 
@@ -9,12 +11,12 @@ use crate::decoder::codes::{
     COUNTS, Codes, DC_EIGHT_COUNTS, DC_EIGHT_ZEROS, DC_FOUR_COUNTS, DC_FOUR_ZEROS, RUNS, ZEROS,
 };
 
-/// The levels of a block that are not 0, from the last one to the first one.
+/// The levels of a block that are not 0.
 pub(crate) struct Levels {
-    values: [i32; 16],
+    values: [i32; 64],
 
     /// Where each of them is in the order of the scan.
-    places: [u8; 16],
+    places: [u8; 64],
 
     /// How many there are.
     count: usize,
@@ -27,8 +29,8 @@ impl Levels {
     /// None so far. `bits` is how many bits a sample has at most.
     pub(crate) fn new(bits: u8) -> Self {
         Self {
-            values: [0; 16],
-            places: [0; 16],
+            values: [0; 64],
+            places: [0; 64],
             count: 0,
             // Clause 9.2.2.1 says that real streams don't need more.
             most_zeros: 11 + u32::from(bits),
@@ -41,6 +43,27 @@ impl Levels {
         places
             .zip(&self.values)
             .map(|(&place, &level)| (place.into(), level))
+    }
+
+    /// Makes it empty.
+    pub(crate) fn clear(&mut self) {
+        self.count = 0;
+    }
+
+    /// Adds a level at this place, which is still to be [set](Self::values_mut).
+    pub(crate) fn add(&mut self, place: u8) {
+        self.places[self.count] = place;
+        self.count += 1;
+    }
+
+    /// The levels, in the order in which they were added.
+    pub(crate) fn values_mut(&mut self) -> &mut [i32] {
+        &mut self.values[..self.count]
+    }
+
+    /// How many there are.
+    pub(crate) fn count(&self) -> u8 {
+        self.count.to_le_bytes()[0]
     }
 
     /// Reads a block that can have `most` levels, which is 15 or 16, and says how many it has. The blocks around it

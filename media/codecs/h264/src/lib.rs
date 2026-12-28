@@ -1,7 +1,7 @@
 //! Decodes H.264, the video codec of most files and streams (ITU-T H.264, which is the same as ISO/IEC 14496-10).
 //!
 //! A [`Decoder`] makes pictures of the units of a stream. So far, it can only do so for those that don't depend on
-//! others, are not interlaced and don't use CABAC, in all layouts and with 8 to 14 bits.
+//! others and are not interlaced, in all layouts and with 8 to 14 bits.
 //!
 //! What a stream says about its pictures can also be read without decoding them. This takes one apart into its units,
 //! and reads the parameter sets and what each slice says before its samples:

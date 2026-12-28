@@ -136,10 +136,42 @@ impl<'a> Bits<'a> {
         Ok(zeros)
     }
 
-    /// Goes to the start of the next byte, unless this is one. All bits up to there have to be 0.
-    pub(crate) fn align(&mut self, name: &'static str) -> Result<(), Error> {
+    /// The next `count` bits, of which there are at most 57. Those after the last byte are 0, and it is no error to go
+    /// past the end.
+    pub(crate) fn load(&mut self, count: u32) -> u64 {
+        let value = self.ahead().shr(64 - count);
+        self.at += count as usize;
+        value
+    }
+
+    /// Goes back by `count` bits.
+    pub(crate) fn back(&mut self, count: u32) {
+        self.at -= count as usize;
+    }
+
+    /// Makes sure that nothing after the bit that ends the payload was read, but for `more` bits.
+    pub(crate) fn check(&self, more: u32) -> Result<(), Error> {
+        if self.at > self.end + 1 + more as usize {
+            Err(Error::Short)
+        } else {
+            Ok(())
+        }
+    }
+
+    /// Makes sure that the bit before this place is the one that ends the payload.
+    pub(crate) fn finish_after(&self) -> Result<(), Error> {
+        self.check(0)?;
+        if self.at <= self.end {
+            Err(Error::Extra)
+        } else {
+            Ok(())
+        }
+    }
+
+    /// Goes to the start of the next byte, unless this is one. All bits up to there have to be `filler`.
+    pub(crate) fn align(&mut self, filler: bool, name: &'static str) -> Result<(), Error> {
         while !self.at.is_multiple_of(8) {
-            if self.flag()? {
+            if self.flag()? != filler {
                 return Err(Error::Value(name));
             }
         }

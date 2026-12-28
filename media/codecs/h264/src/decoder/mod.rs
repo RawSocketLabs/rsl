@@ -2,7 +2,9 @@
 
 pub(crate) mod codes;
 
+mod arithmetic;
 mod canvas;
+mod contexts;
 mod levels;
 mod macroblock;
 mod picture;
@@ -20,13 +22,12 @@ use media_picture::Picture;
 use crate::bits::Bits;
 use crate::decoder::macroblock::Tools;
 use crate::decoder::picture::Building;
-use crate::{Entropy, Error, Feature, Interlacing, Kind, Sets, Slice, SliceKind, Structure, Unit};
+use crate::{Error, Feature, Interlacing, Kind, Sets, Slice, SliceKind, Structure, Unit};
 
 /// Decodes pictures from the units of a stream.
 ///
-/// So far, it can only decode those that don't depend on others, that are not interlaced, and whose
-/// [`entropy`](crate::PictureSet::entropy) is [`Entropy::Cavlc`]. The slices of all others are refused, each with the
-/// [`Feature`] that is missing.
+/// So far, it can only decode those that don't depend on others and that are not interlaced. The slices of all others
+/// are refused, each with the [`Feature`] that is missing.
 ///
 /// ```no_run
 /// use media_h264::{Decoder, Sets, Units};
@@ -226,8 +227,6 @@ fn check(slice: &Slice) -> Result<(), Error> {
         && slice.sequence.interlacing != Interlacing::Macroblocks;
     let missing = if slice.kind != SliceKind::I {
         Feature::References
-    } else if slice.picture.entropy != Entropy::Cavlc {
-        Feature::Cabac
     } else if !is_frame {
         Feature::Fields
     } else {

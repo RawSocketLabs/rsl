@@ -401,10 +401,6 @@ fn redundant_slices_change_nothing() {
 
 #[test]
 fn what_can_not_be_decoded_yet_is_refused() {
-    let has_cabac = Stream {
-        has_cabac: true,
-        ..GRAY
-    };
     let has_fields = Stream {
         has_frames_only: false,
         ..GRAY
@@ -413,7 +409,6 @@ fn what_can_not_be_decoded_yet_is_refused() {
     let field = field.bits("00").se([0]).ue([1]);
     for (stream, slice, feature) in [
         (GRAY, dependent(), Feature::References),
-        (has_cabac, slice(0, 0), Feature::Cabac),
         (has_fields, field, Feature::Fields),
     ] {
         let mut decoder = stream.decoder(NO_LIMIT);
@@ -673,4 +668,27 @@ fn level_of_luma(put: Put, level: i32) -> Put {
 /// Those of a plane of color in 4:2:0.
 fn level_of_color(put: Put, level: i32) -> Put {
     one_level(put, ["01", "1", "000111"], level)
+}
+
+#[test]
+fn slices_with_contexts_start_at_a_whole_byte() {
+    let stream = Stream {
+        has_cabac: true,
+        ..GRAY
+    };
+    let slice = slice(0, 0);
+    let filler = "1".repeat(slice.shown().len().next_multiple_of(8) - slice.shown().len());
+    assert!(filler.len() > 1, "there is something to fill");
+    let refused = |slice: Put, name| {
+        let mut decoder = stream.decoder(NO_LIMIT);
+        let error = push(&mut decoder, &slice.unit());
+        assert_eq!(error, Err(Error::Value(name)));
+        // Nothing of the picture is there.
+        decoder.finish();
+        assert!(decoder.next_picture().unwrap().is_damaged);
+    };
+    // The first 9 bits are 510, which is too large.
+    refused(slice.clone().bits(&filler).u(16, 0xFF00), "codIOffset");
+    let wrong = filler.replacen('1', "0", 1);
+    refused(slice.bits(&wrong).u(16, 0), "cabac_alignment_one_bit");
 }

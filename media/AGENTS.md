@@ -67,7 +67,8 @@ FLAC files, WAV files, Opus in Ogg files, and tracks of FLAC, Opus or PCM to WAV
   set as bytes until a slice needs it, as where that ends depends on the sequence, which can come later or change.
   What the standard forbids is an error, but for numbers of the usability information that mean "unknown" in practice.
   Slice groups, SP and SI slices and data partitions are refused by name (`Feature`). Doc comments have the names
-  that the standard uses, in brackets. `Decoder` (`decoder/`) decodes intra pictures with CAVLC. Whatever it can't do yet
+  that the standard uses, in brackets. `Decoder` (`decoder/`) decodes intra pictures. Its `Reader` takes
+  each number of a macroblock from a `Source`: codes (CAVLC) or contexts (CABAC, `arithmetic.rs`). Whatever it can't do yet
   is refused before it touches a picture. It smooths the edges of a picture once all of it is there, as prediction
   needs the samples as they were before (clause 8.3). What is missing is gray, and the picture says that it is damaged.
   FFmpeg differs from the standard in four places, which `h264pictures.py` names and steers clear of.
