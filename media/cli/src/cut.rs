@@ -32,7 +32,8 @@ pub(crate) struct Cut {
 
 /// Copy everything into a new file that can play while it is still arriving
 ///
-/// Its index comes first, and an MP4 file has no fragments. Pictures and sound are copied as they are.
+/// Its index comes first, and an MP4 file has no fragments. Pictures and sound are copied as they are. An MP4
+/// file can become a Matroska file: name the new one .mkv.
 #[derive(Args)]
 pub(crate) struct Remux {
     #[command(flatten)]
@@ -72,7 +73,7 @@ struct Files {
     #[expect(clippy::doc_markdown, reason = "people read it in a terminal")]
     file: PathBuf,
 
-    /// The file to make, which must not exist yet
+    /// The file to make, which must not exist yet. Its name says what kind it is to be
     new: PathBuf,
 
     /// Only say what the new file would be
