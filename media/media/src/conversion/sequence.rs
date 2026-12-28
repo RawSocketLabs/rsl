@@ -186,7 +186,10 @@ struct Survey<'a, 'f> {
     /// How many samples the new file has until now.
     samples: u64,
 
-    /// How many of those stand for damaged ones.
+    /// How many of those come from packets.
+    heard: u64,
+
+    /// How many stand for damaged ones.
     silent: u64,
 
     found: Found,
@@ -636,6 +639,7 @@ impl<'a, 'f> Survey<'a, 'f> {
             zero,
             chunks: Vec::new(),
             samples: 0,
+            heard: 0,
             silent: 0,
             found: Found::default(),
         })
@@ -1087,6 +1091,7 @@ impl<'a, 'f> Survey<'a, 'f> {
             self.pause(paused);
         }
         self.samples = new.end;
+        self.heard += if is_lost { 0 } else { samples };
         let is_damaged = !is_lost && self.hear(place, new.start, skip..skip + samples)?;
         if is_lost || is_damaged {
             self.silent += samples;
@@ -1141,10 +1146,11 @@ impl<'a, 'f> Survey<'a, 'f> {
     }
 
     /// Counts that so many samples of so many channels are to be decoded for the new file. Edits may play a sample each
-    /// of long packets, which have to be decoded for that every time.
+    /// of long packets, which have to be decoded for that every time. Silence between them costs nothing, so it does not
+    /// allow for more.
     fn charge(&mut self, samples: u64, channels: u64) -> Result<(), ErrorKind> {
         self.decoded = self.decoded.saturating_add(samples * channels);
-        let written = self.samples.saturating_mul(self.format.channels.into());
+        let written = self.heard.saturating_mul(self.format.channels.into());
         if self.decoded > Self::SPARE.saturating_add(written.saturating_mul(16)) {
             return Err(ErrorKind::refused(None, Refusal::TooManyFrames));
         }

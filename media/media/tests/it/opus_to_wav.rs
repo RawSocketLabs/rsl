@@ -771,6 +771,15 @@ fn packets_are_not_decoded_without_end() {
     assert_eq!(samples, [0; 80]);
     let endless = sound.edited(&turns.repeat(1500));
     assert_eq!(refusal(&endless), Refusal::TooManyFrames);
+
+    // A day of silence does not make it more useful.
+    let mut edits = vec![[1, 60_000, SPEED], [u32::MAX, u32::MAX, SPEED]];
+    edits.extend([[1, 60_000, SPEED], [1, 50_000, SPEED]].repeat(1500));
+    let strip = sound.strip().with_edits(&edits);
+    assert_eq!(
+        refusal(&Movie::new(48_000, [strip]).clip()),
+        Refusal::TooManyFrames
+    );
 }
 
 proptest! {
