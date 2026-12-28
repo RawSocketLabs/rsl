@@ -3,6 +3,7 @@
 use core::ops::{BitAnd, Shl, Shr};
 
 use crate::Error;
+use crate::decoder::codes::Codes;
 
 /// A place in the payload of a unit, from which emulation prevention bytes are gone.
 #[derive(Clone)]
@@ -110,6 +111,39 @@ impl<'a> Bits<'a> {
         }
         self.skip(zeros)?;
         Ok(self.take(zeros + 1)? - 1)
+    }
+
+    /// What the next code of these stands for.
+    pub(crate) fn code(&mut self, codes: &Codes, name: &'static str) -> Result<u8, Error> {
+        let (length, value) = codes.first(self.ahead());
+        self.skip(length.into())?;
+        if length == 0 {
+            Err(Error::Value(name))
+        } else {
+            Ok(value)
+        }
+    }
+
+    /// How many zeros come before the next 1, which is read as well. There may be `most`, which is not over 32.
+    pub(crate) fn zeros(&mut self, most: u32, name: &'static str) -> Result<u32, Error> {
+        let zeros = self.ahead().leading_zeros();
+        if zeros > most {
+            // Nothing but zeros may also mean that the data ends here.
+            self.skip(most + 1)?;
+            return Err(Error::Value(name));
+        }
+        self.skip(zeros + 1)?;
+        Ok(zeros)
+    }
+
+    /// Goes to the start of the next byte, unless this is one. All bits up to there have to be 0.
+    pub(crate) fn align(&mut self, name: &'static str) -> Result<(), Error> {
+        while !self.at.is_multiple_of(8) {
+            if self.flag()? {
+                return Err(Error::Value(name));
+            }
+        }
+        Ok(())
     }
 
     /// Such a number, which may be `most` at the largest.

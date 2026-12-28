@@ -1,9 +1,12 @@
 //! Bytes that no encoder wrote.
 
-use media_h264::{Error, Kind, Sets, Setup, SizeLen, Slice, Units};
+use std::ops::BitXorAssign;
+
+use media_h264::{Decoder, Error, Kind, Sets, Setup, SizeLen, Slice, Units};
 use proptest::collection::vec;
 use proptest::prelude::*;
 
+use crate::clips::{ALL, checksum, decode, decode_with};
 use crate::put::Put;
 
 /// A stream with parameter sets and slices that have most of what there is.
@@ -94,7 +97,73 @@ fn the_stream_is_fine_until_it_is_changed() {
     assert_eq!(slice.quantizer, 28);
 }
 
+/// A change to a stream.
+#[derive(Clone, Copy, Debug)]
+enum Change {
+    /// Another value for a byte.
+    Set(u8),
+
+    /// Another value for a bit.
+    Flip(u32),
+
+    /// So many bytes are gone.
+    Remove(usize),
+}
+
+impl Change {
+    fn make(self, stream: &mut Vec<u8>, at: usize) {
+        match self {
+            Self::Set(byte) => stream[at] = byte,
+            Self::Flip(bit) => stream[at].bitxor_assign(1 << bit),
+            Self::Remove(count) => drop(stream.drain(at..stream.len().min(at + count))),
+        }
+    }
+}
+
+fn change() -> impl Strategy<Value = Change> {
+    prop_oneof![
+        any::<u8>().prop_map(Change::Set),
+        (0..8_u32).prop_map(Change::Flip),
+        (1..40_usize).prop_map(Change::Remove),
+    ]
+}
+
 proptest! {
+    #[test]
+    fn no_damage_makes_the_decoder_panic(
+        clip in prop::sample::select(&ALL[..]),
+        // Some of them close to the start, where the parameter sets are.
+        changes in vec((any::<bool>(), any::<prop::sample::Index>(), change()), 1..5),
+    ) {
+        let mut stream = clip.1.to_vec();
+        for (is_early, at, change) in changes {
+            let len = if is_early { 60 } else { stream.len() };
+            change.make(&mut stream, at.index(len));
+        }
+        let most = 1 << 24;
+        for shown in decode(&stream, most) {
+            let format = shown.picture.format();
+            prop_assert!(u64::from(format.width) * u64::from(format.height) <= most);
+        }
+    }
+
+    #[test]
+    fn damage_does_not_reach_the_next_stream(
+        broken in prop::sample::select(&ALL[..]),
+        at in any::<prop::sample::Index>(),
+        change in change(),
+        good in prop::sample::select(&ALL[..]),
+    ) {
+        let mut stream = broken.1.to_vec();
+        let len = stream.len();
+        change.make(&mut stream, at.index(len));
+        let mut decoder = Decoder::new(Sets::new(), 1 << 24);
+        decode_with(&mut decoder, &stream);
+        let pictures = decode_with(&mut decoder, good.1);
+        let sums: Vec<u32> = pictures.iter().map(|shown| checksum(&shown.picture)).collect();
+        prop_assert_eq!(sums, good.2);
+    }
+
     #[test]
     fn no_change_makes_it_panic(changes in vec((any::<prop::sample::Index>(), any::<u8>()), 1..4)) {
         let mut stream = stream();

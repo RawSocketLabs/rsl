@@ -5,6 +5,7 @@ use alloc::collections::BTreeMap;
 use alloc::sync::Arc;
 use alloc::vec::Vec;
 
+use crate::bits::Bits;
 use crate::{Error, Feature, Kind, PictureSet, SequenceSet, Slice, Unit};
 
 /// The parameter sets that a stream has had so far, which are needed to read a slice.
@@ -120,13 +121,22 @@ impl Sets {
     ///
     /// If its parameter sets are missing or broken, or it is broken itself, or the unit has no slice.
     pub fn slice(&mut self, unit: &Unit<'_>) -> Result<Slice, Error> {
+        let (slice, _) = self.open(unit, &unit.payload())?;
+        Ok(slice)
+    }
+
+    /// Reads what a slice says before its macroblocks, and gives the bits that follow. `payload` is that of the unit.
+    pub(crate) fn open<'a>(
+        &mut self,
+        unit: &Unit<'_>,
+        payload: &'a [u8],
+    ) -> Result<(Slice, Bits<'a>), Error> {
         match unit.kind {
             Kind::Slice | Kind::IdrSlice => {}
             Kind::Partition => return Err(Error::Unsupported(Feature::Partitions)),
             _ => return Err(Error::Value("nal_unit_type of a slice")),
         }
-        let payload = unit.payload();
-        let id = Slice::picture_id(&payload)?;
+        let id = Slice::picture_id(payload)?;
         let stored = self.pictures.get_mut(&id).ok_or(Error::NoPicture(id))?;
         let sequence = self.sequences.get(&stored.sequence);
         let sequence = sequence.ok_or(Error::NoSequence(stored.sequence))?;
@@ -134,6 +144,6 @@ impl Sets {
             .read
             .get_or_insert_with(|| PictureSet::read(&stored.payload, sequence).map(Arc::new));
         let picture = picture.as_ref().map_err(|error| *error)?;
-        Slice::read(unit, &payload, sequence, picture)
+        Slice::read(unit, payload, sequence, picture)
     }
 }

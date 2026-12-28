@@ -1,0 +1,162 @@
+//! A picture while it is decoded.
+
+use alloc::vec::Vec;
+
+use media_picture::{Frame, Layout, Picture};
+
+use crate::decoder::canvas::{Canvas, Pixel};
+use crate::{Deblocking, Error, SequenceSet, Slice};
+
+/// A picture while it is decoded.
+pub(crate) struct Building<S> {
+    pub(crate) frame: Frame<S>,
+
+    /// What is known about each macroblock, one row after the other. If the planes are stored separately, there are as
+    /// many for each of them, one plane after the other.
+    pub(crate) macroblocks: Vec<Macroblock>,
+
+    /// The slices that it has so far.
+    pub(crate) slices: Vec<Settings>,
+
+    /// How many macroblocks a row has.
+    pub(crate) width: usize,
+
+    /// How many macroblocks the picture has.
+    pub(crate) size: usize,
+
+    /// How many of `macroblocks` are still to come.
+    pub(crate) left: usize,
+}
+
+/// What the macroblocks after it, and the smoothing of its edges, need to know about a macroblock.
+#[derive(Clone, Copy)]
+pub(crate) struct Macroblock {
+    /// The number of its slice, from 1 on, or 0 if it was not decoded yet.
+    pub(crate) slice: u32,
+
+    /// How many levels each block of 4x4 has, for each plane, one row of blocks after the other. Those of color have
+    /// two blocks in a row, or four in 4:4:4.
+    pub(crate) counts: [[u8; 16]; 3],
+
+    /// How each block of 4x4 of luma is predicted, one row after the other. Those of larger blocks count for all that
+    /// are in them.
+    pub(crate) modes: [u8; 16],
+
+    /// The quantizer that says how much its edges are smoothed.
+    pub(crate) quantizer: i8,
+
+    /// Whether its frequencies come in blocks of 8x8.
+    pub(crate) has_eight: bool,
+}
+
+/// What the smoothing of edges needs to know about a slice.
+#[derive(Clone, Copy)]
+pub(crate) struct Settings {
+    pub(crate) deblocking: Deblocking,
+
+    /// [`PictureSet::chroma_offsets`](crate::PictureSet::chroma_offsets).
+    pub(crate) chroma_offsets: [i8; 2],
+}
+
+impl Macroblock {
+    /// The mode in which a block is the mean of what is around it, which is also what the blocks next to one without
+    /// such a mode take instead.
+    pub(crate) const MEAN: u8 = 2;
+
+    /// One that was not decoded.
+    pub(crate) const NONE: Self = Self {
+        slice: 0,
+        counts: [[0; 16]; 3],
+        modes: [Self::MEAN; 16],
+        quantizer: 0,
+        has_eight: false,
+    };
+}
+
+impl From<&Slice> for Settings {
+    fn from(slice: &Slice) -> Self {
+        Self {
+            deblocking: slice.deblocking,
+            chroma_offsets: slice.picture.chroma_offsets,
+        }
+    }
+}
+
+impl<S: Pixel> Building<S> {
+    /// A picture of which nothing is there yet. Its samples may take up to `most` bytes.
+    pub(crate) fn new(set: &SequenceSet, most: u64) -> Result<Self, Error> {
+        let frame = Frame::new(set.format(), set.hidden, most)?;
+        let size = (set.width * set.height) as usize;
+        let all = if set.has_separate_planes {
+            3 * size
+        } else {
+            size
+        };
+        let mut macroblocks = Vec::new();
+        macroblocks
+            .try_reserve_exact(all)
+            .map_err(|_| Error::Memory)?;
+        macroblocks.resize(all, Macroblock::NONE);
+        Ok(Self {
+            frame,
+            macroblocks,
+            slices: Vec::new(),
+            width: set.width as usize,
+            size,
+            left: all,
+        })
+    }
+
+    /// The samples of a plane.
+    pub(crate) fn canvas(&mut self, plane: usize) -> Canvas<'_, S> {
+        let bits = self.frame.format().bits(plane);
+        let plane = self.frame.stored_mut(plane);
+        let stride = plane.stride();
+        Canvas {
+            samples: plane.into_samples(),
+            stride,
+            most: (1 << bits) - 1,
+        }
+    }
+
+    /// How large a macroblock is in a plane.
+    pub(crate) fn block(&self, plane: usize) -> (usize, usize) {
+        let (across, down) = self.frame.format().layout.step(plane);
+        (16 / across as usize, 16 / down as usize)
+    }
+
+    /// Smooths the edges of blocks, and makes everything gray that was not decoded.
+    pub(crate) fn finish(mut self) -> Picture {
+        let planes = self.frame.format().layout.planes();
+        let is_separate = self.macroblocks.len() > self.size;
+        for plane in 0..planes {
+            let layer = if is_separate { plane } else { 0 };
+            let is_luma = plane == 0 || is_separate;
+            if self.left < self.macroblocks.len() {
+                self.smooth(plane, layer * self.size, is_luma);
+            }
+            if self.left > 0 {
+                self.fill_missing(plane, layer * self.size);
+            }
+        }
+        self.frame.into()
+    }
+
+    /// Makes the macroblocks of a plane gray that were not decoded. The first one is number `first`.
+    fn fill_missing(&mut self, plane: usize, first: usize) {
+        let (width, height) = self.block(plane);
+        let across = self.width;
+        for index in 0..self.size {
+            if self.macroblocks[first + index].slice == 0 {
+                let mut canvas = self.canvas(plane);
+                let at = index / across * height * canvas.stride + index % across * width;
+                canvas.fill(at, width, height, canvas.middle());
+            }
+        }
+    }
+
+    /// Whether the planes of color have fewer samples, for which there are other rules than for luma.
+    pub(crate) fn has_small_color(&self) -> bool {
+        matches!(self.frame.format().layout, Layout::Yuv420 | Layout::Yuv422)
+    }
+}

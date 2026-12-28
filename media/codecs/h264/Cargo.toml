@@ -1,7 +1,7 @@
 [package]
 name = "media-h264"
 version = "0.1.0"
-description = "Reads H.264, the video codec: its parameter sets and the headers of its slices"
+description = "Decodes H.264, the video codec, and reads its parameter sets and the headers of its slices"
 edition.workspace = true
 license.workspace = true
 repository.workspace = true

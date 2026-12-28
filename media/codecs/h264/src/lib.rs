@@ -1,7 +1,10 @@
-//! Reads H.264, the video codec of most files and streams (ITU-T H.264, which is the same as ISO/IEC 14496-10).
+//! Decodes H.264, the video codec of most files and streams (ITU-T H.264, which is the same as ISO/IEC 14496-10).
 //!
-//! It doesn't decode pictures yet. It takes streams apart into their units, and reads the ones that say what the
-//! pictures are like, as well as what each slice of a picture says before its samples:
+//! A [`Decoder`] makes pictures of the units of a stream. So far, it can only do so for those that don't depend on
+//! others, are not interlaced and don't use CABAC, in all layouts and with 8 to 14 bits.
+//!
+//! What a stream says about its pictures can also be read without decoding them. This takes one apart into its units,
+//! and reads the parameter sets and what each slice says before its samples:
 //!
 //! ```
 //! use media_h264::{Kind, Sets, SliceKind, Units};
@@ -45,6 +48,7 @@
 extern crate alloc;
 
 mod bits;
+mod decoder;
 mod error;
 mod picture_set;
 mod scaling;
@@ -55,6 +59,7 @@ mod slice;
 mod unit;
 mod usability;
 
+pub use decoder::{Decoder, Shown};
 pub use error::{Error, Feature};
 pub use picture_set::{Entropy, Mix, PictureSet};
 pub use scaling::Scaling;

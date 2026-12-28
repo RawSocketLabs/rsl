@@ -1,5 +1,7 @@
 //! Units whose numbers are put down one by one, in the order of section 7.3 of ITU-T H.264.
 
+mod clips;
+mod decoder;
 mod hostile;
 mod put;
 mod sets;

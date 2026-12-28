@@ -37,10 +37,18 @@ pub enum Error {
 
     /// The standard has it, but this crate can't read it.
     Unsupported(Feature),
+
+    /// Pictures would take more bytes than the caller allows, which is this many.
+    OverLimit(u64),
+
+    /// There is not enough memory for a picture.
+    Memory,
 }
 
-/// Parts of the standard that this crate can't read. Only the Extended profile and, for the first, the Baseline
-/// profile have them, and next to no video uses either.
+/// Parts of the standard that this crate can't read or decode.
+///
+/// Slice groups, switching and partitions are only in the Baseline and Extended profiles, and next to no video uses
+/// them. The headers of all other slices can be read, even if a [`Decoder`](crate::Decoder) can't decode them yet.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 #[non_exhaustive]
 pub enum Feature {
@@ -52,6 +60,15 @@ pub enum Feature {
 
     /// Slices that are split over up to three units.
     Partitions,
+
+    /// Slices of type P or B, which depend on other pictures. Only decoding needs it.
+    References,
+
+    /// Slices whose numbers share bits ([`Entropy::Cabac`](crate::Entropy::Cabac)). Only decoding needs it.
+    Cabac,
+
+    /// Pictures that are one field of a frame, or have macroblocks that may be. Only decoding needs it.
+    Fields,
 }
 
 impl fmt::Display for Error {
@@ -68,7 +85,9 @@ impl fmt::Display for Error {
             }
             Self::NoSequence(id) => write!(f, "sequence parameter set {id} is missing"),
             Self::NoPicture(id) => write!(f, "picture parameter set {id} is missing"),
-            Self::Unsupported(feature) => write!(f, "{feature} can't be read"),
+            Self::Unsupported(feature) => write!(f, "{feature} are not supported"),
+            Self::OverLimit(most) => write!(f, "pictures would take more than {most} bytes"),
+            Self::Memory => f.write_str("not enough memory for a picture"),
         }
     }
 }
@@ -79,7 +98,20 @@ impl fmt::Display for Feature {
             Self::SliceGroups => "pictures with several slice groups",
             Self::Switching => "slices of type SP or SI",
             Self::Partitions => "slices in data partitions",
+            Self::References => "slices that depend on other pictures",
+            Self::Cabac => "slices with CABAC",
+            Self::Fields => "interlaced pictures",
         })
+    }
+}
+
+/// Of the reasons that a picture can have, only its size depends on the stream once its parameter set has been read.
+impl From<media_picture::Error> for Error {
+    fn from(error: media_picture::Error) -> Self {
+        match error {
+            media_picture::Error::TooLarge(most) => Self::OverLimit(most),
+            _ => Self::Memory,
+        }
     }
 }
 

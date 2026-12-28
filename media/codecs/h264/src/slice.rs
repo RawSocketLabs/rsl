@@ -236,13 +236,14 @@ pub enum Smoothed {
 }
 
 impl Slice {
-    /// `payload` is what the unit has after its first byte. The parameter sets are the ones that it names.
-    pub(crate) fn read(
+    /// `payload` is what the unit has after its first byte. The parameter sets are the ones that it names. Also gives
+    /// the bits that follow, with the macroblocks.
+    pub(crate) fn read<'a>(
         unit: &Unit<'_>,
-        payload: &[u8],
+        payload: &'a [u8],
         sequence: &Arc<SequenceSet>,
         picture: &Arc<PictureSet>,
-    ) -> Result<Self, Error> {
+    ) -> Result<(Self, Bits<'a>), Error> {
         let is_idr = unit.kind == Kind::IdrSlice;
         if is_idr && unit.importance == 0 {
             return Err(Error::Value("nal_ref_idc of an IDR picture"));
@@ -321,7 +322,7 @@ impl Slice {
         } else {
             Deblocking::USUAL
         };
-        Ok(Self {
+        let slice = Self {
             sequence: Arc::clone(sequence),
             picture: Arc::clone(picture),
             importance: unit.importance,
@@ -340,7 +341,8 @@ impl Slice {
             cabac_table,
             quantizer: quantizer.ok_or(Error::Value("slice_qp_delta"))?,
             deblocking,
-        })
+        };
+        Ok((slice, bits))
     }
 
     /// The number of the picture parameter set that a slice names.
@@ -357,7 +359,8 @@ impl Slice {
     pub fn starts_picture(&self, before: &Self) -> bool {
         self.frame_num != before.frame_num
             || self.picture.id != before.picture.id
-            || self.picture.sequence != before.picture.sequence
+            // Another set with the same number may only come with another picture.
+            || self.sequence != before.sequence
             || self.structure != before.structure
             || (self.importance == 0) != (before.importance == 0)
             || self.idr != before.idr

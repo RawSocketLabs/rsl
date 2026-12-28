@@ -46,6 +46,14 @@ impl Put {
         self
     }
 
+    /// Zeros up to the next whole byte.
+    pub(crate) fn align(mut self) -> Self {
+        while !self.bits.len().is_multiple_of(8) {
+            self.bits.push('0');
+        }
+        self
+    }
+
     /// The bits of `more` after these.
     pub(crate) fn then(self, more: &Self) -> Self {
         self.bits(&more.bits)
