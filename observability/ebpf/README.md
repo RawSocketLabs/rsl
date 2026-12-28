@@ -202,8 +202,8 @@ fn main() -> std::io::Result<()> {
 
 [`build::kernel`](src/build.rs) chooses the BPF target from the host
 application's target byte order. It uses a separate Cargo target directory,
-compiles a locked binary with whole-program LTO and passes one bitcode
-module to `llc`. The new ELF replaces the previous output only after both
+compiles a locked binary with whole-program LTO and passes one
+LLVM module to `llc`. The new ELF replaces the previous output only after both
 commands succeed and the header matches the requested BPF target.
 In the [host example](examples/latency/main.rs), replace the file read with
 `let bytes = include_bytes!(concat!(env!("OUT_DIR"), "/rsl-latency-kernel"));`

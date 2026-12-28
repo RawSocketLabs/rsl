@@ -74,7 +74,7 @@ run. A real observer typically has no such oracle. Add independent
 ## Follow the call
 
 1. The build script calls `build::kernel("kernel", "count", …)`. Cargo
-   builds the BPF package separately. LLVM lowers its bitcode into an ELF
+   builds the BPF package separately. LLVM lowers its output into an ELF
    object. `build::bindings` writes `Observer` and `include_bytes!`
    embeds the same object in the host executable.
 2. `OWNER` defaults to zero. `Config { owner }` sets it to the process and

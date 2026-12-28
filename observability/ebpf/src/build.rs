@@ -199,8 +199,8 @@ struct Artifacts {
     /// Unique per invocation, even for parallel builds in the same process.
     dir: PathBuf,
 
-    /// Rust's whole-program bitcode after LTO.
-    bitcode: PathBuf,
+    /// Rust's whole program after LTO, as LLVM's text.
+    program: PathBuf,
 
     /// LLVM's relocatable BPF object before validation.
     object: PathBuf,
@@ -213,7 +213,7 @@ impl Artifacts {
         let dir = out.join(format!(".bpf-{}-{id}", std::process::id()));
         fs::create_dir(&dir)?;
         Ok(Self {
-            bitcode: dir.join("program.bc"),
+            program: dir.join("program.ll"),
             object: dir.join("program.o"),
             dir,
         })
@@ -248,7 +248,7 @@ impl Artifacts {
 
 impl Drop for Artifacts {
     fn drop(&mut self) {
-        let _ = fs::remove_file(&self.bitcode);
+        let _ = fs::remove_file(&self.program);
         let _ = fs::remove_file(&self.object);
         let _ = fs::remove_dir(&self.dir);
     }
@@ -258,9 +258,9 @@ impl Drop for Artifacts {
 /// script. Use `"little"` or `"big"` for `endian`. The caller owns the
 /// output directory and serializes writes to the same binary name.
 ///
-/// The pinned nightly and its `rust-src` build a single optimized bitcode
-/// module. LLVM `llc` needs the BPF backend and must understand the
-/// compiler's bitcode. Select a versioned binary with `RSL_BPF_LLC`.
+/// The pinned nightly and its `rust-src` build a single optimized module.
+/// LLVM `llc` needs the BPF backend and must understand the text that the
+/// compiler's LLVM writes. Select a versioned binary with `RSL_BPF_LLC`.
 /// No linker is invoked. Successful compilation checks the ELF header
 /// only. Use `Image::bind` for offline linking before loading a program.
 ///
@@ -310,11 +310,11 @@ fn emit(
     fs::create_dir_all(output)?;
     let out = output.canonicalize()?;
     let files = Artifacts::new(&out)?;
-    let mut emit = std::ffi::OsString::from("--emit=llvm-bc=");
-    emit.push(&files.bitcode);
+    let mut emit = std::ffi::OsString::from("--emit=llvm-ir=");
+    emit.push(&files.program);
 
-    // The built-in BPF targets emit LLVM bitcode. Fat LTO folds in Rust
-    // dependencies before llc turns the single module into a BPF ELF.
+    // Fat LTO folds in Rust dependencies before llc turns the single module
+    // into a BPF ELF.
     let status = Command::new("rustup")
         .current_dir(directory)
         .args([
@@ -353,6 +353,9 @@ fn emit(
         )));
     }
 
+    let program = fs::read_to_string(&files.program)?;
+    fs::write(&files.program, extend_returns(&program))?;
+
     // By default llc adds the address of a jump table to each entry, which
     // Linux refuses. Clang chooses the static model too.
     let llc = env::var_os("RSL_BPF_LLC").unwrap_or_else(|| "llc".into());
@@ -360,7 +363,7 @@ fn emit(
         .args(cpu.map(Cpu::argument))
         .args(["-relocation-model=static", "-filetype=obj", "-o"])
         .arg(&files.object)
-        .arg(&files.bitcode)
+        .arg(&files.program)
         .status()
         .map_err(|error| io::Error::new(error.kind(), format!("starting {llc:?}: {error}")))?;
     if !status.success() {
@@ -373,9 +376,61 @@ fn emit(
     Ok(path)
 }
 
+/// Make callers extend the small integers that outside functions return.
+///
+/// Rust tells LLVM that such a function has filled the whole register. The
+/// kernel's functions fill only as many bits as their result has, so a `false`
+/// could count as true. Without the promise LLVM clears the rest, as it does
+/// for C. Functions of the program itself keep it, since they do as it says.
+fn extend_returns(program: &str) -> String {
+    let mut text = String::with_capacity(program.len());
+    for line in program.split_inclusive('\n') {
+        // The attribute of a result stands before its type, and that of a
+        // parameter after it.
+        let mut rest = line;
+        if line.starts_with("declare ") || line.starts_with("  ") {
+            while let Some(at) = rest.find("ext i") {
+                let (before, after) = rest.split_at(at + "ext ".len());
+                let kept = ["zeroext ", "signext "]
+                    .iter()
+                    .find_map(|promise| before.strip_suffix(promise));
+                text.push_str(kept.unwrap_or(before));
+                rest = after;
+            }
+        }
+        text.push_str(rest);
+    }
+    text
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn callers_extend_small_results_of_outside_functions() {
+        let program = "\
+@text = constant [12 x i8] c\"zeroext i1 a\"
+define noundef zeroext i1 @own(i1 noundef zeroext %flag) {
+  %a = tail call noundef zeroext i1 @outside(i8 noundef signext %b, i1 zeroext true)
+  %b = call signext i16 @other()
+  %c = zext i1 %a to i64
+}
+declare noundef zeroext i1 @outside(i8 noundef signext, i1 zeroext)
+declare signext i16 @other()
+";
+        let expected = "\
+@text = constant [12 x i8] c\"zeroext i1 a\"
+define noundef zeroext i1 @own(i1 noundef zeroext %flag) {
+  %a = tail call noundef i1 @outside(i8 noundef signext %b, i1 zeroext true)
+  %b = call i16 @other()
+  %c = zext i1 %a to i64
+}
+declare noundef i1 @outside(i8 noundef signext, i1 zeroext)
+declare i16 @other()
+";
+        assert_eq!(extend_returns(program), expected);
+    }
 
     #[test]
     fn a_failed_build_cannot_replace_a_good_object_or_reuse_an_earlier_result() {

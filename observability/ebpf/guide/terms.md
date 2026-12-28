@@ -24,7 +24,7 @@ Read this as the path of one call. The names in code refer to the
 | Term | Meaning here |
 |---|---|
 | Target triple | `bpfel-unknown-none` emits little-endian BPF and `bpfeb-unknown-none` big-endian BPF. The userspace binary has a separate target such as `x86_64-unknown-linux-musl`. |
-| LLVM bitcode, `llc` | The intermediate form produced by Rust and the LLVM tool that emits the BPF object. Only the build machine needs them. |
+| LLVM IR, `llc` | The intermediate form produced by Rust and the LLVM tool that emits the BPF object. Only the build machine needs them. |
 | ELF, section, symbol | The Executable and Linkable Format container, a named region in it, and a named definition. `count` is a function symbol in the section `tracepoint/syscalls/sys_enter_getpid`. |
 | Entry, subprogram | An entry can be installed at a hook. A subprogram is code called by another BPF function. The linker includes each reachable function once per entry. |
 | Relocation | A request to fill in a reference after compilation. For example, a reference to `CALLS` needs the descriptor Linux assigns to the map. |
