@@ -29,6 +29,10 @@ FLAC files, WAV files and tracks of FLAC, Opus or PCM to WAV or FLAC.
   wrong, so `reader.rs` holds all rules for what is meant, and says of each file how its size goes with
   what is there (`DataLength`). A `Layout` is told how many samples there will be, so it gives a header that
   holds from the first byte on, and makes the bytes of samples that come one slice for each channel.
+- `containers/ogg/` (`media-ogg`) — reads Ogg (RFC 3533). Its `Reader` gives pages with the packets that end on them,
+  put together over as many pages as they take. Only the checksum tells whether a page is one, so it asks for all bytes
+  of a file, and `Reader::ends` tells how long the streams are from the last part alone. It knows no codecs, so what a
+  page's position means is up to the caller.
 - `codecs/flac/` (`media-flac`) — decodes and encodes FLAC (RFC 9639). A `Decoder` turns one frame into a `Block` of
   samples, either from a packet that has to be all of it or from the start of a stream. `Setup` reads what
   comes before the frames in a file, which Matroska's description of a track is too, and MP4's once `fLaC`
@@ -129,7 +133,8 @@ the code under test.
 exactly the pieces asked for, and as a pipe (which WAV's does not read), and expect the same events from each. Matroska's `copy.rs`
 walks the elements of written files with code of its own, not the crate's, and `index.rs` expects an `Index`
 to make the same Clusters as a `Writer`. The headers that `wav` writes are compared with bytes put down by hand. Its `reading.rs`
-has files of many GiB that are only a few bytes and a length.
+has files of many GiB that are only a few bytes and a length. Those of `ogg` have pages with checksums taken bit by bit,
+and `random.rs` spreads packets over pages at random and damages them: no packet may come back that never was in there.
 
 `codecs/flac/tests/it` has the RFC's example files, clips that ffmpeg made, whose MD5 says what they have to
 decode to, and frames that `build.rs` writes bit by bit with checksums of its own. `random.rs` is an encoder
@@ -150,7 +155,7 @@ WAV files down chunk by chunk, and compares the samples of new ones with theirs.
 WAV files made of the same sources. `opus_to_wav.rs` puts the clips of `media-opus` into MP4 and WebM files, and
 compares what they are converted to with what libopus made of them.
 
-Run: `cargo test -p media-types -p media-matroska -p media-isobmff -p media-wav -p media-flac -p media-opus -p media -p media-cli`. To add a clip, or to check the dumps, the
+Run: `cargo test -p media-types -p media-matroska -p media-isobmff -p media-wav -p media-ogg -p media-flac -p media-opus -p media -p media-cli`. To add a clip, or to check the dumps, the
 reader and the writer on real files, with ffmpeg (NVENC), mkvmerge and mkvpropedit installed:
 
 ```sh

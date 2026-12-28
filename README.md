@@ -52,6 +52,8 @@ no cross-repo version pinning to keep in sync.
   byte offsets, from whole and fragmented files, and copies them into new files, doing no I/O itself.
 - **`media-wav`** (`media/containers/wav`) — reads WAV files, also those that are wrong about their size, and writes
   them at any length with samples of 1 to 32 bits, doing no I/O itself.
+- **`media-ogg`** (`media/containers/ogg`) — reads Ogg files: their streams, pages and packets, with byte offsets, also
+  from damaged files, doing no I/O itself.
 - **`media-flac`** (`media/codecs/flac`) — decodes and encodes FLAC, one frame at a time, doing no I/O
   itself.
 - **`media-opus`** (`media/codecs/opus`) — decodes Opus in all its modes, also surround, and reads its packets and
