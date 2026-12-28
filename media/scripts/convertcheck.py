@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Check with ffmpeg that WAV files made by `rmedia convert` sound like their source.
+"""Check with ffmpeg that WAV and FLAC files made by `rmedia convert` sound like their source.
 
 convertcheck.py <folder> [FILE...]
 
@@ -9,10 +9,12 @@ Each of them, and of any files named after the folder, is converted whole and be
 decode the same samples of the new file as of that part of the source, and ffprobe has to say the same of it
 as of a WAV file that ffmpeg makes. Which speakers one or two channels are for is left out of that: neither
 program says it of every such file. Files that end before the first of the times are only converted whole.
+All of that is done twice, for a new WAV file and for a new FLAC file. The latter also has to have the checksum
+that ffmpeg puts into its own.
 
 It also stores noise as FLAC and as PCM in MP4, QuickTime and Matroska files: alone, with pictures, starting later
 than those, in fragments, and copied from the middle on. As every piece of noise is different, the samples of the
-WAV file themselves say which of the source they are. They have to be all of those, in one piece, and at their time.
+new file themselves say which of the source they are. They have to be all of those, in one piece, and at their time.
 The clock of the pictures in MP4 and QuickTime files counts nothing but pictures here, so that it shows whether a part
 starts and ends where `rmedia cut` would.
 
@@ -35,6 +37,8 @@ FROM, TO = 0.31, 1.234
 # How long the noise in tracks is, how much later than the pictures it starts, and where a copy of it begins.
 LENGTH, LATE, MIDDLE = 4, 0.7331, 1.3337
 PICTURES = 25
+
+TO_KINDS = ("wav", "flac")
 
 SIZES = {
     16: ["-sample_fmt", "s16"],
@@ -86,9 +90,9 @@ def probe(path, entries):
     return output("ffprobe", "-v", "error", *show, path)
 
 
-def problems(path, folder):
+def problems(path, folder, kind):
     """What is different, and what rmedia says if it isn't content with the source."""
-    whole, part, theirs = (folder / f"{name}.wav" for name in ("whole", "part", "theirs"))
+    whole, part, theirs = (folder / f"{name}.{kind}" for name in ("whole", "part", "theirs"))
     done = subprocess.run([RMEDIA, "convert", path, whole], capture_output=True, text=True)
     said = done.stderr.strip().removeprefix("rmedia: ")
     if not whole.exists():
@@ -96,7 +100,8 @@ def problems(path, folder):
     different = []
     # The first is that of PCM as it is stored, and 0 for all else.
     bits = int(probe(path, "bits_per_sample")) or int(probe(path, "bits_per_raw_sample"))
-    output("ffmpeg", "-v", "error", "-i", path, "-map", "0:a", "-c:a", pcm(bits), theirs)
+    codec = ["-c:a", pcm(bits)] if kind == "wav" else [*SIZES[max(bits, 16)], "-strict", "-2"]
+    output("ffmpeg", "-v", "error", "-i", path, "-map", "0:a", *codec, theirs)
     if samples(path) != samples(whole):
         different.append("the samples")
     about = "codec_name,sample_rate,channels,duration_ts"
@@ -104,6 +109,9 @@ def problems(path, folder):
         about += ",channel_layout"
     if (ours := probe(whole, about)) != (other := probe(theirs, about)):
         different.append(f"{ours} is not {other}")
+    # ffmpeg stores 8 bits as 16, so that its checksum is of other bytes.
+    if kind == "flac" and bits > 8 and checksum(whole) != checksum(theirs):
+        different.append("the checksum")
     if float(probe(whole, "duration")) <= FROM:
         return different, said
     subprocess.run([RMEDIA, "convert", path, part, "--from", str(FROM), "--to", str(TO)], capture_output=True)
@@ -112,6 +120,11 @@ def problems(path, folder):
     if not part.exists() or samples(path, "-af", f"atrim=start_sample={start}:end_sample={end}") != samples(part):
         different.append("the samples of a part")
     return different, said
+
+
+def checksum(path):
+    """What a FLAC file says of its samples."""
+    return path.read_bytes()[26:42]
 
 
 def noise(folder, bits, channels, rate):
@@ -152,8 +165,11 @@ def store(folder, pictures, sound, codec, kind):
     return files
 
 
-def data(path):
-    """The samples in a WAV file."""
+def data(path, bits):
+    """The samples in a new file."""
+    if path.suffix == ".flac":
+        raw = ["-c:a", f"pcm_s{bits}le", "-f", f"s{bits}le", "-"]
+        return subprocess.run(["ffmpeg", "-v", "error", "-i", path, *raw], capture_output=True, check=True).stdout
     file, at = path.read_bytes(), 12
     while True:
         size = struct.unpack("<I", file[at + 4 : at + 8])[0]
@@ -173,22 +189,23 @@ def placed(new, samples, frame):
     return silence, first // frame, len(heard) // frame if is_right else 0
 
 
-def check_track(path, start, samples):
+def check_track(path, start, samples, to):
     _, bits, channels, rate, _, way = path.stem.split("-")[:6]
     frame, rate = int(channels) * int(bits) // 8, int(rate)
     # A container may count in milliseconds.
     near = lambda samples, seconds: abs(samples - seconds * rate) <= rate / 1000 + 1
     different = []
-    about = f"pcm_s{bits}le,{rate},{channels}"
+    codec = f"pcm_s{bits}le" if to == "wav" else "flac"
+    about = f"{codec},{rate},{channels}"
     with tempfile.TemporaryDirectory() as folder:
-        whole, part = (Path(folder) / f"{name}.wav" for name in ("whole", "part"))
+        whole, part = (Path(folder) / f"{name}.{to}" for name in ("whole", "part"))
         for new, options in ((whole, []), (part, ["--from", str(FROM), "--to", str(TO)])):
             done = subprocess.run([RMEDIA, "convert", path, new, *options], capture_output=True, text=True)
             if done.returncode:
                 return [done.stderr.strip()]
             if (ours := probe(new, "codec_name,sample_rate,channels")) != about:
                 different.append(f"{ours} is not {about}")
-        silence, first, count = placed(data(whole), samples, frame)
+        silence, first, count = placed(data(whole, bits), samples, frame)
         if start is None:
             # A Matroska file can't hide what is before the middle, so its copy begins at the keyframe before that.
             # All copies end two seconds after the middle, but for a frame.
@@ -199,7 +216,7 @@ def check_track(path, start, samples):
         if not is_right:
             different.append(f"the samples: {count} from {first} on after {silence} of silence")
         begin = first - silence
-        silence, first, count = placed(data(part), samples, frame)
+        silence, first, count = placed(data(part, bits), samples, frame)
         is_coarse = path.suffix != ".mkv" and way != "alone"
         begins, ends = (round(time * PICTURES) / PICTURES if is_coarse else time for time in (FROM, TO))
         moved = (first - silence - begin) / rate - begins
@@ -225,19 +242,20 @@ def check_tracks(folder, pool):
         jobs += [(sound, codecs[codec], kind) for codec, kind in kinds]
     stored = pool.map(lambda job: store(folder, pictures, *job), jobs)
     files = [(*file, job[0][1]) for job, some in zip(jobs, stored) for file in some]
+    files = [(*file, to) for to in TO_KINDS for file in files]
     results = list(pool.map(lambda file: check_track(*file), files))
-    for (path, *_), different in zip(files, results):
+    for (path, *_, to), different in zip(files, results):
         for text in different:
-            print(f"{path.name}: DIFFERENT {text}")
+            print(f"{path.name} to {to}: DIFFERENT {text}")
     right = results.count([])
-    print(f"{right} of {len(files)} files with a track have the same samples at the same time")
+    print(f"{right} of {len(files)} new files of a track have the same samples at the same time")
     return right == len(files)
 
 
-def check(path):
+def check(path, kind):
     with tempfile.TemporaryDirectory() as folder:
         try:
-            return problems(path, Path(folder))
+            return problems(path, Path(folder), kind)
         except subprocess.CalledProcessError as error:
             return [f"ffmpeg fails: {error.stderr.splitlines()[0]}"], ""
 
@@ -253,16 +271,16 @@ def main():
         kinds = [(bits, channels, 48000, "file") for bits in (8, *SIZES) for channels in range(1, 9)]
         kinds += [(bits, 2, 44100, way) for bits in (8, *SIZES) for way in ("rf64", "pipe")]
         made += pool.map(lambda kind: make_wav(folder, *kind), kinds)
-        files = made + [Path(path) for path in sys.argv[2:]]
-        results = list(pool.map(check, files))
+        files = [(path, to) for to in TO_KINDS for path in made + [Path(path) for path in sys.argv[2:]]]
+        results = list(pool.map(lambda file: check(*file), files))
         is_fine = check_tracks(folder, pool)
     right = 0
-    for path, (different, said) in zip(files, results):
+    for (path, to), (different, said) in zip(files, results):
         right += not different and not said
         is_fine &= not different and (not said or path not in made)
         for text in [*(f"DIFFERENT {text}" for text in different), *filter(None, [said])]:
-            print(f"{path.name}: {text}")
-    print(f"{right} of {len(files)} files are the same and nothing is wrong with them")
+            print(f"{path.name} to {to}: {text}")
+    print(f"{right} of {len(files)} new files are the same and nothing is wrong with their source")
     sys.exit(not is_fine)
 
 

@@ -80,7 +80,7 @@ fn the_readme_shows_what_is_printed() {
         assert_eq!(run_in(&folder, &arguments), expected, "{command}");
         count += 1;
     }
-    assert_eq!(count, 14);
+    assert_eq!(count, 15);
 }
 
 #[test]
@@ -192,22 +192,22 @@ fn what_can_not_be_made_is_found_before_anything_is_read() {
         ),
         (
             &["cut", "-", "new.wav", "--from", "1:00"],
-            "error: nothing can be copied into a WAV file. rmedia convert makes one of FLAC or PCM\n",
+            "error: nothing can be copied into a WAV or FLAC file. rmedia convert makes one of FLAC or PCM\n",
             2,
         ),
         (
             &["remux", "-", "-", "--as", "wav"],
-            "error: nothing can be copied into a WAV file. rmedia convert makes one of FLAC or PCM\n",
+            "error: nothing can be copied into a WAV or FLAC file. rmedia convert makes one of FLAC or PCM\n",
             2,
         ),
         (
             &["convert", "-", "new.mkv"],
-            "error: rmedia convert only makes WAV files yet\n",
+            "error: rmedia convert only makes WAV and FLAC files yet\n",
             2,
         ),
         (
             &["convert", "-", "-"],
-            "error: a new file that goes into a pipe has no name to say what it is to be: add --as wav\n",
+            "error: a new file that goes into a pipe has no name to say what it is to be: add --as wav or --as flac\n",
             2,
         ),
     ] {
@@ -275,6 +275,38 @@ fn sound_is_converted_from_and_into_pipes() {
     assert_eq!((out, code), (part, Some(0)));
     let plan = plan.replace("part.wav", "new file");
     assert_eq!(error, plan.replace("talk.flac", "piped input"));
+}
+
+#[test]
+fn sound_is_converted_to_flac() {
+    let folder = folder(&["talk.flac"]);
+    let read = |name: &str| fs::read(folder.path().join(name)).expect("written");
+    for arguments in [
+        ["convert", "talk.flac", "talk.wav"],
+        ["convert", "talk.wav", "new.flac"],
+        ["convert", "new.flac", "again.wav"],
+    ] {
+        let (_, error, code) = run_in(&folder, &arguments);
+        assert_eq!((&error[..], code), ("", Some(0)), "{arguments:?}");
+    }
+    assert_eq!(read("again.wav"), read("talk.wav"));
+    let new = read("new.flac");
+    // The checksum that ffmpeg put into the clip is of the same samples.
+    assert_eq!(new[26..42], read("talk.flac")[26..42]);
+
+    let piped = ["convert", "-", "-", "--as", "flac"];
+    let (out, error, code) = pipe(&folder, &piped, &read("talk.wav"));
+    assert_eq!(code, Some(0), "{error}");
+    assert!(error.starts_with("new file  FLAC  0:02.000\n"), "{error}");
+    // The frame sizes and the checksum would have to be put there once all has gone.
+    assert_eq!((&out[12..18], &out[26..42]), (&[0; 6][..], &[0; 16][..]));
+    assert_eq!((&out[18..26], &out[42..]), (&new[18..26], &new[42..]));
+
+    // Nor is a file replaced by one that is made of it.
+    let (_, error, code) = run_in(&folder, &["convert", "new.flac", "new.flac"]);
+    let expected = "rmedia: can't write new.flac: it exists already\n";
+    assert_eq!((&error[..], code), (expected, Some(1)));
+    assert_eq!(read("new.flac"), new);
 }
 
 #[test]

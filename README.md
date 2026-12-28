@@ -42,7 +42,7 @@ no cross-repo version pinning to keep in sync.
   Converts FLAC and WAV files, and tracks of FLAC and PCM, to WAV and FLAC. The crates after the next are what it is built on.
 - **`media-cli`** (`media/cli`) — the program `rmedia`: `rmedia inspect` prints what `media` says of a
   file, as a table or as JSON, `cut`, `extract` and `remux` make new ones, and `convert` turns FLAC and
-  PCM into WAV.
+  PCM into WAV and FLAC.
 - **`media-types`** (`media/types`) — audio and video packets and track timing as containers store
   them.
 - **`media-matroska`** (`media/containers/matroska`) — reads Matroska and WebM tracks and packets

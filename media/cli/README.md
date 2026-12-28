@@ -1,7 +1,7 @@
 # rmedia
 
 Works with media files from the command line. It says what is in MP4, QuickTime, Matroska, WebM, FLAC and
-WAV files, makes new files from parts of them without coding anything anew, and turns FLAC and PCM into WAV.
+WAV files, makes new files from parts of them without coding anything anew, and converts between FLAC and WAV.
 
 ```sh
 cargo install --path media/cli
@@ -219,12 +219,13 @@ more than about two milliseconds.
 
 - Make a QuickTime file of any other kind, an MP4 file of a QuickTime file, or a WebM file of a Matroska file.
 - Copy tags, chapters or subtitles into another kind of file.
-- Convert anything but FLAC and PCM with whole numbers, or into anything but WAV.
-- Copy a FLAC or WAV file into one of another kind, or cut a FLAC file without making it WAV.
+- Convert anything but FLAC and PCM with whole numbers, or into anything but WAV and FLAC.
+- Copy a FLAC or WAV file into one of another kind.
+- Keep tags and cover pictures in what `convert` makes.
 - Encrypted tracks, tracks whose frames are in other files, and old QuickTime sound that comes in groups of
   samples, such as IMA 4:1, can't be copied.
 
-## Turn FLAC or PCM into WAV
+## Convert between FLAC and WAV
 
 ```console
 $ rmedia convert talk.flac talk.wav
@@ -249,7 +250,19 @@ not copied: Vorbis comment
 prints the same and writes nothing. It still decodes the source once, unless that is a WAV file, to find out how much
 there is and whether it is right, so it takes about two thirds of the time.
 
-It takes WAV files too, which is how to cut one:
+The other way round, FLAC takes about half the room, and still gives back every sample as it was:
+
+```console
+$ rmedia convert talk.wav small.flac
+small.flac  FLAC  0:02.000
+  0  audio  FLAC  16000 Hz, 1 channel, 16 bits  0:02.000
+converts talk.wav
+```
+
+How large it gets is only known once it is made, so that is not printed. The new file has a checksum of its sound,
+with which players and `rmedia convert` find out later whether it is still what it was.
+
+It also makes a file of the same kind, which is how to cut one:
 
 ```console
 $ rmedia convert talk.wav word.wav --from 0:01.2 --to 0:01.45
@@ -293,6 +306,7 @@ that is what was asked for.
 | `pause` | The source plays nothing for a while, as before a track that starts late. There is silence of that length. | 0 |
 | `overlaps` | Two pieces of sound of the source are to play at the same time. Only the first has all of its own. | 1 |
 | `sample size` | A WAV file has room for more bits than it says count, such as 24 in 32. The new file has all of them, in case that is wrong. | 0 |
+| `speakers assumed` | The source has three channels or more, and does not say which speakers they are for. A FLAC file can't leave that open, so players take them for the usual ones, such as left, right and centre. | 0 |
 | `left out: track …` | It is not sound, such as the pictures. | 0 |
 | `not enabled` | The source says that players need not play this track. | 0 |
 | `left out: everything from byte …` | The source goes on after its proper end with something that is not sound, such as old tags. | 0 |
@@ -301,7 +315,8 @@ that is what was asked for.
 If more is missing between its frames than is there, nothing is made. A file that would be longer than 4 GiB (4.3 GB) is
 RF64, as the first line says then: WAV with room for larger numbers. Programs have to know it to read such a file.
 
-Into a pipe it goes with `--as wav`: `rmedia convert talk.flac - --as wav | aplay`.
+Into a pipe it goes with `--as wav` or `--as flac`: `rmedia convert talk.flac - --as wav | aplay`. A FLAC file from a
+pipe has no checksum, as that belongs at its start and is only known at the end.
 
 ## The same for programs
 
@@ -474,6 +489,7 @@ what the file only says from what was worked out from its frames.
 | `ffmpeg -i talk.flac -c:a pcm_s24le talk.wav`, if it has 24 bits | the same |
 | `ffmpeg -ss 1:00 -to 2:00 -i talk.flac clip.wav` | `rmedia convert talk.flac clip.wav --from 1:00 --to 2:00` |
 | `ffmpeg -ss 1:00 -to 2:00 -i talk.wav clip.wav`, if it has 16 bits | `rmedia convert talk.wav clip.wav --from 1:00 --to 2:00` |
+| `ffmpeg -i talk.wav -compression_level 8 talk.flac` | `rmedia convert talk.wav talk.flac` |
 | `ffmpeg -i talk.mkv -map 0:2 talk.wav` | `rmedia convert talk.mkv talk.wav --track 2` |
 | `ffprobe talk.mp4` | `rmedia inspect talk.mp4` |
 | `ffprobe -v error -of json -show_format -show_streams talk.mp4` | `rmedia inspect --json talk.mp4` |

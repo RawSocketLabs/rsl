@@ -11,10 +11,11 @@ use crate::files::Files;
 
 /// Decode sound, and store it in another way
 ///
-/// So far this makes WAV files, of FLAC files, other WAV files, and a track of MP4, QuickTime and Matroska files. The
-/// sound has to be FLAC, or PCM with whole numbers. The new file has the very same samples: nothing is rounded, mixed or moved. Where some are
-/// damaged or missing there is silence instead, so all others stay where they were. If the last are missing, it ends
-/// earlier. What is printed says so, and rmedia exits with 1, so that you don't delete the source by mistake.
+/// So far this makes WAV and FLAC files, of other such files, and of a track of MP4, QuickTime and Matroska files. The
+/// sound has to be FLAC, or PCM with whole numbers. The new file has the very same samples: nothing is rounded, mixed
+/// or moved. Where some are damaged or missing there is silence instead, so all others stay where they were. If the
+/// last are missing, it ends earlier. What is printed says so, and rmedia exits with 1, so that you don't delete the
+/// source by mistake.
 #[derive(Args)]
 #[expect(clippy::doc_markdown, reason = "people read it in a terminal")]
 pub(crate) struct Convert {
@@ -34,10 +35,12 @@ impl Convert {
         let range = self.time.range()?;
         let container = self.files.container()?;
         let container = container.ok_or_else(|| {
-            Files::wrong("a new file that goes into a pipe has no name to say what it is to be: add --as wav")
+            Files::wrong("a new file that goes into a pipe has no name to say what it is to be: add --as wav or --as flac")
         })?;
-        if container != Container::Wav {
-            return Err(Files::wrong("rmedia convert only makes WAV files yet"));
+        if !matches!(container, Container::Wav | Container::Flac) {
+            return Err(Files::wrong(
+                "rmedia convert only makes WAV and FLAC files yet",
+            ));
         }
         let source = self.files.open()?;
         let part = source.range(range);

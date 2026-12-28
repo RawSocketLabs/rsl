@@ -53,6 +53,7 @@ enum Kind {
     Mkv,
     Webm,
     Wav,
+    Flac,
 }
 
 /// A new file that is worked out, and neither made yet nor named.
@@ -155,6 +156,7 @@ impl From<Kind> for Container {
             Kind::Mkv => Self::Matroska,
             Kind::Webm => Self::WebM,
             Kind::Wav => Self::Wav,
+            Kind::Flac => Self::Flac,
         }
     }
 }

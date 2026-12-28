@@ -147,8 +147,8 @@ impl CopyFiles {
     /// The same container, with fragments if they were asked for.
     fn in_fragments(&self, container: Container) -> Result<Container, Box<dyn Error>> {
         match (self.fragments, container) {
-            (_, Container::Wav) => Err(Files::wrong(
-                "nothing can be copied into a WAV file. rmedia convert makes one of FLAC or PCM",
+            (_, Container::Wav | Container::Flac) => Err(Files::wrong(
+                "nothing can be copied into a WAV or FLAC file. rmedia convert makes one of FLAC or PCM",
             )),
             (None, _) => Ok(container),
             (fragments, Container::Mp4 { .. }) => Ok(Container::Mp4 { fragments }),
