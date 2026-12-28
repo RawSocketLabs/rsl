@@ -3,7 +3,7 @@
 use std::time::Duration;
 
 use media::media_isobmff::{Code, Entry, Track as Mp4Track};
-use media::media_matroska::{Video, WriteError};
+use media::media_matroska::{Siting, Video, WriteError};
 use media::media_types::{Clock, Edit, Span};
 use media::{Caveat, Codec, ErrorKind, Format, Mp4, Refusal, Stored};
 use proptest::prelude::*;
@@ -702,76 +702,174 @@ fn vp9_has_the_level_of_its_size_and_rate() {
     assert_eq!(level(320, 180, 40, &[]), 11);
 }
 
+/// A NAL unit after its size, which takes `size_len` bytes.
+fn sized(size_len: usize, unit: &[u8]) -> Vec<u8> {
+    let size = unit.len().to_be_bytes();
+    [&size[size.len() - size_len..], unit].concat()
+}
+
+fn count(len: usize) -> u8 {
+    len.try_into().expect("there are few")
+}
+
+/// A setup of H.264 with these sequence and picture parameter sets.
+fn avc(size_len: u8, sequences: &[&[u8]], pictures: &[&[u8]]) -> Vec<u8> {
+    let sets = |sets: &[&[u8]]| {
+        sets.iter()
+            .flat_map(|set| sized(2, set))
+            .collect::<Vec<_>>()
+    };
+    let mut setup = vec![1, 66, 0, 30, 0xFC | (size_len - 1)];
+    setup.push(0xE0 | count(sequences.len()));
+    setup.extend(sets(sequences));
+    setup.push(count(pictures.len()));
+    setup.extend(sets(pictures));
+    setup
+}
+
+/// A setup of H.265 with arrays that start with these bytes and have one unit, or none.
+fn hevc(size_len: u8, arrays: &[(u8, bool)]) -> Vec<u8> {
+    let mut setup = vec![0; 23];
+    (setup[0], setup[21], setup[22]) = (1, size_len - 1, count(arrays.len()));
+    for &(start, is_there) in arrays {
+        setup.extend([start, 0, is_there.into()]);
+        if is_there {
+            setup.extend([0, 2, (start & 0x3F) << 1, 1]);
+        }
+    }
+    setup
+}
+
+/// The name of an entry, its setup and what is said of it.
+type Coded = ([u8; 4], Vec<u8>, Vec<Caveat>);
+
+/// What becomes of a video with this setup and these frames.
+fn coded(
+    codec: &str,
+    setup: &[u8],
+    rest: &[Vec<u8>],
+    frames: &[Vec<u8>],
+) -> Result<Coded, ErrorKind> {
+    let puts = (0..).zip(frames).map(|(id, frame)| Put {
+        body: frame.clone(),
+        ..Put::new(1, 40 * id, 0)
+    });
+    let film = film(
+        &[video_as(codec, setup, &[], rest)],
+        &puts.collect::<Vec<_>>(),
+    );
+    let made = Made::try_to("new.mp4", &film, all)?;
+    let entry = made.entry();
+    let name = if codec == AVC { *b"avcC" } else { *b"hvcC" };
+    let setup = entry.get(Code(name)).expect("a setup").to_vec();
+    Ok((entry.codec.0, setup, made.plan.caveats().to_vec()))
+}
+
+const AVC: &str = "V_MPEG4/ISO/AVC";
+const HEVC: &str = "V_MPEGH/ISO/HEVC";
+
+/// Whether this is the refusal of a setup.
+fn is_setup<T>(made: &Result<T, ErrorKind>) -> bool {
+    let refused = made.as_ref().err();
+    refused.is_some_and(|kind| {
+        matches!(
+            kind,
+            ErrorKind::Refused {
+                reason: Refusal::Setup(_),
+                ..
+            }
+        )
+    })
+}
+
 /// A player that is told so looks for parameter sets between the pictures.
 #[test]
 fn h265_with_parameter_sets_in_its_frames() {
-    // The size of each unit takes four bytes, and there is one parameter set.
-    let mut setup = vec![0; 23];
-    (setup[0], setup[21], setup[22]) = (1, 3, 1);
-    setup.extend([0x20, 0, 1, 0, 1, 0x40]);
-    let convert = |frame: &[u8]| {
-        let puts = [
-            Put {
-                body: vec![0, 0, 0, 2, 0x26, 1],
-                ..Put::new(1, 0, 0)
-            },
-            Put {
-                body: frame.to_vec(),
-                ..Put::new(1, 40, 0)
-            },
-        ];
-        let made = convert(&film(
-            &[video_as("V_MPEGH/ISO/HEVC", &setup, &[], &[])],
-            &puts,
-        ));
-        let entry = made.entry();
-        let kind = entry.get(Code(*b"hvcC")).expect("a setup")[23];
-        (entry.codec.0, kind, made.plan.caveats().to_vec())
-    };
-    // The end of an earlier picture, then this one.
-    let plain = [0, 0, 0, 2, 0x50, 1, 0, 0, 0, 2, 0x26, 1];
-    // The highest bit says that there are no others.
-    assert_eq!(convert(&plain), (*b"hvc1", 0xA0, vec![]));
-    let sets = [0, 0, 0, 3, 0x42, 1, 9, 0, 0, 0, 2, 0x26, 1];
     let caveat = Caveat::SetupInFrames { track: 0 };
-    assert_eq!(convert(&sets), (*b"hev1", 0x20, vec![caveat]));
-    // It can't be told, so they may be there.
-    let cut_off = [0, 0, 0, 9, 0x50, 1];
-    assert_eq!(convert(&cut_off).0, *b"hev1");
+    let (sequence, picture) = ([0x42, 1, 9], [0x26, 1]);
+    // The highest bit of an array says that there are no others. Programs get that wrong both ways, and it means
+    // nothing for messages (39).
+    let mixed = [(0x20, true), (0xA1, true), (0x22, true), (0x27, true)];
+    let closed = [(0xA0, true), (0xA1, true), (0xA2, true), (0x27, true)];
+    let open = [(0x20, true), (0x21, true), (0x22, true), (0x27, true)];
+    for size_len in [2, 3, 4] {
+        let convert = |frame: Vec<u8>| {
+            let first = sized(size_len.into(), &picture);
+            let made = coded(HEVC, &hevc(size_len, &mixed), &[], &[first, frame]);
+            made.expect("it can be converted")
+        };
+        let sized = |unit: &[u8]| sized(size_len.into(), unit);
+        // The end of an earlier picture, then this one.
+        let plain = [sized(&[0x50, 1]), sized(&picture)].concat();
+        let closed = hevc(size_len, &closed);
+        assert_eq!(convert(plain), (*b"hvc1", closed, vec![]));
+        let sets = [sized(&sequence), sized(&picture)].concat();
+        let open = hevc(size_len, &open);
+        let expected = (*b"hev1", open, vec![caveat.clone()]);
+        assert_eq!(convert(sets), expected);
+        // It can't be told, so they may be there.
+        let cut_off = sized(&[0x50, 1, 9])[..usize::from(size_len) + 2].to_vec();
+        assert_eq!(convert(cut_off), expected);
+    }
 }
 
 /// Many programs repeat the parameter sets of the setup in every keyframe, which changes nothing.
 #[test]
 fn h264_with_parameter_sets_in_its_frames() {
-    let setup = [1, 66, 0, 30, 0xFF, 0xE1, 0, 2, 0x67, 66, 1, 0, 1, 0x68];
-    let convert = |frame: &[u8]| {
-        let put = Put {
-            body: frame.to_vec(),
-            ..Put::new(1, 0, 0)
-        };
-        let made = convert(&film(
-            &[video_as("V_MPEG4/ISO/AVC", &setup, &[], &[])],
-            &[put],
-        ));
-        assert_eq!(made.entry().get(Code::AVCC), Some(&setup[..]));
-        (made.entry().codec.0, made.plan.caveats().to_vec())
-    };
-    let [first, second, picture] = [
-        &[0, 0, 0, 2, 0x67, 66][..],
-        &[0, 0, 0, 1, 0x68],
-        &[0, 0, 0, 2, 0x65, 1],
-    ];
-    assert_eq!(convert(picture), (*b"avc1", vec![]));
-    let same = [first, second, picture].concat();
-    assert_eq!(convert(&same), (*b"avc1", vec![]));
     let caveat = Caveat::SetupInFrames { track: 0 };
-    for other in [&[0, 0, 0, 2, 0x67, 77][..], &[0, 0, 0, 2, 0x68, 1]] {
-        let frame = [first, other, picture].concat();
-        assert_eq!(convert(&frame), (*b"avc3", vec![caveat.clone()]));
+    for size_len in [1, 2, 3, 4] {
+        // The second is for the pictures of the other eye.
+        let setup = avc(size_len, &[&[0x67, 66], &[0x6F, 1]], &[&[0x68]]);
+        let convert = |units: &[&[u8]]| {
+            let units = units.iter().flat_map(|unit| sized(size_len.into(), unit));
+            let made = coded(AVC, &setup, &[], &[units.collect()]);
+            let (name, stored, caveats) = made.expect("it can be converted");
+            assert_eq!(stored, setup);
+            (name, caveats)
+        };
+        let [first, second, picture] = [&[0x67, 66][..], &[0x68], &[0x65, 1]];
+        let same = (*b"avc1", vec![]);
+        assert_eq!(convert(&[picture]), same);
+        assert_eq!(convert(&[first, second, picture]), same);
+        let changed = (*b"avc3", vec![caveat.clone()]);
+        for other in [&[0x67, 77][..], &[0x68, 1]] {
+            assert_eq!(convert(&[first, other, picture]), changed);
+            // Each of two fields can have its own.
+            assert_eq!(convert(&[first, picture, other, picture]), changed);
+        }
+        // There is an end to looking for them.
+        let message: &[u8] = &[6, 1];
+        assert_eq!(convert(&vec![message; 70]), same);
     }
-    // What comes after the picture belongs to no other.
-    let after = [picture, &[0, 0, 0, 2, 0x67, 77]].concat();
-    assert_eq!(convert(&after), (*b"avc1", vec![]));
+}
+
+/// `avc3` and `hev1` tracks of MP4 files can have all of them in the frames, and other programs copy such setups.
+#[test]
+fn parameter_sets_in_the_frames_only() {
+    let caveat = Caveat::SetupInFrames { track: 0 };
+    let with_sets = |units: [&[u8]; 3]| vec![units.map(|unit| sized(4, unit)).concat()];
+    let in_frames = with_sets([&[0x67, 66], &[0x68], &[0x65, 1]]);
+    for setup in [
+        avc(4, &[], &[]),
+        avc(4, &[&[0x67, 66]], &[]),
+        avc(4, &[], &[&[0x68]]),
+    ] {
+        let made = coded(AVC, &setup, &[], &in_frames).expect("the frames have them");
+        assert_eq!(made, (*b"avc3", setup.clone(), vec![caveat.clone()]));
+        assert!(is_setup(&coded(AVC, &setup, &[], &[sized(4, &[0x65, 1])])));
+    }
+    let in_frames = with_sets([&[0x42, 1], &[0x44, 1], &[0x26, 1]]);
+    for arrays in [
+        &[][..],
+        &[(0x20, false), (0x21, false), (0x22, false)],
+        &[(0x20, true), (0x21, true)],
+        &[(0x20, true), (0x22, true)],
+    ] {
+        let setup = hevc(4, arrays);
+        let made = coded(HEVC, &setup, &[], &in_frames).expect("the frames have them");
+        assert_eq!(made, (*b"hev1", setup.clone(), vec![caveat.clone()]));
+        assert!(is_setup(&coded(HEVC, &setup, &[], &[sized(4, &[0x26, 1])])));
+    }
 }
 
 /// The setup of Dolby Vision for this profile, whose pictures are compatible with this.
@@ -792,9 +890,7 @@ fn extends(kind: &[u8], data: &[u8]) -> Vec<u8> {
 /// Without its setup, the pictures of some have wrong colors, and others lose what makes them better.
 #[test]
 fn dolby_vision_stays() {
-    let mut hevc = vec![0; 23];
-    (hevc[0], hevc[21], hevc[22]) = (1, 3, 1);
-    hevc.extend([0xA0, 0, 1, 0, 1, 0x40]);
+    let hevc = hevc(4, &[(0xA0, true), (0xA1, true), (0xA2, true)]);
     let convert = |codec: &str, setup: &[u8], extensions: &[Vec<u8>]| {
         let put = Put {
             body: vec![0, 0, 0, 2, 0x26, 1],
@@ -802,7 +898,7 @@ fn dolby_vision_stays() {
         };
         convert(&film(&[video_as(codec, setup, &[], extensions)], &[put]))
     };
-    let h265 = "V_MPEGH/ISO/HEVC";
+    let h265 = HEVC;
     for (codec, setup, name, profile, compatible, expected) in [
         (h265, &hevc[..], b"dvcC", 5, 0, b"dvh1"),
         (h265, &hevc, b"dvvC", 8, 1, b"hvc1"),
@@ -816,6 +912,19 @@ fn dolby_vision_stays() {
         assert_eq!(made.entry().get(Code(*name)), Some(&dolby[..]));
         assert_eq!(made.plan.caveats(), []);
     }
+
+    // Its frames may have parameter sets as well.
+    let frame = [sized(4, &[0x42, 1, 9]), sized(4, &[0x26, 1])].concat();
+    let made = coded(h265, &hevc, &[extends(b"dvcC", &dolby(5, 0))], &[frame]);
+    assert_eq!(made.expect("it can be converted").0, *b"dvhe");
+    // The second view of a film in 3D has its own setup.
+    let made = convert(
+        AVC,
+        &avc(4, &[&[0x67]], &[&[0x68]]),
+        &[extends(b"avcE", &[1, 2])],
+    );
+    assert_eq!(made.entry().get(Code(*b"avcE")), Some(&[1, 2][..]));
+    assert_eq!(made.plan.caveats(), []);
 
     // The setup of a second layer goes with that of the first. HDR10+ is beside each frame, where MP4 has no
     // room for it, and there is not enough of the last.
@@ -892,6 +1001,36 @@ fn vp9_says_where_its_colors_are() {
         count: 1,
     };
     assert_eq!(chroma(2, 2), (1, vec![lost]));
+
+    // Some files list what players have to know, which is what their setup said before. That stays, whatever
+    // else is said of the colors.
+    let halfway = [
+        element(&[0x55, 0xB7], &[1]),
+        element(&[0x55, 0xB8], &[2]),
+        element(&[0x55, 0xB9], &[1]),
+    ];
+    let look = colors(&halfway);
+    // This frame says that it uses all values, and the track says that it does not.
+    let head = [0x82, 0x49, 0x83, 0x42, 0x50];
+    let made = convert(&alike(video_as("V_VP9", &[4, 1, 1], &look, &[]), &head));
+    let format = made.entry().get(Code(*b"vpcC")).expect("a setup")[6];
+    assert_eq!(format, 0x82);
+    assert_eq!(made.plan.caveats(), []);
+
+    // An MP4 file says it in its setup only.
+    for (chroma, expected) in [(0, Siting::Half), (1, Siting::Unspecified)] {
+        let setup = [1, 0, 0, 0, 0, 10, 0x80 | (chroma << 1), 1, 1, 1, 0, 0];
+        let strip = codings::video(*b"vp09", &[]);
+        let strip = strip.with_codec(*b"vp09", &atom(*b"vpcC", &setup));
+        let [there, back] = there_and_back(strip);
+        let Stored::Matroska(stored) = there.new.stored() else {
+            panic!("it is not a Matroska file");
+        };
+        let video = stored.tracks[0].video.as_ref();
+        let color = video.and_then(|video| video.color);
+        assert_eq!(color.expect("colors").down, expected);
+        assert_eq!(back.entry().get(Code(*b"vpcC")), Some(&setup[..]));
+    }
 }
 
 /// The other direction was compared with what ffmpeg reads of both.
@@ -1120,29 +1259,25 @@ fn files_that_can_not_be_converted() {
         made.map(|_| ())
     };
     let avc = [1, 66, 0, 30, 0xFF, 0xE1, 0, 2, 0x67, 66, 1, 0, 1, 0x68];
-    let mut hevc = vec![0; 23];
-    (hevc[0], hevc[21], hevc[22]) = (1, 3, 1);
-    hevc.extend([0xA0, 0, 1, 0, 1, 0x40]);
+    let hevc = hevc(4, &[(0xA0, true), (0xA1, true), (0xA2, true)]);
+    // A sequence header of three bytes.
+    let av1 = [AV1, &[0x0A, 3, 1, 2, 3]].concat();
+    // One with an extension and a size of two bytes, then one that goes to the end.
+    let long = [AV1, &[0x0E, 0, 0x82, 0, 1, 2, 0x08, 1]].concat();
+    assert!(pictures("V_AV1", &long).is_ok());
+    assert!(pictures("V_AV1", &long[..9]).is_err());
     for (name, setup) in [
         ("V_MPEG4/ISO/AVC", &avc[..]),
         ("V_MPEGH/ISO/HEVC", &hevc),
         ("V_AV1", AV1),
+        ("V_AV1", &av1),
     ] {
         assert!(pictures(name, setup).is_ok(), "{name}");
         // Another version, and one that is cut short.
         let other = [&[setup[0] ^ 2], &setup[1..]].concat();
         for bad in [&other, &setup[..setup.len() - 1]] {
             let refused = pictures(name, bad).expect_err(name);
-            assert!(
-                matches!(
-                    refused,
-                    ErrorKind::Refused {
-                        reason: Refusal::Setup(_),
-                        ..
-                    }
-                ),
-                "{name}: {refused:?}"
-            );
+            assert!(is_setup::<()>(&Err(refused)), "{name}");
         }
     }
     // Start codes instead of sizes, and a unit that is no parameter set.

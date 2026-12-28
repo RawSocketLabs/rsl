@@ -224,11 +224,13 @@ impl Coded {
         let mut lost = Vec::new();
         let mut is_full = None;
         let body = match codec {
-            Codec::H264 => Avc::of(setup).map(|_| setup.to_vec()),
-            Codec::H265 if seen.has_sets => Hevc::of(setup).map(|hevc| hevc.to_vec()),
-            Codec::H265 => Hevc::of(setup).map(|hevc| hevc.closed()),
-            // The first byte has a bit that is always set, and the version, which is 1.
-            Codec::Av1 => (setup.len() >= 4 && setup[0] == 0x81).then(|| setup.to_vec()),
+            Codec::H264 => Avc::of(setup)
+                .filter(|avc| avc.is_enough() || seen.has_sets)
+                .map(|_| setup.to_vec()),
+            Codec::H265 => Hevc::of(setup)
+                .filter(|hevc| hevc.is_enough() || seen.has_sets)
+                .map(|hevc| hevc.to_vec(seen.has_sets)),
+            Codec::Av1 => Self::is_av1(setup).then(|| setup.to_vec()),
             _ => Vp9::of(track, setup, seen).map(|vp9| {
                 is_full = vp9.is_full;
                 if vp9.is_elsewhere {
@@ -250,6 +252,37 @@ impl Coded {
             lost,
             preroll: 0,
         })
+    }
+
+    /// Whether this is what `av1C` has, up to the end of the last unit in it.
+    fn is_av1(setup: &[u8]) -> bool {
+        // The first byte has a bit that is always set, and the version, which is 1.
+        let Some((&[0x81, _, _, _], mut units)) = setup.split_first_chunk() else {
+            return false;
+        };
+        while let Some((&header, rest)) = units.split_first() {
+            let (has_extension, has_size) = (header.bitand(4) != 0, header.bitand(2) != 0);
+            if !has_size {
+                // It takes all that is left.
+                return true;
+            }
+            let rest = rest.get(usize::from(has_extension)..).unwrap_or_default();
+            // Seven bits of the size in each byte, the lowest first. The last has no highest bit.
+            let Some(last) = rest.iter().take(8).position(|&byte| byte < 0x80) else {
+                return false;
+            };
+            let (size, body) = rest.split_at(last + 1);
+            let size = size.iter().rev();
+            let size = size.fold(0_u64, |size, &byte| {
+                size.shl(7_u32).bitor(u64::from(byte.bitand(0x7F)))
+            });
+            let after = usize::try_from(size).ok().and_then(|size| body.get(size..));
+            let Some(after) = after else {
+                return false;
+            };
+            units = after;
+        }
+        true
     }
 
     /// An atom that Matroska has the contents of: the setup of Dolby Vision, and that of the layer that improves

@@ -1,9 +1,11 @@
 //! How an MP4 file shows pictures, put in the terms of Matroska.
 
-use std::ops::BitAnd;
+use std::ops::{BitAnd, Shr};
 
 use media_isobmff::{Atom, Code, Entry, Movie, Track};
-use media_matroska::{Color, ColorRange, Crop, Display, Gamut, Luminance, Projection, Unit, Video};
+use media_matroska::{
+    Color, ColorRange, Crop, Display, Gamut, Luminance, Projection, Siting, Unit, Video,
+};
 
 use crate::Refusal;
 
@@ -181,6 +183,11 @@ impl Look {
                     ColorRange::Limited
                 };
                 self.set_color(numbers, range);
+            }
+            // Those of color are halfway between two rows. Otherwise they are where players expect them.
+            if format.shr(1_u32).bitand(0b111) == 0 {
+                let color = self.colors();
+                (color.across, color.down) = (Siting::First, Siting::Half);
             }
         }
     }

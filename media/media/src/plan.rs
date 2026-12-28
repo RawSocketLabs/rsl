@@ -169,7 +169,7 @@ pub enum Caveat {
     },
 
     /// The frames of a track have what a decoder needs to start with, which may change on the way. The new file
-    /// says so, and has it at the start too, but some players only look there.
+    /// says so, and has what the source had of it at the start, but some players only look there.
     SetupInFrames {
         /// The track.
         track: u32,

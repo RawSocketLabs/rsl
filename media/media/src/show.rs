@@ -273,7 +273,7 @@ impl fmt::Display for Caveat {
             ),
             Self::SetupInFrames { track } => write!(
                 f,
-                "setup in frames: track {track} changes it between frames, which some players don't look for"
+                "setup in frames: track {track} has what a decoder starts with between its frames, where some players don't look"
             ),
             Self::RangeAssumed { track } => write!(
                 f,
