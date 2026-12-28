@@ -107,7 +107,7 @@ impl Writer {
             out.void(Listed::LEN);
         }
         listed.add(Id::INFO, (out.len() - segment) as u64);
-        let mut info = preface.info.clone();
+        let mut info = preface.info();
         if is_file {
             info.void(Self::DURATION);
         }

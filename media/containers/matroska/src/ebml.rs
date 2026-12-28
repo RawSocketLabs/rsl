@@ -50,6 +50,14 @@ ids! {
     INFO = 0x1549_A966, "Info";
     TIMESTAMP_SCALE = 0x2A_D7B1, "TimestampScale";
     DURATION = 0x4489, "Duration";
+    SEGMENT_UUID = 0x73A4, "SegmentUUID";
+    SEGMENT_FILENAME = 0x7384, "SegmentFilename";
+    PREV_UUID = 0x3C_B923, "PrevUUID";
+    PREV_FILENAME = 0x3C_83AB, "PrevFilename";
+    NEXT_UUID = 0x3E_B923, "NextUUID";
+    NEXT_FILENAME = 0x3E_83BB, "NextFilename";
+    SEGMENT_FAMILY = 0x4444, "SegmentFamily";
+    CHAPTER_TRANSLATE = 0x6924, "ChapterTranslate";
     TITLE = 0x7BA9, "Title";
     MUXING_APP = 0x4D80, "MuxingApp";
     WRITING_APP = 0x5741, "WritingApp";
@@ -70,6 +78,12 @@ ids! {
     CODEC_PRIVATE = 0x63A2, "CodecPrivate";
     CODEC_DELAY = 0x56AA, "CodecDelay";
     SEEK_PRE_ROLL = 0x56BB, "SeekPreRoll";
+    TRACK_OPERATION = 0xE2, "TrackOperation";
+    TRACK_COMBINE_PLANES = 0xE3, "TrackCombinePlanes";
+    TRACK_PLANE = 0xE4, "TrackPlane";
+    TRACK_PLANE_UID = 0xE5, "TrackPlaneUID";
+    TRACK_JOIN_BLOCKS = 0xE9, "TrackJoinBlocks";
+    TRACK_JOIN_UID = 0xED, "TrackJoinUID";
     VIDEO = 0xE0, "Video";
     PIXEL_WIDTH = 0xB0, "PixelWidth";
     PIXEL_HEIGHT = 0xBA, "PixelHeight";
@@ -109,6 +123,9 @@ ids! {
     CHAPTERS = 0x1043_A770, "Chapters";
     ATTACHMENTS = 0x1941_A469, "Attachments";
     TAGS = 0x1254_C367, "Tags";
+    TAG = 0x7373, "Tag";
+    TARGETS = 0x63C0, "Targets";
+    TAG_TRACK_UID = 0x63C5, "TagTrackUID";
 }
 
 impl Id {

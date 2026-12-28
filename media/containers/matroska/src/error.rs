@@ -101,7 +101,8 @@ impl fmt::Display for Error {
 
 impl error::Error for Error {}
 
-/// Why a [`Writer`](crate::Writer) refused something. Nothing was written for it.
+/// Why a [`Writer`](crate::Writer) or an [`Index`](crate::Index) refused something. Nothing was written for
+/// it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum WriteError {

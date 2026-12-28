@@ -1,6 +1,7 @@
 //! What a new file says before its blocks: about itself, and of each track.
 
 use alloc::string::String;
+use alloc::vec;
 use alloc::vec::Vec;
 
 use crate::ebml::{Field, Id, Notes};
@@ -26,8 +27,14 @@ pub struct Preface {
     /// Children of the EBML header besides the ones above.
     header: Elements,
 
-    /// Children of Info, except for its Duration.
-    pub(crate) info: Elements,
+    /// Children of Info, except for its Duration and `links`.
+    info: Elements,
+
+    /// Children of Info that name this file and others that it is played together with.
+    links: Elements,
+
+    /// Those of them that name others.
+    others: Vec<Id>,
 }
 
 impl Preface {
@@ -64,7 +71,26 @@ impl Preface {
             )
         };
         let replaced = |id| matches!(id, Id::DURATION | Id::MUXING_APP | Id::WRITING_APP);
-        let mut info = Elements::kept(&info, replaced)?;
+        let linked = |id| {
+            matches!(
+                id,
+                Id::SEGMENT_UUID
+                    | Id::SEGMENT_FILENAME
+                    | Id::PREV_UUID
+                    | Id::PREV_FILENAME
+                    | Id::NEXT_UUID
+                    | Id::NEXT_FILENAME
+                    | Id::SEGMENT_FAMILY
+                    | Id::CHAPTER_TRANSLATE
+            )
+        };
+        let links = Elements::kept(&info, |id| !linked(id))?;
+        let ids = info.children().map(|child| Ok(child?.id()));
+        let ids = ids.collect::<Result<Vec<_>, WriteError>>()?.into_iter();
+        let others =
+            ids.filter(|&id| linked(id) && !matches!(id, Id::SEGMENT_UUID | Id::SEGMENT_FILENAME));
+        let others = others.collect();
+        let mut info = Elements::kept(&info, |id| replaced(id) || linked(id))?;
         info.binary(Id::MUXING_APP, Self::LIBRARY.as_bytes());
         info.binary(Id::WRITING_APP, program.as_bytes());
         Ok(Self {
@@ -74,7 +100,36 @@ impl Preface {
             scale,
             header: Elements::kept(&header, written)?,
             info,
+            links,
+            others,
         })
+    }
+
+    /// The same without the names of this file and those it is played together with: `SegmentUUID`,
+    /// `SegmentFilename`, `SegmentFamily`, `ChapterTranslate`, and the previous and next ones.
+    ///
+    /// For a file with less in it than the source has. Other files may name that one and expect all of its
+    /// tracks (RFC 9559 section 17.1).
+    #[must_use]
+    pub fn unlinked(mut self) -> Self {
+        self.links = Elements::new();
+        self.others = Vec::new();
+        self
+    }
+
+    /// What it has that links this file to others, in order: `PrevUUID`, `PrevFilename`, `NextUUID`,
+    /// `NextFilename`, `SegmentFamily` and `ChapterTranslate`. That is what [`unlinked`](Self::unlinked) takes
+    /// away, besides the names of the file itself.
+    #[must_use]
+    pub fn links(&self) -> &[Id] {
+        &self.others
+    }
+
+    /// The contents of Info, to which a Duration can be added.
+    pub(crate) fn info(&self) -> Elements {
+        let mut info = self.info.clone();
+        info.raw(self.links.as_slice());
+        info
     }
 
     /// Writes the EBML header.
@@ -98,6 +153,9 @@ pub struct Entry {
     pub(crate) uid: Option<u64>,
     pub(crate) kind: Kind,
 
+    /// The tracks that it is put together from.
+    parts: Vec<u64>,
+
     /// Its children, except for `TrackNumber`.
     children: Elements,
 }
@@ -118,8 +176,42 @@ impl Entry {
         Ok(Self {
             uid: track.uid,
             kind: track.kind,
+            parts: Self::read_parts(&entry),
             children: Elements::kept(&entry, |id| id == Id::TRACK_NUMBER)?,
         })
+    }
+
+    /// The `TrackUID`s in `TrackOperation`: pictures for each eye, or tracks to be played one after the other.
+    /// What is damaged in it is copied as it is and not looked at, for a [`Reader`] does not mind it either.
+    fn read_parts(entry: &Field<'_>) -> Vec<u64> {
+        let mut parts = Vec::new();
+        let mut todo = vec![entry.children()];
+        while let Some(children) = todo.pop() {
+            for child in children.map_while(Result::ok) {
+                match child.id() {
+                    Id::TRACK_OPERATION
+                    | Id::TRACK_COMBINE_PLANES
+                    | Id::TRACK_PLANE
+                    | Id::TRACK_JOIN_BLOCKS => todo.push(child.children()),
+                    Id::TRACK_PLANE_UID | Id::TRACK_JOIN_UID => parts.extend(child.uint()),
+                    _ => {}
+                }
+            }
+        }
+        parts
+    }
+
+    /// Its `TrackUID`, if it has one.
+    #[must_use]
+    pub const fn uid(&self) -> Option<u64> {
+        self.uid
+    }
+
+    /// The `TrackUID`s of others that it is put together from, as its `TrackOperation` says. Without them it can't
+    /// be played as it should be.
+    #[must_use]
+    pub fn parts(&self) -> &[u64] {
+        &self.parts
     }
 
     /// Checks that these can be the tracks of one file.

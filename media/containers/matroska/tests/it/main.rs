@@ -7,6 +7,7 @@ mod build;
 mod copy;
 mod faults;
 mod hostile;
+mod index;
 mod layout;
 mod read;
 mod tracks;

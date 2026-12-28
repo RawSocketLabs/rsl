@@ -12,8 +12,10 @@ and MP4, describes files of either, and cuts, splits and remuxes MP4 and MOV.
   `Track`, `Edit`, `Clock`, `Grid`, `DecodeTimes`.
 - `containers/matroska/` (`media-matroska`) — reads Matroska and WebM, and copies blocks into new
   files. `Reader` takes bytes at known offsets and gives `Event`s; it asks for headers and never for
-  frames. `Writer` takes blocks and other elements as they are stored, and gives the bytes to append
-  and, at the end, the few to write over. It does not make blocks from frames yet.
+  frames. `Index` takes the blocks of a new file, all before the first byte of it, and gives a `Plan`: which
+  bytes are new, and which of the source go between them. `Writer` needs only one block at a time, and gives
+  the bytes to append and, at the end, the few to write over. Both put blocks where `layout.rs` says and
+  rewrite them with `moved.rs`, so they make the same Clusters. Neither makes blocks from frames yet.
 - `containers/isobmff/` (`media-isobmff`) — reads MP4 and MOV, whole or fragmented. Its `Reader` works
   like Matroska's, but the file's tables arrive as one `Samples` per track, or per track of a
   fragment, which then gives its packets one by one. `Index` takes the packets of a new file, all before
@@ -71,7 +73,8 @@ the code under test.
 
 `containers/*/tests/it` build their files byte by byte. Their drivers hand every file over whole, in
 exactly the pieces asked for, and as a pipe, and expect the same events from each. Matroska's `copy.rs`
-walks the elements of written files with code of its own, not the crate's.
+walks the elements of written files with code of its own, not the crate's, and `index.rs` expects an `Index`
+to make the same Clusters as a `Writer`.
 
 `media/tests/it` opens the small clips in `media/tests/clips`, as they are and with a few bytes changed;
 the README there says how they were made. Cuts are tested on files that `movie.rs` builds, whose samples hold

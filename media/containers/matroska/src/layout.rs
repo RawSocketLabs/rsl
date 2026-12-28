@@ -1,6 +1,7 @@
 //! Where blocks go in a new file, and what its index says of them.
 
 use alloc::vec::Vec;
+use core::mem;
 use core::ops::Range;
 
 use crate::WriteError;
@@ -27,6 +28,9 @@ pub(crate) struct Layout {
 
     /// Segment Position of whatever comes next.
     position: u64,
+
+    /// Bytes that something else will take, somewhere before.
+    reserved: u64,
 
     /// The Cluster that takes more blocks.
     open: Option<Cluster>,
@@ -141,6 +145,7 @@ impl Layout {
             has_video: entries.iter().any(|entry| entry.kind == Kind::Video),
             is_indexed,
             position,
+            reserved: 0,
             open: None,
             has_begun: false,
             clusters: Vec::new(),
@@ -165,6 +170,16 @@ impl Layout {
         self.position += len;
     }
 
+    /// Counts `len` bytes towards the length of the file, which positions don't take account of.
+    pub(crate) const fn reserve(&mut self, len: u64) {
+        self.reserved += len;
+    }
+
+    /// About how much memory it takes.
+    pub(crate) const fn held(&self) -> usize {
+        self.cues.len() * mem::size_of::<Cue>() + self.clusters.len() * mem::size_of::<u64>()
+    }
+
     /// Lets the open Cluster take no more blocks. Returns the size to put in it, if there was one.
     pub(crate) fn close(&mut self) -> Option<u64> {
         let closed = self.open.take()?;
@@ -173,7 +188,7 @@ impl Layout {
 
     /// Checks that an element of `len` bytes can come next.
     pub(crate) fn check_len(&self, id: Id, len: u64) -> Result<(), WriteError> {
-        if len > Self::MAX_FILE.saturating_sub(self.position) {
+        if len > Self::MAX_FILE.saturating_sub(self.position + self.reserved) {
             return Err(WriteError::TooLarge(id));
         }
         Ok(())

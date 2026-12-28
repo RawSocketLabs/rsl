@@ -37,11 +37,12 @@
 //!
 //! # Writing
 //!
-//! A [`Writer`] makes a new file from elements of others: some tracks, part of the time, or all of
-//! it with a new index. Blocks go in as they are stored, at the times given for them.
+//! An [`Index`] works out a new file from elements of another: some tracks, or all of it with a new
+//! index. Blocks go in as they are stored, at the times given for them. The [`Plan`] it makes says which
+//! bytes are new and which to copy, so no frame is ever read to make it.
 //!
 //! ```
-//! use media_matroska::{Entry, Finished, Event, Preface, Target, Writer};
+//! use media_matroska::{Entry, Event, Index, Preface};
 //!
 //! /// Copies one track, given a whole file and what was read from it.
 //! fn only(track: u32, file: &[u8], events: &[Event]) -> Result<Vec<u8>, Box<dyn std::error::Error>> {
@@ -60,20 +61,21 @@
 //!     }
 //!     let preface = Preface::copied(header.ok_or("no header")?, info.ok_or("no info")?, "only 1.0")?;
 //!     let entry = Entry::copied(entry.ok_or("no such track")?)?;
-//!     let mut writer = Writer::new(Target::File, &preface, &[entry])?;
+//!     let mut index = Index::new(preface.unlinked(), vec![entry])?;
 //!     for event in events {
 //!         if let Event::Block(block) = event {
 //!             if let (true, Some(pts)) = (block.track == track, block.pts) {
-//!                 writer.copy(0, pts, block, bytes(&block.element))?;
+//!                 index.add(0, pts, block)?;
 //!             }
 //!         }
 //!     }
-//!     let mut out = writer.take();
-//!     let Finished { bytes, patches } = writer.finish();
-//!     out.extend(bytes);
-//!     for patch in patches {
-//!         let at = patch.at as usize;
-//!         out[at..at + patch.bytes.len()].copy_from_slice(&patch.bytes);
+//!     let plan = index.finish();
+//!     let (mut out, mut new) = (Vec::new(), &plan.bytes[..]);
+//!     for piece in &plan.pieces {
+//!         let (first, rest) = new.split_at(piece.new);
+//!         out.extend(first);
+//!         out.extend(&file[piece.source.start as usize..piece.source.end as usize]);
+//!         new = rest;
 //!     }
 //!     Ok(out)
 //! }
@@ -108,13 +110,14 @@
 //! # assert_eq!(blocks, [(0, Some(1_007_000_000))]);
 //! ```
 //!
-//! The `copy` example copies whole files, the rest of what is in them included, and works on ones
-//! too large for memory.
+//! A [`Writer`] does the same a block at a time, for a file whose end is not known yet or that comes from
+//! several others. It is given the blocks' bytes, and its index goes last. The `copy` example uses it to copy
+//! whole files, the rest of what is in them included, and works on ones too large for memory.
 //!
 //! # Limits
 //!
 //! - `CRC-32` elements are reported but not checked or written, and Cues are reported but not read.
-//! - A [`Writer`] takes blocks only as another Matroska file has them, on the same
+//! - An [`Index`] and a [`Writer`] take blocks only as another Matroska file has them, on the same
 //!   [`timestamp_scale`](Info::timestamp_scale).
 //! - Text that is not UTF-8 has the bad bytes replaced by U+FFFD.
 //! - EBML is read by hand instead of with `bitsandbytes`: an element is two integers of varying
@@ -130,6 +133,7 @@ mod block;
 mod ebml;
 mod encode;
 mod error;
+mod index;
 mod info;
 mod layout;
 mod listed;
@@ -143,7 +147,9 @@ mod writer;
 pub use block::Block;
 pub use ebml::{Element, Id};
 pub use error::{Error, ErrorKind, WriteError};
+pub use index::{Index, Plan};
 pub use info::{Header, Info, Segment};
+pub use pieces::Piece;
 pub use preface::{Entry, Preface};
 pub use reader::{Event, Reader, Step};
 pub use track::{Audio, Kind, Language, Track, Video};

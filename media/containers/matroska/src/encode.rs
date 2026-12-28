@@ -16,7 +16,7 @@ impl Elements {
 
     /// The children of `parent` as they are, without filler, a checksum that would no longer hold,
     /// and those that `dropped` picks.
-    pub(crate) fn kept(parent: &Field<'_>, dropped: fn(Id) -> bool) -> Result<Self, Error> {
+    pub(crate) fn kept(parent: &Field<'_>, dropped: impl Fn(Id) -> bool) -> Result<Self, Error> {
         let mut kept = Self::new();
         for child in parent.children() {
             let child = child?;

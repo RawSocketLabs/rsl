@@ -3,7 +3,7 @@
 use std::ops::Range;
 
 use media_matroska::{
-    Block, Element, Entry, Event, Finished, Id, Preface, Target, Track, WriteError, Writer,
+    Block, Element, Entry, Event, Finished, Id, Info, Preface, Target, Track, WriteError, Writer,
 };
 use media_types::Discard;
 use proptest::collection::vec;
@@ -13,16 +13,16 @@ use crate::build::*;
 use crate::hostile::{detoured, varied};
 use crate::read::{Driver, Pick, Read};
 
-const MS: i64 = 1_000_000;
+pub(crate) const MS: i64 = 1_000_000;
 
 /// The bytes of `file` in `range`.
-fn slice(file: &[u8], range: Range<u64>) -> &[u8] {
+pub(crate) fn slice(file: &[u8], range: Range<u64>) -> &[u8] {
     let index = |at| usize::try_from(at).unwrap();
     &file[index(range.start)..index(range.end)]
 }
 
-/// A writer that starts like `file`, and the blocks and other elements to give it.
-fn start(file: &[u8], target: Target) -> Result<(Writer, Vec<Event>), WriteError> {
+/// What a copy of `file` starts with, and the blocks and other elements that come after.
+pub(crate) fn front(file: &[u8]) -> Result<(Preface, Vec<Entry>, Vec<Event>), WriteError> {
     let events = Read::with(file, Driver::Mapped).events;
     let bytes = |element: &Element| slice(file, element.range());
     let (mut header, mut info, mut entries) = (&[][..], &[][..], Vec::new());
@@ -34,8 +34,13 @@ fn start(file: &[u8], target: Target) -> Result<(Writer, Vec<Event>), WriteError
             _ => {}
         }
     }
-    let writer = Writer::new(target, &Preface::copied(header, info, "test 1")?, &entries)?;
-    Ok((writer, events))
+    Ok((Preface::copied(header, info, "test 1")?, entries, events))
+}
+
+/// A writer that starts like `file`, and the blocks and other elements to give it.
+fn start(file: &[u8], target: Target) -> Result<(Writer, Vec<Event>), WriteError> {
+    let (preface, entries, events) = front(file)?;
+    Ok((Writer::new(target, &preface, &entries)?, events))
 }
 
 /// The output of a finished writer, given what it wrote before.
@@ -52,7 +57,7 @@ fn finish(mut out: Bytes, writer: Writer) -> Bytes {
 }
 
 /// Copies all of `file` that can be, with every time moved by `shift` nanoseconds.
-fn copy(file: &[u8], target: Target, shift: i64) -> Result<Bytes, WriteError> {
+pub(crate) fn copy(file: &[u8], target: Target, shift: i64) -> Result<Bytes, WriteError> {
     let (mut writer, events) = start(file, target)?;
     let mut out = writer.take();
     for event in &events {
@@ -76,16 +81,16 @@ fn copy(file: &[u8], target: Target, shift: i64) -> Result<Bytes, WriteError> {
 
 /// Everything a copy has to keep.
 #[derive(Debug, PartialEq)]
-struct Facts {
+pub(crate) struct Facts {
     doc_type: String,
     info: (u32, Option<String>, Vec<Bytes>),
     tracks: Vec<(Track, Vec<Bytes>)>,
-    blocks: Vec<BlockFacts>,
-    passed: Vec<Bytes>,
+    pub(crate) blocks: Vec<BlockFacts>,
+    pub(crate) passed: Vec<Bytes>,
 }
 
 #[derive(Debug, PartialEq)]
-struct BlockFacts {
+pub(crate) struct BlockFacts {
     track: u32,
     pts: Option<i64>,
     duration: Option<u64>,
@@ -98,7 +103,18 @@ struct BlockFacts {
 }
 
 impl Facts {
-    fn of(file: &[u8], events: &[Event]) -> Self {
+    /// Its ticks, title, duration and how many elements Info has besides.
+    pub(crate) fn info_of(info: &Info) -> (u32, Option<String>, Option<f64>, usize) {
+        let other = info.other.iter().filter(|other| other.id != Id::VOID);
+        (
+            info.timestamp_scale,
+            info.title.clone(),
+            info.duration,
+            other.count(),
+        )
+    }
+
+    pub(crate) fn of(file: &[u8], events: &[Event]) -> Self {
         // A copy leaves out filler and checksums.
         let bytes = |elements: &[Element]| -> Vec<Bytes> {
             let kept = elements
@@ -170,14 +186,14 @@ fn frames(file: &[u8], block: &Block) -> Vec<(Option<i64>, Bytes)> {
 /// An element read without the crate's help, so that a mistake in how it reads and writes can't
 /// hide itself.
 #[derive(Clone, Debug)]
-struct Node {
-    id: u32,
+pub(crate) struct Node {
+    pub(crate) id: u32,
 
     /// Offset from the start of what the outermost call was given.
-    at: usize,
+    pub(crate) at: usize,
 
     /// Where its contents are.
-    body: Range<usize>,
+    pub(crate) body: Range<usize>,
 }
 
 impl Node {
@@ -206,12 +222,12 @@ impl Node {
         nodes
     }
 
-    fn children(&self, file: &[u8]) -> Vec<Self> {
+    pub(crate) fn children(&self, file: &[u8]) -> Vec<Self> {
         Self::list(file, self.body.clone())
     }
 
     /// The value of its only child that is an `id`, as an unsigned integer.
-    fn value(&self, file: &[u8], id: Id) -> Option<u64> {
+    pub(crate) fn value(&self, file: &[u8], id: Id) -> Option<u64> {
         let children = self.children(file);
         let mut found = children.iter().filter(|child| child.id == id.get());
         let child = found.next()?;
@@ -223,13 +239,13 @@ impl Node {
         )
     }
 
-    fn is(&self, id: Id) -> bool {
+    pub(crate) fn is(&self, id: Id) -> bool {
         self.id == id.get()
     }
 }
 
 /// The Segment of a finished file and what is in it.
-fn segment(file: &[u8]) -> (Node, Vec<Node>) {
+pub(crate) fn segment(file: &[u8]) -> (Node, Vec<Node>) {
     let top = Node::list(file, 0..file.len());
     assert_eq!(top.len(), 2, "a header and a Segment");
     let children = top[1].children(file);
@@ -237,7 +253,7 @@ fn segment(file: &[u8]) -> (Node, Vec<Node>) {
 }
 
 /// A source with every kind of thing in it that can be copied.
-fn rich() -> Bytes {
+pub(crate) fn rich() -> Bytes {
     let unknown = [0x42, 0x99, 0x81, 7];
     let header = el(
         Id::EBML,
@@ -344,27 +360,23 @@ fn copying_again_changes_nothing() {
 }
 
 /// RFC 9559 section 6.3: the lists name every element beside them but the first list, and the
-/// second one names Clusters only.
-#[test]
-fn seek_heads_list_everything() {
-    let made = copy(&rich(), Target::File, 0).unwrap();
-    let (segment, children) = segment(&made);
+/// second one names Clusters only. Returns what comes after the first and its filler.
+pub(crate) fn listed(made: &[u8]) -> Vec<Node> {
+    let (segment, children) = segment(made);
     let entries = |seek_head: &Node| -> Vec<(u32, usize)> {
-        let seeks = seek_head.children(&made);
+        let seeks = seek_head.children(made);
         let entry = |seek: &Node| {
             assert!(seek.is(Id::SEEK));
-            let id = seek.value(&made, Id::SEEK_ID).unwrap();
-            let position = seek.value(&made, Id::SEEK_POSITION).unwrap();
+            let id = seek.value(made, Id::SEEK_ID).unwrap();
+            let position = seek.value(made, Id::SEEK_POSITION).unwrap();
             let at = segment.body.start + usize::try_from(position).unwrap();
             (u32::try_from(id).unwrap(), at)
         };
         seeks.iter().map(entry).collect()
     };
-    let heads: Vec<_> = children
-        .iter()
-        .filter(|child| child.is(Id::SEEK_HEAD))
-        .collect();
-    assert_eq!((heads.len(), heads[0].at), (2, segment.body.start));
+    let is_list = |child: &&Node| child.is(Id::SEEK_HEAD);
+    let heads: Vec<_> = children.iter().filter(is_list).collect();
+    assert_eq!(heads[0].at, segment.body.start);
     assert!(children[1].is(Id::VOID), "room to add to the list");
     let expected = |clusters: bool| -> Vec<(u32, usize)> {
         let others = children[2..].iter();
@@ -372,13 +384,22 @@ fn seek_heads_list_everything() {
         listed.map(|child| (child.id, child.at)).collect()
     };
     assert_eq!(entries(heads[0]), expected(false));
-    assert_eq!(entries(heads[1]), expected(true));
-    assert_eq!(expected(true).len(), 2);
+    let in_second = heads.get(1).map(|&head| entries(head));
+    assert_eq!(in_second.unwrap_or_default(), expected(true));
+    children[2..].to_vec()
+}
+
+#[test]
+fn seek_heads_list_everything() {
+    let made = copy(&rich(), Target::File, 0).unwrap();
+    let after = listed(&made);
+    let clusters = after.iter().filter(|child| child.is(Id::CLUSTER));
+    assert_eq!(clusters.count(), 2);
 }
 
 /// Where each index entry points: its track number, time in ticks and duration, checked against
 /// the block that is there.
-fn cues(file: &[u8]) -> Vec<(u64, u64, Option<u64>)> {
+pub(crate) fn cues(file: &[u8]) -> Vec<(u64, u64, Option<u64>)> {
     let (segment, children) = segment(file);
     let Some(cues) = children.iter().find(|child| child.is(Id::CUES)) else {
         return Vec::new();
@@ -424,7 +445,7 @@ fn cues(file: &[u8]) -> Vec<(u64, u64, Option<u64>)> {
 
 /// A file with tracks of these types, numbered from 1, and `SimpleBlock`s given as track, time in
 /// milliseconds, and whether it is a keyframe.
-fn film(types: &[u64], blocks: &[(u8, i64, bool)]) -> Bytes {
+pub(crate) fn film(types: &[u64], blocks: &[(u8, i64, bool)]) -> Bytes {
     let entries = (1..).zip(types).map(|(number, &kind)| {
         let fields = bytes![
             uint(Id::TRACK_NUMBER, number),
@@ -449,7 +470,7 @@ fn film(types: &[u64], blocks: &[(u8, i64, bool)]) -> Bytes {
 }
 
 /// The times in ticks of each Cluster and how many blocks it has.
-fn clusters(file: &[u8]) -> Vec<(u64, usize)> {
+pub(crate) fn clusters(file: &[u8]) -> Vec<(u64, usize)> {
     let (_, children) = segment(file);
     let clusters = children.iter().filter(|child| child.is(Id::CLUSTER));
     clusters
