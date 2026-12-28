@@ -228,6 +228,16 @@ fn pictures_that_need_the_group_before() {
     assert_eq!(before.range, (0, 600));
 }
 
+/// The last picture may say that it lasts no time. It is still what a cut from there on shows.
+#[test]
+fn a_last_picture_that_lasts_no_time() {
+    let puts = [Put::key(1, 0, 0), Put::other(1, 100, 1).lasts(0)];
+    let made = made(&[video()], &puts, 100, None);
+    assert_eq!(names(&made, 1), [0, 1]);
+    assert_eq!(made.range, (0, 100));
+    assert_eq!(made.caveats, [wider(100, 0)]);
+}
+
 /// A picture may need any that is stored before it, and then all in between are taken too, so that none is
 /// missing before the end.
 #[test]

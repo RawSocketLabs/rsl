@@ -395,12 +395,13 @@ impl Lane {
         begun.max_by_key(|(_, shown)| shown.from).map(|(at, _)| at)
     }
 
-    /// The same of a picture that is still on. The last one is over when it says so; any other stays until
-    /// the next.
+    /// The same of a picture that is still on. The last one is over when it says so, but is on when it starts
+    /// however short it is. Any other stays until the next.
     fn picture_at(&self, time: i64) -> Option<usize> {
         let at = self.latest_by(time)?;
         let is_last = || self.blocks.iter().all(|shown| shown.from <= time);
-        let is_on = self.blocks[at].to > time || !is_last();
+        let shown = &self.blocks[at];
+        let is_on = shown.to > time || shown.from == time || !is_last();
         (is_on && time < self.window.end).then_some(at)
     }
 
