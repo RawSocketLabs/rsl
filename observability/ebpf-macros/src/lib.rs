@@ -368,8 +368,8 @@ families! {
     cgroup_egress => family("cgroup_skb/egress", "CgroupEgress").without("read the packet through it").decides("ctx.pass()");
 
     /// Choose the socket for a packet in a group that shares a port with
-    /// `SO_REUSEPORT`. Return a `Verdict<ReusePort>`. Selecting a socket needs a
-    /// kernel helper that has no wrapper yet, so this can only accept or refuse.
+    /// `SO_REUSEPORT`. Return a `Verdict<ReusePort>`. Take the socket from a
+    /// `ReusePortSockets` map with `select`.
     sk_reuseport => family("sk_reuseport", "ReusePort").without("read the packet through it").decides("ctx.pass()");
 
     /// Like [`macro@sk_reuseport`], and also choose a new listener for the
@@ -385,17 +385,17 @@ families! {
     sk_skb_stream_verdict => family("sk_skb/stream_verdict", "SocketReceive").without("read the packet through it").decides("ctx.pass()");
 
     /// Decide on data that a socket receives, without a parser. Return a
-    /// `Verdict<SocketReceive>`. Redirecting it needs a kernel helper that has no
-    /// wrapper yet.
+    /// `Verdict<SocketReceive>`. `redirect` of a `SocketMap` or `SocketHash` sends
+    /// it to another socket.
     sk_skb_verdict => family("sk_skb/verdict", "SocketReceive").without("read the packet through it").decides("ctx.pass()");
 
     /// Decide on data that a socket sends. Return a `Verdict<SocketSend>`.
-    /// Redirecting it needs a kernel helper that has no wrapper yet.
+    /// `redirect` of a `SocketMap` or `SocketHash` sends it to another socket.
     sk_msg => family("sk_msg", "SocketSend").without("read the packet through it").decides("ctx.pass()");
 
     /// Choose the socket for a new connection or datagram in a network namespace.
-    /// Return a `Verdict<SocketLookup>`. Selecting a socket needs a kernel helper
-    /// that has no wrapper yet, so this can only accept or refuse.
+    /// Return a `Verdict<SocketLookup>`. Take the socket from a `SocketMap` or
+    /// `SocketHash` with `select`, or find one and `assign` it.
     sk_lookup => family("sk_lookup", "SocketLookup").without("read the packet through it").decides("ctx.pass()");
 
     /// Parse packet headers for a network namespace. Store the result through
