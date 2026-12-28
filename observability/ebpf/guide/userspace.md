@@ -152,6 +152,12 @@ defines its own counter, checks the note and uses the unsafe
 guarantees the documented lifetime and asynchronous-update contract,
 including any links kept alive by pins.
 
+Linux looks for the semaphore by its place in the file. If two writable
+segments of the program map the same page of the file, Linux takes the first,
+and changes a word there that is not the semaphore. A linker can lay out a
+static program like that. So align the semaphore's section to the largest page
+size, as the guest provider does.
+
 If the second attachment fails, the group releases the first link and
 any program newly verified by `install`. A caller using `attach` keeps
 its previously loaded program. Attachment is sequential, so earlier sites

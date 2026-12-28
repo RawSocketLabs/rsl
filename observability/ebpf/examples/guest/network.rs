@@ -566,7 +566,12 @@ pub(super) fn routing(kind: u16, flags: i32, body: &[u8]) -> io::Result<()> {
 
 /// Send one request to a part of the kernel and wait for its answer.
 pub(super) fn ask(part: i32, kind: u16, flags: i32, body: &[u8]) -> io::Result<()> {
-    let flags = libc::NLM_F_REQUEST | libc::NLM_F_ACK | flags;
+    exchange(part, &message(kind, libc::NLM_F_ACK | flags, body))
+}
+
+/// A netlink message, which fills a multiple of four bytes.
+pub(super) fn message(kind: u16, flags: i32, body: &[u8]) -> Vec<u8> {
+    let flags = libc::NLM_F_REQUEST | flags;
     let mut message = u32::try_from(body.len() + 16)
         .expect("short message")
         .to_ne_bytes()
@@ -575,7 +580,12 @@ pub(super) fn ask(part: i32, kind: u16, flags: i32, body: &[u8]) -> io::Result<(
     message.extend(u16::try_from(flags).expect("low bits").to_ne_bytes());
     message.extend([0; 8]);
     message.extend(body);
+    message.resize(message.len().next_multiple_of(4), 0);
+    message
+}
 
+/// Send messages to a part of the kernel and wait for the first answer.
+pub(super) fn exchange(part: i32, message: &[u8]) -> io::Result<()> {
     let mut reply = [0u8; 1024];
 
     // SAFETY: Both buffers are live and their exact sizes are passed.

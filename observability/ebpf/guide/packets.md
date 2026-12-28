@@ -332,6 +332,29 @@ independently from the device's sysfs statistics. This checks the
 [driver's XDP path](https://github.com/torvalds/linux/blob/v7.3/drivers/net/tun.c#L1626-L1665).
 Physical NIC support and throughput still require a device-specific test.
 
+## Check drivers of network cards
+
+QEMU emulates network cards whose Linux drivers run XDP programs. This guest
+connects four of them to a wire of their own, which reaches no other network:
+
+```console
+uv run --no-project python observability/ebpf/guest.py --drivers
+```
+
+One [program](../examples/latency/kernel/src/bin/drivers.rs) does what each
+frame orders. The [test](../examples/guest/drivers.rs) then checks where the
+frame went:
+
+| Driver | Pass, drop, transmit and redirect | `AF_XDP` | 8,000 bytes with `xdp(frags)` |
+|---|---|---|---|
+| `igb` | Yes | Without a copy | Not tried |
+| `vmxnet3` | Yes | With a copy only | Not tried |
+| `virtio_net` | Yes | Without a copy on x86-64, with a copy on arm64 | Yes |
+
+Some drivers send redirected frames only if the target card has an XDP program
+too, so attach one that passes everything. Attaching can restart a card, which
+then loses frames for a moment. Real cards and other drivers are not tested.
+
 ## Run in the network card
 
 A few network cards run XDP programs and `tc` classifiers themselves, before

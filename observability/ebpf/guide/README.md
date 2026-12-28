@@ -123,7 +123,7 @@ to [your first observer](first-program.md).
 | Kernel functions for packet queues, TCP, io_uring and input devices | `uv run --no-project python observability/ebpf/guest.py --extensions` |
 | Functions of kernel modules, for connections, tunnels and TCP | `uv run --no-project python observability/ebpf/guest.py --module-functions` |
 | Programs and maps in a network card | `uv run --no-project python observability/ebpf/guest.py --offload` |
-| Driver-mode XDP | [Run the TAP test](packets.md#check-driver-mode) |
+| Driver-mode XDP | `uv run --no-project python observability/ebpf/guest.py --drivers`, or [the TAP test](packets.md#check-driver-mode) |
 | Event accounting | `uv run --no-project python observability/ebpf/guest.py --observer-only` |
 | Verifier, loading, pinning or restart behavior | [Full guest tests](../README.md#linux-integration-tests) |
 | Work per event | [Host and guest benchmarks](../benches/README.md) |

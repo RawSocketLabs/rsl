@@ -9,6 +9,7 @@ use std::num::NonZeroU32;
 use std::os::fd::{AsFd, AsRawFd, OwnedFd};
 use std::os::unix::fs::MetadataExt;
 use std::path::Path;
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::thread::sleep;
 use std::time::{Duration, Instant};
 
@@ -578,7 +579,7 @@ fn targets(app: &mut App, loopback: NonZeroU32) -> Result<()> {
     assert_ne!(ports.get(1)?.1, 0);
     assert_eq!(by_interface.get(1000)?, (two.get(), 0));
     assert_eq!(workers.get(1)?.0, 64);
-    let mut receiver = Receiver::open(loopback)?;
+    let mut receiver = Receiver::open(loopback, libc::XDP_COPY)?;
     receivers.insert(&0, &receiver.socket, Update::Any)?;
 
     // XDP_TX.
@@ -612,8 +613,8 @@ fn targets(app: &mut App, loopback: NonZeroU32) -> Result<()> {
 }
 
 /// An `AF_XDP` socket with room for a few frames.
-struct Receiver {
-    socket: OwnedFd,
+pub(super) struct Receiver {
+    pub(super) socket: OwnedFd,
     frames: Shared,
     ring: Shared,
     offsets: libc::xdp_ring_offset,
@@ -674,7 +675,9 @@ const FRAME: u32 = 4096;
 const FRAMES: u32 = 4;
 
 impl Receiver {
-    fn open(interface: NonZeroU32) -> Result<Self> {
+    /// Receive from the first queue of an interface. `mode` says whether the
+    /// driver writes into the socket's memory or Linux copies.
+    pub(super) fn open(interface: NonZeroU32, mode: u16) -> Result<Self> {
         // SAFETY: Each call gets live values of the sizes that are passed.
         unsafe {
             let socket = check(libc::socket(libc::AF_XDP, libc::SOCK_RAW, 0))?;
@@ -728,7 +731,7 @@ impl Receiver {
             let ring = Shared::new(Some((&socket, libc::XDP_PGOFF_RX_RING)), 4096)?;
             let mut address: libc::sockaddr_xdp = std::mem::zeroed();
             address.sxdp_family = libc::sa_family_t::try_from(libc::AF_XDP)?;
-            address.sxdp_flags = libc::XDP_COPY;
+            address.sxdp_flags = mode;
             address.sxdp_ifindex = interface.get();
             let size = libc::socklen_t::try_from(size_of_val(&address))?;
             if libc::bind(fd, (&raw const address).cast(), size) != 0 {
@@ -744,13 +747,14 @@ impl Receiver {
     }
 
     /// Take a frame out of the ring.
-    fn next(&mut self) -> Option<Vec<u8>> {
+    pub(super) fn next(&mut self) -> Option<Vec<u8>> {
         // SAFETY: Linux writes a descriptor before it moves the producer
-        // number, x86 keeps that order, and each stays inside its mapping.
+        // number, which this reads first, and each stays inside its mapping.
         unsafe {
             let consumer = self.ring.at::<u32>(self.offsets.consumer);
             let position = consumer.read_volatile();
-            if self.ring.at::<u32>(self.offsets.producer).read_volatile() == position {
+            let producer = AtomicU32::from_ptr(self.ring.at(self.offsets.producer));
+            if producer.load(Ordering::Acquire) == position {
                 return None;
             }
             let index = u64::from(position % FRAMES);
@@ -761,7 +765,7 @@ impl Receiver {
             let bytes = (0..u64::from(frame.len))
                 .map(|offset| self.frames.at::<u8>(frame.addr + offset).read())
                 .collect();
-            consumer.write_volatile(position + 1);
+            AtomicU32::from_ptr(consumer).store(position + 1, Ordering::Release);
             Some(bytes)
         }
     }

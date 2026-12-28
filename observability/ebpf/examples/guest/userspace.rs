@@ -70,7 +70,8 @@ macro_rules! native {
 
 // Define the complete provider here so that the example needs neither
 // systemtap headers nor an additional runtime. Keep both instructions in
-// one exported function to give the notes a stable order in a PIE.
+// one exported function to give the notes a stable order in a PIE. The counter
+// has pages of its own, so that no other segment maps its place in the file.
 core::arch::global_asm!(
     r#"
     .pushsection .stapsdt.base,"a",@progbits
@@ -79,7 +80,7 @@ core::arch::global_asm!(
     .popsection
 
     .pushsection .probes,"aw",@progbits
-    .balign 2
+    .balign 65536
     .hidden rsl_counter
     .global rsl_counter
     .type rsl_counter,@object

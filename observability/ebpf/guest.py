@@ -93,7 +93,7 @@ def build(test=None, obj=None, *, demo=None, contracts=False, machine="x86_64"):
             programs.append(("userspace.o", "userspace"))
             programs.append(("profile.o", "profile"))
             programs.append(("packets.o", "packets"))
-            programs.extend((f"{name}.o", name) for name in ("functions", "groups", "network", "helpers", "maps", "kernel", "structures", "replace", "timers", "objects", "dynptrs", "arenas", "inspect", "token", "jumps", "recent", "netlink", "trials", "signing", "offload", "raw", "kfuncs", "resources", "schedulers", "attached", "extensions", "modules"))
+            programs.extend((f"{name}.o", name) for name in ("functions", "groups", "network", "helpers", "maps", "kernel", "structures", "replace", "timers", "objects", "dynptrs", "arenas", "inspect", "token", "jumps", "recent", "netlink", "trials", "signing", "offload", "raw", "kfuncs", "resources", "schedulers", "attached", "extensions", "modules", "drivers"))
     for name, target in programs:
         cpu = ["v4"] if target == "jumps" else []
         subprocess.run([host["compile"], KERNEL_CRATE, target, NIGHTLY, "little", output, *cpu],
@@ -275,7 +275,17 @@ def packet_report(lines):
                   f"max={max(times):.2f} ns/{unit}")
 
 
-def boot(kernel, ramdisk, accel, timeout, reporter, machine="x86_64"):
+def cards():
+    """Four network cards on a wire of their own, which reaches no host."""
+    devices = ("igb", "vmxnet3", "virtio-net-pci,iommu_platform=on,disable-legacy=on", "e1000e")
+    args = []
+    for index, device in enumerate(devices):
+        args += ["-netdev", f"hubport,id=port{index},hubid=0",
+                 "-device", f"{device},netdev=port{index},romfile=,mac=02:00:00:00:01:0{index}"]
+    return args
+
+
+def boot(kernel, ramdisk, accel, timeout, reporter, machine="x86_64", devices=()):
     hardware, console, _ = MACHINES[machine]
     cpu = "host" if accel == "kvm" else "max"
     cmdline = f"console={console} quiet panic=-1 rdinit=/init RSL_EBPF_GUEST=1"
@@ -284,7 +294,7 @@ def boot(kernel, ramdisk, accel, timeout, reporter, machine="x86_64"):
     args = [
         f"qemu-system-{machine}", *hardware, "-nodefaults", "-no-user-config", "-no-reboot",
         "-accel", accel, "-cpu", cpu, "-smp", "2", "-m", "768M",
-        "-nic", "none", "-display", "none", "-serial", "stdio", "-monitor", "none",
+        *(devices or ("-nic", "none")), "-display", "none", "-serial", "stdio", "-monitor", "none",
         "-kernel", kernel, "-initrd", ramdisk,
         "-append", cmdline,
     ]
@@ -310,7 +320,7 @@ def optional_modules(args):
     """Modules of the guest's kernel that some checks need and skip without."""
     if args.test or args.observer_only or args.bench or args.packet_bench or args.check:
         return []
-    if args.demo not in (None, "functions", "network", "helpers", "maps", "kernel", "structures", "replace", "timers", "objects", "dynptrs", "arenas", "inspect", "token", "jumps", "recent", "netlink", "trials", "signing", "offload", "raw", "kfuncs", "resources", "schedulers", "attached", "extensions", "modules"):
+    if args.demo not in (None, "functions", "network", "helpers", "maps", "kernel", "structures", "replace", "timers", "objects", "dynptrs", "arenas", "inspect", "token", "jumps", "recent", "netlink", "trials", "signing", "offload", "raw", "kfuncs", "resources", "schedulers", "attached", "extensions", "modules", "drivers"):
         return []
     modules = args.modules
     names = ("drivers/media/rc/rc-loopback", "drivers/net/veth", "net/ipv4/netfilter/nf_defrag_ipv4",
@@ -322,7 +332,15 @@ def optional_modules(args):
              "net/netfilter/nf_nat", "net/netfilter/nf_flow_table", "net/ipv4/tunnel4", "net/ipv6/tunnel6",
              "net/ipv6/xfrm6_tunnel", "net/xfrm/xfrm_interface", "net/xfrm/xfrm_user",
              "crypto/crypto_null", "crypto/authenc", "net/ipv4/ip_tunnel", "net/ipv4/udp_tunnel",
-             "net/ipv6/ip6_udp_tunnel", "net/ipv4/fou", "net/ipv4/tcp_bbr", "net/ipv4/tcp_dctcp")
+             "net/ipv6/ip6_udp_tunnel", "net/ipv4/fou", "net/ipv4/tcp_bbr", "net/ipv4/tcp_dctcp",
+             "net/netfilter/nft_flow_offload", "net/netfilter/nf_flow_table_inet")
+    # Drivers of the cards that only this test and the full suite have.
+    drivers = ("net/core/failover", "drivers/net/net_failover", "drivers/net/virtio_net",
+               "drivers/ptp/ptp", "drivers/dca/dca", "drivers/i2c/algos/i2c-algo-bit",
+               "drivers/net/ethernet/intel/igb/igb", "drivers/net/ethernet/intel/e1000e/e1000e",
+               "drivers/net/vmxnet3/vmxnet3")
+    if args.demo in (None, "drivers"):
+        names += drivers
     # Fedora has these two in its package kernel-modules-internal.
     internal = ("drivers/ptp/ptp_mock", "drivers/net/netdevsim/netdevsim")
     paths = [modules / "kernel" / f"{name}.ko.xz" for name in names]
@@ -407,6 +425,8 @@ def main():
     modes.add_argument("--bench", action="store_true", help="measure 11 paired runs of 50000 calls in one guest")
     modes.add_argument("--packet-bench", action="store_true",
                        help="measure per-CPU reads and 11 pairs of 10000 loopback datagrams with and without observers")
+    modes.add_argument("--drivers", dest="demo", action="store_const", const="drivers",
+                       help="run programs in the drivers of the network cards that QEMU emulates")
     parser.add_argument("--object", type=Path, help="pass this ELF as the test's sole argument /test.o")
     parser.add_argument("--kernel", type=Path, action="append", help="repeat to test more kernels")
     parser.add_argument("--modules", type=Path, metavar="DIR",
@@ -475,7 +495,8 @@ def main():
         for kernel in kernels:
             if not kernel.is_file():
                 parser.error(f"provide --kernel PATH, missing {kernel}")
-            boot(kernel, ramdisk, args.accel, args.timeout, reporter, args.machine)
+            boot(kernel, ramdisk, args.accel, args.timeout, reporter, args.machine,
+                 cards() if "drivers.o" in files else ())
 
 
 if __name__ == "__main__":

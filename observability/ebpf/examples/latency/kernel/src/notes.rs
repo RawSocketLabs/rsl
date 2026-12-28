@@ -11,6 +11,7 @@ static LAST: HashMap<u32, u64> = HashMap::new(64);
 
 /// Count one call of the program that owns `slot` and keep a value.
 pub fn note(slot: u32, value: u64) {
-    let _ = CALLS.increment(slot);
+    // The host waits for the count, so the value comes first.
     let _ = LAST.update(&slot, &value, Update::Any);
+    let _ = CALLS.increment(slot);
 }

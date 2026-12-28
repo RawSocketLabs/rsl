@@ -285,6 +285,46 @@ fn absent(context: *const u8) -> Checked {
     Ok(())
 }
 
+/// Look for the flow of each packet that an interface receives.
+#[xdp]
+fn flowing(ctx: Context<Xdp>) -> Verdict<Xdp> {
+    // Addresses and ports of a UDP packet over IPv4 without options.
+    if ctx.read::<[u8; 2]>(12) != Some(0x0800u16.to_be_bytes()) {
+        return ctx.pass();
+    }
+    if let Some(ends) = ctx.read::<[u8; 12]>(26) {
+        each(13, find(&ctx, &ends));
+    }
+    ctx.pass()
+}
+
+#[inline(always)]
+fn find(ctx: &Context<Xdp>, ends: &[u8; 12]) -> Checked {
+    let [a, b, c, d, e, f, g, h, i, j, k, l] = *ends;
+    let mut flow = [0u32; 16];
+    flow[0] = u32::from_ne_bytes([2, 17, i, j]);
+    flow[1] = u32::from_ne_bytes([k, l, 0, 0]);
+    flow[2] = ctx.ingress_ifindex();
+    flow[4] = u32::from_ne_bytes([a, b, c, d]);
+    flow[8] = u32::from_ne_bytes([e, f, g, h]);
+    let mut error = 0;
+
+    // SAFETY: The flow and the error have the sizes that Linux takes. An entry
+    // of the table has the address of the source behind its first pointer.
+    unsafe {
+        let context = ctx.as_ptr();
+        let found = bpf_xdp_flow_lookup(context, &raw mut flow, &raw mut error, 4);
+        check!(!found.is_null());
+        check!(found.add(8).cast::<u32>().read() == flow[4]);
+
+        // The same flow with another port does not exist.
+        flow[1] = u32::from_ne_bytes([k, !l, 0, 0]);
+        let other = bpf_xdp_flow_lookup(context, &raw mut flow, &raw mut error, 4);
+        check!(other.is_null() && error == ENOENT);
+    }
+    Ok(())
+}
+
 // Tunnels in UDP packets, and interfaces for IPsec.
 
 unsafe extern "C" {

@@ -271,6 +271,12 @@ class BootTests(unittest.TestCase):
         self.assertIn("-no-user-config", command)
         self.assertTrue({"-virtfs", "-fsdev", "-drive", "-hda"}.isdisjoint(command))
 
+    def test_the_emulated_cards_reach_no_host(self):
+        args = guest.cards()
+        wires = [args[at + 1] for at, word in enumerate(args) if word == "-netdev"]
+        self.assertEqual(len(wires), 4)
+        self.assertTrue(all(wire.startswith("hubport,") for wire in wires))
+
     def test_the_machine_selects_the_emulator_and_console(self):
         result = subprocess.CompletedProcess([], 0, stdout=b"RSL_EBPF_PASS\n")
         with mock.patch.object(guest.subprocess, "run", return_value=result) as run, \

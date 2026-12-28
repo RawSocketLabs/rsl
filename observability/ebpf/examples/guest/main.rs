@@ -10,9 +10,13 @@ mod attached;
 mod batches;
 mod contracts;
 #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
+mod drivers;
+#[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
 mod dynptrs;
 #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
 mod extensions;
+#[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
+mod flows;
 #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
 mod functions;
 #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
@@ -186,6 +190,7 @@ fn run() -> Result<()> {
         ("/attached.o", attached::run),
         ("/extensions.o", extensions::run),
         ("/modules.o", modules::run),
+        ("/drivers.o", drivers::run),
     ] {
         if Path::new(object).try_exists()? {
             run()?;

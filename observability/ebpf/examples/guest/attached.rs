@@ -7,6 +7,7 @@ use std::io::{self, Read, Write};
 use std::net::{Ipv4Addr, TcpListener, TcpStream, UdpSocket};
 use std::num::NonZeroU32;
 use std::os::fd::{AsFd, AsRawFd, FromRawFd, OwnedFd};
+use std::os::unix::fs::MetadataExt;
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::Path;
 use std::time::Duration;
@@ -114,7 +115,13 @@ fn files(app: &mut App, btf: &Btf<'_>) -> Result<()> {
 }
 
 fn functions(app: &mut App, btf: &Btf<'_>) -> Result<()> {
+    // A cgroup without tasks has no numbers of its own.
+    let empty = Path::new("/sys/fs/cgroup/empty");
+    fs::create_dir(empty)?;
+    let stale: Array<u64> = take(&mut app.object, "STALE")?;
+    stale.set(0, &fs::metadata(empty)?.ino())?;
     let links = [
+        app.install(Hook::Function("bpf_rstat_flush", btf), "collects")?,
         app.install(Hook::Function(TEST, btf), "both")?,
         app.install(Hook::KProbes(&[TEST]), "probes")?,
         app.install(Hook::Function(TEST, btf), "refresh")?,
@@ -124,6 +131,8 @@ fn functions(app: &mut App, btf: &Btf<'_>) -> Result<()> {
     app.noted("both", 3, 1, 41)?;
     app.noted("probes", 4, 1, 50)?;
     app.passed("refresh", 7, 1)?;
+    app.noted("collects", 20, 1, 1)?;
+    fs::remove_dir(empty)?;
 
     let link = app.install(Hook::BtfTracePoint("bpf_trigger_tp", btf), "fired")?;
     call(app, "fires")?;
@@ -326,7 +335,7 @@ fn protection(app: &mut App, loopback: NonZeroU32) -> Result<()> {
 }
 
 /// Sum of an IPv4 header whose own sum is zero.
-fn checksum(header: &[u8]) -> u16 {
+pub(super) fn checksum(header: &[u8]) -> u16 {
     let words = header.chunks_exact(2);
     let sum: u32 = words
         .map(|word| u32::from(u16::from_be_bytes([word[0], word[1]])))

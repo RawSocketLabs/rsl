@@ -224,10 +224,24 @@ fn fired(_ctx: Context<BtfTracePoint>, number: i32) {
     note(6, number.cast_unsigned().into());
 }
 
-/// Bring the numbers of the task's cgroup up to date.
+/// The cgroup whose numbers `refresh` brings up to date.
+#[map]
+static STALE: Array<u64> = Array::new(1);
+
+/// Say that a cgroup has new numbers, and make Linux collect them. Linux
+/// calls `bpf_rstat_flush` for each cgroup that has some.
 #[fentry(bpf_fentry_test1, sleepable)]
 fn refresh() {
     done(7, refreshed());
+}
+
+/// Linux collects the numbers of one cgroup from one CPU.
+#[fentry(bpf_rstat_flush)]
+fn collects(group: KernelPtr<u8>, _above: KernelPtr<u8>, cpu: i32) {
+    let node = KernelPtr::<u8>::from_address(group.load(field!(cgroup.kn: u64)));
+    if STALE.get(0) == Some(node.load(field!(kernfs_node.id: u64))) {
+        note(20, u64::from(cpu.cast_unsigned()));
+    }
 }
 
 #[inline(always)]
@@ -235,11 +249,15 @@ fn refreshed() -> Checked {
     // SAFETY: The helper has no arguments, and the current task's group stays
     // while the task runs in it.
     unsafe {
-        let group = some!(rsl_ebpf::producer::Cgroup::from_id(
-            raw::get_current_cgroup_id()
-        ));
+        let group = some!(rsl_ebpf::producer::Cgroup::from_id(some!(STALE.get(0))));
         let state = group.pointer().address() as Any;
-        css_rstat_updated(state, raw::get_smp_processor_id().cast_signed());
+
+        // Only the update of CPU 1 gives the flush after it something to do.
+        css_rstat_flush(state);
+        css_rstat_updated(state, -1);
+        css_rstat_flush(state);
+        css_rstat_updated(state, 1);
+        css_rstat_flush(state);
         css_rstat_flush(state);
     }
     Ok(())

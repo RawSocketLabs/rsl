@@ -9,11 +9,11 @@ use rsl_ebpf::globals::Globals;
 use rsl_ebpf::image::Image;
 use rsl_ebpf::loader::ModuleTypes;
 
-use super::Result;
 use super::extensions::often;
 use super::helpers::App;
 use super::packets::{enable, synthetic};
 use super::structures::{attach, connect, window};
+use super::{Result, flows};
 
 /// The modules whose functions the object calls.
 const MODULES: [&str; 7] = [
@@ -58,6 +58,7 @@ pub(super) fn run() -> Result<()> {
         app.program(name)?.test_run(&synthetic(), &mut [0; 128])?;
         app.passed(name, slot, 1)?;
     }
+    flows::found(&mut app)?;
     enable(c"lo")?;
     bbr(&mut app, &btf)?;
     dctcp(&mut app, &btf)
