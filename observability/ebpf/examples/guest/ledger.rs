@@ -10,17 +10,15 @@ use rsl_ebpf::uapi::{AttachType, Command, LinkType, MapType, ProgramType};
 
 use crate::Result;
 
-/// Entries that name no feature: placeholders, counts, retired kinds
+/// Entries that name no feature: placeholders, second names
 /// and the flag that adds common attributes to a command.
-const IGNORED: [&str; 10] = [
+const IGNORED: [&str; 8] = [
     "BPF_FUNC_unspec",
     "BPF_COMMON_ATTRS",
     "BPF_PROG_TYPE_UNSPEC",
     "BPF_MAP_TYPE_UNSPEC",
     "BPF_LINK_TYPE_UNSPEC",
-    "BPF_MAP_TYPE_CGROUP_STORAGE",
     "BPF_MAP_TYPE_CGROUP_STORAGE_DEPRECATED",
-    "BPF_MAP_TYPE_PERCPU_CGROUP_STORAGE",
     "BPF_MAP_TYPE_PERCPU_CGROUP_STORAGE_DEPRECATED",
     "BPF_PROG_RUN",
 ];

@@ -23,6 +23,7 @@ use rsl_ebpf::loader::{
 use rsl_ebpf::maps::Layout;
 use rsl_ebpf::maps::Prefix;
 use rsl_ebpf::program::{Counter, Hook, Link, XdpMode};
+use rsl_ebpf::uapi::MapType;
 
 use super::Result;
 use super::batches;
@@ -408,6 +409,13 @@ fn storages(app: &mut App) -> Result<()> {
 
 fn groups(app: &mut App, loopback: NonZeroU32) -> Result<()> {
     let members: Descriptors<u32> = take(&mut app.object, "MEMBERS")?;
+    for (name, kind) in [
+        ("CREATED", MapType::AttachedStorage),
+        ("CREATED_SPLIT", MapType::PerCpuAttachedStorage),
+    ] {
+        let map = app.object.map(name).ok_or("missing map")?;
+        assert_eq!(map.spec().layout.kind, kind.number());
+    }
     let created: HashMap<u64, u64> = take(&mut app.object, "CREATED")?;
     let split: PerCpuHashMap<u64, u64> = take(&mut app.object, "CREATED_SPLIT")?;
     member(|group| {

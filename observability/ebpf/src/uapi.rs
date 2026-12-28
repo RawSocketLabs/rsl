@@ -155,8 +155,8 @@ numbers! {
 }
 
 numbers! {
-    /// Kinds of map, `enum bpf_map_type`. Two retired cgroup storage
-    /// kinds keep their numbers.
+    /// Kinds of map, `enum bpf_map_type`. Linux has deprecated
+    /// `AttachedStorage` and `PerCpuAttachedStorage` in favor of `CgrpStorage`.
     MapType {
         Hash = 1 BPF_MAP_TYPE_HASH,
         Array = 2 BPF_MAP_TYPE_ARRAY,
@@ -176,7 +176,9 @@ numbers! {
         CpuMap = 16 BPF_MAP_TYPE_CPUMAP,
         XskMap = 17 BPF_MAP_TYPE_XSKMAP,
         SockHash = 18 BPF_MAP_TYPE_SOCKHASH,
+        AttachedStorage = 19 BPF_MAP_TYPE_CGROUP_STORAGE,
         ReusePortSockarray = 20 BPF_MAP_TYPE_REUSEPORT_SOCKARRAY,
+        PerCpuAttachedStorage = 21 BPF_MAP_TYPE_PERCPU_CGROUP_STORAGE,
         Queue = 22 BPF_MAP_TYPE_QUEUE,
         Stack = 23 BPF_MAP_TYPE_STACK,
         SkStorage = 24 BPF_MAP_TYPE_SK_STORAGE,
