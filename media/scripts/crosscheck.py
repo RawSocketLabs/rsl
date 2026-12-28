@@ -21,7 +21,9 @@ packets elsewhere. A clip whose sound comes in groups of samples must be refused
 
 media-matroska must print the same lines as the dump for every Matroska clip. Its copies of the clip,
 one written to a file and one to a pipe, must give ffprobe the same packets as the clip does, and
-itself the same tracks and frames, in all but where they are.
+itself the same tracks and frames, in all but where they are. The same goes for what `rmedia remux` makes
+of it, and `rmedia extract` of each track. Only for a track of untimed.mkv is ffprobe not asked: it works
+out the times that are missing there, and gets others for the first frames if there is no video.
 
 `rmedia inspect --json` must agree with ffprobe on how long the file plays, and on each track's kind,
 picture size, sample rate and channels. For MP4 and MOV it must also agree on when each track starts and
@@ -190,6 +192,20 @@ def matroska_differs(clip):
                 return f"ffprobe finds other packets in the copy ({copy.stem})"
             if frames(copy) != frames(clip):
                 return f"media-matroska finds other frames in the copy ({copy.stem})"
+        rmedia = HERE / "../../target/debug/rmedia"
+        whole = Path(folder, "whole" + clip.suffix)
+        output(rmedia, "remux", clip, whole)
+        if packets(whole) != packets(clip) or frames(whole) != frames(clip):
+            return "rmedia remux makes something else of it"
+        listed = json.loads(packets(clip))["packets"]
+        for n in {packet["stream_index"] for packet in listed}:
+            part = Path(folder, f"track{n}" + clip.suffix)
+            output(rmedia, "extract", clip, part, "--track", str(n))
+            expected = [{**packet, "stream_index": 0} for packet in listed if packet["stream_index"] == n]
+            same = clip.stem == "untimed" or json.loads(packets(part))["packets"] == expected
+            of_track = [[line[0], "0", *line[2:]] for line in frames(clip) if line[1] == str(n)]
+            if not same or frames(part) != of_track:
+                return f"rmedia extract makes something else of track {n}"
     return None
 
 

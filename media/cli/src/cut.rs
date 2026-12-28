@@ -30,7 +30,7 @@ pub(crate) struct Cut {
 
 /// Copy everything into a new file that can play while it is still arriving
 ///
-/// Its index comes first, and it has no fragments. Pictures and sound are copied as they are.
+/// Its index comes first, and an MP4 file has no fragments. Pictures and sound are copied as they are.
 #[derive(Args)]
 pub(crate) struct Remux {
     #[command(flatten)]
@@ -66,7 +66,7 @@ pub(crate) struct Extract {
 /// What every command that makes a file is given.
 #[derive(Args)]
 struct Files {
-    /// An MP4 or QuickTime file
+    /// An MP4, QuickTime, Matroska or WebM file
     #[expect(clippy::doc_markdown, reason = "people read it in a terminal")]
     file: PathBuf,
 

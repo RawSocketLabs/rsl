@@ -58,7 +58,7 @@ fn run_in(folder: &TempDir, arguments: &[&str]) -> (String, String, Option<i32>)
 /// Its examples are what people copy.
 #[test]
 fn the_readme_shows_what_is_printed() {
-    let folder = folder(&["talk.mp4", "talk.frag.mp4"]);
+    let folder = folder(&["talk.mp4", "talk.frag.mp4", "talk.mkv"]);
     let readme = include_str!("../../README.md");
     let examples = readme.split("```console\n$ rmedia ").skip(1);
     let mut count = 0;
@@ -70,7 +70,7 @@ fn the_readme_shows_what_is_printed() {
         assert_eq!(run_in(&folder, &arguments), expected, "{command}");
         count += 1;
     }
-    assert_eq!(count, 5);
+    assert_eq!(count, 6);
 }
 
 #[test]

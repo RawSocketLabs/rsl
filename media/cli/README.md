@@ -1,7 +1,7 @@
 # rmedia
 
 Works with media files from the command line. It says what is in MP4, QuickTime, Matroska and WebM files,
-and makes new MP4 and QuickTime files from parts of others, without coding anything anew.
+and makes new files from parts of them, without coding anything anew.
 
 ```sh
 cargo install --path media/cli
@@ -58,11 +58,15 @@ anyone who looks. Don't rely on a cut to remove something that others must not s
 | `left out` | A track plays nothing in that time, so the new file does not have it. |
 | `cut short` | The source ends before the last frames of a track. |
 | `damaged` | Parts of the source can't be read, and are not in the new file. |
+| `left out: everything from byte …` | The source goes on after its proper end. |
 | `no keyframe` | There is none before the cut, so the first pictures may look broken. |
 | `gaps` | Nothing was there for a while in the source. The frames before last longer instead. |
 | `not enabled` | The source says that players need not play this track, and so does the new file. |
+| `incomplete` | A track is put together from others, such as the pictures for each eye, that the new file does not have. |
+| `tags moved` | A live stream has new tags between its frames. They are all at the start now, and no longer say when each begins. |
 | `outdated` | It was copied, and is about times that are different now, such as a list of chapters or a time code. |
 | `not copied` | Parts of the source that would be wrong in the new file, or that `rmedia` does not know. |
+| `more` | More is damaged or not copied than can be named. |
 
 ## Take out some of the tracks
 
@@ -87,12 +91,22 @@ copies talk.frag.mp4
 ```
 
 The index of the new file comes first, so it can play while the rest is still arriving. A fragmented file
-becomes a plain one that every player can seek in.
+becomes a plain one that every player can seek in. A Matroska or WebM file, such as a recording of a live
+stream, gets the index that it may lack:
+
+```console
+$ rmedia remux talk.mkv new.mkv
+new.mkv  Matroska  0:02.021  12.9 kB  51 kb/s
+  0  video  H.264  160x90, 29.97 fps
+  1  audio  AAC    48000 Hz, 1 channel  eng
+copies talk.mkv
+```
 
 ## What it can't do yet
 
-- Only MP4 and QuickTime files can be cut, split and remuxed, and only into files of the same kind: `.mp4`,
-  `.m4a`, `.m4b` or `.m4v` from the one, `.mov` from the other.
+- New files are of the same kind as their source: `.mp4`, `.m4a`, `.m4b` or `.m4v` from MP4, `.mov` from
+  QuickTime, `.mkv`, `.mka`, `.mks` or `.mk3d` from Matroska, and `.webm` or `.weba` from WebM.
+- Matroska and WebM files can't be cut to a range of time.
 - Encrypted tracks, tracks whose frames are in other files, and old QuickTime sound that comes in groups of
   samples, such as IMA 4:1, can't be copied.
 
@@ -252,6 +266,7 @@ what the file only says from what was worked out from its frames.
 | `ffmpeg -ss 1:00 -to 2:00 -i talk.mp4 -map 0 -c copy clip.mp4` | `rmedia cut talk.mp4 clip.mp4 --from 1:00 --to 2:00` |
 | `ffmpeg -ss 1:00 -i talk.mp4 -t 30 -map 0 -c copy clip.mp4` | `rmedia cut talk.mp4 clip.mp4 --from 1:00 --to 1:30` |
 | `ffmpeg -i talk.mp4 -map 0 -c copy -movflags +faststart new.mp4` | `rmedia remux talk.mp4 new.mp4` |
+| `ffmpeg -i talk.webm -map 0 -c copy -cues_to_front 1 new.webm` | `rmedia remux talk.webm new.webm` |
 | `ffmpeg -i talk.mp4 -vn -c copy talk.m4a` | `rmedia extract talk.mp4 talk.m4a --audio` |
 | `ffmpeg -i talk.mp4 -map 0:1 -c copy new.mp4` | `rmedia extract talk.mp4 new.mp4 --track 1` |
 | `ffprobe talk.mp4` | `rmedia inspect talk.mp4` |
