@@ -41,6 +41,21 @@
 //! # Sizes
 //!
 //! A file can claim any size, so [`Frame::new`] takes a limit in bytes, and running out of memory is an error too.
+//!
+//! # Pictures to look at
+//!
+//! [`Picture::rendered`] makes a smaller picture in red, green and blue, turned as it is to be seen.
+//!
+//! ```
+//! use media_picture::{Color, Edges, Error, Format, Frame, Layout, Picture, Rendering};
+//!
+//! let film = Format::new(1920, 1080, Layout::Yuv420, 8);
+//! let picture = Picture::from(Frame::<u8>::new(film, Edges::default(), 1 << 22)?);
+//! let small = picture.rendered(Color::UNKNOWN, &Rendering::new(320, 180))?;
+//! assert_eq!(small.format().layout, Layout::Rgb);
+//! assert_eq!(small.format().color, Color::SRGB);
+//! # Ok::<(), Error>(())
+//! ```
 
 #![no_std]
 #![forbid(unsafe_code)]
@@ -53,6 +68,7 @@ mod error;
 mod format;
 mod frame;
 mod plane;
+mod render;
 mod sample;
 
 pub use color::{Color, Range};
@@ -60,4 +76,5 @@ pub use error::Error;
 pub use format::{Format, Layout, Siting};
 pub use frame::{Edges, Frame, Picture};
 pub use plane::{Plane, PlaneMut};
+pub use render::{Rendering, Turn};
 pub use sample::Sample;

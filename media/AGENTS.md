@@ -60,8 +60,11 @@ FLAC files, WAV files, Opus in Ogg files, and tracks of FLAC, Opus or PCM to WAV
   samples before, so two builds of libopus don't agree on it either.
 - `picture/` (`media-picture`) — a decoded `Frame`: planes of `u8` or `u16`, and a `Format` that says what they are.
   The filters of a video decoder were measured up to three times as fast on `u8`, so there are two types, and `Picture` is either.
-  A frame knows which part of it is shown. Colors are the numbers of H.273, as files store them, and nothing guesses
-  the ones that are missing. Planes stay as the stream has them. Only what makes red, green and blue uses `Layout::Rgb`.
+  A frame knows which part of it is shown. Colors are the numbers of H.273, as files store them, and only
+  `Color::completed` guesses the ones that are missing. Planes stay as the stream has them. Only what makes red, green
+  and blue uses `Layout::Rgb`. `Picture::rendered` (`render/`) does: it averages light, not values, over the area of each
+  new sample. The curves of video count as that of sRGB, so samples look as nearly all programs show them. There is no
+  tone mapping, so HDR only becomes the same HDR.
 - `codecs/h264/` (`media-h264`) — takes H.264 (ITU-T H.264) apart into units, and reads parameter sets (`sequence_set.rs`,
   `picture_set.rs`) and headers of slices (`slice.rs`). `Sets` keeps a picture parameter
   set as bytes until a slice needs it, as where that ends depends on the sequence, which can come later or change.

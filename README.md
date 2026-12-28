@@ -60,7 +60,8 @@ no cross-repo version pinning to keep in sync.
 - **`media-opus`** (`media/codecs/opus`) — decodes Opus in all its modes, also surround, and reads its packets and
   headers, doing no I/O itself.
 - **`media-picture`** (`media/picture`) — decoded pictures as decoders hand them over and encoders take them: planes of
-  samples, how they are laid out and what their colors mean.
+  samples, how they are laid out and what their colors mean. It also makes small, upright pictures in red, green and
+  blue of them.
 - **`media-h264`** (`media/codecs/h264`) — takes H.264 streams and packets apart, reads the parameter sets and what
   each slice says before its samples, and decodes pictures, doing no I/O itself. So far, those must not depend on
   others or be interlaced.

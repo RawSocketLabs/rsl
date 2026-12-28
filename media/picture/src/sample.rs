@@ -7,7 +7,17 @@ use crate::{Frame, Picture};
 
 /// A type that samples are kept in: `u8` if they have 8 bits or fewer, or `u16`. There are no others.
 pub trait Sample:
-    Copy + Debug + Default + Ord + From<u8> + Into<u16> + Send + Sync + sealed::Sealed + 'static
+    Copy
+    + Debug
+    + Default
+    + Ord
+    + From<u8>
+    + TryFrom<u16, Error: Debug>
+    + Into<u16>
+    + Send
+    + Sync
+    + sealed::Sealed
+    + 'static
 {
     /// How many bits it has.
     const BITS: u8;

@@ -1,9 +1,9 @@
-//! Why there can be no such frame.
+//! Why there can be no such picture.
 
 use core::error;
 use core::fmt;
 
-/// Why there can be no such frame.
+/// Why there can be no such picture.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum Error {
@@ -21,6 +21,21 @@ pub enum Error {
 
     /// There is not enough memory for it.
     Memory,
+
+    /// It would be larger than the one it is made from.
+    Larger,
+
+    /// It is not known here which red, green and blue are meant by this number.
+    Primaries(u8),
+
+    /// It is not known here how values stand for light with this number.
+    Transfer(u8),
+
+    /// It is not known here how to make red, green and blue with this number, or not from planes of these sizes.
+    Matrix(u8),
+
+    /// It would be HDR, or what it is made from is, and they are not both the same kind of it.
+    Hdr,
 }
 
 impl fmt::Display for Error {
@@ -31,6 +46,15 @@ impl fmt::Display for Error {
             Self::Edges => f.write_str("the edge of a picture cuts through a sample of color"),
             Self::TooLarge(most) => write!(f, "a picture takes more than {most} bytes"),
             Self::Memory => f.write_str("there is not enough memory for a picture"),
+            Self::Larger => f.write_str("a picture can only be made smaller"),
+            Self::Primaries(number) => write!(f, "the color primaries {number} are not supported"),
+            Self::Transfer(number) => {
+                write!(f, "the transfer characteristics {number} are not supported")
+            }
+            Self::Matrix(number) => {
+                write!(f, "the matrix coefficients {number} are not supported")
+            }
+            Self::Hdr => f.write_str("a picture can't be changed from or to HDR"),
         }
     }
 }

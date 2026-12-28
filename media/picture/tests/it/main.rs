@@ -1,5 +1,8 @@
 //! Tests of frames: what of them is shown, and which there can't be.
 
+mod model;
+mod render;
+
 use std::sync::Arc;
 
 use media_picture::{Color, Edges, Error, Format, Frame, Layout, Picture, Range, Sample};

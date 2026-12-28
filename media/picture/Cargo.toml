@@ -1,12 +1,15 @@
 [package]
 name = "media-picture"
 version = "0.1.0"
-description = "Decoded pictures: their planes of samples, layout, depth and color"
+description = "Decoded pictures: their planes of samples, layout, depth and color, and how to make them smaller"
 edition.workspace = true
 license.workspace = true
 repository.workspace = true
 rust-version = "1.100"
 publish = false
+
+[dependencies]
+libm = { workspace = true }
 
 [dev-dependencies]
 proptest = { workspace = true }

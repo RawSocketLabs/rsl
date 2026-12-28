@@ -1,5 +1,7 @@
 //! What the values of samples mean.
 
+use crate::{Format, Layout};
+
 /// What the values of samples mean, in the numbers of ITU-T H.273. Video streams, MP4, Matroska and PNG all use these.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct Color {
@@ -69,6 +71,46 @@ impl Color {
                 known => known,
             },
         }
+    }
+
+    /// With the usual for anything that is not known in a picture of this format.
+    ///
+    /// [`Layout::Rgb`] is taken for sRGB. Video says nothing in many files, and then its size and what else is known
+    /// have to do:
+    ///
+    /// - The primaries and the matrix of UHD (both 9) come together, so one stands for the other. Both are also taken if
+    ///   neither is known, but the transfer is one of UHD or HDR (14, 15, 16 or 18).
+    /// - Else, the matrix is that of HD (1) with 1280 samples in a row or more, or more than 576 rows, and that of SD (6)
+    ///   if it is smaller.
+    /// - The primaries are those of HD (1), but for SD with 480 or 486 rows (6) or 576 (5), unless its matrix is known
+    ///   to be another.
+    /// - The transfer is that of HD (1), and the range limited, even for planes of green, blue and red.
+    #[must_use]
+    pub fn completed(self, format: &Format) -> Self {
+        if format.layout == Layout::Rgb {
+            return self.or(Self::SRGB);
+        }
+        let is_large = format.width >= 1280 || format.height > 576;
+        let is_open = (self.primaries, self.matrix) == (Self::UNSPECIFIED, Self::UNSPECIFIED);
+        let is_wide = is_open && matches!(self.transfer, 14 | 15 | 16 | 18);
+        let primaries = match (self.matrix, format.height) {
+            _ if is_wide => 9,
+            (9, _) => 9,
+            (Self::UNSPECIFIED | 5 | 6, 480 | 486) if !is_large => 6,
+            (Self::UNSPECIFIED | 5 | 6, 576) if !is_large => 5,
+            _ => 1,
+        };
+        self.or(Self {
+            primaries,
+            transfer: 1,
+            matrix: match self.primaries {
+                9 => 9,
+                _ if is_wide => 9,
+                _ if is_large => 1,
+                _ => 6,
+            },
+            range: Range::Limited,
+        })
     }
 
     /// The first of two numbers if it is known, and else the second.
