@@ -1,16 +1,17 @@
 //! Program verification and attachment ownership. Stage tail-call targets
 //! with [`Hook::load`], or verify and attach together with [`Hook::install`].
 
+use std::collections::{BTreeMap, btree_map};
 use std::fs::File;
-use std::io;
 use std::os::fd::{AsFd, AsRawFd, BorrowedFd, OwnedFd};
 use std::path::Path;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
+use std::{io, iter};
 
 use crate::image::{self, Entry, Place, ProgramSection};
 use crate::loader::{Object, Resources};
-use crate::sys::{self, link};
+use crate::sys::{self, link, types};
 use crate::uapi::{LinkType, ProgramType};
 
 mod device;
@@ -232,6 +233,26 @@ impl Program {
             let at = index as usize * 8 + 4;
             bytes[at..at + 4].copy_from_slice(&raw.to_ne_bytes());
         }
+
+        // The kernel needs descriptors of the modules only during the call.
+        let mut owners = BTreeMap::new();
+        let variables = self.code.module_variables();
+        for &id in self
+            .code
+            .modules()
+            .iter()
+            .chain(variables.iter().map(|(_, id)| id))
+        {
+            if let btree_map::Entry::Vacant(owner) = owners.entry(id) {
+                owner.insert(types::by_id(id)?);
+            }
+        }
+        let modules = self.code.modules().iter().map(|id| owners[id].as_raw_fd());
+        let modules: Vec<_> = iter::once(0).chain(modules).collect();
+        for (index, id) in variables {
+            let at = *index as usize * 8 + 12;
+            bytes[at..at + 4].copy_from_slice(&owners[id].as_raw_fd().to_ne_bytes());
+        }
         let load = sys::Load {
             target,
             name: &self.name,
@@ -239,6 +260,7 @@ impl Program {
             code: &bytes,
             types: self.resources.btf.as_ref(),
             functions: self.code.function_info(),
+            modules: &modules,
         };
         let fd = sys::verify(&load).map_err(|source| ProgramError::Verify {
             name: self.name.clone(),

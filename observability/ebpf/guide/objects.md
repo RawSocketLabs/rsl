@@ -190,8 +190,9 @@ existence results separately. A legitimate offset or enum value can be zero.
 
 ### Which mechanism should I use?
 
-- For a Rust producer you own, a checked `OFF_PID` binding keeps the ABI
-  explicit. Rust declarations alone do not cause LLVM to emit CO-RE.
+- A Rust producer you own asks [by name](kernel.md) with `field!`. Binding
+  checks that the member exists with the size of the Rust type. A Rust
+  declaration of the structure alone does not cause LLVM to emit CO-RE.
 - For compiler-emitted `.BTF.ext` records, `bind_for` applies all 13
   field, type and enum operations. Keep the matching local `.BTF` and
   symbols in the ELF. `bind` without a target rejects those records.

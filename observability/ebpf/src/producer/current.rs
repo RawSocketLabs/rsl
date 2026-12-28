@@ -61,12 +61,13 @@ pub fn cgroup_ancestor_id(level: u16) -> Option<u64> {
     }
 }
 
-/// The current thread's `struct task_struct`.
+/// The current thread's `struct task_struct`. The verifier knows what it is,
+/// so [`KernelPtr::load`] reads its members directly. It refuses bitwise operations on the address.
 #[inline(always)]
 #[must_use]
 pub fn task<T>() -> KernelPtr<T> {
     // SAFETY: The helper has no arguments.
-    KernelPtr::from_address(unsafe { raw::get_current_task() })
+    KernelPtr::from_address(unsafe { raw::get_current_task_btf() } as u64)
 }
 
 /// Send a signal to the current process, such as 9 for `SIGKILL`.

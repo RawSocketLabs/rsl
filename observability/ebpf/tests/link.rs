@@ -4,6 +4,8 @@
 
 #[path = "support/elf.rs"]
 mod elf;
+#[path = "link/kernel.rs"]
+mod kernel;
 #[path = "link/relocations.rs"]
 mod relocations;
 use elf::{fixture, instruction, section, words};

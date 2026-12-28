@@ -31,6 +31,7 @@ Read this as the path of one call. The names in code refer to the
 | BTF | BPF Type Format metadata. The object's types describe the producer. The kernel's types describe that kernel. Type IDs are local to one source. |
 | Binding, skeleton | A binding connects a name or layout to a Rust operation. A skeleton groups generated operations for an object. RSL [generates an `Observer`](bindings.md) with the globals, maps and programs of an object. The app supplies any target the program does not name, and owns the links. |
 | CO-RE | Compile Once – Run Everywhere. A compiler records layout or type queries. [`Image::bind_for`](objects.md#apply-co-re-to-an-existing-object) resolves them against target BTF and patches the linked instructions. |
+| Kernel function (kfunc) | A function of Linux that BPF programs may call, outside of the numbered helpers. It has no stable interface. [Check for it](kernel.md#support-kernels-that-lack-something) before you use it. |
 | ABI | The binary contract between two participants. A counter's key width, value width, index and meaning are all part of the agreement. |
 | Global, override | A data symbol in the object and an application-supplied value bound before loading. `OWNER` is an eight-byte read-only global. |
 | `Image`, `Prepared`, `Object` | RSL's borrowed ELF index, its linked offline plan and a loaded instance with kernel resources. Object loading precedes program verification. |

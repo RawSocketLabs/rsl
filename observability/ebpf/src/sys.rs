@@ -4,7 +4,7 @@
 
 use std::ffi::{CStr, CString};
 use std::io;
-use std::os::fd::{AsFd, AsRawFd, BorrowedFd, FromRawFd, OwnedFd};
+use std::os::fd::{AsFd, AsRawFd, BorrowedFd, FromRawFd, OwnedFd, RawFd};
 use std::os::unix::ffi::OsStrExt;
 use std::path::Path;
 
@@ -383,6 +383,10 @@ pub(crate) struct Load<'a> {
 
     /// Pairs of instruction index and BTF type ID.
     pub functions: &'a [[u32; 2]],
+
+    /// Type information of modules whose functions the program calls, by the
+    /// offset field of the calls. Zero stands for the kernel's own.
+    pub modules: &'a [RawFd],
 }
 
 pub(crate) fn verify(prog: &Load<'_>) -> Result<OwnedFd, Rejection> {
@@ -394,7 +398,7 @@ pub(crate) fn verify(prog: &Load<'_>) -> Result<OwnedFd, Rejection> {
             Origin::Module(id) => Some(types::by_id(id)?),
             Origin::Program(id) => Some(by_id(id)?),
         };
-        let mut attr = Buffer([0; 116]);
+        let mut attr = Buffer([0; 128]);
         attr.put(0, target.kind.number());
         attr.put(4, length(prog.code.len() / 8)?);
         attr.put64(8, prog.code.as_ptr() as u64);
@@ -424,8 +428,13 @@ pub(crate) fn verify(prog: &Load<'_>) -> Result<OwnedFd, Rejection> {
             attr.fd(112, owner.as_fd());
         }
 
+        if prog.modules.len() > 1 {
+            attr.put64(120, prog.modules.as_ptr() as u64);
+        }
+
         // SAFETY: BPF_PROG_LOAD reads complete eight-byte instruction
-        // and function records and the C string. Only the log is writable.
+        // and function records and the C string, and those descriptors that
+        // a call refers to. Only the log is writable.
         unsafe { attr.open(5) }
     })
 }

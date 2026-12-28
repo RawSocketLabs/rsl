@@ -10,6 +10,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 mod declarations;
+mod kernel;
 mod link;
 mod metadata;
 mod relocate;
@@ -24,6 +25,9 @@ use object::{Architecture, Object, ObjectKind, ObjectSection, ObjectSymbol, Symb
 
 use crate::globals::{Globals, Value};
 use crate::maps::Layout;
+use crate::producer::kernel::question;
+use kernel::{Kernel, Lacking, Question};
+use link::Externals;
 
 /// Bound both the parser and the build helper's file read.
 pub(crate) const MAX_OBJECT_BYTES: usize = 32 << 20;
@@ -116,6 +120,28 @@ pub enum Error {
     /// An override would also change another exported symbol.
     #[error("overlapping globals {0} and {1}")]
     Overlap(String, String),
+
+    /// The program uses a function, variable or type of the kernel, and no
+    /// target was given.
+    #[error("{0} belongs to the kernel, so binding needs the target's BTF")]
+    Target(String),
+
+    /// The target lacks something that the program uses without a check.
+    #[error("the target kernel has no {0}, and the program does not check for it")]
+    Absent(String),
+
+    /// The program reads a field of the kernel with another size.
+    #[error("{field} has {kernel} bytes in the target kernel, but the program reads {program}")]
+    FieldWidth {
+        /// Path of the field.
+        field: String,
+
+        /// Size in the target kernel.
+        kernel: u32,
+
+        /// Size of the Rust type.
+        program: u32,
+    },
 
     /// An inconsistent object or unsupported declaration.
     #[error("invalid eBPF object: {0}")]
@@ -399,9 +425,10 @@ impl<'data> Image<'data> {
     /// # Errors
     ///
     /// Rejects invalid bindings, incompatible objects, unresolved references
-    /// and any CO-RE record. Use [`Self::bind_for`] with target BTF for those.
+    /// and anything that depends on a kernel: CO-RE records, its functions,
+    /// variables and types. Use [`Self::bind_for`] with target BTF for those.
     pub fn bind(&self, bindings: &Globals<'_>) -> Result<Prepared<'data>, Error> {
-        self.prepare(bindings, None)
+        self.prepare(bindings, None, &[])
     }
 
     /// Bind globals and CO-RE records against an explicit target. No kernel
@@ -438,13 +465,44 @@ impl<'data> Image<'data> {
         bindings: &Globals<'_>,
         target: &btf::Btf<'_>,
     ) -> Result<Prepared<'data>, Error> {
-        self.prepare(bindings, Some(target))
+        self.bind_with(bindings, target, &[])
+    }
+
+    /// Bind for a kernel and for modules whose functions, variables or types
+    /// the programs use. The kernel is searched first.
+    ///
+    /// ```no_run
+    /// # #[cfg(feature = "loader")]
+    /// # fn plan(image: &rsl_ebpf::image::Image<'_>) -> Result<(), Box<dyn std::error::Error>> {
+    /// use rsl_ebpf::{btf::Btf, globals::Globals, loader::ModuleTypes};
+    ///
+    /// let kernel = std::fs::read("/sys/kernel/btf/vmlinux")?;
+    /// let kernel = Btf::parse(&kernel)?;
+    /// let tracking = ModuleTypes::open("nf_conntrack")?;
+    /// let modules = [tracking.parse(&kernel)?];
+    /// let plan = image.bind_with(&Globals::default(), &kernel, &modules)?;
+    /// # Ok(()) }
+    /// ```
+    ///
+    /// # Errors
+    ///
+    /// Returns the errors of [`Self::bind_for`], and
+    /// [`Error::Absent`] for something that neither the kernel nor a
+    /// module has.
+    pub fn bind_with(
+        &self,
+        bindings: &Globals<'_>,
+        kernel: &btf::Btf<'_>,
+        modules: &[btf::Btf<'_>],
+    ) -> Result<Prepared<'data>, Error> {
+        self.prepare(bindings, Some(kernel), modules)
     }
 
     fn prepare(
         &self,
         bindings: &Globals<'_>,
         target: Option<&btf::Btf<'_>>,
+        modules: &[btf::Btf<'_>],
     ) -> Result<Prepared<'data>, Error> {
         self.validate(bindings)?;
         let types = self.btf()?;
@@ -468,9 +526,25 @@ impl<'data> Image<'data> {
                 Value::U64(v) => dest.copy_from_slice(&v.to_ne_bytes()),
             }
         }
+        let asked = parts.initial.get(question::SECTION);
+        let asked = asked.map_or_else(Vec::new, |section| section.to_vec());
+        let questions = kernel::questions(&asked)?;
+        let names = link::undefined(&self.elf)?.into_iter();
+        let names = names.chain(questions.iter().map(Question::name));
+        let kernel = Kernel::new(target, modules, names)?;
+        let lacking = match parts.initial.get_mut(question::SECTION) {
+            Some(section) => kernel.answer(&questions, section.to_mut())?,
+            None => Lacking::default(),
+        };
         let mut metadata = metadata::prepare(&self.elf, types.as_ref(), &parts, target)?;
         metadata.describe(&mut parts)?;
-        let programs = link::link(&self.elf, &parts, &metadata.functions, metadata.core)?;
+        let programs = link::link(
+            &self.elf,
+            &parts,
+            &metadata.functions,
+            metadata.core,
+            Externals { kernel, lacking },
+        )?;
         Ok(Prepared {
             bytes: self.bytes,
             inventory: parts.inventory,

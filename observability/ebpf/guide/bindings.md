@@ -92,7 +92,9 @@ to attach only some programs, change a map's capacity or reuse a pin.
 `Observer::prepare` returns the ordinary `image::Prepared`, so you can
 inspect the plan, set capacities or pin paths and then call
 `Observer::load`. An object with [CO-RE records](objects.md#apply-co-re-to-an-existing-object)
-needs `prepare_for` and the target kernel's BTF. A ring loaded with a pin
+or one that [uses the kernel's functions and structures](kernel.md)
+needs `prepare_for` and the target kernel's BTF, or `prepare_with` for
+modules too. A ring loaded with a pin
 path can have another reader. It has no `Events`, so leave out `.event(…)`.
 If `load` fails after creating a pin, that pin remains.
 

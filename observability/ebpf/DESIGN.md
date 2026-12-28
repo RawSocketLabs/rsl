@@ -16,6 +16,7 @@ not proven yet.
 | `Image::validate` | Check native order, unique names, section, width, extent and aliases | No patching |
 | `Image::bind` | Validate, patch private data, normalize local BTF and link reachable code | Returns a reusable `Prepared` that borrows the ELF. The symbol index and overrides may be dropped. |
 | `Image::bind_for` | Bind with a supplied target BTF, applying CO-RE queries before loading | The plan owns the patched instructions and per-entry relocation reports. The target BTF may be dropped. |
+| `Image::bind_with` | The same for a kernel and some of its modules | The plan holds the kernel's object IDs of the modules, so it is for the machine that has them loaded. |
 | `Prepared::load` | Load required BTF, create or open maps, initialize data, freeze read-only maps and publish requested pins | Returns an owned `Object`. No program runs yet. |
 | `Hook::load` | Submit one entry and its reachable functions to the verifier | A `ProgramFd` can populate a tail-call table without attaching a hook. |
 | `Hook::attach` | Attach a previously verified entry to the selected event or target | A `Link` holds the attachment. A pin counts as another reference. |
@@ -91,7 +92,26 @@ functions, nonzero function sizes and a NUL-terminated `license` or
   A site cannot also carry an ELF relocation. The report for each entry
   uses final instruction numbers, including copies of shared functions.
 
-`Image::bind` requires an object without CO-RE records. Both paths reject unresolved external references, unsupported
+- **Kernel functions and variables.** An undefined symbol names a kernel
+  function in a call and a kernel variable in an address. [The linker](src/image/kernel.rs)
+  looks in the kernel first and then in the given modules, in order. It writes
+  the BTF ID into the instruction. A call into a module also carries a
+  position in the program's table of modules, and [verification](src/program.rs)
+  opens the types of each by object ID.
+- **Questions about types.** `field!`, `kernel_has!`, `kernel_enum!` and
+  `kernel_size!` each leave a record in `.rodata.rsl.kernel`, with a kind,
+  the size that the program expects and a path. Binding writes the answer
+  into the record. The section becomes a frozen read-only map, so the
+  verifier reads the answers as constants and skips what a check rules
+  out. Same-named types of a kernel have to agree on the answer.
+- **Things that the kernel lacks.** Binding fails, unless the same object
+  checks for that name with `kernel_has!`. Then an absent function or
+  variable becomes a call of a helper that does not exist, which the
+  verifier must find unreachable. An absent member gets an offset outside of
+  every address. If a whole type is absent, a check for it covers its
+  members.
+
+`Image::bind` requires an object that needs nothing from a kernel. Every path rejects unsupported
 code relocations and unknown sections. There is no map-in-map initializer.
 [`ModuleTypes`](src/loader/modules.rs) reads the types of a kernel module, so
 that a hook can name a function inside it. The loader ignores the

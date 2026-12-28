@@ -1,0 +1,280 @@
+//! Facts about the types and functions of the kernel that a program runs in.
+//! They differ between kernels, so a program asks for them by name and gets
+//! the answers before Linux verifies it.
+
+use core::marker::PhantomData;
+
+/// Layout of the questions, which an object asks in one read-only section.
+#[doc(hidden)]
+pub mod question {
+    /// Section with nothing but questions, each aligned to eight bytes.
+    pub const SECTION: &str = ".rodata.rsl.kernel";
+
+    /// Byte offset of a member, whose size has to match.
+    pub const OFFSET: u32 = 1;
+
+    /// Size of a type or member in bytes.
+    pub const SIZE: u32 = 2;
+
+    /// Whether there is a type or member.
+    pub const HAS_TYPE: u32 = 3;
+
+    /// Whether there is a function.
+    pub const HAS_FUNCTION: u32 = 4;
+
+    /// Value in an enum.
+    pub const CONSTANT: u32 = 5;
+
+    /// Whether an enum has a value.
+    pub const HAS_CONSTANT: u32 = 6;
+
+    /// Whether there is a variable.
+    pub const HAS_VARIABLE: u32 = 7;
+
+    /// Answer for something that the kernel lacks, when the program checks
+    /// for it. As an offset it makes every address unreadable.
+    pub const ABSENT: u64 = 1 << 62;
+}
+
+/// One question, which the loader overwrites with its answer.
+#[doc(hidden)]
+#[repr(C, align(8))]
+pub struct Question<const N: usize> {
+    /// Zero until the object is bound to a kernel.
+    answer: u64,
+
+    /// What to find out.
+    kind: u32,
+
+    /// Size of the Rust type for a member.
+    width: u32,
+
+    /// Length of the path.
+    len: u32,
+
+    /// Names with dots between them.
+    path: [u8; N],
+}
+
+impl<const N: usize> Question<N> {
+    #[must_use]
+    #[allow(clippy::cast_possible_truncation)]
+    pub const fn new(kind: u32, width: usize, path: &str) -> Self {
+        assert!(path.len() == N && N <= 512 && width <= 1 << 20);
+        let mut bytes = [0; N];
+        let mut i = 0;
+        while i < N {
+            bytes[i] = path.as_bytes()[i];
+            i += 1;
+        }
+        Self {
+            answer: 0,
+            kind,
+            width: width as u32,
+            len: N as u32,
+            path: bytes,
+        }
+    }
+
+    #[must_use]
+    #[inline]
+    pub fn answer(&self) -> u64 {
+        // SAFETY: The field is an initialized, aligned integer. The volatile
+        // read keeps the compiler from using the zero that it knows.
+        unsafe { (&raw const self.answer).read_volatile() }
+    }
+}
+
+/// Ask one question, for the macros below.
+#[doc(hidden)]
+#[macro_export]
+macro_rules! ask_kernel {
+    ($kind:ident, $width:expr, $path:expr) => {{
+        #[cfg_attr(target_arch = "bpf", unsafe(link_section = ".rodata.rsl.kernel"))]
+        static QUESTION: $crate::producer::kernel::Question<{ $path.len() }> =
+            $crate::producer::kernel::Question::new(
+                $crate::producer::kernel::question::$kind,
+                $width,
+                $path,
+            );
+        QUESTION.answer()
+    }};
+}
+
+/// Where a structure of the running kernel has a member of type `T`. Made by
+/// [`field!`](crate::field).
+pub struct Field<T> {
+    /// Bytes from the start of the structure.
+    offset: u64,
+
+    /// Type of the member.
+    member: PhantomData<fn() -> T>,
+}
+
+impl<T> Clone for Field<T> {
+    fn clone(&self) -> Self {
+        *self
+    }
+}
+
+impl<T> Copy for Field<T> {}
+
+impl<T> Field<T> {
+    #[doc(hidden)]
+    #[must_use]
+    #[inline]
+    pub fn at(offset: u64) -> Self {
+        Self {
+            offset,
+            member: PhantomData,
+        }
+    }
+
+    /// Bytes from the start of the structure.
+    #[must_use]
+    #[inline]
+    pub fn offset(self) -> u64 {
+        self.offset
+    }
+}
+
+/// Find a member of a kernel structure in whatever kernel runs the program.
+///
+/// ```ignore
+/// #[fentry(wake_up_new_task)]
+/// fn started(ctx: Context<FEntry>, task: KernelPtr<u8>) {
+///     let pid = task.load(field!(task_struct.pid: i32));
+///     let name = task.get(field!(task_struct.comm: Text<16>));
+///     let parent = task.load(field!(task_struct.real_parent: KernelPtr<u8>));
+/// }
+/// ```
+///
+/// The path can go through nested structures and arrays, as in
+/// `pid.numbers[0].nr: i32`, but not through pointers.
+/// Follow a pointer with another `load` or `get`.
+///
+/// Binding the object to a kernel fails if the member does not exist or has
+/// another size than the given type. If some kernels lack it, check with
+/// [`kernel_has!`](crate::kernel_has) first. A bit field has no address, so
+/// there is no `Field` for one.
+#[macro_export]
+macro_rules! field {
+    ($root:ident $(. $member:ident $([$index:literal])*)+ : $ty:ty) => {
+        $crate::producer::Field::<$ty>::at($crate::ask_kernel!(
+            OFFSET,
+            ::core::mem::size_of::<$ty>(),
+            concat!(
+                stringify!($root)
+                $(, ".", stringify!($member) $(, "[", stringify!($index), "]")*)+
+            )
+        ))
+    };
+}
+
+/// Whether the kernel that runs the program has a function, a variable, a
+/// type, a member of one, or a value in an enum.
+///
+/// ```ignore
+/// if kernel_has!(fn bpf_task_from_vpid) { /* … call it … */ }
+/// if kernel_has!(static runqueues) { /* … use it with per_cpu! … */ }
+/// if kernel_has!(task_struct.sched_ext) { /* … */ }
+/// if kernel_has!(enum bpf_func_id::BPF_FUNC_loop) { /* … */ }
+/// ```
+///
+/// The verifier knows the answer too, and skips what a program does not reach
+/// on this kernel. The program can therefore use the thing behind the check.
+#[macro_export]
+macro_rules! kernel_has {
+    (fn $name:ident) => {
+        $crate::ask_kernel!(HAS_FUNCTION, 0, stringify!($name)) != 0
+    };
+    (static $name:ident) => {
+        $crate::ask_kernel!(HAS_VARIABLE, 0, stringify!($name)) != 0
+    };
+    (enum $name:ident :: $value:ident) => {
+        $crate::ask_kernel!(
+            HAS_CONSTANT,
+            0,
+            concat!(stringify!($name), ".", stringify!($value))
+        ) != 0
+    };
+    ($root:ident $(. $member:ident)*) => {
+        $crate::ask_kernel!(
+            HAS_TYPE,
+            0,
+            concat!(stringify!($root) $(, ".", stringify!($member))*)
+        ) != 0
+    };
+}
+
+/// Value of an enum of the running kernel, as an `i64`.
+///
+/// ```ignore
+/// let running = kernel_enum!(pid_type::PIDTYPE_TGID);
+/// ```
+///
+/// Binding the object fails if there is no such value, unless the program
+/// checks for it with [`kernel_has!`](crate::kernel_has).
+#[macro_export]
+macro_rules! kernel_enum {
+    ($name:ident :: $value:ident) => {
+        i64::from_ne_bytes(
+            $crate::ask_kernel!(
+                CONSTANT,
+                0,
+                concat!(stringify!($name), ".", stringify!($value))
+            )
+            .to_ne_bytes(),
+        )
+    };
+}
+
+/// Size in bytes of a type of the running kernel, or of a member of one.
+///
+/// ```ignore
+/// let size = kernel_size!(task_struct);
+/// ```
+#[macro_export]
+macro_rules! kernel_size {
+    ($root:ident $(. $member:ident)*) => {
+        $crate::ask_kernel!(
+            SIZE,
+            0,
+            concat!(stringify!($root) $(, ".", stringify!($member))*)
+        )
+    };
+}
+
+/// The copy that this CPU has of a per-CPU variable of the kernel, or the one
+/// of the given CPU.
+///
+/// ```ignore
+/// let queue = per_cpu!(runqueues);
+/// let running = queue.load(field!(rq.nr_running: u32));
+/// let first = per_cpu!(runqueues, 0);
+/// ```
+///
+/// The first form is a [`KernelPtr<u8>`](crate::producer::KernelPtr). The
+/// second is an `Option` of one, `None` for a CPU that does not exist.
+#[macro_export]
+macro_rules! per_cpu {
+    ($name:ident) => {
+        $crate::producer::this_cpu_copy({
+            unsafe extern "C" {
+                static $name: u8;
+            }
+            &raw const $name
+        })
+    };
+    ($name:ident, $cpu:expr) => {
+        $crate::producer::cpu_copy(
+            {
+                unsafe extern "C" {
+                    static $name: u8;
+                }
+                &raw const $name
+            },
+            $cpu,
+        )
+    };
+}

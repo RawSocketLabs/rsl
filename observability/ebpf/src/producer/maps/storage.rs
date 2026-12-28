@@ -10,7 +10,7 @@ use super::{
 use crate::Plain;
 use crate::producer::context::Sock;
 use crate::producer::helpers::status;
-use crate::producer::{KernelPtr, raw};
+use crate::producer::{KernelPtr, raw, task};
 
 /// Create a missing value (`BPF_LOCAL_STORAGE_GET_F_CREATE`).
 const CREATE: u64 = 1;
@@ -113,7 +113,7 @@ impl<T: Plain> TaskStorage<T> {
     #[inline(always)]
     #[must_use]
     pub fn current(&'static self) -> Option<Slot<T>> {
-        self.slot(this_task())
+        self.slot(task::<u8>())
     }
 
     /// The value of the current thread, created from `initial` if there is
@@ -121,7 +121,7 @@ impl<T: Plain> TaskStorage<T> {
     #[inline(always)]
     #[must_use]
     pub fn current_or(&'static self, initial: &T) -> Option<Slot<T>> {
-        self.slot_or(this_task(), initial)
+        self.slot_or(task::<u8>(), initial)
     }
 
     /// Remove the value of the current thread.
@@ -132,15 +132,8 @@ impl<T: Plain> TaskStorage<T> {
     /// value.
     #[inline(always)]
     pub fn delete_current(&'static self) -> Result<(), i64> {
-        self.delete(this_task())
+        self.delete(task::<u8>())
     }
-}
-
-/// The current thread, with a type that the verifier knows.
-#[inline(always)]
-fn this_task() -> KernelPtr<c_void> {
-    // SAFETY: The helper has no arguments.
-    KernelPtr::from_address(unsafe { raw::get_current_task_btf() } as u64)
 }
 
 macro_rules! attached {

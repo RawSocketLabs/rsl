@@ -12,9 +12,9 @@ use std::time::Duration;
 
 use rsl_ebpf::btf::Btf;
 use rsl_ebpf::globals::Globals;
-use rsl_ebpf::image::Image;
+use rsl_ebpf::image::{Image, Prepared};
 use rsl_ebpf::loader::Object;
-use rsl_ebpf::program::{Counter, Hook, Link, Sampling};
+use rsl_ebpf::program::{Counter, Hook, Link, ProgramFd, Sampling};
 
 use super::Result;
 use super::functions::Notes;
@@ -35,13 +35,22 @@ pub(super) struct App {
 impl App {
     pub(super) fn open(source: &'static str) -> Result<Self> {
         let bytes = fs::read(format!("/{source}.o"))?;
-        let mut object = Image::parse(&bytes)?.bind(&Globals::default())?.load()?;
+        Self::load(source, &Image::parse(&bytes)?.bind(&Globals::default())?)
+    }
+
+    pub(super) fn load(source: &'static str, plan: &Prepared<'_>) -> Result<Self> {
+        let mut object = plan.load()?;
         let notes = Notes::take(&mut object)?;
         Ok(Self {
             source,
             object,
             notes,
         })
+    }
+
+    /// A program that was loaded before.
+    pub(super) fn program(&self, name: &str) -> Result<&ProgramFd> {
+        Ok(self.object.program(name).ok_or("missing program")?.fd()?)
     }
 
     /// Require that a program ran `calls` times in all and that every check

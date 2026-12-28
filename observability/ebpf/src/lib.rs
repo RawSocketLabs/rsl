@@ -133,4 +133,8 @@ mod guide {
     #[cfg(feature = "loader")]
     #[doc = include_str!("../guide/packets.md")]
     mod packets {}
+
+    #[cfg(feature = "loader")]
+    #[doc = include_str!("../guide/kernel.md")]
+    mod kernel {}
 }

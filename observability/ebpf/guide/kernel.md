@@ -1,0 +1,143 @@
+# Use the kernel's own code and data
+
+Linux offers programs more than its numbered helpers. A program can read the
+kernel's structures, call functions that Linux marks for BPF, and look at its
+per-CPU variables. None of these are a stable interface. A member can move in
+the next release and a function can disappear.
+
+So the program names what it wants, and the host looks the names up in the
+type information of the kernel that will run it. Mistakes show up when you
+bind the object, before Linux sees it.
+
+The [complete example](../examples/latency/kernel/src/bin/kernel.rs) uses
+everything on this page. Run it in a virtual machine.
+
+```sh
+uv run --no-project python observability/ebpf/guest.py --kernel-api
+```
+
+## Read a structure
+
+`field!` names a member and gives its Rust type.
+
+```text
+use rsl_ebpf::Text;
+use rsl_ebpf::producer::{KernelPtr, field, tp_btf};
+use rsl_ebpf::producer::context::{BtfTracePoint, Context};
+
+#[tp_btf(sched_process_fork)]
+fn forked(_ctx: Context<BtfTracePoint>, _parent: KernelPtr<u8>, child: KernelPtr<u8>) {
+    let pid = child.load(field!(task_struct.pid: i32));
+    let name = child.get(field!(task_struct.comm: Text<16>));
+    let id = child.load(field!(task_struct.thread_pid: KernelPtr<u8>));
+    let number = id.get(field!(pid.numbers[0].nr: i32));
+}
+```
+
+A path goes through nested structures and arrays. At a pointer it ends, and
+the next read starts from there, as `id` shows.
+
+| Read with | When | A bad address |
+|---|---|---|
+| `load` | Linux knows what the pointer points to: a parameter of `tp_btf`, `fentry` or an LSM hook, `task()`, or a pointer loaded from one of those | Reads as zero |
+| `get` | Any address, and members of any `Plain` type such as `Text` | Returns an error |
+
+If the verifier refuses a `load`, use `get`.
+
+The Rust type has to have the size of the member. Nothing compares the kind,
+so `u32` for a signed `pid` binds and shows a wrong number for a negative one.
+Bit fields have no address and cannot be read this way.
+
+`kernel_size!(task_struct)` gives a size. `kernel_enum!(pid_type::PIDTYPE_TGID)`
+gives the value that a name has in this kernel.
+
+## Call a kernel function
+
+A few functions have a safe form.
+
+| Use | For |
+|---|---|
+| `Task::from_pid`, `Task::hold` | A task that stays valid until you drop it |
+| `each(0..n, \|i\| …)` | A loop whose length the verifier need not know, from Linux 6.4 |
+| `rcu(\|\| …)` | Reads in a `sleepable` program of what RCU protects |
+
+Declare any other one yourself and call it.
+
+```text
+unsafe extern "C" {
+    fn bpf_get_task_exe_file(task: *mut u8) -> *mut u8;
+    fn bpf_put_file(file: *mut u8);
+}
+```
+
+The name alone connects it, so compare the types with the kernel's
+declaration. Binding accepts any function that the kernel has, even a
+`memcpy` that you did not mean to need. Linux decides which kinds of programs may call a function, and
+insists that you give back what the function hands out.
+
+## Read a per-CPU variable
+
+```text
+let queue = per_cpu!(runqueues);
+let this = queue.load(field!(rq.nr_running: u32));
+if let Some(first) = per_cpu!(runqueues, 0) {
+    let other = first.load(field!(rq.nr_running: u32));
+}
+```
+
+## Give the host the kernel's types
+
+`bind` refuses such an object and names what it needs. Use `bind_for` with
+the kernel, or `bind_with` for functions of modules as well. A generated
+`Observer` has `prepare_for` and `prepare_with`.
+
+```rust,no_run
+# fn load(object: &[u8]) -> Result<(), Box<dyn std::error::Error>> {
+use rsl_ebpf::btf::Btf;
+use rsl_ebpf::globals::Globals;
+use rsl_ebpf::image::Image;
+use rsl_ebpf::loader::ModuleTypes;
+
+let kernel = std::fs::read("/sys/kernel/btf/vmlinux")?;
+let kernel = Btf::parse(&kernel)?;
+let tracking = ModuleTypes::open("nf_conntrack")?;
+let modules = [tracking.parse(&kernel)?];
+let plan = Image::parse(object)?.bind_with(&Globals::default(), &kernel, &modules)?;
+let object = plan.load()?;
+# Ok(()) }
+# fn main() {}
+```
+
+The module has to be loaded, and stay loaded until your programs are.
+
+## Support kernels that lack something
+
+Binding fails if the kernel lacks a name that the program uses. To handle
+that in the program instead, check for it.
+
+```text
+let state = if kernel_has!(task_struct.__state) {
+    task.load(field!(task_struct.__state: u32))
+} else if kernel_has!(task_struct.state) {
+    task.load(field!(task_struct.state: u64)) as u32
+} else {
+    0
+};
+
+if kernel_has!(fn bpf_task_from_vpid) {
+    // SAFETY: …
+    let task = unsafe { bpf_task_from_vpid(pid) };
+}
+```
+
+Here both members need a check, because each kernel lacks one of them. A
+check for `task_struct` alone would not help: a kernel that has the structure
+still lacks one member. If the whole structure is absent, its check covers all
+of its members.
+
+`kernel_has!` also takes `static name` for a variable and `enum name::VALUE`.
+Linux knows the answer too. It does not look at the branch that this kernel
+rules out, so that branch can use what does not exist. If a use is reachable
+after all, Linux refuses the program with `invalid func unknown#2002000000`.
+
+[Previous · Follow a datagram](packets.md) · [Guide](README.md) · [Glossary](terms.md)

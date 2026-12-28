@@ -250,4 +250,4 @@ and checks each counter before reporting the paired differences. See
 [the measurements](../benches/README.md#loopback-datagrams) for what
 the timing includes.
 
-[Previous · Generate bindings](bindings.md) · [Guide](README.md) · [Glossary](terms.md)
+[Previous · Generate bindings](bindings.md) · [Next · Use the kernel](kernel.md) · [Glossary](terms.md)

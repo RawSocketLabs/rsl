@@ -2,6 +2,7 @@
 //! See <https://docs.kernel.org/bpf/llvm_reloc.html> and RFC 9669 section 3.
 
 use std::collections::BTreeMap;
+use std::num::NonZeroU32;
 use std::sync::Arc;
 
 use object::elf;
@@ -9,6 +10,7 @@ use object::read::elf::SectionHeader;
 use object::{Object, ObjectSection, ObjectSymbol, SectionIndex, SectionKind, SymbolIndex};
 
 use super::declarations::{Address, Parts};
+use super::kernel::{Item, Kernel, Lacking};
 use super::relocate::{CoreRelocation, Patched, Patches};
 use super::{Elf, Entry, Error};
 
@@ -27,6 +29,13 @@ pub struct Program {
 
     /// Pairs of linked instruction index and local BTF ID.
     functions: Vec<[u32; 2]>,
+
+    /// Module type information that calls refer to by their offset field,
+    /// counted from one.
+    modules: Vec<NonZeroU32>,
+
+    /// Instruction index and module of each address of a module's variable.
+    variables: Vec<(u32, NonZeroU32)>,
 
     /// CO-RE results in the final instruction coordinate system.
     core: Vec<CoreRelocation>,
@@ -50,6 +59,92 @@ impl Program {
         &self.functions
     }
 
+    /// Kernel object IDs of the module type information that the calls of
+    /// this program need, in the order of their offset fields, from one.
+    #[must_use]
+    pub fn modules(&self) -> &[NonZeroU32] {
+        &self.modules
+    }
+
+    /// Addresses of module variables, as (instruction index, object ID of
+    /// the module's type information).
+    #[must_use]
+    pub fn module_variables(&self) -> &[(u32, NonZeroU32)] {
+        &self.variables
+    }
+
+    /// Position of a module in the table that calls refer to.
+    fn module(&mut self, module: Option<NonZeroU32>) -> Result<i16, Error> {
+        let Some(module) = module else {
+            return Ok(0);
+        };
+        let at = self.modules.iter().position(|&id| id == module);
+        let at = at.unwrap_or_else(|| {
+            self.modules.push(module);
+            self.modules.len() - 1
+        });
+
+        // Linux takes at most 256 for one program.
+        i16::try_from(at + 1)
+            .ok()
+            .filter(|&n| n <= 256)
+            .ok_or(Error::Limit("modules per program"))
+    }
+
+    /// Point the instruction at this byte to its target.
+    fn connect(
+        &mut self,
+        at: usize,
+        target: &Target,
+        positions: &BTreeMap<Address, usize>,
+    ) -> Result<(), Error> {
+        let slot = &mut self.bytes[at..];
+        let (source, immediate) = match target {
+            Target::Core(patch) => {
+                self.core.push(patch.write(slot, slot_index(at)?));
+                return Ok(());
+            }
+            // The verifier has to prove that nothing gets here.
+            Target::Call(None) => {
+                slot[..8].copy_from_slice(&absent());
+                return Ok(());
+            }
+            Target::Variable(None) => {
+                slot[..8].copy_from_slice(&absent());
+                slot[8..16].copy_from_slice(&absent());
+                return Ok(());
+            }
+            Target::Call(Some(item)) => {
+                let module = self.module(item.module)?;
+                self.bytes[at + 2..at + 4].copy_from_slice(&module.to_ne_bytes());
+                (2, type_id(*item)?)
+            }
+            Target::Variable(Some(item)) => {
+                if let Some(module) = item.module {
+                    self.variables.push((slot_index(at)?, module));
+                }
+                (3, type_id(*item)?)
+            }
+            Target::Function(dest) => {
+                let callback = slot[0] == 0x18;
+                let delta = i32::try_from(positions[dest] / 8)
+                    .map_err(|_| Error::Limit("call destination"))?
+                    - i32::try_from(at / 8).map_err(|_| Error::Limit("call site"))?
+                    - 1;
+                (if callback { 4 } else { 1 }, delta)
+            }
+            Target::Map(map, value) => {
+                self.maps.push((slot_index(at)?, map.clone()));
+                slot[12..16].copy_from_slice(&value.unwrap_or(0).to_ne_bytes());
+                (if value.is_some() { 2 } else { 1 }, 0)
+            }
+        };
+        let slot = &mut self.bytes[at..];
+        set_src(&mut slot[1], source);
+        slot[4..8].copy_from_slice(&immediate.to_ne_bytes());
+        Ok(())
+    }
+
     /// All CO-RE sites in linked instruction order, including subprograms.
     /// An empty slice denotes an entry that needs no target-specific patches.
     #[must_use]
@@ -66,14 +161,65 @@ enum Target {
     /// A descriptor, optionally with a data byte offset.
     Map(Arc<str>, Option<u32>),
 
+    /// A function of the kernel, unless it has none of that name and the
+    /// program checks for it.
+    Call(Option<Item>),
+
+    /// The address of a variable of the kernel, with the same exception.
+    Variable(Option<Item>),
+
     /// A checked replacement for this instruction and any wide continuation.
     Core(Patched),
 }
 
-/// Relocations keyed by site, then grouped by function during decoding.
-type Relocations = BTreeMap<Address, (u32, Address)>;
+/// What a relocation refers to.
+enum Symbol<'data> {
+    /// A position in the object.
+    Defined(Address),
 
-fn relocations(elf: &Elf<'_>) -> Result<Relocations, Error> {
+    /// A name that the object declares and the kernel defines.
+    External(&'data str),
+}
+
+/// Relocations keyed by site, then grouped by function during decoding.
+type Relocations<'data> = BTreeMap<Address, (u32, Symbol<'data>)>;
+
+/// Names outside of the object.
+pub(super) struct Externals<'a> {
+    /// Where to look.
+    pub kernel: Kernel<'a>,
+
+    /// What may be absent, because the program checks for it.
+    pub lacking: Lacking<'a>,
+}
+
+impl Externals<'_> {
+    fn function(&self, name: &str) -> Result<Target, Error> {
+        self.kernel.require(name)?;
+        match self.kernel.function(name)? {
+            None if !self.lacking.function(name) => Err(Error::Absent(name.into())),
+            item => Ok(Target::Call(item)),
+        }
+    }
+
+    fn variable(&self, name: &str) -> Result<Target, Error> {
+        self.kernel.require(name)?;
+        match self.kernel.variable(name)? {
+            None if !self.lacking.variable(name) => Err(Error::Absent(name.into())),
+            item => Ok(Target::Variable(item)),
+        }
+    }
+}
+
+/// Names that the object leaves to the kernel.
+pub(super) fn undefined<'data>(elf: &Elf<'data>) -> Result<Vec<&'data str>, Error> {
+    let names = elf.symbols().filter(ObjectSymbol::is_undefined);
+    Ok(names
+        .map(|symbol| symbol.name())
+        .collect::<Result<_, _>>()?)
+}
+
+fn relocations<'data>(elf: &Elf<'data>) -> Result<Relocations<'data>, Error> {
     let mut items = BTreeMap::new();
     let endian = elf.endian();
     for (index, header) in elf.elf_section_table().enumerate() {
@@ -107,16 +253,16 @@ fn relocations(elf: &Elf<'_>) -> Result<Relocations, Error> {
             let offset = u64::from_ne_bytes(record[..8].try_into().expect("REL offset"));
             let info = u64::from_ne_bytes(record[8..].try_into().expect("REL info"));
             let sym = elf.symbol_by_index(SymbolIndex((info >> 32) as usize))?;
-            let Some(target) = sym.section_index() else {
-                return Err(Error::Unsupported(format!(
-                    "external symbol {}",
-                    sym.name()?
-                )));
+            let symbol = match sym.section_index() {
+                Some(section) => Symbol::Defined((
+                    section.0,
+                    u32::try_from(sym.address()).map_err(|_| Error::Invalid("symbol address"))?,
+                )),
+                None if sym.is_undefined() && !sym.name()?.is_empty() => {
+                    Symbol::External(sym.name()?)
+                }
+                None => return Err(Error::Invalid("relocation symbol")),
             };
-            let address = (
-                target.0,
-                u32::try_from(sym.address()).map_err(|_| Error::Invalid("symbol address"))?,
-            );
             if offset >= section.size()
                 || offset % 8 != 0
                 || items
@@ -126,10 +272,7 @@ fn relocations(elf: &Elf<'_>) -> Result<Relocations, Error> {
                             u32::try_from(offset)
                                 .map_err(|_| Error::Invalid("relocation offset"))?,
                         ),
-                        (
-                            u32::try_from(info & 0xffff_ffff).expect("low word"),
-                            address,
-                        ),
+                        (u32::try_from(info & 0xffff_ffff).expect("low word"), symbol),
                     )
                     .is_some()
             {
@@ -156,6 +299,17 @@ fn set_src(regs: &mut u8, source: u8) {
     };
 }
 
+/// Call of a helper that does not exist, whose number stands out in the log
+/// of the verifier.
+fn absent() -> [u8; 8] {
+    let [a, b, c, d] = 2_002_000_000i32.to_ne_bytes();
+    [0x85, 0, 0, 0, a, b, c, d]
+}
+
+fn type_id(item: Item) -> Result<i32, Error> {
+    i32::try_from(item.id).map_err(|_| Error::Limit("BTF type ID"))
+}
+
 fn slot_index(pos: usize) -> Result<u32, Error> {
     u32::try_from(pos / 8).map_err(|_| Error::Limit("instruction index"))
 }
@@ -166,16 +320,30 @@ fn adjusted((section, offset): Address, delta: i64) -> Result<Address, Error> {
     Ok((section, dest))
 }
 
+/// What instructions can refer to.
+struct Scope<'a, 'data> {
+    /// Functions, maps and data of the object.
+    parts: &'a Parts<'data>,
+
+    /// Map names, shared by all references.
+    names: BTreeMap<&'a str, Arc<str>>,
+
+    /// Things of the kernel.
+    externals: Externals<'a>,
+
+    /// References that the object may still have.
+    remaining: usize,
+}
+
 /// Decode once, including intra-section calls already resolved by LLVM.
 fn decode(
     base: Address,
     body: &[u8],
-    rels: &mut Relocations,
+    rels: &mut Relocations<'_>,
     core: &mut Patches,
-    parts: &Parts<'_>,
-    names: &BTreeMap<&str, Arc<str>>,
-    references: &mut usize,
+    scope: &mut Scope<'_, '_>,
 ) -> Result<Vec<(usize, Target)>, Error> {
+    let parts = scope.parts;
     let mut fixes = Vec::new();
     let mut at = 0;
     while at < body.len() {
@@ -197,21 +365,32 @@ fn decode(
             Some(Target::Core(patch.apply(&body[at..], source)?))
         } else {
             match (slot[0], rels.remove(&site)) {
-                (0x85, Some((10, target))) if source == 1 => {
+                // LLVM leaves -1, the offset of a call to its own symbol.
+                (0x85, Some((10, Symbol::External(name)))) if source == 1 && imm == -1 => {
+                    Some(scope.externals.function(name)?)
+                }
+                (0x18, Some((1, Symbol::External(name))))
+                    if source == 0 && imm == 0 && body[at + 12..at + 16] == [0; 4] =>
+                {
+                    Some(scope.externals.variable(name)?)
+                }
+                (0x85, Some((10, Symbol::Defined(target)))) if source == 1 => {
                     Some(Target::Function(adjusted(target, (imm + 1) * 8)?))
                 }
                 (0x85, None) if source == 1 => {
                     Some(Target::Function(adjusted(site, (imm + 1) * 8)?))
                 }
-                (0x18, Some((1, target))) if source == 0 && body[at + 12..at + 16] == [0; 4] => {
+                (0x18, Some((1, Symbol::Defined(target))))
+                    if source == 0 && body[at + 12..at + 16] == [0; 4] =>
+                {
                     let addr = adjusted(target, imm)?;
                     if let Some(name) = parts.data.get(&addr.0) {
                         if addr.1 >= parts.inventory.maps[*name].layout.value_size {
                             return Err(Error::Bounds((*name).into()));
                         }
-                        Some(Target::Map(names[name].clone(), Some(addr.1)))
+                        Some(Target::Map(scope.names[name].clone(), Some(addr.1)))
                     } else if let Some(name) = parts.maps.get(&addr) {
-                        Some(Target::Map(names[name].clone(), None))
+                        Some(Target::Map(scope.names[name].clone(), None))
                     } else if parts.functions.contains_key(&addr) {
                         Some(Target::Function(addr))
                     } else {
@@ -236,7 +415,8 @@ fn decode(
                     return Err(Error::Invalid("call target is not a function start"));
                 }
             }
-            *references = references
+            scope.remaining = scope
+                .remaining
                 .checked_sub(1)
                 .ok_or(Error::Limit("references"))?;
             fixes.push((at, target));
@@ -253,6 +433,7 @@ pub(super) fn link(
     parts: &Parts<'_>,
     types: &BTreeMap<Address, u32>,
     mut core: Patches,
+    externals: Externals<'_>,
 ) -> Result<BTreeMap<String, Arc<Program>>, Error> {
     let mut rels = relocations(elf)?;
     let names = parts
@@ -261,18 +442,15 @@ pub(super) fn link(
         .keys()
         .map(|s| (s.as_str(), Arc::from(s.as_str())))
         .collect();
+    let mut scope = Scope {
+        parts,
+        names,
+        externals,
+        remaining: 262_144,
+    };
     let mut graph = BTreeMap::new();
-    let mut references = 262_144usize;
     for (&start, body) in &parts.functions {
-        let fixes = decode(
-            start,
-            body,
-            &mut rels,
-            &mut core,
-            parts,
-            &names,
-            &mut references,
-        )?;
+        let fixes = decode(start, body, &mut rels, &mut core, &mut scope)?;
         graph.insert(start, fixes);
     }
     if !rels.is_empty() || !core.is_empty() {
@@ -286,6 +464,8 @@ pub(super) fn link(
             bytes: Vec::new(),
             maps: Vec::new(),
             functions: Vec::new(),
+            modules: Vec::new(),
+            variables: Vec::new(),
             core: Vec::new(),
         };
         let mut order = Vec::new();
@@ -321,28 +501,7 @@ pub(super) fn link(
         for start in order {
             for (offset, target) in &graph[&start] {
                 let at = positions[&start] + offset;
-                let slot = &mut program.bytes[at..];
-                let (source, immediate) = match target {
-                    Target::Core(patch) => {
-                        program.core.push(patch.write(slot, slot_index(at)?));
-                        continue;
-                    }
-                    Target::Function(dest) => {
-                        let callback = slot[0] == 0x18;
-                        let delta = i32::try_from(positions[dest] / 8)
-                            .map_err(|_| Error::Limit("call destination"))?
-                            - i32::try_from(at / 8).map_err(|_| Error::Limit("call site"))?
-                            - 1;
-                        (if callback { 4 } else { 1 }, delta)
-                    }
-                    Target::Map(map, value) => {
-                        program.maps.push((slot_index(at)?, map.clone()));
-                        slot[12..16].copy_from_slice(&value.unwrap_or(0).to_ne_bytes());
-                        (if value.is_some() { 2 } else { 1 }, 0)
-                    }
-                };
-                set_src(&mut slot[1], source);
-                slot[4..8].copy_from_slice(&immediate.to_ne_bytes());
+                program.connect(at, target, &positions)?;
             }
         }
         result.insert(name.into(), Arc::new(program));

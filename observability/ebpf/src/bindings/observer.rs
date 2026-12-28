@@ -373,11 +373,19 @@ fn observer(
         {rt}::image::Image::parse(OBJECT)?.bind(&Self::globals_({argument}))
     }}
 
-    /// Link the object and resolve its CO-RE records for this kernel.
+    /// Link the object for this kernel, whose types, functions and variables
+    /// it uses.
     pub fn prepare_for({parameter}{separator}kernel: &{rt}::btf::Btf<'_>)
         -> ::core::result::Result<{rt}::image::Prepared<'static>, {rt}::image::Error>
     {{
         {rt}::image::Image::parse(OBJECT)?.bind_for(&Self::globals_({argument}), kernel)
+    }}
+
+    /// Link the object for this kernel and some of its modules.
+    pub fn prepare_with({parameter}{separator}kernel: &{rt}::btf::Btf<'_>, modules: &[{rt}::btf::Btf<'_>])
+        -> ::core::result::Result<{rt}::image::Prepared<'static>, {rt}::image::Error>
+    {{
+        {rt}::image::Image::parse(OBJECT)?.bind_with(&Self::globals_({argument}), kernel, modules)
     }}
 
     fn globals_({parameter}) -> {rt}::globals::Globals<'static> {{

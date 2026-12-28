@@ -239,6 +239,8 @@ impl<T: declarations::Scalar> Global<T> {
 
 pub mod context;
 mod declarations;
+#[doc(hidden)]
+pub mod kernel;
 pub mod maps;
 mod memory;
 #[doc(inline)]
@@ -280,7 +282,8 @@ mod print;
 pub mod raw;
 pub mod x86_64;
 #[doc(inline)]
-pub use crate::{print, seq_print};
+pub use crate::{field, kernel_enum, kernel_has, kernel_size, per_cpu, print, seq_print};
+pub use kernel::Field;
 pub use print::Printable;
 #[doc(hidden)]
 pub use print::conversions;
@@ -295,6 +298,8 @@ mod flow;
 #[cfg(any(target_arch = "bpf", doc))]
 mod helpers;
 #[cfg(any(target_arch = "bpf", doc))]
+mod kfunc;
+#[cfg(any(target_arch = "bpf", doc))]
 pub use address::Address;
 #[cfg(any(target_arch = "bpf", doc))]
 pub use current::{
@@ -303,6 +308,11 @@ pub use current::{
 };
 #[cfg(any(target_arch = "bpf", doc))]
 pub use flow::repeat;
+#[cfg(any(target_arch = "bpf", doc))]
+pub use kfunc::{Task, each, rcu};
+#[cfg(any(target_arch = "bpf", doc))]
+#[doc(hidden)]
+pub use kfunc::{cpu_copy, this_cpu_copy};
 #[cfg(any(target_arch = "bpf", doc))]
 #[doc(hidden)]
 pub use print::log;
