@@ -7,6 +7,7 @@ use core::ptr::NonNull;
 use super::access::{input, map};
 use super::{PerfCounters, PerfEvents, Ring, StackTrace};
 use crate::Plain;
+use crate::producer::bytes::{Bytes, Record, lend};
 use crate::producer::context::{Context, Reading, SkBuff, XdpFrame};
 use crate::producer::helpers::fill;
 use crate::producer::raw;
@@ -123,7 +124,95 @@ impl<T: Plain> Ring<T> {
         let room = unsafe { raw::ringbuf_reserve(map(self), size_of::<T>() as u64, 0) };
         NonNull::new(room.cast()).map(Reserved)
     }
+}
 
+impl Ring<[u8]> {
+    /// Take room for an event of `len` bytes and let the closure fill it. The
+    /// host gets the event if the closure returns `Ok`, and is woken as for
+    /// [`Ring::send`]. Needs Linux 5.19.
+    ///
+    /// The room still has bytes of earlier events, so set all of them. Its
+    /// size cannot change any more.
+    ///
+    /// ```ignore
+    /// let sent = EVENTS.send_with(8 + len, |event| {
+    ///     event.write(0, &len)?;
+    ///     path.read_into(event, 8..8 + u64::from(len))
+    /// });
+    /// if sent.is_err() {
+    ///     let _ = LOST.increment(0);
+    /// }
+    /// ```
+    ///
+    /// # Errors
+    ///
+    /// Returns a negative Linux error if there is no room, and otherwise the
+    /// error of the closure. The event is lost then.
+    #[inline(always)]
+    pub fn send_with(
+        &'static self,
+        len: u32,
+        body: impl FnOnce(&Bytes<Record>) -> Result<(), i64>,
+    ) -> Result<(), i64> {
+        self.lend(len, 0, body)
+    }
+
+    /// As [`Self::send_with`], without waking the host, as
+    /// [`Ring::send_quietly`] does.
+    ///
+    /// # Errors
+    ///
+    /// As for [`Self::send_with`].
+    #[inline(always)]
+    pub fn send_quietly_with(
+        &'static self,
+        len: u32,
+        body: impl FnOnce(&Bytes<Record>) -> Result<(), i64>,
+    ) -> Result<(), i64> {
+        self.lend(len, QUIET, body)
+    }
+
+    /// As [`Self::send_with`], and wake the host in any case, as
+    /// [`Ring::send_and_wake`] does.
+    ///
+    /// # Errors
+    ///
+    /// As for [`Self::send_with`].
+    #[inline(always)]
+    pub fn send_and_wake_with(
+        &'static self,
+        len: u32,
+        body: impl FnOnce(&Bytes<Record>) -> Result<(), i64>,
+    ) -> Result<(), i64> {
+        self.lend(len, WAKE, body)
+    }
+
+    #[inline(always)]
+    fn lend(
+        &'static self,
+        len: u32,
+        flags: u64,
+        body: impl FnOnce(&Bytes<Record>) -> Result<(), i64>,
+    ) -> Result<(), i64> {
+        lend(
+            // SAFETY: The helper takes a ring and a free place for the view.
+            |view| unsafe { raw::ringbuf_reserve_dynptr(map(self), len, 0, view) },
+            body,
+            // SAFETY: This gives the room up once, and no reference to the
+            // view is left. An unused one stays in the ring until the host
+            // passes it, so the host has to wake for it.
+            |view, filled| unsafe {
+                if filled {
+                    raw::ringbuf_submit_dynptr(view, flags);
+                } else {
+                    raw::ringbuf_discard_dynptr(view, 0);
+                }
+            },
+        )
+    }
+}
+
+impl<T: ?Sized> Ring<T> {
     /// Bytes in the ring that the host has not read yet.
     #[inline(always)]
     #[must_use]

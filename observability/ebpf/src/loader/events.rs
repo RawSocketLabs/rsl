@@ -7,6 +7,7 @@ use std::os::fd::{AsFd, BorrowedFd};
 use std::time::Duration;
 
 use super::{Object, RingMap, TakeError};
+use crate::producer::maps::Event;
 use crate::ring::{self, Fault, Reader};
 use crate::{Plain, WrongSize};
 
@@ -28,6 +29,8 @@ pub enum EventError {
 /// [`Self::read`] returns records by value and acknowledges each one when
 /// the next is requested. Use [`RingMap::reader`] to borrow records in
 /// place, look ahead or acknowledge a whole batch at once.
+///
+/// `Events<[u8]>` reads records of different sizes, each as borrowed bytes.
 ///
 /// ```no_run
 /// use std::time::Duration;
@@ -51,7 +54,7 @@ pub enum EventError {
 /// }
 /// ```
 #[derive(Debug)]
-pub struct Events<T> {
+pub struct Events<T: ?Sized> {
     /// Pollable descriptor of the same ring.
     ring: RingMap,
 
@@ -59,7 +62,7 @@ pub struct Events<T> {
     reader: Reader,
 
     /// Records are produced by value and never stored here.
-    record: PhantomData<fn() -> T>,
+    record: PhantomData<fn() -> *const T>,
 }
 
 impl<T: Plain> Events<T> {
@@ -74,7 +77,22 @@ impl<T: Plain> Events<T> {
     pub fn read(&mut self) -> Result<Option<T>, EventError> {
         next(&mut self.reader)
     }
+}
 
+impl Events<[u8]> {
+    /// Take the next record, or `None` when no committed record is waiting.
+    ///
+    /// The bytes are in the ring, and the next call gives their place back.
+    ///
+    /// # Errors
+    ///
+    /// Reports inconsistent ring state.
+    pub fn read(&mut self) -> Result<Option<&[u8]>, EventError> {
+        bytes(&mut self.reader)
+    }
+}
+
+impl<T: ?Sized> Events<T> {
     /// Sleep until a record may be ready. Returns false after the timeout
     /// or a signal, so the caller can check whether to stop.
     ///
@@ -94,7 +112,7 @@ impl<T: Plain> Events<T> {
 }
 
 /// The ring descriptor, for an existing event loop or [`ring::wait`].
-impl<T> AsFd for Events<T> {
+impl<T: ?Sized> AsFd for Events<T> {
     fn as_fd(&self) -> BorrowedFd<'_> {
         self.ring.as_fd()
     }
@@ -112,18 +130,38 @@ fn next<T: Plain>(reader: &mut Reader) -> Result<Option<T>, EventError> {
     Ok(Some(T::decode(record.data())?))
 }
 
+/// As [`next`], for a record of any size that stays in the ring.
+fn bytes(reader: &mut Reader) -> Result<Option<&[u8]>, EventError> {
+    reader.publish();
+    if reader.read()?.is_none() {
+        reader.publish();
+        return Ok(None);
+    }
+
+    // This is the same record again. The compiler does not accept a borrow
+    // that only one of the two cases returns.
+    let record = reader.read()?;
+    Ok(record.map(|record| {
+        record.consume();
+        record.data()
+    }))
+}
+
 impl Object {
     /// Take a ring together with its only reader.
     ///
     /// `T` must be the type the kernel program sends. Only its size can be
-    /// checked, for each record as it is read.
+    /// checked, for each record as it is read. Use `[u8]` for a `Ring<[u8]>`.
     ///
     /// # Errors
     ///
     /// Reports an absent map, another map kind or a failed mapping. Rejects
     /// a ring loaded with a pin path, since other processes can read it.
     /// Use [`RingMap::reader`] there. A rejected map stays in the object.
-    pub fn events<'a, T: Plain>(&mut self, name: &'a str) -> Result<Events<T>, TakeError<'a>> {
+    pub fn events<'a, T: Event + ?Sized>(
+        &mut self,
+        name: &'a str,
+    ) -> Result<Events<T>, TakeError<'a>> {
         let map = self.map(name).ok_or(TakeError::Missing(name))?;
         if self.pinned.contains(name) {
             let reason = "a pinned ring can have other readers";
@@ -177,6 +215,18 @@ mod tests {
         assert_eq!(reader.published(), 0);
         assert_eq!(next::<u64>(&mut reader).unwrap(), Some(2));
         assert_eq!(reader.published(), 16);
+    }
+
+    #[test]
+    fn bytes_have_the_size_of_their_record() {
+        let (mut producer, mut reader) = testing::ring(page()).unwrap();
+        for record in [&[1u8; 3][..], &[2; 9]] {
+            producer.reserve(record).unwrap().submit();
+        }
+        assert_eq!(bytes(&mut reader).unwrap(), Some(&[1u8; 3][..]));
+        assert_eq!(bytes(&mut reader).unwrap(), Some(&[2u8; 9][..]));
+        assert_eq!(bytes(&mut reader).unwrap(), None);
+        assert_eq!(reader.published(), reader.producer());
     }
 
     #[test]

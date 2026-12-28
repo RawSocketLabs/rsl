@@ -199,7 +199,7 @@ impl<V: Plain> Slot<V> {
 }
 
 /// Refuse to copy a value with a part that belongs to Linux.
-const fn data<V: Plain>() {
+pub(in crate::producer) const fn data<V: Plain>() {
     assert!(
         V::FIELDS.is_empty(),
         "a program cannot copy a timer, lock, list or pointer in a value: use `slot(…).parts()`"

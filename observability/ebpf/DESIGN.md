@@ -418,6 +418,25 @@ The loader therefore describes these types itself.
 - `Storage::set` refuses a value with a `UserPage`, also through a handle with
   another value type. Only the `unsafe` function `share` accepts an address.
 
+### Views of varying size
+
+Linux calls these dynptrs. It knows one by its place on the stack, and requires
+that a program gives some of them back exactly once.
+
+- [`Bytes`](src/producer/bytes.rs) therefore exists only during a closure. Rust
+  may move any value that a function returns, and the verifier would no longer
+  recognize it.
+- Every path gives back a view of a ring event or a file, also after Linux
+  failed to make it, because the verifier asks for that too.
+- When a closure ends, a store clears the place of the view. The compiler uses
+  it again for other values, and a helper may not write over a view. Before
+  Linux 7.1 this makes the verifier refuse a `part` of a ring event.
+- The position of a file view is shared by its copies, so `part` of one would
+  move the other. `File` has no `part`.
+- Reading a packet uses `bpf_dynptr_slice`, which copies only if the bytes are
+  not in one piece. No reference to them leaves `read`, because every change of
+  the packet invalidates them.
+
 ## Persistence and failure boundaries
 
 Serialize writers for a pin directory. Use bpffs and ordinary procfs.

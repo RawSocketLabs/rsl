@@ -360,11 +360,35 @@ impl<T: Plain> BloomFilter<T> {
 /// A full ring drops new events and never overwrites old ones.
 ///
 /// Export one with [`map`](super::map). Use one event type per ring. For several kinds
-/// of event use a struct with a tag field, or one ring each.
+/// of event use a struct with a tag field, or one ring each. A `Ring<[u8]>`
+/// takes events of different sizes.
 #[repr(transparent)]
-pub struct Ring<T>(Declaration, PhantomData<fn() -> T>);
+pub struct Ring<T: ?Sized>(Declaration, PhantomData<fn() -> *const T>);
 
-impl<T: Plain> Ring<T> {
+/// What a [`Ring`] can carry: a [`Plain`] type, or `[u8]` for events of
+/// different sizes.
+#[diagnostic::on_unimplemented(
+    message = "`{Self}` cannot cross between the kernel and the host",
+    label = "this type is not `Plain`",
+    note = "use integers, arrays of them, or a `#[repr(C)]` struct with `#[derive(Clone, Copy, Plain)]`",
+    note = "the size of a `Text` is a multiple of eight, up to 128",
+    note = "use `[u8]` for events of different sizes"
+)]
+pub trait Event {
+    /// Room that the smallest event takes, without its header.
+    #[doc(hidden)]
+    const ROOM: u32;
+}
+
+impl<T: Plain> Event for T {
+    const ROOM: u32 = aligned::<T>();
+}
+
+impl Event for [u8] {
+    const ROOM: u32 = 8;
+}
+
+impl<T: Event + ?Sized> Ring<T> {
     /// Declare a power-of-two capacity in bytes, a multiple of the target's
     /// page size. Each event also occupies an eight-byte header, and the
     /// kernel always keeps part of the ring free.
@@ -379,7 +403,7 @@ impl<T: Plain> Ring<T> {
 
         // Linux rounds each record up to eight bytes, header included, and
         // refuses one that would fill the ring completely.
-        assert!(aligned::<T>() <= bytes.saturating_sub(16));
+        assert!(T::ROOM <= bytes.saturating_sub(16));
         Self(Declaration::new(27, 0, 0, bytes, 0), PhantomData)
     }
 }
@@ -555,7 +579,7 @@ inner! {
     (T: 'static) Queue<T>;
     (T: 'static) Stack<T>;
     (T: 'static) BloomFilter<T>;
-    (T: 'static) Ring<T>;
+    (T: ?Sized + 'static) Ring<T>;
     () DeviceMap;
     () DeviceHash;
     () XdpSockets;
@@ -728,7 +752,7 @@ flags! {
     (T) Queue<T>: 0;
     (T) Stack<T>: 0;
     (T) BloomFilter<T>: 0.plain;
-    (T) Ring<T>: 0;
+    (T: ?Sized) Ring<T>: 0;
     () ProgramTable: 0;
     () Cgroups: 0;
     () DeviceMap: 0;
@@ -784,7 +808,7 @@ maps! {
     (T) Queue<T>;
     (T) Stack<T>;
     (T) BloomFilter<T>;
-    (T) Ring<T>;
+    (T: ?Sized) Ring<T>;
     () ProgramTable;
     () Cgroups;
     () DeviceMap;
@@ -861,7 +885,8 @@ mod tests {
         assert_eq!(Ring::<[u8; 4080]>::new(4096).0.entries, 4096);
         assert!(std::panic::catch_unwind(|| Ring::<[u8; 4081]>::new(4096)).is_err());
         assert!(std::panic::catch_unwind(|| Ring::<u64>::new(4095)).is_err());
-        assert!(std::panic::catch_unwind(|| Ring::<[u8; 0]>::new(4096)).is_err());
+        assert_eq!(Ring::<[u8]>::new(4096).0.entries, 4096);
+        assert!(std::panic::catch_unwind(|| Ring::<[u8]>::new(16)).is_err());
     }
 
     #[test]

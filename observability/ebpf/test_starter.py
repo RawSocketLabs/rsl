@@ -192,6 +192,9 @@ static DATA: HashMap<u32, u64> = HashMap::new(16);
 static EVENTS: Ring<Event> = Ring::new(4096);
 
 #[map]
+static TEXTS: Ring<[u8]> = Ring::new(4096);
+
+#[map]
 static STACKS: StackTrace<32> = StackTrace::new(256, kit::stack::Format::BuildIds);
 
 #[map]
@@ -248,7 +251,8 @@ fn parameters(ctx: Context<context::TracePoint>, path: kit::producer::UserPtr<u8
             build.write_text(build.read_text().replace("rsl_ebpf", "kit")
                              .replace("std::io::Result<()>", "Result<(), Box<dyn std::error::Error>>")
                              .replace("Generator::default()",
-                                      'Generator::new("kit")?.event("EVENTS", "crate::Event")?')
+                                      'Generator::new("kit")?.event("EVENTS", "crate::Event")?'
+                                      '.event("TEXTS", "[u8]")?')
                              .replace("    Ok(())", """
     let btf = kit::btf::Btf::parse(include_bytes!("reference.btf"))?;
     let code = kit::bindings::Generator::new("kit")?.fields(&btf, "task", &["pid"])?;
@@ -335,6 +339,8 @@ fn attach(app: &mut Observer, btf: &kit::btf::Btf<'_>) -> Result<observer::Links
             def use_later(expression):
                 return (later + "#[map]\nstatic BAD: HashMap<u32, Later> = HashMap::new(1);\n"
                         f"#[kit::producer::kprobe]\nfn bad() {{ let _ = {expression}; }}")
+            bytes_ring = ("#[map]\nstatic BAD: kit::producer::Ring<[u8]> = kit::producer::Ring::new(4096);\n"
+                          "#[kit::producer::kprobe]\nfn bad() { ")
             for invalid, diagnostic in (
                 ("#[kit::producer::tracepoint(a::b)]\nfn bad(ctx: Context<context::TracePoint>) "
                  "{ let _ = *ctx.as_ptr(); }", "dereference of raw pointer"),
@@ -415,6 +421,14 @@ fn attach(app: &mut Observer, btf: &kit::btf::Btf<'_>) -> Result<observer::Links
                 ("#[derive(Clone, Copy, Plain)]\n#[repr(C)]\nstruct Many { timers: [kit::Timer; 2] }\n"
                  "#[map]\nstatic BAD: HashMap<u32, Many> = HashMap::new(1);", "Linux allows one timer"),
                 (use_later("BAD.get(&1)"), "`get` exists"),
+                ("#[map]\nstatic BAD: kit::producer::Ring<Plainless> = kit::producer::Ring::new(4096);\n"
+                 "struct Plainless(u32);", "cannot cross between the kernel and the host"),
+                (bytes_ring + "let mut kept = None; let _ = BAD.send_with(8, |event| { kept = Some(event); Ok(()) });"
+                 " let _ = kept; }", "borrowed data escapes outside of closure"),
+                (bytes_ring + "let _ = BAD.send(&1u64); }", "the method `send` exists for struct `Ring<[u8]>`"),
+                ("#[kit::producer::lsm(file_open)]\nfn bad(file: kit::producer::KernelPtr<u8>) -> i32 { "
+                 "let _ = kit::producer::Bytes::of_file(file, |bytes| bytes.part(0..4, |_| Ok(()))); 0 }",
+                 "`part` exists"),
             ):
                 with self.subTest(invalid=invalid):
                     kernel.write_text(original + "\n" + invalid)

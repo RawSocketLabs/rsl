@@ -149,6 +149,7 @@
 //! | Stop it | [`signal`], [`signal_thread`] |
 //! | Repeat something often | [`repeat`] |
 //! | Look at a value while debugging | [`print!`](crate::print) |
+//! | Use sizes and offsets that vary | [`Bytes`], a view of a packet, an event, a map value or a file |
 //! | Read or change a packet | [`SkBuff`](context::SkBuff), [`XdpFrame`](context::XdpFrame), [`SkMessage`](context::SkMessage) |
 //! | Find or configure a socket | [`Sock`](context::Sock), [`SocketCall`](context::SocketCall), [`TcpEvent`](context::TcpEvent) |
 //!
@@ -320,6 +321,8 @@ pub use replace::{Received, exchangeable};
 #[cfg(any(target_arch = "bpf", doc))]
 mod address;
 #[cfg(any(target_arch = "bpf", doc))]
+pub mod bytes;
+#[cfg(any(target_arch = "bpf", doc))]
 mod current;
 #[cfg(any(target_arch = "bpf", doc))]
 mod fields;
@@ -335,6 +338,9 @@ mod objects;
 pub use crate::objects::{Cgroup, Owned, Owner, PerCpu, Task};
 #[cfg(any(target_arch = "bpf", doc))]
 pub use address::Address;
+#[cfg(any(target_arch = "bpf", doc))]
+#[doc(no_inline)]
+pub use bytes::Bytes;
 #[cfg(any(target_arch = "bpf", doc))]
 pub use current::{
     attach_cookie, boot_ns, cgroup_ancestor_id, cgroup_id, coarse_ns, command, cpu, gid, jiffies,

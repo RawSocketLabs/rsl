@@ -43,6 +43,7 @@ type that the generated `Observer` or `take` gives the host. The
 | You want | In the program | On the host |
 |---|---|---|
 | Events in order, across CPUs | `Ring<T>` | `Object::events` |
+| The same, each with its own size (Linux 5.19) | `Ring<[u8]>` | `Object::events::<[u8]>` |
 | Events together with packet bytes, or before Linux 5.8 | `PerfEvents<T>` | `PerfArray::events` |
 | Work items, oldest or newest first | `Queue<T>`, `Stack<T>` | `Queue<T>` |
 | A quick “never seen” | `BloomFilter<T>` | `BloomFilter<T>` |
@@ -229,6 +230,60 @@ program can write to it at any time. Use a static or a mapping that stays. See t
 [test programs](../examples/latency/kernel/src/bin/objects.rs) for every
 operation, and run them with
 `uv run --no-project python observability/ebpf/guest.py --objects`.
+
+## Handle sizes that vary
+
+The verifier has to know the size of every ordinary access, and the stack has
+only 512 bytes. A view avoids both limits. Linux checks each access to it when
+it happens, and a wrong one gives an error. This program sends the payload of
+every packet, whatever its size:
+
+```text
+#[map]
+static PAYLOADS: Ring<[u8]> = Ring::new(1 << 18);
+
+#[map]
+static LOST: PerCpuArray<u64> = PerCpuArray::new(1);
+
+#[tc]
+fn copy(ctx: Context<Classifier>) -> Verdict<Classifier> {
+    // Ethernet, IPv4 without options and UDP take 42 bytes.
+    let sent = ctx.bytes(|packet| {
+        let len = packet.len().saturating_sub(42);
+        PAYLOADS.send_with(4 + len as u32, |event| {
+            event.write(0, &ctx.ifindex())?;
+            event.copy_from(4, packet, 42..42 + len)
+        })
+    });
+    if sent.is_err() {
+        let _ = LOST.increment(0);
+    }
+    ctx.pass()
+}
+```
+
+`event` is a [`Bytes`](../src/producer/bytes.rs). These give you one:
+
+| View | From |
+|---|---|
+| An event in a ring | `Ring::send_with` |
+| A packet, also one in several pieces | `ctx.bytes(…)` for `SkBuff` and `XdpFrame`, `Bytes::of_packet` |
+| The value of a map | `Slot::bytes` |
+| A file (Linux 6.19) | `Bytes::of_file` |
+
+- `read` and `write` take any offset. `copy_from` copies between two views
+  without the stack (Linux 6.15), and `part` narrows one (6.5, and 7.1 for an
+  event). A packet cannot be copied to itself.
+- After a program resizes a packet, get a new view of it.
+- If the closure returns an error, `send_with` drops the event.
+- The room in a ring holds bytes of old events. Write all of it.
+- The size of an event is fixed when you ask for the room.
+- A view of a file cannot be narrowed, and has no length. Read until an error.
+- To give a view to a kernel function, declare the function as in
+  [Call a kernel function](kernel.md#call-a-kernel-function) and pass
+  `bytes.as_ptr()`. The
+  [test programs](../examples/latency/kernel/src/bin/dynptrs.rs) encrypt a
+  packet that way.
 
 ## Read a counter
 

@@ -4,10 +4,11 @@
 mod arguments;
 mod contracts;
 #[cfg(target_arch = "x86_64")]
+mod dynptrs;
+#[cfg(target_arch = "x86_64")]
 mod functions;
 #[cfg(target_arch = "x86_64")]
 mod groups;
-#[cfg(target_arch = "x86_64")]
 mod helpers;
 #[cfg(target_arch = "x86_64")]
 mod kernel;
@@ -125,6 +126,7 @@ fn run() -> Result<()> {
         ("/replace.o", replace::run_all),
         ("/timers.o", timers::run),
         ("/objects.o", objects::run),
+        ("/dynptrs.o", dynptrs::run),
     ] {
         if Path::new(object).try_exists()? {
             run()?;

@@ -161,7 +161,8 @@ impl Generator {
     ///
     /// The path is resolved in the module that includes the source, so
     /// start it with `crate`. The type has to implement `Plain`. Usually
-    /// host and kernel program share its source file.
+    /// host and kernel program share its source file. Use `[u8]` for a ring
+    /// with records of different sizes.
     ///
     /// # Errors
     ///
@@ -180,7 +181,8 @@ impl Generator {
             .enumerate()
             .all(|(i, &p)| i == 0 || p == "super" && parts[0] != "crate");
         let names = &parts[relative..];
-        if !ordered || names.is_empty() || !names.iter().all(|p| path_component(p)) {
+        let path = ordered && !names.is_empty() && names.iter().all(|p| path_component(p));
+        if !path && ty != "[u8]" {
             return Err(Error::Name(ty.into()));
         }
         if self.events.insert(ring.into(), ty.into()).is_some() {

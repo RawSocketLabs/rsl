@@ -232,6 +232,7 @@ fn event_types_need_a_ring_and_a_plain_path() {
         "self::Event",
         "super::super::Event",
         "u64",
+        "[u8]",
     ] {
         assert!(Generator::default().event("A", valid).is_ok(), "{valid}");
     }
@@ -243,6 +244,7 @@ fn event_types_need_a_ring_and_a_plain_path() {
         "a::self::X",
         "::x::X",
         "X<u8>",
+        "[u16]",
         "X; fn",
     ] {
         assert!(

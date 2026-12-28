@@ -9,6 +9,7 @@ use super::{
 };
 use crate::Plain;
 use crate::producer::address::{Address, words};
+use crate::producer::bytes::{Bytes, Frame, Packet};
 use crate::producer::helpers::{fill, size, status};
 use crate::producer::raw;
 
@@ -104,7 +105,48 @@ fn padded<const N: usize>(bytes: [u8; N]) -> [u32; 4] {
 /// | `flow_dissector` | `load` |
 /// | `lwt_in`, `lwt_out`, `lwt_seg6local` | `load`, `pull`, `flow_hash` |
 /// | `lwt_xmit` | The same, `store`, `resize`, `grow_front`, checksums, `invalidate_hash`, `clone_to` |
+///
+/// All but `flow_dissector` have `bytes`.
 impl SkBuff<'_> {
+    /// View all bytes of the packet, to use offsets that are known only when
+    /// the program runs. Only the programs that have [`Self::store`] can
+    /// change them. Needs Linux 6.4.
+    ///
+    /// ```ignore
+    /// let port = ctx.bytes(|packet| packet.read::<[u8; 2]>(36));
+    /// ```
+    ///
+    /// The view keeps its size when the program resizes the packet inside of
+    /// the closure. Get a new one afterwards.
+    ///
+    /// # Errors
+    ///
+    /// Returns what the closure returns.
+    #[inline(always)]
+    pub fn bytes<R>(&self, body: impl FnOnce(&Bytes<Packet>) -> Result<R, i64>) -> Result<R, i64> {
+        // SAFETY: This is the live context.
+        unsafe { Bytes::of_context(self.handle(), body) }
+    }
+
+    /// View the data that an XDP program left for this packet with
+    /// [`XdpFrame::adjust_metadata`]. Only the traffic control programs have
+    /// this. Needs Linux 6.18.
+    ///
+    /// A change of the packet's size inside of the closure can move this data,
+    /// and then the view shows other bytes. Get a new one afterwards.
+    ///
+    /// # Errors
+    ///
+    /// Returns what the closure returns.
+    #[inline(always)]
+    pub fn metadata<R>(
+        &self,
+        body: impl FnOnce(&Bytes<Packet>) -> Result<R, i64>,
+    ) -> Result<R, i64> {
+        // SAFETY: This is the live context.
+        unsafe { Bytes::of_metadata(self.handle(), body) }
+    }
+
     /// Copy a value out of the packet, also from a part that
     /// [`read`](Self::read) does not reach.
     ///
@@ -430,6 +472,21 @@ impl SkBuff<'_> {
 
 /// Every change of a packet can move its bytes. Read a value again after one.
 impl XdpFrame<'_> {
+    /// View all bytes of the packet, to use offsets that are known only when
+    /// the program runs. Needs Linux 6.4.
+    ///
+    /// The view keeps its size when the program resizes the packet inside of
+    /// the closure, and reading what is gone fails. Get a new one afterwards.
+    ///
+    /// # Errors
+    ///
+    /// Returns what the closure returns.
+    #[inline(always)]
+    pub fn bytes<R>(&self, body: impl FnOnce(&Bytes<Frame>) -> Result<R, i64>) -> Result<R, i64> {
+        // SAFETY: This is the live context.
+        unsafe { Bytes::of_frame(self.handle(), body) }
+    }
+
     /// Number of bytes in the packet, also in parts that
     /// [`read`](Self::read) does not reach.
     #[inline(always)]
