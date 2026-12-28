@@ -379,6 +379,15 @@ impl fmt::Display for Caveat {
                 f,
                 "color range assumed: track {track} does not say whether it is limited or full, and the new file says limited"
             ),
+            Self::Concealed { track, length } => write!(
+                f,
+                "made up: {} in track {track}, where frames have no sound in them and the decoder goes on from what was before",
+                Time(*length)
+            ),
+            Self::Clipped { track, count } => write!(
+                f,
+                "too loud: {count} samples in track {track} are louder than the new file has numbers for, and are as loud as can be"
+            ),
             Self::SpeakersAssumed { track } => write!(
                 f,
                 "speakers assumed: track {track} does not say which its channels are for, and the new file plays them on the usual ones"

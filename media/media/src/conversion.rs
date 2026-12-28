@@ -2,6 +2,7 @@
 
 mod form;
 mod frames;
+mod opus;
 mod pcm;
 mod sequence;
 mod timeline;
@@ -72,10 +73,6 @@ enum Stretch {
 }
 
 /// Goes through what is to be in the new file.
-#[expect(
-    clippy::large_enum_variant,
-    reason = "there is one for a whole conversion"
-)]
 enum Playing<'a> {
     File(Playback),
     Track(Player<'a>),
@@ -337,9 +334,17 @@ impl Conversion<Container> {
         let setups = &source.tracks()[index as usize].setups;
         let codings = entries.iter().zip(setups);
         let codings = codings.map(|(entry, setup)| Coding::of_entry(entry, setup));
-        let codings = codings.collect();
+        let codings: Vec<_> = codings.collect();
         let lost = Self::left_out(source);
-        let splice = Splice::of_mp4(stored, source.tracks(), source.size());
+        let mut splice = Splice::of_mp4(stored, source.tracks(), source.size());
+        // The decoder of Opus needs some samples to get going. The setup says how many, and so should an edit, but not
+        // every program writes that.
+        let first = splice.lane(index as usize).packets().next();
+        let first = first.and_then(|packet| codings.get(packet.setup as usize)?.as_ref().ok());
+        if let Some(skip) = first.and_then(Coding::skip) {
+            let is_done = splice.leave_out(index as usize, skip);
+            is_done.ok_or(ErrorKind::TimeRange)?;
+        }
         let is_damaged = source.is_damaged();
         Self::of_track(selection, index, codings, &splice, is_damaged, lost, to)
     }

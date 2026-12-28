@@ -99,6 +99,7 @@ impl LaidOut<'_> {
             timing: &timeline.timing,
             enabled: strip.track.enabled,
             packets: Packets::Made(strip.track.index, &timeline.made),
+            unheard: 0,
         });
         Splice::of_made(strands.collect(), source.tracks(), source.size())
     }

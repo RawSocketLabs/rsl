@@ -75,6 +75,10 @@ pub(crate) struct Strand<'a> {
     pub(crate) enabled: bool,
 
     pub(crate) packets: Packets<'a>,
+
+    /// How long after the start of its first packet it can play from, in its own ticks. For Opus, those should be samples.
+    /// If they are longer, this is off by up to half of one.
+    pub(crate) unheard: i64,
 }
 
 /// A file as the source of a new MP4 one.
@@ -116,6 +120,7 @@ impl<'a> Splice<'a> {
             timing: &track.timing,
             enabled: track.enabled,
             packets: Packets::Listed(samples),
+            unheard: 0,
         });
         let starts = tracks.iter().filter_map(|track| track.start);
         let start = starts.min_by_key(|start| start.nanoseconds());
@@ -139,6 +144,27 @@ impl<'a> Splice<'a> {
             most: usize::MAX,
             is_made: true,
         }
+    }
+
+    /// Has nothing play of what comes out of the decoder of the track at `index` first and is not part of the sound. All
+    /// else is still on when it was.
+    pub(crate) fn leave_out(&mut self, index: usize, skip: Exact) -> Option<()> {
+        let strand = &mut self.strands[index];
+        strand.unheard = skip.ticks_of(strand.timing.clock)?;
+
+        let placed = self.lane(index).placed()?;
+        let mut playing = placed.iter();
+        let first = playing.find(|on| !matches!(on.edit, Edit::Empty(_)));
+        let others = self.tracks.iter().enumerate();
+        let others = others.filter(|&(other, _)| other != index);
+        let others = others.filter_map(|(_, track)| Exact::of_moment(track.start?));
+        self.start = first
+            .map(|on| on.from)
+            .into_iter()
+            .chain(others)
+            .min()
+            .or(self.start);
+        Some(())
     }
 
     /// The track whose clock and pictures say where a cut is made. It is the same whichever tracks are

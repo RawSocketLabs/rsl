@@ -180,13 +180,14 @@ impl Source {
     }
 
     /// Works out a new file whose sound is decoded, and stored in another way. So far that is a WAV or FLAC file,
-    /// whose name has to end in `.wav` or `.flac`, of FLAC or PCM with whole numbers: a FLAC file, a WAV file, or one
-    /// track of an MP4, `QuickTime`, Matroska or `WebM` file. If that has several with sound, [`keep`](Self::keep)
-    /// says which.
+    /// whose name has to end in `.wav` or `.flac`, of FLAC, Opus or PCM with whole numbers: a FLAC file, a WAV file,
+    /// or one track of an MP4, `QuickTime`, Matroska or `WebM` file. If that has several with sound,
+    /// [`keep`](Self::keep) says which.
     ///
-    /// Every sample is as it was, and nothing is rounded. All frames but those of WAV files are decoded here once,
-    /// without writing anything, and again when the file is written. So it is known beforehand how long the new file
-    /// will be, and what is wrong with the source. How large a FLAC file gets is only known once it is made:
+    /// Every sample of FLAC and PCM is as it was, and nothing is rounded. Opus has no such samples: what its decoder
+    /// makes is rounded to 16 bits, at 48,000 samples a second. All frames but those of WAV files are decoded here
+    /// once, without writing anything, and again when the file is written. So it is known beforehand how long the new
+    /// file will be, and what is wrong with the source. How large a FLAC file gets is only known once it is made:
     ///
     /// ```
     /// # fn main() -> Result<(), Box<dyn std::error::Error>> {
@@ -208,6 +209,10 @@ impl Source {
     /// sound that starts later than the pictures: see [`Caveat::Pause`](crate::Caveat::Pause). What an edit list hides
     /// or repeats is hidden or repeated in the new file. If the source has a checksum of its sound and all of it is
     /// asked for, that is checked too: see [`Caveat::OtherSound`](crate::Caveat::OtherSound).
+    ///
+    /// The sound of an Opus frame depends on those before it. So for a range, decoding starts a second before that. The
+    /// samples can still differ in the last few bits from those of the whole file, and by more in rare cases, such as
+    /// steady tones that were encoded as speech.
     ///
     /// # Errors
     /// As for [`Selection::convert`].
@@ -288,7 +293,7 @@ impl<'a> Selection<'a> {
     ///
     /// # Errors
     /// If the file is there already, or the name does not end in `.wav` or `.flac`. If no sound is selected or several
-    /// tracks of it, or it is neither FLAC nor PCM with whole numbers. If nothing plays in that time, or it does so
+    /// tracks of it, or it is not FLAC, Opus or PCM with whole numbers. If nothing plays in that time, or it does so
     /// slower or faster than it is stored. If too much of the source is damaged, or it was changed since it was opened.
     /// If the sample rate, the sample size or the channels change within the range, as those of such a file can't. If a
     /// FLAC file is to have more than 8 channels, 2^20 samples a second or more, or 2^36 samples or more.

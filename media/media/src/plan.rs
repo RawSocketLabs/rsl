@@ -255,6 +255,26 @@ pub enum Caveat {
         track: u32,
     },
 
+    /// A track has frames without any sound in them, for which the decoder made some up from what came before. That is
+    /// how the format is meant to be played: encoders leave out what is nearly silent, and programs that record a call
+    /// put such a frame where one was lost.
+    Concealed {
+        /// The track.
+        track: u32,
+
+        /// How much of the new file that is. Where only part of a packet is played, it may be less.
+        length: Duration,
+    },
+
+    /// The sound of a track is louder in places than the new file has numbers for. It is as loud as can be there.
+    Clipped {
+        /// The track.
+        track: u32,
+
+        /// How many samples are, counted in each channel.
+        count: u64,
+    },
+
     /// A track does not say which speakers its channels are for. A FLAC file that does not say so either has them
     /// for the usual ones, so that is how the new one is played.
     SpeakersAssumed {

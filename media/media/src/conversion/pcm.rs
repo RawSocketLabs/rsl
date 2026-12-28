@@ -94,6 +94,18 @@ impl Raw {
 }
 
 impl Decoded {
+    /// Has these in place of what it had: `len` of the first channel, then those of the next, and so on.
+    pub(crate) fn set(&mut self, len: usize, values: impl Iterator<Item = i32>) {
+        self.len = len;
+        self.values.clear();
+        self.values.extend(values);
+    }
+
+    /// How many samples each channel has.
+    pub(crate) const fn len(&self) -> usize {
+        self.len
+    }
+
     /// These samples of each channel in turn.
     pub(crate) fn channels(&self, taken: Range<usize>) -> impl Iterator<Item = &[i32]> {
         // Without samples there is nothing to ask for.

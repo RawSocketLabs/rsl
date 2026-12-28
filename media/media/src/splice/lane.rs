@@ -25,6 +25,9 @@ pub(crate) struct Lane<'a> {
     /// When its first packet is presented and its last one ends, before edits.
     pub(super) played: Option<(i64, i64)>,
 
+    /// How long after the first of these it can play from.
+    unheard: i64,
+
     /// How many of its packets are there, from the first on.
     pub(crate) available: usize,
 
@@ -106,6 +109,7 @@ impl<'a> Lane<'a> {
             enabled: strand.enabled,
             described,
             played: strand.packets.played(),
+            unheard: strand.unheard,
             all: strand.packets.clone(),
             available: 0,
             end: 0,
@@ -189,7 +193,7 @@ impl<'a> Lane<'a> {
             [] => (slice::from_ref(&whole), Exact::new(first.min(0), clock)?),
             edits => (edits, Exact::ZERO),
         };
-        let first = Exact::new(first, clock)?;
+        let first = Exact::new(first.checked_add(self.unheard)?, clock)?;
         let mut placed = Vec::new();
         for &edit in edits {
             let from = at;

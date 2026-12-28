@@ -2293,6 +2293,7 @@ dependencies = [
  "media-flac",
  "media-isobmff",
  "media-matroska",
+ "media-opus",
  "media-types",
  "media-wav",
  "proptest",

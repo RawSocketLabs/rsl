@@ -217,7 +217,7 @@ impl Coding {
     }
 
     /// `dOps` is the header of RFC 7845 section 5.1 without its first word, and with the high bytes first.
-    fn of_opus(entry: &Entry) -> Option<Self> {
+    pub(crate) fn of_opus(entry: &Entry) -> Option<Self> {
         const CODE: Code = Code(*b"dOps");
         let body = entry.get(CODE)?;
         let (&[0, channels], numbers) = body.split_first_chunk()? else {
