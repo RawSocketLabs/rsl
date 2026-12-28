@@ -3,7 +3,7 @@
 use alloc::vec::Vec;
 use core::num::NonZeroU32;
 
-use media_types::{Clock, Discard, Packet};
+use media_types::{Clock, Discard, Edit, Packet};
 
 use crate::encode::{Atoms, Runs};
 use crate::field::{Field, words};
@@ -370,9 +370,13 @@ impl Lane {
     }
 
     /// How much more presentation times are delayed than in the source. The first sample now decodes at
-    /// 0, and what is shown before that must not come before 0. What the source had there was not shown.
+    /// 0, and what is shown before that must not come before 0. What the source had before its own 0 was
+    /// not shown, unless an edit starts there.
     fn moved(&self) -> i64 {
-        self.base.max(0) - self.start.clamp(0, self.base.max(0))
+        let edits = self.preface.edits.iter().filter_map(Edit::start);
+        let shown = edits.fold(0, i64::min);
+        let first = self.start.max(shown);
+        self.base.saturating_sub(first).max(0)
     }
 
     /// How long its samples last together, in its own clock.

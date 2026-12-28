@@ -640,7 +640,7 @@ const fn span(ticks: u64, rate: u32) -> Span {
 fn edits_move_with_the_packets() {
     // The track has 600 ticks a second and the movie 1000, so 3 ticks are 5.
     let long = |ticks| span(ticks, 1000);
-    let cases: [(i64, &[Edit], u32, &[Edit]); 11] = [
+    let cases: [(i64, &[Edit], u32, &[Edit]); 13] = [
         (0, &[], 1000, &[]),
         // Two halves of the track that swap places.
         (
@@ -666,6 +666,9 @@ fn edits_move_with_the_packets() {
         (0, &[play(10, None)], 1000, &[play(10, long(50))]),
         (0, &[play(9, None)], 3000, &[play(9, span(155, 3000))]),
         (0, &[play(50, None)], 1000, &[play(50, long(0))]),
+        // Below zero only what an edit starts at is shown.
+        (-20, &[play(-20, long(40))], 1000, &[play(0, long(40))]),
+        (-20, &[play(-14, long(40))], 1000, &[play(6, long(40))]),
         (
             5,
             &[
