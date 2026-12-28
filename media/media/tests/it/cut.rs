@@ -11,7 +11,9 @@ use proptest::option;
 use proptest::prelude::*;
 
 use crate::clip::Clip;
-use crate::movie::{Frame, Movie, Player, Sample, Strip, float, frames, seconds, whole_frames};
+use crate::movie::{
+    Frame, Movie, Player, Sample, Strip, float, frames, is_steady, seconds, whole_frames,
+};
 
 /// A source and what was made of it.
 pub(crate) struct Made {
@@ -789,7 +791,7 @@ impl Made {
                 }
             };
             let expected = on(time);
-            let is_sure = [on((time - near).max(0.0)), on(time + near)] == [expected; 2];
+            let is_sure = is_steady(on, (time - near).max(0.0), time + near);
             if is_sure && expected.is_none_or(|id| (id as usize) < there) {
                 let shown = new.as_ref().and_then(|new| new.on(time));
                 prop_assert_eq!(shown, expected, "track {} at {} s", index, time);

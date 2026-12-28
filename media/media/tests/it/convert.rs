@@ -12,7 +12,7 @@ use proptest::{collection, option};
 
 use crate::clip::{Clip, atom, words};
 use crate::cut::{Made, millis, pictures, select};
-use crate::movie::{Frame, Movie, Player, Sample, Strip, float, frames as mp4_frames};
+use crate::movie::{Frame, Movie, Player, Sample, Strip, float, frames as mp4_frames, is_steady};
 use crate::remux::{events, frames as matroska_frames, webm};
 
 /// `dOps` for two channels. A decoder drops the first 312 samples.
@@ -210,15 +210,15 @@ impl Made {
             if around[2] > asked.end {
                 break;
             }
-            let expected = around.map(|time| source.on(time));
-            let is_clear = expected[0] == expected[1] && expected[1] == expected[2];
+            let expected = source.on(time);
+            let is_steady = |from, to| is_steady(|time| source.on(time), from, to);
+            let is_clear = is_steady(around[0], around[2]);
             // The last block of a sound can say that not all of it is heard.
-            let within = [time - 0.012, time + 0.012].map(|time| source.on(time));
-            let is_silent = !may_show_more && time > heard && within == [None; 2];
-            if is_clear && (expected[1].is_some() || is_silent) {
+            let is_silent = !may_show_more && time > heard && is_steady(time - 0.012, time + 0.012);
+            if is_clear && (expected.is_some() || is_silent) {
                 prop_assert_eq!(
                     on(time),
-                    expected[1],
+                    expected,
                     "track {} at {} s of {:?}, from {}, delay {}",
                     index,
                     time,

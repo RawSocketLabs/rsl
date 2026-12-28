@@ -12,7 +12,7 @@ use proptest::{option, sample};
 use crate::clip::{Clip, TABLES, atom};
 use crate::convert::{edit, opus, vp8, with_edit};
 use crate::cut::{Made, millis, pictures, select};
-use crate::movie::{Movie, Player, Strip, float, seconds, whole_frames};
+use crate::movie::{Movie, Player, Strip, float, is_steady, seconds, whole_frames};
 use crate::plan::Folder;
 
 /// The numbers of the samples of one track in a fragment: the first, and the one after the last.
@@ -164,8 +164,8 @@ impl Made {
         for step in 0..600 {
             let time = from + f64::from(step) * 0.0073;
             let around = [time - near, time, time + near];
-            let expected = around.map(|time| source.on(time));
-            let is_sure = expected == [expected[1]; 3];
+            let expected = source.on(time);
+            let is_sure = is_steady(|time| source.on(time), around[0], around[2]);
             let shown = new.on(time - origin);
             if around[0] > to + after {
                 prop_assert_eq!(
@@ -180,10 +180,10 @@ impl Made {
             if around[0] < from || around[2] > sure_to || !is_sure || is_late {
                 continue;
             }
-            if expected[1].is_some() || !may_show_more {
+            if expected.is_some() || !may_show_more {
                 prop_assert_eq!(
                     shown,
-                    expected[1],
+                    expected,
                     "track {} at {} s, from {}",
                     index,
                     time,
@@ -770,6 +770,18 @@ fn with_slow_edit(strip: Strip, edit: Option<(u32, u32, u32)>) -> Strip {
     let start = start * strip.clock / 1000;
     let edits = [[wait, u32::MAX, 0x1_0000], [length, start, 0x1_0000]];
     strip.with_edits(if wait == 0 { &edits[1..] } else { &edits })
+}
+
+/// The check above has to see sound that is on for less time than the cut is unsure by.
+#[test]
+fn sound_that_is_on_for_a_moment() {
+    let video = Strip::video(25, [1, 2]).with_keys(&[0]);
+    let sound = opus(1).with_edits(&[[311, u32::MAX, 0x1_0000], [3, 0, 0x1_0000]]);
+    let clip = Movie::new(1000, [video, sound]).clip();
+    let made = Made::in_fragments(&clip, 0, |source| source.range(millis(60)..));
+    assert_eq!(made.on(1, [0.310, 0.312, 0.315]), [None, Some(0), None]);
+    made.shows_what_was_asked(&clip.0, 1, Some((60, None)))
+        .expect("it plays like the source");
 }
 
 proptest! {

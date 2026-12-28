@@ -1,6 +1,6 @@
 //! MP4 files whose samples say which one they are, and a player that says when it shows which.
 
-use std::fmt;
+use std::{fmt, iter};
 
 use media::media_isobmff::Track as Mp4Track;
 use media::media_types::{Edit, Span};
@@ -415,6 +415,15 @@ pub(crate) fn float(ticks: impl Into<i128>) -> f64 {
 /// How long something lasts in seconds, whatever the clock.
 pub(crate) fn seconds(span: Span) -> f64 {
     float(span.ticks) / f64::from(span.clock.ticks_per_second())
+}
+
+/// Whether the same frame is on, or none, from one time to another. Looks every half a millisecond, as the
+/// shortest edits here take one.
+pub(crate) fn is_steady(on: impl Fn(f64) -> Option<u32>, from: f64, to: f64) -> bool {
+    let first = on(from);
+    let times = iter::successors(Some(from), |time| Some(time + 0.000_5));
+    let is_same = |time| on(time) == first;
+    times.take_while(|&time| time < to).all(is_same) && is_same(to)
 }
 
 /// Plays one track in the plainest way.
