@@ -9,6 +9,8 @@ use crate::Text;
 ///
 /// Read it with `cat /sys/kernel/tracing/trace_pipe`. All programs share that
 /// log, so send events through a [`Ring`](crate::producer::Ring) instead.
+/// Linux enables the log a moment after it loads the first program that
+/// prints, so lines from before that can be missing.
 ///
 /// ```ignore
 /// print!("%s opened %s with %d", command(), path, flags);

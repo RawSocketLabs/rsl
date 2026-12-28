@@ -176,6 +176,13 @@ fn direct(app: &mut App) -> Result<()> {
         text.as_ptr().expose_provenance() as u64,
     ];
     let mut input = input.map(u64::to_ne_bytes).concat();
+
+    // Linux enables this a moment after it loads a program that prints. Do it
+    // now, so that the first line cannot be lost.
+    fs::write(
+        "/sys/kernel/tracing/events/bpf_trace/bpf_trace_printk/enable",
+        "1",
+    )?;
     for (name, slot) in [("loops", 0), ("facts", 1)] {
         let program = app.object.program_mut(name).ok_or("missing program")?;
         program
