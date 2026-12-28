@@ -1,117 +1,204 @@
 //! What an entry function receives and returns. Its attribute, such as
 //! [`kprobe`](super::kprobe), determines the kind of context. The selected event and target ABI
 //! still determine which offsets and registers can be read.
+//!
+//! The context of a packet or socket program also has the methods of a
+//! record, for example [`SkBuff`] for a classifier.
 
 use core::marker::PhantomData;
+use core::ops::Deref;
 
-/// Formatted tracepoint record (`tracepoint`).
-pub enum TracePoint {}
+use crate::Plain;
 
-/// Raw tracepoint argument slots (`raw_tp`).
-pub enum RawTracePoint {}
-
-/// Typed tracepoint argument slots (`tp_btf`).
-pub enum BtfTracePoint {}
-
-/// BTF function entry (`fentry`).
-pub enum FEntry {}
-
-/// BTF function exit (`fexit`).
-pub enum FExit {}
-
-/// Dynamic kernel function entry (`kprobe`).
-pub enum KProbe {}
-
-/// Dynamic kernel function return (`kretprobe`).
-pub enum KRetProbe {}
-
-/// Application function entry (`uprobe`).
-pub enum UProbe {}
-
-/// Application function return (`uretprobe`).
-pub enum URetProbe {}
-
-/// Application marker (`usdt`).
-pub enum Usdt {}
-
-/// Performance counter sample (`perf_event`).
-pub enum PerfEvent {}
-
-/// Socket filter on a fresh application socket (`socket`).
-pub enum SocketFilter {}
-
-/// Interface receive path before normal network processing (`xdp`).
-pub enum Xdp {}
-
-/// Interface ingress through a TCX link (`tcx/ingress`).
-pub enum TcxIngress {}
-
-/// Interface egress through a TCX link (`tcx/egress`).
-pub enum TcxEgress {}
-
-/// Ingress to sockets belonging to a cgroup (`cgroup_skb/ingress`).
-pub enum CgroupIngress {}
-
-/// Egress from sockets belonging to a cgroup (`cgroup_skb/egress`).
-pub enum CgroupEgress {}
+#[allow(
+    clippy::inline_always,
+    reason = "the verifier follows a record only inside the function that receives it"
+)]
+mod records;
+pub use records::{
+    DeviceAccess, FlowKeys, Lookup, ReusePortPacket, SkBuff, SkMessage, Sock, SocketCall,
+    SocketOption, SysctlAccess, TcpEvent, XdpFrame,
+};
 
 mod sealed {
     pub trait Sealed {}
 }
 
-/// A program family. It decides what an entry function returns.
+/// A program family, named by the marker type of its [`Context`].
 pub trait Family: sealed::Sealed {
-    /// `()` for a tracing program and [`Verdict`] for a packet program.
-    type Return;
+    /// The record behind the context, `()` if a program reads parameters or
+    /// registers instead.
+    type Record<'ctx>;
+}
 
+macro_rules! kinds {
+    ($($(#[$doc:meta])* $kind:ident => $record:ty;)*) => {$(
+        $(#[$doc])*
+        pub enum $kind {}
+
+        impl sealed::Sealed for $kind {}
+        impl Family for $kind {
+            type Record<'ctx> = $record;
+        }
+    )*};
+}
+
+kinds! {
+    /// Formatted tracepoint record (`tracepoint`).
+    TracePoint => ();
+    /// Raw tracepoint argument slots (`raw_tp`, `raw_tp_writable`).
+    RawTracePoint => ();
+    /// Typed tracepoint argument slots (`tp_btf`).
+    BtfTracePoint => ();
+    /// BTF function entry (`fentry`, `fentry_multi`).
+    FEntry => ();
+    /// BTF function exit (`fexit`, `fexit_multi`).
+    FExit => ();
+    /// Replacement of a function's result (`fmod_ret`).
+    ModifyReturn => ();
+    /// BTF function entry and exit (`fsession`, `fsession_multi`).
+    FSession => ();
+    /// Security hook (`lsm`).
+    Lsm => ();
+    /// Security hook for a cgroup (`lsm_cgroup`).
+    LsmCgroup => ();
+    /// Walk over kernel objects (`iter`).
+    Iterator => ();
+    /// Dynamic kernel function entry (`kprobe`, `kprobe_multi`).
+    KProbe => ();
+    /// Dynamic kernel function return (`kretprobe`, `kretprobe_multi`).
+    KRetProbe => ();
+    /// Dynamic kernel function entry and return (`kprobe_session`).
+    KProbeSession => ();
+    /// Application function entry (`uprobe`, `uprobe_multi`).
+    UProbe => ();
+    /// Application function return (`uretprobe`, `uretprobe_multi`).
+    URetProbe => ();
+    /// Application function entry and return (`uprobe_session`).
+    UProbeSession => ();
+    /// Application marker (`usdt`).
+    Usdt => ();
+    /// Performance counter sample (`perf_event`).
+    PerfEvent => ();
+    /// Pulses of an infrared receiver (`lirc_mode2`).
+    Infrared => ();
+    /// Program that a process runs directly (`syscall`).
+    Syscall => ();
+
+    /// Socket filter on a fresh application socket (`socket`).
+    SocketFilter => SkBuff<'ctx>;
+    /// Interface receive path before normal network processing (`xdp`,
+    /// `xdp_devmap`, `xdp_cpumap`).
+    Xdp => XdpFrame<'ctx>;
+    /// Interface ingress through a TCX link (`tcx_ingress`).
+    TcxIngress => SkBuff<'ctx>;
+    /// Interface egress through a TCX link (`tcx_egress`).
+    TcxEgress => SkBuff<'ctx>;
+    /// Transmission by a netkit device (`netkit_primary`, `netkit_peer`).
+    Netkit => SkBuff<'ctx>;
+    /// Traffic control classifier (`tc`).
+    Classifier => SkBuff<'ctx>;
+    /// Traffic control action (`tc_action`).
+    Action => SkBuff<'ctx>;
+    /// Netfilter hook (`netfilter`).
+    Netfilter => ();
+    /// Packets that enter or leave through a route (`lwt_in`, `lwt_out`,
+    /// `lwt_seg6local`).
+    Route => SkBuff<'ctx>;
+    /// Packets that a route transmits (`lwt_xmit`).
+    RouteTransmit => SkBuff<'ctx>;
+    /// Ingress to sockets belonging to a cgroup (`cgroup_ingress`).
+    CgroupIngress => SkBuff<'ctx>;
+    /// Egress from sockets belonging to a cgroup (`cgroup_egress`).
+    CgroupEgress => SkBuff<'ctx>;
+
+    /// Choice in a group of sockets that share a port (`sk_reuseport`).
+    ReusePort => ReusePortPacket<'ctx>;
+    /// Length of the next message in a stream (`sk_skb_stream_parser`).
+    StreamParser => SkBuff<'ctx>;
+    /// Data that a socket receives (`sk_skb_verdict`,
+    /// `sk_skb_stream_verdict`).
+    SocketReceive => SkBuff<'ctx>;
+    /// Data that a socket sends (`sk_msg`).
+    SocketSend => SkMessage<'ctx>;
+    /// Choice of the socket for a new flow (`sk_lookup`).
+    SocketLookup => Lookup<'ctx>;
+    /// Header parser (`flow_dissector`).
+    FlowDissector => SkBuff<'ctx>;
+
+    /// Creation, release or bind of a socket (`cgroup_sock_create` and
+    /// others).
+    CgroupSock => Sock<'ctx>;
+    /// Socket call with an address (`cgroup_connect4` and others).
+    CgroupSockAddr => SocketCall<'ctx>;
+    /// Socket option call (`cgroup_getsockopt`, `cgroup_setsockopt`).
+    CgroupSockOpt => SocketOption<'ctx>;
+    /// Access to a sysctl (`cgroup_sysctl`).
+    CgroupSysctl => SysctlAccess<'ctx>;
+    /// Access to a device node (`cgroup_dev`).
+    CgroupDevice => DeviceAccess<'ctx>;
+    /// TCP connection events (`sockops`).
+    SockOps => TcpEvent<'ctx>;
+}
+
+/// What an entry function of the family `Kind` can return.
+#[diagnostic::on_unimplemented(
+    message = "a program of the family `{Kind}` cannot return `{Self}`",
+    note = "return `Verdict<{Kind}>` from a method of the context, such as `ctx.pass()`"
+)]
+pub trait Returns<Kind>: sealed::Sealed {
     /// The value the kernel receives.
     #[doc(hidden)]
-    fn code(result: Self::Return) -> u32;
+    fn code(self) -> u32;
 }
 
-macro_rules! tracing {
-    ($($kind:ident)*) => {$(
-        impl sealed::Sealed for $kind {}
-        impl Family for $kind {
-            type Return = ();
+impl sealed::Sealed for () {}
 
+macro_rules! nothing {
+    ($($kind:ident)* => $code:literal) => {$(
+        impl Returns<$kind> for () {
             #[inline]
-            fn code((): ()) -> u32 {
-                0
+            fn code(self) -> u32 {
+                $code
             }
         }
     )*};
 }
 
-tracing!(TracePoint RawTracePoint BtfTracePoint FEntry FExit KProbe KRetProbe);
-tracing!(UProbe URetProbe Usdt PerfEvent);
+nothing!(TracePoint RawTracePoint BtfTracePoint FEntry FExit FSession Lsm Iterator => 0);
+nothing!(KProbe KRetProbe KProbeSession UProbe URetProbe UProbeSession Usdt => 0);
+nothing!(PerfEvent Infrared Syscall => 0);
 
-macro_rules! packets {
+// Zero would tell the kernel that the program failed.
+nothing!(SockOps => 1);
+
+impl sealed::Sealed for i32 {}
+
+macro_rules! numbers {
     ($($kind:ident)*) => {$(
-        impl sealed::Sealed for $kind {}
-        impl Family for $kind {
-            type Return = Verdict<$kind>;
-
+        impl Returns<$kind> for i32 {
+            #[allow(clippy::cast_sign_loss)]
             #[inline]
-            fn code(result: Verdict<$kind>) -> u32 {
-                result.code
+            fn code(self) -> u32 {
+                self as u32
             }
         }
     )*};
 }
 
-packets!(SocketFilter Xdp TcxIngress TcxEgress CgroupIngress CgroupEgress);
+numbers!(ModifyReturn Lsm StreamParser Syscall);
 
 /// Convert an entry function's result, for the attribute macros.
 #[inline]
-pub fn finish<Kind: Family>(result: Kind::Return) -> u32 {
-    Kind::code(result)
+pub fn finish<Kind, Result: Returns<Kind>>(result: Result) -> u32 {
+    result.code()
 }
 
-/// What a packet program tells the kernel to do with this packet.
+/// What the kernel does next, for example with this packet.
 ///
-/// Get one from `ctx.pass()`. The numbers differ between families, and zero
-/// discards the packet in some of them, so a verdict belongs to one family:
+/// Get one from a method of the context such as `ctx.pass()`. The numbers
+/// differ between families, and zero discards the packet in some of them, so
+/// a verdict belongs to one family:
 ///
 /// ```compile_fail
 /// use rsl_ebpf::producer::context::{TcxIngress, Verdict, Xdp};
@@ -128,15 +215,238 @@ pub struct Verdict<Kind> {
     kind: PhantomData<fn() -> Kind>,
 }
 
+impl<Kind> sealed::Sealed for Verdict<Kind> {}
+
 impl<Kind> Verdict<Kind> {
-    /// Use a kernel return code that has no named method here, such as
-    /// `XDP_DROP`. The verifier checks the range for some families only.
+    /// Use a kernel return code that has no named method here. The verifier
+    /// checks the range for some families only.
     #[inline]
     pub const fn from_code(code: u32) -> Self {
         Self {
             code,
             kind: PhantomData,
         }
+    }
+}
+
+macro_rules! verdicts {
+    ($($kind:ident {$(
+        $(#[$doc:meta])* $name:ident = $code:expr;
+    )*})*) => {$(
+        impl Returns<$kind> for Verdict<$kind> {
+            #[inline]
+            fn code(self) -> u32 {
+                self.code
+            }
+        }
+
+        impl Context<'_, $kind> {$(
+            $(#[$doc])*
+            #[inline]
+            pub const fn $name(&self) -> Verdict<$kind> {
+                Verdict::from_code($code)
+            }
+        )*}
+    )*};
+}
+
+/// Go on without a decision (`TCX_NEXT`, `TC_ACT_UNSPEC`).
+const NEXT: u32 = u32::MAX;
+
+verdicts! {
+    SocketFilter {
+        /// Accept the complete datagram without truncation.
+        pass = u32::MAX;
+        /// Discard the datagram. The sender does not notice.
+        drop = 0;
+    }
+    Xdp {
+        /// Continue through the network stack (`XDP_PASS`).
+        pass = 2;
+        /// Discard the packet (`XDP_DROP`).
+        drop = 1;
+        /// Send the packet back out of the interface that received it
+        /// (`XDP_TX`).
+        transmit = 3;
+        /// Discard the packet and report an error at the tracepoint
+        /// `xdp::xdp_exception` (`XDP_ABORTED`).
+        abort = 0;
+    }
+    TcxIngress {
+        /// Continue through the ingress chain (`TCX_NEXT`).
+        pass = NEXT;
+        /// Accept the packet and skip the rest of the chain (`TCX_PASS`).
+        accept = 0;
+        /// Discard the packet (`TCX_DROP`).
+        drop = 2;
+    }
+    TcxEgress {
+        /// Continue through the egress chain (`TCX_NEXT`).
+        pass = NEXT;
+        /// Accept the packet and skip the rest of the chain (`TCX_PASS`).
+        accept = 0;
+        /// Discard the packet (`TCX_DROP`).
+        drop = 2;
+    }
+    Netkit {
+        /// Continue with the next program, or the device's own policy after
+        /// the last one (`NETKIT_NEXT`).
+        pass = NEXT;
+        /// Accept the packet and skip the other programs (`NETKIT_PASS`).
+        accept = 0;
+        /// Discard the packet (`NETKIT_DROP`).
+        drop = 2;
+    }
+    Classifier {
+        /// Accept the packet (`TC_ACT_OK`).
+        pass = 0;
+        /// Discard the packet (`TC_ACT_SHOT`).
+        drop = 2;
+        /// Ask the next classifier (`TC_ACT_UNSPEC`).
+        next = NEXT;
+    }
+    Action {
+        /// Accept the packet (`TC_ACT_OK`).
+        pass = 0;
+        /// Discard the packet (`TC_ACT_SHOT`).
+        drop = 2;
+        /// Continue with the next action (`TC_ACT_PIPE`).
+        next = 3;
+    }
+    Netfilter {
+        /// Continue through the hook (`NF_ACCEPT`).
+        pass = 1;
+        /// Discard the packet (`NF_DROP`).
+        drop = 0;
+    }
+    Route {
+        /// Continue with the packet (`BPF_OK`).
+        pass = 0;
+        /// Discard the packet (`BPF_DROP`).
+        drop = 2;
+        /// Route the changed packet again (`BPF_LWT_REROUTE`).
+        reroute = 128;
+    }
+    RouteTransmit {
+        /// Continue with the packet (`BPF_OK`).
+        pass = 0;
+        /// Discard the packet (`BPF_DROP`).
+        drop = 2;
+        /// Route the changed packet again (`BPF_LWT_REROUTE`).
+        reroute = 128;
+    }
+    CgroupIngress {
+        /// Allow the incoming packet.
+        pass = 1;
+        /// Discard the incoming packet.
+        drop = 0;
+    }
+    CgroupEgress {
+        /// Allow the outgoing packet without marking congestion.
+        pass = 1;
+        /// Discard the outgoing packet. The sender gets `EPERM`.
+        drop = 0;
+        /// Allow the outgoing packet and tell the sender to slow down.
+        pass_congested = 3;
+        /// Discard the outgoing packet and tell the sender to slow down.
+        drop_congested = 2;
+    }
+    ReusePort {
+        /// Use the socket that the program chose, or the kernel's choice.
+        pass = 1;
+        /// Discard the packet.
+        drop = 0;
+    }
+    SocketReceive {
+        /// Deliver the data, to another socket if the program redirected it.
+        pass = 1;
+        /// Discard the data.
+        drop = 0;
+    }
+    SocketSend {
+        /// Send the data, to another socket if the program redirected it.
+        pass = 1;
+        /// Discard the data. The sender gets an error.
+        drop = 0;
+    }
+    SocketLookup {
+        /// Use the socket that the program chose, or the kernel's choice.
+        pass = 1;
+        /// Refuse the flow.
+        drop = 0;
+    }
+    FlowDissector {
+        /// Use the keys that the program stored (`BPF_OK`).
+        pass = 0;
+        /// Report that the headers cannot be parsed (`BPF_DROP`).
+        drop = 2;
+        /// Let the kernel parse the packet (`BPF_FLOW_DISSECTOR_CONTINUE`).
+        next = 129;
+    }
+    CgroupSock {
+        /// Allow the call.
+        allow = 1;
+        /// Make the call fail with `EPERM`.
+        deny = 0;
+    }
+    CgroupSockAddr {
+        /// Allow the call. After a receive and for the name of a socket this
+        /// is the only choice.
+        allow = 1;
+        /// Make the call fail with `EPERM`.
+        deny = 0;
+        /// Allow a bind, also to a port below 1024 without the capability.
+        allow_privileged = 3;
+    }
+    CgroupSockOpt {
+        /// Allow the call.
+        allow = 1;
+        /// Make the call fail with `EPERM`.
+        deny = 0;
+    }
+    CgroupSysctl {
+        /// Allow the access.
+        allow = 1;
+        /// Make the access fail with `EPERM`.
+        deny = 0;
+    }
+    CgroupDevice {
+        /// Allow the access.
+        allow = 1;
+        /// Make the access fail with `EPERM`.
+        deny = 0;
+    }
+    LsmCgroup {
+        /// Allow the operation.
+        allow = 1;
+        /// Make the operation fail with `EPERM`.
+        deny = 0;
+    }
+    KProbeSession {
+        /// At the entry: also run this program at the return.
+        follow = 0;
+        /// At the entry: do not run this program at the return.
+        skip_return = 1;
+    }
+    UProbeSession {
+        /// At the entry: also run this program at the return.
+        follow = 0;
+        /// At the entry: do not run this program at the return.
+        skip_return = 1;
+    }
+    Iterator {
+        /// Continue with the next object.
+        next = 0;
+        /// Show the same object again.
+        repeat = 1;
+    }
+}
+
+impl Context<'_, SocketFilter> {
+    /// Accept the datagram but keep only the first bytes. Zero discards it.
+    #[inline]
+    pub const fn truncate(&self, bytes: u32) -> Verdict<SocketFilter> {
+        Verdict::from_code(bytes)
     }
 }
 
@@ -191,6 +501,18 @@ impl<'ctx, Kind> Context<'ctx, Kind> {
     }
 }
 
+impl<'ctx, Kind: Family> Deref for Context<'ctx, Kind> {
+    type Target = Kind::Record<'ctx>;
+
+    #[inline]
+    fn deref(&self) -> &Kind::Record<'ctx> {
+        // SAFETY: Only this module implements the sealed Family. A record is
+        // `()` or a transparent wrapper of the address that this field
+        // borrows, and the address is a live record of this family.
+        unsafe { &*(&raw const *self.pointer).cast() }
+    }
+}
+
 // Every family here receives an array of aligned 64-bit argument slots.
 // The entry's pointer type is what lost that alignment.
 macro_rules! arguments {
@@ -215,7 +537,7 @@ macro_rules! arguments {
     )*};
 }
 
-arguments!(RawTracePoint BtfTracePoint FEntry FExit);
+arguments!(RawTracePoint BtfTracePoint FEntry FExit ModifyReturn FSession Lsm LsmCgroup);
 
 // Every family here receives the interrupted registers.
 macro_rules! registers {
@@ -237,7 +559,7 @@ macro_rules! registers {
     )*};
 }
 
-registers!(KProbe KRetProbe UProbe URetProbe Usdt);
+registers!(KProbe KRetProbe KProbeSession UProbe URetProbe UProbeSession Usdt);
 
 impl Context<'_, PerfEvent> {
     /// Read the weight of an x86-64 sample in counter units.
@@ -271,87 +593,83 @@ impl Context<'_, PerfEvent> {
     }
 }
 
+// Every family here belongs to a program type that has helper 174.
 #[cfg(any(target_arch = "bpf", doc))]
-impl Context<'_, Usdt> {
-    /// One-based site number for an RSL USDT group.
-    #[inline]
-    #[must_use]
-    pub fn cookie(&self) -> u64 {
-        // SAFETY: This is the unmodified live uprobe context.
-        unsafe { super::attach_cookie(self.as_ptr()) }
-    }
-}
-
-// The pointer type erases alignment at the raw entry boundary. The
-// kernel requires a single aligned 32-bit context load for these fields.
-#[allow(clippy::cast_ptr_alignment)]
-#[inline]
-unsafe fn packet_word(ctx: *const u8, index: usize) -> u32 {
-    // SAFETY: The caller supplies a live aligned context and a valid
-    // u32 field index for this family.
-    unsafe { ctx.cast::<u32>().add(index).read_volatile() }
-}
-
-// A socket filter, a classifier and a cgroup skb program all receive
-// the Linux __sk_buff ABI. Only their continuation values differ.
-macro_rules! skb {
-    ($kind:ident, $decision:expr, $description:literal) => {
+macro_rules! cookies {
+    ($($kind:ident)*) => {$(
         impl Context<'_, $kind> {
-            /// Number of bytes in this socket buffer at this hook.
-            /// Header inclusion depends on the layer and direction.
+            /// The number that the host gave to this attachment, or zero.
+            /// For a USDT event RSL numbers the sites from one.
             #[inline]
             #[must_use]
-            pub fn packet_len(&self) -> u32 {
-                // SAFETY: A live __sk_buff context starts with an aligned
-                // four-byte len field. No direct packet pointer escapes.
-                unsafe { packet_word(self.as_ptr(), 0) }
-            }
-
-            #[doc = $description]
-            #[inline]
-            pub const fn pass(&self) -> Verdict<$kind> {
-                Verdict::from_code($decision)
+            pub fn cookie(&self) -> u64 {
+                // SAFETY: This is the unmodified live context.
+                unsafe { super::attach_cookie(self.as_ptr()) }
             }
         }
-    };
+    )*};
 }
 
-skb!(
-    SocketFilter,
-    u32::MAX,
-    "Accept the complete datagram without truncation."
-);
-skb!(
-    TcxIngress,
-    u32::MAX,
-    "Return `TCX_NEXT` to continue through the ingress chain."
-);
-skb!(
-    TcxEgress,
-    u32::MAX,
-    "Return `TCX_NEXT` to continue through the egress chain."
-);
-skb!(CgroupIngress, 1, "Allow the incoming packet.");
-skb!(
-    CgroupEgress,
-    1,
-    "Allow the outgoing packet without marking congestion."
-);
+#[cfg(any(target_arch = "bpf", doc))]
+cookies!(TracePoint RawTracePoint BtfTracePoint FEntry FExit ModifyReturn FSession Lsm);
+#[cfg(any(target_arch = "bpf", doc))]
+cookies!(KProbe KRetProbe KProbeSession UProbe URetProbe UProbeSession Usdt PerfEvent);
 
-impl Context<'_, Xdp> {
-    /// Index of the receiving interface in the packet's network namespace.
+impl<'ctx> Context<'ctx, FlowDissector> {
+    /// Where to store what the program finds in the headers.
     #[inline]
     #[must_use]
-    pub fn ingress_ifindex(&self) -> u32 {
-        // SAFETY: The fourth aligned u32 in the xdp_md context is
-        // ingress_ifindex, following data, data_end and data_meta.
-        unsafe { packet_word(self.as_ptr(), 3) }
+    pub fn keys(&self) -> FlowKeys<'ctx> {
+        SkBuff::keys(self)
+    }
+}
+
+impl Context<'_, Infrared> {
+    /// Kind of the sample, one of the `LIRC_MODE2_*` constants. The upper
+    /// eight bits of the word that Linux passes.
+    #[inline]
+    #[must_use]
+    pub fn sample_kind(&self) -> u32 {
+        self.sample() & 0xff00_0000
     }
 
-    /// Return `XDP_PASS` to continue through the network stack.
+    /// Length of the pulse or space in microseconds.
     #[inline]
-    pub const fn pass(&self) -> Verdict<Xdp> {
-        Verdict::from_code(2)
+    #[must_use]
+    pub fn microseconds(&self) -> u32 {
+        self.sample() & 0x00ff_ffff
+    }
+
+    #[allow(clippy::cast_ptr_alignment)]
+    #[inline]
+    fn sample(&self) -> u32 {
+        // SAFETY: The context of this family is one aligned word.
+        unsafe { self.as_ptr().cast::<u32>().read_volatile() }
+    }
+}
+
+impl Context<'_, Syscall> {
+    /// Copy the value that the host passed. The host has to pass at least as
+    /// many bytes, or Linux does not run the program.
+    #[allow(clippy::cast_ptr_alignment)]
+    #[inline]
+    #[must_use]
+    pub fn input<T: Plain>(&self) -> T {
+        const { assert!(align_of::<T>() <= 8) };
+
+        // SAFETY: Linux checks the size of its aligned, initialized buffer
+        // against the program before each run. Any bytes are a T.
+        unsafe { self.as_ptr().cast::<T>().read_volatile() }
+    }
+
+    /// Replace the value, which the host gets back after the run.
+    #[allow(clippy::cast_ptr_alignment)]
+    #[inline]
+    pub fn output<T: Plain>(&self, value: &T) {
+        const { assert!(align_of::<T>() <= 8) };
+
+        // SAFETY: As above, and a program of this family can change it.
+        unsafe { self.as_ptr().cast_mut().cast::<T>().write_volatile(*value) }
     }
 }
 

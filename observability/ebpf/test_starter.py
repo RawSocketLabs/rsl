@@ -6,6 +6,7 @@ Neither check needs a guest or privileges.
 """
 
 import os
+import re
 from pathlib import Path
 import struct
 import subprocess
@@ -51,6 +52,50 @@ class FeatureSets(unittest.TestCase):
                     self.assertEqual(active - {"", "default"}, expected)
 
 
+def attributes():
+    """Name of each hook attribute with its context type, the expression that
+    decides nothing special, and whether it has to return a number."""
+    table = Path(__file__).resolve().parent.with_name("ebpf-macros") / "src/lib.rs"
+    rows = {}
+    for name, kind, rest in re.findall(r'^    (\w+) => family\("[^"]+", "(\w+)"\)(.*);$',
+                                       table.read_text(), re.MULTILINE):
+        verdict = re.search(r'\.decides\("([^"]+)"\)', rest)
+        rows[name] = (kind, verdict and verdict[1], ".returns(" in rest)
+    assert len(rows) > 80, "the table of attributes has another format"
+    return rows
+
+
+# These always name their system call in the program.
+SYSTEM_CALLS = ("syscall_enter", "syscall_exit")
+
+
+def target(name):
+    """What the host supplies for an attribute without a target, or `None`
+    if the kernel has no link for it."""
+    exact = {
+        "syscall_enter": None, "syscall_exit": None, "syscall": None, "tc": None, "tc_action": None,
+        "xdp_devmap": None, "xdp_cpumap": None, "sk_reuseport": None, "sk_reuseport_migrate": None,
+        "lirc_mode2": None, "tracepoint": '("sched", "sched_switch")',
+        "lsm_cgroup": '("file_open", group)', "uprobe": "&function", "uretprobe": "&function",
+        "usdt": "&sites", "xdp": "(index, kit::program::XdpMode::Generic)", "socket": "([127, 0, 0, 1], 0).into()",
+        "perf_event": "kit::program::Sampling::frequency(kit::program::Counter::CpuClock, 99)?",
+        "netfilter": "kit::program::Netfilter::new(kit::program::Protocol::Ipv4, kit::program::Stage::LocalIn)",
+    }
+    if name in exact:
+        return exact[name]
+    if name.startswith("lwt_"):
+        return None
+    if name.startswith(("uprobe_", "uretprobe_")):
+        return "&probes"
+    if name.endswith("_multi") or name == "kprobe_session":
+        return '&["name"]'
+    if name.startswith(("tcx_", "netkit_")):
+        return "index"
+    if name.startswith(("cgroup_", "sk_", "sockops", "flow_")):
+        return "group"
+    return '"name"'
+
+
 class ExternalProject(unittest.TestCase):
     def test_clippy_and_offline_link_in_a_fresh_application(self):
         with tempfile.TemporaryDirectory(prefix="rsl-starter-") as root:
@@ -81,22 +126,19 @@ class ExternalProject(unittest.TestCase):
             for path in (app / "Cargo.toml", app / "kernel/Cargo.toml"):
                 path.write_text(path.read_text().replace("rsl-ebpf = {", 'kit = { package = "rsl-ebpf",'))
 
-            # Every attribute, with and without a target. Distinct bytecode
-            # prevents identical-function folding.
-            tracing = {"raw_tp": "RawTracePoint", "tp_btf": "BtfTracePoint",
-                       "kprobe": "KProbe", "kretprobe": "KRetProbe", "fentry": "FEntry",
-                       "fexit": "FExit", "uprobe": "UProbe", "uretprobe": "URetProbe",
-                       "usdt": "Usdt", "perf_event": "PerfEvent"}
-            packets = {"socket": "SocketFilter", "xdp": "Xdp", "tcx_ingress": "TcxIngress",
-                       "tcx_egress": "TcxEgress", "cgroup_ingress": "CgroupIngress",
-                       "cgroup_egress": "CgroupEgress"}
-            families = [*tracing, *packets]
-            entries = [f"#[kit::producer::{name}]\nfn observe_{name}(_: Context<context::{kind}>) "
-                       f"{{ let _ = SEEN.increment({i}); }}"
-                       for i, (name, kind) in enumerate(tracing.items())]
-            entries += [f"#[kit::producer::{name}]\nfn observe_{name}(ctx: Context<context::{kind}>) "
-                        f"-> Verdict<context::{kind}> {{ let _ = SEEN.increment({i}); ctx.pass() }}"
-                        for i, (name, kind) in enumerate(packets.items(), start=len(tracing))]
+            # Every hook attribute, read from the table that defines them. Distinct
+            # bytecode prevents identical-function folding.
+            rows = attributes()
+            entries = []
+            for i, (name, (kind, verdict, number)) in enumerate(rows.items(), start=18):
+                result, value = "", ""
+                if verdict:
+                    result, value = f"-> Verdict<context::{kind}> ", verdict
+                elif number:
+                    result, value = "-> i32 ", "0"
+                where = "(close)" if name in SYSTEM_CALLS else ""
+                entries.append(f"#[kit::producer::{name}{where}]\nfn observe_{name}(ctx: Context<context::{kind}>) "
+                               f"{result}{{ let _ = &ctx; let _ = SEEN.increment({i}); {value} }}")
 
             # The macros name the toolkit `rsl_ebpf`. One line supports a rename.
             kernel = app / "kernel/src/main.rs"
@@ -123,7 +165,7 @@ static EVENTS: Ring<Event> = Ring::new(4096);
 static STACKS: StackTrace<32> = StackTrace::new(256, kit::stack::Format::BuildIds);
 
 #[map]
-static SEEN: Counters = Counters::new(18);
+static SEEN: Counters = Counters::new(200);
 
 // A name the object macro must leave free.
 #[allow(dead_code)]
@@ -194,8 +236,9 @@ fn parameters(ctx: Context<context::TracePoint>, path: kit::producer::UserPtr<u8
     let _ = (observer::maps::take_data, observer::maps::take_events, observer::maps::take_stacks);
     let _ = (attach, observer::globals::set_owner, observer::maps::take_calls);
 """
-            check += "".join(f"    let _ = observer::programs::install_observe_{kind};\n"
-                             for kind in families)
+            check += "".join(f"    let _ = observer::programs::{'install' if target(name) or name in SYSTEM_CALLS else 'load'}"
+                             f"_observe_{name};\n" for name in rows)
+            targets = "".join(f"        observe_{name}: {target(name)},\n" for name in rows if target(name))
             source = (host.read_text().replace("rsl_ebpf", "kit")
                       .replace("    // A normal cargo", check + "    // A normal cargo")
                       .replace("use observer::", "extern crate kit as rsl_ebpf;\nuse observer::")
@@ -220,32 +263,17 @@ fn attach(app: &mut Observer, btf: &kit::btf::Btf<'_>) -> Result<observer::Links
     let file = kit::program::ProbeFile::current()?;
     let function = file.function("main")?;
     let sites = file.usdt("provider", "event")?;
+    let probes = [file.at(0)];
     let group = std::fs::File::open("/sys/fs/cgroup")?;
     let group = std::os::fd::AsFd::as_fd(&group);
     let links = app.attach(observer::Targets {
-        observe_raw_tp: "sys_enter",
-        observe_tp_btf: "sys_enter",
-        observe_kprobe: "do_nanosleep",
-        observe_kretprobe: "do_nanosleep",
-        observe_fentry: "do_nanosleep",
-        observe_fexit: "do_nanosleep",
-        observe_uprobe: &function,
-        observe_uretprobe: &function,
-        observe_usdt: &sites,
-        observe_perf_event: kit::program::Sampling::frequency(kit::program::Counter::CpuClock, 99)?,
-        observe_socket: ([127, 0, 0, 1], 0).into(),
-        observe_xdp: (index, kit::program::XdpMode::Generic),
-        observe_tcx_ingress: index,
-        observe_tcx_egress: index,
-        observe_cgroup_ingress: group,
-        observe_cgroup_egress: group,
-        btf,
+@TARGETS@        btf,
     })?;
     let _: (&kit::program::Link, &Vec<kit::program::Link>, &std::net::UdpSocket) =
         (&links.raw, &links.observe_usdt, &links.observe_socket);
     Ok(links)
 }
-""")
+""".replace("@TARGETS@", targets))
             host.write_text(source)
             subprocess.run(["cargo", "run", "--offline"], cwd=app, check=True, env=env)
 
@@ -255,7 +283,7 @@ fn attach(app: &mut Observer, btf: &kit::btf::Btf<'_>) -> Result<observer::Links
                                       (source.replace("Config { owner }", "Config {}"),
                                        "missing field `owner`"),
                                       (source.replace("app.calls", "app.callz"), "callz"),
-                                      (source.replace("        observe_kprobe: \"do_nanosleep\",\n", ""),
+                                      (source.replace("        observe_kprobe: \"name\",\n", ""),
                                        "missing field `observe_kprobe`")):
                 host.write_text(wrong)
                 result = subprocess.run(["cargo", "check", "--offline", "--locked"], cwd=app, env=env,
@@ -286,10 +314,13 @@ fn attach(app: &mut Observer, btf: &kit::btf::Btf<'_>) -> Result<observer::Links
                  "{ let _ = path.read_text::<256>(); }", "a multiple of eight, up to 128"),
                 ("#[kit::producer::fentry]\nfn bad(#[cfg(any())] a: u64) {}", "cannot be conditional"),
                 ("#[kit::producer::kprobe]\nfn bad() -> u32 { 0 }", "only observes: return nothing"),
-                ("#[kit::producer::xdp]\nfn bad() {}", "return Verdict<Xdp>"),
-                ("#[kit::producer::xdp]\nfn bad() -> u32 { 0 }", "mismatched types"),
+                ("#[kit::producer::xdp]\nfn bad() {}", "return Verdict<Xdp>, for example ctx.pass()"),
+                ("#[kit::producer::xdp]\nfn bad() -> u32 { 0 }",
+                 "a program of the family `Xdp` cannot return `u32`"),
+                ("#[kit::producer::kprobe(a, sleepable)]\nfn bad() {}", "has no option `sleepable`"),
                 ("#[kit::producer::tcx_ingress]\nfn bad(_: Context<context::TcxIngress>) "
-                 "-> Verdict<context::Xdp> { Verdict::from_code(2) }", "mismatched types"),
+                 "-> Verdict<context::Xdp> { Verdict::from_code(2) }",
+                 "a program of the family `TcxIngress` cannot return `Verdict<Xdp>`"),
                 ("#[global]\nstatic BAD: u32 = 0;", "cannot be set by the host"),
                 ("#[global]\nstatic BAD: Global<bool> = Global::new(false);",
                  "cannot be set by the host"),

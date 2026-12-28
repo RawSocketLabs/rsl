@@ -1,6 +1,6 @@
 //! Program entries: one safe Rust function inside one exported BPF symbol.
 
-use proc_macro2::{Span, TokenStream as Tokens};
+use proc_macro2::{Span, TokenStream as Tokens, TokenTree};
 use quote::{format_ident, quote, quote_spanned};
 use syn::ext::IdentExt;
 use syn::spanned::Spanned;
@@ -28,21 +28,21 @@ enum Arguments {
     Unavailable(&'static str),
 }
 
-/// Slots of a traced kernel function or raw tracepoint, twelve at most.
-const FUNCTION: Arguments = Arguments::Slots { first: 0, most: 12 };
+/// What the function has to return.
+#[derive(Clone, Copy)]
+enum Output {
+    /// Nothing, because the kernel ignores the result.
+    Nothing,
 
-/// The same slots and then the result.
-const RETURNED: Arguments = Arguments::Slots { first: 0, most: 13 };
+    /// Nothing, or a value. The compiler checks its type.
+    Optional,
 
-/// Slots of a system call's tracepoint, after its common fields and number.
-const fn syscall(most: usize) -> Arguments {
-    Arguments::Slots { first: 2, most }
+    /// A value of this type, for example this one.
+    Required(&'static str, &'static str),
 }
 
-/// Registers hold the arguments and depend on the observed machine.
-const REGISTERS: Arguments = Arguments::Unavailable("read its registers with ctx.x86_register(…)");
-
 /// One program family, as the loader and the runtime crate spell it.
+#[derive(Clone, Copy)]
 pub(crate) struct Family {
     /// Attribute name.
     name: &'static str,
@@ -59,112 +59,143 @@ pub(crate) struct Family {
     /// Source of further parameters.
     arguments: Arguments,
 
-    /// Does the result decide what happens to a packet?
-    packet: bool,
+    /// Permitted results.
+    output: Output,
+
+    /// Word that selects a variant of the family, if it has one, and the
+    /// suffix that this gives to the section.
+    option: Option<(&'static str, &'static str)>,
 }
 
-const fn family(
+/// A family that observes, whose place the host selects.
+pub(crate) const fn family(
     name: &'static str,
     section: &'static str,
     kind: &'static str,
-    target: Target,
-    arguments: Arguments,
 ) -> Family {
     Family {
         name,
         section,
         kind,
-        target,
-        arguments,
-        packet: false,
+        target: Target::Host,
+        arguments: Arguments::Unavailable("it has the rest"),
+        output: Output::Nothing,
+        option: None,
     }
 }
-
-const fn packet(name: &'static str, section: &'static str, kind: &'static str) -> Family {
-    Family {
-        packet: true,
-        ..family(
-            name,
-            section,
-            kind,
-            Target::Host,
-            Arguments::Unavailable("read the packet through it"),
-        )
-    }
-}
-
-pub(crate) const TRACEPOINT: Family = family(
-    "tracepoint",
-    "tracepoint",
-    "TracePoint",
-    Target::Event,
-    Arguments::Unavailable(
-        "each event has its own fields. For a system call use syscall_enter or syscall_exit",
-    ),
-);
-pub(crate) const SYSCALL_ENTER: Family = family(
-    "syscall_enter",
-    "tracepoint/syscalls/sys_enter_",
-    "TracePoint",
-    Target::Syscall,
-    syscall(6),
-);
-pub(crate) const SYSCALL_EXIT: Family = family(
-    "syscall_exit",
-    "tracepoint/syscalls/sys_exit_",
-    "TracePoint",
-    Target::Syscall,
-    syscall(1),
-);
-pub(crate) const RAW_TP: Family =
-    family("raw_tp", "raw_tp", "RawTracePoint", Target::Name, FUNCTION);
-pub(crate) const TP_BTF: Family =
-    family("tp_btf", "tp_btf", "BtfTracePoint", Target::Name, FUNCTION);
-pub(crate) const FENTRY: Family = family("fentry", "fentry", "FEntry", Target::Name, FUNCTION);
-pub(crate) const FEXIT: Family = family("fexit", "fexit", "FExit", Target::Name, RETURNED);
-pub(crate) const KPROBE: Family = family("kprobe", "kprobe", "KProbe", Target::Name, REGISTERS);
-pub(crate) const KRETPROBE: Family = family(
-    "kretprobe",
-    "kretprobe",
-    "KRetProbe",
-    Target::Name,
-    REGISTERS,
-);
-pub(crate) const UPROBE: Family = family("uprobe", "uprobe", "UProbe", Target::Host, REGISTERS);
-pub(crate) const URETPROBE: Family = family(
-    "uretprobe",
-    "uretprobe",
-    "URetProbe",
-    Target::Host,
-    REGISTERS,
-);
-pub(crate) const USDT: Family = family("usdt", "usdt", "Usdt", Target::Host, REGISTERS);
-pub(crate) const PERF_EVENT: Family = family(
-    "perf_event",
-    "perf_event",
-    "PerfEvent",
-    Target::Host,
-    Arguments::Unavailable("a sample has no arguments"),
-);
-pub(crate) const SOCKET: Family = packet("socket", "socket", "SocketFilter");
-pub(crate) const XDP: Family = packet("xdp", "xdp", "Xdp");
-pub(crate) const TCX_INGRESS: Family = packet("tcx_ingress", "tcx/ingress", "TcxIngress");
-pub(crate) const TCX_EGRESS: Family = packet("tcx_egress", "tcx/egress", "TcxEgress");
-pub(crate) const CGROUP_INGRESS: Family =
-    packet("cgroup_ingress", "cgroup_skb/ingress", "CgroupIngress");
-pub(crate) const CGROUP_EGRESS: Family =
-    packet("cgroup_egress", "cgroup_skb/egress", "CgroupEgress");
 
 impl Family {
-    /// Section name of an entry with this target.
-    fn section(&self, target: Option<&Resolved>) -> String {
-        match target {
-            None => self.section.into(),
-            Some(Resolved { name, .. }) if self.section.ends_with('_') => {
-                format!("{}{name}", self.section)
-            }
-            Some(Resolved { name, .. }) => format!("{}/{name}", self.section),
+    /// The attribute can name what to attach to.
+    pub(crate) const fn names(self, target: Target) -> Self {
+        Self { target, ..self }
+    }
+
+    /// Parameters read the context's 64-bit slots, starting with `first`.
+    pub(crate) const fn slots(self, first: usize, most: usize) -> Self {
+        Self {
+            arguments: Arguments::Slots { first, most },
+            ..self
         }
+    }
+
+    /// Parameters are not possible, and this helps instead.
+    pub(crate) const fn without(self, instead: &'static str) -> Self {
+        Self {
+            arguments: Arguments::Unavailable(instead),
+            ..self
+        }
+    }
+
+    /// The registers hold the arguments and depend on the observed machine.
+    pub(crate) const fn registers(self) -> Self {
+        self.without("read its registers with ctx.x86_register(…)")
+    }
+
+    /// The function has to decide something with a `Verdict`.
+    pub(crate) const fn decides(self, example: &'static str) -> Self {
+        Self {
+            output: Output::Required("", example),
+            ..self
+        }
+    }
+
+    /// The function has to return this type.
+    pub(crate) const fn returns(self, ty: &'static str, example: &'static str) -> Self {
+        Self {
+            output: Output::Required(ty, example),
+            ..self
+        }
+    }
+
+    /// The function can return something.
+    pub(crate) const fn can_return(self) -> Self {
+        Self {
+            output: Output::Optional,
+            ..self
+        }
+    }
+
+    /// The word `sleepable` lets the program wait.
+    pub(crate) const fn sleeps(self) -> Self {
+        Self {
+            option: Some(("sleepable", ".s")),
+            ..self
+        }
+    }
+
+    /// The word `frags` accepts packets in several fragments.
+    pub(crate) const fn fragments(self) -> Self {
+        Self {
+            option: Some(("frags", ".frags")),
+            ..self
+        }
+    }
+
+    /// Section name of an entry with this target.
+    fn section(&self, target: Option<&Resolved>, suffix: &str) -> String {
+        // The suffix belongs to the program type, before any slash.
+        let split = self.section.find('/').unwrap_or(self.section.len());
+        let (head, rest) = self.section.split_at(split);
+        match target {
+            None => format!("{head}{suffix}{rest}"),
+            Some(Resolved { name, .. }) if self.section.ends_with('_') => {
+                format!("{head}{suffix}{rest}{name}")
+            }
+            Some(Resolved { name, .. }) => format!("{head}{suffix}{rest}/{name}"),
+        }
+    }
+
+    /// How an error message writes a result type, where the empty name
+    /// stands for this family's `Verdict`.
+    fn spelled(&self, ty: &str) -> String {
+        if ty.is_empty() {
+            format!("Verdict<{}>", self.kind)
+        } else {
+            ty.into()
+        }
+    }
+
+    /// Take the option off the end of an attribute's arguments. Returns the
+    /// target and the suffix for the section.
+    fn option(&self, arguments: Tokens) -> syn::Result<(Tokens, &'static str)> {
+        let mut tokens: Vec<_> = arguments.into_iter().collect();
+        let comma = |token: &TokenTree| matches!(token, TokenTree::Punct(p) if p.as_char() == ',');
+        let word = match tokens.as_slice() {
+            [TokenTree::Ident(word)] => Some(word.clone()),
+            [.., before, TokenTree::Ident(word)] if comma(before) => Some(word.clone()),
+            _ => None,
+        };
+        let known = |word: &proc_macro2::Ident| word == "sleepable" || word == "frags";
+        let Some(word) = word.filter(known) else {
+            return Ok((tokens.into_iter().collect(), ""));
+        };
+        let Some((_, suffix)) = self.option.filter(|(name, _)| word == name) else {
+            let reason = format!("#[{}] has no option `{word}`", self.name);
+            return Err(Error::new_spanned(word, reason));
+        };
+        tokens.pop();
+        tokens.pop();
+        Ok((tokens.into_iter().collect(), suffix))
     }
 }
 
@@ -289,17 +320,16 @@ fn check(family: &Family, signature: &Signature) -> syn::Result<()> {
         ));
     }
 
-    // Passing a packet and dropping it have different values in each
-    // family, so neither a bare number nor an omitted result is accepted.
-    match (&signature.output, family.packet) {
-        (ReturnType::Default, true) => Err(Error::new_spanned(
-            signature,
-            format!(
-                "#[{name}] decides what happens to the packet: return Verdict<{}>, for example ctx.pass()",
-                family.kind
-            ),
-        )),
-        (ReturnType::Type(..), false) => Err(Error::new_spanned(
+    // Allowing something and refusing it have different values in each
+    // family, so an omitted result is not accepted where it matters.
+    match (&signature.output, family.output) {
+        (ReturnType::Default, Output::Required(ty, example)) => {
+            let ty = family.spelled(ty);
+            let reason =
+                format!("#[{name}] decides what happens: return {ty}, for example {example}");
+            Err(Error::new_spanned(signature, reason))
+        }
+        (ReturnType::Type(..), Output::Nothing) => Err(Error::new_spanned(
             &signature.output,
             format!("#[{name}] only observes: return nothing"),
         )),
@@ -307,9 +337,10 @@ fn check(family: &Family, signature: &Signature) -> syn::Result<()> {
     }
 }
 
-pub(crate) fn expand(family: &Family, target: Tokens, item: Tokens) -> syn::Result<Tokens> {
+pub(crate) fn expand(family: &Family, arguments: Tokens, item: Tokens) -> syn::Result<Tokens> {
+    let (target, suffix) = family.option(arguments)?;
     let target = family.target.resolve(family.name, target)?;
-    let section = family.section(target.as_ref());
+    let section = family.section(target.as_ref(), suffix);
     let function = syn::parse2::<ItemFn>(item).map_err(|error| {
         let reason = format!("#[{}] expects a function: {error}", family.name);
         Error::new(error.span(), reason)
@@ -370,7 +401,7 @@ pub(crate) fn expand(family: &Family, target: Tokens, item: Tokens) -> syn::Resu
             pub unsafe extern "C" fn #name(__rsl_context: *const u8) -> u32 {
                 #inline
                 #function
-                rsl_ebpf::producer::finish::<rsl_ebpf::producer::context::#kind>(
+                rsl_ebpf::producer::finish::<rsl_ebpf::producer::context::#kind, _>(
                     #name(#context #(#arguments)*)
                 )
             }
@@ -381,40 +412,99 @@ pub(crate) fn expand(family: &Family, target: Tokens, item: Tokens) -> syn::Resu
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::FAMILIES;
+
+    fn find(name: &str) -> Family {
+        *FAMILIES.iter().find(|family| family.name == name).unwrap()
+    }
 
     #[test]
     fn sections_carry_the_target_in_the_shape_of_each_family() {
         for (family, target, expected) in [
             (
-                &TRACEPOINT,
+                &find("tracepoint"),
                 quote!(sched::sched_switch),
                 "tracepoint/sched/sched_switch",
             ),
-            (&TRACEPOINT, Tokens::new(), "tracepoint"),
+            (&find("tracepoint"), Tokens::new(), "tracepoint"),
             (
-                &SYSCALL_ENTER,
+                &find("syscall_enter"),
                 quote!(uname),
                 "tracepoint/syscalls/sys_enter_newuname",
             ),
             (
-                &SYSCALL_EXIT,
+                &find("syscall_exit"),
                 quote!(execve),
                 "tracepoint/syscalls/sys_exit_execve",
             ),
-            (&KPROBE, quote!(tcp_v4_connect), "kprobe/tcp_v4_connect"),
+            (
+                &find("kprobe"),
+                quote!(tcp_v4_connect),
+                "kprobe/tcp_v4_connect",
+            ),
             // The slash in these sections is a direction and not a target.
-            (&TCX_INGRESS, Tokens::new(), "tcx/ingress"),
-            (&CGROUP_EGRESS, Tokens::new(), "cgroup_skb/egress"),
+            (&find("tcx_ingress"), Tokens::new(), "tcx/ingress"),
+            (&find("cgroup_egress"), Tokens::new(), "cgroup_skb/egress"),
         ] {
             let target = family.target.resolve(family.name, target).unwrap();
-            assert_eq!(family.section(target.as_ref()), expected);
+            assert_eq!(family.section(target.as_ref(), ""), expected);
+        }
+    }
+
+    #[test]
+    fn an_option_marks_the_program_type_and_stands_after_the_target() {
+        let item = quote!(
+            fn a() {}
+        );
+        for (name, arguments, expected) in [
+            ("fentry", quote!(vfs_read, sleepable), "fentry.s/vfs_read"),
+            ("fentry", quote!(sleepable), "fentry.s"),
+            ("uprobe_multi", quote!(sleepable), "uprobe.multi.s"),
+            (
+                "syscall_enter",
+                quote!(close, sleepable),
+                "tracepoint.s/syscalls/sys_enter_close",
+            ),
+        ] {
+            let code = source(&find(name), arguments, item.clone()).unwrap();
+            assert!(
+                code.contains(&format!("link_section=\"{expected}\"")),
+                "{code}"
+            );
+        }
+        let packet = quote!(
+            fn a() -> Verdict<Xdp> {}
+        );
+        let code = source(&find("xdp_devmap"), quote!(frags), packet).unwrap();
+        assert!(code.contains("\"xdp.frags/devmap\""), "{code}");
+        for (name, arguments, reason) in [
+            ("kprobe", quote!(sleepable), "has no option `sleepable`"),
+            ("fentry", quote!(vfs_read, frags), "has no option `frags`"),
+            (
+                "fentry",
+                quote!(vfs_read, quick),
+                "like #[fentry(vfs_read)]",
+            ),
+        ] {
+            let error = source(&find(name), arguments, item.clone()).unwrap_err();
+            assert!(error.contains(reason), "{error}");
+        }
+    }
+
+    #[test]
+    fn every_attribute_has_a_name_and_a_section_of_its_own() {
+        for (index, family) in FAMILIES.iter().enumerate() {
+            for other in &FAMILIES[..index] {
+                assert_ne!(family.name, other.name);
+                assert_ne!(family.section, other.section);
+            }
         }
     }
 
     #[test]
     fn the_context_argument_is_optional_and_the_body_stays_safe() {
         let without = expand(
-            &KPROBE,
+            &find("kprobe"),
             Tokens::new(),
             quote!(
                 fn a() {}
@@ -423,7 +513,7 @@ mod tests {
         .unwrap();
         assert!(!without.to_string().contains("from_raw"));
         let with = expand(
-            &KPROBE,
+            &find("kprobe"),
             Tokens::new(),
             quote!(
                 fn a(ctx: Context<KProbe>) {}
@@ -444,14 +534,16 @@ mod tests {
         let item = quote!(
             fn raw(ctx: Context<KProbe>) {}
         );
-        let source = expand(&KPROBE, Tokens::new(), item).unwrap().to_string();
+        let source = expand(&find("kprobe"), Tokens::new(), item)
+            .unwrap()
+            .to_string();
         assert!(source.contains("from_raw (& __rsl_context)"), "{source}");
     }
 
     #[test]
     fn an_explicit_inline_attribute_replaces_the_default() {
         let source = |item| {
-            expand(&KPROBE, Tokens::new(), item)
+            expand(&find("kprobe"), Tokens::new(), item)
                 .unwrap()
                 .to_string()
                 .replace(' ', "")
@@ -472,7 +564,7 @@ mod tests {
     #[test]
     fn only_packet_families_return_a_verdict() {
         let error = expand(
-            &KPROBE,
+            &find("kprobe"),
             Tokens::new(),
             quote!(
                 fn a() -> u32 {
@@ -483,7 +575,7 @@ mod tests {
         .unwrap_err();
         assert!(error.to_string().contains("return nothing"), "{error}");
         let error = expand(
-            &XDP,
+            &find("xdp"),
             Tokens::new(),
             quote!(
                 fn a() {}
@@ -545,7 +637,7 @@ mod tests {
                 "expects a function",
             ),
         ] {
-            let error = expand(&KPROBE, Tokens::new(), item).unwrap_err();
+            let error = expand(&find("kprobe"), Tokens::new(), item).unwrap_err();
             assert!(error.to_string().contains(reason), "{error}");
         }
     }
@@ -561,14 +653,14 @@ mod tests {
         let item = quote!(
             fn a(filename: UserPtr<u8>, _: u64) {}
         );
-        let code = source(&SYSCALL_ENTER, quote!(execve), item).unwrap();
+        let code = source(&find("syscall_enter"), quote!(execve), item).unwrap();
         assert!(code.contains("argument(__rsl_context,2usize)"), "{code}");
         assert!(code.contains("argument(__rsl_context,3usize)"), "{code}");
         assert!(!code.contains("from_raw"), "{code}");
         let item = quote!(
             fn a(ctx: context::Context<FEntry>, sock: u64) {}
         );
-        let code = source(&FENTRY, quote!(tcp_sendmsg), item).unwrap();
+        let code = source(&find("fentry"), quote!(tcp_sendmsg), item).unwrap();
         assert!(code.contains("from_raw"), "{code}");
         assert!(code.contains("argument(__rsl_context,0usize)"), "{code}");
     }
@@ -584,7 +676,7 @@ mod tests {
                 fn a(path: u64, _argv: u64) {}
             ),
         ] {
-            source(&SYSCALL_ENTER, quote!(execve), good).unwrap();
+            source(&find("syscall_enter"), quote!(execve), good).unwrap();
         }
         for (bad, reason) in [
             (
@@ -606,13 +698,13 @@ mod tests {
                 "has only (filename, argv, envp)",
             ),
         ] {
-            let error = source(&SYSCALL_ENTER, quote!(execve), bad).unwrap_err();
+            let error = source(&find("syscall_enter"), quote!(execve), bad).unwrap_err();
             assert!(error.contains(reason), "{error}");
         }
         let item = quote!(
             fn a(x: u64) {}
         );
-        let error = source(&SYSCALL_ENTER, quote!(getpid), item).unwrap_err();
+        let error = source(&find("syscall_enter"), quote!(getpid), item).unwrap_err();
         assert!(error.contains("no arguments"), "{error}");
     }
 
@@ -622,11 +714,11 @@ mod tests {
         let item = quote!(
             fn a(argv: i64) {}
         );
-        source(&SYSCALL_EXIT, quote!(execve), item).unwrap();
+        source(&find("syscall_exit"), quote!(execve), item).unwrap();
         let item = quote!(
             fn a(x: i64, y: i64) {}
         );
-        let error = source(&SYSCALL_EXIT, quote!(execve), item).unwrap_err();
+        let error = source(&find("syscall_exit"), quote!(execve), item).unwrap_err();
         assert!(error.contains("only the result"), "{error}");
     }
 }

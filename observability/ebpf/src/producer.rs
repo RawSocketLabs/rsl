@@ -58,24 +58,55 @@
 //!
 //! # Choose a hook
 //!
-//! | Attribute | Target | Parameters |
+//! An attribute has the name of its ELF section, with `_` between the parts.
+//!
+//! | Observe | Target | Parameters |
 //! |---|---|---|
 //! | [`syscall_enter`] | `execve`, required | Arguments of the call |
 //! | [`syscall_exit`] | `execve`, required | Its result |
-//! | [`raw_tp`], [`tp_btf`] | `sys_enter` | Arguments of the event |
+//! | [`raw_tp`], [`raw_tp_writable`], [`tp_btf`] | `sys_enter` | Arguments of the event |
 //! | [`fentry`] | `tcp_v4_connect` | Arguments of the function |
-//! | [`fexit`] | `tcp_v4_connect` | The arguments and then the result |
+//! | [`fexit`], [`fsession`] | `tcp_v4_connect` | The arguments and then the result |
+//! | [`iter`] | `task` | Fields of the object |
 //! | [`macro@tracepoint`] | `sched::sched_switch` | |
-//! | [`kprobe`], [`kretprobe`] | `tcp_v4_connect` | |
-//! | [`uprobe`], [`uretprobe`], [`usdt`], [`perf_event`] | None | |
-//! | [`socket`], [`xdp`], [`tcx_ingress`], [`tcx_egress`], [`cgroup_ingress`], [`cgroup_egress`] | None | |
+//! | [`kprobe`], [`kretprobe`], [`kprobe_session`] | `tcp_v4_connect` | |
+//! | [`uprobe`], [`uretprobe`], [`uprobe_session`], [`usdt`] | | |
+//! | [`perf_event`], [`lirc_mode2`] | | |
+//!
+//! Several functions share one program and one link with [`fentry_multi`],
+//! [`fexit_multi`], [`fsession_multi`], [`kprobe_multi`],
+//! [`kretprobe_multi`], [`uprobe_multi`] and [`uretprobe_multi`].
+//!
+//! | Decide | Attributes |
+//! |---|---|
+//! | A security hook or function result | [`lsm`], [`lsm_cgroup`], [`fmod_ret`] |
+//! | A packet at an interface | [`xdp`], [`xdp_devmap`], [`xdp_cpumap`], [`tcx_ingress`], [`tcx_egress`], [`netkit_primary`], [`netkit_peer`], [`tc`], [`tc_action`] |
+//! | A packet elsewhere | [`netfilter`], [`lwt_in`], [`lwt_out`], [`lwt_xmit`], [`lwt_seg6local`], [`flow_dissector`], [`cgroup_ingress`], [`cgroup_egress`] |
+//! | Data of a socket | [`socket`], [`sk_skb_verdict`], [`sk_skb_stream_parser`], [`sk_skb_stream_verdict`], [`sk_msg`] |
+//! | Which socket gets a packet | [`sk_lookup`], [`sk_reuseport`], [`sk_reuseport_migrate`] |
+//! | A TCP connection | [`sockops`] |
+//! | A socket call in a cgroup | [`cgroup_sock_create`], [`cgroup_bind4`], [`cgroup_connect4`], [`cgroup_sendmsg4`], [`cgroup_getsockopt`] and the others that start with `cgroup_` |
+//! | Another call in a cgroup | [`cgroup_sysctl`], [`cgroup_dev`] |
+//!
+//! A [`syscall`](macro@syscall) program runs when a process asks for it.
 //!
 //! Leave out the target when the host chooses it. Quote it only if it is
 //! not a Rust name, such as `"vfs_read.cold"`.
 //!
 //! Every function can take a [`Context`](context::Context) of its own family
-//! as the first parameter. Packet programs return a
-//! [`Verdict`](context::Verdict) and all others return nothing.
+//! as the first parameter. A program that decides something returns a
+//! [`Verdict`](context::Verdict), which a method of the context creates:
+//!
+//! ```ignore
+//! #[cgroup_connect4]
+//! fn connect(ctx: Context<CgroupSockAddr>) -> Verdict<CgroupSockAddr> {
+//!     if ctx.port() == 25 { ctx.deny() } else { ctx.allow() }
+//! }
+//! ```
+//!
+//! The word `sleepable` after the target lets a program wait, for example
+//! `#[lsm(file_open, sleepable)]`, where Linux permits it. `#[xdp(frags)]`
+//! accepts packets that are larger than one page.
 //!
 //! # Read the arguments
 //!
@@ -339,9 +370,20 @@ pub use memory::argument;
 pub use memory::{Argument, KernelPtr, UserPtr};
 #[doc(inline)]
 pub use rsl_ebpf_macros::{
-    cgroup_egress, cgroup_ingress, fentry, fexit, global, kprobe, kretprobe, map, perf_event,
-    raw_tp, socket, syscall_enter, syscall_exit, tcx_egress, tcx_ingress, tp_btf, tracepoint,
-    uprobe, uretprobe, usdt, xdp,
+    cgroup_bind4, cgroup_bind6, cgroup_connect_unix, cgroup_connect4, cgroup_connect6, cgroup_dev,
+    cgroup_egress, cgroup_getpeername_unix, cgroup_getpeername4, cgroup_getpeername6,
+    cgroup_getsockname_unix, cgroup_getsockname4, cgroup_getsockname6, cgroup_getsockopt,
+    cgroup_ingress, cgroup_post_bind4, cgroup_post_bind6, cgroup_recvmsg_unix, cgroup_recvmsg4,
+    cgroup_recvmsg6, cgroup_sendmsg_unix, cgroup_sendmsg4, cgroup_sendmsg6, cgroup_setsockopt,
+    cgroup_sock_create, cgroup_sock_release, cgroup_sysctl, fentry, fentry_multi, fexit,
+    fexit_multi, flow_dissector, fmod_ret, fsession, fsession_multi, global, iter, kprobe,
+    kprobe_multi, kprobe_session, kretprobe, kretprobe_multi, lirc_mode2, lsm, lsm_cgroup, lwt_in,
+    lwt_out, lwt_seg6local, lwt_xmit, map, netfilter, netkit_peer, netkit_primary, perf_event,
+    raw_tp, raw_tp_writable, sk_lookup, sk_msg, sk_reuseport, sk_reuseport_migrate,
+    sk_skb_stream_parser, sk_skb_stream_verdict, sk_skb_verdict, socket, sockops, syscall,
+    syscall_enter, syscall_exit, tc, tc_action, tcx_egress, tcx_ingress, tp_btf, tracepoint,
+    uprobe, uprobe_multi, uprobe_session, uretprobe, uretprobe_multi, usdt, xdp, xdp_cpumap,
+    xdp_devmap,
 };
 pub mod x86_64;
 
