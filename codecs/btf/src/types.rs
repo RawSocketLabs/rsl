@@ -142,6 +142,13 @@ impl<'a> Definition<'a> {
         self.record.name_offset()
     }
 
+    /// Byte offset of this record in the type table of its own section, for
+    /// a caller that changes a copy of the bytes.
+    #[must_use]
+    pub fn type_offset(self) -> u32 {
+        self.btf.position(self.id)
+    }
+
     /// Declaration before following any type edges.
     #[must_use]
     pub fn kind(self) -> Kind {
