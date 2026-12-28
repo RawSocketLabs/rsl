@@ -22,3 +22,11 @@ calls. Within a call, it reads repetitions straight from the output.
 
 The limit is per call, and not on the whole stream, so that one decoder serves both callers that
 know the size and callers that pass the output on.
+
+The encoder finds repetitions by the hash of their first three bytes, and tries whether one that
+starts a byte later is longer, as zlib does. A block has up to 32,768 bytes or repetitions. Its
+codes are the best there are within the limit on their length (package-merge), and of the three
+kinds of blocks it takes the one with the fewest bits. A place is only looked at once 261 bytes
+follow it or a flush comes, so that a split of the input can't change the result.
+
+It can't fail, and its error type says so.

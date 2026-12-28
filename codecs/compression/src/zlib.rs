@@ -12,7 +12,9 @@
 
 mod adler;
 mod decoder;
+mod encoder;
 mod error;
 
 pub use decoder::Decoder;
+pub use encoder::Encoder;
 pub use error::Error;

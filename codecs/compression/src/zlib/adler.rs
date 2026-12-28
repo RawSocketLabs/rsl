@@ -18,6 +18,12 @@ pub(super) struct Adler {
     sums: u32,
 }
 
+impl Default for Adler {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 impl Adler {
     /// That of no bytes.
     pub(super) const fn new() -> Self {

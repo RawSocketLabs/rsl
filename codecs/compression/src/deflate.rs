@@ -15,13 +15,22 @@
 //! assert!(decoder.is_finished());
 //! # Ok::<(), compression::deflate::Error>(())
 //! ```
+//!
+//! An [`Encoder`] makes one.
 
 mod bits;
+mod block;
 mod code;
 mod decoder;
+mod encoder;
 mod error;
+mod finder;
+mod lengths;
+mod tables;
+mod writer;
 
 pub use decoder::Decoder;
+pub use encoder::Encoder;
 pub use error::Error;
 
 /// How far back a repetition can start, in bytes.

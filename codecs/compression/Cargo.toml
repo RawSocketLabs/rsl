@@ -1,7 +1,7 @@
 [package]
 name = "compression"
 version = "0.1.0"
-description = "Compression and decompression for the RSL stack: DEFLATE and zlib decoders."
+description = "Compression and decompression for the RSL stack: DEFLATE and zlib."
 edition.workspace = true
 license.workspace = true
 repository.workspace = true

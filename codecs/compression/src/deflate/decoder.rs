@@ -7,39 +7,11 @@ use core::ops::{BitAnd, BitXor, Shr};
 
 use super::bits::{Bits, Input};
 use super::code::{Code, Gaps};
+use super::tables::{
+    DISTANCE_BITS, DISTANCES, END, FIXED_DISTANCES, FIXED_LITERALS, LENGTH_BITS, LENGTHS, ORDER,
+};
 use super::{Error, WINDOW};
 use crate::{Decompressor, Flush, Progress};
-
-/// The shortest repetition of each symbol from 257 on.
-const LENGTHS: [u16; 29] = [
-    3, 4, 5, 6, 7, 8, 9, 10, 11, 13, 15, 17, 19, 23, 27, 31, 35, 43, 51, 59, 67, 83, 99, 115, 131,
-    163, 195, 227, 258,
-];
-
-/// How many bits are added to each of [`LENGTHS`].
-const LENGTH_BITS: [u8; 29] = [
-    0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 1, 1, 2, 2, 2, 2, 3, 3, 3, 3, 4, 4, 4, 4, 5, 5, 5, 5, 0,
-];
-
-/// The shortest distance of each symbol.
-const DISTANCES: [u16; 30] = [
-    1, 2, 3, 4, 5, 7, 9, 13, 17, 25, 33, 49, 65, 97, 129, 193, 257, 385, 513, 769, 1025, 1537,
-    2049, 3073, 4097, 6145, 8193, 12289, 16385, 24577,
-];
-
-/// How many bits are added to each of [`DISTANCES`].
-const DISTANCE_BITS: [u8; 30] = [
-    0, 0, 0, 0, 1, 1, 2, 2, 3, 3, 4, 4, 5, 5, 6, 6, 7, 7, 8, 8, 9, 9, 10, 10, 11, 11, 12, 12, 13,
-    13,
-];
-
-/// The symbols of the code for lengths, in the order in which a block gives their own.
-const ORDER: [u8; 19] = [
-    16, 17, 18, 0, 8, 7, 9, 6, 10, 5, 11, 4, 12, 3, 13, 2, 14, 1, 15,
-];
-
-/// The symbol that ends a block.
-const END: usize = 256;
 
 /// Decodes a DEFLATE stream.
 ///
@@ -439,12 +411,9 @@ impl Counts {
 impl Codes {
     /// The codes that a block need not describe.
     fn fixed() -> Result<Self, Error> {
-        let mut literals = [8; 288];
-        literals[144..256].fill(9);
-        literals[256..280].fill(7);
         Ok(Self {
-            literals: Code::new(&literals, Gaps::Never)?,
-            distances: Code::new(&[5; 32], Gaps::Never)?,
+            literals: Code::new(&FIXED_LITERALS, Gaps::Never)?,
+            distances: Code::new(&FIXED_DISTANCES, Gaps::Never)?,
         })
     }
 

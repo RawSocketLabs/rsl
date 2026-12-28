@@ -3,7 +3,7 @@
 //! Compression state is directional and may span protocol messages. The contracts therefore use
 //! mutable contexts, explicit flush requests, caller-visible output, and exact progress reports.
 //!
-//! [`deflate`] and [`zlib`] have a decoder each.
+//! [`deflate`] and [`zlib`] have an encoder and a decoder each.
 
 #![no_std]
 #![forbid(unsafe_code)]

@@ -5,22 +5,20 @@ dependencies.
 
 | Module | Standard | Decoder | Encoder |
 |---|---|---|---|
-| `deflate` | DEFLATE, RFC 1951 | yes | not yet |
-| `zlib` | zlib, RFC 1950 | yes | not yet |
+| `deflate` | DEFLATE, RFC 1951 | yes | yes |
+| `zlib` | zlib, RFC 1950 | yes | yes |
 
 A whole stream at once, with a limit on what may come out of it:
 
 ```rust
-use compression::zlib::Decoder;
+use compression::zlib::{Decoder, Encoder};
 
-let stream = [
-    0x78, 0x9c, 0xcb, 0x48, 0xcd, 0xc9, 0xc9, 0x07, 0x00, 0x06, 0x2c, 0x02, 0x15,
-];
-assert_eq!(Decoder::decode(&stream, 100)?, b"hello");
+let stream = Encoder::encode(b"to be or not to be");
+assert_eq!(Decoder::decode(&stream, 100)?, b"to be or not to be");
 # Ok::<(), compression::zlib::Error>(())
 ```
 
-In pieces of any size, a decoder keeps what it needs between the calls. This is a filter from
+In pieces of any size, a coder keeps what it needs between the calls. This is a filter from
 standard input to standard output:
 
 ```sh
@@ -37,3 +35,10 @@ exactly how many bytes it consumed and appended, so what follows a stream is nev
 - **Cut streams are errors.** With `Flush::Finish` a stream has to end in the input.
 - **The same streams as zlib.** What zlib refuses is refused, such as incomplete codes and
   distances before the start. A preset dictionary is not supported, and gives its own error.
+
+## What an encoder promises
+
+- **One level.** It is about as strong as zlib's default, and there is nothing to choose.
+- **The same input gives the same stream**, however it was split. Only flushes change it.
+- **`Flush::Sync` ends at a byte**, with everything so far before it. SSH, WebSocket and PPP need
+  that.
