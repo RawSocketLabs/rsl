@@ -3,6 +3,7 @@
 #![forbid(unsafe_code)]
 
 mod cut;
+mod files;
 mod inspect;
 mod report;
 
@@ -14,7 +15,7 @@ use std::iter;
 use std::process::ExitCode;
 
 use clap::{Parser, Subcommand};
-use media::Plain;
+use media::{Action, Plain};
 
 use crate::cut::{Cut, Extract, Remux};
 use crate::inspect::Inspect;
@@ -59,9 +60,13 @@ impl Command {
     }
 }
 
+fn is_closed_pipe(error: &media::Error) -> bool {
+    error.action == Action::Write
+        && matches!(&error.kind, media::ErrorKind::Io(error) if error.kind() == ErrorKind::BrokenPipe)
+}
+
 // Errors are for people who use the program, so they are one line, without the backtraces and sections
 // of a crate such as color-eyre.
-#[expect(clippy::print_stderr, reason = "that is where errors go")]
 fn main() -> ExitCode {
     let cli = Cli::read();
     let mut out = io::stdout().lock();
@@ -74,8 +79,18 @@ fn main() -> ExitCode {
     if output.is_some_and(|error| error.kind() == ErrorKind::BrokenPipe) {
         return ExitCode::SUCCESS;
     }
+    if let Some(wrong) = error.downcast_ref::<clap::Error>() {
+        wrong.exit();
+    }
+    // The new file went into a pipe, and whoever read it has gone. That can be on purpose, but the file is not
+    // whole, so it is a failure without a word.
+    let closed = error.downcast_ref::<media::Error>();
+    if closed.is_some_and(is_closed_pipe) {
+        return ExitCode::FAILURE;
+    }
     let causes = iter::successors(Some(&*error), |&error| error.source());
     let causes: Vec<_> = causes.map(ToString::to_string).collect();
-    eprintln!("rmedia: {}", causes.join(": "));
+    // If even that can't be written, the exit code still says it.
+    writeln!(io::stderr(), "rmedia: {}", causes.join(": ")).ok();
     ExitCode::FAILURE
 }

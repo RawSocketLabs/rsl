@@ -50,8 +50,8 @@ Most pictures can only be decoded after others. So the file also holds everythin
 the cut, and tells players not to show it. That is what `hidden` counts. **It is still in the file**, for
 anyone who looks. Don't rely on a cut to remove something that others must not see.
 
-A Matroska or WebM file can't tell players to hide something. There the new file starts with that keyframe,
-and may end a little later too. `wider` says how much more you get:
+A Matroska or WebM file can't tell players to hide something, and browsers drop what an MP4 file with fragments
+hides. There the new file starts with that keyframe, and may end a little later too. `wider` says how much more you get:
 
 ```console
 $ rmedia cut talk.mkv clip.mkv --from 0.7 --to 1.7
@@ -71,7 +71,7 @@ the blocks it is stored in, mostly 20 to 100 milliseconds each: all those that s
 | What it may add | |
 |---|---|
 | `hidden` | What is in the file and is not shown: for the decoder, or because the source skips it too. |
-| `wider` | A Matroska or WebM file starts earlier or ends later than you said. |
+| `wider` | A Matroska or WebM file, or one with fragments, starts earlier or ends later than you said. |
 | `left out` | A track has nothing to copy in that time, so the new file does not have it. |
 | `starts late` | The start of a track is missing: a second video track waits for its next keyframe, and sound for its next block. |
 | `cut short` | The source ends before the last frames of a track. |
@@ -122,6 +122,54 @@ new.mkv  Matroska  0:02.021  12.9 kB  51 kb/s
   1  audio  AAC    48000 Hz, 1 channel  eng
 copies talk.mkv
 ```
+
+## Make a file that web pages can play in pieces
+
+```console
+$ rmedia remux talk.mp4 live.mp4 --fragments 1
+live.mp4  MP4, fragmented  0:02.002  13.3 kB  53 kb/s
+  0  video  H.264  160x90, 29.97 fps    0:02.002
+  1  audio  AAC    48000 Hz, 1 channel  0:02.000  eng
+copies talk.mp4
+```
+
+Such a file has only its tracks at the start, and then one fragment after the other that says itself what is in
+it. A page can fetch those one by one and hand them to Media Source Extensions. With `--fragments 2` each is at
+least two seconds long, and goes on until the next keyframe of the pictures. If those are rare, fragments are
+long. With `0` every keyframe starts one, and a file without pictures gets one for each second.
+
+The page also has to say how the tracks are coded. `codec_string` is that:
+
+```sh
+rmedia inspect --json talk.mp4 | jq -r '.tracks[].setups[].codec_string'    # avc1.640015 and mp4a.40.2
+```
+
+It goes into `new MediaSource().addSourceBuffer('video/mp4; codecs="avc1.640015,mp4a.40.2"')`.
+
+To download a file or keep it, use one without fragments: it is what you get if you don't ask.
+
+## Read from a pipe, or write into one
+
+`-` stands for either:
+
+```sh
+curl https://example.com/talk.mp4 | rmedia cut - clip.mp4 --from 1:00
+rmedia cut talk.mp4 - --from 1:00 | mpv -
+rmedia remux talk.mkv - --as mp4 | ssh server 'cat > talk.mp4'
+curl https://example.com/talk.mp4 | rmedia inspect -
+```
+
+A file that goes into a pipe is of the same kind as its source, unless `--as` says `mp4`, `mov`, `mkv` or
+`webm`. What is otherwise printed goes to standard error then. A file that is really called `-` is `./-`.
+
+What comes in is stored first, because parts of a file can only be found by reading others before. So nothing
+comes out before all of it is there, and it takes that much space on the disk: in the folder of the new file, which
+then needs room for both, or else in `$TMPDIR` or `/var/tmp`. It has no name there, and is gone when `rmedia` ends,
+however that happens. What is no media file at all is refused at its first bytes.
+
+A download that fails halfway looks like one that is done. If the end is missing, `rmedia` makes a file of what
+came, says that it is damaged, and exits with 1. It can't tell if a stream just stops between two of its pieces.
+If whoever reads the new file goes away before its end, `rmedia` exits with 1 too, and says nothing.
 
 ## Turn a file into another kind
 
@@ -221,6 +269,7 @@ $ rmedia inspect --json talk.mp4
         {
           "codec": "H.264",
           "stored_name": "avc1",
+          "codec_string": "avc1.640015",
           "packing": "none",
           "external": false,
           "width": 160,
@@ -252,6 +301,7 @@ $ rmedia inspect --json talk.mp4
         {
           "codec": "AAC",
           "stored_name": "mp4a",
+          "codec_string": "mp4a.40.2",
           "packing": "none",
           "external": false,
           "width": null,
@@ -282,7 +332,7 @@ and words where a field holds one of a few.
 
 | Of the file | |
 |---|---|
-| `path` | As given, with U+FFFD for what is not Unicode. |
+| `path` | As given, with U+FFFD for what is not Unicode. `null` for what comes through a pipe. |
 | `format` | `MP4`, `QuickTime`, `Matroska` or `WebM`, by its contents. |
 | `fragmented` | Whether its samples may come in fragments. `null` for Matroska and WebM. |
 | `size` | In bytes. |
@@ -306,6 +356,7 @@ and words where a field holds one of a few.
 |---|---|
 | `codec` | One name for each codec, whatever the container. `other` if `rmedia` has none for it. |
 | `stored_name` | What the container calls it. |
+| `codec_string` | What browsers and playlists call it, with what a player has to know to tell whether it can play it: `avc1.640015`, `mp4a.40.2`. `null` if the file does not say enough. |
 | `packing` | What was done to the codec's frames: `none`, `stripped`, `zlib`, `encrypted` or `unknown`. |
 | `external` | Whether the frames are in another file. |
 | `width`, `height` | In pixels as coded. A file may ask for the picture to be stretched, turned or cut. |
@@ -334,6 +385,8 @@ what the file only says from what was worked out from its frames.
 | `ffmpeg -i talk.webm -map 0 -c copy -cues_to_front 1 new.webm` | `rmedia remux talk.webm new.webm` |
 | `ffmpeg -i talk.mp4 -map 0 -c copy talk.mkv` | `rmedia remux talk.mp4 talk.mkv` |
 | `ffmpeg -i talk.mkv -map 0:v -map 0:a -c copy -movflags +faststart talk.mp4` | `rmedia remux talk.mkv talk.mp4` |
+| `ffmpeg -i talk.mp4 -map 0 -c copy -movflags +frag_keyframe+empty_moov+default_base_moof live.mp4` | `rmedia remux talk.mp4 live.mp4 --fragments 0` |
+| `ffmpeg -i talk.mkv -map 0:v -map 0:a -c copy -f mp4 -movflags +frag_keyframe+empty_moov - \| …` | `rmedia remux talk.mkv - --as mp4 \| …` |
 | `ffmpeg -i talk.mp4 -vn -c copy talk.m4a` | `rmedia extract talk.mp4 talk.m4a --audio` |
 | `ffmpeg -i talk.mp4 -map 0:1 -c copy new.mp4` | `rmedia extract talk.mp4 new.mp4 --track 1` |
 | `ffprobe talk.mp4` | `rmedia inspect talk.mp4` |
@@ -345,3 +398,5 @@ What is different:
 - All tracks are copied unless you say otherwise. `ffmpeg` picks one of each kind without `-map`.
 - `--to` is always a time of the source. In `ffmpeg` that depends on whether `-to` comes before `-i`.
 - A file that is there already is never replaced, and you are not asked.
+- An MP4 file in a pipe need not have fragments. All of it is worked out before the first byte is written, so its
+  index can come first.

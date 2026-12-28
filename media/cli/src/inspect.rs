@@ -2,10 +2,10 @@
 
 use std::error::Error;
 use std::io::Write;
-use std::path::PathBuf;
 
 use clap::Args;
 
+use crate::files::Place;
 use crate::report::Report;
 
 /// Say what is in a file: its tracks, how they are coded, how long they play, and what is damaged
@@ -16,8 +16,9 @@ use crate::report::Report;
 #[derive(Args)]
 #[expect(clippy::doc_markdown, reason = "people read it in a terminal")]
 pub(crate) struct Inspect {
-    /// An MP4, QuickTime, Matroska or WebM file, whatever its name
-    file: PathBuf,
+    /// An MP4, QuickTime, Matroska or WebM file, whatever its name, or - for one that comes through a pipe
+    #[arg(value_parser = Place::parser())]
+    file: Place,
 
     /// Print JSON, with exact times
     #[arg(long)]
@@ -26,7 +27,7 @@ pub(crate) struct Inspect {
 
 impl Inspect {
     pub(crate) fn run(&self, out: &mut impl Write) -> Result<(), Box<dyn Error>> {
-        let source = media::open(&self.file)?;
+        let source = self.file.open(None)?;
         if self.json {
             writeln!(out, "{}", Report::new(&source).to_json()?)?;
         } else {

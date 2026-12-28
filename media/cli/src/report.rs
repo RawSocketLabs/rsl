@@ -172,6 +172,7 @@ impl<'a> TrackReport<'a> {
 struct SetupReport<'a> {
     codec: String,
     stored_name: &'a str,
+    codec_string: Option<&'a str>,
     packing: &'static str,
     external: bool,
     width: Option<u32>,
@@ -187,6 +188,7 @@ impl<'a> SetupReport<'a> {
         Self {
             codec: setup.codec.to_string(),
             stored_name: &setup.stored_name,
+            codec_string: setup.codec_string.as_deref(),
             packing: match setup.packing {
                 Packing::Whole => "none",
                 Packing::Stripped(_) => "stripped",

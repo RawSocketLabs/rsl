@@ -1,9 +1,10 @@
 //! Runs the program as a user would.
 
 use std::fs::{self, File};
-use std::io::Read;
+use std::io::{self, Read, Write};
 use std::path::Path;
 use std::process::{Command, Output, Stdio};
+use std::thread;
 
 use serde_json::{Value, json};
 use tempfile::TempDir;
@@ -70,7 +71,7 @@ fn the_readme_shows_what_is_printed() {
         assert_eq!(run_in(&folder, &arguments), expected, "{command}");
         count += 1;
     }
-    assert_eq!(count, 9);
+    assert_eq!(count, 10);
 }
 
 #[test]
@@ -87,6 +88,181 @@ fn a_plan_is_not_carried_out() {
     let error = "rmedia: can't write new.mp4: it exists already\n";
     let expected = (String::new(), error.into(), Some(1));
     assert_eq!(run_in(&folder, &arguments), expected);
+}
+
+/// Runs it in `folder` with `input` piped in, and gives the bytes that come out as well.
+fn pipe(folder: &TempDir, arguments: &[&str], input: &[u8]) -> (Vec<u8>, String, Option<i32>) {
+    let mut command = rmedia(arguments);
+    command.current_dir(folder.path());
+    let pipes = command.stdin(Stdio::piped()).stdout(Stdio::piped());
+    let mut child = pipes.stderr(Stdio::piped()).spawn().expect("it runs");
+    let mut into = child.stdin.take().expect("piped");
+    let output = thread::scope(|scope| {
+        // It may end before it has read everything.
+        scope.spawn(move || into.write_all(input).ok());
+        child.wait_with_output().expect("it ends")
+    });
+    let error = String::from_utf8(output.stderr).expect("text");
+    (output.stdout, error, output.status.code())
+}
+
+#[test]
+fn a_file_can_come_and_go_through_pipes() {
+    let folder = folder(&["talk.mp4", "talk.mkv"]);
+    let talk = fs::read(folder.path().join("talk.mkv")).expect("read");
+    let new = |name| fs::read(folder.path().join(name)).expect("written");
+    for (named, piped, name) in [
+        (&["new.mp4"][..], &["-", "--as", "mp4"][..], "new.mp4"),
+        (&["new.mkv"], &["-"], "new.mkv"),
+        (
+            &["live.mp4", "--fragments", "1"],
+            &["-", "--as", "mp4", "--fragments", "1"],
+            "live.mp4",
+        ),
+    ] {
+        let start = ["remux", "talk.mkv"];
+        let (plan, _, code) = run_in(&folder, &[&start[..], named].concat());
+        assert_eq!(code, Some(0), "{name}");
+        let (out, error, code) = pipe(&folder, &[&["remux", "-"], piped].concat(), &talk);
+        assert_eq!(code, Some(0), "{error}");
+        assert_eq!(out, new(name), "{name}");
+        // The plan goes where it does not get into the file.
+        let plan = plan.replace(name, "new file");
+        assert_eq!(error, plan.replace("talk.mkv", "piped input"));
+
+        let arguments = [&["remux", "-"], piped, &["--plan"]].concat();
+        let (out, nothing, code) = pipe(&folder, &arguments, &talk);
+        assert_eq!((out, code), (error.into_bytes(), Some(0)));
+        assert_eq!(nothing, "");
+    }
+    let (out, _, code) = pipe(&folder, &["cut", "-", "clip.mp4", "--from", "1"], &talk);
+    assert_eq!(code, Some(0));
+    assert!(out.starts_with(b"clip.mp4  MP4  0:01.0"));
+    assert!(folder.path().join("clip.mp4").exists());
+
+    let (out, _, code) = pipe(&folder, &["inspect", "--json", "-"], &talk);
+    let report: Value = serde_json::from_slice(&out).expect("JSON");
+    assert_eq!((&report["path"], code), (&Value::Null, Some(0)));
+    assert_eq!(report["size"], talk.len());
+}
+
+/// It would be a pity to download a film for that.
+#[test]
+fn what_can_not_be_made_is_found_before_anything_is_read() {
+    let folder = folder(&["talk.mp4"]);
+    for (arguments, expected, exit) in [
+        (
+            &["remux", "-", "talk.mp4"][..],
+            "rmedia: can't write talk.mp4: it exists already\n",
+            1,
+        ),
+        (
+            &["remux", "-", "new.mkv", "--fragments", "1"],
+            "error: only an MP4 file can have --fragments\n",
+            2,
+        ),
+        (
+            &["remux", "-", "-", "--as", "webm", "--fragments", "1"],
+            "error: only an MP4 file can have --fragments\n",
+            2,
+        ),
+        (
+            &["remux", "-", "new.mp4", "--as", "mp4"],
+            "error: --as is only for a new file that goes into a pipe. Any other has a name that says it\n",
+            2,
+        ),
+        (
+            &["cut", "-", "new.mp4", "--from", "1:00", "--to", "60"],
+            "error: --to has to be later than --from\n",
+            2,
+        ),
+    ] {
+        // Nothing ever comes through this pipe, and it does not end.
+        let (reader, _writer) = io::pipe().expect("a pipe");
+        let mut command = rmedia(arguments);
+        let command = command.current_dir(folder.path()).stdin(reader);
+        let output = command.output().expect("it runs");
+        let error = String::from_utf8(output.stderr).expect("text");
+        assert_eq!((&error[..], output.status.code()), (expected, Some(exit)));
+    }
+}
+
+/// `curl` that fails halfway ends its pipe as it does when all went well.
+#[test]
+fn half_a_file_from_a_pipe_is_kept_and_is_a_failure() {
+    let folder = folder(&["talk.mkv"]);
+    let talk = fs::read(folder.path().join("talk.mkv")).expect("read");
+    let (out, error, code) = pipe(&folder, &["remux", "-", "new.mp4"], &talk[..9000]);
+    let out = String::from_utf8(out).expect("text");
+    assert!(out.contains("\ndamaged: "), "{out}");
+    let expected =
+        "rmedia: what was piped in is damaged or ended too early: the new file has the rest\n";
+    assert_eq!((&error[..], code), (expected, Some(1)));
+    assert_eq!(run_in(&folder, &["inspect", "new.mp4"]).2, Some(0));
+
+    // The same from a file is what was asked for.
+    fs::write(folder.path().join("half.mkv"), &talk[..9000]).expect("written");
+    let same = run_in(&folder, &["remux", "half.mkv", "same.mp4"]);
+    assert_eq!((&same.1[..], same.2), ("", Some(0)));
+
+    // Nobody reads what is printed, and the file is damaged all the same.
+    let half = File::open(folder.path().join("half.mkv")).expect("opened");
+    let (reader, writer) = io::pipe().expect("a pipe");
+    drop(reader);
+    let mut command = rmedia(&["remux", "-", "other.mp4"]);
+    let command = command.current_dir(folder.path()).stdin(half);
+    let output = command.stdout(writer).output().expect("it runs");
+    let error = String::from_utf8(output.stderr).expect("text");
+    assert_eq!((&error[..], output.status.code()), (expected, Some(1)));
+}
+
+/// `>` empties a file before `rmedia` can do anything about it, but `>>` does not.
+#[cfg(unix)]
+#[test]
+fn a_file_is_not_written_into_itself() {
+    let folder = folder(&["talk.mp4"]);
+    let path = folder.path().join("talk.mp4");
+    let before = fs::read(&path).expect("read");
+    for source in ["talk.mp4", "-"] {
+        let mut command = rmedia(&["remux", source, "-"]);
+        let command = command.current_dir(folder.path());
+        let command = command.stdin(File::open(&path).expect("opened"));
+        let end = File::options().append(true).open(&path).expect("opened");
+        let output = command.stdout(end).output().expect("it runs");
+        let error = String::from_utf8(output.stderr).expect("text");
+        let expected = "rmedia: the new file would be written into the one that it is made of\n";
+        assert_eq!((&error[..], output.status.code()), (expected, Some(1)));
+        assert_eq!(fs::read(&path).expect("read"), before);
+    }
+}
+
+/// Output that takes nothing must not look like success.
+#[cfg(unix)]
+#[test]
+fn a_new_file_that_can_not_be_written_is_a_failure() {
+    let folder = folder(&["talk.mp4", "talk.mkv"]);
+    let mut command = rmedia(&["remux", "talk.mp4", "-"]);
+    let only_read = File::open(folder.path().join("talk.mkv")).expect("opened");
+    let output = command.stdout(only_read).output().expect("it runs");
+    assert_eq!(output.status.code(), Some(1));
+    let error = String::from_utf8(output.stderr).expect("text");
+    assert!(
+        error.starts_with("rmedia: can't write new file: "),
+        "{error}"
+    );
+}
+
+/// As with `rmedia remux talk.mp4 - | head -c 0`.
+#[test]
+fn half_a_file_into_a_pipe_is_a_silent_failure() {
+    let (reader, writer) = io::pipe().expect("a pipe");
+    drop(reader);
+    let mut command = rmedia(&["remux", "talk.mp4", "-"]);
+    let output = command.stdout(writer).output().expect("it runs");
+    assert_eq!(
+        (&output.stderr[..], output.status.code()),
+        (&b""[..], Some(1))
+    );
 }
 
 /// Seconds, with minutes and hours before them.
@@ -276,7 +452,7 @@ fn it_calls_itself_by_its_name() {
 #[test]
 fn nobody_reading_the_output_is_no_failure() {
     let mut command = rmedia(&["inspect", "--json", "talk.mp4"]);
-    let (reader, writer) = std::io::pipe().expect("a pipe");
+    let (reader, writer) = io::pipe().expect("a pipe");
     drop(reader);
     let mut child = command
         .stdout(writer)
@@ -303,4 +479,17 @@ fn a_full_disk_is_a_failure() {
     assert_eq!(output.status.code(), Some(1));
     let error = String::from_utf8(output.stderr).expect("text");
     assert!(error.starts_with("rmedia: "), "{error}");
+}
+
+/// The exit code is all that is left then.
+#[cfg(target_os = "linux")]
+#[test]
+fn errors_that_can_not_be_printed_are_no_crash() {
+    let full = File::options()
+        .write(true)
+        .open("/dev/full")
+        .expect("opened");
+    let mut command = rmedia(&["inspect", "absent.mp4"]);
+    let output = command.stderr(full).output().expect("it runs");
+    assert_eq!(output.status.code(), Some(1));
 }

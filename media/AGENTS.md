@@ -36,7 +36,8 @@ and MP4, describes files of either, and makes new files from parts of them.
   first (`origin.rs`), and is then read as any file is.
 - `cli/` (`media-cli`) — the program `rmedia`, a thin layer over `media`. `rmedia inspect` prints a
   `Source`, or JSON from types of its own in `report.rs`. `cut`, `extract` and `remux` print a `Plan` and run
-  it. Its README documents every field, and a test holds the examples there to what is printed.
+  it. `files.rs` has what they share: opening the source and making the new file, either of which can be a pipe.
+  Its README documents every field, and a test holds the examples there to what is printed.
 
 ## Rules
 
