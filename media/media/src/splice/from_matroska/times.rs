@@ -26,6 +26,9 @@ pub(super) struct Frame {
     /// How many samples of sound it gives, if its first bytes say so.
     pub(super) samples: Option<u32>,
 
+    /// How many samples come before it, if it says so too. This counts from some place that is not known.
+    pub(super) before: Option<u64>,
+
     pub(super) key: bool,
 }
 
@@ -34,6 +37,9 @@ pub(super) struct Frame {
 pub(super) struct Rhythm {
     /// Samples in a second.
     pub(super) clock: Clock,
+
+    /// The most samples that a frame has, if that is known, or 0.
+    pub(super) longest: u32,
 
     /// How many samples a decoder drops at the start by itself.
     pub(super) skip: u32,
@@ -69,8 +75,9 @@ impl Timeline {
     }
 
     /// Sound, of which every frame starts where the one before it ends unless its time says otherwise by more
-    /// than rounding can. One that doesn't say how long it is counts like the one before. The file starts at `zero`.
-    /// `None` if a time can't be counted, the first frame has none, or no frame says how long it is.
+    /// than rounding can. One that doesn't say how long it is lasts until the next, or as long as the one before if
+    /// that can't be told. The file starts at `zero`. `None` if a time can't be counted, the first frame has none, or
+    /// no frame says how long it is.
     pub(super) fn of_sound(
         frames: &[Frame],
         rhythm: Rhythm,
@@ -88,16 +95,45 @@ impl Timeline {
         let grain = Exact::new(stored.grain, Clock::NANOSECONDS)?.ticks_of(clock)? + 1;
         let mut made: Vec<Made> = Vec::with_capacity(frames.len());
         let mut length = frames.iter().find_map(|frame| frame.samples)?;
+
+        // Where the last frame starts that says how many samples come before it, and that number.
+        let mut known = (0_i64, 0_u64);
+        let mut is_guess = false;
         for frame in frames {
             length = frame.samples.unwrap_or(length);
             let expected = made
                 .last()
                 .map_or(Some(0), |last| last.pts.checked_add_unsigned(last.duration))?;
             let said = frame.pts.and_then(|pts| samples(pts.checked_sub(first)?));
-            let slack = grain.max((2 * grain).min(i64::from(length / 2)));
+            let slack = if is_guess {
+                grain
+            } else {
+                grain.max((2 * grain).min(i64::from(length / 2)))
+            };
             let is_later = |said: &i64| made.last().is_none_or(|last| *said > last.pts);
             let is_off = |said: &i64| said.abs_diff(expected) > slack.unsigned_abs();
-            let pts = said.filter(is_off).filter(is_later).unwrap_or(expected);
+            let counted = frame.before.and_then(|before| {
+                let since = i64::try_from(before.checked_sub(known.1)?).ok()?;
+                let pts = known.0.checked_add(since)?;
+                // Files that were put together of others can start to count again.
+                let is_near = said?.abs_diff(pts) <= (2 * grain).unsigned_abs();
+                is_near.then_some(pts)
+            });
+            // If there is any doubt, a count of samples is better than a time.
+            let counted = counted.filter(|_| is_guess || said.is_some_and(|said| is_off(&said)));
+            let said = said.filter(is_off);
+            let pts = counted.filter(is_later).or(said.filter(is_later));
+            let pts = pts.unwrap_or(expected);
+            if let Some(last) = made.last_mut().filter(|_| is_guess) {
+                // It can start later than it was taken to, but not be longer than any other.
+                let most = last.duration.max(rhythm.longest.into());
+                let lasts = pts.abs_diff(last.pts);
+                if lasts <= most.saturating_add(grain.unsigned_abs()) {
+                    last.duration = lasts;
+                }
+            }
+            is_guess = frame.samples.is_none();
+            known = frame.before.map_or(known, |before| (pts, before));
             made.push(Made {
                 at: frame.at,
                 pts,

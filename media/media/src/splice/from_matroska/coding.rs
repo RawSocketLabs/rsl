@@ -167,20 +167,31 @@ impl Sounding {
         self.rate.or_else(in_frame).filter(|&rate| rate > 0)
     }
 
-    /// Samples in a frame of `len` bytes that starts with these. It takes no more than [`ENOUGH`](Self::ENOUGH).
-    pub(super) fn count(&self, start: &[u8], len: u32) -> Option<u32> {
+    /// The most samples that a frame has if the setup says so, or else 0.
+    pub(super) fn longest(&self) -> u32 {
+        self.flac.map_or(0, |info| info.max_block.into())
+    }
+
+    /// Samples in a frame of `len` bytes that starts with these, and how many come before it if it says that. It takes
+    /// no more than [`ENOUGH`](Self::ENOUGH).
+    pub(super) fn count(&self, start: &[u8], len: u32) -> (Option<u32>, Option<u64>) {
+        if self.codec == Codec::Flac {
+            // One with a wrong checksum may say anything.
+            let info = self.flac.as_ref();
+            let Ok((header, _)) = FrameHeader::read(start, info) else {
+                return (None, None);
+            };
+            let before = info.and_then(|info| header.number.position(info));
+            return (Some(header.samples.into()), before);
+        }
         let in_frame = || match self.codec {
             Codec::Pcm => Some(len / self.bytes?),
             Codec::Opus => Coding::opus_length(start),
-            // One with a wrong checksum may say anything.
-            Codec::Flac => {
-                let header = FrameHeader::read(start, self.flac.as_ref());
-                Some(header.ok()?.0.samples.into())
-            }
             Codec::Mp3 | Codec::Mp2 | Codec::Mp1 => Some(MpegAudio::read(start)?.frame),
             _ => None,
         };
-        self.frame.or_else(in_frame).filter(|&count| count > 0)
+        let samples = self.frame.or_else(in_frame);
+        (samples.filter(|&count| count > 0), None)
     }
 
     /// Bytes at the start of a frame that say how long it is, for every codec.

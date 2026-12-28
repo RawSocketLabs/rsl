@@ -361,6 +361,7 @@ impl Found<'_> {
                 pts: packet.pts,
                 length: packet.duration,
                 samples: None,
+                before: None,
                 key: packet.key,
             };
             strip.look_into(&mut frame, source)?;
@@ -421,7 +422,8 @@ impl<'a> Strip<'a> {
         }
         if let Some(sounding) = &self.sounding {
             let enough = end.min(frame.at + Sounding::ENOUGH);
-            frame.samples = sounding.count(source.get(frame.at..enough)?, frame.len);
+            (frame.samples, frame.before) =
+                sounding.count(source.get(frame.at..enough)?, frame.len);
             let known = self.seen.shortest.into_iter().chain(frame.samples);
             self.seen.shortest = known.min();
         }
@@ -460,6 +462,7 @@ impl<'a> Strip<'a> {
             if let Some(rate) = rate {
                 let rhythm = Rhythm {
                     clock: Clock::per_second(rate),
+                    longest: sounding.longest(),
                     skip: sounding.skip,
                     cut_before: self.cut_before,
                     cut_after: self.cut_after.map_or(0, |(end, _)| end),

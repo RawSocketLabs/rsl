@@ -981,6 +981,7 @@ proptest! {
         let mut file = stereo();
         file.rate = rate;
         file.samples = 0;
+        file.blocks = (16, 600);
         let ticks = clock.unwrap_or(1000);
         let rounded = |at: u32| (at * ticks + if is_nearest { rate / 2 } else { 0 }) / rate;
         let (mut at, mut packets) = (0, Vec::new());
@@ -1162,6 +1163,156 @@ fn damage_moves_nothing_with_a_coarse_clock() {
             assert!(samples == expected, "clock {clock}, header {is_header}");
             assert_eq!(caveats.len(), 2, "{caveats:?}");
         }
+    }
+}
+
+/// Frames of FLAC at 44.1 kHz in a Matroska file, whose times are rounded down to milliseconds: what each says of how
+/// many samples come before it, and how many it has. Those that are `damaged` don't say either, and those that are
+/// `missing` are not in the file. Gives all samples too, with silence for these.
+fn numbered(
+    file: &FlacFile,
+    frames: &[(u32, u32)],
+    damaged: &[usize],
+    missing: &[usize],
+) -> (Clip, Vec<i32>) {
+    let (mut at, mut blocks, mut expected) = (0, Vec::new(), Vec::new());
+    for (place, &(number, size)) in frames.iter().enumerate() {
+        let left = count(at, size);
+        let right: Vec<_> = left.iter().map(|sample| -sample).collect();
+        let mut frame = file.frame(Number::Sample(number), &[&left, &right]);
+        let is_damaged = damaged.contains(&place);
+        if is_damaged {
+            // The size is not to be believed, as the checksum of the header is wrong.
+            frame[2] ^= 0x10;
+        }
+        let is_missing = missing.contains(&place);
+        if !is_missing {
+            blocks.push((u16::try_from(at * 1000 / 44_100).expect("small"), frame));
+        }
+        expected.extend(if is_damaged || is_missing {
+            silent(left.len())
+        } else {
+            left
+        });
+        at += size;
+    }
+    let blocks: Vec<_> = blocks.iter().map(|(at, frame)| (*at, &frame[..])).collect();
+    let clip = matroska("A_FLAC", &private(file), (44_100.0, 16), &blocks);
+    (clip, expected)
+}
+
+/// The sound that such files are of.
+const fn varying() -> FlacFile {
+    let mut file = stereo();
+    file.rate = 44_100;
+    file.samples = 0;
+    file.blocks = (576, 4096);
+    file
+}
+
+/// Frames of various lengths say where they start, to the sample. That tells how long a damaged one is.
+#[test]
+fn damage_moves_nothing_if_lengths_differ() {
+    let file = varying();
+    for sizes in [
+        [1000, 1040, 960, 1000, 1060, 1000, 1010, 1000],
+        [4096, 1152, 4096, 576, 4096, 1152, 1152, 4096],
+        [1152, 576, 1152, 1152, 576, 576, 1152, 1152],
+    ] {
+        // Part of a longer file counts from the start of that.
+        for (damaged, first) in [
+            (vec![0], 0),
+            (vec![1], 0),
+            (vec![2], 0),
+            (vec![2], 70_000),
+            (vec![4], 0),
+            (vec![3, 4], 0),
+            (vec![3, 4], 70_000),
+            (vec![6], 0),
+        ] {
+            let mut number = first;
+            let frames = sizes.map(|size| {
+                number += size;
+                (number - size, size)
+            });
+            let (clip, expected) = numbered(&file, &frames, &damaged, &[]);
+            let (samples, caveats) = of_clip(&clip);
+            assert!(samples == expected, "{damaged:?} of {sizes:?}, {first}");
+            assert!(
+                matches!(caveats[..], [Caveat::Damaged, Caveat::Silence { .. }]),
+                "{caveats:?}"
+            );
+        }
+    }
+}
+
+/// That tells how long a pause is too, and what is missing is not damaged.
+#[test]
+fn missing_frames_are_a_pause_as_long_as_they_were() {
+    let mut file = varying();
+    file.blocks = (576, 1100);
+    let sizes = [1000, 1040, 960, 1000, 1060, 1000];
+    let mut number = 0;
+    let frames = sizes.map(|size| {
+        number += size;
+        (number - size, size)
+    });
+    let (clip, expected) = numbered(&file, &frames, &[], &[2]);
+    let (samples, caveats) = of_clip(&clip);
+    assert_eq!(samples, expected);
+    assert!(matches!(caveats[..], [Caveat::Pause { .. }]), "{caveats:?}");
+
+    // The damaged one before them is as long as the last that says it.
+    let (clip, expected) = numbered(&file, &frames, &[1], &[2, 3]);
+    let (samples, caveats) = of_clip(&clip);
+    assert_eq!(samples, expected);
+    let time = |samples| Span::new(samples, Clock::per_second(44_100)).to_duration();
+    let lost = Caveat::Silence {
+        at: time(1000),
+        length: time(1000),
+    };
+    let pause = Caveat::Pause {
+        at: time(2000),
+        length: time(2000),
+    };
+    assert_eq!(caveats, [Caveat::Damaged, lost, pause]);
+}
+
+/// The frame after a short one starts to count again, which is no place for it. Its time is.
+#[test]
+fn a_count_that_starts_again_moves_nothing() {
+    let frames = [(0, 88), (0, 4096), (4096, 576), (4672, 4096)];
+    let (clip, expected) = numbered(&varying(), &frames, &[0], &[]);
+    let (samples, caveats) = of_clip(&clip);
+    // How long the damaged one is, only the times tell, to the millisecond.
+    assert!((8768 + 40..=8768 + 88).contains(&samples.len()));
+    assert!(samples.ends_with(&expected[88..]));
+    assert!(
+        matches!(caveats[..], [Caveat::Damaged, Caveat::Silence { .. }]),
+        "{caveats:?}"
+    );
+}
+
+/// Files that were put together of others can start to count again, and some count wrong.
+#[test]
+fn counts_of_samples_need_not_fit_the_times() {
+    let file = varying();
+    let sizes = [1000, 1040, 960, 1000, 1060, 1000];
+    for numbers in [
+        [70_000, 71_000, 72_040, 73_000, 74_000, 75_060],
+        [0, 1000, 2040, 0, 1000, 2060],
+        [0, 1000, 2040, 13_000, 14_000, 15_060],
+        [0, 1010, 2040, 3020, 3980, 5070],
+    ] {
+        let frames: Vec<_> = iter::zip(numbers, sizes).collect();
+        let (clip, expected) = numbered(&file, &frames, &[], &[]);
+        assert_eq!(of_clip(&clip), (expected, Vec::new()), "{numbers:?}");
+        // Then only the times tell where the sound goes on.
+        let (clip, expected) = numbered(&file, &frames, &[2], &[]);
+        let (samples, _) = of_clip(&clip);
+        let off = samples.len().abs_diff(expected.len());
+        assert!(off <= 90, "{off} for {numbers:?}");
+        assert!(samples.ends_with(&expected[3000..]), "{numbers:?}");
     }
 }
 
