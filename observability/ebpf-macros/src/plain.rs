@@ -70,6 +70,15 @@ fn split(input: &DeriveInput, fields: &Fields) -> Tokens {
                             },
                         )*}
                     }
+
+                    #[inline(always)]
+                    fn id() -> u64 {
+                        #[unsafe(link_section = ".rodata.rsl.objects")]
+                        static OBJECT: rsl_ebpf::producer::Object<
+                            { rsl_ebpf::producer::object_words::<#name>() },
+                        > = rsl_ebpf::producer::Object::new::<#name>();
+                        OBJECT.id()
+                    }
                 }
             };
         }
@@ -91,6 +100,7 @@ pub(crate) fn expand(item: Tokens) -> syn::Result<Tokens> {
             "Plain needs a struct without generics, so its layout is known here",
         ));
     }
+    let text = name.to_string();
     let layout = layout(&input)?;
     if !layout.fixed {
         return Err(Error::new(
@@ -101,6 +111,18 @@ pub(crate) fn expand(item: Tokens) -> syn::Result<Tokens> {
     let types: Vec<_> = data.fields.iter().map(|field| &field.ty).collect();
     let members: Vec<_> = data.fields.members().collect();
     let split = (!layout.packed).then(|| split(&input, &data.fields));
+    let fill = (!layout.packed).then(|| {
+        quote! {
+            #[inline(always)]
+            unsafe fn fill(to: *mut Self, from: &Self) {
+                // SAFETY: The caller promises the place of the struct, and so
+                // that of each member. The struct is not packed.
+                unsafe {#(
+                    <#types as rsl_ebpf::Plain>::fill(&raw mut (*to).#members, &from.#members);
+                )*}
+            }
+        }
+    });
     let checks = types
         .iter()
         .map(|ty| quote_spanned!(ty.span()=> plain::<#ty>();));
@@ -124,6 +146,15 @@ pub(crate) fn expand(item: Tokens) -> syn::Result<Tokens> {
                     ::core::mem::offset_of!(#name, #members),
                     <#types as rsl_ebpf::Plain>::FIELDS,
                 ))*;
+
+            const NAME: rsl_ebpf::fields::Name = rsl_ebpf::fields::Name::rust(
+                #text,
+                ::core::concat!(
+                    ::core::module_path!(), ":", ::core::line!(), ":", ::core::column!()
+                ),
+            );
+
+            #fill
         }
 
         #split

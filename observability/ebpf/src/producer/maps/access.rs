@@ -86,6 +86,7 @@ words!(u32 "u32" i32 "u32" u64 "u64" i64 "u64");
 ///     bytes.add(len);
 /// }
 /// ```
+#[repr(transparent)]
 pub struct Slot<V>(NonNull<V>);
 
 impl<V> Clone for Slot<V> {
@@ -105,7 +106,7 @@ impl<V: Plain> Slot<V> {
     /// The pointer must be null or refer to a `V` in a map for the rest of
     /// this run.
     #[inline(always)]
-    pub(super) unsafe fn new(pointer: *mut c_void) -> Option<Self> {
+    pub(in crate::producer) unsafe fn new(pointer: *mut c_void) -> Option<Self> {
         NonNull::new(pointer.cast()).map(Self)
     }
 
@@ -118,6 +119,13 @@ impl<V: Plain> Slot<V> {
     pub(in crate::producer) unsafe fn known(pointer: *mut c_void) -> Self {
         // SAFETY: The caller promises a valid pointer.
         Self(unsafe { NonNull::new_unchecked(pointer.cast()) })
+    }
+
+    /// The place behind a pointer that something else owns.
+    #[inline(always)]
+    pub(in crate::producer) const fn shared(pointer: &NonNull<V>) -> &Self {
+        // SAFETY: The slot is a transparent wrapper around the pointer.
+        unsafe { &*(&raw const *pointer).cast::<Self>() }
     }
 
     /// The address for direct access.
@@ -194,7 +202,7 @@ impl<V: Plain> Slot<V> {
 const fn data<V: Plain>() {
     assert!(
         V::FIELDS.is_empty(),
-        "a program cannot copy a timer, work or a lock: use `slot(…).parts()`"
+        "a program cannot copy a timer, lock, list or pointer in a value: use `slot(…).parts()`"
     );
 }
 
@@ -206,6 +214,25 @@ pub trait Split: Plain {
 
     #[doc(hidden)]
     fn split(slot: Slot<Self>) -> Self::Parts;
+
+    /// ID of the type in the information that Linux has about the program.
+    #[doc(hidden)]
+    fn id() -> u64;
+}
+
+impl<V: Plain, const N: usize> Slot<[V; N]> {
+    /// The place of an element. The verifier refuses an index that is not a
+    /// constant for a part that belongs to Linux.
+    #[inline(always)]
+    #[must_use]
+    pub fn at(self, index: usize) -> Option<Slot<V>> {
+        if index < N {
+            // SAFETY: The element is inside of the array.
+            Some(unsafe { self.member(index * size_of::<V>()) })
+        } else {
+            None
+        }
+    }
 }
 
 impl<V: Word> Slot<V> {

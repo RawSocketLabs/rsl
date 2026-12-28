@@ -15,9 +15,6 @@ unsafe extern "C" {
     fn bpf_iter_num_destroy(state: *mut u64);
     fn bpf_rcu_read_lock();
     fn bpf_rcu_read_unlock();
-    fn bpf_task_from_pid(pid: i32) -> *mut u8;
-    fn bpf_task_acquire(task: *mut u8) -> *mut u8;
-    fn bpf_task_release(task: *mut u8);
 }
 
 impl<T> KernelPtr<T> {
@@ -128,43 +125,6 @@ pub fn rcu<R>(section: impl FnOnce() -> R) -> R {
     // SAFETY: The section was started above.
     unsafe { bpf_rcu_read_unlock() };
     result
-}
-
-/// A task that cannot be freed while the program holds it.
-pub struct Task(NonNull<u8>);
-
-impl Task {
-    /// Find a task by its ID in the initial namespace.
-    #[inline(always)]
-    #[must_use]
-    pub fn from_pid(pid: i32) -> Option<Self> {
-        // SAFETY: The function takes any number.
-        NonNull::new(unsafe { bpf_task_from_pid(pid) }).map(Self)
-    }
-
-    /// Hold a task that the verifier knows, such as a parameter of `tp_btf`.
-    /// `None` if it is already being freed.
-    #[inline(always)]
-    #[must_use]
-    pub fn hold<T>(task: KernelPtr<T>) -> Option<Self> {
-        // SAFETY: The verifier refuses anything but a trusted task.
-        NonNull::new(unsafe { bpf_task_acquire(task.address() as *mut u8) }).map(Self)
-    }
-
-    /// The `task_struct`, to read its members.
-    #[inline(always)]
-    #[must_use]
-    pub fn pointer(&self) -> KernelPtr<u8> {
-        KernelPtr::from_address(self.0.as_ptr() as u64)
-    }
-}
-
-impl Drop for Task {
-    #[inline(always)]
-    fn drop(&mut self) {
-        // SAFETY: The value owns one reference.
-        unsafe { bpf_task_release(self.0.as_ptr()) }
-    }
 }
 
 /// This CPU's copy, for [`per_cpu!`](crate::per_cpu).

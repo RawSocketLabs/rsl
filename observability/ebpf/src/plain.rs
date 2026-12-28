@@ -1,6 +1,6 @@
 //! Values whose bytes cross between a kernel program and its host.
 
-use crate::fields::Fields;
+use crate::fields::{Fields, Name};
 
 /// A type which is exactly its bytes: no padding, no pointers, and a
 /// valid value for every bit pattern.
@@ -75,6 +75,29 @@ pub unsafe trait Plain: Copy + 'static {
     /// collects them from the members.
     const FIELDS: Fields = Fields::NONE;
 
+    /// What Linux calls the type when a program makes objects of it. The
+    /// derive chooses a name for each struct.
+    #[doc(hidden)]
+    const NAME: Name = Name::NONE;
+
+    /// Copy a value except for the parts that belong to Linux.
+    ///
+    /// # Safety
+    ///
+    /// `to` must be aligned and valid for a write, and nothing else may use
+    /// the place meanwhile.
+    #[doc(hidden)]
+    #[allow(
+        clippy::inline_always,
+        reason = "the verifier wants to see it in the program"
+    )]
+    #[inline(always)]
+    unsafe fn fill(to: *mut Self, from: &Self) {
+        // SAFETY: The caller promises the place. A type with parts for Linux
+        // has its own form of this function.
+        unsafe { to.write_volatile(*from) }
+    }
+
     /// Read a value from a record or map value of exactly this type's size.
     /// The bytes need no particular alignment.
     ///
@@ -141,12 +164,32 @@ integers!(u8 u16 u32 u64 i8 i16 i32 i64);
 // SAFETY: Array elements are contiguous, so nothing separates Plain values.
 unsafe impl<T: Plain, const N: usize> Plain for [T; N] {
     const FIELDS: Fields = {
-        assert!(
-            T::FIELDS.is_empty(),
-            "Linux finds no timer, lock or work inside an array"
-        );
-        Fields::NONE
+        let mut fields = Fields::NONE;
+        let mut i = 0;
+        while i < N && !T::FIELDS.is_empty() {
+            fields = fields.with(i * size_of::<T>(), T::FIELDS);
+            i += 1;
+        }
+        fields
     };
+
+    #[allow(
+        clippy::inline_always,
+        reason = "the verifier wants to see it in the program"
+    )]
+    #[inline(always)]
+    unsafe fn fill(to: *mut Self, from: &Self) {
+        // SAFETY: The caller promises the place, and so that of each element.
+        unsafe {
+            if const { T::FIELDS.is_empty() } {
+                to.write_volatile(*from);
+            } else {
+                for (i, from) in from.iter().enumerate() {
+                    T::fill(to.cast::<T>().add(i), from);
+                }
+            }
+        }
+    }
 }
 
 #[cfg(test)]

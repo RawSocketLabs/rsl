@@ -290,11 +290,71 @@ impl<V: Plain> Storage<V> {
     ///
     /// # Errors
     ///
-    /// Returns kernel errors.
+    /// Returns kernel errors, and refuses a value with a
+    /// [`UserPage`](crate::UserPage), which needs [`Self::share`]. To find that
+    /// out for a map that this loader did not create, a task storage needs
+    /// `CAP_SYS_ADMIN`.
     pub fn set(&self, owner: impl AsFd, value: &V, mode: Update) -> io::Result<()> {
+        self.0.check_no_addresses()?;
+
+        // SAFETY: The value has no address that Linux would follow.
+        unsafe { self.share(owner, value, mode) }
+    }
+
+    /// Create or replace a value that has a [`UserPage`](crate::UserPage), and
+    /// so let programs use that memory of this process.
+    ///
+    /// Linux refuses memory that crosses the end of a page. The memory is
+    /// always that of the calling process, also if the owner is a thread of
+    /// another one.
+    ///
+    /// ```no_run
+    /// use std::ptr::NonNull;
+    /// use std::sync::atomic::AtomicU64;
+    ///
+    /// use rsl_ebpf::loader::{Storage, Update};
+    /// use rsl_ebpf::{Plain, UserPage};
+    ///
+    /// /// The program adds to `hits` while this process reads it.
+    /// #[derive(Clone, Copy, Plain)]
+    /// #[repr(C)]
+    /// struct Counts {
+    ///     hits: u64,
+    /// }
+    ///
+    /// # fn share(
+    /// #     storage: &Storage<UserPage<Counts>>,
+    /// #     thread: &std::os::fd::OwnedFd,
+    /// # ) -> std::io::Result<()> {
+    /// static HITS: AtomicU64 = AtomicU64::new(0);
+    ///
+    /// let counts = UserPage::at(NonNull::from(&HITS).cast::<Counts>());
+    ///
+    /// // SAFETY: The memory is static, has the layout of `Counts`, and this
+    /// // process uses only atomic operations on it.
+    /// unsafe { storage.share(thread, &counts, Update::Any) }
+    /// # }
+    /// ```
+    ///
+    /// # Safety
+    ///
+    /// Each [`UserPage`](crate::UserPage) of the value must be zero or the
+    /// address of a value of its type that this process can write and that is
+    /// not freed or used for anything else as long as a program that uses the
+    /// map can run. That is not over when the entry is replaced or deleted,
+    /// since a program can have the address already, nor when the thread ends.
+    /// A static or a mapping that is never removed is right.
+    ///
+    /// Programs can write to it at any time, so the process must use atomic or
+    /// volatile operations and no references to its data.
+    ///
+    /// # Errors
+    ///
+    /// Returns kernel errors.
+    pub unsafe fn share(&self, owner: impl AsFd, value: &V, mode: Update) -> io::Result<()> {
         let key = owner.as_fd().as_raw_fd().to_ne_bytes();
 
-        // SAFETY: As for `get`.
+        // SAFETY: As for `get`, and the caller answers for the addresses.
         unsafe { sys::update(self.0.as_fd(), &key, value.as_bytes(), mode as u64) }
     }
 

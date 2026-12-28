@@ -107,7 +107,7 @@ const fn width<T>() -> u32 {
 const fn aligned<T: Plain>() -> u32 {
     assert!(
         T::FIELDS.is_empty(),
-        "only the value of a map can contain a timer, a lock or work"
+        "only the value of a map can contain a part that belongs to Linux, such as a timer"
     );
     assert!(align_of::<T>() <= 8);
     width::<T>()
@@ -116,8 +116,12 @@ const fn aligned<T: Plain>() -> u32 {
 /// [`aligned`] for the value of a map of this kind.
 const fn value<T: Plain>(kind: u32) -> u32 {
     assert!(
+        T::FIELDS.locked(),
+        "a list or a tree needs a `SpinLock` in the same struct"
+    );
+    assert!(
         T::FIELDS.fit(kind),
-        "Linux does not support the timer, lock or work of this value in this kind of map"
+        "this kind of map does not support a part of its value, such as a timer, lock, list or pointer"
     );
     assert!(align_of::<T>() <= 8);
     width::<T>()

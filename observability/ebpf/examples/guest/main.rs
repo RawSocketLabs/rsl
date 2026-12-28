@@ -15,6 +15,7 @@ mod ledger;
 mod maps;
 #[cfg(target_arch = "x86_64")]
 mod network;
+mod objects;
 mod packets;
 mod profile;
 #[cfg(target_arch = "x86_64")]
@@ -123,6 +124,7 @@ fn run() -> Result<()> {
         ("/structures.o", structures::run),
         ("/replace.o", replace::run_all),
         ("/timers.o", timers::run),
+        ("/objects.o", objects::run),
     ] {
         if Path::new(object).try_exists()? {
             run()?;

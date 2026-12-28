@@ -6,13 +6,13 @@ use std::num::NonZeroU32;
 use std::os::fd::{AsFd, AsRawFd, BorrowedFd, OwnedFd, RawFd};
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 
 use btf::Btf;
 
 use crate::Plain;
 use crate::fields::Fields;
-use crate::image::fields_of;
+use crate::image::{fields_of, follows_addresses};
 use crate::maps::{Layout, Mismatch, Spec};
 use crate::program::ProgramFd;
 use crate::sys::{self, invalid, types};
@@ -27,6 +27,9 @@ pub use queues::{BloomFilter, Queue};
 /// Kinds with a key of any width and one plain value for each key: hash
 /// maps, the prefix map and the deprecated storage of cgroups.
 const KEYED: [u32; 5] = [1, 9, 11, 19, 35];
+
+/// `BPF_MAP_TYPE_TASK_STORAGE`, the only kind that follows addresses.
+pub(super) const TASK_STORAGE: u32 = 29;
 
 /// Immutable properties of one live map descriptor.
 #[derive(Debug)]
@@ -45,6 +48,9 @@ struct Handle {
 
     /// A `PerfArray` has put events into this map.
     filled: AtomicBool,
+
+    /// Whether the values have memory of a process in them, once known.
+    shares: OnceLock<bool>,
 }
 
 /// Give a typed handle a method that returns its map.
@@ -66,6 +72,17 @@ pub(super) use impl_map;
 /// with one value for each key support the byte operations on this type.
 #[derive(Clone, Debug)]
 pub struct MapData(Arc<Handle>);
+
+/// Open type information by its ID.
+pub(super) fn types_by_id(id: NonZeroU32) -> io::Result<OwnedFd> {
+    types::by_id(id).map_err(|error| match error.kind() {
+        io::ErrorKind::PermissionDenied => io::Error::new(
+            error.kind(),
+            "reading the types of a map that another loader made needs CAP_SYS_ADMIN",
+        ),
+        _ => error,
+    })
+}
 
 impl MapData {
     /// Reserve this map for one set of events. Returns false if it has one.
@@ -120,6 +137,7 @@ impl MapData {
                 flags,
             },
             filled: AtomicBool::new(false),
+            shares: OnceLock::new(),
         })))
     }
 
@@ -241,29 +259,71 @@ impl MapData {
         unsafe { sys::update(self.as_fd(), key, value, LOCK) }
     }
 
-    /// Compare the timers and locks that Linux knows in this map.
-    pub(super) fn check_fields(&self, expected: Fields) -> io::Result<()> {
+    /// Note whether Linux follows addresses in the values of a new map.
+    pub(super) fn declared(&self, follows: bool) {
+        let _ = self.0.shares.set(follows);
+    }
+
+    /// Refuse a value with addresses in it for a map that would follow them.
+    fn check_no_addresses(&self) -> io::Result<()> {
+        // No other kind of map can have them.
+        if self.0.layout.kind != TASK_STORAGE {
+            return Ok(());
+        }
+        let shares = if let Some(&shares) = self.0.shares.get() {
+            shares
+        } else {
+            let shares = self.types()?.is_some_and(|(bytes, value)| {
+                Btf::parse(&bytes).map_or(true, |types| follows_addresses(&types, value))
+            });
+            *self.0.shares.get_or_init(|| shares)
+        };
+        if shares {
+            return Err(invalid("the value has a `UserPage`, which needs `share`"));
+        }
+        Ok(())
+    }
+
+    /// Linux ID of the type information that the map was created with.
+    pub(super) fn types_id(&self) -> io::Result<Option<NonZeroU32>> {
         let info = sys::info::<96>(self.as_fd(), 80)?.0;
-        let actual = match NonZeroU32::new(info.word(64)).map(types::by_id) {
-            Some(Ok(types)) => {
-                let bytes = types::read(types.as_fd())?;
-                let types = Btf::parse(&bytes).map_err(io::Error::other)?;
-                fields_of(&types, info.word(72)).unwrap_or_default()
-            }
+        Ok(NonZeroU32::new(info.word(64)))
+    }
+
+    /// The type information of the map, and the ID of the value type in it.
+    fn types(&self) -> io::Result<Option<(Vec<u8>, u32)>> {
+        let info = sys::info::<96>(self.as_fd(), 80)?.0;
+        let Some(id) = NonZeroU32::new(info.word(64)) else {
+            return Ok(None);
+        };
+        let bytes = types::read(types_by_id(id)?.as_fd())?;
+        Ok(Some((bytes, info.word(72))))
+    }
+
+    /// The timers, locks and other parts that Linux knows in the values.
+    fn fields(&self) -> io::Result<Fields> {
+        let Some((bytes, value)) = self.types()? else {
+            return Ok(Fields::NONE);
+        };
+        let types = Btf::parse(&bytes).map_err(io::Error::other)?;
+        Ok(fields_of(&types, value).unwrap_or_default())
+    }
+
+    /// Compare the timers and locks that Linux knows in this map.
+    pub(super) fn check_fields(&self, expected: &Fields) -> io::Result<()> {
+        let actual = match self.fields() {
+            Ok(actual) => actual,
 
             // Reading types by their ID needs a capability that a loader of
             // ordinary maps can do without.
-            Some(Err(error)) if error.kind() == io::ErrorKind::PermissionDenied => {
-                if expected.is_empty() {
-                    return Ok(());
-                }
-                let reason = "comparing the timers and locks of a pinned map needs CAP_SYS_ADMIN";
-                return Err(io::Error::new(error.kind(), reason));
+            Err(error)
+                if error.kind() == io::ErrorKind::PermissionDenied && expected.is_empty() =>
+            {
+                return Ok(());
             }
-            Some(Err(error)) => return Err(error),
-            None => Fields::NONE,
+            Err(error) => return Err(error),
         };
-        if actual == expected {
+        if actual.matches(expected) {
             Ok(())
         } else {
             Err(io::Error::new(io::ErrorKind::InvalidData, Mismatch::Fields))

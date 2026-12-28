@@ -330,6 +330,8 @@ fn attach(app: &mut Observer, btf: &kit::btf::Btf<'_>) -> Result<observer::Links
             original = kernel.read_text()
             later = "\n#[derive(Clone, Copy, Plain)]\n#[repr(C)]\nstruct Later { count: u64, timer: kit::Timer }\n"
 
+            job = "\n#[derive(Clone, Copy, Default, Plain)]\n#[repr(C)]\nstruct Job { cost: u64, node: kit::ListNode }\n"
+
             def use_later(expression):
                 return (later + "#[map]\nstatic BAD: HashMap<u32, Later> = HashMap::new(1);\n"
                         f"#[kit::producer::kprobe]\nfn bad() {{ let _ = {expression}; }}")
@@ -395,11 +397,23 @@ fn attach(app: &mut Observer, btf: &kit::btf::Btf<'_>) -> Result<observer::Links
                  "kit::producer::ArrayOfMaps::new(1, kit::producer::PerfCounters::new());",
                  "a map of maps cannot hold"),
                 ("#[map]\nstatic BAD: kit::producer::PerCpuArray<Later> = kit::producer::PerCpuArray::new(1);" + later,
-                 "Linux does not support the timer, lock or work of this value"),
+                 "this kind of map does not support a part of its value"),
+                ("#[derive(Clone, Copy, Plain)]\n#[repr(C)]\nstruct Bare { jobs: kit::List<Job> }\n"
+                 "#[map]\nstatic BAD: HashMap<u32, Bare> = HashMap::new(1);" + job,
+                 "a list or a tree needs a `SpinLock` in the same struct"),
+                ("#[derive(Clone, Copy, Plain)]\n#[repr(C)]\n"
+                 "struct Leaky { jobs: kit::List<Job>, lock: kit::ResilientLock, n: u32 }\n"
+                 "#[map]\nstatic BAD: HashMap<u32, Leaky> = HashMap::new(1);" + job,
+                 "a list or a tree needs a `SpinLock` in the same struct"),
+                ("#[map]\nstatic BAD: HashMap<u32, Job> = HashMap::new(1);" + job,
+                 "this kind of map does not support a part of its value"),
+                ("#[derive(Clone, Copy, Plain)]\n#[repr(C)]\nstruct Shared { page: kit::UserPage<u64> }\n"
+                 "#[map]\nstatic BAD: HashMap<u32, Shared> = HashMap::new(1);",
+                 "this type has no name for Linux"),
                 ("#[map]\nstatic BAD: HashMap<Later, u64> = HashMap::new(1);" + later,
                  "only the value of a map can contain"),
                 ("#[derive(Clone, Copy, Plain)]\n#[repr(C)]\nstruct Many { timers: [kit::Timer; 2] }\n"
-                 "#[map]\nstatic BAD: HashMap<u32, Many> = HashMap::new(1);", "inside an array"),
+                 "#[map]\nstatic BAD: HashMap<u32, Many> = HashMap::new(1);", "Linux allows one timer"),
                 (use_later("BAD.get(&1)"), "`get` exists"),
             ):
                 with self.subTest(invalid=invalid):
@@ -415,6 +429,15 @@ fn attach(app: &mut Observer, btf: &kit::btf::Btf<'_>) -> Result<observer::Links
             # The compiler looks at these when it generates code.
             for invalid, diagnostic in (
                 (use_later("unsafe { BAD.lookup(&1) }"), "a program cannot copy a timer"),
+                (later + "#[kit::producer::kprobe]\nfn bad() { let _ = kit::Owned::new(&Later { count: 0, "
+                 "timer: kit::Timer::new() }); }", "an object cannot have a timer"),
+                (job + "#[kit::producer::kprobe]\nfn bad() { let _ = kit::Owned::new(&Job::default())"
+                 ".and_then(|job| job.share()); }", "an object with several owners needs a `RefCount`"),
+                ("#[derive(Clone, Copy, Default, Plain)]\n#[repr(C)]\nstruct Two { a: kit::ListNode, b: kit::ListNode }\n"
+                 "#[derive(Clone, Copy, Plain)]\n#[repr(C)]\nstruct All { items: kit::List<Two>, lock: kit::SpinLock, n: u32 }\n"
+                 "#[map]\nstatic BAD: HashMap<u32, All> = HashMap::new(1);\n"
+                 "#[kit::producer::kprobe]\nfn bad() { if let Some(all) = BAD.slot(&1) { let all = all.parts(); "
+                 "let _ = all.lock.with(|| all.items.pop_front()); } }", "name one node of this kind"),
                 (use_later("{ let count = kit::producer::monotonic_ns(); BAD.slot(&1).map(|entry| "
                            "entry.parts().timer.prepare(&BAD, move |_, _, entry| entry.parts().count.set(count))) }"),
                  "the closure runs later"),

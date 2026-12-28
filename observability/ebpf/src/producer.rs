@@ -245,6 +245,7 @@ mod declarations;
 pub mod kernel;
 pub mod maps;
 mod memory;
+pub(crate) mod object;
 #[doc(inline)]
 pub use crate::maps::Update;
 #[doc(hidden)]
@@ -329,6 +330,10 @@ mod helpers;
 #[cfg(any(target_arch = "bpf", doc))]
 mod kfunc;
 #[cfg(any(target_arch = "bpf", doc))]
+mod objects;
+#[doc(no_inline)]
+pub use crate::objects::{Cgroup, Owned, Owner, PerCpu, Task};
+#[cfg(any(target_arch = "bpf", doc))]
 pub use address::Address;
 #[cfg(any(target_arch = "bpf", doc))]
 pub use current::{
@@ -340,10 +345,14 @@ pub use fields::{Entries, irqs_off, no_preempt};
 #[cfg(any(target_arch = "bpf", doc))]
 pub use flow::repeat;
 #[cfg(any(target_arch = "bpf", doc))]
-pub use kfunc::{Task, each, rcu};
-#[cfg(any(target_arch = "bpf", doc))]
 #[doc(hidden)]
 pub use kfunc::{cpu_copy, this_cpu_copy};
+#[cfg(any(target_arch = "bpf", doc))]
+pub use kfunc::{each, rcu};
+#[doc(hidden)]
+pub use object::{Object, object_words};
+#[cfg(any(target_arch = "bpf", doc))]
+pub use objects::{Copies, Held};
 #[cfg(any(target_arch = "bpf", doc))]
 #[doc(hidden)]
 pub use print::log;

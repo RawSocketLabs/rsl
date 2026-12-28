@@ -21,14 +21,16 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::CString;
 use std::io;
+use std::num::NonZeroU32;
 use std::os::fd::{AsFd, OwnedFd};
 use std::path::Path;
 use std::sync::Arc;
 
 use crate::btf::Btf;
-use crate::fields::Fields;
-use crate::image::{Inner, Map, MapSection, Prepared, Structure, fields_of};
+use crate::fields::{FieldKind, Fields};
+use crate::image::{Inner, Map, MapSection, Prepared, Structure, fields_of, follows_addresses};
 use crate::maps::Capacity;
+use crate::producer::object;
 use crate::program::{Program, Rejection};
 use crate::sys;
 
@@ -155,7 +157,7 @@ impl Object {
     /// Reports a name that does not declare a map of maps, and any error of
     /// the kernel.
     pub fn inner_map<'a>(&self, name: &'a str) -> Result<MapData, TakeError<'a>> {
-        let &inner = self.inner.get(name).ok_or(TakeError::Missing(name))?;
+        let inner = self.inner.get(name).ok_or(TakeError::Missing(name))?;
         inner_map(inner, self.types()).map_err(|error| TakeError::Invalid(name, error))
     }
 
@@ -239,7 +241,7 @@ fn map_error(name: &str, source: io::Error) -> Error {
     }
 }
 
-fn inner_map(inner: Inner, btf: Option<&OwnedFd>) -> io::Result<MapData> {
+fn inner_map(inner: &Inner, btf: Option<&OwnedFd>) -> io::Result<MapData> {
     let map = Map {
         types: inner.types,
         extra: inner.extra,
@@ -248,7 +250,7 @@ fn inner_map(inner: Inner, btf: Option<&OwnedFd>) -> io::Result<MapData> {
     MapData::from_fd(sys::create("", &map, btf, None)?)
 }
 
-/// The places of timers and locks that a map must have. A C object has them
+/// The timers, locks and other parts of Linux that a map must have. A C object has them
 /// in the type of the value.
 fn expected_fields(plan: &Prepared<'_>, map: &Map) -> Fields {
     if !map.fields.is_empty() {
@@ -259,6 +261,80 @@ fn expected_fields(plan: &Prepared<'_>, map: &Map) -> Fields {
         .and_then(|types| fields_of(&types, map.types[1]))
         .unwrap_or_default()
 }
+
+/// Whether Linux follows an address in the values of a map of this plan.
+fn follows(plan: &Prepared<'_>, map: &Map) -> bool {
+    let value = map.types[1];
+    if map.layout.kind != maps::TASK_STORAGE {
+        return false;
+    }
+    if !map.fields.is_empty() || value == 0 {
+        return map.fields.has(FieldKind::UserPage);
+    }
+    let types = plan.btf_bytes().map(Btf::parse);
+    !matches!(types, Some(Ok(types)) if !follows_addresses(&types, value))
+}
+
+/// The type information that existing pinned maps already use. A list, a
+/// tree or a pointer to an object works only with programs that have the very
+/// same one, not a copy of it.
+fn pinned_types(plan: &Prepared<'_>) -> Result<Option<OwnedFd>, Error> {
+    let mut found: Option<(NonZeroU32, OwnedFd)> = None;
+    for (name, map) in &plan.inventory().maps {
+        let inner = map
+            .inner
+            .as_ref()
+            .is_some_and(|map| map.fields.has_own_types());
+        let own = inner || map.fields.has_own_types();
+        let Some(path) = plan.pins.get(name).filter(|_| own) else {
+            continue;
+        };
+        let pinned = match sys::pinned_map(path, map.layout.flags).and_then(MapData::from_fd) {
+            Ok(pinned) => pinned,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => continue,
+            Err(error) => return Err(map_error(name, error)),
+        };
+        if inner {
+            // Linux does not tell which type information it is.
+            let error = io::Error::new(io::ErrorKind::InvalidData, OUTER_OBJECT);
+            return Err(map_error(name, error));
+        }
+        let types = same_types(plan, &pinned, found.as_ref().map(|(id, _)| *id));
+        if let Some(types) = types.map_err(|error| map_error(name, error))? {
+            found = Some(types);
+        }
+    }
+    Ok(found.map(|(_, types)| types))
+}
+
+/// Get the type information of a pinned map if it is that of this object.
+/// `None` if it is the one that was found before.
+fn same_types(
+    plan: &Prepared<'_>,
+    pinned: &MapData,
+    before: Option<NonZeroU32>,
+) -> io::Result<Option<(NonZeroU32, OwnedFd)>> {
+    let other = |reason| io::Error::new(io::ErrorKind::InvalidData, reason);
+    let id = pinned.types_id()?.ok_or_else(|| other(OTHER_OBJECT))?;
+    match before {
+        Some(before) if before == id => return Ok(None),
+        Some(_) => return Err(other("pinned maps with objects come from different loads")),
+        None => {}
+    }
+    let types = maps::types_by_id(id)?;
+    if plan.btf_bytes() != Some(&sys::types::read(types.as_fd())?) {
+        return Err(other(OTHER_OBJECT));
+    }
+    Ok(Some((id, types)))
+}
+
+/// Why a pinned map with objects of a program cannot be used.
+const OTHER_OBJECT: &str =
+    "a pinned map with objects of a program can be used only by the same object file";
+
+/// Why a pinned map of maps with objects of a program cannot be used.
+const OUTER_OBJECT: &str =
+    "a pinned map of maps with objects of a program cannot be opened by another load";
 
 fn instantiate(
     plan: &Prepared<'_>,
@@ -278,7 +354,8 @@ fn instantiate(
                 layout
                     .check(map.spec().layout, Capacity::Exact)
                     .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
-                map.check_fields(expected_fields(plan, &declaration))?;
+                let expected = expected_fields(plan, &declaration);
+                map.check_fields(&expected)?;
                 return Ok((map, false));
             }
             Err(error) if error.kind() == io::ErrorKind::NotFound => {}
@@ -287,10 +364,12 @@ fn instantiate(
     }
     let example = declaration
         .inner
+        .as_ref()
         .map(|inner| inner_map(inner, btf))
         .transpose()?;
     let example = example.as_ref().map(AsFd::as_fd);
     let map = MapData::from_fd(sys::create(name, &declaration, btf, example)?)?;
+    map.declared(follows(plan, &declaration));
     if let Some(value) = plan.initial_value(name) {
         map.update(&0u32.to_ne_bytes(), value, Update::Any)?;
     }
@@ -305,8 +384,10 @@ impl Prepared<'_> {
     /// [`crate::program::Hook::load`] or [`crate::program::Hook::install`].
     ///
     /// Callers serialize changes to pin paths. Existing pins must match
-    /// type, widths, flags, capacity and the places of timers, locks and
-    /// work. The chosen path establishes map
+    /// type, widths, flags, capacity and the places of timers, locks, work
+    /// and pointers. A map with a list, a tree or a pointer to an object of a
+    /// program works only with the object file that created it, and all such
+    /// maps have to come from one load. The chosen path establishes map
     /// identity. Validate the meaning of retained data separately.
     ///
     /// # Errors
@@ -336,13 +417,18 @@ impl Prepared<'_> {
             .flatten()
             .any(|types| types != [0; 2])
             || !self.inventory().structures.is_empty()
+            || self.initial_value(object::SECTION).is_some()
             || self.programs().any(|(_, p)| !p.function_info().is_empty());
         let btf = if needs_types {
-            self.btf_bytes()
-                .map(sys::load_types)
-                .transpose()
-                .map_err(Error::Btf)?
-                .map(Arc::new)
+            let types = match pinned_types(self)? {
+                Some(types) => Some(types),
+                None => self
+                    .btf_bytes()
+                    .map(sys::load_types)
+                    .transpose()
+                    .map_err(Error::Btf)?,
+            };
+            types.map(Arc::new)
         } else {
             None
         };

@@ -396,6 +396,28 @@ The other members have no names in it.
   releases, such as `bpf_wq_set_callback_impl`. The linker takes that one when
   the kernel lacks the plain name.
 
+### Objects, lists and pointers
+
+Linux checks every object that a program allocates against its type in BTF, and
+finds lists, trees and pointers in it by names and tags that Rust cannot write.
+The loader therefore describes these types itself.
+
+- Every operation on an object reads a record of its type from the section
+  `.rodata.rsl.objects`. The compiler keeps a record only if a program uses it.
+  The loader adds the types and writes their IDs into the records.
+- The name of a type for Linux is its Rust name and a hash of its module and
+  position. Linux looks a name up in its own types first, so a plain `file`
+  would mean the wrong thing.
+- A list of objects that no program in the file uses is left out of the
+  description of the value. Linux then treats its place as data.
+- A pinned map with objects belongs to the type information it was made with.
+  The loader takes that from the map if its bytes are the same, and refuses the
+  map otherwise. This needs `CAP_SYS_ADMIN`.
+- Dropping an `Owned`, `PerCpu`, `Task` or `Cgroup` releases it. The verifier
+  refuses a program that loses one in another way, such as `mem::forget`.
+- `Storage::set` refuses a value with a `UserPage`, also through a handle with
+  another value type. Only the `unsafe` function `share` accepts an address.
+
 ## Persistence and failure boundaries
 
 Serialize writers for a pin directory. Use bpffs and ordinary procfs.
@@ -404,9 +426,9 @@ interpreting kernel metadata. Linux's short, sanitized object names are
 for display. Track identity by the chosen path, installation and live ID.
 
 1. Set `map_pin_path` on explicit maps. A retained map must match type,
-   key and value widths, flags, capacity and the places of timers and locks. Change `map_max_entries`
-   before loading if the intended capacity differs. Internal data maps
-   are private to the load.
+   key and value widths, flags, capacity and the places of timers, locks,
+   lists and pointers. Change `map_max_entries` before loading if the intended
+   capacity differs. Internal data maps are private to the load.
 2. The loader creates or opens all maps before publishing new pins.
    Failure partway through publication attempts to remove only pins from
    this load that still refer to the same map. Existing pins stay in place.

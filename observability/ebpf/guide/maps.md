@@ -168,6 +168,68 @@ The [test programs](../examples/latency/kernel/src/bin/timers.rs) use every one
 of these. Run them with
 `uv run --no-project python observability/ebpf/guest.py --timers`.
 
+## Keep what you allocate
+
+A program can allocate a struct of its own and put it into a list or a tree in
+a map. This one queues jobs, and another program takes them out:
+
+```text
+#[derive(Clone, Copy, Default, Plain)]
+#[repr(C)]
+struct Job { cost: u64, node: ListNode }
+
+#[derive(Clone, Copy, Default, Plain)]
+#[repr(C)]
+struct Backlog { waiting: u32, lock: SpinLock, jobs: List<Job> }
+
+let backlog = BACKLOG.slot(0)?.parts();
+let job = Owned::new(&Job { cost: 5, ..Job::default() })?;
+backlog.lock.with(|| backlog.jobs.push_back(job))?;
+
+let next = backlog.lock.with(|| backlog.jobs.pop_front())?;
+let cost = next.parts().cost.get();          // `next` is freed at the end
+```
+
+| Member | What it is for | Needs Linux |
+|---|---|---|
+| `List<T>`, with a `ListNode` in `T` | First in, first out, or a stack | 6.6 |
+| `Tree<T>`, with a `TreeNode` in `T` | The smallest first, in an order you define | 6.6 |
+| `RefCount` in `T` | One object in several lists and trees. `share` gives you one more owner | 6.6 |
+| `Kept<Owned<T>>` | One object that you swap in and out | 6.4 |
+| `Kept<PerCpu<T>>` | The same, with one `T` for each CPU | 6.7 |
+| `Kept<Task>`, `Kept<Cgroup>` | A task or cgroup that stays valid while you keep it | 6.4 |
+| `Untracked<Task>` | Only a note of where it was. It can be gone | 6.4 |
+| `UserPage<T>` in a `TaskStorage` | Memory of your process that the program uses directly | 6.13 |
+
+A pointer changes owners in one step, and you look at it inside `rcu`:
+
+```text
+drop(watched.task.replace(Task::from_pid(pid)?));   // the old one is released
+let pid = rcu(|| Some(watched.task.load()?.load(field!(task_struct.pid: i32))));
+```
+
+- A list or tree works only while you hold the `SpinLock` in the same value. Return
+  an object from the closure of `with` before you drop it, because Linux
+  refuses to free memory under a lock.
+- What `load`, `front` or `first` shows you is valid inside that closure. Copy
+  the numbers you need, and do not return the entry itself.
+- Bound a loop that empties a list, for example with `each(0..64, …)`. Linux
+  refuses `while let Some(job) = …`, since it cannot tell that the list ends.
+- Empty an entry before you delete it. A `HashMap` uses the memory again, and
+  the next entry starts with the objects and pointers that are left.
+- The memory of `PerCpu::new` can hold old data. Put it into a map, `load` it
+  and call `fill` first.
+- Types cannot own each other in a circle, or in a chain of more than eight.
+  Linux refuses the object file.
+- The host sees zeros in the place of all of these. If you pin such a map, only
+  the same object file can use it again.
+
+The host shares its memory with `Storage::share`, which is `unsafe` because the
+program can write to it at any time. Use a static or a mapping that stays. See the
+[test programs](../examples/latency/kernel/src/bin/objects.rs) for every
+operation, and run them with
+`uv run --no-project python observability/ebpf/guest.py --objects`.
+
 ## Read a counter
 
 Suppose an event runs once on CPU 0 and twice on CPU 1. Even if Linux

@@ -13,17 +13,20 @@ mod declarations;
 mod kernel;
 mod link;
 mod metadata;
-#[cfg(feature = "loader")]
-pub(crate) use metadata::fields_of;
+mod objects;
 mod relocate;
 mod section;
 mod structure;
+#[cfg(any(feature = "loader", test))]
+mod value;
 
 pub use link::Program;
 use object::read::elf::ElfFile64 as Elf;
 pub use relocate::{CoreKind, CoreRelocation};
 pub use section::{Entry, Place, ProgramSection};
 pub use structure::{Structure, Value as MemberValue};
+#[cfg(any(feature = "loader", test))]
+pub(crate) use value::{fields_of, follows_addresses};
 
 use object::{Architecture, Object, ObjectKind, ObjectSection, ObjectSymbol, SymbolKind};
 

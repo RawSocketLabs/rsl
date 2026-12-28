@@ -185,6 +185,26 @@ impl<'a> Definition<'a> {
         self.btf.type_by_id(self.id)
     }
 
+    /// ID of the type that a pointer, an alias, a qualifier or a tag refers
+    /// to, without following it any further. Zero is void. Absent for kinds
+    /// that do not refer to one type.
+    ///
+    /// This is the way to a type tag, which all other views leave out.
+    #[must_use]
+    pub fn target_id(self) -> Option<u32> {
+        matches!(
+            self.kind(),
+            Kind::Pointer
+                | Kind::Typedef
+                | Kind::Volatile
+                | Kind::Const
+                | Kind::Restrict
+                | Kind::DeclarationTag
+                | Kind::TypeTag
+        )
+        .then(|| self.record.size_or_type())
+    }
+
     /// The return type and parameters of a function, absent for other kinds.
     #[must_use]
     pub fn signature(self) -> Option<Prototype<'a>> {

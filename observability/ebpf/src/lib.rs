@@ -67,6 +67,11 @@ pub mod build;
 pub mod counters;
 pub mod fields;
 pub use fields::{ResilientLock, SpinLock, TaskWork, Timer, Work};
+pub mod objects;
+pub use objects::{
+    Cgroup, Kept, List, ListNode, Owned, PerCpu, RefCount, Task, Tree, TreeNode, Untracked,
+    UserPage,
+};
 #[cfg(not(target_arch = "bpf"))]
 pub mod globals;
 #[cfg(feature = "linux")]

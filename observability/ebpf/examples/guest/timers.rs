@@ -108,13 +108,13 @@ pub(super) fn run() -> Result<()> {
 }
 
 /// Load and run a program that needs no hook.
-fn call(app: &mut App, name: &str, slot: u32) -> Result<()> {
+pub(super) fn call(app: &mut App, name: &str, slot: u32) -> Result<()> {
     load(app, name)?;
     app.program(name)?.run(&mut [])?;
     app.passed(name, slot, 1)
 }
 
-fn load(app: &mut App, name: &str) -> Result<()> {
+pub(super) fn load(app: &mut App, name: &str) -> Result<()> {
     app.object
         .program_mut(name)
         .ok_or("missing program")?

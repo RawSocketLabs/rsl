@@ -3,15 +3,15 @@
 
 use std::collections::BTreeMap;
 
-use btf::{Btf, Kind};
+use btf::{Btf, Definition, Kind};
 use object::{Object, ObjectSection, SectionIndex};
 
 use super::declarations::{Address, Parts};
+use super::objects::{self, Shape, Shapes};
 use super::relocate;
 use super::{Elf, Error, Layout};
-use crate::fields::Fields;
-#[cfg(any(feature = "loader", test))]
-use crate::fields::{Field, FieldKind};
+use crate::fields::{Field, FieldKind, Fields, Name};
+use crate::producer::object::SECTION;
 
 /// Type data for map creation, callbacks and function prototypes.
 #[derive(Default)]
@@ -28,23 +28,28 @@ pub(super) struct Metadata {
 
 impl Metadata {
     /// Linux wants to know the types of some maps, such as those that attach
-    /// a value to a task and those with a timer in each value. A program needs
-    /// none of them to use such a map, so describe all else as bytes.
+    /// a value to a task and those with a timer in each value, and the types
+    /// of objects that a program allocates. A program needs nothing else, so
+    /// describe the rest as bytes.
     pub(super) fn describe(&mut self, parts: &mut Parts<'_>) -> Result<(), Error> {
-        let mut wanted: Vec<(Layout, Fields, &mut [u32; 2])> = Vec::new();
+        let mut wanted: Vec<(Layout, &Fields, &mut [u32; 2])> = Vec::new();
         for (name, map) in &mut parts.inventory.maps {
             let undescribed = parts.undescribed.contains(&name.as_str());
             if undescribed && map.layout.key_size != 4 {
                 return Err(Error::Invalid("undescribed map key"));
             }
             if undescribed || !map.fields.is_empty() {
-                wanted.push((map.layout, map.fields, &mut map.types));
+                wanted.push((map.layout, &map.fields, &mut map.types));
             }
             if let Some(inner) = map.inner.as_mut().filter(|map| !map.fields.is_empty()) {
-                wanted.push((inner.layout, inner.fields, &mut inner.types));
+                wanted.push((inner.layout, &inner.fields, &mut inner.types));
             }
         }
-        if wanted.is_empty() {
+        let shapes = match parts.initial.get(SECTION) {
+            Some(section) => objects::shapes(section)?,
+            None => Shapes::default(),
+        };
+        if wanted.is_empty() && shapes.records.is_empty() {
             return Ok(());
         }
         let bytes = self.bytes.get_or_insert_with(empty);
@@ -60,24 +65,17 @@ impl Metadata {
             Btf::parse(bytes)?.type_count()
         };
         let mut added = Added::new(count);
+        added.objects(&shapes.by_name)?;
         for (layout, fields, types) in wanted {
             *types = [added.key(layout)?, added.value(layout.value_size, fields)?];
         }
-        let at = header + types_len;
-        let len = types_len + added.records.len() * 4;
-        let len = u32::try_from(len).map_err(|_| Error::Limit("BTF type bytes"))?;
-        let records = added.records.iter();
-        bytes.splice(at..at, records.flat_map(|word| word.to_ne_bytes()));
-        bytes[12..16].copy_from_slice(&len.to_ne_bytes());
-        bytes[16..20].copy_from_slice(&len.to_ne_bytes());
-        let mut names = Names {
-            bytes,
-            added: BTreeMap::new(),
-        };
-        for (word, name) in added.names {
-            names.set(at + word * 4, name.into())?;
+        if let Some(section) = parts.initial.get_mut(SECTION) {
+            for (at, name) in &shapes.records {
+                let id = u64::from(added.structs[name]);
+                section.to_mut()[*at..at + 8].copy_from_slice(&id.to_ne_bytes());
+            }
         }
-        Ok(())
+        added.append(bytes, header + types_len)
     }
 }
 
@@ -92,16 +90,37 @@ struct Added {
     records: Vec<u32>,
 
     /// Index of a word in the records, and the name that belongs there.
-    names: Vec<(usize, &'static str)>,
+    names: Vec<(usize, String)>,
 
     /// Types that several maps use, by name.
     shared: BTreeMap<&'static str, u32>,
+
+    /// Structures behind pointers and of objects.
+    structs: BTreeMap<Name, u32>,
+
+    /// Index of the size of those whose members are not known.
+    unsized_structs: BTreeMap<Name, usize>,
+
+    /// Member name of each node of an object, by the object and the offset.
+    nodes: BTreeMap<(Name, FieldKind), Vec<u32>>,
 }
 
 /// Kinds of types in their word.
 const INTEGER: u32 = 1 << 24;
+const POINTER: u32 = 2 << 24;
 const ARRAY: u32 = 3 << 24;
 const STRUCT: u32 = 4 << 24;
+const DECLARATION_TAG: u32 = 17 << 24;
+const TYPE_TAG: u32 = 18 << 24;
+
+/// A member of a structure whose type is not known yet.
+enum Member<'a> {
+    /// A part that belongs to Linux.
+    Part(&'a Field),
+
+    /// Data of this length.
+    Data(u32),
+}
 
 impl Added {
     fn new(count: usize) -> Self {
@@ -110,7 +129,28 @@ impl Added {
             records: Vec::new(),
             names: Vec::new(),
             shared: BTreeMap::new(),
+            structs: BTreeMap::new(),
+            unsized_structs: BTreeMap::new(),
+            nodes: BTreeMap::new(),
         }
+    }
+
+    /// Put the types into this BTF, whose last type ends at `at`.
+    fn append(self, bytes: &mut Vec<u8>, at: usize) -> Result<(), Error> {
+        let len = word(bytes, 12)? as usize + self.records.len() * 4;
+        let len = u32::try_from(len).map_err(|_| Error::Limit("BTF type bytes"))?;
+        let records = self.records.iter();
+        bytes.splice(at..at, records.flat_map(|word| word.to_ne_bytes()));
+        bytes[12..16].copy_from_slice(&len.to_ne_bytes());
+        bytes[16..20].copy_from_slice(&len.to_ne_bytes());
+        let mut names = Names {
+            bytes,
+            added: BTreeMap::new(),
+        };
+        for (word, name) in self.names {
+            names.set(at + word * 4, name)?;
+        }
+        Ok(())
     }
 
     /// Add one type and return its ID.
@@ -120,13 +160,18 @@ impl Added {
         u32::try_from(self.count).map_err(|_| Error::Limit("BTF types"))
     }
 
+    /// Add a type with a name.
+    fn called(&mut self, name: impl Into<String>, record: &[u32]) -> Result<u32, Error> {
+        self.names.push((self.records.len(), name.into()));
+        self.push(record)
+    }
+
     /// Add a type with a name, or find it.
     fn named(&mut self, name: &'static str, record: &[u32]) -> Result<u32, Error> {
         if let Some(&id) = self.shared.get(name) {
             return Ok(id);
         }
-        self.names.push((self.records.len(), name));
-        let id = self.push(record)?;
+        let id = self.called(name, record)?;
         self.shared.insert(name, id);
         Ok(id)
     }
@@ -152,47 +197,142 @@ impl Added {
         }
     }
 
-    /// Linux finds a timer or a lock as a member whose type is a structure
-    /// with a certain name. Members in between do not have to be there.
-    fn value(&mut self, len: u32, fields: Fields) -> Result<u32, Error> {
+    /// Add the types of all objects. They can refer to each other, so each
+    /// has its ID before the types of the members follow.
+    fn objects(&mut self, shapes: &BTreeMap<Name, Shape>) -> Result<(), Error> {
+        let mut open = Vec::new();
+        for (name, shape) in shapes {
+            let fields = shape.fields.as_slice();
+            let mut members = Vec::with_capacity(fields.len() * 2 + 1);
+            let mut end = 0;
+            for field in fields {
+                if field.offset > end {
+                    members.push((end, Member::Data(field.offset - end)));
+                }
+                members.push((field.offset, Member::Part(field)));
+                end = field.offset + field.kind.size();
+                if matches!(field.kind, FieldKind::ListNode | FieldKind::TreeNode) {
+                    let nodes = self.nodes.entry((*name, field.kind)).or_default();
+                    nodes.push(field.offset);
+                }
+            }
+            if shape.size > end {
+                members.push((end, Member::Data(shape.size - end)));
+            }
+            let start = self.records.len();
+            #[allow(clippy::cast_possible_truncation, reason = "at most 23")]
+            let mut record = vec![0, STRUCT | members.len() as u32, shape.size];
+            for (i, (offset, _)) in members.iter().enumerate() {
+                self.names.push((start + 3 + i * 3, format!("f{offset}")));
+                record.extend([0, 0, offset * 8]);
+            }
+            let id = self.called(name.as_str(), &record)?;
+            self.structs.insert(*name, id);
+            open.push((start, id, members));
+        }
+        for (start, id, members) in open {
+            for (i, (_, member)) in (0..).zip(&members) {
+                let ty = match member {
+                    Member::Part(field) => self.part(field)?,
+                    Member::Data(len) => self.bytes(*len)?,
+                };
+                self.records[start + 4 + i as usize * 3] = ty;
+                if let Member::Part(field) = member {
+                    self.root(field, id, i)?;
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// The type of a part. Linux finds a timer or a lock by the name of its
+    /// structure, and a pointer by a tag on what it points to.
+    fn part(&mut self, field: &Field) -> Result<u32, Error> {
+        let name = field.kind.name();
+        if !field.kind.is_pointer() {
+            return self.named(name, &[0, STRUCT, field.kind.size()]);
+        }
+        let target = if let Some(&id) = self.structs.get(&field.target) {
+            id
+        } else {
+            // One of the kernel, which Linux finds by its name, or a type
+            // that no program allocates.
+            let size = self.records.len() + 2;
+            let id = self.called(field.target.as_str(), &[0, STRUCT, 0])?;
+            self.structs.insert(field.target, id);
+            self.unsized_structs.insert(field.target, size);
+            id
+        };
+
+        // Only memory of a process has a size here, which Linux needs.
+        if let Some(&size) = self.unsized_structs.get(&field.target) {
+            self.records[size] = self.records[size].max(field.detail);
+        }
+        let tag = self.called(name, &[0, TYPE_TAG, target])?;
+        self.push(&[0, POINTER, tag])
+    }
+
+    /// Member name of the node that a list or a tree uses. `None` for a type
+    /// that no program uses in a list or tree.
+    fn node(&self, field: &Field) -> Result<Option<u32>, Error> {
+        if !self.structs.contains_key(&field.target) {
+            return Ok(None);
+        }
+        let kind = match field.kind {
+            FieldKind::List => FieldKind::ListNode,
+            _ => FieldKind::TreeNode,
+        };
+        let nodes = self.nodes.get(&(field.target, kind));
+        let nodes = nodes.map_or(&[][..], Vec::as_slice);
+        let node = match nodes {
+            &[only] if field.detail == u32::MAX => Some(only),
+            _ => nodes.iter().copied().find(|&node| node == field.detail),
+        };
+        node.map(Some)
+            .ok_or(Error::Invalid("list or tree of objects without its node"))
+    }
+
+    /// Tell Linux what a list or a tree contains, with a tag on that member
+    /// of a structure.
+    fn root(&mut self, field: &Field, ty: u32, member: u32) -> Result<(), Error> {
+        if !field.kind.is_root() {
+            return Ok(());
+        }
+        if let Some(node) = self.node(field)? {
+            let tag = format!("contains:{}:f{node}", field.target.as_str());
+            self.called(tag, &[0, DECLARATION_TAG, ty, member])?;
+        }
+        Ok(())
+    }
+
+    /// The type of a map value. Members in between do not have to be there.
+    ///
+    /// Leave out a list or tree of objects that no program uses. Linux wants
+    /// to know the type of its objects, and the object file does not have it.
+    fn value(&mut self, len: u32, fields: &Fields) -> Result<u32, Error> {
         if fields.is_empty() {
             return self.bytes(len);
         }
-        let fields = fields.as_slice();
-        let mut members = Vec::with_capacity(3 + fields.len() * 3);
+        let mut used = Vec::with_capacity(fields.as_slice().len());
+        for field in fields.as_slice() {
+            if !field.kind.is_root() || self.node(field)?.is_some() {
+                used.push(field);
+            }
+        }
+        let mut members = Vec::with_capacity(3 + used.len() * 3);
         #[allow(clippy::cast_possible_truncation, reason = "at most eleven")]
-        members.extend([0, STRUCT | fields.len() as u32, len]);
-        for field in fields {
-            let ty = self.named(field.kind.name(), &[0, STRUCT, field.kind.size()])?;
+        members.extend([0, STRUCT | used.len() as u32, len]);
+        for field in &used {
+            let ty = self.part(field)?;
             let bits = field.offset.checked_mul(8);
             members.extend([0, ty, bits.ok_or(Error::Limit("map value size"))?]);
         }
-        self.push(&members)
-    }
-}
-
-/// The timers, locks and work in the value type of a map. `None` for a type
-/// that cannot be a value with such parts.
-#[cfg(any(feature = "loader", test))]
-pub(crate) fn fields_of(btf: &Btf<'_>, id: u32) -> Option<Fields> {
-    let value = btf.type_by_id(id).ok()?.aggregate()?;
-    let mut fields = Vec::new();
-    for member in value.members() {
-        let member = member.ok()?;
-        let Some(part) = member.ty().aggregate() else {
-            continue;
-        };
-        let kind = FieldKind::ALL
-            .into_iter()
-            .find(|kind| kind.name().as_bytes() == part.name());
-        if let Some(kind) = kind {
-            fields.push(Field {
-                kind,
-                offset: member.byte_offset().ok()?,
-            });
+        let id = self.push(&members)?;
+        for (i, field) in (0..).zip(used) {
+            self.root(field, id, i)?;
         }
+        Ok(id)
     }
-    Fields::collect(fields)
 }
 
 /// Type information without any types.
@@ -297,8 +437,15 @@ fn name_parameters(names: &mut Names<'_>, btf: &Btf<'_>, base: usize) -> Result<
 /// LLVM names a generic function `turn<F>`, which Linux refuses. Unlike a
 /// struct tag, the name of a function cannot be left out, so put `_` for each
 /// refused byte. Names of 128 bytes or more are refused before Linux 6.1.
-fn normalize_functions(names: &mut Names<'_>, btf: &Btf<'_>, base: usize) -> Result<(), Error> {
-    for function in btf.definitions().filter(|d| d.kind() == Kind::Function) {
+/// The same goes for a type that LLVM only mentions.
+fn normalize_names(names: &mut Names<'_>, btf: &Btf<'_>, base: usize) -> Result<(), Error> {
+    let renamed = |d: &Definition<'_>| {
+        matches!(
+            d.kind(),
+            Kind::Function | Kind::ForwardStruct | Kind::ForwardUnion
+        )
+    };
+    for function in btf.definitions().filter(renamed) {
         let name = match btf.identifier_at(function.name_offset()) {
             Err(btf::Error::LimitExceeded) => b"long_name",
             name => name?,
@@ -348,7 +495,7 @@ pub(super) fn prepare(
         added: BTreeMap::new(),
     };
     name_parameters(&mut names, btf, base)?;
-    normalize_functions(&mut names, btf, base)?;
+    normalize_names(&mut names, btf, base)?;
     for section in btf.data_sections() {
         let name = identifier(btf, section.name_offset())?;
         let &id = parts
@@ -483,8 +630,10 @@ fn extension(
 mod tests {
     use super::*;
     use crate::Plain;
-    use crate::fields::{Monotonic, SpinLock, Timer};
-    use crate::image::{Inner, Map, MapSection};
+    use crate::fields::{Monotonic, NAME_WORDS, SpinLock, Timer};
+    use crate::image::{Inner, Map, MapSection, fields_of, follows_addresses};
+    use crate::objects::{ListNode, TreeNode};
+    use crate::producer::object::Object as Record;
 
     /// Declarations of two maps that Linux wants described.
     fn parts(key_size: u32) -> Parts<'static> {
@@ -591,6 +740,232 @@ mod tests {
         );
         for name in ["B", "D"] {
             assert_eq!(maps[name].types, [0; 2], "{name}");
+        }
+    }
+
+    /// The record of a type, as an object file has it.
+    fn record(name: Name, size: usize, fields: &Fields) -> Vec<u8> {
+        macro_rules! of_length {
+            ($($words:literal)*) => {
+                match fields.words() {
+                    $($words => Record::<{ NAME_WORDS + $words }>::describe(name, size, fields).to_bytes(),)*
+                    other => panic!("{other} words"),
+                }
+            };
+        }
+        of_length!(3 5 18 20)
+    }
+
+    /// Every tag on a member: its text, the type it is in and the member.
+    fn tags(bytes: &[u8]) -> Vec<(String, u32, u32)> {
+        let btf = Btf::parse(bytes).unwrap();
+        let types = word(bytes, 4).unwrap() as usize;
+        let tags = btf.definitions();
+        let tags = tags.filter(|tag| tag.kind() == Kind::DeclarationTag);
+        let mut found = Vec::new();
+        for tag in tags {
+            let name = btf.identifier_at(tag.name_offset()).unwrap();
+            let name = str::from_utf8(name).unwrap();
+            let member = word(bytes, types + tag.type_offset() as usize + 12).unwrap();
+            found.push((name.into(), tag.target_id().unwrap(), member));
+        }
+        found
+    }
+
+    #[test]
+    fn objects_can_refer_to_each_other_and_unused_ones_are_left_out() {
+        let (group, job, other) = (
+            Name::kernel("Group"),
+            Name::kernel("Job"),
+            Name::kernel("Other"),
+        );
+        let list = |target, node| Fields::to(FieldKind::List, target, node);
+        let kept = |target| Fields::to(FieldKind::Kept, target, 0);
+
+        // A group has jobs, and a job points back to a group. `Group` comes
+        // first, so its list names a type that has no ID yet.
+        let groups = Fields::NONE
+            .with(8, list(job, 32))
+            .with(24, SpinLock::FIELDS);
+        let jobs = Fields::NONE
+            .with(8, ListNode::FIELDS)
+            .with(32, ListNode::FIELDS)
+            .with(56, kept(group));
+        let section = [record(group, 32, &groups), record(job, 72, &jobs)].concat();
+
+        let value = Fields::NONE
+            .with(0, list(other, u32::MAX))
+            .with(16, list(job, 8))
+            .with(32, SpinLock::FIELDS)
+            .with(40, kept(Name::kernel("task_struct")));
+        let layout = Layout {
+            kind: 1,
+            key_size: 4,
+            value_size: 48,
+            max_entries: 1,
+            flags: 0,
+        };
+        let mut map = Map::new(layout, MapSection::Maps);
+        map.fields = value;
+        let mut parts = Parts::default();
+        parts.inventory.maps.insert("A".into(), map);
+        parts.initial.insert(SECTION.into(), section.into());
+        let mut metadata = Metadata::default();
+        metadata.describe(&mut parts).unwrap();
+
+        // The records have the IDs now.
+        let btf = Btf::parse(metadata.bytes.as_ref().unwrap()).unwrap();
+        let section = &parts.initial[SECTION];
+        let id = |at: usize| u64::from_ne_bytes(section[at..at + 8].try_into().unwrap());
+        let ids =
+            [id(0), id(record(group, 32, &groups).len())].map(|id| u32::try_from(id).unwrap());
+        for (id, name, size) in [(ids[0], "Group", 32), (ids[1], "Job", 72)] {
+            let ty = btf.type_by_id(id).unwrap();
+            assert_eq!(ty.aggregate().unwrap().name(), name.as_bytes());
+            assert_eq!(ty.size_bytes().unwrap(), size);
+        }
+
+        // Members without a hole, and one tag for each list.
+        let offsets = |id| {
+            let members = btf.type_by_id(id).unwrap().aggregate().unwrap().members();
+            let offsets = members.map(|member| member.unwrap().byte_offset().unwrap());
+            offsets.collect::<Vec<_>>()
+        };
+        assert_eq!(offsets(ids[0]), [0, 8, 24, 28]);
+        assert_eq!(offsets(ids[1]), [0, 8, 32, 56, 64]);
+        let value = parts.inventory.maps["A"].types[1];
+        assert_eq!(offsets(value), [16, 32, 40], "`Other` has no record");
+        assert_eq!(
+            tags(metadata.bytes.as_ref().unwrap()),
+            [
+                ("contains:Job:f32".into(), ids[0], 1),
+                ("contains:Job:f8".into(), value, 0),
+            ]
+        );
+
+        // The description can be read again, with the target of the pointer.
+        let read = fields_of(&btf, value).unwrap();
+        let pointer = read.as_slice()[2];
+        assert_eq!(
+            (pointer.offset, pointer.kind, pointer.target),
+            (40, FieldKind::Kept, Name::kernel("task_struct"))
+        );
+        let read = fields_of(&btf, ids[1]).unwrap();
+        assert_eq!(read.as_slice()[2].target, group);
+    }
+
+    /// Describe one array with these parts, and find the type of its value.
+    fn describe_value(fields: &Fields, value_size: u32) -> (Vec<u8>, u32) {
+        let layout = Layout {
+            kind: 2,
+            key_size: 4,
+            value_size,
+            max_entries: 1,
+            flags: 0,
+        };
+        let mut map = Map::new(layout, MapSection::Maps);
+        map.fields = *fields;
+        let mut parts = Parts::default();
+        parts.inventory.maps.insert("A".into(), map);
+        let mut metadata = Metadata::default();
+        metadata.describe(&mut parts).unwrap();
+        let value = parts.inventory.maps["A"].types[1];
+        (metadata.bytes.unwrap(), value)
+    }
+
+    #[cfg(feature = "loader")]
+    #[test]
+    fn a_map_without_an_unused_list_still_matches_its_declaration() {
+        let list = Fields::to(FieldKind::List, Name::kernel("Job"), u32::MAX);
+        let declared = Fields::NONE.with(0, list).with(16, SpinLock::FIELDS);
+        let (bytes, value) = describe_value(&declared, 24);
+        let actual = fields_of(&Btf::parse(&bytes).unwrap(), value).unwrap();
+        assert!(actual.matches(&declared));
+        assert!(!declared.matches(&actual), "a list that nobody declared");
+        assert!(!Fields::NONE.matches(&declared), "the lock is not optional");
+    }
+
+    #[test]
+    fn memory_of_a_process_has_a_size_even_if_a_pointer_named_it_first() {
+        let counts = Name::kernel("Counts");
+        let page = Fields::to(FieldKind::UserPage, counts, 16);
+        for (page_at, kept_at) in [(8, 0), (0, 8)] {
+            let mut parts = [
+                (page_at, page),
+                (kept_at, Fields::to(FieldKind::Kept, counts, 0)),
+            ];
+            parts.sort_by_key(|&(at, _)| at);
+            let fields = parts
+                .iter()
+                .fold(Fields::NONE, |all, &(at, part)| all.with(at, part));
+            let (bytes, value) = describe_value(&fields, 16);
+            let read = fields_of(&Btf::parse(&bytes).unwrap(), value).unwrap();
+            assert_eq!(read, fields);
+        }
+    }
+
+    #[test]
+    fn an_address_is_found_wherever_linux_finds_it() {
+        const VOLATILE: u32 = 9 << 24;
+        let mut added = Added::new(0);
+        let target = added.called("Counts", &[0, STRUCT, 16]).unwrap();
+        let tag = added.called("uptr", &[0, TYPE_TAG, target]).unwrap();
+        let other = added.called("kptr", &[0, TYPE_TAG, tag]).unwrap();
+        let hidden = added.push(&[0, VOLATILE, other]).unwrap();
+        let direct = added.push(&[0, POINTER, tag]).unwrap();
+        let behind = added.push(&[0, POINTER, hidden]).unwrap();
+        let plain = added.push(&[0, POINTER, target]).unwrap();
+        let far = added.push(&[0, POINTER, direct]).unwrap();
+        let volatile = added.push(&[0, VOLATILE, direct]).unwrap();
+        let mut around = |id| {
+            added
+                .called("around", &[0, STRUCT | 1, 8, 0, id, 0])
+                .unwrap()
+        };
+        let once = around(direct);
+        let [behind, volatile, plain, far] = [behind, volatile, plain, far].map(&mut around);
+        let twice = around(once);
+        let index = added.int().unwrap();
+        let array = added.push(&[0, ARRAY, 0, once, index, 2]).unwrap();
+        let mut bytes = empty();
+        added.append(&mut bytes, 24).unwrap();
+        let btf = Btf::parse(&bytes).unwrap();
+        for id in [once, twice, array, behind, volatile] {
+            assert!(follows_addresses(&btf, id), "{id}");
+        }
+        for id in [0, index, plain, far] {
+            assert!(!follows_addresses(&btf, id), "{id}");
+        }
+        assert!(follows_addresses(&btf, 999), "a type that is not there");
+    }
+
+    #[test]
+    fn a_list_needs_a_node_that_the_object_has() {
+        for (fields, node, good) in [
+            (ListNode::FIELDS, u32::MAX, true),
+            (ListNode::FIELDS, 0, true),
+            (ListNode::FIELDS, 8, false),
+            (TreeNode::FIELDS, u32::MAX, false),
+            (ListNode::FIELDS.with(24, ListNode::FIELDS), u32::MAX, false),
+        ] {
+            let job = Name::kernel("Job");
+            let list = Fields::to(FieldKind::List, job, node);
+            let layout = Layout {
+                kind: 2,
+                key_size: 4,
+                value_size: 24,
+                max_entries: 1,
+                flags: 0,
+            };
+            let mut map = Map::new(layout, MapSection::Maps);
+            map.fields = Fields::NONE.with(0, list).with(16, SpinLock::FIELDS);
+            let mut parts = Parts::default();
+            parts.inventory.maps.insert("A".into(), map);
+            parts
+                .initial
+                .insert(SECTION.into(), record(job, 48, &fields).into());
+            let described = Metadata::default().describe(&mut parts);
+            assert_eq!(described.is_ok(), good, "{fields:?} {node}");
         }
     }
 
