@@ -58,6 +58,8 @@ mod tokens;
 mod trials;
 #[cfg(target_arch = "x86_64")]
 mod userspace;
+#[cfg(target_arch = "x86_64")]
+mod verity;
 
 use std::error::Error;
 use std::ffi::CStr;

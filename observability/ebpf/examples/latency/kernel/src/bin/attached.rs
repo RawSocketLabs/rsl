@@ -42,6 +42,7 @@ unsafe extern "C" {
     fn bpf_get_task_exe_file(task: Any) -> Any;
     fn bpf_put_file(file: Any);
     fn bpf_path_d_path(path: Any, to: *mut [u64; 2], size: usize) -> i32;
+    fn bpf_get_fsverity_digest(file: Any, digest: *const c_void) -> i32;
     fn bpf_real_data_inode(file: Any) -> Any;
     fn bpf_sock_read_xattr(socket: Any, name: *const c_char, value: *const c_void) -> i32;
 
@@ -142,6 +143,28 @@ fn open(file: KernelPtr<u8>) -> Checked {
     }));
     check!(data.as_ptr() as u64 == file.load(field!(file.f_inode: u64)));
     Ok(())
+}
+
+/// Room for a digest of 32 bytes behind its algorithm and size.
+#[map]
+static DIGEST: Array<[u32; 10]> = Array::new(1);
+
+/// Read the digest that the kernel has for a protected file.
+#[lsm(file_post_open, sleepable)]
+fn measured(file: KernelPtr<u8>, _access: i32) -> i32 {
+    let Some(slot) = DIGEST.slot(0) else {
+        return 0;
+    };
+
+    // SAFETY: The hook holds the file.
+    let status = slot.bytes(|view| unsafe {
+        Ok(bpf_get_fsverity_digest(
+            file.address() as Any,
+            view.as_ptr(),
+        ))
+    });
+    note(19, status.map_or(1, |status| status.cast_unsigned().into()));
+    0
 }
 
 /// Read what the host wrote at its socket.

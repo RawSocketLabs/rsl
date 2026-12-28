@@ -13,6 +13,7 @@ use std::path::Path;
 use rsl_ebpf::btf::Btf;
 use rsl_ebpf::globals::Globals;
 use rsl_ebpf::image::Image;
+use rsl_ebpf::loader::{Array, take};
 use rsl_ebpf::program::{Hook, XdpMode};
 
 use super::helpers::{App, member};
@@ -20,6 +21,7 @@ use super::network::{NEW, ask, attribute, connection, create, enable_pair, send}
 use super::packets::{cgroups, enable, synthetic};
 use super::resources::call;
 use super::structures::wait;
+use super::verity::protect;
 use super::{Result, mount};
 
 const TEST: &str = "bpf_fentry_test1";
@@ -50,6 +52,28 @@ fn status(code: i32) -> io::Result<()> {
     Ok(())
 }
 
+/// A program reads the digest that the kernel has for a protected file.
+fn digest(app: &mut App, btf: &Btf<'_>) -> Result<()> {
+    /// `ENODATA`: the file has no protection.
+    const NOTHING: u64 = (-61i32).cast_unsigned() as u64;
+    let Some(expected) = protect()? else {
+        writeln!(io::stdout(), "not tested without loop: fs-verity")?;
+        return Ok(());
+    };
+    let digests: Array<[u32; 10]> = take(&mut app.object, "DIGEST")?;
+    let link = app.install(Hook::Lsm("file_post_open", btf), "measured")?;
+    drop(File::open("/files/one"));
+    app.noted("measured", 19, 1, NOTHING)?;
+    drop(File::open("/protected/file")?);
+    drop(link);
+    app.noted("measured", 19, 2, 0)?;
+    let digest = digests.get(0)?;
+    let digest: Vec<u8> = digest.into_iter().flat_map(u32::to_ne_bytes).collect();
+    assert_eq!(digest[..36], expected);
+    assert_eq!(digest[36..], [0; 4]);
+    Ok(())
+}
+
 fn files(app: &mut App, btf: &Btf<'_>) -> Result<()> {
     fs::create_dir_all("/files")?;
     mount(c"tmpfs", c"/files")?;
@@ -69,6 +93,7 @@ fn files(app: &mut App, btf: &Btf<'_>) -> Result<()> {
     drop(File::open("/files/one"));
     drop(link);
     app.passed("opened", 1, 1)?;
+    digest(app, btf)?;
 
     let socket = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0))?;
     let (name, value): (&CStr, _) = (c"user.rsl", b"left");
