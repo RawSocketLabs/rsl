@@ -7,6 +7,7 @@ mod cut;
 mod files;
 mod inspect;
 mod report;
+mod thumbnail;
 
 use std::env;
 use std::error::Error;
@@ -21,6 +22,7 @@ use media::{Action, Plain};
 use crate::convert::Convert;
 use crate::cut::{Cut, Extract, Remux};
 use crate::inspect::Inspect;
+use crate::thumbnail::Thumbnail;
 
 /// Works with media files.
 #[derive(Parser)]
@@ -38,6 +40,7 @@ enum Command {
     Remux(Remux),
     Extract(Extract),
     Convert(Convert),
+    Thumbnail(Thumbnail),
 }
 
 impl Cli {
@@ -60,6 +63,7 @@ impl Command {
             Self::Remux(remux) => remux.run(out),
             Self::Extract(extract) => extract.run(out),
             Self::Convert(convert) => convert.run(out),
+            Self::Thumbnail(thumbnail) => thumbnail.run(out),
         }
     }
 }
@@ -92,9 +96,14 @@ fn main() -> ExitCode {
     if closed.is_some_and(is_closed_pipe) {
         return ExitCode::FAILURE;
     }
-    let causes = iter::successors(Some(&*error), |&error| error.source());
-    let causes: Vec<_> = causes.map(ToString::to_string).collect();
     // If even that can't be written, the exit code still says it.
-    writeln!(io::stderr(), "rmedia: {}", causes.join(": ")).ok();
+    writeln!(io::stderr(), "rmedia: {}", with_causes(&*error)).ok();
     ExitCode::FAILURE
+}
+
+/// What went wrong, and all that led to it, in one line.
+fn with_causes(error: &(dyn Error + 'static)) -> String {
+    let causes = iter::successors(Some(error), |&error| error.source());
+    let causes: Vec<_> = causes.map(ToString::to_string).collect();
+    causes.join(": ")
 }

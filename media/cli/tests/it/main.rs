@@ -82,7 +82,7 @@ fn the_readme_shows_what_is_printed() {
         assert_eq!(run_in(&folder, &arguments), expected, "{command}");
         count += 1;
     }
-    assert_eq!(count, 17);
+    assert_eq!(count, 19);
 }
 
 #[test]
@@ -161,6 +161,7 @@ fn a_file_can_come_and_go_through_pipes() {
 #[test]
 fn what_can_not_be_made_is_found_before_anything_is_read() {
     let folder = folder(&["talk.mp4"]);
+    fs::write(folder.path().join("there.png"), "").expect("written");
     for (arguments, expected, exit) in [
         (
             &["remux", "-", "talk.mp4"][..],
@@ -211,6 +212,16 @@ fn what_can_not_be_made_is_found_before_anything_is_read() {
             &["convert", "-", "-"],
             "error: a new file that goes into a pipe has no name to say what it is to be: add --as wav or --as flac\n",
             2,
+        ),
+        (
+            &["thumbnail", "-", "talk.mp4"],
+            "rmedia: can't write talk.mp4: its name has to end in .png\n",
+            1,
+        ),
+        (
+            &["thumbnail", "-", "there.png"],
+            "rmedia: can't write there.png: it exists already\n",
+            1,
         ),
     ] {
         // Nothing ever comes through this pipe, and it does not end before the command does, unless that waits for it.
@@ -370,6 +381,137 @@ fn opus_is_converted() {
     fs::write(&path, talk).expect("written");
     let (out, error, code) = run_in(&folder, &["convert", "talk.webm", "loud.wav"]);
     assert!(out.contains("\ntoo loud: "), "{out}");
+    assert_eq!((&error[..], code), ("", Some(0)));
+}
+
+/// Which picture it is, and how large, is said as in [`the_readme_shows_what_is_printed`].
+#[test]
+fn a_picture_is_chosen() {
+    let folder = folder(&["talk.mp4", "talk.flac", "x264.mp4"]);
+    let line = |arguments: &[&str], line: usize| {
+        let arguments = [&["thumbnail", "talk.mp4", "new.png", "--plan"], arguments].concat();
+        let (out, error, code) = run_in(&folder, &arguments);
+        assert_eq!((&error[..], code), ("", Some(0)), "{arguments:?}");
+        out.lines().nth(line).expect("a line").to_owned()
+    };
+    // It is there at that very time.
+    assert_eq!(line(&["--at", "0.501"], 1), "shows talk.mp4 at 0:00.501");
+    assert!(line(&["--height", "45"], 0).contains("  80x45  "));
+    let both = line(&["--width", "80", "--height", "18"], 0);
+    assert!(both.contains("  32x18  "), "{both}");
+    assert!(!folder.path().join("new.png").exists());
+
+    // What can be done about it is an option of the program.
+    let mut two = fs::read(folder.path().join("talk.mp4")).expect("read");
+    let sound = two.windows(4).position(|kind| kind == b"soun");
+    two[sound.expect("sound")..][..4].copy_from_slice(b"vide");
+    fs::write(folder.path().join("two.mp4"), two).expect("written");
+    for (arguments, expected) in [
+        (
+            &["talk.mp4", "new.png", "--at", "1.2"][..],
+            "only keyframes can be decoded yet: the picture at 0:01.168 is none, and the one at 0:01.001 is. Take that with --keyframe",
+        ),
+        (
+            &["two.mp4", "new.png"],
+            "it has several video tracks, and the picture can only be of one: 0, 1. Choose one with --track",
+        ),
+        (
+            &["talk.flac", "new.png"],
+            "it has no video track. rmedia inspect lists the tracks",
+        ),
+        (
+            &["talk.mp4", "new.png", "--track", "1"],
+            "no picture can be made of track 1: it has no pictures. rmedia inspect lists the tracks",
+        ),
+        (
+            &["talk.mp4", "new.png", "--track", "2"],
+            "it has no track 2. rmedia inspect lists the tracks",
+        ),
+        (
+            &["two.mp4", "new.png", "--track", "1"],
+            "no picture can be made of track 1: mp4a can't be decoded yet",
+        ),
+    ] {
+        let arguments = [&["thumbnail"], arguments].concat();
+        let (out, error, code) = run_in(&folder, &arguments);
+        assert_eq!((&out[..], code), ("", Some(1)));
+        assert!(error.ends_with(&format!(": {expected}\n")), "{error}");
+    }
+    let (out, _, code) = run_in(
+        &folder,
+        &["thumbnail", "two.mp4", "new.png", "--track", "0"],
+    );
+    assert_eq!(code, Some(0), "{out}");
+    let (.., code) = run_in(&folder, &["thumbnail", "talk.mp4", "-", "--keyframe"]);
+    assert_eq!(code, Some(2));
+
+    // Its encoder leaves a stray bit after the picture, which is no damage.
+    let arguments = ["thumbnail", "x264.mp4", "x264.png"];
+    let (out, error, code) = run_in(&folder, &arguments);
+    assert_eq!((&error[..], code), ("", Some(0)));
+    let notes: Vec<_> = out.lines().skip(1).collect();
+    assert_eq!(notes.len(), 2, "{out}");
+    assert_eq!(notes[0], "shows x264.mp4 at 0:00.000");
+    assert!(notes[1].starts_with("colors assumed: "), "{out}");
+}
+
+#[test]
+fn a_picture_goes_through_pipes() {
+    let folder = folder(&["talk.mp4"]);
+    let (said, ..) = run_in(&folder, &["thumbnail", "talk.mp4", "new.png"]);
+    let talk = fs::read(folder.path().join("talk.mp4")).expect("read");
+    let (out, error, code) = pipe(&folder, &["thumbnail", "-", "-"], &talk);
+    assert_eq!(code, Some(0), "{error}");
+    assert_eq!(out, fs::read(folder.path().join("new.png")).expect("made"));
+    let expected = said.replace("new.png", "new file");
+    assert_eq!(error, expected.replace("talk.mp4", "piped input"));
+}
+
+/// The new file is there, but it is not what was asked for.
+#[test]
+fn a_picture_that_is_not_right_is_a_failure() {
+    let folder = folder(&["talk.mp4"]);
+    let path = |name: &str| folder.path().join(name);
+    let mut broken = fs::read(path("talk.mp4")).expect("read");
+    // Within the first picture.
+    broken[548..558].fill(0xFF);
+    fs::write(path("broken.mp4"), broken).expect("written");
+    // With its index at the start, it can be opened without its end.
+    assert_eq!(
+        run_in(&folder, &["remux", "talk.mp4", "whole.mp4"]).2,
+        Some(0)
+    );
+    let whole = fs::read(path("whole.mp4")).expect("made");
+    fs::write(path("half.mp4"), &whole[..whole.len() / 2]).expect("written");
+
+    for (name, note, expected) in [
+        (
+            "broken.mp4",
+            "\ndamaged picture: ",
+            "the picture is damaged in the source: the new file has the rest of it",
+        ),
+        (
+            "half.mp4",
+            "\nmissing picture: ",
+            "the picture for that time is missing in the source: the new file has another",
+        ),
+    ] {
+        let time = if name == "half.mp4" { "1.9" } else { "0" };
+        let arguments = ["thumbnail", name, "new.png", "--at", time, "--keyframe"];
+        let (out, error, code) = run_in(&folder, &[&arguments[..], &["--plan"]].concat());
+        assert!(out.contains(note), "{out}");
+        assert_eq!((&error[..], code), ("", Some(0)), "{name}");
+        let (_, error, code) = run_in(&folder, &arguments);
+        assert_eq!((error, code), (format!("rmedia: {expected}\n"), Some(1)));
+        fs::remove_file(path("new.png")).expect("made");
+    }
+    let arguments = ["thumbnail", "half.mp4", "new.png", "--at", "1.9"];
+    let (_, error, _) = run_in(&folder, &arguments);
+    let advice = " is missing. Take the last keyframe before it with --keyframe\n";
+    assert!(error.ends_with(advice), "{error}");
+    // What is damaged is not the picture.
+    let (out, error, code) = run_in(&folder, &["thumbnail", "half.mp4", "new.png"]);
+    assert!(out.contains("\ndamaged: "), "{out}");
     assert_eq!((&error[..], code), ("", Some(0)));
 }
 

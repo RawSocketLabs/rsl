@@ -7,7 +7,7 @@ use clap::Args;
 use media::{Caveat, Container, ErrorKind};
 
 use crate::cut::Time;
-use crate::files::Files;
+use crate::files::{As, Files};
 
 /// Decode sound, and store it in another way
 ///
@@ -24,6 +24,9 @@ pub(crate) struct Convert {
     #[command(flatten)]
     files: Files,
 
+    #[command(flatten)]
+    kind: As,
+
     /// The track with this number, if there are several with sound. `rmedia inspect` lists them
     #[arg(long, value_name = "NUMBER")]
     track: Option<u32>,
@@ -35,7 +38,7 @@ pub(crate) struct Convert {
 impl Convert {
     pub(crate) fn run(&self, out: &mut impl Write) -> Result<(), Box<dyn Error>> {
         let range = self.time.range()?;
-        let container = self.files.container()?;
+        let container = self.kind.container(&self.files)?;
         let container = container.ok_or_else(|| {
             Files::wrong("a new file that goes into a pipe has no name to say what it is to be: add --as wav or --as flac")
         })?;

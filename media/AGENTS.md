@@ -103,7 +103,8 @@ FLAC files, WAV files, Opus in Ogg files, and tracks of FLAC, Opus or PCM to WAV
   the stream is only asked where the container is silent.
 - `cli/` (`media-cli`) — the program `rmedia`, a thin layer over `media`. `rmedia inspect` prints a
   `Source`, or JSON from types of its own in `report.rs`. `cut`, `extract` and `remux` print a `Plan` and run
-  it, and `convert` a `Conversion`. `files.rs` has what they share: opening the source and making the new file, either of which can be a pipe.
+  it, `convert` a `Conversion`, and `thumbnail` a `Thumbnail`. `files.rs` has what they share: opening the source and
+  making the new file, either of which can be a pipe.
   Its README documents every field, and a test holds the examples there to what is printed.
 
 ## Rules
@@ -203,4 +204,5 @@ media/scripts/crosscheck.py "$TMPDIR/clips"    # ffprobe, dump, readers, copies 
 media/scripts/cutcheck.py "$TMPDIR/clips"      # what ffmpeg decodes of a cut must be what it does of the source
 media/scripts/cutcheck_matroska.py "$TMPDIR/clips"    # the same for Matroska and WebM
 media/scripts/convertcheck.py "$TMPDIR/convert"    # the same for WAV and FLAC files that rmedia converts FLAC, Opus and PCM to
+media/scripts/thumbcheck.py target/release/rmedia    # thumbnails must be the pictures that FFmpeg decodes, turned and scaled
 ```

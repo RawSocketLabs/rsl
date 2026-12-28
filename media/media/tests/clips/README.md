@@ -21,4 +21,8 @@ ffmpeg -f lavfi -i sine=440:r=44100 -t 1 -c:a libmp3lame -b:a 32k $exact tone.mp
 ffmpeg -f lavfi -i sine=440:r=48000 -t 0.01 -c:a pcm_s24le $exact tone.pcm.mp4
 ```
 
+`x264.mp4` is one second of the same picture at 24 frames a second from x264 (core 165, by way of PyAV 19.1), with
+`preset=medium` and `x264-params=keyint=12:qp=48:threads=1`. There is a stray bit after the end of its first picture, as
+that encoder often leaves one.
+
 The encryption key is a made-up one that protects nothing.

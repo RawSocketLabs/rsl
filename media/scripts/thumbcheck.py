@@ -1,0 +1,460 @@
+#!/usr/bin/env -S uv run --quiet --script
+# /// script
+# requires-python = ">=3.11"
+# dependencies = ["av", "numpy", "pillow"]
+# ///
+"""Check the pictures of `rmedia thumbnail` against those that FFmpeg makes.
+
+thumbcheck.py <RMEDIA> [COUNT] [--seed <FIRST>] [--keep <DIR>]
+
+Makes COUNT short H.264 clips with NVENC or x264, each with settings picked at random: size, frame rate, distance of
+keyframes, reordered pictures, bits, shape of pixels, colors, turned or mirrored, container, and cut at any time. Of
+each it asks for pictures at some times or none, with and without `--keyframe`. Then it works out which keyframe that
+is from all that PyAV decodes, and makes the picture anew: ffmpeg's zscale makes red, green and blue of it, and numpy
+does the rest.
+
+No sample may be off by more than 1 of 255, and it has to be more like the right frame than like the keyframes next to
+it. Its size has to be right, and so does what is said of it: no word of damage, and whether its colors were guessed.
+"""
+
+from argparse import ArgumentParser
+from collections import Counter
+from concurrent.futures import ProcessPoolExecutor
+from fractions import Fraction
+from io import BytesIO
+from pathlib import Path
+import json
+import os
+import random
+import re
+import struct
+import subprocess
+import sys
+import tempfile
+
+# Several clips are checked at once, so each has to do with one thread.
+os.environ["OPENBLAS_NUM_THREADS"] = "1"
+
+import av
+import numpy as np
+from PIL import Image
+
+# What a check may end with.
+RIGHT = ("right", "refused")
+
+COLORS = {"bt709": 1, "smpte170m": 6, "bt470bg": 5}
+
+# Where red, green, blue and white of these primaries are (x and y, table 2 of H.273).
+PLACES = {
+    1: [(0.640, 0.330), (0.300, 0.600), (0.150, 0.060), (0.3127, 0.3290)],
+    5: [(0.640, 0.330), (0.290, 0.600), (0.150, 0.060), (0.3127, 0.3290)],
+    6: [(0.630, 0.340), (0.310, 0.595), (0.155, 0.070), (0.3127, 0.3290)],
+}
+
+
+def run(*command, **more):
+    return subprocess.run([str(part) for part in command], capture_output=True, **more)
+
+
+def make(pick, folder):
+    """A clip, and what is odd about it."""
+    usual = [(1280, 720), (720, 480), (720, 576), (640, 578)]
+    small = (2 * pick.randint(80, 200), 2 * pick.randint(60, 120))
+    width, height = pick.choice(usual) if pick.random() < 0.15 else small
+    rate = pick.choice(["25", "30000/1001", "50", "24"])
+    bits = pick.choice([8, 8, 8, 10])
+    reordered = pick.choice([0, 0, 1, 2, 3])
+    gop = pick.randint(reordered + 2, 40)
+    seconds = pick.uniform(1.5, 5)
+    shape = pick.choice(["1/1", "1/1", "4/3", "8/9", "32/27"])
+    matrix, primaries = pick.choice([None, *COLORS]), pick.choice([None, *COLORS])
+    is_full = pick.random() < 0.3
+    has_sound = pick.random() < 0.6
+    turned = pick.choice([0, 0, 90, 180, 270])
+    is_flipped = pick.random() < 0.3
+    cut = pick.choice([0, 0, pick.uniform(0.1, 1)])
+    kind = pick.choice(["mp4", "mov", "mkv", "frag.mp4"])
+    is_nvidia = pick.random() < 0.5
+    quantizer = pick.randint(10, 35)
+
+    first = folder / "first.mp4"
+    source = f"testsrc2=s={width}x{height}:r={rate},setsar={shape}"
+    shown = "yuv420p" if bits == 8 else "yuv420p10le"
+    video = ["-f", "lavfi", "-i", source]
+    coded = ["-c:v", "copy"]
+    if is_nvidia:
+        coded = ["-c:v", "h264_nvenc", "-g", gop, "-bf", reordered, "-qp", quantizer]
+        # The colors that are asked for with other options are not those that end up in the file.
+        said = f"format={'yuv420p' if bits == 8 else 'p010le'},setparams=range={'full' if is_full else 'limited'}"
+        if matrix:
+            said += f":colorspace={matrix}:color_trc=bt709:color_primaries={primaries or 'unknown'}"
+        coded += ["-vf", said]
+    else:
+        settings = f"keyint={gop}:bframes={reordered}:qp={quantizer}:sar={shape}:threads=1:cabac={pick.randint(0, 1)}"
+        settings += f":slices={pick.randint(1, 3)}:range={'pc' if is_full else 'tv'}"
+        if matrix:
+            settings += f":colormatrix={matrix}:colorprim={primaries or 'undef'}:transfer=bt709"
+        raw = run("ffmpeg", "-v", "error", *video, "-t", seconds, "-pix_fmt", shown, "-f", "rawvideo", "-")
+        coded_by_x264(raw.stdout, (width, height), shown, rate, settings, folder / "video.mp4")
+        video = ["-i", folder / "video.mp4"]
+    made = ["ffmpeg", "-v", "error", *video]
+    if has_sound:
+        made += ["-f", "lavfi", "-i", "sine=440:r=48000", "-c:a", "aac"]
+    done = run(*made, "-t", seconds, *coded, first)
+    if done.returncode:
+        sys.exit(done.stderr.decode())
+
+    clip = folder / f"clip.{kind}"
+    copied = ["ffmpeg", "-v", "error", "-display_rotation:v:0", turned]
+    if is_flipped:
+        copied += ["-display_hflip:v:0"]
+    if cut:
+        copied += ["-ss", cut]
+    copied += ["-i", first, "-map", "0", "-c", "copy"]
+    if kind == "frag.mp4":
+        copied += ["-movflags", "frag_keyframe+empty_moov+default_base_moof"]
+    done = run(*copied, clip)
+    if done.returncode:
+        sys.exit(done.stderr.decode())
+    odd = f"{'NVENC' if is_nvidia else 'x264'} {width}x{height} {rate} {bits} bits g{gop} b{reordered} {shape}"
+    odd = f"{odd} {matrix} {primaries} full={is_full}"
+    return clip, f"{odd} turned={turned} flipped={is_flipped} cut={cut:.3f} {kind}"
+
+
+def coded_by_x264(raw, size, shown, rate, settings, new):
+    """The video that ffmpeg itself may have no encoder for."""
+    width, height = size
+    kind = "<u2" if shown.endswith("10le") else "u1"
+    pictures = np.frombuffer(raw, kind).reshape(-1, height * 3 // 2, width)
+    with av.open(str(new), "w") as made:
+        stream = made.add_stream("libx264", rate=Fraction(rate))
+        coder = stream.codec_context
+        coder.width, coder.height, coder.pix_fmt = width, height, shown
+        coder.options = {"x264-params": settings}
+        for number, picture in enumerate(pictures):
+            frame = av.VideoFrame(width, height, shown)
+            rows = [picture[:height], *picture[height:].reshape(2, height // 2, width // 2)]
+            for plane, samples in zip(frame.planes, rows):
+                padded = np.zeros((plane.height, plane.line_size // samples.itemsize), kind)
+                padded[:, : samples.shape[1]] = samples
+                plane.update(padded.tobytes())
+            frame.pts, frame.time_base = number, 1 / Fraction(rate)
+            made.mux(stream.encode(frame))
+        made.mux(stream.encode(None))
+
+
+def turn(clip):
+    """Where the track's matrix takes a point (x, y): (a x + c y, b x + d y)."""
+    shown = "stream_side_data=displaymatrix"
+    done = run("ffprobe", "-v", "error", "-select_streams", "v", "-show_entries", shown, "-of", "json", clip)
+    data = json.loads(done.stdout)["streams"][0].get("side_data_list", [])
+    if not data:
+        return [[1, 0], [0, 1]]
+    rows = [line.split(":")[1].split() for line in data[0]["displaymatrix"].strip().splitlines()]
+    return [[round(int(value) / 65536) for value in row[:2]] for row in rows[:2]]
+
+
+def atoms(data, *path):
+    """The bodies of all atoms at this path."""
+    at = 0
+    while at + 8 <= len(data):
+        size, name = struct.unpack_from(">I4s", data, at)
+        head = 8
+        if size == 1:
+            size, head = struct.unpack_from(">Q", data, at + 8)[0], 16
+        size = size or len(data) - at
+        if name == path[0]:
+            body = data[at + head : at + size]
+            yield from atoms(body, *path[1:]) if path[1:] else [body]
+        at += size
+
+
+def clock(header):
+    """Units in a second, of an `mvhd` or `mdhd`."""
+    return struct.unpack_from(">I", header, 20 if header[0] else 12)[0]
+
+
+def edits(clip):
+    """Of each track, how long nothing is on, where its edit starts, and how long that is, if it says so.
+
+    FFmpeg moves the start of an edit to the next frame and the whole track with it, so its times are of no use here."""
+    if clip.suffix == ".mkv":
+        return None
+    [moov] = atoms(clip.read_bytes(), b"moov")
+    movie = clock(next(atoms(moov, b"mvhd")))
+    found = []
+    for track in atoms(moov, b"trak"):
+        media = clock(next(atoms(track, b"mdia", b"mdhd")))
+        empty, start, length = Fraction(0), Fraction(0), None
+        for body in atoms(track, b"edts", b"elst"):
+            entry = struct.Struct(">Qqi" if body[0] else ">Iii")
+            for nth in range(struct.unpack_from(">I", body, 4)[0]):
+                duration, at, _ = entry.unpack_from(body, 8 + nth * entry.size)
+                if at < 0:
+                    empty += Fraction(duration, movie)
+                else:
+                    assert length is None, "several edits"
+                    start, length = Fraction(at, media), Fraction(duration, movie)
+        found.append((empty, start, length or None))
+    return found
+
+
+def frames(clip):
+    """The shape of the pixels, and all frames that are shown: when, whether each is a keyframe, its planes, and how to
+    read those. Then about when the last one ends."""
+    edited = edits(clip)
+    options = {} if edited is None else {"ignore_editlist": "1"}
+    times = {}
+    with av.open(str(clip), options=options) as opened:
+        for packet in opened.demux():
+            if packet.pts is not None:
+                times.setdefault(packet.stream.index, []).append(packet.pts * packet.time_base)
+    edited = edited or [(Fraction(0), Fraction(0), None)] * len(times)
+    starts = {index: edited[index][0] + max(min(all) - edited[index][1], 0) for index, all in times.items()}
+    first = min(starts.values())
+
+    found = []
+    with av.open(str(clip), options=options) as opened:
+        video = opened.streams.video[0]
+        shape = video.sample_aspect_ratio or Fraction(1)
+        empty, start, length = edited[video.index]
+        ends = sorted(times[video.index])
+        final = 2 * ends[-1] - ends[-2]
+        ends = dict(zip(ends, ends[1:]))
+        for frame in opened.decode(video):
+            time = frame.pts * frame.time_base
+            is_early = time in ends and ends[time] <= start
+            if is_early or (length and time >= start + length):
+                continue
+            planes = None
+            if frame.key_frame:
+                size = 1 if frame.format.name in ("yuv420p", "yuvj420p") else 2
+                planes = b""
+                for plane in frame.planes:
+                    rows = np.frombuffer(plane, "u1").reshape(-1, plane.line_size)[: plane.height, : plane.width * size]
+                    planes += rows.tobytes()
+            colors = (int(frame.colorspace), int(frame.color_primaries), int(frame.color_range))
+            look = (frame.format.name, frame.width, frame.height, *colors)
+            found.append((empty + max(time - start, 0) - first, frame.key_frame, planes, look))
+    end = empty + (length or final - start) - first
+    return shape, sorted(found, key=lambda frame: frame[0]), end
+
+
+def colors_of(look):
+    """The numbers of the matrix and primaries, and what is said of them if they are guessed."""
+    _, width, height, matrix, primaries, _ = look
+    is_large = width >= 1280 or height > 576
+    usual = 1 if is_large or matrix == 1 else {480: 6, 576: 5}.get(height, 1)
+    if matrix == 2:
+        return (1, usual, "(BT.709)") if is_large else (6, usual, "(BT.601)")
+    if primaries != 2:
+        return matrix, primaries, None
+    # For high definition that goes without saying.
+    return matrix, usual, None if matrix == 1 else "(BT.709)" if usual == 1 else "(BT.601)"
+
+
+def widened(planes, bits, luma, whole):
+    """The planes in 16 bits. Otherwise zscale rounds the colors between samples to the bits of the source, and where
+    red, green or blue is nearly none, the change of primaries makes much of that."""
+    samples = np.frombuffer(planes, "u1" if bits == 8 else "<u2").astype(float)
+    if whole == "limited":
+        return (samples * 2 ** (16 - bits)).astype("<u2").tobytes()
+    middle = np.full(len(samples), 2 ** (bits - 1))
+    middle[:luma] = 0
+    wide = (samples - middle) * 65535 / (2**bits - 1) + middle * 2 ** (16 - bits)
+    return wide.round().clip(0, 65535).astype("<u2").tobytes()
+
+
+def rendered(frame, matrix):
+    """The frame in RGB at its own size, turned, and still of its own primaries."""
+    planes, (name, width, height, *_, extent) = frame[2:]
+    names = {number: name for name, number in COLORS.items()}
+    space, primaries, _ = colors_of(frame[3])
+    kept = names[primaries]
+    whole = "full" if extent == 2 else "limited"
+    convert = f"zscale=f=bilinear:min={names[space]}:pin={kept}:tin=bt709:rin={whole}:cin=left"
+    convert += f":m=gbr:p={kept}:t=bt709:r=full:d=none,format=gbrp16le"
+    raw = ["-f", "rawvideo", "-pix_fmt", "yuv420p16le", "-s", f"{width}x{height}", "-i", "-"]
+    planes = widened(planes, 10 if name.endswith("10le") else 8, width * height, whole)
+    done = run("ffmpeg", "-v", "error", *raw, "-vf", convert, "-f", "rawvideo", "-", input=planes)
+    if done.returncode or done.stderr:
+        sys.exit(done.stderr.decode())
+    green, blue, red = np.frombuffer(done.stdout, "<u2").reshape(3, height, width).astype(float) / 257
+    picture = np.stack([red, green, blue], axis=2)
+    (a, b), (c, d) = matrix
+    if a == 0:
+        # Its columns are the new rows.
+        picture = picture.transpose(1, 0, 2)
+        across, down = c, b
+    else:
+        across, down = a, d
+    return picture[:: 1 if down > 0 else -1, :: 1 if across > 0 else -1]
+
+
+def shares(old, new):
+    """How much each of `old` samples counts in each of `new` that cover them."""
+    ends = np.arange(new + 1) * old / new
+    first, last = ends[:-1, None], ends[1:, None]
+    at = np.arange(old)
+    return (np.minimum(last, at + 1) - np.maximum(first, at)).clip(0) * new / old
+
+
+def light_of(primaries):
+    """What makes X, Y and Z of the light of red, green and blue."""
+    red, green, blue, white = [np.array([x / y, 1, (1 - x - y) / y]) for x, y in PLACES[primaries]]
+    colors = np.stack([red, green, blue], axis=1)
+    return colors * np.linalg.solve(colors, white)
+
+
+def shrunk(picture, size, primaries):
+    """The mean of the light, in the values of sRGB. Those of video are taken for such, as most programs do."""
+    if (picture.shape[1], picture.shape[0]) == size and primaries == 1:
+        return picture
+    values = picture / 255
+    light = np.where(values <= 0.04045, values / 12.92, ((values + 0.055) / 1.055) ** 2.4)
+    light = np.tensordot(shares(picture.shape[0], size[1]), light, 1)
+    light = np.einsum("nx,yxc->ync", shares(picture.shape[1], size[0]), light)
+    light = (light @ np.linalg.solve(light_of(1), light_of(primaries)).T).clip(0, 1)
+    return 255 * np.where(light <= 0.0031308, light * 12.92, 1.055 * light ** (1 / 2.4) - 0.055)
+
+
+def check(job):
+    rmedia, seed, keep = job
+    pick = random.Random(seed)
+    results = []
+    with tempfile.TemporaryDirectory() as folder:
+        folder = Path(folder)
+        clip, odd = make(pick, folder)
+        matrix = turn(clip)
+        shape, shown, final = frames(clip)
+        keys = [frame for frame in shown if frame[1]]
+        end = float(shown[-1][0])
+        for nth in range(4):
+            at = pick.choice([pick.uniform(0, end), float(pick.choice(shown)[0]) + pick.choice([0, 0.0004, 0.0012])])
+            at = min(round(at, 4), end)
+            asked, bounds = {}, {}
+            if pick.random() < 0.8:
+                asked["--at"] = f"{at:.4f}"
+            if asked and pick.random() < 0.7:
+                asked["--keyframe"] = None
+            for side in ["--width", "--height"]:
+                if pick.random() < 0.3:
+                    bounds[side] = pick.randint(24, 200)
+            new = folder / f"{nth}.png"
+            words = [word for pair in (asked | bounds).items() for word in pair if word is not None]
+            done = run(rmedia, "thumbnail", clip, new, *words)
+            said = (done.stdout + done.stderr).decode()
+            if "--at" in asked:
+                wrong = answer(asked, said, done.returncode, Fraction(asked["--at"]), shown)
+                expected = last(keys, Fraction(asked["--at"])) if keys else None
+            else:
+                # How long the last picture is on is not known to the last digit.
+                wrong = None
+                expected = [last(keys, final / 10 + off) for off in (Fraction(-1, 500), 0, Fraction(1, 500)) if keys]
+                expected = min(expected, key=lambda key: abs(said_time(said) - key[0])) if keys else None
+            if wrong is None:
+                wrong = compare(new, said, done.returncode, bounds, expected, keys, shape, matrix)
+            results.append((wrong, f"seed {seed}: {odd}: {words}: {wrong}\n{said}"))
+            if wrong not in RIGHT and keep:
+                (Path(keep) / f"{seed}.{clip.name}").write_bytes(clip.read_bytes())
+    return results
+
+
+def last(frames, time):
+    """The last frame that comes on until then, or the first."""
+    before = [frame for frame in frames if frame[0] < time + Fraction(1, 1000)]
+    return before[-1] if before else frames[0]
+
+
+def said_time(said):
+    """Which time the picture is from. It is -1 if there is none."""
+    found = re.search(r"^shows .* at (?:(\d+):)?(\d+):(\d+\.\d+)", said, re.MULTILINE)
+    if not found:
+        return -1
+    hours, minutes, seconds = found.groups()
+    return int(hours or 0) * 3600 + int(minutes) * 60 + Fraction(seconds)
+
+
+def answer(asked, said, code, time, shown):
+    """What is wrong with the choice, or "refused" if that is right. None: the picture is still to be compared."""
+    on = last(shown, time)
+    keys = [frame for frame in shown if frame[1]]
+    if not keys:
+        return None
+    key = last(keys, time)
+    if "--keyframe" not in asked and on is not key:
+        is_refused = code == 1 and "only keyframes can be decoded yet" in said
+        return "refused" if is_refused else "it is no keyframe, and should be refused"
+    note = ""
+    if key[0] >= time + Fraction(1, 1000):
+        note = ", its first keyframe"
+    elif on is not key:
+        note = ", the last keyframe before "
+    first = next((line for line in said.splitlines() if line.startswith("shows ")), "")
+    found = re.search(r":\d+\.\d+(, .*?)?[\d:.]*$", first)
+    if first and (found[1] or "") != note:
+        return f"it should say {note!r}"
+    return None
+
+
+def fitting(whole, shape, bounds, matrix):
+    """The size of the picture: with square pixels, never larger, and within the bounds."""
+    high, wide = whole.shape[:2]
+    shape = shape if matrix[0][0] else 1 / shape
+    most = (min(wide, bounds.get("--width", wide)), min(high, bounds.get("--height", high)))
+    by = min(Fraction(most[0]) / (wide * shape), Fraction(most[1], high))
+    return tuple(max(1, int(side * by + Fraction(1, 2))) for side in (wide * shape, high))
+
+
+def compare(new, said, code, bounds, expected, keys, shape, matrix):
+    if expected is None:
+        return "refused" if code == 1 and "it shows no keyframe" in said else "it should be refused"
+    if not new.exists():
+        return "it is refused"
+    if code or "damaged" in said:
+        return "it is called damaged"
+    if abs(said_time(said) - expected[0]) > 0.0011:
+        return f"another time than {float(expected[0]):.3f}"
+    guessed = colors_of(expected[3])[2]
+    if guessed not in said if guessed else "colors assumed" in said:
+        return "it is wrong about guessed colors"
+    ours = np.asarray(Image.open(BytesIO(new.read_bytes())).convert("RGB")).astype(float)
+    size = (ours.shape[1], ours.shape[0])
+    whole = rendered(expected, matrix)
+    fit = fitting(whole, shape, bounds, matrix)
+    if size != fit:
+        return f"{size}, not {fit}"
+    primaries = colors_of(expected[3])[1]
+    off = np.abs(ours - shrunk(whole, size, primaries))
+    if off.max() > 1:
+        return f"off by {off.max():.1f}"
+    # The nearest are the most alike.
+    others = sorted((key for key in keys if key[0] != expected[0]), key=lambda key: abs(key[0] - expected[0]))
+    for other in others[:2]:
+        if np.abs(ours - shrunk(rendered(other, matrix), size, primaries)).mean() <= off.mean():
+            return "more like another frame"
+    return "right"
+
+
+def main():
+    parser = ArgumentParser(description=__doc__.splitlines()[0])
+    parser.add_argument("rmedia", type=Path)
+    parser.add_argument("count", type=int, nargs="?", default=100)
+    parser.add_argument("--seed", type=int, default=0)
+    parser.add_argument("--keep", type=Path, help="a folder for clips with a wrong picture")
+    asked = parser.parse_args()
+    jobs = [(asked.rmedia.resolve(), asked.seed + nth, asked.keep) for nth in range(asked.count)]
+    counts = Counter()
+    # NVENC only takes a few clips at a time.
+    with ProcessPoolExecutor(8) as pool:
+        for results in pool.map(check, jobs):
+            for result, message in results:
+                counts[result if result in RIGHT else "wrong"] += 1
+                if result not in RIGHT:
+                    print(message)
+    print(f"{counts['right']} right, {counts['refused']} refused as they should be, {counts['wrong']} wrong")
+    sys.exit(counts["wrong"] > 0)
+
+
+if __name__ == "__main__":
+    main()

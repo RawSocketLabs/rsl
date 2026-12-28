@@ -13,7 +13,7 @@ use std::path::{Path, PathBuf};
 use clap::builder::{PathBufValueParser, TypedValueParser};
 use clap::error::ErrorKind;
 use clap::{Args, ValueEnum};
-use media::{Container, Conversion, Plan, Source};
+use media::{Container, Conversion, Image, Plan, Source, Thumbnail};
 
 /// What every command that makes a file is given.
 #[derive(Args)]
@@ -27,13 +27,17 @@ pub(crate) struct Files {
     #[arg(value_parser = Place::parser())]
     new: Place,
 
-    /// What kind of file goes into a pipe. Without this, a copy is of the same kind as its source
-    #[arg(long = "as", value_name = "KIND")]
-    kind: Option<Kind>,
-
     /// Only say what the new file would be
     #[arg(long, display_order = 1000)]
     plan: bool,
+}
+
+/// What a command is given that makes files of several kinds.
+#[derive(Args)]
+pub(crate) struct As {
+    /// What kind of file goes into a pipe. Without this, a copy is of the same kind as its source
+    #[arg(long = "as", value_name = "KIND")]
+    kind: Option<Kind>,
 }
 
 /// A file, as the command line names it.
@@ -92,6 +96,22 @@ impl Unnamed for Conversion<Container> {
     }
 
     fn run(named: &Conversion) -> Result<(), media::Error> {
+        named.run()
+    }
+
+    fn write(&self, out: File) -> Result<(), media::Error> {
+        self.write(out)
+    }
+}
+
+impl Unnamed for Thumbnail<Image> {
+    type Named = Thumbnail;
+
+    fn named(self, path: &Path) -> Result<Thumbnail, media::Error> {
+        self.named(path)
+    }
+
+    fn run(named: &Thumbnail) -> Result<(), media::Error> {
         named.run()
     }
 
@@ -161,22 +181,41 @@ impl From<Kind> for Container {
     }
 }
 
-impl Files {
-    /// What kind of file to make, if the command says so. Whatever can be wrong with the new file is found here,
-    /// before anything is read, so that nobody waits in vain for all that comes through a pipe.
-    pub(crate) fn container(&self) -> Result<Option<Container>, Box<dyn Error>> {
-        match &self.new {
-            Place::Path(_) if self.kind.is_some() => Err(Self::wrong(
+impl As {
+    /// What kind of file to make, if the command says so. As with [`Files::image`], whatever can be wrong with the new
+    /// file is found here.
+    pub(crate) fn container(&self, files: &Files) -> Result<Option<Container>, Box<dyn Error>> {
+        match files.path()? {
+            Some(_) if self.kind.is_some() => Err(Files::wrong(
                 "--as is only for a new file that goes into a pipe. Any other has a name that says it",
             )),
-            Place::Path(path) => Ok(Some(Container::of_new(path)?)),
+            Some(path) => Ok(Some(Container::of_new(path)?)),
+            None => Ok(self.kind.map(Container::from)),
+        }
+    }
+}
+
+impl Files {
+    /// What kind of picture to make. Whatever can be wrong with the new file is found here, before anything is read, so
+    /// that nobody waits in vain for all that comes through a pipe.
+    pub(crate) fn image(&self) -> Result<Image, Box<dyn Error>> {
+        Ok(match self.path()? {
+            Some(path) => Image::of_new(path)?,
+            None => Image::Png,
+        })
+    }
+
+    /// The name of the new file, unless it goes into a pipe, which has to be able to take it.
+    fn path(&self) -> Result<Option<&Path>, Box<dyn Error>> {
+        match &self.new {
+            Place::Path(path) => Ok(Some(path)),
             Place::Pipe if !self.plan && io::stdout().is_terminal() => Err(
                 "the new file would be shown in the terminal: pipe it on, or give it a name".into(),
             ),
             Place::Pipe if !self.plan && self.is_into_source() => {
                 Err("the new file would be written into the one that it is made of".into())
             }
-            Place::Pipe => Ok(self.kind.map(Container::from)),
+            Place::Pipe => Ok(None),
         }
     }
 

@@ -9,7 +9,7 @@ use std::time::Duration;
 use clap::{ArgGroup, Args};
 use media::{Caveat, Container, Kind, Selection, Source};
 
-use crate::files::Files;
+use crate::files::{As, Files};
 
 /// Copy a stretch of time into a new file
 ///
@@ -71,6 +71,9 @@ struct CopyFiles {
     #[command(flatten)]
     files: Files,
 
+    #[command(flatten)]
+    kind: As,
+
     /// Make an MP4 file of fragments, each at least this long, for players in web pages
     #[arg(long, value_name = "TIME", value_parser = parse_time)]
     fragments: Option<Duration>,
@@ -129,7 +132,7 @@ impl Extract {
 impl CopyFiles {
     /// Opens the source, once nothing is wrong with the rest.
     fn open(&self) -> Result<Job<'_>, Box<dyn Error>> {
-        let known = self.files.container()?;
+        let known = self.kind.container(&self.files)?;
         let known = known.map(|container| self.in_fragments(container));
         let known = known.transpose()?;
         let source = self.files.open()?;
@@ -184,7 +187,7 @@ impl Job<'_> {
 }
 
 /// Reads seconds, or minutes or hours before them with a colon after each.
-fn parse_time(text: &str) -> Result<Duration, &'static str> {
+pub(crate) fn parse_time(text: &str) -> Result<Duration, &'static str> {
     let is_number =
         |text: &str| !text.is_empty() && text.bytes().all(|digit| digit.is_ascii_digit());
     let number = |text: &str| text.parse::<u64>().ok().filter(|_| is_number(text));
