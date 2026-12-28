@@ -3,7 +3,7 @@
 use alloc::vec::Vec;
 use core::ops::{BitAnd, BitOr, Shl};
 
-use media_types::Packing;
+use media_types::{Packing, Pcm, Values};
 
 use crate::field::{Children, Field, Notes};
 use crate::layout::{Picture, Sound, SoundV1, SoundV2};
@@ -90,8 +90,48 @@ pub(crate) struct Shape {
     /// Whether they are uncompressed sound, stored an audio frame at a time.
     pub(crate) uncompressed: bool,
 
+    /// Whether the entry says that their values take other room than their bits need.
+    padded: bool,
+
+    /// What the values of `lpcm` are like, if the entry says so.
+    linear: Option<Linear>,
+
     /// What to use when the size of a sample is given as 1.
     one: One,
+}
+
+/// What `QuickTime` says of `lpcm`, in flags that Apple's Core Audio has too.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct Linear(u32);
+
+impl Linear {
+    const FLOAT: u32 = 0x1;
+
+    const BIG_ENDIAN: u32 = 0x2;
+
+    const SIGNED: u32 = 0x4;
+
+    /// All of one channel comes before the next.
+    const SPLIT: u32 = 0x20;
+
+    /// How many of the bits come after the point.
+    const FRACTION: u32 = 0x1F80;
+
+    /// Values of this many bits. `None` if they are not one after another, or not whole numbers either.
+    fn pcm(self, bits: u8) -> Option<Pcm> {
+        let has = |flag: u32| self.0.bitand(flag) != 0;
+        if has(Self::SPLIT.bitor(Self::FRACTION)) {
+            return None;
+        }
+        let values = if has(Self::FLOAT) {
+            Values::Float
+        } else if has(Self::SIGNED) {
+            Values::Signed
+        } else {
+            Values::Unsigned
+        };
+        Pcm::new(values, bits, has(Self::BIG_ENDIAN))
+    }
 }
 
 /// What it means that a sample's size is given as 1. `QuickTime` does that for sound whatever the size
@@ -276,6 +316,50 @@ impl Entry {
         bits.filter(|&bits| bits > 0)
     }
 
+    /// How the values of uncompressed sound are stored. `None` for any other codec and for µ-law and A-law, or if
+    /// the file does not say or it is a way that [`Pcm`] can't state.
+    #[must_use]
+    pub fn pcm(&self) -> Option<Pcm> {
+        if self.shape.padded {
+            return None;
+        }
+        let bits = u8::try_from(self.value_bits()?).ok()?;
+        let codec = self.original.unwrap_or(self.codec);
+        match &codec.0 {
+            // The two without a name are `raw ` or `twos`, whichever has such values.
+            b"raw " | b"NONE" | [0, 0, 0, 0] if bits == 8 => {
+                Pcm::new(Values::Unsigned, bits, false)
+            }
+            b"twos" | b"NONE" | [0, 0, 0, 0] => Pcm::new(Values::Signed, bits, true),
+            b"sowt" => Pcm::new(Values::Signed, bits, false),
+            b"in24" | b"in32" => Pcm::new(Values::Signed, bits, self.is_big_endian()?),
+            b"fl32" | b"fl64" => Pcm::new(Values::Float, bits, self.is_big_endian()?),
+            // Only `fpcm` has other sizes.
+            b"ipcm" if (16..=32).contains(&bits) => {
+                Pcm::new(Values::Signed, bits, self.is_pcmc_big_endian()?)
+            }
+            b"fpcm" => Pcm::new(Values::Float, bits, self.is_pcmc_big_endian()?),
+            b"lpcm" => self.shape.linear?.pcm(bits),
+            _ => None,
+        }
+    }
+
+    /// What `QuickTime`'s `enda` says of the order of bytes. Without one it is the usual order there.
+    fn is_big_endian(&self) -> Option<bool> {
+        match self.get(Code(*b"enda")) {
+            None | Some([0, 0, ..]) => Some(true),
+            Some([0, 1, ..]) => Some(false),
+            Some(_) => None,
+        }
+    }
+
+    /// The same of MP4's `pcmC`: after version and flags, the lowest bit of a byte. Another version may be laid out
+    /// in another way.
+    fn is_pcmc_big_endian(&self) -> Option<bool> {
+        let &[version, _, _, _, flags] = self.get(Code(*b"pcmC"))?.first_chunk()?;
+        (version == 0).then_some(flags.bitand(1) == 0)
+    }
+
     /// Reads the layout of a video track's entry. Returns where its atoms start.
     fn picture(&mut self, field: &Field<'_>) -> Result<Option<usize>, Error> {
         let common = field.after(Self::COMMON)?;
@@ -336,6 +420,7 @@ impl Entry {
                 if uncompressed {
                     unit = new_unit(more.samples_per_packet, more.bytes_per_packet);
                     padded = true;
+                    self.shape.linear = Some(Linear(more.format_flags));
                 }
                 // It counts from the start of the entry, so from before the size and code.
                 let header = self.atom.body.start - self.atom.at;
@@ -355,7 +440,8 @@ impl Entry {
                 (Some(unit), Some(plain)) => {
                     let needed = u64::from(unit.samples) * u64::from(plain.bytes);
                     let stated = u64::from(unit.bytes);
-                    let fits = stated == needed || padded && stated > needed;
+                    self.shape.padded = stated != needed;
+                    let fits = stated == needed || (padded && stated > needed);
                     fits.then_some(unit)
                 }
                 (unit, plain) => unit.or(plain),

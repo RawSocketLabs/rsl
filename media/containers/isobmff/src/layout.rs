@@ -196,8 +196,10 @@ pub(crate) struct SoundV2 {
     #[br(pad_after = 4u32.bytes())]
     pub(crate) channels: u32,
 
-    #[br(pad_after = 4u32.bytes())]
     pub(crate) bits: u32,
+
+    /// What values of `lpcm` are like.
+    pub(crate) format_flags: u32,
 
     pub(crate) bytes_per_packet: u32,
 

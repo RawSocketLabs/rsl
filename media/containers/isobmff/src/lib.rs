@@ -87,6 +87,7 @@
 //!
 //! There a sample is one audio frame of a few bytes. A packet has up to 1024 of them, as in ffmpeg. Old
 //! `QuickTime` files may say that they come in packets of some other length, which are then kept.
+//! [`Entry::pcm`] says how the values themselves are stored.
 //!
 //! # Limits
 //!
