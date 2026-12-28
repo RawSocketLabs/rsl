@@ -305,7 +305,8 @@ def optional_modules(args):
              "net/sched/sch_ingress", "net/sched/cls_bpf", "net/sched/cls_matchall", "net/sched/act_bpf",
              "net/psample/psample", "net/ipv4/esp4", "drivers/block/loop",
              "net/netfilter/nf_nat", "net/netfilter/nf_flow_table", "net/ipv4/tunnel4", "net/ipv6/tunnel6",
-             "net/ipv6/xfrm6_tunnel", "net/xfrm/xfrm_interface", "net/ipv4/ip_tunnel", "net/ipv4/udp_tunnel",
+             "net/ipv6/xfrm6_tunnel", "net/xfrm/xfrm_interface", "net/xfrm/xfrm_user",
+             "crypto/crypto_null", "crypto/authenc", "net/ipv4/ip_tunnel", "net/ipv4/udp_tunnel",
              "net/ipv6/ip6_udp_tunnel", "net/ipv4/fou", "net/ipv4/tcp_bbr", "net/ipv4/tcp_dctcp")
     # Fedora has these two in its package kernel-modules-internal.
     internal = ("drivers/ptp/ptp_mock", "drivers/net/netdevsim/netdevsim")
