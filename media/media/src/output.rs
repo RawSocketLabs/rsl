@@ -1,11 +1,12 @@
 //! What the bytes of a new file are, before it is written.
 
-use std::fs::File;
 use std::io::{self, Read, Seek, SeekFrom};
 use std::ops::Range;
 
 use media_isobmff::Plan as Mp4Plan;
 use media_matroska::Plan as MatroskaPlan;
+
+use crate::origin::Reading;
 
 /// A new file: some bytes of its own, and what to copy from the source between them.
 #[derive(Clone, Debug)]
@@ -65,7 +66,7 @@ impl Output {
     pub(crate) fn read(
         &self,
         range: &Range<u64>,
-        source: &mut File,
+        source: &mut Reading,
         out: &mut Vec<u8>,
     ) -> io::Result<()> {
         let first = self.pieces.partition_point(|piece| piece.at <= range.start);

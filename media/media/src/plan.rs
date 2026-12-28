@@ -1,7 +1,6 @@
 //! A new file, worked out and ready to be written.
 
 use std::collections::BTreeSet;
-use std::fs::File;
 use std::io::{self, BufReader, BufWriter, Read, Seek, SeekFrom, Write};
 use std::ops::Range;
 use std::path::{Path, PathBuf};
@@ -13,7 +12,8 @@ use media_types::Span;
 use tempfile::Builder;
 
 use crate::exact::Exact;
-use crate::input::{Input, Stamp};
+use crate::input::Input;
+use crate::origin::{Origin, Reading};
 use crate::output::Output;
 use crate::remux::{FromMp4, Remux, Remuxed};
 use crate::scan::Scan;
@@ -33,8 +33,7 @@ use crate::{
 pub struct Plan<To = PathBuf> {
     to: To,
 
-    pub(crate) from: PathBuf,
-    stamp: Option<Stamp>,
+    pub(crate) from: Origin,
 
     output: Output,
     result: Source,
@@ -266,7 +265,7 @@ impl Plan<Container> {
             }
             _ => Err(ErrorKind::OtherFormat(format)),
         };
-        plan.map_err(|kind| Error::new(Action::Copy, source.name(), kind))
+        plan.map_err(|kind| Error::new(Action::Copy, source.origin().name(), kind))
     }
 
     /// The same plan for a file at `path`, whatever its name ends in.
@@ -282,7 +281,6 @@ impl Plan<Container> {
         Ok(Plan {
             to,
             from: self.from,
-            stamp: self.stamp,
             output: self.output,
             result,
             tracks: self.tracks,
@@ -294,9 +292,33 @@ impl Plan<Container> {
         })
     }
 
+    /// Writes the new file to `out`, such as a pipe or a connection. It is written from its first byte to its last
+    /// without going back. To have it under a name, [`named`](Self::named) and [`run`](Plan::run) are better, as they
+    /// leave nothing behind if something fails.
+    ///
+    /// ```
+    /// # fn main() -> Result<(), Box<dyn std::error::Error>> {
+    /// # std::env::set_current_dir("tests/clips")?;
+    /// # let mut out = Vec::new();
+    /// use media::Container;
+    ///
+    /// let plan = media::open("talk.mp4")?.plan_as(Container::Matroska)?;
+    /// plan.write(&mut out)?;
+    /// # assert_eq!(out.len() as u64, plan.result().size());
+    /// # Ok(())
+    /// # }
+    /// ```
+    ///
+    /// # Errors
+    /// If the source was changed since it was opened, or something can't be read or written. `out` may have some
+    /// of the file by then. Whether the source was changed while this was reading it is only known at the end.
+    pub fn write(&self, out: impl Write) -> Result<(), Error> {
+        self.copy(out, self.result.origin().name())
+    }
+
     /// Opens an MP4 file again, and reads its `moov`.
-    fn moov(source: &Source, stored: &Mp4) -> Result<(File, Vec<u8>), ErrorKind> {
-        let mut file = source.reopen()?;
+    fn moov(source: &Source, stored: &Mp4) -> Result<(Reading, Vec<u8>), ErrorKind> {
+        let mut file = source.origin().open()?;
         let moov = stored.movie.atom.range();
         let mut bytes = Vec::new();
         file.seek(SeekFrom::Start(moov.start))?;
@@ -334,7 +356,7 @@ impl Plan<Container> {
         };
         let mut input = Input::new(file, source.size(), FromMp4::CHUNK);
         let made = from.run(&indices, selection.range, &mut input);
-        let file = source.reopen()?;
+        let file = source.origin().open()?;
         let mut made = made?;
         made.caveats.extend(Self::outside(stored));
         Self::of_remuxed(source, made, file, to)
@@ -400,7 +422,7 @@ impl Plan<Container> {
     ) -> Result<Self, ErrorKind> {
         let source = selection.source();
         let indices = selection.indices()?;
-        let open = || source.reopen();
+        let open = || source.origin().open();
         let input = Input::new(open()?, source.size(), Scan::CHUNK);
         let made =
             FromMatroska { source, stored }.run(&indices, selection.range, to.fragments(), input);
@@ -417,7 +439,7 @@ impl Plan<Container> {
     ) -> Result<Self, ErrorKind> {
         let source = selection.source();
         let tracks = selection.indices()?;
-        let open = || source.reopen();
+        let open = || source.origin().open();
         let made = Remux::run(source, stored, tracks, selection.range, kind, open()?);
         // If the source was changed meanwhile, that explains whatever went wrong.
         let file = open()?;
@@ -427,7 +449,7 @@ impl Plan<Container> {
     fn of_remuxed(
         source: &Source,
         made: Remuxed,
-        file: File,
+        file: Reading,
         to: Container,
     ) -> Result<Self, ErrorKind> {
         let Remuxed {
@@ -438,11 +460,10 @@ impl Plan<Container> {
             hidden,
             caveats,
         } = made;
-        let result = Source::read(None, Input::planned(&output, file)?, None)?;
+        let result = Source::read(Origin::Planned(None), Input::planned(&output, file)?)?;
         Ok(Self {
             to,
-            from: source.name().into(),
-            stamp: source.stamp(),
+            from: source.origin().clone(),
             output,
             result,
             tracks,
@@ -518,50 +539,14 @@ impl<To> Plan<To> {
     pub fn caveats(&self) -> &[Caveat] {
         &self.caveats
     }
-}
 
-impl Plan {
-    /// The same as [`Plan::new`], for a file whose name says what it is to be.
-    pub(crate) fn at(selection: &Selection<'_>, to: &Path) -> Result<Self, Error> {
-        let refuse = |kind: ErrorKind| Error::new(Action::Write, to, kind);
-        let container = Container::of_name(to).ok_or(ErrorKind::UnknownName);
-        let container = container.map_err(refuse)?;
-        Self::check_free(to).map_err(refuse)?;
-        Plan::new(selection, container)?.named(to)
-    }
-
-    /// Whether nothing is at `to`, not even a link that leads nowhere.
-    fn check_free(to: &Path) -> Result<(), ErrorKind> {
-        match to.symlink_metadata() {
-            Ok(_) => Err(ErrorKind::Exists),
-            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
-            Err(error) => Err(error.into()),
-        }
-    }
-
-    /// Writes the new file. It appears under its name only once it is complete. Until then it is a hidden file
-    /// next to that, which is removed if anything fails, but not if the program is killed.
-    ///
-    /// # Errors
-    /// If there is a file of that name by now, the source was changed since it was opened, or something can't
-    /// be read or written. It can be run again then.
-    pub fn run(&self) -> Result<(), Error> {
-        let to = &self.to;
+    /// Writes the whole file to `out`, which errors call `to`.
+    fn copy(&self, out: impl Write, to: &Path) -> Result<(), Error> {
         let writing = |error: io::Error| Error::new(Action::Write, to, error);
-        let reading = |kind: ErrorKind| Error::new(Action::Copy, &self.from, kind);
-        Self::check_free(to).map_err(|kind| Error::new(Action::Write, to, kind))?;
-        let source = Source::reopen_at(&self.from, self.stamp).map_err(reading)?;
-
-        let folder = to.parent().filter(|folder| !folder.as_os_str().is_empty());
-        let mut builder = Builder::new();
-        Self::let_others_read(&mut builder);
-        let folder = folder.unwrap_or(Path::new("."));
-        folder.metadata().map_err(writing)?;
-        // The error also names the temporary file, which would puzzle people.
-        let new = builder.tempfile_in(folder);
-        let new = new.map_err(|error| writing(error.kind().into()))?;
-        let mut out = BufWriter::with_capacity(BUFFER, new.as_file());
-        let mut pieces = BufReader::new(&source);
+        let reading = |kind: ErrorKind| Error::new(Action::Copy, self.from.name(), kind);
+        let source = self.from.open().map_err(reading)?;
+        let mut out = BufWriter::with_capacity(BUFFER, out);
+        let mut pieces = BufReader::new(source);
         let mut buffer = vec![0; BUFFER];
         let mut at = 0;
         for (new, piece) in self.output.parts() {
@@ -589,11 +574,46 @@ impl Plan {
             }
         }
         out.flush().map_err(writing)?;
-        drop(out);
-        let stamp = Stamp::of(&source).map_err(|error| reading(error.into()))?;
-        if Some(stamp) != self.stamp {
-            return Err(reading(ErrorKind::Changed));
+        self.from.check(pieces.get_ref()).map_err(reading)
+    }
+}
+
+impl Plan {
+    /// The same as [`Plan::new`], for a file whose name says what it is to be.
+    pub(crate) fn at(selection: &Selection<'_>, to: &Path) -> Result<Self, Error> {
+        let container = Container::of_new(to)?;
+        Plan::new(selection, container)?.named(to)
+    }
+
+    /// Whether nothing is at `to`, not even a link that leads nowhere.
+    pub(crate) fn check_free(to: &Path) -> Result<(), ErrorKind> {
+        match to.symlink_metadata() {
+            Ok(_) => Err(ErrorKind::Exists),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
+            Err(error) => Err(error.into()),
         }
+    }
+
+    /// Writes the new file. It appears under its name only once it is complete. Until then it is a hidden file
+    /// next to that, which is removed if anything fails, but not if the program is killed.
+    ///
+    /// # Errors
+    /// If there is a file of that name by now, the source was changed since it was opened, or something can't
+    /// be read or written. It can be run again then.
+    pub fn run(&self) -> Result<(), Error> {
+        let to = &self.to;
+        let writing = |error: io::Error| Error::new(Action::Write, to, error);
+        Self::check_free(to).map_err(|kind| Error::new(Action::Write, to, kind))?;
+
+        let folder = to.parent().filter(|folder| !folder.as_os_str().is_empty());
+        let mut builder = Builder::new();
+        Self::let_others_read(&mut builder);
+        let folder = folder.unwrap_or(Path::new("."));
+        folder.metadata().map_err(writing)?;
+        // The error also names the temporary file, which would puzzle people.
+        let new = builder.tempfile_in(folder);
+        let new = new.map_err(|error| writing(error.kind().into()))?;
+        self.copy(new.as_file(), to)?;
         match new.persist_noclobber(to) {
             Ok(_) => Ok(()),
             Err(failed) if failed.error.kind() == io::ErrorKind::AlreadyExists => {

@@ -1,7 +1,6 @@
 //! Which blocks of a Matroska file go into a new one, and what else does.
 
 use std::collections::BTreeSet;
-use std::fs::File;
 use std::ops::Range;
 use std::time::Duration;
 
@@ -9,6 +8,7 @@ use media_matroska::{Block, DocType, Element, Entry, Event, Gone, Id, Index, Pre
 
 use crate::input::Input;
 use crate::note::{Note, Notes};
+use crate::origin::Reading;
 use crate::output::Output;
 use crate::scan::Scan;
 use crate::{Caveat, ErrorKind, Hidden, Matroska, Source};
@@ -101,13 +101,13 @@ impl<'a> Remux<'a> {
         mut tracks: Vec<u32>,
         range: Option<(Duration, Option<Duration>)>,
         kind: Option<DocType>,
-        file: File,
+        file: Reading,
     ) -> Result<Remuxed, ErrorKind> {
         let input = |file| Input::new(file, source.size(), Scan::CHUNK);
         let cut = match range {
             Some(range) => {
                 let mut survey = Survey::new(stored, source.tracks());
-                let mut scan = Scan::new(input(file.try_clone()?));
+                let mut scan = Scan::new(input(file.again()?));
                 while let Some(event) = scan.next()? {
                     if let Event::Block(block) = event {
                         survey.add(&block)?;

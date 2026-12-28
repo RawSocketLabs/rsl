@@ -25,7 +25,11 @@ impl Source {
     /// One line about the whole file.
     fn write_summary(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         let format = self.format();
-        write!(f, "{}  {format}", Plain(&self.name().to_string_lossy()))?;
+        write!(
+            f,
+            "{}  {format}",
+            Plain(&self.origin().name().to_string_lossy())
+        )?;
         let (Format::Mp4 { fragmented } | Format::QuickTime { fragmented }) = format else {
             return self.write_size(f);
         };
@@ -187,7 +191,7 @@ impl<To> Plan<To> {
             }
             f.write_str(" of ")?;
         }
-        write!(f, "{}", Plain(&self.from.to_string_lossy()))?;
+        write!(f, "{}", Plain(&self.from.name().to_string_lossy()))?;
         if let Some(range) = self.range() {
             let end = if self.to_end { "its end at " } else { "" };
             write!(f, " from {} to {end}{}", Time(range.start), Time(range.end))?;

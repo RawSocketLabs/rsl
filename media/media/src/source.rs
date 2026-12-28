@@ -1,11 +1,14 @@
 //! An open file.
 
-use std::fs::File;
+use std::io::Read;
 use std::path::{Path, PathBuf};
-use std::{fmt, io};
+use std::{env, fmt};
 
-use crate::input::{Input, Stamp};
+use media_isobmff::Reader;
+
+use crate::input::Input;
 use crate::note::Notes;
+use crate::origin::{Origin, Spool};
 use crate::{Action, Coverage, Error, ErrorKind, Length, Matroska, Mp4, Note, Track};
 
 /// How every Matroska file starts: the ID of its EBML header.
@@ -21,24 +24,74 @@ const EBML: [u8; 4] = [0x1A, 0x45, 0xDF, 0xA3];
 /// it opens, and [`Source::notes`] and [`Source::coverage`] say what is wrong.
 pub fn open(path: impl AsRef<Path>) -> Result<Source, Error> {
     let path = path.as_ref();
-    let opened = Input::open(path);
-    let source = opened.and_then(|(input, stamp)| Source::read(Some(path), input, Some(stamp)));
+    let source = Origin::of_path(path)
+        .and_then(|(origin, file, len)| Source::read(origin, Input::start(file, len)?));
     source.map_err(|kind| Error::new(Action::Open, path, kind))
 }
 
-/// A file that was opened with [`open`].
+/// Finds out what is in a file that comes through a pipe.
+///
+/// ```no_run
+/// # fn main() -> Result<(), Box<dyn std::error::Error>> {
+/// let source = media::spool(std::io::stdin().lock())?;
+/// source.plan("copy.mkv")?.run()?;
+/// # Ok(())
+/// # }
+/// ```
+///
+/// All of it is stored first, because most files can only be understood, and none can be cut, without reading
+/// some places twice. So this returns once the pipe has ended, and takes as much space on the disk as came
+/// through it. A new file made of it needs its own space besides. Something that starts like none of the files that
+/// this crate reads is refused right away. The copy has no name and is gone once the [`Source`] and all [`Plan`](crate::Plan)s
+/// made of it are, even if the program is killed.
+///
+/// It is stored where the environment variable `TMPDIR` says, or else in `/var/tmp`, because `/tmp` is often kept in
+/// memory. On Windows it is the folder for temporary files. [`spool_in`] takes a folder instead.
+///
+/// A program that fails halfway ends its pipe just as one that is done does. The file is then damaged at its end,
+/// which [`Source::coverage`], [`Source::notes`] and [`Caveat::Damaged`](crate::Caveat::Damaged) say. Only a file with
+/// fragments, or a live recording in Matroska, that ends right after a fragment or a cluster looks whole.
+///
+/// # Errors
+/// As for [`open`], or if it can't be stored, which is [`Action::Store`] with the folder as its path.
+pub fn spool(reader: impl Read) -> Result<Source, Error> {
+    let asked = env::var_os("TMPDIR").filter(|folder| !folder.is_empty());
+    let usual = Path::new("/var/tmp");
+    let folder = if cfg!(unix) && asked.is_none() && usual.is_dir() {
+        usual.into()
+    } else {
+        env::temp_dir()
+    };
+    spool_in(reader, folder)
+}
+
+/// The same as [`spool`], with the copy in this folder. If a new file is made in the same one, that has to have the
+/// space for both at once.
+///
+/// # Errors
+/// As for [`spool`].
+pub fn spool_in(mut reader: impl Read, folder: impl AsRef<Path>) -> Result<Source, Error> {
+    let refused = |kind| Error::new(Action::Open, Path::new(Origin::PIPED), kind);
+    let mut start = Vec::new();
+    let read = reader.by_ref().take(Source::START).read_to_end(&mut start);
+    read.map_err(|error| refused(error.into()))?;
+    if !Source::may_start_with(&start) {
+        return Err(refused(ErrorKind::UnknownFormat));
+    }
+    let (spool, len) = Spool::fill(start.chain(reader), folder.as_ref())?;
+    let input = Input::start(spool.read(), len);
+    let source = input.and_then(|input| Source::read(Origin::Spool(spool), input));
+    source.map_err(refused)
+}
+
+/// A file that was opened with [`open`], or came through a pipe with [`spool`].
 ///
 /// `Display` gives what a person wants to know about it: a line for the file, one for each track, and
 /// what was noted.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Source {
-    /// `None` if it is only planned and has no name yet.
-    path: Option<PathBuf>,
+    origin: Origin,
     size: u64,
-
-    /// `None` if it is only planned.
-    stamp: Option<Stamp>,
-
     length: Option<Length>,
     tracks: Vec<Track>,
     notes: Vec<Note>,
@@ -95,11 +148,15 @@ impl Source {
     /// Bytes that an MP4 file needs for the name of its first atom.
     const SMALLEST: u64 = 8;
 
-    pub(crate) fn read(
-        path: Option<&Path>,
-        mut input: Input<'_>,
-        stamp: Option<Stamp>,
-    ) -> Result<Self, ErrorKind> {
+    /// Bytes that tell what a file is not.
+    const START: u64 = 16;
+
+    /// Whether there can be a file that starts with these bytes, which may be fewer than it takes to know.
+    fn may_start_with(start: &[u8]) -> bool {
+        start.starts_with(&EBML) || Reader::new().read(0, start).is_ok()
+    }
+
+    pub(crate) fn read(origin: Origin, mut input: Input<'_>) -> Result<Self, ErrorKind> {
         let mut notes = Notes::default();
         let (stored, coverage) = if input.bytes.starts_with(&EBML) {
             let (stored, coverage) = Matroska::read(&mut input, &mut notes)?;
@@ -119,9 +176,8 @@ impl Source {
             Stored::Matroska(stored) => stored.length(),
         };
         Ok(Self {
-            path: path.map(Into::into),
+            origin,
             size: input.len,
-            stamp,
             length,
             tracks,
             notes: notes.finish(),
@@ -130,48 +186,26 @@ impl Source {
         })
     }
 
-    /// Opens the file again, if it is still the one that was read.
-    pub(crate) fn reopen(&self) -> Result<File, ErrorKind> {
-        // One that is only planned may have no name.
-        let path = self.path.as_ref();
-        let path = path.ok_or(io::Error::from(io::ErrorKind::NotFound))?;
-        Self::reopen_at(path, self.stamp)
-    }
-
-    /// The same, given its path and what it was like then.
-    pub(crate) fn reopen_at(path: &Path, stamp: Option<Stamp>) -> Result<File, ErrorKind> {
-        let file = File::open(path)?;
-        if Some(Stamp::of(&file)?) == stamp {
-            Ok(file)
-        } else {
-            Err(ErrorKind::Changed)
-        }
-    }
-
     /// Whether anything that it should hold can't be read.
     pub(crate) fn is_damaged(&self) -> bool {
         let is_damage = |note: &Note| matches!(note, Note::Damaged(_));
         matches!(self.coverage, Coverage::Stopped(_)) || self.notes.iter().any(is_damage)
     }
 
-    pub(crate) const fn stamp(&self) -> Option<Stamp> {
-        self.stamp
+    pub(crate) const fn origin(&self) -> &Origin {
+        &self.origin
     }
 
-    /// The path it was opened by. For [`Plan::result`](crate::Plan::result), the one it is to have, if that was
-    /// said.
+    /// The path it was opened by. `None` if it came through a pipe. For [`Plan::result`](crate::Plan::result), the
+    /// one it is to have, if that was said.
     #[must_use]
     pub fn path(&self) -> Option<&Path> {
-        self.path.as_deref()
+        self.origin.path()
     }
 
-    /// Its path, or what to call it without one.
-    pub(crate) fn name(&self) -> &Path {
-        self.path().unwrap_or(Path::new("new file"))
-    }
-
+    /// Says where a file that is only planned is to be.
     pub(crate) fn set_path(&mut self, path: PathBuf) {
-        self.path = Some(path);
+        self.origin = Origin::Planned(Some(path));
     }
 
     /// Its size in bytes.

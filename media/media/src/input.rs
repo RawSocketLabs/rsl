@@ -1,12 +1,10 @@
 //! A file and the part of it that is in memory.
 
-use std::fs::{self, File};
 use std::io::{self, Read, Seek, SeekFrom};
 use std::ops::Range;
-use std::path::Path;
-use std::time::SystemTime;
 
 use crate::ErrorKind;
+use crate::origin::Reading;
 use crate::output::Output;
 
 /// Bytes to read at once to open a file. More than a header needs, so that most need no read of their own.
@@ -14,7 +12,7 @@ const CHUNK: u64 = 16 << 10;
 
 /// The file that a container's reader is given bytes of.
 pub(crate) struct Input<'a> {
-    file: File,
+    file: Reading,
 
     /// The file to read if it is not written yet. `file` is then the source of what it copies.
     planned: Option<&'a Output>,
@@ -32,45 +30,19 @@ pub(crate) struct Input<'a> {
     pub(crate) bytes: Vec<u8>,
 }
 
-/// What tells whether a file is still the same one.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) struct Stamp {
-    pub(crate) len: u64,
-
-    /// `None` on systems that do not know.
-    modified: Option<SystemTime>,
-}
-
-impl Stamp {
-    pub(crate) fn of(file: &File) -> io::Result<Self> {
-        let metadata = file.metadata()?;
-        Ok(Self {
-            len: metadata.len(),
-            modified: metadata.modified().ok(),
-        })
-    }
-}
-
 impl<'a> Input<'a> {
-    /// Opens a file and reads its start.
-    pub(crate) fn open(path: &Path) -> Result<(Self, Stamp), ErrorKind> {
-        // Asked first, because opening a pipe waits until something writes to it.
-        if !fs::metadata(path)?.is_file() {
-            return Err(ErrorKind::NotAFile);
-        }
-        let file = File::open(path)?;
-        let stamp = Stamp::of(&file)?;
-        let len = stamp.len;
+    /// Reads the start of a file of `len` bytes.
+    pub(crate) fn start(file: Reading, len: u64) -> Result<Self, ErrorKind> {
         if len == 0 {
             return Err(ErrorKind::Empty);
         }
         let mut input = Self::new(file, len, CHUNK);
         input.fetch(0..len.min(CHUNK))?;
-        Ok((input, stamp))
+        Ok(input)
     }
 
     /// A file of `len` bytes, of which none is in memory yet.
-    pub(crate) const fn new(file: File, len: u64, chunk: u64) -> Self {
+    pub(crate) const fn new(file: Reading, len: u64, chunk: u64) -> Self {
         Self {
             file,
             planned: None,
@@ -82,7 +54,7 @@ impl<'a> Input<'a> {
     }
 
     /// Reads the start of a file that is not written yet, given the source of what it copies.
-    pub(crate) fn planned(output: &'a Output, source: File) -> io::Result<Self> {
+    pub(crate) fn planned(output: &'a Output, source: Reading) -> io::Result<Self> {
         let mut input = Self {
             planned: Some(output),
             ..Self::new(source, output.len, CHUNK)

@@ -18,7 +18,8 @@ pub struct Error {
     /// What can't be done.
     pub action: Action,
 
-    /// The file.
+    /// The file. For [`Action::Store`] it is the folder. What has no path is called `piped input` if it is a source,
+    /// and `new file` if not.
     pub path: PathBuf,
 
     /// What is wrong.
@@ -43,6 +44,9 @@ pub enum Action {
     /// Finding out what is in it.
     Open,
 
+    /// Keeping a copy of what came through a pipe in this folder.
+    Store,
+
     /// Taking something of it for a new file.
     Copy,
 
@@ -54,6 +58,7 @@ impl fmt::Display for Action {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.pad(match self {
             Self::Open => "open",
+            Self::Store => "store piped input in",
             Self::Copy => "copy from",
             Self::Write => "write",
         })
@@ -68,7 +73,7 @@ pub enum ErrorKind {
     #[error(transparent)]
     Io(#[from] io::Error),
 
-    /// It is a folder, a pipe or a device.
+    /// It is a folder, a pipe or a device. For what comes through a pipe there is [`spool`](crate::spool).
     #[error("it is not a regular file")]
     NotAFile,
 

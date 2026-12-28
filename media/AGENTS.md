@@ -32,7 +32,8 @@ and MP4, describes files of either, and makes new files from parts of them.
   file it would become (`remux/from_mp4.rs`), and the other way round (`splice/from_matroska.rs`). A new MP4 file
   with fragments goes through `Splice`, which asks the `Survey` which pictures to take
   (`splice/in_fragments.rs`). A `Plan` holds the outcome, prints it and carries it out. `Plan<Container>` is one
-  whose file has no name yet, so it can't be run.
+  whose file has no name yet, so it can't be run, but it can be written to a pipe. What comes from one is stored
+  first (`origin.rs`), and is then read as any file is.
 - `cli/` (`media-cli`) — the program `rmedia`, a thin layer over `media`. `rmedia inspect` prints a
   `Source`, or JSON from types of its own in `report.rs`. `cut`, `extract` and `remux` print a `Plan` and run
   it. Its README documents every field, and a test holds the examples there to what is printed.
@@ -69,6 +70,8 @@ and MP4, describes files of either, and makes new files from parts of them.
   did.
 - **No file is ever replaced.** A new one appears under its name once it is complete, and only if the source
   is still the file that was opened.
+- **A new file is worked out before its first byte is written**, and is written in order. So any `Plan` can go
+  to a pipe, and nothing appears if planning fails.
 - **Text from a file is untrusted.** `Display` escapes what could control a terminal and shortens the rest.
 - MSRV is 1.100, as for `xml`.
 - Codecs are written here from their specifications. Other decoders are used only to check them.

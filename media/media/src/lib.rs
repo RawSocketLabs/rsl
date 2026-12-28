@@ -59,7 +59,8 @@
 //! [`Source::only`] and [`Source::keep`] take some of the tracks, and [`Source::plan`] alone copies everything.
 //!
 //! The name of the new file says what it is to be. [`Source::plan_as`] takes a [`Container`] instead, which can
-//! also ask for fragments, for players in web pages.
+//! also ask for fragments, for players in web pages. Such a plan can also be written to anything else than a file:
+//! see [`Plan::write`].
 //!
 //! # Three levels of detail
 //!
@@ -73,7 +74,7 @@
 //!
 //! # Limits
 //!
-//! - It reads files, not pipes.
+//! - What comes through a pipe is stored in full before it is read: see [`spool`].
 //! - MP4, Matroska and `WebM` files can become one another, except that a Matroska file can't become a `WebM`
 //!   one yet. A `QuickTime` file can become a Matroska one. Nothing else can become a `QuickTime` file. Only a new
 //!   MP4 file can have fragments.
@@ -95,6 +96,7 @@ mod look;
 mod matroska;
 mod mp4;
 mod note;
+mod origin;
 mod output;
 mod plan;
 mod remux;
@@ -118,5 +120,5 @@ pub use note::{Coverage, Fault, Note};
 pub use plan::{Caveat, Hidden, Plan};
 pub use selection::Selection;
 pub use show::Plain;
-pub use source::{Format, Source, Stored, open};
+pub use source::{Format, Source, Stored, open, spool, spool_in};
 pub use track::{FrameRate, Kind, Length, Moment, Picture, Setup, Sound, Track};

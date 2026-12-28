@@ -4,6 +4,8 @@ use std::ffi::OsStr;
 use std::path::Path;
 use std::time::Duration;
 
+use crate::{Action, Error, ErrorKind, Format, Plan};
+
 /// What a new file is to be.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 #[non_exhaustive]
@@ -49,11 +51,37 @@ impl Container {
         })
     }
 
+    /// The same for a file that is to be made, if there is none of that name yet.
+    ///
+    /// [`Source::plan`](crate::Source::plan) asks this first. To know it before a source is opened is good where
+    /// that takes long, as with [`spool`](crate::spool).
+    ///
+    /// # Errors
+    /// If there is a file already, or the name does not say what it is to be.
+    pub fn of_new(path: impl AsRef<Path>) -> Result<Self, Error> {
+        let path = path.as_ref();
+        let container = Self::of_name(path).ok_or(ErrorKind::UnknownName);
+        let container = container.and_then(|to| Plan::check_free(path).map(|()| to));
+        container.map_err(|kind| Error::new(Action::Write, path, kind))
+    }
+
     /// How long the fragments of a new file are to be, if it is to have any.
     pub(crate) const fn fragments(self) -> Option<Duration> {
         match self {
             Self::Mp4 { fragments } => fragments,
             _ => None,
+        }
+    }
+}
+
+impl From<Format> for Container {
+    /// The same kind of file, without fragments.
+    fn from(format: Format) -> Self {
+        match format {
+            Format::Mp4 { .. } => Self::Mp4 { fragments: None },
+            Format::QuickTime { .. } => Self::QuickTime,
+            Format::Matroska => Self::Matroska,
+            Format::WebM => Self::WebM,
         }
     }
 }

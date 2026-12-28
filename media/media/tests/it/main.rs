@@ -10,6 +10,7 @@ mod damage;
 mod describe;
 mod in_fragments;
 mod movie;
+mod pipe;
 mod plan;
 mod ranges;
 mod remux;
