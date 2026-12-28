@@ -1,6 +1,6 @@
 //! What comes before the frames.
 
-use media_flac::{BlockKind, ChannelMask, ErrorKind, Setup, StreamInfo};
+use media_flac::{BlockKind, ChannelMask, ErrorKind, MetadataBlock, Setup, StreamInfo};
 
 /// A stream of 44.1 kHz with two channels of 16 bits, as in appendix D.1.
 const INFO: [u8; 34] = [
@@ -137,4 +137,46 @@ fn comments_that_end_too_early_are_short() {
     // Four billion fields, of which there is none.
     let read = ChannelMask::read(b"\0\0\0\0\xFF\xFF\xFF\xFF");
     assert_eq!(read, Err(ErrorKind::Short));
+}
+
+/// Goes from header to header without looking at what is between.
+#[test]
+fn blocks_are_found_without_their_content() {
+    let file = setup(&[(0, &INFO), (6, &[7; 300]), (0x84, b"xy")]);
+    let mut at = Setup::MARKER.len();
+    let mut found = Vec::new();
+    loop {
+        let header = *file[at..].first_chunk().unwrap();
+        let (block, is_last) = MetadataBlock::read(header, at).unwrap();
+        at = block.at + block.size;
+        found.push(block);
+        if is_last {
+            break;
+        }
+    }
+    assert_eq!(at, file.len());
+    assert_eq!(found[0].kind, BlockKind::StreamInfo);
+    assert_eq!(found[1..], Setup::read(&file).unwrap().blocks);
+}
+
+/// Table 16, with the bits of table 8. Front left, right and center, LFE, back left and right, back center, side
+/// left and right are bits 0 to 5 and 8 to 10.
+#[test]
+fn every_number_of_channels_has_usual_speakers() {
+    let speakers: [&[u32]; 8] = [
+        &[2],
+        &[0, 1],
+        &[0, 1, 2],
+        &[0, 1, 4, 5],
+        &[0, 1, 2, 9, 10],
+        &[0, 1, 2, 3, 9, 10],
+        &[0, 1, 2, 3, 8, 9, 10],
+        &[0, 1, 2, 3, 4, 5, 9, 10],
+    ];
+    for (channels, bits) in (1..).zip(speakers) {
+        let mask = bits.iter().map(|bit| 1 << bit).sum();
+        assert_eq!(ChannelMask::usual(channels), Some(ChannelMask(mask)));
+    }
+    assert_eq!(ChannelMask::usual(0), None);
+    assert_eq!(ChannelMask::usual(9), None);
 }

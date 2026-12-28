@@ -155,8 +155,22 @@ impl Setup {
 }
 
 impl MetadataBlock {
-    /// Reads the header at `at`, and whether this is the last block.
-    fn read([first, size @ ..]: [u8; 4], at: usize) -> Result<(Self, bool), ErrorKind> {
+    /// The size in bytes of the header of a block.
+    pub const HEADER_SIZE: usize = 4;
+
+    /// Reads the header of a block, which starts at `at`, and says whether it is the last one.
+    ///
+    /// The first header comes right after [`Setup::MARKER`], and each of the others after the content of
+    /// the block before. That is how to go past large pictures without loading them, which
+    /// [`Setup::read`] can't.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorKind::Value`] if it is of the one kind that no block may ever have.
+    pub fn read(
+        [first, size @ ..]: [u8; Self::HEADER_SIZE],
+        at: usize,
+    ) -> Result<(Self, bool), ErrorKind> {
         let kind = match first.bitand(0x7F) {
             0 => BlockKind::StreamInfo,
             1 => BlockKind::Padding,
@@ -170,7 +184,7 @@ impl MetadataBlock {
         };
         let block = Self {
             kind,
-            at: at + 4,
+            at: at + Self::HEADER_SIZE,
             size: number(&size) as usize,
         };
         Ok((block, first.bitand(0x80) != 0))
@@ -239,6 +253,26 @@ impl StreamInfo {
 impl ChannelMask {
     /// The name of the tag, in any case.
     const NAME: &[u8] = b"WAVEFORMATEXTENSIBLE_CHANNEL_MASK";
+
+    /// The speakers that this many channels are for if no tag says otherwise (section 9.1.3). `None` unless
+    /// it is 1 to 8.
+    ///
+    /// For 5 and 6 channels, FLAC leaves open whether the last two are for speakers at the sides or behind.
+    /// Here they are at the sides, as in ffmpeg.
+    #[must_use]
+    pub const fn usual(channels: u8) -> Option<Self> {
+        Some(Self(match channels {
+            1 => 0x4,
+            2 => 0x3,
+            3 => 0x7,
+            4 => 0x33,
+            5 => 0x607,
+            6 => 0x60F,
+            7 => 0x70F,
+            8 => 0x63F,
+            _ => return None,
+        }))
+    }
 
     /// Looks for it in the content of a [`BlockKind::Comment`]. If it is there twice, the first
     /// counts.
