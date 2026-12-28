@@ -43,9 +43,9 @@ impl Elements {
     }
 
     /// Bytes that an element with contents of `len` bytes takes.
-    pub(crate) fn len_of(id: Id, len: usize) -> usize {
-        let id = 4 - id.get().leading_zeros() as usize / 8;
-        id + Vint::shortest(len as u64).width + len
+    pub(crate) fn len_of(id: Id, len: u64) -> u64 {
+        let id = 4 - u64::from(id.get().leading_zeros() / 8);
+        id + Vint::shortest(len).width as u64 + len
     }
 
     pub(crate) const fn len(&self) -> usize {
@@ -56,14 +56,18 @@ impl Elements {
         &self.0
     }
 
+    pub(crate) fn clear(&mut self) {
+        self.0.clear();
+    }
+
     pub(crate) fn into_bytes(self) -> Vec<u8> {
         self.0
     }
 
     /// The ID and size of an element whose contents, `len` bytes, are written next.
-    pub(crate) fn head(&mut self, id: Id, len: usize) {
+    pub(crate) fn head(&mut self, id: Id, len: u64) {
         self.id(id);
-        self.vint(Vint::shortest(len as u64));
+        self.vint(Vint::shortest(len));
     }
 
     /// The ID of an element whose size, left open for now, always takes [`Vint::MAX`] bytes.
@@ -88,7 +92,7 @@ impl Elements {
     }
 
     pub(crate) fn binary(&mut self, id: Id, contents: &[u8]) {
-        self.head(id, contents.len());
+        self.head(id, contents.len() as u64);
         self.raw(contents);
     }
 
@@ -97,6 +101,15 @@ impl Elements {
     pub(crate) fn uint(&mut self, id: Id, value: u64) {
         let bytes = value.to_be_bytes();
         let unused = value.leading_zeros() as usize / 8;
+        self.binary(id, &bytes[unused.min(7)..]);
+    }
+
+    /// A signed integer in as few bytes as hold it, and at least one.
+    pub(crate) fn int(&mut self, id: Id, value: i64) {
+        let bytes = value.to_be_bytes();
+        // The first bit that is kept has to be the sign.
+        let magnitude = if value < 0 { !value } else { value };
+        let unused = (magnitude.leading_zeros() as usize - 1) / 8;
         self.binary(id, &bytes[unused.min(7)..]);
     }
 
@@ -179,5 +192,22 @@ mod tests {
         assert_eq!(written(0xFF), [0xE7, 0x81, 0xFF]);
         assert_eq!(written(0x100), [0xE7, 0x82, 1, 0]);
         assert_eq!(written(u64::MAX).len(), 10);
+    }
+
+    #[test]
+    fn signed_integers_keep_their_sign() {
+        for (value, expected) in [
+            (0, &[0xE7, 0x81, 0][..]),
+            (-1, &[0xE7, 0x81, 0xFF]),
+            (127, &[0xE7, 0x81, 0x7F]),
+            (128, &[0xE7, 0x82, 0, 0x80]),
+            (-128, &[0xE7, 0x81, 0x80]),
+            (-129, &[0xE7, 0x82, 0xFF, 0x7F]),
+            (i64::MIN, &[0xE7, 0x88, 0x80, 0, 0, 0, 0, 0, 0, 0]),
+        ] {
+            let mut out = Elements::new();
+            out.int(Id::TIMESTAMP, value);
+            assert_eq!(out.as_slice(), expected, "{value}");
+        }
     }
 }

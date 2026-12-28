@@ -725,6 +725,7 @@ impl Reader {
             other,
             frame: track.frame,
             frames: head.frames,
+            stored: head.stored,
             scale,
         };
         let last = block.frames.len() - 1;

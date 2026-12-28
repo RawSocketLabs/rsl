@@ -46,6 +46,9 @@ pub struct Block {
     /// Where its frames are.
     pub(crate) frames: Frames,
 
+    /// Everything in it after its track number and time: flags, lacing and frames.
+    pub(crate) stored: Range<u64>,
+
     /// Duration of one frame, from the track.
     pub(crate) frame: Option<u64>,
 
@@ -101,6 +104,9 @@ pub(crate) struct Head {
     flags: u8,
 
     pub(crate) frames: Frames,
+
+    /// From the flag byte to the end.
+    pub(crate) stored: Range<u64>,
 }
 
 impl Head {
@@ -127,6 +133,7 @@ impl Head {
             time: i16::from_be_bytes([high, low]),
             flags,
             frames,
+            stored: start - 1..body.end,
         })
     }
 

@@ -1,0 +1,152 @@
+//! What a new file says before its blocks: about itself, and of each track.
+
+use alloc::string::String;
+use alloc::vec::Vec;
+
+use crate::ebml::{Field, Id, Notes};
+use crate::encode::Elements;
+use crate::info::{Header, Info};
+use crate::track::{Kind, Track};
+use crate::{Reader, WriteError};
+
+/// What a new file says about itself as a whole.
+#[derive(Clone, Debug)]
+pub struct Preface {
+    doc_type: String,
+
+    /// Matroska version it is written to.
+    version: u64,
+
+    /// Oldest Matroska version whose readers can play it.
+    read_version: u64,
+
+    /// Nanoseconds in one Segment Tick.
+    pub(crate) scale: u32,
+
+    /// Children of the EBML header besides the ones above.
+    header: Elements,
+
+    /// Children of Info, except for its Duration.
+    pub(crate) info: Elements,
+}
+
+impl Preface {
+    /// The oldest version that has `SimpleBlock`.
+    const OLDEST: u64 = 2;
+
+    /// This crate, as `MuxingApp` names it.
+    const LIBRARY: &str = concat!(env!("CARGO_PKG_NAME"), " ", env!("CARGO_PKG_VERSION"));
+
+    /// The same as another file's, given the bytes of its EBML header and Info elements.
+    ///
+    /// Everything in them is kept as it is, the `SegmentUUID` and links to other files included,
+    /// with these exceptions: checksums and filler are left out, the versions are raised to what
+    /// this crate writes, the duration is worked out anew, `MuxingApp` names this crate, and
+    /// `WritingApp` is `program`, the name and version of the program that calls this.
+    ///
+    /// # Errors
+    /// If either is not that element, or has a fault that also stops a [`Reader`].
+    pub fn copied(header: &[u8], info: &[u8], program: &str) -> Result<Self, WriteError> {
+        let header = Field::only(header, Id::EBML)?;
+        let info = Field::only(info, Id::INFO)?;
+        let known = Header::read(&header, &mut Notes::new())?;
+        let scale = Info::read(&info, &mut Notes::new())?.timestamp_scale;
+        let written = |id| {
+            matches!(
+                id,
+                Id::EBML_VERSION
+                    | Id::EBML_READ_VERSION
+                    | Id::EBML_MAX_ID_LENGTH
+                    | Id::EBML_MAX_SIZE_LENGTH
+                    | Id::DOC_TYPE
+                    | Id::DOC_TYPE_VERSION
+                    | Id::DOC_TYPE_READ_VERSION
+            )
+        };
+        let replaced = |id| matches!(id, Id::DURATION | Id::MUXING_APP | Id::WRITING_APP);
+        let mut info = Elements::kept(&info, replaced)?;
+        info.binary(Id::MUXING_APP, Self::LIBRARY.as_bytes());
+        info.binary(Id::WRITING_APP, program.as_bytes());
+        Ok(Self {
+            doc_type: known.doc_type,
+            version: known.version.max(Header::NEWEST),
+            read_version: known.read_version.max(Self::OLDEST),
+            scale,
+            header: Elements::kept(&header, written)?,
+            info,
+        })
+    }
+
+    /// Writes the EBML header.
+    pub(crate) fn header(&self, out: &mut Elements) {
+        let mut header = Elements::new();
+        header.uint(Id::EBML_VERSION, 1);
+        header.uint(Id::EBML_READ_VERSION, 1);
+        header.uint(Id::EBML_MAX_ID_LENGTH, 4);
+        header.uint(Id::EBML_MAX_SIZE_LENGTH, 8);
+        header.binary(Id::DOC_TYPE, self.doc_type.as_bytes());
+        header.uint(Id::DOC_TYPE_VERSION, self.version);
+        header.uint(Id::DOC_TYPE_READ_VERSION, self.read_version);
+        header.raw(self.header.as_slice());
+        out.binary(Id::EBML, header.as_slice());
+    }
+}
+
+/// A track of a new file.
+#[derive(Clone, Debug)]
+pub struct Entry {
+    pub(crate) uid: Option<u64>,
+    pub(crate) kind: Kind,
+
+    /// Its children, except for `TrackNumber`.
+    children: Elements,
+}
+
+impl Entry {
+    /// The same as another file's, given the bytes of its `TrackEntry` element. Everything in it is
+    /// kept as it is, except for the number blocks know it by, checksums and filler.
+    ///
+    /// # Errors
+    /// If it is not that element, or has a fault that also stops a [`Reader`] from reporting the
+    /// track, or if the track scales its own times.
+    pub fn copied(entry: &[u8]) -> Result<Self, WriteError> {
+        let entry = Field::only(entry, Id::TRACK_ENTRY)?;
+        let track = Track::read(&entry, 0, &mut Notes::new())?;
+        if !track.is_timed() {
+            return Err(WriteError::ScaledTrack);
+        }
+        Ok(Self {
+            uid: track.uid,
+            kind: track.kind,
+            children: Elements::kept(&entry, |id| id == Id::TRACK_NUMBER)?,
+        })
+    }
+
+    /// Checks that these can be the tracks of one file.
+    pub(crate) fn check(entries: &[Self]) -> Result<(), WriteError> {
+        if entries.is_empty() {
+            return Err(WriteError::Missing(Id::TRACK_ENTRY));
+        }
+        if entries.len() > Reader::MAX_TRACKS {
+            return Err(WriteError::TooMany(Id::TRACK_ENTRY));
+        }
+        let mut uids: Vec<_> = entries.iter().filter_map(|entry| entry.uid).collect();
+        uids.sort_unstable();
+        if uids.windows(2).any(|pair| pair[0] == pair[1]) {
+            return Err(WriteError::Duplicate(Id::TRACK_UID));
+        }
+        Ok(())
+    }
+
+    /// Writes the Tracks element, with the tracks numbered from 1.
+    pub(crate) fn write_all(entries: &[Self], out: &mut Elements) {
+        let mut tracks = Elements::new();
+        for (number, entry) in (1..).zip(entries) {
+            let mut children = Elements::new();
+            children.uint(Id::TRACK_NUMBER, number);
+            children.raw(entry.children.as_slice());
+            tracks.binary(Id::TRACK_ENTRY, children.as_slice());
+        }
+        out.binary(Id::TRACKS, tracks.as_slice());
+    }
+}
