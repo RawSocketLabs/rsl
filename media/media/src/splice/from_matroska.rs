@@ -78,6 +78,32 @@ struct Found<'a> {
     trailing: Option<u64>,
 }
 
+/// A Matroska or `WebM` file with the exact times that an MP4 one has.
+pub(crate) struct LaidOut<'a> {
+    strips: Vec<Strip<'a>>,
+
+    /// When the frames of each are on.
+    timelines: Vec<Timeline>,
+
+    pub(crate) notes: Notes,
+
+    /// Where the source goes on after its proper end.
+    pub(crate) trailing: Option<u64>,
+}
+
+impl LaidOut<'_> {
+    /// The same as the source of a new file. `source` is what it was made of.
+    pub(crate) fn splice<'a>(&'a self, source: &'a Source) -> Splice<'a> {
+        let strands = self.timelines.iter().zip(&self.strips);
+        let strands = strands.map(|(timeline, strip)| Strand {
+            timing: &timeline.timing,
+            enabled: strip.track.enabled,
+            packets: Packets::Made(strip.track.index, &timeline.made),
+        });
+        Splice::of_made(strands.collect(), source.tracks(), source.size())
+    }
+}
+
 impl<'a> FromMatroska<'a> {
     /// Works out a file with the tracks that have these indices. If a `range` is given, only what plays in
     /// that.
@@ -100,19 +126,13 @@ impl<'a> FromMatroska<'a> {
             checked.map_err(|reason| ErrorKind::refused(Some(index), reason))?;
         }
 
-        let mut found = self.find(&indices, file)?;
-        let times = found.strips.iter().filter_map(Strip::earliest);
-        let zero = times.min().ok_or(ErrorKind::NoFrames)?;
-        let mut timelines = Vec::with_capacity(found.strips.len());
-        for strip in &mut found.strips {
-            let timeline = strip.timeline(zero);
-            timelines.push(if strip.is_wanted {
-                timeline.map_err(|kind| kind.of_track(strip.track.index))?
-            } else {
-                timeline.unwrap_or_else(|_| Timeline::empty())
-            });
-        }
-
+        let mut laid_out = self.lay_out(&indices, file)?;
+        let LaidOut {
+            timelines,
+            strips,
+            notes,
+            ..
+        } = &mut laid_out;
         let mut caveats = Vec::new();
         let mut tracks = vec![None; timelines.len()];
         let has_frames = |&index: &u32| !timelines[index as usize].made.is_empty();
@@ -121,21 +141,15 @@ impl<'a> FromMatroska<'a> {
             return Err(ErrorKind::NoFrames);
         }
         for &index in &kept {
-            let strip = &found.strips[index as usize];
+            let strip = &strips[index as usize];
             let clock = timelines[index as usize].timing.clock;
-            let new = strip.describe(clock, &mut found.notes, &mut caveats);
+            let new = strip.describe(clock, notes, &mut caveats);
             let mut new = new.map_err(|reason| ErrorKind::refused(Some(index), reason))?;
             new.enabled = strip.track.enabled && self.is_chosen(index, &kept);
             tracks[index as usize] = Some(new);
         }
 
-        let strands = timelines.iter().zip(&self.stored.tracks);
-        let strands = strands.map(|(timeline, track)| Strand {
-            timing: &timeline.timing,
-            enabled: track.enabled,
-            packets: Packets::Made(track.index, &timeline.made),
-        });
-        let splice = Splice::of_made(strands.collect(), self.source.tracks(), self.source.size());
+        let splice = laid_out.splice(self.source);
         let cut = splice.asked(range)?;
         let Spliced {
             written,
@@ -148,7 +162,8 @@ impl<'a> FromMatroska<'a> {
         let range = cut.map(|cut| splice.range(cut, &tracks)).transpose()?;
         let (range, to_end) = range.unzip();
 
-        let notes = found.notes.finish();
+        let trailing = laid_out.trailing;
+        let notes = laid_out.notes.finish();
         let is_damaged = notes.iter().any(|note| matches!(note, Note::Damaged(_)));
         let mut all = Vec::new();
         if is_damaged || self.source.is_damaged() {
@@ -161,7 +176,7 @@ impl<'a> FromMatroska<'a> {
             codec: Coded::name(track(index)),
         }));
         all.extend(caveats);
-        all.extend(found.trailing.map(|at| Caveat::Trailing { at }));
+        all.extend(trailing.map(|at| Caveat::Trailing { at }));
         all.extend(notes.into_iter().filter_map(Note::lost));
         Ok(Remuxed {
             output: written.into(),
@@ -170,6 +185,33 @@ impl<'a> FromMatroska<'a> {
             to_end: to_end.unwrap_or(false),
             hidden,
             caveats: all,
+        })
+    }
+
+    /// Goes through all of the source, and works out when each frame is on. The tracks with these indices are to be
+    /// in the new file, so nothing may be left open about them.
+    pub(crate) fn lay_out(
+        &self,
+        wanted: &[u32],
+        file: Input<'_>,
+    ) -> Result<LaidOut<'a>, ErrorKind> {
+        let mut found = self.find(wanted, file)?;
+        let times = found.strips.iter().filter_map(Strip::earliest);
+        let zero = times.min().ok_or(ErrorKind::NoFrames)?;
+        let mut timelines = Vec::with_capacity(found.strips.len());
+        for strip in &mut found.strips {
+            let timeline = strip.timeline(zero);
+            timelines.push(if strip.is_wanted {
+                timeline.map_err(|kind| kind.of_track(strip.track.index))?
+            } else {
+                timeline.unwrap_or_else(|_| Timeline::empty())
+            });
+        }
+        Ok(LaidOut {
+            strips: found.strips,
+            timelines,
+            notes: found.notes,
+            trailing: found.trailing,
         })
     }
 
