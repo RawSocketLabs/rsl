@@ -26,8 +26,10 @@ and MP4, describes files of either, and makes new files from parts of them.
   same way whichever container it is. It is where files are read and written, and it depends on the crates
   above. A `Selection` says what to take of a `Source`. For MP4, `Splice` works out which packets and edits
   that is, without I/O. For Matroska, `Remux` goes through the blocks of the file. For a range of time it
-  does so twice: `Survey` first notes when every block is on, and then decides, without I/O, which to take. A
-  `Plan` holds the outcome, prints it and carries it out.
+  does so twice: `Survey` first notes when every block is on, and then decides, without I/O, which to take.
+  What kind the new file is decides which of the two it goes through: an MP4 file is looked at as the Matroska
+  file it would become (`remux/from_mp4.rs`), and the other way round (`splice/from_matroska.rs`). A `Plan`
+  holds the outcome, prints it and carries it out.
 - `cli/` (`media-cli`) — the program `rmedia`, a thin layer over `media`. `rmedia inspect` prints a
   `Source`, or JSON from types of its own in `report.rs`. `cut`, `extract` and `remux` print a `Plan` and run
   it. Its README documents every field, and a test holds the examples there to what is printed.

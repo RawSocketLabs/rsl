@@ -84,8 +84,8 @@ impl Source {
 
     /// Takes only the tracks with these [indices](Track::index), in the order of the file.
     ///
-    /// Unless that is certain to be all of them, a new Matroska file does not go by the `SegmentUUID` and `SegmentFilename` of
-    /// its source. Others may name it by these to play some track along with it.
+    /// Unless that is certain to be all of them, a new Matroska file does not go by the `SegmentUUID` and
+    /// `SegmentFilename` of its source. Others may name it by these to play some track along with it.
     pub fn keep(&self, tracks: impl IntoIterator<Item = u32>) -> Selection<'_> {
         self.all().keep(tracks)
     }
