@@ -229,6 +229,13 @@ mod userspace;
     target_arch = "riscv64"
 ))]
 mod verity;
+#[cfg(any(
+    target_arch = "x86_64",
+    target_arch = "aarch64",
+    target_arch = "s390x",
+    target_arch = "riscv64"
+))]
+mod walks;
 
 use std::error::Error;
 use std::ffi::CStr;
@@ -345,6 +352,7 @@ fn tests() -> Result<bool> {
         ("/modules.o", modules::run),
         ("/drivers.o", drivers::run),
         ("/latest.o", latest::run),
+        ("/walks.o", walks::run),
     ] {
         if Path::new(object).try_exists()? {
             run()?;

@@ -383,6 +383,7 @@ and a host half beside it.
 | `--helpers` | The safe functions over kernel helpers, on real packets, sockets and threads ([host](examples/guest/helpers.rs), [kernel](examples/latency/kernel/src/bin/helpers.rs)) |
 | `--maps` | Every kind of map, filled by one side and read by the other, with live forwarding between interfaces, CPUs and sockets ([host](examples/guest/maps.rs), [kernel](examples/latency/kernel/src/bin/maps.rs)) |
 | `--network` | Socket maps, socket lookup, `SO_REUSEPORT`, flow dissector, netfilter, TCX order, netkit, routes and XDP buffers ([host](examples/guest/network.rs), [kernel](examples/latency/kernel/src/bin/network.rs)) |
+| `--walks` | Iterators over maps, programs, links, map elements, sockets, cgroups, memory, routes and more, loading with few permissions, and a packet into another network namespace ([host](examples/guest/walks.rs), [kernel](examples/latency/kernel/src/bin/walks.rs)) |
 
 They need kernel modules for a virtual infrared receiver, a virtual
 network pair and netfilter defragmentation. With the installed kernel the

@@ -217,6 +217,7 @@ every eight bytes.
 | `i32`, `u64` and other integers up to 64 bits | The value. Use the width of the C type, so `i32` for an `int`. A wider type reads undefined upper bits: -100 can arrive as 4294967196. |
 | `UserPtr<T>` | An address in the process. `read()` copies a `T`. |
 | `KernelPtr<T>` | An address in the kernel, for the functions and events inside it |
+| `Option<Slot<V>>` | The key or the value of a map's element, in an [iterator](hooks.md#walk-over-the-elements-of-a-map). `None` in the last call |
 
 A pointer to `u8` also has `read_text::<N>()`. It returns a `Text<N>`, which
 cuts long text off. `N` is a multiple of eight up to 128, because a program

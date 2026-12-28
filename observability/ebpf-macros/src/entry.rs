@@ -9,7 +9,7 @@ use syn::{
     Signature, Type,
 };
 
-use crate::export::on_bpf;
+use crate::export::{distinct, on_bpf};
 use crate::structure;
 use crate::syscalls::Call;
 use crate::target::{Resolved, Target};
@@ -416,6 +416,7 @@ pub(crate) fn expand(family: &Family, arguments: Tokens, item: Tokens) -> syn::R
     let Parameters { context, arguments } = parameters(family, call, &function.sig)?;
 
     let name = &function.sig.ident;
+    distinct(name, &section)?;
     let kind = format_ident!("{}", family.kind, span = Span::call_site());
     let context = context.then(|| {
         quote! {

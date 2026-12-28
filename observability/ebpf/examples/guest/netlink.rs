@@ -45,7 +45,7 @@ pub(super) struct Pair {
     name: &'static str,
 
     pub(super) here: NonZeroU32,
-    there: NonZeroU32,
+    pub(super) there: NonZeroU32,
 }
 
 /// Make a pair of interfaces with addresses in two networks.

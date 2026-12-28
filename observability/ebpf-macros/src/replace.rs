@@ -7,7 +7,7 @@ use syn::spanned::Spanned;
 use syn::{Error, ItemFn, Pat, PatType, ReturnType};
 
 use crate::entry::{documentation, ordinary, typed};
-use crate::export::on_bpf;
+use crate::export::{distinct, on_bpf};
 use crate::target::Target;
 
 /// Registers that carry arguments.
@@ -122,6 +122,7 @@ pub(crate) fn replaceable(arguments: Tokens, item: Tokens) -> syn::Result<Tokens
         return Err(Error::new_spanned(arguments, reason));
     }
     let mut function = function(own, item)?;
+    distinct(&function.sig.ident, ".text")?;
 
     // Visibility belongs to the wrapper, which other modules call.
     let vis = std::mem::replace(&mut function.vis, syn::Visibility::Inherited);
@@ -158,6 +159,7 @@ pub(crate) fn freplace(target: Tokens, item: Tokens) -> syn::Result<Tokens> {
     let target = Target::Name.resolve(own, target)?;
     let section = target.map_or_else(|| own.into(), |target| format!("{own}/{}", target.name));
     let mut function = function(own, item)?;
+    distinct(&function.sig.ident, &section)?;
     function.vis = syn::Visibility::Inherited;
     let exported = Exchange::new(own, &function)?.exported();
     let outer = documentation(&function.attrs);

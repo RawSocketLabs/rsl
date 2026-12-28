@@ -2,7 +2,7 @@
 
 use proc_macro2::TokenStream as Tokens;
 use quote::quote;
-use syn::{Error, ItemStatic, StaticMutability};
+use syn::{Error, Ident, ItemStatic, StaticMutability};
 
 /// Parse an immutable static under an attribute that takes no arguments.
 pub(crate) fn declaration(name: &str, arguments: Tokens, item: Tokens) -> syn::Result<ItemStatic> {
@@ -27,6 +27,22 @@ pub(crate) fn declaration(name: &str, arguments: Tokens, item: Tokens) -> syn::R
     Ok(item)
 }
 
+/// Refuse the name of an ELF section for a symbol. LLVM gives a section a
+/// symbol of the same name, so it fails without naming the cause or leaves
+/// the exported symbol out.
+pub(crate) fn distinct(name: &Ident, section: &str) -> syn::Result<()> {
+    if [section, "maps", "license"]
+        .iter()
+        .any(|taken| name == taken)
+    {
+        let reason = format!(
+            "`{name}` is the name of an ELF section: choose another name, such as `my_{name}`"
+        );
+        return Err(Error::new_spanned(name, reason));
+    }
+    Ok(())
+}
+
 /// The two halves of every export: a clear error on the wrong target, and
 /// the item on the right one.
 pub(crate) fn on_bpf(name: &str, item: &Tokens) -> Tokens {
@@ -48,6 +64,7 @@ pub(crate) fn map(arguments: Tokens, item: Tokens) -> syn::Result<Tokens> {
         expr,
         ..
     } = declaration("map", arguments, item)?;
+    distinct(&ident, "maps")?;
     let record = format!("__rsl_fields_{ident}");
     let conditions = attrs.iter().filter(|a| a.path().is_ident("cfg"));
     Ok(on_bpf(
@@ -79,6 +96,7 @@ pub(crate) fn global(arguments: Tokens, item: Tokens) -> syn::Result<Tokens> {
         expr,
         ..
     } = declaration("global", arguments, item)?;
+    distinct(&ident, "maps")?;
     Ok(on_bpf(
         "global",
         &quote! {
@@ -92,6 +110,17 @@ pub(crate) fn global(arguments: Tokens, item: Tokens) -> syn::Result<Tokens> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn names_of_sections_are_refused() {
+        let name = |text| Ident::new(text, proc_macro2::Span::call_site());
+        for (taken, section) in [("xdp", "xdp"), ("maps", "iter/bpf_map"), ("license", "tc")] {
+            let error = distinct(&name(taken), section).unwrap_err().to_string();
+            assert!(error.contains(&format!("such as `my_{taken}`")), "{error}");
+        }
+        assert!(distinct(&name("xdp"), "tc").is_ok());
+        assert!(distinct(&name("drop_all"), "xdp").is_ok());
+    }
 
     #[test]
     fn exports_select_the_section_and_keep_the_users_attributes() {

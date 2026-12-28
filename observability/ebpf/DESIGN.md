@@ -180,7 +180,7 @@ the kind. Run the test in the last column after the
 | `fentry.multi`, `fexit.multi`, `fsession.multi` | `Functions(names, &btf)` | Several defined functions | `--functions` |
 | `lsm` | `Lsm(name, &btf)` | Security hook. Linux needs `bpf` in its `lsm=` list | `--functions` |
 | `lsm_cgroup` | `LsmCgroup(name, &btf, fd)` | The same for one cgroup | `--functions` |
-| `iter` | `Iterator(name, &btf)` | Kind of kernel object. Read it with `Link::read` | `--functions` |
+| `iter` | `Iterator(name, &btf)` | Kind of kernel object. Read it with `Link::read` | `--functions`, `--walks` |
 | `kprobe`, `kretprobe` | `KProbe(name)`, `KProbeAt(name, offset)` | kprobe perf PMU and symbol | `--hooks`, `--functions` |
 | `kprobe.multi`, `kretprobe.multi`, `kprobe.session` | `KProbes(names)` | Several symbols with one link | `--functions` |
 | `uprobe`, `uretprobe` | `UProbe(&site)` | Executable file and function offset | `--userspace` |

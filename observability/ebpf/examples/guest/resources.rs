@@ -7,6 +7,7 @@ use std::hint;
 use std::io::{self, Write};
 use std::net::{Ipv4Addr, UdpSocket};
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
+use std::path::Path;
 use std::time::Duration;
 
 use rsl_ebpf::btf::Btf;
@@ -168,7 +169,7 @@ fn mark(path: &CStr) -> Result<()> {
 }
 
 /// Get memory that devices could share.
-fn shared(size: u64) -> Result<OwnedFd> {
+pub(super) fn shared(size: u64) -> Result<OwnedFd> {
     /// `struct dma_heap_allocation_data`.
     #[repr(C)]
     struct Request {
@@ -181,7 +182,9 @@ fn shared(size: u64) -> Result<OwnedFd> {
     /// `DMA_HEAP_IOCTL_ALLOC`.
     const ALLOCATE: u64 = 0xc018_4800;
 
-    mount(c"devtmpfs", c"/dev")?;
+    if !Path::new("/dev/dma_heap").try_exists()? {
+        mount(c"devtmpfs", c"/dev")?;
+    }
     let heap = File::open("/dev/dma_heap/system")?;
     let mut request = Request {
         size,

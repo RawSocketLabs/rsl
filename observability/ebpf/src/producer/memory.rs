@@ -2,7 +2,11 @@
 
 use core::fmt;
 use core::marker::PhantomData;
+#[cfg(any(target_arch = "bpf", doc))]
+use core::ptr;
 
+#[cfg(any(target_arch = "bpf", doc))]
+use super::maps::Slot;
 use crate::{ArenaPtr, Plain};
 
 macro_rules! pointers {
@@ -88,14 +92,31 @@ mod sealed {
 }
 
 /// A type that an entry function can take as a parameter: an integer up to
-/// 64 bits, a `bool`, a [`UserPtr`], a [`KernelPtr`] or an [`ArenaPtr`].
+/// 64 bits, a `bool`, a [`UserPtr`], a [`KernelPtr`], an [`ArenaPtr`] or an
+/// `Option<Slot<V>>`.
+///
+/// Linux gives a [`Slot`] to an iterator over the elements of a map: their keys,
+/// which a program can only read, and their values, which it can also change.
+/// It is `None` in the last call. Linux refuses to attach a program that reads
+/// more than the map's keys or values have. Use a [`KernelPtr`] for a kernel
+/// structure: the verifier checks each access through a slot, but it permits
+/// some reads of such a structure, and refuses all others and plain numbers.
+///
+/// ```ignore
+/// #[iter(bpf_map_elem)]
+/// fn age(_: Context<Iterator>, _map: KernelPtr<u8>, _key: Option<Slot<u32>>, value: Option<Slot<u64>>) {
+///     if let Some(value) = value {
+///         value.add(1);
+///     }
+/// }
+/// ```
 ///
 /// Linux gives an [`ArenaPtr`] only to a function of a structure, such as
 /// `set_cmask` of `sched_ext_ops_cid`, and that function has to use an arena.
 #[diagnostic::on_unimplemented(
     message = "`{Self}` cannot be a parameter of this entry function",
     label = "not the type of an event argument",
-    note = "use an integer, `bool`, `UserPtr<T>`, `KernelPtr<T>` or `ArenaPtr<T>` for each argument of the event",
+    note = "use an integer, `bool`, `UserPtr<T>`, `KernelPtr<T>`, `ArenaPtr<T>` or `Option<Slot<V>>` for each argument of the event",
     note = "a context of the same family can only come first, with its type spelled `Context<…>`"
 )]
 pub trait Argument: sealed::Sealed {
@@ -147,6 +168,19 @@ macro_rules! addresses {
 }
 
 addresses!(UserPtr KernelPtr);
+
+#[cfg(any(target_arch = "bpf", doc))]
+impl<V: Plain> sealed::Sealed for Option<Slot<V>> {}
+#[cfg(any(target_arch = "bpf", doc))]
+impl<V: Plain> Argument for Option<Slot<V>> {
+    #[inline(always)]
+    fn from_slot(address: u64) -> Self {
+        // SAFETY: The verifier knows what the argument is, and checks each
+        // access to it. Every value that it lets a program read is a valid
+        // `V`, as that is `Plain`.
+        unsafe { Slot::new(ptr::with_exposed_provenance_mut(address as usize)) }
+    }
+}
 
 impl<T> sealed::Sealed for ArenaPtr<T> {}
 impl<T> Argument for ArenaPtr<T> {

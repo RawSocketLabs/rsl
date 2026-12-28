@@ -45,7 +45,7 @@ TESTS = (
     "functions", "groups", "network", "helpers", "maps", "kernel", "structures", "replace", "timers",
     "objects", "dynptrs", "arenas", "inspect", "token", "jumps", "recent", "netlink", "trials", "signing",
     "offload", "raw", "kfuncs", "resources", "schedulers", "attached", "extensions", "modules", "drivers",
-    "latest",
+    "latest", "walks",
 )
 
 
@@ -513,6 +513,8 @@ def main():
                        help="run programs in the drivers of the network cards that QEMU emulates")
     modes.add_argument("--latest", dest="demo", action="store_const", const="latest",
                        help="use what Linux 7.4 added, on a kernel that has it")
+    modes.add_argument("--walks", dest="demo", action="store_const", const="walks",
+                       help="list every kind of kernel object, also with few permissions, and cross into another network")
     parser.add_argument("--object", type=Path, help="pass this ELF as the test's sole argument /test.o")
     parser.add_argument("--kernel", type=Path, action="append", help="repeat to test more kernels")
     parser.add_argument("--modules", type=Path, metavar="DIR",

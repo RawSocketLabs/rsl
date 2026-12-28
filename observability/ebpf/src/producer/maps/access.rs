@@ -35,6 +35,9 @@ pub(in crate::producer) const fn input<T: Plain>(value: &T) -> *mut c_void {
 /// program deletes the key meanwhile, Linux can give the place to another
 /// key, so keep a slot only for a short while.
 ///
+/// An iterator over the elements of a map takes `Option<Slot<V>>` as the
+/// argument for a value: see [`Argument`](crate::producer::Argument).
+///
 /// ```ignore
 /// if let Some(bytes) = BYTES.slot(&pid) {
 ///     bytes.add(len);
@@ -57,8 +60,8 @@ impl<V: Plain> Slot<V> {
     ///
     /// # Safety
     ///
-    /// The pointer must be null or refer to a `V` in a map for the rest of
-    /// this run.
+    /// The pointer must be null, or refer to a `V` in a map for the rest of
+    /// this run, or be one whose every access the verifier checks.
     #[inline(always)]
     pub(in crate::producer) unsafe fn new(pointer: *mut c_void) -> Option<Self> {
         NonNull::new(pointer.cast()).map(Self)

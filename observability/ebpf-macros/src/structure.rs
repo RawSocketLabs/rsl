@@ -6,7 +6,7 @@ use syn::ext::IdentExt;
 use syn::spanned::Spanned;
 use syn::{Error, Expr, ExprLit, ExprPath, FieldValue, Ident, ItemStatic, Lit, Member, Path, Type};
 
-use crate::export::{declaration, on_bpf};
+use crate::export::{declaration, distinct, on_bpf};
 
 /// Kinds of a value. The runtime crate has the same numbers in its module
 /// `structure` and describes the format there.
@@ -160,6 +160,7 @@ pub(crate) fn expand(name: &str, arguments: Tokens, item: Tokens) -> syn::Result
         checks,
     } = record;
     let section = ".struct_ops.rsl";
+    distinct(&ident, section)?;
     Ok(on_bpf(
         name,
         &quote! {

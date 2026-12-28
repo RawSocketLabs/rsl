@@ -69,6 +69,52 @@ only. `UserPtr::read_waiting` then loads memory that is missing, where
 its place in a chain or the part of a list that an iterator visits. The
 [section table](../DESIGN.md#hook-selection) has every kind.
 
+Do not give a function the name of its section, as in `#[xdp] fn xdp`, or call
+it `maps` or `license`. LLVM cannot tell the two apart, so the attribute refuses
+such a name. It cannot see the other programs of the object: a function `tc`
+next to one with `#[tc]` stops the build with `symbol 'tc' is already defined`.
+
+## Walk over the elements of a map
+
+A program for the iterator `bpf_map_elem` runs once for each element and can
+change the value in place. It writes what the host should read.
+
+```text
+#[iter(bpf_map_elem)]
+fn halve(
+    ctx: Context<Iterator>,
+    _map: KernelPtr<u8>,
+    key: Option<Slot<u32>>,
+    value: Option<Slot<u64>>,
+) {
+    if let (Some(key), Some(value)) = (key, value) {
+        let number = value.get();
+        if ctx.write(&[u64::from(key.get()), number]).is_ok() {
+            value.set(number / 2);
+        }
+    }
+}
+```
+
+Change a value only after a write that worked. When Linux has no room for the
+output of an element, it runs the program again for the same one later.
+
+The host names the map. Reading runs the program.
+
+```text
+let hook = Hook::Iterator("bpf_map_elem", &btf);
+let options = AttachOptions::new().walk(Walk::Map(map.as_fd()));
+let link = hook.install_with(&mut object, "halve", &options)?;
+link.read()?.read_to_end(&mut bytes)?;
+```
+
+Linux refuses to attach a program that reads more than the keys or values have.
+A program can read a key but not change it. `bpf_sk_storage_map` and `sockmap`
+work alike for values that belong to sockets, and for sockets in a map. The
+other iterators give a `KernelPtr`, whose address is zero in the last call.
+The [test](../examples/latency/kernel/src/bin/walks.rs) has one program for
+most of them.
+
 ## Replace a function of a running program
 
 Mark a function `#[replaceable]` where another program may bring its own

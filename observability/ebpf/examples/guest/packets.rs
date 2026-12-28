@@ -18,7 +18,7 @@ use rsl_ebpf::program::{Hook, Link, ProgramError, UdpFilter, XdpMode, unload};
 
 use super::{Result, mount};
 
-const PAYLOAD: &[u8; 22] = b"rsl observable packet!";
+pub(super) const PAYLOAD: &[u8; 22] = b"rsl observable packet!";
 const IPV4: SocketAddr = SocketAddr::V4(std::net::SocketAddrV4::new(Ipv4Addr::LOCALHOST, 0));
 
 pub(super) fn request(name: &CStr) -> Result<libc::ifreq> {

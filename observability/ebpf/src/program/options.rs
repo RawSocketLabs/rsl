@@ -70,6 +70,11 @@ pub enum Walk<'a> {
     Cgroup(BorrowedFd<'a>, CgroupOrder),
 
     /// One thread, for the iterators over tasks, their files and their memory.
+    ///
+    /// If one read does not take the whole list of its areas of memory
+    /// (`task_vma`), Linux 7.3 and 7.4 repeat the last ones forever. Use
+    /// [`Self::Process`], or stop at an address that is not higher than the
+    /// one before.
     Thread(NonZeroU32),
 
     /// All threads of one process.
