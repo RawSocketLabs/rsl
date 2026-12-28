@@ -6,23 +6,23 @@
 #![no_main]
 
 use rsl_ebpf::producer::context::{
-    Context, FEntry, FSession, KProbe, KProbeSession, KRetProbe, LsmCgroup, RawTracePoint, Syscall,
-    UProbe, UProbeSession, URetProbe, Verdict,
+    Context, FEntry, FSession, Infrared, KProbe, KProbeSession, KRetProbe, LsmCgroup,
+    RawTracePoint, Syscall, UProbe, UProbeSession, URetProbe, Verdict,
 };
-use rsl_ebpf::producer::{Counters, Global, HashMap, KernelPtr, ThreadFilter, Update};
+use rsl_ebpf::producer::{Global, KernelPtr, ThreadFilter};
 use rsl_ebpf::producer::{
     fentry, fentry_multi, fexit_multi, fmod_ret, fsession, fsession_multi, global, iter, kprobe,
-    kprobe_multi, kprobe_session, kretprobe_multi, lsm, lsm_cgroup, map, raw_tp, raw_tp_writable,
-    syscall, syscall_enter, tp_btf, uprobe, uprobe_multi, uprobe_session, uretprobe_multi,
+    kprobe_multi, kprobe_session, kretprobe_multi, lirc_mode2, lsm, lsm_cgroup, raw_tp,
+    raw_tp_writable, syscall, syscall_enter, tp_btf, uprobe, uprobe_multi, uprobe_session,
+    uretprobe_multi,
 };
 
+#[path = "../notes.rs"]
+mod notes;
+
+use notes::note;
+
 rsl_ebpf::object!(license: "GPL");
-
-#[map]
-static CALLS: Counters = Counters::new(32);
-
-#[map]
-static LAST: HashMap<u32, u64> = HashMap::new(32);
 
 #[global]
 static OWNER: ThreadFilter = ThreadFilter::disabled();
@@ -30,11 +30,6 @@ static OWNER: ThreadFilter = ThreadFilter::disabled();
 /// Result that `modify` gives to the function.
 #[global]
 static REPLY: Global<u32> = Global::new(0);
-
-fn note(slot: u32, value: u64) {
-    let _ = CALLS.increment(slot);
-    let _ = LAST.update(&slot, &value, Update::Any);
-}
 
 /// Loaded without a link. Running it makes the kernel call its own test
 /// functions.
@@ -196,4 +191,13 @@ fn elsewhere() {
 #[kprobe(bpf_fentry_test1)]
 fn probe(ctx: Context<KProbe>) {
     note(23, ctx.cookie());
+}
+
+/// Observe the pulses of an infrared receiver.
+#[lirc_mode2]
+fn pulses(ctx: Context<Infrared>) {
+    const PULSE: u32 = 0x0100_0000;
+    if ctx.sample_kind() == PULSE {
+        note(24, u64::from(ctx.microseconds()));
+    }
 }

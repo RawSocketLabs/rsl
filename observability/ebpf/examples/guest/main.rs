@@ -5,6 +5,10 @@ mod arguments;
 mod contracts;
 #[cfg(target_arch = "x86_64")]
 mod functions;
+#[cfg(target_arch = "x86_64")]
+mod groups;
+#[cfg(target_arch = "x86_64")]
+mod network;
 mod packets;
 mod profile;
 #[cfg(target_arch = "x86_64")]
@@ -98,10 +102,16 @@ fn run() -> Result<()> {
         }
     }
     #[cfg(target_arch = "x86_64")]
-    if Path::new("/functions.o").try_exists()? {
-        functions::run()?;
-        if !Path::new("/latency.o").try_exists()? {
-            return Ok(());
+    for (object, run) in [
+        ("/functions.o", functions::run as fn() -> Result<()>),
+        ("/groups.o", groups::run),
+        ("/network.o", network::run),
+    ] {
+        if Path::new(object).try_exists()? {
+            run()?;
+            if !Path::new("/latency.o").try_exists()? {
+                return Ok(());
+            }
         }
     }
     if Path::new("/test").try_exists()? {

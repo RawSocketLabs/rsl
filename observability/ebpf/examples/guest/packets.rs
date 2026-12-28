@@ -32,7 +32,8 @@ fn request(name: &CStr) -> Result<libc::ifreq> {
     Ok(request)
 }
 
-fn enable(name: &CStr) -> Result<NonZeroU32> {
+/// Bring an interface up and return its index.
+pub(super) fn enable(name: &CStr) -> Result<NonZeroU32> {
     // SAFETY: The name is a live NUL-terminated string.
     let index = NonZeroU32::new(unsafe { libc::if_nametoindex(name.as_ptr()) })
         .ok_or_else(io::Error::last_os_error)?;
@@ -108,7 +109,8 @@ fn exchange(receiver: &UdpSocket) -> Result<()> {
     Ok(())
 }
 
-fn synthetic() -> [u8; 64] {
+/// A UDP datagram over IPv4 in an Ethernet frame.
+pub(super) fn synthetic() -> [u8; 64] {
     let mut frame = [0u8; 64];
     frame[12..14].copy_from_slice(&0x0800u16.to_be_bytes());
     frame[14..34].copy_from_slice(&[

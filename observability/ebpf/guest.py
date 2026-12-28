@@ -75,7 +75,7 @@ def build(test=None, obj=None, *, demo=None, contracts=False):
             programs.append(("userspace.o", "userspace"))
             programs.append(("profile.o", "profile"))
             programs.append(("packets.o", "packets"))
-            programs.append(("functions.o", "functions"))
+            programs.extend((f"{name}.o", name) for name in ("functions", "groups", "network"))
     for name, target in programs:
         subprocess.run([host["compile"], KERNEL_CRATE, target, NIGHTLY, "little", output],
                        cwd=ROOT, stdout=subprocess.DEVNULL, check=True)
@@ -225,6 +225,18 @@ def boot(kernel, ramdisk, accel, timeout, reporter):
     print(f"{kernel} passed under {accel} in {time.monotonic() - start:.2f}s", flush=True)
 
 
+def optional_modules(args):
+    """Modules of the running kernel that some checks need and skip without."""
+    if args.test or args.observer_only or args.bench or args.packet_bench or args.check:
+        return []
+    if args.demo not in (None, "functions", "network"):
+        return []
+    kernel = Path("/usr/lib/modules") / platform.release() / "kernel"
+    names = ("drivers/media/rc/rc-loopback", "drivers/net/veth", "net/ipv4/netfilter/nf_defrag_ipv4")
+    paths = (kernel / f"{name}.ko.xz" for name in names)
+    return [path for path in paths if path.is_file()]
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     modes = parser.add_mutually_exclusive_group()
@@ -243,8 +255,13 @@ def main():
                        help="exercise native XDP on an isolated guest TAP device")
     modes.add_argument("--functions", dest="demo", action="store_const", const="functions",
                        help="observe and change functions, security decisions and kernel objects")
-    parser.add_argument("--module", type=Path, action="append", default=[],
-                        help="trusted .ko or .ko.xz file of the guest kernel to load first, repeat in order")
+    modes.add_argument("--groups", dest="demo", action="store_const", const="groups",
+                       help="let a cgroup decide about the calls of its members")
+    modes.add_argument("--network", dest="demo", action="store_const", const="network",
+                       help="decide about packets and sockets on guest-only interfaces")
+    parser.add_argument("--module", type=Path, action="append",
+                        help="trusted .ko or .ko.xz file of the guest kernel to load first, repeat in order. "
+                             "The default kernel brings the ones that the checks use")
     modes.add_argument("--test", type=Path, help="run a trusted, static x86-64 Linux test in the guest")
     modes.add_argument("--bench", action="store_true", help="measure 11 paired runs of 50000 calls in one guest")
     modes.add_argument("--packet-bench", action="store_true",
@@ -259,6 +276,8 @@ def main():
     args = parser.parse_args()
     if args.object and not args.test:
         parser.error("--object requires --test")
+    if args.module is None:
+        args.module = [] if args.kernel else optional_modules(args)
     if args.module and len(args.kernel or []) > 1:
         parser.error("--module requires a single guest kernel")
     if not all(module.name.endswith((".ko", ".ko.xz")) for module in args.module):

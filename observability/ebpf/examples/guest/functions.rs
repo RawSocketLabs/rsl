@@ -4,8 +4,10 @@
 use std::fs::{self, File};
 use std::io::{self, Read, Write};
 use std::net::UdpSocket;
-use std::os::fd::AsFd;
+use std::os::fd::{AsFd, AsRawFd};
 use std::path::Path;
+use std::thread::sleep;
+use std::time::Duration;
 
 use rsl_ebpf::btf::Btf;
 use rsl_ebpf::image::Image;
@@ -341,9 +343,46 @@ fn module(app: &mut Object, notes: &Notes, btf: &Btf<'_>) -> Result<()> {
         module => module?,
     };
     let types = module.parse(btf)?;
-    let link = Hook::Function("loop_set_tx_carrier", &types).install(app, "elsewhere")?;
-    drop(link);
-    let _ = notes;
-    writeln!(io::stdout(), "attached to a function of a module")?;
+    let number = fs::read_to_string("/sys/class/lirc/lirc0/dev")?;
+    let (major, minor) = number.trim().split_once(':').ok_or("bad device number")?;
+
+    // SAFETY: The path is a live terminated string.
+    let status = unsafe {
+        let node = libc::makedev(major.parse()?, minor.parse()?);
+        libc::mknod(c"/dev/lirc0".as_ptr(), libc::S_IFCHR | 0o600, node)
+    };
+    if status != 0 {
+        return Err(io::Error::last_os_error().into());
+    }
+    let device = File::options().read(true).write(true).open("/dev/lirc0")?;
+    let set_carrier = || -> Result<()> {
+        // LIRC_SET_SEND_CARRIER of linux/lirc.h.
+        let hertz = 38_000u32;
+
+        // SAFETY: The request reads one word.
+        if unsafe { libc::ioctl(device.as_raw_fd(), 0x4004_6913, &raw const hertz) } != 0 {
+            return Err(io::Error::last_os_error().into());
+        }
+        Ok(())
+    };
+    let hook = Hook::Function("loop_set_tx_carrier", &types);
+    case("elsewhere", 22, hook, 1).check(app, notes, set_carrier)?;
+
+    let program = app.program_mut("pulses").ok_or("missing pulses")?;
+    program.load()?;
+    let decoder = program.fd()?.attach_infrared(device.try_clone()?)?;
+    transmit(&device, [500, 600, 550])?;
+    assert_eq!((notes.count(24)?, notes.value(24)?), (2, 550));
+    decoder.detach()?;
+    transmit(&device, [500, 600, 550])?;
+    assert_eq!(notes.count(24)?, 2);
+    writeln!(io::stdout(), "decoder saw two infrared pulses")?;
+    Ok(())
+}
+
+/// Send a pulse, a space and a pulse, and wait until they arrived.
+fn transmit(mut device: &File, microseconds: [u32; 3]) -> Result<()> {
+    device.write_all(&microseconds.map(u32::to_ne_bytes).concat())?;
+    sleep(Duration::from_millis(50));
     Ok(())
 }

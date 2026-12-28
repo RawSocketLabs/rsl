@@ -13,7 +13,8 @@ pub enum Anchor<'a> {
     /// The program behind this link.
     Link(&'a Link),
 
-    /// This program, wherever it is in the chain.
+    /// This program, wherever it is in the chain. A cgroup finds only
+    /// programs without a link this way, so name the link there.
     Program(&'a ProgramFd),
 }
 

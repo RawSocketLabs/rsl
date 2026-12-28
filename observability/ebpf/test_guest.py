@@ -81,7 +81,7 @@ class BuildTests(unittest.TestCase):
         with mock.patch.object(guest, "binary", return_value=paths), \
                 mock.patch.object(guest.subprocess, "run"):
             full = guest.build(contracts=True)
-            for demo in ("userspace", "profile", "packets", "functions"):
+            for demo in ("userspace", "profile", "packets", "functions", "groups", "network"):
                 files = guest.build(demo=demo)
                 self.assertEqual(files, {"init": paths["guest"], f"{demo}.o": full[f"{demo}.o"]})
 

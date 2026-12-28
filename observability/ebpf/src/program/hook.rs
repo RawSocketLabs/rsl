@@ -156,7 +156,9 @@ pub enum Hook<'a> {
     /// A network namespace, such as an open `/proc/self/ns/net`.
     Namespace(BorrowedFd<'a>),
 
-    /// The sockets in a socket map or socket hash.
+    /// The sockets in a socket map or socket hash. Attach first and add the
+    /// sockets then: each one keeps the programs that the map has when it
+    /// enters, until it leaves the map.
     SocketMap(BorrowedFd<'a>),
 
     /// A netfilter hook in the current network namespace.

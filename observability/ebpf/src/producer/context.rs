@@ -366,7 +366,8 @@ verdicts! {
     SocketSend {
         /// Send the data, to another socket if the program redirected it.
         pass = 1;
-        /// Discard the data. The sender gets an error.
+        /// Discard the data. The sender gets `EACCES`, now and for all later
+        /// data of this socket, without another run of the program.
         drop = 0;
     }
     SocketLookup {

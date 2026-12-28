@@ -95,8 +95,7 @@ impl ProgramFd {
             | T::CgroupSkb
             | T::LwtIn
             | T::LwtOut
-            | T::LwtXmit
-            | T::LwtSeg6local => Context::Buffer,
+            | T::LwtXmit => Context::Buffer,
             T::FlowDissector | T::Netfilter => Context::None,
             _ => return Err(ProgramError::Mismatch),
         };
