@@ -21,6 +21,8 @@ mod structure;
 mod value;
 
 pub use link::{JumpTable, Program};
+#[cfg(feature = "loader")]
+pub(crate) use link::{set_src, src};
 use object::read::elf::ElfFile64 as Elf;
 pub use relocate::{CoreKind, CoreRelocation};
 pub use section::{Entry, Place, ProgramSection};
@@ -33,7 +35,7 @@ use object::{Architecture, Object, ObjectKind, ObjectSection, ObjectSymbol, Symb
 use crate::fields::Fields;
 use crate::globals::{Globals, Value};
 #[cfg(feature = "loader")]
-use crate::loader::Token;
+use crate::loader::{Signature, Token};
 use crate::maps::Layout;
 use crate::producer::kernel::question;
 use kernel::{Kernel, Lacking, Question};
@@ -164,6 +166,20 @@ pub enum Error {
     /// A declaration, feature or relocation outside this loader's scope.
     #[error("unsupported eBPF feature: {0}")]
     Unsupported(String),
+
+    /// The object has no such program.
+    #[error("no program named {0}")]
+    Program(String),
+
+    /// A map cannot be exclusive, or a program cannot have a signature.
+    #[error("{name} {reason}")]
+    Unfit {
+        /// Map or program.
+        name: String,
+
+        /// What is in the way.
+        reason: &'static str,
+    },
 
     /// An override refers to an absent or internal data map.
     #[error("no configurable map named {0}")]
@@ -567,6 +583,10 @@ impl<'data> Image<'data> {
             pins: BTreeMap::new(),
             #[cfg(feature = "loader")]
             token: None,
+            #[cfg(feature = "loader")]
+            exclusive: BTreeMap::new(),
+            #[cfg(feature = "loader")]
+            signatures: BTreeMap::new(),
         })
     }
 }
@@ -600,6 +620,14 @@ pub struct Prepared<'data> {
     /// Permission to load in a user namespace.
     #[cfg(feature = "loader")]
     pub(crate) token: Option<Token>,
+
+    /// Maps and the only program that may use each.
+    #[cfg(feature = "loader")]
+    pub(crate) exclusive: BTreeMap<String, String>,
+
+    /// Signatures of programs.
+    #[cfg(feature = "loader")]
+    pub(crate) signatures: BTreeMap<String, Signature>,
 }
 
 impl<'data> Prepared<'data> {

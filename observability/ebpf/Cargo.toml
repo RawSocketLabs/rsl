@@ -18,11 +18,12 @@ build = []
 bindings = ["elf"]
 linux = ["dep:libc"]
 elf = ["btf", "dep:thiserror", "dep:object"]
-loader = ["linux", "elf"]
+loader = ["linux", "elf", "dep:crypto"]
 
 [dependencies]
 rsl-ebpf-macros.workspace = true
 btf = { workspace = true, optional = true }
+crypto = { workspace = true, optional = true }
 libc = { workspace = true, optional = true }
 thiserror = { workspace = true, optional = true }
 object = { workspace = true, features = ["read_core", "elf", "std"], optional = true }
@@ -52,6 +53,10 @@ test = true
 name = "execsnoop"
 required-features = ["loader"]
 test = true
+
+[[example]]
+name = "sign"
+required-features = ["loader"]
 
 [[example]]
 name = "guest"

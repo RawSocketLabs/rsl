@@ -46,6 +46,8 @@ def build(test=None, obj=None, *, demo=None, contracts=False):
             examples.extend(["--example", "latency"])
         if contracts:
             examples.extend(["--example", "execsnoop"])
+    if contracts or demo == "signing":
+        examples.extend(["--example", "sign"])
     if contracts or demo in ("profile", "pmu"):
         # The guest kernel walks user frame pointers for the CPU profile.
         examples.extend(["--config", 'target.x86_64-unknown-linux-musl.rustflags=["-Cforce-frame-pointers=yes"]'])
@@ -75,12 +77,34 @@ def build(test=None, obj=None, *, demo=None, contracts=False):
             programs.append(("userspace.o", "userspace"))
             programs.append(("profile.o", "profile"))
             programs.append(("packets.o", "packets"))
-            programs.extend((f"{name}.o", name) for name in ("functions", "groups", "network", "helpers", "maps", "kernel", "structures", "replace", "timers", "objects", "dynptrs", "arenas", "inspect", "token", "jumps", "recent", "netlink", "trials"))
+            programs.extend((f"{name}.o", name) for name in ("functions", "groups", "network", "helpers", "maps", "kernel", "structures", "replace", "timers", "objects", "dynptrs", "arenas", "inspect", "token", "jumps", "recent", "netlink", "trials", "signing"))
     for name, target in programs:
         cpu = ["v4"] if target == "jumps" else []
         subprocess.run([host["compile"], KERNEL_CRATE, target, NIGHTLY, "little", output, *cpu],
                        cwd=ROOT, stdout=subprocess.DEVNULL, check=True)
         files[name] = output / target
+    if "signing.o" in files:
+        files.update(sign(host["sign"], files["signing.o"], output))
+    return files
+
+
+def sign(program, source, output):
+    """Make a key and a certificate, and sign two programs of the object."""
+    key, certificate = output / "signer.pem", output / "signer.crt"
+    subprocess.run(["openssl", "req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "3650",
+                    "-subj", "/CN=RSL guest test", "-addext", "keyUsage=critical,digitalSignature",
+                    "-keyout", key, "-out", certificate], stderr=subprocess.DEVNULL, check=True)
+    files = {"signer.der": output / "signer.der"}
+    subprocess.run(["openssl", "x509", "-in", certificate, "-outform", "DER",
+                    "-out", files["signer.der"]], check=True)
+    for name in ("advance", "answer"):
+        signature = files[f"{name}.p7s"] = output / f"{name}.p7s"
+        content = output / f"{name}.bytes"
+        with content.open("wb") as out:
+            subprocess.run([program, source, name], stdout=out, check=True)
+        subprocess.run(["openssl", "smime", "-sign", "-binary", "-noattr", "-nocerts", "-md", "sha256",
+                        "-in", content, "-signer", certificate, "-inkey", key,
+                        "-outform", "DER", "-out", signature], check=True)
     return files
 
 
@@ -230,7 +254,7 @@ def optional_modules(args):
     """Modules of the running kernel that some checks need and skip without."""
     if args.test or args.observer_only or args.bench or args.packet_bench or args.check:
         return []
-    if args.demo not in (None, "functions", "network", "helpers", "maps", "kernel", "structures", "replace", "timers", "objects", "dynptrs", "arenas", "inspect", "token", "jumps", "recent", "netlink", "trials"):
+    if args.demo not in (None, "functions", "network", "helpers", "maps", "kernel", "structures", "replace", "timers", "objects", "dynptrs", "arenas", "inspect", "token", "jumps", "recent", "netlink", "trials", "signing"):
         return []
     kernel = Path("/usr/lib/modules") / platform.release() / "kernel"
     names = ("drivers/media/rc/rc-loopback", "drivers/net/veth", "net/ipv4/netfilter/nf_defrag_ipv4",
@@ -295,6 +319,8 @@ def main():
                        help="test rings that programs overwrite")
     modes.add_argument("--netlink", dest="demo", action="store_const", const="netlink",
                        help="attach programs to classic traffic control and to routes")
+    modes.add_argument("--signing", dest="demo", action="store_const", const="signing",
+                       help="load programs with a signature and keep maps for one program")
     modes.add_argument("--test-runs", dest="demo", action="store_const", const="trials",
                        help="run programs repeatedly, on one CPU, with contexts and on live frames")
     modes.add_argument("--test", type=Path, help="run a trusted, static x86-64 Linux test in the guest")

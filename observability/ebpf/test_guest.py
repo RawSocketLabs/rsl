@@ -77,10 +77,13 @@ class BuildTests(unittest.TestCase):
                                          "test.o": Path("/input.o")})
 
     def test_standalone_demos_are_also_in_the_full_contract_run(self):
-        paths = {name: Path("/target") / name for name in ("guest", "compile", "latency", "execsnoop")}
+        paths = {name: Path("/target") / name for name in ("guest", "compile", "latency", "execsnoop", "sign")}
         with mock.patch.object(guest, "binary", return_value=paths), \
-                mock.patch.object(guest.subprocess, "run"):
+                mock.patch.object(guest.subprocess, "run"), \
+                mock.patch.object(guest, "sign", return_value={"answer.p7s": Path("/answer")}) as sign:
             full = guest.build(contracts=True)
+            sign.assert_called_once()
+            self.assertIn("answer.p7s", full)
             for demo in ("userspace", "profile", "packets", "functions", "groups", "network"):
                 files = guest.build(demo=demo)
                 self.assertEqual(files, {"init": paths["guest"], f"{demo}.o": full[f"{demo}.o"]})

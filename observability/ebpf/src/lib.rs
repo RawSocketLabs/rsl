@@ -160,4 +160,8 @@ mod guide {
     #[cfg(feature = "loader")]
     #[doc = include_str!("../guide/containers.md")]
     mod containers {}
+
+    #[cfg(feature = "loader")]
+    #[doc = include_str!("../guide/signing.md")]
+    mod signing {}
 }

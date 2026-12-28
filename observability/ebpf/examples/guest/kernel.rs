@@ -26,7 +26,14 @@ pub(super) fn run() -> Result<()> {
     let unbound = image.bind(&Globals::default());
     assert!(matches!(unbound, Err(Error::Target(_))));
 
-    let mut app = App::load("kernel", &image.bind_for(&Globals::default(), &btf)?)?;
+    let plan = image.bind_for(&Globals::default(), &btf)?;
+    let unsigned = plan.signing_bytes("queues");
+    assert!(
+        matches!(&unsigned, Err(Error::Unfit { reason, .. }) if reason.contains("variable")),
+        "Linux takes no signature with a variable of the kernel: {unsigned:?}"
+    );
+
+    let mut app = App::load("kernel", &plan)?;
     for (slot, name) in [(0, "members"), (1, "checks"), (2, "queues")] {
         let link = app.install(Hook::Function(TEST, &btf), name)?;
         app.program(name)?.run(&mut [])?;

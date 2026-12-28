@@ -397,7 +397,7 @@ fn relocations<'data>(elf: &Elf<'data>) -> Result<Relocations<'data>, Error> {
     Ok(items)
 }
 
-fn src(regs: u8) -> u8 {
+pub(crate) fn src(regs: u8) -> u8 {
     if cfg!(target_endian = "little") {
         regs >> 4
     } else {
@@ -405,7 +405,7 @@ fn src(regs: u8) -> u8 {
     }
 }
 
-fn set_src(regs: &mut u8, source: u8) {
+pub(crate) fn set_src(regs: &mut u8, source: u8) {
     *regs = if cfg!(target_endian = "little") {
         (*regs & 15) | (source << 4)
     } else {

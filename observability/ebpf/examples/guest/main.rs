@@ -34,6 +34,8 @@ mod recent;
 #[cfg(target_arch = "x86_64")]
 mod replace;
 #[cfg(target_arch = "x86_64")]
+mod signing;
+#[cfg(target_arch = "x86_64")]
 mod structures;
 mod timers;
 #[cfg(target_arch = "x86_64")]
@@ -149,6 +151,7 @@ fn run() -> Result<()> {
         ("/jumps.o", jumps::run),
         ("/recent.o", recent::run),
         ("/trials.o", trials::run),
+        ("/signing.o", signing::run),
         ("/netlink.o", netlink::run),
     ] {
         if Path::new(object).try_exists()? {

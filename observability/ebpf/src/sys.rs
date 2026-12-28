@@ -9,6 +9,7 @@ use std::os::unix::ffi::OsStrExt;
 use std::path::Path;
 
 use crate::image::Map;
+use crate::loader::Sealed;
 use crate::program::{Origin, ProbeScope, Rejection, Target};
 use crate::uapi::AttachType;
 
@@ -239,9 +240,10 @@ pub(crate) fn create(
     map: &Map,
     btf: Option<&OwnedFd>,
     inner: Option<BorrowedFd<'_>>,
+    owner: Option<&[u8; 32]>,
     token: Option<BorrowedFd<'_>>,
 ) -> Result<OwnedFd, Rejection> {
-    let mut attr = Buffer([0; 80]);
+    let mut attr = Buffer([0; 96]);
     let layout = map.layout;
     attr.put(0, layout.kind);
     attr.put(4, layout.key_size);
@@ -265,13 +267,19 @@ pub(crate) fn create(
         attr.put(56, map.types[1]);
     }
 
-    // SAFETY: BPF_MAP_CREATE uses scalar attributes and returns a new FD.
+    if let Some(owner) = owner {
+        attr.put64(80, owner.as_ptr() as u64);
+        attr.put(88, length(owner.len())?);
+    }
+
+    // SAFETY: BPF_MAP_CREATE reads scalar attributes and the live hash of a
+    // program, and returns a new FD.
     unsafe { attr.open(0) }.or_else(|source| explained(&mut attr, source))
 }
 
 /// Create a map again, after `source`, to learn from Linux what is wrong with
 /// it. Versions before 7.2 refuse the question, which leaves the log empty.
-fn explained(attr: &mut Buffer<80>, source: io::Error) -> Result<OwnedFd, Rejection> {
+fn explained(attr: &mut Buffer<96>, source: io::Error) -> Result<OwnedFd, Rejection> {
     // BPF_MAP_CREATE with the flag BPF_COMMON_ATTRS.
     const LOGGED: u32 = 1 << 16;
     if source.raw_os_error() != Some(libc::EINVAL) {
@@ -333,6 +341,32 @@ pub(crate) fn associate(program: BorrowedFd<'_>, structure: BorrowedFd<'_>) -> i
 
     // SAFETY: BPF_PROG_ASSOC_STRUCT_OPS reads two live descriptors.
     unsafe { attr.call(38) }.map(|_| ())
+}
+
+/// SHA-256 of the contents of an array.
+pub(crate) fn map_hash(fd: BorrowedFd<'_>) -> io::Result<[u8; 32]> {
+    let mut hash = [0; 32];
+
+    // struct bpf_map_info asks and answers in the same place.
+    let mut data = Buffer([0; 104]);
+    data.put64(88, hash.as_mut_ptr() as u64);
+    data.put(96, length(hash.len())?);
+    let mut attr = Buffer([0; 16]);
+    attr.fd(0, fd);
+    attr.put(4, length(data.0.len())?);
+    attr.put64(8, data.0.as_mut_ptr() as u64);
+
+    // SAFETY: BPF_OBJ_GET_INFO_BY_FD writes the 104 bytes of `data` and the 32
+    // of `hash` at most, and both live for the call. The caller passes a map,
+    // for which these fields mean the hash.
+    match unsafe { attr.call(15) } {
+        Ok(_) => Ok(hash),
+        // An older kernel does not know the fields that ask for the hash.
+        Err(error) if error.raw_os_error() == Some(libc::E2BIG) => {
+            Err(io::ErrorKind::Unsupported.into())
+        }
+        Err(error) => Err(error),
+    }
 }
 
 pub(crate) fn freeze(fd: BorrowedFd<'_>) -> io::Result<()> {
@@ -529,8 +563,12 @@ pub(crate) struct Load<'a> {
     pub lines: &'a [[u32; 4]],
 
     /// Type information of modules whose functions the program calls, by the
-    /// offset field of the calls. Zero stands for the kernel's own.
-    pub modules: &'a [RawFd],
+    /// offset field of the calls. Zero stands for the kernel's own. A program
+    /// with a signature has the maps here that its instructions number.
+    pub descriptors: &'a [RawFd],
+
+    /// The signature, if there is one.
+    pub sealed: Option<&'a Sealed>,
 
     /// Permission to load the program in a user namespace.
     pub token: Option<BorrowedFd<'a>>,
@@ -545,7 +583,7 @@ pub(crate) fn verify(prog: &Load<'_>) -> Result<OwnedFd, Rejection> {
             Origin::Module(id) => Some(types::by_id(id, prog.token)?),
             Origin::Program(id) => Some(query::open(query::Kind::Program, id)?),
         };
-        let mut attr = Buffer([0; 152]);
+        let mut attr = Buffer([0; 168]);
         attr.put(0, target.kind.number());
         attr.put(4, length(prog.code.len() / 8)?);
         attr.put64(8, prog.code.as_ptr() as u64);
@@ -579,13 +617,22 @@ pub(crate) fn verify(prog: &Load<'_>) -> Result<OwnedFd, Rejection> {
             attr.fd(112, owner.as_fd());
         }
 
-        if prog.modules.len() > 1 {
-            attr.put64(120, prog.modules.as_ptr() as u64);
+        if let Some(sealed) = prog.sealed {
+            attr.put64(152, sealed.signature.as_ptr() as u64);
+            attr.put(160, length(sealed.signature.len())?);
+            attr.put(164, sealed.keyring);
+            attr.put(148, length(prog.descriptors.len())?);
+        }
+        if prog
+            .sealed
+            .map_or(prog.descriptors.len() > 1, |_| !prog.descriptors.is_empty())
+        {
+            attr.put64(120, prog.descriptors.as_ptr() as u64);
         }
 
         // SAFETY: BPF_PROG_LOAD reads complete eight-byte instruction,
-        // function and line records and the C string, and those descriptors that
-        // a call refers to. It writes only to the log and, in the buffer of
+        // function and line records, the C string and the signature, and those
+        // descriptors that a call refers to or that are counted. It writes only to the log and, in the buffer of
         // the attributes, how long the log is.
         unsafe { attr.open(5) }
     })

@@ -10,6 +10,9 @@ mod jumps;
 mod kernel;
 #[path = "link/relocations.rs"]
 mod relocations;
+#[cfg(feature = "loader")]
+#[path = "link/signing.rs"]
+mod signing;
 use elf::{fixture, instruction, section, words};
 use object::write::Object;
 use object::{Architecture, BinaryFormat, Endianness, SectionKind};

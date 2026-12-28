@@ -171,6 +171,31 @@ impl MapData {
         }
     }
 
+    /// Forbid all further changes by system calls. Programs can still write to
+    /// the map unless it was created with `BPF_F_RDONLY_PROG`.
+    ///
+    /// # Errors
+    ///
+    /// Linux refuses while a process has the map in writable memory, and for a
+    /// map with locks, timers or pointers. An already frozen map, such as each
+    /// map of a signed program, is `ResourceBusy`.
+    pub fn freeze(&self) -> io::Result<()> {
+        sys::freeze(self.as_fd())
+    }
+
+    /// SHA-256 of the contents of an array, computed by Linux. Each value
+    /// counts with its size rounded up to eight bytes. Needs Linux 6.18.
+    ///
+    /// # Errors
+    ///
+    /// Linux refuses all kinds but arrays, and from 7.0 also maps that are not
+    /// [frozen](Self::freeze). Older kernels hash them, so success there does
+    /// not mean that the contents stay the same. `Unsupported` means a kernel
+    /// before 6.18.
+    pub fn content_hash(&self) -> io::Result<[u8; 32]> {
+        sys::map_hash(self.as_fd())
+    }
+
     /// Create a bpffs pin without replacing an existing path.
     ///
     /// # Errors

@@ -3,14 +3,14 @@
 
 use std::collections::{BTreeMap, btree_map};
 use std::fs::File;
-use std::os::fd::{AsFd, AsRawFd, BorrowedFd, OwnedFd};
+use std::os::fd::{AsFd, AsRawFd, BorrowedFd, OwnedFd, RawFd};
 use std::path::Path;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 use std::{io, iter};
 
 use crate::image::{self, Entry, JumpTable, Map, MapSection, Place, ProgramSection};
-use crate::loader::{Object, Resources};
+use crate::loader::{Object, Resources, Sealed};
 use crate::maps::Layout;
 use crate::sys::{self, link, types};
 use crate::uapi::{LinkType, MapType, ProgramType};
@@ -207,6 +207,9 @@ pub struct Program {
     /// Bytecode before FD substitution.
     code: Arc<image::Program>,
 
+    /// The form that a signature covers, with the signature.
+    sealed: Option<Sealed>,
+
     /// Resources kept alive across deferred verification and reloads.
     resources: Arc<Resources>,
 
@@ -215,10 +218,16 @@ pub struct Program {
 }
 
 impl Program {
-    pub(crate) fn new(name: &str, code: Arc<image::Program>, resources: Arc<Resources>) -> Self {
+    pub(crate) fn new(
+        name: &str,
+        code: Arc<image::Program>,
+        sealed: Option<Sealed>,
+        resources: Arc<Resources>,
+    ) -> Self {
         Self {
             name: name.into(),
             code,
+            sealed,
             resources,
             loaded: None,
         }
@@ -283,12 +292,22 @@ impl Program {
         if self.loaded.is_some() {
             return Err(ProgramError::Loaded);
         }
+        self.loaded = Some((self.instantiate(target)?, target));
+        Ok(())
+    }
+
+    /// Fill in all descriptors and let Linux verify the result.
+    fn instantiate(&self, target: Target) -> Result<ProgramFd, ProgramError> {
         let token = self.resources.token.as_ref().map(AsFd::as_fd);
+        let descriptor = |name: &str| self.resources.maps[name].as_fd().as_raw_fd();
+        if let Some(sealed) = &self.sealed {
+            let maps: Vec<_> = sealed.maps.iter().map(|name| descriptor(name)).collect();
+            return self.submit(target, &sealed.code, &maps, token);
+        }
         let mut bytes = self.code.instructions().to_vec();
         for (index, name) in self.code.map_relocations() {
-            let raw = self.resources.maps[name].as_fd().as_raw_fd();
             let at = index as usize * 8 + 4;
-            bytes[at..at + 4].copy_from_slice(&raw.to_ne_bytes());
+            bytes[at..at + 4].copy_from_slice(&descriptor(name).to_ne_bytes());
         }
 
         // A table serves one loaded program, which keeps it alive.
@@ -324,23 +343,36 @@ impl Program {
             let at = *index as usize * 8 + 12;
             bytes[at..at + 4].copy_from_slice(&owners[id].as_raw_fd().to_ne_bytes());
         }
+        self.submit(target, &bytes, &modules, token)
+    }
+
+    /// Pass the final instructions to Linux. A program without a signature
+    /// comes with descriptors of modules, one with a signature with those of
+    /// its maps.
+    fn submit(
+        &self,
+        target: Target,
+        code: &[u8],
+        descriptors: &[RawFd],
+        token: Option<BorrowedFd<'_>>,
+    ) -> Result<ProgramFd, ProgramError> {
         let load = sys::Load {
             target,
             name: &self.name,
             license: &self.resources.license,
-            code: &bytes,
+            code,
             types: self.resources.btf.as_deref(),
             functions: self.code.function_info(),
             lines: self.code.line_info(),
-            modules: &modules,
+            descriptors,
+            sealed: self.sealed.as_ref(),
             token,
         };
         let fd = sys::verify(&load).map_err(|source| ProgramError::Verify {
             name: self.name.clone(),
             source,
         })?;
-        self.loaded = Some((ProgramFd(fd), target));
-        Ok(())
+        Ok(ProgramFd(fd))
     }
 }
 
@@ -354,7 +386,7 @@ fn jump_table(table: &JumpTable, token: Option<BorrowedFd<'_>>) -> io::Result<Ow
         flags: 0,
     };
     let declaration = Map::new(layout, MapSection::Rodata);
-    let map = sys::create("jump_table", &declaration, None, None, token)?;
+    let map = sys::create("jump_table", &declaration, None, None, None, token)?;
     for (index, target) in (0u32..).zip(&table.targets) {
         let mut value = [0; 16];
         value[..4].copy_from_slice(&target.to_ne_bytes());

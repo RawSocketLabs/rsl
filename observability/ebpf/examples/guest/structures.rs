@@ -491,7 +491,16 @@ fn handshake(app: &mut App, btf: &Btf<'_>) -> Result<()> {
     assert_eq!(code(linked.attach()), Some(libc::EOPNOTSUPP));
     let registration = app.object.register("HANDSHAKE", &types)?;
     fs::write(CONTROL, "rsl_smc")?;
-    smc().map_err(|error| format!("connecting with SMC: {error}"))?;
+
+    // The module gives up with this error when other work interrupts its wait.
+    let mut opened = smc();
+    for _ in 0..5 {
+        if opened.as_ref().map_err(io::Error::kind) != Err(io::ErrorKind::Interrupted) {
+            break;
+        }
+        opened = smc();
+    }
+    opened.map_err(|error| format!("connecting with SMC: {error}"))?;
     assert!(app.notes.count(14)? > 0);
     assert!(app.notes.count(15)? > 0);
     fs::write(CONTROL, "\n")?;

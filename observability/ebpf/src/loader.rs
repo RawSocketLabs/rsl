@@ -29,7 +29,7 @@ use std::sync::Arc;
 use crate::btf::Btf;
 use crate::fields::{FieldKind, Fields};
 use crate::image::{
-    Inner, Map, MapSection, NUMA_NODE, Prepared, Structure, fields_of, follows_addresses,
+    self, Inner, Map, MapSection, NUMA_NODE, Prepared, Structure, fields_of, follows_addresses,
 };
 use crate::maps::{Capacity, Layout};
 use crate::producer::object;
@@ -43,6 +43,7 @@ mod modules;
 mod perf;
 mod recent;
 mod sender;
+mod signing;
 mod stacks;
 mod token;
 pub use arena::Arena;
@@ -56,6 +57,9 @@ pub use modules::ModuleTypes;
 pub use perf::{PerfArray, PerfEvents, PerfSample};
 pub use recent::Recent;
 pub use sender::Sender;
+use signing::Rights;
+pub(crate) use signing::Sealed;
+pub use signing::{Keyring, Signature};
 pub use stacks::StackTraces;
 pub use token::{Permissions, Token};
 
@@ -87,6 +91,10 @@ pub enum Error {
         /// Kernel or layout error.
         source: Rejection,
     },
+
+    /// A map cannot be exclusive, or a program cannot have a signature.
+    #[error(transparent)]
+    Restriction(#[from] image::Error),
 
     /// Generated bindings could not take a map from the loaded object.
     #[error(transparent)]
@@ -276,7 +284,9 @@ fn inner_map(
         numa_node: inner.numa_node,
         ..Map::new(inner.layout, MapSection::Maps)
     };
-    Ok(MapData::from_fd(sys::create("", &map, btf, None, token)?)?)
+    Ok(MapData::from_fd(sys::create(
+        "", &map, btf, None, None, token,
+    )?)?)
 }
 
 /// The timers, locks and other parts of Linux that a map must have. A C object has them
@@ -370,6 +380,7 @@ fn instantiate(
     name: &str,
     mut declaration: Map,
     btf: Option<&OwnedFd>,
+    rights: &Rights,
 ) -> Result<(MapData, bool), Rejection> {
     let token = plan.token.as_ref().map(AsFd::as_fd);
 
@@ -411,7 +422,9 @@ fn instantiate(
     if let Some((room, _)) = &room {
         declaration.extra = room.as_ptr() as u64;
     }
-    let map = MapData::from_fd(sys::create(name, &declaration, btf, example, token)?)?;
+    let owner = rights.owner(name);
+    let map = sys::create(name, &declaration, btf, example, owner, token)?;
+    let map = MapData::from_fd(map)?;
     if let Some((room, root)) = room {
         arena::open(&map, room, root)?;
     }
@@ -419,7 +432,7 @@ fn instantiate(
     if let Some(value) = plan.initial_value(name) {
         map.update(&0u32.to_ne_bytes(), value, Update::Any)?;
     }
-    if declaration.section == MapSection::Rodata {
+    if declaration.section == MapSection::Rodata || rights.is_signed(name) {
         sys::freeze(map.as_fd())?;
     }
     Ok((map, true))
@@ -443,6 +456,7 @@ impl Prepared<'_> {
     /// published after all maps exist. A failed publication attempts to
     /// remove pins made by that load, never pre-existing pins.
     pub fn load(&self) -> Result<Object, Error> {
+        let mut rights = self.rights()?;
         let mut paths = BTreeSet::new();
         for (name, decl) in &self.inventory().maps {
             if let Some(path) = self.pins.get(name) {
@@ -490,7 +504,7 @@ impl Prepared<'_> {
             .iter()
             .partition(|(name, _)| self.pins.contains_key(*name));
         for (name, &declaration) in pinned.into_iter().chain(others) {
-            let (map, new) = instantiate(self, name, declaration, btf.as_deref())
+            let (map, new) = instantiate(self, name, declaration, btf.as_deref(), &rights)
                 .map_err(|err| map_error(name, err))?;
             if let Some(path) = self.pins.get(name).filter(|_| new) {
                 pending.push((name.as_str(), path.as_path(), map.clone()));
@@ -508,9 +522,10 @@ impl Prepared<'_> {
             .programs
             .iter()
             .map(|(name, code)| {
+                let sealed = rights.sealed.remove(name);
                 (
                     name.clone(),
-                    Program::new(name, code.clone(), resources.clone()),
+                    Program::new(name, code.clone(), sealed, resources.clone()),
                 )
             })
             .collect();

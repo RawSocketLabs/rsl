@@ -22,6 +22,7 @@ not proven yet.
 | `Hook::load` | Submit one entry and its reachable functions to the verifier | A `ProgramFd` can populate a tail-call table without attaching a hook. |
 | `Hook::attach` | Attach a previously verified entry to the selected event or target | A `Link` holds the attachment. A pin counts as another reference. |
 | `Token::create`, `Prepared::token` | Load with the permissions of a BPF file system, in a user namespace | The object keeps the token for programs and maps that come later. Linux ignores it for what it does not permit. |
+| `Prepared::map_exclusive`, `signing_bytes`, `sign` | Keep a map for one program, or load a program with a PKCS#7 signature | Signed programs name maps by position, and the loader freezes those maps. Linux compares SHA-256 of the instructions, which the `crypto` crate computes. Needs Linux 6.18, and 7.3 for signed programs with maps. |
 | `Program::load`, `test_run` | Verify an unattached packet entry and run it once with synthetic input | The caller supplies the output buffer. Map changes persist. |
 | `ProgramFd::test` | The same with settings: runs, CPU, context, checksum, or live XDP frames | `send` puts packets into the network stack. |
 | `UdpFilter::attach` | Create a fresh UDP socket, attach a verified filter, then bind | The socket owns the attachment. Its last close releases the filter. |

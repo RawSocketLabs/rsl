@@ -23,6 +23,7 @@ steps need a BPF compiler or a virtual machine.
 | [10. Use the kernel's own code and data](kernel.md) | Read a structure by its member names, call a kernel function, hand functions to the kernel and support kernels that lack it |
 | [11. See what is loaded](loaded.md) | List programs and where they attach, read what they wrote and measure what they cost |
 | [12. Load in a container](containers.md) | Use the parts of BPF that the host permits to a user namespace |
+| [13. Sign a program](signing.md) | Let the kernel check who made a program, and keep a map for one program |
 
 Keep the [glossary](terms.md) open as you go. If you already use eBPF,
 start with [toolkit coverage](coverage.md), the [Cargo features](../README.md#choose-features)
@@ -113,6 +114,7 @@ to [your first observer](first-program.md).
 | The newest events of a ring that is overwritten | `uv run --no-project python observability/ebpf/guest.py --recent` |
 | Classic traffic control and programs on routes | `uv run --no-project python observability/ebpf/guest.py --netlink` |
 | Test runs with settings, and live frames | `uv run --no-project python observability/ebpf/guest.py --test-runs` |
+| Signed programs, and maps for one program | `uv run --no-project python observability/ebpf/guest.py --signing` |
 | Driver-mode XDP | [Run the TAP test](packets.md#check-driver-mode) |
 | Event accounting | `uv run --no-project python observability/ebpf/guest.py --observer-only` |
 | Verifier, loading, pinning or restart behavior | [Full guest tests](../README.md#linux-integration-tests) |

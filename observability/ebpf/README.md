@@ -404,8 +404,9 @@ uv run --no-project python observability/ebpf/guest.py --observer-only --accel t
 
 The full suite also needs kernel BTF, kprobe and uprobe PMUs, USDT reference
 counters, attachment cookies, perf software clocks, user stack walking,
-stack trace maps, BPF trampolines and the
-[packet test prerequisites](guide/packets.md#run-the-example).
+stack trace maps, BPF trampolines, Linux 7.3 and the
+[packet test prerequisites](guide/packets.md#run-the-example). The host needs
+`openssl` to sign programs.
 
 Two optional tests have extra prerequisites. [`--pmu`](guide/profiling.md#try-hardware-counters)
 samples cycles and retired instructions on a virtualized hardware PMU.
