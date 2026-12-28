@@ -1,5 +1,6 @@
 //! The sound of one track of an MP4 or Matroska file, as that of a new file.
 
+use std::borrow::Cow;
 use std::io;
 use std::mem;
 use std::ops::Range;
@@ -18,6 +19,7 @@ use media_wav::Format;
 use super::GAPS;
 use super::opus::Voice;
 use super::pcm::{Decoded, Raw};
+use super::pieces::Pieces;
 use super::timeline::Piece;
 use crate::coding::Coding as StoredCoding;
 use crate::exact::Exact;
@@ -35,6 +37,9 @@ pub(crate) struct Sequence {
 
     /// What the new file has, one after another. There is silence where none of them is.
     chunks: Vec<Chunk>,
+
+    /// Where the packets are that are not in one piece.
+    pieces: Pieces,
 
     /// What the samples are.
     pub(crate) format: Format,
@@ -151,6 +156,7 @@ struct Survey<'a, 'f> {
     /// Why packets can't be decoded only matters if they play.
     codings: Vec<Result<Coding, Refusal>>,
     packets: Vec<Held>,
+    pieces: Pieces,
     file: Input<'f>,
 
     /// What decodes the packets of each coding.
@@ -247,9 +253,9 @@ impl Held {
     /// Bytes at the start of an Opus packet that say how long it is.
     const OPUS_START: usize = 2;
 
-    /// Where its bytes are.
-    fn range(&self) -> Range<u64> {
-        self.at..self.at.saturating_add(self.len.into())
+    /// Reads all of it.
+    fn read<'a>(&self, pieces: &Pieces, file: &'a mut Input<'_>) -> io::Result<Cow<'a, [u8]>> {
+        pieces.read((self.at, self.len), self.len as usize, file)
     }
 
     /// When it is said to be over, in the track's own time.
@@ -263,23 +269,25 @@ impl Held {
         &mut self,
         codings: &[Result<Coding, Refusal>],
         clock: Clock,
+        pieces: &Pieces,
         file: &mut Input<'_>,
     ) -> Result<Exact, ErrorKind> {
         let said = Exact::new(self.end(), clock).ok_or(ErrorKind::TimeRange)?;
         let Some(Ok(coding)) = codings.get(self.setup as usize) else {
             return Ok(said);
         };
-        let start = |most: usize| self.at..self.range().end.min(self.at + most as u64);
+        let place = (self.at, self.len);
         let samples = match (self.content, &coding.way) {
             (Some(content), _) => Some(content.samples),
             (None, Way::Pcm(raw)) => Some(u64::from(self.len) / raw.align() as u64),
             (None, Way::Flac(info)) => {
-                let start = file.get(start(FrameHeader::MAX_SIZE))?;
-                let header = FrameHeader::read(start, Some(info));
+                let start = pieces.read(place, FrameHeader::MAX_SIZE, file)?;
+                let header = FrameHeader::read(&start, Some(info));
                 header.ok().map(|(header, _)| header.samples.into())
             }
             (None, Way::Opus(_)) => {
-                let samples = OpusPacket::samples_of(file.get(start(Self::OPUS_START))?);
+                let start = pieces.read(place, Self::OPUS_START, file)?;
+                let samples = OpusPacket::samples_of(&start);
                 samples.ok().map(u64::from)
             }
         };
@@ -300,6 +308,11 @@ impl Chunk {
     /// Whether both are in the same packet, if they have to be decoded.
     const fn is_with(&self, other: &Self) -> bool {
         self.place == other.place
+    }
+
+    /// Reads all of its packet, if that has to be decoded.
+    fn read<'a>(&self, pieces: &Pieces, file: &'a mut Input<'_>) -> io::Result<Cow<'a, [u8]>> {
+        pieces.read((self.at, self.len), self.len as usize, file)
     }
 
     /// Which samples of its packet to take, if `left` are left to take and the packet turned out to have `len`.
@@ -504,6 +517,7 @@ impl Sequence {
         let sequence = Self {
             codings: survey.codings.into_iter().map(Result::ok).collect(),
             chunks: survey.chunks,
+            pieces: survey.pieces,
             format: survey.format,
             samples: survey.samples,
         };
@@ -531,6 +545,7 @@ impl Sequence {
             format: coding.format,
             codings: vec![Some(coding)],
             chunks: vec![chunk],
+            pieces: Pieces::default(),
             samples,
         }
     }
@@ -572,15 +587,26 @@ impl<'a, 'f> Survey<'a, 'f> {
         mut file: Input<'f>,
     ) -> Result<Self, ErrorKind> {
         let mut packets: Vec<Held> = Vec::new();
+        let mut pieces = Pieces::default();
         for packet in lane.packets() {
             let refused = |reason: Refusal| Err(ErrorKind::refused(None, reason));
             if packets.len() == Self::MOST {
                 return refused(Refusal::TooManyFrames);
             }
-            let mut ranges = packet.payload.ranges();
-            let range = ranges.next().unwrap_or_default();
-            let len = u32::try_from(range.end - range.start);
-            let (Ok(len), None) = (len, ranges.next()) else {
+            let is_whole = packet.payload.ranges().len() == 1;
+            // Samples that are not compressed are read without looking at packets.
+            let is_raw = |coding: &Result<Coding, _>| {
+                matches!(
+                    coding,
+                    Ok(Coding {
+                        way: Way::Pcm(_),
+                        ..
+                    })
+                )
+            };
+            let is_raw = codings.get(packet.setup as usize).is_some_and(is_raw);
+            let place = pieces.add(packet.payload);
+            let Some((at, len)) = place.filter(|_| is_whole || !is_raw) else {
                 return refused(Refusal::Packed);
             };
             let pts = packet.pts.ok_or(ErrorKind::TimeRange)?;
@@ -588,7 +614,7 @@ impl<'a, 'f> Survey<'a, 'f> {
                 return refused(Refusal::OutOfOrder);
             }
             packets.push(Held {
-                at: range.start,
+                at,
                 len,
                 setup: packet.setup,
                 pts,
@@ -610,7 +636,14 @@ impl<'a, 'f> Survey<'a, 'f> {
             }
         }
         let placed = lane.placed().ok_or(ErrorKind::TimeRange)?;
-        let first = Self::next(lane, &placed, &packets, zero, &codings, &mut file)?;
+        let first = Self::next(
+            lane,
+            &placed,
+            &packets,
+            zero,
+            &codings,
+            (&pieces, &mut file),
+        )?;
         let first = first.or_else(|| packets.first().copied());
         let first = first.ok_or(ErrorKind::NoFrames)?;
         let format = Self::coding(&codings, first.setup)?.format;
@@ -627,6 +660,7 @@ impl<'a, 'f> Survey<'a, 'f> {
                 .collect(),
             codings,
             packets,
+            pieces,
             file,
             block: Block::new(),
             voice: None,
@@ -659,7 +693,7 @@ impl<'a, 'f> Survey<'a, 'f> {
         packets: &[Held],
         time: Exact,
         codings: &[Result<Coding, Refusal>],
-        file: &mut Input<'_>,
+        (pieces, file): (&Pieces, &mut Input<'_>),
     ) -> Result<Option<Held>, ErrorKind> {
         let clock = lane.clock();
         for on in placed.iter().filter(|on| on.to > time && on.from < on.to) {
@@ -678,7 +712,7 @@ impl<'a, 'f> Survey<'a, 'f> {
             for held in packets.iter().skip(place).take(2) {
                 let starts = Exact::new(held.pts, clock).ok_or(ErrorKind::TimeRange)?;
                 let mut looked_at = *held;
-                if starts < to && looked_at.over(codings, clock, file)? > from {
+                if starts < to && looked_at.over(codings, clock, pieces, file)? > from {
                     return Ok(Some(*held));
                 }
             }
@@ -745,7 +779,7 @@ impl<'a, 'f> Survey<'a, 'f> {
         }
         let time = Exact::new(end, self.clock()).and_then(|end| end.plus(self.zero));
         let time = time.ok_or(ErrorKind::TimeRange)?;
-        let (codings, file) = (&self.codings, &mut self.file);
+        let (codings, file) = (&self.codings, (&self.pieces, &mut self.file));
         if Self::next(self.lane, placed, &self.packets, time, codings, file)?.is_some() {
             self.pause(left);
         }
@@ -851,7 +885,7 @@ impl<'a, 'f> Survey<'a, 'f> {
             if self.is_other(setup) {
                 // What was before need not fit.
                 let held = &mut self.packets[place];
-                if held.over(&self.codings, clock, &mut self.file)? <= from {
+                if held.over(&self.codings, clock, &self.pieces, &mut self.file)? <= from {
                     continue;
                 }
             }
@@ -952,9 +986,9 @@ impl<'a, 'f> Survey<'a, 'f> {
         let Way::Opus(opus) = &Self::coding(&self.codings, held.setup)?.way else {
             return Err(ErrorKind::Changed);
         };
-        let packet = self.file.get(held.range())?;
-        let Ok(samples) = opus.samples_of(packet) else {
-            let samples = OpusPacket::samples_of(packet).ok();
+        let packet = held.read(&self.pieces, &mut self.file)?;
+        let Ok(samples) = opus.samples_of(&packet) else {
+            let samples = OpusPacket::samples_of(&packet).ok();
             self.found.is_damaged = true;
             return Ok(Content {
                 samples: self.lost(place, samples.map(u64::from)),
@@ -979,10 +1013,10 @@ impl<'a, 'f> Survey<'a, 'f> {
     fn decode(&mut self, place: usize, start: i64) -> Result<Content, ErrorKind> {
         let held = self.packets[place];
         self.count(held)?;
-        let packet = self.file.get(held.range())?;
+        let packet = held.read(&self.pieces, &mut self.file)?;
         let decoder = &mut self.decoders[held.setup as usize];
         let decoder = decoder.as_mut().ok_or(ErrorKind::Changed)?;
-        let header = match decoder.decode_packet(packet, &mut self.block) {
+        let header = match decoder.decode_packet(&packet, &mut self.block) {
             Ok(()) => self.block.header().copied(),
             Err(error) => {
                 self.found.is_damaged = true;
@@ -1183,7 +1217,7 @@ impl<'a, 'f> Survey<'a, 'f> {
             };
             self.charge(content.samples, width)?;
             let (voice, last) = self.voice.as_mut().ok_or(ErrorKind::Changed)?;
-            let decoded = voice.decode(self.file.get(held.range())?);
+            let decoded = voice.decode(&held.read(&self.pieces, &mut self.file)?);
             decoded.map_err(|_| ErrorKind::Changed)?;
             *last = place;
             self.found.is_damaged |= voice.block.damaged() > 0;
@@ -1327,8 +1361,8 @@ impl Player<'_> {
                         self.voice = Some(Voice::new(head));
                     }
                     let voice = self.voice.as_mut().ok_or(ErrorKind::Changed)?;
-                    let packet = self.file.get(chunk.at..chunk.at + u64::from(chunk.len))?;
-                    voice.decode(packet).map_err(|_| ErrorKind::Changed)?;
+                    let packet = chunk.read(&self.sequence.pieces, &mut self.file)?;
+                    voice.decode(&packet).map_err(|_| ErrorKind::Changed)?;
                     voice.put(&mut self.read.raw);
                 }
                 self.read.decoded = Some(*chunk);
@@ -1338,10 +1372,10 @@ impl Player<'_> {
             Way::Flac(_) => {
                 let is_here = |last: Chunk| last.is_with(chunk);
                 if !self.read.decoded.take().is_some_and(is_here) {
-                    let packet = self.file.get(chunk.at..chunk.at + u64::from(chunk.len))?;
+                    let packet = chunk.read(&self.sequence.pieces, &mut self.file)?;
                     let decoder = &mut self.decoders[chunk.setup as usize];
                     let decoder = decoder.as_mut().ok_or(ErrorKind::Changed)?;
-                    let result = decoder.decode_packet(packet, &mut self.read.block);
+                    let result = decoder.decode_packet(&packet, &mut self.read.block);
                     result.map_err(|_| ErrorKind::Changed)?;
                 }
                 self.read.decoded = Some(*chunk);

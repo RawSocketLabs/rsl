@@ -4,6 +4,7 @@ mod form;
 mod frames;
 mod opus;
 mod pcm;
+mod pieces;
 mod sequence;
 mod timeline;
 
