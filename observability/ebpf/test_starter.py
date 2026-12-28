@@ -328,6 +328,11 @@ fn attach(app: &mut Observer, btf: &kit::btf::Btf<'_>) -> Result<observer::Links
             # These checks use the real BPF compiler with the producer's
             # own lint settings. Every message has to name the mistake.
             original = kernel.read_text()
+            later = "\n#[derive(Clone, Copy, Plain)]\n#[repr(C)]\nstruct Later { count: u64, timer: kit::Timer }\n"
+
+            def use_later(expression):
+                return (later + "#[map]\nstatic BAD: HashMap<u32, Later> = HashMap::new(1);\n"
+                        f"#[kit::producer::kprobe]\nfn bad() {{ let _ = {expression}; }}")
             for invalid, diagnostic in (
                 ("#[kit::producer::tracepoint(a::b)]\nfn bad(ctx: Context<context::TracePoint>) "
                  "{ let _ = *ctx.as_ptr(); }", "dereference of raw pointer"),
@@ -389,11 +394,42 @@ fn attach(app: &mut Observer, btf: &kit::btf::Btf<'_>) -> Result<observer::Links
                 ("#[map]\nstatic BAD: kit::producer::ArrayOfMaps<kit::producer::PerfCounters> = "
                  "kit::producer::ArrayOfMaps::new(1, kit::producer::PerfCounters::new());",
                  "a map of maps cannot hold"),
+                ("#[map]\nstatic BAD: kit::producer::PerCpuArray<Later> = kit::producer::PerCpuArray::new(1);" + later,
+                 "Linux does not support the timer, lock or work of this value"),
+                ("#[map]\nstatic BAD: HashMap<Later, u64> = HashMap::new(1);" + later,
+                 "only the value of a map can contain"),
+                ("#[derive(Clone, Copy, Plain)]\n#[repr(C)]\nstruct Many { timers: [kit::Timer; 2] }\n"
+                 "#[map]\nstatic BAD: HashMap<u32, Many> = HashMap::new(1);", "inside an array"),
+                (use_later("BAD.get(&1)"), "`get` exists"),
             ):
                 with self.subTest(invalid=invalid):
                     kernel.write_text(original + "\n" + invalid)
                     result = subprocess.run(
                         ["cargo", "+nightly-2026-06-17", "check", "--offline", "--locked",
+                         "--release", "-Zbuild-std=core", "--target", "bpfel-unknown-none"],
+                        cwd=app / "kernel", env=env, stderr=subprocess.PIPE, text=True,
+                    )
+                    self.assertNotEqual(result.returncode, 0)
+                    self.assertIn(diagnostic, result.stderr)
+
+            # The compiler looks at these when it generates code.
+            for invalid, diagnostic in (
+                (use_later("unsafe { BAD.lookup(&1) }"), "a program cannot copy a timer"),
+                (use_later("{ let count = kit::producer::monotonic_ns(); BAD.slot(&1).map(|entry| "
+                           "entry.parts().timer.prepare(&BAD, move |_, _, entry| entry.parts().count.set(count))) }"),
+                 "the closure runs later"),
+                (use_later("BAD.slot(&1).map(|entry| hold(|held| entry.parts().timer.prepare(&BAD, "
+                           "move |_, _, entry| entry.parts().count.set(held.work()))))") + """
+#[derive(Clone, Copy)]
+struct Held<'a>(core::marker::PhantomData<&'a mut &'a ()>);
+impl Held<'_> { fn work(self) -> u64 { 1 } }
+fn hold<R>(section: impl for<'a> FnOnce(Held<'a>) -> R) -> R { section(Held(core::marker::PhantomData)) }
+""", "borrowed data escapes outside of closure"),
+            ):
+                with self.subTest(invalid=invalid):
+                    kernel.write_text(original + "\n" + invalid)
+                    result = subprocess.run(
+                        ["cargo", "+nightly-2026-06-17", "build", "--offline", "--locked",
                          "--release", "-Zbuild-std=core", "--target", "bpfel-unknown-none"],
                         cwd=app / "kernel", env=env, stderr=subprocess.PIPE, text=True,
                     )

@@ -48,6 +48,8 @@ pub(crate) fn map(arguments: Tokens, item: Tokens) -> syn::Result<Tokens> {
         expr,
         ..
     } = declaration("map", arguments, item)?;
+    let record = format!("__rsl_fields_{ident}");
+    let conditions = attrs.iter().filter(|a| a.path().is_ident("cfg"));
     Ok(on_bpf(
         "map",
         &quote! {
@@ -55,6 +57,15 @@ pub(crate) fn map(arguments: Tokens, item: Tokens) -> syn::Result<Tokens> {
             #[unsafe(no_mangle)]
             #[unsafe(link_section = "maps")]
             #vis static #ident: #ty = rsl_ebpf::producer::declare_map::<#ty>(#expr);
+
+            #(#conditions)*
+            #[cfg(target_arch = "bpf")]
+            const _: () = {
+                #[unsafe(export_name = #record)]
+                #[unsafe(link_section = "maps.fields")]
+                static FIELDS: [u32; rsl_ebpf::producer::field_words::<#ty>()] =
+                    rsl_ebpf::producer::field_record::<#ty, _>();
+            };
         },
     ))
 }

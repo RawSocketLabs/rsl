@@ -25,7 +25,7 @@ pub(in crate::producer) const fn map<T>(map: &'static T) -> *mut c_void {
 /// Address of a value that a helper reads, for one it declares without
 /// `const`.
 #[inline(always)]
-pub(super) const fn input<T: Plain>(value: &T) -> *mut c_void {
+pub(in crate::producer) const fn input<T: Plain>(value: &T) -> *mut c_void {
     (&raw const *value).cast_mut().cast()
 }
 
@@ -115,7 +115,7 @@ impl<V: Plain> Slot<V> {
     ///
     /// The pointer must refer to a `V` in a map for the rest of this run.
     #[inline(always)]
-    pub(super) unsafe fn known(pointer: *mut c_void) -> Self {
+    pub(in crate::producer) unsafe fn known(pointer: *mut c_void) -> Self {
         // SAFETY: The caller promises a valid pointer.
         Self(unsafe { NonNull::new_unchecked(pointer.cast()) })
     }
@@ -127,6 +127,39 @@ impl<V: Plain> Slot<V> {
         self.0.as_ptr()
     }
 
+    /// The place of each member of a struct. The result has the same members,
+    /// and each one is a [`Slot`]. This is the only way to a timer, work or a
+    /// lock in a map.
+    ///
+    /// ```ignore
+    /// let session = SESSIONS.slot(&id)?.parts();
+    /// session.packets.add(1);
+    /// session.idle.start(5_000_000_000)?;
+    /// ```
+    ///
+    /// Every struct with `#[derive(Plain)]` has it, unless it is `packed`.
+    #[inline(always)]
+    #[must_use]
+    pub fn parts(self) -> V::Parts
+    where
+        V: Split,
+    {
+        V::split(self)
+    }
+
+    /// The place of a member.
+    ///
+    /// # Safety
+    ///
+    /// V has a member of type M at this offset, which is aligned for it.
+    #[doc(hidden)]
+    #[inline(always)]
+    #[must_use]
+    pub const unsafe fn member<M: Plain>(self, offset: usize) -> Slot<M> {
+        // SAFETY: The caller promises a place inside of the value.
+        Slot(unsafe { self.0.cast::<u8>().add(offset).cast() })
+    }
+
     /// Copy the value.
     ///
     /// # Safety
@@ -136,6 +169,8 @@ impl<V: Plain> Slot<V> {
     #[inline(always)]
     #[must_use]
     pub unsafe fn read(self) -> V {
+        const { data::<V>() };
+
         // SAFETY: The slot refers to a V, and the caller excludes changes.
         unsafe { self.as_ptr().read_volatile() }
     }
@@ -148,9 +183,29 @@ impl<V: Plain> Slot<V> {
     /// [`Self::set`].
     #[inline(always)]
     pub unsafe fn write(self, value: V) {
+        const { data::<V>() };
+
         // SAFETY: The slot refers to a V, and the caller excludes others.
         unsafe { self.as_ptr().write_volatile(value) }
     }
+}
+
+/// Refuse to copy a value with a part that belongs to Linux.
+const fn data<V: Plain>() {
+    assert!(
+        V::FIELDS.is_empty(),
+        "a program cannot copy a timer, work or a lock: use `slot(…).parts()`"
+    );
+}
+
+/// A struct whose members have places of their own. `#[derive(Plain)]`
+/// implements it for [`Slot::parts`].
+pub trait Split: Plain {
+    /// The same members, each one a [`Slot`].
+    type Parts: Copy;
+
+    #[doc(hidden)]
+    fn split(slot: Slot<Self>) -> Self::Parts;
 }
 
 impl<V: Word> Slot<V> {
@@ -279,6 +334,8 @@ macro_rules! keyed {
             #[inline(always)]
             #[must_use]
             pub unsafe fn lookup(&'static self, key: &$key) -> Option<V> {
+                const { data::<V>() };
+
                 // SAFETY: The caller excludes concurrent changes.
                 self.slot(key).map(|slot| unsafe { slot.read() })
             }
@@ -349,6 +406,8 @@ macro_rules! indexed {
             #[inline(always)]
             #[must_use]
             pub unsafe fn lookup(&'static self, index: u32) -> Option<V> {
+                const { data::<V>() };
+
                 // SAFETY: The caller excludes concurrent changes.
                 self.slot(index).map(|slot| unsafe { slot.read() })
             }

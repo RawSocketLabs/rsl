@@ -1,6 +1,7 @@
 //! What a program asks of the target kernel: its functions, its variables,
 //! and facts about its types.
 
+use std::borrow::Cow;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::iter;
 use std::num::NonZeroU32;
@@ -63,6 +64,12 @@ fn agreed<T: PartialEq>(
     Ok(found)
 }
 
+/// The name that some functions for programs had while the verifier filled in
+/// one more argument at their end, which newer kernels leave out.
+fn earlier(name: &str) -> Option<String> {
+    name.starts_with("bpf_").then(|| format!("{name}_impl"))
+}
+
 fn is_type(kind: Kind) -> bool {
     matches!(
         kind,
@@ -78,7 +85,12 @@ impl<'a> Kernel<'a> {
         modules: &'a [Btf<'a>],
         wanted: impl Iterator<Item = &'n str>,
     ) -> Result<Self, Error> {
-        let wanted: HashSet<&[u8]> = wanted.map(str::as_bytes).collect();
+        let wanted: HashSet<Cow<'_, [u8]>> = wanted
+            .flat_map(|name| {
+                let earlier = earlier(name).map(|name| Cow::Owned(name.into_bytes()));
+                iter::once(Cow::Borrowed(name.as_bytes())).chain(earlier)
+            })
+            .collect();
         let base = target.and_then(Btf::base);
         let mut scopes = Vec::with_capacity(modules.len() + 2);
         for types in base.into_iter().chain(target).chain(modules) {
@@ -127,7 +139,10 @@ impl<'a> Kernel<'a> {
     }
 
     pub(super) fn function(&self, name: &str) -> Result<Option<Item>, Error> {
-        self.item(Kind::Function, name)
+        if let Some(item) = self.item(Kind::Function, name)? {
+            return Ok(Some(item));
+        }
+        earlier(name).map_or(Ok(None), |name| self.item(Kind::Function, &name))
     }
 
     pub(super) fn variable(&self, name: &str) -> Result<Option<Item>, Error> {
@@ -214,7 +229,7 @@ impl<'a> Kernel<'a> {
             self.require(q.path)?;
             let found = match q.kind {
                 question::HAS_TYPE => self.exists(q.path)?,
-                question::HAS_FUNCTION => self.declares(Kind::Function, q.path),
+                question::HAS_FUNCTION => self.function(q.path)?.is_some(),
                 question::HAS_VARIABLE => self.declares(Kind::Variable, q.path),
                 question::HAS_CONSTANT => self.constant(q.path)?.is_some(),
                 question::OFFSET | question::SIZE | question::CONSTANT => continue,

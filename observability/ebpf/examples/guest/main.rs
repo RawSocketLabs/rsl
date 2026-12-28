@@ -21,6 +21,7 @@ mod profile;
 mod replace;
 #[cfg(target_arch = "x86_64")]
 mod structures;
+mod timers;
 #[cfg(target_arch = "x86_64")]
 mod userspace;
 
@@ -121,6 +122,7 @@ fn run() -> Result<()> {
         ("/kernel.o", kernel::run),
         ("/structures.o", structures::run),
         ("/replace.o", replace::run_all),
+        ("/timers.o", timers::run),
     ] {
         if Path::new(object).try_exists()? {
             run()?;

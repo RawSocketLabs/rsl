@@ -251,8 +251,6 @@ pub use crate::maps::Update;
 pub use context::finish;
 #[doc(hidden)]
 pub use declarations::{declare_global, declare_structure, license_bytes, terminated};
-#[doc(hidden)]
-pub use maps::declare_map;
 pub use maps::{
     Array, ArrayOfMaps, AttachedStorage, BloomFilter, CgroupStorage, Cgroups, Counters, CpuMap,
     DeviceHash, DeviceMap, HashMap, HashOfMaps, InodeStorage, LruHashMap, LruPerCpuHashMap,
@@ -260,6 +258,8 @@ pub use maps::{
     PrefixMap, ProgramTable, Queue, ResizableHashMap, ReusePortSockets, Ring, SocketHash,
     SocketMap, SocketStorage, Stack, StackTrace, TaskStorage, XdpSockets,
 };
+#[doc(hidden)]
+pub use maps::{declare_map, field_record, field_words};
 #[doc(hidden)]
 pub use memory::argument;
 pub use memory::{Argument, KernelPtr, UserPtr};
@@ -288,6 +288,23 @@ pub mod raw;
 )]
 mod replace;
 pub mod x86_64;
+
+/// Items of `#[derive(Plain)]` that only a program needs.
+#[doc(hidden)]
+#[macro_export]
+#[cfg(target_arch = "bpf")]
+macro_rules! __producer {
+    ($($item:tt)*) => { $($item)* };
+}
+
+/// Items of `#[derive(Plain)]` that only a program needs.
+#[doc(hidden)]
+#[macro_export]
+#[cfg(not(target_arch = "bpf"))]
+macro_rules! __producer {
+    ($($item:tt)*) => {};
+}
+
 #[doc(inline)]
 pub use crate::{field, kernel_enum, kernel_has, kernel_size, per_cpu, print, seq_print};
 pub use kernel::Field;
@@ -304,6 +321,8 @@ mod address;
 #[cfg(any(target_arch = "bpf", doc))]
 mod current;
 #[cfg(any(target_arch = "bpf", doc))]
+mod fields;
+#[cfg(any(target_arch = "bpf", doc))]
 mod flow;
 #[cfg(any(target_arch = "bpf", doc))]
 mod helpers;
@@ -316,6 +335,8 @@ pub use current::{
     attach_cookie, boot_ns, cgroup_ancestor_id, cgroup_id, coarse_ns, command, cpu, gid, jiffies,
     monotonic_ns, pid_tgid, random, signal, signal_thread, tai_ns, task, uid,
 };
+#[cfg(any(target_arch = "bpf", doc))]
+pub use fields::{Entries, irqs_off, no_preempt};
 #[cfg(any(target_arch = "bpf", doc))]
 pub use flow::repeat;
 #[cfg(any(target_arch = "bpf", doc))]

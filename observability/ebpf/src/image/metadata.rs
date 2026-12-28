@@ -8,7 +8,10 @@ use object::{Object, ObjectSection, SectionIndex};
 
 use super::declarations::{Address, Parts};
 use super::relocate;
-use super::{Elf, Error};
+use super::{Elf, Error, Layout};
+use crate::fields::Fields;
+#[cfg(any(feature = "loader", test))]
+use crate::fields::{Field, FieldKind};
 
 /// Type data for map creation, callbacks and function prototypes.
 #[derive(Default)]
@@ -25,10 +28,23 @@ pub(super) struct Metadata {
 
 impl Metadata {
     /// Linux wants to know the types of some maps, such as those that attach
-    /// a value to a task. A program needs none of them to use such a map, so
-    /// describe each key as an `int` and each value as bytes.
+    /// a value to a task and those with a timer in each value. A program needs
+    /// none of them to use such a map, so describe all else as bytes.
     pub(super) fn describe(&mut self, parts: &mut Parts<'_>) -> Result<(), Error> {
-        if parts.undescribed.is_empty() {
+        let mut wanted: Vec<(Layout, Fields, &mut [u32; 2])> = Vec::new();
+        for (name, map) in &mut parts.inventory.maps {
+            let undescribed = parts.undescribed.contains(&name.as_str());
+            if undescribed && map.layout.key_size != 4 {
+                return Err(Error::Invalid("undescribed map key"));
+            }
+            if undescribed || !map.fields.is_empty() {
+                wanted.push((map.layout, map.fields, &mut map.types));
+            }
+            if let Some(inner) = map.inner.as_mut().filter(|map| !map.fields.is_empty()) {
+                wanted.push((inner.layout, inner.fields, &mut inner.types));
+            }
+        }
+        if wanted.is_empty() {
             return Ok(());
         }
         let bytes = self.bytes.get_or_insert_with(empty);
@@ -43,37 +59,140 @@ impl Metadata {
         } else {
             Btf::parse(bytes)?.type_count()
         };
-        let first = u32::try_from(count + 1).map_err(|_| Error::Limit("BTF types"))?;
-
-        // An integer has the word `bits | encoding << 24` behind its size.
-        let mut records = vec![0, 1 << 24, 4, 32 | 1 << 24];
-        records.extend([0, 1 << 24, 1, 8]);
-        let (int, byte) = (first, first + 1);
-        for (value, name) in (first + 2..).zip(&parts.undescribed) {
-            let map = parts
-                .inventory
-                .maps
-                .get_mut(*name)
-                .ok_or(Error::Invalid("undescribed map"))?;
-            if map.layout.key_size != 4 {
-                return Err(Error::Invalid("undescribed map key"));
-            }
-            records.extend([0, 3 << 24, 0, byte, int, map.layout.value_size]);
-            map.types = [int, value];
+        let mut added = Added::new(count);
+        for (layout, fields, types) in wanted {
+            *types = [added.key(layout)?, added.value(layout.value_size, fields)?];
         }
         let at = header + types_len;
-        let len = types_len + records.len() * 4;
+        let len = types_len + added.records.len() * 4;
         let len = u32::try_from(len).map_err(|_| Error::Limit("BTF type bytes"))?;
-        bytes.splice(at..at, records.iter().flat_map(|word| word.to_ne_bytes()));
+        let records = added.records.iter();
+        bytes.splice(at..at, records.flat_map(|word| word.to_ne_bytes()));
         bytes[12..16].copy_from_slice(&len.to_ne_bytes());
         bytes[16..20].copy_from_slice(&len.to_ne_bytes());
         let mut names = Names {
             bytes,
             added: BTreeMap::new(),
         };
-        names.set(at, "int".into())?;
-        names.set(at + 16, "unsigned_char".into())
+        for (word, name) in added.names {
+            names.set(at + word * 4, name.into())?;
+        }
+        Ok(())
     }
+}
+
+/// Types behind those of an object, in the encoding of BTF: a word for the
+/// name, one with the kind and a count, one with the size, and what the kind
+/// needs.
+struct Added {
+    /// Types of the object and of [`Self::records`].
+    count: usize,
+
+    /// The encoded types.
+    records: Vec<u32>,
+
+    /// Index of a word in the records, and the name that belongs there.
+    names: Vec<(usize, &'static str)>,
+
+    /// Types that several maps use, by name.
+    shared: BTreeMap<&'static str, u32>,
+}
+
+/// Kinds of types in their word.
+const INTEGER: u32 = 1 << 24;
+const ARRAY: u32 = 3 << 24;
+const STRUCT: u32 = 4 << 24;
+
+impl Added {
+    fn new(count: usize) -> Self {
+        Self {
+            count,
+            records: Vec::new(),
+            names: Vec::new(),
+            shared: BTreeMap::new(),
+        }
+    }
+
+    /// Add one type and return its ID.
+    fn push(&mut self, record: &[u32]) -> Result<u32, Error> {
+        self.records.extend(record);
+        self.count += 1;
+        u32::try_from(self.count).map_err(|_| Error::Limit("BTF types"))
+    }
+
+    /// Add a type with a name, or find it.
+    fn named(&mut self, name: &'static str, record: &[u32]) -> Result<u32, Error> {
+        if let Some(&id) = self.shared.get(name) {
+            return Ok(id);
+        }
+        self.names.push((self.records.len(), name));
+        let id = self.push(record)?;
+        self.shared.insert(name, id);
+        Ok(id)
+    }
+
+    fn int(&mut self) -> Result<u32, Error> {
+        // The last word is `bits | encoding << 24`, where one is signed.
+        self.named("int", &[0, INTEGER, 4, 32 | 1 << 24])
+    }
+
+    fn bytes(&mut self, len: u32) -> Result<u32, Error> {
+        let index = self.int()?;
+        let byte = self.named("unsigned_char", &[0, INTEGER, 1, 8])?;
+        self.push(&[0, ARRAY, 0, byte, index, len])
+    }
+
+    /// An array has to have an integer as its key, and so do both storages of
+    /// an attachment. A hash can have anything of the right size.
+    fn key(&mut self, layout: Layout) -> Result<u32, Error> {
+        match (layout.kind, layout.key_size) {
+            (_, 4) => self.int(),
+            (19 | 21, 8) => self.named("unsigned_long_long", &[0, INTEGER, 8, 64]),
+            (_, len) => self.bytes(len),
+        }
+    }
+
+    /// Linux finds a timer or a lock as a member whose type is a structure
+    /// with a certain name. Members in between do not have to be there.
+    fn value(&mut self, len: u32, fields: Fields) -> Result<u32, Error> {
+        if fields.is_empty() {
+            return self.bytes(len);
+        }
+        let fields = fields.as_slice();
+        let mut members = Vec::with_capacity(3 + fields.len() * 3);
+        #[allow(clippy::cast_possible_truncation, reason = "at most eleven")]
+        members.extend([0, STRUCT | fields.len() as u32, len]);
+        for field in fields {
+            let ty = self.named(field.kind.name(), &[0, STRUCT, field.kind.size()])?;
+            let bits = field.offset.checked_mul(8);
+            members.extend([0, ty, bits.ok_or(Error::Limit("map value size"))?]);
+        }
+        self.push(&members)
+    }
+}
+
+/// The timers, locks and work in the value type of a map. `None` for a type
+/// that cannot be a value with such parts.
+#[cfg(any(feature = "loader", test))]
+pub(crate) fn fields_of(btf: &Btf<'_>, id: u32) -> Option<Fields> {
+    let value = btf.type_by_id(id).ok()?.aggregate()?;
+    let mut fields = Vec::new();
+    for member in value.members() {
+        let member = member.ok()?;
+        let Some(part) = member.ty().aggregate() else {
+            continue;
+        };
+        let kind = FieldKind::ALL
+            .into_iter()
+            .find(|kind| kind.name().as_bytes() == part.name());
+        if let Some(kind) = kind {
+            fields.push(Field {
+                kind,
+                offset: member.byte_offset().ok()?,
+            });
+        }
+    }
+    Fields::collect(fields)
 }
 
 /// Type information without any types.
@@ -363,7 +482,9 @@ fn extension(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::image::{Layout, Map, MapSection};
+    use crate::Plain;
+    use crate::fields::{Monotonic, SpinLock, Timer};
+    use crate::image::{Inner, Map, MapSection};
 
     /// Declarations of two maps that Linux wants described.
     fn parts(key_size: u32) -> Parts<'static> {
@@ -408,6 +529,69 @@ mod tests {
         let mut second = parts(4);
         metadata.describe(&mut second).unwrap();
         check(&metadata, &second, 4);
+    }
+
+    /// The names and offsets that Linux looks for in a type.
+    fn special(btf: &Btf<'_>, id: u32) -> Vec<(FieldKind, u32)> {
+        fields_of(btf, id)
+            .unwrap()
+            .as_slice()
+            .iter()
+            .map(|field| (field.kind, field.offset))
+            .collect()
+    }
+
+    #[test]
+    fn timers_and_locks_are_members_with_the_names_that_linux_knows() {
+        let fields = Fields::NONE
+            .with(8, Timer::<Monotonic>::FIELDS)
+            .with(28, SpinLock::FIELDS);
+        let layout = |kind, key_size| Layout {
+            kind,
+            key_size,
+            value_size: 32,
+            max_entries: 1,
+            flags: 0,
+        };
+        let mut parts = Parts::default();
+        let maps = &mut parts.inventory.maps;
+        let mut hash = Map::new(layout(1, 16), MapSection::Maps);
+        hash.fields = fields;
+        maps.insert("A".into(), hash);
+        let mut outer = Map::new(layout(12, 4), MapSection::Maps);
+        outer.inner = Some(Inner {
+            layout: layout(2, 4),
+            types: [0; 2],
+            extra: 0,
+            fields,
+        });
+        maps.insert("B".into(), outer);
+        let mut attached = Map::new(layout(19, 8), MapSection::Maps);
+        attached.fields = Fields::NONE.with(0, SpinLock::FIELDS);
+        maps.insert("C".into(), attached);
+        maps.insert("D".into(), Map::new(layout(1, 4), MapSection::Maps));
+
+        let mut metadata = Metadata::default();
+        metadata.describe(&mut parts).unwrap();
+        let btf = Btf::parse(metadata.bytes.as_ref().unwrap()).unwrap();
+        let maps = &parts.inventory.maps;
+        let inner = maps["B"].inner.unwrap();
+        let size = |id| btf.type_by_id(id).unwrap().size_bytes().unwrap();
+        for ([key, value], bytes, count) in [
+            (maps["A"].types, 16, 2),
+            (inner.types, 4, 2),
+            (maps["C"].types, 8, 1),
+        ] {
+            assert_eq!((size(key), size(value)), (bytes, 32));
+            assert_eq!(special(&btf, value).len(), count);
+        }
+        assert_eq!(
+            special(&btf, maps["A"].types[1]),
+            [(FieldKind::Timer, 8), (FieldKind::SpinLock, 28)]
+        );
+        for name in ["B", "D"] {
+            assert_eq!(maps[name].types, [0; 2], "{name}");
+        }
     }
 
     #[test]

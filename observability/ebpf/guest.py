@@ -75,7 +75,7 @@ def build(test=None, obj=None, *, demo=None, contracts=False):
             programs.append(("userspace.o", "userspace"))
             programs.append(("profile.o", "profile"))
             programs.append(("packets.o", "packets"))
-            programs.extend((f"{name}.o", name) for name in ("functions", "groups", "network", "helpers", "maps", "kernel", "structures", "replace"))
+            programs.extend((f"{name}.o", name) for name in ("functions", "groups", "network", "helpers", "maps", "kernel", "structures", "replace", "timers"))
     for name, target in programs:
         subprocess.run([host["compile"], KERNEL_CRATE, target, NIGHTLY, "little", output],
                        cwd=ROOT, stdout=subprocess.DEVNULL, check=True)
@@ -229,7 +229,7 @@ def optional_modules(args):
     """Modules of the running kernel that some checks need and skip without."""
     if args.test or args.observer_only or args.bench or args.packet_bench or args.check:
         return []
-    if args.demo not in (None, "functions", "network", "helpers", "maps", "kernel", "structures", "replace"):
+    if args.demo not in (None, "functions", "network", "helpers", "maps", "kernel", "structures", "replace", "timers"):
         return []
     kernel = Path("/usr/lib/modules") / platform.release() / "kernel"
     names = ("drivers/media/rc/rc-loopback", "drivers/net/veth", "net/ipv4/netfilter/nf_defrag_ipv4",
@@ -272,6 +272,8 @@ def main():
                        help="control congestion, schedule CPUs and extend other parts of the kernel")
     modes.add_argument("--replace", dest="demo", action="store_const", const="replace",
                        help="replace functions of loaded programs with other programs")
+    modes.add_argument("--timers", dest="demo", action="store_const", const="timers",
+                       help="run code later with timers and queued work, and guard values with locks")
     parser.add_argument("--module", type=Path, action="append",
                         help="trusted .ko or .ko.xz file of the guest kernel to load first, repeat in order. "
                              "The default kernel brings the ones that the checks use, except for --xdp-driver")

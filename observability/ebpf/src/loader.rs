@@ -25,7 +25,9 @@ use std::os::fd::{AsFd, OwnedFd};
 use std::path::Path;
 use std::sync::Arc;
 
-use crate::image::{Inner, Map, MapSection, Prepared, Structure};
+use crate::btf::Btf;
+use crate::fields::Fields;
+use crate::image::{Inner, Map, MapSection, Prepared, Structure, fields_of};
 use crate::maps::Capacity;
 use crate::program::{Program, Rejection};
 use crate::sys;
@@ -154,7 +156,7 @@ impl Object {
     /// the kernel.
     pub fn inner_map<'a>(&self, name: &'a str) -> Result<MapData, TakeError<'a>> {
         let &inner = self.inner.get(name).ok_or(TakeError::Missing(name))?;
-        inner_map(inner).map_err(|error| TakeError::Invalid(name, error))
+        inner_map(inner, self.types()).map_err(|error| TakeError::Invalid(name, error))
     }
 
     /// Borrow a program by ELF symbol.
@@ -237,12 +239,25 @@ fn map_error(name: &str, source: io::Error) -> Error {
     }
 }
 
-fn inner_map(inner: Inner) -> io::Result<MapData> {
+fn inner_map(inner: Inner, btf: Option<&OwnedFd>) -> io::Result<MapData> {
     let map = Map {
+        types: inner.types,
         extra: inner.extra,
         ..Map::new(inner.layout, MapSection::Maps)
     };
-    MapData::from_fd(sys::create("", map, None, None)?)
+    MapData::from_fd(sys::create("", &map, btf, None)?)
+}
+
+/// The places of timers and locks that a map must have. A C object has them
+/// in the type of the value.
+fn expected_fields(plan: &Prepared<'_>, map: &Map) -> Fields {
+    if !map.fields.is_empty() {
+        return map.fields;
+    }
+    plan.btf_bytes()
+        .and_then(|bytes| Btf::parse(bytes).ok())
+        .and_then(|types| fields_of(&types, map.types[1]))
+        .unwrap_or_default()
 }
 
 fn instantiate(
@@ -263,15 +278,19 @@ fn instantiate(
                 layout
                     .check(map.spec().layout, Capacity::Exact)
                     .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
+                map.check_fields(expected_fields(plan, &declaration))?;
                 return Ok((map, false));
             }
             Err(error) if error.kind() == io::ErrorKind::NotFound => {}
             Err(error) => return Err(error),
         }
     }
-    let example = declaration.inner.map(inner_map).transpose()?;
+    let example = declaration
+        .inner
+        .map(|inner| inner_map(inner, btf))
+        .transpose()?;
     let example = example.as_ref().map(AsFd::as_fd);
-    let map = MapData::from_fd(sys::create(name, declaration, btf, example)?)?;
+    let map = MapData::from_fd(sys::create(name, &declaration, btf, example)?)?;
     if let Some(value) = plan.initial_value(name) {
         map.update(&0u32.to_ne_bytes(), value, Update::Any)?;
     }
@@ -286,7 +305,8 @@ impl Prepared<'_> {
     /// [`crate::program::Hook::load`] or [`crate::program::Hook::install`].
     ///
     /// Callers serialize changes to pin paths. Existing pins must match
-    /// type, widths, flags and capacity. The chosen path establishes map
+    /// type, widths, flags, capacity and the places of timers, locks and
+    /// work. The chosen path establishes map
     /// identity. Validate the meaning of retained data separately.
     ///
     /// # Errors
@@ -312,7 +332,9 @@ impl Prepared<'_> {
             .inventory()
             .maps
             .values()
-            .any(|map| map.types != [0; 2])
+            .flat_map(|map| [Some(map.types), map.inner.map(|inner| inner.types)])
+            .flatten()
+            .any(|types| types != [0; 2])
             || !self.inventory().structures.is_empty()
             || self.programs().any(|(_, p)| !p.function_info().is_empty());
         let btf = if needs_types {

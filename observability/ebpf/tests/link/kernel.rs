@@ -430,6 +430,32 @@ fn undefined_symbols_come_from_the_kernel_and_then_from_modules() {
 }
 
 #[test]
+fn a_kernel_function_can_have_its_earlier_name() {
+    let mut types = kernel();
+    for name in ["bpf_queue_impl", "bpf_wait_impl", "bpf_wait", "track_impl"] {
+        types.add(name, 12, 1, 11, &[]);
+    }
+    let raw = types.bytes();
+    let target = Btf::parse(&raw).unwrap();
+    let checks = question(HAS_FUNCTION, 0, "bpf_queue");
+    let bytes = object(&checks, &[("bpf_queue", FUNCTION), ("bpf_wait", FUNCTION)]);
+    let plan = Image::parse(&bytes)
+        .unwrap()
+        .bind_for(&Globals::default(), &target)
+        .unwrap();
+    let (_, program) = plan.programs().next().unwrap();
+    assert_eq!(decoded(program, 0), (0x85, 2, 0, 20));
+    assert_eq!(decoded(program, 1), (0x85, 2, 0, 22));
+
+    // Only the kernel's own functions for programs changed names like this.
+    let bytes = object(&checks, &[("track", FUNCTION)]);
+    let bound = Image::parse(&bytes)
+        .unwrap()
+        .bind_for(&Globals::default(), &target);
+    assert!(matches!(bound, Err(Error::Absent(name)) if name == "track"));
+}
+
+#[test]
 fn absent_symbols_become_a_call_that_the_verifier_must_not_reach() {
     let raw = kernel().bytes();
     let target = Btf::parse(&raw).unwrap();

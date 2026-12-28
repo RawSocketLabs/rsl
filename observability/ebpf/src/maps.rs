@@ -157,6 +157,9 @@ pub enum Mismatch {
 
     /// A different capacity.
     Capacity,
+
+    /// Timers, locks or work at other places in the values.
+    Fields,
 }
 
 impl fmt::Display for Mismatch {
@@ -168,6 +171,7 @@ impl fmt::Display for Mismatch {
             Self::ValueSize => "value size",
             Self::Flags => "flags",
             Self::Capacity => "capacity",
+            Self::Fields => "fields that belong to Linux",
         };
         write!(f, "incompatible map {field}")
     }

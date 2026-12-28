@@ -340,15 +340,19 @@ fn a_structure_attaches_its_functions_together() {
 }
 
 #[test]
-fn structures_that_overlap_are_refused_before_they_are_read() {
+fn records_that_overlap_are_refused_before_they_are_read() {
     let record = b"\x03ops\x03\x01a\x05\0\x03ops";
-    for (start, refused) in [
-        (0, "duplicate address of a structure"),
-        (9, "overlapping maps, functions or structures"),
+    let same = "duplicate address of a record";
+    let overlap = "overlapping maps, functions or structures";
+    for (name, start, refused) in [
+        (".struct_ops.rsl", 0, same),
+        (".struct_ops.rsl", 9, overlap),
+        ("maps.fields", 0, same),
+        ("maps.fields", 9, overlap),
     ] {
         let mut file = Object::new(BinaryFormat::Elf, Architecture::Bpf, Endianness::default());
         let kind = SectionKind::ReadOnlyData;
-        let data = section(&mut file, ".struct_ops.rsl", kind, record);
+        let data = section(&mut file, name, kind, record);
         let size = record.len() as u64;
         symbol(&mut file, data, "FIRST", SymbolKind::Data, 0, size);
         symbol(&mut file, data, "SECOND", SymbolKind::Data, start, 4);

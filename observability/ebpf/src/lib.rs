@@ -65,6 +65,8 @@ pub mod bindings;
 #[cfg(feature = "build")]
 pub mod build;
 pub mod counters;
+pub mod fields;
+pub use fields::{ResilientLock, SpinLock, TaskWork, Timer, Work};
 #[cfg(not(target_arch = "bpf"))]
 pub mod globals;
 #[cfg(feature = "linux")]

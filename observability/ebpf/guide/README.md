@@ -101,6 +101,7 @@ to [your first observer](first-program.md).
 | A socket, netfilter or netkit hook | `uv run --no-project python observability/ebpf/guest.py --network` |
 | Kernel functions and structures | `uv run --no-project python observability/ebpf/guest.py --kernel-api` |
 | Congestion control, CPU schedulers and other `struct_ops` | `uv run --no-project python observability/ebpf/guest.py --struct-ops` |
+| Timers, queued work and locks in maps | `uv run --no-project python observability/ebpf/guest.py --timers` |
 | Driver-mode XDP | [Run the TAP test](packets.md#check-driver-mode) |
 | Event accounting | `uv run --no-project python observability/ebpf/guest.py --observer-only` |
 | Verifier, loading, pinning or restart behavior | [Full guest tests](../README.md#linux-integration-tests) |

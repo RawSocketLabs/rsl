@@ -14,6 +14,7 @@ use super::Place;
 use super::{
     Elf, Entry, Error, Inner, Inventory, Layout, Map, MapSection, ProgramSection, Structure,
 };
+use crate::fields::{self, Fields};
 use crate::maps::record;
 use crate::structure;
 
@@ -145,14 +146,14 @@ fn data_kind(name: &str) -> Option<MapSection> {
     }
 }
 
-fn insert_map(inventory: &mut Inventory, name: &str, map: Map) -> Result<(), Error> {
+fn insert_map(inventory: &mut Inventory, name: &str, map: &Map) -> Result<(), Error> {
     if name.is_empty() || map.layout.kind == 0 {
         return Err(Error::Invalid("map name or type"));
     }
     if inventory.maps.len() >= 4096 {
         return Err(Error::Limit("map count"));
     }
-    if inventory.maps.insert(name.into(), map).is_some() {
+    if inventory.maps.insert(name.into(), *map).is_some() {
         return Err(Error::Ambiguous(name.into()));
     }
     Ok(())
@@ -217,7 +218,9 @@ fn definition(bytes: &[u8], little: bool) -> Result<(Map, bool), Error> {
         }
         map.inner = Some(Inner {
             layout: inner.layout,
+            types: inner.types,
             extra: inner.extra,
+            fields: Fields::NONE,
         });
     }
     Ok((map, described))
@@ -275,7 +278,9 @@ fn typed_fields(btf: &Btf<'_>, definition: btf::Aggregate<'_>, outer: bool) -> R
             }
             map.inner = Some(Inner {
                 layout: inner.layout,
+                types: inner.types,
                 extra: inner.extra,
+                fields: Fields::NONE,
             });
             continue;
         }
@@ -346,6 +351,38 @@ fn insert_structure(inventory: &mut Inventory, name: &str, bytes: &[u8]) -> Resu
     {
         return Err(Error::Ambiguous(name.into()));
     }
+    Ok(())
+}
+
+/// Note the timers and locks of a map. Those of a map of maps are in the
+/// values of the maps inside it.
+fn set_fields(
+    inventory: &mut Inventory,
+    symbol: &str,
+    bytes: &[u8],
+    little: bool,
+) -> Result<(), Error> {
+    let map = symbol
+        .strip_prefix(fields::PREFIX)
+        .and_then(|name| inventory.maps.get_mut(name))
+        .filter(|map| map.section == MapSection::Maps)
+        .ok_or(Error::Invalid("fields without a map"))?;
+    let (layout, place) = match &mut map.inner {
+        Some(inner) => (inner.layout, &mut inner.fields),
+        None => (map.layout, &mut map.fields),
+    };
+    let decode = if little {
+        u32::from_le_bytes
+    } else {
+        u32::from_be_bytes
+    };
+    let words = bytes.chunks(4).map(|word| word.try_into().map(decode));
+    let words = words.collect::<Result<Vec<_>, _>>();
+    *place = words
+        .ok()
+        .and_then(|words| Fields::parse(&words, layout.value_size))
+        .filter(|fields| fields.fit(layout.kind))
+        .ok_or(Error::Invalid("map fields"))?;
     Ok(())
 }
 
@@ -421,7 +458,7 @@ pub(super) fn read<'a>(elf: &Elf<'a>, btf: Option<&Btf<'_>>) -> Result<Parts<'a>
                     insert_map(
                         &mut parts.inventory,
                         name,
-                        Map::new(
+                        &Map::new(
                             Layout {
                                 kind: 2,
                                 key_size: 4,
@@ -473,7 +510,7 @@ fn read_symbols<'a>(
     mut typed: BTreeMap<String, (Map, u32)>,
 ) -> Result<(), Error> {
     let mut extents = BTreeMap::new();
-    let mut structures = Vec::new();
+    let mut records = Vec::new();
     for symbol in elf.symbols() {
         let Some(SectionIndex(id)) = symbol.section_index() else {
             continue;
@@ -496,11 +533,11 @@ fn read_symbols<'a>(
                 return Err(Error::Ambiguous(name.into()));
             }
             let map = match section_name {
-                structure::SECTION => {
+                structure::SECTION | fields::SECTION => {
                     let bytes = contents(section.data()?, start, end)?;
-                    structures.push((name, bytes));
+                    records.push((section_name, name, bytes));
                     if extents.insert(address, end).is_some() {
-                        return Err(Error::Invalid("duplicate address of a structure"));
+                        return Err(Error::Invalid("duplicate address of a record"));
                     }
                     continue;
                 }
@@ -524,7 +561,7 @@ fn read_symbols<'a>(
                 _ => continue,
             };
             parts.maps.insert(address, name);
-            insert_map(&mut parts.inventory, name, map)?;
+            insert_map(&mut parts.inventory, name, &map)?;
         } else {
             let entry = code
                 .get(&id)
@@ -557,8 +594,12 @@ fn read_symbols<'a>(
     check_overlap(&extents)?;
 
     // Records that do not overlap take no more work than their section.
-    for (name, bytes) in structures {
-        insert_structure(&mut parts.inventory, name, bytes)?;
+    for (section, name, bytes) in records {
+        if section == fields::SECTION {
+            set_fields(&mut parts.inventory, name, bytes, elf.is_little_endian())?;
+        } else {
+            insert_structure(&mut parts.inventory, name, bytes)?;
+        }
     }
     for &id in code.keys() {
         if !parts.functions.contains_key(&(id, 0)) {
@@ -571,6 +612,7 @@ fn read_symbols<'a>(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::Plain;
 
     const HASH: [u32; 5] = [1, 4, 8, 16, 2];
 
@@ -586,6 +628,35 @@ mod tests {
     fn extended(extra: [u32; 2], types: u32, inner: &[u32]) -> Vec<u32> {
         let rest = [record::MARK, extra[0], extra[1], types];
         [&HASH[..], &rest, inner].concat()
+    }
+
+    #[test]
+    fn fields_belong_to_a_map_or_to_the_maps_inside_it() {
+        let lock = |bytes: &[u8], symbol: &str, words: &[u32]| {
+            let mut inventory = Inventory::default();
+            let (map, _) = definition(bytes, true).unwrap();
+            insert_map(&mut inventory, "M", &map).unwrap();
+            let record: Vec<_> = words.iter().flat_map(|word| word.to_le_bytes()).collect();
+            set_fields(&mut inventory, symbol, &record, true)?;
+            let map = inventory.maps["M"];
+            Ok::<_, Error>((map.fields, map.inner.map(|inner| inner.fields)))
+        };
+        let bytes = |words: &[u32]| -> Vec<u8> {
+            words.iter().flat_map(|word| word.to_le_bytes()).collect()
+        };
+        let plain = bytes(&HASH);
+        let good = &Fields::NONE.with(4, crate::SpinLock::FIELDS).record::<3>();
+        let (own, inner) = lock(&plain, "__rsl_fields_M", good).unwrap();
+        assert_eq!((own.as_slice()[0].offset, inner), (4, None));
+        let outer = bytes(&extended([0, 0], 0, &HASH));
+        let (own, inner) = lock(&outer, "__rsl_fields_M", good).unwrap();
+        assert!(own.is_empty() && !inner.unwrap().is_empty());
+
+        assert!(lock(&plain, "__rsl_fields_N", good).is_err());
+        assert!(lock(&plain, "M", good).is_err());
+        assert!(lock(&plain, "__rsl_fields_M", &good[..2]).is_err());
+        let queue = bytes(&[22, 0, 8, 16, 0]);
+        assert!(lock(&queue, "__rsl_fields_M", good).is_err());
     }
 
     #[test]

@@ -100,6 +100,74 @@ of a per-CPU map, is the usual way to avoid that.
 
 See [map operations](../DESIGN.md#host-operations) for exact access rules.
 
+## Run code later
+
+Put a `Timer` into the value, and the entry can act on its own. `parts` splits
+an entry into one `Slot` for each member. This program forgets a session after
+five quiet seconds:
+
+```text
+#[derive(Clone, Copy, Plain)]
+#[repr(C)]
+struct Session { packets: u64, idle: Timer }
+
+#[map]
+static SESSIONS: HashMap<u32, Session> = HashMap::new(1024);
+
+let session = SESSIONS.slot(&id)?.parts();
+session.packets.add(1);
+session.idle.prepare(&SESSIONS, |sessions, id, _session| {
+    let _ = sessions.delete(&id);
+})?;
+session.idle.start(5_000_000_000)?;          // again on every packet
+```
+
+| Member | Its closure runs | Needs Linux |
+|---|---|---|
+| `Timer`, also `Timer<Boottime>` and `Timer<Realtime>` | At a time you choose. It cannot sleep | 5.15 |
+| `Work` | Soon, in a kernel thread. It can sleep | 6.10 |
+| `TaskWork` | In a thread you choose, before it returns to user space. It can sleep | 6.18 |
+
+- The closure gets the map, the key and the entry. It cannot use variables
+  from around it, so leave what it needs in the entry.
+- `update` stops the timer of the entry, from a program or from the host, even
+  if only a counter is new. Change single members through `parts` instead.
+- All three stop when the host drops its last handle to the map. Pin the map
+  if the program outlives its loader. A map inside another one needs a handle
+  or a pin of its own, since the outer map does not count.
+- The entry can be deleted and reused by another key while the closure waits
+  to run. Check what you find there before you act on it.
+
+## Change values together
+
+A lock in the value guards the members around it:
+
+```text
+#[derive(Clone, Copy, Plain)]
+#[repr(C)]
+struct Total { lock: SpinLock, packets: u32, bytes: u64 }
+
+let total = TOTALS.slot(0)?.parts();
+total.lock.with(|| {
+    total.packets.set(total.packets.get() + 1);
+    total.bytes.set(total.bytes.get() + length);
+});
+```
+
+The host and the program replace a whole value under the same lock with
+`update_locked`, or `set_locked` for an array. The host reads one with
+`get_locked`. Nothing forces
+a program to take the lock, so a member changed outside `with` is not guarded.
+
+`SpinLock` allows no helper calls inside `with`. Kprobes, tracepoints and perf
+event programs cannot use a map that has one. `ResilientLock` works there too,
+and returns an error instead of waiting forever, but the host cannot take it.
+For a lock around a program's own data use an `Array` with one entry.
+
+The [test programs](../examples/latency/kernel/src/bin/timers.rs) use every one
+of these. Run them with
+`uv run --no-project python observability/ebpf/guest.py --timers`.
+
 ## Read a counter
 
 Suppose an event runs once on CPU 0 and twice on CPU 1. Even if Linux

@@ -13,6 +13,8 @@ mod declarations;
 mod kernel;
 mod link;
 mod metadata;
+#[cfg(feature = "loader")]
+pub(crate) use metadata::fields_of;
 mod relocate;
 mod section;
 mod structure;
@@ -25,6 +27,7 @@ pub use structure::{Structure, Value as MemberValue};
 
 use object::{Architecture, Object, ObjectKind, ObjectSection, ObjectSymbol, SymbolKind};
 
+use crate::fields::Fields;
 use crate::globals::{Globals, Value};
 use crate::maps::Layout;
 use crate::producer::kernel::question;
@@ -646,6 +649,10 @@ impl<'data> Prepared<'data> {
 
     /// Require a compatible pin or create a new pin at this path.
     ///
+    /// Reusing a map with timers, locks or work needs `CAP_SYS_ADMIN`, because
+    /// the loader compares their places. Without it, a pinned map that has
+    /// some passes for one without.
+    ///
     /// # Errors
     ///
     /// Rejects absent and internal maps.
@@ -699,6 +706,10 @@ pub struct Map {
     /// Bloom filter. Zero for most kinds.
     pub extra: u64,
 
+    /// Timers, locks and work in each value, which the loader describes to
+    /// Linux. A C declaration has them in its value type instead.
+    pub fields: Fields,
+
     /// What each value of a map of maps looks like.
     pub inner: Option<Inner>,
 }
@@ -712,6 +723,7 @@ impl Map {
             types: [0; 2],
             pin_by_name: false,
             extra: 0,
+            fields: Fields::NONE,
             inner: None,
         }
     }
@@ -724,8 +736,14 @@ pub struct Inner {
     /// Creation parameters.
     pub layout: Layout,
 
+    /// Key and value type IDs, as for [`Map::types`].
+    pub types: [u32; 2],
+
     /// Parameter of the kind, as for [`Map::extra`].
     pub extra: u64,
+
+    /// Timers, locks and work in each value, as for [`Map::fields`].
+    pub fields: Fields,
 }
 
 /// Ordered declarations. Remove each expected entry when auditing a

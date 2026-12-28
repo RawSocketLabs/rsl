@@ -4,6 +4,7 @@
 use core::marker::PhantomData;
 
 use crate::Plain;
+use crate::fields::Fields;
 use crate::maps::{Prefix, record};
 
 #[cfg(any(target_arch = "bpf", doc))]
@@ -19,7 +20,7 @@ mod storage;
 #[cfg(any(target_arch = "bpf", doc))]
 mod tables;
 #[cfg(any(target_arch = "bpf", doc))]
-pub use access::{Slot, Word};
+pub use access::{Slot, Split, Word};
 #[cfg(any(target_arch = "bpf", doc))]
 pub use buffers::{Packet, Reserved};
 #[cfg(any(target_arch = "bpf", doc))]
@@ -102,8 +103,22 @@ const fn width<T>() -> u32 {
     width
 }
 
-/// Width of a value which the kernel aligns to eight bytes.
-const fn aligned<T>() -> u32 {
+/// Width of data which the kernel aligns to eight bytes.
+const fn aligned<T: Plain>() -> u32 {
+    assert!(
+        T::FIELDS.is_empty(),
+        "only the value of a map can contain a timer, a lock or work"
+    );
+    assert!(align_of::<T>() <= 8);
+    width::<T>()
+}
+
+/// [`aligned`] for the value of a map of this kind.
+const fn value<T: Plain>(kind: u32) -> u32 {
+    assert!(
+        T::FIELDS.fit(kind),
+        "Linux does not support the timer, lock or work of this value in this kind of map"
+    );
     assert!(align_of::<T>() <= 8);
     width::<T>()
 }
@@ -129,7 +144,7 @@ macro_rules! keyed {
             pub const fn new(entries: u32) -> Self {
                 assert!(entries != 0);
                 Self(
-                    Declaration::new($kind, aligned::<K>(), aligned::<V>(), entries, $flags),
+                    Declaration::new($kind, aligned::<K>(), value::<V>($kind), entries, $flags),
                     PhantomData,
                 )
             }
@@ -194,7 +209,7 @@ impl<const N: usize, V: Plain> PrefixMap<N, V> {
         );
         let key = width::<Prefix<N>>();
         Self(
-            Declaration::new(11, key, aligned::<V>(), entries, ON_DEMAND),
+            Declaration::new(11, key, value::<V>(11), entries, ON_DEMAND),
             PhantomData,
         )
     }
@@ -218,7 +233,7 @@ macro_rules! indexed {
             pub const fn new(entries: u32) -> Self {
                 assert!(entries != 0);
                 Self(
-                    Declaration::new($kind, 4, aligned::<V>(), entries, 0),
+                    Declaration::new($kind, 4, value::<V>($kind), entries, 0),
                     PhantomData,
                 )
             }
@@ -332,7 +347,7 @@ impl<T: Plain> BloomFilter<T> {
     pub const fn new(entries: u32, hashes: u32) -> Self {
         assert!(entries != 0);
         assert!(hashes != 0 && hashes < 16);
-        let plain = Declaration::new(30, 0, width::<T>(), entries, 0);
+        let plain = Declaration::new(30, 0, aligned::<T>(), entries, 0);
         Self(Extended::new(plain, hashes, 0), PhantomData)
     }
 }
@@ -360,7 +375,7 @@ impl<T: Plain> Ring<T> {
 
         // Linux rounds each record up to eight bytes, header included, and
         // refuses one that would fill the ring completely.
-        assert!(width::<T>() <= bytes.saturating_sub(16));
+        assert!(aligned::<T>() <= bytes.saturating_sub(16));
         Self(Declaration::new(27, 0, 0, bytes, 0), PhantomData)
     }
 }
@@ -627,7 +642,7 @@ macro_rules! storages {
             #[allow(clippy::new_without_default, reason = "a declaration has no default")]
             #[must_use]
             pub const fn new() -> Self {
-                let plain = Declaration::new($kind, 4, aligned::<T>(), 0, ON_DEMAND);
+                let plain = Declaration::new($kind, 4, value::<T>($kind), 0, ON_DEMAND);
                 Self(Extended::new(plain, 0, record::BYTES), PhantomData)
             }
         }
@@ -667,7 +682,7 @@ macro_rules! attached {
             #[allow(clippy::new_without_default, reason = "a declaration has no default")]
             #[must_use]
             pub const fn new() -> Self {
-                Self(Declaration::new($kind, 8, aligned::<T>(), 0, 0), PhantomData)
+                Self(Declaration::new($kind, 8, value::<T>($kind), 0, 0), PhantomData)
             }
         }
     )*};
@@ -736,23 +751,30 @@ flags! {
     message = "`{Self}` is not a map",
     note = "`#[map]` accepts the maps of `rsl_ebpf::producer`, such as `HashMap<K, V>`, `Array<V>`, `Ring<T>` and `Counters`"
 )]
-pub trait Map {}
+pub trait Map {
+    /// Parts of its values that belong to Linux, or of the values of the maps
+    /// inside it.
+    #[doc(hidden)]
+    const FIELDS: Fields = Fields::NONE;
+}
 
 macro_rules! maps {
-    ($(($($generic:tt)*) $name:ty;)*) => {$(
-        impl<$($generic)*> Map for $name {}
+    ($(($($generic:tt)*) $name:ty $(, $value:ty)?;)*) => {$(
+        impl<$($generic)*> Map for $name {
+            $(const FIELDS: Fields = <$value>::FIELDS;)?
+        }
     )*};
 }
 
 maps! {
-    (K, V) HashMap<K, V>;
-    (K, V) LruHashMap<K, V>;
-    (K, V) ResizableHashMap<K, V>;
-    (K, V) PerCpuHashMap<K, V>;
-    (K, V) LruPerCpuHashMap<K, V>;
-    (const N: usize, V) PrefixMap<N, V>;
-    (V) Array<V>;
-    (V) PerCpuArray<V>;
+    (K, V: Plain) HashMap<K, V>, V;
+    (K, V: Plain) LruHashMap<K, V>, V;
+    (K, V: Plain) ResizableHashMap<K, V>, V;
+    (K, V: Plain) PerCpuHashMap<K, V>, V;
+    (K, V: Plain) LruPerCpuHashMap<K, V>, V;
+    (const N: usize, V: Plain) PrefixMap<N, V>, V;
+    (V: Plain) Array<V>, V;
+    (V: Plain) PerCpuArray<V>, V;
     () Counters;
     (const DEPTH: usize) StackTrace<DEPTH>;
     (T) Queue<T>;
@@ -770,20 +792,34 @@ maps! {
     () ReusePortSockets;
     (T) PerfEvents<T>;
     () PerfCounters;
-    (M) ArrayOfMaps<M>;
-    (K, M) HashOfMaps<K, M>;
-    (T) SocketStorage<T>;
-    (T) InodeStorage<T>;
-    (T) TaskStorage<T>;
-    (T) CgroupStorage<T>;
-    (T) AttachedStorage<T>;
-    (T) PerCpuAttachedStorage<T>;
+    (M: Map) ArrayOfMaps<M>, M;
+    (K, M: Map) HashOfMaps<K, M>, M;
+    (T: Plain) SocketStorage<T>, T;
+    (T: Plain) InodeStorage<T>, T;
+    (T: Plain) TaskStorage<T>, T;
+    (T: Plain) CgroupStorage<T>, T;
+    (T: Plain) AttachedStorage<T>, T;
+    (T: Plain) PerCpuAttachedStorage<T>, T;
 }
 
 /// Restrict the map macro to declarations recognized by this crate.
 #[doc(hidden)]
 pub const fn declare_map<T: Map>(value: T) -> T {
     value
+}
+
+/// Length of [`field_record`].
+#[doc(hidden)]
+#[must_use]
+pub const fn field_words<T: Map>() -> usize {
+    T::FIELDS.words()
+}
+
+/// What the loader has to tell Linux about the values of a map.
+#[doc(hidden)]
+#[must_use]
+pub const fn field_record<T: Map, const N: usize>() -> [u32; N] {
+    T::FIELDS.record()
 }
 
 #[cfg(test)]

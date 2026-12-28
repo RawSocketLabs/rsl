@@ -371,6 +371,31 @@ and publication. The compiler prevents publishing while the borrowed
 payload remains in use. See [replay and durability](README.md#read-and-recover)
 for the crash window and the fixed-prefix drain pattern.
 
+### Timers, work and locks
+
+Linux finds a timer or a lock in a map's value by the name of its type, such
+as `bpf_timer`, and refuses to create the map if the place does not fit. The
+compiler's BTF has the Rust names instead. So [`Plain::FIELDS`](src/plain.rs)
+computes the places at compile time, `#[map]` leaves them in the section
+`maps.fields`, and the loader writes a small BTF description of the value.
+The other members have no names in it.
+
+- Kinds of maps that Linux refuses fail to compile, and so does a copy of such
+  a value to the stack.
+- A pinned map is used again only if its fields are at the same places.
+- The clock is part of the type `Timer<C>`, because an entry keeps the clock
+  that it was first set up with. Linux does not tell which one that was, so
+  remove a pinned map when you change the clock of its timers.
+- `update_locked` leaves the timer of an entry in a `HashMap` alone. Every
+  other update stops it, as do both kinds in an `Array` or `ResizableHashMap`.
+- A closure becomes a function of its own. It cannot capture anything, since
+  the stack is gone when it runs.
+- `prepare` accepts `EBUSY`, which means that the timer or work is set up
+  already. The last closure wins.
+- Some kernel functions had a name with `_impl` and one more argument for a few
+  releases, such as `bpf_wq_set_callback_impl`. The linker takes that one when
+  the kernel lacks the plain name.
+
 ## Persistence and failure boundaries
 
 Serialize writers for a pin directory. Use bpffs and ordinary procfs.
@@ -379,7 +404,7 @@ interpreting kernel metadata. Linux's short, sanitized object names are
 for display. Track identity by the chosen path, installation and live ID.
 
 1. Set `map_pin_path` on explicit maps. A retained map must match type,
-   key and value widths, flags and capacity. Change `map_max_entries`
+   key and value widths, flags, capacity and the places of timers and locks. Change `map_max_entries`
    before loading if the intended capacity differs. Internal data maps
    are private to the load.
 2. The loader creates or opens all maps before publishing new pins.

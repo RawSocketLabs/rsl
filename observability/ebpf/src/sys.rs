@@ -189,7 +189,7 @@ pub(crate) fn by_id(id: u32) -> io::Result<OwnedFd> {
 /// A map of maps takes a map of its inner layout as an example.
 pub(crate) fn create(
     name: &str,
-    map: Map,
+    map: &Map,
     btf: Option<&OwnedFd>,
     inner: Option<BorrowedFd<'_>>,
 ) -> io::Result<OwnedFd> {

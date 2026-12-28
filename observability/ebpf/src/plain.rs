@@ -1,5 +1,7 @@
 //! Values whose bytes cross between a kernel program and its host.
 
+use crate::fields::Fields;
+
 /// A type which is exactly its bytes: no padding, no pointers, and a
 /// valid value for every bit pattern.
 ///
@@ -60,7 +62,8 @@
 /// Every byte of a value must be initialized, every bit pattern must be a
 /// valid value, and the layout must be the same in the kernel and the host.
 /// An implementation must not replace the provided methods, because the maps
-/// pass the address and length from [`Self::as_bytes`] to Linux.
+/// pass the address and length from [`Self::as_bytes`] to Linux. A type with
+/// a timer, a lock or work inside must list it in [`Self::FIELDS`].
 #[diagnostic::on_unimplemented(
     message = "`{Self}` cannot cross between the kernel and the host",
     label = "this type is not `Plain`",
@@ -68,6 +71,10 @@
     note = "the size of a `Text` is a multiple of eight, up to 128"
 )]
 pub unsafe trait Plain: Copy + 'static {
+    /// Parts of the value that belong to Linux, such as a timer. The derive
+    /// collects them from the members.
+    const FIELDS: Fields = Fields::NONE;
+
     /// Read a value from a record or map value of exactly this type's size.
     /// The bytes need no particular alignment.
     ///
@@ -132,7 +139,15 @@ macro_rules! integers {
 integers!(u8 u16 u32 u64 i8 i16 i32 i64);
 
 // SAFETY: Array elements are contiguous, so nothing separates Plain values.
-unsafe impl<T: Plain, const N: usize> Plain for [T; N] {}
+unsafe impl<T: Plain, const N: usize> Plain for [T; N] {
+    const FIELDS: Fields = {
+        assert!(
+            T::FIELDS.is_empty(),
+            "Linux finds no timer, lock or work inside an array"
+        );
+        Fields::NONE
+    };
+}
 
 #[cfg(test)]
 mod tests {

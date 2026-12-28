@@ -2,15 +2,20 @@
 
 use std::io;
 use std::marker::PhantomData;
+use std::num::NonZeroU32;
 use std::os::fd::{AsFd, AsRawFd, BorrowedFd, OwnedFd, RawFd};
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
+use btf::Btf;
+
 use crate::Plain;
-use crate::maps::{Layout, Spec};
+use crate::fields::Fields;
+use crate::image::fields_of;
+use crate::maps::{Layout, Mismatch, Spec};
 use crate::program::ProgramFd;
-use crate::sys::{self, invalid};
+use crate::sys::{self, invalid, types};
 
 mod descriptors;
 mod percpu;
@@ -223,6 +228,48 @@ impl MapData {
         unsafe { sys::delete(self.as_fd(), key) }
     }
 
+    /// The caller has checked the kind and both widths.
+    fn lookup_locked<V: Plain>(&self, key: &[u8]) -> io::Result<V> {
+        // SAFETY: The caller has checked the widths, and none of its kinds
+        // has a value for each CPU.
+        receive(|out| unsafe { sys::lookup(self.as_fd(), key, out, LOCK) })
+    }
+
+    /// The caller has checked the kind and both widths.
+    fn update_locked(&self, key: &[u8], value: &[u8]) -> io::Result<()> {
+        // SAFETY: As above.
+        unsafe { sys::update(self.as_fd(), key, value, LOCK) }
+    }
+
+    /// Compare the timers and locks that Linux knows in this map.
+    pub(super) fn check_fields(&self, expected: Fields) -> io::Result<()> {
+        let info = sys::info::<96>(self.as_fd(), 80)?.0;
+        let actual = match NonZeroU32::new(info.word(64)).map(types::by_id) {
+            Some(Ok(types)) => {
+                let bytes = types::read(types.as_fd())?;
+                let types = Btf::parse(&bytes).map_err(io::Error::other)?;
+                fields_of(&types, info.word(72)).unwrap_or_default()
+            }
+
+            // Reading types by their ID needs a capability that a loader of
+            // ordinary maps can do without.
+            Some(Err(error)) if error.kind() == io::ErrorKind::PermissionDenied => {
+                if expected.is_empty() {
+                    return Ok(());
+                }
+                let reason = "comparing the timers and locks of a pinned map needs CAP_SYS_ADMIN";
+                return Err(io::Error::new(error.kind(), reason));
+            }
+            Some(Err(error)) => return Err(error),
+            None => Fields::NONE,
+        };
+        if actual == expected {
+            Ok(())
+        } else {
+            Err(io::Error::new(io::ErrorKind::InvalidData, Mismatch::Fields))
+        }
+    }
+
     fn array(&self, kind: u32, width: usize) -> io::Result<()> {
         let layout = self.0.layout;
         if layout.kind != kind || layout.key_size != 4 || layout.value_size as usize != width {
@@ -337,6 +384,32 @@ impl<K: Plain, V: Plain> HashMap<K, V> {
         self.0.update(key.as_bytes(), value.as_bytes(), mode)
     }
 
+    /// [`Self::get`], while holding the [`SpinLock`](crate::SpinLock) of the
+    /// value. So the value is never one that a program is about to change.
+    ///
+    /// # Errors
+    ///
+    /// Returns missing-key and kernel lookup errors, and `EINVAL` for a value
+    /// without a lock.
+    pub fn get_locked(&self, key: &K) -> io::Result<V> {
+        self.0.lookup_locked(key.as_bytes())
+    }
+
+    /// Insert or replace a value while holding its
+    /// [`SpinLock`](crate::SpinLock).
+    ///
+    /// A timer in the old value keeps running in an ordinary hash map, where
+    /// [`update`](Self::update) would stop it. It stops in a
+    /// [`ResizableHashMap`](crate::producer::maps::ResizableHashMap).
+    ///
+    /// # Errors
+    ///
+    /// Propagates Linux update errors, such as `EINVAL` for a value without a
+    /// lock and for a map that removes its oldest entries.
+    pub fn update_locked(&self, key: &K, value: &V) -> io::Result<()> {
+        self.0.update_locked(key.as_bytes(), value.as_bytes())
+    }
+
     /// Fetch a key, starting at `None`. Mutation can restart a walk.
     /// Collect keys before deleting or bound the number of iterations.
     ///
@@ -405,6 +478,30 @@ impl<V: Plain> Array<V> {
     pub fn get(&self, index: u32) -> io::Result<V> {
         let key = self.0.index(index)?;
         receive(|out| self.0.lookup(&key, out))
+    }
+
+    /// [`Self::get`], while holding the [`SpinLock`](crate::SpinLock) of the
+    /// value.
+    ///
+    /// # Errors
+    ///
+    /// Returns index and kernel lookup errors, and `EINVAL` for a value
+    /// without a lock.
+    pub fn get_locked(&self, index: u32) -> io::Result<V> {
+        self.0.lookup_locked(&self.0.index(index)?)
+    }
+
+    /// Replace an element while holding its [`SpinLock`](crate::SpinLock).
+    ///
+    /// This stops a timer in the element, like [`set`](Self::set).
+    ///
+    /// # Errors
+    ///
+    /// Returns index and kernel update errors, and `EINVAL` for a value
+    /// without a lock.
+    pub fn set_locked(&self, index: u32, value: &V) -> io::Result<()> {
+        self.0
+            .update_locked(&self.0.index(index)?, value.as_bytes())
     }
 
     /// Replace an element.
@@ -483,6 +580,9 @@ impl ProgramTable {
         unsafe { sys::delete(self.0.as_fd(), &key) }
     }
 }
+
+/// Copy a value while holding its lock (`BPF_F_LOCK`).
+const LOCK: u64 = 4;
 
 const MAX_CPUS: usize = 1 << 20;
 
