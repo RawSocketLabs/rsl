@@ -43,8 +43,8 @@ pub struct NewTrack {
     /// How its samples are coded.
     pub entry: NewEntry,
 
-    /// Its language. Many programs, ffmpeg among them, do not know tags such as `pt-BR` and will show none, so
-    /// use a code of three letters where one will do.
+    /// Its language. Many programs, ffmpeg among them, only know codes of three letters. Of a tag such as
+    /// `pt-BR` they are given the one for its language, `por`, if ISO 639-2 has one.
     pub language: Language,
 
     /// Whether it is meant to be played.

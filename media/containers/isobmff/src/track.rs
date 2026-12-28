@@ -89,17 +89,19 @@ impl Language {
         }
     }
 
-    /// What goes into the language field of `mdhd`. That can't hold every tag, and says that nobody knows if it
-    /// is given one, or anything else that is no code.
+    /// What goes into the language field of `mdhd`. Of a tag, that is only the language itself. It says that
+    /// nobody knows if there is no code for that, or it is given anything else that is no code.
     pub(crate) fn packed(&self) -> u16 {
         /// `und`.
         const UNKNOWN: u16 = 0x55C4;
 
+        let pack = |code: [u8; 3]| {
+            let letters = code.iter().map(|letter| u16::from(letter.bitand(0x1F)));
+            letters.fold(0, |packed: u16, letter| packed.shl(5_u32).bitor(letter))
+        };
         match self {
-            Self::Iso639(code) if code.len() == 3 => code.bytes().fold(0, |packed: u16, letter| {
-                packed.shl(5_u32).bitor(u16::from(letter.bitand(0x1F)))
-            }),
-            Self::Iso639(_) | Self::Bcp47(_) => UNKNOWN,
+            Self::Iso639(code) => code.as_bytes().try_into().map_or(UNKNOWN, pack),
+            Self::Bcp47(tag) => Self::code_of(tag).map_or(UNKNOWN, pack),
             Self::Macintosh(number) => *number,
             Self::Unspecified => 0x7FFF,
         }

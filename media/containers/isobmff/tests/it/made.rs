@@ -366,6 +366,41 @@ fn a_setup_of_any_length() {
     );
 }
 
+/// Many programs, ffmpeg among them, only read the three letters in `mdhd`.
+#[test]
+fn a_tag_also_has_its_language_in_three_letters() {
+    // Five bits for each letter, counted from 1.
+    let packed = |code: &str| {
+        let letters = code.bytes().map(|letter| u16::from(letter - b'a' + 1));
+        letters.fold(0, |packed, letter| packed * 32 + letter)
+    };
+    for (tag, code) in [
+        ("de", "deu"),
+        ("pt-BR", "por"),
+        ("ZH-Hant-TW", "zho"),
+        ("aa", "aar"),
+        ("zu", "zul"),
+        ("gsw-CH", "gsw"),
+        ("xx", "und"),
+        ("i-klingon", "und"),
+        ("12", "und"),
+        ("123", "und"),
+    ] {
+        let mut entry = NewEntry::sound(MP4A, 2, 48_000);
+        entry.push_esds(0x6B, None);
+        let mut track = NewTrack::new(id(1), Clock::per_second(48_000), entry);
+        track.language = Language::Bcp47(tag.into());
+        let plan = plan(&[track], &[]);
+        let mdhd = plan.head.windows(4).position(|name| name == b"mdhd");
+        // After the version, two dates, the clock and the length.
+        let at = mdhd.expect("one") + 4 + 20;
+        let stored = u16::from_be_bytes([plan.head[at], plan.head[at + 1]]);
+        assert_eq!(stored, packed(code), "{tag}");
+        let read = read(&plan).tracks()[0].language.clone();
+        assert_eq!(read, Language::Bcp47(tag.into()));
+    }
+}
+
 /// Its samples are single values for each channel, not packets.
 #[test]
 fn uncompressed_sound() {
