@@ -33,7 +33,7 @@ pub(crate) struct Cut {
 /// Copy everything into a new file that can play while it is still arriving
 ///
 /// Its index comes first, and an MP4 file has no fragments. Pictures and sound are copied as they are. An MP4
-/// file can become a Matroska file: name the new one .mkv.
+/// file can become a Matroska file, and the other way round: name the new one .mkv or .mp4.
 #[derive(Args)]
 pub(crate) struct Remux {
     #[command(flatten)]

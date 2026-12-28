@@ -43,10 +43,8 @@ never replaces one.
 The new file starts and ends when you said, not at the nearest keyframe. Times are often written with three
 digits, so one that is less than a millisecond before the start of a picture, or up to half of one after it,
 is moved to it. That is why it says 0.701 here. If a time falls within a picture, the file starts with what
-is left of that picture. Pictures and sound are copied as they are, so nothing is lost and it is fast. They keep their size, shape,
-rotation and colours, and sound starts at the same sample. It ends there too, as exactly as the source says.
-Times are rounded to the milliseconds that Matroska counts in. `not copied` names all that the new file does
-not have, such as `©nam`, the title.
+is left of that picture. Pictures and sound are copied as they are, so no quality is lost, and it takes
+about as long as copying that part of the file.
 
 Most pictures can only be decoded after others. So the file also holds everything from the keyframe before
 the cut, and tells players not to show it. That is what `hidden` counts. **It is still in the file**, for
@@ -65,8 +63,8 @@ wider: starts 0:00.199 earlier and ends 0:00.035 later, for pictures that others
 not copied: statistics tags (2 times)
 ```
 
-If a keyframe starts at the time you say, or is still on, nothing is added at the start. Sound is copied in the blocks it is
-stored in, mostly 20 to 100 milliseconds each: all those that start in that time.
+If a keyframe starts at the time you say, or is still on, nothing is added at the start. Sound is copied in
+the blocks it is stored in, mostly 20 to 100 milliseconds each: all those that start in that time.
 
 `--plan` prints the same and writes nothing.
 
@@ -82,7 +80,8 @@ stored in, mostly 20 to 100 milliseconds each: all those that start in that time
 | `starts early` | A video track that starts after the sound, or after another one, does so with pictures that the source does not show, because later ones need them. |
 | `no keyframe` | There is none before the cut, so the first pictures may look broken. |
 | `gaps` | Nothing was there for a while in the source. The frames before last longer instead. |
-| `not enabled` | The source says that players need not play this track, and so does the new file. A Matroska or WebM file made of an MP4 one says that they should not choose it on their own. |
+| `not enabled` | The source says that players need not play this track, and so does the new file. Turned into another kind of file, it is also a track that they should not choose on their own. |
+| `setup in frames` | What a decoder needs to start with changes on the way. An MP4 file can say so, but some players only look for it at the start. |
 | `incomplete` | A track is put together from others, such as the pictures for each eye, that the new file does not have. |
 | `tags moved` | A live stream has new tags between its frames. They are all at the start now, and no longer say when each begins. |
 | `outdated` | It was copied, and is about times that are different now, such as a list of chapters or a time code. |
@@ -124,7 +123,7 @@ new.mkv  Matroska  0:02.021  12.9 kB  51 kb/s
 copies talk.mkv
 ```
 
-## Turn an MP4 file into a Matroska file
+## Turn a file into another kind
 
 The name of the new file says what kind it is to be, for `remux`, `cut` and `extract` alike:
 
@@ -137,23 +136,40 @@ copies talk.mp4
 not copied: ©nam
 ```
 
-Pictures and sound are copied as they are, so nothing is lost and it is fast. They keep their size, shape,
-rotation and colours, and sound starts at the same sample. It ends there too, as exactly as the source says. Times are rounded to the milliseconds
-that Matroska counts in. `not copied` names all that the new file does not have, such as `©nam`, the title.
+```console
+$ rmedia cut talk.mkv part.mp4 --from 0.7 --to 1.7
+part.mp4  MP4  0:00.999  9.2 kB  74 kb/s
+  0  video  H.264  160x90, 29.97 fps    0:00.999
+  1  audio  AAC    48000 Hz, 1 channel  0:00.999  eng
+copies talk.mkv from 0:00.701 to 0:01.700
+hidden in track 0: 0:00.200 before the start, 0:00.035 after the end, 1.1 kB
+hidden in track 1: 0:00.253 before the start, 0:00.007 after the end, 535 bytes
+not copied: Title, Tags
+```
+
+Pictures and sound are copied as they are, so no quality is lost and it is fast. They keep their size, shape,
+rotation and colours, and sound starts at the same sample. It ends there too, as exactly as the source says.
+`not copied` names all that the new file does not have, such as `©nam` or `Title`.
+
+Matroska counts in milliseconds, mostly, so times are rounded to those. An MP4 file made of such a file gets
+even ones again, worked out from how long the frames of sound are and from the frame rate. None is moved by
+more than about two milliseconds.
 
 | From | To |
 |---|---|
 | MP4 | `.mp4`, `.m4a`, `.m4b`, `.m4v`; `.mkv`, `.mka`, `.mks`, `.mk3d`; `.webm`, `.weba` if it holds only VP8, VP9, AV1 and Opus |
 | QuickTime | `.mov`; `.mkv`, `.mka`, `.mks`, `.mk3d` |
-| Matroska | `.mkv`, `.mka`, `.mks`, `.mk3d` |
-| WebM | `.webm`, `.weba`; `.mkv`, `.mka`, `.mks`, `.mk3d` |
+| Matroska | `.mkv`, `.mka`, `.mks`, `.mk3d`; `.mp4`, `.m4a`, `.m4b`, `.m4v` |
+| WebM | `.webm`, `.weba`; `.mkv`, `.mka`, `.mks`, `.mk3d`; `.mp4`, `.m4a`, `.m4b`, `.m4v` |
 
-These can go from MP4 and QuickTime into a Matroska file: H.264, H.265, AV1, VP8, VP9, AAC, MP3, AC-3,
-E-AC-3, FLAC and Opus.
+| Can be turned | |
+|---|---|
+| Either way | H.264, H.265, AV1, VP9, AAC, MP3, AC-3, FLAC, Opus |
+| Only from MP4 and QuickTime into Matroska | VP8, E-AC-3 |
 
 ## What it can't do yet
 
-- Make an MP4 file of a Matroska or WebM file, or move anything between MP4 and QuickTime.
+- Make a QuickTime file of any other kind, an MP4 file of a QuickTime file, or a WebM file of a Matroska file.
 - Copy tags, chapters or subtitles into another kind of file.
 - Encrypted tracks, tracks whose frames are in other files, and old QuickTime sound that comes in groups of
   samples, such as IMA 4:1, can't be copied.
@@ -317,6 +333,7 @@ what the file only says from what was worked out from its frames.
 | `ffmpeg -i talk.mp4 -map 0 -c copy -movflags +faststart new.mp4` | `rmedia remux talk.mp4 new.mp4` |
 | `ffmpeg -i talk.webm -map 0 -c copy -cues_to_front 1 new.webm` | `rmedia remux talk.webm new.webm` |
 | `ffmpeg -i talk.mp4 -map 0 -c copy talk.mkv` | `rmedia remux talk.mp4 talk.mkv` |
+| `ffmpeg -i talk.mkv -map 0:v -map 0:a -c copy -movflags +faststart talk.mp4` | `rmedia remux talk.mkv talk.mp4` |
 | `ffmpeg -i talk.mp4 -vn -c copy talk.m4a` | `rmedia extract talk.mp4 talk.m4a --audio` |
 | `ffmpeg -i talk.mp4 -map 0:1 -c copy new.mp4` | `rmedia extract talk.mp4 new.mp4 --track 1` |
 | `ffprobe talk.mp4` | `rmedia inspect talk.mp4` |
