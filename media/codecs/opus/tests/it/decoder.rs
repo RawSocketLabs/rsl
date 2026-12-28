@@ -359,6 +359,7 @@ fn what_is_refused_changes_nothing() {
         let mut block = Block::new();
         for ((packet, _), (bad, error)) in clip.packets().zip(refused.iter().cycle()) {
             assert_eq!(other.decode(bad, &mut block), Err(*error));
+            assert_eq!(Head::mono().samples_of(bad), Err(*error));
             assert_eq!(block, expected);
             assert_eq!(other.final_range(), plain.final_range());
             plain.decode(packet, &mut expected).unwrap();

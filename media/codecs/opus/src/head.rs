@@ -4,6 +4,7 @@ use alloc::vec::Vec;
 use core::ops::Shr;
 
 use crate::Error;
+use crate::packet::Packets;
 
 /// The header of an Opus stream, which starts with `OpusHead`.
 ///
@@ -152,6 +153,16 @@ impl Head {
     /// can be for none.
     pub fn outputs(&self) -> impl ExactSizeIterator<Item = Output> {
         self.outputs.iter().map(|&index| self.output(index))
+    }
+
+    /// How many samples of each channel the packet that is all of `bytes` lasts, if it can be decoded. This finds all that
+    /// [`Decoder::decode`](crate::Decoder::decode) has an error for, and decodes nothing.
+    ///
+    /// # Errors
+    ///
+    /// All that [`Packet::read`] has, for any of the streams, and [`Error::UnequalPackets`].
+    pub fn samples_of(&self, bytes: &[u8]) -> Result<u32, Error> {
+        Packets::new(bytes, self.streams.into()).samples()
     }
 
     fn output(&self, index: u8) -> Output {

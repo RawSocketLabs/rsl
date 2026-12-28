@@ -71,12 +71,7 @@ impl Decoder {
     /// and the next packet is decoded as if this one had not been there.
     pub fn decode(&mut self, bytes: &[u8], block: &mut Block) -> Result<(), Error> {
         let packets = Packets::new(bytes, self.streams.len());
-        let samples = Packet::samples_of(bytes)?;
-        for packet in packets.clone() {
-            if packet?.samples() != samples {
-                return Err(Error::UnequalPackets);
-            }
-        }
+        let samples = packets.clone().samples()?;
 
         block.start(self.outputs.len(), samples as usize);
         self.range = 0;

@@ -285,6 +285,17 @@ impl<'a> Packets<'a> {
             left: streams,
         }
     }
+
+    /// How many samples all of them last, once each was read.
+    pub(crate) fn samples(self) -> Result<u32, Error> {
+        let samples = Packet::samples_of(self.rest)?;
+        for packet in self {
+            if packet?.samples() != samples {
+                return Err(Error::UnequalPackets);
+            }
+        }
+        Ok(samples)
+    }
 }
 
 impl<'a> Iterator for Packets<'a> {

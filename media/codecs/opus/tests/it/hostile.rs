@@ -106,8 +106,10 @@ proptest! {
         };
         let result = decoder.decode(&joined, &mut block);
         prop_assert!(result.is_ok() || !is_same);
+        let samples = result.map(|()| u32::try_from(block.len()).unwrap());
+        prop_assert_eq!(head.samples_of(&joined), samples);
         if result.is_ok() {
-            prop_assert_eq!(Packet::samples_of(&joined), Ok(u32::try_from(block.len()).unwrap()));
+            prop_assert_eq!(Packet::samples_of(&joined), samples);
             prop_assert_eq!(block.channels().len(), usize::from(head.channels()));
             prop_assert!(block.channels().flatten().all(|sample| sample.is_finite()));
         } else {

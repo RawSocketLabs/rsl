@@ -235,6 +235,7 @@ fn what_is_refused_changes_no_stream() {
             other.decode(&packet, &mut block).unwrap();
             assert_eq!(block, expected);
             assert_eq!(other.decode(&packets.concat(), &mut block), Err(error));
+            assert_eq!(head.samples_of(&packets.concat()), Err(error));
             assert_eq!(block, expected);
             assert_eq!(other.final_range(), plain.final_range());
         }
