@@ -67,7 +67,7 @@ pub(super) fn run() -> Result<()> {
     handshake(&mut app, &btf)
 }
 
-fn attach(app: &mut App, name: &str, types: &Btf<'_>) -> Result<Link> {
+pub(super) fn attach(app: &mut App, name: &str, types: &Btf<'_>) -> Result<Link> {
     let structure = app
         .object
         .struct_ops(name, types)
@@ -82,7 +82,7 @@ fn code<T>(result: io::Result<T>) -> Option<i32> {
 }
 
 /// Wait for something that the kernel does in its own time.
-fn wait(what: &str, mut done: impl FnMut() -> Result<bool>) -> Result<()> {
+pub(super) fn wait(what: &str, mut done: impl FnMut() -> Result<bool>) -> Result<()> {
     let start = Instant::now();
     while !done()? {
         if start.elapsed() > Duration::from_secs(5) {
@@ -441,7 +441,7 @@ fn ring(app: &mut App, btf: &Btf<'_>) -> Result<()> {
 }
 
 /// Set a number that is known only now.
-fn set(app: &mut App, name: &str, member: &str, value: i128) -> Result<()> {
+pub(super) fn set(app: &mut App, name: &str, member: &str, value: i128) -> Result<()> {
     let structure = app.object.structure_mut(name).ok_or("missing structure")?;
     let value = MemberValue::Integer(value);
     structure.members.insert(member.into(), value);

@@ -41,6 +41,8 @@ mod recent;
 #[cfg(target_arch = "x86_64")]
 mod replace;
 #[cfg(target_arch = "x86_64")]
+mod schedulers;
+#[cfg(target_arch = "x86_64")]
 mod signing;
 #[cfg(target_arch = "x86_64")]
 mod structures;
@@ -163,6 +165,7 @@ fn run() -> Result<()> {
         ("/netlink.o", netlink::run),
         ("/raw.o", raw::run),
         ("/kfuncs.o", kfuncs::run),
+        ("/schedulers.o", schedulers::run),
     ] {
         if Path::new(object).try_exists()? {
             run()?;

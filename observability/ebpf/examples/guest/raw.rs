@@ -357,7 +357,7 @@ fn classed(action: impl FnOnce() -> Result<()>) -> Result<()> {
 }
 
 /// Do something as a member of a cgroup in the topmost one.
-fn inside(action: impl FnOnce() -> Result<()>) -> Result<()> {
+pub(super) fn inside(action: impl FnOnce() -> Result<()>) -> Result<()> {
     let path = Path::new("/sys/fs/cgroup/inside");
     fs::create_dir(path)?;
     fs::write(path.join("cgroup.procs"), "0")?;
