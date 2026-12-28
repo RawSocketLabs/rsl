@@ -36,7 +36,7 @@ To observe a UDP datagram through the network stack, try the
 
 Run commands from the repository root on x86-64 Linux. Use a readable
 kernel image with BPF, syscall tracepoints, perf events, ring buffers,
-`BPF_F_CPU`, procfs, sysfs, tracefs and bpffs. The runner defaults to
+procfs, sysfs, tracefs and bpffs. The runner defaults to
 `/usr/lib/modules/$(uname -r)/vmlinuz`. Pass `--kernel PATH` to select another.
 It uses KVM when accessible and otherwise QEMU's software emulator.
 No host BPF permissions, shared filesystem, network adapter or virtual disk
@@ -108,9 +108,10 @@ Select a hook with [`program::Hook`](guide/hooks.md) or a
 [`program::UdpFilter`](guide/packets.md) at runtime. Cargo
 does not choose the event. Map creation and lookup flags are Linux ABI
 values. For instance, [`BPF_F_CPU`](https://github.com/torvalds/linux/blob/v7.3/include/uapi/linux/bpf.h#L1375)
-selects one CPU's value on a per-CPU lookup. A kernel without that flag
-cannot use the current per-CPU reader. A permission error or missing
-tracefs event needs a runtime diagnosis, not another Cargo feature.
+selects one CPU's value on a per-CPU lookup. The [counter reader](guide/maps.md#read-a-counter)
+also works on older kernels such as Linux 6.19 using a packed lookup.
+For permission errors and missing events, check the running kernel's
+access policy and tracefs.
 
 For a 0.2 application, add a fallback arm to matches on `ProgramSection`,
 `Hook` and `ProgramError`. These enums are now non-exhaustive. Reject

@@ -207,9 +207,23 @@ fn element(fd: BorrowedFd<'_>, key: &[u8]) -> Buffer<32> {
     attr
 }
 
+/// Size check for per-CPU lookups. The raw Linux syscall, unlike the
+/// libc wrapper, returns the number of mask bytes written on success.
+/// A short input is rejected even if the thread can run on only one CPU.
+pub(crate) fn affinity(mask: &mut [u64]) -> io::Result<usize> {
+    let size = length(std::mem::size_of_val(mask))?;
+
+    // SAFETY: PID zero selects the calling thread. The word-aligned
+    // writable mask has exactly the byte capacity supplied to Linux.
+    let status = unsafe { libc::syscall(libc::SYS_sched_getaffinity, 0, size, mask.as_mut_ptr()) };
+    Ok(usize::try_from(syscall_result(status)?).expect("nonnegative syscall result"))
+}
+
 /// # Safety
-/// The key and output must match this map's actual kernel widths. For a
-/// per-CPU map request exactly one CPU with `BPF_F_CPU`.
+/// The key and output must match this map's actual kernel widths. A
+/// per-CPU map needs one value with `BPF_F_CPU`. With zero flags it
+/// needs one slot per possible CPU (including offline CPUs), with the
+/// value size rounded up to a multiple of eight bytes for the stride.
 pub(crate) unsafe fn lookup(
     fd: BorrowedFd<'_>,
     key: &[u8],

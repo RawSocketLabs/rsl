@@ -14,11 +14,44 @@ the host has to detect.
 | Which program handles the next event? | Tail-call slot | `ProgramTable` with a verified `ProgramFd` | Check the installed program ID and the fall-through path. |
 | Which call paths are hot? | `StackTrace<32>` | [`StackTraces` and a symbol index](profiling.md) | Separate negative helper results from ID zero and keep the map alive until the last lookup. |
 
-The final row is demonstrated by the [C fixture](../examples/guest/contracts.bpf.c)
-and [host tests](../examples/guest/contracts.rs). RSL's Rust producer
-wrappers currently cover counters, fixed-width hashes and rings. Host
-adapters also support arrays, LRU hash byte operations and program arrays.
+The [C fixture](../examples/guest/contracts.bpf.c) and
+[host tests](../examples/guest/contracts.rs) demonstrate tail calls.
+The [Rust profiler](profiling.md) demonstrates stack maps. Rust producer
+wrappers also cover counters, fixed-width hashes and rings. Host adapters
+support arrays, LRU hash byte operations and program arrays.
 See [map operations](../DESIGN.md#host-operations) for exact access rules.
+
+## Read a counter
+
+Suppose an event runs once on CPU 0 and twice on CPU 1. Even if Linux
+allows your reader to run only on CPU 0, the total is three. Use
+`counter(&calls, 0)?` for that total. To see how the work is distributed,
+allocate a slice once and pass it to `read` for every sample.
+
+```rust,no_run
+# #[cfg(feature = "loader")]
+# fn sample(calls: &rsl_ebpf::loader::PerCpuCounters) -> std::io::Result<()> {
+let mut values = vec![0; calls.cpus().len()];
+calls.read(0, &mut values)?;
+for (&cpu, &count) in calls.cpus().iter().zip(&values) {
+    println!("CPU {cpu} observed {count} calls");
+}
+let total = rsl_ebpf::counters::total(values);
+println!("total {total}");
+# Ok(())
+# }
+```
+
+`cpus()` lists **possible** CPUs in ascending ID order, including offline
+ones. For IDs 0 and 3, `values[1]` belongs to CPU 3. To read just that CPU
+use `calls.get(0, 3)?`. Both totals saturate at `u64::MAX`. A sample taken
+while producers run can span several instants. To reconcile an exact test
+count, stop the workload and detach first. Discard a failed sample.
+
+The `loader` feature includes both Linux lookup paths. Linux 6.19 can
+copy all slots into one buffer. Newer kernels can also select a single
+CPU. If a sandbox blocks the CPU mask size check, the reader can use
+only the single-CPU operation. See [how RSL sizes the buffer](../DESIGN.md#per-cpu-lookups).
 
 ## Watch one call travel through the ring
 

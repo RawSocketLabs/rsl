@@ -113,17 +113,24 @@ def example_samples():
 
 class BenchmarkTests(unittest.TestCase):
     def test_packet_benchmark_includes_warmup_in_counts_and_pairs_before_summarizing(self):
+        counters = [f"reads=2048 packed={packed} total=3 loop_ns={(i + 5 - packed) * 2048}"
+                    for i in range(11) for packed in (i % 2, 1 - i % 2)]
         rows = [f"packets=10000 attached={enabled} each={enabled * 10128} "
                 f"loop_ns={(i + 1 + 2 * enabled) * 10000}"
                 for i in range(11) for enabled in (i % 2, 1 - i % 2)]
         with contextlib.redirect_stdout(io.StringIO()) as output:
-            guest.packet_report(rows)
+            guest.packet_report(counters + rows)
+        self.assertIn("two get calls median=10.00", output.getvalue())
+        self.assertIn("counter median=9.00", output.getvalue())
+        self.assertIn("counter difference median=-1.00", output.getvalue())
         self.assertIn("baseline median=6.00", output.getvalue())
         self.assertIn("attached median=8.00", output.getvalue())
         self.assertIn("paired difference median=2.00", output.getvalue())
-        for broken in (rows[:-1], rows[1::-1] + rows[2:],
-                       rows[:-1] + [rows[-1].replace("10128", "10000")],
-                       rows[:-1] + [rows[-1] + " each=10128"]):
+        for broken in (counters + rows[:-1], counters + rows[1::-1] + rows[2:],
+                       counters + rows[:-1] + [rows[-1].replace("10128", "10000")],
+                       counters + rows[:-1] + [rows[-1] + " each=10128"],
+                       counters[:-1] + rows, counters[1::-1] + counters[2:] + rows,
+                       [counters[0].replace("total=3", "total=0")] + counters[1:] + rows):
             with contextlib.redirect_stdout(io.StringIO()) as output, self.assertRaises(SystemExit):
                 guest.packet_report(broken)
             self.assertEqual(output.getvalue(), "")

@@ -98,8 +98,9 @@ run. A real observer typically has no such oracle. Add independent
 ## Run the live test
 
 Install `qemu-system-x86_64` and use a readable Linux kernel with the
-[guest prerequisites](../README.md#run-the-example), including support
-for `BPF_F_CPU`. KVM is optional. The runner can emulate the CPUs with
+[guest prerequisites](../README.md#run-the-example). The
+[counter reader](maps.md#read-a-counter) supports kernels with and
+without `BPF_F_CPU`. KVM is optional. The runner can emulate the CPUs with
 `--accel tcg`. You need no BPF privileges on the host.
 
 ```sh

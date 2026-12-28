@@ -25,11 +25,17 @@ and never exports packet contents. Nothing attaches to the host network.
 Look for these lines, plus seven results for synthetic input.
 
 ```text
+per-CPU values=[1, 2] total=3 reader_cpu=0
 socket 127.0.0.1 attached=1 after_close=1
 socket ::1 attached=1 after_close=1
 loopback XDP, TCX chain and cgroup links attached=32 after_detach=32
 RSL_EBPF_PASS
 ```
+
+The [counter check](maps.md#read-a-counter) runs a synthetic frame once
+on CPU 0 and twice on CPU 1. The reader has access to CPU 0 only. Two
+readers then exercise different keys on the same handle concurrently.
+The live network checks use separate maps.
 
 A single datagram transmitted over loopback is both outgoing and
 incoming. Two programs run on TCX ingress. Every one of the six
@@ -184,7 +190,9 @@ sections are separate ABIs and are rejected.
 uv run --no-project python observability/ebpf/guest.py --packet-bench --accel kvm
 ```
 
-This compares the same loopback exchange with no observer and with all
+The first measurement compares two individual CPU lookups with one
+[packed counter read](../benches/README.md#per-cpu-reads). A separate
+timer compares the same loopback exchange with no observer and with all
 seven entries active, alternating run order. It validates every payload
 and checks each counter before reporting the paired differences. See
 [the measurements](../benches/README.md#loopback-datagrams) for what

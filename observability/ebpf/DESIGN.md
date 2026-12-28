@@ -201,7 +201,7 @@ does not preserve the access restriction of its creator's descriptor.
 |---|---|
 | Hash, LRU hash | `HashMap<K, V>` takes fixed-size byte arrays. `MapData::lookup`, `update`, `delete`, `next_key` check slice widths at runtime. `Update::{Any, Insert, Replace}` retains existence semantics. |
 | Array | Byte lookup and update or `Array<N>` with four-byte indices and exact values. `mapping::Array::from_map` checks geometry for mmap. Synchronization of raw views is the caller's responsibility. |
-| Per-CPU array | `PerCpuCounters` reads a single `u64` slot using `BPF_F_CPU`. `counter` sums possible CPUs with saturation, including offline CPUs. This is a sequence of samples. |
+| Per-CPU array | `PerCpuCounters::get` selects one CPU. `read` fills a slice in `cpus()` order. `counter` sums all possible CPUs with saturation, including offline CPUs. Values can change during a copy. |
 | Program array | `ProgramTable::set` takes a verified program descriptor. `program_id` reads a kernel ID and `clear` removes a target. |
 | Ring buffer | `RingMap` rejects overwrite mode. `reader` requires exclusive ownership of consumption across all handles and pins. |
 | Stack trace | `StackTraces` checks key and value sizes, read access and the build-ID flag. `read` returns borrowed frames in a caller-provided buffer. Enumerate with `next_id` and delete only after draining. |
@@ -215,11 +215,40 @@ intended meaning.
 
 Map creation also accepts declarations that only a kernel program uses,
 such as the task-local storage map in the [C fixture](examples/guest/contracts.bpf.c).
-The general byte API rejects special map kinds. In particular a per-CPU
-lookup cannot safely use a buffer sized for one element without selecting
-one CPU. The counter adapter requires `BPF_F_CPU` support and reads
-`/sys/devices/system/cpu/possible` for enumeration. Older kernels may
-reject the lookup. The examples surface this error.
+The general byte API rejects special map kinds.
+
+### Per-CPU lookups
+
+The [counter adapter](src/loader/maps.rs) checks the live descriptor for
+a per-CPU array with a four-byte key and eight-byte values. With flags
+zero, [Linux sizes the result](https://github.com/torvalds/linux/blob/v6.19/kernel/bpf/syscall.c#L127-L134)
+for every possible CPU with an eight-byte stride here. It [packs the
+values](https://github.com/torvalds/linux/blob/v6.19/kernel/bpf/arraymap.c#L287-L312)
+in ascending CPU order. No output length accompanies the user pointer.
+
+At handle creation, RSL reads `/sys/devices/system/cpu/possible` for
+CPU labels and separately sizes the buffer with the
+[raw affinity syscall](https://man7.org/linux/man-pages/man2/sched_getaffinity.2.html).
+The [native](https://github.com/torvalds/linux/blob/v6.19/kernel/sched/syscalls.c#L1191-L1215)
+and [32-bit compatibility](https://github.com/torvalds/linux/blob/v6.19/kernel/compat.c#L134-L157)
+paths reject any mask with fewer than `nr_cpu_ids` bits. The accepted
+**capacity** bounds the number of possible CPUs. Neither the set bits,
+the number online nor a file in the caller's mount namespace can establish
+that bound. Use a real sysfs to associate the correct CPU IDs with slots.
+
+Each handle owns a fixed, initially zeroed buffer, guarded by a mutex
+for the duration of copying and decoding. The possible set stays fixed
+across CPU hotplug. The unused suffix stays zero, so the saturating sum
+can include it. `read` and `counter` normally use one lookup with no
+per-call allocation. `get` first requests one value with `BPF_F_CPU`.
+After `EINVAL` and a successful packed read the handle remembers to use
+the CPU's ordinal for later calls. Other errors propagate.
+
+If the size check fails, including at the limit of 1,048,576 CPU IDs,
+RSL uses only single-CPU requests. On a kernel lacking that flag the
+read fails. A failed read must never be counted as an observed zero.
+The [guest test](examples/guest/packets.rs) exercises both ABI generations
+with a reader restricted to one of two CPUs.
 
 ### Producer operations
 

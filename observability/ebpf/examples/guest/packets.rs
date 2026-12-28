@@ -119,6 +119,100 @@ fn run_frames(plan: &Prepared<'_>) -> Result<()> {
     Ok(())
 }
 
+fn pin_thread(cpu: usize) -> io::Result<()> {
+    assert!(cpu < 2);
+
+    // SAFETY: The VM has exactly two CPUs. Both fit in cpu_set_t,
+    // which consists solely of mask words. PID zero selects this thread.
+    let result = unsafe {
+        let mut mask: libc::cpu_set_t = std::mem::zeroed();
+        libc::CPU_SET(cpu, &mut mask);
+        libc::sched_setaffinity(0, size_of_val(&mask), &raw const mask)
+    };
+    if result == 0 {
+        Ok(())
+    } else {
+        Err(io::Error::last_os_error())
+    }
+}
+
+fn cpu_samples(plan: &Prepared<'_>, timed: bool) -> Result<()> {
+    pin_thread(0)?;
+    let mut object = plan.load()?;
+    let counts: PerCpuCounters = take(&mut object, "PACKETS")?;
+    assert_eq!(counts.cpus(), [0, 1]);
+    let program = object.program_mut("device").ok_or("missing XDP program")?;
+    program.load_packet()?;
+    let frame = synthetic();
+    for cpu in [0, 1, 1] {
+        pin_thread(cpu)?;
+        program.test_run(&frame, &mut [0; 128])?;
+    }
+    pin_thread(0)?;
+    let mut values = [0; 2];
+    counts.read(1, &mut values)?;
+    assert_eq!(values, [1, 2]);
+    assert_eq!(counter(&counts, 1)?, 3);
+    assert_eq!(counts.get(1, 0)?, 1);
+    assert_eq!(counts.get(1, 1)?, 2);
+    assert!(counts.get(1, 2).is_err());
+    assert!(counts.read(7, &mut values).is_err());
+    assert!(counts.read(1, &mut [0]).is_err());
+    assert!(counts.read(1, &mut [0; 3]).is_err());
+    writeln!(
+        io::stdout().lock(),
+        "per-CPU values={values:?} total=3 reader_cpu=0"
+    )?;
+
+    if timed {
+        return time_counters(&counts);
+    }
+    std::thread::scope(|scope| {
+        for (slot, expected) in [(0, [0, 0]), (1, [1, 2])] {
+            let counts = &counts;
+            scope.spawn(move || {
+                pin_thread(slot as usize).unwrap();
+                let mut sample = [u64::MAX; 2];
+                for _ in 0..128 {
+                    counts.read(slot, &mut sample).unwrap();
+                    assert_eq!(sample, expected);
+                    assert_eq!(counter(counts, slot).unwrap(), expected.iter().sum());
+                }
+            });
+        }
+    });
+    Ok(())
+}
+
+fn time_counters(counts: &PerCpuCounters) -> Result<()> {
+    const READS: u32 = 2048;
+    for pair in 0..11 {
+        for packed in [pair % 2 == 1, pair % 2 == 0] {
+            let read = || -> io::Result<u64> {
+                if packed {
+                    counter(counts, 1)
+                } else {
+                    Ok(counts.get(1, 0)?.saturating_add(counts.get(1, 1)?))
+                }
+            };
+            for _ in 0..128 {
+                assert_eq!(read()?, 3);
+            }
+            let start = Instant::now();
+            for _ in 0..READS {
+                assert_eq!(read()?, 3);
+            }
+            let elapsed = start.elapsed().as_nanos();
+            writeln!(
+                io::stdout().lock(),
+                "reads={READS} packed={} total=3 loop_ns={elapsed}",
+                u8::from(packed)
+            )?;
+        }
+    }
+    Ok(())
+}
+
 fn sockets(plan: &Prepared<'_>) -> Result<()> {
     for address in [IPV4, SocketAddr::from((Ipv6Addr::LOCALHOST, 0))] {
         let mut object = plan.load()?;
@@ -272,7 +366,17 @@ pub(super) fn run() -> Result<()> {
     let group = File::open(path)?;
     let bytes = fs::read("/packets.o")?;
     let plan = Image::parse(&bytes)?.bind(&Globals::default())?;
-    if std::env::var_os("RSL_EBPF_BENCH").is_some() {
+    let timed = std::env::var_os("RSL_EBPF_BENCH").is_some();
+
+    // Restrict a short-lived worker. Leave the packet workload's
+    // scheduling and the guest init thread's affinity untouched.
+    std::thread::scope(|scope| {
+        scope
+            .spawn(|| cpu_samples(&plan, timed).map_err(|e| e.to_string()))
+            .join()
+            .unwrap()
+    })?;
+    if timed {
         benchmark(&plan, index, &group)?;
     } else {
         run_frames(&plan)?;

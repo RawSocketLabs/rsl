@@ -149,25 +149,36 @@ def summarize(samples):
               f"max={max(values):.2f} {unit}")
 
 
-def packet_report(lines):
-    """Check every hook count and pair the active and inactive halves."""
-    samples = series(lines, "packets=", {"packets", "attached", "each", "loop_ns"})
-    values = {"baseline": [], "attached": [], "paired difference": []}
+def paired_costs(lines, unit, count, mode, result, totals):
+    """Validate both halves and subtract in execution pairs before summarizing."""
+    samples = series(lines, f"{unit}=", {unit, mode, result, "loop_ns"})
+    baseline, observed, difference = [], [], []
     for i in range(11):
         pair = samples[2 * i:2 * i + 2]
         if i % 2:
             pair.reverse()
         for enabled, sample in enumerate(pair):
-            if (sample["packets"] != 10000 or sample["attached"] != enabled
-                    or sample["each"] != 10128 * enabled or not sample["loop_ns"]):
-                raise SystemExit("invalid packet observation pair")
-        base, observed = (row["loop_ns"] / row["packets"] for row in pair)
-        values["baseline"].append(base)
-        values["attached"].append(observed)
-        values["paired difference"].append(observed - base)
-    for name, times in values.items():
-        print(f"{name} median={statistics.median(times):.2f} min={min(times):.2f} "
-              f"max={max(times):.2f} ns/datagram")
+            if (sample[unit] != count or sample[mode] != enabled
+                    or sample[result] != totals[enabled] or not sample["loop_ns"]):
+                raise SystemExit(f"invalid benchmark pair for {unit}")
+        base, active = (row["loop_ns"] / count for row in pair)
+        baseline.append(base)
+        observed.append(active)
+        difference.append(active - base)
+    return baseline, observed, difference
+
+
+def packet_report(lines):
+    """Check both workloads completely before emitting any summary."""
+    counters = paired_costs(lines, "reads", 2048, "packed", "total", (3, 3))
+    packets = paired_costs(lines, "packets", 10000, "attached", "each", (0, 10128))
+    for unit, names, values in [
+        ("total", ("two get calls", "counter", "counter difference"), counters),
+        ("datagram", ("baseline", "attached", "paired difference"), packets),
+    ]:
+        for name, times in zip(names, values, strict=True):
+            print(f"{name} median={statistics.median(times):.2f} min={min(times):.2f} "
+                  f"max={max(times):.2f} ns/{unit}")
 
 
 def boot(kernel, ramdisk, accel, timeout, reporter):
@@ -215,7 +226,7 @@ def main():
     modes.add_argument("--test", type=Path, help="run a trusted, static x86-64 Linux test in the guest")
     modes.add_argument("--bench", action="store_true", help="measure 11 paired runs of 50000 calls in one guest")
     modes.add_argument("--packet-bench", action="store_true",
-                       help="measure 11 pairs of 10000 loopback datagrams with and without observers")
+                       help="measure per-CPU reads and 11 pairs of 10000 loopback datagrams with and without observers")
     parser.add_argument("--object", type=Path, help="pass this ELF as the test's sole argument /test.o")
     parser.add_argument("--kernel", type=Path, action="append", help="repeat to test more kernels")
     parser.add_argument("--accel", choices=("kvm", "tcg"),

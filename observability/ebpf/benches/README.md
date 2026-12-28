@@ -198,7 +198,8 @@ taskset --cpu-list 8-11 uv run --no-project python observability/ebpf/guest.py \
   --packet-bench --accel kvm --kernel "$KERNEL"
 ```
 
-Each of eleven pairs alternates order. The guest warms each half with
+Run three boots per kernel. Each boot alternates the order of eleven
+pairs. The guest warms each half with
 128 exchanges and times 10,000 more. Socket setup, program verification,
 attachment, counter reads and teardown stay outside the timer. The
 runner validates all 22 samples and the exact per-hook totals. No
@@ -206,16 +207,71 @@ threshold is imposed on elapsed time.
 
 | Kernel | Baseline median ns/datagram | Observed median | Median paired increase | Paired range |
 |---|---:|---:|---:|---:|
-| 7.3.8 | 3,208 | 3,799 | 539 | 483–712 |
-| 7.3.9 | 3,341 | 3,780 | 401 | 296–604 |
-| 7.3.11 | 3,307 | 3,796 | 517 | 252–800 |
+| 6.19.10 | 3,781 | 4,488 | 600 | −1,279 to 2,938 |
+| 7.3.8 | 4,004 | 4,495 | 568 | −1,670 to 1,684 |
+| 7.3.9 | 4,242 | 4,894 | 684 | −2,725 to 4,006 |
+| 7.3.11 | 3,918 | 4,502 | 590 | −2,026 to 2,365 |
 
-All 660,000 timed payloads arrived intact. Each attached counter
+All 2,640,000 timed payloads arrived intact. Each attached counter
 reported 10,128 per observed half, including warmup. Each baseline
-counter stayed zero. The paired column takes the median of eleven
-within-pair differences. The timing includes all seven observers
-together and the effects of enabling their kernel paths. Loopback
-cannot predict driver-mode XDP performance or isolate a single hook.
+counter stayed zero. Each row pools 33 pairs. The paired column takes
+the median of the within-pair differences. The shared host had enough
+timing variation for 20 of 132 pairs to have a negative difference.
+The positive medians include all seven observers and their kernel paths.
+Loopback cannot predict driver-mode XDP performance or isolate a single
+hook.
+
+## Per-CPU reads
+
+The same `--packet-bench` run first creates a separate, stable two-CPU
+map with values 1 and 2. A worker restricted to CPU 0 alternates between
+two calls to `get` plus a saturating add and one call to `counter`. The
+latter takes the packed lookup path. Each half checks the total of three
+for 128 warmup reads and 2,048 timed reads. No packets are sent during
+this measurement. No other reader contends for the buffer.
+
+| Kernel | Two `get` calls, median ns/total | `counter` median | Median paired difference | Paired range |
+|---|---:|---:|---:|---:|
+| 6.19.10 | 1,796 | 917 | −883 | −3,196 to 1,414 |
+| 7.3.8 | 2,126 | 1,029 | −970 | −1,857 to −450 |
+| 7.3.9 | 1,940 | 1,045 | −883 | −2,853 to −439 |
+| 7.3.11 | 2,213 | 1,066 | −963 | −2,713 to −403 |
+
+One lookup was faster in 131 of 132 pairs. Linux 6.19 lacks
+`BPF_F_CPU`. Its `get` calls each copy the full array and select a
+slot. Initial detection of the unsupported flag happened before timing.
+On the 7.3 kernels each `get` requests one value. Choose `counter` when
+you need only the total and [`read`](../guide/maps.md#read-a-counter)
+for repeated per-CPU samples. A two-vCPU result cannot establish costs
+on a machine with hundreds of possible CPUs.
+
+Recompute both tables in nanoseconds from the [12 boots](packet-samples.txt).
+The last three columns are the median, minimum and maximum of the
+within-pair differences.
+
+```sh
+cd observability/ebpf
+uv run --no-project python - <<'PY'
+from collections import defaultdict
+from pathlib import Path
+from statistics import median
+import guest
+
+runs = defaultdict(list)
+for boot in Path("benches/packet-samples.txt").read_text().strip().split("\n\n"):
+    label, *rows = boot.splitlines()
+    runs[label.split()[1]].append(rows)
+
+for kernel, boots in runs.items():
+    assert len(boots) == 3
+    for args in [("reads", 2048, "packed", "total", (3, 3)),
+                 ("packets", 10000, "attached", "each", (0, 10128))]:
+        series = [guest.paired_costs(rows, *args) for rows in boots]
+        base, active, delta = [sum(column, []) for column in zip(*series, strict=True)]
+        print(kernel, args[0], *map(round, (median(base), median(active),
+                                         median(delta), min(delta), max(delta))))
+PY
+```
 
 ## Guest results
 
@@ -286,14 +342,15 @@ regression thresholds separately on a controlled host.
 Measured 2026-12-28 UTC on an AMD Ryzen Threadripper 7970X, Fedora x86-64
 Linux 7.3.8-300.fc45, Rust 1.100.0, kernel Rust nightly-2026-06-17 with
 LLVM `llc` 23.1.8, and QEMU 11.1.4 with KVM, two vCPUs and 768 MiB of RAM.
-All guests used Fedora builds with suffix `-300.fc45.x86_64`. CPU affinity was 8 for
+Guests used Fedora builds with suffix `-300.fc45.x86_64`, except
+6.19.10 (`-300.fc44.x86_64`). CPU affinity was 8 for
 the host benchmark and 8–11 for QEMU. Debug paths in the BPF objects
 depend on the build location. SHA-256 identifies the specific inputs.
 
 | Input | SHA-256 |
 |---|---|
-| Packet benchmark guest | `f2c2a9ee786de19c3c7f63e63506d586c3486d6c5f7d3e17d4ef47d791157f29` |
-| Packet observers | `697a653b1c8725e6d728383013436e7266b9c87e07bc801c2a925dbc2f0813b2` |
+| Packet and counter benchmark guest | `4c83644e01032bf796dccc513a8ca54fb722e8520c079bf6f7f9bb7c0f9495f3` |
+| Packet observers | `724f175030e44b2104060ab504751323848f8a5856e80703d993c77e190fc817` |
 | Standalone counter object | `fae8adf82c212481d708bd82657b1c845a1111da400d81cb03aa7dce919fd2db` |
 | Profiled provider | `5598e759191b4db35493b7a84e00679d7bbd72f974cfc2d309caa43ac58ab485` |
 | Profiling handler | `8b3235068617f9901ba7b95f220550aaf600c41d49a3188e0f2649fb98ac4520` |

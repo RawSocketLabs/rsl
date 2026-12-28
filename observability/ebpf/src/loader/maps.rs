@@ -3,7 +3,8 @@
 use std::io;
 use std::os::fd::{AsFd, AsRawFd, BorrowedFd, OwnedFd, RawFd};
 use std::path::Path;
-use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
 
 use crate::maps::{Layout, Spec};
 use crate::program::ProgramFd;
@@ -361,14 +362,51 @@ impl ProgramTable {
     }
 }
 
+const MAX_CPUS: usize = 1 << 20;
+
 /// A per-CPU array of 64-bit counters. Resolve the possible CPU set once.
-#[derive(Debug)]
+/// The packed read buffer is shared by readers of this handle only.
 pub struct PerCpuCounters {
     /// Checked array with u32 keys and u64 values.
     map: MapData,
 
     /// Include offline CPUs, which can retain values.
     cpus: Vec<u32>,
+
+    /// Kernel-bounded storage. If sizing is unavailable, use only
+    /// single-CPU lookups, which do not need variable-length buffers.
+    packed: Option<Mutex<Box<[[u8; 8]]>>>,
+
+    /// Skip subsequent rejected single-CPU requests on older kernels.
+    /// A stale observation costs one redundant syscall and is harmless.
+    packed_only: AtomicBool,
+}
+
+impl std::fmt::Debug for PerCpuCounters {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("PerCpuCounters")
+            .field("map", &self.map)
+            .field("cpus", &self.cpus)
+            .field("packed", &self.packed.is_some())
+            .finish_non_exhaustive()
+    }
+}
+
+// Linux rejects a sched_getaffinity mask shorter than nr_cpu_ids bits.
+// Count the supplied capacity, never the set bits, the allowed CPUs,
+// or the entries in a userspace file. The possible CPU set is boot-fixed.
+fn slot_bound(mut query: impl FnMut(&mut [u64]) -> io::Result<usize>) -> Option<usize> {
+    let mut words = vec![0u64; 1];
+    loop {
+        let bytes = std::mem::size_of_val(words.as_slice());
+        match query(&mut words) {
+            Ok(written) if (1..=bytes).contains(&written) => return Some(bytes * 8),
+            Err(e) if e.raw_os_error() == Some(libc::EINVAL) && bytes * 8 < MAX_CPUS => {
+                words.resize(words.len() * 2, 0);
+            }
+            _ => return None,
+        }
+    }
 }
 
 fn possible_cpus(input: &str) -> io::Result<Vec<u32>> {
@@ -380,7 +418,10 @@ fn possible_cpus(input: &str) -> io::Result<Vec<u32>> {
     for range in input.trim().split(',') {
         let (first, last) = range.split_once('-').unwrap_or((range, range));
         let (first, last) = (parse(first)?, parse(last)?);
-        if last >= 1 << 20 || first > last || cpus.last().is_some_and(|&prev| prev >= first) {
+        if last as usize >= MAX_CPUS
+            || first > last
+            || cpus.last().is_some_and(|&prev| prev >= first)
+        {
             return Err(invalid("invalid possible CPU set"));
         }
         cpus.extend(first..=last);
@@ -396,35 +437,122 @@ impl TryFrom<MapData> for PerCpuCounters {
         let cpus = possible_cpus(&std::fs::read_to_string(
             "/sys/devices/system/cpu/possible",
         )?)?;
-        Ok(Self { map, cpus })
+        let packed = if let Some(slots) = slot_bound(sys::affinity) {
+            if cpus.last().is_some_and(|&cpu| cpu as usize >= slots) {
+                return Err(invalid("CPU list exceeds kernel mask"));
+            }
+            Some(Mutex::new(vec![[0; 8]; slots].into_boxed_slice()))
+        } else {
+            None
+        };
+        Ok(Self {
+            map,
+            cpus,
+            packed,
+            packed_only: AtomicBool::new(false),
+        })
     }
 }
 
 impl PerCpuCounters {
-    /// Read one CPU using `BPF_F_CPU`. Kernels without this flag return
-    /// an error. No user-provided CPU count determines a kernel copy size.
+    /// Sorted possible CPU IDs, including offline processors.
+    #[must_use]
+    pub fn cpus(&self) -> &[u32] {
+        &self.cpus
+    }
+
+    // The kernel packs one u64 per possible CPU, in ascending ID order.
+    // The untouched tail of this dedicated, zero-initialized buffer
+    // remains zero. Do not repurpose it for other maps or value widths.
+    fn snapshot<T>(&self, key: [u8; 4], read: impl FnOnce(&[[u8; 8]]) -> T) -> io::Result<T> {
+        let mut slots = self
+            .packed
+            .as_ref()
+            .ok_or_else(|| io::Error::other("kernel CPU bound unavailable"))?
+            .lock()
+            .map_err(|_| io::Error::other("counter buffer poisoned"))?;
+
+        // SAFETY: TryFrom checked this exact descriptor for a per-CPU
+        // array with 4-byte keys and 8-byte values. slot_bound guarantees
+        // room for at least nr_cpu_ids, hence for all possible CPUs.
+        unsafe { sys::lookup(self.map.as_fd(), &key, slots.as_flattened_mut(), 0) }?;
+        Ok(read(&slots))
+    }
+
+    /// Fill one value per possible CPU in [`Self::cpus`] order.
+    /// Reuse a caller-owned slice to sample repeatedly without allocating.
+    /// The values can change while Linux copies them.
+    ///
+    /// # Errors
+    ///
+    /// Rejects the wrong slot count, an invalid index or a failed lookup.
+    /// Discard the output on error, as a partial read may have occurred.
+    pub fn read(&self, index: u32, values: &mut [u64]) -> io::Result<()> {
+        if values.len() != self.cpus.len() {
+            return Err(invalid("expected one counter per possible CPU"));
+        }
+        if self.packed.is_some() {
+            return self.snapshot(self.map.index(index)?, |slots| {
+                for (value, &bytes) in values.iter_mut().zip(slots) {
+                    *value = u64::from_ne_bytes(bytes);
+                }
+            });
+        }
+        for (value, &cpu) in values.iter_mut().zip(&self.cpus) {
+            *value = self.get(index, cpu)?;
+        }
+        Ok(())
+    }
+
+    /// Read one possible CPU. On kernels rejecting `BPF_F_CPU` with
+    /// `EINVAL`, read all slots and select the CPU's position in [`Self::cpus`].
+    /// This handle remembers a successful fallback for subsequent reads.
     ///
     /// # Errors
     ///
     /// Returns index, CPU selection or kernel lookup errors.
     pub fn get(&self, index: u32, cpu: u32) -> io::Result<u64> {
         let key = self.map.index(index)?;
+        let ordinal = self
+            .cpus
+            .binary_search(&cpu)
+            .map_err(|_| invalid("not a possible CPU"))?;
+        let packed_value = || self.snapshot(key, |slots| u64::from_ne_bytes(slots[ordinal]));
+        if self.packed_only.load(Ordering::Relaxed) {
+            return packed_value();
+        }
         let mut value = [0; 8];
         let flags = (u64::from(cpu) << 32) | 8;
 
         // SAFETY: BPF_F_CPU selects exactly one 8-byte value on this
         // validated per-CPU array. Unsupported flags fail the syscall.
-        unsafe { sys::lookup(self.map.as_fd(), &key, &mut value, flags) }?;
-        Ok(u64::from_ne_bytes(value))
+        let result = unsafe { sys::lookup(self.map.as_fd(), &key, &mut value, flags) };
+        match result {
+            Ok(()) => Ok(u64::from_ne_bytes(value)),
+            Err(error) if self.packed.is_some() && error.raw_os_error() == Some(libc::EINVAL) => {
+                let value = packed_value()?;
+                self.packed_only.store(true, Ordering::Relaxed);
+                Ok(value)
+            }
+            Err(error) => Err(error),
+        }
     }
 }
 
 /// Sum all possible CPUs, saturating on overflow. Samples can differ in time.
+/// Uses one packed lookup when the kernel provided a safe capacity bound,
+/// otherwise one explicitly flagged lookup for each possible CPU.
 ///
 /// # Errors
 ///
-/// Returns the first lookup failure, including lack of `BPF_F_CPU` support.
+/// Returns the first lookup error, including lack of `BPF_F_CPU` when
+/// the kernel did not permit sizing a packed lookup.
 pub fn counter(array: &PerCpuCounters, index: u32) -> io::Result<u64> {
+    if array.packed.is_some() {
+        return array.snapshot(array.map.index(index)?, |slots| {
+            crate::counters::total(slots.iter().copied().map(u64::from_ne_bytes))
+        });
+    }
     array.cpus.iter().try_fold(0u64, |sum, &cpu| {
         Ok(sum.saturating_add(array.get(index, cpu)?))
     })
@@ -511,6 +639,45 @@ mod tests {
         for bad in ["", "3-2", "0-2,2", "1,1", "0-4294967295", "-1", "0,,1"] {
             assert!(possible_cpus(bad).is_err());
         }
+    }
+
+    #[test]
+    fn affinity_capacity_is_independent_of_the_number_of_allowed_cpus() {
+        let mut sizes = Vec::new();
+        let bound = slot_bound(|words| {
+            sizes.push(words.len());
+            if words.len() < 4 {
+                return Err(io::Error::from_raw_os_error(libc::EINVAL));
+            }
+            words[0] = 1;
+            Ok(24)
+        });
+        assert_eq!(sizes, [1, 2, 4]);
+        assert_eq!(bound, Some(256));
+    }
+
+    #[test]
+    fn invalid_or_unavailable_affinity_never_enables_a_packed_lookup() {
+        assert_eq!(slot_bound(|_| Ok(0)), None);
+        assert_eq!(slot_bound(|_| Ok(9)), None);
+        let mut attempts = 0;
+        assert_eq!(
+            slot_bound(|_| {
+                attempts += 1;
+                Err(io::Error::from_raw_os_error(libc::EPERM))
+            }),
+            None
+        );
+        assert_eq!(attempts, 1);
+        let mut final_size = 0;
+        assert_eq!(
+            slot_bound(|words| {
+                final_size = words.len() * u64::BITS as usize;
+                Err(io::Error::from_raw_os_error(libc::EINVAL))
+            }),
+            None
+        );
+        assert_eq!(final_size, MAX_CPUS);
     }
 
     #[test]
