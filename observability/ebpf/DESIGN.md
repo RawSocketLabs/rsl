@@ -10,6 +10,7 @@ Only the selected tracing families are implemented.
 | Stage | Work | Side effects and lifetime |
 |---|---|---|
 | `Image::parse` | Check the ELF container and index exported scalar locations | Borrows the original bytes |
+| [`bindings::Generator`](guide/bindings.md) | Write Rust accessors from the inventory or a selection of BTF members | Returns source text. No kernel, files or running compiler required |
 | `Image::inventory` | Decode program families, explicit maps and global sections | No linking or kernel access. Returns owned declarations. |
 | `Image::validate` | Check native order, unique names, section, width, extent and aliases | No patching |
 | `Image::bind` | Validate, patch private data, normalize local BTF and link reachable code | Returns a reusable `Prepared` that borrows the ELF. The symbol index and overrides may be dropped. |
@@ -169,11 +170,14 @@ Linux validates counter availability, permissions and sampling limits.
 Keep `Object::map` for shared inspection or `take_map` for a raw owned
 handle. [The map adapters](src/loader/maps.rs) obtain the actual layout
 from the descriptor and check the ABI before passing userspace buffers
-to Linux.
+to Linux. The map flags combine permanent flags from `bpf_map_info`
+with `BPF_F_RDONLY` or `BPF_F_WRONLY` from the descriptor's access mode.
+The loader requests the declared mode again on pin reuse. A pin alone
+does not preserve the access restriction of its creator's descriptor.
 
 | Map | API and guarantees |
 |---|---|
-| Hash, LRU hash | `MapData::lookup`, `update`, `delete`, `next_key`. Exact key and value widths. `Update::{Any, Insert, Replace}` retains existence semantics. |
+| Hash, LRU hash | `HashMap<K, V>` takes fixed-size byte arrays. `MapData::lookup`, `update`, `delete`, `next_key` check slice widths at runtime. `Update::{Any, Insert, Replace}` retains existence semantics. |
 | Array | Byte lookup and update or `Array<N>` with four-byte indices and exact values. `mapping::Array::from_map` checks geometry for mmap. Synchronization of raw views is the caller's responsibility. |
 | Per-CPU array | `PerCpuCounters` reads a single `u64` slot using `BPF_F_CPU`. `counter` sums possible CPUs with saturation, including offline CPUs. This is a sequence of samples. |
 | Program array | `ProgramTable::set` takes a verified program descriptor. `program_id` reads a kernel ID and `clear` removes a target. |
@@ -197,7 +201,7 @@ reject the lookup. The examples surface this error.
 
 ### Producer operations
 
-[`Ring`, `Counters` and `HashMap<K, V>`](src/producer.rs) are map declarations
+[`Ring`, `Counters`, `StackTrace<DEPTH>` and `HashMap<K, V>`](src/producer.rs) are map declarations
 with a five-word ABI. The [BPF helpers](src/producer/helpers.rs) are compiled
 only for BPF. Declare maps on exported statics in `maps`. Use small
 initialized arrays, explicit byte order and fixed field widths. A Rust

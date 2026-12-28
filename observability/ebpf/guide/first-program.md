@@ -30,9 +30,10 @@ uv run --no-project python observability/ebpf/new.py "$APP"
 cargo run --manifest-path "$APP/Cargo.toml"
 ```
 
-The last line should read `linked count and CALLS offline`. This proves
-that compilation, embedding, linking and the expected event and map names
-agree. A normal run stops before the first BPF syscall. Leave
+The last line should read `linked count and CALLS offline`. The compiler
+has checked the host's calls to the generated entry, map and global
+accessors. The host has linked the embedded object. A normal run stops
+before the first BPF syscall. Leave
 `RSL_EBPF_GUEST` unset on the host. The runner supplies it in the VM.
 The VM provides isolation. The variable only selects the live path.
 
@@ -45,9 +46,9 @@ prints. Your source files stay in place.
 | `kernel/src/main.rs` | [BPF program](../examples/latency/kernel/src/bin/count.rs) with one entry and a per-CPU counter |
 | `kernel/Cargo.toml` | Independent workspace with zero RSL features, abort on panic, debug info and whole-program optimization |
 | `kernel/Cargo.lock` | Generated before the first build because the kernel compiler uses `--locked` |
-| `build.rs` | [Build script](../starter/build.rs) that writes the ELF into Cargo's `OUT_DIR` |
-| `src/main.rs` | [Host](../starter/main.rs) that embeds the bytes, patches `OWNER`, installs the hook and checks the count |
-| `Cargo.toml` | Host uses `loader` at runtime and `build` in build dependencies |
+| `build.rs` | [Build script](../starter/build.rs) that writes the object `count` and [Rust bindings](bindings.md) `count.rs` into Cargo's `OUT_DIR` |
+| `src/main.rs` | [Host](../starter/main.rs) that includes the bindings, patches `OWNER`, installs the hook and checks the count |
+| `Cargo.toml` | Host uses `loader` at runtime and `build` plus `bindings` in build dependencies |
 
 Both packages point at the local toolkit by absolute path. Keep the checkout
 while developing. To move the app elsewhere, replace all three `path` entries
@@ -64,12 +65,10 @@ function once per matching tracepoint event.
 
 | Rust source | Why it is there |
 |---|---|
-| `extern "C" fn count(_: *const u8) -> u32` | The entry receives a context pointer. Counting needs no payload, so the function never dereferences it. It returns zero for this tracing hook. |
-| `#[unsafe(no_mangle)]` | Keep the exact symbol the host requests. Use distinct exported names within the object. |
-| `#[unsafe(link_section = "tracepoint/syscalls/sys_enter_getpid")]` | Put the entry in the section for a formatted tracepoint. Choose the actual event again when attaching. |
-| `static OWNER: u64 = 0` | Start disabled. Load the patched value on each invocation and compare it with `pid_tgid()`. |
-| `static CALLS: Counters = Counters::new(1)` | Declare a map in the `maps` section. One slot per CPU is enough for a single total. |
-| `static LICENSE` | Put a NUL-terminated license string in the `license` section. This example declares GPL. Use the license that applies to your program. |
+| `program!(tracepoint fn count(_event) { … })` | Export the symbol `count` in the formatted tracepoint section. The macro gives it the correct entry ABI. Counting ignores the event payload and returns zero. |
+| `global!(static OWNER: ThreadFilter = ThreadFilter::disabled())` | Start disabled. `is_current()` compares the configured process and thread with the caller on every event. |
+| `map!(static CALLS: Counters = Counters::new(1))` | Declare a map in the `maps` section. One slot per CPU is enough for a single total. |
+| `license!("GPL")` | Put a NUL-terminated string in the `license` section. Use the license that applies to your program. |
 | `#![no_std]` and `#![no_main]` | Use `core` and exported entries. The producer supplies its own panic handler. Keep panic paths unreachable. For example, prove an index is in range before indexing a slice. |
 
 The update result is deliberately ignored in this tiny test. The host
@@ -81,14 +80,15 @@ run. A real observer typically has no such oracle. Add independent
 
 1. The build script calls `build::kernel("kernel", "count", …)`. Cargo
    builds the BPF package separately. LLVM lowers its bitcode into an ELF
-   object and `include_bytes!` embeds it in the host executable.
-2. `OWNER` defaults to zero. The host binds its process and thread IDs
+   object. `build::bindings` writes the accessors and `include_bytes!`
+   embeds the same object in the host executable.
+2. `OWNER` defaults to zero. `set_owner` binds the process and thread IDs
    into one `u64` before loading. The program reads that value with a
    volatile load so the compiler preserves the runtime check. This assumes
    the initial PID namespace used by the guest.
 3. `Image::bind` links the object in memory. `plan.load()` creates maps
-   in Linux. `take::<PerCpuCounters>` checks the layout of `CALLS`.
-4. `Hook::TracePoint` names `syscalls/sys_enter_getpid`. Installing the
+   in Linux. `take_calls` checks the layout and returns `PerCpuCounters`.
+4. `install_count` takes `"syscalls"` and `"sys_enter_getpid"`. Installing the
    symbol `count` verifies the program, attaches it, and returns a link.
    Keep the link in a named variable through the workload.
 5. Each matching call increments slot zero on the current CPU. The host
@@ -129,11 +129,10 @@ application's result. The second says that the guest harness completed.
   The total must now be 17. The kernel code has no hard-coded event count.
 - Change the host's event to `sys_exit_getpid` and keep the symbol
   `count`. The program ignores the event payload, so the return event
-  works too. Update the section suffix to keep it descriptive. The
+  works too. Keep the same `tracepoint` declaration. The
   [hook guide](hooks.md) explains why the explicit target wins.
-- Change the host's map name to `CALLZ` in the inventory check. Run
-  `cargo run` again. The offline check should fail before any attachment.
-  Restore the original map name.
+- Change `take_calls` to `take_callz` and run `cargo check`. Rust reports
+  the missing function before any attachment. Restore the original name.
 
 Lint both workspaces independently. The host's Clippy driver belongs
 to the stable toolchain. The producer needs the matching nightly driver.

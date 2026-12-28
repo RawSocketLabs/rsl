@@ -15,6 +15,7 @@ workspace = true
 default = []
 btf = ["dep:btf"]
 build = []
+bindings = ["elf"]
 linux = ["dep:libc"]
 elf = ["btf", "dep:thiserror", "dep:object"]
 loader = ["linux", "elf"]

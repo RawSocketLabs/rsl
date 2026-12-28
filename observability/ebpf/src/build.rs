@@ -92,6 +92,46 @@ pub fn kernel<P: AsRef<Path>>(directory: P, binary: &str, toolchain: &str) -> io
     compile(root, binary, toolchain, &endian, out)
 }
 
+/// Publish bindings next to the object returned by [`kernel`]. For
+/// `OUT_DIR/count` this writes `OUT_DIR/count.rs`. Include the latter
+/// in a host module. It provides `OBJECT` (the embedded object), `globals`,
+/// `maps` and `programs`. Only use a dedicated build output directory.
+///
+/// # Errors
+///
+/// Rejects invalid binary names and propagates file, inventory and name
+/// collision errors. On error, no partial Rust source replaces a good file.
+#[cfg(feature = "bindings")]
+pub fn bindings(
+    object: impl AsRef<Path>,
+    generator: &crate::bindings::Generator,
+) -> io::Result<PathBuf> {
+    let object = object.as_ref();
+    let name = object
+        .file_name()
+        .and_then(|s| s.to_str())
+        .ok_or_else(|| invalid("missing BPF binary name"))?;
+    validate(name)?;
+    let mut bytes = Vec::new();
+    fs::File::open(object)?
+        .take(crate::image::MAX_OBJECT_BYTES as u64 + 1)
+        .read_to_end(&mut bytes)?;
+    let image = crate::image::Image::parse(&bytes).map_err(io::Error::other)?;
+    let generated = generator.object(&image).map_err(io::Error::other)?;
+    let source = format!(
+        "/// BPF object used to generate these bindings.\npub const OBJECT: &[u8] = include_bytes!({name:?});\n{generated}"
+    );
+    let path = object.with_extension("rs");
+    let artifacts = Artifacts::new(
+        object
+            .parent()
+            .ok_or_else(|| invalid("missing output directory"))?,
+    )?;
+    fs::write(&artifacts.object, source)?;
+    fs::rename(&artifacts.object, &path)?;
+    Ok(path)
+}
+
 /// Fresh artifacts, separate from Cargo's reusable build cache. Keep both
 /// files on the destination filesystem so publication is a single rename.
 struct Artifacts {

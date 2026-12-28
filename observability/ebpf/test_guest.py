@@ -27,7 +27,7 @@ class StarterTests(unittest.TestCase):
                 self.assertTrue((destination / path).is_file(), path)
             dependency = {"path": str(guest.HERE)}
             self.assertEqual(host["dependencies"]["rsl-ebpf"], dependency | {"features": ["loader"]})
-            self.assertEqual(host["build-dependencies"]["rsl-ebpf"], dependency | {"features": ["build"]})
+            self.assertEqual(host["build-dependencies"]["rsl-ebpf"], dependency | {"features": ["build", "bindings"]})
             self.assertEqual(kernel["dependencies"]["rsl-ebpf"], dependency | {"default-features": False})
 
     def test_existing_directory_is_never_reused(self):

@@ -72,6 +72,19 @@ fn object(bytes: &[u8]) -> Result<()> {
     measure("elf.inventory", 1, || {
         black_box(&image).inventory().unwrap()
     })?;
+    #[cfg(feature = "bindings")]
+    {
+        let generator = rsl_ebpf::bindings::Generator::default();
+        let source = generator.object(&image)?;
+        writeln!(
+            io::stdout().lock(),
+            "# object bindings bytes={}",
+            source.len()
+        )?;
+        measure("bindings.object", 1, || {
+            generator.object(black_box(&image)).unwrap()
+        })?;
+    }
     measure("elf.validate", 1, || {
         image.validate(black_box(&overrides)).unwrap();
     })?;
@@ -122,6 +135,22 @@ fn kernel(bytes: &[u8]) -> Result<()> {
         btf.index_bytes()
     )?;
     measure("btf.parse", 1, || Btf::parse(black_box(bytes)).unwrap())?;
+    #[cfg(feature = "bindings")]
+    {
+        let generator = rsl_ebpf::bindings::Generator::default();
+        let fields = ["pid", "tgid"];
+        let source = generator.fields(&btf, "task_struct", &fields)?;
+        writeln!(
+            io::stdout().lock(),
+            "# field bindings bytes={}",
+            source.len()
+        )?;
+        measure("bindings.fields", 1, || {
+            generator
+                .fields(black_box(&btf), "task_struct", black_box(&fields))
+                .unwrap()
+        })?;
+    }
     measure("btf.struct_and_member", 1, || {
         btf.unique_struct(black_box("task_struct"))
             .unwrap()

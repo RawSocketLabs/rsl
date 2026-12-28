@@ -30,6 +30,7 @@
 //!   [`switch`] use `core` and `alloc`. Add `btf` for checked kernel layouts.
 //! - **Build or inspect** — `build` compiles a Rust producer from a Cargo
 //!   build script. `elf` includes `btf` and links the object offline.
+//!   `bindings` adds generation of typed Rust accessors to `elf`.
 //!   Use `Image::bind_for` for CO-RE records with explicit target BTF.
 //! - **Linux** — `linux` adds mappings, readiness and the test ring.
 //!   `loader` combines `linux` and `elf` with native map, program and link handles.
@@ -54,6 +55,8 @@ pub use btf;
 #[cfg(feature = "btf")]
 pub mod layout;
 
+#[cfg(feature = "bindings")]
+pub mod bindings;
 #[cfg(feature = "build")]
 pub mod build;
 pub mod counters;
@@ -109,4 +112,8 @@ mod guide {
     #[cfg(feature = "loader")]
     #[doc = include_str!("../guide/profiling.md")]
     mod profiling {}
+
+    #[cfg(feature = "bindings")]
+    #[doc = include_str!("../guide/bindings.md")]
+    mod bindings {}
 }

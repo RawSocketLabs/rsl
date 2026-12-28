@@ -48,11 +48,25 @@ pub(super) fn owner() -> Result<Globals<'static>> {
 /// Run one Rust program at a time so each measured count belongs to one link.
 pub(super) fn rust_hooks() -> Result<()> {
     let bytes = fs::read("/hooks.o")?;
-    let plan = Image::parse(&bytes)?.bind(&owner()?)?;
+    let mut plan = Image::parse(&bytes)?.bind(&owner()?)?;
+    let path = Path::new("/sys/fs/bpf/readonly_calls");
+    plan.map_pin_path("CALLS", path)?;
     let kernel = fs::read("/sys/kernel/btf/vmlinux")?;
     let btf = Btf::parse(&kernel)?;
     let function = getpid_symbol(&btf)?;
+    let first = plan.load()?;
+    let mut layout = plan.inventory().maps["CALLS"].layout;
+    first.check_map("CALLS", layout)?;
     let mut app = plan.load()?;
+    assert_eq!(
+        first.map("CALLS").unwrap().id(),
+        app.map("CALLS").unwrap().id()
+    );
+    app.check_map("CALLS", layout)?;
+    layout.flags = 0;
+    assert!(app.check_map("CALLS", layout).is_err());
+    fs::remove_file(path)?;
+    drop(first);
     let calls: PerCpuCounters = take(&mut app, "CALLS")?;
     let mut out = io::stdout().lock();
     writeln!(out, "counting getpid via {function} and syscall events")?;
@@ -327,7 +341,17 @@ fn maps(image: &Image<'_>) -> Result<()> {
     let mut out = [0; 8];
     kept.lookup(&key, &mut out)?;
     assert_eq!(value, out);
-    kept.delete(&key)?;
+    let mut expected = image.inventory()?.maps["ITEMS"].layout;
+    second.check_map("ITEMS", expected)?;
+    expected.kind = 2;
+    assert!(second.check_map("ITEMS", expected).is_err());
+    let typed = rsl_ebpf::loader::HashMap::<4, 8>::try_from(kept.clone())?;
+    assert_eq!(typed.get(&key)?, value);
+    assert_eq!(typed.next_key(None)?, Some(key));
+    assert_eq!(typed.next_key(Some(&key))?, None);
+    typed.update(&key, &0u64.to_ne_bytes(), Update::Replace)?;
+    typed.delete(&key)?;
+    assert!(rsl_ebpf::loader::HashMap::<8, 4>::try_from(kept.clone()).is_err());
     assert_eq!(
         kept.lookup(&key, &mut out).unwrap_err().kind(),
         io::ErrorKind::NotFound

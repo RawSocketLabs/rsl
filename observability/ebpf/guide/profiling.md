@@ -59,7 +59,7 @@ drop(link);
   different quantity. A zero period is invalid.
 * **Frequency.** `Sampling::frequency(Counter::CpuClock, 199)?` asks
   Linux to adjust the period toward 199 Hz. Record the actual period
-  for each sample with the x86-64 producer helper `sample_period`.
+  for each sample with the typed context's `x86_sample_period` method.
   Sum these weights to estimate event units, or count records to
   describe the distribution of samples. Neither gives wall time spent
   blocked on I/O.
@@ -96,7 +96,9 @@ values occupy 2 MiB and build-ID values 8 MiB before kernel overhead.
 Check `kernel.perf_event_max_stack` before increasing the depth.
 
 In the handler, pass the original perf context to
-`unsafe { STACKS.capture(ctx, Space::User, 0) }`. The final argument
+`unsafe { STACKS.capture(ctx, Space::User, 0) }`. With a
+[`program!(perf_event …)` declaration](bindings.md#write-the-producer),
+use `ctx.stack_id(&STACKS, Space::User, 0)`. The final argument
 skips leaf frames. Start at zero. Retain the signed error if the helper
 fails. A full map, an occupied hash bucket and an unavailable call chain
 have different remedies. RSL uses full comparison and never asks the

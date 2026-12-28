@@ -24,6 +24,10 @@ fn owned_paths_resolve() {
         let _ = core::any::type_name::<rsl::ebpf::image::Image<'_>>();
         let _ = rsl::ebpf::probe::Executable::parse;
     }
+    #[cfg(feature = "ebpf-bindings")]
+    fn _ebpf_bindings() {
+        let _ = rsl::ebpf::bindings::Generator::default();
+    }
 
     #[cfg(feature = "ebpf-loader")]
     fn _ebpf_loader() {

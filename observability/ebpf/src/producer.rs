@@ -1,6 +1,8 @@
 //! Kernel-side declarations and helpers for Rust BPF programs.
 //!
-//! Place each declaration in a `maps` section on a named, exported static.
+//! Use [`crate::program!`], [`crate::map!`], [`crate::global!`] and
+//! [`crate::license!`] to export typed declarations. For a hand-written
+//! map, place the declaration in `maps` on a named, exported static.
 //! The constructors are available for host-side ABI tests. Helpers only
 //! exist on the BPF target, which needs just `core` and no crate features.
 //!
@@ -214,6 +216,10 @@ impl ThreadFilter {
     }
 }
 
+pub mod context;
+mod declarations;
+#[doc(hidden)]
+pub use declarations::{declare_global, declare_map, license_bytes};
 pub mod x86_64;
 
 #[cfg(target_arch = "bpf")]

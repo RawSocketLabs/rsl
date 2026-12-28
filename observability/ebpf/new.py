@@ -38,7 +38,7 @@ libc = "0.2"
 rsl-ebpf = {{ path = {path}, features = ["loader"] }}
 
 [build-dependencies]
-rsl-ebpf = {{ path = {path}, features = ["build"] }}
+rsl-ebpf = {{ path = {path}, features = ["build", "bindings"] }}
 """, encoding="utf-8")
     (kernel / "Cargo.toml").write_text(f"""[package]
 name = "count"

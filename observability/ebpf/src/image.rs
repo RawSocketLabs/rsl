@@ -23,6 +23,9 @@ use object::{Architecture, Object, ObjectKind, ObjectSection, ObjectSymbol, Symb
 use crate::globals::{Globals, Value};
 use crate::maps::Layout;
 
+/// Bound both the parser and the build helper's file read.
+pub(crate) const MAX_OBJECT_BYTES: usize = 32 << 20;
+
 /// The metadata needed to validate an override. No global values are read.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct Global<'data> {
@@ -149,7 +152,7 @@ impl<'data> Image<'data> {
     /// Rejects malformed objects, unsupported ELF formats and invalid symbol data.
     /// Requires a relocatable 64-bit BPF object.
     pub fn parse(bytes: &'data [u8]) -> Result<Self, Error> {
-        if bytes.len() > 32 << 20 {
+        if bytes.len() > MAX_OBJECT_BYTES {
             return Err(Error::Limit("object bytes"));
         }
         if !bytes.starts_with(b"\x7fELF\x02") {

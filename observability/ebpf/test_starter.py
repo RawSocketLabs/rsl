@@ -7,6 +7,7 @@ Neither check needs a guest or privileges.
 
 import os
 from pathlib import Path
+import struct
 import subprocess
 import sys
 import tempfile
@@ -22,6 +23,7 @@ class FeatureSets(unittest.TestCase):
             ("rsl-ebpf", "", set()),
             ("rsl-ebpf", "btf", {"btf"}),
             ("rsl-ebpf", "build", {"build"}),
+            ("rsl-ebpf", "bindings", {"btf", "elf", "bindings"}),
             ("rsl-ebpf", "linux", {"linux"}),
             ("rsl-ebpf", "elf", {"btf", "elf"}),
             ("rsl-ebpf", "loader", {"btf", "elf", "linux", "loader"}),
@@ -29,6 +31,7 @@ class FeatureSets(unittest.TestCase):
             ("rsl", "full", {"btf"}),
             ("rsl", "ebpf", {"btf"}),
             ("rsl", "ebpf-build", {"btf", "build"}),
+            ("rsl", "ebpf-bindings", {"btf", "elf", "bindings"}),
             ("rsl", "ebpf-linux", {"btf", "linux"}),
             ("rsl", "ebpf-elf", {"btf", "elf"}),
             ("rsl", "ebpf-loader", {"btf", "elf", "linux", "loader"}),
@@ -65,6 +68,100 @@ class ExternalProject(unittest.TestCase):
                                     env=env, stdout=subprocess.PIPE, text=True)
             self.assertEqual(result.stdout.strip(), "linked count and CALLS offline")
 
+
+    def test_renamed_dependency_all_entries_and_moving_fields(self):
+        # Compile the producer and every generated host signature in a
+        # separate workspace, including the USDT group and stack adapter.
+        with tempfile.TemporaryDirectory(prefix="rsl-bindings-") as root:
+            app = Path(root) / "app"
+            env = dict(os.environ, CARGO_NET_OFFLINE="true", CARGO_TARGET_DIR=str(app / "target"))
+            env.pop("RSL_EBPF_GUEST", None)
+            generator = Path(__file__).resolve().with_name("new.py")
+            subprocess.run([sys.executable, generator, app], check=True, env=env)
+            for path in (app / "Cargo.toml", app / "kernel/Cargo.toml"):
+                path.write_text(path.read_text().replace("rsl-ebpf = {", 'kit = { package = "rsl-ebpf",'))
+
+            # Distinct bytecode prevents identical-function folding.
+            families = ["raw_tp", "tp_btf", "kprobe", "kretprobe", "fentry", "fexit",
+                        "uprobe", "uretprobe", "usdt", "perf_event"]
+            kernel = app / "kernel/src/main.rs"
+            entries = "\n".join(f"kit::program!({kind} fn observe_{kind}(_event) {{ {i} }});"
+                                for i, kind in enumerate(families, start=1))
+            kernel.write_text(kernel.read_text().replace("rsl_ebpf", "kit") + """
+use kit::producer::{HashMap, Ring, StackTrace};
+kit::map!(static DATA: HashMap<4, 8> = HashMap::new(16));
+kit::map!(static EVENTS: Ring = Ring::new(4096));
+kit::map!(static STACKS: StackTrace<32> = StackTrace::new(256, kit::stack::Format::BuildIds));
+""" + entries)
+
+            # A single named integer and a struct with one field. Move it,
+            # then change its sign without changing the storage width.
+            def layout(offset, signed):
+                strings = b"\0int\0task\0pid\0"
+                records = struct.pack("<10I", 1, 1 << 24, 4, (signed << 24) | 32,
+                                      5, (4 << 24) | 1, 8, 10, 1, offset)
+                return (struct.pack("<HBB5I", 0xeb9f, 1, 0, 24, 0, len(records),
+                                    len(records), len(strings)) + records + strings)
+
+            for name, data in (("reference", layout(0, 1)), ("moved", layout(32, 1)),
+                               ("changed", layout(32, 0))):
+                (app / f"{name}.btf").write_bytes(data)
+            build = app / "build.rs"
+            build.write_text(build.read_text().replace("rsl_ebpf", "kit")
+                             .replace("std::io::Result<()>", "Result<(), Box<dyn std::error::Error>>")
+                             .replace("Generator::default()", 'Generator::new("kit")?')
+                             .replace("    Ok(())", """
+    let btf = kit::btf::Btf::parse(include_bytes!("reference.btf"))?;
+    let code = kit::bindings::Generator::new("kit")?.fields(&btf, "task", &["pid"])?;
+    std::fs::write(std::path::Path::new(&std::env::var_os("OUT_DIR").unwrap()).join("fields.rs"), code)?;
+    Ok(())"""))
+            host = app / "src/main.rs"
+            check = """
+    let before = Fields::resolve(&kit::btf::Btf::parse(include_bytes!("../reference.btf"))?)?;
+    let after = Fields::resolve(&kit::btf::Btf::parse(include_bytes!("../moved.btf"))?)?;
+    let sample = [(-7i32).to_le_bytes(), 42i32.to_le_bytes()].concat();
+    assert_eq!(before.field_pid.read(&sample)?, -7);
+    assert_eq!(after.field_pid.read(&sample)?, 42);
+    assert!(Fields::resolve(&kit::btf::Btf::parse(include_bytes!("../changed.btf"))?).is_err());
+    let _ = (observer::maps::take_data, observer::maps::take_events, observer::maps::take_stacks);
+"""
+            check += "".join(f"    let _ = observer::programs::install_observe_{kind};\n"
+                             for kind in families)
+            source = (host.read_text().replace("rsl_ebpf", "kit")
+                      .replace("    // A normal cargo", check + "    // A normal cargo")
+                      + '\ninclude!(concat!(env!("OUT_DIR"), "/fields.rs"));\n')
+            host.write_text(source)
+            subprocess.run(["cargo", "run", "--offline"], cwd=app, check=True, env=env)
+
+            # Wrong widths and renamed maps fail at the caller before loading.
+            for wrong, diagnostic in ((source.replace("globals, owner)?", "globals, 1u32)?"),
+                                       "mismatched types"),
+                                      (source.replace("take_calls(", "take_callz("), "take_callz")):
+                host.write_text(wrong)
+                result = subprocess.run(["cargo", "check", "--offline", "--locked"], cwd=app, env=env,
+                                        stderr=subprocess.PIPE, text=True)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn(diagnostic, result.stderr)
+
+            # These checks use the real BPF compiler with the producer's
+            # own lint settings. A macro body cannot inherit safe access
+            # to unsafe operations from its generated ABI entry.
+            original = kernel.read_text()
+            for invalid, diagnostic in (
+                ("kit::program!(tracepoint fn bad(ctx) { u32::from(*ctx.as_ptr()) });",
+                 "dereference of raw pointer"),
+                ("kit::global!(static BAD: core::num::NonZeroU32 = core::num::NonZeroU32::MIN);",
+                 "Configuration"),
+                ("kit::program!(unknown fn bad(_ctx) { 0 });", "unsupported RSL program family"),
+            ):
+                kernel.write_text(original + "\n" + invalid)
+                result = subprocess.run(
+                    ["cargo", "+nightly-2026-06-17", "check", "--offline", "--locked",
+                     "--release", "-Zbuild-std=core", "--target", "bpfel-unknown-none"],
+                    cwd=app / "kernel", env=env, stderr=subprocess.PIPE, text=True,
+                )
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn(diagnostic, result.stderr)
 
 if __name__ == "__main__":
     unittest.main()

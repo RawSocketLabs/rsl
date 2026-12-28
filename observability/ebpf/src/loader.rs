@@ -33,8 +33,8 @@ use crate::sys;
 mod maps;
 mod stacks;
 pub use maps::{
-    Array, MapData, PerCpuCounters, ProgramTable, RingMap, Update, check_ring, counter, pinned_map,
-    typed_pin,
+    Array, HashMap, MapData, PerCpuCounters, ProgramTable, RingMap, Update, check_ring, counter,
+    pinned_map, typed_pin,
 };
 pub use stacks::StackTraces;
 
@@ -93,6 +93,24 @@ impl Object {
     #[must_use]
     pub fn map(&self, name: &str) -> Option<&MapData> {
         self.maps.get(name)
+    }
+
+    /// Check the kind, widths and flags of an opened map against an
+    /// object declaration before taking it. Capacity can be overridden
+    /// by the loader. The handle stays in the object on either outcome.
+    ///
+    /// # Errors
+    ///
+    /// Reports absent maps and the first incompatible property.
+    pub fn check_map<'a>(
+        &self,
+        name: &'a str,
+        declaration: crate::maps::Layout,
+    ) -> Result<(), TakeError<'a>> {
+        let map = self.map(name).ok_or(TakeError::Missing(name))?;
+        declaration
+            .check(map.spec().layout, Capacity::Existing)
+            .map_err(|e| TakeError::Invalid(name, io::Error::new(io::ErrorKind::InvalidData, e)))
     }
 
     /// Remove a public map handle. Deferred program verification retains
@@ -155,7 +173,7 @@ fn instantiate(
 ) -> io::Result<(MapData, bool)> {
     let layout = declaration.layout;
     if let Some(path) = plan.pins.get(name) {
-        match pinned_map(path) {
+        match sys::pinned_map(path, layout.flags).and_then(MapData::from_fd) {
             Ok(map) => {
                 layout
                     .check(map.spec().layout, Capacity::Exact)
@@ -251,7 +269,10 @@ fn publish(pending: &[(&str, &Path, MapData)]) -> Result<(), Error> {
     for (i, (name, path, map)) in pending.iter().enumerate() {
         if let Err(error) = map.pin(path) {
             for (_, path, previous) in &pending[..i] {
-                if pinned_map(path).is_ok_and(|live| live.id() == previous.id()) {
+                if sys::pinned_map(path, previous.spec().layout.flags)
+                    .and_then(MapData::from_fd)
+                    .is_ok_and(|live| live.id() == previous.id())
+                {
                     let _ = std::fs::remove_file(path);
                 }
             }

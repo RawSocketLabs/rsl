@@ -159,6 +159,31 @@ and kernel throttling and are never exact test thresholds.
 | CPU clock, 199 Hz | 105 | 105 | 527,638,125 | 0 |
 | Task clock, skip 255 | 538 | 0 | 0 | 538 × `-EFAULT` |
 
+### Generating Rust bindings
+
+Enable `bindings` for two additional build-time measurements. Build the
+[standalone observer](../guide/first-program.md) first. Set `OBJECT` to
+the binary named `count` alongside Cargo's generated `count.rs`. The
+following uses the same kernel BTF as the field benchmarks above.
+
+```sh
+RSL_BPF_OBJECT="$OBJECT" RSL_KERNEL_BTF=/sys/kernel/btf/vmlinux \
+  taskset --cpu-list 8 cargo bench --locked -p rsl-ebpf --features loader,bindings --bench toolkit
+```
+
+| Operation on a parsed input | p10 ns | Median ns | p90 ns |
+|---|---:|---:|---:|
+| Inventory the 45,856-byte counter object | 1,512 | 1,520 | 1,531 |
+| Inventory and emit 1,275 bytes of Rust accessors | 2,525 | 2,539 | 2,574 |
+| Select `task_struct.pid` and `tgid` and emit 684 bytes of Rust | 1,339 | 1,349 | 1,370 |
+
+This object has one entry, one exported map, one internal data map and
+one scalar override. The source length excludes the extra `OBJECT`
+constant supplied by `build::bindings`. Timings include allocation and
+destruction of the generated string. File I/O, parsing, compilation,
+target resolution and loading are separate operations. The starter
+runs generation once per build, outside the event loop.
+
 ## Guest results
 
 Each kernel boot runs 11 pairs, each with two fresh application processes.
@@ -234,6 +259,7 @@ depend on the build location. SHA-256 identifies the specific inputs.
 
 | Input | SHA-256 |
 |---|---|
+| Standalone counter object | `fae8adf82c212481d708bd82657b1c845a1111da400d81cb03aa7dce919fd2db` |
 | Profiled provider | `5598e759191b4db35493b7a84e00679d7bbd72f974cfc2d309caa43ac58ab485` |
 | Profiling handler | `8b3235068617f9901ba7b95f220550aaf600c41d49a3188e0f2649fb98ac4520` |
 | Clang CO-RE fixture | `530eee4d147cbb027cc9742b2089ecbb7a5a165c220ac70032c16186d82bd803` |

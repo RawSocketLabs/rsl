@@ -1,0 +1,213 @@
+//! Exercise source generation without running a compiler or a privileged
+//! loader. The external starter suite also compiles the generated code.
+#![cfg(feature = "bindings")]
+
+#[path = "support/elf.rs"]
+mod elf;
+
+use elf::{fixture, instruction, section, symbol, words};
+use object::write::Object;
+use object::{Architecture, BinaryFormat, Endianness, SectionKind, SymbolKind};
+use rsl_ebpf::bindings::{Error, Generator};
+use rsl_ebpf::btf::Btf;
+use rsl_ebpf::image::Image;
+
+#[test]
+fn only_exposed_declarations_get_methods_and_the_runtime_path_is_explicit() {
+    let bytes = fixture(1, 0, false, 1);
+    let image = Image::parse(&bytes).unwrap();
+    let generator = Generator::new("rsl::ebpf").unwrap();
+    let code = generator.object(&image).unwrap();
+    assert_eq!(code, generator.object(&image).unwrap());
+    assert!(code.contains("fn set_sample<'a>"));
+    assert!(code.contains("value: u64"));
+    assert!(code.contains("fn take_config("));
+    assert!(code.contains("::rsl::ebpf::loader::Array<8>"));
+    assert_eq!(code.matches("fn take_").count(), 1);
+    assert_eq!(code.matches("fn install_").count(), 2);
+    assert!(code.contains("TracePoint { category, event }"));
+    assert!(!code.contains("helper"));
+    assert!(!code.contains("rsl_ebpf"));
+}
+
+#[test]
+fn runtime_paths_allow_aliases_but_cannot_introduce_statements() {
+    for invalid in [
+        "",
+        "_",
+        "3app",
+        "gen",
+        "mod::x",
+        "app::",
+        "::lib",
+        "r#type",
+        "ü",
+        "x;panic!()",
+        "x/*",
+    ] {
+        assert!(
+            matches!(Generator::new(invalid), Err(Error::Name(_))),
+            "{invalid:?}"
+        );
+    }
+    assert!(Generator::new("_my::runtime2").is_ok());
+    assert!(matches!(
+        Generator::new(&"x".repeat(256)),
+        Err(Error::Limit(_))
+    ));
+}
+
+fn generate(names: &[&str]) -> Result<String, Error> {
+    let mut file = Object::new(BinaryFormat::Elf, Architecture::Bpf, Endianness::default());
+    section(&mut file, "license", SectionKind::ReadOnlyData, b"GPL\0");
+    let instructions = instruction(0x95, 0, 0).repeat(names.len());
+    let text = section(&mut file, "usdt", SectionKind::Text, &instructions);
+    for (index, name) in names.iter().enumerate() {
+        symbol(
+            &mut file,
+            text,
+            name,
+            SymbolKind::Text,
+            u64::try_from(index).unwrap() * 8,
+            8,
+        );
+    }
+    Generator::default().object(&Image::parse(&file.write().unwrap())?)
+}
+
+#[test]
+fn symbols_are_literal_data_and_normalization_never_silently_merges_names() {
+    let source = generate(&["a\"\n\\end", "gen", "32-bit"]).unwrap();
+    assert!(source.contains("fn install_a_end("));
+    assert!(source.contains("sites.install(object, \"a\\\"\\n\\\\end\")"));
+    assert!(source.contains("fn install_gen("));
+    assert!(source.contains("fn install_32_bit("));
+    assert!(matches!(generate(&["A__b", "a-b"]), Err(Error::Collision(name)) if name=="a_b"));
+    assert!(matches!(generate(&["..."]), Err(Error::Name(_))));
+    assert!(matches!(
+        generate(&[&"x".repeat(256)]),
+        Err(Error::Limit(_))
+    ));
+}
+
+#[test]
+fn map_accessors_keep_exact_widths_and_avoid_large_stack_allocations() {
+    let mut file = Object::new(BinaryFormat::Elf, Architecture::Bpf, Endianness::default());
+    section(&mut file, "license", SectionKind::ReadOnlyData, b"GPL\0");
+    let declarations = [
+        ("keyed", [1, 3, 5, 16, 0], "HashMap<3, 5>"),
+        ("recent", [9, 16, 4, 8, 0], "HashMap<16, 4>"),
+        ("dispatch", [3, 4, 4, 8, 0], "ProgramTable"),
+        ("counts", [6, 4, 8, 5, 8], "PerCpuCounters"),
+        ("frames", [7, 4, 256, 256, 0], "StackTraces"),
+        ("events", [27, 0, 0, 4096, 0], "RingMap"),
+        ("large", [2, 4, 4097, 4, 0], "MapData"),
+        ("other", [5, 4, 4, 64, 0], "MapData"),
+    ];
+    let contents: Vec<_> = declarations
+        .iter()
+        .flat_map(|(_, layout, _)| words(layout))
+        .collect();
+    let maps = section(&mut file, "maps", SectionKind::Data, &contents);
+    for (i, (name, _, _)) in declarations.iter().enumerate() {
+        symbol(
+            &mut file,
+            maps,
+            name,
+            SymbolKind::Data,
+            u64::try_from(i).unwrap() * 20,
+            20,
+        );
+    }
+    let bytes = file.write().unwrap();
+    let code = Generator::default()
+        .object(&Image::parse(&bytes).unwrap())
+        .unwrap();
+    for (name, _, ty) in declarations {
+        let function = code
+            .split_once(&format!("fn take_{name}"))
+            .unwrap()
+            .1
+            .split("pub fn")
+            .next()
+            .unwrap();
+        assert!(function.contains(&format!("loader::{ty},")));
+        assert!(function.contains(&format!("object.check_map({name:?},")));
+    }
+}
+
+fn layouts() -> Vec<u8> {
+    let names = b"\0int\0task\0pid\0inner\0sub\0bits\0state\0";
+    let mut types = words(&[1, 1 << 24, 4, 1 << 24 | 32]);
+    types.extend(words(&[14, 4 << 24 | 1, 4, 10, 1, 0]));
+    types.extend(words(&[29, 6 << 24 | 1, 4, 10, 1]));
+    types.extend(words(&[
+        5,
+        1 << 31 | 4 << 24 | 3,
+        12,
+        20,
+        2,
+        0,
+        24,
+        1,
+        3 << 24 | 32,
+        29,
+        3,
+        64,
+    ]));
+    let size = u32::try_from(types.len()).unwrap();
+    let mut bytes = [0xeb9fu16.to_ne_bytes(), [1, 0]].concat();
+    bytes.extend(words(&[
+        24,
+        0,
+        size,
+        size,
+        u32::try_from(names.len()).unwrap(),
+    ]));
+    bytes.extend(types);
+    bytes.extend(names);
+    bytes
+}
+
+#[test]
+fn fields_recheck_each_scalar_and_never_embed_the_reference_offset() {
+    let bytes = layouts();
+    let btf = Btf::parse(&bytes).unwrap();
+    let fields = |paths: &[&str]| Generator::default().fields(&btf, "task", paths);
+    let source = fields(&["sub.pid", "state"]).unwrap();
+    assert!(source.contains("pub field_sub_pid: ::rsl_ebpf::btf::Field<i32>"));
+    assert!(source.contains("owner.member(\"sub\")?.member(\"pid\")?.integer::<i32>()?"));
+    assert!(source.contains("owner.member(\"state\")?.enum_repr::<u32>()?"));
+    assert_eq!(source.matches("unique_struct(").count(), 1);
+    assert!(matches!(fields(&["sub"]), Err(Error::Field(_))));
+    assert!(matches!(fields(&["bits"]), Err(Error::Field(_))));
+    assert!(matches!(
+        fields(&["state", "state"]),
+        Err(Error::Collision(_))
+    ));
+    assert!(matches!(fields(&["missing"]), Err(Error::Btf(_))));
+    assert!(matches!(fields(&["sub..pid"]), Err(Error::Name(_))));
+    assert!(matches!(fields(&["state"; 257]), Err(Error::Limit(_))));
+    assert!(matches!(fields(&[]), Err(Error::Limit(_))));
+}
+
+#[cfg(feature = "build")]
+#[test]
+fn published_source_is_relocatable_and_a_failed_generation_preserves_it() {
+    use std::fs;
+
+    let out = tempfile::tempdir().unwrap();
+    let file = out.path().join("first-program");
+    let generator = Generator::default();
+    fs::write(&file, fixture(1, 0, false, 1)).unwrap();
+    let path = rsl_ebpf::build::bindings(&file, &generator).unwrap();
+    assert_eq!(path, file.with_extension("rs"));
+    let source = fs::read_to_string(&path).unwrap();
+    assert!(source.contains("include_bytes!(\"first-program\")"));
+    assert!(!source.contains(out.path().to_str().unwrap()));
+    fs::write(&file, b"invalid").unwrap();
+    assert!(rsl_ebpf::build::bindings(&file, &generator).is_err());
+    assert!(rsl_ebpf::build::bindings(&path, &generator).is_err());
+    assert_eq!(fs::read_to_string(path).unwrap(), source);
+    assert_eq!(fs::read_dir(out.path()).unwrap().count(), 2);
+}

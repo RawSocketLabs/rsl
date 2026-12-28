@@ -98,9 +98,40 @@ pub(crate) fn pin(fd: BorrowedFd<'_>, path: &Path) -> io::Result<()> {
 /// `BPF_OBJ_GET` accepts several unrelated kernel object families, all of
 /// which have overlapping info prefixes. Check the actual FD first.
 pub(crate) fn pinned(path: &Path, field: &str) -> io::Result<OwnedFd> {
+    open_pin(path, field, 0)
+}
+
+// BPF_F_RDONLY and BPF_F_WRONLY apply to the calling process's file
+// descriptor. Linux strips them from bpf_map_info.map_flags. They must
+// be requested again when opening a pin, unlike *_PROG restrictions.
+const READ_ONLY: u32 = 1 << 3;
+const WRITE_ONLY: u32 = 1 << 4;
+const FILE_ACCESS: u32 = READ_ONLY | WRITE_ONLY;
+
+pub(crate) fn pinned_map(path: &Path, flags: u32) -> io::Result<OwnedFd> {
+    open_pin(path, "map_type:", flags & FILE_ACCESS)
+}
+
+pub(crate) fn map_flags(fd: BorrowedFd<'_>, permanent: u32) -> io::Result<u32> {
+    // SAFETY: F_GETFL takes a live descriptor and no third argument.
+    let flags = unsafe { libc::fcntl(fd.as_raw_fd(), libc::F_GETFL) };
+    if flags < 0 {
+        return Err(io::Error::last_os_error());
+    }
+    let access = match flags & libc::O_ACCMODE {
+        libc::O_RDONLY => READ_ONLY,
+        libc::O_WRONLY => WRITE_ONLY,
+        libc::O_RDWR => 0,
+        _ => return Err(invalid("invalid BPF map access mode")),
+    };
+    Ok((permanent & !FILE_ACCESS) | access)
+}
+
+fn open_pin(path: &Path, field: &str, flags: u32) -> io::Result<OwnedFd> {
     let name = path_string(path)?;
     let mut attr = Buffer([0; 16]);
     attr.put64(0, name.as_ptr() as u64);
+    attr.put(12, flags);
 
     // SAFETY: BPF_OBJ_GET borrows the path and returns a fresh descriptor.
     let fd = unsafe { attr.open(7) }?;

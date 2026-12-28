@@ -86,6 +86,7 @@ crate. The facade's `full` bundle includes portable eBPF with BTF only.
 | None on the host | `ebpf` adds `btf` | Portable maps, stack decoding, counters, ring framing, global bindings and generation changes |
 | `btf` | `ebpf` | Borrowed BTF layouts and groups of checked bindings |
 | `build` | `ebpf-build` | Standard-library helper for a host Cargo build script |
+| `bindings` | `ebpf-bindings` | [Generate Rust source](guide/bindings.md) for ELF names and selected BTF fields. Includes `elf` |
 | `elf` | `ebpf-elf` | Offline inspection and linking, including `btf`, [CO-RE relocation](guide/objects.md#apply-co-re-to-an-existing-object) and executable symbol and USDT resolution |
 | `linux` | `ebpf-linux` | Mapping, readiness and the in-memory test ring |
 | `loader` | `ebpf-loader` | `elf` and `linux` plus native maps, verification, attachments, pin recovery and telemetry |
@@ -95,6 +96,9 @@ Every eBPF facade feature includes `ebpf` and therefore BTF. `ebpf-loader`
 activates `ebpf-elf` and `ebpf-linux`. Neither loader includes the compiler.
 Use `build` or `ebpf-build` in build dependencies when you compile a
 producer in `build.rs`. A host consuming a prebuilt ELF can omit it.
+Add `bindings` to the build dependency to emit checked accessors. The
+generated code itself needs only `loader` for object handles or `btf`
+for field selectors. The producer macros need no features.
 The `linux` and `loader` paths require Linux. The portable contracts and
 `btf` can run on a `no_std` host with `alloc`.
 
@@ -119,7 +123,8 @@ the relevant `Hook`. For a reader using an existing ring, `linux` is enough.
 ## Build an application
 
 For a working host, build script and kernel package, use
-[`new.py`](guide/first-program.md). To integrate with an existing project,
+[`new.py`](guide/first-program.md). The starter uses [typed declarations
+and generated host bindings](guide/bindings.md). To integrate with an existing project,
 start with the [detached kernel package](examples/latency/kernel/Cargo.toml).
 Keep its own `[workspace]`, release profile and lockfile so host features
 cannot pull `std` into the BPF target. Declare exported maps with
@@ -285,8 +290,10 @@ uv run --no-project python observability/ebpf/test_starter.py FeatureSets
 ```
 
 After [setting up the compilers](guide/first-program.md#set-up-the-two-compilers)
-omit `FeatureSets` to also create a fresh application, lint the host while
-the kernel builds with nightly, and link the embedded object offline.
+omit `FeatureSets` to compile two fresh applications offline. The first
+lints and links the starter. The second renames the crate, compiles
+each program family, verifies a moved BTF field and checks that invalid
+host calls fail at compile time.
 
 [`testing::ring`](src/testing.rs) pairs a single writer with the production
 reader over a sealed memory file. Exercise application sinks with submitted,

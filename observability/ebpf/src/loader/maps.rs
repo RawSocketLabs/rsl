@@ -53,6 +53,7 @@ fn widths(layout: Layout, key: usize, value: usize) -> io::Result<()> {
 impl MapData {
     pub(super) fn from_fd(fd: OwnedFd) -> io::Result<Self> {
         let (info, _) = sys::info::<40>(fd.as_fd(), 40)?;
+        let flags = sys::map_flags(fd.as_fd(), info.word(20))?;
         let name = info.0[24..40]
             .split(|&b| b == 0)
             .next()
@@ -67,7 +68,7 @@ impl MapData {
                 key_size: info.word(8),
                 value_size: info.word(12),
                 max_entries: info.word(16),
-                flags: info.word(20),
+                flags,
             },
         })))
     }
@@ -78,7 +79,8 @@ impl MapData {
         self.0.id
     }
 
-    /// Physical kernel name and layout, including actual capacity.
+    /// Physical kernel name and layout, including actual capacity. The
+    /// flags include the descriptor's current read/write restrictions.
     #[must_use]
     pub fn spec(&self) -> Spec<'_> {
         Spec {
@@ -184,7 +186,7 @@ impl MapData {
 ///
 /// Rejects non-map pins or an inaccessible descriptor.
 pub fn pinned_map(path: impl AsRef<Path>) -> io::Result<MapData> {
-    MapData::from_fd(sys::pinned(path.as_ref(), "map_type:")?)
+    MapData::from_fd(sys::pinned_map(path.as_ref(), 0)?)
 }
 
 /// Open a pinned map and require the requested typed ABI.
@@ -194,6 +196,70 @@ pub fn pinned_map(path: impl AsRef<Path>) -> io::Result<MapData> {
 /// Rejects missing pins and incompatible maps.
 pub fn typed_pin<M: TryFrom<MapData, Error = io::Error>>(path: impl AsRef<Path>) -> io::Result<M> {
     pinned_map(path)?.try_into()
+}
+
+/// Fixed-width byte keys and values in an ordinary or LRU hash map.
+/// A missing key reports [`io::ErrorKind::NotFound`]. As with arrays,
+/// choose modest widths for the returned stack-allocated values.
+#[derive(Debug)]
+pub struct HashMap<const K: usize, const V: usize>(MapData);
+
+impl<const K: usize, const V: usize> TryFrom<MapData> for HashMap<K, V> {
+    type Error = io::Error;
+
+    fn try_from(map: MapData) -> io::Result<Self> {
+        let layout = map.spec().layout;
+        if !matches!(layout.kind, 1 | 9) || K == 0 || V == 0 {
+            return Err(invalid("expected ordinary hash or LRU hash"));
+        }
+        widths(layout, K, V)?;
+        Ok(Self(map))
+    }
+}
+
+impl<const K: usize, const V: usize> HashMap<K, V> {
+    /// Copy one exact-width value.
+    ///
+    /// # Errors
+    ///
+    /// Returns missing-key and kernel lookup errors.
+    pub fn get(&self, key: &[u8; K]) -> io::Result<[u8; V]> {
+        let mut bytes = [0; V];
+        self.0.lookup(key, &mut bytes)?;
+        Ok(bytes)
+    }
+
+    /// Insert or replace according to the specified existence policy.
+    ///
+    /// # Errors
+    ///
+    /// Propagates Linux update errors including a violated policy.
+    pub fn update(&self, key: &[u8; K], value: &[u8; V], mode: Update) -> io::Result<()> {
+        self.0.update(key, value, mode)
+    }
+
+    /// Fetch a key, starting at `None`. Mutation can restart a walk.
+    /// Collect keys before deleting or bound the number of iterations.
+    ///
+    /// # Errors
+    ///
+    /// Reports kernel failures other than the end of the walk.
+    pub fn next_key(&self, previous: Option<&[u8; K]>) -> io::Result<Option<[u8; K]>> {
+        let mut key = [0; K];
+        let found = self
+            .0
+            .next_key(previous.map(<[u8; K]>::as_slice), &mut key)?;
+        Ok(found.then_some(key))
+    }
+
+    /// Remove a key and its value.
+    ///
+    /// # Errors
+    ///
+    /// Returns a missing key or another kernel deletion error.
+    pub fn delete(&self, key: &[u8; K]) -> io::Result<()> {
+        self.0.delete(key)
+    }
 }
 
 /// A plain array whose values have an exact byte width.
