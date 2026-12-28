@@ -4,7 +4,7 @@
 use std::collections::BTreeMap;
 
 use btf::{Btf, Definition, Kind};
-use object::{Object, ObjectSection, SectionIndex};
+use object::{Object, ObjectSection, ObjectSymbol, SectionIndex, SymbolKind, SymbolScope};
 
 use super::declarations::{Address, Parts};
 use super::objects::{self, Shape, Shapes};
@@ -550,8 +550,50 @@ pub(super) fn prepare(
     };
     if let Some(ext) = ext {
         extension(ext.data()?, btf, parts, target, &mut metadata)?;
+        make_static(elf, btf, base, parts, &mut metadata)?;
     }
     Ok(metadata)
+}
+
+/// Describe each function whose symbol is local or hidden as static, but not
+/// the start of a program. LLVM can make a function local after rustc
+/// described it as global, as it does with `memcmp`, and C authors hide one
+/// for this very purpose. Linux checks a global function apart from its
+/// callers, and then refuses arguments that point to constants.
+fn make_static(
+    elf: &Elf<'_>,
+    btf: &Btf<'_>,
+    base: usize,
+    parts: &Parts<'_>,
+    metadata: &mut Metadata,
+) -> Result<(), Error> {
+    let Some(bytes) = &mut metadata.bytes else {
+        return Ok(());
+    };
+    for symbol in elf.symbols() {
+        if symbol.kind() != SymbolKind::Text || symbol.scope() == SymbolScope::Dynamic {
+            continue;
+        }
+        let Some(SectionIndex(section)) = symbol.section_index() else {
+            continue;
+        };
+        let offset = u32::try_from(symbol.address()).map_err(|_| Error::Limit("section size"))?;
+        let address = (section, offset);
+        let Some(&id) = metadata.functions.get(&address) else {
+            continue;
+        };
+        if parts.entries.values().any(|&entry| entry == address) {
+            continue;
+        }
+        let function = btf.definition_by_id(id)?;
+        if function.kind() == Kind::Function {
+            // The low half of the second word is the linkage, zero for static.
+            let at = base + function.type_offset() as usize + 4;
+            let info = word(bytes, at)? & 0xffff_0000;
+            bytes[at..at + 4].copy_from_slice(&info.to_ne_bytes());
+        }
+    }
+    Ok(())
 }
 
 fn extension(
@@ -682,6 +724,7 @@ mod tests {
     use crate::image::{Inner, Map, MapSection, fields_of, follows_addresses};
     use crate::objects::{ListNode, TreeNode};
     use crate::producer::object::Object as Record;
+    use object::{Architecture, BinaryFormat, Endianness, SymbolFlags, write};
 
     /// Declarations of two maps that Linux wants described.
     fn parts(key_size: u32) -> Parts<'static> {
@@ -1054,6 +1097,69 @@ mod tests {
             let described = Metadata::default().describe(&mut parts);
             assert_eq!(described.is_ok(), good, "{fields:?} {node}");
         }
+    }
+
+    #[test]
+    fn local_and_hidden_functions_become_static_but_not_programs() {
+        const FUNCTION: u32 = 12 << 24;
+        const PROTOTYPE: u32 = 13 << 24;
+        const GLOBAL: u32 = 1;
+        let mut added = Added::new(0);
+        let prototype = added.push(&[0, PROTOTYPE, 0]).unwrap();
+        let mut elf =
+            write::Object::new(BinaryFormat::Elf, Architecture::Bpf, Endianness::default());
+        let text = elf.add_section(Vec::new(), b".text".to_vec(), object::SectionKind::Text);
+        elf.append_section_data(text, &[0; 32], 8);
+        let mut functions = Vec::new();
+        for (value, name, scope) in [
+            (0, "memcmp", SymbolScope::Compilation),
+            (8, "shared", SymbolScope::Dynamic),
+            (16, "hidden", SymbolScope::Linkage),
+            (24, "entry", SymbolScope::Linkage),
+        ] {
+            elf.add_symbol(write::Symbol {
+                name: name.into(),
+                value,
+                size: 8,
+                kind: SymbolKind::Text,
+                scope,
+                weak: false,
+                section: write::SymbolSection::Section(text),
+                flags: SymbolFlags::None,
+            });
+            functions.push(
+                added
+                    .called(name, &[0, FUNCTION | GLOBAL, prototype])
+                    .unwrap(),
+            );
+        }
+        let mut bytes = empty();
+        added.append(&mut bytes, 24).unwrap();
+        let before = bytes.clone();
+        let elf = elf.write().unwrap();
+        let elf = Elf::parse(&*elf).unwrap();
+        let section = elf.section_by_name(".text").unwrap().index().0;
+        let addresses = [0, 8, 16, 24].into_iter().map(|offset| (section, offset));
+        let mut parts = Parts::default();
+        parts.entries.insert("entry", (section, 24));
+        let mut metadata = Metadata {
+            bytes: Some(bytes),
+            functions: addresses.zip(functions.iter().copied()).collect(),
+            ..Metadata::default()
+        };
+        let btf = Btf::parse(&before).unwrap();
+        make_static(&elf, &btf, 24, &parts, &mut metadata).unwrap();
+
+        let after = metadata.bytes.unwrap();
+        let info = |id| {
+            let at = btf.definition_by_id(id).unwrap().type_offset() as usize;
+            word(&after, 24 + at + 4).unwrap()
+        };
+        let shared = FUNCTION | GLOBAL;
+        let found: Vec<u32> = functions.iter().copied().map(info).collect();
+        assert_eq!(found, [FUNCTION, shared, FUNCTION, shared]);
+        let changed = before.iter().zip(&after).filter(|(old, new)| old != new);
+        assert_eq!(changed.count(), 2);
     }
 
     #[test]
