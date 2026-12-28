@@ -1,11 +1,12 @@
 //! An open file.
 
 use std::fmt;
+use std::fs::File;
 use std::path::{Path, PathBuf};
 
-use crate::input::Input;
+use crate::input::{Input, Stamp};
 use crate::note::Notes;
-use crate::{Coverage, Error, ErrorKind, Length, Matroska, Mp4, Note, Track};
+use crate::{Action, Coverage, Error, ErrorKind, Length, Matroska, Mp4, Note, Track};
 
 /// How every Matroska file starts: the ID of its EBML header.
 const EBML: [u8; 4] = [0x1A, 0x45, 0xDF, 0xA3];
@@ -20,10 +21,9 @@ const EBML: [u8; 4] = [0x1A, 0x45, 0xDF, 0xA3];
 /// it opens, and [`Source::notes`] and [`Source::coverage`] say what is wrong.
 pub fn open(path: impl AsRef<Path>) -> Result<Source, Error> {
     let path = path.as_ref();
-    Source::read(path).map_err(|kind| Error {
-        path: path.into(),
-        kind,
-    })
+    let opened = Input::open(path);
+    let source = opened.and_then(|(input, stamp)| Source::read(path, input, Some(stamp)));
+    source.map_err(|kind| Error::new(Action::Open, path, kind))
 }
 
 /// A file that was opened with [`open`].
@@ -34,6 +34,10 @@ pub fn open(path: impl AsRef<Path>) -> Result<Source, Error> {
 pub struct Source {
     path: PathBuf,
     size: u64,
+
+    /// `None` if it is only planned.
+    stamp: Option<Stamp>,
+
     length: Option<Length>,
     tracks: Vec<Track>,
     notes: Vec<Note>,
@@ -90,8 +94,11 @@ impl Source {
     /// Bytes that an MP4 file needs for the name of its first atom.
     const SMALLEST: u64 = 8;
 
-    fn read(path: &Path) -> Result<Self, ErrorKind> {
-        let mut input = Input::open(path)?;
+    pub(crate) fn read(
+        path: &Path,
+        mut input: Input,
+        stamp: Option<Stamp>,
+    ) -> Result<Self, ErrorKind> {
         let mut notes = Notes::default();
         let (stored, coverage) = if input.bytes.starts_with(&EBML) {
             let (stored, coverage) = Matroska::read(&mut input, &mut notes)?;
@@ -113,6 +120,7 @@ impl Source {
         Ok(Self {
             path: path.into(),
             size: input.len,
+            stamp,
             length,
             tracks,
             notes: notes.finish(),
@@ -121,7 +129,27 @@ impl Source {
         })
     }
 
-    /// The path it was opened by.
+    /// Opens the file again, if it is still the one that was read.
+    pub(crate) fn reopen(path: &Path, stamp: Option<Stamp>) -> Result<File, ErrorKind> {
+        let file = File::open(path)?;
+        if Some(Stamp::of(&file)?) == stamp {
+            Ok(file)
+        } else {
+            Err(ErrorKind::Changed)
+        }
+    }
+
+    /// Whether anything that it should hold can't be read.
+    pub(crate) fn is_damaged(&self) -> bool {
+        let is_damage = |note: &Note| matches!(note, Note::Damaged(_));
+        matches!(self.coverage, Coverage::Stopped(_)) || self.notes.iter().any(is_damage)
+    }
+
+    pub(crate) const fn stamp(&self) -> Option<Stamp> {
+        self.stamp
+    }
+
+    /// The path it was opened by. For [`Plan::result`](crate::Plan::result), the one it is to have.
     #[must_use]
     pub fn path(&self) -> &Path {
         &self.path

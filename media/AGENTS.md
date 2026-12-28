@@ -1,7 +1,7 @@
 # media
 
 Containers and codecs for audio and video. So far it has the shared types, reads and copies Matroska
-and MP4, and describes files of either.
+and MP4, describes files of either, and cuts, splits and remuxes MP4 and MOV.
 
 > Canonical agent-guidance file; `CLAUDE.md` is a symlink to it. The workspace root
 > [`AGENTS.md`](../AGENTS.md) also applies.
@@ -20,7 +20,9 @@ and MP4, and describes files of either.
   the first byte of it, and gives a `Plan`: how the file starts, and which bytes of the source follow.
   It writes no fragments yet, and copies only tracks of other MP4 and MOV files.
 - `media/` (`media`) — the library to use: `media::open` finds out what a file is and describes it the
-  same way whichever container it is. It is where files are read, and it depends on the crates above.
+  same way whichever container it is. It is where files are read and written, and it depends on the crates
+  above. A `Selection` says what to take of a `Source`. `Splice` works out which packets and edits that is,
+  without I/O, and a `Plan` holds the outcome, prints it and carries it out.
 - `cli/` (`media-cli`) — the program `rmedia`, a thin layer over `media`. `rmedia inspect` prints a
   `Source`, or JSON from types of its own in `report.rs`. Its README documents every field, and a test
   holds the examples there to what is printed.
@@ -48,6 +50,14 @@ and MP4, and describes files of either.
   frames. `Source` keeps what the container stores beside the common description, and its fields are
   private so that the two can't drift apart. Damage becomes a `Note`; opening fails only if no track
   could be listed.
+- **A cut is made where it was asked for.** The file does not start inside a picture: the picture is stored
+  as starting there, because many players get the other wrong. It stays as it was only if another edit shows
+  the part that would be lost. What a new file holds and does not show, and whatever it lacks, is in its
+  `Plan`.
+- **Parts that are missing in the source play nothing**, so that what comes after them still plays when it
+  did.
+- **No file is ever replaced.** A new one appears under its name once it is complete, and only if the source
+  is still the file that was opened.
 - **Text from a file is untrusted.** `Display` escapes what could control a terminal and shortens the rest.
 - MSRV is 1.100, as for `xml`.
 - Codecs are written here from their specifications. Other decoders are used only to check them.
@@ -64,7 +74,8 @@ exactly the pieces asked for, and as a pipe, and expect the same events from eac
 walks the elements of written files with code of its own, not the crate's.
 
 `media/tests/it` opens the small clips in `media/tests/clips`, as they are and with a few bytes changed;
-the README there says how they were made.
+the README there says how they were made. Cuts are tested on files that `movie.rs` builds, whose samples hold
+their own number. A plain player there says which one is on at a time, in the source and in the new file.
 
 Run: `cargo test -p media-types -p media-matroska -p media-isobmff -p media -p media-cli`. To add a clip, or to check the dumps, the
 reader and the writer on real files, with ffmpeg (NVENC), mkvmerge and mkvpropedit installed:
@@ -72,4 +83,5 @@ reader and the writer on real files, with ffmpeg (NVENC), mkvmerge and mkvproped
 ```sh
 media/scripts/corpus.sh "$TMPDIR/clips"        # build the clips and their dumps
 media/scripts/crosscheck.py "$TMPDIR/clips"    # ffprobe, dump, readers, copies and rmedia must agree
+media/scripts/cutcheck.py "$TMPDIR/clips"      # what ffmpeg decodes of a cut must be what it does of the source
 ```

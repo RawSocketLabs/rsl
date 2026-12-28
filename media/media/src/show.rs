@@ -1,4 +1,4 @@
-//! A [`Source`] as text for people.
+//! A [`Source`] and a [`Plan`] as text for people.
 
 use std::fmt::{self, Write};
 use std::time::Duration;
@@ -6,7 +6,8 @@ use std::time::Duration;
 use media_types::Packing;
 
 use crate::{
-    Codec, Coverage, Format, FrameRate, Moment, Note, Picture, Setup, Sound, Source, Track,
+    Caveat, Codec, Coverage, Format, FrameRate, Hidden, Moment, Note, Picture, Plan, Setup, Sound,
+    Source, Track,
 };
 
 /// Things to list one by one, damaged or not read. What is beyond that is only counted.
@@ -123,6 +124,144 @@ impl Source {
             writeln!(f, "damaged or not read: {count} more")?;
         }
         Ok(())
+    }
+}
+
+impl fmt::Display for Plan {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        self.result().write_summary(f)?;
+        self.result().write_tracks(f)?;
+        self.write_origin(f)?;
+        // Without a cut, what is hidden is what the source hides too.
+        if self.range().is_some() {
+            self.hidden()
+                .iter()
+                .try_for_each(|hidden| hidden.write(f))?;
+        }
+        let (not_copied, others): (Vec<_>, Vec<_>) = self
+            .caveats()
+            .iter()
+            .partition(|caveat| matches!(caveat, Caveat::NotCopied { .. }));
+        others
+            .iter()
+            .try_for_each(|caveat| writeln!(f, "{caveat}"))?;
+        let mut names = String::new();
+        for caveat in not_copied.iter().take(LISTED) {
+            let Caveat::NotCopied { name, count } = caveat else {
+                continue;
+            };
+            let comma = if names.is_empty() { "" } else { ", " };
+            write!(names, "{comma}{}", Plain::shortened(name))?;
+            if *count > 1 {
+                write!(names, " ({count} times)")?;
+            }
+        }
+        if not_copied.len() > LISTED {
+            write!(names, ", and {} other names", not_copied.len() - LISTED)?;
+        }
+        if names.is_empty() {
+            Ok(())
+        } else {
+            writeln!(f, "not copied: {names}")
+        }
+    }
+}
+
+impl Plan {
+    /// One line on what is taken of which file.
+    fn write_origin(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("copies ")?;
+        if self.tracks().len() < self.of_tracks {
+            f.write_str(if self.tracks().len() == 1 {
+                "track "
+            } else {
+                "tracks "
+            })?;
+            for (place, track) in self.tracks().iter().enumerate() {
+                let before = match place {
+                    0 => "",
+                    _ if place + 1 == self.tracks().len() => " and ",
+                    _ => ", ",
+                };
+                write!(f, "{before}{track}")?;
+            }
+            f.write_str(" of ")?;
+        }
+        write!(f, "{}", Plain(&self.from.to_string_lossy()))?;
+        if let Some(range) = self.range() {
+            let end = if self.to_end { "its end at " } else { "" };
+            write!(f, " from {} to {end}{}", Time(range.start), Time(range.end))?;
+        }
+        writeln!(f)
+    }
+}
+
+impl Hidden {
+    /// One line, unless it is too little to be shown.
+    fn write(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let shown = |time: Duration| time >= Duration::from_micros(500);
+        let before = shown(self.before).then(|| format!("{} before the start", Time(self.before)));
+        let between = shown(self.between).then(|| format!("{} between edits", Time(self.between)));
+        let after = shown(self.after).then(|| format!("{} after the end", Time(self.after)));
+        let bytes = (self.bytes > 0).then(|| Bytes(self.bytes).to_string());
+        let parts: Vec<_> = [before, between, after, bytes]
+            .into_iter()
+            .flatten()
+            .collect();
+        if parts.is_empty() {
+            return Ok(());
+        }
+        writeln!(f, "hidden in track {}: {}", self.track, parts.join(", "))
+    }
+}
+
+/// One line without its end.
+impl fmt::Display for Caveat {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Damaged => f.write_str("damaged: what can't be read of the source is left out"),
+            Self::LeftOut { track } => {
+                write!(f, "left out: track {track}, which plays nothing then")
+            }
+            Self::CutShort { track } => {
+                write!(
+                    f,
+                    "cut short: the last frames of track {track} are missing in the source"
+                )
+            }
+            Self::NoKeyframe { track } => write!(
+                f,
+                "no keyframe: track {track} may start with frames that can't be decoded"
+            ),
+            Self::Disabled { track } => {
+                write!(f, "not enabled: track {track}, which players may leave out")
+            }
+            Self::Gaps {
+                track,
+                count,
+                longest,
+            } => write!(
+                f,
+                "gaps: {count} in track {track} of up to {}, filled by the frames before",
+                Time(longest.to_duration())
+            ),
+            Self::NotCopied { name, count } => {
+                write!(f, "not copied: {} ({count})", Plain::shortened(name))
+            }
+            Self::Outdated { name } => {
+                let what = match &name[..] {
+                    "chpl" => "the list of chapters",
+                    "iTunSMPB" => "a tag on where sound starts and ends",
+                    "tmcd" => "the time code",
+                    "hint" => "a track of hints for streaming",
+                    _ => "something",
+                };
+                write!(
+                    f,
+                    "outdated: {what} ({name}) is copied and still about the source"
+                )
+            }
+        }
     }
 }
 

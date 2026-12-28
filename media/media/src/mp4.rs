@@ -1,5 +1,7 @@
 //! Reading MP4 and `QuickTime` files.
 
+use std::collections::BTreeMap;
+
 use media_isobmff::{
     Code, Entry, Error, ErrorKind as Wrong, Event, FileType, Movie, Reader, Samples, Step, Stretch,
     Track as Mp4Track,
@@ -29,6 +31,9 @@ pub struct Mp4 {
     /// What gives the packets of the tracks: all that `moov` describes, a track at a time, then those of
     /// each fragment.
     pub samples: Vec<Samples>,
+
+    /// How many atoms of each name were not read, besides those in `moov`.
+    pub(crate) outside: BTreeMap<String, u64>,
 }
 
 impl Mp4 {
@@ -41,6 +46,7 @@ impl Mp4 {
         reader.set_len(input.len);
         let (mut file_type, mut movie) = (None, None);
         let (mut tracks, mut samples) = (Vec::new(), Vec::new());
+        let mut outside = BTreeMap::new();
         let coverage = loop {
             let event = match reader.read(input.at, &input.bytes) {
                 Ok(Step::Need(range)) => {
@@ -64,7 +70,13 @@ impl Mp4 {
                 Event::Movie(found) => movie = Some(found),
                 Event::Track(track) => tracks.push(*track),
                 Event::Samples(found) => samples.push(*found),
-                Event::Atom(atom) => notes.atom(&atom),
+                Event::Atom(atom) => {
+                    let mut movie = movie.iter().map(|movie: &Movie| movie.atom.range());
+                    let is_inside = movie.any(|moov| moov.contains(&atom.at));
+                    if let Some(name) = notes.atom(&atom).filter(|_| !is_inside) {
+                        *outside.entry(name).or_insert(0) += 1;
+                    }
+                }
                 Event::Damaged(fault) => notes.damaged(fault.into()),
                 Event::Trailing(at) => notes.push(Note::Trailing { at }),
                 _ => {}
@@ -84,6 +96,7 @@ impl Mp4 {
             movie: movie.ok_or_else(no_movie)?,
             tracks,
             samples,
+            outside,
         };
         Ok((stored, coverage))
     }
@@ -96,14 +109,19 @@ impl Mp4 {
         }
     }
 
-    pub(crate) fn describe(&self) -> Vec<Track> {
-        let mut tallies = vec![Tally::default(); self.tracks.len()];
+    /// The [`samples`](Self::samples) of each track.
+    pub(crate) fn samples_by_track(&self) -> Vec<Vec<&Samples>> {
+        let mut tracks = vec![Vec::new(); self.tracks.len()];
         for samples in &self.samples {
-            let tally = &mut tallies[samples.track as usize];
-            samples.stretches().for_each(|stretch| tally.add(&stretch));
+            tracks[samples.track as usize].push(samples);
         }
-        let tracks = self.tracks.iter().zip(&tallies);
-        tracks.map(|(track, tally)| tally.describe(track)).collect()
+        tracks
+    }
+
+    pub(crate) fn describe(&self) -> Vec<Track> {
+        let tracks = self.tracks.iter().zip(self.samples_by_track());
+        let tracks = tracks.map(|(track, samples)| Tally::of(&samples).describe(track));
+        tracks.collect()
     }
 
     /// How long a file with these tracks plays, from the start of the first to the end of the last.
@@ -168,9 +186,9 @@ impl Part {
 
 /// What a track's samples add up to.
 #[derive(Clone, Default)]
-struct Tally {
+pub(crate) struct Tally {
     /// Presentation times at which the first of them starts and the last ends.
-    played: Option<(i64, i64)>,
+    pub(crate) played: Option<(i64, i64)>,
 
     samples: u64,
 
@@ -188,6 +206,14 @@ struct Tally {
 }
 
 impl Tally {
+    /// Of all `samples`, which belong to one track.
+    pub(crate) fn of(samples: &[&Samples]) -> Self {
+        let mut tally = Self::default();
+        let stretches = samples.iter().flat_map(|samples| samples.stretches());
+        stretches.for_each(|stretch| tally.add(&stretch));
+        tally
+    }
+
     fn add(&mut self, stretch: &Stretch) {
         let duration = stretch.duration;
         if self.samples == 0 {

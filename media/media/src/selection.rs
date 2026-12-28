@@ -1,0 +1,189 @@
+//! What of a file is to go into another one.
+
+use std::ops::{Bound, RangeBounds};
+use std::path::Path;
+use std::time::Duration;
+
+use crate::{Error, ErrorKind, Kind, Plan, Source, Track};
+
+/// Part of a [`Source`]: some of its tracks, for some of its time.
+///
+/// Each call narrows it down further, in any order. Nothing is checked until [`plan`](Self::plan).
+#[derive(Clone, Debug)]
+#[must_use = "it does nothing until it is planned"]
+pub struct Selection<'a> {
+    source: &'a Source,
+
+    /// What tracks have to be to be kept.
+    tracks: Vec<Wanted>,
+
+    /// When it starts and ends. `None` is for all of the file, from before it starts to play.
+    pub(crate) range: Option<(Duration, Option<Duration>)>,
+}
+
+/// Which tracks to keep.
+#[derive(Clone, Debug)]
+enum Wanted {
+    Indices(Vec<u32>),
+    Kind(Kind),
+}
+
+impl Wanted {
+    fn has(&self, track: &Track) -> bool {
+        match self {
+            Self::Indices(indices) => indices.contains(&track.index),
+            Self::Kind(kind) => *kind == track.kind,
+        }
+    }
+}
+
+impl Source {
+    /// Takes only what plays in this time. Zero is where the file starts to play, as for
+    /// [`length`](Self::length). `..=` means the same as `..`, because a time has no width.
+    ///
+    /// ```
+    /// # fn main() -> Result<(), Box<dyn std::error::Error>> {
+    /// # std::env::set_current_dir("tests/clips")?;
+    /// # let folder = tempfile::tempdir()?;
+    /// # let clip = folder.path().join("clip.mp4");
+    /// use std::time::Duration;
+    ///
+    /// let talk = media::open("talk.mp4")?;
+    /// let plan = talk
+    ///     .range(Duration::from_millis(700)..Duration::from_millis(1700))
+    ///     .plan(&clip)?;
+    /// println!("{plan}");
+    /// plan.run()?;
+    /// # assert_eq!(media::open(&clip)?.tracks().len(), 2);
+    /// # Ok(())
+    /// # }
+    /// ```
+    ///
+    /// The first picture is the one that is on screen at the start. Frames are copied and not coded anew,
+    /// so everything from the keyframe before it has to be in the file too. Players are told not to show
+    /// that, but it is there for anyone who looks: see [`Hidden`](crate::Hidden). A picture that is already on
+    /// when the range starts is stored as starting there, because many players get it wrong if a cut goes
+    /// through one. Uncompressed sound is cut to the sample.
+    ///
+    /// The start and the end are moved to the nearest tick of the clock of the first video track, or of the
+    /// first track if there is no video. If a picture starts from half a millisecond before to a millisecond
+    /// after, it is taken to be the one that was meant, because times are often written with three digits.
+    /// All other tracks are cut at that same time, to the nearest tick of their own clocks.
+    pub fn range(&self, range: impl RangeBounds<Duration>) -> Selection<'_> {
+        self.all().range(range)
+    }
+
+    /// Takes only the tracks with these [indices](Track::index), in the order of the file.
+    pub fn keep(&self, tracks: impl IntoIterator<Item = u32>) -> Selection<'_> {
+        self.all().keep(tracks)
+    }
+
+    /// Takes only tracks of this kind.
+    ///
+    /// ```
+    /// # fn main() -> Result<(), Box<dyn std::error::Error>> {
+    /// # std::env::set_current_dir("tests/clips")?;
+    /// # let folder = tempfile::tempdir()?;
+    /// # let sound = folder.path().join("talk.m4a");
+    /// media::open("talk.mp4")?
+    ///     .only(media::Kind::Audio)
+    ///     .plan(&sound)?
+    ///     .run()?;
+    /// # assert_eq!(media::open(&sound)?.tracks().len(), 1);
+    /// # Ok(())
+    /// # }
+    /// ```
+    pub fn only(&self, kind: Kind) -> Selection<'_> {
+        self.all().only(kind)
+    }
+
+    /// Plans a copy of the whole file, with its index first and without fragments, so that it can play while
+    /// it is still arriving.
+    ///
+    /// # Errors
+    /// As for [`Selection::plan`].
+    pub fn plan(&self, to: impl AsRef<Path>) -> Result<Plan, Error> {
+        self.all().plan(to)
+    }
+
+    const fn all(&self) -> Selection<'_> {
+        Selection {
+            source: self,
+            tracks: Vec::new(),
+            range: None,
+        }
+    }
+}
+
+impl<'a> Selection<'a> {
+    /// The same as [`Source::range`]. Of two ranges, what is in both is taken. Both count from the start
+    /// of the file.
+    pub fn range(mut self, range: impl RangeBounds<Duration>) -> Self {
+        let bound = |bound: Bound<&Duration>| match bound {
+            Bound::Included(&time) | Bound::Excluded(&time) => Some(time),
+            Bound::Unbounded => None,
+        };
+        let (from, to) = (bound(range.start_bound()), bound(range.end_bound()));
+        if from.is_some() || to.is_some() {
+            let (old_from, old_to) = self.range.unwrap_or_default();
+            let to = to.into_iter().chain(old_to).min();
+            self.range = Some((from.unwrap_or_default().max(old_from), to));
+        }
+        self
+    }
+
+    /// The same as [`Source::keep`], of the tracks that are still selected.
+    pub fn keep(mut self, tracks: impl IntoIterator<Item = u32>) -> Self {
+        let indices = tracks.into_iter().collect();
+        self.tracks.push(Wanted::Indices(indices));
+        self
+    }
+
+    /// The same as [`Source::only`], of the tracks that are still selected.
+    pub fn only(mut self, kind: Kind) -> Self {
+        self.tracks.push(Wanted::Kind(kind));
+        self
+    }
+
+    /// Works out the new file, without writing anything yet. Its name has to fit what is in it.
+    ///
+    /// # Errors
+    /// If the file is there already, there is nothing to put in it, or it can't be stated what is to be in
+    /// it. Or if the source was changed since it was opened. Only MP4 and `QuickTime` files can be copied so
+    /// far, and only to files of the same kind.
+    pub fn plan(&self, to: impl AsRef<Path>) -> Result<Plan, Error> {
+        Plan::new(self, to.as_ref())
+    }
+
+    pub(crate) const fn source(&self) -> &'a Source {
+        self.source
+    }
+
+    /// The indices of the tracks to keep, at least one.
+    pub(crate) fn indices(&self) -> Result<Vec<u32>, ErrorKind> {
+        let tracks = self.source.tracks();
+        for wanted in &self.tracks {
+            match wanted {
+                Wanted::Indices(indices) => {
+                    let known = |index: &&u32| tracks.iter().any(|track| track.index == **index);
+                    if let Some(&index) = indices.iter().find(|index| !known(index)) {
+                        return Err(ErrorKind::NoTrack(index));
+                    }
+                }
+                Wanted::Kind(kind) => {
+                    if !tracks.iter().any(|track| track.kind == *kind) {
+                        return Err(ErrorKind::NoTrackOf(*kind));
+                    }
+                }
+            }
+        }
+        let kept = tracks
+            .iter()
+            .filter(|track| self.tracks.iter().all(|wanted| wanted.has(track)));
+        let kept: Vec<_> = kept.map(|track| track.index).collect();
+        if kept.is_empty() {
+            return Err(ErrorKind::NothingSelected);
+        }
+        Ok(kept)
+    }
+}

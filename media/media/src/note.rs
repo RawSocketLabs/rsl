@@ -115,15 +115,15 @@ impl Notes {
         })
     }
 
-    /// Notes an atom that was not read, unless it only says where things are or fills space.
-    pub(crate) fn atom(&mut self, atom: &Atom) {
+    /// Notes an atom that was not read, unless it only says where things are or fills space. Gives its name if
+    /// it is kept.
+    pub(crate) fn atom(&mut self, atom: &Atom) -> Option<String> {
         let is_structure = matches!(
             &atom.code.0,
             b"mdat" | b"free" | b"skip" | b"wide" | b"junk" | b"sidx" | b"mfra" | b"styp" | b"mfhd"
         );
-        if !is_structure {
-            self.not_read(atom.code.to_string(), atom.at);
-        }
+        let name = atom.code.to_string();
+        (!is_structure && self.not_read(name.clone(), atom.at)).then_some(name)
     }
 
     /// The same for an element.
@@ -137,14 +137,16 @@ impl Notes {
         }
     }
 
-    fn not_read(&mut self, name: String, at: u64) {
+    /// Whether it is kept.
+    fn not_read(&mut self, name: String, at: u64) -> bool {
         if self.not_read.len() == KEPT && !self.not_read.contains_key(&name) {
             self.more += 1;
-            return;
+            return false;
         }
         let (first, count) = self.not_read.entry(name).or_insert((at, 0));
         *first = at.min(*first);
         *count += 1;
+        true
     }
 
     /// Everything noted: first what is wrong, then what was not read, both in the order of the file. Last

@@ -132,9 +132,11 @@ def mp4(data):
                 base += sizes[len(offsets) - 1]
 
         dts = 0
-        for count, at, size in lines:  # All samples of such a track last equally long.
-            print("sample", n, dts, dts, count * durations[0], 1, at, size, 0)
-            dts += count * durations[0]
+        first = 0
+        for count, at, size in lines:
+            lasts = sum(durations[first : first + count])
+            print("sample", n, dts, dts, lasts, 1, at, size, 0)
+            first, dts = first + count, dts + lasts
         for i, duration in enumerate([] if packed else durations):
             pts = dts + (shifts[i] if shifts else 0)
             key = int(sync_box is None or i + 1 in sync)

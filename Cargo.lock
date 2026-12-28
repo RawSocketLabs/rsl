@@ -2328,6 +2328,7 @@ dependencies = [
  "media-isobmff",
  "media-matroska",
  "media-types",
+ "proptest",
  "tempfile",
  "thiserror 2.0.21",
 ]

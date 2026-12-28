@@ -1,20 +1,23 @@
-//! Why a file can't be opened.
+//! Why something can't be done with a file.
 
-use std::io;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
+use std::{fmt, io};
 
-use media_isobmff::{Code, ErrorKind as Mp4Fault};
+use media_isobmff::{Code, ErrorKind as Mp4Fault, WriteError};
 use media_matroska::{ErrorKind as MatroskaFault, Id};
 
-use crate::Fault;
 use crate::note::Notes;
 use crate::show::Plain;
+use crate::{Fault, Format, Kind};
 
-/// A file that can't be opened, and why.
+/// What can't be done with a file, and why.
 #[derive(Debug, thiserror::Error)]
-#[error("can't open {}", Plain(&path.to_string_lossy()))]
+#[error("can't {action} {}", Plain(&path.to_string_lossy()))]
 #[non_exhaustive]
 pub struct Error {
+    /// What can't be done.
+    pub action: Action,
+
     /// The file.
     pub path: PathBuf,
 
@@ -23,11 +26,45 @@ pub struct Error {
     pub kind: ErrorKind,
 }
 
-/// Why a file can't be opened.
+impl Error {
+    pub(crate) fn new(action: Action, path: &Path, kind: impl Into<ErrorKind>) -> Self {
+        Self {
+            action,
+            path: path.into(),
+            kind: kind.into(),
+        }
+    }
+}
+
+/// What is done with a file.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum Action {
+    /// Finding out what is in it.
+    Open,
+
+    /// Taking something of it for a new file.
+    Copy,
+
+    /// Making it.
+    Write,
+}
+
+impl fmt::Display for Action {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.pad(match self {
+            Self::Open => "open",
+            Self::Copy => "copy from",
+            Self::Write => "write",
+        })
+    }
+}
+
+/// Why something can't be done with a file.
 #[derive(Debug, thiserror::Error)]
 #[non_exhaustive]
 pub enum ErrorKind {
-    /// The operating system could not read it.
+    /// The operating system could not read or write it.
     #[error(transparent)]
     Io(#[from] io::Error),
 
@@ -57,6 +94,69 @@ pub enum ErrorKind {
     /// It is damaged, or uses something that is not supported, before its tracks are known.
     #[error(transparent)]
     Unreadable(Fault),
+
+    /// It has no track with this index.
+    #[error("it has no track {0}")]
+    NoTrack(u32),
+
+    /// It has no track of this kind.
+    #[error("it has no {0} track")]
+    NoTrackOf(Kind),
+
+    /// No track is all that was asked for.
+    #[error("no track is all that was asked for")]
+    NothingSelected,
+
+    /// Its tracks are listed, and none of their frames are there. So it is if a download has just started.
+    #[error("none of its frames are there")]
+    NoFrames,
+
+    /// Nothing of the tracks that were asked for plays in that time.
+    #[error("nothing plays in that time")]
+    NothingPlays,
+
+    /// That time is too far off to be counted, or something in the file is.
+    #[error("a time is too large")]
+    TimeRange,
+
+    /// The start or the end of a cut is where this track plays faster or slower than normal.
+    #[error("track {0} plays at another speed where it would be cut")]
+    OtherSpeed(u32),
+
+    /// It can't be stored in the new file.
+    #[error("{}", match track {
+        Some(track) => format!("track {track} can't be stored in the new file"),
+        None => "it can't be stored in the new file".into(),
+    })]
+    Refused {
+        /// The track that can't be, if it is only one.
+        track: Option<u32>,
+
+        /// Why.
+        #[source]
+        reason: WriteError,
+    },
+
+    /// It is no longer the file that was opened.
+    #[error("it was changed after it was opened")]
+    Changed,
+
+    /// There is a file of that name already. None is ever replaced.
+    #[error("it exists already")]
+    Exists,
+
+    /// The name does not say what kind of file it is to be.
+    #[error("its name has to end in .mp4, .m4a, .m4b, .m4v or .mov")]
+    UnknownName,
+
+    /// It can't be made from a file of this kind yet.
+    #[error("{}", match .0 {
+        Format::Mp4 { .. } => "from MP4, only .mp4, .m4a, .m4b and .m4v can be made yet",
+        Format::QuickTime { .. } => "from QuickTime, only .mov can be made yet",
+        Format::Matroska => "nothing can be made from Matroska yet",
+        Format::WebM => "nothing can be made from WebM yet",
+    })]
+    OtherFormat(Format),
 }
 
 impl ErrorKind {

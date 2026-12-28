@@ -3,6 +3,9 @@
 
 mod clip;
 mod codecs;
+mod cut;
 mod damage;
 mod describe;
+mod movie;
+mod plan;
 mod show;

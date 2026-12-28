@@ -1,4 +1,4 @@
-//! **media** — opens media files and says what is in them, whichever container they use.
+//! **media** — opens media files, says what is in them, and makes new ones from parts of them.
 //!
 //! ```
 //! # fn main() -> Result<(), Box<dyn std::error::Error>> {
@@ -31,6 +31,32 @@
 //! not read: udta at byte 13693
 //! ```
 //!
+//! # Cut, split and remux
+//!
+//! Say what to take of a file, look at the [`Plan`] of the new one, and run it:
+//!
+//! ```
+//! # fn main() -> Result<(), Box<dyn std::error::Error>> {
+//! # std::env::set_current_dir("tests/clips")?;
+//! # let folder = tempfile::tempdir()?;
+//! # let clip = folder.path().join("clip.mp4");
+//! use std::time::Duration;
+//!
+//! let talk = media::open("talk.mp4")?;
+//! let part = talk.range(Duration::from_secs(1)..Duration::from_millis(1500));
+//! let plan = part.plan(&clip)?;
+//! println!("{plan}");
+//! plan.run()?;
+//! # assert_eq!(media::open(&clip)?.tracks(), plan.result().tracks());
+//! # Ok(())
+//! # }
+//! ```
+//!
+//! Frames are copied and never coded anew. A cut starts and ends where it was asked for all the same, not at
+//! a keyframe: see [`Source::range`]. What the new file holds without showing it is in [`Plan::hidden`], and
+//! whatever else may surprise is in [`Plan::caveats`]. [`Source::only`] and [`Source::keep`] take some of
+//! the tracks, and [`Source::plan`] alone copies everything.
+//!
 //! # Three levels of detail
 //!
 //! - [`Source`] and its [`Track`]s describe every container in the same terms. Where a file claims
@@ -43,7 +69,8 @@
 //!
 //! # Limits
 //!
-//! - It reads files, not pipes, and does not write any yet.
+//! - It reads files, not pipes.
+//! - New files can only be made from MP4 and `QuickTime` files so far, and only of the same kind.
 //! - Opening a Matroska or `WebM` file reads up to its first frame and no further. So the lengths and
 //!   frame rates are those the file declares, and tags after the frames are not seen.
 //! - Titles and other metadata of MP4 files are not read.
@@ -53,22 +80,28 @@
 
 mod codec;
 mod error;
+mod exact;
 mod input;
 mod matroska;
 mod mp4;
 mod note;
+mod plan;
+mod selection;
 mod show;
 mod source;
+mod splice;
 mod track;
 
 pub use codec::Codec;
-pub use error::{Error, ErrorKind};
+pub use error::{Action, Error, ErrorKind};
 pub use matroska::Matroska;
 pub use media_isobmff;
 pub use media_matroska;
 pub use media_types;
 pub use mp4::Mp4;
 pub use note::{Coverage, Fault, Note};
+pub use plan::{Caveat, Hidden, Plan};
+pub use selection::Selection;
 pub use show::Plain;
 pub use source::{Format, Source, Stored, open};
 pub use track::{FrameRate, Kind, Length, Moment, Picture, Setup, Sound, Track};
