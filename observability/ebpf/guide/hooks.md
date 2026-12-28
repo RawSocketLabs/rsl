@@ -178,8 +178,34 @@ bytes and validate the ABI whenever you change targets.
 | `ProgramError::Mismatch` | Match entry versus return and the program family. With BTF, reuse the verified target. |
 | BTF lookup fails | Use the target kernel's `vmlinux` BTF. Check the exact function or typedef and whether it is unique. |
 | Verifier rejection | Read the stage, original error and bounded log, which quotes the source lines. Check context access, pointer lifetime and initialized bytes. |
+| Verifier rejection on one machine only | [Load with strict alignment](#look-inside-the-verifier) on your own. |
 | Perf attachment fails | Check CPU 0, tracefs and the event ID, or the kprobe PMU and kernel tracing policy. |
 | Attach succeeds with a zero count | Check the link is live, the selected event actually fires and `OWNER` identifies the calling thread in the initial PID namespace. |
+
+### Look inside the verifier
+
+The error of a refused program has the verifier's reason. To see what it thinks of a program that it
+accepts, ask for the log before you load:
+
+```rust,no_run
+use rsl_ebpf::loader::Object;
+use rsl_ebpf::program::{Detail, ProgramError, Verifier};
+
+fn check(object: &mut Object) -> Result<(), ProgramError> {
+    let program = object.program_mut("count").ok_or(ProgramError::Mismatch)?;
+    let settings = Verifier::new().strict_alignment().log(Detail::Summary);
+    program.verifier(settings).load()?;
+    println!("{}", program.verifier_log());
+    Ok(())
+}
+```
+
+- `Detail::Summary` tells how many instructions the verifier looked at, of at
+  most a million. Watch this number if a program grows. `Detail::Steps` shows
+  each step with what is known about the registers, which can be megabytes.
+- `strict_alignment` refuses what fails only on machines that cannot read at
+  any address, so you find it on x86-64 too.
+- The other settings of [`Verifier`](../src/program/verifier.rs) are for tests of the verifier itself.
 
 The [loader reference](../DESIGN.md#hook-selection) covers target
 resolution, program IDs and recovery. The [Linux section catalog](https://docs.kernel.org/bpf/libbpf/program_types.html)

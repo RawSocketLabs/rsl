@@ -3,6 +3,9 @@
 
 #![no_std]
 #![no_main]
+#![feature(asm_experimental_arch)]
+
+use core::arch::asm;
 
 use rsl_ebpf::Stream;
 use rsl_ebpf::producer::context::{
@@ -43,10 +46,46 @@ fn speak() {
     note(0, 0);
 }
 
+/// Read four bytes from an odd address. The compiler would read them one by
+/// one.
+#[syscall]
+fn crooked() -> i32 {
+    let Some(place) = LABELS.slot(&0) else {
+        return -1;
+    };
+    let mut value: u64;
+    // SAFETY: The value has eight bytes, and x86-64 reads at any address.
+    unsafe {
+        asm!(
+            "{value} = *(u32 *)({place} + 1)",
+            value = out(reg) value,
+            place = in(reg) place.as_ptr(),
+        );
+    }
+    i32::from(value == 0x0504_0302)
+}
+
+/// A function that stays apart from its callers.
+#[inline(never)]
+fn apart(value: u32) -> u32 {
+    let mut sum = value;
+    for index in 0..3 {
+        if LABELS.get(&index).is_some() {
+            sum += 1;
+        }
+    }
+    sum
+}
+
+#[syscall]
+fn divided() -> i32 {
+    apart(1).cast_signed()
+}
+
 /// Write until Linux has no room left.
 #[syscall]
 fn shout() {
-    for _ in 0..200 {
+    for _ in 0..300 {
         output!(
             Stream::Output,
             "%0200d%0200d%0200d%0200d\n",

@@ -38,7 +38,9 @@ pub use traffic::{Traffic, TrafficLink};
 mod trial;
 pub use trial::TestRun;
 mod userspace;
+mod verifier;
 pub use userspace::{Probe, ProbeFile, ProbeScope, Usdt};
+pub use verifier::{Detail, Verifier};
 
 /// Kernel refusal with bounded diagnostics. Verifier output can contain
 /// program details. Apply application logging policy before forwarding it.
@@ -48,7 +50,8 @@ pub struct Rejection {
     /// Original Linux error, even if the diagnostic retry also fails.
     pub source: io::Error,
 
-    /// Up to 256 KiB from the verifier. Empty for errors without a log.
+    /// The last 256 KiB from the verifier, or more after a request for the
+    /// [log](Verifier::log). Empty for errors without a log.
     pub log: String,
 }
 
@@ -213,6 +216,12 @@ pub struct Program {
     /// Resources kept alive across deferred verification and reloads.
     resources: Arc<Resources>,
 
+    /// How Linux has to check it.
+    verifier: Verifier,
+
+    /// What the verifier wrote about the live program.
+    log: String,
+
     /// Live program and exact verification attributes.
     loaded: Option<(ProgramFd, Target)>,
 }
@@ -229,6 +238,8 @@ impl Program {
             code,
             sealed,
             resources,
+            verifier: Verifier::new(),
+            log: String::new(),
             loaded: None,
         }
     }
@@ -271,6 +282,20 @@ impl Program {
         self.verify(Target::new(self.entry()))
     }
 
+    /// Choose how Linux checks this program from the next load on.
+    pub fn verifier(&mut self, settings: Verifier) -> &mut Self {
+        self.verifier = settings;
+        self
+    }
+
+    /// What the verifier wrote about the loaded program. This is empty without
+    /// [`Verifier::log`]. The log of a refused program is in
+    /// [`ProgramError::Verify`].
+    #[must_use]
+    pub fn verifier_log(&self) -> &str {
+        &self.log
+    }
+
     /// Borrow the verified program.
     ///
     /// # Errors
@@ -286,18 +311,22 @@ impl Program {
     /// Close the verified descriptor, if any.
     pub(crate) fn release(&mut self) {
         self.loaded = None;
+        self.log.clear();
     }
 
     fn verify(&mut self, target: Target) -> Result<(), ProgramError> {
         if self.loaded.is_some() {
             return Err(ProgramError::Loaded);
         }
-        self.loaded = Some((self.instantiate(target)?, target));
+        let (program, log) = self.instantiate(target)?;
+        self.loaded = Some((program, target));
+        self.log = log;
         Ok(())
     }
 
-    /// Fill in all descriptors and let Linux verify the result.
-    fn instantiate(&self, target: Target) -> Result<ProgramFd, ProgramError> {
+    /// Fill in all descriptors and let Linux verify the result. Also returns
+    /// the log, if one was requested.
+    fn instantiate(&self, target: Target) -> Result<(ProgramFd, String), ProgramError> {
         let token = self.resources.token.as_ref().map(AsFd::as_fd);
         let descriptor = |name: &str| self.resources.maps[name].as_fd().as_raw_fd();
         if let Some(sealed) = &self.sealed {
@@ -355,7 +384,7 @@ impl Program {
         code: &[u8],
         descriptors: &[RawFd],
         token: Option<BorrowedFd<'_>>,
-    ) -> Result<ProgramFd, ProgramError> {
+    ) -> Result<(ProgramFd, String), ProgramError> {
         let load = sys::Load {
             target,
             name: &self.name,
@@ -366,13 +395,14 @@ impl Program {
             lines: self.code.line_info(),
             descriptors,
             sealed: self.sealed.as_ref(),
+            verifier: self.verifier,
             token,
         };
-        let fd = sys::verify(&load).map_err(|source| ProgramError::Verify {
+        let (fd, log) = sys::verify(&load).map_err(|source| ProgramError::Verify {
             name: self.name.clone(),
             source,
         })?;
-        Ok(ProgramFd(fd))
+        Ok((ProgramFd(fd), log))
     }
 }
 
@@ -459,7 +489,32 @@ impl Link {
     /// program or a link without replacement.
     pub fn update(&self, program: &Program) -> Result<(), ProgramError> {
         let program = program.fd()?;
-        Ok(link::update(self.as_fd(), program.as_fd())?)
+        Ok(link::update(self.as_fd(), program.as_fd(), None)?)
+    }
+
+    /// As [`update`](Self::update), but only if the link still runs
+    /// `expected`. So two processes that update one link cannot undo each
+    /// other's work without notice.
+    ///
+    /// ```no_run
+    /// use rsl_ebpf::inspect;
+    /// # use rsl_ebpf::program::{Link, Program};
+    /// # fn upgrade(link: &Link, next: &Program) -> Result<(), Box<dyn std::error::Error>> {
+    /// let present = inspect::program(link.program_id()?)?;
+    /// if present.info()?.name == "drop_v1" {
+    ///     link.update_from(&present, next)?;
+    /// }
+    /// # Ok(()) }
+    /// ```
+    ///
+    /// # Errors
+    ///
+    /// As for [`update`](Self::update), and `PermissionDenied` if the link runs
+    /// another program.
+    pub fn update_from(&self, expected: &ProgramFd, program: &Program) -> Result<(), ProgramError> {
+        let program = program.fd()?;
+        let expected = Some(expected.as_fd());
+        Ok(link::update(self.as_fd(), program.as_fd(), expected)?)
     }
 
     /// Detach now, although a pin or another descriptor remains. The

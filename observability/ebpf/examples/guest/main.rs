@@ -21,6 +21,8 @@ mod jumps;
 #[cfg(target_arch = "x86_64")]
 mod kernel;
 mod ledger;
+#[cfg(target_arch = "x86_64")]
+mod loading;
 mod maps;
 #[cfg(target_arch = "x86_64")]
 mod netlink;

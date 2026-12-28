@@ -2,13 +2,16 @@
 
 use std::io;
 use std::os::fd::{AsFd, AsRawFd, BorrowedFd, OwnedFd};
+use std::sync::{Mutex, PoisonError};
 
 use btf::Btf;
 
 use super::hook::origin;
 use super::{Link, Origin, Program, ProgramError, ProgramFd, Target};
 use crate::image::{ProgramSection, Structure};
+use crate::inspect::Attachment;
 use crate::loader::{Object, Update};
+use crate::sys::query::{self, Kind};
 use crate::sys::{self, link, types};
 use crate::uapi::AttachType;
 
@@ -27,6 +30,12 @@ impl AsFd for StructOps {
 }
 
 impl StructOps {
+    /// ID of the map that holds it.
+    fn id(&self) -> io::Result<u32> {
+        let (info, _) = sys::info::<88>(self.as_fd(), 8)?;
+        Ok(info.word(4))
+    }
+
     /// Register the structure with the kernel until the link is dropped.
     /// The link keeps the functions loaded.
     ///
@@ -70,9 +79,20 @@ impl Drop for Registration {
     }
 }
 
+/// Held while a link gets another structure. Without the right to open the
+/// present structure, this is what keeps two threads from registering the same
+/// one, one after the other.
+static REPLACING: Mutex<()> = Mutex::new(());
+
 impl Link {
     /// Register another structure of the same kind in place of the present
     /// one, without a gap.
+    ///
+    /// This does nothing if the structure is registered already, since Linux
+    /// 7.3 would damage its list of congestion algorithms. Without
+    /// `CAP_SYS_ADMIN`, only this process is kept from doing so. If several
+    /// processes replace the structures of one link, use
+    /// [`replace_from`](Self::replace_from) in all of them.
     ///
     /// # Errors
     ///
@@ -80,7 +100,61 @@ impl Link {
     /// structures cannot be replaced. A TCP congestion algorithm has to keep
     /// its name.
     pub fn replace(&self, structure: &StructOps) -> io::Result<()> {
-        link::update(self.as_fd(), structure.as_fd())
+        let _guard = REPLACING.lock().unwrap_or_else(PoisonError::into_inner);
+        let next = structure.id()?;
+        loop {
+            let present = self.structure()?;
+            if present == Some(next) {
+                return Ok(());
+            }
+
+            // Naming the present structure keeps another process from
+            // registering this one in between. Opening it needs
+            // CAP_SYS_ADMIN.
+            let old = match present.map(|id| query::open(Kind::Map, id)).transpose() {
+                Err(error) if error.kind() == io::ErrorKind::PermissionDenied => None,
+                Err(_) if self.structure()? != present => continue,
+                old => old?,
+            };
+            match link::update(
+                self.as_fd(),
+                structure.as_fd(),
+                old.as_ref().map(AsFd::as_fd),
+            ) {
+                Err(_) if old.is_some() && self.structure()? != present => {}
+                result => return result,
+            }
+        }
+    }
+
+    /// As [`replace`](Self::replace), but only if `expected` is registered.
+    ///
+    /// # Errors
+    ///
+    /// As for [`replace`](Self::replace), and `PermissionDenied` if the link
+    /// has another structure.
+    pub fn replace_from(&self, expected: &StructOps, structure: &StructOps) -> io::Result<()> {
+        let _guard = REPLACING.lock().unwrap_or_else(PoisonError::into_inner);
+        let next = structure.id()?;
+        if expected.id()? == next {
+            match self.structure()? {
+                Some(present) if present == next => return Ok(()),
+                Some(_) => return Err(io::Error::from_raw_os_error(libc::EPERM)),
+
+                // Linux says what is wrong with the link.
+                None => {}
+            }
+        }
+        link::update(self.as_fd(), structure.as_fd(), Some(expected.as_fd()))
+    }
+
+    /// ID of the map with the registered structure. `None` for other links and
+    /// after `detach`.
+    fn structure(&self) -> io::Result<Option<u32>> {
+        Ok(match self.info()?.attachment {
+            Attachment::Structure { map } if map != 0 => Some(map),
+            _ => None,
+        })
     }
 }
 

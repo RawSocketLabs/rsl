@@ -23,6 +23,7 @@ use rsl_ebpf::uapi::{AttachType, LinkType, ProgramType};
 
 use super::Result;
 use super::helpers::App;
+use super::loading;
 use super::network::{check, netkit_pair, socket_map};
 use super::packets::{cgroups, enable};
 use super::timers::{call, load};
@@ -47,6 +48,7 @@ pub(super) fn run() -> Result<()> {
     program(&mut app)?;
     runtime(&app)?;
     kept_map(App::load("inspect", &plan)?)?;
+    loading::run(&plan)?;
 
     functions(&mut app, &btf)?;
     application(&mut app)?;

@@ -61,8 +61,14 @@ pub(crate) fn next(kind: Kind, id: u32) -> io::Result<Option<NonZeroU32>> {
 
 /// Open the object with this ID.
 pub(crate) fn open(kind: Kind, id: u32) -> io::Result<OwnedFd> {
+    open_with(kind, id, 0)
+}
+
+/// Open the object with this ID and flags, which only maps have.
+pub(crate) fn open_with(kind: Kind, id: u32, flags: u32) -> io::Result<OwnedFd> {
     let mut attr = Buffer([0; 16]);
     attr.put(0, id);
+    attr.put(8, flags);
 
     // SAFETY: The *_GET_FD_BY_ID commands read scalars and return a new FD.
     unsafe { attr.open(kind.commands().1) }
@@ -119,24 +125,79 @@ pub(crate) fn maps(program: BorrowedFd<'_>) -> io::Result<Vec<u32>> {
 }
 
 /// The source of a program: for each record the index of an instruction, the
-/// offsets of a file name and of a line of text, and the place in the file.
-pub(crate) fn lines(program: BorrowedFd<'_>) -> io::Result<Vec<[u32; 4]>> {
+/// offsets of a file name and of a line of text, and the place in the file. The
+/// second part is the address of the native code, zero if Linux hides it.
+pub(crate) fn lines(program: BorrowedFd<'_>) -> io::Result<Vec<([u32; 4], u64)>> {
     gather(|capacity| {
         let mut records = vec![[0u32; 4]; capacity];
+        let mut addresses = vec![0u64; capacity];
         let mut data = Buffer([0; PROGRAM]);
         if capacity > 0 {
             data.put(148, length(capacity)?);
             data.put64(152, records.as_mut_ptr() as u64);
             data.put(172, 16);
+            data.put(168, length(capacity)?);
+            data.put64(160, addresses.as_mut_ptr() as u64);
+            data.put(176, 8);
         }
 
-        // SAFETY: `records` has room for the stated number of records.
+        // SAFETY: Both lists have room for the stated number of records.
         unsafe { info(program, &mut data) }?;
         if data.word(20) == 0 {
             return Err(hidden());
         }
-        Ok((records, data.word(148) as usize))
+        let lines = records.into_iter().zip(addresses).collect();
+        Ok((lines, data.word(148) as usize))
     })
+}
+
+/// The functions of a program, in lists of one length. Only the records can be
+/// missing.
+pub(crate) struct Functions {
+    /// Where the native code starts, zero if Linux hides it.
+    pub addresses: Vec<u64>,
+
+    /// Bytes of native code, zero if Linux hides them or has none.
+    pub sizes: Vec<u32>,
+
+    /// Digests of the instructions.
+    pub tags: Vec<[u8; 8]>,
+
+    /// Index of the first instruction, and type ID.
+    pub records: Vec<[u32; 2]>,
+}
+
+/// The functions of a program, whose number is fixed once it is loaded.
+pub(crate) fn functions(program: BorrowedFd<'_>) -> io::Result<Functions> {
+    let mut data = Buffer([0; PROGRAM]);
+
+    // SAFETY: Without a count, the kernel follows no pointer.
+    unsafe { info(program, &mut data) }?;
+    let count = data.word(180);
+    if data.word(20) == 0 || count == 0 {
+        return Err(hidden());
+    }
+    let recorded = data.word(144);
+    let mut found = Functions {
+        addresses: vec![0; count as usize],
+        sizes: vec![0; count as usize],
+        tags: vec![[0; 8]; count as usize],
+        records: vec![[0; 2]; recorded as usize],
+    };
+    let mut data = Buffer([0; PROGRAM]);
+    data.put(104, count);
+    data.put(108, count);
+    data.put64(112, found.addresses.as_mut_ptr() as u64);
+    data.put64(120, found.sizes.as_mut_ptr() as u64);
+    data.put(132, 8);
+    data.put64(136, found.records.as_mut_ptr() as u64);
+    data.put(144, recorded);
+    data.put(180, count);
+    data.put64(184, found.tags.as_mut_ptr() as u64);
+
+    // SAFETY: Each list has room for the number of entries beside its pointer.
+    unsafe { info(program, &mut data) }?;
+    Ok(found)
 }
 
 /// Every program has instructions, so a length of zero means this.

@@ -244,13 +244,23 @@ pub(crate) fn create(
     unsafe { attr.open(28) }
 }
 
-/// Make a link run another program.
-pub(crate) fn update(link: BorrowedFd<'_>, program: BorrowedFd<'_>) -> io::Result<()> {
+/// Make a link run another program, or register another structure. Linux
+/// compares what is there with `expected`, if that is given.
+pub(crate) fn update(
+    link: BorrowedFd<'_>,
+    next: BorrowedFd<'_>,
+    expected: Option<BorrowedFd<'_>>,
+) -> io::Result<()> {
     let mut attr = Buffer([0; 16]);
     attr.fd(0, link);
-    attr.fd(4, program);
+    attr.fd(4, next);
+    if let Some(expected) = expected {
+        // BPF_F_REPLACE.
+        attr.put(8, 1 << 2);
+        attr.fd(12, expected);
+    }
 
-    // SAFETY: BPF_LINK_UPDATE reads two live descriptors.
+    // SAFETY: BPF_LINK_UPDATE reads up to three live descriptors.
     unsafe { attr.call(29) }.map(|_| ())
 }
 

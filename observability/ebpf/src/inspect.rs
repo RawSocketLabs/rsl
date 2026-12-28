@@ -5,8 +5,8 @@
 //! |---|---|
 //! | Every program, map or link of the system | [`programs`], [`maps`], [`links`] |
 //! | One of them by its ID | [`program`], [`map`], [`link`] |
-//! | Facts about a program | [`ProgramFd::info`], [`ProgramFd::translated`] |
-//! | Facts about a map | [`MapData::spec`] |
+//! | Facts about a program | [`ProgramFd::info`], [`ProgramFd::functions`], [`ProgramFd::translated`] |
+//! | Facts about a map | [`MapData::spec`], [`MapData::info`] |
 //! | Type information by its ID | [`types`]. To find that of a module, see [`ModuleTypes`](crate::loader::ModuleTypes) |
 //! | Where a link attaches | [`Link::info`] |
 //! | The programs at one place | [`attached`], [`effective`] |
@@ -41,11 +41,13 @@ use crate::sys::{self, Buffer, invalid, types as kernel_types};
 use crate::uapi::AttachType;
 
 mod attachment;
+mod map;
 mod program;
 pub use attachment::{
     Attachment, IteratorScope, LinkInfo, Opened, ProbedAddress, ProbedFunction, TracedFunction,
 };
-pub use program::{Output, ProgramInfo, SourceLine, Target};
+pub use map::MapInfo;
+pub use program::{LoadedFunction, Output, ProgramInfo, SourceLine, Target};
 
 /// Walk over the objects of one kind. Opening an object keeps it, so each
 /// answer describes something that still exists.
@@ -144,6 +146,15 @@ pub fn program(id: u32) -> io::Result<ProgramFd> {
 /// Reports `NotFound` if there is none, and other kernel errors.
 pub fn map(id: u32) -> io::Result<MapData> {
     MapData::from_fd(query::open(Kind::Map, id)?)
+}
+
+/// Open the map with this ID so that this process cannot change it by mistake.
+///
+/// # Errors
+///
+/// As for [`map`].
+pub fn map_read_only(id: u32) -> io::Result<MapData> {
+    MapData::from_fd(query::open_with(Kind::Map, id, sys::READ_ONLY)?)
 }
 
 /// Open the link with this ID.

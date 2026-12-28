@@ -239,7 +239,7 @@ The [packet API](guide/packets.md) requires exact section names. A
 suffix may change a program type or its ABI. XDP and TCX take an
 interface in the current network namespace. A new program goes last in its
 chain unless [`AttachOptions`](src/program/options.rs) gives a position. A link never
-replaces another program. `Link::update` changes the program of its own link. The cgroup descriptor is needed
+replaces another program. `Link::update` changes the program of its own link, and `Link::update_from` does so only if the expected one is there. The cgroup descriptor is needed
 at attachment, then the kernel link retains the target. A socket filter
 uses `SO_ATTACH_BPF` on a new close-on-exec socket before its first bind.
 An error closes the new socket and `install` rolls back verification.

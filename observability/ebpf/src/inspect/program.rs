@@ -1,9 +1,12 @@
 //! What Linux tells about one program.
 
 use std::io::{self, Read};
-use std::num::NonZeroU32;
+use std::iter;
+use std::num::{NonZeroU32, NonZeroU64};
 use std::os::fd::AsFd;
 use std::time::Duration;
+
+use btf::Btf;
 
 use super::Stats;
 use crate::Stream;
@@ -76,6 +79,10 @@ pub struct SourceLine {
     /// [`translated`](ProgramFd::translated).
     pub instruction: u32,
 
+    /// Address of their native code. `None` if Linux hides it, or interprets
+    /// the program.
+    pub address: Option<NonZeroU64>,
+
     /// Path of the file, as the compiler saw it.
     pub file: String,
 
@@ -89,12 +96,38 @@ pub struct SourceLine {
     pub text: String,
 }
 
+/// One function of a loaded program. The first one is the program itself.
+#[derive(Clone, Debug, Eq, PartialEq)]
+#[non_exhaustive]
+pub struct LoadedFunction {
+    /// Name in the type information of the program. In a stack trace, Linux
+    /// shows `bpf_prog_`, a digest and this name.
+    pub name: Option<String>,
+
+    /// Index of its first instruction in
+    /// [`translated`](ProgramFd::translated), if the program was loaded with
+    /// type information.
+    pub instruction: Option<u32>,
+
+    /// Address of its native code. `None` if Linux hides it, or interprets
+    /// the program.
+    pub address: Option<NonZeroU64>,
+
+    /// Bytes of native code, zero if Linux hides them or interprets the
+    /// program.
+    pub size: u32,
+
+    /// Digest of its instructions. Stack traces show this one, except for the
+    /// first function, where they show [`ProgramInfo::tag`].
+    pub tag: [u8; 8],
+}
+
 /// Most bytes of names to copy for one program. Many records can refer to one
 /// long name, so the size of the type information is no bound.
 const MAX_NAMES: usize = 64 << 20;
 
 /// Read records with the names of the type information that they refer to.
-fn source(records: &[[u32; 4]], types: &[u8]) -> io::Result<Vec<SourceLine>> {
+fn source(records: &[([u32; 4], u64)], types: &[u8]) -> io::Result<Vec<SourceLine>> {
     let word = |at: usize| Some(u32::from_ne_bytes(*types.get(at..)?.first_chunk()?) as usize);
     let names = || {
         types
@@ -113,9 +146,10 @@ fn source(records: &[[u32; 4]], types: &[u8]) -> io::Result<Vec<SourceLine>> {
             .ok_or_else(|| sys::invalid("too much text in the source of a program"))?;
         Ok(String::from_utf8_lossy(&rest[..end]).into_owned())
     };
-    let line = |&[instruction, file, text, place]: &[u32; 4]| {
+    let line = |&([instruction, file, text, place], address): &([u32; 4], u64)| {
         Ok(SourceLine {
             instruction,
+            address: NonZeroU64::new(address),
             file: name(file)?,
             line: place >> 10,
             column: place & 0x3ff,
@@ -260,6 +294,59 @@ impl ProgramFd {
         }
     }
 
+    /// The functions of this program, with the addresses of their native code.
+    /// A profiler needs these to name an address in a stack. Of a program that
+    /// Linux interprets, this lists only the first.
+    ///
+    /// ```no_run
+    /// # fn show(program: &rsl_ebpf::program::ProgramFd) -> std::io::Result<()> {
+    /// for function in program.functions()? {
+    ///     println!("{:x?} {:6} {:?}", function.address, function.size, function.name);
+    /// }
+    /// # Ok(())
+    /// # }
+    /// ```
+    ///
+    /// # Errors
+    ///
+    /// Reports `PermissionDenied` without `CAP_BPF`, or without
+    /// `CAP_SYS_ADMIN`, which opening the type information needs. Without the
+    /// right to see addresses, only those and the sizes are missing.
+    pub fn functions(&self) -> io::Result<Vec<LoadedFunction>> {
+        let found = query::functions(self.as_fd())?;
+        let (info, _) = sys::info::<SIZE>(self.as_fd(), 208)?;
+        let types = match NonZeroU32::new(info.word(128)) {
+            Some(id) if !found.records.is_empty() => types::read(types::by_id(id, None)?.as_fd())?,
+            _ => Vec::new(),
+        };
+
+        // Another application's types can have kinds that this crate does not
+        // know. Its functions then have no names.
+        let types = Btf::parse(&types).ok();
+        let name = |id| {
+            let types = types.as_ref()?;
+            let offset = types.definition_by_id(id).ok()?.name_offset();
+            Some(String::from_utf8_lossy(types.string_at(offset)?).into_owned())
+        };
+        let records = found
+            .records
+            .into_iter()
+            .map(Some)
+            .chain(iter::repeat(None));
+        let code = found.addresses.into_iter().zip(found.sizes).zip(found.tags);
+        let function = |(((address, size), tag), record): (((u64, u32), _), Option<[u32; 2]>)| {
+            LoadedFunction {
+                name: record.and_then(|[_, id]| name(id)),
+                instruction: record.map(|[at, _]| at),
+                // An interpreted program has the address of the interpreter.
+                address: NonZeroU64::new(address).filter(|_| size != 0),
+                size,
+                tag,
+            }
+        };
+        Ok(code.zip(records).map(function).collect())
+    }
+
     /// The instructions of the processor, all functions one after the other.
     /// This is empty if the kernel interprets the program.
     ///
@@ -300,8 +387,8 @@ mod tests {
         types[20..24].copy_from_slice(&size.to_ne_bytes());
         types.resize(24 + size as usize, b'x');
         types[24] = 0;
-        assert_eq!(source(&[[0, 1, 0, 0]; 64], &types).unwrap().len(), 64);
-        let error = source(&[[0, 1, 0, 0]; 65], &types).unwrap_err();
+        assert_eq!(source(&[([0, 1, 0, 0], 0); 64], &types).unwrap().len(), 64);
+        let error = source(&[([0, 1, 0, 0], 0); 65], &types).unwrap_err();
         assert_eq!(error.kind(), io::ErrorKind::InvalidInput);
     }
 
@@ -314,12 +401,17 @@ mod tests {
         types.extend([0xff; 4]);
         types.extend(b"\0main.rs\0a + b\0");
         let lines = source(
-            &[[3, 1, 9, 7 << 10 | 5], [4, 1, 0, 0], [5, 99, 0, 0]],
+            &[
+                ([3, 1, 9, 7 << 10 | 5], 0xff00),
+                ([4, 1, 0, 0], 0),
+                ([5, 99, 0, 0], 0),
+            ],
             &types,
         );
         let lines = lines.unwrap();
         let expected = SourceLine {
             instruction: 3,
+            address: NonZeroU64::new(0xff00),
             file: "main.rs".into(),
             line: 7,
             column: 5,

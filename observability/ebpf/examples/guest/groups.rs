@@ -372,6 +372,17 @@ fn order(app: &mut Object, notes: &Notes, hook: Hook<'_>) -> Result<()> {
     let stale = AttachOptions::new().revision(1_000_000);
     assert!(hook.attach_with(second, &stale).is_err());
 
+    // Only from the program that is there.
+    let [one, two] = [first, second].map(|program| program.fd());
+    let (one, two) = (one?, two?);
+    link.update_from(one, second)?;
+    assert_eq!(last()?, 2);
+    let Err(ProgramError::Io(error)) = link.update_from(one, first) else {
+        return Err("an update from a program that is gone".into());
+    };
+    assert_eq!(error.kind(), io::ErrorKind::PermissionDenied);
+    assert_eq!(last()?, 2);
+    link.update_from(two, first)?;
     link.update(second)?;
     assert_eq!(last()?, 2);
     link.update(first)?;

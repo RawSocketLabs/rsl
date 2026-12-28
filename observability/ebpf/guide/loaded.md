@@ -83,8 +83,18 @@ This needs `CAP_SYS_ADMIN`. `inspect::maps()` does the same for maps. Names are
 cut to 15 bytes by Linux, so tell objects apart by their ID.
 
 `ProgramFd::lines` gives the source of a loaded program: for each group of
-instructions the file, the line, the column and the text. It is empty for a
-program that was loaded without debug information.
+instructions the file, the line, the column, the text and the address of the
+native code. It is empty for a program that was loaded without debug
+information.
+
+`ProgramFd::functions` lists the functions of a program with their names,
+addresses and sizes. With both, a profiler can name an address in a stack. Linux
+hides addresses from a process without `CAP_SYSLOG`, depending on
+`/proc/sys/kernel/kptr_restrict`. They are `None` then.
+
+`MapData::info` tells what the layout in `MapData::spec` does not, such as the
+types of a map. To look into the map of another application, open it with
+`inspect::map_read_only`, so that a mistake cannot change it.
 
 `info.attachment` says where a link attaches: the function, the tracepoint, the
 interface, the cgroup. It is `Attachment::Unknown` for a place newer than this

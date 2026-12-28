@@ -16,7 +16,7 @@ use rsl_ebpf::globals::Globals;
 use rsl_ebpf::image::{Image, MemberValue};
 use rsl_ebpf::inspect::{self, Attachment};
 use rsl_ebpf::loader::{Arena, ModuleTypes, take};
-use rsl_ebpf::program::{Link, ProgramError};
+use rsl_ebpf::program::{Link, ProgramError, StructOps};
 use rsl_ebpf::{ArenaPtr, Plain};
 
 use super::Result;
@@ -183,7 +183,18 @@ fn congestion(app: &mut App, btf: &Btf<'_>) -> Result<()> {
     let Attachment::Structure { map } = link.info()?.attachment else {
         return Err("the link holds no structure".into());
     };
-    assert_eq!(inspect::map(map)?.spec().name, b"SEVEN");
+    let map = inspect::map(map)?;
+    assert_eq!(map.spec().name, b"SEVEN");
+
+    // The types of the kernel, not of a module.
+    let info = map.info()?;
+    let types = info.kernel_types.ok_or("no kernel types")?;
+    let kernel = inspect::types(types)?;
+    let value = info.kernel_value_type.ok_or("no type of the value")?;
+    let kernel = Btf::parse(&kernel)?;
+    let name = kernel.definition_by_id(value.get())?.name_offset();
+    let expected = b"bpf_struct_ops_tcp_congestion_ops".as_slice();
+    assert_eq!(kernel.string_at(name), Some(expected));
     assert_eq!(link.info()?.program, None);
     assert_eq!(code(nine.attach()), Some(libc::EEXIST));
 
@@ -191,7 +202,15 @@ fn congestion(app: &mut App, btf: &Btf<'_>) -> Result<()> {
     let mut first = connect("rsl_fixed")?;
     assert_eq!(window(&mut first)?, 7);
     assert!(app.notes.count(0)? > 0);
+    let refused = link.replace_from(&nine, &nine);
+    assert_eq!(code(refused), Some(libc::EPERM));
+    link.replace_from(&seven, &nine)?;
+
+    // Linux 7.3 itself cannot replace a structure by the same one.
     link.replace(&nine)?;
+    link.replace_from(&nine, &nine)?;
+    link.replace(&seven)?;
+    compete(&link, &seven, &nine)?;
     let mut second = connect("rsl_fixed")?;
     assert_eq!(window(&mut second)?, 9);
     assert_eq!(window(&mut first)?, 7);
@@ -213,6 +232,32 @@ fn congestion(app: &mut App, btf: &Btf<'_>) -> Result<()> {
     assert!(!listed()?);
     writeln!(io::stdout(), "TCP congestion control")?;
     Ok(())
+}
+
+/// Replace the structure in several threads that may not open the present one.
+/// The last one there is `last`.
+fn compete(link: &Link, first: &StructOps, last: &StructOps) -> Result<()> {
+    let race = || -> io::Result<()> {
+        // SAFETY: The raw call takes numbers, and changes only this thread.
+        // The wrapper of the C library changes all.
+        if unsafe { libc::syscall(libc::SYS_setresuid, 1000, 1000, 1000) } != 0 {
+            return Err(io::Error::last_os_error());
+        }
+        let denied = inspect::maps().next().and_then(io::Result::err);
+        assert_eq!(code(denied.map_or(Ok(()), Err)), Some(libc::EPERM));
+        for _ in 0..20 {
+            link.replace(first)?;
+            link.replace(last)?;
+        }
+        Ok(())
+    };
+    thread::scope(|scope| {
+        let threads = [scope.spawn(race), scope.spawn(race), scope.spawn(race)];
+        for thread in threads {
+            thread.join().map_err(|_| "a check failed")??;
+        }
+        Ok(link.replace(last)?)
+    })
 }
 
 fn scheduler(app: &mut App, btf: &Btf<'_>) -> Result<()> {

@@ -4,13 +4,14 @@
 
 use std::ffi::{CStr, CString};
 use std::io;
+use std::ops::BitOr;
 use std::os::fd::{AsFd, AsRawFd, BorrowedFd, FromRawFd, OwnedFd, RawFd};
 use std::os::unix::ffi::OsStrExt;
 use std::path::Path;
 
 use crate::image::Map;
 use crate::loader::Sealed;
-use crate::program::{Origin, ProbeScope, Rejection, Target};
+use crate::program::{Origin, ProbeScope, Rejection, Target, Verifier};
 use crate::uapi::AttachType;
 
 pub(crate) mod batch;
@@ -33,11 +34,11 @@ impl<const N: usize> Buffer<N> {
         u64::from_ne_bytes(self.0[at..at + 8].try_into().expect("UAPI u64"))
     }
 
-    fn put(&mut self, at: usize, value: u32) {
+    pub(crate) fn put(&mut self, at: usize, value: u32) {
         self.0[at..at + 4].copy_from_slice(&value.to_ne_bytes());
     }
 
-    fn put64(&mut self, at: usize, value: u64) {
+    pub(crate) fn put64(&mut self, at: usize, value: u64) {
         self.0[at..at + 8].copy_from_slice(&value.to_ne_bytes());
     }
 
@@ -170,7 +171,7 @@ pub(crate) fn pinned(path: &Path, field: &str) -> io::Result<OwnedFd> {
 // BPF_F_RDONLY and BPF_F_WRONLY apply to the calling process's file
 // descriptor. Linux strips them from bpf_map_info.map_flags. They must
 // be requested again when opening a pin, unlike *_PROG restrictions.
-const READ_ONLY: u32 = 1 << 3;
+pub(crate) const READ_ONLY: u32 = 1 << 3;
 const WRITE_ONLY: u32 = 1 << 4;
 const FILE_ACCESS: u32 = READ_ONLY | WRITE_ONLY;
 
@@ -489,11 +490,21 @@ fn undisturbed<T>(mut load: impl FnMut() -> io::Result<T>) -> io::Result<T> {
     load()
 }
 
+/// Whether the verifier writes about a refusal: a mistake, a program that is
+/// too complex for it, or a contradiction in what it knows.
+fn has_reason(error: &io::Error) -> bool {
+    let code = error.raw_os_error();
+    matches!(
+        code,
+        Some(libc::EINVAL | libc::EACCES | libc::E2BIG | libc::EFAULT)
+    )
+}
+
 /// Ask for diagnostics on failure only. Bound both log memory and retries.
 fn verified(mut load: impl FnMut(&mut [u8]) -> io::Result<OwnedFd>) -> Result<OwnedFd, Rejection> {
     let mut load = |log: &mut [u8]| undisturbed(|| load(log));
     let source = match load(&mut []) {
-        Err(error) if matches!(error.raw_os_error(), Some(libc::EINVAL | libc::EACCES)) => error,
+        Err(error) if has_reason(&error) => error,
         result => {
             return result.map_err(|source| Rejection {
                 source,
@@ -509,6 +520,38 @@ fn verified(mut load: impl FnMut(&mut [u8]) -> io::Result<OwnedFd>) -> Result<Ow
         source,
         log: text(&log),
     })
+}
+
+/// Most room for a requested log. Linux takes no more than 1 GiB.
+const MAX_LOG: usize = 256 << 20;
+
+/// Load with room for a whole log, and return it. Linux refuses even a good
+/// program if its log does not fit. Beyond `most` bytes, this returns the end
+/// of the log and asks for the verdict alone.
+fn logged<T>(
+    most: usize,
+    mut load: impl FnMut(&mut [u8]) -> io::Result<T>,
+) -> Result<(T, String), Rejection> {
+    let mut load = |log: &mut [u8]| undisturbed(|| load(log));
+    let mut size = most.min(1 << 20);
+    loop {
+        let mut log = vec![0; size];
+        let result = match load(&mut log) {
+            Err(error) if error.raw_os_error() == Some(libc::ENOSPC) => {
+                if size < most {
+                    size = most.min(size * 4);
+                    continue;
+                }
+                load(&mut [])
+            }
+            result => result,
+        };
+        let log = text(&log);
+        return match result {
+            Ok(program) => Ok((program, log)),
+            Err(source) => Err(Rejection { source, log }),
+        };
+    }
 }
 
 /// What Linux wrote to a log, up to the first NUL.
@@ -570,13 +613,17 @@ pub(crate) struct Load<'a> {
     /// The signature, if there is one.
     pub sealed: Option<&'a Sealed>,
 
+    /// How to check it and what to write.
+    pub verifier: Verifier,
+
     /// Permission to load the program in a user namespace.
     pub token: Option<BorrowedFd<'a>>,
 }
 
-pub(crate) fn verify(prog: &Load<'_>) -> Result<OwnedFd, Rejection> {
+/// Load a program. The log is empty unless one was requested.
+pub(crate) fn verify(prog: &Load<'_>) -> Result<(OwnedFd, String), Rejection> {
     let target = &prog.target;
-    verified(|log| {
+    let load = |log: &mut [u8]| {
         // The kernel wants a descriptor of whatever holds the target.
         let owner = match target.origin {
             Origin::Kernel => None,
@@ -589,11 +636,11 @@ pub(crate) fn verify(prog: &Load<'_>) -> Result<OwnedFd, Rejection> {
         attr.put64(8, prog.code.as_ptr() as u64);
         attr.put64(16, prog.license.as_ptr() as u64);
         if !log.is_empty() {
-            attr.put(24, 1);
+            attr.put(24, prog.verifier.level());
             attr.put(28, length(log.len())?);
             attr.put64(32, log.as_mut_ptr() as u64);
         }
-        attr.put(44, target.flags);
+        attr.put(44, target.flags.bitor(prog.verifier.flags()));
         attr.token(44, 144, prog.token);
         attr.name(48, prog.name);
         attr.put(64, target.interface);
@@ -635,7 +682,12 @@ pub(crate) fn verify(prog: &Load<'_>) -> Result<OwnedFd, Rejection> {
         // descriptors that a call refers to or that are counted. It writes only to the log and, in the buffer of
         // the attributes, how long the log is.
         unsafe { attr.open(5) }
-    })
+    };
+    if prog.verifier.is_logged() {
+        logged(MAX_LOG, load)
+    } else {
+        Ok((verified(load)?, String::new()))
+    }
 }
 
 /// The perf ABI overloads config1 and config2 for each event source.
@@ -794,6 +846,48 @@ pub(crate) fn perf(fd: BorrowedFd<'_>, source: &Event<'_>, cookie: u64) -> io::R
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_log_grows_until_it_fits() {
+        let code = io::Error::from_raw_os_error;
+
+        // Runs that write `need` bytes and end with `verdict`.
+        let run = |need: usize, verdict: Option<i32>| {
+            let mut sizes = Vec::new();
+            let result = logged(5 << 20, |log| {
+                sizes.push(log.len());
+                log.fill(b'x');
+                if !log.is_empty() && log.len() < need {
+                    return Err(code(libc::ENOSPC));
+                }
+                if let Some(end) = log.get_mut(need) {
+                    *end = 0;
+                }
+                verdict.map_or(Ok(()), |verdict| Err(code(verdict)))
+            });
+            (sizes, result)
+        };
+        let (sizes, result) = run(10, None);
+        assert_eq!(sizes, [1 << 20]);
+        assert_eq!(result.unwrap().1.len(), 10);
+
+        let (sizes, result) = run(3 << 20, Some(libc::EACCES));
+        assert_eq!(sizes, [1 << 20, 4 << 20]);
+        let refused = result.unwrap_err();
+        assert_eq!(refused.source.raw_os_error(), Some(libc::EACCES));
+        assert_eq!(refused.log.len(), 3 << 20);
+
+        // The verdict counts, although the log never fits.
+        for verdict in [None, Some(libc::EINVAL)] {
+            let (sizes, result) = run(6 << 20, verdict);
+            assert_eq!(sizes, [1 << 20, 4 << 20, 5 << 20, 0]);
+            let (seen, log) = match result {
+                Ok(((), log)) => (None, log),
+                Err(refused) => (refused.source.raw_os_error(), refused.log),
+            };
+            assert_eq!((seen, log.len()), (verdict, 5 << 20));
+        }
+    }
 
     #[test]
     fn a_signal_only_delays_verification() {
