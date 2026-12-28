@@ -5,13 +5,12 @@ use std::fs::File;
 use std::ops::Range;
 use std::time::Duration;
 
-use media_matroska::{
-    Block, DocType, Element, Entry, Event, Gone, Id, Index, Preface, Reader, Step, WriteError,
-};
+use media_matroska::{Block, DocType, Element, Entry, Event, Gone, Id, Index, Preface, WriteError};
 
 use crate::input::Input;
 use crate::note::{Note, Notes};
 use crate::output::Output;
+use crate::scan::Scan;
 use crate::{Caveat, ErrorKind, Matroska, Source};
 
 mod from_mp4;
@@ -21,10 +20,6 @@ mod survey;
 pub(crate) use from_mp4::FromMp4;
 
 use survey::{Cut, Shown, Survey};
-
-/// Bytes to read at once. Only the start of each block matters, so most of a video file is never read. With
-/// less, small blocks take more reads. With much more, the operating system reads all of the file.
-const CHUNK: u64 = 4 << 10;
 
 /// Largest Tags to go through for what they say of each track.
 const LARGEST_TAGS: u64 = 4 << 20;
@@ -49,15 +44,6 @@ pub(crate) struct Remuxed {
     pub(crate) to_end: bool,
 
     pub(crate) caveats: Vec<Caveat>,
-}
-
-/// Goes through all that a Matroska file holds.
-struct Scan<'a> {
-    source: Input<'a>,
-    reader: Reader,
-
-    /// Whether the rest can't be read.
-    is_over: bool,
 }
 
 /// A Matroska file as the source of a new one.
@@ -104,36 +90,6 @@ pub(crate) struct Remux<'a> {
     notes: Notes,
 }
 
-impl<'a> Scan<'a> {
-    fn new(source: Input<'a>) -> Self {
-        let mut reader = Reader::new();
-        reader.set_len(source.len);
-        Self {
-            source,
-            reader,
-            is_over: false,
-        }
-    }
-
-    /// The next thing in it. What the reader can't get past is the last, as damage.
-    fn next(&mut self) -> Result<Option<Event>, ErrorKind> {
-        if self.is_over {
-            return Ok(None);
-        }
-        loop {
-            match self.reader.read(self.source.at, &self.source.bytes) {
-                Ok(Step::Need(range)) => self.source.fetch(range)?,
-                Ok(Step::Event(event)) => return Ok(Some(event)),
-                Ok(Step::Done) => return Ok(None),
-                Err(fault) => {
-                    self.is_over = true;
-                    return Ok(Some(Event::Damaged(fault)));
-                }
-            }
-        }
-    }
-}
-
 impl<'a> Remux<'a> {
     /// Works out a file with the tracks that have these indices, given a way to open the source. If a `range`
     /// is given, only what is in that. The new file is of the same kind unless another is given.
@@ -145,7 +101,7 @@ impl<'a> Remux<'a> {
         kind: Option<DocType>,
         file: File,
     ) -> Result<Remuxed, ErrorKind> {
-        let input = |file| Input::new(file, source.size(), CHUNK);
+        let input = |file| Input::new(file, source.size(), Scan::CHUNK);
         let cut = match range {
             Some(range) => {
                 let mut survey = Survey::new(stored, source.tracks());

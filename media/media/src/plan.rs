@@ -17,7 +17,7 @@ use crate::exact::Exact;
 use crate::input::{Input, Stamp};
 use crate::output::Output;
 use crate::remux::{FromMp4, Remux, Remuxed};
-use crate::splice::{Splice, Spliced};
+use crate::splice::{Header, Splice, Spliced};
 use crate::{Action, Error, ErrorKind, Format, Matroska, Mp4, Selection, Source, Stored};
 
 /// A new file that is worked out to the last byte and not written yet.
@@ -306,18 +306,22 @@ impl Plan {
         let source = selection.source();
         let indices = selection.indices()?;
         let (file, bytes) = Self::moov(source, stored)?;
-        let splice = Splice::new(stored, source.tracks(), source.size());
+        let splice = Splice::of_mp4(stored, source.tracks(), source.size());
         let exact = |time| Exact::of_duration(time).ok_or(ErrorKind::TimeRange);
         let cut = selection
             .range
             .map(|(from, to)| splice.cut(exact(from)?, to.map(exact).transpose()?));
         let cut = cut.transpose()?;
+        let header = Header::Copied {
+            stored,
+            moov: &bytes,
+        };
         let Spliced {
             written,
             tracks,
             hidden,
             caveats: found,
-        } = splice.run(&indices, cut, &bytes)?;
+        } = splice.run(&indices, cut, &header)?;
 
         let mut caveats = Vec::new();
         if source.is_damaged() {
@@ -326,7 +330,7 @@ impl Plan {
         caveats.extend(found);
         // What is in `moov` was copied, or was named above.
         caveats.extend(Self::outside(stored));
-        let start = splice.start().ok_or(ErrorKind::TimeRange)?;
+        let start = splice.start.ok_or(ErrorKind::TimeRange)?;
         if let Some(cut) = cut {
             caveats.extend(Self::outdated(&bytes));
             if cut.from > start {

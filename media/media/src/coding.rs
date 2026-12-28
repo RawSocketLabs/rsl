@@ -34,8 +34,37 @@ pub(crate) struct Coding {
     pub(crate) frame: Option<u32>,
 }
 
+/// What the setup of AAC says (ISO/IEC 14496-3, `AudioSpecificConfig`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct Aac {
+    /// Samples in a second, as they are stored.
+    pub(crate) rate: Option<u32>,
+
+    /// Those that come out, if that is not the same.
+    pub(crate) output: Option<u32>,
+
+    pub(crate) channels: u32,
+
+    /// Samples in a frame, of those that are stored.
+    pub(crate) frame: Option<u32>,
+}
+
+/// What the header of a frame of MPEG audio says (ISO/IEC 11172-3 section 2.4.1.3).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct MpegAudio {
+    pub(crate) layer: u8,
+
+    /// Samples in a second.
+    pub(crate) rate: Option<u32>,
+
+    pub(crate) channels: u32,
+
+    /// Samples in the frame.
+    pub(crate) frame: u32,
+}
+
 /// Reads fields of any number of bits, the highest first.
-struct Bits<'a> {
+pub(crate) struct Bits<'a> {
     bytes: &'a [u8],
     at: usize,
 }
@@ -49,15 +78,6 @@ impl Coding {
 
     /// What Matroska calls Opus.
     pub(crate) const OPUS: &str = "A_OPUS";
-
-    /// Channels for each number from 1 on that AAC has for a set of them, or 0 where it has none.
-    const AAC_CHANNELS: [u32; 14] = [1, 2, 3, 4, 5, 6, 8, 0, 0, 0, 7, 8, 24, 8];
-
-    /// Samples in a second for each number that AAC has for a rate.
-    const AAC_RATES: [u32; 13] = [
-        96_000, 88_200, 64_000, 48_000, 44_100, 32_000, 24_000, 22_050, 16_000, 12_000, 11_025,
-        8000, 7350,
-    ];
 
     /// Channels for each number that AC-3 has for a set of them, without the one for low frequencies.
     const AC3_CHANNELS: [u32; 8] = [2, 1, 2, 3, 3, 4, 4, 5];
@@ -155,81 +175,31 @@ impl Coding {
 
     fn of_aac(entry: &Entry, clock: Clock) -> Option<Self> {
         let setup = entry.decoder_setup()?;
-        let stored = entry.audio?;
-        let mut bits = Bits::new(setup);
-        let mut object = bits.object()?;
-        let mut rate = bits.rate()?;
-        let set = bits.take(4)?;
-        let mut channels = match set {
-            0 => stored.channels,
-            _ => *Self::AAC_CHANNELS.get(usize::try_from(set - 1).ok()?)?,
-        };
-        if channels == 0 {
-            return None;
-        }
-        // Both kinds of HE-AAC store half the rate, and the second also stores stereo as one channel.
-        let is_parametric = object == 29;
-        let mut output = None;
-        if object == 5 || is_parametric {
-            output = Some(bits.rate()?);
-            object = bits.object()?;
-        }
-        if is_parametric && channels == 1 {
-            channels = 2;
-        }
-        let (mut frame, is_general) = (None, matches!(object, 1..=4 | 6 | 7 | 17 | 19..=23));
-        if is_general {
-            let is_short = bits.take(1)? == 1;
-            frame = Some(match (object, is_short) {
-                (23, false) => 512,
-                (23, true) => 480,
-                (_, false) => 1024,
-                (_, true) => 960,
-            });
-            // The rest is only looked at for the sign that the rate is really twice as high.
-            let depends = bits.take(1)? == 1;
-            if depends {
-                bits.take(14)?;
-            }
-            bits.take(1)?;
-            if output.is_none() && set != 0 {
-                output = bits.doubled();
-            }
-        }
-        if rate == 0 {
-            rate = clock.ticks_per_second();
-        }
-        let mut audio = Audio::new(rate.into(), channels);
-        audio.output_rate = output.unwrap_or(rate).into();
+        let aac = Aac::read(setup, entry.audio?.channels)?;
+        let rate = aac.rate.unwrap_or(clock.ticks_per_second());
+        let mut audio = Audio::new(rate.into(), aac.channels);
+        audio.output_rate = aac.output.unwrap_or(rate).into();
         Some(Self {
             setup: Some(setup.to_vec()),
             atom: Some(Code::ESDS),
             audio: Some(audio),
-            frame,
+            frame: aac.frame,
             ..Self::new("A_AAC")
         })
     }
 
     /// MP4 does not say the layer, so the header of the first frame has to.
     fn of_mpeg_audio(entry: &Entry, first: &[u8], clock: Clock) -> Option<Self> {
-        let &[0xFF, second, ..] = first else {
-            return None;
-        };
-        if second.bitand(0xE0) != 0xE0 {
-            return None;
-        }
-        let is_first_version = second.bitand(0b1_1000) == 0b1_1000;
-        let (id, frame) = match second.shr(1_u32).bitand(0b11) {
-            1 if is_first_version => ("A_MPEG/L3", 1152),
-            1 => ("A_MPEG/L3", 576),
-            2 => ("A_MPEG/L2", 1152),
-            3 => ("A_MPEG/L1", 384),
-            _ => return None,
+        let header = MpegAudio::read(first)?;
+        let id = match header.layer {
+            1 => "A_MPEG/L1",
+            2 => "A_MPEG/L2",
+            _ => "A_MPEG/L3",
         };
         Some(Self {
             atom: Some(Code::ESDS),
             audio: Some(Self::as_stored(entry, clock)?),
-            frame: Some(frame),
+            frame: Some(header.frame),
             ..Self::new(id)
         })
     }
@@ -368,13 +338,110 @@ impl Coding {
     }
 }
 
+impl Aac {
+    /// Channels for each number from 1 on that AAC has for a set of them, or 0 where it has none.
+    const CHANNELS: [u32; 14] = [1, 2, 3, 4, 5, 6, 8, 0, 0, 0, 7, 8, 24, 8];
+
+    /// Samples in a second for each number that AAC has for a rate.
+    const RATES: [u32; 13] = [
+        96_000, 88_200, 64_000, 48_000, 44_100, 32_000, 24_000, 22_050, 16_000, 12_000, 11_025,
+        8000, 7350,
+    ];
+
+    /// `channels` is for a setup that lists them one by one.
+    pub(crate) fn read(setup: &[u8], channels: u32) -> Option<Self> {
+        let mut bits = Bits::new(setup);
+        let mut object = bits.object()?;
+        let rate = bits.rate()?;
+        let set = bits.take(4)?;
+        let mut channels = match set {
+            0 => channels,
+            _ => *Self::CHANNELS.get(usize::try_from(set - 1).ok()?)?,
+        };
+        if channels == 0 {
+            return None;
+        }
+        // Both kinds of HE-AAC store half the rate, and the second also stores stereo as one channel.
+        let is_parametric = object == 29;
+        let mut output = None;
+        if object == 5 || is_parametric {
+            output = Some(bits.rate()?);
+            object = bits.object()?;
+        }
+        if is_parametric && channels == 1 {
+            channels = 2;
+        }
+        let (mut frame, is_general) = (None, matches!(object, 1..=4 | 6 | 7 | 17 | 19..=23));
+        if is_general {
+            let is_short = bits.take(1)? == 1;
+            frame = Some(match (object, is_short) {
+                (23, false) => 512,
+                (23, true) => 480,
+                (_, false) => 1024,
+                (_, true) => 960,
+            });
+            // The rest is only looked at for the sign that the rate is really twice as high.
+            let depends = bits.take(1)? == 1;
+            if depends {
+                bits.take(14)?;
+            }
+            bits.take(1)?;
+            if output.is_none() && set != 0 {
+                output = bits.doubled();
+            }
+        }
+        Some(Self {
+            rate: Some(rate).filter(|&rate| rate > 0),
+            output,
+            channels,
+            frame,
+        })
+    }
+}
+
+impl MpegAudio {
+    /// `None` if the frame does not start with a header.
+    pub(crate) fn read(frame: &[u8]) -> Option<Self> {
+        let &[0xFF, second, third, fourth, ..] = frame else {
+            return None;
+        };
+        if second.bitand(0xE0) != 0xE0 {
+            return None;
+        }
+        let version = second.shr(3_u32).bitand(0b11);
+        let is_first_version = version == 0b11;
+        let (layer, frame) = match second.shr(1_u32).bitand(0b11) {
+            1 if is_first_version => (3, 1152),
+            1 => (3, 576),
+            2 => (2, 1152),
+            3 => (1, 384),
+            _ => return None,
+        };
+        let rate = [44_100, 48_000, 32_000].get(usize::from(third.shr(2_u32).bitand(0b11)));
+        // The second version halves them, and one that was never a standard does so again.
+        let divisor = match version {
+            0b11 => Some(1),
+            0b10 => Some(2),
+            0b00 => Some(4),
+            _ => None,
+        };
+        let is_single = fourth.shr(6_u32) == 0b11;
+        Some(Self {
+            layer,
+            rate: rate.zip(divisor).map(|(rate, divisor)| rate / divisor),
+            channels: if is_single { 1 } else { 2 },
+            frame,
+        })
+    }
+}
+
 impl<'a> Bits<'a> {
-    const fn new(bytes: &'a [u8]) -> Self {
+    pub(crate) const fn new(bytes: &'a [u8]) -> Self {
         Self { bytes, at: 0 }
     }
 
     /// The next `count` bits, at most 32 of them.
-    fn take(&mut self, count: usize) -> Option<u32> {
+    pub(crate) fn take(&mut self, count: usize) -> Option<u32> {
         let mut value = 0_u32;
         for at in self.at..self.at + count {
             let byte = *self.bytes.get(at / 8)?;
@@ -397,7 +464,7 @@ impl<'a> Bits<'a> {
     fn rate(&mut self) -> Option<u32> {
         match self.take(4)? {
             15 => self.take(24),
-            index => Coding::AAC_RATES.get(usize::try_from(index).ok()?).copied(),
+            index => Aac::RATES.get(usize::try_from(index).ok()?).copied(),
         }
     }
 
@@ -408,7 +475,7 @@ impl<'a> Bits<'a> {
         if is_mentioned { self.rate() } else { None }
     }
 
-    fn ac3_channels(&mut self) -> Option<u32> {
+    pub(crate) fn ac3_channels(&mut self) -> Option<u32> {
         let set = usize::try_from(self.take(3)?).ok()?;
         Some(Coding::AC3_CHANNELS[set] + self.take(1)?)
     }

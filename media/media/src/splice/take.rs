@@ -249,7 +249,7 @@ impl<'a> Take<'a> {
         };
         let gaps = seen.windows(2).map(|two| length(two[0].end, two[1].start));
         let hidden = Hidden {
-            track: self.lane.track.index,
+            track: self.lane.described.index,
             before: length(frames.first()?.0.start, first),
             between: gaps.sum(),
             after: length(last, Lane::end_of(self.packets())),

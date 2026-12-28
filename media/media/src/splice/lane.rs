@@ -4,21 +4,24 @@ use std::collections::VecDeque;
 use std::ops::Range;
 use std::slice;
 
-use media_isobmff::{Samples, Track as Mp4Track};
-use media_types::{Clock, Edit, Packet, Span};
+use media_types::{Clock, Edit, Packet, Span, Track as Timing};
 
-use super::Cut;
+use super::packets::Packets;
+use super::{Cut, Strand};
 use crate::exact::Exact;
-use crate::mp4::Tally;
 use crate::{Codec, ErrorKind, Kind, Refusal, Track};
 
 /// A track of the source.
 pub(crate) struct Lane<'a> {
-    pub(crate) track: &'a Mp4Track,
-    pub(crate) described: &'a Track,
-    pub(crate) samples: Vec<&'a Samples>,
+    pub(crate) timing: &'a Timing,
 
-    /// When its first sample is presented and its last one ends, before edits.
+    /// Whether it is meant to be played.
+    pub(crate) enabled: bool,
+
+    pub(crate) described: &'a Track,
+    pub(crate) all: Packets<'a>,
+
+    /// When its first packet is presented and its last one ends, before edits.
     pub(super) played: Option<(i64, i64)>,
 
     /// How many of its packets are there, from the first on.
@@ -93,18 +96,13 @@ impl<'a> Lane<'a> {
     const REORDERED: usize = 64;
 
     /// A track of a file of `size` bytes, of which at most `most` packets are looked at.
-    pub(super) fn new(
-        track: &'a Mp4Track,
-        described: &'a Track,
-        samples: Vec<&'a Samples>,
-        size: u64,
-        most: usize,
-    ) -> Self {
+    pub(super) fn new(strand: &Strand<'a>, described: &'a Track, size: u64, most: usize) -> Self {
         let mut lane = Self {
-            track,
+            timing: strand.timing,
+            enabled: strand.enabled,
             described,
-            played: Tally::of(&samples).played,
-            samples,
+            played: strand.packets.played(),
+            all: strand.packets.clone(),
             available: 0,
             end: 0,
             gaps: Vec::new(),
@@ -112,9 +110,9 @@ impl<'a> Lane<'a> {
         let external = described.setups.iter().any(|setup| setup.external);
         let is_there =
             |packet: &Packet| external || packet.payload.ranges().all(|range| range.end <= size);
-        lane.available = lane.all().take(most).take_while(is_there).count();
+        lane.available = lane.all.iter().take(most).take_while(is_there).count();
         lane.end = Self::end_of(lane.packets());
-        let missing = lane.all().skip(lane.available).take(Self::REORDERED);
+        let missing = lane.all.iter().skip(lane.available).take(Self::REORDERED);
         let missing = missing.map(|packet| packet.pts.unwrap_or(i64::MIN)..i64::MAX);
         lane.gaps = missing.collect();
         if !lane.gaps.is_empty() {
@@ -127,7 +125,7 @@ impl<'a> Lane<'a> {
     }
 
     pub(crate) const fn clock(&self) -> Clock {
-        self.track.timing.clock
+        self.timing.clock
     }
 
     /// When the last of `packets` ends.
@@ -136,14 +134,9 @@ impl<'a> Lane<'a> {
         ends.max().unwrap_or(0)
     }
 
-    fn all(&self) -> impl Iterator<Item = Packet> + use<'a> {
-        let samples = self.samples.clone().into_iter();
-        samples.flat_map(Samples::packets)
-    }
-
     /// Those that are there.
     pub(crate) fn packets(&self) -> impl Iterator<Item = Packet> + use<'a> {
-        self.all().take(self.available)
+        self.all.iter().take(self.available)
     }
 
     /// Their places and presentation times. One whose time is damaged has none, and can't be copied.
@@ -178,7 +171,7 @@ impl<'a> Lane<'a> {
             start: first.min(0),
             length: None,
         };
-        let (edits, mut at) = match &self.track.timing.edits[..] {
+        let (edits, mut at) = match &self.timing.edits[..] {
             [] => (slice::from_ref(&whole), Exact::new(first.min(0), clock)?),
             edits => (edits, Exact::ZERO),
         };
@@ -207,10 +200,16 @@ impl<'a> Lane<'a> {
             return Ok(None);
         };
         let Edit::Play { start, .. } = on.edit else {
-            return Err(ErrorKind::refused(Some(self.track.index), Refusal::Edits));
+            return Err(ErrorKind::refused(
+                Some(self.described.index),
+                Refusal::Edits,
+            ));
         };
         if playing.next().is_some() {
-            return Err(ErrorKind::refused(Some(self.track.index), Refusal::Edits));
+            return Err(ErrorKind::refused(
+                Some(self.described.index),
+                Refusal::Edits,
+            ));
         }
         let shift = Exact::new(start, self.clock()).and_then(|start| on.from.minus(start));
         Ok(Some(Plain {
@@ -285,7 +284,7 @@ impl<'a> Lane<'a> {
             let edit = if is_whole {
                 Some(placed.edit)
             } else if matches!(placed.edit, Edit::Scaled { .. }) {
-                return Err(ErrorKind::OtherSpeed(self.track.index));
+                return Err(ErrorKind::OtherSpeed(self.described.index));
             } else {
                 self.clip_edit(&placed, from, to)
             };
@@ -557,7 +556,7 @@ impl<'a> Lane<'a> {
         let count = if codec == Some(Codec::Opus) {
             // RFC 7845, 4.6: 80 ms.
             let needed = u64::from(self.clock().ticks_per_second()) * 80 / 1000;
-            let needed = needed.max(self.track.timing.preroll);
+            let needed = needed.max(self.timing.preroll);
             Self::enough(before.iter().rev().map(|&(ticks, _)| ticks), needed)
         } else {
             let sound = before.iter().rev();

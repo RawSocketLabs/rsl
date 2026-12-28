@@ -1,19 +1,24 @@
-//! Which packets of an MP4 file go into a new one, and what is shown of them.
+//! Which packets of a file go into a new MP4 one, and what is shown of them.
 
+mod header;
 pub(crate) mod lane;
+pub(crate) mod packets;
 mod take;
 
 use std::cmp::Reverse;
 use std::collections::{BTreeMap, BinaryHeap};
 
-use media_isobmff::{Index, Plan as Written, Preface, Samples, TrackPreface};
-use media_types::{Clock, Edit, Packet, Span};
+use media_isobmff::{Index, Plan as Written};
+use media_types::{Clock, Edit, Packet, Span, Track as Timing};
 
 use crate::exact::Exact;
 use crate::{Caveat, ErrorKind, Hidden, Kind, Mp4, Track};
 
 use self::lane::Lane;
+use self::packets::Packets;
 use self::take::Take;
+
+pub(crate) use self::header::Header;
 
 /// The largest clock that every program reads right.
 const LARGEST_CLOCK: u32 = i32::MAX.unsigned_abs();
@@ -47,15 +52,26 @@ struct Part<'a> {
     is_short: bool,
 }
 
-/// An MP4 file as the source of a new one.
-pub(crate) struct Splice<'a> {
-    stored: &'a Mp4,
+/// A track of a file that a new MP4 file is made of.
+pub(crate) struct Strand<'a> {
+    pub(crate) timing: &'a Timing,
 
-    /// The same tracks in the terms of every container.
+    /// Whether it is meant to be played.
+    pub(crate) enabled: bool,
+
+    pub(crate) packets: Packets<'a>,
+}
+
+/// A file as the source of a new MP4 one.
+pub(crate) struct Splice<'a> {
+    /// Its tracks in the terms of every container.
     tracks: &'a [Track],
 
-    /// What gives the packets of each.
-    samples: Vec<Vec<&'a Samples>>,
+    /// The same in those of MP4.
+    strands: Vec<Strand<'a>>,
+
+    /// When the first starts to play, if that can be counted.
+    pub(crate) start: Option<Exact>,
 
     /// Size of the file.
     size: u64,
@@ -65,7 +81,7 @@ pub(crate) struct Splice<'a> {
 }
 
 impl<'a> Splice<'a> {
-    pub(crate) fn new(stored: &'a Mp4, tracks: &'a [Track], size: u64) -> Self {
+    pub(crate) fn of_mp4(stored: &'a Mp4, tracks: &'a [Track], size: u64) -> Self {
         let samples = stored.samples_by_track();
         // Every packet takes at least a byte. A damaged file can claim billions of them in a few bytes, for
         // each of its tracks. They then share what there can be.
@@ -77,10 +93,18 @@ impl<'a> Splice<'a> {
         } else {
             size
         };
+        let strands = stored.tracks.iter().zip(samples);
+        let strands = strands.map(|(track, samples)| Strand {
+            timing: &track.timing,
+            enabled: track.enabled,
+            packets: Packets::Listed(samples),
+        });
+        let starts = tracks.iter().filter_map(|track| track.start);
+        let start = starts.min_by_key(|start| start.nanoseconds());
         Self {
-            stored,
             tracks,
-            samples,
+            strands: strands.collect(),
+            start: start.map_or(Some(Exact::ZERO), Exact::of_moment),
             size,
             most: usize::try_from(most).unwrap_or(usize::MAX),
         }
@@ -97,27 +121,18 @@ impl<'a> Splice<'a> {
     }
 
     pub(crate) fn lane(&self, index: usize) -> Lane<'a> {
-        let samples = self.samples[index].clone();
         Lane::new(
-            &self.stored.tracks[index],
+            &self.strands[index],
             &self.tracks[index],
-            samples,
             self.size,
             self.most,
         )
     }
 
-    /// When the first track starts to play.
-    pub(crate) fn start(&self) -> Option<Exact> {
-        let starts = self.tracks.iter().filter_map(|track| track.start);
-        let start = starts.min_by_key(|start| start.nanoseconds());
-        start.map_or(Some(Exact::ZERO), Exact::of_moment)
-    }
-
-    /// Moves a time since then to where a cut can be made.
+    /// Moves a time since the start to where a cut can be made.
     pub(crate) fn cut(&self, from: Exact, to: Option<Exact>) -> Result<Cut, ErrorKind> {
         let lead = self.lead();
-        let start = self.start().ok_or(ErrorKind::TimeRange)?;
+        let start = self.start.ok_or(ErrorKind::TimeRange)?;
         let point = |time: Exact| {
             // The start needs no moving, even if the next picture is close.
             let point = if time == Exact::ZERO {
@@ -133,12 +148,12 @@ impl<'a> Splice<'a> {
         })
     }
 
-    /// Puts the tracks with these indices into a new file. `moov` is that of this one.
+    /// Puts the tracks with these indices into a new file.
     pub(crate) fn run(
         &self,
         indices: &[u32],
         cut: Option<Cut>,
-        moov: &[u8],
+        header: &Header<'_>,
     ) -> Result<Spliced, ErrorKind> {
         let mut caveats = Vec::new();
         let mut takes = self.takes(indices, cut, &mut caveats)?;
@@ -147,12 +162,11 @@ impl<'a> Splice<'a> {
         }
 
         let refused = |track| move |reason| ErrorKind::refused(track, reason);
-        let movie = &self.stored.movie;
-        let preface = Preface::copied(self.stored.file_type.as_ref(), movie, moov);
+        let preface = header.movie();
         let prefaces = takes.iter().map(|take| {
-            let mut track = take.lane.track.clone();
-            track.timing.edits.clone_from(&take.edits);
-            TrackPreface::copied(&track, movie, moov).map_err(refused(Some(track.index)))
+            let track = take.lane.described.index;
+            let preface = header.track(track, &take.edits);
+            preface.map_err(refused(Some(track)))
         });
         let prefaces = prefaces.collect::<Result<_, _>>()?;
         let mut index =
@@ -179,7 +193,7 @@ impl<'a> Splice<'a> {
         Self::note_losses(&takes, &written, &mut caveats);
         Ok(Spliced {
             written,
-            tracks: takes.iter().map(|take| take.lane.track.index).collect(),
+            tracks: takes.iter().map(|take| take.lane.described.index).collect(),
             hidden: takes.iter().filter_map(Take::hidden).collect(),
             caveats,
         })
@@ -212,7 +226,7 @@ impl<'a> Splice<'a> {
 
         let mut takes = Vec::new();
         for part in parts {
-            let track = part.lane.track.index;
+            let track = part.lane.described.index;
             caveats.extend(part.is_short.then_some(Caveat::CutShort { track }));
             let take = match (part.edits, cut) {
                 (None, _) => None,
@@ -226,7 +240,7 @@ impl<'a> Splice<'a> {
             if take.keyless {
                 caveats.push(Caveat::NoKeyframe { track });
             }
-            if !take.lane.track.enabled {
+            if !take.lane.enabled {
                 caveats.push(Caveat::Disabled { track });
             }
             takes.push(take);
@@ -246,7 +260,7 @@ impl<'a> Splice<'a> {
         let lane = self.lane(index as usize);
         let mut edits = match cut {
             Some(cut) => lane.clip(cut)?,
-            None => Some(lane.track.timing.edits.clone()),
+            None => Some(lane.timing.edits.clone()),
         };
         let mut is_short = false;
         if let Some(some) = &mut edits {
@@ -312,17 +326,16 @@ impl<'a> Splice<'a> {
             *longest = gap.ticks.unsigned_abs().max(*longest);
         }
         caveats.extend(gaps.into_iter().map(|(place, (count, longest))| {
-            let track = takes[place as usize].lane.track;
+            let lane = &takes[place as usize].lane;
             Caveat::Gaps {
-                track: track.index,
+                track: lane.described.index,
                 count,
-                longest: Span::new(longest, track.timing.clock),
+                longest: Span::new(longest, lane.timing.clock),
             }
         }));
 
         let mut names = BTreeMap::new();
-        let in_fragments = takes.iter().flat_map(|take| take.lane.samples.iter());
-        let in_fragments = in_fragments.flat_map(|samples| &samples.other);
+        let in_fragments = takes.iter().flat_map(|take| take.lane.all.other());
         for atom in in_fragments.chain(&written.left_out) {
             *names.entry(atom.code.to_string()).or_insert(0) += 1;
         }
