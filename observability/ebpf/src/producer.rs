@@ -300,6 +300,8 @@ impl<T: declarations::Scalar> Global<T> {
 
 pub mod context;
 mod declarations;
+#[doc(inline)]
+pub use crate::maps::Update;
 #[doc(hidden)]
 pub use context::finish;
 #[doc(hidden)]

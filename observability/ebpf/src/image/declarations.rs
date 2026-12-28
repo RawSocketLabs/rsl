@@ -120,6 +120,30 @@ fn family(section: &str) -> Result<ProgramSection, Error> {
     })
 }
 
+/// Kernel target named by a section such as `kprobe/do_nanosleep`. Only
+/// families with a system-wide target have one. A suffix with an offset or
+/// another libbpf extension yields `None`, so the host has to choose.
+#[cfg(feature = "bindings")]
+pub(super) fn target(section: &str) -> Option<&str> {
+    use ProgramSection as S;
+    let name = |s: &str| {
+        !s.is_empty()
+            && s.bytes()
+                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'.' | b'-'))
+    };
+    let (_, target) = section.split_once('/')?;
+    let valid = match family(section).ok()? {
+        S::TracePoint => target
+            .split_once('/')
+            .is_some_and(|(category, event)| name(category) && name(event)),
+        S::RawTracePoint | S::BtfTracePoint | S::FEntry | S::FExit | S::KProbe | S::KRetProbe => {
+            name(target)
+        }
+        _ => false,
+    };
+    valid.then_some(target)
+}
+
 fn data_kind(name: &str) -> Option<MapSection> {
     match name.strip_prefix('.')?.split('.').next()? {
         "rodata" => Some(MapSection::Rodata),

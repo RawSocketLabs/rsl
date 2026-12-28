@@ -94,8 +94,10 @@ pub fn kernel<P: AsRef<Path>>(directory: P, binary: &str, toolchain: &str) -> io
 
 /// Publish bindings next to the object returned by [`kernel`]. For
 /// `OUT_DIR/count` this writes `OUT_DIR/count.rs`. Include the latter
-/// in a host module. It provides `OBJECT` (the embedded object), `globals`,
-/// `maps` and `programs`. Only use a dedicated build output directory.
+/// in a host module. It provides `Observer`, described at
+/// [`Generator::observer`](crate::bindings::Generator::observer), and for
+/// individual steps `OBJECT` (the embedded object), `globals`, `maps` and
+/// `programs`. Only use a dedicated build output directory.
 ///
 /// # Errors
 ///
@@ -117,9 +119,10 @@ pub fn bindings(
         .take(crate::image::MAX_OBJECT_BYTES as u64 + 1)
         .read_to_end(&mut bytes)?;
     let image = crate::image::Image::parse(&bytes).map_err(io::Error::other)?;
-    let generated = generator.object(&image).map_err(io::Error::other)?;
+    let modules = generator.object(&image).map_err(io::Error::other)?;
+    let observer = generator.observer(&image).map_err(io::Error::other)?;
     let source = format!(
-        "/// BPF object used to generate these bindings.\npub const OBJECT: &[u8] = include_bytes!({name:?});\n{generated}"
+        "/// BPF object used to generate these bindings.\npub const OBJECT: &[u8] = include_bytes!({name:?});\n{observer}{modules}"
     );
     let path = object.with_extension("rs");
     let artifacts = Artifacts::new(

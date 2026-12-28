@@ -15,11 +15,12 @@
 //! ```
 //!
 //! The generated functions contain checked symbol names and static
-//! widths. The target of an attachment stays explicit. Normal linking,
-//! global validation, the verifier and the ownership of live links are
-//! unchanged. See the [walkthrough](https://github.com/RawSocketLabs/rsl/blob/main/observability/ebpf/guide/bindings.md).
+//! widths. `Observer` attaches to a target named in the producer, while the
+//! single-step installers take it as an argument. Normal linking, global
+//! validation, the verifier and the ownership of live links are unchanged.
+//! See the [walkthrough](https://github.com/RawSocketLabs/rsl/blob/main/observability/ebpf/guide/bindings.md).
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::{self, Write};
 
 use crate::btf;
@@ -27,6 +28,7 @@ use crate::image::{self, Image, MapSection};
 
 mod fields;
 mod object;
+mod observer;
 
 /// A malformed input or a declaration that cannot be rendered unambiguously.
 #[derive(Debug, thiserror::Error)]
@@ -52,6 +54,10 @@ pub enum Error {
     #[error("expected a whole integer or enum field at {0:?}")]
     Field(String),
 
+    /// An event type was given for a name that is not a ring in the object.
+    #[error("no ring named {0:?}")]
+    Ring(String),
+
     /// A bound on input names, requested fields or generated source was exceeded.
     #[error("exceeded limit for binding {0}")]
     Limit(&'static str),
@@ -63,12 +69,16 @@ pub enum Error {
 pub struct Generator {
     /// Validated, absolute Rust path to the runtime crate or facade module.
     runtime: String,
+
+    /// Rust path of the record type, by ring name.
+    events: BTreeMap<String, String>,
 }
 
 impl Default for Generator {
     fn default() -> Self {
         Self {
             runtime: "::rsl_ebpf".into(),
+            events: BTreeMap::new(),
         }
     }
 }
@@ -148,6 +158,7 @@ impl Generator {
         }
         Ok(Self {
             runtime: format!("::{runtime}"),
+            events: BTreeMap::new(),
         })
     }
 
@@ -172,20 +183,20 @@ impl Generator {
         let mut names = Names::default();
         emit(
             &mut source,
-            format_args!("/// Width-checked global overrides.\npub mod globals {{\n"),
+            format_args!(
+                "/// Width-checked global overrides.\n#[allow(dead_code)]\npub mod globals {{\n"
+            ),
         )?;
         for (raw, global) in image.globals() {
-            let ty = match global.size {
-                4 => "u32",
-                8 => "u64",
-                _ => continue,
+            let Some(ty) = object::scalar(global.size) else {
+                continue;
             };
             let name = names.insert(raw)?;
             object::global(&mut source, &self.runtime, &name, raw, ty)?;
         }
         emit(
             &mut source,
-            format_args!("}}\n/// Checked map handles.\npub mod maps {{\n"),
+            format_args!("}}\n/// Checked map handles.\n#[allow(dead_code)]\npub mod maps {{\n"),
         )?;
         let mut names = Names::default();
         for (raw, map) in &inventory.maps {
@@ -196,7 +207,9 @@ impl Generator {
         }
         emit(
             &mut source,
-            format_args!("}}\n/// Explicit application-selected targets.\npub mod programs {{\n"),
+            format_args!(
+                "}}\n/// Explicit application-selected targets.\n#[allow(dead_code)]\npub mod programs {{\n"
+            ),
         )?;
         let mut names = Names::default();
         for (raw, &family) in &inventory.programs {

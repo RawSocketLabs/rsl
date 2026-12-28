@@ -4,8 +4,7 @@
 #![no_std]
 #![no_main]
 
-use rsl_ebpf::maps::Update;
-use rsl_ebpf::producer::{Counters, HashMap, Ring, ThreadFilter};
+use rsl_ebpf::producer::{Counters, HashMap, Ring, ThreadFilter, Update};
 use rsl_ebpf::producer::{global, map, monotonic_ns, pid_tgid, tracepoint};
 
 rsl_ebpf::object!(license: "GPL");

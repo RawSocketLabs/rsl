@@ -111,7 +111,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 }
 ```
 
-The interval here is 12 ns. The [complete report](../examples/latency/report.rs)
+In an application `loader::Events` does this
+[decoding and acknowledgment](bindings.md#read-events-as-values) for a
+`Plain` struct. The interval here is 12 ns. The [complete report](../examples/latency/report.rs)
 also rejects reversed phases, backwards time, missing pairs, extra records
 and mismatched producer counters. The simple phase protocol assumes one
 thread and non-nested calls. For multiple threads include a correlation key

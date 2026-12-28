@@ -31,8 +31,7 @@ cargo run --manifest-path "$APP/Cargo.toml"
 ```
 
 The last line should read `linked count and CALLS offline`. The compiler
-has checked the host's calls to the generated entry, map and global
-accessors. The host has linked the embedded object. A normal run stops
+has checked the host's calls to the generated `Observer`. The host has linked the embedded object. A normal run stops
 before the first BPF syscall. Leave
 `RSL_EBPF_GUEST` unset on the host. The runner supplies it in the VM.
 The VM provides isolation. The variable only selects the live path.
@@ -43,7 +42,7 @@ The VM provides isolation. The variable only selects the live path.
 | `kernel/Cargo.toml` | Independent workspace with zero RSL features, abort on panic, debug info and whole-program optimization |
 | `kernel/Cargo.lock` | The toolkit's tested versions, written up front because the kernel build uses `--locked` |
 | `build.rs` | [Build script](../starter/build.rs) that writes the object `count` and [Rust bindings](bindings.md) `count.rs` into Cargo's `OUT_DIR` |
-| `src/main.rs` | [Host](../starter/main.rs) that includes the bindings, patches `OWNER`, installs the hook and checks the count |
+| `src/main.rs` | [Host](../starter/main.rs) that includes the bindings, sets `OWNER`, attaches the program and checks the count |
 | `Cargo.toml` | Host uses `loader` at runtime and `build` plus `bindings` in build dependencies |
 
 Both packages point at the local toolkit by absolute path. Keep the checkout
@@ -76,19 +75,19 @@ run. A real observer typically has no such oracle. Add independent
 
 1. The build script calls `build::kernel("kernel", "count", …)`. Cargo
    builds the BPF package separately. LLVM lowers its bitcode into an ELF
-   object. `build::bindings` writes the accessors and `include_bytes!`
+   object. `build::bindings` writes `Observer` and `include_bytes!`
    embeds the same object in the host executable.
-2. `OWNER` defaults to zero. `set_owner` binds the process and thread IDs
-   into one `u64` before loading. The program reads that value with a
+2. `OWNER` defaults to zero. `Config { owner }` sets it to the process and
+   thread IDs, packed into one `u64`, before loading. The program reads that value with a
    volatile load so the compiler preserves the runtime check. This assumes
    the initial PID namespace used by the guest.
-3. `Image::bind` links the object in memory. `plan.load()` creates maps
-   in Linux. `take_calls` checks the layout and returns `PerCpuCounters`.
-4. `install_count` takes `"syscalls"` and `"sys_enter_getpid"`. Installing the
-   symbol `count` verifies the program, attaches it, and returns a link.
-   Keep the link in a named variable through the workload.
+3. `Observer::prepare` links the object in memory. `Observer::load` creates
+   maps in Linux and checks their layouts. `app.calls` is `PerCpuCounters`.
+4. `app.attach()` verifies `count` and attaches it to the event named in
+   its attribute. Keep the returned `Links` in a named variable through
+   the workload.
 5. Each matching call increments slot zero on the current CPU. The host
-   sums the per-CPU values, drops the unpinned link and checks the total
+   sums the per-CPU values, drops the links and checks the total
    again after one more call. Other threads cannot contribute.
 
 ## Run the live test
@@ -124,13 +123,14 @@ application's result. The second says that the guest harness completed.
 
 - Change `EXPECTED` to 17 in the host. Repeat the build and live test.
   The total must now be 17. The kernel code has no hard-coded event count.
-- Change the host's event to `sys_exit_getpid` and keep the symbol
-  `count`. The program ignores the event payload, so the return event
-  works too. The host's target wins over the string in `#[tracepoint(…)]`.
-  Update that string as well so it does not mislead a reader. The
-  [hook guide](hooks.md) explains why.
-- Change `take_calls` to `take_callz` and run `cargo check`. Rust reports
-  the missing function before any attachment. Restore the original name.
+- Change the producer's event to `syscalls/sys_exit_getpid`. The program
+  ignores the event payload, so the return event works too. The host needs
+  no change. The [hook guide](hooks.md) compares the two.
+- Remove the string, leaving `#[tracepoint]`, and run `cargo check`. Now
+  `attach` wants `Targets { count: ("syscalls", "sys_enter_getpid") }`,
+  which suits an event chosen at runtime. Restore the string.
+- Change `app.calls` to `app.callz` and run `cargo check`. Rust reports
+  the missing field before any attachment. Restore the original name.
 
 Lint both workspaces independently. The host's Clippy driver belongs
 to the stable toolchain. The producer needs the matching nightly driver.

@@ -98,7 +98,7 @@ Every eBPF facade feature includes `ebpf` and therefore BTF. `ebpf-loader`
 activates `ebpf-elf` and `ebpf-linux`. Neither loader includes the compiler.
 Use `build` or `ebpf-build` in build dependencies when you compile a
 producer in `build.rs`. A host consuming a prebuilt ELF can omit it.
-Add `bindings` to the build dependency to emit checked accessors. The
+Add `bindings` to the build dependency to emit a checked `Observer`. The
 generated code itself needs only `loader` for object handles or `btf`
 for field selectors. The producer attributes need no features.
 The `linux` and `loader` paths require Linux. The portable contracts and
@@ -228,6 +228,8 @@ An unsafe `RingMap::reader` call requires exclusive consumer ownership
 across all descriptors and pins. Keep the reader for the life of that map.
 Readiness and cursor views do not consume events.
 
+- For one record type and no replay, [`loader::Events`](guide/bindings.md#read-events-as-values)
+  wraps all of this without unsafe code. It exists for unpinned rings.
 - Use `ring::wait([Some(events.as_fd()), stop], timeout)?` to wait on a
   ring and an optional stop descriptor. It returns one flag per slot.
   A disabled slot is always false. A signal returns `Interrupted` so

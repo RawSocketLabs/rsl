@@ -10,7 +10,7 @@ Supported tracing, profiling and packet sections are listed below.
 | Stage | Work | Side effects and lifetime |
 |---|---|---|
 | `Image::parse` | Check the ELF container and index exported scalar locations | Borrows the original bytes |
-| [`bindings::Generator`](guide/bindings.md) | Write Rust accessors from the inventory or a selection of BTF members | Returns source text. No kernel, files or running compiler required |
+| [`bindings::Generator`](guide/bindings.md) | Write an `Observer` type and accessors from the inventory, or selectors for BTF members | Returns source text. No kernel, files or running compiler required |
 | `Image::inventory` | Decode program families, explicit maps and global sections | No linking or kernel access. Returns owned declarations. |
 | `Image::validate` | Check native order, unique names, section, width, extent and aliases | No patching |
 | `Image::bind` | Validate, patch private data, normalize local BTF and link reachable code | Returns a reusable `Prepared` that borrows the ELF. The symbol index and overrides may be dropped. |
@@ -25,9 +25,10 @@ Supported tracing, profiling and packet sections are listed below.
 `UdpFilter::install` combines `Program::load_packet` and `UdpFilter::attach`.
 Both release the verification handle they just acquired if attachment
 fails. Loading an already verified program returns `ProgramError::Loaded`.
-Call `program::unload` to drop that handle explicitly. Other links, pins,
-tables and observers can keep the program loaded. Dropping a program
-descriptor does not revoke those references.
+Call `program::unload` to drop that handle explicitly, or `Object::unload`
+for all of them. Other links, pins, tables and observers can keep the
+program loaded. Dropping a program descriptor does not revoke those
+references.
 
 Prepare once for repeated instances. Untouched data sections borrow their
 bytes. The first override to a section copies just that section. Each
@@ -91,8 +92,9 @@ functions, nonzero function sizes and a NUL-terminated `license` or
 
 `Image::bind` requires an object without CO-RE records. Both paths reject unresolved external references, unsupported
 code relocations and program families, including sleepable sections. There
-is no module BTF lookup, map-in-map initializer or automatic attach by section
-suffix. A consumer that needs dynamic
+is no module BTF lookup or map-in-map initializer. The loader ignores the
+target in a section name. Only the generated `Observer::attach` uses it,
+as constants chosen at build time. A consumer that needs dynamic
 kernel layouts can resolve fields from the matching kernel's BTF and supply
 checked scalar offsets to its own program.
 
@@ -126,7 +128,8 @@ feature, or `ebpf-loader` through the facade. The Rust producer needs no
 features. See the [coverage table](guide/coverage.md) before porting.
 
 Select by ELF **symbol** and an explicit target. The section determines
-the family. The target comes from the application. For instance,
+the family. The target comes from the application, or from the section
+when the generated [`Observer`](guide/bindings.md) attaches it. For instance,
 `Hook::TracePoint { category: "syscalls", event: "sys_enter_getpid" }`
 installs `enter` from either latency producer. The loader never infers
 a different target after an error.
@@ -330,7 +333,7 @@ for display. Track identity by the chosen path, installation and live ID.
    installation's identity. Leave `Conflict` untouched. `PinnedProbe::open`
    verifies the probe type and optional ID. Supply the trusted direction
    because both directions share one Linux program type.
-4. `Observer::new` or `Observer::from_link` holds an independent program
+4. `inspect::Observer::new` or `from_link` holds an independent program
    descriptor. Compare stats only for the same installation and program
    ID. Runtime and run counts depend on kernel accounting. An unavailable
    skip count remains `None`. [`switch::Control`](src/switch.rs) defines the

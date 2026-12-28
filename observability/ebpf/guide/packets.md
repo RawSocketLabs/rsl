@@ -180,8 +180,8 @@ called `load_packet`, call `attach` on the verified program instead of
 `install`. A second load fails with `ProgramError::Loaded`.
 
 The [generated API](bindings.md) follows the same ownership rules.
-For example, `install_device(&mut app, index, XdpMode::Generic)` returns
-a link while `install_receive(&mut app, local)` returns a UDP socket.
+For example, `Targets { device: (index, XdpMode::Generic), receive: local }`
+gives `Links` in which `device` is a link and `receive` is a UDP socket.
 The API does not set up a qdisc, replace an existing XDP attachment or
 choose a network namespace. XDP fragment, device-map and CPU-map
 sections are separate ABIs and are rejected.

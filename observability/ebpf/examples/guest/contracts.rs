@@ -113,6 +113,7 @@ pub(super) fn run() -> Result<()> {
     }
     writeln!(out, "checking ring loss, replay and detach")?;
     rust_ring()?;
+    rust_events()?;
     let bytes = fs::read("/bpfel.o")?;
     let other = fs::read("/bpfeb.o")?;
     let image = Image::parse(&bytes)?;
@@ -306,6 +307,54 @@ fn rust_ring() -> Result<()> {
     trigger();
     assert!(reader.read()?.is_none());
     assert_eq!(counter(&counts, 0)?, submitted + 1);
+    Ok(())
+}
+
+/// Read typed records without unsafe code, then attach the same object again.
+fn rust_events() -> Result<()> {
+    let bytes = fs::read("/paired.o")?;
+    let mut plan = Image::parse(&bytes)?.bind(&owner()?)?;
+    plan.map_max_entries("EVENTS", 4096)?;
+    let mut object = plan.load()?;
+    assert!(object.events::<u64>("STARTS").is_err());
+    let mut events = object.events::<u64>("EVENTS")?;
+    assert!(object.events::<u64>("EVENTS").is_err());
+    assert!(!events.wait(Duration::ZERO)?);
+    for _ in 0..2 {
+        let enter = TRACE.install(&mut object, "enter")?;
+        let leave = Hook::TracePoint {
+            category: "syscalls",
+            event: "sys_exit_getpid",
+        }
+        .install(&mut object, "leave")?;
+
+        // The links keep both programs, which can now be verified again.
+        object.unload();
+
+        // Three times the records that fit. Each read makes room for one.
+        for _ in 0..768 {
+            trigger();
+            assert!(events.wait(Duration::from_secs(1))?);
+            assert!(events.read()?.is_some_and(|nanos| nanos > 0));
+        }
+        drop((enter, leave));
+        trigger();
+        assert!(events.read()?.is_none());
+        assert!(!events.wait(Duration::ZERO)?);
+    }
+    let counts: PerCpuCounters = take(&mut object, "COUNTS")?;
+    assert_eq!(counter(&counts, 0)?, 2 * 768);
+    assert_eq!(counter(&counts, 1)?, 0);
+
+    // Another process can open a pinned ring, so it needs unsafe code.
+    let path = Path::new("/sys/fs/bpf/events");
+    plan.map_pin_path("EVENTS", path)?;
+    for _ in 0..2 {
+        let mut object = plan.load()?;
+        assert!(object.events::<u64>("EVENTS").is_err());
+        assert!(object.map("EVENTS").is_some());
+    }
+    fs::remove_file(path)?;
     Ok(())
 }
 

@@ -57,11 +57,186 @@ fn runtime_paths_allow_aliases_but_cannot_introduce_statements() {
     ));
 }
 
+#[test]
+fn an_observer_sets_every_global_and_only_asks_for_missing_targets() {
+    let bytes = fixture(1, 0, false, 1);
+    let image = Image::parse(&bytes).unwrap();
+    let code = Generator::new("rsl::ebpf")
+        .unwrap()
+        .observer(&image)
+        .unwrap();
+    assert!(code.contains("pub struct Config {\n    /// Global \"SAMPLE\". The program's own value is 0.\n    pub sample: u64,"));
+    assert!(code.contains("self::globals::set_sample(&mut globals, config.sample)"));
+    assert!(code.contains("pub config: ::rsl::ebpf::loader::Array<8>"));
+
+    // The fixture's section is tp/test/event.
+    assert!(code.contains("TracePoint { category: \"test\", event: \"event\" }"));
+    assert!(code.contains("pub fn attach(&mut self)"));
+    assert!(!code.contains("Targets"));
+    assert!(!code.contains("rsl_ebpf"));
+
+    let code = observe("usdt", &["type", "32-bit"]).unwrap();
+    assert!(code.contains("pub fn prepare()"));
+    assert!(!code.contains("Config"));
+    assert!(code.contains("pub type_: &'a ::rsl_ebpf::program::Usdt<'a>"));
+    assert!(code.contains("pub _32_bit: ::std::vec::Vec<::rsl_ebpf::program::Link>"));
+}
+
+#[test]
+fn the_default_configuration_is_the_one_in_the_object() {
+    let mut file = Object::new(BinaryFormat::Elf, Architecture::Bpf, Endianness::default());
+    section(&mut file, "license", SectionKind::ReadOnlyData, b"GPL\0");
+    let bytes = [
+        &7u32.to_ne_bytes()[..],
+        &100u32.to_ne_bytes(),
+        &(3u64 << 40).to_ne_bytes(),
+    ]
+    .concat();
+    let data = section(&mut file, ".rodata", SectionKind::ReadOnlyData, &bytes);
+    for (name, at, size) in [("LIMIT", 4, 4), ("OWNER", 8, 8)] {
+        symbol(&mut file, data, name, SymbolKind::Data, at, size);
+    }
+    let bytes = file.write().unwrap();
+    let code = Generator::default()
+        .observer(&Image::parse(&bytes).unwrap())
+        .unwrap();
+    assert!(code.contains("limit: 100,"));
+    assert!(code.contains("owner: 3298534883328,"));
+}
+
+#[test]
+fn each_family_is_verified_and_attached_with_its_own_hook() {
+    for (section, hook) in [
+        (
+            "tracepoint/a/b",
+            "TracePoint { category: \"a\", event: \"b\" }",
+        ),
+        ("raw_tp/f", "RawTracePoint(\"f\")"),
+        ("tp_btf/f", "BtfTracePoint(\"f\", targets.btf)"),
+        ("fentry/f", "FEntry(\"f\", targets.btf)"),
+        ("fexit/f", "FExit(\"f\", targets.btf)"),
+        ("kprobe/f", "KProbe(\"f\")"),
+        ("kretprobe/f", "KRetProbe(\"f\")"),
+        ("uprobe", "UProbe(targets.run)"),
+        ("uretprobe", "URetProbe(targets.run)"),
+        ("perf_event", "PerfEvent(targets.run)"),
+        ("xdp", "Xdp(targets.run.0, targets.run.1)"),
+        ("tcx/ingress", "TcxIngress(targets.run)"),
+        ("tcx/egress", "TcxEgress(targets.run)"),
+        ("cgroup_skb/ingress", "CgroupIngress(targets.run)"),
+        ("cgroup_skb/egress", "CgroupEgress(targets.run)"),
+    ] {
+        let code = observe(section, &["run"]).unwrap();
+        let hook = format!("::rsl_ebpf::program::Hook::{hook}");
+        assert!(
+            code.contains(&format!("{hook}.load(object.program_mut(\"run\")")),
+            "{section}"
+        );
+        assert!(
+            code.contains(&format!("run: {hook}.attach(object.program(\"run\")")),
+            "{section}"
+        );
+
+        // Without this a second attach reports a program as already loaded.
+        assert!(code.contains("self.object_.unload();"));
+    }
+
+    let code = observe("usdt", &["run"]).unwrap();
+    assert!(code.contains("Hook::Usdt(&targets.run.sites()[0]).load(object.program_mut(\"run\")"));
+    assert!(code.contains("run: targets.run.attach(object.program(\"run\")"));
+    let code = observe("socket", &["run"]).unwrap();
+    assert!(code.contains(".load_packet()?;"));
+    assert!(code.contains("UdpFilter(targets.run).attach(object.program(\"run\")"));
+}
+
+#[test]
+fn only_a_complete_kernel_target_in_the_section_is_used() {
+    for section in ["kprobe/do_nanosleep", "raw_tp/sys_enter", "tracepoint/a/b"] {
+        assert!(
+            !observe(section, &["run"]).unwrap().contains("Targets"),
+            "{section}"
+        );
+    }
+    for section in [
+        "kprobe",
+        "kprobe/do_nanosleep+0x4",
+        "tracepoint/sched",
+        "tracepoint/a/b/c",
+        "uprobe/main",
+        "tcx/ingress",
+        "xdp",
+    ] {
+        let code = observe(section, &["run"]).unwrap();
+        assert!(code.contains("targets: Targets"), "{section}");
+        assert!(code.contains("targets.run"), "{section}");
+    }
+
+    // The target is known but its type information belongs to the host.
+    let code = observe("fentry/do_nanosleep", &["run"]).unwrap();
+    assert!(code.contains("FEntry(\"do_nanosleep\", targets.btf)"));
+    assert!(!code.contains("pub run: &'a str"));
+    assert!(matches!(
+        observe("fentry/x", &["btf"]),
+        Err(Error::Collision(_))
+    ));
+}
+
+#[test]
+fn event_types_need_a_ring_and_a_plain_path() {
+    let bytes = fixture(1, 0, false, 1);
+    let image = Image::parse(&bytes).unwrap();
+    for ring in ["CONFIG", "ABSENT"] {
+        let generator = Generator::default().event(ring, "crate::Event").unwrap();
+        assert!(matches!(generator.observer(&image), Err(Error::Ring(name)) if name == ring));
+    }
+    for valid in [
+        "Event",
+        "crate::event::Event",
+        "self::Event",
+        "super::super::Event",
+        "u64",
+    ] {
+        assert!(Generator::default().event("A", valid).is_ok(), "{valid}");
+    }
+    for invalid in [
+        "",
+        "crate",
+        "super::crate::X",
+        "crate::super::X",
+        "a::self::X",
+        "::x::X",
+        "X<u8>",
+        "X; fn",
+    ] {
+        assert!(
+            matches!(
+                Generator::default().event("A", invalid),
+                Err(Error::Name(_))
+            ),
+            "{invalid:?}"
+        );
+    }
+    let twice = Generator::default()
+        .event("A", "X")
+        .unwrap()
+        .event("A", "Y");
+    assert!(matches!(twice, Err(Error::Collision(_))));
+}
+
+fn observe(section: &str, names: &[&str]) -> Result<String, Error> {
+    Generator::default().observer(&Image::parse(&programs(section, names))?)
+}
+
 fn generate(names: &[&str]) -> Result<String, Error> {
+    Generator::default().object(&Image::parse(&programs("usdt", names))?)
+}
+
+/// An object whose section holds one empty program per name.
+fn programs(name: &str, names: &[&str]) -> Vec<u8> {
     let mut file = Object::new(BinaryFormat::Elf, Architecture::Bpf, Endianness::default());
     section(&mut file, "license", SectionKind::ReadOnlyData, b"GPL\0");
     let instructions = instruction(0x95, 0, 0).repeat(names.len());
-    let text = section(&mut file, "usdt", SectionKind::Text, &instructions);
+    let text = section(&mut file, name, SectionKind::Text, &instructions);
     for (index, name) in names.iter().enumerate() {
         symbol(
             &mut file,
@@ -72,7 +247,7 @@ fn generate(names: &[&str]) -> Result<String, Error> {
             8,
         );
     }
-    Generator::default().object(&Image::parse(&file.write().unwrap())?)
+    file.write().unwrap()
 }
 
 #[test]
@@ -120,9 +295,18 @@ fn map_accessors_keep_exact_widths_and_avoid_large_stack_allocations() {
         );
     }
     let bytes = file.write().unwrap();
-    let code = Generator::default()
-        .object(&Image::parse(&bytes).unwrap())
+    let image = Image::parse(&bytes).unwrap();
+    let typed = Generator::default()
+        .event("events", "crate::Event")
         .unwrap();
+    let observer = typed.observer(&image).unwrap();
+    assert!(observer.contains("pub events: ::rsl_ebpf::loader::Events<crate::Event>,"));
+    assert!(observer.contains("events: object.events(\"events\")?,"));
+    assert!(observer.contains("pub large: ::rsl_ebpf::loader::MapData,"));
+
+    // A data-only object has nothing to attach.
+    assert!(!observer.contains("fn attach"));
+    let code = typed.object(&image).unwrap();
     for (name, _, ty) in declarations {
         let function = code
             .split_once(&format!("fn take_{name}"))

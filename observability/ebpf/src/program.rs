@@ -136,6 +136,11 @@ impl Program {
             .ok_or(ProgramError::Unloaded)
     }
 
+    /// Close the verified descriptor, if any.
+    pub(crate) fn release(&mut self) {
+        self.loaded = None;
+    }
+
     fn verify(&mut self, target: [u32; 3]) -> Result<(), ProgramError> {
         if self.loaded.is_some() {
             return Err(ProgramError::Loaded);

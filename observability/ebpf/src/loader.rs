@@ -30,8 +30,10 @@ use crate::maps::Capacity;
 use crate::program::{Program, Rejection};
 use crate::sys;
 
+mod events;
 mod maps;
 mod stacks;
+pub use events::{EventError, Events};
 pub use maps::{
     Array, HashMap, MapData, PerCpuCounters, ProgramTable, RingMap, Update, check_ring, counter,
     pinned_map, typed_pin,
@@ -62,6 +64,10 @@ pub enum Error {
         /// Kernel or layout error.
         source: io::Error,
     },
+
+    /// Generated bindings could not take a map from the loaded object.
+    #[error(transparent)]
+    Take(#[from] TakeError<'static>),
 }
 
 /// Object resources retained for every deferred verification. Keeping
@@ -86,6 +92,9 @@ pub struct Object {
 
     /// Entry point state indexed by the full ELF name.
     programs: BTreeMap<String, Program>,
+
+    /// Maps reachable through a path, so possibly by another process.
+    pinned: BTreeSet<String>,
 }
 
 impl Object {
@@ -128,6 +137,14 @@ impl Object {
     /// Borrow a program for independent verification or unloading.
     pub fn program_mut(&mut self, name: &str) -> Option<&mut Program> {
         self.programs.get_mut(name)
+    }
+
+    /// Release every verification handle. Attached links, pins and sockets
+    /// keep their programs running. Any program can then be loaded again.
+    pub fn unload(&mut self) {
+        for program in self.programs.values_mut() {
+            program.release();
+        }
     }
 }
 
@@ -261,7 +278,11 @@ impl Prepared<'_> {
                 )
             })
             .collect();
-        Ok(Object { maps, programs })
+        Ok(Object {
+            maps,
+            programs,
+            pinned: self.pins.keys().cloned().collect(),
+        })
     }
 }
 

@@ -2,14 +2,14 @@
 
 use std::error::Error;
 
-use rsl_ebpf::globals::Globals;
-use rsl_ebpf::image::Image;
 use rsl_ebpf::loader::counter;
 use rsl_ebpf::producer::ThreadFilter;
 
-pub mod observer {
+mod observer {
     include!(concat!(env!("OUT_DIR"), "/count.rs"));
 }
+use observer::{Config, Observer};
+
 const EXPECTED: u64 = 5;
 
 fn getpid() {
@@ -23,9 +23,7 @@ fn main() -> Result<(), Box<dyn Error>> {
 
     // Match the producer's pid_tgid() in the guest's initial PID namespace.
     let owner = ThreadFilter::key(std::process::id(), tid);
-    let mut globals = Globals::default();
-    observer::globals::set_owner(&mut globals, owner)?;
-    let plan = Image::parse(observer::OBJECT)?.bind(&globals)?;
+    let plan = Observer::prepare(&Config { owner })?;
 
     // A normal cargo run ends before the first BPF system call.
     if std::env::var("RSL_EBPF_GUEST").as_deref() != Ok("1") {
@@ -33,18 +31,17 @@ fn main() -> Result<(), Box<dyn Error>> {
         return Ok(());
     }
 
-    let mut app = plan.load()?;
-    let calls = observer::maps::take_calls(&mut app)?;
-    let link = observer::programs::install_count(&mut app, "syscalls", "sys_enter_getpid")?;
+    let mut app = Observer::load(&plan)?;
+    let links = app.attach()?;
     for _ in 0..EXPECTED {
         getpid();
     }
-    let observed = counter(&calls, 0)?;
-    drop(link);
+    let observed = counter(&app.calls, 0)?;
+    drop(links);
 
     // A call after detaching must leave the count unchanged.
     getpid();
-    let after = counter(&calls, 0)?;
+    let after = counter(&app.calls, 0)?;
     if observed != EXPECTED || after != observed {
         return Err(
             format!("expected {EXPECTED} calls, observed {observed} and then {after}").into(),

@@ -26,6 +26,18 @@ pub(super) fn global(
     )
 }
 
+/// Linux map type of a non-overwriting ring.
+pub(super) const RING: u32 = 27;
+
+/// Rust type of a global that the host can set.
+pub(super) fn scalar(size: u64) -> Option<&'static str> {
+    match size {
+        4 => Some("u32"),
+        8 => Some("u64"),
+        _ => None,
+    }
+}
+
 /// Keep stack-allocated values small. Explicit byte operations on a
 /// checked `MapData` remain available for larger or specialized layouts.
 fn adapter(layout: Layout) -> Option<String> {
@@ -35,9 +47,14 @@ fn adapter(layout: Layout) -> Option<String> {
         (3, 4, 4) => Some("ProgramTable".into()),
         (6, 4, 8) => Some("PerCpuCounters".into()),
         (7, 4, _) => Some("StackTraces".into()),
-        (27, 0, 0) => Some("RingMap".into()),
+        (RING, 0, 0) => Some("RingMap".into()),
         _ => None,
     }
+}
+
+/// Type of a map's handle in the runtime's `loader` module.
+pub(super) fn handle(layout: Layout) -> String {
+    adapter(layout).unwrap_or_else(|| "MapData".into())
 }
 
 pub(super) fn map(

@@ -155,7 +155,8 @@ fn raw() {
             build = app / "build.rs"
             build.write_text(build.read_text().replace("rsl_ebpf", "kit")
                              .replace("std::io::Result<()>", "Result<(), Box<dyn std::error::Error>>")
-                             .replace("Generator::default()", 'Generator::new("kit")?')
+                             .replace("Generator::default()",
+                                      'Generator::new("kit")?.event("EVENTS", "crate::Event")?')
                              .replace("    Ok(())", """
     let btf = kit::btf::Btf::parse(include_bytes!("reference.btf"))?;
     let code = kit::bindings::Generator::new("kit")?.fields(&btf, "task", &["pid"])?;
@@ -163,6 +164,7 @@ fn raw() {
     Ok(())"""))
             host = app / "src/main.rs"
             check = """
+    let _ = Observer::prepare(&Config { owner, ..Config::default() })?;
     let before = Fields::resolve(&kit::btf::Btf::parse(include_bytes!("../reference.btf"))?)?;
     let after = Fields::resolve(&kit::btf::Btf::parse(include_bytes!("../moved.btf"))?)?;
     let sample = [(-7i32).to_le_bytes(), 42i32.to_le_bytes()].concat();
@@ -170,19 +172,71 @@ fn raw() {
     assert_eq!(after.field_pid.read(&sample)?, 42);
     assert!(Fields::resolve(&kit::btf::Btf::parse(include_bytes!("../changed.btf"))?).is_err());
     let _ = (observer::maps::take_data, observer::maps::take_events, observer::maps::take_stacks);
+    let _ = (attach, observer::globals::set_owner, observer::maps::take_calls);
 """
             check += "".join(f"    let _ = observer::programs::install_observe_{kind};\n"
                              for kind in families)
             source = (host.read_text().replace("rsl_ebpf", "kit")
                       .replace("    // A normal cargo", check + "    // A normal cargo")
-                      + '\ninclude!(concat!(env!("OUT_DIR"), "/fields.rs"));\n')
+                      .replace("use observer::", "extern crate kit as rsl_ebpf;\nuse observer::")
+                      # Only the entries without a target in the producer ask
+                      # for one. Every other argument would be a missing field.
+                      .replace("    let links = app.attach()?;", """
+    let vmlinux = std::fs::read("/sys/kernel/btf/vmlinux")?;
+    let btf = kit::btf::Btf::parse(&vmlinux)?;
+    let links = attach(&mut app, &btf)?;""")
+                      + '\ninclude!(concat!(env!("OUT_DIR"), "/fields.rs"));\n' + """
+#[derive(Clone, Copy, kit::Plain)]
+#[repr(C)]
+pub struct Event {
+    thread: u64,
+    nanos: u64,
+}
+
+fn attach(app: &mut Observer, btf: &kit::btf::Btf<'_>) -> Result<observer::Links, Box<dyn Error>> {
+    let _: &mut kit::loader::Events<Event> = &mut app.events;
+    let _: &kit::loader::HashMap<4, 8> = &app.data;
+    let index = std::num::NonZeroU32::MIN;
+    let file = kit::program::ProbeFile::current()?;
+    let function = file.function("main")?;
+    let sites = file.usdt("provider", "event")?;
+    let group = std::fs::File::open("/sys/fs/cgroup")?;
+    let group = std::os::fd::AsFd::as_fd(&group);
+    let links = app.attach(observer::Targets {
+        observe_raw_tp: "sys_enter",
+        observe_tp_btf: "sys_enter",
+        observe_kprobe: "do_nanosleep",
+        observe_kretprobe: "do_nanosleep",
+        observe_fentry: "do_nanosleep",
+        observe_fexit: "do_nanosleep",
+        observe_uprobe: &function,
+        observe_uretprobe: &function,
+        observe_usdt: &sites,
+        observe_perf_event: kit::program::Sampling::frequency(kit::program::Counter::CpuClock, 99)?,
+        observe_socket: ([127, 0, 0, 1], 0).into(),
+        observe_xdp: (index, kit::program::XdpMode::Generic),
+        observe_tcx_ingress: index,
+        observe_tcx_egress: index,
+        observe_cgroup_ingress: group,
+        observe_cgroup_egress: group,
+        btf,
+    })?;
+    let _: (&kit::program::Link, &Vec<kit::program::Link>, &std::net::UdpSocket) =
+        (&links.raw, &links.observe_usdt, &links.observe_socket);
+    Ok(links)
+}
+""")
             host.write_text(source)
             subprocess.run(["cargo", "run", "--offline"], cwd=app, check=True, env=env)
 
             # Wrong widths and renamed maps fail at the caller before loading.
-            for wrong, diagnostic in ((source.replace("globals, owner)?", "globals, 1u32)?"),
+            for wrong, diagnostic in ((source.replace("Config { owner }", "Config { owner: 1u32 }"),
                                        "mismatched types"),
-                                      (source.replace("take_calls(", "take_callz("), "take_callz")):
+                                      (source.replace("Config { owner }", "Config {}"),
+                                       "missing field `owner`"),
+                                      (source.replace("app.calls", "app.callz"), "callz"),
+                                      (source.replace("        observe_kprobe: \"do_nanosleep\",\n", ""),
+                                       "missing field `observe_kprobe`")):
                 host.write_text(wrong)
                 result = subprocess.run(["cargo", "check", "--offline", "--locked"], cwd=app, env=env,
                                         stderr=subprocess.PIPE, text=True)

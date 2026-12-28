@@ -2,7 +2,7 @@
 
 Rename the counter in [your first observer](first-program.md) from
 `CALLS` to `REQUESTS`. Fix both uses in the producer and run `cargo check`
-in the host. Rust points to `take_calls`. Change it to `take_requests`.
+in the host. Rust points to `app.calls`. Change it to `app.requests`.
 The host now compiles against the new object. That feedback loop is
 the main reason to generate bindings.
 
@@ -15,21 +15,90 @@ build script and host can run on three different architectures.
 
 The [starter's build script](../starter/build.rs) compiles `count` and
 writes `count.rs` beside it. The [host](../starter/main.rs) includes the
-file in `pub mod observer`. Keep each object in its own module. Rebuild
+file in `mod observer`. Keep each object in its own module. Rebuild
 from the producer when a declaration changes. Leave Cargo's output alone.
 
-| Producer declaration | Host call | Rust checks |
-|---|---|---|
-| `#[global] static OWNER: ThreadFilter` | `observer::globals::set_owner(&mut globals, key)?` | The key has type `u64`. Passing a `u32` fails to compile. |
-| `#[map] static CALLS: Counters` | `observer::maps::take_calls(&mut app)?` | The returned handle has type `PerCpuCounters`. |
-| `#[tracepoint(…)] fn count()` | `observer::programs::install_count(&mut app, "syscalls", "sys_enter_getpid")?` | This family takes a category and an event. A function probe takes a site or symbol instead. |
+One generated type, `Observer`, covers the whole object:
 
-The module also exports `OBJECT`, the matching bytes. Call `Image::parse`
-and `bind` or [`bind_for`](objects.md#apply-co-re-to-an-existing-object)
-before loading. Those steps remain explicit so you can inspect the
-plan, adjust capacity and configure reuse. Keep the returned link alive
-throughout observation. A USDT group returns one link per site. A
+```text
+let plan = Observer::prepare(&Config { owner })?;  // offline
+let mut app = Observer::load(&plan)?;              // creates the maps
+let links = app.attach()?;                         // starts counting
+let calls = counter(&app.calls, 0)?;
+drop(links);                                       // stops counting
+```
+
+| Producer declaration | In the host | Rust checks |
+|---|---|---|
+| `#[global] static OWNER: ThreadFilter` | `Config { owner }` | Naming every global is the default. `..Config::default()` keeps the producer's values for the rest. `owner` has type `u64`, so a `u32` fails to compile. |
+| `#[map] static CALLS: Counters` | `app.calls` | The field has type `PerCpuCounters`. |
+| `#[tracepoint("syscalls/sys_enter_getpid")] fn count()` | `app.attach()?` returns `Links { count }` | The producer already names the event, so the host does not repeat it. |
+| `#[kprobe] fn connect()` | `app.attach(Targets { connect: "tcp_v4_connect" })?` | Without a string, the host has to choose. A missing choice fails to compile. |
+
+`attach` verifies every program before it attaches the first one. If any
+step fails, nothing stays attached. Keep `Links` alive throughout
+observation. Move a single link out to detach one program on its own.
+After dropping them all, call `attach` again to resume with the same maps.
+A call while the first `Links` is alive adds a second set, and most programs
+then handle each event twice.
+
+`Targets` lists only what the host has to supply. Application probes, USDT
+sites, sampling rates, interfaces, cgroups and socket addresses always
+belong to the host. If a program needs kernel types, `Targets` also asks
+for the running kernel's `btf`. A USDT group returns one link per site. A
 socket filter returns a fresh bound UDP socket that owns the attachment.
+
+## Read events as values
+
+Suppose the producer declares `#[map] static EVENTS: Ring<Latency>`. An ELF
+map records no event type, so name it once in the build script. Both
+packages include the file which defines the struct.
+
+```text
+// build.rs
+let bindings = Generator::default().event("EVENTS", "crate::Latency")?;
+rsl_ebpf::build::bindings(object, &bindings)?;
+
+// src/main.rs
+while app.events.wait(Duration::from_secs(1))? {
+    while let Some(latency) = app.events.read()? {
+        println!("{} ns", latency.nanos);
+    }
+}
+```
+
+This loop ends after a quiet second. `wait` also returns `false` for a
+signal, so check your own stop flag there. `read` returns a copy and
+acknowledges it on the next call. A record of another size is an error,
+and the call after that continues with the next record.
+
+Generation cannot tell whether `crate::Latency` is the type that the
+program sends. Include the same file on both sides. To store records
+durably before acknowledging them, use the
+[borrowing reader](../README.md#read-and-recover) instead.
+
+## Take single steps
+
+The generated module also exports the pieces that `Observer` uses. Use them
+to attach only some programs, change a map's capacity or reuse a pin.
+
+| Piece | Purpose |
+|---|---|
+| `OBJECT` | The matching bytes for `Image::parse` |
+| `globals::set_owner(&mut globals, key)?` | One checked override |
+| `maps::take_calls(&mut object)?` | One typed handle, taken from a `loader::Object` |
+| `programs::install_count(&mut object, "syscalls", "sys_enter_getpid")?` | Verify and attach one program to a target you name |
+
+`Observer::prepare` returns the ordinary `image::Prepared`, so you can
+inspect the plan, set capacities or pin paths and then call
+`Observer::load`. An object with [CO-RE records](objects.md#apply-co-re-to-an-existing-object)
+needs `prepare_for` and the target kernel's BTF. A ring loaded with a pin
+path can have another reader. It has no `Events`, so leave out `.event(…)`.
+If `load` fails after creating a pin, that pin remains.
+
+Programs reached by a tail call need a filled `ProgramTable` and no hook
+of their own. `Observer` attaches every program, so load such an object
+with `Image` and [`loader::Object`](../DESIGN.md) instead.
 
 **Where checks happen.** The compiler catches stale names, wrong argument
 types and attempts to use a method from another context. The generator
@@ -68,9 +137,10 @@ fn count() {
 Write `object!` once per object with the license that applies. It also
 supplies the panic handler that a `no_std` program needs.
 
-The target string is a note for the reader and for other loaders. It
-becomes part of the ELF section name. The host still names the target
-when it attaches. Leave the string out when the host decides at runtime.
+The target string becomes part of the ELF section name. `Observer::attach`
+uses it. Leave it out when the host decides at runtime, and `Targets` gets
+a field for it. A string that is more than a plain name, such as
+`"vfs_read+0x4"`, is also left to the host.
 
 | Attribute | Try this |
 |---|---|
@@ -100,7 +170,8 @@ Keys, values and events must be `Plain`. Integers and arrays of them
 already are. Put `#[derive(Clone, Copy, Plain)]` and `#[repr(C)]` on your own
 struct. The derive rejects padding, references and types with invalid bit
 patterns, such as `bool`. Keep the struct in a file that both packages
-include. The host decodes a record with the trait's `decode`.
+include. [`Events`](#read-events-as-values) decodes records for you. For
+bytes from elsewhere use the trait's `decode`.
 
 ```rust
 use rsl_ebpf::Plain;
@@ -144,6 +215,8 @@ Use `Generator::default()` for `rsl_ebpf`. The example selects the
 runtime. If Cargo renames your runtime dependency to `kit`, pass `"kit"`.
 Do not include a leading `::`. An invalid path is rejected.
 
+- `Generator::observer` returns `Observer` as a second string. Put it in
+  the same module, with the object's bytes in a constant `OBJECT`.
 - Only unique exported four- and eight-byte read-only values get
   setters. The arguments carry unsigned bits of the declared width.
   For hand-written exports, ensure the producer accepts the chosen
@@ -205,7 +278,7 @@ uv run --no-project python observability/ebpf/test_starter.py
 ```
 
 The [external test](../test_starter.py) builds and links the starter,
-renames a dependency, compiles every family, moves a field between
+renames a dependency, compiles a host for every family, moves a field between
 synthetic layouts and checks that common mistakes fail to compile. These
 include a context of the wrong family and an event with padding. See the [build-time measurements](../benches/README.md#generating-rust-bindings).
 For verification and actual attachment, run the [live counter](first-program.md#run-the-live-test).

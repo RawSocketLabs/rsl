@@ -29,7 +29,7 @@ Read this as the path of one call. The names in code refer to the
 | Entry, subprogram | An entry can be installed at a hook. A subprogram is code called by another BPF function. The linker includes each reachable function once per entry. |
 | Relocation | A request to fill in a reference after compilation. For example, a reference to `CALLS` needs the descriptor Linux assigns to the map. |
 | BTF | BPF Type Format metadata. The object's types describe the producer. The kernel's types describe that kernel. Type IDs are local to one source. |
-| Binding, skeleton | A binding connects a name or layout to a Rust operation. A skeleton groups generated operations for an object. RSL [generates source](bindings.md) for globals, maps and program installers. The app chooses the targets and owns the links. |
+| Binding, skeleton | A binding connects a name or layout to a Rust operation. A skeleton groups generated operations for an object. RSL [generates an `Observer`](bindings.md) with the globals, maps and programs of an object. The app supplies any target the program does not name, and owns the links. |
 | CO-RE | Compile Once – Run Everywhere. A compiler records layout or type queries. [`Image::bind_for`](objects.md#apply-co-re-to-an-existing-object) resolves them against target BTF and patches the linked instructions. |
 | ABI | The binary contract between two participants. A counter's key width, value width, index and meaning are all part of the agreement. |
 | Global, override | A data symbol in the object and an application-supplied value bound before loading. `OWNER` is an eight-byte read-only global. |

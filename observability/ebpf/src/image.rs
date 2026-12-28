@@ -327,6 +327,58 @@ impl<'data> Image<'data> {
         Ok(declarations::read(&self.elf, self.btf()?.as_ref())?.inventory)
     }
 
+    /// The producer's own value of a global with four or eight bytes.
+    #[cfg(feature = "bindings")]
+    pub(crate) fn initial(&self, global: Global<'_>) -> Result<u64, Error> {
+        let invalid = || Error::Invalid("global location");
+        let data = self
+            .elf
+            .section_by_name(global.section)
+            .ok_or_else(invalid)?
+            .data()?;
+        let bytes = usize::try_from(global.offset)
+            .ok()
+            .and_then(|start| data.get(start..))
+            .ok_or_else(invalid)?;
+        let little = self.elf.is_little_endian();
+        if global.size == 4 {
+            let word = *bytes.first_chunk().ok_or_else(invalid)?;
+            let read = if little {
+                u32::from_le_bytes
+            } else {
+                u32::from_be_bytes
+            };
+            Ok(read(word).into())
+        } else {
+            let word = *bytes.first_chunk().ok_or_else(invalid)?;
+            let read = if little {
+                u64::from_le_bytes
+            } else {
+                u64::from_be_bytes
+            };
+            Ok(read(word))
+        }
+    }
+
+    /// Targets named in the sections of entry points, by entry point.
+    #[cfg(feature = "bindings")]
+    pub(crate) fn targets(&self) -> Result<BTreeMap<&'data str, &'data str>, Error> {
+        let mut targets = BTreeMap::new();
+        for symbol in self.elf.symbols() {
+            let Some(index) = symbol
+                .section_index()
+                .filter(|_| symbol.kind() == SymbolKind::Text && symbol.is_global())
+            else {
+                continue;
+            };
+            let section = self.elf.section_by_index(index)?.name()?;
+            if let Some(target) = declarations::target(section) {
+                targets.insert(symbol.name()?, target);
+            }
+        }
+        Ok(targets)
+    }
+
     /// Apply overrides to private data images and link each entry with its
     /// reachable subprograms. This operation does no I/O.
     ///

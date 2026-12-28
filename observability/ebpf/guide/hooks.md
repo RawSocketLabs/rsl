@@ -61,8 +61,9 @@ fn install(app: &mut Object) -> Result<Link, ProgramError> {
 ```
 
 The section establishes the family. `"event"` selects an exported function
-in the object. The two strings in `Hook` choose the kernel event. RSL
-does not use the section suffix as an automatic target. The smaller
+in the object. The two strings in `Hook` choose the kernel event. `Hook`
+ignores a target in the section name, unlike the generated
+[`Observer::attach`](bindings.md#what-the-build-produces). The smaller
 [starter](first-program.md) exports `"count"` for the same event.
 
 Return the `Link` to the owner of the observation. A temporary dropped
