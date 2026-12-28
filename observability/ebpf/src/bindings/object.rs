@@ -33,6 +33,9 @@ pub(super) const RING: u32 = 27;
 /// Linux map type of a ring that the host writes.
 pub(super) const USER_RING: u32 = 31;
 
+/// Linux map type of an arena.
+pub(super) const ARENA: u32 = 33;
+
 /// Rust type of a global that the host can set.
 pub(super) fn scalar(size: u64) -> Option<&'static str> {
     match size {

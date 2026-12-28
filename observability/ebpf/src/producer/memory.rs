@@ -3,7 +3,7 @@
 use core::fmt;
 use core::marker::PhantomData;
 
-use crate::Plain;
+use crate::{ArenaPtr, Plain};
 
 macro_rules! pointers {
     ($($(#[$doc:meta])* $name:ident)*) => {$(
@@ -88,11 +88,14 @@ mod sealed {
 }
 
 /// A type that an entry function can take as a parameter: an integer up to
-/// 64 bits, a `bool`, a [`UserPtr`] or a [`KernelPtr`].
+/// 64 bits, a `bool`, a [`UserPtr`], a [`KernelPtr`] or an [`ArenaPtr`].
+///
+/// Linux gives an [`ArenaPtr`] only to a function of a structure, such as
+/// `set_cmask` of `sched_ext_ops_cid`, and that function has to use an arena.
 #[diagnostic::on_unimplemented(
     message = "`{Self}` cannot be a parameter of this entry function",
     label = "not the type of an event argument",
-    note = "use an integer, `bool`, `UserPtr<T>` or `KernelPtr<T>` for each argument of the event",
+    note = "use an integer, `bool`, `UserPtr<T>`, `KernelPtr<T>` or `ArenaPtr<T>` for each argument of the event",
     note = "a context of the same family can only come first, with its type spelled `Context<…>`"
 )]
 pub trait Argument: sealed::Sealed {
@@ -144,6 +147,27 @@ macro_rules! addresses {
 }
 
 addresses!(UserPtr KernelPtr);
+
+impl<T> sealed::Sealed for ArenaPtr<T> {}
+impl<T> Argument for ArenaPtr<T> {
+    // Linux passes only the low half of the address. This instruction adds
+    // the half that all programs and processes share, and keeps a null.
+    #[cfg_attr(not(target_arch = "bpf"), allow(unused_mut))]
+    #[inline]
+    fn from_slot(mut slot: u64) -> Self {
+        // SAFETY: The instruction changes only this register, and does not
+        // use memory.
+        #[cfg(target_arch = "bpf")]
+        unsafe {
+            core::arch::asm!(
+                "{slot} = addr_space_cast({slot}, 1, 0)",
+                slot = inout(reg) slot,
+                options(nostack, nomem, preserves_flags),
+            );
+        }
+        Self::from_address(slot)
+    }
+}
 
 /// Read one parameter of an entry function, for the attribute macros.
 ///

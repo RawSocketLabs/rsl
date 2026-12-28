@@ -163,7 +163,8 @@ impl Generator {
     /// start it with `crate`. The type has to implement `Plain`. Usually
     /// host and kernel program share its source file. Use `[u8]` for a ring
     /// with records of different sizes. For a `UserRing` the field is a
-    /// `loader::Sender`.
+    /// `loader::Sender`. For an `Arena` name the type at its start, and the
+    /// field is a `loader::Arena`.
     ///
     /// # Errors
     ///
@@ -252,6 +253,10 @@ impl Generator {
                 Some(event) if map.layout.kind == object::USER_RING => (
                     format!("{rt}::loader::Sender<{event}>"),
                     format!("object.sender({raw:?})?"),
+                ),
+                Some(root) if map.layout.kind == object::ARENA => (
+                    format!("{rt}::loader::Arena<{root}>"),
+                    format!("{rt}::loader::take(&mut object, {raw:?})?"),
                 ),
                 Some(_) if map.layout.kind != object::RING => {
                     return Err(Error::Ring(raw.clone()));

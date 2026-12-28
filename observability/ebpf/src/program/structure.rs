@@ -246,7 +246,7 @@ impl Program {
     fn prepare(&mut self, target: Target) -> Result<bool, ProgramError> {
         match &self.loaded {
             Some((_, known)) if *known == target => Ok(false),
-            Some(_) => Err(ProgramError::Mismatch),
+            Some(_) => Err(ProgramError::Shared(self.name.clone())),
             None => self.verify(target).map(|()| true),
         }
     }

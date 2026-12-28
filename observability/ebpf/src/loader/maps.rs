@@ -17,6 +17,8 @@ use crate::maps::{Layout, Mismatch, Spec};
 use crate::program::ProgramFd;
 use crate::sys::{self, invalid, types};
 
+use super::arena;
+
 mod descriptors;
 mod percpu;
 mod queues;
@@ -51,6 +53,9 @@ struct Handle {
 
     /// Whether the values have memory of a process in them, once known.
     shares: OnceLock<bool>,
+
+    /// What an arena needs until someone opens it.
+    arena: arena::State,
 }
 
 /// Give a typed handle a method that returns its map.
@@ -88,6 +93,11 @@ impl MapData {
     /// Reserve this map for one set of events. Returns false if it has one.
     pub(super) fn claim(&self) -> bool {
         !self.0.filled.swap(true, Ordering::AcqRel)
+    }
+
+    /// What this descriptor knows if it is an arena.
+    pub(super) fn arena(&self) -> &arena::State {
+        &self.0.arena
     }
 
     /// Allow another set of events.
@@ -138,6 +148,7 @@ impl MapData {
             },
             filled: AtomicBool::new(false),
             shares: OnceLock::new(),
+            arena: arena::State::default(),
         })))
     }
 

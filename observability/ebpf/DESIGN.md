@@ -273,6 +273,7 @@ does not preserve the access restriction of its creator's descriptor.
 | Program array | `ProgramTable::set` takes a verified program descriptor. `program_id` reads a kernel ID and `clear` removes a target. |
 | Ring buffer | `RingMap` rejects overwrite mode. `reader` requires exclusive ownership of consumption across all handles and pins. |
 | User ring | `Object::sender` gives its only writer. `UserRingMap::writer` requires that nothing else writes, across all handles and pins. |
+| Arena | `Arena<T>` is the only view of this process. It copies values and never lends them, and checks each `ArenaPtr`. The loader chooses the address, which is the same in every process, and gives the `T` at the start memory before programs run. |
 | Stack trace | `StackTraces` checks key and value sizes, read access and the build-ID flag. `read` returns borrowed frames in a caller-provided buffer. Enumerate with `next_id` and delete only after draining. |
 
 A missing key yields `io::ErrorKind::NotFound`. For a stable hash, pass
@@ -356,6 +357,12 @@ invalid bit patterns, which would make decoding unsound.
   committed. The host writes the payload and its length first and then moves the
   producer position with release ordering. One writer therefore never needs the
   busy bit which libbpf's writers use.
+- `Arena` keeps its `T` 64 KiB above a multiple of 4 GiB. A program sees only
+  the low half of an address, so it finds the `T` with a constant and zero is
+  never a valid pointer. The declaration has the size of the `T` where Linux
+  expects the address, and the loader replaces it. Pointers are integers in
+  Rust, because LLVM's address spaces have no counterpart there. `slot` tells the
+  verifier about the arena with one instruction.
 - `Counters::increment` uses a wrapping per-CPU load and store. Use it on
   non-reentrant paths. Nested writers can lose increments. Keep producer,
   ring and application drop counts separate.

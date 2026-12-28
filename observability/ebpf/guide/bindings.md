@@ -268,6 +268,7 @@ license of a program which ones it can call.
 | `#[map]` with `HashMap<K, V>` | State kept between events |
 | `#[map]` with `Ring<T>` | One type of event, sent to the host |
 | `#[map]` with `UserRing<T>` | Records that the host sends [to a program](maps.md#send-records-to-a-program) |
+| `#[map]` with `Arena<T>` | Lists and tables in [memory that the host shares](maps.md#share-memory-with-pointers). Name `T` with `.event("HEAP", "crate::Root")` |
 | `#[map]` with `StackTrace<DEPTH>` | Call chains |
 | `#[map]` with any [other kind of map](maps.md#find-the-right-map) | Arrays, queues, storage on a socket or thread, redirects and more |
 | `#[global]` with `Global<u32>`, `Global<u64>` or `ThreadFilter` | A value which the host sets before loading |

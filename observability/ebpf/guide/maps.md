@@ -36,6 +36,7 @@ type that the generated `Observer` or `take` gives the host. The
 | A value for each CPU, without contention | `PerCpuArray<V>`, `PerCpuHashMap<K, V>`, `LruPerCpuHashMap<K, V>` | `PerCpuArray<V>`, `PerCpuHashMap<K, V>` |
 | The longest matching network prefix | `PrefixMap<N, V>` | `HashMap<Prefix<N>, V>` |
 | A value on a socket, inode, thread or cgroup, freed with it | `SocketStorage<T>`, `InodeStorage<T>`, `TaskStorage<T>`, `CgroupStorage<T>` | `Storage<T>` |
+| Lists, trees and tables of your own, in shared memory (Linux 6.9) | `Arena<T>` | `Arena<T>` |
 | A map chosen while the program runs | `ArrayOfMaps<M>`, `HashOfMaps<K, M>` | `Descriptors<K>` and `Object::inner_map` |
 
 **Pass data on**
@@ -333,6 +334,75 @@ update.fd()?.run(&mut [])?;
 - `Break` ends the call. The rest stays in the ring for the next one.
 - There is one writer on the host, and one `receive` at a time. A second one gets
   `-EBUSY`.
+
+## Share memory with pointers
+
+An `Arena` is memory without keys that programs and the host use at the same
+time. A `T` is at its start. The rest is yours to divide, and an `ArenaPtr`
+means the same place on both sides. So one side can build a list or a tree and
+the other can follow it, without a system call.
+
+```text
+#[derive(Clone, Copy, Plain)]
+#[repr(C)]
+struct Root { first: ArenaPtr<Node>, count: u64 }
+
+#[derive(Clone, Copy, Plain)]
+#[repr(C)]
+struct Node { next: ArenaPtr<Node>, value: u64 }
+
+#[map]
+static HEAP: Arena<Root> = Arena::new(1024); // pages
+
+fn push(value: u64) -> Option<()> {
+    let node = HEAP.allocate_pages(1)?;
+    let place = HEAP.slot(node)?.parts();
+    let first = HEAP.root().parts().first;
+    let before = first.get();
+    place.value.set(value);
+    place.next.set(before);
+    first.compare_exchange(before, node).ok().map(drop)
+}
+```
+
+```rust,no_run
+# use rsl_ebpf::{ArenaPtr, Plain};
+# #[derive(Clone, Copy, Plain)]
+# #[repr(C)]
+# struct Root { first: ArenaPtr<Node>, count: u64 }
+# #[derive(Clone, Copy, Plain)]
+# #[repr(C)]
+# struct Node { next: ArenaPtr<Node>, value: u64 }
+# #[cfg(feature = "loader")]
+# fn print(object: &mut rsl_ebpf::loader::Object) -> Result<(), Box<dyn std::error::Error>> {
+let heap: rsl_ebpf::loader::Arena<Root> = rsl_ebpf::loader::take(object, "HEAP")?;
+let mut at = heap.root().first;
+while let Some(node) = heap.get(at) {
+    println!("{}", node.value);
+    at = node.next;
+}
+# Ok(())
+# }
+```
+
+- Linux gives out whole pages. This example uses one for each node to stay
+  short. Take one page and step through it with `ArenaPtr::add` instead. The
+  [test programs](../examples/latency/kernel/src/bin/arenas.rs) do that, and
+  follow a list that the host has made.
+- An `ArenaPtr` is a number. `slot` and the host's `get` check it, so a wrong
+  one gives `None`, zeros or other data in the arena, never a crash of the
+  kernel. The host can crash itself, see `loader::Arena`.
+- Both sides change values at the same time. `swap`, `fetch_add` and
+  `compare_exchange` work in one step. Write a value first and then publish its
+  pointer with one of them.
+- To follow a list in a program, use `each(0..1000, …)` and stop at the first
+  `None`. The verifier refuses a loop without an end.
+- `free_pages` takes the memory away from everybody. What still points there
+  reads zeros, or what the next owner writes.
+- A program can use one arena. Only a `sleepable` or `syscall` program can
+  allocate before Linux 7.0.
+- Timers, locks and [lists of Linux](#keep-what-you-allocate) cannot be in an
+  arena.
 
 ## Read a counter
 

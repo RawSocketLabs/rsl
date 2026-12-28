@@ -4,11 +4,14 @@
 use core::marker::PhantomData;
 
 use crate::Plain;
+use crate::arena::LIMIT;
 use crate::fields::Fields;
 use crate::maps::{Prefix, record};
 
 #[cfg(any(target_arch = "bpf", doc))]
 pub(super) mod access;
+#[cfg(any(target_arch = "bpf", doc))]
+mod arena;
 #[cfg(any(target_arch = "bpf", doc))]
 mod buffers;
 #[cfg(any(target_arch = "bpf", doc))]
@@ -20,7 +23,7 @@ mod storage;
 #[cfg(any(target_arch = "bpf", doc))]
 mod tables;
 #[cfg(any(target_arch = "bpf", doc))]
-pub use access::{Slot, Split, Word};
+pub use access::{Slot, Split};
 #[cfg(any(target_arch = "bpf", doc))]
 pub use buffers::{Packet, Reserved};
 #[cfg(any(target_arch = "bpf", doc))]
@@ -430,6 +433,73 @@ impl<T: Event + ?Sized> UserRing<T> {
     }
 }
 
+/// Memory that programs share with each other and with the host, which reads
+/// and writes it without a system call. A `T` is at its start, the rest gets
+/// memory when a program asks for it. [`ArenaPtr`](crate::ArenaPtr) is a
+/// pointer to a place inside. Needs Linux 6.9.
+///
+/// ```ignore
+/// #[map]
+/// static HEAP: Arena<Root> = Arena::new(1024);
+///
+/// let node: ArenaPtr<Node> = HEAP.allocate_pages(1)?;
+/// let place = HEAP.slot(node)?.parts();
+/// place.value.set(7);
+/// HEAP.root().parts().first.set(node);
+/// ```
+///
+/// A program can use one arena. Linux allows it only where its compiler for
+/// BPF programs supports arenas, as on x86-64 and arm64.
+#[repr(transparent)]
+pub struct Arena<T>(Extended, PhantomData<fn() -> T>);
+
+/// `BPF_F_MMAPABLE`, which every arena needs.
+const MMAPABLE: u32 = 1 << 10;
+
+impl<T> Arena<T> {
+    /// Add Linux creation flags. Linux checks which ones an arena accepts.
+    ///
+    /// # Panics
+    ///
+    /// Panics, at compile time for a static, on two flags that this type
+    /// cannot work with. `BPF_F_SEGV_ON_FAULT` keeps the loader from giving
+    /// the root memory. `BPF_F_NO_USER_CONV` makes the pointers of programs
+    /// useless to the host.
+    #[must_use]
+    pub const fn with_flags(mut self, flags: u32) -> Self {
+        assert!(
+            flags & (1 << 17 | 1 << 18) == 0,
+            "an arena with a root cannot have BPF_F_SEGV_ON_FAULT or BPF_F_NO_USER_CONV"
+        );
+        self.0.plain.flags |= flags;
+        self
+    }
+}
+
+impl<T: Plain> Arena<T> {
+    /// Declare an arena of up to `pages` pages of the processor, 4096 bytes
+    /// each on x86-64. They take memory only once they are in use.
+    ///
+    /// # Panics
+    ///
+    /// The value at the start must have a nonzero size and fit, and must not
+    /// have a timer or another part that belongs to Linux. The arena can have
+    /// 4 GiB less 64 KiB.
+    #[must_use]
+    pub const fn new(pages: u32) -> Self {
+        // Larger pages than these only leave more room.
+        const PAGE: u64 = 4096;
+
+        assert!(pages != 0 && pages as u64 * PAGE <= LIMIT);
+        let root = aligned::<T>();
+        assert!(root as u64 <= pages as u64 * PAGE);
+
+        // The loader replaces the size of the root by an address.
+        let plain = Declaration::new(33, 0, 0, pages, MMAPABLE);
+        Self(Extended::new(plain, root, 0), PhantomData)
+    }
+}
+
 macro_rules! tables {
     ($($(#[$doc:meta])* $name:ident = $kind:literal, $value:literal;)*) => {$(
         $(#[$doc])*
@@ -834,6 +904,7 @@ maps! {
     (T) BloomFilter<T>;
     (T: ?Sized) Ring<T>;
     (T: ?Sized) UserRing<T>;
+    (T) Arena<T>;
     () ProgramTable;
     () Cgroups;
     () DeviceMap;
@@ -938,8 +1009,21 @@ mod tests {
         let mark = record::MARK;
         let bloom = BloomFilter::<u64>::new(100, 3).with_flags(64);
         assert_eq!(words(&bloom), [30, 0, 8, 100, 64, mark, 3, 0, 0]);
+        let arena = Arena::<[u64; 3]>::new(5).with_flags(1 << 2);
+        assert_eq!(
+            words(&arena),
+            [33, 0, 0, 5, 1 << 2 | 1 << 10, mark, 24, 0, 0]
+        );
+        for flag in [1 << 17, 1 << 18] {
+            let flagged = || Arena::<u8>::new(1).with_flags(flag);
+            assert!(std::panic::catch_unwind(flagged).is_err());
+        }
         let storage = TaskStorage::<[u32; 3]>::new();
         assert_eq!(words(&storage), [29, 4, 12, 0, 1, mark, 0, 0, 1]);
+
+        assert!(std::panic::catch_unwind(|| Arena::<[u8; 4097]>::new(1)).is_err());
+        assert!(std::panic::catch_unwind(|| Arena::<u8>::new(1_048_561)).is_err());
+        assert_eq!(Arena::<u8>::new(1_048_560).0.extra, 1);
 
         let array = ArrayOfMaps::new(2, HashMap::<u32, u64>::new(4));
         assert_eq!(

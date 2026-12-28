@@ -34,12 +34,14 @@ use crate::producer::object;
 use crate::program::{Program, Rejection};
 use crate::sys;
 
+mod arena;
 mod events;
 mod maps;
 mod modules;
 mod perf;
 mod sender;
 mod stacks;
+pub use arena::Arena;
 pub use events::{EventError, Events};
 pub use maps::{
     Array, BloomFilter, CpuMap, Descriptors, DeviceMap, HashMap, MapData, PerCpuArray,
@@ -358,6 +360,9 @@ fn instantiate(
                     .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
                 let expected = expected_fields(plan, &declaration);
                 map.check_fields(&expected)?;
+                if let Some(root) = arena::placeless(layout.kind, declaration.extra) {
+                    arena::reuse(&map, root)?;
+                }
                 return Ok((map, false));
             }
             Err(error) if error.kind() == io::ErrorKind::NotFound => {}
@@ -370,7 +375,16 @@ fn instantiate(
         .map(|inner| inner_map(inner, btf))
         .transpose()?;
     let example = example.as_ref().map(AsFd::as_fd);
+    let room = arena::placeless(layout.kind, declaration.extra)
+        .map(|root| Ok::<_, io::Error>((arena::reserve(layout.max_entries)?, root)))
+        .transpose()?;
+    if let Some((room, _)) = &room {
+        declaration.extra = room.as_ptr() as u64;
+    }
     let map = MapData::from_fd(sys::create(name, &declaration, btf, example)?)?;
+    if let Some((room, root)) = room {
+        arena::open(&map, room, root)?;
+    }
     map.declared(follows(plan, &declaration));
     if let Some(value) = plan.initial_value(name) {
         map.update(&0u32.to_ne_bytes(), value, Update::Any)?;
@@ -436,7 +450,14 @@ impl Prepared<'_> {
         };
         let mut maps = BTreeMap::new();
         let mut pending = Vec::new();
-        for (name, &declaration) in &self.inventory().maps {
+
+        // A new arena must not take the address of a pinned one.
+        let (pinned, others): (Vec<_>, Vec<_>) = self
+            .inventory()
+            .maps
+            .iter()
+            .partition(|(name, _)| self.pins.contains_key(*name));
+        for (name, &declaration) in pinned.into_iter().chain(others) {
             let (map, new) = instantiate(self, name, declaration, btf.as_deref())
                 .map_err(|err| map_error(name, err))?;
             if let Some(path) = self.pins.get(name).filter(|_| new) {

@@ -77,6 +77,11 @@ pub enum ProgramError {
     #[error("the replaced function has another definition of {0}")]
     Resized(String),
 
+    /// Two structures use one function in different places. Linux verifies a
+    /// function for one member of one kind of structure.
+    #[error("{0} already serves another kind of structure or another member")]
+    Shared(String),
+
     /// An attachment option that this target does not have.
     #[error("the target does not take this option: {0}")]
     Choice(&'static str),

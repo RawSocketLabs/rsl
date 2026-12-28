@@ -55,8 +55,9 @@ pub enum Error {
     #[error("expected a whole integer or enum field at {0:?}")]
     Field(String),
 
-    /// An event type was given for a name that is not a ring in the object.
-    #[error("no ring named {0:?}")]
+    /// An event type was given for a name that is not a ring or an arena in
+    /// the object.
+    #[error("no ring or arena named {0:?}")]
     Ring(String),
 
     /// A `struct_ops` function that no structure in the object uses.

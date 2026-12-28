@@ -104,6 +104,7 @@ to [your first observer](first-program.md).
 | Timers, queued work and locks in maps | `uv run --no-project python observability/ebpf/guest.py --timers` |
 | Objects, lists, trees and pointers in maps | `uv run --no-project python observability/ebpf/guest.py --objects` |
 | Packets, events and files of any size, and encryption | `uv run --no-project python observability/ebpf/guest.py --dynptrs` |
+| Lists in memory that programs and the host share | `uv run --no-project python observability/ebpf/guest.py --arenas` |
 | Driver-mode XDP | [Run the TAP test](packets.md#check-driver-mode) |
 | Event accounting | `uv run --no-project python observability/ebpf/guest.py --observer-only` |
 | Verifier, loading, pinning or restart behavior | [Full guest tests](../README.md#linux-integration-tests) |

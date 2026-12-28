@@ -45,7 +45,7 @@
     not(any(feature = "linux", feature = "elf", feature = "build")),
     no_std
 )]
-// For the one instruction in `producer/maps/access.rs`. BPF needs a nightly
+// For the instructions in `word.rs` and `producer`. BPF needs a nightly
 // compiler anyway, to build `core`.
 #![cfg_attr(target_arch = "bpf", feature(asm_experimental_arch))]
 #![deny(unsafe_op_in_unsafe_fn)]
@@ -60,10 +60,12 @@ pub use btf;
 #[cfg(feature = "btf")]
 pub mod layout;
 
+pub mod arena;
 #[cfg(feature = "bindings")]
 pub mod bindings;
 #[cfg(feature = "build")]
 pub mod build;
+pub use arena::ArenaPtr;
 pub mod counters;
 pub mod fields;
 pub use fields::{ResilientLock, SpinLock, TaskWork, Timer, Work};
@@ -89,6 +91,8 @@ mod structure;
 pub mod switch;
 mod text;
 pub use text::Text;
+mod word;
+pub use word::{Integer, Word};
 #[cfg(feature = "linux")]
 pub mod testing;
 

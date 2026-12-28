@@ -254,8 +254,8 @@ pub use context::finish;
 #[doc(hidden)]
 pub use declarations::{declare_global, declare_structure, license_bytes, terminated};
 pub use maps::{
-    Array, ArrayOfMaps, AttachedStorage, BloomFilter, CgroupStorage, Cgroups, Counters, CpuMap,
-    DeviceHash, DeviceMap, HashMap, HashOfMaps, InodeStorage, LruHashMap, LruPerCpuHashMap,
+    Arena, Array, ArrayOfMaps, AttachedStorage, BloomFilter, CgroupStorage, Cgroups, Counters,
+    CpuMap, DeviceHash, DeviceMap, HashMap, HashOfMaps, InodeStorage, LruHashMap, LruPerCpuHashMap,
     Otherwise, PerCpuArray, PerCpuAttachedStorage, PerCpuHashMap, PerfCounters, PerfEvents,
     PrefixMap, ProgramTable, Queue, ResizableHashMap, ReusePortSockets, Ring, SocketHash,
     SocketMap, SocketStorage, Stack, StackTrace, TaskStorage, UserRing, XdpSockets,

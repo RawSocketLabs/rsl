@@ -1,8 +1,6 @@
 //! Values in hash maps and arrays: copy them, change them in place, walk
 //! over all of them.
 
-#[cfg(target_arch = "bpf")]
-use core::arch::asm;
 use core::ffi::c_void;
 use core::ops::ControlFlow;
 use core::ptr::{NonNull, null_mut};
@@ -15,6 +13,7 @@ use crate::Plain;
 use crate::maps::{Prefix, Update};
 use crate::producer::helpers::status;
 use crate::producer::raw;
+use crate::{Integer, Word};
 
 /// Address of a map for a helper.
 #[inline(always)]
@@ -28,52 +27,6 @@ pub(in crate::producer) const fn map<T>(map: &'static T) -> *mut c_void {
 pub(in crate::producer) const fn input<T: Plain>(value: &T) -> *mut c_void {
     (&raw const *value).cast_mut().cast()
 }
-
-mod sealed {
-    pub trait Sealed: Sized {
-        /// Add in one step.
-        ///
-        /// # Safety
-        ///
-        /// The pointer must refer to an integer in a map.
-        unsafe fn add(pointer: *mut Self, amount: Self);
-    }
-}
-
-/// An integer for which every combination of bytes is a valid value, so a
-/// read that races with a writer still yields an integer.
-pub trait Word: Plain + sealed::Sealed {}
-
-macro_rules! words {
-    ($($ty:ident $width:literal)*) => {$(
-        impl sealed::Sealed for $ty {
-            #[inline(always)]
-            unsafe fn add(pointer: *mut Self, amount: Self) {
-                // The BPF target has no atomic types that change a value, so
-                // this names the instruction, which every kernel knows.
-                //
-                // SAFETY: The caller promises an integer of this width, and
-                // the kernel aligns those in a map. The instruction changes
-                // no register.
-                #[cfg(target_arch = "bpf")]
-                unsafe {
-                    asm!(
-                        concat!("lock *(", $width, " *)({pointer} + 0) += {amount}"),
-                        pointer = in(reg) pointer,
-                        amount = in(reg) amount as u64,
-                        options(nostack),
-                    );
-                }
-                #[cfg(not(target_arch = "bpf"))]
-                let _ = (pointer, amount);
-            }
-        }
-
-        impl Word for $ty {}
-    )*};
-}
-
-words!(u32 "u32" i32 "u32" u64 "u64" i64 "u64");
 
 /// The place of a value inside a map. It is valid until the program ends.
 ///
@@ -254,12 +207,60 @@ impl<V: Word> Slot<V> {
         unsafe { self.as_ptr().write_volatile(value) }
     }
 
+    /// Store a value and return the one before, in one step that no other CPU
+    /// can interrupt. Needs Linux 5.12.
+    ///
+    /// Whoever reads the new value with this function or with
+    /// [`Self::compare_exchange`] also sees everything that this program
+    /// wrote before.
+    #[inline(always)]
+    #[must_use = "use `set` if the value before does not matter"]
+    pub fn swap(self, value: V) -> V {
+        // SAFETY: The slot refers to an aligned value.
+        unsafe { V::swap(self.as_ptr(), value) }
+    }
+
+    /// Store a value if the place still has the expected one, in one step.
+    /// Needs Linux 5.12.
+    ///
+    /// ```ignore
+    /// // Put a node in front of a list in an arena.
+    /// let before = root.first.get();
+    /// place.next.set(before);
+    /// root.first.compare_exchange(before, node).is_ok()
+    /// ```
+    ///
+    /// # Errors
+    ///
+    /// Returns the value that is there instead. The place keeps it.
+    #[inline(always)]
+    pub fn compare_exchange(self, expected: V, value: V) -> Result<V, V> {
+        // SAFETY: As for `swap`.
+        let before = unsafe { V::exchange(self.as_ptr(), expected, value) };
+        if before == expected {
+            Ok(before)
+        } else {
+            Err(before)
+        }
+    }
+}
+
+impl<V: Integer> Slot<V> {
     /// Add in one step that no other CPU can interrupt. The result wraps
     /// around.
     #[inline(always)]
     pub fn add(self, amount: V) {
         // SAFETY: The slot refers to an integer in a map.
         unsafe { V::add(self.as_ptr(), amount) }
+    }
+
+    /// [`Self::add`] that returns the value before, for example to give out
+    /// numbers. Needs Linux 5.12.
+    #[inline(always)]
+    #[must_use = "use `add` if the value before does not matter"]
+    pub fn fetch_add(self, amount: V) -> V {
+        // SAFETY: As for `add`.
+        unsafe { V::fetch_add(self.as_ptr(), amount) }
     }
 }
 

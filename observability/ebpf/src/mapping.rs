@@ -2,6 +2,7 @@
 //! reference to memory another CPU may mutate. The ring or application
 //! protocol must establish when dereferencing an address is sound.
 
+use core::mem::ManuallyDrop;
 use core::ops::Range;
 use core::ptr::NonNull;
 use std::io;
@@ -96,6 +97,149 @@ impl Mapping {
         let ptr = unsafe { base.add(prefix) };
         Ok(Self { ptr, len, prefix })
     }
+
+    /// Keep a range of addresses free for [`Self::replace`]. It starts
+    /// `shift` bytes after a multiple of `align`, both being whole pages, and
+    /// cannot be read or written.
+    #[cfg(feature = "loader")]
+    pub(crate) fn reserve(len: usize, align: usize, shift: usize) -> io::Result<Self> {
+        let page = page_size()?;
+        if len == 0
+            || len % page != 0
+            || shift % page != 0
+            || !align.is_power_of_two()
+            || align < page
+        {
+            return Err(invalid());
+        }
+        let span = len.checked_add(align).ok_or_else(invalid)?;
+
+        // SAFETY: A new private mapping at an address that Linux chooses.
+        let base = unsafe {
+            libc::mmap(
+                core::ptr::null_mut(),
+                span,
+                libc::PROT_NONE,
+                libc::MAP_PRIVATE | libc::MAP_ANONYMOUS | libc::MAP_NORESERVE,
+                -1,
+                0,
+            )
+        };
+        if base == libc::MAP_FAILED {
+            return Err(io::Error::last_os_error());
+        }
+        let base = base.cast::<u8>();
+
+        // The next address of the wanted form is less than `align` away.
+        let before = shift.wrapping_sub(base as usize) & (align - 1);
+        let after = align - before;
+
+        // SAFETY: The three parts make up the span that was mapped above.
+        // Only the middle one stays.
+        let ptr = unsafe {
+            let ptr = base.add(before);
+            if before != 0 {
+                libc::munmap(base.cast(), before);
+            }
+            libc::munmap(ptr.add(len).cast(), after);
+            ptr
+        };
+        let ptr = NonNull::new(ptr).ok_or_else(invalid)?;
+        Ok(Self {
+            ptr,
+            len,
+            prefix: 0,
+        })
+    }
+
+    /// Put the first pages of a file or map into this range.
+    #[cfg(feature = "loader")]
+    pub(crate) fn replace(self, fd: &impl AsFd) -> io::Result<Self> {
+        // Linux may have removed the old mapping when it fails to make the
+        // new one. Another thread can then own the range, so do not unmap it.
+        let range = ManuallyDrop::new(self);
+
+        // SAFETY: The value owned the range, and nobody has a reference to
+        // memory in it.
+        let ptr = unsafe { map_at(fd.as_fd(), range.ptr.as_ptr(), range.len, libc::MAP_FIXED) }?;
+        Ok(Self {
+            ptr,
+            len: range.len,
+            prefix: 0,
+        })
+    }
+
+    /// Map the first pages of a file or map at an address, or fail if
+    /// something is there.
+    #[cfg(feature = "loader")]
+    pub(crate) fn at(fd: &impl AsFd, address: usize, len: usize) -> io::Result<Self> {
+        let wanted = address as *mut u8;
+
+        // SAFETY: The flag never replaces another mapping.
+        let ptr = unsafe { map_at(fd.as_fd(), wanted, len, libc::MAP_FIXED_NOREPLACE) }?;
+        Ok(Self {
+            ptr,
+            len,
+            prefix: 0,
+        })
+    }
+
+    /// Give memory to all pages of a range.
+    #[cfg(feature = "loader")]
+    pub(crate) fn populate(&self, offset: usize, len: usize) -> io::Result<()> {
+        let end = offset.checked_add(len).filter(|&end| end <= self.len);
+        let end = end.ok_or_else(invalid)? + self.prefix;
+        let start = offset + self.prefix;
+        let start = start - start % page_size()?;
+        if len == 0 {
+            return Ok(());
+        }
+
+        // SAFETY: The range is inside of the mapping. This only makes pages
+        // present, and changes no bytes.
+        let result = unsafe {
+            libc::madvise(
+                self.ptr.as_ptr().sub(self.prefix).add(start).cast(),
+                end - start,
+                libc::MADV_POPULATE_WRITE,
+            )
+        };
+        if result == 0 {
+            Ok(())
+        } else {
+            Err(io::Error::last_os_error())
+        }
+    }
+}
+
+/// Share the first pages of a file or map at an address.
+///
+/// # Safety
+///
+/// With `MAP_FIXED` the caller must own the range, and nobody may have a
+/// reference to memory in it.
+#[cfg(feature = "loader")]
+unsafe fn map_at(
+    fd: BorrowedFd<'_>,
+    address: *mut u8,
+    len: usize,
+    place: i32,
+) -> io::Result<NonNull<u8>> {
+    // SAFETY: The caller promises what `MAP_FIXED` needs.
+    let base = unsafe {
+        libc::mmap(
+            address.cast(),
+            len,
+            libc::PROT_READ | libc::PROT_WRITE,
+            libc::MAP_SHARED | place,
+            fd.as_raw_fd(),
+            0,
+        )
+    };
+    if base == libc::MAP_FAILED {
+        return Err(io::Error::last_os_error());
+    }
+    NonNull::new(base.cast()).ok_or_else(invalid)
 }
 
 impl Drop for Mapping {

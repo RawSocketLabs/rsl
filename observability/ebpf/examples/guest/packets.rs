@@ -172,7 +172,7 @@ fn run_frames(plan: &Prepared<'_>) -> Result<()> {
     Ok(())
 }
 
-fn pin_thread(cpu: usize) -> io::Result<()> {
+pub(super) fn pin_thread(cpu: usize) -> io::Result<()> {
     assert!(cpu < 2);
 
     // SAFETY: The VM has exactly two CPUs. Both fit in cpu_set_t,

@@ -5,7 +5,8 @@
 #![no_main]
 
 use rsl_ebpf::producer::context::{Context, StructOps};
-use rsl_ebpf::producer::{KernelPtr, field, kernel_enum, struct_ops, syscall};
+use rsl_ebpf::producer::{Arena, KernelPtr, field, kernel_enum, map, struct_ops, syscall};
+use rsl_ebpf::{ArenaPtr, Plain};
 
 #[path = "../notes.rs"]
 mod notes;
@@ -101,6 +102,76 @@ static FIFO: sched_ext_ops = sched_ext_ops {
     name: "rsl_fifo",
 };
 
+/// A scheduler that counts CPUs in the kernel's own order. It has to use an
+/// arena, where Linux puts the sets of CPUs that it passes on.
+#[struct_ops]
+static ORDERED: sched_ext_ops_cid = sched_ext_ops_cid {
+    enqueue: append,
+    set_cmask: allowed,
+    exit: ended,
+    timeout_ms: 5000,
+    name: "rsl_ordered",
+};
+
+/// Linux refuses it, since `start` serves the other kind of scheduler.
+#[struct_ops]
+static MIXED: sched_ext_ops_cid = sched_ext_ops_cid {
+    init: start,
+    name: "rsl_mixed",
+};
+
+/// Start of the kernel's `scx_cmask`, for up to 64 CPUs.
+#[derive(Clone, Copy, Plain)]
+#[repr(C)]
+struct Cpus {
+    first: u32,
+    count: u32,
+    words: u32,
+    unused: u32,
+    bits: u64,
+}
+
+#[derive(Clone, Copy, Plain)]
+#[repr(C)]
+struct Affinity {
+    /// The set that Linux passed last.
+    latest: ArenaPtr<Cpus>,
+
+    /// Its bits at that time.
+    bits: u64,
+
+    /// The task that it is for.
+    thread: u64,
+}
+
+#[map]
+static SETS: Arena<Affinity> = Arena::new(64);
+
+#[struct_ops]
+fn append(_ctx: Context<StructOps>, task: KernelPtr<u8>, flags: u64) {
+    queue(task, flags);
+    note(17, 1);
+}
+
+#[struct_ops]
+fn ended(_ctx: Context<StructOps>, info: KernelPtr<u8>) {
+    note(18, info.load(field!(scx_exit_info.kind: u32)).into());
+}
+
+/// Linux changes the CPUs that a task may use.
+#[struct_ops]
+fn allowed(_ctx: Context<StructOps>, task: KernelPtr<u8>, cpus: ArenaPtr<Cpus>) {
+    let thread = task.load(field!(task_struct.pid: u32));
+    let root = SETS.root().parts();
+    if u64::from(thread) == root.thread.get()
+        && let Some(set) = SETS.slot(cpus)
+    {
+        root.latest.set(cpus);
+        root.bits.set(set.parts().bits.get());
+        note(16, 1);
+    }
+}
+
 /// Never registered.
 #[struct_ops]
 static IDLE: sched_ext_ops = sched_ext_ops { name: "rsl_idle" };
@@ -113,12 +184,18 @@ fn start() -> i32 {
 
 #[struct_ops]
 fn enqueue(_ctx: Context<StructOps>, task: KernelPtr<u8>, flags: u64) {
+    queue(task, flags);
+    note(3, 1);
+}
+
+/// Let the first CPU that is free run this task.
+#[inline(always)]
+fn queue(task: KernelPtr<u8>, flags: u64) {
     let queue = kernel_enum!(scx_dsq_id_flags::SCX_DSQ_GLOBAL).cast_unsigned();
     let slice = kernel_enum!(scx_public_consts::SCX_SLICE_DFL).cast_unsigned();
 
     // SAFETY: This is the task that the scheduler was asked to queue.
     unsafe { scx_bpf_dsq_insert(task, queue, slice, flags) };
-    note(3, 1);
 }
 
 /// A task leaves its CPU, whether it can continue or not.

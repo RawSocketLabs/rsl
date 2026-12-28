@@ -1,6 +1,8 @@
 //! PID 1 for the disposable, networkless test guest built by the runner.
 //! This binary is never run by the host's ordinary test suite.
 
+#[cfg(target_arch = "x86_64")]
+mod arenas;
 mod arguments;
 mod contracts;
 #[cfg(target_arch = "x86_64")]
@@ -127,6 +129,7 @@ fn run() -> Result<()> {
         ("/timers.o", timers::run),
         ("/objects.o", objects::run),
         ("/dynptrs.o", dynptrs::run),
+        ("/arenas.o", arenas::run),
     ] {
         if Path::new(object).try_exists()? {
             run()?;

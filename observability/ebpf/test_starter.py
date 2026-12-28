@@ -198,6 +198,9 @@ static TEXTS: Ring<[u8]> = Ring::new(4096);
 static REQUESTS: kit::producer::UserRing<Event> = kit::producer::UserRing::new(4096);
 
 #[map]
+static HEAP: kit::producer::Arena<Event> = kit::producer::Arena::new(16);
+
+#[map]
 static STACKS: StackTrace<32> = StackTrace::new(256, kit::stack::Format::BuildIds);
 
 #[map]
@@ -256,7 +259,8 @@ fn parameters(ctx: Context<context::TracePoint>, path: kit::producer::UserPtr<u8
                              .replace("Generator::default()",
                                       'Generator::new("kit")?.event("EVENTS", "crate::Event")?'
                                       '.event("TEXTS", "[u8]")?'
-                                      '.event("REQUESTS", "crate::Event")?')
+                                      '.event("REQUESTS", "crate::Event")?'
+                                      '.event("HEAP", "crate::Event")?')
                              .replace("    Ok(())", """
     let btf = kit::btf::Btf::parse(include_bytes!("reference.btf"))?;
     let code = kit::bindings::Generator::new("kit")?.fields(&btf, "task", &["pid"])?;
@@ -300,6 +304,7 @@ pub struct Event {
 fn attach(app: &mut Observer, btf: &kit::btf::Btf<'_>) -> Result<observer::Links, Box<dyn Error>> {
     let _: &mut kit::loader::Events<Event> = &mut app.events;
     let _: &mut kit::loader::Sender<Event> = &mut app.requests;
+    let _: &kit::loader::Arena<Event> = &app.heap;
     let _: &kit::loader::HashMap<[u8; 4], [u8; 8]> = &app.data;
     let index = std::num::NonZeroU32::MIN;
     let file = kit::program::ProbeFile::current()?;
@@ -380,6 +385,10 @@ fn attach(app: &mut Observer, btf: &kit::btf::Btf<'_>) -> Result<observer::Links
                 ("#[derive(Clone, Copy, Plain)]\n#[repr(C)]\nstruct Bad { a: u32, b: u64 }",
                  "Bad has padding"),
                 ("#[map]\nstatic BAD: kit::producer::UserRing<u64> = kit::producer::UserRing::new(5000);", "bytes.is_power_of_two()"),
+                ("#[map]\nstatic BAD: kit::producer::Arena<[u8; 4097]> = kit::producer::Arena::new(1);",
+                 "root as u64 <= pages as u64 * PAGE"),
+                ("#[map]\nstatic BAD: kit::producer::Arena<kit::Timer> = kit::producer::Arena::new(1);",
+                 "only the value of a map can contain a part that belongs to Linux"),
                 ("#[map]\nstatic BAD: Ring<bool> = Ring::new(4096);",
                  "cannot cross between the kernel and the host"),
                 # What the kernel offers one family is not a method of another.

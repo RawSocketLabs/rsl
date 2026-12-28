@@ -102,7 +102,8 @@ fn threshold(_ctx: Context<StructOps>, socket: KernelPtr<u8>) -> u32 {
 The names on the left are the kernel's. A member is a function, a number or
 text, and those you leave out stay zero. The parameters after the context come
 in the order of the kernel's prototype. A function that may sleep has
-`#[struct_ops(sleepable)]`.
+`#[struct_ops(sleepable)]`. Structures of one kind can share a function for the
+same member. For any other place, write a second function.
 
 Some structures let their functions change the kernel's memory. The compiler
 cannot check which members, so `KernelPtr::store` is `unsafe`.
@@ -137,6 +138,11 @@ without a gap, if the kernel supports that for its kind.
 The [complete example](../examples/latency/kernel/src/bin/structures.rs)
 extends TCP, the scheduler, packet queues, io_uring, HID and SMC. Try it with
 `guest.py --struct-ops`.
+
+Linux passes some sets of CPUs as places in an [arena](maps.md#share-memory-with-pointers).
+Such a parameter is an `ArenaPtr<T>`, and `Arena::slot` opens it. A
+`sched_ext_ops_cid` scheduler always needs an arena: use the same one in all its
+functions that use any.
 
 ## Read a per-CPU variable
 

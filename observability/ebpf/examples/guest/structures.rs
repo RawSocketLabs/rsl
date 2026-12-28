@@ -4,7 +4,7 @@
 use std::ffi::c_void;
 use std::fs::{self, File};
 use std::io::{self, Read, Write};
-use std::mem;
+use std::mem::{self, offset_of};
 use std::net::{Ipv4Addr, TcpListener, TcpStream, UdpSocket};
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
 use std::path::Path;
@@ -14,15 +14,40 @@ use std::time::{Duration, Instant};
 use rsl_ebpf::btf::Btf;
 use rsl_ebpf::globals::Globals;
 use rsl_ebpf::image::{Image, MemberValue};
-use rsl_ebpf::loader::ModuleTypes;
+use rsl_ebpf::loader::{Arena, ModuleTypes, take};
 use rsl_ebpf::program::{Link, ProgramError};
+use rsl_ebpf::{ArenaPtr, Plain};
 
 use super::Result;
 use super::helpers::App;
 use super::network::{NEW, attribute, routing};
-use super::packets::enable;
+use super::packets::{enable, pin_thread};
 
 const EXCHANGES: usize = 8;
+
+/// Start of the kernel's `scx_cmask`, for up to 64 CPUs.
+#[derive(Clone, Copy, Debug, Plain)]
+#[repr(C)]
+struct Cpus {
+    first: u32,
+    count: u32,
+    words: u32,
+    unused: u32,
+    bits: u64,
+}
+
+#[derive(Clone, Copy, Debug, Plain)]
+#[repr(C)]
+struct Affinity {
+    /// The set that Linux passed last.
+    latest: ArenaPtr<Cpus>,
+
+    /// Its bits at that time.
+    bits: u64,
+
+    /// The task that it is for.
+    thread: u64,
+}
 
 pub(super) fn run() -> Result<()> {
     let kernel = fs::read("/sys/kernel/btf/vmlinux")?;
@@ -34,6 +59,7 @@ pub(super) fn run() -> Result<()> {
     refusals(&mut app, &btf)?;
     congestion(&mut app, &btf)?;
     scheduler(&mut app, &btf)?;
+    ordered(&mut app, &btf)?;
     queue(&mut app, &btf, loopback.get())?;
     ring(&mut app, &btf)?;
     device(&mut app, &btf)?;
@@ -237,6 +263,58 @@ fn scheduler(app: &mut App, btf: &Btf<'_>) -> Result<()> {
     app.noted("stopped", 7, 2, STOPPED)?;
     drop(link);
     writeln!(io::stdout(), "CPU scheduler")?;
+    Ok(())
+}
+
+/// Bind this thread to each CPU, and see which set the program gets.
+fn affinities(sets: &Arena<Affinity>) -> io::Result<[u64; 2]> {
+    // SAFETY: The call takes nothing and cannot fail.
+    let id = unsafe { libc::gettid() };
+    let thread = sets
+        .root_ptr()
+        .byte_add(offset_of!(Affinity, thread) as u64)
+        .cast::<u64>();
+    assert!(sets.set(thread, &u64::from(id.unsigned_abs())));
+    let mut masks = [0; 2];
+    for (cpu, mask) in masks.iter_mut().enumerate() {
+        pin_thread(cpu)?;
+        *mask = sets.root().bits;
+    }
+    Ok(masks)
+}
+
+/// A scheduler that gets sets of CPUs as pointers into its arena.
+fn ordered(app: &mut App, btf: &Btf<'_>) -> Result<()> {
+    let sets: Arena<Affinity> = take(&mut app.object, "SETS")?;
+    let error = app.object.struct_ops("MIXED", btf).err();
+    assert!(matches!(error, Some(ProgramError::Shared(name)) if name == "start"));
+    let link = attach(app, "ORDERED", btf)?;
+    let name = fs::read_to_string("/sys/kernel/sched_ext/root/ops")?;
+    assert_eq!(name.trim(), "rsl_ordered");
+
+    // Another thread, so that this one keeps both CPUs.
+    let (sets, masks) = thread::spawn(move || affinities(&sets).map(|masks| (sets, masks)))
+        .join()
+        .map_err(|_| "the thread panicked")??;
+
+    // One bit for each CPU, in an order that the kernel chooses.
+    assert_eq!(masks.map(u64::count_ones), [1, 1], "{masks:?}");
+    assert_eq!(masks[0] | masks[1], 0b11, "{masks:?}");
+    assert_eq!(app.notes.count(16)?, 2);
+
+    // The host follows the pointer that Linux passed to the program.
+    let latest = sets.root().latest;
+    assert_eq!(latest.address() >> 32, sets.root_ptr().address() >> 32);
+    let set = sets.get(latest).ok_or("the set is not in the arena")?;
+    assert_eq!(set.first, 0);
+    assert!(set.count >= 2 && set.words >= 1, "{set:?}");
+    drop(link);
+    wait("the end of the scheduler", || {
+        Ok(fs::read_to_string("/sys/kernel/sched_ext/state")?.trim() == "disabled")
+    })?;
+    assert!(app.notes.count(17)? > 0);
+    app.noted("ended", 18, 1, 64)?;
+    writeln!(io::stdout(), "CPU scheduler with an arena")?;
     Ok(())
 }
 

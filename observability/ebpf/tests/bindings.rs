@@ -404,7 +404,7 @@ fn map_accessors_keep_exact_widths_and_avoid_large_stack_allocations() {
         ("queue", [22, 0, 8, 5, 0], "Queue<[u8; 8]>"),
         ("owned", [29, 4, 8, 0, 1], "Storage<[u8; 8]>"),
         ("seen", [30, 0, 8, 5, 0], "BloomFilter<[u8; 8]>"),
-        ("other", [33, 0, 0, 5, 0], "MapData"),
+        ("heap", [33, 0, 0, 5, 1024], "MapData"),
     ];
     let contents: Vec<_> = declarations
         .iter()
@@ -427,10 +427,14 @@ fn map_accessors_keep_exact_widths_and_avoid_large_stack_allocations() {
         .event("events", "crate::Event")
         .unwrap()
         .event("requests", "[u8]")
+        .unwrap()
+        .event("heap", "crate::Root")
         .unwrap();
     let observer = typed.observer(&image).unwrap();
     assert!(observer.contains("pub requests: ::rsl_ebpf::loader::Sender<[u8]>,"));
     assert!(observer.contains("requests: object.sender(\"requests\")?,"));
+    assert!(observer.contains("pub heap: ::rsl_ebpf::loader::Arena<crate::Root>,"));
+    assert!(observer.contains("heap: ::rsl_ebpf::loader::take(&mut object, \"heap\")?,"));
     assert!(observer.contains("pub events: ::rsl_ebpf::loader::Events<crate::Event>,"));
     assert!(observer.contains("events: object.events(\"events\")?,"));
     assert!(observer.contains("pub large: ::rsl_ebpf::loader::MapData,"));
