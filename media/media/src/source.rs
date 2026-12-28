@@ -1,8 +1,8 @@
 //! An open file.
 
-use std::fmt;
 use std::fs::File;
 use std::path::{Path, PathBuf};
+use std::{fmt, io};
 
 use crate::input::{Input, Stamp};
 use crate::note::Notes;
@@ -22,7 +22,7 @@ const EBML: [u8; 4] = [0x1A, 0x45, 0xDF, 0xA3];
 pub fn open(path: impl AsRef<Path>) -> Result<Source, Error> {
     let path = path.as_ref();
     let opened = Input::open(path);
-    let source = opened.and_then(|(input, stamp)| Source::read(path, input, Some(stamp)));
+    let source = opened.and_then(|(input, stamp)| Source::read(Some(path), input, Some(stamp)));
     source.map_err(|kind| Error::new(Action::Open, path, kind))
 }
 
@@ -32,7 +32,8 @@ pub fn open(path: impl AsRef<Path>) -> Result<Source, Error> {
 /// what was noted.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Source {
-    path: PathBuf,
+    /// `None` if it is only planned and has no name yet.
+    path: Option<PathBuf>,
     size: u64,
 
     /// `None` if it is only planned.
@@ -95,7 +96,7 @@ impl Source {
     const SMALLEST: u64 = 8;
 
     pub(crate) fn read(
-        path: &Path,
+        path: Option<&Path>,
         mut input: Input<'_>,
         stamp: Option<Stamp>,
     ) -> Result<Self, ErrorKind> {
@@ -118,7 +119,7 @@ impl Source {
             Stored::Matroska(stored) => stored.length(),
         };
         Ok(Self {
-            path: path.into(),
+            path: path.map(Into::into),
             size: input.len,
             stamp,
             length,
@@ -130,7 +131,15 @@ impl Source {
     }
 
     /// Opens the file again, if it is still the one that was read.
-    pub(crate) fn reopen(path: &Path, stamp: Option<Stamp>) -> Result<File, ErrorKind> {
+    pub(crate) fn reopen(&self) -> Result<File, ErrorKind> {
+        // One that is only planned may have no name.
+        let path = self.path.as_ref();
+        let path = path.ok_or(io::Error::from(io::ErrorKind::NotFound))?;
+        Self::reopen_at(path, self.stamp)
+    }
+
+    /// The same, given its path and what it was like then.
+    pub(crate) fn reopen_at(path: &Path, stamp: Option<Stamp>) -> Result<File, ErrorKind> {
         let file = File::open(path)?;
         if Some(Stamp::of(&file)?) == stamp {
             Ok(file)
@@ -149,10 +158,20 @@ impl Source {
         self.stamp
     }
 
-    /// The path it was opened by. For [`Plan::result`](crate::Plan::result), the one it is to have.
+    /// The path it was opened by. For [`Plan::result`](crate::Plan::result), the one it is to have, if that was
+    /// said.
     #[must_use]
-    pub fn path(&self) -> &Path {
-        &self.path
+    pub fn path(&self) -> Option<&Path> {
+        self.path.as_deref()
+    }
+
+    /// Its path, or what to call it without one.
+    pub(crate) fn name(&self) -> &Path {
+        self.path().unwrap_or(Path::new("new file"))
+    }
+
+    pub(crate) fn set_path(&mut self, path: PathBuf) {
+        self.path = Some(path);
     }
 
     /// Its size in bytes.

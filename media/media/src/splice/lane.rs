@@ -1,6 +1,7 @@
 //! One track of the source, and what plays of it when.
 
 use std::collections::VecDeque;
+use std::iter;
 use std::ops::Range;
 use std::slice;
 
@@ -52,6 +53,9 @@ pub(crate) struct Plain {
 
     /// When it no longer does.
     pub(crate) to: Exact,
+
+    /// Whether that is not said, but follows from its packets.
+    pub(crate) is_open: bool,
 }
 
 impl Placed {
@@ -122,6 +126,16 @@ impl<'a> Lane<'a> {
             }
         }
         lane
+    }
+
+    /// Takes the first packet whose time is damaged, and all after it, for missing.
+    pub(super) fn end_at_damage(&mut self) {
+        let damaged = self.packets().position(|packet| packet.pts.is_none());
+        if let Some(place) = damaged {
+            self.available = place;
+            self.end = Self::end_of(self.packets());
+            self.gaps = iter::once(self.end..i64::MAX).collect();
+        }
     }
 
     pub(crate) const fn clock(&self) -> Clock {
@@ -216,6 +230,7 @@ impl<'a> Lane<'a> {
             shift: shift.ok_or(ErrorKind::TimeRange)?,
             from: on.from,
             to: on.to,
+            is_open: on.edit.length().is_none(),
         }))
     }
 
@@ -314,7 +329,7 @@ impl<'a> Lane<'a> {
 
     /// Until when it can be told what is on without the packets that are missing. The last picture stays until
     /// the next one, but sound ends.
-    fn end_of_there(&self) -> i64 {
+    pub(super) fn end_of_there(&self) -> i64 {
         if self.described.kind == Kind::Audio || self.available == 0 {
             return self.end;
         }

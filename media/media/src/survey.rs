@@ -10,13 +10,13 @@ use crate::exact::Exact;
 use crate::{Caveat, ErrorKind, Kind, Matroska, Track};
 
 /// Most blocks to look at, which then take a gigabyte.
-pub(super) const MOST: usize = (1 << 30) / size_of::<Shown>();
+pub(crate) const MOST: usize = (1 << 30) / size_of::<Shown>();
 
 /// Sound that may be missing at the start without a word. Most is stored in pieces that are shorter.
 const UNHEARD: i64 = 50_000_000;
 
 /// The blocks of a file. All times are in nanoseconds, as they are stored.
-pub(super) struct Survey {
+pub(crate) struct Survey {
     lanes: Vec<Lane>,
 
     /// How many blocks there are.
@@ -27,7 +27,7 @@ pub(super) struct Survey {
 }
 
 /// The blocks of one track, in the order of the file.
-pub(super) struct Lane {
+pub(crate) struct Lane {
     kind: Kind,
 
     blocks: Vec<Shown>,
@@ -48,47 +48,47 @@ pub(super) struct Lane {
 
 /// The time to take of a file. All times are in nanoseconds, as they are stored.
 #[derive(Clone, Copy, Debug)]
-pub(super) struct Span {
+pub(crate) struct Span {
     /// When the source starts, which is what everyone counts from.
-    pub(super) zero: i64,
+    pub(crate) zero: i64,
 
-    pub(super) from: i64,
+    pub(crate) from: i64,
 
     /// `None` for all there is.
-    pub(super) to: Option<i64>,
+    pub(crate) to: Option<i64>,
 }
 
 /// When a block is on.
 #[derive(Clone, Copy, Debug)]
-pub(super) struct Shown {
-    pub(super) from: i64,
+pub(crate) struct Shown {
+    pub(crate) from: i64,
 
     /// [`i64::MAX`] if that is not known. It then goes on until the next.
-    pub(super) to: i64,
+    pub(crate) to: i64,
 
-    pub(super) key: bool,
+    pub(crate) key: bool,
 }
 
 /// What a cut takes of a file.
-pub(super) struct Cut {
+pub(crate) struct Cut {
     /// When the new file starts.
-    pub(super) from: i64,
+    pub(crate) from: i64,
 
     /// When it ends, or `None` if it goes on to the end.
-    pub(super) to: Option<i64>,
+    pub(crate) to: Option<i64>,
 
     /// The same times counted from the start of the source, with the end filled in.
-    pub(super) range: Range<Duration>,
+    pub(crate) range: Range<Duration>,
 
     /// What it takes of each track of the source, if anything.
-    pub(super) takes: Vec<Option<Take>>,
+    pub(crate) takes: Vec<Option<Take>>,
 
-    pub(super) caveats: Vec<Caveat>,
+    pub(crate) caveats: Vec<Caveat>,
 }
 
 /// What a cut takes of a track.
 #[derive(Clone, Debug)]
-pub(super) struct Take {
+pub(crate) struct Take {
     kind: Kind,
 
     /// The first block that can be decoded.
@@ -113,7 +113,7 @@ enum Start {
 }
 
 impl Shown {
-    pub(super) const fn new(time: Range<i64>, key: bool) -> Self {
+    pub(crate) const fn new(time: Range<i64>, key: bool) -> Self {
         Self {
             from: time.start,
             to: time.end,
@@ -123,7 +123,7 @@ impl Shown {
 
     /// Lets each of these pictures stay until the next is shown. They are in decode order. The last stays until
     /// all of them were to end.
-    pub(super) fn last_until_next(pictures: &mut [Self]) {
+    pub(crate) fn last_until_next(pictures: &mut [Self]) {
         let end = pictures.iter().map(|shown| shown.to).max();
         let mut order: Vec<_> = (0..pictures.len()).collect();
         order.sort_by_key(|&at| pictures[at].from);
@@ -136,7 +136,7 @@ impl Shown {
     }
 
     /// `None` if its time is not known.
-    pub(super) fn of(block: &Block) -> Option<Self> {
+    pub(crate) fn of(block: &Block) -> Option<Self> {
         let from = block.pts?;
         let to = block.length();
         let to = to.and_then(|length| from.checked_add_unsigned(length));
@@ -159,7 +159,7 @@ impl Shown {
 
 impl Survey {
     /// Starts one of this file, whose tracks were found to be `tracks`.
-    pub(super) fn new(stored: &Matroska, tracks: &[Track]) -> Self {
+    pub(crate) fn new(stored: &Matroska, tracks: &[Track]) -> Self {
         let tick = stored.info.timestamp_scale.into();
         let lanes = stored.tracks.iter().zip(tracks);
         let lanes = lanes.map(|(stored, track)| Lane {
@@ -178,7 +178,7 @@ impl Survey {
     }
 
     /// One of these tracks.
-    pub(super) const fn of(lanes: Vec<Lane>, tick: i64) -> Self {
+    pub(crate) const fn of(lanes: Vec<Lane>, tick: i64) -> Self {
         Self {
             lanes,
             count: 0,
@@ -187,12 +187,12 @@ impl Survey {
     }
 
     /// When this block of a track is on.
-    pub(super) fn shown(&self, track: u32, at: usize) -> Option<&Shown> {
+    pub(crate) fn shown(&self, track: u32, at: usize) -> Option<&Shown> {
         self.lanes.get(track as usize)?.blocks.get(at)
     }
 
     /// Takes note of the next block of the file.
-    pub(super) fn add(&mut self, block: &Block) -> Result<(), ErrorKind> {
+    pub(crate) fn add(&mut self, block: &Block) -> Result<(), ErrorKind> {
         let lane = self.lanes.get_mut(block.track as usize);
         // The file had fewer tracks when it was opened.
         let lane = lane.ok_or(ErrorKind::Changed)?;
@@ -210,7 +210,7 @@ impl Survey {
 
     /// Works out what to take of the tracks `kept`, given when to start and end. Both count from the first
     /// block of the source.
-    pub(super) fn cut(
+    pub(crate) fn cut(
         &self,
         (from, to): (Duration, Option<Duration>),
         kept: &[u32],
@@ -233,7 +233,7 @@ impl Survey {
     }
 
     /// The same, given exactly where to start and end.
-    pub(super) fn take(&self, span: Span, kept: &[u32]) -> Result<Cut, ErrorKind> {
+    pub(crate) fn take(&self, span: Span, kept: &[u32]) -> Result<Cut, ErrorKind> {
         let Span {
             zero, from: asked, ..
         } = span;
@@ -334,7 +334,7 @@ impl Survey {
 
 impl Lane {
     /// One whose blocks are all known, and which plays in `window`.
-    pub(super) const fn new(
+    pub(crate) const fn new(
         kind: Kind,
         blocks: Vec<Shown>,
         delay: i64,
@@ -352,7 +352,7 @@ impl Lane {
     }
 
     /// One of a track that is not taken.
-    pub(super) const fn empty() -> Self {
+    pub(crate) const fn empty() -> Self {
         Self::new(Kind::Other, Vec::new(), 0, 1, i64::MIN..i64::MAX)
     }
 
@@ -584,7 +584,7 @@ impl Cut {
 impl Take {
     /// When the block with this index in its track is on in the source, as far as the cut has it. `None` if it
     /// does not. The end is [`i64::MAX`] if it is not known.
-    pub(super) fn times(&self, at: usize, shown: &Shown) -> Option<Range<i64>> {
+    pub(crate) fn times(&self, at: usize, shown: &Shown) -> Option<Range<i64>> {
         let is_on = match self.kind {
             _ if self.held == Some(at) => true,
             // Text can be shown for a part of its time.

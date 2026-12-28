@@ -2,12 +2,14 @@
 
 mod from_matroska;
 mod header;
+mod in_fragments;
 pub(crate) mod lane;
 pub(crate) mod packets;
 mod take;
 
 use std::cmp::Reverse;
 use std::collections::{BTreeMap, BinaryHeap};
+use std::iter;
 use std::ops::Range;
 use std::time::Duration;
 
@@ -41,6 +43,12 @@ pub(crate) struct Spliced {
     /// The tracks that are in it, by their index in the source.
     pub(crate) tracks: Vec<u32>,
 
+    /// The cut that was made, if any was asked for. One with fragments can be longer than that.
+    pub(crate) cut: Option<Cut>,
+
+    /// When it starts on the source's timeline.
+    pub(crate) origin: Exact,
+
     pub(crate) hidden: Vec<Hidden>,
     pub(crate) caveats: Vec<Caveat>,
 }
@@ -54,6 +62,9 @@ struct Part<'a> {
 
     /// Whether it needs packets that are missing in the source.
     is_short: bool,
+
+    /// Which packets to take of video that goes into fragments.
+    pictures: Option<Range<usize>>,
 }
 
 /// A track of a file that a new MP4 file is made of.
@@ -212,16 +223,33 @@ impl<'a> Splice<'a> {
         }))
     }
 
-    /// Puts the tracks with these indices into a new file.
+    /// Puts the tracks with these indices into a new file. If that is to have fragments, each lasts at least as
+    /// long as is said.
     pub(crate) fn run(
         &self,
         indices: &[u32],
         cut: Option<Cut>,
         header: &Header<'_>,
+        fragments: Option<Duration>,
     ) -> Result<Spliced, ErrorKind> {
         let mut caveats = Vec::new();
-        let mut takes = self.takes(indices, cut, &mut caveats)?;
-        if cut.is_some() {
+        let (parts, origin, cut) = if fragments.is_some() {
+            self.parts_in_fragments(indices, cut, &mut caveats)?
+        } else {
+            let parts = indices.iter().map(|&index| self.part(index, cut));
+            let origin = cut.map_or(Exact::ZERO, |cut| cut.from);
+            (parts.collect::<Result<_, _>>()?, origin, cut)
+        };
+        let is_whole = cut.is_none() && fragments.is_none();
+        let mut takes = self.takes(parts, is_whole, fragments.is_some(), &mut caveats)?;
+        if takes.iter().all(|take| take.range.is_empty()) {
+            return Err(if cut.is_some() {
+                ErrorKind::NothingPlays
+            } else {
+                ErrorKind::NoFrames
+            });
+        }
+        if !is_whole {
             takes.iter_mut().for_each(Take::fix_end);
         }
 
@@ -233,10 +261,31 @@ impl<'a> Splice<'a> {
             preface.map_err(refused(Some(track)))
         });
         let prefaces = prefaces.collect::<Result<_, _>>()?;
-        let mut index =
-            Index::new(preface.map_err(refused(None))?, prefaces).map_err(refused(None))?;
+        let preface = preface.map_err(refused(None))?;
+        let index = match fragments {
+            Some(_) => Index::fragmented(preface, prefaces),
+            None => Index::new(preface, prefaces),
+        };
+        let mut index = index.map_err(refused(None))?;
+        match fragments {
+            Some(at_least) => Self::add_in_fragments(&mut index, &takes, at_least)?,
+            None => Self::add_as_stored(&mut index, &takes)?,
+        }
+        let written = index.finish().map_err(refused(None))?;
 
-        // In the order of the source, where sound is next to the pictures it goes with.
+        Self::note_losses(&takes, &written, &mut caveats);
+        Ok(Spliced {
+            written,
+            tracks: takes.iter().map(|take| take.lane.described.index).collect(),
+            cut,
+            origin,
+            hidden: takes.iter().filter_map(Take::hidden).collect(),
+            caveats,
+        })
+    }
+
+    /// Adds the packets of all tracks in the order of the source, where sound is next to the pictures it goes with.
+    fn add_as_stored(index: &mut Index, takes: &[Take<'_>]) -> Result<(), ErrorKind> {
         let packets = takes.iter().map(|take| take.packets().peekable());
         let mut packets: Vec<_> = packets.collect();
         let start = |packet: &Packet| packet.payload.ranges().next().map(|range| range.start);
@@ -247,39 +296,30 @@ impl<'a> Splice<'a> {
         while let Some(Reverse((_, place))) = nexts.pop() {
             let packets = &mut packets[place as usize];
             if let Some(packet) = packets.next() {
-                let track = Some(packet.track);
-                index.add(place, &packet).map_err(refused(track))?;
+                let refused = |reason| ErrorKind::refused(Some(packet.track), reason);
+                index.add(place, &packet).map_err(refused)?;
             }
             nexts.extend(packets.peek().map(|next| Reverse((start(next), place))));
         }
-        let written = index.finish().map_err(refused(None))?;
-
-        Self::note_losses(&takes, &written, &mut caveats);
-        Ok(Spliced {
-            written,
-            tracks: takes.iter().map(|take| take.lane.described.index).collect(),
-            hidden: takes.iter().filter_map(Take::hidden).collect(),
-            caveats,
-        })
+        Ok(())
     }
 
-    /// Works out what to take of each track. At least one has something.
+    /// Works out what to take of each track, given what plays of it: all there is if the file `is_whole`.
     fn takes(
         &self,
-        indices: &[u32],
-        cut: Option<Cut>,
+        mut parts: Vec<Part<'a>>,
+        is_whole: bool,
+        in_fragments: bool,
         caveats: &mut Vec<Caveat>,
     ) -> Result<Vec<Take<'a>>, ErrorKind> {
-        let parts = indices.iter().map(|&index| self.part(index, cut));
-        let mut parts = parts.collect::<Result<Vec<_>, _>>()?;
-        if cut.is_some() || self.is_made || parts.iter().any(|part| part.is_short) {
-            self.fit_clocks(&mut parts)?;
+        if !is_whole || self.is_made || parts.iter().any(|part| part.is_short) {
+            self.fit_clocks(&mut parts, in_fragments)?;
         }
 
         // Players that take no notice of edits show everything from the first packet on. For them, all
         // tracks start with what goes with the first picture that is copied.
         let mut ahead = Exact::ZERO;
-        if cut.is_some() {
+        if !is_whole && !in_fragments {
             let video = parts.iter().find_map(|part| {
                 let is_video = part.lane.described.kind == Kind::Video;
                 let edits = part.edits.as_ref().filter(|_| is_video)?;
@@ -292,10 +332,12 @@ impl<'a> Splice<'a> {
         for part in parts {
             let track = part.lane.described.index;
             caveats.extend(part.is_short.then_some(Caveat::CutShort { track }));
-            let take = match (part.edits, cut) {
+            let take = match (part.edits, part.pictures) {
                 (None, _) => None,
-                (Some(edits), None) => Some(Take::whole(part.lane, edits)),
-                (Some(edits), Some(_)) => Take::part(part.lane, edits, ahead),
+                (Some(edits), _) if is_whole => Some(Take::whole(part.lane, edits)),
+                (Some(edits), Some(range)) => Take::pictures(part.lane, edits, range),
+                (Some(edits), None) if in_fragments => Take::shown(part.lane, edits),
+                (Some(edits), None) => Take::part(part.lane, edits, ahead),
             };
             let Some(take) = take else {
                 caveats.push(Caveat::LeftOut { track });
@@ -308,13 +350,6 @@ impl<'a> Splice<'a> {
                 caveats.push(Caveat::Disabled { track });
             }
             takes.push(take);
-        }
-        if takes.iter().all(|take| take.range.is_empty()) {
-            return Err(if cut.is_some() {
-                ErrorKind::NothingPlays
-            } else {
-                ErrorKind::NoFrames
-            });
         }
         Ok(takes)
     }
@@ -337,19 +372,23 @@ impl<'a> Splice<'a> {
             lane,
             edits,
             is_short,
+            pictures: None,
         })
     }
 
     /// Makes sure that one clock can count all edits. If there is none, they are rounded to one that counts
     /// where the cut is made, which is where the lead's ticks are, and microseconds.
-    fn fit_clocks(&self, parts: &mut [Part<'_>]) -> Result<(), ErrorKind> {
+    fn fit_clocks(&self, parts: &mut [Part<'_>], in_fragments: bool) -> Result<(), ErrorKind> {
         const MICROSECOND: u32 = 1_000_000;
 
         let lengths = parts.iter().flat_map(|part| {
             let edits = part.edits.iter().flatten();
-            edits.map(|edit| match edit.length() {
-                Some(length) => Exact::of_span(length),
-                None => Exact::new(1, part.lane.clock()),
+            edits.flat_map(|edit| {
+                let tick = Exact::new(1, part.lane.clock());
+                // With fragments, a track waits for whole ticks of its own, which are added to what follows.
+                let waits = in_fragments && matches!(edit, Edit::Empty(_));
+                let length = edit.length().map_or(tick, Exact::of_span);
+                iter::once(length).chain(waits.then_some(tick))
             })
         });
         let mut lengths = lengths.map(|length| length.ok_or(ErrorKind::TimeRange));

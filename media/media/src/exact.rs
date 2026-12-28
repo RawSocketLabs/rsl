@@ -104,6 +104,12 @@ impl Exact {
         i64::try_from(rounded.div_euclid(self.per_second)).ok()
     }
 
+    /// In ticks of `clock`, rounded down.
+    pub(crate) fn whole_ticks_of(self, clock: Clock) -> Option<i64> {
+        let scaled = self.ticks.checked_mul(clock.ticks_per_second().into())?;
+        i64::try_from(scaled.div_euclid(self.per_second)).ok()
+    }
+
     /// The slowest clock that counts both this and all that `clock` does, in ticks per second.
     pub(crate) fn common_clock(self, clock: i128) -> Option<i128> {
         let divisor = Self::common_divisor(clock.unsigned_abs(), self.per_second.unsigned_abs());

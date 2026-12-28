@@ -1,5 +1,6 @@
 //! What is taken of a track, and how its packets are changed to fit a cut.
 
+use std::iter;
 use std::ops::Range;
 use std::time::Duration;
 
@@ -109,6 +110,9 @@ pub(super) struct Take<'a> {
 
     /// Whether decoding can't start at the first.
     pub(super) keyless: bool,
+
+    /// When the first is on, if those after it that are on before it are left out.
+    earliest: Option<i64>,
 }
 
 impl<'a> Take<'a> {
@@ -176,7 +180,36 @@ impl<'a> Take<'a> {
             range,
             fitting,
             keyless,
+            earliest: None,
         }
+    }
+
+    /// Only what it takes to show `edits`, for sound and text in a file with fragments.
+    pub(super) fn shown(lane: Lane<'a>, edits: Vec<Edit>) -> Option<Self> {
+        let ahead = Exact::ZERO.minus(Lane::wait(&edits)?)?;
+        Self::part(lane, edits, ahead)
+    }
+
+    /// The pictures at these places, of which `edits` show all. Those that are on before the first are left out.
+    /// They need others from before that, or else they would be the first.
+    pub(super) fn pictures(lane: Lane<'a>, edits: Vec<Edit>, range: Range<usize>) -> Option<Self> {
+        let start = lane.shown(&edits)?.start;
+        let first = lane.packets().nth(range.start)?;
+        let by = start.checked_sub(first.pts?)?;
+        let by = u64::try_from(by).ok().filter(|&by| by > 0);
+        let fitting = by.map_or(Fitting::None, |by| Fitting::Later {
+            place: range.start,
+            by,
+            decodes_later: first.duration > Some(by),
+        });
+        // Whether it has a keyframe was found out when they were chosen.
+        let mut take = Self::new(lane, edits, range, fitting, false);
+        take.earliest = Some(start);
+        Some(take)
+    }
+
+    pub(super) fn is_video(&self) -> bool {
+        self.lane.described.kind == Kind::Video
     }
 
     /// An edit without a length lasts as long as the packets. Gives it one if they don't end when those of the
@@ -202,7 +235,7 @@ impl<'a> Take<'a> {
         let packets = self.lane.packets().enumerate().skip(self.range.start);
         let fitting = self.fitting;
         let packets = packets.take(self.range.len());
-        packets.map(move |(at, packet)| match fitting {
+        let packets = packets.map(move |(at, packet)| match fitting {
             Fitting::None => packet,
             Fitting::Later {
                 place,
@@ -210,6 +243,24 @@ impl<'a> Take<'a> {
                 decodes_later,
             } => Self::later(packet, place.checked_sub(at), by, decodes_later),
             Fitting::Trimmed { from, to, frame } => frame.trim(packet, from, to),
+        });
+        Self::without_earlier(packets, self.earliest)
+    }
+
+    /// Leaves out what is on before `earliest`, except for the first. The one before each lasts longer instead.
+    fn without_earlier(
+        packets: impl Iterator<Item = Packet>,
+        earliest: Option<i64>,
+    ) -> impl Iterator<Item = Packet> {
+        let mut packets = packets.peekable();
+        iter::from_fn(move || {
+            let mut packet = packets.next()?;
+            let is_earlier = |next: &Packet| next.pts.zip(earliest).is_some_and(|(a, b)| a < b);
+            while let Some(left_out) = packets.next_if(is_earlier) {
+                let both = packet.duration.zip(left_out.duration);
+                packet.duration = both.and_then(|(one, other)| one.checked_add(other));
+            }
+            Some(packet)
         })
     }
 

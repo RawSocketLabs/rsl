@@ -1,7 +1,6 @@
 //! A new file, worked out and ready to be written.
 
 use std::collections::BTreeSet;
-use std::ffi::OsStr;
 use std::fs::File;
 use std::io::{self, BufReader, BufWriter, Read, Seek, SeekFrom, Write};
 use std::ops::Range;
@@ -13,20 +12,27 @@ use media_matroska::DocType;
 use media_types::Span;
 use tempfile::Builder;
 
+use crate::exact::Exact;
 use crate::input::{Input, Stamp};
 use crate::output::Output;
 use crate::remux::{FromMp4, Remux, Remuxed};
 use crate::scan::Scan;
 use crate::splice::{FromMatroska, Header, Splice, Spliced};
-use crate::{Action, Error, ErrorKind, Format, Matroska, Mp4, Selection, Source, Stored};
+use crate::{
+    Action, Container, Error, ErrorKind, Format, Matroska, Mp4, Selection, Source, Stored,
+};
 
 /// A new file that is worked out to the last byte and not written yet.
 ///
 /// `Display` says what will be in it, in the same lines as for a [`Source`], and what is not as one might
 /// expect. Tracks go by their index in the source from there on.
+///
+/// `To` is the path it is to have, or only what kind of file it is to be: see [`Source::plan_as`].
 #[derive(Clone, Debug)]
 #[must_use = "nothing is written until it is run"]
-pub struct Plan {
+pub struct Plan<To = PathBuf> {
+    to: To,
+
     pub(crate) from: PathBuf,
     stamp: Option<Stamp>,
 
@@ -80,8 +86,8 @@ pub enum Caveat {
     Damaged,
 
     /// The new file starts earlier or ends later than was asked for, or than the source plays, or both, because
-    /// pictures in that time depend on others that are not in it. Only an MP4 or `QuickTime` file can hide
-    /// those instead.
+    /// pictures in that time depend on others that are not in it. Only an MP4 or `QuickTime` file without
+    /// fragments can hide those instead.
     Wider {
         /// How much earlier it starts.
         before: Duration,
@@ -107,8 +113,9 @@ pub enum Caveat {
         codec: String,
     },
 
-    /// A track of a new Matroska file starts later than it should: with the next keyframe, if another track
-    /// decided where the file starts, or with the next block of sound, if those are long and say how long.
+    /// A track starts later than it should, in a new Matroska file or one with fragments: with the next keyframe,
+    /// if another track decided where the file starts. Or, in Matroska, with the next block of sound, if those are
+    /// long and say how long.
     StartsLate {
         /// The track.
         track: u32,
@@ -117,8 +124,8 @@ pub enum Caveat {
         by: Duration,
     },
 
-    /// A video track of a new Matroska file starts before it does in the source, with pictures that others
-    /// depend on. An MP4 file can hide those.
+    /// A video track starts before it does in the source, with pictures that others depend on. Only an MP4 or
+    /// `QuickTime` file without fragments can hide those.
     StartsEarly {
         /// The track.
         track: u32,
@@ -127,15 +134,16 @@ pub enum Caveat {
         by: Duration,
     },
 
-    /// The source ends before the last frames of a track, which are not in the new file.
+    /// The last frames of a track are not in the new file. The source ends before them, or does not say when they
+    /// are shown.
     CutShort {
         /// The track.
         track: u32,
     },
 
     /// There is no keyframe before the cut, or none is marked. All frames from the first on were copied, or
-    /// from the start of the cut if another track of a Matroska file decided that. The first may still not be
-    /// decoded right.
+    /// from the start of the cut if another track decided that, in a Matroska file or one with fragments. The first
+    /// may still not be decoded right.
     NoKeyframe {
         /// The track.
         track: u32,
@@ -224,74 +232,71 @@ const BUFFER: usize = 1 << 18;
 /// takes the edits into account, but many only read the first.
 const COUNTED: [[u8; 4]; 2] = [*b"tmcd", *b"hint"];
 
-/// The kind of a new file.
-#[derive(Clone, Copy, Debug)]
-enum Target {
-    /// That of the source.
-    Same,
-
-    Mp4,
-
-    Matroska(DocType),
-}
-
-impl Target {
-    /// What a file with the name `to` is to be, if one can be made of the source.
-    fn of_name(source: Format, to: &Path) -> Result<Self, ErrorKind> {
-        let ending = to.extension().and_then(OsStr::to_str);
-        let ending = ending.unwrap_or_default().to_ascii_lowercase();
-        let target = match (&ending[..], source) {
-            ("mp4" | "m4a" | "m4b" | "m4v", Format::Mp4 { .. })
-            | ("mov", Format::QuickTime { .. })
-            | ("mkv" | "mka" | "mks" | "mk3d", Format::Matroska)
-            | ("webm" | "weba", Format::WebM) => Self::Same,
-            ("mp4" | "m4a" | "m4b" | "m4v", Format::Matroska | Format::WebM) => Self::Mp4,
-            ("mkv" | "mka" | "mks" | "mk3d", _) => Self::Matroska(DocType::Matroska),
-            ("webm" | "weba", Format::Mp4 { .. }) => Self::Matroska(DocType::WebM),
-            ("mp4" | "m4a" | "m4b" | "m4v" | "mov" | "webm" | "weba", _) => {
-                return Err(ErrorKind::OtherFormat(source));
-            }
-            _ => return Err(ErrorKind::UnknownName),
-        };
-        Ok(target)
-    }
-}
-
-impl Plan {
+impl Plan<Container> {
     /// Works out the part of a file that `selection` says.
-    pub(crate) fn new(selection: &Selection<'_>, to: &Path) -> Result<Self, Error> {
+    pub(crate) fn new(selection: &Selection<'_>, to: Container) -> Result<Self, Error> {
         let source = selection.source();
-        let refuse = |kind: ErrorKind| Error::new(Action::Write, to, kind);
-        let target = Target::of_name(source.format(), to).map_err(refuse)?;
-        Self::check_free(to).map_err(refuse)?;
-        let plan = match (source.stored(), target) {
-            (Stored::Mp4(stored), Target::Matroska(kind)) => {
-                Self::from_mp4(selection, stored, kind, to)
+        let format = source.format();
+        let plan = match (source.stored(), to) {
+            (Stored::Mp4(stored), Container::Mp4 { .. })
+                if matches!(format, Format::Mp4 { .. }) =>
+            {
+                Self::of_mp4(selection, stored, to)
             }
-            (Stored::Mp4(stored), _) => Self::of_mp4(selection, stored, to),
-            (Stored::Matroska(stored), Target::Mp4) => Self::from_matroska(selection, stored, to),
-            (Stored::Matroska(stored), Target::Matroska(kind)) => {
-                Self::of_matroska(selection, stored, Some(kind), to)
+            (Stored::Mp4(stored), Container::QuickTime)
+                if matches!(format, Format::QuickTime { .. }) =>
+            {
+                Self::of_mp4(selection, stored, to)
             }
-            (Stored::Matroska(stored), Target::Same) => {
+            (Stored::Mp4(stored), Container::Matroska) => {
+                Self::from_mp4(selection, stored, DocType::Matroska, to)
+            }
+            (Stored::Mp4(stored), Container::WebM) if matches!(format, Format::Mp4 { .. }) => {
+                Self::from_mp4(selection, stored, DocType::WebM, to)
+            }
+            (Stored::Matroska(stored), Container::Mp4 { .. }) => {
+                Self::from_matroska(selection, stored, to)
+            }
+            (Stored::Matroska(stored), Container::Matroska) => {
+                let kind = (format == Format::WebM).then_some(DocType::Matroska);
+                Self::of_matroska(selection, stored, kind, to)
+            }
+            (Stored::Matroska(stored), Container::WebM) if format == Format::WebM => {
                 Self::of_matroska(selection, stored, None, to)
             }
+            _ => Err(ErrorKind::OtherFormat(format)),
         };
-        plan.map_err(|kind| Error::new(Action::Copy, source.path(), kind))
+        plan.map_err(|kind| Error::new(Action::Copy, source.name(), kind))
     }
 
-    /// Whether nothing is at `to`, not even a link that leads nowhere.
-    fn check_free(to: &Path) -> Result<(), ErrorKind> {
-        match to.symlink_metadata() {
-            Ok(_) => Err(ErrorKind::Exists),
-            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
-            Err(error) => Err(error.into()),
-        }
+    /// The same plan for a file at `path`, whatever its name ends in.
+    ///
+    /// # Errors
+    /// If there is a file already.
+    pub fn named(self, path: impl Into<PathBuf>) -> Result<Plan, Error> {
+        let to = path.into();
+        let free = Plan::check_free(&to);
+        free.map_err(|kind| Error::new(Action::Write, &to, kind))?;
+        let mut result = self.result;
+        result.set_path(to.clone());
+        Ok(Plan {
+            to,
+            from: self.from,
+            stamp: self.stamp,
+            output: self.output,
+            result,
+            tracks: self.tracks,
+            of_tracks: self.of_tracks,
+            range: self.range,
+            to_end: self.to_end,
+            hidden: self.hidden,
+            caveats: self.caveats,
+        })
     }
 
     /// Opens an MP4 file again, and reads its `moov`.
     fn moov(source: &Source, stored: &Mp4) -> Result<(File, Vec<u8>), ErrorKind> {
-        let mut file = Source::reopen(source.path(), source.stamp())?;
+        let mut file = source.reopen()?;
         let moov = stored.movie.atom.range();
         let mut bytes = Vec::new();
         file.seek(SeekFrom::Start(moov.start))?;
@@ -316,7 +321,7 @@ impl Plan {
         selection: &Selection<'_>,
         stored: &Mp4,
         kind: DocType,
-        to: &Path,
+        to: Container,
     ) -> Result<Self, ErrorKind> {
         let source = selection.source();
         let indices = selection.indices()?;
@@ -329,13 +334,13 @@ impl Plan {
         };
         let mut input = Input::new(file, source.size(), FromMp4::CHUNK);
         let made = from.run(&indices, selection.range, &mut input);
-        let file = Source::reopen(source.path(), source.stamp())?;
+        let file = source.reopen()?;
         let mut made = made?;
         made.caveats.extend(Self::outside(stored));
         Self::of_remuxed(source, made, file, to)
     }
 
-    fn of_mp4(selection: &Selection<'_>, stored: &Mp4, to: &Path) -> Result<Self, ErrorKind> {
+    fn of_mp4(selection: &Selection<'_>, stored: &Mp4, to: Container) -> Result<Self, ErrorKind> {
         let source = selection.source();
         let indices = selection.indices()?;
         let (file, bytes) = Self::moov(source, stored)?;
@@ -348,9 +353,11 @@ impl Plan {
         let Spliced {
             written,
             tracks,
+            cut,
+            origin,
             hidden,
             caveats: found,
-        } = splice.run(&indices, cut, &header)?;
+        } = splice.run(&indices, cut, &header, to.fragments())?;
 
         let mut caveats = Vec::new();
         if source.is_damaged() {
@@ -359,9 +366,10 @@ impl Plan {
         caveats.extend(found);
         // What is in `moov` was copied, or was named above.
         caveats.extend(Self::outside(stored));
-        if let Some(cut) = cut {
+        if cut.is_some() || origin != Exact::ZERO {
             caveats.extend(Self::outdated(&bytes));
-            if splice.start.is_some_and(|start| cut.from > start) {
+            let start = splice.start.filter(|_| cut.is_some());
+            if origin != start.unwrap_or(Exact::ZERO) {
                 let handlers = tracks
                     .iter()
                     .map(|&track| stored.tracks[track as usize].handler);
@@ -388,13 +396,14 @@ impl Plan {
     fn from_matroska(
         selection: &Selection<'_>,
         stored: &Matroska,
-        to: &Path,
+        to: Container,
     ) -> Result<Self, ErrorKind> {
         let source = selection.source();
         let indices = selection.indices()?;
-        let open = || Source::reopen(source.path(), source.stamp());
+        let open = || source.reopen();
         let input = Input::new(open()?, source.size(), Scan::CHUNK);
-        let made = FromMatroska { source, stored }.run(&indices, selection.range, input);
+        let made =
+            FromMatroska { source, stored }.run(&indices, selection.range, to.fragments(), input);
         // If the source was changed meanwhile, that explains whatever went wrong.
         let file = open()?;
         Self::of_remuxed(source, made?, file, to)
@@ -404,11 +413,11 @@ impl Plan {
         selection: &Selection<'_>,
         stored: &Matroska,
         kind: Option<DocType>,
-        to: &Path,
+        to: Container,
     ) -> Result<Self, ErrorKind> {
         let source = selection.source();
         let tracks = selection.indices()?;
-        let open = || Source::reopen(source.path(), source.stamp());
+        let open = || source.reopen();
         let made = Remux::run(source, stored, tracks, selection.range, kind, open()?);
         // If the source was changed meanwhile, that explains whatever went wrong.
         let file = open()?;
@@ -419,7 +428,7 @@ impl Plan {
         source: &Source,
         made: Remuxed,
         file: File,
-        to: &Path,
+        to: Container,
     ) -> Result<Self, ErrorKind> {
         let Remuxed {
             output,
@@ -429,9 +438,10 @@ impl Plan {
             hidden,
             caveats,
         } = made;
-        let result = Source::read(to, Input::planned(&output, file)?, None)?;
+        let result = Source::read(None, Input::planned(&output, file)?, None)?;
         Ok(Self {
-            from: source.path().into(),
+            to,
+            from: source.name().into(),
             stamp: source.stamp(),
             output,
             result,
@@ -470,7 +480,9 @@ impl Plan {
             name: String::from_utf8_lossy(name).into_owned(),
         })
     }
+}
 
+impl<To> Plan<To> {
     /// The new file as [`open`](crate::open) will describe it once it is written.
     #[must_use]
     pub const fn result(&self) -> &Source {
@@ -485,16 +497,17 @@ impl Plan {
     }
 
     /// What time of the source it plays, to the nearest nanosecond, if it was cut. That can be a little apart
-    /// from what was asked for: see [`Source::range`]. A new Matroska file can start with a keyframe from before
-    /// the source starts to play. This is zero then, and [`Caveat::Wider`] has the rest.
+    /// from what was asked for: see [`Source::range`]. A new Matroska file, or one with fragments, can start with a
+    /// keyframe from before the source starts to play, and end with a picture from after it stops. This leaves out
+    /// both, and [`Caveat::Wider`] has them.
     #[must_use]
     pub const fn range(&self) -> Option<&Range<Duration>> {
         self.range.as_ref()
     }
 
     /// What is in it and is not shown, for each track that has something. That can be so without a cut, as
-    /// with the silence that most sound starts with. Nothing is said of new Matroska and `WebM` files, where a
-    /// cut hides nothing: see [`Caveat::Wider`].
+    /// with the silence that most sound starts with. A file with fragments hides no pictures, and nothing is said
+    /// of new Matroska and `WebM` files, where a cut hides nothing: see [`Caveat::Wider`].
     #[must_use]
     pub fn hidden(&self) -> &[Hidden] {
         &self.hidden
@@ -505,6 +518,26 @@ impl Plan {
     pub fn caveats(&self) -> &[Caveat] {
         &self.caveats
     }
+}
+
+impl Plan {
+    /// The same as [`Plan::new`], for a file whose name says what it is to be.
+    pub(crate) fn at(selection: &Selection<'_>, to: &Path) -> Result<Self, Error> {
+        let refuse = |kind: ErrorKind| Error::new(Action::Write, to, kind);
+        let container = Container::of_name(to).ok_or(ErrorKind::UnknownName);
+        let container = container.map_err(refuse)?;
+        Self::check_free(to).map_err(refuse)?;
+        Plan::new(selection, container)?.named(to)
+    }
+
+    /// Whether nothing is at `to`, not even a link that leads nowhere.
+    fn check_free(to: &Path) -> Result<(), ErrorKind> {
+        match to.symlink_metadata() {
+            Ok(_) => Err(ErrorKind::Exists),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
+            Err(error) => Err(error.into()),
+        }
+    }
 
     /// Writes the new file. It appears under its name only once it is complete. Until then it is a hidden file
     /// next to that, which is removed if anything fails, but not if the program is killed.
@@ -513,11 +546,11 @@ impl Plan {
     /// If there is a file of that name by now, the source was changed since it was opened, or something can't
     /// be read or written. It can be run again then.
     pub fn run(&self) -> Result<(), Error> {
-        let to = self.result.path();
+        let to = &self.to;
         let writing = |error: io::Error| Error::new(Action::Write, to, error);
         let reading = |kind: ErrorKind| Error::new(Action::Copy, &self.from, kind);
         Self::check_free(to).map_err(|kind| Error::new(Action::Write, to, kind))?;
-        let source = Source::reopen(&self.from, self.stamp).map_err(reading)?;
+        let source = Source::reopen_at(&self.from, self.stamp).map_err(reading)?;
 
         let folder = to.parent().filter(|folder| !folder.as_os_str().is_empty());
         let mut builder = Builder::new();

@@ -8,6 +8,7 @@ mod convert;
 mod cut;
 mod damage;
 mod describe;
+mod in_fragments;
 mod movie;
 mod plan;
 mod ranges;

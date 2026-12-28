@@ -29,8 +29,10 @@ and MP4, describes files of either, and makes new files from parts of them.
   that is, without I/O. For Matroska, `Remux` goes through the blocks of the file. For a range of time it
   does so twice: `Survey` first notes when every block is on, and then decides, without I/O, which to take.
   What kind the new file is decides which of the two it goes through: an MP4 file is looked at as the Matroska
-  file it would become (`remux/from_mp4.rs`), and the other way round (`splice/from_matroska.rs`). A `Plan`
-  holds the outcome, prints it and carries it out.
+  file it would become (`remux/from_mp4.rs`), and the other way round (`splice/from_matroska.rs`). A new MP4 file
+  with fragments goes through `Splice`, which asks the `Survey` which pictures to take
+  (`splice/in_fragments.rs`). A `Plan` holds the outcome, prints it and carries it out. `Plan<Container>` is one
+  whose file has no name yet, so it can't be run.
 - `cli/` (`media-cli`) — the program `rmedia`, a thin layer over `media`. `rmedia inspect` prints a
   `Source`, or JSON from types of its own in `report.rs`. `cut`, `extract` and `remux` print a `Plan` and run
   it. Its README documents every field, and a test holds the examples there to what is printed.
@@ -60,9 +62,9 @@ and MP4, describes files of either, and makes new files from parts of them.
   could be listed.
 - **A cut is made where it was asked for.** The file does not start inside a picture: the picture is stored
   as starting there, because many players get the other wrong. It stays as it was only if another edit shows
-  the part that would be lost. Matroska can't hide pictures, so there a cut starts with the keyframe before,
-  and the `Plan` says how much earlier that is. What a new file holds and does not show, and whatever it lacks, is in its
-  `Plan`.
+  the part that would be lost. Matroska can't hide pictures, and browsers drop those that a file with fragments
+  hides, so there a cut starts with the keyframe before, and the `Plan` says how much earlier that is. What a new
+  file holds and does not show, and whatever it lacks, is in its `Plan`.
 - **Parts that are missing in the source play nothing**, so that what comes after them still plays when it
   did.
 - **No file is ever replaced.** A new one appears under its name once it is complete, and only if the source
@@ -86,6 +88,7 @@ to make the same Clusters as a `Writer`.
 `media/tests/it` opens the small clips in `media/tests/clips`, as they are and with a few bytes changed;
 the README there says how they were made. Cuts are tested on files that `movie.rs` builds, whose samples hold
 their own number. A plain player there says which one is on at a time, in the source and in the new file.
+`in_fragments.rs` does the same for files with fragments, and checks what each fragment starts with.
 `remux.rs` builds WebM files, and compares the blocks of a copy with those of its source. `ranges.rs` does so
 for cuts of them, with blocks that hold their own number.
 

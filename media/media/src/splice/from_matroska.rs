@@ -85,6 +85,7 @@ impl<'a> FromMatroska<'a> {
         &self,
         indices: &[u32],
         range: Option<(Duration, Option<Duration>)>,
+        fragments: Option<Duration>,
         file: Input<'_>,
     ) -> Result<Remuxed, ErrorKind> {
         let track = |index: u32| &self.stored.tracks[index as usize];
@@ -139,9 +140,11 @@ impl<'a> FromMatroska<'a> {
         let Spliced {
             written,
             tracks,
+            cut,
             hidden,
             caveats: of_splice,
-        } = splice.run(&kept, cut, &Header::Made(tracks))?;
+            ..
+        } = splice.run(&kept, cut, &Header::Made(tracks), fragments)?;
         let range = cut.map(|cut| splice.range(cut, &tracks)).transpose()?;
         let (range, to_end) = range.unzip();
 

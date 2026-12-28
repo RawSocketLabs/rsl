@@ -1,6 +1,7 @@
 //! Which frames a cut takes, and when they are shown.
 
 use std::fs;
+use std::path::Path;
 use std::time::Duration;
 
 use media::media_types::{Clock, Edit, Span};
@@ -40,11 +41,20 @@ impl Made {
         clip: &Clip,
         select: impl Fn(&Source) -> Selection<'_>,
     ) -> Result<Self, ErrorKind> {
+        Self::try_plan(name, clip, |source, to| select(source).plan(to))
+    }
+
+    /// The same of any plan for a file at a path.
+    pub(crate) fn try_plan(
+        name: &str,
+        clip: &Clip,
+        plan: impl Fn(&Source, &Path) -> Result<Plan, media::Error>,
+    ) -> Result<Self, ErrorKind> {
         let folder = tempfile::tempdir().expect("temporary folder");
         let (from, to) = (folder.path().join("source"), folder.path().join(name));
         fs::write(&from, &clip.0).expect("written");
         let source = media::open(&from).expect("it opens");
-        let plan = select(&source).plan(&to).map_err(|error| error.kind)?;
+        let plan = plan(&source, &to).map_err(|error| error.kind)?;
         plan.run().map_err(|error| error.kind)?;
 
         let files = fs::read_dir(folder.path()).expect("a folder").count();
@@ -868,7 +878,8 @@ impl Made {
         Ok(())
     }
 
-    fn place(&self, index: u32) -> Option<u32> {
+    /// Where a track of the source is in the new file.
+    pub(crate) fn place(&self, index: u32) -> Option<u32> {
         let place = self
             .plan
             .tracks()

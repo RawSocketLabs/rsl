@@ -53,10 +53,13 @@
 //! ```
 //!
 //! Frames are copied and never coded anew. A new MP4 or `QuickTime` file starts and ends where it was asked to
-//! all the same, not at a keyframe. A new Matroska or `WebM` file has to start with a keyframe, and the plan says
-//! how much earlier that is: see [`Source::range`]. What the new file holds without showing
-//! it is in [`Plan::hidden`], and whatever else may surprise is in [`Plan::caveats`]. [`Source::only`] and
-//! [`Source::keep`] take some of the tracks, and [`Source::plan`] alone copies everything.
+//! all the same, not at a keyframe. A new Matroska or `WebM` file, or an MP4 one with fragments, has to start
+//! with a keyframe, and the plan says how much earlier that is: see [`Source::range`]. What the new file holds
+//! without showing it is in [`Plan::hidden`], and whatever else may surprise is in [`Plan::caveats`].
+//! [`Source::only`] and [`Source::keep`] take some of the tracks, and [`Source::plan`] alone copies everything.
+//!
+//! The name of the new file says what it is to be. [`Source::plan_as`] takes a [`Container`] instead, which can
+//! also ask for fragments, for players in web pages.
 //!
 //! # Three levels of detail
 //!
@@ -72,7 +75,8 @@
 //!
 //! - It reads files, not pipes.
 //! - MP4, Matroska and `WebM` files can become one another, except that a Matroska file can't become a `WebM`
-//!   one yet. A `QuickTime` file can become a Matroska one. Nothing else can become a `QuickTime` file.
+//!   one yet. A `QuickTime` file can become a Matroska one. Nothing else can become a `QuickTime` file. Only a new
+//!   MP4 file can have fragments.
 //! - Opening a Matroska or `WebM` file reads up to its first frame and no further. So the lengths and
 //!   frame rates are those the file declares, and tags after the frames are not seen.
 //! - Titles and other metadata of MP4 files are not read.
@@ -82,6 +86,7 @@
 
 mod codec;
 mod coding;
+mod container;
 mod error;
 mod exact;
 mod input;
@@ -98,9 +103,11 @@ mod selection;
 mod show;
 mod source;
 mod splice;
+mod survey;
 mod track;
 
 pub use codec::Codec;
+pub use container::Container;
 pub use error::{Action, Error, ErrorKind, Refusal};
 pub use matroska::Matroska;
 pub use media_isobmff;

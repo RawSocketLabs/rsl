@@ -25,7 +25,7 @@ impl Source {
     /// One line about the whole file.
     fn write_summary(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         let format = self.format();
-        write!(f, "{}  {format}", Plain(&self.path().to_string_lossy()))?;
+        write!(f, "{}  {format}", Plain(&self.name().to_string_lossy()))?;
         let (Format::Mp4 { fragmented } | Format::QuickTime { fragmented }) = format else {
             return self.write_size(f);
         };
@@ -127,7 +127,7 @@ impl Source {
     }
 }
 
-impl fmt::Display for Plan {
+impl<To> fmt::Display for Plan<To> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         self.result().write_summary(f)?;
         self.result().write_tracks(f)?;
@@ -167,7 +167,7 @@ impl fmt::Display for Plan {
     }
 }
 
-impl Plan {
+impl<To> Plan<To> {
     /// One line on what is taken of which file.
     fn write_origin(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str("copies ")?;
@@ -248,7 +248,7 @@ impl fmt::Display for Caveat {
             Self::CutShort { track } => {
                 write!(
                     f,
-                    "cut short: the last frames of track {track} are missing in the source"
+                    "cut short: the last frames of track {track} are missing or damaged in the source"
                 )
             }
             Self::NoKeyframe { track } => write!(

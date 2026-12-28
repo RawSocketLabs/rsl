@@ -15,11 +15,10 @@ use crate::{Caveat, ErrorKind, Hidden, Matroska, Source};
 
 mod from_mp4;
 mod losses;
-mod survey;
 
 pub(crate) use from_mp4::FromMp4;
 
-use survey::{Cut, Shown, Survey};
+use crate::survey::{Cut, Shown, Survey};
 
 /// Largest Tags to go through for what they say of each track.
 const LARGEST_TAGS: u64 = 4 << 20;

@@ -445,7 +445,12 @@ impl Player {
                 return match *edit {
                     Edit::Empty(_) => None,
                     Edit::Hold { at, .. } => self.at(float(at)),
-                    Edit::Play { start, .. } => self.at(float(start) + left * self.clock),
+                    Edit::Play { start, length } => {
+                        let ticks = float(start) + left * self.clock;
+                        // One without a length ends with the track.
+                        let is_on = length.is_some() || ticks < self.end;
+                        is_on.then(|| self.at(ticks))?
+                    }
                     Edit::Scaled { start, rate, .. } => {
                         let speed = f64::from(rate) / 65_536.0;
                         self.at(float(start) + left * speed * self.clock)

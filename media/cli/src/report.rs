@@ -4,6 +4,7 @@
 
 use std::borrow::Cow;
 use std::fmt::Write;
+use std::path::Path;
 
 use media::media_types::{Clock, Packing, Span};
 use media::{
@@ -15,7 +16,7 @@ use serde::Serialize;
 #[derive(Serialize)]
 pub(crate) struct Report<'a> {
     /// With U+FFFD for what is not Unicode, which JSON can't hold.
-    path: Cow<'a, str>,
+    path: Option<Cow<'a, str>>,
 
     format: String,
 
@@ -33,7 +34,7 @@ impl<'a> Report<'a> {
     pub(crate) fn new(source: &'a Source) -> Self {
         let format = source.format();
         Self {
-            path: source.path().to_string_lossy(),
+            path: source.path().map(Path::to_string_lossy),
             format: format.to_string(),
             fragmented: match format {
                 Format::Mp4 { fragmented } | Format::QuickTime { fragmented } => Some(fragmented),

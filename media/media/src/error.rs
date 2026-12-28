@@ -187,8 +187,8 @@ pub enum Refusal {
     #[error("what a decoder needs to start with {0} is missing or damaged")]
     Setup(String),
 
-    /// The source plays several parts of the track, or one at another speed. Only MP4 and `QuickTime` files can
-    /// say that.
+    /// The source plays several parts of the track, or one at another speed. Only MP4 and `QuickTime` files without
+    /// fragments can say that.
     #[error("the source plays parts of it one after another, or at another speed")]
     Edits,
 

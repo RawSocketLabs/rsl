@@ -16,7 +16,6 @@ use media_matroska::{
 use media_types::{Clock, Discard, Packet, Packing};
 
 use super::losses::Losses;
-use super::survey::{Lane as Shape, MOST, Shown, Span, Survey, Take};
 use super::{PROGRAM, Remuxed};
 use crate::coding::Coding;
 use crate::exact::Exact;
@@ -26,6 +25,7 @@ use crate::look::Look;
 use crate::note::Note;
 use crate::splice::Splice;
 use crate::splice::lane::{Lane, Plain};
+use crate::survey::{Lane as Shape, MOST, Shown, Span, Survey, Take};
 use crate::{Caveat, ErrorKind, Kind, Mp4, Refusal, Source};
 
 /// Nanoseconds in a tick of a new file.

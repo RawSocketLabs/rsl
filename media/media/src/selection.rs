@@ -4,7 +4,7 @@ use std::ops::{Bound, RangeBounds};
 use std::path::Path;
 use std::time::Duration;
 
-use crate::{Error, ErrorKind, Kind, Plan, Source, Track};
+use crate::{Container, Error, ErrorKind, Kind, Plan, Source, Track};
 
 /// Part of a [`Source`]: some of its tracks, for some of its time.
 ///
@@ -71,13 +71,17 @@ impl Source {
     /// All other tracks are cut at that same time, to the nearest tick of their own clocks.
     ///
     /// What the source is makes no difference to that, only what the new file is. A Matroska or `WebM` file
-    /// can't say that pictures are not to be shown. So a new one starts with the keyframe before the range,
-    /// unless one starts there or is still on, and sound and text start then as well. It ends later if pictures
-    /// in the range depend on later ones. [`Caveat::Wider`](crate::Caveat::Wider) says by how much. Another
-    /// video track may start later than the first, within the range. Then it starts with the keyframe before
-    /// that: see [`Caveat::StartsEarly`](crate::Caveat::StartsEarly). Sound is taken in whole blocks: all that
-    /// start in the range. A decoder may need a little of the sound before that, so the first may be off, for up
-    /// to 80 milliseconds of Opus.
+    /// can't say that pictures are not to be shown. An MP4 file with fragments can, but browsers then throw them
+    /// away, and what depends on them with it. So a new one of either kind starts with the keyframe before the
+    /// range, unless one starts there or is still on, and sound and text start then as well. It ends later if
+    /// pictures in the range depend on later ones. [`Caveat::Wider`](crate::Caveat::Wider) says by how much.
+    /// Another video track may start later than the first, within the range. Then it starts with the keyframe
+    /// before that: see [`Caveat::StartsEarly`](crate::Caveat::StartsEarly). Pictures that are stored after that
+    /// keyframe and shown before it are left out, because they may need earlier ones.
+    ///
+    /// Sound in a Matroska or `WebM` file is taken in whole blocks: all that start in the range. A decoder may need
+    /// a little of the sound before that, so the first may be off, for up to 80 milliseconds of Opus. An MP4 file
+    /// has that little before, and says that it is not to be heard, with fragments or without.
     pub fn range(&self, range: impl RangeBounds<Duration>) -> Selection<'_> {
         self.all().range(range)
     }
@@ -110,7 +114,7 @@ impl Source {
     }
 
     /// Plans a copy of the whole file, with its index first and without fragments, so that it can play while
-    /// it is still arriving.
+    /// it is still arriving. [`plan_as`](Self::plan_as) can make one with fragments.
     ///
     /// The new file is of the kind that its name says. What an MP4 file holds can go into a Matroska file, and
     /// into a `WebM` file if browsers can play it from there. What either of those holds can go into an MP4 file.
@@ -142,6 +146,36 @@ impl Source {
     /// As for [`Selection::plan`].
     pub fn plan(&self, to: impl AsRef<Path>) -> Result<Plan, Error> {
         self.all().plan(to)
+    }
+
+    /// The same given what the new file is to be instead of its name. [`Plan::named`] then says where to put it.
+    ///
+    /// This is how to have fragments, with which a file can be played piece by piece in a browser:
+    ///
+    /// ```
+    /// # fn main() -> Result<(), Box<dyn std::error::Error>> {
+    /// # std::env::set_current_dir("tests/clips")?;
+    /// # let folder = tempfile::tempdir()?;
+    /// # let new = folder.path().join("live.mp4");
+    /// use std::time::Duration;
+    ///
+    /// use media::Container;
+    ///
+    /// let fragments = Some(Duration::from_secs(2));
+    /// let plan = media::open("talk.mp4")?.plan_as(Container::Mp4 { fragments })?;
+    /// println!("{plan}");
+    /// plan.named(&new)?.run()?;
+    /// # assert_eq!(media::open(&new)?.format(), media::Format::Mp4 { fragmented: true });
+    /// # Ok(())
+    /// # }
+    /// ```
+    ///
+    /// Only what plays is taken then, while a plain copy also has what its source hides.
+    ///
+    /// # Errors
+    /// As for [`Selection::plan_as`].
+    pub fn plan_as(&self, container: Container) -> Result<Plan<Container>, Error> {
+        self.all().plan_as(container)
     }
 
     const fn all(&self) -> Selection<'_> {
@@ -191,7 +225,15 @@ impl<'a> Selection<'a> {
     /// name says: MP4, Matroska and `WebM` files can become one another, but a Matroska file can't become a `WebM`
     /// one, and a `QuickTime` file only a Matroska one.
     pub fn plan(&self, to: impl AsRef<Path>) -> Result<Plan, Error> {
-        Plan::new(self, to.as_ref())
+        Plan::at(self, to.as_ref())
+    }
+
+    /// The same as [`Source::plan_as`], of what is selected.
+    ///
+    /// # Errors
+    /// As for [`plan`](Self::plan), except for what is about the name.
+    pub fn plan_as(&self, container: Container) -> Result<Plan<Container>, Error> {
+        Plan::new(self, container)
     }
 
     pub(crate) const fn source(&self) -> &'a Source {
