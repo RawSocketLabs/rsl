@@ -82,6 +82,17 @@ fn modify() -> i32 {
     REPLY.get().cast_signed()
 }
 
+/// Fails a system call, which returns a `long`. Linux keeps all 64 bits, so
+/// the process sees an error only if the sign fills them.
+#[fmod_ret]
+fn denied() -> i32 {
+    if !OWNER.is_current() {
+        return 0;
+    }
+    note(42, 0);
+    -13
+}
+
 #[lsm(file_open, sleepable)]
 fn secure(_file: KernelPtr<u8>, previous: i32) -> i32 {
     if !OWNER.is_current() {

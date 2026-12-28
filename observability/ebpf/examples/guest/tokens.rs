@@ -6,20 +6,21 @@ use std::ffi::CStr;
 use std::fs::{self, File};
 use std::io::{self, BufRead, BufReader, Read, Write};
 use std::net::{Ipv4Addr, UdpSocket};
+use std::num::NonZeroU32;
 use std::os::fd::{AsFd, AsRawFd, FromRawFd, OwnedFd, RawFd};
 use std::process::{Child, Command, Stdio};
 
 use rsl_ebpf::btf::Btf;
 use rsl_ebpf::globals::Globals;
 use rsl_ebpf::image::{Image, Prepared};
-use rsl_ebpf::loader::{Error, Storage, Token, Update, take};
+use rsl_ebpf::loader::{Error, ModuleTypes, Storage, Token, Update, take};
 use rsl_ebpf::program::{Hook, ProgramError, XdpMode};
 use rsl_ebpf::uapi::{AttachType, Command as Call, MapType, ProgramType};
 
-use super::Result;
 use super::helpers::App;
 use super::packets::enable;
 use super::structures::{connect, window};
+use super::{Result, jumps, modules};
 
 /// Argument that makes this program the process in the namespace.
 pub(super) const CONTAINER: &str = "container";
@@ -33,7 +34,7 @@ const ALLOWED: [(&CStr, &CStr); 4] = [
         c"map_create:prog_load:btf_load:btf_get_fd_by_id",
     ),
     (c"delegate_maps", c"any"),
-    (c"delegate_progs", c"xdp:struct_ops:kprobe"),
+    (c"delegate_progs", c"xdp:struct_ops:kprobe:syscall"),
     (c"delegate_attachs", c"any"),
 ];
 
@@ -126,7 +127,14 @@ fn serve(child: &mut Child) -> Result<()> {
         succeeded(&format!("setting {name:?}"), status)?;
     }
     create(context)?;
-    writeln!(to, "allowed")?;
+
+    // Only the host can list the modules.
+    let modules = modules::open()?.unwrap_or_default();
+    let numbers: Vec<_> = modules
+        .iter()
+        .map(|module| module.id().to_string())
+        .collect();
+    writeln!(to, "allowed {}", numbers.join(" "))?;
 
     let mut rest = String::new();
     from.read_to_string(&mut rest)?;
@@ -197,7 +205,12 @@ pub(super) fn container() -> Result<()> {
         allowed.as_raw_fd()
     )?;
     io::stdin().read_line(&mut line)?;
-    assert_eq!(line, "mapped\nallowed\n");
+    let numbers = line
+        .strip_prefix("mapped\nallowed ")
+        .ok_or("unexpected answer of the host")?
+        .split_whitespace()
+        .map(str::parse)
+        .collect::<std::result::Result<Vec<NonZeroU32>, _>>()?;
 
     // The one of the host belongs to another user namespace.
     let error = Token::create(BPFFS).unwrap_err();
@@ -222,7 +235,7 @@ pub(super) fn container() -> Result<()> {
     ] {
         plan.map_pin_path(map, format!("{BPFFS}/{name}"))?;
     }
-    let mut app = App::load("token", plan.token(token))?;
+    let mut app = App::load("token", plan.token(token.clone()))?;
     packets(&mut app)?;
     congestion(&mut app, &kernel)?;
     probes(&mut app)?;
@@ -238,6 +251,33 @@ pub(super) fn container() -> Result<()> {
     threads.set(&process, &5, Update::Any)?;
     assert_eq!(threads.get(&process)?, 5);
     writeln!(io::stdout(), "pinned maps with a token")?;
+    if !numbers.is_empty() {
+        functions(&kernel, &numbers, &token)?;
+    }
+    jumps::check(Some(token))?;
+    writeln!(io::stdout(), "programs that a process runs with a token")?;
+    Ok(())
+}
+
+/// Call the functions of modules. The host told which types are theirs.
+fn functions(kernel: &Btf<'_>, numbers: &[NonZeroU32], token: &Token) -> Result<()> {
+    let error = ModuleTypes::open("nf_conntrack").err().ok_or("listed")?;
+    assert_eq!(error.kind(), io::ErrorKind::PermissionDenied, "{error}");
+    let error = ModuleTypes::open_by_id(NonZeroU32::MAX, token);
+    let error = error.err().ok_or("found")?;
+    assert_eq!(error.kind(), io::ErrorKind::NotFound, "{error}");
+
+    // The types of the kernel image are the first.
+    let image = NonZeroU32::MIN;
+    let error = ModuleTypes::open_by_id(image, token).err().ok_or("image")?;
+    assert_eq!(error.kind(), io::ErrorKind::InvalidInput, "{error}");
+    let opened = numbers
+        .iter()
+        .map(|&id| ModuleTypes::open_by_id(id, token))
+        .collect::<io::Result<Vec<_>>>()?;
+    let programs = [(1, "frame"), (2, "flow")];
+    modules::load(kernel, &opened, Some(token.clone()), &programs)?;
+    writeln!(io::stdout(), "functions of modules with a token")?;
     Ok(())
 }
 

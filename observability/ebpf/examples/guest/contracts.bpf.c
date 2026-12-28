@@ -12,6 +12,8 @@ static long (*const tail_call)(void *, void *, u32) = (void *)12;
 static u64 (*const pid_tgid)(void) = (void *)14;
 static long (*const loop)(u32, void *, void *, u64) = (void *)181;
 
+struct __sk_buff;
+
 char LICENSE[] SEC("license") = "GPL";
 const volatile u64 OWNER = 0;
 volatile u32 initialized = 7;
@@ -102,6 +104,18 @@ SEC("raw_tp/sys_enter") int at_raw(u64 *args) {
 }
 SEC("tp_btf/sys_enter") int at_typed(u64 *args) {
     return args[1] == GETPID ? mark(8) : 0;
+}
+
+// Not static, so a program in Rust can replace it. The empty statement keeps
+// Clang from working out the result for the caller.
+__attribute__((noinline)) int judged_in_c(u32 number) {
+    __asm__ volatile("" : "+r"(number));
+    return number + 1;
+}
+
+// Pass the packet with the result as the verdict.
+SEC("tcx/ingress") int judging(struct __sk_buff *packet) {
+    return judged_in_c(40);
 }
 
 // A deterministic verifier refusal. The compiler emits an unreachable

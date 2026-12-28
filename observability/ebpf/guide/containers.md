@@ -56,9 +56,10 @@ it, and the container mounts it.
 | `delegate_attachs` | places | `xdp`, or `any` |
 
 `delegate_cmds` in this example is all that the loader uses a token for. The
-last command is needed only to reuse a pinned map that is a `TaskStorage` or
-holds timers, locks, lists or pointers. For that, the process also needs
-`CAP_SYS_ADMIN` in its own namespace.
+last command is needed only to call [functions of modules](#call-functions-of-modules),
+or to reuse a pinned map that is a `TaskStorage` or holds timers, locks, lists
+or pointers. For both, the process also needs `CAP_SYS_ADMIN` in its own
+namespace.
 
 A program for a kind without a place of its own, such as a kprobe, needs the
 place with the number 0, `cgroup_inet_ingress`. For a function of
@@ -68,6 +69,26 @@ systemd 258 can make this file system for a service that has a user namespace,
 see `PrivateUsers=`, with `PrivateBPF=yes` and the settings `BPFDelegateCommands=`, `BPFDelegateMaps=`, `BPFDelegatePrograms=` and
 `BPFDelegateAttachments=`. See `systemd.exec(5)`. The tests here do not cover it.
 
+## Call functions of modules
+
+Only the host can find the types of a [kernel module](kernel.md) by name. It
+passes their number to the container, for example in an environment variable:
+
+```rust,no_run
+use std::num::NonZeroU32;
+use rsl_ebpf::loader::{ModuleTypes, Token};
+
+fn on_the_host() -> std::io::Result<NonZeroU32> {
+    Ok(ModuleTypes::open("nf_conntrack")?.id())
+}
+
+fn in_the_container(number: NonZeroU32, token: &Token) -> std::io::Result<ModuleTypes> {
+    ModuleTypes::open_by_id(number, token)
+}
+```
+
+This needs Linux 6.15. The number changes when the module is loaded again.
+
 ## What stays with the host
 
 Some calls do not take a token and need capabilities of the host:
@@ -76,8 +97,8 @@ Some calls do not take a token and need capabilities of the host:
   `TracePoint` and `PerfEvent`, and the events of a `PerfArray`. A token loads
   such a program and then attaching fails. For kernel functions, use `KProbes`
   with `#[kprobe_multi]`, which makes a link.
-- Listing or opening programs, maps and links by their ID, so
-  [`rsl_ebpf::inspect`](loaded.md) and `ModuleTypes::open`.
+- Listing programs, maps, links and types, and opening the first three by their
+  ID, so [`rsl_ebpf::inspect`](loaded.md) and `ModuleTypes::open`.
 - `Hook::BpfFunction`, which observes or replaces a function of a loaded
   program. This loader opens that program by its ID.
 
@@ -89,6 +110,6 @@ uv run --no-project python observability/ebpf/guest.py --tokens
 
 The [guest](../examples/guest/tokens.rs) plays both roles. A process in new
 user, mount and network namespaces is first refused, then counts packets with
-XDP, probes a kernel function, sets the congestion control of TCP and uses pinned
-maps again. A single `KProbe` is refused. A kind of
+XDP, probes a kernel function, sets the congestion control of TCP, calls
+functions of kernel modules, runs jump tables and uses pinned maps again. A single `KProbe` is refused. A kind of
 program that the host left out stays refused.

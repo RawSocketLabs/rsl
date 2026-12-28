@@ -130,7 +130,7 @@ pub(super) fn run() -> Result<()> {
         Err(image::Error::ByteOrder)
     ));
     let plan = image.bind(&owner()?)?;
-    assert_eq!(plan.inventory().programs.len(), 10);
+    assert_eq!(plan.inventory().programs.len(), 11);
     assert_eq!(plan.inventory().maps.len(), 7);
 
     writeln!(out, "checking typed maps, mmap, pin reuse and rollback")?;

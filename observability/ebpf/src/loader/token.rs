@@ -18,7 +18,8 @@ use crate::uapi::{AttachType, Command, MapType, ProgramType};
 /// file system and gives it to [`Prepared::token`](crate::image::Prepared::token).
 /// It still needs the capabilities themselves, in its own namespace: `CAP_BPF`,
 /// for many programs `CAP_PERFMON` or `CAP_NET_ADMIN`, and `CAP_SYS_ADMIN` to
-/// reuse pinned maps with timers, locks or pointers.
+/// reuse pinned maps with timers, locks or pointers and to open the types of
+/// modules.
 ///
 /// Needs Linux 6.9.
 ///

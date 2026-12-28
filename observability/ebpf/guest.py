@@ -124,6 +124,8 @@ def build(test=None, obj=None, *, demo=None, contracts=False, machine="x86_64"):
     if demo:
         target = {"pmu": "profile", "driver": "packets"}.get(demo, demo)
         programs = [(f"{demo}.o", target)]
+        if demo == "token":
+            programs += [("jumps.o", "jumps"), ("modules.o", "modules")]
     else:
         files["latency"] = host["latency"]
         programs = [("latency.o", "rsl-latency-kernel"), ("paired.o", "paired")]
@@ -461,7 +463,7 @@ def main():
     modes.add_argument("--struct-ops", dest="demo", action="store_const", const="structures",
                        help="control congestion, schedule CPUs and extend other parts of the kernel")
     modes.add_argument("--replace", dest="demo", action="store_const", const="replace",
-                       help="replace functions of loaded programs with other programs")
+                       help="replace functions of loaded programs with other programs (needs clang)")
     modes.add_argument("--timers", dest="demo", action="store_const", const="timers",
                        help="run code later with timers and queued work, and guard values with locks")
     modes.add_argument("--objects", dest="demo", action="store_const", const="objects",
@@ -571,11 +573,12 @@ def main():
         return
     kernels = args.kernel or [args.modules / "vmlinuz"]
     with tempfile.TemporaryDirectory(prefix="rsl-ebpf-") as tmp:
-        if contracts:
+        if contracts or args.demo == "replace":
             native, foreign = ("bpfeb", "bpfel") if order(args.machine) == "big" else ("bpfel", "bpfeb")
-            for target, unit, name in [(native, "contracts", "native.o"),
-                                       (foreign, "contracts", "foreign.o"),
-                                       (native, "core", "core.o")]:
+            units = [(native, "contracts", "native.o"),
+                     (foreign, "contracts", "foreign.o"),
+                     (native, "core", "core.o")]
+            for target, unit, name in units if contracts else units[:1]:
                 source = HERE / f"examples/guest/{unit}.bpf.c"
                 files[name] = Path(tmp) / name
                 subprocess.run(["clang", "-target", target, "-O2", "-g", "-Wall", "-Werror",

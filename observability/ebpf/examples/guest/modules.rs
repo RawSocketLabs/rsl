@@ -7,7 +7,7 @@ use std::io::{self, Write};
 use rsl_ebpf::btf::Btf;
 use rsl_ebpf::globals::Globals;
 use rsl_ebpf::image::Image;
-use rsl_ebpf::loader::ModuleTypes;
+use rsl_ebpf::loader::{ModuleTypes, Token};
 
 use super::extensions::often;
 use super::helpers::App;
@@ -26,31 +26,41 @@ const MODULES: [&str; 7] = [
     "tcp_dctcp",
 ];
 
-pub(super) fn run() -> Result<()> {
+/// Open the types of all modules, or say which one is missing.
+pub(super) fn open() -> Result<Option<Vec<ModuleTypes>>> {
     let mut opened = Vec::new();
     for name in MODULES {
-        let Ok(module) = ModuleTypes::open(name) else {
-            writeln!(io::stdout(), "not tested without {name}: module functions")?;
-            return Ok(());
-        };
-        opened.push(module);
+        match ModuleTypes::open(name) {
+            Ok(module) => opened.push(module),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {
+                writeln!(io::stdout(), "not tested without {name}: module functions")?;
+                return Ok(None);
+            }
+            Err(error) => return Err(error.into()),
+        }
     }
-    let kernel = fs::read("/sys/kernel/btf/vmlinux")?;
-    let btf = Btf::parse(&kernel)?;
+    Ok(Some(opened))
+}
+
+/// Load the object, perhaps with a token, and run some of its programs on a
+/// packet.
+pub(super) fn load(
+    btf: &Btf<'_>,
+    opened: &[ModuleTypes],
+    token: Option<Token>,
+    programs: &[(u32, &str)],
+) -> Result<App> {
     let modules = opened
         .iter()
-        .map(|module| module.parse(&btf))
+        .map(|module| module.parse(btf))
         .collect::<std::result::Result<Vec<_>, _>>()?;
     let object = fs::read("/modules.o")?;
-    let plan = Image::parse(&object)?.bind_with(&Globals::default(), &btf, &modules)?;
+    let mut plan = Image::parse(&object)?.bind_with(&Globals::default(), btf, &modules)?;
+    if let Some(token) = token {
+        plan.token(token);
+    }
     let mut app = App::load("modules", &plan)?;
-    for (slot, name) in [
-        (0, "packet"),
-        (1, "frame"),
-        (2, "flow"),
-        (3, "tunnel"),
-        (4, "interface"),
-    ] {
+    for &(slot, name) in programs {
         let program = app.object.program_mut(name).ok_or("missing program")?;
         program
             .load()
@@ -58,6 +68,23 @@ pub(super) fn run() -> Result<()> {
         app.program(name)?.test_run(&synthetic(), &mut [0; 128])?;
         app.passed(name, slot, 1)?;
     }
+    Ok(app)
+}
+
+pub(super) fn run() -> Result<()> {
+    let Some(opened) = open()? else {
+        return Ok(());
+    };
+    let kernel = fs::read("/sys/kernel/btf/vmlinux")?;
+    let btf = Btf::parse(&kernel)?;
+    let programs = [
+        (0, "packet"),
+        (1, "frame"),
+        (2, "flow"),
+        (3, "tunnel"),
+        (4, "interface"),
+    ];
+    let mut app = load(&btf, &opened, None, &programs)?;
     flows::found(&mut app)?;
     enable(c"lo")?;
     bbr(&mut app, &btf)?;

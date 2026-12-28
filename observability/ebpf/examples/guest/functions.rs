@@ -319,6 +319,25 @@ fn results(image: &Image<'_>, btf: &Btf<'_>) -> Result<()> {
         io::stdout(),
         "fmod_ret kept {kept:#x}, changed {changed:#x}"
     )?;
+
+    // A system call returns a `long`. An error in 32 bits is a large number.
+    let duplicate = || {
+        // SAFETY: Both calls take numbers, and the second gets a descriptor
+        // that nothing else uses, or a number that Linux refuses.
+        unsafe {
+            let status = libc::syscall(libc::SYS_dup, 0);
+            let error = io::Error::last_os_error().raw_os_error();
+            libc::syscall(libc::SYS_close, status);
+            (status, error)
+        }
+    };
+    let (mut app, notes) = load(&image.bind_for(&contracts::owner()?, btf)?)?;
+    let link = Hook::Function(system_call!("dup"), btf).install(&mut app, "denied")?;
+    assert_eq!(duplicate(), (-1, Some(libc::EACCES)));
+    assert_eq!(notes.count(42)?, 1);
+    drop(link);
+    assert!(duplicate().0 >= 0);
+    writeln!(io::stdout(), "fmod_ret failed a system call")?;
     Ok(())
 }
 

@@ -6,14 +6,17 @@
 
 use rsl_ebpf::Plain;
 use rsl_ebpf::producer::context::{
-    CgroupDevice, CgroupSock, CgroupSockAddr, CgroupSockOpt, CgroupSysctl, Context, KProbe,
-    Netfilter, PerfEvent, RawTracePoint, ReusePort, SockOps, SocketLookup, SocketSend, TcxIngress,
-    Verdict, Xdp,
+    Action, CgroupDevice, CgroupEgress, CgroupIngress, CgroupSock, CgroupSockAddr, CgroupSockOpt,
+    CgroupSysctl, Classifier, Context, FlowDissector, KProbe, Netfilter, Netkit, PerfEvent,
+    RawTracePoint, ReusePort, Route, RouteReceive, RouteTransmit, SockOps, SocketFilter,
+    SocketLookup, SocketReceive, SocketSend, TcxEgress, TcxIngress, Verdict, Xdp,
 };
 use rsl_ebpf::producer::{
-    KernelPtr, cgroup_connect4, cgroup_dev, cgroup_setsockopt, cgroup_sock_create, cgroup_sysctl,
-    freplace, kprobe, netfilter, perf_event, raw_tp, replaceable, sk_lookup, sk_msg, sk_reuseport,
-    sockops, tcx_ingress, xdp,
+    KernelPtr, cgroup_connect4, cgroup_dev, cgroup_egress, cgroup_ingress, cgroup_setsockopt,
+    cgroup_sock_create, cgroup_sysctl, flow_dissector, freplace, kprobe, lwt_in, lwt_out,
+    lwt_seg6local, lwt_xmit, netfilter, netkit_primary, perf_event, raw_tp, rcu, replaceable,
+    sk_lookup, sk_msg, sk_reuseport, sk_skb_verdict, socket, sockops, syscall, tc, tc_action,
+    tcx_egress, tcx_ingress, xdp,
 };
 
 #[path = "../notes.rs"]
@@ -169,53 +172,106 @@ mod other {
     }
 }
 
-/// A program for each context that Linux knows by name, and a replacement
-/// for all of it.
+/// The number of the original, and an odd one for its replacement.
+#[replaceable]
+fn answer() -> u32 {
+    40
+}
+
+/// A program whose own context has no name for Linux. It may sleep, and since
+/// 7.4 Linux replaces only what is called where nothing sleeps.
+#[syscall]
+fn asked() {
+    let number = rcu(answer);
+    note(9, u64::from(number));
+}
+
+#[freplace(answer)]
+fn odd() -> u32 {
+    41
+}
+
+/// In `contracts.bpf.c`, where Clang compiled the original.
+#[freplace(judged_in_c)]
+fn from_rust(number: u32) -> i32 {
+    note(8, u64::from(number));
+    -9
+}
+
+/// A program for each kind whose context Linux knows by name, and a
+/// replacement for all of it that decides otherwise.
 macro_rules! whole {
-    ($($attribute:ident $kind:ident $old:ident $new:ident = $code:literal;)*) => {$(
+    ($($attribute:ident $kind:ident $old:ident $new:ident $slot:literal
+        = $before:literal => $after:literal;)*) => {$(
         #[$attribute]
         fn $old(_: Context<$kind>) -> Verdict<$kind> {
-            Verdict::from_code($code)
+            Verdict::from_code($before)
         }
 
         #[freplace($old)]
         fn $new(_: Context<$kind>) -> Verdict<$kind> {
-            note(5, 0);
-            Verdict::from_code($code)
+            note($slot, 0);
+            Verdict::from_code($after)
         }
     )*};
 }
 
 whole! {
-    tcx_ingress TcxIngress packet new_packet = 0;
-    cgroup_sock_create CgroupSock create new_create = 1;
-    cgroup_connect4 CgroupSockAddr connect new_connect = 1;
-    cgroup_setsockopt CgroupSockOpt option new_option = 1;
-    cgroup_sysctl CgroupSysctl setting new_setting = 1;
-    cgroup_dev CgroupDevice device new_device = 1;
-    sk_reuseport ReusePort share new_share = 1;
-    sk_lookup SocketLookup lookup new_lookup = 1;
-    sk_msg SocketSend message new_message = 1;
-    netfilter Netfilter filter new_filter = 1;
+    tcx_ingress TcxIngress packet new_packet 10 = 0 => 2;
+    tcx_egress TcxEgress leaving new_leaving 11 = 0 => 2;
+    netkit_primary Netkit virtual_device new_virtual_device 12 = 0 => 2;
+    tc Classifier classify new_classify 13 = 0 => 2;
+    tc_action Action act new_act 14 = 0 => 2;
+    lwt_in RouteReceive route_in new_route_in 15 = 0 => 2;
+    lwt_out Route route_out new_route_out 16 = 0 => 2;
+    lwt_xmit RouteTransmit route_transmit new_route_transmit 17 = 0 => 2;
+    cgroup_ingress CgroupIngress group_in new_group_in 19 = 1 => 0;
+    cgroup_egress CgroupEgress group_out new_group_out 20 = 1 => 0;
+    socket SocketFilter copy new_copy 21 = 64 => 0;
+    flow_dissector FlowDissector dissect new_dissect 22 = 0 => 2;
+    netfilter Netfilter filter new_filter 23 = 1 => 0;
+    cgroup_sock_create CgroupSock create new_create 24 = 1 => 0;
+    cgroup_connect4 CgroupSockAddr connect new_connect 25 = 1 => 0;
+    cgroup_setsockopt CgroupSockOpt option new_option 26 = 1 => 0;
+    cgroup_sysctl CgroupSysctl setting new_setting 27 = 1 => 0;
+    cgroup_dev CgroupDevice device new_device 28 = 1 => 0;
+    sk_reuseport ReusePort share new_share 29 = 1 => 0;
+    sk_lookup SocketLookup lookup new_lookup 30 = 1 => 0;
+    sk_msg SocketSend message new_message 31 = 1 => 0;
+    sk_skb_verdict SocketReceive data new_data 32 = 1 => 0;
 }
 
-/// The same for programs that decide nothing. Linux still gets a number.
+/// Linux has no test run for this kind, so both programs leave a note.
+#[lwt_seg6local]
+fn segment(ctx: Context<Route>) -> Verdict<Route> {
+    note(37, 0);
+    ctx.drop()
+}
+
+#[freplace(segment)]
+fn new_segment(ctx: Context<Route>) -> Verdict<Route> {
+    note(18, 0);
+    ctx.drop()
+}
+
+/// Programs that only observe, and their replacements, which still have to
+/// give Linux a number.
 macro_rules! observers {
-    ($($attribute:ident $kind:ident $old:ident $new:ident;)*) => {$(
+    ($($attribute:ident $kind:ident $old:ident $new:ident $slot:literal;)*) => {$(
         #[$attribute]
         fn $old(_: Context<$kind>) {}
 
         #[freplace($old)]
         fn $new(_: Context<$kind>) -> u32 {
-            note(6, 0);
+            note($slot, 0);
             0
         }
     )*};
 }
 
 observers! {
-    kprobe KProbe probe new_probe;
-    perf_event PerfEvent sample new_sample;
-    raw_tp RawTracePoint event new_event;
-    sockops SockOps connection new_connection;
+    kprobe KProbe probe new_probe 33;
+    perf_event PerfEvent sample new_sample 34;
+    raw_tp RawTracePoint event new_event 35;
+    sockops SockOps connection new_connection 36;
 }

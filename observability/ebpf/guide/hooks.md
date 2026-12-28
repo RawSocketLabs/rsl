@@ -159,7 +159,11 @@ let link = Hook::BpfFunction { function: "welcome", program }.install(rules, "on
 # fn main() {}
 ```
 
-`#[freplace(filter)]` replaces a whole program in the same way.
+`#[freplace(filter)]` replaces a whole program in the same way, if Linux has a
+name for the structure behind its context, as for programs that receive packets.
+
+Linux 7.4 replaces only what cannot sleep. If the program is `sleepable` or
+`#[syscall]`, call the replaceable function inside `rcu(|| …)`.
 
 Linux compares the names of structs, not their fields. RSL refuses one with a
 different size as `ProgramError::Resized`. Fields that moved within the same

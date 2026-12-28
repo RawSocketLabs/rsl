@@ -11,7 +11,7 @@ use std::path::Path;
 use std::thread;
 use std::time::Duration;
 
-use rsl_ebpf::program::{ProgramError, Route, Traffic, TrafficLink};
+use rsl_ebpf::program::{ProgramError, ProgramFd, Route, RouteLink, Traffic, TrafficLink};
 
 use super::Result;
 use super::helpers::App;
@@ -597,18 +597,29 @@ pub(super) fn listed(source: Ipv6Addr, segment: Ipv6Addr, next: Ipv6Addr) -> Vec
     packet
 }
 
+/// Where the program for a segment is.
+const SEGMENT: Ipv6Addr = Ipv6Addr::new(0xfd07, 0, 0, 0, 0, 0, 0, 1);
+
+/// Run a program for each packet that names a segment.
+pub(super) fn segment(pair: Pair, program: &ProgramFd) -> Result<RouteLink> {
+    Ok(Route::new(SEGMENT, 128, pair.here).attach(&[program])?)
+}
+
+/// Receive one packet that names the segment.
+pub(super) fn to_segment(pair: Pair) -> Result<()> {
+    let next = Ipv6Addr::new(0xfd08, 0, 0, 0, 0, 0, 0, 1);
+    inject(pair, IPV6, &listed(NEAR6, SEGMENT, next))
+}
+
 /// A packet with a list of segments, one of which is a program.
 fn segments(app: &App, pair: Pair) -> Result<()> {
     let mut before = counts(app)?;
-    let segment = Ipv6Addr::new(0xfd07, 0, 0, 0, 0, 0, 0, 1);
-    let next = Ipv6Addr::new(0xfd08, 0, 0, 0, 0, 0, 0, 1);
-    let packet = listed(NEAR6, segment, next);
-    let link = Route::new(segment, 128, pair.here).attach(&[app.program("segment")?])?;
-    inject(pair, IPV6, &packet)?;
+    let link = segment(pair, app.program("segment")?)?;
+    to_segment(pair)?;
     ran(app, &mut before, &[("segment", 1)])?;
     assert_eq!(app.notes.value(7)?, IPV6);
     link.detach()?;
-    inject(pair, IPV6, &packet)?;
+    to_segment(pair)?;
     ran(app, &mut before, &[])?;
     writeln!(io::stdout(), "a program as an IPv6 segment")?;
     Ok(())

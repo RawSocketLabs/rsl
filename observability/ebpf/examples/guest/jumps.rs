@@ -6,7 +6,7 @@ use std::io::{self, Write};
 
 use rsl_ebpf::globals::Globals;
 use rsl_ebpf::image::Image;
-use rsl_ebpf::loader::{Array, take};
+use rsl_ebpf::loader::{Array, Token, take};
 
 use super::helpers::App;
 use super::timers::{call, load};
@@ -19,8 +19,16 @@ mod choice;
 use choice::{CASES, choose};
 
 pub(super) fn run() -> Result<()> {
+    check(None)
+}
+
+/// Load them, perhaps with a token.
+pub(super) fn check(token: Option<Token>) -> Result<()> {
     let bytes = fs::read("/jumps.o")?;
-    let plan = Image::parse(&bytes)?.bind(&Globals::default())?;
+    let mut plan = Image::parse(&bytes)?.bind(&Globals::default())?;
+    if let Some(token) = token {
+        plan.token(token);
+    }
     let tables = |name: &str| plan.programs().find(|(found, _)| *found == name);
     for (name, count) in [("within", 1), ("called", 1), ("both", 2), ("signed", 0)] {
         let (_, program) = tables(name).ok_or("missing program")?;

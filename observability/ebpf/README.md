@@ -391,7 +391,7 @@ runner finds these itself. For another kernel name each file with `--module`,
 dependencies first.
 
 Add Clang with the BPF backend for [the small C fixture](examples/guest/contracts.bpf.c).
-It exercises BTF-defined maps and both ELF byte orders independently of
+`--replace` needs it too. It exercises BTF-defined maps and both ELF byte orders independently of
 the Rust toolchain. The
 [guest assertions](examples/guest/contracts.rs) cover seven tracing hooks,
 real ring loss and replay, pin compatibility and recovery, verifier rejection,

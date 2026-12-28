@@ -608,10 +608,11 @@ pub fn replaceable(arguments: TokenStream, item: TokenStream) -> TokenStream {
 ///
 /// The function needs the parameters and the result of the original, with the
 /// types that [`macro@replaceable`] lists. The entry function of a program that
-/// returns nothing gives Linux a number, so return zero as a `u32` there. Linux compares the number and
-/// widths of the parameters and the names of structs. The host also compares
-/// the sizes of the structs. Nobody compares the fields, so share the
-/// definition.
+/// returns nothing gives Linux a number, so return zero as a `u32` there.
+///
+/// Linux compares the number and widths of the parameters and the names of
+/// structs. The host also compares the sizes of the structs. Nobody compares
+/// the fields, so share the definition.
 ///
 /// Nobody can tell `&` from `&mut` either. Use the same as the original and
 /// never write through `&`, in any language: the original's compiler relies on
@@ -629,9 +630,14 @@ pub fn replaceable(arguments: TokenStream, item: TokenStream) -> TokenStream {
 /// }
 /// ```
 ///
+/// For other programs, such as `syscall`, `tracepoint` and `lsm`, make a
+/// [`macro@replaceable`] function for the part that may change.
+///
 /// Linux refuses the functions of programs that are themselves replacements or
 /// observe functions, such as `fentry`. A replacement may change packet data or
-/// wait only if the original may. A program with a replaced function cannot be
+/// wait only if the original may. Since version 7.4, Linux also refuses to replace
+/// a whole program that may sleep, and a function that such a program calls
+/// outside of `rcu(|| …)`. `syscall` programs may always sleep. A program with a replaced function cannot be
 /// the target of a tail call.
 #[proc_macro_attribute]
 pub fn freplace(target: TokenStream, item: TokenStream) -> TokenStream {
