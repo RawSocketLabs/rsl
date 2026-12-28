@@ -28,9 +28,9 @@ use crate::input::Input;
 use crate::new_file::NewFile;
 use crate::origin::{Origin, Reading};
 use crate::scan::Scan;
-use crate::splice::{FromMatroska, Splice};
+use crate::splice::{FromMatroska, FromOgg, Splice};
 use crate::{
-    Action, Caveat, Container, Error, ErrorKind, Flac, Kind, Matroska, Mp4, Note, Refusal,
+    Action, Caveat, Container, Error, ErrorKind, Flac, Kind, Matroska, Mp4, Note, Ogg, Refusal,
     Selection, Source, Stored, Track, Wav,
 };
 
@@ -295,7 +295,7 @@ impl Conversion<Container> {
             Stored::Mp4(stored) => Self::of_mp4(selection, stored, to),
             Stored::Matroska(stored) => Self::of_matroska(selection, stored, to),
             Stored::Wav(stored) => Self::of_wav(selection, stored, to),
-            Stored::Ogg(_) => Err(ErrorKind::OtherFormat(source.format())),
+            Stored::Ogg(stored) => Self::of_ogg(selection, stored, to),
         };
         conversion.map_err(|kind| Error::new(Action::Convert, source.origin().name(), kind))
     }
@@ -381,6 +381,37 @@ impl Conversion<Container> {
         let splice = laid_out.splice(source);
         let is_damaged = is_damaged || source.is_damaged();
         Self::of_track(selection, index, codings, &splice, is_damaged, lost, to)
+    }
+
+    /// The sound of an Ogg file.
+    fn of_ogg(selection: &Selection<'_>, stored: &Ogg, to: Container) -> Result<Self, ErrorKind> {
+        let source = selection.source();
+        let index = Self::choose(selection)?;
+        let stream = stored.tracks().nth(index as usize);
+        let coding = Coding::of_stream(stream.ok_or(ErrorKind::Changed)?);
+        let coding = coding.map_err(|reason| ErrorKind::refused(Some(index), reason))?;
+        let head = coding.head().ok_or(ErrorKind::Changed)?;
+        let open = || source.origin().open();
+        let input = Input::new(open()?, source.size(), Player::CHUNK);
+        let laid_out = FromOgg { source, stored }.lay_out(index, head, input);
+        // If the source was changed meanwhile, that explains whatever went wrong.
+        open()?;
+        let laid_out = laid_out?;
+        let lost = Self::left_out(source);
+        let splice = laid_out.splice(source);
+        let is_damaged = laid_out.is_damaged || source.is_damaged();
+        let codings = vec![Ok(coding)];
+        let mut conversion =
+            Self::of_track(selection, index, codings, &splice, is_damaged, lost, to)?;
+        // What comes after a part that was asked for doesn't matter.
+        if conversion.range.is_none() || conversion.to_end {
+            let next_file = laid_out.next_file.map(|at| Caveat::AnotherFile { at });
+            let no_end = (!laid_out.has_ended).then_some(Caveat::NoEnd { track: index });
+            let trailing = laid_out.trailing.map(|at| Caveat::Trailing { at });
+            let others = trailing.into_iter().chain(next_file).chain(no_end);
+            conversion.caveats.extend(others);
+        }
+        Ok(conversion)
     }
 
     /// What was noted of the source and is not in the new file, if that is not said in another way.

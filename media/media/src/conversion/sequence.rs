@@ -1,4 +1,4 @@
-//! The sound of one track of an MP4 or Matroska file, as that of a new file.
+//! The sound of one track of a file, as that of a new one.
 
 use std::borrow::Cow;
 use std::io;
@@ -27,7 +27,7 @@ use crate::input::Input;
 use crate::origin::Reading;
 use crate::splice::Cut;
 use crate::splice::lane::{Lane, Placed};
-use crate::{Caveat, Codec, ErrorKind, Refusal, Setup, Sound, Wav};
+use crate::{Caveat, Codec, ErrorKind, OggStream, Refusal, Setup, Sound, Wav};
 
 /// Which samples of a track go where in a new file.
 #[derive(Clone, Debug)]
@@ -102,6 +102,9 @@ struct Held {
     setup: u32,
     pts: i64,
     duration: u64,
+
+    /// Whether it only stands for others that never got here.
+    is_missing: bool,
 
     /// What it holds, once that was looked at.
     content: Option<Content>,
@@ -195,7 +198,7 @@ struct Survey<'a, 'f> {
     /// How many of those come from packets.
     heard: u64,
 
-    /// How many stand for damaged ones.
+    /// How many stand for damaged ones, without those that never got here.
     silent: u64,
 
     found: Found,
@@ -367,6 +370,23 @@ impl Coding {
         Self::of_pcm(raw, rate, setup)
     }
 
+    /// How an Ogg file says it.
+    pub(crate) fn of_stream(stream: &OggStream) -> Result<Self, Refusal> {
+        match stream.codec() {
+            Codec::Opus => Self::of_opus(&stream.first),
+            Codec::Other => Err(Refusal::Undecoded("a codec that is not known".into())),
+            codec => Err(Refusal::Undecoded(format!("{codec} in an Ogg file"))),
+        }
+    }
+
+    /// The header of a stream of Opus. `None` if it is something else.
+    pub(crate) const fn head(&self) -> Option<&Head> {
+        match &self.way {
+            Way::Opus(head) => Some(head),
+            _ => None,
+        }
+    }
+
     /// How a WAV file says it.
     pub(crate) fn of_wav(stored: &Wav, setup: &Setup) -> Result<Self, Refusal> {
         let format = &stored.format;
@@ -511,7 +531,7 @@ impl Sequence {
             });
         }
         let sound: u64 = survey.chunks.iter().map(|chunk| chunk.samples).sum();
-        if survey.silent > sound {
+        if survey.silent > sound || sound == 0 && !survey.found.lost.is_empty() {
             return Err(ErrorKind::refused(None, Refusal::TooDamaged));
         }
         let sequence = Self {
@@ -588,6 +608,7 @@ impl<'a, 'f> Survey<'a, 'f> {
     ) -> Result<Self, ErrorKind> {
         let mut packets: Vec<Held> = Vec::new();
         let mut pieces = Pieces::default();
+        let mut missing = lane.missing().iter().peekable();
         for packet in lane.packets() {
             let refused = |reason: Refusal| Err(ErrorKind::refused(None, reason));
             if packets.len() == Self::MOST {
@@ -619,6 +640,7 @@ impl<'a, 'f> Survey<'a, 'f> {
                 setup: packet.setup,
                 pts,
                 duration: packet.duration.unwrap_or(0),
+                is_missing: missing.next_if_eq(&&packets.len()).is_some(),
                 content: None,
             });
         }
@@ -986,8 +1008,13 @@ impl<'a, 'f> Survey<'a, 'f> {
         let Way::Opus(opus) = &Self::coding(&self.codings, held.setup)?.way else {
             return Err(ErrorKind::Changed);
         };
-        let packet = held.read(&self.pieces, &mut self.file)?;
-        let Ok(samples) = opus.samples_of(&packet) else {
+        // So much of one that is too large still says how long it is.
+        let most = usize::try_from(Voice::most_bytes(opus)).unwrap_or(usize::MAX);
+        let packet = self
+            .pieces
+            .read((held.at, held.len), most, &mut self.file)?;
+        let samples = opus.samples_of(&packet).ok();
+        let Some(samples) = samples.filter(|_| packet.len() == held.len as usize) else {
             let samples = OpusPacket::samples_of(&packet).ok();
             self.found.is_damaged = true;
             return Ok(Content {
@@ -1128,7 +1155,9 @@ impl<'a, 'f> Survey<'a, 'f> {
         self.heard += if is_lost { 0 } else { samples };
         let is_damaged = !is_lost && self.hear(place, new.start, skip..skip + samples)?;
         if is_lost || is_damaged {
-            self.silent += samples;
+            // What never got here makes what is there no worse.
+            let is_missing = self.packets[place].is_missing;
+            self.silent += if is_missing { 0 } else { samples };
             Found::note(
                 &mut self.found.lost,
                 &mut self.found.more,

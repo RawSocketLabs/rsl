@@ -188,7 +188,7 @@ pub enum ErrorKind {
         Format::Matroska => "from Matroska, .mov and .webm can't be made yet",
         Format::WebM => "from WebM, .mov can't be made yet",
         Format::Flac => "from FLAC, only .flac and .wav can be made yet, by converting",
-        Format::Ogg => "from Ogg, nothing can be made yet",
+        Format::Ogg => "from Ogg, only .flac and .wav can be made yet, by converting",
         Format::Wav => "from WAV, only .flac and .wav can be made yet, by converting",
     })]
     OtherFormat(Format),
@@ -282,7 +282,7 @@ pub enum Refusal {
     #[error("it does not state its rate as a whole number of samples a second")]
     Rate,
 
-    /// More of it is missing than is there, up to the end of what was asked for. Or it takes too long to look for what can be decoded.
+    /// More of it can't be read than can, up to the end of what was asked for, or none of that is there. Or it takes too long to look for what can be decoded.
     #[error("too much of it is damaged")]
     TooDamaged,
 

@@ -17,28 +17,34 @@ use crate::clip::Clip;
 use crate::plan::Folder;
 
 /// The first packet of the page started on the one before.
-const GOES_ON: u8 = 1;
-const FIRST: u8 = 2;
-const LAST: u8 = 4;
+pub(crate) const GOES_ON: u8 = 1;
+pub(crate) const FIRST: u8 = 2;
+pub(crate) const LAST: u8 = 4;
 
 /// What a page says if no packet ends on it.
-const NEVER: u64 = u64::MAX;
+pub(crate) const NEVER: u64 = u64::MAX;
 
 /// Samples that [`PACKET`] lasts, and those at the start that [`head`] says not to play.
-const LONG: u64 = 960;
+pub(crate) const LONG: u64 = 960;
 const SKIP: u64 = 312;
 
 /// An Opus packet with one empty frame of 20 ms.
-const PACKET: &[u8] = &[0xF8];
+pub(crate) const PACKET: &[u8] = &[0xF8];
 
-type Packets<'a> = &'a [&'a [u8]];
+pub(crate) type Packets<'a> = &'a [&'a [u8]];
 
 /// A page of stream 7 with these packets, all of them whole.
-fn page(flags: u8, number: u32, position: u64, packets: &[&[u8]]) -> Vec<u8> {
+pub(crate) fn page(flags: u8, number: u32, position: u64, packets: &[&[u8]]) -> Vec<u8> {
     page_of(7, flags, number, position, packets)
 }
 
-fn page_of(serial: u32, flags: u8, number: u32, position: u64, packets: &[&[u8]]) -> Vec<u8> {
+pub(crate) fn page_of(
+    serial: u32,
+    flags: u8,
+    number: u32,
+    position: u64,
+    packets: &[&[u8]],
+) -> Vec<u8> {
     let sizes = packets.iter().flat_map(|packet| {
         let rest = u8::try_from(packet.len() % 255).expect("less than 255");
         iter::repeat_n(255, packet.len() / 255).chain([rest])
@@ -54,7 +60,14 @@ fn page_of(serial: u32, flags: u8, number: u32, position: u64, packets: &[&[u8]]
 }
 
 /// A page whose segments are these.
-fn raw(serial: u32, flags: u8, number: u32, position: u64, sizes: &[u8], body: &[u8]) -> Vec<u8> {
+pub(crate) fn raw(
+    serial: u32,
+    flags: u8,
+    number: u32,
+    position: u64,
+    sizes: &[u8],
+    body: &[u8],
+) -> Vec<u8> {
     let count = u8::try_from(sizes.len()).expect("at most 255 segments");
     let mut page = [b"OggS\0", &[flags][..], &position.to_le_bytes()].concat();
     page.extend([serial.to_le_bytes(), number.to_le_bytes(), [0; 4]].concat());
@@ -72,13 +85,13 @@ fn raw(serial: u32, flags: u8, number: u32, position: u64, sizes: &[u8], body: &
 }
 
 /// How a stereo stream of Opus starts.
-fn head() -> Vec<u8> {
+pub(crate) fn head() -> Vec<u8> {
     let skip = u16::try_from(SKIP).expect("small").to_le_bytes();
     let rate = 44_100_u32.to_le_bytes();
     [b"OpusHead\x01\x02", &skip[..], &rate, &[0, 0, 0]].concat()
 }
 
-fn tags() -> Vec<u8> {
+pub(crate) fn tags() -> Vec<u8> {
     [&b"OpusTags"[..], &[0; 8]].concat()
 }
 
@@ -88,10 +101,10 @@ fn headers() -> Vec<u8> {
 }
 
 /// A page of Opus: flags, position and number of packets.
-type Leaf = (u8, u64, usize);
+pub(crate) type Leaf = (u8, u64, usize);
 
 /// A file of Opus, with these pages after the headers.
-fn opus(pages: &[Leaf]) -> Clip {
+pub(crate) fn opus(pages: &[Leaf]) -> Clip {
     let pages = (2..).zip(pages).map(|(number, &(flags, position, count))| {
         page(flags, number, position, &vec![PACKET; count])
     });
@@ -99,12 +112,12 @@ fn opus(pages: &[Leaf]) -> Clip {
 }
 
 /// Two pages with two packets each.
-fn plain() -> Clip {
+pub(crate) fn plain() -> Clip {
     opus(&[(0, 2 * LONG, 2), (LAST, 4 * LONG, 2)])
 }
 
 /// Where the first page with sound is.
-const SOUND: u64 = 47 + 44;
+pub(crate) const SOUND: u64 = 47 + 44;
 
 fn damage(at: u64, kind: OggFault) -> Note {
     Note::Damaged(Fault::Ogg { at, kind })
@@ -505,13 +518,13 @@ fn files_that_were_joined() {
 }
 
 /// A first packet of Vorbis with blocks of 256 and 2048 samples.
-fn vorbis(rate: u32) -> Vec<u8> {
+pub(crate) fn vorbis(rate: u32) -> Vec<u8> {
     let fields = [&[0; 4][..], &[1], &rate.to_le_bytes(), &[0; 12]].concat();
     [b"\x01vorbis", &fields[..], &[0xB8, 1]].concat()
 }
 
 /// A first packet of FLAC with blocks of 4096 samples: 44,100 of 16 bits for one channel.
-fn flac() -> Vec<u8> {
+pub(crate) fn flac() -> Vec<u8> {
     let sizes = [&[0x10, 0, 0x10, 0][..], &[0; 6]].concat();
     // 20 bits of rate, three of channels less one, five of bits less one, and 36 for the number of samples.
     let sound = (44_100_u64 << 44) | (15 << 36);
@@ -527,7 +540,7 @@ fn speex() -> Vec<u8> {
 }
 
 /// 320 by 180 pixels to show, of 320 by 192, at 29.97 a second.
-fn theora() -> Vec<u8> {
+pub(crate) fn theora() -> Vec<u8> {
     let sizes = [0, 20, 0, 12, 0, 1, 0x40, 0, 0, 180, 0, 0];
     let rate = [30_000_u32, 1001].map(u32::to_be_bytes).concat();
     [b"\x80theora\x03\x02\x01", &sizes[..], &rate, &[0; 12]].concat()
@@ -540,7 +553,12 @@ fn vp8() -> Vec<u8> {
 }
 
 /// One stream with these packets before its sound or pictures, each on a page of its own.
-fn stream(serial: u32, headers: &[&[u8]], position: u64, packets: &[&[u8]]) -> Vec<Vec<u8>> {
+pub(crate) fn stream(
+    serial: u32,
+    headers: &[&[u8]],
+    position: u64,
+    packets: &[&[u8]],
+) -> Vec<Vec<u8>> {
     let mut pages: Vec<_> = (0..)
         .zip(headers)
         .map(|(number, header)| {
@@ -807,19 +825,14 @@ fn a_file_with_nothing_but_holes() {
     assert_eq!(only(&source).length, None);
 }
 
-/// So far they can only be described.
+/// Sound can be converted, which `ogg_to_wav.rs` tests. Packets can't be copied yet.
 #[test]
-fn nothing_is_made_of_one() {
+fn no_copy_is_made_of_one() {
     let folder = Folder::with("a.opus", &plain());
     let source = folder.open("a.opus");
-    for name in ["new.mkv", "new.mp4", "new.wav"] {
-        let new = folder.path(name);
-        let error = if name == "new.wav" {
-            source.convert(&new).expect_err("refused")
-        } else {
-            source.plan(&new).expect_err("refused")
-        };
-        let expected = "from Ogg, nothing can be made yet";
+    for name in ["new.mkv", "new.mp4"] {
+        let error = source.plan(folder.path(name)).expect_err("refused");
+        let expected = "from Ogg, only .flac and .wav can be made yet, by converting";
         assert_eq!(error.kind.to_string(), expected, "{name}");
     }
 }

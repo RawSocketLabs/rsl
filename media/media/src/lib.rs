@@ -104,9 +104,9 @@
 //!   MP4 file can have fragments.
 //! - Only FLAC, Opus and whole numbers without compression can be converted, and only to WAV or FLAC: no AAC yet, and
 //!   no floating point. Names, languages and other metadata are left behind.
-//! - An Ogg file, whose name mostly ends in `.opus` or `.ogg`, can only be described: nothing can be made of it yet. How
-//!   long it lasts is known for Opus, and for Vorbis and FLAC that weren't cut out of something longer, unless one ends
-//!   more than 128 KiB before the file does. If others were joined to it, only the first is described.
+//! - Of an Ogg file, whose name mostly ends in `.opus` or `.ogg`, only Opus can be converted, and nothing else can be
+//!   made yet. How long it lasts is known for Opus, and for Vorbis and FLAC that weren't cut out of something longer, unless one ends
+//!   more than 128 KiB before the file does. If others were joined to it, only the first is described and converted.
 //! - A FLAC file can only be converted. It has to start with `fLaC`, or an ID3 tag before that, and frames that are
 //!   out of order are refused. So are files that were joined without numbering their frames anew.
 //! - Opening a Matroska or `WebM` file reads up to its first frame and no further. So the lengths and

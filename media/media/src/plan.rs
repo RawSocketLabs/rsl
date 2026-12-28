@@ -198,6 +198,13 @@ pub enum Caveat {
         track: u32,
     },
 
+    /// A track in an Ogg file does not say that it ends where it does. So it is if a recording or download was cut
+    /// off, and with some programs always.
+    NoEnd {
+        /// The track.
+        track: u32,
+    },
+
     /// There is no keyframe before the cut, or none is marked. All frames from the first on were copied, or
     /// from the start of the cut if another track decided that, in a Matroska file or one with fragments. The first
     /// may still not be decoded right.
@@ -233,8 +240,8 @@ pub enum Caveat {
         at: u64,
     },
 
-    /// Another FLAC file follows in the source, as when files were put together without decoding them. None of its
-    /// sound is in the new file.
+    /// Another FLAC or Ogg file follows in the source, as when files were put together without decoding them, or radio
+    /// was recorded. None of its sound is in the new file.
     AnotherFile {
         /// Offset of its first byte.
         at: u64,

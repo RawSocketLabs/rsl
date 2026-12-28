@@ -19,19 +19,19 @@ use crate::to_wav::{converted, written};
 const SPEED: u32 = 0x1_0000;
 
 /// How many samples come out of the decoder before those that are to be heard.
-const SKIP: usize = 312;
+pub(crate) const SKIP: usize = 312;
 
 /// By how much a sample can be off, as the last digits of the numbers before it is rounded are not the same everywhere.
-const ROUNDING: i32 = 1;
+pub(crate) const ROUNDING: i32 = 1;
 
 /// By how much one can be off that follows on frames without sound. What the decoder makes up for those depends on such
 /// digits.
 const MADE_UP: i32 = 40;
 
 /// Packets, and what libopus decodes of them.
-struct Sound {
+pub(crate) struct Sound {
     head: Head,
-    packets: Vec<Vec<u8>>,
+    pub(crate) packets: Vec<Vec<u8>>,
 
     /// The samples of all channels in turn, with those at the start that nobody is to hear.
     samples: Vec<i32>,
@@ -98,7 +98,7 @@ impl Head {
 
 impl Sound {
     /// One of the test clips of the decoder.
-    fn load(name: &str) -> Self {
+    pub(crate) fn load(name: &str) -> Self {
         let read = |end: &str| {
             let folder = concat!(env!("CARGO_MANIFEST_DIR"), "/../codecs/opus/tests/clips");
             fs::read(format!("{folder}/{name}.{end}")).expect("clip")
@@ -132,24 +132,29 @@ impl Sound {
     }
 
     /// How long each packet is.
-    fn lengths(&self) -> Vec<u32> {
+    pub(crate) fn lengths(&self) -> Vec<u32> {
         let lengths = self.packets.iter().map(|packet| Packet::samples_of(packet));
         lengths.map(|length| length.expect("a packet")).collect()
     }
 
     /// How many samples each channel has.
-    fn len(&self) -> usize {
+    pub(crate) fn len(&self) -> usize {
         self.samples.len() / usize::from(self.head.channels)
     }
 
     /// Those samples of every channel.
-    fn part(&self, range: Range<usize>) -> &[i32] {
+    pub(crate) fn part(&self, range: Range<usize>) -> &[i32] {
         let channels = usize::from(self.head.channels);
         &self.samples[range.start * channels..range.end * channels]
     }
 
+    /// Its header as Matroska and Ogg files have it.
+    pub(crate) fn header(&self) -> Vec<u8> {
+        self.head.little()
+    }
+
     /// The track of an MP4 file, whose clock counts samples.
-    fn strip(&self) -> Strip {
+    pub(crate) fn strip(&self) -> Strip {
         let samples = self.packets.iter().zip(self.lengths());
         let samples = samples.map(|(packet, duration)| Sample {
             body: packet.clone(),
@@ -223,7 +228,7 @@ fn samples(conversion: &Conversion<Container>, channels: u8) -> Vec<i32> {
 
 /// The samples of a stereo file, and what is said about them.
 #[track_caller]
-fn of_clip(clip: &Clip) -> (Vec<i32>, Vec<Caveat>) {
+pub(crate) fn of_clip(clip: &Clip) -> (Vec<i32>, Vec<Caveat>) {
     let folder = Folder::with("clip", clip);
     let conversion = converted(&folder.open("clip"));
     (samples(&conversion, 2), conversion.caveats().to_vec())
@@ -231,7 +236,7 @@ fn of_clip(clip: &Clip) -> (Vec<i32>, Vec<Caveat>) {
 
 /// Compares samples, none of which may be off by more than `most`.
 #[track_caller]
-fn same(samples: &[i32], expected: &[i32], most: i32) {
+pub(crate) fn same(samples: &[i32], expected: &[i32], most: i32) {
     assert_eq!(samples.len(), expected.len(), "how many there are");
     let off = samples.iter().zip(expected).map(|(a, b)| a.abs_diff(*b));
     let (off, at) = off.zip(0..).max().expect("some samples");
@@ -242,7 +247,7 @@ fn same(samples: &[i32], expected: &[i32], most: i32) {
 }
 
 /// How long so many samples are.
-fn time(samples: usize) -> Duration {
+pub(crate) fn time(samples: usize) -> Duration {
     Duration::from_nanos(samples as u64 * 1_000_000_000 / 48_000)
 }
 
@@ -383,7 +388,7 @@ fn packets_can_share_their_bytes() {
 }
 
 /// Silence at this sample, for that many.
-fn pause(at: u64, length: u64) -> Caveat {
+pub(crate) fn pause(at: u64, length: u64) -> Caveat {
     let time = |samples| Duration::from_nanos((samples * 1_000_000_000 + 24_000) / 48_000);
     Caveat::Pause {
         at: time(at),
@@ -507,6 +512,13 @@ fn damaged_packets_are_silent() {
     let mut strip = Sound::load("speech").strip();
     for (sample, packet) in strip.samples.iter_mut().zip(&sound.packets) {
         sample.body.clone_from(packet);
+    }
+    let refused = refusal(&Movie::new(48_000, [strip.clone()]).clip());
+    assert_eq!(refused, Refusal::TooDamaged);
+
+    // Nor if there isn't even a byte of it.
+    for sample in &mut strip.samples[2..] {
+        sample.body.clear();
     }
     let refused = refusal(&Movie::new(48_000, [strip]).clip());
     assert_eq!(refused, Refusal::TooDamaged);

@@ -355,6 +355,10 @@ impl fmt::Display for Caveat {
                     "cut short: the last frames of track {track} are missing or damaged in the source"
                 )
             }
+            Self::NoEnd { track } => write!(
+                f,
+                "no end: track {track} does not say that it ends where it does, so some may be missing"
+            ),
             Self::NoKeyframe { track } => write!(
                 f,
                 "no keyframe: track {track} may start with frames that can't be decoded"
@@ -372,7 +376,7 @@ impl fmt::Display for Caveat {
                 Time(longest.to_duration())
             ),
             Self::AnotherFile { at } => {
-                write!(f, "left out: another FLAC file, which starts at byte {at}")
+                write!(f, "left out: another file in this one, which starts at byte {at}")
             }
             Self::Trailing { at } => write!(
                 f,

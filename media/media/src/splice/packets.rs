@@ -13,6 +13,14 @@ pub(crate) enum Packets<'a> {
 
     /// Those of the track with this index in another kind of file.
     Made(u32, &'a [Made]),
+
+    /// Those of a track in another kind of file where they may be in several pieces.
+    Whole {
+        packets: &'a [Packet],
+
+        /// The places of those that stand for others that are missing, from the first on. They have no bytes.
+        missing: &'a [usize],
+    },
 }
 
 /// A packet whose times were worked out, in ticks of its track.
@@ -47,12 +55,24 @@ impl Made {
 
 impl<'a> Packets<'a> {
     pub(super) fn iter(&self) -> impl Iterator<Item = Packet> + use<'a> {
-        let (listed, track, made) = match self {
-            Self::Listed(samples) => (samples.clone(), 0, &[][..]),
-            Self::Made(track, made) => (Vec::new(), *track, *made),
-        };
+        let (mut listed, mut track, mut made) = (Vec::new(), 0, &[][..]);
+        let mut whole = &[][..];
+        match self {
+            Self::Listed(samples) => listed.clone_from(samples),
+            Self::Made(index, packets) => (track, made) = (*index, *packets),
+            Self::Whole { packets, .. } => whole = *packets,
+        }
         let listed = listed.into_iter().flat_map(Samples::packets);
-        listed.chain(made.iter().filter_map(move |made| made.packet(track)))
+        let made = made.iter().filter_map(move |made| made.packet(track));
+        listed.chain(made).chain(whole.iter().cloned())
+    }
+
+    /// The places of those that only stand for others that are missing, from the first on.
+    pub(super) const fn missing(&self) -> &'a [usize] {
+        match self {
+            Self::Listed(_) | Self::Made(..) => &[],
+            Self::Whole { missing, .. } => missing,
+        }
     }
 
     /// When the first is presented and the last one ends.
@@ -66,6 +86,13 @@ impl<'a> Packets<'a> {
                 let first = made.iter().map(|made| made.pts).min()?;
                 Some((first, ends.max()?))
             }
+            Self::Whole { packets, .. } => {
+                let times = packets.iter().filter_map(|packet| {
+                    let end = packet.pts?.saturating_add_unsigned(packet.duration?);
+                    Some((packet.pts?, end))
+                });
+                times.reduce(|(first, last), (start, end)| (first.min(start), last.max(end)))
+            }
         }
     }
 
@@ -73,7 +100,7 @@ impl<'a> Packets<'a> {
     pub(crate) fn other(&self) -> impl Iterator<Item = &'a Atom> + use<'a> {
         let listed = match self {
             Self::Listed(samples) => samples.clone(),
-            Self::Made(..) => Vec::new(),
+            Self::Made(..) | Self::Whole { .. } => Vec::new(),
         };
         listed.into_iter().flat_map(|samples| &samples.other)
     }

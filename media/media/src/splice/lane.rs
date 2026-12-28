@@ -157,6 +157,11 @@ impl<'a> Lane<'a> {
         self.all.iter().take(self.available)
     }
 
+    /// The places of those among them that only stand for others that are missing, from the first on.
+    pub(crate) const fn missing(&self) -> &'a [usize] {
+        self.all.missing()
+    }
+
     /// Their places and presentation times. One whose time is damaged has none, and can't be copied.
     pub(crate) fn times(&self) -> impl Iterator<Item = (usize, i64, bool)> + use<'a> {
         let packets = self.packets().enumerate();

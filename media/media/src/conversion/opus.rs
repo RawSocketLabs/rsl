@@ -24,6 +24,10 @@ impl Voice {
     /// what it is if all is decoded. After a second, it seldom is by more than the last few bits.
     pub(crate) const PREROLL: u64 = 48_000;
 
+    /// The most bytes of a packet for each stream in it. Only one that is padded without need has more, and RFC 7845
+    /// section 6 says to take it for damaged.
+    const MOST_BYTES: u32 = 61_440;
+
     /// Bits of a sample in the new file. The sound before it was encoded seldom had more, and what the codec changes is
     /// far above the last of them.
     const BITS: u8 = 16;
@@ -83,6 +87,11 @@ impl Voice {
     pub(crate) fn width(head: &Head) -> u64 {
         let decoded = u64::from(head.streams()) + u64::from(head.pairs());
         decoded.max(head.channels().into())
+    }
+
+    /// The most bytes that a packet may have.
+    pub(crate) fn most_bytes(head: &Head) -> u32 {
+        Self::MOST_BYTES * u32::from(head.streams())
     }
 
     /// Decodes the next packet.

@@ -19,7 +19,7 @@ The clock of the pictures in MP4 and QuickTime files counts nothing but pictures
 starts and ends where `rmedia cut` would.
 
 Opus loses a little, so there the samples only have to be next to those that libopus decodes, by way of ffmpeg, whose
-own decoder of Opus is too far off for that. The files are WebM, Matroska and MP4, also in fragments, alone and with
+own decoder of Opus is too far off for that. The files are Ogg, WebM, Matroska and MP4, also in fragments, alone and with
 pictures that start before the sound. They have one to eight channels, packets of 2.5 to 120 ms, and settings for
 speech and for music. A part from late in a file may be a little further off, as a decoder that starts in the middle
 needs a while to get going.
@@ -279,6 +279,8 @@ def make_opus(folder, pictures, kind, channels, application, duration):
     clock = ["-video_track_timescale", str(PICTURES)] if kind == "mp4" else []
     name = f"opus-{channels}-{application}-{duration}"
     alone, late = folder / f"{name}.{kind}", folder / f"{name}-late.{'mkv' if kind == 'webm' else kind}"
+    if kind == "ogg":
+        options += ["-c:v", "libtheora"]
     output("ffmpeg", "-v", "error", "-y", *sound, *options, alone)
     output("ffmpeg", "-v", "error", "-y", "-i", pictures, "-itsoffset", str(LATE), *sound, *options, *clock, late)
     files = [(alone, 0), (late, LATE)]
@@ -348,6 +350,9 @@ def check_all_opus(folder, pictures, pool):
     jobs += [("mkv", 2, "audio", duration) for duration in durations]
     jobs += [(kind, 1, "voip", duration) for duration in ("20", "60") for kind in ("webm", "mp4")]
     jobs += [("webm", 2, "lowdelay", "10")]
+    jobs += [("ogg", channels, "audio", "20") for channels in range(1, 9)]
+    jobs += [("ogg", 2, "audio", duration) for duration in durations if duration != "20"]
+    jobs += [("ogg", 1, "voip", duration) for duration in ("20", "60")]
     files = [file for some in pool.map(lambda job: make_opus(folder, pictures, *job), jobs) for file in some]
     files = [(*file, to) for file in files for to in TO_KINDS]
     results = list(pool.map(lambda file: check_opus(*file), files))

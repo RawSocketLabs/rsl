@@ -1,6 +1,7 @@
 //! Which packets of a file go into a new MP4 one, and what is shown of them.
 
 mod from_matroska;
+mod from_ogg;
 mod header;
 mod in_fragments;
 pub(crate) mod lane;
@@ -24,6 +25,7 @@ use self::packets::Packets;
 use self::take::Take;
 
 pub(crate) use self::from_matroska::FromMatroska;
+pub(crate) use self::from_ogg::FromOgg;
 pub(crate) use self::header::Header;
 
 /// The largest clock that every program reads right.

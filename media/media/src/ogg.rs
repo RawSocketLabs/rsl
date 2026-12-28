@@ -1,6 +1,7 @@
 //! Reading the first pages of an Ogg file, and the last.
 
 mod coding;
+pub(crate) mod lengths;
 
 use std::io;
 
@@ -11,6 +12,7 @@ use media_types::{Clock, Packing, Payload, Span};
 use crate::input::Input;
 use crate::note::Notes;
 use crate::ogg::coding::Coding;
+use crate::ogg::lengths::Lengths;
 use crate::{Codec, Coverage, ErrorKind, Fault, Length, Moment, Mp4, Note, Setup, Track};
 
 /// An Ogg file as it is stored, but for most of its pages.
@@ -99,8 +101,8 @@ struct Opening {
     /// How many of them are sound.
     sounds: u64,
 
-    /// How long those last.
-    ticks: u64,
+    /// How long those of Opus last.
+    lengths: Lengths,
 
     /// Whether bytes were passed over after it had started, which can have been its own.
     has_skipped: bool,
@@ -209,16 +211,20 @@ impl Ogg {
         Ok((stored, coverage))
     }
 
+    /// The streams that are tracks.
+    pub(crate) fn tracks(&self) -> impl Iterator<Item = &OggStream> {
+        self.streams.iter().filter(|stream| stream.is_track())
+    }
+
     /// One track for each stream but Skeleton.
     pub(crate) fn describe(&self) -> Vec<Track> {
-        let streams = || self.streams.iter().filter(|stream| stream.is_track());
         // Tracks of one file start at different positions if it is a part of a longer one. If nobody can say when some of
         // them start, the others don't get moved.
-        let starts = streams().map(OggStream::moment);
+        let starts = self.tracks().map(OggStream::moment);
         let first = starts
             .collect::<Option<Vec<_>>>()
             .and_then(|starts| starts.into_iter().min_by_key(|start| start.nanoseconds()));
-        let tracks = (0..).zip(streams());
+        let tracks = (0..).zip(self.tracks());
         tracks
             .map(|(index, stream)| stream.track(index, first))
             .collect()
@@ -238,6 +244,16 @@ impl OggStream {
     #[must_use]
     pub const fn codec(&self) -> Codec {
         self.coding.codec()
+    }
+
+    /// What its positions count, if that is known.
+    pub(crate) fn clock(&self) -> Option<Clock> {
+        self.coding.clock()
+    }
+
+    /// Whether a packet that comes after the first `count` ones and starts with `start` is one more header.
+    pub(crate) fn is_header(&self, count: u64, start: &[u8]) -> bool {
+        self.coding.is_header(count, start)
     }
 
     const fn is_track(&self) -> bool {
@@ -346,7 +362,7 @@ impl Opening {
             },
             packets: 0,
             sounds: 0,
-            ticks: 0,
+            lengths: Lengths::after(None),
             has_skipped: false,
             is_done: false,
         }
@@ -359,9 +375,12 @@ impl Opening {
         input: &mut Input<'_>,
         notes: &mut Notes,
     ) -> Result<(), ErrorKind> {
-        if self.packets == 1 && self.has_skipped && (page.is_after_gap || page.is_after_broken) {
+        let is_after_loss = page.is_after_gap || page.is_after_broken;
+        if is_after_loss && self.packets == 1 && self.has_skipped {
             // The second packet was in what was passed over, or a part of it was.
             self.packets = 2;
+        } else {
+            self.lengths.is_after_loss |= is_after_loss;
         }
         for packet in &page.packets {
             if self.packets == 0 {
@@ -433,9 +452,10 @@ impl Opening {
             if self.packets == 1 {
                 notes.ogg(at, OggFault::NoTags);
             }
-            match Packet::samples_of(&start) {
-                Ok(samples) => self.ticks += u64::from(samples),
-                Err(error) => notes.ogg(at, OggFault::Packet(error)),
+            let samples = Packet::samples_of(&start);
+            self.lengths.add(samples.as_ref().ok().copied());
+            if let Err(error) = samples {
+                notes.ogg(at, OggFault::Packet(error));
             }
         }
         Ok(())
@@ -445,13 +465,12 @@ impl Opening {
     fn start(&self, position: u64, page: &Page, notes: &mut Notes) -> Option<i64> {
         let coding = &self.stream.coding;
         if let Coding::Opus(_) = coding {
-            let ticks = i64::try_from(self.ticks).ok()?;
-            let start = i64::try_from(position).ok().map(|end| end - ticks);
-            if start.is_none_or(|start| start < 0 && !page.is_last) {
+            let position = i64::try_from(position).ok();
+            let start = position.map(|end| self.lengths.start(end, page.is_last));
+            if start.is_none_or(|start| start < 0) {
                 notes.ogg(page.range.start, OggFault::Position);
             }
-            // If the stream ends here, its last packet need not be played to its end.
-            start.map(|start| if page.is_last { start.max(0) } else { start })
+            start
         } else {
             (position <= coding.most_ticks(self.sounds)?).then_some(0)
         }
