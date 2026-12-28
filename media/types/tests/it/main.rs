@@ -125,6 +125,44 @@ fn b_frame_video_survives_matroska_with_its_decode_times() {
     assert_eq!((delay, first_played(&mp4)), (2 * 1001, 3 * 1001));
 }
 
+/// A recording of a screen may stand still for an hour, between pictures that are stored out of order.
+#[test]
+fn a_pause_does_not_move_the_decode_times_before_it() {
+    let hour = 3_600_000;
+    let pts = [0, 120, 40, 80, 160 + hour, 160, 200 + hour, 240 + hour];
+    let decoded = DecodeTimes::from_presentation(&pts).expect("fits");
+    let expected = [-40, 0, 40, 80, 120, 160, 160 + hour, 200 + hour];
+    assert_eq!((&decoded.times[..], decoded.delay), (&expected[..], 40));
+}
+
+#[test]
+fn packets_are_decoded_in_order_and_never_late() {
+    let nothing = DecodeTimes {
+        times: vec![],
+        delay: 0,
+    };
+    assert_eq!(DecodeTimes::from_presentation(&[]), Some(nothing));
+    // Every order of six times, two of which are the same.
+    let times = [-7, 0, 10, 10, 500, 510];
+    for order in 0..times.len().pow(6) {
+        let places: Vec<_> = (0..6).map(|digit| order / 6_usize.pow(digit) % 6).collect();
+        if (0..6).any(|place| !places.contains(&place)) {
+            continue;
+        }
+        let pts: Vec<_> = places.iter().map(|&place| times[place]).collect();
+        let DecodeTimes { times: dts, delay } = DecodeTimes::from_presentation(&pts).expect("fits");
+        assert!(dts.is_sorted(), "{pts:?}: {dts:?}");
+        assert!(
+            dts.iter().zip(&pts).all(|(dts, pts)| dts <= pts),
+            "{pts:?}: {dts:?}"
+        );
+        assert_eq!(dts[0], times[0] - i64::try_from(delay).expect("small"));
+        // Decoding is ahead by whole packets, which are 10 apart at most times.
+        assert!(delay <= 50 && delay % 10 == 0, "{pts:?}: {delay}");
+        assert_eq!(delay == 0, pts.is_sorted(), "{pts:?}");
+    }
+}
+
 #[test]
 fn ffmpegs_round_trip_leaves_the_frame_grid() {
     let (track, packets) = load(FFMPEG_ROUND_TRIP, "0");
