@@ -271,6 +271,10 @@ impl fmt::Display for Caveat {
                 f,
                 "left out: everything from byte {at}, where the source should end"
             ),
+            Self::SetupInFrames { track } => write!(
+                f,
+                "setup in frames: track {track} changes it between frames, which some players don't look for"
+            ),
             Self::Incomplete { track } => write!(
                 f,
                 "incomplete: track {track} is put together from tracks that are left out"

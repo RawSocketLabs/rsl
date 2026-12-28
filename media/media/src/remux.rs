@@ -11,7 +11,7 @@ use crate::input::Input;
 use crate::note::{Note, Notes};
 use crate::output::Output;
 use crate::scan::Scan;
-use crate::{Caveat, ErrorKind, Matroska, Source};
+use crate::{Caveat, ErrorKind, Hidden, Matroska, Source};
 
 mod from_mp4;
 mod losses;
@@ -30,18 +30,21 @@ const STATISTICS: &str = "statistics tags";
 /// This crate, as the new file names what made it.
 const PROGRAM: &str = concat!(env!("CARGO_PKG_NAME"), " ", env!("CARGO_PKG_VERSION"));
 
-/// A new file made of a Matroska file.
+/// A new file, worked out.
 pub(crate) struct Remuxed {
     pub(crate) output: Output,
 
     /// The tracks that are in it, by their index in the source.
     pub(crate) tracks: Vec<u32>,
 
-    /// What it has of the source, counted from the first block, if that is not all.
+    /// What it has of the source, counted from where that starts, if that is not all.
     pub(crate) range: Option<Range<Duration>>,
 
     /// Whether that goes on to the end.
     pub(crate) to_end: bool,
+
+    /// What it holds without showing it. Only MP4 can say that.
+    pub(crate) hidden: Vec<Hidden>,
 
     pub(crate) caveats: Vec<Caveat>,
 }
@@ -154,11 +157,7 @@ impl<'a> Remux<'a> {
         caveats.extend(disabled.map(|track| Caveat::Disabled { track: track.index }));
         caveats.extend(remux.incomplete);
         caveats.extend(has_moved_tags.then_some(Caveat::TagsMoved));
-        caveats.extend(notes.into_iter().filter_map(|note| match note {
-            Note::NotRead { name, count, .. } => Some(Caveat::NotCopied { name, count }),
-            Note::More { count } => Some(Caveat::More { count }),
-            _ => None,
-        }));
+        caveats.extend(notes.into_iter().filter_map(Note::lost));
         let statistics = (remux.statistics > 0).then(|| Caveat::NotCopied {
             name: STATISTICS.into(),
             count: remux.statistics,
@@ -169,6 +168,7 @@ impl<'a> Remux<'a> {
             tracks,
             range,
             to_end,
+            hidden: Vec::new(),
             caveats,
         })
     }

@@ -1,6 +1,6 @@
 //! What a new MP4 file says besides its packets.
 
-use media_isobmff::{Preface, TrackPreface, WriteError};
+use media_isobmff::{Code, NewTrack, Preface, TrackPreface, WriteError};
 use media_types::Edit;
 
 use crate::Mp4;
@@ -9,20 +9,39 @@ use crate::Mp4;
 pub(crate) enum Header<'a> {
     /// An MP4 file, whose `moov` this is.
     Copied { stored: &'a Mp4, moov: &'a [u8] },
+
+    /// Another kind of file, with these tracks that are to be in the new one, by their index in that file.
+    Made(Vec<Option<NewTrack>>),
 }
 
 impl Header<'_> {
+    /// The kinds of file that a new one is. Every program that reads MP4 knows them.
+    const KINDS: [Code; 3] = [Code::ISOM, Code(*b"iso2"), Code(*b"mp41")];
+
     /// What it says of the whole file.
     pub(super) fn movie(&self) -> Result<Preface, WriteError> {
-        let Self::Copied { stored, moov } = self;
-        Preface::copied(stored.file_type.as_ref(), &stored.movie, moov)
+        match self {
+            Self::Copied { stored, moov } => {
+                Preface::copied(stored.file_type.as_ref(), &stored.movie, moov)
+            }
+            Self::Made(_) => Ok(Preface::new(Code::ISOM, &Self::KINDS)),
+        }
     }
 
     /// What it says of the track with this index in the source, of which `edits` are to play.
     pub(super) fn track(&self, index: u32, edits: &[Edit]) -> Result<TrackPreface, WriteError> {
-        let Self::Copied { stored, moov } = self;
-        let mut track = stored.tracks[index as usize].clone();
-        track.timing.edits = edits.to_vec();
-        TrackPreface::copied(&track, &stored.movie, moov)
+        match self {
+            Self::Copied { stored, moov } => {
+                let mut track = stored.tracks[index as usize].clone();
+                track.timing.edits = edits.to_vec();
+                TrackPreface::copied(&track, &stored.movie, moov)
+            }
+            Self::Made(tracks) => {
+                let track = tracks[index as usize].as_ref();
+                let mut track = track.ok_or(WriteError::UnknownTrack(index))?.clone();
+                track.edits = edits.to_vec();
+                TrackPreface::new(&track)
+            }
+        }
     }
 }

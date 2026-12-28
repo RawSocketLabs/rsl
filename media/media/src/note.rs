@@ -5,6 +5,8 @@ use std::collections::BTreeMap;
 use media_isobmff::Atom;
 use media_matroska::{Element, Id};
 
+use crate::Caveat;
+
 /// How much of a file was read.
 #[derive(Clone, Debug, PartialEq, Eq)]
 #[non_exhaustive]
@@ -62,6 +64,17 @@ pub enum Note {
         /// How many things are left out here.
         count: u64,
     },
+}
+
+impl Note {
+    /// What it means for a new file that has none of this, unless that is said in another way.
+    pub(crate) fn lost(self) -> Option<Caveat> {
+        match self {
+            Self::NotRead { name, count, .. } => Some(Caveat::NotCopied { name, count }),
+            Self::More { count } => Some(Caveat::More { count }),
+            _ => None,
+        }
+    }
 }
 
 /// What is wrong with a file, and where.

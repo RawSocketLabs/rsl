@@ -52,9 +52,9 @@
 //! # }
 //! ```
 //!
-//! Frames are copied and never coded anew. A cut of an MP4 or `QuickTime` file starts and ends where it was
-//! asked for all the same, not at a keyframe. One of a Matroska or `WebM` file has to start with a keyframe,
-//! and the plan says how much earlier that is: see [`Source::range`]. What the new file holds without showing
+//! Frames are copied and never coded anew. A new MP4 or `QuickTime` file starts and ends where it was asked to
+//! all the same, not at a keyframe. A new Matroska or `WebM` file has to start with a keyframe, and the plan says
+//! how much earlier that is: see [`Source::range`]. What the new file holds without showing
 //! it is in [`Plan::hidden`], and whatever else may surprise is in [`Plan::caveats`]. [`Source::only`] and
 //! [`Source::keep`] take some of the tracks, and [`Source::plan`] alone copies everything.
 //!
@@ -71,8 +71,8 @@
 //! # Limits
 //!
 //! - It reads files, not pipes.
-//! - New files are of the same kind as their source, or Matroska. An MP4 file can also become a `WebM` one.
-//!   Nothing else can become an MP4 or `QuickTime` file yet.
+//! - MP4, Matroska and `WebM` files can become one another, except that a Matroska file can't become a `WebM`
+//!   one yet. A `QuickTime` file can become a Matroska one. Nothing else can become a `QuickTime` file.
 //! - Opening a Matroska or `WebM` file reads up to its first frame and no further. So the lengths and
 //!   frame rates are those the file declares, and tags after the frames are not seen.
 //! - Titles and other metadata of MP4 files are not read.

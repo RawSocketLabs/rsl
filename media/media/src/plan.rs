@@ -13,11 +13,11 @@ use media_matroska::DocType;
 use media_types::Span;
 use tempfile::Builder;
 
-use crate::exact::Exact;
 use crate::input::{Input, Stamp};
 use crate::output::Output;
 use crate::remux::{FromMp4, Remux, Remuxed};
-use crate::splice::{Header, Splice, Spliced};
+use crate::scan::Scan;
+use crate::splice::{FromMatroska, Header, Splice, Spliced};
 use crate::{Action, Error, ErrorKind, Format, Matroska, Mp4, Selection, Source, Stored};
 
 /// A new file that is worked out to the last byte and not written yet.
@@ -142,7 +142,8 @@ pub enum Caveat {
     },
 
     /// A track is not meant to be played, as the source has it too. A Matroska file made of an MP4 one has it as
-    /// one that players should not choose on their own, so that people still can.
+    /// one that players should not choose on their own, so that people still can. The two are the same in an MP4
+    /// file, so only those that are not to be played at all are named here if one is made.
     Disabled {
         /// The track.
         track: u32,
@@ -165,6 +166,13 @@ pub enum Caveat {
     Trailing {
         /// Offset of the first byte.
         at: u64,
+    },
+
+    /// The frames of a track have what a decoder needs to start with, which may change on the way. The new file
+    /// says so, and has it at the start too, but some players only look there.
+    SetupInFrames {
+        /// The track.
+        track: u32,
     },
 
     /// A track is put together from others, such as the pictures for each eye, and not all of those are in the
@@ -208,43 +216,60 @@ const BUFFER: usize = 1 << 18;
 /// takes the edits into account, but many only read the first.
 const COUNTED: [[u8; 4]; 2] = [*b"tmcd", *b"hint"];
 
+/// The kind of a new file.
+#[derive(Clone, Copy, Debug)]
+enum Target {
+    /// That of the source.
+    Same,
+
+    Mp4,
+
+    Matroska(DocType),
+}
+
+impl Target {
+    /// What a file with the name `to` is to be, if one can be made of the source.
+    fn of_name(source: Format, to: &Path) -> Result<Self, ErrorKind> {
+        let ending = to.extension().and_then(OsStr::to_str);
+        let ending = ending.unwrap_or_default().to_ascii_lowercase();
+        let target = match (&ending[..], source) {
+            ("mp4" | "m4a" | "m4b" | "m4v", Format::Mp4 { .. })
+            | ("mov", Format::QuickTime { .. })
+            | ("mkv" | "mka" | "mks" | "mk3d", Format::Matroska)
+            | ("webm" | "weba", Format::WebM) => Self::Same,
+            ("mp4" | "m4a" | "m4b" | "m4v", Format::Matroska | Format::WebM) => Self::Mp4,
+            ("mkv" | "mka" | "mks" | "mk3d", _) => Self::Matroska(DocType::Matroska),
+            ("webm" | "weba", Format::Mp4 { .. }) => Self::Matroska(DocType::WebM),
+            ("mp4" | "m4a" | "m4b" | "m4v" | "mov" | "webm" | "weba", _) => {
+                return Err(ErrorKind::OtherFormat(source));
+            }
+            _ => return Err(ErrorKind::UnknownName),
+        };
+        Ok(target)
+    }
+}
+
 impl Plan {
     /// Works out the part of a file that `selection` says.
     pub(crate) fn new(selection: &Selection<'_>, to: &Path) -> Result<Self, Error> {
         let source = selection.source();
         let refuse = |kind: ErrorKind| Error::new(Action::Write, to, kind);
-        let doc_type = Self::check_name(source.format(), to).map_err(refuse)?;
+        let target = Target::of_name(source.format(), to).map_err(refuse)?;
         Self::check_free(to).map_err(refuse)?;
-        let plan = match (source.stored(), doc_type) {
-            (Stored::Mp4(stored), None) => Self::of_mp4(selection, stored, to),
-            (Stored::Mp4(stored), Some(kind)) => Self::from_mp4(selection, stored, kind, to),
-            (Stored::Matroska(stored), kind) => Self::of_matroska(selection, stored, kind, to),
+        let plan = match (source.stored(), target) {
+            (Stored::Mp4(stored), Target::Matroska(kind)) => {
+                Self::from_mp4(selection, stored, kind, to)
+            }
+            (Stored::Mp4(stored), _) => Self::of_mp4(selection, stored, to),
+            (Stored::Matroska(stored), Target::Mp4) => Self::from_matroska(selection, stored, to),
+            (Stored::Matroska(stored), Target::Matroska(kind)) => {
+                Self::of_matroska(selection, stored, Some(kind), to)
+            }
+            (Stored::Matroska(stored), Target::Same) => {
+                Self::of_matroska(selection, stored, None, to)
+            }
         };
         plan.map_err(|kind| Error::new(Action::Copy, source.path(), kind))
-    }
-
-    /// Whether a file with the name `to` can be made of the source. The kind is `None` if that is like the
-    /// source.
-    fn check_name(source: Format, to: &Path) -> Result<Option<DocType>, ErrorKind> {
-        let ending = to.extension().and_then(OsStr::to_str);
-        let ending = ending.unwrap_or_default().to_ascii_lowercase();
-        let (is_same, other) = match &ending[..] {
-            "mp4" | "m4a" | "m4b" | "m4v" => (matches!(source, Format::Mp4 { .. }), None),
-            "mov" => (matches!(source, Format::QuickTime { .. }), None),
-            "mkv" | "mka" | "mks" | "mk3d" => (source == Format::Matroska, Some(DocType::Matroska)),
-            "webm" | "weba" => {
-                let is_known = matches!(source, Format::Mp4 { .. });
-                (source == Format::WebM, is_known.then_some(DocType::WebM))
-            }
-            _ => return Err(ErrorKind::UnknownName),
-        };
-        if is_same {
-            Ok(None)
-        } else if other.is_some() {
-            Ok(other)
-        } else {
-            Err(ErrorKind::OtherFormat(source))
-        }
     }
 
     /// Whether nothing is at `to`, not even a link that leads nowhere.
@@ -307,11 +332,7 @@ impl Plan {
         let indices = selection.indices()?;
         let (file, bytes) = Self::moov(source, stored)?;
         let splice = Splice::of_mp4(stored, source.tracks(), source.size());
-        let exact = |time| Exact::of_duration(time).ok_or(ErrorKind::TimeRange);
-        let cut = selection
-            .range
-            .map(|(from, to)| splice.cut(exact(from)?, to.map(exact).transpose()?));
-        let cut = cut.transpose()?;
+        let cut = splice.asked(selection.range)?;
         let header = Header::Copied {
             stored,
             moov: &bytes,
@@ -330,10 +351,9 @@ impl Plan {
         caveats.extend(found);
         // What is in `moov` was copied, or was named above.
         caveats.extend(Self::outside(stored));
-        let start = splice.start.ok_or(ErrorKind::TimeRange)?;
         if let Some(cut) = cut {
             caveats.extend(Self::outdated(&bytes));
-            if cut.from > start {
+            if splice.start.is_some_and(|start| cut.from > start) {
                 let handlers = tracks
                     .iter()
                     .map(|&track| stored.tracks[track as usize].handler);
@@ -343,41 +363,33 @@ impl Plan {
             }
         }
 
-        let output = Output::from(written);
-        let result = Source::read(to, Input::planned(&output, file)?, None)?;
-
-        // Tracks that are not copied may go on for longer.
-        let ends = tracks.iter().filter_map(|&track| {
-            let track = &source.tracks()[track as usize];
-            let end =
-                Exact::of_moment(track.start?)?.plus(Exact::of_span(track.length?.span())?)?;
-            end.minus(start).map(Exact::duration)
-        });
-        let end = ends.max();
-        let since = |time: Exact| {
-            time.minus(start)
-                .map(Exact::duration)
-                .ok_or(ErrorKind::TimeRange)
-        };
-        let mut to_end = false;
-        let range = cut.map(|cut| {
-            let to = cut.to.map(since).transpose()?;
-            let to = to.filter(|&to| end.is_none_or(|end| to < end));
-            to_end = to.is_none();
-            Ok::<_, ErrorKind>(since(cut.from)?..to.or(end).unwrap_or_default())
-        });
-        Ok(Self {
-            from: source.path().into(),
-            stamp: source.stamp(),
-            output,
-            result,
+        let range = cut.map(|cut| splice.range(cut, &tracks)).transpose()?;
+        let (range, to_end) = range.unzip();
+        let made = Remuxed {
+            output: written.into(),
             tracks,
-            of_tracks: source.tracks().len(),
-            range: range.transpose()?,
-            to_end,
+            range,
+            to_end: to_end.unwrap_or(false),
             hidden,
             caveats,
-        })
+        };
+        Self::of_remuxed(source, made, file, to)
+    }
+
+    /// An MP4 file made of a Matroska or `WebM` one.
+    fn from_matroska(
+        selection: &Selection<'_>,
+        stored: &Matroska,
+        to: &Path,
+    ) -> Result<Self, ErrorKind> {
+        let source = selection.source();
+        let indices = selection.indices()?;
+        let open = || Source::reopen(source.path(), source.stamp());
+        let input = Input::new(open()?, source.size(), Scan::CHUNK);
+        let made = FromMatroska { source, stored }.run(&indices, selection.range, input);
+        // If the source was changed meanwhile, that explains whatever went wrong.
+        let file = open()?;
+        Self::of_remuxed(source, made?, file, to)
     }
 
     fn of_matroska(
@@ -406,6 +418,7 @@ impl Plan {
             tracks,
             range,
             to_end,
+            hidden,
             caveats,
         } = made;
         let result = Source::read(to, Input::planned(&output, file)?, None)?;
@@ -418,7 +431,7 @@ impl Plan {
             of_tracks: source.tracks().len(),
             range,
             to_end,
-            hidden: Vec::new(),
+            hidden,
             caveats,
         })
     }

@@ -1,5 +1,6 @@
 //! Which packets of a file go into a new MP4 one, and what is shown of them.
 
+mod from_matroska;
 mod header;
 pub(crate) mod lane;
 pub(crate) mod packets;
@@ -7,6 +8,8 @@ mod take;
 
 use std::cmp::Reverse;
 use std::collections::{BTreeMap, BinaryHeap};
+use std::ops::Range;
+use std::time::Duration;
 
 use media_isobmff::{Index, Plan as Written};
 use media_types::{Clock, Edit, Packet, Span, Track as Timing};
@@ -18,6 +21,7 @@ use self::lane::Lane;
 use self::packets::Packets;
 use self::take::Take;
 
+pub(crate) use self::from_matroska::FromMatroska;
 pub(crate) use self::header::Header;
 
 /// The largest clock that every program reads right.
@@ -78,6 +82,9 @@ pub(crate) struct Splice<'a> {
 
     /// How many packets of a track to look at.
     most: usize,
+
+    /// Whether the edits were worked out rather than read, so that no clock may count them all.
+    is_made: bool,
 }
 
 impl<'a> Splice<'a> {
@@ -107,6 +114,19 @@ impl<'a> Splice<'a> {
             start: start.map_or(Some(Exact::ZERO), Exact::of_moment),
             size,
             most: usize::try_from(most).unwrap_or(usize::MAX),
+            is_made: false,
+        }
+    }
+
+    /// A file of `size` bytes whose tracks were given edits that play from zero on.
+    pub(crate) const fn of_made(strands: Vec<Strand<'a>>, tracks: &'a [Track], size: u64) -> Self {
+        Self {
+            tracks,
+            strands,
+            start: Some(Exact::ZERO),
+            size,
+            most: usize::MAX,
+            is_made: true,
         }
     }
 
@@ -146,6 +166,50 @@ impl<'a> Splice<'a> {
             from: point(from)?,
             to: to.map(point).transpose()?,
         })
+    }
+
+    /// The same for a range that was asked for, if any was.
+    pub(crate) fn asked(
+        &self,
+        range: Option<(Duration, Option<Duration>)>,
+    ) -> Result<Option<Cut>, ErrorKind> {
+        let exact = |time| Exact::of_duration(time).ok_or(ErrorKind::TimeRange);
+        let cut = range.map(|(from, to)| self.cut(exact(from)?, to.map(exact).transpose()?));
+        cut.transpose()
+    }
+
+    /// What a cut takes of the file, counted from its start, if only these tracks are copied. Also whether
+    /// that goes on until the last of them ends.
+    pub(crate) fn range(
+        &self,
+        cut: Cut,
+        tracks: &[u32],
+    ) -> Result<(Range<Duration>, bool), ErrorKind> {
+        let start = self.start.ok_or(ErrorKind::TimeRange)?;
+        let since = |time: Exact| time.minus(start).map(Exact::duration);
+        let since = |time| since(time).ok_or(ErrorKind::TimeRange);
+        // Tracks that are not copied may go on for longer.
+        let mut end = None;
+        for &track in tracks {
+            end = end.max(self.end(track)?.map(since).transpose()?);
+        }
+        let to = cut.to.map(since).transpose()?;
+        let to = to.filter(|&to| end.is_none_or(|end| to < end));
+        let range = since(cut.from)?..to.or(end).unwrap_or_default();
+        Ok((range, to.is_none()))
+    }
+
+    /// When a track no longer plays, if that is known.
+    fn end(&self, index: u32) -> Result<Option<Exact>, ErrorKind> {
+        if self.is_made {
+            let plain = self.lane(index as usize).plain()?;
+            return Ok(plain.map(|plain| plain.to));
+        }
+        let track = &self.tracks[index as usize];
+        let times = track.start.zip(track.length);
+        Ok(times.and_then(|(start, length)| {
+            Exact::of_moment(start)?.plus(Exact::of_span(length.span())?)
+        }))
     }
 
     /// Puts the tracks with these indices into a new file.
@@ -208,7 +272,7 @@ impl<'a> Splice<'a> {
     ) -> Result<Vec<Take<'a>>, ErrorKind> {
         let parts = indices.iter().map(|&index| self.part(index, cut));
         let mut parts = parts.collect::<Result<Vec<_>, _>>()?;
-        if cut.is_some() || parts.iter().any(|part| part.is_short) {
+        if cut.is_some() || self.is_made || parts.iter().any(|part| part.is_short) {
             self.fit_clocks(&mut parts)?;
         }
 

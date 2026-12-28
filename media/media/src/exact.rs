@@ -60,7 +60,7 @@ impl Exact {
     }
 
     /// The largest number that divides both. `b` is not zero.
-    const fn common_divisor(mut a: u128, mut b: u128) -> u128 {
+    pub(crate) const fn common_divisor(mut a: u128, mut b: u128) -> u128 {
         while a > 0 {
             (a, b) = (b % a, a);
         }

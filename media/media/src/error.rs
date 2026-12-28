@@ -160,8 +160,8 @@ pub enum ErrorKind {
     #[error("{}", match .0 {
         Format::Mp4 { .. } => "from MP4, .mov can't be made yet",
         Format::QuickTime { .. } => "from QuickTime, only .mov and .mkv can be made yet",
-        Format::Matroska => "from Matroska, only .mkv, .mka, .mks and .mk3d can be made yet",
-        Format::WebM => "from WebM, only .webm and .mkv can be made yet",
+        Format::Matroska => "from Matroska, .mov and .webm can't be made yet",
+        Format::WebM => "from WebM, .mov can't be made yet",
     })]
     OtherFormat(Format),
 }
@@ -199,6 +199,10 @@ pub enum Refusal {
     /// It is encrypted.
     #[error("it is encrypted")]
     Encrypted,
+
+    /// Its frames are compressed once more, or have bytes left out that a player has to put back.
+    #[error("its frames are packed in a way that can't be moved to another kind of file yet")]
+    Packed,
 
     /// Its frames are in another file.
     #[error("its frames are in another file")]

@@ -70,12 +70,14 @@ impl Source {
     /// after, it is taken to be the one that was meant, because times are often written with three digits.
     /// All other tracks are cut at that same time, to the nearest tick of their own clocks.
     ///
-    /// A Matroska or `WebM` file has no way to say that pictures are not to be shown. So a new one starts with
-    /// the keyframe before the range, unless one starts there or is still on, and sound and text start then as
-    /// well. It ends later if pictures in the range depend on later ones. [`Caveat::Wider`](crate::Caveat::Wider)
-    /// says by how much. Another video track may start later than the first, within the range. Then it starts with
-    /// the keyframe before that: see [`Caveat::StartsEarly`](crate::Caveat::StartsEarly). Sound is taken in whole blocks: all that start in the range. A decoder
-    /// may need a little of the sound before that, so the first may be off, for up to 80 milliseconds of Opus.
+    /// What the source is makes no difference to that, only what the new file is. A Matroska or `WebM` file
+    /// can't say that pictures are not to be shown. So a new one starts with the keyframe before the range,
+    /// unless one starts there or is still on, and sound and text start then as well. It ends later if pictures
+    /// in the range depend on later ones. [`Caveat::Wider`](crate::Caveat::Wider) says by how much. Another
+    /// video track may start later than the first, within the range. Then it starts with the keyframe before
+    /// that: see [`Caveat::StartsEarly`](crate::Caveat::StartsEarly). Sound is taken in whole blocks: all that
+    /// start in the range. A decoder may need a little of the sound before that, so the first may be off, for up
+    /// to 80 milliseconds of Opus.
     pub fn range(&self, range: impl RangeBounds<Duration>) -> Selection<'_> {
         self.all().range(range)
     }
@@ -111,8 +113,12 @@ impl Source {
     /// it is still arriving.
     ///
     /// The new file is of the kind that its name says. What an MP4 file holds can go into a Matroska file, and
-    /// into a `WebM` file if browsers can play it from there. Frames are copied as they are, and times are rounded to
-    /// the milliseconds that Matroska counts in. What can't be carried over is among the [caveats](Plan::caveats).
+    /// into a `WebM` file if browsers can play it from there. What either of those holds can go into an MP4 file.
+    /// Frames are copied as they are, and what can't be carried over is among the [caveats](Plan::caveats).
+    ///
+    /// Matroska mostly counts in milliseconds, so times are rounded on the way there. On the way back they become
+    /// exact again: those of sound follow from how many samples each frame has, and those of pictures from the
+    /// frame rate, if the file has an even one.
     ///
     /// ```
     /// # fn main() -> Result<(), Box<dyn std::error::Error>> {
@@ -129,8 +135,8 @@ impl Source {
     /// # }
     /// ```
     ///
-    /// Of a Matroska or `WebM` file this goes through all blocks, but not the frames in them. For a range of
-    /// time it does so twice.
+    /// Of a Matroska or `WebM` file this goes through all blocks, but not the frames in them, or only their first
+    /// few bytes if the new file is MP4. If it is not, it does so twice for a range of time.
     ///
     /// # Errors
     /// As for [`Selection::plan`].
@@ -182,7 +188,8 @@ impl<'a> Selection<'a> {
     /// # Errors
     /// If the file is there already, there is nothing to put in it, or it can't be stated what is to be in
     /// it. Or if the source was changed since it was opened. Or if the new file can't be of the kind that its
-    /// name says: that has to be the kind of the source, or Matroska, or `WebM` for an MP4 file.
+    /// name says: MP4, Matroska and `WebM` files can become one another, but a Matroska file can't become a `WebM`
+    /// one, and a `QuickTime` file only a Matroska one.
     pub fn plan(&self, to: impl AsRef<Path>) -> Result<Plan, Error> {
         Plan::new(self, to.as_ref())
     }

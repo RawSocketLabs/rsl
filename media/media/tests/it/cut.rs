@@ -66,11 +66,11 @@ impl Made {
         })
     }
 
-    fn frames(&self, track: u32) -> Vec<Frame> {
+    pub(crate) fn frames(&self, track: u32) -> Vec<Frame> {
         frames(&self.new, &self.bytes, track)
     }
 
-    fn ids(&self, track: u32) -> Vec<u32> {
+    pub(crate) fn ids(&self, track: u32) -> Vec<u32> {
         self.frames(track).iter().map(|frame| frame.id).collect()
     }
 

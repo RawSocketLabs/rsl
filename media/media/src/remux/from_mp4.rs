@@ -200,7 +200,7 @@ impl FromMp4<'_> {
                 Entry::new(&entry).map_err(|reason| ErrorKind::refused(Some(*index), reason))
             })
             .collect::<Result<Vec<_>, ErrorKind>>()?;
-        caveats.extend(losses.notes.finish().into_iter().filter_map(Self::lost));
+        caveats.extend(losses.notes.finish().into_iter().filter_map(Note::lost));
 
         let refused = |reason| ErrorKind::refused(None, reason);
         let index = Index::new(Preface::new(self.to, PROGRAM), entries).map_err(refused)?;
@@ -210,6 +210,7 @@ impl FromMp4<'_> {
             tracks: taken.iter().map(|&(track, ..)| track).collect(),
             range: range.map(|_| cut.range.clone()),
             to_end: cut.to.is_none(),
+            hidden: Vec::new(),
             caveats,
         })
     }
@@ -266,14 +267,6 @@ impl FromMp4<'_> {
         let track = &self.stored.tracks[lane.described.index as usize];
         let entry = track.entries.first();
         entry.map_or_else(|| track.handler.to_string(), Coding::name)
-    }
-
-    fn lost(note: Note) -> Option<Caveat> {
-        match note {
-            Note::NotRead { name, count, .. } => Some(Caveat::NotCopied { name, count }),
-            Note::More { count } => Some(Caveat::More { count }),
-            _ => None,
-        }
     }
 
     /// Rounds to a whole tick, in nanoseconds.

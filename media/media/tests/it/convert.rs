@@ -53,7 +53,7 @@ impl fmt::Debug for Block {
 
 /// Makes it a codec that is known, with keyframes only where nothing that was stored before is shown later. No
 /// encoder makes others.
-fn vp8(strip: Strip) -> Strip {
+pub(crate) fn vp8(strip: Strip) -> Strip {
     let mut latest = i64::MIN;
     let mut dts = 0;
     let mut keys = vec![0];
@@ -68,7 +68,7 @@ fn vp8(strip: Strip) -> Strip {
     strip.with_codec(*b"vp08", &[]).with_keys(&keys)
 }
 
-fn opus(count: u32) -> Strip {
+pub(crate) fn opus(count: u32) -> Strip {
     let samples = (0..count).map(|id| Sample::new(id, OPUS_FRAME, 20));
     let strip = Strip::sound(*b"Opus", 48_000, samples.collect());
     strip.with_codec(*b"Opus", &atom(*b"dOps", OPUS))
@@ -244,7 +244,7 @@ fn aac(count: u32) -> Strip {
     strip.with_codec(*b"mp4a", &atom(*b"esds", setup))
 }
 
-fn all(source: &Source) -> Selection<'_> {
+pub(crate) fn all(source: &Source) -> Selection<'_> {
     source.keep(0..u32::try_from(source.tracks().len()).expect("few"))
 }
 
@@ -514,7 +514,7 @@ fn webm_becomes_matroska() {
 }
 
 /// Nothing, or one part after a wait: how long that is, where the part starts and how long it lasts.
-fn edit() -> impl Strategy<Value = Option<(u32, u32, u32)>> {
+pub(crate) fn edit() -> impl Strategy<Value = Option<(u32, u32, u32)>> {
     option::of((
         prop_oneof![Just(0), 1..500_u32],
         prop_oneof![Just(0), 1..900_u32],
@@ -522,7 +522,7 @@ fn edit() -> impl Strategy<Value = Option<(u32, u32, u32)>> {
     ))
 }
 
-fn with_edit(strip: Strip, edit: Option<(u32, u32, u32)>) -> Strip {
+pub(crate) fn with_edit(strip: Strip, edit: Option<(u32, u32, u32)>) -> Strip {
     let Some((wait, start, length)) = edit else {
         return strip;
     };

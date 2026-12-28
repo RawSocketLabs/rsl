@@ -1,0 +1,237 @@
+//! When the frames of a Matroska file are on, in the exact times that MP4 has.
+//!
+//! Matroska rounds the time of each block, mostly to a millisecond, and only has the time that a frame is
+//! presented at. The length of a frame of sound tells its exact time, and so does an even frame rate. The time
+//! that a picture is decoded at follows from the order.
+
+use media_types::{Clock, DecodeTimes, Edit, Grid, Span, Track as Timing};
+
+use crate::exact::Exact;
+use crate::splice::packets::Made;
+
+/// A frame as the source has it. Times are in nanoseconds.
+#[derive(Clone, Copy, Debug)]
+pub(super) struct Frame {
+    /// Offset of its first byte.
+    pub(super) at: u64,
+
+    pub(super) len: u32,
+
+    /// When it is on, before the delay of the track is taken off.
+    pub(super) pts: Option<i64>,
+
+    /// How long it lasts, if its block says so.
+    pub(super) length: Option<u64>,
+
+    /// How many samples of sound it gives, if its first bytes say so.
+    pub(super) samples: Option<u32>,
+
+    pub(super) key: bool,
+}
+
+/// How the frames of a sound follow one another.
+#[derive(Clone, Copy, Debug)]
+pub(super) struct Rhythm {
+    /// Samples in a second.
+    pub(super) clock: Clock,
+
+    /// How many samples a decoder drops at the start by itself.
+    pub(super) skip: u32,
+
+    /// How many nanoseconds of the first frame are not to be heard, besides those.
+    pub(super) cut_before: u64,
+
+    /// How many at the end of the last one are not.
+    pub(super) cut_after: u64,
+}
+
+/// A track as an MP4 file is to have it.
+#[derive(Debug)]
+pub(super) struct Timeline {
+    /// Its clock, and the edits that say when it is on. They count from the start of the file.
+    pub(super) timing: Timing,
+
+    pub(super) made: Vec<Made>,
+}
+
+impl Timeline {
+    /// Rates of pictures to look for, in whole ones a second or 1000/1001 of that.
+    const RATES: u32 = 1000;
+
+    const MICROSECONDS: Clock = Clock::per_second(1_000_000);
+
+    /// One of a track that has nothing to play.
+    pub(super) fn empty() -> Self {
+        Self {
+            timing: Timing::new(Self::MICROSECONDS),
+            made: Vec::new(),
+        }
+    }
+
+    /// Sound, of which every frame starts where the one before it ends unless its time says otherwise by more
+    /// than rounding can. The file starts at `zero`. `None` if a time can't be counted, or the first frame has
+    /// none, or no length.
+    pub(super) fn of_sound(
+        frames: &[Frame],
+        rhythm: Rhythm,
+        stored: &Timing,
+        zero: i64,
+    ) -> Option<Self> {
+        let Some(first) = frames.first().map(|frame| frame.pts) else {
+            return Some(Self::empty());
+        };
+        let (first, clock) = (first?, rhythm.clock);
+        let samples = |time: i64| Clock::NANOSECONDS.convert(time, clock);
+        let long = |time: u64| samples(i64::try_from(time).ok()?);
+
+        // Times are rounded once, or twice if a delay was added to them.
+        let grain = Exact::new(stored.grain, Clock::NANOSECONDS)?.ticks_of(clock)? + 1;
+        let mut made: Vec<Made> = Vec::with_capacity(frames.len());
+        let mut length = frames[0].samples?;
+        for frame in frames {
+            length = frame.samples.unwrap_or(length);
+            let expected = made
+                .last()
+                .map_or(Some(0), |last| last.pts.checked_add_unsigned(last.duration))?;
+            let said = frame.pts.and_then(|pts| samples(pts.checked_sub(first)?));
+            let slack = grain.max((2 * grain).min(i64::from(length / 2)));
+            let is_later = |said: &i64| made.last().is_none_or(|last| *said > last.pts);
+            let is_off = |said: &i64| said.abs_diff(expected) > slack.unsigned_abs();
+            let pts = said.filter(is_off).filter(is_later).unwrap_or(expected);
+            made.push(Made {
+                at: frame.at,
+                pts,
+                dts: pts,
+                duration: length.into(),
+                len: frame.len,
+                key: true,
+            });
+        }
+
+        let delay = long(stored.delay)?;
+        let skip = delay.max(rhythm.skip.into());
+        let start = skip.checked_add(long(rhythm.cut_before)?)?;
+        let offset = samples(first.checked_sub(zero)?)?.checked_add(start.checked_sub(delay)?)?;
+        let last = made.last()?;
+        let ends = last.pts.checked_add_unsigned(last.duration)?;
+        let end = ends.checked_sub(long(rhythm.cut_after)?)?;
+        let mut timing = Timing::new(clock);
+        timing.preroll = long(stored.preroll)?.unsigned_abs();
+        Self { timing, made }.starting(Exact::new(offset, clock)?, start, end)
+    }
+
+    /// Pictures, or anything else that is on until the next. The `delay` is taken off every time.
+    /// `None` if a time can't be counted, or a frame has none.
+    pub(super) fn of_pictures(
+        frames: &[Frame],
+        stored: &Timing,
+        delay: u64,
+        zero: i64,
+    ) -> Option<Self> {
+        let stored_pts: Option<Vec<_>> = frames.iter().map(|frame| frame.pts).collect();
+        let stored_pts = stored_pts?;
+        let Some(&first) = stored_pts.iter().min() else {
+            return Some(Self::empty());
+        };
+        let even = Self::grid(stored).and_then(|grid| {
+            let pts = grid.snap(stored, first, &stored_pts)?;
+            let mut sorted = pts.clone();
+            sorted.sort_unstable();
+            let is_one_each = sorted.windows(2).all(|two| two[0] != two[1]);
+            is_one_each.then_some((grid, pts))
+        });
+        let (clock, frame, pts) = if let Some((grid, pts)) = even {
+            (grid.clock, Some(u64::from(grid.frame)), pts)
+        } else {
+            let clock = Self::ticks(stored);
+            let since = |pts: i64| Clock::NANOSECONDS.convert(pts.checked_sub(first)?, clock);
+            let pts: Option<Vec<_>> = stored_pts.into_iter().map(since).collect();
+            (clock, None, pts?)
+        };
+
+        // The last one that is shown need not be the last to be decoded.
+        let (last, &latest) = pts.iter().enumerate().max_by_key(|&(_, pts)| pts)?;
+        let ticks = |length: u64| {
+            let ticks = Clock::NANOSECONDS.convert(i64::try_from(length).ok()?, clock)?;
+            Some(ticks.unsigned_abs())
+        };
+        let said = frames[last].length.and_then(ticks);
+        // It may stay for longer than the others, and that is rounded too.
+        let grain = ticks(stored.grain.into())? + 1;
+        let said = said.map(|said| {
+            let whole = frame.map(|frame| said.saturating_add(frame / 2) / frame * frame);
+            let is_near = |whole: &u64| *whole > 0 && whole.abs_diff(said) <= grain;
+            whole.filter(is_near).unwrap_or(said)
+        });
+        let before = pts.iter().filter(|&&pts| pts < latest).max();
+        let before = before.map(|before| latest.abs_diff(*before));
+        let usual = frame.or(stored.frame.and_then(ticks)).or(before);
+        // A picture that lasts no time would never be shown.
+        let length = said.or(usual).unwrap_or(0).max(1);
+
+        let decoded = DecodeTimes::from_presentation(&pts)?.times;
+        let nexts = decoded.iter().skip(1).copied().map(Some).chain([None]);
+        let made = frames.iter().zip(pts).zip(decoded.iter().zip(nexts));
+        let made = made.map(|((frame, pts), (&dts, next))| Made {
+            at: frame.at,
+            pts,
+            dts,
+            duration: next.map_or(length, |next| next.abs_diff(dts)),
+            len: frame.len,
+            key: frame.key,
+        });
+        let made = made.collect();
+        let since = Exact::new(first.checked_sub(zero)?, Clock::NANOSECONDS)?;
+        let offset = since.minus(Exact::new(delay, Clock::NANOSECONDS)?)?;
+        let end = latest.checked_add_unsigned(length)?;
+        let timing = Timing::new(clock);
+        Self { timing, made }.starting(offset, 0, end)
+    }
+
+    /// Makes it play from `start` until `end` in its own time, `offset` after the file starts.
+    fn starting(mut self, offset: Exact, start: i64, end: i64) -> Option<Self> {
+        let clock = self.timing.clock;
+        let mut start = start;
+        if offset > Exact::ZERO {
+            self.timing.edits.push(Edit::Empty(offset.span()?));
+        } else {
+            let before = Exact::ZERO.minus(offset)?.ticks_of(clock)?;
+            start = start.checked_add(before)?;
+        }
+        if start >= end {
+            return Some(Self::empty());
+        }
+        let ends = self.made.iter();
+        let ends = ends.filter_map(|made| made.pts.checked_add_unsigned(made.duration));
+        let is_all = ends.max() == Some(end);
+        let length = (!is_all).then(|| Span::new(end.abs_diff(start), clock));
+        self.timing.edits.push(Edit::Play { start, length });
+        Some(self)
+    }
+
+    /// The frame rate that the track declares, if it is one that people use.
+    fn grid(stored: &Timing) -> Option<Grid> {
+        const SECOND: u64 = 1_000_000_000;
+        let frame = stored.frame?;
+        let rates = (1..=Self::RATES).flat_map(|rate| [(rate, 1000), (rate, 1001)]);
+        let mut grids = rates.filter(|&(rate, parts)| {
+            let per_second = u64::from(rate) * 1000;
+            let exact = u64::from(parts) * SECOND;
+            let said = frame.checked_mul(per_second);
+            said.is_some_and(|said| said.abs_diff(exact) <= per_second)
+        });
+        let (rate, parts) = grids.next()?;
+        Some(Grid::new(Clock::per_second(rate * 1000), parts))
+    }
+
+    /// A clock that counts the times of the source as they are, if there is one.
+    fn ticks(stored: &Timing) -> Clock {
+        const SECOND: u32 = 1_000_000_000;
+        let grain = stored.grain;
+        if grain > 0 && SECOND.is_multiple_of(grain) {
+            Clock::per_second(SECOND / grain)
+        } else {
+            Self::MICROSECONDS
+        }
+    }
+}

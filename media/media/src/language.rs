@@ -45,6 +45,21 @@ pub(crate) fn to_matroska(stored: &Mp4Language) -> Option<Language> {
     is_plain.then(|| Language::Matroska(code.into()))
 }
 
+/// What MP4 calls the language of a Matroska track. `None` if it has no such code.
+pub(crate) fn to_mp4(stored: &Language) -> Option<Mp4Language> {
+    let code = match stored {
+        Language::Bcp47(tag) => return is_tag(tag).then(|| Mp4Language::Bcp47(tag.clone())),
+        // RFC 9559 section 5.1.4.1.19: that is what a file means that does not say.
+        Language::Undeclared => "eng",
+        // A country can follow, as in `fre-ca`.
+        Language::Matroska(code) => code.split('-').next().unwrap_or_default(),
+    };
+    let known = ENGLISH.iter().find(|&&(_, english)| english == code);
+    let code = known.map_or(code, |&(own, _)| own);
+    let is_code = code.len() == 3 && code.bytes().all(|byte| byte.is_ascii_lowercase());
+    is_code.then(|| Mp4Language::Iso639(code.into()))
+}
+
 fn is_tag(tag: &str) -> bool {
     !tag.is_empty() && tag.bytes().all(|byte| byte.is_ascii_graphic())
 }

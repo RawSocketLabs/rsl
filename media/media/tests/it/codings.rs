@@ -13,17 +13,17 @@ use crate::cut::Made;
 use crate::movie::{Movie, Sample, Strip};
 
 /// Two channels, 48,000 samples a second, 312 of which come before the first that is heard.
-const OPUS: &[u8] = b"\0\x02\x01\x38\0\0\xBB\x80\0\0\0";
+pub(crate) const OPUS: &[u8] = b"\0\x02\x01\x38\0\0\xBB\x80\0\0\0";
 
 /// 10 bits, 4:2:0, and the colors of UHD television with a PQ curve, for all values.
-const VP9: &[u8] = b"\x01\0\0\0\x02\x33\xA3\x09\x10\x09\0\0";
+pub(crate) const VP9: &[u8] = b"\x01\0\0\0\x02\x33\xA3\x09\x10\x09\0\0";
 
-fn video(codec: [u8; 4], atoms: &[u8]) -> Strip {
+pub(crate) fn video(codec: [u8; 4], atoms: &[u8]) -> Strip {
     Strip::video(1000, [40; 3]).with_codec(codec, atoms)
 }
 
 /// Frames of 1024 samples that start with `head`.
-fn sound(codec: [u8; 4], atoms: &[u8], head: [u8; 4]) -> Strip {
+pub(crate) fn sound(codec: [u8; 4], atoms: &[u8], head: [u8; 4]) -> Strip {
     let samples = (0..3).map(|id| {
         let mut sample = Sample::new(id, 1024, 20);
         sample.body[..4].copy_from_slice(&head);
@@ -71,7 +71,7 @@ fn refusal(made: Result<Made, ErrorKind>) -> Refusal {
 }
 
 /// The blocks before the first frame of FLAC.
-fn flac() -> Vec<u8> {
+pub(crate) fn flac() -> Vec<u8> {
     // Blocks of 4096 samples, 44.1 kHz, 2 channels, 24 bits, and an unknown length.
     let rate = 44_100_u32 << 12 | 1 << 9 | 23 << 4;
     let info = [
