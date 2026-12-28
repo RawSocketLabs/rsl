@@ -90,6 +90,31 @@ fn the_codec_that_esds_names() {
     assert_eq!(named(&bytes![[0; 4], [5, 1, 0x40]]), None);
 }
 
+/// It is within the same descriptor as the number of the codec, after 13 bytes.
+#[test]
+fn what_esds_has_for_the_decoder() {
+    let setup = |esds: &[u8]| {
+        let (entry, _) = audio(sound(code("mp4a"), 2, 16, atom(Code::ESDS, esds)));
+        entry.decoder_setup().map(<[u8]>::to_vec)
+    };
+    let full = |decoder: &[u8]| {
+        let size = u8::try_from(decoder.len()).expect("small");
+        let decoder = bytes![[4, size], decoder];
+        let size = u8::try_from(decoder.len() + 3).expect("small");
+        bytes![[0; 4], [3, size], [0, 1, 0], decoder]
+    };
+    let aac = full(&bytes![[0x40], [0; 12], [5, 2, 0x12, 0x10], [6, 1, 2]]);
+    assert_eq!(setup(&aac), Some(vec![0x12, 0x10]));
+    assert_eq!(
+        setup(&full(&bytes![[0x6B], [0; 12]])),
+        None,
+        "it needs none"
+    );
+    assert_eq!(setup(&full(&[0x40])), None, "the rest is missing");
+    let long = full(&bytes![[0x40], [0; 12], [5, 3, 0x12, 0x10]]);
+    assert_eq!(setup(&long), None, "longer than what holds it");
+}
+
 /// Its atoms start later, and `wave` holds the ones that matter.
 #[test]
 fn quicktime_sound_layout_1() {

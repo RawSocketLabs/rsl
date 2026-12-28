@@ -220,6 +220,24 @@ impl Entry {
     /// `mp4a` and `mp4v` stand for many codecs, and only this tells them apart.
     #[must_use]
     pub fn object_type(&self) -> Option<u8> {
+        self.decoder()?.first().copied()
+    }
+
+    /// What `esds` holds for the decoder, such as the `AudioSpecificConfig` of AAC. MP3 needs none, for
+    /// example, and has none.
+    #[must_use]
+    pub fn decoder_setup(&self) -> Option<&[u8]> {
+        /// Tag of the descriptor that only the decoder understands.
+        const SETUP: u8 = 5;
+
+        /// Bytes before it: the codec, what kind of stream it is, a buffer size and two bit rates.
+        const FIXED: usize = 13;
+
+        descriptor(self.decoder()?.get(FIXED..)?, SETUP)
+    }
+
+    /// The descriptor in `esds` that is about the decoder.
+    fn decoder(&self) -> Option<&[u8]> {
         /// Tag of the descriptor that holds the others.
         const STREAM: u8 = 3;
 
@@ -239,7 +257,7 @@ impl Entry {
         if flags.bitand(0x20) != 0 {
             rest = rest.get(2..)?;
         }
-        descriptor(rest, DECODER)?.first().copied()
+        descriptor(rest, DECODER)
     }
 
     /// Bits that one value of uncompressed sound takes. [`Audio::bit_depth`] says 16 for many of those with
