@@ -291,7 +291,7 @@ impl Prepared<'_> {
         if loads(&bytes).any(|(_, source)| source == VARIABLE) {
             return Err(unfit(
                 program,
-                "uses a variable of the kernel, so it cannot be signed",
+                "uses the address of a variable or function of the kernel, so it cannot be signed",
             ));
         }
         let mut maps = Vec::<String>::new();

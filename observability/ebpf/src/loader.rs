@@ -406,6 +406,7 @@ fn instantiate(
         declaration.layout.max_entries = maps::cpu_slots()?;
     }
     let layout = declaration.layout;
+    let start = arena::Start::of(&declaration, plan.initial_value(name))?;
     if let Some(path) = plan.pins.get(name) {
         match sys::pinned_map(path, layout.flags).and_then(MapData::from_fd) {
             Ok(map) => {
@@ -418,8 +419,8 @@ fn instantiate(
                 if let Some(token) = token {
                     map.learn(token);
                 }
-                if let Some(root) = arena::placeless(layout.kind, declaration.extra) {
-                    arena::reuse(&map, root)?;
+                if let Some(start) = &start {
+                    arena::reuse(&map, start)?;
                 }
                 return Ok((map, false));
             }
@@ -433,20 +434,21 @@ fn instantiate(
         .map(|inner| inner_map(inner, btf, token))
         .transpose()?;
     let example = example.as_ref().map(AsFd::as_fd);
-    let room = arena::placeless(layout.kind, declaration.extra)
-        .map(|root| Ok::<_, io::Error>((arena::reserve(layout.max_entries)?, root)))
-        .transpose()?;
-    if let Some((room, _)) = &room {
+    let room = match &start {
+        Some(start) if start.address.is_none() => Some(arena::reserve(layout.max_entries)?),
+        _ => None,
+    };
+    if let Some(room) = &room {
         declaration.extra = room.as_ptr() as u64;
     }
     let owner = rights.owner(name);
     let map = sys::create(name, &declaration, btf, example, owner, token)?;
     let map = MapData::from_fd(map)?;
-    if let Some((room, root)) = room {
-        arena::open(&map, room, root)?;
-    }
     map.declared(follows(plan, &declaration));
-    if let Some(value) = plan.initial_value(name) {
+    let value = plan.initial_value(name);
+    if let Some(start) = &start {
+        arena::open(&map, room, start, value.unwrap_or_default())?;
+    } else if let Some(value) = value {
         map.update(&0u32.to_ne_bytes(), value, Update::Any)?;
     }
     if declaration.section == MapSection::Rodata || rights.is_signed(name) {

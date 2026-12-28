@@ -107,6 +107,7 @@ to [your first observer](first-program.md).
 | Timers, queued work and locks in maps | `uv run --no-project python observability/ebpf/guest.py --timers` |
 | Objects, lists, trees and pointers in maps | `uv run --no-project python observability/ebpf/guest.py --objects` |
 | Packets, events and files of any size, and encryption | `uv run --no-project python observability/ebpf/guest.py --dynptrs` |
+| An object from C, with an arena and jump tables | `uv run --no-project python observability/ebpf/guest.py --clang` |
 | Lists in memory that programs and the host share | `uv run --no-project python observability/ebpf/guest.py --arenas` |
 | What is loaded, where it runs and what it wrote | `uv run --no-project python observability/ebpf/guest.py --inspect` |
 | Loading in a container with a token | `uv run --no-project python observability/ebpf/guest.py --tokens` |

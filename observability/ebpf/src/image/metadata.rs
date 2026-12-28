@@ -71,12 +71,8 @@ impl Metadata {
             return Ok(());
         }
         let bytes = self.bytes.get_or_insert_with(empty);
-        let [header, types, types_len, strings] =
-            [4, 8, 12, 16].map(|at| word(bytes, at).map(|word| word as usize));
-        let (header, types, types_len) = (header?, types?, types_len?);
-        if types != 0 || strings? != types_len {
-            return Err(Error::Unsupported("BTF section layout".into()));
-        }
+        let header = word(bytes, 4)? as usize;
+        let types_len = types_len(bytes)? as usize;
         let count = if types_len == 0 {
             0
         } else {
@@ -600,8 +596,17 @@ pub(super) fn prepare(
     name_parameters(&mut names, btf, base)?;
     normalize_names(&mut names, btf, base)?;
     name_registers(&mut names, btf, base, REGISTERS)?;
+    let mut emptied = None;
     for section in btf.data_sections() {
         let name = identifier(btf, section.name_offset())?;
+        if name == EXTERNALS {
+            let start = base + section.type_offset() as usize;
+            if emptied.replace(start).is_some() {
+                return Err(Error::Invalid("two lists of externals"));
+            }
+            define_externals(&mut bytes, btf, base, start)?;
+            continue;
+        }
         let &id = parts
             .sections
             .get(name)
@@ -648,7 +653,78 @@ pub(super) fn prepare(
         extension(ext.data()?, btf, parts, target, &mut metadata)?;
         make_static(elf, btf, base, parts, &mut metadata)?;
     }
+
+    // Every position before this is one in the original bytes.
+    if let (Some(bytes), Some(start)) = (&mut metadata.bytes, emptied) {
+        remove_entries(bytes, start)?;
+    }
     Ok(metadata)
+}
+
+/// Bytes of all types, in the layout that all compilers use: the types come
+/// first, and the names directly after them.
+fn types_len(bytes: &[u8]) -> Result<u32, Error> {
+    let len = word(bytes, 12)?;
+    if word(bytes, 8)? != 0 || word(bytes, 16)? != len {
+        return Err(Error::Unsupported("BTF section layout".into()));
+    }
+    Ok(len)
+}
+
+/// Section in the type information of a C object for the functions and
+/// variables of the kernel that it uses. The file has no such section.
+const EXTERNALS: &str = ".ksyms";
+
+/// Describe what [`EXTERNALS`] lists as if the object defined it, because
+/// Linux takes no other declarations. `start` is the position of the list. It
+/// becomes the type of all these variables, see [`remove_entries`].
+fn define_externals(
+    bytes: &mut [u8],
+    btf: &Btf<'_>,
+    base: usize,
+    start: usize,
+) -> Result<(), Error> {
+    const GLOBAL: u32 = 1;
+    let list = btf
+        .definitions()
+        .find(|d| base + d.type_offset() as usize == start)
+        .ok_or(Error::Invalid("list of externals"))?
+        .id();
+    let count = word(bytes, start + 4)? & 0xffff;
+    for i in 0..count as usize {
+        let id = word(bytes, start + 12 + i * 12)?;
+        let external = btf.definition_by_id(id)?;
+        let at = base + external.type_offset() as usize;
+        match external.kind() {
+            Kind::Function => {
+                let info = word(bytes, at + 4)? & 0xffff_0000 | GLOBAL;
+                bytes[at + 4..at + 8].copy_from_slice(&info.to_ne_bytes());
+            }
+            Kind::Variable => {
+                bytes[at + 8..at + 12].copy_from_slice(&list.to_ne_bytes());
+                bytes[at + 12..at + 16].copy_from_slice(&GLOBAL.to_ne_bytes());
+            }
+            _ => return Err(Error::Invalid("external of another kind")),
+        }
+    }
+    Ok(())
+}
+
+/// Turn the data section at this position into a `void *`, which keeps the
+/// numbers of all types behind it.
+fn remove_entries(bytes: &mut Vec<u8>, start: usize) -> Result<(), Error> {
+    let len = (word(bytes, start + 4)? & 0xffff) * 12;
+
+    // The length of the types is also the position of the names after them.
+    let less = types_len(bytes)? - len;
+    for at in [12, 16] {
+        bytes[at..at + 4].copy_from_slice(&less.to_ne_bytes());
+    }
+    let entries = start + 12;
+    bytes.drain(entries..entries + len as usize);
+    let pointer = [0, POINTER, 0].map(u32::to_ne_bytes);
+    bytes[start..entries].copy_from_slice(pointer.as_flattened());
+    Ok(())
 }
 
 /// Describe each function whose symbol is local or hidden as static, but not

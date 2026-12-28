@@ -4,6 +4,8 @@
 
 #[path = "support/elf.rs"]
 mod elf;
+#[path = "link/externals.rs"]
+mod externals;
 #[path = "link/jumps.rs"]
 mod jumps;
 #[path = "link/kernel.rs"]

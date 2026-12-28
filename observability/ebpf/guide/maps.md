@@ -479,6 +479,8 @@ while let Some(node) = heap.get(at) {
   allocate before Linux 7.0.
 - Timers, locks and [lists of Linux](#keep-what-you-allocate) cannot be in an
   arena.
+- The arena of a C program works as well, with
+  [its global variables](objects.md#load-an-object-of-a-c-compiler) as `T`.
 
 ## Read a counter
 

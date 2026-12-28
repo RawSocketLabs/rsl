@@ -184,6 +184,19 @@ impl Mapping {
         })
     }
 
+    /// Copy bytes to the start. The pages must be writable and have memory.
+    #[cfg(feature = "loader")]
+    pub(crate) fn fill(&self, bytes: &[u8]) -> io::Result<()> {
+        if bytes.len() > self.len {
+            return Err(invalid());
+        }
+
+        // SAFETY: The range is inside of the mapping, and no reference to
+        // memory in it exists. The caller has just made the pages.
+        unsafe { self.ptr.as_ptr().copy_from(bytes.as_ptr(), bytes.len()) };
+        Ok(())
+    }
+
     /// Give memory to all pages of a range.
     #[cfg(feature = "loader")]
     pub(crate) fn populate(&self, offset: usize, len: usize) -> io::Result<()> {

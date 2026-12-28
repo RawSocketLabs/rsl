@@ -4,7 +4,7 @@ use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::CString;
 
-use btf::Btf;
+use btf::{Btf, EnumValue};
 use object::elf;
 use object::read::elf::{FileHeader, SectionHeader};
 use object::{Object, ObjectSection, ObjectSymbol, SectionIndex, SectionKind, SymbolKind};
@@ -14,6 +14,7 @@ use super::Place;
 use super::{
     Elf, Entry, Error, Inner, Inventory, Layout, Map, MapSection, ProgramSection, Structure,
 };
+use crate::arena::ARENA;
 use crate::fields::{self, Fields};
 use crate::maps::record;
 use crate::structure;
@@ -40,8 +41,8 @@ pub(super) struct Parts<'a> {
     /// which their declarations leave to the loader.
     pub undescribed: Vec<&'a str>,
 
-    /// Global data maps addressed by section and arbitrary byte offset.
-    pub data: BTreeMap<usize, &'a str>,
+    /// The map with the bytes of each data section, and how many there are.
+    pub data: BTreeMap<usize, (&'a str, u32)>,
 
     /// Jump tables by address. Each value is a byte offset in the section
     /// of the function that jumps.
@@ -243,6 +244,27 @@ fn typed(btf: &Btf<'_>, variable: btf::Variable<'_>) -> Result<Map, Error> {
     typed_fields(btf, definition, true)
 }
 
+/// A number that a C declaration keeps in the type of a member: the length of
+/// an array behind a pointer, or the only constant of an enum, which has room
+/// for 64 bits.
+fn number(ty: btf::Type<'_>) -> Result<u64, Error> {
+    let Some(constants) = ty.enumeration() else {
+        return Ok(ty.pointee()?.array()?.1.into());
+    };
+    let mut values = constants.values().map(btf::Enumerator::value);
+    let number = match (values.next(), values.next()) {
+        (Some(EnumValue::Unsigned(number)), None) => Some(number),
+        (Some(EnumValue::Signed(number)), None) => u64::try_from(number).ok(),
+        _ => None,
+    };
+    number.ok_or(Error::Invalid("number in a BTF map"))
+}
+
+/// A [`number`] of 32 bits.
+fn small(ty: btf::Type<'_>) -> Result<u32, Error> {
+    u32::try_from(number(ty)?).map_err(|_| Error::Invalid("number in a BTF map"))
+}
+
 /// Decode one structure of a `.maps` variable. Only the `outer` one can
 /// describe the maps inside it.
 fn typed_fields(btf: &Btf<'_>, definition: btf::Aggregate<'_>, outer: bool) -> Result<Map, Error> {
@@ -290,24 +312,24 @@ fn typed_fields(btf: &Btf<'_>, definition: btf::Aggregate<'_>, outer: bool) -> R
             });
             continue;
         }
-        let ty = member.ty().pointee()?;
+        let ty = member.ty();
         match name {
             b"key" => {
-                layout.key_size = ty.size_bytes()?;
-                map.types[0] = ty.id();
+                layout.key_size = ty.pointee()?.size_bytes()?;
+                map.types[0] = ty.pointee()?.id();
             }
             b"value" => {
-                layout.value_size = ty.size_bytes()?;
-                map.types[1] = ty.id();
+                layout.value_size = ty.pointee()?.size_bytes()?;
+                map.types[1] = ty.pointee()?.id();
             }
-            b"key_size" => layout.key_size = ty.array()?.1,
-            b"value_size" => layout.value_size = ty.array()?.1,
-            b"type" => layout.kind = ty.array()?.1,
-            b"max_entries" => layout.max_entries = ty.array()?.1,
-            b"map_flags" => layout.flags = ty.array()?.1,
-            b"numa_node" => map.numa_node = ty.array()?.1,
-            b"map_extra" => map.extra = ty.array()?.1.into(),
-            b"pinning" => match ty.array()?.1 {
+            b"key_size" => layout.key_size = small(ty)?,
+            b"value_size" => layout.value_size = small(ty)?,
+            b"type" => layout.kind = small(ty)?,
+            b"max_entries" => layout.max_entries = small(ty)?,
+            b"map_flags" => layout.flags = small(ty)?,
+            b"numa_node" => map.numa_node = small(ty)?,
+            b"map_extra" => map.extra = number(ty)?,
+            b"pinning" => match small(ty)? {
                 0 => {}
                 1 => map.pin_by_name = true,
                 _ => return Err(Error::Unsupported("BTF map pinning mode".into())),
@@ -412,6 +434,7 @@ pub(super) fn read<'a>(elf: &Elf<'a>, btf: Option<&Btf<'_>>) -> Result<Parts<'a>
     let mut parts = Parts::default();
     let mut code = BTreeMap::new();
     let mut typed = BTreeMap::new();
+    let mut shared = None;
     for section in elf.sections() {
         let name = section.name()?;
         let id = section.index().0;
@@ -439,6 +462,15 @@ pub(super) fn read<'a>(elf: &Elf<'a>, btf: Option<&Btf<'_>>) -> Result<Parts<'a>
                 typed = btf_maps(btf.ok_or(Error::Invalid("missing .maps BTF"))?)?;
             }
             "maps" => {}
+            ARENA_DATA if section.size() != 0 => {
+                let size = u32::try_from(section.size())
+                    .map_err(|_| Error::Limit("data section bytes"))?;
+                let bytes = section.data()?;
+                if bytes.len() as u64 != section.size() {
+                    return Err(Error::Invalid("data section size"));
+                }
+                shared = Some((id, size, bytes));
+            }
             _ if section.kind() == SectionKind::Text && section.size() != 0 => {
                 let entry = if name == ".text" || name.starts_with(".text.") {
                     None
@@ -461,7 +493,9 @@ pub(super) fn read<'a>(elf: &Elf<'a>, btf: Option<&Btf<'_>>) -> Result<Parts<'a>
                         }
                         parts.initial.insert(name.into(), Cow::Borrowed(bytes));
                     }
-                    parts.data.insert(id, name);
+                    let size = u32::try_from(section.size())
+                        .map_err(|_| Error::Limit("data section bytes"))?;
+                    parts.data.insert(id, (name, size));
                     insert_map(
                         &mut parts.inventory,
                         name,
@@ -469,8 +503,7 @@ pub(super) fn read<'a>(elf: &Elf<'a>, btf: Option<&Btf<'_>>) -> Result<Parts<'a>
                             Layout {
                                 kind: 2,
                                 key_size: 4,
-                                value_size: u32::try_from(section.size())
-                                    .map_err(|_| Error::Limit("data section bytes"))?,
+                                value_size: size,
                                 max_entries: 1,
                                 flags: if origin == MapSection::Rodata {
                                     1 << 7
@@ -487,8 +520,36 @@ pub(super) fn read<'a>(elf: &Elf<'a>, btf: Option<&Btf<'_>>) -> Result<Parts<'a>
     }
 
     read_symbols(elf, &mut parts, &code, typed)?;
+    if let Some((id, size, bytes)) = shared {
+        let name = only_arena(&parts)?;
+        parts.data.insert(id, (name, size));
+        parts.initial.insert(name.into(), Cow::Borrowed(bytes));
+    }
     check_structures(&parts.inventory)?;
     Ok(parts)
+}
+
+/// Section of the global variables that a C program keeps in its arena.
+const ARENA_DATA: &str = ".addr_space.1";
+
+/// The arena for the global variables in [`ARENA_DATA`], which do not say
+/// where they belong.
+fn only_arena<'a>(parts: &Parts<'a>) -> Result<&'a str, Error> {
+    let maps = &parts.inventory.maps;
+    let mut arenas = parts
+        .maps
+        .values()
+        .filter(|&&name| maps[name].layout.kind == ARENA);
+    let (Some(&name), None) = (arenas.next(), arenas.next()) else {
+        let reason = "global variables in an arena without exactly one arena";
+        return Err(Error::Unsupported(reason.into()));
+    };
+
+    // Up to 4 GiB this is the size of a value that the object declared.
+    if (1..=u32::MAX.into()).contains(&maps[name].extra) {
+        return Err(Error::Invalid("arena with two values at its start"));
+    }
+    Ok(name)
 }
 
 /// Bytes of a symbol in its section.
@@ -694,6 +755,66 @@ mod tests {
         assert!(lock(&plain, "__rsl_fields_M", &good[..2]).is_err());
         let queue = bytes(&[22, 0, 8, 16, 0]);
         assert!(lock(&queue, "__rsl_fields_M", good).is_err());
+    }
+
+    #[test]
+    fn variables_in_an_arena_need_exactly_one_without_another_value() {
+        let parts = |arenas: &[(&'static str, u64)]| {
+            let mut parts = Parts::default();
+            let hash = decode(&HASH).unwrap().0;
+            for (at, &(name, extra)) in (0..).zip([&[("HASH", 0)], arenas].concat().iter()) {
+                let mut map = hash;
+                map.extra = extra;
+                if name != "HASH" {
+                    map.layout.kind = ARENA;
+                }
+                parts.inventory.maps.insert(name.into(), map);
+                parts.maps.insert((1, at * 20), name);
+            }
+            parts
+        };
+        for place in [0, 1 << 32, 1 << 36] {
+            assert_eq!(only_arena(&parts(&[("HEAP", place)])).unwrap(), "HEAP");
+        }
+        for wrong in [&[][..], &[("HEAP", 0), ("OTHER", 0)]] {
+            let found = only_arena(&parts(wrong));
+            assert!(matches!(found, Err(Error::Unsupported(_))), "{wrong:?}");
+        }
+        for size in [1, u32::MAX.into()] {
+            let found = only_arena(&parts(&[("HEAP", size)]));
+            assert!(matches!(found, Err(Error::Invalid(_))), "{size}");
+        }
+    }
+
+    #[test]
+    fn a_number_is_the_length_of_an_array_or_the_only_constant_of_an_enum() {
+        const SIGNED: u32 = 1 << 31;
+        let records = [
+            &[1u32, 1 << 24, 4, 1 << 24 | 32][..],
+            &[0, 3 << 24, 0, 1, 1, 33],
+            &[0, 2 << 24, 2],
+            &[0, 19 << 24 | 1, 8, 1, 0, 16],
+            &[0, 6 << 24 | 1, 4, 1, 7],
+            &[0, SIGNED | 6 << 24 | 1, 4, 1, u32::MAX],
+            &[0, 6 << 24 | 2, 4, 1, 7, 1, 8],
+            &[0, 6 << 24, 4],
+        ]
+        .concat();
+        let size = u32::try_from(records.len() * 4).unwrap();
+        let mut bytes = [0xeb9fu16.to_ne_bytes(), [1, 0]].concat();
+        for word in [24, 0, size, size, 3].iter().chain(&records) {
+            bytes.extend(word.to_ne_bytes());
+        }
+        bytes.extend(b"\0N\0");
+        let btf = Btf::parse(&bytes).unwrap();
+        let ty = |id| btf.type_by_id(id).unwrap();
+        assert_eq!((number(ty(3)).unwrap(), small(ty(3)).unwrap()), (33, 33));
+        assert_eq!(number(ty(4)).unwrap(), 1 << 36);
+        assert!(small(ty(4)).is_err());
+        assert_eq!(small(ty(5)).unwrap(), 7);
+        for id in [1, 2, 6, 7, 8] {
+            assert!(number(ty(id)).is_err(), "{id}");
+        }
     }
 
     #[test]

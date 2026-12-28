@@ -395,7 +395,11 @@ Add Clang with the BPF backend for [the small C fixture](examples/guest/contract
 the Rust toolchain. The
 [guest assertions](examples/guest/contracts.rs) cover seven tracing hooks,
 real ring loss and replay, pin compatibility and recovery, verifier rejection,
-map access and dispatch through a program array.
+map access and dispatch through a program array. `--clang` runs a
+[second C object](examples/guest/clang.bpf.c) with an arena, jump tables and
+kernel functions that may be missing. It is part of the full suite, and was
+compiled with Clang 23.1: older versions may lack the `goto *` in it. With `--gcc bpf-unknown-none-gcc` GCC
+compiles the other fixtures.
 
 ```sh
 uv run --no-project python observability/ebpf/guest.py

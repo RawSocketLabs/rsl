@@ -189,10 +189,14 @@ fn device(app: &mut App, btf: &Btf<'_>) -> Result<()> {
         .load()?;
     let mut number = [0; 8];
     number[..4].copy_from_slice(&input.number.to_ne_bytes());
+    let program = app.program("talk")?;
     let sent = thread::scope(|scope| {
-        let device = scope.spawn(|| answer(&mut input).map_err(|error| error.to_string()));
-        app.program("talk")?.run(&mut number)?;
-        Ok::<_, Box<dyn std::error::Error>>(device.join().map_err(|_| "a check failed")??)
+        // Linux ends the ring of the previous part later, and interrupts the
+        // thread that used it. The program would stop waiting for the device.
+        let talk = scope.spawn(|| program.run(&mut number).map(drop));
+        let sent = answer(&mut input);
+        talk.join().map_err(|_| "a check failed")??;
+        sent
     });
     app.passed("talk", 12, 1)?;
     assert_eq!(sent?, [0, 1, 2, 3, 4]);

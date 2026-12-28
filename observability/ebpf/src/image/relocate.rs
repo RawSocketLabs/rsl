@@ -16,7 +16,8 @@ mod compare;
 mod patch;
 
 use access::Query;
-use compare::{Budget, essential, name};
+pub(in crate::image) use compare::essential;
+use compare::{Budget, Comparison, Mode, name};
 use patch::Patch;
 pub(super) use patch::Patched;
 
@@ -134,6 +135,22 @@ struct Record<'a> {
 }
 
 pub(super) type Patches = BTreeMap<Address, Patch>;
+
+/// Whether two functions take and return compatible types. Each comes with
+/// its type information.
+pub(super) fn same_signature(
+    (local, a): (&Btf<'_>, u32),
+    (target, b): (&Btf<'_>, u32),
+) -> Result<bool, Error> {
+    let mode = Mode::Compatible;
+    let comparison = Comparison {
+        local,
+        target,
+        mode,
+    };
+    let (a, b) = (local.type_by_id(a)?, target.type_by_id(b)?);
+    comparison.matches(a, b, &mut Budget::default())
+}
 
 fn records<'a>(
     bytes: &[u8],

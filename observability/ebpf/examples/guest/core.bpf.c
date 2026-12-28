@@ -1,14 +1,20 @@
 // SPDX-License-Identifier: MIT
-// Ask Clang for all thirteen relocation kinds. No kernel memory reads.
+// Ask Clang or GCC for all thirteen relocation kinds. No kernel memory reads.
 // The guest checks each answer independently against its own BTF.
 typedef unsigned int u32;
 typedef unsigned long long u64;
 #define SEC(s) __attribute__((section(s), used))
 #define FIELD(x, k) __builtin_preserve_field_info(((struct task_struct___local *)0)->x, k)
-#define TASK (*(struct task_struct___local *)0)
 #define TYPE(k) __builtin_preserve_type_info(TASK, k)
+#ifdef __clang__
+#define TASK (*(struct task_struct___local *)0)
 #define VARIANT(k) __builtin_preserve_enum_value( \
     *(enum bpf_map_type___local *)BPF_MAP_TYPE_ARRAY___local, k)
+#else
+#define TASK (*({ extern struct task_struct___local *any; any; }))
+#define VARIANT(k) __builtin_preserve_enum_value( \
+    ({ extern enum bpf_map_type___local *some; some; }), BPF_MAP_TYPE_ARRAY___local, k)
+#endif
 
 struct task_struct___local {
     int pid;

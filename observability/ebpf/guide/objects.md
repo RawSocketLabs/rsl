@@ -152,9 +152,40 @@ the plan for that target. Bind again if the target changes. Each reported
 slot indexes the final program, so a shared function can have a different
 index in every entry. The plan never modifies the input ELF or target BTF.
 
+### Load an object of a C compiler
+
+The loader takes what Clang and GCC make of C, and what `bpf-linker` makes of
+bitcode. `take`, `Hook` and the rest work as with a Rust object. These parts of
+C have no counterpart in a Rust source:
+
+| In C | What happens |
+|---|---|
+| `extern … __ksym` | The function or variable of the kernel is found by its name. With `__weak` it may be absent: its address is zero then, and the verifier refuses a call that the program can reach. |
+| `bpf_name___v2`, a suffix after three underscores | If the kernel has no function with the whole name, the loader takes `bpf_name`, but only with the declared parameters. Declare both forms as `__weak` and test which one is there. |
+| Global variables with `__arena` | They are at the start of the object's only arena. Take it as `Arena<T>`, where `T` has the same fields in the same order. |
+| `__ulong(map_extra, …)` of an arena | The arena gets this address. Without one, the loader chooses. |
+| `switch` and `goto *places[i]` with `-mcpu=v4` | They become [jump tables](first-program.md#use-newer-instructions). |
+
+Some objects for libbpf are refused:
+
+- With an address in `.rodata`, such as a `static const` list of labels.
+  `bpf-linker` makes such a list of each `goto *`, so use a `switch` there. It
+  also hides all functions that no `--export` names.
+- With `__kconfig` variables. Make them `const volatile`, and
+  set them with `Globals`, as above.
+- With a structure of functions in `.struct_ops`. Write
+  [that part in Rust](kernel.md#hand-functions-to-the-kernel).
+
+[This source](../examples/guest/clang.bpf.c) uses all of the table, and
+[this host](../examples/guest/clang.rs) loads it:
+
+```sh
+uv run --no-project python observability/ebpf/guest.py --clang
+```
+
 ### Try the compiler fixture
 
-Use Clang with its BPF backend and a little-endian 64-bit Linux target.
+Use Clang with its BPF backend, or GCC for BPF, and a little-endian 64-bit Linux target.
 This [short producer](../examples/guest/core.bpf.c) writes **layout
 answers**. It never reads the memory of a task. The build and inspection commands
 work entirely offline given a target BTF file.

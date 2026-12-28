@@ -9,6 +9,7 @@ use std::num::NonZeroU32;
 use btf::{Btf, Definition, EnumValue, Kind, Member, Type};
 
 use super::Error;
+use super::relocate::same_signature;
 use crate::producer::kernel::question;
 
 /// The definitions with wanted names, of a kernel and of some of its modules.
@@ -143,6 +144,23 @@ impl<'a> Kernel<'a> {
             return Ok(Some(item));
         }
         earlier(name).map_or(Ok(None), |name| self.item(Kind::Function, &name))
+    }
+
+    /// Whether a function has the signature of the one with this ID among
+    /// `types`.
+    pub(super) fn has_signature(
+        &self,
+        item: Item,
+        types: &Btf<'_>,
+        own: u32,
+    ) -> Result<bool, Error> {
+        let holds = |scope: &&Scope<'_>| match item.module {
+            Some(module) => scope.types.object_id() == Some(module),
+            None => scope.types.base().is_none(),
+        };
+        let scope = self.scopes.iter().find(holds);
+        let scope = scope.ok_or(Error::Invalid("module of a function"))?;
+        same_signature((types, own), (scope.types, item.id))
     }
 
     pub(super) fn variable(&self, name: &str) -> Result<Option<Item>, Error> {

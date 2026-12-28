@@ -559,13 +559,15 @@ impl<'data> Image<'data> {
         let asked = parts.initial.get(question::SECTION);
         let asked = asked.map_or_else(Vec::new, |section| section.to_vec());
         let questions = kernel::questions(&asked)?;
-        let names = link::undefined(&self.elf)?.into_iter();
+        let undefined = link::undefined(&self.elf)?;
+        let names = undefined.iter().copied();
         let names = names.chain(questions.iter().map(Question::name));
         let kernel = Kernel::new(target, modules, names)?;
         let lacking = match parts.initial.get_mut(question::SECTION) {
             Some(section) => kernel.answer(&questions, section.to_mut())?,
             None => Lacking::default(),
         };
+        let externals = Externals::new(kernel, lacking, &undefined, types.as_ref())?;
         let mut metadata = metadata::prepare(&self.elf, types.as_ref(), &parts, target)?;
         metadata.describe(&mut parts)?;
         let programs = link::link(
@@ -574,7 +576,7 @@ impl<'data> Image<'data> {
             &metadata.functions,
             &metadata.lines,
             metadata.core,
-            Externals { kernel, lacking },
+            externals,
         )?;
         Ok(Prepared {
             bytes: self.bytes,
@@ -666,7 +668,8 @@ impl<'data> Prepared<'data> {
         self.license.as_deref()
     }
 
-    /// Initial value of a global data map, including scalar overrides.
+    /// Initial value of a global data map, including scalar overrides, or
+    /// what a C object places at the start of its arena.
     /// Zero-filled BSS uses the kernel's default and returns `None`.
     #[must_use]
     pub fn initial_value(&self, section: &str) -> Option<&[u8]> {

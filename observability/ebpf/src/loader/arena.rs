@@ -6,15 +6,13 @@ use std::os::fd::AsFd;
 use std::sync::atomic::{Ordering, fence};
 use std::sync::{Mutex, OnceLock, PoisonError};
 
-use crate::arena::{LIMIT, ROOT};
+use crate::arena::{ARENA, LIMIT, ROOT};
+use crate::image::Map;
 use crate::mapping::{Mapping, page_size};
 use crate::sys::{self, invalid};
 use crate::{ArenaPtr, Integer, Plain, Word};
 
 use super::maps::{MapData, impl_map};
-
-/// `BPF_MAP_TYPE_ARENA`.
-pub(super) const ARENA: u32 = 33;
 
 /// What a map descriptor knows about its arena.
 #[derive(Debug, Default)]
@@ -22,14 +20,14 @@ pub(super) struct State {
     /// The pages, from the load until an [`Arena`] takes them.
     pages: Mutex<Option<Mapping>>,
 
-    /// Size of the value at the start as the object declares it, or zero.
-    root: OnceLock<u32>,
+    /// What the object says, if this process loaded it.
+    start: OnceLock<Start>,
 }
 
 impl State {
-    /// Note what the object says about the value at the start.
-    pub(super) fn declared(&self, root: u32) {
-        let _ = self.root.set(root);
+    /// Note what the object says about the start.
+    pub(super) fn declared(&self, start: &Start) {
+        let _ = self.start.set(*start);
     }
 
     /// Keep the pages of a new arena.
@@ -38,11 +36,47 @@ impl State {
     }
 }
 
-/// The size of the value at the start, if the loader has to choose the
-/// address of this arena. An object can also bring its own address, which is
-/// never this low.
-pub(super) fn placeless(kind: u32, extra: u64) -> Option<u32> {
-    u32::try_from(extra).ok().filter(|_| kind == ARENA)
+/// What an object says about the start of its arena.
+#[derive(Clone, Copy, Debug)]
+pub(super) struct Start {
+    /// Size of the value there, or zero.
+    root: u32,
+
+    /// Whether the value is a row of C variables. Those end where the last one
+    /// does, without the padding of a structure.
+    loose: bool,
+
+    /// The address, which otherwise is for the loader to choose.
+    pub address: Option<u64>,
+}
+
+impl Start {
+    /// Read the declaration of a map, and `None` if it is no arena. `value` is
+    /// what the arena of a C object starts with. For one of this crate, the
+    /// declaration has only a size, which is too small to be an address.
+    pub(super) fn of(map: &Map, value: Option<&[u8]>) -> io::Result<Option<Self>> {
+        if map.layout.kind != ARENA {
+            return Ok(None);
+        }
+        let len = value.unwrap_or_default().len();
+        let len = u32::try_from(len).map_err(|_| invalid("value of an arena"))?;
+        let (root, address) = match u32::try_from(map.extra) {
+            Ok(root) => (root.max(len), None),
+            Err(_) => (len, Some(map.extra)),
+        };
+        Ok(Some(Self {
+            root,
+            loose: len != 0,
+            address,
+        }))
+    }
+
+    /// Whether the value there can be a `T`.
+    fn fits<T>(&self) -> bool {
+        let padding = if self.loose { align_of::<T>() } else { 1 };
+        let root = self.root as usize;
+        root == 0 || root.next_multiple_of(padding) == size_of::<T>()
+    }
 }
 
 /// Room for a new arena in the memory of this process.
@@ -58,20 +92,35 @@ pub(super) fn reserve(pages: u32) -> io::Result<Mapping> {
     Mapping::reserve(wide(len)?, wide(1 << 32)?, ROOT as usize)
 }
 
-/// Put the pages of a new arena into the room for it, and give the value at
-/// the start memory. A program would find nothing there otherwise.
-pub(super) fn open(map: &MapData, pages: Mapping, root: u32) -> io::Result<()> {
-    let pages = pages.replace(map)?;
-    pages.populate(0, root as usize)?;
+/// Map a new arena, into the room for it if there is one. Give the value at the
+/// start memory, and write it. A program would find nothing there otherwise.
+pub(super) fn open(
+    map: &MapData,
+    room: Option<Mapping>,
+    start: &Start,
+    value: &[u8],
+) -> io::Result<()> {
+    map.arena().declared(start);
+    let pages = match (room, start.address) {
+        (Some(room), _) => room.replace(map)?,
+        (None, Some(address)) => match pages_at(map, address) {
+            // The programs do not need the memory of this process.
+            Err(_) if start.root == 0 => return Ok(()),
+            pages => pages?,
+        },
+        (None, None) => return Err(invalid("arena without an address")),
+    };
+    pages.populate(0, start.root as usize)?;
+    pages.fill(value)?;
     map.arena().keep(pages);
-    map.arena().declared(root);
     Ok(())
 }
 
-/// Accept an arena that another load made and pinned, if programs of this
-/// crate find its start.
-pub(super) fn reuse(map: &MapData, root: u32) -> io::Result<()> {
-    if root != 0 {
+/// Accept an arena that another load made and pinned, if the programs of this
+/// object find its start.
+pub(super) fn reuse(map: &MapData, start: &Start) -> io::Result<()> {
+    map.arena().declared(start);
+    if start.root != 0 || start.address.is_some() {
         // Take the address while it is free. If it is not, only an attempt to
         // open the arena fails, and says why.
         let address = address(map)?;
@@ -79,7 +128,6 @@ pub(super) fn reuse(map: &MapData, root: u32) -> io::Result<()> {
             map.arena().keep(pages);
         }
     }
-    map.arena().declared(root);
     Ok(())
 }
 
@@ -96,10 +144,15 @@ fn pages_at(map: &MapData, address: u64) -> io::Result<Mapping> {
     })
 }
 
-/// Where another load put the arena.
+/// Where the arena is.
 fn address(map: &MapData) -> io::Result<u64> {
     let address = sys::info::<96>(map.as_fd(), 88)?.0.wide(80);
-    if address % (1 << 32) == ROOT.into() {
+    let declared = map.arena().start.get().and_then(|start| start.address);
+    let expected = match declared {
+        Some(declared) => address == declared,
+        None => address % (1 << 32) == ROOT.into(),
+    };
+    if expected {
         Ok(address)
     } else {
         Err(invalid("another loader chose the address of the arena"))
@@ -180,7 +233,7 @@ impl<T: Plain> TryFrom<MapData> for Arena<T> {
 
     /// Open the arena. Fails if this process already has an `Arena` for the
     /// map or something else at its address, or if another loader chose an
-    /// address that programs of this crate do not expect.
+    /// address that the object did not ask for.
     fn try_from(map: MapData) -> io::Result<Self> {
         const { assert!(size_of::<T>() != 0 && T::FIELDS.is_empty() && align_of::<T>() <= 8) };
 
@@ -189,8 +242,8 @@ impl<T: Plain> TryFrom<MapData> for Arena<T> {
             return Err(invalid("expected an arena"));
         }
         let len = layout.max_entries as usize * page_size()?;
-        let root = map.arena().root.get().copied().unwrap_or_default();
-        if size_of::<T>() > len || (root != 0 && root as usize != size_of::<T>()) {
+        let start = map.arena().start.get();
+        if size_of::<T>() > len || start.is_some_and(|start| !start.fits::<T>()) {
             return Err(invalid("the arena starts with a value of another size"));
         }
         let kept = map
@@ -344,5 +397,47 @@ impl<T> Arena<T> {
             .and_then(|len| Some((self.offset(pointer, len)?, len)));
         let (offset, len) = range.ok_or_else(|| invalid("range outside of the arena"))?;
         self.pages.populate(offset, len)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::image::MapSection;
+    use crate::maps::Layout;
+
+    #[test]
+    fn a_declaration_has_the_size_of_the_first_value_or_an_address() {
+        let layout = |kind| Layout {
+            kind,
+            key_size: 0,
+            value_size: 0,
+            max_entries: 1,
+            flags: 1 << 10,
+        };
+        let start = |extra, value: Option<&[u8]>| {
+            let mut map = Map::new(layout(ARENA), MapSection::Maps);
+            map.extra = extra;
+            let start = Start::of(&map, value).unwrap().unwrap();
+            (start.root, start.address)
+        };
+        assert_eq!(start(0, None), (0, None));
+        assert_eq!(start(24, None), (24, None));
+        assert_eq!(start(0, Some(&[1; 20])), (20, None));
+        assert_eq!(start(1 << 36, None), (0, Some(1 << 36)));
+        assert_eq!(start(1 << 32, Some(&[1; 20])), (20, Some(1 << 32)));
+
+        // Only the variables of C lack the padding at the end.
+        let fits = |extra, value: Option<&[u8]>| {
+            let mut map = Map::new(layout(ARENA), MapSection::Maps);
+            map.extra = extra;
+            Start::of(&map, value).unwrap().unwrap().fits::<[u64; 2]>()
+        };
+        assert!(fits(0, None) && fits(16, None) && !fits(12, None));
+        assert!(fits(0, Some(&[1; 12])) && fits(1 << 36, Some(&[1; 9])));
+        assert!(!fits(0, Some(&[1; 8])) && !fits(0, Some(&[1; 17])));
+
+        let other = Map::new(layout(1), MapSection::Maps);
+        assert!(Start::of(&other, None).unwrap().is_none());
     }
 }

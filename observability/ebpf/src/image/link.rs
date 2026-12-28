@@ -3,8 +3,10 @@
 
 use std::collections::{BTreeMap, btree_map};
 use std::num::NonZeroU32;
+use std::str::from_utf8;
 use std::sync::Arc;
 
+use btf::{Btf, Kind};
 use object::elf;
 use object::read::elf::SectionHeader;
 use object::{Object, ObjectSection, ObjectSymbol, SectionIndex, SectionKind, SymbolIndex};
@@ -12,7 +14,7 @@ use object::{Object, ObjectSection, ObjectSymbol, SectionIndex, SectionKind, Sym
 use super::declarations::{Address, Parts};
 use super::kernel::{Item, Kernel, Lacking};
 use super::metadata::Lines;
-use super::relocate::{CoreRelocation, Patched, Patches};
+use super::relocate::{CoreRelocation, Patched, Patches, essential};
 use super::{Elf, Entry, Error};
 
 /// Opcode of the instruction that loads 64 bits and takes two slots.
@@ -152,7 +154,11 @@ impl Program {
                 slot[..8].copy_from_slice(&absent());
                 return Ok(());
             }
-            Target::Variable(None) => {
+            Target::Null => {
+                slot[4..8].fill(0);
+                return Ok(());
+            }
+            Target::Address(None) => {
                 slot[..8].copy_from_slice(&absent());
                 slot[8..16].copy_from_slice(&absent());
                 return Ok(());
@@ -162,7 +168,7 @@ impl Program {
                 self.bytes[at + 2..at + 4].copy_from_slice(&module.to_ne_bytes());
                 (2, type_id(*item)?)
             }
-            Target::Variable(Some(item)) => {
+            Target::Address(Some(item)) => {
                 if let Some(module) = item.module {
                     self.variables.push((slot_index(at)?, module));
                 }
@@ -279,8 +285,12 @@ enum Target {
     /// program checks for it.
     Call(Option<Item>),
 
-    /// The address of a variable of the kernel, with the same exception.
-    Variable(Option<Item>),
+    /// The address of a variable or function of the kernel, with the same
+    /// exception.
+    Address(Option<Item>),
+
+    /// Zero, for something that the kernel lacks and C declares as weak.
+    Null,
 
     /// A checked replacement for this instruction and any wide continuation.
     Core(Patched),
@@ -291,8 +301,19 @@ enum Symbol<'data> {
     /// A position in the object.
     Defined(Address),
 
-    /// A name that the object declares and the kernel defines.
-    External(&'data str),
+    /// Something that the object declares and the kernel defines.
+    External(External<'data>),
+}
+
+/// Something of the kernel, as the object declares it.
+#[derive(Clone, Copy)]
+struct External<'data> {
+    /// Its name, maybe with a suffix like `___v2`. A C program tells several
+    /// declarations of one function apart with it.
+    name: &'data str,
+
+    /// Whether the program works without it.
+    weak: bool,
 }
 
 /// Relocations keyed by site, then grouped by function during decoding.
@@ -301,36 +322,101 @@ type Relocations<'data> = BTreeMap<Address, (u32, Symbol<'data>)>;
 /// Names outside of the object.
 pub(super) struct Externals<'a> {
     /// Where to look.
-    pub kernel: Kernel<'a>,
+    kernel: Kernel<'a>,
 
     /// What may be absent, because the program checks for it.
-    pub lacking: Lacking<'a>,
+    lacking: Lacking<'a>,
+
+    /// Functions of the kernel by the name with a suffix that the object has
+    /// for them.
+    variants: BTreeMap<&'a str, Item>,
 }
 
-impl Externals<'_> {
-    fn function(&self, name: &str) -> Result<Target, Error> {
+impl<'a> Externals<'a> {
+    /// Prepare for these undefined names. The kernel has some functions with a
+    /// suffix of their own. If it lacks a whole name, the suffix is one of the
+    /// object, and then the declared parameters have to fit as well.
+    pub(super) fn new(
+        kernel: Kernel<'a>,
+        lacking: Lacking<'a>,
+        names: &[&'a str],
+        types: Option<&Btf<'_>>,
+    ) -> Result<Self, Error> {
+        let mut wanted = BTreeMap::new();
+        for &name in names {
+            let base = plain(name);
+            if base != name && kernel.function(name)?.is_none() {
+                wanted.extend(kernel.function(base)?.map(|item| (name, item)));
+            }
+        }
+        let mut variants = BTreeMap::new();
+        if let Some(types) = types.filter(|_| !wanted.is_empty()) {
+            for own in types.definitions() {
+                let name = types.identifier_at(own.name_offset());
+                let name = name.ok().and_then(|name| from_utf8(name).ok());
+                let found = name.and_then(|name| wanted.get_key_value(name));
+                if let Some((&name, &item)) = found.filter(|_| own.kind() == Kind::Function) {
+                    if kernel.has_signature(item, types, own.id())? {
+                        variants.insert(name, item);
+                    }
+
+                    // Another declaration of the same name does not count.
+                    wanted.remove(name);
+                }
+            }
+        }
+        Ok(Self {
+            kernel,
+            lacking,
+            variants,
+        })
+    }
+
+    fn find(&self, name: &str) -> Result<Option<Item>, Error> {
+        let exact = self.kernel.function(name)?;
+        Ok(exact.or_else(|| self.variants.get(name).copied()))
+    }
+
+    fn function(&self, external: External<'_>) -> Result<Target, Error> {
+        let External { name, weak } = external;
         self.kernel.require(name)?;
-        match self.kernel.function(name)? {
-            None if !self.lacking.function(name) => Err(Error::Absent(name.into())),
+        match self.find(name)? {
+            None if !weak && !self.lacking.function(name) => Err(Error::Absent(name.into())),
             item => Ok(Target::Call(item)),
         }
     }
 
-    fn variable(&self, name: &str) -> Result<Target, Error> {
+    /// The address of a variable. C programs also compare that of a function
+    /// with zero to learn whether it exists.
+    fn address(&self, external: External<'_>) -> Result<Target, Error> {
+        let External { name, weak } = external;
         self.kernel.require(name)?;
-        match self.kernel.variable(name)? {
+        let found = match self.kernel.variable(name)? {
+            None => self.find(name)?,
+            variable => variable,
+        };
+        match found {
+            None if weak => Ok(Target::Null),
             None if !self.lacking.variable(name) => Err(Error::Absent(name.into())),
-            item => Ok(Target::Variable(item)),
+            item => Ok(Target::Address(item)),
         }
     }
 }
 
-/// Names that the object leaves to the kernel.
+/// The name without a suffix like `___v2`.
+fn plain(name: &str) -> &str {
+    // The cut is next to an underscore, so it is between two characters.
+    name.get(..essential(name.as_bytes()).len()).unwrap_or(name)
+}
+
+/// Names that the object leaves to the kernel, with and without a suffix.
 pub(super) fn undefined<'data>(elf: &Elf<'data>) -> Result<Vec<&'data str>, Error> {
-    let names = elf.symbols().filter(ObjectSymbol::is_undefined);
-    Ok(names
-        .map(|symbol| symbol.name())
-        .collect::<Result<_, _>>()?)
+    let mut names = Vec::new();
+    for symbol in elf.symbols().filter(ObjectSymbol::is_undefined) {
+        let name = symbol.name()?;
+        names.extend([name, plain(name)]);
+    }
+    Ok(names)
 }
 
 fn relocations<'data>(elf: &Elf<'data>) -> Result<Relocations<'data>, Error> {
@@ -373,7 +459,10 @@ fn relocations<'data>(elf: &Elf<'data>) -> Result<Relocations<'data>, Error> {
                     u32::try_from(sym.address()).map_err(|_| Error::Invalid("symbol address"))?,
                 )),
                 None if sym.is_undefined() && !sym.name()?.is_empty() => {
-                    Symbol::External(sym.name()?)
+                    Symbol::External(External {
+                        name: sym.name()?,
+                        weak: sym.is_weak(),
+                    })
                 }
                 None => return Err(Error::Invalid("relocation symbol")),
             };
@@ -513,13 +602,13 @@ fn decode(
         } else {
             match (slot[0], rels.remove(&site)) {
                 // LLVM leaves -1, the offset of a call to its own symbol.
-                (0x85, Some((10, Symbol::External(name)))) if source == 1 && imm == -1 => {
-                    Some(scope.externals.function(name)?)
+                (0x85, Some((10, Symbol::External(it)))) if source == 1 && imm == -1 => {
+                    Some(scope.externals.function(it)?)
                 }
-                (WIDE, Some((1, Symbol::External(name))))
+                (WIDE, Some((1, Symbol::External(it))))
                     if source == 0 && imm == 0 && body[at + 12..at + 16] == [0; 4] =>
                 {
-                    Some(scope.externals.variable(name)?)
+                    Some(scope.externals.address(it)?)
                 }
                 (0x85, Some((10, Symbol::Defined(target)))) if source == 1 => {
                     Some(Target::Function(adjusted(target, (imm + 1) * 8)?))
@@ -531,9 +620,9 @@ fn decode(
                     if source == 0 && body[at + 12..at + 16] == [0; 4] =>
                 {
                     let addr = adjusted(target, imm)?;
-                    if let Some(name) = parts.data.get(&addr.0) {
-                        if addr.1 >= parts.inventory.maps[*name].layout.value_size {
-                            return Err(Error::Bounds((*name).into()));
+                    if let Some(&(name, size)) = parts.data.get(&addr.0) {
+                        if addr.1 >= size {
+                            return Err(Error::Bounds(name.into()));
                         }
                         Some(Target::Map(scope.names[name].clone(), Some(addr.1)))
                     } else if let Some(name) = parts.maps.get(&addr) {
@@ -703,10 +792,8 @@ mod tests {
         let elf = Elf::parse(file.as_slice()).unwrap();
         let types = BTreeMap::from([((1, 0), 1), ((1, 16), 2), ((1, 24), 3)]);
         let counts = |lines: &Lines| {
-            let externals = Externals {
-                kernel: Kernel::default(),
-                lacking: Lacking::default(),
-            };
+            let externals = Externals::new(Kernel::default(), Lacking::default(), &[], None);
+            let externals = externals.unwrap();
             let linked = link(&elf, &parts, &types, lines, Patches::default(), externals);
             let linked = linked.unwrap();
             ["calls", "alone"].map(|name| {

@@ -1,7 +1,7 @@
 //! Bounded matching of local and target type graphs. A field path needs
 //! weaker compatibility than a structural `TYPE_MATCHES` query.
 
-use btf::{Btf, EnumValue, Kind, Type};
+use btf::{Btf, Definition, EnumValue, Kind, Prototype, Type};
 
 use super::Error;
 
@@ -35,11 +35,17 @@ pub(super) fn name<'a>(btf: &'a Btf<'_>, offset: u32) -> Result<&'a [u8], Error>
 
 /// A flavor separator is exactly three underscores with a non-underscore
 /// on either side. Only the last such suffix is a flavor.
-pub(super) fn essential(bytes: &[u8]) -> &[u8] {
+pub(in crate::image) fn essential(bytes: &[u8]) -> &[u8] {
     let pos = bytes
         .windows(5)
         .rposition(|s| s[0] != b'_' && s[1..4] == *b"___" && s[4] != b'_');
     pos.map_or(bytes, |n| &bytes[..=n])
+}
+
+/// What a function, or what a pointer to one refers to, takes and returns.
+fn signature(ty: Type<'_>) -> Option<Prototype<'_>> {
+    ty.prototype()
+        .or_else(|| ty.definition().and_then(Definition::signature))
 }
 
 fn tag<'a>(btf: &'a Btf<'_>, ty: Type<'_>) -> Result<&'a [u8], Error> {
@@ -175,9 +181,9 @@ impl Comparison<'_> {
                 let y = tag(self.target, b)?;
                 !field || x.is_empty() || y.is_empty() || x == y
             }
-            Kind::Prototype if !field => {
-                let x = a.prototype().ok_or(Error::Invalid("CO-RE prototype"))?;
-                let y = b.prototype().ok_or(Error::Invalid("CO-RE prototype"))?;
+            Kind::Prototype | Kind::Function if !field => {
+                let x = signature(a).ok_or(Error::Invalid("CO-RE prototype"))?;
+                let y = signature(b).ok_or(Error::Invalid("CO-RE prototype"))?;
                 if x.parameters().len() != y.parameters().len() {
                     return Ok(false);
                 }

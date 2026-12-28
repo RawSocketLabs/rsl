@@ -30,6 +30,10 @@ use core::marker::PhantomData;
 
 use crate::Plain;
 
+/// `BPF_MAP_TYPE_ARENA`.
+#[cfg(any(feature = "elf", feature = "bindings"))]
+pub(crate) const ARENA: u32 = 33;
+
 /// Distance of the first page from a multiple of 4 GiB. The loader chooses
 /// such an address for every arena. A program sees only the low 32 bits of
 /// one, so this is where it finds the root, and zero never is a valid place.

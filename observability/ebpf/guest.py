@@ -123,7 +123,7 @@ def build(test=None, obj=None, *, demo=None, contracts=False, machine="x86_64"):
     files = {"init": host["guest"]}
     if demo:
         target = {"pmu": "profile", "driver": "packets"}.get(demo, demo)
-        programs = [(f"{demo}.o", target)]
+        programs = [(f"{demo}.o", target)] if demo != "clang" else []
         if demo == "token":
             programs += [("jumps.o", "jumps"), ("modules.o", "modules")]
     else:
@@ -478,6 +478,10 @@ def main():
                        help="load programs in a user namespace with the permission of the host")
     modes.add_argument("--jumps", dest="demo", action="store_const", const="jumps",
                        help="use jump tables and the other newest instructions")
+    modes.add_argument("--clang", dest="demo", action="store_const", const="clang",
+                       help="run an object that Clang made from C, with an arena and jump tables")
+    parser.add_argument("--gcc", metavar="COMMAND",
+                        help="compile the C fixtures with GCC for BPF, except for the one with an arena")
     parser.add_argument("--bpf-keyring", action="store_true",
                         help="with --signing on Linux 7.4: trust the keys of the keyring `.bpf` in place of others")
     parser.add_argument("--module", type=Path, action="append",
@@ -573,16 +577,23 @@ def main():
         return
     kernels = args.kernel or [args.modules / "vmlinuz"]
     with tempfile.TemporaryDirectory(prefix="rsl-ebpf-") as tmp:
-        if contracts or args.demo == "replace":
+        if contracts or args.demo in ("replace", "clang"):
             native, foreign = ("bpfeb", "bpfel") if order(args.machine) == "big" else ("bpfel", "bpfeb")
             units = [(native, "contracts", "native.o"),
                      (foreign, "contracts", "foreign.o"),
                      (native, "core", "core.o")]
-            for target, unit, name in units if contracts else units[:1]:
+            arenas = [(native, "clang", "clang.o", "-mcpu=v4"),
+                      (native, "clang", "placed.o", "-mcpu=v4", "-DPLACE=0x1000000000")]
+            chosen = {"replace": units[:1], "clang": arenas}.get(args.demo, units + arenas)
+            for target, unit, name, *options in chosen:
                 source = HERE / f"examples/guest/{unit}.bpf.c"
                 files[name] = Path(tmp) / name
-                subprocess.run(["clang", "-target", target, "-O2", "-g", "-Wall", "-Werror",
-                                f"-DGETPID={MACHINES[args.machine][2]}",
+                compiler = ["clang", "-target", target]
+                if args.gcc and unit != "clang":
+                    endian = "big" if target == "bpfeb" else "little"
+                    compiler = [args.gcc, f"-m{endian}-endian", "-gbtf", "-mco-re"]
+                subprocess.run([*compiler, "-O2", "-g", "-Wall", "-Werror",
+                                f"-DGETPID={MACHINES[args.machine][2]}", *options,
                                 "-c", source, "-o", files[name]], check=True)
         ramdisk = Path(tmp) / "initramfs"
         archive(files, ramdisk)

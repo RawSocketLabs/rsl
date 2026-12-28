@@ -48,6 +48,19 @@ assuming a compatible producer, thread filter and counter map.
 | Signatures | [`Prepared::sign`](signing.md) passes a PKCS#7 signature, and `map_exclusive` keeps a map for one program. The guest checks both, and refusals | Linux signs only programs whose maps are arrays of one value. No tool generates a signed program that loads the rest of an object. |
 | Validation | Portable tests, in-memory reader, offline ELF binding, packet [`BPF_PROG_TEST_RUN`](packets.md#test-a-synthetic-frame) and disposable Linux guests | A synthetic frame tests one entry. The VM tests actual link lifetimes, hook ordering and delivery. Test each target kernel and workload. |
 
+## Which compilers were tried
+
+| Compiler | Result |
+|---|---|
+| Clang 23.1 | All C fixtures pass. |
+| GCC 16.2 | The fixtures for hooks, maps and layouts pass. GCC has no arena variables and no jump tables. |
+| `bpf-linker` 0.13 | All C fixtures passed in a manual run, compiled by `clang -emit-llvm` and with a `switch` in place of a `goto *`, whose [list of labels](objects.md#load-an-object-of-a-c-compiler) it puts where Linux cannot use it. |
+
+The host side also compiles for `powerpc-unknown-linux-gnu`,
+`powerpc64le-unknown-linux-gnu`, `mips-unknown-linux-gnu`,
+`armv7-unknown-linux-gnueabihf` and `loongarch64-unknown-linux-gnu`, but was
+not run there.
+
 ## Which kernels were tried
 
 The kernels are for x86-64 unless the table says otherwise.

@@ -23,11 +23,11 @@ const TYPE: u32 = 8;
 const ABSENT: u64 = 1 << 62;
 
 /// Opcode and relocation type of a call and of an address.
-const FUNCTION: (u8, u32) = (0x85, 10);
-const ADDRESS: (u8, u32) = (0x18, 1);
+pub(super) const FUNCTION: (u8, u32) = (0x85, 10);
+pub(super) const ADDRESS: (u8, u32) = (0x18, 1);
 
 /// Type information under construction.
-struct Types {
+pub(super) struct Types {
     /// All records.
     records: Vec<u32>,
 
@@ -39,7 +39,7 @@ struct Types {
 }
 
 impl Types {
-    fn new() -> Self {
+    pub(super) fn new() -> Self {
         Self {
             records: Vec::new(),
             names: vec![0],
@@ -47,7 +47,7 @@ impl Types {
         }
     }
 
-    fn name(&mut self, name: &str) -> u32 {
+    pub(super) fn name(&mut self, name: &str) -> u32 {
         let at = self.first + self.names.len();
         self.names.extend(name.as_bytes());
         self.names.push(0);
@@ -55,7 +55,7 @@ impl Types {
     }
 
     /// Add a record of a kind with a member count and its size or type.
-    fn add(&mut self, name: &str, kind: u32, count: u32, size: u32, rest: &[u32]) {
+    pub(super) fn add(&mut self, name: &str, kind: u32, count: u32, size: u32, rest: &[u32]) {
         let name = if name.is_empty() { 0 } else { self.name(name) };
         self.records.extend([name, kind << 24 | count, size]);
         self.records.extend(rest);
@@ -70,7 +70,7 @@ impl Types {
         self.add(name, 4, members.len().try_into().unwrap(), size, &rest);
     }
 
-    fn bytes(&self) -> Vec<u8> {
+    pub(super) fn bytes(&self) -> Vec<u8> {
         let types = u32::try_from(self.records.len() * 4).unwrap();
         let names = u32::try_from(self.names.len()).unwrap();
         let mut bytes = [0xeb9fu16.to_ne_bytes(), [1, 0]].concat();
@@ -82,7 +82,7 @@ impl Types {
 }
 
 /// A kernel with IDs in the order of the calls, from one.
-fn kernel() -> Types {
+pub(super) fn kernel() -> Types {
     let mut types = Types::new();
     types.add("int", 1, 0, 4, &[1 << 24 | 32]);
     types.add("", 2, 0, 1, &[]);
@@ -147,15 +147,31 @@ fn question(kind: u32, width: u32, path: &str) -> Vec<u8> {
 /// An object with questions and with references to undefined symbols, one
 /// instruction each.
 fn object(questions: &[u8], externals: &[(&str, (u8, u32))]) -> Vec<u8> {
+    let strong: Vec<_> = externals
+        .iter()
+        .map(|&(name, how)| (name, false, how))
+        .collect();
+    compose(questions, &[], &strong)
+}
+
+/// The same with type information. Each symbol says whether it is weak.
+pub(super) fn compose(
+    questions: &[u8],
+    types: &[u8],
+    externals: &[(&str, bool, (u8, u32))],
+) -> Vec<u8> {
     let mut file = Object::new(BinaryFormat::Elf, Architecture::Bpf, Endianness::default());
     section(&mut file, "license", SectionKind::ReadOnlyData, b"GPL\0");
     if !questions.is_empty() {
         let name = ".rodata.rsl.kernel";
         section(&mut file, name, SectionKind::ReadOnlyData, questions);
     }
+    if !types.is_empty() {
+        section(&mut file, ".BTF", SectionKind::ReadOnlyData, types);
+    }
     let mut code = Vec::new();
     let mut sites = Vec::new();
-    for &(_, (opcode, _)) in externals {
+    for &(_, _, (opcode, _)) in externals {
         sites.push(code.len() as u64);
         if opcode == FUNCTION.0 {
             code.extend(instruction(opcode, 1, -1));
@@ -174,14 +190,14 @@ fn object(questions: &[u8], externals: &[(&str, (u8, u32))]) -> Vec<u8> {
         0,
         code.len() as u64,
     );
-    for (&(name, (_, kind)), site) in externals.iter().zip(sites) {
+    for (&(name, weak, (_, kind)), site) in externals.iter().zip(sites) {
         let external = file.add_symbol(Symbol {
             name: name.as_bytes().to_vec(),
             value: 0,
             size: 0,
             kind: SymbolKind::Unknown,
             scope: SymbolScope::Unknown,
-            weak: false,
+            weak,
             section: SymbolSection::Undefined,
             flags: SymbolFlags::None,
         });
@@ -212,7 +228,7 @@ fn answer(kind: u32, width: u32, path: &str) -> Result<u64, Error> {
 }
 
 /// Instruction as opcode, source register, offset and immediate.
-fn decoded(program: &Program, index: usize) -> (u8, u8, i16, i32) {
+pub(super) fn decoded(program: &Program, index: usize) -> (u8, u8, i16, i32) {
     let slot = &program.instructions()[index * 8..index * 8 + 8];
     let source = if cfg!(target_endian = "little") {
         slot[1] >> 4

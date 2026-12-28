@@ -4,7 +4,7 @@ use std::io;
 use std::marker::PhantomData;
 use std::os::fd::{AsFd, AsRawFd, BorrowedFd, FromRawFd, OwnedFd};
 use std::ptr;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
 use super::maps::{cpus, impl_map};
@@ -15,9 +15,17 @@ use crate::program::Counter;
 use crate::ring::{self, Fault};
 use crate::sys::{self, Event, invalid};
 
-/// Offsets in `struct perf_event_mmap_page`.
-const HEAD: usize = 1024;
-const TAIL: usize = 1032;
+/// Offsets in `struct perf_event_mmap_page`. The numbers there have 64 bits,
+/// but Linux computes with as many as a pointer has, and so does this module.
+const HEAD: usize = 1024 + LOW;
+const TAIL: usize = 1032 + LOW;
+
+/// Offset of the lower bits in such a number.
+const LOW: usize = if cfg!(target_endian = "big") {
+    size_of::<u64>() - size_of::<usize>()
+} else {
+    0
+};
 
 /// `PERF_RECORD_LOST` and `PERF_RECORD_SAMPLE`.
 const LOST: u32 = 2;
@@ -326,8 +334,8 @@ struct Buffer {
     /// Bytes of the control page.
     page: usize,
 
-    /// Bytes read since the start.
-    tail: u64,
+    /// Bytes read since the start, without the bits that do not fit.
+    tail: usize,
 }
 
 impl Buffer {
@@ -346,10 +354,10 @@ impl Buffer {
         })
     }
 
-    fn position(&self, at: usize) -> &AtomicU64 {
+    fn position(&self, at: usize) -> &AtomicUsize {
         // SAFETY: The aligned word lies in the control page, which stays
         // mapped as long as this value.
-        unsafe { AtomicU64::from_ptr(self.memory.as_ptr().add(at).cast()) }
+        unsafe { AtomicUsize::from_ptr(self.memory.as_ptr().add(at).cast()) }
     }
 
     /// Is there an unread record?
@@ -383,11 +391,11 @@ impl Buffer {
 /// the following one. `copy` gets ranges that do not leave the area.
 fn next(
     size: usize,
-    tail: u64,
-    head: u64,
+    tail: usize,
+    head: usize,
     copy: impl Fn(usize, &mut [u8]),
     record: &mut Vec<u8>,
-) -> Result<Option<(u32, u64)>, Fault> {
+) -> Result<Option<(u32, usize)>, Fault> {
     let waiting = head.wrapping_sub(tail);
     if waiting == 0 {
         return Ok(None);
@@ -395,18 +403,17 @@ fn next(
 
     // The size of the area is a power of two, so the lower bits of a position
     // are the place in it. A record can continue at the start of the area.
-    #[allow(clippy::cast_possible_truncation, reason = "only the lower bits count")]
-    let wrapped = |from: u64, out: &mut [u8]| {
-        let at = from as usize & (size - 1);
+    let wrapped = |from: usize, out: &mut [u8]| {
+        let at = from & (size - 1);
         let (first, second) = out.split_at_mut(out.len().min(size - at));
         copy(at, first);
         copy(0, second);
     };
     let mut header = [0; HEADER];
-    if waiting > size as u64 {
+    if waiting > size {
         return Err(Fault::Overrun);
     }
-    if waiting < HEADER as u64 {
+    if waiting < HEADER {
         return Err(Fault::Truncated);
     }
     wrapped(tail, &mut header);
@@ -415,12 +422,12 @@ fn next(
     if len % 8 != 0 {
         return Err(Fault::Alignment);
     }
-    if usize::from(len) < HEADER || u64::from(len) > waiting {
+    if usize::from(len) < HEADER || usize::from(len) > waiting {
         return Err(Fault::Truncated);
     }
     record.clear();
     record.resize(usize::from(len) - HEADER, 0);
-    wrapped(tail.wrapping_add(HEADER as u64), record);
+    wrapped(tail.wrapping_add(HEADER), record);
     Ok(Some((
         u32::from_ne_bytes([a, b, c, d]),
         tail.wrapping_add(len.into()),
@@ -470,15 +477,19 @@ mod tests {
     }
 
     /// Put bytes into an area of 64 bytes, from a position on.
-    fn area(from: u64, bytes: &[u8]) -> [u8; 64] {
+    fn area(from: usize, bytes: &[u8]) -> [u8; 64] {
         let mut area = [0xaa; 64];
         for (at, byte) in (from..).zip(bytes) {
-            area[usize::try_from(at % 64).unwrap()] = *byte;
+            area[at % 64] = *byte;
         }
         area
     }
 
-    fn read(area: &[u8; 64], tail: u64, head: u64) -> Result<Option<(u32, u64, Vec<u8>)>, Fault> {
+    fn read(
+        area: &[u8; 64],
+        tail: usize,
+        head: usize,
+    ) -> Result<Option<(u32, usize, Vec<u8>)>, Fault> {
         let mut record = vec![1, 2, 3];
         let copy = |at: usize, out: &mut [u8]| out.copy_from_slice(&area[at..at + out.len()]);
         let found = next(area.len(), tail, head, copy, &mut record)?;
@@ -488,12 +499,12 @@ mod tests {
     #[test]
     fn a_record_can_wrap_around_at_every_place() {
         let bytes = record(SAMPLE, &raw(&[1, 2, 3, 4, 5, 6, 7, 8, 9]));
-        for start in (0..128).step_by(8).chain([u64::MAX - 15]) {
-            let end = start.wrapping_add(bytes.len() as u64);
+        for start in (0..128).step_by(8).chain([usize::MAX - 15]) {
+            let end = start.wrapping_add(bytes.len());
             let mut memory = [0; 64];
             for (offset, byte) in bytes.iter().enumerate() {
-                let at = start.wrapping_add(offset as u64) % 64;
-                memory[usize::try_from(at).unwrap()] = *byte;
+                let at = start.wrapping_add(offset) % 64;
+                memory[at] = *byte;
             }
             let (kind, tail, body) = read(&memory, start, end).unwrap().unwrap();
             assert_eq!((kind, tail), (SAMPLE, end));
