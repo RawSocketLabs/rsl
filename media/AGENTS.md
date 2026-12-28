@@ -24,8 +24,8 @@ and MP4, describes files of either, and cuts, splits and remuxes MP4 and MOV.
   above. A `Selection` says what to take of a `Source`. `Splice` works out which packets and edits that is,
   without I/O, and a `Plan` holds the outcome, prints it and carries it out.
 - `cli/` (`media-cli`) — the program `rmedia`, a thin layer over `media`. `rmedia inspect` prints a
-  `Source`, or JSON from types of its own in `report.rs`. Its README documents every field, and a test
-  holds the examples there to what is printed.
+  `Source`, or JSON from types of its own in `report.rs`. `cut`, `extract` and `remux` print a `Plan` and run
+  it. Its README documents every field, and a test holds the examples there to what is printed.
 
 ## Rules
 

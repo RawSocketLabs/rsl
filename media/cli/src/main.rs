@@ -2,6 +2,7 @@
 
 #![forbid(unsafe_code)]
 
+mod cut;
 mod inspect;
 mod report;
 
@@ -15,6 +16,7 @@ use std::process::ExitCode;
 use clap::{Parser, Subcommand};
 use media::Plain;
 
+use crate::cut::{Cut, Extract, Remux};
 use crate::inspect::Inspect;
 
 /// Works with media files.
@@ -29,6 +31,9 @@ struct Cli {
 #[derive(Subcommand)]
 enum Command {
     Inspect(Inspect),
+    Cut(Cut),
+    Remux(Remux),
+    Extract(Extract),
 }
 
 impl Cli {
@@ -47,6 +52,9 @@ impl Command {
     fn run(&self, out: &mut impl Write) -> Result<(), Box<dyn Error>> {
         match self {
             Self::Inspect(inspect) => inspect.run(out),
+            Self::Cut(cut) => cut.run(out),
+            Self::Remux(remux) => remux.run(out),
+            Self::Extract(extract) => extract.run(out),
         }
     }
 }

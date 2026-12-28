@@ -1,7 +1,7 @@
 [package]
 name = "media-cli"
 version = "0.1.0"
-description = "The rmedia program: says what is in a media file"
+description = "The rmedia program: says what is in media files, and cuts, splits and remuxes them"
 edition.workspace = true
 license.workspace = true
 repository.workspace = true

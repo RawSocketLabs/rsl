@@ -1,7 +1,7 @@
 # rmedia
 
-Works with media files from the command line. So far it says what is in MP4, QuickTime, Matroska and WebM
-files.
+Works with media files from the command line. It says what is in MP4, QuickTime, Matroska and WebM files,
+and makes new MP4 and QuickTime files from parts of others, without coding anything anew.
 
 ```sh
 cargo install --path media/cli
@@ -22,6 +22,79 @@ There is a line for the file, one for each track, and one for each kind of thing
 
 A damaged file is described as far as it can be read, and `rmedia` still exits with 0. It exits with 1 if
 no track can be read, and with 2 if the command itself is wrong.
+
+## Cut out a part
+
+```console
+$ rmedia cut talk.mp4 clip.mp4 --from 0.7 --to 1.7
+clip.mp4  MP4  0:00.999  9.3 kB  75 kb/s
+  0  video  H.264  160x90, 29.97 fps    0:00.999
+  1  audio  AAC    48000 Hz, 1 channel  0:00.999  eng
+copies talk.mp4 from 0:00.701 to 0:01.700
+hidden in track 0: 0:00.200 before the start, 0:00.035 after the end, 1.1 kB
+hidden in track 1: 0:00.253 before the start, 0:00.007 after the end, 535 bytes
+not copied: sbgp, sgpd
+```
+
+Times look like `1:02:03.5`, `1:30` or `90`, and both count from the start of the source. Without `--to` it
+goes on to the end, and without `--from` it starts at the start. The new file must not exist yet: `rmedia`
+never replaces one.
+
+The new file starts and ends when you said, not at the nearest keyframe. Times are often written with three
+digits, so one that is less than a millisecond before the start of a picture, or up to half of one after it,
+is moved to it. That is why it says 0.701 here. If a time falls within a picture, the file starts with what
+is left of that picture. Pictures and sound are copied as they are, so no quality is lost, and it takes
+about as long as copying that part of the file.
+
+Most pictures can only be decoded after others. So the file also holds everything from the keyframe before
+the cut, and tells players not to show it. That is what `hidden` counts. **It is still in the file**, for
+anyone who looks. Don't rely on a cut to remove something that others must not see.
+
+`--plan` prints the same and writes nothing.
+
+| What it may add | |
+|---|---|
+| `hidden` | What is in the file and is not shown: for the decoder, or because the source skips it too. |
+| `left out` | A track plays nothing in that time, so the new file does not have it. |
+| `cut short` | The source ends before the last frames of a track. |
+| `damaged` | Parts of the source can't be read, and are not in the new file. |
+| `no keyframe` | There is none before the cut, so the first pictures may look broken. |
+| `gaps` | Nothing was there for a while in the source. The frames before last longer instead. |
+| `not enabled` | The source says that players need not play this track, and so does the new file. |
+| `outdated` | It was copied, and is about times that are different now, such as a list of chapters or a time code. |
+| `not copied` | Parts of the source that would be wrong in the new file, or that `rmedia` does not know. |
+
+## Take out some of the tracks
+
+```console
+$ rmedia extract talk.mp4 talk.m4a --audio
+talk.m4a  MP4  0:02.000  5.8 kB  23 kb/s
+  0  audio  AAC  48000 Hz, 1 channel  0:02.000  eng
+copies track 1 of talk.mp4
+```
+
+`--video` and `--subtitles` do the same for those, and `--track 1` takes the one that `rmedia inspect` lists
+under that number. It can be given more than once.
+
+## Make a file ready to be streamed
+
+```console
+$ rmedia remux talk.frag.mp4 whole.mp4
+whole.mp4  MP4  0:02.069  12.6 kB  49 kb/s
+  0  video  H.264  160x90, 29.97 fps    0:02.002 from 0:00.067
+  1  audio  AAC    48000 Hz, 1 channel  0:02.067                eng
+copies talk.frag.mp4
+```
+
+The index of the new file comes first, so it can play while the rest is still arriving. A fragmented file
+becomes a plain one that every player can seek in.
+
+## What it can't do yet
+
+- Only MP4 and QuickTime files can be cut, split and remuxed, and only into files of the same kind: `.mp4`,
+  `.m4a`, `.m4b` or `.m4v` from the one, `.mov` from the other.
+- Encrypted tracks, tracks whose frames are in other files, and old QuickTime sound that comes in groups of
+  samples, such as IMA 4:1, can't be copied.
 
 ## The same for programs
 
@@ -172,10 +245,21 @@ what the file only says from what was worked out from its frames.
 | `trailing` | More bytes follow `at` the end of the file proper. |
 | `more` | `count` more things are damaged or were not read. |
 
-## Instead of ffprobe
+## Instead of ffmpeg and ffprobe
 
 | | |
 |---|---|
+| `ffmpeg -ss 1:00 -to 2:00 -i talk.mp4 -map 0 -c copy clip.mp4` | `rmedia cut talk.mp4 clip.mp4 --from 1:00 --to 2:00` |
+| `ffmpeg -ss 1:00 -i talk.mp4 -t 30 -map 0 -c copy clip.mp4` | `rmedia cut talk.mp4 clip.mp4 --from 1:00 --to 1:30` |
+| `ffmpeg -i talk.mp4 -map 0 -c copy -movflags +faststart new.mp4` | `rmedia remux talk.mp4 new.mp4` |
+| `ffmpeg -i talk.mp4 -vn -c copy talk.m4a` | `rmedia extract talk.mp4 talk.m4a --audio` |
+| `ffmpeg -i talk.mp4 -map 0:1 -c copy new.mp4` | `rmedia extract talk.mp4 new.mp4 --track 1` |
 | `ffprobe talk.mp4` | `rmedia inspect talk.mp4` |
 | `ffprobe -v error -of json -show_format -show_streams talk.mp4` | `rmedia inspect --json talk.mp4` |
 | `ffprobe -v error -show_entries format=duration -of csv=p=0 talk.mp4` | `rmedia inspect --json talk.mp4 \| jq .length.seconds` |
+
+What is different:
+
+- All tracks are copied unless you say otherwise. `ffmpeg` picks one of each kind without `-map`.
+- `--to` is always a time of the source. In `ffmpeg` that depends on whether `-to` comes before `-i`.
+- A file that is there already is never replaced, and you are not asked.
