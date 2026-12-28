@@ -1,17 +1,56 @@
 //! Keep the resolved file open until perf has taken its own reference.
-//! Every event uses pid 0, cpu -1 and inheritance disabled. The Linux
-//! uprobe filter matches an address space. Sibling threads can run the
-//! program. Filter in the producer before touching any application data.
+//! By default an event uses pid 0 and cpu -1 with inheritance disabled.
+//! The Linux uprobe filter matches an address space. Sibling threads can
+//! run the program. Filter in the producer before touching any data.
 
 use std::ffi::CString;
 use std::fs::File;
 use std::io::{self, Read};
+use std::num::NonZeroU32;
 use std::os::fd::{AsFd, AsRawFd, BorrowedFd, OwnedFd};
 use std::path::Path;
 
-use super::{Hook, Link, Object, Program, ProgramError, number};
+use super::hook::number;
+use super::{Hook, Link, Object, Program, ProgramError};
+use crate::image::ProgramSection;
 use crate::probe::{self, Executable, UsdtSite};
-use crate::sys;
+use crate::sys::{self, link, signed};
+
+/// Processes whose use of a function triggers a [`Probe`].
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+#[non_exhaustive]
+pub enum ProbeScope {
+    /// The calling application, including its other threads.
+    #[default]
+    ThisProcess,
+
+    /// Another process.
+    Process(NonZeroU32),
+
+    /// Every process that runs the file, also a later one.
+    Everyone,
+}
+
+impl ProbeScope {
+    /// Process and CPU arguments of `perf_event_open`. A uprobe without a
+    /// process covers all CPUs, although one has to be named.
+    pub(crate) fn perf(self) -> (i32, i32) {
+        match self {
+            Self::ThisProcess => (0, -1),
+            Self::Process(id) => (signed(id.get()), -1),
+            Self::Everyone => (-1, 0),
+        }
+    }
+
+    /// Process of a link with several addresses, zero for all.
+    fn process(self) -> u32 {
+        match self {
+            Self::ThisProcess => std::process::id(),
+            Self::Process(id) => id.get(),
+            Self::Everyone => 0,
+        }
+    }
+}
 
 /// An executable owned by this application. Resolution reads a snapshot.
 /// During attachment Linux receives a path to the same open descriptor,
@@ -67,13 +106,21 @@ impl ProbeFile {
     ///
     /// Rejects invalid files, missing names and conflicting definitions.
     pub fn function(&self, name: &str) -> Result<Probe<'_>, probe::Error> {
-        Ok(Probe {
+        Ok(self.at(self.image()?.function(name)?))
+    }
+
+    /// Probe the instruction at a file offset, found by other means. The
+    /// kernel rejects an offset that is not in executable code.
+    #[must_use]
+    pub fn at(&self, offset: u64) -> Probe<'_> {
+        Probe {
             file: self.file.as_fd(),
-            offset: self.image()?.function(name)?,
+            offset,
             note: None,
             cookie: 0,
             counters: false,
-        })
+            scope: ProbeScope::ThisProcess,
+        }
     }
 
     /// Resolve all static sites of one provider and event in file offset
@@ -95,6 +142,7 @@ impl ProbeFile {
                 note: Some(note),
                 cookie: index as u64 + 1,
                 counters: false,
+                scope: ProbeScope::ThisProcess,
             })
             .collect();
         if sites.is_empty() {
@@ -106,7 +154,7 @@ impl ProbeFile {
 
 /// A validated site borrowing the open executable. The link returned
 /// after attachment has its own lifetime and can outlive this handle.
-#[derive(Debug)]
+#[derive(Clone, Copy, Debug)]
 pub struct Probe<'a> {
     /// Used to build a procfs path when attaching.
     file: BorrowedFd<'a>,
@@ -122,9 +170,19 @@ pub struct Probe<'a> {
 
     /// Explicit provider guarantee for a semaphore write.
     counters: bool,
+
+    /// Processes that trigger it.
+    scope: ProbeScope,
 }
 
 impl<'a> Probe<'a> {
+    /// Observe other processes that run the same file.
+    #[must_use]
+    pub fn within(mut self, scope: ProbeScope) -> Self {
+        self.scope = scope;
+        self
+    }
+
     /// File offset, independent of the application's runtime load address.
     #[must_use]
     pub fn offset(&self) -> u64 {
@@ -153,7 +211,58 @@ impl<'a> Probe<'a> {
         Ok(())
     }
 
-    pub(super) fn attach(&self, program: BorrowedFd<'_>, ret: bool) -> io::Result<OwnedFd> {
+    /// Path that keeps naming the open file while it exists.
+    fn path(&self) -> CString {
+        CString::new(format!("/proc/self/fd/{}", self.file.as_raw_fd()))
+            .expect("decimal file descriptor")
+    }
+
+    /// Attach to many addresses of one file with one link.
+    pub(super) fn attach_all(
+        sites: &[Self],
+        program: BorrowedFd<'_>,
+        section: ProgramSection,
+        cookies: &[u64],
+    ) -> Result<OwnedFd, ProgramError> {
+        let first = sites
+            .first()
+            .ok_or_else(|| sys::invalid("no address to probe"))?;
+        let same = |site: &Self| {
+            site.file.as_raw_fd() == first.file.as_raw_fd() && site.scope == first.scope
+        };
+        if !sites.iter().all(same) {
+            return Err(sys::invalid("probes of one link need the same file and scope").into());
+        }
+        let offsets: Vec<_> = sites.iter().map(|site| site.offset).collect();
+        let counter = |site: &Self| {
+            let semaphore = site.note.and_then(|note| note.semaphore);
+            semaphore.map_or(0, |offset| u64::from(offset.get()))
+        };
+        let own: Vec<_> = sites.iter().map(|site| site.cookie).collect();
+        let details = link::Details::UserFunctions {
+            flags: u32::from(section.returns()),
+            path: &first.path(),
+            offsets: &offsets,
+            counters: &sites.iter().map(counter).collect::<Vec<_>>(),
+            cookies: if cookies.is_empty() { &own } else { cookies },
+            process: first.scope.process(),
+        };
+        let attach = section.attach_type().ok_or(ProgramError::Mismatch)?;
+        Ok(link::create(
+            program,
+            link::Target::Program,
+            attach,
+            0,
+            details,
+        )?)
+    }
+
+    pub(super) fn attach(
+        &self,
+        program: BorrowedFd<'_>,
+        ret: bool,
+        cookie: u64,
+    ) -> io::Result<OwnedFd> {
         let root = Path::new("/sys/bus/event_source/devices/uprobe");
         let pmu = number(root.join("type"))?;
         let format = |name: &str, expected: &str| -> io::Result<()> {
@@ -171,8 +280,7 @@ impl<'a> Probe<'a> {
             format("ref_ctr_offset", "config:32-63")?;
             config |= u64::from(offset.get()) << 32;
         }
-        let path = CString::new(format!("/proc/self/fd/{}", self.file.as_raw_fd()))
-            .expect("decimal file descriptor");
+        let path = self.path();
         sys::perf(
             program,
             &sys::Event::User {
@@ -180,8 +288,9 @@ impl<'a> Probe<'a> {
                 config,
                 path: &path,
                 offset: self.offset,
-                cookie: self.cookie,
+                scope: self.scope,
             },
+            cookie,
         )
     }
 }
@@ -217,6 +326,15 @@ impl<'a> Usdt<'a> {
         }
     }
 
+    /// Observe other processes that run the same file.
+    #[must_use]
+    pub fn within(mut self, scope: ProbeScope) -> Self {
+        for site in &mut self.sites {
+            site.scope = scope;
+        }
+        self
+    }
+
     /// Verify once, attach every site in this application and return
     /// the owning links. Dropping the vector detaches the whole group.
     ///
@@ -232,7 +350,7 @@ impl<'a> Usdt<'a> {
         Hook::Usdt(&self.sites[0]).load(program)?;
         let result = self.attach_checked(program);
         if result.is_err() {
-            program.loaded = None;
+            program.release();
         }
         result
     }

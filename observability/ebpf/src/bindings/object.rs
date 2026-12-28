@@ -1,6 +1,7 @@
 //! Typed functions which delegate to the existing runtime. No validation
 //! or ownership rule relies on the spelling of a generated identifier.
 
+use super::hooks::{Action, Argument, render, shape};
 use super::{Error, emit};
 use crate::image::ProgramSection;
 use crate::maps::Layout;
@@ -104,67 +105,58 @@ pub(super) fn program(
     raw: &str,
     family: ProgramSection,
 ) -> Result<(), Error> {
-    use ProgramSection as S;
-    let (parameters, hook) = match family {
-        S::TracePoint => (
-            "category: &str, event: &str",
-            "TracePoint { category, event }",
-        ),
-        S::RawTracePoint => ("event: &str", "RawTracePoint(event)"),
-        S::KProbe => ("function: &str", "KProbe(function)"),
-        S::KRetProbe => ("function: &str", "KRetProbe(function)"),
-        S::FEntry => (
-            "function: &str, btf: &api::btf::Btf<'_>",
-            "FEntry(function, btf)",
-        ),
-        S::FExit => (
-            "function: &str, btf: &api::btf::Btf<'_>",
-            "FExit(function, btf)",
-        ),
-        S::BtfTracePoint => (
-            "event: &str, btf: &api::btf::Btf<'_>",
-            "BtfTracePoint(event, btf)",
-        ),
-        S::UProbe => ("site: &api::program::Probe<'_>", "UProbe(site)"),
-        S::URetProbe => ("site: &api::program::Probe<'_>", "URetProbe(site)"),
-        S::PerfEvent => ("sampling: api::program::Sampling", "PerfEvent(sampling)"),
-        S::Usdt => ("sites: &api::program::Usdt<'_>", ""),
-        S::SocketFilter => ("local: ::std::net::SocketAddr", ""),
-        S::Xdp => (
-            "index: ::core::num::NonZeroU32, mode: api::program::XdpMode",
-            "Xdp(index, mode)",
-        ),
-        S::TcxIngress => ("index: ::core::num::NonZeroU32", "TcxIngress(index)"),
-        S::TcxEgress => ("index: ::core::num::NonZeroU32", "TcxEgress(index)"),
-        S::CgroupIngress => (
-            "group: ::std::os::fd::BorrowedFd<'_>",
-            "CgroupIngress(group)",
-        ),
-        S::CgroupEgress => (
-            "group: ::std::os::fd::BorrowedFd<'_>",
-            "CgroupEgress(group)",
-        ),
-    };
-    let parameters = parameters.replace("api::", &format!("{rt}::"));
-    let (result, install) = match family {
-        S::Usdt => (
-            format!("::std::vec::Vec<{rt}::program::Link>"),
-            "sites".into(),
-        ),
-        S::SocketFilter => (
+    let shape = shape(family);
+    let same = |name: &'static str| (name, name.to_owned());
+    let link = format!("{rt}::program::Link");
+    let (result, install) = match shape.action {
+        Action::Hook(hook) => {
+            let values = shape.arguments.iter().map(|a| same(a.name));
+            let mut hook = render(hook, values.chain([same("btf")]));
+
+            // Parameters have the names of the fields.
+            for Argument { name, .. } in shape.arguments {
+                hook = hook.replace(&format!("{name}: {name}"), name);
+            }
+            (link, format!("{rt}::program::Hook::{hook}"))
+        }
+        Action::Usdt => (format!("::std::vec::Vec<{link}>"), "sites".into()),
+        Action::Socket => (
             "::std::net::UdpSocket".into(),
             format!("{rt}::program::UdpFilter(local)"),
         ),
-        _ => (
-            format!("{rt}::program::Link"),
-            format!("{rt}::program::Hook::{hook}"),
-        ),
+        Action::Load => {
+            return emit(
+                source,
+                format_args!(
+                    r"    /// Verify the {family:?} entry. No kernel link exists for it, so use the
+    /// program where it is needed.
+    pub fn load_{name}(object: &mut {rt}::loader::Object)
+        -> ::core::result::Result<&{rt}::program::ProgramFd, {rt}::program::ProgramError>
+    {{
+        let program = object.program_mut({raw:?})
+            .ok_or_else(|| {rt}::program::ProgramError::Missing({raw:?}.into()))?;
+        program.load()?;
+        program.fd()
+    }}
+"
+                ),
+            );
+        }
     };
+    let mut parameters = String::new();
+    for argument in shape.arguments {
+        let ty = argument.ty.replace("&'a ", "&").replace("'a", "'_");
+        emit(&mut parameters, format_args!(", {}: {ty}", argument.name))?;
+    }
+    if shape.btf() {
+        parameters.push_str(", btf: &api::btf::Btf<'_>");
+    }
+    let parameters = parameters.replace("api::", &format!("{rt}::"));
     emit(
         source,
         format_args!(
             r"    /// Verify and attach the {family:?} entry. Retain the returned handle.
-    pub fn install_{name}(object: &mut {rt}::loader::Object, {parameters})
+    pub fn install_{name}(object: &mut {rt}::loader::Object{parameters})
         -> ::core::result::Result<{result}, {rt}::program::ProgramError>
     {{
         {install}.install(object, {raw:?})

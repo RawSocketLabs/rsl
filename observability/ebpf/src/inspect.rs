@@ -10,7 +10,7 @@ use std::path::Path;
 use std::time::{Duration, Instant};
 
 use crate::program::{Link, ProgramFd, retry_busy};
-use crate::sys::{self, Buffer};
+use crate::sys::{self, Buffer, link};
 
 /// A program descriptor independent of the lifetime of its original loader
 /// or link. Holding this keeps the program loaded but does not attach it.
@@ -162,9 +162,9 @@ impl TracingProgram {
     /// # Errors
     ///
     /// Returns an attachment or pinning error. A failed pin releases the link.
-    pub fn reconnect(self, link: &Path, deadline: Instant) -> io::Result<()> {
-        let fd = retry_busy(deadline, || sys::trace(self.fd.as_fd(), None))?;
-        sys::pin(fd.as_fd(), link)
+    pub fn reconnect(self, path: &Path, deadline: Instant) -> io::Result<()> {
+        let attached = retry_busy(deadline, || link::trace(self.fd.as_fd(), None, 0))?;
+        sys::pin(attached.as_fd(), path)
     }
 }
 

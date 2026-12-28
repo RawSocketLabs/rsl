@@ -35,7 +35,8 @@ fn prepare(bytes: &[u8], owner: u64) -> Result<Prepared<'_>, Box<dyn std::error:
     values.set("OWNER", owner)?;
     let plan = Image::parse(bytes)?.bind(&values)?;
     let inventory = plan.inventory();
-    if inventory.programs.get("count") != Some(&ProgramSection::TracePoint) {
+    let count = inventory.programs.get("count");
+    if count.map(|entry| entry.section) != Some(ProgramSection::TracePoint) {
         return Err("missing count tracepoint".into());
     }
     let calls = inventory.maps.get("CALLS").ok_or("missing CALLS")?;

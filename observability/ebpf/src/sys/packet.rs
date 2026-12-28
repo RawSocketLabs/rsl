@@ -4,48 +4,29 @@
 use std::io;
 use std::mem::size_of_val;
 use std::net::{SocketAddr, UdpSocket};
-use std::num::NonZeroU32;
-use std::os::fd::{AsRawFd, BorrowedFd, FromRawFd, OwnedFd};
+use std::os::fd::{AsFd, AsRawFd, BorrowedFd, FromRawFd, OwnedFd};
 
 use super::{Buffer, invalid, length};
 use crate::program::PacketRun;
 
-pub(crate) fn interface(
-    program: BorrowedFd<'_>,
-    index: NonZeroU32,
-    hook: u32,
-    flags: u32,
-) -> io::Result<OwnedFd> {
-    let mut attr = Buffer([0; 16]);
-    attr.fd(0, program);
-    attr.put(4, index.get());
-    attr.put(8, hook);
-    attr.put(12, flags);
+/// What to pass as the context of a test run.
+#[derive(Clone, Copy, Eq, PartialEq)]
+pub(crate) enum Context {
+    /// The start of a `struct xdp_md`.
+    Xdp,
 
-    // SAFETY: BPF_LINK_CREATE takes a live program and a scalar ifindex.
-    // No relative targets or replacement flags. Success returns a link FD.
-    unsafe { attr.open(28) }
-}
+    /// The start of a `struct __sk_buff`.
+    Buffer,
 
-pub(crate) fn cgroup(
-    program: BorrowedFd<'_>,
-    group: BorrowedFd<'_>,
-    hook: u32,
-) -> io::Result<OwnedFd> {
-    let mut attr = Buffer([0; 16]);
-    attr.fd(0, program);
-    attr.fd(4, group);
-    attr.put(8, hook);
-
-    // SAFETY: BPF_LINK_CREATE borrows both descriptors and returns a link.
-    unsafe { attr.open(28) }
+    /// Nothing, because the kernel builds it from the packet.
+    None,
 }
 
 fn test_attributes(
     fd: BorrowedFd<'_>,
     frame: &[u8],
     out: &mut [u8],
-    context: &[u32; 6],
+    context: Option<&[u32; 6]>,
 ) -> io::Result<Buffer<56>> {
     if frame.len() < 14 || out.is_empty() {
         return Err(invalid("expected an Ethernet frame and nonempty output"));
@@ -58,11 +39,13 @@ fn test_attributes(
     attr.put64(24, out.as_mut_ptr() as u64);
     attr.put(32, 1);
 
-    // A nonzero context is mandatory here. Kernels predating bounded
-    // data_out copies (before Linux 5.0) reject the nonzero tail past
-    // duration. Never fall back to the old layout on EINVAL.
-    attr.put(40, 24);
-    attr.put64(48, context.as_ptr() as u64);
+    // Kernels before Linux 5.0 do not bound the copy to data_out. They
+    // reject the nonzero context, so never retry without it. The kinds
+    // without a context here are newer or need Linux 5.0 anyway.
+    if let Some(context) = context {
+        attr.put(40, 24);
+        attr.put64(48, context.as_ptr() as u64);
+    }
     Ok(attr)
 }
 
@@ -79,22 +62,57 @@ fn completed<'a>(attr: &Buffer<56>, out: &'a [u8]) -> io::Result<PacketRun<'a>> 
 
 pub(crate) fn run<'a>(
     fd: BorrowedFd<'_>,
-    xdp: bool,
+    kind: Context,
     frame: &[u8],
     out: &'a mut [u8],
 ) -> io::Result<PacketRun<'a>> {
     // Supply a zeroed skb prefix or a linear xdp_md with data_end set.
     let mut context = [0; 6];
-    if xdp {
+    if kind == Context::Xdp {
         context[1] = length(frame.len())?;
     }
-    let mut attr = test_attributes(fd, frame, out, &context)?;
+    let mut attr = test_attributes(fd, frame, out, (kind != Context::None).then_some(&context))?;
 
     // SAFETY: BPF_PROG_TEST_RUN reads the frame and context and writes
     // at most the supplied nonzero capacity on the required context ABI.
     // These regions are disjoint and live for the call. No live flags.
     unsafe { attr.call(10) }?;
     completed(&attr, out)
+}
+
+/// Run once on a context without a packet. The kernel copies changes back.
+pub(crate) fn run_context(fd: BorrowedFd<'_>, context: &mut [u8]) -> io::Result<u32> {
+    let mut attr = Buffer([0; 56]);
+    attr.fd(0, fd);
+    if !context.is_empty() {
+        attr.put(40, length(context.len())?);
+        attr.put64(48, context.as_mut_ptr() as u64);
+    }
+
+    // SAFETY: BPF_PROG_TEST_RUN reads the context and writes at most its
+    // stated size back to it. No other buffer is requested.
+    unsafe { attr.call(10) }?;
+    Ok(attr.word(4))
+}
+
+/// Set a socket option that takes a program descriptor.
+pub(crate) fn attach_socket(
+    program: BorrowedFd<'_>,
+    socket: BorrowedFd<'_>,
+    option: libc::c_int,
+) -> io::Result<()> {
+    let value = program.as_raw_fd();
+
+    // SAFETY: Both options read one int containing a live program FD.
+    status(unsafe {
+        libc::setsockopt(
+            socket.as_raw_fd(),
+            libc::SOL_SOCKET,
+            option,
+            (&raw const value).cast(),
+            length(size_of_val(&value))?,
+        )
+    })
 }
 
 fn status(code: libc::c_int) -> io::Result<()> {
@@ -126,18 +144,7 @@ pub(crate) fn udp(program: BorrowedFd<'_>, local: SocketAddr) -> io::Result<UdpS
         OwnedFd::from_raw_fd(raw)
     };
     let fd = socket.as_raw_fd();
-    let value = program.as_raw_fd();
-
-    // SAFETY: SO_ATTACH_BPF reads one int containing a live program FD.
-    status(unsafe {
-        libc::setsockopt(
-            fd,
-            libc::SOL_SOCKET,
-            libc::SO_ATTACH_BPF,
-            (&raw const value).cast(),
-            length(size_of_val(&value))?,
-        )
-    })?;
+    attach_socket(program, socket.as_fd(), libc::SO_ATTACH_BPF)?;
 
     match local {
         SocketAddr::V4(addr) => {
@@ -185,8 +192,6 @@ pub(crate) fn udp(program: BorrowedFd<'_>, local: SocketAddr) -> io::Result<UdpS
 
 #[cfg(test)]
 mod tests {
-    use std::os::fd::AsFd;
-
     use super::*;
 
     #[test]
@@ -195,9 +200,9 @@ mod tests {
         let input = [1; 64];
         let mut output = [2; 128];
         let context = [0; 6];
-        assert!(test_attributes(file.as_fd(), &input[..13], &mut output, &context).is_err());
-        assert!(test_attributes(file.as_fd(), &input, &mut [], &context).is_err());
-        let mut attr = test_attributes(file.as_fd(), &input, &mut output, &context).unwrap();
+        assert!(test_attributes(file.as_fd(), &input[..13], &mut output, None).is_err());
+        assert!(test_attributes(file.as_fd(), &input, &mut [], None).is_err());
+        let mut attr = test_attributes(file.as_fd(), &input, &mut output, Some(&context)).unwrap();
         assert_eq!(attr.word(8), 64);
         assert_eq!(attr.word(12), 128);
         assert_eq!(attr.wide(16), input.as_ptr() as u64);

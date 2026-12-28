@@ -195,7 +195,7 @@ pub(super) fn run() -> Result<()> {
     let bare = measure(iterations)?;
     let start = Instant::now();
     let entry = Hook::UProbe(&function).install(&mut app, "enter")?;
-    let exit = Hook::URetProbe(&function).install(&mut app, "leave")?;
+    let exit = Hook::UProbe(&function).install(&mut app, "leave")?;
     let links = event.install(&mut app, "phase")?;
     let install = start.elapsed().as_nanos();
     semaphore(1)?;

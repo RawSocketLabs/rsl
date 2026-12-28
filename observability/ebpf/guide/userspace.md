@@ -78,7 +78,7 @@ globals.set("OWNER", ThreadFilter::key(process, thread))?;
 let mut app = Image::parse(bytes)?.bind(&globals)?.load()?;
 
 let entry = Hook::UProbe(&target).install(&mut app, "enter")?;
-let exit = Hook::URetProbe(&target).install(&mut app, "leave")?;
+let exit = Hook::UProbe(&target).install(&mut app, "leave")?;
 workload();
 drop((entry, exit));
 # Ok(())

@@ -32,10 +32,10 @@ the availability of the other six.
 | Question | Program symbol | ELF section in the example | Explicit Rust hook |
 |---|---|---|---|
 | Did this thread enter `getpid`? | `event` | `tracepoint/syscalls/sys_enter_getpid` | `Hook::TracePoint { category: "syscalls", event: "sys_enter_getpid" }` |
-| Did this kernel function start? | `entry` | `fentry` | `Hook::FEntry(function, &btf)` |
-| Did it return? | `exit` | `fexit` | `Hook::FExit(function, &btf)` |
+| Did this kernel function start? | `entry` | `fentry` | `Hook::Function(function, &btf)` |
+| Did it return? | `exit` | `fexit` | `Hook::Function(function, &btf)` |
 | Can I probe function entry by name? | `probe` | `kprobe` | `Hook::KProbe(function)` |
-| Can I probe the return by name? | `returned` | `kretprobe` | `Hook::KRetProbe(function)` |
+| Can I probe the return by name? | `returned` | `kretprobe` | `Hook::KProbe(function)` |
 | Can I inspect the original tracepoint arguments? | `raw` | `raw_tp/sys_enter` | `Hook::RawTracePoint("sys_enter")` |
 | Can the verifier check these arguments against a kernel prototype? | `typed` | `tp_btf/sys_enter` | `Hook::BtfTracePoint("sys_enter", &btf)` |
 

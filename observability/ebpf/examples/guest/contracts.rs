@@ -72,10 +72,10 @@ pub(super) fn rust_hooks() -> Result<()> {
     writeln!(out, "counting getpid via {function} and syscall events")?;
     for (name, hook, slot) in [
         ("event", TRACE, 0),
-        ("entry", Hook::FEntry(function, &btf), 1),
-        ("exit", Hook::FExit(function, &btf), 2),
+        ("entry", Hook::Function(function, &btf), 1),
+        ("exit", Hook::Function(function, &btf), 2),
         ("probe", Hook::KProbe(function), 3),
-        ("returned", Hook::KRetProbe(function), 4),
+        ("returned", Hook::KProbe(function), 4),
         ("raw", Hook::RawTracePoint("sys_enter"), 5),
         ("typed", Hook::BtfTracePoint("sys_enter", &btf), 6),
     ] {
@@ -496,10 +496,10 @@ fn hooks(plan: &Prepared<'_>, types: &Btf<'_>, function: &str) -> Result<()> {
     let mut object = plan.load()?;
     let values: Array<8> = take(&mut object, "VALUES")?;
     for (name, hook, index) in [
-        ("at_entry", Hook::FEntry(function, types), 3),
-        ("at_exit", Hook::FExit(function, types), 4),
+        ("at_entry", Hook::Function(function, types), 3),
+        ("at_exit", Hook::Function(function, types), 4),
         ("at_probe", Hook::KProbe(function), 5),
-        ("at_return", Hook::KRetProbe(function), 6),
+        ("at_return", Hook::KProbe(function), 6),
         ("at_raw", Hook::RawTracePoint("sys_enter"), 7),
         ("at_typed", Hook::BtfTracePoint("sys_enter", types), 8),
     ] {
@@ -523,7 +523,7 @@ fn recover_probe(plan: &Prepared<'_>, function: &str) -> Result<()> {
     let path = Path::new("/sys/fs/bpf/probe");
     let link = Path::new("/sys/fs/bpf/return_link");
     let program = app.program_mut("at_return").unwrap();
-    Hook::KRetProbe(function).load(program)?;
+    Hook::KProbe(function).load(program)?;
     let fd = program.fd()?;
     let id = Observer::new(fd)?.stats()?.id;
     fd.pin(path)?;
@@ -550,7 +550,7 @@ fn recover_tracing(plan: &Prepared<'_>, btf: &Btf<'_>, function: &str) -> Result
     let values: Array<8> = take(&mut app, "VALUES")?;
     let path = Path::new("/sys/fs/bpf/tracing");
     let link = Path::new("/sys/fs/bpf/tracing_link");
-    let installed = Hook::FEntry(function, btf).install(&mut app, "at_entry")?;
+    let installed = Hook::Function(function, btf).install(&mut app, "at_entry")?;
     let program = app.program("at_entry").unwrap().fd()?;
     let id = installed.program_id()?;
     program.pin(path)?;

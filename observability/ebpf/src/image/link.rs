@@ -10,14 +10,14 @@ use object::{Object, ObjectSection, ObjectSymbol, SectionIndex, SectionKind, Sym
 
 use super::declarations::{Address, Parts};
 use super::relocate::{CoreRelocation, Patched, Patches};
-use super::{Elf, Error, ProgramSection};
+use super::{Elf, Entry, Error};
 
 /// One entry followed by its reachable functions, each present once.
 /// Map descriptor immediates remain zero until the loader owns the maps.
 #[derive(Clone, Debug)]
 pub struct Program {
-    /// Expected hook family.
-    pub section: ProgramSection,
+    /// Kind of program and its declared properties.
+    pub entry: Entry,
 
     /// Native-order instructions.
     bytes: Vec<u8>,
@@ -282,7 +282,7 @@ pub(super) fn link(
     let mut remaining = 32usize << 20;
     for (&name, &entry) in &parts.entries {
         let mut program = Program {
-            section: parts.inventory.programs[name],
+            entry: parts.inventory.programs[name],
             bytes: Vec::new(),
             maps: Vec::new(),
             functions: Vec::new(),

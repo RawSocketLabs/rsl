@@ -147,18 +147,16 @@ fn run_frames(plan: &Prepared<'_>) -> Result<()> {
         ("group_out", 6, 1),
     ] {
         let program = object.program_mut(name).ok_or("missing packet program")?;
-        assert!(matches!(
-            program.test_run(&frame, &mut output),
-            Err(ProgramError::Unloaded)
-        ));
-        program.load_packet()?;
-        assert!(matches!(program.load_packet(), Err(ProgramError::Loaded)));
-        assert!(program.test_run(&frame[..13], &mut output).is_err());
-        assert!(program.test_run(&frame, &mut []).is_err());
+        assert!(matches!(program.fd(), Err(ProgramError::Unloaded)));
+        program.load()?;
+        assert!(matches!(program.load(), Err(ProgramError::Loaded)));
+        assert!(program.fd()?.test_run(&frame[..13], &mut output).is_err());
+        assert!(program.fd()?.test_run(&frame, &mut []).is_err());
         let initial = counter(&counts, slot)
             .map_err(|e| format!("reading initial {name} per-CPU counter: {e}"))?;
         assert_eq!(initial, 0);
         let run = program
+            .fd()?
             .test_run(&frame, &mut output)
             .map_err(|e| format!("test run {name}: {e}"))?;
         assert_eq!(run.return_value, decision, "{name}");
@@ -174,7 +172,7 @@ fn run_frames(plan: &Prepared<'_>) -> Result<()> {
         if name == "device" {
             // An undersized buffer fails after the program ran. An
             // automatic retry would double-count this synthetic packet.
-            let Err(ProgramError::Io(error)) = program.test_run(&frame, &mut [0; 8]) else {
+            let Err(ProgramError::Io(error)) = program.fd()?.test_run(&frame, &mut [0; 8]) else {
                 return Err("expected short packet output error".into());
             };
             assert_eq!(error.raw_os_error(), Some(libc::ENOSPC));
@@ -208,11 +206,11 @@ fn cpu_samples(plan: &Prepared<'_>, timed: bool) -> Result<()> {
     let counts: PerCpuCounters = take(&mut object, "PACKETS")?;
     assert_eq!(counts.cpus(), [0, 1]);
     let program = object.program_mut("device").ok_or("missing XDP program")?;
-    program.load_packet()?;
+    program.load()?;
     let frame = synthetic();
     for cpu in [0, 1, 1] {
         pin_thread(cpu)?;
-        program.test_run(&frame, &mut [0; 128])?;
+        program.fd()?.test_run(&frame, &mut [0; 128])?;
     }
     pin_thread(0)?;
     let mut values = [0; 2];
@@ -325,7 +323,7 @@ fn links(plan: &Prepared<'_>, index: NonZeroU32, group: &File) -> Result<()> {
         Err(ProgramError::Mismatch)
     ));
     assert!(
-        Hook::TcxIngress(NonZeroU32::MAX)
+        Hook::Tcx(NonZeroU32::MAX)
             .install(&mut object, "incoming")
             .is_err()
     );
@@ -360,11 +358,11 @@ fn attach(object: &mut Object, index: NonZeroU32, group: &File) -> Result<Vec<Li
     let mut links = Vec::new();
     for (hook, name) in [
         (Hook::Xdp(index, XdpMode::Generic), "device"),
-        (Hook::TcxIngress(index), "incoming"),
-        (Hook::TcxIngress(index), "downstream"),
-        (Hook::TcxEgress(index), "outgoing"),
-        (Hook::CgroupIngress(group.as_fd()), "group_in"),
-        (Hook::CgroupEgress(group.as_fd()), "group_out"),
+        (Hook::Tcx(index), "incoming"),
+        (Hook::Tcx(index), "downstream"),
+        (Hook::Tcx(index), "outgoing"),
+        (Hook::Cgroup(group.as_fd()), "group_in"),
+        (Hook::Cgroup(group.as_fd()), "group_out"),
     ] {
         let link = hook
             .install(object, name)

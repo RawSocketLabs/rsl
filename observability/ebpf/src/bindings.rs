@@ -27,6 +27,7 @@ use crate::btf;
 use crate::image::{self, Image, MapSection};
 
 mod fields;
+mod hooks;
 mod object;
 mod observer;
 
@@ -167,6 +168,7 @@ impl Generator {
     /// Map accessors check the map ABI before taking ownership. Only
     /// explicit maps get accessors. Internal data maps remain in the object.
     /// Each program installer takes its own family's target parameters.
+    /// A kind without a kernel link gets a `load_` function instead.
     ///
     /// Names become lowercase ASCII with punctuation runs replaced by
     /// underscores. The fixed `set_`, `take_` and `install_` prefixes keep
@@ -214,7 +216,7 @@ impl Generator {
         let mut names = Names::default();
         for (raw, &family) in &inventory.programs {
             let name = names.insert(raw)?;
-            object::program(&mut source, &self.runtime, &name, raw, family)?;
+            object::program(&mut source, &self.runtime, &name, raw, family.section)?;
         }
         emit(&mut source, format_args!("}}\n"))?;
         Ok(source)

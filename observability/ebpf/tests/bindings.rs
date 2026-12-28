@@ -113,18 +113,38 @@ fn each_family_is_verified_and_attached_with_its_own_hook() {
         ),
         ("raw_tp/f", "RawTracePoint(\"f\")"),
         ("tp_btf/f", "BtfTracePoint(\"f\", targets.btf)"),
-        ("fentry/f", "FEntry(\"f\", targets.btf)"),
-        ("fexit/f", "FExit(\"f\", targets.btf)"),
+        ("fentry/f", "Function(\"f\", targets.btf)"),
+        ("fexit/f", "Function(\"f\", targets.btf)"),
         ("kprobe/f", "KProbe(\"f\")"),
-        ("kretprobe/f", "KRetProbe(\"f\")"),
+        ("kretprobe/f", "KProbe(\"f\")"),
         ("uprobe", "UProbe(targets.run)"),
-        ("uretprobe", "URetProbe(targets.run)"),
+        ("uretprobe", "UProbe(targets.run)"),
         ("perf_event", "PerfEvent(targets.run)"),
         ("xdp", "Xdp(targets.run.0, targets.run.1)"),
-        ("tcx/ingress", "TcxIngress(targets.run)"),
-        ("tcx/egress", "TcxEgress(targets.run)"),
-        ("cgroup_skb/ingress", "CgroupIngress(targets.run)"),
-        ("cgroup_skb/egress", "CgroupEgress(targets.run)"),
+        ("tcx/ingress", "Tcx(targets.run)"),
+        ("tcx/egress", "Tcx(targets.run)"),
+        ("cgroup_skb/ingress", "Cgroup(targets.run)"),
+        ("cgroup_skb/egress", "Cgroup(targets.run)"),
+        ("fmod_ret.s/f", "Function(\"f\", targets.btf)"),
+        ("kprobe.multi/f", "KProbes(&[\"f\"])"),
+        ("kprobe.multi", "KProbes(targets.run)"),
+        ("fentry.multi/f", "Functions(&[\"f\"], targets.btf)"),
+        ("lsm.s/f", "Lsm(\"f\", targets.btf)"),
+        ("lsm_cgroup/f", "LsmCgroup(\"f\", targets.btf, targets.run)"),
+        ("iter/task", "Iterator(\"task\", targets.btf)"),
+        (
+            "freplace/f",
+            "BpfFunction { function: \"f\", program: targets.run }",
+        ),
+        (
+            "freplace",
+            "BpfFunction { function: targets.run.0, program: targets.run.1 }",
+        ),
+        ("netkit/peer", "Netkit(targets.run)"),
+        ("cgroup/bind4", "Cgroup(targets.run)"),
+        ("sk_lookup", "Namespace(targets.run)"),
+        ("sk_msg", "SocketMap(targets.run)"),
+        ("netfilter", "Netfilter(targets.run)"),
     ] {
         let code = observe(section, &["run"]).unwrap();
         let hook = format!("::rsl_ebpf::program::Hook::{hook}");
@@ -145,8 +165,21 @@ fn each_family_is_verified_and_attached_with_its_own_hook() {
     assert!(code.contains("Hook::Usdt(&targets.run.sites()[0]).load(object.program_mut(\"run\")"));
     assert!(code.contains("run: targets.run.attach(object.program(\"run\")"));
     let code = observe("socket", &["run"]).unwrap();
-    assert!(code.contains(".load_packet()?;"));
+    assert!(code.contains(".load()?;"));
     assert!(code.contains("UdpFilter(targets.run).attach(object.program(\"run\")"));
+}
+
+#[test]
+fn a_program_without_a_link_is_verified_and_handed_over() {
+    for section in ["syscall", "xdp/devmap", "sk_reuseport", "tc", "lirc_mode2"] {
+        let code = observe(section, &["run"]).unwrap();
+        assert!(code.contains("pub run: ::rsl_ebpf::program::ProgramFd,"));
+        assert!(code.contains(".fd()?.try_clone()?,"), "{section}");
+        assert!(!code.contains("Targets"), "{section}");
+        let bytes = programs(section, &["run"]);
+        let single = Generator::default().object(&Image::parse(&bytes).unwrap());
+        assert!(single.unwrap().contains("fn load_run("), "{section}");
+    }
 }
 
 #[test]
@@ -173,7 +206,7 @@ fn only_a_complete_kernel_target_in_the_section_is_used() {
 
     // The target is known but its type information belongs to the host.
     let code = observe("fentry/do_nanosleep", &["run"]).unwrap();
-    assert!(code.contains("FEntry(\"do_nanosleep\", targets.btf)"));
+    assert!(code.contains("Function(\"do_nanosleep\", targets.btf)"));
     assert!(!code.contains("pub run: &'a str"));
     assert!(matches!(
         observe("fentry/x", &["btf"]),

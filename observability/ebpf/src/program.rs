@@ -1,25 +1,34 @@
 //! Program verification and attachment ownership. Stage tail-call targets
 //! with [`Hook::load`], or verify and attach together with [`Hook::install`].
 
-use std::ffi::CString;
+use std::fs::File;
 use std::io;
-use std::num::NonZeroU32;
 use std::os::fd::{AsFd, AsRawFd, BorrowedFd, OwnedFd};
 use std::path::Path;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use crate::btf::Btf;
-use crate::image::{self, ProgramSection};
+use crate::image::{self, Entry, Place, ProgramSection};
 use crate::loader::{Object, Resources};
-use crate::sys;
+use crate::sys::{self, link};
+use crate::uapi::{LinkType, ProgramType};
 
+mod device;
+pub use device::InfraredLink;
+mod hook;
+pub use hook::Hook;
+use hook::component;
+pub(crate) use hook::{Origin, Target};
+mod netfilter;
+pub use netfilter::{Netfilter, Protocol, Stage};
+mod options;
+pub use options::{Anchor, AttachOptions, CgroupOrder, Position, Walk};
 mod packet;
 pub use packet::{PacketRun, UdpFilter, XdpMode};
 mod sampling;
-pub use sampling::{Counter, SampleMode, Sampling};
+pub use sampling::{Counter, SampleMode, SampleScope, Sampling};
 mod userspace;
-pub use userspace::{Probe, ProbeFile, Usdt};
+pub use userspace::{Probe, ProbeFile, ProbeScope, Usdt};
 
 /// Kernel refusal with bounded diagnostics. Verifier output can contain
 /// program details. Apply application logging policy before forwarding it.
@@ -44,6 +53,14 @@ pub enum ProgramError {
     /// An incompatible section, hook or BTF target.
     #[error("hook does not match program section or verified target")]
     Mismatch,
+
+    /// The program needs a kernel type, which only a hook can supply.
+    #[error("this kind of program can only be loaded with a hook")]
+    Target,
+
+    /// An attachment option that this target does not have.
+    #[error("the target does not take this option: {0}")]
+    Choice(&'static str),
 
     /// Loading twice would replace a live descriptor.
     #[error("program is already loaded")]
@@ -91,6 +108,34 @@ impl ProgramFd {
     pub fn pin(&self, path: impl AsRef<Path>) -> io::Result<()> {
         sys::pin(self.as_fd(), path.as_ref())
     }
+
+    /// Acquire a pinned program.
+    ///
+    /// # Errors
+    ///
+    /// Rejects missing pins and descriptors of other objects.
+    pub fn open(path: impl AsRef<Path>) -> io::Result<Self> {
+        sys::pinned(path.as_ref(), "prog_type:").map(Self)
+    }
+
+    /// Kind of program, or `None` for one newer than this crate.
+    ///
+    /// # Errors
+    ///
+    /// Returns kernel or short-information errors.
+    pub fn kind(&self) -> io::Result<Option<ProgramType>> {
+        let (info, _) = sys::info::<8>(self.as_fd(), 8)?;
+        Ok(ProgramType::from_number(info.word(0)))
+    }
+
+    /// Another handle to the same program, which can outlive this one.
+    ///
+    /// # Errors
+    ///
+    /// Returns the OS error if the descriptor cannot be duplicated.
+    pub fn try_clone(&self) -> io::Result<Self> {
+        self.0.try_clone().map(Self)
+    }
 }
 
 /// A named linked entry and its optional verified instance.
@@ -105,7 +150,7 @@ pub struct Program {
     resources: Arc<Resources>,
 
     /// Live program and exact verification attributes.
-    loaded: Option<(ProgramFd, [u32; 3])>,
+    loaded: Option<(ProgramFd, Target)>,
 }
 
 impl Program {
@@ -121,7 +166,39 @@ impl Program {
     /// Program family declared in the object.
     #[must_use]
     pub fn section(&self) -> ProgramSection {
-        self.code.section
+        self.code.entry.section
+    }
+
+    /// Program family and the flags declared with it.
+    #[must_use]
+    pub fn entry(&self) -> Entry {
+        self.code.entry
+    }
+
+    /// Verify a program that needs no kernel type. This is all that a
+    /// program without a link needs, for example one that another program
+    /// calls or that [`ProgramFd::test_run`] runs.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`ProgramError::Target`] for a kind that names a kernel
+    /// type, which [`Hook::load`] supplies. Rejects double loads and
+    /// reports verifier refusals.
+    pub fn load(&mut self) -> Result<(), ProgramError> {
+        let typed = matches!(
+            self.section().place(),
+            Place::Function
+                | Place::TypedTracePoint
+                | Place::SecurityHook
+                | Place::CgroupSecurityHook
+                | Place::Iterator
+                | Place::Extension
+                | Place::Callback
+        );
+        if typed {
+            return Err(ProgramError::Target);
+        }
+        self.verify(Target::new(self.entry()))
     }
 
     /// Borrow the verified program.
@@ -141,7 +218,7 @@ impl Program {
         self.loaded = None;
     }
 
-    fn verify(&mut self, target: [u32; 3]) -> Result<(), ProgramError> {
+    fn verify(&mut self, target: Target) -> Result<(), ProgramError> {
         if self.loaded.is_some() {
             return Err(ProgramError::Loaded);
         }
@@ -207,214 +284,54 @@ impl Link {
     pub fn program_id(&self) -> io::Result<u32> {
         Ok(sys::info::<16>(self.as_fd(), 12)?.0.word(8))
     }
-}
 
-/// Where a program runs. BTF-based variants borrow the kernel's type
-/// information. Multiple hooks can share a single parsed index.
-#[derive(Clone, Copy)]
-#[non_exhaustive]
-pub enum Hook<'a> {
-    /// Kernel function entry.
-    FEntry(&'a str, &'a Btf<'a>),
-
-    /// Kernel function return.
-    FExit(&'a str, &'a Btf<'a>),
-
-    /// Typed kernel tracepoint, without the `btf_trace_` prefix.
-    BtfTracePoint(&'a str, &'a Btf<'a>),
-
-    /// A tracefs event.
-    TracePoint {
-        /// Tracefs category.
-        category: &'a str,
-
-        /// Event within the category.
-        event: &'a str,
-    },
-
-    /// Untyped kernel tracepoint.
-    RawTracePoint(&'a str),
-
-    /// Entry probe at the start of a kernel function.
-    KProbe(&'a str),
-
-    /// Return probe at a kernel function.
-    KRetProbe(&'a str),
-
-    /// Function entry in this application. Sibling threads can also
-    /// trigger it. See [`crate::producer::ThreadFilter`].
-    UProbe(&'a Probe<'a>),
-
-    /// Function return in this application, with the same scope as [`Self::UProbe`].
-    URetProbe(&'a Probe<'a>),
-
-    /// One static event location. Use [`Usdt::install`] for all its sites.
-    Usdt(&'a Probe<'a>),
-
-    /// Sample a performance counter on the calling thread across CPUs.
-    PerfEvent(Sampling),
-
-    /// Receive packets on an interface in the current network namespace.
-    /// The link never replaces another attached XDP program.
-    Xdp(NonZeroU32, XdpMode),
-
-    /// Append to the interface's TCX ingress chain.
-    TcxIngress(NonZeroU32),
-
-    /// Append to the interface's TCX egress chain.
-    TcxEgress(NonZeroU32),
-
-    /// Incoming packets for sockets in a cgroup v2 subtree. Supply the
-    /// descriptor of the open cgroup directory.
-    CgroupIngress(BorrowedFd<'a>),
-
-    /// Outgoing packets for sockets in a cgroup v2 subtree.
-    CgroupEgress(BorrowedFd<'a>),
-}
-
-fn component(name: &str) -> io::Result<()> {
-    if name.is_empty()
-        || matches!(name, "." | "..")
-        || name.len() > 255
-        || name.contains(['/', '\0'])
-    {
-        return Err(sys::invalid("invalid tracing target name"));
-    }
-    Ok(())
-}
-
-fn number(path: impl AsRef<Path>) -> io::Result<u32> {
-    std::fs::read_to_string(path)?
-        .trim()
-        .parse()
-        .map_err(|_| sys::invalid("invalid event ID"))
-}
-
-fn trace_id(category: &str, event: &str) -> io::Result<u32> {
-    component(category)?;
-    component(event)?;
-    let path = |root: &str| {
-        Path::new(root)
-            .join("events")
-            .join(category)
-            .join(event)
-            .join("id")
-    };
-    match number(path("/sys/kernel/tracing")) {
-        Err(e) if e.kind() == io::ErrorKind::NotFound => number(path("/sys/kernel/debug/tracing")),
-        result => result,
-    }
-}
-
-impl Hook<'_> {
-    fn target(self, section: ProgramSection) -> Result<[u32; 3], ProgramError> {
-        use ProgramSection as S;
-        Ok(match (self, section) {
-            (Self::FEntry(name, btf), S::FEntry) => [26, 24, btf.function_id(name)?],
-            (Self::FExit(name, btf), S::FExit) => [26, 25, btf.function_id(name)?],
-            (Self::BtfTracePoint(name, btf), S::BtfTracePoint) => {
-                component(name)?;
-                [26, 23, btf.typedef_id(&format!("btf_trace_{name}"))?]
-            }
-            (Self::TracePoint { category, event }, S::TracePoint) => {
-                component(category)?;
-                component(event)?;
-                [5, 0, 0]
-            }
-            (Self::RawTracePoint(name), S::RawTracePoint) => {
-                component(name)?;
-                [17, 0, 0]
-            }
-            (Self::KProbe(name), S::KProbe) | (Self::KRetProbe(name), S::KRetProbe) => {
-                component(name)?;
-                [2, 0, 0]
-            }
-            (Self::UProbe(site), S::UProbe) | (Self::URetProbe(site), S::URetProbe)
-                if site.note().is_none() =>
-            {
-                [2, 0, 0]
-            }
-            (Self::Usdt(site), S::Usdt) if site.note().is_some() => {
-                site.check()?;
-                [2, 0, 0]
-            }
-            (Self::PerfEvent(_), S::PerfEvent) => [7, 0, 0],
-            (Self::Xdp(..), S::Xdp)
-            | (Self::TcxIngress(_), S::TcxIngress)
-            | (Self::TcxEgress(_), S::TcxEgress)
-            | (Self::CgroupIngress(_), S::CgroupIngress)
-            | (Self::CgroupEgress(_), S::CgroupEgress) => packet::target(section)?,
-            _ => return Err(ProgramError::Mismatch),
-        })
-    }
-
-    /// Verify an entry without attaching it. The descriptor can be used
-    /// immediately in a [`crate::loader::ProgramTable`].
+    /// Kind of attachment, or `None` for one newer than this crate.
     ///
     /// # Errors
     ///
-    /// Rejects a mismatched hook, a loaded program, or a failed verification.
-    pub fn load(self, program: &mut Program) -> Result<(), ProgramError> {
-        program.verify(self.target(program.section())?)
+    /// Returns kernel or short-information errors.
+    pub fn kind(&self) -> io::Result<Option<LinkType>> {
+        let (info, _) = sys::info::<16>(self.as_fd(), 12)?;
+        Ok(LinkType::from_number(info.word(0)))
     }
 
-    /// Attach a previously verified entry. BTF identities must agree.
+    /// Run another verified program in place of the present one, without
+    /// a gap. The kernel offers this for XDP, TCX, netkit, cgroup, network
+    /// namespace, socket map, iterator and structure links.
     ///
     /// # Errors
     ///
-    /// Rejects unloaded programs, incompatible hooks and kernel failures.
-    pub fn attach(self, program: &Program) -> Result<Link, ProgramError> {
-        let (fd, target) = program.loaded.as_ref().ok_or(ProgramError::Unloaded)?;
-        if *target != self.target(program.section())? {
-            return Err(ProgramError::Mismatch);
-        }
-        self.attach_fd(fd)
+    /// Rejects an unloaded program. The kernel refuses another kind of
+    /// program or a link without replacement.
+    pub fn update(&self, program: &Program) -> Result<(), ProgramError> {
+        let program = program.fd()?;
+        Ok(link::update(self.as_fd(), program.as_fd())?)
     }
 
-    /// Verify and attach by ELF name. On attachment failure the newly
-    /// verified instance is released. Existing instances remain untouched.
+    /// Detach now, although a pin or another descriptor remains. The
+    /// kernel offers this for the links that end when their target goes.
     ///
     /// # Errors
     ///
-    /// Reports a missing symbol, verification error or attachment failure.
-    pub fn install(self, object: &mut Object, name: &str) -> Result<Link, ProgramError> {
-        let program = object
-            .program_mut(name)
-            .ok_or_else(|| ProgramError::Missing(name.into()))?;
-        self.load(program)?;
-        let link = self.attach_fd(program.fd()?);
-        if link.is_err() {
-            program.loaded = None;
-        }
-        link
+    /// Returns the kernel error, `EOPNOTSUPP` for other links.
+    pub fn detach(&self) -> io::Result<()> {
+        link::detach(self.as_fd())
     }
 
-    fn attach_fd(self, program: &ProgramFd) -> Result<Link, ProgramError> {
-        let fd = program.as_fd();
-        let symbol =
-            |name: &str| CString::new(name).map_err(|_| sys::invalid("NUL in target name"));
-        let link = match self {
-            Self::Xdp(index, mode) => sys::packet::interface(fd, index, packet::XDP, mode.flags())?,
-            Self::TcxIngress(index) => sys::packet::interface(fd, index, packet::TCX_INGRESS, 0)?,
-            Self::TcxEgress(index) => sys::packet::interface(fd, index, packet::TCX_EGRESS, 0)?,
-            Self::CgroupIngress(group) => sys::packet::cgroup(fd, group, packet::CGROUP_INGRESS)?,
-            Self::CgroupEgress(group) => sys::packet::cgroup(fd, group, packet::CGROUP_EGRESS)?,
-            Self::PerfEvent(sampling) => sys::perf(fd, &sys::Event::Sample(sampling))?,
-            Self::FEntry(..) | Self::FExit(..) | Self::BtfTracePoint(..) => sys::trace(fd, None)?,
-            Self::RawTracePoint(name) => sys::trace(fd, Some(&symbol(name)?))?,
-            Self::TracePoint { category, event } => {
-                sys::perf(fd, &sys::Event::Tracepoint(trace_id(category, event)?))?
-            }
-            Self::KProbe(name) | Self::KRetProbe(name) => {
-                let pmu = number("/sys/bus/event_source/devices/kprobe/type")?;
-                let ret = matches!(self, Self::KRetProbe(_));
-                sys::perf(fd, &sys::Event::Kernel(pmu, ret, &symbol(name)?))?
-            }
-            Self::UProbe(site) | Self::URetProbe(site) | Self::Usdt(site) => {
-                site.attach(fd, matches!(self, Self::URetProbe(_)))?
-            }
-        };
-        Ok(Link(link))
+    /// Start a walk of an iterator. Each file runs the program over all
+    /// objects once, while it is read. The file holds what the program wrote.
+    ///
+    /// ```no_run
+    /// # fn tasks(link: &rsl_ebpf::program::Link) -> std::io::Result<String> {
+    /// std::io::read_to_string(link.read()?)
+    /// # }
+    /// ```
+    ///
+    /// # Errors
+    ///
+    /// The kernel refuses links other than [`Hook::Iterator`] made.
+    pub fn read(&self) -> io::Result<File> {
+        Ok(link::iterate(self.as_fd())?.into())
     }
 }
 
@@ -471,12 +388,9 @@ impl PinnedProbe {
     /// Rejects invalid names and kernel attachment failures.
     pub fn attach(&self, function: &str) -> Result<Link, ProgramError> {
         component(function)?;
-        let hook = if self.direction == ProgramSection::KRetProbe {
-            Hook::KRetProbe(function)
-        } else {
-            Hook::KProbe(function)
-        };
-        hook.attach_fd(&self.fd)
+        let target = Target::new(self.direction.into());
+        let options = AttachOptions::new();
+        Hook::KProbe(function).attach_fd(&self.fd, target, self.direction, &options)
     }
 }
 
@@ -487,8 +401,9 @@ impl PinnedProbe {
 /// Rejects other kinds and returns attachment errors.
 pub fn attach_probe(program: &Program, function: &str) -> Result<Link, ProgramError> {
     match program.section() {
-        ProgramSection::KProbe => Hook::KProbe(function).attach(program),
-        ProgramSection::KRetProbe => Hook::KRetProbe(function).attach(program),
+        ProgramSection::KProbe | ProgramSection::KRetProbe => {
+            Hook::KProbe(function).attach(program)
+        }
         _ => Err(ProgramError::Mismatch),
     }
 }
@@ -501,10 +416,12 @@ pub fn attach_probe(program: &Program, function: &str) -> Result<Link, ProgramEr
 /// Rejects unloaded or non-tracing programs and returns attachment errors.
 pub fn attach_tracing(program: &Program, deadline: Instant) -> Result<Link, ProgramError> {
     let (fd, target) = program.loaded.as_ref().ok_or(ProgramError::Unloaded)?;
-    if target[0] != 26 {
+    if target.kind != ProgramType::Tracing {
         return Err(ProgramError::Mismatch);
     }
-    Ok(Link(retry_busy(deadline, || sys::trace(fd.as_fd(), None))?))
+    Ok(Link(retry_busy(deadline, || {
+        link::trace(fd.as_fd(), None, 0)
+    })?))
 }
 
 /// Release this program's verification handle. Links, pins, tail-call
@@ -560,18 +477,5 @@ mod tests {
                 kind
             );
         }
-    }
-
-    #[test]
-    fn names_are_components_and_probes_preserve_direction() {
-        for name in ["", ".", "..", "../id", "sched/foo", "a\0b"] {
-            assert!(component(name).is_err());
-        }
-        let hook = Hook::KProbe("function");
-        assert!(matches!(
-            hook.target(ProgramSection::KRetProbe),
-            Err(ProgramError::Mismatch)
-        ));
-        assert_eq!(hook.target(ProgramSection::KProbe).unwrap(), [2, 0, 0]);
     }
 }

@@ -9,7 +9,9 @@ use object::elf;
 use object::read::elf::{FileHeader, SectionHeader};
 use object::{Object, ObjectSection, ObjectSymbol, SectionIndex, SectionKind, SymbolKind};
 
-use super::{Elf, Error, Inventory, Layout, Map, MapSection, ProgramSection};
+#[cfg(feature = "bindings")]
+use super::Place;
+use super::{Elf, Entry, Error, Inventory, Layout, Map, MapSection};
 
 /// Section index and byte offset within that section.
 pub(super) type Address = (usize, u32);
@@ -92,32 +94,8 @@ pub(super) fn limits(elf: &Elf<'_>) -> Result<(), Error> {
     Ok(())
 }
 
-fn family(section: &str) -> Result<ProgramSection, Error> {
-    // Packet suffixes change the program ABI or attachment direction.
-    // In particular, devmap, cpumap and fragment-aware XDP are distinct.
-    match section {
-        "socket" => return Ok(ProgramSection::SocketFilter),
-        "xdp" => return Ok(ProgramSection::Xdp),
-        "tcx/ingress" => return Ok(ProgramSection::TcxIngress),
-        "tcx/egress" => return Ok(ProgramSection::TcxEgress),
-        "cgroup_skb/ingress" => return Ok(ProgramSection::CgroupIngress),
-        "cgroup_skb/egress" => return Ok(ProgramSection::CgroupEgress),
-        _ => {}
-    }
-    Ok(match section.split('/').next() {
-        Some("fentry") => ProgramSection::FEntry,
-        Some("fexit") => ProgramSection::FExit,
-        Some("tp_btf") => ProgramSection::BtfTracePoint,
-        Some("tracepoint" | "tp") => ProgramSection::TracePoint,
-        Some("raw_tracepoint" | "raw_tp") => ProgramSection::RawTracePoint,
-        Some("kprobe") => ProgramSection::KProbe,
-        Some("kretprobe") => ProgramSection::KRetProbe,
-        Some("uprobe") => ProgramSection::UProbe,
-        Some("uretprobe") => ProgramSection::URetProbe,
-        Some("usdt") => ProgramSection::Usdt,
-        Some("perf_event") => ProgramSection::PerfEvent,
-        _ => return Err(Error::Unsupported(format!("program section {section}"))),
-    })
+fn family(section: &str) -> Result<Entry, Error> {
+    Entry::parse(section).ok_or_else(|| Error::Unsupported(format!("program section {section}")))
 }
 
 /// Kernel target named by a section such as `kprobe/do_nanosleep`. Only
@@ -125,20 +103,26 @@ fn family(section: &str) -> Result<ProgramSection, Error> {
 /// another libbpf extension yields `None`, so the host has to choose.
 #[cfg(feature = "bindings")]
 pub(super) fn target(section: &str) -> Option<&str> {
-    use ProgramSection as S;
     let name = |s: &str| {
         !s.is_empty()
             && s.bytes()
                 .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'.' | b'-'))
     };
     let (_, target) = section.split_once('/')?;
-    let valid = match family(section).ok()? {
-        S::TracePoint => target
+    let valid = match family(section).ok()?.section.place() {
+        Place::TracePoint => target
             .split_once('/')
             .is_some_and(|(category, event)| name(category) && name(event)),
-        S::RawTracePoint | S::BtfTracePoint | S::FEntry | S::FExit | S::KProbe | S::KRetProbe => {
-            name(target)
-        }
+        Place::RawTracePoint
+        | Place::TypedTracePoint
+        | Place::Function
+        | Place::SecurityHook
+        | Place::CgroupSecurityHook
+        | Place::Iterator
+        | Place::Functions
+        | Place::Extension
+        | Place::KernelProbes
+        | Place::KernelProbe => name(target),
         _ => false,
     };
     valid.then_some(target)
@@ -373,7 +357,7 @@ pub(super) fn read<'a>(elf: &Elf<'a>, btf: Option<&Btf<'_>>) -> Result<Parts<'a>
 fn read_symbols<'a>(
     elf: &Elf<'a>,
     parts: &mut Parts<'a>,
-    code: &BTreeMap<usize, Option<ProgramSection>>,
+    code: &BTreeMap<usize, Option<Entry>>,
     mut typed: BTreeMap<String, (Map, u32)>,
 ) -> Result<(), Error> {
     let mut extents = BTreeMap::new();

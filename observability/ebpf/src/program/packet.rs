@@ -3,30 +3,12 @@
 //! use the ordinary kernel link API.
 
 use std::net::{SocketAddr, UdpSocket};
-use std::os::fd::AsFd;
+use std::num::NonZeroU32;
+use std::os::fd::{AsFd, BorrowedFd};
 
-use super::{Object, Program, ProgramError, ProgramSection, sys};
-
-// Linux enum bpf_attach_type. Keep BPF_PROG_LOAD and BPF_LINK_CREATE
-// in agreement even where two directions share the same program type.
-pub(super) const CGROUP_INGRESS: u32 = 0;
-pub(super) const CGROUP_EGRESS: u32 = 1;
-pub(super) const XDP: u32 = 37;
-pub(super) const TCX_INGRESS: u32 = 46;
-pub(super) const TCX_EGRESS: u32 = 47;
-
-pub(super) fn target(section: ProgramSection) -> Result<[u32; 3], ProgramError> {
-    use ProgramSection as S;
-    Ok(match section {
-        S::SocketFilter => [1, 0, 0],
-        S::Xdp => [6, XDP, 0],
-        S::TcxIngress => [3, TCX_INGRESS, 0],
-        S::TcxEgress => [3, TCX_EGRESS, 0],
-        S::CgroupIngress => [8, CGROUP_INGRESS, 0],
-        S::CgroupEgress => [8, CGROUP_EGRESS, 0],
-        _ => return Err(ProgramError::Mismatch),
-    })
-}
+use super::{Object, Program, ProgramError, ProgramFd, ProgramSection, sys};
+use crate::sys::packet::Context;
+use crate::uapi::ProgramType;
 
 /// Which receive path to use for an XDP attachment. Mode selection
 /// is explicit. A failed driver attachment never falls back silently.
@@ -38,13 +20,31 @@ pub enum XdpMode {
 
     /// Native driver receive path. Requires support from the device driver.
     Driver,
+
+    /// The same path with a program for this one device, which can then
+    /// call the driver's metadata functions.
+    DriverBound,
+
+    /// On the network card itself, for the few that run BPF programs.
+    Hardware,
 }
 
 impl XdpMode {
     pub(super) const fn flags(self) -> u32 {
         match self {
             Self::Generic => 1 << 1,
-            Self::Driver => 1 << 2,
+            Self::Driver | Self::DriverBound => 1 << 2,
+            Self::Hardware => 1 << 3,
+        }
+    }
+
+    /// Load flags and interface that tie the program to one device.
+    pub(super) const fn binding(self, index: NonZeroU32) -> (u32, u32) {
+        const BOUND: u32 = 1 << 6;
+        match self {
+            Self::Generic | Self::Driver => (0, 0),
+            Self::DriverBound => (BOUND, index.get()),
+            Self::Hardware => (0, index.get()),
         }
     }
 }
@@ -66,20 +66,8 @@ pub struct PacketRun<'a> {
     pub duration_ns: u32,
 }
 
-impl Program {
-    /// Verify a packet program without opening a socket or attaching a
-    /// link. The ELF section supplies the program type and direction.
-    /// Use [`Self::test_run`] next, or attach the verified entry with
-    /// [`super::Hook::attach`] or [`UdpFilter::attach`].
-    ///
-    /// # Errors
-    ///
-    /// Rejects non-packet entries, double loads and verifier refusals.
-    pub fn load_packet(&mut self) -> Result<(), ProgramError> {
-        self.verify(target(self.section())?)
-    }
-
-    /// Execute one verified packet program against a synthetic Ethernet
+impl ProgramFd {
+    /// Execute a packet program against a synthetic Ethernet
     /// frame without injecting it into the network. Uses a zeroed skb
     /// prefix or linear XDP context, one execution and no live-frame
     /// flags. Requires a kernel with test context support for the family.
@@ -90,7 +78,7 @@ impl Program {
     ///
     /// # Errors
     ///
-    /// Rejects unsupported sections, unloaded programs, short frames,
+    /// Rejects unsupported kinds of program, short frames,
     /// empty output or a failed kernel run. An undersized output buffer
     /// can yield `ENOSPC` **after** execution. Never retries.
     pub fn test_run<'out>(
@@ -98,13 +86,55 @@ impl Program {
         frame: &[u8],
         output: &'out mut [u8],
     ) -> Result<PacketRun<'out>, ProgramError> {
-        target(self.section())?;
-        Ok(sys::packet::run(
-            self.fd()?.as_fd(),
-            self.section() == ProgramSection::Xdp,
-            frame,
-            output,
-        )?)
+        use ProgramType as T;
+        let context = match self.kind()?.ok_or(ProgramError::Mismatch)? {
+            T::Xdp => Context::Xdp,
+            T::SocketFilter
+            | T::SchedCls
+            | T::SchedAct
+            | T::CgroupSkb
+            | T::LwtIn
+            | T::LwtOut
+            | T::LwtXmit
+            | T::LwtSeg6local => Context::Buffer,
+            T::FlowDissector | T::Netfilter => Context::None,
+            _ => return Err(ProgramError::Mismatch),
+        };
+        Ok(sys::packet::run(self.as_fd(), context, frame, output)?)
+    }
+
+    /// Run the program once on a context that the caller supplies,
+    /// and return its result. This is how a [`ProgramSection::Syscall`]
+    /// program is used. It can also change the bytes of the context.
+    ///
+    /// A raw tracepoint program takes its arguments as eight-byte words. A
+    /// socket lookup program takes a `struct bpf_sk_lookup`. The kernel
+    /// tries a function program on its own test functions, so pass no bytes.
+    ///
+    /// # Errors
+    ///
+    /// The kernel refuses other kinds and a
+    /// context of the wrong size.
+    pub fn run(&self, context: &mut [u8]) -> Result<u32, ProgramError> {
+        Ok(sys::packet::run_context(self.as_fd(), context)?)
+    }
+
+    /// Attach to an existing socket. A
+    /// [`ProgramSection::SocketFilter`] program filters what it receives.
+    /// A [`ProgramSection::ReusePort`] program chooses between the sockets
+    /// of its `SO_REUSEPORT` group. The socket then owns the program, and a
+    /// second call replaces it.
+    ///
+    /// # Errors
+    ///
+    /// Rejects other kinds of program and returns socket errors.
+    pub fn attach_socket(&self, socket: BorrowedFd<'_>) -> Result<(), ProgramError> {
+        let option = match self.kind()? {
+            Some(ProgramType::SocketFilter) => libc::SO_ATTACH_BPF,
+            Some(ProgramType::SkReusePort) => libc::SO_ATTACH_REUSEPORT_EBPF,
+            _ => return Err(ProgramError::Mismatch),
+        };
+        Ok(sys::packet::attach_socket(self.as_fd(), socket, option)?)
     }
 }
 
@@ -146,58 +176,11 @@ impl UdpFilter {
         if program.section() != ProgramSection::SocketFilter {
             return Err(ProgramError::Mismatch);
         }
-        program.load_packet()?;
+        program.load()?;
         let socket = self.attach(program);
         if socket.is_err() {
-            program.loaded = None;
+            program.release();
         }
         socket
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use std::num::NonZeroU32;
-    use std::os::fd::AsFd;
-
-    use super::super::Hook;
-    use super::*;
-
-    #[test]
-    fn packet_targets_match_linux_and_require_the_exact_section_and_direction() {
-        use ProgramSection as S;
-        let index = NonZeroU32::MIN;
-        let dir = std::fs::File::open(".").unwrap();
-        let hooks = [
-            (Hook::Xdp(index, XdpMode::Generic), S::Xdp, [6, 37, 0]),
-            (Hook::TcxIngress(index), S::TcxIngress, [3, 46, 0]),
-            (Hook::TcxEgress(index), S::TcxEgress, [3, 47, 0]),
-            (
-                Hook::CgroupIngress(dir.as_fd()),
-                S::CgroupIngress,
-                [8, 0, 0],
-            ),
-            (Hook::CgroupEgress(dir.as_fd()), S::CgroupEgress, [8, 1, 0]),
-        ];
-        for (hook, section, expected) in hooks {
-            assert_eq!(hook.target(section).unwrap(), expected);
-            for (_, other, _) in hooks {
-                if other != section {
-                    assert!(matches!(hook.target(other), Err(ProgramError::Mismatch)));
-                }
-            }
-            assert!(matches!(
-                hook.target(S::SocketFilter),
-                Err(ProgramError::Mismatch)
-            ));
-            assert!(matches!(
-                hook.target(S::TracePoint),
-                Err(ProgramError::Mismatch)
-            ));
-        }
-        assert!(matches!(target(S::PerfEvent), Err(ProgramError::Mismatch)));
-        assert_eq!(target(S::SocketFilter).unwrap(), [1, 0, 0]);
-        assert_eq!(XdpMode::Generic.flags(), 2);
-        assert_eq!(XdpMode::Driver.flags(), 4);
     }
 }

@@ -32,12 +32,14 @@ use crate::sys;
 
 mod events;
 mod maps;
+mod modules;
 mod stacks;
 pub use events::{EventError, Events};
 pub use maps::{
     Array, HashMap, MapData, PerCpuCounters, ProgramTable, RingMap, Update, check_ring, counter,
     pinned_map, typed_pin,
 };
+pub use modules::ModuleTypes;
 pub use stacks::StackTraces;
 
 /// A failed object instantiation. Verification happens later, per program.

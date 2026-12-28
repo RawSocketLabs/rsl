@@ -18,11 +18,11 @@ Supported tracing, profiling and packet sections are listed below.
 | `Prepared::load` | Load required BTF, create or open maps, initialize data, freeze read-only maps and publish requested pins | Returns an owned `Object`. No program runs yet. |
 | `Hook::load` | Submit one entry and its reachable functions to the verifier | A `ProgramFd` can populate a tail-call table without attaching a hook. |
 | `Hook::attach` | Attach a previously verified entry to the selected event or target | A `Link` holds the attachment. A pin counts as another reference. |
-| `Program::load_packet`, `test_run` | Verify an unattached packet entry and run it once with synthetic input | The caller supplies the output buffer. Map changes persist. |
+| `Program::load`, `test_run` | Verify an unattached packet entry and run it once with synthetic input | The caller supplies the output buffer. Map changes persist. |
 | `UdpFilter::attach` | Create a fresh UDP socket, attach a verified filter, then bind | The socket owns the attachment. Its last close releases the filter. |
 
 `Hook::install` combines `Hook::load` and `Hook::attach` for one entry.
-`UdpFilter::install` combines `Program::load_packet` and `UdpFilter::attach`.
+`UdpFilter::install` combines `Program::load` and `UdpFilter::attach`.
 Both release the verification handle they just acquired if attachment
 fails. Loading an already verified program returns `ProgramError::Loaded`.
 Call `program::unload` to drop that handle explicitly, or `Object::unload`
@@ -151,17 +151,17 @@ and two sites of the same marker. [Profiling](guide/profiling.md) and
 | `fentry` | `FEntry(function, &btf)` | Unique defined function | `--hooks` |
 | `fexit` | `FExit(function, &btf)` | Unique defined function | `--hooks` |
 | `kprobe` | `KProbe(function)` | kprobe perf PMU and symbol | `--hooks` |
-| `kretprobe` | `KRetProbe(function)` | Same PMU with return direction | `--hooks` |
+| `kretprobe` | `KProbe(function)` | Same PMU with return direction | `--hooks` |
 | `uprobe` | `UProbe(&site)` | Executable file handle and function offset | `--userspace` |
-| `uretprobe` | `URetProbe(&site)` | Same function with the uprobe PMU return bit | `--userspace` |
+| `uretprobe` | `UProbe(&site)` | Same function with the uprobe PMU return bit | `--userspace` |
 | `usdt` | `Usdt(&site)` or `event.install` | Static instruction, site cookie and optional semaphore | `--userspace` |
 | `perf_event` | `PerfEvent(sampling)` | Task-local counter, period or frequency and privilege exclusions | `--profile`, `--pmu` |
 | `socket` | `UdpFilter(local)` | Fresh IPv4 or IPv6 UDP socket | `--packets` |
 | `xdp` | `Xdp(index, mode)` | Nonzero interface index and generic or driver mode | `--packets`, `--xdp-driver` |
-| `tcx/ingress` | `TcxIngress(index)` | Receiving interface index | `--packets` |
-| `tcx/egress` | `TcxEgress(index)` | Sending interface index | `--packets` |
-| `cgroup_skb/ingress` | `CgroupIngress(fd)` | Borrowed cgroup v2 directory descriptor | `--packets` |
-| `cgroup_skb/egress` | `CgroupEgress(fd)` | Borrowed cgroup v2 directory descriptor | `--packets` |
+| `tcx/ingress` | `Tcx(index)` | Receiving interface index | `--packets` |
+| `tcx/egress` | `Tcx(index)` | Sending interface index | `--packets` |
+| `cgroup_skb/ingress` | `Cgroup(fd)` | Borrowed cgroup v2 directory descriptor | `--packets` |
+| `cgroup_skb/egress` | `Cgroup(fd)` | Borrowed cgroup v2 directory descriptor | `--packets` |
 
 Tracefs is read under `/sys/kernel/tracing` with a debugfs fallback. The
 tracepoint and kernel probe perf paths use CPU 0 and require it online. Kernels can

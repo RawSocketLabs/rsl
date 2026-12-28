@@ -9,9 +9,12 @@ use std::os::unix::ffi::OsStrExt;
 use std::path::Path;
 
 use crate::image::Map;
-use crate::program::Rejection;
+use crate::program::{Origin, ProbeScope, Rejection, Target};
+use crate::uapi::AttachType;
 
+pub(crate) mod link;
 pub(crate) mod packet;
+pub(crate) mod types;
 
 /// Prefix of a Linux union `bpf_attr`, info structure or `perf_event_attr`.
 /// All integer and pointer fields use native byte order.
@@ -73,6 +76,12 @@ fn syscall_result(result: libc::c_long) -> io::Result<i32> {
     } else {
         i32::try_from(result).map_err(|_| io::Error::other("invalid syscall result"))
     }
+}
+
+/// An ID or index as the kernel's signed type. A value outside its range
+/// becomes one that does not exist, never the negative `any`.
+pub(crate) fn signed(number: u32) -> i32 {
+    i32::try_from(number).unwrap_or(i32::MAX)
 }
 
 pub(crate) fn invalid(msg: &'static str) -> io::Error {
@@ -323,8 +332,8 @@ pub(crate) fn load_types(bytes: &[u8]) -> Result<OwnedFd, Rejection> {
 
 /// Fields set by a validated hook and a linked program.
 pub(crate) struct Load<'a> {
-    /// Program type, expected attachment type and kernel target type ID.
-    pub target: [u32; 3],
+    /// Kind of program and what it attaches to.
+    pub target: Target,
 
     /// Logical symbol name.
     pub name: &'a str,
@@ -343,9 +352,16 @@ pub(crate) struct Load<'a> {
 }
 
 pub(crate) fn verify(prog: &Load<'_>) -> Result<OwnedFd, Rejection> {
+    let target = &prog.target;
     verified(|log| {
-        let mut attr = Buffer([0; 112]);
-        attr.put(0, prog.target[0]);
+        // The kernel wants a descriptor of whatever holds the target.
+        let owner = match target.origin {
+            Origin::Kernel => None,
+            Origin::Module(id) => Some(types::by_id(id)?),
+            Origin::Program(id) => Some(by_id(id)?),
+        };
+        let mut attr = Buffer([0; 116]);
+        attr.put(0, target.kind.number());
         attr.put(4, length(prog.code.len() / 8)?);
         attr.put64(8, prog.code.as_ptr() as u64);
         attr.put64(16, prog.license.as_ptr() as u64);
@@ -354,8 +370,10 @@ pub(crate) fn verify(prog: &Load<'_>) -> Result<OwnedFd, Rejection> {
             attr.put(28, length(log.len())?);
             attr.put64(32, log.as_mut_ptr() as u64);
         }
+        attr.put(44, target.flags);
         attr.name(48, prog.name);
-        attr.put(68, prog.target[1]);
+        attr.put(64, target.interface);
+        attr.put(68, target.attach);
         if !prog.functions.is_empty() {
             attr.fd(
                 72,
@@ -367,7 +385,10 @@ pub(crate) fn verify(prog: &Load<'_>) -> Result<OwnedFd, Rejection> {
             attr.put64(80, prog.functions.as_ptr() as u64);
             attr.put(88, length(prog.functions.len())?);
         }
-        attr.put(108, prog.target[2]);
+        attr.put(108, target.type_id);
+        if let Some(owner) = &owner {
+            attr.fd(112, owner.as_fd());
+        }
 
         // SAFETY: BPF_PROG_LOAD reads complete eight-byte instruction
         // and function records and the C string. Only the log is writable.
@@ -375,28 +396,28 @@ pub(crate) fn verify(prog: &Load<'_>) -> Result<OwnedFd, Rejection> {
     })
 }
 
-pub(crate) fn trace(fd: BorrowedFd<'_>, event: Option<&CStr>) -> io::Result<OwnedFd> {
-    let mut attr = Buffer([0; 16]);
-    if let Some(name) = event {
-        attr.put64(0, name.as_ptr() as u64);
-    }
-    attr.fd(8, fd);
-
-    // SAFETY: BPF_RAW_TRACEPOINT_OPEN borrows a NUL-terminated name
-    // (null for BTF tracing) and returns a new link FD.
-    unsafe { attr.open(17) }
-}
-
 /// The perf ABI overloads config1 and config2 for each event source.
 pub(crate) enum Event<'a> {
-    /// An overflow for a current-thread hardware or software counter.
+    /// An overflow of a hardware or software counter.
     Sample(crate::program::Sampling),
 
     /// Tracefs event ID, on CPU zero.
     Tracepoint(u32),
 
-    /// Kernel PMU, return selector and symbol, on CPU zero.
-    Kernel(u32, bool, &'a CStr),
+    /// A kernel instruction, on CPU zero.
+    Kernel {
+        /// Dynamic kprobe PMU ID.
+        pmu: u32,
+
+        /// Return from the function instead of its start.
+        returns: bool,
+
+        /// Function name.
+        symbol: &'a CStr,
+
+        /// Bytes after the start of the function.
+        offset: u64,
+    },
 
     /// A task event across CPUs. Uprobes dispatch by address space.
     User {
@@ -412,16 +433,16 @@ pub(crate) enum Event<'a> {
         /// Instruction offset in that file.
         offset: u64,
 
-        /// Value returned by `bpf_get_attach_cookie`.
-        cookie: u64,
+        /// Processes that can trigger the event.
+        scope: ProbeScope,
     },
 }
 
 impl Event<'_> {
-    fn encode(&self) -> (Buffer<72>, i32, i32, u64) {
+    fn encode(&self) -> (Buffer<72>, i32, i32) {
         let mut event = Buffer([0; 72]); // PERF_ATTR_SIZE_VER1
         event.put(4, 72);
-        let mut scope = (-1, 0, 0);
+        let mut scope = (-1, 0);
         match *self {
             Self::Sample(sampling) => {
                 let (kind, config, interval, flags) = sampling.attributes();
@@ -438,41 +459,48 @@ impl Event<'_> {
                         flags
                     },
                 );
-                return (event, 0, -1, 0);
+                let (thread, cpu) = sampling.scope().perf();
+                return (event, thread, cpu);
             }
             Self::Tracepoint(id) => {
                 event.put(0, 2);
                 event.put64(8, u64::from(id));
             }
-            Self::Kernel(pmu, ret, symbol) => {
+            Self::Kernel {
+                pmu,
+                returns,
+                symbol,
+                offset,
+            } => {
                 event.put(0, pmu);
-                event.put64(8, u64::from(ret));
+                event.put64(8, u64::from(returns));
                 event.put64(56, symbol.as_ptr() as u64);
+                event.put64(64, offset);
             }
             Self::User {
                 pmu,
                 config,
                 path,
                 offset,
-                cookie,
+                scope: processes,
             } => {
                 event.put(0, pmu);
                 event.put64(8, config);
                 event.put64(56, path.as_ptr() as u64);
                 event.put64(64, offset);
-                scope = (0, -1, cookie);
+                scope = processes.perf();
             }
         }
         event.put64(16, 1); // sample_period
         event.put64(24, 1 << 10); // PERF_SAMPLE_RAW
         event.put(48, 1); // wakeup_events
-        (event, scope.0, scope.1, scope.2)
+        (event, scope.0, scope.1)
     }
 }
 
 /// Open a perf event and retain it through a BPF link.
-pub(crate) fn perf(fd: BorrowedFd<'_>, source: &Event<'_>) -> io::Result<OwnedFd> {
-    let (mut event, pid, cpu, cookie) = source.encode();
+pub(crate) fn perf(fd: BorrowedFd<'_>, source: &Event<'_>, cookie: u64) -> io::Result<OwnedFd> {
+    let (mut event, pid, cpu) = source.encode();
 
     // SAFETY: perf_event_open reads at most the advertised prefix and
     // optional symbol/path borrowed from source. Success returns a fresh FD.
@@ -487,15 +515,16 @@ pub(crate) fn perf(fd: BorrowedFd<'_>, source: &Event<'_>) -> io::Result<OwnedFd
         );
         OwnedFd::from_raw_fd(syscall_result(raw)?)
     };
-    let mut attr = Buffer([0; 24]);
-    attr.fd(0, fd);
-    attr.fd(4, perf.as_fd());
-    attr.put(8, 41); // BPF_PERF_EVENT
-    attr.put64(16, cookie);
 
-    // SAFETY: BPF_LINK_CREATE takes two live FDs and creates a link
-    // retaining the event. An error also drops our perf descriptor.
-    unsafe { attr.open(28) }
+    // The link keeps the event. Our own descriptor can close either way.
+    let target = link::Target::Descriptor(perf.as_fd());
+    link::create(
+        fd,
+        target,
+        AttachType::PerfEvent,
+        0,
+        link::Details::Cookie(cookie),
+    )
 }
 
 #[cfg(test)]
@@ -505,9 +534,9 @@ mod tests {
     #[test]
     fn periodic_sample_encoding_does_not_request_a_perf_data_ring() {
         use crate::program::{Counter, Sampling};
-        let (event, pid, cpu, cookie) =
-            Event::Sample(Sampling::frequency(Counter::CpuClock, 101).unwrap()).encode();
-        assert_eq!((pid, cpu, cookie), (0, -1, 0));
+        let sampling = Sampling::frequency(Counter::CpuClock, 101).unwrap();
+        let (event, pid, cpu) = Event::Sample(sampling).encode();
+        assert_eq!((pid, cpu), (0, -1));
         assert_eq!((event.word(0), event.word(4), event.wide(8)), (1, 72, 0));
         assert_eq!((event.wide(16), event.wide(24)), (101, 0));
         let flags = if cfg!(target_endian = "little") {
@@ -522,15 +551,15 @@ mod tests {
     #[test]
     fn event_sources_do_not_inherit_each_others_scope_or_union_fields() {
         let path = c"/proc/self/fd/9";
-        let (event, pid, cpu, cookie) = Event::User {
+        let (event, pid, cpu) = Event::User {
             pmu: 17,
             config: 3 << 32,
             path,
             offset: 1 << 40,
-            cookie: 7,
+            scope: ProbeScope::ThisProcess,
         }
         .encode();
-        assert_eq!((pid, cpu, cookie), (0, -1, 7));
+        assert_eq!((pid, cpu), (0, -1));
         assert_eq!((event.word(0), event.word(4)), (17, 72));
         assert_eq!(event.wide(8), 3 << 32);
         assert_eq!(event.wide(40), 0);
@@ -538,10 +567,19 @@ mod tests {
         assert_eq!(event.wide(64), 1 << 40);
         for (source, kind, config) in [
             (Event::Tracepoint(77), 2, 77),
-            (Event::Kernel(11, true, c"work"), 11, 1),
+            (
+                Event::Kernel {
+                    pmu: 11,
+                    returns: true,
+                    symbol: c"work",
+                    offset: 0,
+                },
+                11,
+                1,
+            ),
         ] {
-            let (event, pid, cpu, cookie) = source.encode();
-            assert_eq!((pid, cpu, cookie), (-1, 0, 0));
+            let (event, pid, cpu) = source.encode();
+            assert_eq!((pid, cpu), (-1, 0));
             assert_eq!((event.word(0), event.wide(8)), (kind, config));
             assert_eq!(event.wide(64), 0);
         }

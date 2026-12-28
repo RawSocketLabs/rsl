@@ -56,10 +56,10 @@ cgroup and application-owned sockets establish its scope.
 |---|---|---|---|
 | `socket` | `socket` | `UdpFilter(local)` | `u32::MAX` accepts the whole datagram |
 | `xdp` | `xdp` | `Hook::Xdp(index, mode)` | `2`, or `XDP_PASS` |
-| `tcx_ingress` | `tcx/ingress` | `Hook::TcxIngress(index)` | `u32::MAX`, the bits of `TCX_NEXT` |
-| `tcx_egress` | `tcx/egress` | `Hook::TcxEgress(index)` | `TCX_NEXT` |
-| `cgroup_ingress` | `cgroup_skb/ingress` | `Hook::CgroupIngress(group.as_fd())` | `1` allows delivery |
-| `cgroup_egress` | `cgroup_skb/egress` | `Hook::CgroupEgress(group.as_fd())` | `1` allows delivery without congestion marking |
+| `tcx_ingress` | `tcx/ingress` | `Hook::Tcx(index)` | `u32::MAX`, the bits of `TCX_NEXT` |
+| `tcx_egress` | `tcx/egress` | `Hook::Tcx(index)` | `TCX_NEXT` |
+| `cgroup_ingress` | `cgroup_skb/ingress` | `Hook::Cgroup(group.as_fd())` | `1` allows delivery |
+| `cgroup_egress` | `cgroup_skb/egress` | `Hook::Cgroup(group.as_fd())` | `1` allows delivery without congestion marking |
 
 On TCX, `TCX_PASS` ends the chain. `TCX_NEXT` lets the next observer
 run. The [two ingress programs](../examples/latency/kernel/src/bin/packets.rs)
@@ -103,9 +103,9 @@ use rsl_ebpf::program::ProgramError;
 fn check_xdp(app: &mut Object, frame: &[u8]) -> Result<(), ProgramError> {
     let device = app.program_mut("device")
         .ok_or_else(|| ProgramError::Missing("device".into()))?;
-    device.load_packet()?;
+    device.load()?;
     let mut output = [0u8; 2048];
-    let result = device.test_run(frame, &mut output)?;
+    let result = device.fd()?.test_run(frame, &mut output)?;
     assert_eq!(result.return_value, 2);
     assert_eq!(result.data, frame);
     Ok(())
@@ -166,8 +166,8 @@ fn observe(app: &mut Object, index: NonZeroU32, group: &File)
 {
     Ok([
         Hook::Xdp(index, XdpMode::Generic).install(app, "device")?,
-        Hook::TcxIngress(index).install(app, "incoming")?,
-        Hook::CgroupIngress(group.as_fd()).install(app, "group_in")?,
+        Hook::Tcx(index).install(app, "incoming")?,
+        Hook::Cgroup(group.as_fd()).install(app, "group_in")?,
     ])
 }
 ```
@@ -176,7 +176,7 @@ Keep the array alive for the observation window. If a later install
 fails, earlier unpinned links in the expression are dropped. Previously
 verified programs can remain loaded in the object. Use a fresh object
 for a new attempt, or explicitly unload those programs. If you already
-called `load_packet`, call `attach` on the verified program instead of
+called `load`, call `attach` on the verified program instead of
 `install`. A second load fails with `ProgramError::Loaded`.
 
 The [generated API](bindings.md) follows the same ownership rules.

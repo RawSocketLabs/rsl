@@ -1,8 +1,9 @@
 //! Explicit per-thread perf counter selection for `perf_event` programs.
 
 use std::io;
+use std::num::NonZeroU32;
 
-use crate::sys::invalid;
+use crate::sys::{invalid, signed};
 
 /// A named Linux perf source. The software sources are useful on VMs
 /// without a virtualized hardware PMU. Hardware availability varies by CPU.
@@ -41,6 +42,16 @@ pub enum Counter {
 
     /// Mispredicted branch instructions.
     BranchMisses,
+
+    /// Any other source, by the `type` and `config` of `perf_event_attr`.
+    /// This reaches cache events, raw CPU events and dynamic PMUs.
+    Other {
+        /// Number of the PMU.
+        kind: u32,
+
+        /// Event within the PMU.
+        config: u64,
+    },
 }
 
 impl Counter {
@@ -57,6 +68,7 @@ impl Counter {
             Self::CacheMisses => (0, 3),
             Self::Branches => (0, 4),
             Self::BranchMisses => (0, 5),
+            Self::Other { kind, config } => (kind, config),
         }
     }
 }
@@ -76,6 +88,32 @@ pub enum SampleMode {
     Both,
 }
 
+/// What a counter covers.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+#[non_exhaustive]
+pub enum SampleScope {
+    /// The calling thread, on any CPU.
+    #[default]
+    ThisThread,
+
+    /// Another thread, on any CPU. A process ID names its main thread.
+    Thread(NonZeroU32),
+
+    /// Every thread, on one CPU.
+    Cpu(u32),
+}
+
+impl SampleScope {
+    /// Thread and CPU arguments of `perf_event_open`.
+    pub(crate) fn perf(self) -> (i32, i32) {
+        match self {
+            Self::ThisThread => (0, -1),
+            Self::Thread(id) => (signed(id.get()), -1),
+            Self::Cpu(index) => (-1, signed(index)),
+        }
+    }
+}
+
 /// Requested rate. The kernel can throttle either mode.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum Rate {
@@ -86,9 +124,9 @@ enum Rate {
     Frequency(u32),
 }
 
-/// An event for [`super::Hook::PerfEvent`]. Attachment selects the calling
-/// thread, follows migrations and disables inheritance. The default is
-/// user execution. No CPU-wide event or perf output buffer is opened.
+/// An event for [`super::Hook::PerfEvent`]. By default it counts user
+/// execution of the calling thread on any CPU and leaves new threads out.
+/// No perf output buffer is opened.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct Sampling {
     /// Hardware or software counter.
@@ -99,6 +137,9 @@ pub struct Sampling {
 
     /// Which execution modes contribute.
     mode: SampleMode,
+
+    /// Threads or CPU that contribute.
+    scope: SampleScope,
 }
 
 impl Sampling {
@@ -116,6 +157,7 @@ impl Sampling {
             source,
             rate: Rate::Period(units),
             mode: SampleMode::User,
+            scope: SampleScope::ThisThread,
         })
     }
 
@@ -133,6 +175,7 @@ impl Sampling {
             source,
             rate: Rate::Frequency(hz),
             mode: SampleMode::User,
+            scope: SampleScope::ThisThread,
         })
     }
 
@@ -142,6 +185,18 @@ impl Sampling {
     pub fn mode(mut self, mode: SampleMode) -> Self {
         self.mode = mode;
         self
+    }
+
+    /// Select another thread or one CPU. Sample a
+    /// whole machine with one attachment for each CPU.
+    #[must_use]
+    pub fn within(mut self, scope: SampleScope) -> Self {
+        self.scope = scope;
+        self
+    }
+
+    pub(crate) fn scope(self) -> SampleScope {
+        self.scope
     }
 
     /// Perf type, config, sample interval and logical one-bit flags.

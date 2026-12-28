@@ -54,28 +54,28 @@ fn section_families_and_aliases_are_distinct_from_the_entry_symbol() {
         let bytes = entry(section);
         let image = Image::parse(&bytes).unwrap();
         let plan = image.bind(&Globals::default()).unwrap();
-        assert_eq!(plan.inventory().programs["observe"], expected, "{section}");
         assert_eq!(
-            plan.programs().next().unwrap().1.section,
-            expected,
+            plan.inventory().programs["observe"],
+            expected.into(),
+            "{section}"
+        );
+        assert_eq!(
+            plan.programs().next().unwrap().1.entry,
+            expected.into(),
             "{section}"
         );
     }
 
     for section in [
-        "fentry.s/func",
-        "kprobe.multi/func",
         "tp_btf_extra",
         "perf_event_extra",
-        "xdp/devmap",
-        "xdp/cpumap",
-        "xdp.frags",
+        "kprobe.s/func",
+        "xdp/other",
         "socket/extra",
         "tcx",
         "tcx/egress/extra",
         "cgroup_skb",
         "cgroup_skb/receive",
-        "tc",
     ] {
         let bytes = entry(section);
         let image = Image::parse(&bytes).unwrap();
@@ -96,7 +96,10 @@ fn each_entry_links_only_reachable_code_once_and_keeps_maps_symbolic() {
     let image = Image::parse(&bytes).unwrap();
     let inventory = image.inventory().unwrap();
     assert_eq!(inventory.programs.len(), 2);
-    assert_eq!(inventory.programs["first"], ProgramSection::TracePoint);
+    assert_eq!(
+        inventory.programs["first"],
+        ProgramSection::TracePoint.into()
+    );
     assert_eq!(inventory.maps["CONFIG"].section, MapSection::Maps);
     let mut globals = Globals::default();
     globals.set("SAMPLE", 42u64).unwrap();

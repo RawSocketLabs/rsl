@@ -92,6 +92,8 @@ pub mod probe;
 pub mod program;
 #[cfg(feature = "loader")]
 mod sys;
+#[cfg(feature = "elf")]
+pub mod uapi;
 
 // The Markdown chapters are the source of the snippets shown on GitHub.
 // Run each chapter with its host APIs, without adding a documentation API.

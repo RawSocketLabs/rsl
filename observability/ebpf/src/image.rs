@@ -3,7 +3,7 @@
 
 use std::borrow::Cow;
 use std::collections::BTreeMap;
-use std::collections::btree_map::Entry;
+use std::collections::btree_map;
 use std::ffi::CString;
 #[cfg(feature = "loader")]
 use std::path::PathBuf;
@@ -13,10 +13,12 @@ mod declarations;
 mod link;
 mod metadata;
 mod relocate;
+mod section;
 
 pub use link::Program;
 use object::read::elf::ElfFile64 as Elf;
 pub use relocate::{CoreKind, CoreRelocation};
+pub use section::{Entry, Place, ProgramSection};
 
 use object::{Architecture, Object, ObjectKind, ObjectSection, ObjectSymbol, SymbolKind};
 
@@ -170,11 +172,11 @@ impl<'data> Image<'data> {
                 continue;
             }
             let entry = match symbols.entry(name) {
-                Entry::Occupied(mut entry) => {
+                btree_map::Entry::Occupied(mut entry) => {
                     entry.insert(Symbol::Ambiguous);
                     continue;
                 }
-                Entry::Vacant(entry) => entry,
+                btree_map::Entry::Vacant(entry) => entry,
             };
             let Some(index) = symbol.section_index().filter(|_| {
                 symbol.kind() == SymbolKind::Data && symbol.is_global() && symbol.is_definition()
@@ -616,68 +618,12 @@ pub struct Map {
     pub pin_by_name: bool,
 }
 
-/// Supported ELF section families. Select the target explicitly at load or attachment time.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-#[non_exhaustive]
-pub enum ProgramSection {
-    /// Entry to a kernel function.
-    FEntry,
-
-    /// Return from a kernel function.
-    FExit,
-
-    /// Typed kernel tracepoint.
-    BtfTracePoint,
-
-    /// Tracefs event.
-    TracePoint,
-
-    /// Raw tracepoint.
-    RawTracePoint,
-
-    /// Dynamic entry probe.
-    KProbe,
-
-    /// Dynamic return probe.
-    KRetProbe,
-
-    /// Entry to a function in an executable or shared library.
-    UProbe,
-
-    /// Return from a function in an executable or shared library.
-    URetProbe,
-
-    /// A statically defined application event.
-    Usdt,
-
-    /// A performance counter sample.
-    PerfEvent,
-
-    /// Socket filter on a fresh application socket.
-    SocketFilter,
-
-    /// Interface receive path before normal network processing.
-    Xdp,
-
-    /// Interface ingress through a TCX link.
-    TcxIngress,
-
-    /// Interface egress through a TCX link.
-    TcxEgress,
-
-    /// Ingress to sockets belonging to a cgroup.
-    CgroupIngress,
-
-    /// Egress from sockets belonging to a cgroup.
-    CgroupEgress,
-}
-
 /// Ordered declarations. Remove each expected entry when auditing a
 /// closed contract so unfamiliar programs and maps remain visible.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Inventory {
-    /// Entry symbol names and section kinds.
-    pub programs: BTreeMap<String, ProgramSection>,
+    /// Entry symbol names and what their sections declare.
+    pub programs: BTreeMap<String, Entry>,
 
     /// Explicit maps and internal data maps.
     pub maps: BTreeMap<String, Map>,

@@ -75,8 +75,9 @@ fn main() -> Result<(), Box<dyn Error>> {
             inventory.maps.len(),
             image.globals().count(),
         )?;
-        for (name, section) in &inventory.programs {
-            writeln!(out, "  program {name:?} {section:?}")?;
+        for (name, entry) in &inventory.programs {
+            let sleepable = if entry.sleepable { " sleepable" } else { "" };
+            writeln!(out, "  program {name:?} {:?}{sleepable}", entry.section)?;
         }
         for (name, map) in &inventory.maps {
             let layout = map.layout;

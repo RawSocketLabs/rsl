@@ -3,6 +3,7 @@
 
 use std::collections::BTreeMap;
 
+use super::hooks::{Action, Argument, render, shape};
 use super::{Error, Generator, Names, emit, object, path_component};
 use crate::image::{Image, MapSection, ProgramSection};
 
@@ -47,17 +48,17 @@ struct ProgramField<'a> {
     /// Name in the object.
     raw: &'a str,
 
-    /// Type and meaning of a target which the host supplies.
-    target: Option<(&'static str, &'static str)>,
+    /// Type and meaning of what the host supplies.
+    target: Option<(String, String)>,
 
-    /// What the program attaches to.
+    /// How to attach it.
     attachment: Attachment,
 
     /// Needs the running kernel's type information.
     btf: bool,
 }
 
-/// The three ways to attach a verified program.
+/// The ways to use a verified program.
 enum Attachment {
     /// One kernel link described by a `Hook` expression.
     Hook(String),
@@ -67,6 +68,9 @@ enum Attachment {
 
     /// A filtered socket.
     Socket,
+
+    /// Only the program itself.
+    Load,
 }
 
 /// Turn a normalized name into a field. The result can never equal the
@@ -82,91 +86,55 @@ fn field(name: String) -> String {
     }
 }
 
+/// Describe one program. A literal from the section replaces the first
+/// arguments, and the application supplies the others in `Targets`.
 fn program<'a>(
     raw: &'a str,
     field: String,
     family: ProgramSection,
     target: Option<&str>,
 ) -> ProgramField<'a> {
-    use ProgramSection as S;
-
-    // A literal from the object or the field the application fills in.
-    let named = |variant: &str, rest: &str, what: &'static str| {
-        let name = target.map_or_else(|| format!("targets.{field}"), |t| format!("{t:?}"));
-        let missing = target.is_none().then_some(("&'a str", what));
-        (
-            missing,
-            Attachment::Hook(format!("{variant}({name}{rest})")),
-        )
+    let shape = shape(family);
+    let literals: Vec<_> = match (target, shape.named) {
+        (None, _) | (_, 0) => Vec::new(),
+        (Some(target), named) => target.splitn(named, '/').collect(),
     };
-    let chosen = |variant: &str, ty: &'static str, what: &'static str| {
-        let hook = format!("{variant}(targets.{field})");
-        (Some((ty, what)), Attachment::Hook(hook))
-    };
-    let function = "Kernel function to observe.";
-    let (target, attachment) = match family {
-        S::TracePoint => {
-            let event = target.and_then(|t| t.split_once('/'));
-            let (category, name) = event.map_or_else(
-                || (format!("targets.{field}.0"), format!("targets.{field}.1")),
-                |(category, name)| (format!("{category:?}"), format!("{name:?}")),
-            );
-            let missing = event
-                .is_none()
-                .then_some(("(&'a str, &'a str)", "Tracefs category and event."));
-            let hook = format!("TracePoint {{ category: {category}, event: {name} }}");
-            (missing, Attachment::Hook(hook))
+    let missing = &shape.arguments[literals.len()..];
+    let known = literals.iter().map(|literal| {
+        if shape.list {
+            format!("&[{literal:?}]")
+        } else {
+            format!("{literal:?}")
         }
-        S::RawTracePoint => named("RawTracePoint", "", "Raw tracepoint name."),
-        S::BtfTracePoint => named("BtfTracePoint", ", targets.btf", "Typed tracepoint name."),
-        S::FEntry => named("FEntry", ", targets.btf", function),
-        S::FExit => named("FExit", ", targets.btf", function),
-        S::KProbe => named("KProbe", "", function),
-        S::KRetProbe => named("KRetProbe", "", function),
-        S::UProbe => chosen("UProbe", "&'a api::program::Probe<'a>", "Function entry."),
-        S::URetProbe => chosen(
-            "URetProbe",
-            "&'a api::program::Probe<'a>",
-            "Function return.",
-        ),
-        S::PerfEvent => chosen(
-            "PerfEvent",
-            "api::program::Sampling",
-            "Sampling clock and rate.",
-        ),
-        S::TcxIngress => chosen("TcxIngress", "::core::num::NonZeroU32", "Interface index."),
-        S::TcxEgress => chosen("TcxEgress", "::core::num::NonZeroU32", "Interface index."),
-        S::CgroupIngress => chosen(
-            "CgroupIngress",
-            "::std::os::fd::BorrowedFd<'a>",
-            "Open cgroup v2 directory.",
-        ),
-        S::CgroupEgress => chosen(
-            "CgroupEgress",
-            "::std::os::fd::BorrowedFd<'a>",
-            "Open cgroup v2 directory.",
-        ),
-        S::Xdp => (
-            Some((
-                "(::core::num::NonZeroU32, api::program::XdpMode)",
-                "Interface index and receive path.",
-            )),
-            Attachment::Hook(format!("Xdp(targets.{field}.0, targets.{field}.1)")),
-        ),
-        S::Usdt => (
-            Some((
-                "&'a api::program::Usdt<'a>",
-                "All sites of the static event.",
-            )),
-            Attachment::Usdt,
-        ),
-        S::SocketFilter => (
-            Some(("::std::net::SocketAddr", "Local address to bind.")),
-            Attachment::Socket,
-        ),
+    });
+    let chosen = (0..missing.len()).map(|index| match missing.len() {
+        1 => format!("targets.{field}"),
+        _ => format!("targets.{field}.{index}"),
+    });
+    let names = shape.arguments.iter().map(|argument| argument.name);
+    let values = names.zip(known.chain(chosen));
+    let attachment = match shape.action {
+        Action::Hook(hook) => {
+            let types = ("btf", "targets.btf".to_owned());
+            Attachment::Hook(render(hook, values.chain([types])))
+        }
+        Action::Usdt => Attachment::Usdt,
+        Action::Socket => Attachment::Socket,
+        Action::Load => Attachment::Load,
+    };
+    let list = |part: fn(&Argument) -> &'static str, separator: &str| {
+        let parts: Vec<_> = missing.iter().map(part).collect();
+        parts.join(separator)
+    };
+    let types = list(|argument| argument.ty, ", ");
+    let what = list(|argument| argument.what, " and ");
+    let target = match missing.len() {
+        0 => None,
+        1 => Some((types, what)),
+        _ => Some((format!("({types})"), what)),
     };
     ProgramField {
-        btf: matches!(family, S::BtfTracePoint | S::FEntry | S::FExit),
+        btf: shape.btf(),
         field,
         raw,
         target,
@@ -223,7 +191,8 @@ impl Generator {
     /// - `attach` verifies every program before attaching the first one, in
     ///   name order. The returned `Links` has a field per program. Dropping
     ///   it detaches them all, and `attach` can then be called again. A call
-    ///   before that attaches a second set.
+    ///   before that attaches a second set. A program without a kernel link
+    ///   is only verified. Its field is the program itself, a `ProgramFd`.
     /// - `Targets` has a field per program whose section names no target,
     ///   and `btf` if a program needs kernel types. If it would be empty,
     ///   `attach` takes no argument.
@@ -294,7 +263,7 @@ impl Generator {
             programs.push(program(
                 raw,
                 name,
-                family,
+                family.section,
                 targets.get(raw.as_str()).copied(),
             ));
         }
@@ -462,6 +431,7 @@ fn attach(source: &mut String, rt: &str, programs: &[ProgramField<'_>]) -> Resul
             Attachment::Hook(_) => format!("{rt}::program::Link"),
             Attachment::Usdt => format!("::std::vec::Vec<{rt}::program::Link>"),
             Attachment::Socket => "::std::net::UdpSocket".into(),
+            Attachment::Load => format!("{rt}::program::ProgramFd"),
         };
         emit(
             source,
@@ -524,9 +494,17 @@ impl Observer {{
                     "        {rt}::program::Hook::Usdt(&targets.{field}.sites()[0]).load({program})?;\n"
                 ),
             ),
-            Attachment::Socket => emit(source, format_args!("        {program}.load_packet()?;\n")),
+            Attachment::Socket | Attachment::Load => {
+                emit(source, format_args!("        {program}.load()?;\n"))
+            }
         }?;
     }
+    links(source, rt, programs)?;
+    emit(source, format_args!("        }})\n    }}\n}}\n\n"))
+}
+
+/// Emit the fields of `Links` from verified programs.
+fn links(source: &mut String, rt: &str, programs: &[ProgramField<'_>]) -> Result<(), Error> {
     emit(source, format_args!("        Ok(Links {{\n"))?;
     for ProgramField {
         field,
@@ -539,6 +517,17 @@ impl Observer {{
             Attachment::Hook(hook) => format!("{rt}::program::Hook::{hook}"),
             Attachment::Usdt => format!("targets.{field}"),
             Attachment::Socket => format!("{rt}::program::UdpFilter(targets.{field})"),
+            Attachment::Load => {
+                emit(
+                    source,
+                    format_args!(
+                        "            {field}: object.program({raw:?})\n                \
+                         .ok_or_else(|| {rt}::program::ProgramError::Missing({raw:?}.into()))?\n                \
+                         .fd()?.try_clone()?,\n"
+                    ),
+                )?;
+                continue;
+            }
         };
         emit(
             source,
@@ -548,7 +537,7 @@ impl Observer {{
             ),
         )?;
     }
-    emit(source, format_args!("        }})\n    }}\n}}\n\n"))
+    Ok(())
 }
 
 /// Emit `Targets` if the host has to choose anything. Returns whether the
@@ -565,7 +554,7 @@ fn targets(
     let borrows = btf
         || programs
             .iter()
-            .any(|p| p.target.is_some_and(|(ty, _)| ty.contains("'a")));
+            .any(|p| p.target.as_ref().is_some_and(|(ty, _)| ty.contains("'a")));
     let lifetime = if borrows { "<'a>" } else { "" };
     emit(
         source,
@@ -580,9 +569,13 @@ fn targets(
     {
         if let Some((ty, what)) = target {
             let ty = ty.replace("api::", &format!("{rt}::"));
+            let (first, rest) = what.split_at(1);
+            let first = first.to_ascii_uppercase();
             emit(
                 source,
-                format_args!("    /// {what} For program {raw:?}.\n    pub {field}: {ty},\n\n"),
+                format_args!(
+                    "    /// {first}{rest}. For program {raw:?}.\n    pub {field}: {ty},\n\n"
+                ),
             )?;
         }
     }

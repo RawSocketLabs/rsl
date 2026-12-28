@@ -173,7 +173,7 @@ fn arguments() -> Result<()> {
     drop(link);
     rename(c"init")?;
 
-    let link = Hook::FEntry("do_sys_openat2", &btf).install(&mut app, "inner")?;
+    let link = Hook::Function("do_sys_openat2", &btf).install(&mut app, "inner")?;
     open(relative.as_ptr());
     let (program, [dfd, flags, mode, resolve], name) = one(&mut events)?;
     assert_eq!((program, dfd, name), (5, -7, text));
@@ -182,7 +182,7 @@ fn arguments() -> Result<()> {
     assert_eq!((flags & creat, mode, resolve), (creat, 0o1_640, 0));
     drop(link);
 
-    let link = Hook::FExit("do_sys_openat2", &btf).install(&mut app, "left")?;
+    let link = Hook::Function("do_sys_openat2", &btf).install(&mut app, "left")?;
     open(relative.as_ptr());
     assert_eq!(one(&mut events)?, (6, [-7, error, 0, 0], String::new()));
     drop(link);
