@@ -6,7 +6,7 @@ use alloc::vec;
 use alloc::vec::Vec;
 use core::ops::{BitAnd, BitOr};
 
-use media_types::{Clock, Packing, Track as Timing};
+use media_types::{Clock, Packing, Pcm, Track as Timing, Values};
 
 use crate::ebml::{Field, Notes};
 use crate::encode::Elements;
@@ -281,6 +281,25 @@ impl Audio {
 }
 
 impl Track {
+    /// How the values of uncompressed sound are stored. `None` for any other codec, or if [`Audio::bit_depth`] is
+    /// missing or one that [`Pcm`] can't state.
+    #[must_use]
+    pub fn pcm(&self) -> Option<Pcm> {
+        let bits = u8::try_from(self.audio.as_ref()?.bit_depth?).ok()?;
+        // Sections 3.4.33 to 3.4.35 of draft-ietf-cellar-codec-22.
+        let whole = if bits == 8 {
+            Values::Unsigned
+        } else {
+            Values::Signed
+        };
+        match self.codec.as_str() {
+            "A_PCM/INT/LIT" => Pcm::new(whole, bits, false),
+            "A_PCM/INT/BIG" => Pcm::new(whole, bits, true),
+            "A_PCM/FLOAT/IEEE" => Pcm::new(Values::Float, bits, false),
+            _ => None,
+        }
+    }
+
     /// Whether its blocks count in Segment Ticks, so that their times are known.
     #[expect(clippy::float_cmp, reason = "1 is stored exactly")]
     pub(crate) fn is_timed(&self) -> bool {

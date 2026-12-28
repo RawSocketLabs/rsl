@@ -3,7 +3,7 @@
 use std::slice;
 
 use media_matroska::{Addition, ErrorKind, Id, Kind, Language, Track};
-use media_types::Packing;
+use media_types::{Packing, Pcm, Values};
 
 use crate::build::*;
 use crate::read::{Pick, Read};
@@ -310,4 +310,36 @@ fn info_values() {
         (info.writing_app.as_deref(), info.muxing_app.as_deref()),
         (Some("w"), None)
     );
+}
+
+/// As the IETF's draft on the codecs of Matroska has it, and as ffmpeg makes them.
+#[test]
+fn how_values_of_uncompressed_sound_are_stored() {
+    let pcm = |codec: &str, bits: u8| {
+        let (mut track, _) = read(el(Id::AUDIO, el(Id::BIT_DEPTH, [bits])));
+        track.codec = codec.into();
+        track.pcm()
+    };
+    for (codec, values, big_endian) in [
+        ("A_PCM/INT/LIT", Values::Signed, false),
+        ("A_PCM/INT/BIG", Values::Signed, true),
+        ("A_PCM/FLOAT/IEEE", Values::Float, false),
+    ] {
+        assert_eq!(pcm(codec, 32), Pcm::new(values, 32, big_endian), "{codec}");
+        assert_eq!(pcm(codec, 20), None, "{codec}");
+        assert_eq!(pcm(codec, 0), None, "{codec}");
+    }
+    for codec in ["A_PCM/INT/LIT", "A_PCM/INT/BIG"] {
+        assert_eq!(pcm(codec, 8), Pcm::new(Values::Unsigned, 8, false));
+    }
+    assert_eq!(
+        pcm("A_PCM/INT/LIT", 24),
+        Pcm::new(Values::Signed, 24, false)
+    );
+    assert_eq!(pcm("A_FLAC", 24), None);
+
+    // A file that does not say how many bits.
+    let (mut track, _) = read(el(Id::AUDIO, ""));
+    track.codec = "A_PCM/INT/LIT".into();
+    assert_eq!(track.pcm(), None);
 }
