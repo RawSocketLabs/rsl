@@ -98,6 +98,12 @@ impl Mp4 {
             samples,
             outside,
         };
+        // Reading stops where an atom is cut off, but not if the file ends between a list of samples and those.
+        let ends = stored.samples.iter().filter_map(Samples::data_end);
+        let missing = ends.max().unwrap_or(0).saturating_sub(input.len);
+        if coverage == Coverage::Whole && missing > 0 {
+            notes.push(Note::CutShort { missing });
+        }
         Ok((stored, coverage))
     }
 

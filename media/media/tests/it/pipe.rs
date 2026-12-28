@@ -3,7 +3,8 @@
 use std::io::{self, ErrorKind as IoErrorKind, Read, Write};
 use std::{fs, thread};
 
-use media::{Action, Caveat, Container, Error, ErrorKind, Source};
+use media::media_isobmff::Samples;
+use media::{Action, Caveat, Container, Coverage, Error, ErrorKind, Note, Source, Stored};
 
 use crate::clip::Clip;
 use crate::cut::millis;
@@ -183,6 +184,45 @@ fn a_pipe_that_ends_early() {
         let source = media::spool(&clip.0[..clip.0.len() / 2]).expect("its tracks are there");
         let plan = source.plan_as(Container::Matroska).expect("planned");
         assert_eq!(plan.caveats().first(), Some(&Caveat::Damaged), "{name}");
+    }
+}
+
+/// The last fragment is listed, and its frames are not there. No atom is cut off by that.
+#[test]
+fn a_pipe_that_ends_before_the_frames_of_a_fragment() {
+    let clip = Clip::load("talk.frag.mp4");
+    let Stored::Mp4(stored) = spool(&clip).stored().clone() else {
+        panic!("it is MP4");
+    };
+    let last = stored.samples.last().expect("a fragment").atom.at;
+    let moof = clip.0[..usize::try_from(last).expect("small")]
+        .windows(4)
+        .rposition(|code| code == b"moof")
+        .expect("it is in one")
+        - 4;
+    let len = u32::from_be_bytes(clip.0[moof..moof + 4].try_into().expect("four"));
+    let there = &clip.0[..moof + len as usize];
+    let ends = stored.samples.iter().filter_map(Samples::data_end);
+    let missing = ends.max().expect("frames") - there.len() as u64;
+
+    let source = media::spool(there).expect("its tracks are there");
+    assert_eq!(source.coverage(), &Coverage::Whole);
+    assert_eq!(source.notes().first(), Some(&Note::CutShort { missing }));
+    for container in [Container::Mp4 { fragments: None }, Container::Matroska] {
+        let plan = source.plan_as(container).expect("planned");
+        assert_eq!(plan.caveats().first(), Some(&Caveat::Damaged), "{plan}");
+    }
+}
+
+#[test]
+fn what_follows_the_end_is_named() {
+    let mut clip = Clip::load("talk.mp4");
+    let at = clip.0.len() as u64;
+    clip.0.extend([0; 7]);
+    let source = spool(&clip);
+    for container in [Container::Mp4 { fragments: None }, Container::Matroska] {
+        let plan = source.plan_as(container).expect("planned");
+        assert!(plan.caveats().contains(&Caveat::Trailing { at }), "{plan}");
     }
 }
 

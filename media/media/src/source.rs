@@ -188,7 +188,7 @@ impl Source {
 
     /// Whether anything that it should hold can't be read.
     pub(crate) fn is_damaged(&self) -> bool {
-        let is_damage = |note: &Note| matches!(note, Note::Damaged(_));
+        let is_damage = |note: &Note| matches!(note, Note::Damaged(_) | Note::CutShort { .. });
         matches!(self.coverage, Coverage::Stopped(_)) || self.notes.iter().any(is_damage)
     }
 

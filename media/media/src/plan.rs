@@ -19,7 +19,7 @@ use crate::remux::{FromMp4, Remux, Remuxed};
 use crate::scan::Scan;
 use crate::splice::{FromMatroska, Header, Splice, Spliced};
 use crate::{
-    Action, Container, Error, ErrorKind, Format, Matroska, Mp4, Selection, Source, Stored,
+    Action, Container, Error, ErrorKind, Format, Matroska, Mp4, Note, Selection, Source, Stored,
 };
 
 /// A new file that is worked out to the last byte and not written yet.
@@ -330,12 +330,16 @@ impl Plan<Container> {
     }
 
     /// What an MP4 file has outside `moov` and is not copied.
-    fn outside(stored: &Mp4) -> impl Iterator<Item = Caveat> {
+    fn outside(source: &Source, stored: &Mp4) -> impl Iterator<Item = Caveat> {
+        let trailing = source.notes().iter().filter_map(|note| match *note {
+            Note::Trailing { at } => Some(Caveat::Trailing { at }),
+            _ => None,
+        });
         let outside = stored.outside.iter();
-        outside.map(|(name, &count)| Caveat::NotCopied {
+        trailing.chain(outside.map(|(name, &count)| Caveat::NotCopied {
             name: name.clone(),
             count,
-        })
+        }))
     }
 
     /// A Matroska or `WebM` file made of an MP4 one.
@@ -358,7 +362,7 @@ impl Plan<Container> {
         let made = from.run(&indices, selection.range, &mut input);
         let file = source.origin().open()?;
         let mut made = made?;
-        made.caveats.extend(Self::outside(stored));
+        made.caveats.extend(Self::outside(source, stored));
         Self::of_remuxed(source, made, file, to)
     }
 
@@ -387,7 +391,7 @@ impl Plan<Container> {
         }
         caveats.extend(found);
         // What is in `moov` was copied, or was named above.
-        caveats.extend(Self::outside(stored));
+        caveats.extend(Self::outside(source, stored));
         if cut.is_some() || origin != Exact::ZERO {
             caveats.extend(Self::outdated(&bytes));
             let start = splice.start.filter(|_| cut.is_some());

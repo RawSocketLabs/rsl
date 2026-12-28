@@ -31,7 +31,8 @@ pub enum Note {
     /// Something is damaged. Only what it names was left out.
     Damaged(Fault),
 
-    /// The file ends before it says it does.
+    /// The file ends before it says it does, or before the last of the frames that it lists. If it ends inside of
+    /// something, [`Coverage::Stopped`] may say so instead.
     CutShort {
         /// How many bytes are missing.
         missing: u64,
