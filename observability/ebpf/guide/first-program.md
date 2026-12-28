@@ -37,15 +37,11 @@ before the first BPF syscall. Leave
 `RSL_EBPF_GUEST` unset on the host. The runner supplies it in the VM.
 The VM provides isolation. The variable only selects the live path.
 
-If the generator writes the source but Cargo cannot finish the kernel
-lockfile, fix the reported error and run the exact retry command it
-prints. Your source files stay in place.
-
 | File in the new project | Job |
 |---|---|
 | `kernel/src/main.rs` | [BPF program](../examples/latency/kernel/src/bin/count.rs) with one entry and a per-CPU counter |
 | `kernel/Cargo.toml` | Independent workspace with zero RSL features, abort on panic, debug info and whole-program optimization |
-| `kernel/Cargo.lock` | Generated before the first build because the kernel compiler uses `--locked` |
+| `kernel/Cargo.lock` | The toolkit's tested versions, written up front because the kernel build uses `--locked` |
 | `build.rs` | [Build script](../starter/build.rs) that writes the object `count` and [Rust bindings](bindings.md) `count.rs` into Cargo's `OUT_DIR` |
 | `src/main.rs` | [Host](../starter/main.rs) that includes the bindings, patches `OWNER`, installs the hook and checks the count |
 | `Cargo.toml` | Host uses `loader` at runtime and `build` plus `bindings` in build dependencies |
@@ -65,11 +61,11 @@ function once per matching tracepoint event.
 
 | Rust source | Why it is there |
 |---|---|
-| `program!(tracepoint fn count(_event) { … })` | Export the symbol `count` in the formatted tracepoint section. The macro gives it the correct entry ABI. Counting ignores the event payload and returns zero. |
-| `global!(static OWNER: ThreadFilter = ThreadFilter::disabled())` | Start disabled. `is_current()` compares the configured process and thread with the caller on every event. |
-| `map!(static CALLS: Counters = Counters::new(1))` | Declare a map in the `maps` section. One slot per CPU is enough for a single total. |
-| `license!("GPL")` | Put a NUL-terminated string in the `license` section. Use the license that applies to your program. |
-| `#![no_std]` and `#![no_main]` | Use `core` and exported entries. The producer supplies its own panic handler. Keep panic paths unreachable. For example, prove an index is in range before indexing a slice. |
+| `#[tracepoint("syscalls/sys_enter_getpid")] fn count()` | Export `count` as a tracepoint program. The attribute adds the section and the entry ABI. Counting ignores the event, so the function takes no argument. |
+| `#[global] static OWNER: ThreadFilter = ThreadFilter::disabled()` | Start disabled. `is_current()` compares the configured process and thread with the caller on every event. |
+| `#[map] static CALLS: Counters = Counters::new(1)` | Declare a map for the loader to create. One slot per CPU is enough for a single total. |
+| `object!(license: "GPL")` | Record the license, which decides the helpers that Linux allows, and supply the panic handler. Use the license that applies to your program. |
+| `#![no_std]` and `#![no_main]` | Use `core` and exported entries. Keep panic paths unreachable. For example, prove an index is in range before indexing a slice. |
 
 The update result is deliberately ignored in this tiny test. The host
 already knows the exact expected count, so one missed increment fails the
@@ -130,8 +126,9 @@ application's result. The second says that the guest harness completed.
   The total must now be 17. The kernel code has no hard-coded event count.
 - Change the host's event to `sys_exit_getpid` and keep the symbol
   `count`. The program ignores the event payload, so the return event
-  works too. Keep the same `tracepoint` declaration. The
-  [hook guide](hooks.md) explains why the explicit target wins.
+  works too. The host's target wins over the string in `#[tracepoint(…)]`.
+  Update that string as well so it does not mislead a reader. The
+  [hook guide](hooks.md) explains why.
 - Change `take_calls` to `take_callz` and run `cargo check`. Rust reports
   the missing function before any attachment. Restore the original name.
 

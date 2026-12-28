@@ -105,12 +105,11 @@ See [recorded guest results](../benches/README.md#hardware-events).
 
 ## Declare a map and preserve failures
 
-```rust
-use rsl_ebpf::producer::StackTrace;
+```text
+use rsl_ebpf::producer::{StackTrace, map};
 use rsl_ebpf::stack::Format;
 
-#[unsafe(no_mangle)]
-#[unsafe(link_section = "maps")]
+#[map]
 static STACKS: StackTrace<32> = StackTrace::new(8192, Format::Addresses);
 ```
 
@@ -120,10 +119,8 @@ depth costs memory at every slot. At this capacity and depth, address
 values occupy 2 MiB and build-ID values 8 MiB before kernel overhead.
 Check `kernel.perf_event_max_stack` before increasing the depth.
 
-In the handler, pass the original perf context to
-`unsafe { STACKS.capture(ctx, Space::User, 0) }`. With a
-[`program!(perf_event …)` declaration](bindings.md#write-the-producer),
-use `ctx.stack_id(&STACKS, Space::User, 0)`. The final argument
+In the [`#[perf_event]` handler](bindings.md#write-the-producer), call
+`ctx.stack_id(&STACKS, Space::User, 0)`. The final argument
 skips leaf frames. Start at zero. Retain the signed error if the helper
 fails. A full map, an occupied hash bucket and an unavailable call chain
 have different remedies. RSL uses full comparison and never asks the

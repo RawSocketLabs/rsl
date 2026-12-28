@@ -3478,8 +3478,18 @@ dependencies = [
  "btf",
  "libc",
  "object 0.39.1",
+ "rsl-ebpf-macros",
  "tempfile",
  "thiserror 2.0.21",
+]
+
+[[package]]
+name = "rsl-ebpf-macros"
+version = "0.3.0"
+dependencies = [
+ "proc-macro2",
+ "quote",
+ "syn 3.0.9",
 ]
 
 [[package]]

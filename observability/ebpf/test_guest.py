@@ -3,7 +3,6 @@
 import contextlib
 import io
 from pathlib import Path
-import shlex
 import subprocess
 import tempfile
 import tomllib
@@ -40,20 +39,21 @@ class StarterTests(unittest.TestCase):
             self.assertEqual(manifest.read_bytes(), b"existing work")
             self.assertEqual(list(destination.iterdir()), [manifest])
 
-    def test_failed_lockfile_step_leaves_sources_and_a_quoted_retry(self):
-        for failure in (FileNotFoundError("cargo"), subprocess.CalledProcessError(1, "cargo")):
-            with self.subTest(failure=failure), tempfile.TemporaryDirectory() as root:
-                app = Path(root) / "new project"
-                with mock.patch("sys.argv", ["new.py", str(app)]), \
-                        mock.patch.object(new.subprocess, "run", side_effect=failure), \
-                        contextlib.redirect_stderr(io.StringIO()) as diagnostic, \
-                        self.assertRaises(SystemExit) as status:
-                    new.main()
-                self.assertEqual(status.exception.code, 1)
-                self.assertTrue((app / "src/main.rs").is_file())
-                self.assertEqual(shlex.split(diagnostic.getvalue().splitlines()[-1]),
-                                 ["cargo", "generate-lockfile", "--offline", "--manifest-path",
-                                  str(app.resolve() / "kernel/Cargo.toml")])
+    def test_kernel_lockfile_pins_the_tested_versions(self):
+        with tempfile.TemporaryDirectory() as root:
+            destination = Path(root) / "app"
+            new.create(destination)
+            created = (destination / "kernel/Cargo.lock").read_text(encoding="utf-8")
+        tested = tomllib.loads((guest.KERNEL_CRATE / "Cargo.lock").read_text(encoding="utf-8"))
+        packages = tomllib.loads(created)["package"]
+        names = [package["name"] for package in packages]
+        self.assertIn("count", names)
+
+        def dependencies(rows, own):
+            return {row["name"]: row for row in rows if row["name"] != own}
+
+        self.assertEqual(dependencies(packages, "count"),
+                         dependencies(tested["package"], "rsl-latency-kernel"))
 
 
 class BuildTests(unittest.TestCase):

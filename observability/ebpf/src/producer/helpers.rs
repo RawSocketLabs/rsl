@@ -1,8 +1,10 @@
-//! On this target the Linux BPF helper IDs are function immediates.
+//! On the BPF target the Linux helper IDs are function immediates.
 
 use core::mem::transmute;
 
-use super::{Counters, Ring, StackTrace};
+use super::{Counters, HashMap, Ring, StackTrace};
+use crate::Plain;
+use crate::maps::Update;
 use crate::stack::{Id, Space};
 
 impl<const DEPTH: usize> StackTrace<DEPTH> {
@@ -68,17 +70,27 @@ pub fn monotonic_ns() -> u64 {
     unsafe { transmute::<usize, unsafe extern "C" fn() -> u64>(5)() }
 }
 
-impl Ring {
-    /// Copy a fully initialized event with adaptive wakeup. Returns false
-    /// on loss, including a full ring. Count failures in a separate map.
+impl<T: Plain> Ring<T> {
+    /// Copy an event into the ring and wake a waiting consumer. Returns
+    /// false when the event is lost, usually because the ring is full.
+    /// Count losses in a separate map.
     #[inline(always)]
-    #[must_use]
-    pub fn output<const N: usize>(&'static self, event: &[u8; N]) -> bool {
-        type Output = unsafe extern "C" fn(*const Ring, *const u8, u64, u64) -> i64;
+    #[must_use = "count a lost event"]
+    pub fn send(&'static self, event: &T) -> bool {
+        type Output = unsafe extern "C" fn(*const (), *const u8, u64, u64) -> i64;
 
-        // SAFETY: Helper 130 synchronously copies exactly N initialized
-        // bytes. The verifier validates the map and source memory.
-        unsafe { transmute::<usize, Output>(130)(self, event.as_ptr(), N as u64, 0) == 0 }
+        // SAFETY: Helper 130 synchronously copies the event, whose bytes
+        // are all initialized because T is Plain. The verifier validates
+        // the map and source memory.
+        let status = unsafe {
+            transmute::<usize, Output>(130)(
+                (&raw const *self).cast(),
+                (&raw const *event).cast(),
+                size_of::<T>() as u64,
+                0,
+            )
+        };
+        status == 0
     }
 }
 
@@ -105,8 +117,43 @@ impl Counters {
     }
 }
 
-impl<const K: usize, const V: usize> super::HashMap<K, V> {
-    /// Copy a value from the current map, returning `None` for a miss.
+mod sealed {
+    pub trait Sealed {}
+}
+
+/// An integer for which every combination of bytes is a valid value, so a
+/// read that races with a writer still yields an integer.
+pub trait Word: Plain + sealed::Sealed {}
+
+macro_rules! words {
+    ($($ty:ty)*) => {$(
+        impl sealed::Sealed for $ty {}
+        impl Word for $ty {}
+    )*};
+}
+
+words!(u32 u64 i32 i64);
+
+impl<K: Plain, V: Word> HashMap<K, V> {
+    /// Copy an integer value, returning `None` for a missing key.
+    ///
+    /// The value is current when read. Another CPU can replace it, or delete
+    /// the key and reuse its slot for a different key, before you act on it.
+    /// Linux does not promise that its own copy into the map is atomic, so a
+    /// read during a write can also mix bytes of the old and new value.
+    /// Use a key that only this program writes, such as the current thread.
+    /// For a struct value see [`HashMap::lookup`].
+    #[inline(always)]
+    #[must_use]
+    pub fn get(&'static self, key: &K) -> Option<V> {
+        // SAFETY: A word is copied by one aligned volatile load. Whatever a
+        // concurrent writer leaves there is still a valid integer.
+        unsafe { self.lookup(key) }
+    }
+}
+
+impl<K: Plain, V: Plain> HashMap<K, V> {
+    /// Copy a value of any size, returning `None` for a missing key.
     /// No reference into kernel memory escapes the operation.
     ///
     /// # Safety
@@ -116,43 +163,41 @@ impl<const K: usize, const V: usize> super::HashMap<K, V> {
     /// userspace. Volatile access does not synchronize writers.
     #[inline(always)]
     #[must_use]
-    pub unsafe fn lookup(&'static self, key: &[u8; K]) -> Option<[u8; V]> {
+    pub unsafe fn lookup(&'static self, key: &K) -> Option<V> {
         type Lookup = unsafe extern "C" fn(*const (), *const u8) -> *const u8;
 
         // SAFETY: Helper 1 reads a key whose exact width is declared by
         // this map. The verifier tracks the nullable result.
-        let value =
-            unsafe { transmute::<usize, Lookup>(1)((&raw const *self).cast(), key.as_ptr()) };
+        let value = unsafe {
+            transmute::<usize, Lookup>(1)((&raw const *self).cast(), (&raw const *key).cast())
+        };
         if value.is_null() {
             return None;
         }
 
-        // SAFETY: The map has V initialized bytes per value. Byte arrays
-        // need no alignment and the caller excludes concurrent changes.
-        Some(unsafe { value.cast::<[u8; V]>().read_volatile() })
+        // SAFETY: The value holds the initialized bytes of a V. The kernel
+        // aligns it to eight bytes, the most `HashMap::new` accepts, and the
+        // caller excludes concurrent changes.
+        Some(unsafe { value.cast::<V>().read_volatile() })
     }
 
-    /// Insert or replace a value under the requested existence condition.
+    /// Store a value. [`Update::Any`] inserts or replaces it. The other
+    /// modes require the key to be absent or present.
     ///
     /// # Errors
     ///
     /// Returns the helper's negative Linux error, including a full map.
     #[inline(always)]
-    pub fn update(
-        &'static self,
-        key: &[u8; K],
-        value: &[u8; V],
-        mode: crate::maps::Update,
-    ) -> Result<(), i64> {
-        type Update = unsafe extern "C" fn(*const (), *const u8, *const u8, u64) -> i64;
+    pub fn update(&'static self, key: &K, value: &V, mode: Update) -> Result<(), i64> {
+        type Store = unsafe extern "C" fn(*const (), *const u8, *const u8, u64) -> i64;
 
-        // SAFETY: Helper 2 synchronously reads K and V initialized bytes
-        // from the caller's arrays. The kernel validates the update mode.
+        // SAFETY: Helper 2 synchronously reads one key and one value, whose
+        // bytes are all initialized. The kernel validates the update mode.
         let status = unsafe {
-            transmute::<usize, Update>(2)(
+            transmute::<usize, Store>(2)(
                 (&raw const *self).cast(),
-                key.as_ptr(),
-                value.as_ptr(),
+                (&raw const *key).cast(),
+                (&raw const *value).cast(),
                 mode as u64,
             )
         };
@@ -165,12 +210,13 @@ impl<const K: usize, const V: usize> super::HashMap<K, V> {
     ///
     /// Returns the helper's negative Linux error, including a missing key.
     #[inline(always)]
-    pub fn delete(&'static self, key: &[u8; K]) -> Result<(), i64> {
+    pub fn delete(&'static self, key: &K) -> Result<(), i64> {
         type Delete = unsafe extern "C" fn(*const (), *const u8) -> i64;
 
-        // SAFETY: Helper 3 reads exactly K bytes from the caller's key.
-        let status =
-            unsafe { transmute::<usize, Delete>(3)((&raw const *self).cast(), key.as_ptr()) };
+        // SAFETY: Helper 3 reads exactly one key from the caller.
+        let status = unsafe {
+            transmute::<usize, Delete>(3)((&raw const *self).cast(), (&raw const *key).cast())
+        };
         if status == 0 { Ok(()) } else { Err(status) }
     }
 }

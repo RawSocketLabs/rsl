@@ -3,11 +3,18 @@
 import argparse
 import json
 from pathlib import Path
-import shlex
 import shutil
-import subprocess
 
 HERE = Path(__file__).resolve().parent
+
+
+def lockfile(source, name):
+    """Reuse the toolkit kernel's tested versions for a package called `name`.
+
+    The two kernel packages have the same dependencies, so only the entry for
+    the package itself differs.
+    """
+    return source.replace('name = "rsl-latency-kernel"', f'name = "{name}"')
 
 
 def create(destination):
@@ -20,6 +27,10 @@ def create(destination):
     shutil.copyfile(HERE / "starter/main.rs", host / "main.rs")
     shutil.copyfile(HERE / "starter/build.rs", destination / "build.rs")
     shutil.copyfile(HERE / "examples/latency/kernel/src/bin/count.rs", kernel / "src/main.rs")
+
+    # The build helper uses --locked, so the lockfile must exist up front.
+    lock = (HERE / "examples/latency/kernel/Cargo.lock").read_text(encoding="utf-8")
+    (kernel / "Cargo.lock").write_text(lockfile(lock, "count"), encoding="utf-8")
     (destination / ".gitignore").write_text("target/\n", encoding="utf-8")
 
     # Keep both packages independent of any enclosing Cargo workspace.
@@ -67,15 +78,6 @@ def main():
         create(args.directory)
     except OSError as error:
         parser.error(str(error))
-
-    # The kernel has only a path dependency. The build helper uses --locked.
-    manifest = args.directory.resolve() / "kernel/Cargo.toml"
-    command = ["cargo", "generate-lockfile", "--offline", "--manifest-path", str(manifest)]
-    try:
-        subprocess.run(command, check=True)
-    except (OSError, subprocess.CalledProcessError) as error:
-        parser.exit(1, f"{error}\nSources are ready. Retry only the lockfile step with\n"
-                       f"{shlex.join(command)}\n")
     print(f"Created {args.directory.resolve()}")
     print("In the new directory, run cargo run to build and link offline.")
 

@@ -1,48 +1,80 @@
-//! Kernel-side declarations and helpers for Rust BPF programs.
+//! Write the kernel half of an observer in ordinary Rust.
 //!
-//! Use [`crate::program!`], [`crate::map!`], [`crate::global!`] and
-//! [`crate::license!`] to export typed declarations. For a hand-written
-//! map, place the declaration in `maps` on a named, exported static.
-//! The constructors are available for host-side ABI tests. Helpers only
-//! exist on the BPF target, which needs just `core` and no crate features.
+//! Declare maps and globals as statics, mark each entry function with its
+//! hook, and finish the object with [`object!`](crate::object).
 //!
+//! ```ignore
+//! #![no_std]
+//! #![no_main]
+//!
+//! use rsl_ebpf::producer::{Counters, HashMap, Ring, ThreadFilter};
+//! use rsl_ebpf::producer::{global, map, monotonic_ns, pid_tgid, tracepoint};
+//! use rsl_ebpf::{Plain, maps::Update};
+//!
+//! rsl_ebpf::object!(license: "GPL");
+//!
+//! // Share this struct's source file with the host.
+//! #[derive(Clone, Copy, Plain)]
+//! #[repr(C)]
+//! struct Latency {
+//!     thread: u64,
+//!     nanos: u64,
+//! }
+//!
+//! #[map]
+//! static STARTS: HashMap<u64, u64> = HashMap::new(1024);
+//!
+//! #[map]
+//! static EVENTS: Ring<Latency> = Ring::new(64 * 1024);
+//!
+//! #[map]
+//! static LOST: Counters = Counters::new(1);
+//!
+//! #[global]
+//! static OWNER: ThreadFilter = ThreadFilter::disabled();
+//!
+//! #[tracepoint("syscalls/sys_enter_getpid")]
+//! fn enter() {
+//!     if OWNER.is_current() {
+//!         let _ = STARTS.update(&pid_tgid(), &monotonic_ns(), Update::Any);
+//!     }
+//! }
+//!
+//! #[tracepoint("syscalls/sys_exit_getpid")]
+//! fn leave() {
+//!     let thread = pid_tgid();
+//!     let Some(start) = STARTS.get(&thread) else { return };
+//!     let _ = STARTS.delete(&thread);
+//!     let nanos = monotonic_ns().wrapping_sub(start);
+//!     if !EVENTS.send(&Latency { thread, nanos }) {
+//!         let _ = LOST.increment(0);
+//!     }
+//! }
 //! ```
-//! use rsl_ebpf::producer::{Counters, Ring};
 //!
-//! #[unsafe(no_mangle)]
-//! #[unsafe(link_section = "maps")]
-//! static EVENTS: Ring = Ring::new(64 * 1024);
+//! The declarations also compile on the host, for ABI tests. The attributes,
+//! [`object!`](crate::object) and every method that calls a kernel helper need
+//! the BPF target. That target needs `core` and no crate features.
 //!
-//! #[unsafe(no_mangle)]
-//! #[unsafe(link_section = "maps")]
-//! static COUNTS: Counters = Counters::new(2);
-//! ```
+//! # Choose a hook
 //!
-//! Build an initialized byte array with an explicit event encoding so no
-//! struct padding reaches the ring.
+//! | Attribute | Target string | Function |
+//! |---|---|---|
+//! | [`tracepoint`] | `"category/event"` | Returns nothing |
+//! | [`raw_tp`], [`tp_btf`] | `"event"` | Returns nothing |
+//! | [`fentry`], [`fexit`], [`kprobe`], [`kretprobe`] | `"function"` | Returns nothing |
+//! | [`uprobe`], [`uretprobe`], [`usdt`], [`perf_event`] | None | Returns nothing |
+//! | [`socket`], [`xdp`], [`tcx_ingress`], [`tcx_egress`], [`cgroup_ingress`], [`cgroup_egress`] | None | Returns a [`Verdict`](context::Verdict) |
 //!
-//! # On the BPF target
-//!
-//! | Operation | Meaning |
-//! |---|---|
-//! | `pid_tgid()` | Current caller in the initial PID namespace, with TGID in the high 32 bits |
-//! | `monotonic_ns()` | Time since boot excluding suspend |
-//! | `COUNTS.increment(index)` | Increment a per-CPU slot for a non-reentrant workload |
-//! | `EVENTS.output(&bytes)` | Submit one initialized byte array. Count a false result as loss. |
-//! | `HashMap::update`, `delete` | Change fixed-width entries and check the returned status |
-//! | `HashMap::lookup` | Copy an entry. The caller must exclude concurrent changes to this key. |
-//! | `StackTrace::capture` | Intern a user or kernel call chain and check the signed helper result. |
-//!
-//! To see the target-only signatures and safety contracts, run this from
-//! the workspace root with the pinned nightly and its `rust-src` component.
-//!
-//! ```sh
-//! cargo +nightly-2026-06-17 doc --locked -p rsl-ebpf --no-deps \
-//!   --no-default-features -Z build-std=core --target bpfel-unknown-none --open
-//! ```
+//! Leave out a target string when the host chooses the target. Take one
+//! [`Context`](context::Context) argument of the same family to read the event.
 //!
 //! The [hook examples](https://github.com/RawSocketLabs/rsl/blob/main/observability/ebpf/guide/hooks.md)
 //! show which event context each program receives.
+
+use core::marker::PhantomData;
+
+use crate::Plain;
 
 /// Five native words recognized by the loader's legacy map decoder.
 #[repr(C)]
@@ -63,58 +95,83 @@ struct Declaration {
     flags: u32,
 }
 
-/// Kernel hash map with fixed-width byte keys and values. Set the two
-/// widths in bytes, for example `HashMap::<8, 8>::new(1024)` for a
-/// per-thread timestamp. Keep keys and copied values small enough for
-/// the verifier's stack budget.
+/// Kernel hash map from `K` to `V`, for state kept between events.
+///
+/// Export one with [`map`]. Any [`Plain`] type can be a key or a value.
+/// Keep both small enough for the verifier's 512-byte stack.
 #[repr(transparent)]
-pub struct HashMap<const K: usize, const V: usize>(Declaration);
+pub struct HashMap<K, V>(Declaration, PhantomData<fn() -> (K, V)>);
 
-impl<const K: usize, const V: usize> HashMap<K, V> {
-    /// Declare a preallocated hash map.
+impl<K: Plain, V: Plain> HashMap<K, V> {
+    /// Declare a preallocated hash map holding up to `entries` keys.
     ///
     /// # Panics
     ///
-    /// Keys and values must have a nonzero width representable as a
-    /// Linux u32 and the entry count must be nonzero.
+    /// Keys and values must have a nonzero width representable as a Linux
+    /// u32 and need at most the eight-byte alignment that the kernel gives
+    /// them. The entry count must be nonzero.
     #[must_use]
     pub const fn new(entries: u32) -> Self {
         assert!(entries != 0);
-        assert!(K > 0 && K <= u32::MAX as usize);
-        assert!(V > 0 && V <= u32::MAX as usize);
-
-        // The bounds above also apply during constant evaluation.
-        #[allow(clippy::cast_possible_truncation)]
-        Self(Declaration {
-            kind: 1,
-            key: K as u32,
-            value: V as u32,
-            entries,
-            flags: 0,
-        })
+        assert!(align_of::<K>() <= 8 && align_of::<V>() <= 8);
+        Self(
+            Declaration {
+                kind: 1,
+                key: width::<K>(),
+                value: width::<V>(),
+                entries,
+                flags: 0,
+            },
+            PhantomData,
+        )
     }
 }
 
-/// Non-overwriting kernel ring with a single userspace consumer.
-#[repr(transparent)]
-pub struct Ring(Declaration);
+/// Nonzero size of a type as a Linux u32.
+const fn width<T>() -> u32 {
+    let size = size_of::<T>();
+    assert!(size > 0 && size <= u32::MAX as usize);
 
-impl Ring {
-    /// Declare a power-of-two capacity in bytes, a multiple of the target's page size.
+    // The bounds above also apply during constant evaluation.
+    #[allow(clippy::cast_possible_truncation)]
+    let width = size as u32;
+    width
+}
+
+/// Kernel ring carrying events of type `T` to a single userspace consumer.
+/// A full ring drops new events and never overwrites old ones.
+///
+/// Export one with [`map`]. Use one event type per ring. For several kinds
+/// of event use a struct with a tag field, or one ring each.
+#[repr(transparent)]
+pub struct Ring<T>(Declaration, PhantomData<fn() -> T>);
+
+impl<T: Plain> Ring<T> {
+    /// Declare a power-of-two capacity in bytes, a multiple of the target's
+    /// page size. Each event also occupies an eight-byte header, and the
+    /// kernel always keeps part of the ring free.
     ///
     /// # Panics
     ///
-    /// A non-power-of-two capacity is invalid.
+    /// The capacity must be a power of two with room for one event, and the
+    /// event must have a nonzero size.
     #[must_use]
     pub const fn new(bytes: u32) -> Self {
         assert!(bytes.is_power_of_two());
-        Self(Declaration {
-            kind: 27,
-            key: 0,
-            value: 0,
-            entries: bytes,
-            flags: 0,
-        })
+
+        // Linux rounds each record up to eight bytes, header included, and
+        // refuses one that would fill the ring completely.
+        assert!(width::<T>() <= bytes.saturating_sub(16));
+        Self(
+            Declaration {
+                kind: 27,
+                key: 0,
+                value: 0,
+                entries: bytes,
+                flags: 0,
+            },
+            PhantomData,
+        )
     }
 }
 
@@ -208,7 +265,7 @@ impl ThreadFilter {
     }
 
     /// Is this invocation from the selected, nonzero thread?
-    #[cfg(target_arch = "bpf")]
+    #[cfg(any(target_arch = "bpf", doc))]
     #[must_use]
     #[inline]
     pub fn is_current(&self) -> bool {
@@ -216,19 +273,54 @@ impl ThreadFilter {
     }
 }
 
+/// A read-only `u32` or `u64` which the host can set before loading.
+/// Export one with [`global`].
+///
+/// A plain integer static would not do: the compiler knows its initializer
+/// and may build that into the program, hiding the host's value.
+#[repr(transparent)]
+pub struct Global<T>(T);
+
+impl<T: declarations::Scalar> Global<T> {
+    /// The value to use when the host sets nothing.
+    #[must_use]
+    pub const fn new(default: T) -> Self {
+        Self(default)
+    }
+
+    /// Read the value chosen for this load. It never changes afterwards.
+    #[must_use]
+    #[inline]
+    pub fn get(&self) -> T {
+        // SAFETY: The field is an initialized, aligned integer. The volatile
+        // read keeps the host's value through optimization.
+        unsafe { (&raw const self.0).read_volatile() }
+    }
+}
+
 pub mod context;
 mod declarations;
 #[doc(hidden)]
+pub use context::finish;
+#[doc(hidden)]
 pub use declarations::{declare_global, declare_map, license_bytes};
+#[doc(inline)]
+pub use rsl_ebpf_macros::{
+    cgroup_egress, cgroup_ingress, fentry, fexit, global, kprobe, kretprobe, map, perf_event,
+    raw_tp, socket, tcx_egress, tcx_ingress, tp_btf, tracepoint, uprobe, uretprobe, usdt, xdp,
+};
 pub mod x86_64;
 
-#[cfg(target_arch = "bpf")]
+// The host documentation lists the helpers. Nothing on the host can call them.
+#[cfg(any(target_arch = "bpf", doc))]
 mod helpers;
-#[cfg(target_arch = "bpf")]
+#[cfg(any(target_arch = "bpf", doc))]
 pub use helpers::{attach_cookie, monotonic_ns, pid_tgid};
 
 #[cfg(test)]
 mod tests {
+    extern crate std;
+
     use super::*;
 
     #[test]
@@ -247,13 +339,13 @@ mod tests {
 
     #[test]
     fn declarations_are_five_native_words() {
-        let hash = HashMap::<4, 8>::new(16);
+        let hash = HashMap::<u32, u64>::new(16);
         assert_eq!(core::mem::size_of_val(&hash), 20);
         assert_eq!(
             (hash.0.kind, hash.0.key, hash.0.value, hash.0.entries),
             (1, 4, 8, 16)
         );
-        assert_eq!(size_of::<Ring>(), 20);
+        assert_eq!(size_of::<Ring<u64>>(), 20);
         assert_eq!(size_of::<Counters>(), 20);
         let stacks = StackTrace::<12>::new(256, crate::stack::Format::BuildIds);
         assert_eq!(size_of_val(&stacks), 20);
@@ -263,9 +355,30 @@ mod tests {
         );
         assert_eq!(core::mem::offset_of!(Declaration, entries), 12);
         assert_eq!(core::mem::offset_of!(Declaration, flags), 16);
-        let ring = Ring::new(4096);
+        let ring = Ring::<[u64; 2]>::new(4096);
         assert_eq!((ring.0.kind, ring.0.entries), (27, 4096));
         let array = Counters::new(3);
         assert_eq!((array.0.kind, array.0.value, array.0.flags), (6, 8, 8));
+    }
+
+    #[test]
+    fn a_ring_accepts_only_events_that_linux_can_reserve() {
+        assert_eq!(Ring::<[u8; 4080]>::new(4096).0.entries, 4096);
+        assert!(std::panic::catch_unwind(|| Ring::<[u8; 4081]>::new(4096)).is_err());
+        assert!(std::panic::catch_unwind(|| Ring::<u64>::new(4095)).is_err());
+        assert!(std::panic::catch_unwind(|| Ring::<[u8; 0]>::new(4096)).is_err());
+    }
+
+    #[test]
+    fn a_hash_needs_entries_and_nonzero_widths() {
+        assert!(std::panic::catch_unwind(|| HashMap::<u64, u64>::new(0)).is_err());
+        assert!(std::panic::catch_unwind(|| HashMap::<[u8; 0], u64>::new(1)).is_err());
+        assert!(std::panic::catch_unwind(|| HashMap::<u64, [u8; 0]>::new(1)).is_err());
+    }
+
+    #[test]
+    fn a_global_is_one_scalar_with_its_default() {
+        assert_eq!(size_of::<Global<u32>>(), 4);
+        assert_eq!(Global::new(7u64).get(), 7);
     }
 }

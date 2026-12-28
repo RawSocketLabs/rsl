@@ -20,9 +20,9 @@ from the producer when a declaration changes. Leave Cargo's output alone.
 
 | Producer declaration | Host call | Rust checks |
 |---|---|---|
-| `global!(static OWNER: ThreadFilter = ThreadFilter::disabled())` | `observer::globals::set_owner(&mut globals, key)?` | The key has type `u64`. Passing a `u32` fails to compile. |
-| `map!(static CALLS: Counters = Counters::new(1))` | `observer::maps::take_calls(&mut app)?` | The returned handle has type `PerCpuCounters`. |
-| `program!(tracepoint fn count(_event) { … })` | `observer::programs::install_count(&mut app, "syscalls", "sys_enter_getpid")?` | This family takes a category and an event. A function probe takes a site or symbol instead. |
+| `#[global] static OWNER: ThreadFilter` | `observer::globals::set_owner(&mut globals, key)?` | The key has type `u64`. Passing a `u32` fails to compile. |
+| `#[map] static CALLS: Counters` | `observer::maps::take_calls(&mut app)?` | The returned handle has type `PerCpuCounters`. |
+| `#[tracepoint(…)] fn count()` | `observer::programs::install_count(&mut app, "syscalls", "sys_enter_getpid")?` | This family takes a category and an event. A function probe takes a site or symbol instead. |
 
 The module also exports `OBJECT`, the matching bytes. Call `Image::parse`
 and `bind` or [`bind_for`](objects.md#apply-co-re-to-an-existing-object)
@@ -42,42 +42,85 @@ each program and decides whether the selected target can be attached.
 ## Write the producer
 
 Use the [counter](../examples/latency/kernel/src/bin/count.rs) for a
-complete kernel package. The four macros emit ordinary exported symbols
-and sections. They need no procedural macro crate or separate linker.
+complete kernel package. Statics declare maps and globals. An attribute
+on each function names its hook. The bodies are ordinary Rust.
 
 ```text
-rsl_ebpf::license!("GPL");
-rsl_ebpf::map!(static CALLS: Counters = Counters::new(1));
-rsl_ebpf::global!(static OWNER: ThreadFilter = ThreadFilter::disabled());
+use rsl_ebpf::producer::{Counters, ThreadFilter};
+use rsl_ebpf::producer::{global, map, tracepoint};
 
-rsl_ebpf::program!(tracepoint fn count(_event) {
+rsl_ebpf::object!(license: "GPL");
+
+#[map]
+static CALLS: Counters = Counters::new(1);
+
+#[global]
+static OWNER: ThreadFilter = ThreadFilter::disabled();
+
+#[tracepoint("syscalls/sys_enter_getpid")]
+fn count() {
     if OWNER.is_current() {
         let _ = CALLS.increment(0);
     }
-    0
-});
+}
 ```
 
-Declare the applicable license once per object. Each entry takes a single
-invocation-scoped `Context` and returns a `u32`. `program!` selects the
-section and the context marker together. Targets such as the tracepoint
-event name stay in the host. A marker identifies the family only. To
-read a raw record or register through `as_ptr()` you must still establish
-the target layout, alignment, architecture and argument ABI.
+Write `object!` once per object with the license that applies. It also
+supplies the panic handler that a `no_std` program needs.
 
-| Family token | Try this |
+The target string is a note for the reader and for other loaders. It
+becomes part of the ELF section name. The host still names the target
+when it attaches. Leave the string out when the host decides at runtime.
+
+| Attribute | Try this |
 |---|---|
 | `tracepoint`, `raw_tp`, `tp_btf` | Compare [three representations of one event](hooks.md). |
-| `kprobe`, `kretprobe`, `fentry`, `fexit` | Compare [function entry and return](hooks.md). The unwrapped declarations in [the tour](../examples/latency/kernel/src/bin/hooks.rs) show the underlying ABI. |
+| `kprobe`, `kretprobe`, `fentry`, `fexit` | Compare [function entry and return](hooks.md) in [the tour](../examples/latency/kernel/src/bin/hooks.rs). |
 | `uprobe`, `uretprobe`, `usdt` | [Check the thread first](userspace.md), then read `ctx.cookie()` for USDT sites. |
 | `perf_event` | [Capture a stack](profiling.md) with `ctx.stack_id(&STACKS, Space::User, 0)`. Preserve a negative helper result separately from the ID. |
-| `socket`, `xdp`, `tcx_ingress`, `tcx_egress`, `cgroup_ingress`, `cgroup_egress` | [Observe delivery](packets.md). Use `ctx.pass()` to select the appropriate continuation for each family. |
+| `socket`, `xdp`, `tcx_ingress`, `tcx_egress`, `cgroup_ingress`, `cgroup_egress` | [Observe delivery](packets.md). Return `ctx.pass()` to let the packet continue. |
 
-`map!` accepts the toolkit's `Counters`, `HashMap<K, V>`, `Ring` and
-`StackTrace<DEPTH>`. `global!` accepts `u32`, `u64` and `ThreadFilter`.
-Every bit pattern must be valid after a host override. For integer
-words use a volatile read in the producer so an optimizer cannot
-substitute the initial value. `ThreadFilter::is_current` already does this.
+To read the event, take one `Context` of the same family, such as
+`ctx: Context<KProbe>`. A different family fails to compile. Tracing
+entries return nothing. Packet entries return a `Verdict` of their family.
+
+The context knows only the family. `ctx.arg(i)` and `ctx.x86_register(…)`
+are `unsafe` because you must know what the target passes there.
+`ctx.as_ptr()` leaves the layout and alignment to you as well.
+
+| Declaration | Use it for |
+|---|---|
+| `#[map]` with `Counters` | Per-CPU totals |
+| `#[map]` with `HashMap<K, V>` | State kept between events |
+| `#[map]` with `Ring<T>` | One type of event, sent to the host |
+| `#[map]` with `StackTrace<DEPTH>` | Call chains |
+| `#[global]` with `Global<u32>`, `Global<u64>` or `ThreadFilter` | A value which the host sets before loading |
+
+Keys, values and events must be `Plain`. Integers and arrays of them
+already are. Put `#[derive(Clone, Copy, Plain)]` and `#[repr(C)]` on your own
+struct. The derive rejects padding, references and types with invalid bit
+patterns, such as `bool`. Keep the struct in a file that both packages
+include. The host decodes a record with the trait's `decode`.
+
+```rust
+use rsl_ebpf::Plain;
+
+#[derive(Clone, Copy, Plain)]
+#[repr(C)]
+pub struct Latency {
+    pub thread: u64,
+    pub nanos: u64,
+}
+
+fn nanos(record: &[u8]) -> Result<u64, rsl_ebpf::WrongSize> {
+    Ok(Latency::decode(record)?.nanos)
+}
+```
+
+The attributes expand to paths that start with `rsl_ebpf`. If Cargo renames
+the dependency to `kit`, add `extern crate kit as rsl_ebpf;` at the crate
+root. A host that uses the facade and derives `Plain` needs
+`use rsl::ebpf as rsl_ebpf;` in that module.
 
 ## Start with a prebuilt object
 
@@ -163,9 +206,8 @@ uv run --no-project python observability/ebpf/test_starter.py
 
 The [external test](../test_starter.py) builds and links the starter,
 renames a dependency, compiles every family, moves a field between
-synthetic layouts and checks five expected Rust compilation failures.
-These include an unguarded pointer read and a global whose type excludes
-zero. See the [build-time measurements](../benches/README.md#generating-rust-bindings).
+synthetic layouts and checks that common mistakes fail to compile. These
+include a context of the wrong family and an event with padding. See the [build-time measurements](../benches/README.md#generating-rust-bindings).
 For verification and actual attachment, run the [live counter](first-program.md#run-the-live-test).
 
 [Previous · Profile a CPU workload](profiling.md) · [Next · Follow a datagram](packets.md) · [Glossary](terms.md)

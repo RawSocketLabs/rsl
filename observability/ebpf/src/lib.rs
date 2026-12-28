@@ -25,7 +25,9 @@
 //! # Choose a side
 //!
 //! - **Kernel** — use [`producer`] with no features on a BPF target. The
-//!   kernel sees only `core`. Declare initialized data and check helper results.
+//!   kernel sees only `core`. Declare maps and entries with its attributes.
+//! - **Both** — derive [`Plain`] for an event struct in a source file that the
+//!   kernel program and the host both include.
 //! - **Portable host** — `globals`, [`maps`], [`counters`], [`ring`] and
 //!   [`switch`] use `core` and `alloc`. Add `btf` for checked kernel layouts.
 //! - **Build or inspect** — `build` compiles a Rust producer from a Cargo
@@ -36,8 +38,8 @@
 //!   `loader` combines `linux` and `elf` with native map, program and link handles.
 //!
 //! From the workspace root, run `cargo doc -p rsl-ebpf --all-features --no-deps`
-//! to see the host surface. [Producer helper source](https://github.com/RawSocketLabs/rsl/blob/main/observability/ebpf/src/producer/helpers.rs)
-//! is compiled only on the BPF target.
+//! to see everything. Kernel helpers such as `Ring::send` appear there too,
+//! although they compile only for the BPF target.
 
 #![cfg_attr(
     not(any(feature = "linux", feature = "elf", feature = "build")),
@@ -65,6 +67,10 @@ pub mod globals;
 #[cfg(feature = "linux")]
 pub mod mapping;
 pub mod maps;
+mod plain;
+pub use plain::{Plain, WrongSize};
+// The derive shares the trait's name, as in the standard library.
+pub use rsl_ebpf_macros::Plain;
 pub mod producer;
 pub mod ring;
 pub mod stack;

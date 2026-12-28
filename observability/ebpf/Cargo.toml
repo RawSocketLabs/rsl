@@ -21,6 +21,7 @@ elf = ["btf", "dep:thiserror", "dep:object"]
 loader = ["linux", "elf"]
 
 [dependencies]
+rsl-ebpf-macros.workspace = true
 btf = { workspace = true, optional = true }
 libc = { workspace = true, optional = true }
 thiserror = { workspace = true, optional = true }

@@ -100,7 +100,7 @@ Use `build` or `ebpf-build` in build dependencies when you compile a
 producer in `build.rs`. A host consuming a prebuilt ELF can omit it.
 Add `bindings` to the build dependency to emit checked accessors. The
 generated code itself needs only `loader` for object handles or `btf`
-for field selectors. The producer macros need no features.
+for field selectors. The producer attributes need no features.
 The `linux` and `loader` paths require Linux. The portable contracts and
 `btf` can run on a `no_std` host with `alloc`.
 
@@ -118,6 +118,12 @@ For a 0.2 application, add a fallback arm to matches on `ProgramSection`,
 unrecognized entries in a closed object contract. The hook constructors
 and the way existing programs attach are unchanged.
 
+In a 0.2 producer, state the key, value and event types: `HashMap<8, 8>`
+becomes `HashMap<u64, u64>` and `Ring` becomes `Ring<T>`. Call `send` with a
+`T` instead of `output` with bytes. Replace hand-written sections with the
+[attributes](guide/bindings.md#write-the-producer). The map layouts
+and symbol names are unchanged for the host.
+
 For a 0.1 application, replace the previous loader feature with `loader`
 (or `ebpf-loader` on the facade). Remove imports of external loader
 types. Use `loader::Object`, `program::ProgramFd` and `program::Link`.
@@ -132,8 +138,8 @@ and generated host bindings](guide/bindings.md). To integrate with an existing p
 start with the [detached kernel package](examples/latency/kernel/Cargo.toml).
 Keep its own `[workspace]`, release profile and lockfile so host features
 cannot pull `std` into the BPF target. Declare exported maps with
-[`producer`](src/producer.rs). Initialize every byte of the event, check
-`Ring::output` and count failures independently. A zero `OWNER` leaves these
+[`producer`](src/producer.rs). Check the result of `Ring::send` and count
+failures independently. A zero `OWNER` leaves these
 examples disabled. This filter assumes the host application runs in the
 initial PID namespace.
 

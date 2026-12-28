@@ -66,16 +66,18 @@ run. The [two ingress programs](../examples/latency/kernel/src/bin/packets.rs)
 exercise exactly this distinction. See the [Linux return codes](https://github.com/torvalds/linux/blob/master/include/uapi/linux/bpf.h)
 and the [TCX attachment description](https://docs.ebpf.io/linux/program-type/BPF_PROG_TYPE_SCHED_CLS/).
 
-Use [`program!`](bindings.md#write-the-producer) with no producer
-features. Each context has a family-specific continuation method.
+Mark the function with the [family's attribute](bindings.md#write-the-producer).
+Its `Verdict` type has the same family, so `ctx.pass()` always returns the
+right code. Use `Verdict::from_code` for any other result.
 
 ```text
-rsl_ebpf::program!(tcx_ingress fn incoming(ctx) {
+#[tcx_ingress]
+fn incoming(ctx: Context<TcxIngress>) -> Verdict<TcxIngress> {
     if ctx.packet_len() >= 8 {
         let _ = PACKETS.increment(2);
     }
     ctx.pass()
-});
+}
 ```
 
 Socket filters, TCX and cgroup programs receive a socket buffer context.

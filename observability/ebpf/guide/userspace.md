@@ -39,14 +39,14 @@ Set a read-only global before verification. The default initializer
 rejects all invocations. A producer that checks the identity first can
 avoid reading another thread's arguments or recording its work.
 
-```rust
-use rsl_ebpf::producer::ThreadFilter;
+```text
+use rsl_ebpf::producer::{ThreadFilter, global};
 
-#[unsafe(no_mangle)]
+#[global]
 static OWNER: ThreadFilter = ThreadFilter::disabled();
 ```
 
-In each BPF handler, return zero immediately when
+In each BPF handler, return immediately when
 `!OWNER.is_current()`. The test also counts rejected invocations in a
 separate diagnostic slot. The host computes `ThreadFilter::key(process,
 thread)` from IDs in Linux's **initial PID namespace**. The disposable
@@ -133,8 +133,8 @@ vector arguments and syscall registers can differ from this example.
 
 For markers without semaphores, keep the links returned by
 `let links = event.install(&mut app, "phase")?;`. The group uses one
-verified program and a distinct link per site. The BPF helper
-`producer::attach_cookie` returns a one-based site number in order of
+verified program and a distinct link per site. In the handler
+`ctx.cookie()` returns a one-based site number in order of
 file offset. Recheck the ordering and expressions for each build.
 
 ### Counters and partial failure

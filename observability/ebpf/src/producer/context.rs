@@ -1,5 +1,5 @@
-//! Invocation-scoped context types for [`crate::program!`]. A section
-//! determines the kind of context. The selected event and target ABI
+//! What an entry function receives and returns. Its attribute, such as
+//! [`kprobe`](super::kprobe), determines the kind of context. The selected event and target ABI
 //! still determine which offsets and registers can be read.
 
 use core::marker::PhantomData;
@@ -55,6 +55,91 @@ pub enum CgroupIngress {}
 /// Egress from sockets belonging to a cgroup (`cgroup_skb/egress`).
 pub enum CgroupEgress {}
 
+mod sealed {
+    pub trait Sealed {}
+}
+
+/// A program family. It decides what an entry function returns.
+pub trait Family: sealed::Sealed {
+    /// `()` for a tracing program and [`Verdict`] for a packet program.
+    type Return;
+
+    /// The value the kernel receives.
+    #[doc(hidden)]
+    fn code(result: Self::Return) -> u32;
+}
+
+macro_rules! tracing {
+    ($($kind:ident)*) => {$(
+        impl sealed::Sealed for $kind {}
+        impl Family for $kind {
+            type Return = ();
+
+            #[inline]
+            fn code((): ()) -> u32 {
+                0
+            }
+        }
+    )*};
+}
+
+tracing!(TracePoint RawTracePoint BtfTracePoint FEntry FExit KProbe KRetProbe);
+tracing!(UProbe URetProbe Usdt PerfEvent);
+
+macro_rules! packets {
+    ($($kind:ident)*) => {$(
+        impl sealed::Sealed for $kind {}
+        impl Family for $kind {
+            type Return = Verdict<$kind>;
+
+            #[inline]
+            fn code(result: Verdict<$kind>) -> u32 {
+                result.code
+            }
+        }
+    )*};
+}
+
+packets!(SocketFilter Xdp TcxIngress TcxEgress CgroupIngress CgroupEgress);
+
+/// Convert an entry function's result, for the attribute macros.
+#[inline]
+pub fn finish<Kind: Family>(result: Kind::Return) -> u32 {
+    Kind::code(result)
+}
+
+/// What a packet program tells the kernel to do with this packet.
+///
+/// Get one from `ctx.pass()`. The numbers differ between families, and zero
+/// discards the packet in some of them, so a verdict belongs to one family:
+///
+/// ```compile_fail
+/// use rsl_ebpf::producer::context::{TcxIngress, Verdict, Xdp};
+/// fn wrong(verdict: Verdict<Xdp>) -> Verdict<TcxIngress> {
+///     verdict
+/// }
+/// ```
+#[must_use = "return the verdict from the entry function"]
+pub struct Verdict<Kind> {
+    /// Family-specific return value.
+    code: u32,
+
+    /// Prevents one family's value from reaching another.
+    kind: PhantomData<fn() -> Kind>,
+}
+
+impl<Kind> Verdict<Kind> {
+    /// Use a kernel return code that has no named method here, such as
+    /// `XDP_DROP`. The verifier checks the range for some families only.
+    #[inline]
+    pub const fn from_code(code: u32) -> Self {
+        Self {
+            code,
+            kind: PhantomData,
+        }
+    }
+}
+
 /// A borrowed kernel invocation. Safe code cannot construct one or
 /// change its family. Raw pointers remain subject to the event contract.
 ///
@@ -106,6 +191,54 @@ impl<'ctx, Kind> Context<'ctx, Kind> {
     }
 }
 
+// Every family here receives an array of aligned 64-bit argument slots.
+// The entry's pointer type is what lost that alignment.
+macro_rules! arguments {
+    ($($kind:ident)*) => {$(
+        impl Context<'_, $kind> {
+            /// Read an argument of the traced event or function by position,
+            /// starting from zero. Use a constant index.
+            ///
+            /// # Safety
+            ///
+            /// The target must have more than `index` arguments. After the
+            /// arguments of an `fexit` target comes its return value.
+            #[allow(clippy::cast_ptr_alignment)]
+            #[inline]
+            #[must_use]
+            pub unsafe fn arg(&self, index: usize) -> u64 {
+                // SAFETY: The kernel stores each argument in an aligned
+                // 64-bit slot and the caller supplies a slot that exists.
+                unsafe { self.as_ptr().cast::<u64>().add(index).read() }
+            }
+        }
+    )*};
+}
+
+arguments!(RawTracePoint BtfTracePoint FEntry FExit);
+
+// Every family here receives the interrupted registers.
+macro_rules! registers {
+    ($($kind:ident)*) => {$(
+        impl Context<'_, $kind> {
+            /// Read a register saved at this probe. Use a constant register.
+            ///
+            /// # Safety
+            ///
+            /// The observed machine must be x86-64.
+            #[inline]
+            #[must_use]
+            pub unsafe fn x86_register(&self, register: super::x86_64::Register) -> u64 {
+                // SAFETY: The context starts with an aligned pt_regs, whose
+                // architecture the caller vouches for.
+                unsafe { register.read(self.as_ptr().cast()) }
+            }
+        }
+    )*};
+}
+
+registers!(KProbe KRetProbe UProbe URetProbe Usdt);
+
 impl Context<'_, PerfEvent> {
     /// Read the weight of an x86-64 sample in counter units.
     ///
@@ -125,7 +258,7 @@ impl Context<'_, PerfEvent> {
     /// # Errors
     ///
     /// Propagates negative helper results, including unavailable stacks.
-    #[cfg(target_arch = "bpf")]
+    #[cfg(any(target_arch = "bpf", doc))]
     #[inline]
     pub fn stack_id<const DEPTH: usize>(
         &self,
@@ -138,7 +271,7 @@ impl Context<'_, PerfEvent> {
     }
 }
 
-#[cfg(target_arch = "bpf")]
+#[cfg(any(target_arch = "bpf", doc))]
 impl Context<'_, Usdt> {
     /// One-based site number for an RSL USDT group.
     #[inline]
@@ -176,9 +309,8 @@ macro_rules! skb {
 
             #[doc = $description]
             #[inline]
-            #[must_use]
-            pub const fn pass(&self) -> u32 {
-                $decision
+            pub const fn pass(&self) -> Verdict<$kind> {
+                Verdict::from_code($decision)
             }
         }
     };
@@ -218,9 +350,8 @@ impl Context<'_, Xdp> {
 
     /// Return `XDP_PASS` to continue through the network stack.
     #[inline]
-    #[must_use]
-    pub const fn pass(&self) -> u32 {
-        2
+    pub const fn pass(&self) -> Verdict<Xdp> {
+        Verdict::from_code(2)
     }
 }
 
@@ -242,13 +373,13 @@ mod tests {
         let raw = words.as_ptr().cast();
         let xdp = context::<Xdp>(&raw);
         assert_eq!(xdp.ingress_ifindex(), 7);
-        assert_eq!(xdp.pass(), 2);
+        assert_eq!(xdp.pass().code, 2);
         let socket = context::<SocketFilter>(&raw);
         assert_eq!(socket.packet_len(), 72);
-        assert_eq!(socket.pass(), u32::MAX);
-        assert_eq!(context::<TcxIngress>(&raw).pass(), u32::MAX);
-        assert_eq!(context::<TcxEgress>(&raw).pass(), u32::MAX);
-        assert_eq!(context::<CgroupIngress>(&raw).pass(), 1);
-        assert_eq!(context::<CgroupEgress>(&raw).pass(), 1);
+        assert_eq!(socket.pass().code, u32::MAX);
+        assert_eq!(context::<TcxIngress>(&raw).pass().code, u32::MAX);
+        assert_eq!(context::<TcxEgress>(&raw).pass().code, u32::MAX);
+        assert_eq!(context::<CgroupIngress>(&raw).pass().code, 1);
+        assert_eq!(context::<CgroupEgress>(&raw).pass().code, 1);
     }
 }

@@ -70,7 +70,7 @@ functions, nonzero function sizes and a NUL-terminated `license` or
   [DATASEC](https://docs.kernel.org/bpf/btf.html) sizes and offsets against
   ELF symbols, sorts variable entries by location and assigns `argN` names
   to unnamed real parameters. It preserves the variadic marker. A generic
-  Rust tag such as `HashMap<8, 8>` fails the [kernel identifier check](https://github.com/torvalds/linux/blob/v7.3/kernel/bpf/btf.c#L3120-L3124).
+  Rust tag such as `HashMap<u64, u64>` fails the [kernel identifier check](https://github.com/torvalds/linux/blob/v7.3/kernel/bpf/btf.c#L3120-L3124).
   The copy uses an anonymous struct or union for such tags. The original
   names, shared strings and member layouts remain intact.
   Line records are not submitted. Use the running kernel's BTF separately
@@ -267,22 +267,36 @@ with a reader restricted to one of two CPUs.
 
 ### Producer operations
 
-[`Ring`, `Counters`, `StackTrace<DEPTH>` and `HashMap<K, V>`](src/producer.rs) are map declarations
+[`Ring<T>`, `Counters`, `StackTrace<DEPTH>` and `HashMap<K, V>`](src/producer.rs) are map declarations
 with a five-word ABI. The [BPF helpers](src/producer/helpers.rs) are compiled
-only for BPF. Declare maps on exported statics in `maps`. Use small
-initialized arrays, explicit byte order and fixed field widths. A Rust
-struct's padding can leak data or cause verification to fail.
+only for BPF.
 
-- `Ring::output` copies one event with adaptive notification. Count every
+The [attributes](../ebpf-macros/src/lib.rs) come from a small procedural macro
+crate. A declarative macro can emit the same symbols, but it has to wrap each
+function in its own syntax, which hides the body from rustfmt and editors.
+The attributes add only sections, symbols and a typed entry shim. They never
+generate map code or read BTF. `rsl_ebpf_macros` cannot name its parent crate
+reliably, so its output uses the path `rsl_ebpf` and a renamed dependency
+needs an alias.
+
+[`Plain`](src/plain.rs) covers keys, values and events. The derive rejects
+padding, which could leak stack bytes or fail verification, and types with
+invalid bit patterns, which would make decoding unsound.
+
+- `Ring::send` copies one event with adaptive notification. Count every
   rejection in a separate map. Size the ring in bytes, power of two and
   at least one target page. Each record occupies `align_up(8 + payload, 8)`
-  bytes. Leave space between the producer and consumer cursors.
+  bytes. Linux never fills a ring completely, so the largest
+  payload is the capacity minus 16.
 - `Counters::increment` uses a wrapping per-CPU load and store. Use it on
   non-reentrant paths. Nested writers can lose increments. Keep producer,
   ring and application drop counts separate.
-- `HashMap::update` and `delete` preserve negative helper errors. The
-  unsafe `lookup` returns a copy. Exclude replacement, deletion and writes
-  to that key during the copy, including nested hooks and userspace. The
+- `HashMap::update` and `delete` preserve negative helper errors. `get`
+  is safe for four- and eight-byte integers because any bytes form a valid
+  one. Linux does not promise an atomic copy into the map, so a read that
+  races with a write can mix old and new bytes. For wider values the unsafe
+  `lookup` returns a copy. Exclude replacement, deletion and writes to that
+  key during the copy, including nested hooks and userspace. The
   [paired observer](examples/latency/kernel/src/bin/paired.rs) has one
   thread, a private map, non-overlapping calls and no live userspace writer.
   Large copies can exceed the kernel verifier's stack budget.

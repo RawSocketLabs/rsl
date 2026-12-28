@@ -81,19 +81,64 @@ class ExternalProject(unittest.TestCase):
             for path in (app / "Cargo.toml", app / "kernel/Cargo.toml"):
                 path.write_text(path.read_text().replace("rsl-ebpf = {", 'kit = { package = "rsl-ebpf",'))
 
-            # Distinct bytecode prevents identical-function folding.
-            families = ["raw_tp", "tp_btf", "kprobe", "kretprobe", "fentry", "fexit",
-                        "uprobe", "uretprobe", "usdt", "perf_event",
-                        "socket", "xdp", "tcx_ingress", "tcx_egress", "cgroup_ingress", "cgroup_egress"]
+            # Every attribute, with and without a target. Distinct bytecode
+            # prevents identical-function folding.
+            tracing = {"raw_tp": "RawTracePoint", "tp_btf": "BtfTracePoint",
+                       "kprobe": "KProbe", "kretprobe": "KRetProbe", "fentry": "FEntry",
+                       "fexit": "FExit", "uprobe": "UProbe", "uretprobe": "URetProbe",
+                       "usdt": "Usdt", "perf_event": "PerfEvent"}
+            packets = {"socket": "SocketFilter", "xdp": "Xdp", "tcx_ingress": "TcxIngress",
+                       "tcx_egress": "TcxEgress", "cgroup_ingress": "CgroupIngress",
+                       "cgroup_egress": "CgroupEgress"}
+            families = [*tracing, *packets]
+            entries = [f"#[kit::producer::{name}]\nfn observe_{name}(_: Context<context::{kind}>) "
+                       f"{{ let _ = SEEN.increment({i}); }}"
+                       for i, (name, kind) in enumerate(tracing.items())]
+            entries += [f"#[kit::producer::{name}]\nfn observe_{name}(ctx: Context<context::{kind}>) "
+                        f"-> Verdict<context::{kind}> {{ let _ = SEEN.increment({i}); ctx.pass() }}"
+                        for i, (name, kind) in enumerate(packets.items(), start=len(tracing))]
+
+            # The macros name the toolkit `rsl_ebpf`. One line supports a rename.
             kernel = app / "kernel/src/main.rs"
-            entries = "\n".join(f"kit::program!({kind} fn observe_{kind}(_event) {{ {i} }});"
-                                for i, kind in enumerate(families, start=1))
-            kernel.write_text(kernel.read_text().replace("rsl_ebpf", "kit") + """
-use kit::producer::{HashMap, Ring, StackTrace};
-kit::map!(static DATA: HashMap<4, 8> = HashMap::new(16));
-kit::map!(static EVENTS: Ring = Ring::new(4096));
-kit::map!(static STACKS: StackTrace<32> = StackTrace::new(256, kit::stack::Format::BuildIds));
-""" + entries)
+            kernel.write_text(kernel.read_text().replace("rsl_ebpf::", "kit::") + """
+extern crate kit as rsl_ebpf;
+use kit::Plain;
+use kit::producer::context::{self, Context, Verdict};
+use kit::producer::{Global, HashMap, Ring, StackTrace};
+
+#[derive(Clone, Copy, Plain)]
+#[repr(C)]
+struct Event {
+    thread: u64,
+    nanos: u64,
+}
+
+#[map]
+static DATA: HashMap<u32, u64> = HashMap::new(16);
+
+#[map]
+static EVENTS: Ring<Event> = Ring::new(4096);
+
+#[map]
+static STACKS: StackTrace<32> = StackTrace::new(256, kit::stack::Format::BuildIds);
+
+#[map]
+static SEEN: Counters = Counters::new(17);
+
+// A name the object macro must leave free.
+#[allow(dead_code)]
+static LICENSE: u32 = 0;
+
+#[kit::producer::kprobe("do_nanosleep")]
+fn raw() {
+    //! An inner comment stays inside the function.
+    // The parameter which carries the context must not be shadowed.
+    if let Some(start) = DATA.get(&1) {
+        let sent = EVENTS.send(&Event { thread: 1, nanos: start });
+        let _ = SEEN.increment(if sent { 15 } else { 16 });
+    }
+}
+""" + "\n".join(entries))
 
             # A single named integer and a struct with one field. Move it,
             # then change its sign without changing the storage width.
@@ -145,24 +190,39 @@ kit::map!(static STACKS: StackTrace<32> = StackTrace::new(256, kit::stack::Forma
                 self.assertIn(diagnostic, result.stderr)
 
             # These checks use the real BPF compiler with the producer's
-            # own lint settings. A macro body cannot inherit safe access
-            # to unsafe operations from its generated ABI entry.
+            # own lint settings. Every message has to name the mistake.
             original = kernel.read_text()
             for invalid, diagnostic in (
-                ("kit::program!(tracepoint fn bad(ctx) { u32::from(*ctx.as_ptr()) });",
-                 "dereference of raw pointer"),
-                ("kit::global!(static BAD: core::num::NonZeroU32 = core::num::NonZeroU32::MIN);",
-                 "Configuration"),
-                ("kit::program!(unknown fn bad(_ctx) { 0 });", "unsupported RSL program family"),
+                ("#[tracepoint(\"a/b\")]\nfn bad(ctx: Context<context::TracePoint>) "
+                 "{ let _ = *ctx.as_ptr(); }", "dereference of raw pointer"),
+                ("#[tracepoint(\"sys_enter\")]\nfn bad() {}", "target like \"category/event\""),
+                ("#[tracepoint(\"a/b\")]\nfn bad(_: Context<context::Xdp>) {}", "mismatched types"),
+                ("#[kit::producer::kprobe]\nfn bad() -> u32 { 0 }", "only observes: return nothing"),
+                ("#[kit::producer::xdp]\nfn bad() {}", "return Verdict<Xdp>"),
+                ("#[kit::producer::xdp]\nfn bad() -> u32 { 0 }", "mismatched types"),
+                ("#[kit::producer::tcx_ingress]\nfn bad(_: Context<context::TcxIngress>) "
+                 "-> Verdict<context::Xdp> { Verdict::from_code(2) }", "mismatched types"),
+                ("#[global]\nstatic BAD: u32 = 0;", "cannot be set by the host"),
+                ("#[global]\nstatic BAD: Global<bool> = Global::new(false);",
+                 "cannot be set by the host"),
+                ("#[map]\nstatic BAD: u32 = 0;", "is not a map"),
+                ("#[derive(Clone, Copy, Plain)]\n#[repr(C)]\nstruct Bad { a: u32, b: u64 }",
+                 "Bad has padding"),
+                ("#[map]\nstatic BAD: Ring<bool> = Ring::new(4096);",
+                 "cannot cross between the kernel and the host"),
+                # Reading a struct value can race, so only integers have get.
+                ("#[map]\nstatic BAD: HashMap<u32, Event> = HashMap::new(1);\n"
+                 "#[kit::producer::kprobe]\nfn bad() { let _ = BAD.get(&1); }", "`get` exists"),
             ):
-                kernel.write_text(original + "\n" + invalid)
-                result = subprocess.run(
-                    ["cargo", "+nightly-2026-06-17", "check", "--offline", "--locked",
-                     "--release", "-Zbuild-std=core", "--target", "bpfel-unknown-none"],
-                    cwd=app / "kernel", env=env, stderr=subprocess.PIPE, text=True,
-                )
-                self.assertNotEqual(result.returncode, 0)
-                self.assertIn(diagnostic, result.stderr)
+                with self.subTest(invalid=invalid):
+                    kernel.write_text(original + "\n" + invalid)
+                    result = subprocess.run(
+                        ["cargo", "+nightly-2026-06-17", "check", "--offline", "--locked",
+                         "--release", "-Zbuild-std=core", "--target", "bpfel-unknown-none"],
+                        cwd=app / "kernel", env=env, stderr=subprocess.PIPE, text=True,
+                    )
+                    self.assertNotEqual(result.returncode, 0)
+                    self.assertIn(diagnostic, result.stderr)
 
 if __name__ == "__main__":
     unittest.main()

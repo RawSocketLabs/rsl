@@ -1,6 +1,34 @@
 //! Smoke test: the owned-library namespaces resolve for the feature slice CI builds.
 //! Not exhaustive — it proves the re-export paths exist and unify, not the crates' behavior.
 
+/// The derive names `rsl_ebpf`, which a facade user supplies with an alias.
+#[cfg(feature = "ebpf")]
+mod facade_event {
+    use rsl::ebpf as rsl_ebpf;
+    use rsl_ebpf::Plain;
+
+    #[derive(Clone, Copy, Debug, PartialEq, Plain)]
+    #[repr(C)]
+    struct Event {
+        thread: u32,
+        phase: u32,
+    }
+
+    #[test]
+    fn facade_users_can_derive_plain() {
+        let bytes: Vec<u8> = [7u32, 1]
+            .iter()
+            .flat_map(|word| word.to_ne_bytes())
+            .collect();
+        let event = Event {
+            thread: 7,
+            phase: 1,
+        };
+        assert_eq!(Event::decode(&bytes).ok(), Some(event));
+        assert!(Event::decode(&bytes[1..]).is_err());
+    }
+}
+
 #[test]
 fn owned_paths_resolve() {
     #[cfg(feature = "ebpf")]

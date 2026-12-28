@@ -9,8 +9,8 @@ the host has to detect.
 | Question | Kernel side | Host side | Check before trusting the result |
 |---|---|---|---|
 | How many calls ran? | `Counters::new(1)` | `PerCpuCounters` and `counter(&calls, 0)` | Sum all possible CPUs after detaching. A failed lookup leaves the total unknown. |
-| What happened at each edge? | `Ring::output` twice | `RingMap` and a single `Reader` | Account for both edges and each failed submission. |
-| How long did each call take? | `HashMap<8, 8>` plus one ring event | Decode one duration | Check for failures and entries left in the hash. |
+| What happened at each edge? | `Ring::send` twice | `RingMap` and a single `Reader` | Account for both edges and each failed submission. |
+| How long did each call take? | `HashMap<u64, u64>` plus one ring event | Decode one duration | Check for failures and entries left in the hash. |
 | Which program handles the next event? | Tail-call slot | `ProgramTable` with a verified `ProgramFd` | Check the installed program ID and the fall-through path. |
 | Which call paths are hot? | `StackTrace<32>` | [`StackTraces` and a symbol index](profiling.md) | Separate negative helper results from ID zero and keep the map alive until the last lookup. |
 
@@ -124,7 +124,7 @@ belongs to the transport and is excluded from `record.data()`.
 ## Know what could be missing
 
 - **Before the producer runs.** A disabled filter or a missed probe never
-  reaches `Ring::output`. Keep an independent expected count in tests.
+  reaches `Ring::send`. Keep an independent expected count in tests.
   Treat unavailable coverage counters as unknown.
 - **Inside the producer.** A hash update or ring submission can fail.
   Record failures separately. A per-CPU increment is a load and store
