@@ -2,7 +2,7 @@
 
 use alloc::vec::Vec;
 use core::num::NonZeroU32;
-use core::ops::BitOr;
+use core::ops::{BitOr, Range};
 
 use media_types::{Clock, Discard, Edit, Packet};
 
@@ -176,12 +176,13 @@ impl Source {
             first.map_or(0, |range| i128::from(range.start))
         };
         let moved = start(packet) - start(&own);
-        let length = own.payload.stored_len();
+        let place = |range: Range<u64>| i128::from(range.start)..i128::from(range.end);
+        let there = own.payload.ranges().map(place);
+        let there = there.map(|range| range.start + moved..range.end + moved);
+        let is_there = there.eq(packet.payload.ranges().map(place));
         own.track = packet.track;
         own.payload = packet.payload.clone();
-        *self.moved.get_or_insert(moved) == moved
-            && length == packet.payload.stored_len()
-            && own == *packet
+        *self.moved.get_or_insert(moved) == moved && is_there && own == *packet
     }
 }
 

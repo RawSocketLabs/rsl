@@ -521,12 +521,17 @@ fn atoms_about_samples() {
     assert_eq!(codes(&whole.left_out), [Code::SAIZ, Code::SAIO]);
     assert!(!has(&whole.bytes, Code::SAIZ));
 
-    // One fewer at the end, one fewer at the start, one that differs, one more.
-    let changes: [Change; 5] = [
+    // One fewer at the end, one fewer at the start, two that differ, one more.
+    let changes: [Change; 6] = [
         |packets| packets.truncate(3),
         |packets| *packets = packets.split_off(1),
         |packets| packets[1].1.key = false,
         |packets| packets[2].1.payload = Payload::contiguous(1003, 3).unwrap(),
+        // It starts where the third does, and has as many bytes.
+        |packets| {
+            let payload = Payload::of_pieces([2000..2001, 2500..2502]);
+            packets[2].1.payload = payload.unwrap();
+        },
         |packets| {
             let mut next = packets[3].1.clone();
             next.dts = Some(60);
