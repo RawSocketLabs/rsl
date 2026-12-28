@@ -5,6 +5,21 @@
 //! use RDI, RSI, RDX, RCX, R8 and R9. Syscall arguments and floating point,
 //! aggregate, variadic and Rust-specific ABIs require different handling.
 
+/// Read the actual sample period in counter units from an x86-64 Linux
+/// `bpf_perf_event_data` context. An adaptive frequency can change this
+/// value between invocations. Use it to weight samples by counter units.
+///
+/// # Safety
+///
+/// The pointer must be the original, aligned x86-64 perf event context
+/// for this invocation. An ordinary probe has no sample period field.
+#[inline]
+#[must_use]
+pub unsafe fn sample_period(context: *const u64) -> u64 {
+    // SAFETY: The 21 native register slots precede this u64 field.
+    unsafe { context.add(21).read() }
+}
+
 /// Register slots in an x86-64 Linux `struct pt_regs`.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 #[repr(u8)]

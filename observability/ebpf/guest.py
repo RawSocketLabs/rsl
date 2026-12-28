@@ -44,6 +44,9 @@ def build(test=None, obj=None, *, demo=None, contracts=False):
         examples.extend(["--example", "compile"])
         if not demo:
             examples.extend(["--example", "latency"])
+    if contracts or demo == "profile":
+        # The guest kernel walks user frame pointers for the CPU profile.
+        examples.extend(["--config", 'target.x86_64-unknown-linux-musl.rustflags=["-Cforce-frame-pointers=yes"]'])
     host = binary(
         ["cargo", "build", "--release", "--locked", "--target", "x86_64-unknown-linux-musl",
          "-p", "rsl-ebpf", "--features", features, *examples]
@@ -64,6 +67,7 @@ def build(test=None, obj=None, *, demo=None, contracts=False):
         programs = [("latency.o", "rsl-latency-kernel"), ("paired.o", "paired")]
         if contracts:
             programs.append(("userspace.o", "userspace"))
+            programs.append(("profile.o", "profile"))
     for name, target in programs:
         subprocess.run([host["compile"], KERNEL_CRATE, target, NIGHTLY, "little", output],
                        cwd=ROOT, stdout=subprocess.DEVNULL, check=True)
@@ -177,6 +181,8 @@ def main():
                        help="try seven Rust tracing programs on one getpid workload")
     modes.add_argument("--userspace", dest="demo", action="store_const", const="userspace",
                        help="observe a guest function and both of its USDT sites")
+    modes.add_argument("--profile", dest="demo", action="store_const", const="profile",
+                       help="sample a CPU workload and decode both stack map formats")
     modes.add_argument("--test", type=Path, help="run a trusted, static x86-64 Linux test in the guest")
     modes.add_argument("--bench", action="store_true", help="measure 11 paired runs of 50000 calls in one guest")
     parser.add_argument("--object", type=Path, help="pass this ELF as the test's sole argument /test.o")

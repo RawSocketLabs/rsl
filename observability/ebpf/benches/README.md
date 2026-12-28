@@ -124,6 +124,41 @@ fixture, with no claim about differences between kernel releases.
 | 7.3.9 | 4.506 | 1,192 | 5,042,714 | 4,000 / 4 / 0 |
 | 7.3.11 | 4.529 | 1,191 | 5,111,377 | 4,000 / 4 / 0 |
 
+### Stack profiling
+
+Run the [profiling walkthrough](../guide/profiling.md) and use its
+printed `init` path as `PROVIDER`. This build enables frame pointers.
+
+```sh
+taskset --cpu-list 8-11 uv run --no-project python observability/ebpf/guest.py --profile --accel kvm
+RSL_PROBE_IMAGE="$PROVIDER" taskset --cpu-list 8 cargo bench --locked -p rsl-ebpf --features loader --bench toolkit
+```
+
+Host timings in nanoseconds include a full decode and iteration for each
+synthetic 32-frame value. The second fixture has 21 build-ID frames and
+11 IP fallbacks. Index construction uses an already parsed 1,515,688-byte
+provider. Single lookups use the calibrated index and the same hot IP.
+
+| Operation | p10 | Median | p90 |
+|---|---:|---:|---:|
+| Decode 32 addresses | 189.4 | 191.8 | 204.4 |
+| Decode 32 build-ID slots | 277.5 | 279.5 | 286.3 |
+| Build a function index | 84,519 | 91,580 | 123,519 |
+| Resolve a known IP | 17.6 | 19.4 | 25.5 |
+
+These are totals across three KVM guests (7.3.8, 7.3.9, 7.3.11), one
+180 ms run per mode on each. Both formats covered the same interrupts
+and reached ten frames for the two successful modes. The handler captured
+both stacks and sent their IDs or signed errors and the current period in
+one 24-byte record. No ring submissions failed. Counts depend on scheduling
+and kernel throttling and are never exact test thresholds.
+
+| Mode | Samples | Hot leaf | Estimated hot clock units (ns) | Helper failures per map |
+|---|---:|---:|---:|---:|
+| Task clock, 1 ms period | 539 | 538 | 538,000,000 | 0 |
+| CPU clock, 199 Hz | 105 | 105 | 527,638,125 | 0 |
+| Task clock, skip 255 | 538 | 0 | 0 | 538 × `-EFAULT` |
+
 ## Guest results
 
 Each kernel boot runs 11 pairs, each with two fresh application processes.
@@ -199,6 +234,8 @@ depend on the build location. SHA-256 identifies the specific inputs.
 
 | Input | SHA-256 |
 |---|---|
+| Profiled provider | `5598e759191b4db35493b7a84e00679d7bbd72f974cfc2d309caa43ac58ab485` |
+| Profiling handler | `8b3235068617f9901ba7b95f220550aaf600c41d49a3188e0f2649fb98ac4520` |
 | Clang CO-RE fixture | `530eee4d147cbb027cc9742b2089ecbb7a5a165c220ac70032c16186d82bd803` |
 | Application probe provider | `4828a23416755d31f591e49dc98d90e2c8563b74830d12f10ae613057fd32e3f` |
 | Application probe handlers | `5f00f0516ddc67f7707eb0890e397e4424353d3c2019e99244bc7e74787d97bd` |

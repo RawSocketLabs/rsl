@@ -64,6 +64,7 @@ pub mod mapping;
 pub mod maps;
 pub mod producer;
 pub mod ring;
+pub mod stack;
 pub mod switch;
 #[cfg(feature = "linux")]
 pub mod testing;
@@ -104,4 +105,8 @@ mod guide {
     #[cfg(feature = "loader")]
     #[doc = include_str!("../guide/userspace.md")]
     mod userspace {}
+
+    #[cfg(feature = "loader")]
+    #[doc = include_str!("../guide/profiling.md")]
+    mod profiling {}
 }

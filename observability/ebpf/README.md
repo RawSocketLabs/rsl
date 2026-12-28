@@ -18,6 +18,8 @@ The example prints `received 125 ns, replayed 125 ns`. Continue with
 [a standalone Cargo application](guide/first-program.md) or
 [the same syscall observed seven ways](guide/hooks.md). To trace a
 function you own, try [application probes and USDT](guide/userspace.md).
+To find where a CPU-bound thread spends time, try
+[perf sampling and stack attribution](guide/profiling.md).
 
 **Porting an observer?** Check [toolkit coverage](guide/coverage.md) and
 [inspect an object offline](guide/objects.md) before choosing a loader.
@@ -81,7 +83,7 @@ crate. The facade's `full` bundle includes portable eBPF with BTF only.
 | Direct feature | Facade feature | Capability |
 |---|---|---|
 | None on a BPF target | Use the direct crate | `core`-only declarations and [BPF helpers](src/producer.rs) |
-| None on the host | `ebpf` adds `btf` | Portable maps, counters, ring framing, global bindings and generation changes |
+| None on the host | `ebpf` adds `btf` | Portable maps, stack decoding, counters, ring framing, global bindings and generation changes |
 | `btf` | `ebpf` | Borrowed BTF layouts and groups of checked bindings |
 | `build` | `ebpf-build` | Standard-library helper for a host Cargo build script |
 | `elf` | `ebpf-elf` | Offline inspection and linking, including `btf`, [CO-RE relocation](guide/objects.md#apply-co-re-to-an-existing-object) and executable symbol and USDT resolution |
@@ -304,6 +306,11 @@ for a Rust provider with an entry, a return and two static markers.
 This [test](examples/guest/userspace.rs) also checks that a partial
 installation rolls back, including its reference counter.
 
+Run `uv run --no-project python observability/ebpf/guest.py --profile`
+to sample a known hot function at a fixed period and at a target frequency.
+The [profiling guide](guide/profiling.md) explains the two stack formats,
+per-sample weights, symbol lookup and the deliberate failure pass.
+
 Add Clang with the BPF backend for [the small C fixture](examples/guest/contracts.bpf.c).
 It exercises BTF-defined maps and both ELF byte orders independently of
 the Rust toolchain. The
@@ -318,7 +325,8 @@ uv run --no-project python observability/ebpf/guest.py --observer-only --accel t
 ```
 
 The full suite also needs kernel BTF, kprobe and uprobe PMUs, USDT reference
-counters, attachment cookies and BPF trampolines.
+counters, attachment cookies, perf software clocks, user stack walking,
+stack trace maps and BPF trampolines.
 Use `--test` to run your own trusted static x86-64 Linux test as root in the
 same guest. It replaces the bundled suite. With `--object` it receives
 `/test.o` as its sole argument. Without it the binary may embed its own

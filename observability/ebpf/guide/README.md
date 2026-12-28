@@ -17,6 +17,7 @@ steps need a BPF compiler or a virtual machine.
 | [4. Choose what to store](maps.md) | Move from counts to latency samples and detect incomplete results |
 | [5. Inspect and port an object](objects.md) | Check ELF, BTF and the target kernel before allocating resources |
 | [6. Observe your own application](userspace.md) | Count function entries, returns and two USDT sites, then check rollback and thread filtering |
+| [7. Profile a CPU workload](profiling.md) | Sample a thread, read weighted stacks and attribute frames to your executable |
 
 Keep the [glossary](terms.md) open as you go. If you already use eBPF,
 start with [toolkit coverage](coverage.md), the [Cargo features](../README.md#choose-features)

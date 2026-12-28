@@ -594,6 +594,9 @@ pub enum ProgramSection {
 
     /// A statically defined application event.
     Usdt,
+
+    /// A performance counter sample.
+    PerfEvent,
 }
 
 /// Ordered declarations. Remove each expected entry when auditing a

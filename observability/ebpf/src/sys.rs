@@ -209,8 +209,8 @@ pub(crate) unsafe fn update(
 }
 
 /// # Safety
-/// This must be a hash map. Both the optional input and the output
-/// must match the map's actual kernel key width.
+/// This must be a hash, LRU hash or stack trace map. Both the optional
+/// input and the output must match this descriptor's kernel key width.
 pub(crate) unsafe fn next_key(
     fd: BorrowedFd<'_>,
     previous: Option<&[u8]>,
@@ -342,6 +342,9 @@ pub(crate) fn trace(fd: BorrowedFd<'_>, event: Option<&CStr>) -> io::Result<Owne
 
 /// The perf ABI overloads config1 and config2 for each event source.
 pub(crate) enum Event<'a> {
+    /// An overflow for a current-thread hardware or software counter.
+    Sample(crate::program::Sampling),
+
     /// Tracefs event ID, on CPU zero.
     Tracepoint(u32),
 
@@ -371,10 +374,25 @@ impl Event<'_> {
     fn encode(&self) -> (Buffer<72>, i32, i32, u64) {
         let mut event = Buffer([0; 72]); // PERF_ATTR_SIZE_VER1
         event.put(4, 72);
-        event.put64(16, 1); // sample_period
-        event.put64(24, 1 << 10); // PERF_SAMPLE_RAW
-        event.put(48, 1); // wakeup_events
+        let mut scope = (-1, 0, 0);
         match *self {
+            Self::Sample(sampling) => {
+                let (kind, config, interval, flags) = sampling.attributes();
+                event.put(0, kind);
+                event.put64(8, config);
+                event.put64(16, interval);
+
+                // perf_event_attr declares these as one-bit C bitfields.
+                event.put64(
+                    40,
+                    if cfg!(target_endian = "big") {
+                        flags.reverse_bits()
+                    } else {
+                        flags
+                    },
+                );
+                return (event, 0, -1, 0);
+            }
             Self::Tracepoint(id) => {
                 event.put(0, 2);
                 event.put64(8, u64::from(id));
@@ -395,10 +413,13 @@ impl Event<'_> {
                 event.put64(8, config);
                 event.put64(56, path.as_ptr() as u64);
                 event.put64(64, offset);
-                return (event, 0, -1, cookie);
+                scope = (0, -1, cookie);
             }
         }
-        (event, -1, 0, 0)
+        event.put64(16, 1); // sample_period
+        event.put64(24, 1 << 10); // PERF_SAMPLE_RAW
+        event.put(48, 1); // wakeup_events
+        (event, scope.0, scope.1, scope.2)
     }
 }
 
@@ -433,6 +454,23 @@ pub(crate) fn perf(fd: BorrowedFd<'_>, source: &Event<'_>) -> io::Result<OwnedFd
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn periodic_sample_encoding_does_not_request_a_perf_data_ring() {
+        use crate::program::{Counter, Sampling};
+        let (event, pid, cpu, cookie) =
+            Event::Sample(Sampling::frequency(Counter::CpuClock, 101).unwrap()).encode();
+        assert_eq!((pid, cpu, cookie), (0, -1, 0));
+        assert_eq!((event.word(0), event.word(4), event.wide(8)), (1, 72, 0));
+        assert_eq!((event.wide(16), event.wide(24)), (101, 0));
+        let flags = if cfg!(target_endian = "little") {
+            0x460
+        } else {
+            0x460u64.reverse_bits()
+        };
+        assert_eq!(event.wide(40), flags);
+        assert_eq!(event.word(48), 0);
+    }
 
     #[test]
     fn event_sources_do_not_inherit_each_others_scope_or_union_fields() {

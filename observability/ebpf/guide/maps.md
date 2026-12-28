@@ -12,6 +12,7 @@ the host has to detect.
 | What happened at each edge? | `Ring::output` twice | `RingMap` and a single `Reader` | Account for both edges and each failed submission. |
 | How long did each call take? | `HashMap<8, 8>` plus one ring event | Decode one duration | Check for failures and entries left in the hash. |
 | Which program handles the next event? | Tail-call slot | `ProgramTable` with a verified `ProgramFd` | Check the installed program ID and the fall-through path. |
+| Which call paths are hot? | `StackTrace<32>` | [`StackTraces` and a symbol index](profiling.md) | Separate negative helper results from ID zero and keep the map alive until the last lookup. |
 
 The final row is demonstrated by the [C fixture](../examples/guest/contracts.bpf.c)
 and [host tests](../examples/guest/contracts.rs). RSL's Rust producer

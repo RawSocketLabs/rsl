@@ -31,10 +31,12 @@ use crate::program::{Program, Rejection};
 use crate::sys;
 
 mod maps;
+mod stacks;
 pub use maps::{
     Array, MapData, PerCpuCounters, ProgramTable, RingMap, Update, check_ring, counter, pinned_map,
     typed_pin,
 };
+pub use stacks::StackTraces;
 
 /// A failed object instantiation. Verification happens later, per program.
 #[derive(Debug, thiserror::Error)]

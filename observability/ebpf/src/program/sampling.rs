@@ -1,0 +1,184 @@
+//! Explicit per-thread perf counter selection for `perf_event` programs.
+
+use std::io;
+
+use crate::sys::invalid;
+
+/// A named Linux perf source. The software sources are useful on VMs
+/// without a virtualized hardware PMU. Hardware availability varies by CPU.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[non_exhaustive]
+pub enum Counter {
+    /// Scheduled task time in nanoseconds.
+    TaskClock,
+
+    /// CPU clock time in nanoseconds while this event is scheduled.
+    CpuClock,
+
+    /// All page faults.
+    PageFaults,
+
+    /// Page faults resolved without backing-store I/O.
+    MinorFaults,
+
+    /// Page faults requiring backing-store I/O.
+    MajorFaults,
+
+    /// Hardware CPU cycles.
+    Cycles,
+
+    /// Hardware retired instructions.
+    Instructions,
+
+    /// Hardware cache references. The cache level is CPU-specific.
+    CacheReferences,
+
+    /// Hardware cache misses.
+    CacheMisses,
+
+    /// Retired branch instructions.
+    Branches,
+
+    /// Mispredicted branch instructions.
+    BranchMisses,
+}
+
+impl Counter {
+    fn code(self) -> (u32, u64) {
+        match self {
+            Self::TaskClock => (1, 1),
+            Self::CpuClock => (1, 0),
+            Self::PageFaults => (1, 2),
+            Self::MinorFaults => (1, 5),
+            Self::MajorFaults => (1, 6),
+            Self::Cycles => (0, 0),
+            Self::Instructions => (0, 1),
+            Self::CacheReferences => (0, 2),
+            Self::CacheMisses => (0, 3),
+            Self::Branches => (0, 4),
+            Self::BranchMisses => (0, 5),
+        }
+    }
+}
+
+/// Execution modes counted by the PMU. This controls *when* the handler
+/// runs. Select a user or kernel call chain separately when capturing it.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub enum SampleMode {
+    /// Count userspace execution only.
+    #[default]
+    User,
+
+    /// Count kernel execution on behalf of the selected thread.
+    Kernel,
+
+    /// Count both. Hypervisor execution remains excluded.
+    Both,
+}
+
+/// Requested rate. The kernel can throttle either mode.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum Rate {
+    /// Counter units per overflow.
+    Period(u64),
+
+    /// Requested samples per second.
+    Frequency(u32),
+}
+
+/// An event for [`super::Hook::PerfEvent`]. Attachment selects the calling
+/// thread, follows migrations and disables inheritance. The default is
+/// user execution. No CPU-wide event or perf output buffer is opened.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct Sampling {
+    /// Hardware or software counter.
+    source: Counter,
+
+    /// Fixed period or adaptive frequency.
+    rate: Rate,
+
+    /// Which execution modes contribute.
+    mode: SampleMode,
+}
+
+impl Sampling {
+    /// Overflow every `units` counted events. For [`Counter::TaskClock`],
+    /// a period of 1,000,000 requests one sample per millisecond of CPU time.
+    ///
+    /// # Errors
+    ///
+    /// Rejects zero and the high bit reserved by the perf ABI.
+    pub fn period(source: Counter, units: u64) -> io::Result<Self> {
+        if units == 0 || units > i64::MAX as u64 {
+            return Err(invalid("perf sample period must be in 1..=i64::MAX"));
+        }
+        Ok(Self {
+            source,
+            rate: Rate::Period(units),
+            mode: SampleMode::User,
+        })
+    }
+
+    /// Request a target frequency. Linux adjusts the period and can
+    /// reject requests above `kernel.perf_event_max_sample_rate`.
+    ///
+    /// # Errors
+    ///
+    /// Returns an invalid-input error for zero hertz.
+    pub fn frequency(source: Counter, hz: u32) -> io::Result<Self> {
+        if hz == 0 {
+            return Err(invalid("perf sample frequency must be nonzero"));
+        }
+        Ok(Self {
+            source,
+            rate: Rate::Frequency(hz),
+            mode: SampleMode::User,
+        })
+    }
+
+    /// Select the execution domain explicitly. Some PMUs and permissions
+    /// limit the available combinations. Linux reports this on attachment.
+    #[must_use]
+    pub fn mode(mut self, mode: SampleMode) -> Self {
+        self.mode = mode;
+        self
+    }
+
+    /// Perf type, config, sample interval and logical one-bit flags.
+    pub(crate) fn attributes(self) -> (u32, u64, u64, u64) {
+        let (kind, config) = self.source.code();
+        let (interval, freq) = match self.rate {
+            Rate::Period(units) => (units, 0),
+            Rate::Frequency(hz) => (u64::from(hz), 1 << 10),
+        };
+        let exclusions = match self.mode {
+            SampleMode::User => 1 << 5,   // exclude_kernel
+            SampleMode::Kernel => 1 << 4, // exclude_user
+            SampleMode::Both => 0,
+        };
+        (kind, config, interval, freq | exclusions | (1 << 6)) // exclude_hv
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn period_and_frequency_are_distinct_and_never_disable_sampling() {
+        assert!(Sampling::period(Counter::Cycles, 0).is_err());
+        assert!(Sampling::period(Counter::Cycles, 1 << 63).is_err());
+        assert!(Sampling::frequency(Counter::CpuClock, 0).is_err());
+        let rate = Sampling::frequency(Counter::TaskClock, 99).unwrap();
+        assert_eq!(rate.attributes(), (1, 1, 99, 0x460));
+        assert_eq!(
+            rate.mode(SampleMode::Kernel).attributes(),
+            (1, 1, 99, 0x450)
+        );
+        let pmu = Sampling::period(Counter::Instructions, 1 << 40).unwrap();
+        assert_eq!(
+            pmu.mode(SampleMode::Both).attributes(),
+            (0, 1, 1 << 40, 0x40)
+        );
+    }
+}

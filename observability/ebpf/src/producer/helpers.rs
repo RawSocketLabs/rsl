@@ -2,7 +2,40 @@
 
 use core::mem::transmute;
 
-use super::{Counters, Ring};
+use super::{Counters, Ring, StackTrace};
+use crate::stack::{Id, Space};
+
+impl<const DEPTH: usize> StackTrace<DEPTH> {
+    /// Intern a stack and return its map-local key. Skip up to 255
+    /// leaf frames. This never requests replacement or hash-only matches.
+    ///
+    /// # Safety
+    ///
+    /// Pass the unmodified live context for this invocation of a program
+    /// type that permits `bpf_get_stackid`.
+    ///
+    /// # Errors
+    ///
+    /// Returns the signed helper error for a collision, full map,
+    /// unavailable stack or other kernel failure. Zero is a valid ID.
+    #[must_use = "account for failed stack captures"]
+    #[inline(always)]
+    pub unsafe fn capture(
+        &'static self,
+        context: *const u8,
+        space: Space,
+        skip: u8,
+    ) -> Result<Id, i64> {
+        type GetStackId<const D: usize> =
+            unsafe extern "C" fn(*const u8, *const StackTrace<D>, u64) -> i64;
+
+        // SAFETY: Helper 27 receives the original invocation context,
+        // a verifier-resolved stack map and defined flag bits.
+        let result =
+            unsafe { transmute::<usize, GetStackId<DEPTH>>(27)(context, self, space.flags(skip)) };
+        Id::from_helper(result)
+    }
+}
 
 /// Return the cookie associated with this attachment. RSL numbers the
 /// sites of a USDT event from one, ordered by file offset.

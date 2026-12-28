@@ -8,6 +8,8 @@
 
 use std::num::NonZeroU32;
 
+mod symbols;
+pub use symbols::{Location, Symbols};
 pub mod x86_64;
 
 use object::elf::{self, PF_W, PF_X};
@@ -163,6 +165,10 @@ impl<'data> Executable<'data> {
     /// Reports a missing or ambiguous function, an indirect function,
     /// corrupt metadata or a symbol outside executable file bytes.
     pub fn function(&self, name: &str) -> Result<u64, Error> {
+        self.translate(self.function_address(name)?, false)
+    }
+
+    fn function_address(&self, name: &str) -> Result<u64, Error> {
         let mut found = None;
         for symbol in self.elf.symbols().chain(self.elf.dynamic_symbols()) {
             if symbol.kind() != SymbolKind::Text
@@ -191,7 +197,7 @@ impl<'data> Executable<'data> {
                 return Err(Error::Ambiguous(name.into()));
             }
         }
-        self.translate(found.ok_or_else(|| Error::Missing(name.into()))?, false)
+        found.ok_or_else(|| Error::Missing(name.into()))
     }
 
     fn translate(&self, address: u64, semaphore: bool) -> Result<u64, Error> {

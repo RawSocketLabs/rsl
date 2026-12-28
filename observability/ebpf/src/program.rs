@@ -13,6 +13,8 @@ use crate::image::{self, ProgramSection};
 use crate::loader::{Object, Resources};
 use crate::sys;
 
+mod sampling;
+pub use sampling::{Counter, SampleMode, Sampling};
 mod userspace;
 pub use userspace::{Probe, ProbeFile, Usdt};
 
@@ -240,6 +242,9 @@ pub enum Hook<'a> {
 
     /// One static event location. Use [`Usdt::install`] for all its sites.
     Usdt(&'a Probe<'a>),
+
+    /// Sample a performance counter on the calling thread across CPUs.
+    PerfEvent(Sampling),
 }
 
 fn component(name: &str) -> io::Result<()> {
@@ -308,6 +313,7 @@ impl Hook<'_> {
                 site.check()?;
                 [2, 0, 0]
             }
+            (Self::PerfEvent(_), S::PerfEvent) => [7, 0, 0],
             _ => return Err(ProgramError::Mismatch),
         })
     }
@@ -358,6 +364,7 @@ impl Hook<'_> {
         let symbol =
             |name: &str| CString::new(name).map_err(|_| sys::invalid("NUL in target name"));
         let link = match self {
+            Self::PerfEvent(sampling) => sys::perf(fd, &sys::Event::Sample(sampling))?,
             Self::FEntry(..) | Self::FExit(..) | Self::BtfTracePoint(..) => sys::trace(fd, None)?,
             Self::RawTracePoint(name) => sys::trace(fd, Some(&symbol(name)?))?,
             Self::TracePoint { category, event } => {

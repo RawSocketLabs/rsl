@@ -29,6 +29,7 @@
 //! | `EVENTS.output(&bytes)` | Submit one initialized byte array. Count a false result as loss. |
 //! | `HashMap::update`, `delete` | Change fixed-width entries and check the returned status |
 //! | `HashMap::lookup` | Copy an entry. The caller must exclude concurrent changes to this key. |
+//! | `StackTrace::capture` | Intern a user or kernel call chain and check the signed helper result. |
 //!
 //! To see the target-only signatures and safety contracts, run this from
 //! the workspace root with the pinned nightly and its `rust-src` component.
@@ -138,6 +139,37 @@ impl Counters {
     }
 }
 
+/// Linux stack trace map with a fixed maximum number of frames per key.
+/// The host can read either format through `loader::StackTraces`.
+/// The kernel limits depth using `kernel.perf_event_max_stack`.
+#[repr(transparent)]
+pub struct StackTrace<const DEPTH: usize>(Declaration);
+
+impl<const DEPTH: usize> StackTrace<DEPTH> {
+    /// Declare space for `entries` distinct call chains. Prefer powers
+    /// of two. Collisions can still cause capture to return an error.
+    ///
+    /// # Panics
+    ///
+    /// Rejects zero depth, a value wider than u32 bytes, zero capacity
+    /// and capacity above 2³¹.
+    #[must_use]
+    pub const fn new(entries: u32, format: crate::stack::Format) -> Self {
+        assert!(entries != 0 && entries <= 1 << 31);
+        assert!(DEPTH != 0 && DEPTH <= u32::MAX as usize / format.width());
+
+        // The checked bound guarantees a Linux u32 value width.
+        #[allow(clippy::cast_possible_truncation)]
+        Self(Declaration {
+            kind: 7,
+            key: 4,
+            value: (DEPTH * format.width()) as u32,
+            entries,
+            flags: format.flags(),
+        })
+    }
+}
+
 /// An eight-byte read-only thread selection for a producer. Export one
 /// static initialized with [`ThreadFilter::disabled`], bind the global to
 /// [`ThreadFilter::key`] on the host and call `is_current` **before** reading
@@ -217,6 +249,12 @@ mod tests {
         );
         assert_eq!(size_of::<Ring>(), 20);
         assert_eq!(size_of::<Counters>(), 20);
+        let stacks = StackTrace::<12>::new(256, crate::stack::Format::BuildIds);
+        assert_eq!(size_of_val(&stacks), 20);
+        assert_eq!(
+            (stacks.0.kind, stacks.0.key, stacks.0.value, stacks.0.flags),
+            (7, 4, 384, 32)
+        );
         assert_eq!(core::mem::offset_of!(Declaration, entries), 12);
         assert_eq!(core::mem::offset_of!(Declaration, flags), 16);
         let ring = Ring::new(4096);

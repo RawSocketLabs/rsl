@@ -41,6 +41,7 @@ fn tracing_sections_and_aliases_are_distinct_from_the_entry_symbol() {
         ("uprobe", UProbe),
         ("uretprobe/bin:work", URetProbe),
         ("usdt/bin:provider:event", Usdt),
+        ("perf_event", ProgramSection::PerfEvent),
         ("fentry", FEntry),
         ("fexit", FExit),
     ] {
@@ -55,7 +56,13 @@ fn tracing_sections_and_aliases_are_distinct_from_the_entry_symbol() {
         );
     }
 
-    for section in ["fentry.s/func", "kprobe.multi/func", "tp_btf_extra", "xdp"] {
+    for section in [
+        "fentry.s/func",
+        "kprobe.multi/func",
+        "tp_btf_extra",
+        "perf_event_extra",
+        "xdp",
+    ] {
         let bytes = entry(section);
         let image = Image::parse(&bytes).unwrap();
         assert!(

@@ -6,6 +6,7 @@ use object::Endianness::{self, Big, Little};
 use object::elf::{self, PF_R, PF_W, PF_X};
 use object::write::elf::{FileHeader, ProgramHeader, SectionHeader, Sym, Writer};
 use rsl_ebpf::probe::{Error, Executable};
+use rsl_ebpf::stack::Frame;
 
 /// File offset of the text segment.
 const TEXT: u64 = 256;
@@ -162,6 +163,50 @@ fn symbols_and_sdt_notes_resolve_to_file_offsets_in_both_classes_and_orders() {
         assert_eq!(sites[1].offset, TEXT + 6);
         assert_eq!(sites[1].semaphore, None);
     }
+}
+
+#[test]
+fn address_frames_require_a_matching_mapping_and_a_sized_function() {
+    let bytes = executable(Little, true, &[], &[0x2001]);
+    let elf = Executable::parse(&bytes).unwrap();
+    let table = elf.symbols().unwrap();
+    assert_eq!(table.resolve(Frame::Ip(0x2001)), None);
+    assert_eq!(
+        table.resolve(Frame::BuildId {
+            id: [0; 20],
+            offset: TEXT + 1
+        }),
+        None
+    );
+    for runtime in [0x111, 0x2001, 0x1_0000_0000] {
+        let table = elf.symbols().unwrap().with_anchor("work", runtime).unwrap();
+        let location = table.resolve(Frame::Ip(runtime)).unwrap();
+        assert_eq!((location.name, location.displacement), ("work", 0));
+        for ip in [runtime - 1, runtime + 1, 0, u64::MAX] {
+            assert_eq!(table.resolve(Frame::Ip(ip)), None);
+        }
+    }
+    assert!(elf.symbols().unwrap().with_anchor("absent", 0x111).is_err());
+}
+
+#[test]
+fn a_nested_symbol_cannot_hide_the_end_of_an_outer_function() {
+    use object::{Object, ObjectSection};
+    let mut bytes = executable(Little, true, &[], &[0x2000, 0x2005]);
+    let elf = object::File::parse(bytes.as_slice()).unwrap();
+    let table = elf.section_by_name(".symtab").unwrap();
+    let start = usize::try_from(table.file_range().unwrap().0).unwrap();
+
+    // Make "work" twelve bytes long. The one-byte inner function uses
+    // a suffix ("ork") of its name in the same ELF string table.
+    bytes[start + 40..start + 48].copy_from_slice(&12u64.to_le_bytes());
+    bytes[start + 48] += 1;
+    let elf = Executable::parse(&bytes).unwrap();
+    let symbols = elf.symbols().unwrap().with_anchor("work", 0x5000).unwrap();
+    assert_eq!(symbols.resolve(Frame::Ip(0x5005)).unwrap().name, "ork");
+    let outer = symbols.resolve(Frame::Ip(0x5007)).unwrap();
+    assert_eq!((outer.name, outer.displacement), ("work", 7));
+    assert_eq!(symbols.resolve(Frame::Ip(0x500c)), None);
 }
 
 #[test]

@@ -136,6 +136,7 @@ different target after an error.
 | `uprobe` | `UProbe(&site)` | Executable file handle and function offset |
 | `uretprobe` | `URetProbe(&site)` | Same function with the uprobe PMU return bit |
 | `usdt` | `Usdt(&site)` or `event.install` | Static instruction, site cookie and optional semaphore |
+| `perf_event` | `PerfEvent(sampling)` | Task-local hardware or software counter, period or frequency and privilege exclusions |
 
 Tracefs is read under `/sys/kernel/tracing` with a debugfs fallback. The
 tracepoint and kernel probe perf paths use CPU 0 and require it online. Kernels can
@@ -154,6 +155,12 @@ attachment. USDT groups verify once and create links in order. If a later
 link fails, dropping the earlier links unwinds their reference counts.
 Only a trusted provider can opt in to asynchronous semaphore updates.
 
+The [sampling path](guide/profiling.md) opens a non-inherited task
+counter on any CPU. It requests no perf output buffer. The handler can
+read the effective period and write records into a BPF ring or aggregate
+them in maps. Software and hardware sources share the link lifecycle.
+Linux validates counter availability, permissions and sampling limits.
+
 ## Map and event contracts
 
 ### Host operations
@@ -171,6 +178,7 @@ to Linux.
 | Per-CPU array | `PerCpuCounters` reads a single `u64` slot using `BPF_F_CPU`. `counter` sums possible CPUs with saturation, including offline CPUs. This is a sequence of samples. |
 | Program array | `ProgramTable::set` takes a verified program descriptor. `program_id` reads a kernel ID and `clear` removes a target. |
 | Ring buffer | `RingMap` rejects overwrite mode. `reader` requires exclusive ownership of consumption across all handles and pins. |
+| Stack trace | `StackTraces` checks key and value sizes, read access and the build-ID flag. `read` returns borrowed frames in a caller-provided buffer. Enumerate with `next_id` and delete only after draining. |
 
 A missing key yields `io::ErrorKind::NotFound`. For a stable hash, pass
 `None` to `next_key` to start, then the previous key. Stop at `Ok(false)`.

@@ -14,6 +14,7 @@ use rsl_ebpf::btf::{Btf, PointerSize};
 use rsl_ebpf::globals::Globals;
 use rsl_ebpf::image::Image;
 use rsl_ebpf::probe::Executable;
+use rsl_ebpf::stack::{Format, Frame, Frames};
 use rsl_ebpf::{ring, testing};
 
 type Result<T> = std::result::Result<T, Box<dyn Error>>;
@@ -192,6 +193,31 @@ fn records() -> Result<()> {
     Ok(())
 }
 
+fn stack_records() -> io::Result<()> {
+    for (name, format) in [
+        ("stack.addresses_32", Format::Addresses),
+        ("stack.build_ids_32", Format::BuildIds),
+    ] {
+        let width = format.width();
+        let mut record = vec![0; 32 * width];
+        for (i, slot) in record.chunks_exact_mut(width).enumerate() {
+            if format == Format::BuildIds {
+                let status = if i % 3 == 0 { 2i32 } else { 1i32 };
+                slot[..4].copy_from_slice(&status.to_ne_bytes());
+                slot[4..24].fill(0x55);
+            }
+            slot[width - 8..].copy_from_slice(&(i as u64 + 4096).to_ne_bytes());
+        }
+        measure(name, 1, || {
+            let frames = Frames::parse(format, black_box(&record)).unwrap();
+            for frame in frames {
+                black_box(frame);
+            }
+        })?;
+    }
+    Ok(())
+}
+
 fn main() -> Result<()> {
     writeln!(
         io::stdout().lock(),
@@ -208,10 +234,19 @@ fn main() -> Result<()> {
     };
     object(&bytes)?;
     records()?;
+    stack_records()?;
     if let Some(path) = env::var_os("RSL_PROBE_IMAGE") {
         let bytes = std::fs::read(path)?;
         let image = Executable::parse(&bytes)?;
         let function = image.function("rsl_work")?;
+        let anchor = 0x1_0000_0000;
+        let symbols = image.symbols()?.with_anchor("rsl_work", anchor)?;
+        let frame = Frame::Ip(anchor + 1);
+        assert_eq!(symbols.resolve(frame).unwrap().displacement, 1);
+        measure("stack.symbol_index", 1, || {
+            black_box(&image).symbols().unwrap()
+        })?;
+        measure("stack.resolve", 1, || symbols.resolve(black_box(frame)))?;
         let sites = image.usdt()?;
         assert_eq!(sites.len(), 2);
         writeln!(

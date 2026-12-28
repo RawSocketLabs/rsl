@@ -44,7 +44,11 @@ Read this as the path of one call. The names in code refer to the
 | Raw tracepoint, `tp_btf` | Two interfaces to original tracepoint arguments. The BTF version resolves a typed kernel target. Neither uses the formatted tracefs record. |
 | `fentry`, `fexit` | Kernel function entry and exit via BTF-identified tracing targets. The function must exist and be traceable on that kernel. |
 | kprobe, kretprobe | Dynamic probes on kernel function entry or return. RSL attaches these by function name using perf events. |
-| Perf event, PMU | A Linux event source and the facility exposing it. RSL uses the perf interface for some attachments. A perf buffer for streaming samples is a separate capability. |
+| Perf event, PMU | A Linux event source and the performance monitoring unit exposing it. A software clock or hardware counter can drive a [sampling program](profiling.md). |
+| Period, frequency | A period asks for an interrupt every N counter units. A frequency asks Linux to adjust the period toward N interrupts per second. Weight each sample by its actual period to estimate counter units. |
+| Stack trace, stack ID | A chain of frames from the sampled instruction back toward its callers. The ID is a bucket in one map. Zero is valid. |
+| IP, build ID | An instruction pointer is an address in one mapping. A build ID plus file offset can identify the same instruction after relocation. Linux may return a raw IP when it cannot obtain a build ID. |
+| Symbolization | Associate a frame with a function name and byte displacement using the matching executable. A stripped or unsized symbol may leave the frame unresolved. |
 | Uprobe, uretprobe | Run a handler at a userspace instruction or the return from a function. Linux identifies the executable by inode and file offset. |
 | USDT, SDT note | User Statically Defined Tracing. A provider adds named application events. A note records one instruction and the argument locations for that site. See [the two-site example](userspace.md). |
 | Probe semaphore | A dedicated 16-bit counter in a provider. The kernel can update it while a link is active so the application can avoid preparing unused arguments. |

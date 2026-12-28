@@ -2,6 +2,7 @@
 //! This binary is never run by the host's ordinary test suite.
 
 mod contracts;
+mod profile;
 #[cfg(target_arch = "x86_64")]
 mod userspace;
 
@@ -46,6 +47,12 @@ fn run() -> Result<()> {
     #[cfg(target_arch = "x86_64")]
     if Path::new("/userspace.o").try_exists()? {
         userspace::run()?;
+        if !Path::new("/latency.o").try_exists()? {
+            return Ok(());
+        }
+    }
+    if Path::new("/profile.o").try_exists()? {
+        profile::run()?;
         if !Path::new("/latency.o").try_exists()? {
             return Ok(());
         }
