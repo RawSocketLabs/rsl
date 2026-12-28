@@ -62,6 +62,12 @@ FLAC files, WAV files, Opus in Ogg files, and tracks of FLAC, Opus or PCM to WAV
   The filters of a video decoder were measured up to three times as fast on `u8`, so there are two types, and `Picture` is either.
   A frame knows which part of it is shown. Colors are the numbers of H.273, as files store them, and nothing guesses
   the ones that are missing. Planes stay as the stream has them. Only what makes red, green and blue uses `Layout::Rgb`.
+- `codecs/h264/` (`media-h264`) — takes H.264 (ITU-T H.264) apart into units, and reads parameter sets (`sequence_set.rs`,
+  `picture_set.rs`) and headers of slices (`slice.rs`). It decodes no samples yet. `Sets` keeps a picture parameter
+  set as bytes until a slice needs it, as where that ends depends on the sequence, which can come later or change.
+  What the standard forbids is an error, but for numbers of the usability information that mean "unknown" in practice.
+  Slice groups, SP and SI slices and data partitions are refused by name (`Feature`). Doc comments have the names
+  that the standard uses, in brackets.
 - `codecs/png/` (`media-png`) — an encoder of PNG images from a gray or RGB `Picture`. It converts nothing: another layout or
   depth is an error. Each row gets the filter that leaves the smallest numbers (`filter.rs`), and `compression` does
   the rest. sRGB is written as an `sRGB` chunk, other known colors as `cICP`, and unknown ones not at all.
@@ -151,6 +157,8 @@ that picks at random what a frame may hold. What the crate's `Encoder` makes is 
 `codecs/opus/tests/it` puts packets and headers down byte by byte, and compares what clips decode to with what libopus
 made of them. What CELT makes up for empty frames only has to come close.
 
+`codecs/h264/tests/it` puts units down number by number (`put.rs`), in the order of section 7.3 of the standard.
+
 `codecs/png/tests/it` decodes images with the `png` crate and compares one of them byte by byte.
 
 `media/tests/it` opens the small clips in `media/tests/clips`, as they are and with a few bytes changed;
@@ -166,7 +174,7 @@ WAV files made of the same sources. `ogg.rs` puts Ogg files down page by page. `
 compares what they are converted to with what libopus made of them. `ogg_to_wav.rs` does so with pages of Ogg, also when
 some are missing or say the wrong time.
 
-Run: `cargo test -p media-types -p media-matroska -p media-isobmff -p media-wav -p media-ogg -p media-flac -p media-opus -p media-picture -p media-png -p media -p media-cli`. To add a clip, or to check the dumps, the
+Run: `cargo test -p media-types -p media-matroska -p media-isobmff -p media-wav -p media-ogg -p media-flac -p media-opus -p media-picture -p media-png -p media-h264 -p media -p media-cli`. To add a clip, or to check the dumps, the
 reader and the writer on real files, with ffmpeg (NVENC), mkvmerge and mkvpropedit installed:
 
 ```sh
@@ -174,6 +182,7 @@ media/scripts/corpus.sh "$TMPDIR/clips"        # build the clips and their dumps
 media/scripts/flaccheck.py "$TMPDIR/flac"      # what media-flac decodes must be what ffmpeg does, and the other way round
 media/scripts/opuscheck.py "$TMPDIR/opus"      # what media-opus decodes must be what libopus does
 media/scripts/pngcheck.py "$TMPDIR/png"        # ffmpeg must see the pixels that media-png was given
+media/scripts/h264check.py video.h264          # media-h264 must read the numbers that ffmpeg does
 media/scripts/wavcheck.py "$TMPDIR/wav"        # ffmpeg must read what media-wav wrote, and media-wav find what ffmpeg does
 media/scripts/crosscheck.py "$TMPDIR/clips"    # ffprobe, dump, readers, copies and rmedia must agree
 media/scripts/cutcheck.py "$TMPDIR/clips"      # what ffmpeg decodes of a cut must be what it does of the source

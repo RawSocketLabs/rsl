@@ -1,0 +1,139 @@
+//! The parameter sets that a stream has had so far.
+
+use alloc::borrow::ToOwned;
+use alloc::collections::BTreeMap;
+use alloc::sync::Arc;
+use alloc::vec::Vec;
+
+use crate::{Error, Feature, Kind, PictureSet, SequenceSet, Slice, Unit};
+
+/// The parameter sets that a stream has had so far, which are needed to read a slice.
+#[derive(Clone, Debug, Default)]
+pub struct Sets {
+    /// By their numbers.
+    sequences: BTreeMap<u8, Arc<SequenceSet>>,
+
+    /// By their numbers.
+    pictures: BTreeMap<u8, Stored>,
+}
+
+/// A picture parameter set, which can't be read before the sequence that it goes with is known. That may come later, or
+/// change.
+#[derive(Clone, Debug)]
+struct Stored {
+    /// The number of that sequence.
+    sequence: u8,
+
+    /// What the unit had after its first byte.
+    payload: Vec<u8>,
+
+    /// What that is, or what is wrong with it, once a slice has needed it.
+    read: Option<Result<Arc<PictureSet>, Error>>,
+}
+
+impl Sets {
+    /// Bytes that a picture parameter set may have. Its lists take less than half of that.
+    const MOST: usize = 4096;
+
+    /// Without any.
+    #[must_use]
+    pub const fn new() -> Self {
+        Self {
+            sequences: BTreeMap::new(),
+            pictures: BTreeMap::new(),
+        }
+    }
+
+    /// Keeps a parameter set, instead of an earlier one that had its number. Other kinds of unit change nothing.
+    ///
+    /// # Errors
+    ///
+    /// If it can't be read. The earlier one is gone then as well, since the slices that follow are not meant for it:
+    /// they are refused until another one comes. Only if not even the number can be read, all are kept.
+    ///
+    /// Of a picture parameter set, only the numbers are read here, so whatever else is wrong with it comes up with each
+    /// slice that needs it.
+    pub fn add(&mut self, unit: &Unit<'_>) -> Result<(), Error> {
+        match unit.kind {
+            Kind::SequenceSet => self.add_sequence(&unit.payload()),
+            Kind::PictureSet => self.add_picture(&unit.payload()),
+            _ => Ok(()),
+        }
+    }
+
+    fn add_sequence(&mut self, payload: &[u8]) -> Result<(), Error> {
+        let set = match SequenceSet::read(payload) {
+            Ok(set) => set,
+            Err(error) => {
+                if let Ok(id) = SequenceSet::id(payload) {
+                    self.sequences.remove(&id);
+                }
+                return Err(error);
+            }
+        };
+        let id = set.id;
+        // Many streams repeat it, and what goes with it stays valid then.
+        if self.sequences.get(&id).is_some_and(|old| **old == set) {
+            return Ok(());
+        }
+        for picture in self.pictures.values_mut() {
+            if picture.sequence == id {
+                picture.read = None;
+            }
+        }
+        self.sequences.insert(id, Arc::new(set));
+        Ok(())
+    }
+
+    fn add_picture(&mut self, payload: &[u8]) -> Result<(), Error> {
+        let (id, sequence) = PictureSet::ids(payload)?;
+        if payload.len() > Self::MOST {
+            self.pictures.remove(&id);
+            // One with slice groups can say for each macroblock which of them it is in.
+            PictureSet::check_groups(payload)?;
+            return Err(Error::Long(payload.len()));
+        }
+        if self
+            .pictures
+            .get(&id)
+            .is_some_and(|old| old.payload == payload)
+        {
+            return Ok(());
+        }
+        let stored = Stored {
+            sequence,
+            payload: payload.to_owned(),
+            read: None,
+        };
+        self.pictures.insert(id, stored);
+        Ok(())
+    }
+
+    /// The sequence parameter sets, in the order of their numbers.
+    pub fn sequences(&self) -> impl Iterator<Item = &SequenceSet> {
+        self.sequences.values().map(AsRef::as_ref)
+    }
+
+    /// Reads what a slice says before its macroblocks.
+    ///
+    /// # Errors
+    ///
+    /// If its parameter sets are missing or broken, or it is broken itself, or the unit has no slice.
+    pub fn slice(&mut self, unit: &Unit<'_>) -> Result<Slice, Error> {
+        match unit.kind {
+            Kind::Slice | Kind::IdrSlice => {}
+            Kind::Partition => return Err(Error::Unsupported(Feature::Partitions)),
+            _ => return Err(Error::Value("nal_unit_type of a slice")),
+        }
+        let payload = unit.payload();
+        let id = Slice::picture_id(&payload)?;
+        let stored = self.pictures.get_mut(&id).ok_or(Error::NoPicture(id))?;
+        let sequence = self.sequences.get(&stored.sequence);
+        let sequence = sequence.ok_or(Error::NoSequence(stored.sequence))?;
+        let picture = stored
+            .read
+            .get_or_insert_with(|| PictureSet::read(&stored.payload, sequence).map(Arc::new));
+        let picture = picture.as_ref().map_err(|error| *error)?;
+        Slice::read(unit, &payload, sequence, picture)
+    }
+}

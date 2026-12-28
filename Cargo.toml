@@ -32,6 +32,7 @@ members = [
     "media/media",
     "media/cli",
     "media/codecs/flac",
+    "media/codecs/h264",
     "media/codecs/opus",
     "media/codecs/png",
     "media/containers/isobmff",

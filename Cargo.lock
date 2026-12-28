@@ -2336,6 +2336,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "media-h264"
+version = "0.1.0"
+dependencies = [
+ "media-picture",
+ "proptest",
+]
+
+[[package]]
 name = "media-isobmff"
 version = "0.1.0"
 dependencies = [
