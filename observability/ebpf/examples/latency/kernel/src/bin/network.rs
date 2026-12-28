@@ -67,7 +67,9 @@ fn choose(ctx: Context<ReusePort>) -> Verdict<ReusePort> {
 
 #[sk_reuseport_migrate]
 fn migrate(ctx: Context<ReusePort>) -> Verdict<ReusePort> {
-    note(4, 0);
+    // Linux also asks for new packets and connections, which have no socket.
+    let peer = ctx.migrating().map_or(0, |socket| socket.remote_port());
+    note(4, u64::from(peer));
     ctx.pass()
 }
 

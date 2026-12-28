@@ -198,7 +198,8 @@ Some kinds have no kernel link.
 | ELF section | Use it with | Guest option |
 |---|---|---|
 | `socket` | `UdpFilter` for a fresh UDP socket, or `ProgramFd::attach_socket` | `--packets`, `--network` |
-| `sk_reuseport` | `ProgramFd::attach_socket` on one member of the group | `--network` |
+| `sk_reuseport`, `sk_reuseport/migrate` | `ProgramFd::attach_socket` on one member of the group | `--network` |
+| `xdp/devmap`, `xdp/cpumap` | An entry of a device or CPU map holds the program | `--maps` |
 | `lirc_mode2` | `ProgramFd::attach_infrared` | `--functions` |
 | `syscall` | `ProgramFd::run` | `--functions` |
 | `struct_ops` | `Object::struct_ops`, then `StructOps::attach` for a link. `Object::register` where the kernel refuses links | `--struct-ops` |
@@ -207,9 +208,6 @@ Some kinds have no kernel link.
 
 **Loaded or parsed, but not yet proven by a run.**
 
-- `xdp/devmap`, `xdp/cpumap` and `sk_reuseport/migrate` pass the verifier in
-  the guest. No test makes the kernel redirect a packet to the first two or
-  move a connection to a new listener.
 - `XdpMode::Hardware` has no test, because it needs a network card for it.
 
 Tracefs is read under `/sys/kernel/tracing` with a debugfs fallback. The

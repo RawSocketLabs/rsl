@@ -68,6 +68,7 @@ pub(super) fn run() -> Result<()> {
     lookup(&mut app)?;
     dissect(&mut app, loopback)?;
     reuseport(&mut app)?;
+    migration(&mut app)?;
     streams(&mut app)?;
     chain(&mut app, loopback)?;
     netkit(&mut app)?;
@@ -210,10 +211,26 @@ fn dissect(app: &mut App, loopback: NonZeroU32) -> Result<()> {
 
 /// A UDP socket that shares its port.
 pub(super) fn shared(port: u16) -> Result<UdpSocket> {
+    Ok(bound(libc::SOCK_DGRAM, port)?.into())
+}
+
+/// A TCP listener that shares its port.
+fn listener(port: u16) -> Result<TcpListener> {
+    let socket = bound(libc::SOCK_STREAM, port)?;
+
+    // SAFETY: The descriptor is a live socket.
+    if unsafe { libc::listen(socket.as_raw_fd(), 8) } != 0 {
+        return Err(io::Error::last_os_error().into());
+    }
+    Ok(socket.into())
+}
+
+/// A socket of `kind` on the loopback address that shares its port.
+fn bound(kind: libc::c_int, port: u16) -> Result<OwnedFd> {
     // SAFETY: These calls take no pointers other than the live option and
     // address values, whose sizes match.
     unsafe {
-        let socket = check(libc::socket(libc::AF_INET, libc::SOCK_DGRAM, 0))?;
+        let socket = check(libc::socket(libc::AF_INET, kind, 0))?;
         let on = 1i32;
         let status = libc::setsockopt(
             socket.as_raw_fd(),
@@ -233,7 +250,7 @@ pub(super) fn shared(port: u16) -> Result<UdpSocket> {
         if libc::bind(socket.as_raw_fd(), (&raw const address).cast(), size) != 0 {
             return Err(io::Error::last_os_error().into());
         }
-        Ok(socket.into())
+        Ok(socket)
     }
 }
 
@@ -264,6 +281,50 @@ fn reuseport(app: &mut App) -> Result<()> {
     app.noted(4, 1, 0)?;
     writeln!(io::stdout(), "sk_reuseport dropped for a group of sockets")?;
     Ok(())
+}
+
+/// Close a listener with a connection that nobody accepted. Linux asks the
+/// program, and another listener of the group gets the connection.
+fn migration(app: &mut App) -> Result<()> {
+    let mut group = vec![listener(4101)?, listener(4101)?];
+    let program = app.object.program("migrate").ok_or("missing migrate")?;
+    program.fd()?.attach_socket(group[0].as_fd())?;
+    let before = app.notes.count(4)?;
+    let mut client = TcpStream::connect(group[0].local_addr()?)?;
+    app.noted(4, before + 1, 0)?;
+
+    let holder = waiting(&group)?.ok_or("no listener has the connection")?;
+    drop(group.remove(holder));
+    app.noted(4, before + 2, u64::from(client.local_addr()?.port()))?;
+    assert_eq!(waiting(&group)?, Some(0));
+
+    let (mut server, peer) = group[0].accept()?;
+    assert_eq!(peer, client.local_addr()?);
+    client.write_all(b"moved")?;
+    let mut data = [0; 5];
+    server.read_exact(&mut data)?;
+    assert_eq!(&data, b"moved");
+    writeln!(io::stdout(), "sk_reuseport/migrate saw a connection move")?;
+    Ok(())
+}
+
+/// The first listener with a connection to accept, within a second.
+fn waiting(group: &[TcpListener]) -> Result<Option<usize>> {
+    let mut polled: Vec<_> = group
+        .iter()
+        .map(|listener| libc::pollfd {
+            fd: listener.as_raw_fd(),
+            events: libc::POLLIN,
+            revents: 0,
+        })
+        .collect();
+
+    // SAFETY: The pointer and length describe the live entries.
+    let ready = unsafe { libc::poll(polled.as_mut_ptr(), polled.len().try_into()?, 1000) };
+    if ready < 0 {
+        return Err(io::Error::last_os_error().into());
+    }
+    Ok(polled.iter().position(|entry| entry.revents != 0))
 }
 
 /// Make a socket map with one entry, by hand.
