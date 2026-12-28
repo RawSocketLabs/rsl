@@ -61,7 +61,14 @@ fn run_in(folder: &TempDir, arguments: &[&str]) -> (String, String, Option<i32>)
 /// Its examples are what people copy.
 #[test]
 fn the_readme_shows_what_is_printed() {
-    let folder = folder(&["talk.mp4", "talk.frag.mp4", "talk.mkv", "talk.flac"]);
+    let clips = [
+        "talk.mp4",
+        "talk.frag.mp4",
+        "talk.mkv",
+        "talk.flac",
+        "voices.mkv",
+    ];
+    let folder = folder(&clips);
     let readme = include_str!("../../README.md");
     let examples = readme.split("```console\n$ rmedia ").skip(1);
     let mut count = 0;
@@ -73,7 +80,7 @@ fn the_readme_shows_what_is_printed() {
         assert_eq!(run_in(&folder, &arguments), expected, "{command}");
         count += 1;
     }
-    assert_eq!(count, 12);
+    assert_eq!(count, 13);
 }
 
 #[test]
@@ -185,12 +192,12 @@ fn what_can_not_be_made_is_found_before_anything_is_read() {
         ),
         (
             &["cut", "-", "new.wav", "--from", "1:00"],
-            "error: nothing can be copied into a WAV file. rmedia convert makes one, so far of FLAC\n",
+            "error: nothing can be copied into a WAV file. rmedia convert makes one of FLAC or PCM\n",
             2,
         ),
         (
             &["remux", "-", "-", "--as", "wav"],
-            "error: nothing can be copied into a WAV file. rmedia convert makes one, so far of FLAC\n",
+            "error: nothing can be copied into a WAV file. rmedia convert makes one of FLAC or PCM\n",
             2,
         ),
         (
@@ -268,6 +275,70 @@ fn sound_is_converted_from_and_into_pipes() {
     assert_eq!((out, code), (part, Some(0)));
     let plan = plan.replace("part.wav", "new file");
     assert_eq!(error, plan.replace("talk.flac", "piped input"));
+}
+
+#[test]
+fn one_track_of_sound_is_converted() {
+    let folder = folder(&["voices.mkv", "talk.mp4", "tone.pcm.mp4"]);
+    let voices = |options: &[&str]| {
+        run_in(
+            &folder,
+            &[&["convert", "voices.mkv", "new.wav"], options].concat(),
+        )
+    };
+    for (options, reason) in [
+        (
+            &[][..],
+            "it has several tracks of sound, of which a .wav file can only have one: 1, 2. Choose one with --track",
+        ),
+        (
+            &["--track", "0"],
+            "there is no sound in what was asked for. rmedia inspect lists the tracks",
+        ),
+        (&["--track", "3"], "it has no track 3"),
+    ] {
+        let expected = format!("rmedia: can't convert voices.mkv: {reason}\n");
+        assert_eq!(voices(options), (String::new(), expected, Some(1)));
+    }
+    let (_, error, code) = voices(&["--track", "1"]);
+    assert_eq!((&error[..], code), ("", Some(0)));
+
+    // If there is only one, nobody has to ask for it.
+    let (_, error, code) = run_in(&folder, &["convert", "tone.pcm.mp4", "tone.wav"]);
+    assert_eq!((&error[..], code), ("", Some(0)));
+    // After a header with more to say, 480 samples of three bytes.
+    let tone = fs::read(folder.path().join("tone.wav")).expect("written");
+    assert_eq!(tone.len(), 68 + 480 * 3);
+
+    let (_, error, code) = run_in(&folder, &["convert", "talk.mp4", "talk.wav"]);
+    let expected = "rmedia: can't convert talk.mp4: track 1 can't be stored in the new file: AAC (mp4a) can't be converted yet\n";
+    assert_eq!((&error[..], code), (expected, Some(1)));
+}
+
+/// What is left out would be gone with the source.
+#[test]
+fn sound_that_plays_over_other_sound_is_a_failure() {
+    let folder = folder(&["voices.mkv"]);
+    let path = folder.path().join("voices.mkv");
+    let mut voices = fs::read(&path).expect("read");
+    // The blocks of the third track: its number, a time, that it is a keyframe, and the start of a FLAC frame.
+    let blocks = voices.windows(6).enumerate();
+    let mut blocks = blocks.filter(|(_, start)| matches!(start, [0x83, _, _, 0x80, 0xFF, 0xF8]));
+    let (at, _) = blocks.nth(1).expect("there are some");
+    let time = i16::from_be_bytes([voices[at + 1], voices[at + 2]]);
+    voices[at + 1..at + 3].copy_from_slice(&(time - 40).to_be_bytes());
+    fs::write(&path, voices).expect("written");
+    let (out, error, code) = run_in(
+        &folder,
+        &["convert", "voices.mkv", "new.wav", "--track", "2"],
+    );
+    assert!(
+        out.contains("\noverlaps: 1 in track 2 of up to 0:00.040,"),
+        "{out}"
+    );
+    let expected = "rmedia: the source has sound that plays at the same time: the new file has only the first of it\n";
+    assert_eq!((&error[..], code), (expected, Some(1)));
+    assert!(folder.path().join("new.wav").exists());
 }
 
 /// Someone may delete the source next.

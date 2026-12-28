@@ -4,20 +4,26 @@ use std::error::Error;
 use std::io::Write;
 
 use clap::Args;
-use media::{Caveat, Container};
+use media::{Caveat, Container, ErrorKind};
 
 use crate::cut::Time;
 use crate::files::Files;
 
 /// Decode sound, and store it in another way
 ///
-/// So far this makes WAV files of FLAC files. The new one has the very same samples: nothing is rounded, mixed or
-/// moved. Where some are damaged or missing there is silence instead, so all others stay where they were. What is
-/// printed says where, and rmedia exits with 1, so that you don't delete the source by mistake.
+/// So far this makes WAV files, of FLAC files and of MP4, QuickTime and Matroska files with a track of FLAC, or of
+/// PCM with whole numbers. The new one has the very same samples: nothing is rounded, mixed or moved. Where some are
+/// damaged or missing there is silence instead, so all others stay where they were. What is printed says where, and
+/// rmedia exits with 1, so that you don't delete the source by mistake.
 #[derive(Args)]
+#[expect(clippy::doc_markdown, reason = "people read it in a terminal")]
 pub(crate) struct Convert {
     #[command(flatten)]
     files: Files,
+
+    /// The track with this number, if there are several with sound. `rmedia inspect` lists them
+    #[arg(long, value_name = "NUMBER")]
+    track: Option<u32>,
 
     #[command(flatten)]
     time: Time,
@@ -34,9 +40,27 @@ impl Convert {
             return Err(Files::wrong("rmedia convert only makes WAV files yet"));
         }
         let source = self.files.open()?;
-        let new = source.range(range).convert_as(container)?;
+        let part = source.range(range);
+        let part = match self.track {
+            Some(track) => part.keep([track]),
+            None => part,
+        };
+        let new = part.convert_as(container).map_err(Self::explain)?;
         let problem = Self::problem(new.caveats());
         self.files.finish(new, problem, out)
+    }
+
+    /// Says what to do about it, if that is an option of this command.
+    fn explain(error: media::Error) -> Box<dyn Error> {
+        match error.kind {
+            ErrorKind::SeveralTracks(_) => {
+                format!("{error}: {}. Choose one with --track", error.kind).into()
+            }
+            ErrorKind::NoSound => {
+                format!("{error}: {}. rmedia inspect lists the tracks", error.kind).into()
+            }
+            _ => error.into(),
+        }
     }
 
     /// Why the new file can't replace the source, if so.
@@ -50,9 +74,14 @@ impl Convert {
                     | Caveat::CutShort { .. }
             )
         };
+        let is_twice = |caveat: &Caveat| matches!(caveat, Caveat::Overlaps { .. });
         let is_another = |caveat: &Caveat| matches!(caveat, Caveat::AnotherFile { .. });
         if caveats.iter().any(is_missing) {
             Some("the source is damaged or incomplete: the new file has the rest")
+        } else if caveats.iter().any(is_twice) {
+            Some(
+                "the source has sound that plays at the same time: the new file has only the first of it",
+            )
         } else if caveats.iter().any(is_another) {
             Some("the source has another file after its end: the new file has only the first")
         } else if caveats.contains(&Caveat::OtherSound) {

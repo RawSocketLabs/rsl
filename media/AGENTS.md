@@ -127,5 +127,5 @@ media/scripts/wavcheck.py "$TMPDIR/wav"        # what ffmpeg reads of media-wav'
 media/scripts/crosscheck.py "$TMPDIR/clips"    # ffprobe, dump, readers, copies and rmedia must agree
 media/scripts/cutcheck.py "$TMPDIR/clips"      # what ffmpeg decodes of a cut must be what it does of the source
 media/scripts/cutcheck_matroska.py "$TMPDIR/clips"    # the same for Matroska and WebM
-media/scripts/convertcheck.py "$TMPDIR/convert"    # the same for WAV files that rmedia converts FLAC files to
+media/scripts/convertcheck.py "$TMPDIR/convert"    # the same for WAV files that rmedia converts FLAC and PCM to
 ```
