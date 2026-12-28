@@ -97,6 +97,12 @@ size is independent of `ty.size_bytes()?`. An exact pointer size, even
 inside an array, requires a target width. These operations never read
 memory at a pointer.
 
+`btf.parameters()` visits each function prototype once and preserves
+unnamed arguments. An argument with a nonzero type ID and zero name can
+need a synthesized name when loading an object. Leave a trailing pair
+of zeroes alone, as it denotes a variadic prototype. The argument's
+`type_offset` locates its name word relative to the type table.
+
 Use the BTF from the **running kernel** for `function_id("…")` and
 `typedef_id("…")`. They return the declaration ID, not the prototype or
 the aliased type. Each call scans the record directory without allocating

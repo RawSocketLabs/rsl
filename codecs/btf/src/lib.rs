@@ -32,7 +32,7 @@ use alloc::vec::Vec;
 use core::fmt;
 
 pub use aggregate::{Aggregate, Field, Integer, Member, Type};
-pub use declarations::{DataSection, Variable};
+pub use declarations::{DataSection, Parameter, Variable};
 pub use enumeration::{EnumValue, Enumeration, Enumerator};
 pub use error::Error;
 use parse::Order;

@@ -25,7 +25,46 @@ pub struct Variable<'a> {
     pub size: u32,
 }
 
+/// One argument record of a function prototype. Zero type and name at
+/// the end of a prototype encode the variadic marker.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Parameter {
+    /// ID of the enclosing prototype.
+    pub prototype: u32,
+
+    /// Zero-based position, reset for each prototype.
+    pub index: u32,
+
+    /// Byte offset of the argument's name word from the start of the type table.
+    pub type_offset: u32,
+
+    /// Name in the original string table, possibly zero.
+    pub name_offset: u32,
+
+    /// Declared argument type before resolving qualifiers and typedefs.
+    pub type_id: u32,
+}
+
 impl Btf<'_> {
+    /// Walk all prototype arguments in type-table order, including unnamed
+    /// parameters and variadic markers. A shared prototype is visited once.
+    pub fn parameters(&self) -> impl Iterator<Item = Parameter> + '_ {
+        self.definitions()
+            .filter(|d| d.record.kind() == 13)
+            .flat_map(move |d| {
+                let base = self.offsets[d.id as usize - 1] + 12;
+                (0..d.record.count())
+                    .zip(d.record.entries(8).chunks_exact(8))
+                    .map(move |(index, entry)| Parameter {
+                        prototype: d.id,
+                        index,
+                        type_offset: base + index * 8,
+                        name_offset: self.order.word(entry),
+                        type_id: self.order.word(&entry[4..]),
+                    })
+            })
+    }
+
     /// Resolve a byte offset from accompanying metadata such as `.BTF.ext`.
     /// Returns `None` outside this string table. The offset may name a
     /// suffix and zero names the empty string.

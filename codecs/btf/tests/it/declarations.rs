@@ -195,3 +195,39 @@ fn exact_pointer_sizes_require_an_abi_even_inside_arrays() {
         );
     }
 }
+
+#[test]
+fn function_parameters_keep_unnamed_arguments_and_the_variadic_marker() {
+    #[rustfmt::skip]
+    let records = [
+        F, FUNC, 2,
+        0, PROTO | 3, 0, 0, 3, G, 3, 0, 0,
+        0, PTR, 0,
+        0, PROTO | 1, 0, 0, 3,
+    ];
+    for big in [false, true] {
+        let raw = encode(&records, NAMES, big, false);
+        let btf = Btf::parse(&raw).unwrap();
+        let params = btf
+            .parameters()
+            .map(|p| {
+                (
+                    p.prototype,
+                    p.index,
+                    p.type_offset,
+                    p.name_offset,
+                    p.type_id,
+                )
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(
+            params,
+            [
+                (2, 0, 24, 0, 3),
+                (2, 1, 32, G, 3),
+                (2, 2, 40, 0, 0),
+                (4, 0, 72, 0, 3)
+            ]
+        );
+    }
+}
