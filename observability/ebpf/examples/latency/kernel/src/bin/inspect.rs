@@ -7,7 +7,6 @@
 
 use core::arch::asm;
 
-use rsl_ebpf::Stream;
 use rsl_ebpf::producer::context::{
     CgroupSock, Context, KProbeSession, LsmCgroup, Netfilter, Netkit, SocketLookup, SocketSend,
     TcxIngress, Verdict, Xdp,
@@ -18,6 +17,7 @@ use rsl_ebpf::producer::{
     print_stack, raw_tp, sk_lookup, sk_msg, syscall, tcx_ingress, tp_btf, tracepoint, uprobe_multi,
     uretprobe, xdp,
 };
+use rsl_ebpf::{Stream, print};
 
 #[path = "../notes.rs"]
 mod notes;
@@ -44,6 +44,13 @@ fn speak() {
     output!(Stream::Errors, "wrong\n");
     print_stack(Stream::Errors);
     note(0, 0);
+}
+
+/// What every processor can run.
+#[syscall]
+fn plain() {
+    print!("counted %d", 5);
+    note(9, 0);
 }
 
 /// Read four bytes from an odd address. The compiler would read them one by

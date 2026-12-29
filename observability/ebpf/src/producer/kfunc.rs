@@ -1,6 +1,7 @@
 //! Safe forms of functions that the kernel itself offers to programs. Any
 //! other one can be declared in an `extern "C"` block and called.
 
+use core::mem::MaybeUninit;
 use core::ops::{ControlFlow, Range};
 use core::ptr::NonNull;
 
@@ -17,8 +18,24 @@ unsafe extern "C" {
     fn bpf_rcu_read_unlock();
 }
 
+/// All 64 bits of an address or a number of a 32-bit kernel. Programs with
+/// members of other sizes contain no such call, but the compiler still looks
+/// at it, so the size cannot be an error here.
+#[inline(always)]
+fn widen<M: Plain>(half: u32) -> M {
+    let mut all = MaybeUninit::<M>::zeroed();
+    if const { size_of::<M>() == 8 } {
+        // SAFETY: The value has 8 bytes of its own, at any alignment.
+        unsafe { all.as_mut_ptr().cast::<u64>().write_unaligned(half.into()) };
+    }
+
+    // SAFETY: Any bytes are an M, and all of them are set.
+    unsafe { all.assume_init() }
+}
+
 impl<T> KernelPtr<T> {
-    /// Address of a member, for a value behind another address.
+    /// Address of a member, for a value behind another address. To copy the
+    /// member itself use [`Self::get`], which knows how wide a pointer is.
     #[inline(always)]
     #[must_use]
     pub fn at<M>(self, field: Field<M>) -> KernelPtr<M> {
@@ -33,7 +50,12 @@ impl<T> KernelPtr<T> {
     /// be read now.
     #[inline(always)]
     pub fn get<M: Plain>(self, field: Field<M>) -> Result<M, i64> {
-        self.at(field).read()
+        if const { M::ADDRESS } && field.is_narrow() {
+            let half = KernelPtr::<u32>::from_address(self.at(field).address());
+            half.read().map(widen)
+        } else {
+            self.at(field).read()
+        }
     }
 
     /// Read a member directly, without a call.
@@ -51,8 +73,14 @@ impl<T> KernelPtr<T> {
 
         // SAFETY: Any bytes are an M. The verifier refuses the program unless
         // the address is inside of a known structure, and the kernel turns a
-        // fault into zero.
-        unsafe { from.read_volatile() }
+        // fault into zero. A narrow member has only half the bytes.
+        unsafe {
+            if const { M::ADDRESS } && field.is_narrow() {
+                widen(from.cast::<u32>().read_volatile())
+            } else {
+                from.read_volatile()
+            }
+        }
     }
 
     /// Change a member directly, without a call.
@@ -69,8 +97,16 @@ impl<T> KernelPtr<T> {
         let to = self.at(field).address() as *mut M;
 
         // SAFETY: No Rust reference exists to memory of the kernel, and the
-        // verifier refuses the program unless this member can change.
-        unsafe { to.write_volatile(value) }
+        // verifier refuses the program unless this member can change. A
+        // narrow member has only half the bytes, which hold all of its value.
+        unsafe {
+            if const { M::ADDRESS } && field.is_narrow() {
+                let all = (&raw const value).cast::<u64>().read();
+                to.cast::<u32>().write_volatile(all as u32);
+            } else {
+                to.write_volatile(value);
+            }
+        }
     }
 }
 

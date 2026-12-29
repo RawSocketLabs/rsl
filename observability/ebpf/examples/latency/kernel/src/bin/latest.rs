@@ -10,11 +10,13 @@ use core::ptr::NonNull;
 use rsl_ebpf::producer::context::{Context, StructOps};
 use rsl_ebpf::producer::maps::Slot;
 use rsl_ebpf::producer::{
-    Arena, Array, Cgroup, Global, KernelPtr, catch, field, global, kernel_enum, lsm, map, output,
-    raw, rcu, struct_ops, syscall, unwind,
+    Arena, Array, Cgroup, Global, KernelPtr, Long, catch, field, global, kernel_enum, lsm, map,
+    output, raw, rcu, struct_ops, syscall, unwind,
 };
 use rsl_ebpf::{Plain, RcuCallback, Stream};
 
+#[path = "../level.rs"]
+mod level;
 #[path = "../notes.rs"]
 mod notes;
 
@@ -23,6 +25,7 @@ mod notes;
 mod checks;
 
 use checks::{Checked, done};
+use level::socket_level;
 use notes::note;
 
 rsl_ebpf::object!(license: "GPL");
@@ -266,8 +269,8 @@ fn called(_ctx: Context<StructOps>, socket: KernelPtr<u8>, _packet: KernelPtr<u8
 
 #[inline(always)]
 fn adjust(socket: KernelPtr<u8>) -> Checked {
-    // SOL_SOCKET and SO_PRIORITY.
-    let (level, name) = (1, 12);
+    const SO_PRIORITY: i32 = 12;
+    let (level, name) = (socket_level(), SO_PRIORITY);
     let socket = socket.address() as Any;
     let (mut priority, mut read) = (5i32, 0i32);
 
@@ -499,7 +502,7 @@ fn starts(start: KernelPtr<u8>, previous: i32) -> i32 {
 #[inline(always)]
 fn name(start: KernelPtr<u8>) -> Checked {
     let memory = start.load(field!(linux_binprm.mm: KernelPtr<u8>));
-    let from = start.load(field!(linux_binprm.exec: u64)) as *const c_void;
+    let from = start.load(field!(linux_binprm.exec: Long)).get() as *const c_void;
     let mut text = [0u64; 2];
     let to: Any = (&raw mut text).cast();
     let memory = some!(NonNull::new(memory.address() as Any)).as_ptr();

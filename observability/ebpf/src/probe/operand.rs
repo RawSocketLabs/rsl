@@ -35,6 +35,17 @@ pub enum Source<R> {
     },
 }
 
+/// Length of the first argument. An address of ARM can have
+/// spaces in its brackets.
+pub(super) fn end(text: &str) -> usize {
+    let mut inside = false;
+    text.find(|c: char| {
+        inside = (inside || c == '[') && c != ']';
+        c.is_ascii_whitespace() && !inside
+    })
+    .unwrap_or(text.len())
+}
+
 impl<R> Argument<R> {
     /// Read the size in front of the operand. `source` reads the rest for
     /// the width that it gets.
@@ -79,5 +90,19 @@ impl<R> Source<R> {
         };
         let base = register(base, 8)?;
         Some(Self::Memory { base, displacement })
+    }
+
+    /// An address such as `[sp, #16]`, or `None` if it is not one.
+    pub(super) fn brackets(
+        operand: &str,
+        register: impl Fn(&str, u8) -> Option<R>,
+    ) -> Option<Self> {
+        let address = operand.strip_prefix('[')?.strip_suffix(']')?;
+        let (base, offset) = address.split_once(',').unwrap_or((address, "0"));
+        let offset = offset.trim_ascii();
+        Some(Self::Memory {
+            base: register(base.trim_ascii(), 8)?,
+            displacement: offset.strip_prefix('#').unwrap_or(offset).parse().ok()?,
+        })
     }
 }

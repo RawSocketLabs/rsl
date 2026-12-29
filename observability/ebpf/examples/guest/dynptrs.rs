@@ -21,7 +21,7 @@ use rsl_ebpf::ring::{self, Fault};
 use super::helpers::App;
 use super::packets::{enable, synthetic};
 use super::timers::{call, load};
-use super::{Result, mount, page_size};
+use super::{Result, mount, page_size, part};
 
 const MAGIC: &[u8; 8] = b"RSLBYTES";
 
@@ -57,9 +57,9 @@ pub(super) fn run() -> Result<()> {
     call(&mut app, "memory", 0)?;
 
     let mut events = app.object.events::<[u8]>("EVENTS")?;
-    wakes(&mut app, &mut events)?;
-    sizes(&mut app, &mut events)?;
-    packets(&mut app, &mut events)?;
+    part("dynptrs: wakes", || wakes(&mut app, &mut events))?;
+    part("dynptrs: sizes", || sizes(&mut app, &mut events))?;
+    part("dynptrs: packets", || packets(&mut app, &mut events))?;
     assert!(events.read()?.is_none());
 
     let hook = Hook::BtfTracePoint("netif_receive_skb", &btf);
@@ -69,10 +69,10 @@ pub(super) fn run() -> Result<()> {
     drop(link);
     app.passed("received", 4, 1)?;
 
-    requests(&mut app, &mut events)?;
-    metadata(&mut app)?;
-    files(&mut app, &btf)?;
-    encrypt(&mut app)
+    part("dynptrs: requests", || requests(&mut app, &mut events))?;
+    part("dynptrs: metadata", || metadata(&mut app))?;
+    part("dynptrs: files", || files(&mut app, &btf))?;
+    part("dynptrs: encrypt", || encrypt(&mut app))
 }
 
 /// Only one of these ways to send ends the sleep of a reader early.

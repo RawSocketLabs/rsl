@@ -1,5 +1,6 @@
 //! PID 1 for the disposable, networkless test guest built by the runner.
 //! This binary is never run by the host's ordinary test suite.
+#![cfg_attr(target_arch = "mips64", feature(asm_experimental_arch))]
 
 /// What the kernel puts before the name of a function that handles a system call.
 macro_rules! system_call {
@@ -10,7 +11,7 @@ macro_rules! system_call {
             concat!("__s390x_sys_", $name)
         } else if cfg!(target_arch = "riscv64") {
             concat!("__riscv_sys_", $name)
-        } else if cfg!(any(target_arch = "powerpc64", target_arch = "loongarch64")) {
+        } else if cfg!(not(target_arch = "x86_64")) {
             concat!("sys_", $name)
         } else {
             concat!("__x64_sys_", $name)
@@ -18,88 +19,67 @@ macro_rules! system_call {
     };
 }
 
-#[cfg(target_pointer_width = "64")]
+#[cfg(target_has_atomic = "64")]
 mod arenas;
 mod arguments;
-#[cfg(target_pointer_width = "64")]
 mod attached;
-#[cfg(target_pointer_width = "64")]
 mod batches;
-#[cfg(target_pointer_width = "64")]
+#[cfg(target_has_atomic = "64")]
 mod clang;
 mod contracts;
-#[cfg(target_pointer_width = "64")]
 mod drivers;
-#[cfg(target_pointer_width = "64")]
 mod dynptrs;
-#[cfg(target_pointer_width = "64")]
 mod extensions;
-#[cfg(target_pointer_width = "64")]
 mod flows;
-#[cfg(target_pointer_width = "64")]
 mod functions;
-#[cfg(target_pointer_width = "64")]
 mod groups;
 mod helpers;
-#[cfg(target_pointer_width = "64")]
 mod inspect;
-#[cfg(target_pointer_width = "64")]
 mod jumps;
-#[cfg(target_pointer_width = "64")]
 mod kernel;
-#[cfg(target_pointer_width = "64")]
 mod kfuncs;
-#[cfg(target_pointer_width = "64")]
 mod latest;
 mod ledger;
-#[cfg(target_pointer_width = "64")]
 mod loading;
 mod maps;
-#[cfg(target_pointer_width = "64")]
 mod modules;
-#[cfg(target_pointer_width = "64")]
 mod netlink;
-#[cfg(target_pointer_width = "64")]
 mod network;
+#[cfg(target_has_atomic = "64")]
 mod objects;
 mod offload;
 mod packets;
 mod profile;
-#[cfg(target_pointer_width = "64")]
 mod raw;
-#[cfg(target_pointer_width = "64")]
 mod recent;
-#[cfg(target_pointer_width = "64")]
 mod replace;
-#[cfg(target_pointer_width = "64")]
 mod resources;
-#[cfg(target_pointer_width = "64")]
 mod schedulers;
-#[cfg(target_pointer_width = "64")]
 mod signing;
-#[cfg(target_pointer_width = "64")]
 mod structures;
 mod timers;
-#[cfg(target_pointer_width = "64")]
 mod tokens;
-#[cfg(target_pointer_width = "64")]
 mod trials;
-#[cfg(target_pointer_width = "64")]
 mod userspace;
-#[cfg(target_pointer_width = "64")]
 mod verity;
-#[cfg(target_pointer_width = "64")]
 mod walks;
 
 use std::error::Error;
 use std::ffi::CStr;
-use std::fs::File;
-use std::io::{self, Write};
+use std::fs::{self, File};
+use std::io::{self, BufRead, BufReader, Write};
 use std::os::fd::AsRawFd;
 use std::path::Path;
 use std::process::Command;
 
 type Result<T> = std::result::Result<T, Box<dyn Error>>;
+
+/// Is this one of the processors for which Linux has only some features?
+const SMALL: bool = cfg!(any(
+    target_arch = "arm",
+    target_arch = "mips64",
+    target_arch = "powerpc"
+));
 
 /// Did Linux refuse a program because it cannot do this on this processor?
 /// On x86-64 and arm64 it can do everything that the guest tests.
@@ -108,15 +88,129 @@ fn unsupported(error: &dyn Error) -> bool {
     /// Linux 7.3 that refuses every scheduler that dispatches, for a stack that
     /// only schedulers below others need.
     const REFUSED: [&str; 2] = ["os error 524", "Private stack not supported by jit"];
+
+    /// What Linux says without callbacks, functions of its own that programs
+    /// can call, trampolines, atomic loads and memory that is shared. RSL
+    /// finds that the kernel then lacks functions, or schedulers.
+    const MISSING: [&str; 10] = [
+        "callbacks are not allowed in non-JITed programs",
+        "JIT does not support",
+        "does not support calling kernel function",
+        "os error 95",
+        "os error 122",
+        "not supported by jit",
+        "the target kernel has no ",
+        "BTF name not found",
+        // An iterator on a big-endian processor with addresses of 32 bits.
+        "size 4 must be 8",
+        "mixing of tail_calls and bpf-to-bpf calls is not supported",
+    ];
     let known = cfg!(any(target_arch = "x86_64", target_arch = "aarch64"));
     let mut cause = Some(error);
     let mut refused = false;
     while let Some(error) = cause {
         let text = error.to_string();
         refused |= REFUSED.iter().any(|reason| text.contains(reason));
+        refused |= SMALL && MISSING.iter().any(|reason| text.contains(reason));
         cause = error.source();
     }
     !known && refused
+}
+
+/// Tests that Linux 7.3 and 7.4 let start on 32-bit PowerPC and then run
+/// wrongly: a function that is not inlined, such as a callback, gets half of
+/// its first argument, and Linux gives programs a wrong CPU and task. It also
+/// drops a copy of 32 bits between registers if the copy is then used as 64
+/// bits, as for the argument of a helper.
+///
+/// With addresses of 32 bits, Linux writes the maps of an array of maps 4 bytes
+/// apart and looks for them 8 bytes apart, so only the first is found.
+///
+/// On 32-bit ARM, an atomic change of 64 bits stops the kernel if the value is
+/// not at a multiple of 8. Linux places the values of prefix maps, and of
+/// others that grow, only at multiples of 4 there.
+const WRONG: &[&str] = if cfg!(target_arch = "powerpc") {
+    &[
+        "helpers: direct",
+        "helpers: signals",
+        "helpers: routes",
+        "latency: /latency.o",
+        "arguments: values",
+        "contracts: at_probe",
+        "contracts: at_return",
+        "contracts: at_raw",
+        "contracts: at_typed",
+        "contracts: a kept probe",
+        "maps: nested",
+        "maps: visits",
+        "maps: visits_places",
+        "timers: delays",
+        "timers: inner",
+        "loading: tests",
+        "loading: functions",
+        "raw: system",
+        "trials: places",
+    ]
+} else if cfg!(target_arch = "arm") {
+    &["maps: nested", "maps: prefixes"]
+} else {
+    &[]
+};
+
+/// Run one part of a test. Name it instead if this processor cannot do it.
+fn part(name: &str, run: impl FnOnce() -> Result<()>) -> Result<()> {
+    if WRONG.contains(&name) {
+        writeln!(io::stdout(), "not tested, as Linux is wrong here: {name}")?;
+        return Ok(());
+    }
+    match run() {
+        Err(error) if SMALL && unsupported(&*error) => {
+            let reason = error.to_string();
+            let reason = reason.lines().next().unwrap_or_default();
+            writeln!(
+                io::stdout(),
+                "not tested on this processor: {name}: {reason}"
+            )?;
+            Ok(())
+        }
+        done => done.map_err(|error| format!("{name}: {error:?}").into()),
+    }
+}
+
+/// Whether this machine can have only one CPU.
+fn alone() -> Result<bool> {
+    Ok(fs::read_to_string("/sys/devices/system/cpu/possible")?.trim() == "0")
+}
+
+/// Whether the kernel has this module, loaded or built in. One of the latter
+/// has a folder only if it has parameters, but always names its functions.
+fn present(module: &str) -> Result<bool> {
+    let prefix = match module {
+        "netdevsim" => "nsim",
+        "sch_ingress" => "ingress",
+        "cls_matchall" => "mall",
+        name => name,
+    };
+    let named = |line: String| {
+        let mut words = line.split_ascii_whitespace();
+        let rest = words.nth(2).and_then(|name| name.strip_prefix(prefix));
+        rest.is_some_and(|rest| rest.starts_with('_')) && words.next().is_none()
+    };
+    Ok(Path::new("/sys/module").join(module).try_exists()?
+        || BufReader::new(File::open("/proc/kallsyms")?)
+            .lines()
+            .map_while(io::Result::ok)
+            .any(named))
+}
+
+/// Let Linux translate programs for the processor. Some leave that to the
+/// administrator, and then refuse all programs with callbacks.
+fn translate() -> Result<()> {
+    let path = "/proc/sys/net/core/bpf_jit_enable";
+    if fs::read_to_string(path).is_ok_and(|state| state.trim() == "0") {
+        fs::write(path, "1")?;
+    }
+    Ok(())
 }
 
 /// Bytes in a page of this machine.
@@ -125,6 +219,46 @@ fn page_size() -> u64 {
     let size = unsafe { libc::sysconf(libc::_SC_PAGESIZE) };
     size.try_into()
         .expect("invariant: Linux knows its page size")
+}
+
+/// The number of a cgroup. That of its directory is only the low half on a
+/// 32-bit processor.
+fn group_id(group: &File) -> io::Result<u64> {
+    #[repr(C)]
+    struct Handle {
+        /// Length of `id`.
+        bytes: libc::c_uint,
+
+        /// Kind of the handle, which Linux writes.
+        kind: libc::c_int,
+
+        /// What cgroups have as their handle.
+        id: u64,
+    }
+    let mut handle = Handle {
+        bytes: 8,
+        kind: 0,
+        id: 0,
+    };
+    let mut mount: libc::c_int = 0;
+
+    // SAFETY: The descriptor and the path are live, Linux writes at most this
+    // many bytes behind the first two members, and one int.
+    let status = unsafe {
+        libc::syscall(
+            libc::SYS_name_to_handle_at,
+            group.as_raw_fd(),
+            c"".as_ptr(),
+            &raw mut handle,
+            &raw mut mount,
+            libc::AT_EMPTY_PATH,
+        )
+    };
+    if status == 0 {
+        Ok(handle.id)
+    } else {
+        Err(io::Error::last_os_error())
+    }
 }
 
 fn mount(kind: &CStr, path: &CStr) -> Result<()> {
@@ -176,8 +310,16 @@ fn modules() -> Result<()> {
     Ok(())
 }
 
+/// Stand in for a test whose host half shares 64-bit atomics with programs.
+#[cfg(not(target_has_atomic = "64"))]
+fn narrow() -> Result<()> {
+    Ok(writeln!(
+        io::stdout(),
+        "not tested without 64-bit atomics in this process"
+    )?)
+}
+
 /// Run the tests whose objects the runner was given. Was it only one of them?
-#[cfg(target_pointer_width = "64")]
 fn tests() -> Result<bool> {
     for (object, run) in [
         ("/functions.o", functions::run as fn() -> Result<()>),
@@ -189,9 +331,15 @@ fn tests() -> Result<bool> {
         ("/structures.o", structures::run),
         ("/replace.o", replace::run_all),
         ("/timers.o", timers::run),
+        #[cfg(target_has_atomic = "64")]
         ("/objects.o", objects::run),
+        #[cfg(not(target_has_atomic = "64"))]
+        ("/objects.o", narrow),
         ("/dynptrs.o", dynptrs::run),
+        #[cfg(target_has_atomic = "64")]
         ("/arenas.o", arenas::run),
+        #[cfg(not(target_has_atomic = "64"))]
+        ("/arenas.o", narrow),
         ("/inspect.o", inspect::run),
         ("/token.o", tokens::run),
         ("/jumps.o", jumps::run),
@@ -210,10 +358,13 @@ fn tests() -> Result<bool> {
         ("/drivers.o", drivers::run),
         ("/latest.o", latest::run),
         ("/walks.o", walks::run),
+        #[cfg(target_has_atomic = "64")]
         ("/clang.o", clang::run),
+        #[cfg(not(target_has_atomic = "64"))]
+        ("/clang.o", narrow),
     ] {
         if Path::new(object).try_exists()? {
-            run()?;
+            part(object, run)?;
             if !Path::new("/latency.o").try_exists()? {
                 return Ok(true);
             }
@@ -228,6 +379,7 @@ fn run() -> Result<()> {
     mount(c"tracefs", c"/sys/kernel/tracing")?;
     mount(c"bpf", c"/sys/fs/bpf")?;
     modules()?;
+    translate()?;
     if Path::new("/hooks.o").try_exists()? {
         return contracts::rust_hooks();
     }
@@ -237,7 +389,6 @@ fn run() -> Result<()> {
     if Path::new("/driver.o").try_exists()? {
         return packets::driver();
     }
-    #[cfg(target_pointer_width = "64")]
     if Path::new("/userspace.o").try_exists()? {
         userspace::run()?;
         if !Path::new("/latency.o").try_exists()? {
@@ -256,7 +407,6 @@ fn run() -> Result<()> {
             return Ok(());
         }
     }
-    #[cfg(target_pointer_width = "64")]
     if tests()? {
         return Ok(());
     }
@@ -272,10 +422,13 @@ fn run() -> Result<()> {
     let mut programs = ["/latency.o", "/paired.o"];
     for _ in 0..runs {
         for object in programs {
-            let status = Command::new("/latency").args([object, calls]).status()?;
-            if !status.success() {
-                return Err(format!("{object} exited with {status}").into());
-            }
+            part(&format!("latency: {object}"), || {
+                let status = Command::new("/latency").args([object, calls]).status()?;
+                if !status.success() {
+                    return Err(format!("exited with {status}").into());
+                }
+                Ok(())
+            })?;
         }
         programs.reverse();
     }
@@ -307,11 +460,9 @@ fn stop() {
 }
 
 fn main() -> Result<()> {
-    #[cfg(target_pointer_width = "64")]
     if std::env::args().nth(1).as_deref() == Some(tokens::CONTAINER) {
         return tokens::container();
     }
-    #[cfg(target_pointer_width = "64")]
     if std::env::args().nth(1).as_deref() == Some(raw::STARTED) {
         return raw::started();
     }

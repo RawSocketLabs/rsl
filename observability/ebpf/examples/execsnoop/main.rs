@@ -9,6 +9,7 @@ use std::io::{self, Write};
 use std::time::Duration;
 
 use event::Exec;
+use rsl_ebpf::btf::Btf;
 use rsl_ebpf::globals::Globals;
 use rsl_ebpf::image::Image;
 use rsl_ebpf::loader::{Events, PerCpuCounters, counter, take};
@@ -31,7 +32,12 @@ fn main() -> Result<(), Box<dyn Error>> {
         return Err(usage.into());
     }
 
-    let mut app = Image::parse(&object)?.bind(&Globals::default())?.load()?;
+    // A process with addresses of 32 bits learns from these types how wide the
+    // kernel's own are, and with them the arguments of a system call.
+    let types = std::fs::read("/sys/kernel/btf/vmlinux")?;
+    let mut app = Image::parse(&object)?
+        .bind_for(&Globals::default(), &Btf::parse(&types)?)?
+        .load()?;
     let mut events: Events<Exec> = app.events("EVENTS")?;
     let lost: PerCpuCounters = take(&mut app, "LOST")?;
     let _link = Hook::TracePoint {

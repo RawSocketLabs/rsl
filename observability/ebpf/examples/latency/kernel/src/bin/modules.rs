@@ -6,7 +6,7 @@
 #![no_main]
 
 use rsl_ebpf::producer::context::{Classifier, Context, StructOps, Verdict, Xdp};
-use rsl_ebpf::producer::{KernelPtr, field, kernel_has, raw, struct_ops, tc, xdp};
+use rsl_ebpf::producer::{KernelPtr, Long, field, kernel_has, raw, struct_ops, tc, xdp};
 
 #[path = "../notes.rs"]
 mod notes;
@@ -185,7 +185,7 @@ macro_rules! track {
         };
         let connection = some!(Connection::new(connection));
         check!(statuses == [0; 3]);
-        let status = connection.pointer().load(field!(nf_conn.status: u64));
+        let status = connection.pointer().load(field!(nf_conn.status: Long)).get();
         check!(status & TRANSLATED == TRANSLATED);
         check!(status & u64::from(ASSURED) == 0);
 
@@ -213,7 +213,7 @@ macro_rules! track {
         check!(options.direction == 1);
         let pointer = connection.pointer();
         check!(pointer.load(field!(nf_conn.mark: u32)) == 77);
-        check!(pointer.load(field!(nf_conn.status: u64)) & u64::from(ASSURED) != 0);
+        check!(pointer.load(field!(nf_conn.status: Long)).get() & u64::from(ASSURED) != 0);
 
         // SAFETY: As above.
         check!(unsafe { bpf_ct_change_timeout(connection.0, 0) } == 0);

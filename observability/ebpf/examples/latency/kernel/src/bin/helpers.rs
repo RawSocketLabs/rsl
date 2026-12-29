@@ -17,12 +17,14 @@ use rsl_ebpf::producer::context::{
 use rsl_ebpf::producer::{
     KernelPtr, UserPtr, boot_ns, cgroup_ancestor_id, cgroup_connect4, cgroup_connect6, cgroup_dev,
     cgroup_egress, cgroup_id, cgroup_setsockopt, cgroup_sock_create, cgroup_sysctl, coarse_ns,
-    command, cpu, fentry, fexit, gid, iter, jiffies, kprobe, lsm_cgroup, lwt_xmit, monotonic_ns,
-    perf_event, pid_tgid, random, repeat, signal, signal_thread, sk_msg, sockops, syscall,
-    syscall_enter, tai_ns, task, tc, tcx_egress, tcx_ingress, uid, xdp,
+    command, cpu, fentry, fexit, gid, iter, jiffies, kernel_has, kprobe, lsm_cgroup, lwt_xmit,
+    monotonic_ns, perf_event, pid_tgid, random, repeat, signal, signal_thread, sk_msg, sockops,
+    syscall, syscall_enter, tai_ns, task, tc, tcx_egress, tcx_ingress, uid, xdp,
 };
 use rsl_ebpf::{Text, print, seq_print};
 
+#[path = "../level.rs"]
+mod level;
 #[path = "../notes.rs"]
 mod notes;
 
@@ -31,6 +33,7 @@ mod notes;
 mod checks;
 
 use checks::{Checked, done};
+use level::socket_level;
 use notes::note;
 
 rsl_ebpf::object!(license: "GPL");
@@ -112,11 +115,17 @@ fn compare(ctx: &Context<Syscall>) -> Checked {
 #[syscall_enter(getpid)]
 fn signals() {
     if command().is(c"init") {
-        let checked = if pid_tgid() >> 32 == 1 {
-            signal(10).err().map_or(Err(line!().into()), |_| Ok(()))
+        // SIGUSR1 and SIGUSR2, which have other numbers on MIPS.
+        let (first, second) = if kernel_has!(pt_regs.cp0_epc) {
+            (16, 17)
         } else {
-            signal(10)
-                .and(signal_thread(12))
+            (10, 12)
+        };
+        let checked = if pid_tgid() >> 32 == 1 {
+            signal(first).err().map_or(Err(line!().into()), |_| Ok(()))
+        } else {
+            signal(first)
+                .and(signal_thread(second))
                 .map_err(|_| line!().into())
         };
         done(2, checked);
@@ -672,7 +681,6 @@ fn belongs(ctx: &Context<CgroupEgress>) -> Checked {
     Ok(())
 }
 
-const SOL_SOCKET: i32 = 1;
 const SO_MARK: i32 = 36;
 const IPPROTO_TCP: i32 = 6;
 const TCP_CONGESTION: i32 = 13;
@@ -681,9 +689,9 @@ const TCP_CONGESTION: i32 = 13;
 fn choose(ctx: &Context<CgroupSockAddr>) -> Checked {
     check!(ctx.socket_cookie() != 0 && ctx.network_cookie() != 0);
     good!(ctx.bind((Ipv4Addr::new(127, 0, 0, 9), 0)));
-    good!(ctx.set_socket_option(SOL_SOCKET, SO_MARK, &9i32));
-    check!(good!(ctx.socket_option::<i32>(SOL_SOCKET, SO_MARK)) == 9);
-    check!(ctx.socket_option::<i32>(SOL_SOCKET, 9999).is_err());
+    good!(ctx.set_socket_option(socket_level(), SO_MARK, &9i32));
+    check!(good!(ctx.socket_option::<i32>(socket_level(), SO_MARK)) == 9);
+    check!(ctx.socket_option::<i32>(socket_level(), 9999).is_err());
     check!(ctx.find_tcp((LOCAL, 9), (LOCAL, 5001)).is_some());
     Ok(())
 }

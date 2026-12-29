@@ -180,15 +180,16 @@ fn getsockname6(ctx: Context<CgroupSockAddr>) -> Verdict<CgroupSockAddr> {
     ctx.allow()
 }
 
-const SOL_SOCKET: i32 = 1;
-const SO_KEEPALIVE: i32 = 9;
+/// `SOL_SOCKET` with `SO_KEEPALIVE`, which MIPS numbers in its own way.
+const KEEPALIVE: [(i32, i32); 2] = [(1, 9), (0xffff, 8)];
 const IPPROTO_IP: i32 = 0;
 const IP_TTL: i32 = 2;
 
 /// Claim that keepalive is on.
 #[cgroup_getsockopt]
 fn getsockopt(ctx: Context<CgroupSockOpt>) -> Verdict<CgroupSockOpt> {
-    if ctx.level() == SOL_SOCKET && ctx.option() == SO_KEEPALIVE && ctx.write(0, &1i32) {
+    let asked = (ctx.level(), ctx.option());
+    if (asked == KEEPALIVE[0] || asked == KEEPALIVE[1]) && ctx.write(0, &1i32) {
         note(21, u64::from(ctx.value_len().unsigned_abs()));
         ctx.set_result(0);
     }

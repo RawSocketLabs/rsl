@@ -19,7 +19,7 @@ use super::helpers::{App, member};
 use super::network::{connection, insert, shared, socket_map};
 use super::packets::{cgroups, enable, synthetic};
 use super::structures::wait;
-use super::{Result, netlink};
+use super::{Result, netlink, part};
 
 /// Any port of the loopback interface.
 const LOCAL: (Ipv4Addr, u16) = (Ipv4Addr::LOCALHOST, 0);
@@ -146,12 +146,12 @@ pub(super) fn run_all() -> Result<()> {
     new.noted("instead", 4, 1, 0)?;
     drop(link);
     assert_eq!(run(&old, "first", 0)?.0, PASS);
-    packets(&old, &mut new)?;
-    calls(&mut old, &mut new)?;
-    observers(&mut old, &mut new)?;
-    segment(&old, &mut new)?;
-    unnamed(&old, &mut new)?;
-    from_c(&mut new)
+    part("replace: packets", || packets(&old, &mut new))?;
+    part("replace: calls", || calls(&mut old, &mut new))?;
+    part("replace: observers", || observers(&mut old, &mut new))?;
+    part("replace: segment", || segment(&old, &mut new))?;
+    part("replace: unnamed", || unnamed(&old, &mut new))?;
+    part("replace: from_c", || from_c(&mut new))
 }
 
 /// Replace a whole program and look at the results of Linux's test runs.

@@ -6,7 +6,6 @@ use std::fs;
 use std::io::{self, Write};
 use std::num::NonZeroU32;
 use std::os::fd::{AsRawFd, OwnedFd};
-use std::path::Path;
 use std::time::Duration;
 
 use rsl_ebpf::loader::{Descriptors, DeviceMap, Update, take};
@@ -18,7 +17,7 @@ use super::netlink::modules;
 use super::network::{check, enable_pair};
 use super::packets::request;
 use super::structures::wait;
-use super::{Result, page_size};
+use super::{Result, SMALL, page_size, present};
 
 /// Type of the test's frames.
 const EXPERIMENT: u16 = 0x88b5;
@@ -49,12 +48,15 @@ pub(super) fn run() -> Result<()> {
     if !modules(&drivers, "programs in drivers of network cards")? {
         return Ok(());
     }
+    if SMALL && interface(drivers[0]).is_err() {
+        // The guest gets the cards for modules, and this kernel has none.
+        writeln!(io::stdout(), "not tested without the cards: their drivers")?;
+        return Ok(());
+    }
 
     // Fedora does not build this one for riscv64, and Linux has none for
     // pages of 64 KiB.
-    if cfg!(any(target_arch = "riscv64", target_arch = "powerpc64"))
-        && !Path::new("/sys/module/vmxnet3").try_exists()?
-    {
+    if cfg!(any(target_arch = "riscv64", target_arch = "powerpc64")) && !present("vmxnet3")? {
         writeln!(io::stdout(), "not tested without vmxnet3: its programs")?;
     } else {
         drivers.insert(1, "vmxnet3");

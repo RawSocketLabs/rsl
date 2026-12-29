@@ -11,9 +11,11 @@ use super::{
 };
 use crate::Plain;
 use crate::producer::helpers::{fill, size, status};
+use crate::producer::kernel::has_narrow_addresses;
 use crate::producer::maps::Slot;
+use crate::producer::memory::{KernelPtr, padded_argument};
 use crate::producer::print::words;
-use crate::producer::{loongarch64, powerpc64, raw, riscv64, s390x, x86_64};
+use crate::producer::{arm, loongarch64, mips64, powerpc, powerpc64, raw, riscv64, s390x, x86_64};
 use crate::{kernel_has, kernel_size};
 
 unsafe extern "C" {
@@ -79,9 +81,11 @@ macro_rules! functions {
             /// `Image::bind_for`.
             ///
             /// `None` for an argument that is not in a register, from the
-            /// sixth on s390x, from the seventh on x86-64 and from the ninth
-            /// on arm64, loongarch64, powerpc64 and riscv64, and on any other
-            /// machine.
+            /// fifth on 32-bit ARM, from the sixth on s390x, from the seventh
+            /// on x86-64 and from the ninth on arm64, loongarch64, mips64,
+            /// riscv64 and both kinds of PowerPC, and on any other machine.
+            /// On 32-bit processors a parameter of 64 bits takes two places,
+            /// the first of which has an even position.
             #[inline(always)]
             #[must_use]
             pub fn argument(&self, index: u32) -> Option<u64> {
@@ -97,7 +101,8 @@ macro_rules! functions {
             /// This is right only where the function returns, and means
             /// nothing for one without a result. Cast a narrower result to its
             /// type, as for an argument. `None` on another machine
-            /// than x86-64, arm64, loongarch64, powerpc64, riscv64 or s390x.
+            /// than x86-64, arm64, loongarch64, mips64, riscv64, s390x, 32-bit
+            /// ARM or PowerPC. A 32-bit processor gives the first 32 bits.
             #[inline(always)]
             #[must_use]
             pub fn result(&self) -> Option<u64> {
@@ -198,6 +203,29 @@ macro_rules! on_loongarch64 {
     };
 }
 
+/// Whether the kernel saves the registers of 32-bit ARM.
+macro_rules! on_arm {
+    () => {
+        kernel_has!(pt_regs.uregs)
+    };
+}
+
+/// Whether the kernel saves the registers of 32-bit `PowerPC`. The 64-bit
+/// processors lack this member.
+macro_rules! on_powerpc {
+    () => {
+        kernel_has!(user_pt_regs.mq)
+    };
+}
+
+/// Whether the kernel saves the registers of MIPS64. The 32-bit processors
+/// have the same members with half the size.
+macro_rules! on_mips64 {
+    () => {
+        kernel_has!(pt_regs.cp0_epc) && kernel_size!(pt_regs.cp0_epc) == 8
+    };
+}
+
 /// Read a word at a fixed place in the context. Rust could join such reads
 /// from two branches into one at a computed place, which Linux refuses.
 ///
@@ -216,6 +244,31 @@ unsafe fn word<const SLOT: usize>(context: *const u8) -> u64 {
             value = out(reg) value,
             context = in(reg) context,
             offset = const SLOT * 8,
+            options(nostack, readonly, preserves_flags),
+        );
+        value
+    }
+    #[cfg(not(target_arch = "bpf"))]
+    0
+}
+
+/// Read a word of a 32-bit processor, like [`word`].
+///
+/// # Safety
+///
+/// The context must have an aligned word there.
+#[cfg_attr(not(target_arch = "bpf"), allow(unused_variables))]
+#[inline(always)]
+unsafe fn half<const SLOT: usize>(context: *const u8) -> u64 {
+    // SAFETY: The caller guarantees the word, and this only reads it.
+    #[cfg(target_arch = "bpf")]
+    unsafe {
+        let value: u64;
+        asm!(
+            "{value} = *(u32 *)({context} + {offset})",
+            value = out(reg) value,
+            context = in(reg) context,
+            offset = const SLOT * 4,
             options(nostack, readonly, preserves_flags),
         );
         value
@@ -300,6 +353,40 @@ fn argument(context: *const u8, index: u32) -> Option<u64> {
                 7 => Some(word::<11>(context)),
                 _ => None,
             }
+        } else if on_mips64!() {
+            // A0 to A7 are the registers with the numbers 4 to 11.
+            match index {
+                0 => Some(word::<4>(context)),
+                1 => Some(word::<5>(context)),
+                2 => Some(word::<6>(context)),
+                3 => Some(word::<7>(context)),
+                4 => Some(word::<8>(context)),
+                5 => Some(word::<9>(context)),
+                6 => Some(word::<10>(context)),
+                7 => Some(word::<11>(context)),
+                _ => None,
+            }
+        } else if on_arm!() {
+            match index {
+                0 => Some(half::<0>(context)),
+                1 => Some(half::<1>(context)),
+                2 => Some(half::<2>(context)),
+                3 => Some(half::<3>(context)),
+                _ => None,
+            }
+        } else if on_powerpc!() {
+            // R3 to R10.
+            match index {
+                0 => Some(half::<3>(context)),
+                1 => Some(half::<4>(context)),
+                2 => Some(half::<5>(context)),
+                3 => Some(half::<6>(context)),
+                4 => Some(half::<7>(context)),
+                5 => Some(half::<8>(context)),
+                6 => Some(half::<9>(context)),
+                7 => Some(half::<10>(context)),
+                _ => None,
+            }
         } else {
             None
         }
@@ -323,6 +410,12 @@ fn result(context: *const u8) -> Option<u64> {
             Some(word::<{ powerpc64::Register::R3 as usize }>(context))
         } else if on_loongarch64!() {
             Some(word::<{ loongarch64::Register::A0 as usize }>(context))
+        } else if on_mips64!() {
+            Some(word::<{ mips64::Register::V0 as usize }>(context))
+        } else if on_arm!() {
+            Some(half::<{ arm::Register::R0 as usize }>(context))
+        } else if on_powerpc!() {
+            Some(half::<{ powerpc::Register::R3 as usize }>(context))
         } else {
             None
         }
@@ -357,11 +450,13 @@ impl Context<'_, PerfEvent> {
     ///
     /// The kernel's type information tells the program where to read, so bind
     /// the object with `Image::bind_for`. `None` on another machine than
-    /// x86-64, arm64, loongarch64, powerpc64, riscv64 or s390x.
+    /// x86-64, arm64, loongarch64, mips64, riscv64, s390x, 32-bit ARM or
+    /// `PowerPC`, and on Octeon processors.
     #[inline(always)]
     #[must_use]
     pub fn sample_period(&self) -> Option<u64> {
-        // SAFETY: The period follows the registers, 19 to 45 words of them.
+        // SAFETY: The period follows the registers. Those take 9 to 45 words of 64
+        // bits, and on Octeon processors, with `mpl`, some more.
         unsafe {
             if on_x86_64!() {
                 Some(word::<21>(self.as_ptr()))
@@ -375,6 +470,12 @@ impl Context<'_, PerfEvent> {
                 Some(word::<44>(self.as_ptr()))
             } else if on_loongarch64!() {
                 Some(word::<45>(self.as_ptr()))
+            } else if on_mips64!() && !kernel_has!(pt_regs.mpl) {
+                Some(word::<38>(self.as_ptr()))
+            } else if on_arm!() {
+                Some(word::<9>(self.as_ptr()))
+            } else if on_powerpc!() {
+                Some(word::<22>(self.as_ptr()))
             } else {
                 None
             }
@@ -403,14 +504,20 @@ impl Context<'_, PerfEvent> {
 
 impl Context<'_, Iterator> {
     /// The file that a reader of the iterator sees.
-    #[allow(clippy::cast_ptr_alignment)]
+    #[allow(clippy::cast_ptr_alignment, clippy::cast_possible_truncation)]
     #[inline(always)]
     fn file(&self) -> *mut c_void {
         // SAFETY: The context starts with the address of a live
-        // struct bpf_iter_meta, which starts with the address of the file.
+        // struct bpf_iter_meta, which starts with the address of the file. On
+        // a 32-bit processor that address has half the bytes.
         unsafe {
-            let meta = self.as_ptr().cast::<*const *mut c_void>().read_volatile();
-            meta.read_volatile()
+            let meta: KernelPtr<*mut c_void> = padded_argument(self.as_ptr().cast(), 0);
+            let meta = meta.address() as usize as *const *mut c_void;
+            if has_narrow_addresses() {
+                meta.cast::<u32>().read_volatile() as usize as *mut c_void
+            } else {
+                meta.read_volatile()
+            }
         }
     }
 

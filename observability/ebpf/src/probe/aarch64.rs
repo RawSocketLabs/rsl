@@ -1,6 +1,7 @@
 //! Validate the SDT expressions at every site before loading a
 //! register-specific arm64 handler. No address is dereferenced here.
 
+use super::operand::end;
 use super::{Error, UsdtSite};
 use crate::producer::aarch64::Register;
 
@@ -43,26 +44,10 @@ impl UsdtSite<'_> {
     }
 }
 
-/// Length of the first argument. An address can have spaces in its brackets.
-fn end(text: &str) -> usize {
-    let mut inside = false;
-    text.find(|c: char| {
-        inside = (inside || c == '[') && c != ']';
-        c.is_ascii_whitespace() && !inside
-    })
-    .unwrap_or(text.len())
-}
-
 fn argument(text: &str) -> Option<Argument> {
     Argument::parse(text, |operand, width| {
-        if let Some(address) = operand.strip_prefix('[') {
-            let address = address.strip_suffix(']')?;
-            let (base, offset) = address.split_once(',').unwrap_or((address, "0"));
-            let offset = offset.trim_ascii();
-            Some(Source::Memory {
-                base: register(base.trim_ascii(), 8)?,
-                displacement: offset.strip_prefix('#').unwrap_or(offset).parse().ok()?,
-            })
+        if operand.starts_with('[') {
+            Source::brackets(operand, register)
         } else if operand.starts_with(|c: char| c.is_ascii_alphabetic()) {
             register(operand, width).map(Source::Register)
         } else {

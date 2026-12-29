@@ -13,10 +13,10 @@ use rsl_ebpf::loader::{Array, Descriptors, HashMap, MapData, Object, Update, tak
 use rsl_ebpf::program::Hook;
 use rsl_ebpf::{Plain, ResilientLock, SpinLock, TaskWork, Timer, Work};
 
-use super::Result;
 use super::functions::Notes;
 use super::helpers::App;
 use super::packets::{cgroups, synthetic};
+use super::{Result, part};
 
 const TEST: &str = "bpf_fentry_test1";
 
@@ -99,11 +99,11 @@ pub(super) fn run() -> Result<()> {
     let image = Image::parse(&bytes)?;
     cgroups()?;
     let mut app = App::load("timers", &image.bind_for(&Globals::default(), &btf)?)?;
-    delays(&mut app)?;
-    queues(&mut app, &btf)?;
-    locks(&mut app, &btf)?;
-    inner(&mut app)?;
-    pins(&image, &btf)?;
+    part("timers: delays", || delays(&mut app))?;
+    part("timers: queues", || queues(&mut app, &btf))?;
+    part("timers: locks", || locks(&mut app, &btf))?;
+    part("timers: inner", || inner(&mut app))?;
+    part("timers: pins", || pins(&image, &btf))?;
     leave(app)
 }
 

@@ -19,13 +19,13 @@ use rsl_ebpf::image::Image;
 use rsl_ebpf::loader::{PerfArray, take};
 use rsl_ebpf::program::{Counter, Hook, Route, Sampling};
 
-use super::Result;
 use super::helpers::App;
 use super::mount;
 use super::netlink::{self, inject, listed};
 use super::network::{NEW, attribute, check, routing};
 use super::packets::{cgroups, enable, synthetic};
 use super::structures::{connect, window};
+use super::{Result, group_id, part};
 
 /// The kernel's function for `sethostname(2)`.
 const SET_NAME: &str = system_call!("sethostname");
@@ -59,23 +59,25 @@ pub(super) fn run() -> Result<()> {
         .id();
     let mut globals = Globals::default();
     globals.set("LIST", list)?;
-    globals.set("ROOT", fs::metadata("/sys/fs/cgroup")?.ino())?;
+    globals.set("ROOT", group_id(&File::open("/sys/fs/cgroup")?)?)?;
     let measured = measures()?;
     globals.set("MEASURED", u32::from(measured))?;
     let bytes = fs::read("/raw.o")?;
     let plan = Image::parse(&bytes)?.bind_for(&globals, &btf)?;
     let mut app = App::load("raw", &plan)?;
-    system(&mut app, list)?;
-    tracing(&mut app, &btf)?;
-    refuse(&mut app)?;
-    events(&mut app, App::load("raw", &plan)?, &btf)?;
-    sockets(&mut app, &btf)?;
-    frames(&mut app)?;
-    classes(&mut app, loopback)?;
-    groups(&mut app, &btf)?;
-    execute(&mut app, &btf, measured)?;
-    acknowledge(&mut app, &btf)?;
-    routes(&mut app)
+    part("raw: system", || system(&mut app, list))?;
+    part("raw: tracing", || tracing(&mut app, &btf))?;
+    part("raw: refuse", || refuse(&mut app))?;
+    part("raw: events", || {
+        events(&mut app, App::load("raw", &plan)?, &btf)
+    })?;
+    part("raw: sockets", || sockets(&mut app, &btf))?;
+    part("raw: frames", || frames(&mut app))?;
+    part("raw: classes", || classes(&mut app, loopback))?;
+    part("raw: groups", || groups(&mut app, &btf))?;
+    part("raw: execute", || execute(&mut app, &btf, measured))?;
+    part("raw: acknowledge", || acknowledge(&mut app, &btf))?;
+    part("raw: routes", || routes(&mut app))
 }
 
 /// Programs that run as part of a system call.

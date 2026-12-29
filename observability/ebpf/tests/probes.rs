@@ -181,6 +181,43 @@ fn powerpc(mut bytes: Vec<u8>, abi: u8, address: u64, other: u8) -> Vec<u8> {
     bytes
 }
 
+/// Linux sets a probe of 32 bits, which would spoil two short instructions.
+#[test]
+fn functions_with_short_instructions_are_refused() {
+    let arm = |address: u64| {
+        let mut file = executable(Little, false, &[], &[address]);
+        file[18..20].copy_from_slice(&elf::EM_ARM.to_le_bytes());
+        file
+    };
+    let file = arm(0x2004);
+    let direct = Executable::parse(&file).unwrap().function("work").unwrap();
+    assert_eq!(direct, TEXT + 4);
+    let file = arm(0x2005);
+    let refused = Executable::parse(&file).unwrap().function("work");
+    assert!(matches!(refused, Err(Error::Compact(name)) if name == "work"));
+
+    // A USDT site has no such bit, but the symbol before it can tell.
+    for (label, refused) in [(b"$t.0", true), (b"$a.0", false), (b"work", false)] {
+        let notes = note(Little, 0x1004, 0, LABEL, false);
+        let mut file = executable(Little, false, &notes, &[0x2004]);
+        file[18..20].copy_from_slice(&elf::EM_ARM.to_le_bytes());
+        let at = file.windows(4).position(|part| part == b"work").unwrap();
+        file[at..at + 4].copy_from_slice(label);
+        let sites = Executable::parse(&file).unwrap().usdt();
+        assert_eq!(matches!(sites, Err(Error::Compact(_))), refused);
+        assert_eq!(sites.is_ok(), !refused);
+    }
+
+    // An ordinary function, one for shared objects, microMIPS and MIPS16.
+    let bytes = executable(Little, true, &[], &[0x2004, 0x2004]);
+    for (other, probed) in [(0, true), (0x20, true), (0x80, false), (0xf0, false)] {
+        let mut file = powerpc(bytes.clone(), 2, 0x2004, other);
+        file[18..20].copy_from_slice(&elf::EM_MIPS.to_le_bytes());
+        let elf = Executable::parse(&file).unwrap();
+        assert_eq!(elf.function("work").is_ok(), probed, "{other:#x}");
+    }
+}
+
 #[test]
 fn powerpc_functions_are_probed_where_all_callers_pass() {
     let bytes = executable(Little, true, &[], &[0x2004, 0x2004]);

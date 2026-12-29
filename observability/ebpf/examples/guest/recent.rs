@@ -8,19 +8,22 @@ use std::time::{Duration, Instant};
 
 use rsl_ebpf::loader::{Recent, pinned_map};
 
-use super::Result;
 use super::helpers::App;
 use super::timers::{call, load};
+use super::{Result, part};
 
 const PIN: &str = "/sys/fs/bpf/history";
 
 /// Runs of the program that writes while the host reads.
-const RUNS: u64 = 2000;
+const RUNS: u64 = 20_000;
+
+/// Records that each of them writes.
+const RECORDS: u64 = 50;
 
 pub(super) fn run() -> Result<()> {
     let mut app = App::open("recent")?;
-    late(&mut app)?;
-    busy(&mut app)
+    part("recent: late", || late(&mut app))?;
+    part("recent: busy", || busy(&mut app))
 }
 
 fn late(app: &mut App) -> Result<()> {
@@ -29,13 +32,18 @@ fn late(app: &mut App) -> Result<()> {
     let mut first: Recent<u64> = app.object.recent("HISTORY")?;
     first.map().pin(PIN)?;
     assert!(!first.wait(Duration::ZERO)?);
-    call(app, "fill", 0)?;
+    let capacity = u64::from(first.map().spec().layout.max_entries);
+    let (sent, kept) = (capacity / 4, capacity / 16 - 2);
+    load(app, "fill")?;
+    for _ in 0..sent / 64 {
+        app.program("fill")?.run(&mut [])?;
+    }
+    app.passed("fill", 0, sent / 64)?;
+    call(app, "full", 3)?;
 
     // The program also gave a place back unused, which took one more event.
     let mut second = Recent::<u64>::try_from(pinned_map(PIN)?)?;
     assert!(first.wait(Duration::ZERO)?);
-    let capacity = u64::from(first.map().spec().layout.max_entries);
-    let (sent, kept) = (capacity / 4, capacity / 16 - 2);
     for reader in [&mut first, &mut second] {
         for number in sent - kept..sent {
             assert_eq!(reader.read()?, Some(number));
@@ -107,17 +115,17 @@ fn busy(app: &mut App) -> Result<()> {
             }
         }
         writer.join().map_err(|_| "the writer failed")??;
-        assert_eq!(next, RUNS * 500);
+        assert_eq!(next, RUNS * RECORDS);
         Ok((records, bytes))
     })?;
     app.passed("pour", 2, RUNS)?;
 
     // Sixteen records have 16 headers and 1 + 2 + … + 16 words.
-    assert_eq!(bytes + mixed.missed(), RUNS * 500 / 16 * (16 + 136) * 8);
+    assert_eq!(bytes + mixed.missed(), RUNS * RECORDS / 16 * (16 + 136) * 8);
     writeln!(
         io::stdout(),
         "read {records} of {} records during writes",
-        RUNS * 500
+        RUNS * RECORDS
     )?;
     Ok(())
 }

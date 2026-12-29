@@ -8,10 +8,10 @@ use std::process::{Command, Stdio};
 
 use rsl_ebpf::btf::Btf;
 use rsl_ebpf::image::Image;
-use rsl_ebpf::loader::Events;
+use rsl_ebpf::loader::{Events, Object};
 use rsl_ebpf::program::Hook;
 
-use super::{Result, contracts};
+use super::{Result, contracts, part};
 use event::Seen;
 
 mod event;
@@ -26,7 +26,7 @@ pub(super) fn run() -> Result<()> {
     writeln!(out, "comparing the list of system calls with tracefs")?;
     table()?;
     writeln!(out, "reading event arguments and the memory behind them")?;
-    arguments()?;
+    part("arguments: values", arguments)?;
     writeln!(out, "watching a program start with execsnoop")?;
     execsnoop()
 }
@@ -40,6 +40,13 @@ fn traced(event: &str) -> Result<Option<Vec<String>>> {
         format => format?,
     };
     let mut names = Vec::new();
+
+    // Each argument is as wide as an address, and starts after a number of 32 bits.
+    let (first, size) = if cfg!(target_pointer_width = "32") {
+        (12, 4)
+    } else {
+        (16, 8)
+    };
     for line in format.lines() {
         // Newer kernels append copies of strings after the arguments.
         let Some((declaration, layout)) = line
@@ -53,7 +60,7 @@ fn traced(event: &str) -> Result<Option<Vec<String>>> {
         if common || layout.contains("size:1;") || name.starts_with("common_") {
             continue;
         }
-        let slot = format!("\toffset:{};\tsize:8;", 16 + 8 * names.len());
+        let slot = format!("\toffset:{};\tsize:{size};", first + size * names.len());
         if !layout.starts_with(&slot) {
             return Err(format!("{event}: {name} is not in slot {}", names.len()).into());
         }
@@ -133,10 +140,7 @@ fn arguments() -> Result<()> {
     let link = syscall("sys_enter_openat").install(&mut app, "open")?;
     open(relative.as_ptr());
     let text = String::from("relative/path");
-    assert_eq!(
-        one(&mut events)?,
-        (0, [-7, creat, 0o1_640, 0], text.clone())
-    );
+    assert_eq!(one(&mut events)?, (0, [-7, creat, 0o1_640, 0], text));
 
     // An address that cannot be read is an error and not a fault.
     open(std::ptr::without_provenance(1));
@@ -157,14 +161,17 @@ fn arguments() -> Result<()> {
     assert_eq!(one(&mut events)?, (1, [error, 0, 0, 0], String::new()));
     drop(link);
 
-    let link = syscall("sys_enter_nanosleep").install(&mut app, "sleep")?;
-    let time = [0i64, 1_234];
+    // With 32 bits, this call has another name and another structure.
+    if cfg!(target_pointer_width = "64") {
+        let link = syscall("sys_enter_nanosleep").install(&mut app, "sleep")?;
+        let time = [0i64, 1_234];
 
-    // SAFETY: The request is a live timespec and no remainder is wanted.
-    let status = unsafe { libc::syscall(libc::SYS_nanosleep, time.as_ptr(), 0) };
-    assert_eq!(status, 0);
-    assert_eq!(one(&mut events)?, (2, [0, 1_234, 0, 0], String::new()));
-    drop(link);
+        // SAFETY: The request is a live timespec and no remainder is wanted.
+        let status = unsafe { libc::syscall(libc::SYS_nanosleep, time.as_ptr(), 0) };
+        assert_eq!(status, 0);
+        assert_eq!(one(&mut events)?, (2, [0, 1_234, 0, 0], String::new()));
+        drop(link);
+    }
 
     let link = syscall("sys_enter_execve").install(&mut app, "exec")?;
     exec(c"/missing/program", c"zeroth");
@@ -177,18 +184,28 @@ fn arguments() -> Result<()> {
     drop(link);
     rename(c"init")?;
 
-    let link = Hook::Function("do_sys_openat2", &btf).install(&mut app, "inner")?;
+    part("arguments: functions", || {
+        functions(&mut app, &btf, &mut events)
+    })
+}
+
+/// The arguments and the result of a function of the kernel.
+fn functions(app: &mut Object, btf: &Btf<'_>, events: &mut Events<Seen>) -> Result<()> {
+    let relative = c"relative/path";
+    let creat = i64::from(libc::O_CREAT);
+    let error = i64::from(-libc::EBADF);
+    let link = Hook::Function("do_sys_openat2", btf).install(app, "inner")?;
     open(relative.as_ptr());
-    let (program, [dfd, flags, mode, resolve], name) = one(&mut events)?;
-    assert_eq!((program, dfd, name), (5, -7, text));
+    let (program, [dfd, flags, mode, resolve], name) = one(events)?;
+    assert_eq!((program, dfd, &*name), (5, -7, "relative/path"));
 
     // Linux adds O_LARGEFILE on the way in.
     assert_eq!((flags & creat, mode, resolve), (creat, 0o1_640, 0));
     drop(link);
 
-    let link = Hook::Function("do_sys_openat2", &btf).install(&mut app, "left")?;
+    let link = Hook::Function("do_sys_openat2", btf).install(app, "left")?;
     open(relative.as_ptr());
-    assert_eq!(one(&mut events)?, (6, [-7, error, 0, 0], String::new()));
+    assert_eq!(one(events)?, (6, [-7, error, 0, 0], String::new()));
     drop(link);
     open(relative.as_ptr());
     assert!(events.read()?.is_none());
@@ -219,6 +236,7 @@ fn rename(name: &CStr) -> Result<()> {
 
 /// Run the example as a user would and compare its one line of output.
 fn execsnoop() -> Result<()> {
+    rename(c"init")?;
     let mut observer = Command::new("/execsnoop")
         .args(["/execsnoop.o", "1"])
         .stdout(Stdio::piped())

@@ -14,6 +14,20 @@ use crate::structure;
 use crate::syscalls::Call;
 use crate::target::{Resolved, Target};
 
+/// How the kernel stores the arguments of a family.
+#[derive(Clone, Copy)]
+enum Layout {
+    /// 64 bits for each on every processor.
+    Wide,
+
+    /// Room for 64 bits for each, of which a narrower one uses the first.
+    Padded,
+
+    /// As many bits for each as an address has. With 32 bits, the first one
+    /// is this many bytes into the context.
+    Long(usize),
+}
+
 /// Where an entry's parameters after the `Context` come from.
 #[derive(Clone, Copy)]
 enum Arguments {
@@ -24,6 +38,9 @@ enum Arguments {
 
         /// Most arguments that any event of the family can have.
         most: usize,
+
+        /// What a slot has.
+        layout: Layout,
     },
 
     /// None, because of this.
@@ -99,7 +116,37 @@ impl Family {
     /// Parameters read the context's 64-bit slots, starting with `first`.
     pub(crate) const fn slots(self, first: usize, most: usize) -> Self {
         Self {
-            arguments: Arguments::Slots { first, most },
+            arguments: Arguments::Slots {
+                first,
+                most,
+                layout: Layout::Wide,
+            },
+            ..self
+        }
+    }
+
+    /// Like [`slots`](Self::slots), but a narrow argument has the first bytes
+    /// of its slot, on big-endian processors too.
+    pub(crate) const fn padded_slots(self, first: usize, most: usize) -> Self {
+        Self {
+            arguments: Arguments::Slots {
+                first,
+                most,
+                layout: Layout::Padded,
+            },
+            ..self
+        }
+    }
+
+    /// Like [`slots`](Self::slots), but a 32-bit kernel has 32-bit slots,
+    /// which start `narrow` bytes into the context.
+    pub(crate) const fn long_slots(self, first: usize, most: usize, narrow: usize) -> Self {
+        Self {
+            arguments: Arguments::Slots {
+                first,
+                most,
+                layout: Layout::Long(narrow),
+            },
             ..self
         }
     }
@@ -429,9 +476,9 @@ pub(crate) fn expand(family: &Family, arguments: Tokens, item: Tokens) -> syn::R
             },
         }
     });
-    let first = match family.arguments {
-        Arguments::Slots { first, .. } => first,
-        Arguments::Unavailable(_) => 0,
+    let (first, layout) = match family.arguments {
+        Arguments::Slots { first, layout, .. } => (first, layout),
+        Arguments::Unavailable(_) => (0, Layout::Wide),
     };
     let arguments = arguments.iter().enumerate().map(|(index, argument)| {
         let slot = first + index;
@@ -439,9 +486,17 @@ pub(crate) fn expand(family: &Family, arguments: Tokens, item: Tokens) -> syn::R
         // Point an error about the type at the parameter. The names and
         // lints stay those of generated code.
         let span = Span::call_site().located_at(argument.ty.span());
+        let read = match layout {
+            Layout::Wide => quote_spanned!(span=> argument(__rsl_context, #slot)),
+            Layout::Padded => quote_spanned!(span=> padded_argument(__rsl_context, #slot)),
+            Layout::Long(narrow) => {
+                let narrow = narrow + 4 * index;
+                quote_spanned!(span=> long_argument(__rsl_context, #slot, #narrow))
+            }
+        };
         quote_spanned! {span=>
-            // SAFETY: The context is live and this family has slots.
-            unsafe { rsl_ebpf::producer::argument(__rsl_context, #slot) },
+            // SAFETY: The context is live and this family has such slots.
+            unsafe { rsl_ebpf::producer::#read },
         }
     });
 
@@ -725,8 +780,14 @@ mod tests {
             fn a(filename: UserPtr<u8>, _: u64) {}
         );
         let code = source(&find("syscall_enter"), quote!(execve), item).unwrap();
-        assert!(code.contains("argument(__rsl_context,2usize)"), "{code}");
-        assert!(code.contains("argument(__rsl_context,3usize)"), "{code}");
+        assert!(
+            code.contains("long_argument(__rsl_context,2usize,12usize)"),
+            "{code}"
+        );
+        assert!(
+            code.contains("long_argument(__rsl_context,3usize,16usize)"),
+            "{code}"
+        );
         assert!(!code.contains("from_raw"), "{code}");
         let item = quote!(
             fn a(ctx: context::Context<FEntry>, sock: u64) {}
@@ -734,6 +795,48 @@ mod tests {
         let code = source(&find("fentry"), quote!(tcp_sendmsg), item).unwrap();
         assert!(code.contains("from_raw"), "{code}");
         assert!(code.contains("argument(__rsl_context,0usize)"), "{code}");
+    }
+
+    #[test]
+    fn each_family_reads_arguments_where_linux_stores_them() {
+        let item = || {
+            quote!(
+                fn a(first: u32, second: u64) {}
+            )
+        };
+        for (family, target, expected) in [
+            (
+                "iter",
+                quote!(task),
+                [
+                    "producer::padded_argument(__rsl_context,1usize)",
+                    "producer::padded_argument(__rsl_context,2usize)",
+                ],
+            ),
+            (
+                "fentry",
+                quote!(tcp_sendmsg),
+                [
+                    "producer::argument(__rsl_context,0usize)",
+                    "producer::argument(__rsl_context,1usize)",
+                ],
+            ),
+        ] {
+            let code = source(&find(family), target, item()).unwrap();
+            for read in expected {
+                assert!(code.contains(read), "{read}: {code}");
+            }
+        }
+
+        // The state and the packet follow each other without a header.
+        let packet = quote!(
+            fn a(state: u64, packet: u64) -> Verdict<Netfilter> {}
+        );
+        let code = source(&find("netfilter"), Tokens::new(), packet).unwrap();
+        for read in ["0usize,0usize", "1usize,4usize"] {
+            let read = format!("long_argument(__rsl_context,{read})");
+            assert!(code.contains(&read), "{read}: {code}");
+        }
     }
 
     #[test]

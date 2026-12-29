@@ -113,10 +113,19 @@ impl Distribution {
             keys.len(),
             self.errors
         )?;
+
+        // Without frame pointers, Linux for 32-bit ARM finds only the first
+        // function. On s390x it follows the back chain, which Rust does not
+        // write. It reads no stacks of MIPS programs at all.
+        let least = if cfg!(any(target_arch = "arm", target_arch = "s390x")) {
+            1
+        } else {
+            2
+        };
         if total == 0
             || ips + build_ids + failed != total
             || (negative && failed != total)
-            || (!negative && (hot == 0 || hot_units == 0 || depth < 2))
+            || (!negative && (hot == 0 || hot_units == 0 || depth < least))
         {
             return Err("sample accounting or hot function attribution failed".into());
         }
@@ -194,8 +203,9 @@ fn profile(
         record.consume();
     }
     reader.publish();
-    plain.report(&addresses, symbols, sent, skip != 0)?;
-    identified.report(&builds, symbols, sent, skip != 0)
+    let negative = skip != 0 || cfg!(target_arch = "mips64");
+    plain.report(&addresses, symbols, sent, negative)?;
+    identified.report(&builds, symbols, sent, negative)
 }
 
 fn cases(path: &str, settings: &[(Sampling, u8)]) -> Result<()> {
@@ -213,6 +223,9 @@ fn cases(path: &str, settings: &[(Sampling, u8)]) -> Result<()> {
 }
 
 pub(super) fn run() -> Result<()> {
+    if cfg!(target_arch = "mips64") {
+        writeln!(io::stdout(), "not tested on this processor: user stacks")?;
+    }
     let periodic = Sampling::period(Counter::TaskClock, 1_000_000)?;
     let adaptive = Sampling::frequency(Counter::CpuClock, 199)?;
     cases(

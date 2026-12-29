@@ -10,8 +10,8 @@
 use rsl_ebpf::producer::context::{Context, Iterator, TcxIngress, Verdict};
 use rsl_ebpf::producer::maps::Slot;
 use rsl_ebpf::producer::{
-    Global, HashMap, KernelPtr, PerCpuHashMap, SocketMap, SocketStorage, field, global, iter, map,
-    tcx_ingress,
+    Global, HashMap, KernelPtr, Long, PerCpuHashMap, SocketMap, SocketStorage, field, global, iter,
+    map, tcx_ingress,
 };
 
 #[path = "../notes.rs"]
@@ -141,15 +141,15 @@ fn groups(ctx: Context<Iterator>, group: Object) {
 #[iter(task_vma)]
 fn areas(ctx: Context<Iterator>, _task: Object, area: Object) {
     if area.address() != 0 {
-        let start = area.load(field!(vm_area_struct.vm_start: u64));
-        let _ = ctx.write(&[start, area.load(field!(vm_area_struct.vm_end: u64))]);
+        let start = area.load(field!(vm_area_struct.vm_start: Long)).get();
+        let _ = ctx.write(&[start, area.load(field!(vm_area_struct.vm_end: Long)).get()]);
     }
 }
 
 #[iter(dmabuf)]
 fn buffers(ctx: Context<Iterator>, buffer: Object) {
     if buffer.address() != 0 {
-        let _ = ctx.write(&buffer.load(field!(dma_buf.size: u64)));
+        let _ = ctx.write(&buffer.load(field!(dma_buf.size: Long)).get());
     }
 }
 
@@ -174,7 +174,7 @@ fn caches(ctx: Context<Iterator>, cache: Object) {
 #[iter(ksym)]
 fn symbols(ctx: Context<Iterator>, symbol: Object) {
     if symbol.address() != 0 {
-        let _ = ctx.write(&symbol.load(field!(kallsym_iter.value: u64)));
+        let _ = ctx.write(&symbol.load(field!(kallsym_iter.value: Long)).get());
     }
 }
 

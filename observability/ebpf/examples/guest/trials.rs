@@ -4,6 +4,7 @@
 use std::fs;
 use std::io::{self, ErrorKind, Write};
 use std::net::{Ipv4Addr, TcpListener, UdpSocket};
+use std::thread::available_parallelism;
 use std::time::Duration;
 
 use rsl_ebpf::loader::{Descriptors, Update, take};
@@ -12,19 +13,19 @@ use rsl_ebpf::program::{ProgramError, TestRun};
 use super::helpers::App;
 use super::packets::{enable, synthetic};
 use super::timers::load;
-use super::{Result, page_size};
+use super::{Result, page_size, part};
 
 pub(super) fn run() -> Result<()> {
     enable(c"lo")?;
     let mut app = App::open("trials")?;
     for name in ["arrive", "colour", "spoil", "place", "find"] {
-        load(&mut app, name)?;
+        part("trials: load", || load(&mut app, name))?;
     }
-    frames(&app)?;
-    buffers(&app)?;
-    places(&app)?;
-    lookups(&mut app)?;
-    live(&app)
+    part("trials: frames", || frames(&app))?;
+    part("trials: buffers", || buffers(&app))?;
+    part("trials: places", || places(&app))?;
+    part("trials: lookups", || lookups(&mut app))?;
+    part("trials: live", || live(&app))
 }
 
 /// The number of the Linux error that a run ends with.
@@ -86,7 +87,8 @@ fn buffers(app: &App) -> Result<()> {
 fn places(app: &App) -> Result<()> {
     let program = app.program("place")?;
     let mut arguments = [5u64, 6].map(u64::to_ne_bytes).concat();
-    for (count, cpu) in (1..).zip([0, 1, 0, 1]) {
+    let last = u32::from(available_parallelism()?.get() > 1);
+    for (count, cpu) in (1..).zip([0, last, 0, last]) {
         let test = program.test().context(&mut arguments).cpu(cpu);
         test.run(&mut [])?;
         app.noted("place", 3, count, (u64::from(cpu) << 32) + 11)?;

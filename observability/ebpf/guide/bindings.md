@@ -194,7 +194,7 @@ fn opened(result: i64) { … }
 | Attribute | Parameters |
 |---|---|
 | `syscall_enter` | The arguments of the call |
-| `syscall_exit` | The result, a negative error number on failure. On powerpc64 pass it through `powerpc64::syscall_result` |
+| `syscall_exit` | The result, a negative error number on failure. On powerpc64 and mips64 pass it through `syscall_result` |
 | `raw_tp`, `tp_btf` | The arguments of the event |
 | `fentry` | The arguments of the function |
 | `fexit`, `fsession` | All arguments of the function and then its result |
@@ -242,8 +242,9 @@ Probes, packets, sockets, samples and ordinary tracepoints have only this parame
 
 A probe at the start of a C function reads its arguments with `ctx.argument(0)`,
 and one at the return reads `ctx.result()`. Both work on x86-64, arm64, riscv64,
-s390x, ppc64le and LoongArch. One object serves them all except s390x, which
-needs one of its own for its byte order. Bind it with `Image::bind_for`. They give `None` on another machine.
+s390x, PowerPC, LoongArch, 32-bit ARM and MIPS64. One object serves all
+processors with the same byte order. s390x and 32-bit PowerPC need the
+big-endian one. Bind it with `Image::bind_for`. They give `None` on another machine.
 Cast a value to the type in the C declaration, as in `value as i32`.
 To follow an address from a probe's register, use `UserPtr::from_address` or
 `KernelPtr::from_address`.

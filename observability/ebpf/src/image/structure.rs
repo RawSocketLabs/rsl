@@ -6,6 +6,7 @@ use std::collections::BTreeMap;
 use btf::{Aggregate, Btf, Member};
 
 use super::Error;
+use super::kernel::address_size;
 use crate::structure::{FUNCTION, INTEGER, TEXT};
 
 /// Largest value that Linux could want. The largest known one is below 1 KiB.
@@ -62,6 +63,22 @@ pub(crate) struct Layout<'a> {
 
     /// The programs.
     pub callbacks: Vec<Callback<'a>>,
+
+    /// Size of an address, and so of a member for a program.
+    address: usize,
+}
+
+impl Layout<'_> {
+    /// Name the program for a callback by its descriptor.
+    #[cfg_attr(not(any(feature = "loader", test)), expect(dead_code))]
+    pub(crate) fn fill(&mut self, offset: usize, descriptor: u32) {
+        let place = &mut self.bytes[offset..offset + self.address];
+        if self.address == 4 {
+            place.copy_from_slice(&descriptor.to_ne_bytes());
+        } else {
+            place.copy_from_slice(&u64::from(descriptor).to_ne_bytes());
+        }
+    }
 }
 
 /// Unread rest of a record.
@@ -155,6 +172,7 @@ impl Structure {
             value: value.id(),
             bytes: vec![0; value.size_bytes() as usize],
             callbacks: Vec::new(),
+            address: address_size(target) as usize,
         };
         for (name, value) in &self.members {
             let (index, member) = find(structure, name)?
@@ -207,8 +225,9 @@ impl Structure {
                 .copy_from_slice(&bytes);
         }
 
-        // The loader writes eight bytes for each program.
-        let inside = |callback: &Callback<'_>| callback.offset + 8 <= layout.bytes.len();
+        // The loader writes that many bytes for each program.
+        let inside =
+            |callback: &Callback<'_>| callback.offset + layout.address <= layout.bytes.len();
         if !layout.callbacks.iter().all(inside) {
             return Err(Error::Invalid("kernel value of callbacks"));
         }
@@ -255,6 +274,8 @@ fn integer(number: i128, size: u32) -> Option<Vec<u8>> {
 
 #[cfg(test)]
 mod tests {
+    use btf::PointerSize;
+
     use super::*;
 
     fn number(value: i128) -> Value {
@@ -359,8 +380,29 @@ mod tests {
             value: 8,
             bytes: value,
             callbacks: vec![start],
+            address: 8,
         };
         assert_eq!(layout, expected);
+    }
+
+    #[test]
+    fn a_callback_is_as_wide_as_an_address_of_the_kernel() {
+        let declared = structure([("run", Value::Function("start".into()))]);
+        let bytes = kernel();
+        for (width, size) in [(PointerSize::Bits32, 4), (PointerSize::Bits64, 8)] {
+            let kernel = Btf::parse(&bytes).unwrap().with_pointer_size(width);
+            let mut layout = declared.layout(&kernel).unwrap();
+            layout.bytes.fill(0xff);
+            layout.fill(72, 9);
+            let written = if size == 4 {
+                9u32.to_ne_bytes().to_vec()
+            } else {
+                9u64.to_ne_bytes().to_vec()
+            };
+            assert_eq!(layout.bytes[72..72 + size], written);
+            let rest = [&layout.bytes[..72], &layout.bytes[72 + size..]].concat();
+            assert!(rest.iter().all(|&byte| byte == 0xff), "{size}");
+        }
     }
 
     #[test]

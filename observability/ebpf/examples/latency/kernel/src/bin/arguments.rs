@@ -11,7 +11,7 @@ use rsl_ebpf::Text;
 use rsl_ebpf::producer::context::{Context, FEntry};
 use rsl_ebpf::producer::{KernelPtr, Ring, ThreadFilter, UserPtr};
 use rsl_ebpf::producer::{
-    fentry, fexit, global, map, powerpc64, syscall_enter, syscall_exit, tp_btf,
+    fentry, fexit, global, kernel_size, map, syscall_enter, syscall_exit, syscall_result, tp_btf,
 };
 
 rsl_ebpf::object!(license: "GPL");
@@ -43,7 +43,7 @@ fn open(dfd: i32, filename: UserPtr<u8>, flags: i32, mode: u16) {
 #[syscall_exit(openat)]
 fn opened(result: i64) {
     if OWNER.is_current() {
-        let result = powerpc64::syscall_result(result);
+        let result = syscall_result(result);
         send(1, [result, 0, 0, 0], Ok(Text::empty()));
     }
 }
@@ -59,7 +59,15 @@ fn sleep(rqtp: UserPtr<[i64; 2]>) {
 #[syscall_enter(execve)]
 fn exec(_filename: UserPtr<u8>, argv: UserPtr<UserPtr<u8>>) {
     if OWNER.is_current() {
-        send(3, [0; 4], argv.read().and_then(UserPtr::read_text));
+        // The addresses in the list are only as wide as those of the kernel.
+        let first = if kernel_size!(list_head.next) == 4 {
+            UserPtr::<u32>::from_address(argv.address())
+                .read()
+                .map(|address| UserPtr::from_address(address.into()))
+        } else {
+            argv.read()
+        };
+        send(3, [0; 4], first.and_then(UserPtr::read_text));
     }
 }
 

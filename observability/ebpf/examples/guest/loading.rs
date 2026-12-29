@@ -11,16 +11,16 @@ use rsl_ebpf::inspect;
 use rsl_ebpf::loader::{HashMap, Object, Update};
 use rsl_ebpf::program::{Detail, Program, ProgramError, Verifier};
 
-use super::Result;
+use super::{Result, part};
 
 const RESTRICT: &str = "/proc/sys/kernel/kptr_restrict";
 
 pub(super) fn run(plan: &Prepared<'_>) -> Result<()> {
     let mut object = plan.load()?;
-    alignment(&mut object)?;
-    logs(&mut object)?;
-    tests(&mut plan.load()?)?;
-    functions(&mut object)?;
+    part("loading: alignment", || alignment(&mut object))?;
+    part("loading: logs", || logs(&mut object))?;
+    part("loading: tests", || tests(&mut plan.load()?))?;
+    part("loading: functions", || functions(&mut object))?;
     map(&object)
 }
 
@@ -60,11 +60,11 @@ fn alignment(object: &mut Object) -> Result<()> {
 }
 
 fn logs(object: &mut Object) -> Result<()> {
-    let speak = program(object, "speak")?;
-    speak
+    let plain = program(object, "plain")?;
+    plain
         .verifier(Verifier::new().log(Detail::Summary))
         .load()?;
-    let summary = speak.verifier_log();
+    let summary = plain.verifier_log();
     assert!(summary.contains("processed "), "{summary}");
     assert!(!summary.contains("R1=ctx()"), "{summary}");
 
@@ -78,7 +78,7 @@ fn logs(object: &mut Object) -> Result<()> {
     writeln!(
         io::stdout(),
         "logs of {} and {} bytes",
-        object_log(object, "speak")?,
+        object_log(object, "plain")?,
         object_log(object, "shout")?
     )?;
     Ok(())
@@ -108,6 +108,13 @@ fn functions(object: &mut Object) -> Result<()> {
     divided.load()?;
     let divided = divided.fd()?;
     let functions = divided.functions()?;
+    if functions.len() < 2 && cfg!(any(target_arch = "arm", target_arch = "mips64")) {
+        // Linux translates no program there that calls its own functions.
+        return Ok(writeln!(
+            io::stdout(),
+            "not tested without native code: the functions of a program"
+        )?);
+    }
     let mut names = functions.iter().map(|function| function.name.as_deref());
     assert_eq!(names.next(), Some(Some("divided")));
     assert_eq!(names.next(), Some(Some("apart")));
@@ -124,7 +131,8 @@ fn functions(object: &mut Object) -> Result<()> {
         let address = function.address.ok_or("no address")?;
         let tag = u64::from_be_bytes(if index == 0 { whole } else { function.tag });
         let name = function.name.as_deref().unwrap_or_default();
-        let symbol = format!("{address:016x} t bpf_prog_{tag:016x}_{name}\t[bpf]");
+        let digits = 2 * size_of::<usize>();
+        let symbol = format!("{address:0digits$x} t bpf_prog_{tag:016x}_{name}\t[bpf]");
         assert!(symbols.contains(&symbol), "{symbol} is missing");
     }
 

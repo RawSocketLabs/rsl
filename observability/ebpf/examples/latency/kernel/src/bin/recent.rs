@@ -4,9 +4,7 @@
 #![no_std]
 #![no_main]
 
-use core::ops::ControlFlow;
-
-use rsl_ebpf::producer::{Array, Ring, map, repeat, syscall};
+use rsl_ebpf::producer::{Array, Ring, map, syscall};
 
 #[path = "../notes.rs"]
 mod notes;
@@ -23,6 +21,10 @@ rsl_ebpf::object!(license: "GPL");
 #[map]
 static HISTORY: Ring<u64> = Ring::overwriting(4096);
 
+/// The next number for `HISTORY`.
+#[map]
+static SENT: Array<u64> = Array::new(1);
+
 /// The number of the next record in `MIXED`.
 #[map]
 static NEXT: Array<u64> = Array::new(1);
@@ -30,6 +32,8 @@ static NEXT: Array<u64> = Array::new(1);
 #[map]
 static MIXED: Ring<[u8]> = Ring::overwriting(4096);
 
+/// Send the next 64 numbers. Linux for some processors has no callbacks, so
+/// this is a loop, and the host runs it as often as it needs.
 #[syscall]
 fn fill() {
     done(0, count());
@@ -37,17 +41,22 @@ fn fill() {
 
 #[inline(always)]
 fn count() -> Checked {
-    // Four times as many events as there is room for.
-    let events = (HISTORY.capacity() / 4) as u32;
-    let sent = good!(repeat(events, |number| {
-        if HISTORY.send(&number.into()) {
-            ControlFlow::Continue(())
-        } else {
-            ControlFlow::Break(())
-        }
-    }));
-    check!(sent == events);
+    let sent = some!(SENT.slot(0));
+    for _ in 0..64 {
+        check!(HISTORY.send(&sent.get()));
+        sent.set(sent.get() + 1);
+    }
+    Ok(())
+}
 
+/// What a ring says that is full.
+#[syscall]
+fn full() {
+    done(3, unread());
+}
+
+#[inline(always)]
+fn unread() -> Checked {
     // One event less than there is room for, since Linux keeps a byte free.
     let full = HISTORY.capacity() - 16;
     check!(HISTORY.unread() == full);
@@ -77,18 +86,9 @@ fn pour() {
 
 #[inline(always)]
 fn write() -> Checked {
-    let mut failed = 0;
-    let runs = good!(repeat(500, |_| match record() {
-        Ok(()) => ControlFlow::Continue(()),
-        Err(at) => {
-            failed = at;
-            ControlFlow::Break(())
-        }
-    }));
-    if failed != 0 {
-        return Err(failed);
+    for _ in 0..50 {
+        record()?;
     }
-    check!(runs == 500);
     Ok(())
 }
 

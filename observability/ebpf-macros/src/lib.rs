@@ -95,6 +95,11 @@ families! {
     /// `UserPtr`, with the width of the C type, so an `int` is an `i32`. The
     /// types are not checked.
     ///
+    /// On a kernel with 32 bits, each parameter is one register, but an
+    /// argument of 64 bits, such as the offset of `pread64`, takes two. Such an
+    /// argument and all after it are wrong there. Some processors also leave
+    /// out a register before it.
+    ///
     /// More parameters than the call has fail to compile. So does an argument in
     /// the wrong place under the name that the kernel uses. Your own names are not
     /// checked, and the manual can differ: the `pathname` of `openat(2)` is
@@ -113,7 +118,7 @@ families! {
     /// `strace` when an event never arrives.
     ///
     /// Linux skips 32-bit calls made by a program on a 64-bit kernel.
-    syscall_enter => family("tracepoint/syscalls/sys_enter_", "TracePoint").names(Target::Syscall).slots(2, 6).sleeps();
+    syscall_enter => family("tracepoint/syscalls/sys_enter_", "TracePoint").names(Target::Syscall).long_slots(2, 6, 12).sleeps();
 
     /// Run when a system call returns. See [`macro@syscall_enter`] for its name.
     ///
@@ -123,10 +128,10 @@ families! {
     /// ```
     ///
     /// The one parameter is the result, a negative error number on failure.
-    /// On powerpc64 the number of an error can also be positive, which
-    /// `producer::powerpc64::syscall_result` corrects.
+    /// On powerpc64 and mips64 the number of an error can also be positive, which
+    /// `producer::syscall_result` corrects.
     /// Calls that do not return, such as `exit_group`, never run it.
-    syscall_exit => family("tracepoint/syscalls/sys_exit_", "TracePoint").names(Target::Syscall).slots(2, 1).sleeps();
+    syscall_exit => family("tracepoint/syscalls/sys_exit_", "TracePoint").names(Target::Syscall).long_slots(2, 1, 12).sleeps();
 
     /// Run at a formatted kernel tracepoint.
     ///
@@ -248,7 +253,7 @@ families! {
     /// The target is the kind, such as `task`, `bpf_map` or `tcp`. The parameters
     /// are the fields of `struct bpf_iter__<kind>` after `meta`. Linux runs the
     /// program once more at the end, with a null object.
-    iter => family("iter", "Iterator").names(Target::Name).slots(1, 12).can_return().sleeps();
+    iter => family("iter", "Iterator").names(Target::Name).padded_slots(1, 12).can_return().sleeps();
 
     /// Run when a kernel function is entered, with its registers.
     /// The optional target is the function's name, as for [`macro@fentry`].
@@ -351,7 +356,7 @@ families! {
     /// Run at a netfilter hook that the host selects. The parameters are the
     /// hook's `struct nf_hook_state` and the packet's `struct sk_buff`, both as a
     /// `KernelPtr`. Return a `Verdict<Netfilter>`.
-    netfilter => family("netfilter", "Netfilter").slots(0, 2).decides("ctx.pass()");
+    netfilter => family("netfilter", "Netfilter").long_slots(0, 2, 0).decides("ctx.pass()");
 
     /// Run on packets that arrive through a route. Return a `Verdict<RouteReceive>`.
     /// `program::Route` attaches it.

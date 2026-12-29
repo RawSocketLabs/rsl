@@ -6,17 +6,53 @@
 use super::mapped::{Cursor, geometry};
 use super::{Fault, HEADER, Reservation, inspect};
 use crate::mapping::Mapping;
+use core::ops::BitAnd;
 use core::sync::atomic::{AtomicU32, AtomicUsize, Ordering, fence};
+use std::ffi::CStr;
 use std::io;
+use std::mem;
 use std::os::fd::AsFd;
 
 /// Place of the position after the last overwritten record, in the page of
 /// the producer: the third `unsigned long`.
-const OVERWRITTEN: usize = 16;
+const OVERWRITTEN: usize = 2 * size_of::<usize>();
 
 /// How often programs may overwrite the record that is being copied before
 /// a call gives up.
 const ATTEMPTS: u32 = 1024;
+
+/// Whether the kernel certainly has 32 bits, as this program may.
+fn kernel_has_32_bits() -> io::Result<bool> {
+    /// The personality with which a 64-bit kernel claims to be a 32-bit one.
+    const CLAIMS: libc::c_int = 8;
+
+    /// The bit of the auxiliary vector for a 64-bit PowerPC processor.
+    const PROCESSOR: libc::c_ulong = 1 << 30;
+
+    // SAFETY: The structure is only bytes, for which zero is a value.
+    let mut name: libc::utsname = unsafe { mem::zeroed() };
+
+    // SAFETY: The call fills the live structure, and the other one only asks.
+    let (named, personality) =
+        unsafe { (libc::uname(&raw mut name), libc::personality(0xffff_ffff)) };
+    if named < 0 || personality < 0 {
+        return Err(io::Error::last_os_error());
+    }
+
+    // SAFETY: Linux ends the text with a zero, inside of the live structure.
+    let machine = unsafe { CStr::from_ptr(name.machine.as_ptr()) }.to_string_lossy();
+    let wide = machine.contains("64") || machine == "s390x";
+
+    // On these two, a 64-bit kernel hides that personality. PowerPC tells the
+    // processor instead, and nothing tells it on MIPS.
+    let hidden = if cfg!(target_arch = "powerpc") {
+        // SAFETY: This only looks up a number that Linux gave the process.
+        unsafe { libc::getauxval(libc::AT_HWCAP) }.bitand(PROCESSOR) != 0
+    } else {
+        cfg!(target_arch = "mips")
+    };
+    Ok(!wide && !hidden && personality & 0xff != CLAIMS)
+}
 
 /// Where one reader is. All positions only grow, and wrap at the end of the
 /// address space.
@@ -79,9 +115,9 @@ impl Copier {
     /// `fd` must refer to an overwriting BPF ring with the indicated
     /// capacity, or equivalent pages that others write only as Linux does.
     pub(crate) unsafe fn map(fd: impl AsFd, capacity: u32) -> io::Result<Self> {
-        if size_of::<usize>() != 8 {
-            // Linux writes its own `unsigned long`, which can differ.
-            let reason = "reading an overwriting ring needs a 64-bit program";
+        if size_of::<usize>() != 8 && !kernel_has_32_bits()? {
+            // Linux writes its own `unsigned long`, which is wider here.
+            let reason = "reading an overwriting ring needs a 64-bit program on a 64-bit kernel";
             return Err(io::Error::new(io::ErrorKind::Unsupported, reason));
         }
         let fd = fd.as_fd();

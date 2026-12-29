@@ -96,8 +96,8 @@ different quantities. RSL checks ordinary and dynamic symbol tables,
 then translates through a file-backed executable `PT_LOAD` segment.
 
 The offline `elf` feature exposes `probe::Executable::parse` for i386,
-x86-64, AArch64, RISC-V, s390x, 64-bit PowerPC with ELF ABI v2 and
-LoongArch64. It accepts executable and shared ELFs. It rejects ambiguous
+x86-64, AArch64, RISC-V, s390x, 64-bit PowerPC with ELF ABI v2,
+LoongArch64, 32-bit ARM, MIPS64 and 32-bit PowerPC. It accepts executable and shared ELFs. It rejects ambiguous
 direct functions and GNU indirect functions. It does not guess a demangled
 name, an inline site or a versioned alias.
 Keep the symbol or add a marker if the optimizer removes the entry.
@@ -133,7 +133,8 @@ where `-4@w1`, `8@1` and `8@[sp, 16]` mean the same kinds of thing.
 On riscv64 they are `-4@a0`, `8@1` and `8@16(sp)`, and on s390x
 `-4@%r2`, `8@1` and `8@160(%r15)`. On PowerPC they are `-4@3`, `8@i1` and
 `8@-16(31)`, where a plain number is a register, and on LoongArch `-4@$r4`,
-`8@1` and `8@$r3,16`. There is a module and a method for each.
+`8@1` and `8@$r3,16`. On 32-bit ARM they are `-4@r0`, `4@#1` and
+`4@[sp, #16]`, and on MIPS64 `-4@$4`, `8@1` and `8@16($sp)`. There is a module and a method for each.
 The parser describes an address without reading it. Reject
 locations you cannot safely interpret. Only use a fixed register read
 when the producer and provider agree on the ABI. Rust's default ABI,

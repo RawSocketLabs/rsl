@@ -11,11 +11,13 @@ use rsl_ebpf::producer::context::{
     KProbeSession, SockOps, TcxEgress, TcxIngress, Verdict, Xdp,
 };
 use rsl_ebpf::producer::{
-    Array, KernelPtr, cgroup_connect_unix, cgroup_egress, fentry, field, fsession, iter,
+    Array, KernelPtr, Long, cgroup_connect_unix, cgroup_egress, fentry, field, fsession, iter,
     kprobe_session, lsm, map, raw, sockops, syscall, task, tc, tcx_egress, tcx_ingress, tp_btf,
     xdp,
 };
 
+#[path = "../level.rs"]
+mod level;
 #[path = "../notes.rs"]
 mod notes;
 
@@ -24,6 +26,7 @@ mod notes;
 mod checks;
 
 use checks::{Checked, done};
+use level::socket_level;
 use notes::note;
 
 rsl_ebpf::object!(license: "GPL");
@@ -129,7 +132,7 @@ fn open(file: KernelPtr<u8>) -> Checked {
             task::<u8>().address() as Any
         )));
         let inside =
-            KernelPtr::<u8>::from_address(own.as_ptr() as u64).at(field!(file.__f_path: [u64; 2]));
+            KernelPtr::<u8>::from_address(own.as_ptr() as u64).at(field!(file.__f_path.mnt: Long));
         let length = bpf_path_d_path(inside.address() as Any, &raw mut path, 16);
         bpf_put_file(own.as_ptr());
         length
@@ -141,7 +144,7 @@ fn open(file: KernelPtr<u8>) -> Checked {
     let data = some!(NonNull::new(unsafe {
         bpf_real_data_inode(file.address() as Any)
     }));
-    check!(data.as_ptr() as u64 == file.load(field!(file.f_inode: u64)));
+    check!(data.as_ptr() as u64 == file.load(field!(file.f_inode: Long)).get());
     Ok(())
 }
 
@@ -238,7 +241,7 @@ fn refresh() {
 /// Linux collects the numbers of one cgroup from one CPU.
 #[fentry(bpf_rstat_flush)]
 fn collects(group: KernelPtr<u8>, _above: KernelPtr<u8>, cpu: i32) {
-    let node = KernelPtr::<u8>::from_address(group.load(field!(cgroup.kn: u64)));
+    let node = KernelPtr::<u8>::from_address(group.load(field!(cgroup.kn: Long)).get());
     if STALE.get(0) == Some(node.load(field!(kernfs_node.id: u64))) {
         note(20, u64::from(cpu.cast_unsigned()));
     }
@@ -404,11 +407,10 @@ fn times(ctx: Context<SockOps>) {
     const ACTIVE_ESTABLISHED: u32 = 4;
     const ACKNOWLEDGED: u32 = 19;
     const SENT: u32 = 20;
-    const SOL_SOCKET: i32 = 1;
     const SK_BPF_CB_FLAGS: i32 = 1009;
     match ctx.operation() {
         ACTIVE_ESTABLISHED => {
-            let _ = ctx.set_socket_option(SOL_SOCKET, SK_BPF_CB_FLAGS, &1u32);
+            let _ = ctx.set_socket_option(socket_level(), SK_BPF_CB_FLAGS, &1u32);
         }
         SENT => {
             // SAFETY: This is the live context.

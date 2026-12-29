@@ -329,15 +329,16 @@ impl Object {
         };
         let callbacks = layout.callbacks.iter().map(|c| (c.program, c.index));
         let targets = targets(self, callbacks, layout.structure, origin)?;
-        for (callback, (program, target)) in layout.callbacks.iter().zip(targets) {
+        let offsets: Vec<usize> = layout.callbacks.iter().map(|c| c.offset).collect();
+        for (offset, (program, target)) in offsets.into_iter().zip(targets) {
             let entry = self
                 .program_mut(program)
                 .ok_or_else(|| ProgramError::Missing(program.into()))?;
             if entry.prepare(target)? {
                 loaded.push(program);
             }
-            let fd = u64::try_from(entry.fd()?.as_fd().as_raw_fd()).expect("live descriptor");
-            layout.bytes[callback.offset..callback.offset + 8].copy_from_slice(&fd.to_ne_bytes());
+            let fd = u32::try_from(entry.fd()?.as_fd().as_raw_fd()).expect("live descriptor");
+            layout.fill(offset, fd);
         }
 
         let module = match origin {

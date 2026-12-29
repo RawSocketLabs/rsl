@@ -10,8 +10,14 @@ use rsl_ebpf::image::Image;
 use rsl_ebpf::loader::{Object, PerCpuCounters, counter, take};
 #[cfg(target_arch = "aarch64")]
 use rsl_ebpf::probe::aarch64::{Argument, Source};
+#[cfg(target_arch = "arm")]
+use rsl_ebpf::probe::arm::{Argument, Source};
 #[cfg(target_arch = "loongarch64")]
 use rsl_ebpf::probe::loongarch64::{Argument, Source};
+#[cfg(target_arch = "mips64")]
+use rsl_ebpf::probe::mips64::{Argument, Source};
+#[cfg(target_arch = "powerpc")]
+use rsl_ebpf::probe::powerpc::{Argument, Source};
 #[cfg(target_arch = "powerpc64")]
 use rsl_ebpf::probe::powerpc64::{Argument, Source};
 #[cfg(target_arch = "riscv64")]
@@ -22,8 +28,14 @@ use rsl_ebpf::probe::s390x::{Argument, Source};
 use rsl_ebpf::probe::x86_64::{Argument, Source};
 #[cfg(target_arch = "aarch64")]
 use rsl_ebpf::producer::aarch64::Register;
+#[cfg(target_arch = "arm")]
+use rsl_ebpf::producer::arm::Register;
 #[cfg(target_arch = "loongarch64")]
 use rsl_ebpf::producer::loongarch64::Register;
+#[cfg(target_arch = "mips64")]
+use rsl_ebpf::producer::mips64::Register;
+#[cfg(target_arch = "powerpc")]
+use rsl_ebpf::producer::powerpc::Register;
 #[cfg(target_arch = "powerpc64")]
 use rsl_ebpf::producer::powerpc64::Register;
 #[cfg(target_arch = "riscv64")]
@@ -42,9 +54,15 @@ const SITES: [Register; 2] = [Register::Rdi, Register::Rsi];
 const SITES: [Register; 2] = [Register::X0, Register::X1];
 #[cfg(target_arch = "s390x")]
 const SITES: [Register; 2] = [Register::R2, Register::R3];
-#[cfg(any(target_arch = "riscv64", target_arch = "loongarch64"))]
+#[cfg(target_arch = "arm")]
+const SITES: [Register; 2] = [Register::R0, Register::R1];
+#[cfg(any(
+    target_arch = "riscv64",
+    target_arch = "loongarch64",
+    target_arch = "mips64"
+))]
 const SITES: [Register; 2] = [Register::A0, Register::A1];
-#[cfg(target_arch = "powerpc64")]
+#[cfg(any(target_arch = "powerpc", target_arch = "powerpc64"))]
 const SITES: [Register; 2] = [Register::R3, Register::R4];
 
 /// What depends on the processor in the provider below: its instructions and
@@ -151,6 +169,69 @@ macro_rules! native {
         r#"    .asciz "rsl", "phase", "8@4""#
     };
 }
+#[cfg(target_arch = "powerpc")]
+macro_rules! native {
+    (code) => {
+        r"
+    addi 4, 3, 1
+.Lphase1:
+    nop
+.Lphase2:
+    nop
+    mr 3, 4
+    blr
+"
+    };
+    (first) => {
+        r#"    .asciz "rsl", "phase", "4@3""#
+    };
+    (second) => {
+        r#"    .asciz "rsl", "phase", "4@4""#
+    };
+}
+#[cfg(target_arch = "arm")]
+macro_rules! native {
+    (code) => {
+        r"
+    add r1, r0, #1
+.Lphase1:
+    nop
+.Lphase2:
+    nop
+    mov r0, r1
+    bx lr
+"
+    };
+    (first) => {
+        r#"    .asciz "rsl", "phase", "4@r0""#
+    };
+    (second) => {
+        r#"    .asciz "rsl", "phase", "4@r1""#
+    };
+}
+#[cfg(target_arch = "mips64")]
+macro_rules! native {
+    (code) => {
+        r"
+    .set push
+    .set noreorder
+    daddiu $5, $4, 1
+.Lphase1:
+    nop
+.Lphase2:
+    nop
+    jr $31
+    move $2, $5
+    .set pop
+"
+    };
+    (first) => {
+        r#"    .asciz "rsl", "phase", "8@$4""#
+    };
+    (second) => {
+        r#"    .asciz "rsl", "phase", "8@$5""#
+    };
+}
 #[cfg(target_arch = "loongarch64")]
 macro_rules! native {
     (code) => {
@@ -172,30 +253,44 @@ macro_rules! native {
     };
 }
 
+/// Three values of the size of a pointer.
+#[cfg(target_pointer_width = "64")]
+macro_rules! pointers {
+    ($values:literal) => {
+        concat!("    .quad ", $values)
+    };
+}
+#[cfg(target_pointer_width = "32")]
+macro_rules! pointers {
+    ($values:literal) => {
+        concat!("    .long ", $values)
+    };
+}
+
 // Define the complete provider here so that the example needs neither
 // systemtap headers nor an additional runtime. Keep both instructions in
 // one exported function to give the notes a stable order in a PIE. The counter
 // has pages of its own, so that no other segment maps its place in the file.
 core::arch::global_asm!(
     r#"
-    .pushsection .stapsdt.base,"a",@progbits
+    .pushsection .stapsdt.base,"a",%progbits
 .Lsdt_base:
     .byte 0
     .popsection
 
-    .pushsection .probes,"aw",@progbits
+    .pushsection .probes,"aw",%progbits
     .balign 65536
     .hidden rsl_counter
     .global rsl_counter
-    .type rsl_counter,@object
+    .type rsl_counter,%object
 rsl_counter:
     .short 0
     .size rsl_counter, 2
     .popsection
 
-    .pushsection .text.rsl_work,"ax",@progbits
+    .pushsection .text.rsl_work,"ax",%progbits
     .global rsl_work
-    .type rsl_work,@function
+    .type rsl_work,%function
 rsl_work:
 "#,
     native!(code),
@@ -203,13 +298,13 @@ rsl_work:
     .size rsl_work, .-rsl_work
     .popsection
 
-    .pushsection .note.stapsdt,"",@note
+    .pushsection .note.stapsdt,"",%note
     .balign 4
     .long 8, .Lend1-.Lstart1, 3
     .asciz "stapsdt"
 .Lstart1:
-    .quad .Lphase1, .Lsdt_base, rsl_counter
 "#,
+    pointers!(".Lphase1, .Lsdt_base, rsl_counter"),
     native!(first),
     r#"
 .Lend1:
@@ -217,8 +312,8 @@ rsl_work:
     .long 8, .Lend2-.Lstart2, 3
     .asciz "stapsdt"
 .Lstart2:
-    .quad .Lphase2, .Lsdt_base, 0
 "#,
+    pointers!(".Lphase2, .Lsdt_base, 0"),
     native!(second),
     r#"
 .Lend2:
@@ -229,7 +324,7 @@ rsl_work:
 
 unsafe extern "C" {
     /// C leaf function implemented above. Returns the first argument plus one.
-    safe fn rsl_work(n: u64) -> u64;
+    safe fn rsl_work(n: usize) -> usize;
 
     /// Dedicated aligned SDT reference counter. Only the kernel writes it.
     static mut rsl_counter: u16;
@@ -326,7 +421,7 @@ pub(super) fn run() -> Result<()> {
     for (site, reg) in event.sites().iter().zip(SITES) {
         let note = site.note().ok_or("missing static note")?;
         let expected = Argument {
-            width: 8,
+            width: u8::try_from(size_of::<usize>())?,
             signed: false,
             source: Source::Register(reg),
         };
@@ -342,6 +437,12 @@ pub(super) fn run() -> Result<()> {
         let arguments = note.powerpc64_arguments()?;
         #[cfg(target_arch = "loongarch64")]
         let arguments = note.loongarch64_arguments()?;
+        #[cfg(target_arch = "arm")]
+        let arguments = note.arm_arguments()?;
+        #[cfg(target_arch = "mips64")]
+        let arguments = note.mips64_arguments()?;
+        #[cfg(target_arch = "powerpc")]
+        let arguments = note.powerpc_arguments()?;
         if arguments != [expected] || note.semaphore.is_some() != (site.cookie() == 1) {
             return Err("unexpected provider arguments or semaphore".into());
         }

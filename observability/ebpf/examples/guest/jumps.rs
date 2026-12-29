@@ -24,6 +24,11 @@ pub(super) fn run() -> Result<()> {
 
 /// Load them, perhaps with a token.
 pub(super) fn check(token: Option<Token>) -> Result<()> {
+    if size_of::<usize>() != 8 {
+        // Linux keeps addresses of its own size there, and programs read 64 bits.
+        writeln!(io::stdout(), "not tested with 32 bits: jump tables")?;
+        return Ok(());
+    }
     let bytes = fs::read("/jumps.o")?;
     let mut plan = Image::parse(&bytes)?.bind(&Globals::default())?;
     if let Some(token) = token {

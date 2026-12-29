@@ -741,6 +741,45 @@ macro_rules! registers {
                 // architecture the caller vouches for.
                 unsafe { register.read(self.as_ptr().cast()) }
             }
+
+            /// Read a register saved at this probe. Use a constant register.
+            ///
+            /// # Safety
+            ///
+            /// The observed machine must be 32-bit ARM.
+            #[inline]
+            #[must_use]
+            pub unsafe fn arm_register(&self, register: super::arm::Register) -> u32 {
+                // SAFETY: The context starts with an aligned pt_regs, whose
+                // architecture the caller vouches for.
+                unsafe { register.read(self.as_ptr().cast()) }
+            }
+
+            /// Read a register saved at this probe. Use a constant register.
+            ///
+            /// # Safety
+            ///
+            /// The observed machine must be mips64.
+            #[inline]
+            #[must_use]
+            pub unsafe fn mips64_register(&self, register: super::mips64::Register) -> u64 {
+                // SAFETY: The context starts with an aligned pt_regs, whose
+                // architecture the caller vouches for.
+                unsafe { register.read(self.as_ptr().cast()) }
+            }
+
+            /// Read a register saved at this probe. Use a constant register.
+            ///
+            /// # Safety
+            ///
+            /// The observed machine must be 32-bit `PowerPC`.
+            #[inline]
+            #[must_use]
+            pub unsafe fn powerpc_register(&self, register: super::powerpc::Register) -> u32 {
+                // SAFETY: The context starts with an aligned pt_regs, whose
+                // architecture the caller vouches for.
+                unsafe { register.read(self.as_ptr().cast()) }
+            }
         }
     )*};
 }
@@ -818,6 +857,42 @@ impl Context<'_, PerfEvent> {
     pub unsafe fn loongarch64_sample_period(&self) -> u64 {
         // SAFETY: The entry establishes the family, the caller the ABI.
         unsafe { super::loongarch64::sample_period(self.as_ptr().cast()) }
+    }
+
+    /// Read the weight of a 32-bit ARM sample in counter units.
+    ///
+    /// # Safety
+    ///
+    /// The observed kernel must use the 32-bit ARM perf event layout.
+    #[inline]
+    #[must_use]
+    pub unsafe fn arm_sample_period(&self) -> u64 {
+        // SAFETY: The entry establishes the family, the caller the ABI.
+        unsafe { super::arm::sample_period(self.as_ptr().cast()) }
+    }
+
+    /// Read the weight of a mips64 sample in counter units.
+    ///
+    /// # Safety
+    ///
+    /// The observed kernel must use the mips64 perf event layout.
+    #[inline]
+    #[must_use]
+    pub unsafe fn mips64_sample_period(&self) -> u64 {
+        // SAFETY: The entry establishes the family, the caller the ABI.
+        unsafe { super::mips64::sample_period(self.as_ptr().cast()) }
+    }
+
+    /// Read the weight of a 32-bit `PowerPC` sample in counter units.
+    ///
+    /// # Safety
+    ///
+    /// The observed kernel must use the 32-bit `PowerPC` perf event layout.
+    #[inline]
+    #[must_use]
+    pub unsafe fn powerpc_sample_period(&self) -> u64 {
+        // SAFETY: The entry establishes the family, the caller the ABI.
+        unsafe { super::powerpc::sample_period(self.as_ptr().cast()) }
     }
 
     /// Capture a call chain for this interrupt without permitting

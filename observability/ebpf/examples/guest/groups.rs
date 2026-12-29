@@ -14,9 +14,9 @@ use rsl_ebpf::image::Image;
 use rsl_ebpf::loader::Object;
 use rsl_ebpf::program::{Anchor, AttachOptions, Hook, Position, ProgramError};
 
-use super::Result;
 use super::functions::Notes;
 use super::packets::{cgroups, enable};
+use super::{Result, part};
 
 const FRONT: u16 = 4000;
 const BACK: u16 = 4001;
@@ -323,7 +323,7 @@ pub(super) fn run() -> Result<()> {
         assert_eq!(notes.count(slot)?, noted.0, "{name} after detach");
         writeln!(io::stdout(), "{name} with={with} without={without}")?;
     }
-    order(&mut app, &notes, hook)?;
+    part("groups: order", || order(&mut app, &notes, hook))?;
 
     fs::write("/sys/fs/cgroup/cgroup.procs", b"0")?;
     fs::remove_dir(path)?;

@@ -17,7 +17,7 @@ use rsl_ebpf::mapping;
 use rsl_ebpf::program::{Hook, PinnedProbe, ProgramError, unload};
 use rsl_ebpf::ring;
 
-use super::{Result, page_size};
+use super::{Result, page_size, part};
 
 fn getpid_symbol(btf: &Btf<'_>) -> Result<&'static str> {
     for name in [
@@ -75,8 +75,10 @@ pub(super) fn rust_hooks() -> Result<()> {
     fs::remove_file(path)?;
     drop(first);
     let calls: PerCpuCounters = take(&mut app, "CALLS")?;
-    let mut out = io::stdout().lock();
-    writeln!(out, "counting getpid via {function} and syscall events")?;
+    writeln!(
+        io::stdout(),
+        "counting getpid via {function} and syscall events"
+    )?;
     for (name, hook, slot) in [
         ("event", TRACE, 0),
         ("entry", Hook::Function(function, &btf), 1),
@@ -91,18 +93,21 @@ pub(super) fn rust_hooks() -> Result<()> {
             .programs
             .get(name)
             .ok_or_else(|| ProgramError::Missing(name.into()))?;
-        let link = hook
-            .install(&mut app, name)
-            .map_err(|e| format!("installing {name} ({family:?}) failed with {e}"))?;
-        trigger();
-        let attached = counter(&calls, slot)?;
-        drop(link);
-        trigger();
-        let detached = counter(&calls, slot)?;
-        if (attached, detached) != (1, 1) {
-            return Err(format!("{name} counted {attached} live and {detached} total").into());
-        }
-        writeln!(out, "{family:?} {name} attached=1 after_detach=1")?;
+        part(&format!("hooks: {name}"), || {
+            let link = hook
+                .install(&mut app, name)
+                .map_err(|e| format!("installing {name} ({family:?}) failed with {e}"))?;
+            trigger();
+            let attached = counter(&calls, slot)?;
+            drop(link);
+            trigger();
+            let detached = counter(&calls, slot)?;
+            if (attached, detached) != (1, 1) {
+                return Err(format!("{name} counted {attached} live and {detached} total").into());
+            }
+            writeln!(io::stdout(), "{family:?} {name} attached=1 after_detach=1")?;
+            Ok(())
+        })?;
     }
     Ok(())
 }
@@ -140,7 +145,7 @@ pub(super) fn run() -> Result<()> {
         out,
         "checking verification, tail calls, callbacks and global data"
     )?;
-    programs(&plan)?;
+    part("contracts: programs", || programs(&plan))?;
     writeln!(
         out,
         "checking kernel BTF targets and seven tracing families"
@@ -154,8 +159,10 @@ pub(super) fn run() -> Result<()> {
         out,
         "checking probe and tracing recovery after closing the original object"
     )?;
-    recover_probe(&plan, function)?;
-    recover_tracing(&plan, &btf, function)?;
+    part("contracts: a kept probe", || recover_probe(&plan, function))?;
+    part("contracts: a kept function", || {
+        recover_tracing(&plan, &btf, function)
+    })?;
     writeln!(out, "kernel contracts passed")?;
     Ok(())
 }
@@ -516,16 +523,17 @@ fn hooks(plan: &Prepared<'_>, types: &Btf<'_>, function: &str) -> Result<()> {
         ("at_raw", Hook::RawTracePoint("sys_enter"), 7),
         ("at_typed", Hook::BtfTracePoint("sys_enter", types), 8),
     ] {
-        let link = hook
-            .install(&mut object, name)
-            .map_err(|error| format!("{name} hook failed with {error}"))?;
-        let program = object.program(name).unwrap();
-        let observer = Observer::new(program.fd()?)?;
-        assert_eq!(link.program_id()?, observer.stats()?.id);
-        trigger();
-        drop(link);
-        trigger();
-        assert_eq!(count(&values, index)?, 1, "{name}");
+        part(&format!("contracts: {name}"), || {
+            let link = hook.install(&mut object, name)?;
+            let program = object.program(name).unwrap();
+            let observer = Observer::new(program.fd()?)?;
+            assert_eq!(link.program_id()?, observer.stats()?.id);
+            trigger();
+            drop(link);
+            trigger();
+            assert_eq!(count(&values, index)?, 1, "{name}");
+            Ok(())
+        })?;
     }
     Ok(())
 }

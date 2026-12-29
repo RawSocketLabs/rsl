@@ -7,7 +7,6 @@ use std::io::{self, Read, Write};
 use std::net::{Ipv4Addr, TcpListener, TcpStream, UdpSocket};
 use std::num::NonZeroU32;
 use std::os::fd::{AsFd, AsRawFd, OwnedFd};
-use std::os::unix::fs::MetadataExt;
 use std::path::Path;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::thread::{self, sleep};
@@ -30,7 +29,7 @@ use super::batches;
 use super::helpers::{App, member};
 use super::network::{check, create, enable_pair, send, shared};
 use super::packets::{cgroups, enable, pin_thread, synthetic};
-use super::{Result, page_size};
+use super::{Result, alone, group_id, page_size, part, present};
 
 const LOCAL: Ipv4Addr = Ipv4Addr::LOCALHOST;
 
@@ -45,15 +44,13 @@ const fn pair(left: u32, right: u32) -> Pair {
     Pair { left, right }
 }
 
-/// Observe the function that Linux calls when a tracing program is run, and
-/// run the observer itself for that.
+/// Run a program for a raw tracepoint, which every processor can.
 fn observe(app: &mut App, name: &str, slot: u32) -> Result<()> {
-    let kernel = fs::read("/sys/kernel/btf/vmlinux")?;
-    let btf = Btf::parse(&kernel)?;
-    let link = app.install(Hook::Function("bpf_fentry_test1", &btf), name)?;
-    let program = app.object.program(name).ok_or("missing program")?;
+    let program = app.object.program_mut(name).ok_or("missing program")?;
+    program
+        .load()
+        .map_err(|error| format!("loading {name}: {error}"))?;
     program.fd()?.run(&mut [])?;
-    drop(link);
     app.passed(name, slot, 1)
 }
 
@@ -61,19 +58,21 @@ pub(super) fn run() -> Result<()> {
     let loopback = enable(c"lo")?;
     cgroups()?;
     let mut app = placed()?;
-    hashes(&mut app)?;
-    arrays(&mut app)?;
-    lines(&mut app)?;
-    rings(&mut app)?;
-    perf(&mut app)?;
-    leaps(&mut app)?;
-    nested(&mut app)?;
-    storages(&mut app)?;
-    groups(&mut app, loopback)?;
-    streams(&mut app)?;
-    servers(&mut app)?;
-    targets(&mut app, loopback)?;
-    batches::run()
+    pin_thread(0)?;
+    part("maps: hashes", || hashes(&mut app))?;
+    part("maps: arrays", || arrays(&mut app))?;
+    part("maps: lines", || lines(&mut app))?;
+    part("maps: rings", || rings(&mut app))?;
+    part("maps: perf", || perf(&mut app))?;
+    part("maps: leaps", || leaps(&mut app))?;
+    part("maps: nested", || nested(&mut app))?;
+    part("maps: named", || named(&mut app))?;
+    part("maps: storages", || storages(&mut app))?;
+    part("maps: groups", || groups(&mut app, loopback))?;
+    part("maps: streams", || streams(&mut app))?;
+    part("maps: servers", || servers(&mut app))?;
+    part("maps: targets", || targets(&mut app, loopback))?;
+    part("maps: batches", batches::run)
 }
 
 /// Load the maps, one of them on a chosen NUMA node. The guest has one node.
@@ -138,23 +137,30 @@ fn hashes(app: &mut App) -> Result<()> {
     let lru = keyed(app, "LRU", [1u32, 9], [8u64, 40])?;
     let growing = keyed(app, "GROWING", [1u32, 9], [8u32, 40])?;
     observe(app, "hashes", 0)?;
-    hash()?;
-    lru()?;
-    growing()?;
-
     let split: PerCpuHashMap<u32, u64> = take(&mut app.object, "SPLIT")?;
     let recent: PerCpuHashMap<u32, u64> = take(&mut app.object, "LRU_SPLIT")?;
     let values = vec![40; split.cpus().len()];
     split.update(&9, &values, Update::Insert)?;
     recent.update(&9, &values, Update::Insert)?;
     observe(app, "per_cpu_hashes", 1)?;
-    let mut seen = split.get(&1)?;
-    seen.sort_unstable();
-    assert_eq!(seen, [8, 70]);
+    part("maps: visits", || observe(app, "visits", 36))?;
+    hash()?;
+    lru()?;
+    growing()?;
+    let one = alone()?;
+    if !one {
+        observe(app, "others", 37)?;
+    }
+    let seen = split.get(&1)?;
+    assert_eq!(seen, [8, 70][..seen.len()]);
     assert_eq!(recent.get(&1)?.iter().sum::<u64>(), 8);
     split.delete(&1)?;
     assert_eq!(split.next_key(None)?, Some(9));
     assert_eq!(split.next_key(Some(&9))?, None);
+    if one {
+        writeln!(io::stdout(), "not tested with one CPU: values of another")?;
+        return Ok(());
+    }
     for map in [&split, &recent] {
         map.update_on(&12, 1, &7)?;
         assert_eq!((map.get(&12)?, map.get_on(&12, 1)?), (vec![0, 7], 7));
@@ -181,20 +187,27 @@ fn arrays(app: &mut App) -> Result<()> {
     let scratch: PerCpuArray<[u64; 128]> = take(&mut app.object, "SCRATCH")?;
     words.set(0, &-40)?;
     observe(app, "arrays", 2)?;
+    part("maps: visits_places", || observe(app, "visits_places", 38))?;
+    let one = alone()?;
+    if !one {
+        observe(app, "others_places", 39)?;
+    }
     assert_eq!(words.get(1)?, -7);
     assert_eq!(pairs.get(1)?, pair(3, 4));
-    let mut seen = tally.get(1)?;
-    seen.sort_unstable();
-    assert_eq!(seen, [6, 60]);
+    let seen = tally.get(1)?;
+    assert_eq!(seen, [6, 60][..seen.len()]);
+    let sum: u64 = scratch.get(0)?.iter().map(|values| values[127]).sum();
+    assert_eq!(sum, 9);
     tally.set(0, &vec![5; tally.cpus().len()])?;
-    assert_eq!(tally.get(0)?, [5, 5]);
+    assert_eq!(tally.get(0)?, vec![5; tally.cpus().len()]);
+    if one {
+        return Ok(());
+    }
     tally.set_on(0, 1, &6)?;
     assert_eq!((tally.get(0)?, tally.get_on(0, 1)?), (vec![5, 6], 6));
     tally.fill(0, &5)?;
     assert_eq!(tally.get(0)?, [5, 5]);
     assert!(tally.set_on(0, 2, &0).is_err());
-    let sum: u64 = scratch.get(0)?.iter().map(|values| values[127]).sum();
-    assert_eq!(sum, 9);
     Ok(())
 }
 
@@ -206,12 +219,8 @@ fn lines(app: &mut App) -> Result<()> {
     order.push(&40)?;
     known.insert(&40)?;
     routes.update(&Prefix::new(8, [10, 0, 0, 0]), &40, Update::Insert)?;
-    let traffic: HashMap<Prefix<8>, u64> = take(&mut app.object, "TRAFFIC")?;
-    let home = Prefix::new(8, [10, 0, 0, 0, 0, 0, 0, 0]);
-    traffic.update(&home, &40, Update::Insert)?;
     observe(app, "lines", 3)?;
-    observe(app, "prefixes", 4)?;
-    assert_eq!(traffic.get(&home)?, 42);
+    part("maps: prefixes", || prefixes(app))?;
 
     assert_eq!(order.peek()?, Some(42));
     assert_eq!(order.pop()?, Some(42));
@@ -228,6 +237,15 @@ fn lines(app: &mut App) -> Result<()> {
     assert!(!known.contains(&42)?);
     assert_eq!(routes.get(&Prefix::address([10, 1, 2, 3]))?, 40);
     assert!(routes.get(&Prefix::address([11, 0, 0, 0])).is_err());
+    Ok(())
+}
+
+fn prefixes(app: &mut App) -> Result<()> {
+    let traffic: HashMap<Prefix<8>, u64> = take(&mut app.object, "TRAFFIC")?;
+    let home = Prefix::new(8, [10, 0, 0, 0, 0, 0, 0, 0]);
+    traffic.update(&home, &40, Update::Insert)?;
+    observe(app, "prefixes", 4)?;
+    assert_eq!(traffic.get(&home)?, 42);
     Ok(())
 }
 
@@ -367,15 +385,20 @@ fn nested(app: &mut App) -> Result<()> {
     let shards: Descriptors<u32> = take(&mut app.object, "SHARDS")?;
     shards.insert(&1, &shard, Update::Any)?;
     assert_eq!(shards.id(&1)?, u64::from(shard.id()));
+    let shard: HashMap<u32, u64> = shard.try_into()?;
+    shard.update(&5, &40, Update::Any)?;
+    observe(app, "nested", 11)?;
+    assert_eq!(shard.get(&6)?, 41);
+    Ok(())
+}
+
+fn named(app: &mut App) -> Result<()> {
     let named = app.object.inner_map("NAMED")?;
     let outer: Descriptors<u32> = take(&mut app.object, "NAMED")?;
     outer.insert(&7, &named, Update::Insert)?;
-    let shard: HashMap<u32, u64> = shard.try_into()?;
     let named: Array<u64> = named.try_into()?;
-    shard.update(&5, &40, Update::Any)?;
     named.set(1, &40)?;
-    observe(app, "nested", 11)?;
-    assert_eq!(shard.get(&6)?, 41);
+    observe(app, "named", 40)?;
     assert_eq!(named.get(1)?, 43);
     outer.remove(&7)?;
     assert!(outer.id(&7).is_err());
@@ -454,7 +477,7 @@ fn groups(app: &mut App, loopback: NonZeroU32) -> Result<()> {
             UdpSocket::bind((LOCAL, 0))?;
         }
         app.passed("created", 15, 3)?;
-        let id = group.metadata()?.ino();
+        let id = group_id(group)?;
         assert_eq!(created.get(&id)?, 3);
         assert_eq!(split.get(&id)?.iter().sum::<u64>(), 6);
         drop(link);
@@ -557,7 +580,7 @@ fn received(interface: &str) -> Result<u64> {
 
 /// Pass frames from the loopback interface on to other places.
 fn targets(app: &mut App, loopback: NonZeroU32) -> Result<()> {
-    if !Path::new("/sys/module/veth").try_exists()? {
+    if !present("veth")? {
         writeln!(io::stdout(), "not tested without veth: device maps")?;
         return Ok(());
     }
@@ -596,11 +619,14 @@ fn targets(app: &mut App, loopback: NonZeroU32) -> Result<()> {
     let queue = 64.try_into()?;
     ports.set(1, *one, Some(program("departing")?.fd()?))?;
     by_interface.set(1000, *two, None)?;
-    workers.set(1, queue, Some(program("moved")?.fd()?))?;
+    let second = !alone()?;
+    if second {
+        workers.set(1, queue, Some(program("moved")?.fd()?))?;
+        assert_eq!(workers.get(1)?.0, 64);
+    }
     assert_eq!(ports.get(1)?.0, one.get());
     assert_ne!(ports.get(1)?.1, 0);
     assert_eq!(by_interface.get(1000)?, (two.get(), 0));
-    assert_eq!(workers.get(1)?.0, 64);
     let mut receiver = Receiver::open(loopback, libc::XDP_COPY)?;
     receivers.insert(&0, &receiver.socket, Update::Any)?;
 
@@ -624,8 +650,12 @@ fn targets(app: &mut App, loopback: NonZeroU32) -> Result<()> {
     assert_eq!(pass(app, "by_key", 19)?, [0, 1]);
     by_interface.set(1, *one, None)?;
     assert_eq!(pass(app, "to_all", 20)?, [1, 1]);
-    assert_eq!(pass(app, "to_cpu", 21)?, [0, 0]);
-    app.noted("moved", 25, 1, 1)?;
+    if second {
+        assert_eq!(pass(app, "to_cpu", 21)?, [0, 0]);
+        app.noted("moved", 25, 1, 1)?;
+    } else {
+        writeln!(io::stdout(), "not tested with one processor: to_cpu")?;
+    }
     assert_eq!(receiver.next(), None);
     assert_eq!(pass(app, "to_socket", 22)?, [0, 0]);
     assert_eq!(receiver.next().as_deref(), Some(&synthetic()[..]));

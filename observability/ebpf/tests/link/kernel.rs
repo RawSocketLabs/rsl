@@ -20,6 +20,8 @@ const CONSTANT: u32 = 5;
 const HAS_CONSTANT: u32 = 6;
 const HAS_VARIABLE: u32 = 7;
 const TYPE: u32 = 8;
+const WIDE: u32 = 9;
+const LONG: u32 = 10;
 const ABSENT: u64 = 1 << 62;
 
 /// Opcode and relocation type of a call and of an address.
@@ -208,7 +210,12 @@ pub(super) fn compose(
 
 /// Bind to [`kernel`] and return the first words of the questions.
 fn answers(questions: &[Vec<u8>]) -> Result<Vec<u64>, Error> {
-    let raw = kernel().bytes();
+    answers_of(&kernel(), questions)
+}
+
+/// The same for another kernel.
+fn answers_of(kernel: &Types, questions: &[Vec<u8>]) -> Result<Vec<u64>, Error> {
+    let raw = kernel.bytes();
     let target = Btf::parse(&raw)?;
     let object = object(&questions.concat(), &[]);
     let plan = Image::parse(&object)?.bind_for(&Globals::default(), &target)?;
@@ -275,6 +282,44 @@ fn members_are_found_through_structures_arrays_and_type_names() {
     assert_eq!(answer(CONSTANT, 0, "level.HIGH").unwrap(), 7);
     assert_eq!(answer(CONSTANT, 0, "mode.SAME").unwrap(), 9);
     assert_eq!(answer(CONSTANT, 0, "level.LOW").unwrap(), u64::MAX);
+}
+
+#[test]
+fn an_address_is_as_wide_as_in_the_kernel() {
+    let ask = |size: u32, kind, width, path: &str| {
+        let mut kernel = kernel();
+        kernel.add("long unsigned int", 1, 0, size, &[size * 8]);
+        answers_of(&kernel, &[question(kind, width, path)]).map(|found| found[0])
+    };
+    for size in [4, 8] {
+        let wide = u64::from(size);
+        assert_eq!(ask(size, LONG, 0, "any text").unwrap(), wide);
+        assert_eq!(ask(size, WIDE, 8, "task.next").unwrap(), 8);
+        assert_eq!(ask(size, SIZE, 8, "task.next").unwrap(), wide);
+
+        // An array of pointers steps by their size.
+        assert_eq!(ask(size, WIDE, 8, "holder.links[2]").unwrap(), 2 * wide);
+        assert_eq!(ask(size, SIZE, 0, "holder.links").unwrap(), 3 * wide);
+    }
+
+    // An int is as wide as an address of 32 bits only, and a fixed number of
+    // 64 bits is never one.
+    assert_eq!(ask(4, WIDE, 8, "task.id").unwrap(), 0);
+    assert!(matches!(
+        ask(8, WIDE, 8, "task.id"),
+        Err(Error::FieldWidth { field, kernel: 4, program: 8 }) if field == "task.id"
+    ));
+    assert!(matches!(
+        ask(4, WIDE, 8, "task.pairs[1]"),
+        Err(Error::FieldWidth { kernel: 8, .. })
+    ));
+    assert!(matches!(
+        ask(4, OFFSET, 8, "task.next"),
+        Err(Error::FieldWidth { kernel: 4, .. })
+    ));
+
+    // Without a type for it, an address has the eight bytes of BPF.
+    assert_eq!(answer(LONG, 0, "any text").unwrap(), 8);
 }
 
 #[test]

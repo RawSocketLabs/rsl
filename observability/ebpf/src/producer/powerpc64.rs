@@ -5,11 +5,6 @@
 //! R10. System calls, floating point, aggregates, variadic functions and
 //! Rust's own ABI need different handling.
 
-#[cfg(any(target_arch = "bpf", doc))]
-use super::{KernelPtr, raw, task};
-#[cfg(any(target_arch = "bpf", doc))]
-use crate::{field, kernel_has};
-
 /// Read the actual sample period in counter units from a powerpc64 Linux
 /// `bpf_perf_event_data` context. An adaptive frequency can change this
 /// value between invocations. Use it to weight samples by counter units.
@@ -23,44 +18,6 @@ use crate::{field, kernel_has};
 pub unsafe fn sample_period(context: *const u64) -> u64 {
     // SAFETY: The 44 words of `user_pt_regs` precede this u64 field.
     unsafe { context.add(44).read() }
-}
-
-/// The result of the system call that the current thread is about to leave,
-/// with a negative error number on failure.
-///
-/// On powerpc64 the parameter of a `syscall_exit` program does not tell
-/// failure from success. For an application that enters Linux with the
-/// instruction `sc`, it is the *positive* error number, and a separate bit
-/// says that it is an error. The newer instruction `scv` has no such bit.
-/// Which one runs depends on the C library and on the processor.
-///
-/// Pass the parameter through this function in a program that must run on
-/// powerpc64. Elsewhere it returns the parameter unchanged, at no cost:
-///
-/// ```ignore
-/// #[syscall_exit(openat)]
-/// fn opened(result: i64) {
-///     let result = powerpc64::syscall_result(result);
-///     // Use the result.
-/// }
-/// ```
-///
-/// Bind the object to the kernel with `Image::bind_for`. On powerpc64 this
-/// needs a license that is compatible with the GPL.
-#[cfg(any(target_arch = "bpf", doc))]
-#[inline(always)]
-#[must_use]
-pub fn syscall_result(result: i64) -> i64 {
-    if !kernel_has!(user_pt_regs.result) {
-        return result;
-    }
-
-    // SAFETY: The helper gets the running thread.
-    let registers = unsafe { raw::task_pt_regs(task::<u8>().address() as *mut _) };
-    let registers = KernelPtr::<u8>::from_address(registers.cast_unsigned());
-    registers
-        .get(field!(user_pt_regs.result: i64))
-        .unwrap_or(result)
 }
 
 /// Register slots in a powerpc64 Linux `struct user_pt_regs`, with which

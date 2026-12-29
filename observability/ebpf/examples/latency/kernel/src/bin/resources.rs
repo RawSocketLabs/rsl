@@ -9,8 +9,8 @@ use core::ptr::NonNull;
 
 use rsl_ebpf::producer::maps::Slot;
 use rsl_ebpf::producer::{
-    Array, Cgroup, Global, HashMap, KernelPtr, Update, field, global, kernel_enum, kernel_has,
-    kernel_type, map, raw, rcu, syscall, task,
+    Array, Cgroup, Global, HashMap, KernelPtr, Long, Update, field, global, kernel_enum,
+    kernel_has, kernel_type, map, raw, rcu, syscall, task,
 };
 
 #[path = "../notes.rs"]
@@ -138,8 +138,8 @@ fn area() -> Checked {
         bpf_iter_task_vma_new(&raw mut state, current(), 0);
         while let Some(area) = NonNull::new(bpf_iter_task_vma_next(&raw mut state)) {
             let area = KernelPtr::<u8>::from_address(area.as_ptr() as u64);
-            let start = area.load(field!(vm_area_struct.vm_start: u64));
-            let end = area.load(field!(vm_area_struct.vm_end: u64));
+            let start = area.load(field!(vm_area_struct.vm_start: Long)).get();
+            let end = area.load(field!(vm_area_struct.vm_end: Long)).get();
             if (start..end).contains(&TEXT.get()) {
                 found = true;
             }
@@ -326,7 +326,7 @@ fn shared() {
         bpf_iter_dmabuf_new(&raw mut state);
         while let Some(buffer) = NonNull::new(bpf_iter_dmabuf_next(&raw mut state)) {
             let buffer = KernelPtr::<u8>::from_address(buffer.as_ptr() as u64);
-            size += buffer.load(field!(dma_buf.size: u64));
+            size += buffer.load(field!(dma_buf.size: Long)).get();
         }
         bpf_iter_dmabuf_destroy(&raw mut state);
     }

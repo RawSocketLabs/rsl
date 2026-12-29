@@ -16,7 +16,7 @@ use rsl_ebpf::image::{Image, Prepared};
 use rsl_ebpf::loader::{Object, PerCpuCounters, counter, take};
 use rsl_ebpf::program::{Hook, Link, ProgramError, UdpFilter, XdpMode, unload};
 
-use super::{Result, mount};
+use super::{Result, mount, part};
 
 pub(super) const PAYLOAD: &[u8; 22] = b"rsl observable packet!";
 const IPV4: SocketAddr = SocketAddr::V4(std::net::SocketAddrV4::new(Ipv4Addr::LOCALHOST, 0));
@@ -172,13 +172,20 @@ fn run_frames(plan: &Prepared<'_>) -> Result<()> {
 }
 
 pub(super) fn pin_thread(cpu: usize) -> io::Result<()> {
-    assert!(cpu < 2);
+    allow(&[cpu])
+}
+
+/// Let this thread run on these CPUs only.
+pub(super) fn allow(cpus: &[usize]) -> io::Result<()> {
+    assert!(cpus.iter().all(|&cpu| cpu < 2));
 
     // SAFETY: The VM has exactly two CPUs. Both fit in cpu_set_t,
     // which consists solely of mask words. PID zero selects this thread.
     let result = unsafe {
         let mut mask: libc::cpu_set_t = std::mem::zeroed();
-        libc::CPU_SET(cpu, &mut mask);
+        for &cpu in cpus {
+            libc::CPU_SET(cpu, &mut mask);
+        }
         libc::sched_setaffinity(0, size_of_val(&mask), &raw const mask)
     };
     if result == 0 {
@@ -192,15 +199,26 @@ fn cpu_samples(plan: &Prepared<'_>, timed: bool) -> Result<()> {
     pin_thread(0)?;
     let mut object = plan.load()?;
     let counts: PerCpuCounters = take(&mut object, "PACKETS")?;
-    assert_eq!(counts.cpus(), [0, 1]);
+    let alone = counts.cpus() == [0];
+    if !alone {
+        assert_eq!(counts.cpus(), [0, 1]);
+    }
     let program = object.program_mut("device").ok_or("missing XDP program")?;
     program.load()?;
     let frame = synthetic();
     for cpu in [0, 1, 1] {
-        pin_thread(cpu)?;
+        pin_thread(if alone { 0 } else { cpu })?;
         program.fd()?.test_run(&frame, &mut [0; 128])?;
     }
     pin_thread(0)?;
+    if alone {
+        assert_eq!(counts.get(1, 0)?, 3);
+        writeln!(
+            io::stdout(),
+            "not tested with one CPU: reading from another"
+        )?;
+        return Ok(());
+    }
     let mut values = [0; 2];
     counts.read(1, &mut values)?;
     assert_eq!(values, [1, 2]);
@@ -437,11 +455,11 @@ pub(super) fn run() -> Result<()> {
             .unwrap()
     })?;
     if timed {
-        benchmark(&plan, index, &group)?;
+        part("packets: benchmark", || benchmark(&plan, index, &group))?;
     } else {
-        run_frames(&plan)?;
-        sockets(&plan)?;
-        links(&plan, index, &group)?;
+        part("packets: run_frames", || run_frames(&plan))?;
+        part("packets: sockets", || sockets(&plan))?;
+        part("packets: links", || links(&plan, index, &group))?;
     }
     fs::write("/sys/fs/cgroup/cgroup.procs", b"0")?;
     fs::remove_dir(path)?;

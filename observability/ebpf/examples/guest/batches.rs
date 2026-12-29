@@ -28,13 +28,18 @@ fn refusal(result: std::result::Result<(), BatchError>) -> (Option<i32>, usize) 
 }
 
 /// Insert many entries into a map that gets memory for them on demand. On
-/// PowerPC the memory does not always arrive as fast as the entries.
+/// PowerPC and MIPS the memory does not always arrive as fast as the entries.
 fn insert<K: Plain, V: Plain>(map: &HashMap<K, V>, entries: &[(K, V)]) -> Result<()> {
     let start = Instant::now();
     let mut rest = entries;
     while let Err(error) = map.update_many(rest) {
+        let slow = cfg!(any(
+            target_arch = "powerpc64",
+            target_arch = "powerpc",
+            target_arch = "mips64"
+        ));
         let other = error.source.kind() != io::ErrorKind::OutOfMemory;
-        if other || !cfg!(target_arch = "powerpc64") || start.elapsed() > Duration::from_secs(10) {
+        if other || !slow || start.elapsed() > Duration::from_secs(10) {
             return Err(error.into());
         }
         rest = &rest[error.done..];
@@ -187,7 +192,7 @@ fn split(object: &mut Object, name: &'static str, exact: bool) -> Result<()> {
     assert!(map.next_key(None)?.is_none(), "{name}");
 
     let error = map
-        .update_many(&[(1, values(1)), (2, vec![1])])
+        .update_many(&[(1, values(1)), (2, vec![1; cpus + 1])])
         .unwrap_err();
     assert_eq!(error.source.kind(), io::ErrorKind::InvalidInput);
     assert!(map.next_key(None)?.is_none(), "nothing was sent");

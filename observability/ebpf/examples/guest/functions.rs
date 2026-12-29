@@ -17,7 +17,7 @@ use rsl_ebpf::image::Image;
 use rsl_ebpf::loader::{HashMap, ModuleTypes, Object, PerCpuCounters, counter, take};
 use rsl_ebpf::program::{AttachOptions, Hook, Link, ProbeFile, ProgramError, Walk};
 
-use super::{Result, contracts, packets::cgroups};
+use super::{Result, contracts, packets::cgroups, part};
 
 /// Functions that the kernel calls when a tracing program is run.
 const TESTS: [&str; 2] = ["bpf_fentry_test1", "bpf_fentry_test2"];
@@ -171,9 +171,16 @@ pub(super) fn run() -> Result<()> {
         case("probe_session", 11, Hook::KProbes(&TESTS), 4),
         case("probe_entry_only", 12, Hook::KProbes(&TESTS), 2),
         case("probe", 23, Hook::KProbe(TESTS[0]), 1).cookie(78),
-        case("six", 40, Hook::KProbe("bpf_fentry_test6"), 1),
-        case("sum", 41, Hook::KProbe("bpf_fentry_test6"), 1).notes(111),
     ];
+    if size_of::<usize>() == 8 {
+        cases.extend([
+            case("six", 40, Hook::KProbe("bpf_fentry_test6"), 1),
+            case("sum", 41, Hook::KProbe("bpf_fentry_test6"), 1).notes(111),
+        ]);
+    } else {
+        // Its first argument has 64 bits, which take two registers here.
+        writeln!(io::stdout(), "not tested with 32 bits: six arguments")?;
+    }
     if joint_trampolines()? {
         cases.extend([
             case("entries", 2, many, 2).cookies(&[5, 6], 6),
@@ -182,7 +189,10 @@ pub(super) fn run() -> Result<()> {
         ]);
     }
     for case in cases {
-        case.check(&mut app, &notes, || poke(&other, "trigger").map(drop))?;
+        let name = format!("functions: {}", case.program);
+        part(&name, || {
+            case.check(&mut app, &notes, || poke(&other, "trigger").map(drop))
+        })?;
     }
 
     // The same program at an offset, in an object that has not loaded it.
@@ -204,16 +214,17 @@ pub(super) fn run() -> Result<()> {
             1,
         ),
     ] {
-        case.check(&mut app, &notes, getpid)?;
+        let name = format!("functions: {}", case.program);
+        part(&name, || case.check(&mut app, &notes, getpid))?;
     }
-    crash(&mut app, &notes, &btf)?;
-    application(&mut app, &notes)?;
-    security(&mut app, &notes, &btf)?;
-    iterator(&mut app, &notes, &btf)?;
-    results(&image, &btf)?;
-    direct(&mut app, &notes)?;
-    programs(&plan, &btf)?;
-    module(&mut app, &notes, &btf)
+    part("functions: crash", || crash(&mut app, &notes, &btf))?;
+    part("functions: application", || application(&mut app, &notes))?;
+    part("functions: security", || security(&mut app, &notes, &btf))?;
+    part("functions: iterator", || iterator(&mut app, &notes, &btf))?;
+    part("functions: results", || results(&image, &btf))?;
+    part("functions: direct", || direct(&mut app, &notes))?;
+    part("functions: programs", || programs(&plan, &btf))?;
+    part("functions: module", || module(&mut app, &notes, &btf))
 }
 
 #[unsafe(no_mangle)]

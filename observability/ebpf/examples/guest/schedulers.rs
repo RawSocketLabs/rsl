@@ -1,9 +1,8 @@
 //! Let the schedulers of the object `schedulers` run the guest's tasks.
 
-use std::fs;
+use std::fs::{self, File};
 use std::hint;
 use std::io::{self, Write};
-use std::os::unix::fs::MetadataExt;
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -15,7 +14,7 @@ use super::helpers::App;
 use super::packets::cgroups;
 use super::raw::inside;
 use super::structures::{attach, set, wait};
-use super::{Result, unsupported};
+use super::{Result, group_id, unsupported};
 
 /// `SCX_EXIT_UNREG`.
 const DROPPED: u64 = 64;
@@ -159,8 +158,7 @@ fn nested(app: &mut App, btf: &Btf<'_>) -> Result<()> {
     program.ok_or("missing program")?.load()?;
     app.program("take_back")?.associate(&outer)?;
     inside(|| {
-        // Linux numbers a cgroup like its directory.
-        let group = fs::metadata("/sys/fs/cgroup/inside")?.ino();
+        let group = group_id(&File::open("/sys/fs/cgroup/inside")?)?;
         set(app, "INNER", "sub_cgroup_id", group.into())?;
         let inner = attach(app, "INNER", btf)?;
         load()?;

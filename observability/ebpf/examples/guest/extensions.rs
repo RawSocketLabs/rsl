@@ -12,10 +12,10 @@ use rsl_ebpf::btf::Btf;
 use rsl_ebpf::globals::Globals;
 use rsl_ebpf::image::Image;
 
-use super::Result;
 use super::helpers::App;
 use super::packets::enable;
 use super::structures::{Input, Queue, attach, connect, enter, new_ring, set, wait, window};
+use super::{Result, part};
 
 /// Where a program that runs often leaves its failures.
 const FAILURES: u32 = 32;
@@ -27,10 +27,12 @@ pub(super) fn run() -> Result<()> {
     let image = Image::parse(&object)?;
     let mut app = App::load("extensions", &image.bind_for(&Globals::default(), &btf)?)?;
     let loopback = enable(c"lo")?;
-    queue(&mut app, &btf, loopback.get())?;
-    congestion(&mut app, &btf)?;
-    ring(&mut app, &btf)?;
-    device(&mut app, &btf)
+    part("extensions: queue", || {
+        queue(&mut app, &btf, loopback.get())
+    })?;
+    part("extensions: congestion", || congestion(&mut app, &btf))?;
+    part("extensions: ring", || ring(&mut app, &btf))?;
+    part("extensions: device", || device(&mut app, &btf))
 }
 
 /// Check a program that ran at least once, and never failed.

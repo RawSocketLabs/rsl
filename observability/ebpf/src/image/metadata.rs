@@ -484,6 +484,7 @@ fn normalize_names(names: &mut Names<'_>, btf: &Btf<'_>, base: usize) -> Result<
 pub(crate) const REGISTERS: &str = if cfg!(any(
     target_arch = "aarch64",
     target_arch = "loongarch64",
+    target_arch = "powerpc",
     target_arch = "powerpc64"
 )) {
     "user_pt_regs"
@@ -500,7 +501,10 @@ const REGISTERS_TYPEDEF: bool = !cfg!(any(
     target_arch = "x86",
     target_arch = "x86_64",
     target_arch = "aarch64",
+    target_arch = "arm",
     target_arch = "loongarch64",
+    target_arch = "mips64",
+    target_arch = "powerpc",
     target_arch = "powerpc64",
     target_arch = "riscv64"
 ));

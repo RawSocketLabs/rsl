@@ -19,7 +19,7 @@ use super::helpers::App;
 use super::packets::{cgroups, enable};
 use super::raw::inside;
 use super::signing::{PROCESS, add_key};
-use super::{Result, mount, page_size};
+use super::{Result, mount, page_size, part};
 
 /// What the programs read from this process.
 static TEXT: &CStr = c"from the host";
@@ -60,7 +60,7 @@ pub(super) fn run() -> Result<()> {
     app.passed("copies", 0, 1)?;
     call(&mut app, "areas")?;
     app.passed("areas", 1, 1)?;
-    signalled(&mut app)?;
+    part("resources: signalled", || signalled(&mut app))?;
 
     fs::write("/sys/fs/cgroup/cgroup.subtree_control", "+memory")?;
     inside(|| {

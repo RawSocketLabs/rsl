@@ -4,6 +4,8 @@
 
 use core::marker::PhantomData;
 
+use crate::Plain;
+
 /// Layout of the questions, which an object asks in one read-only section.
 #[doc(hidden)]
 pub mod question {
@@ -33,6 +35,12 @@ pub mod question {
 
     /// Number of a structure or union in the kernel's type information.
     pub const TYPE: u32 = 8;
+
+    /// Byte offset of a member that is as wide as an address of the kernel.
+    pub const ADDRESS: u32 = 9;
+
+    /// Size of an address, for which the path is only an explanation.
+    pub const LONG: u32 = 10;
 
     /// Answer for something that the kernel lacks, when the program checks
     /// for it. As an offset it makes every address unreadable.
@@ -113,11 +121,22 @@ macro_rules! ask_kernel {
     }};
 }
 
+/// Whether the addresses of the running kernel have 32 bits.
+#[cfg(any(target_arch = "bpf", doc))]
+#[inline(always)]
+pub(super) fn has_narrow_addresses() -> bool {
+    crate::ask_kernel!(LONG, 0, "the size of an address") == 4
+}
+
 /// Where a structure of the running kernel has a member of type `T`. Made by
 /// [`field!`](crate::field).
 pub struct Field<T> {
     /// Bytes from the start of the structure.
     offset: u64,
+
+    /// Whether the kernel has 32 bits where the program has 64.
+    #[cfg_attr(not(target_arch = "bpf"), allow(dead_code))]
+    narrow: bool,
 
     /// Type of the member.
     member: PhantomData<fn() -> T>,
@@ -138,8 +157,28 @@ impl<T> Field<T> {
     pub fn at(offset: u64) -> Self {
         Self {
             offset,
+            narrow: false,
             member: PhantomData,
         }
+    }
+
+    /// A member that is as wide as an address, with its size in the kernel.
+    #[doc(hidden)]
+    #[must_use]
+    #[inline]
+    pub fn address(offset: u64, size: u64) -> Self {
+        Self {
+            offset,
+            narrow: size == 4,
+            member: PhantomData,
+        }
+    }
+
+    /// Whether the kernel has 32 bits where the program has 64.
+    #[cfg(any(target_arch = "bpf", doc))]
+    #[inline]
+    pub(super) fn is_narrow(self) -> bool {
+        self.narrow
     }
 
     /// Bytes from the start of the structure.
@@ -148,6 +187,48 @@ impl<T> Field<T> {
     pub fn offset(self) -> u64 {
         self.offset
     }
+}
+
+/// An `unsigned long` of the kernel, or any other integer that is as wide as
+/// its addresses, such as `size_t`. As a member in [`field!`](crate::field) it
+/// has 32 bits on a 32-bit processor and 64 bits on others.
+///
+/// ```ignore
+/// let start: u64 = area.load(field!(vm_area_struct.vm_start: Long)).get();
+/// ```
+///
+/// Where a program keeps one itself, in a map for example, it has 64 bits. A
+/// signed `long` of 32 bits arrives without its sign.
+#[derive(Clone, Copy, Debug, Default, Eq, Ord, PartialEq, PartialOrd)]
+#[repr(transparent)]
+pub struct Long(u64);
+
+impl Long {
+    /// The number.
+    #[inline]
+    #[must_use]
+    pub const fn get(self) -> u64 {
+        self.0
+    }
+}
+
+impl From<u64> for Long {
+    #[inline]
+    fn from(number: u64) -> Self {
+        Self(number)
+    }
+}
+
+impl From<Long> for u64 {
+    #[inline]
+    fn from(number: Long) -> Self {
+        number.0
+    }
+}
+
+// SAFETY: This is one integer.
+unsafe impl Plain for Long {
+    const ADDRESS: bool = true;
 }
 
 /// Find a member of a kernel structure in whatever kernel runs the program.
@@ -161,9 +242,14 @@ impl<T> Field<T> {
 /// }
 /// ```
 ///
-/// The path can go through nested structures and arrays, as in
+/// The type has to be [`Plain`]. The path can go through nested structures and arrays, as in
 /// `pid.numbers[0].nr: i32`, but not through pointers.
 /// Follow a pointer with another `load` or `get`.
+///
+/// The members of a structure have the same sizes on every processor, apart
+/// from pointers and `long`, which 32-bit processors have with half the size.
+/// Give those the types `KernelPtr`, `UserPtr` and [`Long`], as in
+/// `vm_area_struct.vm_start: Long`. The program then runs on both kinds.
 ///
 /// Binding the object to a kernel fails if the member does not exist or has
 /// another size than the given type. If some kernels lack it, check with
@@ -172,14 +258,26 @@ impl<T> Field<T> {
 #[macro_export]
 macro_rules! field {
     ($root:ident $(. $member:ident $([$index:literal])*)+ : $ty:ty) => {
-        $crate::producer::Field::<$ty>::at($crate::ask_kernel!(
-            OFFSET,
+        if const { <$ty as $crate::Plain>::ADDRESS } {
+            $crate::producer::Field::<$ty>::address(
+                $crate::field!(@ask ADDRESS, $ty, $root $(. $member $([$index])*)+),
+                $crate::field!(@ask SIZE, $ty, $root $(. $member $([$index])*)+),
+            )
+        } else {
+            $crate::producer::Field::<$ty>::at(
+                $crate::field!(@ask OFFSET, $ty, $root $(. $member $([$index])*)+),
+            )
+        }
+    };
+    (@ask $kind:ident, $ty:ty, $root:ident $(. $member:ident $([$index:literal])*)+) => {
+        $crate::ask_kernel!(
+            $kind,
             ::core::mem::size_of::<$ty>(),
             concat!(
                 stringify!($root)
                 $(, ".", stringify!($member) $(, "[", stringify!($index), "]")*)+
             )
-        ))
+        )
     };
 }
 

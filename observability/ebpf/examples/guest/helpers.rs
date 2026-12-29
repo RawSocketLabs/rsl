@@ -7,7 +7,6 @@ use std::io::{self, Read, Write};
 use std::net::{Ipv4Addr, Ipv6Addr, SocketAddr, TcpListener, TcpStream, UdpSocket};
 use std::num::NonZeroU32;
 use std::os::fd::{AsFd, AsRawFd};
-use std::os::unix::fs::MetadataExt;
 use std::path::Path;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -17,10 +16,10 @@ use rsl_ebpf::image::{Image, Prepared};
 use rsl_ebpf::loader::Object;
 use rsl_ebpf::program::{Counter, Hook, Link, ProgramFd, Sampling};
 
-use super::Result;
 use super::functions::Notes;
 use super::network::{connection, create, enable_pair, insert, socket_map};
 use super::packets::{cgroups, enable, request, synthetic};
+use super::{Result, group_id, part, present};
 
 const TEST: &str = "bpf_fentry_test2";
 const LOCAL: Ipv4Addr = Ipv4Addr::LOCALHOST;
@@ -36,7 +35,10 @@ pub(super) struct App {
 impl App {
     pub(super) fn open(source: &'static str) -> Result<Self> {
         let bytes = fs::read(format!("/{source}.o"))?;
-        Self::load(source, &Image::parse(&bytes)?.bind(&Globals::default())?)
+        let kernel = fs::read("/sys/kernel/btf/vmlinux")?;
+        let kernel = Btf::parse(&kernel)?;
+        let plan = Image::parse(&bytes)?.bind_for(&Globals::default(), &kernel)?;
+        Self::load(source, &plan)
     }
 
     pub(super) fn load(source: &'static str, plan: &Prepared<'_>) -> Result<Self> {
@@ -132,15 +134,21 @@ pub(super) fn run() -> Result<()> {
     fs::write("/proc/sys/net/ipv4/ip_forward", "1")?;
     fs::write("/proc/sys/net/ipv6/conf/all/forwarding", "1")?;
     let mut app = App::open("helpers")?;
-    direct(&mut app)?;
-    signals(&mut app)?;
-    tracing(&mut app)?;
-    sockets(&mut app, loopback)?;
-    frames(&mut app)?;
-    messages(&mut app)?;
-    groups(&mut app)?;
-    options(&mut app)?;
-    routes(&mut app, loopback)
+    part("helpers: direct", || {
+        let done = direct(&mut app);
+
+        // SAFETY: This takes plain numbers. This process has one thread.
+        assert_eq!(unsafe { libc::setregid(0, libc::gid_t::MAX) }, 0);
+        done
+    })?;
+    part("helpers: signals", || signals(&mut app))?;
+    part("helpers: tracing", || tracing(&mut app))?;
+    part("helpers: sockets", || sockets(&mut app, loopback))?;
+    part("helpers: frames", || frames(&mut app))?;
+    part("helpers: messages", || messages(&mut app))?;
+    part("helpers: groups", || groups(&mut app))?;
+    part("helpers: options", || options(&mut app))?;
+    part("helpers: routes", || routes(&mut app, loopback))
 }
 
 fn direct(app: &mut App) -> Result<()> {
@@ -158,7 +166,7 @@ fn direct(app: &mut App) -> Result<()> {
     let input = [
         u64::from(std::process::id()) << 32 | thread,
         7,
-        fs::metadata("/sys/fs/cgroup")?.ino(),
+        group_id(&File::open("/sys/fs/cgroup")?)?,
         (&raw mut word).expose_provenance() as u64,
         text.as_ptr().expose_provenance() as u64,
     ];
@@ -189,9 +197,6 @@ fn direct(app: &mut App) -> Result<()> {
         program.fd()?.run(&mut input)?;
         app.passed(name, slot, 1)?;
     }
-
-    // SAFETY: As above.
-    assert_eq!(unsafe { libc::setregid(0, libc::gid_t::MAX) }, 0);
 
     // SAFETY: The word is live, and the kernel changed it.
     assert_eq!(unsafe { (&raw const word).read_volatile() }, 42);
@@ -234,16 +239,22 @@ fn signals(app: &mut App) -> Result<()> {
                 tv_nsec: 0,
             };
             let next = || libc::sigtimedwait(&raw const set, std::ptr::null_mut(), &raw const wait);
-            let sum = next() + next();
-            libc::_exit(i32::from(sum != libc::SIGUSR1 + libc::SIGUSR2));
+
+            // Linux delivers one for the thread before one for the process.
+            let mut found = [next(), next()];
+            found.sort_unstable();
+            let mut both = [libc::SIGUSR1, libc::SIGUSR2];
+            both.sort_unstable();
+            libc::_exit((found != both).into());
         }
         let mut status = -1;
         assert_eq!(libc::waitpid(child, &raw mut status, 0), child);
         status
     };
     drop(link);
+    app.passed("signals to a child", 2, 2)?;
     assert_eq!(status, 0, "the child missed a signal");
-    app.passed("signals to a child", 2, 2)
+    Ok(())
 }
 
 fn tracing(app: &mut App) -> Result<()> {
@@ -452,6 +463,9 @@ fn keepalive() -> io::Result<()> {
 
 const DOMAIN: &str = "/proc/sys/kernel/domainname";
 
+/// The error of the programs, `ECONNREFUSED` on most processors.
+const REFUSED: i32 = 111;
+
 fn groups(app: &mut App) -> Result<()> {
     member(|group| {
         let hook = Hook::Cgroup(group.as_fd());
@@ -477,7 +491,7 @@ fn groups(app: &mut App) -> Result<()> {
             let link = app.install(hook, name)?;
             let refused = call().map_err(|error| error.raw_os_error());
             drop(link);
-            assert_eq!(refused, Err(Some(libc::ECONNREFUSED)), "{name}");
+            assert_eq!(refused, Err(Some(REFUSED)), "{name}");
             app.passed(name, slot, 1)?;
             call()?;
         }
@@ -488,7 +502,7 @@ fn groups(app: &mut App) -> Result<()> {
         app.passed("setting", 28, 1)?;
         let refused = fs::read(DOMAIN).map_err(|error| error.raw_os_error());
         drop(link);
-        assert_eq!(refused, Err(Some(libc::ECONNREFUSED)));
+        assert_eq!(refused, Err(Some(REFUSED)));
         assert_eq!(fs::read_to_string(DOMAIN)?.trim(), "given");
 
         let link = app.install(hook, "owner")?;
@@ -547,7 +561,7 @@ fn address(ip: Ipv4Addr) -> libc::sockaddr {
 
 /// Look up and use a route to a neighbor on a virtual pair.
 fn routes(app: &mut App, loopback: NonZeroU32) -> Result<()> {
-    if !Path::new("/sys/module/veth").try_exists()? {
+    if !present("veth")? {
         writeln!(io::stdout(), "not tested without veth: routes")?;
         return Ok(());
     }

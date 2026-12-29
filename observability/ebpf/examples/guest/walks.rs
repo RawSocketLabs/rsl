@@ -10,7 +10,6 @@ use std::net::{Ipv4Addr, Ipv6Addr, TcpStream, UdpSocket};
 use std::num::NonZeroU32;
 use std::ops::{BitOr, Shl};
 use std::os::fd::{AsFd, AsRawFd, FromRawFd, OwnedFd};
-use std::os::unix::fs::MetadataExt;
 use std::path::Path;
 use std::thread;
 use std::time::{Duration, Instant};
@@ -27,7 +26,7 @@ use super::netlink::{Pair, modules, pair};
 use super::network::{attribute, connection, routing, send};
 use super::packets::{PAYLOAD, cgroups, enable};
 use super::resources::shared;
-use super::{Result, page_size};
+use super::{Result, alone, group_id, page_size, part};
 
 /// What the walks over the maps begin with.
 const NUMBERS: [(u32, u64); 3] = [(1, 10), (2, 20), (3, 30)];
@@ -40,13 +39,13 @@ pub(super) fn run() -> Result<()> {
     let bytes = fs::read("/walks.o")?;
     let image = Image::parse(&bytes)?;
     let mut app = App::load("walks", &image.bind_for(&Globals::default(), &btf)?)?;
-    objects(&mut app, &btf)?;
-    elements(&mut app, &btf)?;
-    sockets(&mut app, &btf)?;
-    groups(&mut app, &btf)?;
-    areas(&mut app, &btf)?;
-    buffers(&mut app, &btf)?;
-    lists(&mut app, &btf)?;
+    part("walks: objects", || objects(&mut app, &btf))?;
+    part("walks: elements", || elements(&mut app, &btf))?;
+    part("walks: sockets", || sockets(&mut app, &btf))?;
+    part("walks: groups", || groups(&mut app, &btf))?;
+    part("walks: areas", || areas(&mut app, &btf))?;
+    part("walks: buffers", || buffers(&mut app, &btf))?;
+    part("walks: lists", || lists(&mut app, &btf))?;
     drop(app);
 
     // Permissions belong to a thread, and so does the network namespace.
@@ -55,7 +54,7 @@ pub(super) fn run() -> Result<()> {
         few.join().map_err(|_| "the thread panicked")?
     })?;
     if modules(&["veth"], "a packet into another namespace")? {
-        crossing(&image, &btf)?;
+        part("walks: crossing", || crossing(&image, &btf))?;
     }
     writeln!(io::stdout(), "the other iterators work")?;
     Ok(())
@@ -158,6 +157,13 @@ fn elements(app: &mut App, btf: &Btf<'_>) -> Result<()> {
     };
     assert_eq!(error.kind(), io::ErrorKind::PermissionDenied, "{error}");
 
+    if alone()? {
+        writeln!(
+            io::stdout(),
+            "not tested with one CPU: values of all of them"
+        )?;
+        return Ok(());
+    }
     let data = map(app, "SHARES")?;
     let shares: PerCpuHashMap<u32, u64> = data.clone().try_into()?;
     let values: Vec<u64> = (5..).take(shares.cpus().len()).collect();
@@ -253,7 +259,7 @@ fn groups(app: &mut App, btf: &Btf<'_>) -> Result<()> {
     for path in &paths {
         fs::create_dir(path)?;
     }
-    let id = |path: &Path| fs::metadata(path).map(|data| data.ino());
+    let id = |path: &Path| group_id(&File::open(path)?);
     let [first, second, third] = [id(&paths[0])?, id(&paths[1])?, id(&paths[2])?];
     let root = id(Path::new("/sys/fs/cgroup"))?;
     let open = File::open(top)?;

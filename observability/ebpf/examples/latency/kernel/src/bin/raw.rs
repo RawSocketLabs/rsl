@@ -13,10 +13,10 @@ use rsl_ebpf::producer::context::{
     Iterator, KProbe, PerfEvent, Route, RouteTransmit, StructOps, Syscall, TcxEgress, Verdict, Xdp,
 };
 use rsl_ebpf::producer::{
-    Array, CgroupStorage, Global, InodeStorage, KernelPtr, PerfCounters, PerfEvents, SocketStorage,
-    cgroup_egress, cgroup_setsockopt, fentry, field, global, iter, kernel_has, kprobe, lsm,
-    lwt_seg6local, lwt_xmit, map, perf_event, pid_tgid, raw, struct_ops, syscall, task, tc,
-    tcx_egress, tp_btf, xdp,
+    Array, CgroupStorage, Global, InodeStorage, KernelPtr, Long, PerfCounters, PerfEvents,
+    SocketStorage, cgroup_egress, cgroup_setsockopt, fentry, field, global, iter, kernel_has,
+    kprobe, lsm, lwt_seg6local, lwt_xmit, map, perf_event, pid_tgid, raw, struct_ops, syscall,
+    task, tc, tcx_egress, tp_btf, xdp,
 };
 
 #[path = "../notes.rs"]
@@ -94,7 +94,12 @@ fn current(ctx: &Context<Syscall>) -> Checked {
     // SAFETY: Each helper writes at most the size of the buffer that it gets,
     // and reads only terminated text or live kernel memory.
     unsafe {
-        check!(raw::get_current_task() == current.address());
+        // Linux returns this address as a signed `long`.
+        let mut address = raw::get_current_task();
+        if kernel_has!(pt_regs.uregs) {
+            address &= 0xffff_ffff;
+        }
+        check!(address == current.address());
         check!(raw::get_numa_node_id() == 0);
 
         let mut pid = 0i32;
@@ -174,8 +179,8 @@ struct Area {
 /// Linux calls this with the area that holds the address.
 extern "C" fn area(_task: *mut c_void, area: *mut c_void, found: *mut Area) -> u64 {
     let area = KernelPtr::<u8>::from_address(area as u64);
-    let start = area.load(field!(vm_area_struct.vm_start: u64));
-    let end = area.load(field!(vm_area_struct.vm_end: u64));
+    let start = area.load(field!(vm_area_struct.vm_start: Long)).get();
+    let end = area.load(field!(vm_area_struct.vm_end: Long)).get();
 
     // SAFETY: `find_vma` passes the address of the caller's live value on.
     unsafe { found.write(Area { start, end }) };
@@ -203,7 +208,13 @@ fn caller() -> Checked {
             && kernel_has!(pt_regs.user_regs.gpr)
             && kernel_has!(pt_regs.user_regs.nip);
         let loongarch64 = kernel_has!(pt_regs.csr_era) && kernel_has!(pt_regs.regs);
-        check!(x86_64 || arm64 || s390x || riscv64 || powerpc64 || loongarch64);
+        let powerpc = kernel_has!(pt_regs.user_regs.mq)
+            && kernel_has!(pt_regs.user_regs.gpr)
+            && kernel_has!(pt_regs.user_regs.nip);
+        let mips64 = kernel_has!(pt_regs.cp0_epc) && kernel_has!(pt_regs.regs);
+        let arm = kernel_has!(pt_regs.uregs);
+        let known = x86_64 || arm64 || s390x || riscv64 || powerpc64 || loongarch64;
+        check!(known || powerpc || mips64 || arm);
         let address = if x86_64 {
             check!(good!(registers.get(field!(pt_regs.orig_ax: u64))) == 321);
             good!(registers.get(field!(pt_regs.ip: u64)))
@@ -216,11 +227,20 @@ fn caller() -> Checked {
             check!(good!(registers.get(field!(pt_regs.a7: u64))) == 280);
             good!(registers.get(field!(pt_regs.epc: u64)))
         } else if powerpc64 {
-            check!(good!(registers.get(field!(pt_regs.user_regs.gpr[0]: u64))) == 361);
-            good!(registers.get(field!(pt_regs.user_regs.nip: u64)))
+            check!(good!(registers.get(field!(pt_regs.user_regs.gpr[0]: Long))).get() == 361);
+            good!(registers.get(field!(pt_regs.user_regs.nip: Long))).get()
         } else if loongarch64 {
             check!(good!(registers.get(field!(pt_regs.regs[11]: u64))) == 280);
             good!(registers.get(field!(pt_regs.csr_era: u64)))
+        } else if powerpc {
+            check!(good!(registers.get(field!(pt_regs.user_regs.gpr[0]: Long))).get() == 361);
+            good!(registers.get(field!(pt_regs.user_regs.nip: Long))).get()
+        } else if mips64 {
+            check!(good!(registers.get(field!(pt_regs.regs[2]: u64))) == 5315);
+            good!(registers.get(field!(pt_regs.cp0_epc: u64)))
+        } else if arm {
+            check!(good!(registers.get(field!(pt_regs.uregs[7]: Long))).get() == 386);
+            good!(registers.get(field!(pt_regs.uregs[15]: Long))).get()
         } else {
             check!(good!(registers.get(field!(pt_regs.syscallno: i32))) == 280);
             good!(registers.get(field!(pt_regs.pc: u64)))
@@ -311,7 +331,9 @@ fn tasks(ctx: Context<Iterator>, task: KernelPtr<u8>) {
         return;
     }
     let mut typed = Typed {
-        value: task.at(field!(task_struct.tasks: [u64; 2])).address() as *mut c_void,
+        value: task
+            .at(field!(task_struct.tasks.next: KernelPtr<u8>))
+            .address() as *mut c_void,
         kind: LIST.get(),
         flags: 0,
     };
@@ -329,14 +351,32 @@ fn print(ctx: &Context<Iterator>, typed: &mut Typed) -> Checked {
     // struct bpf_iter_meta, which starts with the address of the file.
     let file = unsafe {
         let meta = ctx.as_ptr().cast::<*const *mut c_void>().read_volatile();
-        meta.read_volatile()
+        if kernel_has!(pt_regs.uregs) {
+            meta.cast::<u32>().read_volatile() as usize as *mut c_void
+        } else {
+            meta.read_volatile()
+        }
     };
     let mut text = [0u8; 24];
 
+    let size = if kernel_has!(pt_regs.uregs) { 12 } else { 16 };
+    if kernel_has!(pt_regs.uregs) {
+        // The first member has only 32 bits there. The others move down, over
+        // the upper half of the address, which the verifier lets nobody split.
+        let words = (&raw mut *typed).cast::<u32>();
+
+        // SAFETY: Both places are inside the structure.
+        unsafe {
+            words.add(1).write_volatile(LIST.get());
+            words.add(2).write_volatile(0);
+        }
+    }
+    let typed = output(typed);
+
     // SAFETY: The value has the type with this ID, and the sizes are right.
     unsafe {
-        good!(status(raw::seq_printf_btf(file, output(typed), 16, 0)));
-        let length = raw::snprintf_btf(text.as_mut_ptr().cast(), 24, output(typed), 16, 0);
+        good!(status(raw::seq_printf_btf(file, typed, size, 0)));
+        let length = raw::snprintf_btf(text.as_mut_ptr().cast(), 24, typed, size, 0);
         check!(length > 24);
     }
 
@@ -868,7 +908,7 @@ fn inspect(start: KernelPtr<u8>) -> Checked {
     const UNSUPPORTED: i64 = -95;
     let file = start.load(field!(linux_binprm.file: KernelPtr<u8>));
     let inode = file.load(field!(file.f_inode: KernelPtr<u8>));
-    let path = file.at(field!(file.f_path: [u64; 2])).address() as *const c_void;
+    let path = file.at(field!(file.f_path.mnt: KernelPtr<u8>)).address() as *const c_void;
     let mut name = [0u8; 16];
     let (mut whole, mut known) = ([0u64; 4], [0u64; 4]);
 

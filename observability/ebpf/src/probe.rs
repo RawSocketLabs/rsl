@@ -9,9 +9,12 @@
 use std::num::NonZeroU32;
 
 pub mod aarch64;
+pub mod arm;
 pub mod loongarch64;
+pub mod mips64;
 mod operand;
 pub use operand::{Argument, Source};
+pub mod powerpc;
 pub mod powerpc64;
 pub mod riscv64;
 pub mod s390x;
@@ -53,6 +56,11 @@ pub enum Error {
     /// A name also selects a dynamic resolver rather than a fixed entry.
     #[error("{0} names an indirect function, select an unambiguous direct symbol")]
     Indirect(String),
+
+    /// The function has instructions of 16 bits (Thumb, MIPS16 or
+    /// `microMIPS`), in which Linux cannot set a probe.
+    #[error("{0} has instructions of 16 bits, which Linux cannot probe")]
+    Compact(String),
 
     /// An SDT descriptor does not follow the `SystemTap` note ABI.
     #[error("invalid .note.stapsdt {0}")]
@@ -126,8 +134,9 @@ pub struct Executable<'data> {
 
 impl<'data> Executable<'data> {
     /// Parse little- or big-endian executable bytes. Supports i386,
-    /// x86-64, `AArch64`, `LoongArch64`, RISC-V and s390x direct code symbols,
-    /// and those of `PowerPC64` with version 2 of its ELF ABI.
+    /// x86-64, `AArch64`, `LoongArch64`, RISC-V, s390x, 32-bit ARM, MIPS64 and
+    /// 32-bit `PowerPC` direct code symbols, and those of `PowerPC64` with
+    /// version 2 of its ELF ABI.
     ///
     /// # Errors
     ///
@@ -145,6 +154,9 @@ impl<'data> Executable<'data> {
                     | Architecture::Riscv64
                     | Architecture::S390x
                     | Architecture::LoongArch64
+                    | Architecture::Arm
+                    | Architecture::Mips64
+                    | Architecture::PowerPc
                     | Architecture::PowerPc64
             )
             || elf.architecture() == Architecture::PowerPc64 && !has_direct_functions(&elf)
@@ -194,8 +206,8 @@ impl<'data> Executable<'data> {
     ///
     /// # Errors
     ///
-    /// Reports a missing or ambiguous function, an indirect function,
-    /// corrupt metadata or a symbol outside executable file bytes.
+    /// Reports a missing or ambiguous function, an indirect function, one with
+    /// instructions of 16 bits, corrupt metadata or a symbol outside executable file bytes.
     pub fn function(&self, name: &str) -> Result<u64, Error> {
         let symbol = self.function_symbol(name)?;
         let inner = if self.elf.architecture() == Architecture::PowerPc64 {
@@ -235,6 +247,14 @@ impl<'data> Executable<'data> {
             };
             if !symbol.is_definition() || st_info & 15 != elf::STT_FUNC {
                 return Err(Error::Format);
+            }
+            let compact = match self.elf.architecture() {
+                Architecture::Arm => symbol.address() % 2 == 1,
+                Architecture::Mips64 => st_other >= 1 << 7,
+                _ => false,
+            };
+            if compact {
+                return Err(Error::Compact(name.into()));
             }
             let value = FunctionSymbol {
                 address: symbol.address(),
@@ -333,6 +353,21 @@ impl<'data> Executable<'data> {
         Ok(sites)
     }
 
+    /// Whether the code at an address of a file for 32-bit ARM is Thumb. The
+    /// nearest symbol before it named `$a`, `$t` or `$d` says so. A stripped
+    /// file has none of them.
+    fn is_thumb(&self, address: u64) -> bool {
+        self.elf
+            .symbols()
+            .filter(|symbol| symbol.address() <= address)
+            .filter_map(|symbol| {
+                let kind = symbol.name().ok()?.split('.').next()?;
+                matches!(kind, "$a" | "$t" | "$d").then_some((symbol.address(), kind))
+            })
+            .max_by_key(|&(start, _)| start)
+            .is_some_and(|(_, kind)| kind == "$t")
+    }
+
     fn descriptor(
         &self,
         mut data: &'data [u8],
@@ -363,7 +398,8 @@ impl<'data> Executable<'data> {
         let adjust = |value: u64| {
             u64::try_from(i128::from(value) + delta).map_err(|_| Error::Note("base correction"))
         };
-        let offset = self.translate(adjust(pc)?, false)?;
+        let site = adjust(pc)?;
+        let offset = self.translate(site, false)?;
         let semaphore = if counter == 0 {
             None
         } else {
@@ -391,6 +427,9 @@ impl<'data> Executable<'data> {
             || strings.next().is_some()
         {
             return Err(Error::Note("descriptor strings"));
+        }
+        if self.elf.architecture() == Architecture::Arm && self.is_thumb(site) {
+            return Err(Error::Compact(format!("{provider}:{name}")));
         }
         Ok(UsdtSite {
             provider,

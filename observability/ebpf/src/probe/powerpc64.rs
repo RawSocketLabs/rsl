@@ -43,7 +43,14 @@ fn argument(text: &str) -> Option<Argument> {
     })
 }
 
-/// A register such as `3`, `r3` or `%r3`.
+/// Number of a register such as `3`, `r3` or `%r3`.
+pub(super) fn number(text: &str) -> Option<usize> {
+    let number = text.trim_start_matches('%').trim_start_matches('r');
+    let canonical = [number, &format!("r{number}"), &format!("%r{number}")].contains(&text);
+    let index: usize = number.parse().ok()?;
+    (canonical && index.to_string() == number).then_some(index)
+}
+
 fn register(text: &str) -> Option<Register> {
     use Register::{
         R0, R1, R2, R3, R4, R5, R6, R7, R8, R9, R10, R11, R12, R13, R14, R15, R16, R17, R18, R19,
@@ -53,12 +60,7 @@ fn register(text: &str) -> Option<Register> {
         R0, R1, R2, R3, R4, R5, R6, R7, R8, R9, R10, R11, R12, R13, R14, R15, R16, R17, R18, R19,
         R20, R21, R22, R23, R24, R25, R26, R27, R28, R29, R30, R31,
     ];
-    let number = text.trim_start_matches('%').trim_start_matches('r');
-    let canonical = [number, &format!("r{number}"), &format!("%r{number}")].contains(&text);
-    let index: usize = number.parse().ok()?;
-    (canonical && index.to_string() == number)
-        .then(|| slots.get(index).copied())
-        .flatten()
+    slots.get(number(text)?).copied()
 }
 
 #[cfg(test)]

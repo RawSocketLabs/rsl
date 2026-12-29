@@ -21,8 +21,8 @@ use rsl_ebpf::{ArenaPtr, Plain};
 
 use super::helpers::App;
 use super::network::{NEW, attribute, routing};
-use super::packets::{enable, pin_thread};
-use super::{Result, unsupported};
+use super::packets::{allow, enable, pin_thread};
+use super::{Result, part, present, unsupported};
 
 const EXCHANGES: usize = 8;
 
@@ -57,14 +57,16 @@ pub(super) fn run() -> Result<()> {
     let image = Image::parse(&object)?;
     let mut app = App::load("structures", &image.bind_for(&Globals::default(), &btf)?)?;
     let loopback = enable(c"lo")?;
-    refusals(&mut app, &btf)?;
-    congestion(&mut app, &btf)?;
-    scheduler(&mut app, &btf)?;
-    ordered(&mut app, &btf)?;
-    queue(&mut app, &btf, loopback.get())?;
-    ring(&mut app, &btf)?;
-    device(&mut app, &btf)?;
-    handshake(&mut app, &btf)
+    part("structures: refusals", || refusals(&mut app, &btf))?;
+    part("structures: congestion", || congestion(&mut app, &btf))?;
+    part("structures: scheduler", || scheduler(&mut app, &btf))?;
+    part("structures: ordered", || ordered(&mut app, &btf))?;
+    part("structures: queue", || {
+        queue(&mut app, &btf, loopback.get())
+    })?;
+    part("structures: ring", || ring(&mut app, &btf))?;
+    part("structures: device", || device(&mut app, &btf))?;
+    part("structures: handshake", || handshake(&mut app, &btf))
 }
 
 pub(super) fn attach(app: &mut App, name: &str, types: &Btf<'_>) -> Result<Link> {
@@ -329,6 +331,10 @@ fn scheduler(app: &mut App, btf: &Btf<'_>) -> Result<()> {
 
 /// Bind this thread to each CPU, and see which set the program gets.
 fn affinities(sets: &Arena<Affinity>) -> io::Result<[u64; 2]> {
+    // Linux tells a scheduler only about changes, and an earlier test can have
+    // left the thread on one CPU.
+    allow(&[0, 1])?;
+
     // SAFETY: The call takes nothing and cannot fail.
     let id = unsafe { libc::gettid() };
     let thread = sets
@@ -515,7 +521,7 @@ impl Input {
             0xc0,
         ];
         const DEVICES: &str = "/sys/bus/hid/devices";
-        if !Path::new("/sys/module/uhid").try_exists()? {
+        if !present("uhid")? {
             writeln!(io::stdout(), "not tested without uhid: HID")?;
             return Ok(None);
         }

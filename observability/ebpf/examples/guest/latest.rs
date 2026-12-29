@@ -6,7 +6,6 @@ use std::io::{self, Read, Write};
 use std::net::{Ipv4Addr, SocketAddr, TcpListener, TcpStream, UdpSocket};
 use std::num::NonZeroU64;
 use std::os::fd::{AsFd, AsRawFd, BorrowedFd};
-use std::os::unix::fs::MetadataExt;
 use std::process::Command;
 use std::thread;
 use std::time::{Duration, Instant};
@@ -24,7 +23,7 @@ use super::packets::{cgroups, enable};
 use super::raw::{STARTED, inside};
 use super::resources::call;
 use super::structures::{attach, connect, wait, window};
-use super::{Result, mount, unsupported};
+use super::{Result, group_id, mount, part, unsupported};
 
 const LOCAL: Ipv4Addr = Ipv4Addr::LOCALHOST;
 
@@ -59,8 +58,8 @@ pub(super) fn run() -> Result<()> {
     deep.set("DEPTH", 9u64)?;
     let plan = image.bind_for(&shallow, &btf)?;
     let mut app = App::load("latest", &plan)?;
-    follow(&mut app, plan.load()?)?;
-    readers(&mut app)?;
+    part("latest: follow", || follow(&mut app, plan.load()?))?;
+    part("latest: readers", || readers(&mut app))?;
 
     let mut deep = App::load("latest", &image.bind_for(&deep, &btf)?)?;
     match leave(&mut app, &mut deep) {
@@ -70,18 +69,20 @@ pub(super) fn run() -> Result<()> {
         done => done?,
     }
 
-    member(|group| connections(&mut app, &btf, group))?;
-    segments(&mut app, &btf)?;
-    namespaces(&mut app, &btf)?;
-    labels(&mut app, &btf)?;
-    names(&mut app, &btf)?;
+    part("latest: member", || {
+        member(|group| connections(&mut app, &btf, group))
+    })?;
+    part("latest: segments", || segments(&mut app, &btf))?;
+    part("latest: namespaces", || namespaces(&mut app, &btf))?;
+    part("latest: labels", || labels(&mut app, &btf))?;
+    part("latest: names", || names(&mut app, &btf))?;
     call(&mut app, "sends")?;
     app.passed("send", 26, 1)?;
     receiver.set_read_timeout(Some(Duration::from_secs(5)))?;
     let mut text = [0; 16];
     let (length, _) = receiver.recv_from(&mut text)?;
     assert_eq!(&text[..length], b"kernel");
-    groups(&mut app)?;
+    part("latest: groups", || groups(&mut app))?;
     for (test, run) in [
         ("a scheduler that waits for user space", lazy as Test),
         ("a scheduler with the kernel's numbers", places),
@@ -173,7 +174,7 @@ fn registered(link: &Link, group: u64) -> Result<u32> {
 /// Programs for the connections of a cgroup.
 fn connections(app: &mut App, btf: &Btf<'_>, group: &File) -> Result<()> {
     const KIND: &str = "bpf_tcp_ops";
-    let number = group.metadata()?.ino();
+    let number = group_id(group)?;
     let watch = app
         .object
         .struct_ops("WATCH", btf)?

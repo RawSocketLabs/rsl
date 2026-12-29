@@ -242,6 +242,7 @@ impl<T: declarations::Scalar> Global<T> {
 }
 
 pub mod aarch64;
+pub mod arm;
 pub mod context;
 mod declarations;
 #[doc(hidden)]
@@ -249,6 +250,7 @@ pub mod kernel;
 pub mod loongarch64;
 pub mod maps;
 mod memory;
+pub mod mips64;
 pub(crate) mod object;
 #[doc(inline)]
 pub use crate::maps::Update;
@@ -268,6 +270,9 @@ pub use maps::{declare_map, field_record, field_words};
 #[doc(hidden)]
 pub use memory::argument;
 pub use memory::{Argument, KernelPtr, UserPtr};
+#[cfg(any(target_arch = "bpf", doc))]
+#[doc(hidden)]
+pub use memory::{long_argument, padded_argument};
 #[doc(inline)]
 pub use rsl_ebpf_macros::{
     cgroup_bind4, cgroup_bind6, cgroup_connect_unix, cgroup_connect4, cgroup_connect6, cgroup_dev,
@@ -285,6 +290,7 @@ pub use rsl_ebpf_macros::{
     tcx_ingress, tp_btf, tracepoint, uprobe, uprobe_multi, uprobe_session, uretprobe,
     uretprobe_multi, usdt, xdp, xdp_cpumap, xdp_devmap,
 };
+pub mod powerpc;
 pub mod powerpc64;
 mod print;
 pub mod raw;
@@ -295,6 +301,12 @@ pub mod raw;
 mod replace;
 pub mod riscv64;
 pub mod s390x;
+#[cfg(any(target_arch = "bpf", doc))]
+#[allow(
+    clippy::inline_always,
+    reason = "a call that is not inlined would be one more function for the verifier"
+)]
+mod syscall;
 pub mod x86_64;
 
 /// Items of `#[derive(Plain)]` that only a program needs.
@@ -317,13 +329,15 @@ macro_rules! __producer {
 pub use crate::{
     field, kernel_enum, kernel_has, kernel_size, kernel_type, output, per_cpu, print, seq_print,
 };
-pub use kernel::Field;
+pub use kernel::{Field, Long};
 pub use print::Printable;
 #[doc(hidden)]
 pub use print::conversions;
 pub use replace::{Answer, Shared};
 #[doc(hidden)]
 pub use replace::{Received, exchangeable};
+#[cfg(any(target_arch = "bpf", doc))]
+pub use syscall::syscall_result;
 
 // The host documentation lists the helpers. Nothing on the host can call them.
 #[cfg(any(target_arch = "bpf", doc))]

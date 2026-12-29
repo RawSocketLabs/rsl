@@ -6,17 +6,23 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use std::iter;
 use std::num::NonZeroU32;
 
-use btf::{Btf, Definition, EnumValue, Kind, Member, Type};
+use btf::{Btf, Definition, EnumValue, Kind, Member, PointerSize, Type};
 
 use super::Error;
 use super::relocate::same_signature;
 use crate::producer::kernel::question;
+
+/// What compilers call the type that is as wide as an address.
+const LONG: [&str; 2] = ["unsigned long", "long unsigned int"];
 
 /// The definitions with wanted names, of a kernel and of some of its modules.
 #[derive(Default)]
 pub(super) struct Kernel<'a> {
     /// Searched in order, the kernel itself first. Empty without a target.
     scopes: Vec<Scope<'a>>,
+
+    /// Size of an address in the kernel.
+    address: u32,
 }
 
 /// The type information of a kernel or of one module.
@@ -86,12 +92,15 @@ impl<'a> Kernel<'a> {
         modules: &'a [Btf<'a>],
         wanted: impl Iterator<Item = &'n str>,
     ) -> Result<Self, Error> {
-        let wanted: HashSet<Cow<'_, [u8]>> = wanted
+        let mut wanted: HashSet<Cow<'_, [u8]>> = wanted
             .flat_map(|name| {
                 let earlier = earlier(name).map(|name| Cow::Owned(name.into_bytes()));
                 iter::once(Cow::Borrowed(name.as_bytes())).chain(earlier)
             })
             .collect();
+        if !wanted.is_empty() {
+            wanted.extend(LONG.map(|name| Cow::Borrowed(name.as_bytes())));
+        }
         let base = target.and_then(Btf::base);
         let mut scopes = Vec::with_capacity(modules.len() + 2);
         for types in base.into_iter().chain(target).chain(modules) {
@@ -112,7 +121,8 @@ impl<'a> Kernel<'a> {
             }
             scopes.push(Scope { types, named });
         }
-        Ok(Self { scopes })
+        let address = scopes.first().map_or(8, Scope::address);
+        Ok(Self { scopes, address })
     }
 
     /// The only declaration of this kind in the first place that has one.
@@ -203,7 +213,10 @@ impl<'a> Kernel<'a> {
         let (name, members) = path.split_once('.').unwrap_or((path, ""));
         for scope in &self.scopes {
             let types = scope.named(name).filter(|d| is_type(d.kind()));
-            let place = agreed(path, types.map(|d| place(d.ty()?, members, path)))?;
+            let place = agreed(
+                path,
+                types.map(|d| place(d.ty()?, members, path, self.address)),
+            )?;
             if place.is_some() {
                 return Ok(place);
             }
@@ -258,13 +271,25 @@ impl<'a> Kernel<'a> {
             section[at..at + 8].copy_from_slice(&answer.to_ne_bytes());
         };
         for q in questions {
+            if q.kind == question::LONG {
+                // A 32-bit process can have a kernel of either kind.
+                if size_of::<usize>() != 8 {
+                    self.require(q.path)?;
+                }
+                write(q.at, self.address.into());
+                continue;
+            }
             self.require(q.path)?;
             let found = match q.kind {
                 question::HAS_TYPE => self.exists(q.path)?,
                 question::HAS_FUNCTION => self.function(q.path)?.is_some(),
                 question::HAS_VARIABLE => self.declares(Kind::Variable, q.path),
                 question::HAS_CONSTANT => self.constant(q.path)?.is_some(),
-                question::OFFSET | question::SIZE | question::CONSTANT | question::TYPE => continue,
+                question::OFFSET
+                | question::ADDRESS
+                | question::SIZE
+                | question::CONSTANT
+                | question::TYPE => continue,
                 _ => return Err(Error::Invalid("question about the kernel")),
             };
             write(q.at, found.into());
@@ -277,7 +302,7 @@ impl<'a> Kernel<'a> {
         let mut places = BTreeMap::new();
         for q in questions {
             let (found, excused) = match q.kind {
-                question::OFFSET | question::SIZE => {
+                question::OFFSET | question::ADDRESS | question::SIZE => {
                     let place = match places.get(q.path) {
                         Some(&place) => place,
                         None => self.place(q.path)?,
@@ -285,7 +310,12 @@ impl<'a> Kernel<'a> {
                     places.insert(q.path, place);
                     let found = match place {
                         Some((_, size)) if q.kind == question::SIZE => Some(size.into()),
-                        Some((_, size)) if size != q.width => {
+                        Some((offset, size))
+                            if q.kind == question::ADDRESS && size == self.address =>
+                        {
+                            Some(offset.into())
+                        }
+                        Some((_, size)) if size != q.width || q.kind == question::ADDRESS => {
                             return Err(Error::FieldWidth {
                                 field: q.path.into(),
                                 kernel: size,
@@ -312,7 +342,37 @@ impl<'a> Kernel<'a> {
     }
 }
 
+/// Size of an address of a kernel with these types.
+pub(super) fn address_size(target: &Btf<'_>) -> u32 {
+    let types = target.base().unwrap_or(target);
+    let long = |definition: &Definition<'_>| {
+        let name = types.identifier_at(definition.name_offset());
+        name.is_ok_and(|name| LONG.iter().any(|long| long.as_bytes() == name))
+    };
+    address(types, types.definitions().filter(long))
+}
+
+/// Size of an address: what the caller said, or that of one of these types
+/// called `long`. BPF itself has eight bytes, so take that for a kernel
+/// without either.
+fn address<'a>(types: &Btf<'_>, mut long: impl Iterator<Item = Definition<'a>>) -> u32 {
+    match types.pointer_size() {
+        Some(PointerSize::Bits32) => 4,
+        Some(PointerSize::Bits64) => 8,
+        None => long
+            .find_map(|d| {
+                let number = d.kind() == Kind::Integer;
+                d.ty().ok()?.size_bytes().ok().filter(|_| number)
+            })
+            .unwrap_or(8),
+    }
+}
+
 impl<'a> Scope<'a> {
+    fn address(&self) -> u32 {
+        address(self.types, LONG.iter().flat_map(|name| self.named(name)))
+    }
+
     fn named(&self, name: &str) -> impl Iterator<Item = Definition<'a>> {
         self.named
             .get(name.as_bytes())
@@ -373,7 +433,12 @@ fn follow<'a>(
 }
 
 /// Offset and size of a member at the end of a path.
-fn place(ty: Type<'_>, members: &str, path: &str) -> Result<Option<(u32, u32)>, Error> {
+fn place(
+    ty: Type<'_>,
+    members: &str,
+    path: &str,
+    address: u32,
+) -> Result<Option<(u32, u32)>, Error> {
     let too_far = || Error::Unsupported(format!("the offset of {path}"));
     let mut offset = 0u32;
     let last = follow(ty, members, path, |step| {
@@ -384,23 +449,24 @@ fn place(ty: Type<'_>, members: &str, path: &str) -> Result<Option<(u32, u32)>, 
                 }
                 offset => offset?,
             },
-            Step::Element(ty, index) => index.checked_mul(size(ty)?).ok_or_else(too_far)?,
+            Step::Element(ty, index) => {
+                index.checked_mul(size(ty, address)?).ok_or_else(too_far)?
+            }
         };
         offset = offset.checked_add(distance).ok_or_else(too_far)?;
         Ok(())
     })?;
-    last.map(|ty| Ok((offset, size(ty)?))).transpose()
+    last.map(|ty| Ok((offset, size(ty, address)?))).transpose()
 }
 
-/// Size of a type, zero for a flexible array. BPF itself has pointers of
-/// eight bytes, so take that for a kernel whose pointer size nobody gave.
-fn size(ty: Type<'_>) -> Result<u32, Error> {
+/// Size of a type, zero for a flexible array. `address` is that of a pointer.
+fn size(ty: Type<'_>, address: u32) -> Result<u32, Error> {
     match ty.size_bytes() {
         Err(btf::Error::UnknownPointerSize) => match ty.array() {
-            Ok((element, count)) => size(element)?
+            Ok((element, count)) => size(element, address)?
                 .checked_mul(count)
                 .ok_or(Error::Limit("size of a kernel type")),
-            Err(_) => Ok(8),
+            Err(_) => Ok(address),
         },
         size => Ok(size?),
     }

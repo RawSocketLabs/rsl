@@ -392,6 +392,7 @@ struct Rings {
 }
 
 /// The kernel's `io_uring_cqe`.
+#[derive(Clone, Copy, Plain)]
 #[repr(C)]
 struct Completion {
     label: u64,

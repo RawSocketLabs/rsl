@@ -8,17 +8,17 @@ use core::ops::ControlFlow;
 use rsl_ebpf::Plain;
 use rsl_ebpf::maps::Prefix;
 use rsl_ebpf::producer::context::{
-    BtfTracePoint, CgroupSock, Classifier, Context, Direction, FEntry, Lsm, ReusePort, SockOps,
-    SocketLookup, SocketReceive, SocketSend, TcxEgress, Verdict, Xdp,
+    BtfTracePoint, CgroupSock, Classifier, Context, Direction, Lsm, RawTracePoint, ReusePort,
+    SockOps, SocketLookup, SocketReceive, SocketSend, TcxEgress, Verdict, Xdp,
 };
 use rsl_ebpf::producer::{
     Array, ArrayOfMaps, AttachedStorage, BloomFilter, CgroupStorage, Cgroups, CpuMap, DeviceHash,
     DeviceMap, HashMap, HashOfMaps, InodeStorage, KernelPtr, LruHashMap, LruPerCpuHashMap,
     Otherwise, PerCpuArray, PerCpuAttachedStorage, PerCpuHashMap, PerfCounters, PerfEvents,
     PrefixMap, ProgramTable, Queue, ResizableHashMap, ReusePortSockets, Ring, SocketHash,
-    SocketMap, SocketStorage, Stack, TaskStorage, Update, XdpSockets, cgroup_sock_create, cpu,
-    fentry, lsm, map, sk_lookup, sk_msg, sk_reuseport, sk_skb_verdict, sockops, tc, tcx_egress,
-    tp_btf, xdp, xdp_cpumap, xdp_devmap,
+    SocketMap, SocketStorage, Stack, TaskStorage, Update, XdpSockets, cgroup_sock_create, cpu, lsm,
+    map, raw_tp, sk_lookup, sk_msg, sk_reuseport, sk_skb_verdict, sockops, tc, tcx_egress, tp_btf,
+    xdp, xdp_cpumap, xdp_devmap,
 };
 
 #[path = "../notes.rs"]
@@ -79,23 +79,29 @@ macro_rules! keyed {
         check!(slot.get() == 7);
         slot.set(8);
         check!(some!($map.get(&$first)) == 8);
-        let mut sum = 0;
-        let count = good!($map.for_each(|_, value| {
-            sum += value.get();
-            ControlFlow::Continue(())
-        }));
-        check!(count == 3 && sum == 53);
-        let count = good!($map.for_each(|_, _| ControlFlow::Break(())));
-        check!(count == 1);
         good!($map.delete(&$second));
         check!($map.delete(&$second) == Err(-2));
         check!(some!($map.get(&$host)) == 40);
     };
 }
 
-/// All tests of the first group observe one function that the kernel runs
-/// for them.
-#[fentry(bpf_fentry_test1)]
+/// Afterwards the first key has 8 and the host's has 40. Linux cannot call
+/// functions of a program on every processor, so this is a test of its own.
+macro_rules! visited {
+    ($map:ident) => {
+        let mut sum = 0;
+        let count = good!($map.for_each(|_, value| {
+            sum += value.get();
+            ControlFlow::Continue(())
+        }));
+        check!(count == 2 && sum == 48);
+        let count = good!($map.for_each(|_, _| ControlFlow::Break(())));
+        check!(count == 1);
+    };
+}
+
+/// The host runs the programs of the first group itself.
+#[raw_tp(sys_enter)]
 fn hashes() {
     done(0, keys());
 }
@@ -109,7 +115,38 @@ fn keys() -> Checked {
     Ok(())
 }
 
-#[fentry(bpf_fentry_test1)]
+#[raw_tp(sys_enter)]
+fn visits() {
+    done(36, visit());
+}
+
+#[inline(always)]
+fn visit() -> Checked {
+    visited!(HASH);
+    visited!(LRU);
+    visited!(GROWING);
+    visited!(SPLIT);
+    visited!(LRU_SPLIT);
+    Ok(())
+}
+
+#[raw_tp(sys_enter)]
+fn visits_places() {
+    done(38, visit_places());
+}
+
+#[inline(always)]
+fn visit_places() -> Checked {
+    let mut sum = 0;
+    let count = good!(WORDS.for_each(|index, value| {
+        sum += index.cast_signed() * value.get();
+        ControlFlow::Continue(())
+    }));
+    check!(count == 4 && sum == -7);
+    Ok(())
+}
+
+#[raw_tp(sys_enter)]
 fn per_cpu_hashes() {
     done(1, keys_per_cpu());
 }
@@ -118,12 +155,37 @@ fn per_cpu_hashes() {
 fn keys_per_cpu() -> Checked {
     keyed!(SPLIT, 1, 2, 9);
     keyed!(LRU_SPLIT, 1, 2, 9);
+    Ok(())
+}
+
+/// Reach the values of the other one of two CPUs.
+#[raw_tp(sys_enter)]
+fn others() {
+    done(37, other());
+}
+
+#[inline(always)]
+fn other() -> Checked {
     let other = 1 - cpu();
     check!(some!(SPLIT.slot_on(other, &1)).get() == 0);
     some!(SPLIT.slot_on(other, &1)).set(70);
     check!(some!(LRU_SPLIT.slot_on(cpu(), &1)).get() == 8);
     check!(SPLIT.slot_on(other, &3).is_none());
     check!(SPLIT.slot_on(4096, &1).is_none());
+    Ok(())
+}
+
+#[raw_tp(sys_enter)]
+fn others_places() {
+    done(39, other_place());
+}
+
+#[inline(always)]
+fn other_place() -> Checked {
+    let other = 1 - cpu();
+    check!(some!(TALLY.slot_on(other, &1)).get() == 0);
+    some!(TALLY.slot_on(other, &1)).set(60);
+    check!(some!(TALLY.get(1)) == 6);
     Ok(())
 }
 
@@ -140,7 +202,7 @@ static SCRATCH: PerCpuArray<[u64; 128]> = PerCpuArray::new(1);
 #[map]
 static TALLY: PerCpuArray<u64> = PerCpuArray::new(2);
 
-#[fentry(bpf_fentry_test1)]
+#[raw_tp(sys_enter)]
 fn arrays() {
     done(2, places());
 }
@@ -152,13 +214,6 @@ fn places() -> Checked {
     check!(WORDS.get(4).is_none());
     good!(WORDS.set(1, &-3));
     some!(WORDS.slot(1)).add(-4);
-    let mut sum = 0;
-    let count = good!(WORDS.for_each(|index, value| {
-        sum += index.cast_signed() * value.get();
-        ControlFlow::Continue(())
-    }));
-    check!(count == 4 && sum == -7);
-
     good!(PAIRS.set(1, &NEW));
     let slot = some!(PAIRS.slot(1));
 
@@ -179,7 +234,6 @@ fn places() -> Checked {
     }
 
     some!(TALLY.slot(1)).add(6);
-    some!(TALLY.slot_on(1 - cpu(), &1)).set(60);
     check!(some!(TALLY.get(1)) == 6);
     Ok(())
 }
@@ -200,7 +254,7 @@ static ROUTES: PrefixMap<4, u32> = PrefixMap::new(8);
 #[map]
 static TRAFFIC: PrefixMap<8, u64> = PrefixMap::new(8);
 
-#[fentry(bpf_fentry_test1)]
+#[raw_tp(sys_enter)]
 fn lines() {
     done(3, line_up());
 }
@@ -228,7 +282,7 @@ fn line_up() -> Checked {
     Ok(())
 }
 
-#[fentry(bpf_fentry_test1)]
+#[raw_tp(sys_enter)]
 fn prefixes() {
     done(4, longest());
 }
@@ -269,7 +323,7 @@ static SMALL: Ring<u64> = Ring::new(4096);
 #[map]
 static LARGE: Ring<Large> = Ring::new(4096);
 
-#[fentry(bpf_fentry_test1)]
+#[raw_tp(sys_enter)]
 fn rings() {
     done(5, fill_rings());
 }
@@ -302,14 +356,14 @@ fn fill_rings() -> Checked {
 static WAKES: Ring<u64> = Ring::new(4096);
 
 /// The host sleeps while these run. Each must wake it.
-#[fentry(bpf_fentry_test1)]
+#[raw_tp(sys_enter)]
 fn wake_after_discard() {
     drop(WAKES.reserve());
     let sent = WAKES.send(&1);
     done(33, if sent { Ok(()) } else { Err(line!().into()) });
 }
 
-#[fentry(bpf_fentry_test1)]
+#[raw_tp(sys_enter)]
 fn wake_after_quiet() {
     let quiet = WAKES.send_quietly(&2);
     let sent = WAKES.send_and_wake(&3);
@@ -329,13 +383,13 @@ static EVENTS: PerfEvents<Pair> = PerfEvents::new();
 #[map]
 static CLOCKS: PerfCounters = PerfCounters::new();
 
-#[fentry(bpf_fentry_test1)]
-fn emit(ctx: Context<FEntry>) {
+#[raw_tp(sys_enter)]
+fn emit(ctx: Context<RawTracePoint>) {
     done(6, send_event(&ctx));
 }
 
 #[inline(always)]
-fn send_event(ctx: &Context<FEntry>) -> Checked {
+fn send_event(ctx: &Context<RawTracePoint>) -> Checked {
     check!(EVENTS.send(ctx, &NEW));
     let reading = good!(CLOCKS.read());
     check!(reading.value != 0 && reading.enabled >= reading.running);
@@ -393,7 +447,7 @@ static SHARDS: ArrayOfMaps<HashMap<u32, u64>> = ArrayOfMaps::new(2, HashMap::new
 #[map]
 static NAMED: HashOfMaps<u32, Array<u64>> = HashOfMaps::new(2, Array::new(2));
 
-#[fentry(bpf_fentry_test1)]
+#[raw_tp(sys_enter)]
 fn nested() {
     done(11, inside());
 }
@@ -404,6 +458,16 @@ fn inside() -> Checked {
     let shard = some!(SHARDS.get(1));
     check!(shard.get(&5) == Some(40));
     good!(shard.update(&6, &41, Update::Any));
+    Ok(())
+}
+
+#[raw_tp(sys_enter)]
+fn named() {
+    done(40, find_named());
+}
+
+#[inline(always)]
+fn find_named() -> Checked {
     check!(NAMED.get(&1).is_none());
     let named = some!(NAMED.get(&7));
     some!(named.slot(1)).add(3);
@@ -422,7 +486,7 @@ static FILES: InodeStorage<u64> = InodeStorage::new();
 #[map]
 static SOCKETS: SocketStorage<u64> = SocketStorage::new();
 
-#[fentry(bpf_fentry_test1)]
+#[raw_tp(sys_enter)]
 fn threads() {
     done(12, this_thread());
 }
@@ -500,7 +564,7 @@ fn created(ctx: Context<CgroupSock>) -> Verdict<CgroupSock> {
 #[map]
 static MEMBERS: Cgroups = Cgroups::new(2);
 
-#[fentry(bpf_fentry_test1)]
+#[raw_tp(sys_enter)]
 fn member() {
     done(16, belongs());
 }

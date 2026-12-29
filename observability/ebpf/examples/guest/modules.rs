@@ -13,7 +13,7 @@ use super::extensions::often;
 use super::helpers::App;
 use super::packets::{enable, synthetic};
 use super::structures::{attach, connect, window};
-use super::{Result, flows};
+use super::{Result, flows, part};
 
 /// The modules whose functions the object calls.
 const MODULES: [&str; 7] = [
@@ -85,10 +85,10 @@ pub(super) fn run() -> Result<()> {
         (4, "interface"),
     ];
     let mut app = load(&btf, &opened, None, &programs)?;
-    flows::found(&mut app)?;
+    part("modules: flows::found", || flows::found(&mut app))?;
     enable(c"lo")?;
-    bbr(&mut app, &btf)?;
-    dctcp(&mut app, &btf)
+    part("modules: bbr", || bbr(&mut app, &btf))?;
+    part("modules: dctcp", || dctcp(&mut app, &btf))
 }
 
 fn bbr(app: &mut App, btf: &Btf<'_>) -> Result<()> {

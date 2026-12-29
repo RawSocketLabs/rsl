@@ -7,7 +7,6 @@ use std::io::{self, Read, Write};
 use std::net::{Ipv4Addr, SocketAddr, TcpListener, TcpStream, UdpSocket};
 use std::num::NonZeroU32;
 use std::os::fd::{AsFd, AsRawFd, FromRawFd, OwnedFd};
-use std::path::Path;
 use std::time::{Duration, Instant};
 
 use rsl_ebpf::globals::Globals;
@@ -17,9 +16,9 @@ use rsl_ebpf::program::{
     Anchor, AttachOptions, Hook, Netfilter, Position, ProgramFd, Protocol, Stage, XdpMode,
 };
 
-use super::Result;
 use super::functions::Notes;
 use super::packets::{enable, synthetic};
+use super::{Result, part, present};
 
 const LOCAL: SocketAddr = SocketAddr::V4(std::net::SocketAddrV4::new(Ipv4Addr::LOCALHOST, 0));
 
@@ -63,16 +62,16 @@ pub(super) fn run() -> Result<()> {
     let mut object = Image::parse(&bytes)?.bind(&Globals::default())?.load()?;
     let notes = Notes::take(&mut object)?;
     let mut app = App { object, notes };
-    results(&mut app)?;
-    filter(&mut app)?;
-    lookup(&mut app)?;
-    dissect(&mut app, loopback)?;
-    reuseport(&mut app)?;
-    migration(&mut app)?;
-    streams(&mut app)?;
-    chain(&mut app, loopback)?;
-    netkit(&mut app)?;
-    veth(&mut app)
+    part("network: results", || results(&mut app))?;
+    part("network: filter", || filter(&mut app))?;
+    part("network: lookup", || lookup(&mut app))?;
+    part("network: dissect", || dissect(&mut app, loopback))?;
+    part("network: reuseport", || reuseport(&mut app))?;
+    part("network: migration", || migration(&mut app))?;
+    part("network: streams", || streams(&mut app))?;
+    part("network: chain", || chain(&mut app, loopback))?;
+    part("network: netkit", || netkit(&mut app))?;
+    part("network: veth", || veth(&mut app))
 }
 
 /// Programs that a test run proves. `netlink.rs` attaches those for traffic
@@ -349,18 +348,18 @@ pub(super) fn insert(map: &OwnedFd, socket: &TcpStream) -> Result<()> {
     struct Update {
         map: u32,
         padding: u32,
-        key: *const u32,
-        value: *const i32,
+        key: u64,
+        value: u64,
         flags: u64,
     }
 
-    let key = 0;
+    let key = 0u32;
     let value = socket.as_raw_fd();
     let update = Update {
         map: u32::try_from(map.as_raw_fd())?,
         padding: 0,
-        key: &raw const key,
-        value: &raw const value,
+        key: (&raw const key).addr().try_into()?,
+        value: (&raw const value).addr().try_into()?,
         flags: 0,
     };
 
@@ -650,7 +649,7 @@ fn netkit(app: &mut App) -> Result<()> {
 
 /// A program bound to one device, which can use its hardware hints.
 fn veth(app: &mut App) -> Result<()> {
-    if !Path::new("/sys/module/veth").try_exists()? {
+    if !present("veth")? {
         writeln!(io::stdout(), "not tested without veth: device-bound XDP")?;
         return Ok(());
     }

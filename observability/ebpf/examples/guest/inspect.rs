@@ -21,13 +21,13 @@ use rsl_ebpf::program::{
 };
 use rsl_ebpf::uapi::{AttachType, LinkType, ProgramType};
 
-use super::Result;
 use super::functions::joint_trampolines;
 use super::helpers::App;
 use super::loading;
 use super::network::{check, netkit_pair, socket_map};
 use super::packets::{cgroups, enable};
 use super::timers::{call, load};
+use super::{Result, group_id, part};
 
 /// Functions that every kernel with `CONFIG_NET` has for tests like this.
 const TESTS: [&str; 2] = ["bpf_fentry_test1", "bpf_fentry_test2"];
@@ -45,19 +45,21 @@ pub(super) fn run() -> Result<()> {
     let plan = image.bind_for(&Globals::default(), &btf)?;
     let mut app = App::load("inspect", &plan)?;
 
-    streams(&mut app)?;
-    program(&mut app)?;
-    runtime(&app)?;
-    kept_map(App::load("inspect", &plan)?)?;
-    loading::run(&plan)?;
+    part("inspect: streams", || streams(&mut app))?;
+    part("inspect: program", || program(&mut app))?;
+    part("inspect: runtime", || runtime(&app))?;
+    part("inspect: kept_map", || {
+        kept_map(App::load("inspect", &plan)?)
+    })?;
+    part("inspect: loading", || loading::run(&plan))?;
 
-    functions(&mut app, &btf)?;
-    application(&mut app)?;
-    packets(&mut app, loopback)?;
-    groups(&mut app, &btf)?;
-    chain(&mut app, loopback)?;
-    descriptors(&mut app)?;
-    refusals(&app)
+    part("inspect: functions", || functions(&mut app, &btf))?;
+    part("inspect: application", || application(&mut app))?;
+    part("inspect: packets", || packets(&mut app, loopback))?;
+    part("inspect: groups", || groups(&mut app, &btf))?;
+    part("inspect: chain", || chain(&mut app, loopback))?;
+    part("inspect: descriptors", || descriptors(&mut app))?;
+    part("inspect: refusals", || refusals(&app))
 }
 
 /// Text of a program, and what Linux adds.
@@ -110,9 +112,10 @@ fn streams(app: &mut App) -> Result<()> {
 }
 
 fn program(app: &mut App) -> Result<()> {
-    let speak = app.program("speak")?;
-    let info = speak.info()?;
-    assert_eq!(info.name, "speak");
+    load(app, "plain")?;
+    let plain = app.program("plain")?;
+    let info = plain.info()?;
+    assert_eq!(info.name, "plain");
     assert_eq!(info.kind, Some(ProgramType::Syscall));
     assert_eq!((info.user, info.gpl, info.interface), (0, true, None));
     assert_eq!(info.target, None);
@@ -134,7 +137,7 @@ fn program(app: &mut App) -> Result<()> {
     names.sort();
     assert_eq!(names, [".rodata", "CALLS", "LAST"]);
     let types = inspect::types(info.types.ok_or("no types")?)?;
-    Btf::parse(&types)?.function_id("speak")?;
+    Btf::parse(&types)?.function_id("plain")?;
 
     // Found by ID and in the lists.
     assert_eq!(inspect::program(info.id)?.info()?, info);
@@ -142,31 +145,31 @@ fn program(app: &mut App) -> Result<()> {
     for other in inspect::programs() {
         found |= other?.info()?.id == info.id;
     }
-    assert!(found, "speak is not in the list");
+    assert!(found, "plain is not in the list");
     let count = inspect::maps().collect::<io::Result<Vec<_>>>()?.len();
     assert!(count >= 3, "{count} maps");
 
-    let translated = speak.translated()?;
+    let translated = plain.translated()?;
     assert!(translated.len() > 80 && translated.len() % 8 == 0);
-    let native = speak.native()?;
+    let native = plain.native()?;
     assert!(native.len() > 80);
 
     // The functions that the program inlines have their own files.
-    let lines = speak.lines()?;
+    let lines = plain.lines()?;
     let last = lines.last().ok_or("no lines")?;
     assert!((last.instruction as usize) < translated.len() / 8);
     assert!(lines.is_sorted_by_key(|line| line.instruction));
-    let own = lines
-        .iter()
-        .find(|line| line.file.ends_with("bin/inspect.rs") && line.text.trim() == "output!(");
+    let own = lines.iter().find(|line| {
+        line.file.ends_with("bin/inspect.rs") && line.text.trim() == "print!(\"counted %d\", 5);"
+    });
     assert!(own.is_some_and(|line| line.line > 30), "{lines:?}");
 
     // Nobody sees addresses now, so nobody sees native code.
     fs::write("/proc/sys/kernel/kptr_restrict", "2")?;
-    let hidden = speak.native().map_err(|error| error.kind());
+    let hidden = plain.native().map_err(|error| error.kind());
     fs::write("/proc/sys/kernel/kptr_restrict", "0")?;
     assert_eq!(hidden.err(), Some(ErrorKind::PermissionDenied));
-    assert_eq!(speak.native()?.len(), native.len());
+    assert_eq!(plain.native()?.len(), native.len());
     writeln!(
         io::stdout(),
         "program {} has {} translated and {} native bytes",
@@ -178,11 +181,11 @@ fn program(app: &mut App) -> Result<()> {
 }
 
 fn runtime(app: &App) -> Result<()> {
-    let speak = app.program("speak")?;
-    let run = || speak.run(&mut []);
-    let before = speak.stats()?;
+    let plain = app.program("plain")?;
+    let run = || plain.run(&mut []);
+    let before = plain.stats()?;
     run()?;
-    assert_eq!(speak.stats()?, before, "nobody measures");
+    assert_eq!(plain.stats()?, before, "nobody measures");
     let first = inspect::measure_runtime()?;
     let second = inspect::measure_runtime()?;
     run()?;
@@ -190,7 +193,7 @@ fn runtime(app: &App) -> Result<()> {
     run()?;
     drop(second);
     run()?;
-    let after = speak.stats()?;
+    let after = plain.stats()?;
     assert_eq!(after.runs, before.runs + 2);
     assert!(after.runtime > before.runtime);
     writeln!(io::stdout(), "two measured runs in {:?}", after.runtime)?;
@@ -199,8 +202,8 @@ fn runtime(app: &App) -> Result<()> {
 
 /// A map that only a program keeps, without using it.
 fn kept_map(mut app: App) -> Result<()> {
-    load(&mut app, "speak")?;
-    let id = app.program("speak")?.info()?.id;
+    load(&mut app, "plain")?;
+    let id = app.program("plain")?.info()?.id;
     let program = inspect::program(id)?;
     let labels = app.object.take_map("LABELS").ok_or("missing LABELS")?;
     let before = program.info()?.maps;
@@ -599,7 +602,7 @@ fn groups(app: &mut App, btf: &Btf<'_>) -> Result<()> {
         let hook = Hook::Cgroup(group.as_fd());
         let (link, at) = place(app, name, hook, &plain, LinkType::Cgroup)?;
         let expected = Attachment::Cgroup {
-            cgroup: NonZeroU64::new(group.metadata()?.ino()),
+            cgroup: NonZeroU64::new(group_id(group)?),
             kind: Some(AttachType::CgroupInetSockCreate),
         };
         assert_eq!(at, expected);
@@ -705,6 +708,10 @@ fn descriptors(app: &mut App) -> Result<()> {
     assert_eq!(seen.attachment, expected);
 
     // The way of old tools: an event without a link.
+    if app.program("event").is_err() {
+        let program = app.object.program_mut("event").ok_or("missing event")?;
+        program.load()?;
+    }
     let program = app.program("event")?;
     let event = old_tracepoint(program.as_fd().as_raw_fd())?;
     let seen = inspect::opened(me, event.as_raw_fd())?;
@@ -767,7 +774,8 @@ fn refusals(app: &App) -> Result<()> {
         assert_eq!(error.map(|e| e.kind()), Some(ErrorKind::NotFound));
     }
 
-    let entry = app.program("entry")?;
+    // Not every processor can load the first one, which has a target.
+    let entry = app.program("entry").or_else(|_| app.program("event"))?;
     let known = entry.info()?;
     thread::scope(|scope| {
         let unprivileged = scope.spawn(|| -> io::Result<()> {

@@ -20,7 +20,7 @@ use rsl_ebpf::uapi::{AttachType, Command as Call, MapType, ProgramType};
 use super::helpers::App;
 use super::packets::enable;
 use super::structures::{connect, window};
-use super::{Result, jumps, modules};
+use super::{Result, jumps, modules, part};
 
 /// Argument that makes this program the process in the namespace.
 pub(super) const CONTAINER: &str = "container";
@@ -237,15 +237,15 @@ pub(super) fn container() -> Result<()> {
     }
     let mut app = App::load("token", plan.token(token.clone()))?;
     packets(&mut app)?;
-    congestion(&mut app, &kernel)?;
-    probes(&mut app)?;
+    part("tokens: congestion", || congestion(&mut app, &kernel))?;
+    part("tokens: probes", || probes(&mut app))?;
     app.object.inner_map("SHARDS")?;
     not_allowed(&mut app)?;
 
     // The second load asks Linux for the types of the pinned maps.
     drop(app);
     let mut again = App::load("token", &plan)?;
-    count(&mut again, "session", 2)?;
+    part("tokens: session", || count(&mut again, "session", 2))?;
     let threads: Storage<u64> = take(&mut again.object, "THREADS")?;
     let process = this_process()?;
     threads.set(&process, &5, Update::Any)?;

@@ -80,6 +80,11 @@ pub unsafe trait Plain: Copy + 'static {
     #[doc(hidden)]
     const NAME: Name = Name::NONE;
 
+    /// Whether this is one integer that is as wide as an address wherever the
+    /// kernel has it. A program has 64 bits for it on every processor.
+    #[doc(hidden)]
+    const ADDRESS: bool = false;
+
     /// Copy a value except for the parts that belong to Linux.
     ///
     /// # Safety

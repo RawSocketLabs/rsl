@@ -36,7 +36,7 @@ assuming a compatible producer, thread filter and counter map.
 | Application functions and markers | [Uprobe, uretprobe and multi-site USDT](userspace.md) in the calling application, another process or all of them, checked file offsets, cookies and optional semaphores | RSL resolves a trusted executable or shared object. The producer filters sibling threads and validates the argument ABI. |
 | Sampling and stack attribution | [Perf sampling](profiling.md) of a thread or a CPU, stack maps with IPs or build IDs, ELF symbolization and explicit loss counters | Use the BPF ring for results, or a perf event array where a ring is not available. There is no DWARF unwinder. Compare [Aya maps](https://docs.rs/aya/0.16.0/aya/maps/) and [libbpf-rs coverage](https://docs.rs/libbpf-rs/latest/libbpf_rs/). |
 | Packets and sockets | [XDP, TCX, socket filters and cgroup skb](packets.md), netkit, netfilter, socket lookup, socket maps, `SO_REUSEPORT` and every cgroup hook | RSL creates kernel links where Linux has them. Programs in classic traffic control and [on routes](packets.md#attach-to-a-route) have none, so `TrafficLink` and `RouteLink` remove them when dropped. Socket lookup, `SO_REUSEPORT` and socket map programs [select or redirect to a socket](maps.md#find-the-right-map) from a map. Programs and maps can go [into a network card](packets.md#run-in-the-network-card), which is tested with a simulated one. The guest sends a packet straight into another network namespace with `redirect_peer`. XDP in the driver is tested with [cards that QEMU emulates](packets.md#check-drivers-of-network-cards), not with real ones. |
-| Event arguments | [Typed parameters](bindings.md#read-the-event) for system calls, raw and BTF tracepoints, fentry and fexit | The compiler checks names and count for system calls only. Probes read arguments and results of C functions through the context, on x86-64, arm64, riscv64, s390x, 64-bit PowerPC and LoongArch. Fields of an ordinary tracepoint need an unsafe read. |
+| Event arguments | [Typed parameters](bindings.md#read-the-event) for system calls, raw and BTF tracepoints, fentry and fexit | The compiler checks names and count for system calls only. Probes read arguments and results of C functions through the context, on x86-64, arm64, riscv64, s390x, PowerPC, LoongArch, 32-bit ARM and MIPS64. Fields of an ordinary tracepoint need an unsafe read. |
 | Kernel layout changes | Borrowed BTF, typed members, explicit scalar bindings and all 13 CO-RE operations for standalone target BTF. A Rust producer finds members, sizes and enum values [by name](kernel.md) | [Aya's loader](https://docs.rs/aya/latest/aya/struct.EbpfLoader.html) and [libbpf](https://docs.kernel.org/bpf/libbpf/libbpf_overview.html) can discover kernel BTF. RSL takes it explicitly, so a build machine can check another kernel's layouts offline. |
 | Kernel helpers | Safe functions and context methods over 122 helpers, and [`producer::raw`](../src/producer/raw.rs) with all 211 of Linux 7.3. Programs in the guest call every one | The rest needs `unsafe`. No virtual machine here has branch records, so for `read_branch_records` and `get_branch_snapshot` the guest checks only that they say so. `override_return` needs `CONFIG_BPF_KPROBE_OVERRIDE`, and the two IMA helpers need `CONFIG_IMA`. |
 | Kernel functions and variables (kfuncs, ksyms) | [Any that BTF describes](kernel.md), in the kernel or in a module. Fedora's Linux 7.3.8 has 319 of these functions, and its modules have 31 more. Programs in the guest call 311 and 31 of them. Of the other 8, the guest attaches programs to 3, Linux itself calls 2 for every packet queue, the verifier refuses every call of `__bpf_trap`, and 2 release objects that only the test module of Linux makes. For those 2 the verifier accepts the calls, but nothing is there to release. The programs check what each call returned or changed. | A few have a safe form. Others are `extern "C"` declarations, whose types nothing compares with the kernel. Variables without BTF have no address here. |
@@ -56,10 +56,6 @@ assuming a compatible producer, thread filter and counter map.
 | GCC 16.2 | The fixtures for hooks, maps and layouts pass. GCC has no arena variables and no jump tables. |
 | `bpf-linker` 0.13 | All C fixtures passed in a manual run, compiled by `clang -emit-llvm` and with a `switch` in place of a `goto *`, whose [list of labels](objects.md#load-an-object-of-a-c-compiler) it puts where Linux cannot use it. |
 
-The host side also compiles for `powerpc-unknown-linux-gnu`,
-`mips-unknown-linux-gnu` and `armv7-unknown-linux-gnueabihf`, but was not run
-there.
-
 ## Which kernels were tried
 
 The kernels are for x86-64 unless the table says otherwise.
@@ -74,6 +70,7 @@ The kernels are for x86-64 unless the table says otherwise.
 | Fedora 7.3.5 for riscv64 | All pass in an emulator, except for what the next table names. |
 | Fedora 7.3.11 for ppc64le | All pass in an emulator, except for what the next table names. |
 | Arch Linux 7.3.11 for LoongArch | All pass in an emulator, except for what the next table names. The IMA hashes did not run, as this kernel has no IMA. |
+| Linux 7.3.11 for 32-bit ARM (`armv7`), MIPS64 (`mips64el`) and 32-bit PowerPC, built with Clang and with types (BTF) | Most pass in an emulator. [Small processors](#small-processors) lists the rest. |
 | Fedora 7.4.0 | All pass, `override_return` and what 7.4 added too. |
 | Fedora 7.4.0 for arm64 | All pass in an emulator, what 7.4 added too, except for programs on many functions through trampolines (`fentry_multi` and its kin). |
 | Fedora 7.4.0 for ppc64le | All pass in an emulator, `override_return` and what 7.4 added too, except for what the next table names. Leaving nested calls does not work there. |
@@ -116,14 +113,83 @@ Some more differences matter when you move a program:
   guest starts Linux with `slab_debug=F`, which avoids it.
 - **PowerPC, probes.** A kprobe on a function of exactly 16 bytes lands on the
   function behind it. This is a fault of Linux.
-- **PowerPC, system calls.** At `syscall_exit` a failure can look like a small
-  positive result. [`syscall_result`](bindings.md#read-the-event) corrects it.
+- **PowerPC and MIPS, system calls.** At `syscall_exit` a failure can look like a small
+  positive result. [`syscall_result`](bindings.md#read-the-event) corrects it,
+  except on 32-bit PowerPC.
 - **Page size.** Fedora's kernel for PowerPC has pages of 64 KiB, and Arch's
   for LoongArch of 16 KiB. RSL makes
   a ring as large as one page if you ask for less, and `Ring::capacity` tells a
   program the result.
 - **LoongArch, stacks.** A kernel stack that a program takes ends at the
   program, without the functions that led to it.
+
+### Small processors
+
+Linux does less on 32-bit ARM, MIPS64 and 32-bit PowerPC. No distribution's
+kernel has types there, so the guest used kernels built for this test. It names
+each part that it leaves out, for one of these reasons:
+
+| Part | 32-bit ARM | MIPS64 | 32-bit PowerPC |
+|---|---|---|---|
+| Callbacks: timers, `for_each`, work queues | No | No | Yes, but wrong |
+| A program that calls its own functions | Interpreted | Interpreted | Yes, but wrong |
+| `fentry`, `fexit`, `fsession`, `fmod_ret`, `lsm`, `freplace` | No | No | No |
+| `struct_ops` | No | No | No |
+| `kprobe_multi` and its kin | No | No | No |
+| `uprobe_multi`, `uretprobe_multi` | No | Yes | No |
+| `uprobe_session` | No | No | No |
+| Kernel functions (kfuncs), arenas, jump tables | No | No | No |
+| Iterators | Yes | Yes | No |
+| Stacks of processes | Without frame pointers only the first address | No | Yes |
+
+An interpreted program needs a kernel that was built with the interpreter. The
+library marks a function inline where it can, but the compiler decides about
+yours. Add `#[inline(always)]` to keep a program in one piece.
+
+These are faults of Linux 7.3 on such processors, and RSL cannot repair them.
+Two of them can stop the whole machine:
+
+- **32-bit PowerPC, functions.** A callback, or a function that is not inlined,
+  gets a wrong first argument. The callback of a timer stops the kernel.
+- **32-bit PowerPC, copies.** A copy of 32 bits between two registers is lost if
+  its next use has 64 bits, as an argument of a helper has, and the start of
+  turning an `i32` into an `i64`. The program then uses what the register had
+  before. The compiler decides where it copies.
+- **32-bit PowerPC, `cpu` and `task`.** Both return garbage.
+- **32-bit and big-endian, iterators.** Linux gives a program wrong addresses,
+  and using one stops the kernel. RSL reads them in a way that Linux refuses, so
+  loading fails with `EACCES`.
+- **32-bit, arrays of maps.** A program finds only the map in the first place.
+  A hash of maps works.
+- **32-bit ARM, atomic changes.** `Slot::add` on 64 bits stops the kernel if the
+  value is not at a multiple of 8. Values in prefix maps, in hashes that grow and
+  in storages are only at a multiple of 4. Use 32 bits there.
+
+And these are differences to know:
+
+- **32-bit PowerPC, storage.** As with ppc64le, it needs `slab_debug=F`.
+- **Members of kernel structures.** Use `KernelPtr`, `UserPtr` or
+  `producer::Long` for one that is as wide as an address. `field!` then reads 4
+  or 8 bytes, whichever the kernel has.
+- **Processes of 32 bits.** Such a process cannot tell how wide the kernel's
+  addresses are. Bind with `bind_for` and the kernel's types if a program has
+  an iterator, a system call's arguments or a netfilter hook, and for `field!`
+  and `kernel_has!`. Otherwise binding fails with `Target`.
+- **Allocation on MIPS and PowerPC.** A map that takes memory on demand can
+  report `OutOfMemory` once, and has it a moment later.
+- **MIPS numbers.** `SOL_SOCKET` is `0xffff` there, and signals and errors have
+  other numbers too. Use `libc` 0.2.192 or later, since earlier ones have a
+  wrong `SOL_SOCKET` for MIPS64.
+- **Short instructions.** Probes on Thumb, MIPS16 and microMIPS functions are
+  refused with `probe::Error::Compact`. Compile the function without them. A
+  stripped file for ARM does not tell which code is Thumb, so RSL cannot refuse a
+  USDT probe there, and Linux would damage the process.
+- **System calls with 32 bits.** An argument of 64 bits, such as the offset of
+  `pread64`, takes two registers. `syscall_enter` gives a program one register
+  for each parameter, so this one and all after it are wrong.
+- **Iterators with 32 bits.** Linux leaves the upper half of each address in the
+  context unset, unless it was built with `INIT_STACK_ALL_ZERO`, as the test's
+  kernels were. Without that, a check for the last call can fail.
 
 These parts stopped a test on 6.18:
 

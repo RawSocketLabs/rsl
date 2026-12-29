@@ -33,18 +33,27 @@ MACHINES = {
     "s390x": ((), "ttysclp0", 20),
     "powerpc64le": ((), "hvc0", 20),
     "loongarch64": (("-machine", "virt"), "ttyS0", 172),
+    "arm": (("-machine", "virt"), "ttyAMA0", 20),
+    "mips64el": (("-machine", "malta"), "ttyS0", 5038),
+    "powerpc": (("-machine", "mac99,via=pmu"), "ttyPZ0", 20),
 }
+
+# What QEMU calls a machine, where that differs.
+EMULATORS = {"powerpc64le": "ppc64", "powerpc": "ppc"}
 
 # How distributions pack modules, after `.ko`.
 SUFFIXES = (".xz", ".zst", "")
 
-# Machines whose programs need a standard library built here, and Rust's names
-# for them.
+# Machines whose programs need a standard library built here, and the names
+# that Rust and Zig have for them.
 FROM_SOURCE = {
-    "riscv64": "riscv64gc-unknown-linux-musl",
-    "s390x": "s390x-unknown-linux-musl",
-    "powerpc64le": "powerpc64le-unknown-linux-musl",
-    "loongarch64": "loongarch64-unknown-linux-musl",
+    "riscv64": ("riscv64gc-unknown-linux-musl", "riscv64-linux-musl"),
+    "s390x": ("s390x-unknown-linux-musl", "s390x-linux-musl"),
+    "powerpc64le": ("powerpc64le-unknown-linux-musl", "powerpc64le-linux-musl"),
+    "loongarch64": ("loongarch64-unknown-linux-musl", "loongarch64-linux-musl"),
+    "arm": ("armv7-unknown-linux-musleabihf", "arm-linux-musleabihf"),
+    "mips64el": ("mips64el-unknown-linux-muslabi64", "mips64el-linux-muslabi64"),
+    "powerpc": ("powerpc-unknown-linux-musl", "powerpc-linux-musleabihf"),
 }
 
 # The objects with tests of their own, each for a mode of the same name.
@@ -71,7 +80,7 @@ def binary(command, environment=None):
 
 
 def order(machine):
-    return "big" if machine == "s390x" else "little"
+    return "big" if machine in ("s390x", "powerpc") else "little"
 
 
 def build(test=None, obj=None, *, demo=None, contracts=False, machine="x86_64"):
@@ -98,10 +107,10 @@ def build(test=None, obj=None, *, demo=None, contracts=False, machine="x86_64"):
         # library. Build that one, and take the C library and the linker from
         # Zig, which would strip all symbols where Cargo asks to strip only
         # debug information.
-        target = FROM_SOURCE[machine]
+        target, zig = FROM_SOURCE[machine]
         linker = {"CARGO_PROFILE_RELEASE_STRIP": "none",
                   f"CARGO_TARGET_{target.upper().replace('-', '_')}_LINKER": str(HERE / "zig_linker.py"),
-                  "RSL_ZIG_TARGET": f"{machine}-linux-musl",
+                  "RSL_ZIG_TARGET": zig,
                   "RUSTFLAGS": "-Clink-self-contained=no -Ctarget-feature=+crt-static"
                                + (" -Cforce-frame-pointers=yes" if "--config" in examples else "")}
         examples = [part for part in examples if part != "--config" and not part.startswith("target.")]
@@ -155,7 +164,7 @@ def build(test=None, obj=None, *, demo=None, contracts=False, machine="x86_64"):
             raise SystemExit(f"no guest program calls these helpers: {', '.join(missing)}")
     signed = {}
     if "signing.o" in files:
-        runner = [f"qemu-{machine}"] if order(machine) != "little" else []
+        runner = [f"qemu-{EMULATORS.get(machine, machine)}"] if order(machine) != "little" else []
         for name in ("advance", "answer"):
             run = subprocess.run([*runner, host["sign"], files["signing.o"], name], stdout=subprocess.PIPE, check=True)
             signed[name] = run.stdout
@@ -421,19 +430,23 @@ def boot(kernel, ramdisk, accel, timeout, reporter, machine="x86_64", devices=()
     if machine == "powerpc64le":
         # QEMU has no `max` for this machine.
         cpu = "power10"
+    if machine == "mips64el":
+        cpu = "5KEf"
+    if machine == "powerpc":
+        cpu = "7447a"
     cmdline = f"console={console} quiet panic=-1 rdinit=/init RSL_EBPF_GUEST=1"
     cmdline = " ".join([cmdline, *parameters])
-    if machine == "powerpc64le":
+    if machine in ("powerpc64le", "arm", "mips64el", "powerpc"):
         # Without a check of its memory, Linux 7.3 has no storage for threads,
-        # sockets and files here: its allocator wants to exchange 16 bytes.
+        # sockets and files here: its allocator wants to exchange two words.
         cmdline += " slab_debug=F"
     if reporter:
         cmdline += " RSL_EBPF_BENCH=1"
     memory = "2G" if machine in ("powerpc64le", "loongarch64") else "768M"
-    system = {"powerpc64le": "ppc64"}.get(machine, machine)
+    system = EMULATORS.get(machine, machine)
     args = [
         f"qemu-system-{system}", *hardware, "-nodefaults", "-no-user-config", "-no-reboot",
-        "-accel", accel, "-cpu", cpu, "-smp", "2", "-m", memory,
+        "-accel", accel, "-cpu", cpu, "-smp", "1" if machine in ("mips64el", "powerpc") else "2", "-m", memory,
         *(devices or ("-nic", "none")), "-display", "none", "-serial", "stdio", "-monitor", "none",
         "-kernel", image or kernel, "-initrd", ramdisk,
         "-append", cmdline,

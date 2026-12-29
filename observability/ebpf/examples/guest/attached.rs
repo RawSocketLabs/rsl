@@ -7,7 +7,6 @@ use std::io::{self, Read, Write};
 use std::net::{Ipv4Addr, TcpListener, TcpStream, UdpSocket};
 use std::num::NonZeroU32;
 use std::os::fd::{AsFd, AsRawFd, FromRawFd, OwnedFd};
-use std::os::unix::fs::MetadataExt;
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::Path;
 use std::time::Duration;
@@ -24,7 +23,7 @@ use super::packets::{cgroups, enable, synthetic};
 use super::resources::call;
 use super::structures::wait;
 use super::verity::protect;
-use super::{Result, mount};
+use super::{Result, group_id, mount, part, present};
 
 const TEST: &str = "bpf_fentry_test1";
 
@@ -41,13 +40,15 @@ pub(super) fn run() -> Result<()> {
         "attached",
         &Image::parse(&object)?.bind_for(&Globals::default(), &btf)?,
     )?;
-    files(&mut app, &btf)?;
-    functions(&mut app, &btf)?;
-    ended(&mut app, &btf)?;
-    packets(&mut app, loopback)?;
-    member(|group| sockets(&mut app, group))?;
-    cards(&mut app)?;
-    protection(&mut app, loopback)
+    part("attached: files", || files(&mut app, &btf))?;
+    part("attached: functions", || functions(&mut app, &btf))?;
+    part("attached: ended", || ended(&mut app, &btf))?;
+    part("attached: packets", || packets(&mut app, loopback))?;
+    part("attached: member", || {
+        member(|group| sockets(&mut app, group))
+    })?;
+    part("attached: cards", || cards(&mut app))?;
+    part("attached: protection", || protection(&mut app, loopback))
 }
 
 fn status(code: i32) -> io::Result<()> {
@@ -119,7 +120,7 @@ fn functions(app: &mut App, btf: &Btf<'_>) -> Result<()> {
     let empty = Path::new("/sys/fs/cgroup/empty");
     fs::create_dir(empty)?;
     let stale: Array<u64> = take(&mut app.object, "STALE")?;
-    stale.set(0, &fs::metadata(empty)?.ino())?;
+    stale.set(0, &group_id(&File::open(empty)?)?)?;
     let links = [
         app.install(Hook::Function("bpf_rstat_flush", btf), "collects")?,
         app.install(Hook::Function(TEST, btf), "both")?,
@@ -258,7 +259,7 @@ fn cards(app: &mut App) -> Result<()> {
     test.context(&mut context).run(&mut [])?;
     app.passed("pulls", 16, 1)?;
 
-    if !Path::new("/sys/module/veth").try_exists()? {
+    if !present("veth")? {
         writeln!(io::stdout(), "not tested without veth: hints of a device")?;
         return Ok(());
     }
@@ -295,7 +296,7 @@ fn peer(name: &CStr) -> Result<CString> {
 
 /// Receive a packet through `IPsec`, with a cipher that changes nothing.
 fn protection(app: &mut App, loopback: NonZeroU32) -> Result<()> {
-    if !Path::new("/sys/module/esp4").try_exists()? {
+    if !present("esp4")? {
         writeln!(io::stdout(), "not tested without esp4: IPsec")?;
         return Ok(());
     }

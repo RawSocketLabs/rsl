@@ -13,9 +13,9 @@ use std::time::Duration;
 
 use rsl_ebpf::program::{ProgramError, ProgramFd, Route, RouteLink, Traffic, TrafficLink};
 
-use super::Result;
 use super::helpers::App;
 use super::network::{NEW, attribute, check, create, enable_pair, routing, send};
+use super::{Result, part, present};
 
 /// Protocol numbers that the programs note.
 const IPV4: u64 = 0x0800;
@@ -69,7 +69,7 @@ pub(super) fn pair(name: &'static str, four: Ipv4Addr, six: Ipv6Addr) -> Result<
 /// Whether these modules are there. A run of only this test needs them.
 pub(super) fn modules(names: &[&str], test: &str) -> Result<bool> {
     for name in names {
-        if !Path::new("/sys/module").join(name).try_exists()? {
+        if !present(name)? {
             let message = format!("not tested without {name}: {test}");
             if !Path::new("/latency.o").try_exists()? {
                 return Err(message.into());
@@ -96,18 +96,18 @@ pub(super) fn run() -> Result<()> {
     }
     let needed = ["sch_ingress", "cls_bpf", "cls_matchall", "act_bpf"];
     if modules(&needed, "classic traffic control")? {
-        traffic(&app, pair)?;
-        replaced_filter(&app, pair)?;
-        legacy(&app, pair)?;
+        part("netlink: traffic", || traffic(&app, pair))?;
+        part("netlink: replaced_filter", || replaced_filter(&app, pair))?;
+        part("netlink: legacy", || legacy(&app, pair))?;
     }
 
     fs::write("/proc/sys/net/ipv4/ip_forward", "1")?;
     fs::write("/proc/sys/net/ipv6/conf/all/forwarding", "1")?;
-    refused(&app, pair)?;
-    sending(&app, pair)?;
-    shared(&app, pair)?;
-    receiving(&app, pair)?;
-    segments(&app, pair)
+    part("netlink: refused", || refused(&app, pair))?;
+    part("netlink: sending", || sending(&app, pair))?;
+    part("netlink: shared", || shared(&app, pair))?;
+    part("netlink: receiving", || receiving(&app, pair))?;
+    part("netlink: segments", || segments(&app, pair))
 }
 
 fn interfaces() -> Result<Vec<String>> {

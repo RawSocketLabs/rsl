@@ -16,7 +16,7 @@ use rsl_ebpf::loader::{Array, HashMap, Object, Update};
 use rsl_ebpf::program::{Hook, ProgramError, Traffic, XdpMode};
 
 use super::netlink::modules;
-use super::{Result, mount, packets};
+use super::{Result, mount, packets, part};
 
 /// Files of the simulated card and of its only port.
 const CARD: &str = "/sys/kernel/debug/netdevsim/netdevsim7";
@@ -44,18 +44,18 @@ pub(super) fn run() -> Result<()> {
     let bytes = fs::read("/offload.o")?;
     let image = Image::parse(&bytes)?;
     let mut plan = image.bind(&Globals::default())?;
-    refused(&mut plan, card)?;
+    part("offload: refused", || refused(&mut plan, card))?;
     plan.map_hardware("TOTAL", card)?;
     plan.map_hardware("QUEUES", card)?;
-    pinned(&mut plan, card)?;
+    part("offload: pinned", || pinned(&mut plan, card))?;
 
     let mut object = plan.load()?;
-    maps(&object, card)?;
-    receive(&mut object, card)?;
+    part("offload: maps", || maps(&object, card))?;
+    part("offload: receive", || receive(&mut object, card))?;
     if modules(&["sch_ingress", "cls_bpf"], "classifiers in a network card")? {
-        classify(&mut object, card, &name)?;
+        part("offload: classify", || classify(&mut object, card, &name))?;
     }
-    gone(&object)
+    part("offload: gone", || gone(&object))
 }
 
 /// The program that a port runs, or zero.

@@ -5,6 +5,9 @@ use core::marker::PhantomData;
 #[cfg(any(target_arch = "bpf", doc))]
 use core::ptr;
 
+use super::kernel::Long;
+#[cfg(any(target_arch = "bpf", doc))]
+use super::kernel::has_narrow_addresses;
 #[cfg(any(target_arch = "bpf", doc))]
 use super::maps::Slot;
 use crate::{ArenaPtr, Plain};
@@ -46,7 +49,9 @@ macro_rules! pointers {
 
         // SAFETY: This is one integer. Using it as an address is a checked
         // copy by the kernel, which any value survives.
-        unsafe impl<T: 'static> Plain for $name<T> {}
+        unsafe impl<T: 'static> Plain for $name<T> {
+            const ADDRESS: bool = true;
+        }
 
         impl<T> $name<T> {
             /// Treat a number as an address, such as the register of a probe
@@ -77,13 +82,18 @@ pointers! {
     /// the kernel's own. Do not base a security decision on it.
     ///
     /// A pointer to a pointer works too: `argv` is a `UserPtr<UserPtr<u8>>`.
+    /// Its [`read`](Self::read) copies the 64 bits that a 64-bit process has
+    /// there. For a 32-bit one, read a `UserPtr<u32>` and make a pointer of
+    /// the number with [`from_address`](Self::from_address).
     UserPtr
 
     /// The address of a `T` in the kernel's own memory, as passed to one of
     /// its functions.
     ///
     /// Reading copies the value. `T` has to match the layout of the running
-    /// kernel, which nothing checks here.
+    /// kernel, which nothing checks here. A `T` that is itself a pointer is
+    /// read with 64 bits, so on a 32-bit kernel read a `KernelPtr<u32>` instead,
+    /// or use `field!` for a member of a structure.
     KernelPtr
 }
 
@@ -123,6 +133,17 @@ pub trait Argument: sealed::Sealed {
     /// Convert the 64-bit slot that Linux stores each argument in.
     #[doc(hidden)]
     fn from_slot(slot: u64) -> Self;
+
+    /// Convert the 32 bits that Linux stores a narrower argument in.
+    #[doc(hidden)]
+    #[inline]
+    #[must_use]
+    fn from_word(word: u32) -> Self
+    where
+        Self: Sized,
+    {
+        Self::from_slot(word.into())
+    }
 }
 
 macro_rules! integers {
@@ -139,6 +160,23 @@ macro_rules! integers {
             #[inline]
             fn from_slot(slot: u64) -> Self {
                 slot as $ty
+            }
+
+            // A wider number gets the sign, if it can have one.
+            #[allow(
+                clippy::cast_possible_truncation,
+                clippy::cast_possible_wrap,
+                clippy::cast_sign_loss,
+                clippy::cast_lossless,
+                trivial_numeric_casts
+            )]
+            #[inline]
+            fn from_word(word: u32) -> Self {
+                if <$ty>::MIN == 0 {
+                    word as $ty
+                } else {
+                    word as i32 as $ty
+                }
             }
         }
     )*};
@@ -168,6 +206,14 @@ macro_rules! addresses {
 }
 
 addresses!(UserPtr KernelPtr);
+
+impl sealed::Sealed for Long {}
+impl Argument for Long {
+    #[inline]
+    fn from_slot(number: u64) -> Self {
+        Self::from(number)
+    }
+}
 
 #[cfg(any(target_arch = "bpf", doc))]
 impl<V: Plain> sealed::Sealed for Option<Slot<V>> {}
@@ -220,9 +266,72 @@ pub unsafe fn argument<T: Argument>(context: *const u8, slot: usize) -> T {
     T::from_slot(unsafe { context.cast::<u64>().add(slot).read_volatile() })
 }
 
+/// Read one parameter that has room for 64 bits, but uses only the first ones
+/// if it is narrower. Every parameter of an iterator is so.
+///
+/// # Safety
+///
+/// `context` must be the live context of an iterator.
+#[cfg(any(target_arch = "bpf", doc))]
+#[doc(hidden)]
+#[allow(clippy::cast_ptr_alignment)]
+#[inline(always)]
+#[must_use]
+pub unsafe fn padded_argument<T: Argument>(context: *const u8, slot: usize) -> T {
+    // Linux wants every address read with 64 bits. On a big-endian processor
+    // with addresses of 32 bits that yields a wrong one, and using it stops the
+    // kernel. There the short read makes the verifier refuse the program.
+    let broken = cfg!(target_endian = "big") && has_narrow_addresses();
+    if size_of::<T>() <= size_of::<u32>() || broken {
+        // SAFETY: The kernel aligns every slot.
+        T::from_word(unsafe {
+            context
+                .cast::<u64>()
+                .add(slot)
+                .cast::<u32>()
+                .read_volatile()
+        })
+    } else {
+        // SAFETY: As in `argument`.
+        unsafe { argument(context, slot) }
+    }
+}
+
+/// Read one parameter that has as many bits as an address of the kernel: slot
+/// `slot`, or the 32 bits that start `narrow` bytes into the context.
+///
+/// # Safety
+///
+/// `context` must be the live context of a family that stores its arguments
+/// so.
+#[cfg(any(target_arch = "bpf", doc))]
+#[doc(hidden)]
+#[allow(clippy::cast_ptr_alignment)]
+#[inline(always)]
+#[must_use]
+pub unsafe fn long_argument<T: Argument>(context: *const u8, slot: usize, narrow: usize) -> T {
+    if has_narrow_addresses() {
+        // SAFETY: The kernel aligns every argument.
+        T::from_word(unsafe { context.add(narrow).cast::<u32>().read_volatile() })
+    } else {
+        // SAFETY: As in `argument`.
+        unsafe { argument(context, slot) }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_narrow_argument_keeps_its_sign_only_in_a_signed_number() {
+        let word = (-2_i32).cast_unsigned();
+        assert_eq!(i64::from_word(word), -2);
+        assert_eq!(i32::from_word(word), -2);
+        assert_eq!(u64::from_word(word), 0xffff_fffe);
+        assert_eq!(UserPtr::<u8>::from_word(word).address(), 0xffff_fffe);
+        assert!(bool::from_word(1));
+    }
 
     #[test]
     fn parameters_come_from_whole_slots_and_drop_undefined_upper_bits() {
