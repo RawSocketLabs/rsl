@@ -843,6 +843,199 @@ fn a_damaged_picture() {
     assert!((f64::from(block(3, 2)) - gray(128)).abs() < 1.5);
 }
 
+/// Which picture it is of if it is a [`Stills::jpeg`], whose samples go from 0 to 255.
+fn find_jpeg(bytes: &[u8]) -> Option<u32> {
+    let pixels = Pixels::of(bytes);
+    assert_eq!(pixels.size, (160, 90));
+    let is_right = |&id: &u32| {
+        let mut blocks =
+            (0..Stills::BLOCKS.1).flat_map(|y| (0..Stills::BLOCKS.0).map(move |x| (x, y)));
+        blocks.all(|(x, y)| {
+            let gray = Stills::luma(id, (x, y));
+            let seen = pixels.at((x * 16 + 8, y * 16 + 5));
+            seen.into_iter().all(|value| value.abs_diff(gray) <= 1)
+        })
+    };
+    (0..40).find(is_right)
+}
+
+/// Each picture stands on its own, so none of the others is looked at, whatever the file says of keyframes.
+#[test]
+fn a_picture_of_motion_jpeg() {
+    for codec in [*b"jpeg", *b"mjpa"] {
+        let mut strip = Stills::jpegs(codec, Strip::video(1000, [100; 6]).with_keys(&[0, 4]));
+        strip.samples[2].body = b"no image".to_vec();
+        let source = open(strip);
+        let shot = source.thumbnail();
+        for (shot, id) in [
+            (shot, 0),
+            (shot.at(millis(350)), 3),
+            (shot.at(millis(350)).keyframe(), 0),
+            (shot.at(millis(550)), 5),
+            (shot.at(millis(550)).keyframe(), 4),
+        ] {
+            let taken = take(shot).expect("a picture");
+            assert_eq!(find_jpeg(taken.bytes()), Some(id));
+            assert_eq!(taken.at(), millis(100 * u64::from(id)));
+            // It always says how its colors are stored.
+            assert_eq!(taken.caveats(), []);
+        }
+        let reason = refusal(shot.at(millis(250)));
+        assert_eq!(reason, Refusal::Mjpeg(media_jpeg::Error::NoStart));
+    }
+
+    // Not even the last keyframe can be decoded, which doesn't matter.
+    let strip = |codec, keys| Stills::jpegs(codec, Strip::video(1000, [100; 5]).with_keys(keys));
+    let source = open(strip(*b"mjpb", &[0]).followed_by(strip(*b"jpeg", &[])));
+    let taken = take(source.thumbnail().at(millis(750))).expect("a picture");
+    assert_eq!(find_jpeg(taken.bytes()), Some(2));
+}
+
+/// What one needs is looked for no further back than its own codec goes.
+#[test]
+fn a_track_of_two_codecs() {
+    let strip = |keys| Strip::video(1000, [100; 5]).with_keys(keys);
+    let jpeg = || Stills::jpegs(*b"jpeg", strip(&[0]));
+    let find = |bytes: &[u8]| find(bytes, [0; 4], UPRIGHT);
+
+    let source = open(jpeg().followed_by(Stills::GRAY.of(strip(&[0, 3]), &[])));
+    let bytes = |source: &Film, at| {
+        let taken = take(source.thumbnail().at(millis(at))).expect("a picture");
+        taken.bytes().to_vec()
+    };
+    assert_eq!(find_jpeg(&bytes(&source, 350)), Some(3));
+    assert_eq!(find(&bytes(&source, 550)), Some(0));
+    assert_eq!(find(&bytes(&source, 850)), Some(3));
+
+    let source = open(Stills::GRAY.of(strip(&[0, 3]), &[]).followed_by(jpeg()));
+    assert_eq!(find(&bytes(&source, 350)), Some(3));
+    assert_eq!(find_jpeg(&bytes(&source, 850)), Some(3));
+
+    let mut film = Stills::GRAY.of(strip(&[]), &[]);
+    for sample in &mut film.samples {
+        sample.body = Stills::dependent();
+    }
+    let source = open(jpeg().followed_by(film));
+    let reason = refusal(source.thumbnail().at(millis(750)));
+    assert_eq!(reason, Refusal::H264(media_h264::Error::NoReference));
+}
+
+/// Files with Motion JPEG have nothing for a decoder to start with.
+#[test]
+fn a_picture_of_motion_jpeg_in_matroska() {
+    let size = [element(&[0xB0], &[160]), element(&[0xBA], &[90])].concat();
+    let track = [entry(1, "V_MJPEG"), element(&[0xE0], &size)].concat();
+    let blocks = (0..3).flat_map(|id| {
+        let block = [&[0x81, 0, 40 * id, 0x80], &Stills::jpeg(id.into())[..]].concat();
+        element(&[0xA3], &block)
+    });
+    let content = [element(&[0xE7], &[0]), blocks.collect()].concat();
+    let cluster = element(&[0x1F, 0x43, 0xB6, 0x75], &content);
+    let source = Film::of(&matroska_with("matroska", &[track], &cluster));
+    let taken = take(source.thumbnail().at(millis(50))).expect("a picture");
+    assert_eq!(
+        (find_jpeg(taken.bytes()), taken.at()),
+        (Some(1), millis(40))
+    );
+}
+
+#[test]
+fn what_no_picture_can_be_made_of_in_motion_jpeg() {
+    let of = |codec, body: &[u8]| {
+        let mut strip = Stills::jpegs(codec, Strip::video(1000, [100]));
+        strip.samples[0].body = body.to_vec();
+        open(strip)
+    };
+    let image = Stills::jpeg(0);
+    let mut empty = Stills::jpegs(*b"jpeg", Strip::video(1000, [100; 3]));
+    empty.samples[1].body.clear();
+    let reason = refusal(open(empty).thumbnail().at(millis(150)));
+    assert_eq!(reason, Refusal::EmptyFrame);
+    // One for each half of the rows, with something between them or not. What is no image can follow.
+    for between in [&[][..], &[0; 5]] {
+        let both = of(*b"mjpa", &[&image, between, &image].concat());
+        assert_eq!(refusal(both.thumbnail()), Refusal::SeveralImages);
+        let one = of(*b"mjpa", &[&image, between].concat());
+        let taken = take(one.thumbnail()).expect("a picture");
+        assert_eq!(
+            (find_jpeg(taken.bytes()), taken.caveats()),
+            (Some(0), &[][..])
+        );
+    }
+
+    // The other half is lost, or its start is.
+    for (height, is_half) in [
+        (180, true),
+        (178, true),
+        (160, true),
+        (182, false),
+        (90, false),
+    ] {
+        for rest in [&[][..], &image[2..]] {
+            let mut strip = Stills::jpegs(*b"mjpa", Strip::video(1000, [100]));
+            strip.samples[0].body = [&image, rest].concat();
+            let source = open(strip.with_size(160, height));
+            let taken = take(source.thumbnail()).map(|_| ());
+            assert_eq!(taken.is_err(), is_half, "{height}: {taken:?}");
+            if is_half {
+                assert_eq!(refusal(source.thumbnail()), Refusal::SeveralImages);
+            }
+        }
+    }
+
+    let other = of(*b"mjpb", &image);
+    let said = "Motion JPEG (mjpb) can't be decoded yet";
+    assert_eq!(refusal(other.thumbnail()).to_string(), said);
+
+    let part = of(*b"jpeg", &image[..image.len() - 40]);
+    let taken = take(part.thumbnail()).expect("a part of it");
+    assert_eq!(taken.caveats(), [Caveat::DamagedPicture { track: 0 }]);
+}
+
+/// What the file says of the colors counts more than what is usual for JPEG images.
+#[test]
+fn colors_of_motion_jpeg() {
+    let brightest = |colors: &[u8]| {
+        let strip = Stills::jpegs(*b"jpeg", Strip::video(1000, [100]));
+        let source = open(strip.with_codec(*b"jpeg", &atom(*b"colr", colors)));
+        let taken = take(source.thumbnail()).expect("a picture");
+        let brightest = Pixels::of(taken.bytes()).values.into_iter().max();
+        brightest.expect("many")[0]
+    };
+    let numbers = [0, 1, 0, 1, 0, 1];
+    let full = brightest(&[&b"nclx"[..], &numbers, &[0x80]].concat());
+    assert_eq!(brightest(&[&b"nclc"[..], &numbers].concat()), full);
+    let limited = brightest(&[&b"nclx"[..], &numbers, &[0]].concat());
+    assert!(limited > full + 5, "{limited} {full}");
+
+    let green = [60, 200, 90];
+    let shown = |primaries, matrix| {
+        let mut strip = Stills::jpegs(*b"jpeg", Strip::video(1000, [100]));
+        strip.samples[0].body = Stills::jpeg_of(|_, _| green);
+        let colors = [&b"nclc"[..], &[0, primaries, 0, 1, 0, matrix]].concat();
+        let source = open(strip.with_codec(*b"jpeg", &atom(*b"colr", &colors)));
+        let taken = take(source.thumbnail()).expect("a picture");
+        Pixels::of(taken.bytes()).at((80, 45)).map(f64::from)
+    };
+    let is_near = |one: [f64; 3], other: [f64; 3]| {
+        let mut pairs = one.into_iter().zip(other);
+        pairs.all(|(one, other)| (one - other).abs() <= 2.0)
+    };
+    // The image has them by BT.601.
+    assert!(is_near(shown(1, 6), green.map(f64::from)));
+    let [red, green, blue] = green.map(f64::from);
+    let luma = 0.299 * red + 0.587 * green + 0.114 * blue;
+    let (blue, red) = ((blue - luma) / 1.772, (red - luma) / 1.402);
+    let by_709 = [
+        luma + 1.5748 * red,
+        luma - 0.1873 * blue - 0.4681 * red,
+        luma + 1.8556 * blue,
+    ];
+    assert!(is_near(shown(1, 1), by_709), "{:?} {by_709:?}", shown(1, 1));
+    // Green is a little further from red in PAL.
+    assert!(shown(5, 6)[0] < shown(1, 6)[0] - 2.0);
+}
+
 /// They should not be, as each picture has a time of its own.
 #[test]
 fn several_pictures_in_one_frame() {

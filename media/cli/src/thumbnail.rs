@@ -14,8 +14,8 @@ use crate::with_causes;
 
 /// Make a picture of a video
 ///
-/// So far this is for H.264 video in MP4, QuickTime and Matroska files. The new file is PNG or JPEG, as its name says.
-/// The picture is turned and cropped as players show it, its pixels are square, and it is never made larger.
+/// So far this is for H.264 and Motion JPEG in MP4, QuickTime and Matroska files. The new file is PNG or JPEG, as its
+/// name says. The picture is turned and cropped as players show it, its pixels are square, and it is never made larger.
 ///
 /// Without --at it is the last keyframe within the first tenth of the video, as many start with something black.
 #[derive(Args)]

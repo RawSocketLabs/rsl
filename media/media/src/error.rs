@@ -378,6 +378,14 @@ pub enum Refusal {
     #[error("its frame has no picture in it")]
     EmptyFrame,
 
+    /// Its frames have several images each, as when every image has only every second row. They can't be joined yet.
+    #[error("its frames have several images each, which can't be joined yet")]
+    SeveralImages,
+
+    /// Its Motion JPEG can't be decoded.
+    #[error(transparent)]
+    Mjpeg(#[from] media_jpeg::Error),
+
     /// Its H.264 can't be decoded.
     #[error(transparent)]
     H264(#[from] media_h264::Error),

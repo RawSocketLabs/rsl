@@ -3,6 +3,9 @@
 use std::fmt::Write as _;
 use std::mem;
 
+use media_jpeg::Encoder;
+use media_picture::{Edges, Format, Frame, Layout};
+
 use crate::clip::{atom, words};
 use crate::movie::Strip;
 
@@ -159,6 +162,39 @@ impl Stills {
         for (sample, count) in samples {
             bits.0 += &format!("{sample:08b}").repeat(count);
         }
+    }
+
+    /// A picture as a JPEG image.
+    pub(crate) fn jpeg(id: u32) -> Vec<u8> {
+        Self::jpeg_of(|x, y| [Self::luma(id, (x / 16, y / 16)); 3])
+    }
+
+    /// A JPEG image of the same size, whose pixels have these values of red, green and blue.
+    pub(crate) fn jpeg_of(color: impl Fn(u32, u32) -> [u8; 3]) -> Vec<u8> {
+        let frame = Frame::<u8>::new(
+            Format::new(160, 90, Layout::Rgb, 8),
+            Edges::default(),
+            1 << 20,
+        );
+        let mut frame = frame.expect("small");
+        for plane in 0..3 {
+            for (y, row) in (0..).zip(frame.stored_mut(plane).rows_mut()) {
+                for (x, sample) in (0..).zip(row) {
+                    *sample = color(x, y)[plane];
+                }
+            }
+        }
+        let encoder = Encoder::new(100).expect("a quality");
+        encoder.encode(&frame.into()).expect("8 bits")
+    }
+
+    /// Makes every sample of `strip` a JPEG image, also those that are no keyframes.
+    pub(crate) fn jpegs(codec: [u8; 4], strip: Strip) -> Strip {
+        let mut strip = strip.with_codec(codec, &[]);
+        for (id, sample) in (0..).zip(&mut strip.samples) {
+            sample.body = Self::jpeg(id);
+        }
+        strip
     }
 
     /// The start of a picture that needs another one, as it is in a sample.

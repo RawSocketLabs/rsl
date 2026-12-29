@@ -224,7 +224,8 @@ more than about two milliseconds.
 - Convert Ogg files with anything but Opus, such as Vorbis, or copy what is in one into another file.
 - Copy a FLAC or WAV file into one of another kind.
 - Keep tags and cover pictures in what `convert` makes.
-- Make a picture of any video but H.264, or of video that is in HDR.
+- Make a picture of any video but H.264 and Motion JPEG, or of video that is in HDR. Of Motion JPEG, none if it is
+  interlaced, progressive or of the kind that QuickTime calls `mjpb`.
 - Encrypted tracks, tracks whose frames are in other files, and old QuickTime sound that comes in groups of
   samples, such as IMA 4:1, can't be copied.
 
@@ -363,9 +364,9 @@ and with square pixels. If those of the video are not square, the picture gets s
 direction. It is never made larger, so `--width` and `--height` are the most it may have, and with both it fits into
 both.
 
-So far the video has to be H.264. `--at` takes the very picture that is on then. Most pictures can only be decoded after
-others, from the last keyframe on, and most files have one of those every few seconds. If one that is near will do,
-`--keyframe` is quicker: it takes the last keyframe until `--at`, or the first if there is none.
+So far the video has to be H.264 or Motion JPEG. `--at` takes the very picture that is on then. Most pictures can only
+be decoded after others, from the last keyframe on, and most files have one of those every few seconds. If one that is
+near will do, `--keyframe` is quicker: it takes the last keyframe until `--at`, or the first if there is none.
 
 Without `--at` it picks one itself: the last keyframe within the first tenth of the video, as many start with something
 black.

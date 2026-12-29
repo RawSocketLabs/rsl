@@ -19,8 +19,7 @@ use crate::scan::Scan;
 use crate::splice::lane::Lane;
 use crate::splice::{FromMatroska, Splice};
 use crate::{
-    Action, Caveat, Codec, Error, ErrorKind, Kind, Matroska, Mp4, Note, Refusal, Setup, Source,
-    Stored,
+    Action, Caveat, Error, ErrorKind, Kind, Matroska, Mp4, Note, Refusal, Setup, Source, Stored,
 };
 
 /// Which picture to take of a source, and how large to make it. See [`Source::thumbnail`].
@@ -56,6 +55,9 @@ struct Place<'a> {
     packet: Packet,
     number: usize,
 
+    /// The size that the container says its picture has.
+    size: (u32, u32),
+
     /// What the decoder starts with for each [setup](Packet::setup) of the track, if it is there.
     setups: &'a [Option<Cow<'a, [u8]>>],
 
@@ -64,7 +66,8 @@ struct Place<'a> {
 }
 
 impl Source {
-    /// Makes a picture of one that its video shows. So far the video has to be H.264, and the picture a PNG or JPEG file.
+    /// Makes a picture of one that its video shows. So far the video has to be H.264 or Motion JPEG, and the picture is a
+    /// PNG or JPEG file.
     ///
     /// ```
     /// # fn main() -> Result<(), Box<dyn std::error::Error>> {
@@ -103,15 +106,17 @@ impl Source {
 }
 
 impl Shot<'_> {
-    /// Bytes that a frame may have. The largest of any level of H.264 are far smaller.
+    /// Bytes that a frame may have. The largest of any level of H.264 are far smaller. Motion JPEG has no such limit, but in
+    /// practice its frames are, too.
     const LARGEST: u64 = 256 << 20;
 
     /// Takes the picture that is on at this time, from the start of the source as in [`Source::range`]. Where nothing is,
     /// it is the one before that, or else the first. Of times that were cut off after three digits, the picture that was
     /// meant is taken.
     ///
-    /// Most pictures can only be decoded after others. So everything from the last keyframe on is decoded that others may
-    /// depend on. In a video with few keyframes that takes a while: see [`keyframe`](Self::keyframe).
+    /// Most pictures can only be decoded after others, though not those of Motion JPEG. So everything from the last
+    /// keyframe on is decoded that others may depend on. In a video with few keyframes that takes a while: see
+    /// [`keyframe`](Self::keyframe).
     pub const fn at(mut self, time: Duration) -> Self {
         self.at = Some(time);
         self
@@ -156,8 +161,8 @@ impl Shot<'_> {
     /// # Errors
     /// If the file is there already, or its name ends in anything else. If the source has no video, several tracks of it of
     /// which none was chosen, or the track that was chosen is none. If the time is after its end, or a
-    /// [`keyframe`](Self::keyframe) was asked for and it shows none. If the video is not H.264 or uses something of it that
-    /// can't be decoded, or the picture can't be shown in sRGB, as with HDR. If there is no such
+    /// [`keyframe`](Self::keyframe) was asked for and it shows none. If the video is neither H.264 nor Motion JPEG, or
+    /// uses something of it that can't be decoded, or the picture can't be shown in sRGB, as with HDR. If there is no such
     /// [`quality`](Self::quality), or any was asked for and it is to be a PNG file. If all of it is damaged, or the source was
     /// changed since it was opened.
     pub fn plan(&self, to: impl AsRef<Path>) -> Result<Thumbnail, Error> {
@@ -277,9 +282,11 @@ impl Shot<'_> {
         if setup.external {
             return Err(Refusal::External);
         }
+        if setup.packing == Packing::Encrypted {
+            return Err(Refusal::Encrypted);
+        }
+        Decoding::of(setup)?;
         match setup.packing {
-            Packing::Encrypted => Err(Refusal::Encrypted),
-            _ if setup.codec != Codec::H264 => Err(Refusal::Undecoded(setup.coding())),
             Packing::Whole | Packing::Stripped(_) => Ok(()),
             _ => Err(Refusal::Packed),
         }
@@ -310,19 +317,27 @@ impl Shot<'_> {
         let refused = |reason: Refusal| ErrorKind::no_picture(wanted.track, reason);
         let origin = self.source.origin();
         let mut input = Input::new(origin.open()?, self.source.size(), 0);
-        let mut first = wanted.first();
-        if first > 0 {
+        let described = &self.source.tracks()[wanted.track as usize].setups;
+        let described = &described[wanted.packet.setup as usize];
+        let mut decoding = Decoding::of(described).map_err(refused)?;
+        // No picture depends on what comes before one of another codec.
+        let earliest = wanted.first_of_codec(&self.source.tracks()[wanted.track as usize].setups);
+        let mut first = if decoding.has_dependents() {
+            wanted.first().max(earliest)
+        } else {
+            wanted.number
+        };
+        if first > earliest {
             let packet = wanted.lane.packets().nth(first);
             let packet = packet.ok_or(ErrorKind::NoFrames)?;
-            let mut decoding = Decoding::new();
             let frame = self.prepare(wanted, &packet, &mut input, &mut decoding)?;
             if decoding.is_dependent(&frame) {
                 // Only the first is sure to come before all that it depends on.
-                first = 0;
+                first = earliest;
             }
+            decoding = Decoding::of(described).map_err(refused)?;
         }
 
-        let mut decoding = Decoding::new();
         let mut from = None;
         for (number, packet) in wanted.lane.packets().enumerate().skip(first) {
             let frame = self.prepare(wanted, &packet, &mut input, &mut decoding)?;
@@ -333,7 +348,7 @@ impl Shot<'_> {
                 continue;
             }
             origin.check(input.reading())?;
-            let mut decoded = decoding.finish(&frame).map_err(refused)?;
+            let mut decoded = decoding.finish(&frame, wanted.size).map_err(refused)?;
             // The decoder can't always tell: the numbers of pictures start over after 16 of them, or a few more.
             decoded.is_damaged |= Note::any_loss_between(wanted.notes, from.min(at), from.max(at));
             return Ok(decoded);
@@ -354,7 +369,6 @@ impl Shot<'_> {
         let described = &self.source.tracks()[wanted.track as usize].setups[number];
         Self::check(described).map_err(refused)?;
         let setup = wanted.setups.get(number).and_then(Option::as_deref);
-        let setup = setup.ok_or_else(|| refused(Self::no_setup()))?;
         decoding.set_up(packet.setup, setup).map_err(refused)?;
         let frame = Self::read(input, wanted.track, packet)?;
         // Only what is packed in some other way was refused.
@@ -379,6 +393,7 @@ impl Shot<'_> {
             track,
             packet,
             number: choice.place,
+            size: view.stored(),
             setups: &setups,
             notes: source.notes(),
         })?;
@@ -396,7 +411,6 @@ impl Shot<'_> {
         let refused = |reason| ErrorKind::no_picture(track, reason);
         let view = View::of_matroska(stored, index).map_err(refused)?;
         let setup = stored.tracks[index].setup();
-        let setup = setup.ok_or_else(|| refused(Self::no_setup()))?;
         let input = Input::new(source.origin().open()?, source.size(), Scan::CHUNK);
         let laid_out = FromMatroska { source, stored }.lay_out(&[track], input);
         let mut laid_out = laid_out.map_err(|kind| match kind {
@@ -415,7 +429,8 @@ impl Shot<'_> {
             track,
             packet,
             number: choice.place,
-            setups: &[Some(setup)],
+            size: view.stored(),
+            setups: &[setup],
             notes: &notes,
         })?;
         Ok(Taken {
@@ -424,10 +439,6 @@ impl Shot<'_> {
             view,
             is_damaged,
         })
-    }
-
-    fn no_setup() -> Refusal {
-        Refusal::Setup(Codec::H264.to_string())
     }
 
     /// The bytes of `packet`, which is within the file.
@@ -449,6 +460,15 @@ impl Place<'_> {
         }
         let first = self.packet.pts.and_then(|pts| self.lane.decode_from(pts));
         first.map_or(0, |(first, _)| first.min(self.number))
+    }
+
+    /// The first packet of the track from which on all have the codec of the wanted one, up to that. `setups` are those of
+    /// the track.
+    fn first_of_codec(&self, setups: &[Setup]) -> usize {
+        let codec = |packet: &Packet| &setups[packet.setup as usize].codec;
+        let before = self.lane.packets().take(self.number).enumerate();
+        let others = before.filter(|(_, packet)| codec(packet) != codec(&self.packet));
+        others.last().map_or(0, |(number, _)| number + 1)
     }
 
     /// Where `packet` starts in the file.

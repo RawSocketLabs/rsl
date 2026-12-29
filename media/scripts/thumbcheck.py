@@ -7,13 +7,16 @@
 
 thumbcheck.py <RMEDIA> [COUNT] [--seed <FIRST>] [--keep <DIR>]
 
-Makes COUNT short H.264 clips with NVENC or x264, each with settings picked at random: size, frame rate, distance of
-keyframes, reordered pictures, bits, shape of pixels, colors, turned or mirrored, container, and cut at any time. Of
-each it asks for pictures at some times or none, with and without `--keyframe`. Then it works out which frame that is
-from all that PyAV decodes, and makes the picture anew: ffmpeg's zscale makes red, green and blue of it, and numpy does
-the rest.
+Makes COUNT short clips of H.264 with NVENC or x264, or of Motion JPEG, each with settings picked at random: size, frame
+rate, distance of keyframes, reordered pictures, bits, shape of pixels, colors, turned or mirrored, container, and cut
+at any time. Of each it asks for pictures at some times or none, with and without `--keyframe`. Then it works out which
+frame that is from all that PyAV decodes, and makes the picture anew: ffmpeg's zscale makes red, green and blue of it,
+and numpy does the rest.
 
-No sample may be off by more than 1 of 255, and it has to be more like the right frame than like those next to it. Its size has to be right, and so does what is said of it: no word of damage, and whether its colors were guessed.
+No sample may be off by more than 1 of 255. It is 4 for Motion JPEG, whose decoders may round differently, and where colors
+go from 0 to 255 and one is stored as 0, as zscale can't hold the lowest of those. The picture has to be more like the
+right frame than like those next to it. Its size has to be right, and so does what is said of it: no word of damage, and
+whether its colors were guessed.
 """
 
 from argparse import ArgumentParser
@@ -40,6 +43,9 @@ from PIL import Image
 
 # What a check may end with.
 RIGHT = ("right", "refused")
+
+# A frame that comes on less than this after the time that is asked for is meant too.
+AFTER = Fraction(1, 1000)
 
 COLORS = {"bt709": 1, "smpte170m": 6, "bt470bg": 5}
 
@@ -73,7 +79,7 @@ def make(pick, folder):
     is_flipped = pick.random() < 0.3
     cut = pick.choice([0, 0, pick.uniform(0.1, 1)])
     kind = pick.choice(["mp4", "mov", "mkv", "frag.mp4"])
-    is_nvidia = pick.random() < 0.5
+    coder = pick.choice(["NVENC", "x264", "MJPEG"])
     quantizer = pick.randint(10, 35)
 
     first = folder / "first.mp4"
@@ -81,7 +87,11 @@ def make(pick, folder):
     shown = "yuv420p" if bits == 8 else "yuv420p10le"
     video = ["-f", "lavfi", "-i", source]
     coded = ["-c:v", "copy"]
-    if is_nvidia:
+    if coder == "MJPEG":
+        # Each picture is a keyframe, and there is only one way to store the colors.
+        shown, matrix, primaries = pick.choice(["yuvj420p", "yuvj422p", "yuvj444p"]), None, None
+        coded = ["-c:v", "mjpeg", "-pix_fmt", shown, "-q:v", pick.randint(2, 15)]
+    elif coder == "NVENC":
         coded = ["-c:v", "h264_nvenc", "-g", gop, "-bf", reordered, "-qp", quantizer]
         # The colors that are asked for with other options are not those that end up in the file.
         said = f"format={'yuv420p' if bits == 8 else 'p010le'},setparams=range={'full' if is_full else 'limited'}"
@@ -115,7 +125,7 @@ def make(pick, folder):
     done = run(*copied, clip)
     if done.returncode:
         sys.exit(done.stderr.decode())
-    odd = f"{'NVENC' if is_nvidia else 'x264'} {width}x{height} {rate} {bits} bits g{gop} b{reordered} {shape}"
+    odd = f"{coder} {shown} {width}x{height} {rate} g{gop} b{reordered} {shape}"
     odd = f"{odd} {matrix} {primaries} full={is_full}"
     return clip, f"{odd} turned={turned} flipped={is_flipped} cut={cut:.3f} {kind}"
 
@@ -219,14 +229,16 @@ def frames(clip):
         empty, start, length = edited[video.index]
         ends = sorted(times[video.index])
         final = 2 * ends[-1] - ends[-2]
+        is_jpeg = video.codec_context.name == "mjpeg"
         ends = dict(zip(ends, ends[1:]))
         for number, frame in enumerate(opened.decode(video)):
             time = frame.pts * frame.time_base
             is_early = time in ends and ends[time] <= start
             if is_early or (length and time >= start + length):
                 continue
-            colors = (int(frame.colorspace), int(frame.color_primaries), int(frame.color_range))
-            look = (frame.format.name, frame.width, frame.height, *colors)
+            # JPEG images have the primaries of sRGB, and only full range.
+            colors = (int(frame.colorspace), 1 if is_jpeg else int(frame.color_primaries), int(frame.color_range))
+            look = (frame.format.name, frame.width, frame.height, *colors, "center" if is_jpeg else "left")
             found.append((empty + max(time - start, 0) - first, frame.key_frame, number, look))
     end = empty + (length or final - start) - first
     return shape, sorted(found, key=lambda frame: frame[0]), end
@@ -240,7 +252,7 @@ def with_planes(clip, wanted):
     with av.open(str(clip), options=options) as opened:
         for number, frame in enumerate(opened.decode(opened.streams.video[0])):
             if number in numbers:
-                size = 1 if frame.format.name in ("yuv420p", "yuvj420p") else 2
+                size = 2 if frame.format.name.endswith("10le") else 1
                 planes[number] = b""
                 for plane in frame.planes:
                     rows = np.frombuffer(plane, "u1").reshape(-1, plane.line_size)[: plane.height, : plane.width * size]
@@ -252,7 +264,7 @@ def with_planes(clip, wanted):
 
 def colors_of(look):
     """The numbers of the matrix and primaries, and what is said of them if they are guessed."""
-    _, width, height, matrix, primaries, _ = look
+    _, width, height, matrix, primaries, *_ = look
     is_large = width >= 1280 or height > 576
     usual = 1 if is_large or matrix == 1 else {480: 6, 576: 5}.get(height, 1)
     if matrix == 2:
@@ -277,14 +289,14 @@ def widened(planes, bits, luma, whole):
 
 def rendered(frame, matrix):
     """The frame in RGB at its own size, turned, and still of its own primaries."""
-    planes, (name, width, height, *_, extent) = frame[2:]
+    planes, (name, width, height, *_, extent, siting) = frame[2:]
     names = {number: name for name, number in COLORS.items()}
     space, primaries, _ = colors_of(frame[3])
     kept = names[primaries]
     whole = "full" if extent == 2 else "limited"
-    convert = f"zscale=f=bilinear:min={names[space]}:pin={kept}:tin=bt709:rin={whole}:cin=left"
+    convert = f"zscale=f=bilinear:min={names[space]}:pin={kept}:tin=bt709:rin={whole}:cin={siting}"
     convert += f":m=gbr:p={kept}:t=bt709:r=full:d=none,format=gbrp16le"
-    raw = ["-f", "rawvideo", "-pix_fmt", "yuv420p16le", "-s", f"{width}x{height}", "-i", "-"]
+    raw = ["-f", "rawvideo", "-pix_fmt", f"yuv{re.search('4..', name)[0]}p16le", "-s", f"{width}x{height}", "-i", "-"]
     planes = widened(planes, 10 if name.endswith("10le") else 8, width * height, whole)
     done = run("ffmpeg", "-v", "error", *raw, "-vf", convert, "-f", "rawvideo", "-", input=planes)
     if done.returncode or done.stderr:
@@ -342,6 +354,10 @@ def check(job):
         for nth in range(4):
             at = pick.choice([pick.uniform(0, end), float(pick.choice(shown)[0]) + pick.choice([0, 0.0004, 0.0012])])
             at = min(round(at, 4), end)
+            # Matroska rounds the times of frames, and rmedia undoes that. So none may be at the edge of what is asked for.
+            step = 0.0011 if at < 0.01 else -0.0011
+            while any(abs(frame[0] - Fraction(f"{at:.4f}") - AFTER) <= AFTER / 2 for frame in shown):
+                at += step
             asked, bounds = {}, {}
             if pick.random() < 0.8:
                 asked["--at"] = f"{at:.4f}"
@@ -374,7 +390,7 @@ def check(job):
 
 def last(frames, time):
     """The last frame that comes on until then, or the first."""
-    before = [frame for frame in frames if frame[0] < time + Fraction(1, 1000)]
+    before = [frame for frame in frames if frame[0] < time + AFTER]
     return before[-1] if before else frames[0]
 
 
@@ -396,7 +412,7 @@ def answer(asked, said, time, shown):
         return None
     taken = last(keys, time) if is_key else on
     note = ""
-    if taken[0] >= time + Fraction(1, 1000):
+    if taken[0] >= time + AFTER:
         note = f", its first {'keyframe' if is_key else 'picture'}"
     elif on is not taken:
         note = ", the last keyframe before "
@@ -440,7 +456,12 @@ def compare(new, said, code, bounds, expected, source, shape, matrix):
         return f"{size}, not {fit}"
     primaries = colors_of(expected[3])[1]
     off = np.abs(ours - shrunk(whole, size, primaries))
-    if off.max() > 1:
+    is_jpeg = expected[3][-1] == "center"
+    # In full range, the least samples of color are below what zscale can take.
+    planes, (name, width, height, _, _, extent, _) = expected[2:]
+    samples = np.frombuffer(planes, "<u2" if name.endswith("10le") else "u1")
+    is_cut = extent == 2 and samples[width * height :].min() == 0
+    if off.max() > (4 if is_jpeg or is_cut else 1):
         return f"off by {off.max():.1f}"
     for other in others:
         if np.abs(ours - shrunk(rendered(other, matrix), size, primaries)).mean() <= off.mean():

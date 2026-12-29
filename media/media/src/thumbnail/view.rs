@@ -63,6 +63,11 @@ impl View {
         Ok(Self { video, shape })
     }
 
+    /// The size that it says pictures are stored with.
+    pub(super) const fn stored(&self) -> (u32, u32) {
+        (self.video.width, self.video.height)
+    }
+
     /// What it says of the colors.
     pub(super) fn color(&self) -> Color {
         let Some(color) = &self.video.color else {
@@ -88,7 +93,7 @@ impl View {
         if self.video.crop == Crop::default() {
             return Some(size);
         }
-        let is_known = size == (self.video.width, self.video.height);
+        let is_known = size == self.stored();
         self.video.cropped().filter(|_| is_known)
     }
 

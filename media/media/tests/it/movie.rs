@@ -207,6 +207,13 @@ impl Strip {
         self
     }
 
+    /// Says that its pictures have this size, after [`with_codec`](Self::with_codec) or before.
+    pub(crate) fn with_size(mut self, width: u16, height: u16) -> Self {
+        let size = [width.to_be_bytes(), height.to_be_bytes()].concat();
+        self.entry[32..36].copy_from_slice(&size);
+        self
+    }
+
     /// Makes something else of it, such as `tmcd`.
     pub(crate) fn with_handler(mut self, handler: [u8; 4]) -> Self {
         self.handler = handler;
