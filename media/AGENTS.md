@@ -107,7 +107,7 @@ FLAC files, WAV files, Opus in Ogg files, and tracks of FLAC, Opus or PCM to WAV
   `conversion/opus.rs` starts a second earlier. The 80 ms of RFC 7845 are not enough: with libopus, too, music is
   still off by up to a tenth then, and speech by more. An Ogg file only says when the last packet on each page is
   over. `splice/from_ogg/timeline.rs` works out, without I/O, when each one plays, so that the rest is as for a track.
-  A `Thumbnail` is a picture of a video. A `Shot` says which, and planning it makes the whole PNG file, so that what is
+  A `Thumbnail` is a picture of a video. A `Shot` says which, and planning it makes the whole PNG or JPEG file, so that what is
   printed is what will be written. `thumbnail/reel.rs` says, without I/O, which picture is on at a time, given the packets
   and edits of a `Splice`. FFmpeg moves the start of an edit to the next picture and everything else with it, but here
   times are those of the edit. `thumbnail/decoded.rs` decodes from the last keyframe on until the picture that is wanted,

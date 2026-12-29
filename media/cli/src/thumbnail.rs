@@ -6,16 +6,16 @@ use std::time::Duration;
 
 use clap::Args;
 use clap::value_parser;
-use media::{Caveat, ErrorKind, Kind, Refusal};
+use media::{Caveat, ErrorKind, Image, Kind, Refusal};
 
 use crate::cut::parse_time;
-use crate::files::Files;
+use crate::files::{AsImage, Files};
 use crate::with_causes;
 
 /// Make a picture of a video
 ///
-/// So far this makes PNG files of H.264 video in MP4, QuickTime and Matroska files. The picture is turned and cropped as
-/// players show it, its pixels are square, and it is never made larger.
+/// So far this is for H.264 video in MP4, QuickTime and Matroska files. The new file is PNG or JPEG, as its name says.
+/// The picture is turned and cropped as players show it, its pixels are square, and it is never made larger.
 ///
 /// Without --at it is the last keyframe within the first tenth of the video, as many start with something black.
 #[derive(Args)]
@@ -41,14 +41,27 @@ pub(crate) struct Thumbnail {
     #[arg(long, value_name = "PIXELS", value_parser = value_parser!(u32).range(1..))]
     height: Option<u32>,
 
+    /// How close a JPEG file comes to the picture, from 1 to 100. Without this it is 90. For small pictures 75 is good
+    /// enough, and the file is clearly smaller
+    #[arg(long, value_name = "NUMBER", value_parser = value_parser!(u8).range(1..=100))]
+    quality: Option<u8>,
+
     /// The track with this number, if there are several with video. `rmedia inspect` lists them
     #[arg(long, value_name = "NUMBER")]
     track: Option<u32>,
+
+    #[command(flatten)]
+    kind: AsImage,
 }
 
 impl Thumbnail {
     pub(crate) fn run(&self, out: &mut impl Write) -> Result<(), Box<dyn Error>> {
-        let image = self.files.image()?;
+        let image = self.kind.image(&self.files)?;
+        if self.quality.is_some() && image == Image::Png {
+            return Err(Files::wrong(
+                "--quality is only for JPEG files. A PNG file keeps every pixel as it is",
+            ));
+        }
         let source = self.files.open()?;
         let mut shot = source.thumbnail();
         if let Some(time) = self.at {
@@ -62,6 +75,9 @@ impl Thumbnail {
         }
         if let Some(most) = self.height {
             shot = shot.height(most);
+        }
+        if let Some(quality) = self.quality {
+            shot = shot.quality(quality);
         }
         if let Some(track) = self.track {
             shot = shot.track(track);

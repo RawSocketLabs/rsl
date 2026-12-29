@@ -88,15 +88,15 @@
 //!
 //! # Thumbnails
 //!
-//! A PNG file of one of the pictures of a video, in the size and colors that a web page or a file manager needs:
+//! A PNG or JPEG file of one of the pictures of a video, in the size and colors that a web page or a file manager needs:
 //!
 //! ```
 //! # fn main() -> Result<(), Box<dyn std::error::Error>> {
 //! # std::env::set_current_dir("tests/clips")?;
 //! # let folder = tempfile::tempdir()?;
-//! # let cover = folder.path().join("cover.png");
+//! # let cover = folder.path().join("cover.jpg");
 //! media::open("talk.mp4")?.thumbnail().width(120).plan(&cover)?.run()?;
-//! # assert!(std::fs::read(&cover)?.starts_with(b"\x89PNG"));
+//! # assert!(std::fs::read(&cover)?.starts_with(b"\xFF\xD8"));
 //! # Ok(())
 //! # }
 //! ```
@@ -176,6 +176,7 @@ pub use matroska::Matroska;
 pub use media_flac;
 pub use media_h264;
 pub use media_isobmff;
+pub use media_jpeg;
 pub use media_matroska;
 pub use media_ogg;
 pub use media_opus;

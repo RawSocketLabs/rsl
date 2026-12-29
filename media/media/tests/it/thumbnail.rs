@@ -9,8 +9,7 @@ use media::{
 };
 use media_h264::Units;
 use media_isobmff::Code;
-use media_picture::{Color, Rendering};
-use media_png::Encoder;
+use media_picture::{Color, Edges, Format, Frame, Layout, Rendering};
 use png::{BitDepth, ColorType, Decoder};
 
 use crate::clip::{Clip, TABLES, atom, element, entry, matroska_with, words};
@@ -469,14 +468,58 @@ fn every_picture_of_a_video() {
         let format = shown.picture.format();
         let same = Rendering::new(format.width, format.height);
         let picture = shown.picture.rendered(Color::UNKNOWN, &same);
-        let expected = Encoder::new().encode(&picture.expect("sRGB")).expect("PNG");
+        let expected = media_png::Encoder::new().encode(&picture.expect("sRGB"));
         let time = Duration::from_secs(count).div_f64(24.0);
         let taken = take(source.thumbnail().at(time)).expect("a picture");
-        assert!(taken.bytes() == expected, "{count}");
+        assert!(taken.bytes() == expected.expect("PNG"), "{count}");
         assert_eq!(taken.instead_of(), None, "{count}");
         count += 1;
     }
     assert_eq!(count, 24);
+}
+
+/// The file is what the encoder makes of the very pixels that a PNG file has.
+#[test]
+fn pictures_as_jpeg() {
+    let folder = Folder::with("film.mp4", &Movie::new(1000, [film(3, &[0])]).clip());
+    let source = folder.open("film.mp4");
+    let shot = source.thumbnail().width(100);
+    let pixels = Pixels::of(take(shot).expect("a picture").bytes());
+    let format = Format::new(pixels.size.0, pixels.size.1, Layout::Rgb, 8);
+    let mut frame = Frame::<u8>::new(format, Edges::default(), 1 << 20).expect("small");
+    for plane in 0..3 {
+        let samples = frame.stored_mut(plane).into_samples();
+        for (sample, pixel) in samples.iter_mut().zip(&pixels.values) {
+            *sample = pixel[plane];
+        }
+    }
+    let picture = frame.into();
+    for (shot, quality) in [
+        (shot, 90),
+        (shot.quality(1), 1),
+        (shot.quality(100), 100),
+        (shot.quality(1).quality(75), 75),
+    ] {
+        let expected = media_jpeg::Encoder::new(quality).and_then(|made| made.encode(&picture));
+        let expected = expected.expect("JPEG");
+        let taken = shot.plan_as(Image::Jpeg).expect("a picture");
+        assert!(taken.bytes() == expected, "{quality}");
+        for name in ["new.jpg", "new.Jpeg"] {
+            let taken = shot.plan(folder.path(name)).expect("a picture");
+            assert!(taken.bytes() == expected, "{quality}, {name}");
+            assert!(taken.to_string().contains("  JPEG  100x56  "), "{taken}");
+        }
+    }
+
+    // This is said first, whatever else is wrong.
+    let shot = shot.track(7);
+    for quality in [0, 101, 255] {
+        let error = shot.quality(quality).plan_as(Image::Jpeg);
+        let error = error.expect_err("no such quality");
+        assert!(matches!(error.kind, ErrorKind::Quality(it) if it == quality));
+    }
+    let kind = take(shot.quality(90)).expect_err("PNG has none");
+    assert!(matches!(kind, ErrorKind::NoQuality(Image::Png)), "{kind:?}");
 }
 
 /// Pictures that are shown in another order than they are stored in, and edits that show them in yet another.
@@ -1016,7 +1059,7 @@ fn the_new_file() {
     let named = take(shot).expect("a picture").named(&new);
     let error = named.expect_err("it is there");
     assert!(matches!(error.kind, ErrorKind::Exists), "{error:?}");
-    for name in ["new", ".png", "new.jpg", "new.png.part"] {
+    for name in ["new", ".png", "new.jpe", "new.png.part"] {
         let error = shot.plan(folder.path(name)).expect_err(name);
         assert!(matches!(error.kind, ErrorKind::UnknownImageName), "{name}");
         assert_eq!(

@@ -40,6 +40,14 @@ pub(crate) struct As {
     kind: Option<Kind>,
 }
 
+/// The same for a command that makes pictures.
+#[derive(Args)]
+pub(crate) struct AsImage {
+    /// What kind of picture goes into a pipe. Without this it is a PNG file
+    #[arg(long = "as", value_name = "KIND")]
+    kind: Option<ImageKind>,
+}
+
 /// A file, as the command line names it.
 #[derive(Clone)]
 pub(crate) enum Place {
@@ -58,6 +66,15 @@ enum Kind {
     Webm,
     Wav,
     Flac,
+}
+
+/// What a picture without a name can be made.
+#[derive(Clone, Copy, ValueEnum)]
+enum ImageKind {
+    Png,
+
+    #[value(alias = "jpg")]
+    Jpeg,
 }
 
 /// A new file that is worked out, and neither made yet nor named.
@@ -181,30 +198,39 @@ impl From<Kind> for Container {
     }
 }
 
+impl From<ImageKind> for Image {
+    fn from(kind: ImageKind) -> Self {
+        match kind {
+            ImageKind::Png => Self::Png,
+            ImageKind::Jpeg => Self::Jpeg,
+        }
+    }
+}
+
 impl As {
-    /// What kind of file to make, if the command says so. As with [`Files::image`], whatever can be wrong with the new
-    /// file is found here.
+    /// What kind of file to make, if the command says so. Whatever can be wrong with the new file is found here, before
+    /// anything is read, so that nobody waits in vain for all that comes through a pipe.
     pub(crate) fn container(&self, files: &Files) -> Result<Option<Container>, Box<dyn Error>> {
         match files.path()? {
-            Some(_) if self.kind.is_some() => Err(Files::wrong(
-                "--as is only for a new file that goes into a pipe. Any other has a name that says it",
-            )),
+            Some(_) if self.kind.is_some() => Err(Files::named_and_as()),
             Some(path) => Ok(Some(Container::of_new(path)?)),
             None => Ok(self.kind.map(Container::from)),
         }
     }
 }
 
-impl Files {
-    /// What kind of picture to make. Whatever can be wrong with the new file is found here, before anything is read, so
-    /// that nobody waits in vain for all that comes through a pipe.
-    pub(crate) fn image(&self) -> Result<Image, Box<dyn Error>> {
-        Ok(match self.path()? {
-            Some(path) => Image::of_new(path)?,
-            None => Image::Png,
-        })
+impl AsImage {
+    /// What kind of picture to make. As with [`As::container`], whatever can be wrong with the new file is found here.
+    pub(crate) fn image(&self, files: &Files) -> Result<Image, Box<dyn Error>> {
+        match files.path()? {
+            Some(_) if self.kind.is_some() => Err(Files::named_and_as()),
+            Some(path) => Ok(Image::of_new(path)?),
+            None => Ok(self.kind.map_or(Image::Png, Image::from)),
+        }
     }
+}
 
+impl Files {
     /// The name of the new file, unless it goes into a pipe, which has to be able to take it.
     fn path(&self) -> Result<Option<&Path>, Box<dyn Error>> {
         match &self.new {
@@ -257,6 +283,13 @@ impl Files {
     /// The command itself makes no sense, as `clap` would say it.
     pub(crate) fn wrong(why: &str) -> Box<dyn Error> {
         clap::Error::raw(ErrorKind::ArgumentConflict, format!("{why}\n")).into()
+    }
+
+    /// What a new file is to be was said twice.
+    fn named_and_as() -> Box<dyn Error> {
+        Self::wrong(
+            "--as is only for a new file that goes into a pipe. Any other has a name that says it",
+        )
     }
 
     /// Makes the new file, unless only the plan was asked for, and prints that. If the file itself goes to `out`, the

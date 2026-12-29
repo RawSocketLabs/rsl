@@ -12,7 +12,7 @@ use media_wav::{Code as Chunk, ErrorKind as WavFault};
 
 use crate::note::Notes;
 use crate::show::{Bytes, Plain, Time};
-use crate::{Fault, Format, Kind, OggFault};
+use crate::{Fault, Format, Image, Kind, OggFault};
 
 /// What can't be done with a file, and why.
 #[derive(Debug, thiserror::Error)]
@@ -218,8 +218,16 @@ pub enum ErrorKind {
     UnknownName,
 
     /// The name does not say what kind of picture it is to be.
-    #[error("its name has to end in .png")]
+    #[error("its name has to end in .png, .jpg or .jpeg")]
     UnknownImageName,
+
+    /// There is no such quality for a new picture.
+    #[error("the quality of a picture goes from 1 to 100, and this is {0}")]
+    Quality(u8),
+
+    /// A quality was asked for, and there is none to choose for this kind of picture.
+    #[error("{0} keeps every pixel as it is, and has no quality to choose")]
+    NoQuality(Image),
 
     /// It can't be made from a file of this kind yet.
     #[error("{}", match .0 {
@@ -381,6 +389,10 @@ pub enum Refusal {
     /// They can't be stored as PNG.
     #[error(transparent)]
     Png(#[from] media_png::Error),
+
+    /// They can't be stored as JPEG.
+    #[error(transparent)]
+    Jpeg(#[from] media_jpeg::Error),
 
     /// `WebM` only takes a few codecs, and this is none of them.
     #[error("WebM has no {0}")]

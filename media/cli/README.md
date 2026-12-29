@@ -358,8 +358,8 @@ shows talk.mp4 at 0:01.168
 colors assumed: track 0 does not say how they are stored, and they are read as those of standard definition (BT.601)
 ```
 
-The new file is a PNG image that looks as the video does in a player: turned the right way up, without what is to be cut
-off at the edges, and with square pixels. If those of the video are not square, the picture gets smaller in one
+The new file looks as the video does in a player: turned the right way up, without what is to be cut off at the edges,
+and with square pixels. If those of the video are not square, the picture gets smaller in one
 direction. It is never made larger, so `--width` and `--height` are the most it may have, and with both it fits into
 both.
 
@@ -377,8 +377,20 @@ shows talk.mkv at 0:00.000
 colors assumed: track 0 does not say how they are stored, and they are read as those of standard definition (BT.601)
 ```
 
+A PNG file has every pixel as it is. A JPEG file, whose name ends in `.jpg` or `.jpeg`, is much smaller for what a camera
+saw. `--quality` goes from 1 to 100 and is 90 if you don't say. For small pictures 75 is good enough:
+
+```console
+$ rmedia thumbnail talk.mp4 cover.jpg --at 1.2 --width 100 --quality 75
+cover.jpg  JPEG  100x56  2.0 kB
+shows talk.mp4 at 0:01.168
+colors assumed: track 0 does not say how they are stored, and they are read as those of standard definition (BT.601)
+```
+
+Two by two pixels of a JPEG file share their color (4:2:0), as they do in most videos.
+
 `--track` says which video if there are several, `--plan` writes nothing, and `-` stands for a pipe:
-`rmedia thumbnail talk.mp4 - | wl-copy`.
+`rmedia thumbnail talk.mp4 - | wl-copy`. That is a PNG file, or a JPEG file with `--as jpeg`.
 
 | What it may say | | Exits with |
 |---|---|---|
@@ -567,6 +579,7 @@ what the file only says from what was worked out from its frames.
 | `ffmpeg -c:a libopus -i talk.webm talk.wav` | `rmedia convert talk.webm talk.wav` |
 | `ffmpeg -ss 1:00 -i talk.mp4 -frames:v 1 cover.png` | `rmedia thumbnail talk.mp4 cover.png --at 1:00` |
 | `ffmpeg -ss 1:00 -i talk.mp4 -frames:v 1 -vf "scale='min(320,iw)':-1" cover.png` | `rmedia thumbnail talk.mp4 cover.png --at 1:00 --width 320` |
+| `ffmpeg -ss 1:00 -i talk.mp4 -frames:v 1 -q:v 2 cover.jpg` | `rmedia thumbnail talk.mp4 cover.jpg --at 1:00` |
 | `ffprobe talk.mp4` | `rmedia inspect talk.mp4` |
 | `ffprobe -v error -of json -show_format -show_streams talk.mp4` | `rmedia inspect --json talk.mp4` |
 | `ffprobe -v error -show_entries format=duration -of csv=p=0 talk.mp4` | `rmedia inspect --json talk.mp4 \| jq .length.seconds` |
@@ -585,5 +598,7 @@ What is different:
 - A thumbnail is of the picture that is on at that time. For a time between two pictures, `ffmpeg` takes the later one.
 - A thumbnail has square pixels, and shrinking it averages light, so fine bright lines don't get darker. `ffmpeg` stores
   the shape of the pixels instead, which most programs ignore, and averages the numbers that stand for light.
+- The quality of a JPEG file goes from 1 to 100, as in most programs, and more is better. With `-q:v` of `ffmpeg` it goes
+  from 31 down to 2.
 - An MP4 file in a pipe need not have fragments. All of it is worked out before the first byte is written, so its
   index can come first.

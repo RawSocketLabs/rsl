@@ -32,6 +32,7 @@ pub struct Shot<'a> {
     at: Option<Duration>,
     is_keyframe: bool,
     most: Bounds,
+    quality: Option<u8>,
 }
 
 /// The frame that was chosen.
@@ -63,13 +64,13 @@ struct Place<'a> {
 }
 
 impl Source {
-    /// Makes a picture of one that its video shows. So far the video has to be H.264, and the picture a PNG file.
+    /// Makes a picture of one that its video shows. So far the video has to be H.264, and the picture a PNG or JPEG file.
     ///
     /// ```
     /// # fn main() -> Result<(), Box<dyn std::error::Error>> {
     /// # std::env::set_current_dir("tests/clips")?;
     /// # let folder = tempfile::tempdir()?;
-    /// # let cover = folder.path().join("cover.png");
+    /// # let cover = folder.path().join("cover.jpg");
     /// use std::time::Duration;
     ///
     /// let talk = media::open("talk.mp4")?;
@@ -96,6 +97,7 @@ impl Source {
                 width: None,
                 height: None,
             },
+            quality: None,
         }
     }
 }
@@ -140,13 +142,23 @@ impl Shot<'_> {
         self
     }
 
-    /// Decodes the picture and works out the new file, without writing anything yet. Its name has to end in `.png`.
+    /// How close a JPEG file comes to the picture, from 1 to 100. Without this it is 90, where few people see a
+    /// difference. 75 is good enough for small ones, and the file is clearly smaller. Any other
+    /// number is an error when the new file is planned, and so is any at all for a PNG file.
+    pub const fn quality(mut self, quality: u8) -> Self {
+        self.quality = Some(quality);
+        self
+    }
+
+    /// Decodes the picture and works out the new file, without writing anything yet. Its name has to end in `.png`,
+    /// `.jpg` or `.jpeg`.
     ///
     /// # Errors
     /// If the file is there already, or its name ends in anything else. If the source has no video, several tracks of it of
     /// which none was chosen, or the track that was chosen is none. If the time is after its end, or a
     /// [`keyframe`](Self::keyframe) was asked for and it shows none. If the video is not H.264 or uses something of it that
-    /// can't be decoded, or the picture can't be shown in sRGB, as with HDR. If all of it is damaged, or the source was
+    /// can't be decoded, or the picture can't be shown in sRGB, as with HDR. If there is no such
+    /// [`quality`](Self::quality), or any was asked for and it is to be a PNG file. If all of it is damaged, or the source was
     /// changed since it was opened.
     pub fn plan(&self, to: impl AsRef<Path>) -> Result<Thumbnail, Error> {
         let to = to.as_ref();
@@ -168,6 +180,7 @@ impl Shot<'_> {
     }
 
     fn take(&self, image: Image) -> Result<Thumbnail<Image>, ErrorKind> {
+        let encoder = image.encoder(self.quality)?;
         let track = self.choose_track()?;
         let refused = |reason: Refusal| ErrorKind::no_picture(track, reason);
         let index = track as usize;
@@ -195,7 +208,7 @@ impl Shot<'_> {
         let color = taken.view.color();
         let picture = decoded.picture.rendered(color, &rendering);
         let picture = picture.map_err(|error| refused(error.into()))?;
-        let bytes = image.encode(&picture).map_err(refused)?;
+        let bytes = encoder.encode(&picture).map_err(refused)?;
 
         let stated = color.or(format.color);
         let used = stated.completed(format);

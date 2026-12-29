@@ -5,7 +5,6 @@ use std::fmt;
 use std::path::Path;
 
 use media_picture::Picture;
-use media_png::Encoder;
 
 use crate::new_file::NewFile;
 use crate::{Action, Error, ErrorKind, Refusal};
@@ -16,14 +15,25 @@ use crate::{Action, Error, ErrorKind, Refusal};
 pub enum Image {
     /// PNG, which has all pixels as they are.
     Png,
+
+    /// JPEG, which is many times smaller for pictures of a camera, but not exactly the same. Its colors have half the
+    /// width and height, as those of most videos do.
+    Jpeg,
 }
 
 impl Image {
+    /// That of a JPEG file if none is asked for.
+    const QUALITY: u8 = 90;
+
     /// What a file of this name should be, by what it ends in.
     #[must_use]
     pub fn of_name(path: impl AsRef<Path>) -> Option<Self> {
         let ending = path.as_ref().extension().and_then(OsStr::to_str)?;
-        ending.eq_ignore_ascii_case("png").then_some(Self::Png)
+        match ending.to_ascii_lowercase().as_str() {
+            "png" => Some(Self::Png),
+            "jpg" | "jpeg" => Some(Self::Jpeg),
+            _ => None,
+        }
     }
 
     /// The same for a file that is to be made, if there is none of that name yet.
@@ -40,10 +50,37 @@ impl Image {
         image.map_err(|kind| Error::new(Action::Write, path, kind))
     }
 
+    /// What makes such files, for a quality from 1 to 100 or the usual one.
+    pub(super) fn encoder(self, quality: Option<u8>) -> Result<Encoder, ErrorKind> {
+        match self {
+            Self::Png if quality.is_some() => Err(ErrorKind::NoQuality(self)),
+            Self::Png => Ok(Encoder::Png(media_png::Encoder::new())),
+            Self::Jpeg => {
+                let quality = quality.unwrap_or(Self::QUALITY);
+                let encoder = media_jpeg::Encoder::new(quality);
+                let encoder = encoder.map_err(|_| ErrorKind::Quality(quality))?;
+                Ok(Encoder::Jpeg(encoder))
+            }
+        }
+    }
+}
+
+/// Makes files of one kind of picture.
+#[derive(Clone, Copy, Debug)]
+pub(super) enum Encoder {
+    /// See [`Image::Png`].
+    Png(media_png::Encoder),
+
+    /// See [`Image::Jpeg`].
+    Jpeg(media_jpeg::Encoder),
+}
+
+impl Encoder {
     /// All of the file for `picture`.
     pub(super) fn encode(self, picture: &Picture) -> Result<Vec<u8>, Refusal> {
         Ok(match self {
-            Self::Png => Encoder::new().encode(picture)?,
+            Self::Png(encoder) => encoder.encode(picture)?,
+            Self::Jpeg(encoder) => encoder.encode(picture)?,
         })
     }
 }
@@ -52,6 +89,7 @@ impl fmt::Display for Image {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.pad(match self {
             Self::Png => "PNG",
+            Self::Jpeg => "JPEG",
         })
     }
 }

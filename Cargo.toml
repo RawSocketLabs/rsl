@@ -155,6 +155,7 @@ media-h264 = { path = "media/codecs/h264", version = "0.1.0" }
 media-isobmff = { path = "media/containers/isobmff", version = "0.1.0" }
 media-ogg = { path = "media/containers/ogg", version = "0.1.0" }
 media-opus = { path = "media/codecs/opus", version = "0.1.0" }
+media-jpeg = { path = "media/codecs/jpeg", version = "0.1.0" }
 media-matroska = { path = "media/containers/matroska", version = "0.1.0" }
 media-picture = { path = "media/picture", version = "0.1.0" }
 media-png = { path = "media/codecs/png", version = "0.1.0" }

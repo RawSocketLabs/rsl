@@ -82,7 +82,7 @@ fn the_readme_shows_what_is_printed() {
         assert_eq!(run_in(&folder, &arguments), expected, "{command}");
         count += 1;
     }
-    assert_eq!(count, 19);
+    assert_eq!(count, 20);
 }
 
 #[test]
@@ -215,13 +215,28 @@ fn what_can_not_be_made_is_found_before_anything_is_read() {
         ),
         (
             &["thumbnail", "-", "talk.mp4"],
-            "rmedia: can't write talk.mp4: its name has to end in .png\n",
+            "rmedia: can't write talk.mp4: its name has to end in .png, .jpg or .jpeg\n",
             1,
         ),
         (
             &["thumbnail", "-", "there.png"],
             "rmedia: can't write there.png: it exists already\n",
             1,
+        ),
+        (
+            &["thumbnail", "-", "new.png", "--quality", "80"],
+            "error: --quality is only for JPEG files. A PNG file keeps every pixel as it is\n",
+            2,
+        ),
+        (
+            &["thumbnail", "-", "-", "--quality", "80"],
+            "error: --quality is only for JPEG files. A PNG file keeps every pixel as it is\n",
+            2,
+        ),
+        (
+            &["thumbnail", "-", "new.jpg", "--as", "png"],
+            "error: --as is only for a new file that goes into a pipe. Any other has a name that says it\n",
+            2,
         ),
     ] {
         // Nothing ever comes through this pipe, and it does not end before the command does, unless that waits for it.
@@ -240,6 +255,16 @@ fn what_can_not_be_made_is_found_before_anything_is_read() {
     let (_, error, code) = run_in(&folder, &["cut", "talk.mp4", "new.mp4"]);
     assert!(error.contains("--from <TIME>"), "{error}");
     assert_eq!(code, Some(2));
+}
+
+#[test]
+fn a_quality_goes_from_1_to_100() {
+    // There is no source, and that isn't what is wrong here.
+    for quality in ["0", "101"] {
+        let (_, error, code) = run(&["thumbnail", "none.mp4", "new.jpg", "--quality", quality]);
+        assert!(error.contains("is not in 1..=100"), "{error}");
+        assert_eq!(code, Some(2));
+    }
 }
 
 /// `curl` that fails halfway ends its pipe as it does when all went well.
@@ -465,6 +490,24 @@ fn a_picture_goes_through_pipes() {
     assert_eq!(out, fs::read(folder.path().join("new.png")).expect("made"));
     let expected = said.replace("new.png", "new file");
     assert_eq!(error, expected.replace("talk.mp4", "piped input"));
+
+    let read = |name: &str| fs::read(folder.path().join(name)).expect("made");
+    for (named, piped) in [
+        (&["new.jpg"][..], &["-", "--as", "jpeg"][..]),
+        (
+            &["small.JPEG", "--quality", "30"],
+            &["-", "--as", "jpg", "--quality", "30"],
+        ),
+    ] {
+        let arguments = [&["thumbnail", "talk.mp4"], named].concat();
+        let (said, error, code) = run_in(&folder, &arguments);
+        assert_eq!((&error[..], code), ("", Some(0)));
+        assert!(said.contains("  JPEG  160x90  "), "{said}");
+        let (out, error, code) = pipe(&folder, &[&["thumbnail", "-"], piped].concat(), &talk);
+        assert_eq!(code, Some(0), "{error}");
+        assert!(out.starts_with(b"\xFF\xD8") && out == read(named[0]));
+    }
+    assert!(read("small.JPEG").len() < read("new.jpg").len());
 }
 
 /// The new file is there, but it is not what was asked for.
