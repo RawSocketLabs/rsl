@@ -56,6 +56,12 @@
 //! assert_eq!(small.format().color, Color::SRGB);
 //! # Ok::<(), Error>(())
 //! ```
+//!
+//! # Color profiles
+//!
+//! Colors are named by the numbers of ITU-T H.273, but many images come with a color profile (ICC) instead.
+//! [`Color::of_profile`] finds the numbers for those that describe well-known colors, such as sRGB and Display P3. Others,
+//! such as Adobe RGB, can't be rendered exactly.
 
 #![no_std]
 #![forbid(unsafe_code)]
@@ -68,6 +74,7 @@ mod error;
 mod format;
 mod frame;
 mod plane;
+mod profile;
 mod render;
 mod sample;
 

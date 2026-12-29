@@ -65,7 +65,7 @@ impl Matrix {
     }
 
     /// Rows for columns.
-    fn turned(&self) -> Self {
+    pub(crate) fn turned(&self) -> Self {
         Self([0, 1, 2].map(|column| self.0.map(|row| row[column])))
     }
 
@@ -104,22 +104,23 @@ impl Matrix {
         Some((colors.scaled(colors.inverse().mix(white)), white))
     }
 
-    /// Turns the light of three primaries into that of others. White stays white.
-    pub(crate) fn between(from: u8, to: u8) -> Option<Self> {
-        let (from, white) = Self::of_primaries(from)?;
-        let (to, new_white) = Self::of_primaries(to)?;
-        let (before, after) = (Self::EYES.mix(white), Self::EYES.mix(new_white));
+    /// Turns the light of three primaries into X, Y and Z for eyes that are used to `white`.
+    pub(crate) fn of_primaries_under(number: u8, white: [f64; 3]) -> Option<Self> {
+        let (matrix, own) = Self::of_primaries(number)?;
+        let (before, after) = (Self::EYES.mix(own), Self::EYES.mix(white));
         let factors = [
             after[0] / before[0],
             after[1] / before[1],
             after[2] / before[2],
         ];
-        let adapted = Self::EYES
-            .inverse()
-            .scaled(factors)
-            .after(&Self::EYES)
-            .after(&from);
-        Some(to.inverse().after(&adapted))
+        let adapted = Self::EYES.inverse().scaled(factors).after(&Self::EYES);
+        Some(adapted.after(&matrix))
+    }
+
+    /// Turns the light of three primaries into that of others. White stays white.
+    pub(crate) fn between(from: u8, to: u8) -> Option<Self> {
+        let (to, white) = Self::of_primaries(to)?;
+        Some(to.inverse().after(&Self::of_primaries_under(from, white)?))
     }
 
     /// Turns brightness and two colors into red, green and blue (`MatrixCoefficients`, table 4 of H.273). The first is

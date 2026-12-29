@@ -14,6 +14,7 @@ aomedia-av1 = "1.0"
 apple-qtff = "2001-03"
 ebu-tech3306 = "2009-07"
 etsi-ts-126-244 = "19.1.0"
+icc-1 = "2022"
 ietf-cellar-codec = "22"
 iso-iec-14496-12 = "2026"
 iso-iec-14496-14 = "2020"
@@ -152,6 +153,12 @@ title = "JPEG File Interchange Format (JFIF)"
 access = "open"
 url = "https://www.itu.int/rec/dologin_pub.asp?lang=e&id=T-REC-T.871-201105-I!!PDF-E&type=items"
 sha256 = "ca3d749e7e04016f7695ba9d319eeeab3ad80c99265a883c14f03b9daf3e1c9a"
+
+[document.icc-1]
+title = "ICC.1: image technology colour management, profile format"
+access = "open"
+url = "https://www.color.org/specification/ICC.1-2022-05.pdf"
+sha256 = "aad8e33128635893e38ae780def3b29e661e4541be03cb235c67dd94d558001b"
 
 [document.w3c-png]
 title = "PNG, third edition"

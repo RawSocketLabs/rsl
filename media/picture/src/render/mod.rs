@@ -1,7 +1,7 @@
 //! Makes pictures to look at: smaller, upright and in red, green and blue.
 
-mod curve;
-mod matrix;
+pub(crate) mod curve;
+pub(crate) mod matrix;
 mod share;
 
 use alloc::vec::Vec;

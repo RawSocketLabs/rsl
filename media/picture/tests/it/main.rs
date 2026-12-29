@@ -1,6 +1,7 @@
 //! Tests of frames: what of them is shown, and which there can't be.
 
 mod model;
+mod profile;
 mod render;
 
 use std::sync::Arc;

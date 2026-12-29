@@ -62,7 +62,7 @@ no cross-repo version pinning to keep in sync.
   headers, doing no I/O itself.
 - **`media-picture`** (`media/picture`) — decoded pictures as decoders hand them over and encoders take them: planes of
   samples, how they are laid out and what their colors mean. It also makes small, upright pictures in red, green and
-  blue of them.
+  blue of them, and recognizes the color profiles (ICC) of well-known colors.
 - **`media-h264`** (`media/codecs/h264`) — takes H.264 streams and packets apart, reads the parameter sets and what
   each slice says before its samples, and decodes pictures, also those of interlaced streams, doing no I/O itself.
 - **`media-png`** (`media/codecs/png`) — encodes gray and RGB pictures as PNG images with 8 or 16 bits, and says what
