@@ -103,11 +103,15 @@
 //!
 //! [`Source::thumbnail`] says which picture that is, and how to ask for another.
 //!
+//! A JPEG or PNG file can be the source as well. The new image is then upright, as the camera noted in the old one, and
+//! has the colors that its color profile means. Nothing else that is noted in the old one, such as where a photo was
+//! taken, gets into the new one.
+//!
 //! # Three levels of detail
 //!
 //! - [`Source`] and its [`Track`]s describe every container in the same terms. Where a file claims
 //!   something that was not checked, such as how long it lasts, the type says so: see [`Length`]
-//!   and [`FrameRate`].
+//!   and [`FrameRate`]. The file of an image has no tracks: it is a [`Still`], in [`Source::images`].
 //! - [`Source::notes`] and [`Source::coverage`] say what is damaged, what was not read, and how far
 //!   reading got. A damaged file still opens if its tracks can be listed.
 //! - [`Source::stored`] has everything as the container stores it: edit lists, codec setup, where each
@@ -132,6 +136,15 @@
 //!   compressed sound in one lasts is not known. Titles and marks in it are named in [`Source::notes`] and not read.
 //! - Pictures can only be made of H.264, if it is not HDR, and of Motion JPEG, if it has one image for each
 //!   picture.
+//! - Of images, only JPEG and PNG files can be opened: no HEIC, AVIF or WebP. They are read whole, so they can't have
+//!   more than 256 MiB. For a thumbnail, the picture may take 1 GiB if it is PNG, which is enough for 268 million pixels
+//!   with 8 bits and transparency, and a third of that if it is JPEG. Nor can a JPEG file be opened if `media-jpeg` can't decode its kind, such as one with four colors for print.
+//! - An image that is transparent in places can be described, but no thumbnail of it can be made yet.
+//! - Only the first image of a JPEG file is used, not a preview or a map of its brightest parts that comes after it, and
+//!   of an animated PNG file only the image that programs without animations show. Pixels are taken to be square.
+//! - Color profiles are only known if they mean the colors of a common standard, such as sRGB or Display P3. A thumbnail of an image with
+//!   another one has a caveat. The older `gAMA` and `cHRM` of PNG files are ignored without
+//!   one. That an image is damaged is only found when a thumbnail of it is made.
 //! - Titles and other metadata of MP4 files are not read.
 
 #![forbid(unsafe_code)]
@@ -154,6 +167,7 @@ mod mp4;
 mod new_file;
 mod note;
 mod ogg;
+mod orientation;
 mod origin;
 mod output;
 mod plan;
@@ -163,6 +177,7 @@ mod selection;
 mod show;
 mod source;
 mod splice;
+mod still;
 mod survey;
 mod thumbnail;
 mod track;
@@ -192,6 +207,7 @@ pub use plan::{Caveat, Hidden, Plan};
 pub use selection::Selection;
 pub use show::Plain;
 pub use source::{Format, Source, Stored, open, spool, spool_in};
-pub use thumbnail::{Image, Shot, Thumbnail};
+pub use still::Still;
+pub use thumbnail::{Image, Shot, Shown, Thumbnail};
 pub use track::{FrameRate, Kind, Length, Moment, Picture, Setup, Sound, Track};
 pub use wav::Wav;

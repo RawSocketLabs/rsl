@@ -1,8 +1,9 @@
 # media
 
 Containers and codecs for audio and video. So far it has the shared types, reads and copies Matroska
-and MP4, describes files of either and of Ogg, FLAC and WAV, makes new files from parts of them, and converts
-FLAC files, WAV files, Opus in Ogg files, and tracks of FLAC, Opus or PCM to WAV or FLAC.
+and MP4, describes files of either and of Ogg, FLAC, WAV, JPEG and PNG, makes new files from parts of them, converts
+FLAC files, WAV files, Opus in Ogg files, and tracks of FLAC, Opus or PCM to WAV or FLAC, and makes thumbnails of video
+and images.
 
 > Canonical agent-guidance file; `CLAUDE.md` is a symlink to it. The workspace root
 > [`AGENTS.md`](../AGENTS.md) also applies.
@@ -126,6 +127,9 @@ FLAC files, WAV files, Opus in Ogg files, and tracks of FLAC, Opus or PCM to WAV
   it decodes from the last keyframe on until the picture that is wanted, without those that no other depends on. Motion
   JPEG only needs that one. `thumbnail/view.rs` has what the container says of size, shape, turn and colors, for which
   the stream is only asked where the container is silent.
+  The file of an image has no tracks but a `Still` (`still.rs`), which is read whole when it is opened, and decoded only
+  for a thumbnail (`thumbnail/still.rs`). `orientation.rs` finds in Exif which side is up. From there on, `Ready` in
+  `thumbnail/shot.rs` is the same for a picture of a video and an image.
 - `cli/` (`media-cli`) — the program `rmedia`, a thin layer over `media`. `rmedia inspect` prints a
   `Source`, or JSON from types of its own in `report.rs`. `cut`, `extract` and `remux` print a `Plan` and run
   it, `convert` a `Conversion`, and `thumbnail` a `Thumbnail`. `files.rs` has what they share: opening the source and
@@ -220,6 +224,7 @@ compares what they are converted to with what libopus made of them. `ogg_to_wav.
 some are missing or say the wrong time. `thumbnail.rs` makes pictures of H.264 that `stills.rs` writes bit by bit, each
 block in a gray of its own, so that a test knows which picture it sees and which way up. Those that depend on others only
 have one column of their own, so that it also knows which of them were decoded. It has the same blocks as JPEG images, too.
+`images.rs` makes JPEG and PNG files with Exif and color profiles of its own, whose corners tell which side is up.
 
 Run: `cargo test -p media-types -p media-matroska -p media-isobmff -p media-wav -p media-ogg -p media-flac -p media-opus -p media-picture -p media-png -p media-jpeg -p media-h264 -p media -p media-cli`. To add a clip, or to check the dumps, the
 reader and the writer on real files, with ffmpeg (NVENC), mkvmerge and mkvpropedit installed:
@@ -240,4 +245,5 @@ media/scripts/cutcheck.py "$TMPDIR/clips"      # what ffmpeg decodes of a cut mu
 media/scripts/cutcheck_matroska.py "$TMPDIR/clips"    # the same for Matroska and WebM
 media/scripts/convertcheck.py "$TMPDIR/convert"    # the same for WAV and FLAC files that rmedia converts FLAC, Opus and PCM to
 media/scripts/thumbcheck.py target/release/rmedia    # thumbnails must be the pictures that FFmpeg decodes, turned and scaled
+media/scripts/imagecheck.py target/release/rmedia "$TMPDIR/image"    # the same for images, against Pillow, LittleCMS and ImageMagick
 ```

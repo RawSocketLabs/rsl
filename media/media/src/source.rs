@@ -10,7 +10,7 @@ use crate::input::Input;
 use crate::note::Notes;
 use crate::origin::{Origin, Spool};
 use crate::{
-    Action, Coverage, Error, ErrorKind, Flac, Length, Matroska, Mp4, Note, Ogg, Track, Wav,
+    Action, Coverage, Error, ErrorKind, Flac, Length, Matroska, Mp4, Note, Ogg, Still, Track, Wav,
 };
 
 /// How every Matroska file starts: the ID of its EBML header.
@@ -19,7 +19,7 @@ const EBML: [u8; 4] = [0x1A, 0x45, 0xDF, 0xA3];
 /// Opens a file and finds out what is in it. The name plays no part in that.
 ///
 /// The frames are not read, so this is fast however large the file is. What it takes grows with the tables
-/// that say where frames are, not with what they claim.
+/// that say where frames are, not with what they claim. Only an image file is read as a whole, as it is small.
 ///
 /// # Errors
 /// If it can't be read, is not media, or is too damaged for any track to be read. With less damage
@@ -53,7 +53,8 @@ pub fn open(path: impl AsRef<Path>) -> Result<Source, Error> {
 /// A program that fails halfway ends its pipe just as one that is done does. The file is then damaged at its end,
 /// which [`Source::coverage`], [`Source::notes`] and [`Caveat::Damaged`](crate::Caveat::Damaged) say. Only a file with
 /// fragments, or a live recording in Matroska, that ends right after a fragment or a cluster looks whole, and so
-/// does a WAV file that does not say how long it is, as those that were written into a pipe do not. In an Ogg file,
+/// does a WAV file that does not say how long it is, as those that were written into a pipe do not. An image always does, and
+/// only a [thumbnail](Source::thumbnail) of it shows what is missing. In an Ogg file,
 /// [`OggStream::end`](crate::OggStream::end) says whether the last page there is meant to be the last. Of a FLAC file,
 /// only [`Source::convert`] finds out, as nothing else reads its frames. Even that can't if the file does not say how
 /// long it is and ends right after a frame.
@@ -100,6 +101,7 @@ pub struct Source {
     size: u64,
     length: Option<Length>,
     tracks: Vec<Track>,
+    images: Vec<Still>,
     notes: Vec<Note>,
     coverage: Coverage,
     stored: Stored,
@@ -123,6 +125,12 @@ pub enum Stored {
 
     /// An Ogg file.
     Ogg(Ogg),
+
+    /// A JPEG file.
+    Jpeg(media_jpeg::Info),
+
+    /// A PNG file.
+    Png(media_png::Info),
 }
 
 /// What kind of file it is.
@@ -155,6 +163,12 @@ pub enum Format {
 
     /// Ogg, mostly named `.opus` or `.ogg`, by what is in it.
     Ogg,
+
+    /// JPEG, mostly named `.jpg`.
+    Jpeg,
+
+    /// PNG.
+    Png,
 }
 
 impl fmt::Display for Format {
@@ -167,6 +181,8 @@ impl fmt::Display for Format {
             Self::Flac => "FLAC",
             Self::Wav => "WAV",
             Self::Ogg => "Ogg",
+            Self::Jpeg => "JPEG",
+            Self::Png => "PNG",
         })
     }
 }
@@ -184,6 +200,8 @@ impl Source {
             || Flac::may_start_with(start)
             || Wav::may_start_with(start)
             || Ogg::may_start_with(start)
+            || Still::is_jpeg(start)
+            || Still::is_png(start)
             || Reader::new().read(0, start).is_ok()
     }
 
@@ -201,10 +219,21 @@ impl Source {
         } else if Ogg::may_start_with(&input.bytes) {
             let (stored, coverage) = Ogg::read(&mut input, &mut notes)?;
             (Stored::Ogg(stored), coverage)
+        } else if Still::is_jpeg(&input.bytes) {
+            let (stored, coverage) = Still::read_jpeg(&mut input)?;
+            (Stored::Jpeg(stored), coverage)
+        } else if Still::is_png(&input.bytes) {
+            let (stored, coverage) = Still::read_png(&mut input, &mut notes)?;
+            (Stored::Png(stored), coverage)
         } else if input.len < Self::SMALLEST {
             return Err(ErrorKind::UnknownFormat);
         } else {
-            let (stored, coverage) = Mp4::read(&mut input, &mut notes)?;
+            let is_heif = Still::is_heif(&input.bytes);
+            let (stored, coverage) =
+                Mp4::read(&mut input, &mut notes).map_err(|error| match error {
+                    ErrorKind::NoTrackList(_) if is_heif => ErrorKind::Heif,
+                    error => error,
+                })?;
             (Stored::Mp4(stored), coverage)
         };
         let tracks = match &stored {
@@ -213,18 +242,26 @@ impl Source {
             Stored::Flac(stored) => vec![stored.describe()],
             Stored::Wav(stored) => vec![stored.describe()],
             Stored::Ogg(stored) => stored.describe(),
+            Stored::Jpeg(_) | Stored::Png(_) => Vec::new(),
+        };
+        let images = match &stored {
+            Stored::Jpeg(stored) => vec![Still::of_jpeg(stored)],
+            Stored::Png(stored) => vec![Still::of_png(stored)],
+            _ => Vec::new(),
         };
         let length = match &stored {
             Stored::Mp4(_) => Mp4::length(&tracks),
             Stored::Matroska(stored) => stored.length(),
             Stored::Ogg(_) => Ogg::length(&tracks),
             Stored::Flac(_) | Stored::Wav(_) => tracks.first().and_then(|track| track.length),
+            Stored::Jpeg(_) | Stored::Png(_) => None,
         };
         Ok(Self {
             origin,
             size: input.len,
             length,
             tracks,
+            images,
             notes: notes.finish(),
             coverage,
             stored,
@@ -268,6 +305,8 @@ impl Source {
             Stored::Flac(_) => Format::Flac,
             Stored::Wav(_) => Format::Wav,
             Stored::Ogg(_) => Format::Ogg,
+            Stored::Jpeg(_) => Format::Jpeg,
+            Stored::Png(_) => Format::Png,
         }
     }
 
@@ -278,10 +317,19 @@ impl Source {
         self.length
     }
 
-    /// Its tracks that can be read, in the order of the file. There is at least one.
+    /// Its tracks that can be read, in the order of the file. There is at least one, unless it is an image file.
     #[must_use]
     pub fn tracks(&self) -> &[Track] {
         &self.tracks
+    }
+
+    /// The image of an image file. All other files have none here, even if there are some in them, such as a cover.
+    ///
+    /// There may be several once more kinds of files can be read, and then the first is the one to show. Of a JPEG file
+    /// only the first image is listed, though those of some cameras have more, such as a preview.
+    #[must_use]
+    pub fn images(&self) -> &[Still] {
+        &self.images
     }
 
     /// What is damaged, and what was not read.

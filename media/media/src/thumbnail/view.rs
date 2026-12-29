@@ -4,6 +4,7 @@ use media_matroska::{ColorRange, Crop, Shape as Sphere, Unit, Video};
 use media_picture::{Color, Edges, Range, Rendering, Turn};
 
 use crate::look::Look;
+use crate::orientation::Orientation;
 use crate::{Matroska, Mp4, Refusal};
 
 /// How the container says that pictures are to be shown.
@@ -130,44 +131,10 @@ impl View {
             Shape::Unsaid => of_pixel(across.into(), down.into()),
         };
 
-        let (is_mirrored, turn) = self.turn()?;
-        let is_on_side = matches!(turn, Turn::Quarter | Turn::ThreeQuarters);
-        let most = if is_on_side {
-            (most.height, most.width)
-        } else {
-            (most.width, most.height)
-        };
-        let most = (
-            width.min(most.0.unwrap_or(u32::MAX)),
-            height.min(most.1.unwrap_or(u32::MAX)),
-        );
-        let (width, height) = Self::fit(shape, most);
-        let mut rendering = if is_on_side {
-            Rendering::new(height, width)
-        } else {
-            Rendering::new(width, height)
-        };
-        (rendering.hidden, rendering.is_mirrored, rendering.turn) = (hidden, is_mirrored, turn);
-        Ok(rendering)
+        Ok(most.rendering((width, height), shape, hidden, self.orientation()?))
     }
 
-    /// The largest size of this `shape`, a width and a height, that is at most `most`.
-    fn fit(shape: (u64, u64), most: (u32, u32)) -> (u32, u32) {
-        let shape = (u128::from(shape.0), u128::from(shape.1));
-        let (width, height) = (u128::from(most.0), u128::from(most.1));
-        let round = |above: u128, below: u128, most: u32| {
-            let rounded = (2 * above + below) / (2 * below);
-            u32::try_from(rounded).unwrap_or(most).clamp(1, most)
-        };
-        if shape.0 * height >= shape.1 * width {
-            (most.0, round(width * shape.1, shape.0, most.1))
-        } else {
-            (round(height * shape.0, shape.1, most.0), most.1)
-        }
-    }
-
-    /// Whether left and right are swapped, and how far it is turned after that.
-    fn turn(&self) -> Result<(bool, Turn), Refusal> {
+    fn orientation(&self) -> Result<Orientation, Refusal> {
         /// A part of a degree that no one means.
         const NEAR: f64 = 1e-6;
 
@@ -175,7 +142,7 @@ impl View {
         // Those of a sphere are shown as they are stored, as a flat picture has no better way to show one.
         let Some(projection) = projection.filter(|projection| projection.shape == Sphere::Flat)
         else {
-            return Ok((false, Turn::None));
+            return Ok(Orientation::default());
         };
         let is_near = |angle: f64, other: f64| (angle - other).abs() < NEAR;
         let is_mirrored = is_near(projection.yaw.abs(), 180.0);
@@ -191,7 +158,55 @@ impl View {
             (360.0, Turn::None),
         ];
         let turn = turns.into_iter().find(|&(angle, _)| is_near(roll, angle));
-        let turn = turn.filter(|_| is_flat).ok_or(Refusal::Placement)?;
-        Ok((is_mirrored, turn.1))
+        let (_, turn) = turn.filter(|_| is_flat).ok_or(Refusal::Placement)?;
+        Ok(Orientation { is_mirrored, turn })
+    }
+}
+
+impl Bounds {
+    /// What to make of a picture that has this `size` without its `hidden` edges, and is to be shown in this `shape`, a
+    /// width and a height, before it is turned. It never gets larger.
+    pub(super) fn rendering(
+        self,
+        size: (u32, u32),
+        shape: (u64, u64),
+        hidden: Edges,
+        orientation: Orientation,
+    ) -> Rendering {
+        let is_on_side = matches!(orientation.turn, Turn::Quarter | Turn::ThreeQuarters);
+        let most = if is_on_side {
+            (self.height, self.width)
+        } else {
+            (self.width, self.height)
+        };
+        let most = (
+            size.0.min(most.0.unwrap_or(u32::MAX)),
+            size.1.min(most.1.unwrap_or(u32::MAX)),
+        );
+        let (width, height) = Self::fit(shape, most);
+        let mut rendering = if is_on_side {
+            Rendering::new(height, width)
+        } else {
+            Rendering::new(width, height)
+        };
+        rendering.hidden = hidden;
+        rendering.is_mirrored = orientation.is_mirrored;
+        rendering.turn = orientation.turn;
+        rendering
+    }
+
+    /// The largest size of this `shape`, a width and a height, that is at most `most`.
+    fn fit(shape: (u64, u64), most: (u32, u32)) -> (u32, u32) {
+        let shape = (u128::from(shape.0), u128::from(shape.1));
+        let (width, height) = (u128::from(most.0), u128::from(most.1));
+        let round = |above: u128, below: u128, most: u32| {
+            let rounded = (2 * above + below) / (2 * below);
+            u32::try_from(rounded).unwrap_or(most).clamp(1, most)
+        };
+        if shape.0 * height >= shape.1 * width {
+            (most.0, round(width * shape.1, shape.0, most.1))
+        } else {
+            (round(height * shape.0, shape.1, most.0), most.1)
+        }
     }
 }

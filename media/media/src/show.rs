@@ -5,13 +5,14 @@ use std::ops::Range;
 use std::slice;
 use std::time::Duration;
 
+use media_picture::Turn;
 use media_types::Packing;
 use media_wav::Signature;
 
 use crate::origin::Origin;
 use crate::{
     Caveat, Codec, Conversion, Coverage, Format, FrameRate, Hidden, Length, Moment, Note, Picture,
-    Plan, Setup, Sound, Source, Stored, Thumbnail, Track,
+    Plan, Setup, Shown, Sound, Source, Still, Stored, Thumbnail, Track,
 };
 
 /// Things to list one by one, damaged or not read. What is beyond that is only counted.
@@ -21,7 +22,34 @@ impl fmt::Display for Source {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         self.write_summary(f)?;
         self.write_tracks(f)?;
+        for image in self.images() {
+            writeln!(f, "  image  {image}")?;
+        }
         self.write_notes(f)
+    }
+}
+
+/// One line without its end.
+impl fmt::Display for Still {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let (width, height, bits) = (self.width, self.height, self.bits);
+        let plural = if bits == 1 { "" } else { "s" };
+        write!(f, "{}  {width}x{height}, {bits} bit{plural}", self.codec)?;
+        if self.has_alpha {
+            f.write_str(", with transparency")?;
+        }
+        let turn = match self.turn {
+            Turn::None => "",
+            Turn::Quarter => "turned by 90° clockwise",
+            Turn::Half => "turned by 180°",
+            Turn::ThreeQuarters => "turned by 90° counterclockwise",
+        };
+        match (self.is_mirrored, turn) {
+            (false, "") => Ok(()),
+            (false, turn) => write!(f, ", shown {turn}"),
+            (true, "") => f.write_str(", shown mirrored"),
+            (true, turn) => write!(f, ", shown mirrored, then {turn}"),
+        }
     }
 }
 
@@ -95,6 +123,10 @@ impl Source {
                         write!(not_read, " and {} more", count - 1)?;
                     }
                 }
+                Note::Animation => writeln!(
+                    f,
+                    "not read: the animation, only the image that programs without animations show"
+                )?,
                 Note::MoreFiles => {
                     writeln!(f, "not read: all files after the first in this one")?;
                 }
@@ -178,9 +210,16 @@ impl<To> fmt::Display for Thumbnail<To> {
             self.image()
         )?;
         let from = self.from.name().to_string_lossy();
-        write!(f, "shows {} at {}", Plain(&from), Time(self.at()))?;
-        match self.instead_of() {
-            Some(asked) if self.at() > asked => {
+        write!(f, "shows {}", Plain(&from))?;
+        let (at, instead_of) = match self.shown() {
+            Shown::Video { at, instead_of, .. } => (Some(at), instead_of),
+            Shown::Image => (None, None),
+        };
+        if let Some(at) = at {
+            write!(f, " at {}", Time(at))?;
+        }
+        match instead_of {
+            Some(asked) if at > Some(asked) => {
                 let kind = if self.is_keyframe {
                     "keyframe"
                 } else {
@@ -393,9 +432,15 @@ impl fmt::Display for Caveat {
                 f,
                 "not cropped: track {track} has edges that are not to be shown, but not for a picture of this size"
             ),
-            Self::DamagedPicture { track } => write!(
+            Self::DamagedPicture { track: Some(track) } => write!(
                 f,
                 "damaged picture: parts of it may be gray or from another one, as track {track} is damaged there"
+            ),
+            Self::DamagedPicture { track: None } => f.write_str(
+                "damaged picture: parts of it may be gray or wrong, as the source is damaged",
+            ),
+            Self::UnknownColors => f.write_str(
+                "colors assumed: what the image says of them is not known here in full, and the rest is taken for sRGB",
             ),
             Self::ColorsAssumed {
                 track,

@@ -85,7 +85,7 @@ impl Container {
             Format::QuickTime { .. } => Self::QuickTime,
             Format::Matroska => Self::Matroska,
             Format::WebM => Self::WebM,
-            format @ (Format::Flac | Format::Wav | Format::Ogg) => {
+            format @ (Format::Flac | Format::Wav | Format::Ogg | Format::Jpeg | Format::Png) => {
                 let kind = ErrorKind::OtherFormat(format);
                 return Err(Error::new(Action::Copy, source.origin().name(), kind));
             }

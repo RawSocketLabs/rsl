@@ -8,7 +8,7 @@ use media_picture::Picture;
 use crate::{Codec, Refusal, Setup};
 
 /// Bytes that decoders may use for pictures.
-const MOST: u64 = 1 << 30;
+pub(super) const MOST: u64 = 1 << 30;
 
 /// A picture that was decoded.
 pub(super) struct Decoded {

@@ -296,6 +296,7 @@ impl Conversion<Container> {
             Stored::Matroska(stored) => Self::of_matroska(selection, stored, to),
             Stored::Wav(stored) => Self::of_wav(selection, stored, to),
             Stored::Ogg(stored) => Self::of_ogg(selection, stored, to),
+            Stored::Jpeg(_) | Stored::Png(_) => Err(ErrorKind::NoSound),
         };
         conversion.map_err(|kind| Error::new(Action::Convert, source.origin().name(), kind))
     }

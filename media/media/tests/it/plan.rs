@@ -36,7 +36,7 @@ impl Folder {
         media::open(self.path(name)).expect("it opens")
     }
 
-    fn names(&self) -> Vec<String> {
+    pub(crate) fn names(&self) -> Vec<String> {
         let files = fs::read_dir(self.0.path()).expect("a folder");
         let names = files.map(|file| file.expect("a file").file_name());
         let mut names: Vec<_> = names

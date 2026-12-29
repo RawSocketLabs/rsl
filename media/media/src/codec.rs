@@ -58,6 +58,12 @@ codecs! {
     /// Motion JPEG: every picture is a JPEG.
     Mjpeg = "Motion JPEG";
 
+    /// JPEG, of an image on its own.
+    Jpeg = "JPEG";
+
+    /// PNG.
+    Png = "PNG";
+
     /// Apple `ProRes`.
     ProRes = "ProRes";
 

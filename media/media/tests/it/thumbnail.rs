@@ -5,7 +5,7 @@ use std::io::Cursor;
 use std::time::Duration;
 
 use media::{
-    Action, Caveat, Error, ErrorKind, Image, Kind, Refusal, Shot, Source, Stored, Thumbnail,
+    Action, Caveat, Error, ErrorKind, Image, Kind, Refusal, Shot, Shown, Source, Stored, Thumbnail,
 };
 use media_h264::Units;
 use media_isobmff::Code;
@@ -136,16 +136,35 @@ fn take(shot: Shot<'_>) -> Result<Thumbnail<Image>, ErrorKind> {
 #[track_caller]
 fn refusal(shot: Shot<'_>) -> Refusal {
     match take(shot) {
-        Err(ErrorKind::NoPicture { track: 0, reason }) => reason,
+        Err(ErrorKind::NoPicture {
+            track: Some(0),
+            reason,
+        }) => reason,
         other => panic!("{other:?}"),
     }
+}
+
+/// When the picture comes on.
+fn at(taken: &Thumbnail<Image>) -> Duration {
+    let Shown::Video { at, .. } = taken.shown() else {
+        panic!("it is of a video");
+    };
+    at
+}
+
+/// What was asked for if that is something else.
+fn instead_of(taken: &Thumbnail<Image>) -> Option<Duration> {
+    let Shown::Video { instead_of, .. } = taken.shown() else {
+        panic!("it is of a video");
+    };
+    instead_of
 }
 
 /// Which picture it is of, when that comes on, and what was asked for if that is something else.
 fn taken(shot: Shot<'_>) -> (u32, Duration, Option<Duration>) {
     let taken = take(shot).expect("a picture");
     let id = find(taken.bytes(), [0; 4], UPRIGHT).expect("it is one of them");
-    (id, taken.at(), taken.instead_of())
+    (id, at(&taken), instead_of(&taken))
 }
 
 #[test]
@@ -211,7 +230,7 @@ fn a_picture_that_depends_on_others() {
         let expected = Stills::columns(&chained, &unneeded, usize::try_from(id).expect("few"));
         let expected: Vec<_> = expected.into_iter().map(Some).collect();
         assert_eq!(columns(taken.bytes(), &ids), expected, "{id}");
-        assert_eq!((taken.at(), taken.instead_of()), (time, None));
+        assert_eq!((at(&taken), instead_of(&taken)), (time, None));
         assert_eq!(taken.caveats(), [], "{id}");
     }
     // There is no keyframe before it.
@@ -283,7 +302,7 @@ fn a_picture_of_matroska_that_depends_on_others() {
             let expected = Stills::columns(&chained, &unneeded, usize::try_from(id).expect("few"));
             let expected: Vec<_> = expected.into_iter().map(Some).collect();
             assert_eq!(columns(taken.bytes(), &Vec::from_iter(0..12)), expected);
-            assert_eq!((taken.at(), taken.caveats()), (time, &[][..]), "{id}");
+            assert_eq!((at(&taken), taken.caveats()), (time, &[][..]), "{id}");
         }
     }
 }
@@ -302,7 +321,7 @@ fn a_picture_after_some_that_are_lost() {
         (40, true),
     ];
     let source = Film::of(&clustered(&chained, &groups, 0));
-    let damaged = [Caveat::Damaged, Caveat::DamagedPicture { track: 0 }];
+    let damaged = [Caveat::Damaged, Caveat::DamagedPicture { track: Some(0) }];
     for (id, is_whole) in [
         (0, true),
         (3, true),
@@ -404,7 +423,7 @@ fn a_picture_that_depends_on_a_damaged_one() {
             .caveats()
             .to_vec()
     };
-    let damaged = [Caveat::DamagedPicture { track: 0 }];
+    let damaged = [Caveat::DamagedPicture { track: Some(0) }];
     // A part of it, none of it, and a unit that is longer than the frame.
     let part = Stills::GRAY.picture_until(0, 23);
     let none = [&words(&[2])[..], &[9, 0xF0]].concat();
@@ -426,7 +445,7 @@ fn a_video_that_shows_no_keyframe() {
     let edited = strip.clone().with_edits(&[[2000, 300, 0x1_0000]]);
     let source = open(edited);
     let taken = take(source.thumbnail()).expect("a picture");
-    assert_eq!(taken.at(), millis(200));
+    assert_eq!(at(&taken), millis(200));
     let expected = Stills::columns(&strip, &[], 5);
     let expected: Vec<_> = expected.into_iter().map(Some).collect();
     assert_eq!(columns(taken.bytes(), &Vec::from_iter(0..25)), expected);
@@ -472,7 +491,7 @@ fn every_picture_of_a_video() {
         let time = Duration::from_secs(count).div_f64(24.0);
         let taken = take(source.thumbnail().at(time)).expect("a picture");
         assert!(taken.bytes() == expected.expect("PNG"), "{count}");
-        assert_eq!(taken.instead_of(), None, "{count}");
+        assert_eq!(instead_of(&taken), None, "{count}");
         count += 1;
     }
     assert_eq!(count, 24);
@@ -789,13 +808,13 @@ fn one_of_several_tracks() {
     assert_eq!(kind.to_string(), said);
     assert_eq!(taken(shot.track(0)).0, 0);
     let second = take(shot.track(2)).expect("a picture");
-    assert_eq!(second.track(), 2);
+    assert!(matches!(second.shown(), Shown::Video { track: 2, .. }));
     assert_eq!(find(second.bytes(), [0; 4], UPRIGHT), Some(1));
     let kind = take(shot.track(1)).expect_err("sound");
     let no_pictures = matches!(
         kind,
         ErrorKind::NoPicture {
-            track: 1,
+            track: Some(1),
             reason: Refusal::NoPictures
         }
     );
@@ -815,7 +834,7 @@ fn a_file_that_ends_early() {
     let shot = source.thumbnail();
     let late = take(shot.at(millis(1000)).keyframe()).expect("the one before");
     assert_eq!(
-        (late.at(), late.instead_of()),
+        (at(&late), instead_of(&late)),
         (millis(500), Some(millis(1000)))
     );
     let caveats = [Caveat::Damaged, Caveat::MissingPicture { track: 0 }];
@@ -835,7 +854,7 @@ fn a_damaged_picture() {
     let mut strip = film(1, &[0]);
     strip.samples[0].body = Stills::GRAY.picture_until(0, 23);
     let taken = take(open(strip).thumbnail()).expect("a part of it");
-    assert_eq!(taken.caveats(), [Caveat::DamagedPicture { track: 0 }]);
+    assert_eq!(taken.caveats(), [Caveat::DamagedPicture { track: Some(0) }]);
     let pixels = Pixels::of(taken.bytes());
     let block = |x: u32, y: u32| pixels.at((x * 16 + 8, y * 16 + 5))[0];
     let gray = |luma: u8| (f64::from(luma) - 16.0) * 255.0 / 219.0;
@@ -876,12 +895,12 @@ fn a_picture_of_motion_jpeg() {
         ] {
             let taken = take(shot).expect("a picture");
             assert_eq!(find_jpeg(taken.bytes()), Some(id));
-            assert_eq!(taken.at(), millis(100 * u64::from(id)));
+            assert_eq!(at(&taken), millis(100 * u64::from(id)));
             // It always says how its colors are stored.
             assert_eq!(taken.caveats(), []);
         }
         let reason = refusal(shot.at(millis(250)));
-        assert_eq!(reason, Refusal::Mjpeg(media_jpeg::Error::NoStart));
+        assert_eq!(reason, Refusal::JpegImage(media_jpeg::Error::NoStart));
     }
 
     // Not even the last keyframe can be decoded, which doesn't matter.
@@ -934,7 +953,7 @@ fn a_picture_of_motion_jpeg_in_matroska() {
     let source = Film::of(&matroska_with("matroska", &[track], &cluster));
     let taken = take(source.thumbnail().at(millis(50))).expect("a picture");
     assert_eq!(
-        (find_jpeg(taken.bytes()), taken.at()),
+        (find_jpeg(taken.bytes()), at(&taken)),
         (Some(1), millis(40))
     );
 }
@@ -989,7 +1008,7 @@ fn what_no_picture_can_be_made_of_in_motion_jpeg() {
 
     let part = of(*b"jpeg", &image[..image.len() - 40]);
     let taken = take(part.thumbnail()).expect("a part of it");
-    assert_eq!(taken.caveats(), [Caveat::DamagedPicture { track: 0 }]);
+    assert_eq!(taken.caveats(), [Caveat::DamagedPicture { track: Some(0) }]);
 }
 
 /// What the file says of the colors counts more than what is usual for JPEG images.
@@ -1059,7 +1078,7 @@ fn several_pictures_in_one_frame() {
     }
     let first = take(of(&[&part, &delimiter, &picture(5)]).thumbnail());
     let first = first.expect("a part of it");
-    assert_eq!(first.caveats(), [Caveat::DamagedPicture { track: 0 }]);
+    assert_eq!(first.caveats(), [Caveat::DamagedPicture { track: Some(0) }]);
 
     let reason = refusal(of(&[&next]).thumbnail());
     assert_eq!(reason, Refusal::H264(media_h264::Error::NoReference));
@@ -1189,7 +1208,7 @@ fn the_same_picture_from_each_container() {
         let source = Film::load(name);
         let last = source.thumbnail().at(millis(1700)).keyframe();
         let taken = take(last.width(64)).expect(name);
-        (taken.bytes().to_vec(), taken.at())
+        (taken.bytes().to_vec(), at(&taken))
     };
     let (bytes, at) = taken("talk.mp4");
     // Its first picture is on from the start.

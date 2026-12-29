@@ -6,12 +6,13 @@ use std::path::Path;
 use std::time::Duration;
 
 use media_isobmff::Code;
+use media_picture::{Color, Picture, Rendering};
 use media_types::{Packet, Packing};
 
 use super::decoded::{Decoded, Decoding};
 use super::reel::{Choice, Reel};
 use super::view::{Bounds, View};
-use super::{Image, Thumbnail};
+use super::{Image, Shown, Thumbnail};
 use crate::exact::Exact;
 use crate::input::Input;
 use crate::origin::Origin;
@@ -26,12 +27,24 @@ use crate::{
 #[derive(Clone, Copy, Debug)]
 #[must_use = "it only says what to take"]
 pub struct Shot<'a> {
-    source: &'a Source,
-    track: Option<u32>,
-    at: Option<Duration>,
-    is_keyframe: bool,
-    most: Bounds,
+    pub(super) source: &'a Source,
+    pub(super) track: Option<u32>,
+    pub(super) at: Option<Duration>,
+    pub(super) is_keyframe: bool,
+    pub(super) most: Bounds,
     quality: Option<u8>,
+}
+
+/// A decoded picture, and what to make of it.
+pub(super) struct Ready {
+    pub(super) picture: Picture,
+
+    /// What the source says of the colors besides the picture itself.
+    pub(super) color: Color,
+
+    pub(super) rendering: Rendering,
+    pub(super) shown: Shown,
+    pub(super) caveats: Vec<Caveat>,
 }
 
 /// The frame that was chosen.
@@ -66,8 +79,8 @@ struct Place<'a> {
 }
 
 impl Source {
-    /// Makes a picture of one that its video shows. So far the video has to be H.264 or Motion JPEG, and the picture is a
-    /// PNG or JPEG file.
+    /// Makes a picture of one that its video shows, or a smaller one of an image. So far the video has to be H.264 or
+    /// Motion JPEG, and an image JPEG or PNG. The new picture is a PNG or JPEG file.
     ///
     /// ```
     /// # fn main() -> Result<(), Box<dyn std::error::Error>> {
@@ -90,6 +103,23 @@ impl Source {
     /// black. The picture is turned as it is to be shown and cropped to what is, in the colors of sRGB with 8 bits. Its
     /// pixels are square. If they are not in the source it gets smaller in one direction, and it is never made larger. It
     /// is of full size unless [`width`](Shot::width) or [`height`](Shot::height) say less.
+    ///
+    /// Of an image there is nothing to choose but the size. It is turned the way that the camera noted, and nothing else
+    /// that is noted in the file gets into the new one, such as the place where it was taken.
+    ///
+    /// ```
+    /// # fn main() -> Result<(), Box<dyn std::error::Error>> {
+    /// # std::env::set_current_dir("tests/clips")?;
+    /// # let folder = tempfile::tempdir()?;
+    /// # let photo = folder.path().join("photo.png");
+    /// # media::open("talk.mp4")?.thumbnail().plan(&photo)?.run()?;
+    /// # let small = folder.path().join("small.jpg");
+    /// let photo = media::open(&photo)?;
+    /// photo.thumbnail().width(100).plan(&small)?.run()?;
+    /// # assert_eq!(media::open(&small)?.images()[0].width, 100);
+    /// # Ok(())
+    /// # }
+    /// ```
     pub const fn thumbnail(&self) -> Shot<'_> {
         Shot {
             source: self,
@@ -159,10 +189,11 @@ impl Shot<'_> {
     /// `.jpg` or `.jpeg`.
     ///
     /// # Errors
-    /// If the file is there already, or its name ends in anything else. If the source has no video, several tracks of it of
-    /// which none was chosen, or the track that was chosen is none. If the time is after its end, or a
-    /// [`keyframe`](Self::keyframe) was asked for and it shows none. If the video is neither H.264 nor Motion JPEG, or
-    /// uses something of it that can't be decoded, or the picture can't be shown in sRGB, as with HDR. If there is no such
+    /// If the file is there already, or its name ends in anything else. If the source has neither video nor an image, several
+    /// tracks of video of which none was chosen, or the track that was chosen is none. If a time, keyframe or track was
+    /// asked for and it is an image, or that is transparent anywhere. If the time is after its end, or a
+    /// [`keyframe`](Self::keyframe) was asked for and it shows none. If the video is neither H.264 nor Motion JPEG, or it or the
+    /// image uses something that can't be decoded, or the picture can't be shown in sRGB, as with HDR. If there is no such
     /// [`quality`](Self::quality), or any was asked for and it is to be a PNG file. If all of it is damaged, or the source was
     /// changed since it was opened.
     pub fn plan(&self, to: impl AsRef<Path>) -> Result<Thumbnail, Error> {
@@ -186,6 +217,31 @@ impl Shot<'_> {
 
     fn take(&self, image: Image) -> Result<Thumbnail<Image>, ErrorKind> {
         let encoder = image.encoder(self.quality)?;
+        let ready = match self.source.images() {
+            [first, ..] => self.of_image(first)?,
+            [] => self.of_video()?,
+        };
+        let shown = ready.shown;
+        let refused = |reason: Refusal| ErrorKind::no_picture(shown.track(), reason);
+        let picture = ready.picture.rendered(ready.color, &ready.rendering);
+        let picture = picture.map_err(|error| refused(error.into()))?;
+        let bytes = encoder.encode(&picture).map_err(refused)?;
+        Ok(Thumbnail {
+            to: image,
+            from: self.source.origin().clone(),
+            new: Origin::Planned(None),
+            image,
+            bytes,
+            width: ready.rendering.width,
+            height: ready.rendering.height,
+            shown,
+            is_keyframe: self.is_keyframe,
+            caveats: ready.caveats,
+        })
+    }
+
+    /// Decodes the picture of the video that was asked for.
+    fn of_video(&self) -> Result<Ready, ErrorKind> {
         let track = self.choose_track()?;
         let refused = |reason: Refusal| ErrorKind::no_picture(track, reason);
         let index = track as usize;
@@ -199,9 +255,11 @@ impl Shot<'_> {
             Stored::Mp4(stored) => self.of_mp4(stored, index)?,
             Stored::Matroska(stored) => self.of_matroska(stored, index)?,
             // They have no video that is not refused by now.
-            Stored::Flac(_) | Stored::Wav(_) | Stored::Ogg(_) => {
-                return Err(ErrorKind::NoTrackOf(Kind::Video));
-            }
+            Stored::Flac(_)
+            | Stored::Wav(_)
+            | Stored::Ogg(_)
+            | Stored::Jpeg(_)
+            | Stored::Png(_) => return Err(ErrorKind::NoTrackOf(Kind::Video)),
         };
         let decoded = taken.decoded;
 
@@ -211,9 +269,6 @@ impl Shot<'_> {
         let rendering = taken.view.rendering(size, decoded.pixels, self.most);
         let rendering = rendering.map_err(refused)?;
         let color = taken.view.color();
-        let picture = decoded.picture.rendered(color, &rendering);
-        let picture = picture.map_err(|error| refused(error.into()))?;
-        let bytes = encoder.encode(&picture).map_err(refused)?;
 
         let stated = color.or(format.color);
         let used = stated.completed(format);
@@ -232,7 +287,7 @@ impl Shot<'_> {
                 .then_some(Caveat::MissingPicture { track }),
             decoded
                 .is_damaged
-                .then_some(Caveat::DamagedPicture { track }),
+                .then_some(Caveat::DamagedPicture { track: Some(track) }),
             is_uncropped.then_some(Caveat::Uncropped { track }),
             is_assumed.then_some(Caveat::ColorsAssumed {
                 track,
@@ -240,18 +295,15 @@ impl Shot<'_> {
                 matrix,
             }),
         ];
-        Ok(Thumbnail {
-            to: image,
-            from: self.source.origin().clone(),
-            new: Origin::Planned(None),
-            image,
-            bytes,
-            width: rendering.width,
-            height: rendering.height,
-            track,
-            at: choice.at,
-            instead_of: choice.instead_of,
-            is_keyframe: self.is_keyframe,
+        Ok(Ready {
+            picture: decoded.picture,
+            color,
+            rendering,
+            shown: Shown::Video {
+                track,
+                at: choice.at,
+                instead_of: choice.instead_of,
+            },
             caveats: caveats.into_iter().flatten().collect(),
         })
     }

@@ -1,7 +1,7 @@
 [package]
 name = "media"
 version = "0.1.0"
-description = "Says what is in media files, cuts and copies them without coding anything anew, and converts between FLAC and PCM, and from Opus to both, and makes pictures of video"
+description = "Says what is in media files, cuts and copies them without coding anything anew, and converts between FLAC and PCM, and from Opus to both, and makes thumbnails of video and images"
 edition.workspace = true
 license.workspace = true
 repository.workspace = true

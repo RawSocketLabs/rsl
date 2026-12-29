@@ -65,6 +65,9 @@ pub enum Note {
         track: u32,
     },
 
+    /// It is an image that some programs show with an animation, which is not read. The image is what all others show.
+    Animation,
+
     /// More bytes follow the end of the file proper.
     Trailing {
         /// Offset of the first.
@@ -92,7 +95,7 @@ impl Note {
     /// first is before the second.
     pub(crate) fn any_loss_between(notes: &[Self], from: u64, to: u64) -> bool {
         let faults = notes.iter().filter_map(|note| match note {
-            Self::Damaged(fault) => Some(fault.at()),
+            Self::Damaged(fault) => fault.at(),
             _ => None,
         });
         // They are kept in the order of the file, and no more after a while.
@@ -136,16 +139,25 @@ pub enum Fault {
         /// What is wrong with it.
         kind: OggFault,
     },
+
+    /// In a JPEG file.
+    #[error(transparent)]
+    Jpeg(media_jpeg::Error),
+
+    /// In a PNG file.
+    #[error(transparent)]
+    Png(media_png::Error),
 }
 
 impl Fault {
-    /// Offset of what is wrong.
-    pub(crate) const fn at(&self) -> u64 {
+    /// Offset of what is wrong, if that is known.
+    pub(crate) const fn at(&self) -> Option<u64> {
         match self {
-            Self::Mp4(error) => error.at,
-            Self::Matroska(error) => error.at,
-            Self::Wav(error) => error.at,
-            Self::Flac { at, .. } | Self::Ogg { at, .. } => *at,
+            Self::Mp4(error) => Some(error.at),
+            Self::Matroska(error) => Some(error.at),
+            Self::Wav(error) => Some(error.at),
+            Self::Flac { at, .. } | Self::Ogg { at, .. } => Some(*at),
+            Self::Jpeg(_) | Self::Png(_) => None,
         }
     }
 }

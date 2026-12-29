@@ -208,8 +208,8 @@ pub enum Caveat {
     /// A part of the picture is missing or damaged in the source, or of one that it depends on, or something between them
     /// can't be read. In the new file such parts are gray, or from another picture.
     DamagedPicture {
-        /// The track.
-        track: u32,
+        /// The track. `None` if the source is an image.
+        track: Option<u32>,
     },
 
     /// The source says that some edges of its pictures are not to be shown, but the picture has another size than it says.
@@ -233,6 +233,10 @@ pub enum Caveat {
         /// or 6 for less. `None` if the track says it.
         matrix: Option<u8>,
     },
+
+    /// The image says what its colors mean, in a color profile or by numbers, but that is not known here, or not all of it.
+    /// The rest was taken for that of sRGB, so they may be a little off.
+    UnknownColors,
 
     /// A track in an Ogg file does not say that it ends where it does. So it is if a recording or download was cut
     /// off, and with some programs always.
@@ -398,6 +402,7 @@ impl Plan<Container> {
             (Stored::Matroska(stored), Container::WebM) if format == Format::WebM => {
                 Self::of_matroska(selection, stored, None, to)
             }
+            (Stored::Jpeg(_) | Stored::Png(_), _) => Err(ErrorKind::OtherFormat(format)),
             (_, Container::Wav | Container::Flac) => Err(ErrorKind::NeedsConversion),
             _ => Err(ErrorKind::OtherFormat(format)),
         };

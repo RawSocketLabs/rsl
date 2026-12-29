@@ -94,8 +94,19 @@ pub enum ErrorKind {
     Empty,
 
     /// It does not start as any file does that this crate reads.
-    #[error("it is not an MP4, QuickTime, Matroska, WebM, Ogg, FLAC or WAV file")]
+    #[error("it is not an MP4, QuickTime, Matroska, WebM, Ogg, FLAC, WAV, JPEG or PNG file")]
     UnknownFormat,
+
+    /// It is an image as phones and some web pages have them, in the container that MP4 has too.
+    #[error("it is an image in HEIF, as HEIC and AVIF files are, and those can't be read yet")]
+    Heif,
+
+    /// It is an image with more bytes than are read.
+    #[error("an image of {} is too large", Bytes(*bytes))]
+    LargeImage {
+        /// How many.
+        bytes: u64,
+    },
 
     /// It ends before its tracks are listed, or never lists them.
     #[error(
@@ -139,11 +150,18 @@ pub enum ErrorKind {
     )]
     SeveralVideos(Vec<u32>),
 
-    /// No picture can be made of this track.
-    #[error("no picture can be made of track {track}")]
+    /// A time was asked for, or a keyframe, and it is an image.
+    #[error("it is an image, so there is no time to choose")]
+    NoTimes,
+
+    /// No picture can be made of it.
+    #[error("{}", match track {
+        Some(track) => format!("no picture can be made of track {track}"),
+        None => "no picture can be made of it".into(),
+    })]
     NoPicture {
-        /// The track.
-        track: u32,
+        /// The track. `None` if it is an image.
+        track: Option<u32>,
 
         /// Why.
         #[source]
@@ -238,6 +256,7 @@ pub enum ErrorKind {
         Format::Flac => "from FLAC, only .flac and .wav can be made yet, by converting",
         Format::Ogg => "from Ogg, only .flac and .wav can be made yet, by converting",
         Format::Wav => "from WAV, only .flac and .wav can be made yet, by converting",
+        Format::Jpeg | Format::Png => "from an image, only .png and .jpg can be made, as a thumbnail",
     })]
     OtherFormat(Format),
 
@@ -352,6 +371,10 @@ pub enum Refusal {
         at: Duration,
     },
 
+    /// Parts of the image are transparent, which can't be kept yet.
+    #[error("it is transparent in places, which can't be kept yet")]
+    Transparent,
+
     /// It has no pictures.
     #[error("it has no pictures")]
     NoPictures,
@@ -382,9 +405,13 @@ pub enum Refusal {
     #[error("its frames have several images each, which can't be joined yet")]
     SeveralImages,
 
-    /// Its Motion JPEG can't be decoded.
+    /// It is a JPEG image that can't be decoded, or Motion JPEG.
     #[error(transparent)]
-    Mjpeg(#[from] media_jpeg::Error),
+    JpegImage(#[from] media_jpeg::Error),
+
+    /// It is a PNG image that can't be decoded.
+    #[error(transparent)]
+    PngImage(#[from] media_png::Error),
 
     /// Its H.264 can't be decoded.
     #[error(transparent)]
@@ -414,9 +441,9 @@ impl ErrorKind {
         Self::Refused { track, reason }
     }
 
-    /// Why there can't be a picture of `track`.
-    pub(crate) fn no_picture(track: u32, reason: impl Into<Refusal>) -> Self {
-        let reason = reason.into();
+    /// Why there can't be a picture of `track`, or of an image.
+    pub(crate) fn no_picture(track: impl Into<Option<u32>>, reason: impl Into<Refusal>) -> Self {
+        let (track, reason) = (track.into(), reason.into());
         Self::NoPicture { track, reason }
     }
 
@@ -459,6 +486,7 @@ impl From<Fault> for ErrorKind {
                 WavFault::Truncated | WavFault::Missing(Chunk::FMT)
             ),
             Fault::Ogg { kind, .. } => *kind == OggFault::Unreadable(PagesFault::NoStream),
+            Fault::Jpeg(_) | Fault::Png(_) => false,
         };
         if is_missing {
             Self::NoTrackList(fault)

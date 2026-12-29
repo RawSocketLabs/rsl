@@ -1,9 +1,10 @@
-//! A picture that is made of one of a video.
+//! A picture that is made of one of a video, or of an image.
 
 mod decoded;
 mod image;
 mod reel;
 mod shot;
+mod still;
 mod view;
 
 use std::fmt;
@@ -18,9 +19,9 @@ use crate::{Action, Caveat, Error};
 pub use self::image::Image;
 pub use self::shot::Shot;
 
-/// A new file with a picture of a video, which is worked out to the last byte and not written yet.
+/// A new file with a picture of a video or an image, which is worked out to the last byte and not written yet.
 ///
-/// `Display` says how large it is and when the video shows it, and whatever may surprise. `To` is the path it is to have,
+/// `Display` says how large it is and what it shows, and whatever may surprise. `To` is the path it is to have,
 /// or only what kind of file it is to be: see [`Shot::plan_as`].
 #[derive(Clone)]
 #[must_use = "nothing is written until it is run"]
@@ -35,14 +36,43 @@ pub struct Thumbnail<To = PathBuf> {
     bytes: Vec<u8>,
     width: u32,
     height: u32,
-    track: u32,
-    at: Duration,
-    instead_of: Option<Duration>,
+    shown: Shown,
 
     /// Whether only a keyframe was asked for.
     pub(crate) is_keyframe: bool,
 
     caveats: Vec<Caveat>,
+}
+
+/// What a [`Thumbnail`] is a picture of.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum Shown {
+    /// One of the pictures of a video.
+    Video {
+        /// The track it is of, by its index in the source.
+        track: u32,
+
+        /// When the picture comes on in the source.
+        at: Duration,
+
+        /// The time that was asked for, if the source shows another picture then, or none yet. So it can be if a
+        /// [keyframe](Shot::keyframe) was asked for, and also if the first picture comes on later.
+        instead_of: Option<Duration>,
+    },
+
+    /// The image that the source is.
+    Image,
+}
+
+impl Shown {
+    /// The track it is of, if it is of one.
+    pub(crate) const fn track(self) -> Option<u32> {
+        match self {
+            Self::Video { track, .. } => Some(track),
+            Self::Image => None,
+        }
+    }
 }
 
 /// Without the bytes, of which there are many.
@@ -53,9 +83,7 @@ impl<To: fmt::Debug> fmt::Debug for Thumbnail<To> {
             .field("from", &self.from)
             .field("width", &self.width)
             .field("height", &self.height)
-            .field("track", &self.track)
-            .field("at", &self.at)
-            .field("instead_of", &self.instead_of)
+            .field("shown", &self.shown)
             .field("caveats", &self.caveats)
             .finish_non_exhaustive()
     }
@@ -78,9 +106,7 @@ impl<To> Thumbnail<To> {
             bytes: self.bytes,
             width: self.width,
             height: self.height,
-            track: self.track,
-            at: self.at,
-            instead_of: self.instead_of,
+            shown: self.shown,
             is_keyframe: self.is_keyframe,
             caveats: self.caveats,
         })
@@ -119,23 +145,10 @@ impl<To> Thumbnail<To> {
         self.height
     }
 
-    /// The track it is of, by its index in the source.
+    /// What it is a picture of.
     #[must_use]
-    pub const fn track(&self) -> u32 {
-        self.track
-    }
-
-    /// When the picture comes on in the source.
-    #[must_use]
-    pub const fn at(&self) -> Duration {
-        self.at
-    }
-
-    /// The time that was asked for, if the source shows another picture then, or none yet. So it can be if a
-    /// [keyframe](Shot::keyframe) was asked for, and also if the first picture comes on later.
-    #[must_use]
-    pub const fn instead_of(&self) -> Option<Duration> {
-        self.instead_of
+    pub const fn shown(&self) -> Shown {
+        self.shown
     }
 
     /// Whatever may surprise.

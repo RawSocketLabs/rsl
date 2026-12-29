@@ -36,11 +36,11 @@ no cross-repo version pinning to keep in sync.
   with correction reports rather than a misleading lossless-transform abstraction.
 - **`rfus`** (`types/rfus`) — RF frequency / sample-rate / scan-target parsing.
 - **`uri`** (`types/uri`) — URI encodings; so far, percent-encoding of form and query data.
-- **`media`** (`media/media`) — opens MP4, MOV, Matroska, WebM, Ogg, FLAC and WAV files and describes them in the same
+- **`media`** (`media/media`) — opens MP4, MOV, Matroska, WebM, Ogg, FLAC, WAV, JPEG and PNG files and describes them in the same
   terms, saying what is damaged and what was not read. Remuxes them and takes out tracks without
   coding anything anew, cuts them to a range of time, and turns MP4 and Matroska files into each other.
   Converts FLAC and WAV files, Opus in Ogg files, and tracks of FLAC, Opus and PCM, to WAV and FLAC.
-  Makes PNG and JPEG files of the pictures of H.264 and Motion JPEG video.
+  Makes PNG and JPEG thumbnails of H.264 and Motion JPEG video, and of images.
   The crates after the next are what it is built on.
 - **`media-cli`** (`media/cli`) — the program `rmedia`: `rmedia inspect` prints what `media` says of a
   file, as a table or as JSON, `cut`, `extract` and `remux` make new ones, and `convert` turns FLAC,

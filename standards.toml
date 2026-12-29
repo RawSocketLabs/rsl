@@ -10,6 +10,7 @@
 # access = "paid": `url` is the publisher's page. Copies are sold per reader, so there is no hash.
 
 [baseline]
+adobe-tiff = "6.0"
 aomedia-av1 = "1.0"
 apple-qtff = "2001-03"
 ebu-tech3306 = "2009-07"
@@ -165,6 +166,12 @@ title = "PNG, third edition"
 access = "open"
 url = "https://www.w3.org/TR/2025/REC-png-3-20250624/"
 sha256 = "a3ac82bb9eb8664b93961a2a9ff6def3d70e3a9f63d92721143c1f391d04edec"
+
+[document.adobe-tiff]
+title = "TIFF Revision 6.0, whose structure Exif uses"
+access = "open"
+url = "https://www.itu.int/itudoc/itu-t/com16/tiff-fx/docs/tiff6.pdf"
+sha256 = "dbcdf729182937ecff415dfd06806894bf03bfd741291aa3ad7ba45335673def"
 
 [document.webm-vp9]
 title = "VP9 Bitstream & Decoding Process"
