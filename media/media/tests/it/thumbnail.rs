@@ -4,7 +4,13 @@ use std::fs::{self, OpenOptions};
 use std::io::Cursor;
 use std::time::Duration;
 
-use media::{Action, Caveat, Error, ErrorKind, Image, Kind, Refusal, Shot, Source, Thumbnail};
+use media::{
+    Action, Caveat, Error, ErrorKind, Image, Kind, Refusal, Shot, Source, Stored, Thumbnail,
+};
+use media_h264::Units;
+use media_isobmff::Code;
+use media_picture::{Color, Rendering};
+use media_png::Encoder;
 use png::{BitDepth, ColorType, Decoder};
 
 use crate::clip::{Clip, TABLES, atom, element, entry, matroska_with, words};
@@ -157,14 +163,6 @@ fn the_last_keyframe_before_a_time() {
         let is_it = [499_100, 899_100].contains(&at);
         assert_eq!(instead_of, (!is_it).then_some(micros(at)), "{at}");
     }
-    let said = "only keyframes can be decoded yet: the picture at 0:00.200 is none, and another at that time is";
-    let mut strip = film(4, &[0, 2]);
-    strip.samples[2].duration = 0;
-    let kind = take(open(strip).thumbnail().at(millis(200))).expect_err("it needs others");
-    assert_eq!(kind.to_string(), said);
-    let kind = take(shot.at(millis(700))).expect_err("it needs others");
-    let said = "only keyframes can be decoded yet: the picture at 0:00.700 is none, and the one at 0:00.500 is";
-    assert_eq!(kind.to_string(), said);
     for shot in [shot, shot.keyframe()] {
         let kind = take(shot.at(millis(2000))).expect_err("it is over");
         assert_eq!(kind.to_string(), "its pictures end at 0:02.000");
@@ -182,6 +180,303 @@ fn the_last_keyframe_before_a_time() {
     // A tenth of ten seconds is after the second keyframe.
     let source = open(film(100, &[0, 9, 11]));
     assert_eq!(taken(source.thumbnail()), (9, millis(900), None));
+}
+
+/// Which picture each column is of, if these are [`Stills::chained`].
+fn columns(bytes: &[u8], ids: &[u32]) -> Vec<Option<u32>> {
+    let pixels = Pixels::of(bytes);
+    let is_of = |id, column| {
+        // The last row of blocks is cut off below its middle.
+        (0..Stills::BLOCKS.1).all(|row| {
+            let [value, ..] = pixels.at((column * 16 + 8, row * 16 + 5));
+            let luma = Stills::luma(id, (column, row));
+            let gray = (f64::from(luma) - 16.0) * 255.0 / 219.0;
+            (f64::from(value) - gray).abs() < 1.5
+        })
+    };
+    let of = |column| ids.iter().copied().find(|&id| is_of(id, column));
+    (0..Stills::BLOCKS.0).map(of).collect()
+}
+
+/// Each picture changes a part of the one before, so all of them show whether any was left out.
+#[test]
+fn a_picture_that_depends_on_others() {
+    let strip = || Strip::video(1000, [100; 25]).with_keys(&[1, 20]);
+    let unneeded = [4, 6, 7, 18];
+    let chained = Stills::GRAY.chained(strip(), &unneeded);
+    let source = open(chained.clone());
+    let ids = Vec::from_iter(0..25);
+    for id in 1..25 {
+        let time = millis(100 * id);
+        let taken = take(source.thumbnail().at(time)).expect("a picture");
+        let expected = Stills::columns(&chained, &unneeded, usize::try_from(id).expect("few"));
+        let expected: Vec<_> = expected.into_iter().map(Some).collect();
+        assert_eq!(columns(taken.bytes(), &ids), expected, "{id}");
+        assert_eq!((taken.at(), taken.instead_of()), (time, None));
+        assert_eq!(taken.caveats(), [], "{id}");
+    }
+    // There is no keyframe before it.
+    let reason = refusal(source.thumbnail().at(millis(0)));
+    assert_eq!(reason, Refusal::H264(media_h264::Error::NoReference));
+
+    // One that is not needed is not read.
+    let mut broken = chained.clone();
+    broken.samples[6].body = Stills::sized(&[1, 0xFF]);
+    let taken = take(open(broken).thumbnail().at(millis(900))).expect("a picture");
+    let expected = Stills::columns(&chained, &unneeded, 9);
+    let expected: Vec<_> = expected.into_iter().map(Some).collect();
+    assert_eq!(columns(taken.bytes(), &ids), expected);
+    assert_eq!(taken.caveats(), []);
+}
+
+/// A Matroska file with these pictures of 100 ms, in one cluster for each of `groups`. Each has them up to this number, and
+/// is whole or not. This many bytes at the start of all pictures are only stored once.
+fn clustered(strip: &Strip, groups: &[(usize, bool)], shared: usize) -> Clip {
+    let start = &strip.samples[0].body[..shared];
+    let method = [element(&[0x42, 0x54], &[3]), element(&[0x42, 0x55], start)];
+    let encoding = element(&[0x62, 0x40], &element(&[0x50, 0x34], &method.concat()));
+    let track = [
+        entry(1, "V_MPEG4/ISO/AVC"),
+        element(&[0x63, 0xA2], &Stills::GRAY.setup()),
+        element(
+            &[0xE0],
+            &[element(&[0xB0], &[160]), element(&[0xBA], &[90])].concat(),
+        ),
+        if shared > 0 {
+            element(&[0x6D, 0x80], &encoding)
+        } else {
+            Vec::new()
+        },
+    ];
+    let mut clusters = Vec::new();
+    let mut from = 0;
+    for &(to, is_whole) in groups {
+        let start = u16::try_from(100 * from).expect("short").to_be_bytes();
+        let mut content = element(&[0xE7], &start);
+        if !is_whole {
+            // One block that has no end, so all of the cluster is lost.
+            content.extend([0xA3, 0]);
+        }
+        for (id, sample) in (0_i16..).zip(&strip.samples[from..to]) {
+            assert!(sample.body.starts_with(&strip.samples[0].body[..shared]));
+            let flags = if sample.is_key { 0x80 } else { 0 };
+            let [high, low] = (100 * id).to_be_bytes();
+            let block = [&[0x81, high, low, flags], &sample.body[shared..]].concat();
+            content.extend(element(&[0xA3], &block));
+        }
+        clusters.extend(element(&[0x1F, 0x43, 0xB6, 0x75], &content));
+        from = to;
+    }
+    matroska_with("matroska", &[track.concat()], &clusters)
+}
+
+/// Each group of blocks has one frame, and only says how many ticks of 1 ms it lasts if it is no keyframe.
+#[test]
+fn a_picture_of_matroska_that_depends_on_others() {
+    let unneeded = [3];
+    let strip = Strip::video(1000, [100; 12]).with_keys(&[0, 8]);
+    let chained = Stills::GRAY.chained(strip, &unneeded);
+    for shared in [0, 1] {
+        let source = Film::of(&clustered(&chained, &[(12, true)], shared));
+        for id in 0..12 {
+            let time = millis(100 * id);
+            let taken = take(source.thumbnail().at(time)).expect("a picture");
+            let expected = Stills::columns(&chained, &unneeded, usize::try_from(id).expect("few"));
+            let expected: Vec<_> = expected.into_iter().map(Some).collect();
+            assert_eq!(columns(taken.bytes(), &Vec::from_iter(0..12)), expected);
+            assert_eq!((taken.at(), taken.caveats()), (time, &[][..]), "{id}");
+        }
+    }
+}
+
+/// The numbers of pictures start over after 16, so if just as many are lost the decoder can't tell.
+#[test]
+fn a_picture_after_some_that_are_lost() {
+    let strip = Strip::video(1000, [100; 40]).with_keys(&[0, 30]);
+    let chained = Stills::GRAY.chained(strip, &[]);
+    let groups = [
+        (4, true),
+        (20, false),
+        (30, true),
+        (32, true),
+        (34, false),
+        (40, true),
+    ];
+    let source = Film::of(&clustered(&chained, &groups, 0));
+    let damaged = [Caveat::Damaged, Caveat::DamagedPicture { track: 0 }];
+    for (id, is_whole) in [
+        (0, true),
+        (3, true),
+        (20, false),
+        (29, false),
+        (31, true),
+        (34, false),
+    ] {
+        let taken = take(source.thumbnail().at(millis(100 * id))).expect("a picture");
+        assert_eq!(
+            taken.caveats(),
+            &damaged[..if is_whole { 1 } else { 2 }],
+            "{id}"
+        );
+    }
+    let taken = take(source.thumbnail().at(millis(2900)).keyframe()).expect("a picture");
+    assert_eq!(taken.caveats(), [Caveat::Damaged]);
+}
+
+/// Some encoders make no keyframes after the first, but mark where decoding could start and be right after a while.
+#[test]
+fn a_keyframe_that_is_none() {
+    let strip = Strip::video(1000, [100; 12]).with_keys(&[0]);
+    let chained = Stills::GRAY.chained(strip, &[]);
+    let mut marked = chained.clone();
+    for id in [5, 10] {
+        marked.samples[id].is_key = true;
+    }
+    let source = open(marked);
+    let shot = source.thumbnail();
+    for (shot, id) in [
+        (shot, 4),
+        (shot, 5),
+        (shot, 8),
+        (shot, 11),
+        (shot.keyframe(), 5),
+    ] {
+        let taken = take(shot.at(millis(100 * id))).expect("a picture");
+        let expected = Stills::columns(&chained, &[], usize::try_from(id).expect("few"));
+        let expected: Vec<_> = expected.into_iter().map(Some).collect();
+        assert_eq!(columns(taken.bytes(), &Vec::from_iter(0..12)), expected);
+        assert_eq!(taken.caveats(), [], "{id}");
+    }
+}
+
+#[test]
+fn what_is_between_a_keyframe_and_the_picture() {
+    let strip = || Strip::video(1000, [100; 9]).with_keys(&[0, 6]);
+    let chained = Stills::GRAY.chained(strip(), &[]);
+    // The pictures from the fourth on use a parameter set that only the second setup has.
+    let other = Stills {
+        set: 1,
+        ..Stills::GRAY
+    };
+    let (mut first, mut second) = (chained.clone(), other.chained(strip(), &[]));
+    second.samples.drain(..3);
+    first.samples.truncate(3);
+    let taken = take(open(first.followed_by(second)).thumbnail().at(millis(500)));
+    let expected = Stills::columns(&chained, &[], 5);
+    let expected: Vec<_> = expected.into_iter().map(Some).collect();
+    let taken = taken.expect("a picture");
+    assert_eq!(columns(taken.bytes(), &Vec::from_iter(0..9)), expected);
+    assert_eq!(taken.caveats(), []);
+
+    // Nothing depends on this, and it is not the wanted one.
+    let mut spare = chained.clone();
+    spare.samples[3].body.extend(Stills::sized(&[0x02, 0x80]));
+    let taken = take(open(spare).thumbnail().at(millis(500))).expect("a picture");
+    assert_eq!(
+        (
+            columns(taken.bytes(), &Vec::from_iter(0..9)),
+            taken.caveats()
+        ),
+        (expected, &[][..])
+    );
+
+    // Something that can't be decoded matters only to those that come after it.
+    let mut refused = chained;
+    refused.samples[3].body = Stills::sized(&[0x42, 0x80]);
+    let source = open(refused);
+    for id in [2, 7] {
+        let taken = take(source.thumbnail().at(millis(100 * id)));
+        assert_eq!(taken.expect("a picture").caveats(), [], "{id}");
+    }
+    for id in [3, 5] {
+        let reason = refusal(source.thumbnail().at(millis(100 * id)));
+        let partitions = media_h264::Error::Unsupported(media_h264::Feature::Partitions);
+        assert_eq!(reason, Refusal::H264(partitions), "{id}");
+    }
+}
+
+#[test]
+fn a_picture_that_depends_on_a_damaged_one() {
+    let chained = Stills::GRAY.chained(Strip::video(1000, [100; 9]).with_keys(&[0, 6]), &[]);
+    let caveats = |strip: &Strip, id: u64| {
+        let taken = take(open(strip.clone()).thumbnail().at(millis(100 * id)));
+        taken
+            .unwrap_or_else(|kind| panic!("{id}: {kind:?}"))
+            .caveats()
+            .to_vec()
+    };
+    let damaged = [Caveat::DamagedPicture { track: 0 }];
+    // A part of it, none of it, and a unit that is longer than the frame.
+    let part = Stills::GRAY.picture_until(0, 23);
+    let none = [&words(&[2])[..], &[9, 0xF0]].concat();
+    // It may have been meant to change how all that follow are read.
+    let nameless = [Stills::sized(&[0x68, 0]), chained.samples[2].body.clone()].concat();
+    for (id, body) in [(0, part), (2, none), (2, vec![0, 0, 1]), (2, nameless)] {
+        let mut strip = chained.clone();
+        strip.samples[id].body = body;
+        assert_eq!(caveats(&strip, 5), damaged, "{id}");
+        assert_eq!(caveats(&strip, 7), [], "{id}");
+        assert_eq!(caveats(&strip, 1), &damaged[..usize::from(id == 0)], "{id}");
+    }
+}
+
+/// As a cut leaves it: what comes before is there to be decoded, and not shown.
+#[test]
+fn a_video_that_shows_no_keyframe() {
+    let strip = Stills::GRAY.chained(Strip::video(1000, [100; 25]).with_keys(&[0]), &[]);
+    let edited = strip.clone().with_edits(&[[2000, 300, 0x1_0000]]);
+    let source = open(edited);
+    let taken = take(source.thumbnail()).expect("a picture");
+    assert_eq!(taken.at(), millis(200));
+    let expected = Stills::columns(&strip, &[], 5);
+    let expected: Vec<_> = expected.into_iter().map(Some).collect();
+    assert_eq!(columns(taken.bytes(), &Vec::from_iter(0..25)), expected);
+    let kind = take(source.thumbnail().keyframe()).expect_err("no keyframe");
+    assert!(matches!(kind, ErrorKind::NoKeyframe), "{kind:?}");
+
+    let nothing = open(strip.with_edits(&[[2000, u32::MAX, 0x1_0000]]));
+    let reason = refusal(nothing.thumbnail());
+    assert_eq!(reason, Refusal::NothingShown);
+}
+
+/// Its pictures are not stored in the order they are shown, and depend on ones before and after them.
+#[test]
+fn every_picture_of_a_video() {
+    let clip = Clip::load("x264.mp4");
+    let source = Film::of(&clip);
+    let Stored::Mp4(stored) = source.source.stored() else {
+        panic!("it is MP4");
+    };
+    let setup = stored.tracks[0].entries[0].get(Code(*b"avcC"));
+    let setup = media_h264::Setup::new(setup.expect("a setup")).expect("whole");
+    let mut sets = media_h264::Sets::new();
+    for set in &setup.sets {
+        sets.add(set).expect("whole");
+    }
+    // All of them, in their order.
+    let mut decoder = media_h264::Decoder::new(sets, 1 << 24);
+    for packet in stored.samples.iter().flat_map(|samples| samples.packets()) {
+        let range = packet.payload.ranges().next().expect("bytes");
+        let place = |at: u64| usize::try_from(at).expect("small");
+        let frame = &clip.0[place(range.start)..place(range.end)];
+        for unit in Units::sized(frame, setup.size_len) {
+            decoder.push(&unit.expect("whole"), None).expect("whole");
+        }
+    }
+    decoder.finish();
+    let mut count = 0;
+    while let Some(shown) = decoder.next_picture() {
+        let format = shown.picture.format();
+        let same = Rendering::new(format.width, format.height);
+        let picture = shown.picture.rendered(Color::UNKNOWN, &same);
+        let expected = Encoder::new().encode(&picture.expect("sRGB")).expect("PNG");
+        let time = Duration::from_secs(count).div_f64(24.0);
+        let taken = take(source.thumbnail().at(time)).expect("a picture");
+        assert!(taken.bytes() == expected, "{count}");
+        assert_eq!(taken.instead_of(), None, "{count}");
+        count += 1;
+    }
+    assert_eq!(count, 24);
 }
 
 /// Pictures that are shown in another order than they are stored in, and edits that show them in yet another.
@@ -435,7 +730,7 @@ fn what_no_picture_can_be_made_of() {
     assert!(matches!(kind, ErrorKind::NoFrames), "{kind:?}");
     // It is before what is shown.
     let hidden = open(film(5, &[0]).with_edits(&[[300, 200, 0x1_0000]]));
-    let kind = take(hidden.thumbnail()).expect_err("no keyframe");
+    let kind = take(hidden.thumbnail().keyframe()).expect_err("no keyframe");
     assert!(matches!(kind, ErrorKind::NoKeyframe), "{kind:?}");
 }
 

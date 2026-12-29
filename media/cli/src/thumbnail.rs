@@ -14,9 +14,8 @@ use crate::with_causes;
 
 /// Make a picture of a video
 ///
-/// So far this makes PNG files of H.264 video in MP4, QuickTime and Matroska files, and only of its keyframes: those that
-/// can be decoded without others. The picture is turned and cropped as players show it, its pixels are square, and it is
-/// never made larger.
+/// So far this makes PNG files of H.264 video in MP4, QuickTime and Matroska files. The picture is turned and cropped as
+/// players show it, its pixels are square, and it is never made larger.
 ///
 /// Without --at it is the last keyframe within the first tenth of the video, as many start with something black.
 #[derive(Args)]
@@ -29,7 +28,8 @@ pub(crate) struct Thumbnail {
     #[arg(long, value_name = "TIME", value_parser = parse_time)]
     at: Option<Duration>,
 
-    /// If that is no keyframe, take the last one before it, or the first if there is none
+    /// Take the last keyframe until then instead, or the first if there is none. That is quicker, as no other picture has
+    /// to be decoded for it
     #[arg(long, requires = "at")]
     keyframe: bool,
 
@@ -75,7 +75,7 @@ impl Thumbnail {
     fn explain(error: media::Error) -> Box<dyn Error> {
         let advice = match &error.kind {
             ErrorKind::SeveralVideos(_) => "Choose one with --track",
-            ErrorKind::NotAKeyframe { .. } => "Take that with --keyframe",
+            ErrorKind::NoKeyframe => "Leave out --keyframe to take any picture",
             ErrorKind::NoTrackOf(Kind::Video) | ErrorKind::NoTrack(_) => {
                 "rmedia inspect lists the tracks"
             }
@@ -94,7 +94,7 @@ impl Thumbnail {
         let is_broken = |caveat: &Caveat| matches!(caveat, Caveat::DamagedPicture { .. });
         let is_missing = |caveat: &Caveat| matches!(caveat, Caveat::MissingPicture { .. });
         if caveats.iter().any(is_broken) {
-            Some("the picture is damaged in the source: the new file has the rest of it")
+            Some("the picture is damaged in the source, or one that it depends on")
         } else if caveats.iter().any(is_missing) {
             Some("the picture for that time is missing in the source: the new file has another")
         } else {

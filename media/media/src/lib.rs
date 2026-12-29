@@ -130,7 +130,7 @@
 //!   frame rates are those the file declares, and tags after the frames are not seen.
 //! - A WAV file can only be converted, and only if its samples are whole numbers without compression. How long
 //!   compressed sound in one lasts is not known. Titles and marks in it are named in [`Source::notes`] and not read.
-//! - Only keyframes of H.264 can be made pictures of, and not if they are interlaced or HDR.
+//! - Pictures can only be made of H.264, and not if it is interlaced or HDR.
 //! - Titles and other metadata of MP4 files are not read.
 
 #![forbid(unsafe_code)]

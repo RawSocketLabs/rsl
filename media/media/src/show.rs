@@ -180,7 +180,14 @@ impl<To> fmt::Display for Thumbnail<To> {
         let from = self.from.name().to_string_lossy();
         write!(f, "shows {} at {}", Plain(&from), Time(self.at()))?;
         match self.instead_of() {
-            Some(asked) if self.at() > asked => f.write_str(", its first keyframe")?,
+            Some(asked) if self.at() > asked => {
+                let kind = if self.is_keyframe {
+                    "keyframe"
+                } else {
+                    "picture"
+                };
+                write!(f, ", its first {kind}")?;
+            }
             Some(asked) => write!(f, ", the last keyframe before {}", Time(asked))?,
             None => {}
         }
@@ -388,7 +395,7 @@ impl fmt::Display for Caveat {
             ),
             Self::DamagedPicture { track } => write!(
                 f,
-                "damaged picture: what is missing of it in track {track} is gray"
+                "damaged picture: parts of it may be gray or from another one, as track {track} is damaged there"
             ),
             Self::ColorsAssumed {
                 track,

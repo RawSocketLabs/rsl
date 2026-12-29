@@ -87,6 +87,18 @@ impl Note {
             _ => None,
         }
     }
+
+    /// Whether any of `notes`, which are all of a file, may mean that something is missing between two places in it. The
+    /// first is before the second.
+    pub(crate) fn any_loss_between(notes: &[Self], from: u64, to: u64) -> bool {
+        let faults = notes.iter().filter_map(|note| match note {
+            Self::Damaged(fault) => Some(fault.at()),
+            _ => None,
+        });
+        // They are kept in the order of the file, and no more after a while.
+        let last = faults.clone().nth(KEPT - 1);
+        faults.into_iter().any(|at| (from..to).contains(&at)) || last.is_some_and(|last| last < to)
+    }
 }
 
 /// What is wrong with a file, and where.
@@ -124,6 +136,18 @@ pub enum Fault {
         /// What is wrong with it.
         kind: OggFault,
     },
+}
+
+impl Fault {
+    /// Offset of what is wrong.
+    pub(crate) const fn at(&self) -> u64 {
+        match self {
+            Self::Mp4(error) => error.at,
+            Self::Matroska(error) => error.at,
+            Self::Wav(error) => error.at,
+            Self::Flac { at, .. } | Self::Ogg { at, .. } => *at,
+        }
+    }
 }
 
 /// Damaged things to keep, and names of things that were not read. A file can be made to have millions.

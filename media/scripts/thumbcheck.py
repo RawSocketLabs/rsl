@@ -9,12 +9,11 @@ thumbcheck.py <RMEDIA> [COUNT] [--seed <FIRST>] [--keep <DIR>]
 
 Makes COUNT short H.264 clips with NVENC or x264, each with settings picked at random: size, frame rate, distance of
 keyframes, reordered pictures, bits, shape of pixels, colors, turned or mirrored, container, and cut at any time. Of
-each it asks for pictures at some times or none, with and without `--keyframe`. Then it works out which keyframe that
-is from all that PyAV decodes, and makes the picture anew: ffmpeg's zscale makes red, green and blue of it, and numpy
-does the rest.
+each it asks for pictures at some times or none, with and without `--keyframe`. Then it works out which frame that is
+from all that PyAV decodes, and makes the picture anew: ffmpeg's zscale makes red, green and blue of it, and numpy does
+the rest.
 
-No sample may be off by more than 1 of 255, and it has to be more like the right frame than like the keyframes next to
-it. Its size has to be right, and so does what is said of it: no word of damage, and whether its colors were guessed.
+No sample may be off by more than 1 of 255, and it has to be more like the right frame than like those next to it. Its size has to be right, and so does what is said of it: no word of damage, and whether its colors were guessed.
 """
 
 from argparse import ArgumentParser
@@ -200,8 +199,8 @@ def edits(clip):
 
 
 def frames(clip):
-    """The shape of the pixels, and all frames that are shown: when, whether each is a keyframe, its planes, and how to
-    read those. Then about when the last one ends."""
+    """The shape of the pixels, and all frames that are shown: when, whether each is a keyframe, which one of all that are
+    decoded, and how to read its planes. Then about when the last one ends."""
     edited = edits(clip)
     options = {} if edited is None else {"ignore_editlist": "1"}
     times = {}
@@ -221,23 +220,34 @@ def frames(clip):
         ends = sorted(times[video.index])
         final = 2 * ends[-1] - ends[-2]
         ends = dict(zip(ends, ends[1:]))
-        for frame in opened.decode(video):
+        for number, frame in enumerate(opened.decode(video)):
             time = frame.pts * frame.time_base
             is_early = time in ends and ends[time] <= start
             if is_early or (length and time >= start + length):
                 continue
-            planes = None
-            if frame.key_frame:
-                size = 1 if frame.format.name in ("yuv420p", "yuvj420p") else 2
-                planes = b""
-                for plane in frame.planes:
-                    rows = np.frombuffer(plane, "u1").reshape(-1, plane.line_size)[: plane.height, : plane.width * size]
-                    planes += rows.tobytes()
             colors = (int(frame.colorspace), int(frame.color_primaries), int(frame.color_range))
             look = (frame.format.name, frame.width, frame.height, *colors)
-            found.append((empty + max(time - start, 0) - first, frame.key_frame, planes, look))
+            found.append((empty + max(time - start, 0) - first, frame.key_frame, number, look))
     end = empty + (length or final - start) - first
     return shape, sorted(found, key=lambda frame: frame[0]), end
+
+
+def with_planes(clip, wanted):
+    """These frames with their planes in place of their numbers."""
+    options = {} if clip.suffix == ".mkv" else {"ignore_editlist": "1"}
+    numbers = {frame[2] for frame in wanted}
+    planes = {}
+    with av.open(str(clip), options=options) as opened:
+        for number, frame in enumerate(opened.decode(opened.streams.video[0])):
+            if number in numbers:
+                size = 1 if frame.format.name in ("yuv420p", "yuvj420p") else 2
+                planes[number] = b""
+                for plane in frame.planes:
+                    rows = np.frombuffer(plane, "u1").reshape(-1, plane.line_size)[: plane.height, : plane.width * size]
+                    planes[number] += rows.tobytes()
+            if len(planes) == len(numbers):
+                break
+    return [(time, is_key, planes[number], look) for time, is_key, number, look in wanted]
 
 
 def colors_of(look):
@@ -345,15 +355,17 @@ def check(job):
             done = run(rmedia, "thumbnail", clip, new, *words)
             said = (done.stdout + done.stderr).decode()
             if "--at" in asked:
-                wrong = answer(asked, said, done.returncode, Fraction(asked["--at"]), shown)
-                expected = last(keys, Fraction(asked["--at"])) if keys else None
+                wrong = answer(asked, said, Fraction(asked["--at"]), shown)
+                among = keys if "--keyframe" in asked else shown
+                expected = last(among, Fraction(asked["--at"])) if among else None
             else:
                 # How long the last picture is on is not known to the last digit.
                 wrong = None
-                expected = [last(keys, final / 10 + off) for off in (Fraction(-1, 500), 0, Fraction(1, 500)) if keys]
-                expected = min(expected, key=lambda key: abs(said_time(said) - key[0])) if keys else None
+                among = keys or shown
+                expected = [last(among, final / 10 + off) for off in (Fraction(-1, 500), 0, Fraction(1, 500))]
+                expected = min(expected, key=lambda frame: abs(said_time(said) - frame[0]))
             if wrong is None:
-                wrong = compare(new, said, done.returncode, bounds, expected, keys, shape, matrix)
+                wrong = compare(new, said, done.returncode, bounds, expected, (clip, shown), shape, matrix)
             results.append((wrong, f"seed {seed}: {odd}: {words}: {wrong}\n{said}"))
             if wrong not in RIGHT and keep:
                 (Path(keep) / f"{seed}.{clip.name}").write_bytes(clip.read_bytes())
@@ -375,20 +387,18 @@ def said_time(said):
     return int(hours or 0) * 3600 + int(minutes) * 60 + Fraction(seconds)
 
 
-def answer(asked, said, code, time, shown):
-    """What is wrong with the choice, or "refused" if that is right. None: the picture is still to be compared."""
+def answer(asked, said, time, shown):
+    """What is wrong with what is said of the choice. None: the picture is still to be compared."""
     on = last(shown, time)
     keys = [frame for frame in shown if frame[1]]
-    if not keys:
+    is_key = "--keyframe" in asked
+    if is_key and not keys:
         return None
-    key = last(keys, time)
-    if "--keyframe" not in asked and on is not key:
-        is_refused = code == 1 and "only keyframes can be decoded yet" in said
-        return "refused" if is_refused else "it is no keyframe, and should be refused"
+    taken = last(keys, time) if is_key else on
     note = ""
-    if key[0] >= time + Fraction(1, 1000):
-        note = ", its first keyframe"
-    elif on is not key:
+    if taken[0] >= time + Fraction(1, 1000):
+        note = f", its first {'keyframe' if is_key else 'picture'}"
+    elif on is not taken:
         note = ", the last keyframe before "
     first = next((line for line in said.splitlines() if line.startswith("shows ")), "")
     found = re.search(r":\d+\.\d+(, .*?)?[\d:.]*$", first)
@@ -406,7 +416,7 @@ def fitting(whole, shape, bounds, matrix):
     return tuple(max(1, int(side * by + Fraction(1, 2))) for side in (wide * shape, high))
 
 
-def compare(new, said, code, bounds, expected, keys, shape, matrix):
+def compare(new, said, code, bounds, expected, source, shape, matrix):
     if expected is None:
         return "refused" if code == 1 and "it shows no keyframe" in said else "it should be refused"
     if not new.exists():
@@ -420,6 +430,10 @@ def compare(new, said, code, bounds, expected, keys, shape, matrix):
         return "it is wrong about guessed colors"
     ours = np.asarray(Image.open(BytesIO(new.read_bytes())).convert("RGB")).astype(float)
     size = (ours.shape[1], ours.shape[0])
+    clip, shown = source
+    # The nearest are the most alike.
+    others = sorted((frame for frame in shown if frame[0] != expected[0]), key=lambda frame: abs(frame[0] - expected[0]))
+    expected, *others = with_planes(clip, [expected, *others[:2]])
     whole = rendered(expected, matrix)
     fit = fitting(whole, shape, bounds, matrix)
     if size != fit:
@@ -428,9 +442,7 @@ def compare(new, said, code, bounds, expected, keys, shape, matrix):
     off = np.abs(ours - shrunk(whole, size, primaries))
     if off.max() > 1:
         return f"off by {off.max():.1f}"
-    # The nearest are the most alike.
-    others = sorted((key for key in keys if key[0] != expected[0]), key=lambda key: abs(key[0] - expected[0]))
-    for other in others[:2]:
+    for other in others:
         if np.abs(ours - shrunk(rendered(other, matrix), size, primaries)).mean() <= off.mean():
             return "more like another frame"
     return "right"

@@ -493,7 +493,7 @@ impl<'a> Lane<'a> {
 
     /// The place of the packet at which decoding has to start to show what is on at `time`, and whether it
     /// can start there.
-    pub(super) fn decode_from(&self, time: i64) -> Option<(usize, bool)> {
+    pub(crate) fn decode_from(&self, time: i64) -> Option<(usize, bool)> {
         let (_, on) = self.on_at(time)?;
         let mut key = None;
         for (place, pts, is_key) in self.times() {

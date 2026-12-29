@@ -224,7 +224,7 @@ more than about two milliseconds.
 - Convert Ogg files with anything but Opus, such as Vorbis, or copy what is in one into another file.
 - Copy a FLAC or WAV file into one of another kind.
 - Keep tags and cover pictures in what `convert` makes.
-- Make a picture of any video but H.264, of anything but a keyframe, or of video that is interlaced or in HDR.
+- Make a picture of any video but H.264, or of video that is interlaced or in HDR.
 - Encrypted tracks, tracks whose frames are in other files, and old QuickTime sound that comes in groups of
   samples, such as IMA 4:1, can't be copied.
 
@@ -352,9 +352,9 @@ pipe has no checksum, as that belongs at its start and is only known at the end.
 ## Make a picture of a video
 
 ```console
-$ rmedia thumbnail talk.mp4 cover.png --at 1.2 --keyframe --width 100
+$ rmedia thumbnail talk.mp4 cover.png --at 1.2 --width 100
 cover.png  PNG  100x56  5.2 kB
-shows talk.mp4 at 0:01.001, the last keyframe before 0:01.200
+shows talk.mp4 at 0:01.168
 colors assumed: track 0 does not say how they are stored, and they are read as those of standard definition (BT.601)
 ```
 
@@ -363,9 +363,9 @@ off at the edges, and with square pixels. If those of the video are not square, 
 direction. It is never made larger, so `--width` and `--height` are the most it may have, and with both it fits into
 both.
 
-So far the video has to be H.264, and the picture one of its keyframes: the ones that can be decoded without others. Most
-files have one every few seconds. `--keyframe` takes the last one until `--at`, or the first if there is none. Without it
-that has to be the time of a keyframe, or else `rmedia` makes nothing and says when the last one was.
+So far the video has to be H.264. `--at` takes the very picture that is on then. Most pictures can only be decoded after
+others, from the last keyframe on, and most files have one of those every few seconds. If one that is near will do,
+`--keyframe` is quicker: it takes the last keyframe until `--at`, or the first if there is none.
 
 Without `--at` it picks one itself: the last keyframe within the first tenth of the video, as many start with something
 black.
@@ -385,8 +385,8 @@ colors assumed: track 0 does not say how they are stored, and they are read as t
 | `colors assumed` | The video does not say how its colors are stored, or which red, green and blue they are made of. They are read as the usual ones for its size. | 0 |
 | `not cropped` | The file says what to cut off at the edges, but of a picture of another size than this one. | 0 |
 | `damaged` | Parts of the source can't be read, but the picture could be. | 0 |
-| `damaged picture` | Parts of the picture itself are missing, and gray. | 1 |
-| `missing picture` | The source lists a picture for that time, but does not have it. This is the last keyframe before it that is there, or else the first. | 1 |
+| `damaged picture` | Parts of the picture itself are missing, or of one that it depends on, or something between the two can't be read. They may be gray, or from another picture. | 1 |
+| `missing picture` | The source lists a picture for that time, but does not have it. With `--keyframe`, this is the last keyframe before it that is there, or else the first. Without, nothing is made. | 1 |
 
 ## The same for programs
 
@@ -565,8 +565,8 @@ what the file only says from what was worked out from its frames.
 | `ffmpeg -i talk.mkv -map 0:2 talk.wav` | `rmedia convert talk.mkv talk.wav --track 2` |
 | `ffmpeg -c:a libopus -i talk.opus talk.wav` | `rmedia convert talk.opus talk.wav` |
 | `ffmpeg -c:a libopus -i talk.webm talk.wav` | `rmedia convert talk.webm talk.wav` |
-| `ffmpeg -ss 1:00 -i talk.mp4 -frames:v 1 cover.png`, if a keyframe starts exactly then | `rmedia thumbnail talk.mp4 cover.png --at 1:00` |
-| `ffmpeg -ss 1:00 -i talk.mp4 -frames:v 1 -vf "scale='min(320,iw)':-1" cover.png`, likewise | `rmedia thumbnail talk.mp4 cover.png --at 1:00 --width 320` |
+| `ffmpeg -ss 1:00 -i talk.mp4 -frames:v 1 cover.png` | `rmedia thumbnail talk.mp4 cover.png --at 1:00` |
+| `ffmpeg -ss 1:00 -i talk.mp4 -frames:v 1 -vf "scale='min(320,iw)':-1" cover.png` | `rmedia thumbnail talk.mp4 cover.png --at 1:00 --width 320` |
 | `ffprobe talk.mp4` | `rmedia inspect talk.mp4` |
 | `ffprobe -v error -of json -show_format -show_streams talk.mp4` | `rmedia inspect --json talk.mp4` |
 | `ffprobe -v error -show_entries format=duration -of csv=p=0 talk.mp4` | `rmedia inspect --json talk.mp4 \| jq .length.seconds` |
@@ -582,6 +582,7 @@ What is different:
   damaged one decodes to, often without a word.
 - Opus comes out as from libopus. The decoder that `ffmpeg` picks without `-c:a libopus` differs from that for speech at
   low rates, by far more than rounding.
+- A thumbnail is of the picture that is on at that time. For a time between two pictures, `ffmpeg` takes the later one.
 - A thumbnail has square pixels, and shrinking it averages light, so fine bright lines don't get darker. `ffmpeg` stores
   the shape of the pixels instead, which most programs ignore, and averages the numbers that stand for light.
 - An MP4 file in a pipe need not have fragments. All of it is worked out before the first byte is written, so its

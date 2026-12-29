@@ -109,7 +109,8 @@ impl Reel {
     }
 
     /// Chooses the picture that is on at `at`, or the last keyframe until then if `is_keyframe`. If nothing is on yet, it
-    /// is the first. Without a time it is the last keyframe within the first tenth.
+    /// is the first. Without a time it is the last keyframe within the first tenth, or else the first. If it shows none,
+    /// it is the picture after a tenth, unless `is_keyframe`.
     pub(super) fn choose(
         &self,
         track: u32,
@@ -117,7 +118,8 @@ impl Reel {
         is_keyframe: bool,
     ) -> Result<Choice, ErrorKind> {
         let end = self.placed.iter().rfind(|placed| placed.is_on());
-        let end = end.ok_or(ErrorKind::NoKeyframe)?.to;
+        let nothing = || ErrorKind::no_picture(track, Refusal::NothingShown);
+        let end = end.ok_or_else(nothing)?.to;
         let after_start = |time: Exact| time.minus(self.start).map(Exact::duration);
         let time = if let Some(at) = at {
             Exact::of_duration(at)
@@ -141,33 +143,28 @@ impl Reel {
                 is_damaged: false,
             });
         }
-        let is_missing = on.is_some_and(|on| on.still.place.is_none());
-        if let Some(at) = at
-            && !is_keyframe
-        {
+        let is_exact = !is_keyframe && (at.is_some() || key.is_none());
+        let chosen = if is_exact {
             let mut before = self.placed.iter().rev();
             let playing = before.find(|placed| placed.from < limit && placed.is_on());
             if playing.is_some_and(Placed::is_backwards) {
                 return Err(ErrorKind::no_picture(track, Refusal::Speed));
             }
-            if is_missing {
-                return Err(ErrorKind::no_picture(track, Refusal::NotThere { at }));
-            }
-        }
-        let key = key.ok_or(ErrorKind::NoKeyframe)?;
-        let is_same = on.is_some_and(|on| on.still == key.still);
-        let key_at = after_start(key.time).ok_or(ErrorKind::TimeRange)?;
-        if at.is_some() && !is_keyframe && !is_same {
-            let on = on.and_then(|on| after_start(on.time));
-            return Err(ErrorKind::NotAKeyframe {
-                at: on.ok_or(ErrorKind::TimeRange)?,
-                keyframe: key_at,
-            });
-        }
+            on.ok_or_else(nothing)?
+        } else {
+            key.ok_or(ErrorKind::NoKeyframe)?
+        };
+        let is_same = on.is_some_and(|on| on.still == chosen.still);
+        let is_missing = on.is_some_and(|on| on.still.place.is_none());
+        let chosen_at = after_start(chosen.time).ok_or(ErrorKind::TimeRange)?;
+        let not_there = Refusal::NotThere {
+            at: at.unwrap_or(chosen_at),
+        };
+        let place = chosen.still.place;
         Ok(Choice {
-            place: key.still.place.ok_or(ErrorKind::NoKeyframe)?,
-            at: key_at,
-            instead_of: at.filter(|_| !is_same || key.time >= limit),
+            place: place.ok_or_else(|| ErrorKind::no_picture(track, not_there))?,
+            at: chosen_at,
+            instead_of: at.filter(|_| !is_same || chosen.time >= limit),
             is_missing: at.is_some() && is_missing,
         })
     }
@@ -410,6 +407,9 @@ mod tests {
             let chosen = reel.choose(0, Some(at), true);
             match (chosen, key) {
                 (Err(ErrorKind::NoKeyframe), None) => {}
+                (Err(ErrorKind::NoPicture { reason: Refusal::NothingShown, .. }), None) => {
+                    prop_assert_eq!(end, None);
+                }
                 (Err(ErrorKind::PastEnd { end: said, .. }), _) => {
                     prop_assert!(is_over);
                     prop_assert_eq!(said, end.unwrap().duration());
@@ -429,12 +429,14 @@ mod tests {
             let before = reel.placed.iter().rfind(|placed| placed.is_on() && placed.from < limit);
             let is_backwards = before.is_some_and(Placed::is_backwards);
             let is_there = on.is_some_and(|on| on.still.place.is_some());
-            let is_key = on.zip(key).is_some_and(|(on, key)| on.still == key.still);
             match reel.choose(0, Some(at), false) {
                 Ok(chosen) => {
-                    prop_assert!(is_key && !is_over && !is_backwards);
-                    prop_assert_eq!(Some(chosen.place), on.unwrap().still.place);
-                    prop_assert_eq!(chosen.at, on.unwrap().time.duration());
+                    prop_assert!(!is_over && !is_backwards);
+                    let on = on.unwrap();
+                    prop_assert_eq!(Some(chosen.place), on.still.place);
+                    prop_assert_eq!(chosen.at, on.time.duration());
+                    prop_assert_eq!(chosen.instead_of, (on.time >= limit).then_some(at));
+                    prop_assert!(!chosen.is_missing);
                 }
                 Err(ErrorKind::NoPicture { reason: Refusal::Speed, .. }) => {
                     prop_assert!(is_backwards && !is_over);
@@ -442,13 +444,10 @@ mod tests {
                 Err(ErrorKind::NoPicture { reason: Refusal::NotThere { .. }, .. }) => {
                     prop_assert!(!is_there && !is_backwards && !is_over);
                 }
-                Err(ErrorKind::NotAKeyframe { at, keyframe }) => {
-                    prop_assert!(is_there && !is_key && !is_backwards && !is_over);
-                    prop_assert_eq!(at, on.unwrap().time.duration());
-                    prop_assert_eq!(keyframe, key.unwrap().time.duration());
+                Err(ErrorKind::NoPicture { reason: Refusal::NothingShown, .. }) => {
+                    prop_assert_eq!(on, None);
                 }
                 Err(ErrorKind::PastEnd { .. }) => prop_assert!(is_over),
-                Err(ErrorKind::NoKeyframe) => prop_assert_eq!(key, None),
                 Err(other) => prop_assert!(false, "{:?}", other),
             }
         }
@@ -457,20 +456,33 @@ mod tests {
         #[test]
         fn it_is_from_the_first_tenth(reel in reel()) {
             let mut events = events(&reel);
-            events.retain(|event| reel.keys.contains(&event.still));
+            if events.iter().any(|event| reel.keys.contains(&event.still)) {
+                events.retain(|event| reel.keys.contains(&event.still));
+            }
             let end = reel.placed.iter().rfind(|placed| placed.is_on()).map(|placed| placed.to);
+            let tenth = end.map(|end| end.duration() / 10);
+            // One that comes on less than a millisecond later is meant too.
+            let limit = tenth.map(|tenth| tenth + Duration::from_millis(1));
+            let last = events.iter().rfind(|event| Some(event.time.duration()) < limit);
+            let expected = last.or(events.first());
             match reel.choose(0, None, false) {
                 Ok(chosen) => {
-                    let tenth = end.unwrap().duration() / 10;
-                    // One that comes on less than a millisecond later is meant too.
-                    let limit = tenth + Duration::from_millis(1);
-                    let last = events.iter().rfind(|event| event.time.duration() < limit);
-                    let expected = last.or(events.first()).unwrap();
+                    let expected = expected.unwrap();
                     prop_assert_eq!(Some(chosen.place), expected.still.place);
                     prop_assert_eq!(chosen.at, expected.time.duration());
                     prop_assert_eq!((chosen.instead_of, chosen.is_missing), (None, false));
                 }
-                Err(ErrorKind::NoKeyframe) => prop_assert_eq!(events.len(), 0),
+                Err(ErrorKind::NoPicture { reason, .. }) => match reason {
+                    Refusal::NothingShown => prop_assert_eq!(events.len(), 0),
+                    Refusal::NotThere { .. } => {
+                        prop_assert_eq!(expected.unwrap().still.place, None);
+                    }
+                    Refusal::Speed => {
+                        prop_assert!(reel.placed.iter().any(Placed::is_backwards));
+                        prop_assert!(!events.iter().any(|event| reel.keys.contains(&event.still)));
+                    }
+                    other => prop_assert!(false, "{:?}", other),
+                },
                 Err(other) => prop_assert!(false, "{:?}", other),
             }
         }

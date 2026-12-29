@@ -205,7 +205,8 @@ pub enum Caveat {
         track: u32,
     },
 
-    /// A part of the picture is missing or damaged in the source, and gray in the new file.
+    /// A part of the picture is missing or damaged in the source, or of one that it depends on, or something between them
+    /// can't be read. In the new file such parts are gray, or from another picture.
     DamagedPicture {
         /// The track.
         track: u32,

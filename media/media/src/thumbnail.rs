@@ -38,6 +38,10 @@ pub struct Thumbnail<To = PathBuf> {
     track: u32,
     at: Duration,
     instead_of: Option<Duration>,
+
+    /// Whether only a keyframe was asked for.
+    pub(crate) is_keyframe: bool,
+
     caveats: Vec<Caveat>,
 }
 
@@ -77,6 +81,7 @@ impl<To> Thumbnail<To> {
             track: self.track,
             at: self.at,
             instead_of: self.instead_of,
+            is_keyframe: self.is_keyframe,
             caveats: self.caveats,
         })
     }
@@ -126,8 +131,8 @@ impl<To> Thumbnail<To> {
         self.at
     }
 
-    /// The time that was asked for, if the source shows another picture then, or none yet. That one is not a keyframe, or
-    /// is missing.
+    /// The time that was asked for, if the source shows another picture then, or none yet. So it can be if a
+    /// [keyframe](Shot::keyframe) was asked for, and also if the first picture comes on later.
     #[must_use]
     pub const fn instead_of(&self) -> Option<Duration> {
         self.instead_of

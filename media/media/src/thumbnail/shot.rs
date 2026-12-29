@@ -1,5 +1,6 @@
 //! Which picture to make of a source.
 
+use std::borrow::Cow;
 use std::mem;
 use std::path::Path;
 use std::time::Duration;
@@ -7,13 +8,15 @@ use std::time::Duration;
 use media_isobmff::Code;
 use media_types::{Packet, Packing};
 
-use super::decoded::Decoded;
+use super::decoded::{Decoded, Decoding};
 use super::reel::{Choice, Reel};
 use super::view::{Bounds, View};
 use super::{Image, Thumbnail};
+use crate::exact::Exact;
 use crate::input::Input;
 use crate::origin::Origin;
 use crate::scan::Scan;
+use crate::splice::lane::Lane;
 use crate::splice::{FromMatroska, Splice};
 use crate::{
     Action, Caveat, Codec, Error, ErrorKind, Kind, Matroska, Mp4, Note, Refusal, Setup, Source,
@@ -31,18 +34,32 @@ pub struct Shot<'a> {
     most: Bounds,
 }
 
-/// The frame that was chosen, as the source stores it.
+/// The frame that was chosen.
 struct Taken {
     choice: Choice,
-    packet: Packet,
-
-    /// What the decoder starts with.
-    setup: Vec<u8>,
-
+    decoded: Decoded,
     view: View,
 
     /// Whether anything that might have been chosen can't be read.
     is_damaged: bool,
+}
+
+/// Where a frame is, and all that it takes to decode it.
+struct Place<'a> {
+    lane: &'a Lane<'a>,
+
+    /// The index of its track.
+    track: u32,
+
+    /// The wanted packet, and which of the track it is.
+    packet: Packet,
+    number: usize,
+
+    /// What the decoder starts with for each [setup](Packet::setup) of the track, if it is there.
+    setups: &'a [Option<Cow<'a, [u8]>>],
+
+    /// All that was noted about the source.
+    notes: &'a [Note],
 }
 
 impl Source {
@@ -90,14 +107,16 @@ impl Shot<'_> {
     /// Takes the picture that is on at this time, from the start of the source as in [`Source::range`]. Where nothing is,
     /// it is the one before that, or else the first. Of times that were cut off after three digits, the picture that was
     /// meant is taken.
+    ///
+    /// Most pictures can only be decoded after others. So everything from the last keyframe on is decoded that others may
+    /// depend on. In a video with few keyframes that takes a while: see [`keyframe`](Self::keyframe).
     pub const fn at(mut self, time: Duration) -> Self {
         self.at = Some(time);
         self
     }
 
     /// Takes the last keyframe until that time instead, or the first of all if there is none. That is quicker, as nothing
-    /// else has to be decoded, and so far it is all that can be: without this, [`at`](Self::at) has to be the time of a
-    /// keyframe.
+    /// else has to be decoded.
     pub const fn keyframe(mut self) -> Self {
         self.is_keyframe = true;
         self
@@ -125,9 +144,9 @@ impl Shot<'_> {
     ///
     /// # Errors
     /// If the file is there already, or its name ends in anything else. If the source has no video, several tracks of it of
-    /// which none was chosen, or the track that was chosen is none. If the time is after its end, or that of a picture that
-    /// is no keyframe, unless [`keyframe`](Self::keyframe) was asked for. If the video is not H.264 or uses something of it
-    /// that can't be decoded, or the picture can't be shown in sRGB, as with HDR. If all of it is damaged, or the source was
+    /// which none was chosen, or the track that was chosen is none. If the time is after its end, or a
+    /// [`keyframe`](Self::keyframe) was asked for and it shows none. If the video is not H.264 or uses something of it that
+    /// can't be decoded, or the picture can't be shown in sRGB, as with HDR. If all of it is damaged, or the source was
     /// changed since it was opened.
     pub fn plan(&self, to: impl AsRef<Path>) -> Result<Thumbnail, Error> {
         let to = to.as_ref();
@@ -166,13 +185,7 @@ impl Shot<'_> {
                 return Err(ErrorKind::NoTrackOf(Kind::Video));
             }
         };
-
-        let setup = &setups[taken.packet.setup as usize];
-        let frame = self.read(track, &taken.packet)?;
-        // Only what is packed in some other way was refused.
-        let frame = setup.packing.unpack(&frame);
-        let frame = frame.ok_or_else(|| refused(Refusal::Packed))?;
-        let decoded = Decoded::of_h264(&taken.setup, &frame).map_err(refused)?;
+        let decoded = taken.decoded;
 
         let format = decoded.picture.format();
         let size = (format.width, format.height);
@@ -220,6 +233,7 @@ impl Shot<'_> {
             track,
             at: choice.at,
             instead_of: choice.instead_of,
+            is_keyframe: self.is_keyframe,
             caveats: caveats.into_iter().flatten().collect(),
         })
     }
@@ -258,47 +272,107 @@ impl Shot<'_> {
         }
     }
 
-    /// Chooses among the frames of the track at `index`, and says which it is, and which packet that is. It
-    /// is one that can be decoded, as far as its setup says.
+    /// Chooses among the frames of the track at `index`, and says which it is.
     fn choose(
         &self,
-        splice: &Splice<'_>,
-        index: usize,
+        lane: &Lane<'_>,
+        start: Option<Exact>,
         is_damaged: bool,
     ) -> Result<(Choice, Packet), ErrorKind> {
-        let lane = splice.lane(index);
         if lane.available == 0 {
             return Err(ErrorKind::NoFrames);
         }
-        let start = splice.start.ok_or(ErrorKind::TimeRange)?;
-        let reel = Reel::new(&lane, start)?;
+        let reel = Reel::new(lane, start.ok_or(ErrorKind::TimeRange)?)?;
         let choice = reel.choose(lane.described.index, self.at, self.is_keyframe);
         let choice = choice.map_err(|kind| match kind {
             ErrorKind::PastEnd { end, .. } => ErrorKind::PastEnd { end, is_damaged },
             other => other,
         })?;
         let packet = lane.packets().nth(choice.place);
-        let packet = packet.ok_or(ErrorKind::NoFrames)?;
-        let track = &self.source.tracks()[index];
-        Self::check(&track.setups[packet.setup as usize])
-            .map_err(|reason| ErrorKind::no_picture(track.index, reason))?;
-        Ok((choice, packet))
+        Ok((choice, packet.ok_or(ErrorKind::NoFrames)?))
+    }
+
+    /// Reads and decodes the wanted frame, after all that it may depend on.
+    fn decode(&self, wanted: &Place<'_>) -> Result<Decoded, ErrorKind> {
+        let refused = |reason: Refusal| ErrorKind::no_picture(wanted.track, reason);
+        let origin = self.source.origin();
+        let mut input = Input::new(origin.open()?, self.source.size(), 0);
+        let mut first = wanted.first();
+        if first > 0 {
+            let packet = wanted.lane.packets().nth(first);
+            let packet = packet.ok_or(ErrorKind::NoFrames)?;
+            let mut decoding = Decoding::new();
+            let frame = self.prepare(wanted, &packet, &mut input, &mut decoding)?;
+            if decoding.is_dependent(&frame) {
+                // Only the first is sure to come before all that it depends on.
+                first = 0;
+            }
+        }
+
+        let mut decoding = Decoding::new();
+        let mut from = None;
+        for (number, packet) in wanted.lane.packets().enumerate().skip(first) {
+            let frame = self.prepare(wanted, &packet, &mut input, &mut decoding)?;
+            let at = Place::offset(&packet);
+            let from = *from.get_or_insert(at);
+            if number < wanted.number {
+                decoding.pass(&frame).map_err(refused)?;
+                continue;
+            }
+            origin.check(input.reading())?;
+            let mut decoded = decoding.finish(&frame).map_err(refused)?;
+            // The decoder can't always tell: the numbers of pictures start over after 16 of them, or a few more.
+            decoded.is_damaged |= Note::any_loss_between(wanted.notes, from.min(at), from.max(at));
+            return Ok(decoded);
+        }
+        Err(ErrorKind::NoFrames)
+    }
+
+    /// Reads `packet`, and prepares for decoding it.
+    fn prepare(
+        &self,
+        wanted: &Place<'_>,
+        packet: &Packet,
+        input: &mut Input<'_>,
+        decoding: &mut Decoding,
+    ) -> Result<Vec<u8>, ErrorKind> {
+        let refused = |reason: Refusal| ErrorKind::no_picture(wanted.track, reason);
+        let number = packet.setup as usize;
+        let described = &self.source.tracks()[wanted.track as usize].setups[number];
+        Self::check(described).map_err(refused)?;
+        let setup = wanted.setups.get(number).and_then(Option::as_deref);
+        let setup = setup.ok_or_else(|| refused(Self::no_setup()))?;
+        decoding.set_up(packet.setup, setup).map_err(refused)?;
+        let frame = Self::read(input, wanted.track, packet)?;
+        // Only what is packed in some other way was refused.
+        let frame = described.packing.unpack(&frame).map(Cow::into_owned);
+        frame.ok_or_else(|| refused(Refusal::Packed))
     }
 
     fn of_mp4(&self, stored: &Mp4, index: usize) -> Result<Taken, ErrorKind> {
         let source = self.source;
-        let refused = |reason| ErrorKind::no_picture(source.tracks()[index].index, reason);
+        let track = source.tracks()[index].index;
+        let refused = |reason| ErrorKind::no_picture(track, reason);
         let splice = Splice::of_mp4(stored, source.tracks(), source.size());
         let is_damaged = source.is_damaged();
-        let (choice, packet) = self.choose(&splice, index, is_damaged)?;
-        let setup = packet.setup as usize;
-        let entry = stored.tracks[index].entries.get(setup);
-        let bytes = entry.and_then(|entry| entry.get(Code(*b"avcC")));
+        let lane = splice.lane(index);
+        let (choice, packet) = self.choose(&lane, splice.start, is_damaged)?;
+        let view = View::of_mp4(stored, index, packet.setup as usize).map_err(refused)?;
+        let entries = stored.tracks[index].entries.iter();
+        let setups = entries.map(|entry| entry.get(Code(*b"avcC")).map(Cow::Borrowed));
+        let setups: Vec<_> = setups.collect();
+        let decoded = self.decode(&Place {
+            lane: &lane,
+            track,
+            packet,
+            number: choice.place,
+            setups: &setups,
+            notes: source.notes(),
+        })?;
         Ok(Taken {
             choice,
-            packet,
-            setup: bytes.ok_or_else(|| refused(Self::no_setup()))?.to_vec(),
-            view: View::of_mp4(stored, index, setup).map_err(refused)?,
+            decoded,
+            view,
             is_damaged,
         })
     }
@@ -320,11 +394,20 @@ impl Shot<'_> {
         let notes = mem::take(&mut laid_out.notes).finish();
         let is_damage = |note: &Note| matches!(note, Note::Damaged(_));
         let is_damaged = source.is_damaged() || notes.iter().any(is_damage);
-        let (choice, packet) = self.choose(&laid_out.splice(source), index, is_damaged)?;
+        let splice = laid_out.splice(source);
+        let lane = splice.lane(index);
+        let (choice, packet) = self.choose(&lane, splice.start, is_damaged)?;
+        let decoded = self.decode(&Place {
+            lane: &lane,
+            track,
+            packet,
+            number: choice.place,
+            setups: &[Some(setup)],
+            notes: &notes,
+        })?;
         Ok(Taken {
             choice,
-            packet,
-            setup: setup.into_owned(),
+            decoded,
             view,
             is_damaged,
         })
@@ -335,15 +418,32 @@ impl Shot<'_> {
     }
 
     /// The bytes of `packet`, which is within the file.
-    fn read(&self, track: u32, packet: &Packet) -> Result<Vec<u8>, ErrorKind> {
+    fn read(input: &mut Input<'_>, track: u32, packet: &Packet) -> Result<Vec<u8>, ErrorKind> {
         let bytes = packet.payload.stored_len();
         if bytes > Self::LARGEST {
             return Err(ErrorKind::no_picture(track, Refusal::LargeFrame { bytes }));
         }
-        let origin = self.source.origin();
-        let mut input = Input::new(origin.open()?, self.source.size(), 0);
-        let frame = input.start_of(&packet.payload, bytes)?;
-        origin.check(input.reading())?;
-        Ok(frame)
+        Ok(input.start_of(&packet.payload, bytes)?)
+    }
+}
+
+impl Place<'_> {
+    /// Which packet of the track to start with. If there is no keyframe before the wanted one, it is the first, and the
+    /// decoder says what is missing.
+    fn first(&self) -> usize {
+        if self.packet.key {
+            return self.number;
+        }
+        let first = self.packet.pts.and_then(|pts| self.lane.decode_from(pts));
+        first.map_or(0, |(first, _)| first.min(self.number))
+    }
+
+    /// Where `packet` starts in the file.
+    fn offset(packet: &Packet) -> u64 {
+        packet
+            .payload
+            .ranges()
+            .next()
+            .map_or(0, |range| range.start)
     }
 }

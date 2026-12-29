@@ -160,23 +160,8 @@ pub enum ErrorKind {
         is_damaged: bool,
     },
 
-    /// The picture that is on at that time needs others to be decoded, which can't be done yet. See
-    /// [`Shot::keyframe`](crate::Shot::keyframe).
-    #[error(
-        "only keyframes can be decoded yet: the picture at {} is none, and {} is",
-        Time(*at),
-        Self::keyframe_beside(*at, *keyframe)
-    )]
-    NotAKeyframe {
-        /// When the picture comes on.
-        at: Duration,
-
-        /// When the last keyframe before it does, or the first of all if there is none.
-        keyframe: Duration,
-    },
-
-    /// None of the pictures that it shows is a keyframe, and only those can be decoded yet.
-    #[error("it shows no keyframe, and nothing else can be decoded yet")]
+    /// None of the pictures that it shows is a keyframe, and only one of those was asked for.
+    #[error("it shows no keyframe")]
     NoKeyframe,
 
     /// No track is all that was asked for.
@@ -363,6 +348,10 @@ pub enum Refusal {
     #[error("it has no pictures")]
     NoPictures,
 
+    /// Its edits show none of its pictures.
+    #[error("it shows none of its pictures")]
+    NothingShown,
+
     /// The picture that is on then is missing in the source.
     #[error("the picture at {} is missing", Time(*at))]
     NotThere {
@@ -403,16 +392,6 @@ impl ErrorKind {
     pub(crate) fn refused(track: Option<u32>, reason: impl Into<Refusal>) -> Self {
         let reason = reason.into();
         Self::Refused { track, reason }
-    }
-
-    /// How to call a keyframe next to a picture that is none.
-    fn keyframe_beside(at: Duration, keyframe: Duration) -> String {
-        let (at, keyframe) = (Time(at).to_string(), Time(keyframe).to_string());
-        if at == keyframe {
-            "another at that time".into()
-        } else {
-            format!("the one at {keyframe}")
-        }
     }
 
     /// Why there can't be a picture of `track`.

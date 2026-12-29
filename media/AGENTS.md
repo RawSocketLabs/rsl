@@ -104,7 +104,8 @@ FLAC files, WAV files, Opus in Ogg files, and tracks of FLAC, Opus or PCM to WAV
   A `Thumbnail` is a picture of a video. A `Shot` says which, and planning it makes the whole PNG file, so that what is
   printed is what will be written. `thumbnail/reel.rs` says, without I/O, which picture is on at a time, given the packets
   and edits of a `Splice`. FFmpeg moves the start of an edit to the next picture and everything else with it, but here
-  times are those of the edit. `thumbnail/view.rs` has what the container says of size, shape, turn and colors, for which
+  times are those of the edit. `thumbnail/decoded.rs` decodes from the last keyframe on until the picture that is wanted,
+  without those that no other depends on. `thumbnail/view.rs` has what the container says of size, shape, turn and colors, for which
   the stream is only asked where the container is silent.
 - `cli/` (`media-cli`) — the program `rmedia`, a thin layer over `media`. `rmedia inspect` prints a
   `Source`, or JSON from types of its own in `report.rs`. `cut`, `extract` and `remux` print a `Plan` and run
@@ -192,7 +193,8 @@ WAV files down chunk by chunk, and compares the samples of new ones with theirs.
 WAV files made of the same sources. `ogg.rs` puts Ogg files down page by page. `opus_to_wav.rs` puts the clips of `media-opus` into MP4 and WebM files, and
 compares what they are converted to with what libopus made of them. `ogg_to_wav.rs` does so with pages of Ogg, also when
 some are missing or say the wrong time. `thumbnail.rs` makes pictures of H.264 that `stills.rs` writes bit by bit, each
-block in a gray of its own, so that a test knows which picture it sees and which way up.
+block in a gray of its own, so that a test knows which picture it sees and which way up. Those that depend on others only
+have one column of their own, so that it also knows which of them were decoded.
 
 Run: `cargo test -p media-types -p media-matroska -p media-isobmff -p media-wav -p media-ogg -p media-flac -p media-opus -p media-picture -p media-png -p media-h264 -p media -p media-cli`. To add a clip, or to check the dumps, the
 reader and the writer on real files, with ffmpeg (NVENC), mkvmerge and mkvpropedit installed:

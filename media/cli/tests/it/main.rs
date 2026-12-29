@@ -396,6 +396,10 @@ fn a_picture_is_chosen() {
     };
     // It is there at that very time.
     assert_eq!(line(&["--at", "0.501"], 1), "shows talk.mp4 at 0:00.501");
+    // The one that is on, or the last that depends on no other.
+    assert_eq!(line(&["--at", "1.2"], 1), "shows talk.mp4 at 0:01.168");
+    let key = "shows talk.mp4 at 0:01.001, the last keyframe before 0:01.200";
+    assert_eq!(line(&["--at", "1.2", "--keyframe"], 1), key);
     assert!(line(&["--height", "45"], 0).contains("  80x45  "));
     let both = line(&["--width", "80", "--height", "18"], 0);
     assert!(both.contains("  32x18  "), "{both}");
@@ -408,11 +412,7 @@ fn a_picture_is_chosen() {
     fs::write(folder.path().join("two.mp4"), two).expect("written");
     for (arguments, expected) in [
         (
-            &["talk.mp4", "new.png", "--at", "1.2"][..],
-            "only keyframes can be decoded yet: the picture at 0:01.168 is none, and the one at 0:01.001 is. Take that with --keyframe",
-        ),
-        (
-            &["two.mp4", "new.png"],
+            &["two.mp4", "new.png"][..],
             "it has several video tracks, and the picture can only be of one: 0, 1. Choose one with --track",
         ),
         (
@@ -488,7 +488,7 @@ fn a_picture_that_is_not_right_is_a_failure() {
         (
             "broken.mp4",
             "\ndamaged picture: ",
-            "the picture is damaged in the source: the new file has the rest of it",
+            "the picture is damaged in the source, or one that it depends on",
         ),
         (
             "half.mp4",
