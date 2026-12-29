@@ -89,6 +89,53 @@ pub enum SampleMode {
     Both,
 }
 
+/// Which branches the processor records for each sample. Not every processor
+/// can choose, and Linux then refuses to attach.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct Branches(u64);
+
+impl Branches {
+    /// Every branch that was taken.
+    pub const ANY: Self = Self(1 << 3);
+
+    /// Calls, including system calls and interrupts.
+    pub const CALLS: Self = Self(1 << 4);
+
+    /// Returns, including those from the kernel.
+    pub const RETURNS: Self = Self(1 << 5);
+
+    /// Calls of an address that the program computed.
+    pub const INDIRECT_CALLS: Self = Self(1 << 6);
+
+    /// Branches that depend on a condition.
+    pub const CONDITIONAL: Self = Self(1 << 10);
+
+    /// Calls that have not returned yet, so the records form a call chain.
+    pub const CALL_STACK: Self = Self(1 << 11);
+
+    /// Jumps to an address that the program computed.
+    pub const INDIRECT_JUMPS: Self = Self(1 << 12);
+
+    /// Calls of a fixed address.
+    pub const DIRECT_CALLS: Self = Self(1 << 13);
+
+    /// Also record the kind of each branch, for `Branch::kind`. Combine this
+    /// with a choice of branches. Not every processor accepts it.
+    pub const KINDS: Self = Self(1 << 16);
+
+    /// Any other choice, as `branch_sample_type` of `perf_event_attr`.
+    #[must_use]
+    pub const fn raw(bits: u64) -> Self {
+        Self(bits)
+    }
+
+    /// Record what either of the two selects.
+    #[must_use]
+    pub const fn and(self, other: Self) -> Self {
+        Self(self.0 | other.0)
+    }
+}
+
 /// What a counter covers.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 #[non_exhaustive]
@@ -141,6 +188,9 @@ pub struct Sampling {
 
     /// Threads or CPU that contribute.
     scope: SampleScope,
+
+    /// Branches to record with each sample.
+    branches: Option<Branches>,
 }
 
 impl Sampling {
@@ -159,6 +209,7 @@ impl Sampling {
             rate: Rate::Period(units),
             mode: SampleMode::User,
             scope: SampleScope::ThisThread,
+            branches: None,
         })
     }
 
@@ -177,6 +228,7 @@ impl Sampling {
             rate: Rate::Frequency(hz),
             mode: SampleMode::User,
             scope: SampleScope::ThisThread,
+            branches: None,
         })
     }
 
@@ -194,6 +246,25 @@ impl Sampling {
     pub fn within(mut self, scope: SampleScope) -> Self {
         self.scope = scope;
         self
+    }
+
+    /// Let the processor record the branches before each sample. The program
+    /// reads them with `Context::branches`. While the event is active on a
+    /// CPU, programs of other types can take them with `branch_snapshot`.
+    ///
+    /// This needs a hardware counter such as [`Counter::Cycles`], and few
+    /// virtual machines have the record. Linux then refuses to attach. The
+    /// [mode](Self::mode) selects between branches of the application and of
+    /// the kernel.
+    #[must_use]
+    pub fn branches(mut self, branches: Branches) -> Self {
+        self.branches = Some(branches);
+        self
+    }
+
+    /// `branch_sample_type` of `perf_event_attr`, if there is one.
+    pub(crate) fn branch_filter(self) -> Option<u64> {
+        self.branches.map(|branches| branches.0)
     }
 
     pub(crate) fn scope(self) -> SampleScope {

@@ -1,9 +1,10 @@
 //! Facts about the thread, the CPU and the moment in which a program runs.
 //! The verifier refuses a function that the program's type does not have.
 
-use super::helpers::status;
+use super::helpers::{branches, status};
 use super::{KernelPtr, raw};
 use crate::Text;
+use crate::branch::Branch;
 
 /// Return the cookie associated with this attachment. RSL numbers the
 /// sites of a USDT event from one, ordered by file offset.
@@ -17,6 +18,29 @@ use crate::Text;
 pub unsafe fn attach_cookie(context: *const u8) -> u64 {
     // SAFETY: The helper requires the original context, as above.
     unsafe { raw::get_attach_cookie(context.cast_mut().cast()) }
+}
+
+/// Copy the branches that this CPU recorded just now, the newest first, and
+/// return how many places Linux filled. The places after them keep what they
+/// had. Linux 5.16 or later has this for processors of Intel, and later
+/// versions also for newer ones of AMD.
+///
+/// The processor records only while a perf event that asks for it is active
+/// on this CPU, for example one with `Sampling::branches`. An event that
+/// follows a thread is active only while that thread runs. **Without one,
+/// this succeeds all the same and returns old records**, perhaps of another
+/// process. The last places can also be empty or old if the processor
+/// recorded fewer branches than it can hold.
+///
+/// Call this first, because the program's own branches push out older ones.
+///
+/// # Errors
+///
+/// Returns a negative Linux error if Linux cannot do this on the processor.
+#[inline(always)]
+pub fn branch_snapshot<const N: usize>(to: &mut [Branch; N]) -> Result<u32, i64> {
+    // SAFETY: The helper writes whole records into the given bytes.
+    unsafe { branches(to, |to, size| raw::get_branch_snapshot(to, size, 0)) }
 }
 
 /// Name of the current thread, at most 15 bytes. A process starts with the

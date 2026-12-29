@@ -365,8 +365,8 @@ pub use address::Address;
 pub use bytes::Bytes;
 #[cfg(any(target_arch = "bpf", doc))]
 pub use current::{
-    attach_cookie, boot_ns, cgroup_ancestor_id, cgroup_id, coarse_ns, command, cpu, gid, jiffies,
-    monotonic_ns, pid_tgid, random, signal, signal_thread, tai_ns, task, uid,
+    attach_cookie, boot_ns, branch_snapshot, cgroup_ancestor_id, cgroup_id, coarse_ns, command,
+    cpu, gid, jiffies, monotonic_ns, pid_tgid, random, signal, signal_thread, tai_ns, task, uid,
 };
 #[cfg(any(target_arch = "bpf", doc))]
 pub use fields::{Entries, irqs_off, no_preempt};

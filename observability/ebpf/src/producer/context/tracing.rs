@@ -10,7 +10,8 @@ use super::{
     ModifyReturn, PerfEvent, UProbe, UProbeSession, URetProbe,
 };
 use crate::Plain;
-use crate::producer::helpers::{fill, size, status};
+use crate::branch::Branch;
+use crate::producer::helpers::{branches, fill, size, status};
 use crate::producer::kernel::has_narrow_addresses;
 use crate::producer::maps::Slot;
 use crate::producer::memory::{KernelPtr, padded_argument};
@@ -479,6 +480,37 @@ impl Context<'_, PerfEvent> {
             } else {
                 None
             }
+        }
+    }
+
+    /// Copy the branches that the processor recorded before this sample, the
+    /// newest first, and return how many there are. The places after them
+    /// keep what they had.
+    ///
+    /// The host has to ask for them with `Sampling::branches`. Most
+    /// processors keep up to 32, and some 64. Fewer places get the newest ones.
+    /// More than about 20 do not fit on the program's stack, so let the event
+    /// hold them:
+    ///
+    /// ```ignore
+    /// let Some(mut event) = EVENTS.reserve() else {
+    ///     return;
+    /// };
+    /// event.count = ctx.branches(&mut event.branches).unwrap_or(0);
+    /// event.submit();
+    /// ```
+    ///
+    /// # Errors
+    ///
+    /// Returns a negative Linux error if the sample has no such record.
+    #[inline(always)]
+    pub fn branches<const N: usize>(&self, to: &mut [Branch; N]) -> Result<u32, i64> {
+        // SAFETY: The helper takes the live context, and writes whole records
+        // into the given bytes.
+        unsafe {
+            branches(to, |to, size| {
+                raw::read_branch_records(self.handle(), to, size, 0)
+            })
         }
     }
 

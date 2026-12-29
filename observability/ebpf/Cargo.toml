@@ -55,6 +55,10 @@ required-features = ["loader"]
 test = true
 
 [[example]]
+name = "branches"
+required-features = ["loader"]
+
+[[example]]
 name = "sign"
 required-features = ["loader"]
 

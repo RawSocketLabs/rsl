@@ -5,6 +5,7 @@ use core::ffi::{CStr, c_void};
 use core::mem::MaybeUninit;
 
 use super::{KernelPtr, UserPtr, raw};
+use crate::branch::Branch;
 use crate::{Plain, Text};
 
 /// Convert the result of a helper that returns zero or a negative error.
@@ -20,6 +21,28 @@ pub(super) const fn size<T>() -> u32 {
     #[allow(clippy::cast_possible_truncation)]
     let size = size_of::<T>() as u32;
     size
+}
+
+/// Let a helper write records of branches, and return how many it wrote.
+///
+/// # Safety
+///
+/// The call must write whole records, at most the given number of bytes, and
+/// return that number or a negative error.
+#[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+#[inline(always)]
+pub(super) unsafe fn branches<const N: usize>(
+    to: &mut [Branch; N],
+    call: impl FnOnce(*mut c_void, u32) -> i64,
+) -> Result<u32, i64> {
+    // The records may be in a map or a ring, which hold more than the stack.
+    let size = size_of_val(to) as u32;
+    let written = call(to.as_mut_ptr().cast(), size);
+    if written < 0 {
+        Err(written)
+    } else {
+        Ok(written as u32 / size_of::<Branch>() as u32)
+    }
 }
 
 /// Get a value from a helper that writes it to the given address.

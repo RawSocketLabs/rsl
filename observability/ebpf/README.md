@@ -367,6 +367,10 @@ to sample a known hot function at a fixed period and at a target frequency.
 The [profiling guide](guide/profiling.md) explains the two stack formats,
 per-sample weights, symbol lookup and the deliberate failure pass.
 
+With `--branches` instead, a second example shows
+[which branches the processor recorded](guide/profiling.md#look-at-the-branches-before-a-sample)
+before each sample. Few virtual machines have them, and the example then says so.
+
 Run `uv run --no-project python observability/ebpf/guest.py --packets`
 to [test synthetic frames and live packet delivery](guide/packets.md).
 The runner uses only loopback inside the VM. It checks UDP socket filters,

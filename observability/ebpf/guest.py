@@ -94,6 +94,8 @@ def build(test=None, obj=None, *, demo=None, contracts=False, machine="x86_64"):
             examples.extend(["--example", "latency"])
         if contracts:
             examples.extend(["--example", "execsnoop"])
+    if contracts or demo == "branches":
+        examples.extend(["--example", "branches"])
     if contracts or demo == "signing":
         tools.extend(["--example", "sign"])
     if contracts or demo in ("profile", "pmu"):
@@ -137,6 +139,8 @@ def build(test=None, obj=None, *, demo=None, contracts=False, machine="x86_64"):
     # application's build.rs. Cargo chooses the root of the output tree.
     output = host["compile"].parent / "bpf"
     files = {"init": host["guest"]}
+    if contracts or demo == "branches":
+        files["branches"] = host["branches"]
     if demo:
         target = {"pmu": "profile", "driver": "packets"}.get(demo, demo)
         programs = [(f"{demo}.o", target)] if demo != "clang" else []
@@ -151,6 +155,7 @@ def build(test=None, obj=None, *, demo=None, contracts=False, machine="x86_64"):
             programs.append(("arguments.o", "arguments"))
             programs.append(("userspace.o", "userspace"))
             programs.append(("profile.o", "profile"))
+            programs.append(("branches.o", "branches"))
             programs.append(("packets.o", "packets"))
             programs.extend((f"{name}.o", name) for name in TESTS)
     for name, target in programs:
@@ -513,6 +518,8 @@ def main():
                        help="sample a CPU workload and decode both stack map formats")
     modes.add_argument("--pmu", dest="demo", action="store_const", const="pmu",
                        help="sample cycles and retired instructions with the guest's hardware PMU")
+    modes.add_argument("--branches", dest="demo", action="store_const", const="branches",
+                       help="read the branches that the processor recorded before an event")
     modes.add_argument("--packets", dest="demo", action="store_const", const="packets",
                        help="exercise six pass-through hooks using guest-only loopback traffic")
     modes.add_argument("--xdp-driver", dest="demo", action="store_const", const="driver",

@@ -24,6 +24,7 @@ mod arenas;
 mod arguments;
 mod attached;
 mod batches;
+mod branches;
 #[cfg(target_has_atomic = "64")]
 mod clang;
 mod contracts;
@@ -397,6 +398,12 @@ fn run() -> Result<()> {
     }
     if Path::new("/profile.o").try_exists()? {
         profile::run()?;
+        if !Path::new("/latency.o").try_exists()? {
+            return Ok(());
+        }
+    }
+    if Path::new("/branches.o").try_exists()? {
+        branches::run()?;
         if !Path::new("/latency.o").try_exists()? {
             return Ok(());
         }

@@ -80,7 +80,7 @@ class BuildTests(unittest.TestCase):
                                          "test.o": Path("/input.o")})
 
     def test_standalone_demos_are_also_in_the_full_contract_run(self):
-        paths = {name: Path("/target") / name for name in ("guest", "compile", "latency", "execsnoop", "sign")}
+        paths = {name: Path("/target") / name for name in ("guest", "compile", "latency", "execsnoop", "branches", "sign")}
         with mock.patch.object(guest, "binary", return_value=paths), \
                 mock.patch.object(guest.subprocess, "run"), \
                 mock.patch.object(guest, "uncalled", return_value=[]) as uncalled, \

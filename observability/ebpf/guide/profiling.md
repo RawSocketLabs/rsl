@@ -104,6 +104,57 @@ The test requires both event sources and never switches to a clock.
 Use `--profile` separately to check whether the software path works.
 See [recorded guest results](../benches/README.md#hardware-events).
 
+## Look at the branches before a sample
+
+Many processors keep the last 8 to 64 branches that they took. These records
+show how the program reached a place, without frame pointers. Ask for them
+together with a hardware counter:
+
+```rust,no_run
+use rsl_ebpf::program::{Branches, Counter, Sampling};
+# fn main() -> Result<(), Box<dyn std::error::Error>> {
+let cycles = Sampling::period(Counter::Cycles, 1_000_000)?.branches(Branches::ANY);
+# Ok(())
+# }
+```
+
+The handler copies them into its event, the newest first:
+
+```text
+#[perf_event]
+fn sample(ctx: Context<PerfEvent>) {
+    if let Some(mut event) = SAMPLES.reserve() {
+        event.count = match ctx.branches(&mut event.branches) {
+            Ok(count) => count.into(),
+            Err(errno) => errno,
+        };
+        event.submit();
+    }
+}
+```
+
+Each [`Branch`](../src/branch.rs) has the address it came from and the one it
+went to. Many processors also record whether they guessed it right and how many
+cycles passed. Read only the first `count` places. The others hold whatever
+was in that memory before.
+
+While such an event is active on a CPU, other programs there can take the
+record with `producer::branch_snapshot`. A probe can thus see what led to its
+function. The event above follows one thread, so use the snapshot only in that
+thread. Elsewhere it returns old records and no error. Linux offers this on
+processors of Intel and on newer ones of AMD.
+
+The [`branches` example](../examples/branches/main.rs) does both for a loop of
+its own and prints the most frequent branches:
+
+```sh
+uv run --no-project python observability/ebpf/guest.py --branches
+```
+
+Virtual machines rarely pass these records on. Linux then refuses to attach,
+and the example says so. An emulated POWER10 has them. Choose it with
+`--machine powerpc64le`.
+
 ## Declare a map and preserve failures
 
 ```text

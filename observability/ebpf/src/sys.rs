@@ -757,9 +757,9 @@ pub(crate) enum Event<'a> {
 }
 
 impl Event<'_> {
-    fn encode(&self) -> (Buffer<72>, i32, i32) {
-        let mut event = Buffer([0; 72]); // PERF_ATTR_SIZE_VER1
-        event.put(4, 72);
+    fn encode(&self) -> (Buffer<80>, i32, i32) {
+        let mut event = Buffer([0; 80]); // PERF_ATTR_SIZE_VER2
+        event.put(4, 80);
         let mut scope = (-1, 0);
         match *self {
             Self::Sample(sampling) => {
@@ -777,6 +777,10 @@ impl Event<'_> {
                         flags
                     },
                 );
+                if let Some(filter) = sampling.branch_filter() {
+                    event.put64(24, 1 << 11); // PERF_SAMPLE_BRANCH_STACK
+                    event.put64(72, filter);
+                }
                 let (thread, cpu) = sampling.scope().perf();
                 return (event, thread, cpu);
             }
@@ -936,7 +940,7 @@ mod tests {
         let sampling = Sampling::frequency(Counter::CpuClock, 101).unwrap();
         let (event, pid, cpu) = Event::Sample(sampling).encode();
         assert_eq!((pid, cpu), (0, -1));
-        assert_eq!((event.word(0), event.word(4), event.wide(8)), (1, 72, 0));
+        assert_eq!((event.word(0), event.word(4), event.wide(8)), (1, 80, 0));
         assert_eq!((event.wide(16), event.wide(24)), (101, 0));
         let flags = if cfg!(target_endian = "little") {
             0x460
@@ -945,6 +949,19 @@ mod tests {
         };
         assert_eq!(event.wide(40), flags);
         assert_eq!(event.word(48), 0);
+        assert_eq!(event.wide(72), 0);
+    }
+
+    #[test]
+    fn recorded_branches_need_a_sample_type_and_a_filter() {
+        use crate::program::{Branches, Counter, Sampling};
+        let sampling = Sampling::period(Counter::Cycles, 7)
+            .unwrap()
+            .branches(Branches::CALLS.and(Branches::KINDS));
+        let (event, ..) = Event::Sample(sampling).encode();
+        assert_eq!((event.word(0), event.word(4), event.wide(8)), (0, 80, 0));
+        assert_eq!((event.wide(16), event.wide(24)), (7, 0x800));
+        assert_eq!(event.wide(72), 0x1_0010);
     }
 
     #[test]
@@ -959,7 +976,7 @@ mod tests {
         }
         .encode();
         assert_eq!((pid, cpu), (0, -1));
-        assert_eq!((event.word(0), event.word(4)), (17, 72));
+        assert_eq!((event.word(0), event.word(4)), (17, 80));
         assert_eq!(event.wide(8), 3 << 32);
         assert_eq!(event.wide(40), 0);
         assert_eq!(event.wide(56), path.as_ptr() as u64);

@@ -63,6 +63,7 @@ pub mod layout;
 pub mod arena;
 #[cfg(feature = "bindings")]
 pub mod bindings;
+pub mod branch;
 #[cfg(feature = "build")]
 pub mod build;
 pub use arena::ArenaPtr;
