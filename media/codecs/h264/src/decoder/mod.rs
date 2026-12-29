@@ -19,7 +19,6 @@ mod starts;
 mod transform;
 
 use alloc::boxed::Box;
-use alloc::vec::Vec;
 use core::fmt;
 use core::mem;
 
@@ -28,17 +27,14 @@ use media_picture::Picture;
 use crate::bits::Bits;
 use crate::decoder::kept::{Kept, Lists};
 use crate::decoder::macroblock::Tools;
-use crate::decoder::motion::Motion;
+use crate::decoder::motion::Origins;
 use crate::decoder::picture::Building;
-use crate::{Error, Feature, Interlacing, Kind, Sets, Slice, Structure, Unit};
+use crate::{Error, Kind, Sets, Slice, Unit};
 
 /// Decodes pictures from the units of a stream.
 ///
 /// The two fields of an interlaced frame come as one picture, with their rows in turn. If a stream has only one of them,
 /// each of its rows is there twice.
-///
-/// So far, it can't decode frames in which each pair of macroblocks can be stored as two fields (MBAFF). Their slices are
-/// refused with [`Feature::Fields`]. A picture that depends on one of those comes with [`Shown::is_damaged`].
 ///
 /// ```no_run
 /// use media_h264::{Decoder, Sets, Units};
@@ -212,7 +208,7 @@ impl Decoder {
         let (slice, bits) = opened?;
         // It has the same as others, for the case that they are lost.
         if slice.redundant > 0 {
-            return check(&slice);
+            return Ok(());
         }
         let is_next =
             (self.current.as_ref()).is_none_or(|current| slice.starts_picture(&current.slice));
@@ -266,13 +262,13 @@ impl Decoder {
             State::Missing => None,
             State::Started(samples) => {
                 let is_damaged = current.is_damaged || samples.left() > 0 || samples.is_damaged();
-                let (picture, motion) = samples.finish();
+                let (picture, origins) = samples.finish();
                 let shown = Shown {
                     picture,
                     time: current.time,
                     is_damaged,
                 };
-                Some((shown, motion))
+                Some((shown, origins))
             }
         };
         self.kept.store(&current.slice, done);
@@ -289,7 +285,6 @@ impl Current {
         tools: &mut Tools,
     ) -> Result<(), Error> {
         let slice = &self.slice;
-        check(slice)?;
         let references = References::new(slice, kept)?;
         if let State::Missing = self.state {
             let left = most.saturating_sub(kept.bytes());
@@ -314,16 +309,6 @@ impl fmt::Debug for Decoder {
             .field("most", &self.most)
             .field("ready", &self.kept.ready())
             .finish_non_exhaustive()
-    }
-}
-
-/// Refuses slices that can't be decoded yet.
-fn check(slice: &Slice) -> Result<(), Error> {
-    let can_be_mixed = slice.sequence.interlacing == Interlacing::Macroblocks;
-    if slice.structure == Structure::Frame && can_be_mixed {
-        Err(Error::Unsupported(Feature::Fields))
-    } else {
-        Ok(())
     }
 }
 
@@ -390,7 +375,7 @@ impl Samples {
     }
 
     /// The picture, and where the blocks of each macroblock came from.
-    fn finish(self) -> (Picture, [Vec<Motion>; 2]) {
+    fn finish(self) -> (Picture, Origins) {
         match self {
             Self::Eight(picture) => picture.finish(),
             Self::Sixteen(picture) => picture.finish(),

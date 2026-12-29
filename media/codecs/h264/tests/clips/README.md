@@ -3,8 +3,9 @@
 Raw H.264 streams with start codes (Annex B). In those with `p` in their names, pictures depend on others before them
 (slices of type P), in those with `b` also on two at once, and on later ones (type B), and in all others none does. Those
 with `cabac` have contexts (CABAC), and the others codes (CAVLC). Those with `fields` have pictures that are one field.
-The checksums of their pictures in [`clips.rs`](../it/clips.rs) are from FFmpeg's decoder (libavcodec 63, by way of PyAV
-19.1).
+Those with `pairs` have frames in which each pair of macroblocks can be two fields (MBAFF). Of those, the random ones that
+depend on other pictures also have some that are one field. The checksums of their pictures in
+[`clips.rs`](../it/clips.rs) are from FFmpeg's decoder (libavcodec 63, by way of PyAV 19.1).
 
 - `random-*` are among the streams that [`h264pictures.py`](../../../../scripts/h264pictures.py) makes up. Their names say
   the layout of the planes, how many bits a sample has, and whether some macroblocks are stored without loss. Each has
@@ -37,3 +38,7 @@ The checksums of their pictures in [`clips.rs`](../it/clips.rs) are from FFmpeg'
   ffmpeg -f lavfi -i testsrc2=s=176x144:r=50,format=yuv420p,tinterlace=interleave_top -frames:v 7 -c:v h264_nvenc \
     -preset p5 -rc constqp -qp 38 -flags +ildct+ilme -g 99 -bf 5 -b_ref_mode each -coder cabac fields.h264
   ```
+
+  `video-b-pairs-cabac-420-8-x264` are eight pictures of an interlaced video like that one, from x264. It has pairs of both
+  kinds next to each other. Its options are `interlaced=1:tff=1:keyint=99:qp=38:bframes=3:b-adapt=0:weightb=1:direct=temporal`
+  and `b-pyramid=normal:cabac=1:8x8dct=1:ref=4:scenecut=0:partitions=all:me=umh:subme=9:threads=1`.

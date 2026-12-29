@@ -50,8 +50,7 @@ pub enum Error {
 
 /// Parts of the standard that this crate can't read or decode.
 ///
-/// Slice groups, switching and partitions are only in the Baseline and Extended profiles, and next to no video uses
-/// them. The headers of all other slices can be read, even if a [`Decoder`](crate::Decoder) can't decode them yet.
+/// They are only in the Baseline and Extended profiles, and next to no video uses them.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 #[non_exhaustive]
 pub enum Feature {
@@ -63,9 +62,6 @@ pub enum Feature {
 
     /// Slices that are split over up to three units.
     Partitions,
-
-    /// Frames in which each pair of macroblocks can be stored as two fields (MBAFF). Only decoding needs it.
-    Fields,
 }
 
 impl fmt::Display for Error {
@@ -96,7 +92,6 @@ impl fmt::Display for Feature {
             Self::SliceGroups => "pictures with several slice groups",
             Self::Switching => "slices of type SP or SI",
             Self::Partitions => "slices in data partitions",
-            Self::Fields => "interlaced frames with field macroblocks (MBAFF)",
         })
     }
 }

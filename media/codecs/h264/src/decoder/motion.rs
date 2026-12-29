@@ -29,6 +29,9 @@ pub(crate) struct Origins {
     /// For each list, and there for each macroblock. Empty if nothing comes from there.
     motion: [Vec<Motion>; 2],
 
+    /// Whether each macroblock has the rows of one field. Empty if none can.
+    fields: Vec<bool>,
+
     /// Which pictures had the numbers in [`Motion::pictures`] then.
     pictures: Vec<u32>,
 }
@@ -69,6 +72,39 @@ pub(crate) struct Around {
 
     /// The numbers of the pictures in the list of the slice, or [`Motion::NO_INDEX`], or [`Around::UNKNOWN`].
     indices: [[i8; 6]; 5],
+
+    /// For each row of blocks, the one on the left of it that is above, with its index. That can be another one than the
+    /// one on the left of the row before, if the macroblock there has other rows.
+    corners: [(i8, Vector); 4],
+}
+
+/// Where a block next to a macroblock is.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Next {
+    /// On the left of this row of blocks.
+    Left(usize),
+
+    /// The same, but above that row.
+    Corner(usize),
+
+    /// Above this column of blocks.
+    Above(usize),
+
+    /// Above on the right.
+    Right,
+}
+
+/// How numbers from a macroblock change for another one, as only one of them has the rows of one field.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Change {
+    /// Not at all: both of them do, or neither.
+    None,
+
+    /// This one doesn't.
+    ToFrame,
+
+    /// This one does.
+    ToField,
 }
 
 impl Add for Vector {
@@ -116,6 +152,45 @@ impl Vector {
     pub(crate) fn is_near(self, other: Self, is_field: bool) -> bool {
         let down = if is_field { 2 } else { 4 };
         self.x.abs_diff(other.x) < 4 && self.y.abs_diff(other.y) < down
+    }
+}
+
+impl Change {
+    /// For a macroblock, from one next to it. Each has the rows of one field or not.
+    pub(crate) const fn new(is_field: bool, from_field: bool) -> Self {
+        match (is_field, from_field) {
+            (false, true) => Self::ToFrame,
+            (true, false) => Self::ToField,
+            _ => Self::None,
+        }
+    }
+
+    /// An index and a vector of the other macroblock (section 8.4.1.3.2). Two fields are one frame, and their rows are
+    /// twice as far apart.
+    pub(crate) const fn apply(self, index: i8, vector: Vector) -> (i8, Vector) {
+        let Vector { x, y } = vector;
+        match self {
+            _ if index < 0 => (index, vector),
+            Self::None => (index, vector),
+            Self::ToFrame => (
+                index / 2,
+                Vector {
+                    x,
+                    y: y.wrapping_mul(2),
+                },
+            ),
+            // In a frame, there are at most 16 indices.
+            Self::ToField => (index.wrapping_mul(2), Vector { x, y: y / 2 }),
+        }
+    }
+
+    /// The same for how much a vector differs from what was expected (section 9.3.3.1.1.7).
+    pub(crate) const fn apply_to_size(self, [_, y]: &mut [u8; 2]) {
+        *y = match self {
+            Self::None => *y,
+            Self::ToFrame => y.saturating_mul(2),
+            Self::ToField => *y / 2,
+        };
     }
 }
 
@@ -191,9 +266,23 @@ impl Motion {
 }
 
 impl Origins {
-    /// `pictures` has the one for each number in [`Motion::pictures`].
-    pub(crate) const fn new(motion: [Vec<Motion>; 2], pictures: Vec<u32>) -> Self {
-        Self { motion, pictures }
+    /// Those without anything about the pictures.
+    pub(crate) const fn new(motion: [Vec<Motion>; 2], fields: Vec<bool>) -> Self {
+        Self {
+            motion,
+            fields,
+            pictures: Vec::new(),
+        }
+    }
+
+    /// The same with the picture for each number in [`Motion::pictures`].
+    pub(crate) fn with_pictures(self, pictures: Vec<u32>) -> Self {
+        Self { pictures, ..self }
+    }
+
+    /// Whether a macroblock has the rows of one field, in a picture that also can have others.
+    pub(crate) fn is_field(&self, macroblock: usize) -> bool {
+        self.fields.get(macroblock).copied().unwrap_or(false)
     }
 
     /// Where a block of 4x4 came from, by its number in the macroblock and that of the macroblock. If there are two
@@ -248,14 +337,12 @@ impl Around {
         let mut around = Self {
             vectors: [[Vector::default(); 6]; 5],
             indices: [[Self::UNKNOWN; 6]; 5],
+            corners: [(Self::UNKNOWN, Vector::default()); 4],
         };
         let mut set = |row: usize, column: usize, motion: &Motion, block: usize| {
             around.vectors[row][column] = motion.vectors[block];
             around.indices[row][column] = motion.indices[quarter(block)];
         };
-        if let Some(corner) = corner {
-            set(0, 0, corner, 15);
-        }
         if let Some(right) = right {
             set(0, 5, right, 12);
         }
@@ -267,7 +354,29 @@ impl Around {
                 set(1 + place, 0, left, 4 * place + 3);
             }
         }
+        if let Some(corner) = corner {
+            around.note(Next::Corner(0), corner, 15, Change::None);
+        }
+        for row in 1..4 {
+            around.corners[row] = (around.indices[row][0], around.vectors[row][0]);
+        }
         around
+    }
+
+    /// Notes what a macroblock next to it says with one of its blocks, or one that has other rows.
+    pub(crate) fn note(&mut self, next: Next, motion: &Motion, block: usize, change: Change) {
+        let (index, vector) = change.apply(motion.indices[quarter(block)], motion.vectors[block]);
+        let (row, column) = match next {
+            Next::Corner(row) => {
+                self.corners[row] = (index, vector);
+                return;
+            }
+            Next::Left(row) => (1 + row, 0),
+            Next::Above(column) => (0, 1 + column),
+            Next::Right => (0, 5),
+        };
+        self.indices[row][column] = index;
+        self.vectors[row][column] = vector;
     }
 
     /// Notes where a block comes from.
@@ -300,6 +409,7 @@ impl Around {
         let left = at(block.y + 1, block.x);
         let above = at(block.y, block.x + 1);
         let right = match at(block.y, block.x + 1 + block.width) {
+            (Self::UNKNOWN, _) if block.x == 0 => self.corners[block.y],
             (Self::UNKNOWN, _) => at(block.y, block.x),
             right => right,
         };
@@ -330,7 +440,7 @@ impl Around {
     /// or [`Motion::NO_INDEX`] (section 8.4.1.2.2).
     pub(crate) fn first_index(&self) -> i8 {
         let right = match self.indices[0][5] {
-            Self::UNKNOWN => self.indices[0][0],
+            Self::UNKNOWN => self.corners[0].0,
             right => right,
         };
         let all = [self.indices[1][0], self.indices[0][1], right];

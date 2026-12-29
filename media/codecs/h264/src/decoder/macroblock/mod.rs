@@ -2,6 +2,7 @@
 
 mod direct;
 mod inter;
+mod near;
 
 use alloc::boxed::Box;
 use alloc::sync::Arc;
@@ -16,9 +17,10 @@ use crate::decoder::canvas::{Canvas, Pixel};
 use crate::decoder::contexts::{Contexts, Residuals};
 use crate::decoder::kept::Lists;
 use crate::decoder::levels::Levels;
+use crate::decoder::macroblock::near::{Near, Usable};
 use crate::decoder::motion::Motion;
 use crate::decoder::picture::{Building, Coding, Macroblock, Settings};
-use crate::decoder::predict::{Mode, Sides};
+use crate::decoder::predict::Mode;
 use crate::decoder::quantizer::Quantizer;
 use crate::decoder::transform::{Scales, Scan, Transform};
 use crate::{Entropy, Error, PictureSet, Slice, SliceKind, Structure};
@@ -147,6 +149,13 @@ struct Reader<'a, S> {
     /// Counts the slices of the picture from 1 on.
     number: u32,
 
+    /// Whether the macroblock has the rows of one field. In a picture with pairs, that is so for both of a pair or for
+    /// neither.
+    is_field: bool,
+
+    /// Whether the stream said so for the current pair.
+    is_told: bool,
+
     /// The plane that the slice is for, which is 0 unless they are stored separately.
     plane: usize,
 
@@ -164,19 +173,6 @@ struct Reader<'a, S> {
     has_step: bool,
 }
 
-/// Which macroblocks next to one are in the same slice, and how far before it they are.
-#[derive(Clone, Copy)]
-struct Near {
-    left: Option<usize>,
-    above: Option<usize>,
-
-    /// The one above on the left.
-    corner: Option<usize>,
-
-    /// The one above on the right.
-    right: Option<usize>,
-}
-
 /// Where a macroblock is, and what is known about it.
 struct Current {
     /// Its number among [`Building::macroblocks`].
@@ -185,13 +181,15 @@ struct Current {
     /// The column of macroblocks that it is in.
     column: usize,
 
-    /// The row of macroblocks that it is in.
+    /// The row of macroblocks that it is in. In a field, only the rows of that field count.
     row: usize,
+
+    /// The field that it belongs to, if not to a whole frame.
+    field: Option<usize>,
 
     near: Near,
 
-    /// Those of `near` whose samples and modes a prediction can start from.
-    usable: Near,
+    usable: Usable,
 
     macroblock: Macroblock,
 
@@ -244,6 +242,8 @@ impl<S: Pixel> Building<S> {
             slice,
             references,
             number,
+            is_field,
+            is_told: false,
             plane: slice.plane.into(),
             alike: if layout == Layout::Yuv444 { 3 } else { 1 },
             color_rows: match layout {
@@ -271,7 +271,11 @@ impl<S: Pixel> Reader<'_, S> {
     /// All macroblocks of the slice.
     fn read(&mut self) -> Result<(), Error> {
         let mut address = self.slice.first as usize;
+
+        // Whether the next macroblock is skipped, if it had to be known early.
+        let mut ahead = None;
         loop {
+            self.enter(address);
             let mut is_skipped = false;
             if self.slice.kind != SliceKind::I {
                 match &mut self.source {
@@ -280,7 +284,12 @@ impl<S: Pixel> Reader<'_, S> {
                         let most = u32::try_from(most).unwrap_or(u32::MAX);
                         let count = bits.number_to(most, "mb_skip_run")?;
                         let is_end = count > 0 && !bits.is_more();
-                        for _ in 0..count {
+                        for rest in (0..count).rev() {
+                            self.enter(address);
+                            if rest == 0 && !is_end && self.is_first(address) {
+                                // The other one of the pair isn't skipped, and what it says is for both.
+                                self.read_is_field(address)?;
+                            }
                             let current = self.start(address)?;
                             self.skip(current);
                             address += 1;
@@ -288,9 +297,25 @@ impl<S: Pixel> Reader<'_, S> {
                         if is_end {
                             return Ok(());
                         }
+                        self.enter(address);
                     }
-                    Source::Arithmetic(_) => is_skipped = self.read_is_skipped(address)?,
+                    Source::Arithmetic(_) => {
+                        is_skipped = match ahead.take() {
+                            Some(is_skipped) => is_skipped,
+                            None => self.read_is_skipped(address)?,
+                        };
+                        if is_skipped && self.is_first(address) {
+                            let is_other = self.read_is_skipped(address + 1)?;
+                            if !is_other {
+                                self.read_is_field(address)?;
+                            }
+                            ahead = Some(is_other);
+                        }
+                    }
                 }
+            }
+            if self.picture.has_pairs && !is_skipped && !self.is_told {
+                self.read_is_field(address)?;
             }
             let current = self.start(address)?;
             if is_skipped {
@@ -298,6 +323,7 @@ impl<S: Pixel> Reader<'_, S> {
             } else {
                 self.read_macroblock(current)?;
             }
+            let is_first = self.is_first(address);
             address += 1;
             match &mut self.source {
                 Source::Codes(bits) => {
@@ -307,12 +333,68 @@ impl<S: Pixel> Reader<'_, S> {
                 }
                 Source::Arithmetic(all) => {
                     all.check()?;
-                    if all.ends() {
+                    if !is_first && all.ends() {
                         return all.stop().finish_after();
                     }
                 }
             }
         }
+    }
+
+    /// Whether the macroblock with this number is the first one of a pair.
+    const fn is_first(&self, address: usize) -> bool {
+        self.picture.has_pairs && address.is_multiple_of(2)
+    }
+
+    /// The first macroblocks of the pairs on the left of a pair and above it, if they are in the same slice. `address` is
+    /// the number of one of the macroblocks in it.
+    fn pairs_near(&self, address: usize) -> [Option<usize>; 2] {
+        let width = self.picture.width;
+        let place = self.picture.place(address - address % 2);
+        let near = |is_there: bool, distance: usize| {
+            let other = is_there.then(|| self.plane * self.picture.size + place - distance)?;
+            let is_same = self.picture.macroblocks.get(other)?.slice == self.number;
+            is_same.then_some(other)
+        };
+        [
+            near(!place.is_multiple_of(width), 1),
+            near(place >= 2 * width, 2 * width),
+        ]
+    }
+
+    /// Before the first macroblock of a pair: both have rows like those next to them, as long as nothing else is said.
+    fn enter(&mut self, address: usize) {
+        if self.is_first(address) {
+            let [left, above] = self.pairs_near(address);
+            let like = left.or(above);
+            self.set_rows(like.is_some_and(|like| self.picture.macroblocks[like].is_field));
+            self.is_told = false;
+        }
+    }
+
+    /// Reads whether both macroblocks of a pair have the rows of one field each.
+    fn read_is_field(&mut self, address: usize) -> Result<(), Error> {
+        let near = self.pairs_near(address);
+        let is_field = match &mut self.source {
+            Source::Codes(bits) => bits.flag()?,
+            Source::Arithmetic(all) => {
+                let is_so = |&pair: &usize| self.picture.macroblocks[pair].is_field;
+                all.is_field(near.iter().flatten().filter(|&pair| is_so(pair)).count())
+            }
+        };
+        self.set_rows(is_field);
+        self.is_told = true;
+        Ok(())
+    }
+
+    /// Expects levels for macroblocks with the rows of one field, or with all rows.
+    const fn set_rows(&mut self, is_field: bool) {
+        self.is_field = is_field;
+        (self.scan, self.residuals) = if is_field {
+            (&Scan::FIELD, &Residuals::FIELD)
+        } else {
+            (&Scan::FRAME, &Residuals::FRAME)
+        };
     }
 
     /// Reads a macroblock.
@@ -374,45 +456,46 @@ impl<S: Pixel> Reader<'_, S> {
             macroblocks,
             width,
             size,
+            has_pairs,
             ..
         } = &*self.picture;
-        let index = self.plane * size + address;
-        if address >= *size || macroblocks[index].slice != 0 {
+        if address >= *size {
             return Err(Error::Value("macroblock address"));
         }
-        let (column, row) = (address % width, address / width);
-        let near = |is_there: bool, distance: usize| {
-            let other = is_there.then(|| index - distance)?;
-            (macroblocks[other].slice == self.number).then_some(other)
+        let place = self.picture.place(address);
+        let index = self.plane * size + place;
+        if macroblocks[index].slice != 0 {
+            return Err(Error::Value("macroblock address"));
+        }
+        let at = (place % width, place / width);
+        let is_field = *has_pairs && self.is_field;
+        let near = if *has_pairs {
+            Near::in_pair(macroblocks, index, at, *width, self.number, is_field)
+        } else {
+            Near::of(macroblocks, index, at, *width, self.number)
         };
-        let near = Near {
-            left: near(column > 0, 1),
-            above: near(row > 0, *width),
-            corner: near(column > 0 && row > 0, width + 1),
-            right: near(column + 1 < *width && row > 0, width - 1),
-        };
-        // Then nothing that comes from other pictures matters, so that a mistake there doesn't spread.
-        let is_apart = self.slice.picture.is_intra_constrained;
-        let usable = |other: Option<usize>| {
-            other.filter(|&other| !is_apart || macroblocks[other].coding.is_intra())
-        };
+        let (column, row, field) = self.picture.position(place, is_field);
         Ok(Current {
             index,
             column,
             row,
+            field,
             near,
-            usable: Near {
-                left: usable(near.left),
-                above: usable(near.above),
-                corner: usable(near.corner),
-                right: usable(near.right),
-            },
+            usable: near.usable(|other| self.is_usable(other)),
             macroblock: Macroblock {
                 slice: self.number,
+                is_field,
                 ..Macroblock::NONE
             },
             coded: [0; 3],
         })
+    }
+
+    /// Whether a prediction can start from another macroblock of the same slice.
+    fn is_usable(&self, other: usize) -> bool {
+        // If nothing that comes from other pictures matters, a mistake there doesn't spread.
+        !self.slice.picture.is_intra_constrained
+            || self.picture.macroblocks[other].coding.is_intra()
     }
 
     /// A macroblock whose samples are stored as they are (`I_PCM`).
@@ -435,7 +518,7 @@ impl<S: Pixel> Reader<'_, S> {
                 set.chroma_bits
             };
             let (width, height) = self.picture.block(self.plane + plane);
-            let canvas = self.picture.canvas(self.plane + plane);
+            let canvas = self.picture.canvas(self.plane + plane, current.field);
             let at = current.at(canvas.stride, (width, height));
             for row in canvas.samples[at..].chunks_mut(canvas.stride).take(height) {
                 for sample in &mut row[..width] {
@@ -557,11 +640,16 @@ impl<S: Pixel> Reader<'_, S> {
             let of = |index: usize, place: usize| self.picture.macroblocks[index].modes[place];
             let own = &current.macroblock.modes;
             let left = match x {
-                0 => current.usable.left.map(|left| of(left, 4 * y + 3)),
+                0 => (current.near.left)
+                    .map(|left| left.at(y, 4))
+                    .filter(|&(left, _)| self.is_usable(left))
+                    .map(|(left, y)| of(left, 4 * y + 3)),
                 _ => Some(own[4 * y + x - 1]),
             };
             let above = match y {
-                0 => current.usable.above.map(|above| of(above, 12 + x)),
+                0 => (current.near.above)
+                    .filter(|&above| self.is_usable(above))
+                    .map(|above| of(above, 12 + x)),
                 _ => Some(own[4 * y + x - 4]),
             };
             let expected = match (left, above) {
@@ -609,7 +697,14 @@ impl<S: Pixel> Reader<'_, S> {
             Source::Arithmetic(all) => {
                 let of = |index: usize| self.picture.macroblocks[index].pattern;
                 // Where there is no other macroblock, luma counts as if it had levels, and color as if not.
-                let left = current.near.left.map_or(0x0F, of);
+                let left = current.near.left.map_or(0x0F, |left| {
+                    // Those of the second column.
+                    let [first, second] = [0, 1].map(|row| {
+                        let (index, row) = left.at(row, 2);
+                        of(index).shr(2 * row + 1).bitand(1)
+                    });
+                    of(left.index).bitand(0xF0) + 2 * first + 8 * second
+                });
                 let above = current.near.above.map_or(0x0F, of);
                 let pattern = all.pattern(left, above);
                 if has_color {
@@ -786,7 +881,8 @@ impl<S: Pixel> Reader<'_, S> {
                 let other = &all[index];
                 !other.has_eight && other.coding != Coding::Samples
             };
-            if x == 0 && current.near.left.is_some_and(is_other) {
+            let left = current.near.left.map(|left| left.at(y, 4).0);
+            if x == 0 && left.is_some_and(is_other) {
                 near[0] = Some(0);
             }
             if y == 0 && current.near.above.is_some_and(is_other) {
@@ -889,7 +985,7 @@ impl<S: Pixel> Reader<'_, S> {
         plane: usize,
         is_lossless: bool,
     ) -> Result<(), Error> {
-        let mut canvas = self.picture.canvas(self.plane + plane);
+        let mut canvas = self.picture.canvas(self.plane + plane, current.field);
         let start = current.at(canvas.stride, (16, 16));
         let blocks = self.frequencies[256 * plane..].as_chunks_mut::<16>().0;
         for (block, (&(x, y), frequencies)) in PLACES.iter().zip(blocks).enumerate() {
@@ -911,7 +1007,7 @@ impl<S: Pixel> Reader<'_, S> {
         plane: usize,
         is_lossless: bool,
     ) -> Result<(), Error> {
-        let mut canvas = self.picture.canvas(self.plane + plane);
+        let mut canvas = self.picture.canvas(self.plane + plane, current.field);
         let start = current.at(canvas.stride, (16, 16));
         let blocks = self.frequencies[256 * plane..].as_chunks_mut::<64>().0;
         for (block, frequencies) in blocks.iter_mut().take(4).enumerate() {
@@ -935,7 +1031,7 @@ impl<S: Pixel> Reader<'_, S> {
         mode: Mode,
         is_lossless: bool,
     ) -> Result<(), Error> {
-        let mut canvas = self.picture.canvas(self.plane + plane);
+        let mut canvas = self.picture.canvas(self.plane + plane, current.field);
         let at = current.at(canvas.stride, (16, 16));
         canvas.predict_sixteen(at, mode, current.usable.sides())?;
         let blocks = self.frequencies[256 * plane..].as_chunks_mut::<16>().0;
@@ -957,9 +1053,15 @@ impl<S: Pixel> Reader<'_, S> {
         is_lossless: bool,
     ) -> Result<(), Error> {
         let (width, height) = self.picture.block(plane);
-        let mut canvas = self.picture.canvas(plane);
+        let mut canvas = self.picture.canvas(plane, current.field);
         let at = current.at(canvas.stride, (width, height));
-        canvas.predict_color(at, mode, height, current.usable.sides())?;
+        canvas.predict_color(
+            at,
+            mode,
+            height,
+            current.usable.sides(),
+            current.usable.left,
+        )?;
         let blocks = self.frequencies[256 * plane..].as_chunks_mut::<16>().0;
         let places = &COLOR_PLACES[..height / 2];
         let coded = current.coded[plane];
@@ -989,7 +1091,10 @@ impl Current {
     ) -> [Option<u8>; 2] {
         let own = &self.macroblock.counts[plane];
         let left = match x {
-            0 => (self.near.left).map(|left| all[left].counts[plane][columns * y + columns - 1]),
+            0 => (self.near.left).map(|left| {
+                let (left, y) = left.at(y, rows);
+                all[left].counts[plane][columns * y + columns - 1]
+            }),
             _ => Some(own[columns * y + x - 1]),
         };
         let above = match y {
@@ -1002,7 +1107,10 @@ impl Current {
     /// Which of the macroblocks on the left (1) and above (2) have DC levels apart from the others in this plane.
     fn which_dc(&self, all: &[Macroblock], plane: usize) -> usize {
         let of = |index: usize| all[index].dc.shr(plane).bitand(1);
-        self.which([self.near.left.map(of), self.near.above.map(of)])
+        self.which([
+            self.near.left.map(|left| of(left.index)),
+            self.near.above.map(of),
+        ])
     }
 
     /// Which of the blocks on the left (1) and above (2) have levels. Those that are not there count as if they had
@@ -1020,60 +1128,6 @@ fn mean(near: [Option<u8>; 2]) -> u8 {
         [Some(left), Some(above)] => (left + above).div_ceil(2),
         [Some(count), None] | [None, Some(count)] => count,
         [None, None] => 0,
-    }
-}
-
-impl Near {
-    /// Of which of the macroblocks on the left (1) and above (2) something is true.
-    fn which(&self, all: &[Macroblock], is_so: impl Fn(&Macroblock) -> bool) -> u8 {
-        let of = |index: Option<usize>| u8::from(index.is_some_and(|index| is_so(&all[index])));
-        of(self.left) + 2 * of(self.above)
-    }
-
-    /// What is around the whole macroblock.
-    const fn sides(&self) -> Sides {
-        Sides {
-            left: self.left.is_some(),
-            above: self.above.is_some(),
-            corner: self.corner.is_some(),
-            right: self.right.is_some(),
-        }
-    }
-
-    /// What is around a block of 4x4 in this column and row, by the time that it is predicted.
-    const fn sides_of_four(&self, x: usize, y: usize) -> Sides {
-        let right = match (x, y) {
-            (3, 0) => self.right.is_some(),
-            (_, 0) => self.above.is_some(),
-            // Those come later.
-            (3, _) | (1, 1 | 3) => false,
-            _ => true,
-        };
-        self.sides_of(x, y, right)
-    }
-
-    /// The same for a block of 8x8.
-    const fn sides_of_eight(&self, x: usize, y: usize) -> Sides {
-        let right = match (x, y) {
-            (0, 0) => self.above.is_some(),
-            (1, 0) => self.right.is_some(),
-            _ => x == 0,
-        };
-        self.sides_of(x, y, right)
-    }
-
-    const fn sides_of(&self, x: usize, y: usize, right: bool) -> Sides {
-        Sides {
-            left: x > 0 || self.left.is_some(),
-            above: y > 0 || self.above.is_some(),
-            corner: match (x, y) {
-                (0, 0) => self.corner.is_some(),
-                (0, _) => self.left.is_some(),
-                (_, 0) => self.above.is_some(),
-                _ => true,
-            },
-            right,
-        }
     }
 }
 

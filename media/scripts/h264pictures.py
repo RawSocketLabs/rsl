@@ -18,11 +18,14 @@ scaling lists, weights, slices, hidden edges and filter settings are picked at r
 the standard allows. So is which pictures are kept, in which order a slice counts them, which numbers of frames are left
 out, and in which order pictures are shown. Half of the streams have codes (CAVLC), and half contexts (CABAC). Each has
 to be right as a whole. Some have fields next to frames: a pair of fields is a picture, and if one is missing FFmpeg
-doesn't show the other one, so that one is only checked where others depend on it. None has 11 or 13 bits, planes that
-are coded apart from each other, or color of another depth than luma, which FFmpeg can't decode. None has B slices while
-a frame counts as kept whose number was left out, as FFmpeg doesn't know when that would be shown. Levels go up to about
-a thousand, and not to the largest that there can be. A few in 100,000 streams without loss differ where a sample is out
-of range, which the standard rules out (see `levels`).
+doesn't show the other one, so that one is only checked where others depend on it. In others of these streams each pair
+of macroblocks of a frame can be two fields (MBAFF). There, FFmpeg goes against the standard where intra prediction can
+use only one of the two macroblocks on the left, so that such streams have none of what it does in another way (see
+`Stream.macroblock`; media-h264 has tests of its own for it). None has 11 or 13 bits, planes that are coded apart from
+each other, or color of another depth than luma, which FFmpeg can't decode. None has B slices while a frame counts as
+kept whose number was left out, as FFmpeg doesn't know when that would be shown. Levels go up to about a thousand, and
+not to the largest that there can be. A few in 100,000 streams without loss differ where a sample is out of range, which
+the standard rules out (see `levels`).
 
 The tables come from media-h264, as FFmpeg can't decode the stream if one of them is wrong.
 """
@@ -30,6 +33,7 @@ The tables come from media-h264, as FFmpeg can't decode the stream if one of the
 from argparse import ArgumentParser
 from collections import Counter
 from concurrent.futures import ProcessPoolExecutor
+from copy import copy
 from ctypes import CDLL
 from hashlib import md5
 from pathlib import Path
@@ -276,6 +280,12 @@ class Codes:
         self.slice = slice
         self.skipped = 0
 
+    def turn(self, is_field):
+        """Whether the next macroblocks are those of fields. Codes don't depend on it."""
+
+    def field(self, near, is_field):
+        self.bits.flag(is_field)
+
     def end(self, is_last):
         if is_last and self.skipped:
             self.bits.ue(self.skipped)
@@ -389,7 +399,7 @@ class Arithmetic:
     has_contexts = True
 
     def __init__(self, bits, quantizer, table, slice, is_field):
-        self.first, self.steps = (FIELD_FIRST, FIELD_STEPS) if is_field else (FIRST, STEPS)
+        self.turn(is_field)
         self.bits = bits
         self.slice = slice
         self.bits.put("1" * (-bits.count % 8))
@@ -399,6 +409,14 @@ class Arithmetic:
             self.contexts.append([63 - state, 0] if state < 64 else [state - 64, 1])
         self.has_step = False
         self.start()
+
+    def turn(self, is_field):
+        """Whether the next macroblocks are those of fields."""
+        self.first, self.steps = (FIELD_FIRST, FIELD_STEPS) if is_field else (FIRST, STEPS)
+
+    def field(self, near, is_field):
+        """`near` is how many of the pairs on the left and above are fields."""
+        self.decide(70 + near, int(is_field))
 
     def start(self):
         self.low, self.range, self.waiting, self.is_first = 0, 510, 0, True
@@ -645,8 +663,10 @@ def shared(levels, quantizer):
 class Macroblock:
     """What those after it need to know about one."""
 
-    def __init__(self, number):
+    def __init__(self, number, is_field=False):
         self.slice = number
+        # Whether it is one of a pair that is coded as two fields, in a frame.
+        self.is_field = is_field
         # 0 if its samples are there as they are, 16 if it is predicted as a whole, or else the size of its blocks.
         self.kind = 4
         # Whether it depends on other pictures, and then the size of the blocks of its transform is `kind`.
@@ -663,6 +683,57 @@ class Macroblock:
         # How many levels each block has, and the DC levels of each plane.
         self.counts = [[0] * 16 for _ in range(3)]
         self.dc = [0] * 3
+        # The macroblocks in which the first samples of its rows of blocks are, and all in which some are. These are others
+        # only in what a macroblock sees on its left (see `Left`).
+        self.firsts, self.all = [self] * 4, [{self}] * 4
+
+    def seen(self, is_field):
+        """What one below it knows about it, which may be one of a frame next to one of a field."""
+        if self.is_field == is_field:
+            return self
+        other = copy(self)
+        other.indices = [[index if is_field else index >> 1 for index in all] for all in self.indices]
+        other.changes = [[(x, y // 2 if is_field else 2 * y) for x, y in all] for all in self.changes]
+        return other
+
+
+class Left(Macroblock):
+    """What a macroblock in a frame of pairs sees on its left: rows of the two of a pair (table 6-4)."""
+
+    def __init__(self, pair, is_field, is_bottom, format):
+        self.pair, self.is_field, self.is_bottom = pair, is_field, is_bottom
+        first = self.place(0, 16)[0]
+        super().__init__(first.slice, is_field)
+        for name in ("kind", "is_inter", "is_skipped", "is_direct", "color_mode", "dc"):
+            setattr(self, name, getattr(first, name))
+        self.pattern = first.pattern & 48
+        self.firsts = [self.place(4 * row, 16)[0] for row in range(4)]
+        self.all = [{self.place(4 * row + line, 16)[0] for line in range(4)} for row in range(4)]
+        for row in range(4):
+            other, line = self.place(4 * row, 16)
+            from_ = 4 * (line // 4) + 3
+            self.modes[4 * row + 3] = other.modes[from_]
+            other_seen = other.seen(is_field)
+            for number in (0, 1):
+                self.indices[number][4 * row + 3] = other_seen.indices[number][from_]
+                self.changes[number][4 * row + 3] = other_seen.changes[number][from_]
+            if row % 2 == 0:
+                self.pattern |= (other.pattern >> 2 * (line // 8) + 1 & 1) << row + 1
+        for plane in range(3):
+            columns, rows = (2, {1: 2, 2: 4}[format]) if plane and format in (1, 2) else (4, 4)
+            for row in range(rows):
+                other, line = self.place(4 * row, 4 * rows)
+                self.counts[plane][columns * (row + 1) - 1] = other.counts[plane][columns * (line // 4 + 1) - 1]
+
+    def place(self, line, height):
+        """Which macroblock has the sample next to a line of the current one, and in which of its own lines."""
+        if self.is_field == self.pair[0].is_field:
+            return self.pair[self.is_bottom], line
+        if self.is_field:
+            line = 2 * line + self.is_bottom
+            return self.pair[line // height], line % height
+        line += height * self.is_bottom
+        return self.pair[line % 2], line // 2
 
 
 class Entry:
@@ -676,6 +747,8 @@ class Entry:
         self.is_there = is_there
         # Whether it is coded as fields, and whether as only one.
         self.has_fields = self.is_alone = False
+        # Whether each pair of its macroblocks can be fields.
+        self.has_pairs = False
         # When it is shown, next to the others, and the different lists that its slices have.
         self.orders = [None, None]
         self.lists = [set(), set()]
@@ -727,6 +800,8 @@ class Stream:
         # corner of their quarter if nothing is said about them (section 7.4.2.1.1).
         self.has_fields = pick.random() < 0.4
         self.has_coarse = self.has_coarse or self.has_fields
+        # Whether each pair of macroblocks of a frame can be two fields.
+        self.has_pairs = self.has_fields and pick.random() < 0.6
         # How much later the bottom field is shown, where the order follows from the numbers.
         self.later = pick.randint(0, 1) if self.has_fields and self.order == 1 else 0
         self.parity = None
@@ -774,7 +849,7 @@ class Stream:
             bits.flag(True), bits.se(1, self.later), bits.ue(3), bits.se(2, 4, 3)
         bits.ue(self.references), bits.flag(self.has_gaps)
         bits.ue(self.width - 1, self.height - 1)
-        bits.put("00" if self.has_fields else "1"), bits.flag(self.has_coarse)
+        bits.put(f"0{self.has_pairs:d}" if self.has_fields else "1"), bits.flag(self.has_coarse)
         # How much is hidden on the left, right, top and bottom, in steps that take in whole samples of color.
         bits.flag(is_cut := self.pick.random() < 0.3)
         if is_cut:
@@ -1022,7 +1097,10 @@ class Stream:
         # That of a frame that is coded as fields can be either.
         slices = next.lists if field is None and next.has_fields else [next.lists[field or 0]]
         sources = {item for lists in slices for slice in lists for all in slice for item in all if item}
-        if field is None or not next.has_fields:
+        if next.has_pairs and self.parity is not None:
+            # Its macroblocks can come from either field.
+            sources = {(entry, number) for entry, _ in sources for number in (0, 1)}
+        elif field is None or not next.has_fields:
             # A frame counts instead of its fields, or its field that is like the current one.
             sources = {(entry, self.parity) for entry, _ in sources}
         return sources <= there and len(numbers) == len(there) and all(len(lists) == 1 for lists in slices)
@@ -1103,7 +1181,9 @@ class Stream:
     def part(self, own, is_idr, is_needed):
         """A frame or a field."""
         pick, is_field = self.pick, self.parity is not None
-        size = self.width * self.height * (1 + (self.has_fields and not is_field))
+        own.has_pairs = self.has_pairs and not is_field
+        # Of macroblocks, or pairs of them.
+        size = self.width * self.height * (1 + (self.has_fields and not is_field and not own.has_pairs))
         self.macroblocks = [None] * size
         marks, is_second = Bits(), own in self.kept
         # See `marks`.
@@ -1199,7 +1279,8 @@ class Stream:
                     bits.se(self.pick.randint(-6, 6), self.pick.randint(-6, 6))
             writer = self.writer(bits, quantizer, table, slice, is_field)
             for address in range(start, end):
-                quantizer = self.macroblock(writer, address, index, quantizer)
+                write = self.pair if own.has_pairs else self.single
+                quantizer = write(writer, address, index, quantizer)
                 writer.end(address + 1 == end)
             importance = pick.randint(1, 3) if is_needed else 0
             unit = bits.unit(5 if is_idr else 1, writer.has_contexts, importance)
@@ -1226,31 +1307,75 @@ class Stream:
         return count // 3 * 9 + [0, 2, 6][count % 3] + (not is_needed)
 
     def near(self, address, number):
-        """The macroblocks of the same slice on the left, above, and above on both sides."""
+        """The macroblocks or pairs of the same slice on the left, above, and above on both sides."""
         x, width = address % self.width, self.width
         offsets = [(x > 0, 1), (True, width), (x > 0, width + 1), (x + 1 < width, width - 1)]
         found = []
         for is_there, offset in offsets:
             other = self.macroblocks[address - offset] if is_there and address >= offset else None
-            found.append(other if other and other.slice == number else None)
+            first = other[0] if isinstance(other, list) else other
+            found.append(other if other and first.slice == number else None)
         return found
 
-    def macroblock(self, writer, address, number, quantizer):
-        pick = self.pick
+    def single(self, writer, address, number, quantizer):
+        """A macroblock that isn't one of a pair."""
         near = self.near(address, number)
         own = self.macroblocks[address] = Macroblock(number)
+        if writer.slice != "I":
+            own.is_inter = own.is_skipped = self.has_direct and self.pick.random() < 0.25
+            writer.skip(near, own.is_skipped)
+        return quantizer if own.is_skipped else self.macroblock(writer, own, near, quantizer)
+
+    def pair(self, writer, address, number, quantizer):
+        """Two macroblocks, one above the other or each with every second row (section 7.3.4)."""
+        pick = self.pick
+        left, above, corner, _ = self.near(address, number)
+        others = [pair[0].is_field for pair in (left, above) if pair]
+        # What holds as long as nothing is said about it.
+        usual = others[0] if others else False
+        skipped = [writer.slice != "I" and self.has_direct and pick.random() < 0.3 for _ in range(2)]
+        is_field = usual if all(skipped) else pick.random() < 0.5
+        is_told = False
+        pair = [Macroblock(number, is_field), Macroblock(number, is_field)]
+        self.macroblocks[address] = pair
+
+        def near(is_field, is_bottom):
+            """What the macroblock sees on the left, above and in the corner if it is one of these."""
+            if is_bottom and not is_field:
+                # The row above it is the last one of the other macroblock, or in the middle of a field.
+                return [left and Left(left, False, 1, self.format), pair[0], left and left[left[0].is_field], None]
+            over, before = [
+                other and other[1 if is_bottom or not is_field else 1 - other[0].is_field] for other in (above, corner)
+            ]
+            return [left and Left(left, is_field, is_bottom, self.format), over and over.seen(is_field), before, None]
+
+        for is_bottom, own in enumerate(pair):
+            if writer.slice != "I":
+                own.is_inter = own.is_skipped = skipped[is_bottom]
+                writer.skip(near(is_field if is_told else usual, is_bottom), own.is_skipped)
+                if own.is_skipped:
+                    continue
+            if not is_told:
+                writer.field(sum(others), is_field)
+                writer.turn(is_field)
+                is_told = True
+            quantizer = self.macroblock(writer, own, near(is_field, is_bottom), quantizer)
+        return quantizer
+
+    def macroblock(self, writer, own, near, quantizer):
+        """All of a macroblock after whether it is skipped."""
+        pick = self.pick
         color = {1: 2, 2: 4}.get(self.format, 0)
         alike = 3 if self.format == 3 else 1
-        if writer.slice != "I":
-            is_skipped = self.has_direct and pick.random() < 0.25
-            writer.skip(near, is_skipped)
-            if is_skipped:
-                own.is_inter = own.is_skipped = True
-                return quantizer
-            if pick.random() < 0.75:
-                return self.inter(writer, own, near, quantizer)
+        # Whether only one of two macroblocks on the left can be used. Then FFmpeg takes the wrong one for the corner of a
+        # block of 8x8, predicts color with 16 rows from samples that can't be used, and with 8 rows always from means, even
+        # if the stream says to go on with the row above (section 8.3.4).
+        others = near[0].firsts + [other for all in near[0].all for other in all] if near[0] else []
+        is_half = self.is_apart and len({other.is_inter for other in others}) > 1
+        if writer.slice != "I" and (pick.random() < 0.75 or is_half and self.format == 2):
+            return self.inter(writer, own, near, quantizer)
         kind = pick.choice([4, 4, 4, 8, 8, 8, 16, 16, 16] + [0] * self.has_samples)
-        if kind == 8 and not self.has_eight:
+        if kind == 8 and (is_half or not self.has_eight):
             kind = 4
         own.kind = kind
         if kind == 0:
@@ -1264,12 +1389,15 @@ class Stream:
             own.pattern = 47
             return quantizer
         # Those that depend on other pictures can be out of bounds.
-        left, above, corner, right = [None if other and other.is_inter and self.is_apart else other for other in near]
+        left, above, corner, _ = near
+        above, corner = [None if other and other.is_inter and self.is_apart else other for other in (above, corner)]
+        # For each row of blocks, whether what is on its left is there.
+        beside = [bool(left) and not (self.is_apart and any(other.is_inter for other in all)) for all in (left.all if left else [()] * 4)]
         # FFmpeg adds differences without loss to the row above after smoothing it. Pictures are predicted from what is
         # not smoothed (section 8.3).
         has_vertical = above and not (self.has_lossless and self.has_smoothing)
-        has_plane = self.has_plane and left and above and corner
-        whole = [2] + [0] * bool(has_vertical) + [1] * bool(left) + [3] * bool(has_plane)
+        has_plane = self.has_plane and all(beside) and above and corner
+        whole = [2] + [0] * bool(has_vertical) + [1] * all(beside) + [3] * bool(has_plane)
         luma = pick.choice([0, 0, 15] if kind == 16 else range(16))
         pattern = luma + 16 * (pick.randrange(3) if color else 0)
         own.pattern = pattern
@@ -1279,10 +1407,10 @@ class Stream:
             writer.kind(near, 0)
             if self.has_eight:
                 writer.has_eight(near, kind == 8)
-            self.modes(writer, own, (left, above, corner, right), kind)
+            self.modes(writer, own, (left, above, corner), beside, kind)
         if color:
             # The numbers of the modes are others than for luma.
-            own.color_mode = {2: 0, 1: 1, 0: 2, 3: 3}[pick.choice(whole)]
+            own.color_mode = {2: 0, 1: 1, 0: 2, 3: 3}[2 if is_half else pick.choice(whole)]
             writer.color_mode(near, own.color_mode)
         if kind != 16:
             writer.pattern(near, pattern, color > 0, False)
@@ -1359,7 +1487,12 @@ class Stream:
             for row in range(y, y + height):
                 getattr(own, name)[number][4 * row + x : 4 * row + x + width] = [value] * width
 
-        for number, (there, most) in enumerate(zip(self.there, self.most)):
+        all_there, all_most = self.there, self.most
+        if own.is_field:
+            # Each frame counts as two fields.
+            all_there = [[2 * index + field for index in there for field in (0, 1)] for there in all_there]
+            all_most = [2 * most + 1 for most in all_most]
+        for number, (there, most) in enumerate(zip(all_there, all_most)):
             for (x, y, width, height), used in zip(parts, uses):
                 if number not in used:
                     continue
@@ -1387,16 +1520,18 @@ class Stream:
             writer.has_eight(near, own.kind == 8)
         return self.frequencies(writer, own, near, quantizer)
 
-    def modes(self, writer, own, near, kind):
-        left, above, corner, right = near
+    def modes(self, writer, own, near, beside, kind):
+        left, above, corner = near
         for x, y in PLACES if kind == 4 else [(0, 0), (2, 0), (0, 2), (2, 2)]:
-            has_left, has_above = x > 0 or left, y > 0 or above
-            has_corner = corner if x == y == 0 else has_above if y == 0 else has_left if x == 0 else True
+            has_left, has_above = x > 0 or all(beside[y : y + kind // 4]), y > 0 or above
+            has_corner = corner if x == y == 0 else has_above if y == 0 else beside[y - 1] if x == 0 else True
+            # The mode on the left counts if the macroblock with the first sample does.
+            is_known = x > 0 or left and not (self.is_apart and left.firsts[y].is_inter)
             modes = [2] + [0, 3, 7] * bool(has_above) + [1, 8] * bool(has_left)
             modes += [4, 5, 6] * bool(has_left and has_above and has_corner)
             mode = self.pick.choice(modes)
             expected = 2
-            if has_left and has_above:
+            if is_known and has_above:
                 before = own.modes[4 * y + x - 1] if x else left.modes[4 * y + 3]
                 expected = min(before, own.modes[4 * y + x - 4] if y else above.modes[12 + x])
             writer.mode(None if mode == expected else mode - (mode > expected))
@@ -1479,7 +1614,7 @@ class Stream:
             # Blocks of 4x4 in other macroblocks count as if they had no levels.
             counts = list(self.counts(own, near, plane, x, y, 4, 4))
             for index, (is_outside, other) in enumerate(zip((x == 0, y == 0), near)):
-                if is_outside and other and other.kind in (4, 16):
+                if is_outside and other and other.firsts[0 if index else y].kind in (4, 16):
                     counts[index] = 0
         elif not any(levels):
             # Else the pattern would say so.

@@ -4,9 +4,8 @@
 use core::ops::{BitAnd, Shr};
 
 use crate::decoder::canvas::Pixel;
-use crate::decoder::kept::Shape;
 use crate::decoder::macroblock::{Current, Reader};
-use crate::decoder::motion::{Block, Motion, Origin, Vector};
+use crate::decoder::motion::{Block, Change, Motion, Origin, Vector};
 use crate::decoder::order::part;
 use crate::decoder::picture::Building;
 
@@ -14,7 +13,7 @@ impl<S: Pixel> Reader<'_, S> {
     /// Notes where these quarters of a macroblock come from, one bit for each. Nothing else about it can be noted yet.
     pub(super) fn set_direct(&mut self, current: &Current, quarters: u8) {
         // This picture says how things move.
-        if let Some(second) = self.references.all[1].first() {
+        if let Some(second) = self.lists(current).all[1].first() {
             self.picture.is_damaged |= second.is_damaged;
         }
         let motion = if self.slice.is_direct_spatial {
@@ -47,9 +46,10 @@ impl<S: Pixel> Reader<'_, S> {
                 }
             }
         }
+        let references = self.lists(current);
         let places = [0, 1].map(|list: usize| {
             let index = usize::try_from(indices[list]).ok()?;
-            Some(self.references.all[list].get(index)?.place)
+            Some(references.all[list].get(index)?.place)
         });
         let mut motion = [Motion::NONE; 2];
         for list in 0..2 {
@@ -60,13 +60,13 @@ impl<S: Pixel> Reader<'_, S> {
         let can_be_still = [0, 1].map(|list: usize| {
             indices[list] == 0 && places[list].is_some() && vectors[list] != Vector::default()
         });
-        let is_long_term = (self.references.all[1].first()).is_none_or(|next| next.is_long_term);
+        let is_long_term = (references.all[1].first()).is_none_or(|next| next.is_long_term);
         if can_be_still == [false; 2] || is_long_term {
             return motion;
         }
         for (block, from) in self.blocks_there() {
             let is_still = (self.origin(current, from))
-                .is_some_and(|origin| origin.index == 0 && origin.vector.is_still());
+                .is_some_and(|(origin, _)| origin.index == 0 && origin.vector.is_still());
             if is_still {
                 for list in (0..2).filter(|&list| can_be_still[list]) {
                     motion[list].set_vector(block, Vector::default());
@@ -80,7 +80,7 @@ impl<S: Pixel> Reader<'_, S> {
     /// says (section 8.4.1.2.3).
     fn like_there(&self, current: &Current) -> [Motion; 2] {
         let mut motion = [Motion::NONE; 2];
-        let references = self.references;
+        let references = self.lists(current);
         let [first, second] = &references.all;
         let Some(next) = second.first() else {
             return motion;
@@ -88,7 +88,7 @@ impl<S: Pixel> Reader<'_, S> {
         for (block, from) in self.blocks_there() {
             let origin = self
                 .origin(current, from)
-                .map(|origin| self.adapted(origin));
+                .map(|origin| Self::adapted(current, origin));
             // If it doesn't depend on others there, it comes from the first picture, and doesn't move.
             let (index, vector) = origin.map_or((0, Vector::default()), |origin| {
                 let is_it = |id| first.iter().position(|reference| reference.id == id);
@@ -114,50 +114,66 @@ impl<S: Pixel> Reader<'_, S> {
     }
 
     /// Where a block of the next picture came from, by the number of the one in this macroblock that is at the same place
-    /// (table 8-8).
-    fn origin(&self, current: &Current, block: usize) -> Option<Origin> {
-        let there = self.references.there.as_ref()?;
+    /// (table 8-8), and how that changes for this macroblock.
+    fn origin(&self, current: &Current, block: usize) -> Option<(Origin, Change)> {
+        let there = self.lists(current).there.as_ref()?;
         let Building { width, size, .. } = *self.picture;
-        let (layer, place) = (current.index / size, current.index % size);
-        let (row, column) = (place / width, place % width);
+        // All planes that are stored separately have macroblocks of their own. A field has half of those of a frame.
+        let layer = current.index / size;
+        let frame = if self.picture.field.is_some() {
+            2 * size
+        } else {
+            size
+        };
+        let of_field = |row: usize| layer * frame / 2 + row * width + current.column;
+        let of_frame = |row: usize| layer * frame + row * width + current.column;
         let (y, x) = (block / 4, block % 4);
-        let (macroblock, y) = match there.shape {
-            Shape::Same => (current.index, y),
-            // Two macroblocks have the rows of this one, and each of them only half.
-            Shape::Frame => {
-                let row = 2 * row + y / 2;
-                (2 * layer * size + row * width + column, 2 * y % 4)
+        let row = current.row;
+        let (macroblock, y, change) = match (current.field, there.is_field) {
+            (Some(_), true) => (of_field(row), y, Change::None),
+            (None, true) => {
+                let row_there = row % 2 * 2 + y / 2;
+                (of_field(row / 2), row_there, Change::ToFrame)
             }
-            Shape::Field => {
-                let above = layer * size / 2 + row / 2 * width + column;
-                (above, row % 2 * 2 + y / 2)
+            (Some(field), false) => {
+                let first = of_frame(2 * row);
+                if there.origins.is_field(first) {
+                    (first + field * width, y, Change::None)
+                } else {
+                    // Two macroblocks have the rows of this one, and each of them only half.
+                    (first + y / 2 * width, 2 * y % 4, Change::ToField)
+                }
+            }
+            (None, false) => {
+                let first = of_frame(row / 2 * 2);
+                if there.origins.is_field(first) {
+                    let row_there = row % 2 * 2 + y / 2;
+                    let nearer = first + there.nearer * width;
+                    (nearer, row_there, Change::ToFrame)
+                } else {
+                    (current.index, y, Change::None)
+                }
             }
         };
-        there.origins.of(macroblock, 4 * y + x)
+        let origin = there.origins.of(macroblock, 4 * y + x)?;
+        Some((origin, change))
     }
 
-    /// The same place for a picture that is a field, if that one was a frame, or the other way round.
-    fn adapted(&self, origin: Origin) -> Origin {
-        let shape = self.references.there.as_ref().map(|there| there.shape);
-        let Origin {
-            picture,
-            index,
-            vector: Vector { x, y },
-        } = origin;
+    /// The same place for a macroblock with the rows of a field, if that one had those of a frame, or the other way round.
+    fn adapted(current: &Current, (origin, change): (Origin, Change)) -> Origin {
         // The two fields of a frame have numbers next to each other.
-        let frame = picture.map(|picture| picture - picture % 2);
-        let (picture, y) = match shape {
-            Some(Shape::Frame) => {
-                let bottom = u32::from(self.picture.field == Some(1));
-                (frame.map(|frame| frame + bottom), y / 2)
-            }
-            Some(Shape::Field) => (frame, y.wrapping_mul(2)),
-            _ => (picture, y),
+        let frame = origin.picture.map(|picture| picture - picture % 2);
+        let bottom = u32::from(current.field == Some(1));
+        let (_, vector) = change.apply(0, origin.vector);
+        let picture = match change {
+            Change::None => origin.picture,
+            Change::ToFrame => frame,
+            Change::ToField => frame.map(|frame| frame + bottom),
         };
         Origin {
             picture,
-            index,
-            vector: Vector { x, y },
+            vector,
+            ..origin
         }
     }
 

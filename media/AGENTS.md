@@ -73,6 +73,8 @@ FLAC files, WAV files, Opus in Ogg files, and tracks of FLAC, Opus or PCM to WAV
   that the standard uses, in brackets. `Decoder` (`decoder/`) decodes I, P and B pictures. Its `Reader` takes
   each number of a macroblock from a `Source`: codes (CAVLC) or contexts (CABAC, `arithmetic.rs`).
   `macroblock/inter.rs` finds out where its blocks come from (`motion.rs`), and `compensate.rs` gets them from there.
+  In frames with pairs of macroblocks that can be fields (MBAFF), `macroblock/near.rs` says which ones are next to each
+  other, and field macroblocks have reference lists of their own.
   In B slices, blocks can also move like those around them, or like those of another picture (`macroblock/direct.rs`).
   It smooths the edges of a picture once all of it is there, as prediction needs the samples as they were before
   (clause 8.3). `Kept` (`kept.rs`) has the pictures that others need or that are not shown yet, and `order.rs` says when

@@ -59,50 +59,188 @@ struct Edge<W> {
     is_narrow: bool,
 }
 
+/// A macroblock whose edges are to be smoothed.
+#[derive(Clone, Copy)]
+struct Smoothing {
+    /// Its number among [`Building::macroblocks`].
+    index: usize,
+
+    /// The same in its plane.
+    place: usize,
+
+    /// The macroblocks on the left and above, if the edge to them is like all others.
+    near: [Option<usize>; 2],
+
+    settings: Settings,
+}
+
+/// The edges between a macroblock and pairs of which the rows are of another kind.
+#[derive(Default)]
+struct Mixed {
+    /// The edge to the pair on the left. If this macroblock has the rows of a field, the first part is the first half of
+    /// its rows, which are next to the first macroblock of the pair. Else it is every second row, which are those of the
+    /// top field there.
+    left: [Option<Part>; 2],
+
+    /// The edge to the pair above of which each macroblock has the rows of one field, if this one has all rows. It is
+    /// smoothed for each field.
+    above: [Option<Part>; 2],
+}
+
+/// The part of an edge that belongs to one macroblock on the other side.
+#[derive(Clone, Copy)]
+struct Part {
+    /// The number of that macroblock.
+    other: usize,
+
+    strengths: [u8; 4],
+}
+
 impl<S: Pixel> Building<S> {
     /// Smooths the edges in some planes that have their macroblocks in common, from number `first` on. The first plane is
     /// luma, or stored like it.
     pub(crate) fn smooth(&mut self, planes: Range<usize>, first: usize) {
-        let across = self.width;
-        for place in 0..self.size {
-            let index = first + place;
-            let own = self.macroblocks[index];
-            let Some(settings) = self.settings(&own) else {
+        for address in 0..self.size {
+            let place = self.place(address);
+            let Some(mut own) = self.smoothing(first, place) else {
                 continue;
             };
-            if settings.deblocking.edges == Smoothed::None {
-                continue;
-            }
-            let near = |is_there: bool, distance: usize| {
-                let index = is_there.then(|| index - distance)?;
-                let other = &self.macroblocks[index];
-                let is_smoothed =
-                    other.slice == own.slice || settings.deblocking.edges == Smoothed::All;
-                (other.slice != 0 && is_smoothed).then_some(index)
+            let mixed = if self.has_pairs {
+                self.mixed_edges(&mut own)
+            } else {
+                None
             };
-            let near = [near(place % across > 0, 1), near(place >= across, across)];
-            let strengths = self.strengths(index, near);
-            if strengths == Strengths::default() {
+            let strengths = self.strengths(own.index, own.near);
+            if mixed.is_none() && strengths == Strengths::default() {
                 continue;
             }
             for plane in planes.clone() {
-                let offset = (plane > planes.start).then(|| settings.chroma_offsets[plane - 1]);
-                self.smooth_macroblock(plane, (place, index), near, offset, settings, &strengths);
+                let offsets = own.settings.chroma_offsets;
+                let offset = (plane > planes.start).then(|| offsets[plane - 1]);
+                self.smooth_macroblock(plane, offset, own, &strengths, mixed.as_ref());
             }
         }
     }
 
-    /// Smooths the edges of a macroblock in a plane. It has a position in the picture and an index among all of them.
-    /// `near` are those on the left and above, and `offset` says how the quantizer of color differs.
+    /// The macroblock at this place, if its edges are to be smoothed. Those near it are the ones next to it in its plane.
+    fn smoothing(&self, first: usize, place: usize) -> Option<Smoothing> {
+        let index = first + place;
+        let own = &self.macroblocks[index];
+        let settings = self.settings(own)?;
+        if settings.deblocking.edges == Smoothed::None {
+            return None;
+        }
+        let across = self.width;
+        let column = place % across;
+        let near = |is_there: bool, distance: usize| {
+            let other = is_there.then(|| index - distance)?;
+            self.is_smoothed(own, settings, other).then_some(other)
+        };
+        Some(Smoothing {
+            index,
+            place,
+            near: [near(column > 0, 1), near(place >= across, across)],
+            settings,
+        })
+    }
+
+    /// Whether the edge between a macroblock and another one is to be smoothed.
+    fn is_smoothed(&self, own: &Macroblock, settings: Settings, other: usize) -> bool {
+        let other = &self.macroblocks[other];
+        other.slice != 0 && (other.slice == own.slice || settings.deblocking.edges == Smoothed::All)
+    }
+
+    /// The edges to pairs with rows of another kind, in a picture that has pairs. This also corrects which macroblocks are
+    /// near the edges that are like all others.
+    fn mixed_edges(&self, smoothing: &mut Smoothing) -> Option<Mixed> {
+        let across = self.width;
+        let Smoothing {
+            index,
+            place,
+            settings,
+            ..
+        } = *smoothing;
+        let (column, row) = (place % across, place / across);
+        let own = &self.macroblocks[index];
+        let usable = |other: usize| self.is_smoothed(own, settings, other).then_some(other);
+        let pair = |first: usize| [first, first + across].map(usable);
+        let second = row % 2;
+        let first = index - second * across;
+        let mut mixed = Mixed::default();
+        if column > 0 && self.macroblocks[first - 1].is_field != own.is_field {
+            smoothing.near[0] = None;
+            mixed.left = self.beside(index, second, pair(first - 1));
+        }
+        let above = (row > 1).then(|| first - 2 * across);
+        let has_fields = above.is_some_and(|above| self.macroblocks[above].is_field);
+        if own.is_field {
+            // The one with the rows of the same field, or the nearest one.
+            let other = above.map(|above| match second {
+                0 if has_fields => above,
+                _ => above + across,
+            });
+            smoothing.near[1] = other.and_then(usable);
+        } else if second == 0 && has_fields {
+            smoothing.near[1] = None;
+            mixed.above = above.map_or([None; 2], pair).map(|other| {
+                let other = other?;
+                let strengths =
+                    array::from_fn(|column| self.mixed([index, other], [column, 12 + column], 3));
+                Some(Part { other, strengths })
+            });
+        }
+        let has_any = mixed.left.iter().chain(&mixed.above).any(Option::is_some);
+        has_any.then_some(mixed)
+    }
+
+    /// The edge between a macroblock, which is the first (0) or the second one of its pair, and a pair on the left whose
+    /// rows are of another kind.
+    fn beside(&self, index: usize, second: usize, pair: [Option<usize>; 2]) -> [Option<Part>; 2] {
+        let is_field = self.macroblocks[index].is_field;
+        array::from_fn(|half| {
+            let other = pair[half]?;
+            let strengths = array::from_fn(|place| {
+                let (row, there) = if is_field {
+                    (2 * half + place / 2, place)
+                } else {
+                    (place, 2 * second + place / 2)
+                };
+                self.mixed([index, other], [4 * row, 4 * there + 3], 4)
+            });
+            Some(Part { other, strengths })
+        })
+    }
+
+    /// How much the edge between two blocks of macroblocks is smoothed if only one of them has the rows of a field.
+    /// `most` is for those that are not made from other pictures.
+    fn mixed(&self, macroblocks: [usize; 2], blocks: [usize; 2], most: u8) -> u8 {
+        let [own, other] = macroblocks.map(|index| &self.macroblocks[index]);
+        let has_levels =
+            |macroblock: &Macroblock, block: usize| macroblock.coded.shr(block).bitand(1) != 0;
+        if own.coding.is_intra() || other.coding.is_intra() {
+            most
+        } else if has_levels(own, blocks[0]) || has_levels(other, blocks[1]) {
+            2
+        } else {
+            1
+        }
+    }
+
+    /// Smooths the edges of a macroblock in a plane. `offset` says how the quantizer of color differs.
     fn smooth_macroblock(
         &mut self,
         plane: usize,
-        (position, index): (usize, usize),
-        near: [Option<usize>; 2],
         offset: Option<i8>,
-        settings: Settings,
+        smoothing: Smoothing,
         strengths: &Strengths,
+        mixed: Option<&Mixed>,
     ) {
+        let Smoothing {
+            index,
+            place,
+            near,
+            settings,
+        } = smoothing;
         let (width, height) = self.block(plane);
         let bits = self.frame.format().bits(plane);
         let quantizer = |index: usize| {
@@ -111,27 +249,63 @@ impl<S: Pixel> Building<S> {
         };
         let own = quantizer(index);
         let is_narrow = plane > 0 && self.has_small_color();
-        let new = |quantizer: i32| Edge::new(settings, quantizer, is_narrow, bits);
+        let new = |quantizer: i32| Edge::<S::Wide>::new(settings, quantizer, is_narrow, bits);
         let inner = new(own);
-        let mean = |other: usize| (own + quantizer(other) + 1).shr(1_u32);
+        let outer = |other: usize| new((own + quantizer(other) + 1).shr(1_u32));
+        // Mapping the array instead takes much longer, as each edge is then moved several times.
         let [left, above] = near;
-        let left = left.and_then(|other| new(mean(other)));
-        let above = above.and_then(|other| new(mean(other)));
-        let step = if self.macroblocks[index].has_eight && !is_narrow {
+        let left = left.and_then(outer);
+        let above = above.and_then(outer);
+        let mixed = mixed.map(|mixed| {
+            let part = |part: Option<Part>| {
+                let Part { other, strengths } = part?;
+                Some((outer(other)?, strengths))
+            };
+            (mixed.left.map(part), mixed.above.map(part))
+        });
+        let macroblock = &self.macroblocks[index];
+        let step = if macroblock.has_eight && !is_narrow {
             8
         } else {
             4
         };
-        let across = self.width;
-        let mut canvas = self.canvas(plane);
+        let is_field = macroblock.is_field;
+        let (column, row, field) = self.position(place, is_field);
+        if let Some((parts, _)) = mixed {
+            for (half, part) in parts.into_iter().enumerate() {
+                let Some((edge, strengths)) = part else {
+                    continue;
+                };
+                let (field, row) = if is_field {
+                    (field, row * height + half * height / 2)
+                } else {
+                    (Some(half), row * height / 2)
+                };
+                let mut canvas = self.canvas(plane, field);
+                let at = row * canvas.stride + column * width;
+                canvas.smooth_columns(at, height / 2, edge, strengths);
+            }
+        }
+        let mut canvas = self.canvas(plane, field);
         let stride = canvas.stride;
-        let at = position / across * height * stride + position % across * width;
+        let at = row * height * stride + column * width;
         for x in (0..width).step_by(step) {
             let edge = if x == 0 { left } else { inner };
             if let Some(edge) = edge {
                 canvas.smooth_columns(at + x, height, edge, strengths[0][x * 4 / width]);
             }
         }
+        if let Some((_, parts)) = mixed {
+            for (field, part) in parts.into_iter().enumerate() {
+                let Some((edge, strengths)) = part else {
+                    continue;
+                };
+                let mut canvas = self.canvas(plane, Some(field));
+                let at = row / 2 * height * canvas.stride + column * width;
+                canvas.smooth_rows(at, width, edge, strengths);
+            }
+        }
+        let mut canvas = self.canvas(plane, field);
         for y in (0..height).step_by(step) {
             let edge = if y == 0 { above } else { inner };
             if let Some(edge) = edge {
@@ -143,7 +317,11 @@ impl<S: Pixel> Building<S> {
     /// How much the edges of a macroblock are smoothed, where those on the left and above are `near` (section 8.7.2.1).
     fn strengths(&self, index: usize, near: [Option<usize>; 2]) -> Strengths {
         let own = &self.macroblocks[index];
-        let is_field = self.field.is_some();
+        let is_field = self.field.is_some() || own.is_field;
+        // The rows of a macroblock above can only be of another kind if these are of a field.
+        let is_mixed = |way: usize, other: usize| {
+            way == 1 && self.has_pairs && own.is_field != self.macroblocks[other].is_field
+        };
         // Rows of a field are further apart, so edges between them are smoothed less.
         let most = [4, if is_field { 3 } else { 4 }];
         if own.coding.is_intra() {
@@ -161,6 +339,8 @@ impl<S: Pixel> Building<S> {
                 let there = &self.macroblocks[other];
                 strengths[0] = if there.coding.is_intra() {
                     [most[way]; 4]
+                } else if is_mixed(way, other) {
+                    array::from_fn(|place| self.mixed([index, other], [place, 12 + place], 3))
                 } else {
                     array::from_fn(|place| {
                         let blocks = [place * along, place * along + 3 * step];
@@ -254,6 +434,10 @@ impl<S: Pixel> Canvas<'_, S> {
             return;
         }
         let most = S::of(self.most).wide();
+        if length < 8 {
+            self.smooth_few_columns(at, edge, strengths);
+            return;
+        }
         let rows = self.samples[at - 4..].chunks_mut(self.stride).take(length);
         let mut rows = rows.filter_map(|row| row.first_chunk_mut::<8>());
         for start in (0..length).step_by(8) {
@@ -271,6 +455,26 @@ impl<S: Pixel> Canvas<'_, S> {
                     for (lane, sample) in lanes.iter().zip(row.iter_mut()) {
                         *sample = S::of_wide(lane[place]);
                     }
+                }
+            }
+        }
+    }
+
+    /// The same for an edge of 4 samples, as there are in color between macroblocks with rows of different kinds.
+    fn smooth_few_columns(&mut self, at: usize, edge: Edge<S::Wide>, [a, b, c, d]: [u8; 4]) {
+        let most = S::of(self.most).wide();
+        let mut lanes = [[S::Wide::default(); 8]; 8];
+        let start = |place: usize| at - 4 + place * self.stride;
+        let starts: [usize; 4] = array::from_fn(start);
+        for (place, start) in starts.into_iter().enumerate() {
+            for (lane, sample) in lanes.iter_mut().zip(&self.samples[start..]) {
+                lane[place] = sample.wide();
+            }
+        }
+        if edge.smooth(&mut lanes, [a, b, c, d, 0, 0, 0, 0], most) {
+            for (place, start) in starts.into_iter().enumerate() {
+                for (lane, sample) in lanes.iter().zip(&mut self.samples[start..]) {
+                    *sample = S::of_wide(lane[place]);
                 }
             }
         }

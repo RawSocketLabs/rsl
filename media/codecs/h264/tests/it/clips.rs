@@ -1,6 +1,8 @@
 //! Pictures of whole streams, which have to be the same as those of `FFmpeg`.
 
-use media_h264::{Decoder, Entropy, Error, Kind, Sets, Shown, SliceKind, Structure, Unit, Units};
+use media_h264::{
+    Decoder, Entropy, Error, Interlacing, Kind, Sets, Shown, SliceKind, Structure, Unit, Units,
+};
 use media_picture::Picture;
 
 /// Name, stream, and the checksum of each picture.
@@ -17,7 +19,7 @@ macro_rules! clip {
 }
 
 /// All clips. The README next to them says what is in them.
-pub(crate) const ALL: [Clip; 49] = [
+pub(crate) const ALL: [Clip; 56] = [
     clip!("random-gray-8", &[0xe0ed_101b, 0x527c_865b, 0x4814_a048]),
     clip!("random-420-8", &[0xc012_c562, 0x3e4c_7162]),
     clip!("random-420-8-lossless", &[0xdc09_6743, 0x9d7c_7ba4]),
@@ -270,6 +272,63 @@ pub(crate) const ALL: [Clip; 49] = [
             0x38dc_5fce
         ]
     ),
+    clip!("random-pairs-420-8", &[0x388d_f1ce]),
+    clip!(
+        "random-p-pairs-422-9",
+        &[
+            0xc697_fb75,
+            0x6293_2972,
+            0x3905_d11d,
+            0xa42b_fe49,
+            0x0545_1521,
+            0xe5bf_f675
+        ]
+    ),
+    clip!(
+        "random-p-pairs-cabac-420-8",
+        &[0xead6_e4ee, 0xbb4a_be0c, 0x6f4b_8fd9, 0xebbb_874a]
+    ),
+    clip!(
+        "random-b-pairs-420-8",
+        &[
+            0x2dce_1c85,
+            0x0021_1afe,
+            0x5aa3_27b0,
+            0x3833_1e7a,
+            0x8ee7_1a0b,
+            0xea0d_19ff
+        ]
+    ),
+    clip!(
+        "random-b-pairs-cabac-420-8",
+        &[
+            0x611e_0e97,
+            0xd9ed_c108,
+            0x1fec_0ea1,
+            0x3bae_05c8,
+            0x87be_02d6,
+            0x6ffb_0e24,
+            0x81ca_222a,
+            0xab6e_11e5
+        ]
+    ),
+    clip!(
+        "random-b-pairs-cabac-444-10-lossless",
+        &[0xe10f_5e7d, 0xb1d3_06e6]
+    ),
+    clip!(
+        "video-b-pairs-cabac-420-8-x264",
+        &[
+            0x2f99_560e,
+            0xa524_50c7,
+            0xa3de_50e9,
+            0x6411_5c86,
+            0x5ebc_6665,
+            0xf044_721e,
+            0x8985_7a26,
+            0x4258_7c79
+        ]
+    ),
     clip!("video-420-8", &[0xb93e_418e, 0xd774_3948]),
     clip!("video-444-10", &[0xfc97_5d74, 0xcbaa_94f3]),
     clip!("video-cabac-420-8", &[0xb93e_418e, 0xd774_3948]),
@@ -417,6 +476,7 @@ fn names_say_what_is_in_a_clip() {
         let mut sets = Sets::new();
         let mut kinds = Vec::new();
         let mut has_fields = false;
+        let mut has_pairs = false;
         for unit in Units::after_start_codes(stream).expect("a stream") {
             let unit = unit.expect("a unit");
             if matches!(unit.kind, Kind::Slice | Kind::IdrSlice) {
@@ -424,16 +484,21 @@ fn names_say_what_is_in_a_clip() {
                 let has_contexts = slice.picture.entropy == Entropy::Cabac;
                 assert_eq!(has_contexts, name.contains("cabac"), "{name}");
                 kinds.push(slice.kind);
-                has_fields |= slice.structure != Structure::Frame;
+                let is_field = slice.structure != Structure::Frame;
+                has_fields |= is_field;
+                let can_have_pairs = slice.sequence.interlacing == Interlacing::Macroblocks;
+                has_pairs |= can_have_pairs && !is_field;
             } else {
                 sets.add(&unit).expect("a parameter set");
             }
         }
-        assert_eq!(has_fields, name.contains("fields"), "{name}");
+        assert_eq!(has_pairs, name.contains("pairs"), "{name}");
         let has_two = kinds.contains(&SliceKind::B);
         assert_eq!(has_two, name.contains("-b-"), "{name}");
         let has_one = kinds.contains(&SliceKind::P) && !has_two;
         assert_eq!(has_one, name.contains("-p-"), "{name}");
+        let is_mixed = has_pairs && (has_one || has_two) && name.starts_with("random-");
+        assert_eq!(has_fields, is_mixed || name.contains("fields"), "{name}");
     }
 }
 

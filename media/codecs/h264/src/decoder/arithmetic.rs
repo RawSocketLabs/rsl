@@ -149,6 +149,12 @@ impl<'a> Arithmetic<'a> {
         self.decide(24 + near)
     }
 
+    /// Whether the macroblocks of a pair have the rows of one field each (`mb_field_decoding_flag`). `near` is how many of
+    /// the pairs on the left and above do.
+    pub(crate) fn is_field(&mut self, near: usize) -> bool {
+        self.decide(70 + near)
+    }
+
     /// The kind of a macroblock in an I slice (`mb_type`, table 9-36). `near` is how many of those on the left and above
     /// are not predicted block by block.
     pub(crate) fn kind(&mut self, near: usize) -> u8 {

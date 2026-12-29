@@ -266,13 +266,15 @@ impl<S: Pixel> Canvas<'_, S> {
     }
 
     /// Predicts the 8 samples in a row that a macroblock has in a plane of color, and as many rows as `height` says,
-    /// 8 or 16 (section 8.3.4).
+    /// 8 or 16 (section 8.3.4). `halves` says whether there are samples on the left of the first half of the rows, and of
+    /// the second one.
     pub(crate) fn predict_color(
         &mut self,
         at: usize,
         mode: Mode,
         height: usize,
         sides: Sides,
+        halves: [bool; 2],
     ) -> Result<(), Error> {
         mode.check(sides, "intra_chroma_pred_mode")?;
         if mode != Mode::Mean {
@@ -281,13 +283,14 @@ impl<S: Pixel> Canvas<'_, S> {
         }
         // Each block of 4x4 has its own mean. Nothing around the macroblock changes meanwhile.
         for y in (0..height).step_by(4) {
+            let has_left = halves[2 * y / height];
             for x in [0, 4] {
                 let (left, above) = match (x, y) {
                     // Those above are nearer.
                     (4, 0) if sides.above => (false, true),
                     // Those on the left are.
-                    (0, 4..) if sides.left => (true, false),
-                    _ => (sides.left, sides.above),
+                    (0, 4..) if has_left => (true, false),
+                    _ => (has_left, sides.above),
                 };
                 let row = at + y * self.stride;
                 let mean = self.mean_of(at + x, row, left, above);

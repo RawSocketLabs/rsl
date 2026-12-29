@@ -11,9 +11,11 @@ use media_picture::{Frame, Picture, Sample};
 
 use crate::decoder::Shown;
 use crate::decoder::canvas::Pixel;
-use crate::decoder::motion::{Motion, Origins};
+use crate::decoder::motion::Origins;
 use crate::decoder::order::{Clock, Moment};
-use crate::{Error, Mark, Marking, Move, Order, SequenceSet, Slice, SliceKind, Structure};
+use crate::{
+    Error, Interlacing, Mark, Marking, Move, Order, SequenceSet, Slice, SliceKind, Structure,
+};
 
 /// All pictures that are kept.
 pub(crate) struct Kept {
@@ -163,26 +165,20 @@ pub(crate) struct Lists<S> {
 
     /// Where the blocks of the first picture in the second list came from. Nothing if that is not known.
     pub(crate) there: Option<There>,
+
+    /// The same for macroblocks that have the rows of the top field, and of the bottom field. Empty if there can be none.
+    pub(crate) fields: Vec<Lists<S>>,
 }
 
 /// Where the blocks of a picture came from, for one that is shown at about the same time.
 pub(crate) struct There {
     pub(crate) origins: Arc<Origins>,
 
-    pub(crate) shape: Shape,
-}
+    /// Whether it is a picture of its own that only has one field.
+    pub(crate) is_field: bool,
 
-/// Whether two pictures have the same rows of macroblocks.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum Shape {
-    /// They have (`One_To_One`).
-    Same,
-
-    /// The current one is a field, and the other one is not (`Frm_To_Fld`).
-    Frame,
-
-    /// The other one is a field, and the current one is not (`Fld_To_Frm`).
-    Field,
+    /// Which of its fields is shown nearer to the current picture.
+    pub(crate) nearer: usize,
 }
 
 /// How many pictures have to be kept.
@@ -411,19 +407,19 @@ impl Kept {
     /// Keeps the picture that [`start`](Self::start) was for, as its slices say. Then those are ready whose turn it is.
     /// What they say counts even if there is no picture, as it could not be decoded. With it comes where its blocks came
     /// from.
-    pub(crate) fn store(&mut self, slice: &Slice, done: Option<(Shown, [Vec<Motion>; 2])>) {
+    pub(crate) fn store(&mut self, slice: &Slice, done: Option<(Shown, Origins)>) {
         let set = &slice.sequence;
         if slice.importance > 0 && slice.idr.is_none() && self.last.is_none() {
             self.since = Some(self.next.0.of(slice.structure));
         }
-        let (shown, motion) = done.unzip();
+        let (shown, origins) = done.unzip();
         // Those that the picture could refer to are all still there.
         let ids = self
             .all
             .iter()
             .flat_map(|entry| [entry.id_of(0), entry.id_of(1)]);
         let ids = ids.collect();
-        let origins = motion.map(|motion| Arc::new(Origins::new(motion, ids)));
+        let origins = origins.map(|origins| Arc::new(origins.with_pictures(ids)));
         let (mut moment, mut clock) = self.next;
         let mut frame_num = slice.frame_num;
         let mut role = if slice.importance > 0 {
@@ -720,29 +716,77 @@ impl Kept {
                 reference.is_damaged = true;
             }
         }
+        let has_pairs = slice.sequence.interlacing == Interlacing::Macroblocks;
+        let mut fields = Vec::new();
+        if slice.structure == Structure::Frame && has_pairs {
+            for structure in [Structure::TopField, Structure::BottomField] {
+                fields.push(self.fields_of(&all, structure));
+            }
+        }
         Ok(Lists {
             all,
             order: self.next.0.of(slice.structure),
             there,
+            fields,
         })
+    }
+
+    /// The same lists for a macroblock that has the rows of one field. Each frame becomes its two fields, first the one
+    /// with the same rows (section 8.4.2.1).
+    fn fields_of<S: Pixel>(
+        &self,
+        frames: &[Vec<Reference<S>>; 2],
+        structure: Structure,
+    ) -> Lists<S> {
+        let own = structure.field().unwrap_or(0);
+        let all = frames.each_ref().map(|frames| {
+            let fields = frames
+                .iter()
+                .flat_map(|frame| [own, 1 - own].map(|field| self.field_of(frame, field)));
+            fields.collect::<Vec<_>>()
+        });
+        let first = all[1]
+            .first()
+            .map(|first: &Reference<S>| usize::from(first.place));
+        Lists {
+            there: first.and_then(|place| self.there(place, structure)),
+            all,
+            order: self.next.0.of(structure),
+            fields: Vec::new(),
+        }
+    }
+
+    /// One field of a frame that is in a list.
+    fn field_of<S: Pixel>(&self, frame: &Reference<S>, field: usize) -> Reference<S> {
+        let entry = &self.all[usize::from(frame.place) / 2];
+        Reference {
+            frame: Arc::clone(&frame.frame),
+            field: Some(field),
+            // There are at most 66.
+            place: frame.place + field.to_le_bytes()[0],
+            id: entry.id_of(field),
+            order: entry.orders[field].unwrap_or(frame.order),
+            is_long_term: frame.is_long_term,
+            is_damaged: frame.is_damaged,
+        }
     }
 
     /// Where the blocks of the picture at this place came from, for a picture with this structure (table 8-6).
     fn there(&self, place: usize, structure: Structure) -> Option<There> {
         let entry = &self.all[place / 2];
-        let (field, shape) = match (structure, entry.has_fields) {
-            (Structure::Frame, false) => (0, Shape::Same),
-            (Structure::Frame, true) => {
-                // The one that is shown nearer to the frame.
-                let now = self.next.0.of(structure);
-                let apart = |field: usize| entry.orders[field].map(|order| order.abs_diff(now));
-                (usize::from(apart(0) >= apart(1)), Shape::Field)
-            }
-            (_, true) => (place % 2, Shape::Same),
-            (_, false) => (0, Shape::Frame),
+        let now = self.next.0.of(structure);
+        let apart = |field: usize| entry.orders[field].map(|order| order.abs_diff(now));
+        let nearer = usize::from(apart(0) >= apart(1));
+        let field = match (structure, entry.has_fields) {
+            (_, false) => 0,
+            (Structure::Frame, true) => nearer,
+            (_, true) => place % 2,
         };
-        let origins = entry.origins[field].clone()?;
-        Some(There { origins, shape })
+        Some(There {
+            origins: entry.origins[field].clone()?,
+            is_field: entry.has_fields,
+            nearer,
+        })
     }
 
     /// Whether the lists of a B slice may lack a picture. The places in them depend on when pictures are shown, and nobody

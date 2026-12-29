@@ -5,8 +5,8 @@ use alloc::vec::Vec;
 use media_picture::{Frame, Layout, Picture};
 
 use crate::decoder::canvas::{Canvas, Pixel};
-use crate::decoder::motion::Motion;
-use crate::{Deblocking, Error, Slice};
+use crate::decoder::motion::{Motion, Origins};
+use crate::{Deblocking, Error, Interlacing, Slice, Structure};
 
 /// A picture while it is decoded, which can be one field of a frame.
 pub(crate) struct Building<S> {
@@ -17,6 +17,10 @@ pub(crate) struct Building<S> {
 
     /// Whether the other field is in the frame already.
     is_second: bool,
+
+    /// Whether two macroblocks above each other are a pair, which can have its rows in turn, those of the top field in the
+    /// first one and those of the bottom field in the second one (MBAFF).
+    pub(crate) has_pairs: bool,
 
     /// What is known about each macroblock, one row after the other. If the planes are stored separately, there are as
     /// many for each of them, one plane after the other.
@@ -47,6 +51,9 @@ pub(crate) struct Building<S> {
 pub(crate) struct Macroblock {
     /// The number of its slice, from 1 on, or 0 if it was not decoded yet.
     pub(crate) slice: u32,
+
+    /// Whether it has the rows of one field, in a picture that also can have others ([`Building::has_pairs`]).
+    pub(crate) is_field: bool,
 
     pub(crate) coding: Coding,
 
@@ -132,6 +139,7 @@ impl Macroblock {
     /// One that was not decoded.
     pub(crate) const NONE: Self = Self {
         slice: 0,
+        is_field: false,
         coding: Coding::Blocks,
         counts: [[0; 16]; 3],
         modes: [Self::MEAN; 16],
@@ -176,6 +184,7 @@ impl<S: Pixel> Building<S> {
         } else {
             size
         };
+        let is_frame = slice.structure == Structure::Frame;
         let mut macroblocks = Vec::new();
         macroblocks
             .try_reserve_exact(all)
@@ -185,6 +194,7 @@ impl<S: Pixel> Building<S> {
             frame,
             field,
             is_second: half.is_some(),
+            has_pairs: is_frame && set.interlacing == Interlacing::Macroblocks,
             macroblocks,
             motion: [Vec::new(), Vec::new()],
             slices: Vec::new(),
@@ -205,12 +215,37 @@ impl<S: Pixel> Building<S> {
         Ok(())
     }
 
-    /// The samples of a plane. In a field, they are every second row of the frame.
-    pub(crate) fn canvas(&mut self, plane: usize) -> Canvas<'_, S> {
+    /// The place of a macroblock by its address, in which the two of a pair come after each other. Places count row by row.
+    pub(crate) const fn place(&self, address: usize) -> usize {
+        if self.has_pairs {
+            let pair = address / 2;
+            let row = 2 * (pair / self.width) + address % 2;
+            row * self.width + pair % self.width
+        } else {
+            address
+        }
+    }
+
+    /// The column and the row of a macroblock at this place, and the field whose rows count, if not all of them do.
+    pub(crate) const fn position(
+        &self,
+        place: usize,
+        is_field: bool,
+    ) -> (usize, usize, Option<usize>) {
+        let (column, row) = (place % self.width, place / self.width);
+        if is_field {
+            (column, row / 2, Some(row % 2))
+        } else {
+            (column, row, self.field)
+        }
+    }
+
+    /// The samples of a plane. Those of a field are every second row of the frame.
+    pub(crate) fn canvas(&mut self, plane: usize, field: Option<usize>) -> Canvas<'_, S> {
         let bits = self.frame.format().bits(plane);
         let plane = self.frame.stored_mut(plane);
         let stride = plane.stride();
-        let (first, step) = self.field.map_or((0, 1), |field| (field, 2));
+        let (first, step) = field.map_or((0, 1), |field| (field, 2));
         Canvas {
             samples: &mut plane.into_samples()[first * stride..],
             stride: step * stride,
@@ -226,7 +261,7 @@ impl<S: Pixel> Building<S> {
 
     /// Smooths the edges of blocks, and makes everything gray that was not decoded. Also gives where each macroblock
     /// came from.
-    pub(crate) fn finish(mut self) -> (Picture, [Vec<Motion>; 2]) {
+    pub(crate) fn finish(mut self) -> (Picture, Origins) {
         let planes = self.frame.format().layout.planes();
         let is_separate = self.macroblocks.len() > self.size;
         let has_any = self.left < self.macroblocks.len();
@@ -246,7 +281,13 @@ impl<S: Pixel> Building<S> {
         if !self.is_second {
             self.fill_other();
         }
-        (self.frame.into(), self.motion)
+        let is_field = self.macroblocks.iter().map(|one| one.is_field);
+        let fields = if self.has_pairs {
+            is_field.collect()
+        } else {
+            Vec::new()
+        };
+        (self.frame.into(), Origins::new(self.motion, fields))
     }
 
     /// Repeats each row of a field in place of the other one, which may never come.
@@ -273,11 +314,17 @@ impl<S: Pixel> Building<S> {
     /// Makes the macroblocks of a plane gray that were not decoded. The first one is number `first`.
     fn fill_missing(&mut self, plane: usize, first: usize) {
         let (width, height) = self.block(plane);
-        let across = self.width;
         for index in 0..self.size {
             if self.macroblocks[first + index].slice == 0 {
-                let mut canvas = self.canvas(plane);
-                let at = index / across * height * canvas.stride + index % across * width;
+                // Of a pair, only the second one can be missing alone.
+                let before = index.checked_sub(self.width).map(|index| first + index);
+                let is_second = self.has_pairs && index / self.width % 2 == 1;
+                let is_field =
+                    is_second && before.is_some_and(|before| self.macroblocks[before].is_field);
+                let (column, row, field) = self.position(index, is_field);
+                self.macroblocks[first + index].is_field = is_field;
+                let mut canvas = self.canvas(plane, field);
+                let at = row * height * canvas.stride + column * width;
                 canvas.fill(at, width, height, canvas.middle());
             }
         }

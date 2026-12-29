@@ -4,11 +4,11 @@ use core::ops::{BitAnd, BitOrAssign, Shl, Shr};
 
 use crate::decoder::canvas::Pixel;
 use crate::decoder::compensate::{Area, Margin, Mixing, Rows, Taken, Weighting};
-use crate::decoder::kept::Reference;
+use crate::decoder::kept::{Lists, Reference};
 use crate::decoder::macroblock::{
     Along, COLOR_PLACES, Current, PLACES, Reader, Source, add_blocks, taken,
 };
-use crate::decoder::motion::{Around, Block, Motion, Side, Vector};
+use crate::decoder::motion::{Around, Block, Change, Motion, Next, Side, Vector};
 use crate::decoder::order::part;
 use crate::decoder::picture::{Coding, Macroblock};
 use crate::{Error, Mix, SliceKind, Weight};
@@ -116,8 +116,8 @@ struct Shape {
 struct Spot<'a, S> {
     reference: &'a Reference<S>,
 
-    /// Its number in the list.
-    index: usize,
+    /// The number of its weight in the list.
+    weight: usize,
 
     vector: Vector,
 }
@@ -137,7 +137,7 @@ impl Shape {
     }
 }
 
-impl<S: Pixel> Reader<'_, S> {
+impl<'a, S: Pixel> Reader<'a, S> {
     /// Whether the macroblock with this number is skipped.
     pub(super) fn read_is_skipped(&mut self, address: usize) -> Result<bool, Error> {
         let current = self.start(address)?;
@@ -282,7 +282,7 @@ impl<S: Pixel> Reader<'_, S> {
         let name = INDEX_NAMES[list];
         let mut indices = [0; 4];
         // There is at least one, and at most 32.
-        let most = self.references.all[list]
+        let most = self.lists(current).all[list]
             .len()
             .saturating_sub(1)
             .to_le_bytes()[0];
@@ -298,19 +298,23 @@ impl<S: Pixel> Reader<'_, S> {
                 Source::Codes(bits) if most == 1 => u8::from(!bits.flag()?),
                 Source::Codes(bits) => bits.small(most, name)?,
                 Source::Arithmetic(all) => {
-                    let of = |index: Option<usize>, quarter: usize| {
-                        index.is_some_and(|index| {
-                            let direct = self.picture.macroblocks[index].direct;
-                            self.picture.motion[list][index].indices[quarter] > 0
-                                && direct.shr(quarter).bitand(1) == 0
-                        })
+                    let is_field = current.macroblock.is_field;
+                    let of = |index: usize, quarter: usize| {
+                        let other = &self.picture.macroblocks[index];
+                        // The first two fields are one frame.
+                        let least = i8::from(other.is_field && !is_field);
+                        self.picture.motion[list][index].indices[quarter] > least
+                            && other.direct.shr(quarter).bitand(1) == 0
                     };
                     let left = match quarter % 2 {
-                        0 => of(current.near.left, quarter + 1),
+                        0 => current.near.left.is_some_and(|left| {
+                            let (left, row) = left.at(quarter / 2, 2);
+                            of(left, 2 * row + 1)
+                        }),
                         _ => indices[quarter - 1] > 0,
                     };
                     let above = match quarter / 2 {
-                        0 => of(current.near.above, quarter + 2),
+                        0 => (current.near.above).is_some_and(|above| of(above, quarter + 2)),
                         _ => indices[quarter - 2] > 0,
                     };
                     all.index(usize::from(left) + 2 * usize::from(above), most, name)?
@@ -398,12 +402,47 @@ impl<S: Pixel> Reader<'_, S> {
     /// What is known about the vectors around a macroblock in a list.
     pub(super) fn around(&self, current: &Current, list: usize) -> Around {
         let near = &current.near;
-        Around::new(
-            [near.left, near.above, near.corner, near.right].map(|index| {
-                let motion: &Motion = &self.picture.motion[list][index?];
+        let all = &self.picture.motion[list];
+        if !self.picture.has_pairs {
+            let left = near.left.map(|left| left.index);
+            return Around::new([left, near.above, near.corner, near.right].map(|index| {
+                let motion: &Motion = &all[index?];
                 Some(motion)
-            }),
-        )
+            }));
+        }
+        let mut around = Around::new([None; 4]);
+        if let Some(left) = near.left {
+            for row in 0..4 {
+                let (index, there) = left.at(row, 4);
+                around.note(Next::Left(row), &all[index], 4 * there + 3, left.change);
+            }
+            for row in 1..4 {
+                let (index, there) = left.above(row);
+                around.note(Next::Corner(row), &all[index], 4 * there + 3, left.change);
+            }
+        }
+        let mut note = |next: Next, index: Option<usize>, block: usize| {
+            if let Some(index) = index {
+                let is_field = self.picture.macroblocks[index].is_field;
+                let change = Change::new(current.macroblock.is_field, is_field);
+                around.note(next, &all[index], block, change);
+            }
+        };
+        for column in 0..4 {
+            note(Next::Above(column), near.above, 12 + column);
+        }
+        note(Next::Corner(0), near.corner, 4 * near.corner_row + 3);
+        note(Next::Right, near.right, 12);
+        around
+    }
+
+    /// The pictures that a macroblock can refer to. Those with the rows of a field refer to fields.
+    pub(super) fn lists(&self, current: &Current) -> &'a Lists<S> {
+        let references = self.references;
+        let field = current.field.filter(|_| current.macroblock.is_field);
+        field
+            .and_then(|field| references.fields.get(field))
+            .unwrap_or(references)
     }
 
     /// How much the vectors on the left and above differ from those that were expected.
@@ -411,19 +450,32 @@ impl<S: Pixel> Reader<'_, S> {
         let mut changes = Changes::default();
         let all = &self.picture.macroblocks;
         if let Some(left) = current.near.left {
-            for (row, change) in changes[1..].iter_mut().zip(all[left].changes[list][0]) {
-                row[0] = change;
+            for (row, changes) in changes[1..].iter_mut().enumerate() {
+                let (left, row) = left.at(row, 4);
+                changes[0] = all[left].changes[list][0][row];
             }
         }
         if let Some(above) = current.near.above {
             changes[0][1..].copy_from_slice(&all[above].changes[list][1]);
+        }
+        if self.picture.has_pairs {
+            let is_field = current.macroblock.is_field;
+            let of = |other: usize| Change::new(is_field, all[other].is_field);
+            let left = current.near.left.map(|left| left.change);
+            let above = current.near.above.map(of);
+            for row in &mut changes[1..] {
+                left.unwrap_or(Change::None).apply_to_size(&mut row[0]);
+            }
+            for change in &mut changes[0][1..] {
+                above.unwrap_or(Change::None).apply_to_size(change);
+            }
         }
         changes
     }
 
     /// Notes that a block of the macroblock comes from the picture with this index in a list.
     fn set(&mut self, current: &Current, list: usize, block: Block, index: u8, vector: Vector) {
-        let Some(reference) = self.references.all[list].get(usize::from(index)) else {
+        let Some(reference) = self.lists(current).all[list].get(usize::from(index)) else {
             return;
         };
         let motion = &mut self.picture.motion[list][current.index];
@@ -459,13 +511,18 @@ impl<S: Pixel> Reader<'_, S> {
 
     /// Takes a block of the macroblock from the one or two places that are noted for it.
     fn compensate(&mut self, current: &Current, block: Block) {
-        let references = self.references;
+        let references = self.lists(current);
         let from = [0, 1].map(|list| {
             let motion: &Motion = self.picture.motion[list].get(current.index)?;
             let index = usize::try_from(motion.indices[block.quarter()]).ok()?;
             Some(Spot {
                 reference: references.all[list].get(index)?,
-                index,
+                // Both fields of a frame have its weight.
+                weight: if current.macroblock.is_field {
+                    index / 2
+                } else {
+                    index
+                },
                 vector: motion.vectors[4 * block.y + block.x],
             })
         });
@@ -491,9 +548,9 @@ impl<S: Pixel> Reader<'_, S> {
             match from {
                 [Some(first), Some(second)] => {
                     let mut other = [[zero; 16]; 16];
-                    self.take(&mut taken, first, plane, at, size);
-                    self.take(&mut other, second, plane, at, size);
-                    let mixing = self.mixing([first, second], plane, bits);
+                    self.take(&mut taken, first, plane, at, size, current.field);
+                    self.take(&mut other, second, plane, at, size, current.field);
+                    let mixing = self.mixing([first, second], plane, bits, references.order);
                     mixing.apply(&mut taken, &other, size, most);
                 }
                 [first, second] => {
@@ -501,13 +558,13 @@ impl<S: Pixel> Reader<'_, S> {
                     let Some(from) = first.or(second) else {
                         return;
                     };
-                    self.take(&mut taken, from, plane, at, size);
+                    self.take(&mut taken, from, plane, at, size, current.field);
                     if let Some(weighting) = self.weighting(from, list, plane, bits) {
                         weighting.apply(&mut taken, size, most);
                     }
                 }
             }
-            let canvas = self.picture.canvas(self.plane + plane);
+            let canvas = self.picture.canvas(self.plane + plane, current.field);
             let rows = canvas.samples[at[1] * canvas.stride + at[0]..].chunks_mut(canvas.stride);
             for (row, taken) in rows.zip(&taken).take(size[1]) {
                 row[..size[0]].copy_from_slice(&taken[..size[0]]);
@@ -516,6 +573,7 @@ impl<S: Pixel> Reader<'_, S> {
     }
 
     /// Takes a block of a plane from another picture. It starts in this column and row, and has this size.
+    /// `field` is the one it belongs to, if not to a whole frame.
     fn take(
         &self,
         taken: &mut Taken<S>,
@@ -523,6 +581,7 @@ impl<S: Pixel> Reader<'_, S> {
         plane: usize,
         at: [usize; 2],
         size: [usize; 2],
+        field: Option<usize>,
     ) {
         let is_small = plane >= self.alike;
         let there = from.reference.frame.stored(self.plane + plane);
@@ -532,9 +591,7 @@ impl<S: Pixel> Reader<'_, S> {
         // The vector counts quarters of a sample of luma. Those are eighths where there are half as many samples.
         let steps = [16 / width, 16 / height].map(|step| if step == 2 { 3_u32 } else { 2 });
         let [x, mut y] = [from.vector.x, from.vector.y].map(i32::from);
-        if let (true, 8, Some(own), Some(other)) =
-            (is_small, height, self.picture.field, from.reference.field)
-        {
+        if let (true, 8, Some(own), Some(other)) = (is_small, height, field, from.reference.field) {
             // In 4:2:0, the two fields don't have their rows of color where those of luma are (table 8-10).
             y += match (other, own) {
                 (0, 1) => 2,
@@ -567,7 +624,7 @@ impl<S: Pixel> Reader<'_, S> {
         plane: usize,
         bits: u8,
     ) -> Option<Weighting> {
-        let weight = self.slice.lists[list].weights.get(from.index)?;
+        let weight = self.slice.lists[list].weights.get(from.weight)?;
         let weighting = Weighting {
             factor: weight.factors[plane].into(),
             offset: i32::from(weight.offsets[plane]).shl(bits - 8),
@@ -576,13 +633,14 @@ impl<S: Pixel> Reader<'_, S> {
         weighting.is_some().then_some(weighting)
     }
 
-    /// How the two places that a plane of a block comes from become one.
-    fn mixing(&self, from: [Spot<'_, S>; 2], plane: usize, bits: u8) -> Mixing {
+    /// How the two places that a plane of a block comes from become one. `order` is where this picture, or this field of it,
+    /// is among those that are shown.
+    fn mixing(&self, from: [Spot<'_, S>; 2], plane: usize, bits: u8, order: i32) -> Mixing {
         match self.slice.picture.mix {
             Mix::Even => Mixing::EVEN,
             Mix::Stored => {
                 let weights =
-                    [0, 1].map(|list| self.slice.lists[list].weights.get(from[list].index));
+                    [0, 1].map(|list| self.slice.lists[list].weights.get(from[list].weight));
                 let [Some(first), Some(second)] = weights else {
                     return Mixing::EVEN;
                 };
@@ -597,7 +655,7 @@ impl<S: Pixel> Reader<'_, S> {
                 let [first, second] = from.map(|from| from.reference);
                 let is_long_term = first.is_long_term || second.is_long_term;
                 // The closer one of them is, the more it counts.
-                let part = part(self.references.order, first.order, second.order)
+                let part = part(order, first.order, second.order)
                     .map(|part| part.shr(2_u32))
                     .filter(|part| !is_long_term && (-64..=128).contains(part));
                 let second = part.unwrap_or(32);
@@ -618,7 +676,7 @@ impl<S: Pixel> Reader<'_, S> {
             if coded == 0 {
                 continue;
             }
-            let mut canvas = self.picture.canvas(self.plane + plane);
+            let mut canvas = self.picture.canvas(self.plane + plane, current.field);
             let start = current.at(canvas.stride, (16, 16));
             let frequencies = &mut self.frequencies[256 * plane..][..256];
             if current.macroblock.has_eight {
@@ -643,7 +701,7 @@ impl<S: Pixel> Reader<'_, S> {
                 continue;
             }
             let (width, height) = self.picture.block(plane);
-            let mut canvas = self.picture.canvas(plane);
+            let mut canvas = self.picture.canvas(plane, current.field);
             let at = current.at(canvas.stride, (width, height));
             let blocks = self.frequencies[256 * plane..].as_chunks_mut::<16>().0;
             let places = &COLOR_PLACES[..height / 2];

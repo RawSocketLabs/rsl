@@ -5,6 +5,7 @@ mod decoder;
 mod fields;
 mod hostile;
 mod kept;
+mod pairs;
 mod put;
 mod sets;
 mod slice;

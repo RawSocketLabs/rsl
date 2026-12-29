@@ -1,6 +1,6 @@
 //! Pictures.
 
-use media_h264::{Decoder, Error, Feature, Sets, Shown, Unit};
+use media_h264::{Decoder, Error, Sets, Shown, Unit};
 use media_picture::{Layout, Picture};
 
 use crate::put::Put;
@@ -36,9 +36,6 @@ struct Stream {
     /// `entropy_coding_mode_flag`
     has_cabac: bool,
 
-    /// `frame_mbs_only_flag`
-    has_frames_only: bool,
-
     /// `redundant_pic_cnt_present_flag`
     has_redundant: bool,
 }
@@ -54,7 +51,6 @@ const GRAY: Stream = Stream {
     size: [2, 1],
     hidden: [0; 4],
     has_cabac: false,
-    has_frames_only: true,
     has_redundant: false,
 };
 
@@ -78,8 +74,7 @@ impl Stream {
         // Numbers of frames have 4 bits, pictures come in the order in which they are shown, and need one other.
         let put = put.ue([0, 2, 1]).bits("0");
         let put = put.ue(self.size.map(|size| size - 1));
-        let put = put.bits(if self.has_frames_only { "1 1" } else { "0 1 1" });
-        put.bits("1").ue(self.hidden).bits("0").unit()
+        put.bits("1 1 1").ue(self.hidden).bits("0").unit()
     }
 
     fn picture_set(&self) -> Vec<u8> {
@@ -397,22 +392,6 @@ fn redundant_slices_change_nothing() {
     }
     let shown = decoder.next_picture().unwrap();
     assert_eq!((first_row(&shown), shown.is_damaged), (vec![1, 4], false));
-}
-
-#[test]
-fn what_can_not_be_decoded_yet_is_refused() {
-    let has_fields = Stream {
-        has_frames_only: false,
-        ..GRAY
-    };
-    // A frame in which each pair of macroblocks may be stored as fields.
-    let frame = Put::new(0x65).ue([0, 7, 0]).bits("0000 0").ue([0]);
-    let frame = frame.bits("00").se([0]).ue([1]);
-    let mut decoder = has_fields.decoder(NO_LIMIT);
-    let error = push(&mut decoder, &frame.bits("1111 1111").unit());
-    assert_eq!(error, Err(Error::Unsupported(Feature::Fields)));
-    decoder.finish();
-    assert!(decoder.next_picture().is_none());
 }
 
 #[test]
