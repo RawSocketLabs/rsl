@@ -59,6 +59,10 @@ name = "branches"
 required-features = ["loader"]
 
 [[example]]
+name = "precise"
+required-features = ["loader"]
+
+[[example]]
 name = "sign"
 required-features = ["loader"]
 

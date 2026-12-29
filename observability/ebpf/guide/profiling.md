@@ -175,6 +175,11 @@ other samples instead. Each kind of counter defines these two words for itself.
 The files in `/sys/bus/event_source/devices/<PMU>/format` list the choices, this
 one as `swfilt` of `ibs_op`.
 
+The [`precise` example](../examples/precise/main.rs) compares the modes on a loop
+of its own. On a Zen 4, most plain samples name the one instruction behind the
+division, and the precise ones spread over the loop. That processor has no
+`Skid::Zero`. [Run it on a real machine](#run-an-example-on-a-real-machine).
+
 ## Look at the branches before a sample
 
 Many processors keep the last 8 to 64 branches that they took. These records
@@ -213,7 +218,14 @@ While such an event is active on a CPU, other programs there can take the
 record with `producer::branch_snapshot`. A probe can thus see what led to its
 function. The event above follows one thread, so use the snapshot only in that
 thread. Elsewhere it returns old records and no error. Linux offers this on
-processors of Intel and on newer ones of AMD.
+processors of Intel and on newer ones of AMD. The latter also return places
+without a branch, whose `from` is zero.
+
+Choose the probed instruction with care on AMD processors. Linux replaces it and
+then runs the original one alone, in a single step. On a Zen 4, that step ends
+the recording for the snapshots **and** for the samples of the event, without an
+error. It does not happen where Linux can emulate the instruction, for example
+`nop` or `push`. Static markers (USDT) are such a `nop`.
 
 The [`branches` example](../examples/branches/main.rs) does both for a loop of
 its own and prints the most frequent branches:
@@ -225,6 +237,34 @@ uv run --no-project python observability/ebpf/guest.py --branches
 Virtual machines rarely pass these records on. Linux then refuses to attach,
 and the example says so. An emulated POWER10 has them. Choose it with
 `--machine powerpc64le`.
+
+## Run an example on a real machine
+
+Branch records and precise samples need a real processor. The two examples follow
+only their own thread, and everything unloads when they exit. Build them with
+their objects:
+
+```sh
+cd observability/ebpf
+cargo build --release --features loader,build \
+  --example branches --example precise --example compile
+../../target/release/examples/compile examples/latency/kernel branches \
+  nightly-2026-06-17 little /tmp/rsl-objects
+../../target/release/examples/compile examples/latency/kernel profile \
+  nightly-2026-06-17 little /tmp/rsl-objects
+```
+
+Then start each one as yourself with the two rights that it needs:
+
+```sh
+rights=-all,+bpf,+perfmon
+sudo setpriv --reuid="$(id -u)" --regid="$(id -g)" --init-groups \
+  --inh-caps="$rights" --ambient-caps="$rights" --bounding-set="$rights" \
+  ../../target/release/examples/branches /tmp/rsl-objects/branches
+```
+
+A probe of a single function would also need `CAP_SYS_ADMIN`. The example uses
+`#[uprobe_multi]` and `Hook::UProbes`, which do not, even for one function.
 
 ## Declare a map and preserve failures
 

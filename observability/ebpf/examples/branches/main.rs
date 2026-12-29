@@ -1,7 +1,8 @@
 //! Show which branches a busy loop of this process takes, as the processor
 //! recorded them.
 //! Run it with the companion Rust object. Few virtual machines have such a
-//! record, and the example then says so.
+//! record, and the example then says so. On a real machine it needs only
+//! `CAP_BPF` and `CAP_PERFMON`.
 
 mod history;
 
@@ -26,22 +27,48 @@ extern "C" fn branches_hot(mut value: u64) -> u64 {
     for _ in 0..1000 {
         value = std::hint::black_box(value.rotate_left(9).wrapping_mul(17));
     }
-    branches_mark(value)
+    branches_mark();
+    value
 }
 
-/// Called after each round of the loop, so that a program can look back. Only
-/// this thread calls it, and the sampling follows this thread.
+// Called after each round of the loop, so that a program can look back. Only
+// this thread calls it, and the sampling follows this thread. It starts with an
+// instruction that Linux can emulate. Others need a single step under a probe,
+// and a Zen 4 of AMD records no branches after one.
+#[cfg(target_arch = "x86_64")]
+std::arch::global_asm!(
+    ".pushsection .text.branches_mark,\"ax\",@progbits",
+    ".global branches_mark",
+    ".type branches_mark,@function",
+    "branches_mark:",
+    "nop",
+    "ret",
+    ".size branches_mark, .-branches_mark",
+    ".popsection",
+);
+
+#[cfg(target_arch = "x86_64")]
+unsafe extern "C" {
+    /// The function above.
+    safe fn branches_mark();
+}
+
+/// The same for other processors, without a chosen first instruction.
+#[cfg(not(target_arch = "x86_64"))]
 #[unsafe(no_mangle)]
 #[inline(never)]
-extern "C" fn branches_mark(value: u64) -> u64 {
-    std::hint::black_box(value)
+extern "C" fn branches_mark() {
+    std::hint::black_box(());
 }
 
 /// Recorded branches of one source, by the functions they connect.
 #[derive(Default)]
 struct Summary {
-    /// Events with at least one branch.
+    /// All events.
     events: usize,
+
+    /// Events with at least one branch.
+    recorded: usize,
 
     /// Number of branches from one function to another.
     routes: BTreeMap<(String, String), usize>,
@@ -53,13 +80,17 @@ struct Summary {
 impl Summary {
     /// Count the branches of one event.
     fn add(&mut self, event: &History, symbols: &Symbols<'_, '_>) {
+        self.events += 1;
         let Ok(count) = usize::try_from(event.count) else {
             self.error = Some(event.count);
             return;
         };
-        self.events += usize::from(count > 0);
-        let known = |branch: &&Branch| branch.from != 0 || branch.to != 0;
-        for branch in event.branches.iter().take(count).filter(known) {
+
+        // Places without a source are empty.
+        let known = |branch: &&Branch| branch.from != 0;
+        let mut branches = event.branches.iter().take(count).filter(known).peekable();
+        self.recorded += usize::from(branches.peek().is_some());
+        for branch in branches {
             let route = (name(symbols, branch.from), name(symbols, branch.to));
             *self.routes.entry(route).or_default() += 1;
         }
@@ -67,7 +98,11 @@ impl Summary {
 
     /// Print the most frequent branches.
     fn print(&self, out: &mut impl Write, title: &str) -> io::Result<()> {
-        writeln!(out, "{title}: {} events with branches", self.events)?;
+        writeln!(
+            out,
+            "{title}: {} of {} events with branches",
+            self.recorded, self.events
+        )?;
         if let Some(error) = self.error {
             writeln!(
                 out,
@@ -126,7 +161,10 @@ fn main() -> Result<(), Box<dyn Error>> {
         }
         Err(error) => return Err(error.into()),
     };
-    let _calls = Hook::UProbe(&mark).install(&mut app, "call")?;
+
+    // A link for many functions needs no `CAP_SYS_ADMIN`, unlike one for a
+    // single function.
+    let _calls = Hook::UProbes(&[mark]).install(&mut app, "call")?;
 
     let (mut at_samples, mut at_calls) = (Summary::default(), Summary::default());
     let start = Instant::now();

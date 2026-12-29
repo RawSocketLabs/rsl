@@ -9,7 +9,7 @@ mod history;
 
 use history::History;
 use rsl_ebpf::producer::context::{Context, PerfEvent, UProbe};
-use rsl_ebpf::producer::{Ring, branch_snapshot, map, perf_event, uprobe};
+use rsl_ebpf::producer::{Ring, branch_snapshot, map, perf_event, uprobe_multi};
 
 rsl_ebpf::object!(license: "GPL");
 
@@ -30,7 +30,7 @@ fn sample(ctx: Context<PerfEvent>) {
     }
 }
 
-#[uprobe]
+#[uprobe_multi]
 fn call(_ctx: Context<UProbe>) {
     if let Some(mut event) = CALLS.reserve() {
         event.count = match branch_snapshot(&mut event.branches) {

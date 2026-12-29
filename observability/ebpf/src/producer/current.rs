@@ -30,7 +30,10 @@ pub unsafe fn attach_cookie(context: *const u8) -> u64 {
 /// follows a thread is active only while that thread runs. **Without one,
 /// this succeeds all the same and returns old records**, perhaps of another
 /// process. The last places can also be empty or old if the processor
-/// recorded fewer branches than it can hold.
+/// recorded fewer branches than it can hold. Skip those whose `from` is zero.
+///
+/// A probe that makes Linux single-step an instruction of an application stops
+/// the recording on AMD processors. The profiling guide shows how to avoid it.
 ///
 /// Call this first, because the program's own branches push out older ones.
 ///
