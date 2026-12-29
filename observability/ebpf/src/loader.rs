@@ -47,6 +47,7 @@ mod sender;
 mod signing;
 mod stacks;
 mod token;
+pub use crate::producer::maps::Event;
 pub use arena::Arena;
 pub use events::{EventError, Events};
 pub use maps::{
@@ -65,11 +66,14 @@ pub use signing::{Keyring, Signature};
 pub use stacks::StackTraces;
 pub use token::{Permissions, Token};
 
+use crate::uapi::MapType;
+
 /// `BPF_MAP_TYPE_PERF_EVENT_ARRAY`.
-const PERF_EVENT_ARRAY: u32 = 4;
+const PERF_EVENT_ARRAY: u32 = MapType::PerfEventArray.number();
 
 /// A failed object instantiation. Verification happens later, per program.
 #[derive(Debug, thiserror::Error)]
+#[non_exhaustive]
 pub enum Error {
     /// Cannot verify a program without the object's license.
     #[error("missing ELF license")]
@@ -100,7 +104,7 @@ pub enum Error {
 
     /// Generated bindings could not take a map from the loaded object.
     #[error(transparent)]
-    Take(#[from] TakeError<'static>),
+    Take(#[from] TakeError),
 }
 
 /// Object resources retained for every deferred verification. Keeping
@@ -160,15 +164,19 @@ impl Object {
     /// # Errors
     ///
     /// Reports absent maps and the first incompatible property.
-    pub fn check_map<'a>(&self, name: &'a str, declaration: Layout) -> Result<(), TakeError<'a>> {
-        let map = self.map(name).ok_or(TakeError::Missing(name))?;
+    pub fn check_map(&self, name: &str, declaration: Layout) -> Result<(), TakeError> {
+        let map = self
+            .map(name)
+            .ok_or_else(|| TakeError::Missing(name.into()))?;
         let anywhere = |layout: Layout| Layout {
             flags: layout.flags & !NUMA_NODE,
             ..layout
         };
         anywhere(declaration)
             .check(anywhere(map.spec().layout), Capacity::Existing)
-            .map_err(|e| TakeError::Invalid(name, io::Error::new(io::ErrorKind::InvalidData, e)))
+            .map_err(|e| {
+                TakeError::Invalid(name.into(), io::Error::new(io::ErrorKind::InvalidData, e))
+            })
     }
 
     /// Remove a public map handle. Deferred program verification retains
@@ -184,10 +192,13 @@ impl Object {
     ///
     /// Reports a name that does not declare a map of maps, and any error of
     /// the kernel.
-    pub fn inner_map<'a>(&self, name: &'a str) -> Result<MapData, TakeError<'a>> {
-        let inner = self.inner.get(name).ok_or(TakeError::Missing(name))?;
+    pub fn inner_map(&self, name: &str) -> Result<MapData, TakeError> {
+        let inner = self
+            .inner
+            .get(name)
+            .ok_or_else(|| TakeError::Missing(name.into()))?;
         inner_map(inner, self.types(), self.token())
-            .map_err(|error| TakeError::Invalid(name, error.into()))
+            .map_err(|error| TakeError::Invalid(name.into(), error.into()))
     }
 
     /// Borrow a program by ELF symbol.
@@ -243,14 +254,14 @@ impl Object {
 
 /// Taking a typed map distinguishes an absent declaration from a bad map.
 #[derive(Debug, thiserror::Error)]
-pub enum TakeError<'a> {
+pub enum TakeError {
     /// No such map remains in this object.
     #[error("missing eBPF map {0}")]
-    Missing(&'a str),
+    Missing(String),
 
     /// The map could not be converted to the requested type.
     #[error("opening eBPF map {0}: {1}")]
-    Invalid(&'a str, #[source] io::Error),
+    Invalid(String, #[source] io::Error),
 }
 
 /// Take a map once. A failed type conversion leaves the map available.
@@ -258,12 +269,14 @@ pub enum TakeError<'a> {
 /// # Errors
 ///
 /// Returns the name and reason for a failed lookup or conversion.
-pub fn take<'a, M: TryFrom<MapData, Error = io::Error>>(
+pub fn take<M: TryFrom<MapData, Error = io::Error>>(
     object: &mut Object,
-    name: &'a str,
-) -> Result<M, TakeError<'a>> {
-    let map = object.map(name).ok_or(TakeError::Missing(name))?;
-    let typed = M::try_from(map.clone()).map_err(|e| TakeError::Invalid(name, e))?;
+    name: &str,
+) -> Result<M, TakeError> {
+    let map = object
+        .map(name)
+        .ok_or_else(|| TakeError::Missing(name.into()))?;
+    let typed = M::try_from(map.clone()).map_err(|e| TakeError::Invalid(name.into(), e))?;
     object.maps.remove(name);
     Ok(typed)
 }

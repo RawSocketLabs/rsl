@@ -143,6 +143,7 @@ pub enum Capacity {
 
 /// The first incompatible property, in validation order.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[non_exhaustive]
 pub enum Mismatch {
     /// A different kernel map name, compared as bytes.
     Name,

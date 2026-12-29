@@ -5,9 +5,8 @@ use std::marker::PhantomData;
 use std::os::fd::{AsFd, BorrowedFd};
 use std::time::{Duration, Instant};
 
-use super::{Object, TakeError, UserRingMap};
+use super::{Event, Object, TakeError, UserRingMap};
 use crate::Plain;
-use crate::producer::maps::Event;
 use crate::ring::{Fault, Room, Wakeup, Writer, wait};
 
 /// The only writer of a `UserRing`, whose records a program takes out.
@@ -163,24 +162,25 @@ impl Object {
     /// Reports an absent map, another map kind or a failed mapping. Rejects a
     /// ring loaded with a pin path, since other processes can write to it. Use
     /// [`UserRingMap::writer`] there. A rejected map stays in the object.
-    pub fn sender<'a, T: Event + ?Sized>(
-        &mut self,
-        name: &'a str,
-    ) -> Result<Sender<T>, TakeError<'a>> {
-        let map = self.map(name).ok_or(TakeError::Missing(name))?;
+    pub fn sender<T: Event + ?Sized>(&mut self, name: &str) -> Result<Sender<T>, TakeError> {
+        let map = self
+            .map(name)
+            .ok_or_else(|| TakeError::Missing(name.into()))?;
         if self.pinned.contains(name) {
             let reason = "a pinned ring can have other writers";
             let error = io::Error::new(io::ErrorKind::InvalidInput, reason);
-            return Err(TakeError::Invalid(name, error));
+            return Err(TakeError::Invalid(name.into(), error));
         }
-        let ring = UserRingMap::try_from(map.clone()).map_err(|e| TakeError::Invalid(name, e))?;
+        let ring =
+            UserRingMap::try_from(map.clone()).map_err(|e| TakeError::Invalid(name.into(), e))?;
 
         // SAFETY: This load created the ring and never gave it a path.
         // Removing it below leaves no second way to reach this function. Any
         // other writer comes from an unsafe call, whose caller has to exclude
         // this one.
-        let writer = unsafe { ring.writer() }.map_err(|e| TakeError::Invalid(name, e))?;
-        let wakeup = Wakeup::for_room(ring.as_fd()).map_err(|e| TakeError::Invalid(name, e))?;
+        let writer = unsafe { ring.writer() }.map_err(|e| TakeError::Invalid(name.into(), e))?;
+        let wakeup =
+            Wakeup::for_room(ring.as_fd()).map_err(|e| TakeError::Invalid(name.into(), e))?;
         self.maps.remove(name);
         Ok(Sender {
             ring,

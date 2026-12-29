@@ -6,13 +6,12 @@ use std::os::fd::{AsFd, BorrowedFd};
 use std::time::Duration;
 
 use super::events::sleep;
-
-use super::{EventError, MapData, Object, TakeError, take};
+use super::maps::mismatch;
+use super::{Event, EventError, MapData, Object, TakeError, take};
 use crate::Plain;
-use crate::maps::RING_OVERWRITE;
-use crate::producer::maps::Event;
+use crate::maps::{Mismatch, RING_OVERWRITE};
 use crate::ring::recent::Copier;
-use crate::sys::invalid;
+use crate::uapi::MapType;
 
 /// Reader of a ring made with `Ring::overwriting`, which keeps the newest
 /// records and never refuses one because the host is slow. Needs Linux 6.19.
@@ -80,8 +79,11 @@ impl<T: ?Sized> TryFrom<MapData> for Recent<T> {
 
     fn try_from(map: MapData) -> io::Result<Self> {
         let layout = map.spec().layout;
-        if layout.kind != 27 || layout.flags & RING_OVERWRITE == 0 {
-            return Err(invalid("expected a ring that programs overwrite"));
+        if layout.kind != MapType::RingBuf.number() {
+            return Err(mismatch(Mismatch::Kind));
+        }
+        if layout.flags & RING_OVERWRITE == 0 {
+            return Err(mismatch(Mismatch::Flags));
         }
 
         // SAFETY: Linux says that this is an overwriting ring of that size.
@@ -174,10 +176,7 @@ impl Object {
     ///
     /// Reports an absent map, another kind of map or ring, or a failed
     /// mapping. A rejected map stays in the object.
-    pub fn recent<'a, T: Event + ?Sized>(
-        &mut self,
-        name: &'a str,
-    ) -> Result<Recent<T>, TakeError<'a>> {
+    pub fn recent<T: Event + ?Sized>(&mut self, name: &str) -> Result<Recent<T>, TakeError> {
         take(self, name)
     }
 }

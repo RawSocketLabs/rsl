@@ -5,10 +5,12 @@ use std::marker::PhantomData;
 use std::num::NonZeroU32;
 use std::os::fd::{AsFd, AsRawFd};
 
-use super::{MapData, Update, impl_map, receive};
+use super::{MapData, Update, impl_map, mismatch, receive};
 use crate::Plain;
+use crate::maps::Mismatch;
 use crate::program::ProgramFd;
-use crate::sys::{self, invalid};
+use crate::sys;
+use crate::uapi::MapType;
 
 /// A map in which you store an open socket, cgroup or map under a key `K`.
 ///
@@ -31,14 +33,25 @@ impl<K: Plain> TryFrom<MapData> for Descriptors<K> {
     type Error = io::Error;
 
     fn try_from(map: MapData) -> io::Result<Self> {
+        const DESCRIPTOR_KINDS: [u32; 7] = [
+            MapType::CgroupArray.number(),
+            MapType::ArrayOfMaps.number(),
+            MapType::HashOfMaps.number(),
+            MapType::SockMap.number(),
+            MapType::XskMap.number(),
+            MapType::SockHash.number(),
+            MapType::ReusePortSockarray.number(),
+        ];
         let layout = map.0.layout;
         let width = size_of::<K>();
-        if !matches!(layout.kind, 8 | 12 | 13 | 15 | 17 | 18 | 20)
-            || !matches!(layout.value_size, 4 | 8)
-            || width == 0
-            || layout.key_size as usize != width
-        {
-            return Err(invalid("expected a map of descriptors with this key"));
+        if !DESCRIPTOR_KINDS.contains(&layout.kind) {
+            return Err(mismatch(Mismatch::Kind));
+        }
+        if width == 0 || layout.key_size as usize != width {
+            return Err(mismatch(Mismatch::KeySize));
+        }
+        if !matches!(layout.value_size, 4 | 8) {
+            return Err(mismatch(Mismatch::ValueSize));
         }
         Ok(Self(map, PhantomData))
     }
@@ -124,11 +137,16 @@ fn target(number: u32, program: Option<&ProgramFd>) -> [u8; 8] {
 /// Check the common layout of the two maps below.
 fn targets(map: &MapData, kinds: &[u32]) -> io::Result<()> {
     let layout = map.0.layout;
-    if kinds.contains(&layout.kind) && layout.key_size == 4 && layout.value_size == 8 {
-        Ok(())
-    } else {
-        Err(invalid("expected a map of targets with eight-byte values"))
+    if !kinds.contains(&layout.kind) {
+        return Err(mismatch(Mismatch::Kind));
     }
+    if layout.key_size != 4 {
+        return Err(mismatch(Mismatch::KeySize));
+    }
+    if layout.value_size != 8 {
+        return Err(mismatch(Mismatch::ValueSize));
+    }
+    Ok(())
 }
 
 macro_rules! targets {
@@ -172,7 +190,10 @@ impl TryFrom<MapData> for DeviceMap {
     type Error = io::Error;
 
     fn try_from(map: MapData) -> io::Result<Self> {
-        targets(&map, &[14, 25])?;
+        targets(
+            &map,
+            &[MapType::DevMap.number(), MapType::DevMapHash.number()],
+        )?;
         Ok(Self(map))
     }
 }
@@ -208,7 +229,7 @@ impl TryFrom<MapData> for CpuMap {
     type Error = io::Error;
 
     fn try_from(map: MapData) -> io::Result<Self> {
-        targets(&map, &[16])?;
+        targets(&map, &[MapType::CpuMap.number()])?;
         Ok(Self(map))
     }
 }
@@ -252,12 +273,21 @@ impl<V: Plain> TryFrom<MapData> for Storage<V> {
     type Error = io::Error;
 
     fn try_from(map: MapData) -> io::Result<Self> {
+        const STORAGE_KINDS: [u32; 4] = [
+            MapType::SkStorage.number(),
+            MapType::InodeStorage.number(),
+            MapType::TaskStorage.number(),
+            MapType::CgrpStorage.number(),
+        ];
         let layout = map.0.layout;
-        if !matches!(layout.kind, 24 | 28 | 29 | 32)
-            || layout.key_size != 4
-            || layout.value_size as usize != size_of::<V>()
-        {
-            return Err(invalid("expected a storage with matching value width"));
+        if !STORAGE_KINDS.contains(&layout.kind) {
+            return Err(mismatch(Mismatch::Kind));
+        }
+        if layout.key_size != 4 {
+            return Err(mismatch(Mismatch::KeySize));
+        }
+        if layout.value_size as usize != size_of::<V>() {
+            return Err(mismatch(Mismatch::ValueSize));
         }
         Ok(Self(map, PhantomData))
     }

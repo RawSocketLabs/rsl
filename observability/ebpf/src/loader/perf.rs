@@ -7,13 +7,15 @@ use std::ptr;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
-use super::maps::{cpus, impl_map};
+use super::maps::{cpus, impl_map, mismatch};
 use super::{EventError, MapData};
 use crate::Plain;
 use crate::mapping::{Mapping, page_size};
+use crate::maps::Mismatch;
 use crate::program::Counter;
 use crate::ring::{self, Fault};
 use crate::sys::{self, Event, invalid};
+use crate::uapi::MapType;
 
 /// Offsets in `struct perf_event_mmap_page`. The numbers there have 64 bits,
 /// but Linux computes with as many as a pointer has, and so does this module.
@@ -48,8 +50,14 @@ impl TryFrom<MapData> for PerfArray {
 
     fn try_from(map: MapData) -> io::Result<Self> {
         let layout = map.spec().layout;
-        if (layout.kind, layout.key_size, layout.value_size) != (4, 4, 4) {
-            return Err(invalid("expected perf event array"));
+        if layout.kind != MapType::PerfEventArray.number() {
+            return Err(mismatch(Mismatch::Kind));
+        }
+        if layout.key_size != 4 {
+            return Err(mismatch(Mismatch::KeySize));
+        }
+        if layout.value_size != 4 {
+            return Err(mismatch(Mismatch::ValueSize));
         }
         Ok(Self(map))
     }

@@ -115,12 +115,20 @@ For permission errors and missing events, check the running kernel's
 access policy and tracefs.
 
 For a 0.2 application, add a fallback arm to matches on `ProgramSection`,
-`Hook` and `ProgramError`. These enums are now non-exhaustive. Reject
-unrecognized entries in a closed object contract. These hooks changed.
+`Hook`, `ProgramError`, `maps::Mismatch`, `ring::Fault`, `image::Error` and
+`loader::Error`. These enums are now non-exhaustive. Reject unrecognized
+entries in a closed object contract. `inventory.programs[name]` now returns an
+`image::Entry`, whose `.section` gives the `ProgramSection`. `loader::TakeError`
+now owns its map name instead of borrowing it (`TakeError` rather than
+`TakeError<'a>`). These hooks changed.
 
 | Before | Now |
 |---|---|
 | `Hook::FEntry(name, &btf)`, `Hook::FExit(name, &btf)` | `Hook::Function(name, &btf)`. The section says which of the two it is. |
+| `Hook::KRetProbe(name)` | `Hook::KProbe(name)`. The section says whether it is an entry or return probe; `Hook::KProbe` on a `kretprobe` program now attaches the return probe instead of returning an error. |
+| `Hook::URetProbe(probe)` | `Hook::UProbe(probe)`. The section says whether it is an entry or return probe. |
+| `Hook::TcxIngress(index)`, `Hook::TcxEgress(index)` | `Hook::Tcx(index)`. The section says the direction. |
+| `Hook::CgroupIngress(group)`, `Hook::CgroupEgress(group)` | `Hook::Cgroup(group)`. The section says the direction. |
 
 The host's `HashMap` and `Array` now take types instead of widths.
 

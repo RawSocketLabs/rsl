@@ -2,6 +2,7 @@
 //! reference to memory another CPU may mutate. The ring or application
 //! protocol must establish when dereferencing an address is sound.
 
+#[cfg(feature = "loader")]
 use core::mem::ManuallyDrop;
 use core::ops::Range;
 use core::ptr::NonNull;

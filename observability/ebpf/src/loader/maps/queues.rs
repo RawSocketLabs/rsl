@@ -4,9 +4,11 @@ use std::io;
 use std::marker::PhantomData;
 use std::os::fd::AsFd;
 
-use super::{MapData, impl_map, receive};
+use super::{MapData, impl_map, mismatch, receive};
 use crate::Plain;
-use crate::sys::{self, invalid};
+use crate::maps::Mismatch;
+use crate::sys;
+use crate::uapi::MapType;
 
 /// Remove the oldest value if there is no room (`BPF_EXIST`).
 const REPLACE: u64 = 2;
@@ -14,14 +16,16 @@ const REPLACE: u64 = 2;
 /// Check a map without keys.
 fn keyless<T: Plain>(map: &MapData, kinds: &[u32]) -> io::Result<()> {
     let layout = map.0.layout;
-    let matches = kinds.contains(&layout.kind)
-        && layout.key_size == 0
-        && layout.value_size as usize == size_of::<T>();
-    if matches {
-        Ok(())
-    } else {
-        Err(invalid("unexpected map kind or value width"))
+    if !kinds.contains(&layout.kind) {
+        return Err(mismatch(Mismatch::Kind));
     }
+    if layout.key_size != 0 {
+        return Err(mismatch(Mismatch::KeySize));
+    }
+    if layout.value_size as usize != size_of::<T>() {
+        return Err(mismatch(Mismatch::ValueSize));
+    }
+    Ok(())
 }
 
 /// The kernel says `ENOENT` for an empty queue.
@@ -44,7 +48,7 @@ impl<T: Plain> TryFrom<MapData> for Queue<T> {
     type Error = io::Error;
 
     fn try_from(map: MapData) -> io::Result<Self> {
-        keyless::<T>(&map, &[22, 23])?;
+        keyless::<T>(&map, &[MapType::Queue.number(), MapType::Stack.number()])?;
         Ok(Self(map, PhantomData))
     }
 }
@@ -115,7 +119,7 @@ impl<T: Plain> TryFrom<MapData> for BloomFilter<T> {
     type Error = io::Error;
 
     fn try_from(map: MapData) -> io::Result<Self> {
-        keyless::<T>(&map, &[30])?;
+        keyless::<T>(&map, &[MapType::BloomFilter.number()])?;
         Ok(Self(map, PhantomData))
     }
 }

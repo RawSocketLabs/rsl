@@ -6,8 +6,7 @@ use std::marker::PhantomData;
 use std::os::fd::{AsFd, BorrowedFd};
 use std::time::Duration;
 
-use super::{Object, RingMap, TakeError};
-use crate::producer::maps::Event;
+use super::{Event, Object, RingMap, TakeError};
 use crate::ring::{self, Fault, Reader};
 use crate::{Plain, WrongSize};
 
@@ -165,23 +164,23 @@ impl Object {
     /// Reports an absent map, another map kind or a failed mapping. Rejects
     /// a ring loaded with a pin path, since other processes can read it.
     /// Use [`RingMap::reader`] there. A rejected map stays in the object.
-    pub fn events<'a, T: Event + ?Sized>(
-        &mut self,
-        name: &'a str,
-    ) -> Result<Events<T>, TakeError<'a>> {
-        let map = self.map(name).ok_or(TakeError::Missing(name))?;
+    pub fn events<T: Event + ?Sized>(&mut self, name: &str) -> Result<Events<T>, TakeError> {
+        let map = self
+            .map(name)
+            .ok_or_else(|| TakeError::Missing(name.into()))?;
         if self.pinned.contains(name) {
             let reason = "a pinned ring can have other readers";
             let error = io::Error::new(io::ErrorKind::InvalidInput, reason);
-            return Err(TakeError::Invalid(name, error));
+            return Err(TakeError::Invalid(name.into(), error));
         }
-        let ring = RingMap::try_from(map.clone()).map_err(|e| TakeError::Invalid(name, e))?;
+        let ring =
+            RingMap::try_from(map.clone()).map_err(|e| TakeError::Invalid(name.into(), e))?;
 
         // SAFETY: This load created the ring and never gave it a path.
         // Removing it below leaves no second way to reach this function.
         // Any other reader comes from an unsafe call, whose caller has to
         // exclude this one.
-        let reader = unsafe { ring.reader() }.map_err(|e| TakeError::Invalid(name, e))?;
+        let reader = unsafe { ring.reader() }.map_err(|e| TakeError::Invalid(name.into(), e))?;
         self.maps.remove(name);
         Ok(Events {
             ring,

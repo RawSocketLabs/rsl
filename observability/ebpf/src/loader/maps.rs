@@ -32,10 +32,21 @@ pub use queues::{BloomFilter, Queue};
 
 /// Kinds with a key of any width and one plain value for each key: hash
 /// maps, the prefix map and the deprecated storage of cgroups.
-const KEYED: [u32; 5] = [1, 9, 11, 19, 35];
+const KEYED: [u32; 5] = [
+    MapType::Hash.number(),
+    MapType::LruHash.number(),
+    MapType::LpmTrie.number(),
+    MapType::AttachedStorage.number(),
+    MapType::ResizableHash.number(),
+];
 
 /// `BPF_MAP_TYPE_TASK_STORAGE`, the only kind that follows addresses.
-pub(super) const TASK_STORAGE: u32 = 29;
+pub(super) const TASK_STORAGE: u32 = MapType::TaskStorage.number();
+
+/// Report an incompatible map layout while keeping `io::ErrorKind::InvalidInput`.
+pub(super) fn mismatch(kind: Mismatch) -> io::Error {
+    io::Error::new(io::ErrorKind::InvalidInput, kind)
+}
 
 /// Immutable properties of one live map descriptor.
 #[derive(Debug)]
@@ -120,13 +131,14 @@ impl AsFd for MapData {
 pub use crate::maps::Update;
 
 fn widths(layout: Layout, key: usize, value: usize) -> io::Result<()> {
-    if (layout.kind != 2 && !KEYED.contains(&layout.kind))
-        || layout.key_size as usize != key
-        || layout.value_size as usize != value
-    {
-        return Err(invalid(
-            "expected hash or array with matching key and value widths",
-        ));
+    if layout.kind != MapType::Array.number() && !KEYED.contains(&layout.kind) {
+        return Err(mismatch(Mismatch::Kind));
+    }
+    if layout.key_size as usize != key {
+        return Err(mismatch(Mismatch::KeySize));
+    }
+    if layout.value_size as usize != value {
+        return Err(mismatch(Mismatch::ValueSize));
     }
     Ok(())
 }
@@ -255,8 +267,11 @@ impl MapData {
     }
 
     fn hash_key(&self, key: &[u8]) -> io::Result<()> {
-        if !KEYED.contains(&self.0.layout.kind) || key.len() != self.0.layout.key_size as usize {
-            return Err(invalid("expected hash with matching key width"));
+        if !KEYED.contains(&self.0.layout.kind) {
+            return Err(mismatch(Mismatch::Kind));
+        }
+        if key.len() != self.0.layout.key_size as usize {
+            return Err(mismatch(Mismatch::KeySize));
         }
         Ok(())
     }
@@ -388,8 +403,14 @@ impl MapData {
 
     fn array(&self, kind: u32, width: usize) -> io::Result<()> {
         let layout = self.0.layout;
-        if layout.kind != kind || layout.key_size != 4 || layout.value_size as usize != width {
-            return Err(invalid("unexpected array type or width"));
+        if layout.kind != kind {
+            return Err(mismatch(Mismatch::Kind));
+        }
+        if layout.key_size != 4 {
+            return Err(mismatch(Mismatch::KeySize));
+        }
+        if layout.value_size as usize != width {
+            return Err(mismatch(Mismatch::ValueSize));
         }
         Ok(())
     }
@@ -483,8 +504,14 @@ impl<K: Plain, V: Plain> TryFrom<MapData> for HashMap<K, V> {
 
     fn try_from(map: MapData) -> io::Result<Self> {
         let layout = map.spec().layout;
-        if !KEYED.contains(&layout.kind) || size_of::<K>() == 0 || size_of::<V>() == 0 {
-            return Err(invalid("expected a hash or prefix map"));
+        if !KEYED.contains(&layout.kind) {
+            return Err(mismatch(Mismatch::Kind));
+        }
+        if size_of::<K>() == 0 {
+            return Err(mismatch(Mismatch::KeySize));
+        }
+        if size_of::<V>() == 0 {
+            return Err(mismatch(Mismatch::ValueSize));
         }
         widths(layout, size_of::<K>(), size_of::<V>())?;
         Ok(Self(map, PhantomData))
@@ -696,7 +723,7 @@ impl<V: Plain> TryFrom<MapData> for Array<V> {
     type Error = io::Error;
 
     fn try_from(map: MapData) -> io::Result<Self> {
-        map.array(2, size_of::<V>())?;
+        map.array(MapType::Array.number(), size_of::<V>())?;
         Ok(Self(map, PhantomData))
     }
 }
@@ -814,7 +841,7 @@ impl TryFrom<MapData> for ProgramTable {
     type Error = io::Error;
 
     fn try_from(map: MapData) -> io::Result<Self> {
-        map.array(3, 4)?;
+        map.array(MapType::ProgArray.number(), 4)?;
         Ok(Self(map))
     }
 }
@@ -971,7 +998,7 @@ impl TryFrom<MapData> for PerCpuCounters {
     type Error = io::Error;
 
     fn try_from(map: MapData) -> io::Result<Self> {
-        map.array(6, 8)?;
+        map.array(MapType::PerCpuArray.number(), 8)?;
         let cpus = cpus()?;
         let packed = if let Some(slots) = slot_bound(sys::affinity) {
             if cpus.last().is_some_and(|&cpu| cpu as usize >= slots) {
@@ -1111,13 +1138,17 @@ pub fn counter(array: &PerCpuCounters, index: u32) -> io::Result<u64> {
 ///
 /// Returns an error for a non-ring or an overwrite ring.
 pub fn check_ring(layout: Layout) -> io::Result<()> {
-    if layout.kind == 27 && layout.flags & RING_OVERWRITE != 0 {
-        return Err(invalid(
-            "programs overwrite this ring, read it with Object::recent",
-        ));
+    if layout.kind != MapType::RingBuf.number() {
+        return Err(mismatch(Mismatch::Kind));
     }
-    if layout.kind != 27 || layout.key_size != 0 || layout.value_size != 0 {
-        return Err(invalid("expected non-overwriting BPF ring"));
+    if layout.flags & RING_OVERWRITE != 0 {
+        return Err(mismatch(Mismatch::Flags));
+    }
+    if layout.key_size != 0 {
+        return Err(mismatch(Mismatch::KeySize));
+    }
+    if layout.value_size != 0 {
+        return Err(mismatch(Mismatch::ValueSize));
     }
     Ok(())
 }
@@ -1190,8 +1221,14 @@ impl TryFrom<MapData> for UserRingMap {
 
     fn try_from(map: MapData) -> io::Result<Self> {
         let layout = map.0.layout;
-        if layout.kind != 31 || layout.key_size != 0 || layout.value_size != 0 {
-            return Err(invalid("expected a user ring"));
+        if layout.kind != MapType::UserRingBuf.number() {
+            return Err(mismatch(Mismatch::Kind));
+        }
+        if layout.key_size != 0 {
+            return Err(mismatch(Mismatch::KeySize));
+        }
+        if layout.value_size != 0 {
+            return Err(mismatch(Mismatch::ValueSize));
         }
         Ok(Self(map))
     }
