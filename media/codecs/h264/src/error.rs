@@ -35,6 +35,9 @@ pub enum Error {
     /// A slice needs the picture parameter set with this number, and there was none so far.
     NoPicture(u8),
 
+    /// A slice depends on other pictures, and there is none, as when a stream starts in the middle.
+    NoReference,
+
     /// The standard has it, but this crate can't read it.
     Unsupported(Feature),
 
@@ -61,8 +64,8 @@ pub enum Feature {
     /// Slices that are split over up to three units.
     Partitions,
 
-    /// Slices of type P or B, which depend on other pictures. Only decoding needs it.
-    References,
+    /// Slices of type B, whose blocks can depend on two pictures at once. Only decoding needs it.
+    Bidirectional,
 
     /// Pictures that are one field of a frame, or have macroblocks that may be. Only decoding needs it.
     Fields,
@@ -82,6 +85,7 @@ impl fmt::Display for Error {
             }
             Self::NoSequence(id) => write!(f, "sequence parameter set {id} is missing"),
             Self::NoPicture(id) => write!(f, "picture parameter set {id} is missing"),
+            Self::NoReference => f.write_str("the pictures that a slice depends on are missing"),
             Self::Unsupported(feature) => write!(f, "{feature} are not supported"),
             Self::OverLimit(most) => write!(f, "pictures would take more than {most} bytes"),
             Self::Memory => f.write_str("not enough memory for a picture"),
@@ -95,7 +99,7 @@ impl fmt::Display for Feature {
             Self::SliceGroups => "pictures with several slice groups",
             Self::Switching => "slices of type SP or SI",
             Self::Partitions => "slices in data partitions",
-            Self::References => "slices that depend on other pictures",
+            Self::Bidirectional => "slices of type B",
             Self::Fields => "interlaced pictures",
         })
     }

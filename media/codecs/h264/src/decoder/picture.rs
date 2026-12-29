@@ -5,6 +5,7 @@ use alloc::vec::Vec;
 use media_picture::{Frame, Layout, Picture};
 
 use crate::decoder::canvas::{Canvas, Pixel};
+use crate::decoder::motion::Motion;
 use crate::{Deblocking, Error, SequenceSet, Slice};
 
 /// A picture while it is decoded.
@@ -14,6 +15,10 @@ pub(crate) struct Building<S> {
     /// What is known about each macroblock, one row after the other. If the planes are stored separately, there are as
     /// many for each of them, one plane after the other.
     pub(crate) macroblocks: Vec<Macroblock>,
+
+    /// Where the blocks of each macroblock come from, in the same order. Empty as long as no slice depends on other
+    /// pictures.
+    pub(crate) motion: Vec<Motion>,
 
     /// The slices that it has so far.
     pub(crate) slices: Vec<Settings>,
@@ -26,6 +31,9 @@ pub(crate) struct Building<S> {
 
     /// How many of `macroblocks` are still to come.
     pub(crate) left: usize,
+
+    /// Whether anything in it comes from a picture that is damaged.
+    pub(crate) is_damaged: bool,
 }
 
 /// What the macroblocks after it, and the smoothing of its edges, need to know about a macroblock.
@@ -59,6 +67,14 @@ pub(crate) struct Macroblock {
 
     /// Whether color is predicted in another way than as the mean of what is around it.
     pub(crate) has_color_mode: bool,
+
+    /// Which blocks of 4x4 of luma have any levels, or are in a block of 8x8 that has: one bit for each, one row after
+    /// the other. Only known if it depends on other pictures.
+    pub(crate) coded: u16,
+
+    /// How much the vectors of the four blocks on the right and of the four at the bottom differ from those that were
+    /// expected, across and down and without their signs. Whatever is over 255 counts as 255.
+    pub(crate) changes: [[[u8; 2]; 4]; 2],
 }
 
 /// How the samples of a macroblock are stored.
@@ -72,6 +88,19 @@ pub(crate) enum Coding {
 
     /// As they are (`I_PCM`).
     Samples,
+
+    /// All of it comes from other pictures.
+    Inter,
+
+    /// The same, and nothing about it is stored (`P_Skip`).
+    Skipped,
+}
+
+impl Coding {
+    /// Whether it doesn't depend on other pictures.
+    pub(crate) const fn is_intra(self) -> bool {
+        matches!(self, Self::Blocks | Self::Whole | Self::Samples)
+    }
 }
 
 /// What the smoothing of edges needs to know about a slice.
@@ -99,6 +128,8 @@ impl Macroblock {
         pattern: 0,
         dc: 0,
         has_color_mode: false,
+        coded: 0,
+        changes: [[[0; 2]; 4]; 2],
     };
 }
 
@@ -129,11 +160,21 @@ impl<S: Pixel> Building<S> {
         Ok(Self {
             frame,
             macroblocks,
+            motion: Vec::new(),
             slices: Vec::new(),
             width: set.width as usize,
             size,
             left: all,
+            is_damaged: false,
         })
+    }
+
+    /// Makes room to note where macroblocks come from.
+    pub(crate) fn expect_motion(&mut self) -> Result<(), Error> {
+        let more = self.macroblocks.len() - self.motion.len();
+        (self.motion.try_reserve_exact(more)).map_err(|_| Error::Memory)?;
+        self.motion.resize(self.macroblocks.len(), Motion::NONE);
+        Ok(())
     }
 
     /// The samples of a plane.
@@ -158,13 +199,17 @@ impl<S: Pixel> Building<S> {
     pub(crate) fn finish(mut self) -> Picture {
         let planes = self.frame.format().layout.planes();
         let is_separate = self.macroblocks.len() > self.size;
-        for plane in 0..planes {
-            let layer = if is_separate { plane } else { 0 };
-            let is_luma = plane == 0 || is_separate;
-            if self.left < self.macroblocks.len() {
-                self.smooth(plane, layer * self.size, is_luma);
+        let has_any = self.left < self.macroblocks.len();
+        if has_any && is_separate {
+            for plane in 0..planes {
+                self.smooth(plane..plane + 1, plane * self.size);
             }
-            if self.left > 0 {
+        } else if has_any {
+            self.smooth(0..planes, 0);
+        }
+        if self.left > 0 {
+            for plane in 0..planes {
+                let layer = if is_separate { plane } else { 0 };
                 self.fill_missing(plane, layer * self.size);
             }
         }

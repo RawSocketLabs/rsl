@@ -1,10 +1,11 @@
 //! Smooths the edges between blocks (section 8.7).
 
 use core::array;
-use core::ops::{BitAnd, Shl, Shr};
+use core::ops::{BitAnd, BitOr, Range, Shl, Shr};
 
 use crate::Smoothed;
 use crate::decoder::canvas::{Canvas, Pixel, Wide};
+use crate::decoder::motion::Motion;
 use crate::decoder::picture::{Building, Macroblock, Settings};
 use crate::decoder::quantizer::{below, color_quantizer};
 
@@ -21,11 +22,26 @@ const BETA: [u8; 52] = [
     6, 6, 7, 7, 8, 8, 9, 9, 10, 10, 11, 11, 12, 12, 13, 13, 14, 14, 15, 15, 16, 16, 17, 17, 18, 18,
 ];
 
-/// How much samples may change at most, for edges of strength 3 (table 8-17).
-const CHANGE: [u8; 52] = [
-    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 1, 1, 1, 1, 1, 1, 1, //
-    1, 2, 2, 2, 2, 3, 3, 3, 4, 4, 4, 5, 6, 6, 7, 8, 9, 10, 11, 13, 14, 16, 18, 20, 23, 25,
+/// How much samples may change at most, for edges of the strengths 1 to 3 (table 8-17).
+const CHANGES: [[u8; 52]; 3] = [
+    [
+        0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 1, //
+        1, 1, 1, 1, 1, 1, 1, 2, 2, 2, 2, 3, 3, 3, 4, 4, 4, 5, 6, 6, 7, 8, 9, 10, 11, 13,
+    ],
+    [
+        0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 1, 1, 1, //
+        1, 1, 1, 1, 1, 2, 2, 2, 2, 3, 3, 3, 4, 4, 5, 5, 6, 7, 8, 8, 10, 11, 12, 13, 15, 17,
+    ],
+    [
+        0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 1, 1, 1, 1, 1, 1, 1, //
+        1, 2, 2, 2, 2, 3, 3, 3, 4, 4, 4, 5, 6, 6, 7, 8, 9, 10, 11, 13, 14, 16, 18, 20, 23, 25,
+    ],
 ];
+
+/// How much each of the edges of a macroblock is smoothed (`bS`): first the four between its columns of blocks of 4x4
+/// of luma, then those between its rows, the outer one first each time. An edge has a strength for each block along it:
+/// 0 for not at all, up to 3, and 4 for the most, which holds for the whole edge.
+type Strengths = [[[u8; 4]; 4]; 2];
 
 /// How an edge is smoothed.
 #[derive(Clone, Copy)]
@@ -36,22 +52,21 @@ struct Edge<W> {
     /// The same for the steps next to it.
     beta: W,
 
-    /// How much samples may change, for the edges inside a macroblock. Without it, more samples do, and by any amount.
-    change: Option<W>,
+    /// How much samples may change, for each strength up to 3. For the one above, more samples do, and by any amount.
+    changes: [W; 4],
 
     /// Whether only the two samples right at the edge change, as in planes of color with fewer samples.
     is_narrow: bool,
 }
 
 impl<S: Pixel> Building<S> {
-    /// Smooths the edges in a plane. `first` is the number of its first macroblock. `is_luma` says which quantizer it
-    /// has.
-    pub(crate) fn smooth(&mut self, plane: usize, first: usize, is_luma: bool) {
-        let (width, height) = self.block(plane);
+    /// Smooths the edges in some planes that have their macroblocks in common, from number `first` on. The first plane is
+    /// luma, or stored like it.
+    pub(crate) fn smooth(&mut self, planes: Range<usize>, first: usize) {
         let across = self.width;
-        let bits = self.frame.format().bits(plane);
-        for index in 0..self.size {
-            let own = self.macroblocks[first + index];
+        for place in 0..self.size {
+            let index = first + place;
+            let own = self.macroblocks[index];
             let Some(settings) = self.settings(&own) else {
                 continue;
             };
@@ -59,54 +74,110 @@ impl<S: Pixel> Building<S> {
                 continue;
             }
             let near = |is_there: bool, distance: usize| {
-                let other = is_there.then(|| self.macroblocks[first + index - distance])?;
-                let is_same = other.slice == own.slice;
-                let is_smoothed = is_same || settings.deblocking.edges == Smoothed::All;
-                (other.slice != 0 && is_smoothed).then_some(other)
+                let index = is_there.then(|| index - distance)?;
+                let other = &self.macroblocks[index];
+                let is_smoothed =
+                    other.slice == own.slice || settings.deblocking.edges == Smoothed::All;
+                (other.slice != 0 && is_smoothed).then_some(index)
             };
-            let left = near(index % across > 0, 1);
-            let above = near(index >= across, across);
-            let quantizer = |macroblock: &Macroblock| {
-                let luma = macroblock.quantizer;
-                i32::from(if is_luma {
-                    luma
-                } else {
-                    color_quantizer(luma, settings.chroma_offsets[plane - 1], below(bits))
-                })
-            };
-            let own_quantizer = quantizer(&own);
-            let is_narrow = plane > 0 && self.has_small_color();
-            let edge = |other: Option<&Macroblock>| {
-                let mean = other.map_or(own_quantizer, |other| {
-                    (own_quantizer + quantizer(other) + 1).shr(1_u32)
-                });
-                Edge::new(settings, mean, other.is_some(), is_narrow, bits)
-            };
-            let edges = (
-                left.as_ref().and_then(|left| edge(Some(left))),
-                above.as_ref().and_then(|above| edge(Some(above))),
-                edge(None),
-            );
-            let mut canvas = self.canvas(plane);
-            let stride = canvas.stride;
-            let at = index / across * height * stride + index % across * width;
-            if let Some(edge) = edges.0 {
-                canvas.smooth_columns(at, height, edge);
+            let near = [near(place % across > 0, 1), near(place >= across, across)];
+            let strengths = self.strengths(index, near);
+            if strengths == Strengths::default() {
+                continue;
             }
-            if let Some(edge) = edges.2 {
-                for x in inner_edges(width, own.has_eight && !is_narrow) {
-                    canvas.smooth_columns(at + x, height, edge);
-                }
-            }
-            if let Some(edge) = edges.1 {
-                canvas.smooth_rows(at, width, edge);
-            }
-            if let Some(edge) = edges.2 {
-                for y in inner_edges(height, own.has_eight && !is_narrow) {
-                    canvas.smooth_rows(at + y * stride, width, edge);
-                }
+            for plane in planes.clone() {
+                let offset = (plane > planes.start).then(|| settings.chroma_offsets[plane - 1]);
+                self.smooth_macroblock(plane, (place, index), near, offset, settings, &strengths);
             }
         }
+    }
+
+    /// Smooths the edges of a macroblock in a plane. It has a position in the picture and an index among all of them.
+    /// `near` are those on the left and above, and `offset` says how the quantizer of color differs.
+    fn smooth_macroblock(
+        &mut self,
+        plane: usize,
+        (position, index): (usize, usize),
+        near: [Option<usize>; 2],
+        offset: Option<i8>,
+        settings: Settings,
+        strengths: &Strengths,
+    ) {
+        let (width, height) = self.block(plane);
+        let bits = self.frame.format().bits(plane);
+        let quantizer = |index: usize| {
+            let luma = self.macroblocks[index].quantizer;
+            i32::from(offset.map_or(luma, |offset| color_quantizer(luma, offset, below(bits))))
+        };
+        let own = quantizer(index);
+        let is_narrow = plane > 0 && self.has_small_color();
+        let new = |quantizer: i32| Edge::new(settings, quantizer, is_narrow, bits);
+        let inner = new(own);
+        let mean = |other: usize| (own + quantizer(other) + 1).shr(1_u32);
+        let [left, above] = near;
+        let left = left.and_then(|other| new(mean(other)));
+        let above = above.and_then(|other| new(mean(other)));
+        let step = if self.macroblocks[index].has_eight && !is_narrow {
+            8
+        } else {
+            4
+        };
+        let across = self.width;
+        let mut canvas = self.canvas(plane);
+        let stride = canvas.stride;
+        let at = position / across * height * stride + position % across * width;
+        for x in (0..width).step_by(step) {
+            let edge = if x == 0 { left } else { inner };
+            if let Some(edge) = edge {
+                canvas.smooth_columns(at + x, height, edge, strengths[0][x * 4 / width]);
+            }
+        }
+        for y in (0..height).step_by(step) {
+            let edge = if y == 0 { above } else { inner };
+            if let Some(edge) = edge {
+                canvas.smooth_rows(at + y * stride, width, edge, strengths[1][y * 4 / height]);
+            }
+        }
+    }
+
+    /// How much the edges of a macroblock are smoothed, where those on the left and above are `near` (section 8.7.2.1).
+    fn strengths(&self, index: usize, near: [Option<usize>; 2]) -> Strengths {
+        let own = &self.macroblocks[index];
+        if own.coding.is_intra() {
+            return near.map(|other| {
+                [
+                    [if other.is_some() { 4 } else { 0 }; 4],
+                    [3; 4],
+                    [3; 4],
+                    [3; 4],
+                ]
+            });
+        }
+        let motion = &self.motion[index];
+        let mut strengths = Strengths::default();
+        for (way, strengths) in strengths.iter_mut().enumerate() {
+            // How far the blocks on both sides of an edge are apart, and those along it.
+            let (step, along) = if way == 0 { (1, 4) } else { (4, 1) };
+            if let Some(other) = near[way] {
+                let there = &self.macroblocks[other];
+                strengths[0] = if there.coding.is_intra() {
+                    [4; 4]
+                } else {
+                    array::from_fn(|place| {
+                        let blocks = [place * along, place * along + 3 * step];
+                        let coded = [own.coded, there.coded];
+                        strength(blocks, coded, [motion, &self.motion[other]])
+                    })
+                };
+            }
+            for (edge, strengths) in strengths.iter_mut().enumerate().skip(1) {
+                *strengths = array::from_fn(|place| {
+                    let block = place * along + edge * step;
+                    strength([block, block - step], [own.coded; 2], [motion; 2])
+                });
+            }
+        }
+        strengths
     }
 
     /// Those of the slice that a macroblock is in, if it was decoded.
@@ -116,22 +187,21 @@ impl<S: Pixel> Building<S> {
     }
 }
 
-/// Where the edges between the blocks of a macroblock are that has so many samples in a row or in a column.
-fn inner_edges(size: usize, has_eight: bool) -> impl Iterator<Item = usize> {
-    let step = if has_eight { 8 } else { 4 };
-    (step..size).step_by(step)
+/// How much the edge between two blocks of 4x4 is smoothed that both come from other pictures, by their numbers in their
+/// macroblocks, which blocks there have levels, and where those come from.
+fn strength(blocks: [usize; 2], coded: [u16; 2], motion: [&Motion; 2]) -> u8 {
+    let [block, other] = blocks;
+    let has_levels = coded[0].shr(block).bitor(coded[1].shr(other)).bitand(1_u16);
+    if has_levels != 0 {
+        2
+    } else {
+        (!motion[0].is_near(block, motion[1], other)).into()
+    }
 }
 
 impl<W: Wide> Edge<W> {
-    /// `quantizer` is the mean of those on both sides. `is_outer` says whether the edge is one of the macroblock.
-    /// Nothing if no step at all is small enough.
-    fn new(
-        settings: Settings,
-        quantizer: i32,
-        is_outer: bool,
-        is_narrow: bool,
-        bits: u8,
-    ) -> Option<Self> {
+    /// `quantizer` is the mean of those on both sides. Nothing if no step at all is small enough.
+    fn new(settings: Settings, quantizer: i32, is_narrow: bool, bits: u8) -> Option<Self> {
         let deblocking = settings.deblocking;
         let place =
             |offset: i8| (quantizer + i32::from(offset)).clamp(0, 51).unsigned_abs() as usize;
@@ -139,11 +209,11 @@ impl<W: Wide> Edge<W> {
         let scaled = |value: u8| W::from(i16::from(value).shl(bits - 8));
         let alpha = ALPHA[place(deblocking.alpha)];
         let beta = BETA[place(deblocking.beta)];
-        let change = CHANGE[place(deblocking.alpha)];
+        let [one, two, three] = CHANGES.map(|changes| changes[place(deblocking.alpha)]);
         (alpha > 0 && beta > 0).then_some(Self {
             alpha: scaled(alpha),
             beta: scaled(beta),
-            change: (!is_outer).then_some(scaled(change)),
+            changes: [0, one, two, three].map(scaled),
             is_narrow,
         })
     }
@@ -153,19 +223,32 @@ impl<W: Wide> Edge<W> {
 type Lanes<W> = [[W; 8]; 8];
 
 impl<S: Pixel> Canvas<'_, S> {
-    /// Smooths an edge of `length` samples between columns. The first one on the right of it is `at`.
-    fn smooth_columns(&mut self, at: usize, length: usize, edge: Edge<S::Wide>) {
+    /// Smooths an edge of `length` samples between columns. The first one on the right of it is `at`. Each quarter of it
+    /// has a strength.
+    fn smooth_columns(
+        &mut self,
+        at: usize,
+        length: usize,
+        edge: Edge<S::Wide>,
+        strengths: [u8; 4],
+    ) {
+        if strengths == [0; 4] {
+            return;
+        }
         let most = S::of(self.most).wide();
         let rows = self.samples[at - 4..].chunks_mut(self.stride).take(length);
         let mut rows = rows.filter_map(|row| row.first_chunk_mut::<8>());
-        while let Some(mut rows) = eight(&mut rows) {
+        for start in (0..length).step_by(8) {
+            let Some(mut rows) = eight(&mut rows) else {
+                return;
+            };
             let mut lanes = [[S::Wide::default(); 8]; 8];
             for (place, row) in rows.iter().enumerate() {
                 for (lane, sample) in lanes.iter_mut().zip(row.iter()) {
                     lane[place] = sample.wide();
                 }
             }
-            if edge.smooth(&mut lanes, most) {
+            if edge.smooth(&mut lanes, along(strengths, start, length), most) {
                 for (place, row) in rows.iter_mut().enumerate() {
                     for (lane, sample) in lanes.iter().zip(row.iter_mut()) {
                         *sample = S::of_wide(lane[place]);
@@ -176,9 +259,13 @@ impl<S: Pixel> Canvas<'_, S> {
     }
 
     /// The same between rows. The first sample below the edge is `at`.
-    fn smooth_rows(&mut self, at: usize, length: usize, edge: Edge<S::Wide>) {
+    fn smooth_rows(&mut self, at: usize, length: usize, edge: Edge<S::Wide>, strengths: [u8; 4]) {
+        if strengths == [0; 4] {
+            return;
+        }
         let most = S::of(self.most).wide();
-        for at in (at..at + length).step_by(8) {
+        for start in (0..length).step_by(8) {
+            let at = at + start;
             let rows = self.samples[at - 4 * self.stride..].chunks_mut(self.stride);
             let mut rows = rows.filter_map(|row| row.first_chunk_mut::<8>());
             let Some(mut rows) = eight(&mut rows) else {
@@ -188,12 +275,21 @@ impl<S: Pixel> Canvas<'_, S> {
             for (lane, row) in lanes.iter_mut().zip(&rows) {
                 *lane = row.map(S::wide);
             }
-            if edge.smooth(&mut lanes, most) {
+            if edge.smooth(&mut lanes, along(strengths, start, length), most) {
                 for (row, lane) in rows.iter_mut().zip(lanes) {
                     **row = lane.map(S::of_wide);
                 }
             }
         }
+    }
+}
+
+/// The strengths at 8 places from `start` on, along an edge of `length` samples, which are 8 or 16.
+fn along([a, b, c, d]: [u8; 4], start: usize, length: usize) -> [u8; 8] {
+    match (length, start) {
+        (8, _) => [a, a, b, b, c, c, d, d],
+        (_, 0) => [a, a, a, a, b, b, b, b],
+        _ => [c, c, c, c, d, d, d, d],
     }
 }
 
@@ -213,29 +309,33 @@ fn eight<T>(all: &mut impl Iterator<Item = T>) -> Option<[T; 8]> {
 }
 
 impl<W: Wide> Edge<W> {
-    /// Smooths the samples, unless the steps between them are too large for that everywhere.
-    fn smooth(&self, lanes: &mut Lanes<W>, most: W) -> bool {
+    /// Smooths the samples, each place along the edge with its own strength, unless the steps between them are too large
+    /// for that everywhere.
+    fn smooth(&self, lanes: &mut Lanes<W>, strengths: [u8; 8], most: W) -> bool {
         let [_, _, p1, p0, q0, q1, ..] = *lanes;
         // Whether the steps are small enough to come from the quantizer (`filterSamplesFlag`).
         let is_smoothed: [bool; 8] = array::from_fn(|place| {
-            (distance(p0[place], q0[place]) < self.alpha)
+            (strengths[place] > 0)
+                .bitand(distance(p0[place], q0[place]) < self.alpha)
                 .bitand(distance(p1[place], p0[place]) < self.beta)
                 .bitand(distance(q1[place], q0[place]) < self.beta)
         });
         if is_smoothed == [false; 8] {
             return false;
         }
-        match self.change {
-            Some(change) if self.is_narrow => shift(lanes, is_smoothed, change, most),
-            Some(change) => self.shift_more(lanes, is_smoothed, change, most),
-            None if self.is_narrow => mix(lanes, is_smoothed),
-            None => self.blur(lanes, is_smoothed),
+        let is_strongest = strengths[0] == 4;
+        let changes = strengths.map(|strength| self.changes[usize::from(strength % 4)]);
+        match (is_strongest, self.is_narrow) {
+            (false, true) => shift(lanes, is_smoothed, changes, most),
+            (false, false) => self.shift_more(lanes, is_smoothed, changes, most),
+            (true, true) => mix(lanes, is_smoothed),
+            (true, false) => self.blur(lanes, is_smoothed),
         }
         true
     }
 
     /// The same as [`shift`], and those next to the two samples also change if it is flat there.
-    fn shift_more(&self, lanes: &mut Lanes<W>, is_smoothed: [bool; 8], change: W, most: W) {
+    fn shift_more(&self, lanes: &mut Lanes<W>, is_smoothed: [bool; 8], changes: [W; 8], most: W) {
         let zero = W::default();
         let [_, p2, p1, p0, q0, q1, q2, _] = *lanes;
         let mut new = [p1, p0, q0, q1];
@@ -245,6 +345,7 @@ impl<W: Wide> Edge<W> {
             let is_flat_before = is_smoothed[place].bitand(distance(p2, p0) < self.beta);
             let is_flat_after = is_smoothed[place].bitand(distance(q2, q0) < self.beta);
             let more = |is_flat: bool| if is_flat { W::from(1) } else { zero };
+            let change = changes[place];
             let widest = change + more(is_flat_before) + more(is_flat_after);
             let widest = if is_smoothed[place] { widest } else { zero };
             let step = step([p1, p0, q0, q1], widest);
@@ -298,14 +399,14 @@ impl<W: Wide> Edge<W> {
     }
 }
 
-/// The two samples at the edge come closer to each other, by a bit more than `change` at most (section 8.7.2.3).
-fn shift<W: Wide>(lanes: &mut Lanes<W>, is_smoothed: [bool; 8], change: W, most: W) {
+/// The two samples at the edge come closer to each other, by a bit more than `changes` at most (section 8.7.2.3).
+fn shift<W: Wide>(lanes: &mut Lanes<W>, is_smoothed: [bool; 8], changes: [W; 8], most: W) {
     let zero = W::default();
     let [_, _, p1, p0, q0, q1, ..] = *lanes;
     for place in 0..8 {
         let [p1, p0, q0, q1] = [p1[place], p0[place], q0[place], q1[place]];
         let widest = if is_smoothed[place] {
-            change + W::from(1)
+            changes[place] + W::from(1)
         } else {
             zero
         };

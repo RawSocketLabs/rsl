@@ -9,6 +9,7 @@ use crate::Error;
 use crate::bits::Bits;
 use crate::decoder::contexts::{Contexts, Residual};
 use crate::decoder::levels::Levels;
+use crate::decoder::motion::Vector;
 
 /// Reads the numbers of a slice.
 pub(crate) struct Arithmetic<'a> {
@@ -32,15 +33,13 @@ pub(crate) struct Arithmetic<'a> {
 }
 
 impl<'a> Arithmetic<'a> {
-    /// Starts at the next byte. The slice starts with `quantizer`, and `sample_bits` is how many a sample has at most.
+    /// Starts at the next byte, with contexts that are at their start. `sample_bits` is how many a sample has at most.
     pub(crate) fn new(
         mut bits: Bits<'a>,
         contexts: &'a mut Contexts,
-        quantizer: i8,
         sample_bits: u8,
     ) -> Result<Self, Error> {
         bits.align(true, "cabac_alignment_one_bit")?;
-        contexts.start(quantizer);
         let mut all = Self {
             bits,
             contexts,
@@ -139,23 +138,112 @@ impl<'a> Arithmetic<'a> {
         }
     }
 
-    /// The kind of a macroblock in a slice without references (`mb_type`, table 9-36). `near` is how many of those on
-    /// the left and above are not predicted block by block.
+    /// Whether a macroblock is skipped in a P slice (`mb_skip_flag`). `near` is how many of those on the left and above
+    /// are not.
+    pub(crate) fn is_skipped(&mut self, near: usize) -> bool {
+        self.decide(11 + near)
+    }
+
+    /// The kind of a macroblock in an I slice (`mb_type`, table 9-36). `near` is how many of those on the left and above
+    /// are not predicted block by block.
     pub(crate) fn kind(&mut self, near: usize) -> u8 {
-        if !self.decide(3 + near) {
+        self.own_kind(3 + near, [6, 7, 8, 9, 10])
+    }
+
+    /// The same in a P slice (table 9-37), where those of I slices count from 5 on.
+    pub(crate) fn kind_in_p(&mut self) -> u8 {
+        if self.decide(14) {
+            return 5 + self.own_kind(17, [18, 19, 19, 20, 20]);
+        }
+        let first = self.decide(15);
+        let second = self.decide(16 + usize::from(first));
+        match (first, second) {
+            (false, false) => 0,
+            (true, true) => 1,
+            (true, false) => 2,
+            (false, true) => 3,
+        }
+    }
+
+    /// The kind of a macroblock that doesn't depend on other pictures. These are the contexts for whether it is
+    /// predicted as a whole or stored as it is, for whether luma has levels, whether color has, whether color has more
+    /// than DC levels, and for the two bits of the mode.
+    fn own_kind(&mut self, first: usize, [luma, color, more, high, low]: [usize; 5]) -> u8 {
+        if !self.decide(first) {
             return 0;
         }
         if self.ends() {
             return 25;
         }
-        let has_levels = self.decide(6);
-        let color = if self.decide(7) {
-            1 + u8::from(self.decide(8))
+        let has_levels = self.decide(luma);
+        let color = if self.decide(color) {
+            1 + u8::from(self.decide(more))
         } else {
             0
         };
-        let mode = 2 * u8::from(self.decide(9)) + u8::from(self.decide(10));
-        1 + mode + 4 * color + 12 * u8::from(has_levels)
+        let predicted = 2 * u8::from(self.decide(high)) + u8::from(self.decide(low));
+        1 + predicted + 4 * color + 12 * u8::from(has_levels)
+    }
+
+    /// How a block of 8x8 is divided in a P slice (`sub_mb_type`, table 9-38).
+    pub(crate) fn division(&mut self) -> u8 {
+        if self.decide(21) {
+            0
+        } else if !self.decide(22) {
+            1
+        } else if self.decide(23) {
+            2
+        } else {
+            3
+        }
+    }
+
+    /// Which picture of the list a block comes from (`ref_idx_l0`), `most` at the largest. `near` says which of the
+    /// blocks on the left (1) and above (2) come from another one than the first.
+    pub(crate) fn index(&mut self, near: usize, most: u8) -> Result<u8, Error> {
+        let mut context = 54 + near;
+        let mut index = 0;
+        while self.decide(context) {
+            context = if index == 0 { 58 } else { 59 };
+            index += 1;
+            if index > most {
+                return Err(Error::Value("ref_idx_l0"));
+            }
+        }
+        Ok(index)
+    }
+
+    /// How a vector differs from the one that was expected (`mvd_l0`). `near` is the sum of how much those of the blocks
+    /// on the left and above do, without their signs, across and down.
+    pub(crate) fn change(&mut self, near: [u16; 2]) -> Result<Vector, Error> {
+        Ok(Vector {
+            x: self.change_along(40, near[0])?,
+            y: self.change_along(47, near[1])?,
+        })
+    }
+
+    /// The same for one direction, whose contexts start at `first`.
+    fn change_along(&mut self, first: usize, near: u16) -> Result<i16, Error> {
+        let start = match near {
+            0..=2 => 0,
+            3..=32 => 1,
+            _ => 2,
+        };
+        if !self.decide(first + start) {
+            return Ok(0);
+        }
+        let mut size = 1;
+        let mut context = first + 3;
+        while size < 9 && self.decide(context) {
+            size += 1;
+            context = (context + 1).min(first + 6);
+        }
+        if size == 9 {
+            // None is over 2^15, for which 12 digits are enough.
+            size += self.rest(3, 12, "mvd_l0")?;
+        }
+        let change = if self.toss() { -size } else { size };
+        i16::try_from(change).map_err(|_| Error::Value("mvd_l0"))
     }
 
     /// Whether the frequencies come in blocks of 8x8 (`transform_size_8x8_flag`). `near` is for how many of the
@@ -272,7 +360,7 @@ impl<'a> Arithmetic<'a> {
                     size += 1;
                 }
                 if size == 15 {
-                    size += self.rest()?;
+                    size += self.rest(0, self.most_size, "coeff_abs_level_minus1")?;
                 }
                 larger += 1;
             } else {
@@ -283,20 +371,21 @@ impl<'a> Arithmetic<'a> {
         Ok(levels.count())
     }
 
-    /// What is left of a large level: an Exp-Golomb code with 1 for 0 (section 9.3.2.3).
-    fn rest(&mut self) -> Result<i32, Error> {
+    /// What is left of a large number: an Exp-Golomb code with 1 for 0 (section 9.3.2.3), whose smallest one has
+    /// `least` digits, and the largest `most` more.
+    fn rest(&mut self, least: u32, most: u32, name: &'static str) -> Result<i32, Error> {
         let mut size = 0;
         while self.toss() {
             size += 1;
-            if size > self.most_size {
-                return Err(Error::Value("coeff_abs_level_minus1"));
+            if size > most {
+                return Err(Error::Value(name));
             }
         }
         let mut rest = 1;
-        for _ in 0..size {
+        for _ in 0..least + size {
             rest = 2 * rest + i32::from(self.toss());
         }
-        Ok(rest - 1)
+        Ok(rest - 1_i32.shl(least))
     }
 }
 
@@ -426,7 +515,7 @@ mod tests {
     impl Writer {
         fn new(quantizer: i8) -> Self {
             let mut contexts = Contexts::new();
-            contexts.start(quantizer);
+            contexts.start(quantizer, None);
             Self {
                 contexts,
                 low: 0,
@@ -525,8 +614,9 @@ mod tests {
         writer.end(true);
         let bytes = writer.bytes();
         let mut contexts = Contexts::new();
+        contexts.start(26, None);
         let bits = Bits::new(&bytes).unwrap();
-        read(&mut Arithmetic::new(bits, &mut contexts, 26, 8).unwrap())
+        read(&mut Arithmetic::new(bits, &mut contexts, 8).unwrap())
     }
 
     /// What there is to decide, from numbers that look random.
@@ -578,7 +668,7 @@ mod tests {
             ([0b1111_1111, 0b1100_0000], false),
         ] {
             let mut contexts = Contexts::new();
-            let all = Arithmetic::new(Bits::new(&bytes).unwrap(), &mut contexts, 0, 8);
+            let all = Arithmetic::new(Bits::new(&bytes).unwrap(), &mut contexts, 8);
             let expected = if is_fine {
                 None
             } else {
@@ -625,7 +715,7 @@ mod tests {
                 }
             };
             read_back(write, |all| {
-                let rest = all.rest();
+                let rest = all.rest(0, 14, "coeff_abs_level_minus1");
                 assert_eq!(all.check(), Ok(()));
                 rest
             })

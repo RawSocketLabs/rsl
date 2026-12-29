@@ -1,5 +1,7 @@
 //! Reads the macroblocks of a slice and makes samples from them (sections 7.3.5, 8.3 and 8.5).
 
+mod inter;
+
 use alloc::boxed::Box;
 use alloc::sync::Arc;
 use core::mem;
@@ -11,12 +13,14 @@ use crate::bits::Bits;
 use crate::decoder::arithmetic::Arithmetic;
 use crate::decoder::canvas::{Canvas, Pixel};
 use crate::decoder::contexts::{COLOR_AC, COLOR_DC_EIGHT, COLOR_DC_FOUR, Contexts, PLANES};
+use crate::decoder::kept::Reference;
 use crate::decoder::levels::Levels;
+use crate::decoder::motion::Motion;
 use crate::decoder::picture::{Building, Coding, Macroblock, Settings};
 use crate::decoder::predict::{Mode, Sides};
 use crate::decoder::quantizer::Quantizer;
 use crate::decoder::transform::{Scales, Transform, ZIGZAG_EIGHT, ZIGZAG_FOUR};
-use crate::{Entropy, Error, PictureSet, Slice};
+use crate::{Entropy, Error, PictureSet, Slice, SliceKind};
 
 /// Where each block of 4x4 is in a macroblock, in the order in which they are stored: its column and its row.
 const PLACES: [(usize, usize); 16] = [
@@ -50,7 +54,8 @@ const COLOR_PLACES: [(usize, usize); 8] = [
     (1, 3),
 ];
 
-/// `coded_block_pattern` for each number that stands for it, without references (table 9-4 a).
+/// `coded_block_pattern` for each number that stands for it, in macroblocks that don't depend on other pictures (table
+/// 9-4 a).
 const PATTERNS: [u8; 48] = [
     47, 31, 15, 0, 23, 27, 29, 30, 7, 11, 13, 14, 39, 43, 45, 46, 16, 3, 5, 10, 12, 19, 21,
     26, //
@@ -59,6 +64,15 @@ const PATTERNS: [u8; 48] = [
 
 /// The same in gray and 4:4:4 (table 9-4 b).
 const GRAY_PATTERNS: [u8; 16] = [15, 0, 7, 11, 13, 14, 3, 5, 10, 12, 1, 2, 4, 8, 6, 9];
+
+/// The same as [`PATTERNS`] for those that do.
+const INTER_PATTERNS: [u8; 48] = [
+    0, 16, 1, 2, 4, 8, 32, 3, 5, 10, 12, 15, 47, 7, 11, 13, 14, 6, 9, 31, 35, 37, 42, 44, //
+    33, 34, 36, 40, 39, 43, 45, 46, 17, 18, 20, 24, 19, 21, 26, 28, 23, 27, 29, 30, 22, 25, 38, 41,
+];
+
+/// The same as [`GRAY_PATTERNS`] for those that do.
+const GRAY_INTER_PATTERNS: [u8; 16] = [0, 1, 2, 4, 8, 3, 5, 10, 12, 15, 7, 11, 13, 14, 6, 9];
 
 /// The block of color that each DC level belongs to in 4:2:2, in the order in which they are stored. The blocks count
 /// row by row (section 8.5.11.1).
@@ -119,6 +133,9 @@ struct Reader<'a, S> {
     levels: Levels,
     slice: &'a Slice,
 
+    /// The pictures that it can refer to.
+    references: &'a [Reference<S>],
+
     /// Counts the slices of the picture from 1 on.
     number: u32,
 
@@ -145,11 +162,11 @@ struct Near {
     left: Option<usize>,
     above: Option<usize>,
 
-    /// Whether there is one above on the left.
-    corner: bool,
+    /// The one above on the left.
+    corner: Option<usize>,
 
-    /// Whether there is one above on the right.
-    right: bool,
+    /// The one above on the right.
+    right: Option<usize>,
 }
 
 /// Where a macroblock is, and what is known about it.
@@ -165,6 +182,9 @@ struct Current {
 
     near: Near,
 
+    /// Those of `near` whose samples and modes a prediction can start from.
+    usable: Near,
+
     macroblock: Macroblock,
 
     /// Which blocks of 4x4 of each plane have any frequencies, one bit for each in the order in which they are stored.
@@ -172,21 +192,26 @@ struct Current {
 }
 
 impl<S: Pixel> Building<S> {
-    /// Decodes the macroblocks of a slice. Those before the one with an error are kept.
+    /// Decodes the macroblocks of a slice that can refer to these pictures. Those before the one with an error are
+    /// kept.
     pub(crate) fn decode(
         &mut self,
         slice: &Slice,
+        references: &[Reference<S>],
         bits: Bits<'_>,
         tools: &mut Tools,
     ) -> Result<(), Error> {
+        if slice.kind != SliceKind::I {
+            self.expect_motion()?;
+        }
         let (frequencies, contexts, scales) = tools.with(&slice.picture);
         let set = &slice.sequence;
         let sample_bits = set.luma_bits.max(set.chroma_bits);
         let source = match slice.picture.entropy {
             Entropy::Cavlc => Source::Codes(bits),
             Entropy::Cabac => {
-                let quantizer = slice.quantizer;
-                Source::Arithmetic(Arithmetic::new(bits, contexts, quantizer, sample_bits)?)
+                contexts.start(slice.quantizer, slice.cabac_table);
+                Source::Arithmetic(Arithmetic::new(bits, contexts, sample_bits)?)
             }
         };
         let left = self.left;
@@ -204,6 +229,7 @@ impl<S: Pixel> Building<S> {
             scales,
             levels: Levels::new(sample_bits),
             slice,
+            references,
             number,
             plane: slice.plane.into(),
             alike: if layout == Layout::Yuv444 { 3 } else { 1 },
@@ -233,7 +259,32 @@ impl<S: Pixel> Reader<'_, S> {
     fn read(&mut self) -> Result<(), Error> {
         let mut address = self.slice.first as usize;
         loop {
-            self.read_macroblock(address)?;
+            let mut is_skipped = false;
+            if self.slice.kind != SliceKind::I {
+                match &mut self.source {
+                    Source::Codes(bits) => {
+                        let most = self.picture.size.saturating_sub(address);
+                        let most = u32::try_from(most).unwrap_or(u32::MAX);
+                        let count = bits.number_to(most, "mb_skip_run")?;
+                        let is_end = count > 0 && !bits.is_more();
+                        for _ in 0..count {
+                            let current = self.start(address)?;
+                            self.skip(current);
+                            address += 1;
+                        }
+                        if is_end {
+                            return Ok(());
+                        }
+                    }
+                    Source::Arithmetic(_) => is_skipped = self.read_is_skipped(address)?,
+                }
+            }
+            let current = self.start(address)?;
+            if is_skipped {
+                self.skip(current);
+            } else {
+                self.read_macroblock(current)?;
+            }
             address += 1;
             match &mut self.source {
                 Source::Codes(bits) => {
@@ -242,6 +293,7 @@ impl<S: Pixel> Reader<'_, S> {
                     }
                 }
                 Source::Arithmetic(all) => {
+                    all.check()?;
                     if all.ends() {
                         return all.stop().finish_after();
                     }
@@ -250,28 +302,44 @@ impl<S: Pixel> Reader<'_, S> {
         }
     }
 
-    /// The macroblock with this number, which must not be there yet.
-    fn read_macroblock(&mut self, address: usize) -> Result<(), Error> {
-        let mut current = self.start(address)?;
+    /// Reads a macroblock.
+    fn read_macroblock(&mut self, mut current: Current) -> Result<(), Error> {
+        // A broken one can have been there before.
+        if let Some(motion) = self.picture.motion.get_mut(current.index) {
+            *motion = Motion::NONE;
+        }
+        // Those that depend on other pictures come first.
+        let others = if self.slice.kind == SliceKind::I {
+            0
+        } else {
+            5
+        };
         let kind = match &mut self.source {
-            Source::Codes(bits) => bits.small(25, "mb_type")?,
+            Source::Codes(bits) => bits.small(others + 25, "mb_type")?,
+            Source::Arithmetic(all) if others > 0 => all.kind_in_p(),
             Source::Arithmetic(all) => {
                 let is_whole = |other: &Macroblock| other.coding != Coding::Blocks;
                 let near = current.near.which(&self.picture.macroblocks, is_whole);
                 all.kind(near.count_ones() as usize)
             }
         };
-        if kind == 25 {
-            self.read_samples(&mut current)?;
-        } else {
-            self.read_predicted(&mut current, kind)?;
+        match kind.checked_sub(others) {
+            None => self.read_inter(&mut current, kind)?,
+            Some(25) => self.read_samples(&mut current)?,
+            Some(kind) => self.read_predicted(&mut current, kind)?,
         }
+        // Anything else is only made of what the stream doesn't have.
         if let Source::Arithmetic(all) = &self.source {
             all.check()?;
         }
+        self.store(&current);
+        Ok(())
+    }
+
+    /// Keeps what is known about a macroblock that is done.
+    fn store(&mut self, current: &Current) {
         self.picture.macroblocks[current.index] = current.macroblock;
         self.picture.left -= 1;
-        Ok(())
     }
 
     /// Finds out where a macroblock is, and what is next to it.
@@ -291,15 +359,27 @@ impl<S: Pixel> Reader<'_, S> {
             let other = is_there.then(|| index - distance)?;
             (macroblocks[other].slice == self.number).then_some(other)
         };
+        let near = Near {
+            left: near(column > 0, 1),
+            above: near(row > 0, *width),
+            corner: near(column > 0 && row > 0, width + 1),
+            right: near(column + 1 < *width && row > 0, width - 1),
+        };
+        // Then nothing that comes from other pictures matters, so that a mistake there doesn't spread.
+        let is_apart = self.slice.picture.is_intra_constrained;
+        let usable = |other: Option<usize>| {
+            other.filter(|&other| !is_apart || macroblocks[other].coding.is_intra())
+        };
         Ok(Current {
             index,
             column,
             row,
-            near: Near {
-                left: near(column > 0, 1),
-                above: near(row > 0, *width),
-                corner: near(column > 0 && row > 0, width + 1).is_some(),
-                right: near(column + 1 < *width && row > 0, width - 1).is_some(),
+            near,
+            usable: Near {
+                left: usable(near.left),
+                above: usable(near.above),
+                corner: usable(near.corner),
+                right: usable(near.right),
             },
             macroblock: Macroblock {
                 slice: self.number,
@@ -374,32 +454,7 @@ impl<S: Pixel> Reader<'_, S> {
             1..13 => (kind - 1) / 4 * 16,
             _ => (kind - 13) / 4 * 16 + 15,
         };
-        current.macroblock.pattern = pattern;
-        if pattern > 0 || sixteen.is_some() {
-            self.read_quantizer()?;
-        } else {
-            self.has_step = false;
-        }
-        current.macroblock.quantizer = self.quantizer.luma;
-        let is_lossless = self.slice.sequence.has_lossless && self.quantizer.luma() == 0;
-        for plane in 0..self.alike {
-            let quantizer = if plane == 0 {
-                self.quantizer.luma()
-            } else {
-                self.color_quantizer(plane)
-            };
-            self.read_luma(
-                current,
-                plane,
-                sixteen.is_some(),
-                pattern,
-                quantizer,
-                is_lossless,
-            )?;
-        }
-        if let Some(rows) = self.color_rows {
-            self.read_color(current, rows, pattern.shr(4_u32), is_lossless)?;
-        }
+        let is_lossless = self.read_frequencies(current, pattern, sixteen.is_some())?;
         for plane in 0..self.alike {
             match sixteen {
                 Some(mode) => self.make_sixteen(current, plane, mode, is_lossless)?,
@@ -415,6 +470,31 @@ impl<S: Pixel> Reader<'_, S> {
             }
         }
         Ok(())
+    }
+
+    /// The quantizer and all levels of a macroblock with this pattern. `is_sixteen` is whether luma is predicted as a
+    /// whole. Gives whether it is stored without any loss.
+    fn read_frequencies(
+        &mut self,
+        current: &mut Current,
+        pattern: u8,
+        is_sixteen: bool,
+    ) -> Result<bool, Error> {
+        current.macroblock.pattern = pattern;
+        if pattern > 0 || is_sixteen {
+            self.read_quantizer()?;
+        } else {
+            self.has_step = false;
+        }
+        current.macroblock.quantizer = self.quantizer.luma;
+        let is_lossless = self.slice.sequence.has_lossless && self.quantizer.luma() == 0;
+        for plane in 0..self.alike {
+            self.read_luma(current, plane, is_sixteen, pattern, is_lossless)?;
+        }
+        if let Some(rows) = self.color_rows {
+            self.read_color(current, rows, pattern.shr(4_u32), is_lossless)?;
+        }
+        Ok(is_lossless)
     }
 
     /// Whether the frequencies come in blocks of 8x8.
@@ -451,11 +531,11 @@ impl<S: Pixel> Reader<'_, S> {
             let of = |index: usize, place: usize| self.picture.macroblocks[index].modes[place];
             let own = &current.macroblock.modes;
             let left = match x {
-                0 => current.near.left.map(|left| of(left, 4 * y + 3)),
+                0 => current.usable.left.map(|left| of(left, 4 * y + 3)),
                 _ => Some(own[4 * y + x - 1]),
             };
             let above = match y {
-                0 => current.near.above.map(|above| of(above, 12 + x)),
+                0 => current.usable.above.map(|above| of(above, 12 + x)),
                 _ => Some(own[4 * y + x - 4]),
             };
             let expected = match (left, above) {
@@ -486,9 +566,20 @@ impl<S: Pixel> Reader<'_, S> {
     fn read_pattern(&mut self, current: &Current) -> Result<u8, Error> {
         const NAME: &str = "coded_block_pattern";
         let has_color = self.color_rows.is_some();
+        let is_intra = current.macroblock.coding.is_intra();
         match &mut self.source {
-            Source::Codes(bits) if has_color => Ok(PATTERNS[usize::from(bits.small(47, NAME)?)]),
-            Source::Codes(bits) => Ok(GRAY_PATTERNS[usize::from(bits.small(15, NAME)?)]),
+            Source::Codes(bits) if has_color => {
+                let patterns = if is_intra { &PATTERNS } else { &INTER_PATTERNS };
+                Ok(patterns[usize::from(bits.small(47, NAME)?)])
+            }
+            Source::Codes(bits) => {
+                let patterns = if is_intra {
+                    &GRAY_PATTERNS
+                } else {
+                    &GRAY_INTER_PATTERNS
+                };
+                Ok(patterns[usize::from(bits.small(15, NAME)?)])
+            }
             Source::Arithmetic(all) => {
                 let of = |index: usize| self.picture.macroblocks[index].pattern;
                 // Where there is no other macroblock, luma counts as if it had levels, and color as if not.
@@ -530,11 +621,18 @@ impl<S: Pixel> Reader<'_, S> {
         plane: usize,
         is_sixteen: bool,
         pattern: u8,
-        quantizer: u8,
         is_lossless: bool,
     ) -> Result<(), Error> {
-        let four = self.scales.four(self.plane + plane, quantizer);
-        let eight = self.scales.eight(2 * (self.plane + plane), quantizer);
+        let quantizer = if plane == 0 {
+            self.quantizer.luma()
+        } else {
+            self.color_quantizer(plane)
+        };
+        // Macroblocks that depend on other pictures have scales of their own.
+        let is_inter = usize::from(!current.macroblock.coding.is_intra());
+        let list = self.plane + plane;
+        let four = self.scales.four(3 * is_inter + list, quantizer);
+        let eight = self.scales.eight(2 * list + is_inter, quantizer);
         if is_sixteen {
             self.read_whole_dc(current, plane)?;
             let mut levels = [0; 16];
@@ -634,7 +732,7 @@ impl<S: Pixel> Reader<'_, S> {
             Source::Arithmetic(source) => {
                 let plane = &PLANES[plane];
                 let kind = if is_rest { &plane.ac } else { &plane.four };
-                source.levels(&mut self.levels, kind, Some(which(near)))
+                source.levels(&mut self.levels, kind, Some(current.which(near)))
             }
         }
     }
@@ -664,7 +762,7 @@ impl<S: Pixel> Reader<'_, S> {
             if y == 0 && current.near.above.is_some_and(is_other) {
                 near[1] = Some(0);
             }
-            which(near)
+            current.which(near)
         });
         source.levels(&mut self.levels, &PLANES[plane].eight, near)
     }
@@ -681,6 +779,8 @@ impl<S: Pixel> Reader<'_, S> {
         if pattern == 0 {
             return Ok(());
         }
+        let is_inter = usize::from(!current.macroblock.coding.is_intra());
+        let list = |plane: usize| 3 * is_inter + plane;
         for plane in 1..3 {
             match &mut self.source {
                 Source::Codes(bits) => self.levels.read_dc(bits, 2 * rows)?,
@@ -705,13 +805,13 @@ impl<S: Pixel> Reader<'_, S> {
             } else if rows == 4 {
                 levels = self
                     .scales
-                    .four(plane, quantizer + 3)
+                    .four(list(plane), quantizer + 3)
                     .chroma_dc_eight(levels);
             } else {
                 let [a, b, c, d, ..] = levels;
                 let four = self
                     .scales
-                    .four(plane, quantizer)
+                    .four(list(plane), quantizer)
                     .chroma_dc_four([a, b, c, d]);
                 levels[..4].copy_from_slice(&four);
             }
@@ -724,14 +824,14 @@ impl<S: Pixel> Reader<'_, S> {
             return Ok(());
         }
         for plane in 1..3 {
-            let scale = self.scales.four(plane, self.color_quantizer(plane));
+            let scale = self.scales.four(list(plane), self.color_quantizer(plane));
             for block in 0..2 * rows {
                 let place = (block % 2, block / 2);
                 let near = current.counts_near(&self.picture.macroblocks, plane, place, (2, rows));
                 let count = match &mut self.source {
                     Source::Codes(bits) => self.levels.read(bits, mean(near), 15)?,
                     Source::Arithmetic(source) => {
-                        source.levels(&mut self.levels, &COLOR_AC, Some(which(near)))?
+                        source.levels(&mut self.levels, &COLOR_AC, Some(current.which(near)))?
                     }
                 };
                 current.macroblock.counts[plane][block] = count;
@@ -763,7 +863,7 @@ impl<S: Pixel> Reader<'_, S> {
         for (block, (&(x, y), frequencies)) in PLACES.iter().zip(blocks).enumerate() {
             let at = start + 4 * y * canvas.stride + 4 * x;
             let mode = current.macroblock.modes[4 * y + x];
-            canvas.predict::<4>(at, mode, current.near.sides_of_four(x, y))?;
+            canvas.predict::<4>(at, mode, current.usable.sides_of_four(x, y))?;
             if current.coded[plane].shr(block).bitand(1) == 1 {
                 let along = is_lossless.then(|| Along::of_small(mode));
                 canvas.add::<4>(at, &taken(frequencies, along, 4));
@@ -786,7 +886,7 @@ impl<S: Pixel> Reader<'_, S> {
             let (x, y) = (block % 2, block / 2);
             let at = start + 8 * y * canvas.stride + 8 * x;
             let mode = current.macroblock.modes[8 * y + 2 * x];
-            canvas.predict::<8>(at, mode, current.near.sides_of_eight(x, y))?;
+            canvas.predict::<8>(at, mode, current.usable.sides_of_eight(x, y))?;
             if current.coded[plane].shr(4 * block).bitand(15) != 0 {
                 let along = is_lossless.then(|| Along::of_small(mode));
                 canvas.add::<8>(at, &taken(frequencies, along, 8));
@@ -805,13 +905,13 @@ impl<S: Pixel> Reader<'_, S> {
     ) -> Result<(), Error> {
         let mut canvas = self.picture.canvas(self.plane + plane);
         let at = current.at(canvas.stride, (16, 16));
-        canvas.predict_sixteen(at, mode, current.near.sides())?;
+        canvas.predict_sixteen(at, mode, current.usable.sides())?;
         let blocks = self.frequencies[256 * plane..].as_chunks_mut::<16>().0;
         let coded = current.coded[plane];
         if is_lossless {
             add_whole::<S, 16>(&mut canvas, at, &PLACES, blocks, Along::of(mode));
         } else {
-            add_blocks(&mut canvas, at, &PLACES, blocks, coded);
+            add_blocks(&mut canvas, at, &PLACES, blocks, coded, None);
         }
         Ok(())
     }
@@ -827,14 +927,14 @@ impl<S: Pixel> Reader<'_, S> {
         let (width, height) = self.picture.block(plane);
         let mut canvas = self.picture.canvas(plane);
         let at = current.at(canvas.stride, (width, height));
-        canvas.predict_color(at, mode, height, current.near.sides())?;
+        canvas.predict_color(at, mode, height, current.usable.sides())?;
         let blocks = self.frequencies[256 * plane..].as_chunks_mut::<16>().0;
         let places = &COLOR_PLACES[..height / 2];
         let coded = current.coded[plane];
         if is_lossless {
             add_whole::<S, 8>(&mut canvas, at, places, blocks, Along::of(mode));
         } else {
-            add_blocks(&mut canvas, at, places, blocks, coded);
+            add_blocks(&mut canvas, at, places, blocks, coded, None);
         }
         Ok(())
     }
@@ -870,7 +970,15 @@ impl Current {
     /// Which of the macroblocks on the left (1) and above (2) have DC levels apart from the others in this plane.
     fn which_dc(&self, all: &[Macroblock], plane: usize) -> usize {
         let of = |index: usize| all[index].dc.shr(plane).bitand(1);
-        which([self.near.left.map(of), self.near.above.map(of)])
+        self.which([self.near.left.map(of), self.near.above.map(of)])
+    }
+
+    /// Which of the blocks on the left (1) and above (2) have levels. Those that are not there count as if they had
+    /// some, unless this macroblock depends on other pictures (section 9.3.3.1.1.9).
+    fn which(&self, [left, above]: [Option<u8>; 2]) -> usize {
+        let has_some =
+            |count: Option<u8>| count.map_or(self.macroblock.coding.is_intra(), |count| count > 0);
+        usize::from(has_some(left)) + 2 * usize::from(has_some(above))
     }
 }
 
@@ -881,12 +989,6 @@ fn mean(near: [Option<u8>; 2]) -> u8 {
         [Some(count), None] | [None, Some(count)] => count,
         [None, None] => 0,
     }
-}
-
-/// Which of the blocks on the left (1) and above (2) have levels. Those that are not there count as if they had some
-/// (section 9.3.3.1.1.9).
-fn which([left, above]: [Option<u8>; 2]) -> usize {
-    usize::from(left != Some(0)) + 2 * usize::from(above != Some(0))
 }
 
 impl Near {
@@ -901,15 +1003,15 @@ impl Near {
         Sides {
             left: self.left.is_some(),
             above: self.above.is_some(),
-            corner: self.corner,
-            right: self.right,
+            corner: self.corner.is_some(),
+            right: self.right.is_some(),
         }
     }
 
     /// What is around a block of 4x4 in this column and row, by the time that it is predicted.
     const fn sides_of_four(&self, x: usize, y: usize) -> Sides {
         let right = match (x, y) {
-            (3, 0) => self.right,
+            (3, 0) => self.right.is_some(),
             (_, 0) => self.above.is_some(),
             // Those come later.
             (3, _) | (1, 1 | 3) => false,
@@ -922,7 +1024,7 @@ impl Near {
     const fn sides_of_eight(&self, x: usize, y: usize) -> Sides {
         let right = match (x, y) {
             (0, 0) => self.above.is_some(),
-            (1, 0) => self.right,
+            (1, 0) => self.right.is_some(),
             _ => x == 0,
         };
         self.sides_of(x, y, right)
@@ -933,7 +1035,7 @@ impl Near {
             left: x > 0 || self.left.is_some(),
             above: y > 0 || self.above.is_some(),
             corner: match (x, y) {
-                (0, 0) => self.corner,
+                (0, 0) => self.corner.is_some(),
                 (0, _) => self.left.is_some(),
                 (_, 0) => self.above.is_some(),
                 _ => true,
@@ -1015,18 +1117,20 @@ where
     }
 }
 
-/// Transforms blocks and adds them to a macroblock whose first sample is `at`. Each has its own place there.
+/// Transforms blocks and adds them to a macroblock whose first sample is `at`. Each has its own place there. `along` is
+/// for those without any loss.
 fn add_blocks<S: Pixel>(
     canvas: &mut Canvas<'_, S>,
     at: usize,
     places: &[(usize, usize)],
     blocks: &mut [[i32; 16]],
     coded: u16,
+    along: Option<Along>,
 ) {
     for (block, (&(x, y), frequencies)) in places.iter().zip(blocks).enumerate() {
         if coded.shr(block).bitand(1) == 1 {
             let at = at + 4 * y * canvas.stride + 4 * x;
-            canvas.add::<4>(at, &taken(frequencies, None, 4));
+            canvas.add::<4>(at, &taken(frequencies, along, 4));
         }
     }
 }

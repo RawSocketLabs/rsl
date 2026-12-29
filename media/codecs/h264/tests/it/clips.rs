@@ -1,6 +1,6 @@
 //! Pictures of whole streams, which have to be the same as those of `FFmpeg`.
 
-use media_h264::{Decoder, Entropy, Error, Kind, Sets, Shown, Unit, Units};
+use media_h264::{Decoder, Entropy, Error, Kind, Sets, Shown, SliceKind, Unit, Units};
 use media_picture::Picture;
 
 /// Name, stream, and the checksum of each picture.
@@ -17,7 +17,7 @@ macro_rules! clip {
 }
 
 /// All clips. The README next to them says what is in them.
-pub(crate) const ALL: [Clip; 19] = [
+pub(crate) const ALL: [Clip; 29] = [
     clip!("random-gray-8", &[0xe0ed_101b, 0x527c_865b, 0x4814_a048]),
     clip!("random-420-8", &[0xc012_c562, 0x3e4c_7162]),
     clip!("random-420-8-lossless", &[0xdc09_6743, 0x9d7c_7ba4]),
@@ -47,11 +47,123 @@ pub(crate) const ALL: [Clip; 19] = [
         "random-cabac-444-9-lossless",
         &[0x34f9_1939, 0x0ea7_6df9, 0xdb71_5791]
     ),
+    clip!(
+        "random-p-gray-8",
+        &[
+            0xe6d1_f845,
+            0x6de4_0e4b,
+            0x015d_7d78,
+            0xa0ee_1c2b,
+            0xa1bb_122e,
+            0xd2be_58ea,
+            0x7bfc_c13b,
+            0x9cc0_6628
+        ]
+    ),
+    clip!(
+        "random-p-gray-12-lossless",
+        &[
+            0xf5b4_0b07,
+            0xd55c_010c,
+            0xa85b_3700,
+            0x209e_3cf7,
+            0xe3f3_5c7a,
+            0xd509_9cd2
+        ]
+    ),
+    clip!(
+        "random-p-420-8",
+        &[
+            0x003c_c709,
+            0x7065_c7c2,
+            0x3bf7_c6b4,
+            0x1419_c87c,
+            0xde8f_cc57,
+            0x0399_cba7,
+            0x530c_e2b8,
+            0x2d3d_cf6c
+        ]
+    ),
+    clip!("random-p-422-10", &[0xb19d_852b, 0xabdd_3e10]),
+    clip!(
+        "random-p-cabac-420-8",
+        &[
+            0xf592_fda1,
+            0xf0d3_efcd,
+            0xbcd6_fccd,
+            0x6474_dfb2,
+            0x3e5b_be8a
+        ]
+    ),
+    clip!(
+        "random-p-cabac-420-14",
+        &[
+            0x4918_cccd,
+            0xabc7_792b,
+            0x4043_0d29,
+            0xb8a8_71a3,
+            0x8312_ed70,
+            0xfac5_2e2d
+        ]
+    ),
+    clip!(
+        "random-p-cabac-422-10-lossless",
+        &[
+            0xbf75_d55d,
+            0xc646_53f6,
+            0x1206_ad16,
+            0xc6bf_903f,
+            0xf1e4_6245,
+            0x2e53_238a,
+            0xb7c2_7f92,
+            0xbbec_9e72
+        ]
+    ),
+    clip!(
+        "random-p-cabac-444-8",
+        &[
+            0xbc21_9e72,
+            0x30bf_c86a,
+            0x93c8_a182,
+            0x2dbc_b6bf,
+            0xd017_bb73
+        ]
+    ),
     clip!("video-420-8", &[0xb93e_418e, 0xd774_3948]),
     clip!("video-444-10", &[0xfc97_5d74, 0xcbaa_94f3]),
     clip!("video-cabac-420-8", &[0xb93e_418e, 0xd774_3948]),
     clip!("video-cabac-420-8-x264", &[0x1399_4579, 0xafbf_3826]),
     clip!("video-cabac-422-10", &[0x8b21_1295, 0xcf5b_448f]),
+    clip!(
+        "video-p-420-8-x264",
+        &[
+            0x303b_2ce9,
+            0x22ee_085d,
+            0x03d0_fd54,
+            0x8dda_cbbb,
+            0x10f8_8978,
+            0xaa78_5bf4,
+            0x2e7d_169a,
+            0xb7a9_eaa8,
+            0x1862_cd2a,
+            0x5a97_c277
+        ]
+    ),
+    clip!(
+        "video-p-cabac-420-8-x264",
+        &[
+            0xf2e7_6288,
+            0x01c3_3a7f,
+            0x9aa3_26cc,
+            0xe492_f70f,
+            0xddbb_a9e0,
+            0x9efd_7875,
+            0xea59_3539,
+            0x6df4_ff7e,
+            0xaa0c_dce0,
+            0x04c6_d04a
+        ]
+    ),
 ];
 
 /// Decodes all that can be decoded.
@@ -129,19 +241,22 @@ fn first_slice(stream: &[u8]) -> (Decoder, Unit<'_>) {
 }
 
 #[test]
-fn names_say_how_numbers_are_stored() {
+fn names_say_what_is_in_a_clip() {
     for (name, stream, _) in ALL {
         let mut sets = Sets::new();
+        let mut has_dependent = false;
         for unit in Units::after_start_codes(stream).expect("a stream") {
             let unit = unit.expect("a unit");
-            if unit.kind == Kind::IdrSlice {
+            if matches!(unit.kind, Kind::Slice | Kind::IdrSlice) {
                 let slice = sets.slice(&unit).expect("a slice");
                 let has_contexts = slice.picture.entropy == Entropy::Cabac;
                 assert_eq!(has_contexts, name.contains("cabac"), "{name}");
+                has_dependent |= slice.kind == SliceKind::P;
             } else {
                 sets.add(&unit).expect("a parameter set");
             }
         }
+        assert_eq!(has_dependent, name.contains("-p-"), "{name}");
     }
 }
 

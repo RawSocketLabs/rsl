@@ -3,6 +3,7 @@
 mod clips;
 mod decoder;
 mod hostile;
+mod kept;
 mod put;
 mod sets;
 mod slice;

@@ -70,11 +70,15 @@ FLAC files, WAV files, Opus in Ogg files, and tracks of FLAC, Opus or PCM to WAV
   set as bytes until a slice needs it, as where that ends depends on the sequence, which can come later or change.
   What the standard forbids is an error, but for numbers of the usability information that mean "unknown" in practice.
   Slice groups, SP and SI slices and data partitions are refused by name (`Feature`). Doc comments have the names
-  that the standard uses, in brackets. `Decoder` (`decoder/`) decodes intra pictures. Its `Reader` takes
-  each number of a macroblock from a `Source`: codes (CAVLC) or contexts (CABAC, `arithmetic.rs`). Whatever it can't do yet
-  is refused before it touches a picture. It smooths the edges of a picture once all of it is there, as prediction
-  needs the samples as they were before (clause 8.3). What is missing is gray, and the picture says that it is damaged.
-  FFmpeg differs from the standard in four places, which `h264pictures.py` names and steers clear of.
+  that the standard uses, in brackets. `Decoder` (`decoder/`) decodes I and P pictures. Its `Reader` takes
+  each number of a macroblock from a `Source`: codes (CAVLC) or contexts (CABAC, `arithmetic.rs`).
+  `macroblock/inter.rs` finds out where its blocks come from (`motion.rs`), and `compensate.rs` gets them from there.
+  It smooths the edges of a picture once all of it is there, as prediction needs the samples as they were before
+  (clause 8.3). `Kept` (`kept.rs`) has the pictures that others need or that are not shown yet, and `order.rs` says when
+  that is. A `Slice` that can't be decoded still changes what is kept, as its header says, so that later ones
+  find the right pictures. What is missing is gray, and the picture says that it is damaged, like all that depend on it.
+  Where the header itself is lost, all pictures before it are doubtful to those after it.
+  FFmpeg differs from the standard in some places, which `h264pictures.py` names and steers clear of.
 - `codecs/png/` (`media-png`) — an encoder of PNG images from a gray or RGB `Picture`. It converts nothing: another layout or
   depth is an error. Each row gets the filter that leaves the smallest numbers (`filter.rs`), and `compression` does
   the rest. sRGB is written as an `sRGB` chunk, other known colors as `cICP`, and unknown ones not at all.

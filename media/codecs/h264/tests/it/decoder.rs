@@ -408,7 +408,7 @@ fn what_can_not_be_decoded_yet_is_refused() {
     let field = Put::new(0x65).ue([0, 7, 0]).bits("0000 1 0").ue([0]);
     let field = field.bits("00").se([0]).ue([1]);
     for (stream, slice, feature) in [
-        (GRAY, dependent(), Feature::References),
+        (GRAY, slice_of_b(), Feature::Bidirectional),
         (has_fields, field, Feature::Fields),
     ] {
         let mut decoder = stream.decoder(NO_LIMIT);
@@ -431,10 +431,11 @@ fn pictures_take_no_more_than_the_limit() {
     assert!(decoder.next_picture().is_some());
 }
 
-/// A slice of a P picture (`frame_num` 1), which can't be decoded yet.
-fn dependent() -> Put {
-    // `num_ref_idx_active_override_flag`, `ref_pic_list_modification_flag_l0`, no marking, and no smoothing.
-    let put = Put::new(0x41).ue([0, 5, 0]).bits("0001 0 0 0").se([0]);
+/// A slice of a B picture (`frame_num` 1), which can't be decoded yet.
+fn slice_of_b() -> Put {
+    // `direct_spatial_mv_pred_flag`, `num_ref_idx_active_override_flag`, `ref_pic_list_modification_flag_l0` and the
+    // same for `l1`, no marking, and no smoothing.
+    let put = Put::new(0x41).ue([0, 6, 0]).bits("0001 1 0 0 0 0").se([0]);
     put.ue([1]).bits("1111 1111")
 }
 
@@ -442,12 +443,12 @@ fn dependent() -> Put {
 fn a_refused_slice_ends_the_picture_before_it() {
     let half = |first, value| stored(slice(first, 0), 8, [value; 256]);
     let whole = |value| stored(half(0, value), 8, [value; 256]);
-    let missing = Err(Error::Unsupported(Feature::References));
+    let missing = Err(Error::Unsupported(Feature::Bidirectional));
 
     // Two whole pictures with the same number, which is fine as another picture is between them.
     let mut decoder = GRAY.decoder(NO_LIMIT);
     push(&mut decoder, &whole(10).unit()).unwrap();
-    assert_eq!(push(&mut decoder, &dependent().unit()), missing);
+    assert_eq!(push(&mut decoder, &slice_of_b().unit()), missing);
     push(&mut decoder, &whole(200).unit()).unwrap();
     for value in [10, 200] {
         let shown = decoder.next_picture().unwrap();
@@ -457,7 +458,7 @@ fn a_refused_slice_ends_the_picture_before_it() {
     // The first half of one, and the second half of the other.
     let mut decoder = GRAY.decoder(NO_LIMIT);
     push(&mut decoder, &half(0, 10).unit()).unwrap();
-    assert_eq!(push(&mut decoder, &dependent().unit()), missing);
+    assert_eq!(push(&mut decoder, &slice_of_b().unit()), missing);
     push(&mut decoder, &half(1, 200).unit()).unwrap();
     decoder.finish();
     for row in [[10, 128], [128, 200]] {
@@ -587,6 +588,26 @@ fn varied(start: Put, kind: i32) -> Put {
     (steps.into_iter()).fold(put, |put, [step, size]| level(put, step, size))
 }
 
+/// The start of a P slice, for the first picture after one that doesn't depend on others. `plane` is only there if each
+/// has slices of its own.
+fn slice_of_p(plane: Option<u32>) -> Put {
+    let put = Put::new(0x41).ue([0, 5, 0]);
+    let put = plane.into_iter().fold(put, |put, plane| put.u(2, plane));
+    // One picture in the list, which stays as it is, and the oldest one goes.
+    put.bits("0001 0 0 0")
+}
+
+/// The rest of it, for `count` macroblocks that all come from the same distance and have no levels. All edges are
+/// smoothed as much as possible.
+fn moved(start: Put, count: u32, vector: [i32; 2], quantizer: i32) -> Put {
+    let put = start.se([quantizer]).ue([0]).se([6, 6]);
+    (0..count).fold(put, |put, index| {
+        // Only the first vector is not as expected.
+        let change = if index == 0 { vector } else { [0; 2] };
+        put.ue([0, 0]).se(change).ue([0])
+    })
+}
+
 #[test]
 fn separate_planes_are_like_gray_pictures() {
     let separate = Stream {
@@ -605,6 +626,14 @@ fn separate_planes_are_like_gray_pictures() {
     }
     let shown = decoder.next_picture().unwrap();
     assert!(!shown.is_damaged);
+    // Each plane of the next picture moves by itself.
+    let vector = |kind: i32| [5 + kind, 3 - 2 * kind];
+    for (plane, kind) in [(1, 1), (2, 2), (0, 0)] {
+        let slice = moved(slice_of_p(Some(plane)), 6, vector(kind), 12);
+        push(&mut decoder, &slice.unit()).unwrap();
+    }
+    let next = decoder.next_picture().unwrap();
+    assert!(!next.is_damaged);
     for (plane, kind) in [(0, 0), (1, 1), (2, 2)] {
         let gray = Stream {
             format: 0,
@@ -619,6 +648,11 @@ fn separate_planes_are_like_gray_pictures() {
         let alone = decoder.next_picture().unwrap();
         assert!(first_row(&alone).len() > 6, "the edges are smoothed");
         assert_eq!(samples(&shown, plane), samples(&alone, 0), "plane {plane}");
+        let slice = moved(slice_of_p(None), 6, vector(kind), 12);
+        push(&mut decoder, &slice.unit()).unwrap();
+        let next_alone = decoder.next_picture().unwrap();
+        assert_ne!(samples(&alone, 0), samples(&next_alone, 0));
+        assert_eq!(samples(&next, plane), samples(&next_alone, 0), "{plane}");
     }
 }
 
@@ -640,21 +674,30 @@ fn luma_and_color_can_have_different_depths() {
         let put = (0..256).fold(put, |put, _| put.u(luma as usize, (1 << (luma - 1)) + 9));
         let put = (0..128).fold(put, |put, _| put.u(color as usize, (1 << (color - 1)) + 5));
         let mut decoder = stream.decoder(NO_LIMIT);
-        push(&mut decoder, &put.unit()).unwrap();
-        let shown = decoder.next_picture().unwrap();
-        assert!(!shown.is_damaged);
-        shown
+        // The next picture comes from between the samples of this one.
+        let next = moved(slice_of_p(None), 2, [5, 3], quantizer);
+        [put, next].map(|put| {
+            push(&mut decoder, &put.unit()).unwrap();
+            let shown = decoder.next_picture().unwrap();
+            assert!(!shown.is_damaged);
+            shown
+        })
     };
     for (luma, color) in [(8, 14), (14, 8), (9, 11), (11, 9)] {
         for quantizer in [-26, 14, 25] {
             let name = format!("{luma} and {color} bits, quantizer {}", quantizer + 26);
             let both = decode(luma, color, quantizer);
             let like_luma = decode(luma, luma, quantizer);
-            assert_eq!(samples(&both, 0), samples(&like_luma, 0), "{name}");
             let like_color = decode(color, color, quantizer);
-            for plane in 1..3 {
-                let (own, other) = (samples(&both, plane), samples(&like_color, plane));
-                assert_eq!(own, other, "{name}, plane {plane}");
+            assert_ne!(samples(&both[0], 0), samples(&both[1], 0), "{name}");
+            for (both, (like_luma, like_color)) in
+                both.iter().zip(like_luma.iter().zip(&like_color))
+            {
+                assert_eq!(samples(both, 0), samples(like_luma, 0), "{name}");
+                for plane in 1..3 {
+                    let (own, other) = (samples(both, plane), samples(like_color, plane));
+                    assert_eq!(own, other, "{name}, plane {plane}");
+                }
             }
         }
     }

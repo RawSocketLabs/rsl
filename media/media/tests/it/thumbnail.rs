@@ -531,9 +531,7 @@ fn several_pictures_in_one_frame() {
     assert_eq!(first.caveats(), [Caveat::DamagedPicture { track: 0 }]);
 
     let reason = refusal(of(&[&next]).thumbnail());
-    let others = media_h264::Feature::References;
-    let others = media_h264::Error::Unsupported(others);
-    assert_eq!(reason, Refusal::H264(others));
+    assert_eq!(reason, Refusal::H264(media_h264::Error::NoReference));
 }
 
 /// Each has another shape of its pixels, in the file and in the stream.

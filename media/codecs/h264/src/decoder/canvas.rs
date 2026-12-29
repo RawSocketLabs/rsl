@@ -1,12 +1,13 @@
 //! The samples of a plane while its picture is decoded.
 
-use core::ops::{Add, Shr, Sub};
+use alloc::sync::Arc;
+use core::ops::{Add, Mul, Shr, Sub};
 
-use media_picture::Sample;
+use media_picture::{Frame, Picture, Sample};
 
 /// A type of samples that pictures are decoded to.
 pub(crate) trait Pixel: Sample {
-    /// What the edges between blocks are smoothed with. The smaller it is, the more samples go into a register.
+    /// What the edges between blocks are smoothed with, and what lies between samples is found with. The smaller it is, the more samples go into a register.
     type Wide: Wide;
 
     /// Its value to smooth with.
@@ -18,6 +19,9 @@ pub(crate) trait Pixel: Sample {
     /// The sample with this value, which is not negative and fits.
     fn of(value: i32) -> Self;
 
+    /// The frame of a picture, if its samples are of this type.
+    fn frame(picture: &Picture) -> Option<&Arc<Frame<Self>>>;
+
     /// Its value.
     fn value(self) -> i32 {
         let value: u16 = self.into();
@@ -25,9 +29,17 @@ pub(crate) trait Pixel: Sample {
     }
 }
 
-/// Holds eight times the largest sample, and negative numbers.
+/// Holds 64 times the largest sample, and negative numbers.
 pub(crate) trait Wide:
-    Copy + Default + Ord + From<i16> + Add<Output = Self> + Sub<Output = Self> + Shr<u32, Output = Self>
+    Copy
+    + Default
+    + Ord
+    + From<i16>
+    + Into<i32>
+    + Add<Output = Self>
+    + Sub<Output = Self>
+    + Mul<Output = Self>
+    + Shr<u32, Output = Self>
 {
 }
 
@@ -49,6 +61,13 @@ impl Pixel for u8 {
     fn of(value: i32) -> Self {
         value.to_le_bytes()[0]
     }
+
+    fn frame(picture: &Picture) -> Option<&Arc<Frame<Self>>> {
+        match picture {
+            Picture::Eight(frame) => Some(frame),
+            Picture::Sixteen(_) => None,
+        }
+    }
 }
 
 impl Pixel for u16 {
@@ -65,6 +84,13 @@ impl Pixel for u16 {
     fn of(value: i32) -> Self {
         let [low, high, ..] = value.to_le_bytes();
         Self::from_le_bytes([low, high])
+    }
+
+    fn frame(picture: &Picture) -> Option<&Arc<Frame<Self>>> {
+        match picture {
+            Picture::Eight(_) => None,
+            Picture::Sixteen(frame) => Some(frame),
+        }
     }
 }
 
