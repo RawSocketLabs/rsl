@@ -389,6 +389,34 @@ fn pictures_without_a_keyframe() {
 }
 
 #[test]
+fn last_picture_with_zero_duration_still_needs_its_keyframe() {
+    let puts = [Put::key(1, 120, 0), Put::other(1, 350, 1).lasts(0)];
+    let part = made(&[video()], &puts, 230, None);
+    assert_eq!(part.range, (0, 230));
+    assert_eq!(names(&part, 1), [0, 1]);
+    assert_eq!(part.caveats, [wider(230, 0)]);
+
+    // When another track anchors the start at that frame, a non-keyframe alone is left out.
+    let puts = [
+        Put::key(1, 120, 0),
+        Put::key(1, 350, 1),
+        Put::key(2, 120, 2),
+        Put::other(2, 350, 3).lasts(0),
+    ];
+    let part = made(&[video(), video()], &puts, 230, None);
+    assert_eq!(part.range, (230, 230));
+    assert_eq!(names(&part, 1), [1]);
+    assert_eq!(names(&part, 2), [] as [u8; 0]);
+    assert_eq!(part.caveats, [Caveat::LeftOut { track: 1 }]);
+
+    // A final picture with nonzero duration that ends right at the cut is already over.
+    let puts = [Put::key(1, 120, 0).lasts(230)];
+    let clip = matroska_with("matroska", &[video()], &cluster(&puts));
+    let kind = cut(&clip, 230, None).expect_err("it ended right there");
+    assert!(matches!(kind, ErrorKind::NothingPlays));
+}
+
+#[test]
 fn a_track_that_has_nothing_then() {
     let mut puts = film();
     puts.push(Put::key(3, 0, 200).lasts(100));
