@@ -33,6 +33,7 @@ members = [
     "media/cli",
     "media/codecs/flac",
     "media/codecs/h264",
+    "media/codecs/jpeg",
     "media/codecs/opus",
     "media/codecs/png",
     "media/containers/isobmff",
@@ -243,6 +244,8 @@ criterion = "0.8"
 flate2 = "1.1"
 # Another PNG decoder for the tests of media-png.
 png = "0.18"
+# Another JPEG decoder for the tests of media-jpeg.
+zune-jpeg = "0.5"
 tracing-subscriber = { version = "0.3", default-features = false, features = ["fmt"] }
 bitbybit = "2.0.1"
 arbitrary-int = "2.1"

@@ -85,6 +85,10 @@ FLAC files, WAV files, Opus in Ogg files, and tracks of FLAC, Opus or PCM to WAV
 - `codecs/png/` (`media-png`) — an encoder of PNG images from a gray or RGB `Picture`. It converts nothing: another layout or
   depth is an error. Each row gets the filter that leaves the smallest numbers (`filter.rs`), and `compression` does
   the rest. sRGB is written as an `sRGB` chunk, other known colors as `cICP`, and unknown ones not at all.
+- `codecs/jpeg/` (`media-jpeg`) — an encoder of baseline JPEG images from a gray or RGB `Picture` with 8 bits. It turns the
+  colors into those of the file (`planes.rs`) and blocks into waves (`transform.rs`), both in whole numbers, so that a file
+  is the same on every machine. What has to be written is collected first (`tokens.rs`), because the codes are made for the
+  image (`codes.rs`). The steps for each quality are those of libjpeg (`tables.rs`).
 - `media/` (`media`) — the library to use: `media::open` finds out what a file is and describes it the
   same way whichever container it is. It is where files are read and written, and it depends on the crates
   above. A `Selection` says what to take of a `Source`. For MP4, `Splice` works out which packets and edits
@@ -183,6 +187,9 @@ made of them. What CELT makes up for empty frames only has to come close.
 
 `codecs/png/tests/it` decodes images with the `png` crate and compares one of them byte by byte.
 
+`codecs/jpeg/tests/it` takes files apart by itself (`file.rs`) and compares each number with the formulas of the standard.
+It also decodes images with the `zune-jpeg` crate, and compares one file byte by byte.
+
 `media/tests/it` opens the small clips in `media/tests/clips`, as they are and with a few bytes changed;
 the README there says how they were made. Cuts are tested on files that `movie.rs` builds, whose samples hold
 their own number. A plain player there says which one is on at a time, in the source and in the new file.
@@ -198,7 +205,7 @@ some are missing or say the wrong time. `thumbnail.rs` makes pictures of H.264 t
 block in a gray of its own, so that a test knows which picture it sees and which way up. Those that depend on others only
 have one column of their own, so that it also knows which of them were decoded.
 
-Run: `cargo test -p media-types -p media-matroska -p media-isobmff -p media-wav -p media-ogg -p media-flac -p media-opus -p media-picture -p media-png -p media-h264 -p media -p media-cli`. To add a clip, or to check the dumps, the
+Run: `cargo test -p media-types -p media-matroska -p media-isobmff -p media-wav -p media-ogg -p media-flac -p media-opus -p media-picture -p media-png -p media-jpeg -p media-h264 -p media -p media-cli`. To add a clip, or to check the dumps, the
 reader and the writer on real files, with ffmpeg (NVENC), mkvmerge and mkvpropedit installed:
 
 ```sh
@@ -206,6 +213,7 @@ media/scripts/corpus.sh "$TMPDIR/clips"        # build the clips and their dumps
 media/scripts/flaccheck.py "$TMPDIR/flac"      # what media-flac decodes must be what ffmpeg does, and the other way round
 media/scripts/opuscheck.py "$TMPDIR/opus"      # what media-opus decodes must be what libopus does
 media/scripts/pngcheck.py "$TMPDIR/png"        # ffmpeg must see the pixels that media-png was given
+media/scripts/jpegcheck.py "$TMPDIR/jpeg"      # files of media-jpeg must be as good as those of libjpeg, and as small
 media/scripts/h264check.py video.h264          # media-h264 must read the numbers that ffmpeg does
 media/scripts/h264pictures.py --random 10000   # and decode streams that the script makes up to the samples that ffmpeg does
 media/scripts/wavcheck.py "$TMPDIR/wav"        # ffmpeg must read what media-wav wrote, and media-wav find what ffmpeg does
