@@ -80,11 +80,12 @@ pub struct Namespace {
 }
 
 impl Namespace {
-    /// Read the two numbers from information of Linux. Both are zero for
-    /// anything that is not in hardware.
-    pub(super) fn read<const N: usize>(info: &Buffer<N>, at: usize) -> Option<Self> {
-        let (device, inode) = (info.wide(at), info.wide(at + 8));
-        (inode != 0).then_some(Self { device, inode })
+    /// Build from decoded `sys::info::RawNamespace`.
+    pub(super) const fn from_raw(raw: crate::sys::info::RawNamespace) -> Self {
+        Self {
+            device: raw.device,
+            inode: raw.inode,
+        }
     }
 
     /// The namespace of the calling thread.
@@ -197,38 +198,35 @@ fn source(records: &[([u32; 4], u64)], types: &[u8]) -> io::Result<Vec<SourceLin
 }
 
 /// Size of `struct bpf_prog_info` without its last padding.
-const SIZE: usize = 232;
+const SIZE: usize = crate::sys::info::PROG_INFO;
 
 /// Statistics of a program, from its information.
 pub(super) fn stats(info: &Buffer<SIZE>, written: u32) -> Stats {
+    let raw = crate::sys::info::program_stats(info, written);
     Stats {
-        id: info.word(4),
-        runtime: Duration::from_nanos(info.wide(192)),
-        runs: info.wide(200),
-        recursion_misses: (written >= 216).then(|| info.wide(208)),
+        id: raw.id,
+        runtime: raw.runtime,
+        runs: raw.runs,
+        recursion_misses: raw.recursion_misses,
     }
 }
 
 fn describe(info: &Buffer<SIZE>, maps: Vec<u32>) -> ProgramInfo {
-    let name = info.0[64..80].split(|&b| b == 0).next().unwrap_or_default();
+    let raw = crate::sys::info::program_info(info);
     ProgramInfo {
-        id: info.word(4),
-        kind: ProgramType::from_number(info.word(0)),
-        name: String::from_utf8_lossy(name).into_owned(),
-        tag: info.0[8..16].try_into().expect("eight bytes"),
-        loaded: Duration::from_nanos(info.wide(40)),
-        user: info.word(48),
+        id: raw.id,
+        kind: raw.kind,
+        name: raw.name,
+        tag: raw.tag,
+        loaded: raw.loaded,
+        user: raw.user,
         maps,
-        interface: NonZeroU32::new(info.word(80)),
-        namespace: Namespace::read(info, 88),
-        // One bit, whose place in the word depends on the byte order.
-        gpl: info.word(84) != 0,
-        types: NonZeroU32::new(info.word(128)),
-        target: (info.word(224) != 0).then(|| Target {
-            types: info.word(220),
-            id: info.word(224),
-        }),
-        verified_instructions: info.word(216),
+        interface: raw.interface,
+        namespace: raw.namespace.map(Namespace::from_raw),
+        gpl: raw.gpl,
+        types: raw.types,
+        target: raw.target.map(|(types, id)| Target { types, id }),
+        verified_instructions: raw.verified_instructions,
     }
 }
 
@@ -364,7 +362,7 @@ impl ProgramFd {
     pub fn lines(&self) -> io::Result<Vec<SourceLine>> {
         let records = query::lines(self.as_fd())?;
         let (info, _) = sys::info::<SIZE>(self.as_fd(), 208)?;
-        match NonZeroU32::new(info.word(128)) {
+        match crate::sys::info::program_btf_id(&info) {
             Some(id) if !records.is_empty() => {
                 source(&records, &types::read(types::by_id(id, None)?.as_fd())?)
             }
@@ -393,7 +391,7 @@ impl ProgramFd {
     pub fn functions(&self) -> io::Result<Vec<LoadedFunction>> {
         let found = query::functions(self.as_fd())?;
         let (info, _) = sys::info::<SIZE>(self.as_fd(), 208)?;
-        let types = match NonZeroU32::new(info.word(128)) {
+        let types = match crate::sys::info::program_btf_id(&info) {
             Some(id) if !found.records.is_empty() => types::read(types::by_id(id, None)?.as_fd())?,
             _ => Vec::new(),
         };

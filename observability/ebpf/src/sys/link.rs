@@ -7,7 +7,7 @@ use std::num::NonZeroU32;
 use std::os::fd::{AsFd, BorrowedFd, OwnedFd};
 
 use super::{Buffer, length};
-use crate::uapi::AttachType;
+use crate::uapi::{AttachType, Command};
 
 /// What a link attaches to, in the second word of the attributes.
 #[derive(Clone, Copy)]
@@ -265,7 +265,7 @@ pub(crate) fn create(
     // SAFETY: BPF_LINK_CREATE reads descriptors, scalars and the arrays in
     // `details`, which are borrowed for this call and have the stated counts.
     // Pointers in `names` come from strings that the caller keeps alive.
-    unsafe { attr.open(28) }
+    unsafe { attr.open(Command::LinkCreate.number()) }
 }
 
 /// Make a link run another program, or register another structure. Linux
@@ -285,7 +285,7 @@ pub(crate) fn update(
     }
 
     // SAFETY: BPF_LINK_UPDATE reads up to three live descriptors.
-    unsafe { attr.call(29) }.map(|_| ())
+    unsafe { attr.call(Command::LinkUpdate.number()) }.map(|_| ())
 }
 
 /// Detach a link whose descriptor or pin remains.
@@ -294,7 +294,7 @@ pub(crate) fn detach(link: BorrowedFd<'_>) -> io::Result<()> {
     attr.fd(0, link);
 
     // SAFETY: BPF_LINK_DETACH reads one live descriptor.
-    unsafe { attr.call(34) }.map(|_| ())
+    unsafe { attr.call(Command::LinkDetach.number()) }.map(|_| ())
 }
 
 /// Start one walk of an iterator link.
@@ -303,7 +303,7 @@ pub(crate) fn iterate(link: BorrowedFd<'_>) -> io::Result<OwnedFd> {
     attr.fd(0, link);
 
     // SAFETY: BPF_ITER_CREATE reads one live descriptor and returns a new one.
-    unsafe { attr.open(33) }
+    unsafe { attr.open(Command::IterCreate.number()) }
 }
 
 /// Attach or detach without a link, for targets that have none.
@@ -328,7 +328,7 @@ pub(crate) fn attach(
     target: BorrowedFd<'_>,
     attach: AttachType,
 ) -> io::Result<()> {
-    direct(8, program, target, attach)
+    direct(Command::ProgAttach.number(), program, target, attach)
 }
 
 /// `BPF_PROG_DETACH`, the opposite of [`attach`].
@@ -337,7 +337,7 @@ pub(crate) fn remove(
     target: BorrowedFd<'_>,
     attach: AttachType,
 ) -> io::Result<()> {
-    direct(9, program, target, attach)
+    direct(Command::ProgDetach.number(), program, target, attach)
 }
 
 /// Open a raw or typed tracepoint, or attach a traced function. A typed
@@ -356,7 +356,7 @@ pub(crate) fn trace(
 
     // SAFETY: BPF_RAW_TRACEPOINT_OPEN borrows a NUL-terminated name
     // (null for BTF tracing) and returns a new link FD.
-    unsafe { attr.open(17) }
+    unsafe { attr.open(Command::RawTracePointOpen.number()) }
 }
 
 #[cfg(test)]

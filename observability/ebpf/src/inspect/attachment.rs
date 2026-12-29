@@ -9,6 +9,7 @@ use std::path::PathBuf;
 
 use crate::inspect;
 use crate::program::{Link, ProgramFd, Protocol, Stage};
+use crate::sys::info::{self, RawIterScope, RawLinkDetail, RawPerfEvent};
 use crate::sys::query::{self, LinkAnswer};
 use crate::uapi::{AttachType, LinkType};
 
@@ -375,87 +376,70 @@ fn path(bytes: Vec<u8>) -> PathBuf {
     OsString::from_vec(bytes).into()
 }
 
-/// Which objects of an iterator. The kernel fills a union, whose meaning
-/// depends on the kind of object.
-fn scope(answer: &LinkAnswer) -> IteratorScope {
-    let data = &answer.data;
-    match answer.name.as_slice() {
-        b"bpf_map_elem" | b"bpf_sk_storage_map" | b"sockmap" => IteratorScope::Map(data.word(28)),
-        b"cgroup" => IteratorScope::Cgroup {
-            cgroup: data.wide(32),
-            order: data.word(40),
-        },
-        b"task" | b"task_file" | b"task_vma" => {
-            match (
-                NonZeroU32::new(data.word(32)),
-                NonZeroU32::new(data.word(36)),
-            ) {
-                (Some(thread), _) => IteratorScope::Thread(thread),
-                (None, Some(process)) => IteratorScope::Process(process),
-                (None, None) => IteratorScope::All,
-            }
-        }
-        _ => IteratorScope::All,
+fn scope(raw: RawIterScope) -> IteratorScope {
+    match raw {
+        RawIterScope::Map(id) => IteratorScope::Map(id),
+        RawIterScope::Cgroup { cgroup, order } => IteratorScope::Cgroup { cgroup, order },
+        RawIterScope::Thread(tid) => IteratorScope::Thread(tid),
+        RawIterScope::Process(pid) => IteratorScope::Process(pid),
+        RawIterScope::All => IteratorScope::All,
     }
 }
 
-/// Several functions by type ID. The IDs take half of the room.
-fn traced(answer: &LinkAnswer) -> Vec<TracedFunction> {
-    let [ids, addresses, cookies] = &answer.words;
-    let ids = ids.iter().flat_map(|pair| {
-        let bytes = pair.to_ne_bytes();
-        let half = |at: usize| [bytes[at], bytes[at + 1], bytes[at + 2], bytes[at + 3]];
-        [half(0), half(4)].map(u32::from_ne_bytes)
-    });
-    ids.zip(addresses.iter().zip(cookies))
-        .map(|(function, (&address, &cookie))| TracedFunction {
-            function,
-            address,
+fn perf_event(raw: RawPerfEvent) -> Attachment {
+    match raw {
+        RawPerfEvent::UProbe {
+            file,
+            offset,
+            counter,
+            returns,
             cookie,
-        })
-        .collect()
-}
-
-fn perf_event(answer: LinkAnswer) -> Attachment {
-    let data = answer.data;
-    let kind = data.word(16);
-    match kind {
-        1 | 2 => Attachment::UProbe {
-            file: path(answer.name),
-            offset: data.word(36).into(),
-            counter: data.wide(48),
-            returns: kind == 2,
-            cookie: data.wide(40),
+        } => Attachment::UProbe {
+            file: path(file),
+            offset,
+            counter,
+            returns,
+            cookie,
         },
-        3 | 4 => Attachment::KProbe {
-            function: text(answer.name),
-            offset: data.word(36).into(),
-            address: data.wide(40),
-            returns: kind == 4,
-            missed: data.wide(48),
-            cookie: data.wide(56),
+        RawPerfEvent::KProbe {
+            function,
+            offset,
+            address,
+            returns,
+            missed,
+            cookie,
+        } => Attachment::KProbe {
+            function: text(function),
+            offset,
+            address,
+            returns,
+            missed,
+            cookie,
         },
-        5 => Attachment::TracePoint {
-            name: text(answer.name),
-            cookie: data.wide(40),
+        RawPerfEvent::TracePoint { name, cookie } => Attachment::TracePoint {
+            name: text(name),
+            cookie,
         },
-        6 => Attachment::PerfEvent {
-            config: data.wide(24),
-            kind: data.word(32),
-            cookie: data.wide(40),
+        RawPerfEvent::Event {
+            config,
+            kind,
+            cookie,
+        } => Attachment::PerfEvent {
+            config,
+            kind,
+            cookie,
         },
-        _ => Attachment::Unknown,
+        RawPerfEvent::Unknown => Attachment::Unknown,
     }
 }
 
-fn netfilter(answer: &LinkAnswer) -> Attachment {
-    let data = &answer.data;
-    let protocol = match data.word(16) {
+fn netfilter(pf: u32, hooknum: u32, priority: i32, flags: u32) -> Attachment {
+    let protocol = match pf {
         2 => Protocol::Ipv4,
         10 => Protocol::Ipv6,
         _ => return Attachment::Unknown,
     };
-    let stage = match data.word(20) {
+    let stage = match hooknum {
         0 => Stage::PreRouting,
         1 => Stage::LocalIn,
         2 => Stage::Forward,
@@ -466,92 +450,99 @@ fn netfilter(answer: &LinkAnswer) -> Attachment {
     Attachment::Netfilter {
         protocol,
         stage,
-        priority: i32::from_ne_bytes(data.word(24).to_ne_bytes()),
-        defragment: data.word(28) & 1 != 0,
+        priority,
+        defragment: flags & 1 != 0,
     }
 }
 
 fn describe(answer: LinkAnswer) -> LinkInfo {
-    let data = &answer.data;
-    let id = data.word(4);
-    let program = NonZeroU32::new(data.word(8));
-    let kind = LinkType::from_number(data.word(0));
-    let hook = |at| AttachType::from_number(data.word(at));
-    let interface = NonZeroU32::new(data.word(16));
-    let attachment = match kind {
-        Some(LinkType::RawTracePoint) => Attachment::RawTracePoint {
-            cookie: data.wide(32),
-            name: text(answer.name),
+    let raw = info::link_info(answer);
+    let attachment = match raw.detail {
+        RawLinkDetail::RawTracePoint { name, cookie } => Attachment::RawTracePoint {
+            name: text(name),
+            cookie,
         },
-        Some(LinkType::Tracing) => Attachment::Function {
-            // Linux gives a replacement number 0, which is a cgroup hook.
-            kind: hook(16).filter(|kind| kind.number() != 0),
-            object: data.word(20),
-            function: data.word(24),
-            cookie: data.wide(32),
+        RawLinkDetail::Tracing {
+            kind,
+            object,
+            function,
+            cookie,
+        } => Attachment::Function {
+            kind,
+            object,
+            function,
+            cookie,
         },
-        Some(LinkType::TracingMulti) => Attachment::Functions {
-            kind: hook(16),
-            types: data.word(24),
-            functions: traced(&answer),
-        },
-        Some(LinkType::Cgroup) => Attachment::Cgroup {
-            cgroup: NonZeroU64::new(data.wide(16)),
-            kind: hook(24),
-        },
-        Some(LinkType::Iter) => Attachment::Iterator {
-            scope: scope(&answer),
-            objects: text(answer.name),
-        },
-        Some(LinkType::Netns) => Attachment::Namespace {
-            inode: data.word(16),
-            kind: hook(20),
-        },
-        Some(LinkType::Xdp) => Attachment::Xdp { interface },
-        Some(LinkType::PerfEvent) => perf_event(answer),
-        Some(LinkType::KProbeMulti) => Attachment::KProbes {
-            returns: data.word(28) & 1 != 0,
-            missed: data.wide(32),
-            functions: (answer.words[0].iter().zip(&answer.words[1]))
-                .map(|(&address, &cookie)| ProbedFunction { address, cookie })
+        RawLinkDetail::TracingMulti {
+            kind,
+            types,
+            functions,
+        } => Attachment::Functions {
+            kind,
+            types,
+            functions: functions
+                .into_iter()
+                .map(|(function, address, cookie)| TracedFunction {
+                    function,
+                    address,
+                    cookie,
+                })
                 .collect(),
         },
-        Some(LinkType::UProbeMulti) => Attachment::UProbes {
-            returns: data.word(56) & 1 != 0,
-            process: NonZeroU32::new(data.word(60)),
-            probes: (answer.words[0].iter())
-                .zip(answer.words[1].iter().zip(&answer.words[2]))
-                .map(|(&offset, (&counter, &cookie))| ProbedAddress {
+        RawLinkDetail::Cgroup { cgroup, kind } => Attachment::Cgroup { cgroup, kind },
+        RawLinkDetail::Iter { objects, scope: s } => Attachment::Iterator {
+            scope: scope(s),
+            objects: text(objects),
+        },
+        RawLinkDetail::Netns { inode, kind } => Attachment::Namespace { inode, kind },
+        RawLinkDetail::Xdp { interface } => Attachment::Xdp { interface },
+        RawLinkDetail::PerfEvent(event) => perf_event(event),
+        RawLinkDetail::KProbeMulti {
+            returns,
+            missed,
+            functions,
+        } => Attachment::KProbes {
+            returns,
+            missed,
+            functions: functions
+                .into_iter()
+                .map(|(address, cookie)| ProbedFunction { address, cookie })
+                .collect(),
+        },
+        RawLinkDetail::UProbeMulti {
+            file,
+            returns,
+            process,
+            probes,
+        } => Attachment::UProbes {
+            returns,
+            process,
+            probes: probes
+                .into_iter()
+                .map(|(offset, counter, cookie)| ProbedAddress {
                     offset,
                     counter,
                     cookie,
                 })
                 .collect(),
-            file: path(answer.name),
+            file: path(file),
         },
-        Some(LinkType::StructOps) => Attachment::Structure {
-            map: data.word(16),
-            cgroup: NonZeroU64::new(data.wide(24)),
-        },
-        Some(LinkType::Netfilter) => netfilter(&answer),
-        Some(LinkType::Tcx) => Attachment::Tcx {
-            interface,
-            kind: hook(20),
-        },
-        Some(LinkType::Netkit) => Attachment::Netkit {
-            interface,
-            kind: hook(20),
-        },
-        Some(LinkType::SockMap) => Attachment::SocketMap {
-            map: data.word(16),
-            kind: hook(20),
-        },
-        None => Attachment::Unknown,
+        RawLinkDetail::StructOps { map, cgroup } => Attachment::Structure { map, cgroup },
+        RawLinkDetail::Netfilter {
+            pf,
+            hooknum,
+            priority,
+            flags,
+        } => netfilter(pf, hooknum, priority, flags),
+        RawLinkDetail::Tcx { interface, kind } => Attachment::Tcx { interface, kind },
+        RawLinkDetail::Netkit { interface, kind } => Attachment::Netkit { interface, kind },
+        RawLinkDetail::SockMap { map, kind } => Attachment::SocketMap { map, kind },
+        RawLinkDetail::Unknown => Attachment::Unknown,
     };
     LinkInfo {
-        id,
-        program,
-        kind,
+        id: raw.id,
+        program: raw.program,
+        kind: raw.kind,
         attachment,
     }
 }
@@ -673,7 +664,12 @@ mod tests {
             vec![1, 2, 3],
             vec![4, 5, 6],
         ];
-        let seen = traced(&answer(&[], b"", words));
+        let Attachment::Functions {
+            functions: seen, ..
+        } = describe(answer(&[(0, LinkType::TracingMulti.number())], b"", words)).attachment
+        else {
+            panic!("not tracing multi");
+        };
         let seen: Vec<_> = (seen.iter().map(|f| (f.function, f.address, f.cookie))).collect();
         assert_eq!(seen, [(11, 1, 4), (12, 2, 5), (13, 3, 6)]);
     }

@@ -8,6 +8,7 @@ use std::os::fd::{AsFd, AsRawFd, BorrowedFd, FromRawFd, OwnedFd};
 
 use super::{Buffer, invalid, length};
 use crate::program::PacketRun;
+use crate::uapi::Command;
 
 /// What Linux takes as the context of a test run and does with it.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -147,7 +148,7 @@ pub(crate) fn run<'a>(
     // most the stated sizes to the output and to the context, after it has
     // read them. All of them live for the call. Only functions of a kernel
     // structure make it write elsewhere, and `TestRun` refuses those.
-    unsafe { attr.call(10) }?;
+    unsafe { attr.call(Command::ProgTestRun.number()) }?;
     if let Some(room) = room.filter(|_| !trial.live) {
         let len = trial.context.len();
         trial.context.copy_from_slice(&room[..len]);

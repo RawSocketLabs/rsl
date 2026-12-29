@@ -5,6 +5,7 @@ use std::num::NonZeroU32;
 use std::os::fd::{BorrowedFd, OwnedFd};
 
 use super::{Buffer, info, length};
+use crate::uapi::Command;
 
 /// A module's or a kernel's own types stay far below this.
 const MAX_BYTES: usize = 64 << 20;
@@ -24,7 +25,7 @@ pub(crate) fn by_id(id: NonZeroU32, token: Option<BorrowedFd<'_>>) -> io::Result
     attr.token(8, 12, token);
 
     // SAFETY: BPF_BTF_GET_FD_BY_ID accepts a scalar and returns a new FD.
-    unsafe { attr.open(19) }
+    unsafe { attr.open(Command::BtfGetFdById.number()) }
 }
 
 /// The first ID above `id`.
@@ -33,7 +34,7 @@ pub(crate) fn next(id: u32) -> io::Result<Option<NonZeroU32>> {
     attr.put(0, id);
 
     // SAFETY: BPF_BTF_GET_NEXT_ID reads and writes scalars.
-    match unsafe { attr.call(23) } {
+    match unsafe { attr.call(Command::BtfGetNextId.number()) } {
         Ok(_) => Ok(NonZeroU32::new(attr.word(4))),
         Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
         Err(error) => Err(error),
@@ -58,7 +59,7 @@ fn query(fd: BorrowedFd<'_>, bytes: &mut [u8], name: &mut [u8]) -> io::Result<Bu
 
     // SAFETY: BPF_OBJ_GET_INFO_BY_FD on a BTF descriptor writes at most 32
     // bytes and the stated capacities, all borrowed for this call.
-    unsafe { attr.call(15) }?;
+    unsafe { attr.call(Command::ObjGetInfoByFd.number()) }?;
     Ok(data)
 }
 

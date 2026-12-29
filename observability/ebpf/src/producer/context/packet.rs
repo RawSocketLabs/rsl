@@ -712,17 +712,40 @@ pub(in crate::producer) const fn decided<Kind>(code: i64) -> Verdict<Kind> {
 #[derive(Clone, Copy)]
 #[repr(C)]
 pub struct RouteQuery {
+    /// Address family (`AF_INET` or `AF_INET6`).
     family: u8,
+
+    /// Layer-4 protocol number (`IPPROTO_*`), or zero.
     protocol: u8,
+
+    /// Source port in network byte order, or zero.
     source_port: u16,
+
+    /// Destination port in network byte order, or zero.
     destination_port: u16,
+
+    /// Total packet length in bytes, or zero.
     length: u16,
+
+    /// Interface index for ingress or egress routing.
     ifindex: u32,
+
+    /// Type of service or flow info in kernel layout.
     class: u32,
+
+    /// Source IPv4 (first word) or IPv6 address in network byte order.
     source: [u32; 4],
+
+    /// Destination IPv4 (first word) or IPv6 address in network byte order.
     destination: [u32; 4],
+
+    /// Routing table ID or next-hop gateway result.
     table: u32,
+
+    /// Resolved destination and source MAC addresses written by Linux.
     macs: [u8; 12],
+
+    /// Lookup flags passed separately to `bpf_fib_lookup`.
     flags: u32,
 }
 

@@ -13,9 +13,10 @@ use std::path::Path;
 use crate::image::Map;
 use crate::loader::Sealed;
 use crate::program::{Origin, ProbeScope, Rejection, Target, Verifier};
-use crate::uapi::AttachType;
+use crate::uapi::{AttachType, Command, MapType};
 
 pub(crate) mod batch;
+pub(crate) mod info;
 pub(crate) mod link;
 pub(crate) mod netlink;
 pub(crate) mod packet;
@@ -160,7 +161,7 @@ pub(crate) fn pin(fd: BorrowedFd<'_>, path: &Path) -> io::Result<()> {
     attr.fd(8, fd);
 
     // SAFETY: BPF_OBJ_PIN borrows the live C string and FD for this call.
-    unsafe { attr.call(6) }.map(|_| ())
+    unsafe { attr.call(Command::ObjPin.number()) }.map(|_| ())
 }
 
 /// `BPF_OBJ_GET` accepts several unrelated kernel object families, all of
@@ -202,7 +203,7 @@ fn open_pin(path: &Path, field: &str, flags: u32) -> io::Result<OwnedFd> {
     attr.put(12, flags);
 
     // SAFETY: BPF_OBJ_GET borrows the path and returns a fresh descriptor.
-    let fd = unsafe { attr.open(7) }?;
+    let fd = unsafe { attr.open(Command::ObjGet.number()) }?;
     let fields = std::fs::read_to_string(format!("/proc/self/fdinfo/{}", fd.as_raw_fd()))?;
     if !fields.lines().any(|line| line.starts_with(field)) {
         return Err(invalid("unexpected BPF pin kind"));
@@ -219,7 +220,7 @@ pub(crate) fn info<const N: usize>(fd: BorrowedFd<'_>, min: u32) -> io::Result<(
 
     // SAFETY: BPF_OBJ_GET_INFO_BY_FD can write N bytes. The all-zero
     // input requests no indirect data, regardless of descriptor type.
-    unsafe { attr.call(15) }?;
+    unsafe { attr.call(Command::ObjGetInfoByFd.number()) }?;
     let written = attr.word(4);
     if written < min || written as usize > N {
         return Err(io::Error::new(io::ErrorKind::InvalidData, "short BPF info"));
@@ -233,7 +234,46 @@ pub(crate) fn token(bpffs: BorrowedFd<'_>) -> io::Result<OwnedFd> {
     attr.fd(4, bpffs);
 
     // SAFETY: BPF_TOKEN_CREATE reads a live descriptor and returns a new one.
-    unsafe { attr.open(36) }
+    unsafe { attr.open(Command::TokenCreate.number()) }
+}
+
+/// Pack `BPF_MAP_CREATE` attributes at Linux UAPI `struct bpf_attr` offsets.
+fn map_create_attr(
+    name: &str,
+    map: &Map,
+    btf: Option<BorrowedFd<'_>>,
+    inner: Option<BorrowedFd<'_>>,
+    owner: Option<&[u8; 32]>,
+    token: Option<BorrowedFd<'_>>,
+) -> io::Result<Buffer<96>> {
+    let mut attr = Buffer([0; 96]);
+    let layout = map.layout;
+    attr.put(0, layout.kind); // map_type
+    attr.put(4, layout.key_size); // key_size
+    attr.put(8, layout.value_size); // value_size
+    attr.put(12, layout.max_entries); // max_entries
+    attr.put(16, layout.flags); // map_flags
+    if let Some(inner) = inner {
+        attr.fd(20, inner); // inner_map_fd
+    }
+    attr.put(24, map.numa_node); // numa_node
+    attr.name(28, name); // map_name[16]
+    attr.put(44, map.interface.map_or(0, NonZeroU32::get)); // map_ifindex
+    attr.put64(64, map.extra); // map_extra
+    attr.token(16, 76, token); // map_token_fd
+
+    // Linux refuses type information for a map in hardware.
+    if map.types != [0; 2] && map.interface.is_none() {
+        attr.fd(48, btf.ok_or_else(|| invalid("missing BTF descriptor"))?); // btf_fd
+        attr.put(52, map.types[0]); // btf_key_type_id
+        attr.put(56, map.types[1]); // btf_value_type_id
+    }
+
+    if let Some(owner) = owner {
+        attr.put64(80, owner.as_ptr() as u64); // excl_prog_hash
+        attr.put(88, length(owner.len())?); // excl_prog_hash_size
+    }
+    Ok(attr)
 }
 
 /// A map of maps takes a map of its inner layout as an example.
@@ -245,41 +285,11 @@ pub(crate) fn create(
     owner: Option<&[u8; 32]>,
     token: Option<BorrowedFd<'_>>,
 ) -> Result<OwnedFd, Rejection> {
-    let mut attr = Buffer([0; 96]);
-    let layout = map.layout;
-    attr.put(0, layout.kind);
-    attr.put(4, layout.key_size);
-    attr.put(8, layout.value_size);
-    attr.put(12, layout.max_entries);
-    attr.put(16, layout.flags);
-    if let Some(inner) = inner {
-        attr.fd(20, inner);
-    }
-    attr.put(24, map.numa_node);
-    attr.name(28, name);
-    attr.put(44, map.interface.map_or(0, NonZeroU32::get));
-    attr.put64(64, map.extra);
-    attr.token(16, 76, token);
-
-    // Linux refuses type information for a map in hardware.
-    if map.types != [0; 2] && map.interface.is_none() {
-        attr.fd(
-            48,
-            btf.ok_or_else(|| invalid("missing BTF descriptor"))?
-                .as_fd(),
-        );
-        attr.put(52, map.types[0]);
-        attr.put(56, map.types[1]);
-    }
-
-    if let Some(owner) = owner {
-        attr.put64(80, owner.as_ptr() as u64);
-        attr.put(88, length(owner.len())?);
-    }
+    let mut attr = map_create_attr(name, map, btf.map(AsFd::as_fd), inner, owner, token)?;
 
     // SAFETY: BPF_MAP_CREATE reads scalar attributes and the live hash of a
     // program, and returns a new FD.
-    unsafe { attr.open(0) }.or_else(|source| explained(&mut attr, source))
+    unsafe { attr.open(Command::MapCreate.number()) }.or_else(|source| explained(&mut attr, source))
 }
 
 /// Create a map again, after `source`, to learn from Linux what is wrong with
@@ -320,7 +330,7 @@ pub(crate) fn create_structure(
     const LINK: u32 = 1 << 13;
     const MODULE_TYPES: u32 = 1 << 15;
     let mut attr = Buffer([0; 80]);
-    attr.put(0, 26);
+    attr.put(0, MapType::StructOps.number());
     attr.put(4, 4);
     attr.put(8, size);
     attr.put(12, 1);
@@ -335,7 +345,7 @@ pub(crate) fn create_structure(
     attr.token(16, 76, token);
 
     // SAFETY: BPF_MAP_CREATE uses scalar attributes and returns a new FD.
-    unsafe { attr.open(0) }
+    unsafe { attr.open(Command::MapCreate.number()) }
 }
 
 /// Tell the kernel functions that a program calls which structure it means.
@@ -345,7 +355,7 @@ pub(crate) fn associate(program: BorrowedFd<'_>, structure: BorrowedFd<'_>) -> i
     attr.fd(4, program);
 
     // SAFETY: BPF_PROG_ASSOC_STRUCT_OPS reads two live descriptors.
-    unsafe { attr.call(38) }.map(|_| ())
+    unsafe { attr.call(Command::ProgAssocStructOps.number()) }.map(|_| ())
 }
 
 /// SHA-256 of the contents of an array.
@@ -364,7 +374,7 @@ pub(crate) fn map_hash(fd: BorrowedFd<'_>) -> io::Result<[u8; 32]> {
     // SAFETY: BPF_OBJ_GET_INFO_BY_FD writes the 104 bytes of `data` and the 32
     // of `hash` at most, and both live for the call. The caller passes a map,
     // for which these fields mean the hash.
-    match unsafe { attr.call(15) } {
+    match unsafe { attr.call(Command::ObjGetInfoByFd.number()) } {
         Ok(_) => Ok(hash),
         // An older kernel does not know the fields that ask for the hash.
         Err(error) if error.raw_os_error() == Some(libc::E2BIG) => {
@@ -379,7 +389,7 @@ pub(crate) fn freeze(fd: BorrowedFd<'_>) -> io::Result<()> {
     attr.fd(0, fd);
 
     // SAFETY: BPF_MAP_FREEZE requires only the descriptor.
-    unsafe { attr.call(22) }.map(|_| ())
+    unsafe { attr.call(Command::MapFreeze.number()) }.map(|_| ())
 }
 
 fn element(fd: BorrowedFd<'_>, key: &[u8]) -> Buffer<32> {
@@ -420,7 +430,7 @@ pub(crate) unsafe fn lookup(
     attr.put64(24, flags);
 
     // SAFETY: BPF_MAP_LOOKUP_ELEM uses the checked key and output buffers.
-    unsafe { attr.call(1) }.map(|_| ())
+    unsafe { attr.call(Command::MapLookupElem.number()) }.map(|_| ())
 }
 
 /// An error number that Linux has for itself, without a name in user space.
@@ -454,7 +464,9 @@ pub(crate) unsafe fn take(
     attr.put64(24, flags);
 
     // SAFETY: BPF_MAP_LOOKUP_AND_DELETE_ELEM uses the checked buffers.
-    unsafe { attr.call(21) }.map(|_| ()).map_err(explain)
+    unsafe { attr.call(Command::MapLookupAndDeleteElem.number()) }
+        .map(|_| ())
+        .map_err(explain)
 }
 
 /// # Safety
@@ -471,7 +483,7 @@ pub(crate) unsafe fn update(
     attr.put64(24, flags);
 
     // SAFETY: BPF_MAP_UPDATE_ELEM reads both live ranges synchronously.
-    unsafe { attr.call(2) }.map(|_| ())
+    unsafe { attr.call(Command::MapUpdateElem.number()) }.map(|_| ())
 }
 
 /// # Safety
@@ -491,14 +503,14 @@ pub(crate) unsafe fn next_key(
 
     // SAFETY: BPF_MAP_GET_NEXT_KEY reads the optional key and writes
     // one key into the separate output slice before returning.
-    unsafe { attr.call(4) }.map(|_| ())
+    unsafe { attr.call(Command::MapGetNextKey.number()) }.map(|_| ())
 }
 
 /// # Safety
 /// The key must match this map's kernel width.
 pub(crate) unsafe fn delete(fd: BorrowedFd<'_>, key: &[u8]) -> io::Result<()> {
     // SAFETY: BPF_MAP_DELETE_ELEM reads only the validated key.
-    unsafe { element(fd, key).call(3) }.map(|_| ())
+    unsafe { element(fd, key).call(Command::MapDeleteElem.number()) }.map(|_| ())
 }
 
 /// Verify again when a signal has stopped the kernel, up to four times.
@@ -602,7 +614,7 @@ pub(crate) fn load_types(
 
         // SAFETY: BPF_BTF_LOAD reads the specified bytes, optionally
         // writes to the separate log, and returns a new BTF descriptor.
-        unsafe { attr.open(18) }
+        unsafe { attr.open(Command::BtfLoad.number()) }
     })
 }
 
@@ -645,6 +657,62 @@ pub(crate) struct Load<'a> {
     pub token: Option<BorrowedFd<'a>>,
 }
 
+/// Pack `BPF_PROG_LOAD` attributes at Linux UAPI `struct bpf_attr` offsets.
+fn prog_load_attr(
+    prog: &Load<'_>,
+    owner: Option<BorrowedFd<'_>>,
+    log: &mut [u8],
+) -> io::Result<Buffer<168>> {
+    let target = &prog.target;
+    let mut attr = Buffer([0; 168]);
+    attr.put(0, target.kind.number()); // prog_type
+    attr.put(4, length(prog.code.len() / 8)?); // insn_cnt
+    attr.put64(8, prog.code.as_ptr() as u64); // insns
+    attr.put64(16, prog.license.as_ptr() as u64); // license
+    if !log.is_empty() {
+        attr.put(24, prog.verifier.level()); // log_level
+        attr.put(28, length(log.len())?); // log_size
+        attr.put64(32, log.as_mut_ptr() as u64); // log_buf
+    }
+    attr.put(44, target.flags.bitor(prog.verifier.flags())); // prog_flags
+    attr.token(44, 144, prog.token); // prog_token_fd
+    attr.name(48, prog.name); // prog_name[16]
+    attr.put(64, target.interface); // prog_ifindex
+    attr.put(68, target.attach); // expected_attach_type
+    if !prog.functions.is_empty() {
+        attr.fd(
+            72,
+            prog.types
+                .ok_or_else(|| invalid("missing program BTF"))?
+                .as_fd(),
+        ); // prog_btf_fd
+        attr.put(76, 8); // func_info_rec_size
+        attr.put64(80, prog.functions.as_ptr() as u64); // func_info
+        attr.put(88, length(prog.functions.len())?); // func_info_cnt
+        attr.put(92, 16); // line_info_rec_size
+        attr.put64(96, prog.lines.as_ptr() as u64); // line_info
+        attr.put(104, length(prog.lines.len())?); // line_info_cnt
+    }
+    attr.put(108, target.type_id); // attach_btf_id
+    if let Some(owner) = owner {
+        attr.fd(112, owner); // attach_prog_fd / attach_btf_obj_fd
+    }
+
+    if let Some(sealed) = prog.sealed {
+        attr.put64(152, sealed.signature.as_ptr() as u64); // signature
+        attr.put(160, length(sealed.signature.len())?); // signature_size
+        attr.put(164, sealed.keyring); // keyring_id
+        attr.put(148, length(prog.descriptors.len())?); // fd_array_cnt
+    }
+    if prog
+        .sealed
+        .map_or(prog.descriptors.len() > 1, |_| !prog.descriptors.is_empty())
+    {
+        attr.put64(120, prog.descriptors.as_ptr() as u64); // fd_array
+    }
+    Ok(attr)
+}
+
 /// Load a program. The log is empty unless one was requested.
 pub(crate) fn verify(prog: &Load<'_>) -> Result<(OwnedFd, String), Rejection> {
     let target = &prog.target;
@@ -655,58 +723,13 @@ pub(crate) fn verify(prog: &Load<'_>) -> Result<(OwnedFd, String), Rejection> {
             Origin::Module(id) => Some(types::by_id(id, prog.token)?),
             Origin::Program(id) => Some(query::open(query::Kind::Program, id)?),
         };
-        let mut attr = Buffer([0; 168]);
-        attr.put(0, target.kind.number());
-        attr.put(4, length(prog.code.len() / 8)?);
-        attr.put64(8, prog.code.as_ptr() as u64);
-        attr.put64(16, prog.license.as_ptr() as u64);
-        if !log.is_empty() {
-            attr.put(24, prog.verifier.level());
-            attr.put(28, length(log.len())?);
-            attr.put64(32, log.as_mut_ptr() as u64);
-        }
-        attr.put(44, target.flags.bitor(prog.verifier.flags()));
-        attr.token(44, 144, prog.token);
-        attr.name(48, prog.name);
-        attr.put(64, target.interface);
-        attr.put(68, target.attach);
-        if !prog.functions.is_empty() {
-            attr.fd(
-                72,
-                prog.types
-                    .ok_or_else(|| invalid("missing program BTF"))?
-                    .as_fd(),
-            );
-            attr.put(76, 8);
-            attr.put64(80, prog.functions.as_ptr() as u64);
-            attr.put(88, length(prog.functions.len())?);
-            attr.put(92, 16);
-            attr.put64(96, prog.lines.as_ptr() as u64);
-            attr.put(104, length(prog.lines.len())?);
-        }
-        attr.put(108, target.type_id);
-        if let Some(owner) = &owner {
-            attr.fd(112, owner.as_fd());
-        }
-
-        if let Some(sealed) = prog.sealed {
-            attr.put64(152, sealed.signature.as_ptr() as u64);
-            attr.put(160, length(sealed.signature.len())?);
-            attr.put(164, sealed.keyring);
-            attr.put(148, length(prog.descriptors.len())?);
-        }
-        if prog
-            .sealed
-            .map_or(prog.descriptors.len() > 1, |_| !prog.descriptors.is_empty())
-        {
-            attr.put64(120, prog.descriptors.as_ptr() as u64);
-        }
+        let mut attr = prog_load_attr(prog, owner.as_ref().map(AsFd::as_fd), log)?;
 
         // SAFETY: BPF_PROG_LOAD reads complete eight-byte instruction,
         // function and line records, the C string and the signature, and those
         // descriptors that a call refers to or that are counted. It writes only to the log and, in the buffer of
         // the attributes, how long the log is.
-        unsafe { attr.open(5) }
+        unsafe { attr.open(Command::ProgLoad.number()) }
     };
     if prog.verifier.is_logged() {
         logged(MAX_LOG, load)
@@ -1059,5 +1082,140 @@ mod tests {
             assert_eq!((event.word(0), event.wide(8)), (kind, config));
             assert_eq!(event.wide(64), 0);
         }
+    }
+
+    #[test]
+    fn map_create_packs_every_uapi_offset() {
+        use crate::image::MapSection;
+        use crate::maps::Layout;
+
+        // SAFETY: Distinct positive descriptor numbers for offset assertions only;
+        // `map_create_attr` never calls a syscall.
+        let btf = unsafe { BorrowedFd::borrow_raw(11) };
+        let inner = unsafe { BorrowedFd::borrow_raw(12) };
+        let token = unsafe { BorrowedFd::borrow_raw(13) };
+        let owner = [0xab; 32];
+        let mut map = Map::new(
+            Layout {
+                kind: MapType::Hash.number(),
+                key_size: 4,
+                value_size: 8,
+                max_entries: 16,
+                flags: 0x20,
+            },
+            MapSection::Maps,
+        );
+        map.numa_node = 3;
+        map.types = [7, 9];
+        map.extra = 0x1122_3344_5566_7788;
+
+        let attr = map_create_attr(
+            "sample_map",
+            &map,
+            Some(btf),
+            Some(inner),
+            Some(&owner),
+            Some(token),
+        )
+        .unwrap();
+        assert_eq!(attr.word(0), MapType::Hash.number()); // map_type
+        assert_eq!(attr.word(4), 4); // key_size
+        assert_eq!(attr.word(8), 8); // value_size
+        assert_eq!(attr.word(12), 16); // max_entries
+        assert_eq!(attr.word(16), 0x20 | (1 << 16)); // map_flags | BPF_F_TOKEN_FD
+        assert_eq!(attr.word(20), 12); // inner_map_fd
+        assert_eq!(attr.word(24), 3); // numa_node
+        assert_eq!(&attr.0[28..38], b"sample_map"); // map_name
+        assert_eq!(attr.0[38], 0);
+        assert_eq!(attr.word(44), 0); // map_ifindex
+        assert_eq!(attr.word(48), 11); // btf_fd
+        assert_eq!(attr.word(52), 7); // btf_key_type_id
+        assert_eq!(attr.word(56), 9); // btf_value_type_id
+        assert_eq!(attr.wide(64), 0x1122_3344_5566_7788); // map_extra
+        assert_eq!(attr.word(76), 13); // map_token_fd
+        assert_eq!(attr.wide(80), owner.as_ptr() as u64); // excl_prog_hash
+        assert_eq!(attr.word(88), 32); // excl_prog_hash_size
+
+        // Hardware maps set map_ifindex and omit BTF fields.
+        map.interface = NonZeroU32::new(5);
+        let hw = map_create_attr("hw", &map, None, None, None, None).unwrap();
+        assert_eq!(hw.word(44), 5);
+        assert_eq!((hw.word(48), hw.word(52), hw.word(56)), (0, 0, 0));
+    }
+
+    #[test]
+    fn prog_load_packs_every_uapi_offset() {
+        use crate::uapi::ProgramType;
+        use std::os::fd::AsFd;
+
+        let code = [0x95u8, 0, 0, 0, 0, 0, 0, 0, 0x95, 0, 0, 0, 0, 0, 0, 0];
+        let license = c"GPL";
+        let functions = [[0u32, 42]];
+        let lines = [[0u32, 1, 2, 1024]];
+        let descriptors = [21 as RawFd, 22 as RawFd];
+        let signature = [0x5au8; 64];
+        let sealed = Sealed {
+            code: Vec::new(),
+            maps: Vec::new(),
+            signature: signature.to_vec(),
+            keyring: 77,
+        };
+        let mut log = [0u8; 256];
+        let devnull = std::fs::File::open("/dev/null").unwrap();
+        let types: OwnedFd = devnull.into();
+        let types_fd = u32::try_from(types.as_fd().as_raw_fd()).unwrap();
+        // SAFETY: Distinct positive descriptor numbers for offset assertions only;
+        // `prog_load_attr` never calls a syscall.
+        let owner = unsafe { BorrowedFd::borrow_raw(31) };
+        let token = unsafe { BorrowedFd::borrow_raw(32) };
+
+        let prog = Load {
+            target: Target {
+                kind: ProgramType::Tracing,
+                attach: 24,
+                flags: 0x10,
+                interface: 4,
+                type_id: 99,
+                origin: Origin::Kernel,
+            },
+            name: "probe_entry",
+            license,
+            code: &code,
+            types: Some(&types),
+            functions: &functions,
+            lines: &lines,
+            descriptors: &descriptors,
+            sealed: Some(&sealed),
+            verifier: Verifier::default(),
+            token: Some(token),
+        };
+        let attr = prog_load_attr(&prog, Some(owner), &mut log).unwrap();
+        assert_eq!(attr.word(0), ProgramType::Tracing.number()); // prog_type
+        assert_eq!(attr.word(4), 2); // insn_cnt
+        assert_eq!(attr.wide(8), code.as_ptr() as u64); // insns
+        assert_eq!(attr.wide(16), license.as_ptr() as u64); // license
+        assert_eq!(attr.word(24), prog.verifier.level()); // log_level
+        assert_eq!(attr.word(28), 256); // log_size
+        assert_eq!(attr.wide(32), log.as_mut_ptr() as u64); // log_buf
+        assert_eq!(attr.word(44), 0x10 | prog.verifier.flags() | (1 << 16)); // prog_flags | BPF_F_TOKEN_FD
+        assert_eq!(&attr.0[48..59], b"probe_entry"); // prog_name
+        assert_eq!(attr.0[59], 0);
+        assert_eq!(attr.word(64), 4); // prog_ifindex
+        assert_eq!(attr.word(68), 24); // expected_attach_type
+        assert_eq!(attr.word(72), types_fd); // prog_btf_fd
+        assert_eq!(attr.word(76), 8); // func_info_rec_size
+        assert_eq!(attr.wide(80), functions.as_ptr() as u64); // func_info
+        assert_eq!(attr.word(88), 1); // func_info_cnt
+        assert_eq!(attr.word(92), 16); // line_info_rec_size
+        assert_eq!(attr.wide(96), lines.as_ptr() as u64); // line_info
+        assert_eq!(attr.word(104), 1); // line_info_cnt
+        assert_eq!(attr.word(108), 99); // attach_btf_id
+        assert_eq!(attr.word(112), 31); // attach_prog_fd / attach_btf_obj_fd
+        assert_eq!(attr.wide(120), descriptors.as_ptr() as u64); // fd_array
+        assert_eq!(attr.word(144), 32); // prog_token_fd
+        assert_eq!(attr.word(148), 2); // fd_array_cnt
+        assert_eq!(attr.wide(152), sealed.signature.as_ptr() as u64); // signature
+        assert_eq!(attr.word(160), 64); // signature_size
+        assert_eq!(attr.word(164), 77); // keyring_id
     }
 }
