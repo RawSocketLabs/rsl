@@ -371,10 +371,6 @@ pub enum Refusal {
         at: Duration,
     },
 
-    /// Parts of the image are transparent, which can't be kept yet.
-    #[error("it is transparent in places, which can't be kept yet")]
-    Transparent,
-
     /// It has no pictures.
     #[error("it has no pictures")]
     NoPictures,

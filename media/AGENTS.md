@@ -226,7 +226,7 @@ compares what they are converted to with what libopus made of them. `ogg_to_wav.
 some are missing or say the wrong time. `thumbnail.rs` makes pictures of H.264 that `stills.rs` writes bit by bit, each
 block in a gray of its own, so that a test knows which picture it sees and which way up. Those that depend on others only
 have one column of their own, so that it also knows which of them were decoded. It has the same blocks as JPEG images, too.
-`images.rs` makes JPEG and PNG files with Exif and color profiles of its own, whose corners tell which side is up.
+`images.rs` makes JPEG and PNG files with Exif, color profiles and transparency of its own, whose corners tell which side is up.
 
 Run: `cargo test -p media-types -p media-matroska -p media-isobmff -p media-wav -p media-ogg -p media-flac -p media-opus -p media-picture -p media-png -p media-jpeg -p media-h264 -p media -p media-cli`. To add a clip, or to check the dumps, the
 reader and the writer on real files, with ffmpeg (NVENC), mkvmerge and mkvpropedit installed:

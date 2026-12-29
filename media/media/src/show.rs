@@ -442,6 +442,9 @@ impl fmt::Display for Caveat {
             Self::UnknownColors => f.write_str(
                 "colors assumed: what the image says of them is not known here in full, and the rest is taken for sRGB",
             ),
+            Self::OnWhite => f.write_str(
+                "on white: the image is transparent in places, which a JPEG file can't be",
+            ),
             Self::ColorsAssumed {
                 track,
                 primaries,

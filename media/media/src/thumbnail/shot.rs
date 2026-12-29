@@ -39,6 +39,9 @@ pub struct Shot<'a> {
 pub(super) struct Ready {
     pub(super) picture: Picture,
 
+    /// How opaque each of its pixels is, unless all are wholly so.
+    pub(super) alpha: Option<Picture>,
+
     /// What the source says of the colors besides the picture itself.
     pub(super) color: Color,
 
@@ -105,7 +108,8 @@ impl Source {
     /// is of full size unless [`width`](Shot::width) or [`height`](Shot::height) say less.
     ///
     /// Of an image there is nothing to choose but the size. It is turned the way that the camera noted, and nothing else
-    /// that is noted in the file gets into the new one, such as the place where it was taken.
+    /// that is noted in the file gets into the new one, such as the place where it was taken. Where it is transparent, a PNG
+    /// file is, too. A JPEG file can't be, so there is [white](Caveat::OnWhite) behind it.
     ///
     /// ```
     /// # fn main() -> Result<(), Box<dyn std::error::Error>> {
@@ -191,7 +195,7 @@ impl Shot<'_> {
     /// # Errors
     /// If the file is there already, or its name ends in anything else. If the source has neither video nor an image, several
     /// tracks of video of which none was chosen, or the track that was chosen is none. If a time, keyframe or track was
-    /// asked for and it is an image, or that is transparent anywhere. If the time is after its end, or a
+    /// asked for and it is an image. If the time is after its end, or a
     /// [`keyframe`](Self::keyframe) was asked for and it shows none. If the video is neither H.264 nor Motion JPEG, or it or the
     /// image uses something that can't be decoded, or the picture can't be shown in sRGB, as with HDR. If there is no such
     /// [`quality`](Self::quality), or any was asked for and it is to be a PNG file. If all of it is damaged, or the source was
@@ -217,15 +221,16 @@ impl Shot<'_> {
 
     fn take(&self, image: Image) -> Result<Thumbnail<Image>, ErrorKind> {
         let encoder = image.encoder(self.quality)?;
-        let ready = match self.source.images() {
+        let mut ready = match self.source.images() {
             [first, ..] => self.of_image(first)?,
             [] => self.of_video()?,
         };
         let shown = ready.shown;
         let refused = |reason: Refusal| ErrorKind::no_picture(shown.track(), reason);
-        let picture = ready.picture.rendered(ready.color, &ready.rendering);
-        let picture = picture.map_err(|error| refused(error.into()))?;
-        let bytes = encoder.encode(&picture).map_err(refused)?;
+        let bytes = encoder.encode(&ready).map_err(refused)?;
+        if ready.alpha.is_some() && image == Image::Jpeg {
+            ready.caveats.push(Caveat::OnWhite);
+        }
         Ok(Thumbnail {
             to: image,
             from: self.source.origin().clone(),
@@ -297,6 +302,7 @@ impl Shot<'_> {
         ];
         Ok(Ready {
             picture: decoded.picture,
+            alpha: None,
             color,
             rendering,
             shown: Shown::Video {

@@ -238,6 +238,9 @@ pub enum Caveat {
     /// The rest was taken for that of sRGB, so they may be a little off.
     UnknownColors,
 
+    /// The image is transparent in places, which a JPEG file can't be. In the new one there is white behind it.
+    OnWhite,
+
     /// A track in an Ogg file does not say that it ends where it does. So it is if a recording or download was cut
     /// off, and with some programs always.
     NoEnd {

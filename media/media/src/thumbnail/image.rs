@@ -4,8 +4,7 @@ use std::ffi::OsStr;
 use std::fmt;
 use std::path::Path;
 
-use media_picture::Picture;
-
+use super::shot::Ready;
 use crate::new_file::NewFile;
 use crate::{Action, Error, ErrorKind, Refusal};
 
@@ -76,11 +75,19 @@ pub(super) enum Encoder {
 }
 
 impl Encoder {
-    /// All of the file for `picture`.
-    pub(super) fn encode(self, picture: &Picture) -> Result<Vec<u8>, Refusal> {
-        Ok(match self {
-            Self::Png(encoder) => encoder.encode(picture)?,
-            Self::Jpeg(encoder) => encoder.encode(picture)?,
+    /// All of the file for what is to be made of a picture.
+    pub(super) fn encode(self, ready: &Ready) -> Result<Vec<u8>, Refusal> {
+        let (picture, color, to) = (&ready.picture, ready.color, &ready.rendering);
+        Ok(match (self, &ready.alpha) {
+            (Self::Png(encoder), Some(alpha)) => {
+                let (picture, alpha) = picture.rendered_with_alpha(alpha, color, to)?;
+                encoder.encode_with_alpha(&picture, &alpha)?
+            }
+            (Self::Png(encoder), None) => encoder.encode(&picture.rendered(color, to)?)?,
+            (Self::Jpeg(encoder), Some(alpha)) => {
+                encoder.encode(&picture.rendered_on_white(alpha, color, to)?)?
+            }
+            (Self::Jpeg(encoder), None) => encoder.encode(&picture.rendered(color, to)?)?,
         })
     }
 }

@@ -18,6 +18,9 @@ const MOST_OF_JPEG: u64 = MOST / 3;
 struct Decoded {
     picture: Picture,
 
+    /// How opaque each pixel is, if any is not wholly so.
+    alpha: Option<Picture>,
+
     /// What the colors are. As far as the file doesn't say it in a way that is known here, they are those of sRGB.
     color: Color,
 
@@ -60,6 +63,7 @@ impl Shot<'_> {
         ];
         Ok(Ready {
             picture: decoded.picture,
+            alpha: decoded.alpha,
             color: decoded.color,
             rendering,
             shown: Shown::Image,
@@ -80,9 +84,6 @@ impl Decoded {
             }
             Stored::Png(info) => {
                 let image = media_png::Decoder::new(MOST).decode(file)?;
-                if image.alpha.as_ref().is_some_and(Self::is_transparent) {
-                    return Err(Refusal::Transparent);
-                }
                 let color = info.format.color;
                 let is_stated =
                     (color.primaries, color.transfer) != (Color::UNSPECIFIED, Color::UNSPECIFIED);
@@ -94,13 +95,17 @@ impl Decoded {
                 } else {
                     [profile, numbers]
                 };
-                Ok(Self::new(image.picture, image.is_damaged, said))
+                let decoded = Self::new(image.picture, image.is_damaged, said);
+                Ok(Self {
+                    alpha: image.alpha.filter(Self::is_transparent),
+                    ..decoded
+                })
             }
             _ => Err(Refusal::NoPictures),
         }
     }
 
-    /// With all that the file says of the colors, what counts most first.
+    /// One that is opaque, with all that the file says of the colors, what counts most first.
     fn new(picture: Picture, is_damaged: bool, said: [Option<Color>; 2]) -> Self {
         let format = picture.format();
         let known = said.into_iter().flatten().map(Color::renderable);
@@ -114,6 +119,7 @@ impl Decoded {
             is_damaged,
             is_color_unknown: is_open && said.iter().any(Option::is_some),
             picture,
+            alpha: None,
         }
     }
 

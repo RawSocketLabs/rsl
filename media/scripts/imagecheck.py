@@ -15,9 +15,17 @@ sRGB, Display P3 or Adobe RGB, or none. Of each it asks for a new image of the s
 - LittleCMS, which is in Pillow, has to find the same colors if nothing is made smaller,
 - numpy has to find the same colors for a smaller one, by the mean of the light that falls on each new pixel.
 
-No sample may be off by more than 2 of 255. Decoders of JPEG may round differently, so there each sample of the file may
-also be off by 2 before its colors are converted, which can make a dark color of Display P3 differ by far more after it.
-Adobe RGB is not known in full, so only the size is compared there, and `rmedia` has to say so.
+Some PNG files are transparent in places. Then the new one has to be, too, where the light of each pixel counts as much
+as it is opaque. Or a JPEG file is asked for, which has to have white behind it. As its colors have half the size, only
+how bright it is gets compared.
+
+No sample may be off by more than 2 of 255, and by 1 in transparent images. On white it may be 3, as the new file is JPEG,
+which rounds again. Decoders of JPEG may round differently, so there each sample of the file may also be off by 2 before
+its colors are converted, which can make a dark color of Display P3 differ by far more after it. Adobe RGB is not known
+in full, so only the size is compared there, and `rmedia` has to say so.
+
+It makes no damaged images, and no transparent ones with 16 bits, with a single transparent color or in Adobe RGB. Those
+are left to the tests of `media`.
 """
 
 from argparse import ArgumentParser
@@ -113,6 +121,24 @@ def smaller(samples, size, name, off):
     return 255 * coded(least), 255 * coded(most)
 
 
+def laid(samples, alpha, size, name, is_white):
+    """What `samples` that are as opaque as `alpha` says become in a size of (width, height), and how opaque they are.
+
+    With `is_white` it is what they become with white behind them.
+    """
+    rows, columns = shares(samples.shape[0], size[1]), shares(samples.shape[1], size[0])
+    mean = lambda values: np.einsum("yj,xi,jic->yxc", rows, columns, values)
+    opaque = mean(alpha)
+    seen = mean(linear(samples) * alpha)
+    if not is_white:
+        seen = np.divide(seen, opaque, out=np.zeros_like(seen), where=opaque > 1e-9)
+    if samples.shape[2] == 3 and name != "srgb":
+        seen = seen @ np.linalg.solve(light(PLACES["srgb"]), light(PLACES[name])).T
+    if is_white:
+        seen = seen + 1 - opaque
+    return 255 * coded(seen), 255 * opaque
+
+
 def picture(pick, size, is_gray):
     """Something with smooth parts, edges and all shades."""
     width, height = size
@@ -134,8 +160,15 @@ def check(rmedia, folder, seed):
         name = "none"
     way = pick.choice([None, *range(1, 9)])
     samples = picture(pick, size, is_gray)
-    is_deep = kind == "png" and is_gray and pick.random() < 0.5
-    if is_deep:
+    is_clear = kind == "png" and name != "adobe" and pick.random() < 0.4
+    is_deep = kind == "png" and is_gray and not is_clear and pick.random() < 0.5
+    if is_clear:
+        # From wholly transparent to wholly opaque, with some of both.
+        alpha = np.clip(picture(pick, size, True) * 1.6 - 0.3, 0, 1)
+        image = Image.fromarray(np.round(np.concatenate([samples, alpha], axis=2) * 255).astype(np.uint8))
+        if not is_gray and pick.random() < 0.3:
+            image = image.quantize(pick.choice([2, 16, 200]), method=Image.Quantize.FASTOCTREE)
+    elif is_deep:
         image = Image.fromarray(np.round(samples[:, :, 0] * 65535).astype(np.uint16))
     else:
         image = Image.fromarray(np.round(samples * 255).astype(np.uint8).squeeze(axis=2) if is_gray else np.round(samples * 255).astype(np.uint8))
@@ -150,14 +183,15 @@ def check(rmedia, folder, seed):
         options["icc_profile"] = PROFILES[name]
     if kind == "jpg":
         options |= {"quality": pick.choice([60, 90, 100]), "progressive": pick.random() < 0.5, "subsampling": 0}
-    source, new = folder / f"{seed}.{kind}", folder / f"{seed}.new.png"
+    is_white = is_clear and pick.random() < 0.4
+    source, new = folder / f"{seed}.{kind}", folder / f"{seed}.new.{'jpg' if is_white else 'png'}"
     image.save(source, **options)
 
     # What it has to be, in the size that it is shown in.
     with Image.open(source) as image:
         image.load()
         turned = ImageOps.exif_transpose(image)
-    if seed % 10 == 0 and not is_deep:
+    if seed % 10 == 0 and not is_deep and not is_clear:
         command = ["magick", source, "-auto-orient", "-strip", folder / f"{seed}.magick.png"]
         subprocess.run(command, check=True, capture_output=True)
         with Image.open(folder / f"{seed}.magick.png") as other:
@@ -174,13 +208,24 @@ def check(rmedia, folder, seed):
     for option, limit in zip(("--width", "--height"), limits):
         if limit is not None:
             command += [option, str(limit)]
+    if is_white:
+        command += ["--quality", "100"]
     done = subprocess.run(command, capture_output=True, text=True)
     if done.returncode != 0:
         return f"{seed}: {done.stderr.strip()}"
     is_unknown = "colors assumed: what the image says" in done.stdout
     if is_unknown != (name == "adobe") or "damaged" in done.stdout:
         return f"{seed}: {name}, and it says {done.stdout.strip()}"
+    if is_clear:
+        values = np.asarray(turned.convert("LA" if is_gray else "RGBA"), float) / 255
+        values, alpha = values[:, :, :-1], values[:, :, -1:]
+        is_clear = alpha.min() < 1
+    if ("on white" in done.stdout) != (is_white and is_clear):
+        return f"{seed}: it says {done.stdout.strip()}"
     with Image.open(new) as image:
+        if is_white:
+            # Only the plane that says how bright it is.
+            image.draft("L", image.size)
         image.load()
         found = image
     scale = min([1.0] + [limit / side for limit, side in zip(limits, shown) if limit is not None])
@@ -190,6 +235,17 @@ def check(rmedia, folder, seed):
     if name == "adobe":
         return "size"
 
+    if is_clear or is_white:
+        colors, opaque = laid(values, alpha, found.size, "srgb" if name == "none" else name, is_white)
+        pixels = np.asarray(found, float)
+        if is_white:
+            bright = colors if is_gray else colors @ np.array([[0.299], [0.587], [0.114]])
+            off = np.abs(bright[:, :, 0] - pixels).max()
+            return "same on white" if off <= 3 else f"{seed}: off by {off:.1f} on white: {size} {name} {way}"
+        if pixels.shape != (*colors.shape[:2], colors.shape[2] + 1):
+            return f"{seed}: {found.mode} for a transparent one"
+        off = max(np.abs(pixels[:, :, :-1] - colors).max(), np.abs(pixels[:, :, -1:] - opaque).max())
+        return "same and transparent" if off <= 1 else f"{seed}: off by {off:.1f}: {size} {name} {way} to {found.size}"
     if is_deep:
         values = np.asarray(turned, float)[:, :, None] / 65535
     else:

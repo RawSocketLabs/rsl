@@ -236,8 +236,8 @@ more than about two milliseconds.
 - Keep tags and cover pictures in what `convert` makes.
 - Make a picture of any video but H.264 and Motion JPEG, or of video that is in HDR. Of Motion JPEG, none if it is
   interlaced or of the kind that QuickTime calls `mjpb`.
-- Make a smaller image of one that is transparent in places or in HDR, or of a HEIC, AVIF, WebP or GIF file. JPEG files
-  with four colors, as for print, can't be read at all, and neither can images of more than 256 MiB.
+- Make a smaller image of one in HDR, or of a HEIC, AVIF, WebP or GIF file. JPEG files with four colors, as for print,
+  can't be read at all, and neither can images of more than 256 MiB.
 - Encrypted tracks, tracks whose frames are in other files, and old QuickTime sound that comes in groups of
   samples, such as IMA 4:1, can't be copied.
 
@@ -427,7 +427,7 @@ Cameras store a photo the way they were held, and note which side is up. The new
 shows it right. **Nothing else that is noted in the photo gets into the new file**, such as where and when it was
 taken. Its colors are those of sRGB, which programs expect of an image without a color profile. If the
 photo has a profile, such as the Display P3 of many phones, its colors are converted. It has 8 bits for each sample, also
-if the old one has 16.
+if the old one has 16. Where the old one is transparent, a new PNG file is, too.
 
 Without `--width` and `--height` the new image has the size of the old one. An image has no times and no tracks, so there is no
 `--at` or `--track`. Of a file with several images, such as a photo with a preview, it is the first one.
@@ -435,6 +435,7 @@ Without `--width` and `--height` the new image has the size of the old one. An i
 | What it may say | | Exits with |
 |---|---|---|
 | `colors assumed` | The image has a color profile, or numbers in its place, that `rmedia` doesn't know in full. Adobe RGB is one. What it doesn't know is taken for sRGB, so some colors may be paler or stronger than they should be. | 0 |
+| `on white` | The image is transparent in places, which a JPEG file can't be, so there is white behind it. Make a `.png` file to keep it as it is. | 0 |
 | `damaged picture` | Parts of the image can't be read. They may be gray or wrong. | 1 |
 
 ## The same for programs
@@ -650,6 +651,8 @@ What is different:
   the shape of the pixels instead, which most programs ignore, and averages the numbers that stand for light.
 - A thumbnail of an image is converted to sRGB. `ffmpeg` keeps the color profile and the numbers as they are, so the new
   image is only right in programs that look at the profile. It also keeps 16 bits, and a thumbnail always has 8.
+- A JPEG file of an image that is transparent in places has white behind it, and `on white` says so. `ffmpeg` shows the
+  colors that are stored there, whatever they are, as if all were opaque.
 - The quality of a JPEG file goes from 1 to 100, as in most programs, and more is better. With `-q:v` of `ffmpeg` it goes
   from 31 down to 2.
 - An MP4 file in a pipe need not have fragments. All of it is worked out before the first byte is written, so its

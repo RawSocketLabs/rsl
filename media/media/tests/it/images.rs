@@ -192,18 +192,24 @@ fn take(shot: Shot<'_>) -> Result<Thumbnail<Image>, ErrorKind> {
         })
 }
 
-/// What is in a PNG file: its size, and its pixels in red, green and blue.
-fn pixels(file: &[u8]) -> ((u32, u32), Vec<[u8; 3]>) {
+/// What is in a PNG file: its size, and its samples as they are.
+fn samples(file: &[u8]) -> ((u32, u32), ColorType, Vec<u8>) {
     let mut reader = Decoder::new(Cursor::new(file)).read_info().expect("PNG");
     let mut samples = vec![0; reader.output_buffer_size().expect("small")];
     let info = reader.next_frame(&mut samples).expect("an image");
     assert_eq!(info.bit_depth, BitDepth::Eight);
-    let pixels = match info.color_type {
+    ((info.width, info.height), info.color_type, samples)
+}
+
+/// Its size, and its pixels in red, green and blue. It must not be transparent.
+fn pixels(file: &[u8]) -> ((u32, u32), Vec<[u8; 3]>) {
+    let (size, kind, samples) = samples(file);
+    let pixels = match kind {
         ColorType::Rgb => samples.as_chunks().0.to_vec(),
         ColorType::Grayscale => samples.iter().map(|&gray| [gray; 3]).collect(),
         kind => panic!("{kind:?}"),
     };
-    ((info.width, info.height), pixels)
+    (size, pixels)
 }
 
 /// The new image, with nothing said about it.
@@ -676,53 +682,121 @@ fn colors_that_a_profile_says_in_jpeg() {
     );
 }
 
+/// An image with 8 bits that is transparent in places, and how it is turned.
+fn see_through(width: u32, pixels: &[[u8; 4]], value: u16) -> Vec<u8> {
+    let height = u32::try_from(pixels.len()).expect("small") / width;
+    let kind = (ColorType::Rgba, BitDepth::Eight);
+    let exif = noted(true, value);
+    let chunks = [(*b"eXIf", &exif[..])];
+    png(
+        (width, height),
+        kind,
+        pixels.as_flattened(),
+        |_| (),
+        &chunks,
+    )
+}
+
+/// A PNG file with this profile and pixels, of which the last number says how opaque they are.
+fn see_through_with(profile: &[u8], size: (u32, u32), pixels: &[[u8; 4]]) -> Vec<u8> {
+    let profile = profile.to_vec();
+    let set = |info: &mut Info<'_>| info.icc_profile = Some(profile.into());
+    let kind = (ColorType::Rgba, BitDepth::Eight);
+    png(size, kind, pixels.as_flattened(), set, &[])
+}
+
 #[test]
-fn transparent_images() {
-    let refused = |file: &[u8]| {
-        let kind = take(Photo::of(file).shot()).expect_err("it is transparent");
-        let said = "no picture can be made of it";
-        assert_eq!(kind.to_string(), said);
-        assert!(matches!(
-            kind,
-            ErrorKind::NoPicture {
-                track: None,
-                reason: Refusal::Transparent
-            }
-        ));
+fn transparent_images_stay_so() {
+    let (half, none, whole) = ([200, 100, 50, 128], [10, 20, 30, 0], [3, 2, 1, 255]);
+    let kept = |file: &[u8], width| {
+        let taken = take(Photo::of(file).shot().width(width)).expect("an image");
+        assert_eq!(taken.caveats(), []);
+        let (_, kind, samples) = samples(taken.bytes());
+        (kind, samples)
     };
-    let eight = (ColorType::Rgba, BitDepth::Eight);
-    let sixteen = (ColorType::GrayscaleAlpha, BitDepth::Sixteen);
-    // A channel for it is no reason if all is opaque.
-    let opaque = png((2, 1), eight, &[1, 2, 3, 255, 4, 5, 6, 255], |_| (), &[]);
+    // What can't be seen is gone.
+    let expected = [half, [0; 4], whole].concat();
+    let file = see_through(3, &[half, none, whole], 1);
+    assert_eq!(kept(&file, 3), (ColorType::Rgba, expected));
+    // One such pixel is enough, wherever it is.
+    let expected = [whole, whole, whole, half].concat();
+    let file = see_through(2, &[whole, whole, whole, half], 1);
+    assert_eq!(kept(&file, 2), (ColorType::Rgba, expected));
+    // It is turned with the picture.
+    let expected = [whole, [0; 4], half].concat();
+    let file = see_through(3, &[half, none, whole], 2);
+    assert_eq!(kept(&file, 3), (ColorType::Rgba, expected));
+    // The green has no part in the smaller one, as it can't be seen.
+    let (red, green) = ([200, 10, 30, 255], [0, 255, 0, 0]);
+    let file = see_through(3, &[red, red, green], 1);
+    assert_eq!(kept(&file, 1), (ColorType::Rgba, vec![200, 10, 30, 170]));
+
+    let kind = (ColorType::Grayscale, BitDepth::Eight);
+    let key = png((2, 1), kind, &[7, 8], |_| (), &[(*b"tRNS", &[0, 8])]);
+    let expected = (ColorType::GrayscaleAlpha, vec![7, 255, 0, 0]);
+    assert_eq!(kept(&key, 2), expected);
+    let kind = (ColorType::GrayscaleAlpha, BitDepth::Sixteen);
+    let deep = [9, 9, 128, 128, 8, 8, 255, 255];
+    let deep = png((2, 1), kind, &deep, |_| (), &[]);
+    let expected = (ColorType::GrayscaleAlpha, vec![9, 128, 8, 255]);
+    assert_eq!(kept(&deep, 2), expected);
+
+    // Its colors are converted like those of any other image.
+    let half = |colors: Vec<[u8; 3]>| -> Vec<_> {
+        let pixels = colors
+            .iter()
+            .map(|&[red, green, blue]| [red, green, blue, 128]);
+        pixels.collect()
+    };
+    let p3 = see_through_with(&profile(12, 13), SIZE, &half(corners()));
+    let expected = half(converted(12, 13)).concat();
+    assert_eq!(kept(&p3, SIZE.0), (ColorType::Rgba, expected));
+}
+
+#[test]
+fn transparent_images_get_white_behind_them_as_jpeg() {
+    let made = |file: &[u8]| {
+        let photo = Photo::of(file);
+        let shot = photo.shot().quality(100).plan_as(Image::Jpeg);
+        let taken = shot.expect("an image");
+        let decoded = media_jpeg::Decoder::new(1 << 20).decode(taken.bytes());
+        let Picture::Eight(frame) = decoded.expect("ours").picture else {
+            panic!("it has 8 bits");
+        };
+        let first = [0, 1, 2].map(|place| frame.plane(place).row(0)[0]);
+        (first, taken.caveats().to_vec())
+    };
+    let flat = |pixel| see_through(8, &[pixel; 64], 1);
+    let white = vec![Caveat::OnWhite];
+    assert_eq!(made(&flat([0, 0, 0, 0])), ([255, 128, 128], white.clone()));
+    // Half of the light of white is this. Half of its number would be 127.
+    let (half, caveats) = made(&flat([0, 0, 0, 128]));
+    assert!(half[0].abs_diff(187) <= 2, "{half:?}");
+    assert_eq!((&half[1..], &caveats), (&[128, 128][..], &white));
+    assert_eq!(made(&flat([255; 4])), ([255, 128, 128], vec![]));
+
+    // A color of Display P3 is converted first. In sRGB this would be [148, 101, 170].
+    let p3 = see_through_with(&profile(12, 13), (8, 8), &[[200, 100, 50, 230]; 64]);
+    let (color, caveats) = made(&p3);
+    let is_near = |(&found, expected): (&u8, u8)| found.abs_diff(expected) <= 2;
+    assert!(color.iter().zip([148, 97, 179]).all(is_near), "{color:?}");
+    assert_eq!(caveats, white);
+    let said = "on white: the image is transparent in places, which a JPEG file can't be";
+    assert_eq!(Caveat::OnWhite.to_string(), said);
+}
+
+/// A place for it in the file is no reason to have it in the new one.
+#[test]
+fn opaque_images_stay_so() {
+    let opaque = see_through(2, &[[1, 2, 3, 255], [4, 5, 6, 255]], 1);
     assert_eq!(made(&opaque), ((2, 1), vec![[1, 2, 3], [4, 5, 6]]));
-    let opaque = png(
-        (2, 1),
-        sixteen,
-        &[9, 9, 255, 255, 8, 8, 255, 255],
-        |_| (),
-        &[],
-    );
+    let kind = (ColorType::GrayscaleAlpha, BitDepth::Sixteen);
+    let opaque = [9, 9, 255, 255, 8, 8, 255, 255];
+    let opaque = png((2, 1), kind, &opaque, |_| (), &[]);
     assert_eq!(made(&opaque), ((2, 1), vec![[9; 3], [8; 3]]));
-    refused(&png(
-        (2, 1),
-        eight,
-        &[1, 2, 3, 255, 4, 5, 6, 254],
-        |_| (),
-        &[],
-    ));
-    refused(&png(
-        (2, 1),
-        sixteen,
-        &[9, 9, 255, 254, 8, 8, 255, 255],
-        |_| (),
-        &[],
-    ));
-    let key = |gray| {
-        let kind = (ColorType::Grayscale, BitDepth::Eight);
-        png((2, 1), kind, &[7, 8], |_| (), &[(*b"tRNS", &[0, gray])])
-    };
-    refused(&key(8));
-    assert_eq!(made(&key(9)), ((2, 1), vec![[7; 3], [8; 3]]));
+    let kind = (ColorType::Grayscale, BitDepth::Eight);
+    let key = png((2, 1), kind, &[7, 8], |_| (), &[(*b"tRNS", &[0, 9])]);
+    assert_eq!(made(&key), ((2, 1), vec![[7; 3], [8; 3]]));
 }
 
 #[test]
@@ -743,6 +817,20 @@ fn damaged_images() {
         let said = "damaged picture: parts of it may be gray or wrong, as the source is damaged";
         assert_eq!(text.lines().last(), Some(said));
     }
+
+    // All that there is to say of an image is said.
+    let pixels: Vec<_> = (0_u8..64)
+        .map(|at| [at * 3, at.wrapping_mul(37), at.wrapping_mul(101), 128])
+        .collect();
+    let file = see_through_with(b"no profile", (8, 8), &pixels);
+    let photo = Photo::of(&file[..file.len() - 40]);
+    let taken = photo.shot().plan_as(Image::Jpeg).expect("a part of it");
+    let caveats = [
+        Caveat::DamagedPicture { track: None },
+        Caveat::UnknownColors,
+        Caveat::OnWhite,
+    ];
+    assert_eq!(taken.caveats(), caveats);
 
     // Nothing of the image is left.
     let kind = |file: &[u8]| take(Photo::of(file).shot()).expect_err("nothing");

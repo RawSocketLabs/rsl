@@ -139,7 +139,8 @@
 //! - Of images, only JPEG and PNG files can be opened: no HEIC, AVIF or WebP. They are read whole, so they can't have
 //!   more than 256 MiB. For a thumbnail, the picture may take 1 GiB if it is PNG, which is enough for 268 million pixels
 //!   with 8 bits and transparency, and a third of that if it is JPEG. Nor can a JPEG file be opened if `media-jpeg` can't decode its kind, such as one with four colors for print.
-//! - An image that is transparent in places can be described, but no thumbnail of it can be made yet.
+//! - If an image is transparent in places, so is a PNG thumbnail of it. A JPEG one has white behind it, and no other color
+//!   can be chosen.
 //! - Only the first image of a JPEG file is used, not a preview or a map of its brightest parts that comes after it, and
 //!   of an animated PNG file only the image that programs without animations show. Pixels are taken to be square.
 //! - Color profiles are only known if they mean the colors of a common standard, such as sRGB or Display P3. A thumbnail of an image with

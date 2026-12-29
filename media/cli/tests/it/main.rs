@@ -1080,10 +1080,13 @@ fn a_png_file_as_json() {
     assert_eq!(image["transparency"], json!(true));
     assert_eq!(report["notes"], json!([{ "note": "animation" }]));
 
-    let (_, error, code) = pipe(&folder, &["thumbnail", "-", "new.png"], png);
-    let expected = "it is transparent in places, which can't be kept yet\n";
-    assert!(error.ends_with(expected), "{error}");
-    assert_eq!(code, Some(1));
+    let said = "on white: the image is transparent in places, which a JPEG file can't be\n";
+    for (new, is_white) in [("new.png", false), ("new.jpg", true)] {
+        let (out, error, code) = pipe(&folder, &["thumbnail", "-", new], png);
+        let out = String::from_utf8(out).expect("text");
+        assert_eq!((&error[..], code), ("", Some(0)));
+        assert_eq!(out.ends_with(said), is_white, "{out}");
+    }
 }
 
 /// What is missing at its end makes a failure of it only if that was asked for.
