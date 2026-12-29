@@ -1,0 +1,18 @@
+[package]
+name = "media-av1"
+version = "0.1.0"
+description = "Takes AV1, the video codec, apart into units, and reads the headers of its sequences and frames"
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version = "1.100"
+publish = false
+
+[dependencies]
+media-picture = { workspace = true }
+
+[dev-dependencies]
+proptest = { workspace = true }
+
+[lints]
+workspace = true

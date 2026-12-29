@@ -86,6 +86,12 @@ and images.
   find the right pictures. What is missing is gray, and the picture says that it is damaged, like all that depend on it.
   Where the header itself is lost, all pictures before it are doubtful to those after it.
   FFmpeg differs from the standard in some places, which `h264pictures.py` names and steers clear of.
+- `codecs/av1/` (`media-av1`) — takes AV1 apart into units (`unit.rs`), and reads the headers of sequences (`sequence.rs`)
+  and frames (`frame/`). It doesn't decode pictures yet. `Headers` (`headers.rs`) goes through a stream and keeps the header
+  of the frame in each of the 8 slots, as later headers build on it. A header that can't be read empties the slots that its
+  frame was to go to, so that nothing builds on what was there before without a word. `Again` is an earlier frame that is
+  shown now. Doc comments have the names that the standard uses, in brackets. Numbers of frames
+  (`current_frame_id`) are read but not checked. Lists of tiles are refused.
 - `codecs/png/` (`media-png`) — an encoder of PNG images from a gray or RGB `Picture`. It converts nothing: another
   layout or depth is an error. How opaque it is comes as a gray picture of its own. Each row gets the filter that leaves
   the smallest numbers (`filter.rs`), and `compression` does the rest. sRGB is written as an `sRGB` chunk, other known
@@ -204,6 +210,9 @@ made of them. What CELT makes up for empty frames only has to come close.
 `codecs/h264/tests/it` puts units down number by number (`put.rs`), in the order of section 7.3 of the standard.
 `clips.rs` compares the pictures of small streams with checksums of what FFmpeg decodes, and `hostile.rs` damages them.
 
+`codecs/av1/tests/it` also puts units down number by number, in the order of section 5 of the standard. `clips.rs` compares
+what is read from random headers with a checksum of what the reader in `av1check.py` says. The script finds what differs.
+
 `codecs/png/tests/it` decodes images with the `png` crate and compares one of them byte by byte. For the decoder, `put.rs`
 writes images of all kinds and knows what each pixel has to be. Their rows are not compressed, so where a file is cut
 tells which of them are left.
@@ -228,7 +237,7 @@ block in a gray of its own, so that a test knows which picture it sees and which
 have one column of their own, so that it also knows which of them were decoded. It has the same blocks as JPEG images, too.
 `images.rs` makes JPEG and PNG files with Exif, color profiles and transparency of its own, whose corners tell which side is up.
 
-Run: `cargo test -p media-types -p media-matroska -p media-isobmff -p media-wav -p media-ogg -p media-flac -p media-opus -p media-picture -p media-png -p media-jpeg -p media-h264 -p media -p media-cli`. To add a clip, or to check the dumps, the
+Run: `cargo test -p media-types -p media-matroska -p media-isobmff -p media-wav -p media-ogg -p media-flac -p media-opus -p media-picture -p media-png -p media-jpeg -p media-h264 -p media-av1 -p media -p media-cli`. To add a clip, or to check the dumps, the
 reader and the writer on real files, with ffmpeg (NVENC), mkvmerge and mkvpropedit installed:
 
 ```sh
@@ -241,6 +250,7 @@ media/scripts/jpegcheck.py "$TMPDIR/jpeg"      # files of media-jpeg must be as 
 media/scripts/jpegdecodecheck.py "$TMPDIR/jpegd"   # what media-jpeg decodes must be what ffmpeg and libjpeg do, or one off
 media/scripts/h264check.py video.h264          # media-h264 must read the numbers that ffmpeg does
 media/scripts/h264pictures.py --random 10000   # and decode streams that the script makes up to the samples that ffmpeg does
+media/scripts/av1check.py target/release/examples/headers "$TMPDIR/av1" --random 3000    # media-av1 must read what ffmpeg does
 media/scripts/wavcheck.py "$TMPDIR/wav"        # ffmpeg must read what media-wav wrote, and media-wav find what ffmpeg does
 media/scripts/crosscheck.py "$TMPDIR/clips"    # ffprobe, dump, readers, copies and rmedia must agree
 media/scripts/cutcheck.py "$TMPDIR/clips"      # what ffmpeg decodes of a cut must be what it does of the source

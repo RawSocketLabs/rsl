@@ -31,6 +31,7 @@ members = [
     "media/types",
     "media/media",
     "media/cli",
+    "media/codecs/av1",
     "media/codecs/flac",
     "media/codecs/h264",
     "media/codecs/jpeg",
