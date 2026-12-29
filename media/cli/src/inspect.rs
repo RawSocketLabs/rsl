@@ -8,15 +8,15 @@ use clap::Args;
 use crate::files::Place;
 use crate::report::Report;
 
-/// Say what is in a file: its tracks, how they are coded, how long they play, and what is damaged
+/// Say what is in a file: its tracks or images, how they are coded, how long they play, and what is damaged
 ///
-/// The frames are not read, so this is fast however large the file is. A damaged file is described as far
-/// as it can be read, and what is wrong with it is listed below its tracks. That is not an error unless no
-/// track can be read.
+/// The frames are not read, so this is fast however large the file is. Only an image is read whole. A damaged file is
+/// described as far as it can be read, and what is wrong with it is listed below its tracks. That is not an error unless
+/// no track can be read. Whether an image is damaged only `rmedia thumbnail` finds out.
 #[derive(Args)]
 #[expect(clippy::doc_markdown, reason = "people read it in a terminal")]
 pub(crate) struct Inspect {
-    /// An MP4, QuickTime, Matroska, WebM, Ogg, FLAC or WAV file, whatever its name, or - for one from a pipe
+    /// An MP4, QuickTime, Matroska, WebM, Ogg, FLAC, WAV, JPEG or PNG file, whatever its name, or - for one from a pipe
     #[arg(value_parser = Place::parser())]
     file: Place,
 

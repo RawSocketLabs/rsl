@@ -25,4 +25,7 @@ ffmpeg -f lavfi -i sine=440:r=48000 -t 0.01 -c:a pcm_s24le $exact tone.pcm.mp4
 `preset=medium` and `x264-params=keyint=12:qp=48:threads=1`. There is a stray bit after the end of its first picture, as
 that encoder often leaves one.
 
+`photo.jpg` is the first picture of `testsrc=s=160x120`, saved by Pillow 13.0 with `quality=75` and an Exif orientation of 6,
+as from a phone that was held upright.
+
 The encryption key is a made-up one that protects nothing.

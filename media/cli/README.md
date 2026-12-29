@@ -1,8 +1,8 @@
 # rmedia
 
-Works with media files from the command line. It says what is in MP4, QuickTime, Matroska, WebM, Ogg, FLAC
-and WAV files, makes new files from parts of them without coding anything anew, turns FLAC, Opus and WAV into WAV
-and FLAC, and makes pictures of video.
+Works with media files from the command line. It says what is in MP4, QuickTime, Matroska, WebM, Ogg, FLAC,
+WAV, JPEG and PNG files, makes new files from parts of them without coding anything anew, turns FLAC, Opus and WAV into
+WAV and FLAC, and makes thumbnails of video and images.
 
 ```sh
 cargo install --path media/cli
@@ -23,6 +23,16 @@ There is a line for the file, one for each track, and one for each kind of thing
 
 A damaged file is described as far as it can be read, and `rmedia` still exits with 0. It exits with 1 if
 no track can be read, and with 2 if the command itself is wrong.
+
+An image has a line, too:
+
+```console
+$ rmedia inspect photo.jpg
+photo.jpg  JPEG  4.7 kB
+  image  JPEG  160x120, 8 bits, shown turned by 90° clockwise
+```
+
+An image is read whole, but not decoded. So nothing is said here if it is damaged: only `rmedia thumbnail` finds that out.
 
 ## Cut out a part
 
@@ -226,6 +236,8 @@ more than about two milliseconds.
 - Keep tags and cover pictures in what `convert` makes.
 - Make a picture of any video but H.264 and Motion JPEG, or of video that is in HDR. Of Motion JPEG, none if it is
   interlaced or of the kind that QuickTime calls `mjpb`.
+- Make a smaller image of one that is transparent in places or in HDR, or of a HEIC, AVIF, WebP or GIF file. JPEG files
+  with four colors, as for print, can't be read at all, and neither can images of more than 256 MiB.
 - Encrypted tracks, tracks whose frames are in other files, and old QuickTime sound that comes in groups of
   samples, such as IMA 4:1, can't be copied.
 
@@ -401,6 +413,30 @@ Two by two pixels of a JPEG file share their color (4:2:0), as they do in most v
 | `damaged picture` | Parts of the picture itself are missing, or of one that it depends on, or something between the two can't be read. They may be gray, or from another picture. | 1 |
 | `missing picture` | The source lists a picture for that time, but does not have it. With `--keyframe`, this is the last keyframe before it that is there, or else the first. Without, nothing is made. | 1 |
 
+## Make a smaller image
+
+A JPEG or PNG file can be the source as well:
+
+```console
+$ rmedia thumbnail photo.jpg small.jpg --width 60
+small.jpg  JPEG  60x80  2.5 kB
+shows photo.jpg
+```
+
+Cameras store a photo the way they were held, and note which side is up. The new image is stored upright, so every program
+shows it right. **Nothing else that is noted in the photo gets into the new file**, such as where and when it was
+taken. Its colors are those of sRGB, which programs expect of an image without a color profile. If the
+photo has a profile, such as the Display P3 of many phones, its colors are converted. It has 8 bits for each sample, also
+if the old one has 16.
+
+Without `--width` and `--height` the new image has the size of the old one. An image has no times and no tracks, so there is no
+`--at` or `--track`. Of a file with several images, such as a photo with a preview, it is the first one.
+
+| What it may say | | Exits with |
+|---|---|---|
+| `colors assumed` | The image has a color profile, or numbers in its place, that `rmedia` doesn't know in full. Adobe RGB is one. What it doesn't know is taken for sRGB, so some colors may be paler or stronger than they should be. | 0 |
+| `damaged picture` | Parts of the image can't be read. They may be gray or wrong. | 1 |
+
 ## The same for programs
 
 ```console
@@ -492,6 +528,7 @@ $ rmedia inspect --json talk.mp4
       ]
     }
   ],
+  "images": [],
   "coverage": {
     "read": "whole"
   },
@@ -512,12 +549,13 @@ and words where a field holds one of a few.
 | Of the file | |
 |---|---|
 | `path` | As given, with U+FFFD for what is not Unicode. `null` for what comes through a pipe. |
-| `format` | `MP4`, `QuickTime`, `Matroska`, `WebM`, `Ogg`, `FLAC` or `WAV`, by its contents. |
+| `format` | `MP4`, `QuickTime`, `Matroska`, `WebM`, `Ogg`, `FLAC`, `WAV`, `JPEG` or `PNG`, by its contents. |
 | `fragmented` | Whether its samples may come in fragments. `null` for all but MP4 and QuickTime. |
 | `size` | In bytes. |
 | `length` | How long it plays. |
-| `tracks` | In the order of the file. |
-| `coverage` | How far it was read. `read` is `whole`, `up_to_frames` (Matroska, WebM, Ogg and FLAC, `at` where the first of them start, or in Ogg soon after) or `stopped` (`at` a fault, with the `reason`). |
+| `tracks` | In the order of the file. Empty for an image. |
+| `images` | A list with the image of a JPEG or PNG file, and empty for any other. |
+| `coverage` | How far it was read, which says nothing of whether an image is damaged. `read` is `whole`, `up_to_frames` (Matroska, WebM, Ogg and FLAC, `at` where the first of them start, or in Ogg soon after) or `stopped` (`at` a fault, with the `reason`). |
 | `notes` | What else there is to know, below. |
 
 | Of a track | |
@@ -542,6 +580,15 @@ and words where a field holds one of a few.
 | `sample_rate`, `channels` | As the container has them. The codec's own setup can differ, and is then right. |
 | `bits` | Of a value of uncompressed sound, or of FLAC. If a WAV file stores more than count, those that count. |
 
+| Of an image | |
+|---|---|
+| `codec` | `JPEG` or `PNG`. |
+| `width`, `height` | In pixels as stored, before it is turned. |
+| `bits` | Of each sample once it is decoded: 8 or 16. |
+| `mirrored` | Whether left and right are to be swapped to show it. |
+| `turned` | How far it is to be turned after that to show it, clockwise: 0, 90, 180 or 270 degrees. |
+| `transparency` | Whether the file says how opaque its pixels are. All of them can still be opaque. |
+
 A time is exactly `ticks / ticks_per_second`; `seconds` is the same, rounded to a float. `declared` tells
 what the file only says from what was worked out from its frames.
 
@@ -552,6 +599,7 @@ what the file only says from what was worked out from its frames.
 | `not_read` | It has `count` things of this `name` that `rmedia` does not read, the first `at` this byte. |
 | `more_files` | More files follow the first in this one, as in recordings of internet radio in Ogg. Only the first is described, without its length. |
 | `no_end` | The `track`, by its index, does not say that it ends where it does: a recording or download that was cut off, or a damaged last page. Only in Ogg. |
+| `animation` | A PNG file has an animation, which `rmedia` does not read, only the image that programs without animations show. |
 | `trailing` | More bytes follow `at` the end of the file proper. |
 | `more` | `count` more things are damaged or were not read. |
 
@@ -581,6 +629,7 @@ what the file only says from what was worked out from its frames.
 | `ffmpeg -ss 1:00 -i talk.mp4 -frames:v 1 cover.png` | `rmedia thumbnail talk.mp4 cover.png --at 1:00` |
 | `ffmpeg -ss 1:00 -i talk.mp4 -frames:v 1 -vf "scale='min(320,iw)':-1" cover.png` | `rmedia thumbnail talk.mp4 cover.png --at 1:00 --width 320` |
 | `ffmpeg -ss 1:00 -i talk.mp4 -frames:v 1 -q:v 2 cover.jpg` | `rmedia thumbnail talk.mp4 cover.jpg --at 1:00` |
+| `ffmpeg -i photo.jpg -vf "scale='min(320,iw)':-1" -map_metadata -1 small.jpg` | `rmedia thumbnail photo.jpg small.jpg --width 320` |
 | `ffprobe talk.mp4` | `rmedia inspect talk.mp4` |
 | `ffprobe -v error -of json -show_format -show_streams talk.mp4` | `rmedia inspect --json talk.mp4` |
 | `ffprobe -v error -show_entries format=duration -of csv=p=0 talk.mp4` | `rmedia inspect --json talk.mp4 \| jq .length.seconds` |
@@ -599,6 +648,8 @@ What is different:
 - A thumbnail is of the picture that is on at that time. For a time between two pictures, `ffmpeg` takes the later one.
 - A thumbnail has square pixels, and shrinking it averages light, so fine bright lines don't get darker. `ffmpeg` stores
   the shape of the pixels instead, which most programs ignore, and averages the numbers that stand for light.
+- A thumbnail of an image is converted to sRGB. `ffmpeg` keeps the color profile and the numbers as they are, so the new
+  image is only right in programs that look at the profile. It also keeps 16 bits, and a thumbnail always has 8.
 - The quality of a JPEG file goes from 1 to 100, as in most programs, and more is better. With `-q:v` of `ffmpeg` it goes
   from 31 down to 2.
 - An MP4 file in a pipe need not have fragments. All of it is worked out before the first byte is written, so its

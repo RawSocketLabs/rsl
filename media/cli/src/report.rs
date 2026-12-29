@@ -6,9 +6,10 @@ use std::borrow::Cow;
 use std::fmt::Write;
 use std::path::Path;
 
+use media::media_picture::Turn;
 use media::media_types::{Clock, Packing, Span};
 use media::{
-    Coverage, Fault, Format, FrameRate, Length, Moment, Note, Plain, Setup, Source, Track,
+    Coverage, Fault, Format, FrameRate, Length, Moment, Note, Plain, Setup, Source, Still, Track,
 };
 use serde::Serialize;
 
@@ -26,6 +27,7 @@ pub(crate) struct Report<'a> {
     size: u64,
     length: Option<Lasting>,
     tracks: Vec<TrackReport<'a>>,
+    images: Vec<ImageReport>,
     coverage: Reach,
     notes: Vec<Remark<'a>>,
 }
@@ -43,6 +45,7 @@ impl<'a> Report<'a> {
             size: source.size(),
             length: source.length().map(Lasting::new),
             tracks: source.tracks().iter().map(TrackReport::new).collect(),
+            images: source.images().iter().map(ImageReport::new).collect(),
             coverage: Reach::new(source.coverage()),
             notes: source.notes().iter().map(Remark::new).collect(),
         }
@@ -206,6 +209,40 @@ impl<'a> SetupReport<'a> {
     }
 }
 
+/// An image.
+#[derive(Serialize)]
+struct ImageReport {
+    codec: String,
+    width: u32,
+    height: u32,
+    bits: u8,
+    mirrored: bool,
+
+    /// In degrees, clockwise.
+    turned: u16,
+
+    transparency: bool,
+}
+
+impl ImageReport {
+    fn new(image: &Still) -> Self {
+        Self {
+            codec: image.codec.to_string(),
+            width: image.width,
+            height: image.height,
+            bits: image.bits,
+            mirrored: image.is_mirrored,
+            turned: match image.turn {
+                Turn::None => 0,
+                Turn::Quarter => 90,
+                Turn::Half => 180,
+                Turn::ThreeQuarters => 270,
+            },
+            transparency: image.has_alpha,
+        }
+    }
+}
+
 /// How much of the file was read.
 #[derive(Serialize)]
 #[serde(tag = "read", rename_all = "snake_case")]
@@ -285,6 +322,8 @@ enum Remark<'a> {
         track: u32,
     },
 
+    Animation,
+
     Trailing {
         at: u64,
     },
@@ -313,6 +352,7 @@ impl<'a> Remark<'a> {
             },
             Note::MoreFiles => Self::MoreFiles,
             Note::NoEnd { track } => Self::NoEnd { track: *track },
+            Note::Animation => Self::Animation,
             Note::Trailing { at } => Self::Trailing { at: *at },
             Note::More { count } => Self::More { count: *count },
             note => Self::Other {

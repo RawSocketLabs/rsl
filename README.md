@@ -44,7 +44,8 @@ no cross-repo version pinning to keep in sync.
   The crates after the next are what it is built on.
 - **`media-cli`** (`media/cli`) — the program `rmedia`: `rmedia inspect` prints what `media` says of a
   file, as a table or as JSON, `cut`, `extract` and `remux` make new ones, and `convert` turns FLAC,
-  Opus and PCM into WAV and FLAC. `thumbnail` makes a PNG or JPEG file of a picture.
+  Opus and PCM into WAV and FLAC. `thumbnail` makes a PNG or JPEG file of a picture of a
+  video, or of an image.
 - **`media-types`** (`media/types`) — audio and video packets and track timing as containers store
   them.
 - **`media-matroska`** (`media/containers/matroska`) — reads Matroska and WebM tracks and packets

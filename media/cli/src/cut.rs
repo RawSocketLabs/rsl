@@ -135,7 +135,7 @@ impl CopyFiles {
         let known = self.kind.container(&self.files)?;
         let known = known.map(|container| self.in_fragments(container));
         let known = known.transpose()?;
-        let source = self.files.open()?;
+        let source = self.files.open_tracks()?;
         let container = match known {
             Some(container) => container,
             None => self.in_fragments(Container::of_source(&source)?)?,

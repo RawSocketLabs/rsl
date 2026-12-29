@@ -69,6 +69,7 @@ fn the_readme_shows_what_is_printed() {
         "talk.webm",
         "talk.opus",
         "voices.mkv",
+        "photo.jpg",
     ];
     let folder = folder(&clips);
     let readme = include_str!("../../README.md");
@@ -82,7 +83,7 @@ fn the_readme_shows_what_is_printed() {
         assert_eq!(run_in(&folder, &arguments), expected, "{command}");
         count += 1;
     }
-    assert_eq!(count, 20);
+    assert_eq!(count, 22);
 }
 
 #[test]
@@ -478,6 +479,88 @@ fn a_picture_is_chosen() {
     assert_eq!(notes.len(), 2, "{out}");
     assert_eq!(notes[0], "shows x264.mp4 at 0:00.000");
     assert!(notes[1].starts_with("colors assumed: "), "{out}");
+}
+
+#[test]
+fn an_image_is_made_smaller() {
+    let folder = folder(&["photo.jpg"]);
+    let photo = fs::read(folder.path().join("photo.jpg")).expect("read");
+    let make = |name: &str, more: &[&str]| {
+        run_in(&folder, &[&["thumbnail", name, "new.png"], more].concat())
+    };
+
+    // What there is to choose of a video is said not to be there.
+    let start = "rmedia: can't take a picture from photo.jpg: it";
+    for (arguments, expected) in [
+        (
+            &["--at", "1"][..],
+            " is an image, so there is no time to choose. Leave out --at\n",
+        ),
+        (
+            &["--at", "1", "--keyframe"],
+            " is an image, so there is no time to choose. Leave out --at and --keyframe\n",
+        ),
+        (
+            &["--track", "0"],
+            " has no track 0. It is an image: leave out --track\n",
+        ),
+    ] {
+        let expected = (String::new(), format!("{start}{expected}"), Some(1));
+        assert_eq!(make("photo.jpg", arguments), expected);
+    }
+
+    // The end of its last scan is missing, so the file that is made is not right.
+    let half = &photo[..photo.len() * 3 / 4];
+    fs::write(folder.path().join("half.jpg"), half).expect("written");
+    let (out, error, code) = make("half.jpg", &["--plan"]);
+    assert_eq!((&error[..], code), ("", Some(0)));
+    assert!(out.contains("\ndamaged picture: "), "{out}");
+    let (.., error, code) = make("half.jpg", &[]);
+    assert_eq!(error, "rmedia: the image is damaged in the source\n");
+    assert_eq!(code, Some(1));
+    let kept = fs::read(folder.path().join("new.png")).expect("kept");
+
+    let arguments = ["thumbnail", "-", "-", "--width", "60"];
+    let (piped, said, code) = pipe(&folder, &arguments, &photo);
+    assert_eq!(code, Some(0), "{said}");
+    assert!(said.starts_with("new file  PNG  60x80  "), "{said}");
+    assert!(said.ends_with("\nshows piped input\n"), "{said}");
+    assert!(piped.starts_with(&kept[..8]));
+}
+
+/// Whoever tries another command for an image is told which one it is.
+#[test]
+fn only_one_command_makes_images() {
+    let folder = folder(&["photo.jpg", "talk.mp4"]);
+    for command in ["cut", "remux", "extract", "convert"] {
+        let name = if command == "convert" {
+            "new.wav"
+        } else {
+            "new.mkv"
+        };
+        for (from, to, expected) in [
+            (
+                "photo.jpg",
+                name,
+                "the source is an image: rmedia thumbnail makes PNG and JPEG files of it",
+            ),
+            (
+                "talk.mp4",
+                "new.JPG",
+                ".wav or .flac. rmedia thumbnail makes PNG and JPEG files",
+            ),
+        ] {
+            let more: &[&str] = match command {
+                "cut" => &["--to", "1"],
+                "extract" => &["--audio"],
+                _ => &[],
+            };
+            let arguments = [&[command, from, to], more].concat();
+            let (out, error, code) = run_in(&folder, &arguments);
+            assert_eq!((&out[..], code), ("", Some(1)), "{command}: {error}");
+            assert!(error.ends_with(&format!("{expected}\n")), "{error}");
+        }
+    }
 }
 
 #[test]
@@ -936,6 +1019,71 @@ fn a_wav_file_as_json() {
         (&json!("damaged"), &json!(36)),
         "{notes}"
     );
+}
+
+#[test]
+fn an_image_as_json() {
+    let photo = report("photo.jpg");
+    assert_eq!(
+        (&photo["format"], &photo["tracks"]),
+        (&json!("JPEG"), &json!([]))
+    );
+    let image = json!({
+        "codec": "JPEG",
+        "width": 160,
+        "height": 120,
+        "bits": 8,
+        "mirrored": false,
+        "turned": 90,
+        "transparency": false,
+    });
+    assert_eq!(photo["images"], json!([image]));
+    assert_eq!(
+        (&photo["length"], &photo["notes"]),
+        (&Value::Null, &json!([]))
+    );
+
+    // The same with other notes of the camera. The value is the last of the only field.
+    let folder = folder(&["photo.jpg"]);
+    let mut file = fs::read(folder.path().join("photo.jpg")).expect("read");
+    let field = b"\x01\x12\x00\x03\x00\x00\x00\x01\x00\x06";
+    let at = file.windows(field.len()).position(|bytes| bytes == field);
+    let at = at.expect("an orientation") + field.len() - 1;
+    for (value, is_mirrored, turned) in [(1, false, 0), (3, false, 180), (4, true, 180)] {
+        file[at] = value;
+        let (out, error, code) = pipe(&folder, &["inspect", "--json", "-"], &file);
+        assert_eq!(code, Some(0), "{error}");
+        let report: Value = serde_json::from_slice(&out).expect("JSON");
+        let image = &report["images"][0];
+        let shown = (&image["mirrored"], &image["turned"]);
+        assert_eq!(shown, (&json!(is_mirrored), &json!(turned)), "{value}");
+    }
+}
+
+/// One pixel that is half transparent, with an animation that is not there, mirrored and turned by Exif.
+#[test]
+fn a_png_file_as_json() {
+    let png = b"\x89PNG\x0D\x0A\x1A\x0A\x00\x00\x00\x0DIHDR\x00\x00\x00\x01\
+        \x00\x00\x00\x01\x08\x06\x00\x00\x00\x1F\x15\xC4\x89\x00\x00\x00\x08acT\
+        L\x00\x00\x00\x02\x00\x00\x00\x00\xF3\x8D\x93p\x00\x00\x00\x16eXI\
+        fMM\x00*\x00\x00\x00\x08\x00\x01\x01\x12\x00\x03\x00\x00\x00\x01\x00\
+        \x05\x00\x00;i\x1D\x0B\x00\x00\x00\x0DIDATx\x9Cc`d\
+        bn\x00\x00\x00\x95\x00\x87\x13\xC8\xF6\x89\x00\x00\x00\x00IEND\
+        \xAEB`\x82";
+    let folder = folder(&[]);
+    let (out, error, code) = pipe(&folder, &["inspect", "--json", "-"], png);
+    assert_eq!(code, Some(0), "{error}");
+    let report: Value = serde_json::from_slice(&out).expect("JSON");
+    let image = &report["images"][0];
+    let turned = (&image["mirrored"], &image["turned"]);
+    assert_eq!(turned, (&json!(true), &json!(270)));
+    assert_eq!(image["transparency"], json!(true));
+    assert_eq!(report["notes"], json!([{ "note": "animation" }]));
+
+    let (_, error, code) = pipe(&folder, &["thumbnail", "-", "new.png"], png);
+    let expected = "it is transparent in places, which can't be kept yet\n";
+    assert!(error.ends_with(expected), "{error}");
+    assert_eq!(code, Some(1));
 }
 
 /// What is missing at its end makes a failure of it only if that was asked for.

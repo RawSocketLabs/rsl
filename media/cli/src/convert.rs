@@ -47,7 +47,7 @@ impl Convert {
                 "rmedia convert only makes WAV and FLAC files yet",
             ));
         }
-        let source = self.files.open()?;
+        let source = self.files.open_tracks()?;
         let part = source.range(range);
         let part = match self.track {
             Some(track) => part.keep([track]),

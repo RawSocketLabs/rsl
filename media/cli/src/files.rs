@@ -15,6 +15,8 @@ use clap::error::ErrorKind;
 use clap::{Args, ValueEnum};
 use media::{Container, Conversion, Image, Plan, Source, Thumbnail};
 
+use crate::with_causes;
+
 /// What every command that makes a file is given.
 #[derive(Args)]
 pub(crate) struct Files {
@@ -213,7 +215,13 @@ impl As {
     pub(crate) fn container(&self, files: &Files) -> Result<Option<Container>, Box<dyn Error>> {
         match files.path()? {
             Some(_) if self.kind.is_some() => Err(Files::named_and_as()),
-            Some(path) => Ok(Some(Container::of_new(path)?)),
+            Some(path) => match Container::of_new(path) {
+                Err(error) if Image::of_name(path).is_some() => {
+                    let error = with_causes(&error);
+                    Err(format!("{error}. rmedia thumbnail makes PNG and JPEG files").into())
+                }
+                container => Ok(Some(container?)),
+            },
             None => Ok(self.kind.map(Container::from)),
         }
     }
@@ -248,6 +256,16 @@ impl Files {
     /// Opens the source.
     pub(crate) fn open(&self) -> Result<Source, Box<dyn Error>> {
         self.file.open(self.new.folder())
+    }
+
+    /// The same for a command that needs tracks.
+    pub(crate) fn open_tracks(&self) -> Result<Source, Box<dyn Error>> {
+        let source = self.open()?;
+        if source.images().is_empty() {
+            Ok(source)
+        } else {
+            Err("the source is an image: rmedia thumbnail makes PNG and JPEG files of it".into())
+        }
     }
 
     /// Whether the source comes through a pipe.
