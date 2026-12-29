@@ -66,7 +66,7 @@ no cross-repo version pinning to keep in sync.
 - **`media-h264`** (`media/codecs/h264`) — takes H.264 streams and packets apart, reads the parameter sets and what
   each slice says before its samples, and decodes pictures, also those of interlaced streams, doing no I/O itself.
 - **`media-png`** (`media/codecs/png`) — encodes gray and RGB pictures as PNG images with 8 or 16 bits, and says what
-  their colors mean, doing no I/O itself.
+  their colors mean. It decodes all kinds of PNG images, also damaged ones, doing no I/O itself.
 - **`media-jpeg`** (`media/codecs/jpeg`) — encodes gray and RGB pictures as JPEG images, for a quality from 1 to 100 and
   with colors at full or half the resolution, and decodes baseline JPEG images, also damaged ones, doing no I/O itself.
 - **`devices/*`** — pure-Rust device drivers with their simulators, parity oracles and shared

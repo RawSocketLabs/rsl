@@ -3,8 +3,11 @@
 use alloc::vec::Vec;
 use core::ops::{BitXor, Not, Shr};
 
-/// The checksum of each byte: section 5.5 and annex D.
-const TABLE: [u32; 256] = table();
+/// What every file starts with: section 5.2.
+pub(crate) const SIGNATURE: [u8; 8] = *b"\x89PNG\r\n\x1a\n";
+
+/// The checksum of each byte if it is followed by as many zeros as the number of the table: section 5.5 and annex D.
+const TABLES: [[u32; 256]; 8] = tables();
 
 /// A chunk that is not complete yet, at the end of what is written.
 #[derive(Debug)]
@@ -49,33 +52,44 @@ impl Chunk {
 }
 
 /// The CRC-32 of these bytes.
-fn checksum(bytes: &[u8]) -> u32 {
-    let sum = bytes.iter().fold(u32::MAX, |sum, &byte| {
+pub(crate) fn checksum(bytes: &[u8]) -> u32 {
+    let (parts, rest) = bytes.as_chunks::<8>();
+    // Eight bytes at once are several times faster than one by one.
+    let sum = parts.iter().fold(u32::MAX, |sum, part| {
+        let part = u64::from_le_bytes(*part).bitxor(u64::from(sum));
+        let sums = TABLES.iter().rev().zip(part.to_le_bytes());
+        sums.fold(0, |sum, (table, byte)| sum.bitxor(table[usize::from(byte)]))
+    });
+    let sum = rest.iter().fold(sum, |sum, &byte| {
         let [low, ..] = sum.to_le_bytes();
-        TABLE[usize::from(low.bitxor(byte))].bitxor(sum.shr(8_u32))
+        TABLES[0][usize::from(low.bitxor(byte))].bitxor(sum.shr(8_u32))
     });
     sum.not()
 }
 
-/// Makes [`TABLE`].
-const fn table() -> [u32; 256] {
-    let mut table = [0; 256];
-    let mut byte = 0;
+/// Makes [`TABLES`].
+const fn tables() -> [[u32; 256]; 8] {
+    let mut tables = [[0; 256]; 8];
+    let mut byte = 0_u32;
     while byte < 256 {
         let mut sum = byte;
-        let mut bit = 0;
-        while bit < 8 {
-            sum = if sum & 1 == 1 {
-                0xedb8_8320 ^ (sum >> 1)
-            } else {
-                sum >> 1
-            };
-            bit += 1;
+        let mut table = 0;
+        while table < tables.len() {
+            let mut bit = 0;
+            while bit < 8 {
+                sum = if sum & 1 == 1 {
+                    0xedb8_8320 ^ (sum >> 1)
+                } else {
+                    sum >> 1
+                };
+                bit += 1;
+            }
+            tables[table][byte as usize] = sum;
+            table += 1;
         }
-        table[byte as usize] = sum;
         byte += 1;
     }
-    table
+    tables
 }
 
 #[cfg(test)]
@@ -86,6 +100,11 @@ mod tests {
     #[test]
     fn known_checksums() {
         assert_eq!(checksum(b"123456789"), 0xcbf4_3926);
+        // Long enough for several groups of eight bytes. The number is from Python's zlib.
+        assert_eq!(
+            checksum(b"The quick brown fox jumps over the lazy dog"),
+            0x414f_a339
+        );
         let mut output = Vec::new();
         Chunk::write(*b"IEND", &[], &mut output);
         assert_eq!(output, b"\0\0\0\0IEND\xae\x42\x60\x82");

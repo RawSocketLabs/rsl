@@ -1,4 +1,4 @@
-//! Turns rows into differences from what is next to each byte: section 9.
+//! Turns rows into differences from what is next to each byte, and back: section 9.
 
 use alloc::vec;
 use alloc::vec::Vec;
@@ -6,7 +6,7 @@ use core::mem;
 
 /// How the bytes of a row are guessed. Only what is left of them is stored.
 #[derive(Clone, Copy, Debug)]
-enum Filter {
+pub(crate) enum Filter {
     /// Not at all.
     None,
 
@@ -85,6 +85,66 @@ impl Filter {
                     output.iter_mut().zip(row).zip(around)
                 {
                     *output = byte.wrapping_sub(closest(left, above, corner));
+                }
+            }
+        }
+    }
+
+    /// The one with this number.
+    pub(crate) fn numbered(number: u8) -> Option<Self> {
+        Self::ALL.get(usize::from(number)).copied()
+    }
+
+    /// Turns what is left of each byte back into it. Pixels have `step` bytes, and `above` is as long as the row.
+    pub(crate) fn undo(self, row: &mut [u8], above: &[u8], step: usize) {
+        match step {
+            1 => self.undo_pixels::<1>(row, above),
+            2 => self.undo_pixels::<2>(row, above),
+            3 => self.undo_pixels::<3>(row, above),
+            4 => self.undo_pixels::<4>(row, above),
+            6 => self.undo_pixels::<6>(row, above),
+            8 => self.undo_pixels::<8>(row, above),
+            _ => unreachable!("invariant: no pixel has {step} bytes"),
+        }
+    }
+
+    /// The same for pixels of `STEP` bytes.
+    fn undo_pixels<const STEP: usize>(self, row: &mut [u8], above: &[u8]) {
+        let (pixels, _) = row.as_chunks_mut::<STEP>();
+        let (aboves, _) = above.as_chunks::<STEP>();
+        let mut left = [0; STEP];
+        match self {
+            Self::None => {}
+            Self::Sub => {
+                for pixel in pixels {
+                    for (byte, &left) in pixel.iter_mut().zip(&left) {
+                        *byte = byte.wrapping_add(left);
+                    }
+                    left = *pixel;
+                }
+            }
+            Self::Up => {
+                for (byte, &above) in row.iter_mut().zip(above) {
+                    *byte = byte.wrapping_add(above);
+                }
+            }
+            Self::Average => {
+                for (pixel, above) in pixels.iter_mut().zip(aboves) {
+                    for (byte, (&left, &above)) in pixel.iter_mut().zip(left.iter().zip(above)) {
+                        *byte = byte.wrapping_add(left.midpoint(above));
+                    }
+                    left = *pixel;
+                }
+            }
+            Self::Paeth => {
+                let mut corner = [0; STEP];
+                for (pixel, above) in pixels.iter_mut().zip(aboves) {
+                    for index in 0..STEP {
+                        let guess = closest(left[index], above[index], corner[index]);
+                        pixel[index] = pixel[index].wrapping_add(guess);
+                    }
+                    left = *pixel;
+                    corner = *above;
                 }
             }
         }

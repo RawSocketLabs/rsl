@@ -1,9 +1,12 @@
-//! Tests of PNG files, read by the decoder of the `png` crate, which is told to check all of their checksums.
+//! Tests of PNG files, which are also read by the decoder of the `png` crate. It is told to check all of their checksums.
+
+mod decoder;
+mod put;
 
 use std::io::Cursor;
 
 use media_picture::{Color, Edges, Format, Frame, Layout, Picture, Range, Sample};
-use media_png::{Encoder, Error};
+use media_png::{EncodeError, Encoder};
 use png::{BitDepth, ColorType, DecodeOptions, Decoder, ScaledFloat};
 use proptest::prelude::*;
 
@@ -235,11 +238,17 @@ fn pictures_that_can_not_be_png() {
         Encoder::new().encode(&frame.into()).expect_err("no PNG")
     };
     for layout in [Layout::Yuv420, Layout::Yuv422, Layout::Yuv444] {
-        assert_eq!(refusal(Format::new(2, 2, layout, 8)), Error::Layout(layout));
+        assert_eq!(
+            refusal(Format::new(2, 2, layout, 8)),
+            EncodeError::Layout(layout)
+        );
     }
     for bits in [1, 4, 10, 12] {
         for layout in [Layout::Gray, Layout::Rgb] {
-            assert_eq!(refusal(Format::new(2, 2, layout, bits)), Error::Bits(bits));
+            assert_eq!(
+                refusal(Format::new(2, 2, layout, bits)),
+                EncodeError::Bits(bits)
+            );
         }
     }
 }

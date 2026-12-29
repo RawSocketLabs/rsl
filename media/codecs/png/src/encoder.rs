@@ -1,16 +1,16 @@
 //! Makes PNG files.
 
+mod error;
+
 use alloc::vec::Vec;
 
 use compression::{Compressor, Flush, zlib};
 use media_picture::{Color, Format, Frame, Layout, Picture, Range, Sample};
 
-use crate::Error;
-use crate::chunk::Chunk;
+use crate::chunk::{Chunk, SIGNATURE};
 use crate::filter::Rows;
 
-/// What every file starts with: section 5.2.
-const SIGNATURE: [u8; 8] = *b"\x89PNG\r\n\x1a\n";
+pub use error::EncodeError;
 
 /// The largest width and height: section 7.1.
 const MOST: u32 = i32::MAX.cast_unsigned();
@@ -54,7 +54,7 @@ impl Encoder {
     /// # Errors
     ///
     /// If a PNG image can't have the picture's layout, number of bits or size.
-    pub fn encode(&self, picture: &Picture) -> Result<Vec<u8>, Error> {
+    pub fn encode(&self, picture: &Picture) -> Result<Vec<u8>, EncodeError> {
         let header = Header::new(picture.format())?;
         let mut output = SIGNATURE.to_vec();
         Chunk::write(*b"IHDR", &header.bytes(), &mut output);
@@ -70,21 +70,21 @@ impl Encoder {
 
 impl Header {
     /// That of an image with this format.
-    fn new(format: &Format) -> Result<Self, Error> {
+    fn new(format: &Format) -> Result<Self, EncodeError> {
         let is_rgb = match format.layout {
             Layout::Gray => false,
             Layout::Rgb => true,
-            other => return Err(Error::Layout(other)),
+            other => return Err(EncodeError::Layout(other)),
         };
         let size = match format.luma_bits {
             8 => 1,
             16 => 2,
-            other => return Err(Error::Bits(other)),
+            other => return Err(EncodeError::Bits(other)),
         };
         let (width, height) = (format.width, format.height);
         let largest = width.max(height);
         if largest > MOST {
-            return Err(Error::TooLarge(largest));
+            return Err(EncodeError::TooLarge(largest));
         }
         Ok(Self {
             width,
@@ -177,7 +177,10 @@ mod tests {
         };
         assert_eq!(refusal(MOST, MOST), None);
         for (width, height) in [(MOST + 1, 1), (1, MOST + 1)] {
-            assert_eq!(refusal(width, height), Some(Error::TooLarge(MOST + 1)));
+            assert_eq!(
+                refusal(width, height),
+                Some(EncodeError::TooLarge(MOST + 1))
+            );
         }
     }
 }

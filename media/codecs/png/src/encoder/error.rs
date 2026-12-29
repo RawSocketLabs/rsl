@@ -8,7 +8,7 @@ use media_picture::Layout;
 /// Why a picture can't be a PNG image.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[non_exhaustive]
-pub enum Error {
+pub enum EncodeError {
     /// Its planes are neither gray nor red, green and blue.
     Layout(Layout),
 
@@ -19,7 +19,7 @@ pub enum Error {
     TooLarge(u32),
 }
 
-impl fmt::Display for Error {
+impl fmt::Display for EncodeError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Layout(layout) => {
@@ -39,4 +39,4 @@ impl fmt::Display for Error {
     }
 }
 
-impl error::Error for Error {}
+impl error::Error for EncodeError {}

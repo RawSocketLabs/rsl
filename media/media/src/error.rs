@@ -396,7 +396,7 @@ pub enum Refusal {
 
     /// They can't be stored as PNG.
     #[error(transparent)]
-    Png(#[from] media_png::Error),
+    Png(#[from] media_png::EncodeError),
 
     /// They can't be stored as JPEG.
     #[error(transparent)]

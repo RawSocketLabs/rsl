@@ -1,8 +1,8 @@
-//! **media-png** — encodes PNG images (W3C, third edition), doing no I/O itself.
+//! **media-png** — encodes and decodes PNG images (W3C, third edition), doing no I/O itself.
 //!
 //! ```
 //! use media_picture::{Color, Edges, Format, Frame, Layout};
-//! use media_png::Encoder;
+//! use media_png::{Decoder, Encoder};
 //!
 //! // 256 by 100, from black on the left to red on the right.
 //! let mut format = Format::new(256, 100, Layout::Rgb, 8);
@@ -16,10 +16,15 @@
 //!
 //! let file = Encoder::new().encode(&frame.into())?;
 //! assert!(file.starts_with(b"\x89PNG"));
+//!
+//! // A picture may take up to 1 MiB here.
+//! let decoded = Decoder::new(1 << 20).decode(&file)?;
+//! assert_eq!(decoded.picture.format().color, Color::SRGB);
+//! assert!(decoded.alpha.is_none() && !decoded.is_damaged);
 //! # Ok::<(), Box<dyn std::error::Error>>(())
 //! ```
 //!
-//! # What can be a PNG image
+//! # What can be made into a PNG image
 //!
 //! PNG has grayscale or red, green and blue, so pictures are [`Layout::Gray`] or [`Layout::Rgb`]. It has samples of 8
 //! or 16 bits, and also of fewer in some cases, which this encoder does not make. Any other picture is refused and not
@@ -37,6 +42,23 @@
 //! Each row is filtered in the way that makes for the smallest numbers, and compressed as strongly as with zlib's
 //! default level. The same picture gives the same file on every machine. There are no levels to choose from.
 //!
+//! # What can be decoded
+//!
+//! All kinds of images that the standard has. Those with a table of colors become red, green and blue. Samples of 1, 2 or
+//! 4 bits become 8 bits, from black to white as before. Of an animation, only the still image is decoded.
+//!
+//! How opaque the pixels are is a [picture of its own](Decoded::alpha), as the colors of a picture stay what they are in
+//! the file. A program that shows only the colors may show some that were not meant to be seen.
+//!
+//! What the colors mean is read from `cICP` and `sRGB`. Color profiles (`iCCP`) and the older `gAMA` and `cHRM` are not
+//! read, and neither is text, which side is up (`eXIf`), the shape of the pixels (`pHYs`), how many bits of a sample count
+//! (`sBIT`) or what HDR was made for (`mDCV`, `cLLI`).
+//!
+//! Damaged images are decoded as far as they can be, and [say so](Decoded::is_damaged). All rows are compressed as one,
+//! so most of what comes after the damage is lost, or wrong. An interlaced image is all there from its first
+//! part on, only coarser. What the standard forbids, but leaves no doubt of what is meant, is no damage: a table with more
+//! colors than there are numbers for, one in a gray image, or some bytes more than the rows have.
+//!
 //! [`Layout::Gray`]: media_picture::Layout::Gray
 //! [`Layout::Rgb`]: media_picture::Layout::Rgb
 //! [`Range`]: media_picture::Range
@@ -48,9 +70,9 @@
 extern crate alloc;
 
 mod chunk;
+mod decoder;
 mod encoder;
-mod error;
 mod filter;
 
-pub use encoder::Encoder;
-pub use error::Error;
+pub use decoder::{Decoded, Decoder, Error};
+pub use encoder::{EncodeError, Encoder};

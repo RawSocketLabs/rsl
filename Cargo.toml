@@ -243,7 +243,7 @@ tempfile = "3"
 criterion = "0.8"
 # Another DEFLATE for the tests of compression to compare with.
 flate2 = "1.1"
-# Another PNG decoder for the tests of media-png.
+# Another PNG implementation for the tests of media-png.
 png = "0.18"
 # Another JPEG decoder for the tests of media-jpeg.
 zune-jpeg = "0.5"

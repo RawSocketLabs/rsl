@@ -85,6 +85,9 @@ FLAC files, WAV files, Opus in Ogg files, and tracks of FLAC, Opus or PCM to WAV
 - `codecs/png/` (`media-png`) — an encoder of PNG images from a gray or RGB `Picture`. It converts nothing: another layout or
   depth is an error. Each row gets the filter that leaves the smallest numbers (`filter.rs`), and `compression` does
   the rest. sRGB is written as an `sRGB` chunk, other known colors as `cICP`, and unknown ones not at all.
+  The decoder makes bytes of the rows (`lines.rs`), and `canvas.rs` puts them where they belong, after making gray or RGB of
+  fewer bits and of tables of colors. `header.rs` keeps what the chunks before the image say. Alpha is a picture of its own
+  and never applied. What is wrong before the first row is an error, and after it `is_damaged`.
 - `codecs/jpeg/` (`media-jpeg`) — an encoder of baseline JPEG images from a gray or RGB `Picture` with 8 bits. It turns the
   colors into those of the file (`planes.rs`) and blocks into waves (`transform.rs`), both in whole numbers, so that a file
   is the same on every machine. What has to be written is collected first (`tokens.rs`), because the codes are made for the
@@ -191,7 +194,9 @@ made of them. What CELT makes up for empty frames only has to come close.
 `codecs/h264/tests/it` puts units down number by number (`put.rs`), in the order of section 7.3 of the standard.
 `clips.rs` compares the pictures of small streams with checksums of what FFmpeg decodes, and `hostile.rs` damages them.
 
-`codecs/png/tests/it` decodes images with the `png` crate and compares one of them byte by byte.
+`codecs/png/tests/it` decodes images with the `png` crate and compares one of them byte by byte. For the decoder, `put.rs`
+writes images of all kinds and knows what each pixel has to be. Their rows are not compressed, so where a file is cut
+tells which of them are left.
 
 `codecs/jpeg/tests/it` takes files apart by itself (`file.rs`) and compares each number with the formulas of the standard.
 It also decodes images with the `zune-jpeg` crate, and compares one file byte by byte. For the decoder, `put.rs` writes files
@@ -220,6 +225,7 @@ media/scripts/corpus.sh "$TMPDIR/clips"        # build the clips and their dumps
 media/scripts/flaccheck.py "$TMPDIR/flac"      # what media-flac decodes must be what ffmpeg does, and the other way round
 media/scripts/opuscheck.py "$TMPDIR/opus"      # what media-opus decodes must be what libopus does
 media/scripts/pngcheck.py "$TMPDIR/png"        # ffmpeg must see the pixels that media-png was given
+media/scripts/pngdecodecheck.py "$TMPDIR/pngd"    # what media-png decodes must be what libpng and ffmpeg do
 media/scripts/jpegcheck.py "$TMPDIR/jpeg"      # files of media-jpeg must be as good as those of libjpeg, and as small
 media/scripts/jpegdecodecheck.py "$TMPDIR/jpegd"   # what media-jpeg decodes must be what ffmpeg and libjpeg do, or one off
 media/scripts/h264check.py video.h264          # media-h264 must read the numbers that ffmpeg does
