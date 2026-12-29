@@ -1,5 +1,7 @@
 //! What the values of samples mean.
 
+use crate::render::curve::Curve;
+use crate::render::matrix::Matrix;
 use crate::{Format, Layout};
 
 /// What the values of samples mean, in the numbers of ITU-T H.273. Video streams, MP4, Matroska and PNG all use these.
@@ -70,6 +72,31 @@ impl Color {
                 Range::Unspecified => other.range,
                 known => known,
             },
+        }
+    }
+
+    /// Only what [`Picture::rendered`](crate::Picture::rendered) can make use of. Any other number is not known in the new
+    /// one, such as those that are reserved.
+    ///
+    /// ```
+    /// use media_picture::Color;
+    ///
+    /// let stated = Color { primaries: 12, transfer: 3, ..Color::SRGB };
+    /// let known = stated.renderable();
+    /// assert_eq!((known.primaries, known.transfer), (12, Color::UNSPECIFIED));
+    /// // So something else can take its place.
+    /// assert_eq!(known.or(Color::SRGB).transfer, 13);
+    /// ```
+    #[must_use]
+    pub fn renderable(self) -> Self {
+        let known = |number, is_known| {
+            if is_known { number } else { Self::UNSPECIFIED }
+        };
+        Self {
+            primaries: known(self.primaries, Matrix::between(self.primaries, 1).is_some()),
+            transfer: known(self.transfer, Curve::new(self.transfer).is_some()),
+            matrix: known(self.matrix, Matrix::of_coefficients(self.matrix).is_some()),
+            range: self.range,
         }
     }
 

@@ -207,3 +207,31 @@ fn what_is_known_of_a_color_comes_first() {
     assert_eq!(Color::SRGB.or(stream), Color::SRGB);
     assert_eq!(Color::default().or(stream), stream);
 }
+
+/// All others are reserved, not of light that screens show, or not supported yet.
+#[test]
+fn numbers_that_can_be_rendered() {
+    const PRIMARIES: [u8; 11] = [1, 4, 5, 6, 7, 8, 9, 10, 11, 12, 22];
+    const TRANSFERS: [u8; 13] = [1, 4, 5, 6, 7, 8, 11, 12, 13, 14, 15, 16, 18];
+
+    let of = |number| Color {
+        primaries: number,
+        transfer: number,
+        matrix: number,
+        range: Range::Full,
+    };
+    for number in 0..=u8::MAX {
+        let known = of(number).renderable();
+        let expected = |numbers: &[u8]| {
+            if numbers.contains(&number) {
+                number
+            } else {
+                Color::UNSPECIFIED
+            }
+        };
+        assert_eq!(known.primaries, expected(&PRIMARIES), "{number}");
+        assert_eq!(known.transfer, expected(&TRANSFERS), "{number}");
+        assert_eq!(known.matrix, expected(&[0, 1, 4, 5, 6, 7, 9]), "{number}");
+        assert_eq!(known.range, Range::Full);
+    }
+}
