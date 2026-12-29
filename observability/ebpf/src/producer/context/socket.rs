@@ -49,9 +49,16 @@ impl Drop for HeldSock<'_> {
 /// Both ends of a flow (`struct bpf_sock_tuple`).
 #[repr(C)]
 struct Tuple<Words> {
+    /// Source IPv4 or IPv6 address words in network byte order.
     source: Words,
+
+    /// Destination IPv4 or IPv6 address words in network byte order.
     destination: Words,
+
+    /// Source port in network byte order.
     source_port: u16,
+
+    /// Destination port in network byte order.
     destination_port: u16,
 }
 

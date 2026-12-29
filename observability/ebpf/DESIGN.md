@@ -496,8 +496,13 @@ for display. Track identity by the chosen path, installation and live ID.
    the identity matters. [`switch::Control`](src/switch.rs) defines the
    two-slot replacement protocol when an application needs live updates.
 
-[Linux system calls](src/sys.rs) use zero-initialized buffers and explicit
-offsets from the [Linux BPF UAPI](https://github.com/torvalds/linux/blob/v7.3/include/uapi/linux/bpf.h).
+[Linux system calls](src/sys.rs) (and its submodules under `src/sys/`) use
+zero-initialized buffers and explicit offsets from the
+[Linux BPF UAPI](https://github.com/torvalds/linux/blob/v7.3/include/uapi/linux/bpf.h).
+All kernel UAPI struct offsets live under `src/sys/`. The routing-socket client
+in [`src/sys/netlink.rs`](src/sys/netlink.rs) stays self-contained rather than
+reusing `protocols/system/netlink` so the `loader` feature does not pull `bnb`,
+`rustix`, and `zeroize` into static musl binaries and minimal host loaders.
 Verification tries once without logging. For a verifier-related rejection
 it retries with a bounded 256 KiB log. Keep the original error, inspect
 `Rejection::log` locally and apply the application's disclosure policy.

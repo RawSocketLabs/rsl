@@ -1059,4 +1059,45 @@ mod tests {
         let hash = HashOfMaps::<u64, _>::new(2, Array::<u32>::new(9));
         assert_eq!(words(&hash), [13, 8, 4, 2, 0, mark, 0, 0, 0, 2, 4, 4, 9, 0]);
     }
+
+    #[test]
+    fn every_map_declaration_supports_with_flags() {
+        const FLAG: u32 = 1 << 7; // BPF_F_RDONLY_PROG
+        fn check_flags<T: Map, const N: usize>(map: &T) {
+            assert_ne!(words::<T, N>(map)[4] & FLAG, 0);
+        }
+        check_flags::<_, 5>(&HashMap::<u32, u64>::new(1).with_flags(FLAG));
+        check_flags::<_, 5>(&LruHashMap::<u32, u64>::new(1).with_flags(FLAG));
+        check_flags::<_, 5>(&ResizableHashMap::<u32, u64>::new(1).with_flags(FLAG));
+        check_flags::<_, 5>(&PerCpuHashMap::<u32, u64>::new(1).with_flags(FLAG));
+        check_flags::<_, 5>(&LruPerCpuHashMap::<u32, u64>::new(1).with_flags(FLAG));
+        check_flags::<_, 5>(&PrefixMap::<8, u64>::new(1).with_flags(FLAG));
+        check_flags::<_, 5>(&Array::<u64>::new(1).with_flags(FLAG));
+        check_flags::<_, 5>(&PerCpuArray::<u64>::new(1).with_flags(FLAG));
+        check_flags::<_, 5>(&Queue::<u64>::new(1).with_flags(FLAG));
+        check_flags::<_, 5>(&Stack::<u64>::new(1).with_flags(FLAG));
+        check_flags::<_, 9>(&BloomFilter::<u64>::new(1, 2).with_flags(FLAG));
+        check_flags::<_, 5>(&Ring::<u64>::new(4096).with_flags(FLAG));
+        check_flags::<_, 5>(&UserRing::<u64>::new(4096).with_flags(FLAG));
+        check_flags::<_, 9>(&Arena::<u64>::new(1).with_flags(FLAG));
+        check_flags::<_, 5>(&ProgramTable::new(1).with_flags(FLAG));
+        check_flags::<_, 5>(&Cgroups::new(1).with_flags(FLAG));
+        check_flags::<_, 5>(&DeviceMap::new(1).with_flags(FLAG));
+        check_flags::<_, 5>(&DeviceHash::new(1).with_flags(FLAG));
+        check_flags::<_, 5>(&CpuMap::new(1).with_flags(FLAG));
+        check_flags::<_, 5>(&XdpSockets::new(1).with_flags(FLAG));
+        check_flags::<_, 5>(&SocketMap::new(1).with_flags(FLAG));
+        check_flags::<_, 5>(&SocketHash::<u32>::new(1).with_flags(FLAG));
+        check_flags::<_, 5>(&ReusePortSockets::new(1).with_flags(FLAG));
+        check_flags::<_, 5>(&PerfEvents::<u64>::new().with_flags(FLAG));
+        check_flags::<_, 5>(&PerfCounters::new().with_flags(FLAG));
+        check_flags::<_, 14>(&ArrayOfMaps::new(1, Array::<u64>::new(1)).with_flags(FLAG));
+        check_flags::<_, 14>(&HashOfMaps::<u32, _>::new(1, Array::<u64>::new(1)).with_flags(FLAG));
+        check_flags::<_, 9>(&SocketStorage::<u64>::new().with_flags(FLAG));
+        check_flags::<_, 9>(&InodeStorage::<u64>::new().with_flags(FLAG));
+        check_flags::<_, 9>(&TaskStorage::<u64>::new().with_flags(FLAG));
+        check_flags::<_, 9>(&CgroupStorage::<u64>::new().with_flags(FLAG));
+        check_flags::<_, 5>(&AttachedStorage::<u64>::new().with_flags(FLAG));
+        check_flags::<_, 5>(&PerCpuAttachedStorage::<u64>::new().with_flags(FLAG));
+    }
 }

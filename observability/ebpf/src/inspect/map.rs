@@ -6,7 +6,7 @@ use std::os::fd::AsFd;
 
 use super::program::Namespace;
 use crate::loader::MapData;
-use crate::sys::{self, Buffer};
+use crate::sys::{self, Buffer, info};
 
 /// What Linux tells about one map. The kind, the sizes and the name are in
 /// [`MapData::spec`].
@@ -44,20 +44,18 @@ pub struct MapInfo {
     pub extra: u64,
 }
 
-const SIZE: usize = 88;
-
-fn describe(info: &Buffer<SIZE>) -> MapInfo {
-    let id = |at| NonZeroU32::new(info.word(at));
+fn describe(buf: &Buffer<{ info::MAP_INFO }>) -> MapInfo {
+    let raw = info::map_info(buf);
     MapInfo {
-        id: info.word(4),
-        interface: id(40),
-        namespace: Namespace::read(info, 48),
-        kernel_value_type: id(44),
-        types: id(64),
-        key_type: info.word(68),
-        value_type: info.word(72),
-        kernel_types: id(76),
-        extra: info.wide(80),
+        id: raw.id,
+        interface: raw.interface,
+        namespace: raw.namespace.map(Namespace::from_raw),
+        kernel_value_type: raw.kernel_value_type,
+        types: raw.types,
+        key_type: raw.key_type,
+        value_type: raw.value_type,
+        kernel_types: raw.kernel_types,
+        extra: raw.extra,
     }
 }
 
@@ -78,7 +76,7 @@ mod tests {
 
     #[test]
     fn a_map_is_described_from_its_fields() {
-        let mut info = Buffer([0; SIZE]);
+        let mut info = Buffer([0; info::MAP_INFO]);
         for at in [4, 40, 44, 64, 68, 72, 76] {
             info.put(at, u32::try_from(at).unwrap());
         }

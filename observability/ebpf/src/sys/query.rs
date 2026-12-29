@@ -10,7 +10,7 @@ use std::os::fd::{AsFd, BorrowedFd, OwnedFd};
 
 use super::link::Target;
 use super::{Buffer, length};
-use crate::uapi::{AttachType, LinkType};
+use crate::uapi::{AttachType, Command, LinkType};
 
 /// Longest path or name that the kernel copies, `PATH_MAX`.
 const NAME: usize = 4096;
@@ -30,8 +30,13 @@ const ENOTSUPP: i32 = 524;
 /// The kinds of object with an ID and a descriptor.
 #[derive(Clone, Copy, Debug)]
 pub(crate) enum Kind {
+    /// Loaded eBPF program.
     Program,
+
+    /// Live eBPF map.
     Map,
+
+    /// Attached eBPF link.
     Link,
 }
 
@@ -39,9 +44,18 @@ impl Kind {
     /// The command for the next ID and the one that opens an ID.
     const fn commands(self) -> (u32, u32) {
         match self {
-            Self::Program => (11, 13),
-            Self::Map => (12, 14),
-            Self::Link => (31, 30),
+            Self::Program => (
+                Command::ProgGetNextId.number(),
+                Command::ProgGetFdById.number(),
+            ),
+            Self::Map => (
+                Command::MapGetNextId.number(),
+                Command::MapGetFdById.number(),
+            ),
+            Self::Link => (
+                Command::LinkGetNextId.number(),
+                Command::LinkGetFdById.number(),
+            ),
         }
     }
 }
@@ -105,7 +119,7 @@ unsafe fn info<const N: usize>(fd: BorrowedFd<'_>, data: &mut Buffer<N>) -> io::
 
     // SAFETY: The kernel writes at most N bytes here. The caller vouches for
     // the memory that they point to.
-    unsafe { attr.call(15) }.map(|_| ())
+    unsafe { attr.call(Command::ObjGetInfoByFd.number()) }.map(|_| ())
 }
 
 /// IDs of the maps that a program uses.
@@ -400,7 +414,7 @@ pub(crate) fn attached(
 
         // SAFETY: BPF_PROG_QUERY writes up to the stated number of words into
         // each list and scalars into the attributes.
-        let result = unsafe { attr.call(16) };
+        let result = unsafe { attr.call(Command::ProgQuery.number()) };
         let total = attr.word(24) as usize;
         match result {
             Err(error) if error.raw_os_error() != Some(libc::ENOSPC) || total <= capacity => {
@@ -451,12 +465,14 @@ pub(crate) fn opened(process: u32, fd: u32) -> io::Result<Opened> {
 
     // SAFETY: BPF_TASK_FD_QUERY writes at most the stated size into `name`
     // and scalars into the attributes.
-    unsafe { attr.call(20) }.map_err(|error| match error.raw_os_error() {
-        Some(ENOTSUPP | libc::EOPNOTSUPP) => io::Error::new(
-            io::ErrorKind::Unsupported,
-            "the kernel tells this only for tracepoints and probes",
-        ),
-        _ => error,
+    unsafe { attr.call(Command::TaskFdQuery.number()) }.map_err(|error| {
+        match error.raw_os_error() {
+            Some(ENOTSUPP | libc::EOPNOTSUPP) => io::Error::new(
+                io::ErrorKind::Unsupported,
+                "the kernel tells this only for tracepoints and probes",
+            ),
+            _ => error,
+        }
     })?;
     let end = name.iter().position(|&b| b == 0).unwrap_or(name.len());
     name.truncate(end);
@@ -474,7 +490,7 @@ pub(crate) fn enable_statistics() -> io::Result<OwnedFd> {
     let mut attr = Buffer([0; 4]);
 
     // SAFETY: BPF_ENABLE_STATS reads a number and returns a new FD.
-    unsafe { attr.open(32) }
+    unsafe { attr.open(Command::EnableStats.number()) }
 }
 
 /// Keep a map for as long as a program exists.
@@ -484,7 +500,7 @@ pub(crate) fn bind_map(program: BorrowedFd<'_>, map: BorrowedFd<'_>) -> io::Resu
     attr.fd(4, map);
 
     // SAFETY: BPF_PROG_BIND_MAP reads two live descriptors.
-    unsafe { attr.call(35) }.map(|_| ())
+    unsafe { attr.call(Command::ProgBindMap.number()) }.map(|_| ())
 }
 
 /// Take text that a program or the kernel wrote for the program's owner.
@@ -502,7 +518,7 @@ pub(crate) fn read_stream(
     attr.fd(16, program.as_fd());
 
     // SAFETY: BPF_PROG_STREAM_READ_BY_FD writes at most `size` bytes.
-    let read = unsafe { attr.call(37) }?;
+    let read = unsafe { attr.call(Command::ProgStreamReadByFd.number()) }?;
     usize::try_from(read).map_err(io::Error::other)
 }
 
@@ -519,7 +535,7 @@ pub(crate) fn open_stream(
     attr.put(8, if blocking { 0 } else { NONBLOCK });
 
     // SAFETY: BPF_PROG_STREAM_OPEN reads these numbers and returns a new FD.
-    unsafe { attr.open(39) }
+    unsafe { attr.open(Command::ProgStreamOpen.number()) }
 }
 
 #[cfg(test)]

@@ -515,11 +515,8 @@ impl TracingProgram {
     /// Fails if the path cannot be opened or the program cannot be queried.
     pub fn open(path: &Path, expected: Expected) -> io::Result<Option<Self>> {
         let fd = sys::pinned(path, "prog_type:")?;
-        let (info, written) = sys::info::<232>(fd.as_fd(), 8)?;
-        Ok(matches_tracing(&info, written, expected).then(|| Self {
-            fd,
-            id: info.word(4),
-        }))
+        let (info, written) = sys::info::<{ sys::info::PROG_INFO }>(fd.as_fd(), 8)?;
+        Ok(matches_tracing(&info, written, expected).map(|id| Self { fd, id }))
     }
 
     /// Compare a link pin to this program. The caller serializes pin changes.
@@ -541,7 +538,7 @@ impl TracingProgram {
             result => result?,
         };
         let (info, _) = sys::info::<16>(link.as_fd(), 12)?;
-        Ok(if info.word(0) == 2 && info.word(8) == self.id {
+        Ok(if sys::info::is_tracing_link_for(&info, self.id) {
             State::Attached
         } else {
             State::Conflict
@@ -560,14 +557,17 @@ impl TracingProgram {
     }
 }
 
-fn matches_tracing(info: &Buffer<232>, written: u32, expected: Expected) -> bool {
-    written >= 228
-        && info.word(0) == 26
-        && info.word(4) != 0
-        && match expected {
-            Expected::Program(id) => id != 0 && info.word(4) == id,
-            Expected::Target(id) => id != 0 && info.word(224) == id,
-        }
+fn matches_tracing(
+    info: &Buffer<{ sys::info::PROG_INFO }>,
+    written: u32,
+    expected: Expected,
+) -> Option<u32> {
+    let (id, target) = sys::info::tracing_program_identity(info, written)?;
+    let matches = match expected {
+        Expected::Program(wanted) => wanted != 0 && id == wanted,
+        Expected::Target(wanted) => wanted != 0 && target == wanted,
+    };
+    matches.then_some(id)
 }
 
 /// Read a return probe's missed-instance count for one known program.
@@ -583,12 +583,7 @@ pub fn probe_missed(pin: &Path, program: u32) -> io::Result<Option<u64>> {
 }
 
 fn return_misses(info: &Buffer<56>, written: u32, program: u32) -> Option<u64> {
-    (written >= 56
-        && program != 0
-        && info.word(0) == 7
-        && info.word(8) == program
-        && info.word(16) == 4)
-        .then(|| info.wide(48))
+    sys::info::kretprobe_missed(info, written, program)
 }
 
 #[cfg(test)]
@@ -602,13 +597,13 @@ mod tests {
         info.0[4..8].copy_from_slice(&12u32.to_ne_bytes());
         info.0[224..228].copy_from_slice(&5u32.to_ne_bytes());
         for expected in [Expected::Program(12), Expected::Target(5)] {
-            assert!(matches_tracing(&info, 228, expected));
-            assert!(!matches_tracing(&info, 227, expected));
+            assert_eq!(matches_tracing(&info, 228, expected), Some(12));
+            assert_eq!(matches_tracing(&info, 227, expected), None);
         }
-        assert!(!matches_tracing(&info, 228, Expected::Program(5)));
-        assert!(!matches_tracing(&info, 228, Expected::Target(12)));
+        assert_eq!(matches_tracing(&info, 228, Expected::Program(5)), None);
+        assert_eq!(matches_tracing(&info, 228, Expected::Target(12)), None);
         info.0[..4].fill(0);
-        assert!(!matches_tracing(&info, 228, Expected::Program(12)));
+        assert_eq!(matches_tracing(&info, 228, Expected::Program(12)), None);
     }
 
     #[test]

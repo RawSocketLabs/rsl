@@ -657,128 +657,46 @@ macro_rules! arguments {
 
 arguments!(RawTracePoint BtfTracePoint FEntry FExit ModifyReturn FSession Lsm LsmCgroup);
 
+macro_rules! arch_registers {
+    ($(($method:ident, $arch:ident, $word:ty, $noun:literal $(, $note:literal)?)),* $(,)?) => {
+        $(
+            /// Read a register saved at this probe. Use a constant register.
+            $(#[doc = concat!("\n\n", $note)])?
+            ///
+            /// # Safety
+            ///
+            #[doc = concat!("The observed machine must be ", $noun, ".")]
+            #[inline]
+            #[must_use]
+            pub unsafe fn $method(&self, register: super::$arch::Register) -> $word {
+                // SAFETY: The context starts with an aligned pt_regs, whose
+                // architecture the caller vouches for.
+                unsafe { register.read(self.as_ptr().cast()) }
+            }
+        )*
+    };
+}
+
 // Every family here receives the interrupted registers.
 macro_rules! registers {
     ($($kind:ident)*) => {$(
         impl Context<'_, $kind> {
-            /// Read a register saved at this probe. Use a constant register.
-            ///
-            /// # Safety
-            ///
-            /// The observed machine must be x86-64.
-            #[inline]
-            #[must_use]
-            pub unsafe fn x86_register(&self, register: super::x86_64::Register) -> u64 {
-                // SAFETY: The context starts with an aligned pt_regs, whose
-                // architecture the caller vouches for.
-                unsafe { register.read(self.as_ptr().cast()) }
-            }
-
-            /// Read a register saved at this probe. Use a constant register.
-            ///
-            /// In a program for many kernel functions, Linux saves only `X0` to
-            /// `X8`, `X29`, `X30`, `Sp` and `Pc`.
-            ///
-            /// # Safety
-            ///
-            /// The observed machine must be arm64.
-            #[inline]
-            #[must_use]
-            pub unsafe fn aarch64_register(&self, register: super::aarch64::Register) -> u64 {
-                // SAFETY: The context starts with an aligned pt_regs, whose
-                // architecture the caller vouches for.
-                unsafe { register.read(self.as_ptr().cast()) }
-            }
-
-            /// Read a register saved at this probe. Use a constant register.
-            ///
-            /// # Safety
-            ///
-            /// The observed machine must be s390x.
-            #[inline]
-            #[must_use]
-            pub unsafe fn s390x_register(&self, register: super::s390x::Register) -> u64 {
-                // SAFETY: The context starts with an aligned pt_regs, whose
-                // architecture the caller vouches for.
-                unsafe { register.read(self.as_ptr().cast()) }
-            }
-
-            /// Read a register saved at this probe. Use a constant register.
-            ///
-            /// # Safety
-            ///
-            /// The observed machine must be riscv64.
-            #[inline]
-            #[must_use]
-            pub unsafe fn riscv64_register(&self, register: super::riscv64::Register) -> u64 {
-                // SAFETY: The context starts with an aligned pt_regs, whose
-                // architecture the caller vouches for.
-                unsafe { register.read(self.as_ptr().cast()) }
-            }
-
-            /// Read a register saved at this probe. Use a constant register.
-            ///
-            /// # Safety
-            ///
-            /// The observed machine must be powerpc64.
-            #[inline]
-            #[must_use]
-            pub unsafe fn powerpc64_register(&self, register: super::powerpc64::Register) -> u64 {
-                // SAFETY: The context starts with an aligned pt_regs, whose
-                // architecture the caller vouches for.
-                unsafe { register.read(self.as_ptr().cast()) }
-            }
-
-            /// Read a register saved at this probe. Use a constant register.
-            ///
-            /// # Safety
-            ///
-            /// The observed machine must be loongarch64.
-            #[inline]
-            #[must_use]
-            pub unsafe fn loongarch64_register(&self, register: super::loongarch64::Register) -> u64 {
-                // SAFETY: The context starts with an aligned pt_regs, whose
-                // architecture the caller vouches for.
-                unsafe { register.read(self.as_ptr().cast()) }
-            }
-
-            /// Read a register saved at this probe. Use a constant register.
-            ///
-            /// # Safety
-            ///
-            /// The observed machine must be 32-bit ARM.
-            #[inline]
-            #[must_use]
-            pub unsafe fn arm_register(&self, register: super::arm::Register) -> u32 {
-                // SAFETY: The context starts with an aligned pt_regs, whose
-                // architecture the caller vouches for.
-                unsafe { register.read(self.as_ptr().cast()) }
-            }
-
-            /// Read a register saved at this probe. Use a constant register.
-            ///
-            /// # Safety
-            ///
-            /// The observed machine must be mips64.
-            #[inline]
-            #[must_use]
-            pub unsafe fn mips64_register(&self, register: super::mips64::Register) -> u64 {
-                // SAFETY: The context starts with an aligned pt_regs, whose
-                // architecture the caller vouches for.
-                unsafe { register.read(self.as_ptr().cast()) }
-            }
-
-            /// Read a register saved at this probe. Use a constant register.
-            ///
-            /// # Safety
-            ///
-            /// The observed machine must be 32-bit `PowerPC`.
-            #[inline]
-            #[must_use]
-            pub unsafe fn powerpc_register(&self, register: super::powerpc::Register) -> u32 {
-                // SAFETY: The context starts with an aligned pt_regs, whose
-                // architecture the caller vouches for.
-                unsafe { register.read(self.as_ptr().cast()) }
+            arch_registers! {
+                (x86_register, x86_64, u64, "x86-64"),
+                (
+                    aarch64_register,
+                    aarch64,
+                    u64,
+                    "arm64",
+                    "In a program for many kernel functions, Linux saves only `X0` to `X8`, `X29`, `X30`, `Sp` and `Pc`."
+                ),
+                (s390x_register, s390x, u64, "s390x"),
+                (riscv64_register, riscv64, u64, "riscv64"),
+                (powerpc64_register, powerpc64, u64, "powerpc64"),
+                (loongarch64_register, loongarch64, u64, "loongarch64"),
+                (arm_register, arm, u32, "32-bit ARM"),
+                (mips64_register, mips64, u64, "mips64"),
+                (powerpc_register, powerpc, u32, "32-bit `PowerPC`"),
             }
         }
     )*};
@@ -786,113 +704,35 @@ macro_rules! registers {
 
 registers!(KProbe KRetProbe KProbeSession UProbe URetProbe UProbeSession Usdt);
 
+macro_rules! arch_sample_periods {
+    ($(($method:ident, $arch:ident, $article:literal, $noun:literal)),* $(,)?) => {
+        $(
+            #[doc = concat!("Read the weight of ", $article, " ", $noun, " sample in counter units.")]
+            ///
+            /// # Safety
+            ///
+            #[doc = concat!("The observed kernel must use the ", $noun, " perf event layout.")]
+            #[inline]
+            #[must_use]
+            pub unsafe fn $method(&self) -> u64 {
+                // SAFETY: The entry establishes the family, the caller the ABI.
+                unsafe { super::$arch::sample_period(self.as_ptr().cast()) }
+            }
+        )*
+    };
+}
+
 impl Context<'_, PerfEvent> {
-    /// Read the weight of an x86-64 sample in counter units.
-    ///
-    /// # Safety
-    ///
-    /// The observed kernel must use the x86-64 perf event layout.
-    #[inline]
-    #[must_use]
-    pub unsafe fn x86_sample_period(&self) -> u64 {
-        // SAFETY: The entry establishes the family, the caller the ABI.
-        unsafe { super::x86_64::sample_period(self.as_ptr().cast()) }
-    }
-
-    /// Read the weight of an arm64 sample in counter units.
-    ///
-    /// # Safety
-    ///
-    /// The observed kernel must use the arm64 perf event layout.
-    #[inline]
-    #[must_use]
-    pub unsafe fn aarch64_sample_period(&self) -> u64 {
-        // SAFETY: The entry establishes the family, the caller the ABI.
-        unsafe { super::aarch64::sample_period(self.as_ptr().cast()) }
-    }
-
-    /// Read the weight of an s390x sample in counter units.
-    ///
-    /// # Safety
-    ///
-    /// The observed kernel must use the s390x perf event layout.
-    #[inline]
-    #[must_use]
-    pub unsafe fn s390x_sample_period(&self) -> u64 {
-        // SAFETY: The entry establishes the family, the caller the ABI.
-        unsafe { super::s390x::sample_period(self.as_ptr().cast()) }
-    }
-
-    /// Read the weight of a riscv64 sample in counter units.
-    ///
-    /// # Safety
-    ///
-    /// The observed kernel must use the riscv64 perf event layout.
-    #[inline]
-    #[must_use]
-    pub unsafe fn riscv64_sample_period(&self) -> u64 {
-        // SAFETY: The entry establishes the family, the caller the ABI.
-        unsafe { super::riscv64::sample_period(self.as_ptr().cast()) }
-    }
-
-    /// Read the weight of a powerpc64 sample in counter units.
-    ///
-    /// # Safety
-    ///
-    /// The observed kernel must use the powerpc64 perf event layout.
-    #[inline]
-    #[must_use]
-    pub unsafe fn powerpc64_sample_period(&self) -> u64 {
-        // SAFETY: The entry establishes the family, the caller the ABI.
-        unsafe { super::powerpc64::sample_period(self.as_ptr().cast()) }
-    }
-
-    /// Read the weight of a loongarch64 sample in counter units.
-    ///
-    /// # Safety
-    ///
-    /// The observed kernel must use the loongarch64 perf event layout.
-    #[inline]
-    #[must_use]
-    pub unsafe fn loongarch64_sample_period(&self) -> u64 {
-        // SAFETY: The entry establishes the family, the caller the ABI.
-        unsafe { super::loongarch64::sample_period(self.as_ptr().cast()) }
-    }
-
-    /// Read the weight of a 32-bit ARM sample in counter units.
-    ///
-    /// # Safety
-    ///
-    /// The observed kernel must use the 32-bit ARM perf event layout.
-    #[inline]
-    #[must_use]
-    pub unsafe fn arm_sample_period(&self) -> u64 {
-        // SAFETY: The entry establishes the family, the caller the ABI.
-        unsafe { super::arm::sample_period(self.as_ptr().cast()) }
-    }
-
-    /// Read the weight of a mips64 sample in counter units.
-    ///
-    /// # Safety
-    ///
-    /// The observed kernel must use the mips64 perf event layout.
-    #[inline]
-    #[must_use]
-    pub unsafe fn mips64_sample_period(&self) -> u64 {
-        // SAFETY: The entry establishes the family, the caller the ABI.
-        unsafe { super::mips64::sample_period(self.as_ptr().cast()) }
-    }
-
-    /// Read the weight of a 32-bit `PowerPC` sample in counter units.
-    ///
-    /// # Safety
-    ///
-    /// The observed kernel must use the 32-bit `PowerPC` perf event layout.
-    #[inline]
-    #[must_use]
-    pub unsafe fn powerpc_sample_period(&self) -> u64 {
-        // SAFETY: The entry establishes the family, the caller the ABI.
-        unsafe { super::powerpc::sample_period(self.as_ptr().cast()) }
+    arch_sample_periods! {
+        (x86_sample_period, x86_64, "an", "x86-64"),
+        (aarch64_sample_period, aarch64, "an", "arm64"),
+        (s390x_sample_period, s390x, "an", "s390x"),
+        (riscv64_sample_period, riscv64, "a", "riscv64"),
+        (powerpc64_sample_period, powerpc64, "a", "powerpc64"),
+        (loongarch64_sample_period, loongarch64, "a", "loongarch64"),
+        (arm_sample_period, arm, "a", "32-bit ARM"),
+        (mips64_sample_period, mips64, "a", "mips64"),
+        (powerpc_sample_period, powerpc, "a", "32-bit `PowerPC`"),
     }
 
     /// Capture a call chain for this interrupt without permitting

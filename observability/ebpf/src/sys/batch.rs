@@ -4,6 +4,7 @@ use std::io;
 use std::os::fd::BorrowedFd;
 
 use super::{Buffer, explain};
+use crate::uapi::Command;
 
 /// Hold the lock of each value during its copy (`BPF_F_LOCK`).
 const LOCK: u64 = 4;
@@ -58,7 +59,11 @@ pub(crate) unsafe fn read(map: BorrowedFd<'_>, read: &mut Read<'_>) -> (io::Resu
     attr.put64(8, read.next.as_mut_ptr() as u64);
     attr.put64(24, read.values.as_mut_ptr() as u64);
     attr.put64(40, if read.locked { LOCK } else { 0 });
-    let command = if read.remove { 25 } else { 24 };
+    let command = if read.remove {
+        Command::MapLookupAndDeleteBatch.number()
+    } else {
+        Command::MapLookupBatch.number()
+    };
 
     // SAFETY: BPF_MAP_LOOKUP_BATCH and BPF_MAP_LOOKUP_AND_DELETE_BATCH write
     // at most `count` entries, and the caller has checked their sizes.
@@ -84,9 +89,9 @@ pub(crate) unsafe fn write(
     let command = match values {
         Some(values) => {
             attr.put64(24, values.as_ptr() as u64);
-            26
+            Command::MapUpdateBatch.number()
         }
-        None => 27,
+        None => Command::MapDeleteBatch.number(),
     };
 
     // SAFETY: BPF_MAP_UPDATE_BATCH and BPF_MAP_DELETE_BATCH read `count`

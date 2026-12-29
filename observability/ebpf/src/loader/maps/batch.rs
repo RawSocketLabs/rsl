@@ -178,12 +178,16 @@ struct Walk<'a> {
     /// Where to continue. `None` at the start.
     from: Option<Vec<u8>>,
 
-    /// Copied keys and values.
+    /// Copied keys for the current batch.
     keys: Vec<u8>,
+
+    /// Copied values for the current batch.
     values: Vec<u8>,
 
-    /// Entries in the buffers, and how many of them the caller has seen.
+    /// Entries currently stored in the buffers.
     filled: usize,
+
+    /// Entries from the current batch already yielded to the caller.
     seen: usize,
 
     /// No request follows.
