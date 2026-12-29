@@ -96,56 +96,34 @@ def target(name):
     return '"name"'
 
 
-class ExternalProject(unittest.TestCase):
-    def test_clippy_and_offline_link_in_a_fresh_application(self):
-        with tempfile.TemporaryDirectory(prefix="rsl-starter-") as root:
-            app = Path(root) / "my observer"
-            env = dict(os.environ, CARGO_NET_OFFLINE="true", CARGO_TARGET_DIR=str(app / "target"))
-            env.pop("RSL_EBPF_GUEST", None)
-            generator = Path(__file__).resolve().with_name("new.py")
-            subprocess.run([sys.executable, generator, app], check=True, env=env)
+def setup_renamed_kernel(app):
+    """Create a starter app with `rsl-ebpf` renamed to `kit` and write the
+    complete kernel producer covering every hook attribute."""
+    generator = Path(__file__).resolve().with_name("new.py")
+    subprocess.run([sys.executable, generator, app], check=True)
+    for path in (app / "Cargo.toml", app / "kernel/Cargo.toml"):
+        path.write_text(path.read_text().replace("rsl-ebpf = {", 'kit = { package = "rsl-ebpf",'))
 
-            # Run Clippy first. A cached kernel built by cargo run could hide
-            # a host clippy-driver selecting the wrong sysroot for build-std.
-            subprocess.run(["cargo", "clippy", "--offline", "--all-targets", "--", "-D", "warnings"],
-                           cwd=app, check=True, env=env)
-            result = subprocess.run(["cargo", "run", "--offline", "--locked"], cwd=app, check=True,
-                                    env=env, stdout=subprocess.PIPE, text=True)
-            self.assertEqual(result.stdout.strip(), "linked count and CALLS offline")
+    # Every hook attribute, read from the table that defines them. Distinct
+    # bytecode prevents identical-function folding.
+    rows = attributes()
+    entries = []
+    for i, (name, (kind, verdict, number)) in enumerate(rows.items(), start=18):
+        result, value = "", ""
+        if verdict:
+            result, value = f"-> Verdict<context::{kind}> ", verdict
+        elif number:
+            result, value = "-> i32 ", "0"
+        where = "(close)" if name in SYSTEM_CALLS else ""
+        entries.append(f"#[kit::producer::{name}{where}]\nfn observe_{name}(ctx: Context<context::{kind}>) "
+                       f"{result}{{ let _ = &ctx; let _ = SEEN.increment({i}); {value} }}")
 
+    # This one becomes a callback of a structure, which the host installs.
+    entries.append("#[kit::producer::struct_ops]\nstatic SCHEDULER: sched_ext_ops = "
+                   'sched_ext_ops { dequeue: observe_struct_ops, name: "starter", flags: 1 };')
 
-    def test_renamed_dependency_all_entries_and_moving_fields(self):
-        # Compile the producer and every generated host signature in a
-        # separate workspace, including the USDT group and stack adapter.
-        with tempfile.TemporaryDirectory(prefix="rsl-bindings-") as root:
-            app = Path(root) / "app"
-            env = dict(os.environ, CARGO_NET_OFFLINE="true", CARGO_TARGET_DIR=str(app / "target"))
-            env.pop("RSL_EBPF_GUEST", None)
-            generator = Path(__file__).resolve().with_name("new.py")
-            subprocess.run([sys.executable, generator, app], check=True, env=env)
-            for path in (app / "Cargo.toml", app / "kernel/Cargo.toml"):
-                path.write_text(path.read_text().replace("rsl-ebpf = {", 'kit = { package = "rsl-ebpf",'))
-
-            # Every hook attribute, read from the table that defines them. Distinct
-            # bytecode prevents identical-function folding.
-            rows = attributes()
-            entries = []
-            for i, (name, (kind, verdict, number)) in enumerate(rows.items(), start=18):
-                result, value = "", ""
-                if verdict:
-                    result, value = f"-> Verdict<context::{kind}> ", verdict
-                elif number:
-                    result, value = "-> i32 ", "0"
-                where = "(close)" if name in SYSTEM_CALLS else ""
-                entries.append(f"#[kit::producer::{name}{where}]\nfn observe_{name}(ctx: Context<context::{kind}>) "
-                               f"{result}{{ let _ = &ctx; let _ = SEEN.increment({i}); {value} }}")
-
-            # This one becomes a callback of a structure, which the host installs.
-            entries.append("#[kit::producer::struct_ops]\nstatic SCHEDULER: sched_ext_ops = "
-                           'sched_ext_ops { dequeue: observe_struct_ops, name: "starter", flags: 1 };')
-
-            # Functions that cross programs are no hooks, so the table lacks them.
-            entries.append("""
+    # Functions that cross programs are no hooks, so the table lacks them.
+    entries.append("""
 #[kit::producer::replaceable]
 fn judge(event: &Event, total: &mut Event, bias: i16, strict: bool) -> bool {
     total.nanos += event.nanos;
@@ -170,9 +148,9 @@ fn anywhere(ctx: Context<context::Xdp>) -> Verdict<context::Xdp> {
 }
 """)
 
-            # The macros name the toolkit `rsl_ebpf`. One line supports a rename.
-            kernel = app / "kernel/src/main.rs"
-            kernel.write_text(kernel.read_text().replace("rsl_ebpf::", "kit::") + """
+    # The macros name the toolkit `rsl_ebpf`. One line supports a rename.
+    kernel = app / "kernel/src/main.rs"
+    kernel.write_text(kernel.read_text().replace("rsl_ebpf::", "kit::") + """
 extern crate kit as rsl_ebpf;
 use kit::Plain;
 use kit::producer::context::{self, Context, Verdict};
@@ -243,6 +221,35 @@ fn parameters(ctx: Context<context::TracePoint>, path: kit::producer::UserPtr<u8
     }
 }
 """ + "\n".join(entries))
+    return rows, kernel
+
+
+class ExternalProject(unittest.TestCase):
+    def test_clippy_and_offline_link_in_a_fresh_application(self):
+        with tempfile.TemporaryDirectory(prefix="rsl-starter-") as root:
+            app = Path(root) / "my observer"
+            env = dict(os.environ, CARGO_NET_OFFLINE="true", CARGO_TARGET_DIR=str(app / "target"))
+            env.pop("RSL_EBPF_GUEST", None)
+            generator = Path(__file__).resolve().with_name("new.py")
+            subprocess.run([sys.executable, generator, app], check=True, env=env)
+
+            # Run Clippy first. A cached kernel built by cargo run could hide
+            # a host clippy-driver selecting the wrong sysroot for build-std.
+            subprocess.run(["cargo", "clippy", "--offline", "--all-targets", "--", "-D", "warnings"],
+                           cwd=app, check=True, env=env)
+            result = subprocess.run(["cargo", "run", "--offline", "--locked"], cwd=app, check=True,
+                                    env=env, stdout=subprocess.PIPE, text=True)
+            self.assertEqual(result.stdout.strip(), "linked count and CALLS offline")
+
+
+    def test_renamed_dependency_all_entries_and_moving_fields(self):
+        # Compile the producer and every generated host signature in a
+        # separate workspace, including the USDT group and stack adapter.
+        with tempfile.TemporaryDirectory(prefix="rsl-bindings-") as root:
+            app = Path(root) / "app"
+            env = dict(os.environ, CARGO_NET_OFFLINE="true", CARGO_TARGET_DIR=str(app / "target"))
+            env.pop("RSL_EBPF_GUEST", None)
+            rows, _ = setup_renamed_kernel(app)
 
             # A single named integer and a struct with one field. Move it,
             # then change its sign without changing the storage width.
@@ -343,6 +350,26 @@ fn attach(app: &mut Observer, btf: &kit::btf::Btf<'_>) -> Result<observer::Links
                                         stderr=subprocess.PIPE, text=True)
                 self.assertNotEqual(result.returncode, 0)
                 self.assertIn(diagnostic, result.stderr)
+
+
+class BpfCompileRejections(unittest.TestCase):
+    """Compile-rejection checks for BPF macros and producer types.
+
+    Needs only the pinned nightly with rust-src (no llc or guest kernel).
+    """
+
+    def test_invalid_bpf_producers_are_rejected_with_clear_diagnostics(self):
+        with tempfile.TemporaryDirectory(prefix="rsl-bpf-reject-") as root:
+            app = Path(root) / "app"
+            env = dict(os.environ, CARGO_NET_OFFLINE="true", CARGO_TARGET_DIR=str(app / "target"))
+            env.pop("RSL_EBPF_GUEST", None)
+            _, kernel = setup_renamed_kernel(app)
+            # Confirm the valid renamed kernel compiles before mutating it.
+            subprocess.run(
+                ["cargo", "+nightly-2026-06-17", "check", "--offline", "--locked",
+                 "--release", "-Zbuild-std=core", "--target", "bpfel-unknown-none"],
+                cwd=app / "kernel", env=env, check=True,
+            )
 
             # These checks use the real BPF compiler with the producer's
             # own lint settings. Every message has to name the mistake.

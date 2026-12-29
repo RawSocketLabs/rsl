@@ -67,6 +67,8 @@ class ProfileTests(unittest.TestCase):
                 self.assertEqual(check in parts["extra"], name == "rsl-ebpf")
                 tests = [sys.executable, "-m", "unittest", "discover", "-s", "observability/ebpf", "-p", "test_guest.py"]
                 self.assertEqual(tests in parts["extra"], name == "rsl-ebpf")
+                starter = [sys.executable, "observability/ebpf/test_starter.py", "FeatureSets", "BpfCompileRejections"]
+                self.assertEqual(starter in parts["extra"], name == "rsl-ebpf")
 
     def test_codec_sealing_runs_in_an_isolated_default_feature_build(self):
         parts = workspace_parts({"packages": ["bitsandbytes", "dns"], "full": False})

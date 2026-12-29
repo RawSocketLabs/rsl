@@ -59,7 +59,7 @@ mod schedulers;
 mod signing;
 mod structures;
 mod timers;
-mod tokens;
+mod token;
 mod trials;
 mod userspace;
 mod verity;
@@ -343,7 +343,8 @@ fn tests() -> Result<bool> {
         #[cfg(not(target_has_atomic = "64"))]
         ("/arenas.o", narrow),
         ("/inspect.o", inspect::run),
-        ("/token.o", tokens::run),
+        ("/token.o", token::run),
+        ("/branches.o", branches::run),
         ("/jumps.o", jumps::run),
         ("/recent.o", recent::run),
         ("/trials.o", trials::run),
@@ -400,12 +401,6 @@ fn run() -> Result<()> {
     }
     if Path::new("/profile.o").try_exists()? {
         profile::run()?;
-        if !Path::new("/latency.o").try_exists()? {
-            return Ok(());
-        }
-    }
-    if Path::new("/branches.o").try_exists()? {
-        branches::run()?;
         if !Path::new("/latency.o").try_exists()? {
             return Ok(());
         }
@@ -469,8 +464,8 @@ fn stop() {
 }
 
 fn main() -> Result<()> {
-    if std::env::args().nth(1).as_deref() == Some(tokens::CONTAINER) {
-        return tokens::container();
+    if std::env::args().nth(1).as_deref() == Some(token::CONTAINER) {
+        return token::container();
     }
     if std::env::args().nth(1).as_deref() == Some(raw::STARTED) {
         return raw::started();
