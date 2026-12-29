@@ -1,7 +1,7 @@
 //! The tiles that a frame is cut into, which don't depend on each other.
 
 use alloc::vec::Vec;
-use core::ops::{Shl, Shr};
+use core::ops::{BitOr, Shl, Shr};
 
 use crate::bits::Bits;
 use crate::frame::Size;
@@ -173,24 +173,83 @@ impl Tiles {
 
     /// Reads which tiles a group has, the first and the last one (`tile_group_obu`). `is_alone` tells whether the group
     /// comes in a unit without the header of the frame.
-    pub(crate) fn read_group(
+    pub(crate) fn read_group<'a>(
         &self,
-        bits: &mut Bits<'_>,
+        bits: &mut Bits<'a>,
         is_alone: bool,
-    ) -> Result<(u32, u32), Error> {
-        let mut group = (0, self.count() - 1);
-        if group.1 > 0 && bits.flag()? {
+    ) -> Result<Group<'a>, Error> {
+        let (mut first, mut last) = (0, self.count() - 1);
+        if last > 0 && bits.flag()? {
             if !is_alone {
                 return Err(Error::Value("tile_start_and_end_present_flag"));
             }
             let count = self.number_bits();
-            group = (bits.take(count)?, bits.take(count)?);
-            if group.1 >= self.count() || group.1 < group.0 {
+            (first, last) = (bits.take(count)?, bits.take(count)?);
+            if last >= self.count() || last < first {
                 return Err(Error::Value("tg_end"));
             }
         }
         bits.align()?;
-        Ok(group)
+        Ok(Group {
+            first,
+            last,
+            size_len: self.size_len,
+            bytes: bits.rest(),
+        })
+    }
+}
+
+/// Some tiles of a frame that come together.
+#[cfg_attr(
+    not(test),
+    expect(dead_code, reason = "the decoder that needs the tiles comes next")
+)]
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Group<'a> {
+    /// The number of the first one.
+    pub(crate) first: u32,
+
+    /// The number of the last one.
+    pub(crate) last: u32,
+
+    /// How many bytes the size of each one takes, except for the last one, which has none.
+    size_len: u8,
+
+    /// All of them.
+    bytes: &'a [u8],
+}
+
+#[cfg_attr(
+    not(test),
+    expect(dead_code, reason = "the decoder that needs the tiles comes next")
+)]
+impl<'a> Group<'a> {
+    /// Takes the next tile: its number and its bytes. If its size is wrong, nothing can be known of those after it.
+    pub(crate) fn next(&mut self) -> Option<Result<(u32, &'a [u8]), Error>> {
+        if self.first > self.last {
+            return None;
+        }
+        let number = self.first;
+        let bytes = self.take(number == self.last);
+        self.first = bytes.map_or(self.last, |_| number) + 1;
+        Some(bytes.map(|bytes| (number, bytes)))
+    }
+
+    /// Takes the bytes of a tile.
+    fn take(&mut self, is_last: bool) -> Result<&'a [u8], Error> {
+        if is_last {
+            return Ok(self.bytes);
+        }
+        let (size, rest) = self
+            .bytes
+            .split_at_checked(self.size_len.into())
+            .ok_or(Error::Short)?;
+        let size = size.iter().rfold(0_usize, |size, &byte| {
+            size.shl(8_u32).bitor(usize::from(byte))
+        });
+        let (tile, rest) = rest.split_at_checked(size + 1).ok_or(Error::Short)?;
+        self.bytes = rest;
+        Ok(tile)
     }
 }
 

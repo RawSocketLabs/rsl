@@ -27,10 +27,11 @@
 //!
 //! In MP4 and Matroska files, each packet is such a list of units, and the [`Setup`] of the track has some more.
 //!
-//! Everything is read as strictly as the standard says it, except that the numbers of frames aren't checked, and that gray
-//! video may name the matrix of red, green and blue, which means nothing for it. The names in brackets are those that it uses. Section
-//! numbers are those of version 1.0.0 with Errata 1. Lists of tiles can't be read, which only pictures of light fields
-//! have ([`Error::TileList`]).
+//! Everything is read as strictly as the standard says it, with three exceptions. The numbers of frames aren't checked,
+//! gray video may name the matrix of red, green and blue, which means nothing for it, and frames may be larger than the
+//! sequence says, as SVT-AV1 makes some that are. The names in brackets are those that the standard uses, and section
+//! numbers are those of its version 1.0.0 with Errata 1. Lists of tiles can't be read, which only pictures of light
+//! fields have ([`Error::TileList`]).
 
 #![no_std]
 #![forbid(unsafe_code)]
@@ -43,6 +44,8 @@ mod frame;
 mod headers;
 mod sequence;
 mod setup;
+#[expect(dead_code, reason = "the decoder that needs the tiles comes next")]
+mod tile;
 mod unit;
 
 pub use error::Error;

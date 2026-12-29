@@ -120,7 +120,7 @@ impl<'a> Bits<'a> {
     }
 
     /// The bytes after this place, which has to be the start of one.
-    fn rest(&self) -> &'a [u8] {
+    pub(crate) fn rest(&self) -> &'a [u8] {
         debug_assert!(self.at.is_multiple_of(8), "a whole byte");
         self.bytes.get(self.at / 8..).unwrap_or_default()
     }

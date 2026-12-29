@@ -30,6 +30,9 @@ pub enum Error {
 
     /// The unit is a list of tiles, as pictures of light fields have, which this crate can't read.
     TileList,
+
+    /// A frame uses this tool of the standard, which this crate doesn't have yet.
+    Unsupported(&'static str),
 }
 
 impl fmt::Display for Error {
@@ -43,6 +46,7 @@ impl fmt::Display for Error {
             Self::NoFrame => f.write_str("the header of a frame is missing"),
             Self::NoReference => f.write_str("a frame that another depends on is missing"),
             Self::TileList => f.write_str("lists of tiles are not supported"),
+            Self::Unsupported(tool) => write!(f, "{tool} are not supported yet"),
         }
     }
 }

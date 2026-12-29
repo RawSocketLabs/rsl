@@ -5,7 +5,7 @@ use core::array;
 use core::ops::{BitAnd, Shr};
 
 use crate::bits::Bits;
-use crate::frame::{Frame, FrameKind, Start};
+use crate::frame::{Frame, FrameKind, Group, Start};
 use crate::{Error, Kind, Layer, Sequence, Unit};
 
 /// Reads the headers of a stream, unit by unit. What a frame header says can depend on the frames in the 8 slots that
@@ -237,18 +237,31 @@ impl Headers {
     /// the same. Frames that depend on a lost one are refused with [`Error::NoReference`] if their headers can't be read
     /// without it. If they can, they are given as usual.
     pub fn read(&mut self, unit: &Unit<'_>) -> Result<Option<Header>, Error> {
+        self.read_all(unit).map(|(header, _)| header)
+    }
+
+    /// The same, and the tiles that the unit has. They are those of its own header, or else of the last one.
+    pub(crate) fn read_all<'a>(
+        &mut self,
+        unit: &Unit<'a>,
+    ) -> Result<(Option<Header>, Option<Group<'a>>), Error> {
         match unit.kind {
-            Kind::Sequence => self.read_sequence(unit.body).map(|()| None),
+            Kind::Sequence => self.read_sequence(unit.body).map(|()| (None, None)),
             Kind::Delimiter => {
                 self.open = None;
-                Ok(None)
+                Ok((None, None))
             }
-            _ if !self.is_wanted(unit.layer) => Ok(None),
-            Kind::FrameHeader | Kind::Frame => self.read_frame(unit).map(Some),
-            Kind::Tiles => self.read_tiles(unit.body).map(|()| None),
+            _ if !self.is_wanted(unit.layer) => Ok((None, None)),
+            Kind::FrameHeader | Kind::Frame => {
+                let (header, tiles) = self.read_frame(unit)?;
+                Ok((Some(header), tiles))
+            }
+            Kind::Tiles => self.read_tiles(unit.body).map(|tiles| (None, Some(tiles))),
             Kind::RepeatedHeader if self.open.is_none() => Err(Error::NoFrame),
             Kind::TileList => Err(Error::TileList),
-            Kind::RepeatedHeader | Kind::Metadata | Kind::Padding | Kind::Other(_) => Ok(None),
+            Kind::RepeatedHeader | Kind::Metadata | Kind::Padding | Kind::Other(_) => {
+                Ok((None, None))
+            }
         }
     }
 
@@ -277,13 +290,13 @@ impl Headers {
 
     /// Reads a unit that starts with the header of a frame. If it can't be read, the slots that the frame was to go to
     /// lose theirs, as what they had is not what the stream goes on with.
-    fn read_frame(&mut self, unit: &Unit<'_>) -> Result<Header, Error> {
+    fn read_frame<'a>(&mut self, unit: &Unit<'a>) -> Result<(Header, Option<Group<'a>>), Error> {
         self.open = None;
         let mut loss = Loss::ALL;
         let header = self.read_header(unit, &mut loss);
         match &header {
-            Ok(Header::New(frame)) => self.slots.store(frame),
-            Ok(Header::Again(_)) => {}
+            Ok((Header::New(frame), _)) => self.slots.store(frame),
+            Ok((Header::Again(_), _)) => {}
             Err(error) => {
                 self.slots.forget(loss);
                 // What a damaged header says of other frames may be as wrong as the rest of it.
@@ -296,7 +309,11 @@ impl Headers {
     }
 
     /// Reads the header of a frame and what follows it, and lowers `loss` to what is lost if that fails.
-    fn read_header(&mut self, unit: &Unit<'_>, loss: &mut Loss) -> Result<Header, Error> {
+    fn read_header<'a>(
+        &mut self,
+        unit: &Unit<'a>,
+        loss: &mut Loss,
+    ) -> Result<(Header, Option<Group<'a>>), Error> {
         let sequence = &self.sequence.clone().ok_or(Error::NoSequence)?;
         let is_whole = unit.kind == Kind::Frame;
         let mut bits = Bits::new(unit.body);
@@ -318,11 +335,12 @@ impl Headers {
                     return Err(Error::Value("show_existing_frame"));
                 }
                 bits.finish()?;
-                return Ok(Header::Again(Again {
+                let again = Again {
                     slot,
                     frame: self.slots.show(slot)?,
                     presentation_time,
-                }));
+                };
+                return Ok((Header::Again(again), None));
             }
         };
         loss.may_be_key = showing.is_key();
@@ -330,31 +348,32 @@ impl Headers {
         let slots = &mut self.slots;
         let frame = Frame::read(&mut bits, showing, sequence, layer, slots, &mut loss.slots)?;
         let frame = Arc::new(frame);
-        if is_whole {
+        let tiles = if is_whole {
             bits.align()?;
-            frame.tiles.read_group(&mut bits, false)?;
+            Some(frame.tiles.read_group(&mut bits, false)?)
         } else {
             bits.finish()?;
             self.open = Some(Open {
                 frame: Arc::clone(&frame),
                 next: 0,
             });
-        }
-        Ok(Header::New(frame))
+            None
+        };
+        Ok((Header::New(frame), tiles))
     }
 
     /// Reads which tiles a unit has, to know when the frame is complete.
-    fn read_tiles(&mut self, body: &[u8]) -> Result<(), Error> {
+    fn read_tiles<'a>(&mut self, body: &'a [u8]) -> Result<Group<'a>, Error> {
         let open = self.open.as_mut().ok_or(Error::NoFrame)?;
         let tiles = &open.frame.tiles;
-        let (first, last) = tiles.read_group(&mut Bits::new(body), true)?;
-        if first != open.next {
+        let group = tiles.read_group(&mut Bits::new(body), true)?;
+        if group.first != open.next {
             return Err(Error::Value("tg_start"));
         }
-        open.next = last + 1;
+        open.next = group.last + 1;
         if open.next == tiles.count() {
             self.open = None;
         }
-        Ok(())
+        Ok(group)
     }
 }

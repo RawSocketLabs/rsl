@@ -1,0 +1,251 @@
+//! What is known of the blocks of a frame.
+
+use alloc::vec;
+use alloc::vec::Vec;
+
+use crate::Error;
+use crate::frame::Size;
+use crate::tile::size::{BlockSize, TransformSize};
+
+/// How samples are predicted from those around them (`intra_frame_y_mode` and `uv_mode`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Mode {
+    /// The mean of those above and to the left.
+    Dc,
+
+    /// Those above.
+    Vertical,
+
+    /// Those to the left.
+    Horizontal,
+
+    /// From above and to the right, at 45 degrees. The number of each direction is its angle, against the clock from the
+    /// one to the right.
+    D45,
+
+    /// From above and to the left.
+    D135,
+
+    /// The same, but steeper.
+    D113,
+
+    /// The same, but flatter.
+    D157,
+
+    /// From below and to the left.
+    D203,
+
+    /// From above and to the right, but steeper than 45 degrees.
+    D67,
+
+    /// A smooth area between all edges.
+    Smooth,
+
+    /// The same between top and bottom.
+    SmoothVertical,
+
+    /// The same between left and right.
+    SmoothHorizontal,
+
+    /// The one of the three neighbors that is closest to a plane through them.
+    Paeth,
+
+    /// From the samples of brightness, which is for color only (`UV_CFL_PRED`).
+    Luma,
+}
+
+impl Mode {
+    /// All of them in the order of the standard.
+    pub(super) const ALL: [Self; 14] = [
+        Self::Dc,
+        Self::Vertical,
+        Self::Horizontal,
+        Self::D45,
+        Self::D135,
+        Self::D113,
+        Self::D157,
+        Self::D203,
+        Self::D67,
+        Self::Smooth,
+        Self::SmoothVertical,
+        Self::SmoothHorizontal,
+        Self::Paeth,
+        Self::Luma,
+    ];
+
+    /// Which of the 8 directions it is, if it is one.
+    pub(super) const fn direction(self) -> Option<usize> {
+        match self {
+            Self::Dc
+            | Self::Smooth
+            | Self::SmoothVertical
+            | Self::SmoothHorizontal
+            | Self::Paeth
+            | Self::Luma => None,
+            _ => Some(self as usize - 1),
+        }
+    }
+
+    /// The kind that the modes of the next blocks depend on (`Intra_Mode_Context`).
+    pub(super) const fn context(self) -> usize {
+        match self {
+            Self::Dc | Self::Smooth | Self::Paeth | Self::Luma => 0,
+            Self::Vertical | Self::SmoothVertical => 1,
+            Self::Horizontal | Self::SmoothHorizontal => 2,
+            Self::D45 | Self::D67 => 3,
+            Self::D135 | Self::D113 | Self::D157 | Self::D203 => 4,
+        }
+    }
+}
+
+/// How the brightness of a block is predicted by a filter over the samples around it (`filter_intra_mode`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Filter {
+    Dc,
+    Vertical,
+    Horizontal,
+    D157,
+    Paeth,
+}
+
+impl Filter {
+    /// All of them in the order of the standard.
+    pub(super) const ALL: [Self; 5] = [
+        Self::Dc,
+        Self::Vertical,
+        Self::Horizontal,
+        Self::D157,
+        Self::Paeth,
+    ];
+
+    /// The mode whose kinds of transforms are as likely (`Filter_Intra_Mode_To_Intra_Dir`).
+    pub(super) const fn mode(self) -> Mode {
+        match self {
+            Self::Dc | Self::Paeth => Mode::Dc,
+            Self::Vertical => Mode::Vertical,
+            Self::Horizontal => Mode::Horizontal,
+            Self::D157 => Mode::D157,
+        }
+    }
+}
+
+/// How the color of a block is predicted.
+#[derive(Clone, Copy, Debug)]
+pub(super) struct Chroma {
+    pub(super) mode: Mode,
+
+    /// By how many steps of 3 degrees its direction is turned: -3 to 3.
+    pub(super) angle: i8,
+
+    /// How much of the contrast of brightness each plane takes over, in eighths (`CflAlphaU` and `CflAlphaV`). This is
+    /// for [`Mode::Luma`].
+    pub(super) shares: [i8; 2],
+}
+
+/// The colors that the samples of a block are chosen from.
+#[derive(Clone, Copy, Debug, Default)]
+pub(super) struct Palette {
+    /// Where they are among [`Blocks::colors`].
+    pub(super) start: u32,
+
+    /// How many there are: 2 to 8, or 0 if there is no palette.
+    pub(super) count: u8,
+}
+
+/// What is known of a block.
+#[derive(Clone, Copy, Debug)]
+pub(super) struct Block {
+    pub(super) size: BlockSize,
+
+    /// The first row of samples of brightness, in units of 4 (`MiRow`).
+    pub(super) row: u32,
+
+    /// The first column, in the same units (`MiCol`).
+    pub(super) column: u32,
+
+    /// Whether it is no more than its prediction (`skip`).
+    pub(super) is_empty: bool,
+
+    /// To which segment it belongs (`segment_id`).
+    pub(super) segment: u8,
+
+    /// How brightness is predicted (`YMode`).
+    pub(super) mode: Mode,
+
+    /// By how many steps of 3 degrees its direction is turned: -3 to 3 (`AngleDeltaY`).
+    pub(super) angle: i8,
+
+    /// The filter that predicts brightness, if there is one. The mode is [`Mode::Dc`] then.
+    pub(super) filter: Option<Filter>,
+
+    /// How color is predicted. Of small blocks that share their color, only the last one has this.
+    pub(super) chroma: Option<Chroma>,
+
+    /// The palettes of brightness and of the first color plane. The second one has as many colors as that, which come
+    /// right after them.
+    pub(super) palettes: [Palette; 2],
+
+    /// The size of its transforms of brightness (`TxSize`).
+    pub(super) transform: TransformSize,
+
+    /// By how much the strengths of the loop filter are changed (`DeltaLF`).
+    pub(super) filter_changes: [i8; 4],
+}
+
+/// All blocks of a frame.
+#[derive(Debug)]
+pub(super) struct Blocks {
+    /// The size of the frame in units of 4 samples (`MiRows`).
+    pub(super) rows: u32,
+
+    /// The same across (`MiCols`).
+    pub(super) columns: u32,
+
+    /// The blocks in the order of the stream.
+    all: Vec<Block>,
+
+    /// Which of them is at each unit of 4x4 samples, row by row.
+    at: Vec<u32>,
+
+    /// The colors of all palettes.
+    pub(super) colors: Vec<u16>,
+}
+
+impl Blocks {
+    /// Those of a frame of which nothing has been read yet.
+    pub(super) fn new(size: &Size) -> Self {
+        let (rows, columns) = (size.rows(), size.columns());
+        Self {
+            rows,
+            columns,
+            all: Vec::new(),
+            at: vec![0; rows as usize * columns as usize],
+            colors: Vec::new(),
+        }
+    }
+
+    /// The block at a place that has been read already.
+    pub(super) fn get(&self, row: u32, column: u32) -> &Block {
+        let place = row as usize * self.columns as usize + column as usize;
+        &self.all[self.at[place] as usize]
+    }
+
+    /// Adds a block, which may go beyond the end of the frame.
+    pub(super) fn add(&mut self, block: Block) -> Result<(), Error> {
+        let number = u32::try_from(self.all.len()).map_err(|_| Error::Value("partition"))?;
+        let (width, height) = block.size.units();
+        let end = (block.column + width).min(self.columns) as usize;
+        let rows = self.at.chunks_exact_mut(self.columns as usize);
+        for row in rows.skip(block.row as usize).take(height as usize) {
+            row[block.column as usize..end].fill(number);
+        }
+        self.all.push(block);
+        Ok(())
+    }
+
+    /// The colors of a palette.
+    pub(super) fn palette(&self, palette: Palette) -> &[u16] {
+        let start = palette.start as usize;
+        &self.colors[start..start + usize::from(palette.count)]
+    }
+}

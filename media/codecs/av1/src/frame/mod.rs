@@ -28,6 +28,7 @@ pub use quantizer::{FilterChange, Quantizer};
 pub use reference::Reference;
 pub use segmentation::{Segment, Segmentation};
 pub use size::Size;
+pub(crate) use tiles::Group;
 pub use tiles::Tiles;
 
 /// What the header of a frame says (`uncompressed_header`, section 5.9). What it leaves out because an earlier frame says
