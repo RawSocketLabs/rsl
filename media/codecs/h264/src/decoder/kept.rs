@@ -446,16 +446,17 @@ impl Kept {
 
     /// How many bytes the samples take of all that are kept or ready.
     pub(crate) fn bytes(&self) -> u64 {
-        let kept = self.all.iter().filter_map(|entry| entry.picture.as_ref());
-        let ready = self.ready.iter().map(|shown| &shown.picture);
-        let mut all: Vec<&Picture> = Vec::new();
-        for picture in kept.chain(ready) {
-            // A picture can be in both, and in place of others.
-            if !all.iter().any(|other| is_same(other, picture)) {
-                all.push(picture);
+        let mut kept: Vec<&Picture> = Vec::new();
+        for picture in self.all.iter().filter_map(|entry| entry.picture.as_ref()) {
+            // One can be in place of others that are missing.
+            if !kept.iter().any(|other| is_same(other, picture)) {
+                kept.push(picture);
             }
         }
-        all.into_iter().map(bytes).sum()
+        // There can be any number of these, but each is there once.
+        let ready = self.ready.iter().map(|shown| &shown.picture);
+        let ready = ready.filter(|picture| !kept.iter().any(|other| is_same(other, picture)));
+        ready.chain(kept.iter().copied()).map(bytes).sum()
     }
 
     /// The place of the short-term one with this number.
