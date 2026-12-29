@@ -5,9 +5,11 @@ use std::marker::PhantomData;
 use std::os::fd::AsFd;
 
 use super::batch::{self, BatchError, Entries, Widths};
-use super::{MapData, Update, cpus, impl_map, slot_bound};
+use super::{MapData, Update, cpus, impl_map, mismatch, slot_bound};
 use crate::Plain;
+use crate::maps::Mismatch;
 use crate::sys::{self, invalid};
+use crate::uapi::MapType;
 
 /// Store one value for all CPUs (`BPF_F_ALL_CPUS`).
 const ALL_CPUS: u64 = 1 << 4;
@@ -33,7 +35,7 @@ impl Packed {
     fn new<V: Plain>(map: &MapData) -> io::Result<Self> {
         let width = size_of::<V>();
         if width == 0 || map.0.layout.value_size as usize != width {
-            return Err(invalid("expected a matching value width"));
+            return Err(mismatch(Mismatch::ValueSize));
         }
         let cpus = cpus()?;
         let slots =
@@ -165,7 +167,7 @@ impl<V: Plain> TryFrom<MapData> for PerCpuArray<V> {
     type Error = io::Error;
 
     fn try_from(map: MapData) -> io::Result<Self> {
-        map.array(6, size_of::<V>())?;
+        map.array(MapType::PerCpuArray.number(), size_of::<V>())?;
         Ok(Self {
             packed: Packed::new::<V>(&map)?,
             map,
@@ -292,10 +294,18 @@ impl<K: Plain, V: Plain> TryFrom<MapData> for PerCpuHashMap<K, V> {
     type Error = io::Error;
 
     fn try_from(map: MapData) -> io::Result<Self> {
+        const PER_CPU_HASH_KINDS: [u32; 3] = [
+            MapType::PerCpuHash.number(),
+            MapType::LruPerCpuHash.number(),
+            MapType::PerCpuAttachedStorage.number(),
+        ];
         let layout = map.0.layout;
         let width = size_of::<K>();
-        if !matches!(layout.kind, 5 | 10 | 21) || width == 0 || layout.key_size as usize != width {
-            return Err(invalid("expected per-CPU hash with matching key width"));
+        if !PER_CPU_HASH_KINDS.contains(&layout.kind) {
+            return Err(mismatch(Mismatch::Kind));
+        }
+        if width == 0 || layout.key_size as usize != width {
+            return Err(mismatch(Mismatch::KeySize));
         }
         Ok(Self {
             packed: Packed::new::<V>(&map)?,

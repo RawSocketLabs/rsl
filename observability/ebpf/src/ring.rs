@@ -31,6 +31,7 @@ pub const HEADER: usize = 8;
 /// Invalid ring geometry, cursor or reservation. No bytes past the fault
 /// can safely be read or acknowledged.
 #[derive(Debug, Clone, Copy, Eq, PartialEq)]
+#[non_exhaustive]
 pub enum Fault {
     /// A ring needs a power-of-two capacity of at least one header.
     Capacity,

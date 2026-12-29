@@ -9,10 +9,12 @@ use std::sync::{Mutex, OnceLock, PoisonError};
 use crate::arena::{ARENA, LIMIT, ROOT};
 use crate::image::Map;
 use crate::mapping::{Mapping, page_size};
+use crate::maps::Mismatch;
 use crate::sys::{self, invalid};
+use crate::uapi::MapType;
 use crate::{ArenaPtr, Integer, Plain, Word};
 
-use super::maps::{MapData, impl_map};
+use super::maps::{MapData, impl_map, mismatch};
 
 /// What a map descriptor knows about its arena.
 #[derive(Debug, Default)]
@@ -238,13 +240,13 @@ impl<T: Plain> TryFrom<MapData> for Arena<T> {
         const { assert!(size_of::<T>() != 0 && T::FIELDS.is_empty() && align_of::<T>() <= 8) };
 
         let layout = map.spec().layout;
-        if layout.kind != ARENA {
-            return Err(invalid("expected an arena"));
+        if layout.kind != MapType::Arena.number() {
+            return Err(mismatch(Mismatch::Kind));
         }
         let len = layout.max_entries as usize * page_size()?;
         let start = map.arena().start.get();
         if size_of::<T>() > len || start.is_some_and(|start| !start.fits::<T>()) {
-            return Err(invalid("the arena starts with a value of another size"));
+            return Err(mismatch(Mismatch::ValueSize));
         }
         let kept = map
             .arena()

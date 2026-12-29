@@ -279,7 +279,7 @@ every packet, whatever its size:
 static PAYLOADS: Ring<[u8]> = Ring::new(1 << 18);
 
 #[map]
-static LOST: PerCpuArray<u64> = PerCpuArray::new(1);
+static LOST: Counters = Counters::new(1);
 
 #[tc]
 fn copy(ctx: Context<Classifier>) -> Verdict<Classifier> {
@@ -434,7 +434,7 @@ struct Node { next: ArenaPtr<Node>, value: u64 }
 static HEAP: Arena<Root> = Arena::new(1024); // pages
 
 fn push(value: u64) -> Option<()> {
-    let node = HEAP.allocate_pages(1)?;
+    let node = HEAP.allocate_pages::<Node>(1)?;
     let place = HEAP.slot(node)?.parts();
     let first = HEAP.root().parts().first;
     let before = first.get();

@@ -98,7 +98,9 @@ pub(super) fn map(
     } else {
         (
             "MapData".into(),
-            format!("object.take_map({raw:?}).ok_or({rt}::loader::TakeError::Missing({raw:?}))"),
+            format!(
+                "object.take_map({raw:?}).ok_or_else(|| {rt}::loader::TakeError::Missing({raw:?}.into()))"
+            ),
         )
     };
     emit(
@@ -106,7 +108,7 @@ pub(super) fn map(
         format_args!(
             r"    /// Check kind, key and value sizes and flags before taking this handle.
     pub fn take_{name}(object: &mut {rt}::loader::Object)
-        -> ::core::result::Result<{rt}::loader::{handle}, {rt}::loader::TakeError<'static>>
+        -> ::core::result::Result<{rt}::loader::{handle}, {rt}::loader::TakeError>
     {{
         object.check_map({raw:?}, {rt}::maps::Layout {{
             kind: {kind}, key_size: {key_size}, value_size: {value_size},

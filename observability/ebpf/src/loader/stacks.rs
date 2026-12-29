@@ -4,9 +4,11 @@ use std::io;
 use std::os::fd::AsFd;
 
 use super::MapData;
-use crate::maps::Layout;
+use super::maps::mismatch;
+use crate::maps::{Layout, Mismatch};
 use crate::stack::{Format, Frames, Id};
 use crate::sys::{self, invalid};
+use crate::uapi::MapType;
 
 /// Validated read layout for an address or build-ID stack map.
 #[derive(Clone, Copy, Debug)]
@@ -33,17 +35,20 @@ impl Shape {
         // Allow NUMA and read-only user access, reject write-only or
         // unknown modes. A successful conversion promises readable frames.
         let allowed = (1 << 2) | (1 << 3) | Format::BuildIds.flags();
-        if layout.kind != 7
-            || layout.key_size != 4
-            || layout.flags & !allowed != 0
-            || width == 0
-            || width % format.width() != 0
-            || layout.max_entries == 0
-            || layout.max_entries > 1 << 31
-        {
-            return Err(invalid(
-                "expected a readable stack trace map with complete slots",
-            ));
+        if layout.kind != MapType::StackTrace.number() {
+            return Err(mismatch(Mismatch::Kind));
+        }
+        if layout.key_size != 4 {
+            return Err(mismatch(Mismatch::KeySize));
+        }
+        if layout.flags & !allowed != 0 {
+            return Err(mismatch(Mismatch::Flags));
+        }
+        if width == 0 || width % format.width() != 0 {
+            return Err(mismatch(Mismatch::ValueSize));
+        }
+        if layout.max_entries == 0 || layout.max_entries > 1 << 31 {
+            return Err(mismatch(Mismatch::Capacity));
         }
         Ok(Self {
             format,
