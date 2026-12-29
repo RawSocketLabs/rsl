@@ -3,9 +3,10 @@
 use std::io;
 use std::marker::PhantomData;
 use std::os::fd::AsFd;
+use std::sync::{Mutex, PoisonError};
 
 use super::batch::{self, BatchError, Entries, Widths};
-use super::{MapData, Update, cpus, impl_map, mismatch, slot_bound};
+use super::{MapData, Update, cpus, impl_map, mismatch, receive, slot_bound};
 use crate::Plain;
 use crate::maps::Mismatch;
 use crate::sys::{self, invalid};
@@ -28,6 +29,9 @@ pub(super) struct Packed {
 
     /// Bytes of one value.
     width: usize,
+
+    /// Reusable buffer sized for one packed per-CPU syscall.
+    scratch: Mutex<Box<[u8]>>,
 }
 
 impl Packed {
@@ -43,11 +47,13 @@ impl Packed {
         if cpus.last().is_some_and(|&cpu| cpu as usize >= slots) {
             return Err(invalid("CPU list exceeds kernel mask"));
         }
+        let stride = width.next_multiple_of(8);
         Ok(Self {
             cpus,
             slots,
-            stride: width.next_multiple_of(8),
+            stride,
             width,
+            scratch: Mutex::new(vec![0; stride * slots].into_boxed_slice()),
         })
     }
 
@@ -96,7 +102,7 @@ impl Packed {
     }
 
     fn lookup<V: Plain>(&self, map: &MapData, key: &[u8]) -> io::Result<Vec<V>> {
-        let mut bytes = self.buffer();
+        let mut bytes = self.scratch.lock().unwrap_or_else(PoisonError::into_inner);
 
         // SAFETY: The callers checked a per-CPU kind and the key. The buffer
         // has a rounded value for every CPU that the kernel can have.
@@ -111,7 +117,13 @@ impl Packed {
         values: &[V],
         mode: Update,
     ) -> io::Result<()> {
-        let bytes = self.pack(values)?;
+        if values.len() != self.cpus.len() {
+            return Err(invalid("expected one value per possible CPU"));
+        }
+        let mut bytes = self.scratch.lock().unwrap_or_else(PoisonError::into_inner);
+        for (slot, value) in bytes.chunks_exact_mut(self.stride).zip(values) {
+            slot[..self.width].copy_from_slice(value.as_bytes());
+        }
 
         // SAFETY: As for `lookup`.
         unsafe { sys::update(map.as_fd(), key, &bytes, mode as u64) }
@@ -119,13 +131,11 @@ impl Packed {
 
     fn lookup_on<V: Plain>(&self, map: &MapData, key: &[u8], cpu: u32) -> io::Result<V> {
         let place = self.one(cpu)?;
-        let mut bytes = vec![0; self.width];
 
         // SAFETY: The callers checked a per-CPU kind and the key. With a flag
         // for one CPU, Linux copies one value without rounding its width.
         // Versions without the flag refuse it before they copy.
-        unsafe { sys::lookup(map.as_fd(), key, &mut bytes, place) }?;
-        Ok(V::decode(&bytes).expect("checked width"))
+        receive(|out| unsafe { sys::lookup(map.as_fd(), key, out, place) })
     }
 
     fn update_on<V: Plain>(
@@ -135,7 +145,7 @@ impl Packed {
         value: &V,
         place: u64,
     ) -> io::Result<()> {
-        let mut bytes = self.buffer();
+        let mut bytes = self.scratch.lock().unwrap_or_else(PoisonError::into_inner);
         bytes[..self.width].copy_from_slice(value.as_bytes());
 
         // SAFETY: As for `lookup`. Linux reads the first value only, but
@@ -462,6 +472,7 @@ mod tests {
             slots: 64,
             stride: 16,
             width: 12,
+            scratch: Mutex::new(vec![0; 16 * 64].into_boxed_slice()),
         };
         let values = [[1u32, 2, 3], [4, 5, 6], [7, 8, 9]];
         let bytes = packed.pack(&values).unwrap();
