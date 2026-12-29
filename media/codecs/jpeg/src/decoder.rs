@@ -5,6 +5,7 @@ mod codes;
 mod error;
 mod finer;
 mod header;
+mod info;
 mod scan;
 mod segments;
 mod usual;
@@ -18,6 +19,7 @@ use scan::{Scan, Tables};
 use segments::{END, Segment, find_marker};
 
 pub use error::{Error, Feature};
+pub use info::Info;
 
 /// What is shown where nothing could be decoded. It is no color, too.
 const GRAY: u8 = 128;
@@ -38,7 +40,7 @@ pub struct Decoded {
     /// What it shows.
     ///
     /// It has the planes that the file has, as [converting](Picture::rendered) or enlarging them is a step of its own.
-    /// Its colors are those of sRGB, whatever a color profile in the file says.
+    /// Its colors are those of sRGB, whatever a [color profile](Info::profile) in the file says.
     pub picture: Picture,
 
     /// Whether a part of the image is damaged or missing. Where nothing could be decoded, it is gray, and what was
@@ -143,7 +145,7 @@ impl Image {
             self.is_damaged |= !segment.is_plain;
             let data = segment.data;
             match segment.kind {
-                0xC0..=0xC3 | 0xC5..=0xCF | 0xDE | 0xDF => {
+                _ if segment.is_header() => {
                     if self.header.is_some() {
                         return Err(Error::Value("second image header"));
                     }

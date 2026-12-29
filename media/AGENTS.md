@@ -89,7 +89,8 @@ FLAC files, WAV files, Opus in Ogg files, and tracks of FLAC, Opus or PCM to WAV
   the rest. sRGB is written as an `sRGB` chunk, other known colors as `cICP`, and unknown ones not at all.
   The decoder makes bytes of the rows (`lines.rs`), and `canvas.rs` puts them where they belong, after making gray or RGB of
   fewer bits and of tables of colors. `header.rs` keeps what the chunks before the image say. Alpha is a picture of its own
-  and never applied. What is wrong before the first row is an error, and after it `is_damaged`.
+  and never applied. What is wrong before the first row is an error, and after it `is_damaged`. `Info` (`info.rs`)
+  starts with the same code as the decoder (`Start`), so both say the same of a file. It also has the profile and Exif, unread.
 - `codecs/jpeg/` (`media-jpeg`) — an encoder of baseline JPEG images from a gray or RGB `Picture` with 8 bits. It turns the
   colors into those of the file (`planes.rs`) and blocks into waves (`transform.rs`), both in whole numbers, so that a file
   is the same on every machine. What has to be written is collected first (`tokens.rs`), because the codes are made for the
@@ -98,7 +99,8 @@ FLAC files, WAV files, Opus in Ogg files, and tracks of FLAC, Opus or PCM to WAV
   `header.rs`), and `scan.rs` decodes the data, for progressive images with `finer.rs`, which keeps their numbers until
   the last scan. A sequential scan counts as one that has all bits of all numbers, so one rule in `header.rs` says which
   scan can follow. There is also one rule for what is wrong: before the first block is decoded it is an error, and after
-  it `is_damaged`.
+  it `is_damaged`. `Info` (`info.rs`) reads up to the first scan, and what can be decoded has the same format there. It
+  also has Exif and the profile, put together from its parts but unread.
 - `media/` (`media`) — the library to use: `media::open` finds out what a file is and describes it the
   same way whichever container it is. It is where files are read and written, and it depends on the crates
   above. A `Selection` says what to take of a `Source`. For MP4, `Splice` works out which packets and edits

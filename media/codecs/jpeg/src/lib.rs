@@ -50,7 +50,7 @@
 //! of 8192 by 8192 pixels, while programs write about ten.
 //!
 //! A picture has the planes of the file. [`rendered`](media_picture::Picture::rendered) makes red, green and blue of
-//! them. Nothing is read of what other programs add, such as which side is up or a color profile.
+//! them. What other programs add, such as which side is up or a color profile, changes nothing there. [`Info`] has it.
 //!
 //! Damaged images are decoded as far as they can be, and [say so](Decoded::is_damaged). With restart markers in a file,
 //! only what is between two of them is lost.
@@ -69,5 +69,5 @@ mod encoder;
 mod tables;
 mod transform;
 
-pub use decoder::{Decoded, Decoder, Error, Feature};
+pub use decoder::{Decoded, Decoder, Error, Feature, Info};
 pub use encoder::{Chroma, EncodeError, Encoder};

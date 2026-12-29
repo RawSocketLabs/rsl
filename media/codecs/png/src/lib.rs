@@ -50,9 +50,10 @@
 //! How opaque the pixels are is a [picture of its own](Decoded::alpha), as the colors of a picture stay what they are in
 //! the file. A program that shows only the colors may show some that were not meant to be seen.
 //!
-//! What the colors mean is read from `cICP` and `sRGB`. Color profiles (`iCCP`) and the older `gAMA` and `cHRM` are not
-//! read, and neither is text, which side is up (`eXIf`), the shape of the pixels (`pHYs`), how many bits of a sample count
-//! (`sBIT`) or what HDR was made for (`mDCV`, `cLLI`).
+//! What the colors mean is read from `cICP` and `sRGB`. A color profile (`iCCP`) is not read there. If it counts more
+//! than `sRGB` or is all there is, the colors are unknown. [`Info`] has it, and also what a camera noted (`eXIf`), such
+//! as which side is up. The older `gAMA` and `cHRM` are not read, and neither is text, the shape of the pixels
+//! (`pHYs`), how many bits of a sample count (`sBIT`) or what HDR was made for (`mDCV`, `cLLI`).
 //!
 //! Damaged images are decoded as far as they can be, and [say so](Decoded::is_damaged). All rows are compressed as one,
 //! so most of what comes after the damage is lost, or wrong. An interlaced image is all there from its first
@@ -74,5 +75,5 @@ mod decoder;
 mod encoder;
 mod filter;
 
-pub use decoder::{Decoded, Decoder, Error};
+pub use decoder::{Decoded, Decoder, Error, Info};
 pub use encoder::{EncodeError, Encoder};

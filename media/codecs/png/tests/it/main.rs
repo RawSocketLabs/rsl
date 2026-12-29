@@ -1,6 +1,7 @@
 //! Tests of PNG files, which are also read by the decoder of the `png` crate. It is told to check all of their checksums.
 
 mod decoder;
+mod info;
 mod put;
 
 use std::io::Cursor;

@@ -44,6 +44,11 @@ pub(super) fn find_marker(data: &[u8]) -> Option<(u8, usize, &[u8])> {
 }
 
 impl<'a> Segment<'a> {
+    /// Whether it says how large an image is, and how it is coded.
+    pub(super) const fn is_header(&self) -> bool {
+        matches!(self.kind, 0xC0..=0xC3 | 0xC5..=0xCF | 0xDE | 0xDF)
+    }
+
     /// What follows the first marker of a file.
     pub(super) fn start(file: &'a [u8]) -> Result<&'a [u8], Error> {
         match file {

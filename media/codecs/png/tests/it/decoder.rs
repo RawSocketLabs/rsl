@@ -13,7 +13,7 @@ use crate::put::{Image, PASSES, START, images, put, stored};
 const MOST: u64 = 1 << 24;
 
 /// Decodes a file.
-fn decode(file: &[u8]) -> Result<Decoded, Error> {
+pub(crate) fn decode(file: &[u8]) -> Result<Decoded, Error> {
     Decoder::new(MOST).decode(file)
 }
 

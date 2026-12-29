@@ -25,7 +25,7 @@ const SHAPES: [(Layout, &[(usize, usize)]); 12] = [
     (Layout::Yuv411, &[(4, 1), (1, 1), (1, 1)]),
 ];
 
-fn decode(file: &[u8]) -> Result<Decoded, Error> {
+pub(crate) fn decode(file: &[u8]) -> Result<Decoded, Error> {
     Decoder::new(MOST).decode(file)
 }
 

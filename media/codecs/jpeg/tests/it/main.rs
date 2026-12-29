@@ -3,6 +3,7 @@
 
 mod decoder;
 mod file;
+mod info;
 mod put;
 
 use std::f64::consts::{FRAC_1_SQRT_2, PI};

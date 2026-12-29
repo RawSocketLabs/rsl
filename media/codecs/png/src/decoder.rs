@@ -4,6 +4,7 @@ mod canvas;
 mod chunk;
 mod error;
 mod header;
+mod info;
 mod lines;
 
 use media_picture::{Format, Picture, Sample};
@@ -15,6 +16,7 @@ use header::{Header, Notes, Pixels};
 use lines::Lines;
 
 pub use error::Error;
+pub use info::Info;
 
 /// Decodes PNG images.
 #[derive(Clone, Copy, Debug)]
@@ -33,7 +35,8 @@ pub struct Decoded {
     ///
     /// Its colors are what the file says in a `cICP` or `sRGB` chunk. If it has neither, its primaries and transfer
     /// characteristics are [unspecified](media_picture::Color::UNSPECIFIED), and most programs take them for those of
-    /// sRGB. That is also so if it has a color profile, which counts more than `sRGB`, but is not read here.
+    /// sRGB. That is also so if it has a [color profile](Info::profile), which counts more than `sRGB`, but is not read
+    /// here.
     pub picture: Picture,
 
     /// How opaque each pixel is, if the file says anything of that. It is a gray picture with the size and the bits of
@@ -49,6 +52,20 @@ pub struct Decoded {
 
     /// How many bytes belong to the image. Others may follow.
     pub size: usize,
+}
+
+/// A file up to where the rows of its image start.
+struct Start<'a> {
+    header: Header,
+
+    /// What the chunks before the image say.
+    notes: Notes<'a>,
+
+    /// The first chunk with rows.
+    first: Chunk<'a>,
+
+    /// The file after that.
+    rest: &'a [u8],
 }
 
 /// What is known of an image before its rows are read.
@@ -95,21 +112,12 @@ impl Decoder {
     ///
     /// If it is no PNG image, or nothing of it can be decoded, or the picture would be too large.
     pub fn decode(&self, file: &[u8]) -> Result<Decoded, Error> {
-        let mut rest = match file.strip_prefix(&SIGNATURE) {
-            Some(rest) => rest,
-            None if SIGNATURE.starts_with(file) => return Err(Error::Short),
-            None => return Err(Error::NoStart),
-        };
-        let header = Header::read(&Chunk::next(&mut rest)?.ok_or(Error::Short)?)?;
-        let mut notes = Notes::default();
-        let first = loop {
-            let chunk = Chunk::next(&mut rest)?.ok_or(Error::Short)?;
-            match &chunk.kind {
-                b"IDAT" => break chunk,
-                b"IEND" => return Err(Error::NoImage),
-                _ => notes.read(&header, &chunk)?,
-            }
-        };
+        let Start {
+            header,
+            mut notes,
+            first,
+            rest,
+        } = Start::read(file)?;
         let (pixels, has_alpha) = notes.pixels(&header)?;
         let image = Image {
             header,
@@ -131,6 +139,32 @@ impl Decoder {
             alpha: read.alpha,
             is_damaged: read.is_damaged || notes.is_damaged || are_lines_damaged || is_end_damaged,
             size: file.len() - rest.len(),
+        })
+    }
+}
+
+impl<'a> Start<'a> {
+    fn read(file: &'a [u8]) -> Result<Self, Error> {
+        let mut rest = match file.strip_prefix(&SIGNATURE) {
+            Some(rest) => rest,
+            None if SIGNATURE.starts_with(file) => return Err(Error::Short),
+            None => return Err(Error::NoStart),
+        };
+        let header = Header::read(&Chunk::next(&mut rest)?.ok_or(Error::Short)?)?;
+        let mut notes = Notes::default();
+        let first = loop {
+            let chunk = Chunk::next(&mut rest)?.ok_or(Error::Short)?;
+            match &chunk.kind {
+                b"IDAT" => break chunk,
+                b"IEND" => return Err(Error::NoImage),
+                _ => notes.read(&header, &chunk)?,
+            }
+        };
+        Ok(Self {
+            header,
+            notes,
+            first,
+            rest,
         })
     }
 }

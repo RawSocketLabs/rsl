@@ -78,8 +78,14 @@ pub(super) struct Notes<'a> {
     /// Whether the colors are those of sRGB.
     is_srgb: bool,
 
-    /// Whether there is a color profile, which counts more than that.
-    has_profile: bool,
+    /// The name of a color profile and its compressed bytes. It counts more than that.
+    pub(super) profile: Option<&'a [u8]>,
+
+    /// What a camera noted.
+    pub(super) exif: Option<&'a [u8]>,
+
+    /// Whether the image is a part of an animation, or stands for one.
+    pub(super) is_animated: bool,
 
     /// Whether something had to be left out because it is damaged.
     pub(super) is_damaged: bool,
@@ -286,7 +292,17 @@ impl<'a> Notes<'a> {
                 let is_right = |data: &[u8]| matches!(data, [0..=3]);
                 self.is_srgb |= self.optional(chunk, is_right).is_some();
             }
-            b"iCCP" => self.has_profile |= self.optional(chunk, |_| true).is_some(),
+            b"iCCP" => {
+                let profile = self.optional(chunk, |_| true);
+                self.profile = self.profile.or(profile);
+            }
+            // Decoding needs neither, so nothing is missing if they are damaged.
+            b"eXIf" => self.exif = self.exif.or(chunk.needed().ok()),
+            // How many frames there are, and how often they are shown. None is not valid: section 11.3.6.1.
+            b"acTL" => {
+                let is_right = |data: &[u8]| matches!(data, [frames @ .., _, _, _, _] if frames.len() == 4 && frames != [0; 4]);
+                self.is_animated |= chunk.needed().is_ok_and(is_right);
+            }
             _ if chunk.is_critical() => return Err(Error::UnknownChunk(chunk.kind)),
             _ => {}
         }
@@ -313,7 +329,7 @@ impl<'a> Notes<'a> {
             matrix: 0,
             range: Range::Full,
         };
-        let is_srgb = self.is_srgb && !self.has_profile;
+        let is_srgb = self.is_srgb && self.profile.is_none();
         let other = if is_srgb { Color::SRGB } else { unknown };
         self.code_points.unwrap_or(other)
     }
