@@ -67,7 +67,8 @@ impl Film {
         let set = match self.reordered {
             Some(count) => {
                 let set = set.bits("1 0000 0000 1 1").ue([0, 0, 10, 10]);
-                set.ue([count, self.references + count])
+                // There is no more room than there has to be.
+                set.ue([count, self.references.max(count)])
             }
             None => set.bits("0"),
         };
@@ -671,6 +672,28 @@ fn pictures_are_shown_in_their_order() {
     assert_eq!(shown(&film.first(120)), [110]);
     decoder.finish();
     assert_eq!(ready(&mut decoder), [(vec![120; 4], false)]);
+}
+
+/// NVENC makes such streams, with fewer pictures that wait than it says.
+#[test]
+fn pictures_that_others_need_dont_change_the_order() {
+    let film = Film {
+        references: 3,
+        reordered: Some(2),
+        ..FOUR
+    };
+    let mut decoder = film.decoder(1 << 20);
+    push(&mut decoder, &film.first(0)).unwrap();
+    // When the fourth is there, the first of these isn't needed any more, but waits. With the next two there would be
+    // no room left for another.
+    for (number, order) in [(1, 5), (2, 1), (3, 2), (4, 3), (5, 4), (6, 7), (7, 6)] {
+        push(&mut decoder, &film.plain(At(number, order), &[], order)).unwrap();
+    }
+    decoder.finish();
+    let shown: Vec<u8> = (ready(&mut decoder).iter())
+        .map(|(values, _)| values[0])
+        .collect();
+    assert_eq!(shown, [0, 1, 2, 3, 4, 5, 6, 7]);
 }
 
 #[test]

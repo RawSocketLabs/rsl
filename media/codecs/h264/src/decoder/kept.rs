@@ -666,7 +666,13 @@ impl Limits {
         let is_alone = set.constraints.bitand(0x10) != 0
             && matches!(set.profile, 44 | 86 | 100 | 110 | 122 | 244);
         let (waiting, all) = match stored {
-            Some(stored) => (stored.reordered.into(), stored.held.into()),
+            // Once more than these wait, the first of them is the next one (`max_num_reorder_frames`). A stream is not to
+            // need more room than it says either (`max_dec_frame_buffering`), but some of NVENC do. Showing pictures to
+            // stay within that room would give them in another order.
+            Some(stored) => {
+                let waiting = usize::from(stored.reordered);
+                (waiting, needed + waiting)
+            }
             None if is_alone => (0, 0),
             None => {
                 let size = set.width * set.height;
