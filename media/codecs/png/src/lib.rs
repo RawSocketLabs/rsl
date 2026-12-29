@@ -30,6 +30,8 @@
 //! or 16 bits, and also of fewer in some cases, which this encoder does not make. Any other picture is refused and not
 //! converted, as there is more than one way to do it.
 //!
+//! How opaque each pixel is comes as [another picture](Encoder::encode_with_alpha), as it does from the decoder.
+//!
 //! # Colors
 //!
 //! A file says what its colors mean if the picture does. For sRGB that is a chunk that every program knows (`sRGB`), and

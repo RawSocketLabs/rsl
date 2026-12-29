@@ -36,8 +36,11 @@ struct Header {
     /// How many bytes a sample has.
     size: u8,
 
-    /// Whether there are three samples in a pixel, or one.
+    /// Whether there are three samples of color in a pixel, or one.
     is_rgb: bool,
+
+    /// Whether another one follows that says how opaque it is.
+    has_alpha: bool,
 }
 
 impl Encoder {
@@ -56,20 +59,50 @@ impl Encoder {
     /// If a PNG image can't have the picture's layout, number of bits or size.
     pub fn encode(&self, picture: &Picture) -> Result<Vec<u8>, EncodeError> {
         let header = Header::new(picture.format())?;
+        Ok(Self::file(header, picture, None))
+    }
+
+    /// The same with how opaque each pixel is, as a [gray](Layout::Gray) picture of the same size and number of bits: 0
+    /// where nothing is to be seen.
+    ///
+    /// The colors are written as they are, also where nothing is to be seen. They have to be the full ones, and not those
+    /// that were already made darker the less of them is to be seen (premultiplied).
+    ///
+    /// # Errors
+    ///
+    /// As for [`encode`](Self::encode), and if `alpha` is not such a picture.
+    pub fn encode_with_alpha(
+        &self,
+        picture: &Picture,
+        alpha: &Picture,
+    ) -> Result<Vec<u8>, EncodeError> {
+        let format = picture.format();
+        let mut header = Header::new(format)?;
+        header.has_alpha = true;
+        let wanted = (Layout::Gray, format.width, format.height, format.luma_bits);
+        let own = alpha.format();
+        if (own.layout, own.width, own.height, own.luma_bits) != wanted {
+            return Err(EncodeError::Alpha);
+        }
+        Ok(Self::file(header, picture, Some(alpha)))
+    }
+
+    /// All chunks of a file.
+    fn file(header: Header, picture: &Picture, alpha: Option<&Picture>) -> Vec<u8> {
         let mut output = SIGNATURE.to_vec();
         Chunk::write(*b"IHDR", &header.bytes(), &mut output);
         write_color(picture.format().color, &mut output);
         match picture {
-            Picture::Eight(frame) => header.write_image(frame, &mut output),
-            Picture::Sixteen(frame) => header.write_image(frame, &mut output),
+            Picture::Eight(frame) => header.write_image(frame, alpha, &mut output),
+            Picture::Sixteen(frame) => header.write_image(frame, alpha, &mut output),
         }
         Chunk::write(*b"IEND", &[], &mut output);
-        Ok(output)
+        output
     }
 }
 
 impl Header {
-    /// That of an image with this format.
+    /// That of an image with this format, all of which is opaque.
     fn new(format: &Format) -> Result<Self, EncodeError> {
         let is_rgb = match format.layout {
             Layout::Gray => false,
@@ -91,6 +124,7 @@ impl Header {
             height,
             size,
             is_rgb,
+            has_alpha: false,
         })
     }
 
@@ -100,24 +134,39 @@ impl Header {
         bytes[..4].copy_from_slice(&self.width.to_be_bytes());
         bytes[4..8].copy_from_slice(&self.height.to_be_bytes());
         bytes[8] = 8 * self.size;
-        bytes[9] = if self.is_rgb { 2 } else { 0 };
+        bytes[9] = 2 * u8::from(self.is_rgb) + 4 * u8::from(self.has_alpha);
         // The rest stays 0: the only methods of compression and filtering there are, and no interlacing.
         bytes
     }
 
-    /// Writes the chunks with the samples of a frame that has this format.
-    fn write_image<S: Sample>(self, frame: &Frame<S>, output: &mut Vec<u8>) {
-        let samples = if self.is_rgb { 3 } else { 1 };
-        let step = samples * usize::from(self.size);
+    /// Writes the chunks with the samples of a frame that has this format, and of `alpha`.
+    fn write_image<S: Sample>(
+        self,
+        frame: &Frame<S>,
+        alpha: Option<&Picture>,
+        output: &mut Vec<u8>,
+    ) {
+        let colors = if self.is_rgb { 3 } else { 1 };
+        let size = usize::from(self.size);
+        let step = (colors + usize::from(self.has_alpha)) * size;
         let planes = [0, 1, 2].map(|index| frame.plane(index));
         let mut rows = Rows::new(planes[0].width(), step);
         let mut encoder = zlib::Encoder::new();
         let mut chunk = Chunk::start(*b"IDAT", output);
         for y in 0..planes[0].height() {
             let row = rows.next();
-            for (index, plane) in planes[..samples].iter().enumerate() {
-                let start = index * usize::from(self.size);
-                put_samples(plane.row(y), self.size, step, &mut row[start..]);
+            for (index, plane) in planes[..colors].iter().enumerate() {
+                put_samples(plane.row(y), self.size, step, &mut row[index * size..]);
+            }
+            let last = &mut row[colors * size..];
+            match alpha {
+                Some(Picture::Eight(alpha)) => {
+                    put_samples(alpha.plane(0).row(y), self.size, step, last);
+                }
+                Some(Picture::Sixteen(alpha)) => {
+                    put_samples(alpha.plane(0).row(y), self.size, step, last);
+                }
+                None => {}
             }
             for part in rows.filtered().chunks(PART) {
                 let Ok(_) = encoder.compress(part, output, Flush::None);

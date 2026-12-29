@@ -66,9 +66,9 @@ no cross-repo version pinning to keep in sync.
   blue of them, transparent ones too, and recognizes the color profiles (ICC) of well-known colors.
 - **`media-h264`** (`media/codecs/h264`) — takes H.264 streams and packets apart, reads the parameter sets and what
   each slice says before its samples, and decodes pictures, also those of interlaced streams, doing no I/O itself.
-- **`media-png`** (`media/codecs/png`) — encodes gray and RGB pictures as PNG images with 8 or 16 bits, and says what
-  their colors mean. It decodes all kinds of PNG images, also damaged ones, or only says what a file has, doing no I/O
-  itself.
+- **`media-png`** (`media/codecs/png`) — encodes gray and RGB pictures, also transparent ones, as PNG images with 8 or
+  16 bits, and says what their colors mean. It decodes all kinds of PNG images, also damaged ones, or only says what a
+  file has, doing no I/O itself.
 - **`media-jpeg`** (`media/codecs/jpeg`) — encodes gray and RGB pictures as JPEG images, for a quality from 1 to 100 and
   with colors at full or half the resolution. It decodes baseline and progressive JPEG images, also damaged ones, or
   only says what a file has, doing no I/O itself.

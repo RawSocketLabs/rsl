@@ -3,9 +3,10 @@
 
 pngcheck.py <folder> [FILE...]
 
-Makes images with ffmpeg, in gray and RGB, with 8 and 16 bits, of many sizes. The crate encodes each, and the first
-picture of any files named after the folder, and ffmpeg has to decode the same samples from that. The last line says how
-large the files are, all together, next to those that ffmpeg makes when it, too, chooses a filter for every row.
+Makes images with ffmpeg, in gray and RGB, transparent or not, with 8 and 16 bits, of many sizes. The crate encodes
+each, and the first picture of any files named after the folder, and ffmpeg has to decode the same samples from that.
+The last line says how large the files are, all together, next to those that ffmpeg makes when it, too, chooses a filter
+for every row.
 """
 
 from concurrent.futures import ThreadPoolExecutor
@@ -17,7 +18,16 @@ ROOT = Path(__file__).resolve().parents[2]
 FFMPEG = ["ffmpeg", "-v", "error", "-y"]
 
 # How the crate and ffmpeg name each kind of sample.
-KINDS = {"gray": ("gray", 8), "gray16be": ("gray", 16), "rgb24": ("rgb", 8), "rgb48be": ("rgb", 16)}
+KINDS = {
+    "gray": ("gray", 8),
+    "gray16be": ("gray", 16),
+    "rgb24": ("rgb", 8),
+    "rgb48be": ("rgb", 16),
+    "ya8": ("graya", 8),
+    "ya16be": ("graya", 16),
+    "rgba": ("rgba", 8),
+    "rgba64be": ("rgba", 16),
+}
 
 SOURCES = {
     "test": "testsrc2=s={}:d=1",
@@ -42,14 +52,16 @@ def images(files):
 
 def raw(source, filters, pixels):
     """The first picture of a source: its size and its samples."""
+    if KINDS[pixels][0].endswith("a"):
+        # The darker, the more transparent.
+        filters = [*filters, "colorkey=black:0.05:0.7"]
     filters = ["-vf", ",".join([*filters, f"format={pixels}"])]
-    # A PGM or PPM file is a header of three lines, and then what is asked for.
-    command = [*FFMPEG, *source, *filters, "-frames:v", "1", "-f", "image2pipe", "-c:v", "ppm", "-"]
-    if pixels.startswith("gray"):
-        command[-2] = "pgm"
+    # A PAM file has a header with a line for each thing it says, and then what is asked for.
+    command = [*FFMPEG, *source, *filters, "-frames:v", "1", "-f", "image2pipe", "-c:v", "pam", "-"]
     made = subprocess.run(command, check=True, capture_output=True).stdout
-    _, size, _, samples = made.split(b"\n", 3)
-    return size.decode().split(), samples
+    header, _, samples = made.partition(b"\nENDHDR\n")
+    said = dict(line.split(" ", 1) for line in header.decode().splitlines()[1:])
+    return (said["WIDTH"], said["HEIGHT"]), samples
 
 
 def check(encoder, folder, job):

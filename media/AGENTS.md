@@ -86,9 +86,10 @@ and images.
   find the right pictures. What is missing is gray, and the picture says that it is damaged, like all that depend on it.
   Where the header itself is lost, all pictures before it are doubtful to those after it.
   FFmpeg differs from the standard in some places, which `h264pictures.py` names and steers clear of.
-- `codecs/png/` (`media-png`) — an encoder of PNG images from a gray or RGB `Picture`. It converts nothing: another layout or
-  depth is an error. Each row gets the filter that leaves the smallest numbers (`filter.rs`), and `compression` does
-  the rest. sRGB is written as an `sRGB` chunk, other known colors as `cICP`, and unknown ones not at all.
+- `codecs/png/` (`media-png`) — an encoder of PNG images from a gray or RGB `Picture`. It converts nothing: another
+  layout or depth is an error. How opaque it is comes as a gray picture of its own. Each row gets the filter that leaves
+  the smallest numbers (`filter.rs`), and `compression` does the rest. sRGB is written as an `sRGB` chunk, other known
+  colors as `cICP`, and unknown ones not at all.
   The decoder makes bytes of the rows (`lines.rs`), and `canvas.rs` puts them where they belong, after making gray or RGB of
   fewer bits and of tables of colors. `header.rs` keeps what the chunks before the image say. Alpha is a picture of its own
   and never applied. What is wrong before the first row is an error, and after it `is_damaged`. `Info` (`info.rs`)

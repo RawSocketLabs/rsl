@@ -17,6 +17,9 @@ pub enum EncodeError {
 
     /// It has this many samples in a row, or this many rows, and PNG has no such number.
     TooLarge(u32),
+
+    /// What says how opaque it is has another size or number of bits, or is not gray.
+    Alpha,
 }
 
 impl fmt::Display for EncodeError {
@@ -35,6 +38,9 @@ impl fmt::Display for EncodeError {
                 )
             }
             Self::TooLarge(size) => write!(f, "a PNG image can't be {size} pixels wide or high"),
+            Self::Alpha => f.write_str(
+                "how opaque a picture is has another size or number of bits, or is not gray",
+            ),
         }
     }
 }

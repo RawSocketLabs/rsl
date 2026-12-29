@@ -42,28 +42,28 @@ fn picture<S: Sample>(
 }
 
 /// The bytes that a decoder should give for it: each pixel's samples together, the high byte of each first.
-fn expected(picture: &Picture) -> Vec<u8> {
-    fn bytes<S: Sample>(frame: &Frame<S>) -> Vec<u8> {
-        let format = frame.format();
-        let mut bytes = Vec::new();
-        for y in 0..format.height as usize {
-            for x in 0..format.width as usize {
-                for plane in 0..format.layout.planes() {
-                    let sample: u16 = frame.plane(plane).row(y)[x].into();
-                    let [high, low] = sample.to_be_bytes();
-                    if format.luma_bits == 16 {
-                        bytes.push(high);
-                    }
-                    bytes.push(low);
+fn expected(picture: &Picture, alpha: Option<&Picture>) -> Vec<u8> {
+    fn sample(picture: &Picture, plane: usize, x: usize, y: usize) -> u16 {
+        match picture {
+            Picture::Eight(frame) => frame.plane(plane).row(y)[x].into(),
+            Picture::Sixteen(frame) => frame.plane(plane).row(y)[x],
+        }
+    }
+    let format = picture.format();
+    let mut bytes = Vec::new();
+    for y in 0..format.height as usize {
+        for x in 0..format.width as usize {
+            let colors = (0..format.layout.planes()).map(|plane| sample(picture, plane, x, y));
+            for sample in colors.chain(alpha.map(|alpha| sample(alpha, 0, x, y))) {
+                let [high, low] = sample.to_be_bytes();
+                if format.luma_bits == 16 {
+                    bytes.push(high);
                 }
+                bytes.push(low);
             }
         }
-        bytes
     }
-    match picture {
-        Picture::Eight(frame) => bytes(frame),
-        Picture::Sixteen(frame) => bytes(frame),
-    }
+    bytes
 }
 
 /// Decodes a file.
@@ -99,23 +99,28 @@ fn chunks(file: &[u8]) -> Vec<(&[u8], &[u8])> {
 }
 
 /// Encodes a picture, compares what comes back, and returns the file.
-fn check(picture: &Picture) -> Vec<u8> {
+fn check(picture: &Picture, alpha: Option<&Picture>) -> Vec<u8> {
     let format = picture.format();
-    let file = Encoder::new().encode(picture).expect("a good picture");
+    let file = match alpha {
+        Some(alpha) => Encoder::new().encode_with_alpha(picture, alpha),
+        None => Encoder::new().encode(picture),
+    };
+    let file = file.expect("a good picture");
     let wanted = Image {
         width: format.width,
         height: format.height,
-        color: if format.layout == Layout::Rgb {
-            ColorType::Rgb
-        } else {
-            ColorType::Grayscale
+        color: match (format.layout, alpha) {
+            (Layout::Rgb, None) => ColorType::Rgb,
+            (Layout::Rgb, Some(_)) => ColorType::Rgba,
+            (_, None) => ColorType::Grayscale,
+            (_, Some(_)) => ColorType::GrayscaleAlpha,
         },
         depth: if format.luma_bits == 16 {
             BitDepth::Sixteen
         } else {
             BitDepth::Eight
         },
-        bytes: expected(picture),
+        bytes: expected(picture, alpha),
     };
     assert!(decode(&file) == wanted, "{format:?}");
     file
@@ -128,6 +133,7 @@ proptest! {
         (left, right, top, bottom) in (0_u32..3, 0_u32..3, 0_u32..3, 0_u32..3),
         is_rgb in any::<bool>(),
         kind in 0..4,
+        has_alpha: bool,
         samples in prop::collection::vec(any::<u16>(), 97),
     ) {
         let layout = if is_rgb { Layout::Rgb } else { Layout::Gray };
@@ -141,11 +147,18 @@ proptest! {
             if kind == 0 { noise } else { slope.wrapping_add(noise % 400) }
         };
         let eight = |plane, x, y| at(plane, x, y).to_be_bytes()[0];
-        check(&picture::<u8>(Format::new(width, height, layout, 8), hidden, eight));
-        check(&picture::<u16>(Format::new(width, height, layout, 16), hidden, at));
+        // Other samples are hidden than in the picture, and it has a plane more than any of them.
+        let other = Edges { left: 2, right: 1, top: 1, bottom: 0 };
+        let gray = |bits| Format::new(width, height, Layout::Gray, bits);
+        let alpha = has_alpha.then(|| picture::<u8>(gray(8), other, |_, x, y| eight(3, x, y)));
+        let small = picture::<u8>(Format::new(width, height, layout, 8), hidden, eight);
+        check(&small, alpha.as_ref());
         // Also if they are kept in a larger type.
-        let eight = |plane, x, y| eight(plane, x, y).into();
-        check(&picture::<u16>(Format::new(width, height, layout, 8), hidden, eight));
+        let large = |plane, x, y| eight(plane, x, y).into();
+        let large = picture::<u16>(Format::new(width, height, layout, 8), hidden, large);
+        check(&large, alpha.as_ref());
+        let alpha = has_alpha.then(|| picture::<u16>(gray(16), other, |_, x, y| at(3, x, y)));
+        check(&picture::<u16>(Format::new(width, height, layout, 16), hidden, at), alpha.as_ref());
     }
 }
 
@@ -254,6 +267,29 @@ fn pictures_that_can_not_be_png() {
     }
 }
 
+#[test]
+fn opacity_that_does_not_fit() {
+    let picture = |width, height, layout, bits| {
+        let format = Format::new(width, height, layout, bits);
+        picture::<u16>(format, Edges::default(), |_, _, _| 7)
+    };
+    let encoded = |alpha: &Picture| {
+        let picture = picture(3, 2, Layout::Rgb, 8);
+        Encoder::new().encode_with_alpha(&picture, alpha)
+    };
+    let file = encoded(&picture(3, 2, Layout::Gray, 8)).expect("a good one");
+    let decoded = media_png::Decoder::new(MOST).decode(&file).expect("ours");
+    assert_eq!(expected(&decoded.picture, decoded.alpha.as_ref()), [7; 24]);
+    for alpha in [
+        picture(2, 2, Layout::Gray, 8),
+        picture(3, 3, Layout::Gray, 8),
+        picture(3, 2, Layout::Gray, 16),
+        picture(3, 2, Layout::Rgb, 8),
+    ] {
+        assert_eq!(encoded(&alpha), Err(EncodeError::Alpha));
+    }
+}
+
 /// The compressed bytes are split into several chunks, also in the middle of a long row.
 #[test]
 fn large_images() {
@@ -266,7 +302,7 @@ fn large_images() {
     };
     for (width, height) in [(200, 500), (100_000, 1)] {
         let format = Format::new(width, height, Layout::Rgb, 8);
-        let file = check(&picture::<u8>(format, Edges::default(), noise));
+        let file = check(&picture::<u8>(format, Edges::default(), noise), None);
         let chunks = chunks(&file);
         let parts = &chunks[1..chunks.len() - 1];
         assert!(parts.len() > 3);
