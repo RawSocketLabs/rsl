@@ -24,6 +24,14 @@ pub(super) struct Codes {
 }
 
 impl Codes {
+    /// No codes at all, for scans that need none.
+    pub(super) const NONE: &Self = &Self {
+        short: [(0, 0); 1 << SHORT],
+        ends: [0; 17],
+        offsets: [0; 17],
+        values: [0; 256],
+    };
+
     /// Those with these values, for how many there are of each number of bits from 1 on. There is a value for each.
     pub(super) fn new(lengths: &[u8; 16], values: &[u8]) -> Result<Self, Error> {
         let mut codes = Self {

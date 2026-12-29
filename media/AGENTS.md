@@ -90,8 +90,10 @@ FLAC files, WAV files, Opus in Ogg files, and tracks of FLAC, Opus or PCM to WAV
   is the same on every machine. What has to be written is collected first (`tokens.rs`), because the codes are made for the
   image (`codes.rs`). The steps for each quality are those of libjpeg (`tables.rs`).
   The decoder gives the planes of the file as they are. `Image` in `decoder.rs` keeps what the segments say (`segments.rs`,
-  `header.rs`), and `scan.rs` decodes the data. There is one rule for what is wrong: before the first block is decoded it
-  is an error, and after it `is_damaged`. Progressive images are refused for now.
+  `header.rs`), and `scan.rs` decodes the data, for progressive images with `finer.rs`, which keeps their numbers until
+  the last scan. A sequential scan counts as one that has all bits of all numbers, so one rule in `header.rs` says which
+  scan can follow. There is also one rule for what is wrong: before the first block is decoded it is an error, and after
+  it `is_damaged`.
 - `media/` (`media`) — the library to use: `media::open` finds out what a file is and describes it the
   same way whichever container it is. It is where files are read and written, and it depends on the crates
   above. A `Selection` says what to take of a `Source`. For MP4, `Splice` works out which packets and edits

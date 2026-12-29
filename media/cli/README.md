@@ -225,7 +225,7 @@ more than about two milliseconds.
 - Copy a FLAC or WAV file into one of another kind.
 - Keep tags and cover pictures in what `convert` makes.
 - Make a picture of any video but H.264 and Motion JPEG, or of video that is in HDR. Of Motion JPEG, none if it is
-  interlaced, progressive or of the kind that QuickTime calls `mjpb`.
+  interlaced or of the kind that QuickTime calls `mjpb`.
 - Encrypted tracks, tracks whose frames are in other files, and old QuickTime sound that comes in groups of
   samples, such as IMA 4:1, can't be copied.
 

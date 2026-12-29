@@ -8,8 +8,8 @@
 jpegdecodecheck.py <folder> [FILE...]
 
 Makes JPEG files of many kinds with libjpeg-turbo, which is in Pillow, and with ffmpeg: gray and in color, with all
-sizes of color planes that they can write, with and without restart markers and codes made for the image, and of many
-qualities and sizes. Files named after the folder are used, too. Then
+sizes of color planes that they can write, with and without restart markers and codes made for the image, in one scan or
+finer from scan to scan, and of many qualities and sizes. Files named after the folder are used, too. Then
 
 - ffmpeg has to find the same size and planes in each, and the same samples, or the next ones: the standard leaves the
   rounding to the decoder,
@@ -61,6 +61,13 @@ KINDS = {
     "420-rows": ("RGB", {"subsampling": 2, "restart_marker_rows": 1}),
     "444-blocks": ("RGB", {"subsampling": 0, "restart_marker_blocks": 3}),
     "gray-blocks": ("L", {"restart_marker_blocks": 1}),
+    "gray-progressive": ("L", {"progressive": True}),
+    "420-progressive": ("RGB", {"subsampling": 2, "progressive": True}),
+    "422-progressive": ("RGB", {"subsampling": 1, "progressive": True}),
+    "444-progressive": ("RGB", {"subsampling": 0, "progressive": True}),
+    "rgb-progressive": ("RGB", {"keep_rgb": True, "progressive": True}),
+    "420-progressive-rows": ("RGB", {"subsampling": 2, "progressive": True, "restart_marker_rows": 1}),
+    "444-progressive-blocks": ("RGB", {"subsampling": 0, "progressive": True, "restart_marker_blocks": 3}),
 }
 
 

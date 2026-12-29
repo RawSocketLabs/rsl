@@ -8,7 +8,7 @@ use media_picture::Frame;
 use super::Error;
 use super::bits::{Bits, Damaged};
 use super::codes::Codes;
-use super::header::{Part, Parts};
+use super::header::{Band, Part, Parts};
 use super::segments::{LAST_RESTART, RESTART, find_marker};
 use crate::transform;
 
@@ -36,23 +36,40 @@ pub(super) struct Scan<'a> {
     count: usize,
 
     /// The planes in it.
-    planes: Vec<Plane<'a>>,
+    pub(super) planes: Vec<Plane<'a>>,
 }
 
 /// One of its planes.
 #[derive(Clone, Debug)]
-struct Plane<'a> {
+pub(super) struct Plane<'a> {
     /// Which one it is, and which blocks are in a unit.
-    part: Part,
+    pub(super) part: Part,
+
+    /// Which of its numbers are in the scan.
+    pub(super) band: Band,
 
     /// How large the steps of its numbers are.
-    steps: &'a [u16; 64],
+    pub(super) steps: &'a [u16; 64],
 
     /// Its codes for the first number of each block and for the others.
-    codes: [&'a Codes; 2],
+    pub(super) codes: [&'a Codes; 2],
 
     /// The first number of the last block.
-    last: i32,
+    pub(super) last: i32,
+
+    /// How many of the next blocks have no more numbers.
+    pub(super) empty: u32,
+}
+
+/// What the blocks of a scan are decoded into.
+pub(super) trait Target {
+    /// Decodes the blocks that a plane has in the unit at this place, which is from the left and from the top.
+    fn unit(
+        &mut self,
+        plane: &mut Plane<'_>,
+        unit: (usize, usize),
+        bits: &mut Bits<'_>,
+    ) -> Result<(), Damaged>;
 }
 
 /// What came out of a scan.
@@ -71,13 +88,18 @@ impl<'a> Scan<'a> {
         let mut planes = Vec::new();
         for &part in &parts.planes {
             let steps = tables.steps[part.steps].as_ref();
-            let [first, others] = [0, 1].map(|kind| tables.codes[kind][part.codes[kind]].as_ref());
+            let [first, others] = [0, 1].map(|kind| {
+                let own = &tables.codes[kind];
+                part.codes[kind].map_or(Some(Codes::NONE), |number| own[number].as_ref())
+            });
             let codes = first.zip(others).ok_or(Error::Missing("Huffman table"))?;
             planes.push(Plane {
                 part,
+                band: parts.band,
                 steps: steps.ok_or(Error::Missing("quantization table"))?,
                 codes: codes.into(),
                 last: 0,
+                empty: 0,
             });
         }
         Ok(Self {
@@ -87,7 +109,7 @@ impl<'a> Scan<'a> {
         })
     }
 
-    /// Decodes the data that `rest` starts with into the samples of a frame. What is left is the marker after it.
+    /// Decodes the data that `rest` starts with. What is left is the marker after it.
     ///
     /// With an `interval` other than 0, there is a marker after that many units. The next one is then where decoding goes
     /// on after something that is wrong. Its number says whether others are missing, unless that can't be.
@@ -95,7 +117,7 @@ impl<'a> Scan<'a> {
         mut self,
         interval: u16,
         rest: &mut &[u8],
-        frame: &mut Frame<u8>,
+        target: &mut impl Target,
     ) -> Outcome {
         let mut outcome = Outcome::default();
         let size = if interval == 0 {
@@ -110,14 +132,17 @@ impl<'a> Scan<'a> {
             let mut bits = Bits::new(rest);
             for plane in &mut self.planes {
                 plane.last = 0;
+                plane.empty = 0;
             }
             for unit in start..end {
-                if self.unit(unit, &mut bits, frame).is_err() {
+                if self.unit(unit, &mut bits, target).is_err() {
                     outcome.is_damaged = true;
                     break;
                 }
                 outcome.has_blocks = true;
             }
+            // Blocks without more numbers can't go on after a marker (section G.1.2.2).
+            outcome.is_damaged |= self.planes.iter().any(|plane| plane.empty > 0);
             start = end;
 
             let (after, unread) = bits.end();
@@ -131,6 +156,7 @@ impl<'a> Scan<'a> {
                 // One at the end does nothing, but there can't be more data.
                 let following = next_marker(marker.after);
                 outcome.is_damaged |= following.before > STRAY || following.number().is_some();
+                *rest = following.rest;
                 break;
             }
             *rest = marker.after;
@@ -159,32 +185,48 @@ impl<'a> Scan<'a> {
         &mut self,
         unit: usize,
         bits: &mut Bits<'_>,
-        frame: &mut Frame<u8>,
+        target: &mut impl Target,
     ) -> Result<(), Damaged> {
         let (x, y) = (unit % self.across, unit / self.across);
         for plane in &mut self.planes {
-            let (across, down) = plane.part.blocks;
-            let stored = frame.stored_mut(plane.part.plane);
-            let stride = stored.stride();
-            let samples = stored.into_samples();
-            for top in down * y..down * (y + 1) {
-                for left in across * x..across * (x + 1) {
-                    let mut block = [0; 64];
-                    let has_others =
-                        bits.block(plane.codes, plane.steps, &mut plane.last, &mut block)?;
-                    let rows = if has_others {
-                        transform::inverse(&block)
-                    } else {
-                        [[transform::flat(block[0]); 8]; 8]
-                    };
-                    let own = &mut samples[8 * (top * stride + left)..];
-                    for (to, row) in own.chunks_mut(stride).zip(&rows) {
-                        to[..8].copy_from_slice(row);
-                    }
-                }
-            }
+            target.unit(plane, (x, y), bits)?;
         }
         Ok(())
+    }
+}
+
+impl Target for Frame<u8> {
+    #[inline]
+    fn unit(
+        &mut self,
+        plane: &mut Plane<'_>,
+        unit: (usize, usize),
+        bits: &mut Bits<'_>,
+    ) -> Result<(), Damaged> {
+        let stored = self.stored_mut(plane.part.plane);
+        let stride = stored.stride();
+        let samples = stored.into_samples();
+        for (left, top) in plane.part.places(unit) {
+            let mut block = [0; 64];
+            let has_others = bits.block(plane.codes, plane.steps, &mut plane.last, &mut block)?;
+            let start = 8 * (top * stride + left);
+            show(&block, has_others, &mut samples[start..], stride);
+        }
+        Ok(())
+    }
+}
+
+/// Makes the samples of a block, which go to the start of `samples`. If it has no others than the first number, all are
+/// the same.
+#[inline]
+pub(super) fn show(block: &[i16; 64], has_others: bool, samples: &mut [u8], stride: usize) {
+    let rows = if has_others {
+        transform::inverse(block)
+    } else {
+        [[transform::flat(block[0]); 8]; 8]
+    };
+    for (to, row) in samples.chunks_mut(stride).zip(&rows) {
+        to[..8].copy_from_slice(row);
     }
 }
 

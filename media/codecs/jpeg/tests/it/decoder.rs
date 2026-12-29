@@ -5,7 +5,7 @@ use media_picture::{Color, Edges, Format, Layout, Picture, Range, Rendering, Sit
 use proptest::prelude::*;
 
 use crate::file::ORDER;
-use crate::put::{Image, Random, Table, segment};
+use crate::put::{Image, Pass, Random, Table, segment};
 use crate::{MOST, picture, shown};
 
 /// The planes of each layout with the blocks that they can have in a unit. Not all are as few as they could be.
@@ -98,16 +98,24 @@ proptest! {
         scans in 0..3,
         is_usual: bool,
         interval in prop_oneof![Just(0), 1..12_usize],
+        is_finer: bool,
+        longest in prop_oneof![Just(1), 2..9_u32, Just(32_767)],
     ) {
         let (layout, blocks) = SHAPES[shape];
-        let mut image = Image::random(size, blocks, &mut Random(seed));
+        let mut random = Random(seed);
+        let mut image = Image::random(size, blocks, &mut random);
         image.interval = interval;
+        if is_finer {
+            image.passes = Pass::random(blocks.len(), true, &mut random);
+            image.longest = longest;
+        }
         image.scans = match (scans, blocks.len()) {
             (0, 3) => vec![vec![2], vec![0], vec![1]],
             (1, 3) => vec![vec![0], vec![1, 2]],
             _ => image.scans,
         };
-        if is_usual {
+        // Those have none for several blocks without numbers.
+        if is_usual && !(is_finer && longest > 1) {
             image.codes = Table::usual();
             image.has_codes = false;
         }
@@ -125,9 +133,15 @@ proptest! {
         changes in prop::collection::vec((any::<prop::sample::Index>(), any::<u8>()), 0..6),
         cut in any::<prop::sample::Index>(),
         interval in 0..4_usize,
+        is_finer: bool,
     ) {
-        let mut image = Image::random((40, 30), SHAPES[shape].1, &mut Random(seed));
+        let mut random = Random(seed);
+        let mut image = Image::random((40, 30), SHAPES[shape].1, &mut random);
         image.interval = interval;
+        if is_finer {
+            image.passes = Pass::random(image.planes.len(), true, &mut random);
+            image.longest = 9;
+        }
         let mut file = image.file();
         // Most of the time the change is in one of the headers.
         let headers = file.windows(2).position(|bytes| bytes == [0xFF, 0xDA]).unwrap() + 14;
@@ -494,8 +508,7 @@ fn what_is_not_supported_is_named() {
         decode(&file).err()
     };
     for (kinds, feature) in [
-        (&[0xC2][..], Feature::Progressive),
-        (&[0xC3], Feature::Lossless),
+        (&[0xC3][..], Feature::Lossless),
         (
             &[0xC5, 0xC6, 0xC7, 0xCD, 0xCE, 0xCF, 0xDE, 0xDF],
             Feature::Hierarchical,
@@ -507,6 +520,8 @@ fn what_is_not_supported_is_named() {
         }
     }
     assert_eq!(with(1, 0xC0), None);
+    // Its scan has all numbers at once, which can't be in one of these.
+    assert_eq!(with(1, 0xC2), Some(Error::Value("scan header")));
     assert_eq!(with(4, 12), Some(Error::Unsupported(Feature::Bits(12))));
     let mut lower = file.clone();
     lower[header + 5..header + 7].fill(0);
@@ -717,4 +732,382 @@ fn a_picture_takes_no_more_than_is_allowed() {
     assert!(Decoder::new(32 * 16 * 3 / 2).decode(&file).is_ok());
     let error = Decoder::new(32 * 16 * 3 / 2 - 1).decode(&file).err();
     assert_eq!(error, Some(Error::OverLimit(767)));
+}
+
+/// An image of 40 by 40 pixels that gets finer from scan to scan.
+fn finer(seed: u64) -> Image {
+    let mut random = Random(seed);
+    let mut image = Image::random((40, 40), &[(2, 1), (1, 1), (1, 1)], &mut random);
+    image.passes = Pass::random(3, true, &mut random);
+    image.longest = 9;
+    image
+}
+
+/// The standard doesn't say that all bits of the numbers have to come.
+#[test]
+fn an_image_can_end_after_any_scan() {
+    for seed in 0..4 {
+        let image = finer(seed);
+        let mut part = image.clone();
+        for count in 1..=image.passes.len() {
+            part.passes.clear();
+            part.passes.extend_from_slice(&image.passes[..count]);
+            let file = part.file();
+            let found = decode(&file).unwrap();
+            let is_there = |plane| part.passes.iter().any(|pass| pass.planes.contains(&plane));
+            let has_planes = (0..3).all(is_there);
+            assert_eq!(found.is_damaged, !has_planes, "{seed}: {count} scans");
+            check(&image.after(&part.passes), &found.picture);
+
+            // If it doesn't say that this is the end, something is missing.
+            let cut = decode(&file[..file.len() - 2]).unwrap();
+            let is_all = count == image.passes.len();
+            assert_eq!(cut.is_damaged, !is_all, "{seed}: {count} scans");
+            assert_eq!(shown(&cut.picture), shown(&found.picture));
+        }
+    }
+}
+
+#[test]
+fn an_image_that_gets_finer_can_be_cut_anywhere() {
+    let image = finer(3);
+    let file = image.file();
+    let start = file.windows(2).position(|bytes| bytes == [0xFF, 0xDA]);
+    let mut is_shown = false;
+    for size in start.unwrap()..file.len() - 2 {
+        let found = decode(&file[..size]);
+        assert!(found.is_ok() || !is_shown, "{size}");
+        is_shown = found.is_ok();
+        assert!(found.is_err() || found.unwrap().is_damaged, "{size}");
+    }
+    assert!(is_shown);
+}
+
+/// Only what comes before a marker is lost, and only in that scan.
+#[test]
+fn damage_to_one_scan_leaves_the_others() {
+    let mut image = Image::random((60, 8), &[(1, 1)], &mut Random(21));
+    image.interval = 1;
+    let pass = |band, high, low| Pass {
+        planes: vec![0],
+        band,
+        high,
+        low,
+    };
+    image.passes = vec![pass((0, 0), 0, 0), pass((1, 63), 0, 1), pass((1, 63), 1, 0)];
+    let file = image.file();
+    let whole = shown(&whole(&file)).remove(0);
+    let scan = image.pass(&image.passes[2]);
+    let start = file.windows(scan.len()).position(|part| part == scan);
+    let start = start.unwrap();
+    let marker = scan.windows(2).position(|bytes| bytes == [0xFF, 0xD2]);
+    let mut wrong = file.clone();
+    wrong[start + marker.unwrap() + 2..][..2].copy_from_slice(&[0xFF, 0x37]);
+    let found = decode(&wrong).unwrap();
+    assert!(found.is_damaged);
+    let samples = shown(&found.picture).remove(0);
+    let coarse = shown(&decode(&file[..start]).unwrap().picture).remove(0);
+    let is_as = |other: &[i64], block: usize| {
+        let mut own = (0..samples.len()).filter(|at| at % 60 / 8 == block);
+        own.all(|at| samples[at] == other[at])
+    };
+    for block in 0..8 {
+        assert_eq!(is_as(&whole, block), block != 3, "{block}");
+    }
+    assert!(is_as(&coarse, 3));
+}
+
+/// The tables count that are there when a plane first comes.
+#[test]
+fn other_steps_between_scans_change_nothing() {
+    let image = {
+        let mut image = Image::random((30, 30), &[(1, 1)], &mut Random(22));
+        image.passes = Pass::random(1, false, &mut Random(22));
+        image
+    };
+    let file = image.file();
+    let first = image.pass(&image.passes[0]);
+    let place = file.windows(first.len()).position(|part| part == first);
+    let place = place.unwrap() + first.len();
+    let table = u8::try_from(image.planes[0].table).unwrap();
+    let steps = segment(0xDB, &[&[table][..], &[77; 64]].concat());
+    let changed = [&file[..place], &steps, &file[place..]].concat();
+    check(&image, &whole(&changed));
+}
+
+/// A single code can stand for up to 32,767 blocks.
+#[test]
+fn many_blocks_without_numbers() {
+    let mut image = Image::random((8, 8), &[(1, 1)], &mut Random(23));
+    (image.width, image.height) = (8 * 256, 8 * 130);
+    let plane = &mut image.planes[0];
+    plane.across = 256;
+    plane.numbers = vec![[0; 64]; 256 * 130];
+    // One before them and one after, and a third one that isn't new in the last scan.
+    for (at, place, number) in [(3, 5, 5), (3 + 32_768, 8, 1), (20_000, 63, -3)] {
+        plane.numbers[at][place] = number;
+    }
+    image.steps = [[20; 64]; 4];
+    image.longest = 32_767;
+    let pass = |band, high, low| Pass {
+        planes: vec![0],
+        band,
+        high,
+        low,
+    };
+    image.passes = vec![pass((0, 0), 0, 0), pass((1, 63), 0, 1), pass((1, 63), 1, 0)];
+    check(&image, &whole(&image.file()));
+}
+
+/// The scans of a plane have to go on where the last ones have left off (section G.1.1.1).
+#[test]
+fn scans_in_an_order_that_can_not_be() {
+    let start = [
+        &[0xFF, 0xD8][..],
+        &segment(0xC2, &[8, 0, 8, 0, 8, 1, 1, 0x11, 0]),
+        &segment(0xDB, &[&[0][..], &[1; 64]].concat()),
+    ]
+    .concat();
+    // Which numbers, how many of their bits were missing, and how many are. All of them are 0.
+    let of = |scans: &[(u8, u8, u8)]| {
+        let mut file = start.clone();
+        for &(first, last, bits) in scans {
+            file.extend(segment(0xDA, &[1, 1, 0, first, last, bits]));
+            let data = match (first, bits / 16) {
+                (0, 0) => coded("00"),
+                (0, _) => coded("0"),
+                _ => coded("1010"),
+            };
+            file.extend(&data[..data.len() - 2]);
+        }
+        file.extend([0xFF, 0xD9]);
+        decode(&file).map(|found| found.is_damaged)
+    };
+    let first = (0, 0, 0x01);
+    for scans in [
+        &[(0, 0, 0)][..],
+        &[(0, 0, 0x0D)],
+        &[first, (0, 0, 0x10)],
+        &[first, (1, 63, 0)],
+        &[first, (63, 63, 0), (1, 62, 0x02), (1, 5, 0x21)],
+        // Bands may be cut in another way later, if as much is known of all.
+        &[first, (1, 9, 0x01), (10, 63, 0x01), (5, 20, 0x10)],
+    ] {
+        assert_eq!(of(scans), Ok(false), "{scans:X?}");
+    }
+    for scans in [
+        &[(0, 1, 0)][..],
+        &[(0, 63, 0)],
+        &[(5, 4, 0)],
+        &[(1, 64, 0)],
+        &[(64, 64, 0)],
+        &[(0, 0, 0x0E)],
+        // There is nothing yet to make finer.
+        &[(0, 0, 0x10)],
+        &[(1, 5, 0x10)],
+        // The first number has to come first.
+        &[(1, 63, 0)],
+    ] {
+        let expected = Err(Error::Value("scan header"));
+        assert_eq!(of(scans), expected, "{scans:X?}");
+    }
+    for scans in [
+        // Twice, two bits at once or none, and the wrong one.
+        &[first, first][..],
+        &[first, (0, 0, 0)],
+        &[(0, 0, 0x02), (0, 0, 0x20)],
+        &[first, (0, 0, 0x11)],
+        &[first, (0, 0, 0x12)],
+        &[first, (0, 0, 0x21)],
+        // Some of them were there, or not all.
+        &[first, (1, 9, 0), (9, 20, 0)],
+        &[first, (1, 9, 0x01), (1, 10, 0x10)],
+        &[first, (1, 9, 0x01), (10, 20, 0x02), (5, 15, 0x10)],
+    ] {
+        assert_eq!(of(scans), Ok(true), "{scans:X?}");
+    }
+
+    // Only the first numbers of several planes come together.
+    let planes = [8, 0, 8, 0, 8, 3, 1, 0x11, 0, 2, 0x11, 0, 3, 0x11, 0];
+    for (band, data, is_damaged) in [
+        ([0, 0, 0x10], "0 0", false),
+        ([1, 63, 0], "1010 1010", true),
+    ] {
+        let all = segment(0xDA, &[3, 1, 0, 2, 0, 3, 0, 0, 0, 0x01]);
+        let file = [
+            &[0xFF, 0xD8][..],
+            &segment(0xC2, &planes),
+            &segment(0xDB, &[&[0][..], &[1; 64]].concat()),
+            &all,
+            &coded("00 00 00")[..1],
+            &segment(0xDA, &[&[2, 1, 0, 2, 0][..], &band].concat()),
+            &coded(data),
+        ]
+        .concat();
+        assert_eq!(decode(&file).unwrap().is_damaged, is_damaged);
+    }
+}
+
+/// Codes that mean nothing, or go beyond the numbers of their scan.
+#[test]
+fn numbers_that_a_scan_has_no_place_for_are_damage() {
+    let of = |scans: &[([u8; 3], &str)]| {
+        let mut file = [
+            &[0xFF, 0xD8][..],
+            &segment(0xC2, &[8, 0, 8, 0, 8, 1, 1, 0x11, 0]),
+            &segment(0xDB, &[&[0][..], &[1; 64]].concat()),
+        ]
+        .concat();
+        for (band, bits) in scans {
+            file.extend(segment(0xDA, &[&[1, 1, 0][..], band].concat()));
+            let data = coded(bits);
+            file.extend(&data[..data.len() - 2]);
+        }
+        file.extend([0xFF, 0xD9]);
+        decode(&file).unwrap().is_damaged
+    };
+    // With the usual codes: "00" is a number of 1 bit without zeros before it, "1100" is one after a zero, "01" is one of
+    // 2 bits, "1010" is the rest, and the longest one is 16 zeros.
+    let start = ([0, 0, 0], "00");
+    let zeros = "11111111001";
+    for (band, bits, is_damaged) in [
+        ([1, 2, 0], "00 1 00 1", false),
+        ([1, 2, 0], "1100 1", false),
+        ([1, 1, 0], "1100 1", true),
+        ([1, 16, 0], zeros, false),
+        ([1, 15, 0], zeros, true),
+    ] {
+        assert_eq!(of(&[start, (band, bits)]), is_damaged, "{band:?} {bits}");
+    }
+    // The first number is known in the second scan, and gets one more bit when it is passed.
+    let known = ([1, 63, 1], "00 1 1010");
+    for (band, bits, is_damaged) in [
+        ([1, 63, 0x10], "1010 1", false),
+        ([1, 63, 0x10], "00 1 1 1010", false),
+        // A new one can only be 1 or -1.
+        ([1, 63, 0x10], "01 1 1 1010", true),
+        ([1, 2, 0x10], "1100 1 1", true),
+        ([1, 17, 0x10], &[zeros, "1"].concat(), false),
+        ([1, 16, 0x10], &[zeros, "1"].concat(), true),
+    ] {
+        let found = of(&[start, known, (band, bits)]);
+        assert_eq!(found, is_damaged, "{band:?} {bits}");
+    }
+}
+
+/// One for each bit of each number.
+#[test]
+fn there_can_be_very_many_scans() {
+    let mut image = Image::random((8, 8), &[(1, 1); 3], &mut Random(24));
+    for (plane, place) in (0..3).flat_map(|plane| (0..64).map(move |place| (plane, place))) {
+        for low in (0..14).rev() {
+            image.passes.push(Pass {
+                planes: vec![plane],
+                band: (place, place),
+                high: if low == 13 { 0 } else { low + 1 },
+                low,
+            });
+        }
+    }
+    check(&image, &whole(&image.file()));
+}
+
+/// The four kinds of scans that an image of one plane can have.
+fn kinds() -> [Pass; 4] {
+    let pass = |band, high, low| Pass {
+        planes: vec![0],
+        band,
+        high,
+        low,
+    };
+    [
+        pass((0, 0), 0, 1),
+        pass((0, 0), 1, 0),
+        pass((1, 63), 0, 1),
+        pass((1, 63), 1, 0),
+    ]
+}
+
+/// After the last byte come zeros, which can be codes, too.
+#[test]
+fn a_part_of_a_scan_that_ends_early_is_damage() {
+    let mut image = Image::random((256, 16), &[(1, 1)], &mut Random(25));
+    image.passes = kinds().to_vec();
+    image.interval = 32;
+    let file = image.file();
+    whole(&file);
+    for pass in &image.passes {
+        let scan = image.pass(pass);
+        let start = file.windows(scan.len()).position(|part| part == scan);
+        let marker = scan.windows(2).position(|bytes| bytes == [0xFF, 0xD0]);
+        let end = start.unwrap() + marker.unwrap();
+        for count in 1..=4 {
+            let short = [&file[..end - count], &file[end..]].concat();
+            assert!(decode(&short).unwrap().is_damaged, "{pass:?}: {count}");
+        }
+    }
+}
+
+/// A code for blocks without more numbers can't stand for some that come after a marker, or for more than there are
+/// (section G.1.2.2).
+#[test]
+fn empty_blocks_do_not_go_on_after_a_marker() {
+    let mut image = Image::random((32, 8), &[(1, 1)], &mut Random(26));
+    image.steps = [[1; 64]; 4];
+    image.planes[0].table = 0;
+    let [first, _, others, _] = kinds();
+    image.passes = vec![Pass { low: 0, ..first }, Pass { low: 0, ..others }];
+    image.interval = 2;
+    // "00" stands for one block without more numbers, "01" for two or three, and "100" for a number of 7 bits.
+    let codes = [&[0x10, 0, 2, 1][..], &[0; 13], &[0x00, 0x10, 0x07]].concat();
+    let codes = segment(0xC4, &codes);
+    let scan = image.pass(&image.passes[1]);
+    let file = image.file();
+    let start = file.windows(scan.len()).position(|part| part == scan);
+    let of = |first: &str, second: &str| {
+        let part = |bits| {
+            let data = coded(bits);
+            data[..data.len() - 2].to_vec()
+        };
+        let header = &scan[..10];
+        let file = [
+            &file[..start.unwrap()],
+            &codes,
+            header,
+            &part(first),
+            &[0xFF, 0xD0],
+            &part(second),
+            &[0xFF, 0xD9],
+        ]
+        .concat();
+        decode(&file).unwrap()
+    };
+    let number = "100 1100100 00";
+    let right = of("01 0", &[number, number].concat());
+    assert!(!right.is_damaged);
+    // Those after the marker are the same.
+    let long = of("01 1", &[number, number].concat());
+    assert!(long.is_damaged);
+    assert_eq!(shown(&long.picture), shown(&right.picture));
+    assert!(of("01 0", "01 1").is_damaged);
+}
+
+/// It does nothing, as after the only scan.
+#[test]
+fn a_marker_can_follow_each_scan() {
+    let mut image = Image::random((30, 30), &[(1, 1); 3], &mut Random(27));
+    image.scans = vec![vec![0], vec![1, 2]];
+    let mut finer = image.clone();
+    finer.passes = Pass::random(3, true, &mut Random(27));
+    for image in [image, finer] {
+        let mut file = image.file();
+        let starts = file.windows(2).enumerate();
+        let starts = starts.filter(|(_, bytes)| *bytes == [0xFF, 0xDA]);
+        let starts: Vec<_> = starts.map(|(place, _)| place).skip(1).collect();
+        assert_eq!(starts.len() + 1, image.scans.len().max(image.passes.len()));
+        for place in starts.into_iter().rev() {
+            file.splice(place..place, [0xFF, 0xD0]);
+        }
+        check(&image, &whole(&file));
+    }
 }

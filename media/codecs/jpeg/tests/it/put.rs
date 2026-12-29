@@ -113,6 +113,77 @@ impl Bits {
         }
     }
 
+    /// Writes these bits and forgets them.
+    fn put_all(&mut self, bits: &mut Vec<u32>) {
+        bits.drain(..).for_each(|bit| self.put(bit, 1));
+    }
+
+    /// Writes numbers, of which some bits are left out, for the first time (figure G.3).
+    fn first(&mut self, codes: &Table, numbers: &[i32], run: &mut Run) {
+        let mut zeros = 0;
+        for &number in numbers {
+            let (size, bits) = Self::number(number);
+            if size == 0 {
+                zeros += 1;
+                continue;
+            }
+            run.finish(codes, self);
+            while zeros > 15 {
+                let (code, length) = codes.code(0xF0);
+                self.put(code, length);
+                zeros -= 16;
+            }
+            let (code, length) = codes.code(zeros << 4 | size);
+            self.put(code, length);
+            self.put(bits, size.into());
+            zeros = 0;
+        }
+        if zeros > 0 {
+            run.count += 1;
+            if run.count == run.most {
+                run.finish(codes, self);
+            }
+        }
+    }
+
+    /// Writes one more bit of numbers, which is the lowest one of these (figure G.7).
+    fn finer(&mut self, codes: &Table, numbers: &[i32], run: &mut Run) {
+        // Behind the last new one, zeros need no codes.
+        let last = numbers.iter().rposition(|number| number.abs() == 1);
+        let mut zeros = 0;
+        let mut own = Vec::new();
+        for (place, &number) in numbers.iter().enumerate() {
+            if number == 0 {
+                zeros += 1;
+                continue;
+            }
+            while zeros > 15 && Some(place) <= last {
+                run.finish(codes, self);
+                let (code, length) = codes.code(0xF0);
+                self.put(code, length);
+                self.put_all(&mut own);
+                zeros -= 16;
+            }
+            if number.abs() > 1 {
+                own.push(number.unsigned_abs() & 1);
+                continue;
+            }
+            run.finish(codes, self);
+            let (code, length) = codes.code(zeros << 4 | 1);
+            self.put(code, length);
+            self.put(u32::from(number > 0), 1);
+            self.put_all(&mut own);
+            zeros = 0;
+        }
+        if zeros > 0 || !own.is_empty() {
+            run.count += 1;
+            run.bits.append(&mut own);
+            if run.count == run.most {
+                run.finish(codes, self);
+            }
+        }
+    }
+
     /// Fills the last byte with ones.
     fn finish(&mut self) {
         while self.count > 0 {
@@ -160,6 +231,101 @@ impl Bits {
     }
 }
 
+/// A scan of an image that gets finer from scan to scan (section G.1.1.1).
+#[derive(Clone, Debug)]
+pub(crate) struct Pass {
+    pub(crate) planes: Vec<usize>,
+
+    /// The first and the last of the numbers in it, in the order of the file.
+    pub(crate) band: (usize, usize),
+
+    /// How many of the lowest bits were missing before. 0 if all were.
+    pub(crate) high: u8,
+
+    /// How many are missing after it.
+    pub(crate) low: u8,
+}
+
+impl Pass {
+    /// Scans that together have all numbers of so many planes. Several planes come together only if they `can_share`.
+    pub(crate) fn random(planes: usize, can_share: bool, random: &mut Random) -> Vec<Self> {
+        // How many bits of each number are missing. It is `None` before the first scan with it.
+        let mut missing = vec![[None; 64]; planes];
+        let mut passes = Vec::new();
+        while missing.iter().flatten().any(|&bits| bits != Some(0)) {
+            let mut open: Vec<_> = (0..planes)
+                .flat_map(|plane| (0..64).map(move |place| (plane, place)))
+                .filter(|&(plane, place)| missing[plane][place] != Some(0))
+                .collect();
+            // The first numbers have to come first.
+            if missing.iter().any(|plane| plane[0].is_none()) {
+                open.retain(|&(plane, place)| place == 0 && missing[plane][0].is_none());
+            }
+            let (plane, start) = open[random.below(open.len())];
+            let before = missing[plane][start];
+            let mut shared = vec![plane];
+            let mut last = start;
+            if start == 0 {
+                let others = (0..planes).filter(|&other| other != plane);
+                let alike = others.filter(|&other| missing[other][0] == before);
+                if can_share && random.below(2) == 0 {
+                    shared.extend(alike);
+                    shared.sort_unstable();
+                }
+            } else {
+                let is_whole = passes.len() > 20 || random.below(3) == 0;
+                while last < 63
+                    && missing[plane][last + 1] == before
+                    && (is_whole || random.below(8) > 0)
+                {
+                    last += 1;
+                }
+            }
+            let low = match before {
+                Some(bits) => bits - 1,
+                None if passes.len() > 20 => 0,
+                None => [0, 0, 1, 2, 3, 13][random.below(6)],
+            };
+            for &plane in &shared {
+                missing[plane][start..=last].fill(Some(low));
+            }
+            passes.push(Self {
+                planes: shared,
+                band: (start, last),
+                high: before.unwrap_or(0),
+                low,
+            });
+        }
+        passes
+    }
+}
+
+/// Blocks in a row that have no more numbers in a scan.
+struct Run {
+    /// How many there are so far.
+    count: u32,
+
+    /// How many there may be.
+    most: u32,
+
+    /// The next bits of the numbers in them that were not 0 before.
+    bits: Vec<u32>,
+}
+
+impl Run {
+    /// Writes it, and starts another one (figures G.4 and G.8).
+    fn finish(&mut self, codes: &Table, to: &mut Bits) {
+        if self.count > 0 {
+            let size = self.count.ilog2();
+            let (code, length) = codes.code(to_byte(size << 4));
+            to.put(code, length);
+            to.put(self.count - (1 << size), size);
+            to.put_all(&mut self.bits);
+        }
+        self.count = 0;
+    }
+}
+
 /// What a file has of a plane.
 #[derive(Clone, Debug)]
 pub(crate) struct Plane {
@@ -199,6 +365,12 @@ pub(crate) struct Image {
 
     /// Which planes are in each scan.
     pub(crate) scans: Vec<Vec<usize>>,
+
+    /// The scans instead of those, if it gets finer from one to the next.
+    pub(crate) passes: Vec<Pass>,
+
+    /// How many blocks in a row may have a single code that says that they have no more numbers.
+    pub(crate) longest: u32,
 
     /// How many units come between two restart markers, or 0.
     pub(crate) interval: usize,
@@ -259,7 +431,8 @@ impl Image {
         }
         let all: Vec<u8> = (1..=10)
             .flat_map(|size| (0..16).map(move |zeros| zeros << 4 | size))
-            .chain([0, 0xF0])
+            // The rest of a block or of several is 0, and 16 zeros.
+            .chain((0..16).map(|size| size << 4))
             .collect();
         let codes = [(0..=11).collect(), all]
             .map(|values: Vec<u8>| [0; 2].map(|_| Table::random(values.clone(), random)));
@@ -271,6 +444,8 @@ impl Image {
             codes,
             has_codes: true,
             scans: vec![(0..blocks.len()).collect()],
+            passes: Vec::new(),
+            longest: 1,
             interval: 0,
             added: Vec::new(),
         }
@@ -363,7 +538,8 @@ impl Image {
             }
             file.extend(segment(0xDB, &data));
         }
-        file.extend(segment(0xC1, &self.header()));
+        let kind = if self.passes.is_empty() { 0xC1 } else { 0xC2 };
+        file.extend(segment(kind, &self.header()));
         if self.has_codes {
             // All tables can be in one segment.
             let mut data = Vec::new();
@@ -381,22 +557,123 @@ impl Image {
             file.extend(segment(0xDD, &interval.to_be_bytes()));
         }
         for scan in &self.scans {
-            let mut data = vec![to_byte(scan.len())];
-            for &plane in scan {
-                let plane = &self.planes[plane];
-                data.extend([plane.name, to_byte(plane.table % 2 * 0x11)]);
+            if self.passes.is_empty() {
+                file.extend(self.scan(scan, [0, 63, 0], &self.data(scan)));
             }
-            data.extend([0, 63, 0]);
-            file.extend(segment(0xDA, &data));
-            for (number, part) in self.data(scan).iter().enumerate() {
-                if number > 0 {
-                    file.extend([0xFF, 0xD0 + to_byte((number - 1) % 8)]);
-                }
-                file.extend(part);
-            }
+        }
+        for pass in &self.passes {
+            file.extend(self.pass(pass));
         }
         file.extend([0xFF, 0xD9]);
         file
+    }
+
+    /// One of the scans that make an image finer.
+    pub(crate) fn pass(&self, pass: &Pass) -> Vec<u8> {
+        let (start, last) = pass.band;
+        let band = [to_byte(start), to_byte(last), pass.high << 4 | pass.low];
+        self.scan(&pass.planes, band, &self.data_of(pass))
+    }
+
+    /// A scan with this end of its header.
+    fn scan(&self, scan: &[usize], band: [u8; 3], parts: &[Vec<u8>]) -> Vec<u8> {
+        let mut data = vec![to_byte(scan.len())];
+        for &plane in scan {
+            let plane = &self.planes[plane];
+            data.extend([plane.name, to_byte(plane.table % 2 * 0x11)]);
+        }
+        data.extend(band);
+        let mut scan = segment(0xDA, &data);
+        for (number, part) in parts.iter().enumerate() {
+            if number > 0 {
+                scan.extend([0xFF, 0xD0 + to_byte((number - 1) % 8)]);
+            }
+            scan.extend(part);
+        }
+        scan
+    }
+
+    /// The parts of the data of a scan of an image that gets finer.
+    fn data_of(&self, pass: &Pass) -> Vec<Vec<u8>> {
+        let mut parts = Vec::new();
+        let mut bits = Bits::default();
+        let units = self.units(&pass.planes);
+        let interval = if self.interval == 0 {
+            units.len()
+        } else {
+            self.interval
+        };
+        let (start, end) = pass.band;
+        for part in units.chunks(interval) {
+            let mut last = [0; 3];
+            let mut run = Run {
+                count: 0,
+                most: self.longest,
+                bits: Vec::new(),
+            };
+            let mut others = None;
+            for &(index, block) in part.iter().flatten() {
+                let plane = &self.planes[index];
+                let numbers = &plane.numbers[block];
+                let codes = [0, 1].map(|kind: usize| &self.codes[kind][plane.table % 2]);
+                if start == 0 {
+                    // Only here, negative ones are not cut off towards 0.
+                    let number = numbers[0] >> pass.low;
+                    if pass.high > 0 {
+                        bits.put(number.cast_unsigned() & 1, 1);
+                        continue;
+                    }
+                    let (size, change) = Bits::number(number - last[index]);
+                    last[index] = number;
+                    let (code, length) = codes[0].code(size);
+                    bits.put(code, length);
+                    bits.put(change, size.into());
+                    continue;
+                }
+                others = Some(codes[1]);
+                let numbers: Vec<_> = ORDER[start..=end]
+                    .iter()
+                    .map(|&place| numbers[place] / (1 << pass.low))
+                    .collect();
+                if pass.high == 0 {
+                    bits.first(codes[1], &numbers, &mut run);
+                } else {
+                    bits.finer(codes[1], &numbers, &mut run);
+                }
+            }
+            if let Some(codes) = others {
+                run.finish(codes, &mut bits);
+            }
+            bits.finish();
+            parts.push(std::mem::take(&mut bits.bytes));
+        }
+        parts
+    }
+
+    /// The same as far as it is known after these scans.
+    pub(crate) fn after(&self, passes: &[Pass]) -> Self {
+        // All of the bits that a number can have.
+        const NEVER: u8 = 31;
+        let mut known = self.clone();
+        for (index, plane) in known.planes.iter_mut().enumerate() {
+            let mut missing = [NEVER; 64];
+            for pass in passes.iter().filter(|pass| pass.planes.contains(&index)) {
+                missing[pass.band.0..=pass.band.1].fill(pass.low);
+            }
+            for block in &mut plane.numbers {
+                block[0] = if missing[0] == NEVER {
+                    0
+                } else {
+                    block[0] >> missing[0] << missing[0]
+                };
+                for (place, missing) in ORDER.into_iter().zip(missing).skip(1) {
+                    let one = 1_i64 << missing;
+                    let number = i64::from(block[place]) / one * one;
+                    block[place] = i32::try_from(number).unwrap();
+                }
+            }
+        }
+        known
     }
 
     /// The parts of the data of a scan that go between markers.

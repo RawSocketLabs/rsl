@@ -3,6 +3,7 @@
 mod bits;
 mod codes;
 mod error;
+mod finer;
 mod header;
 mod scan;
 mod segments;
@@ -11,9 +12,10 @@ mod usual;
 use media_picture::{Frame, Picture};
 
 use codes::Codes;
+use finer::Numbers;
 use header::{Colors, Header};
 use scan::{Scan, Tables};
-use segments::Segment;
+use segments::{END, Segment, find_marker};
 
 pub use error::{Error, Feature};
 
@@ -49,7 +51,8 @@ pub struct Decoded {
 }
 
 impl Decoder {
-    /// A decoder for pictures that take up to `most` bytes. It needs little memory besides those.
+    /// A decoder for pictures that take up to `most` bytes. It needs little memory besides those, or twice as much again
+    /// for images that get finer from scan to scan.
     #[must_use]
     pub const fn new(most: u64) -> Self {
         Self { most }
@@ -68,6 +71,9 @@ impl Decoder {
         let mut rest = Segment::start(file)?;
         let mut image = Image::new(self.most);
         let outcome = image.read(&mut rest);
+        if let Some((numbers, frame)) = image.numbers.as_ref().zip(image.frame.as_mut()) {
+            numbers.draw(frame);
+        }
         let is_damaged = outcome.is_err() || image.is_damaged;
         let missing = outcome.err().unwrap_or(match image.header {
             Some(_) => Error::Damaged,
@@ -105,6 +111,9 @@ struct Image {
     /// Its samples, once there are any.
     frame: Option<Frame<u8>>,
 
+    /// Its numbers so far, if it gets finer from scan to scan.
+    numbers: Option<Numbers>,
+
     /// Whether any block was decoded.
     has_blocks: bool,
 
@@ -122,6 +131,7 @@ impl Image {
             colors: Colors::default(),
             header: None,
             frame: None,
+            numbers: None,
             has_blocks: false,
             is_damaged: false,
         }
@@ -159,8 +169,9 @@ impl Image {
                 _ => return Err(Error::Value("marker")),
             }
         }
-        // Some planes never came.
-        self.is_damaged = true;
+        // Not all of it came. An image that gets finer may end before the last scan, but it has to say so.
+        let is_end = find_marker(rest).is_some_and(|(kind, ..)| kind == END);
+        self.is_damaged |= !(is_end && self.header.as_ref().is_some_and(Header::has_planes));
         Ok(())
     }
 
@@ -214,7 +225,10 @@ impl Image {
         let header = self.header.as_mut().ok_or(Error::Missing("image header"))?;
         let parts = header.scan(data)?;
         for part in &parts.planes {
-            for (kind, &number) in part.codes.iter().enumerate() {
+            for (kind, number) in part.codes.iter().enumerate() {
+                let Some(number) = *number else {
+                    continue;
+                };
                 let table = &mut self.codes[kind][number];
                 if table.is_none() {
                     *table = Some(usual::codes(kind == 0, number)?);
@@ -230,13 +244,22 @@ impl Image {
             for plane in 0..format.layout.planes() {
                 frame.stored_mut(plane).into_samples().fill(GRAY);
             }
+            if header.is_progressive {
+                self.numbers = Some(Numbers::new(&mut frame)?);
+            }
             self.frame.insert(frame)
         };
         let tables = Tables {
             steps: &self.steps,
             codes: &self.codes,
         };
-        let outcome = Scan::new(&parts, tables)?.decode(self.interval, rest, frame);
+        let scan = Scan::new(&parts, tables)?;
+        let outcome = if let Some(numbers) = &mut self.numbers {
+            numbers.keep_steps(&scan);
+            scan.decode(self.interval, rest, numbers)
+        } else {
+            scan.decode(self.interval, rest, frame)
+        };
         self.has_blocks |= outcome.has_blocks;
         self.is_damaged |= outcome.is_damaged;
         Ok(())

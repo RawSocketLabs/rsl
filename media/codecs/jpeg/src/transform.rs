@@ -43,12 +43,14 @@ pub(crate) fn inverse(waves: &[i16; 64]) -> [[u8; 8]; 8] {
         })
     });
     let across = columns(&turned(&down), FRACTION + BETWEEN_BACK);
-    turned(&across).map(|row| {
-        row.map(|sample| {
-            let [.., sample] = (sample + 128).clamp(0, 255).to_be_bytes();
-            sample
-        })
-    })
+    // With `map` instead of loops, the compiler makes a function of it that it calls for every row.
+    let mut samples = [[0; 8]; 8];
+    for (to, row) in samples.iter_mut().zip(&turned(&across)) {
+        for (to, sample) in to.iter_mut().zip(row) {
+            [.., *to] = (sample + 128).clamp(0, 255).to_be_bytes();
+        }
+    }
+    samples
 }
 
 /// Every sample that [`inverse`] gives for a block that only has the first wave.

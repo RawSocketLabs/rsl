@@ -19,7 +19,7 @@ pub(super) struct Segment<'a> {
 const START: u8 = 0xD8;
 
 /// Ends it.
-const END: u8 = 0xD9;
+pub(super) const END: u8 = 0xD9;
 
 /// Comes after a part of the data that can be decoded on its own. There are eight of them, which take turns.
 pub(super) const RESTART: u8 = 0xD0;

@@ -39,9 +39,6 @@ pub enum Error {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 #[non_exhaustive]
 pub enum Feature {
-    /// Images that get finer from scan to scan, as many on the web do.
-    Progressive,
-
     /// Images that are stored exactly. Some are in medical and raw camera files.
     Lossless,
 
@@ -83,7 +80,6 @@ impl fmt::Display for Error {
 impl fmt::Display for Feature {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::Progressive => f.write_str("progressive JPEG images"),
             Self::Lossless => f.write_str("lossless JPEG images"),
             Self::Hierarchical => f.write_str("hierarchical JPEG images"),
             Self::Arithmetic => f.write_str("JPEG images with arithmetic coding"),

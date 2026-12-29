@@ -1,6 +1,6 @@
 //! Reads the data of an image bit by bit.
 
-use core::ops::{BitAnd, BitOrAssign, Not, Shl, ShlAssign, Shr};
+use core::ops::{BitAnd, BitOr, BitOrAssign, Not, Shl, ShlAssign, Shr};
 
 use super::codes::Codes;
 use crate::tables::PLACES;
@@ -86,16 +86,27 @@ impl<'a> Bits<'a> {
             is_flat = false;
             place += 1;
         }
-        // Some of it would have come after the end, or its zeros go on into the next block.
-        if self.added > self.count || place > 64 {
+        // Its zeros go on into the next block.
+        if place > 64 {
             return Err(Damaged);
         }
+        self.check()?;
         Ok(!is_flat)
+    }
+
+    /// Whether all that was read so far came before the end.
+    #[inline]
+    pub(super) const fn check(&self) -> Result<(), Damaged> {
+        if self.added > self.count {
+            Err(Damaged)
+        } else {
+            Ok(())
+        }
     }
 
     /// Makes sure that [`ENOUGH`] bits are held.
     #[inline]
-    fn fill(&mut self) {
+    pub(super) fn fill(&mut self) {
         if self.count >= ENOUGH {
             return;
         }
@@ -146,15 +157,38 @@ impl<'a> Bits<'a> {
 
     /// The value of the next code.
     #[inline]
-    fn value(&mut self, codes: &Codes) -> Result<u8, Damaged> {
+    pub(super) fn value(&mut self, codes: &Codes) -> Result<u8, Damaged> {
         let (value, size) = codes.find(self.held).ok_or(Damaged)?;
         self.skip(size);
         Ok(value)
     }
 
+    /// The next bit.
+    #[inline]
+    pub(super) fn bit(&mut self) -> bool {
+        let is_set = self.held.cast_signed() < 0;
+        self.skip(1);
+        is_set
+    }
+
+    /// How many blocks in a row have no more numbers, which has this many bits after the first one (table G.1). There
+    /// are at most 14.
+    #[inline]
+    pub(super) fn run(&mut self, size: u8) -> u32 {
+        // The highest bit is the one that is not written.
+        let [high @ .., _, _, _, _] = self
+            .held
+            .shr(1_u32)
+            .bitor(1_u64.shl(63_u32))
+            .shr(31 - u32::from(size.min(31)))
+            .to_be_bytes();
+        self.skip(size.into());
+        u32::from_be_bytes(high)
+    }
+
     /// The next number, which has this many bits. Where the first one is 0, it is negative (figure F.12).
     #[inline]
-    fn number(&mut self, size: u8) -> Result<i32, Damaged> {
+    pub(super) fn number(&mut self, size: u8) -> Result<i32, Damaged> {
         if size > LARGEST {
             return Err(Damaged);
         }
@@ -173,7 +207,7 @@ impl<'a> Bits<'a> {
 
 /// A number times its step. Only in damaged or made-up data is it too large.
 #[inline]
-fn scaled(number: i32, step: u16) -> i16 {
+pub(super) fn scaled(number: i32, step: u16) -> i16 {
     let number = number.saturating_mul(step.into());
     let [.., high, low] = number.clamp(i16::MIN.into(), i16::MAX.into()).to_be_bytes();
     i16::from_be_bytes([high, low])

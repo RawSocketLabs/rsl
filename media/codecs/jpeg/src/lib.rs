@@ -40,9 +40,14 @@
 //!
 //! # What can be decoded
 //!
-//! Baseline images, as nearly all cameras and Motion JPEG have them, and sequential ones with samples of 8 bits. They
-//! are gray or have three planes, of which those for color may be smaller. [Others](Feature) are refused by name, also
-//! progressive ones for now.
+//! Baseline images, as nearly all cameras and Motion JPEG have them, progressive ones, as many websites do, and other
+//! sequential ones. Their samples have 8 bits. They are gray or have three planes, of which those for color may be
+//! smaller. [Others](Feature) are refused by name.
+//!
+//! A progressive image is coarse at first and gets finer from scan to scan. It may end after any scan once there was one
+//! with the first numbers of each plane. Each scan takes time however small it is, so all together may go through
+//! 2<sup>28</sup> blocks of 8 by 8 samples, or 16 times through all that the image has. That is 256 scans for a gray image
+//! of 8192 by 8192 pixels, while programs write about ten.
 //!
 //! A picture has the planes of the file. [`rendered`](media_picture::Picture::rendered) makes red, green and blue of
 //! them. Nothing is read of what other programs add, such as which side is up or a color profile.
