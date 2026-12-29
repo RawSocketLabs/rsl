@@ -19,6 +19,23 @@ use super::{Result, page_size, part};
 /// Machines whose processor and kernel are known to have watchpoints.
 const CERTAIN: bool = cfg!(any(target_arch = "x86_64", target_arch = "aarch64"));
 
+/// Who uses the variables of this test. On 64-bit `PowerPC`, QEMU 11.1 takes the
+/// bit for the kernel for the one for applications, so a watch of applications
+/// alone would report nothing.
+const USERS: SampleMode = if cfg!(target_arch = "powerpc64") {
+    SampleMode::Both
+} else {
+    SampleMode::User
+};
+
+/// QEMU lets Linux for 32-bit `PowerPC` set a watchpoint, but never triggers it.
+const SILENT: bool = cfg!(target_arch = "powerpc");
+
+/// Before version 8, Linux cannot watch only writes on 32-bit ARM, nor the
+/// kernel. To go on after a use, it needs a kind of breakpoint that QEMU does
+/// not have, so here each attachment reports one use.
+const OLD_ARM: bool = cfg!(target_arch = "arm");
+
 /// Another function to call.
 #[inline(never)]
 extern "C" fn called(value: u64) -> u64 {
@@ -91,14 +108,12 @@ fn attach(app: &Object, watch: Sampling, what: &str) -> Result<Option<Link>> {
     }
 }
 
-/// Compare the reports with the uses that this test made. QEMU lets Linux for
-/// `PowerPC` set a watchpoint, but never triggers it, not even for a plain perf
-/// counter.
+/// Compare the reports with the uses that this test made.
 fn compare(uses: &mut Events<u64>, address: u64, count: usize) -> Result<()> {
     let seen = drain(uses)?;
     if seen == vec![address; count] {
         Ok(())
-    } else if seen.is_empty() && !CERTAIN {
+    } else if seen.is_empty() && SILENT {
         writeln!(
             io::stdout(),
             "not tested on this machine: watching {address:#x}, as nothing was reported"
@@ -120,7 +135,7 @@ fn memory(app: &Object, uses: &mut Events<u64>) -> Result<()> {
     ] {
         let Some(link) = attach(
             app,
-            Sampling::watch(access, address, size_of::<usize>() as u64),
+            Sampling::watch(access, address, size_of::<usize>() as u64).mode(USERS),
             what,
         )?
         else {
@@ -136,6 +151,7 @@ fn memory(app: &Object, uses: &mut Events<u64>) -> Result<()> {
             }
         }
         drop(link);
+        let expected = if OLD_ARM { 1 } else { expected };
 
         // Nobody watches this one.
         // SAFETY: As above.
@@ -158,7 +174,7 @@ fn code(app: &Object, uses: &mut Events<u64>) -> Result<()> {
     }
     drop(link);
     function(5);
-    compare(uses, address, 4)
+    compare(uses, address, if OLD_ARM { 1 } else { 4 })
 }
 
 /// The kernel's clock ticks on any CPU, so watch it on all of them.
@@ -183,7 +199,7 @@ fn clock(app: &Object, uses: &mut Events<u64>) -> Result<()> {
     thread::sleep(Duration::from_millis(200));
     drop(links);
     let seen = drain(uses)?;
-    if seen.is_empty() && !CERTAIN {
+    if seen.is_empty() && SILENT {
         writeln!(
             io::stdout(),
             "not tested on this machine: watching the kernel, as nothing was reported"

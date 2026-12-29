@@ -439,6 +439,10 @@ def boot(kernel, ramdisk, accel, timeout, reporter, machine="x86_64", devices=()
         cpu = "5KEf"
     if machine == "powerpc":
         cpu = "7447a"
+    if machine == "arm":
+        # Linux does not know the debug registers of `max`, and so would have
+        # no watchpoints.
+        cpu = "cortex-a15"
     cmdline = f"console={console} quiet panic=-1 rdinit=/init RSL_EBPF_GUEST=1"
     cmdline = " ".join([cmdline, *parameters])
     if machine in ("powerpc64le", "arm", "mips64el", "powerpc"):

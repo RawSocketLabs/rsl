@@ -124,7 +124,13 @@ let link = Hook::PerfEvent(Sampling::watch(Access::Write, address, 8)).install(a
 This watches the calling thread. Choose another thread or a CPU with
 `.within(…)`. With a CPU, this watches the same address in every process that
 runs there. For a variable of the kernel, choose `.mode(SampleMode::Both)` and
-attach once for each CPU. That works on x86-64 and arm64.
+attach once for each CPU. That works on x86-64, arm64 and 64-bit PowerPC.
+
+Other processors can do less. PowerPC watches variables, but not code. On 32-bit
+ARM before version 8, choose `Access::ReadOrWrite` or `Access::Execute` and a
+thread: Linux refuses to watch only writes, a whole CPU, or an address of the
+kernel. If you try this on 64-bit PowerPC in QEMU, choose
+`SampleMode::Both`, as QEMU 11.1 never reports a watch of `SampleMode::User`.
 
 In the handler, `ctx.address()` is the first watched address. It works for page
 faults too: with `Sampling::period(Counter::PageFaults, 1)?`, it is the address

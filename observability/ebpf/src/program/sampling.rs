@@ -92,7 +92,8 @@ pub enum SampleMode {
 /// Which use of an address runs the program of a watchpoint.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Access {
-    /// Something is written there.
+    /// Something is written there. Linux refuses this on 32-bit ARM before
+    /// version 8, where [`Self::ReadOrWrite`] works.
     Write,
 
     /// Something is read or written there.
