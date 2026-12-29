@@ -119,6 +119,7 @@ to [your first observer](first-program.md).
 | The keyring `.bpf`, on Linux 7.4 | `uv run --no-project python observability/ebpf/guest.py --signing --bpf-keyring` |
 | What Linux 7.4 added | `uv run --no-project python observability/ebpf/guest.py --latest` |
 | Each kind of iterator, few permissions, or a packet into another network | `uv run --no-project python observability/ebpf/guest.py --walks` |
+| Watched addresses or page faults | `uv run --no-project python observability/ebpf/guest.py --watches` |
 | Helpers without a safe version, through `producer::raw` | `uv run --no-project python observability/ebpf/guest.py --raw` |
 | Kernel functions without a safe version | `uv run --no-project python observability/ebpf/guest.py --kfuncs` |
 | Kernel functions for memory, cgroups, sockets and keys | `uv run --no-project python observability/ebpf/guest.py --resources` |

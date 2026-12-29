@@ -104,6 +104,41 @@ The test requires both event sources and never switches to a clock.
 Use `--profile` separately to check whether the software path works.
 See [recorded guest results](../benches/README.md#hardware-events).
 
+## Watch an address
+
+The same kind of program can run each time something writes a variable, reads
+it, or executes an instruction. The processor watches the address, so the
+program that it belongs to does not change:
+
+```rust,no_run
+use rsl_ebpf::loader::Object;
+use rsl_ebpf::program::{Access, Hook, Sampling};
+# fn watch(app: &mut Object, value: &u64) -> Result<(), Box<dyn std::error::Error>> {
+let address = std::ptr::from_ref(value) as u64;
+let link = Hook::PerfEvent(Sampling::watch(Access::Write, address, 8)).install(app, "used")?;
+# drop(link);
+# Ok(())
+# }
+```
+
+This watches the calling thread. Choose another thread or a CPU with
+`.within(…)`. With a CPU, this watches the same address in every process that
+runs there. For a variable of the kernel, choose `.mode(SampleMode::Both)` and
+attach once for each CPU. That works on x86-64 and arm64.
+
+In the handler, `ctx.address()` is the first watched address. It works for page
+faults too: with `Sampling::period(Counter::PageFaults, 1)?`, it is the address
+that was missing in memory. Like `sample_period`, it needs `Image::bind_for`.
+
+Processors have few watchpoints, four on x86-64, and debuggers use the same
+ones. If none is free, or the machine has none, Linux refuses to attach.
+[This test](../examples/guest/watches.rs) watches variables, a function, page
+faults and the clock of the kernel:
+
+```sh
+uv run --no-project python observability/ebpf/guest.py --watches
+```
+
 ## Look at the branches before a sample
 
 Many processors keep the last 8 to 64 branches that they took. These records

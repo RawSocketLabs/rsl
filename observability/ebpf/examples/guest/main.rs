@@ -64,6 +64,7 @@ mod trials;
 mod userspace;
 mod verity;
 mod walks;
+mod watches;
 
 use std::error::Error;
 use std::ffi::CStr;
@@ -359,6 +360,7 @@ fn tests() -> Result<bool> {
         ("/drivers.o", drivers::run),
         ("/latest.o", latest::run),
         ("/walks.o", walks::run),
+        ("/watches.o", watches::run),
         #[cfg(target_has_atomic = "64")]
         ("/clang.o", clang::run),
         #[cfg(not(target_has_atomic = "64"))]

@@ -431,6 +431,35 @@ impl<Kind> Context<'_, Kind> {
     }
 }
 
+/// Read a word of 64 bits after the registers of a perf event's context. The
+/// registers take 9 to 45 such words, and on Octeon processors, with `mpl`,
+/// some more. `None` on a machine whose registers are unknown.
+macro_rules! after_registers {
+    ($context:expr, $place:literal) => {
+        if on_x86_64!() {
+            Some(word::<{ 21 + $place }>($context))
+        } else if on_aarch64!() {
+            Some(word::<{ 34 + $place }>($context))
+        } else if on_s390x!() {
+            Some(word::<{ 19 + $place }>($context))
+        } else if on_riscv64!() {
+            Some(word::<{ 32 + $place }>($context))
+        } else if on_powerpc64!() {
+            Some(word::<{ 44 + $place }>($context))
+        } else if on_loongarch64!() {
+            Some(word::<{ 45 + $place }>($context))
+        } else if on_mips64!() && !kernel_has!(pt_regs.mpl) {
+            Some(word::<{ 38 + $place }>($context))
+        } else if on_arm!() {
+            Some(word::<{ 9 + $place }>($context))
+        } else if on_powerpc!() {
+            Some(word::<{ 22 + $place }>($context))
+        } else {
+            None
+        }
+    };
+}
+
 /// What a performance counter shows.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct Reading {
@@ -456,31 +485,20 @@ impl Context<'_, PerfEvent> {
     #[inline(always)]
     #[must_use]
     pub fn sample_period(&self) -> Option<u64> {
-        // SAFETY: The period follows the registers. Those take 9 to 45 words of 64
-        // bits, and on Octeon processors, with `mpl`, some more.
-        unsafe {
-            if on_x86_64!() {
-                Some(word::<21>(self.as_ptr()))
-            } else if on_aarch64!() {
-                Some(word::<34>(self.as_ptr()))
-            } else if on_s390x!() {
-                Some(word::<19>(self.as_ptr()))
-            } else if on_riscv64!() {
-                Some(word::<32>(self.as_ptr()))
-            } else if on_powerpc64!() {
-                Some(word::<44>(self.as_ptr()))
-            } else if on_loongarch64!() {
-                Some(word::<45>(self.as_ptr()))
-            } else if on_mips64!() && !kernel_has!(pt_regs.mpl) {
-                Some(word::<38>(self.as_ptr()))
-            } else if on_arm!() {
-                Some(word::<9>(self.as_ptr()))
-            } else if on_powerpc!() {
-                Some(word::<22>(self.as_ptr()))
-            } else {
-                None
-            }
-        }
+        // SAFETY: The period follows the registers.
+        unsafe { after_registers!(self.as_ptr(), 0) }
+    }
+
+    /// Address that the sample is about. For a watchpoint this is the first one
+    /// that it watches, whichever byte was used. For a page fault it is the one
+    /// that was missing in memory. Zero for the other named counters.
+    ///
+    /// This has the same limits as [`sample_period`](Self::sample_period).
+    #[inline(always)]
+    #[must_use]
+    pub fn address(&self) -> Option<u64> {
+        // SAFETY: The address follows the period.
+        unsafe { after_registers!(self.as_ptr(), 1) }
     }
 
     /// Copy the branches that the processor recorded before this sample, the

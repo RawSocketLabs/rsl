@@ -781,6 +781,11 @@ impl Event<'_> {
                     event.put64(24, 1 << 11); // PERF_SAMPLE_BRANCH_STACK
                     event.put64(72, filter);
                 }
+                if let Some(watched) = sampling.watched() {
+                    event.put(52, watched.access);
+                    event.put64(56, watched.address);
+                    event.put64(64, watched.bytes);
+                }
                 let (thread, cpu) = sampling.scope().perf();
                 return (event, thread, cpu);
             }
@@ -950,6 +955,17 @@ mod tests {
         assert_eq!(event.wide(40), flags);
         assert_eq!(event.word(48), 0);
         assert_eq!(event.wide(72), 0);
+    }
+
+    #[test]
+    fn a_watchpoint_names_its_memory_and_reports_each_use() {
+        use crate::program::{Access, Sampling};
+        let watch = Sampling::watch(Access::ReadOrWrite, 0x1234_5678_9000, 8);
+        let (event, pid, cpu) = Event::Sample(watch).encode();
+        assert_eq!((pid, cpu), (0, -1));
+        assert_eq!((event.word(0), event.wide(8), event.wide(16)), (5, 0, 1));
+        assert_eq!((event.word(48), event.word(52)), (0, 3));
+        assert_eq!((event.wide(56), event.wide(64)), (0x1234_5678_9000, 8));
     }
 
     #[test]

@@ -61,7 +61,7 @@ TESTS = (
     "functions", "groups", "network", "helpers", "maps", "kernel", "structures", "replace", "timers",
     "objects", "dynptrs", "arenas", "inspect", "token", "jumps", "recent", "netlink", "trials", "signing",
     "offload", "raw", "kfuncs", "resources", "schedulers", "attached", "extensions", "modules", "drivers",
-    "latest", "walks",
+    "latest", "walks", "watches",
 )
 
 
@@ -597,6 +597,8 @@ def main():
                        help="use what Linux 7.4 added, on a kernel that has it")
     modes.add_argument("--walks", dest="demo", action="store_const", const="walks",
                        help="list every kind of kernel object, also with few permissions, and cross into another network")
+    modes.add_argument("--watches", dest="demo", action="store_const", const="watches",
+                       help="run a program when an address is read, written, executed or missing in memory")
     parser.add_argument("--object", type=Path, help="pass this ELF as the test's sole argument /test.o")
     parser.add_argument("--kernel", type=Path, action="append", help="repeat to test more kernels")
     parser.add_argument("--modules", type=Path, metavar="DIR",

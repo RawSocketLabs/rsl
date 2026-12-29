@@ -89,6 +89,43 @@ pub enum SampleMode {
     Both,
 }
 
+/// Which use of an address runs the program of a watchpoint.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Access {
+    /// Something is written there.
+    Write,
+
+    /// Something is read or written there.
+    ReadOrWrite,
+
+    /// The instruction there runs.
+    Execute,
+}
+
+impl Access {
+    /// The number that Linux uses, `HW_BREAKPOINT_*`.
+    const fn code(self) -> u32 {
+        match self {
+            Self::Write => 2,
+            Self::ReadOrWrite => 3,
+            Self::Execute => 4,
+        }
+    }
+}
+
+/// Memory that the processor watches.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) struct Watched {
+    /// Which use counts, as `bp_type` of `perf_event_attr`.
+    pub(crate) access: u32,
+
+    /// First address.
+    pub(crate) address: u64,
+
+    /// Number of bytes.
+    pub(crate) bytes: u64,
+}
+
 /// Which branches the processor records for each sample. Not every processor
 /// can choose, and Linux then refuses to attach.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -191,6 +228,9 @@ pub struct Sampling {
 
     /// Branches to record with each sample.
     branches: Option<Branches>,
+
+    /// Memory to watch in place of a counter.
+    watched: Option<Watched>,
 }
 
 impl Sampling {
@@ -210,6 +250,7 @@ impl Sampling {
             mode: SampleMode::User,
             scope: SampleScope::ThisThread,
             branches: None,
+            watched: None,
         })
     }
 
@@ -229,7 +270,45 @@ impl Sampling {
             mode: SampleMode::User,
             scope: SampleScope::ThisThread,
             branches: None,
+            watched: None,
         })
+    }
+
+    /// Run the program each time something uses the given memory. Processors
+    /// call this a hardware breakpoint or a watchpoint. They do it without
+    /// changes to the program they watch, and have few of them: four on
+    /// x86-64.
+    ///
+    /// Without another [scope](Self::within), this watches the calling thread.
+    /// With a CPU, it watches the same address in every process that runs
+    /// there. Without another [mode](Self::mode), only what applications do
+    /// counts. ARM processors never report that the kernel used an
+    /// application's memory.
+    ///
+    /// An address in the kernel needs [`SampleMode::Kernel`] or
+    /// [`SampleMode::Both`], and the permission `CAP_SYS_ADMIN`. On arm64 it
+    /// also needs [`SampleScope::Cpu`], once for each CPU. 32-bit ARM can watch
+    /// neither the kernel nor a whole CPU.
+    ///
+    /// Give 1, 2, 4 or 8 bytes, and an address that is a multiple of that. For
+    /// [`Access::Execute`], give the size of an address in the kernel.
+    /// `PowerPC` cannot watch code. Linux refuses to attach if it knows that the
+    /// processor cannot watch this.
+    #[must_use]
+    pub fn watch(access: Access, address: u64, bytes: u64) -> Self {
+        let kind = 5; // PERF_TYPE_BREAKPOINT
+        Self {
+            source: Counter::Other { kind, config: 0 },
+            rate: Rate::Period(1),
+            mode: SampleMode::User,
+            scope: SampleScope::ThisThread,
+            branches: None,
+            watched: Some(Watched {
+                access: access.code(),
+                address,
+                bytes,
+            }),
+        }
     }
 
     /// Select the execution domain explicitly. Some PMUs and permissions
@@ -265,6 +344,11 @@ impl Sampling {
     /// `branch_sample_type` of `perf_event_attr`, if there is one.
     pub(crate) fn branch_filter(self) -> Option<u64> {
         self.branches.map(|branches| branches.0)
+    }
+
+    /// Memory to watch, if this is not a counter.
+    pub(crate) fn watched(self) -> Option<Watched> {
+        self.watched
     }
 
     pub(crate) fn scope(self) -> SampleScope {
