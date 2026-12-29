@@ -6,7 +6,7 @@ mod file;
 use std::f64::consts::{FRAC_1_SQRT_2, PI};
 use std::io::Cursor;
 
-use media_jpeg::{Chroma, Encoder, Error};
+use media_jpeg::{Chroma, EncodeError, Encoder};
 use media_picture::{Color, Edges, Format, Frame, Layout, Picture, Range, Sample};
 use proptest::prelude::*;
 use zune_jpeg::JpegDecoder;
@@ -396,9 +396,9 @@ fn what_would_look_wrong_is_refused() {
     }
 
     let video = Format::new(4, 4, Layout::Yuv420, 8);
-    assert_eq!(refusal(video), Some(Error::Layout(Layout::Yuv420)));
+    assert_eq!(refusal(video), Some(EncodeError::Layout(Layout::Yuv420)));
     let deep = Format::new(4, 4, Layout::Rgb, 10);
-    assert_eq!(refusal(deep), Some(Error::Bits(10)));
+    assert_eq!(refusal(deep), Some(EncodeError::Bits(10)));
     for color in [
         part(9, 13, Range::Full),
         part(5, 13, Range::Full),
@@ -409,11 +409,11 @@ fn what_would_look_wrong_is_refused() {
         part(1, 13, Range::Limited),
         part(Color::UNSPECIFIED, Color::UNSPECIFIED, Range::Limited),
     ] {
-        assert_eq!(refusal(with(color)), Some(Error::Color(color)));
+        assert_eq!(refusal(with(color)), Some(EncodeError::Color(color)));
     }
     for (width, height) in [(65_536, 1), (1, 65_536)] {
         let long = Format::new(width, height, Layout::Gray, 8);
-        assert_eq!(refusal(long), Some(Error::TooLarge(65_536)));
+        assert_eq!(refusal(long), Some(EncodeError::TooLarge(65_536)));
     }
     for (width, height) in [(65_535, 1), (1, 65_535)] {
         let longest = Format::new(width, height, Layout::Gray, 8);
@@ -421,6 +421,9 @@ fn what_would_look_wrong_is_refused() {
     }
 
     for quality in [0, 101] {
-        assert_eq!(Encoder::new(quality).err(), Some(Error::Quality(quality)));
+        assert_eq!(
+            Encoder::new(quality).err(),
+            Some(EncodeError::Quality(quality))
+        );
     }
 }

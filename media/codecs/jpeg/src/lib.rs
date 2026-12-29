@@ -42,13 +42,8 @@
 
 extern crate alloc;
 
-mod codes;
 mod encoder;
-mod error;
-mod planes;
 mod tables;
-mod tokens;
 mod transform;
 
-pub use encoder::{Chroma, Encoder};
-pub use error::Error;
+pub use encoder::{Chroma, EncodeError, Encoder};

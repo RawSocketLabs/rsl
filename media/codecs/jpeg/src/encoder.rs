@@ -1,15 +1,21 @@
 //! Makes JPEG files.
 
+mod codes;
+mod error;
+mod planes;
+mod tokens;
+
 use alloc::vec::Vec;
 use core::ops::{BitOr, Shl};
 
 use media_picture::{Color, Format, Frame, Layout, Picture, Range, Sample};
 
-use crate::Error;
-use crate::planes::Strip;
 use crate::tables::Steps;
-use crate::tokens::Tokens;
 use crate::transform::forward;
+use planes::Strip;
+use tokens::Tokens;
+
+pub use error::EncodeError;
 
 /// Makes JPEG files.
 #[derive(Clone, Copy, Debug)]
@@ -42,9 +48,9 @@ impl Encoder {
     /// # Errors
     ///
     /// If there is no such quality.
-    pub const fn new(quality: u8) -> Result<Self, Error> {
+    pub const fn new(quality: u8) -> Result<Self, EncodeError> {
         if quality < 1 || quality > 100 {
-            return Err(Error::Quality(quality));
+            return Err(EncodeError::Quality(quality));
         }
         Ok(Self {
             quality,
@@ -70,7 +76,7 @@ impl Encoder {
     /// # Errors
     ///
     /// If a JPEG image can't have the picture's layout, number of bits, colors or size.
-    pub fn encode(&self, picture: &Picture) -> Result<Vec<u8>, Error> {
+    pub fn encode(&self, picture: &Picture) -> Result<Vec<u8>, EncodeError> {
         let header = Header::new(picture.format(), self.chroma)?;
         let steps = Steps::new(self.quality);
         let tokens = match picture {
@@ -141,24 +147,24 @@ struct Header {
 
 impl Header {
     /// That of an image with this format.
-    fn new(format: &Format, chroma: Chroma) -> Result<Self, Error> {
+    fn new(format: &Format, chroma: Chroma) -> Result<Self, EncodeError> {
         let (planes, step) = match (format.layout, chroma) {
             (Layout::Gray, _) => (1, 1),
             (Layout::Rgb, Chroma::Half) => (3, 2),
             (Layout::Rgb, Chroma::Full) => (3, 1),
-            (other, _) => return Err(Error::Layout(other)),
+            (other, _) => return Err(EncodeError::Layout(other)),
         };
         if format.luma_bits != 8 {
-            return Err(Error::Bits(format.luma_bits));
+            return Err(EncodeError::Bits(format.luma_bits));
         }
         let color = format.color;
         let is_srgb = matches!(color.primaries, 1 | Color::UNSPECIFIED)
             && matches!(color.transfer, 13 | Color::UNSPECIFIED)
             && color.range != Range::Limited;
         if !is_srgb {
-            return Err(Error::Color(color));
+            return Err(EncodeError::Color(color));
         }
-        let side = |size| u16::try_from(size).map_err(|_| Error::TooLarge(size));
+        let side = |size| u16::try_from(size).map_err(|_| EncodeError::TooLarge(size));
         Ok(Self {
             width: side(format.width)?,
             height: side(format.height)?,

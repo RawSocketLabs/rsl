@@ -4,7 +4,7 @@ use alloc::vec::Vec;
 use core::array;
 use core::ops::{BitAnd, BitOr, Shl, Shr};
 
-use crate::codes::{Codes, Counts};
+use super::codes::{Codes, Counts};
 
 /// Everything that is written of an image, in order. The codes for it depend on how often each thing is there, so all of
 /// it has to be known before the first can be written.

@@ -392,7 +392,7 @@ pub enum Refusal {
 
     /// They can't be stored as JPEG.
     #[error(transparent)]
-    Jpeg(#[from] media_jpeg::Error),
+    Jpeg(#[from] media_jpeg::EncodeError),
 
     /// `WebM` only takes a few codecs, and this is none of them.
     #[error("WebM has no {0}")]
