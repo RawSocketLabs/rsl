@@ -147,8 +147,8 @@ let session = SESSIONS.slot(&id)?.parts();
 session.packets.add(1);
 session.idle.prepare(&SESSIONS, |sessions, id, _session| {
     let _ = sessions.delete(&id);
-})?;
-session.idle.start(5_000_000_000)?;          // again on every packet
+}).ok()?;
+session.idle.start(5_000_000_000).ok()?;     // again on every packet
 ```
 
 | Member | Its closure runs | Needs Linux |
@@ -221,7 +221,7 @@ struct Backlog { waiting: u32, lock: SpinLock, jobs: List<Job> }
 
 let backlog = BACKLOG.slot(0)?.parts();
 let job = Owned::new(&Job { cost: 5, ..Job::default() })?;
-backlog.lock.with(|| backlog.jobs.push_back(job))?;
+backlog.lock.with(|| backlog.jobs.push_back(job)).ok()?;
 
 let next = backlog.lock.with(|| backlog.jobs.pop_front())?;
 let cost = next.parts().cost.get();          // `next` is freed at the end
