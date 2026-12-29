@@ -635,11 +635,10 @@ class Frame:
         f, seq = self.r.f, self.seq
         self.FrameWidth, self.FrameHeight = seq.width, seq.height
         if self.size_override:
+            # SVT-AV1 names a height above the largest one when it uses superres, so that has to be read, too.
             half = lambda size: range((size - 1) // 2, size)
             self.FrameWidth = f(seq.width_bits, "frame_width_minus_1", half(seq.width)) + 1
             self.FrameHeight = f(seq.height_bits, "frame_height_minus_1", half(seq.height)) + 1
-            if self.FrameWidth > seq.width or self.FrameHeight > seq.height:
-                raise Bad("frame size")
         self.superres_params()
 
     def render_size(self):

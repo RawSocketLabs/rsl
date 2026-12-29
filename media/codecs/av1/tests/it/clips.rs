@@ -74,5 +74,5 @@ fn headers_that_use_everything_are_read() {
 
 #[test]
 fn headers_that_break_rules_are_refused_and_the_others_read() {
-    check(BROKEN, 411, 101, 0x299C_0881);
+    check(BROKEN, 416, 98, 0xA384_E09A);
 }

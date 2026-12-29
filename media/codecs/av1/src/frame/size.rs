@@ -39,14 +39,10 @@ impl Size {
     ) -> Result<Self, Error> {
         let (mut width, mut height) = (sequence.width, sequence.height);
         if is_different {
+            // They should be no larger than what the sequence says, but SVT-AV1 rounds the height up to a multiple of 8
+            // when it codes a smaller width.
             width = bits.take(sequence.width_bits.into())? + 1;
             height = bits.take(sequence.height_bits.into())? + 1;
-            if width > sequence.width {
-                return Err(Error::Value("frame_width_minus_1"));
-            }
-            if height > sequence.height {
-                return Err(Error::Value("frame_height_minus_1"));
-            }
         }
         let mut size = Self {
             width,
