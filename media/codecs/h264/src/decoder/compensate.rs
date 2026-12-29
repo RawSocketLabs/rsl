@@ -33,6 +33,17 @@ pub(crate) struct Weighting {
     pub(crate) shift: u32,
 }
 
+/// How the samples of two blocks become one block (section 8.4.2.3).
+#[derive(Clone, Copy)]
+pub(crate) struct Mixing {
+    /// Both are `2^shift` if the samples are to be the mean.
+    pub(crate) factors: [i32; 2],
+
+    pub(crate) offset: i32,
+
+    pub(crate) shift: u32,
+}
+
 /// How many samples before and after a block are needed.
 #[derive(Clone, Copy)]
 pub(crate) struct Margin {
@@ -270,6 +281,44 @@ impl<'a, S: Pixel> Area<'a, S> {
 /// 32 times what is halfway between the third and the fourth of six samples in a row.
 fn halfway<W: Wide>(near: [W; 6]) -> W {
     near[0] + near[5] - W::from(5) * (near[1] + near[4]) + W::from(20) * (near[2] + near[3])
+}
+
+impl Mixing {
+    /// Both count the same.
+    pub(crate) const EVEN: Self = Self {
+        factors: [1; 2],
+        offset: 0,
+        shift: 0,
+    };
+
+    /// Puts the samples of `other` into those of a block, up to `most`.
+    pub(crate) fn apply<S: Pixel>(
+        self,
+        all: &mut Taken<S>,
+        other: &Taken<S>,
+        [width, height]: [usize; 2],
+        most: S,
+    ) {
+        let [factor, other_factor] = self.factors;
+        let is_even = self.factors == [1 << self.shift; 2] && self.offset == 0;
+        let most = most.value();
+        let half = 1 << self.shift;
+        for (row, other) in all[..height].iter_mut().zip(other) {
+            let both = row[..width].iter_mut().zip(&other[..width]);
+            if is_even {
+                for (sample, other) in both {
+                    let sum = sample.wide() + other.wide() + S::Wide::from(1);
+                    *sample = S::of_wide(sum.shr(1));
+                }
+            } else {
+                for (sample, other) in both {
+                    let sum = sample.value() * factor + other.value() * other_factor + half;
+                    let value = sum.shr(self.shift + 1) + self.offset;
+                    *sample = S::of(value.clamp(0, most));
+                }
+            }
+        }
+    }
 }
 
 impl Weighting {

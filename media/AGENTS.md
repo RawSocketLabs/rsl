@@ -70,9 +70,10 @@ FLAC files, WAV files, Opus in Ogg files, and tracks of FLAC, Opus or PCM to WAV
   set as bytes until a slice needs it, as where that ends depends on the sequence, which can come later or change.
   What the standard forbids is an error, but for numbers of the usability information that mean "unknown" in practice.
   Slice groups, SP and SI slices and data partitions are refused by name (`Feature`). Doc comments have the names
-  that the standard uses, in brackets. `Decoder` (`decoder/`) decodes I and P pictures. Its `Reader` takes
+  that the standard uses, in brackets. `Decoder` (`decoder/`) decodes I, P and B pictures. Its `Reader` takes
   each number of a macroblock from a `Source`: codes (CAVLC) or contexts (CABAC, `arithmetic.rs`).
   `macroblock/inter.rs` finds out where its blocks come from (`motion.rs`), and `compensate.rs` gets them from there.
+  In B slices, blocks can also move like those around them, or like those of another picture (`macroblock/direct.rs`).
   It smooths the edges of a picture once all of it is there, as prediction needs the samples as they were before
   (clause 8.3). `Kept` (`kept.rs`) has the pictures that others need or that are not shown yet, and `order.rs` says when
   that is. A `Slice` that can't be decoded still changes what is kept, as its header says, so that later ones

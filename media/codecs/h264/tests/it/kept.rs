@@ -3,7 +3,9 @@
 //! All have four macroblocks in a row. Those of [`Film::plain`] have one value everywhere, and each macroblock of those
 //! of [`Film::copy`] comes from the picture with its number in the list of the slice. So the values say which these are.
 
-use media_h264::{Decoder, Error, Sets, Shown, Unit};
+use std::slice;
+
+use media_h264::{Decoder, Error, Feature, Sets, Shown, Unit};
 use media_picture::Picture;
 
 use crate::put::Put;
@@ -22,6 +24,9 @@ struct Film {
 
     /// Whether pictures can be fields. Then the four macroblocks are in two rows.
     has_fields: bool,
+
+    /// How the two samples of a B slice are mixed (`weighted_bipred_idc`).
+    mix: u32,
 }
 
 /// Four are kept, and each is shown right away.
@@ -30,6 +35,7 @@ const FOUR: Film = Film {
     reordered: None,
     has_gaps: true,
     has_fields: false,
+    mix: 0,
 };
 
 /// The same, but every frame has to be there.
@@ -66,7 +72,8 @@ impl Film {
             None => set.bits("0"),
         };
         let picture = Put::new(0x68).ue([0, 0]).bits("0 0").ue([0, 0, 0]);
-        let picture = picture.bits("0 00").se([0, 0, 0]).bits("1 0 0");
+        let picture = picture.bits("0").u(2, self.mix).se([0, 0, 0]);
+        let picture = picture.bits("1 0 0");
         let mut decoder = Decoder::new(Sets::new(), most);
         for set in [set, picture] {
             push(&mut decoder, &set).unwrap();
@@ -75,7 +82,12 @@ impl Film {
     }
 
     fn header(self, unit: u8, kind: u32, at: At) -> Put {
-        let put = Put::new(unit).ue([0, kind, 0]).u(4, at.0 % 16);
+        self.header_from(0, unit, kind, at)
+    }
+
+    /// The same for a slice that starts at another macroblock.
+    fn header_from(self, first: u32, unit: u8, kind: u32, at: At) -> Put {
+        let put = Put::new(unit).ue([first, kind, 0]).u(4, at.0 % 16);
         let put = if self.has_fields { put.bits("0") } else { put };
         let put = if unit & 31 == 5 { put.ue([0]) } else { put };
         match self.reordered {
@@ -89,6 +101,12 @@ impl Film {
         stored(self.header(0x65, 7, At(0, 0)).bits("0 0"), value)
     }
 
+    /// One macroblock of a first picture.
+    fn one(self, place: u32, value: u32) -> Put {
+        let put = self.header_from(place, 0x65, 7, At(0, 0)).bits("0 0");
+        sample(put.se([0]).ue([1]), value)
+    }
+
     /// A picture that doesn't depend on others, but others may on it. `marks` are for those before it.
     fn plain(self, at: At, marks: &[u32], value: u32) -> Put {
         let put = self.header(0x41, 7, at);
@@ -99,6 +117,51 @@ impl Film {
     fn copy(self, at: At, moves: &[u32], count: u32) -> Put {
         copied(self.header(0x01, 5, at), moves, count, None)
     }
+
+    /// A picture whose macroblocks come from these pictures of these lists (0 or 1), and none depends on it. `counts`
+    /// and `moves` are for each list.
+    fn taken(self, at: At, counts: [u32; 2], moves: [&[u32]; 2], from: [(usize, u32); 4]) -> Put {
+        let put = two(self.header(0x01, 6, at), true, counts, moves);
+        from.into_iter()
+            .fold(put.se([0]).ue([1]), |put, (list, index)| {
+                // Not skipped, all of it from one picture (`B_L0_16x16` or `B_L1_16x16`).
+                let put = put.ue([0, 1 + u32::from(list == 1)]);
+                one_of(put, index, counts[list]).se([0, 0]).ue([0])
+            })
+    }
+
+    /// A picture all of whose macroblocks are skipped, so that they depend on two pictures by way of others.
+    fn direct(self, at: At, is_spatial: bool, counts: [u32; 2]) -> Put {
+        let put = two(self.header(0x01, 6, at), is_spatial, counts, [&[]; 2]);
+        put.se([0]).ue([1, 4])
+    }
+}
+
+/// What comes before the marks and the quantizer of a B slice.
+fn two(put: Put, is_spatial: bool, counts: [u32; 2], moves: [&[u32]; 2]) -> Put {
+    let put = put.u(1, is_spatial.into()).bits("1");
+    let put = put.ue(counts.map(|count| count - 1));
+    moves.into_iter().fold(put, |put, moves| {
+        if moves.is_empty() {
+            put.bits("0")
+        } else {
+            put.bits("1").ue(moves.iter().copied()).ue([3])
+        }
+    })
+}
+
+/// The place of a picture in a list of `count`.
+fn one_of(put: Put, index: u32, count: u32) -> Put {
+    match count {
+        1 => put,
+        2 => put.u(1, 1 - index),
+        _ => put.ue([index]),
+    }
+}
+
+/// A macroblock with one value (`I_PCM`) in an I slice.
+fn sample(put: Put, value: u32) -> Put {
+    (0..256).fold(put.ue([25]).align(), |put, _| put.u(8, value))
 }
 
 /// How the pictures before are marked: that the oldest one goes, or with these numbers.
@@ -112,10 +175,7 @@ fn marked(put: Put, marks: &[u32]) -> Put {
 
 /// The rest of an I slice with one value.
 fn stored(put: Put, value: u32) -> Put {
-    (0..4).fold(put.se([0]).ue([1]), |put, _| {
-        let put = put.ue([25]).align();
-        (0..256).fold(put, |put, _| put.u(8, value))
-    })
+    (0..4).fold(put.se([0]).ue([1]), |put, _| sample(put, value))
 }
 
 /// The rest of a P slice. `moves` changes the order of the list.
@@ -133,12 +193,7 @@ fn copied(put: Put, moves: &[u32], count: u32, marks: Option<&[u32]>) -> Put {
     (0..4).fold(put.se([0]).ue([1]), |put, index| {
         // Not skipped, all of it from one picture.
         let put = put.ue([0, 0]);
-        let index = index.min(count - 1);
-        let put = match count {
-            1 => put,
-            2 => put.u(1, 1 - index),
-            _ => put.ue([index]),
-        };
+        let put = one_of(put, index.min(count - 1), count);
         // From the same place, and without levels.
         put.se([0, 0]).ue([0])
     })
@@ -310,8 +365,12 @@ fn frames_that_are_missing_have_a_place_in_the_list() {
 /// The start of a field at the top, which can't be decoded.
 fn field(unit: u8, number: u32) -> Put {
     let put = Put::new(unit).ue([0, 7, 0]).u(4, number).bits("1 0");
-    let put = if unit & 31 == 5 { put.ue([0]) } else { put };
-    put.bits("0 0").se([0]).ue([1])
+    let put = match unit {
+        0x65 => put.ue([0]).bits("0 0"),
+        0x41 => put.bits("0"),
+        _ => put,
+    };
+    put.se([0]).ue([1])
 }
 
 /// A slice whose header is broken after the number of its parameter set.
@@ -592,4 +651,346 @@ fn pictures_that_are_kept_count_for_the_limit() {
         };
         assert_eq!(next, expected, "{most}");
     }
+}
+
+/// Pictures say when they are shown, and none waits.
+const TIMED: Film = Film {
+    reordered: Some(0),
+    ..FOUR
+};
+
+#[test]
+fn a_refused_slice_ends_the_picture_before_it() {
+    let film = Film {
+        has_fields: true,
+        ..WHOLE
+    };
+    let missing = Err(Error::Unsupported(Feature::Fields));
+
+    // Two whole pictures with the same number, which is fine as another picture is between them.
+    let mut decoder = film.decoder(1 << 20);
+    push(&mut decoder, &film.first(10)).unwrap();
+    assert_eq!(push(&mut decoder, &field(0x41, 1)), missing);
+    push(&mut decoder, &film.first(200)).unwrap();
+    let whole = |value| (vec![value; 2], false);
+    assert_eq!(ready(&mut decoder), [whole(10), whole(200)]);
+
+    // The first macroblock of one, and the second one of the other.
+    let mut decoder = film.decoder(1 << 20);
+    push(&mut decoder, &film.one(0, 10)).unwrap();
+    assert_eq!(push(&mut decoder, &field(0x41, 1)), missing);
+    push(&mut decoder, &film.one(1, 200)).unwrap();
+    decoder.finish();
+    let expected = [(vec![10, 128], true), (vec![128, 200], true)];
+    assert_eq!(ready(&mut decoder), expected);
+}
+
+/// The first two of each list.
+const EACH: [(usize, u32); 4] = [(0, 0), (0, 1), (1, 0), (1, 1)];
+
+#[test]
+fn lists_of_b_slices_start_with_the_pictures_shown_next_to_it() {
+    // Shown at 0, 8, 4 and 12.
+    let pictures = |marks: &[u32], moves, from| {
+        let pictures = [
+            TIMED.first(10),
+            TIMED.plain(At(1, 8), &[], 20),
+            TIMED.plain(At(2, 4), &[], 30),
+            TIMED.plain(At(3, 12), marks, 40),
+            TIMED.taken(At(4, 6), [4, 4], moves, from),
+        ];
+        last(TIMED, &pictures)
+    };
+    let all = |list| [0, 1, 2, 3].map(|index| (list, index));
+    let none: [&[u32]; 2] = [&[]; 2];
+    assert_eq!(pictures(&[], none, all(0)), (vec![30, 10, 20, 40], false));
+    assert_eq!(pictures(&[], none, all(1)), (vec![20, 40, 30, 10], false));
+
+    // The one at 4 is kept for long.
+    let marks = [4, 1, 3, 0, 0];
+    assert_eq!(
+        pictures(&marks, none, all(0)),
+        (vec![10, 20, 40, 30], false)
+    );
+    assert_eq!(
+        pictures(&marks, none, all(1)),
+        (vec![20, 40, 10, 30], false)
+    );
+
+    // Each list can be changed by itself: first the one 4 before, and first the one 2 before.
+    let moves: [&[u32]; 2] = [&[0, 3], &[0, 1]];
+    assert_eq!(pictures(&[], moves, EACH), (vec![10, 30, 30, 20], false));
+}
+
+#[test]
+fn the_second_list_starts_with_another_picture_if_it_is_like_the_first() {
+    // All are shown before the last one.
+    let after = |counts, from| {
+        let pictures = [
+            TIMED.first(10),
+            TIMED.plain(At(1, 2), &[], 20),
+            TIMED.plain(At(2, 4), &[], 30),
+            TIMED.taken(At(3, 6), counts, [&[]; 2], from),
+        ];
+        last(TIMED, &pictures)
+    };
+    assert_eq!(after([3, 3], EACH), (vec![30, 20, 20, 30], false));
+    // What counts is the lists before they are cut to their lengths.
+    let from = [(0, 0), (1, 0), (0, 0), (1, 0)];
+    assert_eq!(after([1, 1], from), (vec![30, 20, 30, 20], false));
+
+    // There is no other one.
+    let pictures = [
+        TIMED.first(10),
+        TIMED.taken(At(1, 2), [1, 1], [&[]; 2], from),
+    ];
+    assert_eq!(last(TIMED, &pictures), (vec![10; 4], false));
+}
+
+#[test]
+fn b_slices_leave_out_missing_frames_that_have_no_time() {
+    let after = |film: Film, from| {
+        let pictures = [
+            film.first(10),
+            film.plain(At(1, 2), &[], 20),
+            // 2 is missing.
+            film.plain(At(3, 8), &[], 40),
+            film.taken(At(4, 6), [2, 2], [&[]; 2], from),
+        ];
+        last(film, &pictures)
+    };
+    assert_eq!(after(TIMED, EACH), (vec![20, 10, 40, 20], false));
+    // If it is lost, nobody knows where it would be.
+    let film = Film {
+        has_gaps: false,
+        ..TIMED
+    };
+    assert_eq!(after(film, EACH), (vec![20, 10, 40, 20], true));
+    // Here the number says when it would have been shown: right before 3, which is the nearest one.
+    assert_eq!(after(FOUR, EACH), (vec![40, 40, 40, 40], true));
+}
+
+/// Nobody knows which pictures there were before the start, but only that they were shown before it.
+#[test]
+fn b_slices_need_what_was_there_before_the_start() {
+    let near = |at, counts| TIMED.taken(at, counts, [&[]; 2], [(0, 0), (1, 0), (0, 0), (1, 0)]);
+    let start = TIMED.plain(At(1, 8), &[], 40);
+    let after = |others: &[Put]| {
+        let pictures = [slice::from_ref(&start), others].concat();
+        last(TIMED, &pictures)
+    };
+    // It is shown before the start, in between two pictures of which one is missing.
+    let is_damaged = |others: &[Put]| after(others).1;
+    assert!(is_damaged(&[near(At(2, 4), [1, 1])]));
+    assert!(is_damaged(&[near(At(2, 4), [2, 2])]));
+    assert!(is_damaged(&[TIMED.direct(At(2, 4), false, [1, 1])]));
+    // The second list would start with one from before the start.
+    assert!(is_damaged(&[near(At(2, 10), [1, 1])]));
+    // It is shown between the start and the one after it.
+    let next = TIMED.plain(At(2, 12), &[], 50);
+    let between = [next, near(At(3, 10), [1, 1])];
+    assert_eq!(after(&between), (vec![40, 50, 40, 50], false));
+
+    // The start is there, but can't be read.
+    let pictures = [broken(0x65), start.clone(), near(At(2, 4), [1, 1])];
+    assert!(last_after(TIMED, &pictures).unwrap().1);
+}
+
+/// What is lost may be the nearest one, even if frames can be left out. That is over once as many others have come as
+/// there can be.
+#[test]
+fn b_slices_after_a_loss_are_damaged() {
+    let film = Film {
+        references: 2,
+        ..TIMED
+    };
+    let one = |at, list| film.taken(at, [1, 1], [&[]; 2], [(list, 0); 4]);
+    let first = film.first(10);
+    let lost = broken(0x41);
+    for (order, now, list) in [(7, 4, 1), (3, 7, 0)] {
+        let next = film.plain(At(2, order), &[], 40);
+        let pictures = [first.clone(), next.clone(), one(At(3, now), list)];
+        assert_eq!(last(film, &pictures), (vec![40; 4], false));
+        let pictures = [first.clone(), lost.clone(), next, one(At(3, now), list)];
+        assert_eq!(last_after(film, &pictures), Ok((vec![40; 4], true)));
+    }
+    // It could have been the start of another part, whose numbers fit.
+    let next = film.plain(At(1, 8), &[], 40);
+    let pictures = [first.clone(), broken(0x65), next, one(At(2, 4), 1)];
+    assert_eq!(last_after(film, &pictures), Ok((vec![40; 4], true)));
+
+    let two = [At(2, 3), At(3, 7)].map(|at| film.plain(at, &[], 40));
+    let pictures = [&[first, lost][..], &two, &[one(At(4, 5), 1)]].concat();
+    assert_eq!(last_after(film, &pictures), Ok((vec![40; 4], false)));
+}
+
+#[test]
+fn b_slices_after_refused_fields_are_damaged() {
+    let film = Film {
+        has_fields: true,
+        references: 2,
+        ..TIMED
+    };
+    // Two fields that belong together.
+    let pair = |units: [u8; 2], number, order| {
+        [(0, "1 0"), (1, "1 1")].map(|(which, structure)| {
+            let put = Put::new(units[which]).ue([0, 7, 0]).u(4, number);
+            let put = put.bits(structure);
+            let is_first = units[which] == 0x65;
+            let put = if is_first { put.ue([0]) } else { put };
+            let put = put.u(4, order).bits(if is_first { "0 0" } else { "0" });
+            put.se([0]).ue([1])
+        })
+    };
+    let one = |at, list: usize| {
+        let put = two(film.header(0x01, 6, at), true, [1, 1], [&[]; 2]);
+        (0..4).fold(put.se([0]).ue([1]), |put, _| {
+            put.ue([0, 1 + u32::from(list == 1)]).se([0, 0]).ue([0])
+        })
+    };
+    let next = |at| film.plain(at, &[], 40);
+    let later = pair([0x41; 2], 1, 6);
+    for (order, now, list) in [(7, 4, 1), (4, 7, 0)] {
+        let pictures = [
+            &[film.first(10)],
+            &later[..],
+            &[next(At(2, order)), one(At(3, now), list)],
+        ];
+        let expected = Ok((vec![40; 2], true));
+        assert_eq!(last_after(film, &pictures.concat()), expected);
+    }
+    let first = pair([0x65, 0x41], 0, 0);
+    let rest = [next(At(1, 8)), one(At(2, 4), 0)];
+    let pictures = [&first[..], &rest].concat();
+    assert_eq!(last_after(film, &pictures), Ok((vec![40; 2], true)));
+    // Both can have been forgotten then.
+    let rest = [next(At(1, 8)), next(At(2, 4)), one(At(3, 6), 0)];
+    let pictures = [&first[..], &rest].concat();
+    assert_eq!(last_after(film, &pictures), Ok((vec![40; 2], false)));
+}
+
+#[test]
+fn a_picture_that_starts_numbers_over_does_so_for_its_time() {
+    let pictures = [
+        TIMED.first(10),
+        TIMED.plain(At(1, 8), &[5], 20),
+        TIMED.plain(At(1, 4), &[], 30),
+        TIMED.taken(At(2, 2), [2, 2], [&[]; 2], EACH),
+    ];
+    assert_eq!(last(TIMED, &pictures), (vec![20, 30, 30, 20], false));
+}
+
+#[test]
+fn samples_can_count_by_their_time() {
+    let film = Film { mix: 2, ..TIMED };
+    let between = |times: [u32; 2], marks: &[u32], now| {
+        let pictures = [
+            film.first(10),
+            film.plain(At(1, times[0]), &[], 40),
+            film.plain(At(2, times[1]), marks, 72),
+            film.direct(At(3, now), true, [1, 1]),
+        ];
+        let (values, is_damaged) = last(film, &pictures);
+        assert!(!is_damaged);
+        values[0]
+    };
+    // Between both, and after both: 72 + (72 - 40) / 2.
+    assert_eq!(between([2, 10], &[], 4), 48);
+    assert_eq!(between([2, 10], &[], 6), 56);
+    assert_eq!(between([2, 6], &[], 8), 88);
+    // The one at 2 is kept for long, so the one at 0 is before this. Its time still counts.
+    assert_eq!(between([2, 10], &[4, 1, 3, 0, 0], 5), 41);
+    // Two that are kept for long have no time, so this is the mean.
+    let marks = [4, 2, 3, 0, 0, 3, 1, 1];
+    let pictures = [
+        film.first(10),
+        film.plain(At(1, 2), &[], 40),
+        film.plain(At(2, 4), &marks, 90),
+        film.direct(At(3, 6), true, [2, 2]),
+    ];
+    assert_eq!(last(film, &pictures).0, [65; 4]);
+}
+
+/// Pictures at 0 and 2, and one at 8 whose first half comes from the second one, and the other half from the first one.
+/// Each half is a slice, and has it as the first one in its list.
+fn halves() -> Vec<Put> {
+    let half = |first, moves: &[u32]| {
+        let put = TIMED.header_from(first, 0x41, 5, At(2, 8)).bits("1");
+        let put = put.ue([0]).bits("1").ue(moves.iter().copied()).ue([3]);
+        // Two that are not skipped, from the same place, and without levels.
+        let put = marked(put, &[]).se([0]).ue([1]);
+        (0..2).fold(put, |put, _| put.ue([0, 0]).se([0, 0]).ue([0]))
+    };
+    vec![
+        TIMED.first(10),
+        TIMED.plain(At(1, 2), &[], 20),
+        half(0, &[0, 0]),
+        half(2, &[0, 1]),
+    ]
+}
+
+#[test]
+fn what_follows_another_picture_depends_on_the_same_ones() {
+    let after = |counts| {
+        let mut pictures = halves();
+        pictures.push(TIMED.direct(At(3, 4), false, counts));
+        last(TIMED, &pictures)
+    };
+    assert_eq!(after([2, 1]), (vec![20, 20, 10, 10], false));
+    // The one at 0 is not in the list, so it is the first one. The standard rules this out, and yet some of its own
+    // test streams do so.
+    assert_eq!(after([1, 1]), (vec![20, 20, 15, 15], false));
+}
+
+#[test]
+fn what_follows_a_damaged_picture_is_damaged() {
+    let half = TIMED.header(0x41, 7, At(2, 8));
+    let half = sample(marked(half, &[]).se([0]).ue([1]), 30);
+    // The first macroblock says that all after it come from the first list, unless something moves there.
+    let first = two(TIMED.header(0x01, 6, At(3, 4)), true, [1, 1], [&[]; 2]);
+    let first = first.se([0]).ue([1, 0, 1]).se([0, 0]).ue([0, 3]);
+    let after = |third: &Put| {
+        let pictures = [
+            TIMED.first(10),
+            TIMED.plain(At(1, 2), &[], 20),
+            third.clone(),
+            first.clone(),
+        ];
+        last(TIMED, &pictures)
+    };
+    let whole = TIMED.plain(At(2, 8), &[], 30);
+    assert_eq!(after(&whole), (vec![20; 4], false));
+    assert_eq!(after(&half), (vec![20; 4], true));
+}
+
+#[test]
+fn what_comes_from_the_same_picture_by_way_of_another_list_is_not_smoothed() {
+    // The second half is a bit brighter.
+    let bright = |put: Put| {
+        let put = put.se([0]).ue([1]);
+        [100, 100, 104, 104].into_iter().fold(put, sample)
+    };
+    let smooth = |put: Put| put.se([25]).ue([0]).se([6, 6]);
+    let after = |index| {
+        // It is the second one in the list, which starts with the latest one.
+        let first = TIMED.header(0x01, 5, At(2, 4)).bits("1").ue([1]).bits("0");
+        let first = (0..2).fold(smooth(first), |put, _| {
+            one_of(put.ue([0, 0]), 1, 2).se([0, 0]).ue([0])
+        });
+        let second = TIMED.header_from(2, 0x01, 6, At(2, 4));
+        let second = two(second, true, [2, 2], [&[]; 2]);
+        let second = (0..2).fold(smooth(second), |put, _| {
+            one_of(put.ue([0, 2]), index, 2).se([0, 0]).ue([0])
+        });
+        let pictures = [
+            bright(TIMED.header(0x65, 7, At(0, 0)).bits("0 0")),
+            bright(marked(TIMED.header(0x41, 7, At(1, 8)), &[])),
+            first,
+            second,
+        ];
+        last(TIMED, &pictures)
+    };
+    assert_eq!(after(1), (vec![100, 100, 104, 104], false));
+    // By equation 8-475, ((104 - 100) * 4 + (100 - 104) + 4) / 8 less.
+    assert_eq!(after(0), (vec![100, 100, 102, 104], false));
 }

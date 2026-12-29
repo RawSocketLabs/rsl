@@ -10,8 +10,9 @@ use media_picture::{Frame, Picture, Sample};
 
 use crate::decoder::Shown;
 use crate::decoder::canvas::Pixel;
+use crate::decoder::motion::{Motion, Origins};
 use crate::decoder::order::{Clock, Moment};
-use crate::{Error, List, Mark, Marking, Move, Order, SequenceSet, Slice, Structure};
+use crate::{Error, Mark, Marking, Move, Order, SequenceSet, Slice, SliceKind, Structure};
 
 /// All pictures that are kept.
 pub(crate) struct Kept {
@@ -32,18 +33,38 @@ pub(crate) struct Kept {
 
     /// That of the last picture.
     set: Option<Arc<SequenceSet>>,
+
+    /// How many pictures there were so far, which numbers them ([`Entry::id`]).
+    count: u32,
+
+    /// When the first picture that others need is shown, if the stream didn't start with one after which nothing depends
+    /// on those before it. The ones that were there before are not known.
+    since: Option<i32>,
+
+    /// How many pictures that others need have to come until a lost one is surely not kept any more.
+    unsure: u8,
 }
 
 /// A picture that is kept.
+#[expect(clippy::struct_excessive_bools, reason = "none follows from another")]
 struct Entry {
+    /// Only this one has it.
+    id: u32,
+
     /// Nothing if it is only known that it is missing.
     picture: Option<Picture>,
+
+    /// Where its blocks came from, as long as others need it.
+    origins: Option<Arc<Origins>>,
 
     /// When it is shown, next to the others.
     order: i32,
 
     /// The number of its frame.
     frame_num: u16,
+
+    /// Whether nothing is known about it but this number.
+    is_gap: bool,
 
     role: Role,
 
@@ -79,8 +100,29 @@ pub(crate) struct Reference<S> {
     /// Its number among those that are kept. The same picture can be in a list more than once.
     pub(crate) place: u8,
 
+    /// The number that no other picture has, also later.
+    pub(crate) id: u32,
+
+    /// When it is shown, next to the others.
+    pub(crate) order: i32,
+
+    /// Whether it is kept until a slice says otherwise.
+    pub(crate) is_long_term: bool,
+
     /// Whether a part of it is missing or broken, or it may not be the one that is meant.
     pub(crate) is_damaged: bool,
+}
+
+/// What a slice can refer to.
+pub(crate) struct Lists<S> {
+    /// The second one is only for B slices.
+    pub(crate) all: [Vec<Reference<S>>; 2],
+
+    /// When the picture of the slice is shown, next to them.
+    pub(crate) order: i32,
+
+    /// Where the blocks of the first picture in the second list came from. Nothing if that is not known.
+    pub(crate) origins: Option<Arc<Origins>>,
 }
 
 /// How many pictures have to be kept.
@@ -102,6 +144,9 @@ impl Kept {
             clock: Clock::default(),
             next: (Moment::default(), Clock::default()),
             set: None,
+            count: 0,
+            since: None,
+            unsure: 0,
         }
     }
 
@@ -127,10 +172,17 @@ impl Kept {
     /// Makes all ready that were not shown yet, and forgets everything.
     pub(crate) fn clear(&mut self) {
         while self.show_next() {}
-        self.all.clear();
+        self.forget_all();
         self.last = None;
         self.clock = Clock::default();
         self.set = None;
+    }
+
+    /// Forgets all pictures, also those that it doesn't know of.
+    fn forget_all(&mut self) {
+        self.all.clear();
+        self.since = None;
+        self.unsure = 0;
     }
 
     /// Adds an entry for each frame that is missing before the one with this number, as far as they would still be kept
@@ -150,10 +202,14 @@ impl Kept {
             let (moment, clock) = self.clock.missing(set, frame_num)?;
             self.clock = clock;
             self.make_room(set, frame_num);
+            let id = self.number();
             self.all.push(Entry {
+                id,
                 picture: None,
+                origins: None,
                 order: moment.of_frame(),
                 frame_num,
+                is_gap: true,
                 role: Role::Short,
                 is_waiting: false,
                 time: None,
@@ -168,26 +224,44 @@ impl Kept {
         Ok(())
     }
 
+    /// A number that no picture had before.
+    fn number(&mut self) -> u32 {
+        self.count = self.count.wrapping_add(1);
+        self.count
+    }
+
     /// Notes that a picture is lost, and nobody knows what it said about those that are kept.
     pub(crate) fn lose(&mut self) {
         for entry in &mut self.all {
             entry.is_doubtful = true;
         }
+        // Before the first one, `since` says enough.
+        if let (Some(set), Some(_)) = (&self.set, self.last) {
+            self.unsure = set.references;
+        }
     }
 
     /// Keeps the picture that [`start`](Self::start) was for, as its slices say. Then those are ready whose turn it is.
-    /// What they say counts even if there is no picture, as it could not be decoded.
-    pub(crate) fn store(&mut self, slice: &Slice, shown: Option<Shown>) {
+    /// What they say counts even if there is no picture, as it could not be decoded. With it comes where its blocks came
+    /// from.
+    pub(crate) fn store(&mut self, slice: &Slice, done: Option<(Shown, [Vec<Motion>; 2])>) {
         let set = &slice.sequence;
+        if slice.importance > 0 && slice.idr.is_none() && self.last.is_none() {
+            self.since = Some(self.next.0.of_frame());
+        }
         if slice.structure != Structure::Frame {
             // What fields say about others is not followed yet.
             self.clock = self.next.1;
             if slice.importance > 0 {
-                self.lose();
                 self.last = Some(slice.frame_num);
+                self.lose();
             }
             return;
         }
+        let (shown, motion) = done.unzip();
+        // Those that the picture could refer to are all still there.
+        let ids = self.all.iter().map(|entry| entry.id).collect();
+        let origins = motion.map(|motion| Arc::new(Origins::new(motion, ids)));
         let (mut moment, mut clock) = self.next;
         let mut frame_num = slice.frame_num;
         let mut role = if slice.importance > 0 {
@@ -206,7 +280,7 @@ impl Kept {
                     match *mark {
                         Mark::ForgetAll => {
                             while self.show_next() {}
-                            self.all.clear();
+                            self.forget_all();
                             (moment, clock) = Clock::restarted(moment, slice.structure);
                             frame_num = 0;
                         }
@@ -224,10 +298,15 @@ impl Kept {
         if role != Role::None {
             self.make_room(set, frame_num);
             self.last = Some(frame_num);
+            self.unsure = self.unsure.saturating_sub(1);
         }
+        let id = self.number();
         self.all.push(Entry {
+            id,
+            origins,
             order: moment.of_frame(),
             frame_num,
+            is_gap: false,
             role,
             is_waiting: shown.is_some(),
             time: shown.as_ref().and_then(|shown| shown.time),
@@ -308,7 +387,12 @@ impl Kept {
             let waiting = self.all.iter().filter(|entry| entry.is_waiting).count();
             let is_over = waiting > limits.waiting || self.all.len() > limits.all;
             if !is_over || !self.show_next() {
-                return;
+                break;
+            }
+        }
+        for entry in &mut self.all {
+            if entry.role == Role::None {
+                entry.origins = None;
             }
         }
     }
@@ -354,21 +438,85 @@ impl Kept {
         self.all.iter().position(is_it)
     }
 
-    /// The places of the pictures that a P slice refers to. There is nothing for those that are missing.
-    pub(crate) fn list(&self, slice: &Slice, list: &List) -> Vec<Option<usize>> {
-        let set = &slice.sequence;
-        // The latest first, and then the long-term ones (section 8.2.4.2.1).
-        let mut places: Vec<usize> = (0..self.all.len())
-            .filter(|&place| self.all[place].role != Role::None)
-            .collect();
-        places.sort_by_key(|&place| {
-            let entry = &self.all[place];
-            if let Role::Long(index) = entry.role {
-                (1, index.into())
-            } else {
-                (0, -wrapped(set, entry.frame_num, slice.frame_num))
+    /// What a slice can refer to. For a picture that is missing, the nearest one in its list counts, or else any other.
+    pub(crate) fn lists<S: Pixel>(&self, slice: &Slice) -> Result<Lists<S>, Error> {
+        let mut all = [Vec::new(), Vec::new()];
+        let mut origins = None;
+        for (number, list) in all.iter_mut().enumerate().take(slice.lists.len()) {
+            let places = self.places(slice, number);
+            *list = self.references(&places)?;
+            if number == 1 {
+                let first = list.first().map(|first| usize::from(first.place));
+                origins = first.and_then(|place| self.all[place].origins.clone());
             }
-        });
+        }
+        if slice.kind == SliceKind::B && self.is_unsure(&slice.sequence) {
+            for reference in all.iter_mut().flatten() {
+                reference.is_damaged = true;
+            }
+        }
+        Ok(Lists {
+            all,
+            order: self.next.0.of_frame(),
+            origins,
+        })
+    }
+
+    /// Whether the lists of a B slice may lack a picture. The places in them depend on when pictures are shown, and nobody
+    /// knows that of one that is lost, so all others may be at the wrong place.
+    fn is_unsure(&self, set: &SequenceSet) -> bool {
+        let is_early = |since: i32| {
+            let known = self.all.iter().filter(|entry| entry.role != Role::None);
+            // What was there before the start comes before what is there since, so it is only missed where it would be
+            // the nearest, or where it would keep the second list from being like the first.
+            self.next.0.of_frame() < since || known.count() == 1 && set.references > 1
+        };
+        self.unsure > 0 || self.since.is_some_and(is_early)
+    }
+
+    /// The places of all pictures that others need, in the order that a list of a slice starts with.
+    fn ordered(&self, slice: &Slice, number: usize) -> Vec<usize> {
+        let set = &slice.sequence;
+        let now = self.next.0.of_frame();
+        let key = |place: &usize| {
+            let entry = &self.all[*place];
+            match entry.role {
+                Role::Long(index) => (2, i64::from(index)),
+                // The latest first (section 8.2.4.2.1).
+                _ if slice.kind != SliceKind::B => {
+                    let number = wrapped(set, entry.frame_num, slice.frame_num);
+                    (0, -i64::from(number))
+                }
+                // The nearest first, from those before the picture or from those after it (section 8.2.4.2.3).
+                _ => {
+                    let is_later = entry.order > now;
+                    let order = i64::from(entry.order);
+                    let order = if is_later { order } else { -order };
+                    (i32::from(is_later == (number == 0)), order)
+                }
+            }
+        };
+        // Nothing says when a missing frame would be shown.
+        let has_no_order = |entry: &Entry| {
+            let is_stored = matches!(set.order, Order::Stored { .. });
+            slice.kind == SliceKind::B && is_stored && entry.is_gap && entry.role == Role::Short
+        };
+        let mut places: Vec<usize> = (0..self.all.len())
+            .filter(|&place| self.all[place].role != Role::None && !has_no_order(&self.all[place]))
+            .collect();
+        places.sort_by_key(key);
+        places
+    }
+
+    /// The places of the pictures in a list of a slice. There is nothing for those that are missing.
+    fn places(&self, slice: &Slice, number: usize) -> Vec<Option<usize>> {
+        let set = &slice.sequence;
+        let list = &slice.lists[number];
+        let mut places = self.ordered(slice, number);
+        // The second list should have something else to offer than the first.
+        if number == 1 && places.len() > 1 && places == self.ordered(slice, 0) {
+            places.swap(0, 1);
+        }
         let mut places: Vec<_> = places.into_iter().map(Some).collect();
         let len = list.len.into();
         places.resize(len, None);
@@ -404,14 +552,12 @@ impl Kept {
     }
 
     /// The pictures at these places. For one that is missing, the nearest one in the list counts, or else any other.
-    pub(crate) fn references<S: Pixel>(
-        &self,
-        places: &[Option<usize>],
-    ) -> Result<Vec<Reference<S>>, Error> {
+    fn references<S: Pixel>(&self, places: &[Option<usize>]) -> Result<Vec<Reference<S>>, Error> {
         let picture = |place: Option<usize>| {
-            let entry = self.all.get(place?)?;
+            let place = place?;
+            let entry = self.all.get(place)?;
             let frame = S::frame(entry.picture.as_ref()?)?;
-            Some((place?, frame, entry.is_damaged || entry.is_doubtful))
+            Some((place, entry, frame))
         };
         let nearest = |index: usize| {
             let others = places
@@ -432,12 +578,15 @@ impl Kept {
             let found = picture(place);
             let is_missing = found.is_none();
             let found = found.or_else(|| picture(nearest(index)));
-            let (place, frame, is_damaged) = found.ok_or(Error::NoReference)?;
+            let (place, entry, frame) = found.ok_or(Error::NoReference)?;
             all.push(Reference {
                 frame: Arc::clone(frame),
                 // There are at most 33.
                 place: place.to_le_bytes()[0],
-                is_damaged: is_damaged || is_missing,
+                id: entry.id,
+                order: entry.order,
+                is_long_term: matches!(entry.role, Role::Long(_)),
+                is_damaged: is_missing || entry.is_damaged || entry.is_doubtful,
             });
         }
         Ok(all)

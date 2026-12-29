@@ -407,16 +407,11 @@ fn what_can_not_be_decoded_yet_is_refused() {
     };
     let field = Put::new(0x65).ue([0, 7, 0]).bits("0000 1 0").ue([0]);
     let field = field.bits("00").se([0]).ue([1]);
-    for (stream, slice, feature) in [
-        (GRAY, slice_of_b(), Feature::Bidirectional),
-        (has_fields, field, Feature::Fields),
-    ] {
-        let mut decoder = stream.decoder(NO_LIMIT);
-        let error = push(&mut decoder, &slice.bits("1111 1111").unit());
-        assert_eq!(error, Err(Error::Unsupported(feature)));
-        decoder.finish();
-        assert!(decoder.next_picture().is_none(), "{feature}");
-    }
+    let mut decoder = has_fields.decoder(NO_LIMIT);
+    let error = push(&mut decoder, &field.bits("1111 1111").unit());
+    assert_eq!(error, Err(Error::Unsupported(Feature::Fields)));
+    decoder.finish();
+    assert!(decoder.next_picture().is_none());
 }
 
 #[test]
@@ -429,42 +424,6 @@ fn pictures_take_no_more_than_the_limit() {
     let mut decoder = GRAY.decoder(512);
     push(&mut decoder, &slice).unwrap();
     assert!(decoder.next_picture().is_some());
-}
-
-/// A slice of a B picture (`frame_num` 1), which can't be decoded yet.
-fn slice_of_b() -> Put {
-    // `direct_spatial_mv_pred_flag`, `num_ref_idx_active_override_flag`, `ref_pic_list_modification_flag_l0` and the
-    // same for `l1`, no marking, and no smoothing.
-    let put = Put::new(0x41).ue([0, 6, 0]).bits("0001 1 0 0 0 0").se([0]);
-    put.ue([1]).bits("1111 1111")
-}
-
-#[test]
-fn a_refused_slice_ends_the_picture_before_it() {
-    let half = |first, value| stored(slice(first, 0), 8, [value; 256]);
-    let whole = |value| stored(half(0, value), 8, [value; 256]);
-    let missing = Err(Error::Unsupported(Feature::Bidirectional));
-
-    // Two whole pictures with the same number, which is fine as another picture is between them.
-    let mut decoder = GRAY.decoder(NO_LIMIT);
-    push(&mut decoder, &whole(10).unit()).unwrap();
-    assert_eq!(push(&mut decoder, &slice_of_b().unit()), missing);
-    push(&mut decoder, &whole(200).unit()).unwrap();
-    for value in [10, 200] {
-        let shown = decoder.next_picture().unwrap();
-        assert_eq!((first_row(&shown), shown.is_damaged), (vec![value], false));
-    }
-
-    // The first half of one, and the second half of the other.
-    let mut decoder = GRAY.decoder(NO_LIMIT);
-    push(&mut decoder, &half(0, 10).unit()).unwrap();
-    assert_eq!(push(&mut decoder, &slice_of_b().unit()), missing);
-    push(&mut decoder, &half(1, 200).unit()).unwrap();
-    decoder.finish();
-    for row in [[10, 128], [128, 200]] {
-        let shown = decoder.next_picture().unwrap();
-        assert_eq!((first_row(&shown), shown.is_damaged), (row.to_vec(), true));
-    }
 }
 
 #[test]

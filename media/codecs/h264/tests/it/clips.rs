@@ -17,7 +17,7 @@ macro_rules! clip {
 }
 
 /// All clips. The README next to them says what is in them.
-pub(crate) const ALL: [Clip; 29] = [
+pub(crate) const ALL: [Clip; 39] = [
     clip!("random-gray-8", &[0xe0ed_101b, 0x527c_865b, 0x4814_a048]),
     clip!("random-420-8", &[0xc012_c562, 0x3e4c_7162]),
     clip!("random-420-8-lossless", &[0xdc09_6743, 0x9d7c_7ba4]),
@@ -129,6 +129,89 @@ pub(crate) const ALL: [Clip; 29] = [
             0xd017_bb73
         ]
     ),
+    clip!(
+        "random-b-420-8",
+        &[
+            0xc77c_ac32,
+            0xdcd0_8bec,
+            0xe56a_646a,
+            0xd126_f631,
+            0x4e3a_6881
+        ]
+    ),
+    clip!(
+        "random-b-cabac-420-8",
+        &[0x9b5a_2ddd, 0xa439_31b8, 0x9321_1c37, 0xa3a9_260c]
+    ),
+    clip!(
+        "random-b-422-10",
+        &[
+            0xfeb8_9438,
+            0x29e7_60a2,
+            0x0f8a_0aa5,
+            0xa219_16ef,
+            0xc933_a655,
+            0x5cae_96ae,
+            0x0e65_bf8f
+        ]
+    ),
+    clip!(
+        "random-b-cabac-444-8",
+        &[
+            0x6aed_8f07,
+            0xad52_7365,
+            0x17ae_8f5c,
+            0xcb96_7eda,
+            0x1b3e_901a,
+            0xd74c_0706
+        ]
+    ),
+    clip!(
+        "random-b-cabac-gray-8",
+        &[
+            0x1650_59cf,
+            0xddfb_2fa9,
+            0x0e4b_4014,
+            0xde25_0bc7,
+            0x4acc_a04d,
+            0xfe23_ef87,
+            0xf11d_f341,
+            0x65f6_e965
+        ]
+    ),
+    clip!(
+        "random-b-cabac-420-14",
+        &[
+            0xb842_79ef,
+            0x92c3_24c0,
+            0x51e2_89f6,
+            0x020f_2681,
+            0x8767_c506,
+            0xd7fc_76e5,
+            0x7036_7a54
+        ]
+    ),
+    clip!(
+        "random-b-cabac-420-14-lossless",
+        &[
+            0x0657_1499,
+            0x939d_ef23,
+            0xc8cf_039e,
+            0x219f_1996,
+            0xe288_7950,
+            0xd9af_fe52
+        ]
+    ),
+    clip!(
+        "random-b-420-14",
+        &[
+            0x1f64_3040,
+            0x116f_5a6b,
+            0xadcb_2c69,
+            0x0e75_5305,
+            0xbd8f_798d
+        ]
+    ),
     clip!("video-420-8", &[0xb93e_418e, 0xd774_3948]),
     clip!("video-444-10", &[0xfc97_5d74, 0xcbaa_94f3]),
     clip!("video-cabac-420-8", &[0xb93e_418e, 0xd774_3948]),
@@ -162,6 +245,36 @@ pub(crate) const ALL: [Clip; 29] = [
             0x6df4_ff7e,
             0xaa0c_dce0,
             0x04c6_d04a
+        ]
+    ),
+    clip!(
+        "video-b-cabac-420-8-x264",
+        &[
+            0xf2e7_6288,
+            0x26fc_5f39,
+            0xbf65_20f5,
+            0x7b91_ea72,
+            0x2e07_a499,
+            0x24d0_8fe7,
+            0x7271_44e7,
+            0xf00c_126c,
+            0x30aa_bc82,
+            0x0e4b_ba4e
+        ]
+    ),
+    clip!(
+        "video-b-420-8-x264",
+        &[
+            0xe0bf_3b37,
+            0xb651_2f46,
+            0x3d08_03f8,
+            0x3662_a012,
+            0xba8a_86e0,
+            0x276a_5240,
+            0xd485_059a,
+            0x0824_fcb6,
+            0xcc02_f4b1,
+            0x264e_9bf3
         ]
     ),
 ];
@@ -244,19 +357,22 @@ fn first_slice(stream: &[u8]) -> (Decoder, Unit<'_>) {
 fn names_say_what_is_in_a_clip() {
     for (name, stream, _) in ALL {
         let mut sets = Sets::new();
-        let mut has_dependent = false;
+        let mut kinds = Vec::new();
         for unit in Units::after_start_codes(stream).expect("a stream") {
             let unit = unit.expect("a unit");
             if matches!(unit.kind, Kind::Slice | Kind::IdrSlice) {
                 let slice = sets.slice(&unit).expect("a slice");
                 let has_contexts = slice.picture.entropy == Entropy::Cabac;
                 assert_eq!(has_contexts, name.contains("cabac"), "{name}");
-                has_dependent |= slice.kind == SliceKind::P;
+                kinds.push(slice.kind);
             } else {
                 sets.add(&unit).expect("a parameter set");
             }
         }
-        assert_eq!(has_dependent, name.contains("-p-"), "{name}");
+        let has_two = kinds.contains(&SliceKind::B);
+        assert_eq!(has_two, name.contains("-b-"), "{name}");
+        let has_one = kinds.contains(&SliceKind::P) && !has_two;
+        assert_eq!(has_one, name.contains("-p-"), "{name}");
     }
 }
 

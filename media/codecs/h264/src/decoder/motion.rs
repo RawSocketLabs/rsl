@@ -1,7 +1,8 @@
 //! Where in other pictures the blocks of a macroblock come from, and what those next to it say about that
 //! (section 8.4.1).
 
-use core::ops::Add;
+use alloc::vec::Vec;
+use core::ops::{Add, Shr, Sub};
 
 /// How far away a block is in another picture, in quarters of a sample of luma.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -10,17 +11,38 @@ pub(crate) struct Vector {
     pub(crate) y: i16,
 }
 
-/// Where the blocks of a macroblock come from.
+/// Where the blocks of a macroblock come from, as far as that is in one of the two lists of the slice.
 #[derive(Clone, Copy)]
 pub(crate) struct Motion {
     /// For each block of 4x4, one row after the other.
     pub(crate) vectors: [Vector; 16],
 
-    /// For each block of 8x8, the number of the picture among those that are kept.
+    /// For each block of 8x8, the number of the picture among those that are kept, or [`Motion::NO_PICTURE`].
     pub(crate) pictures: [u8; 4],
 
     /// For each block of 8x8, the number of the picture in the list of the slice, or [`Motion::NO_INDEX`].
     pub(crate) indices: [i8; 4],
+}
+
+/// Where all blocks of a picture came from. Later ones can depend on that (section 8.4.1.2.1).
+pub(crate) struct Origins {
+    /// For each list, and there for each macroblock. Empty if nothing comes from there.
+    motion: [Vec<Motion>; 2],
+
+    /// Which pictures had the numbers in [`Motion::pictures`] then.
+    pictures: Vec<u32>,
+}
+
+/// Where a block of such a picture came from.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct Origin {
+    /// Which picture that was. No other one gets the same number later.
+    pub(crate) picture: Option<u32>,
+
+    /// The number that it had in the list of the slice.
+    pub(crate) index: i8,
+
+    pub(crate) vector: Vector,
 }
 
 /// A part of a macroblock that is predicted at once. All numbers count blocks of 4x4.
@@ -61,7 +83,35 @@ impl Add for Vector {
     }
 }
 
+impl Sub for Vector {
+    type Output = Self;
+
+    fn sub(self, other: Self) -> Self {
+        Self {
+            x: self.x.wrapping_sub(other.x),
+            y: self.y.wrapping_sub(other.y),
+        }
+    }
+}
+
 impl Vector {
+    /// The same way, but `scale` / 256 as far. If a broken stream has one that is too long, it starts over.
+    pub(crate) fn scaled(self, scale: i32) -> Self {
+        let scaled = |way: i16| {
+            let [low, high, ..] = (scale * i32::from(way) + 128).shr(8_u32).to_le_bytes();
+            i16::from_le_bytes([low, high])
+        };
+        Self {
+            x: scaled(self.x),
+            y: scaled(self.y),
+        }
+    }
+
+    /// Whether it is not longer than a quarter of a sample, across and down.
+    pub(crate) fn is_still(self) -> bool {
+        self.x.unsigned_abs().max(self.y.unsigned_abs()) <= 1
+    }
+
     /// Whether both are less than a sample apart.
     pub(crate) fn is_near(self, other: Self) -> bool {
         self.x.abs_diff(other.x) < 4 && self.y.abs_diff(other.y) < 4
@@ -72,32 +122,89 @@ impl Motion {
     /// The index of a block that comes from no other picture.
     pub(crate) const NO_INDEX: i8 = -1;
 
-    /// That of a macroblock that doesn't depend on others.
+    /// The number of the picture for such a block.
+    pub(crate) const NO_PICTURE: u8 = u8::MAX;
+
+    /// That of a macroblock that doesn't depend on others. Wherever there is no picture, the vector is 0.
     pub(crate) const NONE: Self = Self {
         vectors: [Vector { x: 0, y: 0 }; 16],
-        pictures: [u8::MAX; 4],
+        pictures: [Self::NO_PICTURE; 4],
         indices: [Self::NO_INDEX; 4],
     };
 
     /// Whether two blocks, each in a macroblock of its own or in the same one, come from the same picture and from
-    /// about the same place next to theirs.
+    /// about the same place next to theirs, or both from none.
     pub(crate) fn is_near(&self, block: usize, other: &Self, other_block: usize) -> bool {
         self.pictures[quarter(block)] == other.pictures[quarter(other_block)]
             && self.vectors[block].is_near(other.vectors[other_block])
     }
 
-    /// Notes where a block comes from: the picture with this index in the list of the slice, which is number `picture`
-    /// of those that are kept.
-    pub(crate) fn set(&mut self, block: Block, index: i8, picture: u8, vector: Vector) {
+    /// Whether all blocks come from the same picture and the same place next to theirs.
+    pub(crate) fn is_whole(&self) -> bool {
+        self.indices == [self.indices[0]; 4] && self.vectors == [self.vectors[0]; 16]
+    }
+
+    /// Whether all blocks come from the same place next to theirs that are in one of 8x8.
+    pub(crate) fn is_same_in(&self, block: Block) -> bool {
+        let at = 4 * block.y + block.x;
+        let vector = self.vectors[at];
+        [at + 1, at + 4, at + 5].map(|at| self.vectors[at]) == [vector; 3]
+    }
+
+    /// Notes another vector for a block.
+    pub(crate) fn set_vector(&mut self, block: Block, vector: Vector) {
         for vectors in self.vectors.chunks_mut(4).skip(block.y).take(block.height) {
             vectors[block.x..][..block.width].fill(vector);
         }
+    }
+
+    /// Takes a block from another macroblock, which is at the same place there.
+    pub(crate) fn copy(&mut self, other: &Self, block: Block) {
+        for y in block.y..block.y + block.height {
+            for x in block.x..block.x + block.width {
+                let at = 4 * y + x;
+                self.vectors[at] = other.vectors[at];
+                self.pictures[quarter(at)] = other.pictures[quarter(at)];
+                self.indices[quarter(at)] = other.indices[quarter(at)];
+            }
+        }
+    }
+
+    /// Notes where a block comes from: the picture with this index in the list of the slice, which is number `picture`
+    /// of those that are kept.
+    pub(crate) fn set(&mut self, block: Block, index: i8, picture: u8, vector: Vector) {
+        self.set_vector(block, vector);
         for y in (block.y / 2..4).take(block.height.div_ceil(2)) {
             for x in (block.x / 2..4).take(block.width.div_ceil(2)) {
                 self.pictures[2 * y + x] = picture;
                 self.indices[2 * y + x] = index;
             }
         }
+    }
+}
+
+impl Origins {
+    /// `pictures` has the one for each number in [`Motion::pictures`].
+    pub(crate) const fn new(motion: [Vec<Motion>; 2], pictures: Vec<u32>) -> Self {
+        Self { motion, pictures }
+    }
+
+    /// Where a block of 4x4 came from, by its number in the macroblock and that of the macroblock. If there are two
+    /// places, the one in the first list counts. Nothing if it didn't depend on other pictures.
+    pub(crate) fn of(&self, macroblock: usize, block: usize) -> Option<Origin> {
+        let quarter = quarter(block);
+        let in_list = |list: &Vec<Motion>| {
+            let motion = list.get(macroblock)?;
+            let index = motion.indices[quarter];
+            (index != Motion::NO_INDEX).then(|| Origin {
+                picture: (self.pictures)
+                    .get(usize::from(motion.pictures[quarter]))
+                    .copied(),
+                index,
+                vector: motion.vectors[block],
+            })
+        };
+        self.motion.iter().find_map(in_list)
     }
 }
 
@@ -165,6 +272,20 @@ impl Around {
         }
     }
 
+    /// Notes where a block of 8x8 comes from whose parts can have vectors of their own.
+    pub(crate) fn copy(&mut self, motion: &Motion, block: Block) {
+        for y in block.y..block.y + block.height {
+            for x in block.x..block.x + block.width {
+                let vector = motion.vectors[4 * y + x];
+                self.set(
+                    Block::new(x, y, 1, 1),
+                    motion.indices[block.quarter()],
+                    vector,
+                );
+            }
+        }
+    }
+
     /// The vector that is expected for a block from the picture with this index (section 8.4.1.3). If `side` says so,
     /// that is the one there, as long as that is from the same picture.
     pub(crate) fn expected(&self, block: Block, index: i8, side: Option<Side>) -> Vector {
@@ -198,7 +319,19 @@ impl Around {
         }
     }
 
-    /// The vector of a macroblock that is skipped (section 8.4.1.1).
+    /// The first index that any of the macroblocks around has where [`expected`](Self::expected) looks for a whole one,
+    /// or [`Motion::NO_INDEX`] (section 8.4.1.2.2).
+    pub(crate) fn first_index(&self) -> i8 {
+        let right = match self.indices[0][5] {
+            Self::UNKNOWN => self.indices[0][0],
+            right => right,
+        };
+        let all = [self.indices[1][0], self.indices[0][1], right];
+        let first = all.into_iter().filter(|index| *index >= 0).min();
+        first.unwrap_or(Motion::NO_INDEX)
+    }
+
+    /// The vector of a macroblock that is skipped in a P slice (section 8.4.1.1).
     pub(crate) fn skipped(&self) -> Vector {
         let is_still = |(index, vector): (i8, Vector)| {
             index == Self::UNKNOWN || index == 0 && vector == Vector::default()

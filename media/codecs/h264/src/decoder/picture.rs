@@ -16,9 +16,9 @@ pub(crate) struct Building<S> {
     /// many for each of them, one plane after the other.
     pub(crate) macroblocks: Vec<Macroblock>,
 
-    /// Where the blocks of each macroblock come from, in the same order. Empty as long as no slice depends on other
-    /// pictures.
-    pub(crate) motion: Vec<Motion>,
+    /// Where the blocks of each macroblock come from, in the same order, for each of the two lists of a slice. Empty as
+    /// long as no slice has such a list.
+    pub(crate) motion: [Vec<Motion>; 2],
 
     /// The slices that it has so far.
     pub(crate) slices: Vec<Settings>,
@@ -73,8 +73,11 @@ pub(crate) struct Macroblock {
     pub(crate) coded: u16,
 
     /// How much the vectors of the four blocks on the right and of the four at the bottom differ from those that were
-    /// expected, across and down and without their signs. Whatever is over 255 counts as 255.
-    pub(crate) changes: [[[u8; 2]; 4]; 2],
+    /// expected, across and down and without their signs, for each list. Whatever is over 255 counts as 255.
+    pub(crate) changes: [[[[u8; 2]; 4]; 2]; 2],
+
+    /// Which blocks of 8x8 come from a place that is not stored but found out: one bit for each.
+    pub(crate) direct: u8,
 }
 
 /// How the samples of a macroblock are stored.
@@ -92,7 +95,10 @@ pub(crate) enum Coding {
     /// All of it comes from other pictures.
     Inter,
 
-    /// The same, and nothing about it is stored (`P_Skip`).
+    /// The same, and where from is not stored (`B_Direct_16x16`).
+    Direct,
+
+    /// The same, and nothing about it is stored (`P_Skip` and `B_Skip`).
     Skipped,
 }
 
@@ -129,7 +135,8 @@ impl Macroblock {
         dc: 0,
         has_color_mode: false,
         coded: 0,
-        changes: [[[0; 2]; 4]; 2],
+        changes: [[[[0; 2]; 4]; 2]; 2],
+        direct: 0,
     };
 }
 
@@ -160,7 +167,7 @@ impl<S: Pixel> Building<S> {
         Ok(Self {
             frame,
             macroblocks,
-            motion: Vec::new(),
+            motion: [Vec::new(), Vec::new()],
             slices: Vec::new(),
             width: set.width as usize,
             size,
@@ -169,11 +176,13 @@ impl<S: Pixel> Building<S> {
         })
     }
 
-    /// Makes room to note where macroblocks come from.
-    pub(crate) fn expect_motion(&mut self) -> Result<(), Error> {
-        let more = self.macroblocks.len() - self.motion.len();
-        (self.motion.try_reserve_exact(more)).map_err(|_| Error::Memory)?;
-        self.motion.resize(self.macroblocks.len(), Motion::NONE);
+    /// Makes room to note where macroblocks come from, in the first so many lists.
+    pub(crate) fn expect_motion(&mut self, lists: usize) -> Result<(), Error> {
+        for motion in self.motion.iter_mut().take(lists) {
+            let more = self.macroblocks.len() - motion.len();
+            (motion.try_reserve_exact(more)).map_err(|_| Error::Memory)?;
+            motion.resize(self.macroblocks.len(), Motion::NONE);
+        }
         Ok(())
     }
 
@@ -195,8 +204,9 @@ impl<S: Pixel> Building<S> {
         (16 / across as usize, 16 / down as usize)
     }
 
-    /// Smooths the edges of blocks, and makes everything gray that was not decoded.
-    pub(crate) fn finish(mut self) -> Picture {
+    /// Smooths the edges of blocks, and makes everything gray that was not decoded. Also gives where each macroblock
+    /// came from.
+    pub(crate) fn finish(mut self) -> (Picture, [Vec<Motion>; 2]) {
         let planes = self.frame.format().layout.planes();
         let is_separate = self.macroblocks.len() > self.size;
         let has_any = self.left < self.macroblocks.len();
@@ -213,7 +223,7 @@ impl<S: Pixel> Building<S> {
                 self.fill_missing(plane, layer * self.size);
             }
         }
-        self.frame.into()
+        (self.frame.into(), self.motion)
     }
 
     /// Makes the macroblocks of a plane gray that were not decoded. The first one is number `first`.

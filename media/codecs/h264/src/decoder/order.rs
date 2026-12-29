@@ -1,5 +1,7 @@
 //! When pictures are shown (picture order counts, section 8.2.1).
 
+use core::ops::Shr;
+
 use crate::{Error, Order, Place, SequenceSet, Slice, Structure};
 
 /// When a picture is shown, next to others since the last one that made the decoder forget all.
@@ -186,6 +188,16 @@ impl Clock {
     }
 }
 
+/// How far it is from the picture `first` to the one that is shown at `now`, next to how far it is to `second`, in parts
+/// of 256 (`DistScaleFactor` in section 8.4.1.2.3). Nothing if the two are at the same place.
+pub(crate) fn part(now: i32, first: i32, second: i32) -> Option<i32> {
+    let apart = |to: i32| to.saturating_sub(first).clamp(-128, 127);
+    let all = apart(second);
+    let inverse = (16_384 + (all / 2).abs()).checked_div(all)?;
+    let part = (apart(now) * inverse + 32).shr(6_u32);
+    Some(part.clamp(-1024, 1023))
+}
+
 /// Where the frame is that is number `count` of those that others need, if each comes as much later than the one before
 /// as `cycle` says in turn. The first one has the number 1.
 fn expected(cycle: &[i32], count: i64) -> i64 {
@@ -202,7 +214,23 @@ fn expected(cycle: &[i32], count: i64) -> i64 {
 
 #[cfg(test)]
 mod tests {
-    use super::expected;
+    use super::{expected, part};
+
+    #[test]
+    fn a_part_is_what_lies_between_two_pictures() {
+        assert_eq!(part(4, 0, 8), Some(128));
+        assert_eq!(part(2, 0, 6), Some(85));
+        assert_eq!(part(6, 0, 2), Some(768));
+        // The first one is shown later.
+        assert_eq!(part(2, 4, 6), Some(-256));
+        assert_eq!(part(0, 8, 4), Some(512));
+        assert_eq!(part(1, 3, 3), None);
+        // Neither can be further away than that, nor the result larger.
+        assert_eq!(part(1000, 0, 2000), Some(256));
+        assert_eq!(part(i32::MAX, i32::MIN, 0), Some(256));
+        assert_eq!(part(100, 0, 1), Some(1023));
+        assert_eq!(part(-100, 0, 1), Some(-1024));
+    }
 
     #[test]
     fn frames_follow_the_cycle() {

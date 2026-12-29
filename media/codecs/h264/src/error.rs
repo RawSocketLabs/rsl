@@ -64,9 +64,6 @@ pub enum Feature {
     /// Slices that are split over up to three units.
     Partitions,
 
-    /// Slices of type B, whose blocks can depend on two pictures at once. Only decoding needs it.
-    Bidirectional,
-
     /// Pictures that are one field of a frame, or have macroblocks that may be. Only decoding needs it.
     Fields,
 }
@@ -99,7 +96,6 @@ impl fmt::Display for Feature {
             Self::SliceGroups => "pictures with several slice groups",
             Self::Switching => "slices of type SP or SI",
             Self::Partitions => "slices in data partitions",
-            Self::Bidirectional => "slices of type B",
             Self::Fields => "interlaced pictures",
         })
     }

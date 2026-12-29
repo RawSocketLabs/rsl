@@ -1,5 +1,6 @@
 //! Reads the macroblocks of a slice and makes samples from them (sections 7.3.5, 8.3 and 8.5).
 
+mod direct;
 mod inter;
 
 use alloc::boxed::Box;
@@ -13,7 +14,7 @@ use crate::bits::Bits;
 use crate::decoder::arithmetic::Arithmetic;
 use crate::decoder::canvas::{Canvas, Pixel};
 use crate::decoder::contexts::{COLOR_AC, COLOR_DC_EIGHT, COLOR_DC_FOUR, Contexts, PLANES};
-use crate::decoder::kept::Reference;
+use crate::decoder::kept::Lists;
 use crate::decoder::levels::Levels;
 use crate::decoder::motion::Motion;
 use crate::decoder::picture::{Building, Coding, Macroblock, Settings};
@@ -134,7 +135,7 @@ struct Reader<'a, S> {
     slice: &'a Slice,
 
     /// The pictures that it can refer to.
-    references: &'a [Reference<S>],
+    references: &'a Lists<S>,
 
     /// Counts the slices of the picture from 1 on.
     number: u32,
@@ -197,13 +198,11 @@ impl<S: Pixel> Building<S> {
     pub(crate) fn decode(
         &mut self,
         slice: &Slice,
-        references: &[Reference<S>],
+        references: &Lists<S>,
         bits: Bits<'_>,
         tools: &mut Tools,
     ) -> Result<(), Error> {
-        if slice.kind != SliceKind::I {
-            self.expect_motion()?;
-        }
+        self.expect_motion(slice.lists.len())?;
         let (frequencies, contexts, scales) = tools.with(&slice.picture);
         let set = &slice.sequence;
         let sample_bits = set.luma_bits.max(set.chroma_bits);
@@ -304,23 +303,27 @@ impl<S: Pixel> Reader<'_, S> {
 
     /// Reads a macroblock.
     fn read_macroblock(&mut self, mut current: Current) -> Result<(), Error> {
-        // A broken one can have been there before.
-        if let Some(motion) = self.picture.motion.get_mut(current.index) {
-            *motion = Motion::NONE;
-        }
+        self.forget_motion(&current);
         // Those that depend on other pictures come first.
-        let others = if self.slice.kind == SliceKind::I {
-            0
-        } else {
-            5
+        let others = match self.slice.kind {
+            SliceKind::I => 0,
+            SliceKind::P => 5,
+            SliceKind::B => 23,
         };
         let kind = match &mut self.source {
             Source::Codes(bits) => bits.small(others + 25, "mb_type")?,
-            Source::Arithmetic(all) if others > 0 => all.kind_in_p(),
             Source::Arithmetic(all) => {
-                let is_whole = |other: &Macroblock| other.coding != Coding::Blocks;
-                let near = current.near.which(&self.picture.macroblocks, is_whole);
-                all.kind(near.count_ones() as usize)
+                let is_counted = |other: &Macroblock| match self.slice.kind {
+                    SliceKind::B => !matches!(other.coding, Coding::Direct | Coding::Skipped),
+                    _ => other.coding != Coding::Blocks,
+                };
+                let near = current.near.which(&self.picture.macroblocks, is_counted);
+                let near = near.count_ones() as usize;
+                match self.slice.kind {
+                    SliceKind::I => all.kind(near),
+                    SliceKind::P => all.kind_in_p(),
+                    SliceKind::B => all.kind_in_b(near),
+                }
             }
         };
         match kind.checked_sub(others) {
@@ -334,6 +337,15 @@ impl<S: Pixel> Reader<'_, S> {
         }
         self.store(&current);
         Ok(())
+    }
+
+    /// Makes a macroblock one that comes from no other picture. A broken one can have been there before.
+    fn forget_motion(&mut self, current: &Current) {
+        for motion in &mut self.picture.motion {
+            if let Some(motion) = motion.get_mut(current.index) {
+                *motion = Motion::NONE;
+            }
+        }
     }
 
     /// Keeps what is known about a macroblock that is done.

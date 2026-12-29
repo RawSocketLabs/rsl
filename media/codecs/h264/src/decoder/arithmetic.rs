@@ -144,6 +144,11 @@ impl<'a> Arithmetic<'a> {
         self.decide(11 + near)
     }
 
+    /// The same in a B slice.
+    pub(crate) fn is_skipped_in_b(&mut self, near: usize) -> bool {
+        self.decide(24 + near)
+    }
+
     /// The kind of a macroblock in an I slice (`mb_type`, table 9-36). `near` is how many of those on the left and above
     /// are not predicted block by block.
     pub(crate) fn kind(&mut self, near: usize) -> u8 {
@@ -162,6 +167,28 @@ impl<'a> Arithmetic<'a> {
             (true, true) => 1,
             (true, false) => 2,
             (false, true) => 3,
+        }
+    }
+
+    /// The same in a B slice, where those of I slices count from 23 on. `near` is how many of the macroblocks on the
+    /// left and above are neither skipped nor of kind 0.
+    pub(crate) fn kind_in_b(&mut self, near: usize) -> u8 {
+        if !self.decide(27 + near) {
+            return 0;
+        }
+        if !self.decide(30) {
+            return 1 + u8::from(self.decide(32));
+        }
+        let mut bits = u8::from(self.decide(31));
+        for _ in 0..3 {
+            bits = 2 * bits + u8::from(self.decide(32));
+        }
+        match bits {
+            0..8 => 3 + bits,
+            13 => 23 + self.own_kind(32, [33, 34, 34, 35, 35]),
+            14 => 11,
+            15 => 22,
+            _ => 2 * bits + u8::from(self.decide(32)) - 4,
         }
     }
 
@@ -198,32 +225,51 @@ impl<'a> Arithmetic<'a> {
         }
     }
 
-    /// Which picture of the list a block comes from (`ref_idx_l0`), `most` at the largest. `near` says which of the
-    /// blocks on the left (1) and above (2) come from another one than the first.
-    pub(crate) fn index(&mut self, near: usize, most: u8) -> Result<u8, Error> {
+    /// The same in a B slice, where 0 is for a block whose place is not stored at all.
+    pub(crate) fn division_in_b(&mut self) -> u8 {
+        if !self.decide(36) {
+            return 0;
+        }
+        if !self.decide(37) {
+            return 1 + u8::from(self.decide(39));
+        }
+        let mut kind = 3;
+        if self.decide(38) {
+            if self.decide(39) {
+                return 11 + u8::from(self.decide(39));
+            }
+            kind = 7;
+        }
+        kind += 2 * u8::from(self.decide(39));
+        kind + u8::from(self.decide(39))
+    }
+
+    /// Which picture of a list a block comes from (`name`), `most` at the largest. `near` says which of the blocks on
+    /// the left (1) and above (2) come from another one than the first.
+    pub(crate) fn index(&mut self, near: usize, most: u8, name: &'static str) -> Result<u8, Error> {
         let mut context = 54 + near;
         let mut index = 0;
         while self.decide(context) {
             context = if index == 0 { 58 } else { 59 };
             index += 1;
             if index > most {
-                return Err(Error::Value("ref_idx_l0"));
+                return Err(Error::Value(name));
             }
         }
         Ok(index)
     }
 
-    /// How a vector differs from the one that was expected (`mvd_l0`). `near` is the sum of how much those of the blocks
-    /// on the left and above do, without their signs, across and down.
-    pub(crate) fn change(&mut self, near: [u16; 2]) -> Result<Vector, Error> {
+    /// How a vector differs from the one that was expected (`name`). `near` is the sum of how much those of the blocks on
+    /// the left and above do, without their signs, across and down.
+    pub(crate) fn change(&mut self, near: [u16; 2], name: &'static str) -> Result<Vector, Error> {
         Ok(Vector {
-            x: self.change_along(40, near[0])?,
-            y: self.change_along(47, near[1])?,
+            x: self.change_along(40, near[0], name)?,
+            y: self.change_along(47, near[1], name)?,
         })
     }
 
     /// The same for one direction, whose contexts start at `first`.
-    fn change_along(&mut self, first: usize, near: u16) -> Result<i16, Error> {
+    fn change_along(&mut self, first: usize, near: u16, name: &'static str) -> Result<i16, Error> {
         let start = match near {
             0..=2 => 0,
             3..=32 => 1,
@@ -240,10 +286,10 @@ impl<'a> Arithmetic<'a> {
         }
         if size == 9 {
             // None is over 2^15, for which 12 digits are enough.
-            size += self.rest(3, 12, "mvd_l0")?;
+            size += self.rest(3, 12, name)?;
         }
         let change = if self.toss() { -size } else { size };
-        i16::try_from(change).map_err(|_| Error::Value("mvd_l0"))
+        i16::try_from(change).map_err(|_| Error::Value(name))
     }
 
     /// Whether the frequencies come in blocks of 8x8 (`transform_size_8x8_flag`). `near` is for how many of the

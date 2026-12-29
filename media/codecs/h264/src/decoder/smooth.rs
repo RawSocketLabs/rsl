@@ -153,7 +153,7 @@ impl<S: Pixel> Building<S> {
                 ]
             });
         }
-        let motion = &self.motion[index];
+        let motion = self.origin(index);
         let mut strengths = Strengths::default();
         for (way, strengths) in strengths.iter_mut().enumerate() {
             // How far the blocks on both sides of an edge are apart, and those along it.
@@ -166,7 +166,7 @@ impl<S: Pixel> Building<S> {
                     array::from_fn(|place| {
                         let blocks = [place * along, place * along + 3 * step];
                         let coded = [own.coded, there.coded];
-                        strength(blocks, coded, [motion, &self.motion[other]])
+                        strength(blocks, coded, [motion, self.origin(other)])
                     })
                 };
             }
@@ -180,6 +180,12 @@ impl<S: Pixel> Building<S> {
         strengths
     }
 
+    /// Where a macroblock that depends on other pictures comes from. The second one is only there if any slice of the
+    /// picture has two lists.
+    fn origin(&self, index: usize) -> [Option<&Motion>; 2] {
+        [self.motion[0].get(index), self.motion[1].get(index)]
+    }
+
     /// Those of the slice that a macroblock is in, if it was decoded.
     fn settings(&self, macroblock: &Macroblock) -> Option<Settings> {
         let index = (macroblock.slice as usize).checked_sub(1)?;
@@ -189,13 +195,21 @@ impl<S: Pixel> Building<S> {
 
 /// How much the edge between two blocks of 4x4 is smoothed that both come from other pictures, by their numbers in their
 /// macroblocks, which blocks there have levels, and where those come from.
-fn strength(blocks: [usize; 2], coded: [u16; 2], motion: [&Motion; 2]) -> u8 {
+fn strength(blocks: [usize; 2], coded: [u16; 2], motion: [[Option<&Motion>; 2]; 2]) -> u8 {
     let [block, other] = blocks;
     let has_levels = coded[0].shr(block).bitor(coded[1].shr(other)).bitand(1_u16);
     if has_levels != 0 {
         2
     } else {
-        (!motion[0].is_near(block, motion[1], other)).into()
+        let is_near =
+            |list: usize, other_list: usize| match (motion[0][list], motion[1][other_list]) {
+                (Some(motion), Some(there)) => motion.is_near(block, there, other),
+                _ => true,
+            };
+        // It doesn't matter which of the two lists a picture was in.
+        let is_same = is_near(0, 0) && is_near(1, 1)
+            || motion[0][1].is_some() && is_near(0, 1) && is_near(1, 0);
+        (!is_same).into()
     }
 }
 

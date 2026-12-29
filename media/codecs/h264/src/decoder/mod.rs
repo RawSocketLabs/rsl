@@ -26,15 +26,16 @@ use core::mem;
 use media_picture::Picture;
 
 use crate::bits::Bits;
-use crate::decoder::kept::{Kept, Reference};
+use crate::decoder::kept::{Kept, Lists};
 use crate::decoder::macroblock::Tools;
+use crate::decoder::motion::Motion;
 use crate::decoder::picture::Building;
-use crate::{Error, Feature, Interlacing, Kind, Sets, Slice, SliceKind, Structure, Unit};
+use crate::{Error, Feature, Interlacing, Kind, Sets, Slice, Structure, Unit};
 
 /// Decodes pictures from the units of a stream.
 ///
-/// So far, it can't decode B pictures, which depend on two others at once, or interlaced ones. Their slices are refused,
-/// each with the [`Feature`] that is missing. A picture that depends on one of those comes with [`Shown::is_damaged`].
+/// So far, it can't decode interlaced pictures. Their slices are refused with [`Feature::Fields`]. A picture that depends
+/// on one of those comes with [`Shown::is_damaged`].
 ///
 /// ```no_run
 /// use media_h264::{Decoder, Sets, Units};
@@ -125,10 +126,10 @@ enum Samples {
 /// The pictures that a slice can refer to, with samples of the same kind as its own.
 enum References {
     /// With 8 bits each.
-    Eight(Vec<Reference<u8>>),
+    Eight(Lists<u8>),
 
     /// With more.
-    Sixteen(Vec<Reference<u16>>),
+    Sixteen(Lists<u16>),
 }
 
 impl Decoder {
@@ -137,8 +138,8 @@ impl Decoder {
     ///
     /// `most` is how many bytes the samples may take of all pictures that it has at the same time. That is the one that it
     /// works on, up to 16 others that later ones can depend on, and those that [`next_picture`](Self::next_picture) has
-    /// not given yet. So take all that are ready after each unit. A few hundred bytes for each macroblock of 16x16
-    /// samples of the first one come on top.
+    /// not given yet. So take all that are ready after each unit. For each macroblock of 16x16 samples, a few hundred bytes
+    /// come on top for the first one, and up to 150 for each of the others.
     #[must_use]
     pub fn new(sets: Sets, most: u64) -> Self {
         Self {
@@ -258,16 +259,21 @@ impl Decoder {
         let Some(current) = &mut self.current else {
             return;
         };
-        let shown = match mem::replace(&mut current.state, State::Finished) {
+        let done = match mem::replace(&mut current.state, State::Finished) {
             State::Finished => return,
             State::Missing => None,
-            State::Started(samples) => Some(Shown {
-                time: current.time,
-                is_damaged: current.is_damaged || samples.left() > 0 || samples.is_damaged(),
-                picture: samples.finish(),
-            }),
+            State::Started(samples) => {
+                let is_damaged = current.is_damaged || samples.left() > 0 || samples.is_damaged();
+                let (picture, motion) = samples.finish();
+                let shown = Shown {
+                    picture,
+                    time: current.time,
+                    is_damaged,
+                };
+                Some((shown, motion))
+            }
         };
-        self.kept.store(&current.slice, shown);
+        self.kept.store(&current.slice, done);
     }
 }
 
@@ -282,8 +288,7 @@ impl Current {
     ) -> Result<(), Error> {
         let slice = &self.slice;
         check(slice)?;
-        let places = slice.lists.first().map(|list| kept.list(slice, list));
-        let references = References::new(slice, kept, &places.unwrap_or_default())?;
+        let references = References::new(slice, kept)?;
         if let State::Missing = self.state {
             let left = most.saturating_sub(kept.bytes());
             let samples = Samples::new(slice, left).map_err(|error| match error {
@@ -314,14 +319,11 @@ impl fmt::Debug for Decoder {
 fn check(slice: &Slice) -> Result<(), Error> {
     let is_frame = slice.structure == Structure::Frame
         && slice.sequence.interlacing != Interlacing::Macroblocks;
-    let missing = if slice.kind == SliceKind::B {
-        Feature::Bidirectional
-    } else if !is_frame {
-        Feature::Fields
+    if is_frame {
+        Ok(())
     } else {
-        return Ok(());
-    };
-    Err(Error::Unsupported(missing))
+        Err(Error::Unsupported(Feature::Fields))
+    }
 }
 
 /// Whether all samples of its picture have 8 bits.
@@ -330,12 +332,12 @@ fn has_eight_bits(slice: &Slice) -> bool {
 }
 
 impl References {
-    /// The pictures at these places among those that are kept.
-    fn new(slice: &Slice, kept: &Kept, places: &[Option<usize>]) -> Result<Self, Error> {
+    /// Those among the ones that are kept.
+    fn new(slice: &Slice, kept: &Kept) -> Result<Self, Error> {
         Ok(if has_eight_bits(slice) {
-            Self::Eight(kept.references(places)?)
+            Self::Eight(kept.lists(slice)?)
         } else {
-            Self::Sixteen(kept.references(places)?)
+            Self::Sixteen(kept.lists(slice)?)
         })
     }
 }
@@ -387,7 +389,8 @@ impl Samples {
         }
     }
 
-    fn finish(self) -> Picture {
+    /// The picture, and where the blocks of each macroblock came from.
+    fn finish(self) -> (Picture, [Vec<Motion>; 2]) {
         match self {
             Self::Eight(picture) => picture.finish(),
             Self::Sixteen(picture) => picture.finish(),

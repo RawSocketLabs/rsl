@@ -13,12 +13,14 @@ FFmpeg's decoder comes with PyAV, as that of a distribution can be another one. 
 A stream is right as a whole if none is missing, damaged or another one. It is right in part if media-h264 refused only
 what it says it does not support, and all pictures that it gives without damage are the same. All else is wrong.
 
-A stream that is made up has I and P slices: the kinds of macroblock, ways to predict, vectors, levels, quantizers,
+A stream that is made up has I, P and B slices: the kinds of macroblock, ways to predict, vectors, levels, quantizers,
 scaling lists, weights, slices, hidden edges and filter settings are picked at random, but so that no sum is larger than
 the standard allows. So is which pictures are kept, in which order a slice counts them, which numbers of frames are left
 out, and in which order pictures are shown. Half of the streams have codes (CAVLC), and half contexts (CABAC). Each has
 to be right as a whole. None has 11 or 13 bits, planes that are coded apart from each other, or color of another depth
-than luma, which FFmpeg can't decode. Levels go up to about a thousand, and not to the largest that there can be.
+than luma, which FFmpeg can't decode. None has B slices while a frame counts as kept whose number was left out, as FFmpeg
+doesn't know when that would be shown. Levels go up to about a thousand, and not to the largest that there can be. A few
+in 100,000 streams without loss differ where a sample is out of range, which the standard rules out (see `levels`).
 
 The tables come from media-h264, as FFmpeg can't decode the stream if one of them is wrong.
 """
@@ -166,7 +168,25 @@ def starts(name):
     return all
 
 
-# Those of I slices, and then those that P slices can choose from.
+# How a macroblock is divided: as a whole, into halves above each other or next to each other, or into quarters. The
+# numbers are the column, row, width and height of each part in blocks of 4x4.
+PARTS = [
+    [(0, 0, 4, 4)],
+    [(0, 0, 4, 2), (0, 2, 4, 2)],
+    [(0, 0, 2, 4), (2, 0, 2, 4)],
+    [(0, 0, 2, 2), (2, 0, 2, 2), (0, 2, 2, 2), (2, 2, 2, 2)],
+]
+
+# The same for the kinds of macroblocks in B slices from 1 on, and which lists each of their halves uses (table 7-14).
+USES = {"0": (0,), "1": (1,), "b": (0, 1)}
+KINDS = [(0, "0"), (0, "1"), (0, "b")]
+KINDS += [(parts, uses) for uses in ("00", "11", "01", "10", "0b", "1b", "b0", "b1", "bb") for parts in (1, 2)]
+
+# How a quarter is divided, and which lists it uses, for the kinds from 1 on (table 7-18).
+QUARTERS = [(0, "0"), (0, "1"), (0, "b"), (1, "0"), (2, "0"), (1, "1"), (2, "1"), (1, "b"), (2, "b")]
+QUARTERS += [(3, "0"), (3, "1"), (3, "b")]
+
+# Those of I slices, and then those that the others can choose from.
 STARTS = [starts(name) for name in ("SLICE_I", "TABLE_0", "TABLE_1", "TABLE_2")]
 UNLIKELY = numbers("arithmetic.rs", "UNLIKELY")
 NEXT = numbers("arithmetic.rs", "NEXT")
@@ -234,9 +254,9 @@ class Codes:
 
     has_contexts = False
 
-    def __init__(self, bits, quantizer, table):
+    def __init__(self, bits, quantizer, table, slice):
         self.bits = bits
-        self.is_inter = table > 0
+        self.slice = slice
         self.skipped = 0
 
     def end(self, is_last):
@@ -251,9 +271,9 @@ class Codes:
             self.skipped = 0
 
     def kind(self, near, kind):
-        self.bits.ue(kind + 5 * self.is_inter)
+        self.bits.ue(kind + {"I": 0, "P": 5, "B": 23}[self.slice])
 
-    def inter(self, kind, divisions):
+    def inter(self, near, kind, divisions):
         self.bits.ue(kind, *divisions)
 
     def index(self, near, index, most):
@@ -351,9 +371,9 @@ class Arithmetic:
 
     has_contexts = True
 
-    def __init__(self, bits, quantizer, table):
+    def __init__(self, bits, quantizer, table, slice):
         self.bits = bits
-        self.is_inter = table > 0
+        self.slice = slice
         self.bits.put("1" * (-bits.count % 8))
         self.contexts = []
         for slope, offset in STARTS[table]:
@@ -422,14 +442,18 @@ class Arithmetic:
             self.bits.u(2, self.low >> 7 & 3 | 1)
 
     def skip(self, near, is_skipped):
-        self.decide(11 + sum(bool(other) and not other.is_skipped for other in near[:2]), int(is_skipped))
+        first = 24 if self.slice == "B" else 11
+        self.decide(first + sum(bool(other) and not other.is_skipped for other in near[:2]), int(is_skipped))
         if is_skipped:
             self.has_step = False
 
     def kind(self, near, kind):
-        if self.is_inter:
+        if self.slice == "P":
             self.decide(14, 1)
             first, contexts = 17, (18, 19, 19, 20, 20)
+        elif self.slice == "B":
+            self.kind_in_b(near, "111101")
+            first, contexts = 32, (33, 34, 34, 35, 35)
         else:
             # Those that are not predicted block by block.
             first = 3 + sum(bool(other) and other.kind not in (4, 8) for other in near[:2])
@@ -448,7 +472,24 @@ class Arithmetic:
         self.decide(contexts[3], mode >> 1)
         self.decide(contexts[4], mode & 1)
 
-    def inter(self, kind, divisions):
+    def kind_in_b(self, near, decisions):
+        """The kind of a macroblock in a B slice (table 9-37)."""
+        first = 27 + sum(bool(other) and not other.is_skipped and not other.is_direct for other in near[:2])
+        for place, decision in enumerate(decisions):
+            context = [first, 30, 32 - (decisions[1:2] == "1")][place] if place < 3 else 32
+            self.decide(context, int(decision))
+
+    def inter(self, near, kind, divisions):
+        if self.slice == "B":
+            decisions = {0: "0", 1: "100", 2: "101", 11: "111110", 22: "111111"}.get(kind)
+            if 3 <= kind < 11:
+                decisions = f"11{kind - 3:04b}"
+            elif 12 <= kind < 22:
+                decisions = f"11{kind + 4:05b}"
+            self.kind_in_b(near, decisions)
+            for division in divisions:
+                self.quarter(division)
+            return
         self.decide(14, 0)
         first, second = [(0, 0), (1, 1), (1, 0), (0, 1)][kind]
         self.decide(15, first)
@@ -456,6 +497,22 @@ class Arithmetic:
         for division in divisions:
             for place, decision in enumerate([(1,), (0, 0), (0, 1, 1), (0, 1, 0)][division]):
                 self.decide(21 + place, decision)
+
+    def quarter(self, kind):
+        """The kind of a quarter in a B slice (table 9-38)."""
+        if kind < 3:
+            decisions = ["0", "100", "101"][kind]
+        elif kind < 7:
+            decisions = f"110{kind - 3:02b}"
+        else:
+            decisions = f"1110{kind - 7:02b}" if kind < 11 else f"1111{kind - 11}"
+        for place, decision in enumerate(decisions):
+            context = 39
+            if place < 2:
+                context = 36 + place
+            elif place == 2 and decisions[1] == "1":
+                context = 38
+            self.decide(context, int(decision))
 
     def index(self, near, index, most):
         for place in range(index + 1):
@@ -576,9 +633,12 @@ class Macroblock:
         self.kind = 4
         # Whether it depends on other pictures, and then the size of the blocks of its transform is `kind`.
         self.is_inter = self.is_skipped = False
-        # For each block of 4x4, which picture it comes from, and how much its vector differs from what is expected.
-        self.indices = [0] * 16
-        self.changes = [(0, 0)] * 16
+        # Whether nothing says where it comes from.
+        self.is_direct = False
+        # For each list and block of 4x4, which picture it comes from, and how much its vector differs from what is
+        # expected. Both are 0 if nothing is said about it.
+        self.indices = [[0] * 16, [0] * 16]
+        self.changes = [[(0, 0)] * 16, [(0, 0)] * 16]
         self.modes = [2] * 16
         self.color_mode = 0
         self.pattern = 0
@@ -596,6 +656,10 @@ class Entry:
         self.long = None
         # Whether it is in the stream. Else its number was left out.
         self.is_there = is_there
+        # When it is shown, next to the others, and the different lists that its slices have.
+        self.order = 0
+        self.lists = set()
+        self.is_restart = False
 
 
 class Stream:
@@ -615,9 +679,13 @@ class Stream:
         self.reordered = pick.choice([0, 1, 2, 3]) if self.order == 0 else 0
         self.has_gaps = pick.random() < 0.5
         self.is_apart = pick.random() < 0.3
-        self.usual = pick.randint(1, 3)
+        self.has_two = self.has_inter and pick.random() < 0.7
+        self.has_coarse = pick.random() < 0.5
+        self.usual = pick.randint(1, 3), pick.randint(1, 3)
         # Without loss, no sample may be out of range (see `levels`), where a weight can bring many.
         self.is_weighted = not self.has_lossless and pick.random() < 0.5
+        # Whether two samples count the same (0), as much as the stream says (1), or by the time between them (2).
+        self.mix = 0 if self.has_lossless else pick.randrange(3)
         # Prediction from a plane can go up to the ends of the range too, so no stream has both.
         self.has_plane = not self.has_lossless or pick.random() < 0.3
         self.has_eight = pick.random() < 0.7
@@ -635,7 +703,7 @@ class Stream:
         for number in range(pick.randint(1, 8 if self.has_inter else 3)):
             self.picture(number == 0 or pick.random() < (0.1 if self.has_inter else 0.6))
 
-    def lists(self, bits, count):
+    def scales(self, bits, count):
         """Scaling lists, some of which are the usual ones, or the one before."""
         for index in range(count):
             bits.flag(is_there := self.pick.random() < 0.6)
@@ -660,7 +728,7 @@ class Stream:
         bits.flag(self.has_lossless)
         bits.flag(has_lists := self.pick.random() < 0.4)
         if has_lists:
-            self.lists(bits, 12 if self.format == 3 else 8)
+            self.scales(bits, 12 if self.format == 3 else 8)
         # The number of a frame has 4 bits.
         bits.ue(0, self.order)
         if self.order == 0:
@@ -670,7 +738,7 @@ class Stream:
             bits.flag(True), bits.se(1, 0), bits.ue(3), bits.se(2, 4, 3)
         bits.ue(self.references), bits.flag(self.has_gaps)
         bits.ue(self.width - 1, self.height - 1)
-        bits.put("11")
+        bits.flag(True), bits.flag(self.has_coarse)
         # How much is hidden on the left, right, top and bottom, in steps that take in whole samples of color.
         bits.flag(is_cut := self.pick.random() < 0.3)
         if is_cut:
@@ -688,7 +756,7 @@ class Stream:
     def picture_set(self):
         bits = Bits()
         bits.ue(0, 0), bits.flag(self.writer.has_contexts), bits.put("0")
-        bits.ue(0, self.usual - 1, 0), bits.flag(self.is_weighted), bits.put("00")
+        bits.ue(0, self.usual[0] - 1, self.usual[1] - 1), bits.flag(self.is_weighted), bits.u(2, self.mix)
         bits.se(self.quantizer - 26, 0)
         # FFmpeg takes color for lossless if its own quantizer is the lowest, and not that of luma (section 7.4.5).
         most = 0 if self.has_lossless else 12
@@ -698,7 +766,7 @@ class Stream:
         bits.flag(self.has_eight)
         bits.flag(has_lists := self.pick.random() < 0.4)
         if has_lists:
-            self.lists(bits, 6 + (6 if self.format == 3 else 2) * self.has_eight)
+            self.scales(bits, 6 + (6 if self.format == 3 else 2) * self.has_eight)
         bits.se(offsets[1])
         return bits.unit(8)
 
@@ -716,6 +784,9 @@ class Stream:
         if own.number % 16 != 1 and self.is_latest and pick.random() < 0.05:
             bits.ue(5, 0)
             kept.clear()
+            # FFmpeg still counts the numbers that have wrapped around before (section 8.2.1.2), so that times differ
+            # where they don't follow evenly from the numbers.
+            self.has_two = self.has_two and (self.order != 1 or own.number < 16)
             self.before_restart = own.number % 16
             self.number = own.number = 0
             self.is_restart = True
@@ -757,51 +828,86 @@ class Stream:
             bits.ue(2, entry.long)
         self.kept.remove(entry)
 
-    def list(self, bits):
-        """The pictures that a P slice counts, and how it says so (sections 8.2.4.2.1 and 8.2.4.3)."""
-        pick = self.pick
-        count = self.usual
-        if pick.random() < 0.5:
-            count = pick.randint(1, len(self.kept) + 2)
-        bits.flag(count != self.usual)
-        if count != self.usual:
-            bits.ue(count - 1)
-        short = sorted((entry for entry in self.kept if entry.long is None), key=lambda entry: -entry.number)
+    def ordered(self, slice, number):
+        """The pictures that others can depend on, in the order that a list of a slice starts with (section 8.2.4.2)."""
         long = sorted((entry for entry in self.kept if entry.long is not None), key=lambda entry: entry.long)
-        all = ((short + long) + [None] * count)[:count]
-        there = [entry for entry in self.kept if entry.is_there]
-        moves = pick.randint(1, count) if pick.random() < 0.5 else 0
-        if not any(entry and entry.is_there for entry in all):
-            moves = max(moves, 1)
-        bits.flag(moves)
-        before = self.number
-        for place in range(moves):
-            entry = pick.choice(there)
-            if entry.long is None:
-                step = entry.number - before
-                bits.ue(int(step > 0) if step else pick.randrange(2), (abs(step) or 16) - 1)
-                before = entry.number
-            else:
-                bits.ue(2, entry.long)
-            rest = [other for other in all[place:] if other is not entry]
-            all = (all[:place] + [entry] + rest)[:count]
-        if moves:
-            bits.ue(3)
-        return all
+        short = [entry for entry in self.kept if entry.long is None]
+        if slice == "P":
+            return sorted(short, key=lambda entry: -entry.number) + long
+        before = sorted((entry for entry in short if entry.order < self.now), key=lambda entry: -entry.order)
+        after = sorted((entry for entry in short if entry.order > self.now), key=lambda entry: entry.order)
+        return (after + before if number else before + after) + long
 
-    def weights(self, bits, count):
+    def lists(self, bits, slice):
+        """The pictures that a slice counts, and how it says so (sections 8.2.4.2 and 8.2.4.3)."""
+        pick = self.pick
+        usual = list(self.usual[: 1 + (slice == "B")])
+        counts = usual
+        if pick.random() < 0.5:
+            counts = [pick.randint(1, len(self.kept) + 2) for _ in usual]
+        bits.flag(counts != usual)
+        if counts != usual:
+            bits.ue(*(count - 1 for count in counts))
+        there = [entry for entry in self.kept if entry.is_there]
+        lists = []
+        for number, count in enumerate(counts):
+            all = self.ordered(slice, number)
+            if number and len(all) > 1 and all == self.ordered(slice, 0):
+                all[:2] = all[1], all[0]
+            all = (all + [None] * count)[:count]
+            moves = pick.randint(1, count) if pick.random() < 0.5 else 0
+            if not any(entry and entry.is_there for entry in all):
+                moves = max(moves, 1)
+            bits.flag(moves)
+            before = self.number
+            for place in range(moves):
+                entry = pick.choice(there)
+                if entry.long is None:
+                    step = entry.number - before
+                    bits.ue(int(step > 0) if step else pick.randrange(2), (abs(step) or 16) - 1)
+                    before = entry.number
+                else:
+                    bits.ue(2, entry.long)
+                rest = [other for other in all[place:] if other is not entry]
+                all = (all[:place] + [entry] + rest)[:count]
+            if moves:
+                bits.ue(3)
+            lists.append(all)
+        return lists
+
+    def weights(self, bits, counts):
         """What the samples from each picture are multiplied with, and what is added."""
-        shifts = [self.pick.randint(0, 7) for _ in range(2)]
+        pick = self.pick
+        shifts = [pick.randint(0, 7) for _ in range(2)]
         bits.ue(*shifts[: 1 + (self.format > 0)])
-        for _ in range(count):
-            for shift, planes in zip(shifts, (1, 2) if self.format else (1,)):
-                bits.flag(is_there := self.pick.random() < 0.6)
-                for _ in range(planes * is_there):
-                    near = self.pick.random() < 0.7
-                    factor = self.pick.randint(-128, 127)
-                    if near:
-                        factor = min(max((1 << shift) + self.pick.randint(-3, 3), -128), 127)
-                    bits.se(factor, self.pick.randint(-10, 10) if near else self.pick.randint(-128, 127))
+        # With two lists, two factors may add up to 128 at most, or 127 if the shift is 7. If nothing is said about a
+        # picture, its factor is 128 then, and so all of the other list have to be negative.
+        least, most = (-64, 63) if len(counts) > 1 else (-128, 127)
+        usual = pick.choice([None, 0, 1])
+        for number, count in enumerate(counts):
+            for _ in range(count):
+                for shift, planes in zip(shifts, (1, 2) if self.format else (1,)):
+                    is_large = len(counts) > 1 and shift == 7
+                    is_there = pick.random() < 0.6
+                    if is_large:
+                        is_there = number != usual
+                    bits.flag(is_there)
+                    for _ in range(planes * is_there):
+                        near = pick.random() < 0.7
+                        limit = -1 if is_large and usual is not None else most
+                        factor = pick.randint(least, limit)
+                        if near:
+                            factor = min(max((1 << shift) + pick.randint(-3, 3), least), limit)
+                        bits.se(factor, pick.randint(-10, 10) if near else pick.randint(-128, 127))
+
+    def can_scale(self, lists):
+        """Whether blocks can move like those of the next picture. The first list needs all pictures that those come
+        from (section 8.4.1.2.3). FFmpeg finds them by their number, so no two may have the same, and only knows the lists
+        of the last slice there."""
+        there = {entry for entry in lists[0] if entry}
+        numbers = {entry.number % 16 for entry in there}
+        sources = {entry for lists in lists[1][0].lists for all in lists for entry in all if entry}
+        return sources <= there and len(numbers) == len(there) and len(lists[1][0].lists) == 1
 
     def picture(self, is_idr):
         pick = self.pick
@@ -840,6 +946,7 @@ class Stream:
         self.is_latest = place > self.latest
         self.latest = max(self.latest, place)
         self.was_needed = is_needed
+        self.now = self.moment(place, is_needed)
         own, self.is_restart, self.before_restart = Entry(self.number), False, None
         marks = Bits()
         if is_idr:
@@ -872,24 +979,44 @@ class Stream:
             entry.long = long
 
         starts = sorted({0, *(pick.randrange(size) for _ in range(pick.choice([0, 0, 1, 4])))})
+        # FFmpeg doesn't know when a frame would be shown that is left out, nor that numbers and times start again with a
+        # picture itself, and not after it (section 8.2.1). Where a P and a B slice meet, it only compares
+        # the first list to find out how much to smooth. What counts is the pictures, in any list (section 8.7.2.1).
+        has_two = self.has_two and all(entry.is_there and not entry.is_restart for entry in self.kept)
+        has_both = self.has_deblocking and pick.random() < 0.3
+        # FFmpeg takes pictures that are kept for long for the same one when it smooths, if their numbers are not lower
+        # than how many there are.
+        long = [entry.long for entry in self.kept if entry.long is not None]
+        can_differ = sum(number >= len(long) for number in long) < 2
+        others = ["P"] if not has_two else ["P", "B", "B"] if has_both else [pick.choice("PBB")]
         for index, (start, end) in enumerate(zip(starts, starts[1:] + [size])):
-            is_inter = self.has_inter and any(entry.is_there for entry in self.kept) and pick.random() < 0.85
+            slice, lists = "I", []
+            has_others = can_differ and any(entry.is_there for entry in self.kept)
+            if self.has_inter and has_others and pick.random() < 0.85:
+                slice = pick.choice(others)
             bits = Bits()
-            bits.ue(start, 0 if is_inter else 2, 0), bits.u(4, self.number % 16)
+            bits.ue(start, "PBI".index(slice), 0), bits.u(4, self.number % 16)
             if is_idr:
                 bits.ue(self.idrs % 2)
             if self.order == 0:
                 bits.u(6, 2 * place % 64)
-            if is_inter:
-                all = self.list(bits)
-                self.there = [index for index, entry in enumerate(all) if entry and entry.is_there]
-                self.most = len(all) - 1
-                if self.is_weighted:
-                    self.weights(bits, len(all))
+            if slice != "I":
+                told = Bits()
+                lists = self.lists(told, slice)
+                places = [[index for index, entry in enumerate(all) if entry and entry.is_there] for all in lists]
+                self.there, self.most = places, [len(all) - 1 for all in lists]
+                self.has_direct = all(0 in places for places in self.there)
+                if slice == "B":
+                    self.is_spatial = not self.has_direct or not self.can_scale(lists) or pick.random() < 0.5
+                    bits.flag(self.is_spatial)
+                bits.put("".join(told.all))
+                if self.is_weighted if slice == "P" else self.mix == 1:
+                    self.weights(bits, [len(all) for all in lists])
+            own.lists.add(tuple(map(tuple, lists)))
             if is_needed:
                 bits.put("".join(marks.all))
             table = 0
-            if is_inter:
+            if slice != "I":
                 table = 1
                 if self.writer.has_contexts:
                     table = pick.randint(1, 3)
@@ -899,10 +1026,11 @@ class Stream:
             quantizer = lowest if low else self.pick.randint(lowest, 51)
             bits.se(quantizer - self.quantizer)
             if self.has_deblocking:
-                bits.ue(edges := self.pick.randrange(3) if self.has_smoothing else 1)
+                edges = pick.randrange(1 if len(others) > 1 else 0, 3) if self.has_smoothing else 1
+                bits.ue(edges)
                 if edges != 1:
                     bits.se(self.pick.randint(-6, 6), self.pick.randint(-6, 6))
-            writer = self.writer(bits, quantizer, table)
+            writer = self.writer(bits, quantizer, table, slice)
             for address in range(start, end):
                 quantizer = self.macroblock(writer, address, index, quantizer)
                 writer.end(address + 1 == end)
@@ -915,8 +1043,18 @@ class Stream:
         self.kept, self.number, long = after
         for entry, long in zip(self.kept, long):
             entry.long = long
+        own.order = self.now
         if self.is_restart:
-            self.base, self.group, self.latest = 0, [], 0
+            self.base, self.group, self.latest, own.is_restart = 0, [], 0, True
+
+    def moment(self, place, is_needed):
+        """When the picture is shown, next to the others (section 8.2.1)."""
+        if self.order == 0:
+            return 2 * place
+        if self.order == 2:
+            return 2 * self.number - (not is_needed)
+        count = self.number - (not is_needed and self.number > 0)
+        return count // 3 * 9 + [0, 2, 6][count % 3] + (not is_needed)
 
     def near(self, address, number):
         """The macroblocks of the same slice on the left, above, and above on both sides."""
@@ -934,8 +1072,8 @@ class Stream:
         own = self.macroblocks[address] = Macroblock(number)
         color = {1: 2, 2: 4}.get(self.format, 0)
         alike = 3 if self.format == 3 else 1
-        if writer.is_inter:
-            is_skipped = 0 in self.there and pick.random() < 0.25
+        if writer.slice != "I":
+            is_skipped = self.has_direct and pick.random() < 0.25
             writer.skip(near, is_skipped)
             if is_skipped:
                 own.is_inter = own.is_skipped = True
@@ -1009,49 +1147,73 @@ class Stream:
         """A macroblock that depends on other pictures."""
         pick = self.pick
         own.is_inter = True
-        kind = pick.randrange(4)
-        parts = [
-            [(0, 0, 4, 4)],
-            [(0, 0, 4, 2), (0, 2, 4, 2)],
-            [(0, 0, 2, 4), (2, 0, 2, 4)],
-            [(0, 0, 2, 2), (2, 0, 2, 2), (0, 2, 2, 2), (2, 2, 2, 2)],
-        ][kind]
-        divisions = [pick.choice([0, 0, 1, 2, 3]) for _ in parts] if kind == 3 else []
-        if pick.random() < 0.3:
-            divisions = [0] * len(divisions)
-        # There is another number for four blocks that all depend on the first picture.
-        is_first = kind == 3 and 0 in self.there and not writer.has_contexts and pick.random() < 0.3
-        writer.inter(kind + is_first, divisions)
+        is_first, can_be_small = False, False
+        if writer.slice == "P":
+            kind = pick.randrange(4)
+            parts = PARTS[kind]
+            divisions = [pick.choice([0, 0, 1, 2, 3]) if kind == 3 else 0 for _ in parts]
+            if pick.random() < 0.3:
+                divisions = [0] * len(divisions)
+            uses = [(0,)] * len(parts)
+            # There is another number for four blocks that all depend on the first picture.
+            is_first = kind == 3 and 0 in self.there[0] and not writer.has_contexts and pick.random() < 0.3
+            writer.inter(near, kind + is_first, divisions if kind == 3 else [])
+        else:
+            kind = pick.choice([0, pick.randint(1, 3), pick.randint(4, 21), 22, 22])
+            if kind == 0 and not self.has_direct:
+                kind = 1
+            quarters = []
+            if kind == 0:
+                own.is_direct, can_be_small, parts, divisions, uses = True, not self.has_coarse, [], [], []
+            elif kind < 22:
+                parts, uses = KINDS[kind - 1]
+                parts, uses = PARTS[parts], [USES[which] for which in uses]
+                divisions = [0] * len(parts)
+            else:
+                parts = PARTS[3]
+                is_whole = pick.random() < 0.3
+                most = 3 if is_whole else 12
+                quarters = [pick.randint(int(not self.has_direct or pick.random() < 0.7), most) for _ in parts]
+                can_be_small = 0 in quarters and not self.has_coarse
+                divisions = [QUARTERS[quarter - 1][0] if quarter else 0 for quarter in quarters]
+                uses = [USES[QUARTERS[quarter - 1][1]] if quarter else () for quarter in quarters]
+            writer.inter(near, kind, quarters)
         left, above = near[:2]
 
-        def around(name, x, y, none):
-            """What is known about the blocks on the left and above."""
-            all = getattr(own, name)
-            before = all[4 * y + x - 1] if x else getattr(left, name)[4 * y + 3] if left else none
-            return before, all[4 * y + x - 4] if y else getattr(above, name)[12 + x] if above else none
+        def around(name, number, x, y, none):
+            """What is known about the blocks on the left and above in a list."""
+            all = getattr(own, name)[number]
+            before = all[4 * y + x - 1] if x else getattr(left, name)[number][4 * y + 3] if left else none
+            return before, all[4 * y + x - 4] if y else getattr(above, name)[number][12 + x] if above else none
 
-        def fill(name, x, y, width, height, value):
+        def fill(name, number, x, y, width, height, value):
             for row in range(y, y + height):
-                getattr(own, name)[4 * row + x : 4 * row + x + width] = [value] * width
+                getattr(own, name)[number][4 * row + x : 4 * row + x + width] = [value] * width
 
-        for x, y, width, height in parts:
-            index = 0 if is_first else pick.choice(self.there)
-            if self.most and not is_first:
-                writer.index(around("indices", x, y, 0), index, self.most)
-            fill("indices", x, y, width, height, index)
-        for (x, y, width, height), division in zip(parts, divisions or [0] * 4):
-            across, down = [(width, height), (2, 1), (1, 2), (1, 1)][division]
-            for row in range(y, y + height, down):
-                for column in range(x, x + width, across):
-                    most = pick.choice([0, 1, 3, 8, 8, 40, 40, 100, 1000])
-                    change = pick.randint(-most, most), pick.randint(-most, most)
-                    near_changes = around("changes", column, row, (0, 0))
-                    writer.change([sum(sizes) for sizes in zip(*near_changes)], change)
-                    fill("changes", column, row, across, down, tuple(map(abs, change)))
+        for number, (there, most) in enumerate(zip(self.there, self.most)):
+            for (x, y, width, height), used in zip(parts, uses):
+                if number not in used:
+                    continue
+                index = 0 if is_first else pick.choice(there)
+                if most and not is_first:
+                    writer.index(around("indices", number, x, y, 0), index, most)
+                fill("indices", number, x, y, width, height, index)
+        for number in range(len(self.there)):
+            for (x, y, width, height), division, used in zip(parts, divisions, uses):
+                if number not in used:
+                    continue
+                across, down = [(width, height), (2, 1), (1, 2), (1, 1)][division]
+                for row in range(y, y + height, down):
+                    for column in range(x, x + width, across):
+                        most = pick.choice([0, 1, 3, 8, 8, 40, 40, 100, 1000])
+                        change = pick.randint(-most, most), pick.randint(-most, most)
+                        near_changes = around("changes", number, column, row, (0, 0))
+                        writer.change([sum(sizes) for sizes in zip(*near_changes)], change)
+                        fill("changes", number, column, row, across, down, tuple(map(abs, change)))
         color = {1: 2, 2: 4}.get(self.format, 0)
         own.pattern = pick.choice([0, 15, pick.randrange(16)]) + 16 * (pick.randrange(3) if color else 0)
         writer.pattern(near, own.pattern, color > 0, True)
-        if self.has_eight and own.pattern % 16 and not any(divisions):
+        if self.has_eight and own.pattern % 16 and not any(divisions) and not can_be_small:
             own.kind = pick.choice([4, 8])
             writer.has_eight(near, own.kind == 8)
         return self.frequencies(writer, own, near, quantizer)
