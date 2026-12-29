@@ -15,3 +15,6 @@ in their names have contexts (CABAC), and the others codes (CAVLC).
   ```
 
   `video-420-8` and `video-cabac-420-8` hold the same pictures. NVENC writes no CABAC in 4:4:4, even if it is asked to.
+
+  `video-cabac-420-8-x264` is the same video from x264 (core 165, by way of PyAV) with `keyint=1:qp=32:threads=1`. Its first
+  slice has a stray bit after its end, as many of that encoder do.

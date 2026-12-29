@@ -158,10 +158,15 @@ impl<'a> Bits<'a> {
         }
     }
 
-    /// Makes sure that the bit before this place is the one that ends the payload.
+    /// Makes sure that the bit before this place is the one that ends the payload, and that no byte follows.
+    ///
+    /// The rest of its byte should be 0 (section 7.3.2.11), but in many slices of x264 the last bit of it is not.
     pub(crate) fn finish_after(&self) -> Result<(), Error> {
         self.check(0)?;
-        if self.at <= self.end {
+        let stop = self.at.saturating_sub(1);
+        let byte = self.bytes.get(stop / 8).copied().unwrap_or_default();
+        let is_stop = byte.shl(stop.bitand(7)).bitand(0x80) != 0;
+        if !is_stop || self.end / 8 > stop / 8 {
             Err(Error::Extra)
         } else {
             Ok(())

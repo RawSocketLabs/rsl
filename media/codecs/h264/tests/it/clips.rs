@@ -17,7 +17,7 @@ macro_rules! clip {
 }
 
 /// All clips. The README next to them says what is in them.
-pub(crate) const ALL: [Clip; 18] = [
+pub(crate) const ALL: [Clip; 19] = [
     clip!("random-gray-8", &[0xe0ed_101b, 0x527c_865b, 0x4814_a048]),
     clip!("random-420-8", &[0xc012_c562, 0x3e4c_7162]),
     clip!("random-420-8-lossless", &[0xdc09_6743, 0x9d7c_7ba4]),
@@ -50,6 +50,7 @@ pub(crate) const ALL: [Clip; 18] = [
     clip!("video-420-8", &[0xb93e_418e, 0xd774_3948]),
     clip!("video-444-10", &[0xfc97_5d74, 0xcbaa_94f3]),
     clip!("video-cabac-420-8", &[0xb93e_418e, 0xd774_3948]),
+    clip!("video-cabac-420-8-x264", &[0x1399_4579, 0xafbf_3826]),
     clip!("video-cabac-422-10", &[0x8b21_1295, 0xcf5b_448f]),
 ];
 
@@ -167,4 +168,33 @@ fn slices_with_contexts_have_to_end_where_they_do() {
         let longer = [slice.bytes, &[0x80]].concat();
         assert_eq!(push(&longer), Err(Error::Extra), "{name}");
     }
+}
+
+/// x264 leaves such a bit in many slices. Its clip has one in the first.
+#[test]
+fn a_stray_bit_after_the_end_of_a_slice_does_no_harm() {
+    let mut count = 0;
+    let with_contexts = |clip: &&Clip| clip.0.contains("cabac") && !clip.0.contains("x264");
+    for (name, stream, _) in ALL.iter().filter(with_contexts) {
+        let push = |bytes: &[u8]| {
+            let (mut decoder, _) = first_slice(stream);
+            decoder.push(&Unit::new(bytes).expect("a unit"), None)
+        };
+        let (_, slice) = first_slice(stream);
+        let mut bytes = slice.bytes.to_vec();
+        while bytes.ends_with(&[0, 0, 3]) {
+            bytes.truncate(bytes.len() - 3);
+        }
+        let last = bytes.pop().expect("a byte");
+        let end = last.isolate_lowest_one();
+        if end == 1 {
+            continue;
+        }
+        count += 1;
+        let stray = [&bytes[..], &[last | 1]].concat();
+        assert_eq!(push(&stray), Ok(()), "{name}");
+        let instead = [&bytes[..], &[last - end + 1]].concat();
+        assert_eq!(push(&instead), Err(Error::Extra), "{name}");
+    }
+    assert!(count > 3, "{count}");
 }
