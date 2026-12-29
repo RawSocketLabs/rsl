@@ -205,7 +205,8 @@ pub struct Attached {
 
     /// How a cgroup shares this hook with the groups in it, as
     /// `BPF_F_ALLOW_OVERRIDE` (1) and `BPF_F_ALLOW_MULTI` (2). Always zero for
-    /// [`AttachType::LsmCgroup`], where each security hook has its own.
+    /// [`AttachType::LsmCgroup`], where each security hook has its own in
+    /// [`AttachedProgram::flags`].
     pub flags: u32,
 }
 
@@ -218,6 +219,10 @@ pub struct AttachedProgram {
     /// ID of its link. Only interfaces tell it, and only for a program that
     /// has a link.
     pub link: Option<NonZeroU32>,
+
+    /// As [`Attached::flags`], for the security hook of this program. Always
+    /// zero for other hooks.
+    pub flags: u32,
 }
 
 /// Is this the kind of place that the hook belongs to? The kernel would take a
@@ -266,9 +271,10 @@ pub fn attached(at: At<'_>, kind: AttachType) -> io::Result<Attached> {
     let chain = query::attached(place(at, kind)?, kind, 0, false)?;
     Ok(Attached {
         programs: (chain.programs.into_iter())
-            .map(|(program, link)| AttachedProgram {
-                program,
-                link: NonZeroU32::new(link),
+            .map(|entry| AttachedProgram {
+                program: entry.id,
+                link: NonZeroU32::new(entry.link),
+                flags: entry.flags,
             })
             .collect(),
         revision: NonZeroU64::new(chain.revision),
@@ -284,7 +290,7 @@ pub fn attached(at: At<'_>, kind: AttachType) -> io::Result<Attached> {
 /// Returns kernel errors, `InvalidInput` for a hook of another place.
 pub fn effective(cgroup: BorrowedFd<'_>, kind: AttachType) -> io::Result<Vec<u32>> {
     let chain = query::attached(place(At::File(cgroup), kind)?, kind, 0, true)?;
-    Ok(chain.programs.into_iter().map(|(id, _)| id).collect())
+    Ok(chain.programs.into_iter().map(|entry| entry.id).collect())
 }
 
 /// The structures of functions that someone attached to one cgroup.
@@ -331,7 +337,7 @@ pub fn attached_structures(
 ) -> io::Result<AttachedStructures> {
     let chain = structures(cgroup, structure, kernel, false)?;
     Ok(AttachedStructures {
-        maps: chain.programs.into_iter().map(|(map, _)| map).collect(),
+        maps: chain.programs.into_iter().map(|entry| entry.id).collect(),
         revision: NonZeroU64::new(chain.revision),
     })
 }
@@ -348,7 +354,7 @@ pub fn effective_structures(
     kernel: &Btf<'_>,
 ) -> io::Result<Vec<u32>> {
     let chain = structures(cgroup, structure, kernel, true)?;
-    Ok(chain.programs.into_iter().map(|(map, _)| map).collect())
+    Ok(chain.programs.into_iter().map(|entry| entry.id).collect())
 }
 
 /// Ask for the structures of the kind with this name.

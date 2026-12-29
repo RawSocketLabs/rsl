@@ -173,7 +173,7 @@ pub(crate) fn pinned(path: &Path, field: &str) -> io::Result<OwnedFd> {
 // descriptor. Linux strips them from bpf_map_info.map_flags. They must
 // be requested again when opening a pin, unlike *_PROG restrictions.
 pub(crate) const READ_ONLY: u32 = 1 << 3;
-const WRITE_ONLY: u32 = 1 << 4;
+pub(crate) const WRITE_ONLY: u32 = 1 << 4;
 const FILE_ACCESS: u32 = READ_ONLY | WRITE_ONLY;
 
 pub(crate) fn pinned_map(path: &Path, flags: u32) -> io::Result<OwnedFd> {
@@ -441,10 +441,17 @@ fn explain(error: io::Error) -> io::Error {
 ///
 /// # Safety
 /// The key and output must match this map's actual kernel widths, as for
-/// [`lookup`] with zero flags.
-pub(crate) unsafe fn take(fd: BorrowedFd<'_>, key: &[u8], out: &mut [u8]) -> io::Result<()> {
+/// [`lookup`] with zero flags. `flags` is zero or `BPF_F_LOCK`, which changes
+/// no width.
+pub(crate) unsafe fn take(
+    fd: BorrowedFd<'_>,
+    key: &[u8],
+    out: &mut [u8],
+    flags: u64,
+) -> io::Result<()> {
     let mut attr = element(fd, key);
     attr.put64(16, out.as_mut_ptr() as u64);
+    attr.put64(24, flags);
 
     // SAFETY: BPF_MAP_LOOKUP_AND_DELETE_ELEM uses the checked buffers.
     unsafe { attr.call(21) }.map(|_| ()).map_err(explain)

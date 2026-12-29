@@ -2,6 +2,7 @@
 //! read and replace values under their locks.
 
 use std::fs;
+use std::io::ErrorKind;
 use std::path::Path;
 use std::thread;
 use std::time::{Duration, Instant};
@@ -188,6 +189,25 @@ fn queues(app: &mut App, btf: &Btf<'_>) -> Result<()> {
     Ok(())
 }
 
+/// Change entries of a map in every way that takes the locks of the values.
+fn several<K: Plain + PartialEq + From<u8>>(map: &HashMap<K, Totals>) -> Result<()> {
+    let [one, two] = [K::from(1), K::from(2)];
+    let missing = map.replace_locked(&one, &Totals::new(1, 1));
+    assert_eq!(
+        missing.err().map(|error| error.kind()),
+        Some(ErrorKind::NotFound)
+    );
+    for round in 1..=2 {
+        map.update_many_locked(&[(one, Totals::new(round, 10)), (two, Totals::new(round, 20))])?;
+        assert_eq!(map.get_locked(&two)?.numbers(), (round, 20));
+    }
+    map.replace_locked(&one, &Totals::new(3, 30))?;
+    assert_eq!(map.take_locked(&one)?.numbers(), (3, 30));
+    assert!(map.get(&one).is_err());
+    assert_eq!(map.take_locked(&two)?.numbers(), (2, 20));
+    Ok(())
+}
+
 fn locks(app: &mut App, btf: &Btf<'_>) -> Result<()> {
     let total: Array<Totals> = take(&mut app.object, "TOTAL")?;
     let ports: HashMap<u16, Totals> = take(&mut app.object, "BY_PORT")?;
@@ -201,6 +221,10 @@ fn locks(app: &mut App, btf: &Btf<'_>) -> Result<()> {
     assert_eq!(ports.get_locked(&80)?.numbers(), (3, 300));
     peers.update_locked(&7, &Totals::new(4, 400))?;
     assert_eq!(peers.get_locked(&7)?.numbers(), (4, 400));
+    several(&ports)?;
+    several(&peers)?;
+    total.set_all_locked(&[Totals::new(5, 500)])?;
+    assert_eq!(total.get_all_locked()?[0].numbers(), (5, 500));
 
     // The two numbers belong together in every copy that the lock guards.
     total.set_locked(0, &Totals::new(0, 0))?;
@@ -243,6 +267,15 @@ fn locks(app: &mut App, btf: &Btf<'_>) -> Result<()> {
     assert!(used.get(&2)?.calls > 0);
     let plain = used.get_locked(&2).err().ok_or("this is no `SpinLock`")?;
     assert_eq!(plain.raw_os_error(), Some(libc::EINVAL));
+    let value = used.get(&2)?;
+    for refused in [
+        used.take_locked(&2).map(drop),
+        used.replace_locked(&2, &value),
+        used.update_many_locked(&[(2, value)]).map_err(Into::into),
+    ] {
+        let error = refused.err().ok_or("this is no `SpinLock`")?;
+        assert_eq!(error.raw_os_error(), Some(libc::EINVAL));
+    }
 
     let link = app.install(Hook::BtfTracePoint("cgroup_mkdir", btf), "grouped")?;
     let group = Path::new("/sys/fs/cgroup/rsl-timers");

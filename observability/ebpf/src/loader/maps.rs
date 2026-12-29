@@ -295,9 +295,9 @@ impl MapData {
     }
 
     /// The caller has checked the kind and both widths.
-    fn update_locked(&self, key: &[u8], value: &[u8]) -> io::Result<()> {
+    fn update_locked(&self, key: &[u8], value: &[u8], mode: Update) -> io::Result<()> {
         // SAFETY: As above.
-        unsafe { sys::update(self.as_fd(), key, value, LOCK) }
+        unsafe { sys::update(self.as_fd(), key, value, LOCK | mode as u64) }
     }
 
     /// Note whether Linux follows addresses in the values of a new map.
@@ -409,6 +409,26 @@ impl MapData {
 /// Rejects non-map pins or an inaccessible descriptor.
 pub fn pinned_map(path: impl AsRef<Path>) -> io::Result<MapData> {
     MapData::from_fd(sys::pinned_map(path.as_ref(), 0)?)
+}
+
+/// Open the map behind a pin so that this process cannot change it by mistake.
+/// This also works with only the permission to read the pin.
+///
+/// # Errors
+///
+/// As for [`pinned_map`].
+pub fn pinned_map_read_only(path: impl AsRef<Path>) -> io::Result<MapData> {
+    MapData::from_fd(sys::pinned_map(path.as_ref(), sys::READ_ONLY)?)
+}
+
+/// Open the map behind a pin to change it without reading its entries. This
+/// also works with only the permission to write to the pin.
+///
+/// # Errors
+///
+/// As for [`pinned_map`].
+pub fn pinned_map_write_only(path: impl AsRef<Path>) -> io::Result<MapData> {
+    MapData::from_fd(sys::pinned_map(path.as_ref(), sys::WRITE_ONLY)?)
 }
 
 /// Open a pinned map and require the requested typed ABI.
@@ -523,7 +543,20 @@ impl<K: Plain, V: Plain> HashMap<K, V> {
     /// Propagates Linux update errors, such as `EINVAL` for a value without a
     /// lock and for a map that removes its oldest entries.
     pub fn update_locked(&self, key: &K, value: &V) -> io::Result<()> {
-        self.0.update_locked(key.as_bytes(), value.as_bytes())
+        self.0
+            .update_locked(key.as_bytes(), value.as_bytes(), Update::Any)
+    }
+
+    /// [`Self::update_locked`] for a key that exists, as with
+    /// [`Update::Replace`]. A key that a program removed stays away.
+    ///
+    /// # Errors
+    ///
+    /// Returns a missing key and the errors of
+    /// [`update_locked`](Self::update_locked).
+    pub fn replace_locked(&self, key: &K, value: &V) -> io::Result<()> {
+        let (key, value) = (key.as_bytes(), value.as_bytes());
+        self.0.update_locked(key, value, Update::Replace)
     }
 
     /// Fetch a key, starting at `None`. Mutation can restart a walk.
@@ -555,7 +588,20 @@ impl<K: Plain, V: Plain> HashMap<K, V> {
     /// Returns a missing key or another kernel error.
     pub fn take(&self, key: &K) -> io::Result<V> {
         // SAFETY: Both widths were checked for this map.
-        receive(|out| unsafe { sys::take(self.0.as_fd(), key.as_bytes(), out) })
+        receive(|out| unsafe { sys::take(self.0.as_fd(), key.as_bytes(), out, 0) })
+    }
+
+    /// [`Self::take`], while holding the [`SpinLock`](crate::SpinLock) of the
+    /// value during its copy. So the value is never one that a program is in
+    /// the middle of changing.
+    ///
+    /// # Errors
+    ///
+    /// Returns a missing key or another kernel error, such as `EINVAL` for a
+    /// value without a lock.
+    pub fn take_locked(&self, key: &K) -> io::Result<V> {
+        // SAFETY: Both widths were checked for this map.
+        receive(|out| unsafe { sys::take(self.0.as_fd(), key.as_bytes(), out, LOCK) })
     }
 
     /// Copy every entry, many with each system call. Needs Linux 5.6 or
@@ -612,7 +658,19 @@ impl<K: Plain, V: Plain> HashMap<K, V> {
     /// can refuse one as `OutOfMemory` only because entries come too fast. Wait
     /// a moment, and go on with that entry.
     pub fn update_many(&self, entries: &[(K, V)]) -> Result<(), BatchError> {
-        batch::update(&self.0, entries)
+        batch::update(&self.0, entries, false)
+    }
+
+    /// [`Self::update_many`], while holding the
+    /// [`SpinLock`](crate::SpinLock) of each value that it replaces. Timers
+    /// behave as for [`update_locked`](Self::update_locked).
+    ///
+    /// # Errors
+    ///
+    /// As for [`update_many`](Self::update_many) and
+    /// [`update_locked`](Self::update_locked).
+    pub fn update_many_locked(&self, entries: &[(K, V)]) -> Result<(), BatchError> {
+        batch::update(&self.0, entries, true)
     }
 
     /// Remove several keys with one system call. The kinds and versions are as
@@ -685,7 +743,7 @@ impl<V: Plain> Array<V> {
     /// without a lock.
     pub fn set_locked(&self, index: u32, value: &V) -> io::Result<()> {
         self.0
-            .update_locked(&self.0.index(index)?, value.as_bytes())
+            .update_locked(&self.0.index(index)?, value.as_bytes(), Update::Any)
     }
 
     /// Replace an element.
@@ -717,7 +775,32 @@ impl<V: Plain> Array<V> {
     /// Returns kernel update errors, and rejects another number of elements.
     pub fn set_all(&self, values: &[V]) -> io::Result<()> {
         batch::check_length(&self.0, values.len())?;
-        Ok(batch::update(&self.0, &batch::indexed(values))?)
+        Ok(batch::update(&self.0, &batch::indexed(values), false)?)
+    }
+
+    /// [`Self::get_all`], while holding the [`SpinLock`](crate::SpinLock) of
+    /// each value during its copy.
+    ///
+    /// # Errors
+    ///
+    /// Returns kernel lookup errors, and `EINVAL` for values without a lock.
+    pub fn get_all_locked(&self) -> io::Result<Vec<V>> {
+        Entries::<u32, V>::plain(&self.0, false)
+            .locked()
+            .map(|entry| Ok(entry?.1))
+            .collect()
+    }
+
+    /// [`Self::set_all`], while holding the [`SpinLock`](crate::SpinLock) of
+    /// each value that it replaces.
+    ///
+    /// # Errors
+    ///
+    /// As for [`set_all`](Self::set_all), and `EINVAL` for values without a
+    /// lock.
+    pub fn set_all_locked(&self, values: &[V]) -> io::Result<()> {
+        batch::check_length(&self.0, values.len())?;
+        Ok(batch::update(&self.0, &batch::indexed(values), true)?)
     }
 }
 

@@ -378,7 +378,8 @@ impl<K, V> fmt::Debug for Entries<'_, K, V> {
     }
 }
 
-/// Insert or replace entries, or remove keys if there is no `values`.
+/// Insert or replace entries, or remove keys if there is no `values`. `locked`
+/// takes the lock of each value that is replaced.
 ///
 /// # Safety
 /// `keys` and `values` must have `count` entries in the layout of this map.
@@ -387,6 +388,7 @@ unsafe fn write(
     keys: &[u8],
     values: Option<&[u8]>,
     count: usize,
+    locked: bool,
 ) -> Result<(), BatchError> {
     let failed = |source| BatchError { done: 0, source };
     if count == 0 {
@@ -395,7 +397,7 @@ unsafe fn write(
     let entries = u32::try_from(count).map_err(|_| failed(invalid("too many entries")))?;
 
     // SAFETY: The caller promises the same.
-    let (result, done) = unsafe { batch::write(map.as_fd(), keys, values, entries) };
+    let (result, done) = unsafe { batch::write(map.as_fd(), keys, values, entries, locked) };
 
     // An error before the first entry leaves the number as it was.
     result.map_err(|source| BatchError {
@@ -413,17 +415,19 @@ fn bytes<'a, T: Plain>(items: impl ExactSizeIterator<Item = &'a T>) -> Vec<u8> {
     bytes
 }
 
-/// Insert or replace entries of a map with these types.
+/// Insert or replace entries of a map with these types, while holding the lock
+/// of each replaced value if `locked`.
 pub(super) fn update<K: Plain, V: Plain>(
     map: &MapData,
     entries: &[(K, V)],
+    locked: bool,
 ) -> Result<(), BatchError> {
     let keys = bytes(entries.iter().map(|(key, _)| key));
     let values = bytes(entries.iter().map(|(_, value)| value));
 
     // SAFETY: The caller has checked these widths, and both lists have every
     // entry.
-    unsafe { write(map, &keys, Some(&values), entries.len()) }
+    unsafe { write(map, &keys, Some(&values), entries.len(), locked) }
 }
 
 /// Insert or replace entries of a map with a value of this type for each CPU.
@@ -448,13 +452,13 @@ pub(super) fn update_per_cpu<K: Plain, V: Plain>(
 
     // SAFETY: The caller has checked these widths, and the values have room
     // for every CPU that Linux can use.
-    unsafe { write(map, &keys, Some(&values), entries.len()) }
+    unsafe { write(map, &keys, Some(&values), entries.len(), false) }
 }
 
 /// Remove keys of this type.
 pub(super) fn delete<K: Plain>(map: &MapData, keys: &[K]) -> Result<(), BatchError> {
     // SAFETY: The caller has checked the width of a key.
-    unsafe { write(map, &bytes(keys.iter()), None, keys.len()) }
+    unsafe { write(map, &bytes(keys.iter()), None, keys.len(), false) }
 }
 
 /// The error for a list that does not fit an array.

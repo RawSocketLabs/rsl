@@ -5,10 +5,11 @@
 use std::fs;
 use std::io::{self, ErrorKind, Write};
 use std::num::NonZero;
+use std::path::Path;
 
 use rsl_ebpf::image::Prepared;
 use rsl_ebpf::inspect;
-use rsl_ebpf::loader::{HashMap, Object, Update};
+use rsl_ebpf::loader::{HashMap, Object, Update, pinned_map_read_only, pinned_map_write_only};
 use rsl_ebpf::program::{Detail, Program, ProgramError, Verifier};
 
 use super::{Result, part};
@@ -182,6 +183,23 @@ fn map(object: &Object) -> Result<()> {
         Some(ErrorKind::PermissionDenied)
     );
     assert_eq!(labels.get(&0)?, 1);
+
+    // A pin gives the same choice, and also the opposite one.
+    let path = Path::new("/sys/fs/bpf/labels");
+    map.pin(path)?;
+    let reader: HashMap<u32, u64> = pinned_map_read_only(path)?.try_into()?;
+    let writer: HashMap<u32, u64> = pinned_map_write_only(path)?.try_into()?;
+    writer.update(&0, &3, Update::Any)?;
+    assert_eq!(reader.get(&0)?, 3);
+    let refused = [
+        reader.update(&0, &4, Update::Any).err(),
+        writer.get(&0).err(),
+    ];
+    for error in refused {
+        let kind = error.map(|error| error.kind());
+        assert_eq!(kind, Some(ErrorKind::PermissionDenied));
+    }
+    fs::remove_file(path)?;
     writeln!(io::stdout(), "a map open for reading refuses a change")?;
     Ok(())
 }

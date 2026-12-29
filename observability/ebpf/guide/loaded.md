@@ -113,7 +113,8 @@ hides addresses from a process without `CAP_SYSLOG`, depending on
 
 `MapData::info` tells what the layout in `MapData::spec` does not, such as the
 types of a map. To look into the map of another application, open it with
-`inspect::map_read_only`, so that a mistake cannot change it.
+`inspect::map_read_only`, so that a mistake cannot change it. For a pin there are
+`loader::pinned_map_read_only` and `loader::pinned_map_write_only`.
 
 `inspect::attached_structures` does the same for
 [structures of a cgroup](kernel.md#choose-a-cgroup).

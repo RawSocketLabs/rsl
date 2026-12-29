@@ -195,6 +195,7 @@ fn dissect(app: &mut App, loopback: NonZeroU32) -> Result<()> {
     assert_eq!(run.data[9], 17);
     assert_eq!(run.data[12..16], [0, 1, 0, 2]);
     assert_eq!(run.data[16..24], [192, 0, 2, 1, 192, 0, 2, 2]);
+    assert_eq!(run.data[52..56], [0, 1, 0x23, 0x45]);
     app.noted(2, 1, 14)?;
 
     // The kernel dissects every frame from a packet socket.

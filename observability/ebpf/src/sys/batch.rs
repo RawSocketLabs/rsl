@@ -66,8 +66,9 @@ pub(crate) unsafe fn read(map: BorrowedFd<'_>, read: &mut Read<'_>) -> (io::Resu
     (result.map(|_| ()).map_err(explain), attr.word(32))
 }
 
-/// Insert or replace entries, or remove them if there are no values. The
-/// number is as for [`read`].
+/// Insert or replace entries, or remove them if there are no values. `locked`
+/// takes the lock of each value that is replaced. The number is as for
+/// [`read`].
 ///
 /// # Safety
 /// `keys` and `values` must have `count` entries in the layout of this map.
@@ -76,8 +77,10 @@ pub(crate) unsafe fn write(
     keys: &[u8],
     values: Option<&[u8]>,
     count: u32,
+    locked: bool,
 ) -> (io::Result<()>, u32) {
     let mut attr = attributes(map, keys.as_ptr(), count);
+    attr.put64(40, if locked { LOCK } else { 0 });
     let command = match values {
         Some(values) => {
             attr.put64(24, values.as_ptr() as u64);

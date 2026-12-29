@@ -176,6 +176,26 @@ impl Slot for HalfPort {
     }
 }
 
+/// A number in network byte order.
+#[repr(transparent)]
+struct Word(u32);
+
+impl Slot for Word {
+    type Value = u32;
+
+    #[inline(always)]
+    unsafe fn load(field: *const Self) -> u32 {
+        // SAFETY: The caller supplies a live, aligned field.
+        u32::from_be(unsafe { (&raw const (*field).0).read_volatile() })
+    }
+
+    #[inline(always)]
+    unsafe fn store(field: *mut Self, value: u32) {
+        // SAFETY: As above, and the verifier checks the permission.
+        unsafe { (&raw mut (*field).0).write_volatile(value.to_be()) }
+    }
+}
+
 /// Address of a packet byte that the kernel shows as a 32-bit number.
 #[repr(transparent)]
 struct PacketPointer(u32);
@@ -965,7 +985,9 @@ record! {
         addresses: [u32; 8];
         /// How to dissect, `BPF_FLOW_DISSECTOR_F_*` bits.
         pub flags: u32;
-        label: u32;
+        /// Flow label of IPv6, 20 bits wide. Zero until the program sets
+        /// it.
+        pub flow_label / set_flow_label: Word => u32;
     }
 }
 
@@ -1081,6 +1103,7 @@ mod tests {
             (size_of::<SkBuffLayout>(), 192),
             (size_of::<XdpLayout>(), 24),
             (offset_of!(FlowKeysLayout, addresses), 16),
+            (offset_of!(FlowKeysLayout, flow_label), 52),
             (size_of::<FlowKeysLayout>(), 56),
             (offset_of!(SkMessageLayout, size), 68),
             (size_of::<SkMessageLayout>(), 80),

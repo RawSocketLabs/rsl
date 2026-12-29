@@ -128,6 +128,20 @@ pub(super) fn joint_trampolines() -> Result<bool> {
     Ok(known)
 }
 
+/// Where `/proc/kallsyms` says that these kernel functions are.
+fn addresses(names: &[&str]) -> Result<Vec<u64>> {
+    let symbols = fs::read_to_string("/proc/kallsyms")?;
+    let address = |name: &&str| -> Result<u64> {
+        let line = symbols.lines().find(|line| {
+            let mut words = line.split_whitespace().skip(2);
+            words.next() == Some(name) && words.next().is_none()
+        });
+        let digits = line.and_then(|line| line.split(' ').next());
+        Ok(u64::from_str_radix(digits.ok_or("missing function")?, 16)?)
+    };
+    names.iter().map(address).collect()
+}
+
 /// Run a loaded program on nothing, for its side effects in the kernel.
 fn poke(app: &Object, name: &str) -> Result<u32> {
     let program = app.program(name).ok_or("missing program")?;
@@ -195,11 +209,24 @@ pub(super) fn run() -> Result<()> {
         })?;
     }
 
-    // The same program at an offset, in an object that has not loaded it.
+    // The same programs at an offset and at addresses, in an object that has
+    // not loaded them.
     let (mut fresh, counted) = load(&plan)?;
     case("probe", 23, Hook::KProbeAt(TESTS[0], 0), 1)
         .cookie(80)
         .check(&mut fresh, &counted, || poke(&other, "trigger").map(drop))?;
+    let addresses = addresses(&TESTS)?;
+    let by_address = Hook::KProbeAddresses(&addresses);
+    for case in [
+        case("probes", 9, by_address, 2).cookies(&[5, 6], 6),
+        case("returns", 10, by_address, 2).cookies(&[5, 6], 6),
+        case("probe_session", 11, by_address, 4),
+    ] {
+        let name = format!("functions: {} by address", case.program);
+        part(&name, || {
+            case.check(&mut fresh, &counted, || poke(&other, "trigger").map(drop))
+        })?;
+    }
 
     for case in [
         case("raw", 18, Hook::RawTracePoint("sys_enter"), 1).cookie(79),

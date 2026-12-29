@@ -182,7 +182,7 @@ the kind. Run the test in the last column after the
 | `lsm_cgroup` | `LsmCgroup(name, &btf, fd)` | The same for one cgroup | `--functions` |
 | `iter` | `Iterator(name, &btf)` | Kind of kernel object. Read it with `Link::read` | `--functions`, `--walks` |
 | `kprobe`, `kretprobe` | `KProbe(name)`, `KProbeAt(name, offset)` | kprobe perf PMU and symbol | `--hooks`, `--functions` |
-| `kprobe.multi`, `kretprobe.multi`, `kprobe.session` | `KProbes(names)` | Several symbols with one link | `--functions` |
+| `kprobe.multi`, `kretprobe.multi`, `kprobe.session` | `KProbes(names)`, `KProbeAddresses(addresses)` | Several symbols or addresses with one link | `--functions` |
 | `uprobe`, `uretprobe` | `UProbe(&site)` | Executable file and function offset | `--userspace` |
 | `uprobe.multi`, `uretprobe.multi`, `uprobe.session` | `UProbes(&sites)` | Several offsets in one file | `--functions` |
 | `usdt` | `Usdt(&site)` or `event.install` | Static instruction, site cookie and optional semaphore | `--userspace` |
@@ -412,8 +412,9 @@ The other members have no names in it.
 - The clock is part of the type `Timer<C>`, because an entry keeps the clock
   that it was first set up with. Linux does not tell which one that was, so
   remove a pinned map when you change the clock of its timers.
-- `update_locked` leaves the timer of an entry in a `HashMap` alone. Every
-  other update stops it, as do both kinds in an `Array` or `ResizableHashMap`.
+- The locked updates (`update_locked`, `replace_locked`, `update_many_locked`)
+  leave the timer of an entry in a `HashMap` alone. Every other update stops it,
+  as does each kind in an `Array` or `ResizableHashMap`.
 - A closure becomes a function of its own. It cannot capture anything, since
   the stack is gone when it runs.
 - `prepare` accepts `EBUSY`, which means that the timer or work is set up

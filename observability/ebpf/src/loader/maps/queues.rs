@@ -88,7 +88,7 @@ impl<T: Plain> Queue<T> {
     pub fn pop(&self) -> io::Result<Option<T>> {
         // SAFETY: As for `push`, with room for one value.
         present(receive(|out| unsafe {
-            sys::take(self.0.as_fd(), &[], out)
+            sys::take(self.0.as_fd(), &[], out, 0)
         }))
     }
 

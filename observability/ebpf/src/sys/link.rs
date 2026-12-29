@@ -63,15 +63,15 @@ pub(crate) enum Details<'a> {
     /// `union bpf_iter_link_info`.
     Iterator(&'a [u32; 4]),
 
-    /// Kernel functions by name.
+    /// Several kernel functions.
     KernelFunctions {
         /// `BPF_F_KPROBE_MULTI_*`.
         flags: u32,
 
-        /// Names, which the caller keeps alive.
-        names: &'a [*const c_char],
+        /// Which ones.
+        functions: Functions<'a>,
 
-        /// Empty, or one for each name.
+        /// Empty, or one for each function.
         cookies: &'a [u64],
     },
 
@@ -121,6 +121,25 @@ pub(crate) enum Details<'a> {
     },
 }
 
+/// How to name several kernel functions.
+#[derive(Clone, Copy)]
+pub(crate) enum Functions<'a> {
+    /// Names, which the caller keeps alive.
+    Names(&'a [*const c_char]),
+
+    /// Addresses as in `/proc/kallsyms`.
+    Addresses(&'a [u64]),
+}
+
+impl Functions<'_> {
+    const fn count(self) -> usize {
+        match self {
+            Self::Names(names) => names.len(),
+            Self::Addresses(addresses) => addresses.len(),
+        }
+    }
+}
+
 /// Address of an optional array.
 fn array<T>(values: &[T]) -> u64 {
     if values.is_empty() {
@@ -168,12 +187,15 @@ fn encode(
         }
         Details::KernelFunctions {
             flags,
-            names,
+            functions,
             cookies,
         } => {
             attr.put(16, flags);
-            attr.put(20, length(names.len())?);
-            attr.put64(24, array(names));
+            attr.put(20, length(functions.count())?);
+            match functions {
+                Functions::Names(names) => attr.put64(24, array(names)),
+                Functions::Addresses(addresses) => attr.put64(32, array(addresses)),
+            }
             attr.put64(40, array(cookies));
         }
         Details::UserFunctions {
@@ -223,7 +245,9 @@ pub(crate) fn create(
     // The kernel reads one array element per name, position or ID.
     let paired = |count: usize, values: usize| values == 0 || values == count;
     let consistent = match details {
-        Details::KernelFunctions { names, cookies, .. } => paired(names.len(), cookies.len()),
+        Details::KernelFunctions {
+            functions, cookies, ..
+        } => paired(functions.count(), cookies.len()),
         Details::UserFunctions {
             offsets,
             counters,
@@ -376,6 +400,22 @@ mod tests {
         assert_eq!((attr.word(16), attr.wide(24)), (9, 7));
 
         let (offsets, cookies) = ([1u64, 2], [3u64, 4]);
+        let names = [c"f".as_ptr(), c"g".as_ptr()];
+        for (functions, list) in [
+            (Functions::Names(&names), [names.as_ptr() as u64, 0]),
+            (Functions::Addresses(&offsets), [0, offsets.as_ptr() as u64]),
+        ] {
+            let details = Details::KernelFunctions {
+                flags: 1,
+                functions,
+                cookies: &cookies,
+            };
+            let attr = encoded(Target::Program, details);
+            assert_eq!((attr.word(16), attr.word(20)), (1, 2));
+            assert_eq!([attr.wide(24), attr.wide(32)], list);
+            assert_eq!(attr.wide(40), cookies.as_ptr() as u64);
+        }
+
         let path = c"/bin/true";
         let attr = encoded(
             Target::Program,

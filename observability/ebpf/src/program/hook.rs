@@ -126,6 +126,11 @@ pub enum Hook<'a> {
     /// Several kernel functions with one link.
     KProbes(&'a [&'a str]),
 
+    /// [`Self::KProbes`] by the addresses of the functions, as
+    /// `/proc/kallsyms` lists them. This finds a function whose name another
+    /// one has too, and Linux need not search for names.
+    KProbeAddresses(&'a [u64]),
+
     /// The start or the return of a function in an application. The
     /// [`Probe`] says which processes it covers.
     UProbe(&'a Probe<'a>),
@@ -320,7 +325,7 @@ impl Hook<'_> {
 
             // The kernel can only return from the start of a function.
             Self::KProbeAt(..) => section == ProgramSection::KProbe,
-            Self::KProbes(_) => place == Place::KernelProbes,
+            Self::KProbes(_) | Self::KProbeAddresses(_) => place == Place::KernelProbes,
             Self::UProbe(site) => place == Place::UserProbe && site.note().is_none(),
             Self::UProbes(_) => place == Place::UserProbes,
             Self::Usdt(site) => place == Place::StaticEvent && site.note().is_some(),
@@ -383,6 +388,7 @@ impl Hook<'_> {
                 target.interface = interface;
             }
             Self::KProbes(_)
+            | Self::KProbeAddresses(_)
             | Self::UProbe(_)
             | Self::PerfEvent(_)
             | Self::Tcx(_)
@@ -551,6 +557,10 @@ impl Hook<'_> {
                 kernel_probe(fd, name, offset, section, options.cookie)?
             }
             Self::KProbes(names) => kernel_probes(fd, names, section, options.cookies)?,
+            Self::KProbeAddresses(addresses) => {
+                let functions = link::Functions::Addresses(addresses);
+                attach_probes(fd, functions, section, options.cookies)?
+            }
             Self::UProbe(site) => site.attach(fd, section.returns(), options.cookie)?,
             Self::Usdt(site) => site.attach(fd, false, site.cookie())?,
             Self::UProbes(sites) => Probe::attach_all(sites, fd, section, options.cookies)?,
@@ -665,9 +675,19 @@ fn kernel_probes(
         .map(|name| symbol(name))
         .collect::<io::Result<Vec<_>>>()?;
     let pointers: Vec<*const c_char> = names.iter().map(|name| name.as_ptr()).collect();
+    attach_probes(fd, link::Functions::Names(&pointers), section, cookies)
+}
+
+/// Attach to several kernel functions with one link.
+fn attach_probes(
+    fd: BorrowedFd<'_>,
+    functions: link::Functions<'_>,
+    section: ProgramSection,
+    cookies: &[u64],
+) -> Result<OwnedFd, ProgramError> {
     let details = link::Details::KernelFunctions {
         flags: u32::from(section.returns()),
-        names: &pointers,
+        functions,
         cookies,
     };
     create(fd, link::Target::Program, section.attach_type(), 0, details)
@@ -761,6 +781,7 @@ mod tests {
             (Hook::KProbeAt("f", 4), S::KProbe, (2, 0)),
             (Hook::KProbes(&["f"]), S::KProbeMulti, (2, 42)),
             (Hook::KProbes(&["f"]), S::KProbeSession, (2, 56)),
+            (Hook::KProbeAddresses(&[4096]), S::KRetProbeMulti, (2, 42)),
             (Hook::Xdp(index, XdpMode::Generic), S::Xdp, (6, 37)),
             (Hook::Tcx(index), S::TcxIngress, (3, 46)),
             (Hook::Tcx(index), S::TcxEgress, (3, 47)),

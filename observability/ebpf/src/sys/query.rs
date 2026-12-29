@@ -335,10 +335,22 @@ pub(crate) fn link(fd: BorrowedFd<'_>) -> io::Result<LinkAnswer> {
     Ok(LinkAnswer { data, name, words })
 }
 
+/// One program at a place, or one map with a structure.
+pub(crate) struct Entry {
+    /// ID of the program or map.
+    pub id: u32,
+
+    /// ID of the link, zero where the kernel does not tell it.
+    pub link: u32,
+
+    /// `BPF_F_ALLOW_*` of its security hook, zero for other hooks.
+    pub flags: u32,
+}
+
 /// What `BPF_PROG_QUERY` found at one place.
 pub(crate) struct Chain {
-    /// Program and, where the kernel tells it, link.
-    pub programs: Vec<(u32, u32)>,
+    /// What is there.
+    pub programs: Vec<Entry>,
 
     /// `BPF_F_ALLOW_*` of a cgroup.
     pub flags: u32,
@@ -398,7 +410,9 @@ pub(crate) fn attached(
         }
         flags = attr.word(12);
         revision = attr.wide(56);
-        Ok((ids.into_iter().zip(link_ids).collect(), total))
+        let entries = ids.into_iter().zip(link_ids).zip(each_flags);
+        let entries = entries.map(|((id, link), flags)| Entry { id, link, flags });
+        Ok((entries.collect(), total))
     })?;
     Ok(Chain {
         programs,

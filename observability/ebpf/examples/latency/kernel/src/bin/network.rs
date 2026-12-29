@@ -54,6 +54,8 @@ fn dissect(ctx: Context<FlowDissector>) -> Verdict<FlowDissector> {
     keys.set_ip4(Ipv4Addr::new(192, 0, 2, 1), Ipv4Addr::new(192, 0, 2, 2));
     keys.set_source_port(1);
     keys.set_destination_port(2);
+    keys.set_flow_label(0x1_2340);
+    keys.set_flow_label(keys.flow_label() + 5);
     ctx.pass()
 }
 

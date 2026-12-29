@@ -52,7 +52,8 @@ pub use events::{EventError, Events};
 pub use maps::{
     Array, BatchError, BloomFilter, CpuMap, Descriptors, DeviceMap, Entries, HashMap, MapData,
     PerCpuArray, PerCpuCounters, PerCpuHashMap, ProgramTable, Queue, RingMap, Storage, Update,
-    UserRingMap, check_ring, counter, pinned_map, typed_pin,
+    UserRingMap, check_ring, counter, pinned_map, pinned_map_read_only, pinned_map_write_only,
+    typed_pin,
 };
 pub use modules::ModuleTypes;
 pub use perf::{PerfArray, PerfEvents, PerfSample};

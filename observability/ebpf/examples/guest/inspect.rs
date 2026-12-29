@@ -627,6 +627,7 @@ fn groups(app: &mut App, btf: &Btf<'_>) -> Result<()> {
     let chain = inspect::attached(At::File(inner.as_fd()), AttachType::LsmCgroup)?;
     assert_eq!(chain.programs.len(), 1);
     assert_eq!(chain.programs[0].program, link.program_id()?);
+    assert_eq!((chain.flags, chain.programs[0].flags), (0, 2));
 
     // The group ends before its link.
     fs::remove_dir(paths[1])?;

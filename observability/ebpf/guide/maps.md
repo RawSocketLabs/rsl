@@ -190,8 +190,11 @@ total.lock.with(|| {
 
 The host and the program replace a whole value under the same lock with
 `update_locked`, or `set_locked` for an array. The host reads one with
-`get_locked`. Nothing forces
-a program to take the lock, so a member changed outside `with` is not guarded.
+`get_locked`, and removes one with `take_locked`. `replace_locked` changes only a
+key that exists. For many entries there are `entries().locked()` and
+`update_many_locked`, or `get_all_locked` and `set_all_locked` for an array.
+Nothing forces a program to take the lock, so a member changed outside `with` is
+not guarded.
 
 `SpinLock` allows no helper calls inside `with`. Kprobes, tracepoints and perf
 event programs cannot use a map that has one. `ResilientLock` works there too,

@@ -271,6 +271,16 @@ fn arrays(object: &mut Object) -> Result<()> {
     pairs.set_all(&[[1, 2], [3, 4]])?;
     assert_eq!(pairs.get_all()?, [[1, 2], [3, 4]]);
 
+    // Its values have no lock.
+    for refused in [
+        pairs.get_all_locked().map(drop),
+        pairs.set_all_locked(&[[5, 6], [7, 8]]),
+    ] {
+        let number = refused.err().and_then(|error| error.raw_os_error());
+        assert_eq!(number, Some(libc::EINVAL));
+    }
+    assert_eq!(pairs.get(0)?, [1, 2]);
+
     let tally: PerCpuArray<u64> = take(object, "TALLY")?;
     let cpus = tally.cpus().len() as u64;
     let values: Vec<Vec<u64>> = (0..u64::from(MANY) * 2)
