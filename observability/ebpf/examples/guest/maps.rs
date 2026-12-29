@@ -10,7 +10,7 @@ use std::os::fd::{AsFd, AsRawFd, OwnedFd};
 use std::os::unix::fs::MetadataExt;
 use std::path::Path;
 use std::sync::atomic::{AtomicU32, Ordering};
-use std::thread::sleep;
+use std::thread::{self, sleep};
 use std::time::{Duration, Instant};
 
 use rsl_ebpf::Plain;
@@ -26,11 +26,11 @@ use rsl_ebpf::maps::Prefix;
 use rsl_ebpf::program::{Counter, Hook, Link, XdpMode};
 use rsl_ebpf::uapi::MapType;
 
-use super::Result;
 use super::batches;
 use super::helpers::{App, member};
 use super::network::{check, create, enable_pair, send, shared};
-use super::packets::{cgroups, enable, synthetic};
+use super::packets::{cgroups, enable, pin_thread, synthetic};
+use super::{Result, page_size};
 
 const LOCAL: Ipv4Addr = Ipv4Addr::LOCALHOST;
 
@@ -252,7 +252,7 @@ fn rings(app: &mut App) -> Result<()> {
         ("wake_after_discard", 33, &[1][..]),
         ("wake_after_quiet", 34, &[2, 3]),
     ] {
-        let woken = std::thread::scope(|scope| -> Result<Duration> {
+        let woken = thread::scope(|scope| -> Result<Duration> {
             // A reader can move to another thread but not be shared.
             let reader = &mut wakes;
             let sleeper = scope.spawn(move || {
@@ -274,6 +274,25 @@ fn rings(app: &mut App) -> Result<()> {
         }
         assert_eq!(wakes.read()?, None);
     }
+    Ok(())
+}
+
+/// Send events from the first CPU alone, as each CPU has its own buffer.
+fn burst(app: &App, count: u64) -> Result<()> {
+    let program = app.object.program("emit_frame").ok_or("missing program")?;
+    let program = program.fd()?;
+    thread::scope(|scope| {
+        let sender = scope.spawn(|| -> io::Result<()> {
+            pin_thread(0)?;
+            for _ in 0..count {
+                program
+                    .test_run(&synthetic(), &mut [0; 128])
+                    .map_err(io::Error::other)?;
+            }
+            Ok(())
+        });
+        sender.join().map_err(|_| "the sender failed")
+    })??;
     Ok(())
 }
 
@@ -305,24 +324,21 @@ fn perf(app: &mut App) -> Result<()> {
         assert_eq!(sample.rest[..length], frame[..length], "{name}");
     }
 
-    // One page is soon full.
-    for _ in 0..200 {
-        let program = app.object.program("emit_frame").ok_or("missing program")?;
-        program.fd()?.test_run(&frame, &mut [0; 128])?;
-    }
+    // One page is soon full: an event has more than 32 bytes.
+    let sent = page_size() / 32;
+    burst(app, sent)?;
     let mut count = 0;
     while events.read()?.is_some() {
         count += 1;
     }
 
     // Linux reports the loss with the next event that finds room.
-    let program = app.object.program("emit_frame").ok_or("missing program")?;
-    program.fd()?.test_run(&frame, &mut [0; 128])?;
+    burst(app, 1)?;
     while events.read()?.is_some() {
         count += 1;
     }
     assert!(events.lost() > 0);
-    assert_eq!(count + events.lost(), 201);
+    assert_eq!(count + events.lost(), sent + 1);
     writeln!(
         io::stdout(),
         "perf events: {count} read, {} lost",

@@ -22,12 +22,12 @@ use rsl_ebpf::inspect;
 use rsl_ebpf::loader::{Descriptors, HashMap, MapData, PerCpuHashMap, Storage, Update};
 use rsl_ebpf::program::{AttachOptions, CgroupOrder, Hook, Link, ProgramError, Walk};
 
-use super::Result;
 use super::helpers::App;
 use super::netlink::{Pair, modules, pair};
 use super::network::{attribute, connection, routing, send};
 use super::packets::{PAYLOAD, cgroups, enable};
 use super::resources::shared;
+use super::{Result, page_size};
 
 /// What the walks over the maps begin with.
 const NUMBERS: [(u32, u64); 3] = [(1, 10), (2, 20), (3, 30)];
@@ -346,12 +346,13 @@ fn buffers(app: &mut App, btf: &Btf<'_>) -> Result<()> {
         )?);
     }
     let before: Vec<[u64; 1]> = walk(app, btf, ["dmabuf", "buffers"], None)?;
-    let _small = shared(4096)?;
-    let _large = shared(12 * 4096)?;
+    let page = page_size();
+    let _small = shared(page)?;
+    let _large = shared(12 * page)?;
     let mut after = walk(app, btf, ["dmabuf", "buffers"], None)?;
     after.retain(|size| !before.contains(size));
     after.sort_unstable();
-    assert_eq!(after, [[4096], [12 * 4096]]);
+    assert_eq!(after, [[page], [12 * page]]);
     Ok(said("an iterator lists shared buffers")?)
 }
 

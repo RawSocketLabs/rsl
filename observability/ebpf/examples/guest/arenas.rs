@@ -3,7 +3,7 @@
 
 use std::ffi::CStr;
 use std::fs;
-use std::io::{self, ErrorKind};
+use std::io::{self, ErrorKind, Write};
 use std::mem::offset_of;
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
 use std::path::Path;
@@ -14,12 +14,9 @@ use rsl_ebpf::image::Image;
 use rsl_ebpf::loader::{Arena, Array, MapData, pinned_map, take};
 use rsl_ebpf::{ArenaPtr, Plain};
 
-use super::Result;
 use super::helpers::App;
 use super::timers::call;
-
-/// Bytes in a page of x86-64.
-const PAGE: u64 = 4096;
+use super::{Result, page_size};
 
 #[derive(Clone, Copy, Debug, PartialEq, Plain)]
 #[repr(C)]
@@ -37,18 +34,32 @@ struct Node {
     value: u64,
 }
 
+/// What the programs have to know.
+fn globals() -> Result<Globals<'static>> {
+    let mut globals = Globals::default();
+    globals.set("PAGE", page_size())?;
+    if cfg!(target_arch = "loongarch64") {
+        globals.set("ATOMICS", 0u32)?;
+        writeln!(
+            io::stdout(),
+            "not tested on this processor: atomic changes in arenas"
+        )?;
+    }
+    Ok(globals)
+}
+
 pub(super) fn run() -> Result<()> {
     let kernel = fs::read("/sys/kernel/btf/vmlinux")?;
     let btf = Btf::parse(&kernel)?;
     let bytes = fs::read("/arenas.o")?;
     let image = Image::parse(&bytes)?;
-    let mut app = App::load("arenas", &image.bind_for(&Globals::default(), &btf)?)?;
+    let mut app = App::load("arenas", &image.bind_for(&globals()?, &btf)?)?;
 
     // The object says how large the root is. A rejected map can be tried
     // again, and keeps its memory.
     assert!(take::<Arena<u64>>(&mut app.object, "HEAP").is_err());
     let heap: Arena<Root> = take(&mut app.object, "HEAP")?;
-    assert_eq!(heap.byte_len() as u64, 64 * PAGE);
+    assert_eq!(heap.byte_len() as u64, 64 * page_size());
     assert_eq!(heap.root_ptr().address() % (1 << 32), 0x1_0000);
 
     lists(&mut app, &heap)?;
@@ -64,7 +75,7 @@ pub(super) fn run() -> Result<()> {
     let small: Arena<u64> = take(&mut app.object, "SMALL")?;
     call(&mut app, "fill", 5)?;
     assert_eq!(small.root(), 1);
-    let last = small.root_ptr().byte_add(4 * PAGE - 8);
+    let last = small.root_ptr().byte_add(4 * page_size() - 8);
     assert_eq!(small.get(last), Some(6));
     assert_eq!(small.get(last.add(1)), None);
     Ok(())
@@ -85,7 +96,7 @@ fn lists(app: &mut App, heap: &Arena<Root>) -> Result<()> {
     assert_eq!(values, [10, 9, 8, 7, 6, 5, 4, 3, 2, 1]);
 
     // Leave the page of the program alone. This one has no memory yet.
-    let page = heap.root_ptr().byte_add(20 * PAGE).cast::<Node>();
+    let page = heap.root_ptr().byte_add(20 * page_size()).cast::<Node>();
     heap.populate(page, 300)?;
     for index in 0..300 {
         let next = if index == 299 {
@@ -121,7 +132,7 @@ fn changes(heap: &Arena<Root>) {
 /// Pointers that are not in the arena, or not to a whole value.
 fn strays(heap: &Arena<Root>) {
     let start = heap.root_ptr().cast::<u64>();
-    let end = start.byte_add(64 * PAGE);
+    let end = start.byte_add(64 * page_size());
     for pointer in [
         ArenaPtr::null(),
         ArenaPtr::from_address(0x1_0000),
@@ -160,7 +171,7 @@ fn freed(app: &mut App, heap: &Arena<Root>) -> Result<()> {
 /// Another load can use a pinned arena, unless its start is elsewhere.
 fn pins(image: &Image<'_>, btf: &Btf<'_>) -> Result<()> {
     let path = Path::new("/sys/fs/bpf/heap");
-    let mut plan = image.bind_for(&Globals::default(), btf)?;
+    let mut plan = image.bind_for(&globals()?, btf)?;
     plan.map_pin_path("HEAP", path)?;
     let mut first = plan.load()?;
     let heap: Arena<Root> = take(&mut first, "HEAP")?;

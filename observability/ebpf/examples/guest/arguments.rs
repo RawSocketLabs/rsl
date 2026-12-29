@@ -118,7 +118,9 @@ fn arguments() -> Result<()> {
     let bytes = fs::read("/arguments.o")?;
     let kernel = fs::read("/sys/kernel/btf/vmlinux")?;
     let btf = Btf::parse(&kernel)?;
-    let mut app = Image::parse(&bytes)?.bind(&contracts::owner()?)?.load()?;
+    let mut app = Image::parse(&bytes)?
+        .bind_for(&contracts::owner()?, &btf)?
+        .load()?;
     let mut events: Events<Seen> = app.events("SEEN")?;
     let syscall = |event| Hook::TracePoint {
         category: "syscalls",

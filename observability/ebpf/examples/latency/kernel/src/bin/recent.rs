@@ -37,14 +37,22 @@ fn fill() {
 
 #[inline(always)]
 fn count() -> Checked {
-    for number in 0..1000 {
-        check!(HISTORY.send(&number));
-    }
+    // Four times as many events as there is room for.
+    let events = (HISTORY.capacity() / 4) as u32;
+    let sent = good!(repeat(events, |number| {
+        if HISTORY.send(&number.into()) {
+            ControlFlow::Continue(())
+        } else {
+            ControlFlow::Break(())
+        }
+    }));
+    check!(sent == events);
 
-    // Room for 256 events less one, since Linux keeps a byte free.
-    check!(HISTORY.unread() == 255 * 16);
+    // One event less than there is room for, since Linux keeps a byte free.
+    let full = HISTORY.capacity() - 16;
+    check!(HISTORY.unread() == full);
     let unused = some!(HISTORY.reserve());
-    check!(HISTORY.unread() == 255 * 16);
+    check!(HISTORY.unread() == full);
     drop(unused);
     Ok(())
 }

@@ -17,7 +17,7 @@ use rsl_ebpf::mapping;
 use rsl_ebpf::program::{Hook, PinnedProbe, ProgramError, unload};
 use rsl_ebpf::ring;
 
-use super::Result;
+use super::{Result, page_size};
 
 fn getpid_symbol(btf: &Btf<'_>) -> Result<&'static str> {
     for name in [
@@ -25,6 +25,7 @@ fn getpid_symbol(btf: &Btf<'_>) -> Result<&'static str> {
         "__arm64_sys_getpid",
         "__s390x_sys_getpid",
         "__riscv_sys_getpid",
+        "sys_getpid",
         "__do_sys_getpid",
     ] {
         match btf.function_id(name) {
@@ -268,20 +269,21 @@ fn rust_ring() -> Result<()> {
     let events: RingMap = take(&mut object, "EVENTS")?;
     let counts: PerCpuCounters = take(&mut object, "COUNTS")?;
     assert!(object.take_map("EVENTS").is_none());
-    assert_eq!(events.capacity(), 4096);
+    assert_eq!(u64::from(events.capacity()), page_size().max(4096));
     let link = TRACE.install(&mut object, "enter")?;
     drop(object);
 
     // SAFETY: The unpinned ring was created for this test. Only one
     // reader exists at a time, including across the simulated restart.
     let mut reader = unsafe { events.reader()? };
-    for _ in 0..512 {
+    let calls = u64::from(events.capacity() / 8);
+    for _ in 0..calls {
         trigger();
     }
     let submitted = counter(&counts, 0)?;
     let dropped = counter(&counts, 1)?;
     assert!(submitted > 0 && dropped > 0);
-    assert_eq!(submitted + dropped, 512);
+    assert_eq!(submitted + dropped, calls);
     assert!(ring::pending(&events)?);
     let first = reader.read()?.ok_or("missing first record")?;
     let payload = first.data().to_owned();

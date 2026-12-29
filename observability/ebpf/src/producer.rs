@@ -246,6 +246,7 @@ pub mod context;
 mod declarations;
 #[doc(hidden)]
 pub mod kernel;
+pub mod loongarch64;
 pub mod maps;
 mod memory;
 pub(crate) mod object;
@@ -284,6 +285,7 @@ pub use rsl_ebpf_macros::{
     tcx_ingress, tp_btf, tracepoint, uprobe, uprobe_multi, uprobe_session, uretprobe,
     uretprobe_multi, usdt, xdp, xdp_cpumap, xdp_devmap,
 };
+pub mod powerpc64;
 mod print;
 pub mod raw;
 #[allow(

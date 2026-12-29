@@ -7,7 +7,7 @@
 use core::mem::offset_of;
 use core::ops::ControlFlow;
 
-use rsl_ebpf::producer::{Arena, Array, each, map, syscall};
+use rsl_ebpf::producer::{Arena, Array, Global, each, global, map, syscall};
 use rsl_ebpf::{ArenaPtr, Plain};
 
 #[path = "../notes.rs"]
@@ -21,8 +21,13 @@ use checks::{Checked, done};
 
 rsl_ebpf::object!(license: "GPL");
 
-/// Bytes in a page of x86-64.
-const PAGE: u64 = 4096;
+/// Bytes in a page of this machine.
+#[global]
+static PAGE: Global<u64> = Global::new(0);
+
+/// Not zero if Linux can change a value in an arena in one step on this processor.
+#[global]
+static ATOMICS: Global<u32> = Global::new(1);
 
 #[derive(Clone, Copy, Plain)]
 #[repr(C)]
@@ -61,7 +66,7 @@ fn build() {
 fn built() -> Checked {
     let root = HEAP.root().parts();
     let page: ArenaPtr<Node> = some!(HEAP.allocate_pages(1));
-    check!(page.address().is_multiple_of(PAGE));
+    check!(page.address().is_multiple_of(PAGE.get()));
     check!(page.address() >> 32 == HEAP.root_ptr().address() >> 32);
 
     let mut failed = 0;
@@ -76,11 +81,15 @@ fn built() -> Checked {
         place.value.set(index + 1);
         let before = root.first.get();
         place.next.set(before);
-        if root.first.compare_exchange(before, node).is_err() {
+        if ATOMICS.get() == 0 {
+            root.first.set(node);
+            root.count.set(root.count.get() + 1);
+        } else if root.first.compare_exchange(before, node).is_ok() {
+            root.count.add(1);
+        } else {
             failed = u64::from(line!());
             return ControlFlow::Break(());
         }
-        root.count.add(1);
         ControlFlow::Continue(())
     }));
     check!(failed == 0);
@@ -115,7 +124,14 @@ fn walked() -> Checked {
 
 #[syscall]
 fn change() {
-    done(2, changed());
+    done(
+        2,
+        if ATOMICS.get() != 0 {
+            changed()
+        } else {
+            written()
+        },
+    );
 }
 
 /// Every change in one step, for each width.
@@ -155,6 +171,17 @@ fn changed() -> Checked {
     Ok(())
 }
 
+/// What [`changed`] leaves behind, one plain write at a time.
+#[inline(always)]
+fn written() -> Checked {
+    let root = HEAP.root().parts();
+    root.count.set(5);
+    root.small.set(5);
+    root.signed.set(7);
+    check!((root.count.get(), root.small.get(), root.signed.get()) == (5, 5, 7));
+    Ok(())
+}
+
 #[syscall]
 fn stray() {
     done(3, strayed());
@@ -171,8 +198,8 @@ fn strayed() -> Checked {
     check!(HEAP.slot(root.byte_add(1).cast::<u8>()).is_some());
 
     // A page in the arena without memory, one behind it, and the hole before.
-    let bare = root.byte_add(40 * PAGE).cast::<u64>();
-    let after = root.byte_add(64 * PAGE).cast::<u64>();
+    let bare = root.byte_add(40 * PAGE.get()).cast::<u64>();
+    let after = root.byte_add(64 * PAGE.get()).cast::<u64>();
     let before = ArenaPtr::<u64>::from_address(8);
     let mut wrong = 0;
     for pointer in [bare, after, before] {
@@ -220,23 +247,23 @@ fn filled() -> Checked {
     check!(SMALL.root().get() == 0);
     check!(SMALL.reserve_pages(root, 1) == Err(-16));
     check!(SMALL.reserve_pages(root.byte_add(1), 1) == Err(-22));
-    check!(SMALL.reserve_pages(root.byte_add(PAGE), 4) == Err(-22));
-    good!(SMALL.reserve_pages(root.byte_add(PAGE), 1));
+    check!(SMALL.reserve_pages(root.byte_add(PAGE.get()), 4) == Err(-22));
+    good!(SMALL.reserve_pages(root.byte_add(PAGE.get()), 1));
 
     check!(SMALL.allocate_pages::<u64>(0).is_none());
     check!(SMALL.allocate_pages::<u64>(3).is_none());
     let two: ArenaPtr<u64> = some!(SMALL.allocate_pages(2));
-    check!(two == root.byte_add(2 * PAGE));
+    check!(two == root.byte_add(2 * PAGE.get()));
     check!(SMALL.allocate_pages::<u64>(1).is_none());
 
-    let last = some!(SMALL.slot(two.add(1023)));
+    let last = some!(SMALL.slot(two.byte_add(2 * PAGE.get() - 8)));
     last.set(5);
     check!(last.get() == 5);
 
     // A pointer into the page frees all of it, and its new owner gets zeros.
-    SMALL.free_pages(two.add(1023), 1);
+    SMALL.free_pages(two.byte_add(2 * PAGE.get() - 8), 1);
     let again: ArenaPtr<u64> = some!(SMALL.allocate_pages(1));
-    check!(again == two.byte_add(PAGE));
+    check!(again == two.byte_add(PAGE.get()));
     check!(last.get() == 0);
     last.set(6);
     SMALL.root().set(1);

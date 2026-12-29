@@ -7,7 +7,7 @@
 use rsl_ebpf::kernel_has;
 use rsl_ebpf::producer::context::{Context, UProbe, URetProbe, Usdt};
 use rsl_ebpf::producer::{Counters, ThreadFilter};
-use rsl_ebpf::producer::{aarch64, riscv64, s390x, x86_64};
+use rsl_ebpf::producer::{aarch64, loongarch64, powerpc64, riscv64, s390x, x86_64};
 use rsl_ebpf::producer::{global, map, uprobe, uretprobe, usdt};
 
 rsl_ebpf::object!(license: "GPL");
@@ -75,6 +75,20 @@ fn phase(ctx: Context<Usdt>) {
             match ctx.cookie() {
                 1 => record(2, ctx.riscv64_register(A0) == 41),
                 2 => record(3, ctx.riscv64_register(A1) == 42),
+                _ => record(5, false),
+            }
+        } else if kernel_has!(user_pt_regs.softe) {
+            use powerpc64::Register::{R3, R4};
+            match ctx.cookie() {
+                1 => record(2, ctx.powerpc64_register(R3) == 41),
+                2 => record(3, ctx.powerpc64_register(R4) == 42),
+                _ => record(5, false),
+            }
+        } else if kernel_has!(user_pt_regs.csr_era) {
+            use loongarch64::Register::{A0, A1};
+            match ctx.cookie() {
+                1 => record(2, ctx.loongarch64_register(A0) == 41),
+                2 => record(3, ctx.loongarch64_register(A1) == 42),
                 _ => record(5, false),
             }
         } else {

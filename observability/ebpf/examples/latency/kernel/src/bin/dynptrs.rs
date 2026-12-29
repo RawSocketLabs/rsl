@@ -417,7 +417,8 @@ fn contents(file: KernelPtr<u8>, waits: bool) -> Checked {
             copied,
             bytes.read::<u64>(5592)?,
             bytes.read::<u8>(6000),
-            bytes.read::<u8>(8192),
+            // Pages have at most 65536 bytes.
+            bytes.read::<u8>(65536),
         ))
     });
     let (copied, direct, end, outside) = good!(result);

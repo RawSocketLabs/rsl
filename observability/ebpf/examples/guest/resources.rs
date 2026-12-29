@@ -19,7 +19,7 @@ use super::helpers::App;
 use super::packets::{cgroups, enable};
 use super::raw::inside;
 use super::signing::{PROCESS, add_key};
-use super::{Result, mount};
+use super::{Result, mount, page_size};
 
 /// What the programs read from this process.
 static TEXT: &CStr = c"from the host";
@@ -77,9 +77,9 @@ pub(super) fn run() -> Result<()> {
     call(&mut app, "caches")?;
     app.passed("caches", 5, 1)?;
 
-    let buffer = shared(3 << 12)?;
+    let buffer = shared(3 * page_size())?;
     call(&mut app, "shared")?;
-    app.noted("shared", 6, 1, 3 << 12)?;
+    app.noted("shared", 6, 1, 3 * page_size())?;
     drop(buffer);
     call(&mut app, "waking")?;
     let known = cfg!(any(target_arch = "x86_64", target_arch = "aarch64"));

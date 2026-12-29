@@ -21,7 +21,7 @@ use rsl_ebpf::ring::{self, Fault};
 use super::helpers::App;
 use super::packets::{enable, synthetic};
 use super::timers::{call, load};
-use super::{Result, mount};
+use super::{Result, mount, page_size};
 
 const MAGIC: &[u8; 8] = b"RSLBYTES";
 
@@ -128,21 +128,28 @@ fn requests(app: &mut App, events: &mut Events<[u8]>) -> Result<()> {
     assert_eq!(numbers.unread()?, 32);
     assert_eq!(add(app)?, [2, 7], "the short record is only counted");
 
-    // Three times the size of the ring, which takes 256 of these records.
+    // Three times the size of the ring, which has one page. On x86-64 it takes
+    // 256 of these records.
+    let page = page_size();
+    let full = page / 16;
     for _ in 0..3 {
         assert!(numbers.wait(8, Duration::ZERO)?);
-        for _ in 0..256 {
+        for _ in 0..full {
             assert!(numbers.send(&2u64.to_ne_bytes())?);
         }
         assert!(!numbers.send(&[])?);
         assert!(!numbers.wait(8, Duration::ZERO)?);
-        assert_eq!(add(app)?, [256, 512]);
+        assert_eq!(add(app)?, [full, 2 * full]);
     }
-    assert!(matches!(numbers.send(&[0; 4089]), Err(Fault::Oversize)));
+    assert!(matches!(
+        numbers.send(&vec![0; usize::try_from(page)? - 7]),
+        Err(Fault::Oversize)
+    ));
 
     // These records take 24 bytes each, so a full ring still has 16 bytes left.
     let wide = [2u64.to_ne_bytes(); 2].concat();
-    for _ in 0..170 {
+    let full = page / 24;
+    for _ in 0..full {
         assert!(numbers.send(&wide)?);
     }
     assert!(!numbers.send(&wide)?);
@@ -161,7 +168,7 @@ fn requests(app: &mut App, events: &mut Events<[u8]>) -> Result<()> {
                 .map_err(|error| error.to_string())
         });
         thread::sleep(Duration::from_millis(50));
-        assert_eq!(add(app)?, [170, 340]);
+        assert_eq!(add(app)?, [full, 2 * full]);
         let (room, elapsed) = waiting.join().map_err(|_| "the writer failed")??;
         assert!(room && elapsed < Duration::from_secs(4), "{elapsed:?}");
         Result::Ok(())

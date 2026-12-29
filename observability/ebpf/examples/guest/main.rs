@@ -10,238 +10,85 @@ macro_rules! system_call {
             concat!("__s390x_sys_", $name)
         } else if cfg!(target_arch = "riscv64") {
             concat!("__riscv_sys_", $name)
+        } else if cfg!(any(target_arch = "powerpc64", target_arch = "loongarch64")) {
+            concat!("sys_", $name)
         } else {
             concat!("__x64_sys_", $name)
         }
     };
 }
 
-#[cfg(any(
-    target_arch = "x86_64",
-    target_arch = "aarch64",
-    target_arch = "s390x",
-    target_arch = "riscv64"
-))]
+#[cfg(target_pointer_width = "64")]
 mod arenas;
 mod arguments;
-#[cfg(any(
-    target_arch = "x86_64",
-    target_arch = "aarch64",
-    target_arch = "s390x",
-    target_arch = "riscv64"
-))]
+#[cfg(target_pointer_width = "64")]
 mod attached;
-#[cfg(any(
-    target_arch = "x86_64",
-    target_arch = "aarch64",
-    target_arch = "s390x",
-    target_arch = "riscv64"
-))]
+#[cfg(target_pointer_width = "64")]
 mod batches;
-#[cfg(any(
-    target_arch = "x86_64",
-    target_arch = "aarch64",
-    target_arch = "s390x",
-    target_arch = "riscv64"
-))]
+#[cfg(target_pointer_width = "64")]
 mod clang;
 mod contracts;
-#[cfg(any(
-    target_arch = "x86_64",
-    target_arch = "aarch64",
-    target_arch = "s390x",
-    target_arch = "riscv64"
-))]
+#[cfg(target_pointer_width = "64")]
 mod drivers;
-#[cfg(any(
-    target_arch = "x86_64",
-    target_arch = "aarch64",
-    target_arch = "s390x",
-    target_arch = "riscv64"
-))]
+#[cfg(target_pointer_width = "64")]
 mod dynptrs;
-#[cfg(any(
-    target_arch = "x86_64",
-    target_arch = "aarch64",
-    target_arch = "s390x",
-    target_arch = "riscv64"
-))]
+#[cfg(target_pointer_width = "64")]
 mod extensions;
-#[cfg(any(
-    target_arch = "x86_64",
-    target_arch = "aarch64",
-    target_arch = "s390x",
-    target_arch = "riscv64"
-))]
+#[cfg(target_pointer_width = "64")]
 mod flows;
-#[cfg(any(
-    target_arch = "x86_64",
-    target_arch = "aarch64",
-    target_arch = "s390x",
-    target_arch = "riscv64"
-))]
+#[cfg(target_pointer_width = "64")]
 mod functions;
-#[cfg(any(
-    target_arch = "x86_64",
-    target_arch = "aarch64",
-    target_arch = "s390x",
-    target_arch = "riscv64"
-))]
+#[cfg(target_pointer_width = "64")]
 mod groups;
 mod helpers;
-#[cfg(any(
-    target_arch = "x86_64",
-    target_arch = "aarch64",
-    target_arch = "s390x",
-    target_arch = "riscv64"
-))]
+#[cfg(target_pointer_width = "64")]
 mod inspect;
-#[cfg(any(
-    target_arch = "x86_64",
-    target_arch = "aarch64",
-    target_arch = "s390x",
-    target_arch = "riscv64"
-))]
+#[cfg(target_pointer_width = "64")]
 mod jumps;
-#[cfg(any(
-    target_arch = "x86_64",
-    target_arch = "aarch64",
-    target_arch = "s390x",
-    target_arch = "riscv64"
-))]
+#[cfg(target_pointer_width = "64")]
 mod kernel;
-#[cfg(any(
-    target_arch = "x86_64",
-    target_arch = "aarch64",
-    target_arch = "s390x",
-    target_arch = "riscv64"
-))]
+#[cfg(target_pointer_width = "64")]
 mod kfuncs;
-#[cfg(any(
-    target_arch = "x86_64",
-    target_arch = "aarch64",
-    target_arch = "s390x",
-    target_arch = "riscv64"
-))]
+#[cfg(target_pointer_width = "64")]
 mod latest;
 mod ledger;
-#[cfg(any(
-    target_arch = "x86_64",
-    target_arch = "aarch64",
-    target_arch = "s390x",
-    target_arch = "riscv64"
-))]
+#[cfg(target_pointer_width = "64")]
 mod loading;
 mod maps;
-#[cfg(any(
-    target_arch = "x86_64",
-    target_arch = "aarch64",
-    target_arch = "s390x",
-    target_arch = "riscv64"
-))]
+#[cfg(target_pointer_width = "64")]
 mod modules;
-#[cfg(any(
-    target_arch = "x86_64",
-    target_arch = "aarch64",
-    target_arch = "s390x",
-    target_arch = "riscv64"
-))]
+#[cfg(target_pointer_width = "64")]
 mod netlink;
-#[cfg(any(
-    target_arch = "x86_64",
-    target_arch = "aarch64",
-    target_arch = "s390x",
-    target_arch = "riscv64"
-))]
+#[cfg(target_pointer_width = "64")]
 mod network;
 mod objects;
 mod offload;
 mod packets;
 mod profile;
-#[cfg(any(
-    target_arch = "x86_64",
-    target_arch = "aarch64",
-    target_arch = "s390x",
-    target_arch = "riscv64"
-))]
+#[cfg(target_pointer_width = "64")]
 mod raw;
-#[cfg(any(
-    target_arch = "x86_64",
-    target_arch = "aarch64",
-    target_arch = "s390x",
-    target_arch = "riscv64"
-))]
+#[cfg(target_pointer_width = "64")]
 mod recent;
-#[cfg(any(
-    target_arch = "x86_64",
-    target_arch = "aarch64",
-    target_arch = "s390x",
-    target_arch = "riscv64"
-))]
+#[cfg(target_pointer_width = "64")]
 mod replace;
-#[cfg(any(
-    target_arch = "x86_64",
-    target_arch = "aarch64",
-    target_arch = "s390x",
-    target_arch = "riscv64"
-))]
+#[cfg(target_pointer_width = "64")]
 mod resources;
-#[cfg(any(
-    target_arch = "x86_64",
-    target_arch = "aarch64",
-    target_arch = "s390x",
-    target_arch = "riscv64"
-))]
+#[cfg(target_pointer_width = "64")]
 mod schedulers;
-#[cfg(any(
-    target_arch = "x86_64",
-    target_arch = "aarch64",
-    target_arch = "s390x",
-    target_arch = "riscv64"
-))]
+#[cfg(target_pointer_width = "64")]
 mod signing;
-#[cfg(any(
-    target_arch = "x86_64",
-    target_arch = "aarch64",
-    target_arch = "s390x",
-    target_arch = "riscv64"
-))]
+#[cfg(target_pointer_width = "64")]
 mod structures;
 mod timers;
-#[cfg(any(
-    target_arch = "x86_64",
-    target_arch = "aarch64",
-    target_arch = "s390x",
-    target_arch = "riscv64"
-))]
+#[cfg(target_pointer_width = "64")]
 mod tokens;
-#[cfg(any(
-    target_arch = "x86_64",
-    target_arch = "aarch64",
-    target_arch = "s390x",
-    target_arch = "riscv64"
-))]
+#[cfg(target_pointer_width = "64")]
 mod trials;
-#[cfg(any(
-    target_arch = "x86_64",
-    target_arch = "aarch64",
-    target_arch = "s390x",
-    target_arch = "riscv64"
-))]
+#[cfg(target_pointer_width = "64")]
 mod userspace;
-#[cfg(any(
-    target_arch = "x86_64",
-    target_arch = "aarch64",
-    target_arch = "s390x",
-    target_arch = "riscv64"
-))]
+#[cfg(target_pointer_width = "64")]
 mod verity;
-#[cfg(any(
-    target_arch = "x86_64",
-    target_arch = "aarch64",
-    target_arch = "s390x",
-    target_arch = "riscv64"
-))]
+#[cfg(target_pointer_width = "64")]
 mod walks;
 
 use std::error::Error;
@@ -270,6 +117,14 @@ fn unsupported(error: &dyn Error) -> bool {
         cause = error.source();
     }
     !known && refused
+}
+
+/// Bytes in a page of this machine.
+fn page_size() -> u64 {
+    // SAFETY: This call has no conditions.
+    let size = unsafe { libc::sysconf(libc::_SC_PAGESIZE) };
+    size.try_into()
+        .expect("invariant: Linux knows its page size")
 }
 
 fn mount(kind: &CStr, path: &CStr) -> Result<()> {
@@ -322,12 +177,7 @@ fn modules() -> Result<()> {
 }
 
 /// Run the tests whose objects the runner was given. Was it only one of them?
-#[cfg(any(
-    target_arch = "x86_64",
-    target_arch = "aarch64",
-    target_arch = "s390x",
-    target_arch = "riscv64"
-))]
+#[cfg(target_pointer_width = "64")]
 fn tests() -> Result<bool> {
     for (object, run) in [
         ("/functions.o", functions::run as fn() -> Result<()>),
@@ -387,12 +237,7 @@ fn run() -> Result<()> {
     if Path::new("/driver.o").try_exists()? {
         return packets::driver();
     }
-    #[cfg(any(
-        target_arch = "x86_64",
-        target_arch = "aarch64",
-        target_arch = "s390x",
-        target_arch = "riscv64"
-    ))]
+    #[cfg(target_pointer_width = "64")]
     if Path::new("/userspace.o").try_exists()? {
         userspace::run()?;
         if !Path::new("/latency.o").try_exists()? {
@@ -411,12 +256,7 @@ fn run() -> Result<()> {
             return Ok(());
         }
     }
-    #[cfg(any(
-        target_arch = "x86_64",
-        target_arch = "aarch64",
-        target_arch = "s390x",
-        target_arch = "riscv64"
-    ))]
+    #[cfg(target_pointer_width = "64")]
     if tests()? {
         return Ok(());
     }
@@ -467,21 +307,11 @@ fn stop() {
 }
 
 fn main() -> Result<()> {
-    #[cfg(any(
-        target_arch = "x86_64",
-        target_arch = "aarch64",
-        target_arch = "s390x",
-        target_arch = "riscv64"
-    ))]
+    #[cfg(target_pointer_width = "64")]
     if std::env::args().nth(1).as_deref() == Some(tokens::CONTAINER) {
         return tokens::container();
     }
-    #[cfg(any(
-        target_arch = "x86_64",
-        target_arch = "aarch64",
-        target_arch = "s390x",
-        target_arch = "riscv64"
-    ))]
+    #[cfg(target_pointer_width = "64")]
     if std::env::args().nth(1).as_deref() == Some(raw::STARTED) {
         return raw::started();
     }

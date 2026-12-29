@@ -160,8 +160,8 @@ fn answer(input: &mut Input) -> Result<Vec<u8>> {
 }
 
 fn device(app: &mut App, btf: &Btf<'_>) -> Result<()> {
-    /// `EDEADLK`: Linux lets a report that a program sent cause no other.
-    const NESTED: u64 = 35;
+    /// `EDEADLOCK`: Linux lets a report that a program sent cause no other.
+    const NESTED: u64 = libc::EDEADLOCK.unsigned_abs() as u64;
     let Some(mut input) = Input::new()? else {
         return Ok(());
     };

@@ -221,6 +221,15 @@ impl<T: ?Sized> Ring<T> {
         // SAFETY: Zero asks for BPF_RB_AVAIL_DATA.
         unsafe { raw::ringbuf_query(map(self), 0) }
     }
+
+    /// Bytes in the ring. This is more than what [`Self::new`] got if a page
+    /// of the machine is larger.
+    #[inline(always)]
+    #[must_use]
+    pub fn capacity(&'static self) -> u64 {
+        // SAFETY: One asks for BPF_RB_RING_SIZE.
+        unsafe { raw::ringbuf_query(map(self), 1) }
+    }
 }
 
 /// Room for one event in a [`Ring`]. The host sees the event after

@@ -10,7 +10,9 @@ use event::Seen;
 use rsl_ebpf::Text;
 use rsl_ebpf::producer::context::{Context, FEntry};
 use rsl_ebpf::producer::{KernelPtr, Ring, ThreadFilter, UserPtr};
-use rsl_ebpf::producer::{fentry, fexit, global, map, syscall_enter, syscall_exit, tp_btf};
+use rsl_ebpf::producer::{
+    fentry, fexit, global, map, powerpc64, syscall_enter, syscall_exit, tp_btf,
+};
 
 rsl_ebpf::object!(license: "GPL");
 
@@ -41,6 +43,7 @@ fn open(dfd: i32, filename: UserPtr<u8>, flags: i32, mode: u16) {
 #[syscall_exit(openat)]
 fn opened(result: i64) {
     if OWNER.is_current() {
+        let result = powerpc64::syscall_result(result);
         send(1, [result, 0, 0, 0], Ok(Text::empty()));
     }
 }

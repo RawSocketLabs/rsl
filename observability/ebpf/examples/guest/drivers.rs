@@ -12,13 +12,13 @@ use std::time::Duration;
 use rsl_ebpf::loader::{Descriptors, DeviceMap, Update, take};
 use rsl_ebpf::program::{Hook, ProgramFd, XdpMode};
 
-use super::Result;
 use super::helpers::App;
 use super::maps::Receiver;
 use super::netlink::modules;
 use super::network::{check, enable_pair};
 use super::packets::request;
 use super::structures::wait;
+use super::{Result, page_size};
 
 /// Type of the test's frames.
 const EXPERIMENT: u16 = 0x88b5;
@@ -50,8 +50,11 @@ pub(super) fn run() -> Result<()> {
         return Ok(());
     }
 
-    // Fedora does not build this one for riscv64.
-    if cfg!(target_arch = "riscv64") && !Path::new("/sys/module/vmxnet3").try_exists()? {
+    // Fedora does not build this one for riscv64, and Linux has none for
+    // pages of 64 KiB.
+    if cfg!(any(target_arch = "riscv64", target_arch = "powerpc64"))
+        && !Path::new("/sys/module/vmxnet3").try_exists()?
+    {
         writeln!(io::stdout(), "not tested without vmxnet3: its programs")?;
     } else {
         drivers.insert(1, "vmxnet3");
@@ -290,7 +293,10 @@ fn whole(card: &Card, sender: &Card) -> Result<()> {
     card.limit(9000)?;
     sender.limit(9000)?;
     let hook = Hook::Xdp(card.index, XdpMode::Driver);
-    assert!(app.install(hook, "idle").is_err(), "one page is not enough");
+
+    // A program that takes no parts needs the whole frame in one page.
+    let simple = app.install(hook, "idle").is_ok();
+    assert_eq!(simple, page_size() > 9000);
     let link = app.install(hook, "whole")?;
     let frame = sender.frame(card, order::PASS, LARGE);
     wait("the large frame", || {

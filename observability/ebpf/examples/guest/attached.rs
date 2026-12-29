@@ -249,7 +249,13 @@ fn sockets(app: &mut App, group: &File) -> Result<()> {
 fn cards(app: &mut App) -> Result<()> {
     let program = app.object.program_mut("pulls").ok_or("missing program")?;
     program.load()?;
-    program.fd()?.test().frame(&vec![5; 5000]).run(&mut [])?;
+
+    // The start of a `struct xdp_md` whose first part ends at 3000.
+    let mut context = [0; 24];
+    context[4..8].copy_from_slice(&3000u32.to_ne_bytes());
+    let frame = vec![5; 5000];
+    let test = program.fd()?.test().frame(&frame);
+    test.context(&mut context).run(&mut [])?;
     app.passed("pulls", 16, 1)?;
 
     if !Path::new("/sys/module/veth").try_exists()? {

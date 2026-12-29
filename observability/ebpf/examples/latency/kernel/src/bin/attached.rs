@@ -473,15 +473,14 @@ fn pulls(ctx: Context<Xdp>) -> Verdict<Xdp> {
 
 #[inline(always)]
 fn pull(ctx: &Context<Xdp>) -> Checked {
-    // The first part ends at 3520 on most processors and at 3328 on s390x,
-    // where it has room for few bytes more than this.
-    check!(ctx.read::<u32>(3528).is_none());
+    // The host lets the first part end at 3000, though it has room for more.
+    check!(ctx.read::<u32>(3008).is_none());
 
     // SAFETY: This is the live context.
     good!(code(unsafe {
-        bpf_xdp_pull_data(ctx.as_ptr().cast_mut().cast(), 3536)
+        bpf_xdp_pull_data(ctx.as_ptr().cast_mut().cast(), 3016)
     }));
-    check!(ctx.read::<u32>(3528) == Some(0x0505_0505));
+    check!(ctx.read::<u32>(3008) == Some(0x0505_0505));
     Ok(())
 }
 

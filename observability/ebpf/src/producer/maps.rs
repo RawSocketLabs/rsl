@@ -393,9 +393,10 @@ impl Event for [u8] {
 }
 
 impl<T: Event + ?Sized> Ring<T> {
-    /// Declare a power-of-two capacity in bytes, a multiple of the target's
-    /// page size. Each event also occupies an eight-byte header, and the
-    /// kernel always keeps part of the ring free.
+    /// Declare a power-of-two capacity in bytes. The loader raises it to one
+    /// page of the machine, which has 4096 to 65536 bytes, if it is smaller.
+    /// Each event also occupies an eight-byte header, and the kernel always
+    /// keeps part of the ring free.
     ///
     /// # Panics
     ///
@@ -439,8 +440,9 @@ impl<T: Event + ?Sized> Ring<T> {
 pub struct UserRing<T: ?Sized>(Declaration, PhantomData<fn() -> *const T>);
 
 impl<T: Event + ?Sized> UserRing<T> {
-    /// Declare a power-of-two capacity in bytes, a multiple of the target's
-    /// page size. Each record also occupies an eight-byte header.
+    /// Declare a power-of-two capacity in bytes. The loader raises it to one
+    /// page of the machine, which has 4096 to 65536 bytes, if it is smaller.
+    /// Each record also occupies an eight-byte header.
     ///
     /// # Panics
     ///
@@ -470,8 +472,9 @@ impl<T: Event + ?Sized> UserRing<T> {
 /// ```
 ///
 /// A program can use one arena. Linux allows it only where its compiler for
-/// BPF programs supports arenas, as on x86-64, arm64 and s390x. On riscv64 the
-/// processor needs the extension `Zacas`.
+/// BPF programs supports arenas, as on x86-64, arm64, s390x, `PowerPC` and
+/// `LoongArch`. On riscv64 the processor needs the extension `Zacas`. `LoongArch`
+/// needs `SCQ`, and refuses atomic changes in an arena by a program.
 #[repr(transparent)]
 pub struct Arena<T>(Extended, PhantomData<fn() -> T>);
 

@@ -10,6 +10,10 @@ use rsl_ebpf::image::Image;
 use rsl_ebpf::loader::{Object, PerCpuCounters, counter, take};
 #[cfg(target_arch = "aarch64")]
 use rsl_ebpf::probe::aarch64::{Argument, Source};
+#[cfg(target_arch = "loongarch64")]
+use rsl_ebpf::probe::loongarch64::{Argument, Source};
+#[cfg(target_arch = "powerpc64")]
+use rsl_ebpf::probe::powerpc64::{Argument, Source};
 #[cfg(target_arch = "riscv64")]
 use rsl_ebpf::probe::riscv64::{Argument, Source};
 #[cfg(target_arch = "s390x")]
@@ -18,6 +22,10 @@ use rsl_ebpf::probe::s390x::{Argument, Source};
 use rsl_ebpf::probe::x86_64::{Argument, Source};
 #[cfg(target_arch = "aarch64")]
 use rsl_ebpf::producer::aarch64::Register;
+#[cfg(target_arch = "loongarch64")]
+use rsl_ebpf::producer::loongarch64::Register;
+#[cfg(target_arch = "powerpc64")]
+use rsl_ebpf::producer::powerpc64::Register;
 #[cfg(target_arch = "riscv64")]
 use rsl_ebpf::producer::riscv64::Register;
 #[cfg(target_arch = "s390x")]
@@ -34,8 +42,10 @@ const SITES: [Register; 2] = [Register::Rdi, Register::Rsi];
 const SITES: [Register; 2] = [Register::X0, Register::X1];
 #[cfg(target_arch = "s390x")]
 const SITES: [Register; 2] = [Register::R2, Register::R3];
-#[cfg(target_arch = "riscv64")]
+#[cfg(any(target_arch = "riscv64", target_arch = "loongarch64"))]
 const SITES: [Register; 2] = [Register::A0, Register::A1];
+#[cfg(target_arch = "powerpc64")]
+const SITES: [Register; 2] = [Register::R3, Register::R4];
 
 /// What depends on the processor in the provider below: its instructions and
 /// the place of the argument at each site.
@@ -119,6 +129,46 @@ macro_rules! native {
     };
     (second) => {
         r#"    .asciz "rsl", "phase", "8@a1""#
+    };
+}
+#[cfg(target_arch = "powerpc64")]
+macro_rules! native {
+    (code) => {
+        r"
+    addi 4, 3, 1
+.Lphase1:
+    nop
+.Lphase2:
+    nop
+    mr 3, 4
+    blr
+"
+    };
+    (first) => {
+        r#"    .asciz "rsl", "phase", "8@3""#
+    };
+    (second) => {
+        r#"    .asciz "rsl", "phase", "8@4""#
+    };
+}
+#[cfg(target_arch = "loongarch64")]
+macro_rules! native {
+    (code) => {
+        r"
+    addi.d $a1, $a0, 1
+.Lphase1:
+    nop
+.Lphase2:
+    nop
+    move $a0, $a1
+    ret
+"
+    };
+    (first) => {
+        r#"    .asciz "rsl", "phase", "8@$r4""#
+    };
+    (second) => {
+        r#"    .asciz "rsl", "phase", "8@$a1""#
     };
 }
 
@@ -288,6 +338,10 @@ pub(super) fn run() -> Result<()> {
         let arguments = note.s390x_arguments()?;
         #[cfg(target_arch = "riscv64")]
         let arguments = note.riscv64_arguments()?;
+        #[cfg(target_arch = "powerpc64")]
+        let arguments = note.powerpc64_arguments()?;
+        #[cfg(target_arch = "loongarch64")]
+        let arguments = note.loongarch64_arguments()?;
         if arguments != [expected] || note.semaphore.is_some() != (site.cookie() == 1) {
             return Err("unexpected provider arguments or semaphore".into());
         }

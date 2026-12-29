@@ -13,9 +13,11 @@ use btf::Btf;
 use crate::Plain;
 use crate::fields::Fields;
 use crate::image::{fields_of, follows_addresses};
+use crate::mapping::page_size;
 use crate::maps::{Layout, Mismatch, RING_OVERWRITE, Spec};
 use crate::program::ProgramFd;
 use crate::sys::{self, invalid, types};
+use crate::uapi::MapType;
 
 use super::arena;
 
@@ -606,7 +608,9 @@ impl<K: Plain, V: Plain> HashMap<K, V> {
     /// # Errors
     ///
     /// Stops at the first entry that Linux refuses. The error has the number
-    /// of those before it, which stay in the map.
+    /// of those before it, which stay in the map. A map with memory on demand
+    /// can refuse one as `OutOfMemory` only because entries come too fast. Wait
+    /// a moment, and go on with that entry.
     pub fn update_many(&self, entries: &[(K, V)]) -> Result<(), BatchError> {
         batch::update(&self.0, entries)
     }
@@ -865,6 +869,19 @@ pub(super) fn cpu_slots() -> io::Result<u32> {
     Ok(cpus()?.last().map_or(1, |&last| last + 1))
 }
 
+/// Give a ring the size of a page if it asks for less. Linux refuses anything
+/// smaller, and not every processor has pages of 4096 bytes.
+pub(super) fn with_whole_page(mut layout: Layout) -> io::Result<Layout> {
+    let ring = [MapType::RingBuf, MapType::UserRingBuf]
+        .map(MapType::number)
+        .contains(&layout.kind);
+    if ring && layout.max_entries.is_power_of_two() {
+        let page = u32::try_from(page_size()?).map_err(io::Error::other)?;
+        layout.max_entries = layout.max_entries.max(page);
+    }
+    Ok(layout)
+}
+
 impl_map!(PerCpuCounters, map);
 
 impl TryFrom<MapData> for PerCpuCounters {
@@ -1056,7 +1073,7 @@ impl RingMap {
         self.0.id()
     }
 
-    /// Bytes in the data area.
+    /// Bytes in the data area, at least one page.
     #[must_use]
     pub fn capacity(&self) -> u32 {
         self.0.spec().layout.max_entries
@@ -1104,7 +1121,7 @@ impl AsFd for UserRingMap {
 }
 
 impl UserRingMap {
-    /// Bytes in the data area.
+    /// Bytes in the data area, at least one page.
     #[must_use]
     pub fn capacity(&self) -> u32 {
         self.0.spec().layout.max_entries
@@ -1196,6 +1213,31 @@ mod tests {
         }
         assert!(widths(layout, 3, 8).is_err());
         assert!(widths(layout, 4, 9).is_err());
+    }
+
+    #[test]
+    fn a_ring_has_at_least_one_page() {
+        let page = u32::try_from(page_size().unwrap()).unwrap();
+        let sized = |kind: MapType, max_entries| {
+            let layout = Layout {
+                kind: kind.number(),
+                key_size: 0,
+                value_size: 0,
+                max_entries,
+                flags: 0,
+            };
+            with_whole_page(layout).unwrap().max_entries
+        };
+        for kind in [MapType::RingBuf, MapType::UserRingBuf] {
+            assert_eq!(sized(kind, page / 2), page);
+            assert_eq!(sized(kind, page), page);
+            assert_eq!(sized(kind, page * 2), page * 2);
+
+            // Linux explains what is wrong with these.
+            assert_eq!(sized(kind, 0), 0);
+            assert_eq!(sized(kind, 100), 100);
+        }
+        assert_eq!(sized(MapType::Array, 1), 1);
     }
 
     #[test]

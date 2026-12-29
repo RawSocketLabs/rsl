@@ -7,6 +7,7 @@ optional BPF ELF with --test and --object, or run the bundled suite.
 
 import argparse
 import json
+import lzma
 import os
 from pathlib import Path
 import platform
@@ -30,14 +31,20 @@ MACHINES = {
     "aarch64": (("-machine", "virt,gic-version=max"), "ttyAMA0", 172),
     "riscv64": (("-machine", "virt"), "ttyS0", 172),
     "s390x": ((), "ttysclp0", 20),
+    "powerpc64le": ((), "hvc0", 20),
+    "loongarch64": (("-machine", "virt"), "ttyS0", 172),
 }
 
+# How distributions pack modules, after `.ko`.
+SUFFIXES = (".xz", ".zst", "")
 
 # Machines whose programs need a standard library built here, and Rust's names
 # for them.
 FROM_SOURCE = {
     "riscv64": "riscv64gc-unknown-linux-musl",
     "s390x": "s390x-unknown-linux-musl",
+    "powerpc64le": "powerpc64le-unknown-linux-musl",
+    "loongarch64": "loongarch64-unknown-linux-musl",
 }
 
 # The objects with tests of their own, each for a mode of the same name.
@@ -211,6 +218,35 @@ def sign(contents, output):
     return files
 
 
+def module(path):
+    """Contents of a module of the kernel, unpacked."""
+    data = path.read_bytes()
+    if path.suffix == ".xz":
+        data = lzma.decompress(data)
+    elif path.suffix == ".zst":
+        data = subprocess.run(["zstd", "-dcq"], input=data, stdout=subprocess.PIPE, check=True).stdout
+    return data
+
+
+def with_needed(paths, modules):
+    """These modules, each after the ones that it needs."""
+    known = {path.name.split(".")[0].replace("-", "_"): path for path in modules.rglob("*.ko*")}
+    ordered = []
+
+    def visit(path):
+        if path not in ordered:
+            needed = re.search(rb"\0depends=([^\0]*)\0", b"\0" + module(path))
+            for name in filter(None, needed[1].decode().split(",") if needed else ()):
+                if (other := known.get(name.replace("-", "_"))) is None:
+                    raise SystemExit(f"{path.name} needs the module {name}, which is not in {modules}")
+                visit(other)
+            ordered.append(path)
+
+    for path in paths:
+        visit(path)
+    return ordered
+
+
 def archive(files, path):
     """Write a minimal uncompressed newc archive, including the serial console."""
     with path.open("wb") as out:
@@ -232,10 +268,7 @@ def archive(files, path):
             add("dev/net/tun", stat.S_IFCHR | 0o600, device=(10, 200))
         for name, source in files.items():
             mode = 0o444 if name.endswith((".o", ".ko")) else 0o755
-            data = source.read_bytes()
-            if name.endswith(".ko") and source.suffix == ".xz":
-                import lzma
-                data = lzma.decompress(data)
+            data = module(source) if name.endswith(".ko") else source.read_bytes()
             add(name, stat.S_IFREG | mode, data)
         add("TRAILER!!!", 0)
 
@@ -346,6 +379,16 @@ def cards(modules):
     return args
 
 
+def firmware(machine):
+    """UEFI firmware for a machine, which QEMU's packages describe in JSON."""
+    for description in sorted(Path("/usr/share/qemu/firmware").glob("*.json")):
+        found = json.loads(description.read_text())
+        if (any(target["architecture"] == machine for target in found["targets"])
+                and "executable" in found["mapping"]):
+            return found["mapping"]["executable"]["filename"]
+    raise SystemExit(f"install QEMU's UEFI firmware for {machine}")
+
+
 def bootable(kernel, folder):
     """Unpack a kernel that only firmware could start.
 
@@ -371,13 +414,26 @@ def boot(kernel, ramdisk, accel, timeout, reporter, machine="x86_64", devices=()
         # With tagged addresses, Linux 7.3 crashes where a work queue's program
         # reads user memory: it asks a thread without any for the size of a tag.
         cpu += ",smnpm=off,ssnpm=off"
+    if machine == "loongarch64":
+        # Without UEFI, Linux finds only a part of the memory here and cannot
+        # turn the machine off.
+        hardware = (*hardware, "-bios", firmware(machine))
+    if machine == "powerpc64le":
+        # QEMU has no `max` for this machine.
+        cpu = "power10"
     cmdline = f"console={console} quiet panic=-1 rdinit=/init RSL_EBPF_GUEST=1"
     cmdline = " ".join([cmdline, *parameters])
+    if machine == "powerpc64le":
+        # Without a check of its memory, Linux 7.3 has no storage for threads,
+        # sockets and files here: its allocator wants to exchange 16 bytes.
+        cmdline += " slab_debug=F"
     if reporter:
         cmdline += " RSL_EBPF_BENCH=1"
+    memory = "2G" if machine in ("powerpc64le", "loongarch64") else "768M"
+    system = {"powerpc64le": "ppc64"}.get(machine, machine)
     args = [
-        f"qemu-system-{machine}", *hardware, "-nodefaults", "-no-user-config", "-no-reboot",
-        "-accel", accel, "-cpu", cpu, "-smp", "2", "-m", "768M",
+        f"qemu-system-{system}", *hardware, "-nodefaults", "-no-user-config", "-no-reboot",
+        "-accel", accel, "-cpu", cpu, "-smp", "2", "-m", memory,
         *(devices or ("-nic", "none")), "-display", "none", "-serial", "stdio", "-monitor", "none",
         "-kernel", image or kernel, "-initrd", ramdisk,
         "-append", cmdline,
@@ -427,9 +483,9 @@ def optional_modules(args):
         names += drivers
     # Fedora has these two in its package kernel-modules-internal.
     internal = ("drivers/ptp/ptp_mock", "drivers/net/netdevsim/netdevsim")
-    paths = [modules / "kernel" / f"{name}.ko.xz" for name in names]
-    paths += [modules / "internal" / f"{name}.ko.xz" for name in internal]
-    return [path for path in paths if path.is_file()]
+    places = [(folder, name) for name in names + internal for folder in ("kernel", "internal")]
+    paths = [modules / folder / f"{name}.ko{suffix}" for folder, name in places for suffix in SUFFIXES]
+    return with_needed([path for path in paths if path.is_file()], modules)
 
 
 def main():
@@ -485,7 +541,7 @@ def main():
     parser.add_argument("--bpf-keyring", action="store_true",
                         help="with --signing on Linux 7.4: trust the keys of the keyring `.bpf` in place of others")
     parser.add_argument("--module", type=Path, action="append",
-                        help="trusted .ko or .ko.xz file of the guest kernel to load first, repeat in order. "
+                        help="trusted .ko, .ko.xz or .ko.zst file of the guest kernel to load first, repeat in order. "
                              "The default kernel brings the ones that the checks use, except for --xdp-driver")
     modes.add_argument("--recent", dest="demo", action="store_const", const="recent",
                        help="test rings that programs overwrite")
@@ -550,8 +606,8 @@ def main():
         args.module = [] if args.kernel else optional_modules(args)
     if args.module and len(args.kernel or []) > 1:
         parser.error("--module requires a single guest kernel")
-    if not all(module.name.endswith((".ko", ".ko.xz")) for module in args.module):
-        parser.error("supply a matching .ko or .ko.xz file for --module")
+    if not all(module.name.endswith(tuple(f".ko{suffix}" for suffix in SUFFIXES)) for module in args.module):
+        parser.error("supply a matching .ko, .ko.xz or .ko.zst file for --module")
     if args.timeout <= 0:
         parser.error("--timeout must be positive")
     for source in (args.test, args.object, *args.module):

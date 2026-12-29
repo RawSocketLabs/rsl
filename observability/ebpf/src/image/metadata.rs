@@ -481,7 +481,11 @@ fn normalize_names(names: &mut Names<'_>, btf: &Btf<'_>, base: usize) -> Result<
 
 /// Structure behind `bpf_user_pt_regs_t` in the kernel of this processor, as
 /// far as it was compared with Linux. See [`REGISTERS_TYPEDEF`] for the others.
-pub(crate) const REGISTERS: &str = if cfg!(target_arch = "aarch64") {
+pub(crate) const REGISTERS: &str = if cfg!(any(
+    target_arch = "aarch64",
+    target_arch = "loongarch64",
+    target_arch = "powerpc64"
+)) {
     "user_pt_regs"
 } else if cfg!(target_arch = "riscv64") {
     "user_regs_struct"
@@ -496,6 +500,8 @@ const REGISTERS_TYPEDEF: bool = !cfg!(any(
     target_arch = "x86",
     target_arch = "x86_64",
     target_arch = "aarch64",
+    target_arch = "loongarch64",
+    target_arch = "powerpc64",
     target_arch = "riscv64"
 ));
 

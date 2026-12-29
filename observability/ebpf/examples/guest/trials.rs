@@ -9,10 +9,10 @@ use std::time::Duration;
 use rsl_ebpf::loader::{Descriptors, Update, take};
 use rsl_ebpf::program::{ProgramError, TestRun};
 
-use super::Result;
 use super::helpers::App;
 use super::packets::{enable, synthetic};
 use super::timers::load;
+use super::{Result, page_size};
 
 pub(super) fn run() -> Result<()> {
     enable(c"lo")?;
@@ -150,6 +150,12 @@ fn live(app: &App) -> Result<()> {
     for name in ["route_localnet", "accept_local"] {
         fs::write(format!("/proc/sys/net/ipv4/conf/lo/{name}"), "1")?;
     }
+
+    // Linux counts a whole page for each frame that waits at a socket.
+    fs::write(
+        "/proc/sys/net/core/rmem_default",
+        (page_size() * 64).to_string(),
+    )?;
     let receiver = UdpSocket::bind((Ipv4Addr::LOCALHOST, 5001))?;
     receiver.set_read_timeout(Some(Duration::from_secs(5)))?;
     let before = app.notes.count(0)?;

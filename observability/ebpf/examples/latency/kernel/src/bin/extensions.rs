@@ -380,7 +380,7 @@ const RESULTS: u32 = 1;
 const REQUESTS: u32 = 2;
 
 /// Start of the kernel's `io_rings`. The results follow at a multiple of the
-/// processor's cache line, which has 64 bytes on most and 256 on s390x.
+/// processor's cache line, which has 64 bytes on most, 128 on PowerPC and 256 on s390x.
 #[repr(C)]
 struct Rings {
     request_head: u32,
@@ -463,8 +463,8 @@ fn completed(rings: &Rings) -> Checked {
     check!(rings.request_head == 1);
     check!(rings.result_tail == 1);
     let start = field!(io_rings.cqes: [Completion; 0]).offset();
-    let index = if start == 64 { 0 } else { 12 };
-    check!(start == 64 + index * 16);
+    check!(start >= 64 && start.is_multiple_of(16));
+    let index = (start - 64) / 16;
     let result = some!(rings.results.get(index as usize));
     check!(result.label == LABEL);
     check!(result.result == 0);

@@ -99,7 +99,7 @@ families! {
     /// the wrong place under the name that the kernel uses. Your own names are not
     /// checked, and the manual can differ: the `pathname` of `openat(2)` is
     /// `filename` in the kernel. See the event's `format` file in tracefs. The list
-    /// of calls describes x86-64. Kernels for arm64 and riscv64 lack the older
+    /// of calls describes x86-64. Kernels for arm64, riscv64 and `LoongArch` lack the older
     /// ones, such as `open`, and then the loader finds no such event. Some
     /// processors also pass the arguments of `clone` in another order.
     ///
@@ -123,6 +123,8 @@ families! {
     /// ```
     ///
     /// The one parameter is the result, a negative error number on failure.
+    /// On powerpc64 the number of an error can also be positive, which
+    /// `producer::powerpc64::syscall_result` corrects.
     /// Calls that do not return, such as `exit_group`, never run it.
     syscall_exit => family("tracepoint/syscalls/sys_exit_", "TracePoint").names(Target::Syscall).slots(2, 1).sleeps();
 

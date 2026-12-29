@@ -194,7 +194,7 @@ fn opened(result: i64) { … }
 | Attribute | Parameters |
 |---|---|
 | `syscall_enter` | The arguments of the call |
-| `syscall_exit` | The result, a negative error number on failure |
+| `syscall_exit` | The result, a negative error number on failure. On powerpc64 pass it through `powerpc64::syscall_result` |
 | `raw_tp`, `tp_btf` | The arguments of the event |
 | `fentry` | The arguments of the function |
 | `fexit`, `fsession` | All arguments of the function and then its result |
@@ -241,9 +241,9 @@ parameter, such as `ctx: Context<KProbe>`. A different family fails to compile.
 Probes, packets, sockets, samples and ordinary tracepoints have only this parameter.
 
 A probe at the start of a C function reads its arguments with `ctx.argument(0)`,
-and one at the return reads `ctx.result()`. Both work on x86-64, arm64, riscv64 and s390x.
-One object serves the first three, and s390x needs one of its own for its byte
-order. Bind it with `Image::bind_for`. They give `None` on another machine.
+and one at the return reads `ctx.result()`. Both work on x86-64, arm64, riscv64,
+s390x, ppc64le and LoongArch. One object serves them all except s390x, which
+needs one of its own for its byte order. Bind it with `Image::bind_for`. They give `None` on another machine.
 Cast a value to the type in the C declaration, as in `value as i32`.
 To follow an address from a probe's register, use `UserPtr::from_address` or
 `KernelPtr::from_address`.

@@ -4,9 +4,9 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Debug;
 use std::fs;
-use std::io;
+use std::io::{self, Write as _};
 use std::thread::sleep;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use rsl_ebpf::Plain;
 use rsl_ebpf::globals::Globals;
@@ -25,6 +25,27 @@ const MANY: u32 = 10_000;
 fn refusal(result: std::result::Result<(), BatchError>) -> (Option<i32>, usize) {
     let error = result.expect_err("a refusal");
     (error.source.raw_os_error(), error.done)
+}
+
+/// Insert many entries into a map that gets memory for them on demand. On
+/// PowerPC the memory does not always arrive as fast as the entries.
+fn insert<K: Plain, V: Plain>(map: &HashMap<K, V>, entries: &[(K, V)]) -> Result<()> {
+    let start = Instant::now();
+    let mut rest = entries;
+    while let Err(error) = map.update_many(rest) {
+        let other = error.source.kind() != io::ErrorKind::OutOfMemory;
+        if other || !cfg!(target_arch = "powerpc64") || start.elapsed() > Duration::from_secs(10) {
+            return Err(error.into());
+        }
+        rest = &rest[error.done..];
+        writeln!(
+            io::stdout(),
+            "batches: no memory yet, {} entries left",
+            rest.len()
+        )?;
+        sleep(Duration::from_millis(1));
+    }
+    Ok(())
 }
 
 pub(super) fn run() -> Result<()> {
@@ -115,7 +136,7 @@ where
     map.delete_many(&[])?;
     let list =
         |range: std::ops::Range<u32>| -> Vec<_> { range.map(|n| (key(n), value(n))).collect() };
-    map.update_many(&list(0..MANY))?;
+    insert(map, &list(0..MANY))?;
 
     let all = list(0..MANY).into_iter().collect();
     let complete = (0..attempts).any(|_| {
@@ -217,7 +238,7 @@ fn prefixes(object: &mut Object) -> Result<()> {
             (Prefix::new(24, [10, high, low, 0]), n)
         })
         .collect();
-    routes.update_many(&networks)?;
+    insert(&routes, &networks)?;
     let seen: BTreeSet<u32> = routes
         .entries()
         .map(|entry| Ok(entry?.1))

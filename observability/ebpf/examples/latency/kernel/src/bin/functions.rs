@@ -82,6 +82,27 @@ fn modify() -> i32 {
     REPLY.get().cast_signed()
 }
 
+#[fmod_ret(bpf_modify_return_test2)]
+fn modify_more(_: i32, _: u64, c: i16, d: i32, _: u64, f: i8, g: i32) -> i32 {
+    note(43, u64::from((c == 3 && d == 4 && f == 6 && g == 7) as u32));
+    REPLY.get().cast_signed()
+}
+
+unsafe extern "C" {
+    fn crash_kexec(registers: *const u8);
+}
+
+/// Start the kernel that is kept for a crash. The guest has none, so the call
+/// returns. A program needs `CAP_SYS_BOOT` for it.
+#[tp_btf(sys_enter)]
+fn crash(registers: KernelPtr<u8>, id: u64) {
+    if is_getpid(id) && OWNER.is_current() && kernel_has!(fn crash_kexec) {
+        // SAFETY: The tracepoint passes the registers of this thread.
+        unsafe { crash_kexec(registers.address() as *const u8) };
+        note(44, 0);
+    }
+}
+
 /// Fails a system call, which returns a `long`. Linux keeps all 64 bits, so
 /// the process sees an error only if the sign fills them.
 #[fmod_ret]

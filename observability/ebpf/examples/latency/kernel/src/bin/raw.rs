@@ -49,11 +49,18 @@ fn context<Kind: Family>(ctx: &Context<Kind>) -> *mut c_void {
     ctx.as_ptr().cast_mut().cast()
 }
 
-/// Can the kernel's code be at this address? On s390x, its addresses are no
-/// higher than others.
+/// Did the kernel's stack have four functions? On loongarch64, Linux does not
+/// see past the program.
+#[inline(always)]
+fn whole_stack(size: i64) -> bool {
+    size == 32 || kernel_has!(pt_regs.csr_era) && size >= 8
+}
+
+/// Can the kernel's code be at this address? Its addresses have the highest
+/// bit set, except on s390x, where they are no higher than others.
 #[inline(always)]
 fn kernel_code(address: u64) -> bool {
-    address >> 56 == 0xff || kernel_has!(pt_regs.last_break) && address != 0
+    address >> 63 == 1 || kernel_has!(pt_regs.last_break) && address != 0
 }
 
 /// Turn the result of a helper that returns zero or a negative error.
@@ -192,7 +199,11 @@ fn caller() -> Checked {
         let arm64 = kernel_has!(pt_regs.syscallno) && kernel_has!(pt_regs.pc);
         let s390x = kernel_has!(pt_regs.int_code) && kernel_has!(pt_regs.psw.addr);
         let riscv64 = kernel_has!(pt_regs.a7) && kernel_has!(pt_regs.epc);
-        check!(x86_64 || arm64 || s390x || riscv64);
+        let powerpc64 = kernel_has!(pt_regs.user_regs.softe)
+            && kernel_has!(pt_regs.user_regs.gpr)
+            && kernel_has!(pt_regs.user_regs.nip);
+        let loongarch64 = kernel_has!(pt_regs.csr_era) && kernel_has!(pt_regs.regs);
+        check!(x86_64 || arm64 || s390x || riscv64 || powerpc64 || loongarch64);
         let address = if x86_64 {
             check!(good!(registers.get(field!(pt_regs.orig_ax: u64))) == 321);
             good!(registers.get(field!(pt_regs.ip: u64)))
@@ -204,6 +215,12 @@ fn caller() -> Checked {
         } else if riscv64 {
             check!(good!(registers.get(field!(pt_regs.a7: u64))) == 280);
             good!(registers.get(field!(pt_regs.epc: u64)))
+        } else if powerpc64 {
+            check!(good!(registers.get(field!(pt_regs.user_regs.gpr[0]: u64))) == 361);
+            good!(registers.get(field!(pt_regs.user_regs.nip: u64)))
+        } else if loongarch64 {
+            check!(good!(registers.get(field!(pt_regs.regs[11]: u64))) == 280);
+            good!(registers.get(field!(pt_regs.csr_era: u64)))
         } else {
             check!(good!(registers.get(field!(pt_regs.syscallno: i32))) == 280);
             good!(registers.get(field!(pt_regs.pc: u64)))
@@ -222,7 +239,8 @@ fn caller() -> Checked {
 
         let mut stack = [0u64; 4];
         let size = raw::get_task_stack(current, output(&mut stack), 32, 0);
-        check!(size == 32 && kernel_code(stack[0]));
+
+        check!(whole_stack(size) && kernel_code(stack[0]));
         let size = raw::get_task_stack(current, output(&mut stack), 32, USER_STACK);
         check!(size >= 8 && stack[0] == address);
 
@@ -354,7 +372,7 @@ fn count(ctx: &Context<FEntry>) -> Checked {
     unsafe {
         check!(raw::perf_event_read(address!(CLOCKS), THIS_CPU).cast_signed() > 0);
         let size = raw::get_stack(context(ctx), output(&mut stack), 32, 0);
-        check!(size == 32 && kernel_code(stack[0]));
+        check!(whole_stack(size) && kernel_code(stack[0]));
     }
     Ok(())
 }

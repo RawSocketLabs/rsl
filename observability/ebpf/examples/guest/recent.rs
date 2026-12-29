@@ -34,12 +34,14 @@ fn late(app: &mut App) -> Result<()> {
     // The program also gave a place back unused, which took one more event.
     let mut second = Recent::<u64>::try_from(pinned_map(PIN)?)?;
     assert!(first.wait(Duration::ZERO)?);
+    let capacity = u64::from(first.map().spec().layout.max_entries);
+    let (sent, kept) = (capacity / 4, capacity / 16 - 2);
     for reader in [&mut first, &mut second] {
-        for number in 746..1000 {
+        for number in sent - kept..sent {
             assert_eq!(reader.read()?, Some(number));
         }
         assert_eq!(reader.read()?, None);
-        assert_eq!(reader.missed(), 746 * 16);
+        assert_eq!(reader.missed(), (sent - kept) * 16);
     }
 
     // Linux wakes for the last position that any reader wrote.

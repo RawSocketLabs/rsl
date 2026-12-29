@@ -84,7 +84,7 @@ fn compare(ctx: &Context<Syscall>) -> Checked {
     // On s390x, the big-endian machine of this test, addresses of the kernel
     // are no higher than others.
     let task = task::<u8>().address();
-    check!(task >> 56 == 0xff || cfg!(target_endian = "big") && task != 0);
+    check!(task >> 63 == 1 || cfg!(target_endian = "big") && task != 0);
     let now = monotonic_ns();
     check!(boot_ns() >= now && boot_ns() - now < 1_000_000_000);
 
@@ -153,7 +153,9 @@ fn result(ctx: Context<FExit>) {
     done(5, if right { Ok(()) } else { Err(line!().into()) });
 }
 
-#[kprobe(bpf_fentry_test2)]
+// Linux on PowerPC puts a probe of a function of 16 bytes, like
+// `bpf_fentry_test2` there, on the next one.
+#[kprobe(bpf_fentry_test3)]
 fn address(ctx: Context<KProbe>) {
     print!(
         "rsl probe at %pS",

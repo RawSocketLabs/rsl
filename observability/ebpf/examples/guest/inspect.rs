@@ -728,7 +728,7 @@ fn descriptors(app: &mut App) -> Result<()> {
 
 fn old_tracepoint(program: i32) -> Result<OwnedFd> {
     const TRACEPOINT: u32 = 2;
-    const SET_BPF: libc::Ioctl = 0x4004_2408;
+    const SET_BPF: libc::Ioctl = libc::_IOW::<u32>(b'$' as u32, 8);
     let id = fs::read_to_string("/sys/kernel/tracing/events/sched/sched_switch/id")?;
     let mut attributes = [0u8; 64];
     attributes[..4].copy_from_slice(&TRACEPOINT.to_ne_bytes());

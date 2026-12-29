@@ -283,7 +283,7 @@ fn inner_map(
         types: inner.types,
         extra: inner.extra,
         numa_node: inner.numa_node,
-        ..Map::new(inner.layout, MapSection::Maps)
+        ..Map::new(maps::with_whole_page(inner.layout)?, MapSection::Maps)
     };
     Ok(MapData::from_fd(sys::create(
         "", &map, btf, None, None, token,
@@ -405,6 +405,7 @@ fn instantiate(
     if declaration.layout.kind == PERF_EVENT_ARRAY && declaration.layout.max_entries == 0 {
         declaration.layout.max_entries = maps::cpu_slots()?;
     }
+    declaration.layout = maps::with_whole_page(declaration.layout)?;
     let layout = declaration.layout;
     let start = arena::Start::of(&declaration, plan.initial_value(name))?;
     if let Some(path) = plan.pins.get(name) {

@@ -26,6 +26,8 @@ pub(super) fn run() -> Result<()> {
         (5, "thrown", 1),
         (6, "sets", 0),
         (7, "parts", 0),
+        (8, "former", 0),
+        (9, "foreign", 0),
     ] {
         let program = app.object.program_mut(name).ok_or("missing program")?;
         match program.load() {

@@ -165,6 +165,45 @@ fn symbols_and_sdt_notes_resolve_to_file_offsets_in_both_classes_and_orders() {
     }
 }
 
+/// Turn an x86-64 fixture into one of `PowerPC64` with this version of the ABI
+/// and this `st_other` of its functions, which are at `address`.
+fn powerpc(mut bytes: Vec<u8>, abi: u8, address: u64, other: u8) -> Vec<u8> {
+    bytes[18..20].copy_from_slice(&elf::EM_PPC64.to_le_bytes());
+    bytes[48] = abi;
+    let value = address.to_le_bytes();
+    let symbols: Vec<_> = (8..bytes.len() - 8)
+        .filter(|&at| bytes[at..at + 8] == value)
+        .collect();
+    assert_eq!(symbols.len(), 2);
+    for at in symbols {
+        bytes[at - 3] = other;
+    }
+    bytes
+}
+
+#[test]
+fn powerpc_functions_are_probed_where_all_callers_pass() {
+    let bytes = executable(Little, true, &[], &[0x2004, 0x2004]);
+    for (other, distance) in [(0, 0), (1 << 5, 0), (2 << 5, 4), (3 << 5 | 3, 8)] {
+        let file = powerpc(bytes.clone(), 2, 0x2004, other);
+        let elf = Executable::parse(&file).unwrap();
+        assert_eq!(elf.function("work").unwrap(), TEXT + 4 + distance);
+    }
+
+    // Outside the segment, and the encoding that has no meaning.
+    for other in [4 << 5, 7 << 5] {
+        let file = powerpc(bytes.clone(), 2, 0x2004, other);
+        let elf = Executable::parse(&file).unwrap();
+        assert!(elf.function("work").is_err(), "{other}");
+    }
+
+    // The symbols of the older ABI name descriptors.
+    for abi in [0, 1] {
+        let file = powerpc(bytes.clone(), abi, 0x2004, 0);
+        assert!(matches!(Executable::parse(&file), Err(Error::Format)));
+    }
+}
+
 #[test]
 fn address_frames_require_a_matching_mapping_and_a_sized_function() {
     let bytes = executable(Little, true, &[], &[0x2001]);

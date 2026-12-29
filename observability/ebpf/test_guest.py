@@ -128,7 +128,7 @@ class BuildTests(unittest.TestCase):
 
     def test_module_requires_a_module_file_and_one_kernel(self):
         for options, message in ((["tun.ko", "--kernel", "a", "--kernel", "b"], "requires a single guest kernel"),
-                                 (["tun.txt"], "supply a matching .ko or .ko.xz file")):
+                                 (["tun.txt"], "supply a matching .ko, .ko.xz or .ko.zst file")):
             with self.subTest(options=options), mock.patch("sys.argv", ["guest.py", "--module", *options]), \
                     contextlib.redirect_stderr(io.StringIO()) as err, mock.patch.object(guest, "build") as build:
                 with self.assertRaises(SystemExit):
@@ -198,15 +198,28 @@ class BuildTests(unittest.TestCase):
             obj.write_bytes(b"observer")
             guest.archive({"packets.o": obj}, ramdisk)
             self.assertNotIn(b"dev/net/tun\0", ramdisk.read_bytes())
-            for name in ("tun.ko", "tun.ko.xz"):
+            data = b"fixture module content"
+            unpacked = mock.Mock(stdout=data)
+            for name, content in (("tun.ko", data), ("tun.ko.xz", lzma.compress(data)), ("tun.ko.zst", b"packed")):
                 module = Path(root) / name
-                data = b"fixture module content"
-                module.write_bytes(lzma.compress(data) if name.endswith(".xz") else data)
-                guest.archive({"driver.o": obj, "module0.ko": module}, ramdisk)
+                module.write_bytes(content)
+                with mock.patch.object(guest.subprocess, "run", return_value=unpacked) as run:
+                    guest.archive({"driver.o": obj, "module0.ko": module}, ramdisk)
+                self.assertEqual(run.called, name.endswith(".zst"))
                 archive = ramdisk.read_bytes()
                 self.assertIn(b"dev/net/tun\0", archive)
                 self.assertIn(b"module0.ko\0", archive)
                 self.assertIn(data, archive)
+
+    def test_modules_come_after_what_they_need(self):
+        with tempfile.TemporaryDirectory() as root:
+            root = Path(root)
+            for name, needs in (("first", "low-level"), ("low-level", ""), ("lonely", "gone")):
+                (root / f"{name}.ko").write_bytes(b"license=GPL\0depends=" + needs.encode() + b"\0")
+            first, low = root / "first.ko", root / "low-level.ko"
+            self.assertEqual(guest.with_needed([first, low], root), [low, first])
+            with self.assertRaisesRegex(SystemExit, "needs the module gone"):
+                guest.with_needed([root / "lonely.ko"], root)
 
     def test_both_programs_go_through_the_public_compiler(self):
         paths = {name: Path("/target") / name for name in ("guest", "latency", "compile")}

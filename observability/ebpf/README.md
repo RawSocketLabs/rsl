@@ -398,8 +398,8 @@ real ring loss and replay, pin compatibility and recovery, verifier rejection,
 map access and dispatch through a program array. `--clang` runs a
 [second C object](examples/guest/clang.bpf.c) with an arena, jump tables and
 kernel functions that may be missing. It is part of the full suite, and was
-compiled with Clang 23.1: older versions may lack the `goto *` in it. With `--gcc bpf-unknown-none-gcc` GCC
-compiles the other fixtures.
+compiled with Clang 23.1: older versions may lack the `goto *` in it. With
+`--gcc bpf-unknown-none-gcc` GCC compiles the other fixtures.
 
 ```sh
 uv run --no-project python observability/ebpf/guest.py
@@ -415,11 +415,13 @@ Rust target `aarch64-unknown-linux-musl`. Name a folder with that kernel's
 uv run --no-project python observability/ebpf/guest.py --machine aarch64 --modules "$FOLDER" --timeout 600
 ```
 
-`--machine riscv64` and `--machine s390x` work the same way. Rust has no ready
-static libraries for them, so the runner builds the standard library with the
-pinned nightly toolchain and links with [Zig](https://ziglang.org), which has to
-be on `PATH` as `zig`. It also uses `zstd` to unpack a riscv64 kernel, and
-`qemu-s390x` to sign programs in the byte order of s390x.
+`riscv64`, `s390x`, `powerpc64le` and `loongarch64` work the same way. Rust has
+no ready static libraries for all of them, so the runner builds the standard
+library with the pinned nightly toolchain and links with
+[Zig](https://ziglang.org), which has to be on `PATH` as `zig`. It also uses
+`zstd` to unpack some kernels and modules, `qemu-s390x` to sign programs in the
+byte order of s390x, and the UEFI firmware that QEMU's package for LoongArch
+brings along.
 
 The full suite also needs kernel BTF, kprobe and uprobe PMUs, USDT reference
 counters, attachment cookies, perf software clocks, user stack walking,

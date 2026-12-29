@@ -277,6 +277,7 @@ fn rings() {
 #[inline(always)]
 fn fill_rings() -> Checked {
     check!(SMALL.unread() == 0);
+    check!(SMALL.capacity().is_power_of_two() && SMALL.capacity() >= 4096);
     check!(SMALL.send(&1));
     check!(SMALL.send_quietly(&2));
     check!(SMALL.unread() == 32);
@@ -293,7 +294,7 @@ fn fill_rings() -> Checked {
             event.submit_quietly();
         }
     }
-    check!(LARGE.reserve().is_none());
+    check!(LARGE.reserve().is_none() || LARGE.capacity() > 4096);
     Ok(())
 }
 

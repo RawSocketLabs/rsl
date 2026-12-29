@@ -9,7 +9,7 @@ use std::num::NonZeroU32;
 use std::os::fd::{AsFd, AsRawFd};
 use std::os::unix::fs::MetadataExt;
 use std::path::Path;
-use std::time::Duration;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use rsl_ebpf::btf::Btf;
 use rsl_ebpf::globals::Globals;
@@ -164,6 +164,17 @@ fn direct(app: &mut App) -> Result<()> {
     ];
     let mut input = input.map(u64::to_ne_bytes).concat();
 
+    // The driver of this machine's clock may not be loaded.
+    if SystemTime::now().duration_since(UNIX_EPOCH)?.as_secs() < 1_000_000_000 {
+        // SAFETY: All zero is a valid time, and the call only reads it.
+        let status = unsafe {
+            let mut time: libc::timespec = std::mem::zeroed();
+            time.tv_sec = 1_800_000_000;
+            libc::clock_settime(libc::CLOCK_REALTIME, &raw const time)
+        };
+        assert_eq!(status, 0);
+    }
+
     // Linux enables this a moment after it loads a program that prints. Do it
     // now, so that the first line cannot be lost.
     fs::write(
@@ -251,7 +262,7 @@ fn tracing(app: &mut App) -> Result<()> {
     let links = [
         app.install(hook, "arguments")?,
         app.install(hook, "result")?,
-        app.install(Hook::KProbe(TEST), "address")?,
+        app.install(Hook::KProbe("bpf_fentry_test3"), "address")?,
     ];
     let program = app.object.program("arguments").ok_or("missing arguments")?;
     program.fd()?.run(&mut [])?;
@@ -259,7 +270,7 @@ fn tracing(app: &mut App) -> Result<()> {
     for (name, slot) in [("arguments", 4), ("result", 5), ("address", 6)] {
         app.passed(name, slot, 1)?;
     }
-    logged(&["rsl probe at bpf_fentry_test2"])?;
+    logged(&["rsl probe at bpf_fentry_test3"])?;
 
     let sampling = Sampling::period(Counter::TaskClock, 1_000_000)?;
     let link = app.install(Hook::PerfEvent(sampling), "sample")?;

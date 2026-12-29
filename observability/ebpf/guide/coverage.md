@@ -36,10 +36,10 @@ assuming a compatible producer, thread filter and counter map.
 | Application functions and markers | [Uprobe, uretprobe and multi-site USDT](userspace.md) in the calling application, another process or all of them, checked file offsets, cookies and optional semaphores | RSL resolves a trusted executable or shared object. The producer filters sibling threads and validates the argument ABI. |
 | Sampling and stack attribution | [Perf sampling](profiling.md) of a thread or a CPU, stack maps with IPs or build IDs, ELF symbolization and explicit loss counters | Use the BPF ring for results, or a perf event array where a ring is not available. There is no DWARF unwinder. Compare [Aya maps](https://docs.rs/aya/0.16.0/aya/maps/) and [libbpf-rs coverage](https://docs.rs/libbpf-rs/latest/libbpf_rs/). |
 | Packets and sockets | [XDP, TCX, socket filters and cgroup skb](packets.md), netkit, netfilter, socket lookup, socket maps, `SO_REUSEPORT` and every cgroup hook | RSL creates kernel links where Linux has them. Programs in classic traffic control and [on routes](packets.md#attach-to-a-route) have none, so `TrafficLink` and `RouteLink` remove them when dropped. Socket lookup, `SO_REUSEPORT` and socket map programs [select or redirect to a socket](maps.md#find-the-right-map) from a map. Programs and maps can go [into a network card](packets.md#run-in-the-network-card), which is tested with a simulated one. The guest sends a packet straight into another network namespace with `redirect_peer`. XDP in the driver is tested with [cards that QEMU emulates](packets.md#check-drivers-of-network-cards), not with real ones. |
-| Event arguments | [Typed parameters](bindings.md#read-the-event) for system calls, raw and BTF tracepoints, fentry and fexit | The compiler checks names and count for system calls only. Probes read arguments and results of C functions through the context, on x86-64, arm64, riscv64 and s390x. Fields of an ordinary tracepoint need an unsafe read. |
+| Event arguments | [Typed parameters](bindings.md#read-the-event) for system calls, raw and BTF tracepoints, fentry and fexit | The compiler checks names and count for system calls only. Probes read arguments and results of C functions through the context, on x86-64, arm64, riscv64, s390x, 64-bit PowerPC and LoongArch. Fields of an ordinary tracepoint need an unsafe read. |
 | Kernel layout changes | Borrowed BTF, typed members, explicit scalar bindings and all 13 CO-RE operations for standalone target BTF. A Rust producer finds members, sizes and enum values [by name](kernel.md) | [Aya's loader](https://docs.rs/aya/latest/aya/struct.EbpfLoader.html) and [libbpf](https://docs.kernel.org/bpf/libbpf/libbpf_overview.html) can discover kernel BTF. RSL takes it explicitly, so a build machine can check another kernel's layouts offline. |
 | Kernel helpers | Safe functions and context methods over 122 helpers, and [`producer::raw`](../src/producer/raw.rs) with all 211 of Linux 7.3. Programs in the guest call every one | The rest needs `unsafe`. No virtual machine here has branch records, so for `read_branch_records` and `get_branch_snapshot` the guest checks only that they say so. `override_return` needs `CONFIG_BPF_KPROBE_OVERRIDE`, and the two IMA helpers need `CONFIG_IMA`. |
-| Kernel functions and variables (kfuncs, ksyms) | [Any that BTF describes](kernel.md), in the kernel or in a module. Fedora's Linux 7.3.8 has 319 of these functions, and its modules have 31 more. Programs in the guest call 302 and 31 of them. Of the other 17, 8 are old names of functions that the guest calls, Linux itself calls 2 for every packet queue, the guest attaches programs to 2, and 5 have no use here: `__bpf_trap`, `crash_kexec`, `bpf_modify_return_test2`, and 2 that release objects of the kernel's test module. The programs check what each call returned or changed. | A few have a safe form. Others are `extern "C"` declarations, whose types nothing compares with the kernel. Variables without BTF have no address here. |
+| Kernel functions and variables (kfuncs, ksyms) | [Any that BTF describes](kernel.md), in the kernel or in a module. Fedora's Linux 7.3.8 has 319 of these functions, and its modules have 31 more. Programs in the guest call 311 and 31 of them. Of the other 8, the guest attaches programs to 3, Linux itself calls 2 for every packet queue, the verifier refuses every call of `__bpf_trap`, and 2 release objects that only the test module of Linux makes. For those 2 the verifier accepts the calls, but nothing is there to release. The programs check what each call returned or changed. | A few have a safe form. Others are `extern "C"` declarations, whose types nothing compares with the kernel. Variables without BTF have no address here. |
 | Shared state | [Typed maps](maps.md#find-the-right-map) on both sides for 33 of the 35 kinds of Linux 7.3, each used by a program and by the host in the guest. The kinds behind `struct_ops` and [jump tables](first-program.md#use-newer-instructions) are created for you | A program can only jump to an entry of an instruction array, not change one. The host can [read or change many entries](maps.md#handle-many-entries-at-once) with one system call. [Timers, queued work](maps.md#run-code-later) and [locks](maps.md#change-values-together) inside a value work, and so do [pointers, lists and trees](maps.md#keep-what-you-allocate). [Views](maps.md#handle-sizes-that-vary) (dynptrs) reach packets, events, values and files of any size. The host compares widths, not types. |
 | Event processing | One consumer, borrowed records, deferred publication and replay of an unpublished prefix. A ring can also [keep the newest events](maps.md#keep-the-newest-events) for a late reader | The host can also [send records to a program](maps.md#send-records-to-a-program). A ring-buffer API in a different toolkit does not imply the same acknowledgment behavior. Re-test the sink's retry and crash boundaries when moving readers. |
 | Day-to-day development | Standalone Cargo project, [a generated `Observer` and scalar BTF selectors](bindings.md), typed producer declarations and native Linux handles | `Observer::attach` uses targets named in the producer and asks the host for the rest. The application names each ring's event type and handles logging. Arbitrary C structs are not generated. |
@@ -57,9 +57,8 @@ assuming a compatible producer, thread filter and counter map.
 | `bpf-linker` 0.13 | All C fixtures passed in a manual run, compiled by `clang -emit-llvm` and with a `switch` in place of a `goto *`, whose [list of labels](objects.md#load-an-object-of-a-c-compiler) it puts where Linux cannot use it. |
 
 The host side also compiles for `powerpc-unknown-linux-gnu`,
-`powerpc64le-unknown-linux-gnu`, `mips-unknown-linux-gnu`,
-`armv7-unknown-linux-gnueabihf` and `loongarch64-unknown-linux-gnu`, but was
-not run there.
+`mips-unknown-linux-gnu` and `armv7-unknown-linux-gnueabihf`, but was not run
+there.
 
 ## Which kernels were tried
 
@@ -73,37 +72,58 @@ The kernels are for x86-64 unless the table says otherwise.
 | Linux 7.3.11 for arm64, built with Fedora's settings and `CONFIG_BPF_KPROBE_OVERRIDE` | All pass in an emulator, `override_return` too. The functions of kernel modules did not run, as the program that changes addresses did not load on this build. |
 | Fedora 7.3.11 for s390x, which is big-endian | All pass in an emulator, except for what the next table names. |
 | Fedora 7.3.5 for riscv64 | All pass in an emulator, except for what the next table names. |
-| Fedora 7.4.0-rc7, a release candidate | All pass, `override_return` and what 7.4 added too. |
-| Fedora 7.4.0-rc7 for arm64 | All pass in an emulator, what 7.4 added too, except for programs on many functions through trampolines (`fentry_multi` and its kin). |
-| Fedora 7.4.0-rc7 for s390x | All pass in an emulator, what 7.4 added too, except for what the next table names. Leaving nested calls does not work there. |
+| Fedora 7.3.11 for ppc64le | All pass in an emulator, except for what the next table names. |
+| Arch Linux 7.3.11 for LoongArch | All pass in an emulator, except for what the next table names. The IMA hashes did not run, as this kernel has no IMA. |
+| Fedora 7.4.0 | All pass, `override_return` and what 7.4 added too. |
+| Fedora 7.4.0 for arm64 | All pass in an emulator, what 7.4 added too, except for programs on many functions through trampolines (`fentry_multi` and its kin). |
+| Fedora 7.4.0 for ppc64le | All pass in an emulator, `override_return` and what 7.4 added too, except for what the next table names. Leaving nested calls does not work there. |
+| Fedora 7.4.0 for s390x | All pass in an emulator, what 7.4 added too, except for what the next table names. Leaving nested calls does not work there. |
 | Fedora 7.4.0-rc3 for riscv64 | All pass in an emulator, except for what the next table names. Jump tables work from this version on. Leaving nested calls does not work there. |
 | Arch Linux 6.18.71, long-term | Most pass, with the same gaps. The others stop at the first part that is newer. |
 
 Linux 7.3 cannot do everything on every processor. Its source says so, and the
-guest saw it too, except for the rows about `Zacas`, signed numbers and more
-than five arguments:
+guest saw it too, except for the rows about `Zacas`, `SCQ`, signed numbers and more
+than five arguments. PowerPC means ppc64le here:
 
-| Part | x86-64 | arm64 | riscv64 | s390x |
-|---|---|---|---|---|
-| `fentry_multi`, `fexit_multi`, `fsession_multi` | Yes | No | No | No |
-| Arena pointers as arguments of `struct_ops` | Yes | Yes | No | No |
-| Arenas | Yes | Yes | With `Zacas` | Yes |
-| Signed numbers of 8 to 32 bits read from an arena | Yes | Yes | No | No |
-| More than five arguments of a function | Yes | Yes | No | No |
-| Jump tables | Yes | Yes | From 7.4 | No |
-| `bpf_throw` | Yes | Yes | No | Yes |
-| Calls in the text of `print_stack` | Yes | Yes | No | Yes |
-| CPU schedulers below another one | Yes | Yes | No, by its source | No |
+| Part | x86-64 | arm64 | riscv64 | s390x | PowerPC | LoongArch |
+|---|---|---|---|---|---|---|
+| `fentry_multi`, `fexit_multi`, `fsession_multi` | Yes | No | No | No | No | No |
+| Arena pointers as arguments of `struct_ops` | Yes | Yes | No | No | No | No |
+| Arenas | Yes | Yes | With `Zacas` | Yes | Yes | With `SCQ` |
+| Atomic changes in an arena by a program | Yes | Yes | With `Zacas` | Yes | Yes | No |
+| Signed numbers of 8 to 32 bits read from an arena | Yes | Yes | No | No | No | No |
+| More than five arguments of a function | Yes | Yes | No | No | No | No |
+| Jump tables | Yes | Yes | From 7.4 | No | Yes | No |
+| `bpf_throw` | Yes | Yes | No | Yes | Yes | No |
+| Calls in the text of `print_stack` | Yes | Yes | No | Yes | Yes | Yes |
+| CPU schedulers below another one | Yes | Yes | No, by its source | No | No | No |
 
 The loader reports what Linux says, usually error 524 (`ENOTSUPP`). Fedora's
 kernel for s390x also has no HID, no wakeup sources and none of the drivers
-of emulated cards, so these did not run there. `vmxnet3` is not in the one for riscv64.
+of emulated cards, so these did not run there. `vmxnet3` is not in the one for
+riscv64, and Linux has none for the pages of 64 KiB that Fedora uses on PowerPC.
 
 Two faults of Linux showed up on riscv64. Version 7.3.5 refuses every CPU
 scheduler with a `dispatch` function there, which 7.3.11 repairs in its source.
 A program in a work queue that calls `copy_from_user` crashes the kernel on a
 processor with pointer masking (`Smnpm` or `Ssnpm`), so the guest's processor
 has none.
+
+Some more differences matter when you move a program:
+
+- **PowerPC, storage.** Linux 7.3 and 7.4 cannot allocate storage for threads,
+  sockets, files and cgroups from a program there, and report `ENOMEM`. The
+  guest starts Linux with `slab_debug=F`, which avoids it.
+- **PowerPC, probes.** A kprobe on a function of exactly 16 bytes lands on the
+  function behind it. This is a fault of Linux.
+- **PowerPC, system calls.** At `syscall_exit` a failure can look like a small
+  positive result. [`syscall_result`](bindings.md#read-the-event) corrects it.
+- **Page size.** Fedora's kernel for PowerPC has pages of 64 KiB, and Arch's
+  for LoongArch of 16 KiB. RSL makes
+  a ring as large as one page if you ask for less, and `Ring::capacity` tells a
+  program the result.
+- **LoongArch, stacks.** A kernel stack that a program takes ends at the
+  program, without the functions that led to it.
 
 These parts stopped a test on 6.18:
 
@@ -117,8 +137,7 @@ These parts stopped a test on 6.18:
 
 What follows such a part in the same test has not run on 6.18.
 
-Linux 7.4 added these. They are tested with a release candidate, so details may
-still change:
+Linux 7.4 added these:
 
 | Part | Use |
 |---|---|

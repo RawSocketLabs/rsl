@@ -9,8 +9,10 @@
 use std::num::NonZeroU32;
 
 pub mod aarch64;
+pub mod loongarch64;
 mod operand;
 pub use operand::{Argument, Source};
+pub mod powerpc64;
 pub mod riscv64;
 pub mod s390x;
 mod symbols;
@@ -20,8 +22,8 @@ pub mod x86_64;
 use object::elf::{self, PF_W, PF_X};
 use object::read::elf::NoteIterator;
 use object::{
-    Architecture, BinaryFormat, Endianness, Object, ObjectKind, ObjectSection, ObjectSegment,
-    ObjectSymbol, SectionKind, SegmentFlags, SymbolFlags, SymbolKind,
+    Architecture, BinaryFormat, Endianness, FileFlags, Object, ObjectKind, ObjectSection,
+    ObjectSegment, ObjectSymbol, SectionKind, SegmentFlags, SymbolFlags, SymbolKind,
 };
 
 /// A malformed or unsupported executable, or a lookup without a unique answer.
@@ -96,6 +98,23 @@ struct Load {
     flags: u32,
 }
 
+/// What the symbol table says about one function.
+#[derive(Clone, Copy, Eq, PartialEq)]
+struct FunctionSymbol {
+    /// Address of the function as a pointer to it holds it.
+    address: u64,
+
+    /// Distance from the outer entry to the inner one, as `PowerPC64` encodes
+    /// it in the upper three bits of `st_other`. Zero on other machines.
+    distance: u8,
+}
+
+/// Do the function symbols of this `PowerPC64` file name code? In version 1 of
+/// the ABI they name descriptors.
+fn has_direct_functions(elf: &object::File<'_>) -> bool {
+    matches!(elf.flags(), FileFlags::Elf { e_flags, .. } if e_flags & elf::EF_PPC64_ABI == 2)
+}
+
 /// A borrowed executable and its checked load mappings.
 pub struct Executable<'data> {
     /// Original, unmodified ELF, including both symbol tables.
@@ -107,7 +126,8 @@ pub struct Executable<'data> {
 
 impl<'data> Executable<'data> {
     /// Parse little- or big-endian executable bytes. Supports i386,
-    /// x86-64, `AArch64`, RISC-V and s390x direct code symbols.
+    /// x86-64, `AArch64`, `LoongArch64`, RISC-V and s390x direct code symbols,
+    /// and those of `PowerPC64` with version 2 of its ELF ABI.
     ///
     /// # Errors
     ///
@@ -124,7 +144,10 @@ impl<'data> Executable<'data> {
                     | Architecture::Riscv32
                     | Architecture::Riscv64
                     | Architecture::S390x
+                    | Architecture::LoongArch64
+                    | Architecture::PowerPc64
             )
+            || elf.architecture() == Architecture::PowerPc64 && !has_direct_functions(&elf)
         {
             return Err(Error::Format);
         }
@@ -165,15 +188,33 @@ impl<'data> Executable<'data> {
     /// Look up a defined `STT_FUNC` by its exact ELF name. A definition
     /// repeated in the dynamic and ordinary tables is accepted at one address.
     ///
+    /// A function of `PowerPC64` can have a second entry behind a few
+    /// instructions, which callers in the same file use. All callers pass that
+    /// one, so this is its address.
+    ///
     /// # Errors
     ///
     /// Reports a missing or ambiguous function, an indirect function,
     /// corrupt metadata or a symbol outside executable file bytes.
     pub fn function(&self, name: &str) -> Result<u64, Error> {
-        self.translate(self.function_address(name)?, false)
+        let symbol = self.function_symbol(name)?;
+        let inner = if self.elf.architecture() == Architecture::PowerPc64 {
+            // The distance is a power of two, where one instruction has 4
+            // bytes. Zero and one both mean the same entry.
+            match symbol.distance {
+                0 | 1 => 0,
+                7 => return Err(Error::Format),
+                power => 1 << power,
+            }
+        } else {
+            0
+        };
+        let entry = symbol.address.checked_add(inner).ok_or(Error::Format)?;
+        self.translate(entry, false)
     }
 
-    fn function_address(&self, name: &str) -> Result<u64, Error> {
+    /// Find the only function with this name.
+    fn function_symbol(&self, name: &str) -> Result<FunctionSymbol, Error> {
         let mut found = None;
         for symbol in self.elf.symbols().chain(self.elf.dynamic_symbols()) {
             if symbol.kind() != SymbolKind::Text
@@ -189,12 +230,20 @@ impl<'data> Executable<'data> {
             {
                 return Err(Error::Indirect(name.into()));
             }
-            if !symbol.is_definition()
-                || !matches!(symbol.flags(), SymbolFlags::Elf { st_info, .. } if st_info & 15 == elf::STT_FUNC)
-            {
+            let SymbolFlags::Elf { st_info, st_other } = symbol.flags() else {
+                return Err(Error::Format);
+            };
+            if !symbol.is_definition() || st_info & 15 != elf::STT_FUNC {
                 return Err(Error::Format);
             }
-            let value = symbol.address();
+            let value = FunctionSymbol {
+                address: symbol.address(),
+                distance: if self.elf.architecture() == Architecture::PowerPc64 {
+                    st_other >> 5
+                } else {
+                    0
+                },
+            };
             if found
                 .replace(value)
                 .is_some_and(|previous| previous != value)

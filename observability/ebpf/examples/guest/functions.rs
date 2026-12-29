@@ -113,7 +113,7 @@ impl<'a> Case<'a> {
 }
 
 /// Can Linux attach one tracing program to many functions? This depends on the
-/// processor: 7.3 can on x86-64, but not on arm64, riscv64 or s390x.
+/// processor: 7.3 and 7.4 can on x86-64 only.
 pub(super) fn joint_trampolines() -> Result<bool> {
     let known = fs::read_to_string("/proc/kallsyms")?.contains(" bpf_trampoline_multi_attach\n");
     if !known {
@@ -206,6 +206,7 @@ pub(super) fn run() -> Result<()> {
     ] {
         case.check(&mut app, &notes, getpid)?;
     }
+    crash(&mut app, &notes, &btf)?;
     application(&mut app, &notes)?;
     security(&mut app, &notes, &btf)?;
     iterator(&mut app, &notes, &btf)?;
@@ -243,6 +244,16 @@ fn application(app: &mut Object, notes: &Notes) -> Result<()> {
         case.check(app, notes, call)?;
     }
     Ok(())
+}
+
+/// Ask for the kernel that is kept for a crash, where there is none.
+fn crash(app: &mut Object, notes: &Notes, btf: &Btf<'_>) -> Result<()> {
+    if btf.function_id("crash_kexec").is_err() {
+        writeln!(io::stdout(), "not tested on this kernel: crash_kexec")?;
+        return Ok(());
+    }
+    assert_eq!(fs::read_to_string("/sys/kernel/kexec_crash_loaded")?, "0\n");
+    case("crash", 44, Hook::BtfTracePoint("sys_enter", btf), 1).check(app, notes, getpid)
 }
 
 fn security(app: &mut Object, notes: &Notes, btf: &Btf<'_>) -> Result<()> {
@@ -297,28 +308,29 @@ fn iterator(app: &mut Object, notes: &Notes, btf: &Btf<'_>) -> Result<()> {
 
 /// Programs that change what the kernel does.
 fn results(image: &Image<'_>, btf: &Btf<'_>) -> Result<()> {
-    let run = |reply: u32| -> Result<(u32, u64)> {
+    let run = |name: &str, function: &str, slot: u32, reply: u32| -> Result<(u32, u64)> {
         let mut globals = contracts::owner()?;
         globals.set("REPLY", reply)?;
         let (mut app, notes) = load(&image.bind_for(&globals, btf)?)?;
-        let hook = Hook::Function("bpf_modify_return_test", btf);
-        let link = hook.install(&mut app, "modify")?;
-        let result = poke(&app, "modify")?;
+        let link = Hook::Function(function, btf).install(&mut app, name)?;
+        let result = poke(&app, name)?;
         drop(link);
-        Ok((result, notes.count(5)?))
+        Ok((result, notes.count(slot)?))
     };
 
     // The upper half counts side effects of the functions that really ran,
     // and the lower half adds their results.
-    let (kept, one) = run(0)?;
-    let (changed, two) = run(100)?;
-    assert_eq!((one, two), (1, 1));
-    assert_eq!(kept >> 16, (changed >> 16) + 1, "{kept:#x} {changed:#x}");
-    assert!(changed & 0xffff >= 100, "{changed:#x}");
-    writeln!(
-        io::stdout(),
-        "fmod_ret kept {kept:#x}, changed {changed:#x}"
-    )?;
+    for (name, function, slot) in [
+        ("modify", "bpf_modify_return_test", 5),
+        ("modify_more", "bpf_modify_return_test2", 43),
+    ] {
+        let (kept, one) = run(name, function, slot, 0)?;
+        let (changed, two) = run(name, function, slot, 100)?;
+        assert_eq!((one, two), (1, 1), "{name}");
+        assert_eq!(kept >> 16, (changed >> 16) + 1, "{kept:#x} {changed:#x}");
+        assert!(changed & 0xffff >= 100, "{changed:#x}");
+        writeln!(io::stdout(), "{name} kept {kept:#x}, changed {changed:#x}")?;
+    }
 
     // A system call returns a `long`. An error in 32 bits is a large number.
     let duplicate = || {
@@ -332,7 +344,15 @@ fn results(image: &Image<'_>, btf: &Btf<'_>) -> Result<()> {
         }
     };
     let (mut app, notes) = load(&image.bind_for(&contracts::owner()?, btf)?)?;
-    let link = Hook::Function(system_call!("dup"), btf).install(&mut app, "denied")?;
+
+    // Without a prefix of its own for system calls, Linux describes this one
+    // under the name of the function that converts the arguments.
+    let dup = if cfg!(target_arch = "loongarch64") {
+        "__se_sys_dup"
+    } else {
+        system_call!("dup")
+    };
+    let link = Hook::Function(dup, btf).install(&mut app, "denied")?;
     assert_eq!(duplicate(), (-1, Some(libc::EACCES)));
     assert_eq!(notes.count(42)?, 1);
     drop(link);
@@ -385,6 +405,8 @@ fn programs(plan: &rsl_ebpf::image::Prepared<'_>, btf: &Btf<'_>) -> Result<()> {
 
 /// Observe a function that belongs to a module, if the runner loaded one.
 fn module(app: &mut Object, notes: &Notes, btf: &Btf<'_>) -> Result<()> {
+    // Of linux/lirc.h.
+    const SET_REC_MODE: libc::Ioctl = libc::_IOW::<u32>(b'i' as u32, 0x12);
     let module = match ModuleTypes::open("rc_loopback") {
         Err(error) if error.kind() == io::ErrorKind::NotFound => {
             writeln!(
@@ -398,11 +420,11 @@ fn module(app: &mut Object, notes: &Notes, btf: &Btf<'_>) -> Result<()> {
     let types = module.parse(btf)?;
     let device = character_device("/sys/class/lirc/lirc0", c"/dev/lirc0")?;
     let set_carrier = || -> Result<()> {
-        // LIRC_SET_SEND_CARRIER of linux/lirc.h.
+        const SET_SEND_CARRIER: libc::Ioctl = libc::_IOW::<u32>(b'i' as u32, 0x13);
         let hertz = 38_000u32;
 
         // SAFETY: The request reads one word.
-        if unsafe { libc::ioctl(device.as_raw_fd(), 0x4004_6913, &raw const hertz) } != 0 {
+        if unsafe { libc::ioctl(device.as_raw_fd(), SET_SEND_CARRIER, &raw const hertz) } != 0 {
             return Err(io::Error::last_os_error().into());
         }
         Ok(())
@@ -425,8 +447,8 @@ fn module(app: &mut Object, notes: &Notes, btf: &Btf<'_>) -> Result<()> {
     let keys = polled("/dev/lirc0")?;
     let scancodes = 8u32;
 
-    // SAFETY: LIRC_SET_REC_MODE reads one word.
-    if unsafe { libc::ioctl(keys.as_raw_fd(), 0x4004_6912, &raw const scancodes) } != 0 {
+    // SAFETY: The request reads one word.
+    if unsafe { libc::ioctl(keys.as_raw_fd(), SET_REC_MODE, &raw const scancodes) } != 0 {
         return Err(io::Error::last_os_error().into());
     }
     let event = fs::read_dir("/sys/class/input")?

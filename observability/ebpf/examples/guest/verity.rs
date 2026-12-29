@@ -100,8 +100,8 @@ fn status(what: &str, code: i32) -> Result<i32> {
 pub(super) fn protect() -> Result<Option<[u8; 36]>> {
     const FREE: libc::c_ulong = 0x4c82;
     const SET_FILE: libc::c_ulong = 0x4c00;
-    const ENABLE: libc::c_ulong = 0x4080_6685;
-    const MEASURE: libc::c_ulong = 0xc004_6686;
+    const ENABLE: libc::Ioctl = libc::_IOW::<[u32; 32]>(b'f' as u32, 0x85);
+    const MEASURE: libc::Ioctl = libc::_IOWR::<u32>(b'f' as u32, 0x86);
     const SHA256: u32 = 1;
     if !Path::new("/dev/loop-control").try_exists()? {
         mount(c"devtmpfs", c"/dev")?;
@@ -147,14 +147,14 @@ pub(super) fn protect() -> Result<Option<[u8; 36]>> {
 
     // SAFETY: The settings have the size of struct fsverity_enable_arg.
     status("protecting the file", unsafe {
-        libc::ioctl(file.as_raw_fd(), ENABLE as _, settings.as_ptr())
+        libc::ioctl(file.as_raw_fd(), ENABLE, settings.as_ptr())
     })?;
     let mut digest = [0; 36];
     digest[2..4].copy_from_slice(&32u16.to_ne_bytes());
 
     // SAFETY: The buffer has room for the size that it states.
     status("reading the digest", unsafe {
-        libc::ioctl(file.as_raw_fd(), MEASURE as _, digest.as_mut_ptr())
+        libc::ioctl(file.as_raw_fd(), MEASURE, digest.as_mut_ptr())
     })?;
     Ok(Some(digest))
 }

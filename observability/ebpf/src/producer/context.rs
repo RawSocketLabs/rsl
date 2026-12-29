@@ -715,6 +715,32 @@ macro_rules! registers {
                 // architecture the caller vouches for.
                 unsafe { register.read(self.as_ptr().cast()) }
             }
+
+            /// Read a register saved at this probe. Use a constant register.
+            ///
+            /// # Safety
+            ///
+            /// The observed machine must be powerpc64.
+            #[inline]
+            #[must_use]
+            pub unsafe fn powerpc64_register(&self, register: super::powerpc64::Register) -> u64 {
+                // SAFETY: The context starts with an aligned pt_regs, whose
+                // architecture the caller vouches for.
+                unsafe { register.read(self.as_ptr().cast()) }
+            }
+
+            /// Read a register saved at this probe. Use a constant register.
+            ///
+            /// # Safety
+            ///
+            /// The observed machine must be loongarch64.
+            #[inline]
+            #[must_use]
+            pub unsafe fn loongarch64_register(&self, register: super::loongarch64::Register) -> u64 {
+                // SAFETY: The context starts with an aligned pt_regs, whose
+                // architecture the caller vouches for.
+                unsafe { register.read(self.as_ptr().cast()) }
+            }
         }
     )*};
 }
@@ -768,6 +794,30 @@ impl Context<'_, PerfEvent> {
     pub unsafe fn riscv64_sample_period(&self) -> u64 {
         // SAFETY: The entry establishes the family, the caller the ABI.
         unsafe { super::riscv64::sample_period(self.as_ptr().cast()) }
+    }
+
+    /// Read the weight of a powerpc64 sample in counter units.
+    ///
+    /// # Safety
+    ///
+    /// The observed kernel must use the powerpc64 perf event layout.
+    #[inline]
+    #[must_use]
+    pub unsafe fn powerpc64_sample_period(&self) -> u64 {
+        // SAFETY: The entry establishes the family, the caller the ABI.
+        unsafe { super::powerpc64::sample_period(self.as_ptr().cast()) }
+    }
+
+    /// Read the weight of a loongarch64 sample in counter units.
+    ///
+    /// # Safety
+    ///
+    /// The observed kernel must use the loongarch64 perf event layout.
+    #[inline]
+    #[must_use]
+    pub unsafe fn loongarch64_sample_period(&self) -> u64 {
+        // SAFETY: The entry establishes the family, the caller the ABI.
+        unsafe { super::loongarch64::sample_period(self.as_ptr().cast()) }
     }
 
     /// Capture a call chain for this interrupt without permitting

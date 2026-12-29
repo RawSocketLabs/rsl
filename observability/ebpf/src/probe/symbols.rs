@@ -122,7 +122,7 @@ impl<'data> Symbols<'_, 'data> {
     ///
     /// Rejects missing, ambiguous, indirect or non-executable anchors.
     pub fn with_anchor(mut self, name: &str, address: u64) -> Result<Self, Error> {
-        let entry = self.executable.function_address(name)?;
+        let entry = self.executable.function_symbol(name)?.address;
         self.executable.translate(entry, false)?;
         self.bias = Some(i128::from(address) - i128::from(entry));
         Ok(self)
