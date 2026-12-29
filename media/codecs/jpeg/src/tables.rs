@@ -9,6 +9,9 @@ use crate::transform::{Block, FINE};
 /// to the fastest (figure A.6).
 const ORDER: [(usize, usize); 64] = order();
 
+/// The same with the numbers of a block in one row, from left to right and top to bottom.
+pub(crate) const PLACES: [u8; 64] = places();
+
 /// Steps for brightness that fit what the eye sees (table K.1).
 const BRIGHTNESS: [[u8; 8]; 8] = [
     [16, 11, 10, 16, 24, 40, 51, 61],
@@ -97,6 +100,19 @@ const fn order() -> [(usize, usize); 64] {
         sum += 1;
     }
     order
+}
+
+/// Makes [`PLACES`].
+#[expect(clippy::cast_possible_truncation, reason = "none is over 63")]
+const fn places() -> [u8; 64] {
+    let mut places = [0; 64];
+    let mut index = 0;
+    while index < 64 {
+        let (row, column) = ORDER[index];
+        places[index] = (8 * row + column) as u8;
+        index += 1;
+    }
+    places
 }
 
 #[cfg(test)]

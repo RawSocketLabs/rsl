@@ -1,11 +1,11 @@
-//! Takes blocks of 8x8 samples apart into waves (the DCT, section A.3.3).
+//! Takes blocks of 8x8 samples apart into waves, and puts them together again (the DCT, section A.3.3).
 
 use core::array;
 use core::ops::{Add, Shl, Shr};
 
 /// A block of samples, or how much there is of each wave: rows from top to bottom, or from the slowest wave down to the
 /// fastest. It has numbers of 32 bits, to leave room for fractions.
-pub(crate) type Block = [[i32; 8]; 8];
+pub(crate) type Block<T = i32> = [[T; 8]; 8];
 
 /// Halves of the cosines of 1 to 7 times pi/16, with [`FRACTION`] bits behind the point. The first one is not used.
 const COSINES: [i32; 8] = [0, 8035, 7568, 6811, 5793, 4551, 3135, 1598];
@@ -16,6 +16,9 @@ const FRACTION: u32 = 14;
 /// How many bits of the numbers between the two steps are behind the point. With more, they would not fit.
 const BETWEEN: u32 = 5;
 
+/// The same for the way back, where the numbers get larger.
+const BETWEEN_BACK: u32 = 4;
+
 /// How many bits of what comes out are behind the point.
 pub(crate) const FINE: u32 = 4;
 
@@ -23,6 +26,74 @@ pub(crate) const FINE: u32 = 4;
 pub(crate) fn forward(samples: &Block) -> Block {
     let down = turned(&waves(samples, FRACTION - BETWEEN));
     turned(&waves(&down, FRACTION + BETWEEN - FINE))
+}
+
+/// The samples of a block that has this much of each wave (section A.3.3), rows first. They are from 0 to 255, and what
+/// would be beyond that is cut off (section F.2.1.5).
+///
+/// Of what an encoder can have made of a block, nothing gets too large in between. In any other, the largest numbers are
+/// cut off early.
+pub(crate) fn inverse(waves: &[i16; 64]) -> [[u8; 8]; 8] {
+    let rows = array::from_fn(|y| array::from_fn(|x| waves[8 * y + x]));
+    let down = columns(&rows, FRACTION - BETWEEN_BACK);
+    let down = down.map(|row| {
+        row.map(|number| {
+            let [.., high, low] = number.clamp(i16::MIN.into(), i16::MAX.into()).to_be_bytes();
+            i16::from_be_bytes([high, low])
+        })
+    });
+    let across = columns(&turned(&down), FRACTION + BETWEEN_BACK);
+    turned(&across).map(|row| {
+        row.map(|sample| {
+            let [.., sample] = (sample + 128).clamp(0, 255).to_be_bytes();
+            sample
+        })
+    })
+}
+
+/// Every sample that [`inverse`] gives for a block that only has the first wave.
+pub(crate) fn flat(wave: i16) -> u8 {
+    let round = |sum: i32, shift: u32| sum.add(1_i32.shl(shift - 1)).shr(shift);
+    let down = round(COSINES[4] * i32::from(wave), FRACTION - BETWEEN_BACK);
+    let down = down.clamp(i16::MIN.into(), i16::MAX.into());
+    let sample = round(COSINES[4] * down, FRACTION + BETWEEN_BACK);
+    let [.., sample] = (sample + 128).clamp(0, 255).to_be_bytes();
+    sample
+}
+
+/// Puts the waves of each column together. `shift` bits are rounded off.
+///
+/// All factors are positive and multiplied with 16 bits, which processors can do for many numbers at once.
+fn columns(waves: &Block<i16>, shift: u32) -> Block {
+    let [_, one, two, three, four, five, six, seven] = COSINES;
+    let mut output = [[0; 8]; 8];
+    for x in 0..8 {
+        let wave: [i32; 8] = array::from_fn(|v| waves[v][x].into());
+        let round = 1_i32.shl(shift - 1);
+        // The waves with an even number are the same from both ends, and the others change their sign.
+        let (sum, difference) = (
+            four * wave[0] + four * wave[4] + round,
+            four * wave[0] - four * wave[4] + round,
+        );
+        let (outer, inner) = (two * wave[2] + six * wave[6], six * wave[2] - two * wave[6]);
+        let same = [
+            sum + outer,
+            difference + inner,
+            difference - inner,
+            sum - outer,
+        ];
+        let other = [
+            one * wave[1] + three * wave[3] + five * wave[5] + seven * wave[7],
+            three * wave[1] - seven * wave[3] - one * wave[5] - five * wave[7],
+            five * wave[1] - one * wave[3] + seven * wave[5] + three * wave[7],
+            seven * wave[1] - five * wave[3] + three * wave[5] - one * wave[7],
+        ];
+        for y in 0..4 {
+            output[y][x] = (same[y] + other[y]).shr(shift);
+            output[7 - y][x] = (same[y] - other[y]).shr(shift);
+        }
+    }
+    output
 }
 
 /// Does it for each column on its own. `shift` bits are rounded off.
@@ -54,7 +125,7 @@ fn waves(rows: &Block, shift: u32) -> Block {
 }
 
 /// A block with rows for columns.
-fn turned(block: &Block) -> Block {
+fn turned<T: Copy>(block: &Block<T>) -> Block<T> {
     array::from_fn(|y| array::from_fn(|x| block[x][y]))
 }
 
@@ -117,6 +188,21 @@ mod tests {
                     prop_assert!((wave - ideal).abs() < 0.13, "{v} {u}: {wave} for {ideal}");
                 }
             }
+        }
+
+        #[test]
+        fn one_wave_is_flat(wave: i16) {
+            let mut block = [0; 64];
+            block[0] = wave;
+            prop_assert_eq!(inverse(&block), [[flat(wave); 8]; 8]);
+        }
+
+        #[test]
+        fn any_block_can_be_put_together(waves in prop::array::uniform32(any::<[i16; 2]>())) {
+            // Its sums may not get too large, which is an error in this build.
+            inverse(waves.as_flattened().try_into().unwrap());
+            let largest = waves.map(|pair| pair.map(|wave| if wave < 0 { i16::MIN } else { i16::MAX }));
+            inverse(largest.as_flattened().try_into().unwrap());
         }
     }
 }

@@ -1,7 +1,7 @@
 [package]
 name = "media-jpeg"
 version = "0.1.0"
-description = "Encodes JPEG images"
+description = "Encodes and decodes JPEG images"
 edition.workspace = true
 license.workspace = true
 repository.workspace = true

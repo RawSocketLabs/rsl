@@ -1,7 +1,9 @@
 //! Tests of JPEG files. They are taken apart here, which shows that they say what they should, and also read by the
 //! decoder of the `zune-jpeg` crate.
 
+mod decoder;
 mod file;
+mod put;
 
 use std::f64::consts::{FRAC_1_SQRT_2, PI};
 use std::io::Cursor;
