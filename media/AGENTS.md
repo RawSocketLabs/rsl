@@ -87,7 +87,8 @@ and images.
   Where the header itself is lost, all pictures before it are doubtful to those after it.
   FFmpeg differs from the standard in some places, which `h264pictures.py` names and steers clear of.
 - `codecs/av1/` (`media-av1`) — takes AV1 apart into units (`unit.rs`), and reads the headers of sequences (`sequence.rs`)
-  and frames (`frame/`). It doesn't decode pictures yet. `Headers` (`headers.rs`) goes through a stream and keeps the header
+  and frames (`frame/`). `tile/` reads the blocks of a tile and the values of their transforms, up to the mark at its end.
+  It doesn't decode pictures yet. `Headers` (`headers.rs`) goes through a stream and keeps the header
   of the frame in each of the 8 slots, as later headers build on it. A header that can't be read empties the slots that its
   frame was to go to, so that nothing builds on what was there before without a word. `Again` is an earlier frame that is
   shown now. Doc comments have the names that the standard uses, in brackets. Numbers of frames

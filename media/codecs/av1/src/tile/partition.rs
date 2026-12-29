@@ -117,8 +117,8 @@ impl Tile<'_> {
                 } else {
                     (Partition::Columns, Partition::CUT_DOWN)
                 };
+                // Frames have an even number of units, so a square of 8x8 samples is always inside of them.
                 let above = match log {
-                    1 => modes.partition_8[context].any(&ways),
                     5 => modes.partition_128[context].any(&ways),
                     _ => modes.partition[usize::from(log) - 2][context].any(&ways),
                 };

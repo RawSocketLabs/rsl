@@ -49,7 +49,8 @@ pub(crate) struct State {
 }
 
 impl State {
-    /// That of a frame before its first tile.
+    /// That of a frame before its first tile. It has 4 bytes for every 16 samples and later one [`Block`](block::Block) for
+    /// each block, so whoever calls this has to limit how large a frame may be.
     pub(crate) fn new(frame: &Frame) -> Self {
         let layout = frame.sequence.layout;
         let blocks = Blocks::new(&frame.size);

@@ -150,7 +150,8 @@ impl Tile<'_> {
         self.state.above.set(plane, part(column, across), trace);
         self.left.set(plane, part(row - top, down), trace);
         if coded.is_some() {
-            self.values.all.fill(0);
+            let (width, height) = size.coded().units();
+            self.values.all[..(16 * width * height) as usize].fill(0);
         }
         Ok(())
     }

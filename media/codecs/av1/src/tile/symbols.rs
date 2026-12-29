@@ -7,8 +7,7 @@ use crate::tile::cdfs::Cdf;
 
 /// Reads the symbols of a tile.
 ///
-/// Where the standard stops at the end of the bytes, this goes on with zeros, and [`finish`](Self::finish) tells whether
-/// that was allowed.
+/// After the last byte come zeros, as in the standard. [`check`](Self::check) tells whether symbols were read from them.
 pub(super) struct Symbols<'a> {
     /// All bytes of the tile.
     bytes: &'a [u8],
@@ -197,12 +196,26 @@ impl<'a> Symbols<'a> {
         }
     }
 
+    /// The bit where the 1 has to be that marks the end, if no more symbols follow. The 15 bits after it may have been
+    /// looked at already.
+    fn end(&self) -> usize {
+        let spare = usize::try_from(self.spare).unwrap_or_default();
+        8 * self.taken - spare - 15
+    }
+
+    /// Makes sure that the symbols so far fit into the bytes. If they don't, nothing that follows can make up for it, and
+    /// going on would take as long as the frame is large, however few bytes there are.
+    pub(super) fn check(&self) -> Result<(), Error> {
+        if self.end() / 8 < self.bytes.len() {
+            Ok(())
+        } else {
+            Err(Error::Short)
+        }
+    }
+
     /// Makes sure that the symbols end where the bytes do (`exit_symbol`).
     pub(super) fn finish(self) -> Result<(), Error> {
-        // The place of the 1 that has to follow. The 15 bits after it may have been looked at already.
-        let spare = usize::try_from(self.spare).unwrap_or_default();
-        let end = 8 * self.taken - spare - 15;
-        let (byte, bit) = (end / 8, end % 8);
+        let (byte, bit) = (self.end() / 8, self.end() % 8);
         let Some((&last, zeros)) = self.bytes.get(byte..).and_then(<[u8]>::split_first) else {
             return Err(Error::Short);
         };

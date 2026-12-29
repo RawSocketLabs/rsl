@@ -146,7 +146,7 @@ impl Tile<'_> {
         let bits = u32::from(self.frame.sequence.bits);
         let (across, down) = block.size.logs();
         let size = usize::from(across + down - 2);
-        // Those of the superblock above would have to be kept for a whole row, so they are not used.
+        // Every 64 rows none from above are used, so that decoders don't have to keep them for the width of the frame.
         let near_above = above.filter(|_| !block.row.is_multiple_of(16));
         let cdfs = &mut self.cdfs.palettes;
 

@@ -247,7 +247,8 @@ impl<'a> Group<'a> {
         let size = size.iter().rfold(0_usize, |size, &byte| {
             size.shl(8_u32).bitor(usize::from(byte))
         });
-        let (tile, rest) = rest.split_at_checked(size + 1).ok_or(Error::Short)?;
+        let size = size.checked_add(1).ok_or(Error::Short)?;
+        let (tile, rest) = rest.split_at_checked(size).ok_or(Error::Short)?;
         self.bytes = rest;
         Ok(tile)
     }
@@ -259,7 +260,8 @@ mod tests {
 
     use alloc::vec;
 
-    use super::{MOST, Superblocks, Tiles, doublings};
+    use super::{Group, MOST, Superblocks, Tiles, doublings};
+    use crate::Error;
     use crate::bits::Bits;
 
     /// The standard gives the number of a tile as many bits as were read, which come out of the count of tiles as well.
@@ -287,5 +289,18 @@ mod tests {
                 );
             }
         }
+    }
+
+    /// Its size plus 1 doesn't fit into 32 bits, which matters where addresses have no more than that.
+    #[test]
+    fn a_tile_larger_than_any_file_is_an_error() {
+        let mut tiles = Group {
+            first: 0,
+            last: 1,
+            size_len: 4,
+            bytes: &[0xFF, 0xFF, 0xFF, 0xFF, 1, 2, 3],
+        };
+        assert_eq!(tiles.next(), Some(Err(Error::Short)));
+        assert_eq!(tiles.next(), None);
     }
 }

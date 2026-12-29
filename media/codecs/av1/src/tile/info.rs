@@ -79,6 +79,7 @@ impl Tile<'_> {
         row: u32,
         column: u32,
     ) -> Result<(), Error> {
+        self.symbols.check()?;
         let blocks = &self.state.blocks;
         let near = Near {
             above: (row > self.rows.start).then(|| *blocks.get(row - 1, column)),

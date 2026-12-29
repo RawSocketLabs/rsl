@@ -224,6 +224,12 @@ impl Blocks {
         }
     }
 
+    /// How many there are so far.
+    #[cfg(test)]
+    pub(super) const fn len(&self) -> usize {
+        self.all.len()
+    }
+
     /// The block at a place that has been read already.
     pub(super) fn get(&self, row: u32, column: u32) -> &Block {
         let place = row as usize * self.columns as usize + column as usize;

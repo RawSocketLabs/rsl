@@ -62,13 +62,13 @@ const PLACES_WIDE: [[u8; 5]; 5] = [
 pub(super) struct Trace(u8);
 
 impl Trace {
-    /// `sum` is that of all values without their signs.
-    fn new(sum: u32, first: i32) -> Self {
+    /// `sum` is that of all values without their signs, and `is_negative` the sign of the first one if it isn't 0.
+    fn new(sum: u32, is_negative: Option<bool>) -> Self {
         let sum = sum.min(63).to_le_bytes()[0];
-        let sign = match first {
-            ..0 => 1_u8,
-            0 => 0,
-            1.. => 2,
+        let sign = match is_negative {
+            None => 0_u8,
+            Some(true) => 1,
+            Some(false) => 2,
         };
         Self(sum.bitor(sign.shl(6_u32)))
     }
@@ -222,6 +222,7 @@ impl Values {
     ) -> Result<Trace, Error> {
         let width = 4 * size.coded().units().0 as usize;
         let mut sum = 0_u32;
+        let mut first = None;
         for (number, &place) in order.iter().enumerate() {
             let place = usize::from(place);
             let level = self.levels[place + place / width * MARGIN];
@@ -234,7 +235,10 @@ impl Values {
                     ..0 => 1,
                     1.. => 2,
                 };
-                symbols.is(&mut signs[context])
+                let is_negative = symbols.is(&mut signs[context]);
+                // This also counts if the value turns out to be 0 because it is too large.
+                first = Some(is_negative);
+                is_negative
             } else {
                 symbols.flag()
             };
@@ -246,7 +250,7 @@ impl Values {
             let value = value.cast_signed();
             self.all[place] = if is_negative { -value } else { value };
         }
-        Ok(Trace::new(sum, self.all[0]))
+        Ok(Trace::new(sum, first))
     }
 }
 

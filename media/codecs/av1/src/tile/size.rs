@@ -146,7 +146,7 @@ impl BlockSize {
         (1 << across, 1 << down)
     }
 
-    /// The number of its longer side.
+    /// The length of its longer side, as a power of 2 like [`logs`](Self::logs).
     pub(super) fn longest(self) -> u8 {
         let (across, down) = self.logs();
         across.max(down)
@@ -265,13 +265,13 @@ impl TransformSize {
         Self::of(across.min(longest), down.min(longest)).unwrap_or(self)
     }
 
-    /// The number of its shorter side (`Tx_Size_Sqr`).
+    /// The length of its shorter side, as a power of 2 like [`logs`](Self::logs) (`Tx_Size_Sqr`).
     pub(super) fn shortest(self) -> u8 {
         let (across, down) = self.logs();
         across.min(down)
     }
 
-    /// The number of its longer side (`Tx_Size_Sqr_Up`).
+    /// The length of its longer side, as a power of 2 like [`logs`](Self::logs) (`Tx_Size_Sqr_Up`).
     pub(super) fn longest(self) -> u8 {
         let (across, down) = self.logs();
         across.max(down)

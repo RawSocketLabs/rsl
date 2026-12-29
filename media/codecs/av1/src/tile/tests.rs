@@ -6,7 +6,7 @@ use alloc::format;
 use alloc::string::String;
 use alloc::sync::Arc;
 use alloc::vec::Vec;
-use core::ops::BitXorAssign;
+use core::ops::{BitXorAssign, Shl, Shr};
 use std::{env, fs, println};
 
 use crate::tile::{State, Tile};
@@ -14,6 +14,9 @@ use crate::{Error, Frame, FrameKind, Header, Headers, Units};
 
 /// Keyframes of real encoders, many streams one after another. `README.md` says how they were picked.
 const STILL: &[u8] = include_bytes!("../../tests/clips/still.obu");
+
+/// Random headers, which `README.md` tells more about.
+const RANDOM: &[u8] = include_bytes!("../../tests/clips/random.obu");
 
 /// What came of the frames of a stream that build on no other.
 #[derive(Debug, Default, PartialEq, Eq)]
@@ -109,6 +112,65 @@ fn damaged_tiles_are_read_without_a_panic() {
         }
     });
     assert!(unnoticed * 20 < tiles, "{unnoticed} of {tiles} not noticed");
+}
+
+/// Tiles of random bytes in frames with random headers, which use far more than those of encoders do.
+#[test]
+fn random_tiles_are_read_without_a_panic() {
+    let mut frames = Vec::new();
+    let mut headers = Headers::new();
+    for unit in Units::new(RANDOM) {
+        let Ok(Some(Header::New(frame))) = headers.read(&unit.expect("a unit")) else {
+            continue;
+        };
+        let is_first = matches!(frame.kind, FrameKind::Key | FrameKind::IntraOnly);
+        let area = u64::from(frame.size.coded_width) * u64::from(frame.size.height);
+        if is_first && area <= 1 << 20 {
+            frames.push(frame);
+        }
+    }
+    assert!(frames.len() >= 100, "{} frames", frames.len());
+
+    let mut seed = 1_u32;
+    let mut random = || {
+        seed.bitxor_assign(seed.shl(13_u32));
+        seed.bitxor_assign(seed.shr(17_u32));
+        seed.bitxor_assign(seed.shl(5_u32));
+        seed.to_le_bytes()[0]
+    };
+    let mut blocks = 0;
+    for frame in &frames {
+        for _ in 0..4 {
+            let mut state = State::new(frame);
+            for number in 0..(frame.tiles.columns.len() - 1) * (frame.tiles.rows.len() - 1) {
+                let bytes: Vec<u8> = (0..400).map(|_| random()).collect();
+                let number = number.try_into().expect("a number");
+                // Random bytes hardly ever have the mark at the right place.
+                let _ = Tile::new(frame, &mut state, number, &bytes).read();
+            }
+            blocks += state.blocks.len();
+        }
+    }
+    assert!(
+        blocks > 100 * frames.len(),
+        "{blocks} blocks in {} frames",
+        frames.len()
+    );
+}
+
+/// However large a frame is, few bytes are read quickly.
+#[test]
+fn nothing_is_read_after_the_bytes() {
+    let mut most = 0;
+    each_tile(STILL, |frame, _, number, bytes| {
+        for few in [&[0], &[0xFF], &bytes[..1]] {
+            let mut state = State::new(frame);
+            let read = Tile::new(frame, &mut state, number, few).read();
+            assert!(read.is_err(), "a tile of one byte");
+            most = most.max(state.blocks.len());
+        }
+    });
+    assert!(most < 10, "{most} blocks in one byte");
 }
 
 #[test]
