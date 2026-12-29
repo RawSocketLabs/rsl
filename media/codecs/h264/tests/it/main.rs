@@ -2,6 +2,7 @@
 
 mod clips;
 mod decoder;
+mod fields;
 mod hostile;
 mod kept;
 mod put;

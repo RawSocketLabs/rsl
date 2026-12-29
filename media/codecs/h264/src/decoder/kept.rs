@@ -4,7 +4,8 @@
 use alloc::collections::VecDeque;
 use alloc::sync::Arc;
 use alloc::vec::Vec;
-use core::ops::BitAnd;
+use core::mem;
+use core::ops::{BitAnd, BitOr, Shl};
 
 use media_picture::{Frame, Picture, Sample};
 
@@ -43,9 +44,25 @@ pub(crate) struct Kept {
 
     /// How many pictures that others need have to come until a lost one is surely not kept any more.
     unsure: u8,
+
+    /// The place of a frame of which only one field came so far. While a picture is decoded, that is the other field.
+    half: Option<usize>,
+
+    /// Whether a unit was lost since the last picture that may have been the first field of a frame.
+    is_half_lost: bool,
+
+    /// Whether the field at `half` may be the second one of a frame whose first one is lost. If another one follows that
+    /// fits it, nobody knows whether they belong together: any number of frames in a row that no others need can have the
+    /// same number.
+    is_half_unsure: bool,
+
+    /// The field that came last and its frame's number, if it was taken for the second one of a frame but may be the
+    /// first one of the next.
+    maybe_first: Option<(usize, u16)>,
 }
 
-/// A picture that is kept.
+/// A frame that is kept, or one field of it if the other one never came. What there is twice is for its top field and for
+/// its bottom field.
 #[expect(clippy::struct_excessive_bools, reason = "none follows from another")]
 struct Entry {
     /// Only this one has it.
@@ -55,11 +72,14 @@ struct Entry {
     /// the last one before it.
     picture: Option<Picture>,
 
-    /// Where its blocks came from, as long as others need it.
-    origins: Option<Arc<Origins>>,
+    /// Where its blocks came from, as long as others need it. Those of a frame that is not coded as fields are the same.
+    origins: [Option<Arc<Origins>>; 2],
 
-    /// When it is shown, next to the others.
-    order: i32,
+    /// Whether it is coded as fields.
+    has_fields: bool,
+
+    /// When each field is shown, next to the others. Nothing if it is not there.
+    orders: [Option<i32>; 2],
 
     /// The number of its frame.
     frame_num: u16,
@@ -67,21 +87,25 @@ struct Entry {
     /// Whether nothing is known about it but this number.
     is_gap: bool,
 
-    role: Role,
+    roles: [Role; 2],
+
+    /// Whether others needed it when it came.
+    was_needed: bool,
 
     /// Whether it is still to be shown.
     is_waiting: bool,
 
+    /// That of its first field.
     time: Option<i64>,
 
-    is_damaged: bool,
+    is_damaged: [bool; 2],
 
     /// Whether a picture after it is lost, and with it what that said about others. So a slice that seems to refer to
     /// this one may mean another.
     is_doubtful: bool,
 }
 
-/// What a picture is kept for.
+/// What a field is kept for.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Role {
     /// Only to be shown.
@@ -94,14 +118,29 @@ enum Role {
     Long(u8),
 }
 
+/// How a slice names a picture that others need. If it belongs to a field, it names fields.
+#[derive(Clone, Copy)]
+enum Name {
+    /// A short-term one with this number (`PicNum`), of which only the lowest bits count.
+    Short(i32),
+
+    /// A long-term one with this number (`LongTermPicNum`).
+    Long(u8),
+}
+
 /// A picture that a slice can refer to.
 pub(crate) struct Reference<S> {
     pub(crate) frame: Arc<Frame<S>>,
 
-    /// Its number among those that are kept. The same picture can be in a list more than once.
+    /// Which field of the frame it is: 0 for the top one and 1 for the bottom one. Nothing if it is the whole frame.
+    pub(crate) field: Option<usize>,
+
+    /// Its number among the fields that are kept, where a frame has that of its top field. The same picture can be in a
+    /// list more than once.
     pub(crate) place: u8,
 
-    /// The number that no other picture has, also later.
+    /// The number that no other field has, also later. A frame has that of its top field, which is even, and the bottom
+    /// field has the next one.
     pub(crate) id: u32,
 
     /// When it is shown, next to the others.
@@ -123,7 +162,27 @@ pub(crate) struct Lists<S> {
     pub(crate) order: i32,
 
     /// Where the blocks of the first picture in the second list came from. Nothing if that is not known.
-    pub(crate) origins: Option<Arc<Origins>>,
+    pub(crate) there: Option<There>,
+}
+
+/// Where the blocks of a picture came from, for one that is shown at about the same time.
+pub(crate) struct There {
+    pub(crate) origins: Arc<Origins>,
+
+    pub(crate) shape: Shape,
+}
+
+/// Whether two pictures have the same rows of macroblocks.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Shape {
+    /// They have (`One_To_One`).
+    Same,
+
+    /// The current one is a field, and the other one is not (`Frm_To_Fld`).
+    Frame,
+
+    /// The other one is a field, and the current one is not (`Fld_To_Frm`).
+    Field,
 }
 
 /// How many pictures have to be kept.
@@ -148,26 +207,103 @@ impl Kept {
             count: 0,
             since: None,
             unsure: 0,
+            half: None,
+            is_half_lost: false,
+            is_half_unsure: false,
+            maybe_first: None,
         }
     }
 
     /// Makes room for the picture that this slice starts, and finds out when it is shown.
     pub(crate) fn start(&mut self, slice: &Slice) -> Result<(), Error> {
-        let set = &slice.sequence;
-        let is_same = |old: &Arc<SequenceSet>| {
-            let shape = |set: &SequenceSet| {
-                let bits = (set.luma_bits, set.chroma_bits, set.has_separate_planes);
-                (set.width, set.height, set.layout, bits)
-            };
-            shape(old) == shape(set)
+        let half = self.half.take();
+        let is_beside = half.is_some_and(|place| self.is_beside(place, slice));
+        let forgets_all =
+            matches!(&slice.marking, Marking::Steps(marks) if marks.contains(&Mark::ForgetAll));
+        let is_start = slice.idr.is_some() || forgets_all;
+        let result = match half {
+            Some(place) if is_beside && !is_start => self.start_second(place, slice),
+            _ => self.start_frame(slice, half.is_some(), is_beside),
         };
-        if slice.idr.is_some() || !self.set.as_ref().is_some_and(is_same) {
+        if result.is_err() {
+            // What it says about others is lost with it.
+            self.lose();
+        }
+        result
+    }
+
+    /// The same for the second field of the frame at this place.
+    fn start_second(&mut self, place: usize, slice: &Slice) -> Result<(), Error> {
+        // Until it is stored.
+        if let Some(field) = slice.structure.field() {
+            self.all[place].is_damaged[field] = true;
+        }
+        self.next = self.clock.moment(slice)?;
+        self.half = Some(place);
+        Ok(())
+    }
+
+    /// The same for a frame or the first field of one. `is_after_half` is whether only one field of the last frame came,
+    /// and `is_beside` whether this one is next to it, but starts anew.
+    fn start_frame(
+        &mut self,
+        slice: &Slice,
+        is_after_half: bool,
+        is_beside: bool,
+    ) -> Result<(), Error> {
+        let set = &slice.sequence;
+        if let (true, Some(old)) = (is_after_half, self.set.clone()) {
+            // The other field doesn't come any more.
+            self.show(&old);
+        }
+        let field = slice.structure.field();
+        let may_be_second = match (self.maybe_first.take(), field) {
+            (Some((first, frame_num)), Some(field)) => {
+                first != field && frame_num == slice.frame_num && slice.importance == 0
+            }
+            _ => false,
+        };
+        // Nothing before a new start belongs to it.
+        let is_half_lost = slice.idr.is_none() && (self.is_half_lost || may_be_second);
+        if slice.idr.is_some() || !self.is_like_before(set) {
             self.clear();
         }
+        // Until this one is stored, it may be lost itself.
+        self.is_half_lost = field.is_some();
         self.set = Some(Arc::clone(set));
-        self.fill_gap(set, slice.frame_num)?;
+        self.fill_gap(set, slice.frame_num, is_beside)?;
         self.next = self.clock.moment(slice)?;
+        self.is_half_lost = is_half_lost;
         Ok(())
+    }
+
+    /// Whether the picture of a slice is the other field of the frame at this place, of which only one came so far, as
+    /// long as it doesn't start anew (sections 3.36 and 3.37).
+    fn is_beside(&self, place: usize, slice: &Slice) -> bool {
+        let entry = &self.all[place];
+        let is_new = slice
+            .structure
+            .field()
+            .is_some_and(|field| entry.orders[field].is_none());
+        is_new
+            && self.is_like_before(&slice.sequence)
+            && entry.frame_num == slice.frame_num
+            && entry.was_needed == (slice.importance > 0)
+    }
+
+    /// Whether pictures have the same shape as the last one.
+    fn is_like_before(&self, set: &SequenceSet) -> bool {
+        let shape = |set: &SequenceSet| {
+            let bits = (set.luma_bits, set.chroma_bits, set.has_separate_planes);
+            (set.width, set.height, set.layout, bits)
+        };
+        (self.set.as_ref()).is_some_and(|old| shape(old) == shape(set))
+    }
+
+    /// The frame whose other field is decoded now.
+    pub(crate) fn half(&self) -> Option<&Picture> {
+        let entry = &self.all[self.half?];
+        entry.picture.as_ref().filter(|_| entry.is_waiting)
     }
 
     /// Makes all ready that were not shown yet, and forgets everything.
@@ -177,25 +313,33 @@ impl Kept {
         self.last = None;
         self.clock = Clock::default();
         self.set = None;
+        self.is_half_lost = false;
+        self.maybe_first = None;
     }
 
     /// Forgets all pictures, also those that it doesn't know of.
     fn forget_all(&mut self) {
         self.all.clear();
+        self.half = None;
         self.since = None;
         self.unsure = 0;
     }
 
     /// Adds an entry for each frame that is missing before the one with this number, as far as they would still be kept
-    /// (section 8.2.5.2). A stream can leave out frames on purpose if it says so, but then nothing depends on them.
-    fn fill_gap(&mut self, set: &SequenceSet, frame_num: u16) -> Result<(), Error> {
+    /// (section 8.2.5.2). A stream can leave out frames on purpose if it says so, but then nothing depends on them. Next to
+    /// a field of the last frame (`is_beside`), a picture can have the same number as that.
+    fn fill_gap(
+        &mut self,
+        set: &SequenceSet,
+        frame_num: u16,
+        is_beside: bool,
+    ) -> Result<(), Error> {
         let Some(last) = self.last else {
             return Ok(());
         };
         let before = |distance: i32| numbered(set, i32::from(frame_num) - distance);
-        // Only fields can have the number of the last frame that others need.
         let missing = i32::from(numbered(set, i32::from(frame_num) - i32::from(last))) - 1;
-        if missing < 0 || missing > 0 && !set.has_gaps {
+        if missing < 0 && !is_beside || missing > 0 && !set.has_gaps {
             self.lose();
         }
         for distance in (1..=missing.min(set.references.into())).rev() {
@@ -208,14 +352,16 @@ impl Kept {
             self.all.push(Entry {
                 id,
                 picture,
-                origins: None,
-                order: moment.of_frame(),
+                origins: [None, None],
+                has_fields: false,
+                orders: [Some(moment.top), Some(moment.bottom)],
                 frame_num,
                 is_gap: true,
-                role: Role::Short,
+                roles: [Role::Short; 2],
+                was_needed: true,
                 is_waiting: false,
                 time: None,
-                is_damaged: true,
+                is_damaged: [true; 2],
                 is_doubtful: false,
             });
         }
@@ -229,10 +375,10 @@ impl Kept {
     /// The last picture there is, unless one is still kept for others. Without it, nothing could be decoded after a loss
     /// until the next picture that doesn't depend on others, if only one is ever kept for them.
     fn last_resort(&self) -> Option<Picture> {
-        let mut pictures =
-            (self.all.iter().rev()).filter_map(|entry| Some((entry.role, entry.picture.as_ref()?)));
+        let mut pictures = (self.all.iter().rev())
+            .filter_map(|entry| Some((entry.is_needed(), entry.picture.as_ref()?)));
         let (_, last) = pictures.clone().next()?;
-        let is_needed = pictures.any(|(role, _)| role != Role::None);
+        let is_needed = pictures.any(|(is_needed, _)| is_needed);
         (!is_needed).then(|| last.clone())
     }
 
@@ -253,26 +399,30 @@ impl Kept {
         }
     }
 
+    /// Notes that a picture is lost that may be the other field of the last frame or of the next one.
+    pub(crate) fn lose_half(&mut self) {
+        if let Some(place) = self.half {
+            self.all[place].is_damaged = [true; 2];
+        } else {
+            self.is_half_lost = true;
+        }
+    }
+
     /// Keeps the picture that [`start`](Self::start) was for, as its slices say. Then those are ready whose turn it is.
     /// What they say counts even if there is no picture, as it could not be decoded. With it comes where its blocks came
     /// from.
     pub(crate) fn store(&mut self, slice: &Slice, done: Option<(Shown, [Vec<Motion>; 2])>) {
         let set = &slice.sequence;
         if slice.importance > 0 && slice.idr.is_none() && self.last.is_none() {
-            self.since = Some(self.next.0.of_frame());
-        }
-        if slice.structure != Structure::Frame {
-            // What fields say about others is not followed yet.
-            self.clock = self.next.1;
-            if slice.importance > 0 {
-                self.last = Some(slice.frame_num);
-                self.lose();
-            }
-            return;
+            self.since = Some(self.next.0.of(slice.structure));
         }
         let (shown, motion) = done.unzip();
         // Those that the picture could refer to are all still there.
-        let ids = self.all.iter().map(|entry| entry.id).collect();
+        let ids = self
+            .all
+            .iter()
+            .flat_map(|entry| [entry.id_of(0), entry.id_of(1)]);
+        let ids = ids.collect();
         let origins = motion.map(|motion| Arc::new(Origins::new(motion, ids)));
         let (mut moment, mut clock) = self.next;
         let mut frame_num = slice.frame_num;
@@ -297,81 +447,147 @@ impl Kept {
                             frame_num = 0;
                         }
                         Mark::KeepLongTerm(index) => {
-                            self.forget(|entry| entry.role == Role::Long(index));
+                            self.free(index, self.half);
                             role = Role::Long(index);
                         }
-                        _ => self.mark(set, frame_num, *mark),
+                        _ => self.mark(set, frame_num, slice.structure, *mark),
                     }
                 }
             }
             Marking::None | Marking::Oldest => {}
         }
         self.clock = clock;
-        let is_waiting = shown.is_some();
-        let time = shown.as_ref().and_then(|shown| shown.time);
-        let is_damaged = shown.as_ref().is_none_or(|shown| shown.is_damaged);
+        let half = self.half.take();
+        let is_new = half.is_none_or(|place| !self.all[place].is_needed());
         if role != Role::None {
-            self.make_room(set, frame_num);
+            if is_new {
+                self.make_room(set, frame_num);
+            }
             self.last = Some(frame_num);
-            self.unsure = self.unsure.saturating_sub(1);
+            if half.is_none() {
+                self.unsure = self.unsure.saturating_sub(1);
+            }
         }
-        let picture = match shown {
-            Some(shown) => Some(shown.picture),
-            None if role != Role::None => self.last_resort(),
-            None => None,
-        };
-        let id = self.number();
-        self.all.push(Entry {
-            id,
-            origins,
-            order: moment.of_frame(),
-            frame_num,
-            is_gap: false,
-            role,
-            is_waiting,
-            time,
-            is_damaged,
-            is_doubtful: false,
-            picture,
-        });
-        self.show(set);
+        let place = half.unwrap_or_else(|| self.add(slice, frame_num));
+        let last = self.last_resort().filter(|_| role != Role::None);
+        let entry = &mut self.all[place];
+        let orders = [moment.top, moment.bottom];
+        for field in 0..2 {
+            if slice.structure.field().is_none_or(|one| one == field) {
+                entry.origins[field].clone_from(&origins);
+                entry.orders[field] = Some(orders[field]);
+                entry.roles[field] = role;
+                entry.is_damaged[field] = shown.as_ref().is_none_or(|shown| shown.is_damaged);
+            }
+        }
+        if half.is_some() && self.is_half_unsure {
+            entry.is_damaged = [true; 2];
+            self.maybe_first = slice.structure.field().map(|field| (field, frame_num));
+        }
+        match shown {
+            Some(shown) => {
+                entry.picture = Some(shown.picture);
+                if !entry.is_waiting {
+                    entry.time = shown.time;
+                }
+                entry.is_waiting = true;
+            }
+            None if entry.picture.is_none() => entry.picture = last,
+            None => {}
+        }
+        if half.is_none() && slice.structure != Structure::Frame {
+            // The next picture may be the other field, which belongs to it.
+            self.half = Some(place);
+        } else {
+            self.show(set);
+        }
     }
 
-    /// Does what a slice of the frame with this number says about another one. Nothing changes if that is not there.
-    fn mark(&mut self, set: &SequenceSet, frame_num: u16, mark: Mark) {
+    /// Adds a frame without any field so far, and gives its place.
+    fn add(&mut self, slice: &Slice, frame_num: u16) -> usize {
+        let id = self.number();
+        let is_half_lost = mem::take(&mut self.is_half_lost);
+        // Those that others need never have the same number in two frames in a row.
+        self.is_half_unsure = is_half_lost && slice.importance == 0;
+        self.all.push(Entry {
+            id,
+            picture: None,
+            origins: [None, None],
+            has_fields: slice.structure != Structure::Frame,
+            orders: [None; 2],
+            frame_num,
+            is_gap: false,
+            roles: [Role::None; 2],
+            was_needed: slice.importance > 0,
+            is_waiting: false,
+            time: None,
+            // Until each field is there.
+            is_damaged: [is_half_lost; 2],
+            is_doubtful: false,
+        });
+        self.all.len() - 1
+    }
+
+    /// Does what a slice of the frame with this number says about another picture. Nothing changes if that is not there.
+    fn mark(&mut self, set: &SequenceSet, frame_num: u16, structure: Structure, mark: Mark) {
         let lower = |distance: u32| {
             // There are at most 2^17.
             let distance = i32::try_from(distance).unwrap_or(0);
-            numbered(set, i32::from(frame_num) - distance)
+            Name::Short(structure.number(frame_num) - distance)
         };
         match mark {
             Mark::Forget(distance) => {
-                let number = lower(distance);
-                self.forget(|entry| entry.role == Role::Short && entry.frame_num == number);
+                let place = self.find(set, structure, lower(distance));
+                self.set_role(place, structure, Role::None);
             }
             Mark::ForgetLongTerm(number) => {
-                self.forget(|entry| entry.role == Role::Long(number));
+                let place = self.find(set, structure, Name::Long(number));
+                self.set_role(place, structure, Role::None);
             }
             Mark::MakeLongTerm {
                 lower: distance,
                 index,
             } => {
-                self.forget(|entry| entry.role == Role::Long(index));
-                if let Some(place) = self.short(lower(distance)) {
-                    self.all[place].role = Role::Long(index);
-                }
+                let place = self.find(set, structure, lower(distance));
+                self.free(index, place.map(|place| place / 2));
+                self.set_role(place, structure, Role::Long(index));
             }
             Mark::LimitLongTerm(count) => {
-                self.forget(|entry| matches!(entry.role, Role::Long(index) if index >= count));
+                self.forget(|_, role| matches!(role, Role::Long(index) if index >= count));
             }
             Mark::ForgetAll | Mark::KeepLongTerm(_) => {}
         }
     }
 
-    /// No other picture needs those any more that `is_unneeded` is true of.
-    fn forget(&mut self, is_unneeded: impl Fn(&Entry) -> bool) {
-        for entry in self.all.iter_mut().filter(|entry| is_unneeded(entry)) {
-            entry.role = Role::None;
+    /// Changes what a field is kept for, or both fields of a frame if a slice for a frame says so. Its place is that of
+    /// the field, or of the top one.
+    fn set_role(&mut self, place: Option<usize>, structure: Structure, role: Role) {
+        if let Some(place) = place {
+            let roles = &mut self.all[place / 2].roles;
+            if structure == Structure::Frame {
+                *roles = [role; 2];
+            } else {
+                roles[place % 2] = role;
+            }
+        }
+    }
+
+    /// No other frame has this index any more. The one at the place `but` can have one field with it, to which the other
+    /// one is about to be added.
+    fn free(&mut self, index: u8, but: Option<usize>) {
+        let index = Role::Long(index);
+        let but = but.filter(|&place| self.all[place].roles != [index; 2]);
+        self.forget(|place, role| role == index && Some(place) != but);
+    }
+
+    /// No other picture needs those fields any more that `is_unneeded` is true of. It gets the place of the frame.
+    fn forget(&mut self, is_unneeded: impl Fn(usize, Role) -> bool) {
+        for (place, entry) in self.all.iter_mut().enumerate() {
+            for role in &mut entry.roles {
+                if is_unneeded(place, *role) {
+                    *role = Role::None;
+                }
+            }
         }
     }
 
@@ -379,21 +595,15 @@ impl Kept {
     /// (section 8.2.5.3).
     fn make_room(&mut self, set: &SequenceSet, frame_num: u16) {
         let most = usize::from(set.references.max(1));
-        while self
-            .all
-            .iter()
-            .filter(|entry| entry.role != Role::None)
-            .count()
-            >= most
-        {
+        while self.all.iter().filter(|entry| entry.is_needed()).count() >= most {
             let oldest = (self.all.iter_mut())
-                .filter(|entry| entry.role != Role::None)
-                .min_by_key(|entry| match entry.role {
-                    Role::Long(index) => (1, index.into()),
+                .filter(|entry| entry.is_needed())
+                .min_by_key(|entry| match entry.long_term() {
+                    Some(index) if !entry.is_short() => (1, index.into()),
                     _ => (0, wrapped(set, entry.frame_num, frame_num)),
                 });
             if let Some(oldest) = oldest {
-                oldest.role = Role::None;
+                oldest.roles = [Role::None; 2];
             }
         }
     }
@@ -403,7 +613,7 @@ impl Kept {
     fn show(&mut self, set: &SequenceSet) {
         let limits = Limits::of(set);
         loop {
-            (self.all).retain(|entry| entry.is_waiting || entry.role != Role::None);
+            (self.all).retain(|entry| entry.is_waiting || entry.is_needed());
             let waiting = self.all.iter().filter(|entry| entry.is_waiting).count();
             let is_over = waiting > limits.waiting || self.all.len() > limits.all;
             if !is_over || !self.show_next() {
@@ -411,8 +621,8 @@ impl Kept {
             }
         }
         for entry in &mut self.all {
-            if entry.role == Role::None {
-                entry.origins = None;
+            if !entry.is_needed() {
+                entry.origins = [None, None];
             }
         }
     }
@@ -420,7 +630,7 @@ impl Kept {
     /// Makes the first of the waiting ones ready, if there is any.
     fn show_next(&mut self) -> bool {
         let waiting = self.all.iter_mut().filter(|entry| entry.is_waiting);
-        let Some(entry) = waiting.min_by_key(|entry| entry.order) else {
+        let Some(entry) = waiting.min_by_key(|entry| entry.order()) else {
             return false;
         };
         entry.is_waiting = false;
@@ -428,7 +638,7 @@ impl Kept {
             self.ready.push_back(Shown {
                 picture: picture.clone(),
                 time: entry.time,
-                is_damaged: entry.is_damaged,
+                is_damaged: entry.is_damaged != [false; 2],
             });
         }
         true
@@ -459,80 +669,167 @@ impl Kept {
         ready.chain(kept.iter().copied()).map(bytes).sum()
     }
 
-    /// The place of the short-term one with this number.
-    fn short(&self, frame_num: u16) -> Option<usize> {
-        let is_it = |entry: &Entry| entry.role == Role::Short && entry.frame_num == frame_num;
-        self.all.iter().position(is_it)
+    /// The place of the picture that a slice names: the number of its frame times two, and 1 more for a bottom field.
+    /// Nothing if there is none, or if it is a frame of which others need only one field.
+    fn find(&self, set: &SequenceSet, structure: Structure, name: Name) -> Option<usize> {
+        // Two fields have the numbers of a frame, times two and 1 more for the one that is like the current one.
+        let (number, field) = match (structure.field(), name) {
+            (None, Name::Short(number)) => (number, None),
+            (None, Name::Long(number)) => (number.into(), None),
+            (Some(field), Name::Short(number)) => (number.div_euclid(2), Some((field, number))),
+            (Some(field), Name::Long(number)) => {
+                (i32::from(number / 2), Some((field, number.into())))
+            }
+        };
+        let field = field.map(|(field, number)| {
+            if number.rem_euclid(2) == 1 {
+                field
+            } else {
+                1 - field
+            }
+        });
+        let is_it = |entry: &Entry| {
+            let is_same = |role: Role| match (name, role) {
+                (Name::Short(_), Role::Short) => entry.frame_num == numbered(set, number),
+                (Name::Long(_), Role::Long(index)) => i32::from(index) == number,
+                _ => false,
+            };
+            match field {
+                Some(field) => is_same(entry.roles[field]),
+                None => entry.roles.into_iter().all(is_same),
+            }
+        };
+        let place = self.all.iter().position(is_it)?;
+        Some(2 * place + field.unwrap_or(0))
     }
 
     /// What a slice can refer to. For a picture that is missing, the nearest one in its list counts, or else any other.
     pub(crate) fn lists<S: Pixel>(&self, slice: &Slice) -> Result<Lists<S>, Error> {
         let mut all = [Vec::new(), Vec::new()];
-        let mut origins = None;
+        let mut there = None;
         for (number, list) in all.iter_mut().enumerate().take(slice.lists.len()) {
             let places = self.places(slice, number);
-            *list = self.references(&places)?;
+            *list = self.references(&places, slice.structure)?;
             if number == 1 {
                 let first = list.first().map(|first| usize::from(first.place));
-                origins = first.and_then(|place| self.all[place].origins.clone());
+                there = first.and_then(|place| self.there(place, slice.structure));
             }
         }
-        if slice.kind == SliceKind::B && self.is_unsure(&slice.sequence) {
+        if slice.kind == SliceKind::B && self.is_unsure(slice) {
             for reference in all.iter_mut().flatten() {
                 reference.is_damaged = true;
             }
         }
         Ok(Lists {
             all,
-            order: self.next.0.of_frame(),
-            origins,
+            order: self.next.0.of(slice.structure),
+            there,
         })
+    }
+
+    /// Where the blocks of the picture at this place came from, for a picture with this structure (table 8-6).
+    fn there(&self, place: usize, structure: Structure) -> Option<There> {
+        let entry = &self.all[place / 2];
+        let (field, shape) = match (structure, entry.has_fields) {
+            (Structure::Frame, false) => (0, Shape::Same),
+            (Structure::Frame, true) => {
+                // The one that is shown nearer to the frame.
+                let now = self.next.0.of(structure);
+                let apart = |field: usize| entry.orders[field].map(|order| order.abs_diff(now));
+                (usize::from(apart(0) >= apart(1)), Shape::Field)
+            }
+            (_, true) => (place % 2, Shape::Same),
+            (_, false) => (0, Shape::Frame),
+        };
+        let origins = entry.origins[field].clone()?;
+        Some(There { origins, shape })
     }
 
     /// Whether the lists of a B slice may lack a picture. The places in them depend on when pictures are shown, and nobody
     /// knows that of one that is lost, so all others may be at the wrong place.
-    fn is_unsure(&self, set: &SequenceSet) -> bool {
+    fn is_unsure(&self, slice: &Slice) -> bool {
         let is_early = |since: i32| {
-            let known = self.all.iter().filter(|entry| entry.role != Role::None);
+            let known = self.all.iter().filter(|entry| entry.is_needed());
             // What was there before the start comes before what is there since, so it is only missed where it would be
             // the nearest, or where it would keep the second list from being like the first.
-            self.next.0.of_frame() < since || known.count() == 1 && set.references > 1
+            self.next.0.of(slice.structure) < since
+                || known.count() == 1 && slice.sequence.references > 1
         };
         self.unsure > 0 || self.since.is_some_and(is_early)
     }
 
-    /// The places of all pictures that others need, in the order that a list of a slice starts with.
+    /// The places of all pictures that others need, in the order that a list of a slice starts with. A place is the number
+    /// of the frame times two, and 1 more for a bottom field.
     fn ordered(&self, slice: &Slice, number: usize) -> Vec<usize> {
         let set = &slice.sequence;
-        let now = self.next.0.of_frame();
+        let now = self.next.0.of(slice.structure);
         let key = |place: &usize| {
             let entry = &self.all[*place];
-            match entry.role {
-                Role::Long(index) => (2, i64::from(index)),
-                // The latest first (section 8.2.4.2.1).
-                _ if slice.kind != SliceKind::B => {
-                    let number = wrapped(set, entry.frame_num, slice.frame_num);
-                    (0, -i64::from(number))
-                }
-                // The nearest first, from those before the picture or from those after it (section 8.2.4.2.3).
-                _ => {
-                    let is_later = entry.order > now;
-                    let order = i64::from(entry.order);
-                    let order = if is_later { order } else { -order };
-                    (i32::from(is_later == (number == 0)), order)
-                }
+            if slice.kind == SliceKind::B {
+                // The nearest first, from those before the picture or from those after it (sections 8.2.4.2.3 and
+                // 8.2.4.2.4).
+                let is_later = entry.order() > now;
+                let order = i64::from(entry.order());
+                let order = if is_later { order } else { -order };
+                (i32::from(is_later == (number == 0)), order)
+            } else {
+                // The latest first (sections 8.2.4.2.1 and 8.2.4.2.2).
+                let number = wrapped(set, entry.frame_num, slice.frame_num);
+                (0, -i64::from(number))
             }
         };
         // Nothing says when a missing frame would be shown.
         let has_no_order = |entry: &Entry| {
             let is_stored = matches!(set.order, Order::Stored { .. });
-            slice.kind == SliceKind::B && is_stored && entry.is_gap && entry.role == Role::Short
+            slice.kind == SliceKind::B && is_stored && entry.is_gap
         };
-        let mut places: Vec<usize> = (0..self.all.len())
-            .filter(|&place| self.all[place].role != Role::None && !has_no_order(&self.all[place]))
+        let field = slice.structure.field();
+        // A frame needs both of its fields.
+        let has = |entry: &Entry, is_it: fn(Role) -> bool| match field {
+            Some(_) => entry.roles.into_iter().any(is_it),
+            None => entry.roles.into_iter().all(is_it),
+        };
+        let mut short: Vec<usize> = (0..self.all.len())
+            .filter(|&place| {
+                has(&self.all[place], Role::is_short) && !has_no_order(&self.all[place])
+            })
             .collect();
-        places.sort_by_key(key);
+        short.sort_by_key(key);
+        let mut long: Vec<usize> = (0..self.all.len())
+            .filter(|&place| has(&self.all[place], Role::is_long))
+            .collect();
+        long.sort_by_key(|&place| self.all[place].long_term());
+        let Some(field) = field else {
+            return short
+                .into_iter()
+                .chain(long)
+                .map(|place| 2 * place)
+                .collect();
+        };
+        let mut places = self.in_turn(&short, field, Role::is_short);
+        places.extend(self.in_turn(&long, field, Role::is_long));
         places
+    }
+
+    /// The places of the fields of these frames that have such a role: one like the current one and one of the other kind
+    /// in turn, as long as there are both (section 8.2.4.2.5).
+    fn in_turn(&self, frames: &[usize], field: usize, is_it: fn(Role) -> bool) -> Vec<usize> {
+        let fields = |field: usize| {
+            let frames = frames.iter().copied();
+            let frames = frames.filter(move |&place| is_it(self.all[place].roles[field]));
+            frames.map(move |place| 2 * place + field)
+        };
+        let (mut same, mut other) = (fields(field), fields(1 - field));
+        let mut all = Vec::new();
+        loop {
+            match (same.next(), other.next()) {
+                (Some(one), Some(two)) => all.extend([one, two]),
+                (one, two) => {
+                    all.extend(one.into_iter().chain(two).chain(same).chain(other));
+                    return all;
+                }
+            }
+        }
     }
 
     /// The places of the pictures in a list of a slice. There is nothing for those that are missing.
@@ -548,23 +845,21 @@ impl Kept {
         let len = list.len.into();
         places.resize(len, None);
         // Some are moved to the front, one after the other (section 8.2.4.3).
-        let mut number = i32::from(slice.frame_num);
+        let mut number = slice.structure.number(slice.frame_num);
         for (to, step) in list.moves.iter().enumerate() {
             let apart = |distance: u32| i32::try_from(distance).unwrap_or(0);
-            let place = match *step {
+            let name = match *step {
                 Move::Lower(distance) => {
                     number -= apart(distance);
-                    self.short(numbered(set, number))
+                    Name::Short(number)
                 }
                 Move::Higher(distance) => {
                     number += apart(distance);
-                    self.short(numbered(set, number))
+                    Name::Short(number)
                 }
-                Move::LongTerm(index) => {
-                    let is_it = |entry: &Entry| entry.role == Role::Long(index);
-                    self.all.iter().position(is_it)
-                }
+                Move::LongTerm(number) => Name::Long(number),
             };
+            let place = self.find(set, slice.structure, name);
             places.insert(to, place);
             let after = places.iter().skip(to + 1);
             if let Some(again) = after
@@ -579,10 +874,14 @@ impl Kept {
     }
 
     /// The pictures at these places. For one that is missing, the nearest one in the list counts, or else any other.
-    fn references<S: Pixel>(&self, places: &[Option<usize>]) -> Result<Vec<Reference<S>>, Error> {
+    fn references<S: Pixel>(
+        &self,
+        places: &[Option<usize>],
+        structure: Structure,
+    ) -> Result<Vec<Reference<S>>, Error> {
         let picture = |place: Option<usize>| {
             let place = place?;
-            let entry = self.all.get(place)?;
+            let entry = self.all.get(place / 2)?;
             let frame = S::frame(entry.picture.as_ref()?)?;
             Some((place, entry, frame))
         };
@@ -595,7 +894,7 @@ impl Kept {
             let any = || {
                 (0..self.all.len())
                     .rev()
-                    .map(Some)
+                    .map(|place| Some(2 * place + structure.field().unwrap_or(0)))
                     .find(|&place| picture(place).is_some())
             };
             nearest.map(|(place, _)| *place).or_else(any).flatten()
@@ -606,21 +905,79 @@ impl Kept {
             let is_missing = found.is_none();
             let found = found.or_else(|| picture(nearest(index)));
             let (place, entry, frame) = found.ok_or(Error::NoReference)?;
+            let field = structure.field().map(|_| place % 2);
             all.push(Reference {
                 frame: Arc::clone(frame),
-                // There are at most 33.
+                field,
+                // There are at most 66.
                 place: place.to_le_bytes()[0],
-                id: entry.id,
-                order: entry.order,
-                is_long_term: matches!(entry.role, Role::Long(_)),
-                is_damaged: is_missing || entry.is_damaged || entry.is_doubtful,
+                id: entry.id_of(place % 2),
+                order: field
+                    .and_then(|field| entry.orders[field])
+                    .unwrap_or_else(|| entry.order()),
+                is_long_term: entry.roles[place % 2].is_long(),
+                is_damaged: is_missing
+                    || entry.is_doubtful
+                    || field.map_or(entry.is_damaged != [false; 2], |field| {
+                        entry.is_damaged[field]
+                    }),
             });
         }
         Ok(all)
     }
 }
 
-/// The number of a frame, of which only the lowest bits count.
+impl Structure {
+    /// The number of a picture in a frame with this number, as slices count from it (`CurrPicNum`).
+    fn number(self, frame_num: u16) -> i32 {
+        match self {
+            Self::Frame => frame_num.into(),
+            _ => 2 * i32::from(frame_num) + 1,
+        }
+    }
+}
+
+impl Role {
+    fn is_short(self) -> bool {
+        self == Self::Short
+    }
+
+    fn is_long(self) -> bool {
+        matches!(self, Self::Long(_))
+    }
+}
+
+impl Entry {
+    /// Whether others need any of it.
+    fn is_needed(&self) -> bool {
+        self.roles != [Role::None; 2]
+    }
+
+    /// Whether any of it is kept until enough new ones have come.
+    fn is_short(&self) -> bool {
+        self.roles.contains(&Role::Short)
+    }
+
+    /// The index under which any of it is kept.
+    fn long_term(&self) -> Option<u8> {
+        self.roles.into_iter().find_map(|role| match role {
+            Role::Long(index) => Some(index),
+            _ => None,
+        })
+    }
+
+    /// When it is shown, next to the others. It is when the first of its fields is, as far as they are there.
+    fn order(&self) -> i32 {
+        self.orders.into_iter().flatten().min().unwrap_or(0)
+    }
+
+    /// The number that only one of its fields has.
+    fn id_of(&self, field: usize) -> u32 {
+        self.id.shl(1_u32).bitor(u32::from(field == 1))
+    }
+}
+
+/// The number of a frame, of which only the lowest bits count (`MaxFrameNum`).
 fn numbered(set: &SequenceSet, number: i32) -> u16 {
     let [low, high, ..] = number.rem_euclid(1 << set.frame_num_bits).to_le_bytes();
     u16::from_le_bytes([low, high])

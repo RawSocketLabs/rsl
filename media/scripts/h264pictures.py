@@ -17,10 +17,12 @@ A stream that is made up has I, P and B slices: the kinds of macroblock, ways to
 scaling lists, weights, slices, hidden edges and filter settings are picked at random, but so that no sum is larger than
 the standard allows. So is which pictures are kept, in which order a slice counts them, which numbers of frames are left
 out, and in which order pictures are shown. Half of the streams have codes (CAVLC), and half contexts (CABAC). Each has
-to be right as a whole. None has 11 or 13 bits, planes that are coded apart from each other, or color of another depth
-than luma, which FFmpeg can't decode. None has B slices while a frame counts as kept whose number was left out, as FFmpeg
-doesn't know when that would be shown. Levels go up to about a thousand, and not to the largest that there can be. A few
-in 100,000 streams without loss differ where a sample is out of range, which the standard rules out (see `levels`).
+to be right as a whole. Some have fields next to frames: a pair of fields is a picture, and if one is missing FFmpeg
+doesn't show the other one, so that one is only checked where others depend on it. None has 11 or 13 bits, planes that
+are coded apart from each other, or color of another depth than luma, which FFmpeg can't decode. None has B slices while
+a frame counts as kept whose number was left out, as FFmpeg doesn't know when that would be shown. Levels go up to about
+a thousand, and not to the largest that there can be. A few in 100,000 streams without loss differ where a sample is out
+of range, which the standard rules out (see `levels`).
 
 The tables come from media-h264, as FFmpeg can't decode the stream if one of them is wrong.
 """
@@ -194,17 +196,32 @@ NEXT = numbers("arithmetic.rs", "NEXT")
 # Which contexts belong to each place: those of 4x4, of 8x8 (table 9-43), and of the DC levels of color.
 IN_ORDER = [(place, place) for place in range(15)]
 STEPS = {64: pairs("EIGHT"), 4: IN_ORDER, 8: [(min(place // 2, 2),) * 2 for place in range(7)]}
+FIELD_STEPS = STEPS | {64: [(step, last) for step, (_, last) in zip(numbers("contexts.rs", "PLACES"), STEPS[64])]}
 
 # The first contexts of each kind of block for `coded_block_flag`, `significant_coeff_flag`,
 # `last_significant_coeff_flag` and `coeff_abs_level_minus1` (tables 9-34 and 9-40).
-FIRST = {"color dc": (97, 149, 210, 257), "color ac": (101, 152, 213, 266)}
-for plane, (coded, place, last, level) in enumerate([(85, 105, 166, 227), (460, 484, 572, 952), (472, 528, 616, 982)]):
-    FIRST["dc", plane] = coded, place, last, level
-    FIRST["ac", plane] = coded + 4, place + 15, last + 15, level + 10
-    FIRST["four", plane] = coded + 8, place + 29, last + 29, level + 20
-FIRST["eight", 0] = 1012, 402, 417, 426
-FIRST["eight", 1] = 1016, 660, 690, 708
-FIRST["eight", 2] = 1020, 718, 748, 766
+def firsts(color_dc, color_ac, planes, eights):
+    first = {"color dc": color_dc, "color ac": color_ac}
+    for plane, (coded, place, last, level) in enumerate(planes):
+        first["dc", plane] = coded, place, last, level
+        first["ac", plane] = coded + 4, place + 15, last + 15, level + 10
+        first["four", plane] = coded + 8, place + 29, last + 29, level + 20
+        first["eight", plane] = eights[plane]
+    return first
+
+
+FIRST = firsts(
+    (97, 149, 210, 257),
+    (101, 152, 213, 266),
+    [(85, 105, 166, 227), (460, 484, 572, 952), (472, 528, 616, 982)],
+    [(1012, 402, 417, 426), (1016, 660, 690, 708), (1020, 718, 748, 766)],
+)
+FIELD_FIRST = firsts(
+    (97, 321, 382, 257),
+    (101, 324, 385, 266),
+    [(85, 277, 338, 227), (460, 776, 864, 952), (472, 820, 908, 982)],
+    [(1012, 436, 451, 426), (1016, 675, 699, 708), (1020, 733, 757, 766)],
+)
 
 PLACES = [(x + 2 * (b % 2), y + 2 * (b // 2)) for b in range(4) for y in (0, 1) for x in (0, 1)]
 NORM_FOUR = [16, 18, 20, 23, 25, 29]
@@ -254,7 +271,7 @@ class Codes:
 
     has_contexts = False
 
-    def __init__(self, bits, quantizer, table, slice):
+    def __init__(self, bits, quantizer, table, slice, is_field):
         self.bits = bits
         self.slice = slice
         self.skipped = 0
@@ -371,7 +388,8 @@ class Arithmetic:
 
     has_contexts = True
 
-    def __init__(self, bits, quantizer, table, slice):
+    def __init__(self, bits, quantizer, table, slice, is_field):
+        self.first, self.steps = (FIELD_FIRST, FIELD_STEPS) if is_field else (FIRST, STEPS)
         self.bits = bits
         self.slice = slice
         self.bits.put("1" * (-bits.count % 8))
@@ -575,14 +593,14 @@ class Arithmetic:
 
     def block(self, levels, near, kind):
         """The levels of a block, or None for `near` if there are some for sure. Says how many are not 0."""
-        coded, first_place, first_last, first_level = FIRST[kind]
+        coded, first_place, first_last, first_level = self.first[kind]
         places = [place for place, level in enumerate(levels) if level]
         if near is not None:
             left, above = [count is None or count > 0 for count in near]
             self.decide(coded + left + 2 * above, int(bool(places)))
         if not places:
             return 0
-        steps = STEPS[len(levels)] if len(levels) in STEPS else IN_ORDER
+        steps = self.steps.get(len(levels), IN_ORDER)
         for place, (step, last) in enumerate(steps[: len(levels) - 1]):
             self.decide(first_place + step, int(levels[place] != 0))
             if levels[place]:
@@ -648,18 +666,27 @@ class Macroblock:
 
 
 class Entry:
-    """A picture that others can depend on."""
+    """A frame that others can depend on. What there is twice is for its top field and its bottom field."""
 
     def __init__(self, number, is_there=True):
         self.number = number
-        # The index under which it is kept for a long time.
-        self.long = None
+        # What each field is kept for: "short" or the index under which it is kept for a long time, or None if it isn't.
+        self.roles = [None, None] if is_there else ["short", "short"]
         # Whether it is in the stream. Else its number was left out.
         self.is_there = is_there
+        # Whether it is coded as fields, and whether as only one.
+        self.has_fields = self.is_alone = False
         # When it is shown, next to the others, and the different lists that its slices have.
-        self.order = 0
-        self.lists = set()
+        self.orders = [None, None]
+        self.lists = [set(), set()]
         self.is_restart = False
+
+    @property
+    def order(self):
+        return min(order for order in self.orders if order is not None)
+
+    def has_short(self):
+        return "short" in self.roles
 
 
 class Stream:
@@ -696,8 +723,17 @@ class Stream:
         self.has_samples = self.bits == 8 or not self.has_smoothing
         self.has_deblocking = not self.has_smoothing or pick.random() < 0.8
         self.writer = pick.choice([Codes, Arithmetic])
+        # Whether pictures can be fields. Then `height` is that of one of them, and all blocks move like the one in the
+        # corner of their quarter if nothing is said about them (section 7.4.2.1.1).
+        self.has_fields = pick.random() < 0.4
+        self.has_coarse = self.has_coarse or self.has_fields
+        # How much later the bottom field is shown, where the order follows from the numbers.
+        self.later = pick.randint(0, 1) if self.has_fields and self.order == 1 else 0
+        self.parity = None
         # How many of the levels of a block are there.
         self.density = pick.choice([0.02, 0.1, 0.4, 1])
+        # When each frame is shown: after which start of the order, and where in it. Last is whether only one field is there.
+        self.shown, self.starts, self.can_be_alone = [], 0, True
         self.units = [self.sequence_set(), self.picture_set()]
         self.kept, self.number, self.was_needed, self.idrs, self.before_restart = [], 0, True, 0, None
         for number in range(pick.randint(1, 8 if self.has_inter else 3)):
@@ -735,10 +771,10 @@ class Stream:
             bits.ue(2)
         elif self.order == 1:
             # The pictures of a cycle follow each other in these steps. Those that no other needs come a bit after that.
-            bits.flag(True), bits.se(1, 0), bits.ue(3), bits.se(2, 4, 3)
+            bits.flag(True), bits.se(1, self.later), bits.ue(3), bits.se(2, 4, 3)
         bits.ue(self.references), bits.flag(self.has_gaps)
         bits.ue(self.width - 1, self.height - 1)
-        bits.flag(True), bits.flag(self.has_coarse)
+        bits.put("00" if self.has_fields else "1"), bits.flag(self.has_coarse)
         # How much is hidden on the left, right, top and bottom, in steps that take in whole samples of color.
         bits.flag(is_cut := self.pick.random() < 0.3)
         if is_cut:
@@ -770,73 +806,147 @@ class Stream:
         bits.se(offsets[1])
         return bits.unit(8)
 
+    def named(self):
+        """All that a slice can name: frames of which others need both fields, or single fields. Each comes with which field
+        it is, or None."""
+        if self.parity is None:
+            return [(entry, None) for entry in self.kept if entry.roles[0] == entry.roles[1]]
+        return [(entry, field) for entry in self.kept for field in (0, 1) if entry.roles[field] is not None]
+
+    def name(self, item):
+        """The number that a slice has for one (section 8.2.4.1)."""
+        entry, field = item
+        role = entry.roles[field or 0]
+        number = entry.number if role == "short" else role
+        return number if field is None else 2 * number + (field == self.parity)
+
+    def own_name(self):
+        return self.number if self.parity is None else 2 * self.number + 1
+
+    def give(self, item, role):
+        """Changes what one is kept for."""
+        entry, field = item
+        for number in (0, 1) if field is None else (field,):
+            entry.roles[number] = role
+
+    def free(self, is_free, but=None):
+        """Forgets all fields whose index is no longer used, but not those of one frame."""
+        for entry in self.kept:
+            if entry is not but:
+                entry.roles = [None if isinstance(role, int) and is_free(role) else role for role in entry.roles]
+        self.tidy()
+
+    def tidy(self):
+        self.kept = [entry for entry in self.kept if entry.roles != [None, None]]
+
     def keep(self, entry):
         """Keeps a picture after the oldest one is gone, if there are too many."""
         while len(self.kept) >= max(self.references, 1):
-            self.kept.remove(min((kept for kept in self.kept if kept.long is None), key=lambda kept: kept.number))
+            self.kept.remove(min((kept for kept in self.kept if kept.has_short()), key=lambda kept: kept.number))
         self.kept.append(entry)
 
     def marks(self, bits, own):
         """Says which pictures are not needed any more, and which are needed for long."""
-        pick, kept = self.pick, self.kept
+        pick, parity = self.pick, self.parity
+        is_second = own in self.kept
         # After this, numbers start again. The next one, which is 1 or more, has to be another one, or both look like
         # one picture. FFmpeg shows this one before others that wait to be shown if it comes before them in their order.
-        if own.number % 16 != 1 and self.is_latest and pick.random() < 0.05:
+        if parity is None and own.number % 16 != 1 and self.is_latest and pick.random() < 0.05:
             bits.ue(5, 0)
-            kept.clear()
             # FFmpeg still counts the numbers that have wrapped around before (section 8.2.1.2), so that times differ
             # where they don't follow evenly from the numbers.
             self.has_two = self.has_two and (self.order != 1 or own.number < 16)
             self.before_restart = own.number % 16
             self.number = own.number = 0
             self.is_restart = True
-            kept.append(own)
+            own.roles = ["short", "short"]
+            self.kept = [own]
             return
-        most, has_own = None, False
+        most, long = None, None
         for _ in range(pick.randrange(4)):
-            short = [entry for entry in kept if entry.long is None]
-            long = [entry for entry in kept if entry.long is not None]
+            others = [item for item in self.named() if item[0] is not own]
+            short = [item for item in others if item[0].has_short()]
             kind = pick.choice([1, 2, 3, 4, 6])
             if kind == 1 and short:
-                self.forget(bits, pick.choice(short), own)
-            elif kind == 2 and long:
-                self.forget(bits, pick.choice(long), own)
-            elif kind == 3 and self.most_long and (short := [entry for entry in short if entry.is_there]):
-                entry, index = pick.choice(short), pick.randrange(self.most_long)
-                if own.long == index:
+                self.forget(bits, pick.choice(short))
+            elif kind == 2 and len(short) < len(others):
+                self.forget(bits, pick.choice([item for item in others if item not in short]))
+            elif kind == 3 and self.most_long:
+                # Both fields of a frame get the same index.
+                short = [item for item in short if item[0].is_there]
+                short = [item for item in short if item[0].is_alone or item[0].roles == ["short", "short"]]
+                index = pick.randrange(self.most_long)
+                if not short or index == long:
                     continue
-                bits.ue(3, own.number - entry.number - 1, index)
-                kept[:] = [other for other in kept if other.long != index]
-                entry.long = index
-            elif kind == 4 and most is None and own.long is None:
+                entry = pick.choice(short)[0]
+                items = [item for item in short if item[0] is entry]
+                pick.shuffle(items)
+                for item in items:
+                    self.lengthen(bits, item, index)
+            elif kind == 4 and most is None and long is None:
                 self.most_long = most = pick.randint(0, self.references)
                 bits.ue(4, most)
-                kept[:] = [other for other in kept if other.long is None or other.long < most]
-            elif kind == 6 and own.long is None and self.most_long:
-                own.long = pick.randrange(self.most_long)
-                bits.ue(6, own.long)
-                kept[:] = [other for other in kept if other.long != own.long]
-        while len(kept) >= self.references:
-            self.forget(bits, pick.choice(kept), own)
+                self.free(lambda index: index >= most)
+            elif kind == 6 and long is None and self.most_long and (is_second or own.is_alone or parity is None):
+                # If both fields of a pair say so for themselves, FFmpeg forgets the first one.
+                long = pick.randrange(self.most_long)
+                if is_second:
+                    self.forget(bits, (own, 1 - parity))
+                bits.ue(6, long)
+                self.free(lambda index: index == long)
+        while not is_second and len(self.kept) >= self.references:
+            entry = pick.choice(self.named())[0]
+            for item in [item for item in self.named() if item[0] is entry]:
+                self.forget(bits, item)
         bits.ue(0)
-        kept.append(own)
+        self.give((own, parity), "short" if long is None else long)
+        if own not in self.kept:
+            self.kept.append(own)
 
-    def forget(self, bits, entry, own):
-        if entry.long is None:
-            bits.ue(1, own.number - entry.number - 1)
+    def lengthen(self, bits, item, index):
+        """Keeps one for long."""
+        bits.ue(3, self.own_name() - self.name(item) - 1, index)
+        self.free(lambda other: other == index, item[0])
+        self.give(item, index)
+
+    def forget(self, bits, item):
+        if item[0].has_short():
+            bits.ue(1, self.own_name() - self.name(item) - 1)
         else:
-            bits.ue(2, entry.long)
-        self.kept.remove(entry)
+            bits.ue(2, self.name(item))
+        self.give(item, None)
+        self.tidy()
+
+    def can_be_whole(self):
+        """Whether the next picture can be a frame, which can't forget others of which only one field is still needed."""
+        return sum(None in entry.roles for entry in self.kept) < max(self.references, 1)
 
     def ordered(self, slice, number):
         """The pictures that others can depend on, in the order that a list of a slice starts with (section 8.2.4.2)."""
-        long = sorted((entry for entry in self.kept if entry.long is not None), key=lambda entry: entry.long)
-        short = [entry for entry in self.kept if entry.long is None]
+        # A frame needs both fields.
+        enough = all if self.parity is None else any
+        long = [entry for entry in self.kept if enough(isinstance(role, int) for role in entry.roles)]
+        long.sort(key=lambda entry: max(role for role in entry.roles if role is not None))
+        short = [entry for entry in self.kept if enough(role == "short" for role in entry.roles)]
         if slice == "P":
-            return sorted(short, key=lambda entry: -entry.number) + long
-        before = sorted((entry for entry in short if entry.order < self.now), key=lambda entry: -entry.order)
-        after = sorted((entry for entry in short if entry.order > self.now), key=lambda entry: entry.order)
-        return (after + before if number else before + after) + long
+            short.sort(key=lambda entry: -entry.number)
+        else:
+            before = sorted((entry for entry in short if entry.order <= self.now), key=lambda entry: -entry.order)
+            after = sorted((entry for entry in short if entry.order > self.now), key=lambda entry: entry.order)
+            short = after + before if number else before + after
+        if self.parity is None:
+            return [(entry, None) for entry in short + long]
+        return self.in_turn(short) + self.in_turn(long)
+
+    def in_turn(self, entries):
+        """The fields of these frames: one like the current one and one of the other kind in turn, as long as there are both
+        (section 8.2.4.2.5)."""
+        own, other = [
+            [(entry, field) for entry in entries if entry.roles[field] is not None]
+            for field in (self.parity, 1 - self.parity)
+        ]
+        count = min(len(own), len(other))
+        return [item for pair in zip(own, other) for item in pair] + own[count:] + other[count:]
 
     def lists(self, bits, slice):
         """The pictures that a slice counts, and how it says so (sections 8.2.4.2 and 8.2.4.3)."""
@@ -844,11 +954,11 @@ class Stream:
         usual = list(self.usual[: 1 + (slice == "B")])
         counts = usual
         if pick.random() < 0.5:
-            counts = [pick.randint(1, len(self.kept) + 2) for _ in usual]
+            counts = [pick.randint(1, len(self.named()) + 2) for _ in usual]
         bits.flag(counts != usual)
         if counts != usual:
             bits.ue(*(count - 1 for count in counts))
-        there = [entry for entry in self.kept if entry.is_there]
+        there = [item for item in self.named() if item[0].is_there]
         lists = []
         for number, count in enumerate(counts):
             all = self.ordered(slice, number)
@@ -856,20 +966,22 @@ class Stream:
                 all[:2] = all[1], all[0]
             all = (all + [None] * count)[:count]
             moves = pick.randint(1, count) if pick.random() < 0.5 else 0
-            if not any(entry and entry.is_there for entry in all):
+            if not any(item and item[0].is_there for item in all):
                 moves = max(moves, 1)
             bits.flag(moves)
-            before = self.number
+            before = self.own_name()
             for place in range(moves):
-                entry = pick.choice(there)
-                if entry.long is None:
-                    step = entry.number - before
-                    bits.ue(int(step > 0) if step else pick.randrange(2), (abs(step) or 16) - 1)
-                    before = entry.number
+                item = pick.choice(there)
+                name = self.name(item)
+                if item[0].has_short():
+                    step = name - before
+                    around = 16 if self.parity is None else 32
+                    bits.ue(int(step > 0) if step else pick.randrange(2), (abs(step) or around) - 1)
+                    before = name
                 else:
-                    bits.ue(2, entry.long)
-                rest = [other for other in all[place:] if other is not entry]
-                all = (all[:place] + [entry] + rest)[:count]
+                    bits.ue(2, name)
+                rest = [other for other in all[place:] if other != item]
+                all = (all[:place] + [item] + rest)[:count]
             if moves:
                 bits.ue(3)
             lists.append(all)
@@ -904,23 +1016,28 @@ class Stream:
         """Whether blocks can move like those of the next picture. The first list needs all pictures that those come
         from (section 8.4.1.2.3). FFmpeg finds them by their number, so no two may have the same, and only knows the lists
         of the last slice there."""
-        there = {entry for entry in lists[0] if entry}
-        numbers = {entry.number % 16 for entry in there}
-        sources = {entry for lists in lists[1][0].lists for all in lists for entry in all if entry}
-        return sources <= there and len(numbers) == len(there) and len(lists[1][0].lists) == 1
+        there = {item for item in lists[0] if item}
+        numbers = {(entry.number % 16, field) for entry, field in there}
+        next, field = lists[1][0]
+        # That of a frame that is coded as fields can be either.
+        slices = next.lists if field is None and next.has_fields else [next.lists[field or 0]]
+        sources = {item for lists in slices for slice in lists for all in slice for item in all if item}
+        if field is None or not next.has_fields:
+            # A frame counts instead of its fields, or its field that is like the current one.
+            sources = {(entry, self.parity) for entry, _ in sources}
+        return sources <= there and len(numbers) == len(there) and all(len(lists) == 1 for lists in slices)
 
     def picture(self, is_idr):
         pick = self.pick
-        size = self.width * self.height
-        self.macroblocks = [None] * size
         # Two pictures after each other that no other needs would look like one where their order is not stored.
         is_needed = self.references > 0 and (self.order > 0 and not self.was_needed or pick.random() < 0.8)
         is_needed = is_idr or is_needed
-        shorts = [entry.number for entry in self.kept if entry.long is None]
+        shorts = [entry.number for entry in self.kept if entry.has_short()]
         # How far the number can go before it is that of a picture that is still kept.
         room = min(shorts, default=self.number) + 15 - self.number
         if self.references == 0 or room == 0:
             is_idr = is_needed = True
+        has_missing = False
         if is_idr:
             self.kept, self.number, self.most_long = [], 0, 0
             self.idrs += 1
@@ -931,7 +1048,11 @@ class Stream:
             if self.order:
                 room = min(room, 16 - self.number % 16)
             has_place = shorts or len(self.kept) < self.references
+            # And it doesn't see at all that some are missing after a single field, and before a field it only keeps
+            # one field of each.
+            has_place = has_place and self.can_be_alone and self.can_be_whole()
             if self.has_gaps and self.was_needed and room > 1 and has_place and pick.random() < 0.2:
+                has_missing = True
                 missing = pick.randrange(1, room)
                 for _ in range(missing if self.number + missing + 1 != self.before_restart else 0):
                     self.number += 1
@@ -946,37 +1067,75 @@ class Stream:
         self.is_latest = place > self.latest
         self.latest = max(self.latest, place)
         self.was_needed = is_needed
-        self.now = self.moment(place, is_needed)
         own, self.is_restart, self.before_restart = Entry(self.number), False, None
-        marks = Bits()
+        own.has_fields = self.has_fields and not has_missing and (pick.random() < 0.6 or not self.can_be_whole())
+        if own.has_fields:
+            # Either field comes first. The other one may be missing, but the next picture must not look like it.
+            # FFmpeg changes what it does with them if there is a second one before the next pair, and does not see that
+            # times start again with one.
+            can_be_alone = is_needed and self.can_be_alone and (not is_idr or not self.shown)
+            own.is_alone = can_be_alone and pick.random() < 0.1
+            self.can_be_alone = not own.is_alone
+            first = pick.randrange(2)
+            if is_idr and self.shown and self.shown[-1][-1]:
+                # FFmpeg would take it for the missing field of the picture before, if that has the same number.
+                first = self.parity
+            if own.is_alone and self.later:
+                # Another picture could have the time of its bottom field.
+                first = 0
+            is_later = pick.randrange(2)
+            for number, self.parity in enumerate([first] if own.is_alone else [first, 1 - first]):
+                self.now = self.moment(place, is_needed)
+                self.now += (number == is_later) if self.order == 0 else self.later * self.parity
+                self.part(own, is_idr and number == 0, is_needed)
+                own.orders[self.parity] = self.now
+        else:
+            self.parity = None
+            self.now = self.moment(place, is_needed)
+            self.part(own, is_idr, is_needed)
+            own.orders = [self.now, self.now + self.later]
+        self.starts += is_idr
+        self.shown.append((self.starts, own.order, own.is_alone))
+        if self.is_restart:
+            self.base, self.group, self.latest, own.is_restart = 0, [], 0, True
+            self.starts += 1
+
+    def part(self, own, is_idr, is_needed):
+        """A frame or a field."""
+        pick, is_field = self.pick, self.parity is not None
+        size = self.width * self.height * (1 + (self.has_fields and not is_field))
+        self.macroblocks = [None] * size
+        marks, is_second = Bits(), own in self.kept
+        # See `marks`.
+        can_be_long = own.is_alone or not is_field
         if is_idr:
-            marks.flag(False), marks.flag(is_long := self.references > 0 and pick.random() < 0.2)
-            own.long = 0 if is_long else None
+            marks.flag(False), marks.flag(is_long := self.references > 0 and can_be_long and pick.random() < 0.2)
             self.most_long = int(is_long)
         # What the slices refer to are the pictures before these marks.
-        before = list(self.kept), self.number, [entry.long for entry in self.kept]
-        if is_needed and not is_idr:
-            marks.flag(has_marks := pick.random() < 0.4)
+        before = self.kept, self.number, [list(entry.roles) for entry in self.kept]
+        self.kept = list(self.kept)
+        if is_idr:
+            self.give((own, self.parity), 0 if is_long else "short")
+            self.kept.append(own)
+        elif is_needed:
+            is_full = not is_second and len(self.kept) >= self.references
+            has_marks = pick.random() < 0.4 and not (is_full and not self.named())
+            if is_second:
+                has_marks = has_marks and pick.random() < 0.7
+            elif is_full and not any(entry.has_short() for entry in self.kept):
+                # Then the stream has to say which one goes.
+                has_marks = True
+            marks.flag(has_marks)
             if has_marks:
                 self.marks(marks, own)
             else:
-                can_go = any(entry.long is None for entry in self.kept)
-                if len(self.kept) >= self.references and not can_go:
-                    # Then the stream has to say which one goes.
-                    marks.all.clear()
-                    marks.count = 0
-                    marks.flag(True)
-                    self.forget(marks, pick.choice(self.kept), own)
-                    marks.ue(0)
-                    self.kept.append(own)
-                else:
+                if not is_second:
                     self.keep(own)
-        elif is_idr:
-            self.kept.append(own)
-        after = self.kept, self.number, [entry.long for entry in self.kept]
-        self.kept, self.number = before[:2]
-        for entry, long in zip(before[0], before[2]):
-            entry.long = long
+                self.give((own, self.parity), "short")
+        after = self.kept, self.number, [list(entry.roles) for entry in self.kept]
+        own_roles = own.roles
+        own.roles = [None, None]
+        self.recall(before)
 
         starts = sorted({0, *(pick.randrange(size) for _ in range(pick.choice([0, 0, 1, 4])))})
         # FFmpeg doesn't know when a frame would be shown that is left out, nor that numbers and times start again with a
@@ -986,24 +1145,32 @@ class Stream:
         has_both = self.has_deblocking and pick.random() < 0.3
         # FFmpeg takes pictures that are kept for long for the same one when it smooths, if their numbers are not lower
         # than how many there are.
-        long = [entry.long for entry in self.kept if entry.long is not None]
+        long = {role for entry in self.kept for role in entry.roles if isinstance(role, int)}
         can_differ = sum(number >= len(long) for number in long) < 2
+        # It also takes a first field for one that is shown when the earlier one of the pair is (section 8.2.4.2.4).
+        has_two = has_two and not (is_second and own.order > self.now)
         others = ["P"] if not has_two else ["P", "B", "B"] if has_both else [pick.choice("PBB")]
+        # And it puts frames in the lists of a frame of which only one field is still needed.
+        is_whole = is_field or all(None not in entry.roles for entry in self.kept)
+        has_others = can_differ and is_whole and any(entry.is_there for entry, _ in self.named())
         for index, (start, end) in enumerate(zip(starts, starts[1:] + [size])):
             slice, lists = "I", []
-            has_others = can_differ and any(entry.is_there for entry in self.kept)
             if self.has_inter and has_others and pick.random() < 0.85:
                 slice = pick.choice(others)
             bits = Bits()
             bits.ue(start, "PBI".index(slice), 0), bits.u(4, self.number % 16)
+            if self.has_fields:
+                bits.flag(is_field)
+                if is_field:
+                    bits.flag(self.parity)
             if is_idr:
                 bits.ue(self.idrs % 2)
             if self.order == 0:
-                bits.u(6, 2 * place % 64)
+                bits.u(6, self.now % 64)
             if slice != "I":
                 told = Bits()
                 lists = self.lists(told, slice)
-                places = [[index for index, entry in enumerate(all) if entry and entry.is_there] for all in lists]
+                places = [[index for index, item in enumerate(all) if item and item[0].is_there] for all in lists]
                 self.there, self.most = places, [len(all) - 1 for all in lists]
                 self.has_direct = all(0 in places for places in self.there)
                 if slice == "B":
@@ -1012,7 +1179,7 @@ class Stream:
                 bits.put("".join(told.all))
                 if self.is_weighted if slice == "P" else self.mix == 1:
                     self.weights(bits, [len(all) for all in lists])
-            own.lists.add(tuple(map(tuple, lists)))
+            own.lists[self.parity or 0].add(tuple(map(tuple, lists)))
             if is_needed:
                 bits.put("".join(marks.all))
             table = 0
@@ -1030,7 +1197,7 @@ class Stream:
                 bits.ue(edges)
                 if edges != 1:
                     bits.se(self.pick.randint(-6, 6), self.pick.randint(-6, 6))
-            writer = self.writer(bits, quantizer, table, slice)
+            writer = self.writer(bits, quantizer, table, slice, is_field)
             for address in range(start, end):
                 quantizer = self.macroblock(writer, address, index, quantizer)
                 writer.end(address + 1 == end)
@@ -1040,12 +1207,14 @@ class Stream:
                 # An encoder may have to make a slice longer (`cabac_zero_words`).
                 unit += b"\0\0\3" * self.pick.randint(1, 3)
             self.units.append(unit)
-        self.kept, self.number, long = after
-        for entry, long in zip(self.kept, long):
-            entry.long = long
-        own.order = self.now
-        if self.is_restart:
-            self.base, self.group, self.latest, own.is_restart = 0, [], 0, True
+        own.roles = own_roles
+        self.recall(after)
+
+    def recall(self, state):
+        """Goes back to which pictures were kept, under which number, and what for."""
+        self.kept, self.number, roles = state
+        for entry, roles in zip(self.kept, roles):
+            entry.roles = list(roles)
 
     def moment(self, place, is_needed):
         """When the picture is shown, next to the others (section 8.2.1)."""
@@ -1263,7 +1432,7 @@ class Stream:
         else:
             # Without loss, no sample may be out of range (section 8.5.1), so those before it stay away from the ends,
             # also in the pictures before. If one gets there all the same, we clip, and FFmpeg wraps around.
-            most = 1 << (self.bits + (5 if self.has_plane else 2 - self.has_inter))
+            most = 1 << (self.bits + (5 if self.has_plane else 2 - self.has_inter - self.has_fields))
             room = most // max((60 * factor << (quantizer // 6)) >> 4, 1)
         levels = [0] * size
         density = min(self.density, 0.1) if quantizer is None else self.density
@@ -1354,6 +1523,10 @@ def check_random(seed, keep):
         pictures, damaged, said = ours(path)
         others, name = theirs(path)
         others = [first if stream.format == 0 else whole for whole, first in others]
+        # FFmpeg doesn't show a field whose other one is missing. It only uses it for others.
+        alone = [is_alone for *_, is_alone in sorted(stream.shown)]
+        if len(pictures) == len(alone):
+            pictures = [picture for picture, is_alone in zip(pictures, alone) if not is_alone]
         if damaged or said:
             return f"{what}: {len(damaged)} damaged; {'; '.join(said)}", 0
         if pictures != others:

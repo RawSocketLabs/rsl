@@ -400,6 +400,15 @@ impl Structure {
         })
     }
 
+    /// The number of the field among the two of a frame: 0 for the top one and 1 for the bottom one.
+    pub(crate) const fn field(self) -> Option<usize> {
+        match self {
+            Self::Frame => None,
+            Self::TopField => Some(0),
+            Self::BottomField => Some(1),
+        }
+    }
+
     /// Where the macroblock is that `first_mb_in_slice` means. It counts pairs if they can be stored as fields.
     fn address(self, first: u32, sequence: &SequenceSet) -> Result<u32, Error> {
         let is_frame = self == Self::Frame;

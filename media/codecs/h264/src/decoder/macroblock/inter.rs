@@ -3,7 +3,7 @@
 use core::ops::{BitAnd, BitOrAssign, Shl, Shr};
 
 use crate::decoder::canvas::Pixel;
-use crate::decoder::compensate::{Area, Margin, Mixing, Taken, Weighting};
+use crate::decoder::compensate::{Area, Margin, Mixing, Rows, Taken, Weighting};
 use crate::decoder::kept::Reference;
 use crate::decoder::macroblock::{
     Along, COLOR_PLACES, Current, PLACES, Reader, Source, add_blocks, taken,
@@ -526,19 +526,27 @@ impl<S: Pixel> Reader<'_, S> {
     ) {
         let is_small = plane >= self.alike;
         let there = from.reference.frame.stored(self.plane + plane);
+        let there = Rows::new(&there, from.reference.field);
         let most = S::of(1_i32.shl(self.slice.sequence.format().bits(plane)) - 1);
         let (width, height) = self.picture.block(self.plane + plane);
         // The vector counts quarters of a sample of luma. Those are eighths where there are half as many samples.
         let steps = [16 / width, 16 / height].map(|step| if step == 2 { 3_u32 } else { 2 });
-        let ways = [
-            (at[0], from.vector.x, steps[0]),
-            (at[1], from.vector.y, steps[1]),
-        ];
+        let [x, mut y] = [from.vector.x, from.vector.y].map(i32::from);
+        if let (true, 8, Some(own), Some(other)) =
+            (is_small, height, self.picture.field, from.reference.field)
+        {
+            // In 4:2:0, the two fields don't have their rows of color where those of luma are (table 8-10).
+            y += match (other, own) {
+                (0, 1) => 2,
+                (1, 0) => -2,
+                _ => 0,
+            };
+        }
+        let ways = [(at[0], x, steps[0]), (at[1], y, steps[1])];
         // No plane has 2^30 samples in a row or column.
-        let start =
-            ways.map(|(at, way, step)| i32::try_from(at).unwrap_or(0) + i32::from(way).shr(step));
+        let start = ways.map(|(at, way, step)| i32::try_from(at).unwrap_or(0) + way.shr(step));
         let further = ways.map(|(_, way, step)| {
-            let [rest, _] = way.bitand(1_i16.shl(step) - 1).to_le_bytes();
+            let [rest, ..] = way.bitand(1_i32.shl(step) - 1).to_le_bytes();
             if is_small { rest.shl(3 - step) } else { rest }
         });
         let mut room = [[S::of(0); 21]; 21];

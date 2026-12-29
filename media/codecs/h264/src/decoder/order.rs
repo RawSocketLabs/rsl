@@ -44,9 +44,13 @@ struct Stored {
 }
 
 impl Moment {
-    /// That of a frame, which is the earlier one of its fields (`PicOrderCnt`).
-    pub(crate) fn of_frame(self) -> i32 {
-        self.top.min(self.bottom)
+    /// That of a frame, which is the earlier one of its fields, or of one field (`PicOrderCnt`).
+    pub(crate) fn of(self, structure: Structure) -> i32 {
+        match structure {
+            Structure::Frame => self.top.min(self.bottom),
+            Structure::TopField => self.top,
+            Structure::BottomField => self.bottom,
+        }
     }
 }
 
@@ -166,11 +170,7 @@ impl Clock {
     /// What to go on with after a picture that made the decoder forget all, itself shown at `moment`. Gives when that
     /// is once it counts as the first one.
     pub(crate) fn restarted(moment: Moment, structure: Structure) -> (Moment, Self) {
-        let start = match structure {
-            Structure::Frame => moment.of_frame(),
-            Structure::TopField => moment.top,
-            Structure::BottomField => moment.bottom,
-        };
+        let start = moment.of(structure);
         // They can be further apart than a number can say, but then the stream is broken anyway.
         let moment = Moment {
             top: moment.top.saturating_sub(start),

@@ -143,14 +143,13 @@ impl<S: Pixel> Building<S> {
     /// How much the edges of a macroblock are smoothed, where those on the left and above are `near` (section 8.7.2.1).
     fn strengths(&self, index: usize, near: [Option<usize>; 2]) -> Strengths {
         let own = &self.macroblocks[index];
+        let is_field = self.field.is_some();
+        // Rows of a field are further apart, so edges between them are smoothed less.
+        let most = [4, if is_field { 3 } else { 4 }];
         if own.coding.is_intra() {
-            return near.map(|other| {
-                [
-                    [if other.is_some() { 4 } else { 0 }; 4],
-                    [3; 4],
-                    [3; 4],
-                    [3; 4],
-                ]
+            return array::from_fn(|way| {
+                let outer = if near[way].is_some() { most[way] } else { 0 };
+                [[outer; 4], [3; 4], [3; 4], [3; 4]]
             });
         }
         let motion = self.origin(index);
@@ -161,19 +160,19 @@ impl<S: Pixel> Building<S> {
             if let Some(other) = near[way] {
                 let there = &self.macroblocks[other];
                 strengths[0] = if there.coding.is_intra() {
-                    [4; 4]
+                    [most[way]; 4]
                 } else {
                     array::from_fn(|place| {
                         let blocks = [place * along, place * along + 3 * step];
                         let coded = [own.coded, there.coded];
-                        strength(blocks, coded, [motion, self.origin(other)])
+                        strength(blocks, coded, [motion, self.origin(other)], is_field)
                     })
                 };
             }
             for (edge, strengths) in strengths.iter_mut().enumerate().skip(1) {
                 *strengths = array::from_fn(|place| {
                     let block = place * along + edge * step;
-                    strength([block, block - step], [own.coded; 2], [motion; 2])
+                    strength([block, block - step], [own.coded; 2], [motion; 2], is_field)
                 });
             }
         }
@@ -194,8 +193,13 @@ impl<S: Pixel> Building<S> {
 }
 
 /// How much the edge between two blocks of 4x4 is smoothed that both come from other pictures, by their numbers in their
-/// macroblocks, which blocks there have levels, and where those come from.
-fn strength(blocks: [usize; 2], coded: [u16; 2], motion: [[Option<&Motion>; 2]; 2]) -> u8 {
+/// macroblocks, which blocks there have levels, where those come from, and whether they are in a field.
+fn strength(
+    blocks: [usize; 2],
+    coded: [u16; 2],
+    motion: [[Option<&Motion>; 2]; 2],
+    is_field: bool,
+) -> u8 {
     let [block, other] = blocks;
     let has_levels = coded[0].shr(block).bitor(coded[1].shr(other)).bitand(1_u16);
     if has_levels != 0 {
@@ -203,7 +207,7 @@ fn strength(blocks: [usize; 2], coded: [u16; 2], motion: [[Option<&Motion>; 2]; 
     } else {
         let is_near =
             |list: usize, other_list: usize| match (motion[0][list], motion[1][other_list]) {
-                (Some(motion), Some(there)) => motion.is_near(block, there, other),
+                (Some(motion), Some(there)) => motion.is_near(block, there, other, is_field),
                 _ => true,
             };
         // It doesn't matter which of the two lists a picture was in.

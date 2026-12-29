@@ -64,7 +64,7 @@ pub enum Feature {
     /// Slices that are split over up to three units.
     Partitions,
 
-    /// Pictures that are one field of a frame, or have macroblocks that may be. Only decoding needs it.
+    /// Frames in which each pair of macroblocks can be stored as two fields (MBAFF). Only decoding needs it.
     Fields,
 }
 
@@ -96,7 +96,7 @@ impl fmt::Display for Feature {
             Self::SliceGroups => "pictures with several slice groups",
             Self::Switching => "slices of type SP or SI",
             Self::Partitions => "slices in data partitions",
-            Self::Fields => "interlaced pictures",
+            Self::Fields => "interlaced frames with field macroblocks (MBAFF)",
         })
     }
 }

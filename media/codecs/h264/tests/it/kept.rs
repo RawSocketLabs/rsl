@@ -5,7 +5,7 @@
 
 use std::slice;
 
-use media_h264::{Decoder, Error, Feature, Sets, Shown, Unit};
+use media_h264::{Decoder, Error, Sets, Shown, Unit};
 use media_picture::Picture;
 
 use crate::put::Put;
@@ -22,9 +22,6 @@ struct Film {
     /// Whether numbers of frames may be left out (`gaps_in_frame_num_value_allowed_flag`).
     has_gaps: bool,
 
-    /// Whether pictures can be fields. Then the four macroblocks are in two rows.
-    has_fields: bool,
-
     /// How the two samples of a B slice are mixed (`weighted_bipred_idc`).
     mix: u32,
 }
@@ -34,7 +31,6 @@ const FOUR: Film = Film {
     references: 4,
     reordered: None,
     has_gaps: true,
-    has_fields: false,
     mix: 0,
 };
 
@@ -59,11 +55,7 @@ impl Film {
             None => set.ue([2]),
         };
         let set = set.ue([self.references]).u(1, self.has_gaps.into());
-        let set = if self.has_fields {
-            set.ue([1, 0]).bits("0 0 1 0")
-        } else {
-            set.ue([3, 0]).bits("1 1 0")
-        };
+        let set = set.ue([3, 0]).bits("1 1 0");
         let set = match self.reordered {
             Some(count) => {
                 let set = set.bits("1 0000 0000 1 1").ue([0, 0, 10, 10]);
@@ -89,7 +81,6 @@ impl Film {
     /// The same for a slice that starts at another macroblock.
     fn header_from(self, first: u32, unit: u8, kind: u32, at: At) -> Put {
         let put = Put::new(unit).ue([first, kind, 0]).u(4, at.0 % 16);
-        let put = if self.has_fields { put.bits("0") } else { put };
         let put = if unit & 31 == 5 { put.ue([0]) } else { put };
         match self.reordered {
             Some(_) => put.u(4, at.1),
@@ -100,12 +91,6 @@ impl Film {
     /// The first picture.
     fn first(self, value: u32) -> Put {
         stored(self.header(0x65, 7, At(0, 0)).bits("0 0"), value)
-    }
-
-    /// One macroblock of a first picture.
-    fn one(self, place: u32, value: u32) -> Put {
-        let put = self.header_from(place, 0x65, 7, At(0, 0)).bits("0 0");
-        sample(put.se([0]).ue([1]), value)
     }
 
     /// A picture that doesn't depend on others, but others may on it. `marks` are for those before it.
@@ -139,7 +124,7 @@ impl Film {
 }
 
 /// What comes before the marks and the quantizer of a B slice.
-fn two(put: Put, is_spatial: bool, counts: [u32; 2], moves: [&[u32]; 2]) -> Put {
+pub(crate) fn two(put: Put, is_spatial: bool, counts: [u32; 2], moves: [&[u32]; 2]) -> Put {
     let put = put.u(1, is_spatial.into()).bits("1");
     let put = put.ue(counts.map(|count| count - 1));
     moves.into_iter().fold(put, |put, moves| {
@@ -152,7 +137,7 @@ fn two(put: Put, is_spatial: bool, counts: [u32; 2], moves: [&[u32]; 2]) -> Put 
 }
 
 /// The place of a picture in a list of `count`.
-fn one_of(put: Put, index: u32, count: u32) -> Put {
+pub(crate) fn one_of(put: Put, index: u32, count: u32) -> Put {
     match count {
         1 => put,
         2 => put.u(1, 1 - index),
@@ -161,12 +146,12 @@ fn one_of(put: Put, index: u32, count: u32) -> Put {
 }
 
 /// A macroblock with one value (`I_PCM`) in an I slice.
-fn sample(put: Put, value: u32) -> Put {
+pub(crate) fn sample(put: Put, value: u32) -> Put {
     (0..256).fold(put.ue([25]).align(), |put, _| put.u(8, value))
 }
 
 /// How the pictures before are marked: that the oldest one goes, or with these numbers.
-fn marked(put: Put, marks: &[u32]) -> Put {
+pub(crate) fn marked(put: Put, marks: &[u32]) -> Put {
     if marks.is_empty() {
         put.bits("0")
     } else {
@@ -200,7 +185,7 @@ fn copied(put: Put, moves: &[u32], count: u32, marks: Option<&[u32]>) -> Put {
     })
 }
 
-fn push(decoder: &mut Decoder, put: &Put) -> Result<(), Error> {
+pub(crate) fn push(decoder: &mut Decoder, put: &Put) -> Result<(), Error> {
     decoder.push(&Unit::new(&put.unit()).unwrap(), None)
 }
 
@@ -363,19 +348,8 @@ fn frames_that_are_missing_have_a_place_in_the_list() {
     assert_eq!(after(&[0, 3], 1), (vec![20; 4], false));
 }
 
-/// The start of a field at the top, which can't be decoded.
-fn field(unit: u8, number: u32) -> Put {
-    let put = Put::new(unit).ue([0, 7, 0]).u(4, number).bits("1 0");
-    let put = match unit {
-        0x65 => put.ue([0]).bits("0 0"),
-        0x41 => put.bits("0"),
-        _ => put,
-    };
-    put.se([0]).ue([1])
-}
-
 /// A slice whose header is broken after the number of its parameter set.
-fn broken(unit: u8) -> Put {
+pub(crate) fn broken(unit: u8) -> Put {
     Put::new(unit).ue([0, 7, 300])
 }
 
@@ -422,18 +396,6 @@ fn a_loss_makes_the_pictures_before_it_doubtful() {
     // The next one that doesn't depend on others is fine, and so is what depends on that.
     let next = [WHOLE.plain(At(2, 0), &[], 30), copy(3)];
     assert_eq!(after(WHOLE, &[broken(0x41)], &next), Ok((30, false)));
-
-    // Fields are refused.
-    let film = Film {
-        has_fields: true,
-        ..WHOLE
-    };
-    let copy = |number| film.copy(At(number, 0), &[], 1);
-    assert_eq!(after(film, &[], &[copy(2)]), Ok((20, false)));
-    assert_eq!(after(film, &[field(0x41, 2)], &[copy(3)]), Ok((20, true)));
-    assert_eq!(after(film, &[field(0x01, 2)], &[copy(2)]), Ok((20, false)));
-    let lost = after(film, &[field(0x65, 0)], &[copy(1)]);
-    assert_eq!(lost, Err(Error::NoReference));
 }
 
 #[test]
@@ -726,28 +688,29 @@ const TIMED: Film = Film {
 
 #[test]
 fn a_refused_slice_ends_the_picture_before_it() {
-    let film = Film {
-        has_fields: true,
-        ..WHOLE
+    // Nothing is there that the second one could depend on. The others have the same numbers, which is fine as another
+    // picture is between them.
+    let refused = copied(WHOLE.header(0x41, 5, At(1, 0)), &[], 1, Some(&[]));
+    let part = |first, count, value| {
+        let put = WHOLE.header_from(first, 0x01, 7, At(1, 0));
+        (0..count).fold(put.se([0]).ue([1]), |put, _| sample(put, value))
     };
-    let missing = Err(Error::Unsupported(Feature::Fields));
-
-    // Two whole pictures with the same number, which is fine as another picture is between them.
-    let mut decoder = film.decoder(1 << 20);
-    push(&mut decoder, &film.first(10)).unwrap();
-    assert_eq!(push(&mut decoder, &field(0x41, 1)), missing);
-    push(&mut decoder, &film.first(200)).unwrap();
-    let whole = |value| (vec![value; 2], false);
-    assert_eq!(ready(&mut decoder), [whole(10), whole(200)]);
-
-    // The first macroblock of one, and the second one of the other.
-    let mut decoder = film.decoder(1 << 20);
-    push(&mut decoder, &film.one(0, 10)).unwrap();
-    assert_eq!(push(&mut decoder, &field(0x41, 1)), missing);
-    push(&mut decoder, &film.one(1, 200)).unwrap();
-    decoder.finish();
-    let expected = [(vec![10, 128], true), (vec![128, 200], true)];
-    assert_eq!(ready(&mut decoder), expected);
+    let after = |[first, second]: [Put; 2]| {
+        let mut decoder = WHOLE.decoder(1 << 20);
+        push(&mut decoder, &first).unwrap();
+        assert_eq!(push(&mut decoder, &refused), Err(Error::NoReference));
+        push(&mut decoder, &second).unwrap();
+        decoder.finish();
+        ready(&mut decoder)
+    };
+    let found = after([part(0, 4, 10), part(0, 4, 200)]);
+    assert_eq!(found, [(vec![10; 4], false), (vec![200; 4], false)]);
+    let found = after([part(0, 2, 10), part(2, 2, 200)]);
+    let expected = [
+        (vec![10, 10, 128, 128], true),
+        (vec![128, 128, 200, 200], true),
+    ];
+    assert_eq!(found, expected);
 }
 
 /// The first two of each list.
@@ -887,51 +850,6 @@ fn b_slices_after_a_loss_are_damaged() {
     let two = [At(2, 3), At(3, 7)].map(|at| film.plain(at, &[], 40));
     let pictures = [&[first, lost][..], &two, &[one(At(4, 5), 1)]].concat();
     assert_eq!(last_after(film, &pictures), Ok((vec![40; 4], false)));
-}
-
-#[test]
-fn b_slices_after_refused_fields_are_damaged() {
-    let film = Film {
-        has_fields: true,
-        references: 2,
-        ..TIMED
-    };
-    // Two fields that belong together.
-    let pair = |units: [u8; 2], number, order| {
-        [(0, "1 0"), (1, "1 1")].map(|(which, structure)| {
-            let put = Put::new(units[which]).ue([0, 7, 0]).u(4, number);
-            let put = put.bits(structure);
-            let is_first = units[which] == 0x65;
-            let put = if is_first { put.ue([0]) } else { put };
-            let put = put.u(4, order).bits(if is_first { "0 0" } else { "0" });
-            put.se([0]).ue([1])
-        })
-    };
-    let one = |at, list: usize| {
-        let put = two(film.header(0x01, 6, at), true, [1, 1], [&[]; 2]);
-        (0..4).fold(put.se([0]).ue([1]), |put, _| {
-            put.ue([0, 1 + u32::from(list == 1)]).se([0, 0]).ue([0])
-        })
-    };
-    let next = |at| film.plain(at, &[], 40);
-    let later = pair([0x41; 2], 1, 6);
-    for (order, now, list) in [(7, 4, 1), (4, 7, 0)] {
-        let pictures = [
-            &[film.first(10)],
-            &later[..],
-            &[next(At(2, order)), one(At(3, now), list)],
-        ];
-        let expected = Ok((vec![40; 2], true));
-        assert_eq!(last_after(film, &pictures.concat()), expected);
-    }
-    let first = pair([0x65, 0x41], 0, 0);
-    let rest = [next(At(1, 8)), one(At(2, 4), 0)];
-    let pictures = [&first[..], &rest].concat();
-    assert_eq!(last_after(film, &pictures), Ok((vec![40; 2], true)));
-    // Both can have been forgotten then.
-    let rest = [next(At(1, 8)), next(At(2, 4)), one(At(3, 6), 0)];
-    let pictures = [&first[..], &rest].concat();
-    assert_eq!(last_after(film, &pictures), Ok((vec![40; 2], false)));
 }
 
 #[test]

@@ -34,8 +34,11 @@ use crate::{Error, Feature, Interlacing, Kind, Sets, Slice, Structure, Unit};
 
 /// Decodes pictures from the units of a stream.
 ///
-/// So far, it can't decode interlaced pictures. Their slices are refused with [`Feature::Fields`]. A picture that depends
-/// on one of those comes with [`Shown::is_damaged`].
+/// The two fields of an interlaced frame come as one picture, with their rows in turn. If a stream has only one of them,
+/// each of its rows is there twice.
+///
+/// So far, it can't decode frames in which each pair of macroblocks can be stored as two fields (MBAFF). Their slices are
+/// refused with [`Feature::Fields`]. A picture that depends on one of those comes with [`Shown::is_damaged`].
 ///
 /// ```no_run
 /// use media_h264::{Decoder, Sets, Units};
@@ -80,7 +83,7 @@ pub struct Shown {
     /// ([`Color::matrix`](media_picture::Color::matrix) is 0 then).
     pub picture: Picture,
 
-    /// What came with its first slice.
+    /// What came with its first slice, which is one of the first field if it has two.
     pub time: Option<i64>,
 
     /// Whether a part of it is missing or broken, or it depends on a picture of which that is true. Whatever could not
@@ -217,11 +220,7 @@ impl Decoder {
             // Even if this one is refused, those after it don't belong to the last picture any more, and what it says
             // about others counts.
             self.end_picture();
-            let started = self.kept.start(&slice);
-            if started.is_err() {
-                self.kept.lose();
-            }
-            started?;
+            self.kept.start(&slice)?;
             self.current = Some(Current {
                 slice,
                 time,
@@ -249,6 +248,9 @@ impl Decoder {
             let is_open = !matches!(current.state, State::Finished);
             is_open && current.slice.idr.is_some() == (unit.kind == Kind::IdrSlice)
         });
+        if !is_part {
+            self.kept.lose_half();
+        }
         if unit.importance > 0 && !is_part {
             self.kept.lose();
         }
@@ -291,7 +293,7 @@ impl Current {
         let references = References::new(slice, kept)?;
         if let State::Missing = self.state {
             let left = most.saturating_sub(kept.bytes());
-            let samples = Samples::new(slice, left).map_err(|error| match error {
+            let samples = Samples::new(slice, kept.half(), left).map_err(|error| match error {
                 Error::OverLimit(_) => Error::OverLimit(most),
                 other => other,
             })?;
@@ -317,12 +319,11 @@ impl fmt::Debug for Decoder {
 
 /// Refuses slices that can't be decoded yet.
 fn check(slice: &Slice) -> Result<(), Error> {
-    let is_frame = slice.structure == Structure::Frame
-        && slice.sequence.interlacing != Interlacing::Macroblocks;
-    if is_frame {
-        Ok(())
-    } else {
+    let can_be_mixed = slice.sequence.interlacing == Interlacing::Macroblocks;
+    if slice.structure == Structure::Frame && can_be_mixed {
         Err(Error::Unsupported(Feature::Fields))
+    } else {
+        Ok(())
     }
 }
 
@@ -343,13 +344,12 @@ impl References {
 }
 
 impl Samples {
-    /// For the picture that this slice belongs to.
-    fn new(slice: &Slice, most: u64) -> Result<Self, Error> {
-        let set = &slice.sequence;
+    /// For the picture that this slice belongs to. `half` is the frame with the other field, if there is one.
+    fn new(slice: &Slice, half: Option<&Picture>, most: u64) -> Result<Self, Error> {
         if has_eight_bits(slice) {
-            Ok(Self::Eight(Box::new(Building::new(set, most)?)))
+            Ok(Self::Eight(Box::new(Building::new(slice, half, most)?)))
         } else {
-            Ok(Self::Sixteen(Box::new(Building::new(set, most)?)))
+            Ok(Self::Sixteen(Box::new(Building::new(slice, half, most)?)))
         }
     }
 

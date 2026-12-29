@@ -22,11 +22,39 @@ pub(crate) struct Scale<'a, const LEN: usize> {
     doublings: u32,
 }
 
-/// Where each level of a block of 4x4 goes in the order of its scan, one row after the other (figure 8-8).
-pub(crate) const ZIGZAG_FOUR: [u8; 16] = [0, 1, 4, 8, 5, 2, 3, 6, 9, 12, 13, 10, 7, 11, 14, 15];
+/// Where each level of a block goes, in the order in which they are stored: its place, one row after the other.
+pub(crate) struct Scan {
+    /// For blocks of 4x4.
+    pub(crate) four: [u8; 16],
+
+    /// For blocks of 8x8.
+    pub(crate) eight: [u8; 64],
+}
+
+impl Scan {
+    /// The one of macroblocks of a frame.
+    pub(crate) const FRAME: Self = Self {
+        four: ZIGZAG_FOUR,
+        eight: ZIGZAG_EIGHT,
+    };
+
+    /// The one of macroblocks of a field, which first goes down.
+    pub(crate) const FIELD: Self = Self {
+        four: [0, 4, 1, 8, 12, 5, 9, 13, 2, 6, 10, 14, 3, 7, 11, 15],
+        eight: [
+            0, 8, 16, 1, 9, 24, 32, 17, 2, 25, 40, 48, 56, 33, 10, 3, //
+            18, 41, 49, 57, 26, 11, 4, 19, 34, 42, 50, 58, 27, 12, 5, 20, //
+            35, 43, 51, 59, 28, 13, 6, 21, 36, 44, 52, 60, 29, 14, 22, 37, //
+            45, 53, 61, 30, 7, 15, 38, 46, 54, 62, 23, 31, 39, 47, 55, 63,
+        ],
+    };
+}
+
+/// The zigzag scan of a block of 4x4 (figure 8-8), which is also the order of the weights for all of them.
+const ZIGZAG_FOUR: [u8; 16] = [0, 1, 4, 8, 5, 2, 3, 6, 9, 12, 13, 10, 7, 11, 14, 15];
 
 /// The same for a block of 8x8 (table 8-12).
-pub(crate) const ZIGZAG_EIGHT: [u8; 64] = [
+const ZIGZAG_EIGHT: [u8; 64] = [
     0, 1, 8, 16, 9, 2, 3, 10, 17, 24, 32, 25, 18, 11, 4, 5, //
     12, 19, 26, 33, 40, 48, 41, 34, 27, 20, 13, 6, 7, 14, 21, 28, //
     35, 42, 49, 56, 57, 50, 43, 36, 29, 22, 15, 23, 30, 37, 44, 51, //

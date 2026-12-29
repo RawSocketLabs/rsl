@@ -1,6 +1,6 @@
 //! Pictures of whole streams, which have to be the same as those of `FFmpeg`.
 
-use media_h264::{Decoder, Entropy, Error, Kind, Sets, Shown, SliceKind, Unit, Units};
+use media_h264::{Decoder, Entropy, Error, Kind, Sets, Shown, SliceKind, Structure, Unit, Units};
 use media_picture::Picture;
 
 /// Name, stream, and the checksum of each picture.
@@ -17,7 +17,7 @@ macro_rules! clip {
 }
 
 /// All clips. The README next to them says what is in them.
-pub(crate) const ALL: [Clip; 39] = [
+pub(crate) const ALL: [Clip; 49] = [
     clip!("random-gray-8", &[0xe0ed_101b, 0x527c_865b, 0x4814_a048]),
     clip!("random-420-8", &[0xc012_c562, 0x3e4c_7162]),
     clip!("random-420-8-lossless", &[0xdc09_6743, 0x9d7c_7ba4]),
@@ -212,6 +212,64 @@ pub(crate) const ALL: [Clip; 39] = [
             0xbd8f_798d
         ]
     ),
+    clip!(
+        "random-fields-420-8",
+        &[0x4f1a_2b13, 0xa48d_ba89, 0x91ca_9c73]
+    ),
+    clip!(
+        "random-p-fields-422-10",
+        &[0x05fa_7985, 0x6f34_8e66, 0xeb70_b30a]
+    ),
+    clip!(
+        "random-p-fields-cabac-420-8-lossless",
+        &[
+            0x1063_003c,
+            0xade4_001c,
+            0x70ba_005e,
+            0xb059_fe6f,
+            0xfe88_fe81,
+            0xfedc_002d
+        ]
+    ),
+    clip!(
+        "random-b-fields-420-8",
+        &[0x2911_c474, 0x0a98_7c23, 0x4c7a_8201, 0xf8e7_bae2]
+    ),
+    clip!(
+        "random-b-fields-cabac-420-8",
+        &[0xa459_b692, 0x9b73_dcf5, 0x674e_a0e4, 0x669e_8afb]
+    ),
+    clip!(
+        "random-b-fields-cabac-444-9-lossless",
+        &[0xf4d7_9f5f, 0x3848_87bb, 0xe81a_82a3, 0xa36b_50ca]
+    ),
+    clip!(
+        "random-b-fields-cabac-gray-9",
+        &[
+            0x7a2b_310b,
+            0xda16_c22a,
+            0x6db2_9706,
+            0x3b39_0593,
+            0x3ba8_b848
+        ]
+    ),
+    clip!(
+        "random-b-fields-cabac-422-10",
+        &[0xa00e_c54e, 0x03e6_ddc1, 0x5801_314c, 0xb59c_0d31]
+    ),
+    clip!("random-b-fields-cabac-444-8", &[0xf6d0_464e, 0xab56_3dc6]),
+    clip!(
+        "video-b-fields-cabac-420-8",
+        &[
+            0x8e7b_3b28,
+            0xf72a_4060,
+            0x21c4_434a,
+            0x9491_57c2,
+            0xc53a_5e64,
+            0xffa5_6654,
+            0x38dc_5fce
+        ]
+    ),
     clip!("video-420-8", &[0xb93e_418e, 0xd774_3948]),
     clip!("video-444-10", &[0xfc97_5d74, 0xcbaa_94f3]),
     clip!("video-cabac-420-8", &[0xb93e_418e, 0xd774_3948]),
@@ -358,6 +416,7 @@ fn names_say_what_is_in_a_clip() {
     for (name, stream, _) in ALL {
         let mut sets = Sets::new();
         let mut kinds = Vec::new();
+        let mut has_fields = false;
         for unit in Units::after_start_codes(stream).expect("a stream") {
             let unit = unit.expect("a unit");
             if matches!(unit.kind, Kind::Slice | Kind::IdrSlice) {
@@ -365,10 +424,12 @@ fn names_say_what_is_in_a_clip() {
                 let has_contexts = slice.picture.entropy == Entropy::Cabac;
                 assert_eq!(has_contexts, name.contains("cabac"), "{name}");
                 kinds.push(slice.kind);
+                has_fields |= slice.structure != Structure::Frame;
             } else {
                 sets.add(&unit).expect("a parameter set");
             }
         }
+        assert_eq!(has_fields, name.contains("fields"), "{name}");
         let has_two = kinds.contains(&SliceKind::B);
         assert_eq!(has_two, name.contains("-b-"), "{name}");
         let has_one = kinds.contains(&SliceKind::P) && !has_two;
@@ -425,7 +486,10 @@ fn a_stray_bit_after_the_end_of_a_slice_does_no_harm() {
         let stray = [&bytes[..], &[last | 1]].concat();
         assert_eq!(push(&stray), Ok(()), "{name}");
         let instead = [&bytes[..], &[last - end + 1]].concat();
-        assert_eq!(push(&instead), Err(Error::Extra), "{name}");
+        // The last symbol ends with that bit, so without it the slice may also seem to go on.
+        let refused = push(&instead);
+        let is_right = matches!(refused, Err(Error::Extra | Error::Short));
+        assert!(is_right, "{name}: {refused:?}");
     }
     assert!(count > 3, "{count}");
 }

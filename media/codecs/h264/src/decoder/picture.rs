@@ -6,11 +6,17 @@ use media_picture::{Frame, Layout, Picture};
 
 use crate::decoder::canvas::{Canvas, Pixel};
 use crate::decoder::motion::Motion;
-use crate::{Deblocking, Error, SequenceSet, Slice};
+use crate::{Deblocking, Error, Slice};
 
-/// A picture while it is decoded.
+/// A picture while it is decoded, which can be one field of a frame.
 pub(crate) struct Building<S> {
     pub(crate) frame: Frame<S>,
+
+    /// Which field it is: 0 for the top one and 1 for the bottom one. Nothing if it is a frame.
+    pub(crate) field: Option<usize>,
+
+    /// Whether the other field is in the frame already.
+    is_second: bool,
 
     /// What is known about each macroblock, one row after the other. If the planes are stored separately, there are as
     /// many for each of them, one plane after the other.
@@ -150,10 +156,21 @@ impl From<&Slice> for Settings {
 }
 
 impl<S: Pixel> Building<S> {
-    /// A picture of which nothing is there yet. Its samples may take up to `most` bytes.
-    pub(crate) fn new(set: &SequenceSet, most: u64) -> Result<Self, Error> {
-        let frame = Frame::new(set.format(), set.hidden, most)?;
-        let size = (set.width * set.height) as usize;
+    /// The picture that this slice belongs to, of which nothing is there yet. If it is a field, `half` is the frame with
+    /// the other one, if that is there. Its samples may take up to `most` bytes.
+    pub(crate) fn new(slice: &Slice, half: Option<&Picture>, most: u64) -> Result<Self, Error> {
+        let set = &slice.sequence;
+        let mut frame = Frame::new(set.format(), set.hidden, most)?;
+        let half = half.and_then(S::frame);
+        if let Some(half) = half {
+            for plane in 0..frame.format().layout.planes() {
+                let samples = frame.stored_mut(plane).into_samples();
+                samples.copy_from_slice(half.stored(plane).samples());
+            }
+        }
+        let field = slice.structure.field();
+        let rows = set.height / if field.is_some() { 2 } else { 1 };
+        let size = (set.width * rows) as usize;
         let all = if set.has_separate_planes {
             3 * size
         } else {
@@ -166,6 +183,8 @@ impl<S: Pixel> Building<S> {
         macroblocks.resize(all, Macroblock::NONE);
         Ok(Self {
             frame,
+            field,
+            is_second: half.is_some(),
             macroblocks,
             motion: [Vec::new(), Vec::new()],
             slices: Vec::new(),
@@ -186,14 +205,15 @@ impl<S: Pixel> Building<S> {
         Ok(())
     }
 
-    /// The samples of a plane.
+    /// The samples of a plane. In a field, they are every second row of the frame.
     pub(crate) fn canvas(&mut self, plane: usize) -> Canvas<'_, S> {
         let bits = self.frame.format().bits(plane);
         let plane = self.frame.stored_mut(plane);
         let stride = plane.stride();
+        let (first, step) = self.field.map_or((0, 1), |field| (field, 2));
         Canvas {
-            samples: plane.into_samples(),
-            stride,
+            samples: &mut plane.into_samples()[first * stride..],
+            stride: step * stride,
             most: (1 << bits) - 1,
         }
     }
@@ -223,7 +243,31 @@ impl<S: Pixel> Building<S> {
                 self.fill_missing(plane, layer * self.size);
             }
         }
+        if !self.is_second {
+            self.fill_other();
+        }
         (self.frame.into(), self.motion)
+    }
+
+    /// Repeats each row of a field in place of the other one, which may never come.
+    fn fill_other(&mut self) {
+        let Some(field) = self.field else {
+            return;
+        };
+        for plane in 0..self.frame.format().layout.planes() {
+            let plane = self.frame.stored_mut(plane);
+            let stride = plane.stride();
+            for rows in plane.into_samples().chunks_mut(2 * stride) {
+                let (top, bottom) = rows.split_at_mut(stride.min(rows.len()));
+                let (from, to) = if field == 0 {
+                    (top, bottom)
+                } else {
+                    (bottom, top)
+                };
+                let len = from.len().min(to.len());
+                to[..len].copy_from_slice(&from[..len]);
+            }
+        }
     }
 
     /// Makes the macroblocks of a plane gray that were not decoded. The first one is number `first`.

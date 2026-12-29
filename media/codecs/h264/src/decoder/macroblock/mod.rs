@@ -13,15 +13,15 @@ use media_picture::Layout;
 use crate::bits::Bits;
 use crate::decoder::arithmetic::Arithmetic;
 use crate::decoder::canvas::{Canvas, Pixel};
-use crate::decoder::contexts::{COLOR_AC, COLOR_DC_EIGHT, COLOR_DC_FOUR, Contexts, PLANES};
+use crate::decoder::contexts::{Contexts, Residuals};
 use crate::decoder::kept::Lists;
 use crate::decoder::levels::Levels;
 use crate::decoder::motion::Motion;
 use crate::decoder::picture::{Building, Coding, Macroblock, Settings};
 use crate::decoder::predict::{Mode, Sides};
 use crate::decoder::quantizer::Quantizer;
-use crate::decoder::transform::{Scales, Transform, ZIGZAG_EIGHT, ZIGZAG_FOUR};
-use crate::{Entropy, Error, PictureSet, Slice, SliceKind};
+use crate::decoder::transform::{Scales, Scan, Transform};
+use crate::{Entropy, Error, PictureSet, Slice, SliceKind, Structure};
 
 /// Where each block of 4x4 is in a macroblock, in the order in which they are stored: its column and its row.
 const PLACES: [(usize, usize); 16] = [
@@ -132,6 +132,13 @@ struct Reader<'a, S> {
     frequencies: &'a mut [i32; 768],
     scales: &'a Scales,
     levels: Levels,
+
+    /// Where levels go.
+    scan: &'static Scan,
+
+    /// Which contexts are for them.
+    residuals: &'static Residuals,
+
     slice: &'a Slice,
 
     /// The pictures that it can refer to.
@@ -222,11 +229,18 @@ impl<S: Pixel> Building<S> {
         } else {
             set.layout
         };
+        let is_field = slice.structure != Structure::Frame;
         let mut reader = Reader {
             source,
             frequencies,
             scales,
             levels: Levels::new(sample_bits),
+            scan: if is_field { &Scan::FIELD } else { &Scan::FRAME },
+            residuals: if is_field {
+                &Residuals::FIELD
+            } else {
+                &Residuals::FRAME
+            },
             slice,
             references,
             number,
@@ -649,7 +663,7 @@ impl<S: Pixel> Reader<'_, S> {
             self.read_whole_dc(current, plane)?;
             let mut levels = [0; 16];
             for (place, level) in self.levels.iter() {
-                levels[usize::from(ZIGZAG_FOUR[place])] = level;
+                levels[usize::from(self.scan.four[place])] = level;
             }
             if !is_lossless {
                 levels = four.luma_dc(levels);
@@ -686,7 +700,7 @@ impl<S: Pixel> Reader<'_, S> {
             if has_eight {
                 let frequencies = &mut frequencies[block / 4 * 64..][..64];
                 for (place, level) in self.levels.iter() {
-                    let to = usize::from(ZIGZAG_EIGHT[turns * place + block % 4]);
+                    let to = usize::from(self.scan.eight[turns * place + block % 4]);
                     frequencies[to] = if is_lossless {
                         level
                     } else {
@@ -697,7 +711,7 @@ impl<S: Pixel> Reader<'_, S> {
                 let first = usize::from(is_sixteen);
                 let frequencies = &mut frequencies[16 * block..][..16];
                 for (place, level) in self.levels.iter() {
-                    let to = usize::from(ZIGZAG_FOUR[place + first]);
+                    let to = usize::from(self.scan.four[place + first]);
                     frequencies[to] = if is_lossless {
                         level
                     } else {
@@ -719,7 +733,11 @@ impl<S: Pixel> Reader<'_, S> {
             }
             Source::Arithmetic(source) => {
                 let near = current.which_dc(all, plane);
-                source.levels(&mut self.levels, &PLANES[plane].dc, Some(near))?
+                source.levels(
+                    &mut self.levels,
+                    &self.residuals.planes[plane].dc,
+                    Some(near),
+                )?
             }
         };
         (current.macroblock.dc).bitor_assign(u8::from(count > 0).shl(plane));
@@ -742,7 +760,7 @@ impl<S: Pixel> Reader<'_, S> {
                 self.levels.read(bits, mean(near), most)
             }
             Source::Arithmetic(source) => {
-                let plane = &PLANES[plane];
+                let plane = &self.residuals.planes[plane];
                 let kind = if is_rest { &plane.ac } else { &plane.four };
                 source.levels(&mut self.levels, kind, Some(current.which(near)))
             }
@@ -776,7 +794,7 @@ impl<S: Pixel> Reader<'_, S> {
             }
             current.which(near)
         });
-        source.levels(&mut self.levels, &PLANES[plane].eight, near)
+        source.levels(&mut self.levels, &self.residuals.planes[plane].eight, near)
     }
 
     /// The levels of both planes of color, if they have fewer samples than luma. `pattern` is 1 if there are only DC
@@ -799,9 +817,9 @@ impl<S: Pixel> Reader<'_, S> {
                 Source::Arithmetic(source) => {
                     let near = current.which_dc(&self.picture.macroblocks, plane);
                     let kind = if rows == 4 {
-                        &COLOR_DC_EIGHT
+                        &self.residuals.color_dc_eight
                     } else {
-                        &COLOR_DC_FOUR
+                        &self.residuals.color_dc_four
                     };
                     let count = source.levels(&mut self.levels, kind, Some(near))?;
                     (current.macroblock.dc).bitor_assign(u8::from(count > 0).shl(plane));
@@ -842,14 +860,16 @@ impl<S: Pixel> Reader<'_, S> {
                 let near = current.counts_near(&self.picture.macroblocks, plane, place, (2, rows));
                 let count = match &mut self.source {
                     Source::Codes(bits) => self.levels.read(bits, mean(near), 15)?,
-                    Source::Arithmetic(source) => {
-                        source.levels(&mut self.levels, &COLOR_AC, Some(current.which(near)))?
-                    }
+                    Source::Arithmetic(source) => source.levels(
+                        &mut self.levels,
+                        &self.residuals.color_ac,
+                        Some(current.which(near)),
+                    )?,
                 };
                 current.macroblock.counts[plane][block] = count;
                 let frequencies = &mut self.frequencies[256 * plane + 16 * block..][..16];
                 for (place, level) in self.levels.iter() {
-                    let to = usize::from(ZIGZAG_FOUR[place + 1]);
+                    let to = usize::from(self.scan.four[place + 1]);
                     frequencies[to] = if is_lossless {
                         level
                     } else {

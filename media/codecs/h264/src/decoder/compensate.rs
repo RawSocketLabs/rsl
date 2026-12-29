@@ -9,6 +9,17 @@ use crate::decoder::canvas::{Pixel, Wide};
 /// The samples of a block, which has the first ones of the first rows.
 pub(crate) type Taken<S> = [[S; 16]; 16];
 
+/// The rows of a plane, or every second one if it is that of a field.
+pub(crate) struct Rows<'a, S> {
+    samples: &'a [S],
+
+    stride: usize,
+
+    width: usize,
+
+    height: usize,
+}
+
 /// The part of a plane that a block comes from, with as much around it as is needed to find what is between samples.
 pub(crate) struct Area<'a, S> {
     samples: &'a [S],
@@ -65,11 +76,25 @@ impl Margin {
     };
 }
 
+impl<'a, S: Pixel> Rows<'a, S> {
+    /// Those of a plane, or of one of its fields: 0 for the top one and 1 for the bottom one.
+    pub(crate) fn new(plane: &Plane<'a, S>, field: Option<usize>) -> Self {
+        let (samples, stride) = (plane.samples(), plane.stride());
+        let (first, step) = field.map_or((0, 1), |field| (field, 2));
+        Self {
+            samples: samples.get(first * stride..).unwrap_or_default(),
+            stride: step * stride,
+            width: plane.width(),
+            height: plane.height() / step,
+        }
+    }
+}
+
 impl<'a, S: Pixel> Area<'a, S> {
     /// The part of `plane` for a block of `size`, whose first sample is in the column and row `at`. That can be outside,
     /// where the samples are the same as the nearest one inside. `most` is the largest value of a sample.
     pub(crate) fn new(
-        plane: &Plane<'a, S>,
+        plane: &Rows<'a, S>,
         at: [i32; 2],
         size: [usize; 2],
         margin: Margin,
@@ -84,10 +109,10 @@ impl<'a, S: Pixel> Area<'a, S> {
                 .ok()
                 .filter(|start| start + size <= all)
         };
-        let (samples, stride) = (plane.samples(), plane.stride());
+        let (samples, stride) = (plane.samples, plane.stride);
         if let (Some(left), Some(top)) = (
-            inside(left, width, plane.width()),
-            inside(top, height, plane.height()),
+            inside(left, width, plane.width),
+            inside(top, height, plane.height),
         ) {
             return Self {
                 samples: &samples[top * stride + left..],
@@ -101,10 +126,10 @@ impl<'a, S: Pixel> Area<'a, S> {
                 usize::try_from(start + index).unwrap_or(0).min(all - 1)
             }
         };
-        let column = nearest(left, plane.width());
-        let row = nearest(top, plane.height());
+        let column = nearest(left, plane.width);
+        let row = nearest(top, plane.height);
         for (index, out) in room.iter_mut().take(height).enumerate() {
-            let row = &samples[row(index) * stride..][..plane.width()];
+            let row = &samples[row(index) * stride..][..plane.width];
             for (index, out) in out.iter_mut().take(width).enumerate() {
                 *out = row[column(index)];
             }

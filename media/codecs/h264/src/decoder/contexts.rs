@@ -40,6 +40,21 @@ pub(crate) struct Plane {
     pub(crate) eight: Residual,
 }
 
+/// The same for all kinds of block. It depends on whether macroblocks are those of a frame or of a field.
+pub(crate) struct Residuals {
+    /// Each plane that is stored like luma.
+    pub(crate) planes: [Plane; 3],
+
+    /// The 4 DC levels of color in 4:2:0.
+    pub(crate) color_dc_four: Residual,
+
+    /// The 8 DC levels of color in 4:2:2.
+    pub(crate) color_dc_eight: Residual,
+
+    /// The other levels of a block of color.
+    pub(crate) color_ac: Residual,
+}
+
 impl Residual {
     const fn new([coded, place, last, level]: [usize; 4], steps: &'static [(u8, u8)]) -> Self {
         Self {
@@ -53,17 +68,21 @@ impl Residual {
     }
 
     /// For the DC levels of color.
-    const fn color_dc(steps: &'static [(u8, u8)]) -> Self {
+    const fn color_dc(first: [usize; 4], steps: &'static [(u8, u8)]) -> Self {
         Self {
             most_larger: 3,
-            ..Self::new([97, 149, 210, 257], steps)
+            ..Self::new(first, steps)
         }
     }
 }
 
 impl Plane {
     /// `small` has the first contexts for blocks of up to 16 levels, and `eight` those for blocks of 64.
-    const fn new([coded, place, last, level]: [usize; 4], eight: [usize; 4]) -> Self {
+    const fn new(
+        [coded, place, last, level]: [usize; 4],
+        eight: [usize; 4],
+        steps: &'static [(u8, u8)],
+    ) -> Self {
         Self {
             dc: Residual::new([coded, place, last, level], &IN_ORDER),
             ac: Residual::new(
@@ -71,27 +90,42 @@ impl Plane {
                 IN_ORDER.split_at(14).0,
             ),
             four: Residual::new([coded + 8, place + 29, last + 29, level + 20], &IN_ORDER),
-            eight: Residual::new(eight, &EIGHT),
+            eight: Residual::new(eight, steps),
         }
     }
 }
 
-/// Each plane that is stored like luma.
-pub(crate) const PLANES: [Plane; 3] = [
-    Plane::new([85, 105, 166, 227], [1012, 402, 417, 426]),
-    Plane::new([460, 484, 572, 952], [1016, 660, 690, 708]),
-    Plane::new([472, 528, 616, 982], [1020, 718, 748, 766]),
-];
+impl Residuals {
+    /// Those of a frame.
+    pub(crate) const FRAME: Self = Self {
+        planes: [
+            Plane::new([85, 105, 166, 227], [1012, 402, 417, 426], &EIGHT),
+            Plane::new([460, 484, 572, 952], [1016, 660, 690, 708], &EIGHT),
+            Plane::new([472, 528, 616, 982], [1020, 718, 748, 766], &EIGHT),
+        ],
+        color_dc_four: Residual::color_dc([97, 149, 210, 257], &DC_FOUR),
+        color_dc_eight: Residual::color_dc([97, 149, 210, 257], &DC_EIGHT),
+        color_ac: Residual::new([101, 152, 213, 266], IN_ORDER.split_at(14).0),
+    };
 
-/// The 4 DC levels of color in 4:2:0.
-pub(crate) const COLOR_DC_FOUR: Residual = Residual::color_dc(&[(0, 0), (1, 1), (2, 2)]);
+    /// Those of a field.
+    pub(crate) const FIELD: Self = Self {
+        planes: [
+            Plane::new([85, 277, 338, 227], [1012, 436, 451, 426], &FIELD_EIGHT),
+            Plane::new([460, 776, 864, 952], [1016, 675, 699, 708], &FIELD_EIGHT),
+            Plane::new([472, 820, 908, 982], [1020, 733, 757, 766], &FIELD_EIGHT),
+        ],
+        color_dc_four: Residual::color_dc([97, 321, 382, 257], &DC_FOUR),
+        color_dc_eight: Residual::color_dc([97, 321, 382, 257], &DC_EIGHT),
+        color_ac: Residual::new([101, 324, 385, 266], IN_ORDER.split_at(14).0),
+    };
+}
 
-/// The 8 DC levels of color in 4:2:2.
-pub(crate) const COLOR_DC_EIGHT: Residual =
-    Residual::color_dc(&[(0, 0), (0, 0), (1, 1), (1, 1), (2, 2), (2, 2), (2, 2)]);
+/// Those for the places of the 4 DC levels of color in 4:2:0.
+const DC_FOUR: [(u8, u8); 3] = [(0, 0), (1, 1), (2, 2)];
 
-/// The other levels of a block of color.
-pub(crate) const COLOR_AC: Residual = Residual::new([101, 152, 213, 266], IN_ORDER.split_at(14).0);
+/// The same for the 8 in 4:2:2.
+const DC_EIGHT: [(u8, u8); 7] = [(0, 0), (0, 0), (1, 1), (1, 1), (2, 2), (2, 2), (2, 2)];
 
 /// One context for each place.
 const IN_ORDER: [(u8, u8); 15] = {
@@ -104,7 +138,7 @@ const IN_ORDER: [(u8, u8); 15] = {
     all
 };
 
-/// Those for the places of a block of 8x8 that is not interlaced (table 9-43).
+/// Those for the places of a block of 8x8 in a frame (table 9-43).
 const EIGHT: [(u8, u8); 63] = [
     (0, 0),
     (1, 1),
@@ -170,6 +204,23 @@ const EIGHT: [(u8, u8); 63] = [
     (10, 8),
     (12, 8),
 ];
+
+/// The same in a field. Those for the last level are the same.
+const FIELD_EIGHT: [(u8, u8); 63] = {
+    const PLACES: [u8; 63] = [
+        0, 1, 1, 2, 2, 3, 3, 4, 5, 6, 7, 7, 7, 8, 4, 5, //
+        6, 9, 10, 10, 8, 11, 12, 11, 9, 9, 10, 10, 8, 11, 12, 11, //
+        9, 9, 10, 10, 8, 11, 12, 11, 9, 9, 10, 10, 8, 13, 13, 9, //
+        9, 10, 10, 8, 13, 13, 9, 9, 10, 10, 14, 14, 14, 14, 14,
+    ];
+    let mut all = EIGHT;
+    let mut place = 0;
+    while place < all.len() {
+        all[place].0 = PLACES[place];
+        place += 1;
+    }
+    all
+};
 
 /// The contexts of a slice. Each of them is the number of its state (`pStateIdx`) times two, and 1 more if 1 is the
 /// more likely decision (`valMPS`).

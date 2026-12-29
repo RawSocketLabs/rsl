@@ -224,7 +224,8 @@ more than about two milliseconds.
 - Convert Ogg files with anything but Opus, such as Vorbis, or copy what is in one into another file.
 - Copy a FLAC or WAV file into one of another kind.
 - Keep tags and cover pictures in what `convert` makes.
-- Make a picture of any video but H.264, or of video that is interlaced or in HDR.
+- Make a picture of any video but H.264, or of video that is in HDR or has interlaced frames with field
+  macroblocks (MBAFF).
 - Encrypted tracks, tracks whose frames are in other files, and old QuickTime sound that comes in groups of
   samples, such as IMA 4:1, can't be copied.
 

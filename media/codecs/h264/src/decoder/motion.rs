@@ -112,9 +112,10 @@ impl Vector {
         self.x.unsigned_abs().max(self.y.unsigned_abs()) <= 1
     }
 
-    /// Whether both are less than a sample apart.
-    pub(crate) fn is_near(self, other: Self) -> bool {
-        self.x.abs_diff(other.x) < 4 && self.y.abs_diff(other.y) < 4
+    /// Whether both are less than a sample apart. The rows of a field are twice as far apart as those of a frame.
+    pub(crate) fn is_near(self, other: Self, is_field: bool) -> bool {
+        let down = if is_field { 2 } else { 4 };
+        self.x.abs_diff(other.x) < 4 && self.y.abs_diff(other.y) < down
     }
 }
 
@@ -134,9 +135,15 @@ impl Motion {
 
     /// Whether two blocks, each in a macroblock of its own or in the same one, come from the same picture and from
     /// about the same place next to theirs, or both from none.
-    pub(crate) fn is_near(&self, block: usize, other: &Self, other_block: usize) -> bool {
+    pub(crate) fn is_near(
+        &self,
+        block: usize,
+        other: &Self,
+        other_block: usize,
+        is_field: bool,
+    ) -> bool {
         self.pictures[quarter(block)] == other.pictures[quarter(other_block)]
-            && self.vectors[block].is_near(other.vectors[other_block])
+            && self.vectors[block].is_near(other.vectors[other_block], is_field)
     }
 
     /// Whether all blocks come from the same picture and the same place next to theirs.
