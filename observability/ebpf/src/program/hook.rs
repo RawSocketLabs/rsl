@@ -640,10 +640,7 @@ fn functions(
     btf: &Btf<'_>,
     cookies: &[u64],
 ) -> Result<OwnedFd, ProgramError> {
-    let ids = names
-        .iter()
-        .map(|name| btf.function_id(name))
-        .collect::<Result<Vec<_>, _>>()?;
+    let ids = btf.function_ids(names)?;
     let details = link::Details::Functions { ids: &ids, cookies };
     create(fd, link::Target::Program, attach, 0, details)
 }

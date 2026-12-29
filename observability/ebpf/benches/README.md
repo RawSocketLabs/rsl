@@ -43,31 +43,37 @@ batches. Individual record latency percentiles require separate timing.
 
 | Operation | p10 | Median | p90 |
 |---|---:|---:|---:|
-| ELF symbol index | 549 | 552 | 556 |
-| Inventory from the index | 2,291 | 2,301 | 2,309 |
-| Validate one override | 32.78 | 32.94 | 33.07 |
-| Bind and link from the index | 4,819 | 4,826 | 4,851 |
-| Parse and bind together | 5,530 | 5,563 | 5,585 |
-| Inspect one ready ring header | 1.26 | 1.27 | 1.28 |
-| Replay one 16-byte record | 2.38 | 2.39 | 3.80 |
-| Produce and drain one 16-byte record | 6.58 | 6.64 | 9.40 |
-| Parse kernel BTF | 2,223,986 | 2,235,326 | 2,263,240 |
-| Resolve `task_struct.pid` | 357 | 359 | 363 |
-| Resolve `pid` on a cached struct | 298 | 299 | 303 |
-| Read a cached typed field | 1.05 | 1.05 | 1.05 |
-| Resolve the `getpid` function ID | 193,919 | 194,924 | 196,009 |
-| Resolve `btf_trace_sys_enter` | 150,000 | 150,418 | 151,223 |
+| ELF symbol index | 631 | 640 | 653 |
+| Inventory from the index | 2,667 | 2,837 | 2,842 |
+| Validate one override | 34.16 | 34.41 | 35.05 |
+| Bind and link from the index | 7,037 | 7,462 | 7,527 |
+| Parse and bind together | 7,842 | 7,849 | 7,921 |
+| Inspect one ready ring header | 1.19 | 1.26 | 1.26 |
+| Replay one 16-byte record | 2.22 | 2.26 | 2.36 |
+| Produce and drain one 16-byte record | 6.36 | 6.39 | 6.70 |
+| Reserve and commit one 16-byte user-ring record | 5.02 | 5.04 | 5.11 |
+| Decode 32 address stack frames | 184 | 184 | 184 |
+| Decode 32 build-ID stack frames | 266 | 274 | 278 |
+| Parse kernel BTF | 2,045,619 | 2,140,599 | 2,150,164 |
+| Resolve `task_struct.pid` | 426 | 440 | 445 |
+| Resolve `pid` on a cached struct | 350 | 351 | 353 |
+| Read a cached typed field | 1.00 | 1.05 | 1.05 |
+| Resolve the `getpid` function ID | 191,572 | 202,579 | 203,343 |
+| Resolve `btf_trace_sys_enter` | 142,791 | 149,631 | 150,093 |
+| Resolve 1,000 kernel function IDs in one pass | 1,013,924 | 1,015,166 | 1,017,341 |
+| Bind an ELF with one kernel function call | 3,120,561 | 3,127,777 | 3,134,491 |
 
 [Full host output](host-samples.txt) includes iterations and batch summaries to three decimal places.
 
-The 51,192-byte Rust ELF has two entries, three maps including read-only
+The 70,008-byte Rust ELF has two entries, three maps including read-only
 data and one override. The BTF input is 7,033,453 bytes with 161,021 types
 and 717,824 bytes of index storage. Cache the BTF index and resolved fields
 outside the record loop. Function and typedef lookups check uniqueness
-across definitions. Each ring batch uses 256 records on a 64 KiB memory
-file. Replay rewinds the same unpublished batch. Push and drain publishes
-once per batch. The consumer borrows a payload without decoding or copying
-it. These timings exclude kernel producers, syscalls, wakeups and storage.
+across definitions, and `Btf::function_ids` resolves many names in one pass.
+Each ring batch uses 256 records on a 64 KiB memory file. Replay rewinds the
+same unpublished batch. Push and drain publishes once per batch. The consumer
+borrows a payload without decoding or copying it. These timings exclude
+kernel producers, syscalls, wakeups and storage.
 
 ### CO-RE preparation
 
