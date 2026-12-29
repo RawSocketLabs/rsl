@@ -173,6 +173,32 @@ impl Branches {
     }
 }
 
+/// How far a sample may be from the instruction that caused it. Without a
+/// choice, the processor can go on for many instructions before it stops.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Skid {
+    /// The distance is always the same.
+    Constant,
+
+    /// Ask for no distance. A sample can still miss sometimes.
+    TryZero,
+
+    /// Never any distance. Many Intel processors can do this for some events,
+    /// and no AMD processor can.
+    Zero,
+}
+
+impl Skid {
+    /// The number that Linux uses, `precise_ip` of `perf_event_attr`.
+    const fn code(self) -> u64 {
+        match self {
+            Self::Constant => 1,
+            Self::TryZero => 2,
+            Self::Zero => 3,
+        }
+    }
+}
+
 /// What a counter covers.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 #[non_exhaustive]
@@ -231,6 +257,12 @@ pub struct Sampling {
 
     /// Memory to watch in place of a counter.
     watched: Option<Watched>,
+
+    /// Limit on the distance between a sample and its cause.
+    skid: Option<Skid>,
+
+    /// `config1` and `config2` of `perf_event_attr`.
+    settings: [u64; 2],
 }
 
 impl Sampling {
@@ -251,6 +283,8 @@ impl Sampling {
             scope: SampleScope::ThisThread,
             branches: None,
             watched: None,
+            skid: None,
+            settings: [0; 2],
         })
     }
 
@@ -271,6 +305,8 @@ impl Sampling {
             scope: SampleScope::ThisThread,
             branches: None,
             watched: None,
+            skid: None,
+            settings: [0; 2],
         })
     }
 
@@ -308,6 +344,8 @@ impl Sampling {
                 address,
                 bytes,
             }),
+            skid: None,
+            settings: [0; 2],
         }
     }
 
@@ -339,6 +377,54 @@ impl Sampling {
     pub fn branches(mut self, branches: Branches) -> Self {
         self.branches = Some(branches);
         self
+    }
+
+    /// Ask for samples at the instruction that caused them. Intel calls this
+    /// PEBS and AMD calls it IBS.
+    ///
+    /// The program reads the address of that instruction with `Context::ip`.
+    /// Stacks do not become precise: Linux still takes them where the
+    /// processor stopped.
+    ///
+    /// This needs a hardware counter of an x86-64 processor, and few virtual
+    /// machines have one that can do it. Linux then refuses to attach. For
+    /// software counters and on other processors, it ignores the wish.
+    ///
+    /// AMD processors offer this for [`Counter::Cycles`], up to
+    /// [`Skid::TryZero`], and not together with [`branches`](Self::branches).
+    /// Many of them cannot tell the kernel from applications. Linux then
+    /// refuses every [mode](Self::mode) until `.settings(0, 1)` lets it drop
+    /// the other samples itself.
+    ///
+    /// Linux also records the call chain with each sample, as programs that
+    /// read stacks could not attach otherwise. This can need `CAP_PERFMON`,
+    /// even for the calling thread. Such a stack starts with a marker, which
+    /// `Frames` omits. If the program skips frames, the marker counts as the
+    /// first of them.
+    #[must_use]
+    pub fn precise(mut self, skid: Skid) -> Self {
+        self.skid = Some(skid);
+        self
+    }
+
+    /// Set `config1` and `config2` of `perf_event_attr`. Some events need
+    /// them, such as loads slower than a limit. The files in
+    /// `/sys/bus/event_source/devices/<PMU>/format` name their bits. A
+    /// [watched address](Self::watch) has no such settings and ignores these.
+    #[must_use]
+    pub fn settings(mut self, config1: u64, config2: u64) -> Self {
+        self.settings = [config1, config2];
+        self
+    }
+
+    /// `precise_ip` of `perf_event_attr`, or zero.
+    pub(crate) fn precision(self) -> u64 {
+        self.skid.map_or(0, Skid::code)
+    }
+
+    /// `config1` and `config2` of `perf_event_attr`.
+    pub(crate) fn words(self) -> [u64; 2] {
+        self.settings
     }
 
     /// `branch_sample_type` of `perf_event_attr`, if there is one.

@@ -756,6 +756,17 @@ pub(crate) enum Event<'a> {
     },
 }
 
+/// The C bitfields of `perf_event_attr`: flags of one bit, numbered from the
+/// first, and `precise_ip`, which has bits 15 and 16. Big-endian machines
+/// count the fields from the highest bit, but keep the order inside of each.
+fn bitfields(flags: u64, precision: u64, big: bool) -> u64 {
+    if big {
+        flags.reverse_bits() | (precision << 47)
+    } else {
+        flags | (precision << 15)
+    }
+}
+
 impl Event<'_> {
     fn encode(&self) -> (Buffer<80>, i32, i32) {
         let mut event = Buffer([0; 80]); // PERF_ATTR_SIZE_VER2
@@ -768,19 +779,21 @@ impl Event<'_> {
                 event.put64(8, config);
                 event.put64(16, interval);
 
-                // perf_event_attr declares these as one-bit C bitfields.
-                event.put64(
-                    40,
-                    if cfg!(target_endian = "big") {
-                        flags.reverse_bits()
-                    } else {
-                        flags
-                    },
-                );
+                let precision = sampling.precision();
+                let big = cfg!(target_endian = "big");
+                event.put64(40, bitfields(flags, precision, big));
+                let mut record = 0;
+                if precision != 0 {
+                    record |= 1 << 5; // PERF_SAMPLE_CALLCHAIN
+                }
                 if let Some(filter) = sampling.branch_filter() {
-                    event.put64(24, 1 << 11); // PERF_SAMPLE_BRANCH_STACK
+                    record |= 1 << 11; // PERF_SAMPLE_BRANCH_STACK
                     event.put64(72, filter);
                 }
+                event.put64(24, record);
+                let [config1, config2] = sampling.words();
+                event.put64(56, config1);
+                event.put64(64, config2);
                 if let Some(watched) = sampling.watched() {
                     event.put(52, watched.access);
                     event.put64(56, watched.address);
@@ -966,6 +979,30 @@ mod tests {
         assert_eq!((event.word(0), event.wide(8), event.wide(16)), (5, 0, 1));
         assert_eq!((event.word(48), event.word(52)), (0, 3));
         assert_eq!((event.wide(56), event.wide(64)), (0x1234_5678_9000, 8));
+    }
+
+    #[test]
+    fn a_precise_sample_has_a_call_chain_and_its_settings() {
+        use crate::program::{Branches, Counter, Sampling, Skid};
+        let sampling = Sampling::period(Counter::Cycles, 7)
+            .unwrap()
+            .precise(Skid::Constant)
+            .settings(3, 1);
+        let (event, ..) = Event::Sample(sampling).encode();
+        let big = cfg!(target_endian = "big");
+        assert_eq!(event.wide(40), bitfields(0x60, 1, big));
+        assert_eq!((event.wide(24), event.word(52)), (0x20, 0));
+        assert_eq!((event.wide(56), event.wide(64)), (3, 1));
+        let (event, ..) = Event::Sample(sampling.branches(Branches::ANY)).encode();
+        assert_eq!(event.wide(24), 0x820);
+    }
+
+    #[test]
+    fn big_endian_bitfields_start_at_the_highest_bit() {
+        assert_eq!(bitfields(0x60, 1, false), 0x8060);
+        assert_eq!(bitfields(0x60, 2, false), 0x1_0060);
+        assert_eq!(bitfields(0x60, 1, true), 0x0600_8000_0000_0000);
+        assert_eq!(bitfields(0x60, 2, true), 0x0601_0000_0000_0000);
     }
 
     #[test]

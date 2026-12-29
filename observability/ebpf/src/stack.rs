@@ -134,20 +134,35 @@ impl core::fmt::Display for Error {
 impl core::error::Error for Error {}
 
 /// A checked, allocation-free view over a native stack map value.
-/// Trailing empty slots are omitted. If the number of frames equals
-/// the configured depth, the kernel may have truncated a longer stack.
+/// Trailing empty slots are omitted.
 #[derive(Clone, Debug)]
 pub struct Frames<'a> {
     /// Each chunk is one complete, validated native frame.
     slots: core::slice::ChunksExact<'a, u8>,
+
+    /// Linux used every slot.
+    full: bool,
 }
 
 fn status(slot: &[u8]) -> i32 {
     i32::from_ne_bytes(slot[..4].try_into().expect("frame status"))
 }
 
+/// The last eight bytes, which hold an address or an offset in both formats.
+fn word(slot: &[u8]) -> u64 {
+    u64::from_ne_bytes(slot[slot.len() - 8..].try_into().expect("frame word"))
+}
+
+/// True for a slot that says whose stack follows, `PERF_CONTEXT_*`, in place
+/// of an address. Linux uses the last 4095 numbers for them, where no code is.
+fn is_marker(slot: &[u8]) -> bool {
+    let address = slot.len() == 8 || status(slot) == 2;
+    address && word(slot) >= 4095u64.wrapping_neg()
+}
+
 impl<'a> Frames<'a> {
-    /// Read one whole map value using the byte order of the caller.
+    /// Read one whole map value using the byte order of the caller. The stack
+    /// of a precise sample starts with a marker of Linux, which this omits.
     ///
     /// # Errors
     ///
@@ -181,7 +196,17 @@ impl<'a> Frames<'a> {
                 }
             }
         }
-        Ok(Self { slots })
+        let full = slots.len() == bytes.len() / width;
+        while slots.clone().next().is_some_and(is_marker) {
+            slots.next();
+        }
+        Ok(Self { slots, full })
+    }
+
+    /// Whether Linux used every slot. The real stack may then be longer.
+    #[must_use]
+    pub const fn is_full(&self) -> bool {
+        self.full
     }
 }
 
@@ -190,7 +215,7 @@ impl Iterator for Frames<'_> {
 
     fn next(&mut self) -> Option<Frame> {
         let slot = self.slots.next()?;
-        let value = u64::from_ne_bytes(slot[slot.len() - 8..].try_into().expect("frame word"));
+        let value = word(slot);
         Some(if slot.len() == 8 || status(slot) == 2 {
             Frame::Ip(value)
         } else {
@@ -244,6 +269,37 @@ mod tests {
                 Error::Width
             );
         }
+    }
+
+    #[test]
+    fn the_marker_before_a_precise_stack_is_not_a_frame() {
+        let user = 512u64.wrapping_neg(); // PERF_CONTEXT_USER
+        let mut data = [0; 24];
+        data[..8].copy_from_slice(&user.to_ne_bytes());
+        data[8..16].copy_from_slice(&43u64.to_ne_bytes());
+        let mut frames = Frames::parse(Format::Addresses, &data).unwrap();
+        assert!(!frames.is_full());
+        assert_eq!(frames.len(), 1);
+        assert_eq!(frames.next(), Some(Frame::Ip(43)));
+        let full = Frames::parse(Format::Addresses, &data[..16]).unwrap();
+        assert_eq!((full.len(), full.is_full()), (1, true));
+
+        let mut data = [0; 64];
+        data[..4].copy_from_slice(&2i32.to_ne_bytes());
+        data[24..32].copy_from_slice(&user.to_ne_bytes());
+        data[32..36].copy_from_slice(&1i32.to_ne_bytes());
+        data[56..64].copy_from_slice(&user.to_ne_bytes());
+        let mut frames = Frames::parse(Format::BuildIds, &data).unwrap();
+        let id = [0; 20];
+        let offset = user;
+        assert_eq!(frames.next(), Some(Frame::BuildId { id, offset }));
+        assert_eq!(frames.next(), None);
+
+        // The highest address that is no marker, and only markers.
+        let data = 4096u64.wrapping_neg().to_ne_bytes();
+        assert_eq!(Frames::parse(Format::Addresses, &data).unwrap().len(), 1);
+        let data = user.to_ne_bytes();
+        assert_eq!(Frames::parse(Format::Addresses, &data).unwrap().len(), 0);
     }
 
     #[test]

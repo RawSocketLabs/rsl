@@ -139,6 +139,36 @@ faults and the clock of the kernel:
 uv run --no-project python observability/ebpf/guest.py --watches
 ```
 
+## Ask for precise samples
+
+A processor often stops some instructions after the one that crossed the
+threshold, so a profile blames a neighbor. Many x86-64 processors can do better
+if asked:
+
+```rust,no_run
+use rsl_ebpf::program::{Counter, Sampling, Skid};
+# fn main() -> Result<(), Box<dyn std::error::Error>> {
+let cycles = Sampling::period(Counter::Cycles, 1_000_000)?.precise(Skid::TryZero);
+# Ok(())
+# }
+```
+
+In the handler, `ctx.ip()` is then the address of the instruction that caused the
+sample. It needs `Image::bind_for`. Stacks do not become precise, as Linux still
+takes them where the processor stopped.
+
+Linux refuses to attach if an x86-64 processor cannot do it, and few virtual
+machines can. For software clocks and on other processors, it ignores the wish.
+
+If the program skips frames of a stack, skip one more. Linux puts a marker
+before the first function here, and `Frames` omits it when it is still there.
+
+Many AMD processors cannot choose between the kernel and applications here, and
+Linux answers `EINVAL` in every mode. Add `.settings(0, 1)` to let Linux drop the
+other samples instead. Each kind of counter defines these two words for itself.
+The files in `/sys/bus/event_source/devices/<PMU>/format` list the choices, this
+one as `swfilt` of `ibs_op`.
+
 ## Look at the branches before a sample
 
 Many processors keep the last 8 to 64 branches that they took. These records
@@ -233,7 +263,7 @@ let mut scratch = vec![0; stacks.value_size()];
 match Id::from_helper(result) {
     Ok(id) => {
         let frames = stacks.read(id, &mut scratch)?;
-        let possibly_truncated = frames.len() == stacks.depth();
+        let possibly_truncated = frames.is_full();
         for frame in frames {
             match frame {
                 Frame::Ip(address) => println!("ip={address:#x}"),

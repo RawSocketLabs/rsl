@@ -186,7 +186,7 @@ the kind. Run the test in the last column after the
 | `uprobe`, `uretprobe` | `UProbe(&site)` | Executable file and function offset | `--userspace` |
 | `uprobe.multi`, `uretprobe.multi`, `uprobe.session` | `UProbes(&sites)` | Several offsets in one file | `--functions` |
 | `usdt` | `Usdt(&site)` or `event.install` | Static instruction, site cookie and optional semaphore | `--userspace` |
-| `perf_event` | `PerfEvent(sampling)` | Counter, period or frequency, thread or CPU, branches. Or an address to watch | `--profile`, `--pmu`, `--branches`, `--watches` |
+| `perf_event` | `PerfEvent(sampling)` | Counter, period or frequency, thread or CPU, precision, branches. Or an address to watch | `--profile`, `--pmu`, `--branches`, `--watches` |
 | `xdp` | `Xdp(index, mode)` | Interface index and generic, driver, bound or hardware mode | `--packets`, `--xdp-driver`, `--network`, `--offload`, `--drivers` |
 | `tcx/ingress`, `tcx/egress` | `Tcx(index)` | Interface index | `--packets`, `--network` |
 | `netkit/primary`, `netkit/peer` | `Netkit(index)` | Primary device of the pair | `--network` |

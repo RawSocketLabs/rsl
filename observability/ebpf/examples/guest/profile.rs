@@ -10,7 +10,7 @@ use rsl_ebpf::btf::Btf;
 use rsl_ebpf::image::Image;
 use rsl_ebpf::loader::{PerCpuCounters, RingMap, StackTraces, counter, take};
 use rsl_ebpf::probe::Symbols;
-use rsl_ebpf::program::{Counter, Hook, ProbeFile, Sampling};
+use rsl_ebpf::program::{Counter, Hook, ProbeFile, Sampling, Skid};
 use rsl_ebpf::stack::{Format, Frame, Id};
 
 use super::{Result, contracts};
@@ -195,14 +195,38 @@ fn profile(
 
     let mut plain = Distribution::default();
     let mut identified = Distribution::default();
+    let mut hot = 0;
+    let mut buffer = vec![0; addresses.value_size()];
     while let Some(record) = reader.read()? {
-        let payload: &[u8; 24] = record.data().try_into()?;
-        let period = u64::from_ne_bytes(payload[16..].try_into()?);
+        let payload: &[u8; 32] = record.data().try_into()?;
+        let period = u64::from_ne_bytes(payload[16..24].try_into()?);
+        let address = u64::from_ne_bytes(payload[24..].try_into()?);
+        let ip = Frame::Ip(address);
+
+        // A hardware counter can stop the thread just after it entered the
+        // kernel. The stack of the application then starts elsewhere.
+        let in_kernel = address >> 63 != 0;
+        if symbols
+            .resolve(ip)
+            .is_some_and(|symbol| symbol.name == "rsl_profile_hot")
+        {
+            hot += 1;
+        }
+        if let Ok(id) = Id::from_helper(i64::from_ne_bytes(payload[..8].try_into()?)) {
+            let first = addresses.read(id, &mut buffer)?.next();
+            if !in_kernel && first != Some(ip) {
+                return Err(format!("stopped at {ip:x?}, but the stack has {first:x?}").into());
+            }
+        }
         plain.add(&payload[..8], period)?;
         identified.add(&payload[8..16], period)?;
         record.consume();
     }
     reader.publish();
+    writeln!(io::stdout().lock(), "instructions hot={hot}")?;
+    if hot == 0 {
+        return Err("no sample stopped in the hot function".into());
+    }
     let negative = skip != 0 || cfg!(target_arch = "mips64");
     plain.report(&addresses, symbols, sent, negative)?;
     identified.report(&builds, symbols, sent, negative)
@@ -231,7 +255,15 @@ pub(super) fn run() -> Result<()> {
     cases(
         "/profile.o",
         &[(periodic, 0), (adaptive, 0), (periodic, u8::MAX)],
-    )
+    )?;
+
+    // A clock is no more precise for this, but a program that reads stacks
+    // attaches only if the event records call chains. For MIPS programs, that
+    // chain is empty.
+    if cfg!(target_arch = "mips64") {
+        return Ok(());
+    }
+    cases("/profile.o", &[(periodic.precise(Skid::TryZero), 0)])
 }
 
 /// Require a real PMU event on the guest. Never substitute a clock.

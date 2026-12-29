@@ -489,6 +489,44 @@ impl Context<'_, PerfEvent> {
         unsafe { after_registers!(self.as_ptr(), 0) }
     }
 
+    /// Address of the instruction that the sample stopped at. In a precise
+    /// sample, this is the instruction that caused it. In others, a hardware
+    /// counter of user execution can stop a little later, in the kernel.
+    ///
+    /// Like [`sample_period`](Self::sample_period), this needs
+    /// `Image::bind_for` and is `None` on machines that it does not know. It
+    /// works on Octeon processors.
+    #[inline(always)]
+    #[must_use]
+    pub fn ip(&self) -> Option<u64> {
+        // SAFETY: Each place is the program counter among the registers of
+        // that machine.
+        unsafe {
+            let context = self.as_ptr();
+            if on_x86_64!() {
+                Some(word::<16>(context))
+            } else if on_aarch64!() {
+                Some(word::<32>(context))
+            } else if on_s390x!() {
+                Some(word::<2>(context))
+            } else if on_riscv64!() {
+                Some(word::<0>(context))
+            } else if on_powerpc64!() {
+                Some(word::<32>(context))
+            } else if on_loongarch64!() {
+                Some(word::<33>(context))
+            } else if on_mips64!() {
+                Some(word::<37>(context))
+            } else if on_arm!() {
+                Some(half::<15>(context))
+            } else if on_powerpc!() {
+                Some(half::<32>(context))
+            } else {
+                None
+            }
+        }
+    }
+
     /// Address that the sample is about. For a watchpoint this is the first one
     /// that it watches, whichever byte was used. For a page fault it is the one
     /// that was missing in memory. Zero for the other named counters.

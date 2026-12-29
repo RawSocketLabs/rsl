@@ -32,7 +32,7 @@ mod route;
 pub use route::{Route, RouteLink};
 mod sampling;
 mod structure;
-pub use sampling::{Access, Branches, Counter, SampleMode, SampleScope, Sampling};
+pub use sampling::{Access, Branches, Counter, SampleMode, SampleScope, Sampling, Skid};
 pub use structure::{Registration, StructOps};
 mod traffic;
 pub use traffic::{Traffic, TrafficLink};
