@@ -6,11 +6,15 @@ mod elf;
 
 use std::env;
 use std::error::Error;
+use std::fs::File;
 use std::hint::black_box;
 use std::io::{self, Write};
+use std::os::fd::{AsRawFd, FromRawFd};
+use std::ptr;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
-use rsl_ebpf::btf::{Btf, PointerSize};
+use rsl_ebpf::btf::{Btf, Kind, PointerSize};
 use rsl_ebpf::globals::Globals;
 use rsl_ebpf::image::Image;
 use rsl_ebpf::probe::Executable;
@@ -178,7 +182,72 @@ fn kernel(bytes: &[u8]) -> Result<()> {
             btf.typedef_id(black_box("btf_trace_sys_enter")).unwrap()
         })?;
     }
+    kernel_queries(&btf, getpid)
+}
+
+fn kernel_queries(btf: &Btf<'_>, getpid: Option<&str>) -> Result<()> {
+    let many: Vec<&str> = btf
+        .definitions()
+        .filter(|d| d.kind() == Kind::Function)
+        .filter_map(|d| btf.identifier_at(d.name_offset()).ok())
+        .filter_map(|name| core::str::from_utf8(name).ok())
+        .filter(|name| btf.function_id(name).is_ok())
+        .take(1000)
+        .collect();
+    if many.len() == 1000 {
+        measure("btf.function_ids_1000", 1, || {
+            btf.function_ids(black_box(&many)).unwrap()
+        })?;
+    }
+    if let Some(name) = getpid {
+        let kfunc_elf = kfunc_fixture(name);
+        let kfunc_image = Image::parse(&kfunc_elf)?;
+        let empty = Globals::default();
+        let _ = kfunc_image.bind_for(&empty, btf)?;
+        measure("elf.bind_kfunc", 1, || {
+            kfunc_image
+                .bind_for(black_box(&empty), black_box(btf))
+                .unwrap()
+        })?;
+    }
     Ok(())
+}
+
+/// Minimal relocatable BPF ELF with a single external kernel function call.
+fn kfunc_fixture(name: &str) -> Vec<u8> {
+    use object::write::{Object, Relocation, Symbol, SymbolSection};
+    use object::{
+        Architecture, BinaryFormat, Endianness, RelocationFlags, SectionKind, SymbolFlags,
+        SymbolKind, SymbolScope,
+    };
+    let mut file = Object::new(BinaryFormat::Elf, Architecture::Bpf, Endianness::default());
+    let _ = elf::section(&mut file, "license", SectionKind::ReadOnlyData, b"GPL\0");
+    let call = elf::instruction(0x85, 1, -1);
+    let exit = elf::instruction(0x95, 0, 0);
+    let body = [call, exit].concat();
+    let trace = elf::section(&mut file, "tp/test/event", SectionKind::Text, &body);
+    elf::symbol(&mut file, trace, "entry", SymbolKind::Text, 0, 16);
+    let kfunc = file.add_symbol(Symbol {
+        name: name.as_bytes().to_vec(),
+        value: 0,
+        size: 0,
+        kind: SymbolKind::Unknown,
+        scope: SymbolScope::Linkage,
+        weak: false,
+        section: SymbolSection::Undefined,
+        flags: SymbolFlags::None,
+    });
+    file.add_relocation(
+        trace,
+        Relocation {
+            offset: 0,
+            symbol: kfunc,
+            addend: 0,
+            flags: RelocationFlags::Elf { r_type: 10 },
+        },
+    )
+    .unwrap();
+    file.write().unwrap()
 }
 
 fn drain(reader: &ring::Reader) -> usize {
@@ -219,6 +288,48 @@ fn records() -> Result<()> {
         n
     })?;
     assert_eq!(rx.published(), rx.producer());
+
+    // Benchmark user-ring Writer::reserve + commit on a private memfd.
+    let page = usize::try_from(unsafe { libc::sysconf(libc::_SC_PAGESIZE) })?;
+    let capacity = 65536usize;
+    let total = 2 * (page + capacity);
+    let fd = unsafe { libc::memfd_create(c"rsl-bench-writer".as_ptr(), libc::MFD_CLOEXEC) };
+    if fd < 0 {
+        return Err(io::Error::last_os_error().into());
+    }
+    let file = unsafe { File::from_raw_fd(fd) };
+    file.set_len(total as u64)?;
+    // SAFETY: Map one read-write page for the synthetic consumer cursor.
+    let consumer_ptr = unsafe {
+        libc::mmap(
+            ptr::null_mut(),
+            page,
+            libc::PROT_READ | libc::PROT_WRITE,
+            libc::MAP_SHARED,
+            file.as_raw_fd(),
+            0,
+        )
+    };
+    if consumer_ptr == libc::MAP_FAILED {
+        return Err(io::Error::last_os_error().into());
+    }
+    let mut writer = unsafe { ring::Writer::map(&file, 65536) }?;
+    let mut consumed = 0usize;
+    let res = measure("ring.writer_16B", RECORDS, || {
+        for _ in 0..RECORDS {
+            let mut room = writer.reserve(16).unwrap().unwrap();
+            room.copy_from_slice(black_box(&[1; 16]));
+            room.commit();
+        }
+        consumed = consumed.wrapping_add(RECORDS as usize * 24);
+        // SAFETY: First word of the consumer page is the consumer cursor.
+        let cursor = unsafe { &*(consumer_ptr.cast::<AtomicUsize>()) };
+        cursor.store(consumed, Ordering::Release);
+        RECORDS
+    });
+    // SAFETY: `consumer_ptr` came from the matching `mmap` above.
+    unsafe { libc::munmap(consumer_ptr, page) };
+    res?;
     Ok(())
 }
 

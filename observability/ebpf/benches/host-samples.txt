@@ -1,17 +1,22 @@
 operation                       ops/batch      p10 ns/op   median ns/op      p90 ns/op
-# ELF bytes=51192 entries=2 maps=3 bindings=1
-elf.parse                           16384        548.927        551.643        556.332
-elf.inventory                        4096       2290.812       2301.164       2308.783
-elf.validate                       262144         32.783         32.937         33.073
-elf.bind                             2048       4819.203       4825.667       4851.419
-elf.parse_and_bind                   1024       5529.694       5563.485       5585.324
-ring.header                       4194304          1.265          1.274          1.283
-ring.replay_16B                   4194304          2.383          2.393          3.803
-ring.push_and_drain_16B           1048576          6.578          6.639          9.405
+# ELF bytes=70008 entries=2 maps=3 bindings=1
+elf.parse                            8192        631.053        640.303        652.555
+elf.inventory                        2048       2667.104       2836.979       2841.688
+elf.validate                       262144         34.157         34.406         35.053
+elf.bind                             1024       7036.864       7462.229       7526.505
+elf.parse_and_bind                   1024       7842.302       7848.590       7920.837
+ring.header                       4194304          1.188          1.257          1.259
+ring.replay_16B                   4194304          2.218          2.261          2.355
+ring.push_and_drain_16B           1048576          6.357          6.389          6.698
+ring.writer_16B                   1048576          5.015          5.040          5.108
+stack.addresses_32                  32768        183.626        183.924        184.260
+stack.build_ids_32                  32768        265.530        274.031        277.637
 # kernel BTF bytes=7033453 types=161021 index_bytes=717824
-btf.parse                               4    2223986.250    2235325.750    2263240.000
-btf.struct_and_member               16384        357.291        358.674        362.953
-btf.cached_struct_member            32768        297.509        298.748        303.304
-btf.field_read                    8388608          1.050          1.051          1.054
-btf.function_id                        32     193918.843     194924.406     196008.531
-btf.typedef_id                         64     150000.359     150418.171     151222.968
+btf.parse                               4    2045619.000    2140599.000    2150163.500
+btf.struct_and_member               16384        426.246        439.998        444.686
+btf.cached_struct_member            16384        350.027        350.903        352.544
+btf.field_read                    8388608          0.998          1.049          1.050
+btf.function_id                        32     191572.343     202578.843     203342.500
+btf.typedef_id                         64     142791.265     149631.375     150092.859
+btf.function_ids_1000                   8    1013923.625    1015165.500    1017341.250
+elf.bind_kfunc                          2    3120560.500    3127776.500    3134491.000

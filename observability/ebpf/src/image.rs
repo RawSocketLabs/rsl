@@ -91,6 +91,7 @@ pub struct Image<'data> {
 
 /// Contract or ELF decoding failure. No diagnostics contain patched values.
 #[derive(Debug, thiserror::Error)]
+#[non_exhaustive]
 pub enum Error {
     /// An ill-formed ELF header, section or symbol table.
     #[error("reading ELF metadata")]
@@ -556,18 +557,24 @@ impl<'data> Image<'data> {
                 Value::U64(v) => dest.copy_from_slice(&v.to_ne_bytes()),
             }
         }
-        let asked = parts.initial.get(question::SECTION);
-        let asked = asked.map_or_else(Vec::new, |section| section.to_vec());
-        let questions = kernel::questions(&asked)?;
-        let undefined = link::undefined(&self.elf)?;
-        let names = undefined.iter().copied();
-        let names = names.chain(questions.iter().map(Question::name));
-        let kernel = Kernel::new(target, modules, names)?;
-        let lacking = match parts.initial.get_mut(question::SECTION) {
-            Some(section) => kernel.answer(&questions, section.to_mut())?,
-            None => Lacking::default(),
+        let asked = parts
+            .initial
+            .get(question::SECTION)
+            .map_or_else(Vec::new, |section| section.to_vec());
+        let externals = if target.is_none() && modules.is_empty() && asked.is_empty() {
+            Externals::new(Kernel::default(), Lacking::default(), &[], types.as_ref())?
+        } else {
+            let questions = kernel::questions(&asked)?;
+            let undefined = link::undefined(&self.elf)?;
+            let names = undefined.iter().copied();
+            let names = names.chain(questions.iter().map(Question::name));
+            let kernel = Kernel::new(target, modules, names)?;
+            let lacking = match parts.initial.get_mut(question::SECTION) {
+                Some(section) => kernel.answer(&questions, section.to_mut())?,
+                None => Lacking::default(),
+            };
+            Externals::new(kernel, lacking, &undefined, types.as_ref())?
         };
-        let externals = Externals::new(kernel, lacking, &undefined, types.as_ref())?;
         let mut metadata = metadata::prepare(&self.elf, types.as_ref(), &parts, target)?;
         metadata.describe(&mut parts)?;
         let programs = link::link(

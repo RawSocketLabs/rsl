@@ -84,6 +84,10 @@ fn is_type(kind: Kind) -> bool {
     )
 }
 
+fn is_named_item(kind: Kind) -> bool {
+    is_type(kind) || matches!(kind, Kind::Function | Kind::Variable)
+}
+
 impl<'a> Kernel<'a> {
     /// Find all definitions with the wanted names, in one pass over a kernel
     /// and then its modules. A module alone brings the kernel it extends.
@@ -101,16 +105,30 @@ impl<'a> Kernel<'a> {
         if !wanted.is_empty() {
             wanted.extend(LONG.map(|name| Cow::Borrowed(name.as_bytes())));
         }
+        let mut first_mask = [0u64; 4];
+        for name in &wanted {
+            if let Some(&first) = name.first() {
+                first_mask[usize::from(first >> 6)] |= 1u64 << (first & 63);
+            }
+        }
         let base = target.and_then(Btf::base);
         let mut scopes = Vec::with_capacity(modules.len() + 2);
         for types in base.into_iter().chain(target).chain(modules) {
             let mut named: HashMap<_, Vec<_>> = HashMap::new();
             if !wanted.is_empty() {
                 for definition in types.definitions() {
+                    let offset = definition.name_offset();
+                    if offset == 0 || !is_named_item(definition.kind()) {
+                        continue;
+                    }
                     // Names too long to ask for are nobody's.
-                    let Ok(name) = types.identifier_at(definition.name_offset()) else {
+                    let Ok(name) = types.identifier_at(offset) else {
                         continue;
                     };
+                    let first = name[0];
+                    if (first_mask[usize::from(first >> 6)] & (1u64 << (first & 63))) == 0 {
+                        continue;
+                    }
                     if wanted.contains(name) {
                         named.entry(name).or_default().push(definition);
                     }

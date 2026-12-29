@@ -140,6 +140,13 @@ macro_rules! sections {
                     },)*
                 }
             }
+
+            fn lookup(name: &str) -> Option<Self> {
+                match name {
+                    $($($spelling => Some(Self::$name),)+)*
+                    _ => None,
+                }
+            }
         }
     };
     (@attach) => { None };
@@ -425,26 +432,29 @@ impl Entry {
             Some((head, rest)) => (head, Some(rest)),
             None => (name, None),
         };
-        let (head, sleepable) = match head.strip_suffix(".s") {
-            Some(head) => (head, true),
+        let (base, sleepable) = match head.strip_suffix(".s") {
+            Some(base) => (base, true),
             None => (head, false),
         };
-        let (head, fragments) = match head.strip_suffix(".frags") {
-            Some(head) => (head, true),
-            None => (head, false),
+        let (base, fragments) = match base.strip_suffix(".frags") {
+            Some(base) => (base, true),
+            None => (base, false),
         };
-        let matches = |section: &ProgramSection| {
-            section
-                .row()
-                .names
-                .iter()
-                .any(|name| match name.split_once('/') {
-                    // The part after the slash belongs to the name.
-                    Some((first, second)) => first == head && rest == Some(second),
-                    None => *name == head && (rest.is_none() || section.targeted()),
-                })
+        let section = if !sleepable && !fragments {
+            if let Some(exact) = ProgramSection::lookup(name) {
+                exact
+            } else if rest.is_some() {
+                ProgramSection::lookup(base).filter(|s| s.targeted())?
+            } else {
+                return None;
+            }
+        } else if fragments && !sleepable && base == "xdp" && rest == Some("devmap") {
+            ProgramSection::XdpDevMap
+        } else if fragments && !sleepable && base == "xdp" && rest == Some("cpumap") {
+            ProgramSection::XdpCpuMap
+        } else {
+            ProgramSection::lookup(base).filter(|s| rest.is_none() || s.targeted())?
         };
-        let section = *ProgramSection::ALL.iter().find(|s| matches(s))?;
         if (sleepable && !section.sleepable())
             || (fragments && section.program_type() != ProgramType::Xdp)
         {
@@ -488,6 +498,79 @@ mod tests {
                 assert!(seen.insert(*name), "{name} appears twice");
                 assert_eq!(Entry::parse(name), Some(section.into()), "{name}");
             }
+        }
+        // Independent mapping assertions so swapped table rows fail on the host.
+    }
+
+    #[test]
+    fn pinned_section_mappings_match_kernel_uapi() {
+        use AttachType as A;
+        use ProgramSection as S;
+        use ProgramType as P;
+        for &(spelling, section, program, attach) in &[
+            ("fentry/foo", S::FEntry, P::Tracing, Some(A::FEntry)),
+            ("fexit/foo", S::FExit, P::Tracing, Some(A::FExit)),
+            ("kprobe/foo", S::KProbe, P::KProbe, None),
+            ("kretprobe/foo", S::KRetProbe, P::KProbe, None),
+            ("xdp", S::Xdp, P::Xdp, Some(A::Xdp)),
+            ("xdp/devmap", S::XdpDevMap, P::Xdp, Some(A::XdpDevMap)),
+            ("xdp/cpumap", S::XdpCpuMap, P::Xdp, Some(A::XdpCpuMap)),
+            (
+                "tcx/ingress",
+                S::TcxIngress,
+                P::SchedCls,
+                Some(A::TcxIngress),
+            ),
+            ("tcx/egress", S::TcxEgress, P::SchedCls, Some(A::TcxEgress)),
+            (
+                "cgroup_skb/ingress",
+                S::CgroupIngress,
+                P::CgroupSkb,
+                Some(A::CgroupInetIngress),
+            ),
+            (
+                "cgroup_skb/egress",
+                S::CgroupEgress,
+                P::CgroupSkb,
+                Some(A::CgroupInetEgress),
+            ),
+            (
+                "cgroup/connect4",
+                S::Connect4,
+                P::CgroupSockAddr,
+                Some(A::CgroupInet4Connect),
+            ),
+            (
+                "cgroup/connect6",
+                S::Connect6,
+                P::CgroupSockAddr,
+                Some(A::CgroupInet6Connect),
+            ),
+            (
+                "cgroup/bind4",
+                S::Bind4,
+                P::CgroupSockAddr,
+                Some(A::CgroupInet4Bind),
+            ),
+            (
+                "cgroup/bind6",
+                S::Bind6,
+                P::CgroupSockAddr,
+                Some(A::CgroupInet6Bind),
+            ),
+            ("lsm/file_open", S::Lsm, P::Lsm, Some(A::LsmMac)),
+            (
+                "struct_ops/foo",
+                S::StructOps,
+                P::StructOps,
+                Some(A::StructOps),
+            ),
+            ("syscall", S::Syscall, P::Syscall, None),
+        ] {
+            let entry = Entry::parse(spelling).expect(spelling);
+            assert_eq!(entry.section, section, "{spelling}");
+            assert_eq!(section.program_type(), program, "{spelling}");
+            assert_eq!(section.attach_type(), attach, "{spelling}");
         }
     }
 
