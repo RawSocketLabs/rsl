@@ -247,3 +247,30 @@ fn function_parameters_keep_unnamed_arguments_and_the_variadic_marker() {
         );
     }
 }
+
+#[test]
+fn function_ids_matches_single_lookups_and_preserves_errors() {
+    #[rustfmt::skip]
+    let raw = section(&[
+        F, FUNC, 5,
+        G, FUNC, 5,
+        S, FUNC | 2, 5, // extern, excluded
+        INT, FUNC, 6,   // non-prototype target
+        0, PROTO, 0,
+        INT, 1 << 24, 4, 32,
+    ]);
+    let btf = Btf::parse(&raw).unwrap();
+    assert_eq!(btf.function_ids(&[]).unwrap(), Vec::<u32>::new());
+    assert_eq!(btf.function_ids(&["f"]).unwrap(), vec![1]);
+    assert_eq!(btf.function_ids(&["g", "f", "g"]).unwrap(), vec![2, 1, 2]);
+    assert_eq!(btf.function_ids(&["f", "S"]), Err(Error::Missing));
+    assert_eq!(
+        btf.function_ids(&["f", "int"]),
+        Err(Error::InvalidRecord(4))
+    );
+    assert_eq!(btf.function_ids(&["f", ""]), Err(Error::Missing));
+
+    let dup = section(&[F, FUNC, 3, F, FUNC, 3, 0, PROTO, 0]);
+    let dup = Btf::parse(&dup).unwrap();
+    assert_eq!(dup.function_ids(&["f", "f"]), Err(Error::Ambiguous));
+}

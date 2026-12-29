@@ -157,29 +157,51 @@ impl Btf<'_> {
         (self.offsets.capacity() + self.names.capacity()) * size_of::<u32>()
     }
 
+    #[inline]
     fn record(&self, id: u32) -> Record<'_> {
         match self.base {
-            Some(base) if id <= base.last() => base.record(id),
-            _ => self.at(self.position(id)),
+            None => self.at(self.offsets[id as usize - 1]),
+            Some(base) => self.split_record(base, id),
+        }
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn split_record<'a>(&'a self, base: &'a Btf<'a>, id: u32) -> Record<'a> {
+        if id <= base.last() {
+            base.record(id)
+        } else {
+            self.at(self.offsets[(id - base.last()) as usize - 1])
         }
     }
 
     /// Byte offset in the type table that holds this record.
+    #[inline]
     fn position(&self, id: u32) -> u32 {
         match self.base {
+            None => self.offsets[id as usize - 1],
             Some(base) if id <= base.last() => base.position(id),
             Some(base) => self.offsets[(id - base.last()) as usize - 1],
-            None => self.offsets[id as usize - 1],
         }
     }
 
     /// Strings from this offset to the end of their table.
+    #[inline]
     fn suffix(&self, offset: u32) -> Option<&[u8]> {
         let offset = offset as usize;
         match self.base {
-            Some(base) if offset < base.strings.len() => base.strings.get(offset..),
-            Some(base) => self.strings.get(offset - base.strings.len()..),
             None => self.strings.get(offset..),
+            Some(base) => self.split_suffix(base, offset),
+        }
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn split_suffix<'a>(&'a self, base: &'a Btf<'a>, offset: usize) -> Option<&'a [u8]> {
+        if offset < base.strings.len() {
+            base.strings.get(offset..)
+        } else {
+            self.strings.get(offset - base.strings.len()..)
         }
     }
 
@@ -232,6 +254,7 @@ impl Btf<'_> {
         &suffix[..len]
     }
 
+    #[inline]
     fn matches(&self, offset: u32, name: &str) -> bool {
         self.suffix(offset).is_some_and(|suffix| {
             suffix.get(name.len()) == Some(&0) && suffix.starts_with(name.as_bytes())

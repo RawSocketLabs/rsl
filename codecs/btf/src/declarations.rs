@@ -1,5 +1,8 @@
 //! Named declarations from BTF v1. ELF symbol addresses belong to the caller.
 
+use alloc::vec;
+use alloc::vec::Vec;
+
 use crate::{Btf, Definition, Error, Type, check_query, unique};
 
 /// A DATASEC record with its original location in the type table. The
@@ -96,7 +99,8 @@ impl Btf<'_> {
         check_query(name)?;
         unique(
             self.definitions()
-                .filter(|d| d.record.kind() == kind && self.matches(d.record.name_offset(), name)),
+                .filter(|d| d.record.kind() == kind)
+                .filter(|d| self.matches(d.record.name_offset(), name)),
         )
     }
 
@@ -110,15 +114,89 @@ impl Btf<'_> {
     /// parameter or calling convention.
     pub fn function_id(&self, name: &str) -> Result<u32, Error> {
         check_query(name)?;
-        let d = unique(self.definitions().filter(|d| {
-            d.record.kind() == 12
-                && d.record.count() != 2
-                && self.matches(d.record.name_offset(), name)
-        }))?;
+        let d = unique(
+            self.definitions()
+                .filter(|d| d.record.kind() == 12 && d.record.count() != 2)
+                .filter(|d| self.matches(d.record.name_offset(), name)),
+        )?;
         if self.record(d.record.size_or_type()).kind() != 13 {
             return Err(Error::InvalidRecord(d.id));
         }
         Ok(d.id)
+    }
+
+    /// Local IDs of many function definitions in one pass over the type table,
+    /// in the caller's order. Semantics match calling [`Self::function_id`]
+    /// for each name.
+    ///
+    /// # Errors
+    ///
+    /// Rejects missing, ambiguous or overlong names and a reference to a
+    /// non-prototype. External declarations are excluded.
+    pub fn function_ids(&self, names: &[&str]) -> Result<Vec<u32>, Error> {
+        if names.is_empty() {
+            return Ok(Vec::new());
+        }
+        if names.len() == 1 {
+            return Ok(vec![self.function_id(names[0])?]);
+        }
+        let mut queries = Vec::with_capacity(names.len());
+        let mut first_mask = [0u64; 4];
+        let mut max_len = 0usize;
+        for (index, &name) in names.iter().enumerate() {
+            check_query(name)?;
+            let bytes = name.as_bytes();
+            let first = bytes[0];
+            first_mask[usize::from(first >> 6)] |= 1u64 << (first & 63);
+            max_len = max_len.max(bytes.len());
+            queries.push((bytes, index));
+        }
+        queries.sort_unstable_by_key(|&(bytes, _)| bytes);
+        let mut unique_names: Vec<&[u8]> = Vec::with_capacity(queries.len());
+        for &(bytes, _) in &queries {
+            if unique_names.last() != Some(&bytes) {
+                unique_names.push(bytes);
+            }
+        }
+        let mut found = vec![None; unique_names.len()];
+        for d in self
+            .definitions()
+            .filter(|d| d.record.kind() == 12 && d.record.count() != 2)
+        {
+            let Some(suffix) = self.suffix(d.record.name_offset()) else {
+                continue;
+            };
+            let Some(&first) = suffix.first() else {
+                continue;
+            };
+            if first == 0 || (first_mask[usize::from(first >> 6)] & (1u64 << (first & 63))) == 0 {
+                continue;
+            }
+            let Some(len) = suffix.iter().take(max_len + 1).position(|&b| b == 0) else {
+                continue;
+            };
+            let Ok(slot) = unique_names.binary_search(&&suffix[..len]) else {
+                continue;
+            };
+            if found[slot].replace(d.id).is_some() {
+                return Err(Error::Ambiguous);
+            }
+        }
+        let mut ids = vec![0u32; names.len()];
+        let mut slot = 0usize;
+        let mut prev: Option<&[u8]> = None;
+        for (bytes, index) in queries {
+            if prev.is_some_and(|p| p != bytes) {
+                slot += 1;
+            }
+            prev = Some(bytes);
+            let id = found[slot].ok_or(Error::Missing)?;
+            if self.record(self.record(id).size_or_type()).kind() != 13 {
+                return Err(Error::InvalidRecord(id));
+            }
+            ids[index] = id;
+        }
+        Ok(ids)
     }
 
     /// Local ID of the typedef declaration itself, e.g. a kernel tracepoint

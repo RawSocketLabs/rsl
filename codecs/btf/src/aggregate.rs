@@ -235,6 +235,8 @@ impl<'a> Aggregate<'a> {
         let mut depth = 0;
         let mut budget = MAX_STEPS;
         let mut found = None;
+        let name_bytes = name.as_bytes();
+        let strings = btf.base.is_none().then_some(btf.strings);
         loop {
             let Some((entry, rest)) = frame.remaining.split_first_chunk::<STRIDE>() else {
                 let Some(parent) = parents[depth].take() else {
@@ -247,9 +249,17 @@ impl<'a> Aggregate<'a> {
             frame.remaining = rest;
             spend(&mut budget)?;
             let offset = btf.order.word(entry);
-            let initial = btf.suffix(offset).expect("checked name offset")[0];
+            let suffix = match strings {
+                Some(table) => &table[offset as usize..],
+                None => btf.suffix(offset).expect("checked name offset"),
+            };
+            let initial = suffix[0];
             let anonymous = initial == 0;
-            if !anonymous && (initial != name.as_bytes()[0] || !btf.matches(offset, name)) {
+            if !anonymous
+                && (initial != name_bytes[0]
+                    || suffix.get(name_bytes.len()) != Some(&0)
+                    || !suffix.starts_with(name_bytes))
+            {
                 continue;
             }
             let member = frame.owner.decode(entry, frame.base, &mut budget)?;
