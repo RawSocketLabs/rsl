@@ -371,6 +371,10 @@ class BpfCompileRejections(unittest.TestCase):
                 cwd=app / "kernel", env=env, check=True,
             )
 
+            # Compile-check all BPF-side `text` snippets in guide/*.md using the
+            # same compiled `core` + `rsl-ebpf` target directory.
+            self._check_guide_bpf_snippets(app, env)
+
             # These checks use the real BPF compiler with the producer's
             # own lint settings. Every message has to name the mistake.
             original = kernel.read_text()
@@ -521,6 +525,149 @@ fn hold<R>(section: impl for<'a> FnOnce(Held<'a>) -> R) -> R { section(Held(core
                     )
                     self.assertNotEqual(result.returncode, 0)
                     self.assertIn(diagnostic, result.stderr)
+
+    def _check_guide_bpf_snippets(self, app, env):
+        """Extract and compile-check every BPF `text` code block in guide/*.md."""
+        guide = Path(__file__).resolve().with_name("guide")
+
+        def blocks(chapter):
+            text = (guide / chapter).read_text(encoding="utf-8")
+            return [m.group(1) for m in re.finditer(r"```text\n(.*?)```", text, re.S)]
+
+        def no_ellipsis(code):
+            return code.replace("-> i32 { … }", "-> i32 { 0 }").replace("{ … }", "{}")
+
+        # Every BPF snippet in guide/*.md, wrapped only with imports/stub context
+        # needed to make fragments valid Rust modules.
+        modules = [
+            ("bindings_full", blocks("bindings.md")[2].replace('rsl_ebpf::object!(license: "GPL");', "")),
+            ("bindings_params", """
+                use rsl_ebpf::{Plain, Text};
+                use rsl_ebpf::producer::{Ring, UserPtr, command, map, syscall_enter, syscall_exit};
+                #[derive(Clone, Copy, Plain)] #[repr(C)] struct Open { command: Text<16>, path: Text<128> }
+                #[map] static EVENTS: Ring<Open> = Ring::new(4096);
+            """ + no_ellipsis(blocks("bindings.md")[3])),
+            ("hooks_iter", """
+                use rsl_ebpf::producer::maps::Slot;
+                use rsl_ebpf::producer::{KernelPtr, iter};
+                use rsl_ebpf::producer::context::{Context, Iterator};
+            """ + blocks("hooks.md")[0]),
+            ("hooks_replace", """
+                use rsl_ebpf::Plain;
+                use rsl_ebpf::producer::{freplace, replaceable, xdp};
+                use rsl_ebpf::producer::context::{Context, Verdict, Xdp};
+            """ + blocks("hooks.md")[2] + "\n" + blocks("hooks.md")[3]),
+            ("kernel_btf", blocks("kernel.md")[0]),
+            ("kernel_extern", blocks("kernel.md")[1]),
+            ("kernel_struct_ops", """
+                #[struct_ops] fn window(_: Context<StructOps>, _: KernelPtr<u8>) -> u32 { 2 }
+                #[struct_ops] fn avoid(_: Context<StructOps>, _: KernelPtr<u8>, _: u32, _: u32) {}
+            """ + blocks("kernel.md")[2]),
+            ("kernel_tcp_ops", """
+                use rsl_ebpf::producer::struct_ops;
+                use rsl_ebpf::producer::context::{Context, StructOps};
+                #[struct_ops] fn hurry(_: Context<StructOps>, _: u64) -> u32 { 1 }
+            """ + blocks("kernel.md")[3]),
+            ("kernel_per_cpu", """
+                use rsl_ebpf::producer::{field, per_cpu};
+                fn check() {
+            """ + blocks("kernel.md")[4] + "\nlet _ = this; }"),
+            ("kernel_has", """
+                use rsl_ebpf::producer::{KernelPtr, field, kernel_has};
+                unsafe extern "C" { fn bpf_task_from_vpid(pid: i32) -> *mut u8; }
+                fn check(task: KernelPtr<u8>, pid: i32) {
+            """ + blocks("kernel.md")[5] + "\nlet _ = state; }"),
+            ("kernel_lsm", """
+                use rsl_ebpf::producer::{KernelPtr, lsm};
+            """ + no_ellipsis(blocks("kernel.md")[6])),
+            ("loaded_streams", """
+                use rsl_ebpf::producer::tcx_ingress;
+                use rsl_ebpf::producer::context::{Context, TcxIngress, Verdict};
+            """ + blocks("loaded.md")[0]),
+            ("maps_slot", """
+                use rsl_ebpf::maps::Update;
+                use rsl_ebpf::producer::{HashMap, map};
+            """ + blocks("maps.md")[0].replace("if let Some", "fn run(process: u32, bytes: u64) {\nif let Some") + "\n}"),
+            ("maps_timer", """
+                use rsl_ebpf::{Plain, Timer};
+                use rsl_ebpf::producer::{HashMap, map};
+            """ + blocks("maps.md")[1].replace("let session =", "fn run(id: u32) -> Option<()> {\nlet session =") + "\nSome(())\n}"),
+            ("maps_lock", """
+                use rsl_ebpf::{Plain, SpinLock};
+                use rsl_ebpf::producer::{Array, map};
+                #[map] static TOTALS: Array<Total> = Array::new(1);
+            """ + blocks("maps.md")[2].replace("let total =", "fn run(length: u64) -> Option<()> {\nlet total =") + "\nSome(())\n}"),
+            ("maps_list", """
+                use rsl_ebpf::{List, ListNode, Owned, Plain, SpinLock};
+                use rsl_ebpf::producer::{Array, map};
+                #[map] static BACKLOG: Array<Backlog> = Array::new(1);
+            """ + blocks("maps.md")[3].replace("let backlog =", "fn run() -> Option<()> {\nlet backlog =") + "\nlet _ = cost; Some(())\n}"),
+            ("maps_rcu", """
+                use rsl_ebpf::{Kept, Plain, Task};
+                use rsl_ebpf::producer::{Array, field, map, rcu};
+                #[derive(Clone, Copy, Plain)] #[repr(C)] struct Watched { task: Kept<Task> }
+                #[map] static WATCHED: Array<Watched> = Array::new(1);
+                fn run(pid: i32) -> Option<()> {
+                    let watched = WATCHED.slot(0)?.parts();
+            """ + blocks("maps.md")[4] + "\nlet _ = pid; Some(())\n}"),
+            ("maps_bytes", """
+                use rsl_ebpf::producer::{Counters, Ring, map, tc};
+                use rsl_ebpf::producer::context::{Classifier, Context, Verdict};
+            """ + blocks("maps.md")[5]),
+            ("maps_overwriting", """
+                use rsl_ebpf::Plain;
+                use rsl_ebpf::producer::{Ring, map};
+                #[derive(Clone, Copy, Plain)] #[repr(C)] struct Step { value: u64 }
+            """ + blocks("maps.md")[6]),
+            ("maps_user_ring", """
+                use core::ops::ControlFlow;
+                use rsl_ebpf::Plain;
+                use rsl_ebpf::maps::Update;
+                use rsl_ebpf::producer::{HashMap, UserRing, map, syscall};
+                #[derive(Clone, Copy, Plain)] #[repr(C)] struct Limit { bytes: u64, process: u32, _pad: u32 }
+                #[map] static WATCHED: HashMap<u32, u64> = HashMap::new(16);
+            """ + blocks("maps.md")[7]),
+            ("maps_arena", """
+                use rsl_ebpf::{ArenaPtr, Plain};
+                use rsl_ebpf::producer::{Arena, map};
+            """ + blocks("maps.md")[8]),
+            ("packets_tcx", """
+                use rsl_ebpf::producer::{Counters, map, tcx_ingress};
+                use rsl_ebpf::producer::context::{Context, TcxIngress, Verdict};
+                #[map] static PACKETS: Counters = Counters::new(4);
+            """ + blocks("packets.md")[1]),
+            ("profiling_branches", """
+                use rsl_ebpf::{Plain, branch::Branch};
+                use rsl_ebpf::producer::{Ring, map, perf_event};
+                use rsl_ebpf::producer::context::{Context, PerfEvent};
+                #[derive(Clone, Copy, Plain)] #[repr(C)] struct Sample { count: i64, branches: [Branch; 16] }
+                #[map] static SAMPLES: Ring<Sample> = Ring::new(4096);
+            """ + blocks("profiling.md")[0]),
+            ("profiling_stacks", blocks("profiling.md")[1]),
+            ("userspace_filter", blocks("userspace.md")[0]),
+        ]
+
+        kernel = app / "kernel/src/main.rs"
+        saved = kernel.read_text(encoding="utf-8")
+        try:
+            body = [
+                "#![no_std]",
+                "#![no_main]",
+                "#![allow(dead_code, unused_imports, unused_variables, clippy::all)]",
+                "extern crate kit as rsl_ebpf;",
+                'rsl_ebpf::object!(license: "GPL");',
+            ]
+            for name, code in modules:
+                body.append(f"mod {name} {{\n{code}\n}}")
+            kernel.write_text("\n".join(body), encoding="utf-8")
+            result = subprocess.run(
+                ["cargo", "+nightly-2026-06-17", "check", "--offline", "--locked",
+                 "--release", "-Zbuild-std=core", "--target", "bpfel-unknown-none"],
+                cwd=app / "kernel", env=env, stderr=subprocess.PIPE, text=True,
+            )
+            self.assertEqual(result.returncode, 0, f"guide BPF snippets failed to compile:\n{result.stderr}")
+        finally:
+            kernel.write_text(saved, encoding="utf-8")
 
 if __name__ == "__main__":
     unittest.main()
