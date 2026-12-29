@@ -262,7 +262,9 @@ impl<'a, S: Sample> Renderer<'a, S> {
             Layout::Gray => Matrix([[1.0, 0.0, 0.0]; 3]),
             Layout::Rgb => Matrix([[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]]),
             // Red and blue can't be fewer than green.
-            Layout::Yuv420 | Layout::Yuv422 if color.matrix == 0 => return Err(Error::Matrix(0)),
+            layout if color.matrix == 0 && layout.step(1) != (1, 1) => {
+                return Err(Error::Matrix(0));
+            }
             _ => Matrix::of_coefficients(color.matrix).ok_or(Error::Matrix(color.matrix))?,
         };
         let [first, second, third] = [0, 1, 2].map(of_plane);
@@ -396,19 +398,16 @@ impl Columns {
     /// For `old` samples from `left` on that become `new` ones.
     fn new(format: &Format, left: u32, old: u32, new: u32) -> Result<Self, Error> {
         let (step, step_down) = format.layout.step(1);
-        let siting = match format.siting {
-            Siting::Unspecified if step_down == 2 => Siting::Left,
-            Siting::Unspecified => Siting::TopLeft,
-            known => known,
-        };
-        let halves = match siting {
-            Siting::Top | Siting::Center | Siting::Bottom if step == 2 => 1,
-            _ => 0,
-        };
-        let halves_down = match siting {
-            Siting::Left | Siting::Center if step_down == 2 => 1,
-            Siting::BottomLeft | Siting::Bottom if step_down == 2 => 2,
-            _ => 0,
+        // From the first sample of brightness to the last one that shares its color, there are twice as many halves. If
+        // nothing is said, they are where most video has them.
+        let [middle, middle_down] = [step, step_down].map(|step| step as usize - 1);
+        let (halves, halves_down) = match format.siting {
+            Siting::Unspecified | Siting::Left => (0, middle_down),
+            Siting::Center => (middle, middle_down),
+            Siting::TopLeft => (0, 0),
+            Siting::Top => (middle, 0),
+            Siting::BottomLeft => (0, 2 * middle_down),
+            Siting::Bottom => (middle, 2 * middle_down),
         };
         let count = format.width.div_ceil(step) as usize;
         let mut colors = Vec::new();

@@ -42,6 +42,12 @@ pub enum Layout {
     /// Brightness, and two of color with half as many samples in a row.
     Yuv422,
 
+    /// Brightness, and two of color with half as many rows, as in some JPEG images that were turned.
+    Yuv440,
+
+    /// Brightness, and two of color with a quarter as many samples in a row, as in DV and some JPEG images.
+    Yuv411,
+
     /// Brightness and two of color, all of the same size. If [`Color::matrix`] is 0, they are green, blue and red.
     Yuv444,
 
@@ -49,31 +55,31 @@ pub enum Layout {
     Rgb,
 }
 
-/// Where the first sample of color is, if there are fewer of them than of brightness. It counts for the first row and
-/// the first two samples of it, and all others follow from it. Only [`Layout::Yuv420`] has them between rows, so for
-/// [`Layout::Yuv422`] it is [`Siting::TopLeft`] or [`Siting::Top`].
+/// Where a sample of color is among those of brightness that share it: two by two, or as many as [`Layout::step`] says.
+/// It only means something for a direction in which there are fewer of color. So [`Siting::Left`], [`Siting::TopLeft`]
+/// and [`Siting::BottomLeft`] are all the same for [`Layout::Yuv422`], which has them in every row.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub enum Siting {
     /// Nothing says it.
     #[default]
     Unspecified,
 
-    /// On the first sample of a row, between two rows. Usual in H.264 and most other video.
+    /// On the first of a row, and in the middle of the rows. Usual in H.264 and most other video.
     Left,
 
-    /// In the middle of four samples. Usual in JPEG.
+    /// In the middle both ways. Usual in JPEG.
     Center,
 
-    /// On the first sample of the first row. Usual in HDR video.
+    /// On the first of the first row. Usual in HDR video.
     TopLeft,
 
-    /// Between two samples of the first row.
+    /// In the middle of the first row.
     Top,
 
-    /// On the first sample of the second row.
+    /// On the first of the last row.
     BottomLeft,
 
-    /// Between two samples of the second row.
+    /// In the middle of the last row.
     Bottom,
 }
 
@@ -96,8 +102,9 @@ impl Format {
     #[must_use]
     pub const fn bits(&self, plane: usize) -> u8 {
         match self.layout {
-            Layout::Yuv420 | Layout::Yuv422 | Layout::Yuv444 if plane > 0 => self.chroma_bits,
-            _ => self.luma_bits,
+            Layout::Gray | Layout::Rgb => self.luma_bits,
+            _ if plane == 0 => self.luma_bits,
+            _ => self.chroma_bits,
         }
     }
 }
@@ -108,7 +115,7 @@ impl Layout {
     pub const fn planes(self) -> usize {
         match self {
             Self::Gray => 1,
-            Self::Yuv420 | Self::Yuv422 | Self::Yuv444 | Self::Rgb => 3,
+            _ => 3,
         }
     }
 
@@ -118,6 +125,8 @@ impl Layout {
         match self {
             Self::Yuv420 if plane > 0 => (2, 2),
             Self::Yuv422 if plane > 0 => (2, 1),
+            Self::Yuv440 if plane > 0 => (1, 2),
+            Self::Yuv411 if plane > 0 => (4, 1),
             _ => (1, 1),
         }
     }

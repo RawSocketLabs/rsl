@@ -12,10 +12,12 @@ use proptest::prelude::*;
 const MOST: u64 = 1 << 24;
 
 /// All layouts, and how many samples of brightness one of color stands for in each direction.
-const LAYOUTS: [(Layout, usize, (u32, u32)); 5] = [
+const LAYOUTS: [(Layout, usize, (u32, u32)); 7] = [
     (Layout::Gray, 1, (1, 1)),
     (Layout::Yuv420, 3, (2, 2)),
     (Layout::Yuv422, 3, (2, 1)),
+    (Layout::Yuv440, 3, (1, 2)),
+    (Layout::Yuv411, 3, (4, 1)),
     (Layout::Yuv444, 3, (1, 1)),
     (Layout::Rgb, 3, (1, 1)),
 ];

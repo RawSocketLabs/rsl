@@ -310,10 +310,13 @@ fn what_is_not_possible_is_refused() {
     assert_eq!(video(color(1, 0, 1), |_| {}), Err(Error::Transfer(0)));
     assert_eq!(video(color(1, 1, 3), |_| {}), Err(Error::Matrix(3)));
     assert_eq!(video(color(1, 1, 0), |_| {}), Err(Error::Matrix(0)));
-    assert_eq!(
-        try_with(Layout::Yuv422, color(1, 1, 0), |_| {}),
-        Err(Error::Matrix(0))
-    );
+    for layout in [Layout::Yuv422, Layout::Yuv440, Layout::Yuv411] {
+        assert_eq!(
+            try_with(layout, color(1, 1, 0), |_| {}),
+            Err(Error::Matrix(0))
+        );
+    }
+    assert_eq!(try_with(Layout::Yuv444, color(1, 1, 0), |_| {}), Ok(3));
     // That both would be the same doesn't make them known.
     assert_eq!(
         video(color(77, 1, 1), |to| to.primaries = 77),
@@ -418,7 +421,7 @@ proptest! {
     /// Every sample is what the equations say, summed up the slow way.
     #[test]
     fn samples_are_the_mean_light_of_their_area(
-        layout in prop::sample::select(&[Layout::Gray, Layout::Yuv420, Layout::Yuv422, Layout::Yuv444, Layout::Rgb][..]),
+        layout in prop::sample::select(&[Layout::Gray, Layout::Yuv420, Layout::Yuv422, Layout::Yuv440, Layout::Yuv411, Layout::Yuv444, Layout::Rgb][..]),
         siting in prop::sample::select(&[Siting::Unspecified, Siting::Left, Siting::Center, Siting::TopLeft, Siting::Top, Siting::BottomLeft, Siting::Bottom][..]),
         (width, height) in (1..14_u32, 1..14_u32),
         hidden in (0..3_u32, 0..3_u32, 0..3_u32, 0..3_u32),
@@ -431,13 +434,11 @@ proptest! {
         is_limited: bool,
         seed: u32,
     ) {
-        // In a row without rows of color between those of brightness, there is nothing to say about that.
-        prop_assume!(layout != Layout::Yuv422 || matches!(siting, Siting::TopLeft | Siting::Top));
         let mut format = Format::new(width, height, layout, bits);
         (format.siting, format.chroma_bits) = (siting, chroma_bits);
         let (left, right, top, bottom) = hidden;
         // No sample of color is cut through.
-        let hidden = Edges { left: left * 2, right, top: top * 2, bottom };
+        let hidden = Edges { left: left * 4, right, top: top * 2, bottom };
         let picture = hiding::<u16>(format, hidden, |plane, x, y| {
             let place = u32::try_from(x + 32 * (y + 32 * plane)).expect("small");
             let random = (place ^ seed).wrapping_mul(0x9E37_79B1).rotate_left(13).wrapping_mul(0x85EB_CA77);

@@ -101,6 +101,7 @@ impl Model<'_> {
 
     /// The value of a plane at a place of brightness, between the samples around it.
     fn sample(&self, plane: usize, x: usize, y: usize) -> f64 {
+        // In parts of the way from the first sample of brightness to the last one that shares its color.
         let offset = match self.format.siting {
             Siting::Unspecified | Siting::Left => (0.0, 0.5),
             Siting::Center => (0.5, 0.5),
@@ -111,8 +112,8 @@ impl Model<'_> {
         };
         let (step, step_down) = self.format.layout.step(plane);
         let rows = &self.planes[plane];
-        let across = if step == 2 { offset.0 } else { 0.0 };
-        let down = if step_down == 2 { offset.1 } else { 0.0 };
+        let across = offset.0 * f64::from(step - 1);
+        let down = offset.1 * f64::from(step_down - 1);
         let (left, right, far) = Self::around(x, across, step, rows[0].len());
         let along = |row: &[u16]| f64::from(row[left]) * (1.0 - far) + f64::from(row[right]) * far;
         let (above, below, far) = Self::around(y, down, step_down, rows.len());
