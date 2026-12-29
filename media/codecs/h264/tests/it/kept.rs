@@ -436,6 +436,48 @@ fn a_loss_makes_the_pictures_before_it_doubtful() {
 }
 
 #[test]
+fn the_last_picture_is_in_place_of_all_that_are_lost() {
+    // Only one is kept, so nothing is left of those before the loss.
+    let film = |references, has_gaps| Film {
+        references,
+        has_gaps,
+        ..WHOLE
+    };
+    let after = |film: Film, lost: &[Put], next: &[Put]| {
+        let before = [film.first(10), film.plain(At(1, 0), &[], 20)];
+        let pictures = [&before[..], lost, next].concat();
+        last_after(film, &pictures).map(|(values, is_damaged)| (values[0], is_damaged))
+    };
+    for film in [film(1, false), film(1, true), film(2, false), film(2, true)] {
+        let copy = |number| film.copy(At(number, 0), &[], 1);
+        // Some are lost, and then more.
+        assert_eq!(after(film, &[], &[copy(5)]), Ok((20, true)));
+        assert_eq!(after(film, &[copy(4)], &[copy(8)]), Ok((20, true)));
+        assert_eq!(after(film, &[broken(0x41)], &[copy(3)]), Ok((20, true)));
+        // What comes after the next one that depends on nothing is whole.
+        let next = [film.plain(At(5, 0), &[], 30), copy(6)];
+        assert_eq!(after(film, &[], &next), Ok((30, false)));
+
+        // One that is there but refused, as there is only room for two.
+        let after = |refused: &Put, next: &Put| {
+            let mut decoder = film.decoder(2048);
+            push(&mut decoder, &film.first(10)).unwrap();
+            push(&mut decoder, &film.plain(At(1, 0), &[], 20)).unwrap();
+            push(&mut decoder, refused).unwrap_err();
+            assert_eq!(ready(&mut decoder).len(), 2);
+            push(&mut decoder, next)?;
+            decoder.finish();
+            Ok(ready(&mut decoder).pop().unwrap())
+        };
+        let refused = film.plain(At(2, 0), &[], 30);
+        assert_eq!(after(&refused, &copy(3)), Ok((vec![20; 4], true)));
+        // Nothing from before a new start is in its place.
+        let found = after(&film.first(30), &copy(1));
+        assert_eq!(found, Err(Error::NoReference));
+    }
+}
+
+#[test]
 fn a_broken_slice_of_a_picture_changes_nothing_about_others() {
     let half = marked(WHOLE.header(0x41, 7, At(2, 0)), &[]);
     let half = half.se([0]).ue([1, 25]).align();

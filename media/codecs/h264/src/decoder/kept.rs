@@ -51,7 +51,8 @@ struct Entry {
     /// Only this one has it.
     id: u32,
 
-    /// Nothing if it is only known that it is missing.
+    /// Nothing if it is only known that it is missing. But if none of those that others need would have a picture, it is
+    /// the last one before it.
     picture: Option<Picture>,
 
     /// Where its blocks came from, as long as others need it.
@@ -202,10 +203,11 @@ impl Kept {
             let (moment, clock) = self.clock.missing(set, frame_num)?;
             self.clock = clock;
             self.make_room(set, frame_num);
+            let picture = self.last_resort();
             let id = self.number();
             self.all.push(Entry {
                 id,
-                picture: None,
+                picture,
                 origins: None,
                 order: moment.of_frame(),
                 frame_num,
@@ -222,6 +224,16 @@ impl Kept {
             self.show(set);
         }
         Ok(())
+    }
+
+    /// The last picture there is, unless one is still kept for others. Without it, nothing could be decoded after a loss
+    /// until the next picture that doesn't depend on others, if only one is ever kept for them.
+    fn last_resort(&self) -> Option<Picture> {
+        let mut pictures =
+            (self.all.iter().rev()).filter_map(|entry| Some((entry.role, entry.picture.as_ref()?)));
+        let (_, last) = pictures.clone().next()?;
+        let is_needed = pictures.any(|(role, _)| role != Role::None);
+        (!is_needed).then(|| last.clone())
     }
 
     /// A number that no picture had before.
@@ -295,11 +307,19 @@ impl Kept {
             Marking::None | Marking::Oldest => {}
         }
         self.clock = clock;
+        let is_waiting = shown.is_some();
+        let time = shown.as_ref().and_then(|shown| shown.time);
+        let is_damaged = shown.as_ref().is_none_or(|shown| shown.is_damaged);
         if role != Role::None {
             self.make_room(set, frame_num);
             self.last = Some(frame_num);
             self.unsure = self.unsure.saturating_sub(1);
         }
+        let picture = match shown {
+            Some(shown) => Some(shown.picture),
+            None if role != Role::None => self.last_resort(),
+            None => None,
+        };
         let id = self.number();
         self.all.push(Entry {
             id,
@@ -308,11 +328,11 @@ impl Kept {
             frame_num,
             is_gap: false,
             role,
-            is_waiting: shown.is_some(),
-            time: shown.as_ref().and_then(|shown| shown.time),
-            is_damaged: shown.as_ref().is_none_or(|shown| shown.is_damaged),
+            is_waiting,
+            time,
+            is_damaged,
             is_doubtful: false,
-            picture: shown.map(|shown| shown.picture),
+            picture,
         });
         self.show(set);
     }
@@ -426,10 +446,16 @@ impl Kept {
 
     /// How many bytes the samples take of all that are kept or ready.
     pub(crate) fn bytes(&self) -> u64 {
-        let kept = || self.all.iter().filter_map(|entry| entry.picture.as_ref());
-        let is_only_ready = |ready: &&Picture| !kept().any(|kept| is_same(kept, ready));
+        let kept = self.all.iter().filter_map(|entry| entry.picture.as_ref());
         let ready = self.ready.iter().map(|shown| &shown.picture);
-        kept().chain(ready.filter(is_only_ready)).map(bytes).sum()
+        let mut all: Vec<&Picture> = Vec::new();
+        for picture in kept.chain(ready) {
+            // A picture can be in both, and in place of others.
+            if !all.iter().any(|other| is_same(other, picture)) {
+                all.push(picture);
+            }
+        }
+        all.into_iter().map(bytes).sum()
     }
 
     /// The place of the short-term one with this number.
