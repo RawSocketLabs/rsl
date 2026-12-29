@@ -8,12 +8,15 @@ use crate::Refusal;
 /// What every image starts with, up to its first segment.
 const START: [u8; 3] = [0xFF, 0xD8, 0xFF];
 
+/// Bytes that a picture may take. If it gets finer from scan to scan, decoding needs about three times as much.
+const MOST: u64 = super::MOST / 3;
+
 /// Decodes a frame, which is a whole image. `stored` is the size that the container says it has.
 pub(super) fn decode(frame: &[u8], stored: (u32, u32)) -> Result<Decoded, Refusal> {
     if frame.is_empty() {
         return Err(Refusal::EmptyFrame);
     }
-    let image = Decoder::new(super::MOST).decode(frame)?;
+    let image = Decoder::new(MOST).decode(frame)?;
     // Each would only have every second row, or is something that no one asked for.
     let is_followed = frame[image.size..]
         .windows(START.len())
