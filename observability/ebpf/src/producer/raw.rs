@@ -273,6 +273,26 @@ mod tests {
         for (index, &(number, name)) in ALL.iter().enumerate() {
             assert_eq!(number as usize, index + 1, "{name}");
         }
-        assert_eq!(ALL.last(), Some(&(211, "cgrp_storage_delete")));
+        // Independent anchor checks against include/uapi/linux/bpf.h.
+        for &(number, expected) in &[
+            (1u32, "map_lookup_elem"),
+            (2, "map_update_elem"),
+            (3, "map_delete_elem"),
+            (5, "ktime_get_ns"),
+            (14, "get_current_pid_tgid"),
+            (23, "redirect"),
+            (35, "get_current_task"),
+            (51, "redirect_map"),
+            (131, "ringbuf_reserve"),
+            (132, "ringbuf_submit"),
+            (169, "timer_init"),
+            (170, "timer_set_callback"),
+            (194, "kptr_xchg"),
+            (209, "user_ringbuf_drain"),
+            (210, "cgrp_storage_get"),
+            (211, "cgrp_storage_delete"),
+        ] {
+            assert_eq!(ALL[number as usize - 1], (number, expected));
+        }
     }
 }

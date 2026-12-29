@@ -2,6 +2,8 @@
 //! its programs, which check what they read.
 
 use std::fs;
+use std::io::{self, Write};
+use std::path::Path;
 use std::thread;
 
 use rsl_ebpf::btf::Btf;
@@ -15,6 +17,23 @@ use super::helpers::App;
 use super::packets::synthetic;
 
 const TEST: &str = "bpf_fentry_test1";
+
+fn open_module(name: &str) -> Result<Option<ModuleTypes>> {
+    match ModuleTypes::open(name) {
+        Ok(types) => Ok(Some(types)),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {
+            if Path::new("/sys/module").join(name).exists() {
+                return Err(format!(
+                    "module {name} is loaded, but its BTF could not be opened: {error}"
+                )
+                .into());
+            }
+            writeln!(io::stdout(), "not tested without {name}: module kfuncs")?;
+            Ok(None)
+        }
+        Err(error) => Err(error.into()),
+    }
+}
 
 pub(super) fn run() -> Result<()> {
     let kernel = fs::read("/sys/kernel/btf/vmlinux")?;
@@ -64,10 +83,10 @@ pub(super) fn run() -> Result<()> {
     app.program("connections")?
         .test_run(&synthetic(), &mut [0; 128])?;
     app.noted("connections", 5, 1, 1)?;
-    let (Ok(tracking), Ok(rules)) = (
-        ModuleTypes::open("nf_conntrack"),
-        ModuleTypes::open("nft_ct"),
-    ) else {
+    let Some(tracking) = open_module("nf_conntrack")? else {
+        return Ok(());
+    };
+    let Some(rules) = open_module("nft_ct")? else {
         return Ok(());
     };
     let modules = [tracking.parse(&btf)?, rules.parse(&btf)?];

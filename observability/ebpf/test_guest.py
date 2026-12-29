@@ -359,3 +359,41 @@ class BootTests(unittest.TestCase):
         with mock.patch.object(guest.subprocess, "run", side_effect=expired):
             with contextlib.redirect_stdout(io.StringIO()), self.assertRaisesRegex(SystemExit, "exceeded"):
                 guest.boot("kernel", "initramfs", "tcg", 1, None)
+
+    def test_unexpected_skips_fail_even_with_pass_marker(self):
+        for line, machine, kernel, modules in [
+            ("not tested without nf_conntrack: module kfuncs", "x86_64", "vmlinuz-7.3", [Path("nf_conntrack.ko.xz")]),
+            ("not tested on this processor: unwinding", "x86_64", "vmlinuz-7.4", []),
+            ("not tested before Linux 7.4: what it added", "x86_64", "vmlinuz-7.4", []),
+            ("not tested on this machine: watching data", "x86_64", "vmlinuz-7.3", []),
+            ("not tested on this machine: branch records", "powerpc64le", "vmlinuz-7.3", []),
+            ("not tested for some unknown reason", "x86_64", "vmlinuz-7.3", []),
+        ]:
+            text = f"{line}\nRSL_EBPF_PASS\n"
+            result = subprocess.CompletedProcess([], 0, stdout=text.encode())
+            with self.subTest(line=line, machine=machine, kernel=kernel), \
+                    mock.patch.object(guest.subprocess, "run", return_value=result), \
+                    contextlib.redirect_stdout(io.StringIO()), \
+                    self.assertRaisesRegex(SystemExit, "unexpected guest skips"):
+                guest.boot(kernel, "initramfs", "tcg", 10, None, machine, modules=modules)
+
+        # Expected skips pass.
+        expected = "\n".join([
+            "not tested on this machine: branch records",
+            "not tested on this machine: branch_snapshot",
+            "not tested before Linux 7.4: what it added",
+            "not tested without nf_conntrack: module kfuncs",
+            "RSL_EBPF_PASS",
+        ]) + "\n"
+        result = subprocess.CompletedProcess([], 0, stdout=expected.encode())
+        with mock.patch.object(guest.subprocess, "run", return_value=result), \
+                contextlib.redirect_stdout(io.StringIO()):
+            guest.boot("vmlinuz-7.3", "initramfs", "tcg", 10, None, "x86_64", modules=[])
+
+    def test_guest_tests_table_matches_rust_runner(self):
+        import re
+        main_rs = (guest.HERE / "examples/guest/main.rs").read_text(encoding="utf-8")
+        body = main_rs.split("fn tests() -> Result<bool> {", 1)[1].split("fn run()", 1)[0]
+        rust_objects = set(re.findall(r'\("/([a-z]+)\.o",', body))
+        # clang.o is compiled from C under --clang, and branches.o also packs the /branches example binary.
+        self.assertEqual(set(guest.TESTS), rust_objects - {"clang", "branches"})

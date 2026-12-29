@@ -273,12 +273,70 @@ mod tests {
             assert_eq!(MapType::from_number(kind.number()), Some(kind));
         }
         assert_eq!(MapType::from_number(0), None);
-        assert_eq!(
-            AttachType::from_number(0),
-            Some(AttachType::CgroupInetIngress)
-        );
-        assert_eq!(ProgramType::Netfilter.number(), 32);
+        assert_eq!(MapType::from_number(36), None);
+        assert_eq!(ProgramType::from_number(0), None);
         assert_eq!(ProgramType::from_number(33), None);
+
+        // Independent anchor checks against include/uapi/linux/bpf.h.
+        for &(num, expected, name) in &[
+            (1, ProgramType::SocketFilter, "BPF_PROG_TYPE_SOCKET_FILTER"),
+            (6, ProgramType::Xdp, "BPF_PROG_TYPE_XDP"),
+            (
+                18,
+                ProgramType::CgroupSockAddr,
+                "BPF_PROG_TYPE_CGROUP_SOCK_ADDR",
+            ),
+            (26, ProgramType::Tracing, "BPF_PROG_TYPE_TRACING"),
+            (32, ProgramType::Netfilter, "BPF_PROG_TYPE_NETFILTER"),
+        ] {
+            assert_eq!(ProgramType::from_number(num), Some(expected));
+            assert_eq!(expected.kernel_name(), name);
+        }
+        for &(num, expected, name) in &[
+            (0, AttachType::CgroupInetIngress, "BPF_CGROUP_INET_INGRESS"),
+            (
+                10,
+                AttachType::CgroupInet4Connect,
+                "BPF_CGROUP_INET4_CONNECT",
+            ),
+            (
+                11,
+                AttachType::CgroupInet6Connect,
+                "BPF_CGROUP_INET6_CONNECT",
+            ),
+            (24, AttachType::FEntry, "BPF_TRACE_FENTRY"),
+            (25, AttachType::FExit, "BPF_TRACE_FEXIT"),
+            (46, AttachType::TcxIngress, "BPF_TCX_INGRESS"),
+            (47, AttachType::TcxEgress, "BPF_TCX_EGRESS"),
+            (61, AttachType::FSessionMulti, "BPF_TRACE_FSESSION_MULTI"),
+        ] {
+            assert_eq!(AttachType::from_number(num), Some(expected));
+            assert_eq!(expected.kernel_name(), name);
+        }
+        for &(num, expected, name) in &[
+            (1, MapType::Hash, "BPF_MAP_TYPE_HASH"),
+            (2, MapType::Array, "BPF_MAP_TYPE_ARRAY"),
+            (6, MapType::PerCpuArray, "BPF_MAP_TYPE_PERCPU_ARRAY"),
+            (27, MapType::RingBuf, "BPF_MAP_TYPE_RINGBUF"),
+            (31, MapType::UserRingBuf, "BPF_MAP_TYPE_USER_RINGBUF"),
+            (33, MapType::Arena, "BPF_MAP_TYPE_ARENA"),
+            (35, MapType::ResizableHash, "BPF_MAP_TYPE_RHASH"),
+        ] {
+            assert_eq!(MapType::from_number(num), Some(expected));
+            assert_eq!(expected.kernel_name(), name);
+        }
+        for &(num, expected, name) in &[
+            (0, Command::MapCreate, "BPF_MAP_CREATE"),
+            (5, Command::ProgLoad, "BPF_PROG_LOAD"),
+            (15, Command::ObjGetInfoByFd, "BPF_OBJ_GET_INFO_BY_FD"),
+            (28, Command::LinkCreate, "BPF_LINK_CREATE"),
+            (36, Command::TokenCreate, "BPF_TOKEN_CREATE"),
+            (39, Command::ProgStreamOpen, "BPF_PROG_STREAM_OPEN"),
+        ] {
+            assert_eq!(Command::from_number(num), Some(expected));
+            assert_eq!(expected.kernel_name(), name);
+        }
+        assert_eq!(LinkType::Tcx.number(), 11);
         assert_eq!(LinkType::Tcx.kernel_name(), "BPF_LINK_TYPE_TCX");
     }
 }

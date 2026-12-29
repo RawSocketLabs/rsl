@@ -420,8 +420,64 @@ def bootable(kernel, folder):
     return image
 
 
+def kernel_version(kernel):
+    """Best-effort (major, minor) tuple parsed from a kernel image path."""
+    match = re.search(r"(\d+)\.(\d+)", str(kernel))
+    return (int(match.group(1)), int(match.group(2))) if match else None
+
+
+def skip_allowed(line, machine, kernel, modules=()):
+    """Whether a guest `not tested ...` line is expected on this machine/kernel."""
+    loaded = {Path(module).name.split(".")[0].replace("-", "_") for module in modules}
+    version = kernel_version(kernel)
+    if line.startswith("not tested without "):
+        rest = line.removeprefix("not tested without ")
+        subject = rest.split(":", 1)[0].strip()
+        if subject.startswith("CONFIG_"):
+            return True
+        if subject == "64-bit atomics in this process":
+            return machine in ("arm", "powerpc")
+        if subject in ("joint trampolines", "native code"):
+            return machine != "x86_64"
+        if subject == "the cards":
+            return not {"igb", "virtio_net", "e1000e"}.issubset(loaded)
+        if subject == "vmxnet3":
+            return "vmxnet3" not in loaded
+        return subject.replace("-", "_") not in loaded
+    if line.startswith("not tested with 32 bits:"):
+        return machine in ("arm", "powerpc")
+    if line.startswith(("not tested with one CPU:", "not tested with one processor:")):
+        return machine in ("mips64el", "powerpc")
+    if line.startswith("not tested before Linux 7.4:"):
+        return version is None or version < (7, 4)
+    if line == "not tested on this machine: branch records":
+        return machine != "powerpc64le"
+    if line == "not tested on this machine: branch_snapshot":
+        return True
+    if line.startswith("not tested on this machine: watching "):
+        return machine in ("loongarch64", "powerpc")
+    if line == "not tested on this kernel: crash_kexec":
+        return True
+    if line.startswith("not tested on this kernel:"):
+        return version is None or version < (7, 4)
+    if line.startswith(("not tested on this processor:", "not tested, as Linux is wrong here:")):
+        return machine != "x86_64"
+    return False
+
+
+def check_skips(lines, machine, kernel, modules=()):
+    """Fail if the guest skipped anything unexpected for this machine and kernel."""
+    unexpected = [
+        line for line in lines
+        if line.startswith("not tested") and not skip_allowed(line, machine, kernel, modules)
+    ]
+    if unexpected:
+        joined = "; ".join(unexpected)
+        raise SystemExit(f"unexpected guest skips on {kernel} ({machine}): {joined}")
+
+
 def boot(kernel, ramdisk, accel, timeout, reporter, machine="x86_64", devices=(), image=None,
-         parameters=()):
+         parameters=(), modules=()):
     hardware, console, _ = MACHINES[machine]
     cpu = "host" if accel == "kvm" else "max"
     if machine == "riscv64":
@@ -473,6 +529,7 @@ def boot(kernel, ramdisk, accel, timeout, reporter, machine="x86_64", devices=()
     if (result.returncode or lines.count("RSL_EBPF_PASS") != 1
             or any(line.startswith("RSL_EBPF_FAIL") for line in lines)):
         raise SystemExit(f"guest failed on {kernel}")
+    check_skips(lines, machine, kernel, modules)
     if reporter:
         reporter(lines)
     print(f"{kernel} passed under {accel} in {time.monotonic() - start:.2f}s", flush=True)
@@ -685,7 +742,8 @@ def main():
             boot(kernel, ramdisk, args.accel, args.timeout, reporter, args.machine,
                  cards(args.module) if "drivers.o" in files else (),
                  bootable(kernel, tmp) if args.machine == "riscv64" else None,
-                 ("bpf.keyring_unsealed=1",) if args.bpf_keyring else ())
+                 ("bpf.keyring_unsealed=1",) if args.bpf_keyring else (),
+                 args.module)
 
 
 if __name__ == "__main__":

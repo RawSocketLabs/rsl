@@ -41,9 +41,13 @@ type Test = fn(&mut App, &Btf<'_>) -> Result<()>;
 pub(super) fn run() -> Result<()> {
     let kernel = fs::read("/sys/kernel/btf/vmlinux")?;
     let btf = Btf::parse(&kernel)?;
-    if btf.unique_struct("bpf_tcp_ops").is_err() {
-        writeln!(io::stdout(), "not tested before Linux 7.4: what it added")?;
-        return Ok(());
+    match btf.unique_struct("bpf_tcp_ops") {
+        Ok(_) => {}
+        Err(rsl_ebpf::btf::Error::Missing) => {
+            writeln!(io::stdout(), "not tested before Linux 7.4: what it added")?;
+            return Ok(());
+        }
+        Err(error) => return Err(error.into()),
     }
 
     enable(c"lo")?;

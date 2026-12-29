@@ -72,7 +72,8 @@ def workspace_parts(plan):
                  ["cargo", "test", "--doc", *workspace]],
         "extra": [*(["cargo", "test", "-p", name, "--all-features"] for name in adapters),
                   *([[sys.executable, "-m", "unittest", "discover", "-s", "observability/ebpf", "-p", "test_guest.py"],
-                     [sys.executable, "observability/ebpf/guest.py", "--check"]]
+                     [sys.executable, "observability/ebpf/guest.py", "--check"],
+                     [sys.executable, "observability/ebpf/test_starter.py", "FeatureSets", "BpfCompileRejections"]]
                     if "rsl-ebpf" in adapters else []),
                   *([["cargo", "test", "-p", "bitsandbytes", "--test",
                       "compile_fail", "ui_countprefix_seal"]] if "bitsandbytes" in adapters else []),
