@@ -185,6 +185,8 @@ fn pictures_are_turned() {
     let picture = made::<u8>(format, |plane, x, y| {
         u16::try_from(plane * 100 + 2 * y + x + 1).expect("small")
     });
+    let gray = Format::new(2, 3, Layout::Gray, 8);
+    let alpha = made::<u8>(gray, |_, x, y| u16::try_from(2 * y + x + 1).expect("small"));
     for (is_mirrored, turn, expected) in [
         (false, Turn::None, vec![vec![1, 2], vec![3, 4], vec![5, 6]]),
         (false, Turn::Quarter, vec![vec![5, 3, 1], vec![6, 4, 2]]),
@@ -209,6 +211,10 @@ fn pictures_are_turned() {
         );
         (to.is_mirrored, to.turn) = (is_mirrored, turn);
         let turned = rows(&picture.rendered(Color::SRGB, &to).expect("the same size"));
+        let (_, opaque) = picture
+            .rendered_with_alpha(&alpha, Color::SRGB, &to)
+            .expect("the same size");
+        assert_eq!(rows(&opaque)[0], expected, "{to:?}");
         for (plane, rows) in turned.iter().enumerate() {
             let more = u16::try_from(plane * 100).expect("small");
             let expected: Vec<Vec<u16>> = expected
@@ -415,6 +421,86 @@ fn unknown_colors_are_the_usual_ones() {
     );
 }
 
+/// White light on the left and nothing at all on the right, where the file says red.
+#[test]
+fn what_is_not_seen_adds_no_color() {
+    let format = Format::new(4, 1, Layout::Rgb, 8);
+    let picture = made::<u8>(format, |plane, x, _| [[200; 3], [255, 0, 0]][x / 2][plane]);
+    let gray = Format::new(4, 1, Layout::Gray, 4);
+    // Of 15: twice all, a third and none.
+    let alpha = made::<u8>(gray, |_, x, _| [15, 15, 5, 0][x]);
+    let to = |width| Rendering::new(width, 1);
+    let render = |width| picture.rendered_with_alpha(&alpha, Color::SRGB, &to(width));
+
+    let (small, opaque) = render(2).expect("smaller");
+    assert_eq!(rows(&small), [[[200, 255]], [[200, 0]], [[200, 0]]]);
+    assert_eq!(rows(&opaque), [[[255, 43]]]);
+    let (same, opaque) = render(4).expect("the same");
+    // What nothing is seen of is black.
+    assert_eq!(rows(&same)[0], [[200, 200, 255, 0]]);
+    assert_eq!(rows(&opaque), [[[255, 255, 85, 0]]]);
+
+    // Two thirds of the light of white is 213 of 255.
+    let white = picture.rendered_on_white(&alpha, Color::SRGB, &to(4));
+    let white = rows(&white.expect("the same"));
+    assert_eq!(
+        white,
+        [
+            [[200, 200, 255, 255]],
+            [[200, 200, 213, 255]],
+            [[200, 200, 213, 255]]
+        ]
+    );
+}
+
+/// This curve makes 155 of 65535 of three hundred millionths of the light of white.
+#[test]
+fn no_white_shines_through_what_is_opaque() {
+    let picture = made::<u8>(Format::new(37, 5, Layout::Rgb, 8), |plane, x, y| {
+        [0, 0, 1, 7][(x / 4 + y + plane) % 4]
+    });
+    let alpha = made::<u8>(Format::new(37, 5, Layout::Gray, 8), |_, _, _| 255);
+    for (transfer, bits) in [(4, 16), (5, 16), (5, 8), (13, 16)] {
+        for width in 1..=37 {
+            let mut to = Rendering::new(width, 2);
+            (to.transfer, to.bits) = (transfer, bits);
+            let expected = picture.rendered(Color::SRGB, &to).expect("smaller");
+            let white = picture.rendered_on_white(&alpha, Color::SRGB, &to);
+            assert_eq!(rows(&white.expect("smaller")), rows(&expected), "{to:?}");
+        }
+    }
+}
+
+#[test]
+fn opacity_that_does_not_fit_is_refused() {
+    let picture =
+        |width, height, layout| made::<u8>(Format::new(width, height, layout, 8), |_, _, _| 128);
+    let video = picture(4, 2, Layout::Yuv420);
+    let to = Rendering::new(2, 1);
+    for alpha in [
+        picture(4, 2, Layout::Rgb),
+        picture(5, 2, Layout::Gray),
+        picture(4, 1, Layout::Gray),
+    ] {
+        let kept = video.rendered_with_alpha(&alpha, Color::UNKNOWN, &to);
+        assert_eq!(kept.err(), Some(Error::Alpha));
+        let on_white = video.rendered_on_white(&alpha, Color::UNKNOWN, &to);
+        assert_eq!(on_white.err(), Some(Error::Alpha));
+    }
+    let alpha = picture(4, 2, Layout::Gray);
+    for transfer in [16, 18] {
+        let color = Color {
+            transfer,
+            ..Color::UNKNOWN
+        };
+        let mut to = to.clone();
+        to.transfer = transfer;
+        assert!(video.rendered_with_alpha(&alpha, color, &to).is_ok());
+        let on_white = video.rendered_on_white(&alpha, color, &to);
+        assert_eq!(on_white.err(), Some(Error::Hdr));
+    }
+}
+
 proptest! {
     #![proptest_config(ProptestConfig { cases: 1000, ..ProptestConfig::default() })]
 
@@ -432,6 +518,9 @@ proptest! {
         (transfer, new_transfer) in prop::sample::select(&[(1_u8, 13_u8), (6, 1), (4, 13), (5, 8), (8, 5), (13, 4), (14, 13), (15, 14), (16, 16), (18, 18)][..]),
         matrix in prop::sample::select(&[1_u8, 4, 5, 6, 7, 9][..]),
         is_limited: bool,
+        // The bits of what says how opaque it is, and how many of 4 samples are neither 0 nor the most.
+        transparency in prop::option::of((1..=16_u8, 0..=4_u32)),
+        is_on_white: bool,
         seed: u32,
     ) {
         let mut format = Format::new(width, height, layout, bits);
@@ -439,11 +528,34 @@ proptest! {
         let (left, right, top, bottom) = hidden;
         // No sample of color is cut through.
         let hidden = Edges { left: left * 4, right, top: top * 2, bottom };
-        let picture = hiding::<u16>(format, hidden, |plane, x, y| {
+        let random = |plane, x, y| {
             let place = u32::try_from(x + 32 * (y + 32 * plane)).expect("small");
-            let random = (place ^ seed).wrapping_mul(0x9E37_79B1).rotate_left(13).wrapping_mul(0x85EB_CA77);
-            u16::try_from(random >> (32 - u32::from(format.bits(plane)))).expect("16 bits")
+            (place ^ seed).wrapping_mul(0x9E37_79B1).rotate_left(13).wrapping_mul(0x85EB_CA77)
+        };
+        let picture = hiding::<u16>(format, hidden, |plane, x, y| {
+            u16::try_from(random(plane, x, y) >> (32 - u32::from(format.bits(plane)))).expect("16 bits")
         });
+        let alpha = transparency.map(|(bits, partly)| {
+            let format = Format::new(width, height, Layout::Gray, bits);
+            // Other samples are hidden than in the picture.
+            let hidden = Edges { left: 1, right: 0, top: 3, bottom: 1 };
+            let sample = |_, x, y| {
+                let random = random(3, x, y);
+                let sample = match random % 8 {
+                    kind if kind < 2 * partly => random >> (32 - u32::from(bits)),
+                    kind if kind % 2 == 0 => 0,
+                    _ => (1 << bits) - 1,
+                };
+                u16::try_from(sample).expect("16 bits")
+            };
+            if bits > 8 {
+                hiding::<u16>(format, hidden, sample)
+            } else {
+                hiding::<u8>(format, hidden, sample)
+            }
+        });
+        let is_hdr = matches!(transfer, 16 | 18);
+        let is_on_white = is_on_white && alpha.is_some() && !is_hdr;
         let range = if is_limited { Range::Limited } else { Range::Full };
         let color = Color { primaries, transfer, matrix, range };
         // At least one sample stays.
@@ -457,12 +569,32 @@ proptest! {
         let mut to = Rendering::new(new_width.min(width), new_height.min(height));
         to.hidden = Edges { left, right, top, bottom };
         (to.bits, to.primaries, to.transfer) = (new_bits, new_primaries, new_transfer);
-        let small = rows(&picture.rendered(color, &to).expect("known"));
-        let planes = rows(&picture);
-        let model = Model { planes: &planes, format: &format, color, to: &to };
+        let (small, opaque) = match &alpha {
+            None => (picture.rendered(color, &to).expect("known"), None),
+            Some(alpha) if is_on_white => (picture.rendered_on_white(alpha, color, &to).expect("known"), None),
+            Some(alpha) => {
+                let (small, opaque) = picture.rendered_with_alpha(alpha, color, &to).expect("known");
+                let format = opaque.format();
+                prop_assert_eq!((format.layout, format.luma_bits), (Layout::Gray, new_bits));
+                prop_assert_eq!(format.color.range, Range::Full);
+                (small, Some(rows(&opaque)))
+            }
+        };
+        let (planes, small) = (rows(&picture), rows(&small));
+        let alpha = alpha.map(|alpha| {
+            let most = 2_f64.powi(alpha.format().luma_bits.into()) - 1.0;
+            let part = |row: &Vec<u16>| row.iter().map(|&sample| f64::from(sample) / most).collect();
+            rows(&alpha)[0].iter().map(part).collect::<Vec<Vec<f64>>>()
+        });
+        let model = Model { planes: &planes, alpha: alpha.as_deref(), is_on_white, format: &format, color, to: &to };
         for (y, x) in (0..to.height as usize).flat_map(|y| (0..to.width as usize).map(move |x| (y, x))) {
-            for (plane, light) in small.iter().zip(model.light_of(x, y)) {
-                let most = 2_f64.powi(new_bits.into()) - 1.0;
+            let most = 2_f64.powi(new_bits.into()) - 1.0;
+            let (lights, seen) = model.light_of(x, y);
+            if let Some(opaque) = &opaque {
+                let sample = f64::from(opaque[0][y][x]);
+                prop_assert!((sample - seen * most).abs() < 0.51, "{sample} is not {}", seen * most);
+            }
+            for (plane, light) in small.iter().zip(lights) {
                 let expected = Model::value(new_transfer, light) * most;
                 let sample = f64::from(plane[y][x]);
                 // Half a step of rounding, and what the numbers of 32 bits are off by. Light comes from a table of 4096

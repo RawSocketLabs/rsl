@@ -65,7 +65,8 @@ and images.
   `Color::completed` guesses the ones that are missing. Planes stay as the stream has them. Only what makes red, green
   and blue uses `Layout::Rgb`. `Picture::rendered` (`render/`) does: it averages light, not values, over the area of each
   new sample. The curves of video count as that of sRGB, so samples look as nearly all programs show them. There is no
-  tone mapping, so HDR only becomes the same HDR.
+  tone mapping, so HDR only becomes the same HDR. How opaque a picture is comes as a gray picture of its own. Light is
+  weighted by it as it is read (`Renderer::hide`), and divided by the sum of it at the end or laid over white.
   `Color::of_profile` (`profile.rs`) compares an ICC profile with the primaries and curves that rendering knows, and
   leaves what is not nearly the same unknown. It doesn't make rendering work with any profile.
 - `codecs/h264/` (`media-h264`) — takes H.264 (ITU-T H.264) apart into units, and reads parameter sets (`sequence_set.rs`,

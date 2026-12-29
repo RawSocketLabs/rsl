@@ -34,8 +34,12 @@ pub enum Error {
     /// It is not known here how to make red, green and blue with this number, or not from planes of these sizes.
     Matrix(u8),
 
-    /// It would be HDR, or what it is made from is, and they are not both the same kind of it.
+    /// It would be HDR, or what it is made from is, and they are not both the same kind of it. Or it would be laid over
+    /// white, of which there is no usual one in HDR.
     Hdr,
+
+    /// What says how opaque it is has another size, or is not gray.
+    Alpha,
 }
 
 impl fmt::Display for Error {
@@ -55,6 +59,7 @@ impl fmt::Display for Error {
                 write!(f, "the matrix coefficients {number} are not supported")
             }
             Self::Hdr => f.write_str("a picture can't be changed from or to HDR"),
+            Self::Alpha => f.write_str("how opaque a picture is has another size, or is not gray"),
         }
     }
 }

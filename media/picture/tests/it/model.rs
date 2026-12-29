@@ -10,6 +10,12 @@ pub(crate) struct Model<'a> {
     /// The rows of each plane that are shown.
     pub(crate) planes: &'a [Vec<Vec<u16>>],
 
+    /// The same for how opaque it is, from 0 to 1. Without it, all of it is.
+    pub(crate) alpha: Option<&'a [Vec<f64>]>,
+
+    /// Whether white is behind it.
+    pub(crate) is_on_white: bool,
+
     pub(crate) format: &'a Format,
 
     pub(crate) color: Color,
@@ -57,9 +63,9 @@ impl Model<'_> {
         }
     }
 
-    /// The light of a sample of the new picture, before that is turned.
-    pub(crate) fn light_of(&self, x: usize, y: usize) -> [f64; 3] {
-        let (mut sums, mut all) = ([0.0; 3], 0.0);
+    /// The light of a sample of the new picture before that is turned, and how opaque it is.
+    pub(crate) fn light_of(&self, x: usize, y: usize) -> ([f64; 3], f64) {
+        let (mut sums, mut seen, mut all) = ([0.0; 3], 0.0, 0.0);
         let hidden = self.to.hidden;
         let height = self.format.height - hidden.top - hidden.bottom;
         let width = self.format.width - hidden.left - hidden.right;
@@ -68,14 +74,19 @@ impl Model<'_> {
             for old_x in 0..width as usize {
                 let part = down * Self::shared(old_x, x, width, self.to.width);
                 if part > 0.0 {
-                    let light =
-                        self.light_at(hidden.left as usize + old_x, hidden.top as usize + old_y);
-                    sums = [0, 1, 2].map(|index| sums[index] + part * light[index]);
+                    let (x, y) = (hidden.left as usize + old_x, hidden.top as usize + old_y);
+                    let light = self.light_at(x, y);
+                    let opaque = part * self.alpha.map_or(1.0, |rows| rows[y][x]);
+                    sums = [0, 1, 2].map(|index| sums[index] + opaque * light[index]);
+                    seen += opaque;
                     all += part;
                 }
             }
         }
-        let mean = sums.map(|sum| sum / all);
+        if seen == 0.0 {
+            return ([f64::from(u8::from(self.is_on_white)); 3], 0.0);
+        }
+        let mean = sums.map(|sum| sum / seen);
         let light = if self.format.layout == Layout::Gray {
             mean
         } else {
@@ -83,7 +94,13 @@ impl Model<'_> {
             // What reaches the eyes is the same part of white with both.
             Self::solve(&to, Self::mix(&from, mean))
         };
-        light.map(|light| light.clamp(0.0, 1.0))
+        let opaque = seen / all;
+        let light = if self.is_on_white {
+            light.map(|light| light * opaque + (1.0 - opaque))
+        } else {
+            light
+        };
+        (light.map(|light| light.clamp(0.0, 1.0)), opaque)
     }
 
     /// How much of an old sample lies in a new one.

@@ -136,25 +136,111 @@ impl Picture {
     /// memory. Also if one of them is HDR (PQ or HLG), unless both are the same kind of it, as it isn't known here how to
     /// fit one into the other.
     pub fn rendered(&self, color: Color, to: &Rendering) -> Result<Self, Error> {
+        Ok(self.with(Opacity::Whole, color, to)?.0)
+    }
+
+    /// The same for a picture that is transparent in places. It gives the new picture and how opaque that is.
+    ///
+    /// `alpha` is a [gray](Layout::Gray) picture of the same size, and 0 where nothing is to be seen. With any number of
+    /// bits, the largest value is wholly opaque. What its format says of colors has no meaning.
+    ///
+    /// Each new sample is the mean light of what is to be seen of all that it takes the place of. So colors that are
+    /// stored where nothing is to be seen don't get into the edges of what is. Where all of it is transparent, the new
+    /// samples are 0. How opaque it is has [`Rendering::bits`], too.
+    ///
+    /// # Errors
+    ///
+    /// As for [`rendered`](Self::rendered), and if `alpha` is of another size or not gray.
+    pub fn rendered_with_alpha(
+        &self,
+        alpha: &Self,
+        color: Color,
+        to: &Rendering,
+    ) -> Result<(Self, Self), Error> {
+        let (picture, Some(alpha)) = self.with(Opacity::Kept(alpha), color, to)? else {
+            unreachable!("invariant: how opaque it is comes out if it is kept")
+        };
+        Ok((picture, alpha))
+    }
+
+    /// A picture that is transparent in places as it looks in front of white, for files that can't be transparent.
+    ///
+    /// `alpha` is the same as in [`rendered_with_alpha`](Self::rendered_with_alpha). Where half of the light gets through,
+    /// half of that of white is added. Most programs mix the values that stand for light instead, which makes soft
+    /// shadows darker than this.
+    ///
+    /// # Errors
+    ///
+    /// As for [`rendered_with_alpha`](Self::rendered_with_alpha), and if the picture is HDR, where white may be as bright
+    /// as anything.
+    pub fn rendered_on_white(
+        &self,
+        alpha: &Self,
+        color: Color,
+        to: &Rendering,
+    ) -> Result<Self, Error> {
+        Ok(self.with(Opacity::OnWhite(alpha), color, to)?.0)
+    }
+
+    /// The new picture, and how opaque it is if that was to be kept.
+    fn with(
+        &self,
+        opacity: Opacity<'_>,
+        color: Color,
+        to: &Rendering,
+    ) -> Result<(Self, Option<Self>), Error> {
         match self {
-            Self::Eight(frame) => frame.rendered(color, to),
-            Self::Sixteen(frame) => frame.rendered(color, to),
+            Self::Eight(frame) => frame.rendered(opacity, color, to),
+            Self::Sixteen(frame) => frame.rendered(opacity, color, to),
         }
     }
 }
 
 impl<S: Sample> Frame<S> {
-    /// See [`Picture::rendered`].
-    fn rendered(&self, color: Color, to: &Rendering) -> Result<Picture, Error> {
+    /// See [`Picture::with`].
+    fn rendered(
+        &self,
+        opacity: Opacity<'_>,
+        color: Color,
+        to: &Rendering,
+    ) -> Result<(Picture, Option<Picture>), Error> {
+        let renderer = Renderer::new(self, opacity, color, to)?;
         if to.bits > 8 {
-            Ok(Renderer::new(self, color, to)?.run::<u16>()?.into())
+            let (frame, alpha) = renderer.run::<u16>()?;
+            Ok((frame.into(), alpha.map(Picture::from)))
         } else {
-            Ok(Renderer::new(self, color, to)?.run::<u8>()?.into())
+            let (frame, alpha) = renderer.run::<u8>()?;
+            Ok((frame.into(), alpha.map(Picture::from)))
         }
     }
 }
 
-/// Four values rather than three, as that is quicker to add up. The last one is not used.
+/// How opaque a picture is, and what comes of that.
+#[derive(Clone, Copy)]
+enum Opacity<'a> {
+    /// All of it is opaque.
+    Whole,
+
+    /// As this picture says, and the new one gets one, too.
+    Kept(&'a Picture),
+
+    /// As this picture says, and white is behind it.
+    OnWhite(&'a Picture),
+}
+
+impl<'a> Opacity<'a> {
+    /// What says it.
+    const fn alpha(self) -> Option<&'a Picture> {
+        match self {
+            Self::Whole => None,
+            Self::Kept(alpha) | Self::OnWhite(alpha) => Some(alpha),
+        }
+    }
+}
+
+/// The light of three colors, or only the first of them for gray, and how opaque it is, or how much of what is behind it
+/// is to be seen if that is white. The light is only what is to be seen, so all four are simply added up. The last one
+/// is not used if all is opaque.
 type Lane = [f32; 4];
 
 /// The same for a sum. A row can be so long that its parts are lost in fewer digits.
@@ -163,6 +249,7 @@ type Sum = [f64; 4];
 /// Makes a picture out of a frame, one row after the other.
 struct Renderer<'a, S> {
     frame: &'a Frame<S>,
+    opacity: Opacity<'a>,
     to: &'a Rendering,
 
     /// How many samples of brightness are used of a row of the frame, and how many rows.
@@ -188,7 +275,12 @@ struct Renderer<'a, S> {
 }
 
 impl<'a, S: Sample> Renderer<'a, S> {
-    fn new(frame: &'a Frame<S>, color: Color, to: &'a Rendering) -> Result<Self, Error> {
+    fn new(
+        frame: &'a Frame<S>,
+        opacity: Opacity<'a>,
+        color: Color,
+        to: &'a Rendering,
+    ) -> Result<Self, Error> {
         let format = frame.format();
         let color = color.or(format.color).completed(format);
         let small = to.size_before();
@@ -202,6 +294,16 @@ impl<'a, S: Sample> Renderer<'a, S> {
         let known = |number| Curve::new(number).ok_or(Error::Transfer(number));
         let (old, curve) = (known(color.transfer)?, known(to.transfer)?);
         if old != curve && (old.is_hdr() || curve.is_hdr()) {
+            return Err(Error::Hdr);
+        }
+        if let Some(alpha) = opacity.alpha() {
+            let alpha = alpha.format();
+            let is_same_size = (alpha.width, alpha.height) == (format.width, format.height);
+            if alpha.layout != Layout::Gray || !is_same_size {
+                return Err(Error::Alpha);
+            }
+        }
+        if matches!(opacity, Opacity::OnWhite(_)) && old.is_hdr() {
             return Err(Error::Hdr);
         }
         let primaries = if format.layout == Layout::Gray {
@@ -220,6 +322,7 @@ impl<'a, S: Sample> Renderer<'a, S> {
         let (zeros, colors) = Self::colors(format, color)?;
         Ok(Self {
             frame,
+            opacity,
             to,
             size,
             small,
@@ -272,8 +375,8 @@ impl<'a, S: Sample> Renderer<'a, S> {
         Ok(([first.0, second.0, third.0], matrix.scaled(factors).into()))
     }
 
-    /// Makes the new picture.
-    fn run<T: Sample>(&self) -> Result<Frame<T>, Error> {
+    /// Makes the new picture, and how opaque it is if that is kept.
+    fn run<T: Sample>(&self) -> Result<(Frame<T>, Option<Frame<T>>), Error> {
         let old = self.frame.format();
         let layout = if old.layout == Layout::Gray {
             Layout::Gray
@@ -288,6 +391,15 @@ impl<'a, S: Sample> Renderer<'a, S> {
             range: Range::Full,
         };
         let mut frame = Frame::<T>::new(format, Edges::default(), u64::MAX)?;
+        let mut alpha = match self.opacity {
+            Opacity::Kept(_) => {
+                let mut format =
+                    Format::new(format.width, format.height, Layout::Gray, self.to.bits);
+                format.color.range = Range::Full;
+                Some(Frame::<T>::new(format, Edges::default(), u64::MAX)?)
+            }
+            Opacity::Whole | Opacity::OnWhite(_) => None,
+        };
 
         let columns = Columns::new(old, self.to.hidden.left, self.size.0, self.small.0)?;
         let mut whole = room(self.size.0 as usize)?;
@@ -302,16 +414,19 @@ impl<'a, S: Sample> Renderer<'a, S> {
             }
             if share.is_last {
                 self.write(share.to, &sums, &mut frame);
+                if let Some(alpha) = &mut alpha {
+                    self.put(share.to, &sums, alpha, 0, |sum| sum[3]);
+                }
                 sums.fill([0.0; 4]);
                 for (sum, light) in sums.iter_mut().zip(&narrow) {
                     more(sum, light, share.second);
                 }
             }
         }
-        Ok(frame)
+        Ok((frame, alpha))
     }
 
-    /// The light of each sample of a row.
+    /// The light of each sample of a row, as much of it as is to be seen.
     fn read(&self, y: usize, columns: &Columns, row: &mut [Lane]) {
         let value = |sample: S| f32::from(sample.into());
         let samples = &self.frame.plane(0).row(y)[self.to.hidden.left as usize..];
@@ -334,7 +449,7 @@ impl<'a, S: Sample> Renderer<'a, S> {
             }
         }
         let is_gray = format.layout == Layout::Gray;
-        for lane in row {
+        for lane in row.iter_mut() {
             let [a, b, c, _] = *lane;
             let samples = [a - self.zeros[0], b - self.zeros[1], c - self.zeros[2]];
             if is_gray {
@@ -349,35 +464,75 @@ impl<'a, S: Sample> Renderer<'a, S> {
                 ];
             }
         }
+        match self.opacity.alpha() {
+            Some(Picture::Eight(alpha)) => self.hide(alpha, y, row),
+            Some(Picture::Sixteen(alpha)) => self.hide(alpha, y, row),
+            None => {}
+        }
+    }
+
+    /// Leaves only as much of the light of a row as is to be seen, and notes how much that is, or how much white is.
+    fn hide<A: Sample>(&self, alpha: &Frame<A>, y: usize, row: &mut [Lane]) {
+        let most = libm::exp2f(alpha.format().luma_bits.into()) - 1.0;
+        let samples = &alpha.plane(0).row(y)[self.to.hidden.left as usize..];
+        let is_on_white = matches!(self.opacity, Opacity::OnWhite(_));
+        for (lane, &sample) in row.iter_mut().zip(samples) {
+            let opaque = f32::from(sample.into()) / most;
+            // Taken off here and not from the sum, whose rounding would leave a little white where all is opaque. Some
+            // curves make that visible in what is black.
+            let noted = if is_on_white { 1.0 - opaque } else { opaque };
+            let [red, green, blue, _] = *lane;
+            *lane = [red * opaque, green * opaque, blue * opaque, noted];
+        }
     }
 
     /// Writes a new row. `y` is where it is before the picture is turned.
     fn write<T: Sample>(&self, y: usize, row: &[Sum], frame: &mut Frame<T>) {
-        let most = libm::exp2f(self.to.bits.into()) - 1.0;
-        let width = self.to.width as usize;
-        let planes = frame.format().layout.planes();
         let lights = |sum: &Sum| {
             let lights = [sum[0], sum[1], sum[2]];
-            self.primaries.map_or(lights, |matrix| matrix.mix(lights))
+            let lights = self.primaries.map_or(lights, |matrix| matrix.mix(lights));
+            let noted = sum[3];
+            match self.opacity {
+                Opacity::Whole => lights,
+                Opacity::Kept(_) if noted > 0.0 => lights.map(|light| light / noted),
+                Opacity::Kept(_) => [0.0; 3],
+                // White is 1 of each.
+                Opacity::OnWhite(_) => lights.map(|light| light + noted),
+            }
         };
-        for plane in 0..planes {
-            let samples = frame.stored_mut(plane).into_samples();
-            for (x, lane) in row.iter().enumerate() {
+        for plane in 0..frame.format().layout.planes() {
+            self.put(y, row, frame, plane, |sum| {
                 #[expect(
                     clippy::cast_possible_truncation,
                     reason = "all of it is added up, so there are digits to spare"
                 )]
-                let light = lights(lane)[plane].clamp(0.0, 1.0) as f32;
-                let value = self.curve.value(light);
-                #[expect(
-                    clippy::cast_possible_truncation,
-                    clippy::cast_sign_loss,
-                    reason = "it is from 0 to 65535"
-                )]
-                let sample = (value.clamp(0.0, 1.0) * most + 0.5) as u16;
-                let (x, y) = self.to.place(x, y);
-                samples[y * width + x] = T::try_from(sample).unwrap_or_default();
-            }
+                let light = lights(sum)[plane].clamp(0.0, 1.0) as f32;
+                self.curve.value(light).into()
+            });
+        }
+    }
+
+    /// Writes a new row of one plane, with what `value` makes of each sum: 0 to 1.
+    fn put<T: Sample>(
+        &self,
+        y: usize,
+        row: &[Sum],
+        frame: &mut Frame<T>,
+        plane: usize,
+        value: impl Fn(&Sum) -> f64,
+    ) {
+        let most = libm::exp2(self.to.bits.into()) - 1.0;
+        let width = self.to.width as usize;
+        let samples = frame.stored_mut(plane).into_samples();
+        for (x, sum) in row.iter().enumerate() {
+            #[expect(
+                clippy::cast_possible_truncation,
+                clippy::cast_sign_loss,
+                reason = "it is from 0 to 65535"
+            )]
+            let sample = (value(sum).clamp(0.0, 1.0) * most + 0.5) as u16;
+            let (x, y) = self.to.place(x, y);
+            samples[y * width + x] = T::try_from(sample).unwrap_or_default();
         }
     }
 }

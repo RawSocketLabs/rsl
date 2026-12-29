@@ -57,6 +57,9 @@
 //! # Ok::<(), Error>(())
 //! ```
 //!
+//! How opaque a picture is comes as another, gray one. [`Picture::rendered_with_alpha`] gives both for the smaller
+//! picture, and [`Picture::rendered_on_white`] is for files that can't be transparent.
+//!
 //! # Color profiles
 //!
 //! Colors are named by the numbers of ITU-T H.273, but many images come with a color profile (ICC) instead.
