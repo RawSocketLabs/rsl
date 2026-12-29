@@ -265,8 +265,24 @@ impl Headers {
         }
     }
 
+    /// The header of the frame in a slot, of which there are 8.
+    pub(crate) fn slot(&self, slot: u8) -> Option<&Arc<Frame>> {
+        self.slots.get(slot)
+    }
+
+    /// Whether some tiles of the last frame are still missing.
+    pub(crate) const fn is_open(&self) -> bool {
+        self.open.is_some()
+    }
+
+    /// Forgets all frames, as what follows is another part of the stream.
+    pub(crate) fn restart(&mut self) {
+        self.open = None;
+        self.slots = Slots::default();
+    }
+
     /// Whether a unit belongs to the first set of layers. One that doesn't say its layer always does.
-    fn is_wanted(&self, layer: Option<Layer>) -> bool {
+    pub(crate) fn is_wanted(&self, layer: Option<Layer>) -> bool {
         let sequence = self.sequence.as_ref();
         let point = sequence.and_then(|sequence| sequence.points.first());
         match (layer, point) {

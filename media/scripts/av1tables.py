@@ -1,12 +1,12 @@
 #!/usr/bin/env python3
-"""Writes the tables of media/codecs/av1/src/tile/starts.rs from the text of the AV1 standard, and checks the tables that
-the crate computes instead.
+"""Writes the tables of media/codecs/av1/src/tile from the text of the AV1 standard, and checks the tables that the crate
+computes instead. These are the files starts.rs, tables.rs and matrices.bin.
 
     pdftotext -layout av1-spec.pdf av1.txt
-    av1tables.py av1.txt media/codecs/av1/src/tile/starts.rs
+    av1tables.py av1.txt media/codecs/av1/src/tile
 
 The standard is version 1.0.0 with Errata 1, https://aomediacodec.github.io/av1-spec/av1-spec.pdf. With `--check`, the
-file is compared instead of written. `rustfmt` shapes the lines, so that it has to be on the PATH.
+files are compared instead of written. `rustfmt` shapes the lines, so that it has to be on the PATH.
 
 Plain python3 with the standard library only: it reads one text file and runs once per edition of the standard.
 """
@@ -148,6 +148,47 @@ def check_scans(text):
             assert numbers(text, f"Mcol_Scan_{name}") == columns, name
 
 
+def matrices(text):
+    """The weights of values (`Quantizer_Matrix`), without those that are parts of others: for each of the 15 levels, and
+    for brightness and color, 32 rows of 32 and 16 rows of 32."""
+    widths = [4, 8, 16, 32, 4, 8, 8, 16, 16, 32, 4, 16, 8, 32]
+    heights = [4, 8, 16, 32, 8, 4, 16, 8, 32, 16, 16, 4, 32, 8]
+    everything = numbers(text, "Quantizer_Matrix")
+    assert [len(level) for level in everything] == [2] * 15
+    chosen = []
+    for weights in (weights for level in everything for weights in level):
+        start, tables = 0, {}
+        for width, height in zip(widths, heights):
+            rows = [weights[start + width * row :][:width] for row in range(height)]
+            tables[width, height] = rows
+            start += width * height
+        assert start == len(weights)
+        square, wide = tables[32, 32], tables[32, 16]
+        for (width, height), table in tables.items():
+            # High ones are wide ones with rows and columns swapped, and small ones have every second, fourth or eighth
+            # row and column.
+            source = square if width == height else wide if width > height else list(zip(*wide))
+            across, down = len(source[0]) // width, len(source) // height
+            rows = source[max(down // 2 - 1, 0) :: down]
+            assert table == [list(row[max(across // 2 - 1, 0) :: across]) for row in rows], (width, height)
+        chosen += [weight for row in square + wide for weight in row]
+    return bytes(chosen)
+
+
+def formatted(source):
+    command = ["rustfmt", "--edition", "2024", "--emit", "stdout"]
+    return subprocess.run(command, input=source, text=True, capture_output=True, check=True).stdout
+
+
+def constant(doc, name, kind, table):
+    shape, inner = "", table
+    while isinstance(inner, list):
+        shape, inner = shape + f"; {len(inner)}]", inner[0]
+    text = str(table)
+    kind = "[" * shape.count(";") + kind + "".join(re.findall(r"; \d+\]", shape)[::-1])
+    return f"/// {doc}\npub(super) static {name}: {kind} = {text};\n"
+
+
 def main():
     paths = [Path(path) for path in sys.argv[1:] if path != "--check"]
     if len(paths) != 2:
@@ -156,12 +197,13 @@ def main():
     # What stands at the top and the bottom of each page.
     text = re.sub(r"^.*(AV1 Bitstream|Section:|Page \d+ of|Final Deliverable).*$", "", text, flags=re.M)
     text = re.sub(r"^\s*\d+ +(Section|Syntax).*$", "", text, flags=re.M)
+    text = re.sub(r"/\*.*?\*/", "", text, flags=re.S)
     check_scans(text)
     coefficients = [
         f"Coefficients {{ {fields(text, COEFFICIENTS, lambda table: table[index])} }}"
         for index in range(4)
     ]
-    source = f"""//! How likely each value is at the start of a stream (section 9.4). `media/scripts/av1tables.py` writes this file.
+    starts = f"""//! How likely each value is at the start of a stream (section 9.4). `media/scripts/av1tables.py` writes this file.
 
 use super::cdfs::{{cdf, Coefficients, Modes, Palettes}};
 
@@ -174,12 +216,53 @@ pub(super) const PALETTES: Palettes = Palettes {{ {fields(text, PALETTES)} }};
 /// For the coefficients, from the finest quantizers to the coarsest.
 pub(super) static COEFFICIENTS: [Coefficients; 4] = [{", ".join(coefficients)}];
 """
-    command = ["rustfmt", "--edition", "2024", "--emit", "stdout"]
-    source = subprocess.run(command, input=source, text=True, capture_output=True, check=True).stdout
-    if "--check" in sys.argv:
-        assert paths[1].read_text() == source, "the file differs"
-    else:
-        paths[1].write_text(source)
+    smooth = [numbers(text, f"Sm_Weights_Tx_{1 << log}x{1 << log}") for log in range(2, 7)]
+    assert [len(weights) for weights in smooth] == [4, 8, 16, 32, 64]
+    tables = [
+        constant(
+            "The step of the first value for each index, for samples of 8, 10 and 12 bits (`Dc_Qlookup`).",
+            "DC_STEPS",
+            "u16",
+            numbers(text, "Dc_Qlookup"),
+        ),
+        constant(
+            "The step of all other values (`Ac_Qlookup`).", "AC_STEPS", "u16", numbers(text, "Ac_Qlookup")
+        ),
+        constant(
+            "How much the nearer end counts in smooth areas, in 256ths, for lengths of 4, 8, 16, 32 and 64 samples, one\n"
+            "/// after the other (`Sm_Weights_Tx_4x4` and so on).",
+            "SMOOTH",
+            "u8",
+            sum(smooth, []),
+        ),
+        constant(
+            "How far a line goes in one direction, in 64ths of a sample, for each sample in the other one. The index is its\n"
+            "/// angle in degrees, and angles that aren't used have 0 (`Dr_Intra_Derivative`).",
+            "SLOPES",
+            "u16",
+            numbers(text, "Dr_Intra_Derivative"),
+        ),
+        constant(
+            "How much each of the 7 samples around 4x2 samples counts for each of these, in 16ths, for the 5 filters\n"
+            "/// (`Intra_Filter_Taps`).",
+            "TAPS",
+            "i8",
+            numbers(text, "Intra_Filter_Taps"),
+        ),
+    ]
+    header = """//! Tables for the reconstruction of samples (sections 7.11.2 and 7.12). `media/scripts/av1tables.py` writes this file.
+"""
+    files = {
+        "starts.rs": formatted(starts).encode(),
+        "tables.rs": formatted("\n".join([header, *tables])).encode(),
+        "matrices.bin": matrices(text),
+    }
+    for name, content in files.items():
+        path = paths[1] / name
+        if "--check" in sys.argv:
+            assert path.read_bytes() == content, f"{name} differs"
+        else:
+            path.write_bytes(content)
 
 
 if __name__ == "__main__":

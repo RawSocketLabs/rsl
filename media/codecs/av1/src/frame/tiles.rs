@@ -1,7 +1,7 @@
 //! The tiles that a frame is cut into, which don't depend on each other.
 
 use alloc::vec::Vec;
-use core::ops::{BitOr, Shl, Shr};
+use core::ops::{BitOr, Range, Shl, Shr};
 
 use crate::bits::Bits;
 use crate::frame::Size;
@@ -165,6 +165,16 @@ impl Tiles {
         columns * rows
     }
 
+    /// The rows and columns of the tile with a number, in units of 4 samples.
+    pub(crate) fn place(&self, number: u32) -> (Range<u32>, Range<u32>) {
+        let (across, _) = self.grid();
+        let part = |starts: &[u32], at: u32| starts[at as usize]..starts[at as usize + 1];
+        (
+            part(&self.rows, number / across),
+            part(&self.columns, number % across),
+        )
+    }
+
     /// How many bits the number of a tile takes (`TileColsLog2` plus `TileRowsLog2`).
     fn number_bits(&self) -> u32 {
         let (columns, rows) = self.grid();
@@ -200,10 +210,6 @@ impl Tiles {
 }
 
 /// Some tiles of a frame that come together.
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "the decoder that needs the tiles comes next")
-)]
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct Group<'a> {
     /// The number of the first one.
@@ -219,10 +225,6 @@ pub(crate) struct Group<'a> {
     bytes: &'a [u8],
 }
 
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "the decoder that needs the tiles comes next")
-)]
 impl<'a> Group<'a> {
     /// Takes the next tile: its number and its bytes. If its size is wrong, nothing can be known of those after it.
     pub(crate) fn next(&mut self) -> Option<Result<(u32, &'a [u8]), Error>> {

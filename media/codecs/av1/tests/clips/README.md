@@ -2,8 +2,8 @@
 
 `random.obu` and `broken.obu` are AV1 streams of headers that [`av1check.py`](../../../../scripts/av1check.py) makes up,
 with everything picked at random that a sequence or a frame can say. Behind the headers are a few random bytes instead of
-tiles, so there are no pictures in them. Each file has several streams one after another, and so has `still.obu`, which is
-about [tiles](#tiles).
+tiles, so there are no pictures in them. Each file has several streams one after another, and so have the others, which are
+about [tiles](#tiles) and [pictures](#pictures).
 
 - `random.obu` breaks no rule. ffmpeg's `trace_headers` reads the same numbers from it as the script does.
 - `broken.obu` also has headers that break a rule or end too early, frames that depend on lost ones, units that come at the
@@ -35,4 +35,23 @@ other streams of keyframes:
 
 ```sh
 AV1_STREAMS=FOLDER_OF_OBU_FILES cargo test --release -p media-av1 --lib -- --ignored --nocapture
+```
+
+## Pictures
+
+What [`pictures.rs`](../it/pictures.rs) decodes has to be exactly what dav1d does. Its checksums are of that.
+
+- `plain.obu` has keyframes of libaom without a loop filter, CDEF or restoration, of ffmpeg's test patterns again. They were
+  picked out of 658 streams with random settings: 11 by how much more of `src/tile/` each one reaches, and two of each of 12
+  kinds of samples.
+- `made.obu` has random headers with random tiles, which use every tool in every combination that the standard allows for a
+  keyframe without filters. Any bytes are symbols of something, so such tiles only lack the mark at their end, and each is cut
+  off soon after its last block. Some seeds are there because a decoder with a certain mistake got only those wrong.
+
+To make `made.obu` again, and to see what differs in one:
+
+```sh
+python3 -B media/scripts/av1pictures.py --clip media/codecs/av1/tests/clips/made.obu 15533 2800 3 4 5 7 8 9 11 13 14 15 21 25 28 \
+  29 30 31 33 35 41 42 44 45 46 50 53 55 56 58 62 63 64 65 67 70 72 73 75 76 79 81 83 87 102 103 101305 105895
+python3 -B media/scripts/av1pictures.py target/release/examples/decode NEW_FOLDER media/codecs/av1/tests/clips/plain.obu
 ```

@@ -87,8 +87,10 @@ and images.
   Where the header itself is lost, all pictures before it are doubtful to those after it.
   FFmpeg differs from the standard in some places, which `h264pictures.py` names and steers clear of.
 - `codecs/av1/` (`media-av1`) — takes AV1 apart into units (`unit.rs`), and reads the headers of sequences (`sequence.rs`)
-  and frames (`frame/`). `tile/` reads the blocks of a tile and the values of their transforms, up to the mark at its end.
-  It doesn't decode pictures yet. `Headers` (`headers.rs`) goes through a stream and keeps the header
+  and frames (`frame/`). `Decoder` (`decoder.rs`) makes pictures, so far only of keyframes without filters, and refuses all
+  else. `tile/` decodes a tile block by block: `block.rs` and those next to it read what a block says, `coefficients.rs` the
+  values of its transforms, `around.rs` and `predict.rs` predict its samples, and `steps.rs` and `inverse.rs` turn the values
+  into what is added to them. What is missing is gray, and the picture says that it is damaged. `Headers` (`headers.rs`) goes through a stream and keeps the header
   of the frame in each of the 8 slots, as later headers build on it. A header that can't be read empties the slots that its
   frame was to go to, so that nothing builds on what was there before without a word. `Again` is an earlier frame that is
   shown now. Doc comments have the names that the standard uses, in brackets. Numbers of frames
@@ -212,7 +214,8 @@ made of them. What CELT makes up for empty frames only has to come close.
 `clips.rs` compares the pictures of small streams with checksums of what FFmpeg decodes, and `hostile.rs` damages them.
 
 `codecs/av1/tests/it` also puts units down number by number, in the order of section 5 of the standard. `clips.rs` compares
-what is read from random headers with a checksum of what the reader in `av1check.py` says. The script finds what differs.
+what is read from random headers with a checksum of what the reader in `av1check.py` says, and `pictures.rs` compares
+pictures with one of what dav1d decodes. The scripts find what differs. `decoder.rs` looks at which pictures come out, and when.
 
 `codecs/png/tests/it` decodes images with the `png` crate and compares one of them byte by byte. For the decoder, `put.rs`
 writes images of all kinds and knows what each pixel has to be. Their rows are not compressed, so where a file is cut
@@ -252,6 +255,7 @@ media/scripts/jpegdecodecheck.py "$TMPDIR/jpegd"   # what media-jpeg decodes mus
 media/scripts/h264check.py video.h264          # media-h264 must read the numbers that ffmpeg does
 media/scripts/h264pictures.py --random 10000   # and decode streams that the script makes up to the samples that ffmpeg does
 media/scripts/av1check.py target/release/examples/headers "$TMPDIR/av1" --random 3000    # media-av1 must read what ffmpeg does
+media/scripts/av1pictures.py target/release/examples/decode "$TMPDIR/av1p" --random 3000    # and decode what dav1d does
 media/scripts/wavcheck.py "$TMPDIR/wav"        # ffmpeg must read what media-wav wrote, and media-wav find what ffmpeg does
 media/scripts/crosscheck.py "$TMPDIR/clips"    # ffprobe, dump, readers, copies and rmedia must agree
 media/scripts/cutcheck.py "$TMPDIR/clips"      # what ffmpeg decodes of a cut must be what it does of the source

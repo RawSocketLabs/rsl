@@ -1,12 +1,17 @@
-//! Goes through the transforms of a block (sections 5.11.34 to 5.11.36).
+//! Goes through the transforms of a block, and makes its samples (sections 5.11.34 to 5.11.36).
 
 use core::ops::{Range, Shr};
 
 use crate::Error;
+use crate::frame::Quantizer;
 use crate::tile::Tile;
+use crate::tile::around::Place;
 use crate::tile::block::Block;
-use crate::tile::coefficients::{Kinds, Trace};
+use crate::tile::canvas::Pixel;
+use crate::tile::coefficients::{Coded, Kinds, Trace};
+use crate::tile::inverse::Inverse;
 use crate::tile::size::{BlockSize, TransformSize, halvings};
+use crate::tile::steps::Steps;
 
 /// The transforms of a block in one plane.
 #[derive(Clone, Copy, Debug)]
@@ -19,31 +24,41 @@ struct Transformed {
     is_whole: bool,
 
     kinds: Kinds,
+
+    steps: Steps,
+
+    /// Whether the samples around are changed before lines are drawn from them, and how: see [`Tile::softens`].
+    softens: Option<bool>,
 }
 
-impl Tile<'_> {
-    /// Reads the values of a block (`residual`). Large blocks are read in squares of 64x64 samples.
+impl<S: Pixel> Tile<'_, S> {
+    /// Decodes the samples of a block (`residual`). Large blocks are read in squares of 64x64 samples.
     pub(super) fn read_residual(&mut self, block: &Block) -> Result<(), Error> {
         let layout = self.frame.sequence.layout;
         let (width, height) = block.size.units();
         let planes = if block.chroma.is_some() { 3 } else { 1 };
         if block.is_empty {
-            let row = block.row - self.top(block);
+            let row = block.row - self.top.0;
             let columns = block.column as usize..(block.column + width) as usize;
             self.state.above.clear(planes, &columns);
             self.left
                 .clear(planes, &(row as usize..(row + height) as usize));
-            return Ok(());
         }
 
         let is_lossless = self.is_lossless(block);
         let quantizer = self.frame.quantizer;
+        // This can change from one superblock to the next.
+        let current = Quantizer {
+            base: self.quantizer,
+            ..quantizer
+        };
         let segment = &self.segments.all[usize::from(block.segment)];
         let kinds = Kinds {
             are_fewer: self.frame.has_fewer_transforms,
             are_coded: quantizer.index(segment) > 0,
             is_lossless,
         };
+        let index = current.index(segment);
         let square = if block.size.longest() == 5 {
             BlockSize::B64x64
         } else {
@@ -71,6 +86,14 @@ impl Tile<'_> {
                         size,
                         is_whole,
                         kinds,
+                        steps: Steps::new(
+                            &quantizer,
+                            index,
+                            plane,
+                            self.frame.sequence.bits,
+                            is_lossless,
+                        ),
+                        softens: self.softens(block, plane),
                     };
                     self.read_square(block, &transformed, part, (row, column))?;
                 }
@@ -79,17 +102,7 @@ impl Tile<'_> {
         Ok(())
     }
 
-    /// The first row of the superblock that a block is in.
-    fn top(&self, block: &Block) -> u32 {
-        let side = if self.frame.sequence.has_large_blocks {
-            32
-        } else {
-            16
-        };
-        block.row / side * side
-    }
-
-    /// Reads all transforms in a part of a block that is as large as `part`. `start` is the row and the column of that
+    /// Decodes all transforms in a part of a block that is as large as `part`. `start` is the row and the column of that
     /// part in the block, in units of 4 samples of brightness.
     fn read_square(
         &mut self,
@@ -115,8 +128,32 @@ impl Tile<'_> {
         Ok(())
     }
 
-    /// Reads a transform, whose place is in units of 4 samples of the plane (`transform_block`).
+    /// Decodes a transform, whose place is in units of 4 samples of the plane (`transform_block`).
     fn read_transformed(
+        &mut self,
+        block: &Block,
+        transformed: &Transformed,
+        row: u32,
+        column: u32,
+    ) -> Result<(), Error> {
+        let Transformed { plane, size, .. } = *transformed;
+        let (across, down) = size.units();
+        self.predict(block, (plane, size), (row, column), transformed.softens);
+        if plane == 0 {
+            let end = |start: u32, size: u32| 4 * (start + size) as usize;
+            self.bright = (end(row, down), end(column, across));
+        }
+        if !block.is_empty {
+            self.read_values(block, transformed, row, column)?;
+        }
+        let (x, y) = halvings(self.frame.sequence.layout, plane);
+        let (row, column) = (row - self.top.0.shr(y), column - self.top.1.shr(x));
+        self.known[plane].add(row..row + down, column..column + across);
+        Ok(())
+    }
+
+    /// Reads the values of a transform, and adds what they stand for to the prediction.
+    fn read_values(
         &mut self,
         block: &Block,
         transformed: &Transformed,
@@ -127,7 +164,7 @@ impl Tile<'_> {
         let (x, y) = halvings(self.frame.sequence.layout, plane);
         let (across, down) = size.units();
         let blocks = &self.state.blocks;
-        let top = self.top(block).shr(y);
+        let top = self.top.0.shr(y);
         // Only what is in the frame counts as a neighbor.
         let near = |start: u32, size: u32, end: u32| -> Range<usize> {
             start as usize..(start + size).min(end) as usize
@@ -149,10 +186,24 @@ impl Tile<'_> {
         let part = |start: u32, size: u32| start as usize..(start + size) as usize;
         self.state.above.set(plane, part(column, across), trace);
         self.left.set(plane, part(row - top, down), trace);
-        if coded.is_some() {
-            let (width, height) = size.coded().units();
-            self.values.all[..(16 * width * height) as usize].fill(0);
-        }
+        let Some((Coded { kind, count }, _)) = coded else {
+            return Ok(());
+        };
+
+        let (width, height) = size.coded().units();
+        let values = &mut self.values.all[..(16 * width * height) as usize];
+        let order = &size.order(kind.direction())[..count];
+        let rows = transformed.steps.undo(values, order, size, kind);
+        let inverse = Inverse {
+            size,
+            kind: (!transformed.kinds.is_lossless).then_some(kind),
+            values,
+            rows,
+        };
+        let at = Place::new((row, column), (across, down));
+        let bits = self.frame.sequence.bits;
+        inverse.add_to(&mut self.state.area(plane, bits, &at));
+        values.fill(0);
         Ok(())
     }
 }

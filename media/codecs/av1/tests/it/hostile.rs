@@ -1,10 +1,12 @@
 //! Bytes that no encoder wrote.
 
 use media_av1::{Error, Headers, Setup, Units};
+use media_picture::Picture;
 use proptest::collection::vec;
 use proptest::prelude::*;
 
 use crate::clips::{BROKEN, RANDOM};
+use crate::pictures::{MADE, decode};
 
 /// Reads all units, and counts those that say something of a frame.
 fn count(stream: &[u8]) -> usize {
@@ -37,6 +39,9 @@ fn a_header_that_ends_early_is_refused() {
     assert!(cuts > 1000, "{cuts}");
 }
 
+/// The limit of a decoder that gets damaged streams, which can ask for any size.
+const MOST: u64 = 1 << 20;
+
 proptest! {
     /// Flipped bits of real streams get further than random bytes.
     #[test]
@@ -57,6 +62,30 @@ proptest! {
         count(&bytes);
         if let Ok(setup) = Setup::new(&bytes) {
             setup.units.for_each(drop);
+        }
+    }
+}
+
+proptest! {
+    // Each decodes 48 streams.
+    #![proptest_config(ProptestConfig::with_cases(24))]
+
+    /// Whatever is broken, a picture is never larger than allowed.
+    #[test]
+    fn damaged_pictures_do_not_panic(
+        flips in vec((any::<prop::sample::Index>(), 0..8_u32), 1..40),
+    ) {
+        let mut stream = MADE.to_vec();
+        for (at, bit) in flips {
+            let at = at.index(stream.len());
+            stream[at] ^= 1_u8 << bit;
+        }
+        for shown in decode(&stream, MOST).0 {
+            let format = match &shown.picture {
+                Picture::Eight(frame) => *frame.format(),
+                Picture::Sixteen(frame) => *frame.format(),
+            };
+            prop_assert!(u64::from(format.width) * u64::from(format.height) <= MOST);
         }
     }
 }

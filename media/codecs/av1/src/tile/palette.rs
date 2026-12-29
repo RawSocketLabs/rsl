@@ -8,6 +8,7 @@ use alloc::vec::Vec;
 
 use crate::tile::Tile;
 use crate::tile::block::{Block, Mode, Palette};
+use crate::tile::canvas::Pixel;
 use crate::tile::cdfs::Palettes;
 use crate::tile::symbols::Symbols;
 
@@ -135,7 +136,7 @@ fn read_second_colors(symbols: &mut Symbols<'_>, count: usize, bits: u32) -> Col
     colors
 }
 
-impl Tile<'_> {
+impl<S: Pixel> Tile<'_, S> {
     /// Reads the palettes of a block, of which `above` and `left` are the neighbors (`palette_mode_info`).
     pub(super) fn read_palettes(
         &mut self,

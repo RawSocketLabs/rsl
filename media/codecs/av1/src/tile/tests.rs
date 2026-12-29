@@ -35,7 +35,7 @@ impl Count {
     fn of(stream: &[u8]) -> Self {
         let mut count = Self::default();
         each_tile(stream, |frame, state, number, bytes| {
-            match Tile::new(frame, state, number, bytes).read() {
+            match Tile::new(frame, state, number, bytes).decode() {
                 Ok(()) => count.tiles += 1,
                 Err(Error::Unsupported(_)) => count.unsupported += 1,
                 Err(error) => {
@@ -48,15 +48,20 @@ impl Count {
     }
 }
 
+/// That of a frame before its first tile.
+fn state(frame: &Frame) -> State<u16> {
+    State::new(frame, 1 << 30).expect("a small frame")
+}
+
 /// Calls `then` with every tile of the frames that build on no other.
-fn each_tile(stream: &[u8], mut then: impl FnMut(&Frame, &mut State, u32, &[u8])) {
+fn each_tile(stream: &[u8], mut then: impl FnMut(&Frame, &mut State<u16>, u32, &[u8])) {
     let mut headers = Headers::new();
-    let mut open: Option<(Arc<Frame>, State)> = None;
+    let mut open: Option<(Arc<Frame>, State<u16>)> = None;
     for unit in Units::new(stream) {
         let unit = unit.expect("a unit");
         let (header, tiles) = headers.read_all(&unit).expect("a header");
         if let Some(Header::New(frame)) = header {
-            let state = State::new(&frame);
+            let state = state(&frame);
             open = Some((frame, state));
         }
         let (Some(mut tiles), Some((frame, state))) = (tiles, &mut open) else {
@@ -82,7 +87,7 @@ fn tiles_end_where_they_should() {
 #[test]
 fn an_end_at_another_place_is_an_error() {
     each_tile(STILL, |frame, _, number, bytes| {
-        let read = |bytes: &[u8]| Tile::new(frame, &mut State::new(frame), number, bytes).read();
+        let read = |bytes: &[u8]| Tile::new(frame, &mut state(frame), number, bytes).decode();
         let last = bytes.len() - 1;
         assert!(read(&bytes[..last]).is_err(), "a tile that is cut");
 
@@ -106,7 +111,7 @@ fn damaged_tiles_are_read_without_a_panic() {
             let mut changed = bytes.to_vec();
             let place = bytes.len() * step / 32;
             changed[place].bitxor_assign(1_u8.rotate_left(step.try_into().unwrap_or_default()));
-            let read = Tile::new(frame, &mut State::new(frame), number, &changed).read();
+            let read = Tile::new(frame, &mut state(frame), number, &changed).decode();
             tiles += 1;
             unnoticed += usize::from(read.is_ok());
         }
@@ -141,12 +146,12 @@ fn random_tiles_are_read_without_a_panic() {
     let mut blocks = 0;
     for frame in &frames {
         for _ in 0..4 {
-            let mut state = State::new(frame);
+            let mut state = state(frame);
             for number in 0..(frame.tiles.columns.len() - 1) * (frame.tiles.rows.len() - 1) {
                 let bytes: Vec<u8> = (0..400).map(|_| random()).collect();
                 let number = number.try_into().expect("a number");
                 // Random bytes hardly ever have the mark at the right place.
-                let _ = Tile::new(frame, &mut state, number, &bytes).read();
+                let _ = Tile::new(frame, &mut state, number, &bytes).decode();
             }
             blocks += state.blocks.len();
         }
@@ -164,8 +169,8 @@ fn nothing_is_read_after_the_bytes() {
     let mut most = 0;
     each_tile(STILL, |frame, _, number, bytes| {
         for few in [&[0], &[0xFF], &bytes[..1]] {
-            let mut state = State::new(frame);
-            let read = Tile::new(frame, &mut state, number, few).read();
+            let mut state = state(frame);
+            let read = Tile::new(frame, &mut state, number, few).decode();
             assert!(read.is_err(), "a tile of one byte");
             most = most.max(state.blocks.len());
         }

@@ -47,8 +47,7 @@ fn short_again(again: &Again) -> String {
 }
 
 /// CRC-32, as in Python's `zlib.crc32`.
-fn checksum(lines: &[String]) -> u32 {
-    let bytes = lines.iter().flat_map(|line| line.bytes().chain(*b"\n"));
+pub(crate) fn checksum(bytes: impl Iterator<Item = u8>) -> u32 {
     !bytes.fold(!0, |mut sum, byte| {
         sum ^= u32::from(byte);
         for _ in 0..8 {
@@ -64,7 +63,8 @@ fn check(stream: &[u8], count: usize, errors: usize, sum: u32) {
     let lines = lines(stream);
     let wrong = lines.iter().filter(|line| line.ends_with(": error"));
     assert_eq!((lines.len(), wrong.count()), (count, errors));
-    assert_eq!(checksum(&lines), sum);
+    let bytes = lines.iter().flat_map(|line| line.bytes().chain(*b"\n"));
+    assert_eq!(checksum(bytes), sum);
 }
 
 #[test]

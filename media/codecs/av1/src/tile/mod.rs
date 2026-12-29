@@ -1,16 +1,24 @@
-//! Reads the tiles of a frame: how they are cut into blocks, and what each block says (section 5.11).
+//! Decodes the tiles of a frame: how they are cut into blocks, what each block says (section 5.11), and the samples that
+//! this makes, before any filter (sections 7.11 to 7.13).
 
+mod around;
 mod block;
+mod canvas;
 mod cdfs;
 mod coefficients;
 mod info;
+mod inverse;
+mod known;
 mod palette;
 mod partition;
+mod predict;
 mod residual;
 mod restoration;
 mod size;
 mod starts;
+mod steps;
 mod symbols;
+mod tables;
 #[cfg(test)]
 mod tests;
 mod transform;
@@ -19,12 +27,18 @@ use alloc::boxed::Box;
 use alloc::vec;
 use alloc::vec::Vec;
 use core::array;
-use core::ops::Range;
+use core::ops::{Range, Shl, Shr};
+
+use media_picture::{Edges, Frame as Canvas};
 
 use crate::frame::{Frame, Segment};
+use crate::tile::around::Place;
 use crate::tile::block::Blocks;
+use crate::tile::canvas::Area;
+pub(crate) use crate::tile::canvas::Pixel;
 use crate::tile::cdfs::Cdfs;
 use crate::tile::coefficients::{Edge, Values};
+use crate::tile::known::Known;
 use crate::tile::palette::Indexes;
 use crate::tile::restoration::{Last, Units};
 use crate::tile::size::{BlockSize, halvings};
@@ -33,7 +47,10 @@ use crate::{Error, Sequence};
 
 /// What all tiles of a frame say about it.
 #[derive(Debug)]
-pub(crate) struct State {
+pub(crate) struct State<S> {
+    /// Its samples. All planes go on to the end of the last square of 64x64 samples of brightness, as transforms do.
+    pub(crate) picture: Canvas<S>,
+
     /// Its blocks.
     blocks: Blocks,
 
@@ -48,14 +65,26 @@ pub(crate) struct State {
     above: Edge,
 }
 
-impl State {
-    /// That of a frame before its first tile. It has 4 bytes for every 16 samples and later one [`Block`](block::Block) for
-    /// each block, so whoever calls this has to limit how large a frame may be.
-    pub(crate) fn new(frame: &Frame) -> Self {
+impl<S: Pixel> State<S> {
+    /// That of a frame before its first tile. Its samples can take `most` bytes. There are also 4 bytes for every 16 samples
+    /// of brightness, and later one [`Block`](block::Block) for each block.
+    pub(crate) fn new(frame: &Frame, most: u64) -> Result<Self, Error> {
         let layout = frame.sequence.layout;
+        let mut format = frame.format();
+        format.width = frame.size.coded_width;
+        let hidden = Edges {
+            right: format.width.next_multiple_of(64) - format.width,
+            bottom: format.height.next_multiple_of(64) - format.height,
+            ..Edges::default()
+        };
+        let picture = Canvas::new(format, hidden, most).map_err(|error| match error {
+            media_picture::Error::TooLarge(most) => Error::OverLimit(most),
+            _ => Error::Memory,
+        })?;
         let blocks = Blocks::new(&frame.size);
         let squares = blocks.columns.div_ceil(16) * blocks.rows.div_ceil(16);
-        Self {
+        Ok(Self {
+            picture,
             cdef: vec![None; squares as usize],
             units: Units::of(frame),
             above: Edge::new(
@@ -63,6 +92,42 @@ impl State {
                 array::from_fn(|plane| halvings(layout, plane).0),
             ),
             blocks,
+        })
+    }
+
+    /// Makes a tile gray.
+    pub(crate) fn blank_tile(&mut self, frame: &Frame, number: u32) {
+        let (rows, columns) = frame.tiles.place(number);
+        self.blank(frame, rows, columns);
+    }
+
+    /// Makes a part of the picture gray, whose place is in units of 4 samples.
+    fn blank(&mut self, frame: &Frame, rows: Range<u32>, columns: Range<u32>) {
+        let middle = S::of(1_i32.shl(frame.sequence.bits - 1));
+        for plane in 0..frame.sequence.layout.planes() {
+            let (x, y) = halvings(frame.sequence.layout, plane);
+            let part = |units: &Range<u32>, halving: u8| {
+                4 * units.start.shr(halving) as usize
+                    ..4 * units.end.div_ceil(1_u32.shl(halving)) as usize
+            };
+            let (rows, columns) = (part(&rows, y), part(&columns, x));
+            let mut samples = self.picture.stored_mut(plane);
+            for row in samples.rows_mut().skip(rows.start).take(rows.len()) {
+                row[columns.clone()].fill(middle);
+            }
+        }
+    }
+
+    /// The samples of a transform.
+    fn area(&mut self, plane: usize, bits: u8, at: &Place) -> Area<'_, S> {
+        let plane = self.picture.stored_mut(plane);
+        let stride = plane.stride();
+        Area {
+            samples: &mut plane.into_samples()[at.row * stride + at.column..],
+            stride,
+            width: at.width,
+            height: at.height,
+            bits: bits.into(),
         }
     }
 }
@@ -99,12 +164,12 @@ impl Segments {
 }
 
 /// A tile while it is read.
-pub(crate) struct Tile<'a> {
+pub(crate) struct Tile<'a, S> {
     frame: &'a Frame,
 
     segments: Segments,
 
-    state: &'a mut State,
+    state: &'a mut State<S>,
 
     symbols: Symbols<'a>,
 
@@ -136,21 +201,26 @@ pub(crate) struct Tile<'a> {
 
     /// Which color of its palettes each sample of the block has, for brightness and for color.
     indexes: [Indexes; 2],
+
+    /// The row and the column of the superblock that is read, in units of 4 samples.
+    top: (u32, u32),
+
+    /// What is known of it in each plane.
+    known: [Known; 3],
+
+    /// The row and the column where the last transform of brightness ends, in samples (`MaxLumaH` and `MaxLumaW`).
+    bright: (usize, usize),
 }
 
-impl<'a> Tile<'a> {
+impl<'a, S: Pixel> Tile<'a, S> {
     /// The tile with a number, of which `bytes` are the data.
     pub(crate) fn new(
         frame: &'a Frame,
-        state: &'a mut State,
+        state: &'a mut State<S>,
         number: u32,
         bytes: &'a [u8],
     ) -> Self {
-        let tiles = &frame.tiles;
-        let number = number as usize;
-        let across = tiles.columns.len() - 1;
-        let part = |starts: &[u32], at: usize| starts[at]..starts[at + 1];
-        let columns = part(&tiles.columns, number % across);
+        let (rows, columns) = frame.tiles.place(number);
         let sequence: &Sequence = &frame.sequence;
         let side = if sequence.has_large_blocks { 32 } else { 16 };
         state
@@ -161,7 +231,8 @@ impl<'a> Tile<'a> {
             state,
             symbols: Symbols::new(bytes, frame.is_adaptive),
             cdfs: Box::new(Cdfs::new(frame.quantizer.base)),
-            rows: part(&tiles.rows, number / across),
+            top: (rows.start, columns.start),
+            rows,
             columns,
             left: Edge::new(
                 side,
@@ -173,12 +244,32 @@ impl<'a> Tile<'a> {
             last: [Last::START; 3],
             values: Box::new(Values::new()),
             indexes: [Indexes::new(), Indexes::new()],
+            known: [Known::new(); 3],
+            bright: (0, 0),
             frame,
         }
     }
 
-    /// Reads all of it (`decode_tile`).
-    pub(crate) fn read(mut self) -> Result<(), Error> {
+    /// Decodes all of it (`decode_tile`). From where it can't be read any more, it is gray.
+    pub(crate) fn decode(mut self) -> Result<(), Error> {
+        self.decode_blocks().inspect_err(|_| {
+            let side = if self.frame.sequence.has_large_blocks {
+                32
+            } else {
+                16
+            };
+            let (row, column) = self.top;
+            let below = (row + side).min(self.rows.end);
+            self.state
+                .blank(self.frame, row..below, column..self.columns.end);
+            self.state
+                .blank(self.frame, below..self.rows.end, self.columns.clone());
+        })?;
+        self.symbols.finish()
+    }
+
+    /// Decodes all its blocks.
+    fn decode_blocks(&mut self) -> Result<(), Error> {
         let sequence = &self.frame.sequence;
         let size = if sequence.has_large_blocks {
             BlockSize::B128x128
@@ -205,9 +296,24 @@ impl<'a> Tile<'a> {
                         );
                     }
                 }
+                self.start_superblock(width, (row, column));
                 self.read_partition(size, row, column)?;
             }
         }
-        self.symbols.finish()
+        Ok(())
+    }
+
+    /// Notes which samples are known before the superblock at `top`, which has `side` units along each edge
+    /// (`clear_block_decoded_flags`).
+    fn start_superblock(&mut self, side: u32, top: (u32, u32)) {
+        self.top = top;
+        let layout = self.frame.sequence.layout;
+        for (plane, known) in self.known.iter_mut().enumerate() {
+            let (x, y) = halvings(layout, plane);
+            // Its last unit of color may be halfway out of the tile.
+            let across = (self.columns.end - top.1).shr(x);
+            let down = (self.rows.end - top.0).shr(y);
+            known.start((side.shr(x), side.shr(y)), across, down);
+        }
     }
 }

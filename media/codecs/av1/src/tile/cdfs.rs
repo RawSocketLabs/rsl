@@ -119,6 +119,7 @@ pub(super) struct Modes {
     pub(super) transform_depth: [[Cdf<3>; 3]; 3],
 
     /// Whether a transform is cut, for blocks that are predicted from other frames.
+    #[expect(dead_code, reason = "such frames can't be decoded yet")]
     pub(super) is_split: [Cdf<2>; 21],
 
     /// Whether brightness is predicted by a filter, by the size of the block.

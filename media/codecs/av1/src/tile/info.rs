@@ -7,6 +7,7 @@ use core::ops::Shl;
 use crate::frame::Transforms;
 use crate::tile::Tile;
 use crate::tile::block::{Block, Chroma, Filter, Mode, Palette};
+use crate::tile::canvas::Pixel;
 use crate::tile::cdfs::Cdf;
 use crate::tile::palette;
 use crate::tile::size::{BlockSize, TransformSize, halvings};
@@ -61,7 +62,7 @@ fn segment_near(likely: u8, distance: u8, count: u8) -> u8 {
     }
 }
 
-impl Tile<'_> {
+impl<S: Pixel> Tile<'_, S> {
     /// What the segment of a block is like.
     fn segment(&self, block: &Block) -> &Segment {
         &self.segments.all[usize::from(block.segment)]

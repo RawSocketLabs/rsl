@@ -33,6 +33,12 @@ pub enum Error {
 
     /// A frame uses this tool of the standard, which this crate doesn't have yet.
     Unsupported(&'static str),
+
+    /// Frames would take more bytes than the caller allows, which is this many.
+    OverLimit(u64),
+
+    /// There is not enough memory for a frame.
+    Memory,
 }
 
 impl fmt::Display for Error {
@@ -47,6 +53,8 @@ impl fmt::Display for Error {
             Self::NoReference => f.write_str("a frame that another depends on is missing"),
             Self::TileList => f.write_str("lists of tiles are not supported"),
             Self::Unsupported(tool) => write!(f, "{tool} are not supported yet"),
+            Self::OverLimit(most) => write!(f, "frames would take more than {most} bytes"),
+            Self::Memory => f.write_str("not enough memory for a frame"),
         }
     }
 }

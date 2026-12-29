@@ -1,7 +1,10 @@
-//! Reads AV1, the video codec of the Alliance for Open Media, up to the samples: what a stream says about its frames, but
-//! not yet the pictures themselves.
+//! Decodes AV1, the video codec of the Alliance for Open Media. So far that is what a stream says about any of its frames, and
+//! the pictures of keyframes without filters.
 //!
-//! This takes a stream apart into its units, and reads the headers of its sequences and frames:
+//! [`Decoder`] makes pictures. Most encoders use at least one of the filters that it can't do yet, or have frames that depend
+//! on others. It refuses those with [`Error::Unsupported`], so that no picture is quietly wrong.
+//!
+//! [`Headers`] only reads what a stream says about its sequences and frames:
 //!
 //! ```
 //! use media_av1::{FrameKind, Header, Headers, Units};
@@ -39,15 +42,16 @@
 extern crate alloc;
 
 mod bits;
+mod decoder;
 mod error;
 mod frame;
 mod headers;
 mod sequence;
 mod setup;
-#[expect(dead_code, reason = "the decoder that needs the tiles comes next")]
 mod tile;
 mod unit;
 
+pub use decoder::{Decoder, Shown};
 pub use error::Error;
 pub use frame::{
     Cdef, ColorGrain, Filter, FilterChange, Frame, FrameKind, Grain, GrainPoint, Inter, LoopFilter,

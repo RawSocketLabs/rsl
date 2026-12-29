@@ -2,6 +2,7 @@
 
 use crate::Error;
 use crate::tile::Tile;
+use crate::tile::canvas::Pixel;
 use crate::tile::cdfs::Cdf;
 use crate::tile::size::BlockSize;
 
@@ -85,7 +86,7 @@ impl<const N: usize> Cdf<N> {
     }
 }
 
-impl Tile<'_> {
+impl<S: Pixel> Tile<'_, S> {
     /// Reads how a square is cut whose upper left corner is in the frame.
     fn read_cut(&mut self, size: BlockSize, row: u32, column: u32) -> Partition {
         let blocks = &self.state.blocks;
