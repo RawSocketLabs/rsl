@@ -107,7 +107,10 @@ impl Grid {
     }
 
     fn uniform(total: u32, count: u8, max: u8) -> Result<Vec<u32>, Error> {
-        if count == 0 || count > max || u32::from(count) > total {
+        if count > max {
+            return Err(Error::Limit("tile dimensions"));
+        }
+        if count == 0 || u32::from(count) > total {
             return Err(Error::Value("tile count"));
         }
         (0..=count)
@@ -119,7 +122,10 @@ impl Grid {
     }
 
     fn explicit(total: u32, sizes: &[u32], max: u8) -> Result<Vec<u32>, Error> {
-        if total == 0 || sizes.len() >= usize::from(max) {
+        if sizes.len() >= usize::from(max) {
+            return Err(Error::Limit("tile dimensions"));
+        }
+        if total == 0 {
             return Err(Error::Value("tile count"));
         }
         let mut boundaries = Vec::with_capacity(sizes.len() + 2);

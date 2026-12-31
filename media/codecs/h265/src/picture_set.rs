@@ -233,11 +233,14 @@ impl PictureSet {
 
     /// Checks this picture set against its sequence and derives CTB and tile
     /// boundaries from the coded dimensions, including padded edge blocks.
+    /// Checks syntax and geometry. Profile-specific tile sizes and VUI
+    /// segmentation restrictions are outside this check.
     ///
     /// # Errors
     ///
     /// If the IDs, coding tools, bit depths, block sizes or tile dimensions
-    /// conflict, or the picture needs more than `u32::MAX` CTBs.
+    /// conflict, the grid exceeds 40 columns or 44 rows, or the picture
+    /// needs more than `u32::MAX` CTBs.
     pub fn grid(&self, sequence: &SequenceSet) -> Result<Grid, Error> {
         if sequence.id != self.sequence_id {
             return Err(Error::Value("pps_seq_parameter_set_id"));

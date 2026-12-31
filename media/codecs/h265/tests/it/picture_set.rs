@@ -238,6 +238,25 @@ fn counts_and_signed_fields_are_bounded_before_use() {
 }
 
 #[test]
+fn edits_report_the_same_tile_limit_as_the_bitstream() {
+    let mut picture = read(&uniform(2, 2)).unwrap();
+    let s = sequence(1024, 1024, 10);
+    for tiles in [
+        Tiles::Uniform {
+            columns: 41,
+            rows: 1,
+        },
+        Tiles::Explicit {
+            widths: vec![],
+            heights: vec![1; 44],
+        },
+    ] {
+        picture.tiles = Some(tiles);
+        assert_eq!(picture.grid(&s), Err(Error::Limit("tile dimensions")));
+    }
+}
+
+#[test]
 fn very_wide_pictures_do_not_need_a_per_block_map() {
     let p = read(&uniform(40, 1)).unwrap();
     let grid = p.grid(&sequence(u32::MAX - 7, 16, 10)).unwrap();
