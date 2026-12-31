@@ -85,7 +85,7 @@ fn the_readme_shows_what_is_printed() {
         assert_eq!(run_in(&folder, &arguments), expected, "{command}");
         count += 1;
     }
-    assert_eq!(count, 27);
+    assert_eq!(count, 28);
 }
 
 #[test]
@@ -593,6 +593,21 @@ fn a_picture_goes_through_pipes() {
         assert!(out.starts_with(b"\xFF\xD8") && out == read(named[0]));
     }
     assert!(read("small.JPEG").len() < read("new.jpg").len());
+}
+
+#[test]
+fn declared_alpha_is_a_property_of_the_video_setup() {
+    let mode = |name, index: usize| {
+        let json = report(name);
+        json["tracks"][index]["setups"][0]
+            .get("alpha_mode")
+            .unwrap()
+            .clone()
+    };
+    assert_eq!(mode("badge.webm", 0), json!(1));
+    assert_eq!(mode("talk.webm", 0), json!(0));
+    assert_eq!(mode("talk.webm", 1), Value::Null);
+    assert_eq!(mode("talk.mp4", 0), Value::Null);
 }
 
 #[test]

@@ -21,6 +21,17 @@ not read: udta at byte 13693
 There is a line for the file, one for each track, and one for each kind of thing that is damaged or that
 `rmedia` does not read. The frames are not read, so it is fast for files of any size.
 
+For a WebM or Matroska video, `alpha` means the track declares transparency. The frames can still be
+fully opaque. `inspect --json` gives the declaration in `.tracks[].setups[].alpha_mode`.
+
+```console
+$ rmedia inspect badge.webm
+badge.webm  WebM  0:01.000  3.4 kB  27 kb/s
+  0  video  VP9  64x36, alpha, 10 fps
+the frames were not read: lengths and rates are what the file says
+not read: Tags at byte 346
+```
+
 A damaged file is described as far as it can be read, and `rmedia` still exits with 0. It exits with 1 if
 no track can be read, and with 2 if the command itself is wrong.
 
@@ -531,6 +542,7 @@ $ rmedia inspect --json talk.mp4
           "external": false,
           "width": 160,
           "height": 90,
+          "alpha_mode": null,
           "sample_rate": null,
           "channels": null,
           "bits": null
@@ -563,6 +575,7 @@ $ rmedia inspect --json talk.mp4
           "external": false,
           "width": null,
           "height": null,
+          "alpha_mode": null,
           "sample_rate": 48000.0,
           "channels": 1,
           "bits": null
@@ -619,6 +632,7 @@ and words where a field holds one of a few.
 | `packing` | What was done to the codec's frames: `none`, `stripped`, `zlib`, `encrypted` or `unknown`. |
 | `external` | Whether the frames are in another file. |
 | `width`, `height` | In pixels as coded. A file may ask for the picture to be stretched, turned or cut. |
+| `alpha_mode` | Effective Matroska or WebM `AlphaMode`. The default is 0. A value of 1 declares a mask. Other values are kept as stored. `null` outside Matroska and WebM video. |
 | `sample_rate`, `channels` | As the container has them. The codec's own setup can differ, and is then right. |
 | `bits` | Of a value of uncompressed sound, or of FLAC. If a WAV file stores more than count, those that count. |
 
