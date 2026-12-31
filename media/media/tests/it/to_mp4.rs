@@ -863,6 +863,44 @@ fn h265_with_parameter_sets_in_its_frames() {
     }
 }
 
+/// An open GOP cut can start with a CRA, then a RASL whose predecessor is
+/// missing. That packet stays in decoding order but starts no playback.
+#[test]
+fn the_first_displayed_picture_anchors_an_open_gop() {
+    let clock = Clock::per_second(30_000);
+    for size in 1_u8..=4 {
+        let setup = hevc(size, &[(0xA0, true), (0xA1, true), (0xA2, true)]);
+        let duration = element(&[0x23, 0xE3, 0x83], &33_366_667_u32.to_be_bytes());
+        let entry = video_as(HEVC, &setup, &[], &[duration]);
+        let nal = |number: u8| sized(size.into(), &[number << 1, 1, 0x80]);
+        for (start, leading, visible) in [(21, 8, 0), (16, 9, 0), (21, 6, 1), (19, 7, 1)] {
+            let frame = |time, number| Put {
+                key: number >= 16,
+                body: nal(number),
+                ..Put::new(1, time, 0)
+            };
+            let mut blocks = [
+                frame(0, start),
+                frame(-33, leading),
+                frame(34, 1),
+                frame(100, 21),
+                frame(67, 8),
+                frame(134, 1),
+            ];
+
+            // An in-band set must not end the search for the first VCL unit.
+            blocks[0].body = [nal(33), nal(start)].concat();
+            let made = convert(&film(std::slice::from_ref(&entry), &blocks));
+            let pts = made.pts(0);
+            assert_eq!(pts.len(), blocks.len());
+            assert_eq!(pts[0] - pts[1], 1001);
+            assert_eq!(pts[3] - pts[4], 1001);
+            let length = Span::new(if visible == 0 { 5005 } else { 6006 }, clock);
+            assert_plays(&made.edits(0)[0], pts[visible], length);
+        }
+    }
+}
+
 /// Many programs repeat the parameter sets of the setup in every keyframe, which changes nothing.
 #[test]
 fn h264_with_parameter_sets_in_its_frames() {

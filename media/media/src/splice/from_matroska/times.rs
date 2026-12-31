@@ -33,6 +33,9 @@ pub(super) struct Frame {
 
     /// The block is for decoding only.
     pub(super) invisible: bool,
+
+    /// A leading HEVC picture that is skipped at random access.
+    pub(super) suppressed: bool,
 }
 
 /// How the frames of a sound follow one another.
@@ -172,8 +175,20 @@ impl Timeline {
     ) -> Option<Self> {
         let stored_pts: Option<Vec<_>> = frames.iter().map(|frame| frame.pts).collect();
         let stored_pts = stored_pts?;
-        let Some(&first) = stored_pts.iter().min() else {
+        let Some((place, &first)) = stored_pts.iter().enumerate().min_by_key(|&(_, t)| t) else {
             return Some(Self::empty());
+        };
+
+        // An open GOP cut may include skipped pictures with earlier timestamps.
+        let (index, shown) = if frames[place].suppressed {
+            stored_pts
+                .iter()
+                .copied()
+                .enumerate()
+                .filter(|(i, _)| !frames[*i].suppressed)
+                .min_by_key(|&(_, t)| t)?
+        } else {
+            (place, first)
         };
         let even = Self::grid(stored).and_then(|grid| {
             let pts = grid.snap(stored, first, &stored_pts)?;
@@ -211,6 +226,9 @@ impl Timeline {
         // A picture that lasts no time would never be shown.
         let length = said.or(usual).unwrap_or(0).max(1);
 
+        // Retain all samples in decoding order, but start the edit on the
+        // snapped time of the first picture that can actually be shown.
+        let start = pts[index];
         let decoded = DecodeTimes::from_presentation(&pts)?.times;
         let nexts = decoded.iter().skip(1).copied().map(Some).chain([None]);
         let made = frames.iter().zip(pts).zip(decoded.iter().zip(nexts));
@@ -221,14 +239,14 @@ impl Timeline {
             duration: next.map_or(length, |next| next.abs_diff(dts)),
             len: frame.len,
             key: frame.key,
-            invisible: frame.invisible,
+            invisible: frame.invisible || frame.suppressed,
         });
         let made = made.collect();
-        let since = Exact::new(first.checked_sub(zero)?, Clock::NANOSECONDS)?;
+        let since = Exact::new(shown.checked_sub(zero)?, Clock::NANOSECONDS)?;
         let offset = since.minus(Exact::new(delay, Clock::NANOSECONDS)?)?;
         let end = latest.checked_add_unsigned(length)?;
         let timing = Timing::new(clock);
-        Self { timing, made }.starting(offset, 0, end)
+        Self { timing, made }.starting(offset, start, end)
     }
 
     /// Makes it play from `start` until `end` in its own time, `offset` after the file starts.

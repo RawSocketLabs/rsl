@@ -164,12 +164,18 @@ impl Search {
 
     /// Whether the frame at `frame` has parameter sets that are not known. If that can't be told, only H.265 is
     /// taken to have some: many players look for those of H.264 anyway, and fewer know the name that says so.
-    pub(super) fn is_met(&self, frame: Range<u64>, source: &mut Input<'_>) -> io::Result<bool> {
+    /// Also return the type of the first base-layer HEVC slice, if identified.
+    pub(super) fn inspect(
+        &self,
+        frame: Range<u64>,
+        source: &mut Input<'_>,
+    ) -> io::Result<(bool, Option<u8>)> {
         let mut at = frame.start;
+        let mut has_sets = false;
         for _ in 0..Self::MOST {
             let start = at + u64::from(self.size_len);
             if start >= frame.end {
-                return Ok(self.is_h265 && at != frame.end);
+                return Ok((has_sets || (self.is_h265 && at != frame.end), None));
             }
             let bytes = source.get(at..start + 1)?;
             let (&first, size) = bytes.split_last().unwrap_or((&0, &[]));
@@ -177,13 +183,33 @@ impl Search {
             let size = size.fold(0_u64, |size, &byte| size * 256 + u64::from(byte));
             let end = start + size;
             match self.unit(first) {
-                Unit::Picture if self.is_h265 => return Ok(false),
-                Unit::Set if !self.is_known(start..end.min(frame.end), source)? => return Ok(true),
+                Unit::Picture if self.is_h265 => {
+                    if end > frame.end || size < 3 {
+                        return Ok((has_sets, None));
+                    }
+                    let header = source.get(start..start + 3)?;
+                    return Ok((has_sets, Self::first_slice(header)));
+                }
+                Unit::Set if !self.is_known(start..end.min(frame.end), source)? => {
+                    if !self.is_h265 {
+                        return Ok((true, None));
+                    }
+                    has_sets = true;
+                }
                 _ => {}
             }
             at = end;
         }
-        Ok(self.is_h265)
+        Ok((self.is_h265, None))
+    }
+
+    /// The first bit after the two-byte header marks the first slice segment.
+    fn first_slice(header: &[u8]) -> Option<u8> {
+        let unit = media_h265::Unit::new(header).ok()?;
+        match unit.kind {
+            media_h265::Kind::Slice(n) if unit.layer == 0 && *header.get(2)? >= 128 => Some(n),
+            _ => None,
+        }
     }
 
     fn is_known(&self, set: Range<u64>, source: &mut Input<'_>) -> io::Result<bool> {

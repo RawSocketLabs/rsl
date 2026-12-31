@@ -58,6 +58,9 @@ struct Strip<'a> {
     /// Looks for parameter sets in the frames, until some are found.
     search: Option<Search>,
 
+    /// We started at a CRA or BLA and are still reading its leading pictures.
+    leading: bool,
+
     /// How much of the first frame is not to be heard, in nanoseconds.
     cut_before: u64,
 
@@ -386,6 +389,7 @@ impl Found<'_> {
                 before: None,
                 key: packet.key,
                 invisible: block.invisible,
+                suppressed: false,
             };
             strip.look_into(&mut frame, source)?;
             strip.frames.push(frame);
@@ -397,9 +401,9 @@ impl Found<'_> {
 impl<'a> Strip<'a> {
     fn new(track: &'a MatroskaTrack, is_wanted: bool) -> Self {
         let setup = track.setup();
-        let setup = setup.as_deref().filter(|_| is_wanted).unwrap_or_default();
+        let setup = setup.as_deref().unwrap_or_default();
         let search = match Codec::of_matroska(&track.codec) {
-            Codec::H264 => Avc::of(setup).map(|avc| avc.search()),
+            Codec::H264 if is_wanted => Avc::of(setup).map(|avc| avc.search()),
             Codec::H265 => Hevc::of(setup).map(|hevc| hevc.search()),
             _ => None,
         };
@@ -410,6 +414,7 @@ impl<'a> Strip<'a> {
             frames: Vec::new(),
             seen: Seen::default(),
             search,
+            leading: false,
             cut_before: 0,
             cut_after: None,
         }
@@ -451,9 +456,20 @@ impl<'a> Strip<'a> {
             self.seen.shortest = known.min();
         }
         if let Some(search) = &self.search {
-            self.seen.has_sets = search.is_met(frame.at..end, source)?;
-            // One is enough to know.
-            self.search = self.search.take().filter(|_| !self.seen.has_sets);
+            let (has_sets, slice) = search.inspect(frame.at..end, source)?;
+            self.seen.has_sets |= has_sets;
+
+            // At the start of an HEVC sequence only RADL pictures are
+            // displayable before the first random access picture (8.1.3).
+            self.leading = match slice {
+                Some(16 | 21) => self.frames.is_empty(),
+                Some(6..=9) => self.leading,
+                _ => false,
+            };
+            frame.suppressed = self.leading && matches!(slice, Some(8 | 9));
+            if !self.leading && (self.seen.has_sets || !self.is_wanted) {
+                self.search = None;
+            }
         }
         Ok(())
     }
@@ -466,7 +482,11 @@ impl<'a> Strip<'a> {
     }
 
     fn earliest(&self) -> Option<i64> {
-        self.frames.iter().filter_map(|frame| frame.pts).min()
+        self.frames
+            .iter()
+            .filter(|frame| !frame.suppressed)
+            .filter_map(|frame| frame.pts)
+            .min()
     }
 
     /// When it is on, if the file starts at `zero`. The frames are no longer needed after that.
