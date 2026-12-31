@@ -76,6 +76,17 @@ pub struct Units<'a> {
     rest: &'a [u8],
 }
 
+impl Unit<'static> {
+    /// The boundary between two moments (a temporal delimiter). Give this to [`Decoder::push`](crate::Decoder::push)
+    /// after a complete temporal unit when the container leaves it out, as MP4 and Matroska do. This makes the
+    /// best available layer ready without discarding the references for the next packet.
+    pub const DELIMITER: Self = Self {
+        kind: Kind::Delimiter,
+        layer: None,
+        body: &[],
+    };
+}
+
 impl Kind {
     const fn of(number: u8) -> Self {
         match number {

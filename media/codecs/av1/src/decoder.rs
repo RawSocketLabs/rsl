@@ -10,7 +10,7 @@ use media_picture::{Edges, Frame as Canvas, Picture, Sample};
 
 use crate::frame::Group;
 use crate::tile::{Kept, State, Tile};
-use crate::{Error, Frame, Header, Headers, Kind, Unit};
+use crate::{Error, Frame, Header, Headers, Kind, Size, Unit};
 
 /// Includes a picture that waits for a better layer and one whose tiles are still coming.
 const OUTPUTS: usize = 8;
@@ -72,6 +72,10 @@ pub struct Shown {
     /// ([`Color::matrix`](media_picture::Color::matrix) is 0 then).
     pub picture: Picture,
 
+    /// Its sizes, including the width and height the encoder intended for display. When a frame is shown again,
+    /// these are still the sizes from its original header.
+    pub size: Size,
+
     /// What came with the header of its frame, or with the unit that says that an earlier frame is shown.
     pub time: Option<i64>,
 
@@ -124,6 +128,13 @@ impl Decoder {
             waiting: None,
             ready: VecDeque::with_capacity(OUTPUTS),
         }
+    }
+
+    /// What the decoder has read so far, including the header of any frame still waiting for tiles.
+    /// Clone it to inspect a packet without decoding it or changing the decoder.
+    #[must_use]
+    pub const fn headers(&self) -> &Headers {
+        &self.headers
     }
 
     /// Decodes a unit, after which pictures may be ready. `time` is that of the packet that it is in, in any unit. All
@@ -195,7 +206,7 @@ impl Decoder {
     /// The next picture that is ready, in the order in which they are to be shown.
     ///
     /// If the stream has several layers that show the same in different sizes or qualities, only the best one is given,
-    /// which may be known only once the next packet comes.
+    /// which may be known only once the next packet comes, or with [`Unit::DELIMITER`].
     pub fn next_picture(&mut self) -> Option<Shown> {
         self.ready.pop_front()
     }
@@ -316,6 +327,7 @@ impl Decoder {
         };
         let shown = Shown {
             picture,
+            size: kept.frame.size,
             time,
             is_damaged: kept.is_damaged,
         };

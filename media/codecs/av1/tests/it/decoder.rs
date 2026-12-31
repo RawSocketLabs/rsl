@@ -1,6 +1,6 @@
 //! Which pictures come out of a stream, and when.
 
-use media_av1::{Decoder, Error, FrameKind, Units};
+use media_av1::{Decoder, Error, FrameKind, Header, Unit, Units};
 use media_picture::Picture;
 
 use crate::frames::{Shot, again, grain_sequence, sequence};
@@ -294,6 +294,40 @@ fn showing_an_earlier_frame_uses_the_layer_that_shows_it() {
     push(&mut decoder, &again(0).layer(0, 1).unit(FRAME_HEADER), 7).unwrap();
     decoder.finish();
     assert_eq!(shown(&mut decoder), [(7, vec![126], false)]);
+}
+
+#[test]
+fn a_packet_ends_without_losing_the_frame_or_its_display_size() {
+    let mut decoder = started(1, 0x301);
+    let first = REPEATABLE
+        .with_render(Some((80, 60)))
+        .layer(0, 0)
+        .unit_with(FRAME, &DARK);
+    let mut headers = decoder.headers().clone();
+    let header = headers.read(&Units::new(&first).next().unwrap().unwrap());
+    let Ok(Some(Header::New(frame))) = header else {
+        panic!("expected a new frame");
+    };
+    let next = again(0).layer(0, 0).unit(FRAME_HEADER);
+
+    // Reading ahead changed only the copy.
+    let unit = Units::new(&next).next().unwrap().unwrap();
+    let error = decoder.headers().clone().read(&unit).unwrap_err();
+    assert_eq!(error, Error::NoReference);
+    for (time, packet) in [(7, first), (8, next)] {
+        push(&mut decoder, &packet, time).unwrap();
+        assert!(decoder.next_picture().is_none());
+        decoder.push(&Unit::DELIMITER, None).unwrap();
+        let shown = decoder.next_picture().unwrap();
+        assert_eq!(shown.time, Some(time));
+        assert_eq!(shown.size, frame.size);
+        assert_eq!(
+            (shown.size.render_width, shown.size.render_height),
+            (80, 60)
+        );
+        assert_eq!((shown.size.width, shown.size.height), (64, 64));
+        assert!(!shown.is_damaged);
+    }
 }
 
 #[test]

@@ -79,6 +79,11 @@ impl Shot {
     };
 
     pub(crate) fn put(&self) -> Put {
+        self.with_render(None)
+    }
+
+    /// The same with an optional display size.
+    pub(crate) fn with_render(&self, render: Option<(u32, u32)>) -> Put {
         let kind = match self.kind {
             FrameKind::Key => "00",
             FrameKind::Inter => "01",
@@ -122,8 +127,12 @@ impl Shot {
             put = put.u(13, width - 1).u(12, height - 1);
         }
 
-        // The size to show it with is the same, and motion is in quarters of samples, with filters chosen by blocks.
-        put = put.bits("0");
+        put = match render {
+            None => put.bits("0"),
+            Some((width, height)) => put.bits("1").u(16, width - 1).u(16, height - 1),
+        };
+
+        // Motion is in quarters of samples, with filters chosen by blocks.
         if !is_intra {
             put = put.bits("0 1 0");
             if !self.is_resilient {
