@@ -86,7 +86,7 @@ fn the_readme_shows_what_is_printed() {
         assert_eq!(run_in(&folder, &arguments), expected, "{command}");
         count += 1;
     }
-    assert_eq!(count, 39);
+    assert_eq!(count, 40);
 }
 
 #[test]
@@ -906,6 +906,7 @@ fn pipe_help_lists_only_the_formats_of_the_command() {
         let (help, _, code) = run(&[name, "--help"]);
         assert_eq!(code, Some(0));
         assert!(help.contains("mp4, mov, mkv or webm"));
+        assert_eq!(help.contains("--as ts"), name != "cut", "{help}");
         assert!(!help.contains("opus"), "{help}");
     }
     let (help, _, code) = run(&["convert", "--help"]);
@@ -2270,4 +2271,94 @@ fn hls_names_the_available_soundtracks_without_selecting_one_silently() {
         text.contains("copies tracks 0 and 2 of voices.mkv"),
         "{text}"
     );
+}
+
+#[test]
+fn one_avc_track_goes_to_the_same_transport_file_and_pipe() {
+    let folder = folder(&["talk.mp4", "talk.frag.mp4", "x264.mp4"]);
+    let read = |name| fs::read(folder.path().join(name)).unwrap();
+    let command = ["extract", "talk.mp4", "video.ts", "--video"];
+    let planned = run_in(&folder, &[&command[..], &["--plan"]].concat());
+    assert_eq!((&planned.1[..], planned.2), ("", Some(0)));
+    assert!(planned.0.contains("copies track 0 of talk.mp4"));
+    assert!(planned.0.contains("24006/90000 s"));
+    assert!(!folder.path().join("video.ts").exists());
+    assert_eq!(run_in(&folder, &command), planned);
+    let video = read("video.ts");
+    assert_eq!(video.len() % 188, 0);
+    assert_eq!(video[0], 0x47);
+
+    let args = ["extract", "-", "-", "--track", "0", "--as", "ts"];
+    let input = read("talk.frag.mp4");
+    let (out, report, status) = pipe(&folder, &args, &input);
+    assert_eq!(status, Some(0), "{report}");
+    assert_eq!(out, video);
+    assert!(report.contains("copies track 0 of piped input"));
+    let plan = pipe(&folder, &[&args[..], &["--plan"]].concat(), &input);
+    assert_eq!(plan, (report.into_bytes(), String::new(), Some(0)));
+
+    let (out, report, status) = pipe(
+        &folder,
+        &["remux", "-", "-", "--as", "ts"],
+        &read("x264.mp4"),
+    );
+    assert_eq!(status, Some(0), "{report}");
+    assert_eq!(run_in(&folder, &["remux", "x264.mp4", "one.TS"]).2, Some(0));
+    assert_eq!(out, read("one.TS"));
+    let (out, _, status) = pipe(
+        &folder,
+        &["extract", "-", "-", "--track", "0", "--elementary"],
+        &video,
+    );
+    assert_eq!(status, Some(0));
+    assert!(out.starts_with(&[0, 0, 0, 1, 9, 0xf0, 0, 0, 0, 1, 0x67]));
+
+    rejected_before_reading(
+        &folder,
+        &["extract", "-", "video.ts", "--video"],
+        "rmedia: can't write video.ts: it exists already\n",
+        1,
+    );
+    assert_eq!(video, read("video.ts"));
+}
+
+#[test]
+fn transport_output_does_not_drop_audio_or_accept_partial_tracks() {
+    let folder = folder(&["talk.mp4"]);
+    for args in [
+        &["extract", "-", "-", "--as", "ts", "--audio"][..],
+        &["extract", "-", "other.ts", "--subtitles"],
+        &["extract", "-", "other.ts", "--track", "0", "--track", "1"],
+    ] {
+        rejected_before_reading(
+            &folder,
+            args,
+            "error: MPEG-TS needs --video or one --track with H.264 video\n",
+            2,
+        );
+    }
+    rejected_before_reading(
+        &folder,
+        &["cut", "-", "other.ts", "--from", "0"],
+        "error: MPEG-TS needs a complete track, use rmedia extract or remux\n",
+        2,
+    );
+    rejected_before_reading(
+        &folder,
+        &["remux", "-", "-", "--as", "ts", "--fragments", "1"],
+        "error: only an MP4 file can have --fragments\n",
+        2,
+    );
+
+    let input = fs::read(folder.path().join("talk.mp4")).unwrap();
+    for args in [
+        &["remux", "-", "-", "--as", "ts"][..],
+        &["remux", "-", "other.ts"],
+        &["extract", "-", "other.ts", "--track", "1"],
+    ] {
+        let (out, error, code) = pipe(&folder, args, &input);
+        assert_eq!((out, code), (Vec::new(), Some(1)), "{args:?} {error}");
+        assert!(error.contains("select one H.264"), "{error}");
+        assert!(!folder.path().join("other.ts").exists());
+    }
 }

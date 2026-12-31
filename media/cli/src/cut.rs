@@ -30,9 +30,10 @@ pub(crate) struct Cut {
 
 /// Copy everything into a new file that can play while it is still arriving
 ///
-/// Its index comes first, and an MP4 file has no fragments unless you ask for them. Pictures and sound are
-/// copied as they are. An MP4 file can become a Matroska file, and the other way round: name the new one .mkv
-/// or .mp4.
+/// Copy pictures and sound without re-encoding. Use .mkv for Matroska or .mp4 for
+/// MP4 with its index first. For a single H.264 (avc1) track in MP4 or MOV
+/// use .ts or --as ts for MPEG-TS. If there are other tracks, select the video
+/// with rmedia extract. Planning MPEG-TS needs temporary space for the output.
 #[derive(Args)]
 pub(crate) struct Remux {
     #[command(flatten)]
@@ -41,9 +42,13 @@ pub(crate) struct Remux {
 
 /// Copy some of the tracks into a new file
 ///
-/// `rmedia inspect` lists them. For MPEG-TS, use --elementary with one --track number to
-/// copy the stream without transport headers or packet timestamps. The destination
-/// extension has no effect in this mode.
+/// Use rmedia inspect to list tracks. To write MPEG-TS from MP4 or MOV,
+/// select one H.264 (avc1) video track and use .ts or --as ts. Planning needs
+/// temporary space for the output.
+///
+/// For MPEG-TS input, use --elementary with one --track number to copy the
+/// stream without transport headers or timestamps. The destination extension
+/// has no effect in this mode.
 #[derive(Args)]
 pub(crate) struct Extract {
     #[command(flatten)]
@@ -84,7 +89,7 @@ struct CopyFiles {
     #[command(flatten)]
     files: Files,
 
-    /// Pipe output (mp4, mov, mkv or webm). Defaults to the source container
+    /// Pipe output. All copy commands take mp4, mov, mkv or webm. Defaults to the source container
     #[arg(long = "as", value_name = "KIND", hide_possible_values = true)]
     kind: Option<FileKind>,
 
@@ -115,14 +120,20 @@ struct Job<'a> {
 impl Cut {
     pub(crate) fn run(&self, out: &mut impl Write) -> Result<(), Box<dyn Error>> {
         let range = self.time.range()?;
-        let job = self.files.open()?;
+        let target = self.files.target()?;
+        if target == Some(Container::MpegTs) {
+            return Err(Files::wrong(
+                "MPEG-TS needs a complete track, use rmedia extract or remux",
+            ));
+        }
+        let job = self.files.open(target)?;
         job.finish(&job.source.range(range), out)
     }
 }
 
 impl Remux {
     pub(crate) fn run(&self, out: &mut impl Write) -> Result<(), Box<dyn Error>> {
-        let job = self.files.open()?;
+        let job = self.files.open(self.files.target()?)?;
         job.finish(&job.source.range(..), out)
     }
 }
@@ -140,7 +151,15 @@ impl Extract {
             let plan = files.open_tracks()?.elementary(*track)?;
             return files.finish(plan, None, out);
         }
-        let job = self.files.open()?;
+        let target = self.files.target()?;
+        if target == Some(Container::MpegTs)
+            && (self.selection.audio || self.selection.subtitles || self.selection.track.len() > 1)
+        {
+            return Err(Files::wrong(
+                "MPEG-TS needs --video or one --track with H.264 video",
+            ));
+        }
+        let job = self.files.open(target)?;
         let part = if self.selection.audio {
             job.source.only(Kind::Audio)
         } else if self.selection.video {
@@ -155,11 +174,16 @@ impl Extract {
 }
 
 impl CopyFiles {
-    /// Opens the source, once nothing is wrong with the rest.
-    fn open(&self) -> Result<Job<'_>, Box<dyn Error>> {
-        let known = self.files.container(self.kind)?;
-        let known = known.map(|container| self.in_fragments(container));
-        let known = known.transpose()?;
+    /// Resolve and validate any explicit destination before opening the input.
+    fn target(&self) -> Result<Option<Container>, Box<dyn Error>> {
+        self.files
+            .container(self.kind)?
+            .map(|container| self.in_fragments(container))
+            .transpose()
+    }
+
+    /// A pipe without --as inherits its container from the source.
+    fn open(&self, known: Option<Container>) -> Result<Job<'_>, Box<dyn Error>> {
         let source = self.files.open_tracks()?;
         let container = match known {
             Some(container) => container,

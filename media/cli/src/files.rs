@@ -58,6 +58,7 @@ pub(crate) enum FileKind {
     Mov,
     Mkv,
     Webm,
+    Ts,
     Wav,
     Flac,
     #[value(alias = "ogg")]
@@ -231,6 +232,7 @@ impl From<FileKind> for Container {
             FileKind::Mov => Self::QuickTime,
             FileKind::Mkv => Self::Matroska,
             FileKind::Webm => Self::WebM,
+            FileKind::Ts => Self::MpegTs,
             FileKind::Wav => Self::Wav,
             FileKind::Flac => Self::Flac,
             FileKind::Opus => Self::OggOpus { bitrate: None },

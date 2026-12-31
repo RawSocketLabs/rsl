@@ -143,6 +143,40 @@ copies track 1 of talk.mp4
 `--video` and `--subtitles` do the same for those, and `--track 1` takes the one that `rmedia inspect` lists
 under that number. It can be given more than once.
 
+### Copy H.264 video into a transport stream
+
+Use `extract` when the movie has sound or several video tracks. Check the track number
+with `rmedia inspect`. Here there is only one video track, so `--video` selects it.
+
+```console
+$ rmedia extract talk.mp4 video.ts --video --plan
+video.ts  MPEG-TS  22.7 kB
+  0  video  H.264
+copies track 0 of talk.mp4
+track 0 starts decoding at 18000/90000 s (was 0/30000 s) and playing at 24006/90000 s
+not copied: pasp, ©nam
+```
+
+```sh
+rmedia extract talk.mp4 video.ts --video
+rmedia extract talk.frag.mp4 - --track 0 --as ts | mpv -
+rmedia remux x264.mp4 video-only.ts
+```
+
+The last command requires a video-only file. Each output has one program with video on
+PID 256. PTS and DTS move by the same amount so the decoder gets a 200 ms lead and
+B-frames keep their order. The writer adds Annex B start codes, inserts missing access
+unit delimiters and repeats the parameter sets at each IDR picture. The coded pictures
+stay intact. A transport stream has no explicit duration for the last picture.
+
+Choose one complete progressive H.264 (`avc1`) track in MP4, fragmented MP4 or QuickTime.
+It must start with an IDR, have square pixels, use a single setup and need no crop, rotation
+or color override from the container. Cuts, edits that trim or delay, and gaps are refused.
+Times must fit a 90 kHz clock exactly, with at most 700 ms per frame. At 30000/1001 fps
+each frame takes 3003 ticks. At 24000/1001 fps each would need 3753.75 ticks, so the
+command reports an error. Planning, even with `--plan`, reads the track and needs temporary
+disk space for the full output in `$TMPDIR` or `/var/tmp`.
+
 ### Extract an elementary stream from MPEG-TS
 
 ```sh
@@ -173,7 +207,9 @@ uv run --offline media/scripts/tscheck.py target/debug/rmedia
 
 The check makes temporary recordings from the test clips, including programs sharing a PID,
 multi-section directories, and a clock wrap. It compares the program lists and every extracted
-packet's payload with `ffprobe`, reading both files and pipes.
+packet's payload with `ffprobe`, reading both files and pipes. It also checks transport
+output from MP4, including fragmented input and a fresh H.264 encode. Each picture's
+coded data, timestamps, keyframe flag and decoded pixels must agree with the source.
 
 ## Make a file ready to be streamed
 
@@ -283,7 +319,8 @@ rmedia remux talk.mkv - --as mp4 | ssh server 'cat > talk.mp4'
 curl https://example.com/talk.mp4 | rmedia inspect -
 ```
 
-A container copy uses its source format in a pipe unless `--as` says `mp4`, `mov`, `mkv` or `webm`.
+A container copy uses its source format in a pipe unless `--as` says `mp4`, `mov`, `mkv`, `webm` or
+`ts`. Use `ts` with `extract` or `remux` for one complete H.264 video track.
 With `--elementary`, only the selected stream's bytes go into the pipe. For example,
 `rmedia extract news.ts - --track 1 --elementary | mpv -` plays the AAC track from the example above.
 Reports go to standard error. A file that is really called `-` is `./-`.
@@ -334,6 +371,7 @@ more than about two milliseconds.
 |---|---|
 | MP4 | `.mp4`, `.m4a`, `.m4b`, `.m4v`; `.mkv`, `.mka`, `.mks`, `.mk3d`; `.webm`, `.weba` if it holds only VP8, VP9, AV1 and Opus |
 | QuickTime | `.mov`; `.mkv`, `.mka`, `.mks`, `.mk3d` |
+| MP4 or QuickTime | `.ts` for [one complete H.264 video track](#copy-h264-video-into-a-transport-stream) |
 | Matroska | `.mkv`, `.mka`, `.mks`, `.mk3d`; `.mp4`, `.m4a`, `.m4b`, `.m4v` |
 | WebM | `.webm`, `.weba`; `.mkv`, `.mka`, `.mks`, `.mk3d`; `.mp4`, `.m4a`, `.m4b`, `.m4v` |
 
@@ -965,6 +1003,7 @@ what the file only says from what was worked out from its frames.
 | | |
 |---|---|
 | `ffprobe -show_programs -of json news.ts` | `rmedia inspect news.ts --json` |
+| `ffmpeg -i talk.mp4 -map 0:v:0 -c copy -f mpegts video.ts` | `rmedia extract talk.mp4 video.ts --track 0` |
 | `ffmpeg -i news.ts -map 0:0 -c copy -f data video.h264` | `rmedia extract news.ts video.h264 --track 0 --elementary` |
 | `ffmpeg -ss 1:00 -to 2:00 -i talk.mp4 -map 0 -c copy clip.mp4` | `rmedia cut talk.mp4 clip.mp4 --from 1:00 --to 2:00` |
 | `ffmpeg -ss 1:00 -i talk.mp4 -t 30 -map 0 -c copy clip.mp4` | `rmedia cut talk.mp4 clip.mp4 --from 1:00 --to 1:30` |

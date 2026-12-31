@@ -3,7 +3,7 @@
 # requires-python = ">=3.11"
 # dependencies = []
 # ///
-"""Check transport program maps and every extracted byte against FFmpeg.
+"""Check transport programs, AVC remuxing and extracted bytes against FFmpeg.
 
 Generate local recordings from the small checked-in test clips. Each run
 owns a temporary directory. No downloaded streams or reference files.
@@ -11,7 +11,9 @@ owns a temporary directory. No downloaded streams or reference files.
 
 import argparse
 from collections import Counter, defaultdict
+from fractions import Fraction
 import hashlib
+from itertools import chain
 import json
 from pathlib import Path
 import subprocess
@@ -211,6 +213,82 @@ def check(tool, path, counts):
     counts["recordings"] += 1
 
 
+def pictures(path):
+    """Use one time base, frame and packet sequence for each input or output."""
+    transport = path.suffix == ".ts"
+    options = [] if transport else ["-ignore_editlist", "1"]
+    probe = json.loads(subprocess.check_output(
+        ["ffprobe", "-v", "error", *options, "-select_streams", "v:0", "-of", "json",
+         "-show_packets", "-show_entries", "stream=time_base,codec_name:packet=pts,dts,flags,size", path]
+    ))
+    stream, = probe["streams"]
+    assert stream["codec_name"] == "h264"
+    scale = Fraction(stream["time_base"]) * 90_000
+    packets = probe["packets"]
+    origin = 18_000 if transport else packets[0]["dts"]
+    if transport:
+        assert scale == 1 and packets[0]["dts"] == origin
+    data = subprocess.check_output(
+        ["ffmpeg", "-nostdin", "-v", "error", "-xerror", *options, "-i", path,
+         "-map", "0:v:0", "-c", "copy", "-f", "data", "-"]
+    )
+    offset = 0
+    for packet in packets:
+        end = offset + int(packet["size"])
+        picture = data[offset:end]
+        offset = end
+        key = "K" in packet["flags"]
+        if transport:
+            empty, aud, *units = picture.split(b"\0\0\0\1")
+            assert not empty and len(aud) == 2 and aud[0] == 9
+            if key:
+                assert [unit[0] & 31 for unit in units[:2]] == [7, 8]
+                units = units[2:]
+        else:
+            # All four source fixtures store four-byte NAL lengths.
+            units = []
+            while picture:
+                size = int.from_bytes(picture[:4], "big")
+                assert 0 < size <= len(picture) - 4
+                units.append(picture[4:4 + size])
+                picture = picture[4 + size:]
+        assert units and key == any(unit[0] & 31 == 5 for unit in units)
+        yield (packet["pts"] - origin) * scale, (packet["dts"] - origin) * scale, key, units
+    assert offset == len(data)
+
+
+def pixels(path):
+    return subprocess.check_output(
+        ["ffmpeg", "-nostdin", "-v", "error", "-xerror", "-i", path, "-map", "0:v:0",
+         "-fps_mode", "passthrough", "-f", "rawvideo", "-"]
+    )
+
+
+def exports(tool, folder, counts):
+    """Check remuxing, then feed each result through the recording checks."""
+    encoded = folder / "native.mp4"
+    subprocess.check_output(
+        [tool, "convert", CLIPS / "talk.mp4", encoded, "--video-only", "h264", "--key-interval", "7"]
+    )
+    for source in [CLIPS / "talk.mp4", CLIPS / "talk.frag.mp4", CLIPS / "x264.mp4", encoded]:
+        path = folder / f"out-{source.stem}.ts"
+        command = [tool, "extract", source, path, "--video"]
+        plan = subprocess.check_output([*command, "--plan"])
+        assert not path.exists()
+        assert subprocess.check_output(command) == plan
+        pipe = subprocess.run(
+            [tool, "extract", "-", "-", "--video", "--as", "ts"],
+            input=source.read_bytes(), capture_output=True, check=True,
+        )
+        assert pipe.stdout == path.read_bytes()
+        expected, actual = pictures(source), pictures(path)
+        for index, (left, right) in enumerate(zip(expected, actual, strict=True)):
+            assert left == right, (source.name, index, left[:3], right[:3])
+            counts["exported pictures"] += 1
+        assert pixels(path) == pixels(source), source.name
+        yield path
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("rmedia", type=Path)
@@ -219,7 +297,7 @@ def main():
         parser.error("run without -O so comparisons are enabled")
     counts = Counter()
     with tempfile.TemporaryDirectory(prefix="tscheck-") as folder:
-        for path in recordings(Path(folder)):
+        for path in chain(recordings(Path(folder)), exports(tool, Path(folder), counts)):
             try:
                 check(tool, path, counts)
             except Exception as problem:
