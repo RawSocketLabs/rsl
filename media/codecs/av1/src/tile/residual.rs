@@ -31,6 +31,22 @@ struct Transformed {
     softens: Option<bool>,
 }
 
+impl Block {
+    /// Size of this block's transforms in a plane, for both decoding and smoothing its edges.
+    pub(super) fn transform_in(
+        &self,
+        plane: usize,
+        is_lossless: bool,
+        whole: BlockSize,
+    ) -> TransformSize {
+        match plane {
+            _ if is_lossless => TransformSize::T4x4,
+            0 => self.transform,
+            _ => whole.transform().coded(),
+        }
+    }
+}
+
 impl<S: Pixel> Tile<'_, S> {
     /// Decodes the samples of a block (`residual`). Large blocks are read in squares of 64x64 samples.
     pub(super) fn read_residual(&mut self, block: &Block) -> Result<(), Error> {
@@ -73,11 +89,7 @@ impl<S: Pixel> Tile<'_, S> {
                     ) else {
                         return Err(Error::Value("partition"));
                     };
-                    let size = match plane {
-                        _ if is_lossless => TransformSize::T4x4,
-                        0 => block.transform,
-                        _ => whole.transform().coded(),
-                    };
+                    let size = block.transform_in(plane, is_lossless, whole);
                     let (across, down) = size.units();
                     let (block_across, block_down) = whole.units();
                     let is_whole = across * down >= block_across * block_down;

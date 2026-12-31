@@ -1,13 +1,14 @@
 //! How the squares of a frame are restored (sections 5.11.57 and 5.11.58).
 
-use alloc::vec;
 use alloc::vec::Vec;
-use core::array;
 use core::ops::Range;
 
+use crate::Error;
 use crate::frame::{Frame, Restorer};
+use crate::tile::buffer;
 use crate::tile::cdfs::Modes;
 use crate::tile::symbols::Symbols;
+use crate::tile::tables::STRENGTHS;
 
 /// How a square of a plane is restored.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -68,11 +69,6 @@ impl Last {
     };
 }
 
-/// Whether the settings with this number use the first and the second pass of the self-guided filter.
-pub(super) const fn passes(set: u8) -> [bool; 2] {
-    [set < 10 || set > 13, set < 14]
-}
-
 /// Reads a weight.
 fn read_weight(symbols: &mut Symbols<'_>, last: &mut i8, range: (i8, i8, u32)) {
     let (lowest, highest, near) = range;
@@ -111,7 +107,7 @@ impl Unit {
             }
             _ => {
                 let set = symbols.byte(4);
-                let [has_first, has_second] = passes(set);
+                let [has_first, has_second] = STRENGTHS[usize::from(set)].map(|value| value != 0);
                 let [first, second] = &mut last.self_guided;
                 if has_first {
                     read_weight(symbols, first, WEIGHTS[0]);
@@ -137,11 +133,16 @@ impl Unit {
 
 impl Units {
     /// Those of each plane that is restored.
-    pub(super) fn of(frame: &Frame) -> [Option<Self>; 3] {
+    pub(super) fn of(frame: &Frame, left: &mut u64) -> Result<[Option<Self>; 3], Error> {
+        let mut result = [None, None, None];
+        let Some(restoration) = frame.restoration else {
+            return Ok(result);
+        };
         let layout = frame.sequence.layout;
-        array::from_fn(|plane| {
-            let restoration = frame.restoration?;
-            let restorer = restoration.planes[plane]?;
+        for (plane, target) in result.iter_mut().enumerate() {
+            let Some(restorer) = restoration.planes[plane] else {
+                continue;
+            };
             let size = if plane == 0 {
                 restoration.unit_size
             } else {
@@ -153,14 +154,37 @@ impl Units {
             let count = |length: u32| ((length + size / 2) / size).max(1);
             let columns = count(frame.size.width.div_ceil(across));
             let rows = count(frame.size.height.div_ceil(down));
-            Some(Self {
+            *target = Some(Self {
                 restorer,
                 size,
                 columns,
                 rows,
-                all: vec![None; (columns * rows) as usize],
+                all: buffer((columns * rows) as usize, None, left)?,
+            });
+        }
+        Ok(result)
+    }
+
+    /// Runs of samples to restore in one stripe. Its row includes the offset of the stripe boundaries.
+    pub(super) fn in_row(
+        &self,
+        row: usize,
+        width: usize,
+    ) -> impl Iterator<Item = (Range<usize>, Unit)> + '_ {
+        let size = self.size as usize;
+        let columns = self.columns as usize;
+        let start = (row / size).min(self.rows as usize - 1) * columns;
+        self.all[start..][..columns]
+            .iter()
+            .enumerate()
+            .filter_map(move |(column, &unit)| {
+                let end = if column + 1 == columns {
+                    width
+                } else {
+                    (column + 1) * size
+                };
+                Some((column * size..end, unit?))
             })
-        })
     }
 
     /// Which squares of a row or column start in a part of the frame. That part is in units of 4 samples, of which each

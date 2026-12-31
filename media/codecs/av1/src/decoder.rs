@@ -17,8 +17,8 @@ const OUTPUTS: usize = 8;
 
 /// Decodes pictures from the units of a stream.
 ///
-/// Decodes keyframes and independent intra-only frames. Frames that need other frames, filters, upscaling or film grain,
-/// and blocks copied within a frame, still give [`Error::Unsupported`].
+/// Decodes keyframes and independent intra-only frames, including deblocking, directional filtering, upscaling and
+/// restoration. Frames that need other frames or film grain, and blocks copied within a frame, give [`Error::Unsupported`].
 ///
 /// ```no_run
 /// use media_av1::{Decoder, Units};
@@ -112,7 +112,7 @@ struct Kept {
 }
 
 impl Decoder {
-    /// `most` limits the bytes held for the samples of all pictures and the block tables of the current frame. It counts
+    /// `most` limits the bytes held for pictures, block tables and the buffers used by the filters. It counts
     /// shared samples once and allows for the largest tables the frame can need. It excludes headers, fixed scratch space
     /// and allocator overhead, including temporary copies when a table grows.
     ///
@@ -242,7 +242,7 @@ impl Decoder {
             current.samples.blank(&current.frame, number);
         }
         let kept = Kept {
-            picture: current.samples.finish(),
+            picture: current.samples.finish(&current.frame),
             frame: current.frame,
             is_damaged: current.is_damaged,
         };
@@ -368,11 +368,11 @@ impl Samples {
         }
     }
 
-    /// The picture.
-    fn finish(self) -> Picture {
+    /// The picture after filtering and widening.
+    fn finish(self, frame: &Frame) -> Picture {
         match self {
-            Self::Eight(state) => state.picture.into(),
-            Self::Sixteen(state) => state.picture.into(),
+            Self::Eight(state) => state.finish(frame).into(),
+            Self::Sixteen(state) => state.finish(frame).into(),
         }
     }
 }
@@ -380,16 +380,16 @@ impl Samples {
 impl Frame {
     /// Refuses it if it needs something that this crate can't do.
     fn check_support(&self) -> Result<(), Error> {
+        // Upscaling must increase even the width of the narrowest plane (section 7.16).
+        let step = self.sequence.layout.step(1).0;
+        if self.size.superres_denominator != 8
+            && self.size.width.div_ceil(step) <= self.size.coded_width.div_ceil(step)
+        {
+            return Err(Error::Value("use_superres"));
+        }
         let missing = [
             (self.inter.is_some(), "frames that depend on others"),
             (self.primary.is_some(), "frames that depend on others"),
-            (
-                self.size.superres_denominator != 8,
-                "frames that are coded narrower",
-            ),
-            (self.loop_filter.levels != [0; 2], "loop filters"),
-            (self.cdef.is_some(), "directional filters"),
-            (self.restoration.is_some(), "restoration filters"),
             (self.grain.is_some(), "frames with film grain"),
         ];
         let missing = missing.iter().find(|(is_needed, _)| *is_needed);

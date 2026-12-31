@@ -6,8 +6,9 @@
 
 FOLDER is a new folder to work in. A STREAM is a list of units (.obu), as `ffmpeg -c:v copy` makes one.
 
-With `--random`, it makes streams of small keyframes, with headers that use everything the format has for them. The bytes of
-their tiles are random as well: all of them mean something, only the mark at the end of each tile is not there. Streams that
+With `--random`, it makes streams of small keyframes. Add `--filtered` to allow every filter and upscaling, also when
+making a clip. These frames have at least 16 coded samples in each direction (Annex A). The bytes of their tiles
+are random as well: all of them mean something, only the mark at the end of each tile is not there. Streams that
 turn out wrong stay in the folder. About one in a thousand does so, with 12 bits: its values are larger than the standard
 allows, and sums of them then lose their highest bits, which happens in other places in dav1d.
 
@@ -42,16 +43,18 @@ CHOICES = {
     "frame_height_bits_minus_1": [8],
     "max_frame_width_minus_1": range(300),
     "max_frame_height_minus_1": range(200),
-    "enable_superres": [0],
     "frame_type": [av1check.KEY],
     "show_frame": [1],
     "allow_intrabc": [0],
     "tile_size_bytes_minus_1": [2, 3],
-    # The crate has no filters yet.
+    "film_grain_params_present": [0],
+}
+
+PLAIN = CHOICES | {
+    "enable_superres": [0],
     "loop_filter_level": [0],
     "enable_cdef": [0],
     "enable_restoration": [0],
-    "film_grain_params_present": [0],
 }
 
 
@@ -176,20 +179,31 @@ def expected(stream, filters):
 class Made(av1check.Made):
     """Random headers within these limits."""
 
+    def __init__(self, rng, filtered):
+        super().__init__(rng, True)
+        self.limits = CHOICES if filtered else PLAIN
+
     def take(self, count, name, choices):
-        return super().take(count, name, CHOICES.get(name, choices))
+        return super().take(count, name, self.limits.get(name, choices))
 
 
-def random_stream(rng, most=1 << 30):
+def random_stream(rng, most=1 << 30, filtered=False):
     """A sequence and some keyframes, and whether they are in 4:2:2. No tile has more than `most` bytes."""
     model = av1check.Model()
     stream = av1check.pack(av1check.DELIMITER, None, "")
     kinds = [av1check.SEQUENCE] + [av1check.FRAME] * rng.randrange(1, 4)
     for kind in kinds:
         while True:
-            attempt, reader = model.copy(), av1check.Reader(Made(rng, True))
+            attempt, reader = model.copy(), av1check.Reader(Made(rng, filtered))
             try:
                 attempt.unit(reader, kind, None)
+                if filtered:
+                    # Even the sequence limit must allow a frame at the minimum coded size.
+                    if kind == av1check.SEQUENCE:
+                        if min(attempt.sequence.width, attempt.sequence.height) < 16:
+                            continue
+                    elif min(attempt.slots[0].FrameWidth, attempt.slots[0].FrameHeight) < 16:
+                        continue
                 # With fewer segments, random blocks may belong to one that there isn't. dav1d takes such for the first segment.
                 if kind == av1check.SEQUENCE or not attempt.slots[0].segmentation or any(attempt.slots[0].features[7]):
                     break
@@ -208,10 +222,10 @@ def random_stream(rng, most=1 << 30):
     return stream, (model.sequence.ssx, model.sequence.ssy) == (1, 0)
 
 
-def check_random(program, folder, filters, seed):
+def check_random(program, folder, filters, seed, filtered):
     """The same as `check` for the random stream of a seed."""
     path = folder / f"{seed}.obu"
-    stream, is_yuv422 = random_stream(random.Random(seed))
+    stream, is_yuv422 = random_stream(random.Random(seed), filtered=filtered)
     path.write_bytes(stream)
     wrong, count = check(program, folder, filters, path, True)
     if is_yuv422 and wrong and wrong.startswith("dav1d refused"):
@@ -248,16 +262,16 @@ def check(program, folder, filters, path, is_random=False):
     return f"{count} bytes differ, the first at {first % size} of {size} in picture {first // size}", 0
 
 
-def shortest(seed):
+def shortest(seed, filtered=False):
     """The random stream of a seed with tiles that are as short as they can be without a change to the pictures."""
-    make = lambda most: random_stream(random.Random(seed), most)[0]
-    whole = expected(make(1 << 30), 0)
+    make = lambda most: random_stream(random.Random(seed), most, filtered)[0]
+    whole = expected(make(1 << 30), 7)
     if whole[1] or not whole[0]:
         raise ValueError(f"dav1d refuses seed {seed}")
     few, enough = 1, 1 << 20
     while few < enough:
         middle = (few + enough) // 2
-        if expected(make(middle), 0) == whole:
+        if expected(make(middle), 7) == whole:
             enough = middle
         else:
             few = middle + 1
@@ -265,11 +279,11 @@ def shortest(seed):
     return make(enough + 16)
 
 
-def make_clip(path, *seeds):
+def make_clip(path, *seeds, filtered=False):
     """Writes a file of random streams, and prints the checksum of their pictures."""
-    streams = [shortest(int(seed)) for seed in seeds]
+    streams = [shortest(int(seed), filtered) for seed in seeds]
     pathlib.Path(path).write_bytes(b"".join(streams))
-    print(checksum(streams, 0))
+    print(checksum(streams, 7))
 
 
 def checksum(streams, filters):
@@ -285,11 +299,12 @@ def main():
     parser.add_argument("streams", type=pathlib.Path, nargs="*")
     parser.add_argument("--filters", type=int, default=7, help="1 for the loop filter, 2 for CDEF, 4 for restoration")
     parser.add_argument("--random", type=int, default=0, metavar="COUNT")
+    parser.add_argument("--filtered", action="store_true", help="allow filters in generated streams")
     parser.add_argument("--seed", type=int, default=1, metavar="N")
     parser.add_argument("--clip", nargs="+", metavar=("FILE", "SEED"))
     options = parser.parse_args()
     if options.clip:
-        make_clip(*options.clip)
+        make_clip(*options.clip, filtered=options.filtered)
         return
     if options.folder is None:
         parser.error("a program and a folder are missing")
@@ -299,7 +314,7 @@ def main():
         common = options.program.resolve(), options.folder.resolve(), options.filters
         tasks = {path: pool.submit(check, *common, path) for path in options.streams}
         seeds = range(options.seed, options.seed + options.random)
-        tasks |= {f"seed {seed}": pool.submit(check_random, *common, seed) for seed in seeds}
+        tasks |= {f"seed {seed}": pool.submit(check_random, *common, seed, options.filtered) for seed in seeds}
         for path, task in tasks.items():
             wrong, count = task.result()
             compared += count
@@ -313,7 +328,7 @@ def main():
                 right += 1
     if options.streams:
         print(checksum([path.read_bytes() for path in options.streams], options.filters))
-    print(f"{right} of {len(tasks)} streams are right, with {compared} pictures; both refuse {refused}")
+    print(f"{right} of {len(tasks)} streams are right, with {compared} pictures; dav1d refused {refused} random streams")
     sys.exit(right + refused < len(tasks))
 
 

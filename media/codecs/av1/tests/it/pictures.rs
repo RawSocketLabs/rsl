@@ -8,6 +8,12 @@ use crate::clips::checksum;
 /// Keyframes of an encoder. The README next to the clips says how they were picked.
 const PLAIN: &[u8] = include_bytes!("../clips/plain.obu");
 
+/// Keyframes from three encoders using the filters.
+const STILL: &[u8] = include_bytes!("../clips/still.obu");
+
+/// Random headers and tiles with upscaling, every filter and all three depths.
+pub(crate) const FILTERED: &[u8] = include_bytes!("../clips/filtered.obu");
+
 /// Random headers and tiles, in which only the marks at the ends of tiles are wrong.
 pub(crate) const MADE: &[u8] = include_bytes!("../clips/made.obu");
 
@@ -53,10 +59,12 @@ fn check(pictures: &[Shown], count: usize, sum: u32) {
 
 #[test]
 fn pictures_of_an_encoder_are_exact() {
-    let (pictures, errors) = decode(PLAIN, 1 << 24);
-    assert_eq!(errors, []);
-    check(&pictures, 46, 0xF5CC_5A4B);
-    assert!(pictures.iter().all(|shown| !shown.is_damaged));
+    for (stream, count, sum) in [(PLAIN, 46, 0xF5CC_5A4B), (STILL, 32, 0x36EF_DD94)] {
+        let (pictures, errors) = decode(stream, 1 << 24);
+        assert_eq!(errors, []);
+        check(&pictures, count, sum);
+        assert!(pictures.iter().all(|shown| !shown.is_damaged));
+    }
 }
 
 /// A keyframe of 10 bits with one value, whose product with its step overflows 32 bits. Its size counts, not its sign
@@ -79,8 +87,10 @@ fn large_products_keep_the_lowest_bits_of_their_size() {
 
 #[test]
 fn pictures_that_use_everything_are_exact() {
-    let (pictures, errors) = decode(MADE, 1 << 24);
-    assert_eq!(errors, vec![Error::Value("trailing_bit"); 94]);
-    check(&pictures, 94, 0xE993_159D);
-    assert!(pictures.iter().all(|shown| shown.is_damaged));
+    for (stream, count, sum) in [(MADE, 94, 0xE993_159D), (FILTERED, 28, 0x8D2C_A004)] {
+        let (pictures, errors) = decode(stream, 1 << 24);
+        assert_eq!(errors, vec![Error::Value("trailing_bit"); count]);
+        check(&pictures, count, sum);
+        assert!(pictures.iter().all(|shown| shown.is_damaged));
+    }
 }

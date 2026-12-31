@@ -1,6 +1,6 @@
 //! Frame headers that are put down one by one, in the order of section 5.9 of the standard.
 
-use media_av1::{Error, FrameKind, Header, Headers, Restorer, Transforms, Units};
+use media_av1::{Decoder, Error, FrameKind, Header, Headers, Restorer, Transforms, Units};
 
 use crate::put::{FRAME_HEADER, Put, SEQUENCE};
 
@@ -312,6 +312,28 @@ fn a_frame_without_loss_can_be_restored_after_superres() {
     let (width, restoration) = read("1 000", "10 00 00  0  0");
     let planes = restoration.unwrap().planes;
     assert_eq!((width, planes), (57, [Some(Restorer::Wiener), None, None]));
+}
+
+/// At a denominator of 9 a width of 6 needs 5 coded columns, but its 4:2:0 color would stay at 3 (section 7.16).
+#[test]
+fn upscaling_must_widen_every_plane() {
+    let sequence = sequence_with(1, 0, "1 0 0").unit(SEQUENCE);
+    for (width, expected) in [(6, Err(Error::Value("use_superres"))), (7, Ok(()))] {
+        let shot = Shot {
+            size: Some((width, 64)),
+            ..Shot::KEY
+        };
+        let put = shot
+            .put()
+            .cut(35)
+            .bits("1 000  0 1")
+            .u(8, 0)
+            .bits("0 0 0 0  0  0");
+        let mut decoder = Decoder::new(1 << 20);
+        let mut push = |bytes| decoder.push(&Units::new(bytes).next().unwrap().unwrap(), None);
+        push(&sequence).unwrap();
+        assert_eq!(push(&put.unit(FRAME_HEADER)), expected);
+    }
 }
 
 /// `MAX_TILE_COLS`

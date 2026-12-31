@@ -15,6 +15,49 @@ use crate::{Error, Frame, FrameKind, Header, Headers, Units};
 /// Keyframes of real encoders, many streams one after another. `README.md` says how they were picked.
 const STILL: &[u8] = include_bytes!("../../tests/clips/still.obu");
 
+/// The fourth picture in this clip is 39 samples across before widening and 78 afterwards.
+fn widened() -> Arc<Frame> {
+    let mut headers = Headers::new();
+    Units::new(include_bytes!("../../tests/clips/filtered.obu"))
+        .filter_map(|unit| match headers.read(&unit.unwrap()).unwrap()? {
+            Header::New(frame) => Some(frame),
+            Header::Again(_) => None,
+        })
+        .nth(3)
+        .unwrap()
+}
+
+#[test]
+fn a_lost_tile_is_gray_at_the_full_width() {
+    let frame = widened();
+    let mut state = State::<u8>::new(&frame, 1 << 20).unwrap();
+    state.blank_tile(&frame, 0);
+    let picture = state.finish(&frame);
+    assert_eq!(picture.format().width, 78);
+    for plane in 0..3 {
+        for row in picture.plane(plane).rows() {
+            assert!(row.iter().all(|&sample| sample == 128));
+        }
+    }
+}
+
+#[test]
+fn filters_charge_all_rows_to_the_frame() {
+    // CDEF reads the 40 coded columns including padding, and half as many in the two color planes.
+    // Only Y and V are restored. Both cross one stripe boundary. One buffer serves them and widening.
+    const CDEF: u64 = 2 * (44 * 12 + 2 * 24 * 8);
+    const KEPT: u64 = 4 * (78 + 39);
+    const SCRATCH: u64 = (78 + 6) * (58 + 6);
+    const BYTES: u64 = CDEF + KEPT + SCRATCH;
+    let frame = widened();
+    let mut short = BYTES - 1;
+    let mut enough = BYTES;
+    let reserve = |left| super::filters::Work::<u8>::new(&frame, left);
+    assert!(matches!(reserve(&mut short), Err(Error::OverLimit(_))));
+    reserve(&mut enough).unwrap();
+    assert_eq!(enough, 0);
+}
+
 /// Random headers, which `README.md` tells more about.
 const RANDOM: &[u8] = include_bytes!("../../tests/clips/random.obu");
 

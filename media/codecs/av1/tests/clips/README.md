@@ -47,11 +47,18 @@ What [`pictures.rs`](../it/pictures.rs) decodes has to be exactly what dav1d doe
 - `made.obu` has random headers with random tiles, which use every tool in every combination that the standard allows for a
   keyframe without filters. Any bytes are symbols of something, so such tiles only lack the mark at their end, and each is cut
   off soon after its last block. Some seeds are there because a decoder with a certain mistake got only those wrong.
+- `still.obu` also checks the decoded samples after filtering.
+- `filtered.obu` uses random tiles like `made.obu`. Its 28 pictures cover the 16 self-guided settings, Wiener filtering,
+  all upscaling denominators and restoration stripes ending at or near the bottom of a picture. The clip has 8-, 10-
+  and 12-bit samples. Both clips of random tiles have a wrong end mark, but no blocks are missing, so all filters run.
 
-To make `made.obu` again, and to see what differs in one:
+To reproduce the two generated clips and check a stream against dav1d, run these commands from the workspace root.
 
 ```sh
 python3 -B media/scripts/av1pictures.py --clip media/codecs/av1/tests/clips/made.obu 15533 2800 3 4 5 7 8 9 11 13 14 15 21 25 28 \
   29 30 31 33 35 41 42 44 45 46 50 53 55 56 58 62 63 64 65 67 70 72 73 75 76 79 81 83 87 102 103 101305 105895
+python3 -B media/scripts/av1pictures.py --filtered --clip media/codecs/av1/tests/clips/filtered.obu \
+  3158 2121 2139 823 1343 3082 1611 3385 2775 1447 3184 1917 1133 1933
 python3 -B media/scripts/av1pictures.py target/release/examples/decode NEW_FOLDER media/codecs/av1/tests/clips/plain.obu
+python3 -B media/scripts/av1pictures.py target/release/examples/decode OTHER_FOLDER --filtered --random 1000
 ```

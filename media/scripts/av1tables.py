@@ -190,6 +190,8 @@ def constant(doc, name, kind, table):
 
 
 def main():
+    if not __debug__:
+        raise SystemExit("Run without -O so all table checks are enabled")
     paths = [Path(path) for path in sys.argv[1:] if path != "--check"]
     if len(paths) != 2:
         raise SystemExit(__doc__)
@@ -219,6 +221,10 @@ pub(super) static COEFFICIENTS: [Coefficients; 4] = [{", ".join(coefficients)}];
 """
     smooth = [numbers(text, f"Sm_Weights_Tx_{1 << log}x{1 << log}") for log in range(2, 7)]
     assert [len(weights) for weights in smooth] == [4, 8, 16, 32, 64]
+    guided = numbers(text, "Sgr_Params")
+    assert len(guided) == 16 and all(
+        r0 == 2 * bool(e0) and r1 == bool(e1) for r0, e0, r1, e1 in guided
+    )
     tables = [
         constant(
             "The step of the first value for each index, for samples of 8, 10 and 12 bits (`Dc_Qlookup`).",
@@ -250,8 +256,21 @@ pub(super) static COEFFICIENTS: [Coefficients; 4] = [{", ".join(coefficients)}];
             "i8",
             numbers(text, "Intra_Filter_Taps"),
         ),
+        constant(
+            "Weights of the 8 samples around each of the 64 positions between samples (`Upscale_Filter`).",
+            "UPSCALE",
+            "i16",
+            numbers(text, "Upscale_Filter"),
+        ),
+        constant(
+            "Strengths of the 5x5 and 3x3 restoration filters. Zero skips that pass (`Sgr_Params`).",
+            "STRENGTHS",
+            "i32",
+            [[e0, e1] for _, e0, _, e1 in guided],
+        ),
     ]
-    header = """//! Tables for the reconstruction of samples (sections 7.11.2 and 7.12). `media/scripts/av1tables.py` writes this file.
+    header = """//! Tables for reconstruction and filters (sections 7.11.2, 7.12, 7.16 and 7.17).
+//! `media/scripts/av1tables.py` writes this file.
 """
     files = {
         "starts.rs": formatted(starts).encode(),

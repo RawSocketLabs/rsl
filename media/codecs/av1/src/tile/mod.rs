@@ -1,11 +1,12 @@
 //! Decodes the tiles of a frame: how they are cut into blocks, what each block says (section 5.11), and the samples that
-//! this makes, before any filter (sections 7.11 to 7.13).
+//! this makes, including the filters over the whole picture (sections 7.11 to 7.17).
 
 mod around;
 mod block;
 mod canvas;
 mod cdfs;
 mod coefficients;
+mod filters;
 mod info;
 mod inverse;
 mod known;
@@ -37,6 +38,7 @@ use crate::tile::canvas::Area;
 pub(crate) use crate::tile::canvas::Pixel;
 use crate::tile::cdfs::Cdfs;
 use crate::tile::coefficients::{Edge, Values};
+use crate::tile::filters::Work;
 use crate::tile::known::Known;
 use crate::tile::palette::Indexes;
 use crate::tile::restoration::{Last, Units};
@@ -60,8 +62,26 @@ pub(crate) struct State<S> {
     /// How the squares of each plane are restored.
     units: [Option<Units>; 3],
 
+    /// Already reserved for the filters that run once all tiles are there.
+    work: Work<S>,
+
+    /// Whether a lost part of a tile has no blocks to filter.
+    has_gaps: bool,
+
     /// What the transforms at the lower edge left behind, over the whole width.
     above: Edge,
+}
+
+/// Reserves space for a table or samples and charges it to the frame before allocating.
+fn buffer<T: Clone>(length: usize, value: T, left: &mut u64) -> Result<Vec<T>, Error> {
+    let bytes = length as u64 * size_of::<T>() as u64;
+    *left = left.checked_sub(bytes).ok_or(Error::OverLimit(*left))?;
+    let mut entries = Vec::new();
+    entries
+        .try_reserve_exact(length)
+        .map_err(|_| Error::Memory)?;
+    entries.resize(length, value);
+    Ok(entries)
 }
 
 impl<S: Pixel> State<S> {
@@ -74,31 +94,34 @@ impl<S: Pixel> State<S> {
         } else {
             0
         };
-        let tables = Blocks::most(size)
-            + Edge::bytes(size.columns())
-            + u64::from(squares) * size_of::<Option<u8>>() as u64;
-        let most = most.checked_sub(tables).ok_or(Error::OverLimit(most))?;
+        let tables = Blocks::most(size) + Edge::bytes(size.columns());
+        let mut left = most.checked_sub(tables).ok_or(Error::OverLimit(most))?;
+        let cdef = buffer(squares as usize, None, &mut left)?;
+        let units = Units::of(frame, &mut left)?;
+        let work = Work::new(frame, &mut left)?;
         let layout = frame.sequence.layout;
-        let mut format = frame.format();
-        format.width = frame.size.coded_width;
+        let format = frame.format();
+
+        // Decode in the left part of the output when the picture is coded narrower.
         let hidden = Edges {
-            right: format.width.next_multiple_of(64) - format.width,
+            right: size
+                .coded_width
+                .next_multiple_of(64)
+                .saturating_sub(format.width),
             bottom: format.height.next_multiple_of(64) - format.height,
             ..Edges::default()
         };
-        let picture = Canvas::new(format, hidden, most).map_err(|error| match error {
+        let picture = Canvas::new(format, hidden, left).map_err(|error| match error {
             media_picture::Error::TooLarge(most) => Error::OverLimit(most),
             _ => Error::Memory,
         })?;
         let blocks = Blocks::new(&frame.size)?;
-        let mut cdef = Vec::new();
-        cdef.try_reserve_exact(squares as usize)
-            .map_err(|_| Error::Memory)?;
-        cdef.resize(squares as usize, None);
         Ok(Self {
             picture,
             cdef,
-            units: Units::of(frame),
+            units,
+            work,
+            has_gaps: false,
             above: Edge::new(
                 blocks.columns as usize,
                 array::from_fn(|plane| halvings(layout, plane).0),
@@ -115,6 +138,7 @@ impl<S: Pixel> State<S> {
 
     /// Makes a part of the picture gray, whose place is in units of 4 samples.
     fn blank(&mut self, frame: &Frame, rows: Range<u32>, columns: Range<u32>) {
+        self.has_gaps = true;
         let middle = S::of(1_i32.shl(frame.sequence.bits - 1));
         for plane in 0..frame.sequence.layout.planes() {
             let (x, y) = halvings(frame.sequence.layout, plane);
