@@ -168,9 +168,13 @@ mod tests {
     proptest! {
         #[test]
         fn both_ends_meet_at_the_same_bit(
-            data in prop::collection::vec((any::<u32>(), 2..=u32::MAX, 0..16_u32), 1..128),
+            data in prop_oneof![
+                15 => prop::collection::vec((any::<u32>(), 2..=u32::MAX, 0..16_u32), 1..128),
+                1 => Just(alloc::vec![(5, u32::MAX, 15); 127]),
+            ],
         ) {
-            let mut bytes = [0; 1024];
+            // Up to 16 + 7 + 33 + 15 bits per entry, plus the initial bit.
+            let mut bytes = [0; 1152];
             let mut enc = RangeEncoder::new(&mut bytes);
             let mut spent = alloc::vec::Vec::new();
             for &(value, count, n) in &data {

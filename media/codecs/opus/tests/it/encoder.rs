@@ -10,7 +10,7 @@ fn tone(frequency: f32, count: u16) -> Vec<f32> {
 }
 
 #[test]
-fn the_decoder_follows_every_symbol() {
+fn encoder_and_decoder_end_on_the_same_range() {
     let left = tone(351.0, 960);
     let right = tone(1327.0, 960);
     let zero = [0.0; 960];

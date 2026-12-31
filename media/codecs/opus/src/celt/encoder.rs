@@ -156,8 +156,9 @@ impl Encoder {
         self.bytes
     }
 
-    /// Compare with [`crate::Decoder::final_range`] to check that the decoder
-    /// read the same symbols. Zero before the first packet.
+    /// Compare with [`crate::Decoder::final_range`] to check synchronization.
+    /// Matching ranges do not guarantee matching samples. Raw bits, for
+    /// example, leave the range unchanged. Zero before the first packet.
     #[must_use]
     pub const fn final_range(&self) -> u32 {
         self.range
