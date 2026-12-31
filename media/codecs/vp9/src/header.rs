@@ -156,7 +156,10 @@ pub struct Reference {
     /// Its dimensions and sample format.
     pub image: Image,
 
-    /// Direction hint for motion prediction (`ref_frame_sign_bias`).
+    /// Direction hint as sent in the bitstream (`ref_frame_sign_bias`).
+    pub sign_bias: bool,
+
+    /// Direction used for prediction. Error resilience clears the hint (section 7.2).
     pub is_forward: bool,
 }
 
@@ -268,7 +271,7 @@ impl Headers {
             };
             (image, kind, refreshes)
         } else {
-            self.inter(&mut bits, profile)?
+            self.inter(&mut bits, profile, is_error_resilient)?
         };
 
         let saves_context = !is_error_resilient && bits.flag()?;
@@ -309,16 +312,23 @@ impl Headers {
         })
     }
 
-    fn inter(&self, bits: &mut Bits<'_>, profile: u8) -> Result<(Image, FrameKind, u8), Error> {
+    fn inter(
+        &self,
+        bits: &mut Bits<'_>,
+        profile: u8,
+        resilient: bool,
+    ) -> Result<(Image, FrameKind, u8), Error> {
         let refreshes = bits.byte(8)?;
         let (previous, _) = self.previous.ok_or(Error::NoReference)?;
         let mut reference = || {
             let slot = bits.byte(3)?;
             let image = self.slot(slot).ok_or(Error::NoReference)?;
+            let sign_bias = bits.flag()?;
             Ok::<_, Error>(Reference {
                 slot,
                 image,
-                is_forward: bits.flag()?,
+                sign_bias,
+                is_forward: !resilient && sign_bias,
             })
         };
         let references = [reference()?, reference()?, reference()?];

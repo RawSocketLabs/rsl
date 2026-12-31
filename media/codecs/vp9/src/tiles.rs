@@ -91,6 +91,9 @@ impl<'a> Tiles<'a> {
         } else {
             let (&length, bytes) = self.bytes.split_first_chunk().ok_or(Error::Short)?;
             let length = usize::try_from(u32::from_be_bytes(length)).map_err(|_| Error::Short)?;
+            if length == 0 {
+                return Err(Error::Value("tile_size"));
+            }
             bytes.split_at_checked(length).ok_or(Error::Short)?
         };
         if data.is_empty() {

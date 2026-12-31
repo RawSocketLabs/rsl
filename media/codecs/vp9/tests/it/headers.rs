@@ -121,6 +121,34 @@ fn a_redisplay_does_not_become_the_previous_coded_frame() {
 }
 
 #[test]
+fn error_resilience_clears_mixed_sign_biases_after_reading_them() {
+    let mut headers = Headers::new();
+    frame(&mut headers, &key(32, 32).finish("0"));
+    for resilient in [true, false] {
+        let start = if resilient { "0 1 1 1" } else { "0 1 1 0 00" };
+        let bits = Put::profile(0)
+            .bits(start)
+            .u(8, 1)
+            .bits("0000 0010 0101 1 0 0 1");
+        let bytes = if resilient {
+            bits.bits("11  000000 000 0  00000000 000  0 0")
+                .u(16, 1)
+                .bytes(&[0, 0])
+        } else {
+            bits.finish("0")
+        };
+        let read = frame(&mut headers, &bytes);
+        let FrameKind::Inter(inter) = read.kind else {
+            panic!()
+        };
+        let refs = inter.references;
+        assert_eq!(refs.map(|r| r.sign_bias), [false, false, true]);
+        assert_eq!(refs.map(|r| r.is_forward), [false, false, !resilient]);
+        assert_eq!(read.context(), 0);
+    }
+}
+
+#[test]
 fn a_sequence_can_begin_with_an_intra_only_frame_if_its_context_is_ready() {
     let intra = |reset| {
         Put::profile(0)
@@ -166,6 +194,8 @@ fn tiles_are_sized_big_endian_and_split_at_whole_superblocks() {
     }
     let end = data.len();
     assert_eq!(headers.read(&data[..end - 1]), Err(Error::Short));
+    data[end - 6..end - 2].fill(0);
+    assert_eq!(headers.read(&data), Err(Error::Value("tile_size")));
     data[end - 6..end - 2].fill(255);
     assert_eq!(headers.read(&data), Err(Error::Short));
 }
