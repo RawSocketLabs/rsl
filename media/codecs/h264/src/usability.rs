@@ -25,6 +25,10 @@ pub struct Usability {
     /// How long pictures are shown. `None` if that is not known, also if one of its numbers is 0, which none may be.
     pub timing: Option<Timing>,
 
+    /// Whether the hypothetical reference decoder can delay decoding on buffer underflow
+    /// (`low_delay_hrd_flag`). Absent when neither set of HRD parameters is present.
+    pub low_delay_hrd: Option<bool>,
+
     /// How many pictures a decoder has to hold back.
     pub buffering: Option<Buffering>,
 }
@@ -89,10 +93,12 @@ impl Usability {
         if has_slice_rate {
             skip_rate(bits)?;
         }
-        if has_unit_rate || has_slice_rate {
-            // low_delay_hrd_flag
-            bits.flag()?;
-        }
+        let low_delay_hrd = if has_unit_rate || has_slice_rate {
+            Some(bits.flag()?)
+        } else {
+            None
+        };
+
         // pic_struct_present_flag
         bits.flag()?;
         let buffering = if bits.flag()? {
@@ -106,6 +112,7 @@ impl Usability {
             color,
             siting,
             timing,
+            low_delay_hrd,
             buffering,
         })
     }

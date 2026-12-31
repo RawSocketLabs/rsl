@@ -408,6 +408,7 @@ fn usability_says_what_a_player_should_know() {
     let timing = usability.timing.unwrap();
     assert_eq!((timing.units, timing.scale), (1001, u32::MAX));
     assert!(timing.is_fixed);
+    assert_eq!(usability.low_delay_hrd, Some(false));
     let buffering = usability.buffering.unwrap();
     assert_eq!((buffering.reordered, buffering.held), (3, 4));
     let format = set.format();
@@ -420,6 +421,7 @@ fn usability_says_what_a_player_should_know() {
     assert_eq!(usability.color.range, Range::Limited);
     assert_eq!(usability.siting, Siting::Left);
     assert_eq!((usability.timing, usability.buffering), (None, None));
+    assert_eq!(usability.low_delay_hrd, None);
 
     // One of the two rates is enough for the flag about delays.
     for (first, second) in [("1", "0"), ("0", "1")] {
@@ -432,6 +434,7 @@ fn usability_says_what_a_player_should_know() {
         }
         let put = put.bits("1 0 1 1").ue([0, 0, 0, 0, 1, 2]);
         let usability = sequence(&put).unwrap().usability.unwrap();
+        assert_eq!(usability.low_delay_hrd, Some(true));
         let buffering = usability.buffering.unwrap();
         assert_eq!((buffering.reordered, buffering.held), (1, 2));
     }
