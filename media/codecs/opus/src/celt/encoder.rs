@@ -265,7 +265,7 @@ impl Encoder {
         let mut range = RangeEncoder::new(&mut output[before + 1..]);
         range.bit(silent, 15);
         if !silent {
-            let short = filtered.iter().any(|lane| transient(lane));
+            let short = transient(filtered);
             let mut coefficients = [[0.0; MOST_SAMPLES]; MOST_CHANNELS];
             for (sound, values) in filtered.iter().zip(&mut coefficients) {
                 if short {
@@ -300,17 +300,26 @@ impl History {
     }
 }
 
-/// Use short transforms when a quarter of the frame's energy falls
-/// within 0.625 ms. This limits ringing before a sudden attack.
-fn transient(input: &[f32]) -> bool {
-    let mut total = 0.0;
-    let mut peak = 0.0_f32;
-    for part in input.as_chunks::<{ OVERLAP / 4 }>().0 {
-        let energy = part.iter().map(|x| x * x).sum::<f32>();
-        total += energy;
-        peak = peak.max(energy);
+/// Use short transforms when a quarter of one channel's energy falls
+/// within 0.625 ms. The channels share a block size, so ignore attacks
+/// more than 30 dB below the stronger channel.
+fn transient(input: &[[f32; MOST_SAMPLES + OVERLAP]]) -> bool {
+    let mut loudest = 0.0_f32;
+    let mut attack = 0.0_f32;
+    for lane in input {
+        let mut total = 0.0;
+        let mut peak = 0.0_f32;
+        for part in lane.as_chunks::<{ OVERLAP / 4 }>().0 {
+            let energy = part.iter().map(|x| x * x).sum::<f32>();
+            total += energy;
+            peak = peak.max(energy);
+        }
+        loudest = loudest.max(total);
+        if 4.0 * peak > total {
+            attack = attack.max(total);
+        }
     }
-    4.0 * peak > total
+    attack > 0.0 && attack * 1000.0 >= loudest
 }
 
 /// The eight transforms are consecutive in time. Within each band,

@@ -42,7 +42,7 @@ pub(super) struct Wishes {
     /// How much more each band gets.
     boosts: [i32; BANDS],
 
-    /// Below 5 low bands get more, and above high ones do.
+    /// Relative to 5, lower values favor high bands and higher values favor low bands.
     trim: i32,
 }
 
@@ -112,8 +112,7 @@ impl Wishes {
             more
         });
         if range.used_eighths() + 6 * BIT <= left {
-            // A short transform has few coefficients per block in each
-            // low band. Spend more there to keep attacks localized.
+            // Keep more high-frequency detail for a broadband attack.
             let trim = if short { 0_u8 } else { 5 };
             wishes.trim = trim.into();
             range.symbol(trim.into(), &Self::TRIMS, 7);

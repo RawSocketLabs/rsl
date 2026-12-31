@@ -247,3 +247,33 @@ fn attacks_stay_local_when_the_other_channel_is_steady() {
         .sum();
     assert!(error < 1.0, "steady channel error {error}");
 }
+
+#[test]
+fn a_quiet_click_does_not_switch_both_channels_to_short_blocks() {
+    let steady = tone(9600.0, 2880);
+    for quiet in [0, 1] {
+        for height in [1.0 / 32768.0, 1e-15] {
+            let mut encoder = Encoder::stereo().bitrate(48_000).unwrap();
+            let mut decoder = Decoder::new(&encoder.head());
+            let mut block = Block::new();
+            let mut packet = Vec::new();
+            let mut click = [0.0; 2880];
+            click[2697] = height;
+            for at in [0, 960, 1920] {
+                let mut channels = [&steady[at..at + 960]; 2];
+                channels[quiet] = &click[at..at + 960];
+                packet.clear();
+                encoder.encode(channels, &mut packet).unwrap();
+                decoder.decode(&packet, &mut block).unwrap();
+                assert_eq!(encoder.final_range(), decoder.final_range());
+            }
+
+            // Check just the block with the click, compensating for the overlap.
+            let want = &steady[1800..2760];
+            let got = block.channel(1 - quiet);
+            let error: f32 = want.iter().zip(got).map(|(x, y)| (x - y).powi(2)).sum();
+            let energy: f32 = want.iter().map(|v| v * v).sum();
+            assert!(error < energy * 0.004, "relative error {}", error / energy);
+        }
+    }
+}
