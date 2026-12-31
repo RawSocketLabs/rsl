@@ -99,8 +99,13 @@ The exclusion leaves the codec available and other aliases' guarantees unchanged
 
 For example, if `Event<Batch>` declares JSON and MessagePack, `BatchEvent` covers
 both by default. `ArchivedBatch` can exclude JSON and guarantee only MessagePack.
-Both contracts still check the logical schema. Exclusion syntax and the policy
-for withdrawing previously published coverage remain open.
+Both contracts still check the logical schema. The exclusion syntax is provisional.
+
+CI rejects any loss of coverage promised by a supported release of the same contract.
+If v1 guarantees JSON, v2 cannot use `exclude(json)` or drop the JSON codec while
+v1 remains supported. If several releases guarantee JSON, all of them must explicitly
+retire through review before the contract can drop JSON. Formats cannot retire
+independently of the releases that promised them.
 
 ### What CI must compare
 
