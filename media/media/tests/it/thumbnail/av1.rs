@@ -179,6 +179,15 @@ fn only_layers_of_the_same_packet_compete() {
         [Caveat::DamagedPicture { track: Some(0) }]
     );
 
+    let error = film.source.h264().plan_as(Container::Matroska).unwrap_err();
+    assert!(matches!(
+        error.kind,
+        media::ErrorKind::Refused {
+            reason: Refusal::DamagedVideo,
+            ..
+        }
+    ));
+
     // The track setup describes only the first sequence. A later keyframe without a sequence
     // header still needs the layer mask from the last change, even when marked as a sync sample.
     let first = [SEQUENCE, KEY].concat();
@@ -287,4 +296,48 @@ fn a_ten_bit_webm_and_its_mp4_copies_show_the_same_grain() {
         assert_eq!(take(shot).unwrap().bytes(), exact.bytes());
         assert_eq!(take(shot.keyframe()).unwrap().bytes(), key.bytes());
     }
+}
+
+#[test]
+fn dolby_only_pictures_need_a_dolby_decoder_in_both_containers() {
+    let mut config = [0; 24];
+    config[0] = 1;
+    config[2] = 10 << 1;
+    config[3] = 0x35;
+    let first = [SEQUENCE, KEY].concat();
+    let refused = |film: Film| {
+        let error = film.source.h264().plan_as(Container::Matroska).unwrap_err();
+        assert!(
+            matches!(error.kind, media::ErrorKind::Refused {
+            reason: Refusal::Undecoded(ref name), ..
+        } if name == "Dolby Vision"),
+            "{error:?}"
+        );
+    };
+    refused(open(strip(SETUP, &[&first], &[]).with_codec(*b"dav1", &[])));
+    for tag in [*b"dvcC", *b"dvvC"] {
+        refused(open(strip(SETUP, &[&first], &atom(tag, &config))));
+    }
+
+    let video = [element(&[0xb0], &[64]), element(&[0xba], &[64])].concat();
+    let extension = [
+        element(&[0x41, 0xe7], b"dvvC"),
+        element(&[0x41, 0xed], &config),
+    ]
+    .concat();
+    let track = [
+        entry(1, "V_AV1"),
+        element(&[0xe0], &video),
+        element(&[0x41, 0xe4], &extension),
+        element(&[0x63, 0xa2], SETUP),
+        element(&[0x23, 0xe3, 0x83], &100_000_000_u32.to_be_bytes()),
+    ]
+    .concat();
+    let content = [
+        element(&[0xe7], &[0]),
+        element(&[0xa3], &[&[0x81, 0, 0, 0x80][..], &first].concat()),
+    ]
+    .concat();
+    let cluster = element(&[0x1f, 0x43, 0xb6, 0x75], &content);
+    refused(Film::of(&matroska_with("matroska", &[track], &cluster)));
 }

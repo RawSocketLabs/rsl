@@ -1,7 +1,10 @@
 //! Where the bytes of a source are, and how to read them more than once.
 
+use std::env;
 use std::fs::{self, File};
 use std::io::{self, Read, Seek, SeekFrom, Write};
+#[cfg(unix)]
+use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::SystemTime;
@@ -33,6 +36,18 @@ pub(crate) struct Stamp {
 
     /// `None` on systems that do not know.
     modified: Option<SystemTime>,
+
+    /// File system and file number distinguish two names swapped by rename.
+    #[cfg(unix)]
+    identity: (u64, u64),
+
+    /// Also catches an in-place edit followed by restoration of the old mtime.
+    #[cfg(unix)]
+    changed: (i64, i64),
+
+    /// Best available additional timestamp without a portable file number.
+    #[cfg(not(unix))]
+    created: Option<SystemTime>,
 }
 
 /// A file without a name, which is gone once nothing uses it any more. All that read it share the place where the
@@ -54,12 +69,17 @@ pub(crate) enum Reading {
 }
 
 impl Stamp {
-    fn of(file: &File) -> io::Result<Self> {
-        let metadata = file.metadata()?;
-        Ok(Self {
+    fn of(metadata: &fs::Metadata) -> Self {
+        Self {
             len: metadata.len(),
             modified: metadata.modified().ok(),
-        })
+            #[cfg(unix)]
+            identity: (metadata.dev(), metadata.ino()),
+            #[cfg(unix)]
+            changed: (metadata.ctime(), metadata.ctime_nsec()),
+            #[cfg(not(unix))]
+            created: metadata.created().ok(),
+        }
     }
 }
 
@@ -75,7 +95,7 @@ impl Origin {
             return Err(ErrorKind::NotAFile);
         }
         let file = File::open(path)?;
-        let stamp = Stamp::of(&file)?;
+        let stamp = Stamp::of(&file.metadata()?);
         let path = path.into();
         Ok((Self::File { path, stamp }, Reading::File(file), stamp.len))
     }
@@ -83,10 +103,16 @@ impl Origin {
     /// Opens it again, if it is still the one that was read.
     pub(crate) fn open(&self) -> Result<Reading, ErrorKind> {
         match self {
-            Self::File { path, .. } => {
-                let reading = Reading::File(File::open(path)?);
-                self.check(&reading)?;
-                Ok(reading)
+            Self::File { path, stamp } => {
+                // A replacement could be a pipe whose open would block.
+                if Stamp::of(&fs::metadata(path)?) != *stamp {
+                    return Err(ErrorKind::Changed);
+                }
+                let file = File::open(path)?;
+                if Stamp::of(&file.metadata()?) != *stamp {
+                    return Err(ErrorKind::Changed);
+                }
+                Ok(Reading::File(file))
             }
             Self::Spool(spool) => Ok(spool.read()),
             Self::Planned(_) => Err(io::Error::from(io::ErrorKind::NotFound).into()),
@@ -95,12 +121,13 @@ impl Origin {
 
     /// Whether what was opened again is still what was read.
     pub(crate) fn check(&self, reading: &Reading) -> Result<(), ErrorKind> {
-        match (self, reading) {
-            (Self::File { stamp, .. }, Reading::File(file)) if Stamp::of(file)? != *stamp => {
-                Err(ErrorKind::Changed)
+        if let (Self::File { path, stamp }, Reading::File(file)) = (self, reading) {
+            // A rename while reading need not change the open file.
+            if Stamp::of(&file.metadata()?) != *stamp || Stamp::of(&fs::metadata(path)?) != *stamp {
+                return Err(ErrorKind::Changed);
             }
-            _ => Ok(()),
         }
+        Ok(())
     }
 
     pub(crate) fn path(&self) -> Option<&Path> {
@@ -124,6 +151,18 @@ impl Origin {
 impl Spool {
     /// Bytes to copy at once.
     const BUFFER: usize = 1 << 18;
+
+    /// Avoid memory-backed /tmp by default on Unix, including for a complete
+    /// video encoded during planning.
+    pub(crate) fn folder() -> PathBuf {
+        let asked = env::var_os("TMPDIR").filter(|folder| !folder.is_empty());
+        let usual = Path::new("/var/tmp");
+        if cfg!(unix) && asked.is_none() && usual.is_dir() {
+            usual.into()
+        } else {
+            env::temp_dir()
+        }
+    }
 
     /// Copies all that `reader` gives into a file in `folder`, and says how much that is.
     pub(crate) fn fill(mut reader: impl Read, folder: &Path) -> Result<(Self, u64), Error> {

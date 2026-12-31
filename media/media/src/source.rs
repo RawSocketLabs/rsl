@@ -1,8 +1,8 @@
 //! An open file.
 
+use std::fmt;
 use std::io::Read;
 use std::path::{Path, PathBuf};
-use std::{env, fmt};
 
 use media_isobmff::Reader;
 
@@ -62,14 +62,7 @@ pub fn open(path: impl AsRef<Path>) -> Result<Source, Error> {
 /// # Errors
 /// As for [`open`], or if it can't be stored, which is [`Action::Store`] with the folder as its path.
 pub fn spool(reader: impl Read) -> Result<Source, Error> {
-    let asked = env::var_os("TMPDIR").filter(|folder| !folder.is_empty());
-    let usual = Path::new("/var/tmp");
-    let folder = if cfg!(unix) && asked.is_none() && usual.is_dir() {
-        usual.into()
-    } else {
-        env::temp_dir()
-    };
-    spool_in(reader, folder)
+    spool_in(reader, Spool::folder())
 }
 
 /// The same as [`spool`], with the copy in this folder. If a new file is made in the same one, that has to have the

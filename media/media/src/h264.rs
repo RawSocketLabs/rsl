@@ -10,6 +10,7 @@ use std::path::Path;
 
 use media_h264::{Encoder, Kind as Unit};
 use media_isobmff::Code;
+use media_matroska::{Block, Id, Track as MatroskaTrack};
 use media_picture::{Edges, Format, Frame, Layout, Picture};
 use media_types::{Packing, Payload};
 
@@ -31,7 +32,7 @@ use crate::{
 /// See [`Source::h264`] and [`Selection::h264`].
 ///
 /// Planning decodes the video and stores the encoded samples in an anonymous
-/// temporary file. A plan can be inspected, cloned and written more than once.
+/// temporary file in the same default directory as [`crate::spool`]. A plan can be inspected, cloned and written more than once.
 /// Its last owner releases the temporary file.
 ///
 /// ```
@@ -173,8 +174,11 @@ impl<'a> H264<'a> {
                 splice
             }
             Stored::Matroska(stored) => {
+                let selected = &stored.tracks[index];
+                Self::display(selected, &mut input)?;
                 let read = Input::new(origin.open()?, source.size(), Scan::CHUNK);
-                layout = FromMatroska { source, stored }.lay_out(&[track], read)?;
+                layout = FromMatroska { source, stored }
+                    .lay_out_with(&[track], read, |block| Self::block(selected, block))?;
                 if layout.notes.first_damage().is_some() {
                     return Err(refused(Refusal::DamagedVideo));
                 }
@@ -206,7 +210,7 @@ impl<'a> H264<'a> {
             track: lane.described,
             to,
             view,
-            file: BufWriter::new(tempfile::tempfile()?),
+            file: BufWriter::new(tempfile::tempfile_in(Spool::folder())?),
             offset: 0,
             count: 0,
             coding: None,
@@ -240,6 +244,55 @@ impl<'a> H264<'a> {
         }
         origin.check(input.reading())?;
         encoded.finish(source)
+    }
+
+    /// RFC 9559 sections 5.1.4.1.28.1 and 5.1.4.1.28.2. The container
+    /// retains `FlagInterlaced` as an element range. `FieldOrder` is ignored
+    /// unless the flag is 1, which is itself unsupported.
+    fn display(track: &MatroskaTrack, input: &mut Input<'_>) -> Result<(), ErrorKind> {
+        let refused = || ErrorKind::refused(Some(track.index), Refusal::VideoDisplay);
+        if track.video.is_some_and(|video| video.alpha_mode != 0) {
+            return Err(refused());
+        }
+        for flag in track.other.iter().filter(|e| e.id.get() == 0x9a) {
+            if flag.body.end.abs_diff(flag.body.start) > 8 {
+                return Err(refused());
+            }
+            let bytes = input.get(flag.body.clone())?;
+            let value = bytes.iter().fold(0_u64, |v, &b| (v << 8) | u64::from(b));
+            if !matches!(value, 0 | 2) {
+                return Err(refused());
+            }
+        }
+        Ok(())
+    }
+
+    /// Block additions can carry another picture. A lace has just one
+    /// combined duration, which must agree with its individual frame times.
+    fn block(track: &MatroskaTrack, block: &Block) -> Result<(), ErrorKind> {
+        if block.track != track.index {
+            return Ok(());
+        }
+        let refused = |reason: Refusal| ErrorKind::refused(Some(track.index), reason);
+        if block.other.iter().any(|e| e.id == Id::BLOCK_ADDITIONS) {
+            return Err(refused(if track.codec == "V_VP9" {
+                Refusal::Vp9Additions
+            } else {
+                Refusal::VideoAdditions
+            }));
+        }
+        if block.discard.start != 0 || block.discard.end != 0 {
+            return Err(refused(Refusal::VideoTiming));
+        }
+        if let Some(duration) = block.duration {
+            let frames = block.packets().count() as u64;
+            if frames > 1
+                && track.timing.frame.and_then(|t| t.checked_mul(frames)) != Some(duration)
+            {
+                return Err(refused(Refusal::VideoTiming));
+            }
+        }
+        Ok(())
     }
 
     fn decoder(
@@ -313,12 +366,20 @@ impl Encoded<'_> {
             self.coding = Some((encoder, index));
         }
         let (encoder, index) = self.coding.as_mut().ok_or(ErrorKind::NoFrames)?;
-        let kind = encoder
-            .encode(&input, &mut self.sample)
-            .map_err(|e| refused(e.into()))?;
-        let size = self.sample.len() as u64;
-        let payload = Payload::contiguous(self.offset, size).ok_or(ErrorKind::TimeRange)?;
-        index.add(slot, kind == Unit::IdrSlice, payload)?;
+        let size = loop {
+            let kind = encoder
+                .encode(&input, &mut self.sample)
+                .map_err(|e| refused(e.into()))?;
+            let size = self.sample.len() as u64;
+            let payload = Payload::contiguous(self.offset, size).ok_or(ErrorKind::TimeRange)?;
+            if index.add(slot, kind == Unit::IdrSlice, payload)? {
+                break size;
+            }
+
+            // The tentative P picture has not left this buffer. A fresh
+            // IDR depends on none of its reconstructed samples.
+            encoder.request_keyframe();
+        };
         self.file.write_all(&self.sample)?;
         self.offset += size;
         self.count += 1;

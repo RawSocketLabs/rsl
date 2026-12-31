@@ -96,33 +96,49 @@ impl Index {
         }
     }
 
-    pub(super) fn add(&mut self, slot: Slot, key: bool, payload: Payload) -> Result<(), ErrorKind> {
+    /// False means the current picture would start a fragment but is
+    /// dependent. The caller must retry this picture as an IDR.
+    pub(super) fn add(
+        &mut self,
+        slot: Slot,
+        key: bool,
+        payload: Payload,
+    ) -> Result<bool, ErrorKind> {
         let mut packet = Packet::new(0, payload);
         packet.key = key;
         match self {
             Self::Mp4 { index, start, span } => {
-                if key
-                    && slot.at > *start
-                    && span.is_some_and(|n| u128::from(slot.at.abs_diff(*start)) >= n)
-                {
-                    index.start_fragment();
-                    *start = slot.at;
+                if let Some(minimum) = *span {
+                    let elapsed = u128::from(slot.at.abs_diff(*start));
+                    if key && slot.at > *start && elapsed >= minimum {
+                        index.start_fragment();
+                        *start = slot.at;
+                    } else if index
+                        .needs_fragment(0, &packet)
+                        .map_err(|e| ErrorKind::refused(None, e))?
+                    {
+                        if elapsed < minimum {
+                            return Err(ErrorKind::refused(None, Refusal::FragmentLength));
+                        }
+                        return Ok(false);
+                    }
                 }
                 packet.pts = Some(slot.at);
                 packet.dts = packet.pts;
                 packet.duration = Some(slot.duration.into());
                 index
                     .add(0, &packet)
-                    .map_err(|e| ErrorKind::refused(None, e))
+                    .map_err(|e| ErrorKind::refused(None, e))?;
             }
             Self::Matroska(index) => {
                 packet.pts = Some(slot.at.checked_mul(1_000_000).ok_or(ErrorKind::TimeRange)?);
                 packet.duration = Some(u64::from(slot.duration) * 1_000_000);
                 index
                     .add_packet(&packet)
-                    .map_err(|e| ErrorKind::refused(None, e))
+                    .map_err(|e| ErrorKind::refused(None, e))?;
             }
         }
+        Ok(true)
     }
 
     pub(super) fn finish(self) -> Result<Output, ErrorKind> {
@@ -132,6 +148,65 @@ impl Index {
                 .map_err(|e| ErrorKind::refused(None, e))?
                 .into()),
             Self::Matroska(index) => Ok(index.finish().into()),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn capacity_requires_a_keyframe_and_respects_the_minimum_length() {
+        let source = crate::spool(&include_bytes!("../../tests/clips/talk.mp4")[..]).unwrap();
+        let format = Format::new(160, 90, media_picture::Layout::Yuv420, 8);
+        let encoder = media_h264::Encoder::new(format, (30, 1), 26).unwrap();
+        let make = |seconds| {
+            let to = Container::Mp4 {
+                fragments: Some(Duration::from_secs(seconds)),
+            };
+            Index::new(
+                to,
+                &source.tracks()[0],
+                Clock::per_second(30),
+                format,
+                encoder.setup(),
+            )
+            .unwrap()
+        };
+
+        // Represent a full fragment with a single range, without allocating its bytes.
+        let first = Slot {
+            packet: 0,
+            at: 0,
+            duration: 30,
+        };
+        let second = Slot {
+            packet: 1,
+            at: 30,
+            duration: 1,
+        };
+        let full = || Payload::contiguous(0, 1 << 30).unwrap();
+        let sample = || Payload::contiguous(1 << 30, 10).unwrap();
+        let mut allowed = make(1);
+        assert!(allowed.add(first, true, full()).unwrap());
+        assert!(!allowed.add(second, false, sample()).unwrap());
+        assert!(allowed.add(second, true, sample()).unwrap());
+        let Index::Mp4 { index, .. } = allowed else {
+            unreachable!()
+        };
+        assert_eq!(index.finish().unwrap().pieces.len(), 2);
+
+        let mut too_early = make(2);
+        assert!(too_early.add(first, true, full()).unwrap());
+        for key in [true, false] {
+            assert!(matches!(
+                too_early.add(second, key, sample()),
+                Err(ErrorKind::Refused {
+                    reason: Refusal::FragmentLength,
+                    ..
+                })
+            ));
         }
     }
 }

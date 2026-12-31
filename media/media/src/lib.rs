@@ -173,6 +173,7 @@
 #![forbid(unsafe_code)]
 #![deny(missing_docs)]
 
+mod av1;
 mod codec;
 mod codec_string;
 mod coding;

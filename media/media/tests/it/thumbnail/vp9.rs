@@ -545,3 +545,56 @@ fn the_same_picture_is_selected_in_webm_and_both_kinds_of_mp4() {
         assert_eq!(take(shot.keyframe()).unwrap().bytes(), key.bytes());
     }
 }
+
+#[test]
+fn video_conversion_checks_selected_blocks_and_display_flags() {
+    let default = element(&[0x23, 0xe3, 0x83], &100_000_000_u32.to_be_bytes());
+    let lace = |ms: u16| {
+        let frames = element(
+            &[0xa1],
+            &[&[0x81, 0, 0, 0x04, 1][..], WHITE, WHITE].concat(),
+        );
+        element(
+            &[0xa0],
+            &[frames, element(&[0x9b], &ms.to_be_bytes())].concat(),
+        )
+    };
+    let declared = |value| {
+        let block = element(&[0xa3], &[&[0x81, 0, 0, 0x80][..], WHITE].concat());
+        with_video(&default, &block, 0, &element(&[0x9a], &[value]))
+    };
+    let check = |film: &Film| {
+        film.source
+            .h264()
+            .plan_as(Container::Mp4 { fragments: None })
+    };
+    let refused = |film: &Film| {
+        let error = check(film).unwrap_err();
+        let media::ErrorKind::Refused { reason, .. } = error.kind else {
+            panic!("{error:?}")
+        };
+        reason
+    };
+    assert!(matches!(
+        refused(&webm(&default, &blue(&addition(WHITE)))),
+        Refusal::Vp9Additions
+    ));
+    let padding = element(&[0x75, 0xa2], &20_000_000_i32.to_be_bytes());
+    assert!(matches!(
+        refused(&webm(&default, &group(0, WHITE, &padding))),
+        Refusal::VideoTiming
+    ));
+    assert!(matches!(
+        refused(&webm(&default, &lace(300))),
+        Refusal::VideoTiming
+    ));
+    assert!(matches!(refused(&declared(1)), Refusal::VideoDisplay));
+    for value in [0, 2] {
+        assert_eq!(check(&declared(value)).unwrap().tracks(), &[0]);
+    }
+    let plan = check(&webm(&default, &lace(200))).unwrap();
+    let media::Stored::Mp4(movie) = plan.result().stored() else {
+        panic!()
+    };
+    assert_eq!(movie.samples[0].packets().count(), 2);
+}

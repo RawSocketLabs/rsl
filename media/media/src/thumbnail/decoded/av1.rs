@@ -104,7 +104,7 @@ impl Decoding {
     fn packet(&mut self, frame: &[u8], wanted: bool) -> Result<Option<Shown>, Refusal> {
         let mut fault = None;
         let mut shown_or_skipped = false;
-        let mut hidden = [false; 4];
+        let mut layers = crate::av1::Layers::default();
         for unit in Units::new(frame).chain([Ok(Unit::DELIMITER)]) {
             let unit = match unit {
                 Ok(unit) => unit,
@@ -114,19 +114,9 @@ impl Decoding {
                     continue;
                 }
             };
-            // Only scalable streams must end each coded layer with a shown picture (section 7.5).
-            // Otherwise it can come before hidden ones, and next_picture() alone tells us it came.
-            if matches!(unit.kind, Kind::Frame | Kind::FrameHeader)
-                && let Some(sequence) = self.decoder.headers().sequence()
-                && sequence.points[0].layers != 0
-            {
-                let layer = usize::from(unit.layer.unwrap_or_default().spatial);
-                match self.decoder.headers().clone().read(&unit) {
-                    Ok(Some(Header::New(frame))) => hidden[layer] = !frame.is_shown,
-                    Ok(Some(Header::Again(_))) => hidden[layer] = false,
-                    Ok(None) => shown_or_skipped = true,
-                    _ => self.lost_unit = true,
-                }
+            match layers.skipped(self.decoder.headers(), &unit) {
+                Ok(skipped) => shown_or_skipped |= skipped,
+                Err(_) => self.lost_unit = true,
             }
             let pushed = self.decoder.push(&unit, None);
 
@@ -134,7 +124,7 @@ impl Decoding {
             while let Some(shown) = self.decoder.next_picture() {
                 shown_or_skipped = true;
                 if wanted {
-                    self.lost_unit |= hidden.contains(&true);
+                    self.lost_unit |= layers.incomplete();
                     return Ok(Some(shown));
                 }
             }
@@ -154,7 +144,7 @@ impl Decoding {
                 }
             }
         }
-        self.lost_unit |= !shown_or_skipped || hidden.contains(&true);
+        self.lost_unit |= !shown_or_skipped || layers.incomplete();
         if wanted && let Some(error) = fault {
             return Err(error.into());
         }

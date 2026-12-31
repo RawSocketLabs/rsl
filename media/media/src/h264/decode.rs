@@ -216,9 +216,15 @@ impl Decoding {
             }
             Self::Av1(decoder) => {
                 // Each packet is a temporal unit, even without a stored delimiter.
+                let mut layers = crate::av1::Layers::default();
                 for unit in av1::Units::new(bytes).chain([Ok(av1::Unit::DELIMITER)]) {
-                    decoder.push(&unit?, time)?;
+                    let unit = unit?;
+                    layers.skipped(decoder.headers(), &unit)?;
+                    decoder.push(&unit, time)?;
                     out.av1(decoder)?;
+                }
+                if layers.incomplete() {
+                    return Err(Refusal::DamagedVideo);
                 }
             }
             Self::Vp9(decoder) => {

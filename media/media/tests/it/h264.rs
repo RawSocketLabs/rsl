@@ -244,6 +244,65 @@ fn a_changed_source_cannot_publish_the_cached_output() {
     assert!(!path.exists());
 }
 
+#[cfg(unix)]
+#[test]
+fn matching_size_and_time_do_not_identify_a_replaced_file() {
+    let folder = Folder::with_clip("talk.mp4");
+    let path = folder.path("talk.mp4");
+    let dest = folder.path("clip.mp4");
+    let source = folder.open("talk.mp4");
+    let plan = source
+        .range(..Duration::from_millis(40))
+        .h264()
+        .plan(&dest)
+        .unwrap();
+    let old = fs::metadata(&path).unwrap();
+    let replacement = folder.path("new");
+    fs::write(&replacement, vec![0; usize::try_from(old.len()).unwrap()]).unwrap();
+    fs::File::options()
+        .write(true)
+        .open(&replacement)
+        .unwrap()
+        .set_modified(old.modified().unwrap())
+        .unwrap();
+    fs::rename(replacement, path).unwrap();
+    assert!(matches!(plan.run().unwrap_err().kind, ErrorKind::Changed));
+    assert!(!dest.exists());
+}
+
+#[cfg(unix)]
+#[test]
+fn a_replacement_during_the_final_flush_is_reported() {
+    use std::io::{self, Write};
+    use std::path::PathBuf;
+
+    struct Swap(PathBuf, PathBuf);
+    impl Write for Swap {
+        fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+            Ok(bytes.len())
+        }
+
+        fn flush(&mut self) -> io::Result<()> {
+            fs::rename(&self.0, &self.1)
+        }
+    }
+
+    let folder = Folder::with_clip("talk.mp4");
+    let old = folder.path("talk.mp4");
+    let new = folder.path("new");
+    let source = folder.open("talk.mp4");
+    let plan = source
+        .range(..Duration::from_millis(40))
+        .h264()
+        .plan_as(MP4)
+        .unwrap();
+    fs::write(&new, b"other contents").unwrap();
+    assert!(matches!(
+        plan.write(Swap(new, old)).unwrap_err().kind,
+        ErrorKind::Changed
+    ));
+}
+
 #[test]
 fn unsupported_selections_do_not_silently_change_the_output() {
     let source = media::open(Clip::path("talk.mp4")).unwrap();
@@ -268,4 +327,84 @@ fn unsupported_selections_do_not_silently_change_the_output() {
             ..
         }
     ));
+}
+
+#[test]
+fn the_clean_aperture_must_be_the_whole_picture() {
+    use crate::clip::words;
+    for w in [32, 31, 30] {
+        let clap = atom(*b"clap", &words(&[w, 1, 18, 1, 0, 1, 0, 1]));
+        let track = variable().with_codec(*b"avc1", &clap);
+        let input = Movie::new(1000, [track]).clip();
+        let source = media::spool(&input.0[..]).unwrap();
+        let result = source.h264().plan_as(MP4);
+        if w == 32 {
+            assert_eq!(result.unwrap().tracks(), &[0]);
+        } else {
+            assert!(matches!(
+                result.unwrap_err().kind,
+                ErrorKind::Refused {
+                    reason: Refusal::VideoDisplay,
+                    ..
+                }
+            ));
+        }
+    }
+}
+
+#[test]
+fn matroska_chroma_positions_are_in_the_encoded_sps() {
+    use crate::clip::{element, entry, matroska_with};
+    use media_picture::Siting;
+
+    let source = variable();
+    let mp4 = Movie::new(1000, [source.clone()]).clip();
+    let film = media::spool(&mp4.0[..]).unwrap();
+    let Stored::Mp4(stored) = film.stored() else {
+        panic!()
+    };
+    let setup = stored.tracks[0].entries[0]
+        .get(media_isobmff::Code::AVCC)
+        .unwrap();
+    let first = &source.samples[0].body;
+    let content = [
+        element(&[0xe7], &[0]),
+        element(&[0xa3], &[&[0x81, 0, 0, 0x80][..], first].concat()),
+    ]
+    .concat();
+    let cluster = element(&[0x1f, 0x43, 0xb6, 0x75], &content);
+    for (x, y, expected) in [
+        (1, 2, Siting::Left),
+        (2, 2, Siting::Center),
+        (1, 1, Siting::TopLeft),
+    ] {
+        let chroma = [element(&[0x55, 0xb7], &[x]), element(&[0x55, 0xb8], &[y])].concat();
+        let video = [
+            element(&[0xb0], &[32]),
+            element(&[0xba], &[18]),
+            element(&[0x55, 0xb0], &chroma),
+        ]
+        .concat();
+        let track = [
+            entry(1, "V_MPEG4/ISO/AVC"),
+            element(&[0xe0], &video),
+            element(&[0x63, 0xa2], setup),
+            element(&[0x23, 0xe3, 0x83], &100_000_000_u32.to_be_bytes()),
+        ]
+        .concat();
+        let movie = matroska_with("matroska", &[track], &cluster);
+        let input = media::spool(&movie.0[..]).unwrap();
+        let plan = input.h264().plan_as(MP4).unwrap();
+        let Stored::Mp4(output) = plan.result().stored() else {
+            panic!()
+        };
+        let conf = output.tracks[0].entries[0]
+            .get(media_isobmff::Code::AVCC)
+            .unwrap();
+        let mut sets = Sets::new();
+        for unit in Setup::new(conf).unwrap().sets {
+            sets.add(&unit).unwrap();
+        }
+        assert_eq!(sets.sequences().next().unwrap().format().siting, expected);
+    }
 }

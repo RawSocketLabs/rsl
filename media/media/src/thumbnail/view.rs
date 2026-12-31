@@ -18,7 +18,10 @@ pub(crate) struct View {
     /// An explicit clean aperture, even if it covers the entire frame.
     aperture: bool,
 
-    /// VP9 chroma positions supplied by the selected entry, in stored coordinates.
+    /// A clean aperture that cannot be expressed as a crop to whole pixels.
+    unresolved_aperture: bool,
+
+    /// Chroma positions supplied by the selected entry, in stored coordinates.
     chroma: Option<(Position, Position)>,
 }
 
@@ -46,10 +49,12 @@ impl View {
         let track = &stored.tracks[index];
         let entry = track.entries.get(setup);
         let entry = entry.ok_or_else(|| Refusal::Setup("video".into()))?;
-        if Codec::of_entry(entry) == Codec::H265
-            && [*b"dvcC", *b"dvvC"]
-                .into_iter()
-                .any(|tag| entry.get(Code(tag)).is_some_and(Coding::needs_dolby))
+        if matches!(
+            &entry.original.unwrap_or(entry.codec).0,
+            b"dav1" | b"dvh1" | b"dvhe"
+        ) || [*b"dvcC", *b"dvvC"]
+            .into_iter()
+            .any(|tag| entry.get(Code(tag)).is_some_and(Coding::needs_dolby))
         {
             return Err(Refusal::Undecoded("Dolby Vision".into()));
         }
@@ -69,8 +74,13 @@ impl View {
             .atoms
             .iter()
             .any(|atom| atom.code == Code(*b"clap") && look.used.contains(&atom.at));
+        let unresolved_aperture = entry
+            .atoms
+            .iter()
+            .any(|atom| atom.code == Code(*b"clap") && !look.used.contains(&atom.at));
         Ok(Self {
             aperture,
+            unresolved_aperture,
             video: look.video,
             shape,
             chroma,
@@ -83,7 +93,7 @@ impl View {
         setup: Option<&[u8]>,
     ) -> Result<Self, Refusal> {
         let track = &stored.tracks[index];
-        if track.codec == "V_MPEGH/ISO/HEVC" && track.additions.iter().any(Coding::is_only_dolby) {
+        if track.additions.iter().any(Coding::is_only_dolby) {
             return Err(Refusal::Undecoded("Dolby Vision".into()));
         }
         let video = track.video;
@@ -104,10 +114,11 @@ impl View {
                 _ => video.color.map(|color| (color.across, color.down)),
             }
         } else {
-            None
+            video.color.map(|color| (color.across, color.down))
         };
         Ok(Self {
             aperture: false,
+            unresolved_aperture: false,
             video,
             shape,
             chroma,
@@ -120,12 +131,28 @@ impl View {
         let Some((across, down)) = self.chroma else {
             return Siting::Unspecified;
         };
+        if (across, down) == (Position::Unspecified, Position::Unspecified) {
+            return Siting::Unspecified;
+        }
+        let centered = match across {
+            Position::First => false,
+            Position::Half => true,
+            _ => matches!(fallback, Siting::Center | Siting::Top | Siting::Bottom),
+        };
+        if down == Position::Unspecified && matches!(fallback, Siting::BottomLeft | Siting::Bottom)
+        {
+            return if centered {
+                Siting::Bottom
+            } else {
+                Siting::BottomLeft
+            };
+        }
         let first_row = match down {
             Position::First => true,
             Position::Half => false,
-            _ => fallback == Siting::TopLeft,
+            _ => matches!(fallback, Siting::TopLeft | Siting::Top),
         };
-        match (across == Position::Half, first_row) {
+        match (centered, first_row) {
             (false, true) => Siting::TopLeft,
             (false, false) => Siting::Left,
             (true, true) => Siting::Top,
@@ -235,6 +262,10 @@ impl View {
             }
         };
         if !square
+            || self.unresolved_aperture
+            || self.chroma.is_some_and(|(x, y)| {
+                matches!(x, Position::Other(_)) || matches!(y, Position::Other(_))
+            })
             || self.video.alpha_mode != 0
             || self.orientation()? != Orientation::default()
             || self.cropped(size) != Some(size)

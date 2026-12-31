@@ -37,6 +37,10 @@ pub(super) struct Slot {
 }
 
 impl Timeline {
+    /// Bound all three tables together, even when every packet is visible.
+    const LIMIT: usize =
+        (1 << 28) / (size_of::<(i64, usize)>() + size_of::<Slot>() + size_of::<bool>());
+
     /// Apply the source edit before cutting. Only one interval at normal speed
     /// is supported. A picture already on screen at the cut is shortened.
     pub(super) fn new(
@@ -48,7 +52,7 @@ impl Timeline {
         let refused = |reason: Refusal| ErrorKind::refused(Some(track), reason);
         let lane = splice.lane(track as usize);
         let plain = lane.plain()?.ok_or(ErrorKind::NothingPlays)?;
-        if lane.available > crate::survey::MOST {
+        if lane.available > Self::LIMIT {
             return Err(refused(Refusal::TooManyFrames));
         }
         if !lane.missing().is_empty() || lane.missing_times().next().is_some() {
@@ -67,7 +71,9 @@ impl Timeline {
         } else {
             lane.clock()
         };
+        let too_many = |_| refused(Refusal::TooManyFrames);
         let mut times = Vec::new();
+        times.try_reserve_exact(lane.available).map_err(too_many)?;
         for (packet, frame) in lane.packets().enumerate() {
             if !lane.all.is_visible(packet) {
                 continue;
@@ -81,8 +87,13 @@ impl Timeline {
                 .and_then(|p| p.plus(plain.shift))
                 .ok_or(ErrorKind::TimeRange)
         };
-        let mut selected = vec![false; lane.available];
+        let mut selected = Vec::new();
+        selected
+            .try_reserve_exact(lane.available)
+            .map_err(too_many)?;
+        selected.resize(lane.available, false);
         let mut pictures = Vec::new();
+        pictures.try_reserve_exact(times.len()).map_err(too_many)?;
         let mut begin = None;
         let mut prior = 0;
         for (index, &(pts, packet)) in times.iter().enumerate() {

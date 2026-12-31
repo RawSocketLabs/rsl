@@ -266,7 +266,7 @@ pub enum ErrorKind {
     NeedsConversion,
 
     /// An H.264 video needs an MP4 or Matroska destination.
-    #[error("H.264 video needs an .mp4 or .mkv file")]
+    #[error("H.264 video needs MP4 or Matroska output")]
     VideoContainer,
 
     /// It can't be converted into that kind of file yet.
@@ -308,6 +308,18 @@ pub enum Refusal {
         "video conversion needs upright, progressive pictures with square pixels and no extra cropping or transparency"
     )]
     VideoDisplay,
+
+    /// The video has per-block data that could change the decoded picture.
+    #[error("video conversion cannot preserve Matroska block additions")]
+    VideoAdditions,
+
+    /// A video block has padding or a combined duration that cannot be divided reliably.
+    #[error("video conversion cannot preserve this block's duration or discard padding")]
+    VideoTiming,
+
+    /// The minimum fragment duration exceeds the MP4 writer's capacity.
+    #[error("a fragment would be too large, choose a shorter fragment duration")]
+    FragmentLength,
 
     /// One or more expected pictures are missing or damaged.
     #[error("the video has missing or damaged pictures")]
