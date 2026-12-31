@@ -68,6 +68,24 @@ uv run media/scripts/h264encode.py target/release/examples --count 572 --openh26
 uv run media/scripts/h264encode.py target/release/examples --key-interval 60 --openh264 --quality
 ```
 
+To check the complete conversion, including cuts and muxing, build `rmedia` as well.
+The first command below the build uses the small clips in this repository. The last
+adds generated 8-bit and 10-bit clips. It needs PyAV with x264, x265, libvpx and
+SVT-AV1, and the system FFmpeg with 10-bit libvpx.
+
+```sh
+cargo build --release -p media-cli -p media-h264 --bin rmedia --example encode
+uv run media/scripts/videocheck.py target/release
+uv run media/scripts/videocheck.py target/release --generate
+```
+
+PyAV decodes the input independently. The `encode` example accepts `--like` and
+a file containing the output's `avcC` payload instead of width and height. This
+reproduces the exact header size charged against each picture. The check compares
+every decoded sample of that direct encode with the output of `rmedia`. It also checks
+presentation times, durations, colors, dimensions and keyframes in ordinary MP4,
+fragmented MP4 and Matroska.
+
 On the [generated motion clip](../../scripts/h264encode.py), a square crosses a scrolling
 pattern for 60 frames at 320×180 and 30 fps. Both encoders make an all-intra stream.
 x264 uses the medium preset, Baseline, a single thread and an I/P quantizer ratio

@@ -3,13 +3,50 @@
 //! ```console
 //! $ cargo run --release -p media-h264 --example encode -- 320 180 30000 1001 26 60 < clip.yuv > clip.h264
 //! ```
+//!
+//! In place of the width and height, `--like PATH` takes the dimensions,
+//! colors, chroma siting and presence of fixed timing from an avcC payload
+//! produced by this encoder. Supply the peak rate for variable timing.
 
 use std::env;
 use std::error::Error;
 use std::io::{self, BufRead, BufReader, BufWriter, Read, Write};
 
-use media_h264::{Encoder, Setup, Units};
-use media_picture::{Edges, Format, Frame, Layout, Picture};
+use media_h264::{Encoder, Sets, Setup, Units};
+use media_picture::{Edges, Format, Frame, Layout, Picture, Siting};
+
+/// Match the parameter sets when checking video conversion against raw input.
+/// Their encoded sizes count against the encoder's per-picture byte budget.
+fn like(path: &str, rate: (u32, u32), qp: u8) -> Result<(Format, Encoder), Box<dyn Error>> {
+    let bytes = std::fs::read(path)?;
+    let mut sets = Sets::new();
+    for unit in Setup::new(&bytes)?.sets {
+        sets.add(&unit)?;
+    }
+    let sequence = sets.sequences().next().ok_or("no sequence parameter set")?;
+    let mut format = sequence.format();
+    let fixed = sequence
+        .usability
+        .as_ref()
+        .is_some_and(|v| v.timing.is_some());
+    let make = if fixed {
+        Encoder::new
+    } else {
+        Encoder::variable
+    };
+    let mut encoder = make(format, rate, qp)?;
+
+    // An absent chroma location and explicit left siting decode to the
+    // same Format but can take a different number of bytes in the SPS.
+    if encoder.setup() != bytes && format.siting == Siting::Left {
+        format.siting = Siting::Unspecified;
+        encoder = make(format, rate, qp)?;
+    }
+    if encoder.setup() != bytes {
+        return Err("the given settings did not reproduce the parameter sets".into());
+    }
+    Ok((format, encoder))
+}
 
 fn main() -> Result<(), Box<dyn Error>> {
     let args = env::args().skip(1).collect::<Vec<_>>();
@@ -22,9 +59,15 @@ fn main() -> Result<(), Box<dyn Error>> {
             "give width height rate-numerator rate-denominator quantizer [key-interval]".into(),
         );
     };
-    let format = Format::new(width.parse()?, height.parse()?, Layout::Yuv420, 8);
-    let mut encoder =
-        Encoder::new(format, (n.parse()?, d.parse()?), qp.parse()?)?.key_interval(interval);
+    let rate = (n.parse()?, d.parse()?);
+    let qp = qp.parse()?;
+    let (format, encoder) = if width == "--like" {
+        like(height, rate, qp)?
+    } else {
+        let format = Format::new(width.parse()?, height.parse()?, Layout::Yuv420, 8);
+        (format, Encoder::new(format, rate, qp)?)
+    };
+    let mut encoder = encoder.key_interval(interval);
     let mut input = BufReader::new(io::stdin().lock());
     let mut output = BufWriter::new(io::stdout().lock());
     let mut sample = Vec::new();
