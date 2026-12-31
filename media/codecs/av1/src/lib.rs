@@ -59,6 +59,6 @@ pub use frame::{
     Strength, Tiles, Transforms,
 };
 pub use headers::{Again, Header, Headers};
-pub use sequence::{Point, Sequence, Timing};
+pub use sequence::{ColorDescription, Point, Sequence, Timing};
 pub use setup::Setup;
 pub use unit::{AnnexB, Kind, Layer, Unit, Units};

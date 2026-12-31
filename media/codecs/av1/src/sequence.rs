@@ -5,8 +5,51 @@ use core::ops::{BitAnd, Shl};
 
 use media_picture::{Color, Format, Layout, Range, Siting};
 
-use crate::Error;
 use crate::bits::Bits;
+use crate::{Error, Kind, Units};
+
+/// What is signaled about color before the chroma layout in `color_config`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct ColorDescription {
+    /// Primaries, transfer characteristics and matrix coefficients. `None` means the three numbers
+    /// were absent, which a container may treat differently from an explicit `[2, 2, 2]`.
+    pub numbers: Option<[u8; 3]>,
+
+    /// Whether black to white uses the full range of sample values.
+    pub is_full: bool,
+}
+
+/// A container may need just the color fields, even in a header that cannot be used for decoding.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Purpose {
+    /// Check the sequence and retain all operating points.
+    Decode,
+
+    /// Follow the syntax as far as the color range without validating unrelated values.
+    Inspect,
+}
+
+impl Units<'_> {
+    /// What the first remaining sequence header says about color, or `None` if there is no such header.
+    /// Stops after the range, ignoring the rest of that header and all later units. This is for
+    /// container metadata. Use [`Headers::read`](crate::Headers::read) to check a header for decoding.
+    ///
+    /// # Errors
+    ///
+    /// If a unit cannot be taken apart before reaching the header, or its color fields cannot be read.
+    pub fn colors(self) -> Result<Option<ColorDescription>, Error> {
+        for unit in self {
+            let unit = unit?;
+            if unit.kind == Kind::Sequence {
+                let mut bits = Bits::new(unit.body);
+                let (_, description) = Sequence::prefix(&mut bits, Purpose::Inspect)?;
+                return Ok(Some(description));
+            }
+        }
+        Ok(None)
+    }
+}
 
 /// What a sequence header says (`sequence_header_obu`, section 5.5). Each keyframe that a decoder can start with comes
 /// after one.
@@ -184,25 +227,41 @@ impl Sequence {
     /// Reads the body of the unit.
     pub(crate) fn read(body: &[u8]) -> Result<Self, Error> {
         let mut bits = Bits::new(body);
+        let (mut sequence, _) = Self::prefix(&mut bits, Purpose::Decode)?;
+        sequence.has_grain = bits.flag()?;
+        bits.finish()?;
+        Ok(sequence)
+    }
+
+    /// Reads through the color configuration. Only decoding needs a complete sequence.
+    fn prefix(bits: &mut Bits<'_>, purpose: Purpose) -> Result<(Self, ColorDescription), Error> {
         let profile = bits.byte(3)?;
-        if profile > 2 {
+        if purpose == Purpose::Decode && profile > 2 {
             return Err(Error::Value("seq_profile"));
         }
         let is_still = bits.flag()?;
         let is_reduced = bits.flag()?;
-        if is_reduced && !is_still {
+        if purpose == Purpose::Decode && is_reduced && !is_still {
             return Err(Error::Value("reduced_still_picture_header"));
         }
         let mut timing = None;
         let mut model = None;
         let points = if is_reduced {
-            [Point::only(bits.byte(5)?)].into()
+            let level = bits.byte(5)?;
+            if purpose == Purpose::Decode {
+                [Point::only(level)].into()
+            } else {
+                Vec::new()
+            }
         } else {
             if bits.flag()? {
-                timing = Some(Timing::read(&mut bits)?);
-                model = bits.flag()?.then(|| Model::read(&mut bits)).transpose()?;
+                timing = Some(Timing::read(bits, purpose)?);
+                model = bits
+                    .flag()?
+                    .then(|| Model::read(bits, purpose))
+                    .transpose()?;
             }
-            Point::read_all(&mut bits, model.as_ref())?
+            Point::read_all(bits, model.as_ref(), purpose)?
         };
         let width_bits = bits.byte(4)? + 1;
         let height_bits = bits.byte(4)? + 1;
@@ -217,7 +276,7 @@ impl Sequence {
             height_bits,
             width: bits.take(width_bits.into())? + 1,
             height: bits.take(height_bits.into())? + 1,
-            ids: Ids::read(&mut bits, is_reduced)?,
+            ids: Ids::read(bits, is_reduced, purpose)?,
             has_large_blocks: bits.flag()?,
             has_filter_intra: bits.flag()?,
             has_intra_edge_filter: bits.flag()?,
@@ -241,15 +300,13 @@ impl Sequence {
             has_grain: false,
         };
         if !is_reduced {
-            sequence.read_tools(&mut bits)?;
+            sequence.read_tools(bits)?;
         }
         sequence.has_superres = bits.flag()?;
         sequence.has_cdef = bits.flag()?;
         sequence.has_restoration = bits.flag()?;
-        sequence.read_colors(&mut bits)?;
-        sequence.has_grain = bits.flag()?;
-        bits.finish()?;
-        Ok(sequence)
+        let description = sequence.read_colors(bits, purpose)?;
+        Ok((sequence, description))
     }
 
     /// Reads which tools there are for frames that depend on others.
@@ -276,7 +333,11 @@ impl Sequence {
     }
 
     /// Reads what the samples mean (`color_config`).
-    fn read_colors(&mut self, bits: &mut Bits<'_>) -> Result<(), Error> {
+    fn read_colors(
+        &mut self,
+        bits: &mut Bits<'_>,
+        purpose: Purpose,
+    ) -> Result<ColorDescription, Error> {
         let has_more_bits = bits.flag()?;
         self.bits = if self.profile == 2 && has_more_bits && bits.flag()? {
             12
@@ -286,7 +347,8 @@ impl Sequence {
             8
         };
         let is_gray = self.profile != 1 && bits.flag()?;
-        if bits.flag()? {
+        let is_described = bits.flag()?;
+        if is_described {
             self.color.primaries = bits.byte(8)?;
             self.color.transfer = bits.byte(8)?;
             self.color.matrix = bits.byte(8)?;
@@ -303,9 +365,13 @@ impl Sequence {
         } else {
             Range::Limited
         };
-        if is_gray {
+        let description = ColorDescription {
+            numbers: is_described.then_some([primaries, transfer, matrix]),
+            is_full: self.color.range == Range::Full,
+        };
+        if purpose == Purpose::Inspect || is_gray {
             // Numbers for red, green and blue have no use here, but don't harm either, though the standard forbids them.
-            return Ok(());
+            return Ok(description);
         }
         self.layout = if self.profile == 0 {
             Layout::Yuv420
@@ -331,7 +397,7 @@ impl Sequence {
             };
         }
         self.has_separate_chroma = bits.flag()?;
-        Ok(())
+        Ok(description)
     }
 
     /// What its pictures look like if a frame doesn't say another size.
@@ -364,13 +430,13 @@ impl Sequence {
 }
 
 impl Timing {
-    fn read(bits: &mut Bits<'_>) -> Result<Self, Error> {
+    fn read(bits: &mut Bits<'_>, purpose: Purpose) -> Result<Self, Error> {
         let tick = bits.take(32)?;
         let scale = bits.take(32)?;
-        if tick == 0 {
+        if purpose == Purpose::Decode && tick == 0 {
             return Err(Error::Value("num_units_in_display_tick"));
         }
-        if scale == 0 {
+        if purpose == Purpose::Decode && scale == 0 {
             return Err(Error::Value("time_scale"));
         }
         let mut frame = None;
@@ -383,10 +449,10 @@ impl Timing {
 }
 
 impl Model {
-    fn read(bits: &mut Bits<'_>) -> Result<Self, Error> {
+    fn read(bits: &mut Bits<'_>, purpose: Purpose) -> Result<Self, Error> {
         let delay_bits = bits.byte(5)? + 1;
         let tick = bits.take(32)?;
-        if tick == 0 {
+        if purpose == Purpose::Decode && tick == 0 {
             return Err(Error::Value("num_units_in_decoding_tick"));
         }
         Ok(Self {
@@ -411,12 +477,19 @@ impl Point {
     }
 
     /// Reads all of them.
-    fn read_all(bits: &mut Bits<'_>, model: Option<&Model>) -> Result<Vec<Self>, Error> {
+    fn read_all(
+        bits: &mut Bits<'_>,
+        model: Option<&Model>,
+        purpose: Purpose,
+    ) -> Result<Vec<Self>, Error> {
         let has_delay = bits.flag()?;
         let count = bits.byte(5)? + 1;
         let mut points = Vec::<Self>::new();
         for _ in 0..count {
             let point = Self::read(bits, model, has_delay)?;
+            if purpose == Purpose::Inspect {
+                continue;
+            }
             if points.iter().any(|other| other.layers == point.layers) {
                 return Err(Error::Value("operating_point_idc"));
             }
@@ -447,13 +520,17 @@ impl Point {
 }
 
 impl Ids {
-    fn read(bits: &mut Bits<'_>, is_reduced: bool) -> Result<Option<Self>, Error> {
+    fn read(
+        bits: &mut Bits<'_>,
+        is_reduced: bool,
+        purpose: Purpose,
+    ) -> Result<Option<Self>, Error> {
         if is_reduced || !bits.flag()? {
             return Ok(None);
         }
         let difference_bits = bits.byte(4)? + 2;
         let bits = difference_bits + bits.byte(3)? + 1;
-        if bits > 16 {
+        if purpose == Purpose::Decode && bits > 16 {
             return Err(Error::Value("additional_frame_id_length_minus_1"));
         }
         Ok(Some(Self {

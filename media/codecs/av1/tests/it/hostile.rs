@@ -62,6 +62,7 @@ proptest! {
         count(&bytes);
         Units::annex_b(&bytes).for_each(drop);
         if let Ok(setup) = Setup::new(&bytes) {
+            let _ = setup.units.clone().colors();
             setup.units.for_each(drop);
         }
     }

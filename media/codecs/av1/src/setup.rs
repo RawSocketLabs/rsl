@@ -9,6 +9,29 @@ use crate::{Error, Units};
 #[derive(Clone, Debug)]
 #[non_exhaustive]
 pub struct Setup<'a> {
+    /// Profile from the configuration record (`seq_profile`).
+    pub profile: u8,
+
+    /// Level of the first operating point (`seq_level_idx_0`).
+    pub level: u8,
+
+    /// Whether that level uses the high tier (`seq_tier_0`).
+    pub is_high_tier: bool,
+
+    /// Bits per sample, derived from `high_bitdepth`, `twelve_bit` and the profile.
+    pub bits: u8,
+
+    /// Whether there is just one plane (`monochrome`).
+    pub is_gray: bool,
+
+    /// Whether chroma has half as many samples as luma, across and down respectively
+    /// (`chroma_subsampling_x`, `chroma_subsampling_y`).
+    pub subsampling: (bool, bool),
+
+    /// Where chroma samples fall among luma samples (`chroma_sample_position`), as stored.
+    /// Only meaningful when both directions are subsampled.
+    pub chroma_sample_position: u8,
+
     /// How many packets have to be decoded before the first is shown, so that none comes too late
     /// (`initial_presentation_delay_minus_one` plus 1). `None` if the file doesn't say it.
     pub delay: Option<u8>,
@@ -33,9 +56,26 @@ impl<'a> Setup<'a> {
         if version != 0x81 {
             return Err(Error::Version(version.bitand(0x7F)));
         }
-        let ([.., delay], units) = bytes.split_first_chunk::<4>().ok_or(Error::Short)?;
+        let (&[_, level, samples, delay], units) =
+            bytes.split_first_chunk::<4>().ok_or(Error::Short)?;
+        let profile = level.shr(5_u32);
+        let has = |mask| samples.bitand(mask) != 0;
+        let bits = if !has(0x40) {
+            8
+        } else if profile == 2 && has(0x20) {
+            12
+        } else {
+            10
+        };
         let has_delay = delay.shr(4_u32).bitand(1) == 1;
         Ok(Self {
+            profile,
+            level: level.bitand(0x1F),
+            is_high_tier: has(0x80),
+            bits,
+            is_gray: has(0x10),
+            subsampling: (has(0x08), has(0x04)),
+            chroma_sample_position: samples.bitand(3),
             delay: has_delay.then_some(delay.bitand(0b1111) + 1),
             units: Units::new(units),
         })
