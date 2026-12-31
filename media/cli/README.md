@@ -234,8 +234,7 @@ more than about two milliseconds.
 - Convert Ogg files with anything but Opus, such as Vorbis, or copy what is in one into another file.
 - Copy a FLAC or WAV file into one of another kind.
 - Keep tags and cover pictures in what `convert` makes.
-- Make a picture of any video but H.264 and Motion JPEG, or of video that is in HDR. Of Motion JPEG, none if it is
-  interlaced or of the kind that QuickTime calls `mjpb`.
+- Make a picture of HDR video, AV1 tile lists, interlaced Motion JPEG or the kind QuickTime calls `mjpb`.
 - Make a smaller image of one in HDR, or of a HEIC, AVIF, WebP or GIF file. JPEG files with four colors, as for print,
   can't be read at all, and neither can images of more than 256 MiB.
 - Encrypted tracks, tracks whose frames are in other files, and old QuickTime sound that comes in groups of
@@ -376,9 +375,24 @@ and with square pixels. If those of the video are not square, the picture gets s
 direction. It is never made larger, so `--width` and `--height` are the most it may have, and with both it fits into
 both.
 
-So far the video has to be H.264 or Motion JPEG. `--at` takes the very picture that is on then. Most pictures can only
-be decoded after others, from the last keyframe on, and most files have one of those every few seconds. If one that is
-near will do, `--keyframe` is quicker: it takes the last keyframe until `--at`, or the first if there is none.
+The video can be AV1, H.264 or Motion JPEG. `--at` takes the picture on screen at that time. In this AV1 clip,
+the frame that comes on at 1.2 seconds was decoded earlier and held to show at that moment. Its film grain
+is added when it is shown.
+
+```console
+$ rmedia thumbnail av1.webm still.png --at 1.25 --width 70
+still.png  PNG  70x40  6.0 kB
+shows av1.webm at 0:01.200
+```
+
+Decoding can start at a keyframe, usually one every few seconds. For a quicker preview, `--keyframe` takes
+the last one at or before `--at`, or the first if there is none.
+
+```console
+$ rmedia thumbnail av1.webm av1.jpg --at 1.25 --width 70 --keyframe
+av1.jpg  JPEG  70x40  2.3 kB
+shows av1.webm at 0:01.000, the last keyframe before 0:01.250
+```
 
 Without `--at` it picks one itself: the last keyframe within the first tenth of the video, as many start with something
 black.

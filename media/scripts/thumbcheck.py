@@ -5,13 +5,13 @@
 # ///
 """Check the pictures of `rmedia thumbnail` against those that FFmpeg makes.
 
-thumbcheck.py <RMEDIA> [COUNT] [--seed <FIRST>] [--keep <DIR>]
+thumbcheck.py <RMEDIA> [COUNT] [--seed <FIRST>] [--keep <DIR>] [--av1]
 
-Makes COUNT short clips of H.264 with NVENC or x264, or of Motion JPEG, each with settings picked at random: size, frame
-rate, distance of keyframes, reordered pictures, bits, shape of pixels, colors, turned or mirrored, container, and cut
-at any time. Of each it asks for pictures at some times or none, with and without `--keyframe`. Then it works out which
-frame that is from all that PyAV decodes, and makes the picture anew: ffmpeg's zscale makes red, green and blue of it,
-and numpy does the rest.
+Makes COUNT clips of H.264 with NVENC or x264, or of Motion JPEG. With --av1 it makes AV1 with libaom instead, some
+with film grain. It varies size, frame rate, keyframe interval, picture order, bit depth, shape of pixels, colors,
+orientation and container, then cuts at a random time. It asks for pictures with and without `--at` and `--keyframe`.
+It finds the matching frame among those PyAV decodes. FFmpeg's zscale converts that frame to RGB and NumPy
+turns and resizes it.
 
 No sample may be off by more than 1 of 255. It is 4 for Motion JPEG, whose decoders may round differently, and where colors
 go from 0 to 255 and one is stored as 0, as zscale can't hold the lowest of those. The picture has to be more like the
@@ -61,13 +61,13 @@ def run(*command, **more):
     return subprocess.run([str(part) for part in command], capture_output=True, **more)
 
 
-def make(pick, folder):
+def make(pick, folder, av1):
     """A clip, and what is odd about it."""
     usual = [(1280, 720), (720, 480), (720, 576), (640, 578)]
     small = (2 * pick.randint(80, 200), 2 * pick.randint(60, 120))
     width, height = pick.choice(usual) if pick.random() < 0.15 else small
     rate = pick.choice(["25", "30000/1001", "50", "24"])
-    bits = pick.choice([8, 8, 8, 10])
+    bits = pick.choice([8, 8, 10, 12] if av1 else [8, 8, 8, 10])
     reordered = pick.choice([0, 0, 1, 2, 3])
     gop = pick.randint(reordered + 2, 40)
     seconds = pick.uniform(1.5, 5)
@@ -78,8 +78,8 @@ def make(pick, folder):
     turned = pick.choice([0, 0, 90, 180, 270])
     is_flipped = pick.random() < 0.3
     cut = pick.choice([0, 0, pick.uniform(0.1, 1)])
-    kind = pick.choice(["mp4", "mov", "mkv", "frag.mp4"])
-    coder = pick.choice(["NVENC", "x264", "MJPEG"])
+    kind = pick.choice(["mp4", "webm" if av1 else "mov", "mkv", "frag.mp4"])
+    coder = "AV1" if av1 else pick.choice(["NVENC", "x264", "MJPEG"])
     quantizer = pick.randint(10, 35)
 
     first = folder / "first.mp4"
@@ -87,7 +87,18 @@ def make(pick, folder):
     shown = "yuv420p" if bits == 8 else "yuv420p10le"
     video = ["-f", "lavfi", "-i", source]
     coded = ["-c:v", "copy"]
-    if coder == "MJPEG":
+    if coder == "AV1":
+        # Leave room for hidden frames between keyframes.
+        gop = max(8, gop)
+        layout = pick.choice(["420", "420", "422", "444"])
+        shown = f"yuv{layout}p" + (f"{bits}le" if bits > 8 else "")
+        coded = ["-c:v", "libaom-av1", "-threads", 1, "-cpu-used", 7, "-g", gop, "-crf", quantizer, "-pix_fmt", shown]
+        coded += ["-color_range", "pc" if is_full else "tv"]
+        if matrix:
+            coded += ["-colorspace", matrix, "-color_primaries", primaries or "unknown", "-color_trc", "bt709"]
+        if pick.random() < 0.5:
+            coded += ["-aom-params", f"film-grain-test={pick.randint(1, 16)}"]
+    elif coder == "MJPEG":
         # Each picture is a keyframe, and there is only one way to store the colors.
         shown, matrix, primaries = pick.choice(["yuvj420p", "yuvj422p", "yuvj444p"]), None, None
         coded = ["-c:v", "mjpeg", "-pix_fmt", shown, "-q:v", pick.randint(2, 15)]
@@ -108,7 +119,7 @@ def make(pick, folder):
         video = ["-i", folder / "video.mp4"]
     made = ["ffmpeg", "-v", "error", *video]
     if has_sound:
-        made += ["-f", "lavfi", "-i", "sine=440:r=48000", "-c:a", "aac"]
+        made += ["-f", "lavfi", "-i", "sine=440:r=48000", "-c:a", "libopus" if kind == "webm" else "aac"]
     done = run(*made, "-t", seconds, *coded, first)
     if done.returncode:
         sys.exit(done.stderr.decode())
@@ -187,7 +198,7 @@ def edits(clip):
     """Of each track, how long nothing is on, where its edit starts, and how long that is, if it says so.
 
     FFmpeg moves the start of an edit to the next frame and the whole track with it, so its times are of no use here."""
-    if clip.suffix == ".mkv":
+    if clip.suffix in (".mkv", ".webm"):
         return None
     [moov] = atoms(clip.read_bytes(), b"moov")
     movie = clock(next(atoms(moov, b"mvhd")))
@@ -244,15 +255,20 @@ def frames(clip):
     return shape, sorted(found, key=lambda frame: frame[0]), end
 
 
+def depth(name):
+    """Bits in the samples of one of the planar formats made here."""
+    return 12 if name.endswith("12le") else 10 if name.endswith("10le") else 8
+
+
 def with_planes(clip, wanted):
     """These frames with their planes in place of their numbers."""
-    options = {} if clip.suffix == ".mkv" else {"ignore_editlist": "1"}
+    options = {} if clip.suffix in (".mkv", ".webm") else {"ignore_editlist": "1"}
     numbers = {frame[2] for frame in wanted}
     planes = {}
     with av.open(str(clip), options=options) as opened:
         for number, frame in enumerate(opened.decode(opened.streams.video[0])):
             if number in numbers:
-                size = 2 if frame.format.name.endswith("10le") else 1
+                size = 2 if depth(frame.format.name) > 8 else 1
                 planes[number] = b""
                 for plane in frame.planes:
                     rows = np.frombuffer(plane, "u1").reshape(-1, plane.line_size)[: plane.height, : plane.width * size]
@@ -297,7 +313,7 @@ def rendered(frame, matrix):
     convert = f"zscale=f=bilinear:min={names[space]}:pin={kept}:tin=bt709:rin={whole}:cin={siting}"
     convert += f":m=gbr:p={kept}:t=bt709:r=full:d=none,format=gbrp16le"
     raw = ["-f", "rawvideo", "-pix_fmt", f"yuv{re.search('4..', name)[0]}p16le", "-s", f"{width}x{height}", "-i", "-"]
-    planes = widened(planes, 10 if name.endswith("10le") else 8, width * height, whole)
+    planes = widened(planes, depth(name), width * height, whole)
     done = run("ffmpeg", "-v", "error", *raw, "-vf", convert, "-f", "rawvideo", "-", input=planes)
     if done.returncode or done.stderr:
         sys.exit(done.stderr.decode())
@@ -341,12 +357,12 @@ def shrunk(picture, size, primaries):
 
 
 def check(job):
-    rmedia, seed, keep = job
+    rmedia, seed, keep, av1 = job
     pick = random.Random(seed)
     results = []
     with tempfile.TemporaryDirectory() as folder:
         folder = Path(folder)
-        clip, odd = make(pick, folder)
+        clip, odd = make(pick, folder, av1)
         matrix = turn(clip)
         shape, shown, final = frames(clip)
         keys = [frame for frame in shown if frame[1]]
@@ -459,7 +475,7 @@ def compare(new, said, code, bounds, expected, source, shape, matrix):
     is_jpeg = expected[3][-1] == "center"
     # In full range, the least samples of color are below what zscale can take.
     planes, (name, width, height, _, _, extent, _) = expected[2:]
-    samples = np.frombuffer(planes, "<u2" if name.endswith("10le") else "u1")
+    samples = np.frombuffer(planes, "<u2" if depth(name) > 8 else "u1")
     is_cut = extent == 2 and samples[width * height :].min() == 0
     if off.max() > (4 if is_jpeg or is_cut else 1):
         return f"off by {off.max():.1f}"
@@ -475,8 +491,9 @@ def main():
     parser.add_argument("count", type=int, nargs="?", default=100)
     parser.add_argument("--seed", type=int, default=0)
     parser.add_argument("--keep", type=Path, help="a folder for clips with a wrong picture")
+    parser.add_argument("--av1", action="store_true", help="check AV1 with libaom, including film grain")
     asked = parser.parse_args()
-    jobs = [(asked.rmedia.resolve(), asked.seed + nth, asked.keep) for nth in range(asked.count)]
+    jobs = [(asked.rmedia.resolve(), asked.seed + nth, asked.keep, asked.av1) for nth in range(asked.count)]
     counts = Counter()
     # NVENC only takes a few clips at a time.
     with ProcessPoolExecutor(8) as pool:
