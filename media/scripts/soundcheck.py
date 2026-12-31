@@ -82,7 +82,9 @@ def check(source, made, i, cut, edit, warning):
     codec, rate, positions, samples = decoded(source, i, source=True)
     start, end = (0, int(positions[-1]) + 1)
     if cut:
-        start, end = (ms * rate // 1000 for ms in cut)
+        start = cut[0] * rate // 1000
+        if cut[1] is not None:
+            end = cut[1] * rate // 1000
     selected = (start <= positions) & (positions < end)
     when, want = positions[selected] - start, samples[selected]
     assert len(want)
@@ -118,7 +120,9 @@ def test(exe, folder, source, cut):
     movie, silent = folder / "movie.mp4", folder / "silent.mp4"
     flags = []
     if cut:
-        flags = ["--from", str(cut[0] / 1000), "--to", str(cut[1] / 1000)]
+        flags = ["--from", str(cut[0] / 1000)]
+        if cut[1] is not None:
+            flags.extend(["--to", str(cut[1] / 1000)])
     log = run([exe, "convert", source, movie, "--video", "h264", "--audio", "copy", *flags],
               capture_output=True, text=True, check=True)
     run([exe, "convert", source, silent, "--video-only", "h264", *flags],
@@ -137,10 +141,13 @@ def test(exe, folder, source, cut):
                 after[i] == before[i][j:j + len(after[i])] for j in range(len(before[i]))
             )
         warning = f"delayed sound: some players may trim the end of track {i} " in log.stdout
-        # Only these three cuts run out of trailing samples or hit the
+        # Only these cuts run out of trailing samples or hit the
         # privacy bound before the entire delay can be covered.
         short = source.name == "voices.mkv" and i == 2 and cut in ((10, 791), (22, 791), (0, 620))
-        assert warning == short, (i, warning, short)
+        open_end = source.name == "talk.frag.mp4" and cut and cut[1] is None
+        assert warning == bool(short or open_end), (i, warning, short, open_end)
+        if source.name == "voices.mkv" and i == 2 and cut and cut[1] == 826:
+            assert len(after[i]) == (9 if cut[0] == 107 else 10)
         count, different = check(source, movie, i, cut, timeline[i], warning)
         checked += count
         differences += different
@@ -153,7 +160,12 @@ def main():
     args = parser.parse_args()
     movies = total = differences = 0
     for name in ("talk.mp4", "talk.frag.mp4", "talk.mkv", "talk.webm", "voices.mkv"):
-        for cut in (None, (10, 791), (22, 791), (40, 791), (107, 791), (250, 750), (0, 620)):
+        cuts = [None, (10, 791), (22, 791), (40, 791), (107, 791), (250, 750), (0, 620)]
+        if name == "voices.mkv":
+            cuts.extend([(107, 826), (187, 826)])
+        if name == "talk.frag.mp4":
+            cuts.extend([(22, None), (40, None)])
+        for cut in cuts:
             with TemporaryDirectory() as folder:
                 try:
                     n, player = test(args.rmedia.resolve(), Path(folder), CLIPS / name, cut)
