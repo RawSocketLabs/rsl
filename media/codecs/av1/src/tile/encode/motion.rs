@@ -246,3 +246,28 @@ fn vector_classes_cover_the_difference_between_both_ends_of_the_search() {
     }
     symbols.finish().expect("trailing bit");
 }
+
+#[cfg(test)]
+#[test]
+fn a_diagonal_half_sample_rounds_after_each_chroma_pass() {
+    use media_picture::{Edges, Format, Layout};
+
+    let format = Format::new(8, 8, Layout::Yuv420, 8);
+    let mut frame = Frame::<u8>::new(format, Edges::default(), 96).expect("frame");
+    frame.stored_mut(1).into_samples()[5] = 251;
+    let prediction = Prediction {
+        frame: &frame,
+        at: (0, 0),
+        vector: Vector {
+            row: -8,
+            column: -8,
+        },
+        stack: Stack::for_last([None; 3], [None; 5]),
+    };
+
+    // The two middle taps each weigh 76. Rounding 251 * 76 / 8 to
+    // 2385, then 2385 * 76 / 2048 gives 89. One rounding gives 88.
+    let chroma = prediction.samples(1);
+    assert_eq!(&chroma[1][1..3], &[89, 89]);
+    assert_eq!(&chroma[2][1..3], &[89, 89]);
+}

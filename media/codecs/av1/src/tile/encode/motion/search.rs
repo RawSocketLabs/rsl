@@ -8,6 +8,11 @@ use media_picture::Plane;
 use crate::tile::motion::Vector;
 use crate::tile::tables::AC_STEPS;
 
+/// A new vector needs the joint (3), one sign, class and fraction
+/// (3), and at least two magnitude bits in our rate estimate. After
+/// testing zero and the prediction, ties cannot improve the result.
+const MIN_NEW: u32 = 8;
+
 /// The reference candidate and its cost in absolute sample differences.
 struct Search<'a> {
     /// Current luma block, with the last visible sample extended at the edge.
@@ -53,7 +58,7 @@ pub(super) fn pan(
         Vector::ZERO,
         quantizer,
     );
-    if search.cost > 6 * search.weight {
+    if search.cost > MIN_NEW * search.weight {
         for row in -16..=16 {
             for column in -16..=16 {
                 search.try_vector(Vector {
@@ -84,7 +89,7 @@ pub(super) fn find(
         search.try_vector(pan);
     }
     for step in [8, 4, 2, 1] {
-        if search.cost <= 6 * search.weight {
+        if search.cost <= MIN_NEW * search.weight {
             break;
         }
         let center = search.best;
