@@ -86,7 +86,7 @@ fn the_readme_shows_what_is_printed() {
         assert_eq!(run_in(&folder, &arguments), expected, "{command}");
         count += 1;
     }
-    assert_eq!(count, 40);
+    assert_eq!(count, 41);
 }
 
 #[test]
@@ -2271,6 +2271,98 @@ fn hls_names_the_available_soundtracks_without_selecting_one_silently() {
         text.contains("copies tracks 0 and 2 of voices.mkv"),
         "{text}"
     );
+}
+
+#[test]
+fn hls_transport_uses_the_same_video_for_named_and_piped_sources() {
+    if !media::HlsPlan::DIRECTORY_OUTPUT {
+        return;
+    }
+    let folder = folder(&["talk.mp4", "talk.frag.mp4", "x264.mp4"]);
+    let read = |name| fs::read(folder.path().join(name)).unwrap();
+    let mut args = vec![
+        "hls",
+        "talk.mp4",
+        "stream",
+        "--mpeg-ts",
+        "--video",
+        "--segment-duration",
+        "1",
+        "--plan",
+    ];
+    let planned = run_in(&folder, &args);
+    assert_eq!((&planned.1[..], planned.2), ("", Some(0)));
+    assert!(planned.0.contains("2 segments in media.ts"));
+    assert!(planned.0.contains("copies track 0 of talk.mp4"));
+    assert!(!folder.path().join("stream").exists());
+    args.pop();
+    assert_eq!(run_in(&folder, &args), planned);
+    assert!(!folder.path().join("stream/media.mp4").exists());
+    let playlist = read("stream/index.m3u8");
+    let media = read("stream/media.ts");
+    assert_eq!(
+        run_in(&folder, &["extract", "talk.mp4", "video.ts", "--video"]).2,
+        Some(0)
+    );
+    assert_eq!(media, read("video.ts"));
+    let piped = [
+        "hls",
+        "-",
+        "piped",
+        "--track",
+        "0",
+        "--mpeg-ts",
+        "--segment-duration",
+        "1",
+    ];
+    let (_, error, code) = pipe(&folder, &piped, &read("talk.frag.mp4"));
+    assert_eq!((&error[..], code), ("", Some(0)));
+    assert_eq!(read("piped/media.ts"), media);
+    assert_eq!(read("piped/index.m3u8"), playlist);
+    assert_eq!(
+        run_in(&folder, &["hls", "x264.mp4", "alone", "--mpeg-ts"]).2,
+        Some(0)
+    );
+    let (_, error, code) = run_in(&folder, &["hls", "talk.mp4", "both", "--mpeg-ts"]);
+    assert_eq!(code, Some(1));
+    assert!(error.contains("Use --track"), "{error}");
+    assert!(!folder.path().join("both").exists());
+}
+
+#[test]
+fn hls_transport_rejects_incompatible_choices_before_reading() {
+    let folder = folder(&[]);
+    rejected_before_reading(
+        &folder,
+        &[
+            "hls",
+            "-",
+            "stream",
+            "--mpeg-ts",
+            "--track",
+            "0",
+            "--track",
+            "1",
+        ],
+        "error: MPEG-TS needs --video or one --track with H.264 video\n",
+        2,
+    );
+    rejected_before_reading(
+        &folder,
+        &["hls", "-", "-", "--mpeg-ts"],
+        "error: HLS needs a new directory for index.m3u8 and media.ts\n",
+        2,
+    );
+    for extra in [&["--audio"][..], &["--from", "0"], &["--to", "1"]] {
+        let args = [&["hls", "-", "stream", "--mpeg-ts"][..], extra].concat();
+        let (_, error, code) = run_in(&folder, &args);
+        assert_eq!(code, Some(2));
+        assert!(
+            error.contains("--mpeg-ts") && error.contains(extra[0]),
+            "{error}"
+        );
+    }
+    assert!(!folder.path().join("stream").exists());
 }
 
 #[test]

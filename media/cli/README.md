@@ -293,6 +293,28 @@ a single HLS media playlist as ambiguous. The player has to support the original
 inputs have the same codec restrictions as a copy to fragmented MP4. This makes one on-demand playlist
 without alternate bitrates or a guarantee that every segment decodes independently.
 
+### Use MPEG-TS segments for an H.264 video
+
+```console
+$ rmedia hls talk.mp4 hls-ts --mpeg-ts --video --segment-duration 1 --plan
+index.m3u8  HLS on demand, 2 segments in media.ts
+hls-ts/media.ts  MPEG-TS  22.7 kB
+  0  video  H.264
+copies track 0 of talk.mp4
+track 0 starts decoding at 18000/90000 s (was 0/30000 s) and playing at 24006/90000 s
+not copied: pasp, ©nam
+```
+
+Drop `--plan` to create `hls-ts/index.m3u8` and `hls-ts/media.ts`. Serve the latter as
+`video/mp2t` with byte-range support. The same [transport copy restrictions](#copy-h264-video-into-a-transport-stream)
+apply, including space for a full temporary copy during planning. Choose one complete video with
+`--video` or `--track 0`. A video-only file needs no selector. For audio or cuts, use the default
+fragmented MP4 output.
+
+Each range starts at the program tables before an IDR picture. The writer waits for a later IDR
+if a reordered picture would cross the boundary. Changing `--segment-duration` only changes the
+playlist. The media bytes match a direct copy to `.ts`.
+
 ### Check playback locally
 
 ```sh
@@ -1014,6 +1036,7 @@ what the file only says from what was worked out from its frames.
 | `ffmpeg -i talk.mkv -map 0:v -map 0:a -c copy -movflags +faststart talk.mp4` | `rmedia remux talk.mkv talk.mp4` |
 | `ffmpeg -i talk.mp4 -map 0 -c copy -movflags +frag_keyframe+empty_moov+default_base_moof live.mp4` | `rmedia remux talk.mp4 live.mp4 --fragments 0` |
 | `ffmpeg -i talk.mkv -map 0:v -map 0:a -c copy -f mp4 -movflags +frag_keyframe+empty_moov - \| …` | `rmedia remux talk.mkv - --as mp4 \| …` |
+| `ffmpeg -i talk.mp4 -map 0:v:0 -c copy -f hls -hls_playlist_type vod -hls_flags single_file -hls_time 1 hls-ts/index.m3u8` | `rmedia hls talk.mp4 hls-ts --mpeg-ts --video --segment-duration 1` |
 | `ffmpeg -i talk.mp4 -map 0 -c copy -f hls -hls_playlist_type vod -hls_segment_type fmp4 -hls_flags single_file -hls_time 1 stream/index.m3u8` | `rmedia hls talk.mp4 stream --segment-duration 1` |
 | `ffmpeg -i talk.mp4 -vn -c copy talk.m4a` | `rmedia extract talk.mp4 talk.m4a --audio` |
 | `ffmpeg -i talk.mp4 -map 0:1 -c copy new.mp4` | `rmedia extract talk.mp4 new.mp4 --track 1` |
