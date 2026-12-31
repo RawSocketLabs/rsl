@@ -127,6 +127,36 @@ decoded type.
 borrowed errors and allocation-free builds. Inline storage for generated
 validation failures remains a recommendation.
 
+#### Without an allocator
+
+**Scope.** Both [bnb](../../codecs/bitsandbytes/bnb/Cargo.toml) and
+[XML](../../codecs/xml/README.md) require `alloc` even without `std`.
+Neither establishes a requirement for a heapless decoder. A caller-provided
+buffer alone says nothing about allocation on failure.
+
+**Layout probe.** A standalone `no_std` library used a `usize` byte offset,
+an optional static field name and an enum with syntax, minimum (`u64`) and
+conversion variants. Rust 1.100.0 emitted these `size_of` constants in LLVM IR
+for `thumbv7em-none-eabi` when only the conversion payload changed.
+
+| Conversion payload | Whole error |
+| --- | ---: |
+| Unit | 32 bytes |
+| Optional static string tag | 32 bytes |
+| `IdError` with `Zero` and `Reserved(u64)` | 32 bytes |
+| Either that `IdError` or a second cause holding 64 bytes | 88 bytes |
+
+These sizes apply to the sketches only. They do not measure stack usage,
+binary size or execution time. A fixed error shape bounds the effect of new
+causes. Small typed causes can also fit without increasing the size.
+
+**Recommendation for discussion.** If a heapless consumer emerges, retain
+the category, offset and innermost known field. Keep generated bounds
+structured. For handwritten errors, allow a static tag such as
+`user_id.reserved`. This loses the 42 in `Reserved(42)`. If callers need
+that value, compare an explicit typed error with handling the conversion
+directly. Leave allocation-enabled cause recovery unchanged.
+
 ### Inspecting shared and recursive types
 
 Use borrowed handles by default. `batch.field("source")?.ty()` follows the reference
