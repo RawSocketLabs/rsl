@@ -2318,6 +2318,7 @@ dependencies = [
  "media-types",
  "media-vp9",
  "media-wav",
+ "os-random",
  "png",
  "proptest",
  "tempfile",

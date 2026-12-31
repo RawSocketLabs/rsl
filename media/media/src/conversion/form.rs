@@ -1,11 +1,15 @@
 //! What a new file with converted sound is, and how samples get into it.
 
+mod opus;
+
 use std::ops::Range;
 
+use crypto_legacy::RandomSource;
 use crypto_legacy::digest::md5::Md5;
 use media_flac::{ChannelMask, EncodeError, Encoder, Format as FlacFormat, StreamInfo};
 use media_types::{Clock, Packing, Span};
 use media_wav::{Format as Samples, Layout};
+use os_random::OsRandom;
 
 use crate::{Codec, Container, ErrorKind, Flac, Kind, Length, Setup, Sound, Track};
 
@@ -13,6 +17,7 @@ use crate::{Codec, Container, ErrorKind, Flac, Kind, Length, Setup, Sound, Track
 #[derive(Clone, Copy, Debug)]
 pub(crate) enum Form {
     Wav(Layout),
+    Opus(opus::Layout),
     Flac {
         format: FlacFormat,
 
@@ -31,6 +36,7 @@ pub(crate) enum Form {
 pub(crate) enum Maker {
     Wav(Layout),
     Flac(FlacMaker),
+    Opus(Box<opus::Maker>),
 }
 
 /// Encodes frames of the size that the encoder wants, however many samples come at once.
@@ -54,7 +60,10 @@ impl Form {
 
     /// Whether sound can be converted into such a file.
     pub(crate) const fn is_made(container: Container) -> bool {
-        matches!(container, Container::Wav | Container::Flac)
+        matches!(
+            container,
+            Container::Wav | Container::Flac | Container::OggOpus { .. }
+        )
     }
 
     /// A file with this many of these samples.
@@ -73,6 +82,14 @@ impl Form {
             Container::Flac => {
                 let form = Self::flac(samples, count);
                 form.map_err(|error| ErrorKind::refused(None, error))
+            }
+            Container::OggOpus { bitrate } => {
+                let mut serial = [0; 4];
+                OsRandom
+                    .fill_bytes(&mut serial)
+                    .map_err(|_| ErrorKind::OggSerial)?;
+                opus::Layout::new(samples, count, bitrate, u32::from_le_bytes(serial))
+                    .map(Self::Opus)
             }
             _ => Err(ErrorKind::OtherConversion),
         }
@@ -96,10 +113,11 @@ impl Form {
         })
     }
 
-    /// How many samples each channel has.
+    /// How many input samples the second pass must deliver for each channel.
     pub(crate) const fn samples(&self) -> u64 {
         match self {
             Self::Wav(layout) => layout.samples(),
+            Self::Opus(layout) => layout.samples,
             Self::Flac { samples, .. } => *samples,
         }
     }
@@ -108,6 +126,7 @@ impl Form {
     pub(crate) fn size(&self) -> Option<u64> {
         match self {
             Self::Wav(layout) => Some(layout.size()),
+            Self::Opus(layout) => Some(layout.size),
             Self::Flac { .. } => None,
         }
     }
@@ -117,13 +136,18 @@ impl Form {
         match self {
             Self::Wav(layout) if layout.start().starts_with(b"RF64") => "WAV, RF64",
             Self::Wav(_) => "WAV",
+            Self::Opus(_) => "Ogg Opus",
             Self::Flac { .. } => "FLAC",
         }
     }
 
     /// Whether players will take the channels to be for the usual speakers, though the source does not say so.
     pub(crate) const fn assumes_speakers(&self) -> bool {
-        matches!(self, Self::Flac { format, .. } if format.speakers.is_none())
+        match self {
+            Self::Wav(_) => false,
+            Self::Opus(layout) => layout.format.speakers.is_none(),
+            Self::Flac { format, .. } => format.speakers.is_none(),
+        }
     }
 
     /// The only track, as it is found when the file is opened.
@@ -131,6 +155,7 @@ impl Form {
         let layout = match self {
             Self::Wav(layout) => layout,
             Self::Flac { info, .. } => return Flac::track(info),
+            Self::Opus(layout) => return layout.track(),
         };
         let format = layout.format();
         let length = Span::new(layout.samples(), Clock::per_second(format.rate));
@@ -166,6 +191,7 @@ impl Form {
                 output.extend(layout.start());
                 Maker::Wav(*layout)
             }
+            Self::Opus(layout) => Maker::Opus(Box::new(layout.make(output)?)),
             Self::Flac { format, info, .. } => {
                 let refused = |error| ErrorKind::refused(None, error);
                 let encoder = Encoder::new(*format).map_err(refused)?;
@@ -200,6 +226,7 @@ impl Maker {
                 let put = layout.put(channels, output);
                 put.map_err(|_| ErrorKind::Changed)
             }
+            Self::Opus(maker) => maker.put(channels, output),
             Self::Flac(maker) => {
                 let mut channels = channels.into_iter();
                 for waiting in &mut maker.waiting {
@@ -224,6 +251,7 @@ impl Maker {
                 let put = layout.put_silence(samples, output);
                 put.map_err(|_| ErrorKind::Changed)
             }
+            Self::Opus(maker) => maker.silence(samples, output),
             Self::Flac(maker) => {
                 for waiting in &mut maker.waiting {
                     waiting.resize(waiting.len() + samples, 0);
@@ -241,6 +269,7 @@ impl Maker {
                 output.extend(layout.end());
                 Ok(None)
             }
+            Self::Opus(maker) => maker.finish(output).map(|()| None),
             Self::Flac(maker) => maker.finish(output).map(Some),
         }
     }

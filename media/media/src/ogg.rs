@@ -278,23 +278,45 @@ impl OggStream {
                 Some(Moment::new(ticks, Clock::NANOSECONDS))
             }
         });
+        Self::describe(index, &self.coding, self.name(), start, self.length())
+    }
+
+    /// A complete stream made by the converter starts at position zero.
+    pub(crate) fn opus_track(head: media_opus::Head, samples: u64) -> Track {
+        let clock = Clock::per_second(media_opus::RATE);
+        Self::describe(
+            0,
+            &Coding::Opus(Ok(head)),
+            "OpusHead".into(),
+            Some(Moment::new(0, clock)),
+            Some(Span::new(samples, clock)),
+        )
+    }
+
+    fn describe(
+        index: u32,
+        coding: &Coding,
+        stored_name: String,
+        start: Option<Moment>,
+        length: Option<Span>,
+    ) -> Track {
         Track {
             index,
-            kind: self.coding.kind(),
+            kind: coding.kind(),
             setups: vec![Setup {
-                codec: self.codec(),
-                stored_name: self.name(),
-                codec_string: self.coding.codec_string().map(Into::into),
+                codec: coding.codec(),
+                stored_name,
+                codec_string: coding.codec_string().map(Into::into),
                 packing: Packing::Whole,
                 external: false,
-                picture: self.coding.picture(),
-                sound: self.coding.sound(),
+                picture: coding.picture(),
+                sound: coding.sound(),
             }],
             language: None,
             name: None,
             start,
-            length: self.length().map(Length::Declared),
-            frame_rate: self.coding.frame_rate(),
+            length: length.map(Length::Declared),
+            frame_rate: coding.frame_rate(),
         }
     }
 

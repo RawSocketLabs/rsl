@@ -79,12 +79,29 @@
 //! # }
 //! ```
 //!
-//! Sound that is stored as Opus is decoded, and rounded to 16 bits. Some of it was lost when it was encoded, so a FLAC
-//! file of it is much larger and no better.
+//! For a smaller, lossy file, use `.opus` or `.ogg`. Both write Ogg Opus. The default is
+//! 64 kbit/s for mono or 128 kbit/s for stereo at 48 kHz. To choose a bitrate and write
+//! to a pipe, pass [`Container::OggOpus`] to [`Source::convert_as`]. The plan gives the
+//! exact file size including both headers, every page and the final packet.
 //!
-//! From a file with several tracks of sound, [`Source::keep`] chooses one. [`Source::convert`] says what it does
-//! about damage, and about sound that starts late. A part of a WAV or FLAC file is made in the same way, with
-//! [`Source::range`].
+//! ```
+//! # fn main() -> Result<(), Box<dyn std::error::Error>> {
+//! # std::env::set_current_dir("../codecs/flac/tests/clips")?;
+//! use media::Container;
+//!
+//! let source = media::open("stereo24.flac")?;
+//! let plan = source.convert_as(Container::OggOpus { bitrate: Some(96_000) })?;
+//! let mut bytes = Vec::new();
+//! plan.write(&mut bytes)?;
+//! assert_eq!(plan.size(), Some(bytes.len() as u64));
+//! # assert_eq!(media::spool(&bytes[..])?.tracks(), [plan.track().clone()]);
+//! # Ok(())
+//! # }
+//! ```
+//!
+//! Opus input is decoded to 16-bit samples. Saving them as FLAC cannot recover what was lost,
+//! and encoding them as Opus again loses more. [`Source::keep`] chooses one audio track and
+//! [`Source::range`] selects part of it. [`Source::convert`] describes how gaps are handled.
 //!
 //! A video track can become a video-only MP4 or Matroska file. This encodes the displayed pictures
 //! in order, including a picture already on screen at the start of a cut. For example, to take the
@@ -145,10 +162,11 @@
 //! - MP4, Matroska and `WebM` files can become one another, except that a Matroska file can't become a `WebM`
 //!   one yet. A `QuickTime` file can become a Matroska one. Nothing else can become a `QuickTime` file. Only a new
 //!   MP4 file can have fragments.
-//! - For sound, only FLAC, Opus and whole numbers without compression can be converted, and only to WAV or FLAC. No AAC yet, and
-//!   no floating point. Names, languages and other metadata are left behind.
-//! - Of an Ogg file, whose name mostly ends in `.opus` or `.ogg`, only Opus can be converted, and nothing else can be
-//!   made yet. How long it lasts is known for Opus, and for Vorbis and FLAC that weren't cut out of something longer, unless one ends
+//! - FLAC, Opus and integer PCM can become WAV, FLAC or Ogg Opus. Opus output accepts mono and
+//!   left/right stereo at 48 kHz. There is no AAC or floating-point PCM conversion yet.
+//!   Original names, languages and other metadata are left behind.
+//! - Only Opus can be converted from Ogg. Duration is known for Opus, and for Vorbis and FLAC
+//!   that were not cut out of something longer, unless a stream ends
 //!   more than 128 KiB before the file does. If others were joined to it, only the first is described and converted.
 //! - A FLAC file can only be converted. It has to start with `fLaC`, or an ID3 tag before that, and frames that are
 //!   out of order are refused. So are files that were joined without numbering their frames anew.

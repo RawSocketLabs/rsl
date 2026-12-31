@@ -180,15 +180,17 @@ impl Source {
         self.all().plan_as(container)
     }
 
-    /// Works out a new file whose sound is decoded, and stored in another way. So far that is a WAV or FLAC file,
-    /// whose name has to end in `.wav` or `.flac`, of FLAC, Opus or PCM with whole numbers: a FLAC file, a WAV file,
-    /// or one track of an MP4, `QuickTime`, Matroska or `WebM` file. If that has several with sound,
-    /// [`keep`](Self::keep) says which.
+    /// Plans a WAV (`.wav`), FLAC (`.flac`) or Ogg Opus (`.opus`, `.ogg`) file from FLAC,
+    /// Opus or integer PCM. If several tracks have sound, [`keep`](Self::keep) chooses one.
     ///
-    /// Every sample of FLAC and PCM is as it was, and nothing is rounded. Opus has no such samples: what its decoder
-    /// makes is rounded to 16 bits, at 48,000 samples a second. All frames but those of WAV files are decoded here
-    /// once, without writing anything, and again when the file is written. So it is known beforehand how long the new
-    /// file will be, and what is wrong with the source. How large a FLAC file gets is only known once it is made:
+    /// WAV and FLAC preserve integer input samples. Opus input is decoded and rounded to
+    /// 16 bits at 48 kHz. Opus output is lossy and accepts mono or left/right stereo at
+    /// 48 kHz. Use [`convert_as`](Self::convert_as) with [`Container::OggOpus`] to choose
+    /// its bitrate. Each plan chooses a stream serial once, so repeated writes of the
+    /// same plan have identical bytes.
+    ///
+    /// Except for WAV, the source is decoded once to find its length and any damage, then
+    /// again when writing. Only the size of a new FLAC file depends on the encoded sound.
     ///
     /// ```
     /// # fn main() -> Result<(), Box<dyn std::error::Error>> {
@@ -299,11 +301,12 @@ impl<'a> Selection<'a> {
     /// not. So the sound of a range fits an MP4 cut of the same range.
     ///
     /// # Errors
-    /// If the file is there already, or the name does not end in `.wav` or `.flac`. If no sound is selected or several
+    /// If the file is there already or its name has no supported audio extension. If no sound is selected or several
     /// tracks of it, or it is not FLAC, Opus or PCM with whole numbers. If nothing plays in that time, or it does so
     /// slower or faster than it is stored. If too much of the source is damaged, or it was changed since it was opened.
     /// If the sample rate, the sample size or the channels change within the range, as those of such a file can't. If a
     /// FLAC file is to have more than 8 channels, 2^20 samples a second or more, or 2^36 samples or more.
+    /// For Ogg Opus, if the channel layout, rate or bitrate is unsupported or a stream serial cannot be chosen.
     pub fn convert(&self, to: impl AsRef<Path>) -> Result<Conversion, Error> {
         Conversion::at(self, to.as_ref())
     }

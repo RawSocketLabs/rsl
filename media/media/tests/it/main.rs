@@ -27,6 +27,7 @@ mod stills;
 mod thumbnail;
 mod to_flac;
 mod to_mp4;
+mod to_opus;
 mod to_wav;
 mod tracks_to_wav;
 mod wav;

@@ -629,7 +629,8 @@ impl<To> Conversion<To> {
         &self.track
     }
 
-    /// Size of the new file in bytes, if that is known before it is made. That of a FLAC file is not.
+    /// Exact bytes for WAV and Ogg Opus, including headers and padding. For FLAC
+    /// the size is unknown until the samples have been encoded.
     #[must_use]
     pub fn size(&self) -> Option<u64> {
         self.form.size()
@@ -663,6 +664,10 @@ impl<To> Conversion<To> {
                 ErrorKind::Io(error) if error.kind() != io::ErrorKind::UnexpectedEof => {
                     error.into()
                 }
+                ErrorKind::Refused {
+                    reason: Refusal::OpusEncode(_) | Refusal::OggPage(_),
+                    ..
+                } => return Error::new(Action::Write, to, kind),
                 _ => ErrorKind::Changed,
             };
             Error::new(Action::Convert, self.from.name(), kind)

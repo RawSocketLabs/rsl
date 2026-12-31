@@ -1,7 +1,7 @@
 [package]
 name = "media"
 version = "0.1.0"
-description = "Inspects, cuts and remuxes media files, converts audio to WAV or FLAC and video to H.264, and makes thumbnails"
+description = "Inspects, cuts and remuxes media files, converts audio to WAV, FLAC or Ogg Opus and video to H.264, and makes thumbnails"
 edition.workspace = true
 license.workspace = true
 repository.workspace = true
@@ -24,6 +24,7 @@ media-png = { workspace = true }
 media-types = { workspace = true }
 media-vp9 = { workspace = true }
 media-wav = { workspace = true }
+os-random = { workspace = true }
 tempfile = { workspace = true }
 thiserror = { workspace = true }
 

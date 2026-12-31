@@ -425,7 +425,9 @@ impl Plan<Container> {
                 Self::of_matroska(selection, stored, None, to)
             }
             (Stored::Jpeg(_) | Stored::Png(_), _) => Err(ErrorKind::OtherFormat(format)),
-            (_, Container::Wav | Container::Flac) => Err(ErrorKind::NeedsConversion),
+            (_, Container::Wav | Container::Flac | Container::OggOpus { .. }) => {
+                Err(ErrorKind::NeedsConversion)
+            }
             _ => Err(ErrorKind::OtherFormat(format)),
         };
         plan.map_err(|kind| Error::new(Action::Copy, source.origin().name(), kind))

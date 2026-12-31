@@ -832,7 +832,7 @@ fn no_copy_is_made_of_one() {
     let source = folder.open("a.opus");
     for name in ["new.mkv", "new.mp4"] {
         let error = source.plan(folder.path(name)).expect_err("refused");
-        let expected = "from Ogg, only .flac and .wav can be made yet, by converting";
+        let expected = "from Ogg, only audio conversion is supported";
         assert_eq!(error.kind.to_string(), expected, "{name}");
     }
 }

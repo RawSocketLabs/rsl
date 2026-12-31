@@ -829,7 +829,7 @@ fn only_what_is_possible_is_done() {
         matches!(error.kind, ErrorKind::OtherConversion),
         "{error:?}"
     );
-    let expected = "only .wav and .flac files can be made by converting yet";
+    let expected = "for audio conversion choose .wav, .flac, .opus or .ogg";
     assert_eq!(error.kind.to_string(), expected);
 
     let file = FlacFile::new();

@@ -231,7 +231,7 @@ pub enum ErrorKind {
 
     /// The name does not say what kind of file it is to be.
     #[error(
-        "its name has to end in .mp4, .m4a, .m4b, .m4v, .mov, .mkv, .mka, .mks, .mk3d, .webm, .weba, .wav or .flac"
+        "its name has to end in .mp4, .m4a, .m4b, .m4v, .mov, .mkv, .mka, .mks, .mk3d, .webm, .weba, .wav, .flac, .opus or .ogg"
     )]
     UnknownName,
 
@@ -253,16 +253,16 @@ pub enum ErrorKind {
         Format::QuickTime { .. } => "from QuickTime, only .mov and .mkv can be made yet",
         Format::Matroska => "from Matroska, .mov and .webm can't be made yet",
         Format::WebM => "from WebM, .mov can't be made yet",
-        Format::Flac => "from FLAC, only .flac and .wav can be made yet, by converting",
-        Format::Ogg => "from Ogg, only .flac and .wav can be made yet, by converting",
-        Format::Wav => "from WAV, only .flac and .wav can be made yet, by converting",
+        Format::Flac => "from FLAC, only audio conversion is supported",
+        Format::Ogg => "from Ogg, only audio conversion is supported",
+        Format::Wav => "from WAV, only audio conversion is supported",
         Format::Jpeg | Format::Png => "from an image, only .png and .jpg can be made, as a thumbnail",
     })]
     OtherFormat(Format),
 
-    /// A WAV or FLAC file was planned as a copy, and nothing can be copied into one yet. See
+    /// WAV, FLAC and Ogg Opus output require conversion. See
     /// [`Source::convert`](crate::Source::convert).
-    #[error(".wav and .flac files can't be made by copying yet, only by converting")]
+    #[error("use conversion for WAV, FLAC or Ogg Opus output")]
     NeedsConversion,
 
     /// Interleaving compressed audio with a newly encoded track needs MP4 edits.
@@ -273,8 +273,12 @@ pub enum ErrorKind {
     #[error("H.264 video needs MP4 or Matroska output")]
     VideoContainer,
 
+    /// The operating system could not supply an Ogg stream serial number.
+    #[error("could not choose a random Ogg stream serial number")]
+    OggSerial,
+
     /// It can't be converted into that kind of file yet.
-    #[error("only .wav and .flac files can be made by converting yet")]
+    #[error("for audio conversion choose .wav, .flac, .opus or .ogg")]
     OtherConversion,
 }
 
@@ -386,6 +390,22 @@ pub enum Refusal {
     /// A WAV file can't say what its samples are, or how many.
     #[error(transparent)]
     Wav(#[from] media_wav::WriteError),
+
+    /// The encoder cannot represent the requested rate or the supplied samples.
+    #[error(transparent)]
+    OpusEncode(#[from] media_opus::EncodeError),
+
+    /// An encoded packet could not be put on an Ogg page.
+    #[error(transparent)]
+    OggPage(#[from] media_ogg::WriteError),
+
+    /// The sound cannot be used as mono or left and right without a remix.
+    #[error("Opus output needs mono or left and right stereo")]
+    OpusChannels,
+
+    /// The input would need resampling.
+    #[error("Opus output needs 48000 Hz input, found {0} Hz")]
+    OpusRate(u32),
 
     /// A FLAC file can't.
     #[error(transparent)]

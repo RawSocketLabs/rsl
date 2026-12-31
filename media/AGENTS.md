@@ -2,7 +2,7 @@
 
 Containers and codecs for audio and video. So far it has the shared types, reads and copies Matroska
 and MP4, describes files of either and of Ogg, FLAC, WAV, JPEG and PNG, makes new files from parts of them, converts
-FLAC files, WAV files, Opus in Ogg files, and tracks of FLAC, Opus or PCM to WAV or FLAC, encodes video as H.264,
+FLAC files, WAV files, Opus in Ogg files, and tracks of FLAC, Opus or PCM to WAV, FLAC or Ogg Opus, encodes video as H.264,
 and makes thumbnails of video and images.
 
 > Canonical agent-guidance file; `CLAUDE.md` is a symlink to it. The workspace root
@@ -193,6 +193,10 @@ and makes thumbnails of video and images.
   `conversion/opus.rs` starts a second earlier. The 80 ms of RFC 7845 are not enough: with libopus, too, music is
   still off by up to a tenth then, and speech by more. An Ogg file only says when the last packet on each page is
   over. `splice/from_ogg/timeline.rs` works out, without I/O, when each one plays, so that the rest is as for a track.
+  For Ogg Opus output, `conversion/form/opus.rs` computes the exact byte count and last granule
+  from the chosen bitrate and the encoder's pre-skip. It buffers a block and up to a second of
+  packets. The last page carries the trim, even when flushing produces two packets on different
+  pages. A plan keeps its randomly chosen serial for every write.
   `H264` encodes a video track into MP4 or Matroska. `h264/timeline.rs` uses the edits and presentation
   times of a `Splice` to map packet numbers to new timestamps. `h264/decode.rs` carries those numbers through
   picture reordering. In plain MP4, when a cut makes the first interval too short
@@ -339,7 +343,8 @@ for cuts of them, with blocks that hold their own number. `to_wav.rs` converts F
 builds, whose samples count up, so that each one tells where it belongs. `tracks_to_wav.rs` puts such frames in
 MP4 and Matroska files, and compares the sound with what a small model of the edit list says. `wav.rs` puts
 WAV files down chunk by chunk, and compares the samples of new ones with theirs. `to_flac.rs` compares FLAC files with
-WAV files made of the same sources. `ogg.rs` puts Ogg files down page by page. `opus_to_wav.rs` puts the clips of `media-opus` into MP4 and WebM files, and
+WAV files made of the same sources. `to_opus.rs` checks sizes, page boundaries, pre-skip and final trim after reopening.
+`ogg.rs` puts Ogg files down page by page. `opus_to_wav.rs` puts the clips of `media-opus` into MP4 and WebM files, and
 compares what they are converted to with what libopus made of them. `ogg_to_wav.rs` does so with pages of Ogg, also when
 some are missing or say the wrong time. `thumbnail.rs` makes pictures of H.264 that `stills.rs` writes bit by bit, each
 block in a gray of its own, so that a test knows which picture it sees and which way up. Those that depend on others only

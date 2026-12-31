@@ -43,6 +43,14 @@ pub enum Container {
 
     /// FLAC, which makes sound smaller without losing any of it. Nothing is copied into one yet either.
     Flac,
+
+    /// A single Opus audio stream in Ogg, in 20 ms packets.
+    OggOpus {
+        /// Total encoded bits per second, including packet headers. With
+        /// `None`, 64,000 for mono and 128,000 for stereo. See
+        /// [`media_opus::Encoder::bitrate`] for supported values.
+        bitrate: Option<u32>,
+    },
 }
 
 impl Container {
@@ -57,6 +65,7 @@ impl Container {
             "webm" | "weba" => Self::WebM,
             "wav" => Self::Wav,
             "flac" => Self::Flac,
+            "opus" | "ogg" => Self::OggOpus { bitrate: None },
             _ => return None,
         })
     }

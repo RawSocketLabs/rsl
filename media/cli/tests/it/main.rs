@@ -814,7 +814,7 @@ fn only_one_command_makes_images() {
             (
                 "talk.mp4",
                 "new.JPG",
-                ".wav or .flac. rmedia thumbnail makes PNG and JPEG files",
+                ".wav, .flac, .opus or .ogg. rmedia thumbnail makes PNG and JPEG files",
             ),
         ] {
             let more: &[&str] = match command {
@@ -986,7 +986,8 @@ fn an_ogg_file_is_converted() {
     }
 
     let (_, error, code) = run_in(&folder, &["remux", "talk.opus", "talk.mkv"]);
-    let expected = "rmedia: can't copy from talk.opus: from Ogg, only .flac and .wav can be made yet, by converting\n";
+    let expected =
+        "rmedia: can't copy from talk.opus: from Ogg, only audio conversion is supported\n";
     assert_eq!((&error[..], code), (expected, Some(1)));
 }
 
