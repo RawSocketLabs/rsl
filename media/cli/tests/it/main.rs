@@ -68,6 +68,7 @@ fn the_readme_shows_what_is_printed() {
         "talk.flac",
         "talk.webm",
         "av1.webm",
+        "turn.mp4",
         "badge.webm",
         "talk.opus",
         "voices.mkv",
@@ -85,7 +86,7 @@ fn the_readme_shows_what_is_printed() {
         assert_eq!(run_in(&folder, &arguments), expected, "{command}");
         count += 1;
     }
-    assert_eq!(count, 28);
+    assert_eq!(count, 29);
 }
 
 #[test]

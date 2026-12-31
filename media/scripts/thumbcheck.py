@@ -5,11 +5,12 @@
 # ///
 """Check the pictures of `rmedia thumbnail` against those that FFmpeg makes.
 
-thumbcheck.py <RMEDIA> [COUNT] [--seed <FIRST>] [--keep <DIR>] [--av1 | --vp9 | --vp9-alpha]
+thumbcheck.py <RMEDIA> [COUNT] [--seed <FIRST>] [--keep <DIR>] [--av1 | --hevc | --vp9 | --vp9-alpha]
 
 Makes COUNT clips of H.264 with NVENC or x264, or of Motion JPEG. With --av1 it makes AV1 with libaom instead, some
-with film grain. With --vp9 it makes VP9 with libvpx, including RGB, 4:4:0 and odd picture sizes.
-With --vp9-alpha it also checks a separate VP9 opacity stream, including shrinking in linear light. It varies size,
+with film grain. With --hevc it makes open and closed GOPs with x265. With --vp9 it makes VP9 with libvpx,
+including RGB, 4:4:0 and odd picture sizes. With --vp9-alpha it also checks a separate VP9 opacity stream,
+including shrinking in linear light. It varies size,
 frame rate, keyframe interval, picture order, bit depth, shape of pixels, colors, orientation and container, then
 cuts at a random time. It asks for pictures with and without `--at` and `--keyframe`. It finds the matching frame
 among those PyAV decodes. For VP9, libvpx supplies the pixels. FFmpeg's zscale converts YUV to RGB and NumPy
@@ -80,7 +81,8 @@ def make(pick, folder, codec):
     turned = pick.choice([0, 0, 90, 180, 270])
     is_flipped = pick.random() < 0.3
     cut = pick.choice([0, 0, pick.uniform(0.1, 1)])
-    kind = pick.choice(["mp4", "webm" if codec else "mov", "mkv", "frag.mp4"])
+    webm = codec in ("AV1", "VP9", "VP9-alpha")
+    kind = pick.choice(["mp4", "webm" if webm else "mov", "mkv", "frag.mp4"])
     coder = codec or pick.choice(["NVENC", "x264", "MJPEG"])
     quantizer = pick.randint(10, 35)
 
@@ -100,6 +102,17 @@ def make(pick, folder, codec):
             coded += ["-colorspace", matrix, "-color_primaries", primaries or "unknown", "-color_trc", "bt709"]
         if pick.random() < 0.5:
             coded += ["-aom-params", f"film-grain-test={pick.randint(1, 16)}"]
+    elif coder == "HEVC":
+        layout = pick.choice(["420", "420", "422", "444"])
+        shown = f"yuv{layout}p" + (f"{bits}le" if bits > 8 else "")
+        settings = f"pools=none:frame-threads=1:log-level=error:info=0:scenecut=0:keyint={gop}:bframes={reordered}"
+        settings += f":open-gop={pick.randrange(2)}:b-adapt=0:qp={quantizer}:range={'full' if is_full else 'limited'}"
+        if matrix:
+            settings += f":colormatrix={matrix}:colorprim={primaries or 2}:transfer=bt709"
+        if layout == "420":
+            settings += f":chromaloc={pick.choice([0, 2])}"
+        coded_by_x265(source, shown, rate, seconds, settings, folder / "video.mp4")
+        video = ["-i", folder / "video.mp4"]
     elif coder == "VP9-alpha":
         # A moving mask with clear, translucent and opaque regions. Force a WebM
         # or Matroska intermediate so both copies must keep the alpha stream.
@@ -206,6 +219,24 @@ def coded_by_x264(raw, size, shown, rate, settings, new):
         made.mux(stream.encode(None))
 
 
+def coded_by_x265(source, shown, rate, seconds, settings, new):
+    """Use PyAV's x265 even on machines where the system ffmpeg lacks it."""
+    with av.open(f"{source},format={shown}", format="lavfi") as raw, av.open(str(new), "w") as made:
+        video = raw.streams.video[0]
+        stream = made.add_stream("libx265", rate=Fraction(rate))
+        coder = stream.codec_context
+        coder.width, coder.height, coder.pix_fmt = video.codec_context.width, video.codec_context.height, shown
+        coder.sample_aspect_ratio = video.sample_aspect_ratio
+        coder.codec_tag = "hvc1"
+        coder.options = {"preset": "veryfast", "x265-params": settings}
+        for index, frame in enumerate(raw.decode(video)):
+            if index >= round(seconds * Fraction(rate)):
+                break
+            frame.pict_type = 0
+            made.mux(stream.encode(frame))
+        made.mux(stream.encode(None))
+
+
 def turn(clip):
     """Where the track's matrix takes a point (x, y): (a x + c y, b x + d y)."""
     shown = "stream_side_data=displaymatrix"
@@ -300,6 +331,8 @@ def frames(clip, *, alpha=False):
         siting = "center" if is_jpeg else "left"
         if video.codec_context.name == "vp9":
             siting = vp9_siting(clip, video)
+        elif video.codec_context.name == "hevc" and video.codec_context.chroma_sample_location == 3:
+            siting = "topleft"
         ends = dict(zip(ends, ends[1:]))
         for number, frame in enumerate(opened.decode(video)):
             time = frame.pts * frame.time_base
@@ -641,6 +674,7 @@ def main():
     parser.add_argument("--keep", type=Path, help="a folder for clips with a wrong picture")
     codec = parser.add_mutually_exclusive_group()
     codec.add_argument("--av1", dest="codec", action="store_const", const="AV1", help="check AV1 with libaom, including film grain")
+    codec.add_argument("--hevc", dest="codec", action="store_const", const="HEVC", help="check HEVC with x265, including leading B pictures")
     codec.add_argument("--vp9", dest="codec", action="store_const", const="VP9", help="check VP9 with libvpx at 8, 10 and 12 bits")
     codec.add_argument("--vp9-alpha", dest="codec", action="store_const", const="VP9-alpha", help="check transparent VP9 from libvpx")
     asked = parser.parse_args()

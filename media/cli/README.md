@@ -387,9 +387,22 @@ and with square pixels. If those of the video are not square, the picture gets s
 direction. It is never made larger, so `--width` and `--height` are the most it may have, and with both it fits into
 both.
 
-The video can be AV1, H.264, VP9 or Motion JPEG. `--at` takes the picture on screen at that time. In this AV1 clip,
-the frame that comes on at 1.2 seconds was decoded earlier and held to show at that moment. Its film grain
-is added when it is shown.
+The video can be AV1, H.264, H.265 (HEVC), VP9 or Motion JPEG. `--at` takes the picture on screen at that time.
+
+In this 10-bit HEVC clip, the picture at 0.9 seconds is stored after the keyframe at 1 second.
+At 0.95 seconds it is still the one on screen.
+
+```console
+$ rmedia thumbnail turn.mp4 hevc.png --at 0.95 --width 70
+hevc.png  PNG  70x40  5.3 kB
+shows turn.mp4 at 0:00.900
+```
+
+HEVC thumbnails need standard dynamic range, one layer and complete frames. The stream can supply a display
+window and pixel shape where the track leaves them out.
+
+In this AV1 clip, the frame that comes on at 1.2 seconds was decoded earlier and held to show at that moment.
+Its film grain is added when it is shown.
 
 ```console
 $ rmedia thumbnail av1.webm still.png --at 1.25 --width 70
@@ -684,6 +697,7 @@ what the file only says from what was worked out from its frames.
 | `ffmpeg -c:a libopus -i talk.opus talk.wav` | `rmedia convert talk.opus talk.wav` |
 | `ffmpeg -c:a libopus -i talk.webm talk.wav` | `rmedia convert talk.webm talk.wav` |
 | `ffmpeg -c:v libvpx-vp9 -i badge.webm -frames:v 1 badge.png` | `rmedia thumbnail badge.webm badge.png --at 0` |
+| `ffmpeg -ss 0.9 -i turn.mp4 -frames:v 1 -vf scale=70:-1 hevc.png` | `rmedia thumbnail turn.mp4 hevc.png --at 0.9 --width 70` |
 | `ffmpeg -ss 1:00 -i talk.mp4 -frames:v 1 cover.png` | `rmedia thumbnail talk.mp4 cover.png --at 1:00` |
 | `ffmpeg -ss 1:00 -i talk.mp4 -frames:v 1 -vf "scale='min(320,iw)':-1" cover.png` | `rmedia thumbnail talk.mp4 cover.png --at 1:00 --width 320` |
 | `ffmpeg -ss 1:00 -i talk.mp4 -frames:v 1 -q:v 2 cover.jpg` | `rmedia thumbnail talk.mp4 cover.jpg --at 1:00` |
