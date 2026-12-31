@@ -58,9 +58,14 @@ runtime trait, or removing existing Serde integrations.
 ### Inspecting shared and recursive types
 
 Use borrowed handles by default. `batch.field("source")?.ty()` follows the reference
-to the definition in the same schema. Tooling can use `.id()` for indexing and
-tracking visited definitions. These IDs are local to one schema graph and carry
-no identity across releases.
+to the type in the same schema. Both kinds of ID below are local to one schema
+graph and carry no identity across releases.
+
+- `.id()` identifies the concrete type. A traversal must visit `Event<Batch>` and
+  `Event<Alert>` separately to inspect both payloads. Repeated references to
+  `Event<Batch>` share the same ID.
+- `.definition().id()` identifies the declaration. Both instances share the
+  definition ID for `Event<T>`, so a binding generator can emit it once.
 
 For `Batch { children: Vec<Batch> }`, following the element type returns a handle
 to the original definition. A tool can detect the cycle without expanding the tree.
