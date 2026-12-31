@@ -28,10 +28,24 @@ fn all_header_values_include_the_temporal_and_layer_constraints() {
         assert_eq!(unit.is_ok(), valid, "{header:04x}");
         if let Ok(unit) = unit {
             assert_eq!((unit.layer, unit.temporal), (layer, plus_one - 1));
-            match unit.kind {
-                Kind::Slice(n) | Kind::Other(n) => assert_eq!(n, kind),
-                _ => assert!((32..=40).contains(&kind)),
-            }
+            // The non-VCL types with specified meanings, in table 7-1 order.
+            let named = [
+                Kind::VideoSet,
+                Kind::SequenceSet,
+                Kind::PictureSet,
+                Kind::Delimiter,
+                Kind::EndOfSequence,
+                Kind::EndOfStream,
+                Kind::Filler,
+                Kind::PrefixSei,
+                Kind::SuffixSei,
+            ];
+            let expected = match kind {
+                0..=9 | 16..=21 => Kind::Slice(kind),
+                32..=40 => named[usize::from(kind - 32)],
+                _ => Kind::Other(kind),
+            };
+            assert_eq!(unit.kind, expected);
         }
     }
 }
@@ -164,10 +178,11 @@ proptest! {
             prop_assert!(packet.by_ref().take(bytes.len() + 1).count() <= bytes.len());
             prop_assert!(packet.next().is_none());
         }
-        if let Ok(mut stream) = Units::after_start_codes(&bytes) {
-            prop_assert!(stream.by_ref().take(bytes.len() + 1).count() <= bytes.len() / 3);
-            prop_assert!(stream.next().is_none());
-        }
+        let delimited = [&[0, 0, 1][..], &bytes, &[0, 0, 1, 0x48, 1]].concat();
+        let mut stream = Units::after_start_codes(&delimited).unwrap();
+        let limit = delimited.len() / 3;
+        prop_assert!(stream.by_ref().take(limit + 1).count() <= limit);
+        prop_assert!(stream.next().is_none());
         if let Ok(unit) = Unit::new(&bytes)
             && let Ok(raw) = unit.payload() {
             prop_assert!(raw.len() <= bytes.len() - 2);
