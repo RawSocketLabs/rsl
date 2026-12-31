@@ -1,6 +1,7 @@
 //! Pictures that are made of a video. What they show is known from how [`Stills`] are put together.
 
 mod av1;
+mod h265;
 mod vp9;
 
 use std::fs::{self, OpenOptions};

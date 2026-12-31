@@ -44,6 +44,17 @@ ffmpeg -f lavfi \
 `preset=medium` and `x264-params=keyint=12:qp=48:threads=1`. There is a stray bit after the end of its first picture, as
 that encoder often leaves one.
 
+`turn.mp4` contains twenty 112×64 Main 10 HEVC pictures from x265 4.3 via PyAV 19.1. Feed the first two seconds of
+`testsrc2=size=112x64:r=10,setsar=1/1,format=yuv420p10le` to `libx265` at 10 fps with frame types unset,
+the `hvc1` tag, `preset=veryfast` and these `x265-params` values.
+
+```text
+pools=none:frame-threads=1:log-level=error:info=0:keyint=10:min-keyint=10:scenecut=0:b-adapt=0:bframes=3:qp=33:colorprim=bt709:transfer=bt709:colormatrix=bt709
+```
+
+The random access picture at 1.0 s precedes the picture at 0.9 s in the file. Decoding from the beginning
+shows both. Starting at the second group skips the leading picture.
+
 `photo.jpg` is the first picture of `testsrc=s=160x120`, saved by Pillow 13.0 with `quality=75` and an Exif orientation of 6,
 as from a phone that was held upright.
 

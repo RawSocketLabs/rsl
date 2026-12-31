@@ -2,6 +2,7 @@
 
 mod av1;
 mod h264;
+mod h265;
 mod jpeg;
 pub(super) mod vp9;
 
@@ -19,6 +20,9 @@ pub(super) struct Decoded {
     /// How much wider its pixels are than high, if the video says so itself.
     pub(super) pixels: Option<(u64, u64)>,
 
+    /// Default display window inside the decoded picture, in luma samples.
+    pub(super) display: Option<media_picture::Edges>,
+
     /// Whether a part of it is missing or was damaged, or of one that it depends on.
     pub(super) is_damaged: bool,
 }
@@ -28,6 +32,8 @@ pub(super) enum Decoding {
     Av1(Box<av1::Decoding>),
 
     H264(Box<h264::Decoding>),
+
+    H265(Box<h265::Decoding>),
 
     /// All decoder setup is in the frames themselves.
     Vp9(Box<vp9::Decoding>),
@@ -46,6 +52,9 @@ impl Decoding {
         match setup.codec {
             Codec::Av1 => Ok(|| Self::Av1(Box::new(av1::Decoding::new()))),
             Codec::H264 => Ok(|| Self::H264(Box::new(h264::Decoding::new()))),
+            Codec::H265 if !matches!(setup.stored_name.as_str(), "dvhe" | "dvh1") => {
+                Ok(|| Self::H265(Box::new(h265::Decoding::new())))
+            }
             Codec::Vp9 => Ok(|| Self::Vp9(Box::new(vp9::Decoding::new(MOST)))),
 
             // `mjpb` has other headers than JPEG images.
@@ -72,15 +81,17 @@ impl Decoding {
         match self {
             Self::Av1(decoding) => decoding.set_up(number, setup),
             Self::H264(decoding) => decoding.set_up(number, setup),
+            Self::H265(decoding) => decoding.set_up(number, setup),
             Self::Jpeg | Self::Vp9(_) => Ok(()),
         }
     }
 
     /// Whether the picture of `frame` depends on others, though the container may say that decoding can start there.
-    pub(super) fn is_dependent(&self, frame: &[u8], wanted: bool) -> bool {
+    pub(super) fn is_dependent(&mut self, frame: &[u8], wanted: bool) -> bool {
         match self {
             Self::Av1(_) => av1::Decoding::is_dependent(frame),
             Self::H264(decoding) => decoding.is_dependent(frame),
+            Self::H265(decoding) => decoding.is_dependent(frame),
             Self::Vp9(_) => vp9::Decoding::is_dependent(frame, wanted),
             Self::Jpeg => false,
         }
@@ -91,7 +102,7 @@ impl Decoding {
         match self {
             Self::Av1(decoding) => decoding.restart(frame),
             Self::Vp9(decoding) => decoding.restart(frame, wanted),
-            Self::H264(_) | Self::Jpeg => false,
+            Self::H264(_) | Self::H265(_) | Self::Jpeg => false,
         }
     }
 
@@ -103,6 +114,7 @@ impl Decoding {
         match self {
             Self::Av1(decoding) => decoding.pass(frame),
             Self::H264(decoding) => decoding.pass(frame),
+            Self::H265(decoding) => decoding.pass(frame),
             Self::Vp9(decoding) => decoding.pass(frame),
             Self::Jpeg => Ok(()),
         }
@@ -113,6 +125,7 @@ impl Decoding {
         match self {
             Self::Av1(decoding) => decoding.finish(frame),
             Self::H264(decoding) => decoding.finish(frame),
+            Self::H265(decoding) => decoding.finish(frame),
             Self::Vp9(mut decoding) => decoding.finish(frame),
             Self::Jpeg => jpeg::decode(frame, stored),
         }

@@ -417,6 +417,10 @@ pub enum Refusal {
     #[error(transparent)]
     H264(#[from] media_h264::Error),
 
+    /// Its H.265 can't be decoded.
+    #[error(transparent)]
+    H265(#[from] media_h265::Error),
+
     /// Its VP9 can't be decoded.
     #[error(transparent)]
     Vp9(#[from] media_vp9::Error),

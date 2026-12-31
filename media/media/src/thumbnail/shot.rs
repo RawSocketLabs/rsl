@@ -85,7 +85,7 @@ struct Place<'a> {
 }
 
 impl Source {
-    /// Makes a picture of AV1, H.264, VP9 or Motion JPEG video, or a smaller copy of a JPEG or PNG image.
+    /// Makes a picture of AV1, H.264, H.265, VP9 or Motion JPEG video, or a smaller copy of a JPEG or PNG image.
     /// The new picture is a PNG or JPEG file.
     ///
     /// ```
@@ -109,6 +109,10 @@ impl Source {
     /// black. The picture is turned as it is to be shown and cropped to what is, in the colors of sRGB with 8 bits. Its
     /// pixels are square. If they are not in the source it gets smaller in one direction, and it is never made larger. It
     /// is of full size unless [`width`](Shot::width) or [`height`](Shot::height) say less.
+    ///
+    /// For H.265 the packet is selected by presentation time even when later pictures
+    /// had to be decoded first. The display window and pixel shape from the stream
+    /// apply where the container gives no crop or pixel shape of its own.
     ///
     /// For a VP9 packet with several spatial layers the thumbnail uses the last picture shown
     /// in that packet. Hidden frames can supply references for later pictures.
@@ -263,7 +267,7 @@ impl Shot<'_> {
         if !setups.iter().any(|setup| Self::check(setup).is_ok()) {
             Self::check(first).map_err(refused)?;
         }
-        let taken = match self.source.stored() {
+        let mut taken = match self.source.stored() {
             Stored::Mp4(stored) => self.of_mp4(stored, index)?,
             Stored::Matroska(stored) => self.of_matroska(stored, index)?,
             // They have no video that is not refused by now.
@@ -277,6 +281,7 @@ impl Shot<'_> {
 
         let format = decoded.picture.format();
         let size = (format.width, format.height);
+        taken.view.default_window(size, decoded.display);
         let is_uncropped = taken.view.cropped(size).is_none();
         let rendering = taken.view.rendering(format, decoded.pixels, self.most);
         let rendering = rendering.map_err(refused)?;
@@ -491,6 +496,7 @@ impl Shot<'_> {
             let name = match Codec::of_entry(entry) {
                 Codec::Av1 => Code(*b"av1C"),
                 Codec::H264 => Code::AVCC,
+                Codec::H265 => Code::HVCC,
                 _ => return None,
             };
             entry.get(name).map(Cow::Borrowed)
@@ -523,7 +529,10 @@ impl Shot<'_> {
         let view = View::of_matroska(stored, index, setup.as_deref()).map_err(refused)?;
         if setup.is_none()
             && stored_track.private.is_some()
-            && matches!(stored_track.codec.as_str(), "V_AV1" | "V_VP9")
+            && matches!(
+                stored_track.codec.as_str(),
+                "V_AV1" | "V_VP9" | "V_MPEGH/ISO/HEVC"
+            )
         {
             return Err(refused(Refusal::Packed));
         }

@@ -26,6 +26,7 @@ pub(super) fn decode(frame: &[u8], stored: (u32, u32)) -> Result<Decoded, Refusa
         return Err(Refusal::SeveralImages);
     }
     Ok(Decoded {
+        display: None,
         picture: image.picture,
         pixels: None,
         is_damaged: image.is_damaged,

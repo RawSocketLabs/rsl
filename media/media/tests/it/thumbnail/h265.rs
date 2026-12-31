@@ -1,0 +1,308 @@
+//! Reordered HEVC pictures, including leading pictures on both sides of a cut.
+
+use media::{Container, Refusal, Stored};
+use media_h265::Error;
+use media_isobmff::Code;
+
+use super::{Film, Pixels, at, instead_of, refusal, take, without_display_size as open};
+use crate::clip::{Clip, TABLES, atom, element, entry, matroska_with, words};
+use crate::cut::millis;
+use crate::movie::Strip;
+
+// x265 4.3, 32x32 BT.709. The left half is black and the right half white.
+// The pixels are twice as wide as high. The display-window=2,4,6,8
+// offsets are in 4:2:0 chroma samples, leaving 16x8 luma samples.
+const VPS: &[u8] = &[
+    0x40, 0x01, 0x0c, 0x01, 0xff, 0xff, 0x01, 0x60, 0x00, 0x00, 0x03, 0x00, 0x90, 0x00, 0x00, 0x03,
+    0x00, 0x00, 0x03, 0x00, 0x1e, 0x95, 0x98, 0x09,
+];
+const SPS: &[u8] = &[
+    0x42, 0x01, 0x01, 0x01, 0x60, 0x00, 0x00, 0x03, 0x00, 0x90, 0x00, 0x00, 0x03, 0x00, 0x00, 0x03,
+    0x00, 0x1e, 0xa0, 0x42, 0x08, 0x59, 0x65, 0x66, 0xab, 0xca, 0xf1, 0x06, 0xa0, 0x20, 0x20, 0x21,
+    0x67, 0x28, 0x98, 0x00, 0x00, 0x03, 0x00, 0x08, 0x00, 0x00, 0x03, 0x00, 0x50, 0x40,
+];
+const PPS: &[u8] = &[0x44, 0x01, 0xc1, 0x71, 0xa1, 0x12];
+const IDR: &[u8] = &[
+    0x28, 0x01, 0xaf, 0x09, 0xe0, 0x40, 0x04, 0x3f, 0xfa, 0xee, 0x8e, 0xa4, 0x5b, 0xe0, 0x99, 0x9f,
+    0xc1, 0x2f, 0xe0,
+];
+
+fn setup(width: u8, sets: &[&[u8]]) -> Vec<u8> {
+    let mut config = vec![0; 23];
+    config[0] = 1;
+    config[21] = width - 1;
+    config[22] = u8::try_from(sets.len()).unwrap();
+    for set in sets {
+        config.extend([
+            0x80 | (set[0] >> 1),
+            0,
+            1,
+            0,
+            u8::try_from(set.len()).unwrap(),
+        ]);
+        config.extend_from_slice(set);
+    }
+    atom(*b"hvcC", &config)
+}
+
+fn packet(width: u8, units: &[&[u8]]) -> Vec<u8> {
+    let mut bytes = Vec::new();
+    for unit in units {
+        let length = u32::try_from(unit.len()).unwrap().to_be_bytes();
+        bytes.extend_from_slice(&length[4 - usize::from(width)..]);
+        bytes.extend_from_slice(unit);
+    }
+    bytes
+}
+
+fn strip(atoms: &[u8], frames: &[Vec<u8>]) -> Strip {
+    let mut strip = Strip::video(1000, vec![100; frames.len()])
+        .with_size(32, 32)
+        .with_codec(*b"hev1", atoms);
+    for (sample, bytes) in strip.samples.iter_mut().zip(frames) {
+        sample.body.clone_from(bytes);
+    }
+    strip
+}
+
+#[test]
+fn configuration_and_in_band_sets_with_each_length_width() {
+    for width in 1..=4 {
+        let config = setup(width, &[VPS, SPS, PPS]);
+        let in_band = packet(width, &[VPS, SPS, PPS, IDR]);
+        let picture = packet(width, &[IDR]);
+        for video in [
+            strip(&config, std::slice::from_ref(&picture)),
+            strip(&setup(width, &[]), std::slice::from_ref(&in_band)),
+            strip(&setup(width, &[]), &[in_band, picture]).with_keys(&[0, 1]),
+        ] {
+            let time = if video.samples.len() == 1 { 0 } else { 100 };
+            let film = open(video);
+            let image = take(film.thumbnail().at(millis(time))).unwrap();
+            assert_eq!(at(&image), millis(time));
+            let pixels = Pixels::of(image.bytes());
+            assert_eq!(pixels.size, (16, 4));
+            assert_eq!(pixels.at((11, 2)), [0; 3]);
+            assert_eq!(pixels.at((12, 2)), [255; 3]);
+        }
+    }
+}
+
+#[test]
+fn a_new_setup_replaces_the_parameter_sets_and_unit_width() {
+    let first = strip(&setup(1, &[VPS, SPS, PPS]), &[packet(1, &[IDR])]);
+    let last = |sets: &[&[u8]]| strip(&setup(4, sets), &[packet(4, &[IDR])]).with_keys(&[]);
+    let film = open(first.clone().followed_by(last(&[PPS, SPS, VPS])));
+    let one = take(film.thumbnail()).unwrap();
+    let two = take(film.thumbnail().at(millis(150))).unwrap();
+    assert_eq!(at(&two), millis(100));
+    assert_eq!(one.bytes(), two.bytes());
+
+    let film = open(first.followed_by(last(&[VPS, SPS])));
+    assert_eq!(
+        refusal(film.thumbnail().at(millis(150))),
+        Refusal::H265(Error::MissingPicture(0))
+    );
+}
+
+#[test]
+fn the_container_can_override_the_streams_pixel_shape_or_window() {
+    let config = setup(2, &[VPS, SPS, PPS]);
+    let square = atom(*b"pasp", &words(&[1, 1]));
+    let frame = packet(2, &[IDR]);
+    let atoms = [config, square].concat();
+    let film = open(strip(&atoms, std::slice::from_ref(&frame)));
+    let image = take(film.thumbnail()).unwrap();
+    assert_eq!((image.width(), image.height()), (16, 8));
+
+    let crop = atom(*b"clap", &words(&[16, 1, 32, 1, 0, 1, 0, 1]));
+    let film = open(strip(&[atoms, crop].concat(), &[frame]));
+    let image = take(film.thumbnail()).unwrap();
+    assert_eq!((image.width(), image.height()), (16, 32));
+}
+
+#[test]
+fn a_packet_must_show_one_picture_and_have_a_usable_configuration() {
+    let reason = |atoms: &[u8], bytes: Vec<u8>| refusal(open(strip(atoms, &[bytes])).thumbnail());
+    let setup = setup(1, &[VPS, SPS, PPS]);
+    let picture = || packet(1, &[IDR]);
+    assert!(matches!(reason(&[], picture()), Refusal::Setup(_)));
+    assert_eq!(
+        reason(&atom(*b"hvcC", &[1]), picture()),
+        Refusal::H265(Error::Short)
+    );
+    assert_eq!(reason(&setup, vec![10, 40, 1]), Refusal::H265(Error::Short));
+    assert_eq!(reason(&setup, packet(1, &[PPS])), Refusal::EmptyFrame);
+    assert_eq!(
+        reason(&setup, packet(1, &[IDR, IDR])),
+        Refusal::SeveralImages
+    );
+    for tag in [*b"dvh1", *b"dvhe"] {
+        let film = open(strip(&[], &[picture()]).with_codec(tag, &setup));
+        assert!(matches!(refusal(film.thumbnail()), Refusal::Undecoded(_)));
+    }
+    for tag in [*b"dvcC", *b"dvvC"] {
+        let dolby = atom(tag, &[1, 0, 10, 1, 0]);
+        assert_eq!(
+            reason(&[setup.clone(), dolby].concat(), picture()),
+            Refusal::Undecoded("Dolby Vision".into())
+        );
+    }
+}
+
+#[test]
+fn matroska_cannot_present_a_dolby_only_track_as_ordinary_hevc() {
+    let config = setup(1, &[VPS, SPS, PPS]);
+    let size = [element(&[0xb0], &[32]), element(&[0xba], &[32])].concat();
+    let block = [&[0x81, 0, 0, 0x80][..], &packet(1, &[IDR])].concat();
+    let content = [element(&[0xe7], &[0]), element(&[0xa3], &block)].concat();
+    let cluster = element(&[0x1f, 0x43, 0xb6, 0x75], &content);
+    let movie = |profile: u8, compatible: u8| {
+        let fields = [
+            element(&[0x41, 0xe7], b"dvcC"),
+            element(&[0x41, 0xed], &[1, 0, profile << 1, 0x35, compatible << 4]),
+        ]
+        .concat();
+        let track = [
+            entry(1, "V_MPEGH/ISO/HEVC"),
+            element(&[0x63, 0xa2], &config[8..]),
+            element(&[0xe0], &size),
+            element(&[0x41, 0xe4], &fields),
+        ]
+        .concat();
+        Film::of(&matroska_with("matroska", &[track], &cluster))
+    };
+    assert_eq!(
+        refusal(movie(5, 0).thumbnail()),
+        Refusal::Undecoded("Dolby Vision".into())
+    );
+    assert!(take(movie(7, 6).thumbnail()).is_ok());
+}
+
+// RGB from the independent FFmpeg and zscale reference in thumbcheck.py,
+// in presentation order. This point differs by at least 13 levels in one
+// or more channels for every pair of frames.
+const AT_76_42: [[u8; 3]; 20] = [
+    [152, 152, 221],
+    [115, 136, 191],
+    [16, 120, 211],
+    [48, 147, 228],
+    [63, 103, 231],
+    [52, 119, 219],
+    [25, 97, 194],
+    [45, 108, 179],
+    [0, 92, 119],
+    [111, 109, 177],
+    [100, 168, 185],
+    [144, 165, 218],
+    [126, 158, 218],
+    [98, 137, 198],
+    [103, 115, 220],
+    [88, 143, 171],
+    [125, 95, 181],
+    [146, 115, 196],
+    [188, 82, 207],
+    [212, 92, 217],
+];
+
+#[track_caller]
+fn check(film: &Film, time: u64, index: usize) -> Vec<u8> {
+    let picture = take(film.thumbnail().at(millis(time + 50))).unwrap();
+    assert_eq!(at(&picture), millis(time));
+    assert_eq!(picture.caveats(), &[]);
+    let pixels = Pixels::of(picture.bytes());
+    assert_eq!(pixels.size, (112, 64));
+    let rgb = pixels.at((76, 42));
+    let expected = AT_76_42[index];
+    assert!(
+        rgb.into_iter()
+            .zip(expected)
+            .all(|(a, b)| a.abs_diff(b) <= 1),
+        "{index} {rgb:?} {expected:?}"
+    );
+    picture.bytes().to_vec()
+}
+
+#[test]
+fn a_sync_mark_cannot_make_a_leading_picture_independent() {
+    let path = [&TABLES[..], &[b"stss"]].concat();
+    let marked = Clip::load("turn.mp4").rewrite(&path, |keys| {
+        assert_eq!(&keys[8..], words(&[1, 10]));
+        keys[12..].copy_from_slice(&11_u32.to_be_bytes());
+    });
+    check(&Film::of(&marked), 900, 9);
+}
+
+#[test]
+fn open_gop_in_mp4_fragments_and_matroska() {
+    let film = Film::load("turn.mp4");
+    let copies = [
+        Container::Matroska,
+        Container::Mp4 {
+            fragments: Some(millis(0)),
+        },
+    ]
+    .map(|format| {
+        let plan = film.source.plan_as(format).unwrap();
+        let mut bytes = Vec::new();
+        plan.write(&mut bytes).unwrap();
+        Film::of(&Clip(bytes))
+    });
+    for index in 0..20 {
+        let time = u64::try_from(index).unwrap() * 100;
+        let expected = check(&film, time, index);
+        for copy in &copies {
+            assert_eq!(check(copy, time, index), expected);
+        }
+    }
+    for film in [&film, &copies[0], &copies[1]] {
+        for (time, key) in [(950, 0), (1250, 1000)] {
+            let shot = take(film.thumbnail().at(millis(time)).keyframe()).unwrap();
+            assert_eq!(
+                (at(&shot), instead_of(&shot)),
+                (millis(key), Some(millis(time)))
+            );
+            assert_eq!(
+                shot.bytes(),
+                take(film.thumbnail().at(millis(key))).unwrap().bytes()
+            );
+        }
+    }
+}
+
+/// Start the file on the second random access picture. In decoding order
+/// the next packet is a RASL at −100 ms that cannot be shown after the cut.
+#[test]
+fn a_cut_ignores_the_undecodable_leading_picture() {
+    let clip = Clip::load("turn.mp4");
+    let film = Film::of(&clip);
+    let Stored::Mp4(stored) = film.source.stored() else {
+        panic!("an MP4")
+    };
+    let config = stored.tracks[0].entries[0].get(Code::HVCC).unwrap();
+    let size = [element(&[0xb0], &[112]), element(&[0xba], &[64])].concat();
+    let track = [
+        entry(1, "V_MPEGH/ISO/HEVC"),
+        element(&[0x63, 0xa2], config),
+        element(&[0xe0], &size),
+        element(&[0x23, 0xe3, 0x83], &100_000_000_u32.to_be_bytes()),
+    ]
+    .concat();
+    let mut cluster = element(&[0xe7], &[0]);
+    let packets = stored.samples.iter().flat_map(|s| s.packets()).skip(9);
+    let times = [0_i16, -100, 400, 200, 100, 300, 800, 600, 500, 700, 900];
+    for (packet, time) in packets.zip(times) {
+        let range = packet.payload.ranges().next().unwrap();
+        let place = |n| usize::try_from(n).unwrap();
+        let data = &clip.0[place(range.start)..place(range.end)];
+        let [hi, lo] = time.to_be_bytes();
+        let flags = if time == 0 { 0x80 } else { 0 };
+        let block = [&[0x81, hi, lo, flags][..], data].concat();
+        cluster.extend(element(&[0xa3], &block));
+    }
+    let cluster = element(&[0x1f, 0x43, 0xb6, 0x75], &cluster);
+    let cut = Film::of(&matroska_with("matroska", &[track], &cluster));
+    check(&cut, 0, 10);
+    check(&cut, 100, 11);
+    check(&cut, 900, 19);
+}

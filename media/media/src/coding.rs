@@ -7,7 +7,7 @@
 use std::ops::{BitAnd, Shl, Shr};
 
 use media_isobmff::{Code, Entry};
-use media_matroska::Audio;
+use media_matroska::{Addition, Audio};
 use media_types::Clock;
 
 use crate::{Codec, Refusal};
@@ -148,6 +148,37 @@ impl Coding {
         let coding = Self::copied("V_MPEG4/ISO/AVC", entry, Code::AVCC, 7)?;
         let sets = coding.setup.as_ref()?[5].bitand(0x1F);
         (sets > 0).then_some(coding)
+    }
+
+    /// An atom that Matroska has the contents of, including the setup of Dolby Vision and that of the layer that improves
+    /// its pictures.
+    pub(crate) fn extension(addition: &Addition) -> Option<(Code, &[u8])> {
+        let kind = u32::try_from(addition.kind).ok()?.to_be_bytes();
+        let least = match &kind {
+            b"dvcC" | b"dvvC" => 5,
+            b"avcE" | b"hvcE" => 1,
+            _ => return None,
+        };
+        let data = addition.data.as_deref()?;
+        (data.len() >= least).then_some((Code(kind), data))
+    }
+
+    /// Profiles with no ordinary base picture have different color semantics.
+    pub(crate) fn needs_dolby(setup: &[u8]) -> bool {
+        let [_, _, profile, _, compatibility, ..] = setup else {
+            return false;
+        };
+        matches!(
+            (profile.shr(1_u32), compatibility.shr(4_u32)),
+            (5, _) | (10, 0)
+        )
+    }
+
+    /// Whether the Matroska addition requires a Dolby Vision decoder.
+    pub(crate) fn is_only_dolby(addition: &Addition) -> bool {
+        Self::extension(addition)
+            .filter(|(name, _)| matches!(&name.0, b"dvcC" | b"dvvC"))
+            .is_some_and(|(_, setup)| Self::needs_dolby(setup))
     }
 
     fn of_h265(entry: &Entry) -> Option<Self> {

@@ -5,7 +5,7 @@ use std::ops::{BitAnd, BitOr, BitOrAssign, Range, Shl, Shr};
 
 use media_flac::{FrameHeader, StreamInfo};
 use media_isobmff::{Code, NewEntry, WriteError};
-use media_matroska::{Addition, Color, ColorRange, Id, Siting, Track as MatroskaTrack};
+use media_matroska::{Color, ColorRange, Id, Siting, Track as MatroskaTrack};
 use media_opus::Packet as OpusPacket;
 use media_picture::Layout;
 use media_vp9::ColorConfig;
@@ -249,7 +249,7 @@ impl Coded {
         let width = u16::try_from(video.width).map_err(too_large)?;
         let height = u16::try_from(video.height).map_err(too_large)?;
         // Players that don't know of Dolby Vision must not try pictures that are nothing without it.
-        let is_dolby = track.additions.iter().any(Self::is_only_dolby);
+        let is_dolby = track.additions.iter().any(Coding::is_only_dolby);
         let [name, atom] = match codec {
             Codec::H264 if seen.has_sets => [*b"avc3", *b"avcC"],
             Codec::H264 => [*b"avc1", *b"avcC"],
@@ -282,7 +282,7 @@ impl Coded {
         };
         entry.push(Code(atom), &body.ok_or_else(damaged)?);
         for addition in &track.additions {
-            match Self::extension(addition) {
+            match Coding::extension(addition) {
                 Some((name, body)) => entry.push(name, body),
                 None => lost.push(Id::BLOCK_ADDITION_MAPPING),
             }
@@ -292,30 +292,6 @@ impl Coded {
             is_full,
             lost,
             preroll: 0,
-        })
-    }
-
-    /// An atom that Matroska has the contents of: the setup of Dolby Vision, and that of the layer that improves
-    /// its pictures.
-    fn extension(addition: &Addition) -> Option<(Code, &[u8])> {
-        let kind = u32::try_from(addition.kind).ok()?.to_be_bytes();
-        let least = match &kind {
-            b"dvcC" | b"dvvC" => 5,
-            b"avcE" | b"hvcE" => 1,
-            _ => return None,
-        };
-        let data = addition.data.as_deref()?;
-        (data.len() >= least).then_some((Code(kind), data))
-    }
-
-    /// Whether this is the setup of a kind of Dolby Vision whose pictures have wrong colors for everybody else:
-    /// profile 5, and profile 10 if it is not said to be compatible with anything.
-    fn is_only_dolby(addition: &Addition) -> bool {
-        let setup = Self::extension(addition);
-        let setup = setup.filter(|(name, _)| matches!(&name.0, b"dvcC" | b"dvvC"));
-        setup.is_some_and(|(_, setup)| {
-            let (profile, compatible) = (setup[2].shr(1_u32), setup[4].shr(4_u32));
-            matches!((profile, compatible), (5, _) | (10, 0))
         })
     }
 

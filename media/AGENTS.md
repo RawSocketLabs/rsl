@@ -182,13 +182,15 @@ and images.
   A `Thumbnail` is a picture of a video. A `Shot` says which, and planning it makes the whole PNG or JPEG file, so that what is
   printed is what will be written. `thumbnail/reel.rs` says, without I/O, which picture is on at a time, given the packets
   and edits of a `Splice`. FFmpeg moves the start of an edit to the next picture and everything else with it, but here
-  times are those of the edit. `Decoding` (`thumbnail/decoded.rs`) decodes AV1, H.264 and VP9 from the last usable keyframe
+  times are those of the edit. `Decoding` (`thumbnail/decoded.rs`) decodes AV1, H.264, H.265 and VP9 from the last usable keyframe
   through the wanted packet. AV1 and VP9 keep hidden pictures and can restart at an unmarked keyframe.
   AV1 takes the best layer shown in that packet and VP9 the last picture shown, including a redisplay.
   For VP9 with `AlphaMode` 1, `thumbnail/alpha.rs` keeps the offsets of block additions in decoding order.
   It finds the mask's own restart, deducts the retained color picture from the decoder budget and reuses
   the decoded luma plane as full-range opacity. A missing or ambiguous mask cannot become an opaque picture.
-  H.264 skips earlier pictures that no other depends on. Motion JPEG only needs the wanted picture.
+  H.264 skips earlier pictures that no other depends on. H.265 marks the wanted packet and drains delayed
+  pictures in presentation order. Each carries the display window and pixel shape in force when decoded.
+  Motion JPEG only needs the wanted picture.
   `thumbnail/view.rs` has what the container says of size, shape, turn and colors, for which the stream is only
   asked where the container is silent.
   The file of an image has no tracks but a `Still` (`still.rs`), which is read whole when it is opened, and decoded only
@@ -304,7 +306,9 @@ some are missing or say the wrong time. `thumbnail.rs` makes pictures of H.264 t
 block in a gray of its own, so that a test knows which picture it sees and which way up. Those that depend on others only
 have one column of their own, so that it also knows which of them were decoded. It has the same blocks as JPEG images, too.
 The AV1 and VP9 tests use packets with hidden and repeated pictures, false sync flags and several layers. They compare
-thumbnails of WebM clips with those of the same packets in ordinary and fragmented MP4.
+thumbnails of WebM clips with those of the same packets in ordinary and fragmented MP4. The H.265 tests
+check every thumbnail of an open GOP against independently decoded pixels and exercise a cut at its second
+random access picture, where the following leading picture has to be skipped.
 `images.rs` makes JPEG and PNG files with Exif, color profiles and transparency of its own, whose corners tell which side is up.
 
 Run: `cargo test -p media-types -p media-matroska -p media-isobmff -p media-wav -p media-ogg -p media-flac -p media-opus -p media-picture -p media-png -p media-jpeg -p media-h264 -p media-h265 -p media-av1 -p media-vp9 -p media -p media-cli`. To add a clip, or to check the dumps, the

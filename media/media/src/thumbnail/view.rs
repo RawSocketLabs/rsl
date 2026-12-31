@@ -1,5 +1,6 @@
 //! How the pictures of a track are to be shown.
 
+use media_isobmff::Code;
 use media_matroska::{ColorRange, Crop, Shape as Sphere, Siting as Position, Unit, Video};
 use media_picture::{Color, Edges, Format, Range, Rendering, Siting, Turn};
 
@@ -42,6 +43,13 @@ impl View {
         let track = &stored.tracks[index];
         let entry = track.entries.get(setup);
         let entry = entry.ok_or_else(|| Refusal::Setup("video".into()))?;
+        if Codec::of_entry(entry) == Codec::H265
+            && [*b"dvcC", *b"dvvC"]
+                .into_iter()
+                .any(|tag| entry.get(Code(tag)).is_some_and(Coding::needs_dolby))
+        {
+            return Err(Refusal::Undecoded("Dolby Vision".into()));
+        }
         let look = Look::of(entry, track, &stored.movie)?;
         let shape = match (look.aspect, look.video.display) {
             (Some([across, down]), _) => Shape::Pixel(across, down),
@@ -67,6 +75,9 @@ impl View {
         setup: Option<&[u8]>,
     ) -> Result<Self, Refusal> {
         let track = &stored.tracks[index];
+        if track.codec == "V_MPEGH/ISO/HEVC" && track.additions.iter().any(Coding::is_only_dolby) {
+            return Err(Refusal::Undecoded("Dolby Vision".into()));
+        }
         let video = track.video;
         let video = video.ok_or_else(|| Refusal::Setup("video".into()))?;
         let display = video.display.filter(|display| {
@@ -134,6 +145,22 @@ impl View {
                 ColorRange::Full => Range::Full,
                 _ => Range::Unspecified,
             },
+        }
+    }
+
+    /// The decoder has already applied the conformance window. A further
+    /// display window is relative to that picture and yields to a track crop.
+    pub(super) fn default_window(&mut self, size: (u32, u32), window: Option<Edges>) {
+        if self.video.crop == Crop::default()
+            && let Some(edges) = window
+        {
+            (self.video.width, self.video.height) = size;
+            self.video.crop = Crop {
+                left: edges.left,
+                right: edges.right,
+                top: edges.top,
+                bottom: edges.bottom,
+            };
         }
     }
 

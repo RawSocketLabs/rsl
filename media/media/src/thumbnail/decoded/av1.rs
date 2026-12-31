@@ -93,6 +93,7 @@ impl Decoding {
         let across = u64::from(size.render_width) * u64::from(size.height);
         let down = u64::from(size.render_height) * u64::from(size.width);
         Ok(Decoded {
+            display: None,
             picture: shown.picture,
             pixels: Some((across, down)),
             is_damaged: shown.is_damaged || self.lost_unit,

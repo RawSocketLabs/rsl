@@ -128,6 +128,7 @@ impl Decoding {
         let fault = self.fault;
         let shown = shown.ok_or_else(|| fault.map_or(Refusal::EmptyFrame, Refusal::from))?;
         Ok(Decoded {
+            display: None,
             picture: shown.picture,
             pixels: pixels
                 .flatten()
