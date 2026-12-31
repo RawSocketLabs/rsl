@@ -3,7 +3,7 @@
 # requires-python = ">=3.11"
 # dependencies = ["av", "numpy"]
 # ///
-"""Play generated HLS over HTTP byte ranges and compare with the MP4.
+"""Play generated HLS over HTTP byte ranges and compare with the media file.
 
 Use only the repository's tiny test clips. An ephemeral loopback server
 exposes two fixed resources in memory. No files are served by pathname.
@@ -59,7 +59,7 @@ class Media(BaseHTTPRequestHandler):
                 return
             self.send_response(206)
             self.send_header("Content-Range", f"bytes {first}-{end-1}/{size}")
-            if body and self.path == "/media.mp4":
+            if body and self.path == self.server.media:
                 self.server.ranges.append((first, end))
         else:
             self.send_response(200)
@@ -73,11 +73,13 @@ class Media(BaseHTTPRequestHandler):
 
 
 @contextlib.contextmanager
-def serve(playlist, movie, video):
+def serve(playlist, movie, video, transport):
     with ThreadingHTTPServer(("127.0.0.1", 0), Media) as server:
+        server.media = "/media.ts" if transport else "/media.mp4"
+        mime = "video/mp2t" if transport else ("video/mp4" if video else "audio/mp4")
         server.resources = {
             "/index.m3u8": (playlist, "application/vnd.apple.mpegurl"),
-            "/media.mp4": (movie, "video/mp4" if video else "audio/mp4"),
+            server.media: (movie, mime),
         }
         server.ranges = []
         thread = threading.Thread(target=server.serve_forever, args=(0.02,), daemon=True)
@@ -114,15 +116,25 @@ def decode(source, *, pictures_only=False):
     return pictures, sound, samples, packets
 
 
-def pieces(playlist, movie):
+def pieces(playlist, movie, transport):
     ranges = re.findall(rb"(\d+)@(\d+)", playlist)
-    assert len(ranges) == playlist.count(b"#EXTINF:") + 1 >= 2
+    count = playlist.count(b"#EXTINF:")
+    assert count and len(ranges) == count + (not transport)
+    if transport:
+        assert b"#EXT-X-VERSION:4\n" in playlist and b"#EXT-X-MAP:" not in playlist
+        assert playlist.splitlines().count(b"media.ts") == count
+        yield b""  # PAT and PMT are in each range.
     assert playlist.endswith(b"#EXT-X-ENDLIST\n")
     at = 0
     for size, offset in ranges:
         assert int(offset) == at and int(size) > 0
         end = at + int(size)
-        assert movie[at+4:at+8] == (b"ftyp" if not at else b"moof")
+        if transport:
+            assert int(size) % 188 == 0 and int(size) >= 3 * 188
+            assert movie[at:at+3] == b"\x47\x40\x00"
+            assert movie[at+188:at+191] == b"\x47\x50\x00"
+        else:
+            assert movie[at+4:at+8] == (b"ftyp" if not at else b"moof")
         yield movie[at:end]
         at = end
     assert at == len(movie)
@@ -156,10 +168,10 @@ def gstreamer(url, pictures, audio):
             )
 
 
-def check(output, use_gst, kinds):
+def check(output, use_gst, kinds, source, transport):
     playlist = (output / "index.m3u8").read_bytes()
-    movie = (output / "media.mp4").read_bytes()
-    init, *segments = pieces(playlist, movie)
+    movie = (output / ("media.ts" if transport else "media.mp4")).read_bytes()
+    init, *segments = pieces(playlist, movie, transport)
     expected = decode(io.BytesIO(movie))
     pictures, audio, samples, packets = expected
     assert packets.keys() == kinds, ("tracks", packets.keys(), kinds)
@@ -167,6 +179,9 @@ def check(output, use_gst, kinds):
     assert bool(audio) == ("audio" in kinds) and bool(samples) == bool(audio), (
         "unexpected or missing audio"
     )
+    if transport:
+        original, *_ = decode(str(source), pictures_only=True)
+        assert pictures == original, "transport pictures differ from the input"
     if pictures:
         # Fresh decoders at every boundary. This is specific to the
         # closed GOPs in these fixtures, not a general independence claim.
@@ -176,9 +191,9 @@ def check(output, use_gst, kinds):
             separate.extend(frames)
         assert pictures == separate, "video differs when starting at a segment"
 
-    with serve(playlist, movie, bool(pictures)) as (url, requests):
+    with serve(playlist, movie, bool(pictures), transport) as (url, requests):
         got = decode(url)
-        assert expected[:3] == got[:3], "playlist playback differs from the MP4"
+        assert expected[:3] == got[:3], "playlist playback differs from the media file"
         # Audio and video can be interleaved differently. Compare in
         # decode order per track and count one-sided duration guesses.
         assert packets.keys() == got[3].keys()
@@ -198,13 +213,16 @@ def check(output, use_gst, kinds):
     return len(segments), len(pictures), samples, sum(map(len, packets.values())), missing
 
 
-def cases():
+def cases(native):
     both = {"video", "audio"}
     for name in ["talk.mp4", "talk.frag.mp4", "talk.mkv", "talk.webm"]:
         yield name, ["--segment-duration", "0"], both
     for name in ["av1.webm", "x264.mp4", "turn.mp4"]:
         yield name, ["--segment-duration", "0"], {"video"}
     yield "tone.mp3.mp4", ["--segment-duration", "0"], {"audio"}
+    for name in ["talk.mp4", "talk.frag.mp4", "x264.mp4", native]:
+        yield name, ["--mpeg-ts", "--video", "--segment-duration", "0"], {"video"}
+    yield "talk.mp4", ["--mpeg-ts", "--track", "0", "--segment-duration", "1.002"], {"video"}
     for sound in ["1", "2"]:
         yield "voices.mkv", ["--track", "0", "--track", sound], both
     for name in ["talk.mp4", "talk.mkv"]:
@@ -224,13 +242,22 @@ def main():
     os.environ["NO_PROXY"] = os.environ["no_proxy"] = "127.0.0.1"
     segments = pictures = samples = played = packets = missing = 0
     with tempfile.TemporaryDirectory() as folder:
-        for count, (name, args, kinds) in enumerate(cases(), 1):
+        native = Path(folder).resolve() / "native.mp4"
+        subprocess.run(
+            [options.rmedia.resolve(), "convert", CLIPS / "talk.mp4", native,
+             "--video-only", "h264", "--key-interval", "7"],
+            stdout=subprocess.DEVNULL, check=True, timeout=30,
+        )
+        for count, (name, args, kinds) in enumerate(cases(native), 1):
             output = Path(folder) / str(count)
-            command = [options.rmedia.resolve(), "hls", CLIPS / name, output, *args]
+            source = CLIPS / name
+            command = [options.rmedia.resolve(), "hls", source, output, *args]
             subprocess.run(command, stdout=subprocess.DEVNULL, check=True, timeout=30)
             use_gst = options.gstreamer and name != "turn.mp4"
-            print(name, *args, flush=True)
-            parts, frames, sound, encoded, gaps = check(output, use_gst, kinds)
+            print(source.name, *args, flush=True)
+            parts, frames, sound, encoded, gaps = check(
+                output, use_gst, kinds, source, "--mpeg-ts" in args
+            )
             packets += encoded
             missing += gaps
             segments += parts

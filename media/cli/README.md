@@ -322,8 +322,9 @@ cargo build -p media-cli
 uv run media/scripts/hlscheck.py target/debug/rmedia --gstreamer
 ```
 
-This serves the test clips on a temporary loopback port. PyAV compares the playlist with its MP4,
-including each packet's bytes and timestamps, decoded pictures and sound. The check also starts a
+This serves the test clips on a temporary loopback port. PyAV compares the playlist with its MP4 or TS,
+including each packet's bytes and timestamps, decoded pictures and sound. For transport streams it also
+checks the pictures against the input, including a video made by the Rust encoder. The check starts a
 fresh video decoder at each segment in these clips. Demuxers may infer different amounts of timing
 information, so packet durations reported on only one side are counted separately.
 
