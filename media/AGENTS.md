@@ -26,6 +26,9 @@ and makes thumbnails of video and images.
   resuming, and reports that all partial data may have been lost. In the `media` facade, `Stored::MpegTs`
   keeps the first directory and maps found within 16 MiB. Track indices follow first appearances of
   elementary PIDs in program order. Opening the file derives no timing or frame properties from PES.
+  `Source::elementary` replays the full transport into a bounded scanner, first validating program and
+  PES continuity and counting bytes, then writing just the payload on a second pass. A valid unbounded
+  video PES at EOF does not establish that its last picture is complete.
 - `containers/matroska/` (`media-matroska`) — reads Matroska and WebM, and copies blocks into new
   files. `Reader` takes bytes at known offsets and gives `Event`s; it asks for headers and never for
   frames. `Index` takes the blocks of a new file, all before the first byte of it, and gives a `Plan`: which

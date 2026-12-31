@@ -174,7 +174,8 @@
 //!   left/right stereo from 8 to 384 kHz, resampling to 48 kHz when needed.
 //!   There is no AAC or floating-point PCM conversion yet.
 //!   Original names, languages and other metadata are left behind.
-//! - In an MPEG transport stream, [inspect the programs](MpegTs) and their tracks. Opening
+//! - In an MPEG transport stream, [inspect the programs](MpegTs) or
+//!   [extract one elementary stream](Source::elementary). Opening
 //!   stops at the first complete set of maps with a stream or after 16 MiB. Times and frame properties
 //!   are unknown. Only aligned 188-byte packets are recognized.
 //! - Only Opus can be converted from Ogg. Duration is known for Opus, and for Vorbis and FLAC
@@ -265,7 +266,7 @@ pub use media_types;
 pub use media_vp9;
 pub use media_wav;
 pub use mp4::Mp4;
-pub use mpegts::{MpegTs, MpegTsFault};
+pub use mpegts::{ElementaryPlan, MpegTs, MpegTsFault};
 pub use note::{Coverage, Fault, Note};
 pub use ogg::{Ogg, OggFault, OggStream};
 pub use plan::{Caveat, Hidden, Plan};

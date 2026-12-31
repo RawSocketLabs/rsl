@@ -1,6 +1,10 @@
 //! Stop at the first complete set of current maps listing at least one stream.
 //! A map gives no duration or frame rate. Several programs can share a PID.
 
+mod elementary;
+
+pub use elementary::ElementaryPlan;
+
 use std::collections::btree_map::Entry;
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -36,7 +40,7 @@ pub struct MpegTs {
     indices: BTreeMap<u16, u32>,
 }
 
-/// What went wrong during transport stream inspection.
+/// Why a transport packet could not be inspected or copied.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
 #[non_exhaustive]
 pub enum MpegTsFault {
@@ -82,6 +86,52 @@ pub enum MpegTsFault {
     /// Maps assign different stream types to the same PID.
     #[error("conflicting stream types on PID {0}")]
     Conflict(u16),
+
+    /// The selected PID cannot be tied to the same program throughout extraction.
+    #[error("cannot follow PID {0} under the same program assignment")]
+    Assignment(u16),
+
+    /// A signalled counter jump can interrupt a stream even at a PES boundary.
+    #[error("discontinuity with a counter jump on PID {0}")]
+    Interrupted(u16),
+
+    /// Conditional access descriptors can apply to only part of a broadcast.
+    #[error("PID {0} signals conditional access")]
+    ConditionalAccess(u16),
+
+    /// A change in stream identity, or a different kind than the program map indicates.
+    #[error("unexpected PES stream ID {id:#04x} on PID {pid}")]
+    StreamId {
+        /// Elementary packet identifier.
+        pid: u16,
+
+        /// Stream ID in the PES header.
+        id: u8,
+    },
+
+    /// An elementary payload cannot be recovered intact.
+    #[error("PID {pid}: {reason}")]
+    Pes {
+        /// Elementary packet identifier.
+        pid: u16,
+
+        /// What went wrong while following the PES.
+        reason: media_mpegts::PesError,
+    },
+}
+
+impl MpegTsFault {
+    fn of_sequence(pid: u16, sequence: Sequence) -> Option<Self> {
+        match sequence {
+            Sequence::Gap { expected, found } => Some(Self::Gap {
+                pid,
+                expected,
+                found,
+            }),
+            Sequence::Damaged => Some(Self::Damaged(pid)),
+            _ => None,
+        }
+    }
 }
 
 /// Information common to the program maps sharing a PID.
@@ -124,15 +174,7 @@ impl Opening {
         notes: &mut Notes,
     ) -> Option<MpegTs> {
         let pid = packet.pid();
-        let fault = match sequence {
-            Sequence::Gap { expected, found } => Some(MpegTsFault::Gap {
-                pid,
-                expected,
-                found,
-            }),
-            Sequence::Damaged => Some(MpegTsFault::Damaged(pid)),
-            _ => None,
-        };
+        let fault = MpegTsFault::of_sequence(pid, sequence);
         if let Some(kind) = fault {
             notes.damaged(Fault::MpegTs { at, kind });
         }

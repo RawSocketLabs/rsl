@@ -125,6 +125,10 @@ pub enum ErrorKind {
     #[error(transparent)]
     Unreadable(Fault),
 
+    /// Raw elementary output needs an MPEG transport stream and a single audio or video PID.
+    #[error("elementary extraction needs an MPEG-TS audio or video track")]
+    ElementaryInput,
+
     /// It has no track with this index.
     #[error("it has no track {0}")]
     NoTrack(u32),
@@ -256,7 +260,7 @@ pub enum ErrorKind {
         Format::Matroska => "from Matroska, .mov and .webm can't be made yet",
         Format::WebM => "from WebM, .mov can't be made yet",
         Format::Flac => "from FLAC, only audio conversion is supported",
-        Format::MpegTs => "MPEG-TS supports inspection only",
+        Format::MpegTs => "MPEG-TS supports inspection and elementary stream extraction only",
         Format::Ogg => "from Ogg, only audio conversion is supported",
         Format::Wav => "from WAV, only audio conversion is supported",
         Format::Jpeg | Format::Png => "from an image, only .png and .jpg can be made, as a thumbnail",
@@ -317,6 +321,16 @@ pub enum Refusal {
     /// Matroska or `WebM`.
     #[error(transparent)]
     Matroska(#[from] media_matroska::WriteError),
+
+    /// The elementary stream could not be followed without loss.
+    #[error("byte {at}: {kind}")]
+    MpegTs {
+        /// Offset of the transport packet or end of input.
+        at: u64,
+
+        /// Why the stream could not be copied.
+        kind: crate::MpegTsFault,
+    },
 
     /// This codec can't be moved to another kind of file yet. The name that the source has for it is in
     /// parentheses.
