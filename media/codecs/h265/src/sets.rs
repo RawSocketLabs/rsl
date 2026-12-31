@@ -186,12 +186,13 @@ fn check_limits(video: &VideoSet, sequence: &SequenceSet) -> Result<(), Error> {
 }
 
 /// Only used after a parameter set fails. Even the longest base-layer
-/// SPS prefix needs at most 1 + 12 + 2 + 6 × 12 bytes before its ID,
-/// then at most nine bits for the ID. Stop at a broken escape rather
+/// SPS prefix needs at most 1 + 12 + 2 + 7 × 12 bytes before its ID,
+/// then at most nine bits for the ID. This includes the forbidden
+/// sublayer count of eight, whose syntax still locates the ID. Stop at a broken escape rather
 /// than accepting an ID across it or unescaping an oversized unit.
 fn damaged_id(unit: &Unit<'_>) -> Option<u8> {
     let bytes = unit.bytes.get(2..)?;
-    let mut prefix = [0; 90];
+    let mut prefix = [0; 102];
     let mut len = 0;
     let mut zeros = 0;
     let mut partial = bytes.last() == Some(&0);
@@ -225,9 +226,6 @@ fn damaged_id(unit: &Unit<'_>) -> Option<u8> {
         Kind::SequenceSet => {
             bits.skip(4).ok()?;
             let sublayers = bits.byte(3).ok()? + 1;
-            if sublayers > 7 {
-                return None;
-            }
             bits.skip(1).ok()?;
             ProfileTierLevel::in_set(bits, sublayers).ok()?;
             bits.small(15, "sps_seq_parameter_set_id").ok()

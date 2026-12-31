@@ -140,6 +140,24 @@ fn even_the_longest_profile_can_precede_a_damaged_replacement() {
 }
 
 #[test]
+fn a_forbidden_sublayer_count_still_locates_the_sequence_id() {
+    for flags in [0, 0xfffc] {
+        let mut sets = complete();
+        let mut data = Put::default().bits("0000 111 1").profile().u(16, flags);
+        if flags != 0 {
+            for _ in 0..7 {
+                data = data.profile();
+            }
+        }
+        assert_eq!(
+            add(&mut sets, &data.ue(5).finish(33)),
+            Err(Error::Value("max_sub_layers_minus1"))
+        );
+        assert_eq!(sets.resolve(0).unwrap_err(), Error::MissingSequence(5));
+    }
+}
+
+#[test]
 fn unidentified_and_other_layer_units_cannot_displace_a_base_set() {
     let mut sets = complete();
     for mut data in headers() {
