@@ -45,6 +45,9 @@ impl ClockReference {
         let (&[a, b, c, d, split, low], rest) =
             input.split_first_chunk().ok_or(Error::ShortAdaptation)?;
         *input = rest;
+        if split & 0x7e != 0x7e {
+            return Err(Error::Reserved);
+        }
         let base = u64::from(u32::from_be_bytes([a, b, c, d])) * 2 + u64::from(split >> 7);
         let extension = u16::from_be_bytes([split & 1, low]);
         if extension >= 300 {
@@ -90,6 +93,9 @@ impl<'a> Adaptation<'a> {
         };
         let pcr = ClockReference::read(&mut body, flags & 0x10 != 0)?;
         let opcr = ClockReference::read(&mut body, flags & 0x08 != 0)?;
+        if opcr.is_some() && pcr.is_none() {
+            return Err(Error::AdaptationFlags);
+        }
         let splice_countdown = if flags & 0x04 != 0 {
             let tick = body.split_off_first().ok_or(Error::ShortAdaptation)?;
             Some(tick.cast_signed())
@@ -97,7 +103,13 @@ impl<'a> Adaptation<'a> {
             None
         };
         let private_data = Self::field(&mut body, flags & 0x02 != 0)?;
+        if private_data.is_some_and(<[u8]>::is_empty) {
+            return Err(Error::AdaptationFlags);
+        }
         let extension = Self::field(&mut body, flags & 0x01 != 0)?;
+        if let Some(bytes) = extension {
+            Self::check_extension(bytes, splice_countdown.is_some())?;
+        }
         if body.iter().any(|&byte| byte != 0xff) {
             return Err(Error::Stuffing);
         }
@@ -110,6 +122,46 @@ impl<'a> Adaptation<'a> {
             extension,
             stuffing: body.len(),
         })
+    }
+
+    /// Check the extent of timing fields and complete AF descriptors
+    /// before exposing the original extension bytes.
+    //~ models itu-t-h222-0#U.3.1
+    fn check_extension(mut bytes: &'a [u8], splicing: bool) -> Result<(), Error> {
+        let &flags = bytes.split_off_first().ok_or(Error::ShortAdaptation)?;
+        if flags & 0x0f != 0x0f {
+            return Err(Error::Reserved);
+        }
+        if flags & 0x80 != 0 {
+            bytes.split_off(..2).ok_or(Error::ShortAdaptation)?;
+        }
+        if flags & 0x40 != 0 {
+            let rate = bytes.split_off(..3).ok_or(Error::ShortAdaptation)?;
+            if rate[0] & 0xc0 != 0xc0 {
+                return Err(Error::Reserved);
+            }
+        }
+        if flags & 0x20 != 0 {
+            let splice = bytes.split_off(..5).ok_or(Error::ShortAdaptation)?;
+            if !splicing {
+                return Err(Error::AdaptationFlags);
+            }
+            if splice[0] & splice[2] & splice[4] & 1 == 0 {
+                return Err(Error::SpliceMarker);
+            }
+        }
+        if flags & 0x10 == 0 {
+            if bytes.is_empty() {
+                return Err(Error::ShortAdaptation);
+            }
+            while !bytes.is_empty() {
+                let _tag = bytes.split_off_first();
+                Self::field(&mut bytes, true)?;
+            }
+        } else if bytes.iter().any(|&byte| byte != 0xff) {
+            return Err(Error::Reserved);
+        }
+        Ok(())
     }
 
     /// One length-prefixed sequence of bytes, if its flag is set.

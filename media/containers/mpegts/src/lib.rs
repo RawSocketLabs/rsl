@@ -104,6 +104,11 @@ impl<'a> Packet<'a> {
         if header.sync() != 0x47 {
             return Err(Error::Sync(header.sync()));
         }
+        if header.pid().value() == Self::NULL
+            && (header.start() || header.scrambling().value() != 0 || header.control().value() != 1)
+        {
+            return Err(Error::NullHeader);
+        }
         let length = usize::from(bytes[4]);
         let adaptation = match header.control().value() {
             0 => return Err(Error::Control),
@@ -198,6 +203,18 @@ pub enum Error {
     /// Both payload and adaptation field marked absent.
     Control,
 
+    /// A null packet requires a clear payload with no unit start or adaptation.
+    NullHeader,
+
+    /// A flag requires data or another flag which is absent.
+    AdaptationFlags,
+
+    /// Reserved bits in an adaptation field were not all ones.
+    Reserved,
+
+    /// A marker bit in the splice timestamp was clear.
+    SpliceMarker,
+
     /// The declared length does not fit the packet's payload flag.
     AdaptationLength,
 
@@ -217,6 +234,10 @@ impl fmt::Display for Error {
             Self::Size(n) => write!(f, "expected 188 transport bytes, got {n}"),
             Self::Sync(byte) => write!(f, "expected sync byte 0x47, got 0x{byte:02x}"),
             Self::Control => f.write_str("reserved adaptation field control"),
+            Self::NullHeader => f.write_str("invalid header on a null packet"),
+            Self::AdaptationFlags => f.write_str("inconsistent adaptation field flags"),
+            Self::Reserved => f.write_str("expected reserved adaptation bits to be set"),
+            Self::SpliceMarker => f.write_str("missing splice timestamp marker bit"),
             Self::AdaptationLength => {
                 f.write_str("adaptation length disagrees with the payload flag")
             }

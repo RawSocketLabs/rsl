@@ -107,16 +107,97 @@ fn both_clock_parts_and_variable_fields_stay_inside_the_adaptation_field() {
         let short = adapted(&fields[..n]);
         assert_eq!(Packet::read(&short), Err(Error::ShortAdaptation), "{n}");
     }
-    let zero = adapted(&[2, 0]);
+    assert_eq!(Packet::read(&adapted(&[2, 0])), Err(Error::AdaptationFlags));
     assert_eq!(
-        Packet::read(&zero)
-            .unwrap()
-            .adaptation()
-            .unwrap()
-            .private_data,
-        Some(&[][..])
+        Packet::read(&adapted(&[8, 0, 0, 0, 0, 0x7e, 0])),
+        Err(Error::AdaptationFlags)
+    );
+    assert_eq!(
+        Packet::read(&adapted(&[16, 0, 0, 0, 0, 0x7c, 0])),
+        Err(Error::Reserved)
     );
     assert_eq!(Packet::read(&adapted(&[0, 3])), Err(Error::Stuffing));
+}
+
+#[test]
+fn null_packets_only_have_a_clear_payload() {
+    for bit in [0x40, 0x80, 0xc0, 0x20] {
+        let mut null = data(Packet::NULL, 15);
+        null[3] |= bit;
+        null[4] = 0;
+        assert_eq!(Packet::read(&null), Err(Error::NullHeader));
+    }
+    let mut null = data(Packet::NULL, 1);
+    null[1] |= 0x40;
+    assert_eq!(Packet::read(&null), Err(Error::NullHeader));
+}
+
+#[test]
+fn extension_lengths_bound_the_timing_fields_and_descriptors() {
+    // Splice countdown, LTW, rate, splice timestamp, two descriptors.
+    let extension = [
+        0xef, 0, 0, 0xc0, 0, 1, 1, 2, 3, 4, 5, 0x82, 1, 3, 0x90, 2, 5, 6,
+    ];
+    let mut fields = vec![5, 0, 0];
+    for n in 0..=extension.len() {
+        fields[2] = u8::try_from(n).unwrap();
+        fields.truncate(3);
+        fields.extend_from_slice(&extension[..n]);
+        let bytes = adapted(&fields);
+        let packet = Packet::read(&bytes);
+        if matches!(n, 14 | 18) {
+            assert_eq!(
+                packet.unwrap().adaptation().unwrap().extension,
+                Some(&extension[..n])
+            );
+        } else {
+            assert_eq!(packet, Err(Error::ShortAdaptation), "{n}");
+        }
+    }
+    fields[11] &= !1;
+    assert_eq!(Packet::read(&adapted(&fields)), Err(Error::SpliceMarker));
+    assert_eq!(
+        Packet::read(&adapted(&[1, 6, 0x3f, 1, 0, 1, 0, 1])),
+        Err(Error::AdaptationFlags)
+    );
+    assert_eq!(
+        Packet::read(&adapted(&[1, 2, 0x1f, 0])),
+        Err(Error::Reserved)
+    );
+    assert_eq!(
+        Packet::read(&adapted(&[1, 4, 0x5f, 0x80, 0, 0])),
+        Err(Error::Reserved)
+    );
+}
+
+#[test]
+fn only_one_counter_jump_per_discontinuity_state() {
+    let mut history = Continuity::default();
+    let mut step = |cc: u8, flag| {
+        let mut bytes = adapted(&[flag]);
+        bytes[3] = 0x30 | cc;
+        history.check(&Packet::read(&bytes).unwrap())
+    };
+    assert_eq!(step(0, 0), Sequence::First);
+    assert_eq!(step(5, 0x80), Sequence::Discontinuity);
+    assert_eq!(
+        step(10, 0x80),
+        Sequence::Gap {
+            expected: 6,
+            found: 10
+        }
+    );
+    assert_eq!(step(11, 0), Sequence::Next);
+    assert_eq!(step(12, 0x80), Sequence::Discontinuity);
+    assert_eq!(step(1, 0x80), Sequence::Discontinuity);
+    assert_eq!(step(1, 0x80), Sequence::Duplicate);
+    assert_eq!(
+        step(8, 0x80),
+        Sequence::Gap {
+            expected: 2,
+            found: 8
+        }
+    );
 }
 
 #[test]

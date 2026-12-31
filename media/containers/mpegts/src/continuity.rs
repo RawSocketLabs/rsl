@@ -47,6 +47,9 @@ struct Previous {
 
     /// A second copy of this payload has already been received.
     repeated: bool,
+
+    /// A counter jump has already occurred in this run of set discontinuity flags.
+    jumped: bool,
 }
 
 impl Previous {
@@ -66,22 +69,23 @@ impl Previous {
         let payload = !packet.payload().is_empty();
         let found = packet.counter();
         let same = payload && found == prior && self.matches(packet);
+        let signalled = packet
+            .adaptation()
+            .is_some_and(super::Adaptation::discontinuity);
+        let expected = (prior + u8::from(payload)) & 15;
         let result = if same && !self.repeated {
             Sequence::Duplicate
-        } else if !same
-            && packet
-                .adaptation()
-                .is_some_and(super::Adaptation::discontinuity)
-        {
+        } else if !same && signalled && (found == expected || !self.jumped) {
             Sequence::Discontinuity
+        } else if found == expected {
+            Sequence::Next
         } else {
-            let expected = (prior + u8::from(payload)) & 15;
-            if found == expected {
-                Sequence::Next
-            } else {
-                Sequence::Gap { expected, found }
-            }
+            Sequence::Gap { expected, found }
         };
+
+        // H.222.0 2.4.3.5 permits one counter jump over the entire
+        // discontinuity state. A repeat does not consume that allowance.
+        self.jumped = signalled && (self.jumped || (!same && found != expected));
         self.bytes = *packet.bytes();
         self.repeated = same;
         result
@@ -90,7 +94,9 @@ impl Previous {
 
 /// One remembered packet per active PID, bounded by the 13-bit PID
 /// space. Reset at a new transport stream, not at an ordinary HLS segment
-/// boundary. This checks packet sequence, not clock accuracy.
+/// boundary. This checks packet sequence. Additional constraints on
+/// where the jump and flags can occur depend on the program's PCR PID
+/// and the system time base, which are outside this check.
 #[derive(Debug, Default)]
 pub struct Continuity {
     /// Entries for non-null PIDs without a pending transport error.
@@ -117,6 +123,7 @@ impl Continuity {
                 entry.insert(Previous {
                     bytes: *packet.bytes(),
                     repeated: false,
+                    jumped: false,
                 });
                 if packet
                     .adaptation()
