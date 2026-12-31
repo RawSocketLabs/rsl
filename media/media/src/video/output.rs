@@ -5,9 +5,10 @@ use std::time::Duration;
 
 use media_isobmff::{self as mp4, Code};
 use media_matroska as mkv;
-use media_picture::Format;
+use media_picture::{Color, Format, Range, Siting};
 use media_types::{Clock, Edit, Packet, Payload};
 
+use super::encoder::Encoder;
 use super::timeline::Slot;
 use crate::output::Output;
 use crate::splice::Audio;
@@ -31,6 +32,69 @@ pub(super) enum Index {
     Matroska(Box<mkv::Index>),
 }
 
+impl Encoder {
+    /// A sample entry and its compatible brand. AV1 stores a copy of the
+    /// sequence header in av1C and carries its color description in nclx.
+    fn mp4_entry(&self, w: u16, h: u16, color: Color) -> (Code, mp4::NewEntry) {
+        match self {
+            Self::H264(encoder) => {
+                let code = Code(*b"avc1");
+                let mut entry = mp4::NewEntry::picture(code, w, h);
+                entry.push(Code::AVCC, encoder.setup());
+                (code, entry)
+            }
+            Self::Av1(encoder) => {
+                let code = Code(*b"av01");
+                let mut entry = mp4::NewEntry::picture(code, w, h);
+                entry.push(Code::AV1C, encoder.setup());
+                let mut body = *b"nclx\0\0\0\0\0\0\0";
+                body[5] = color.primaries;
+                body[7] = color.transfer;
+                body[9] = color.matrix;
+                body[10] = u8::from(color.range == Range::Full) << 7;
+                entry.push(Code(*b"colr"), &body);
+                (code, entry)
+            }
+        }
+    }
+
+    /// AV1 has the same configuration record in Matroska and MP4.
+    /// Unspecified range is coded as limited in the sequence header.
+    fn matroska_track(&self, format: Format) -> mkv::NewTrack {
+        let mut video = mkv::Video::new(format.width, format.height);
+        let (codec, setup) = match self {
+            Self::H264(encoder) => ("V_MPEG4/ISO/AVC", encoder.setup()),
+            Self::Av1(encoder) => {
+                let range = if format.color.range == Range::Full {
+                    mkv::ColorRange::Full
+                } else {
+                    mkv::ColorRange::Limited
+                };
+                let mut color = mkv::Color::new(
+                    format.color.primaries.into(),
+                    format.color.transfer.into(),
+                    format.color.matrix.into(),
+                    range,
+                );
+                if matches!(format.siting, Siting::Left | Siting::TopLeft) {
+                    color.across = mkv::Siting::First;
+                    color.down = if format.siting == Siting::Left {
+                        mkv::Siting::Half
+                    } else {
+                        mkv::Siting::First
+                    };
+                }
+                video.color = Some(color);
+                ("V_AV1", encoder.setup())
+            }
+        };
+        let mut new = mkv::NewTrack::new(1, mkv::Kind::Video, codec);
+        new.setup = Some(setup.to_vec());
+        new.video = Some(video);
+        new
+    }
+}
+
 impl Index {
     pub(super) fn new(
         to: Container,
@@ -38,7 +102,7 @@ impl Index {
         clock: Clock,
         edits: Vec<Edit>,
         format: Format,
-        setup: &[u8],
+        encoder: &Encoder,
         audio: Option<&mut Audio<'_>>,
     ) -> Result<Self, ErrorKind> {
         let refused = |r: Refusal| ErrorKind::refused(Some(track.index), r);
@@ -47,9 +111,7 @@ impl Index {
             Container::Mp4 { fragments } => {
                 let w = u16::try_from(width).map_err(|_| refused(Refusal::VideoDisplay))?;
                 let h = u16::try_from(height).map_err(|_| refused(Refusal::VideoDisplay))?;
-                let avc = Code(*b"avc1");
-                let mut entry = mp4::NewEntry::picture(avc, w, h);
-                entry.push(Code::AVCC, setup);
+                let (brand, entry) = encoder.mp4_entry(w, h, format.color);
                 let id = audio.as_ref().map_or(NonZeroU32::MIN, |a| a.video_id);
                 let mut new = mp4::NewTrack::new(id, clock, entry);
                 new.edits = edits;
@@ -67,7 +129,7 @@ impl Index {
                 }
                 let preface = mp4::Preface::new(
                     Code::ISOM,
-                    &[Code::ISOM, Code(*b"iso2"), avc, Code(*b"mp41")],
+                    &[Code::ISOM, Code(*b"iso2"), brand, Code(*b"mp41")],
                 );
                 let index = if fragments.is_some() {
                     mp4::Index::fragmented(preface, tracks)
@@ -84,17 +146,19 @@ impl Index {
                     span: fragments.map(ticks),
                 })
             }
-            Container::Matroska => {
-                let mut new = mkv::NewTrack::new(1, mkv::Kind::Video, "V_MPEG4/ISO/AVC");
-                new.setup = Some(setup.to_vec());
-                new.video = Some(mkv::Video::new(width, height));
+            Container::Matroska | Container::WebM => {
+                let mut new = encoder.matroska_track(format);
                 new.name.clone_from(&track.name);
                 if let Some(lang) = &track.language {
                     new.language = mkv::Language::Matroska(lang.clone());
                 }
                 let entry = mkv::Entry::new(&new).map_err(|e| refused(e.into()))?;
                 let preface = mkv::Preface::new(
-                    mkv::DocType::Matroska,
+                    if to == Container::WebM {
+                        mkv::DocType::WebM
+                    } else {
+                        mkv::DocType::Matroska
+                    },
                     concat!(env!("CARGO_PKG_NAME"), " ", env!("CARGO_PKG_VERSION")),
                 );
                 let index = mkv::Index::new(preface, vec![entry]).map_err(|e| refused(e.into()))?;
@@ -105,7 +169,7 @@ impl Index {
     }
 
     /// False means the current picture would start a fragment but is
-    /// dependent. The caller must retry this picture as an IDR.
+    /// dependent. The caller must retry this picture as a keyframe.
     pub(super) fn add(
         &mut self,
         slot: Slot,
@@ -184,7 +248,7 @@ mod tests {
     fn capacity_requires_a_keyframe_and_respects_the_minimum_length() {
         let source = crate::spool(&include_bytes!("../../tests/clips/talk.mp4")[..]).unwrap();
         let format = Format::new(160, 90, media_picture::Layout::Yuv420, 8);
-        let encoder = media_h264::Encoder::new(format, (30, 1), 26).unwrap();
+        let encoder = Encoder::H264(media_h264::Encoder::new(format, (30, 1), 26).unwrap());
         let make = |seconds| {
             let to = Container::Mp4 {
                 fragments: Some(Duration::from_secs(seconds)),
@@ -195,7 +259,7 @@ mod tests {
                 Clock::per_second(30),
                 Vec::new(),
                 format,
-                encoder.setup(),
+                &encoder,
                 None,
             )
             .unwrap()

@@ -25,6 +25,7 @@ mod remux;
 mod show;
 mod stills;
 mod thumbnail;
+mod to_av1;
 mod to_flac;
 mod to_mp4;
 mod to_opus;

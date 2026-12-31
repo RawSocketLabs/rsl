@@ -1,6 +1,7 @@
-//! Convert the displayed pictures of a track to H.264 in presentation order.
+//! Encode the displayed pictures of one track in presentation order.
 
 mod decode;
+mod encoder;
 mod output;
 mod timeline;
 
@@ -9,13 +10,13 @@ use std::io::{BufWriter, Write};
 use std::num::NonZeroU32;
 use std::path::Path;
 
-use media_h264::{Encoder, Kind as Unit};
 use media_isobmff::Code;
 use media_matroska::{Block, Id, Shape, Track as MatroskaTrack};
 use media_picture::{Edges, Format, Frame, Layout, Picture};
 use media_types::{Packing, Payload};
 
 use self::decode::{Decoding, Ready, Shown};
+use self::encoder::{Encoder, Target};
 use self::output::Index;
 use self::timeline::Timeline;
 use crate::input::Input;
@@ -51,11 +52,179 @@ use crate::{
 /// ```
 #[derive(Clone, Debug)]
 #[must_use = "it does nothing until it is planned"]
-pub struct H264<'a> {
+pub struct H264<'a>(Video<'a>);
+
+impl<'a> H264<'a> {
+    pub(crate) const fn new(selection: Selection<'a>) -> Self {
+        Self(Video::new(selection, Target::H264, 26))
+    }
+
+    /// Request a luma quantizer from 0 to 51, by default 26. Smaller
+    /// numbers keep more detail. Even zero is lossy. The encoder can
+    /// increase this to stay within its declared level.
+    pub const fn quantizer(mut self, qp: u8) -> Self {
+        self.0.qp = qp;
+        self
+    }
+
+    /// At most this many pictures per group, by default 60. Use one to
+    /// make every picture independently decodable. See [`media_h264::Encoder::key_interval`].
+    pub const fn key_interval(mut self, pictures: u32) -> Self {
+        self.0.interval = pictures;
+        self
+    }
+
+    /// Copy all selected audio tracks to an unfragmented MP4 file.
+    ///
+    /// The video comes first, then sound in source order. For example,
+    /// `source.keep([0, 2]).h264().copy_audio().plan("movie.mp4")?` keeps
+    /// video 0 and sound 2. The same cut is applied to every track. Edits
+    /// can hide parts of packets and preroll, as in [`Selection::plan`].
+    /// Planning stores the audio with the video in temporary storage.
+    ///
+    /// Planning fails if no sound is selected or any selected audio track
+    /// cannot be copied with its timing. Sound must be continuous and play
+    /// once at normal speed, with an optional initial wait. For a delayed
+    /// track a cut may retain up to 250 ms of hidden sound at the end so
+    /// players can trim it correctly. See [`Plan::hidden`].
+    /// Other types of tracks are omitted.
+    /// This does not decode or verify the audio samples.
+    ///
+    /// ```
+    /// # fn main() -> Result<(), Box<dyn std::error::Error>> {
+    /// # let input = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/clips/talk.webm");
+    /// let source = media::open(input)?;
+    /// let job = source.h264().copy_audio();
+    /// let plan = job.plan_as(media::Container::Mp4 { fragments: None })?;
+    /// assert_eq!(plan.tracks(), [0, 1]);
+    /// assert_eq!(plan.result().tracks()[1].setups[0].codec, media::Codec::Opus);
+    /// plan.write(std::io::sink())?;
+    /// # Ok(())
+    /// # }
+    /// ```
+    pub const fn copy_audio(mut self) -> Self {
+        self.0.copy_audio = true;
+        self
+    }
+
+    /// Prepare an MP4 or Matroska file. Nothing is written to
+    /// the destination before [`Plan::run`].
+    ///
+    /// # Errors
+    ///
+    /// As for [`Self::plan_as`], or if the name is unknown or already taken.
+    pub fn plan(&self, to: impl AsRef<Path>) -> Result<Plan, Error> {
+        let to = to.as_ref();
+        self.plan_as(Container::of_new(to)?)?.named(to)
+    }
+
+    /// Encode a single selected video track and plan the complete output.
+    /// The source may contain H.264, HEVC, AV1 or VP9. Pictures must be
+    /// progressive SDR 4:2:0 with even dimensions and square pixels.
+    /// Greater sample depths are rounded to 8 bits and reported in the plan.
+    /// Samples outside the selection can still be decoded as references.
+    /// If the video starts late, the file waits for its first picture.
+    /// If the cut leaves too little of the first picture for an H.264
+    /// level, unfragmented MP4 can play just that part with a separate
+    /// edit and start the next picture with another keyframe. See
+    /// [`Plan::hidden`] for the skipped interval. A player that ignores
+    /// edits on a pipe can lose the first picture or play it for too long.
+    /// Nonzero Matroska video codec delay, negative video timestamps and
+    /// gaps between explicitly timed blocks are unsupported.
+    ///
+    /// # Errors
+    ///
+    /// If the selection has no video or several video tracks, the
+    /// container, timing or format is unsupported, the video is damaged,
+    /// or reading, temporary storage or encoding fails.
+    pub fn plan_as(&self, to: Container) -> Result<Plan<Container>, Error> {
+        self.0.plan_as(to)
+    }
+}
+
+/// Encode one video track to AV1 Main in MP4, Matroska or `WebM`.
+/// The default is video only. Use [`Self::copy_audio`] for sound.
+/// See [`Source::av1`] and [`Selection::av1`].
+///
+/// ```
+/// # fn main() -> Result<(), Box<dyn std::error::Error>> {
+/// # let input = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/clips/talk.mp4");
+/// let source = media::open(input)?;
+/// let plan = source.av1().quantizer(90).key_interval(60)
+///     .plan_as(media::Container::WebM)?;
+/// assert_eq!(plan.result().tracks()[0].setups[0].codec, media::Codec::Av1);
+/// plan.write(std::io::sink())?;
+/// # Ok(())
+/// # }
+/// ```
+#[derive(Clone, Debug)]
+#[must_use = "it does nothing until it is planned"]
+pub struct Av1<'a>(Video<'a>);
+
+impl<'a> Av1<'a> {
+    pub(crate) const fn new(selection: Selection<'a>) -> Self {
+        Self(Video::new(selection, Target::Av1, 90))
+    }
+
+    /// Set the base quantizer index from 0 to 255. Larger indices usually
+    /// produce smaller files. The default is 90. Zero keeps the samples
+    /// passed to the encoder exactly, after any conversion to 8 bits.
+    pub const fn quantizer(mut self, index: u8) -> Self {
+        self.0.qp = index;
+        self
+    }
+
+    /// Start a new group at most every `pictures` pictures, by default 60.
+    /// Zero and one make every picture independently decodable.
+    pub const fn key_interval(mut self, pictures: u32) -> Self {
+        self.0.interval = pictures;
+        self
+    }
+
+    /// Keep all selected audio tracks in an unfragmented MP4. Uses the
+    /// same cut, timing rules and temporary storage as [`H264::copy_audio`].
+    pub const fn copy_audio(mut self) -> Self {
+        self.0.copy_audio = true;
+        self
+    }
+
+    /// Prepare an MP4, Matroska or `WebM` file. [`Plan::run`] writes the result.
+    ///
+    /// # Errors
+    /// As for [`Self::plan_as`], or if the name is unknown or already taken.
+    pub fn plan(&self, to: impl AsRef<Path>) -> Result<Plan, Error> {
+        let to = to.as_ref();
+        self.plan_as(Container::of_new(to)?)?.named(to)
+    }
+
+    /// Encode displayed pictures and store the samples in an anonymous
+    /// temporary file until the plan and its clones are dropped.
+    /// H.264, HEVC, AV1 and VP9 input must be progressive SDR 4:2:0
+    /// with square pixels. The dimensions may be odd. See
+    /// [`media_av1::Encoder::new`] for the size and color limits.
+    /// Deeper inputs are rounded to 8 bits and reported in [`Plan::caveats`].
+    /// A cut may decode earlier samples as references and starts with a
+    /// new keyframe, even when the first picture is already on screen.
+    ///
+    /// # Errors
+    /// If the selection has no video or several video tracks, the
+    /// container, timing or format is unsupported, the video is damaged,
+    /// or reading, temporary storage or encoding fails.
+    pub fn plan_as(&self, to: Container) -> Result<Plan<Container>, Error> {
+        self.0.plan_as(to)
+    }
+}
+
+/// Options shared by the two video conversion builders.
+#[derive(Clone, Debug)]
+struct Video<'a> {
+    /// Requested output codec.
+    target: Target,
+
     /// Input tracks and optional time range.
     selection: Selection<'a>,
 
-    /// Requested luma quantizer, before adjustment to fit the selected level.
+    /// Luma QP for H.264 or base quantizer index for AV1.
     qp: u8,
 
     /// Maximum distance between independently decodable pictures.
@@ -97,99 +266,22 @@ struct Encoded<'a> {
     /// Chosen by the first displayed picture.
     coding: Option<(Encoder, Index)>,
 
-    /// Length-prefixed sample reused by the encoder.
+    /// Storage for one container sample, reused between pictures.
     sample: Vec<u8>,
 }
 
-impl<'a> H264<'a> {
-    pub(crate) const fn new(selection: Selection<'a>) -> Self {
+impl<'a> Video<'a> {
+    const fn new(selection: Selection<'a>, target: Target, qp: u8) -> Self {
         Self {
+            target,
             selection,
-            qp: 26,
+            qp,
             interval: 60,
             copy_audio: false,
         }
     }
 
-    /// Request a luma quantizer from 0 to 51, by default 26. Smaller
-    /// numbers keep more detail. Even zero is lossy. The encoder can
-    /// increase this to stay within its declared level.
-    pub const fn quantizer(mut self, qp: u8) -> Self {
-        self.qp = qp;
-        self
-    }
-
-    /// At most this many pictures per group, by default 60. Use one to
-    /// make every picture independently decodable. See [`Encoder::key_interval`].
-    pub const fn key_interval(mut self, pictures: u32) -> Self {
-        self.interval = pictures;
-        self
-    }
-
-    /// Copy all selected audio tracks to an unfragmented MP4 file.
-    ///
-    /// The video comes first, then sound in source order. For example,
-    /// `source.keep([0, 2]).h264().copy_audio().plan("movie.mp4")?` keeps
-    /// video 0 and sound 2. The same cut is applied to every track. Edits
-    /// can hide parts of packets and preroll, as in [`Selection::plan`].
-    /// Planning stores the audio with the video in temporary storage.
-    ///
-    /// Planning fails if no sound is selected or any selected audio track
-    /// cannot be copied with its timing. Sound must be continuous and play
-    /// once at normal speed, with an optional initial wait. For a delayed
-    /// track a cut may retain up to 250 ms of hidden sound at the end so
-    /// players can trim it correctly. See [`Plan::hidden`].
-    /// Other types of tracks are omitted.
-    /// This does not decode or verify the audio samples.
-    ///
-    /// ```
-    /// # fn main() -> Result<(), Box<dyn std::error::Error>> {
-    /// # let input = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/clips/talk.webm");
-    /// let source = media::open(input)?;
-    /// let job = source.h264().copy_audio();
-    /// let plan = job.plan_as(media::Container::Mp4 { fragments: None })?;
-    /// assert_eq!(plan.tracks(), [0, 1]);
-    /// assert_eq!(plan.result().tracks()[1].setups[0].codec, media::Codec::Opus);
-    /// plan.write(std::io::sink())?;
-    /// # Ok(())
-    /// # }
-    /// ```
-    pub const fn copy_audio(mut self) -> Self {
-        self.copy_audio = true;
-        self
-    }
-
-    /// Prepare an MP4 or Matroska file. Nothing is written to
-    /// the destination before [`Plan::run`].
-    ///
-    /// # Errors
-    ///
-    /// As for [`Self::plan_as`], or if the name is unknown or already taken.
-    pub fn plan(&self, to: impl AsRef<Path>) -> Result<Plan, Error> {
-        let to = to.as_ref();
-        self.plan_as(Container::of_new(to)?)?.named(to)
-    }
-
-    /// Encode a single selected video track and plan the complete output.
-    /// The source may contain H.264, HEVC, AV1 or VP9. Pictures must be
-    /// progressive SDR 4:2:0 with even dimensions and square pixels.
-    /// Greater sample depths are rounded to 8 bits and reported in the plan.
-    /// Samples outside the selection can still be decoded as references.
-    /// If the video starts late, the file waits for its first picture.
-    /// If the cut leaves too little of the first picture for an H.264
-    /// level, unfragmented MP4 can play just that part with a separate
-    /// edit and start the next picture with another keyframe. See
-    /// [`Plan::hidden`] for the skipped interval. A player that ignores
-    /// edits on a pipe can lose the first picture or play it for too long.
-    /// Nonzero Matroska video codec delay, negative video timestamps and
-    /// gaps between explicitly timed blocks are unsupported.
-    ///
-    /// # Errors
-    ///
-    /// If the selection has no video or several video tracks, the
-    /// container, timing or format is unsupported, the video is damaged,
-    /// or reading, temporary storage or encoding fails.
-    pub fn plan_as(&self, to: Container) -> Result<Plan<Container>, Error> {
+    fn plan_as(&self, to: Container) -> Result<Plan<Container>, Error> {
         let source = self.selection.source();
         self.prepare(source, to)
             .map_err(|kind| Error::new(Action::Convert, source.origin().name(), kind))
@@ -220,9 +312,7 @@ impl<'a> H264<'a> {
     }
 
     fn prepare(&self, source: &Source, to: Container) -> Result<Plan<Container>, ErrorKind> {
-        if !matches!(to, Container::Mp4 { .. } | Container::Matroska) {
-            return Err(ErrorKind::VideoContainer);
-        }
+        self.target.supports(to)?;
         if self.copy_audio && !matches!(to, Container::Mp4 { fragments: None }) {
             return Err(ErrorKind::AudioContainer);
         }
@@ -231,7 +321,7 @@ impl<'a> H264<'a> {
         let sounds = &wanted[1..];
         let index = track as usize;
         let refused = |reason: Refusal| ErrorKind::refused(Some(track), reason);
-        if self.qp > 51 {
+        if self.target == Target::H264 && self.qp > 51 {
             return Err(refused(media_h264::EncodeError::Quantizer.into()));
         }
         if source.is_damaged() {
@@ -499,7 +589,7 @@ impl<'a> H264<'a> {
                 let setup = match description.codec {
                     Codec::H264 => entry.get(Code::AVCC),
                     Codec::H265 => entry.get(Code::HVCC),
-                    Codec::Av1 => entry.get(Code(*b"av1C")),
+                    Codec::Av1 => entry.get(Code::AV1C),
                     _ => None,
                 };
                 Ok((view, Decoding::new(description, setup)?))
@@ -522,7 +612,7 @@ impl Encoded<'_> {
     fn push(
         &mut self,
         shown: Shown,
-        options: &H264<'_>,
+        options: &Video<'_>,
         source: &mut Input<'_>,
     ) -> Result<(), ErrorKind> {
         let refused = |r: Refusal| ErrorKind::refused(Some(self.track.index), r);
@@ -542,27 +632,26 @@ impl Encoded<'_> {
         }
         let bits = (format.luma_bits, format.chroma_bits);
         if self.depth.get_or_insert(bits) != &bits {
-            return Err(refused(media_h264::EncodeError::Changed.into()));
+            return Err(refused(options.target.changed()));
         }
-        let input = Self::samples(shown.picture, format).map_err(refused)?;
+        let input = Self::samples(shown.picture, format, options.target).map_err(refused)?;
         let format = *input.format();
         if self.coding.is_none() {
-            let encoder = self
-                .timeline
-                .encoder(format, options.qp)
-                .map_err(refused)?
-                .key_interval(options.interval);
+            let encoder = options
+                .target
+                .start(&mut self.timeline, format, options.qp, options.interval)
+                .map_err(refused)?;
             let index = Index::new(
                 self.to,
                 self.track,
                 self.timeline.clock,
-                if self.to == Container::Matroska {
+                if matches!(self.to, Container::Matroska | Container::WebM) {
                     Vec::new()
                 } else {
                     self.timeline.edits()?
                 },
                 format,
-                encoder.setup(),
+                &encoder,
                 self.audio.as_mut(),
             )?;
             self.coding = Some((encoder, index));
@@ -574,17 +663,15 @@ impl Encoded<'_> {
             encoder.request_keyframe();
         }
         let size = loop {
-            let kind = encoder
-                .encode(&input, &mut self.sample)
-                .map_err(|e| refused(e.into()))?;
+            let key = encoder.encode(&input, &mut self.sample).map_err(refused)?;
             let size = self.sample.len() as u64;
             let payload = Payload::contiguous(self.offset, size).ok_or(ErrorKind::TimeRange)?;
-            if index.add(slot, kind == Unit::IdrSlice, payload)? {
+            if index.add(slot, key, payload)? {
                 break size;
             }
 
-            // The tentative P picture has not left this buffer. A fresh
-            // IDR depends on none of its reconstructed samples.
+            // The tentative picture is still in this buffer. The new
+            // keyframe won't depend on any of its reconstructed samples.
             encoder.request_keyframe();
         };
         self.file.write_all(&self.sample)?;
@@ -623,12 +710,12 @@ impl Encoded<'_> {
     }
 
     /// Only a change of precision or an explicit container override needs a copy.
-    fn samples(picture: Picture, mut format: Format) -> Result<Picture, Refusal> {
+    fn samples(picture: Picture, mut format: Format, target: Target) -> Result<Picture, Refusal> {
         if format.layout != Layout::Yuv420
             || !(8..=16).contains(&format.luma_bits)
             || !(8..=16).contains(&format.chroma_bits)
         {
-            return Err(media_h264::EncodeError::Format.into());
+            return Err(target.unsupported());
         }
         if matches!(&picture, Picture::Eight(frame) if frame.format() == &format) {
             return Ok(picture);

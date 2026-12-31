@@ -97,7 +97,7 @@ impl Timeline {
 
         // Matroska writers use milliseconds. Round each boundary once,
         // then subtract adjacent positions so rounding cannot accumulate.
-        let clock = if to == Container::Matroska {
+        let clock = if matches!(to, Container::Matroska | Container::WebM) {
             Clock::per_second(1000)
         } else {
             lane.clock()
@@ -146,7 +146,7 @@ impl Timeline {
                     .and_then(|d| d.try_into().ok());
             }
             let first_on = *begin.get_or_insert(start.max(first));
-            let zero = if to == Container::Matroska {
+            let zero = if matches!(to, Container::Matroska | Container::WebM) {
                 // Round absolute boundaries once, including any lead.
                 if pictures.is_empty() {
                     prior = first_on
@@ -308,7 +308,7 @@ impl Timeline {
     }
 
     /// Choose a level for the actual intervals between coded pictures.
-    pub(super) fn encoder(
+    pub(super) fn h264(
         &mut self,
         format: media_picture::Format,
         qp: u8,

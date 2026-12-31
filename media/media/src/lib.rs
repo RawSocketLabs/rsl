@@ -120,9 +120,10 @@
 //! # }
 //! ```
 //!
-//! [`H264::plan_as`] describes the supported pictures and containers. Planning writes the encoded
-//! samples to temporary storage. To keep the selected sound in an MP4 file,
-//! add [`H264::copy_audio`] before calling `plan` or `plan_as`.
+//! Use [`Source::av1`] for AV1 video in MP4, Matroska or `WebM`. [`Av1::plan_as`] and
+//! [`H264::plan_as`] describe the supported pictures and containers. Planning writes
+//! encoded samples to temporary storage. To keep the selected sound in an MP4 file,
+//! add [`Av1::copy_audio`] or [`H264::copy_audio`] before calling `plan` or `plan_as`.
 //! [`Plan::write`] can then send the complete file to a pipe.
 //!
 //! # Thumbnails
@@ -203,7 +204,6 @@ mod conversion;
 mod error;
 mod exact;
 mod flac;
-mod h264;
 mod hevc;
 mod input;
 mod language;
@@ -227,6 +227,7 @@ mod still;
 mod survey;
 mod thumbnail;
 mod track;
+mod video;
 mod wav;
 
 pub use codec::Codec;
@@ -234,7 +235,6 @@ pub use container::Container;
 pub use conversion::Conversion;
 pub use error::{Action, Error, ErrorKind, Refusal};
 pub use flac::Flac;
-pub use h264::H264;
 pub use matroska::Matroska;
 pub use media_av1;
 pub use media_flac;
@@ -259,4 +259,5 @@ pub use source::{Format, Source, Stored, open, spool, spool_in};
 pub use still::Still;
 pub use thumbnail::{Image, Shot, Shown, Thumbnail};
 pub use track::{FrameRate, Kind, Length, Moment, Picture, Setup, Sound, Track};
+pub use video::{Av1, H264};
 pub use wav::Wav;

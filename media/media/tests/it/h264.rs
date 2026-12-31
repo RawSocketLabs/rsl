@@ -619,7 +619,7 @@ fn preserve_the_wait_before_the_first_picture_even_when_cut() {
 }
 
 /// Read every byte, then remove file offsets and track order from the comparison.
-fn audio_packets(
+pub(super) fn audio_packets(
     movie: &media::Mp4,
     track: usize,
     file: &[u8],

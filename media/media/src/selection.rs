@@ -237,7 +237,12 @@ impl Source {
         self.all().convert_as(container)
     }
 
-    /// Encode one video track. Add [sound](crate::H264::copy_audio) for MP4 output.
+    /// Encode one video track as AV1. Add [sound](crate::Av1::copy_audio) for MP4 output.
+    pub fn av1(&self) -> crate::Av1<'_> {
+        self.all().av1()
+    }
+
+    /// Encode one video track as H.264. Add [sound](crate::H264::copy_audio) for MP4 output.
     /// Use [`Self::keep`] to choose among several video tracks.
     pub fn h264(&self) -> crate::H264<'_> {
         self.all().h264()
@@ -322,6 +327,11 @@ impl<'a> Selection<'a> {
     /// As for [`convert`](Self::convert), except for what is about the name.
     pub fn convert_as(&self, container: Container) -> Result<Conversion<Container>, Error> {
         Conversion::new(self, container)
+    }
+
+    /// Encode the selected video as AV1. Use [`copy_audio`](crate::Av1::copy_audio) to keep the selected audio.
+    pub fn av1(&self) -> crate::Av1<'a> {
+        crate::Av1::new(self.clone())
     }
 
     /// Encode the selected video as H.264. Use [`copy_audio`](crate::H264::copy_audio) to keep the selected audio.

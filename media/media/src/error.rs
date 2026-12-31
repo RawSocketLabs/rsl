@@ -266,12 +266,16 @@ pub enum ErrorKind {
     NeedsConversion,
 
     /// Interleaving compressed audio with a newly encoded track needs MP4 edits.
-    #[error("copying sound with H.264 needs an MP4 file without fragments")]
+    #[error("copying sound with new video needs an MP4 file without fragments")]
     AudioContainer,
 
     /// An H.264 video needs an MP4 or Matroska destination.
     #[error("H.264 video needs MP4 or Matroska output")]
     VideoContainer,
+
+    /// AV1 video can also go into `WebM`.
+    #[error("AV1 video needs MP4, Matroska or WebM output")]
+    Av1Container,
 
     /// The operating system could not supply an Ogg stream serial number.
     #[error("could not choose a random Ogg stream serial number")]
@@ -299,6 +303,10 @@ pub enum Refusal {
     #[error("{0} can't be moved to another kind of file yet")]
     Codec(String),
 
+    /// The AV1 encoder cannot represent these pictures.
+    #[error(transparent)]
+    Av1Encode(#[from] media_av1::EncodeError),
+
     /// The H.264 encoder cannot represent these pictures.
     #[error(transparent)]
     H264Encode(#[from] media_h264::EncodeError),
@@ -308,7 +316,7 @@ pub enum Refusal {
     VideoSetups,
 
     /// The source needs tone mapping for 8-bit output.
-    #[error("H.264 conversion needs standard dynamic range video")]
+    #[error("video conversion needs standard dynamic range video")]
     VideoHdr,
 
     /// The input needs a display transform before it can be encoded.

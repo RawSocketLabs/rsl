@@ -216,7 +216,7 @@ pub enum Caveat {
         track: Option<u32>,
     },
 
-    /// H.264 conversion rounded samples to the output precision.
+    /// Video conversion rounded samples to the output precision.
     VideoDepth {
         /// The track.
         track: u32,
