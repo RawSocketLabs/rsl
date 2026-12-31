@@ -292,7 +292,8 @@ fn the_original_includes_every_byte_regardless_of_inspection() {
     let folder = Folder::with_clip("talk.mp4");
     let path = folder.path("talk.mp4");
     let mut bytes = fs::read(&path).unwrap();
-    bytes.extend_from_slice(&[0, 1, 2]);
+    // Cross two 256 KiB boundaries with distinct bytes in each chunk.
+    bytes.extend((0_u32..131_073).flat_map(u32::to_be_bytes));
     fs::write(&path, &bytes).unwrap();
     let opened = folder.open("talk.mp4");
     let spooled = media::spool(Pipe::new(&bytes)).unwrap();
