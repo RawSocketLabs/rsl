@@ -96,7 +96,8 @@ and images.
   dimensions, block sizes, scaling lists, reference pictures, VUI and range extension. `SequenceSet::format`
   applies the conformance window in luma units. The optional display window is relative to that result.
   `PictureSet` reads the picture tools without requiring a sequence first. `PictureSet::grid` checks the
-  pair and derives tile boundaries for `Grid::tile_scan` and `Grid::raster`.
+  pair and derives tile boundaries for `Grid::tile_scan` and `Grid::raster`. `Sets` accepts the parameter
+  sets in any order. Resolve a picture ID at use time so replacements and invalidations take effect.
 - `codecs/av1/` (`media-av1`) — takes AV1 apart into units (`unit.rs`), and reads the headers of sequences (`sequence.rs`)
   and frames (`frame/`). `Units::new` reads low-overhead streams and `Units::annex_b` reads length-delimited ones.
   `Setup` reads the AV1 configuration in MP4 or Matroska. `Units::colors` reads through the first header's

@@ -61,6 +61,23 @@
 //! [`SequenceSet`] to [`PictureSet::grid`] to check their coding tools and
 //! map picture raster addresses to the order in which tiles are decoded.
 //!
+//! Keep [`Sets`] across packets with the same configuration. A PPS can
+//! arrive before its sequence or video set. Resolve it when a slice
+//! selects it, so replacements under the same ID take effect.
+//!
+//! ```no_run
+//! use media_h265::{Error, Sets, Setup, Units};
+//!
+//! fn update(config: &[u8], packet: &[u8]) -> Result<Sets, Error> {
+//!     let setup = Setup::new(config)?;
+//!     let mut sets = Sets::from_setup(&setup)?;
+//!     for unit in Units::sized(packet, setup.size_len) {
+//!         sets.add(&unit?)?;
+//!     }
+//!     Ok(sets)
+//! }
+//! ```
+//!
 //! Section numbers refer to ITU-T H.265, edition 11.
 
 #![no_std]
@@ -76,6 +93,7 @@ mod profile;
 mod references;
 mod scaling;
 mod sequence_set;
+mod sets;
 mod setup;
 mod tiles;
 mod timing;
@@ -91,6 +109,7 @@ pub use profile::ProfileTierLevel;
 pub use references::{LongTerm, ShortTerm};
 pub use scaling::ScalingLists;
 pub use sequence_set::{RangeExtension, SequenceSet};
+pub use sets::{Resolved, Sets};
 pub use setup::{Array, Setup};
 pub use tiles::{Grid, Tiles};
 pub use timing::{Ordering, Timing};

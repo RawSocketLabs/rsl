@@ -1,0 +1,238 @@
+//! Base-layer parameter sets and their activation (section 7.4.2.4).
+
+use alloc::collections::BTreeMap;
+
+use crate::bits::Bits;
+use crate::{Error, Grid, Kind, PictureSet, ProfileTierLevel, SequenceSet, Setup, Unit, VideoSet};
+
+/// Parameter sets in effect at a position in the stream. A new set
+/// replaces the previous one with the same kind and number. References
+/// between them are resolved only when needed.
+#[derive(Clone, Debug, Default)]
+pub struct Sets {
+    /// Video parameter sets by ID, at most 16.
+    videos: BTreeMap<u8, VideoSet>,
+
+    /// Sequence parameter sets by ID, at most 16.
+    sequences: BTreeMap<u8, SequenceSet>,
+
+    /// Picture parameter sets by ID, at most 64.
+    pictures: BTreeMap<u8, PictureSet>,
+}
+
+/// The three sets selected by one picture parameter set ID and the
+/// tile boundaries derived from this combination.
+#[derive(Debug)]
+#[non_exhaustive]
+pub struct Resolved<'a> {
+    /// Layer limits and clock.
+    pub video: &'a VideoSet,
+
+    /// Picture format and sequence coding tools.
+    pub sequence: &'a SequenceSet,
+
+    /// Defaults and overrides for this picture.
+    pub picture: &'a PictureSet,
+
+    /// CTB dimensions and tile scan order.
+    pub grid: Grid,
+}
+
+impl Sets {
+    /// No parameter sets yet.
+    #[must_use]
+    pub const fn new() -> Self {
+        Self {
+            videos: BTreeMap::new(),
+            sequences: BTreeMap::new(),
+            pictures: BTreeMap::new(),
+        }
+    }
+
+    /// Start a stream with the parameter sets in its decoder configuration.
+    /// Any of them can follow later in packets.
+    ///
+    /// # Errors
+    ///
+    /// On a malformed unit or an unsupported parameter set, as for [`Self::add`].
+    pub fn from_setup(setup: &Setup<'_>) -> Result<Self, Error> {
+        let mut sets = Self::new();
+        for array in &setup.arrays {
+            for unit in array.units() {
+                sets.add(&unit?)?;
+            }
+        }
+        Ok(sets)
+    }
+
+    /// Keep a new base-layer parameter set. Units of other kinds do nothing.
+    ///
+    /// # Errors
+    ///
+    /// On an invalid or unsupported set. If the replacement is broken but
+    /// its ID is readable, discard the earlier set at that ID. A parameter
+    /// set from an enhancement layer returns [`Error::Layer`] and leaves all
+    /// base-layer sets in place.
+    pub fn add(&mut self, unit: &Unit<'_>) -> Result<(), Error> {
+        match unit.kind {
+            Kind::VideoSet => VideoSet::new(unit).map(|v| {
+                self.videos.insert(v.id, v);
+            }),
+            Kind::SequenceSet => SequenceSet::new(unit).map(|s| {
+                self.sequences.insert(s.id, s);
+            }),
+            Kind::PictureSet => PictureSet::new(unit).map(|p| {
+                self.pictures.insert(p.id, p);
+            }),
+            _ => Ok(()),
+        }
+        .inspect_err(|_| self.invalidate(unit))
+    }
+
+    /// The stored video parameter sets in ID order.
+    pub fn videos(&self) -> impl Iterator<Item = &VideoSet> {
+        self.videos.values()
+    }
+
+    /// The stored sequence parameter sets in ID order.
+    pub fn sequences(&self) -> impl Iterator<Item = &SequenceSet> {
+        self.sequences.values()
+    }
+
+    /// The stored picture parameter sets in ID order.
+    pub fn pictures(&self) -> impl Iterator<Item = &PictureSet> {
+        self.pictures.values()
+    }
+
+    /// Follow the picture → sequence → video references at the current
+    /// position. Checks temporal and buffering limits and the picture tools.
+    /// Opaque extensions remain available as flags for inspection.
+    ///
+    /// # Errors
+    ///
+    /// If a referenced set is missing, its settings conflict with the
+    /// others, or the tile grid exceeds the supported limits.
+    pub fn resolve(&self, picture_id: u8) -> Result<Resolved<'_>, Error> {
+        let picture = self
+            .pictures
+            .get(&picture_id)
+            .ok_or(Error::MissingPicture(picture_id))?;
+        let sequence = self
+            .sequences
+            .get(&picture.sequence_id)
+            .ok_or(Error::MissingSequence(picture.sequence_id))?;
+        let video = self
+            .videos
+            .get(&sequence.video_id)
+            .ok_or(Error::MissingVideo(sequence.video_id))?;
+        check_limits(video, sequence)?;
+        let grid = picture.grid(sequence)?;
+        Ok(Resolved {
+            video,
+            sequence,
+            picture,
+            grid,
+        })
+    }
+
+    fn invalidate(&mut self, unit: &Unit<'_>) {
+        if unit.layer != 0 {
+            return;
+        }
+        let Some(id) = damaged_id(unit) else {
+            return;
+        };
+        match unit.kind {
+            Kind::VideoSet => {
+                self.videos.remove(&id);
+            }
+            Kind::SequenceSet => {
+                self.sequences.remove(&id);
+            }
+            Kind::PictureSet => {
+                self.pictures.remove(&id);
+            }
+            _ => {}
+        }
+    }
+}
+
+/// Section 7.4.3.2.1. The VPS ordering fields are placeholders when
+/// the base layer is external.
+fn check_limits(video: &VideoSet, sequence: &SequenceSet) -> Result<(), Error> {
+    if sequence.ordering.len() > video.ordering.len() {
+        return Err(Error::Value("sps_max_sub_layers_minus1"));
+    }
+    if video.temporal_nesting && !sequence.temporal_nesting {
+        return Err(Error::Value("sps_temporal_id_nesting_flag"));
+    }
+    if video.base_layer_internal {
+        for (seq, max) in sequence.ordering.iter().zip(&video.ordering) {
+            if seq.buffering > max.buffering {
+                return Err(Error::Value("sps_max_dec_pic_buffering_minus1"));
+            }
+            if seq.reorder > max.reorder {
+                return Err(Error::Value("sps_max_num_reorder_pics"));
+            }
+            if max.latency_increase_plus_one != 0
+                && (seq.latency_increase_plus_one == 0
+                    || seq.latency_increase_plus_one > max.latency_increase_plus_one)
+            {
+                return Err(Error::Value("sps_max_latency_increase_plus1"));
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Only used after a parameter set fails. Even the longest base-layer
+/// SPS prefix needs at most 1 + 12 + 2 + 6 × 12 bytes before its ID,
+/// then at most nine bits for the ID. Stop at a broken escape rather
+/// than accepting an ID across it or unescaping an oversized unit.
+fn damaged_id(unit: &Unit<'_>) -> Option<u8> {
+    let bytes = unit.bytes.get(2..)?;
+    let mut prefix = [0; 90];
+    let mut len = 0;
+    let mut zeros = 0;
+    let mut partial = bytes.last() == Some(&0);
+    for (i, &byte) in bytes.iter().enumerate() {
+        if len == prefix.len() - 1 {
+            partial = true;
+            break;
+        }
+        if zeros == 2 && byte <= 3 {
+            if byte != 3 || bytes.get(i + 1).is_none_or(|&next| next > 3) {
+                partial = true;
+                break;
+            }
+            zeros = 0;
+            continue;
+        }
+        prefix[len] = byte;
+        len += 1;
+        zeros = if byte == 0 { zeros + 1 } else { 0 };
+    }
+
+    // Respect a real stop bit when the prefix is the whole payload.
+    // A partial prefix can use every bit before the damaged suffix.
+    if partial {
+        prefix[len] = 0x80;
+        len += 1;
+    }
+    let bits = &mut Bits::new(&prefix[..len]).ok()?;
+    match unit.kind {
+        Kind::VideoSet => bits.byte(4).ok(),
+        Kind::SequenceSet => {
+            bits.skip(4).ok()?;
+            let sublayers = bits.byte(3).ok()? + 1;
+            if sublayers > 7 {
+                return None;
+            }
+            bits.skip(1).ok()?;
+            ProfileTierLevel::in_set(bits, sublayers).ok()?;
+            bits.small(15, "sps_seq_parameter_set_id").ok()
+        }
+        Kind::PictureSet => bits.small(63, "pps_pic_parameter_set_id").ok(),
+        _ => None,
+    }
+}

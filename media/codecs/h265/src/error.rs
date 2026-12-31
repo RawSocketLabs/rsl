@@ -21,6 +21,15 @@ pub enum Error {
     /// A parameter set belongs to an unsupported enhancement layer.
     Layer(u8),
 
+    /// No video parameter set is stored at this ID.
+    MissingVideo(u8),
+
+    /// No sequence parameter set is stored at this ID.
+    MissingSequence(u8),
+
+    /// No picture parameter set is stored at this ID.
+    MissingPicture(u8),
+
     /// The first nonzero byte does not finish a start code.
     NoStart,
 
@@ -42,6 +51,9 @@ impl fmt::Display for Error {
             Self::Long(n) => write!(f, "H.265 parameter set too long ({n} bytes)"),
             Self::Limit(field) => write!(f, "H.265 {field} exceeds the supported limit"),
             Self::Layer(layer) => write!(f, "unsupported H.265 layer {layer}"),
+            Self::MissingVideo(id) => write!(f, "missing H.265 video parameter set {id}"),
+            Self::MissingSequence(id) => write!(f, "missing H.265 sequence parameter set {id}"),
+            Self::MissingPicture(id) => write!(f, "missing H.265 picture parameter set {id}"),
             Self::NoStart => f.write_str("missing H.265 start code"),
             Self::Version(version) => write!(f, "unknown H.265 configuration version {version}"),
             Self::Value(field) => write!(f, "invalid H.265 {field}"),

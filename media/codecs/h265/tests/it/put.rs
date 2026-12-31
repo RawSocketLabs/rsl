@@ -44,6 +44,21 @@ impl Put {
             .u(8, 93)
     }
 
+    /// Base layer only, with general limits and no extension.
+    pub(crate) fn video(slots: u32, reorder: u32, latency: u32) -> Self {
+        Self::default()
+            .bits("0000 1 1 000000 000 1")
+            .u(16, 0xffff)
+            .profile()
+            .bits("0")
+            .ue(slots - 1)
+            .ue(reorder)
+            .ue(latency)
+            .u(6, 0)
+            .ue(0)
+            .bits("0 0")
+    }
+
     /// Base layer 4:2:0, 16×16 coding trees, four picture buffers, no optional tools.
     pub(crate) fn sequence(id: u32, width: u32, height: u32, depth: u32) -> Self {
         Self::default()

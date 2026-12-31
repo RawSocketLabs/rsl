@@ -3,6 +3,7 @@
 mod picture_set;
 mod put;
 mod sequence_set;
+mod sets;
 mod setup;
 mod units;
 mod video_set;
