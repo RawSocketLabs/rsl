@@ -48,11 +48,12 @@ What [`pictures.rs`](../it/pictures.rs) decodes has to be exactly what dav1d doe
   keyframe without filters. Any bytes are symbols of something, so such tiles only lack the mark at their end, and each is cut
   off soon after its last block. Some seeds are there because a decoder with a certain mistake got only those wrong.
 - `still.obu` also checks the decoded samples after filtering.
-- `copies.obu` has seven still pictures encoded with libaom (screen content, intra block copy enabled, speed 2).
+- `copies.obu` has ten still pictures encoded with libaom (screen content, intra block copy enabled, speed 2).
   Each plane repeats a square of randomly colored rectangles, with some rows of squares shifted sideways. Copies
   move by odd numbers of samples in either or both directions, so color can come from halfway between samples.
   The clip includes both superblock sizes, two tiles, split transforms, gray and all three color layouts, and
-  samples of 8, 10 and 12 bits.
+  samples of 8, 10 and 12 bits. The last three pictures have copies corrected by nonzero coefficients with the
+  largest transforms, lossless 4x4 transforms and the reduced set of transform types, respectively.
 - `filtered.obu` uses random tiles like `made.obu`. Its 28 pictures cover the 16 self-guided settings, Wiener filtering,
   all upscaling denominators and restoration stripes ending at or near the bottom of a picture. The clip has 8-, 10-
   and 12-bit samples. Both clips of random tiles have a wrong end mark, but no blocks are missing, so all filters run.

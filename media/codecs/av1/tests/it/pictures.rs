@@ -65,7 +65,7 @@ fn pictures_of_an_encoder_are_exact() {
     for (stream, count, sum) in [
         (PLAIN, 46, 0xF5CC_5A4B),
         (STILL, 32, 0x36EF_DD94),
-        (COPIES, 7, 0xE033_D0DA),
+        (COPIES, 10, 0x5D0B_2090),
     ] {
         let (pictures, errors) = decode(stream, 1 << 24);
         assert_eq!(errors, []);
