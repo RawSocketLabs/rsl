@@ -89,26 +89,33 @@ fn check(format: Format, count: usize, bitrate: Option<u32>, expected: &[(usize,
     let decoded = written(&converted(&new));
     assert_eq!(decoded.data.len(), count * usize::from(format.channels) * 2);
     if count >= 960 {
-        // Only the first channel carries a full-scale square wave.
-        let average = |channel: usize| {
-            let values = decoded
-                .data
-                .as_chunks::<2>()
-                .0
-                .iter()
-                .skip(channel)
-                .step_by(usize::from(format.channels));
-            let sum: u64 = values
-                .map(|pair| u64::from(i16::from_le_bytes(*pair).unsigned_abs()))
-                .sum();
-            sum / count as u64
-        };
-        let left = average(0);
-        assert!(left > 16_000, "{format:?} left {left}");
-        if format.channels == 2 {
-            let right = average(1);
-            assert!(right < left / 10, "{format:?} left {left}, right {right}");
-        }
+        check_level(&decoded.data, format.channels, count);
+    }
+}
+
+#[track_caller]
+fn check_level(data: &[u8], channels: u16, count: usize) {
+    // Only the first channel carries a full-scale square wave.
+    let average = |channel: usize| {
+        let values = data
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .skip(channel)
+            .step_by(usize::from(channels));
+        let sum: u64 = values
+            .map(|pair| u64::from(i16::from_le_bytes(*pair).unsigned_abs()))
+            .sum();
+        sum / count as u64
+    };
+    let left = average(0);
+    assert!(left > 16_000, "{channels} channels, left {left}");
+    if channels == 2 {
+        let right = average(1);
+        assert!(
+            right < left / 10,
+            "{channels} channels, left {left}, right {right}"
+        );
     }
 }
 
@@ -410,7 +417,9 @@ fn an_audio_cut_is_chosen_on_the_input_clock() {
     let mut data = Vec::new();
     plan.write(&mut data).expect("written");
     let new = media::spool(&data[..]).expect("reopened");
-    assert_eq!(written(&converted(&new)).data.len(), 1_920 * 4);
+    let decoded = written(&converted(&new));
+    assert_eq!(decoded.data.len(), 1_920 * 4);
+    check_level(&decoded.data, 2, 1_920);
 }
 
 #[test]
