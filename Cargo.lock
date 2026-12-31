@@ -2307,6 +2307,7 @@ dependencies = [
  "media-av1",
  "media-flac",
  "media-h264",
+ "media-h265",
  "media-isobmff",
  "media-jpeg",
  "media-matroska",

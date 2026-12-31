@@ -146,19 +146,18 @@ impl CodecString<'_> {
     /// Profile, the profiles it is compatible with, tier and level, and the bytes of constraints up to the last
     /// that is not zero.
     fn h265(&self) -> Option<String> {
-        // Ten more bytes come before the parameter sets. No level has the number 0.
-        let (&[1, profile, a, b, c, d, ref rest @ ..], _) = self.setup.split_first_chunk::<23>()?
-        else {
+        let general = media_h265::Setup::profile(self.setup).ok()?;
+        let level = general.level;
+        if level == 0 {
             return None;
-        };
-        let (constraints, &[level @ 1..=u8::MAX, ..]) = rest.split_first_chunk::<6>()? else {
-            return None;
-        };
-        let space = ["", "A", "B", "C"][usize::from(profile.shr(6_u32))];
-        let tier = if profile.bitand(0x20) == 0 { 'L' } else { 'H' };
-        let profile = profile.bitand(0x1F);
+        }
+        let space = ["", "A", "B", "C"][usize::from(general.space)];
+        let tier = if general.high_tier { 'H' } else { 'L' };
+        let profile = general.profile;
+        let constraints = general.constraints;
+
         // The first profile is in the highest bit there, and in the lowest one here.
-        let compatible = u32::from_be_bytes([a, b, c, d]).reverse_bits();
+        let compatible = general.compatibility.reverse_bits();
         let name = self.name;
         let mut string = format!("{name}.{space}{profile}.{compatible:X}.{tier}{level}");
         let last = constraints.iter().rposition(|&byte| byte != 0);

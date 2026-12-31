@@ -115,6 +115,20 @@ fn h265_has_its_flags_turned_around() {
     assert_eq!(in_matroska(entry).as_deref(), Some("hvc1.1.6.L93.B0"));
 }
 
+/// The arrays are needed to decode, but a track can already be named
+/// from the fixed prefix, even if its parameter sets are damaged.
+#[test]
+fn h265_can_be_named_before_the_first_array_arrives() {
+    let mut prefix = [&HEVC[..], &[0; 10]].concat();
+    prefix[22] = 1;
+    for name in [*b"hvc1", *b"hev1"] {
+        let expected = format!("{}.1.6.L93.B0", name.escape_ascii());
+        assert_eq!(picture(name, *b"hvcC", &prefix), Some(expected));
+    }
+    let entry = to_mp4::video_as("V_MPEGH/ISO/HEVC", &prefix, &[], &[]);
+    assert_eq!(in_matroska(entry).as_deref(), Some("hvc1.1.6.L93.B0"));
+}
+
 /// Both of these are in the binding of AV1 to MP4.
 #[test]
 fn av1_has_colors_if_they_are_unusual() {
