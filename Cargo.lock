@@ -2316,6 +2316,7 @@ dependencies = [
  "media-isobmff",
  "media-jpeg",
  "media-matroska",
+ "media-mpegts",
  "media-ogg",
  "media-opus",
  "media-picture",

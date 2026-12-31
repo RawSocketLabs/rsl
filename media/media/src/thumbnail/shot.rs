@@ -263,6 +263,9 @@ impl Shot<'_> {
 
     /// Decodes the picture of the video that was asked for.
     fn of_video(&self) -> Result<Ready, ErrorKind> {
+        if matches!(self.source.stored(), Stored::MpegTs(_)) {
+            return Err(ErrorKind::OtherFormat(self.source.format()));
+        }
         let track = self.choose_track()?;
         let refused = |reason: Refusal| ErrorKind::no_picture(track, reason);
         let index = track as usize;
@@ -278,6 +281,7 @@ impl Shot<'_> {
             // They have no video that is not refused by now.
             Stored::Flac(_)
             | Stored::Wav(_)
+            | Stored::MpegTs(_)
             | Stored::Ogg(_)
             | Stored::Jpeg(_)
             | Stored::Png(_) => return Err(ErrorKind::NoTrackOf(Kind::Video)),

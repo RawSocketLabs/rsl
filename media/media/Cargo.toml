@@ -18,6 +18,7 @@ media-h265 = { workspace = true }
 media-isobmff = { workspace = true }
 media-jpeg = { workspace = true }
 media-matroska = { workspace = true }
+media-mpegts = { workspace = true }
 media-ogg = { workspace = true }
 media-opus = { workspace = true }
 media-picture = { workspace = true }

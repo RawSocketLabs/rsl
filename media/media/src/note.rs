@@ -5,7 +5,7 @@ use std::collections::BTreeMap;
 use media_isobmff::Atom;
 use media_matroska::{Element, Id};
 
-use crate::{Caveat, OggFault};
+use crate::{Caveat, MpegTsFault, OggFault};
 
 /// How much of a file was read.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -14,7 +14,7 @@ pub enum Coverage {
     /// All of it but the frames themselves.
     Whole,
 
-    /// Everything up to the first frame, which is enough to know the tracks.
+    /// A prefix of the file, for instance through the first set of transport stream maps.
     UpTo {
         /// Offset of the first byte that was not read.
         at: u64,
@@ -51,6 +51,16 @@ pub enum Note {
         at: u64,
 
         /// How many there are.
+        count: u64,
+    },
+
+    /// An MPEG transport stream was only inspected in part. Some programs in
+    /// the directory have no map in that prefix.
+    MissingProgramMaps {
+        /// Number of bytes inspected, through the last complete packet.
+        searched: u64,
+
+        /// Number of listed programs still without maps.
         count: u64,
     },
 
@@ -130,6 +140,16 @@ pub enum Fault {
     #[error(transparent)]
     Wav(#[from] media_wav::Error),
 
+    /// In an MPEG transport stream.
+    #[error("byte {at}: {kind}")]
+    MpegTs {
+        /// Packet offset or the end of the part that was read.
+        at: u64,
+
+        /// What went wrong.
+        kind: MpegTsFault,
+    },
+
     /// In an Ogg file.
     #[error("byte {at}: {kind}")]
     Ogg {
@@ -156,7 +176,7 @@ impl Fault {
             Self::Mp4(error) => Some(error.at),
             Self::Matroska(error) => Some(error.at),
             Self::Wav(error) => Some(error.at),
-            Self::Flac { at, .. } | Self::Ogg { at, .. } => Some(*at),
+            Self::Flac { at, .. } | Self::MpegTs { at, .. } | Self::Ogg { at, .. } => Some(*at),
             Self::Jpeg(_) | Self::Png(_) => None,
         }
     }

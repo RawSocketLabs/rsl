@@ -10,7 +10,8 @@ use crate::input::Input;
 use crate::note::Notes;
 use crate::origin::{Origin, Spool};
 use crate::{
-    Action, Coverage, Error, ErrorKind, Flac, Length, Matroska, Mp4, Note, Ogg, Still, Track, Wav,
+    Action, Coverage, Error, ErrorKind, Flac, Length, Matroska, Mp4, MpegTs, Note, Ogg, Still,
+    Track, Wav,
 };
 
 /// How every Matroska file starts: the ID of its EBML header.
@@ -19,7 +20,8 @@ const EBML: [u8; 4] = [0x1A, 0x45, 0xDF, 0xA3];
 /// Opens a file and finds out what is in it. The name plays no part in that.
 ///
 /// The frames are not read, so this is fast however large the file is. What it takes grows with the tables
-/// that say where frames are, not with what they claim. Only an image file is read as a whole, as it is small.
+/// that say where frames are, not with what they claim. Images are read as a whole. In a
+/// [transport stream](MpegTs), opening scans at most 16 MiB for the program directory.
 ///
 /// # Errors
 /// If it can't be read, is not media, or is too damaged for any track to be read. With less damage
@@ -57,7 +59,8 @@ pub fn open(path: impl AsRef<Path>) -> Result<Source, Error> {
 /// only a [thumbnail](Source::thumbnail) of it shows what is missing. In an Ogg file,
 /// [`OggStream::end`](crate::OggStream::end) says whether the last page there is meant to be the last. Of a FLAC file,
 /// only [`Source::convert`] finds out, as nothing else reads its frames. Even that can't if the file does not say how
-/// long it is and ends right after a frame.
+/// long it is and ends right after a frame. A transport stream can end anywhere after its program
+/// maps without the damage being noticed when it is opened.
 ///
 /// # Errors
 /// As for [`open`], or if it can't be stored, which is [`Action::Store`] with the folder as its path.
@@ -75,6 +78,15 @@ pub fn spool_in(mut reader: impl Read, folder: impl AsRef<Path>) -> Result<Sourc
     let mut start = Vec::new();
     let read = reader.by_ref().take(Source::START).read_to_end(&mut start);
     read.map_err(|error| refused(error.into()))?;
+
+    // A single sync byte can just as easily start something else, such as GIF.
+    if start.len() as u64 == Source::START && MpegTs::candidate(&start) {
+        let more = reader
+            .by_ref()
+            .take(MpegTs::PROBE - Source::START)
+            .read_to_end(&mut start);
+        more.map_err(|error| refused(error.into()))?;
+    }
     if !Source::may_start_with(&start) {
         return Err(refused(ErrorKind::UnknownFormat));
     }
@@ -116,6 +128,9 @@ pub enum Stored {
     /// A WAV file.
     Wav(Wav),
 
+    /// The programs and streams of an MPEG transport stream.
+    MpegTs(MpegTs),
+
     /// An Ogg file.
     Ogg(Ogg),
 
@@ -154,6 +169,9 @@ pub enum Format {
     /// WAV. That includes RF64 and BW64, for files of more than 4 GiB: [`Wav::signature`] tells them apart.
     Wav,
 
+    /// MPEG transport stream, usually named `.ts`.
+    MpegTs,
+
     /// Ogg, mostly named `.opus` or `.ogg`, by what is in it.
     Ogg,
 
@@ -173,6 +191,7 @@ impl fmt::Display for Format {
             Self::WebM => "WebM",
             Self::Flac => "FLAC",
             Self::Wav => "WAV",
+            Self::MpegTs => "MPEG-TS",
             Self::Ogg => "Ogg",
             Self::Jpeg => "JPEG",
             Self::Png => "PNG",
@@ -192,6 +211,7 @@ impl Source {
         start.starts_with(&EBML)
             || Flac::may_start_with(start)
             || Wav::may_start_with(start)
+            || MpegTs::may_start_with(start)
             || Ogg::may_start_with(start)
             || Still::is_jpeg(start)
             || Still::is_png(start)
@@ -209,6 +229,9 @@ impl Source {
         } else if Wav::may_start_with(&input.bytes) {
             let (stored, coverage) = Wav::read(&mut input, &mut notes)?;
             (Stored::Wav(stored), coverage)
+        } else if MpegTs::may_start_with(&input.bytes) {
+            let (stored, coverage) = MpegTs::read(&mut input, &mut notes)?;
+            (Stored::MpegTs(stored), coverage)
         } else if Ogg::may_start_with(&input.bytes) {
             let (stored, coverage) = Ogg::read(&mut input, &mut notes)?;
             (Stored::Ogg(stored), coverage)
@@ -234,6 +257,7 @@ impl Source {
             Stored::Matroska(stored) => stored.describe(),
             Stored::Flac(stored) => vec![stored.describe()],
             Stored::Wav(stored) => vec![stored.describe()],
+            Stored::MpegTs(stored) => stored.describe(),
             Stored::Ogg(stored) => stored.describe(),
             Stored::Jpeg(_) | Stored::Png(_) => Vec::new(),
         };
@@ -247,7 +271,7 @@ impl Source {
             Stored::Matroska(stored) => stored.length(),
             Stored::Ogg(_) => Ogg::length(&tracks),
             Stored::Flac(_) | Stored::Wav(_) => tracks.first().and_then(|track| track.length),
-            Stored::Jpeg(_) | Stored::Png(_) => None,
+            Stored::MpegTs(_) | Stored::Jpeg(_) | Stored::Png(_) => None,
         };
         Ok(Self {
             origin,
@@ -297,6 +321,7 @@ impl Source {
             Stored::Matroska(stored) => stored.format(),
             Stored::Flac(_) => Format::Flac,
             Stored::Wav(_) => Format::Wav,
+            Stored::MpegTs(_) => Format::MpegTs,
             Stored::Ogg(_) => Format::Ogg,
             Stored::Jpeg(_) => Format::Jpeg,
             Stored::Png(_) => Format::Png,

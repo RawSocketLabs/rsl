@@ -22,6 +22,9 @@ impl fmt::Display for Source {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         self.write_summary(f)?;
         self.write_tracks(f)?;
+        if let Stored::MpegTs(transport) = self.stored() {
+            transport.write_programs(f)?;
+        }
         for image in self.images() {
             writeln!(f, "  image  {image}")?;
         }
@@ -89,6 +92,9 @@ impl Source {
     fn write_notes(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self.coverage() {
             Coverage::Whole => {}
+            Coverage::UpTo { at } if self.format() == Format::MpegTs => {
+                writeln!(f, "read the first {at} bytes for program maps")?;
+            }
             Coverage::UpTo { .. } => {
                 writeln!(
                     f,
@@ -123,6 +129,13 @@ impl Source {
                         write!(not_read, " and {} more", count - 1)?;
                     }
                 }
+                Note::MissingProgramMaps { searched, count } => {
+                    let plural = if *count == 1 { "" } else { "s" };
+                    writeln!(
+                        f,
+                        "{count} program map{plural} missing in the first {searched} bytes"
+                    )?;
+                }
                 Note::Animation => writeln!(
                     f,
                     "not read: the animation, only the image that programs without animations show"
@@ -153,6 +166,45 @@ impl Source {
         }
         if let Some(count) = more {
             writeln!(f, "damaged or not read: {count} more")?;
+        }
+        Ok(())
+    }
+}
+
+impl crate::MpegTs {
+    /// Show which track to choose for a program, even if several share one.
+    fn write_programs(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let id = self.associations()[0].transport_stream_id();
+        write!(f, "transport stream {id}")?;
+        if let Some(pid) = self.network_pid() {
+            write!(f, ", network PID {pid}")?;
+        }
+        writeln!(f)?;
+        let mut programs = self.entries();
+        for program in programs.by_ref().take(LISTED) {
+            write!(f, "  program {}  map PID {}", program.number, program.pid)?;
+            let Some(map) = self.map(program.number) else {
+                writeln!(f, ", map missing")?;
+                continue;
+            };
+            if let Some(pid) = map.pcr_pid() {
+                write!(f, ", PCR PID {pid}")?;
+            }
+            let mut streams = map.streams();
+            for stream in streams.by_ref().take(LISTED) {
+                if let Some(index) = self.track_index(stream.pid) {
+                    write!(f, ", track {index} PID {}", stream.pid)?;
+                }
+            }
+            let more = streams.count();
+            if more > 0 {
+                write!(f, ", {more} more streams")?;
+            }
+            writeln!(f)?;
+        }
+        let more = programs.count();
+        if more > 0 {
+            writeln!(f, "  {more} more programs")?;
         }
         Ok(())
     }

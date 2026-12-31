@@ -94,7 +94,9 @@ pub enum ErrorKind {
     Empty,
 
     /// It does not start as any file does that this crate reads.
-    #[error("it is not an MP4, QuickTime, Matroska, WebM, Ogg, FLAC, WAV, JPEG or PNG file")]
+    #[error(
+        "it is not an MP4, QuickTime, Matroska, WebM, MPEG-TS, Ogg, FLAC, WAV, JPEG or PNG file"
+    )]
     UnknownFormat,
 
     /// It is an image as phones and some web pages have them, in the container that MP4 has too.
@@ -254,6 +256,7 @@ pub enum ErrorKind {
         Format::Matroska => "from Matroska, .mov and .webm can't be made yet",
         Format::WebM => "from WebM, .mov can't be made yet",
         Format::Flac => "from FLAC, only audio conversion is supported",
+        Format::MpegTs => "MPEG-TS supports inspection only",
         Format::Ogg => "from Ogg, only audio conversion is supported",
         Format::Wav => "from WAV, only audio conversion is supported",
         Format::Jpeg | Format::Png => "from an image, only .png and .jpg can be made, as a thumbnail",
@@ -591,6 +594,12 @@ impl From<Fault> for ErrorKind {
             Fault::Wav(error) => matches!(
                 error.kind,
                 WavFault::Truncated | WavFault::Missing(Chunk::FMT)
+            ),
+            Fault::MpegTs { kind, .. } => matches!(
+                kind,
+                crate::MpegTsFault::NoDirectory
+                    | crate::MpegTsFault::MissingMaps(_)
+                    | crate::MpegTsFault::Packet(media_mpegts::Error::Size(_))
             ),
             Fault::Ogg { kind, .. } => *kind == OggFault::Unreadable(PagesFault::NoStream),
             Fault::Jpeg(_) | Fault::Png(_) => false,

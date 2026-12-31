@@ -16,6 +16,7 @@ mod hls;
 mod images;
 mod in_fragments;
 mod movie;
+mod mpegts;
 mod ogg;
 mod ogg_to_wav;
 mod opus_to_wav;
