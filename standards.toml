@@ -17,6 +17,9 @@ ebu-tech3306 = "2009-07"
 etsi-ts-126-244 = "19.1.0"
 icc-1 = "2022"
 ietf-cellar-codec = "22"
+iso-iec-11172-3 = "1993"
+iso-iec-13818-3 = "1998"
+iso-iec-13818-7 = "2006"
 iso-iec-14496-12 = "2026"
 iso-iec-14496-14 = "2020"
 iso-iec-14496-15 = "2024"
@@ -217,6 +220,21 @@ title = "Smooth Streaming Protocol; describes the MP4 boxes tfhd and trun"
 access = "open"
 url = "https://winprotocoldocs-bhdugrdyduf5h2e4.b02.azurefd.net/MS-SSTR/%5bMS-SSTR%5d-180912.pdf"
 sha256 = "314d23d8adf5c3fb9d98b183ef3e3deaac8a3b126dbb01287d5aa01dac2180c7"
+
+[document.iso-iec-11172-3]
+title = "MPEG-1 Audio, including Layer III (MP3)"
+access = "paid"
+url = "https://www.iso.org/standard/22412.html"
+
+[document.iso-iec-13818-3]
+title = "MPEG-2 Audio, including the lower sampling rates of Layer III"
+access = "paid"
+url = "https://www.iso.org/standard/26797.html"
+
+[document.iso-iec-13818-7]
+title = "MPEG-2 Advanced Audio Coding (AAC), including ADTS"
+access = "paid"
+url = "https://www.iso.org/standard/43345.html"
 
 [document.iso-iec-14496-3]
 title = "MPEG-4 Audio (AAC)"
