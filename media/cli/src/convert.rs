@@ -58,7 +58,7 @@ pub(crate) struct Convert {
     key_interval: Option<u32>,
 
     /// With --video-only, start an MP4 fragment on the first keyframe after at least this much time
-    #[arg(long, requires = "encoder", conflicts_with = "video", value_name = "TIME", value_parser = parse_time)]
+    #[arg(long, requires = "video_only", conflicts_with_all = ["video", "audio", "audio_track"], value_name = "TIME", value_parser = parse_time)]
     fragments: Option<Duration>,
 
     /// Choose the video track, or the sound track for WAV or FLAC. `rmedia inspect` lists them
@@ -181,26 +181,37 @@ impl Convert {
             if let Some(interval) = self.key_interval {
                 job = job.key_interval(interval);
             }
-            let new = job.plan_as(container).map_err(|e| self.explain(e))?;
+            let new = job
+                .plan_as(container)
+                .map_err(|e| self.explain(e, &source))?;
             return self.files.finish(new, None, out);
         }
-        let new = part.convert_as(container).map_err(|e| self.explain(e))?;
+        let new = part
+            .convert_as(container)
+            .map_err(|e| self.explain(e, &source))?;
         let problem = Self::problem(new.caveats());
         self.files.finish(new, problem, out)
     }
 
     /// Says what to do about it, if that is an option of this command.
-    fn explain(&self, error: media::Error) -> Box<dyn Error> {
+    fn explain(&self, error: media::Error, source: &media::Source) -> Box<dyn Error> {
         match (&error.kind, self.track) {
             (ErrorKind::NoTrackOf(media::Kind::Video), Some(track)) => {
                 format!("{error}: track {track} is not video. rmedia inspect lists the tracks")
                     .into()
             }
-            (ErrorKind::NoSound, _) if self.audio.is_some() => format!(
-                "{error}: {}. To omit sound, use --video-only h264",
-                error.kind
-            )
-            .into(),
+            (ErrorKind::NoSound, _) if self.audio.is_some() => {
+                let reason = if source
+                    .tracks()
+                    .iter()
+                    .any(|track| track.kind == media::Kind::Audio)
+                {
+                    "a selected audio track has no sound in this range. Use --audio-track to choose a track that plays here"
+                } else {
+                    "the source has no audio track"
+                };
+                format!("{error}: {reason}. To omit sound, use --video-only h264").into()
+            }
             (ErrorKind::SeveralVideos(tracks), _) => {
                 let tracks = tracks
                     .iter()

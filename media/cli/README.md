@@ -70,7 +70,8 @@ about as long as copying that part of the file.
 
 Most pictures can only be decoded after others. So the file also holds everything from the keyframe before
 the cut, and tells players not to show it. That is what `hidden` counts. **It is still in the file**, for
-anyone who looks. Don't rely on a cut to remove something that others must not see.
+anyone who looks. A delayed audio track can also keep extra packets up to 250 ms beyond the end
+in MP4. Don't rely on a cut to remove something that others must not see or hear.
 
 A Matroska or WebM file can't tell players to hide something, and browsers drop what an MP4 file with fragments
 hides. There the new file starts with that keyframe, and may end a little later too. `wider` says how much more you get:
@@ -244,7 +245,8 @@ more than about two milliseconds.
 - Remux another container into QuickTime, QuickTime into MP4 or Matroska into WebM.
 - Copy tags, chapters or subtitles into another kind of file.
 - Convert sound other than FLAC, Opus and PCM with whole numbers, or into anything but WAV and FLAC.
-- Encode a video with sound or subtitles. Use `remux` or `cut` to keep those tracks and the original video.
+- Encode a video with subtitles, or with sound outside an unfragmented MP4. Use `remux` or `cut` to
+  keep those tracks with the original video.
 - Convert Ogg files with anything but Opus, such as Vorbis, or copy what is in one into another file.
 - Copy a FLAC or WAV file into one of another kind.
 - Keep tags and cover pictures in what `convert` makes.
@@ -392,6 +394,9 @@ The new MP4 contains the video first and all audio tracks in source order. The p
 the original audio codec. This example still needs Opus. The command preserves the audio packets
 without decoding them and applies the same cut to picture and sound. As with `cut`, some audio
 packets may contain samples outside the selection. The plan says how much is hidden.
+If a track starts late, a cut may keep extra packets up to 250 ms after the end so players can
+trim the last one correctly. **That sound is still in the file.** If there are too few packets
+or the delay is too long, `delayed sound` warns that some players may trim the end differently.
 
 Select the video with `--track` and repeat `--audio-track` for each audio track you want. For example,
 keep just the second voice and begin where it first comes in.
@@ -408,7 +413,8 @@ not copied: Tags
 
 Copying audio requires an MP4 without fragments. For a pipe, add `--as mp4`. Planning stores the
 sound with the encoded pictures in a temporary file. If a selected audio track is absent from the
-cut or its timing cannot be preserved, the command stops before writing.
+cut or its timing cannot be preserved, the command stops before writing. Each audio track must
+be continuous and play once at normal speed in the selection. It may start late.
 
 For a silent video that plays on devices without VP9 or AV1, use `--video-only h264`.
 

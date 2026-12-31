@@ -463,7 +463,7 @@ fn video_with_copied_audio_can_be_planned_selected_and_piped() {
 
 #[test]
 fn video_and_audio_options_cannot_be_ignored() {
-    let folder = folder(&["turn.mp4", "talk.mp4"]);
+    let folder = folder(&["turn.mp4", "talk.mp4", "voices.mkv"]);
     for args in [
         &["--video", "h264"][..],
         &["--audio", "copy"],
@@ -471,6 +471,8 @@ fn video_and_audio_options_cannot_be_ignored() {
         &["--video-only", "h264", "--audio-track", "1"],
         &["--video", "h264", "--audio", "copy", "--fragments", "0"],
         &["--video", "h264", "--audio", "aac"],
+        &["--fragments", "0", "--audio", "copy"],
+        &["--fragments", "0", "--audio-track", "1"],
     ] {
         let command = [&["convert", "-", "out.mp4"], args].concat();
         let (_, error, code) = run_in(&folder, &command);
@@ -478,6 +480,11 @@ fn video_and_audio_options_cannot_be_ignored() {
     }
     for (file, more, message) in [
         ("turn.mp4", &[][..], "--video-only h264"),
+        (
+            "voices.mkv",
+            &["--to", "0.2"],
+            "no sound in this range. Use --audio-track",
+        ),
         ("talk.mp4", &["--audio-track", "0"], "track 0 is not audio"),
         ("talk.mp4", &["--track", "1"], "track 1 is not video"),
         ("talk.mp4", &["--audio-track", "9"], "no track 9"),
