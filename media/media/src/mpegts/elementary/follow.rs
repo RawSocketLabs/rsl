@@ -18,17 +18,11 @@ pub(super) struct Follow<'a> {
     /// Active program tables and incomplete sections.
     programs: Programs,
 
-    /// PIDs on which errors could hide a change of assignment.
-    map_pids: BTreeSet<u16>,
-
-    /// Programs still carrying the selected stream from the opening directory.
-    owners: BTreeSet<u16>,
+    /// Program membership of the selected PID across successive tables.
+    assignment: Assignment,
 
     /// The selected PID's header and length state.
     pes: Pes,
-
-    /// A PES start has been received, possibly with an incomplete header.
-    started: bool,
 
     /// First PES stream ID, checked on subsequent packets.
     stream_id: Option<u8>,
@@ -45,17 +39,15 @@ impl<'a> Follow<'a> {
             reader: Reader::new(selected.len),
             selected,
             programs: Programs::default(),
-            map_pids: BTreeSet::new(),
-            owners: BTreeSet::new(),
+            assignment: Assignment::default(),
             pes,
-            started: false,
             stream_id: None,
             totals: Totals::default(),
         })
     }
 
     pub(super) fn needs(&self, pid: u16) -> bool {
-        pid == self.selected.pid || pid == Packet::PAT || self.map_pids.contains(&pid)
+        pid == self.selected.pid || pid == Packet::PAT || self.assignment.map_pids.contains(&pid)
     }
 
     /// One payload slice in transport order. The caller may discard it
@@ -80,16 +72,16 @@ impl<'a> Follow<'a> {
             return Ok(&[]);
         }
         if !packet.payload().is_empty() {
-            if self.owners.is_empty() {
+            if self.assignment.owners.is_empty() {
                 return Err(Fault::Assignment(pid));
             }
-            if !self.started && !packet.starts_unit() {
+            if !self.assignment.started && !packet.starts_unit() {
                 return Err(Fault::Pes {
                     pid,
                     reason: PesError::Incomplete,
                 });
             }
-            self.started = true;
+            self.assignment.started = true;
         }
         let mut data: &[u8] = &[];
         for event in self.pes.push(packet, sequence) {
@@ -114,61 +106,34 @@ impl<'a> Follow<'a> {
         Ok(data)
     }
 
-    /// A changed version alone is harmless. Only re-evaluate the affected
-    /// map, except when a complete PAT replaces the directory.
     fn update(&mut self, packet: &Packet<'_>, sequence: Sequence) -> Result<(), Fault> {
-        let pid = self.selected.pid;
-        let first = self.programs.associations().is_empty();
-        for change in self.programs.push(packet, sequence) {
-            match change.map_err(|reason| Fault::Section {
-                pid: packet.pid(),
-                reason,
-            })? {
-                Change::Association => {
-                    if first {
-                        self.reader.start_transport();
-                    }
-                    let directory = &self.programs.associations()[0];
-                    if directory.transport_stream_id() != self.selected.transport {
-                        return Err(Fault::Assignment(pid));
-                    }
-                    self.map_pids = self.programs.entries().map(|entry| entry.pid).collect();
-                    if self.map_pids.contains(&pid) {
-                        return Err(Fault::Assignment(pid));
-                    }
-                    self.owners.retain(|&n| self.programs.map(n).is_some());
+        let mut result = Ok(());
+        self.reader
+            .update_programs(&mut self.programs, packet, sequence, |current, change| {
+                if result.is_ok() {
+                    result = match change {
+                        Ok(change) => self.assignment.observe(self.selected, current, change),
+                        Err(reason) => Err(Fault::Section {
+                            pid: packet.pid(),
+                            reason,
+                        }),
+                    };
                 }
-                Change::Map(entry) => self.check_map(entry.number)?,
-                _ => return Err(Fault::Assignment(pid)),
-            }
-            if self.started && self.owners.is_empty() {
-                return Err(Fault::Assignment(pid));
-            }
-        }
-        Ok(())
-    }
-
-    fn check_map(&mut self, number: u16) -> Result<(), Fault> {
-        let pid = self.selected.pid;
-        let map = self.programs.map(number).ok_or(Fault::Assignment(pid))?;
-        self.owners.remove(&number);
-        for mut stream in map.streams().filter(|stream| stream.pid == pid) {
-            if stream.stream_type != self.selected.stream_type {
-                return Err(Fault::Conflict(pid));
-            }
-            if map.descriptors().any(|d| d.tag == 9) || stream.descriptors.any(|d| d.tag == 9) {
-                return Err(Fault::ConditionalAccess(pid));
-            }
-            if self.selected.programs.contains(&number) {
-                self.owners.insert(number);
-            }
-        }
-        Ok(())
+            });
+        result
     }
 
     pub(super) fn finish(mut self) -> Result<Totals, Fault> {
         if let Some((pid, reason)) = self.programs.finish().into_iter().next() {
             return Err(Fault::Section { pid, reason });
+        }
+        let missing = self
+            .programs
+            .entries()
+            .filter(|p| self.programs.map(p.number).is_none())
+            .count();
+        if missing != 0 {
+            return Err(Fault::MissingMaps(missing));
         }
         let pid = self.selected.pid;
         let end = self
@@ -177,5 +142,73 @@ impl<'a> Follow<'a> {
             .map_err(|reason| Fault::Pes { pid, reason })?;
         self.totals.at_eof = end == Some(PesEnd::Input);
         Ok(self.totals)
+    }
+}
+
+/// A shared PID can lose one of several assignments. After extraction begins,
+/// at least one original program must carry it continuously to the end.
+#[derive(Default)]
+struct Assignment {
+    /// PIDs on which errors could hide a change of assignment.
+    map_pids: BTreeSet<u16>,
+
+    /// Programs still carrying the selected stream from the opening directory.
+    owners: BTreeSet<u16>,
+
+    /// The first payload freezes the set of possible owners.
+    started: bool,
+}
+
+impl Assignment {
+    /// Inspect each version immediately. An empty version followed by a
+    /// replacement in the same packet can still end an assignment.
+    fn observe(
+        &mut self,
+        selected: &Selected,
+        programs: &Programs,
+        change: Change,
+    ) -> Result<(), Fault> {
+        let pid = selected.pid;
+        match change {
+            Change::Association => {
+                let directory = &programs.associations()[0];
+                if directory.transport_stream_id() != selected.transport
+                    || programs.network_pid() == Some(pid)
+                {
+                    return Err(Fault::Assignment(pid));
+                }
+                self.map_pids = programs.entries().map(|entry| entry.pid).collect();
+                if self.map_pids.contains(&pid) {
+                    return Err(Fault::Assignment(pid));
+                }
+                self.owners.retain(|&n| programs.map(n).is_some());
+            }
+            Change::Map(entry) => {
+                let number = entry.number;
+                let map = programs.map(number).ok_or(Fault::Assignment(pid))?;
+                let mut present = false;
+                for mut stream in map.streams().filter(|stream| stream.pid == pid) {
+                    if stream.stream_type != selected.stream_type {
+                        return Err(Fault::Conflict(pid));
+                    }
+                    if map.descriptors().any(|d| d.tag == 9)
+                        || stream.descriptors.any(|d| d.tag == 9)
+                    {
+                        return Err(Fault::ConditionalAccess(pid));
+                    }
+                    present = true;
+                }
+                if !present {
+                    self.owners.remove(&number);
+                } else if !self.started && selected.programs.contains(&number) {
+                    self.owners.insert(number);
+                }
+            }
+            _ => return Err(Fault::Assignment(pid)),
+        }
+        if self.started && self.owners.is_empty() {
+            return Err(Fault::Assignment(pid));
+        }
+        Ok(())
     }
 }

@@ -293,3 +293,75 @@ fn a_repeated_map_is_new_after_the_initial_directory() {
     let plan = source.elementary(0).unwrap();
     assert_eq!((plan.packets(), plan.size()), (1, 5));
 }
+
+fn version(number: u8, revision: u8, present: bool) -> Bytes {
+    let mut body = vec![
+        2,
+        0,
+        0,
+        0,
+        number,
+        0xc1 | (revision << 1),
+        0,
+        0,
+        0xff,
+        0xff,
+        0xf0,
+        0,
+    ];
+    if present {
+        body[8..10].copy_from_slice(&[0xe1, 0]);
+        body.extend_from_slice(&[0x1b, 0xe1, 0, 0xf0, 0]);
+    }
+    let mut packet = table(4096 + u16::from(number), body);
+    packet[3] |= revision;
+    packet
+}
+
+#[test]
+fn retired_owners_cannot_rejoin_to_hide_a_break_in_assignments() {
+    let packets = [
+        directory(&[1, 2]),
+        video(),
+        version(2, 0, true),
+        picture(0),
+        version(1, 1, false),
+        version(1, 2, true),
+        version(2, 1, false),
+        picture(1),
+    ];
+    assert_eq!(refused(&packets), (6 * 188, MpegTsFault::Assignment(256)));
+}
+
+#[test]
+fn see_a_map_withdrawal_and_restoration_within_one_packet() {
+    let mut change = version(1, 1, false);
+    change[21..42].copy_from_slice(&version(1, 2, true)[5..26]);
+    let alone = [directory(&[1]), video(), picture(0), change, picture(1)];
+    assert_eq!(refused(&alone), (3 * 188, MpegTsFault::Assignment(256)));
+
+    // With another uninterrupted assignment to the same PID extraction is safe.
+    let shared = [
+        directory(&[1, 2]),
+        video(),
+        version(2, 0, true),
+        picture(0),
+        change,
+        picture(1),
+    ];
+    assert_eq!(piped(&shared).elementary(0).unwrap().size(), 10);
+}
+
+#[test]
+fn all_assignments_must_be_known_and_the_network_is_not_a_track() {
+    let incomplete = [directory(&[1, 2]), video(), picture(0)];
+    assert_eq!(refused(&incomplete), (564, MpegTsFault::MissingMaps(1)));
+    let network = table(
+        0,
+        vec![0, 0, 0, 0, 42, 0xc7, 0, 0, 0, 0, 0xe1, 0, 0, 1, 0xf0, 1],
+    );
+    assert_eq!(
+        refused(&[network, video(), picture(0)]),
+        (0, MpegTsFault::Assignment(256))
+    );
+}
