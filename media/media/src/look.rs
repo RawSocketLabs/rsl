@@ -7,7 +7,7 @@ use media_matroska::{
     Color, ColorRange, Crop, Display, Gamut, Luminance, Projection, Siting, Unit, Video,
 };
 
-use crate::Refusal;
+use crate::{Codec, Refusal};
 
 /// How the pictures of a track are stored and shown.
 #[derive(Debug, PartialEq)]
@@ -65,7 +65,9 @@ impl Look {
                 look.used.push(atom.at);
             }
         }
-        look.color_of_vp9(entry);
+        if matches!(Codec::of_entry(entry), Codec::Vp8 | Codec::Vp9) {
+            look.color_of_vp9(entry);
+        }
         look.display(track);
         look.turn(track, movie)?;
         Ok(look)

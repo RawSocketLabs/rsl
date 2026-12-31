@@ -395,7 +395,7 @@ impl Shot<'_> {
             let packet = wanted.lane.packets().nth(first);
             let packet = packet.ok_or(ErrorKind::NoFrames)?;
             match self.prepare(wanted, &packet, &mut input, &mut decoding) {
-                Ok(frame) if !decoding.is_dependent(&frame) => {}
+                Ok(frame) if !decoding.is_dependent(&frame, first == wanted.number) => {}
                 Ok(_) => first = earliest,
 
                 // An unreadable setup may precede a restart that was not marked in the container.

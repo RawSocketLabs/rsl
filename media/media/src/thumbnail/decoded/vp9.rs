@@ -42,8 +42,8 @@ impl Decoding {
         start
     }
 
-    pub(super) fn is_dependent(packet: &[u8]) -> bool {
-        Self::start(packet, true).is_none()
+    pub(super) fn is_dependent(packet: &[u8], wanted: bool) -> bool {
+        Self::start(packet, wanted).is_none()
     }
 
     /// Start at the last keyframe that can supply the requested picture.

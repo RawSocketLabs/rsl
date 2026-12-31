@@ -752,7 +752,12 @@ fn colors_are_read_as_they_are_stored() {
         is_full: true,
         ..Stills::GRAY
     };
-    for (atoms, white) in [(Vec::new(), 255.0), (colr([1, 1, 1]), 219.0)] {
+    let stray = atom(*b"vpcC", &[1, 0, 0, 0, 0, 10, 0x82, 2, 2, 2, 0, 0]);
+    for (atoms, white) in [
+        (Vec::new(), 255.0),
+        (stray, 255.0),
+        (colr([1, 1, 1]), 219.0),
+    ] {
         let source = open(full.of(Strip::video(1000, [100]), &atoms));
         let taken = take(source.thumbnail()).expect("a picture");
         let black = if white < 255.0 { 16.0 } else { 0.0 };
