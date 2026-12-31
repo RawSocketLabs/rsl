@@ -38,8 +38,9 @@ independent versions and compatibility histories.
 **Direction.** Explore first-party codecs with explicit format selection and no Serde
 requirement. Keep `bnb` and XML independently usable. Share compile-time analysis where
 it saves repeated work. Conversion and validation belong in the design, with domain
-constructors retaining their invariants. No decision yet on crate count, names, a common
-runtime trait, or removing existing Serde integrations.
+constructors retaining their invariants. Start with separate public crates for codecs,
+schemas and contracts. Names, internal crate boundaries, a common runtime trait and
+the future of existing Serde integrations remain open.
 
 ## Repository evidence
 
@@ -451,10 +452,11 @@ scope alone. No build speed, throughput, allocation or size ranking follows.
 
 ## Crate boundaries
 
-**Exploration.** Take a JSON-only app, a domain crate inspecting `Event<T>`
-without a codec, and a publisher of `BatchEvent = Event<Batch>`. These are
-three useful dependency boundaries even if authors install one package.
-Names below are illustrative.
+**Decision.** Start with three directly usable public crates. A JSON-only
+app adds `codec` with the `json` feature. A domain crate can use `schema`
+alone. A JSON publisher adds `codec` and `contract`. The latter brings in
+`schema` transitively. Defer a facade until consumers need one. Package names
+remain illustrative.
 
 | Consumer | Needs | Should be able to omit |
 | --- | --- | --- |
@@ -463,13 +465,17 @@ Names below are illustrative.
 | `BatchEventContract` | Schema for the concrete type and publication metadata | Undeclared codecs, filesystem access and CI tooling |
 | `contract check` | Exported descriptors, supported snapshots and compatibility rules | Linking the checker into application binaries |
 
-**Working recommendation.** Explore directly usable `codec`, `schema` and
-`contract` packages first. Contract depends on schema. Neither codec nor
-schema needs to depend unconditionally on the other. When both are requested,
+**Implementation implication.** Contract-generated code must work when
+`schema` is absent from the publisher's direct dependencies. One option is
+to resolve schema helpers through a re-export in `contract`. Test that case
+with a renamed `contract` dependency too.
+
+**Working recommendation.** Neither codec nor schema needs to depend
+unconditionally on the other. When both are requested,
 generate the mapping at the type definition. Keep history and comparison on
 the host. Start with shared macro analysis for new declarations, re-export
 macros through their owning packages and measure host build costs separately.
-Leave bnb and XML independent. No package names or crate count are settled.
+Leave bnb and XML independent. The number of internal crates remains open.
 
 **Alternatives.** A single feature-gated package simplifies imports and
 generated paths but shares release cadence and enabled features across users
