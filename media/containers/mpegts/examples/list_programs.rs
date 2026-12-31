@@ -37,15 +37,19 @@ fn main() -> Result<(), Box<dyn Error>> {
                 packet.pid()
             )?;
         }
-        for result in programs.push(&packet, sequence) {
-            if let Err(error) = result {
-                writeln!(
+        let mut report = Ok(());
+        history.update_programs(&mut programs, &packet, sequence, |_, event| {
+            if let Err(error) = event
+                && report.is_ok()
+            {
+                report = writeln!(
                     diagnostics,
                     "at byte {offset} on PID {}: {error}",
                     packet.pid()
-                )?;
+                );
             }
-        }
+        });
+        report?;
         offset += Packet::SIZE as u64;
     }
     for (pid, error) in programs.finish() {

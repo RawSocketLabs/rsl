@@ -4,7 +4,7 @@
 use alloc::collections::BTreeMap;
 use alloc::collections::btree_map::Entry;
 
-use crate::Packet;
+use crate::{Change, Packet, Programs, SectionError};
 
 /// The relation to the preceding packet on the same PID.
 //~ models itu-t-h222-0#2.4.3.3
@@ -138,9 +138,31 @@ impl Continuity {
         }
     }
 
+    /// Feed a packet and the result of [`Self::check`] into a program directory.
+    /// The observer sees each change or error in order, before the next section
+    /// can replace a map. Use one directory with this history.
+    ///
+    /// A complete PAT forgets counters only for newly assigned map PIDs. A
+    /// transport ID change forgets all PIDs except the PAT itself. Unchanged
+    /// assignments retain their counters and partial sections.
+    pub fn update_programs(
+        &mut self,
+        programs: &mut Programs,
+        packet: &Packet<'_>,
+        sequence: Sequence,
+        observe: impl FnMut(&Programs, Result<Change, SectionError>),
+    ) {
+        programs.apply(packet, sequence, Some(self), observe);
+    }
+
     /// Forget the packet on a PID that could not be parsed.
     pub(crate) fn forget(&mut self, pid: u16) {
         self.previous.remove(&pid);
+    }
+
+    /// Keep the directory packet that established the new transport.
+    pub(crate) fn start_transport(&mut self) {
+        self.previous.retain(|&pid, _| pid == Packet::PAT);
     }
 
     /// Forget the counters and duplicate history of all PIDs.

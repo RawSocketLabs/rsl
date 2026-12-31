@@ -3,7 +3,7 @@
 use core::fmt;
 use core::ops::Range;
 
-use crate::{Continuity, Error, Packet, Sequence};
+use crate::{Change, Continuity, Error, Packet, Programs, SectionError, Sequence};
 
 /// A request for input or the result of reading one transport packet.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -93,6 +93,20 @@ impl Reader {
             continuity: Continuity::default(),
             failed: None,
         }
+    }
+
+    /// Feed the most recent [`Step::Packet`] into the directory before
+    /// reading the next packet. The observer sees each change in order and
+    /// packet history follows the assignments as in [`Continuity::update_programs`].
+    pub fn update_programs(
+        &mut self,
+        programs: &mut Programs,
+        packet: &Packet<'_>,
+        sequence: Sequence,
+        observe: impl FnMut(&Programs, Result<Change, SectionError>),
+    ) {
+        self.continuity
+            .update_programs(programs, packet, sequence, observe);
     }
 
     /// Check up to three sync positions in a prefix. A short prefix can

@@ -17,8 +17,10 @@ and makes thumbnails of video and images.
   checks packet counters per PID and separates retransmissions from gaps. Neither one infers frame boundaries.
   `Sections` reassembles PAT and PMT sections for one PID. `Section::read` checks the CRC and preserves the
   original bytes of each section, including unrecognized descriptors. `Programs` tracks the active directory
-  and maps. An incomplete replacement leaves the last complete table available. `Pes` streams borrowed
-  payload fragments from a chosen audio or video PID. It stores at most a split header and keeps the
+  and maps. An incomplete replacement leaves the last complete table available. Use
+  `Reader::update_programs` or `Continuity::update_programs` for broadcasts that can change. These retain
+  counters across continuing assignments and report each update before the next section takes effect.
+  `Pes` streams borrowed payload fragments from a chosen audio or video PID. It stores at most a split header and keeps the
   original PTS and DTS separate. These are PES boundaries, which need not coincide with frame boundaries.
   `Reader` requests aligned packets in order. After one bad sync byte it checks the next position before
   resuming, and reports that all partial data may have been lost.

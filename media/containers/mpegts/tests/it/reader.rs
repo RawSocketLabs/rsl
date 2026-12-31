@@ -272,3 +272,36 @@ fn a_partial_last_packet_cannot_confirm_alignment() {
         ));
     }
 }
+
+#[test]
+fn updating_the_directory_keeps_its_own_counter_and_unrelated_pids() {
+    let pat = packet(0, 7, true, &[&[0][..], PAT].concat());
+    let map = packet(0x1000, 12, true, &[&[0][..], PMT].concat());
+    let bytes = [data(256, 0), map, pat, pat, map, data(256, 2)].concat();
+    let mut reader = Reader::new(bytes.len() as u64);
+    let mut programs = Programs::default();
+    for expected in [
+        Sequence::First,
+        Sequence::First,
+        Sequence::First,
+        Sequence::Duplicate,
+        Sequence::First,
+        Sequence::Gap {
+            expected: 1,
+            found: 2,
+        },
+    ] {
+        let Ok(Step::Packet {
+            packet, sequence, ..
+        }) = reader.read(0, &bytes)
+        else {
+            panic!()
+        };
+        assert_eq!(sequence, expected);
+        reader.update_programs(&mut programs, &packet, sequence, |_, event| {
+            event.unwrap();
+        });
+    }
+    assert!(programs.all_mapped());
+    assert_eq!(reader.read(0, &bytes), Ok(Step::Done));
+}

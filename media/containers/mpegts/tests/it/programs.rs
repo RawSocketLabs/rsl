@@ -352,3 +352,95 @@ fn a_reassigned_program_cannot_inherit_partial_bytes_even_before_the_number_is_k
     assert!(programs.map(2).is_some());
     assert_eq!(feed(&mut programs, PID, PMT).len(), 1);
 }
+
+#[test]
+fn observers_see_every_version_even_in_a_single_packet() {
+    let mut history = media_mpegts::Continuity::default();
+    let mut programs = Programs::default();
+    let new = directory(2, 1, 0, 0, &[(1, PID)]);
+    let mut seen = Vec::new();
+    let mut sizes = Vec::new();
+    let first = map(1, 1, true);
+    let last = map(1, 2, false);
+    for bytes in [
+        packet(0, 0, true, &[&[0][..], PAT, &new, PAT].concat()),
+        packet(PID, 0, true, &[&[0][..], PMT, &first, &last].concat()),
+    ] {
+        let packet = Packet::read(&bytes).unwrap();
+        let sequence = history.check(&packet);
+        history.update_programs(
+            &mut programs,
+            &packet,
+            sequence,
+            |current, event| match event.unwrap() {
+                Change::Association => seen.push(current.associations()[0].transport_stream_id()),
+                Change::Map(entry) => {
+                    sizes.push(current.map(entry.number).unwrap().streams().count());
+                }
+                _ => panic!(),
+            },
+        );
+    }
+    assert_eq!(seen, [1, 2, 1]);
+    assert_eq!(sizes, [2, 0, 2]);
+}
+
+#[test]
+fn a_shared_map_pid_keeps_history_only_while_an_assignment_continues() {
+    let mut history = media_mpegts::Continuity::default();
+    let mut programs = Programs::default();
+    let a = directory(1, 1, 0, 0, &[(1, PID), (2, PID)]);
+    let b = directory(1, 2, 0, 0, &[(3, PID)]);
+    let mut seen = Vec::new();
+    for (bytes, expected) in [
+        (
+            packet(0, 0, true, &[&[0][..], PAT].concat()),
+            Sequence::First,
+        ),
+        (
+            packet(PID, 2, true, &[&[0][..], &PMT[..9]].concat()),
+            Sequence::First,
+        ),
+        (packet(0, 1, true, &[&[0][..], &a].concat()), Sequence::Next),
+        (packet(PID, 3, false, &PMT[9..]), Sequence::Next),
+        (packet(0, 2, true, &[&[0][..], &b].concat()), Sequence::Next),
+        (
+            packet(PID, 3, true, &[&[0][..], &map(3, 0, false)].concat()),
+            Sequence::First,
+        ),
+    ] {
+        let packet = Packet::read(&bytes).unwrap();
+        let sequence = history.check(&packet);
+        assert_eq!(sequence, expected);
+        history.update_programs(&mut programs, &packet, sequence, |_, event| {
+            if let Change::Map(entry) = event.unwrap() {
+                seen.push(entry.number);
+            }
+        });
+    }
+    assert_eq!(seen, [1, 3]);
+}
+
+#[test]
+fn switching_away_and_back_in_one_packet_still_starts_new_map_history() {
+    let mut history = media_mpegts::Continuity::default();
+    let mut programs = Programs::default();
+    let other = directory(2, 0, 0, 0, &[(1, PID)]);
+    let same = packet(PID, 0, true, &[&[0][..], PMT].concat());
+    for bytes in [
+        packet(0, 0, true, &[&[0][..], PAT].concat()),
+        same,
+        packet(0, 1, true, &[&[0][..], &other, PAT].concat()),
+        same,
+    ] {
+        let packet = Packet::read(&bytes).unwrap();
+        let sequence = history.check(&packet);
+        if packet.pid() == PID {
+            assert_eq!(sequence, Sequence::First);
+        }
+        history.update_programs(&mut programs, &packet, sequence, |_, event| {
+            event.unwrap();
+        });
+    }
+    assert!(programs.all_mapped());
+}

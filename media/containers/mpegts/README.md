@@ -72,9 +72,15 @@ PID 256. Follow the [example](examples/list_programs.rs) to report damage
 while keeping the last complete directory. A missing map means the program
 was listed but its current definition never arrived on the expected PID.
 
-Feed `Programs::push` each packet and its continuity result. Read `entries()`
-again on `Change::Association`, and `map(number)` on `Change::Map`. Several
-changes can arrive together. Lookups see the state after the entire packet.
+Feed each packet and its continuity result to `Reader::update_programs` or
+`Continuity::update_programs`. Read `entries()` on `Change::Association` and
+`map(number)` on `Change::Map`. The observer sees every replacement, even
+when two versions arrive in a single packet. Newly assigned map PIDs get
+fresh counters. Continuing assignments keep their partial sections. A change
+of transport ID leaves only the directory's packet history intact.
+
+`Programs::push` collects the events for callers that manage continuity
+themselves. Lookups after it returns see the final state of the packet.
 `finish()` reports incomplete data and leaves the current maps available.
 Use a fresh `Programs` when switching files. `all_mapped()` tells you when
 a nonempty directory has current maps for every program.

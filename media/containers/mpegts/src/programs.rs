@@ -5,7 +5,9 @@ use alloc::collections::BTreeMap;
 use alloc::collections::btree_map::Entry;
 use alloc::vec::Vec;
 
-use crate::{Association, Packet, Program, ProgramMap, Section, SectionError, Sections, Sequence};
+use crate::{
+    Association, Continuity, Packet, Program, ProgramMap, Section, SectionError, Sections, Sequence,
+};
 
 /// Which part of [`Programs`] to read again after a packet.
 /// Multiple changes in one packet refer to the final state after that packet.
@@ -126,13 +128,28 @@ impl Programs {
     /// Reports table changes and errors in order. Check the sequence itself
     /// for gaps. A private section or a packet outside the current directory
     /// produces no change. The incoming PAT and current maps remain available
-    /// via [`Self::associations`] and [`Self::map`].
+    /// via [`Self::associations`] and [`Self::map`]. To see each intermediate
+    /// state and manage counters for reassigned PIDs, use
+    /// [`Continuity::update_programs`] or [`crate::Reader::update_programs`].
     #[must_use]
     pub fn push(
         &mut self,
         packet: &Packet<'_>,
         sequence: Sequence,
     ) -> Vec<Result<Change, SectionError>> {
+        let mut changes = Vec::new();
+        self.apply(packet, sequence, None, |_, change| changes.push(change));
+        changes
+    }
+
+    /// Invoke the observer between sections, including replacements in one packet.
+    pub(crate) fn apply(
+        &mut self,
+        packet: &Packet<'_>,
+        sequence: Sequence,
+        mut history: Option<&mut Continuity>,
+        mut observe: impl FnMut(&Self, Result<Change, SectionError>),
+    ) {
         let pid = packet.pid();
         let input = if pid == Packet::PAT {
             // A jump can interrupt partial bytes, but complete CRC-checked
@@ -141,19 +158,21 @@ impl Programs {
         } else if let Some(receiver) = self.receivers.get_mut(&pid) {
             receiver.push(packet, sequence)
         } else {
-            return Vec::new();
+            return;
         };
-        let mut changes = Vec::new();
         for result in input {
             let update = match result {
-                Ok(Section::Association(section)) if section.current() => self.associate(section),
+                Ok(Section::Association(section)) if section.current() => {
+                    self.associate(section, history.as_deref_mut())
+                }
                 Ok(Section::Map(map)) if map.current() => self.install(pid, map),
                 Ok(_) => continue,
                 Err(error) => Err(error),
             };
-            changes.extend(update.transpose());
+            if let Some(change) = update.transpose() {
+                observe(self, change);
+            }
         }
-        changes
     }
 
     /// Sections of the last complete current PAT, ordered by section number.
@@ -223,7 +242,11 @@ impl Programs {
 
     /// Conflicting sections cannot form a new version. Keep the active
     /// table unchanged and discard a candidate that disagrees with itself.
-    fn associate(&mut self, section: Association) -> Result<Option<Change>, SectionError> {
+    fn associate(
+        &mut self,
+        section: Association,
+        history: Option<&mut Continuity>,
+    ) -> Result<Option<Change>, SectionError> {
         let transport = section.transport_stream_id();
         let version = section.version();
         if self.active.first().is_some_and(|active| {
@@ -260,13 +283,17 @@ impl Programs {
             self.pending = Some(candidate);
             return Ok(None);
         }
-        self.activate(candidate)?;
+        self.activate(candidate, history)?;
         Ok(Some(Change::Association))
     }
 
     /// Build indexes only once the last missing section arrives. Check all
     /// assignments before moving any old maps or partially received sections.
-    fn activate(&mut self, candidate: Candidate) -> Result<(), SectionError> {
+    fn activate(
+        &mut self,
+        candidate: Candidate,
+        history: Option<&mut Continuity>,
+    ) -> Result<(), SectionError> {
         let mut assignments = BTreeMap::new();
         for entry in candidate.sections.values().flat_map(Association::entries) {
             if assignments.insert(entry.number, entry.pid).is_some() {
@@ -290,6 +317,24 @@ impl Programs {
             .active
             .first()
             .is_some_and(|active| active.transport_stream_id() == candidate.transport);
+        if let Some(history) = history {
+            if !same_transport && !self.active.is_empty() {
+                history.start_transport();
+            } else {
+                // A packet seen before its map PID was assigned cannot be a
+                // retransmission of a packet in the new assignment.
+                for (&pid, next) in &receivers {
+                    let continuous = self.receivers.get(&pid).is_some_and(|old| {
+                        next.members
+                            .iter()
+                            .any(|n| old.members.binary_search(n).is_ok())
+                    });
+                    if !continuous {
+                        history.forget(pid);
+                    }
+                }
+            }
+        }
         if same_transport {
             self.maps
                 .retain(|number, _| assignments.get(number) == self.assignments.get(number));
