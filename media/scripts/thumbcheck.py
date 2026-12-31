@@ -5,10 +5,11 @@
 # ///
 """Check the pictures of `rmedia thumbnail` against those that FFmpeg makes.
 
-thumbcheck.py <RMEDIA> [COUNT] [--seed <FIRST>] [--keep <DIR>] [--av1 | --vp9]
+thumbcheck.py <RMEDIA> [COUNT] [--seed <FIRST>] [--keep <DIR>] [--av1 | --vp9 | --vp9-alpha]
 
 Makes COUNT clips of H.264 with NVENC or x264, or of Motion JPEG. With --av1 it makes AV1 with libaom instead, some
-with film grain. With --vp9 it makes VP9 with libvpx, including RGB, 4:4:0 and odd picture sizes. It varies size,
+with film grain. With --vp9 it makes VP9 with libvpx, including RGB, 4:4:0 and odd picture sizes.
+With --vp9-alpha it also checks a separate VP9 opacity stream, including shrinking in linear light. It varies size,
 frame rate, keyframe interval, picture order, bit depth, shape of pixels, colors, orientation and container, then
 cuts at a random time. It asks for pictures with and without `--at` and `--keyframe`. It finds the matching frame
 among those PyAV decodes. For VP9, libvpx supplies the pixels. FFmpeg's zscale converts YUV to RGB and NumPy
@@ -99,6 +100,24 @@ def make(pick, folder, codec):
             coded += ["-colorspace", matrix, "-color_primaries", primaries or "unknown", "-color_trc", "bt709"]
         if pick.random() < 0.5:
             coded += ["-aom-params", f"film-grain-test={pick.randint(1, 16)}"]
+    elif coder == "VP9-alpha":
+        # A moving mask with clear, translucent and opaque regions. Force a WebM
+        # or Matroska intermediate so both copies must keep the alpha stream.
+        kind = pick.choice(["webm", "mkv"])
+        first = folder / f"first.{kind}"
+        shown = "yuva420p"
+        width, height = small[0] + pick.randrange(2), small[1] + pick.randrange(2)
+        matrix = primaries = "bt709"
+        location = pick.choice(["left", "topleft"])
+        wave = pick.randint(13, 47)
+        source = f"testsrc2=s={small[0]}x{small[1]}:r={rate},format={shown}"
+        source += f",scale={width}:{height},format={shown},setsar={shape}"
+        source += f",geq=lum='p(X,Y)':cb='p(X,Y)':cr='p(X,Y)':a='clip(128+178*sin((X+Y+5*N)/{wave}),0,255)'"
+        video = ["-f", "lavfi", "-i", source]
+        coded = ["-c:v", "libvpx-vp9", "-threads", 1, "-speed", 4, "-g", gop, "-pix_fmt", shown]
+        coded += ["-colorspace", matrix, "-color_primaries", primaries, "-color_trc", "bt709"]
+        coded += ["-color_range", "pc" if is_full else "tv", "-chroma_sample_location", location]
+        coded += ["-lossless", "1"] if pick.random() < 0.25 else ["-crf", quantizer, "-b:v", 0]
     elif coder == "VP9":
         # MP4 has no 4:4:0 entry in vpcC. Matroska carries the layout in the stream.
         layouts = ["yuv420p", "yuv422p", "yuv444p", "gbrp"]
@@ -256,7 +275,7 @@ def vp9_siting(clip, video):
     return "left" if ((setup[6] >> 1) & 7) == 0 else "topleft"
 
 
-def frames(clip):
+def frames(clip, *, alpha=False):
     """The shape of the pixels, and all frames that are shown: when, whether each is a keyframe, which one of all that are
     decoded, and how to read its planes. Then about when the last one ends."""
     edited = edits(clip)
@@ -294,7 +313,10 @@ def frames(clip):
             # its BT.601 matrix and leaves the primaries unknown.
             if video.codec_context.name == "vp9" and colors[:2] == (6, 2):
                 colors = (6, 6, colors[2])
-            look = (frame.format.name, frame.width, frame.height, *colors, siting)
+            # PyAV's native VP9 decoder reads only the main frame. The libvpx
+            # check below requires a full extra plane for every requested frame.
+            name = "yuva420p" if alpha else frame.format.name
+            look = (name, frame.width, frame.height, *colors, siting)
             found.append((empty + max(time - start, 0) - first, frame.key_frame, number, look))
     end = empty + (length or final - start) - first
     return shape, sorted(found, key=lambda frame: frame[0]), end
@@ -320,6 +342,8 @@ def vp9_planes(clip, wanted, options):
     sx = 2 if "420" in name or "422" in name else 1
     sy = 2 if "420" in name or "440" in name else 1
     samples = width * height + 2 * ((width + sx - 1) // sx) * ((height + sy - 1) // sy)
+    if name == "yuva420p":
+        samples += width * height
     size = samples * (2 if depth(name) > 8 else 1)
     if len(done.stdout) != len(numbers) * size:
         raise ValueError("unexpected number or size of VP9 pictures")
@@ -377,6 +401,11 @@ def widened(planes, bits, luma, whole):
 def rgb(frame):
     """Planes as RGB values, with 16-bit precision for chroma interpolation."""
     planes, (name, width, height, *_, extent, siting) = frame[2:]
+    if name == "yuva420p":
+        n = width * height
+        opacity = np.frombuffer(planes[-n:], "u1").reshape(height, width)
+        color = (*frame[:2], planes[:-n], ("yuv420p", *frame[3][1:]))
+        return np.dstack([rgb(color), opacity])
     if name.startswith("gbrp"):
         samples = np.frombuffer(planes, "u1" if depth(name) == 8 else "<u2")
         green, blue, red = samples.reshape(3, height, width).astype(float)
@@ -447,14 +476,25 @@ def light_of(primaries):
 
 def shrunk(picture, size, primaries):
     """The mean of the light, in the values of sRGB. Those of video are taken for such, as most programs do."""
-    if (picture.shape[1], picture.shape[0]) == size and primaries == 1:
+    transparent = picture.shape[2] == 4
+    if not transparent and (picture.shape[1], picture.shape[0]) == size and primaries == 1:
         return picture
-    values = picture / 255
+    values = picture[:, :, :3] / 255
     light = np.where(values <= 0.04045, values / 12.92, ((values + 0.055) / 1.055) ** 2.4)
-    light = np.tensordot(shares(picture.shape[0], size[1]), light, 1)
-    light = np.einsum("nx,yxc->ync", shares(picture.shape[1], size[0]), light)
+    if transparent:
+        # Weight light by the actual opacity before averaging. At zero opacity
+        # our PNG encoder stores black, regardless of the hidden color.
+        opacity = picture[:, :, 3:] / 255
+        light = np.concatenate([light * opacity, opacity], axis=2)
+    if (picture.shape[1], picture.shape[0]) != size:
+        light = np.tensordot(shares(picture.shape[0], size[1]), light, 1)
+        light = np.einsum("nx,yxc->ync", shares(picture.shape[1], size[0]), light)
+    if transparent:
+        opacity = light[:, :, 3:]
+        light = np.divide(light[:, :, :3], opacity, out=np.zeros_like(light[:, :, :3]), where=opacity > 0)
     light = (light @ np.linalg.solve(light_of(1), light_of(primaries)).T).clip(0, 1)
-    return 255 * np.where(light <= 0.0031308, light * 12.92, 1.055 * light ** (1 / 2.4) - 0.055)
+    rgb = np.where(light <= 0.0031308, light * 12.92, 1.055 * light ** (1 / 2.4) - 0.055)
+    return 255 * (np.concatenate([rgb, opacity], axis=2) if transparent else rgb)
 
 
 def check(job):
@@ -465,7 +505,7 @@ def check(job):
         folder = Path(folder)
         clip, odd = make(pick, folder, codec)
         matrix = turn(clip)
-        shape, shown, final = frames(clip)
+        shape, shown, final = frames(clip, alpha=codec == "VP9-alpha")
         keys = [frame for frame in shown if frame[1]]
         end = float(shown[-1][0])
         for nth in range(4):
@@ -561,7 +601,11 @@ def compare(new, said, code, bounds, expected, source, shape, matrix):
     guessed = colors_of(expected[3])[2]
     if guessed not in said if guessed else "colors assumed" in said:
         return "it is wrong about guessed colors"
-    ours = np.asarray(Image.open(BytesIO(new.read_bytes())).convert("RGB")).astype(float)
+    mode = "RGBA" if expected[3][0] == "yuva420p" else "RGB"
+    with Image.open(BytesIO(new.read_bytes())) as png:
+        if mode == "RGBA" and png.mode != mode:
+            return "the mask was discarded"
+        ours = np.asarray(png.convert(mode)).astype(float)
     size = (ours.shape[1], ours.shape[0])
     clip, shown = source
     # The nearest are the most alike.
@@ -577,7 +621,10 @@ def compare(new, said, code, bounds, expected, source, shape, matrix):
     # In full range, the least samples of color are below what zscale can take.
     planes, (name, width, height, _, _, extent, _) = expected[2:]
     samples = np.frombuffer(planes, "<u2" if depth(name) > 8 else "u1")
-    is_cut = not name.startswith("gbrp") and extent == 2 and samples[width * height :].min() == 0
+    chroma = samples[width * height : -width * height if name == "yuva420p" else None]
+    is_cut = not name.startswith("gbrp") and extent == 2 and chroma.min() == 0
+    if mode == "RGBA" and off[:, :, 3].max() > (0 if size == (whole.shape[1], whole.shape[0]) else 1):
+        return f"opacity off by {off[:, :, 3].max():.1f}"
     if off.max() > (4 if is_jpeg or is_cut else 1):
         return f"off by {off.max():.1f}"
     for other in others:
@@ -595,6 +642,7 @@ def main():
     codec = parser.add_mutually_exclusive_group()
     codec.add_argument("--av1", dest="codec", action="store_const", const="AV1", help="check AV1 with libaom, including film grain")
     codec.add_argument("--vp9", dest="codec", action="store_const", const="VP9", help="check VP9 with libvpx at 8, 10 and 12 bits")
+    codec.add_argument("--vp9-alpha", dest="codec", action="store_const", const="VP9-alpha", help="check transparent VP9 from libvpx")
     asked = parser.parse_args()
     if asked.count < 1:
         parser.error("choose at least one clip")

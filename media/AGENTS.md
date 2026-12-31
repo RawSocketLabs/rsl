@@ -309,5 +309,6 @@ media/scripts/convertcheck.py "$TMPDIR/convert"    # the same for WAV and FLAC f
 media/scripts/thumbcheck.py target/release/rmedia    # thumbnails must be the pictures that FFmpeg decodes, turned and scaled
 media/scripts/thumbcheck.py target/release/rmedia --av1    # with AV1, including film grain and 12-bit pictures
 uv run --offline media/scripts/thumbcheck.py target/release/rmedia --vp9    # VP9 from libvpx, including odd sizes, 4:4:0 and RGB
+uv run --offline media/scripts/thumbcheck.py target/release/rmedia --vp9-alpha    # VP9 transparency with a separate mask stream
 media/scripts/imagecheck.py target/release/rmedia "$TMPDIR/image"    # the same for images, against Pillow, LittleCMS and ImageMagick
 ```

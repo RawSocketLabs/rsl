@@ -68,6 +68,7 @@ fn the_readme_shows_what_is_printed() {
         "talk.flac",
         "talk.webm",
         "av1.webm",
+        "badge.webm",
         "talk.opus",
         "voices.mkv",
         "photo.jpg",
@@ -84,7 +85,7 @@ fn the_readme_shows_what_is_printed() {
         assert_eq!(run_in(&folder, &arguments), expected, "{command}");
         count += 1;
     }
-    assert_eq!(count, 25);
+    assert_eq!(count, 27);
 }
 
 #[test]
@@ -592,6 +593,30 @@ fn a_picture_goes_through_pipes() {
         assert!(out.starts_with(b"\xFF\xD8") && out == read(named[0]));
     }
     assert!(read("small.JPEG").len() < read("new.jpg").len());
+}
+
+#[test]
+fn transparent_video_through_pipes() {
+    let folder = folder(&["badge.webm"]);
+    let clip = fs::read(folder.path().join("badge.webm")).unwrap();
+    let arguments = ["thumbnail", "-", "-", "--at", "0.6", "--width", "32"];
+    let (png, said, code) = pipe(&folder, &arguments, &clip);
+    assert_eq!(code, Some(0), "{said}");
+    assert!(!said.contains("on white"));
+    let (report, _, code) = pipe(&folder, &["inspect", "--json", "-"], &png);
+    assert_eq!(code, Some(0));
+    let report: Value = serde_json::from_slice(&report).unwrap();
+    assert_eq!(report["images"][0]["transparency"], true);
+    let jpeg = [&arguments[..], &["--as", "jpeg"]].concat();
+    let (out, said, code) = pipe(&folder, &jpeg, &clip);
+    assert_eq!(code, Some(0), "{said}");
+    assert!(out.starts_with(b"\xFF\xD8") && said.contains("on white"));
+
+    let args = ["remux", "badge.webm", "badge.mp4", "--plan"];
+    let (out, _, code) = run_in(&folder, &args);
+    assert_eq!(code, Some(0));
+    assert!(out.contains("not copied: AlphaMode"), "{out}");
+    assert!(out.contains("BlockAdditions (10 times)"), "{out}");
 }
 
 /// The new file is there, but it is not what was asked for.

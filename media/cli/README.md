@@ -234,7 +234,7 @@ more than about two milliseconds.
 - Convert Ogg files with anything but Opus, such as Vorbis, or copy what is in one into another file.
 - Copy a FLAC or WAV file into one of another kind.
 - Keep tags and cover pictures in what `convert` makes.
-- Make a picture of HDR video, AV1 tile lists, VP9 with extra block data such as transparency, interlaced Motion JPEG or the kind QuickTime calls `mjpb`.
+- Make a picture of HDR video, AV1 tile lists, interlaced Motion JPEG or the kind QuickTime calls `mjpb`.
 - Make a smaller image of one in HDR, or of a HEIC, AVIF, WebP or GIF file. JPEG files with four colors, as for print,
   can't be read at all, and neither can images of more than 256 MiB.
 - Encrypted tracks, tracks whose frames are in other files, and old QuickTime sound that comes in groups of
@@ -393,6 +393,23 @@ $ rmedia thumbnail talk.webm preview.png --at 1.25 --width 80
 preview.png  PNG  80x45  4.2 kB
 shows talk.webm at 0:01.235
 colors assumed: track 0 does not say how they are stored, and they are read as those of standard definition (BT.601)
+```
+
+For a transparent VP9 video in WebM or Matroska, use PNG to keep the background transparent.
+JPEG puts white behind the picture. The track must declare transparency and supply one mask per frame.
+Other block additions, packed frames and several frames sharing one mask are unsupported.
+
+```console
+$ rmedia thumbnail badge.webm badge.png --at 0.6 --width 32
+badge.png  PNG  32x18  720 bytes
+shows badge.webm at 0:00.600
+```
+
+```console
+$ rmedia thumbnail badge.webm badge.jpg --at 0.6 --width 32
+badge.jpg  JPEG  32x18  486 bytes
+shows badge.webm at 0:00.600
+on white: the image is transparent in places, which a JPEG file can't be
 ```
 
 Decoding can start at a keyframe, usually one every few seconds. For a quicker preview, `--keyframe` takes
@@ -651,6 +668,7 @@ what the file only says from what was worked out from its frames.
 | `ffmpeg -i talk.mkv -map 0:2 talk.wav` | `rmedia convert talk.mkv talk.wav --track 2` |
 | `ffmpeg -c:a libopus -i talk.opus talk.wav` | `rmedia convert talk.opus talk.wav` |
 | `ffmpeg -c:a libopus -i talk.webm talk.wav` | `rmedia convert talk.webm talk.wav` |
+| `ffmpeg -c:v libvpx-vp9 -i badge.webm -frames:v 1 badge.png` | `rmedia thumbnail badge.webm badge.png --at 0` |
 | `ffmpeg -ss 1:00 -i talk.mp4 -frames:v 1 cover.png` | `rmedia thumbnail talk.mp4 cover.png --at 1:00` |
 | `ffmpeg -ss 1:00 -i talk.mp4 -frames:v 1 -vf "scale='min(320,iw)':-1" cover.png` | `rmedia thumbnail talk.mp4 cover.png --at 1:00 --width 320` |
 | `ffmpeg -ss 1:00 -i talk.mp4 -frames:v 1 -q:v 2 cover.jpg` | `rmedia thumbnail talk.mp4 cover.jpg --at 1:00` |

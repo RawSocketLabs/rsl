@@ -30,6 +30,16 @@ ffmpeg -f lavfi -i testsrc2=s=112x64:r=10 -frames:v 20 -c:v libaom-av1 -threads 
   -aom-params film-grain-test=2 -bitexact -fflags +bitexact av1.webm
 ```
 
+The ten frames of `badge.webm` show a moving circle over transparency. Each carries a second lossless
+VP9 picture with the opacity of each pixel.
+
+```sh
+ffmpeg -f lavfi \
+  -i "nullsrc=s=64x36:r=10,format=yuva420p,geq=lum='40+2*X':cb='176-4*Y':cr='64+4*X':a='clip((15-hypot(X-16-3*N,Y-18))*64,0,255)'" \
+  -frames:v 10 -c:v libvpx-vp9 -threads 1 -speed 4 -g 5 -lossless 1 -pix_fmt yuva420p \
+  -colorspace bt709 -color_primaries bt709 -color_trc bt709 -bitexact -fflags +bitexact badge.webm
+```
+
 `x264.mp4` is one second of the same picture at 24 frames a second from x264 (core 165, by way of PyAV 19.1), with
 `preset=medium` and `x264-params=keyint=12:qp=48:threads=1`. There is a stray bit after the end of its first picture, as
 that encoder often leaves one.

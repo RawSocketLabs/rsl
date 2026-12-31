@@ -16,6 +16,7 @@ use crate::with_causes;
 ///
 /// Takes a picture of AV1, H.264, VP9 or Motion JPEG video in MP4, QuickTime, Matroska or WebM files.
 /// It also reads JPEG and PNG images. The new file is PNG or JPEG, as its name says.
+/// PNG keeps transparency from PNG images and VP9 video in WebM or Matroska. JPEG puts white behind the picture.
 /// The picture is turned and cropped as players show it, its pixels are square, and it is
 /// never made larger. A photo is turned as the camera noted, and nothing else that is noted in it is copied.
 ///
@@ -30,8 +31,7 @@ pub(crate) struct Thumbnail {
     #[arg(long, value_name = "TIME", value_parser = parse_time)]
     at: Option<Duration>,
 
-    /// Take the last keyframe until then instead, or the first if there is none. That is quicker, as no other picture has
-    /// to be decoded for it
+    /// Take the last keyframe until then instead, or the first if there is none. This is usually quicker
     #[arg(long, requires = "at")]
     keyframe: bool,
 
