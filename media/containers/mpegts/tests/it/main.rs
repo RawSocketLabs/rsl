@@ -1,5 +1,6 @@
 //! Transport packets assembled independently of the reader.
 
+mod programs;
 mod sections;
 
 use media_mpegts::{ClockReference, Continuity, Error, Packet, Sequence};

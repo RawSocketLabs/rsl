@@ -34,6 +34,33 @@ unaligned input. Remove external prefixes and parity before calling it.
 
 ## Find a program's streams
 
+To see the programs and their clock and stream PIDs at the end of a file,
+run the following command. Numbers are decimal, except for stream types.
+
+```sh
+cargo run -p media-mpegts --example list_programs -- recording.ts
+```
+
+```text
+transport 1 version 0
+program 1 map 4096 clock 256
+  pid 256 type 0x1b
+  pid 257 type 0x0f
+```
+
+Here program 1 carries AVC video and ADTS audio. The clock and video share
+PID 256. Follow the [example](examples/list_programs.rs) to report damage
+while keeping the last complete directory. A missing map means the program
+was listed but its current definition never arrived on the expected PID.
+
+Feed `Programs::push` each packet and its continuity result. Read `entries()`
+again on `Change::Association`, and `map(number)` on `Change::Map`. Several
+changes can arrive together. Lookups see the state after the entire packet.
+`finish()` reports incomplete data and leaves the current maps available.
+Use a fresh `Programs` when switching files.
+
+## Inspect individual table sections
+
 Use `Sections::new(Packet::PAT)` to follow the program association table.
 Give `push` the packet and its result from `Continuity::check`. A single
 packet can yield more than one result. At the end call `finish` to detect

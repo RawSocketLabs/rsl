@@ -16,7 +16,8 @@ and makes thumbnails of video and images.
   bytes. Its adaptation field keeps the clock references, splice information and private data. `Continuity`
   checks packet counters per PID and separates retransmissions from gaps. Neither one infers frame boundaries.
   `Sections` reassembles PAT and PMT sections for one PID. `Section::read` checks the CRC and preserves the
-  original bytes of each section, including unrecognized descriptors.
+  original bytes of each section, including unrecognized descriptors. `Programs` tracks the active directory
+  and maps. An incomplete replacement leaves the last complete table available.
 - `containers/matroska/` (`media-matroska`) — reads Matroska and WebM, and copies blocks into new
   files. `Reader` takes bytes at known offsets and gives `Event`s; it asks for headers and never for
   frames. `Index` takes the blocks of a new file, all before the first byte of it, and gives a `Plan`: which

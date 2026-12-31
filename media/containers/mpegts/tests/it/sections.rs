@@ -8,16 +8,16 @@ use proptest::prelude::*;
 use super::{Bytes, data};
 
 // The first PAT and PMT after FFmpeg copied talk.mp4 to an MPEG transport stream.
-const PAT: &[u8] = &[
+pub(super) const PAT: &[u8] = &[
     0, 0xb0, 13, 0, 1, 0xc1, 0, 0, 0, 1, 0xf0, 0, 0x2a, 0xb1, 4, 0xb2,
 ];
-const PMT: &[u8] = &[
+pub(super) const PMT: &[u8] = &[
     2, 0xb0, 29, 0, 1, 0xc1, 0, 0, 0xe1, 0, 0xf0, 0, 0x1b, 0xe1, 0, 0xf0, 0, 0x0f, 0xe1, 1, 0xf0,
     6, 10, 4, b'e', b'n', b'g', 0, 0x8d, 0x82, 0x9a, 7,
 ];
 
 /// Append the CRC one bit at a time, independently of the lookup table.
-fn finish(mut bytes: Vec<u8>) -> Vec<u8> {
+pub(super) fn finish(mut bytes: Vec<u8>) -> Vec<u8> {
     let length = u16::try_from(bytes.len() + 1).unwrap();
     bytes[1..3].copy_from_slice(&(0xb000 | length).to_be_bytes());
     let mut crc = u32::MAX;
@@ -44,7 +44,7 @@ fn pat(count: u16) -> Vec<u8> {
 }
 
 /// The adaptation field makes the given bytes the exact payload.
-fn packet(pid: u16, cc: u8, starts: bool, body: &[u8]) -> Bytes {
+pub(super) fn packet(pid: u16, cc: u8, starts: bool, body: &[u8]) -> Bytes {
     assert!((1..=184).contains(&body.len()));
     let mut bytes = data(pid, cc);
     if starts {

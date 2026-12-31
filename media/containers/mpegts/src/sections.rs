@@ -5,11 +5,12 @@ use alloc::vec::Vec;
 
 use crate::{Packet, Section, SectionError, Sequence};
 
-/// Split one PID into PAT sections, or into PMT and private sections. Start anywhere
+/// Split one PID into PAT sections, or into PMT and private sections.
+/// The default selects PID zero. Start anywhere
 /// in the stream. After a loss or an invalid length, wait for a pointer.
 /// Incomplete data takes at most [`Section::MAX_SIZE`] bytes.
 //~ models itu-t-h222-0#2.4.4.3
-#[derive(Debug)]
+#[derive(Debug, Default)]
 pub struct Sections {
     /// Zero for the PAT or a PID assigned to program maps.
     pid: u16,

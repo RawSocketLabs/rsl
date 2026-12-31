@@ -452,6 +452,12 @@ pub enum SectionError {
     /// Descriptor header or data would cross the end of its loop.
     Descriptor,
 
+    /// Two sections of the same current version disagree.
+    Conflict,
+
+    /// A map on a tracked PID does not match the current PAT.
+    Unannounced(u16),
+
     /// Two entries in one PAT version use the same program number.
     RepeatedProgram(u16),
 
@@ -475,6 +481,8 @@ impl fmt::Display for SectionError {
             Self::Number => f.write_str("invalid program or section number"),
             Self::Pid(pid) => write!(f, "invalid table reference to PID {pid:#06x}"),
             Self::Descriptor => f.write_str("descriptor crosses its loop boundary"),
+            Self::Conflict => f.write_str("inconsistent sections in one table version"),
+            Self::Unannounced(number) => write!(f, "unexpected map for program {number}"),
             Self::RepeatedProgram(number) => write!(f, "repeated program number {number}"),
             Self::MissingClock => f.write_str("timed program has no clock PID"),
             Self::Checksum => f.write_str("program table CRC mismatch"),

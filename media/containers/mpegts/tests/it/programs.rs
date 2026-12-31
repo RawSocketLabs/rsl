@@ -1,0 +1,271 @@
+//! Exercise directory changes independently of packet counter checks.
+
+use media_mpegts::{Change, Packet, Program, Programs, SectionError, Sequence};
+use proptest::prelude::*;
+
+use super::sections::{PAT, PMT, finish, packet};
+
+const PID: u16 = 4096;
+
+fn directory(ts: u16, version: u8, section: u8, last: u8, entries: &[(u16, u16)]) -> Vec<u8> {
+    let mut bytes = vec![0, 0, 0];
+    bytes.extend_from_slice(&ts.to_be_bytes());
+    bytes.extend_from_slice(&[0xc1 | (version << 1), section, last]);
+    for &(number, pid) in entries {
+        bytes.extend_from_slice(&number.to_be_bytes());
+        bytes.extend_from_slice(&(0xe000 | pid).to_be_bytes());
+    }
+    finish(bytes)
+}
+
+fn map(number: u16, version: u8, empty: bool) -> Vec<u8> {
+    let mut bytes = PMT[..if empty { 12 } else { 28 }].to_vec();
+    bytes[3..5].copy_from_slice(&number.to_be_bytes());
+    bytes[5] = 0xc1 | (version << 1);
+    if empty {
+        bytes[8..10].fill(0xff);
+    }
+    finish(bytes)
+}
+
+fn announced(section: &[u8]) -> Vec<u8> {
+    let mut body = section[..section.len() - 4].to_vec();
+    body[5] &= !1;
+    finish(body)
+}
+
+type Update = Result<Change, SectionError>;
+
+fn feed(programs: &mut Programs, pid: u16, section: &[u8]) -> Vec<Update> {
+    let raw = packet(pid, 0, true, &[&[0][..], section].concat());
+    programs.push(&Packet::read(&raw).unwrap(), Sequence::Next)
+}
+
+fn active() -> Programs {
+    let mut programs = Programs::default();
+    assert_eq!(feed(&mut programs, 0, PAT), [Ok(Change::Association)]);
+    assert_eq!(
+        feed(&mut programs, PID, PMT),
+        [Ok(Change::Map(Program {
+            number: 1,
+            pid: PID
+        }))]
+    );
+    programs
+}
+
+#[test]
+fn out_of_order_announcements_and_repeats_cannot_replace_a_complete_table() {
+    let mut programs = active();
+    let next = directory(1, 1, 0, 1, &[(0, 16), (1, PID)]);
+    let last = directory(1, 1, 1, 1, &[(2, PID)]);
+    assert_eq!(feed(&mut programs, 0, &announced(&next)), []);
+    for _ in 0..3 {
+        assert_eq!(feed(&mut programs, 0, &last), []);
+        assert_eq!(feed(&mut programs, 0, PAT), []);
+        assert_eq!(feed(&mut programs, PID, PMT), []);
+        assert_eq!(programs.map_pid(2), None);
+        assert_eq!(programs.network_pid(), None);
+    }
+    assert_eq!(feed(&mut programs, 0, &next), [Ok(Change::Association)]);
+    assert_eq!(programs.network_pid(), Some(16));
+    assert_eq!(programs.map_pid(0), None);
+    assert_eq!(
+        programs.entries().map(|p| p.number).collect::<Vec<_>>(),
+        [1, 2]
+    );
+    assert_eq!(programs.associations()[0].bytes(), next);
+    assert_eq!(programs.associations()[1].bytes(), last);
+    assert_eq!(programs.map(1).unwrap().bytes(), PMT);
+    assert_eq!(programs.map(2), None);
+    assert_eq!(
+        feed(&mut programs, PID, &map(2, 31, false)),
+        [Ok(Change::Map(Program {
+            number: 2,
+            pid: PID
+        }))]
+    );
+    assert_eq!(
+        feed(&mut programs, PID, &map(3, 0, false)),
+        [Err(SectionError::Unannounced(3))]
+    );
+    assert_eq!(programs.finish(), []);
+}
+
+#[test]
+fn version_wrap_and_an_empty_map_invalidate_old_streams_immediately() {
+    let mut programs = active();
+    let empty = map(1, 31, true);
+    assert_eq!(feed(&mut programs, PID, &announced(&empty)), []);
+    assert_eq!(programs.map(1).unwrap().streams().count(), 2);
+    let event = Ok(Change::Map(Program {
+        number: 1,
+        pid: PID,
+    }));
+    assert_eq!(feed(&mut programs, PID, &empty), [event]);
+    assert_eq!(programs.map(1).unwrap().streams().count(), 0);
+    assert_eq!(
+        feed(&mut programs, PID, &map(1, 31, false)),
+        [Err(SectionError::Conflict)]
+    );
+    assert_eq!(feed(&mut programs, PID, PMT), [event]);
+    assert_eq!(programs.map(1).unwrap().streams().count(), 2);
+    let both = [empty.as_slice(), PMT].concat();
+    assert_eq!(feed(&mut programs, PID, &both), [event, event]);
+    assert_eq!(programs.map(1).unwrap().bytes(), PMT);
+}
+
+#[test]
+fn a_new_transport_or_moved_assignment_cannot_inherit_an_old_map() {
+    let mut programs = active();
+    let effect = [Ok(Change::Association)];
+    assert_eq!(
+        feed(&mut programs, 0, &directory(2, 0, 0, 0, &[(1, PID)])),
+        effect
+    );
+    assert_eq!(programs.map(1), None);
+    assert_eq!(feed(&mut programs, PID, PMT).len(), 1);
+    assert_eq!(
+        feed(
+            &mut programs,
+            0,
+            &directory(2, 1, 0, 0, &[(1, 150), (2, PID)])
+        ),
+        effect
+    );
+    assert_eq!(programs.map(1), None);
+    assert_eq!(
+        feed(&mut programs, PID, PMT),
+        [Err(SectionError::Unannounced(1))]
+    );
+    assert_eq!(feed(&mut programs, 150, PMT).len(), 1);
+    assert_eq!(
+        feed(&mut programs, 0, &directory(2, 2, 0, 0, &[(2, PID)])),
+        effect
+    );
+    assert_eq!(feed(&mut programs, 150, PMT), []);
+    assert_eq!(
+        feed(
+            &mut programs,
+            0,
+            &directory(2, 3, 0, 0, &[(1, 150), (2, PID)])
+        ),
+        effect
+    );
+    assert_eq!(programs.map(1), None);
+}
+
+#[test]
+fn partial_maps_cannot_cross_transports_or_retired_pids() {
+    let head = packet(PID, 4, true, &[&[0][..], &PMT[..12]].concat());
+    let last = packet(PID, 5, false, &PMT[12..]);
+    let mut programs = Programs::default();
+    assert_eq!(feed(&mut programs, 0, PAT).len(), 1);
+    assert_eq!(
+        programs.push(&Packet::read(&head).unwrap(), Sequence::Next),
+        []
+    );
+    assert_eq!(
+        feed(&mut programs, 0, &directory(2, 0, 0, 0, &[(1, PID)])).len(),
+        1
+    );
+    assert_eq!(
+        programs.push(&Packet::read(&last).unwrap(), Sequence::Next),
+        []
+    );
+    assert_eq!(programs.map(1), None);
+    assert_eq!(
+        programs.push(&Packet::read(&head).unwrap(), Sequence::Next),
+        []
+    );
+    assert_eq!(
+        feed(
+            &mut programs,
+            0,
+            &directory(2, 1, 0, 0, &[(1, PID), (2, 300)])
+        )
+        .len(),
+        1
+    );
+    assert_eq!(
+        programs
+            .push(&Packet::read(&last).unwrap(), Sequence::Next)
+            .len(),
+        1
+    );
+    assert_eq!(programs.map(1).unwrap().bytes(), PMT);
+}
+
+#[test]
+fn rejected_candidates_preserve_active_state_and_incomplete_input_is_reported() {
+    let mut programs = active();
+    let first = directory(1, 1, 0, 1, &[(0, 16), (1, PID)]);
+    for bad in [
+        directory(1, 1, 1, 2, &[]),
+        directory(1, 1, 0, 1, &[(0, 17)]),
+    ] {
+        assert_eq!(feed(&mut programs, 0, &first), []);
+        assert_eq!(feed(&mut programs, 0, &bad), [Err(SectionError::Conflict)]);
+    }
+    assert_eq!(
+        feed(&mut programs, 0, &directory(1, 0, 0, 0, &[])),
+        [Err(SectionError::Conflict)]
+    );
+    for number in [0, 1] {
+        assert_eq!(feed(&mut programs, 0, &first), []);
+        let repeated = directory(1, 1, 1, 1, &[(number, 16)]);
+        assert_eq!(
+            feed(&mut programs, 0, &repeated),
+            [Err(SectionError::RepeatedProgram(number))]
+        );
+    }
+    assert_eq!(feed(&mut programs, 0, &first), []);
+    assert_eq!(feed(&mut programs, PID, &PMT[..10]), []);
+    assert_eq!(
+        programs.finish(),
+        [
+            (0, SectionError::Incomplete),
+            (PID, SectionError::Incomplete)
+        ]
+    );
+    assert_eq!(programs.finish(), []);
+    assert_eq!(programs.map(1).unwrap().bytes(), PMT);
+}
+
+#[test]
+fn a_conflicting_final_entry_discards_all_256_candidate_sections() {
+    let mut programs = active();
+    for index in 0..255 {
+        let part = directory(1, 1, index, 255, &[(u16::from(index) + 1, PID)]);
+        assert_eq!(feed(&mut programs, 0, &part), []);
+        assert_eq!(feed(&mut programs, 0, &part), []);
+    }
+    let repeated = directory(1, 1, 255, 255, &[(1, PID)]);
+    assert_eq!(
+        feed(&mut programs, 0, &repeated),
+        [Err(SectionError::RepeatedProgram(1))]
+    );
+    assert_eq!(feed(&mut programs, 0, &repeated), []);
+    assert_eq!(programs.entries().count(), 1);
+    assert_eq!(programs.finish(), [(0, SectionError::Incomplete)]);
+}
+
+proptest! {
+    #[test]
+    fn any_change_keeps_only_continuous_assignments(
+        changes in proptest::collection::vec((1_u16..4,any::<bool>(),100_u16..104),1..64)
+    ) {
+        let mut programs = Programs::default();
+        let mut previous = None;
+        for (index,(ts,listed,pid)) in changes.into_iter().enumerate() {
+            let version = u8::try_from(index%32).unwrap();
+            let entries = [(7,pid)];
+            let next = directory(ts,version,0,0,if listed {&entries} else {&[]});
+            prop_assert_eq!(feed(&mut programs,0,&next),[Ok(Change::Association)]);
+            prop_assert_eq!(programs.map(7).is_some(),listed && previous == Some((ts,pid)));
+            let _ = feed(&mut programs,pid,&map(7,version,false));
+            prop_assert_eq!(programs.map(7).is_some(),listed);
+            previous = listed.then_some((ts,pid));
+        }
+    }
+}
