@@ -91,9 +91,20 @@ CI checks both parents. If `Source` is also published, CI checks its own history
 - Permanently reserve retired IDs within the original struct or enum. Retiring a release
   ends compatibility obligations for that release, never its identity history.
 
+### Format coverage per alias
+
+**Preferred default.** Each published alias covers every codec declared on its
+underlying type. An alias can explicitly exclude formats from its guarantee.
+The exclusion leaves the codec available and other aliases' guarantees unchanged.
+
+For example, if `Event<Batch>` declares JSON and MessagePack, `BatchEvent` covers
+both by default. `ArchivedBatch` can exclude JSON and guarantee only MessagePack.
+Both contracts still check the logical schema. Exclusion syntax and the policy
+for withdrawing previously published coverage remain open.
+
 ### What CI must compare
 
-For **every supported release**, check both directions for each declared representation.
+For **every supported release**, check both directions for each covered representation.
 The new reader must accept the old writer's output and the old reader must accept the
 new writer's output. Check meaning as well as shape, including declared units and
 defaults. Removing a required JSON key such as `id` fails even if its numeric ID survives.
