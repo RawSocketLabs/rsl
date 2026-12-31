@@ -153,6 +153,9 @@ impl Place {
     /// Opens what is there. What comes through a pipe is stored first, in `folder` if there is a better one than
     /// the usual.
     pub(crate) fn open(&self, folder: Option<&Path>) -> Result<Source, Box<dyn Error>> {
+        if self.is_into_source() {
+            return Err("standard output would be written into the source file".into());
+        }
         let input = io::stdin();
         Ok(match (self, folder) {
             (Self::Path(path), _) => media::open(path)?,
@@ -162,6 +165,20 @@ impl Place {
             (Self::Pipe, Some(folder)) => media::spool_in(input.lock(), folder)?,
             (Self::Pipe, None) => media::spool(input.lock())?,
         })
+    }
+
+    /// Whether standard output is the source, as after `>>`, so that even a text report would damage it. What can't be
+    /// found out is no reason to refuse, and only Unix can tell.
+    fn is_into_source(&self) -> bool {
+        let out = Files::out().and_then(|out| out.metadata());
+        let (Ok(out), Ok(source)) = (out, self.metadata()) else {
+            return false;
+        };
+        #[cfg(unix)]
+        let is_same = (out.dev(), out.ino()) == (source.dev(), source.ino());
+        #[cfg(not(unix))]
+        let is_same = false;
+        is_same && out.is_file() && source.is_file()
     }
 
     /// What the system knows of the file to read. Standard input can be one too.
@@ -246,9 +263,6 @@ impl Files {
             Place::Pipe if !self.plan && io::stdout().is_terminal() => Err(
                 "the new file would be shown in the terminal: pipe it on, or give it a name".into(),
             ),
-            Place::Pipe if !self.plan && self.is_into_source() => {
-                Err("the new file would be written into the one that it is made of".into())
-            }
             Place::Pipe => Ok(None),
         }
     }
@@ -282,20 +296,6 @@ impl Files {
         #[cfg(windows)]
         let out = out.as_handle().try_clone_to_owned()?;
         Ok(out.into())
-    }
-
-    /// Whether standard output is the source, as after `>>`, so that the new file would damage it. What can't be
-    /// found out is no reason to refuse, and only Unix can tell.
-    fn is_into_source(&self) -> bool {
-        let out = Self::out().and_then(|out| out.metadata());
-        let (Ok(out), Ok(source)) = (out, self.file.metadata()) else {
-            return false;
-        };
-        #[cfg(unix)]
-        let is_same = (out.dev(), out.ino()) == (source.dev(), source.ino());
-        #[cfg(not(unix))]
-        let is_same = false;
-        is_same && out.is_file() && source.is_file()
     }
 
     /// The command itself makes no sense, as `clap` would say it.

@@ -975,15 +975,43 @@ fn a_file_is_not_written_into_itself() {
     let path = folder.path().join("talk.mp4");
     let before = fs::read(&path).expect("read");
     for source in ["talk.mp4", "-"] {
-        let mut command = rmedia(&["remux", source, "-"]);
-        let command = command.current_dir(folder.path());
-        let command = command.stdin(File::open(&path).expect("opened"));
-        let end = File::options().append(true).open(&path).expect("opened");
-        let output = command.stdout(end).output().expect("it runs");
-        let error = String::from_utf8(output.stderr).expect("text");
-        let expected = "rmedia: the new file would be written into the one that it is made of\n";
-        assert_eq!((&error[..], output.status.code()), (expected, Some(1)));
-        assert_eq!(fs::read(&path).expect("read"), before);
+        for arguments in [
+            &["remux", source, "-"][..],
+            &["inspect", source, "--json"],
+            &[
+                "convert",
+                source,
+                "-",
+                "--video-only",
+                "h264",
+                "--as",
+                "mp4",
+                "--plan",
+            ],
+            &[
+                "convert",
+                source,
+                "new.mp4",
+                "--video-only",
+                "h264",
+                "--plan",
+            ],
+            &["convert", source, "new.mp4", "--video-only", "h264"],
+        ] {
+            let mut command = rmedia(arguments);
+            let command = command.current_dir(folder.path());
+            let command = command.stdin(File::open(&path).expect("opened"));
+            let end = File::options().append(true).open(&path).expect("opened");
+            let output = command.stdout(end).output().expect("it runs");
+            let error = String::from_utf8(output.stderr).expect("text");
+            assert_eq!(output.status.code(), Some(1), "{arguments:?}");
+            assert_eq!(fs::read(&path).expect("read"), before, "{arguments:?}");
+            assert!(!folder.path().join("new.mp4").exists());
+            assert_eq!(
+                error,
+                "rmedia: standard output would be written into the source file\n"
+            );
+        }
     }
 }
 
