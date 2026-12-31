@@ -405,6 +405,41 @@ and [XML macro](../../codecs/xml/macros/src/lib.rs) both emit inherent methods.
 Any shared-type design needs a way to suppress or separate these methods while
 preserving standalone callers. The probe covered only a plain named struct.
 
+### What a schema derive can see
+
+**Observed.** A scratch derive printed its input on Rust 1.100.0 with
+`cargo check --offline`. Each codec was tested separately with builders off.
+
+| Derive position | XML with an attribute | Binary with a temporary count |
+| --- | --- | --- |
+| Before the codec attribute | Sees `#[xml(attribute)] id: u32` | Sees `count: u16`, its read/write directives and `items: Vec<u8>` |
+| After the codec attribute | Sees only `id: u32` | Sees only `items: Vec<u8>` |
+
+The [XML field parser](../../codecs/xml/macros/src/fields.rs) consumes its
+options. The [binary expander](../../codecs/bitsandbytes/bnb-macros/src/bitstream/bin/structs/named.rs)
+also removes temporary fields. Here the count is part of the wire layout.
+It must not acquire a logical field ID just because an early derive saw it.
+
+**Mechanism probe.** After each real codec macro, a scratch attribute emitted
+a diagnostic derive and a helper attribute containing a manually supplied
+mapping. The derive saw the final Rust fields and the mapping in both cases.
+This tested token transfer only. It did not extract mappings automatically,
+generate a schema, or combine both codecs on a single type.
+
+**Recommendation.** Let each codec resolve its own representation and pass
+the result to schema generation when requested. Use the final Rust fields
+for the logical schema. Keep helper attributes private to the macros and
+keep plain codecs usable without schema. Share ordinary host-side code for
+field IDs, generics and diagnostics where the rules match. Separate macro
+invocations still parse their inputs separately even if they share a library.
+Keep contract publication and alias identity outside the format parsers.
+
+**Open.** Compare automatic cooperation with an explicit codec option.
+Automatic detection must handle renamed derives and contract expansion.
+An explicit option adds a second place to request metadata. A missing
+mapping must be diagnosed when promised by a contract. Sharing a single
+macro package alone does not solve expansion order or name resolution.
+
 ## Where the field walk happens
 
 **Exploration.** For a separate two-field example, take `Event { id: u64, timestamp: u64 }`.
