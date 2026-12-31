@@ -69,6 +69,25 @@ fn hidden_pictures_wait_for_their_own_packet_even_when_sync_flags_are_wrong() {
 }
 
 #[test]
+fn a_non_scalable_packet_can_show_its_picture_before_a_hidden_one() {
+    let first = [SEQUENCE, KEY, HIDDEN].concat();
+    let film = open(strip(SETUP, &[&first, AGAIN], &[]).with_keys(&[0]));
+    check(&film, 0, 128);
+    check(&film, 100, 132);
+}
+
+#[test]
+fn a_bad_setup_before_a_new_sequence_need_not_be_read() {
+    let first = [SEQUENCE, KEY].concat();
+    let before = strip(&[0x82, 0, 0, 0], &[KEY, KEY], &[]);
+    let after = strip(SETUP, &[&first, INTER], &[]);
+    let combined = before.followed_by(after);
+    for keys in [&[0][..], &[0, 1], &[0, 2]] {
+        check(&open(combined.clone().with_keys(keys)), 300, 128);
+    }
+}
+
+#[test]
 fn a_later_keyframe_can_still_need_an_earlier_sequence() {
     let first = [SEQUENCE, KEY].concat();
     let film = open(strip(SETUP, &[&first, KEY], &[]).with_keys(&[0, 1]));

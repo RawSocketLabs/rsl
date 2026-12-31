@@ -102,7 +102,7 @@ impl Decoding {
     /// Supply the omitted delimiter so a lower layer never waits for a better one from the next packet.
     fn packet(&mut self, frame: &[u8], wanted: bool) -> Result<Option<Shown>, Refusal> {
         let mut fault = None;
-        let mut has_frame = false;
+        let mut shown_or_skipped = false;
         let mut hidden = [false; 4];
         for unit in Units::new(frame).chain([Ok(Unit::DELIMITER)]) {
             let unit = match unit {
@@ -113,16 +113,17 @@ impl Decoding {
                     continue;
                 }
             };
-            if matches!(unit.kind, Kind::Frame | Kind::FrameHeader) {
-                has_frame = true;
-
-                // Every coded layer must end with a shown picture (section 7.5). Only the best
-                // layer reaches next_picture(), so check the others before the decoder picks one.
+            // Only scalable streams must end each coded layer with a shown picture (section 7.5).
+            // Otherwise it can come before hidden ones, and next_picture() alone tells us it came.
+            if matches!(unit.kind, Kind::Frame | Kind::FrameHeader)
+                && let Some(sequence) = self.decoder.headers().sequence()
+                && sequence.points[0].layers != 0
+            {
                 let layer = usize::from(unit.layer.unwrap_or_default().spatial);
                 match self.decoder.headers().clone().read(&unit) {
                     Ok(Some(Header::New(frame))) => hidden[layer] = !frame.is_shown,
                     Ok(Some(Header::Again(_))) => hidden[layer] = false,
-                    Ok(None) => {}
+                    Ok(None) => shown_or_skipped = true,
                     _ => self.lost_unit = true,
                 }
             }
@@ -130,6 +131,7 @@ impl Decoding {
 
             // A refused unit may have finished an earlier picture.
             while let Some(shown) = self.decoder.next_picture() {
+                shown_or_skipped = true;
                 if wanted {
                     self.lost_unit |= hidden.contains(&true);
                     return Ok(Some(shown));
@@ -151,7 +153,7 @@ impl Decoding {
                 }
             }
         }
-        self.lost_unit |= !has_frame || hidden.contains(&true);
+        self.lost_unit |= !shown_or_skipped || hidden.contains(&true);
         if wanted && let Some(error) = fault {
             return Err(error.into());
         }

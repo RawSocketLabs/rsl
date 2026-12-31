@@ -389,10 +389,17 @@ impl Shot<'_> {
         if first > earliest {
             let packet = wanted.lane.packets().nth(first);
             let packet = packet.ok_or(ErrorKind::NoFrames)?;
-            let frame = self.prepare(wanted, &packet, &mut input, &mut decoding)?;
-            if decoding.is_dependent(&frame) {
-                // Only the first is sure to come before all that it depends on.
-                first = earliest;
+            match self.prepare(wanted, &packet, &mut input, &mut decoding) {
+                Ok(frame) if !decoding.is_dependent(&frame) => {}
+                Ok(_) => first = earliest,
+
+                // An unreadable setup may precede a restart that was not marked in the container.
+                Err(ErrorKind::NoPicture { .. })
+                    if described.codec == Codec::Av1 && first < wanted.number =>
+                {
+                    first = earliest;
+                }
+                Err(error) => return Err(error),
             }
             decoding = Decoding::of(described).map_err(refused)?;
         }
