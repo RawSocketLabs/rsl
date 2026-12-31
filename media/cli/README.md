@@ -149,7 +149,7 @@ under that number. It can be given more than once.
 rmedia inspect news.ts
 rmedia extract news.ts video.h264 --track 0 --elementary --plan
 rmedia extract news.ts video.h264 --track 0 --elementary
-rmedia extract news.ts - --track 1 --elementary > audio.aac
+rmedia extract news.ts audio.aac --track 1 --elementary
 ```
 
 Here track 0 is H.264 and track 1 is AAC in ADTS. Use the track number from `inspect`, even
@@ -272,21 +272,24 @@ rmedia remux talk.mkv - --as mp4 | ssh server 'cat > talk.mp4'
 curl https://example.com/talk.mp4 | rmedia inspect -
 ```
 
-A copy that goes into a pipe is of the same kind as its source, unless `--as` says `mp4`, `mov`, `mkv` or
-`webm`. What is otherwise printed goes to standard error then. A file that is really called `-` is `./-`.
+A container copy uses its source format in a pipe unless `--as` says `mp4`, `mov`, `mkv` or `webm`.
+With `--elementary`, only the selected stream's bytes go into the pipe. For example,
+`rmedia extract news.ts - --track 1 --elementary | mpv -` plays the AAC track from the example above.
+Reports go to standard error. A file that is really called `-` is `./-`.
 
 What comes in is stored first, because parts of a file can only be found by reading others before. So nothing
 comes out before all of it is there, and it takes that much space on the disk: in the folder of the new file, which
 then needs room for both, or else in `$TMPDIR` or `/var/tmp`. It has no name there, and is gone when `rmedia` ends,
 however that happens. What is no media file at all is refused at its first bytes.
 
-A download that fails halfway looks like one that is done. If the end is missing, `rmedia` makes a file of what
-came, says that it is damaged, and exits with 1. It can't tell if a stream just stops between two of its pieces.
+A download that fails halfway looks like one that is done. For container copies, `rmedia` can make a file
+from the available part, report damage and exit with 1. Elementary extraction refuses a detected gap or
+truncated PES before writing. A recording that ends cleanly between packets can still be shorter than intended.
 If whoever reads the new file goes away before its end, `rmedia` exits with 1 too, and says nothing.
 
 ## Turn a file into another kind
 
-The name of the new file says what kind it is to be, for `remux`, `cut` and `extract` alike:
+For `remux`, `cut` and `extract` without `--elementary`, the name of the new file sets the container format.
 
 ```console
 $ rmedia remux talk.mp4 converted.mkv
