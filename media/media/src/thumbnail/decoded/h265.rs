@@ -15,6 +15,9 @@ pub(in crate::thumbnail) struct Decoding {
 
     /// Width of each unit length in a sample.
     size_len: SizeLen,
+
+    /// The requested picture, once released in presentation order.
+    selected: Option<Shown>,
 }
 
 impl Decoding {
@@ -23,6 +26,7 @@ impl Decoding {
             decoder: Decoder::new(Sets::new(), super::MOST),
             setup: None,
             size_len: SizeLen::Four,
+            selected: None,
         }
     }
 
@@ -84,19 +88,37 @@ impl Decoding {
         Ok(())
     }
 
-    /// Mark just this packet. Flushing can release pictures on either side
-    /// of the one wanted, including a future reference decoded earlier.
-    pub(super) fn finish(mut self, packet: &[u8]) -> Result<Decoded, Refusal> {
-        let mut selected = None;
-        let units = Units::sized(packet, self.size_len);
+    /// Only the requested packet gets a time. Later units can either
+    /// release or discard that picture. Stop as soon as that is known.
+    pub(super) fn waiting(&mut self, packet: &[u8], wanted: bool) -> Result<bool, Refusal> {
         let decoder = &mut self.decoder;
-        for unit in units {
-            decoder.push(&unit?, Some(0))?;
-            Self::collect(decoder, &mut selected)?;
+        for unit in Units::sized(packet, self.size_len) {
+            let result = decoder.push(&unit?, wanted.then_some(0));
+            Self::collect(decoder, &mut self.selected)?;
+            if !wanted && self.selected.is_some() {
+                // A following picture can fail after releasing this one.
+                return Ok(false);
+            }
+            result?;
+            if !wanted && !decoder.is_delayed(0) {
+                return Err(Refusal::EmptyFrame);
+            }
         }
-        decoder.finish()?;
-        Self::collect(decoder, &mut selected)?;
-        let shown = selected.ok_or(Refusal::EmptyFrame)?;
+        let waiting = decoder.is_delayed(0);
+        if waiting && self.selected.is_some() {
+            return Err(Refusal::SeveralImages);
+        }
+        Ok(waiting)
+    }
+
+    /// Only flush at the end of the sequence. In particular, the end of
+    /// the requested packet is not an end-of-stream marker.
+    pub(super) fn finish(mut self) -> Result<Decoded, Refusal> {
+        if self.selected.is_none() {
+            self.decoder.finish()?;
+            Self::collect(&mut self.decoder, &mut self.selected)?;
+        }
+        let shown = self.selected.ok_or(Refusal::EmptyFrame)?;
         if shown.usability.is_some_and(|v| v.field_sequence) {
             return Err(Refusal::H265(media_h265::Error::Unsupported(
                 "field sequence",

@@ -155,6 +155,25 @@ fn a_seek_reads_replacements_after_a_bad_unit_or_a_superseded_set() {
 }
 
 #[test]
+fn the_next_random_access_picture_can_discard_a_queued_frame() {
+    for width in 1..=4 {
+        let config = setup(width, &[VPS, SPS, PPS]);
+        let mut second = IDR.to_vec();
+        second[2] |= 0x40;
+        let frames = [packet(width, &[IDR]), packet(width, &[&second])];
+        let movie = open(strip(&config, &frames).with_keys(&[0, 1]));
+        for film in [as_matroska(&movie), movie] {
+            assert_eq!(
+                refusal(film.thumbnail().at(millis(50))),
+                Refusal::EmptyFrame
+            );
+            let next = take(film.thumbnail().at(millis(150))).unwrap();
+            assert_eq!(at(&next), millis(100));
+        }
+    }
+}
+
+#[test]
 fn a_picture_with_output_disabled_does_not_replace_the_previous_one() {
     let mut pps = PPS.to_vec();
     pps[2] = 0xd1;
@@ -165,6 +184,10 @@ fn a_picture_with_output_disabled_does_not_replace_the_previous_one() {
             idr[2..5].copy_from_slice(&[flags, 0x84, 0xf0]);
             packet(width, &[&idr])
         });
+        let keys = open(strip(&config, &samples).with_keys(&[0, 2]));
+        let image = take(keys.thumbnail().keyframe().at(millis(150))).unwrap();
+        assert_eq!(at(&image), millis(0));
+        assert_eq!(instead_of(&image), None);
         let movie = open(strip(&config, &samples).with_keys(&[0, 1, 2]));
         for film in [as_matroska(&movie), movie] {
             let first = take(film.thumbnail()).unwrap();
@@ -173,6 +196,20 @@ fn a_picture_with_output_disabled_does_not_replace_the_previous_one() {
             assert_eq!(first.bytes(), held.bytes());
             let last = take(film.thumbnail().at(millis(250))).unwrap();
             assert_eq!(at(&last), millis(200));
+            if matches!(film.source.stored(), Stored::Matroska(_)) {
+                for fragments in [None, Some(millis(100))] {
+                    let mut bytes = Vec::new();
+                    film.source
+                        .range(millis(100)..millis(200))
+                        .plan_as(Container::Mp4 { fragments })
+                        .unwrap()
+                        .write(&mut bytes)
+                        .unwrap();
+                    let cut = Film::of(&Clip(bytes));
+                    let still = take(cut.thumbnail().at(millis(50))).unwrap();
+                    assert_eq!(first.bytes(), still.bytes());
+                }
+            }
         }
     }
 }
@@ -512,6 +549,9 @@ fn cut(stripped: bool, after_eos: bool) -> Film {
         panic!("an MP4")
     };
     let config = stored.tracks[0].entries[0].get(Code::HVCC).unwrap();
+    let setup = media_h265::Setup::new(config).unwrap();
+    let sets = media_h265::Sets::from_setup(&setup).unwrap();
+    let mut continuous = media_h265::Decoder::new(sets, 16 << 20);
     let size = [element(&[0xb0], &[112]), element(&[0xba], &[64])].concat();
     let mut track = [
         entry(1, "V_MPEGH/ISO/HEVC"),
@@ -547,6 +587,11 @@ fn cut(stripped: bool, after_eos: bool) -> Film {
         if time == 7 {
             data.extend(packet(4, &[&[72, 1, 128]]));
         }
+        for unit in media_h265::Units::sized(&data, setup.size_len) {
+            continuous
+                .push(&unit.unwrap(), Some(i64::from(time)))
+                .unwrap();
+        }
         let data = if stripped {
             data.strip_prefix(&[0]).unwrap()
         } else {
@@ -558,6 +603,17 @@ fn cut(stripped: bool, after_eos: bool) -> Film {
         cluster.extend(element(&[0xa3], &block));
     }
     let cluster = element(&[0x1f, 0x43, 0xb6, 0x75], &cluster);
+    continuous.finish().unwrap();
+    let displayed = std::iter::from_fn(|| continuous.next_picture())
+        .map(|picture| picture.time.unwrap())
+        .collect::<Vec<_>>();
+    let mut expected = if after_eos {
+        (0..=6).collect::<Vec<_>>()
+    } else {
+        Vec::new()
+    };
+    expected.extend(10..20);
+    assert_eq!(displayed, expected);
     Film::of(&matroska_with("matroska", &[track], &cluster))
 }
 
@@ -569,13 +625,18 @@ fn a_cut_ignores_the_undecodable_leading_picture() {
         check(&film, 100, 11);
         check(&film, 900, 19);
         let film = cut(stripped, true);
-        let prior = check(&film, 800, 8);
-        let held = take(film.thumbnail().at(millis(950))).unwrap();
-        assert_eq!(at(&held), millis(800));
-        assert_eq!(held.bytes(), prior);
-        check(&film, 1000, 10);
-        if matches!(film.source.stored(), Stored::Matroska(_)) {
-            before_new_sequence(&film, &prior);
+        // The CRA after EOS discards delayed pictures 7 and 8 (C.5.2.2).
+        // Picture 9 is a skipped RASL. The preceding BLA case flushes instead.
+        let prior = check(&film, 600, 6);
+        for time in [750, 850, 950] {
+            let held = take(film.thumbnail().at(millis(time))).unwrap();
+            assert_eq!(at(&held), millis(600));
+            assert_eq!(held.bytes(), prior);
         }
+        check(&film, 1000, 10);
+
+        // Ending the file before that CRA releases the old queue at EOF.
+        let final_frame = check(&Film::load("turn.mp4"), 800, 8);
+        before_new_sequence(&film, &final_frame);
     }
 }

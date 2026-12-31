@@ -120,12 +120,21 @@ impl Decoding {
         }
     }
 
+    /// A decoder with delayed output consumes the wanted packet here,
+    /// followed only by the packets needed to settle its output.
+    pub(super) fn waiting(&mut self, frame: &[u8], wanted: bool) -> Result<bool, Refusal> {
+        match self {
+            Self::H265(decoding) => decoding.waiting(frame, wanted),
+            _ => Ok(false),
+        }
+    }
+
     /// Decodes the wanted frame. `stored` is the size that the container says its picture has.
     pub(super) fn finish(self, frame: &[u8], stored: (u32, u32)) -> Result<Decoded, Refusal> {
         match self {
             Self::Av1(decoding) => decoding.finish(frame),
             Self::H264(decoding) => decoding.finish(frame),
-            Self::H265(decoding) => decoding.finish(frame),
+            Self::H265(decoding) => decoding.finish(),
             Self::Vp9(mut decoding) => decoding.finish(frame),
             Self::Jpeg => jpeg::decode(frame, stored),
         }

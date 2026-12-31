@@ -388,8 +388,38 @@ impl Shot<'_> {
         Ok((choice, packet.ok_or(ErrorKind::NoFrames)?))
     }
 
-    /// Reads and decodes the wanted frame, after all that it may depend on.
-    fn decode(&self, wanted: &Place<'_>) -> Result<Decoded, ErrorKind> {
+    /// A reset can discard an entire pending group. Reselect the last
+    /// earlier picture on the edit timeline, within the same configuration.
+    /// Limit retries to the capacity of a single HEVC picture buffer.
+    fn decode(
+        &self,
+        mut wanted: Place<'_>,
+        mut choice: Choice,
+        start: Option<Exact>,
+        damaged: bool,
+        mut suppressed: Vec<usize>,
+    ) -> Result<(Choice, Decoded), ErrorKind> {
+        let empty = || ErrorKind::no_picture(wanted.track, Refusal::EmptyFrame);
+        for _ in 0..=16 {
+            if let Some(decoded) = self.try_picture(&wanted)? {
+                return Ok((choice, decoded));
+            }
+            let at = suppressed.partition_point(|&place| place < wanted.number);
+            suppressed.insert(at, wanted.number);
+            let (previous, packet) = self.choose(wanted.lane, start, damaged, &suppressed)?;
+            if previous.at >= choice.at || packet.setup != wanted.packet.setup {
+                return Err(empty());
+            }
+            choice = previous;
+            wanted.number = previous.place;
+            wanted.packet = packet;
+        }
+        Err(empty())
+    }
+
+    /// Decode through the wanted packet. Only a picture that was
+    /// explicitly discarded after decoding permits a new selection.
+    fn try_picture(&self, wanted: &Place<'_>) -> Result<Option<Decoded>, ErrorKind> {
         let refused = |reason: Refusal| ErrorKind::no_picture(wanted.track, reason);
         let origin = self.source.origin();
         let mut input = Input::new(origin.open()?, self.source.size(), 0);
@@ -422,29 +452,14 @@ impl Shot<'_> {
             decoding = start();
         }
 
-        // Recover in-band changes from the same HEVC sample description.
-        // Pictures before the sync sample need not be readable.
         if first > earliest && !wanted.sets_at.is_empty() {
-            let mut packets = wanted.lane.packets();
-            let mut next = 0;
-            for &n in wanted.sets_at {
-                if n >= first {
-                    break;
-                }
-                if n >= earliest {
-                    let packet = packets.nth(n - next).ok_or(ErrorKind::NoFrames)?;
-                    next = n + 1;
-                    let frame = self.prepare(wanted, &packet, &mut input, &mut decoding)?;
-                    if let Decoding::H265(decoder) = &mut decoding {
-                        decoder.remember(&frame).map_err(refused)?;
-                    }
-                }
-            }
+            self.replay(wanted, earliest..first, &mut input, &mut decoding)?;
         }
 
         let mut from = None;
         let mut failure = None;
-        for (number, packet) in wanted.lane.packets().enumerate().skip(first) {
+        let mut packets = wanted.lane.packets().enumerate().skip(first);
+        while let Some((number, packet)) = packets.next() {
             let frame = match self.prepare(wanted, &packet, &mut input, &mut decoding) {
                 Ok(frame) => frame,
                 Err(error @ ErrorKind::NoPicture { .. })
@@ -478,13 +493,85 @@ impl Shot<'_> {
             if let Some(error) = failure {
                 return Err(error);
             }
+            if decoding.waiting(&frame, true).map_err(refused)? {
+                let following = packets.map(|(_, packet)| packet);
+                if !self.wait_for_output(wanted, &mut input, &mut decoding, following)? {
+                    origin.check(input.reading())?;
+                    return Ok(None);
+                }
+            }
             origin.check(input.reading())?;
             let mut decoded = decoding.finish(&frame, wanted.size).map_err(refused)?;
             // The decoder can't always tell: the numbers of pictures start over after 16 of them, or a few more.
             decoded.is_damaged |= Note::any_loss_between(wanted.notes, from.min(at), from.max(at));
-            return Ok(decoded);
+            return Ok(Some(decoded));
         }
         Err(ErrorKind::NoFrames)
+    }
+
+    /// Restore changed HEVC parameter sets before a sync sample without
+    /// decoding the intervening pictures.
+    fn replay(
+        &self,
+        wanted: &Place<'_>,
+        range: std::ops::Range<usize>,
+        input: &mut Input<'_>,
+        decoding: &mut Decoding,
+    ) -> Result<(), ErrorKind> {
+        let mut packets = wanted.lane.packets();
+        let mut next = 0;
+        for &n in wanted.sets_at {
+            if n >= range.end {
+                break;
+            }
+            if n >= range.start {
+                let packet = packets.nth(n - next).ok_or(ErrorKind::NoFrames)?;
+                next = n + 1;
+                let frame = self.prepare(wanted, &packet, input, decoding)?;
+                if let Decoding::H265(decoder) = decoding {
+                    decoder
+                        .remember(&frame)
+                        .map_err(|why| ErrorKind::no_picture(wanted.track, why))?;
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// Continue within the same sample description while the selected
+    /// picture is queued. Bound both empty packets and large access units.
+    fn wait_for_output(
+        &self,
+        wanted: &Place<'_>,
+        input: &mut Input<'_>,
+        decoding: &mut Decoding,
+        packets: impl Iterator<Item = Packet>,
+    ) -> Result<bool, ErrorKind> {
+        let refused = |reason| ErrorKind::no_picture(wanted.track, reason);
+        let mut left = Input::LARGEST_FRAME;
+        for (number, packet) in packets.enumerate() {
+            if packet.setup != wanted.packet.setup {
+                break;
+            }
+            let length = packet.payload.stored_len();
+            if number >= 64 || length > left {
+                return Err(refused(Refusal::H265(media_h265::Error::Limit(
+                    "thumbnail lookahead",
+                ))));
+            }
+            let frame = self.prepare(wanted, &packet, input, decoding)?;
+            let bytes = u64::try_from(frame.len()).expect("a packet fits");
+            left = left
+                .checked_sub(bytes)
+                .ok_or_else(|| refused(Refusal::LargeFrame { bytes }))?;
+            match decoding.waiting(&frame, false) {
+                Ok(true) => {}
+                Ok(false) => break,
+                Err(Refusal::EmptyFrame) => return Ok(false),
+                Err(error) => return Err(refused(error)),
+            }
+        }
+        Ok(true)
     }
 
     /// Reads `packet`, and prepares for decoding it.
@@ -574,25 +661,38 @@ impl Shot<'_> {
         });
         let setups: Vec<_> = setups.collect();
         let mut sets_at = Vec::new();
+        let mut suppressed = Vec::new();
         if lane.described.setups[selected.1.setup as usize].codec == Codec::H265 {
-            let (sets, suppressed) = self.headers(&lane, &setups, selected.0.place)?;
-            sets_at = sets;
-            if suppressed.contains(&selected.0.place) {
+            // An earlier keyframe may already be the picture on screen
+            // if the nominal exact-time candidate is hidden.
+            let through = if selected.0.instead_of.is_some() {
+                usize::MAX
+            } else {
+                selected.0.place
+            };
+            (sets_at, suppressed) = self.headers(&lane, &setups, through)?;
+            if !suppressed.is_empty() {
                 selected = self.choose(&lane, splice.start, is_damaged, &suppressed)?;
             }
         }
         let (choice, packet) = selected;
         let view = View::of_mp4(stored, index, packet.setup as usize).map_err(refused)?;
-        let decoded = self.decode(&Place {
-            lane: &lane,
-            track,
-            packet,
-            number: choice.place,
-            size: view.stored(),
-            setups: &setups,
-            sets_at: &sets_at,
-            notes: source.notes(),
-        })?;
+        let (choice, decoded) = self.decode(
+            Place {
+                lane: &lane,
+                track,
+                packet,
+                number: choice.place,
+                size: view.stored(),
+                setups: &setups,
+                sets_at: &sets_at,
+                notes: source.notes(),
+            },
+            choice,
+            splice.start,
+            is_damaged,
+            suppressed,
+        )?;
         Ok(Taken {
             choice,
             decoded,
@@ -634,16 +734,22 @@ impl Shot<'_> {
         let splice = laid_out.splice(source);
         let lane = splice.lane(index);
         let (choice, packet) = self.choose(&lane, splice.start, is_damaged, &[])?;
-        let mut decoded = self.decode(&Place {
-            lane: &lane,
-            track,
-            packet,
-            number: choice.place,
-            size: view.stored(),
-            setups: &[setup],
-            sets_at: laid_out.sets_at(index),
-            notes: &notes,
-        })?;
+        let (choice, mut decoded) = self.decode(
+            Place {
+                lane: &lane,
+                track,
+                packet,
+                number: choice.place,
+                size: view.stored(),
+                setups: &[setup],
+                sets_at: laid_out.sets_at(index),
+                notes: &notes,
+            },
+            choice,
+            splice.start,
+            is_damaged,
+            Vec::new(),
+        )?;
         let alpha = alpha.decode(source, choice.place, &notes, &mut decoded)?;
         Ok(Taken {
             choice,
