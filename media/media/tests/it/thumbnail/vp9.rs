@@ -230,10 +230,19 @@ fn blue(additions: &[u8]) -> Vec<u8> {
 }
 
 fn webm(extra: &[u8], blocks: &[u8]) -> Film {
+    with_mode(extra, blocks, 0)
+}
+
+fn with_mode(extra: &[u8], blocks: &[u8], mode: u8) -> Film {
     let color = [element(&[0x55, 0xb8], &[2]), element(&[0x55, 0xb1], &[1])].concat();
     let video = [
         element(&[0xb0], &[16]),
         element(&[0xba], &[16]),
+        if mode == 0 {
+            Vec::new()
+        } else {
+            element(&[0x53, 0xc0], &[mode])
+        },
         element(&[0x55, 0xb0], &color),
     ]
     .concat();
@@ -266,6 +275,163 @@ fn a_second_picture_must_not_be_silently_discarded() {
     let additions = element(&[0x75, 0xa1], &more);
     let film = webm(&[], &blue(&additions));
     assert_eq!(refusal(film.thumbnail()), Refusal::Vp9Additions);
+}
+
+fn addition(mask: &[u8]) -> Vec<u8> {
+    let more = element(&[0xa6], &element(&[0xa5], mask));
+    element(&[0x75, 0xa1], &more)
+}
+
+fn group(time: u8, color: &[u8], extra: &[u8]) -> Vec<u8> {
+    let block = element(&[0xa1], &[&[0x81, 0, time, 0][..], color].concat());
+    element(&[0xa0], &[block.as_slice(), extra].concat())
+}
+
+fn transparent(blocks: &[u8]) -> Film {
+    with_mode(&element(&[0x55, 0xee], &[1]), blocks, 1)
+}
+
+#[track_caller]
+fn check_mask(film: &Film, time: u64, expected: [u8; 4]) {
+    let shot = film.thumbnail().at(millis(time + 25));
+    for size in [16, 7] {
+        let picture = take(shot.width(size)).unwrap();
+        assert_eq!(at(&picture), millis(time));
+        let mut reader = png::Decoder::new(std::io::Cursor::new(picture.bytes()))
+            .read_info()
+            .unwrap();
+        let mut pixels = vec![0; reader.output_buffer_size().unwrap()];
+        let info = reader.next_frame(&mut pixels).unwrap();
+        assert_eq!((info.width, info.height), (size, size));
+        assert_eq!(info.color_type, png::ColorType::Rgba);
+        assert_eq!(info.bit_depth, png::BitDepth::Eight);
+        let (rgba, []) = pixels.as_chunks::<4>() else {
+            panic!("four bytes per pixel");
+        };
+        assert!(
+            rgba.iter().all(|&pixel| pixel == expected),
+            "{:?}",
+            &pixels[..4]
+        );
+    }
+    let jpeg = shot.plan_as(media::Image::Jpeg).unwrap();
+    assert!(jpeg.caveats().contains(&media::Caveat::OnWhite));
+}
+
+#[test]
+fn alpha_has_its_own_references_and_uses_unscaled_luma() {
+    let blocks = [
+        group(0, WHITE, &addition(BLACK)),
+        group(100, BLACK, &addition(AGAIN)),
+        group(200, AGAIN, &addition(WHITE)),
+    ];
+    let film = transparent(&blocks.concat());
+    check_mask(&film, 0, [255, 255, 255, 16]);
+    check_mask(&film, 100, [0, 0, 0, 16]);
+    check_mask(&film, 200, [0, 0, 0, 235]);
+    let plan = film.source.plan_as(Container::WebM).unwrap();
+    let mut bytes = Vec::new();
+    plan.write(&mut bytes).unwrap();
+    check_mask(&Film::of(&Clip(bytes)), 200, [0, 0, 0, 235]);
+}
+
+#[test]
+fn a_missing_alpha_frame_keeps_its_place_until_an_independent_restart() {
+    let layers = packet(&[AGAIN, &hidden(BLACK)]);
+    let blocks = [
+        group(0, WHITE, &[]),
+        group(100, WHITE, &addition(&layers)),
+        group(200, WHITE, &addition(NEXT)),
+    ];
+    let film = transparent(&blocks.concat());
+    for time in [25, 125] {
+        assert_eq!(
+            refusal(film.thumbnail().at(millis(time))),
+            Refusal::Vp9Additions
+        );
+    }
+    check_mask(&film, 200, [255, 255, 255, 16]);
+}
+
+#[test]
+fn missing_or_ambiguous_masks_are_never_treated_as_opaque() {
+    let second = element(&[0xee], &[2]);
+    let more = element(&[0xa6], &[second, element(&[0xa5], WHITE)].concat());
+    let two = [addition(WHITE), addition(BLACK)].concat();
+    for extra in [Vec::new(), element(&[0x75, 0xa1], &more), two] {
+        let film = transparent(&group(0, WHITE, &extra));
+        assert_eq!(refusal(film.thumbnail()), Refusal::Vp9Additions);
+    }
+    let film = with_mode(&[], &group(0, WHITE, &addition(BLACK)), 2);
+    assert_eq!(refusal(film.thumbnail()), Refusal::Vp9Additions);
+    let film = transparent(&group(0, WHITE, &addition(AGAIN)));
+    assert_eq!(refusal(film.thumbnail()), Refusal::Vp9(Error::NoReference));
+}
+
+#[test]
+fn validate_mask_dimensions_even_for_a_wholly_opaque_frame() {
+    // Two lossless VP9 keyframes with every luma sample 255, at 16x16 and 8x8.
+    let full = [
+        130, 73, 131, 66, 64, 0, 240, 0, 246, 0, 56, 36, 28, 24, 0, 0, 0, 32, 0, 0, 16, 191, 255,
+        255, 238, 158, 152, 0, 0, 0,
+    ];
+    let small = [
+        130, 73, 131, 66, 64, 0, 112, 0, 118, 0, 56, 36, 28, 24, 0, 0, 0, 32, 0, 0, 17, 191, 255,
+        255, 238, 158, 152, 0, 0,
+    ];
+    let film = transparent(&group(0, WHITE, &addition(&full)));
+    let png = take(film.thumbnail()).unwrap();
+    assert_eq!(Pixels::of(png.bytes()).at((0, 0)), [255; 3]);
+    let jpeg = film.thumbnail().plan_as(media::Image::Jpeg).unwrap();
+    assert!(!jpeg.caveats().contains(&media::Caveat::OnWhite));
+    let film = transparent(&group(0, WHITE, &addition(&small)));
+    assert_eq!(
+        refusal(film.thumbnail()),
+        Refusal::Render(media_picture::Error::Alpha)
+    );
+}
+
+#[test]
+fn a_damaged_addition_reports_its_own_file_offset() {
+    let broken = element(&[0x75, 0xa1], &element(&[0xa6], &[]));
+    let film = transparent(&group(0, WHITE, &broken));
+    let Refusal::BlockAddition(error) = refusal(film.thumbnail()) else {
+        panic!("an empty BlockMore");
+    };
+    assert_eq!(error.at, film.source.size() - 9);
+}
+
+#[test]
+fn a_lace_cannot_use_one_mask_for_multiple_frames() {
+    let contents = [&[0x81, 0, 0, 4, 1][..], WHITE, WHITE].concat();
+    let block = element(&[0xa1], &contents);
+    let lace = element(&[0xa0], &[block, addition(BLACK)].concat());
+    let duration = element(&[0x23, 0xe3, 0x83], &100_000_000_u32.to_be_bytes());
+    let blocks = [lace, group(200, WHITE, &addition(WHITE))];
+    let film = with_mode(&duration, &blocks.concat(), 1);
+    for time in [25, 125] {
+        assert_eq!(
+            refusal(film.thumbnail().at(millis(time))),
+            Refusal::Vp9Additions
+        );
+    }
+    check_mask(&film, 200, [255, 255, 255, 235]);
+}
+
+#[test]
+fn the_restart_frame_index_only_applies_to_one_alpha_packet() {
+    // A lossless inter frame updating slot 0 from luma 235 to 236.
+    let brighter = [
+        134, 0, 64, 146, 240, 1, 0, 0, 0, 8, 0, 0, 0, 201, 255, 255, 254, 211, 32, 0, 0, 0,
+    ];
+    let start = packet(&[AGAIN, &hidden(WHITE)]);
+    let blocks = [
+        group(0, WHITE, &addition(&start)),
+        group(100, WHITE, &addition(&brighter)),
+        group(200, WHITE, &addition(AGAIN)),
+    ];
+    let film = transparent(&blocks.concat());
+    check_mask(&film, 200, [255, 255, 255, 236]);
 }
 
 #[test]

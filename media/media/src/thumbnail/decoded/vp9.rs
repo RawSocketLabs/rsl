@@ -9,14 +9,18 @@ use crate::Refusal;
 pub(in crate::thumbnail) struct Decoding {
     decoder: Decoder,
 
+    /// The color picture may already occupy part of the picture budget.
+    most: u64,
+
     /// Frames before the restart are irrelevant and can themselves be damaged.
     first: usize,
 }
 
 impl Decoding {
-    pub(super) fn new() -> Self {
+    pub(in crate::thumbnail) fn new(most: u64) -> Self {
         Self {
-            decoder: Decoder::new(super::MOST),
+            decoder: Decoder::new(most),
+            most,
             first: 0,
         }
     }
@@ -47,18 +51,19 @@ impl Decoding {
     }
 
     /// Start at the last keyframe that can supply the requested picture.
-    pub(super) fn restart(&mut self, packet: &[u8], wanted: bool) -> bool {
+    pub(in crate::thumbnail) fn restart(&mut self, packet: &[u8], wanted: bool) -> bool {
         let start = Self::start(packet, wanted);
         self.first = start.unwrap_or(0);
         if start.is_some() {
-            self.decoder = Decoder::new(super::MOST);
+            self.decoder = Decoder::new(self.most);
         }
         start.is_some()
     }
 
     /// A packet before the requested one can update slots after showing a picture.
-    pub(super) fn pass(&mut self, packet: &[u8]) -> Result<(), Refusal> {
-        for frame in Frames::new(packet)?.skip(self.first) {
+    pub(in crate::thumbnail) fn pass(&mut self, packet: &[u8]) -> Result<(), Refusal> {
+        let first = std::mem::take(&mut self.first);
+        for frame in Frames::new(packet)?.skip(first) {
             self.decoder.decode(frame)?;
         }
         Ok(())
@@ -67,7 +72,7 @@ impl Decoding {
     /// Take the last picture shown in this packet, normally the highest spatial
     /// layer. Inspect the headers first to avoid retaining an extra picture while
     /// decoding a later layer.
-    pub(super) fn finish(&mut self, packet: &[u8]) -> Result<Decoded, Refusal> {
+    pub(in crate::thumbnail) fn finish(&mut self, packet: &[u8]) -> Result<Decoded, Refusal> {
         let mut frames = Frames::new(packet)?.skip(self.first);
         if frames.len() > 1 {
             let mut headers = self.decoder.headers().clone();

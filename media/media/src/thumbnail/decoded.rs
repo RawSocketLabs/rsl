@@ -3,7 +3,7 @@
 mod av1;
 mod h264;
 mod jpeg;
-mod vp9;
+pub(super) mod vp9;
 
 use media_picture::Picture;
 
@@ -46,7 +46,7 @@ impl Decoding {
         match setup.codec {
             Codec::Av1 => Ok(|| Self::Av1(Box::new(av1::Decoding::new()))),
             Codec::H264 => Ok(|| Self::H264(Box::new(h264::Decoding::new()))),
-            Codec::Vp9 => Ok(|| Self::Vp9(Box::new(vp9::Decoding::new()))),
+            Codec::Vp9 => Ok(|| Self::Vp9(Box::new(vp9::Decoding::new(MOST)))),
 
             // `mjpb` has other headers than JPEG images.
             Codec::Mjpeg if setup.stored_name != "mjpb" => Ok(|| Self::Jpeg),

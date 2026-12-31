@@ -53,9 +53,6 @@ struct Strip<'a> {
 
     frames: Vec<Frame>,
 
-    /// Whether any packet carries extra data, such as a VP9 alpha plane.
-    has_additions: bool,
-
     seen: Seen,
 
     /// Looks for parameter sets in the frames, until some are found.
@@ -95,12 +92,6 @@ pub(crate) struct LaidOut<'a> {
 }
 
 impl LaidOut<'_> {
-    /// Extra data that can affect how a picture is shown. Notes are capped, so
-    /// their absence alone does not establish that all frames are self-contained.
-    pub(crate) fn has_additions(&self, index: usize) -> bool {
-        self.strips[index].has_additions
-    }
-
     /// The same as the source of a new file. `source` is what it was made of.
     pub(crate) fn splice<'a>(&'a self, source: &'a Source) -> Splice<'a> {
         let strands = self.timelines.iter().zip(&self.strips);
@@ -205,7 +196,17 @@ impl<'a> FromMatroska<'a> {
         wanted: &[u32],
         file: Input<'_>,
     ) -> Result<LaidOut<'a>, ErrorKind> {
-        let mut found = self.find(wanted, file)?;
+        self.lay_out_with(wanted, file, |_| Ok(()))
+    }
+
+    /// Also keep what a particular use needs from blocks in decoding order.
+    pub(crate) fn lay_out_with(
+        &self,
+        wanted: &[u32],
+        file: Input<'_>,
+        visit: impl FnMut(&Block) -> Result<(), ErrorKind>,
+    ) -> Result<LaidOut<'a>, ErrorKind> {
+        let mut found = self.find(wanted, file, visit)?;
         let times = found.strips.iter().filter_map(Strip::earliest);
         let zero = times.min().ok_or(ErrorKind::NoFrames)?;
         let mut timelines = Vec::with_capacity(found.strips.len());
@@ -242,7 +243,12 @@ impl<'a> FromMatroska<'a> {
     }
 
     /// Goes through all of the source.
-    fn find(&self, wanted: &[u32], file: Input<'_>) -> Result<Found<'a>, ErrorKind> {
+    fn find(
+        &self,
+        wanted: &[u32],
+        file: Input<'_>,
+        mut visit: impl FnMut(&Block) -> Result<(), ErrorKind>,
+    ) -> Result<Found<'a>, ErrorKind> {
         let strips = self.stored.tracks.iter();
         let strips = strips.map(|track| Strip::new(track, wanted.contains(&track.index)));
         let mut found = Found {
@@ -258,7 +264,10 @@ impl<'a> FromMatroska<'a> {
         let mut scan = Scan::new(file);
         while let Some(event) = scan.next()? {
             match event {
-                Event::Block(block) => found.block(&block, &mut scan.source)?,
+                Event::Block(block) => {
+                    found.block(&block, &mut scan.source)?;
+                    visit(&block)?;
+                }
                 Event::Element(element) => found.notes.element(&element),
                 Event::Damaged(fault) => found.notes.damaged(fault.into()),
                 Event::Trailing(at) => found.trailing = Some(at),
@@ -326,7 +335,6 @@ impl Found<'_> {
                 return Err(refused(WriteError::ScaledTrack));
             }
             for element in &block.other {
-                strip.has_additions |= element.id == Id::BLOCK_ADDITIONS;
                 match element.id {
                     Id::CODEC_STATE => return Err(refused(WriteError::CodecState)),
                     // An MP4 file says which frames are keyframes, and no more.
@@ -400,7 +408,6 @@ impl<'a> Strip<'a> {
             is_wanted,
             sounding: Sounding::of(track),
             frames: Vec::new(),
-            has_additions: false,
             seen: Seen::default(),
             search,
             cut_before: 0,

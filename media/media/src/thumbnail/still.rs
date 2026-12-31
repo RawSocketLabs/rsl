@@ -1,10 +1,9 @@
 //! Pictures of image files.
 
-use std::ops::Shr;
-
-use media_picture::{Color, Edges, Frame, Layout, Picture, Sample};
+use media_picture::{Color, Edges, Layout, Picture};
 
 use super::Shown;
+use super::alpha::is_transparent;
 use super::decoded::MOST;
 use super::shot::{Ready, Shot};
 use crate::input::Input;
@@ -97,7 +96,7 @@ impl Decoded {
                 };
                 let decoded = Self::new(image.picture, image.is_damaged, said);
                 Ok(Self {
-                    alpha: image.alpha.filter(Self::is_transparent),
+                    alpha: image.alpha.filter(is_transparent),
                     ..decoded
                 })
             }
@@ -120,19 +119,6 @@ impl Decoded {
             is_color_unknown: is_open && said.iter().any(Option::is_some),
             picture,
             alpha: None,
-        }
-    }
-
-    /// Whether any pixel is not opaque.
-    fn is_transparent(alpha: &Picture) -> bool {
-        fn of<S: Sample>(alpha: &Frame<S>) -> bool {
-            let opaque = u16::MAX.shr(16 - u32::from(alpha.format().luma_bits));
-            let mut rows = alpha.plane(0).rows();
-            rows.any(|row| row.iter().any(|&sample| sample.into() < opaque))
-        }
-        match alpha {
-            Picture::Eight(alpha) => of(alpha),
-            Picture::Sixteen(alpha) => of(alpha),
         }
     }
 }

@@ -421,9 +421,13 @@ pub enum Refusal {
     #[error(transparent)]
     Vp9(#[from] media_vp9::Error),
 
-    /// The track carries additional picture data, which can include transparency.
-    #[error("its VP9 frames have extra block data that can't be rendered yet")]
+    /// Extra data on the VP9 track is ambiguous, or a declared alpha plane is missing.
+    #[error("its VP9 alpha data is missing or the block additions are unsupported")]
     Vp9Additions,
+
+    /// The Matroska element carrying a second picture is malformed.
+    #[error(transparent)]
+    BlockAddition(#[from] media_matroska::Error),
 
     /// Its pictures can't be shown on a screen.
     #[error(transparent)]

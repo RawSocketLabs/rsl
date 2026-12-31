@@ -164,6 +164,9 @@ and images.
   times are those of the edit. `Decoding` (`thumbnail/decoded.rs`) decodes AV1, H.264 and VP9 from the last usable keyframe
   through the wanted packet. AV1 and VP9 keep hidden pictures and can restart at an unmarked keyframe.
   AV1 takes the best layer shown in that packet and VP9 the last picture shown, including a redisplay.
+  For VP9 with `AlphaMode` 1, `thumbnail/alpha.rs` keeps the offsets of block additions in decoding order.
+  It finds the mask's own restart, deducts the retained color picture from the decoder budget and reuses
+  the decoded luma plane as full-range opacity. A missing or ambiguous mask cannot become an opaque picture.
   H.264 skips earlier pictures that no other depends on. Motion JPEG only needs the wanted picture.
   `thumbnail/view.rs` has what the container says of size, shape, turn and colors, for which the stream is only
   asked where the container is silent.

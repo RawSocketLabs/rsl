@@ -9,6 +9,7 @@ use media_isobmff::Code;
 use media_picture::{Color, Picture, Rendering};
 use media_types::{Packet, Packing};
 
+use super::alpha::Alpha;
 use super::decoded::{Decoded, Decoding};
 use super::reel::{Choice, Reel};
 use super::view::{Bounds, View};
@@ -55,6 +56,7 @@ pub(super) struct Ready {
 struct Taken {
     choice: Choice,
     decoded: Decoded,
+    alpha: Option<Picture>,
     view: View,
 
     /// Whether anything that might have been chosen can't be read.
@@ -110,6 +112,8 @@ impl Source {
     ///
     /// For a VP9 packet with several spatial layers the thumbnail uses the last picture shown
     /// in that packet. Hidden frames can supply references for later pictures.
+    /// For VP9 in `WebM` or Matroska, a second VP9 stream in the block additions
+    /// can supply transparency. PNG keeps it and JPEG puts [white](Caveat::OnWhite) behind it.
     ///
     /// Of an image there is nothing to choose but the size. It is turned the way that the camera noted, and nothing else
     /// that is noted in the file gets into the new one, such as the place where it was taken. Where it is transparent, a PNG
@@ -146,7 +150,7 @@ impl Source {
 impl Shot<'_> {
     /// Bytes that a frame may have. The largest of any level of H.264 are far smaller. Motion JPEG has no such limit, but in
     /// practice its frames are, too.
-    const LARGEST: u64 = 256 << 20;
+    pub(super) const LARGEST: u64 = 256 << 20;
 
     /// Takes the picture that is on at this time, from the start of the source as in [`Source::range`]. Where nothing is,
     /// it is the one before that, or else the first. Of times that were cut off after three digits, the picture that was
@@ -306,7 +310,7 @@ impl Shot<'_> {
         ];
         Ok(Ready {
             picture: decoded.picture,
-            alpha: None,
+            alpha: taken.alpha,
             color,
             rendering,
             shown: Shown::Video {
@@ -505,6 +509,7 @@ impl Shot<'_> {
         Ok(Taken {
             choice,
             decoded,
+            alpha: None,
             view,
             is_damaged,
         })
@@ -524,24 +529,22 @@ impl Shot<'_> {
             return Err(refused(Refusal::Packed));
         }
         let input = Input::new(source.origin().open()?, source.size(), Scan::CHUNK);
-        let laid_out = FromMatroska { source, stored }.lay_out(&[track], input);
+        let mut alpha = Alpha::new(stored_track).map_err(refused)?;
+        let laid_out =
+            FromMatroska { source, stored }.lay_out_with(&[track], input, |block| alpha.see(block));
         let mut laid_out = laid_out.map_err(|kind| match kind {
             // That is about new files.
             ErrorKind::Refused { reason, .. } => refused(reason),
             other => other,
         })?;
 
-        // A second VP9 picture in BlockAdditions may carry the alpha plane.
-        if stored_track.codec == "V_VP9" && laid_out.has_additions(index) {
-            return Err(refused(Refusal::Vp9Additions));
-        }
         let notes = mem::take(&mut laid_out.notes).finish();
         let is_damage = |note: &Note| matches!(note, Note::Damaged(_));
         let is_damaged = source.is_damaged() || notes.iter().any(is_damage);
         let splice = laid_out.splice(source);
         let lane = splice.lane(index);
         let (choice, packet) = self.choose(&lane, splice.start, is_damaged)?;
-        let decoded = self.decode(&Place {
+        let mut decoded = self.decode(&Place {
             lane: &lane,
             track,
             packet,
@@ -550,9 +553,11 @@ impl Shot<'_> {
             setups: &[setup],
             notes: &notes,
         })?;
+        let alpha = alpha.decode(source, choice.place, &notes, &mut decoded)?;
         Ok(Taken {
             choice,
             decoded,
+            alpha,
             view,
             is_damaged,
         })

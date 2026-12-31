@@ -135,11 +135,12 @@
 //! - A WAV file can only be converted, and only if its samples are whole numbers without compression. How long
 //!   compressed sound in one lasts is not known. Titles and marks in it are named in [`Source::notes`] and not read.
 //! - Video thumbnails work with AV1, H.264 and VP9 in standard dynamic range, and with Motion JPEG if each
-//!   picture has one image. AV1 tile lists and VP9 block additions are unsupported.
+//!   picture has one image. AV1 tile lists are unsupported. For VP9 transparency in Matroska or `WebM`,
+//!   the track must declare `AlphaMode` 1 and carry one VP9 mask per block, with one frame per block.
 //! - Of images, only JPEG and PNG files can be opened: no HEIC, AVIF or WebP. They are read whole, so they can't have
 //!   more than 256 MiB. For a thumbnail, the picture may take 1 GiB if it is PNG, which is enough for 268 million pixels
 //!   with 8 bits and transparency, and a third of that if it is JPEG. Nor can a JPEG file be opened if `media-jpeg` can't decode its kind, such as one with four colors for print.
-//! - If an image is transparent in places, so is a PNG thumbnail of it. A JPEG one has white behind it, and no other color
+//! - If an image or video is transparent in places, so is a PNG thumbnail of it. A JPEG one has white behind it, and no other color
 //!   can be chosen.
 //! - Only the first image of a JPEG file is used, not a preview or a map of its brightest parts that comes after it, and
 //!   of an animated PNG file only the image that programs without animations show. Pixels are taken to be square.

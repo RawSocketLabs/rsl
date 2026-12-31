@@ -1,5 +1,6 @@
 //! A picture that is made of one of a video, or of an image.
 
+mod alpha;
 mod decoded;
 mod image;
 mod reel;
