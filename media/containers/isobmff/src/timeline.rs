@@ -197,6 +197,14 @@ impl Place {
         shown.max(0).saturating_add(self.delay)
     }
 
+    /// Undo the rounding of the leading empty edit in [`Self::shown`].
+    /// A streaming movie clock can count both that edit and every track tick.
+    pub(crate) fn boundary(&self, shown: i64, clock: Clock) -> Option<u64> {
+        let ticks = u64::try_from(shown.checked_sub(self.delay)?).ok()?;
+        let from_start = Length::new(ticks, self.clock).ticks_of(clock)?;
+        self.empty.ticks_of(clock)?.checked_add(from_start)
+    }
+
     /// How long it is shown, the wait included, if not to the end.
     fn shown_for(&self) -> Option<Length> {
         let wait = Length::new(self.wait.unsigned_abs(), self.clock);
@@ -312,11 +320,16 @@ impl Timeline {
         Ok(Self(rows))
     }
 
-    /// The clock that all the edits of a movie can be counted in without rounding. It is the source's
-    /// if that will do, or else one as near to it as possible.
-    pub(crate) fn clock(source: Clock, tracks: &[Self]) -> Result<Clock, WriteError> {
+    /// Count all edits and, for streaming, all track ticks without rounding.
+    /// Keep the original movie clock if possible.
+    pub(crate) fn clock(
+        source: Clock,
+        tracks: &[Self],
+        clocks: impl Iterator<Item = Clock> + Clone,
+    ) -> Result<Clock, WriteError> {
         let rates = tracks.iter().flat_map(|track| &track.0);
         let rates = rates.map(|row| row.length.per_second);
+        let rates = rates.chain(clocks.map(|c| u128::from(c.ticks_per_second())));
         let own = u128::from(source.ticks_per_second());
         if rates.clone().all(|rate| own.is_multiple_of(rate)) {
             return Ok(source);

@@ -1163,6 +1163,12 @@ fn tracks_that_can_not_be_copied() {
     };
     let mut source = Source::new(with_data(&single(&elsewhere)));
     assert!(source.plan().is_ok());
+
+    // Even an unused external setup has no place in an HLS initialization section.
+    let (_, tracks) = source.prefaces().unwrap();
+    let mut stream = Index::fragmented(Preface::new(Code::ISOM, &[Code::ISOM]), tracks).unwrap();
+    stream.add(0, &source.packets[0].1).unwrap();
+    assert_eq!(stream.finish_streaming(), Err(WriteError::External));
     source.packets[0].1.setup = 1;
     assert_eq!(source.plan(), Err(WriteError::External));
 

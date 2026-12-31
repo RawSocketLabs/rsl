@@ -144,7 +144,7 @@ mod track;
 pub use code::{Atom, Code};
 pub use entry::{Audio, Entry, Video};
 pub use error::{Error, ErrorKind, WriteError};
-pub use index::{Gap, Index, Piece, Plan};
+pub use index::{Gap, Index, Piece, Plan, Segment, Segments};
 pub use movie::{FileType, Movie};
 pub use new_track::{NewEntry, NewTrack};
 pub use preface::{Preface, TrackPreface};

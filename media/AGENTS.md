@@ -25,7 +25,9 @@ and makes thumbnails of video and images.
   fragment, which then gives its packets one by one. `Index` takes the packets of a new file, all before
   the first byte of it, and gives a `Plan`: how the file starts, and which bytes of the source follow.
   With `Index::fragmented` they go into fragments, each of them final once the next one starts (`moof.rs`,
-  and `part.rs` for one track's share). `NewTrack` describes a track from some other kind of file.
+  and `part.rs` for one track's share). `Index::finish_streaming` writes a zero-duration initialization
+  section for byte-range delivery and returns segment ranges with cumulative presentation ends.
+  `NewTrack` describes a track from some other kind of file.
 - `containers/wav/` (`media-wav`) — reads WAV, RF64 and BW64, and writes WAV, or RF64 where a file is too long for
   that. Its `Reader` tells what the samples are and where, and never asks for them. Sizes in WAV files are often
   wrong, so `reader.rs` holds all rules for what is meant, and says of each file how its size goes with

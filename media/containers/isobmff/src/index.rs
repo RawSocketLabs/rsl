@@ -3,7 +3,7 @@
 use alloc::vec::Vec;
 use core::ops::Range;
 
-use media_types::Packet;
+use media_types::{Packet, Span};
 
 use crate::encode::Atoms;
 use crate::field::Notes;
@@ -63,6 +63,29 @@ pub struct Plan {
 
     /// Where time was moved to the sample before.
     pub gaps: Vec<Gap>,
+}
+
+/// Byte ranges of a fragmented MP4 made by [`Index::finish_streaming`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct Segments {
+    /// The file type and movie boxes that initialize every segment.
+    pub initialization: Range<u64>,
+
+    /// In playback order, each covering one or more complete fragments.
+    pub media: Vec<Segment>,
+}
+
+/// A group of fragments that can be fetched in one request.
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct Segment {
+    /// Absolute file offsets, end excluded.
+    pub bytes: Range<u64>,
+
+    /// Presentation time at the end of this segment, in the movie clock.
+    /// The first starts at zero. Subtract adjacent boundaries to get durations.
+    pub end: Span,
 }
 
 /// The next part of a new file.
@@ -267,7 +290,43 @@ impl Index {
     /// # Errors
     /// If MP4 can't state an edit or a time for these packets, or `moov` would be over the 256 MiB that a
     /// [`Reader`] takes, or have more edits and other atoms in it than the 65,535 that it lists.
-    pub fn finish(mut self) -> Result<Plan, WriteError> {
+    pub fn finish(self) -> Result<Plan, WriteError> {
+        self.finish_with(None)
+    }
+
+    /// Prepare a fragmented MP4 for byte-range delivery. The initialization
+    /// section follows [RFC 8216 section 3.3](https://www.rfc-editor.org/rfc/rfc8216#section-3.3).
+    /// The movie and track headers have zero duration. `mehd` carries the
+    /// full duration and the returned ranges take the place of `sidx`.
+    ///
+    /// The first video track, or the first track without video, sets the
+    /// boundaries. A forced fragment break before a dependent picture stays
+    /// in the same segment. Packet sync flags come from the caller. They
+    /// alone cannot establish independence of all tracks.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::finish`], or if this is not a fragmented file, the main
+    /// track has no samples or starts with a dependent picture, a setup
+    /// references another file, or no movie clock can count every track
+    /// tick and edit exactly.
+    pub fn finish_streaming(self) -> Result<(Plan, Segments), WriteError> {
+        if self.fragments.is_none() {
+            return Err(WriteError::Missing(Code::MVEX));
+        }
+        if self.lanes.iter().any(Lane::has_external) {
+            return Err(WriteError::External);
+        }
+        let mut segments = Segments {
+            initialization: 0..0,
+            media: Vec::new(),
+        };
+        let plan = self.finish_with(Some(&mut segments))?;
+        Ok((plan, segments))
+    }
+
+    fn finish_with(mut self, delivery: Option<&mut Segments>) -> Result<Plan, WriteError> {
+        let streaming = delivery.is_some();
         let ids: Vec<_> = self.lanes.iter().map(Lane::id).collect();
         let mut left_out = Vec::new();
         self.start_fragment();
@@ -284,7 +343,8 @@ impl Index {
         if listed + announced + self.preface.kept.len() >= Notes::MAX {
             return Err(WriteError::TooMany(Code::ELST));
         }
-        let clock = Timeline::clock(self.preface.clock, &timelines)?;
+        let clocks = self.lanes.iter().filter(|_| streaming).map(Lane::clock);
+        let clock = Timeline::clock(self.preface.clock, &timelines, clocks)?;
         let tracks = self.lanes.iter().zip(&timelines);
         let durations = tracks.clone();
         let durations = durations.map(|(lane, timeline)| lane.duration(timeline, clock));
@@ -305,9 +365,11 @@ impl Index {
             let mut out = Atoms::default();
             self.preface.write_file_type(&mut out);
             let moov = out.open(Code::MOOV);
-            self.preface.write_header(&mut out, clock, longest, last_id);
+            let header_time = |ticks| if streaming { 0 } else { ticks };
+            self.preface
+                .write_header(&mut out, clock, header_time(longest), last_id);
             for ((lane, timeline), &duration) in tracks.clone().zip(&durations) {
-                let times = (clock, duration);
+                let times = (clock, header_time(duration));
                 lane.write(&mut out, timeline, times, (frames, wide), quicktime);
             }
             if fragments.is_some() {
@@ -316,7 +378,9 @@ impl Index {
             Kept::write_all(&self.preface.kept, &mut out);
             out.close(moov);
             if let Some(fragments) = &fragments {
-                fragments.write_index(&mut out, &self.lanes);
+                if !streaming {
+                    fragments.write_index(&mut out, &self.lanes);
+                }
             } else {
                 out.start_data(self.size, wide);
             }
@@ -335,6 +399,15 @@ impl Index {
         let start = bytes.len();
         let mut pieces = self.pieces;
         if let Some(fragments) = fragments {
+            if let Some(delivery) = delivery {
+                delivery.initialization = 0..start as u64;
+                delivery.media = fragments.ranges(
+                    start as u64,
+                    &self.lanes,
+                    &durations,
+                    Span::new(longest, clock),
+                )?;
+            }
             let (more, fragments) = fragments.into_parts();
             bytes.extend(more);
             pieces = fragments;

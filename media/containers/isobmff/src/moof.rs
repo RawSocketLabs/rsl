@@ -5,9 +5,11 @@ use alloc::vec::Vec;
 use core::mem;
 use core::ops::{BitOr, Range, Shl};
 
+use media_types::Span;
+
 use crate::encode::Atoms;
 use crate::lane::Lane;
-use crate::{Code, Piece};
+use crate::{Code, Piece, WriteError};
 
 /// Fragments that are closed, and the frames of the one that is open.
 ///
@@ -266,6 +268,57 @@ impl Fragments {
             start: some[0].start,
         });
         joined.collect()
+    }
+
+    /// Byte ranges for a playlist. Each interior boundary is timed on
+    /// the main track. Include leading waits and the tails of other tracks
+    /// even though sidx describes only the main track.
+    pub(crate) fn ranges(
+        &self,
+        first: u64,
+        lanes: &[Lane],
+        durations: &[u64],
+        end: Span,
+    ) -> Result<Vec<crate::Segment>, WriteError> {
+        let main = &lanes[self.main];
+        let groups = self.segments();
+        let initial = groups.first().ok_or(WriteError::Missing(Code::TRUN))?;
+        if main.is_video() && !initial.start.key {
+            return Err(WriteError::NonSync);
+        }
+        if end.ticks == 0 {
+            return Err(WriteError::TimeRange);
+        }
+
+        let mut media = Vec::with_capacity(groups.len());
+        let mut at = first;
+        let mut start = first;
+        for group in groups {
+            let sync = !main.is_video() || (group.start.key && group.start.leads);
+            if at > start && sync {
+                let boundary = main
+                    .boundary(group.start.at, end.clock)
+                    .ok_or(WriteError::TimeRange)?;
+
+                // A forced break in edit-list preroll or padding cannot
+                // define another positive presentation interval.
+                if boundary > 0 && boundary < durations[self.main] {
+                    media.push(crate::Segment {
+                        bytes: start..at,
+                        end: Span::new(boundary, end.clock),
+                    });
+                    start = at;
+                }
+            }
+            at = at
+                .checked_add(group.size)
+                .ok_or(WriteError::TooLarge(Code::MDAT))?;
+        }
+        media.push(crate::Segment {
+            bytes: start..at,
+            end,
+        });
+        Ok(media)
     }
 
     /// All of the fragments' new bytes, and the pieces of the file from there on.

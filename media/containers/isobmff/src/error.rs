@@ -169,7 +169,10 @@ pub enum WriteError {
     /// an empty one before them. Or its first fragment has ended, and a packet starts before what is to be shown.
     Edit,
 
-    /// No clock of up to 2³¹ ticks a second can count the length of every edit in whole ticks.
+    /// The first video sample of a streaming presentation is not a sync sample.
+    NonSync,
+
+    /// No movie clock can count every edit and, for streaming, every track tick exactly.
     Clock,
 
     /// This would be too large.
@@ -207,7 +210,10 @@ impl fmt::Display for WriteError {
                 f.write_str("the uncompressed sound does not divide into equal samples")
             }
             Self::Edit => f.write_str("an edit can't be stated for these packets"),
-            Self::Clock => f.write_str("no clock can count every edit in whole ticks"),
+            Self::NonSync => f.write_str("the first video sample is not a sync sample"),
+            Self::Clock => {
+                f.write_str("no movie clock can count the required times in whole ticks")
+            }
             Self::TooLarge(code) => write!(f, "{code} would be too large"),
             Self::TooMany(code) => write!(f, "there are too many of {code}"),
         }

@@ -886,3 +886,126 @@ fn preroll() {
     ];
     assert_eq!(contents(&file, "sbgp"), expected);
 }
+
+#[test]
+fn streaming_ranges_cover_every_fragment_and_the_audio_tail() {
+    let mut video = picture(1, 1000);
+    video.edits = vec![Edit::Empty(milliseconds(250)), play(0, None)];
+    let mut movie = index(&[video, sound(2)]).unwrap();
+    for sample in [
+        packet(1, [0, 0, HZ], 0, 4),
+        packet(0, [0, 0, 1000], 4, 5),
+        packet(0, [1000, 1000, 1000], 9, 6),
+        packet(1, [HZ, HZ, 4 * HZ], 15, 7),
+    ] {
+        movie.start_fragment();
+        movie.add(sample.track, &sample).unwrap();
+    }
+    let (plan, layout) = movie.finish_streaming().unwrap();
+    let file = assembled(&plan);
+    let range = |r: &std::ops::Range<u64>| {
+        &file[usize::try_from(r.start).unwrap()..usize::try_from(r.end).unwrap()]
+    };
+    let init = range(&layout.initialization);
+    assert_eq!(layout.initialization.start, 0);
+    assert_eq!(&init[4..8], b"ftyp");
+    assert!(contents(init, "ftyp")[0].contains("69736f36"));
+    assert_eq!(&contents(init, "mvhd")[0][32..40], "00000000");
+    assert_eq!(contents(init, "tkhd").len(), 2);
+    assert!(
+        contents(init, "tkhd")
+            .iter()
+            .all(|s| &s[40..48] == "00000000")
+    );
+    assert_eq!(contents(init, "stsz"), ["0".repeat(24), "0".repeat(24)]);
+    assert_eq!(contents(init, "trex").len(), 2);
+    assert_eq!(contents(&file, "sidx"), Vec::<String>::new());
+    assert_eq!(contents(&file, "tfdt").len(), 4);
+    assert!(
+        contents(&file, "tfhd")
+            .iter()
+            .all(|s| s.starts_with("0002"))
+    );
+    let [first, last] = layout.media.as_slice() else {
+        panic!()
+    };
+    let clock = read(&plan).movie().clock;
+    assert_eq!(clock, Clock::per_second(HZ));
+    assert_eq!(first.end, Span::new(60_000, clock));
+    assert_eq!(last.end, Span::new(240_000, clock));
+    assert_eq!(contents(init, "mehd"), ["000000000003a980"]);
+    assert_eq!(first.bytes.start, layout.initialization.end);
+    assert_eq!(last.bytes.start, first.bytes.end);
+    assert_eq!(last.bytes.end, file.len() as u64);
+    for segment in [first, last] {
+        let bytes = range(&segment.bytes);
+        assert_eq!(&bytes[4..8], b"moof");
+        assert_eq!(contents(bytes, "mfhd").len(), 2);
+        let alone = crate::read::Read::all(&bytes![init, bytes]);
+        assert_eq!(alone.fault_kinds(), []);
+        assert_eq!(alone.rows().len(), 2);
+    }
+}
+
+#[test]
+fn streaming_joins_dependent_fragments_and_keeps_an_exact_video_clock() {
+    let mut movie = index(&[picture(1, 30_000)]).unwrap();
+    for (i, pts) in [0, 2, 1, 3].into_iter().enumerate() {
+        let dts = u32::try_from(i).unwrap();
+        let mut sample = packet(0, [pts * 1001, dts * 1001, 1001], i as u64, 1);
+        sample.key = i == 0 || i == 3;
+        movie.start_fragment();
+        movie.add(0, &sample).unwrap();
+    }
+    let (plan, layout) = movie.finish_streaming().unwrap();
+    let clock = Clock::per_second(30_000);
+    let [first, second] = layout.media.as_slice() else {
+        panic!()
+    };
+    assert_eq!(first.end, Span::new(3003, clock));
+    assert_eq!(second.end, Span::new(4004, clock));
+    let file = assembled(&plan);
+    let split = usize::try_from(second.bytes.start).unwrap();
+    assert_eq!(contents(&file[..split], "mfhd").len(), 3);
+    assert_eq!(contents(&file[split..], "mfhd").len(), 1);
+}
+
+#[test]
+fn streaming_restores_a_wait_shorter_than_one_track_tick() {
+    let mut video = picture(1, 25);
+    video.edits = vec![Edit::Empty(milliseconds(41)), play(0, None)];
+    let mut movie = index(&[video]).unwrap();
+    for n in 0..2 {
+        movie.start_fragment();
+        movie
+            .add(0, &packet(0, [n, n, 1], u64::from(n), 1))
+            .unwrap();
+    }
+    let (_, layout) = movie.finish_streaming().unwrap();
+    assert_eq!(layout.media[0].end, milliseconds(81));
+    assert_eq!(layout.media[1].end, milliseconds(121));
+}
+
+#[test]
+fn streaming_requires_a_first_sync_sample_and_a_shared_clock() {
+    let track = picture(1, 1000);
+    let plain = Index::new(
+        Preface::new(Code::ISOM, &[Code::ISOM]),
+        vec![TrackPreface::new(&track).unwrap()],
+    )
+    .unwrap();
+    assert_eq!(
+        plain.finish_streaming(),
+        Err(WriteError::Missing(Code::MVEX))
+    );
+    let mut movie = index(&[track]).unwrap();
+    let mut sample = packet(0, [0, 0, 40], 0, 1);
+    sample.key = false;
+    movie.add(0, &sample).unwrap();
+    assert_eq!(movie.finish_streaming(), Err(WriteError::NonSync));
+
+    let mut movie = index(&[picture(1, 90_001), sound(2)]).unwrap();
+    movie.add(0, &packet(0, [0, 0, 1], 0, 1)).unwrap();
+    movie.add(1, &packet(1, [0, 0, 1], 1, 1)).unwrap();
+    assert_eq!(movie.finish_streaming(), Err(WriteError::Clock));
+}

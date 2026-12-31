@@ -227,6 +227,15 @@ impl Lane {
         self.preface.clock
     }
 
+    /// A streaming initialization section must be self-contained, even
+    /// for sample descriptions that no packet in the selection uses.
+    pub(crate) fn has_external(&self) -> bool {
+        self.preface
+            .setups
+            .iter()
+            .any(|unit| matches!(unit, Unit::External))
+    }
+
     pub(crate) fn is_video(&self) -> bool {
         self.preface.handler == Code::VIDE
     }
@@ -584,6 +593,11 @@ impl Lane {
     /// How it goes on in the open fragment, if it does.
     pub(crate) fn fragment_start(&self) -> Option<Start> {
         self.part.as_ref().and_then(Part::start)
+    }
+
+    /// A fragment boundary in the exact movie clock.
+    pub(crate) fn boundary(&self, at: i64, clock: Clock) -> Option<u64> {
+        self.part.as_ref()?.place.boundary(at, clock)
     }
 
     /// When the last thing that is shown ends, in the file's time.
