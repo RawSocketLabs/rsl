@@ -149,8 +149,13 @@ every parameter set needed from each random access point onward before its
 first use. The caller verifies the picture boundaries and marks independent
 pictures. Supply the profile, constraint flags and level for the entire
 stream. When all SPS values agree, take the three bytes after the SPS NAL
-header. The PMT permits still pictures and includes the timing descriptor
-even when the sequence has no VUI timing. AVC 24-hour pictures are excluded.
+header. The PMT permits still pictures. AVC 24-hour pictures are excluded.
+
+The PMT carries the AVC timing and HRD descriptor without timing values.
+Include `num_units_in_tick` and `time_scale` in the stream's VUI when
+successive non-still pictures in **presentation order** are over 700 ms
+apart or when HRD parameters set `low_delay_hrd_flag` to 1. Check this
+separately from DTS spacing, since pictures can be reordered.
 
 ```rust
 use media_mpegts::{AvcAccessUnit, AvcMuxer};

@@ -13,8 +13,14 @@ use crate::{Packet, PesHeader};
 /// Supply a complete Annex B access unit beginning with a four-byte start
 /// code and an access unit delimiter. From each random access point onward,
 /// provide every SPS and PPS before it is needed, even if it was sent earlier.
-/// The muxer checks the delimiter, not the picture syntax. AVC 24-hour
-/// pictures, which cannot have explicit timestamps, are unsupported.
+/// The muxer checks only the delimiter. AVC 24-hour pictures, which cannot
+/// have explicit timestamps, are unsupported.
+///
+/// The program map supplies no timing values. Include VUI timing in the
+/// stream if successive non-still pictures in presentation order are over
+/// 700 ms apart, or if HRD parameters set `low_delay_hrd_flag` to 1.
+/// The [DTS limit](AvcMuxer::MAX_INTERVAL) applies independently.
+//~ models itu-t-h222-0#2.7.4
 //~ models itu-t-h222-0#2.14.1
 #[derive(Clone, Copy, Debug)]
 pub struct AvcAccessUnit<'a> {
