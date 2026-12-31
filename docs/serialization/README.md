@@ -71,10 +71,18 @@ To write from `&UserId`, copy the value into `u64::from(*id)` and use the
 format's integer writer. The schema retains `UserId` by default and reports
 the integer mapping. This needs no hand-written codec per format.
 
+**Decision.** Declare `#[schema(min = 1)]` on `UserId` alongside `#[codec(via = u64)]`.
+Published contracts record the inclusive minimum. CI compares the declared bound
+against every supported release and runs conversion tests. For this rule,
+`UserId::try_from(0)` must fail and `1` must round-trip. A schema tool cannot
+infer the bound from arbitrary Rust or prove agreement from examples alone.
+
+When the bound describes both accepted and emitted values, either change can
+break compatibility with v1. Raising the minimum to 10 rejects an old writer's
+7. Lowering it to 0 permits a new writer to emit 0, which v1 rejects.
+
 **Open.** A borrowed writer cannot move a non-`Copy` value out of a reference.
-Consider `From<&T>` for that case. A schema tool also cannot infer the nonzero
-rule from arbitrary Rust. If a later reader rejects 7, the mapping still says
-`u64`. Decide how published contracts expose and check such constraints.
+Consider `From<&T>` for that case.
 
 ### Inspecting shared and recursive types
 
