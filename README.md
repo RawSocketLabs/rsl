@@ -67,7 +67,8 @@ no cross-repo version pinning to keep in sync.
 - **`media-h264`** (`media/codecs/h264`) — takes H.264 streams and packets apart, reads the parameter sets and what
   each slice says before its samples, and decodes pictures, also those of interlaced streams, doing no I/O itself.
 - **`media-av1`** (`media/codecs/av1`) — reads AV1 sequence and frame headers and decodes pictures in display order,
-  including inter prediction and film grain, doing no I/O itself. Tile lists are unsupported.
+  including inter prediction and film grain, doing no I/O itself. With caller-supplied anchor pictures,
+  `Decoder::camera` also decodes individual entries from a tile list.
 - **`media-png`** (`media/codecs/png`) — encodes gray and RGB pictures, also transparent ones, as PNG images with 8 or
   16 bits, and says what their colors mean. It decodes all kinds of PNG images, also damaged ones, or only says what a
   file has, doing no I/O itself.
