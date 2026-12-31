@@ -34,6 +34,10 @@
 //! }
 //! ```
 //!
+//! In a stream, pass a [`Kind::VideoSet`] unit to [`VideoSet::new`] to
+//! read the layer sets, picture buffering limits and any clock. Parameter
+//! sets are bounded to 32 MiB each before removing escape bytes.
+//!
 //! Section numbers refer to ITU-T H.265, edition 11.
 
 #![no_std]
@@ -41,14 +45,19 @@
 
 extern crate alloc;
 
+mod bits;
 mod error;
 mod profile;
 mod setup;
+mod timing;
 mod unit;
 mod units;
+mod video_set;
 
 pub use error::Error;
 pub use profile::ProfileTierLevel;
 pub use setup::{Array, Setup};
+pub use timing::{Ordering, Timing};
 pub use unit::{Kind, Unit};
 pub use units::{SizeLen, Units};
+pub use video_set::VideoSet;

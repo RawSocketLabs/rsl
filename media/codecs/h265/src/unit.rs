@@ -116,6 +116,21 @@ impl<'a> Unit<'a> {
         })
     }
 
+    /// Check the kind and the bound before allocating any unescaped data.
+    /// Layer-specific structures can use different syntax at the same ID.
+    pub(crate) fn parameter(&self, expected: Kind) -> Result<Cow<'a, [u8]>, Error> {
+        if self.kind != expected {
+            return Err(Error::Value("nal_unit_type"));
+        }
+        if self.layer != 0 {
+            return Err(Error::Layer(self.layer));
+        }
+        if self.bytes.len() > 32 << 20 {
+            return Err(Error::Long(self.bytes.len()));
+        }
+        self.payload()
+    }
+
     /// The raw byte sequence payload (RBSP), including any trailing bits and
     /// CABAC zero words. Borrows the original payload when no escape needs
     /// removing. Otherwise the copy takes at most the stored payload size.

@@ -1,6 +1,7 @@
 //! The common 96 bits of `profile_tier_level` and the file configuration.
 
 use crate::Error;
+use crate::bits::Bits;
 
 /// The general profile, tier and level of an HEVC stream (section 7.3.3).
 /// Keep the bit ordering of the parameter set and configuration record.
@@ -35,6 +36,27 @@ impl ProfileTierLevel {
     #[must_use]
     pub const fn compatible_with(&self, profile: u8) -> bool {
         profile < 32 && self.compatibility & (0x8000_0000 >> profile) != 0
+    }
+
+    /// In a base-layer parameter set the general profile starts on a byte
+    /// boundary. Each lower temporal sublayer can also have a profile (88
+    /// bits) and a level (8 bits), independently. The flags always fill
+    /// two bytes when any lower sublayer exists.
+    pub(crate) fn in_set(bits: &mut Bits<'_>, sublayers: u8) -> Result<Self, Error> {
+        let general = Self::read(bits.aligned::<12>()?)?;
+        if sublayers > 1 {
+            let mut flags = bits.take(16)?;
+            for _ in 1..sublayers {
+                if flags & 0x8000 != 0 {
+                    bits.skip(88)?;
+                }
+                if flags & 0x4000 != 0 {
+                    bits.skip(8)?;
+                }
+                flags <<= 2;
+            }
+        }
+        Ok(general)
     }
 
     /// Read the twelve bytes shared by the file and the general profile in a

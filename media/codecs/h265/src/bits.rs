@@ -1,0 +1,107 @@
+//! Header fields within a raw byte sequence payload (sections 7 and 9.2).
+
+use crate::Error;
+
+/// A position before the final stop bit. No syntax element can consume that bit.
+pub(crate) struct Bits<'a> {
+    /// Unescaped bytes of a parameter set.
+    bytes: &'a [u8],
+
+    /// Number of bits already read.
+    at: usize,
+
+    /// Position of `rbsp_stop_one_bit`.
+    end: usize,
+}
+
+impl<'a> Bits<'a> {
+    /// Parameter sets end at the byte that contains the stop bit. Only slices
+    /// can have CABAC zero words after it.
+    pub(crate) fn new(bytes: &'a [u8]) -> Result<Self, Error> {
+        let &last = bytes.last().ok_or(Error::Short)?;
+        if last == 0 {
+            return Err(Error::Value("rbsp_trailing_bits"));
+        }
+        let total = bytes.len().checked_mul(8).ok_or(Error::Long(bytes.len()))?;
+        let end = total - 1 - last.trailing_zeros() as usize;
+        Ok(Self { bytes, at: 0, end })
+    }
+
+    pub(crate) const fn remaining(&self) -> usize {
+        self.end - self.at
+    }
+
+    pub(crate) fn finish(&self) -> Result<(), Error> {
+        if self.at == self.end {
+            Ok(())
+        } else {
+            Err(Error::Extra)
+        }
+    }
+
+    pub(crate) fn skip(&mut self, count: u32) -> Result<(), Error> {
+        if count as usize > self.end - self.at {
+            return Err(Error::Short);
+        }
+        self.at += count as usize;
+        Ok(())
+    }
+
+    /// Up to 57 bits are visible even if the first one ends a byte. The
+    /// lookahead can include the stop bit, but [`Self::skip`] cannot.
+    fn ahead(&self) -> u64 {
+        let rest = &self.bytes[self.at / 8..];
+        let word = rest.first_chunk::<8>().copied().unwrap_or_else(|| {
+            let mut padded = [0; 8];
+            padded[..rest.len()].copy_from_slice(rest);
+            padded
+        });
+        u64::from_be_bytes(word) << (self.at % 8)
+    }
+
+    /// A fixed-width unsigned integer, most significant bit first.
+    pub(crate) fn take(&mut self, count: u32) -> Result<u32, Error> {
+        debug_assert!((1..=32).contains(&count));
+        let word = self.ahead();
+        self.skip(count)?;
+        Ok(u32::try_from(word >> (64 - count)).unwrap_or(u32::MAX))
+    }
+
+    pub(crate) fn byte(&mut self, count: u32) -> Result<u8, Error> {
+        debug_assert!(count <= 8);
+        Ok(self.take(count)?.to_le_bytes()[0])
+    }
+
+    pub(crate) fn flag(&mut self) -> Result<bool, Error> {
+        Ok(self.take(1)? != 0)
+    }
+
+    /// A whole number of bytes at a byte boundary.
+    pub(crate) fn aligned<const N: usize>(&mut self) -> Result<&'a [u8; N], Error> {
+        debug_assert!(self.at.is_multiple_of(8));
+        let start = self.at / 8;
+        self.skip(u32::try_from(N * 8).map_err(|_| Error::Short)?)?;
+        self.bytes[start..].first_chunk().ok_or(Error::Short)
+    }
+
+    /// Unsigned Exp-Golomb. With at most 31 leading zeros the largest value
+    /// is 2^32 − 2, so a field stored as one less can safely be incremented.
+    pub(crate) fn ue(&mut self) -> Result<u32, Error> {
+        let zeros = self.ahead().leading_zeros();
+        if zeros > 31 {
+            return Err(Error::Value("Exp-Golomb code"));
+        }
+        self.skip(zeros)?;
+        Ok(self.take(zeros + 1)? - 1)
+    }
+
+    /// Check a count before using it for a loop, index or allocation.
+    pub(crate) fn limited(&mut self, max: u32, name: &'static str) -> Result<u32, Error> {
+        let n = self.ue()?;
+        if n > max {
+            Err(Error::Value(name))
+        } else {
+            Ok(n)
+        }
+    }
+}
