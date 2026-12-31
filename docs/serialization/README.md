@@ -221,6 +221,19 @@ match command.opcode {
 
 ### Proposed module entry points
 
+Use explicit functions for each output destination a codec supports. A caller
+can tell which buffer or stream contract applies from the function name.
+
+| Example call | Destination |
+| --- | --- |
+| `bnb::encode_into(&cmd, &mut buffer)` | Reusable `Vec<u8>` |
+| `bnb::encode_slice(&cmd, &mut buf[..])` | Fixed-size `&mut [u8]` |
+| `bnb::encode_writer(&cmd, &mut stream)` | Output stream |
+
+Specify allocation, append behavior and partial writes separately. For example,
+[XML slice encoding](../../codecs/xml/src/encode.rs) stages a document in a
+temporary vector to leave the destination unchanged on error.
+
 For byte slices, `bnb::decode::<Command>(bytes)` requires one complete message,
 matching `Command::decode_exact(bytes)`. Reject trailing whole bytes. For bit-packed
 messages, unused bits in the final byte count as padding.
