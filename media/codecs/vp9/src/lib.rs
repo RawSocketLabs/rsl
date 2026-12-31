@@ -81,6 +81,6 @@ pub use decoder::{Decoder, Shown};
 pub use error::Error;
 pub use frames::Frames;
 pub use header::{Filter, Frame, FrameKind, Header, Headers, Inter, Reference};
-pub use image::Image;
+pub use image::{ColorConfig, Image};
 pub use tiles::{Tile, Tiles};
 pub use tools::{LoopFilter, Quantizer, Segment, Segmentation};

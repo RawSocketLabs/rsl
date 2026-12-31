@@ -61,6 +61,20 @@ impl<'a> Bits<'a> {
         Ok(profile)
     }
 
+    /// For a prefix probe, stop at the sync code or rule out a keyframe.
+    pub(crate) fn key_profile(&mut self) -> Result<Option<u8>, Error> {
+        let profile = self.profile()?;
+
+        // show_existing_frame or a nonzero frame_type.
+        if self.flag()? || self.flag()? {
+            return Ok(None);
+        }
+
+        // show_frame and error_resilient_mode do not affect the picture description.
+        self.byte(2)?;
+        Ok(Some(profile))
+    }
+
     /// The magnitude comes first. Even a zero has a sign bit.
     pub(crate) fn signed(&mut self, count: u8) -> Result<i8, Error> {
         debug_assert!(count <= 7);

@@ -1,7 +1,7 @@
 //! Frames put together field by field, including the state passed from one to the next.
 
 use media_picture::{Layout, Range, Siting};
-use media_vp9::{Error, Frame, FrameKind, Header, Headers, Image};
+use media_vp9::{ColorConfig, Error, Frame, FrameKind, Header, Headers, Image};
 
 use crate::put::Put;
 
@@ -52,6 +52,22 @@ fn profiles_control_depth_subsampling_and_the_extra_reserved_bit() {
         let prefix = &data[..Image::KEYFRAME_PREFIX];
         assert_eq!(Image::keyframe(prefix), Ok(Some(image)));
         assert_eq!(Image::keyframe(&data), Ok(Some(image)));
+        let end = if profile == 3 && image.color_space != 7 {
+            6
+        } else {
+            5
+        };
+        let config = ColorConfig::keyframe(&data[..end]).unwrap().unwrap();
+        assert_eq!(config.profile, image.profile);
+        assert_eq!(config.color_space, image.color_space);
+        assert_eq!(
+            (config.depth, config.layout, config.range),
+            (depth, layout, range)
+        );
+        assert_eq!(ColorConfig::keyframe(&data), Ok(Some(config)));
+        for short in 0..end {
+            assert_eq!(ColorConfig::keyframe(&data[..short]), Err(Error::Short));
+        }
         assert_eq!(u32::from(image.profile), profile);
         assert_eq!((image.render_width, image.render_height), (65_536, 1));
         let f = image.format;
@@ -95,6 +111,7 @@ fn a_keyframe_prefix_needs_no_tile_or_references() {
 
     for first in [0x88, 0x86, 0x84] {
         assert_eq!(Image::keyframe(&[first]), Ok(None));
+        assert_eq!(ColorConfig::keyframe(&[first]), Ok(None));
     }
     assert_eq!(Image::keyframe(&[0xb8]), Err(Error::Value("reserved_zero")));
     assert_eq!(Image::keyframe(&[0]), Err(Error::Value("frame_marker")));
@@ -102,10 +119,20 @@ fn a_keyframe_prefix_needs_no_tile_or_references() {
 
 #[test]
 fn invalid_colors_and_nonzero_padding_are_refused() {
-    for (profile, colors) in [(0, "111"), (1, "010 0 11 0"), (3, "1 111 1"), (2, "0 111")] {
+    for (profile, colors) in [
+        (0, "111"),
+        (1, "010 0 11 0"),
+        (3, "1 111 1"),
+        (3, "0 001 0 10 1"),
+        (2, "0 111"),
+    ] {
         let bytes = Put::key(profile, colors).size(8, 8).bits("0").finish("0");
         assert!(matches!(Headers::new().read(&bytes), Err(Error::Value(_))));
         assert!(matches!(Image::keyframe(&bytes), Err(Error::Value(_))));
+        assert!(matches!(
+            ColorConfig::keyframe(&bytes),
+            Err(Error::Value(_))
+        ));
     }
     let mut headers = Headers::new();
     assert_eq!(headers.read(&[0xb8]), Err(Error::Value("reserved_zero")));

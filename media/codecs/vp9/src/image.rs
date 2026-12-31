@@ -5,6 +5,103 @@ use media_picture::{Color, Format, Layout, Range, Siting};
 use crate::bits::Bits;
 use crate::{Error, Reference};
 
+/// Color and sampling as signaled by a VP9 keyframe, before the frame size.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct ColorConfig {
+    /// VP9 profile, from 0 to 3.
+    pub profile: u8,
+
+    /// Number of bits per sample, either 8, 10 or 12.
+    pub depth: u8,
+
+    /// The VP9 `color_space` number. Zero leaves it to the container, and 7 denotes sRGB.
+    pub color_space: u8,
+
+    /// Relative plane sizes. sRGB has three full-size planes in green, blue, red order.
+    pub layout: Layout,
+
+    /// Nominal sample range, always full for sRGB.
+    pub range: Range,
+}
+
+impl ColorConfig {
+    /// Reads just enough of the first frame to describe a track's color and sampling.
+    /// As in [`Image::keyframe`], a hidden keyframe counts. A redisplay or any other
+    /// kind of frame returns `None`. No size, tile data or index is required.
+    ///
+    /// # Errors
+    ///
+    /// On an invalid or incomplete prefix. A keyframe needs five bytes, or six
+    /// for profile 3 with a color space other than sRGB.
+    pub fn keyframe(bytes: &[u8]) -> Result<Option<Self>, Error> {
+        let mut bits = Bits::new(bytes);
+        let Some(profile) = bits.key_profile()? else {
+            return Ok(None);
+        };
+        Ok(Some(Self::read(&mut bits, profile, true)?))
+    }
+
+    fn read(bits: &mut Bits<'_>, profile: u8, key: bool) -> Result<Self, Error> {
+        if bits.short()? != 0x4983 || bits.byte(8)? != 0x42 {
+            return Err(Error::Value("frame sync code"));
+        }
+
+        // Profile zero intra-only frames have no color_config syntax.
+        if !key && profile == 0 {
+            return Ok(Self {
+                profile,
+                depth: 8,
+                color_space: 1,
+                layout: Layout::Yuv420,
+                range: Range::Unspecified,
+            });
+        }
+        let depth = if profile < 2 {
+            8
+        } else if bits.flag()? {
+            12
+        } else {
+            10
+        };
+        let space = bits.byte(3)?;
+        let odd = profile & 1 != 0;
+        let (range, layout) = if space == 7 {
+            if !odd {
+                return Err(Error::Value("color_space"));
+            }
+            (Range::Full, Layout::Yuv444)
+        } else {
+            let range = if bits.flag()? {
+                Range::Full
+            } else {
+                Range::Limited
+            };
+            let layout = if odd {
+                match bits.byte(2)? {
+                    0 => Layout::Yuv444,
+                    1 => Layout::Yuv440,
+                    2 => Layout::Yuv422,
+                    _ => return Err(Error::Value("subsampling")),
+                }
+            } else {
+                Layout::Yuv420
+            };
+            (range, layout)
+        };
+        if odd {
+            bits.zero()?;
+        }
+        Ok(Self {
+            profile,
+            depth,
+            color_space: space,
+            layout,
+            range,
+        })
+    }
+}
+
 /// The description that stays with a picture, including when it is shown again.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[non_exhaustive]
@@ -47,30 +144,22 @@ impl Image {
     /// bytes are needed, even when a separate render size is given.
     pub fn keyframe(bytes: &[u8]) -> Result<Option<Self>, Error> {
         let mut bits = Bits::new(bytes);
-        let profile = bits.profile()?;
-
-        // show_existing_frame or a nonzero frame_type.
-        if bits.flag()? || bits.flag()? {
+        let Some(profile) = bits.key_profile()? else {
             return Ok(None);
-        }
-
-        // show_frame and error_resilient_mode do not affect the picture description.
-        bits.byte(2)?;
+        };
         let (image, _) = Self::intra(&mut bits, profile, true)?;
         Ok(Some(image))
     }
 
     /// Keyframes and intra-only frames carry their own sizes and refresh masks.
     pub(crate) fn intra(bits: &mut Bits<'_>, profile: u8, key: bool) -> Result<(Self, u8), Error> {
-        if bits.short()? != 0x4983 || bits.byte(8)? != 0x42 {
-            return Err(Error::Value("frame sync code"));
-        }
-        let (depth, space, range, layout) = if key || profile > 0 {
-            Self::colors(bits, profile)?
-        } else {
-            // Profile zero intra-only frames have no color_config syntax.
-            (8, 1, Range::Unspecified, Layout::Yuv420)
-        };
+        let ColorConfig {
+            depth,
+            color_space: space,
+            range,
+            layout,
+            ..
+        } = ColorConfig::read(bits, profile, key)?;
         let refreshes = if key { 255 } else { bits.byte(8)? };
         let (width, height) = size(bits)?;
         let mut format = Format::new(width, height, layout, depth);
@@ -80,45 +169,6 @@ impl Image {
         }
         let image = Self::with_render(bits, profile, space, format)?;
         Ok((image, refreshes))
-    }
-
-    fn colors(bits: &mut Bits<'_>, profile: u8) -> Result<(u8, u8, Range, Layout), Error> {
-        let depth = if profile < 2 {
-            8
-        } else if bits.flag()? {
-            12
-        } else {
-            10
-        };
-        let space = bits.byte(3)?;
-        let odd = profile & 1 != 0;
-        let (range, layout) = if space == 7 {
-            if !odd {
-                return Err(Error::Value("color_space"));
-            }
-            (Range::Full, Layout::Yuv444)
-        } else {
-            let range = if bits.flag()? {
-                Range::Full
-            } else {
-                Range::Limited
-            };
-            let layout = if odd {
-                match bits.byte(2)? {
-                    0 => Layout::Yuv444,
-                    1 => Layout::Yuv440,
-                    2 => Layout::Yuv422,
-                    _ => return Err(Error::Value("subsampling")),
-                }
-            } else {
-                Layout::Yuv420
-            };
-            (range, layout)
-        };
-        if odd {
-            bits.zero()?;
-        }
-        Ok((depth, space, range, layout))
     }
 
     /// An inter frame can take its size from any one of its three references.
