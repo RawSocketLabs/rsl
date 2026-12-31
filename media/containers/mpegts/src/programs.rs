@@ -10,7 +10,8 @@ use crate::{
 };
 
 /// Which part of [`Programs`] to read again after a packet.
-/// Multiple changes in one packet refer to the final state after that packet.
+/// With [`Programs::push`], only the final state after that packet is available.
+/// [`Continuity::update_programs`] reports each state as it takes effect.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum Change {
@@ -151,12 +152,31 @@ impl Programs {
         mut observe: impl FnMut(&Self, Result<Change, SectionError>),
     ) {
         let pid = packet.pid();
+        let repeat = sequence == Sequence::Duplicate && packet.starts_unit() && !self.all_mapped();
         let input = if pid == Packet::PAT {
             // A jump can interrupt partial bytes, but complete CRC-checked
             // sections already received for this version remain usable.
             self.pat.push(packet, sequence)
         } else if let Some(receiver) = self.receivers.get_mut(&pid) {
-            receiver.push(packet, sequence)
+            if repeat {
+                // A shared PID keeps its counter while one program leaves and
+                // returns. For the returning program a repeated start is new.
+                // Skip the pointer prefix and restart any trailing section
+                // using only bytes transmitted under the current assignments.
+                receiver.continuous = None;
+                let mut sections = receiver.push(packet, Sequence::First);
+
+                // Decide for the whole packet before installing any version.
+                // Never replay changes or errors for continuing assignments.
+                sections.retain(|result| {
+                    matches!(result, Ok(Section::Map(map))
+                        if self.map_pid(map.program_number()) == Some(pid)
+                            && self.map(map.program_number()).is_none())
+                });
+                sections
+            } else {
+                receiver.push(packet, sequence)
+            }
         } else {
             return;
         };

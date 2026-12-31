@@ -444,3 +444,51 @@ fn switching_away_and_back_in_one_packet_still_starts_new_map_history() {
     }
     assert!(programs.all_mapped());
 }
+
+#[test]
+fn a_repeat_on_a_shared_pid_only_supplies_the_returning_program() {
+    let both = [(1, PID), (2, PID)];
+    let start = directory(1, 0, 0, 0, &both);
+    let left = directory(1, 1, 0, 0, &[(2, PID)]);
+    let back = directory(1, 2, 0, 0, &both);
+    let again = map(1, 1, false);
+    for split in 1..=again.len() {
+        let mut history = media_mpegts::Continuity::default();
+        let mut programs = Programs::default();
+        let mut seen = Vec::new();
+        let one = map(1, 0, true);
+        let two = map(2, 0, false);
+        let next = map(2, 1, true);
+        let body = [&[0][..], &one, &two, &next, &again[..split]].concat();
+        let repeated = packet(PID, 4, true, &body);
+        let mut packets = vec![
+            packet(0, 0, true, &[&[0][..], &start].concat()),
+            repeated,
+            packet(0, 1, true, &[&[0][..], &left, &back].concat()),
+            repeated,
+        ];
+        if split < again.len() {
+            packets.push(packet(PID, 5, false, &again[split..]));
+        }
+        for (i, bytes) in packets.iter().enumerate() {
+            let packet = Packet::read(bytes).unwrap();
+            let sequence = history.check(&packet);
+            if i == 3 {
+                assert_eq!(sequence, Sequence::Duplicate);
+            }
+            history.update_programs(&mut programs, &packet, sequence, |current, event| {
+                if let Change::Map(entry) = event.unwrap() {
+                    seen.push((entry.number, current.map(entry.number).unwrap().version()));
+                }
+            });
+        }
+        let mut expected = vec![(1, 0), (2, 0), (2, 1)];
+        if split == again.len() {
+            expected.push((1, 1));
+        }
+        expected.extend([(1, 0), (1, 1)]);
+        assert_eq!(seen, expected, "split {split}");
+        assert!(programs.all_mapped());
+        assert_eq!(programs.finish(), []);
+    }
+}
