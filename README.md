@@ -36,35 +36,32 @@ no cross-repo version pinning to keep in sync.
   with correction reports rather than a misleading lossless-transform abstraction.
 - **`rfus`** (`types/rfus`) — RF frequency / sample-rate / scan-target parsing.
 - **`uri`** (`types/uri`) — URI encodings; so far, percent-encoding of form and query data.
-- **`media`** (`media/media`) — opens MP4, MOV, Matroska, WebM, Ogg, FLAC, WAV, JPEG and PNG files and describes them in the same
-  terms, saying what is damaged and what was not read. Remuxes them and takes out tracks without
-  coding anything anew, cuts them to a range of time, and turns MP4 and Matroska files into each other.
-  Converts FLAC and WAV files, Opus in Ogg files, and tracks of FLAC, Opus and PCM, to WAV and FLAC.
-  Encodes AV1, H.264, HEVC and VP9 video as H.264 in MP4 or Matroska. MP4 can keep the original audio.
-  Makes PNG and JPEG thumbnails
-  of these videos, Motion JPEG and still images.
-  The crates after the next are what it is built on.
-- **`media-cli`** (`media/cli`) — the program `rmedia`: `rmedia inspect` prints what `media` says of a
-  file, as a table or as JSON, `cut`, `extract` and `remux` make new ones, and `convert` turns FLAC,
-  Opus and PCM into WAV and FLAC. `convert --video h264 --audio copy` encodes the pictures and keeps
-  the original sound in MP4. `convert --video-only h264` encodes a silent MP4 or Matroska file.
-  `thumbnail` makes a PNG or JPEG file of a picture of a
-  video, or of an image.
-- **`media-types`** (`media/types`) — audio and video packets and track timing as containers store
-  them.
+- **[`media`](media/media/src/lib.rs)** — Rust builders for inspecting files, copying tracks, cutting clips,
+  converting audio and video, making thumbnails and packaging on-demand HLS. Inspect the stored packets
+  and clocks directly or ask for a plan that describes the output and any changes to timing or metadata.
+- **[`media-cli`](media/cli/README.md)** — the `rmedia` program. Start with `rmedia inspect movie.mp4`,
+  add `--json` for a script, or try `rmedia hls movie.mp4 stream --plan` to preview a package.
+  See the [FFmpeg command equivalents](media/cli/README.md#instead-of-ffmpeg-and-ffprobe) and
+  [current limits](media/cli/README.md#what-it-cant-do-yet).
+- **`media-types`** (`media/types`) — stored audio and video packets, track timing, and segment
+  byte ranges with exact end times.
 - **`media-matroska`** (`media/containers/matroska`) — reads Matroska and WebM tracks and packets
   with their byte offsets, and makes new files from them or from packets of other files, doing no I/O
   itself.
 - **`media-isobmff`** (`media/containers/isobmff`) — reads MP4 and MOV tracks and packets with their
   byte offsets, from whole and fragmented files, and copies them into new files, doing no I/O itself.
+- **[`media-mpegts`](media/containers/mpegts/README.md)** — reads transport packets, program tables and
+  PES data, tracks changes in program assignments and writes single-program H.264 streams.
+- **[`hls`](protocols/application/hls/README.md)** — writes on-demand playlists addressing byte ranges
+  in a fragmented MP4 or an MPEG transport stream.
 - **`media-wav`** (`media/containers/wav`) — reads WAV files, also those that are wrong about their size, and writes
   them at any length with samples of 1 to 32 bits, doing no I/O itself.
-- **`media-ogg`** (`media/containers/ogg`) — reads Ogg files: their streams, pages and packets, with byte offsets, also
-  from damaged files, doing no I/O itself.
+- **`media-ogg`** (`media/containers/ogg`) — reads Ogg pages and packets with byte offsets, reports
+  damaged streams and writes a logical stream of complete packets.
 - **`media-flac`** (`media/codecs/flac`) — decodes and encodes FLAC, one frame at a time, doing no I/O
   itself.
-- **`media-opus`** (`media/codecs/opus`) — decodes Opus in all its modes, also surround, and reads its packets and
-  headers, doing no I/O itself.
+- **[`media-opus`](media/codecs/opus/README.md)** — decodes SILK, CELT and hybrid packets, including
+  multistream audio. Encodes mono or stereo 48 kHz audio as 20 ms full-band CELT packets.
 - **`media-picture`** (`media/picture`) — decoded pictures as decoders hand them over and encoders take them: planes of
   samples, how they are laid out and what their colors mean. It also makes small, upright pictures in red, green and
   blue of them, transparent ones too, and recognizes the color profiles (ICC) of well-known colors.
@@ -74,9 +71,11 @@ no cross-repo version pinning to keep in sync.
 - **`media-h265`** (`media/codecs/h265`) — reads H.265 (HEVC) units from byte streams, MP4 and Matroska packets
   and track configurations, including layer limits and clocks in video parameter sets. Decodes intra
   and inter pictures, with their display timing and crop information.
-- **`media-av1`** (`media/codecs/av1`) — reads AV1 sequence and frame headers and decodes pictures in display order,
-  including inter prediction and film grain, doing no I/O itself. With caller-supplied anchor pictures,
-  `Decoder::camera` also decodes individual entries from a tile list.
+- **[`media-av1`](media/codecs/av1/README.md)** — reads sequence and frame headers, decodes pictures
+  in display order with inter prediction and film grain, and encodes 8-bit 4:2:0 video.
+  With caller-supplied anchor pictures, `Decoder::camera` also decodes individual entries from a tile list.
+- **`media-vp9`** (`media/codecs/vp9`) — splits indexed packets into frames, reads headers and
+  decodes pictures, including frames that reuse a previous picture.
 - **`media-png`** (`media/codecs/png`) — encodes gray and RGB pictures, also transparent ones, as PNG images with 8 or
   16 bits, and says what their colors mean. It decodes all kinds of PNG images, also damaged ones, or only says what a
   file has, doing no I/O itself.

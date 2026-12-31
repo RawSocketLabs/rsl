@@ -8,6 +8,22 @@ WAV, FLAC and Ogg Opus, encodes video as H.264 or AV1, packages HLS and makes th
 cargo install --path media/cli
 ```
 
+Try the examples with the [sample files](../media/tests/clips/README.md). For commands that
+write media, add `--plan` to see the selected tracks, timing and warnings before creating the
+destination. Some plans encode or copy to temporary storage to get the exact result.
+
+| Task | Example |
+| --- | --- |
+| [Find track numbers](#look-into-a-file) | `rmedia inspect talk.mp4 --json` |
+| [Copy a time range](#cut-out-a-part) | `rmedia cut talk.mp4 clip.mp4 --from 0.7 --to 1.7` |
+| [Save a frame](#make-a-picture-of-a-video) | `rmedia thumbnail talk.mp4 cover.png --at 1.2 --width 100` |
+| [Encode AV1 and keep the audio](#convert-video-to-av1) | `rmedia convert talk.mp4 av1.mp4 --video av1 --audio copy` |
+| [Compress audio](#make-a-small-ogg-opus-file) | `rmedia convert talk.flac voice.opus` |
+| [Package a stream](#serve-a-video-on-demand-with-hls) | `rmedia hls talk.mp4 stream --segment-duration 1` |
+
+For another workflow, see the [FFmpeg and ffprobe equivalents](#instead-of-ffmpeg-and-ffprobe)
+and [current limits](#what-it-cant-do-yet).
+
 ## Look into a file
 
 ```console
