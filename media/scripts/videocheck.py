@@ -117,7 +117,6 @@ def decoded(path, interval=None):
 
 def select(pixels, times, start, end):
     """Include pictures on screen at either boundary and clip their durations."""
-    start = max(times[0], start)
     frames, boundaries = [], []
     for data, at, until in zip(pixels, times[:-1], times[1:], strict=True):
         if max(at, start) < min(until, end):
@@ -214,14 +213,20 @@ def check_pictures(path, expected, interval, color):
 def check(build, folder, source):
     w, h, pixels, times, color = decoded(source)
     source_tick, times = timeline(source, times)
-    pictures = samples = 0
-    for cut, qp, interval in [(False, 26, 7), (True, 20, 3)]:
+    files = pictures = samples = 0
+    cases = [("all", 26, 7), ("cut", 20, 3)]
+    if times[0] > 0:
+        cases.append(("wait", 23, 4))
+    for cut, qp, interval in cases:
         options = ["--video-only", "h264", "--quantizer", str(qp), "--key-interval", str(interval)]
-        if cut:
+        if cut == "wait":
+            options.extend(["--from", "0.02", "--to", "0.24"])
+            frames, boundaries = select(pixels, times, Fraction(1, 50), Fraction(6, 25))
+        elif cut == "cut":
             options.extend(["--from", "0.25", "--to", "0.81"])
             frames, boundaries = select(pixels, times, Fraction(1, 4), Fraction(81, 100))
         else:
-            frames, boundaries = pixels, [t - times[0] for t in times]
+            frames, boundaries = pixels, times
         for mode in ("mp4", "fragments", "mkv"):
             suffix = "mkv" if mode == "mkv" else "mp4"
             dst = folder / f"{source.name}-{cut}-{mode}.{suffix}"
@@ -248,9 +253,10 @@ def check(build, folder, source):
             fixed = peak if len(set(durations)) == 1 and len(durations) > 1 else Fraction(0)
             expected = h264encode.reference(annex.stdout, w, h, fixed, len(frames), interval)
             check_pictures(dst, expected, interval, color)
+            files += 1
             pictures += len(frames)
             samples += sum(map(len, frames))
-    return pictures, samples
+    return files, pictures, samples
 
 
 def main():
@@ -266,8 +272,8 @@ def main():
         if args.generate:
             sources.extend(generated(folder))
         counts = [check(args.build, folder, source) for source in sources]
-        pictures, samples = map(sum, zip(*counts))
-        print(f"Verified {len(sources) * 6} files, {pictures} pictures and {samples} samples")
+        written, pictures, samples = map(sum, zip(*counts, strict=True))
+        print(f"Verified {written} files, {pictures} pictures and {samples} samples")
 
 
 if __name__ == "__main__":
