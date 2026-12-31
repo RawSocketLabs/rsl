@@ -86,7 +86,7 @@ fn the_readme_shows_what_is_printed() {
         assert_eq!(run_in(&folder, &arguments), expected, "{command}");
         count += 1;
     }
-    assert_eq!(count, 34);
+    assert_eq!(count, 36);
 }
 
 #[test]
@@ -181,8 +181,28 @@ fn conversion_rejects_a_bad_destination_before_reading() {
     let folder = folder(&[]);
     for (arguments, expected, exit) in [
         (
-            &["convert", "-", "new.mkv"][..],
-            "error: for sound, choose .wav or .flac. For a silent .mp4 or .mkv file, add --video-only h264\n",
+            &["convert", "-", "new.wav", "--bitrate", "64k"][..],
+            "error: --bitrate needs .opus, .ogg or --as opus\n",
+            2,
+        ),
+        (
+            &["convert", "-", "-", "--as", "flac", "--bitrate", "64k"],
+            "error: --bitrate needs .opus, .ogg or --as opus\n",
+            2,
+        ),
+        (
+            &["remux", "-", "-", "--as", "opus"],
+            "error: use rmedia convert for WAV, FLAC or Ogg Opus output\n",
+            2,
+        ),
+        (
+            &["extract", "-", "new.ogg", "--audio"],
+            "error: use rmedia convert for WAV, FLAC or Ogg Opus output\n",
+            2,
+        ),
+        (
+            &["convert", "-", "new.mkv"],
+            "error: for sound, choose .wav, .flac, .opus or .ogg. For a silent .mp4 or .mkv file, add --video-only h264\n",
             2,
         ),
         (
@@ -222,7 +242,7 @@ fn conversion_rejects_a_bad_destination_before_reading() {
         ),
         (
             &["convert", "-", "-"],
-            "error: a new file that goes into a pipe has no name to say what it is to be: add --as wav or --as flac\n",
+            "error: for sound into a pipe, add --as wav, --as flac or --as opus\n",
             2,
         ),
     ] {
@@ -268,12 +288,12 @@ fn what_can_not_be_made_is_found_before_anything_is_read() {
         ),
         (
             &["cut", "-", "new.wav", "--from", "1:00"],
-            "error: nothing can be copied into a WAV or FLAC file. rmedia convert makes one of FLAC, Opus or PCM\n",
+            "error: use rmedia convert for WAV, FLAC or Ogg Opus output\n",
             2,
         ),
         (
             &["remux", "-", "-", "--as", "wav"],
-            "error: nothing can be copied into a WAV or FLAC file. rmedia convert makes one of FLAC, Opus or PCM\n",
+            "error: use rmedia convert for WAV, FLAC or Ogg Opus output\n",
             2,
         ),
         (
@@ -466,6 +486,8 @@ fn video_and_audio_options_cannot_be_ignored() {
     let folder = folder(&["turn.mp4", "talk.mp4", "voices.mkv"]);
     for args in [
         &["--video", "h264"][..],
+        &["--video-only", "h264", "--bitrate", "96k"],
+        &["--video", "h264", "--audio", "copy", "--bitrate", "96k"],
         &["--audio", "copy"],
         &["--video-only", "h264", "--audio", "copy"],
         &["--video-only", "h264", "--audio-track", "1"],
@@ -572,6 +594,108 @@ fn sound_is_converted_from_and_into_pipes() {
     assert_eq!((out, code), (part, Some(0)));
     let plan = plan.replace("part.wav", "new file");
     assert_eq!(error, plan.replace("talk.flac", "piped input"));
+}
+
+#[test]
+fn ogg_opus_has_the_planned_size_and_can_be_piped_both_ways() {
+    let folder = folder(&["talk.flac"]);
+    let part = ["--from", "0.5", "--to", "1.5"];
+    let named = [
+        &["convert", "talk.flac", "voice.OpUs", "--bitrate", "48k"],
+        &part[..],
+    ]
+    .concat();
+    let planned = run_in(&folder, &[&named[..], &["--plan"]].concat());
+    assert_eq!(planned.2, Some(0), "{planned:?}");
+    assert!(
+        planned
+            .0
+            .starts_with("voice.OpUs  Ogg Opus  0:01.000  6.3 kB  51 kb/s")
+    );
+    assert!(
+        planned
+            .0
+            .contains("resampled track 0 from 16000 Hz to 48000 Hz")
+    );
+    let path = folder.path().join("voice.OpUs");
+    assert!(!path.exists());
+    assert_eq!(run_in(&folder, &named), planned);
+    let file = fs::read(&path).expect("written");
+
+    // Two headers, two pages with 51 packets of 120 bytes, one lace each.
+    assert_eq!(file.len(), 97 + 2 * 27 + 51 * 121);
+    let input = fs::read(folder.path().join("talk.flac")).expect("FLAC");
+    let decoded = |data: &[u8]| {
+        let (wav, said, code) = pipe(&folder, &["convert", "-", "-", "--as", "wav"], data);
+        assert_eq!(code, Some(0), "{said}");
+        assert_eq!(wav.len(), 44 + 2 * 48_000);
+        wav
+    };
+    let expected = decoded(&file);
+    for (kind, rate) in [("opus", "48000"), ("ogg", "48K")] {
+        let arguments = [
+            &["convert", "-", "-", "--as", kind, "--bitrate", rate],
+            &part[..],
+        ]
+        .concat();
+        let (out, said, code) = pipe(&folder, &arguments, &input);
+        assert_eq!(code, Some(0), "{said}");
+        assert_eq!(
+            said,
+            planned
+                .0
+                .replace("voice.OpUs", "new file")
+                .replace("talk.flac", "piped input")
+        );
+        assert!(out.starts_with(b"OggS"));
+        assert_eq!(out.len(), file.len());
+
+        // A fresh serial changes the checksums on every page.
+        assert!(decoded(&out) == expected, "different decoded samples");
+    }
+    let (out, error, code) = run_in(&folder, &named);
+    assert_eq!((out.as_str(), code), ("", Some(1)));
+    assert!(error.contains("exists already"));
+    assert!(fs::read(path).expect("kept") == file);
+}
+
+#[test]
+fn opus_bitrate_checks_the_selected_channel_count() {
+    use media::media_wav::{Format, Layout};
+    let folder = folder(&[]);
+    let format = Format {
+        rate: 44_100,
+        channels: 2,
+        bits: 16,
+        speakers: Some(3),
+    };
+    let layout = Layout::new(format, 4_410).expect("stereo");
+    let mut data = layout.start();
+    layout.put_silence(4_410, &mut data).expect("silence");
+    data.extend_from_slice(layout.end());
+    let args = ["convert", "-", "new.ogg", "--bitrate", "24k"];
+    let (out, error, code) = pipe(&folder, &args, &data);
+    assert_eq!((out, code), (Vec::<u8>::new(), Some(1)));
+    assert!(
+        error.contains("stereo Opus needs --bitrate 48k or higher"),
+        "{error}"
+    );
+    let path = folder.path().join("new.ogg");
+    assert!(!path.exists());
+    let (out, error, code) = pipe(&folder, &args[..3], &data);
+    assert_eq!(code, Some(0), "{error}");
+    assert!(out.starts_with(b"new.ogg  Ogg Opus  0:00.100"));
+    assert_eq!(fs::metadata(path).expect("stereo").len(), 97 + 27 + 6 * 322);
+}
+
+#[test]
+fn opus_bitrate_requires_whole_packet_bytes() {
+    let folder = folder(&[]);
+    for rate in ["0", "23k", "64001", "511k", "96kbps", "123456789k"] {
+        let (_, error, code) = run_in(&folder, &["convert", "-", "new.ogg", "--bitrate", rate]);
+        assert_eq!(code, Some(2), "{rate} {error}");
+        assert!(error.contains("--bitrate"), "{error}");
+    }
 }
 
 #[test]

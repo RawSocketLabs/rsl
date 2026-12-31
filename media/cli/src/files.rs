@@ -68,6 +68,8 @@ enum Kind {
     Webm,
     Wav,
     Flac,
+    #[value(alias = "ogg")]
+    Opus,
 }
 
 /// What a picture without a name can be made.
@@ -213,6 +215,7 @@ impl From<Kind> for Container {
             Kind::Webm => Self::WebM,
             Kind::Wav => Self::Wav,
             Kind::Flac => Self::Flac,
+            Kind::Opus => Self::OggOpus { bitrate: None },
         }
     }
 }

@@ -10,7 +10,7 @@ use media::{Caveat, Container, ErrorKind};
 use crate::cut::{Time, parse_time};
 use crate::files::{As, Files};
 
-/// Convert sound to WAV or FLAC, or video to H.264
+/// Convert sound to WAV, FLAC or Ogg Opus, or video to H.264
 ///
 /// With --video-only h264, take one AV1, H.264, HEVC or VP9 track and make a silent MP4 or Matroska file.
 /// With --video h264 --audio copy, keep the selected audio packets in a new MP4 file. All tracks
@@ -18,9 +18,11 @@ use crate::files::{As, Files};
 /// square pixels and no transparency.
 /// Encoding is lossy. Planning encodes the selected pictures into a temporary file, even with --plan.
 ///
-/// Otherwise make a WAV or FLAC file. The sound has to be FLAC, Opus, or PCM with whole numbers.
-/// Of FLAC and PCM, the new file has the very same
-/// samples: nothing is rounded, mixed or moved. Of Opus, it has what a decoder makes of it, in 16 bits at 48000 Hz.
+/// For sound, choose WAV, FLAC or Ogg Opus (.opus or .ogg). WAV and FLAC keep every
+/// sample of integer PCM and FLAC. Opus input is decoded to 16 bits at 48000 Hz.
+///
+/// Opus output is lossy. It accepts mono or left/right stereo from 8000 to 384000 Hz
+/// and resamples to 48000 Hz when needed. Use --as opus for a pipe.
 ///
 /// Where some samples are damaged or missing there is silence instead, so all others stay where they were. If the last
 /// are missing, it ends earlier. What is printed says so, and rmedia exits with 1, so that you don't delete the source
@@ -61,7 +63,11 @@ pub(crate) struct Convert {
     #[arg(long, requires = "video_only", conflicts_with_all = ["video", "audio", "audio_track"], value_name = "TIME", value_parser = parse_time)]
     fragments: Option<Duration>,
 
-    /// Choose the video track, or the sound track for WAV or FLAC. `rmedia inspect` lists them
+    /// Opus bits per second, e.g. 96000 or 96k. Defaults to 64k mono or 128k stereo
+    #[arg(long, conflicts_with = "encoder", value_name = "RATE", value_parser = parse_bitrate)]
+    bitrate: Option<u32>,
+
+    /// Choose the video track or the sound track. `rmedia inspect` lists them
     #[arg(long, value_name = "NUMBER")]
     track: Option<u32>,
 
@@ -81,10 +87,33 @@ enum Audio {
     Copy,
 }
 
+/// Total packet bitrate in bits per second. A decimal k suffix is common in media tools.
+fn parse_bitrate(value: &str) -> Result<u32, &'static str> {
+    let (number, multiplier) = match value.strip_suffix(['k', 'K']) {
+        Some(number) => (number, 1_000),
+        None => (value, 1),
+    };
+    let rate = number
+        .parse::<u32>()
+        .ok()
+        .and_then(|n| n.checked_mul(multiplier))
+        .ok_or("use bits per second such as 96000 or 96k")?;
+
+    // Validate what is knowable before opening the input. Once the selected
+    // layout is known the converter also checks the higher stereo minimum.
+    media::media_opus::Encoder::mono()
+        .bitrate(rate)
+        .map_err(|_| "Opus needs a multiple of 400 from 24000 to 510000 bits per second")?;
+    Ok(rate)
+}
+
 impl Convert {
     /// Check the destination before waiting for a pipe.
     fn container(&self) -> Result<Container, Box<dyn Error>> {
         let container = self.kind.container(&self.files)?;
+        if self.bitrate.is_some() && !matches!(container, None | Some(Container::OggOpus { .. })) {
+            return Err(Files::wrong("--bitrate needs .opus, .ogg or --as opus"));
+        }
         if self.video.is_some() {
             return match container {
                 Some(Container::Mp4 { .. }) => Ok(Container::Mp4 { fragments: None }),
@@ -108,12 +137,15 @@ impl Convert {
             (Some(Video::H264), _) => Err(Files::wrong(
                 "--video-only h264 needs MP4 or Matroska output",
             )),
+            (None, Some(Container::OggOpus { .. })) => Ok(Container::OggOpus {
+                bitrate: self.bitrate,
+            }),
             (None, Some(audio @ (Container::Wav | Container::Flac))) => Ok(audio),
             (None, None) => Err(Files::wrong(
-                "a new file that goes into a pipe has no name to say what it is to be: add --as wav or --as flac",
+                "for sound into a pipe, add --as wav, --as flac or --as opus",
             )),
             (None, _) => Err(Files::wrong(
-                "for sound, choose .wav or .flac. For a silent .mp4 or .mkv file, add --video-only h264",
+                "for sound, choose .wav, .flac, .opus or .ogg. For a silent .mp4 or .mkv file, add --video-only h264",
             )),
         }
     }
@@ -212,6 +244,13 @@ impl Convert {
                 };
                 format!("{error}: {reason}. To omit sound, use --video-only h264").into()
             }
+            (
+                ErrorKind::Refused {
+                    reason: media::Refusal::OpusEncode(media::media_opus::EncodeError::Bitrate),
+                    ..
+                },
+                _,
+            ) => format!("{error}: stereo Opus needs --bitrate 48k or higher").into(),
             (ErrorKind::SeveralVideos(tracks), _) => {
                 let tracks = tracks
                     .iter()
