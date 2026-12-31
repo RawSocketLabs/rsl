@@ -149,9 +149,12 @@ impl Pes {
                     | Sequence::Gap { .. }
                     | Sequence::Discontinuity { counter_jump: true }
             );
+        let mut bytes = packet.payload();
         if lost || packet.starts_unit() {
             events[0] = match self.state {
-                State::Data(None) if !lost => Some(Ok(PesEvent::End(PesEnd::Next))),
+                State::Data(None) if !lost && !bytes.is_empty() => {
+                    Some(Ok(PesEvent::End(PesEnd::Next)))
+                }
                 State::Header | State::Data(_) => Some(Err(PesError::Incomplete)),
                 State::Waiting | State::Complete => None,
             };
@@ -163,7 +166,6 @@ impl Pes {
         if packet.scrambling() != 0 {
             return Err(PesError::TransportScrambling);
         }
-        let mut bytes = packet.payload();
         if packet.starts_unit() {
             if bytes.is_empty() {
                 return Err(PesError::EmptyStart);

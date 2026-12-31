@@ -108,10 +108,11 @@ one. At EOF use `finish()` to check for truncation. Video can omit the length,
 so EOF alone cannot establish that the last picture is complete.
 
 The reader handles stream IDs 0xc0 through 0xef. Each PTS or DTS is an
-unsigned 33-bit count at 90 kHz. The PTS belongs to the first access unit
-that starts in the PES. A frame can continue from the preceding PES before
-that unit starts. Neither DTS inference nor clock unwrapping changes these
-raw fields.
+unsigned 33-bit count at 90 kHz. For audio the PTS belongs to the first
+access unit starting in the PES, after any continuation of an earlier frame.
+For MPEG-2 video it belongs to the unit containing the first picture start
+code that begins here. The parser leaves DTS inference and clock unwrapping
+to the caller.
 
 ## Specification
 

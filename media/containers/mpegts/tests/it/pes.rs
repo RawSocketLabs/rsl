@@ -368,3 +368,30 @@ fn reset_and_loss_discard_a_partial_header_and_a_partial_picture() {
         assert_eq!(pes.finish(), Ok(None));
     }
 }
+
+#[test]
+fn a_payload_free_start_cannot_finish_unbounded_video() {
+    let mut pes = Pes::new(PID).unwrap();
+    let mut history = Continuity::default();
+    let head = packet(PID, 7, true, &[VIDEO, &[9, 8, 7]].concat());
+    let first = Packet::read(&head).unwrap();
+    assert_eq!(pes.push(&first, history.check(&first)).count(), 2);
+    let mut empty = super::data(PID, 7);
+    empty[1] |= 0x40;
+    empty[3..6].copy_from_slice(&[0x27, 183, 0]);
+    let invalid = Packet::read(&empty).unwrap();
+    assert_eq!(
+        pes.push(&invalid, history.check(&invalid))
+            .collect::<Vec<_>>(),
+        [Err(PesError::Incomplete), Err(PesError::EmptyStart)]
+    );
+    assert_eq!(pes.finish(), Ok(None));
+}
+
+#[test]
+fn a_stream_id_extension_requires_the_extended_stream_id() {
+    for id in 0..=0x7f {
+        let header = audio(1, &[0x0f, 0x81, id], 1);
+        assert_eq!(PesHeader::read(&header), Err(PesError::Flags));
+    }
+}

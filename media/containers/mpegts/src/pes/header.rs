@@ -106,8 +106,9 @@ impl PesHeader {
     }
 
     /// Stored presentation timestamp in 90 kHz ticks, without unwrapping.
-    /// Applies to the first access unit that starts in this PES, which can
-    /// follow data continuing a previous frame.
+    /// For audio, this times the first access unit starting in this PES.
+    /// For H.262, it times the unit containing the first picture start code
+    /// beginning here. The mapping depends on the codec.
     #[must_use]
     pub fn pts(&self) -> Option<u64> {
         (self.bytes[7] & 0x80 != 0).then(|| Self::timestamp(&self.bytes[9..14]))
@@ -212,12 +213,12 @@ impl PesHeader {
             }
             let mut extra = Self::take(bytes, usize::from(length & 0x7f))?;
             let id = Self::take(&mut extra, 1)?[0];
-            if id & 0x80 != 0 {
-                if id != 0xfe {
-                    return Err(PesError::Flags);
-                }
-                Self::check_timestamp(&mut extra, 15)?;
+            // The stream ID extension is restricted to ID 0xfd. For the
+            // supported IDs the only defined alternative carries TREF.
+            if id != 0xfe {
+                return Err(PesError::Flags);
             }
+            Self::check_timestamp(&mut extra, 15)?;
             if extra.iter().any(|&b| b != 0xff) {
                 return Err(PesError::Flags);
             }
