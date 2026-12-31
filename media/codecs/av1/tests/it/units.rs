@@ -242,7 +242,14 @@ fn tile_list_sources_and_destinations_are_independent() {
 
 #[test]
 fn tile_list_lengths_and_capacity_are_checked_before_the_first_entry() {
-    let mut large = vec![255, 255, 0, 0, 127, 0, 0, 255, 255];
+    for (row, column) in [(64, 0), (0, 64), (255, 255)] {
+        let bytes = [0, 0, 0, 0, 0, row, column, 0, 0, 128];
+        assert_eq!(
+            TileList::new(&bytes).unwrap_err(),
+            Error::Value("anchor tile coordinates")
+        );
+    }
+    let mut large = vec![255, 255, 0, 0, 127, 63, 63, 255, 255];
     large.extend(vec![7; 65536]);
     let mut list = TileList::new(&large).unwrap();
     assert_eq!(list.dimensions(), (256, 256));

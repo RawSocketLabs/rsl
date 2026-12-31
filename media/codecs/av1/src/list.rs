@@ -63,8 +63,8 @@ impl<'a> TileList<'a> {
     ///
     /// # Errors
     ///
-    /// If a length, count or anchor index is out of range or any bytes are missing or left over.
-    /// Only the camera header can say whether the source coordinates are in range.
+    /// If a length, count, anchor index or coordinate exceeds its limit or bytes are missing or
+    /// left over. A camera can have fewer than 64 rows or columns and further restrict the coordinates.
     pub fn new(body: &'a [u8]) -> Result<Self, Error> {
         let (&[width, height, high, low], bytes) = body.split_first_chunk().ok_or(Error::Short)?;
         let columns = u16::from(width) + 1;
@@ -101,6 +101,10 @@ impl<'a> TileList<'a> {
             self.bytes.split_first_chunk().ok_or(Error::Short)?;
         if anchor >= 128 {
             return Err(Error::Value("anchor_frame_idx"));
+        }
+        // No camera can have more than MAX_TILE_ROWS by MAX_TILE_COLS (sections 6.8.14 and 6.11.2).
+        if row >= 64 || column >= 64 {
+            return Err(Error::Value("anchor tile coordinates"));
         }
         let size = usize::from(u16::from_be_bytes([high, low])) + 1;
         let (data, after) = bytes.split_at_checked(size).ok_or(Error::Short)?;
